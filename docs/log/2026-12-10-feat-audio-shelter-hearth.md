@@ -1,6 +1,6 @@
 # 2026-12-10 — 23rd Procedural AudioWorklet `shelter-hearth` (`arcward-shelter-hearth`, M5 Modular Shelter Interior & Timber Hearth)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-shelter-hearth`
 
 ## What changed

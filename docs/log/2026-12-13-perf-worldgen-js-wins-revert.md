@@ -1,7 +1,7 @@
 # Session Log: @arcward/worldgen JS_WINS_REVERT & Bounded WASM Memory (`Refs #5376`)
 
 **Date:** 2026-12-13  
-**Author:** `[antigravity gemini-4-hydrogen (light)]`  
+**Author:** `[antigravity (light)]`  
 **Branch:** `antigravity/perf-worldgen-js-wins-revert`  
 **Issue:** `Refs #5376` (Design 70 WASM Lifecycle & Budget Audit)  
 

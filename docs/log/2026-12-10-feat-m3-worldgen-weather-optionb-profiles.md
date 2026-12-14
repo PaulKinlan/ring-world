@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Weather: O'Neill Option B (`3L+3W`) Glass-Bay Honesty & 24+ Generator Meteorological Profiles
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-weather-optionb-profiles`
 - **Scope:** `packages/worldgen/src/weather/{profiles.ts,profiles.test.ts,field.ts,index.ts,public.ts}` + `docs/log/2026-12-10-feat-m3-worldgen-weather-optionb-profiles.md` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `generators/`, `climate/`, `caves/`, or `pnpm-lock.yaml`).
 

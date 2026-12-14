@@ -1,6 +1,6 @@
 # Session Log: bug(worldgen/overview-plants) Rule-9 CI flake fix — #1546
 
-- **Tool / Model:** `antigravity gemini-flash` (`render-taa` swarm worker)
+- **Tool:** `antigravity` (`render-taa` swarm worker)
 - **Issue:** `#1546` (`found` CI flake caught in `PR #1451` `packages` job `148108586466`)
 - **Branch:** `antigravity/fix-1546-overview-plants-rule9` (from `origin/main@545a3765`)
 

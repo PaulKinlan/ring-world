@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1648` (`render/wgsl`: guard `unprojectReversedZ` `clip.w`, `viewRayFromFragPos`/`octDecode` `normalize()`, and subnormal `linearDepthFromReversedZ`)
 
-- **Agent:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Agent:** `antigravity` (`@waterfalls`)
 - **Issue:** `#1648`
 - **Branch:** `antigravity/fix-1648-wgsl-depth-oct-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Coastal Sea Traffic & Kelvin Wakes Polish (`?flags=sea-traffic`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)  
+**Tool:** Antigravity (swarm worker `@waterfalls`)  
 **Branch:** `antigravity/feat-render-sea-traffic-polish`  
 **Scope:** Strictly `packages/render/src/sea-traffic/**` plus this session log.
 

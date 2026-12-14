@@ -1,6 +1,6 @@
 # Session log: fix #501 (`carveInSet` closure allocation & runner-calibrated L12 timing)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #501 (`main-red` at `97a894e`, run `48111838142`)
 - **Branch:** `antigravity/fix-501-fine-l12-budget`

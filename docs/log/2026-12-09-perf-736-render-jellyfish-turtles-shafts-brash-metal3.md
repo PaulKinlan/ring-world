@@ -1,6 +1,6 @@
 # Wave 57 Metal 3 X-Ray & Pass Hygiene: Reef Jellyfish, Lagoon Turtles, Lagoon Shafts & Brash Ice (`Refs #736`)
 
-- **Tool / Model:** `[antigravity gemini]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-render-jellyfish-turtles-shafts-brash-metal3` (off `origin/main`)
 - **Scope (`13` files):**
   - `packages/render/src/reef-jellyfish/{reef-jellyfish.wgsl,pass.ts,pass.test.ts}`

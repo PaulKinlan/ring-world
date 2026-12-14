@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `volcanic-geothermal`, `alpine-glacier`, `desert-canyon`, and `shelter-hearth` Worklet Hosts & Zero-Alloc Processors
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-volcanic-glacier-desert-shelter-worklet-safety`
 - **Owns:** `packages/audio/src/{volcanic-geothermal,alpine-glacier,desert-canyon,shelter-hearth}/{start.ts,worklet.ts,*.test.ts}`
 

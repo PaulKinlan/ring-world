@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 System Space & Orbital Jump-Sequence Bridge v3
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m6-web-system-space-v3`
 - **Issue Refs:** `Refs #1411`, `Refs #2219`, `Refs #331`
 

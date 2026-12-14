@@ -1,6 +1,6 @@
 # 2026-12-08 render-clouds (issue #159)
 
-Tool: Antigravity, model `fable-5.2-xhigh` (swarm worker `worldgen-terrain`). Branch
+Tool: Antigravity, model previous model (swarm worker `worldgen-terrain`). Branch
 `antigravity/render-clouds-159` from `main` `961b642`, draft pull request #366.
 
 ## Goal

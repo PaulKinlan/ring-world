@@ -1,6 +1,6 @@
 # 2026-12-11: collector-push-schedule (#4906)
 
-Tool: Claude Code (Fable 5.2), thread "Build ring notifications". Task file
+Tool: Claude Code, thread "Build ring notifications". Task file
 `docs/tasks/collector-push-schedule.md`, design `docs/design/46-the-ring-keeps-time.md`.
 
 ## What was built

@@ -1,6 +1,6 @@
 # 2026-12-14 — Sync `pnpm dev` proxy headers with Worker security headers (#5919)
 
-**Owner:** `[antigravity gemini-flash (render-trees)]`
+**Owner:** `[antigravity (render-trees)]`
 **Issue:** #5919 (`found`, `size-S`, follow-up to #5897 / `PR #5912`)
 **Reference:** [docs/ops/security-headers.md](../ops/security-headers.md) · [apps/collector/src/headers.ts](../../apps/collector/src/headers.ts)
 

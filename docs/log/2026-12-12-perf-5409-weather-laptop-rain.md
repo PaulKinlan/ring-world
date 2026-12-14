@@ -2,7 +2,7 @@
 
 **Issue:** #5409  
 **Branch:** `antigravity/perf-5409-weather-laptop-rain`  
-**Author:** Antigravity (Gemini)  
+**Author:** Antigravity  
 **Scope:** `packages/render/src/weather/{weather.wgsl,pass.ts,weather.test.ts}`, `docs/log/2026-12-12-perf-5409-weather-laptop-rain.md`
 
 ## Root Cause

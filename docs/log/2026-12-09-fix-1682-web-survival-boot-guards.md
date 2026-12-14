@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1682: `apps/web/src/survival/boot.ts` `lightAtInto` `absS` metres unit fix, `clear-overflow` loop bound, respawn hazard reset, and non-finite guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Agent:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** #1682
 - **Branch:** `antigravity/fix-1682-web-survival-boot-guards`
 

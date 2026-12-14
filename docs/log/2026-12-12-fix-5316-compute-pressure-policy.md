@@ -2,7 +2,7 @@
 
 **Issue:** #5316  
 **Branch:** `antigravity/fix-5316-compute-pressure-policy` (`Closes #5316`)  
-**Author:** Antigravity (`hydrogen-l-tf-high`)  
+**Author:** Antigravity  
 **Scope:**
 - `apps/collector/src/headers.ts`, `apps/collector/src/headers.test.ts`, `apps/collector/src/worker.test.ts`
 - `apps/web/src/pressure/watch.ts`, `apps/web/src/pressure/watch.test.ts`

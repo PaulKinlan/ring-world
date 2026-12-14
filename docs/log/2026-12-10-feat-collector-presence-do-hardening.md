@@ -1,7 +1,7 @@
 # Worker `/w/` Multiplayer Presence, Shared-Edits & Shared-Directory Backend Hardening
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-collector-presence-do-hardening`
 - **Scope:** `apps/collector/src/{presence-do,shared-edits,routes}/`
 

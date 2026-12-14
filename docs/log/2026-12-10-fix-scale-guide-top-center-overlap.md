@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Scale Guide Top-Center Overlap with Habitat Telemetry & Ring Atlas Pills
 
-Tool/model: `[antigravity gemini-4-neon]` (`visual-qa`)
+Tool/model: `[antigravity]` (`visual-qa`)
 
 ## Root Cause
 During live Chrome Apple Metal 3 visual regression testing on `/?flags=habitat-telemetry,soaring-hud,scale-guide&t=0.42` (`1440x900`), `.aw-scale-guide-bar` (`apps/web/src/scale-guide/overlay.ts`) sat at `top: 64px; left: 50%;`, overlapping `.aw-ht-pill` (`habitat-telemetry`, `top: 64..94`, `ix = 350, iy = 30`). Its `:has()` yield stack covered `.aw-oneill-pill`, `.aw-first-light`, `.aw-live-presence`, and `.aw-mcpc-trigger`, but omitted `.aw-ht-pill` (`habitat-telemetry`) and `.aw-ra-pill` (`ring-atlas`).

@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(ui/compass): guard sub-degree tick infinite loop/OOM, float drift, offset overflow & panel Clean View/lifecycle
 
-Tool/model: `antigravity gemini-4-neon` (`m2-world`)
+Tool/model: `antigravity` (`m2-world`)
 
 ## What was found
 

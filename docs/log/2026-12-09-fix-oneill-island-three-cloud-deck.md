@@ -1,6 +1,6 @@
 # Fix O'Neill Island Three cloud deck exceeding cylinder radius (`fitCloudLayerToRadius`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-oneill-island-three-cloud-deck`
 

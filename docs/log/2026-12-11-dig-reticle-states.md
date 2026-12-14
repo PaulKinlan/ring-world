@@ -1,6 +1,6 @@
 # 2026-12-11: Dig reticle states differ by shape, not only colour (#4830)
 
-Tool: Claude Code (Fable 5.2), thread "Fix the playtest feedback issues".
+Tool: Claude Code, thread "Fix the playtest feedback issues".
 
 ## What changed (`apps/web/src/digging/boot.ts`, CSS and one label)
 

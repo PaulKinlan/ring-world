@@ -1,4 +1,4 @@
-# 2026-12-08: core-contracts (Claude, Opus 5.5)
+# 2026-12-08: core-contracts (Claude)
 
 Task `core-contracts`, issue #11. Built on the scaffold (PR 41).
 
@@ -24,7 +24,7 @@ Task `core-contracts`, issue #11. Built on the scaffold (PR 41).
   the camera (21 rule 5).
 - Typed-array reads use `?? 0` because of `noUncheckedIndexedAccess`.
 
-## Review pass (Claude, Fable 5.2, same day, at Paul's request)
+## Review pass (Claude)
 
 Paul changed the model and asked for a review before continuing. Found and fixed:
 

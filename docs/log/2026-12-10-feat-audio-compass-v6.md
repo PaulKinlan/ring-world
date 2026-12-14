@@ -1,6 +1,6 @@
 # 2026-12-10 — Audio Compass v6: Bare-`/` Wide-Share Clearance, Mobile 390×844 Fix, Defaulted Option B 3L+3W & 4-Selector Clean View
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-audio-compass-v6`
 **Owned files:** `apps/web/src/audio-compass/{radar.ts,boot.ts,audio-compass.test.ts,audio-compass.browser.test.ts}`, `docs/log/2026-12-10-feat-audio-compass-v6.md`
 

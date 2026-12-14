@@ -2,7 +2,7 @@
 
 - **Issue:** #5225
 - **PR:** #5242 (`antigravity/fix-5225-hud-buttons-audit`)
-- **Author:** `[antigravity gemini-flash]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 
 ## Summary
 

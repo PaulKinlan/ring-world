@@ -1,6 +1,6 @@
 # 2026-12-09 — Atmosphere-HiFi Phase 4 Metal 3 Optimization (`HifiSkyPass` Star-Glare Fast Path)
 
-- **Agent:** `[antigravity gemini-flash]`
+- **Agent:** `[antigravity]`
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-atmosphere-hifi-phase4-metal3`
 

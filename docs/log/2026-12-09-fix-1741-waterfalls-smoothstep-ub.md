@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1741` (`render/waterfalls`: eliminate 3 inverted-edge `smoothstep(low > high)` WGSL spec UBs in `fsVolume`)
 
-- **Agent:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Agent:** `antigravity` (`@waterfalls`)
 - **Issue:** `#1741`
 - **Branch:** `antigravity/fix-1741-waterfalls-smoothstep-ub`
 

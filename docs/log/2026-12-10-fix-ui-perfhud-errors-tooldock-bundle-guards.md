@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Harden `perf-hud`, `errors`, and `tool-dock` UI panels
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ui-perfhud-errors-tooldock-bundle-guards`
 - **Scope:** `packages/ui/src/panels/{errors,tool-dock,perf-hud}/**` (`11` code/test files + this log)
 

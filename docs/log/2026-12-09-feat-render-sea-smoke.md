@@ -1,6 +1,6 @@
 # 2026-12-09 — Arctic Fjord Evaporation Sea-Smoke Steam Tendrils (`?flags=sea-smoke`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 
 ## What was built
 

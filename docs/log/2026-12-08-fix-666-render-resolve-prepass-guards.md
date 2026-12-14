@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #666 (`packages/render` resolve, prepass & scene-copy guards)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #666 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-666-render-resolve-prepass-guards`
 

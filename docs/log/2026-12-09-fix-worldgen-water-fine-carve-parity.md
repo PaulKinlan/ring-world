@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `water/fine/carve.ts` `dsqrt` parity & `dhypot` overflow fallback (`#2230` follow-up)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/fix-worldgen-water-fine-carve-parity`
 - **Ref:** `Refs #1644`
 - **Conflict guard:** Touches only `packages/worldgen/src/water/fine/carve.ts`, `packages/worldgen/src/water/fine/wasm/wasm.test.ts`, and this log (`0` edits to `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`).

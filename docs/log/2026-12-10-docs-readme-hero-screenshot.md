@@ -1,6 +1,6 @@
 # Capture and embed live WebGPU hero screenshot in `README.md`
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`visual-qa`)
+- **Tool:** `antigravity` (`visual-qa`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/docs-readme-hero-screenshot`
 

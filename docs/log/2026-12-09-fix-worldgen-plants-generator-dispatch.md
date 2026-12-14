@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix floating trees on pluggable world generators (`placePlants` / `plantCover` / `speciesDensity` generator dispatch)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-worldgen-plants-generator-dispatch`
 - **Scope:** `packages/worldgen/src/life/placement/{density,place,job,generator-grounding.test}.ts` + this log file
 

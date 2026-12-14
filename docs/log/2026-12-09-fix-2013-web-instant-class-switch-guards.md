@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-2013-web-instant-class-switch-guards`
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `contracts`)
+- **Agent / Model:** `antigravity` (swarm worker `contracts`)
 - **Issue:** `#2013` (`bug(web/instant-class-switch): guard ts0 overflow, URL hash query insertion, ground-sampler throws & nullish inputs`)
 - **Branch:** `antigravity/fix-2013-web-instant-class-switch-guards`
 

@@ -1,6 +1,6 @@
 # Session log: glacial-lagoons-v1 WAT/WASM terrain kernel (#736, #2219)
 
-- **Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-wasm-worldgen-glacial-lagoons-kernel`
 - **Issue / Task:** `#9344` Step 1 (`Refs #736, #2219`) — WAT/WASM tile kernel for `packages/worldgen/src/generators/glacial-lagoons-v1.ts`

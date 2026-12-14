@@ -1,6 +1,6 @@
 # Session Log: `feat-render-vegetation-atmosphere-milestone-150` (🏆 Milestone PR `#150`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-render-vegetation-atmosphere-milestone-150`
 - **Scope:** `packages/render/src/vegetation-look/{foliage.wgsl,wind.wgsl,wind.ts,index.ts,vegetation-look.test.ts}` + `packages/render/src/atmosphere/{atmosphere.wgsl,lut.wgsl,pass.ts,pass.test.ts}`

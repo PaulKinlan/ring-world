@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Cylinder Option B Window-Band Renderer & External 45° Solar Mirrors (`#2219` PR 4B)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm role `@terrain-fix`)
+- **Tool:** Antigravity (swarm role `@terrain-fix`)
 - **Branch:** `antigravity/feat-oneill-option-b-window-bands`
 - **Tracking Issue:** `Refs #2219` (O'Neill Cylinders Option B PR 4B — paired with `@m2-craft`'s Option B PR 4A `oneill-banded-v1` world generator `#2487`)
 

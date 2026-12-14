@@ -1,6 +1,6 @@
 # 2026-12-08 ui-theodolite-spec
 
-Tool: Antigravity (Gemini 4 Neon). Branch `antigravity/ui-theodolite-spec-1`.
+Tool: Antigravity. Branch `antigravity/ui-theodolite-spec-1`.
 
 ## What I did
 

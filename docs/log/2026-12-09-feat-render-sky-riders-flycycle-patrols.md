@@ -1,6 +1,6 @@
 # 2026-12-09 — Niven Ringworld Cat-Folk Sky-Riders Flycycle Patrols (`?flags=sky-riders`)
 
-- **Tool / Model:** Antigravity (`auto` / Gemini Pro Next)
+- **Tool:** Antigravity (`auto` / previous model)
 - **Branch:** `antigravity/feat-render-sky-riders-flycycle-patrols`
 - **Scope (`owns`):**
   - `packages/render/src/sky-riders/placement.ts`

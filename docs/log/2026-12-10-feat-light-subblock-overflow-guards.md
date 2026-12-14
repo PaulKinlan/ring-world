@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/light` Malformed Sub-Block, Flicker `timeS` Overflow & Spectacle/Inspect Hardening (PR `#138`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Tool:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-light-subblock-overflow-guards`
 - **Owned files touched:**
   - `packages/light/src/sanitize.ts`

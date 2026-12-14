@@ -1,6 +1,6 @@
 # 2026-12-10 — Bare-`/` `⚙` Options & Settings Modal (`feat-options-settings-modal`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+**Agent:** `[antigravity]` (`markings-ui` swarm worker)
 **Branch:** `antigravity/feat-options-settings-modal`
 
 ## Summary

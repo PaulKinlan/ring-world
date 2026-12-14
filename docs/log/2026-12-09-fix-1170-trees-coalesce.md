@@ -1,6 +1,6 @@
 # 2026-12-09 — `trees`: coalesce `TreePass` into M1.5 `sharedColorPass` (`#1170`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1170-trees-coalesce`
 **Issue:** `#1170` (`Refs #736`)
 

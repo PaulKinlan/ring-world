@@ -1,6 +1,6 @@
 # 2026-12-10 — Scenic Tour v5 (`?flags=scenic-tour`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-scenic-tour-v5`
 - **Scope:** Strictly inside `apps/web/src/scenic-tour/**` (`routes.ts`, `boot.ts`, `scenic-tour.test.ts`, `scenic-tour.browser.test.ts`) + this log. Zero edits to `apps/web/src/flags/scenic-tour.ts`, `packages/core`, or `pnpm-lock.yaml`; zero new floating HUD pills; cold-boot-diet safe.
 

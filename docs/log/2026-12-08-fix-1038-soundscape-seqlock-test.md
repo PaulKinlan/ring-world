@@ -1,6 +1,6 @@
 # 2026-12-08 — Make soundscape seqlock torn-read test scheduling-independent (`Closes #1038`)
 
-Tool / model: `antigravity gemini-4-neon` (`testkit-fix` worker).
+Tool / model: `antigravity` (`testkit-fix` worker).
 
 ## What I did
 

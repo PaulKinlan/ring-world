@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Hydrology Full 26-Generator Curated Profiles & Multi-Tile Option B Dry Glass-Bay Honesty
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-water-26gen`
 - **Scope:** Strictly `packages/worldgen/src/water/{profiles.ts,profiles.test.ts,index.ts,public.ts}` and this session log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

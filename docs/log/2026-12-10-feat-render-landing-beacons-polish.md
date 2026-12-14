@@ -1,7 +1,7 @@
 # Session Log — M3/M6 Landing Beacons Render Pass Polish (`?flags=landing-beacons`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-landing-beacons-polish`
 - **Scope:** `packages/render/src/landing-beacons/{beacons.ts,beacons.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`6` files total; zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`).
 

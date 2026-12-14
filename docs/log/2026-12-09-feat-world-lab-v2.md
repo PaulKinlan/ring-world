@@ -1,6 +1,6 @@
 # 2026-12-09 — World Lab v2: O'Neill Option B Banded Preset, Pluggable Generators & Rotational Physics Readout
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Tool:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-world-lab-v2`
 - **Track:** `#2219` World Lab v2 (`packages/ui/src/panels/world-lab/**` + `apps/web/src/world-lab/**`)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — ModelPass accurate shadow `activeCascadeMask`
 
-**Author / Tool:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Author / Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/perf-models-shadow-cascade-mask`
 
 ## Root Cause

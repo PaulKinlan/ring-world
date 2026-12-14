@@ -1,7 +1,7 @@
 # Log: Core Bare-`/` `@arcward/audio` Macro-Space Soundscape Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/fix-audio-soundscape-vacuum-worklet-click-safety`
 - **Scope:** `packages/audio/src/soundscape/{cues.ts,start.ts,worklet.ts,shared.ts,cues.test.ts,start.test.ts,worklet.test.ts}`, `docs/log/2026-12-10-fix-audio-soundscape-vacuum-worklet-click-safety.md`
 

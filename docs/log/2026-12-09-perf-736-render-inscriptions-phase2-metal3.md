@@ -1,7 +1,7 @@
 # Session Log: InscriptionPass Apple Metal 3 Phase 2 (`#736`, `#2280`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-736-render-inscriptions-phase2-metal3`
 - **Issue Refs:** `Refs #736, #2280`
 - **Owns / Scope:**

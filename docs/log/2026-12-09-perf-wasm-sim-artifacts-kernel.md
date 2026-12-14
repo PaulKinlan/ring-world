@@ -1,7 +1,7 @@
 # WebAssembly RK2 Advection, Visibility & Acoustic Kernel for `packages/sim/src/artifacts`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/perf-wasm-sim-artifacts-kernel`
 - **Base:** `origin/main` (`0d5dcfc2`)
 

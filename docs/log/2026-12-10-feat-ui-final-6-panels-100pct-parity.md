@@ -1,6 +1,6 @@
 # 2026-12-10 — Final 6 Utility Panels (`controls-hint`, `errors`, `perf-hud`, `ring-picker`, `time`, `touch-controls`) — 100.0% `@arcward/ui` Zero-`!important`, Clean View & Forced-Colors Parity
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-ui-final-6-panels-100pct-parity`
 - **Scope:** `packages/ui/src/panels/{controls-hint,errors,perf-hud,ring-picker,time,touch-controls}/{panel.ts,panel.test.ts}` + `docs/log/2026-12-10-feat-ui-final-6-panels-100pct-parity.md` (`13` files; zero edits to `packages/core`, `packages/ui/src/{index,mount,style,types}.ts`, or `pnpm-lock.yaml`).
 

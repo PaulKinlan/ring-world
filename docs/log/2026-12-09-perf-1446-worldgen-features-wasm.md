@@ -1,6 +1,6 @@
 # Session Log: `perf-worldgen-features-wasm` (`#1446`)
 
-- **Tool / Model:** Antigravity (`render-taa`, `gemini-flash`)
+- **Tool:** Antigravity (`render-taa`)
 - **Date:** 2026-12-09
 - **Issue:** [#1446](https://github.com/PaulKinlan/ring-world/issues/1446)
 - **PR:** [#1451](https://github.com/PaulKinlan/ring-world/pull/1451)

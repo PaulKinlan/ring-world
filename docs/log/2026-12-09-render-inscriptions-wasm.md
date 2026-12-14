@@ -1,7 +1,7 @@
 # Session Log: `<= 4,096 B` WAT/WASM 768x512 SDF glyph atlas rasterizer (`render/inscriptions`)
 
 - **Date:** 2026-12-09
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1840` (`Refs #1347`)
 - **Branch:** `antigravity/perf-render-inscriptions-wasm` (from `origin/main@de04db6d`)
 

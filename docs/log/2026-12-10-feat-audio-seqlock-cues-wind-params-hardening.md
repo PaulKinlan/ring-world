@@ -1,6 +1,6 @@
 # 2026-12-10 — Audio Seqlock Views, Wind-Params & Caption Cue Safety (`packages/audio/src/{wind-params,soundscape/shared,soundscape/cues,ambience/shared,fauna/cues}.ts`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-seqlock-cues-wind-params-hardening`
 - **Scope (`10` files, `8 M` + `2 A`):**
   - `packages/audio/src/wind-params.ts` & `packages/audio/src/wind-params.test.ts`

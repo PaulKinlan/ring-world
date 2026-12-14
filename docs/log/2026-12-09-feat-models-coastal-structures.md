@@ -1,6 +1,6 @@
 # 2026-12-09 — Coastal Craft & Beacon 3D Generators (`hydro-skiff` & `lighthouse-spire`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-coastal-structures`
 - **Scope:** Strictly additive maritime/coastal procedural 3D model generators in `tools/models/generate/` + dedicated test suite in `tools/models/src/coastal-structures.test.ts` (zero edits to existing generators, tests, `assets/`, `packages/core`, or `pnpm-lock.yaml`).
 

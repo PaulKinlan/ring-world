@@ -1,6 +1,6 @@
 # Log: Fix public rollback authorization, agent-explorer Clean View / hotkey / Escape guards, and World Lab dialog hotkey / Escape / CSS (#2584, #2541)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`@render-trees`)
+- **Tool:** `[antigravity]` (`@render-trees`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-2584-2541-rollback-auth-explorer-worldlab`
 - **Closes:** `#2584`, `#2541`

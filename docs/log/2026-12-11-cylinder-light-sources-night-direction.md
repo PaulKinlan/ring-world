@@ -1,6 +1,6 @@
 # 2026-12-11. Cylinder light sources: the light points below the horizon at the sources' night
 
-**Tool:** Claude (Opus 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-up` (task `cylinder-light-sources-shader`)
 
 Follows `2026-12-11-cylinder-light-sources-remaining-passes.md`. The real-GPU screenshots `docs/log/gpu/2026-12-11-cylinder-light-sources-shader/{topopolis,island-three-banded}-night-on.jpg` show warm tan patches at the sources' night (lamp off, mirrors shut) with `?flags=cylinder-light-sources`. The suspected cause was the clouds pass: its sky light is `smoothstep(-0.12, 0.28, sunElev) * (0.25 + 0.75 * sunVis)`, and under the sources the light direction stays overhead when they go dark, so `sunElev` is high at night and the 0.25 floor never leaves.

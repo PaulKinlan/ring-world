@@ -1,6 +1,6 @@
 # 2026-12-11: web-ring-alerts (#4907)
 
-Tool: Claude Code (Fable 5.2), thread "Build ring notifications". Task file
+Tool: Claude Code, thread "Build ring notifications". Task file
 `docs/tasks/web-ring-alerts.md`, design `docs/design/46-the-ring-keeps-time.md` ("As built:
 notifications"), server side `collector-push-schedule` (#4906).
 

@@ -1,7 +1,7 @@
 # Session Log: Refresh Static GitHub Pages Site for Waves 38–41
 
 **Date:** 2026-12-13  
-**Author:** `[antigravity gemini-4-hydrogen (light)]`  
+**Author:** `[antigravity (light)]`  
 **Branch:** `antigravity/docs-refresh-waves-38-41`  
 
 ## Summary of Changes

@@ -1,6 +1,6 @@
 # Topopolis through generator lineage
 
-Tool: Claude (claude-sonnet-5-5), 2026-12-11.
+Tool: Claude, 2026-12-11.
 
 Registered `topopolis-v1` under `oneill-habitat-v1` in `GENERATOR_PARENTS` and exported the lineage helpers from `@arcward/worldgen`. The copied topopolis entries in the worldgen, web and collector per-generator maps that were identical to the habitat entry are removed and resolved through the helpers. Entries that differ only in display strings are deltas over the habitat entry via `inheritEntry`, so a change to the habitat flows to topopolis.
 

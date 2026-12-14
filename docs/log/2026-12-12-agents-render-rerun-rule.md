@@ -1,7 +1,7 @@
 # AGENTS.md: render browser tests that pass alone
 
 - Date: 2026-12-12
-- By: Claude Code (Fable 5.2), planning thread
+- By: Claude Code, planning thread
 
 Decision `2026-12-12-render-merge-when-failures-pass-alone` (Paul, card, 2026-12-12 00:13 UTC, recorded with PR 5083) said AGENTS.md's merge rules should state the rule and that the planning thread owns the edit.
 

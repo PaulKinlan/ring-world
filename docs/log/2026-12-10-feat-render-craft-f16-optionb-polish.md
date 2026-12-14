@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Core Bare-`/` Personal Craft & Cockpit Canopy Render Pass Polish (`packages/render/src/craft/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent / Model:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-craft-polish`
 - **Scope:** Strictly inside `packages/render/src/craft/**` (`craft.wgsl`, `pass.ts`, `craft.test.ts`, `pass.browser.test.ts`) + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other render pass, prior logs, or `pnpm-lock.yaml`.
 

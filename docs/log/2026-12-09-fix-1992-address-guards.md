@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #1992: `@arcward/address` Input Guards
 
-- **Agent / Model:** `m2-craft` (`antigravity gemini-4-neon`)
+- **Agent / Model:** `m2-craft` (`antigravity`)
 - **Issue:** `#1992`
 - **Branch:** `antigravity/fix-1992-address-guards`
 - **Scope:** Strictly `packages/address/src/{address.ts,sector.ts,names.ts,syllables.ts,address.edge.test.ts}` + this session log.

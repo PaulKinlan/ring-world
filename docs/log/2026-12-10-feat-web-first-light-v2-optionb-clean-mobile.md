@@ -1,7 +1,7 @@
 # Session Log: Web First Light v2 — Option B Glass-Bay Exclusion, Overflow-Safe `ts0` Wrap, Zero-`!important` Ref-Counted CSS & Mobile Tap-Target Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-first-light-v2-optionb-clean-mobile`
 - **Scope (`5` files, strictly `apps/web/src/first-light/**` + this new log):**
   - `apps/web/src/first-light/sequence.ts`

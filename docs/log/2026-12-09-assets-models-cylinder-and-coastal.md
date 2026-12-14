@@ -1,6 +1,6 @@
 # 2026-12-09 — Publish O'Neill Cylinder & Coastal Packed GLBs into `assets/models/` (`18` Models)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-cylinder-and-coastal`
 - **Scope:** Strictly additive asset publish in `assets/models/` + session log (zero edits to `packages/core`, `packages/render/`, `tools/models/`, or `pnpm-lock.yaml`).
 

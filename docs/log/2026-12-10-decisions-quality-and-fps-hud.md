@@ -1,6 +1,6 @@
 # 2026-12-10 — Record accepted quality tiers and core Options FPS HUD decisions
 
-- **Tool / Model:** Antigravity coordinator (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity coordinator
 - **Refs:** `#4603`, `#4604`
 
 ## What changed

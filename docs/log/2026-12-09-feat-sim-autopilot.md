@@ -1,6 +1,6 @@
 # 2026-12-09 — Deterministic Terrain-Following Cruise, Waypoint Intercept & O'Neill Interior Corridor Autopilot (`packages/sim/src/autopilot/`, `#331`, `#2219`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

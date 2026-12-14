@@ -1,7 +1,7 @@
 # M3–M5 Web Coordinators, Render Bridges, Audio & Stores Guards
 
 Date: 2026-12-09
-Agent: `[antigravity hydrogen-l-tf-high]`
+Agent: `[antigravity]`
 Branch: `antigravity/fix-web-m3-m5-bridges-guards`
 
 ## Scope

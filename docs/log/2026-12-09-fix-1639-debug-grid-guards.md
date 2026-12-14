@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1639 (`render/debug` eager-`select()` horizon div-by-zero, `clip.w`/`normalize` guards, view cleanup & sync pipeline fallback)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), worker `contracts`
+- **Tool:** Antigravity, worker `contracts`
 - **Issue:** `#1639`
 - **Branch:** `antigravity/fix-1639-debug-grid-guards`
 

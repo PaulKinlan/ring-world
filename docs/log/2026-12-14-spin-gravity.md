@@ -1,6 +1,6 @@
 # Exact spin gravity audit and integration (#6004)
 
-Tool: fleet GPT-6.3 Astra. The sim port (#4567) already landed `world.spin`, `setSpin`, the capsule midpoint frame and substantial craft/transit plumbing. Compared these paths with decision `2026-12-10-spin-gravity-exact-rotating-frame` for #6004.
+Tool: fleet. The sim port (#4567) already landed `world.spin`, `setSpin`, the capsule midpoint frame and substantial craft/transit plumbing. Compared these paths with decision `2026-12-10-spin-gravity-exact-rotating-frame` for #6004.
 
 - End caps are geometry, not an on/off switch for rotation. Sim gravity, microgravity and deflection queries now use the core frame at signed height, including its axis clearance. The velocity-only helper is a compatibility readout, not another force. Stopping spin removes the centrifugal and Coriolis terms, not path curvature.
 - Removed traversal feel's scaled gravity from the airborne integrator. Short hops now release upward momentum once, and free falls retain the world's actual acceleration. Elevated decks and gliders map local tangential speed back to hull arc. Craft uses the same frame within its flight envelope. Glide reach uses the planned spinward ground speed.

@@ -1,6 +1,6 @@
 # Log: 2026-12-09 — `web-flag-hub-flag` (`#1413`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Task:** `docs/tasks/web-flag-hub-flag.md` (`#1413`, Wave-23, `?flags=flag-hub`)
 - **Branch:** `antigravity/feat-web-flag-hub`
 

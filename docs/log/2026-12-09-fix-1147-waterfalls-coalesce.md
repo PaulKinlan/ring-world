@@ -1,6 +1,6 @@
 # 2026-12-09 — `waterfalls`: depthless `sharedColorPass` TBDR coalescing (`#1147`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1147-waterfalls-coalesce`
 **Issue:** `#1147` (`Refs #736`)
 

@@ -1,7 +1,7 @@
 # Session Log — M5 Shelter Hearth Render Pass Polish (`?flags=shelter-hearth`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-shelter-hearth-polish`
 - **Scope:** `packages/render/src/shelter-hearth/{types.ts,shelter-hearth.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`6` files total; zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`).
 

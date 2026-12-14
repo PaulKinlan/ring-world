@@ -1,7 +1,7 @@
 # Session Log: Procedural `pagoda-belvedere` & `tidal-lock-gate` Generators
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-pagoda-lock`
 
 ## Summary

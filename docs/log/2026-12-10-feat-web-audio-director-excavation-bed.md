@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live M5 `excavation-bed` (27th AudioWorklet) into `?flags=audio-director` (15th Live Worklet)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-director-excavation-bed`
 
 ## What changed

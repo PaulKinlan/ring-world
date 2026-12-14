@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live M3 `cave-drip` (28th AudioWorklet) into `?flags=audio-director` (16th Live Worklet)
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-audio` swarm builder)
+- **Author:** `[antigravity]` (`m2-audio` swarm builder)
 - **Branch:** `antigravity/feat-web-audio-director-cave-drip`
 - **Issue:** `Refs #178`
 

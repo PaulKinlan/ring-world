@@ -1,6 +1,6 @@
 # 2026-12-09 — `web-system-space-flag` (`#1411`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1411`
 - **Branch:** `antigravity/feat-web-system-space-flag`
 - **Status:** Ready for review (`#1397` `sim-system-space`, `#1400` `ui-universe-chart`, and `#1405` `render-system-space` all landed on `main`; `mirror.ts` removed and `attachSystemSpaceRenderBridge` wired into `apps/web/src/workers/render.ts`).

@@ -1,7 +1,7 @@
 # Collector Rate-Limit LRU Eviction, IP Fallback Quota & Stream/Header Hygiene (`#4763`)
 
 - **Date:** 2026-12-10
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** Closes `#4763` (`fix(collector): replace rate-limit .clear() reset with LRU eviction, add IP fallback quota & harden stream/header errors`)
 - **Branch:** `antigravity/fix-4763-collector-rate-limit-hygiene`
 

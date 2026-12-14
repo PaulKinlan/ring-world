@@ -1,6 +1,6 @@
 # 2026-12-09 — In-Browser WebMCP (`?flags=webmcp`, Lens 4 Phase 1B)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-web-webmcp`
 
 ## Summary

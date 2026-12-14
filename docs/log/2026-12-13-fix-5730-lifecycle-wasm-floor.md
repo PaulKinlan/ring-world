@@ -1,6 +1,6 @@
 # 2026-12-13 · Fix `main-red` live WASM count floor in `tools/bench` (`#5730`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Issue:** `Closes #5730` (`main-red` introduced on `origin/main` `c810c6a2f` / PR `#5688`)
 - **Branch:** `antigravity/fix-5730-lifecycle-wasm-floor`
 

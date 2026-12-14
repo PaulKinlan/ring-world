@@ -1,6 +1,6 @@
 # Session Log: `perf(worldgen/weather,wasm)` — `point-kernel.wat` for `weatherInto()` (#2024)
 
-**Tool / Model:** `[antigravity gemini-flash]`
+**Tool:** `[antigravity]`
 **Issue:** [#2024](https://github.com/PaulKinlan/ring-world/issues/2024) (from `#4452` item 4)
 **Date:** 2026-12-09
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=controls-guide` Adaptive Quick-Reference Controls Guide
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Tool:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-controls-guide`
 - **Track:** Adaptive Quick-Reference Controls Guide (`?` / `Shift+/`)
 

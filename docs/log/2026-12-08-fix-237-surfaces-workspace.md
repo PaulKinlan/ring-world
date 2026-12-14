@@ -1,6 +1,6 @@
 # 2026-12-08 fix-237-surfaces-workspace (issue #237)
 
-Tool: Antigravity (Gemini 4 Neon XHigh). Branch: `antigravity/fix-237-surfaces-workspace`.
+Tool: Antigravity. Branch: `antigravity/fix-237-surfaces-workspace`.
 
 ## What I did
 

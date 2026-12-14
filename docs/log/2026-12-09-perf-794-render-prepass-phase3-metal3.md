@@ -1,6 +1,6 @@
 # Perf: `gpu.prepass` Phase 3/4 Apple Metal 3 Optimization (`#794`, `#736`, `#2280`)
 
-**Agent:** Antigravity (`render-post`, `hydrogen-l-tf-high`)  
+**Agent:** Antigravity (`render-post`)  
 **Branch:** `antigravity/perf-794-render-prepass-phase3-metal3`  
 **Scope (`owns`):** `packages/render/src/trees/pass.ts`, `packages/render/src/trees/lifecycle.test.ts`, `packages/render/src/water/tiles.ts`, `packages/render/src/water/water.wgsl`, `packages/render/src/water/pass.ts`, `packages/render/src/water/pass.test.ts`, `packages/render/src/water/prepass.test.ts` (zero edits to `terrain/`, `reflections/`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows/**`).
 

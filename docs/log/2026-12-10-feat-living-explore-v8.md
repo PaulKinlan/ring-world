@@ -1,6 +1,6 @@
 # 2026-12-10 — Living Explore v8: 73 Zero-HUD Spectacles, 26-Generator & Option B Parity, Clean View & Forced-Colors Hygiene
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-living-explore-v8`
 **Owned files:** `apps/web/src/living-explore/{habitat.ts,compose.ts,boot.ts,living-explore.test.ts,living-explore.browser.test.ts}`, `docs/log/2026-12-10-feat-living-explore-v8.md`
 

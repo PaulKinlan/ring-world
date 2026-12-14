@@ -1,6 +1,6 @@
 # Work Log: Wire Sidekicks Together Behind `?flags=sidekick` (`#4881`)
 
-- **Author:** `[antigravity gemini-4-neon-high]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Task:** `docs/tasks/web-sidekick-integration.md` (Wave 21 Finale, `#4881`, Design 39)
 - **Branch:** `antigravity/feat-4881-web-sidekick-integration`

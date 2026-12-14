@@ -1,6 +1,6 @@
 # 2026-12-10: Milestone PR #125 — 151+ Showcase Wave Batch #3 (`glacier-crevasse-chime-arch`, `dune-glass-sundial-sanctuary`, `cloud-spire-barometer-tower`, `zenith-counterweight-anchor`)
 
-**Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Author:** `[antigravity]` (`scale-specs`)
 
 ## What was built
 

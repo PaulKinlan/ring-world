@@ -1,6 +1,6 @@
 # 2026-12-11: web-follow-migration (#4948, idea G8 Follow the migration)
 
-Claude Code (Fable 5.2), thread "Build follow the migration".
+Claude Code, thread "Build follow the migration".
 
 ## What was built
 

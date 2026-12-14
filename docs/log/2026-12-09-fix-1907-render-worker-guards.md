@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `render/worker` message, tick & teardown lifecycle (#1907)
 
-- **Agent:** `antigravity gemini-4-neon` (`@water-border`)
+- **Agent:** `antigravity` (`@water-border`)
 - **Issue:** `#1907`
 - **Branch:** `antigravity/fix-1907-render-worker-guards`
 

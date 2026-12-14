@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `living-explore` Right-Rail Collision: Reserve `Tools /` (`.aw-p-tool-dock`) & `Cruise | Lock` (`.aw-iv2-pill`) Heights in `.aw-panel.aw-p-perf-hud` `max-height`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-perf-hud-right-rail-overlap`
 
 ## Problem

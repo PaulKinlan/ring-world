@@ -1,6 +1,6 @@
 # 2026-12-09 — gpu.shadows PR 2/2: TreeShadowCaster activeCascadeMask, workgroup histogram & zero-trig vsShadow (#736, #1067, #1198)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

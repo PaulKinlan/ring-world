@@ -1,6 +1,6 @@
 # 2026-12-08 fix #463: move ShaderDebugPass before resolve/post
 
-Tool and model: Antigravity (`[antigravity claude-fable-5.2-high]`).
+Tool and model: Antigravity (`[antigravity]`).
 Branch: `antigravity/fix-463-shader-debug-order` (`PR #464`). Issue: #463.
 
 ## Status

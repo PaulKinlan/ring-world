@@ -1,6 +1,6 @@
 # 2026-12-10 — Bundled Cockpit HUDs Hardening (`apps/web/src/{rim-scanner,boost-router,spin-horizon}/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-cockpit-huds-hardening`
 - **Scope:** `apps/web/src/rim-scanner/{profiler,ui,boot,scanner.test}.ts`, `apps/web/src/boost-router/{model,ui,boot,model.test}.ts`, `apps/web/src/spin-horizon/{telemetry,ui,boot,telemetry.test}.ts` + this log.
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Refs #736: Water Surface & Prepass (`water.wgsl`) Apple Metal 3 `shader-f16` Varyings, TBDR Bandwidth & ALU Optimization
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-736-water-metal3-f16-vgpr`
 - **Issue:** `Refs #736`
 

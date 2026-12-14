@@ -1,6 +1,6 @@
 # 2026-12-08: Camera-priority cancellable terrain tile queue and look-ahead prefetch (#212)
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issue:** `#212`
 - **Branch:** `antigravity/feat-212-terrain-priority-queue`
 

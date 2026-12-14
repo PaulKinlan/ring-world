@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1836` (`@arcward/worldgen` lore `ts0` overflow, invalid landmarks/bearing, and unknown light/style/concept fallbacks)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1836`
 - **Branch:** `antigravity/fix-1836-worldgen-lore-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — app-atlas-store (#460): browser-local IndexedDB atlas persistence
 
-Tool/model: Antigravity (`gemini-pro` / `auto`)
+Tool/model: Antigravity (`auto`)
 Issue: `#460` (`[app-atlas-store] Keep the atlas between visits`, spec `docs/tasks/app-atlas-store.md`, M1.6 wave 6)
 Branch: `antigravity/feat-460-app-atlas-store` (off `origin/main` `967009b`)
 

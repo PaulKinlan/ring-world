@@ -1,6 +1,6 @@
 # 2026-12-13 — Bound all 26 unbounded `@arcward/worldgen` WASM linear memories (`#5829`)
 
-Author: `[antigravity gemini-4-hydrogen]`
+Author: `[antigravity]`
 Issue: `#5829`
 
 ## Summary

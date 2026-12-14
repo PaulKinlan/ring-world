@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Bare-`/` Lazy Launchers Hardening (`apps/web/src/skeleton/bare-launchers.ts`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-bare-launchers-hardening`
 
 ## What I did

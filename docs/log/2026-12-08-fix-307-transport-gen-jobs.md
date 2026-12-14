@@ -1,4 +1,4 @@
-# 2026-12-08: fix #307 transport gen-jobs narrowing (Antigravity, `hydrogen-l-tf-xhigh`)
+# 2026-12-08: fix #307 transport gen-jobs narrowing (Antigravity)
 
 Issue: `#307` (`found,bug,size-S`).
 Branch: `antigravity/fix-307-transport-gen-jobs`.

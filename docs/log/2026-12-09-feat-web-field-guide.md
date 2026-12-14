@@ -1,6 +1,6 @@
 # 2026-12-09 — Live Naturalist & Astrophysics Field Guide (`?flags=field-guide`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-web-field-guide`
 - **Scope:** Strictly 6 new files inside `apps/web/src/field-guide/**`, `apps/web/src/flags/field-guide.ts`, and this log (zero edits to `flag-hub/`, `sound-mixer/`, `soaring-hud/`, `webmcp/`, `habitat-telemetry/`, `ring-atlas/`, `shared-edits/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — TreePass discard-free equal-depth lit pipelines, per-band variant masks, and `foliage.wgsl` ALU cuts
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Refs: `#794`, `#736`
 
 ## Summary

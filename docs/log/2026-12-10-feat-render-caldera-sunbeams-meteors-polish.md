@@ -1,6 +1,6 @@
 # 2026-12-10 — Polish `caldera-glow`, `arch-sunbeams`, and `meteor-shower` Render Passes
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-caldera-sunbeams-meteors-polish`
 
 ## Summary

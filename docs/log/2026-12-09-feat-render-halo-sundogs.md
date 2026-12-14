@@ -1,6 +1,6 @@
 # 2026-12-09 — 22° Solar Ice Halo, Twin Prismatic Parhelia Sun Dogs & Upper Tangent Arc (`?flags=halo-sundogs`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-halo-sundogs`
 - **Flag & Order:** `?flags=halo-sundogs`, unused `PASS_ORDER.clouds + 50` (`360`, strictly after `anticrepuscular-rays` `359` and strictly before `PASS_ORDER.resolve` `800`).
 

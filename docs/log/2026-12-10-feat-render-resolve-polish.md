@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M3/M6 Core Temporal Resolve (TAA) Render Pass Polish (`packages/render/src/resolve/**`)
 
-- **Agent:** Antigravity (`gemini-4-neon`), `bank-lip`
+- **Agent:** Antigravity, `bank-lip`
 - **Branch:** `antigravity/feat-render-resolve-polish`
 
 ## What changed

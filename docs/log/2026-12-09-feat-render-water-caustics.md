@@ -1,6 +1,6 @@
 # 2026-12-09 — Shallow-Lagoon Sunlit Caustic Lattice Shimmer (`?flags=water-caustics`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-water-caustics`
 - **Scope:** Strictly inside `packages/render/src/water-caustics/**` + this log (`6` brand-new files; zero edits to `packages/core`, `water/`, `coastal-surf/`, `reef-shoals/`, `sky-rainbow/`, `alpine-spindrift/`, or `pnpm-lock.yaml`).
 

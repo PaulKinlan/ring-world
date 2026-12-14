@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1700: `sim/markings` sequence saturation, replay, ring-lifecycle & surface guards
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Issue:** #1700
 - **Branch:** `antigravity/fix-1700-sim-markings-guards`
 

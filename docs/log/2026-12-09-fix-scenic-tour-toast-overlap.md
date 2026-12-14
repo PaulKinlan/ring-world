@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=scenic-tour` Bar Overlap over Fly-Mode `.aw-toast` & Audio Captions
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent / Model:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-scenic-tour-toast-overlap`
 
 ## What I Found Live on Chrome Apple Metal 3

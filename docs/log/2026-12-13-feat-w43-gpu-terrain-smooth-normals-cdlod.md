@@ -1,7 +1,7 @@
 # 2026-12-13 — `feat(render/terrain)`: C¹ Smooth Height-Tile Normals & Curvature-Biased CDLOD (`#5857`, Wave 43-C)
 
 - **Issue:** `#5857`
-- **Agent / Model:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Agent / Model:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/feat-5857-terrain-smooth-normals-cdlod` (cut from `origin/main` `72f81bc7e`, merged through `43450832f`)
 - **Design / Decision:** `docs/decisions/2026-12-13-waves-43-45-bench-logic-and-organic-geometry.md`, `docs/design/74-logic-bench-runner-and-organic-geometry.md`
 

@@ -1,6 +1,6 @@
 # #2047 CI Speedup Batch 3: `@arcward/web` Non-Flag Browser Tests & `skeleton` Flake Fix
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-09
 - **Refs:** `#2047`, `#2246`
 - **Branch:** `antigravity/perf-2047-web-nonflag-browser-tests`

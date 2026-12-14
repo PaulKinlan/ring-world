@@ -1,6 +1,6 @@
 # 2026-12-11 — `#5228` High-detail procedural fauna meshes v2 (`render-fauna-meshes-v2`)
 
-**Tool / model:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+**Tool:** `[antigravity]` (`worldgen-terrain`)
 **Issue:** `#5228` (`Closes #5228`)
 **Branch:** `antigravity/feat-5228-fauna-meshes-v2`
 **Owns:** `packages/render/src/fauna/{types.ts,meshes.ts,fauna.test.ts}`

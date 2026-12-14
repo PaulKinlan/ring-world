@@ -1,6 +1,6 @@
 # 2026-12-10: Smart `pnpm check` browser filtering & concurrent shared Chromium pre-warm
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-check-smart-browser-filter`
 - **Task:** Dev-flow DX speedup (`tools/check/src/run-check.ts`, following `#11884` audit & `#11886` greenlight)
 

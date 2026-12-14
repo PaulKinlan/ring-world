@@ -1,7 +1,7 @@
 # WebAssembly Spatial Proximity & Acoustic Resonance Kernel for `packages/sim/src/echo-stones`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/perf-wasm-sim-echo-stones-kernel`
 - **Base:** `origin/main` (`0d5dcfc2`)
 

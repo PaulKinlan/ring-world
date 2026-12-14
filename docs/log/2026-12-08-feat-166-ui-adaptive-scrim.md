@@ -1,6 +1,6 @@
 # 2026-12-08 — Adaptive luminance HUD scrim (`#166`)
 
-- **Agent:** Antigravity (`light` / `hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity (`light` / previous model)
 - **Branch:** `antigravity/feat-166-ui-adaptive-scrim`
 - **Issue:** Refs `#166` (implements `ui-adaptive-scrim` adaptive HUD scrim behind `?flags=ui-adaptive-scrim`; keeps `#166` open for the follow-up HTML-in-canvas callout milestone)
 - **Spec:** `PR #772` (`docs/tasks/ui-adaptive-scrim.md`, open for Paul/planning review)

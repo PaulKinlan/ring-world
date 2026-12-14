@@ -1,6 +1,6 @@
 # 2026-12-09 — Remote MCP v6: 16th Tool `compare_world_generators` & 3rd Resource Template `arcward://world/{ringKey}/expedition-brief`
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-mcp-v6-compare-and-brief`
 **Owned scope:** `apps/collector/src/mcp/{compare-brief,compare-brief.test,types,tools,resources-prompts,mcp.test,mcp-v4.test,resources-prompts.test}.ts`, `docs/log/2026-12-09-feat-mcp-v6-compare-and-brief.md`
 

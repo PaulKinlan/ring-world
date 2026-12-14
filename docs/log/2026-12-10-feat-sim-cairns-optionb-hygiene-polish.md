@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/cairns` Option B Glass-Bay Exclusion, Overflow-Safe Wrapping & Cooldown/Provider Hardening
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-cairns-optionb-hygiene-polish`
 - **Scope:** `packages/sim/src/cairns/{option-b.ts,phrases.ts,log.ts,state.ts,public.ts,cairns.test.ts}` + this log (`7` files, zero edits to `packages/core`, `packages/sim/src/index.ts`, `apps/web/`, prior logs, or `pnpm-lock.yaml`).
 

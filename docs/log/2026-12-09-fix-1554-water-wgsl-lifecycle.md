@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix WaterPass WGSL eager-select inverseSqrt(0) UB, normalize NaN & internalSize guards, and standalone beginRenderPass view leaks (#1554)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1554
 - **Branch:** `antigravity/fix-1554-water-wgsl-lifecycle`
 

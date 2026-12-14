@@ -1,6 +1,6 @@
 # 2026-12-09 — Widen `glacial-icecap-v1` Foreground Nunatak Massif Shoulders
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issue:** `Refs #2219` (visual polish from live Apple Metal 3 check `#3832`)
 - **Branch:** `antigravity/fix-worldgen-glacial-nunatak-shoulders`
 

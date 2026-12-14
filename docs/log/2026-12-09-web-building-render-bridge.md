@@ -1,7 +1,7 @@
 # Log: Wire `?flags=building` `render-bridge.ts` MessagePort Streaming into Live `BuildingPass` (#1717)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1717` (follow-up from `#4092`, auto-discovered cleanly via `#1644` `render-bridge-glob` with zero edits to `apps/web/src/workers/render.ts`)
 - **Branch:** `antigravity/feat-web-building-render-bridge`
 

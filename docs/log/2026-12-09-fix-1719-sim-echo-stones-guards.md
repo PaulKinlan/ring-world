@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1719`: Guard `sim/echo-stones` snapshot `nextSeq`, replay capacity & null-ring / flag reset
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world` swarm builder)
+- **Tool:** `[antigravity]` (`m2-world` swarm builder)
 - **Issue:** `#1719`
 - **Branch:** `antigravity/fix-1719-sim-echo-stones-guards`
 - **Owned files touched:**

@@ -1,7 +1,7 @@
 # Session Log: Sunlit Turquoise Reef & Atoll Gliding Sea Turtles (`?flags=lagoon-turtles`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-lagoon-turtles`
 - **Scope:** Strictly inside `packages/render/src/lagoon-turtles/**` + this log (zero edits to `packages/core`, `lagoon-manta/`, `reef-jellyfish/`, `reef-shoals/`, `ocean-dolphins/`, other render passes, or `pnpm-lock.yaml`).
 

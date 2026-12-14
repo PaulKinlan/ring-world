@@ -1,6 +1,6 @@
 # 2026-12-08: Migrate `apps/collector` remaining timing test onto `measureBudget` (`Refs #1039`)
 
-- **Agent:** `antigravity gemini-4-neon-xhigh` (`render-terrain` swarm worker)
+- **Agent:** `antigravity` (`render-terrain` swarm worker)
 - **Issue:** `#1039` (`apps/collector` slice)
 - **Branch:** `antigravity/test-1039-collector-perfkit`
 

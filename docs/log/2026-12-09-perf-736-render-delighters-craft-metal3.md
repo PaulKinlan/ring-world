@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 optimization and hardening for `SkyDelightersPass` and `CraftPass` (`#736`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-render-delighters-craft-metal3` (from `origin/main` at `46dd4bba`)
 - **Ref:** `Refs #736`
 - **Conflict guard:** `packages/render/src/craft/pass.browser.test.ts` intentionally left untouched (owned by open PR `#2106`). Zero edits to `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`.

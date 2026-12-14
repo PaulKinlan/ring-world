@@ -1,6 +1,6 @@
 # 2026-12-13: perf re-measure after the audit, and a real-players filter (#5921)
 
-Tool: Claude Code (Opus 5.5), Paul's project thread "Fix the performance audit findings".
+Tool: Claude Code, Paul's project thread "Fix the performance audit findings".
 
 ## Starting point
 

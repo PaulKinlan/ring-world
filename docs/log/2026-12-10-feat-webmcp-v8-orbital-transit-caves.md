@@ -1,7 +1,7 @@
 # Log: WebMCP v8 — M6 Orbital Launch Planner & M3/M4 Transit/Caves Explorer (`18 -> 20` Tools)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-webmcp-v8-orbital-transit-caves`
 - **Scope:** Strictly `apps/web/src/webmcp/{orbital-transit-caves,types,tools,webmcp.test,webmcp.browser.test}.ts` + this log file (zero edits to `apps/web/src/webmcp/boot.ts`, `pill-layout.browser.test.ts`, `apps/web/src/flags/webmcp.ts`, `packages/core`, or `pnpm-lock.yaml`; zero new HUD pills; cold-boot-diet safe).
 

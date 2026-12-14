@@ -1,6 +1,6 @@
 # 2026-12-10 — Batch-Publish 8 Wave 700 Procedural 3D Runtime GLBs (`49 -> 57` models)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-wave700-batch`
 - **Scope:** Strictly `assets/models/**` (updated `manifest.json` + 8 model folders with `.glb` & `SOURCE.md`) + this log file (zero edits to generators, `packages/**`, or `pnpm-lock.yaml`).
 

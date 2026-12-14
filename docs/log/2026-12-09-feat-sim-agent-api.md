@@ -1,6 +1,6 @@
 # 2026-12-09 — Add pure-CPU MCP & WebMCP agent perception, local grid, and autopilot (`@arcward/sim` Phase 1A)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-sim-agent-api`
 - **Scope (`packages/sim/src/agent-api/**` + generated `packages/sim/src/index.ts` + log; zero `packages/core` or lockfile edits):**
   - `packages/sim/src/agent-api/types.ts` — shared deterministic interfaces, closed surface/radar/actorKind enums, and rate/size bounds (`AGENT_API_VERSION`, `WEBMCP_FLAG`, `AgentSurroundings`, `AgentLocalGrid`, `AgentAutopilotState`, `AgentScoutCandidate`).

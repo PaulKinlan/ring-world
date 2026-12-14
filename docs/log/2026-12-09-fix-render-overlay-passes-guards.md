@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `render/{system-space,micro-life,signal-cairns}`: WGSL `safeAtan2`/clamps, `NaN` `radiusM`/extreme `ts0`, strict `[0, 1)` wrap, `0`-target fallback & isolated GPU teardown
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-render-overlay-passes-guards`
 
 ## Summary of Changes

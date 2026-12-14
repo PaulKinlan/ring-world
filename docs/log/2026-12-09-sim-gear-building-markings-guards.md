@@ -1,6 +1,6 @@
 # Session log: harden `sim/{gear,building,markings}` guards & serialization (`2026-12-09`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-sim-gear-building-markings-guards`
 - **Issue / Refs:** `Refs #172, #1370, #1422, #1522, #1539, #1700, #1714, #1726`
 

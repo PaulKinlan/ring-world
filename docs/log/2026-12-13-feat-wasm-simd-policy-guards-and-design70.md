@@ -1,6 +1,6 @@
 # 2026-12-13 — WASM SIMD Policy: Static Relaxed-SIMD Guard, No-SIMD Fallback + Edge-Case Parity Gate, and Design 70 Section 2.6
 
-Tool / model: Antigravity (Gemini)
+Tool / model: Antigravity
 
 ## What changed
 

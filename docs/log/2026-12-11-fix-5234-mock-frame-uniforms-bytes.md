@@ -1,6 +1,6 @@
 # 2026-12-11 — `#5234` Replace hardcoded 528-byte mock frame uniform buffers with `FRAME_UNIFORMS_BYTES`
 
-**Tool / model:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+**Tool:** `[antigravity]` (`worldgen-terrain`)
 **Issue:** `#5234` (`Closes #5234`)
 **Branch:** `antigravity/fix-5234-mock-frame-uniforms-bytes`
 

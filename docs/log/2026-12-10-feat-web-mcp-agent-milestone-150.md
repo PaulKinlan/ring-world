@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #150: Core `@arcward/web` WebMCP, MCP-Connect & Agent-Explorer Hardening
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-web-mcp-agent-milestone-150`
 - **Scope (`100%` disjoint):** `apps/web/src/webmcp/**`, `apps/web/src/mcp-connect/**`, `apps/web/src/agent-explorer/**`
 

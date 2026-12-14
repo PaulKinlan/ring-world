@@ -1,7 +1,7 @@
 # 2026-12-13: Fix #5813 — Separate Sidekick Status Polling Rate Limit From Writes
 
 - **Issue:** [#5813](https://github.com/PaulKinlan/ring-world/issues/5813) (`bug`, `size-S`, `found`)
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/fix-5813-sidekick-status-rate-limit`
 - **Owns:**
   - `apps/collector/src/sidekick-do/route.ts`

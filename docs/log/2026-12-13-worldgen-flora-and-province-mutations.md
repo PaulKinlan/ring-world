@@ -1,6 +1,6 @@
 # 2026-12-13 · `worldgen-flora-and-province-mutations` (#5673)
 
-- **Owner:** `[antigravity collector-auth gemini-4-neon]`
+- **Owner:** `[antigravity collector-auth]`
 - **Branch:** `antigravity/feat-5673-worldgen-flora-province-mutations`
 - **PR:** `#5686` (`Closes #5673`)
 - **Spec:** `docs/tasks/worldgen-flora-and-province-mutations.md`, `docs/design/72-spore-procedural-uniqueness-and-world-experiences.md` (§4.1–§4.2)

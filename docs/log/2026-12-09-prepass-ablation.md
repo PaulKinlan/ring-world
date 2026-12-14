@@ -1,6 +1,6 @@
 # Log: `gpu.prepass` Apple Metal 3 Participant Ablation (`Refs #794`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/docs-prepass-ablation`
 - **Issue:** `Refs #794` (follow-ups `#1632`, `#1633`)

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #1969: `@arcward/web` `survey-callouts/boot` Guards
 
-- **Agent / Model:** `m2-craft` (`antigravity gemini-4-neon`)
+- **Agent / Model:** `m2-craft` (`antigravity`)
 - **Issue:** `#1969`
 - **Branch:** `antigravity/fix-1969-web-survey-callouts-guards`
 - **Scope:** Strictly `apps/web/src/survey-callouts/{boot.ts,boot.test.ts}` + this session log.

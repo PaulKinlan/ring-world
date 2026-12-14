@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `packages/audio/src/workbench.test.ts` for `#2101` `core/` dir
 
-Agent: Antigravity (`render-taa`, `hydrogen-l-tf-high`)
+Agent: Antigravity (`render-taa`)
 Branch: `antigravity/fix-audio-workbench-core-dir` (from `origin/main@12d125ad`, Refs `#1844`)
 
 ## Cause & Fix

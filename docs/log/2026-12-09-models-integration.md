@@ -1,6 +1,6 @@
 # 2026-12-09 — #1116: Models integration (`?flags=models`)
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Task:** `docs/tasks/models-integration.md` (Wave 17, M2)
 - **Issue:** `#1116`
 - **Branch:** `antigravity/feat-1116-models-integration` (PR #1211)
