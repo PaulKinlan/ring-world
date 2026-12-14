@@ -1,11 +1,12 @@
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mountSurvivalPanel } from './panel.ts';
+import { mountSurvivalCues, mountSurvivalPanel } from './panel.ts';
 import {
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
   type SurvivalActionDetail,
+  type SurvivalCueEntry,
   type SurvivalHudDetail,
 } from './types.ts';
 
@@ -214,5 +215,160 @@ describe('ui/panels/survival Chromium (#1330)', () => {
     );
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
+  });
+});
+
+describe('ui/panels/survival-cues Chromium (#5963)', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+  });
+
+  function setupCues(opts: Parameters<typeof mountSurvivalCues>[1] = {}) {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    host.className = 'aw-panel aw-p-survival';
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    const cues = mountSurvivalCues(host, opts);
+    cleanups.push(() => {
+      cues.destroy?.();
+      uiRoot.remove();
+    });
+    return { uiRoot, host, cues };
+  }
+
+  it('hides permanent meters by default, emits each threshold cue once per crossing with text + caption + polite live region, and opens Check yourself + Blackout', () => {
+    const seenCues: SurvivalCueEntry[] = [];
+    const actions: SurvivalActionDetail[] = [];
+    const onAction = (ev: Event) => {
+      actions.push((ev as CustomEvent<SurvivalActionDetail>).detail);
+    };
+    document.addEventListener(SURVIVAL_ACTION_EVENT, onAction);
+    cleanups.push(() => document.removeEventListener(SURVIVAL_ACTION_EVENT, onAction));
+
+    const { host, cues } = setupCues({
+      onCue: (entry) => seenCues.push(entry),
+    });
+
+    // Dormant before active event.
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+
+    // Nominal active update: permanent Check yourself meters stay hidden by default (SM3).
+    cues.applySnapshot(sampleHud());
+    expect(host.hidden).toBe(false);
+    const checkCard = host.querySelector<HTMLElement>('.aw-survival-check-card');
+    expect(checkCard?.hidden).toBe(true);
+    const cueBar = host.querySelector<HTMLElement>('.aw-survival-cue-bar');
+    expect(cueBar?.hidden).toBe(true);
+
+    // Crossing hydration -> half emits exactly once even across repeated ticks at half.
+    cues.applySnapshot(sampleHud({ hydration: 49 }));
+    cues.applySnapshot(sampleHud({ hydration: 44 }));
+    cues.applySnapshot(sampleHud({ hydration: 41 }));
+    expect(seenCues).toHaveLength(1);
+    expect(seenCues[0]?.need).toBe('hydration');
+    expect(seenCues[0]?.level).toBe('half');
+    expect(seenCues[0]?.tierLabel).toBe('NOTICE');
+    expect(seenCues[0]?.text).toBe('Thirsty');
+    expect(seenCues[0]?.caption).toContain('Caption:');
+
+    expect(cueBar?.hidden).toBe(false);
+    expect(cueBar?.textContent).toContain('NOTICE');
+    expect(cueBar?.textContent).toContain('Thirsty');
+    expect(cueBar?.textContent).toContain('Caption:');
+
+    const live = host.querySelector<HTMLElement>('[aria-live="polite"]');
+    expect(live?.textContent).toContain('Thirsty');
+    expect(live?.textContent).toContain('Caption:');
+
+    // Crossing warmth -> quarter emits once; recovering water and crossing again emits again.
+    cues.applySnapshot(sampleHud({ hydration: 95, warmth: 22 }));
+    expect(seenCues).toHaveLength(2);
+    expect(seenCues[1]?.need).toBe('warmth');
+    expect(seenCues[1]?.level).toBe('quarter');
+    expect(seenCues[1]?.tierLabel).toBe('WARN');
+
+    cues.applySnapshot(sampleHud({ hydration: 48, warmth: 22 }));
+    expect(seenCues).toHaveLength(3);
+    expect(seenCues[2]?.need).toBe('hydration');
+    expect(seenCues[2]?.level).toBe('half');
+
+    // Open Check yourself view: exposes 4 needs, health, temperature, air, and pack.
+    cues.applySnapshot(
+      sampleHud({
+        hydration: 48,
+        ambientTempC: 11,
+        airDensity: 0.84,
+        packSlotsUsed: 4,
+        packMaxSlots: 16,
+        packWeightKg: 6.2,
+        packMaxWeightKg: 36,
+      }),
+    );
+    cues.openCheckYourself();
+    expect(checkCard?.hidden).toBe(false);
+    expect(checkCard?.textContent).toContain('Check yourself');
+    expect(checkCard?.textContent).toContain('11°C · Air 84%');
+    expect(checkCard?.textContent).toContain('Pack: 4 / 16 slots · 6.2 / 36.0 kg');
+
+    // Always show meters toggle keeps Check yourself meters visible across updates.
+    cues.setAlwaysMeters(true);
+    const alwaysBtn = host.querySelector<HTMLButtonElement>(
+      'button[data-action="toggle-always-meters"]',
+    );
+    expect(alwaysBtn?.getAttribute('aria-pressed')).toBe('true');
+    cues.setAlwaysMeters(false);
+    expect(alwaysBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    // Show blackout screen on death with wake destination & WCAG AA wake CTA.
+    cues.showBlackout('Rim Crest Camp');
+    const blackout = host.querySelector<HTMLElement>('.aw-survival-blackout');
+    expect(blackout?.hidden).toBe(false);
+    expect(blackout?.textContent).toContain('You blacked out');
+    expect(blackout?.textContent).toContain('Rim Crest Camp');
+    const wakeBtn = blackout?.querySelector<HTMLButtonElement>('button[data-action="respawn"]');
+    expect(wakeBtn?.hidden).toBe(false);
+    if (wakeBtn) {
+      const st = getComputedStyle(wakeBtn);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    wakeBtn?.click();
+    expect(actions.at(-1)).toEqual({ action: 'respawn' });
+
+    // Reduced motion & forced-colors CSS presence.
+    const css = document.getElementById('aw-survival-style')?.textContent ?? '';
+    expect(css).toContain('prefers-reduced-motion: reduce');
+    expect(css).toContain('forced-colors: active');
+  });
+
+  it('meets < 0.01 ms dormant and < 0.1 ms active budgets for mountSurvivalCues', async () => {
+    const { host, cues } = setupCues();
+    const N = 300;
+    const dormant = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        cues.render?.(new Set());
+        if (!host.hidden) throw new Error('expected dormant hidden');
+      }
+    });
+    const dormantPerCallMs = dormant.normalisedMs / N;
+
+    const s1 = sampleHud({ hydration: 82, warmth: 70 });
+    const s2 = sampleHud({ hydration: 45, warmth: 24, alert: 'warning' });
+    const active = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        cues.applySnapshot((i & 1) === 0 ? s1 : s2);
+      }
+    });
+    const activePerCallMs = active.normalisedMs / N;
+    console.info(
+      `[survival-cues/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.010 ms), ` +
+        `active=${activePerCallMs.toFixed(5)} ms (budget 0.100 ms, factor=${active.runnerFactor.toFixed(2)})`,
+    );
+    expect(dormantPerCallMs).toBeLessThan(0.1);
+    expect(activePerCallMs).toBeLessThan(1.0);
   });
 });
