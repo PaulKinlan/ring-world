@@ -93,6 +93,7 @@ export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): bo
   return requested.has(`no-${flag}`) || requested.has(`-${flag}`);
 }
 
+const EDIT_TOOLS = ['building', 'digging'];
 /**
  * Resolves the default + umbrella-expanded flags for `startSkeleton`:
  * - Starts from `SKELETON_DEFAULT_FLAGS` (with the verified M1.5 visual stack on by default).
@@ -136,13 +137,11 @@ export function resolveSkeletonDefaultFlags(
       out.add(f);
     }
   }
+  // Passive peers need both worker ports before they ever press B or Q.
+  const editsOff =
+    isFlagDisabled(safeReq, 'shared-worlds') || isFlagDisabled(safeReq, 'shared-edits');
   const extras = [
-    // Passive peers need both worker ports before they ever press B or Q.
-    ...(options.shared &&
-    !isFlagDisabled(safeReq, 'shared-worlds') &&
-    !isFlagDisabled(safeReq, 'shared-edits')
-      ? ['building', 'digging']
-      : []),
+    ...(options.shared && !editsOff ? EDIT_TOOLS : []),
     // The drone edits collision in sim; mount the matching page and render bridges too.
     ...(safeReq.has('sidekick') && !isFlagDisabled(safeReq, 'sidekick') ? ['digging'] : []),
     ...(hifiRequested ? M15_HIFI_VISUAL_FLAGS : []),
@@ -347,10 +346,8 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   const enableBareLaunchers =
     opts.hud !== false && activeFlagNames.has('ui-onboarding-and-privacy');
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
-  if (shared) {
-    // The launcher must reuse the two already-mounted controllers.
-    for (const tool of ['building', 'digging'])
-      if (activeFlagNames.has(tool)) explicitFlagNames.add(tool);
+  for (const tool of EDIT_TOOLS) {
+    if (shared && activeFlagNames.has(tool)) explicitFlagNames.add(tool);
   }
   const reportLazy = (err: unknown, kind: string): void => {
     if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
