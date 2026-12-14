@@ -176,6 +176,7 @@ export function mountReportPanel(opts: ReportPanelOptions): ReportPanel {
     send.disabled = false;
     status.textContent = outcome.message;
     if (outcome.ok) {
+      renderTargets();
       send.hidden = true;
       cancel.textContent = 'Close';
       cancel.focus();
