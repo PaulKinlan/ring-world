@@ -1,4 +1,30 @@
-import type { BenchQuality, RingClass, RingOverrides, RingPos, WorldGeneratorId } from '@arcward/core';
+import type { BenchQuality } from '../types.ts';
+
+/** Supported Arcward ring classes (`@arcward/core` `RingClass` mirror for Layer-8 tooling). */
+export type GalleryRingClass = 'small' | 'tuned' | 'great' | 'orbital' | 'bishop';
+
+/** Supported world generators (`@arcward/core` `WorldGeneratorId` mirror for Layer-8 tooling). */
+export type GalleryWorldGeneratorId =
+  | 'ring-v1'
+  | 'oneill-habitat-v1'
+  | 'oneill-banded-v1'
+  | 'topopolis-v1';
+
+export type GalleryLightKind = 'squares' | 'orbital' | 'artificial';
+export type GalleryRingEnds = 'rim' | 'caps';
+
+export interface GalleryRingOverrides {
+  readonly ringClass?: GalleryRingClass;
+  readonly radiusM?: number;
+  readonly widthM?: number;
+  readonly light?: GalleryLightKind;
+  readonly dayLengthS?: number;
+  readonly gravityG?: number;
+  readonly oceanFraction?: number;
+  readonly ends?: GalleryRingEnds;
+  readonly bands?: number;
+  readonly generator?: GalleryWorldGeneratorId;
+}
 
 /** Schema version for the deterministic reference gallery manifest and JSON reports. */
 export const GALLERY_SCHEMA_VERSION = 1;
@@ -35,12 +61,13 @@ export type GalleryCaptureMode = 'software' | 'hardware';
  * Camera framing and units specification for a gallery shot.
  *
  * Units & precedence:
- * - `canonicalAddress` parses through `@arcward/address` (`t`, `look`, `alt`, `class`, `generator`, `flags`).
- * - `terrainVersion` comes from `RingSpecOptions` / `?terrainVersion=1|2` (`1` omitted from RingSpec).
+ * - `canonicalAddress` matches `@arcward/address` canonical order (`t`, `look`, `alt`, `class`,
+ *   `radius`, `width`, `light`, `day`, `g`, `ocean`, `ends`, `bands`, `generator`, `flags`).
+ * - `terrainVersion` comes from `?terrainVersion=1|2` (`1` omitted from canonical URL).
  * - `yawDeg` uses Arcward left-handed horizontal convention (`0° = +s`, `90° = +u`), wrapped `[0, 360)`.
  * - `pitchDeg` is degrees clamped to `[-90, 90]`.
  * - `altM` is height in metres according to `heightMode` (`above-terrain` or `ring-datum`).
- * - `fovDeg` defaults to `80°` (`APP_DEFAULT_FOV_DEG`) unless overridden on the entry.
+ * - `fovDeg` defaults to `80°` unless overridden on the entry.
  */
 export interface GalleryCameraSpec {
   readonly sector: string;
@@ -66,15 +93,17 @@ export interface GalleryFeatureExpectation {
  */
 export interface GalleryExpectation {
   readonly ringKey: string;
-  readonly ringClass: RingClass;
-  readonly generator: WorldGeneratorId;
+  readonly ringClass: GalleryRingClass;
+  readonly generator: GalleryWorldGeneratorId;
   readonly terrainVersion: 1 | 2;
   readonly minTerrainHeightM?: number;
   readonly maxTerrainHeightM?: number;
+  readonly expectedTerrainHeightM: number;
   readonly provinceStyle?: string;
   readonly waterExpected?: boolean;
   readonly submergedExpected?: boolean;
-  readonly featureNear?: GalleryFeatureExpectation;
+  readonly expectedWaterDepthM?: number;
+  readonly featureNear?: GalleryFeatureExpectation & { readonly actualDistanceM: number };
   readonly frameTargetRegion: 'center' | 'upper-band' | 'lower-ground' | 'horizon';
   readonly dynamicMotionNote?: string;
 }
@@ -100,9 +129,9 @@ export interface GalleryEntry {
   readonly subsets: readonly GallerySubset[];
   readonly canonicalAddress: string;
   readonly playableUrl: string;
-  readonly generator: WorldGeneratorId;
+  readonly generator: GalleryWorldGeneratorId;
   readonly terrainVersion: 1 | 2;
-  readonly overrides: RingOverrides;
+  readonly overrides: GalleryRingOverrides;
   readonly clock: { readonly t: number; readonly season?: string };
   readonly quality: BenchQuality;
   readonly flags: readonly string[];
@@ -130,29 +159,28 @@ export interface GalleryResolvedFeature {
   readonly kind: 'cave-mouth' | 'cave-sinkhole' | 'hero-landmark';
   readonly distanceM: number;
   readonly bearingDeg: number;
-  readonly targetHeightM: number;
 }
 
-/** Deterministic world & camera facts computed offline from `@arcward/{address,ringspec,worldgen}`. */
+/** Deterministic world & camera facts resolved from canonical entry URL + optional live runtime data. */
 export interface GalleryResolvedFacts {
   readonly entryId: string;
   readonly canonicalRoundTrip: string;
   readonly ringKey: string;
   readonly specFingerprint: string;
-  readonly ringClass: RingClass;
-  readonly generator: WorldGeneratorId;
+  readonly ringClass: GalleryRingClass;
+  readonly generator: GalleryWorldGeneratorId;
   readonly terrainVersion: 1 | 2;
-  readonly circumferenceM: number;
-  readonly widthM: number;
-  readonly pos: RingPos;
+  readonly sector: string;
+  readonly xKm: number;
+  readonly yKm: number;
+  readonly lookDeg: readonly [number, number];
   readonly lookRad: readonly [number, number];
-  readonly cameraEyeHeightM: number;
+  readonly cameraAltM: number;
   readonly terrainHeightM: number;
   readonly provinceStyle: string;
   readonly waterDepthM: number;
   readonly hasWater: boolean;
-  readonly nearestCave?: GalleryResolvedFeature;
-  readonly nearestLandmark?: GalleryResolvedFeature;
+  readonly nearestFeature?: GalleryResolvedFeature;
 }
 
 export interface GalleryDriftMismatch {
