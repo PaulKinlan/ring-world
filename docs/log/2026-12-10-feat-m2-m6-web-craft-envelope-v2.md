@@ -1,6 +1,6 @@
 # M2/M6 Web Craft Flight-Envelope Event Bridge & O'Neill Safe Touchdown Guard (`apps/web/src/craft/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m2-m6-web-craft-envelope-v2`
 - **Refs:** `#331`, `#2219`, `#1411` (M2/M6 Web Craft Envelope v2 `#4872`)

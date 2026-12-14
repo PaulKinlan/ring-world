@@ -1,7 +1,6 @@
 // Parametric O'Neill cylinder end-cap geometry, reference presets (32 km Continuous/Banded, 50 km Deep, 500 km Topopolis),
 // and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A, #4855).
 import {
-  type AxialLine,
   CIRC_QUANTUM_M,
   CYLINDER_CIRC_QUANTUM_M,
   type CylinderLightSource,
@@ -10,7 +9,10 @@ import {
   type RingEnds,
   type RingSpec,
 } from '@arcward/core';
+import { type CylinderDayClock, cylinderDayClock, cylinderSourcesFor } from '@arcward/ringspec';
 import type { SkyCameraSetup } from './geometry.ts';
+
+export { type CylinderDayClock, cylinderDayClock };
 
 /** Feature flag enabling the O'Neill cylinder Option A renderer & switcher (`?flags=oneill-cylinder`). */
 export const ONEILL_CYLINDER_FLAG = 'oneill-cylinder';
@@ -95,75 +97,6 @@ export function isOneillWindowStrip(
   const f = floorMod(sNorm, 1);
   const p = floorMod(f * pairs, 1);
   return p >= 0.5;
-}
-
-/** A cylinder's day: the clock its light sources run on, taken from its base ring spec. */
-export interface CylinderDayClock {
-  /** Seconds in one day, > 0. */
-  readonly dayLengthS: number;
-  /** Day fraction at `timeS = 0`, in [0, 1). */
-  readonly phase: number;
-}
-
-/**
- * Day clock of a ring spec for its cylinder sources: the orbital or artificial scheme's own
- * `dayLengthS` and `phase`, otherwise (squares) one spin `rotationS` from phase 0. A scheme's
- * `phase` is in radians (the light package reads it as `phase / 2 pi` of a day), while a source's
- * `phase` is a day fraction, so the clock divides by `2 pi` and wraps into `[0, 1)`.
- */
-export function cylinderDayClock(base: RingSpec): CylinderDayClock {
-  const light = base.light;
-  if (light.kind === 'orbital') {
-    return { dayLengthS: light.orbit.dayLengthS, phase: floorMod(light.orbit.phase / TWO_PI, 1) };
-  }
-  if (light.kind === 'artificial') {
-    return {
-      dayLengthS: light.artificial.dayLengthS,
-      phase: floorMod(light.artificial.phase / TWO_PI, 1),
-    };
-  }
-  return { dayLengthS: base.rotationS, phase: 0 };
-}
-
-/** Wall irradiance, W/m^2, that an axial lamp gives at full output (about one solar constant). */
-const AXIAL_LAMP_WALL_IRRADIANCE_W_M2 = 1_000;
-
-/** Largest beam tilt from a window's normal for 45 degree mirrors, radians. */
-const MIRROR_45_MAX_TILT_RAD = Math.PI / 4;
-
-/**
- * Sources of a closed cylinder of radius `radiusM` whose circumferential strip count is `bands`:
- * with window strips (`bands >= 2`) the star enters through them, redirected by 45 degree mirrors;
- * continuous land (`bands < 2`) has no window to admit the star, so it is lit by one axial lamp.
- * `axialLineIrradiance` gives `powerWPerM / (2 pi R)` at the wall, so `powerWPerM = E * 2 pi R`
- * for a full-output wall irradiance `E`. A lamp built from several axial strips is one line
- * source of the combined power, because the model has no circumferential structure to a lamp.
- * Strip counts follow `windowBandPairCount`: an odd `bands` n means n pairs, 2n strips.
- */
-function cylinderSourcesFor(
-  radiusM: number,
-  clock: CylinderDayClock,
-  bands: number,
-): readonly CylinderLightSource[] {
-  const pairs = windowBandPairCount({ ends: 'caps', bands });
-  if (pairs >= 1) {
-    return [
-      {
-        kind: 'sun-through-windows',
-        bands: 2 * pairs,
-        dayLengthS: clock.dayLengthS,
-        phase: clock.phase,
-        maxTiltRad: MIRROR_45_MAX_TILT_RAD,
-      },
-    ];
-  }
-  const lamp: AxialLine = {
-    kind: 'axial-line',
-    powerWPerM: AXIAL_LAMP_WALL_IRRADIANCE_W_M2 * TWO_PI * radiusM,
-    dayLengthS: clock.dayLengthS,
-    phase: clock.phase,
-  };
-  return [lamp];
 }
 
 export type OneillCylinderPresetId =

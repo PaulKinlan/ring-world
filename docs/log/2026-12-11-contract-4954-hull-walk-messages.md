@@ -1,6 +1,6 @@
 # 2026-12-11 — `contract-hull-walk-messages`: Additive worker message contract for G10 Hull Walk (Refs #4954)
 
-- **Tool / model:** `[antigravity render-taa]` (gemini-4-neon-high)
+- **Tool:** `[antigravity render-taa]`
 - **Refs:** `#4954` (`web-hull-walk`), `#4952` (`sim-hull-walk`), `#4953` (`render-hull`), `docs/design/60-the-hull-walk.md`
 - **Branch:** `antigravity/contract-4954-hull-walk-messages`
 - **Label:** `contract` (strictly additive `packages/core` change; zero breaking edits to existing message or contract types)

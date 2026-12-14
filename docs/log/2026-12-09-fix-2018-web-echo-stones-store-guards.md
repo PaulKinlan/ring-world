@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #2018: `@arcward/web` `echo-stones/store` Guards
 
-- **Agent / Model:** `m2-craft` (`antigravity gemini-4-neon`)
+- **Agent / Model:** `m2-craft` (`antigravity`)
 - **Issue:** `#2018`
 - **Branch:** `antigravity/fix-2018-web-echo-stones-store-guards`
 - **Scope:** Strictly `apps/web/src/echo-stones/{store.ts,store.test.ts}` + this session log (100% disjoint from PR #1888's `boot.{ts,test.ts}`).

@@ -1,7 +1,7 @@
 # Session Log: Metal 3 X-Ray Optimization of `gorge-spraybows`, `upper-sprites`, `snow-squalls`, and `caldera-glow`
 
 - **Date:** 2026-12-09
-- **Tool / Model:** Antigravity (`render-sky`, Gemini Flash-Next)
+- **Tool:** Antigravity (`render-sky`, previous model)
 - **Branch:** `antigravity/perf-736-render-gorge-upper-snow-caldera-metal3`
 - **Issue:** `#736`
 

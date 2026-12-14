@@ -1,6 +1,6 @@
 # 2026-12-09: Deterministic `MessagePort` sync in `apps/web/src/building/render-bridge.test.ts` (`#3549`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-3549-render-bridge-test-flake` (branched from `origin/main` at `eb53a8d81`)
 - **Closes:** `#3549`
 

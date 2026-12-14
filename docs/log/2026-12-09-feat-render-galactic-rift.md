@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Nocturnal Galactic Plane Star-Cloud Band & Dark Interstellar Dust Rift (`?flags=galactic-rift`)
 
-**Agent:** `terrain-fix` (`[antigravity gemini-4-neon]`)
+**Agent:** `terrain-fix` (`[antigravity]`)
 **Branch:** `antigravity/feat-render-galactic-rift`
 **Flag:** `?flags=galactic-rift` (off by default; zero impact on default path)
 **Pass order:** `GALACTIC_RIFT_PASS_ORDER = PASS_ORDER.clouds + 72` (`382`, unused)

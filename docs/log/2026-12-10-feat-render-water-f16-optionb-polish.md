@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Milestone `#130` Core Bare-`/` Water Render Pass Polish (`packages/render/src/water/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent / Model:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-water-polish`
 - **Scope:** Strictly inside `packages/render/src/water/**` (`water.wgsl`, `pass.ts`, `tiles.ts`, `synthetic.ts`, `pass.test.ts`, `pass.browser.test.ts`) + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other render pass, prior logs, or `pnpm-lock.yaml`.
 

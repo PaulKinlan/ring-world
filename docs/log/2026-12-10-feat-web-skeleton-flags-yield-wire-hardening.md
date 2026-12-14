@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Web Skeleton `flags.ts`, `frame-yield.ts` & `wire.ts` Hardening (`apps/web/src/skeleton/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-skeleton-flags-yield-wire-hardening`
 
 ## What I did

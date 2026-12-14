@@ -1,6 +1,6 @@
 # 2026-12-08: Fix render/post GPU lifecycle leaks, idle bloom VRAM, and non-finite guards (#698)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #698  
 **Branch:** `antigravity/fix-698-render-post-guards`
 

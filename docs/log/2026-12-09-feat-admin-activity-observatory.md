@@ -1,6 +1,6 @@
 # 2026-12-09 — Admin Live AI-Agent & Multiplayer Activity Observatory (`/admin/api/activity` & `/admin#activity`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-admin-activity-observatory`
 **Owned scope:** `apps/collector/src/routes/admin-activity.ts`, `apps/collector/src/routes/admin-activity.test.ts`, `apps/collector/src/routes/admin.ts`, `apps/collector/src/routes/admin-api.ts`, `apps/collector/src/routes/admin-page.ts`, `apps/collector/src/routes/admin-page.test.ts`, `docs/ops/admin.md`, `docs/log/2026-12-09-feat-admin-activity-observatory.md`
 

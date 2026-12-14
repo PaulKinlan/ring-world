@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `guards.test.ts` `sweepCapsule` CI wall-clock flake (`#690`)
 
-- **Agent / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Agent / Model:** Antigravity
 - **Branch:** `antigravity/fix-690-volume-guards-timing`
 - **Issue:** `#690`
 

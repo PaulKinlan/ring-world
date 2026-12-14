@@ -1,6 +1,6 @@
 # 2026-12-09 — Audio Workbench M3–M6 (`#1550`)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was built
 

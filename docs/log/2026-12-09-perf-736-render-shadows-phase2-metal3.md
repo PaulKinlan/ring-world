@@ -1,6 +1,6 @@
 # 2026-12-09 — `ShadowsPass` Phase 2 on Apple Metal 3: `ContactShadowPass` convex ray fast path & `shadowAt` 4x gather PCF (`Refs #736, #2280`)
 
-Tool / model: `[antigravity hydrogen-l-tf-high]`
+Tool / model: `[antigravity]`
 Branch: `antigravity/perf-736-render-shadows-phase2-metal3`
 
 ## Scope

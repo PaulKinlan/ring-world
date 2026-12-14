@@ -1,6 +1,6 @@
 # 2026-12-10 — Wind Ribbons Pass Polish (`packages/render/src/wind-ribbons/**`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Tool:** `antigravity` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-wind-ribbons-polish`
 - **Scope:** `packages/render/src/wind-ribbons/{wind-ribbons.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`docs/log/2026-12-10-feat-render-wind-ribbons-polish.md`)
 

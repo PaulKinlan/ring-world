@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Option B Window-Strip Transparency in WaterPass
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-water-oneill-windows`
 - **Scope (`7` files strictly inside `packages/render/src/water/**` + log; zero edits to `packages/core`, `terrain/`, `sky/`, `waterfalls/`, or `pnpm-lock.yaml`):**
   - `packages/render/src/water/water.wgsl` — Extended `WaterParams` (`112 B -> 128 B`, 8× `vec4<f32>`) with `oneillWindow = (bandPairs, bandPairs / C, camBandPhase, 0)` and `@location(5) oneillBandPhase: f32` interpolated continuously across triangles (`water.oneillWindow.z + ds * water.oneillWindow.y`). In both `fsPrepass` and `fs`, fragments with `water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5` discard cleanly so O'Neill Option B transparent window strips (recessed at `-8 m < 0 m` sea level in `oneill-banded-v1`) never flood with opaque water and let `HifiSkyPass`'s 45° external solar mirrors & deep-space stars shine straight through. Strictly uniform scalar zero-branch (`water.oneillWindow.x == 0.0`) on all open rings & Option A cylinders (zero extra pipeline permutations, bit-exact open-ring output).

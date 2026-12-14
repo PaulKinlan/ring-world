@@ -1,6 +1,6 @@
 # Session log — Issue #1941: `packages/sim/src/craft/` WAT/WASM RK2 flight physics & boost/drag kernel
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-sim-craft-wasm`
 - **Issue:** `Closes #1941`

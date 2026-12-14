@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunbaked Desert Dust Devils & Windblown Sand-Crest Veils (`?flags=sand-devils`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-sand-devils`
 - **Scope:** Strictly 6 brand-new files inside `packages/render/src/sand-devils/**` + this log file (zero edits to `packages/core`, other render passes, or `pnpm-lock.yaml`).
 

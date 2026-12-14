@@ -1,6 +1,6 @@
 # 2026-12-13 — Scrubbed, Rate-Limited Live-Presence WebSocket Telemetry (`Closes #5507`)
 
-Author: `[antigravity gemini-flash]`
+Author: `[antigravity]`
 
 ## Summary
 

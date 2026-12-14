@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Milestone #130: Harden `ring-picker`, `mode`, and `controls-hint` UI panels
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ui-ringpicker-mode-hints-milestone-130`
 - **Scope:** `packages/ui/src/panels/{ring-picker,mode,controls-hint}/**` (`12` code/test files + this log)
 

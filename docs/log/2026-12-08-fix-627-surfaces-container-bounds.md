@@ -1,6 +1,6 @@
 # 2026-12-08 — Harden KTX2 and PNG container bounds checks in `tools/surfaces` (`#627`)
 
-Tool / model: Antigravity (`gemini-4-neon`), swarm worker `waterfalls`.
+Tool / model: Antigravity, swarm worker `waterfalls`.
 Issue: `#627` (`bug(tool-surfaces): parseKtx2 lacks KVD/64-bit level bounds checks and PNG encoder/validator accepts 0x0 or truncated IHDR`)
 Branch: `antigravity/fix-627-surfaces-container-bounds`
 Scope: `tools/surfaces/{ktx2.ts,png.ts,pack.test.ts}` and `docs/log/2026-12-08-fix-627-surfaces-container-bounds.md`.

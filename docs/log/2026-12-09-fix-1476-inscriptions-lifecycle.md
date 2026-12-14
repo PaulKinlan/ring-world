@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix InscriptionPass re-init brick/VRAM leak, stale prepass normalRoughness, view cleanup, WGSL normalize NaNs, and collinear OBB basis (#1476)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1476
 - **Branch:** `antigravity/fix-1476-inscriptions-lifecycle`
 

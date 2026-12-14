@@ -1,6 +1,6 @@
 # M3/M5 Web Digging Option B Glass Guard, Salvage-Yield Bridge & Capture-Phase Escape Guard (`apps/web/src/digging/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m3-m5-web-digging-v2`
 - **Refs:** `#1329`, `#331`, `#2219` (M3/M5 Web Digging v2 `#4823`)

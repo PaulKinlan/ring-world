@@ -1,6 +1,6 @@
 # 2026-12-10: Bundle all 24 AudioWorklet loaders via `?worker&url` (`#4780`)
 
-Tool: Antigravity (`gemini-flash`). Issue: `#4780`. PR: `#4782`.
+Tool: Antigravity. Issue: `#4780`. PR: `#4782`.
 
 ## Root cause
 

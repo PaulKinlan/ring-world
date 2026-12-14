@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#3023` item #1 (`admin-activity` & `admin-page` strict ring-key validation)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Issue:** Refs `#3023` (completes item #1 `#2970` in `apps/collector/src/routes/{admin-activity,admin-page}.ts` — canonical `/w/` URLs and forced-colors `.filter-group button[aria-pressed="true"]` are already live on `main`; this tightens `VALID_RING_KEY_RE` to reject `..` and `:`, matching `tools/logs` PR `#3293`)
 - **Branch:** `antigravity/fix-3023-admin-activity-ring-key`
 

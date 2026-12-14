@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire `?flags=boost-overdrive` (#2829, #2834) & `?flags=starship-docks` (#2827) in `@arcward/web`
 
-- **Agent / Model:** Antigravity (`player-controller`, model `hydrogen-l-tf-high`)
+- **Agent / Model:** Antigravity (`player-controller`, model previous model)
 - **Branch:** `antigravity/feat-web-wire-boost-overdrive-and-starship-docks-flags`
 - **Owned files (`7` total):**
   - `apps/web/src/flags/starship-docks.ts`

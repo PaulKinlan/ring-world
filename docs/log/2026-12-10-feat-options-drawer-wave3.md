@@ -1,6 +1,6 @@
 # 2026-12-10 — Unified Options Drawer Wave 3: Ring-Native Travel Mechanics & Ring Travel Pack (`#173`, `#2219`)
 
-**Tool / Model:** `[antigravity gemini-4-neon-high]` (`@light`)
+**Tool:** `[antigravity]` (`@light`)
 **Branch:** `antigravity/feat-options-drawer-wave3`
 **Refs:** `#173`, `#2219`, decision `2026-12-09-graduate-flags-to-core-with-options`
 

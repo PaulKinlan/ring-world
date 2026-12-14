@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(ui/panels): harden final 5 core HUD panels for forced-colors, reduced-motion, focus-visible & ref-counted styles` (`#1955`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft` worker, `0` Mac GPU held)
+- **Tool:** `antigravity` (`ui-craft` worker, `0` Mac GPU held)
 - **Branch:** `antigravity/fix-ui-core-hud-a11y` (from `origin/main@46ababa3`)
 - **Task:** `#1955` (completing `38/38` `@arcward/ui` panel High Contrast / Reduced Motion / `:focus-visible` / ref-counted `<style>` parity)
 

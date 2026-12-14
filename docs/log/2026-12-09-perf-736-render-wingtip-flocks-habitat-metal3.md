@@ -1,7 +1,7 @@
 # Session Log: Metal 3 GPU Optimization for WingtipTrails, SkyFlocks, and HabitatLights
 
 - **Date:** 2026-12-09
-- **Agent:** `antigravity gemini-4-neon-high` (`render-post`)
+- **Agent:** `antigravity` (`render-post`)
 - **Branch:** `antigravity/perf-736-render-wingtip-flocks-habitat-metal3`
 - **Tracking:** `Refs #736, #2280`
 - **Scope:** Strictly `packages/render/src/{wingtip-trails,sky-flocks,habitat-lights}/{*.wgsl,pass.ts,pass.test.ts}` plus this log (`0` edits to `placement.ts`, `mesh.ts`, `wasm/`, `packages/core`, `index.ts`, `public.ts`, or lockfiles).

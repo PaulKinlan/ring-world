@@ -1,6 +1,6 @@
 # 2026-12-11: MIDI keyboards as an input source (task input-midi, #4908)
 
-Claude Code (Fable 5.2), thread "Build MIDI and flight stick support". Idea W7, design 47.
+Claude Code, thread "Build MIDI and flight stick support". Idea W7, design 47.
 Pull request #5047.
 
 ## What was built

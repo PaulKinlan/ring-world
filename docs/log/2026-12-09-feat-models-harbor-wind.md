@@ -1,7 +1,7 @@
 # Session Log: Procedural `harbor-pier` & `alpine-turbine` Generators
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-harbor-wind`
 
 ## Summary

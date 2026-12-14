@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Field Gear, Torch & Shelter Beacon v3 (`apps/web/src/gear/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m5-web-gear-v3`
 - **Tracking:** `Refs #1472`, `Refs #1439`, `Refs #2219`, `Refs #331` (board `#5220`)
 - **Owned files touched:** `apps/web/src/gear/biome-tuning.ts`, `apps/web/src/gear/bridge.ts`, `apps/web/src/gear/index.ts`, `apps/web/src/gear/gear.test.ts`, `apps/web/src/gear/gear.browser.test.ts`, `docs/log/2026-12-10-feat-m5-web-gear-v3.md` (zero edits to `apps/web/src/flags/`, `packages/core`, `packages/ui/`, `packages/sim/`, or `pnpm-lock.yaml`).

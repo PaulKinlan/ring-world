@@ -1,6 +1,6 @@
 # 2026-12-10 — Sound Mixer v9 (`apps/web/src/sound-mixer/**`: Live `obsidian-steppe` Telemetry Chip, Generator Layer Parity & Case-Insensitive Defaulted Option B)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sound-mixer-v9`
 - **Scope:** Strictly `apps/web/src/sound-mixer/{model.ts,boot.ts,sound-mixer.test.ts,sound-mixer.browser.test.ts}` + this log file.
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — `#2282` `?flags=waypoints` Azimuth Compass Strip, Curated Landmarks & `Shift+M` Pins (`Closes #2282`)
 
-**Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+**Tool:** Antigravity
 **Branch:** `antigravity/feat-2282-ring-waypoints-and-compass`
 **Issue:** `#2282` (`Closes #2282`)
 

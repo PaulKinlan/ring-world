@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix Flight Telemetry Deck & Craft Slipstream Live HUD Overlaps
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-flight-deck-and-slipstream-hud`
 - **Scope:** `apps/web/src/flight-deck/{ui.ts,telemetry.ts,flight-deck.test.ts}`, `apps/web/src/craft-slipstream/{boot.ts,slipstream.test.ts}`, `docs/log/2026-12-09-fix-flight-deck-and-slipstream-hud.md`
 

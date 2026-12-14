@@ -1,6 +1,6 @@
 # 2026-12-09 — 19th Procedural AudioWorklet: O'Neill Cylinder & Megastructure Spatial Acoustics (`packages/audio/src/cylinder-resonance/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-cylinder-resonance`
 **Scope:** `packages/audio/src/cylinder-resonance/**`, `packages/audio/src/{index.ts,workbench.test.ts,worklets.test.ts}`, `docs/log/2026-12-09-feat-audio-cylinder-resonance.md`
 

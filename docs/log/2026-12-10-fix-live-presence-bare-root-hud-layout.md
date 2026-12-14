@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Bare-`/` `.aw-live-presence` HUD Collision with Wider `.aw-p-share` & `.aw-p-compass`
 
-Tool/model: `[antigravity gemini-4-neon]` (swarm worker `contracts`).
+Tool/model: `[antigravity]` (swarm worker `contracts`).
 
 ## What changed
 

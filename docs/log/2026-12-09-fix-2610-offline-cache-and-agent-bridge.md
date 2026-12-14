@@ -1,6 +1,6 @@
 # Log — 2026-12-09 — Fix #2610 offline-cache Escape hygiene & RegionShardDO hibernation / bounds
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/fix-2610-offline-cache-and-agent-bridge`
 - **Closes:** `#2610`
 

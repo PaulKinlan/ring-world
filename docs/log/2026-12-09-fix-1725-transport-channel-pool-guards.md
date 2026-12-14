@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1725` (`transport`: cross-realm thenables & re-entrant `close()` in `Channel`, `JobPool`/`serveJobs` teardown & job ID guards)
 
-- **Agent:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Agent:** `antigravity` (`@waterfalls`)
 - **Issue:** `#1725`
 - **Branch:** `antigravity/fix-1725-transport-channel-pool-guards`
 

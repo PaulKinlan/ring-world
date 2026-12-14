@@ -1,6 +1,6 @@
 # Log: 2026-12-09 Apple Metal 3 Audit & WGSL Optimization of `vegetation-look` (`Refs #736, #162`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-736-vegetation-look`
 
 ## What Was Audited & Changed

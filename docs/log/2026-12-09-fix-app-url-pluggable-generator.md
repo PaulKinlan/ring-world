@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire `?gen=<generator-id>` URL Parameter to `RingOverrides.generator` in `apps/web/src/app.ts`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-app-url-pluggable-generator`
 - **Files changed (`apps/web/src/app.ts`, `apps/web/src/app.test.ts` + log):**
   - `apps/web/src/app.ts`

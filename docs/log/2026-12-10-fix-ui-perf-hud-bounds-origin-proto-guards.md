@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(ui/perf-hud): cap FrameRing capacity & Float32 overflow, bound MetricStore keys & guard own-property quality / http(s) origins
 
-Tool/model: `antigravity gemini-4-neon` (`m2-world`)
+Tool/model: `antigravity` (`m2-world`)
 
 ## What was found
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Publish `salar-prism-pavilion`, `tepui-sky-bridge`, `fjord-cable-station`, `volcanic-forge-vent` Runtime GLBs (`45 -> 49` models)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-salar-fjord`
 - **Scope:** Strictly `assets/models/{manifest.json,ruin/salar-prism-pavilion/**,station/tepui-sky-bridge/**,station/fjord-cable-station/**,station/volcanic-forge-vent/**}` + this log file (zero edits to generators, `packages/**`, or `pnpm-lock.yaml`).
 

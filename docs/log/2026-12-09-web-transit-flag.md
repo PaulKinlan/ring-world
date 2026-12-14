@@ -1,6 +1,6 @@
 # Session log: web-transit-flag (`#1355`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm worker `render-sky`)
+- **Tool:** Antigravity (swarm worker `render-sky`)
 - **Task:** `docs/tasks/web-transit-flag.md` (`#1355`, Wave M4-A `?flags=transit`)
 - **Branch:** `antigravity/feat-web-transit-flag`
 

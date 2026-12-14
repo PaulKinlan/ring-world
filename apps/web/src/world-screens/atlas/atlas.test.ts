@@ -9,8 +9,10 @@ import {
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import type { WorldScreenTransferFrame } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../../app.ts';
 import flag, { WORLD_SCREENS_FLAG } from '../../flags/web-world-screen-atlas.ts';
 import { resolveBridgePathForPortMessage } from '../../workers/render-bridges-lazy.ts';
+import { attachWorldScreens } from '../boot.ts';
 import {
   attachWorldScreensRenderBridge,
   isWorldScreensPortMessage,
@@ -262,5 +264,117 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
 
     dispatchPort({ type: 'clear' });
     expect(destroyed).toHaveBeenCalledTimes(4);
+  });
+
+  it('defers style injection, transit scan, and closed-atlas binding when attachWorldScreens uses deferHeavyInit (#6239)', async () => {
+    const appendedHead: unknown[] = [];
+    const atlasAttrs = new Map<string, string>();
+    const atlasEl = {
+      tagName: 'DIALOG',
+      open: false,
+      style: {},
+      parentNode: null,
+      nextSibling: null,
+      setAttribute: (k: string, v: string) => atlasAttrs.set(k, String(v)),
+      getAttribute: (k: string) => atlasAttrs.get(k) ?? null,
+      hasAttribute: (k: string) => atlasAttrs.has(k),
+      removeAttribute: (k: string) => atlasAttrs.delete(k),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      remove: () => {},
+      contains: () => false,
+    } as unknown as HTMLElement;
+    const fakeDoc = {
+      head: {
+        appendChild: (node: unknown) => {
+          appendedHead.push(node);
+          return node;
+        },
+      },
+      body: { appendChild: () => {} },
+      documentElement: { classList: { contains: () => false }, appendChild: () => {} },
+      defaultView: null,
+      querySelector: () => null,
+      createElement: () => {
+        const attrs = new Map<string, string>();
+        return {
+          style: {},
+          setAttribute: (k: string, v: string) => attrs.set(k, String(v)),
+          getAttribute: (k: string) => attrs.get(k) ?? null,
+          hasAttribute: (k: string) => attrs.has(k),
+          removeAttribute: (k: string) => attrs.delete(k),
+          remove: () => {},
+        };
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as Document;
+
+    const fakeApp = {
+      spec,
+      fovDeg: 80,
+      flags: ['transit', 'world-screens'],
+      readLiveView: () => ({ pos: { ts0: 0, s: 10, u: 0, h: 12 }, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 10, u: 0, h: 12 },
+        look: [0, 0] as const,
+        timeS: 0,
+      }),
+      onRingChange: () => () => {},
+      exitPointerLock: () => {},
+    } as unknown as Pick<
+      App,
+      'spec' | 'fovDeg' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'exitPointerLock'
+    > & { readonly flags?: readonly string[] };
+
+    const pendingYields: Array<() => void> = [];
+    const idleJobs: Array<() => void> = [];
+    const boot = attachWorldScreens(fakeApp, {
+      doc: fakeDoc,
+      canvas: null,
+      atlasElement: atlasEl,
+      forcedUnsupported: true,
+      deferHeavyInit: true,
+      yieldFn: () =>
+        new Promise<void>((resolve) => {
+          pendingYields.push(resolve);
+        }),
+      scheduleIdle: (work) => {
+        idleJobs.push(work);
+        return () => {
+          const i = idleJobs.indexOf(work);
+          if (i >= 0) idleJobs.splice(i, 1);
+        };
+      },
+    });
+
+    // Synchronously at attach: 0 styles, 0 cockpit/transit/atlas controllers.
+    expect(appendedHead).toHaveLength(0);
+    expect(boot.getCockpitController()).toBeNull();
+    expect(boot.getTransitBoardController()).toBeNull();
+    expect(boot.getController()).toBeNull();
+    expect(pendingYields).toHaveLength(1);
+
+    // Slice 1: inline style + cockpit controller attach cleanly.
+    pendingYields.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(appendedHead).toHaveLength(1);
+    expect(boot.getCockpitController()).not.toBeNull();
+    expect(boot.getTransitBoardController()).toBeNull();
+    expect(pendingYields).toHaveLength(1);
+
+    // Slice 2: transit controller starts, while closed atlas remains deferred to idle/open.
+    pendingYields.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(boot.getTransitBoardController()).not.toBeNull();
+    expect(boot.getController()).toBeNull();
+    expect(idleJobs).toHaveLength(1);
+
+    // Idle bind attaches atlas controller cleanly.
+    idleJobs.shift()?.();
+    expect(boot.getController()).not.toBeNull();
+    boot.stop();
   });
 });

@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 40 Pillar 1B: Parametric Spline-Kit Modular Fauna Assembler & `FaunaPass` Integration (Closes `#5675`)
 
-Author: `[antigravity gemini-4-neon]` (initial staging) -> `[antigravity gemini-4-neon-high]` (un-mirroring against live `#5671` & `FaunaPass` + Wave 39 `#5648` `@group(3)` skin wiring)
+Author: `[antigravity]` (initial staging) -> `[antigravity]` (un-mirroring against live `#5671` & `FaunaPass` + Wave 39 `#5648` `@group(3)` skin wiring)
 
 ## What changed (Wired into `FaunaPass` Alongside Live `#5671` & `#5648`)
 

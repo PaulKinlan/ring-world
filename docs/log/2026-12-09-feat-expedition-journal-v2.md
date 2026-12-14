@@ -1,6 +1,6 @@
 # 2026-12-09 — Expedition Journal v2 (`?flags=expedition-journal`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Tool:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/feat-expedition-journal-v2`
 - **Scope:** Strictly inside `apps/web/src/expedition-journal/{model,boot,expedition-journal.test,expedition-journal.browser.test}.ts` + this log file (zero edits to `apps/web/src/flags/expedition-journal.ts`, `packages/core`, `packages/ui`, or other HUD modules; cold-boot-diet safe; ZERO new HUD pills; preserves `#2792` exact `.aw-ej-host` pill placement `left: 14px; top: 326px;` and `Alt+Shift+1` shortcut byte-for-byte; 100% backwards-compatible with existing `arcward.journal.v1` `localStorage` payloads).
 

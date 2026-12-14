@@ -1,6 +1,6 @@
 # 2026-12-09 — WAT/WASM Fauna Cull, Body-Plan Bucketing & Instance Packing Kernel (`#1904`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1904` (Refs `#1304`)
 - **Branch:** `antigravity/perf-render-fauna-wasm`
 

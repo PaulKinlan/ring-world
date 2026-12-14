@@ -1,6 +1,6 @@
 # 2026-12-09 — Web Flag Registration for `?flags=traversal-feel` (Refs #331)
 
-- **Tool / model:** Antigravity (`gemini-4-neon`), agent `m2-craft`
+- **Tool:** Antigravity, agent `m2-craft`
 - **Branch:** `antigravity/feat-web-flag-traversal-feel`
 - **Scope:** `apps/web/src/flags/traversal-feel.ts`, `apps/web/src/flags/traversal-feel.test.ts`
 

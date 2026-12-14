@@ -1,6 +1,6 @@
 # 2026-12-10 — M4/M6 Rim-Wall Orographic Condensation Plumes & End-Cap Vapor Cascades (`?flags=rim-wall-plumes`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-rim-wall-plumes`
 - **Flag & Order:** `?flags=rim-wall-plumes`, verified-unused `RIM_WALL_PLUMES_PASS_ORDER = PASS_ORDER.clouds + 3 = 313`
 - **Owns:** `packages/render/src/rim-wall-plumes/**` + this log file

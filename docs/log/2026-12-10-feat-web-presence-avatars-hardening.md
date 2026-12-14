@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/web` Live-Presence, Sky-Arch Presence & Explorer Avatars Hardening
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-web-presence-avatars-hardening`
 - **Scope (`100%` disjoint):** `apps/web/src/avatars/**`, `apps/web/src/presence/**`, `apps/web/src/live-presence/**`
 

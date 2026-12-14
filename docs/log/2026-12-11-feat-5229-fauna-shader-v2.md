@@ -1,6 +1,6 @@
 # 2026-12-11 feat-5229-fauna-shader-v2
 
-Tool: Antigravity (`gemini-4-neon-high`), swarm worker `light`. Task `render-fauna-shader-v2`
+Tool: Antigravity, swarm worker `light`. Task `render-fauna-shader-v2`
 (issue #5229, Paul's accepted Hybrid Fauna Visual Quality Overhaul decision
 `docs/decisions/2026-12-11-fauna-quality-hybrid-and-glb-slot.md`).
 

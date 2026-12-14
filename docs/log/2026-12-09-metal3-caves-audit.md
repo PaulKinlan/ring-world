@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 GPU Audit & Optimization of Cave Passes (`CavesLightingPass` & `UndergroundCavesPass`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-736-caves-lighting`
 - **Issue:** Closes `#2072` (`Refs #736, #1780, #1604`)
 - **Owned files changed:**

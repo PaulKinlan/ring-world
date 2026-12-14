@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-suborbital-chord-drive` PR 1/2 (`packages/sim/src/craft/chord/**`)
 
-- **Tool / model:** `[antigravity gemini-4-neon-xhigh]`
+- **Tool:** `[antigravity]`
 - **Task:** `docs/tasks/sim-suborbital-chord-drive.md` PR 1/2 (`Refs #331`, Milestone M2, behind `?flags=chord-drive`)
 - **Branch:** `antigravity/feat-331-sim-chord-drive-p1`
 

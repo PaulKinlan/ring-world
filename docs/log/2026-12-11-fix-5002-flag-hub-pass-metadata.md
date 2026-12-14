@@ -1,6 +1,6 @@
 # 2026-12-11: Fix Flag Hub `catalog.test.ts` timeout & remove `@arcward/render` import (#5002, Refs #4765)
 
-Agent: Antigravity (`gemini-pro`)
+Agent: Antigravity
 Issue: [#5002](https://github.com/PaulKinlan/ring-world/issues/5002) (`Closes #5002`, `Refs #4765`)
 
 ## Root cause

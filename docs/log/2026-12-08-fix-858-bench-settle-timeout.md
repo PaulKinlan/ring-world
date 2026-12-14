@@ -1,6 +1,6 @@
 # 2026-12-08 — Progress-aware SwiftShader terrain settle timeout (`#858`)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#858` (`test(bench): ref-first-light hits 120s SwiftShader settle timeout (109/112 tiles) under --concurrency=3 CI`)
 - **Branch:** `antigravity/fix-858-bench-settle-timeout`
 

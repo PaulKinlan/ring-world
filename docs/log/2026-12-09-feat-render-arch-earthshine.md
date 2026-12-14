@@ -1,6 +1,6 @@
 # 2026-12-09 — Ring-Arch Opposite-Wall Nocturnal Archlight Sky Bounce (`?flags=arch-earthshine`, `feat-render-arch-earthshine`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-arch-earthshine`
 
 ## Summary

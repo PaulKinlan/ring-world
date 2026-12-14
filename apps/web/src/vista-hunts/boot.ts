@@ -18,6 +18,7 @@ import {
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { scheduleIdleTask } from '../skeleton/frame-yield.ts';
 import {
   judgeVistaPhoto,
   loadVistaBook,
@@ -64,6 +65,11 @@ export interface VistaHuntsDeps {
   whenIdle(work: () => void): () => void;
   /** Called whenever what the card shows has changed. */
   render(view: VistaCardView): void;
+  /**
+   * When true, skips boot-time idle precomputation of open hunts until `activate()` or an
+   * on-demand Photo Mode check runs (used while tucked on bare `/` to eliminate idle LoAFs, #6239).
+   */
+  readonly deferLoadUntilActive?: boolean;
 }
 
 export interface VistaPreparedPhoto {
@@ -73,6 +79,8 @@ export interface VistaPreparedPhoto {
 
 export interface VistaHuntsController {
   readonly view: VistaCardView;
+  /** Starts loading open hunts when constructed with `deferLoadUntilActive: true`. */
+  activate(): void;
   /** Feed each view reading (position, look, game time). */
   onView(view: VistaView): void;
   /** Photo mode opened or closed: its hint follows the camera while it is open. */
@@ -108,6 +116,7 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
   let today = vistaDayIndexOf(deps.now());
   let cancelIdle: (() => void) | null = null;
   let pendingPhoto: VistaPreparedPhoto | null = null;
+  let active = deps.deferLoadUntilActive !== true;
   const guard = new VistaClockGuard();
 
   const current = (): VistaHunt | undefined => hunts.find((h) => h.date === selected);
@@ -135,12 +144,14 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
   /** Works out the open hunts one at a time, today's first, so no frame waits on all seven. */
   const loadHunts = (): void => {
     cancelIdle?.();
+    cancelIdle = null;
     hunts = [];
     selected = '';
     today = vistaDayIndexOf(deps.now());
+    if (!active) return;
     const days = openVistaDays(today);
     const step = (): void => {
-      if (stopped) return;
+      if (stopped || !active) return;
       const day = days.shift();
       if (day === undefined) return;
       try {
@@ -154,6 +165,19 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
       if (days.length > 0) cancelIdle = deps.whenIdle(step);
     };
     cancelIdle = deps.whenIdle(step);
+  };
+
+  const ensureTodayLoaded = (): void => {
+    if (stopped || hunts.length > 0) return;
+    today = vistaDayIndexOf(deps.now());
+    try {
+      const hunt = dailyVistaHunt(ring, today * DAY_MS);
+      hunts.push(hunt);
+      if (selected === '') selected = hunt.date;
+    } catch (err) {
+      obs.error(err, { source: 'vista-hunts.generate' });
+    }
+    publish();
   };
 
   const liveHint = (v: VistaView): void => {
@@ -175,6 +199,11 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
     get view() {
       return view;
     },
+    activate() {
+      if (stopped || active) return;
+      active = true;
+      loadHunts();
+    },
     onView(v) {
       if (stopped) return;
       guard.observe(v.timeS, deps.now());
@@ -182,9 +211,13 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
       if (vistaDayIndexOf(deps.now()) !== today) loadHunts();
       if (photoMode) liveHint(v);
     },
-    setPhotoMode(active) {
-      photoMode = active;
-      const v = active ? deps.readView() : null;
+    setPhotoMode(activeMode) {
+      photoMode = activeMode;
+      if (activeMode && !active) {
+        active = true;
+        loadHunts();
+      }
+      const v = activeMode ? deps.readView() : null;
       if (v) liveHint(v);
     },
     select(date) {
@@ -249,6 +282,7 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
     },
     preparePhoto(v) {
       pendingPhoto = null;
+      ensureTodayLoaded();
       const hunt = current();
       if (stopped || busy || !hunt) return null;
       guard.observe(v.timeS, deps.now());
@@ -326,12 +360,7 @@ function safeStorage(win: Window | undefined): VistaStorage | null {
 }
 
 function whenIdle(win: Window | undefined, work: () => void): () => void {
-  if (win && typeof win.requestIdleCallback === 'function') {
-    const id = win.requestIdleCallback(() => work(), { timeout: 2000 });
-    return () => win.cancelIdleCallback?.(id);
-  }
-  const id = setTimeout(work, 50);
-  return () => clearTimeout(id);
+  return scheduleIdleTask(win, work, { minRemainingMs: 16 });
 }
 
 export interface AttachVistaHuntsOptions {
@@ -424,6 +453,7 @@ export function attachVistaHunts(
     writeJournal,
     whenIdle: opts.whenIdle ?? ((work) => whenIdle(win, work)),
     render: (view) => card?.sync(view),
+    deferLoadUntilActive: opts.initialVisible === false,
   });
   if (opts.mountCard !== false) {
     const initialVisible = opts.initialVisible !== false;
@@ -497,6 +527,7 @@ export function attachVistaHunts(
   const onOpenCard = (ev: Event): void => {
     if (!card) return;
     ev.preventDefault();
+    controller.activate();
     card.setVisible(true);
     card.setOpen(true);
   };

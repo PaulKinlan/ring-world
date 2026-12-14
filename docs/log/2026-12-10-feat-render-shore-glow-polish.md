@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Nocturnal Bioluminescent Shoreline Surf & Shallow-Lagoon Glow Polish (`?flags=shore-glow`, order `290`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `@waterfalls`
+- **Tool:** Antigravity, swarm worker `@waterfalls`
 - **Branch:** `antigravity/feat-render-shore-glow-polish`
 - **Scope (`7` files, strictly inside `packages/render/src/shore-glow/**` + this log):**
   - `packages/render/src/shore-glow/types.ts`

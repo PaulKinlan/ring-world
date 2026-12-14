@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen-weather` (`#1269`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Spec:** [`docs/tasks/worldgen-weather.md`](../tasks/worldgen-weather.md)
 - **Design:** [`docs/design/23-weather-atmosphere-water.md`](../design/23-weather-atmosphere-water.md), [`docs/decisions/2026-12-08-weather-function-of-time.md`](../decisions/2026-12-08-weather-function-of-time.md)
 - **Issue:** `#1269`

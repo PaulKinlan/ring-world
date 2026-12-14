@@ -1,6 +1,6 @@
 # Session Log: Sky Patrol & Soaring Ring-Sky Fauna (`?flags=sky-patrol`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-sky-patrol-and-soaring-fauna` (`Refs #736`)
 - **Date:** 2026-12-09
 

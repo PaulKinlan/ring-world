@@ -1,6 +1,6 @@
 # 2026-12-09 — Ring Atlas v2: O'Neill Option B Strip Shading, Active Generator Badge & Safe Teleport
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-ring-atlas-v2`  
 **Scope:** Strictly inside `apps/web/src/ring-atlas/**` + this log (zero edits to `apps/web/src/flags/ring-atlas.ts`, `living-explore/`, `controls-guide/`, `photo-studio/`, `world-lab/`, `flag-hub/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; preserves `#2628` exact `0`-overlap trigger pill placement byte-for-byte).
 

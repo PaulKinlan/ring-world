@@ -1,6 +1,6 @@
 # 2026-12-09 — Clamp ToneMap textureLoad, guard render pass in try/finally, and clear view refs (#1308)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1308`
 - **Branch:** `antigravity/fix-1308-frame-tonemap-targets`
 

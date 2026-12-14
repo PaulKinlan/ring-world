@@ -1,6 +1,6 @@
 # 2026-12-08: frame interval metric (#267)
 
-Claude Code (Opus 5.5), thread "Measure frame rate for 60 fps".
+Claude Code, thread "Measure frame rate for 60 fps".
 
 ## What I did
 

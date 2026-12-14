@@ -1,4 +1,4 @@
-# 2026-12-08: bench-harness (Antigravity, Gemini 4 Neon High)
+# 2026-12-08: bench-harness (Antigravity)
 
 - Implemented task `bench-harness` (#28, `docs/tasks/bench-harness.md`):
   - **M1 scenes (`tools/bench/scenes/*.ts`):** Added all four scenes from plan section 13 (`great-noon-walk`, `great-dusk-climb`, `orbital-sunset-pan`, `small-ring-arch`), discovered automatically by folder scan (`discoverScenes`). Used 45-degree yaw steps in `orbital-sunset-pan` so `sim`'s shortest-angle `lerpAngle` rotates cleanly through the full 360-degree pan.

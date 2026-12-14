@@ -1,7 +1,7 @@
 # 2026-12-13 — `fix(web/shared-edits)`: Omit `explorer-local` from `POST /edits` and `/edits/rollback` bodies (`#5939`)
 
 - **Issue:** `#5939`
-- **Agent / Model:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Agent / Model:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/fix-5939-shared-edits-wire-author-id`
 
 ## Fix

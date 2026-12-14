@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(models)`: procedural 3D hero landmark generators (`transit-portal` & `lore-obelisk`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (agent `scale-specs`)
+**Tool:** `[antigravity]` (agent `scale-specs`)
 
 ## What was done
 

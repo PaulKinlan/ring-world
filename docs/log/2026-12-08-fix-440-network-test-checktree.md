@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#440` (`main-red`): memoize `checkTree` in `network.test.ts`
 
-- **Tool / model:** Antigravity (`gemini-pro` / `auto`, `@render-trees`)
+- **Tool:** Antigravity (`auto`, `@render-trees`)
 - **Issue:** `#440` (`main is red: the Main workflow failed at 8032d16`, run `48088090099`)
 - **Branch:** `antigravity/fix-440-network-test-checktree` (branched from `origin/main` `8032d16`)
 

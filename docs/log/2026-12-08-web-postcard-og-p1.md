@@ -1,6 +1,6 @@
 # 2026-12-08 — `web-postcard-og` (PR 1/2): Photo Mode PNG world-link metadata (`Refs #175`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@ui-craft`)
+- **Tool:** Antigravity (`@ui-craft`)
 - **Branch:** `antigravity/feat-175-postcard-png-meta` (from `origin/main@4b90c13`)
 - **Task spec:** `docs/tasks/web-postcard-og.md` (Step 2: PR 1/2 in `apps/web/src/postcard/`)
 

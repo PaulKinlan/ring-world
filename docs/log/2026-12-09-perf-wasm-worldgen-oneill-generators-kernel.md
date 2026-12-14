@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-wasm-worldgen-oneill-generators-kernel`
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-wasm-worldgen-oneill-generators-kernel` (from `origin/main` `660b058f`)
 - **Closes:** `#2562`
 - **Refs:** `#736`

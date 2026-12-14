@@ -9,6 +9,7 @@ import {
   queryAnalyticsPerfByBuild,
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
+import { telemetryDb, telemetryPreviewDb } from '../lib/d1.ts';
 import { parseTime } from './admin-api.ts';
 
 export const ADMIN_PERF_PATH = '/admin/perf';
@@ -532,7 +533,7 @@ export async function handleAdminPerfApi(
   if (dbName !== 'prod' && dbName !== 'preview') {
     return json({ error: 'db: prod or preview' }, 400);
   }
-  const db = dbName === 'prod' ? env.OBS_DB : env.ENV === 'prod' ? env.OBS_DB_PREVIEW : undefined;
+  const db = dbName === 'prod' ? telemetryDb(env) : telemetryPreviewDb(env);
   if (!db) return json({ error: 'the preview database is readable only from production' }, 400);
 
   let groupBy: PerfGroupBy;

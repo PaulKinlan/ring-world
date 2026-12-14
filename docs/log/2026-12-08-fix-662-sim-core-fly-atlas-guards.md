@@ -1,7 +1,7 @@
 # Fix #662: Harden sim core, fly, and atlas bounds & non-finite guards
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `waterfalls`
+- **Tool:** Antigravity, swarm worker `waterfalls`
 - **Issue:** #662 (`bug(sim): wrapPos ts0 normalization, TickLoop/look/fly/path non-finite guards, and atlas waypoint dedup & snap guards`)
 - **Branch:** `antigravity/fix-662-sim-core-fly-atlas-guards`
 

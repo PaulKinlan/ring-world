@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — M6 Whole-Ring System Space & O'Neill Orbital Exterior Renderer (`?flags=system-space`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-m6-system-space-exterior`
 - **Feature Flag:** `?flags=system-space` (default OFF; zero impact on `main` when flag is unset)
 - **Pass Order:** `SYSTEM_SPACE_PASS_ORDER = PASS_ORDER.clouds + 25` (`335`)

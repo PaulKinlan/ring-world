@@ -1,6 +1,6 @@
 # Flycycle / Ship Ghost Telemetry Replay & Personal-Best Ghost Beacon (`?flags=craft-ghost`)
 
-**Who:** `[antigravity hydrogen-l-tf-high]`
+**Who:** `[antigravity]`
 **Issues:** `Refs #331, #1115`
 **Branch:** `antigravity/feat-craft-ghost-replay`
 

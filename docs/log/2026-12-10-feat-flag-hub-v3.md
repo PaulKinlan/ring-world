@@ -1,6 +1,6 @@
 # 2026-12-10 — Flag Hub v3: Live M3/M4/M6 Render Flag Bundles, Clean View, Isolated Escape & Forced-Colors Parity
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-flag-hub-v3`
 **Owned files:** `apps/web/src/flag-hub/{presets.ts,boot.ts,search.ts,catalog.test.ts,boot.test.ts,flag-hub-v2.browser.test.ts}`, `docs/log/2026-12-10-feat-flag-hub-v3.md`
 

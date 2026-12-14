@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Transit, Echo-Stones & System-Space Worklet & Click-Safety Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-transit-echo-system-worklet-safety`
 - **Scope:** `packages/audio/src/{transit,echo-stones,system-space}/**` (cohesive 3-module sibling bundle per `#6694` CI-queue pacing guidance)
 

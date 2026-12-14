@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(render/trees)`: altitude-adaptive flying forest draw distance & zero tree shrinking
 
-**Tool / model:** `[antigravity gemini-4-neon]` (agent `scale-specs`)
+**Tool:** `[antigravity]` (agent `scale-specs`)
 
 ## Context
 

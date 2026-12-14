@@ -1,6 +1,6 @@
 # 2026-12-09 — perf-wasm-render-rim-wall-plumes-kernel
 
-**Agent:** `[antigravity gemini-flash]` (Wave 60+ swarm dispatch `#9798`, Step 3)  
+**Agent:** `[antigravity]` (Wave 60+ swarm dispatch `#9798`, Step 3)  
 **Branch:** `antigravity/perf-wasm-render-rim-wall-plumes-kernel` (off `21cf30235`)
 
 ## Scope

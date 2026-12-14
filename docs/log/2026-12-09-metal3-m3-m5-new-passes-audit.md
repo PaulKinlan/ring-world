@@ -1,6 +1,6 @@
 # Metal 3 Real-GPU Verification & Audit: M3–M5 WebGPU Passes (`SignalCairnsPass`, `EchoStonesPass`, `EcologyPass`, `SurveyLensPass`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Date:** 2026-12-09
 - **Refs:** `#1696` (`SignalCairnsPass`), `#1720` (`EchoStonesPass`), `#1645` (`EcologyPass`), `#1617` (`SurveyLensPass`), `#736`
 - **Closes:** `#1997`

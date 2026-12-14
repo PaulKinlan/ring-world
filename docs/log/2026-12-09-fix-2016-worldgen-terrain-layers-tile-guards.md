@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2016: worldgen/terrain `layers.ts` and `tile.ts` guards
 
-**Agent:** Antigravity (`gemini-4-neon`, swarm `bank-lip`)  
+**Agent:** Antigravity (swarm `bank-lip`)  
 **Issue:** #2016  
 **Branch:** `antigravity/fix-2016-worldgen-terrain-layers-tile-guards`
 

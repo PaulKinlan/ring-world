@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-4 Metal 3 X-Ray & Optimization: `NoctilucentCloudsPass`, `ArchEarthshinePass`, `FogBowPass`, `SubsunGlintPass`
 
-**Tool / Model:** Antigravity (`light`, `gemini-4-neon-high`)
+**Tool:** Antigravity (`light`)
 **Branch:** `antigravity/perf-736-render-noctilucent-subsun-earthshine-fogbow-metal3`
 **Refs:** `#736`, `#2280`
 

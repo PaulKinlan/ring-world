@@ -1,6 +1,6 @@
 # 2026-12-10 — Rim-Wall Vacuum Sky-Tracks & Spill-Mountain Ascender Physics in `@arcward/sim` (`Refs #173` Mechanic #3)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), worker `render-trees`
+- **Tool:** Antigravity, worker `render-trees`
 - **Branch:** `antigravity/feat-173-sim-rim-ascender` (from `origin/main` `1bb05aef7`)
 - **Scope (`6` files, strictly inside `packages/sim/` + log):**
   - `packages/sim/src/rim-ascender/types.ts`

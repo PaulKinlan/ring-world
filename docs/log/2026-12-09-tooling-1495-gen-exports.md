@@ -1,6 +1,6 @@
 # Log: 2026-12-09 — `#1495` Barrel Export Generator & Checker
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Issue:** `#1495` (`[tooling] Eliminate barrel src/index.ts merge conflicts in sim, ui, audio, and worldgen`)
 - **Branch:** `antigravity/feat-1495-gen-exports`
 

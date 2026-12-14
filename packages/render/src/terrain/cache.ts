@@ -20,6 +20,7 @@ import {
 import { obs } from '@arcward/obs';
 import { bakeTerrainLayerWasm } from './cache-wasm.ts';
 import { computeTileGeometricCurvatureM } from './curvature-cdlod.ts';
+import { resolveSoftenedLayerHeights } from './height-soften.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   linearToSrgbByte,
@@ -1435,6 +1436,7 @@ export class GpuTileCache {
   readonly #paletteU32 = new Uint32Array(this.#paletteBytes.buffer);
   readonly #linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
   readonly #heightScratch = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+  readonly #smoothHeightScratch = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
   readonly #slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
   readonly #materialScratch = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4);
   readonly #materialScratchU32 = new Uint32Array(this.#materialScratch.buffer);
@@ -1612,30 +1614,28 @@ export class GpuTileCache {
       WATER_LEVEL_M,
     );
     this.#layerMaxH[layer] = data.maxH;
-    if (data.heights.length >= LAYER_HEIGHT_FLOATS) {
-      this.#layerHeights.set(
-        data.heights.length === LAYER_HEIGHT_FLOATS
-          ? data.heights
-          : data.heights.subarray(0, LAYER_HEIGHT_FLOATS),
-        layer * LAYER_HEIGHT_FLOATS,
-      );
-      this.#layerHasHeights[layer] = 1;
-    } else {
-      this.#layerHasHeights[layer] = 0;
-    }
-    const uploadHeights = bakeTerrainLayer(
-      data,
-      this.#waterMatId,
-      this.#linearPalette,
-      this.#paletteBytes,
-      this.#paletteU32,
-      this.#heightScratch,
-      this.#slopeScratch,
-      this.#materialScratch,
-      this.#materialScratchU32,
+    const uploadHeights = resolveSoftenedLayerHeights(
+      bakeTerrainLayer(
+        data,
+        this.#waterMatId,
+        this.#linearPalette,
+        this.#paletteBytes,
+        this.#paletteU32,
+        this.#heightScratch,
+        this.#slopeScratch,
+        this.#materialScratch,
+        this.#materialScratchU32,
+        WATER_LEVEL_M,
+        this.#coastalFallbackId,
+        this.#preserveSeabed,
+      ),
+      this.#smoothHeightScratch,
+      data.key.level,
+      data.maxH,
       WATER_LEVEL_M,
-      this.#coastalFallbackId,
-      this.#preserveSeabed,
+      this.#layerHeights,
+      this.#layerHasHeights,
+      layer,
     );
     queue.writeTexture(
       { texture: this.#heightTex, origin: { x: 0, y: 0, z: layer } },

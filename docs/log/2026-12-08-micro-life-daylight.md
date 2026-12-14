@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 — Micro-Life Daylight Density & Readability (#1053)
 
-- **Agent:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #1053 (`render(micro-life): tighten local torus density (~6x) and boost sunlit daylight pollen & wind-leaf readability`)
 - **Branch:** `antigravity/feat-1053-micro-life-daylight`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #644: Render core GPU resource leaks on re-init/downgrade and non-finite input guards
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 **Issue:** #644 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-644-render-core-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Ecological Vitality, Pollen & Moisture Spores Polish (`?flags=ecology`, order `325`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `@waterfalls`
+- **Tool:** Antigravity, swarm worker `@waterfalls`
 - **Branch:** `antigravity/feat-render-ecology-polish`
 - **Scope (`6` files, strictly inside `packages/render/src/ecology/**` + this log):**
   - `packages/render/src/ecology/types.ts`

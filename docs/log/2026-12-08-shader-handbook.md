@@ -1,6 +1,6 @@
 # 2026-12-08 shader-handbook (issue #187, PR 1)
 
-Tool: Antigravity, model Gemini 4 Neon XHigh. Branch `antigravity/shader-handbook-1`.
+Tool: Antigravity, model previous model. Branch `antigravity/shader-handbook-1`.
 
 ## What was done
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#2808` (`flag-hub` v2 Escape/dialog/forced-colors/WCAG & `sun-pillars` zero-alloc/Rule-9/order)
 
-**Agent / model:** Antigravity swarm worker `light` (Gemini Pro Next)
+**Agent / model:** Antigravity swarm worker `light`
 **Branch:** `antigravity/fix-2808-flag-hub-v2-and-sun-pillars`
 **Closes:** `#2808` (post-merge follow-up for `#2746` and `#2756`)
 

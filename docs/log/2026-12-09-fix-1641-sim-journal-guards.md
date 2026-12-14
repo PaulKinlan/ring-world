@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix sim/journal short-range teleport odometer exclusion, non-finite pos/circumference guards, flag/ring teardown & importSnapshot hardening (#1641)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1641
 - **Branch:** `antigravity/fix-1641-sim-journal-guards`
 

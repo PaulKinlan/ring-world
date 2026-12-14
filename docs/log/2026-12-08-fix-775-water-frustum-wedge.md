@@ -1,6 +1,6 @@
 # 2026-12-08 · fix(render/water): fix inverted frustum-wedge padding and upper fovRad clamp (`Closes #775`)
 
-- **Tool / model:** Antigravity (Gemini 4 Neon)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-775-water-frustum-wedge`
 - **Issue:** `Closes #775` (found during post-merge audit of PR #759 `a7fdd04`)
 

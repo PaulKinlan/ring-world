@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Unified Worklet Seqlock & Lifecycle Safety Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-unified-worklet-seqlock-lifecycle-safety`
 - **Scope:** `packages/audio/src/unified-worklet/{shared.ts,worklet.ts,start.ts,unified-worklet.test.ts}`
 

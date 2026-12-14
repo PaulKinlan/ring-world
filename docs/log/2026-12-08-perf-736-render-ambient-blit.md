@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf #736: Eliminate `1.73 ms` `r8unorm` render-pass blit in `AmbientPass` on Apple Metal 3
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Issue:** `Refs #736` (100% disjoint from open PR #766 which owns `ambient/*.wgsl`; branched off `origin/main` after PR #720 merged)
 - **Branch:** `antigravity/perf-736-render-ambient-blit`
 

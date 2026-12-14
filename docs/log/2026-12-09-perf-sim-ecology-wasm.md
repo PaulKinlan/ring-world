@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-sim-ecology-wasm` (`#1484`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/perf-sim-ecology-wasm` (`Closes #1484`)
 
 ## Summary

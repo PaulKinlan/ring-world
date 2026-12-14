@@ -1,6 +1,6 @@
 # 2026-12-10 — Salt Mirage Pass Polish (`packages/render/src/salt-mirage/**`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Tool:** `antigravity` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-salt-mirage-polish`
 - **Scope:** `packages/render/src/salt-mirage/{salt-mirage.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`docs/log/2026-12-10-feat-render-salt-mirage-polish.md`)
 

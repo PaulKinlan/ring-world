@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(ui/perf-hud)`: vsync-aware 60 Hz thresholds for `frame interval` row (`Closes #1155`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)  
+**Tool:** Antigravity (swarm builder `bank-lip`)  
 **Issue:** `Closes #1155`
 
 ## Root cause

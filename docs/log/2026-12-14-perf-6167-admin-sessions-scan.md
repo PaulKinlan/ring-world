@@ -2,7 +2,7 @@
 
 - **Issue:** #6167 (`audit`, `cost`)
 - **Branch:** `antigravity/perf-6167-admin-sessions-scan`
-- **Tool / Model:** `antigravity hydrogen-l-tf-high`
+- **Tool:** `antigravity`
 
 ## Root Cause & Changes
 

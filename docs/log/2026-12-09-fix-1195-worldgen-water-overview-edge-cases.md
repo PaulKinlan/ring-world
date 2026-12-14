@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix Worldgen Water & Overview Edge Cases (`#1195`)
 
-**Agent:** `antigravity gemini-4-neon` (`m2-world`)  
+**Agent:** `antigravity` (`m2-world`)  
 **Issue:** `#1195`  
 **Branch:** `antigravity/fix-worldgen-water-overview-edge-cases`
 

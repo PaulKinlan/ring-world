@@ -1,6 +1,6 @@
 # 2026-12-10 — 🏆 Milestone #120: `@arcward/collector` Security, Access JWT, Routing & Health Hardening
 
-- **Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-collector-security-routing-health-milestone-120`
 - **Scope (`apps/collector/src/**` only — zero edits to `wrangler.jsonc`, `packages/core`, or `pnpm-lock.yaml`):**
   - `apps/collector/src/headers.ts`

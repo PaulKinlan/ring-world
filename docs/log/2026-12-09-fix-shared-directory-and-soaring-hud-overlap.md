@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=shared-directory` & `?flags=soaring-hud` Live HUD Overlaps
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-shared-directory-and-soaring-hud-overlap`
 - **Files changed (`apps/web/src/shared-directory/**`, `apps/web/src/soaring-hud/**` + log):**
   - `apps/web/src/shared-directory/boot.ts`

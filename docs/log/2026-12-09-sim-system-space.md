@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-system-space` (`#1397`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1397`
 - **Branch:** `antigravity/feat-sim-system-space`
 - **Milestone / Wave:** Wave M6-A (`?flags=system-space`, `docs/design/29-leaving-the-ring.md`, `01-physics-and-scale.md`)

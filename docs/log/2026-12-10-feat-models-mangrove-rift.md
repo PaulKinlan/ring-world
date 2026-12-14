@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: M3/M5 Mangrove Stilt Sanctuary & M3/M4 Obsidian Rift Monolith
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-mangrove-rift`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched; once `#3470`, `#3494`, and this PR all merge, all 6 newly merged generators will batch-publish `75 -> 81` committed runtime 3D GLBs!).
 

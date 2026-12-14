@@ -1,6 +1,6 @@
 # 2026-12-09 — Terrain Core Shaders & Pass Metal 3 Optimization (`packages/render/src/terrain/{terrain.wgsl,terrain-material.wgsl,pass.ts}`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`), swarm worker `light`
+- **Tool:** Antigravity, swarm worker `light`
 - **Issue Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-terrain-core-metal3`
 - **Scope:** Strictly `packages/render/src/terrain/{terrain.wgsl,terrain-material.wgsl,pass.ts,pass-lifecycle.test.ts}` + this log file (zero edits to `wasm/`, `cache.ts`, `select.ts`, `stream.ts`, `mesh.ts`, `materials/`, `index.ts`, `packages/core`, `shadows/`, `queue.browser.test.ts`, `surfaces-wiring.browser.test.ts`, or `pnpm-lock.yaml`).

@@ -1,5 +1,6 @@
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
+import { telemetryDb, worldDb } from '../lib/d1.ts';
 
 export const PUBLIC_HEALTH_ENDPOINT = '/health';
 export const BUILD_META_ASSET_PATH = '/__build-meta.json';
@@ -141,7 +142,12 @@ export async function handleHealth(request: Request, env: Env): Promise<Response
 
   if (url.searchParams.get('db') === '1') {
     try {
-      await env.OBS_DB.prepare('SELECT 1').first();
+      const telemetry = telemetryDb(env);
+      const world = worldDb(env);
+      await telemetry.prepare('SELECT 1').first();
+      if (world !== telemetry) {
+        await world.prepare('SELECT 1').first();
+      }
       dbStatus = 'ok';
     } catch (e) {
       ok = false;

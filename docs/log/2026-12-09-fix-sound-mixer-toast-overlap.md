@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=sound-mixer` overlap with Fly-mode toast & live audio captions
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-sound-mixer-toast-overlap`
 - **Scope:** `apps/web/src/sound-mixer/{boot,sound-mixer.browser.test}.ts` + this log file
 

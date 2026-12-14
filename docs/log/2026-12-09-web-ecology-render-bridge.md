@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(web/ecology)`: Live `?flags=ecology` `EcologyPass` Render-Bridge (`#1807`)
 
-- **Agent:** `[antigravity gemini-flash]` (`@player-controller`)
+- **Agent:** `[antigravity]` (`@player-controller`)
 - **Branch:** `antigravity/feat-web-ecology-render-bridge`
 - **Issue:** `#1807`
 

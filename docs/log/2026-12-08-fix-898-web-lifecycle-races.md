@@ -1,6 +1,6 @@
 # Fix `apps/web` lifecycle, ring-swap async races, lazy-import cache, and cookie guards (#898)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #898
 - **Branch:** `antigravity/fix-898-web-lifecycle-races`

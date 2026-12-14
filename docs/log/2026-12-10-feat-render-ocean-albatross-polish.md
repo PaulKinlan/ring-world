@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Dynamic-Soaring Pelagic Albatross Polish (`?flags=ocean-albatross`, order 393)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Tool:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-ocean-albatross-polish`  
 **Scope:** Strictly `packages/render/src/ocean-albatross/**` + this log file.
 

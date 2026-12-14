@@ -1,6 +1,6 @@
 # Session log: harden `@arcward/obs` telemetry safety & browser-source guards (`2026-12-09`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-obs-hardening-guards`
 - **Issue / Refs:** `Refs #145, #181, #505, #730, #851, #916, #1003, #1659`
 

@@ -1,6 +1,6 @@
 # 2026-12-09: Fix portrait mobile rotate hint overlapping top-right Menu and top-left Fullscreen buttons (#1154)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** Closes #1154
 - **Branch:** `antigravity/fix-1154-mobile-hint-overlap`
 

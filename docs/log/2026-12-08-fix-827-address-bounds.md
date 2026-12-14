@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#827`: Enforce `MAX_ABS` & positive rounded bounds in `formatAddress` and guard `randomRingName` / `numberToWord` (`packages/address`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@light`)
+- **Tool:** Antigravity (`@light`)
 - **Issue:** `#827` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-827-address-bounds`
 

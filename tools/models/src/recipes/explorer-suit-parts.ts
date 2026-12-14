@@ -94,8 +94,8 @@ function ensureOutwardCcw(
 }
 
 function buildCurvedVisorMesh(): SourceMesh {
-  const cols = 5;
-  const rows = 3;
+  const cols = 7;
+  const rows = 4;
   const verts: number[] = [];
   for (let r = 0; r < rows; r++) {
     const ty = r / (rows - 1);
@@ -139,8 +139,8 @@ function buildCurvedVisorMesh(): SourceMesh {
   }
   const cage: QuadCage = { positions: new Float32Array(verts), faces };
   return ensureOutwardCcw(
-    subdivideCatmullClark(cage, { levels: 1, creaseDeg: 32, uvMode: 'box', materialId: MAT.glass }),
-    32,
+    subdivideCatmullClark(cage, { levels: 2, creaseDeg: 58, uvMode: 'box', materialId: MAT.glass }),
+    58,
   );
 }
 
@@ -200,9 +200,9 @@ function buildPauldronMesh(side: -1 | 1): SourceMesh {
   return ensureOutwardCcw(
     subdivideCatmullClark(
       { positions: new Float32Array(rawPos), faces },
-      { levels: 1, creaseDeg: 38, uvMode: 'box', materialId: MAT.metal },
+      { levels: 2, creaseDeg: 56, uvMode: 'box', materialId: MAT.metal },
     ),
-    38,
+    56,
   );
 }
 
@@ -255,9 +255,9 @@ function buildBackpackMesh(): SourceMesh {
   return ensureOutwardCcw(
     subdivideCatmullClark(
       { positions: pos, faces, creases },
-      { levels: 2, creaseDeg: 40, uvMode: 'box', materialId: MAT.metal },
+      { levels: 3, creaseDeg: 58, uvMode: 'box', materialId: MAT.metal },
     ),
-    40,
+    58,
   );
 }
 
@@ -346,19 +346,19 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
     helmetSdf,
     [-0.17, 1.47, -0.19],
     [0.17, 1.85, 0.19],
-    [22, 22, 22],
+    [30, 30, 30],
     MAT.primary,
-    40,
-    6,
+    60,
+    7,
   );
   const collar = buildSdfPart(
     sdfTorus(0.106, 0.024, [0, 1.505, 0.004]),
-    [-0.16, 1.46, -0.16],
+    [-0.16, 1.45, -0.16],
     [0.16, 1.56, 0.16],
-    [18, 10, 18],
+    [26, 18, 26],
     MAT.trim,
-    46,
-    4,
+    64,
+    6,
   );
   const chestSdf = sdfSmoothUnion(
     sdfEllipsoid([0.188, 0.215, 0.124], [0, 1.285, 0.006]),
@@ -373,10 +373,10 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
     chestSdf,
     [-0.24, 1.0, -0.17],
     [0.24, 1.54, 0.18],
-    [22, 24, 18],
+    [28, 30, 24],
     MAT.primary,
-    42,
-    6,
+    60,
+    7,
   );
   const pelvisSdf = sdfSmoothUnion(
     sdfEllipsoid([0.162, 0.108, 0.114], [0, 0.945, 0]),
@@ -387,10 +387,10 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
     pelvisSdf,
     [-0.21, 0.8, -0.16],
     [0.21, 1.09, 0.16],
-    [18, 14, 16],
+    [24, 18, 20],
     MAT.secondary,
-    44,
-    5,
+    62,
+    6,
   );
   const thrustersSdf = sdfSmoothUnion(
     sdfTranslate(
@@ -407,10 +407,10 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
     thrustersSdf,
     [-0.15, 1.01, -0.32],
     [0.15, 1.21, -0.12],
-    [16, 14, 14],
+    [22, 18, 18],
     MAT.trim,
-    38,
-    4,
+    56,
+    5,
   );
 
   const armUpper = (side: -1 | 1) =>
@@ -422,10 +422,10 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
       ),
       [side > 0 ? 0.14 : -0.36, 1.08, -0.09],
       [side > 0 ? 0.36 : -0.14, 1.48, 0.11],
-      [14, 18, 14],
+      [20, 24, 20],
       MAT.secondary,
-      46,
-      5,
+      64,
+      6,
     );
   const armFore = (side: -1 | 1) =>
     buildSdfPart(
@@ -436,10 +436,10 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
       ),
       [side > 0 ? 0.19 : -0.37, 0.77, -0.06],
       [side > 0 ? 0.37 : -0.19, 1.22, 0.15],
-      [14, 18, 14],
+      [20, 24, 20],
       MAT.trim,
-      44,
-      5,
+      64,
+      6,
     );
   const legThigh = (side: -1 | 1) =>
     buildSdfPart(
@@ -450,10 +450,10 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
       ),
       [side > 0 ? 0.0 : -0.24, 0.43, -0.12],
       [side > 0 ? 0.24 : 0.0, 1.02, 0.13],
-      [16, 20, 16],
+      [22, 26, 22],
       MAT.secondary,
-      44,
-      5,
+      64,
+      6,
     );
   const legBoot = (side: -1 | 1) =>
     buildSdfPart(
@@ -464,34 +464,34 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
       ),
       [side > 0 ? 0.02 : -0.22, -0.03, -0.12],
       [side > 0 ? 0.22 : -0.02, 0.59, 0.19],
-      [16, 22, 18],
+      [22, 28, 24],
       MAT.metal,
-      42,
-      5,
+      58,
+      6,
     );
 
   return [
-    { name: 'pelvis', boneId: EXPLORER_SUIT_BONE.pelvis, mesh: pelvis, lodTargets: [210, 72, 18] },
-    { name: 'chest', boneId: EXPLORER_SUIT_BONE.torso, mesh: chest, lodTargets: [360, 120, 30] },
-    { name: 'collar', boneId: EXPLORER_SUIT_BONE.helmet, mesh: collar, lodTargets: [110, 40, 10] },
-    { name: 'helmet', boneId: EXPLORER_SUIT_BONE.helmet, mesh: helmet, lodTargets: [440, 140, 34] },
+    { name: 'pelvis', boneId: EXPLORER_SUIT_BONE.pelvis, mesh: pelvis, lodTargets: [300, 78, 18] },
+    { name: 'chest', boneId: EXPLORER_SUIT_BONE.torso, mesh: chest, lodTargets: [560, 140, 32] },
+    { name: 'collar', boneId: EXPLORER_SUIT_BONE.helmet, mesh: collar, lodTargets: [180, 44, 12] },
+    { name: 'helmet', boneId: EXPLORER_SUIT_BONE.helmet, mesh: helmet, lodTargets: [680, 168, 36] },
     {
       name: 'visor',
       boneId: EXPLORER_SUIT_BONE.helmet,
       mesh: buildCurvedVisorMesh(),
-      lodTargets: [120, 48, 12],
+      lodTargets: [220, 54, 14],
     },
     {
       name: 'backpack',
       boneId: EXPLORER_SUIT_BONE.backpack,
       mesh: buildBackpackMesh(),
-      lodTargets: [200, 68, 16],
+      lodTargets: [280, 72, 18],
     },
     {
       name: 'thrusters',
       boneId: EXPLORER_SUIT_BONE.backpack,
       mesh: thrusters,
-      lodTargets: [110, 40, 10],
+      lodTargets: [160, 42, 12],
     },
     {
       name: 'crystal',
@@ -503,61 +503,61 @@ export function buildExplorerParts(): readonly SuitPartSpec[] {
       name: 'pauldron-l',
       boneId: EXPLORER_SUIT_BONE.leftUpperArm,
       mesh: buildPauldronMesh(1),
-      lodTargets: [96, 36, 10],
+      lodTargets: [160, 40, 10],
     },
     {
       name: 'pauldron-r',
       boneId: EXPLORER_SUIT_BONE.rightUpperArm,
       mesh: buildPauldronMesh(-1),
-      lodTargets: [96, 36, 10],
+      lodTargets: [160, 40, 10],
     },
     {
       name: 'arm-upper-l',
       boneId: EXPLORER_SUIT_BONE.leftUpperArm,
       mesh: armUpper(1),
-      lodTargets: [120, 42, 10],
+      lodTargets: [200, 48, 12],
     },
     {
       name: 'arm-upper-r',
       boneId: EXPLORER_SUIT_BONE.rightUpperArm,
       mesh: armUpper(-1),
-      lodTargets: [120, 42, 10],
+      lodTargets: [200, 48, 12],
     },
     {
       name: 'arm-fore-l',
       boneId: EXPLORER_SUIT_BONE.leftForearm,
       mesh: armFore(1),
-      lodTargets: [120, 42, 10],
+      lodTargets: [200, 48, 12],
     },
     {
       name: 'arm-fore-r',
       boneId: EXPLORER_SUIT_BONE.rightForearm,
       mesh: armFore(-1),
-      lodTargets: [120, 42, 10],
+      lodTargets: [200, 48, 12],
     },
     {
       name: 'leg-thigh-l',
       boneId: EXPLORER_SUIT_BONE.leftThigh,
       mesh: legThigh(1),
-      lodTargets: [140, 48, 12],
+      lodTargets: [250, 56, 14],
     },
     {
       name: 'leg-thigh-r',
       boneId: EXPLORER_SUIT_BONE.rightThigh,
       mesh: legThigh(-1),
-      lodTargets: [140, 48, 12],
+      lodTargets: [250, 56, 14],
     },
     {
       name: 'leg-boot-l',
       boneId: EXPLORER_SUIT_BONE.leftShin,
       mesh: legBoot(1),
-      lodTargets: [170, 56, 14],
+      lodTargets: [270, 60, 14],
     },
     {
       name: 'leg-boot-r',
       boneId: EXPLORER_SUIT_BONE.rightShin,
       mesh: legBoot(-1),
-      lodTargets: [170, 56, 14],
+      lodTargets: [270, 60, 14],
     },
   ];
 }

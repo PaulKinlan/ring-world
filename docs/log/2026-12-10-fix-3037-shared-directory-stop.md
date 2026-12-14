@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#3037` (`shared-directory` stale `open` state on `stop()`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Issue:** Closes `#3037` (`dune-saltation` and `soaring-hud` regressions, plus `shared-directory`'s forced-colors, `close` listener, and `getBoundingClientRect()` backdrop checks are already resolved on `main`; this closes the final remaining item in `apps/web/src/shared-directory/boot.ts`)
 - **Branch:** `antigravity/fix-3037-shared-directory-stop`
 

@@ -1,7 +1,7 @@
 # Session log: Organic per-vertex tree canopy internal AO, lobe foliage variation, and root-collar/bark depth (#1180)
 
 - **Date:** 2026-12-09
-- **Agent:** Antigravity (Gemini 4 Neon, `bank-lip`)
+- **Agent:** Antigravity
 - **Issue:** #1180
 - **Branch:** `antigravity/feat-1180-tree-canopy-depth`
 

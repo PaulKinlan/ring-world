@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable `salt-flats-v1` & `cloud-forest-v1` World Generators (`16 -> 18` Built-In)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issue:** `Refs #2219`
 - **Branch:** `antigravity/feat-worldgen-salt-tepui`
 

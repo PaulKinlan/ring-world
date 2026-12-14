@@ -5,6 +5,7 @@ import { registerDeviceSubgroupInfo } from '../device/device.ts';
 import { bloomSeedChannel, setResolveBloomSeedEnabled } from '../frame/bloom-seed.ts';
 import type { HifiFrameTargets } from '../frame/hifi-hooks.ts';
 import { PostPass } from '../post/pass.ts';
+import { jitterPx } from './jitter.ts';
 import {
   RESOLVE_COMPUTE_F16_WGSL,
   RESOLVE_COMPUTE_WGSL,
@@ -144,6 +145,46 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
       expect(body).toContain('let ly = lane >> 3u;');
     }
     expect(RESOLVE_SEED_F16_WGSL.startsWith('enable subgroups;\nenable f16;\n')).toBe(true);
+  });
+
+  it('reconstructs clamped neighbours from paired lanes at every jitter phase', () => {
+    // The two axes are independent. Include an odd last lane with a padded partner.
+    for (const [output, input] of [
+      [1920, 1440],
+      [1080, 810],
+      [2560, 2560],
+      [515, 257],
+      [607, 607],
+    ] as const) {
+      const clamp = (i: number) => Math.max(0, Math.min(i, input - 1));
+      for (let frame = 0; frame < 16; frame++) {
+        for (const jitter of jitterPx(frame, new Float32Array(2))) {
+          const texel = (i: number) => clamp(Math.floor(((i + 0.5) * input) / output + jitter));
+          let mismatches = 0;
+          for (let i = 0; i < output; i++) {
+            const direction = i % 2 === 0 ? 1 : -1;
+            const centre = texel(i);
+            const partner = texel(i ^ 1);
+            const inward = partner === centre ? clamp(partner + direction) : partner;
+            if (inward !== clamp(centre + direction)) mismatches++;
+          }
+          expect(mismatches).toBe(0);
+        }
+      }
+    }
+  });
+
+  it('shares three converted cross taps per lane before masking partial tiles', () => {
+    for (const src of [RESOLVE_SEED_WGSL, RESOLVE_SEED_F16_WGSL]) {
+      const pair = src.slice(src.indexOf('fn pairedCross('), src.indexOf('fn csResolveSeed('));
+      expect(pair.match(/textureLoad\(sceneColor/g)).toHaveLength(3);
+      expect(pair.match(/toWorkFast\(/g)).toHaveLength(3);
+      expect(pair).toContain('subgroupShuffleXor(texel.x, 1u)');
+      expect(pair).toContain('subgroupShuffleXor(texel.y, 8u)');
+      const body = src.slice(src.indexOf('fn csResolveSeed('));
+      expect(body.indexOf('pairedCross(')).toBeGreaterThan(0);
+      expect(body.indexOf('pairedCross(')).toBeLessThan(body.indexOf('if (outCoord.x'));
+    }
   });
 
   it('dispatches csResolveSeed only on SIMD32 subgroups devices with a consumer and hands off to PostPass', async () => {

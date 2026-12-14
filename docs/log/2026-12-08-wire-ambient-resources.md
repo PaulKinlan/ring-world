@@ -1,6 +1,6 @@
 # 2026-12-08 — Wire `AmbientResources` into lit passes (`Refs #158`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/wire-ambient-resources`
 - **Issue / context:** Follow-up to `#158` (`PR #364` `render-ambient`) replacing the zero-binding `ambient-at.wgsl` stub in lit passes with live per-device `AmbientResources` (`@group(2)` / `@group(3)`) and refcounted `acquire`/`release`/`destroy` lifecycle matching `ShadowResources`.
 

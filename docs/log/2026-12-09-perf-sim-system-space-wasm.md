@@ -1,6 +1,6 @@
 # Session log: `perf-sim-system-space-wasm` (#1556)
 
-- **Tool & model:** `antigravity` (`[antigravity gemini-flash]`)
+- **Tool & model:** `antigravity` (`[antigravity]`)
 - **Date:** 2026-12-09
 - **Issue:** #1556
 - **Branch:** `antigravity/perf-1556-sim-system-space-wasm`

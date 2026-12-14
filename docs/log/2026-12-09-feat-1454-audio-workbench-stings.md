@@ -1,6 +1,6 @@
 # 2026-12-09 — Audio workbench UI & ring-seeded earned-moment stings controls (`#1454`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1454`
 
 ## What changed

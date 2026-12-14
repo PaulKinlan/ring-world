@@ -1,6 +1,6 @@
 # 2026-12-08 — `render-craft` PR 2/2 (`Refs #331`)
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-331-render-craft-p2`
 - **Pull request:** `#880` (`Refs #331`, spec `docs/tasks/render-craft.md`)
 

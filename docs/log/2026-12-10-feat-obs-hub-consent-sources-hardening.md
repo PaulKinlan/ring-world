@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/obs` Hub, Consent & Browser Sources Hardening (`packages/obs/src/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-obs-hub-consent-sources-hardening`
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live M4 `maglev-transit` AudioWorklet into `?flags=audio-director` (`13th` live worklet)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-director-maglev-transit`
 
 ## What changed

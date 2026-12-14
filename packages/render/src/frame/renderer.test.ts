@@ -2349,6 +2349,7 @@ describe('device-loss recovery retries (#5315)', () => {
       createBuffer: () => ({ destroy() {} }),
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipeline: () => ({}),
       createSampler: () => ({}),
@@ -2411,5 +2412,178 @@ describe('device-loss recovery retries (#5315)', () => {
     expect(records.filter((rec) => rec.k === 'error')).toHaveLength(0);
     expect(records.some((rec) => rec.k === 'event' && rec.n === 'gpu.destroyed')).toBe(true);
     stopObs();
+  });
+
+  it('skips encoding when swap texture is unavailable across 0x0, unconfigured, resize, or teardown (#6193)', async () => {
+    let w = 1280;
+    let h = 720;
+    let widthWrites = 0;
+    let configured: Record<string, unknown> | null = null;
+    let failConfigure = false;
+    let throwOnGetTexture = false;
+    let swapTexture: { width?: number; height?: number; createView?: () => unknown } = {
+      width: 0,
+      height: 0,
+      createView: () => ({}),
+    };
+    let commandEncoderCalls = 0;
+    let submitCalls = 0;
+
+    const fakeDevice = {
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 4096 },
+      lost: new Promise<GPUDeviceLostInfo>(() => {}),
+      addEventListener() {},
+      removeEventListener() {},
+      createBuffer: () => ({ destroy() {} }),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createSampler: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createCommandEncoder() {
+        commandEncoderCalls++;
+        return {
+          beginRenderPass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            setViewport() {},
+            setScissorRect() {},
+            draw() {},
+            end() {},
+          }),
+          finish: () => ({}),
+        };
+      },
+      queue: {
+        writeBuffer() {},
+        submit() {
+          submitCalls++;
+        },
+      },
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      destroy() {},
+    } as unknown as GPUDevice;
+
+    const gpu = {
+      getPreferredCanvasFormat: () => 'bgra8unorm' as GPUTextureFormat,
+      async requestAdapter(): Promise<GPUAdapter> {
+        return {
+          features: new Set(),
+          info: { vendor: 'test', architecture: 'test', device: '', description: '' },
+          requestDevice: async () => fakeDevice,
+        } as unknown as GPUAdapter;
+      },
+    } as unknown as GPU;
+
+    const context = {
+      configure(c: Record<string, unknown>) {
+        if (failConfigure) throw new Error('context unconfigurable');
+        configured = c;
+      },
+      unconfigure() {
+        configured = null;
+      },
+      getConfiguration: () => configured,
+      getCurrentTexture() {
+        if (throwOnGetTexture) throw new DOMException('invalid swapchain', 'InvalidStateError');
+        return swapTexture;
+      },
+    };
+    const canvas = {
+      get width() {
+        return w;
+      },
+      set width(v: number) {
+        widthWrites++;
+        w = v;
+      },
+      get height() {
+        return h;
+      },
+      set height(v: number) {
+        h = v;
+      },
+      getContext: () => context,
+    } as unknown as OffscreenCanvas;
+
+    const prevStage = globalThis.GPUShaderStage;
+    const prevBufUsage = globalThis.GPUBufferUsage;
+    const prevTexUsage = globalThis.GPUTextureUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      MAP_READ: 0x0001,
+      COPY_SRC: 0x0004,
+      COPY_DST: 0x0008,
+      UNIFORM: 0x0040,
+      QUERY_RESOLVE: 0x0200,
+    };
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = {
+      COPY_SRC: 0x01,
+      RENDER_ATTACHMENT: 0x10,
+      TEXTURE_BINDING: 0x04,
+    };
+
+    try {
+      const r = new Renderer({
+        canvas,
+        size: { width: 1280, height: 720 },
+        flags: new Set(),
+        quality: 'low',
+        passes: [],
+        gpu,
+      });
+      await r.start();
+      // Matching canvas extent avoids redundant OffscreenCanvas width writes at boot.
+      expect(widthWrites).toBe(0);
+
+      // 0x0 canvas must not encode or submit.
+      w = 0;
+      h = 0;
+      r.frame(10);
+      expect(commandEncoderCalls).toBe(0);
+      expect(submitCalls).toBe(0);
+
+      // Restored canvas dimensions with an invalid 0x0 texture or throwing context still skips safely.
+      w = 1280;
+      h = 720;
+      r.frame(20);
+      expect(commandEncoderCalls).toBe(0);
+
+      throwOnGetTexture = true;
+      swapTexture = { width: 1280, height: 720, createView: () => ({}) };
+      r.frame(30);
+      expect(commandEncoderCalls).toBe(0);
+
+      // Dropped configuration where reconfigure throws skips safely.
+      throwOnGetTexture = false;
+      configured = null;
+      failConfigure = true;
+      r.frame(40);
+      expect(commandEncoderCalls).toBe(0);
+
+      // Recovering configuration + valid texture submits normally; redundant resize is a no-op.
+      failConfigure = false;
+      r.resize(1280, 720, 1);
+      expect(widthWrites).toBe(0);
+      r.frame(50);
+      expect(commandEncoderCalls).toBe(1);
+      expect(submitCalls).toBe(1);
+
+      // Teardown prevents subsequent frame() or resize() calls from encoding or mutating canvas.
+      r.destroy();
+      r.resize(800, 600, 1);
+      expect(w).toBe(1280);
+      r.frame(60);
+      expect(commandEncoderCalls).toBe(1);
+      expect(submitCalls).toBe(1);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
+    }
   });
 });

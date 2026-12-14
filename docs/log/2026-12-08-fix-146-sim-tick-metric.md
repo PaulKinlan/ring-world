@@ -1,6 +1,6 @@
 # 2026-12-08: fix #146 (use core `tickMetric('sim')` for sim tick histogram)
 
-Tool / model: Antigravity (Gemini 4 Neon High).
+Tool / model: Antigravity.
 Issue: #146 (`found`, `bug`, `size-S`).
 
 ## What I did

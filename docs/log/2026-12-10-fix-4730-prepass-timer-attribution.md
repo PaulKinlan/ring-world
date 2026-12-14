@@ -1,6 +1,6 @@
 # 2026-12-10 — Attribute `preparePrepass` compute to its owning pass's GPU timer segment (`Closes #4730`)
 
-- **Tool / Model:** Antigravity (`opus-5.5-high`), worker `render-trees`
+- **Tool:** Antigravity, worker `render-trees`
 - **Branch:** `antigravity/fix-4730-prepass-timer-attribution` (from `origin/main` `c6667ebad`)
 - **Files (6):**
   - `packages/render/src/frame/renderer.ts`

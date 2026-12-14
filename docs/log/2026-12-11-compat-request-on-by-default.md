@@ -1,6 +1,6 @@
 # 2026-12-11 compat-request on by default
 
-Claude Code (Fable 5.2). Follow-up to `web-compat-request` (#4918), idea W10.
+Claude Code. Follow-up to `web-compat-request` (#4918), idea W10.
 
 Paul chose "Turn it on by default" on a card at 19:38 UTC
 (decision `2026-12-11-compat-request-on-by-default`; the question file is marked answered).

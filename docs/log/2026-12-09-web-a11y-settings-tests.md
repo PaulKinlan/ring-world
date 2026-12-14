@@ -1,6 +1,6 @@
 # 2026-12-09 — `test(web/a11y-settings): harden runtime & add boot tests` (`#1890`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft` worker, `0` Mac GPU held)
+- **Tool:** `antigravity` (`ui-craft` worker, `0` Mac GPU held)
 - **Branch:** `antigravity/feat-web-a11y-settings-tests` (from `origin/main@8e820715`)
 - **Task:** `#1890` (`Refs #1364` `?flags=a11y-settings`)
 

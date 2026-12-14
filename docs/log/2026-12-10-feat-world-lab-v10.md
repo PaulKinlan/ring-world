@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — World Lab v10 (`24 -> 26` Full Generator & Showcase Parity)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-world-lab-v10-26-generators`
 - **Scope (`5` files):**
   - `packages/ui/src/panels/world-lab/types.ts`

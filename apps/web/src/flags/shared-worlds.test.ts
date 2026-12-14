@@ -5,17 +5,26 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate } from '../app.ts';
+import { readAddress } from '../app.ts';
 import * as avatarsBoot from '../avatars/boot.ts';
+import { stripBase } from '../base-path.ts';
+import { detectSharedEchoWorld } from '../echo-stones/remote.ts';
 import * as playerReportsBoot from '../player-reports/boot.ts';
+import { ringKeyFromPathname } from '../player-reports/model.ts';
+import { buildLiveLocationLink } from '../share/actions.ts';
 import * as sharedDirectoryBoot from '../shared-directory/boot.ts';
+import { buildJoinSharedWorldUrl, isSharedWorldPath } from '../shared-directory/model.ts';
 import * as sharedEditsBoot from '../shared-edits/boot.ts';
+import { isSharedWorldPathname as isEditsSharedPathname } from '../shared-edits/types.ts';
 import * as sharedWorldBoot from '../shared-world/boot.ts';
+import { isSharedWorldPathname as isSyncSharedPathname } from '../shared-world/types.ts';
+import { detectSharedSignalFiresWorld } from '../signal-fires/remote.ts';
 import { SHARED_WORLDS_UMBRELLA } from '../skeleton/default-flags.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { EXPLORER_AVATARS_FLAG } from './explorer-avatars.ts';
 import { SHARED_DIRECTORY_FLAG } from './shared-directory.ts';
-import { SHARED_EDITS_FLAG } from './shared-edits.ts';
+import sharedEditsFlag, { SHARED_EDITS_FLAG } from './shared-edits.ts';
 import { SHARED_WORLD_SYNC_FLAG } from './shared-world-sync.ts';
 import sharedWorldsFlag, {
   SHARED_WORLDS_CHILD_FLAGS,
@@ -24,6 +33,7 @@ import sharedWorldsFlag, {
 
 afterEach(async () => {
   await vi.dynamicImportSettled();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -410,5 +420,160 @@ describe('shared-worlds umbrella flag (#5907)', () => {
     expect(spies.editsSpy).toHaveBeenCalledTimes(1);
     expect(spies.dirSpy).toHaveBeenCalledTimes(1);
     stopApply?.();
+  });
+
+  it('activates all 4 shared features for generated /ring-world/w/<ring> live links while honoring solo, opt-outs, coordinates, similar prefixes, and root deployments (#6210)', async () => {
+    vi.stubEnv('BASE_URL', '/ring-world/');
+
+    const { url, path, liveAddress } = buildLiveLocationLink('https://paulkinlan.github.io', {
+      ring: 'amber-hollow',
+      sector: 'tavu-mirel',
+      x: 4821.3,
+      y: -112.8,
+      look: [120, -15],
+      t: 0.42,
+      overrides: {},
+      flags: ['class-atmosphere'],
+    });
+    expect(url).toMatch(
+      /^https:\/\/paulkinlan\.github\.io\/ring-world\/w\/amber-hollow\/tavu-mirel\/4821\.3,-112\.8\?/,
+    );
+    const generated = new URL(url);
+    expect(generated.pathname).toBe('/ring-world/w/amber-hollow/tavu-mirel/4821.3,-112.8');
+    expect(liveAddress.shared).toBe(true);
+    expect(buildJoinSharedWorldUrl('Crimson Bay')).toBe(
+      '/ring-world/w/crimson-bay?flags=live-presence,explorer-avatars,shared-edits',
+    );
+
+    // Cold address parsing preserves shared mode and coordinates under `/ring-world/`.
+    const coldAddr = readAddress(stripBase(generated.pathname), generated.search, () => 0.5);
+    expect(coldAddr.error).toBeUndefined();
+    expect(coldAddr.address.shared).toBe(true);
+    expect(coldAddr.address.sector).toBe('tavu-mirel');
+    expect(coldAddr.address.x).toBe(4821.3);
+    expect(coldAddr.address.y).toBe(-112.8);
+
+    // Sub-path clients recognize `/ring-world/w/...`.
+    expect(isSharedWorldPath(generated.pathname)).toBe(true);
+    expect(isSyncSharedPathname(generated.pathname)).toBe(true);
+    expect(isEditsSharedPathname(generated.pathname)).toBe(true);
+    expect(detectSharedEchoWorld(null, generated.pathname)).toBe(true);
+    expect(detectSharedSignalFiresWorld(null, generated.pathname)).toBe(true);
+    expect(ringKeyFromPathname(generated.pathname)).toBe('amber-hollow');
+
+    // Similar prefixes and solo routes stay solo/false under `/ring-world/`.
+    for (const nonShared of [
+      '/ring-world/',
+      '/ring-world/r/amber-hollow',
+      '/ring-world/r/amber-hollow/tavu-mirel/4821.3,-112.8',
+      '/ring-world/w-foo',
+      '/ring-world-2/w/amber-hollow',
+      '/ring-worldly/w/amber-hollow',
+      '/other/w/amber-hollow',
+    ]) {
+      expect(isSharedWorldPath(nonShared), nonShared).toBe(false);
+      expect(isSyncSharedPathname(nonShared), nonShared).toBe(false);
+      expect(isEditsSharedPathname(nonShared), nonShared).toBe(false);
+      expect(detectSharedEchoWorld(null, nonShared), nonShared).toBe(false);
+      expect(detectSharedSignalFiresWorld(null, nonShared), nonShared).toBe(false);
+      expect(ringKeyFromPathname(nonShared), nonShared).toBeNull();
+    }
+
+    // Cold boot on the copied `/ring-world/w/<ring>/...` live link activates all 4 shared features.
+    const loc = stubWindowLocation(generated.pathname, generated.search);
+    const spies = spyAllSharedBootModules();
+    const sentToRender: unknown[] = [];
+    const baseWorkers = ((kind: 'render' | 'sim' | 'worldgen') => ({
+      postMessage: (msg: unknown) => {
+        if (kind === 'render') sentToRender.push(msg);
+      },
+    })) as unknown as NonNullable<AppOptions['workers']>;
+
+    const bootOpts = {
+      location: { pathname: generated.pathname, search: generated.search, hash: '' },
+      workerFlags: ['render-terrain'],
+      workers: baseWorkers,
+    } as unknown as AppOptions;
+    const stopCfg = sharedWorldsFlag.configure?.(bootOpts);
+    expect(bootOpts.workerFlags).toEqual(
+      expect.arrayContaining(SHARED_WORLDS_CHILD_FLAGS as unknown as string[]),
+    );
+    const { app } = createFakeApp({ shared: true, flags: liveAddress.flags });
+    const stopApply = sharedWorldsFlag.apply?.(app);
+    const stopExplicitEdits = sharedEditsFlag.apply?.(app);
+    await vi.dynamicImportSettled();
+    bootOpts.workers?.('render', 0);
+
+    expect(spies.syncSpy).toHaveBeenCalledTimes(1);
+    expect(spies.editsSpy).toHaveBeenCalledTimes(1);
+    expect(spies.avatarsSpy).toHaveBeenCalledTimes(1);
+    expect(spies.dirSpy).toHaveBeenCalledTimes(1);
+    expect(spies.reportsSpy).toHaveBeenCalledTimes(1);
+    expect(
+      sentToRender.some((m) =>
+        Boolean(m && typeof m === 'object' && '__arcwardExplorerAvatarsPort' in m),
+      ),
+    ).toBe(true);
+    stopExplicitEdits?.();
+    stopApply?.();
+    stopCfg?.();
+
+    // Plain `/ring-world/w/<ring>` with no `?flags=` activates all 4 children from `shared-worlds` alone.
+    loc.setLocation(generated.pathname, '');
+    const plainBootOpts = {
+      location: { pathname: generated.pathname, search: '', hash: '' },
+      workerFlags: [],
+      workers: baseWorkers,
+    } as unknown as AppOptions;
+    const stopPlainCfg = sharedWorldsFlag.configure?.(plainBootOpts);
+    expect(plainBootOpts.workerFlags).toEqual(
+      expect.arrayContaining(SHARED_WORLDS_CHILD_FLAGS as unknown as string[]),
+    );
+    const { app: plainApp } = createFakeApp({ shared: true, flags: [] });
+    const stopPlainApply = sharedWorldsFlag.apply?.(plainApp);
+    await vi.dynamicImportSettled();
+    expect(spies.syncSpy).toHaveBeenCalledTimes(2);
+    expect(spies.editsSpy).toHaveBeenCalledTimes(2);
+    expect(spies.avatarsSpy).toHaveBeenCalledTimes(2);
+    expect(spies.dirSpy).toHaveBeenCalledTimes(2);
+    expect(spies.reportsSpy).toHaveBeenCalledTimes(2);
+    stopPlainApply?.();
+    stopPlainCfg?.();
+
+    // Opt-outs (`?flags=no-shared-worlds`) suppress all four features on `/ring-world/w/...`.
+    loc.setLocation(path.split('?', 1)[0] ?? generated.pathname, '?flags=no-shared-worlds');
+    const optOutOpts = {
+      location: {
+        pathname: generated.pathname,
+        search: '?flags=no-shared-worlds',
+        hash: '',
+      },
+      workerFlags: ['render-terrain'],
+    } as unknown as AppOptions;
+    expect(sharedWorldsFlag.configure?.(optOutOpts)).toBeUndefined();
+    expect(optOutOpts.workerFlags).toEqual(['render-terrain']);
+
+    // Solo `/ring-world/r/...` & similar prefix `/ring-world-2/w/...` stay completely silent.
+    for (const p of ['/ring-world/r/amber-hollow', '/ring-world-2/w/amber-hollow']) {
+      loc.setLocation(p, '');
+      const opts = {
+        location: { pathname: p, search: '', hash: '' },
+        workerFlags: [],
+      } as unknown as AppOptions;
+      expect(sharedWorldsFlag.configure?.(opts), p).toBeUndefined();
+      expect(opts.workerFlags, p).toEqual([]);
+    }
+
+    // Root `/` deployment keeps working and rejects `/ring-world/w/...`.
+    vi.stubEnv('BASE_URL', '/');
+    expect(
+      buildLiveLocationLink('https://arcward.app', {
+        ring: 'amber-hollow',
+        overrides: {},
+        flags: [],
+      }).path,
+    ).toBe('/w/amber-hollow?flags=live-presence,shared-edits');
+    expect(isSharedWorldPath('/w/amber-hollow')).toBe(true);
+    expect(isSharedWorldPath('/ring-world/w/amber-hollow')).toBe(false);
   });
 });

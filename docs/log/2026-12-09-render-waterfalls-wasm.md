@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/waterfalls,wasm)` (#1884)
 
-- **Agent:** `[antigravity gemini-flash]` (`player-controller`)
+- **Agent:** `[antigravity]` (`player-controller`)
 - **Issue:** `#1884` (`#4349` `@coordinator` assignment)
 - **Branch:** `antigravity/perf-render-waterfalls-wasm`
 

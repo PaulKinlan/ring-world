@@ -1,5 +1,6 @@
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical flag name matching `A11Y_SETTINGS_FLAG` in `@arcward/ui` (inlined to keep `@arcward/ui` lazy). */
 export const A11Y_SETTINGS_FLAG = 'a11y-settings';
@@ -24,13 +25,17 @@ const flag: FeatureFlag = {
     let stopped = false;
     let handle: A11ySettingsWebHandle | undefined;
 
-    void import('../a11y-settings/boot.ts').then(
+    mountLazyFlag(
+      () => import('../a11y-settings/boot.ts'),
       ({ attachA11ySettings }) => {
         if (stopped) return;
         handle = attachA11ySettings(app);
       },
-      () => {
-        // Optional accessibility flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          // Optional accessibility flag: dynamic load failure never blocks the game.
+        },
       },
     );
 

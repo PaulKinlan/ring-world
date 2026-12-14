@@ -1,6 +1,6 @@
 # 2026-12-10 — O'Neill Option B Glass-Strip & Cylinder End-Cap Acoustics (`apps/web/src/audio/{world-probe,builders-hall}.ts`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-oneill-acoustics`
 
 ## What changed

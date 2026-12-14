@@ -1,6 +1,7 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  PASS_ORDER,
   RENDER_TARGETS,
   type RenderPass,
   type RingSpec,
@@ -333,5 +334,79 @@ describe('WorldScreensPass (WebGPU, ?flags=world-screens)', () => {
         sampleCount: hist.count,
       });
     }
+  });
+
+  it('coalesces into open sharedColorPass under prepass and avoids depthReadOnly write conflict otherwise (#6150)', async () => {
+    const roHostPass: RenderPass = {
+      name: 'ro-host',
+      order: PASS_ORDER.groundcover + 6,
+      async init() {},
+      setRing() {},
+      encode(ctx: FrameContext) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    };
+
+    // 1. HiFi prepass path (`litTestPipeline`, depthWriteEnabled: false) coalesces cleanly into `ro-host`.
+    const prepassPass = createWorldScreensPass() as WorldScreensPass;
+    const rHifi = new Renderer({
+      size: { width: 160, height: 90 },
+      view: makeView(),
+      flags: new Set([flag, 'render-hifi']),
+      passes: [
+        { id: 'prepass', module: prepassModule },
+        { id: 'test-occluder', module: { default: createOccluder } },
+        { id: 'ro-host', module: { default: () => roHostPass } },
+        { id: 'world-screens', module: { default: () => prepassPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rHifi);
+    rHifi.setRing(ring);
+    await rHifi.start();
+    const devHifi = rHifi.device as GPUDevice;
+    devHifi.pushErrorScope('validation');
+    const redHifi = solidTexture(devHifi, [255, 24, 16, 255]);
+    prepassPass.setScreens([screenAhead(redHifi)]);
+    const shot = await captureFrame(rHifi);
+    expect(await devHifi.popErrorScope()).toBeNull();
+    expect(prepassPass.stats.drawCalls).toBe(1);
+    expect(prepassPass.stats.usedPrepassDepth).toBe(true);
+    expect(prepassPass.lastCoalesced).toBe(true);
+    expect(rHifi.stats.coalescedGpuPasses?.['ro-host']).toContain('world-screens');
+    expect(regionStats(shot, 0.55, 0.75, 0.4, 0.6).red).toBeGreaterThan(50);
+    expect(regionStats(shot, 0.25, 0.45, 0.4, 0.6).red).toBe(0);
+
+    // 2. Non-prepass path (`litPipeline`, depthWriteEnabled: true) avoids read-only host safely.
+    const rwPass = createWorldScreensPass() as WorldScreensPass;
+    const rM1 = new Renderer({
+      size: { width: 160, height: 90 },
+      view: makeView(),
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-occluder', module: { default: createOccluder } },
+        { id: 'ro-host', module: { default: () => roHostPass } },
+        { id: 'world-screens', module: { default: () => rwPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rM1);
+    rM1.setRing(ring);
+    await rM1.start();
+    const devM1 = rM1.device as GPUDevice;
+    devM1.pushErrorScope('validation');
+    const redM1 = solidTexture(devM1, [255, 24, 16, 255]);
+    rwPass.setScreens([screenAhead(redM1)]);
+    await captureFrame(rM1);
+    expect(await devM1.popErrorScope()).toBeNull();
+    expect(rwPass.stats.drawCalls).toBe(1);
+    expect(rwPass.stats.usedPrepassDepth).toBe(false);
+    expect(rwPass.lastCoalesced).toBe(false);
   });
 });

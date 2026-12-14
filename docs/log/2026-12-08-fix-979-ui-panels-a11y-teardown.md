@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#979`: core UI panel keyboard focus preservation (`e.detail > 0` blur), modal/modifier keydown guards, and post-`destroy()` teardown
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#979`
 **Branch:** `antigravity/fix-979-ui-panels-a11y-teardown`
 

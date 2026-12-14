@@ -1,6 +1,6 @@
 # 2026-12-11: Flags panel on by default, with true on/off state
 
-- Tool: Claude Code (Fable 5.2), project thread "Turn on ready feature flags by default".
+- Tool: Claude Code, project thread "Turn on ready feature flags by default".
 - Asked for by Paul (project chat, 15:51 UTC): an easy way to try flags, and as many
   finished flags on by default as possible. Decision
   `2026-12-11-flags-on-as-much-as-possible`. Refs #4853.

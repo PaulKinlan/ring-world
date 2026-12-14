@@ -1,6 +1,6 @@
 # 2026-12-10 — Severe Surface Squalls Bundle Hardening (`sand-devils` + `snow-squalls`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-render-surface-squalls-bundle-158-polish`
 - **Owned Scope:** `packages/render/src/sand-devils/**` and `packages/render/src/snow-squalls/**`
 

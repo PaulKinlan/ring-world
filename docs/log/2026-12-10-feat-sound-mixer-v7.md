@@ -1,6 +1,6 @@
 # 2026-12-10 — Sound Mixer v7: Live `cave-drip` & `aurora-choir` Telemetry Chips + Wetland/Aurora Layer Parity
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sound-mixer-v7`
 - **Scope:** Strictly `apps/web/src/sound-mixer/{model.ts,boot.ts,sound-mixer.test.ts,sound-mixer.browser.test.ts}` + this log file.
 
