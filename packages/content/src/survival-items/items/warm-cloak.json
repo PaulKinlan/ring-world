@@ -1,0 +1,11 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "warm-cloak",
+  "kind": "gear",
+  "weightKg": 1.5,
+  "maxStack": 1,
+  "ladderStep": 4,
+  "worn": true,
+  "warmthBoost": 40,
+  "note": "Insulated fibre cloak backed with salvage foil for cold strips and high altitude."
+}

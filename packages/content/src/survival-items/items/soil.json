@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "soil",
+  "kind": "material",
+  "weightKg": 0.8,
+  "maxStack": 24,
+  "ladderStep": 1,
+  "note": "Dug surface soil used for berms, windbreaks, and planting beds."
+}

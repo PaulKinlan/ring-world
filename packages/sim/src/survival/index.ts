@@ -19,10 +19,16 @@ export {
   snapSurvivalPosToLandStripInto,
   wrapSurvivalAbsS,
 } from './exposure.ts';
-export { computeAlertLevel, createSurvivalState, stepSurvivalState } from './model.ts';
+export {
+  computeAlertLevel,
+  computeNeedCueLevel,
+  createSurvivalState,
+  stepSurvivalState,
+} from './model.ts';
 export {
   consumeNativeFood,
   drinkFreshwater,
+  getSurvivalArrivalPos,
   getSurvivalState,
   respawnAtShelter,
   restAtShelter,
@@ -46,6 +52,9 @@ export {
   type SurvivalEnvironmentInput,
   type SurvivalHazardFlags,
   type SurvivalHudDetail,
+  type SurvivalNeedCueLevel,
+  type SurvivalNeedCues,
+  type SurvivalNeedKey,
   type SurvivalState,
   type SurvivalStepInputs,
   type SurvivalTuning,
