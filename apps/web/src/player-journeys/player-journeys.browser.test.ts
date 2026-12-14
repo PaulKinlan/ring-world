@@ -104,6 +104,7 @@ describe('player-journeys (#5992) — real browser DOM & storage boundaries', ()
         fn({ pos: posOnRing(island, 100 + (dist * i) / n), timeS: i * 25, mode: 'walk' });
       }
     }
+    winA.dispatchEvent(new Event('pagehide'));
     const writesAfterA = sharedStorage.writes;
 
     // Stale controller B receives pagehide; writes count stays unchanged and fresh reader sees A's lap.
