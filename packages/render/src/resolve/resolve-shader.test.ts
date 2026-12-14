@@ -72,8 +72,11 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       const csBody = src.slice(src.indexOf('fn resolveAt('));
       expect(src).toContain('override R_HAS_REACTIVE: bool = true;');
       expect(src).toContain('override R_LOW_QUALITY: bool = false;');
+      expect(csBody).toContain('if (!(R_USE_SPEC && R_SCALE_ONE)) {');
       expect(csBody).toContain('if (!R_LOW_QUALITY) {');
-      expect(src).toContain('} else if (R_LOW_QUALITY) {');
+      expect(csBody).toContain('toWorkFastH(rawL');
+      expect(src).toContain('if (R_LOW_QUALITY) {\n      h = textureSampleLevel(');
+      expect(src).toContain('if (R_LOW_QUALITY) {\n      soft = m1;');
       expect(src).toContain('soft = m1;');
       expect(csBody).toContain('if (nearDepth > 0.0) {');
       expect(csBody).toContain('if (R_HAS_REACTIVE) {');

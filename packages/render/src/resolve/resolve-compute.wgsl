@@ -8,9 +8,14 @@
 fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
-  let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
-  let inSize = vec2<f32>(inDim);
-  let invInSize = 1.0 / inSize;
+  var inDim = max(vec2<i32>(i32(outSize.x + 0.5), i32(outSize.y + 0.5)), vec2<i32>(1));
+  var inSize = outSize;
+  var invInSize = invOutSize;
+  if (!(R_USE_SPEC && R_SCALE_ONE)) {
+    inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
+    inSize = vec2<f32>(inDim);
+    invInSize = 1.0 / inSize;
+  }
   let expNow = max(frame.exposure.x, 1e-6);
   let invExp = 1.0 / expNow;
   let expInvKnee = expNow * INV_TONE_KNEE;
@@ -35,22 +40,21 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
 
   // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
   // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
-  // Low-tier specialized pipelines (`R_LOW_QUALITY`) drop the 2 checkerboard diagonal
-  // taps to a 5-tap '+' cross, cutting sceneColor loads and peak VGPRs while keeping
-  // hero pipelines on the full 7-tap checkerboard.
+  // Store neighbor taps in hvec3 (f16 on Metal 3) to halve live VGPR pressure across
+  // depth/motion/reactive loads, and drop diagonal taps to a 5-tap '+' cross under R_LOW_QUALITY.
   let rawC = textureLoad(sceneColor, texel, 0).rgb;
-  let rawL = textureLoad(sceneColor, pL, 0).rgb;
-  let rawR = textureLoad(sceneColor, pR, 0).rgb;
-  let rawU = textureLoad(sceneColor, pU, 0).rgb;
-  let rawD = textureLoad(sceneColor, pD, 0).rgb;
-  var rawD0 = vec3<f32>(0.0);
-  var rawD1 = vec3<f32>(0.0);
+  let rawL = hvec3(textureLoad(sceneColor, pL, 0).rgb);
+  let rawR = hvec3(textureLoad(sceneColor, pR, 0).rgb);
+  let rawU = hvec3(textureLoad(sceneColor, pU, 0).rgb);
+  let rawD = hvec3(textureLoad(sceneColor, pD, 0).rgb);
+  var rawD0 = hvec3(hf(0.0));
+  var rawD1 = hvec3(hf(0.0));
   if (!R_LOW_QUALITY) {
     let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
     let pD0 = select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip);
     let pD1 = select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip);
-    rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
-    rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
+    rawD0 = hvec3(textureLoad(sceneColor, pD0, 0).rgb);
+    rawD1 = hvec3(textureLoad(sceneColor, pD1, 0).rgb);
   }
 
   // Single-instruction hardware 2x2 reversed-Z depth gather around `inPos` (replaces 5
@@ -82,7 +86,7 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
     let reactDim = max(vec2<i32>(textureDimensions(reactiveTex)), vec2<i32>(1));
     if (reactDim.x > 1 || reactDim.y > 1) {
       let rCoord = clamp(texel, vec2<i32>(0), reactDim - vec2<i32>(1));
-      reactive = clamp(textureLoad(reactiveTex, rCoord, 0).r, 0.0, 1.0);
+      reactive = textureLoad(reactiveTex, rCoord, 0).r;
     }
   }
 
@@ -91,13 +95,13 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   var sum2 = centre * centre;
   var lo = centre;
   var hi = centre;
-  { let c = toWorkFast(rawL, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawR, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawU, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFastH(rawL, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFastH(rawR, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFastH(rawU, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFastH(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   if (!R_LOW_QUALITY) {
-    { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-    { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+    { let c = toWorkFastH(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+    { let c = toWorkFastH(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   }
   let invN = select(hf(1.0 / 7.0), hf(1.0 / 5.0), R_LOW_QUALITY);
   let m1 = sum1 * invN;

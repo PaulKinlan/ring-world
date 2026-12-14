@@ -27,11 +27,6 @@ struct BloomSeedParams {
 @group(0) @binding(9) var<uniform> seedParams: BloomSeedParams;
 
 const SEED_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
-const SEED_MAX_FP16: vec3<f32> = vec3<f32>(65504.0);
-
-fn seedSanitize(c: vec3<f32>) -> vec3<f32> {
-  return min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), SEED_MAX_FP16);
-}
 
 @compute @workgroup_size(64, 1, 1)
 fn csResolveSeed(
@@ -54,7 +49,7 @@ fn csResolveSeed(
   if (outCoord.x < outDim.x && outCoord.y < outDim.y) {
     let resolved = resolveAt(outCoord);
     textureStore(historyOut, outCoord, resolved);
-    seedCol = seedSanitize(resolved.rgb);
+    seedCol = resolved.rgb;
   }
   // 2x2 averages via 2 register shuffles (all lanes participate uniformly; no early return).
   var q = (seedCol + subgroupShuffleXor(seedCol, 1u)) * 0.5;
