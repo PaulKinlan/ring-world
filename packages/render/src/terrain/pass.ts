@@ -164,7 +164,7 @@ const DIG_CUTOUT_BOUNDS_INSET_M = 0.05;
 /** Tolerance (m) for recognizing two edited chunks that share an interior seam (0 inset across shared seams). */
 const DIG_CUTOUT_SEAM_EPS_M = 0.05;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722). */
-const COARSE_MESH_MIN_LEVEL_LOW = 2;
+const COARSE_MESH_MIN_LEVEL_LOW = 3;
 const COARSE_MESH_MIN_LEVEL_HIGH = 4;
 const FAR_COARSE_MESH_MIN_LEVEL_LOW = 4;
 const FAR_COARSE_MESH_MIN_LEVEL_HIGH = 5;

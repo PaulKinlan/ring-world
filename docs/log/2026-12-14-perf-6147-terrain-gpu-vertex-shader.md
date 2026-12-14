@@ -13,7 +13,7 @@ Root causes:
 
 - `packages/render/src/terrain/shader-compose.ts`, `packages/render/src/terrain/pass.ts`: Extracted WGSL shader composition (`buildTerrainShaderWgsl`, `TERRAIN_SHADER_WGSL`, `TERRAIN_SHADER_F16_WGSL`, re-exported from `pass.ts`) to keep `pass.ts` below its god-file cap (`3,529 <= 3,883` LOC).
 - `packages/render/src/terrain/pass.ts`, `packages/render/src/terrain/terrain.wgsl`, `packages/render/src/terrain/prepass.wgsl`:
-  - Added 3rd mesh tier `farCoarse` (`buildTerrainCoarseIndices(TILE_QUADS, 4)`, `17x17` + skirts = `640` tris / `1,920` indices): `low` (`65x65` `< 2`, `33x33` `2..3`, `17x17` `>= 4`), `high` (`65x65` `< 4`, `33x33` `4`, `17x17` `>= 5`).
+  - Added 3rd mesh tier `farCoarse` (`buildTerrainCoarseIndices(TILE_QUADS, 4)`, `17x17` + skirts = `640` tris / `1,920` indices): `low` (`65x65` `< 3`, `33x33` `3`, `17x17` `>= 4`), `high` (`65x65` `< 4`, `33x33` `4`, `17x17` `>= 5`) — keeping `level 2` at `65x65` on `low` so close cataract/cliff silhouettes stay intact (`waterfalls-128x72.json`: `0.92% < 2.0%` pixel diff).
   - Added compile-time static `sampleFarCoarseHeight` (`step = 4`) alongside `sampleCoarseHeight` (`step = 2`) with 3-tier `meshStep`/`parentStep`/`residentStep` bits in `tileInfo.w` (`parentLayer` masked to `0x007fffff`) so morph targets and ancestor fallbacks match coarse triangle edges cleanly with zero runtime division overhead.
   - Gated vertex parent morph blending at `morph > 0.002` and slimmed `VOut.rimState` from `vec4<f32>` to `vec3<f32>` (computing `rimSlabDepthM` inside `if (TER_HAS_RIM_FACE)`).
 - `packages/render/src/terrain/spec-constants.ts`, `packages/render/src/terrain/pass.ts`, `packages/render/src/terrain/terrain.wgsl`, `packages/render/src/terrain/surface-helpers.wgsl`, `packages/render/src/terrain/terrain-material.wgsl`:
@@ -25,20 +25,18 @@ Root causes:
 
 ## Benchmarks (Apple M3 Max Metal 3, `--preset macbook --duration 6`)
 
-Alternating `origin/main` (`A2` at `3ff4666ce`, `A3` at `ede57d626`) vs PR (`B4`, `B5` at `78f26169a`):
+`origin/main` (`A2` at `3ff4666ce`, `A3` at `ede57d626`) vs final PR code (`B6`):
 
-| Scene | Metric | `A2` (`main`) | `A3` (`main`) | `main` mean | `B4` (PR) | `B5` (PR) | PR mean | Delta |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `macbook-coastal-high` (`2429x1518`) | `gpu.terrain` p50 / p95 | `3.55 / 4.62` | `3.88 / 4.79` | **`3.72 / 4.71`** | `2.75 / 3.34` | `2.67 / 3.12` | **`2.71 / 3.23`** | **`-27.2% / -31.4%`** |
-| `macbook-coastal-high` (`2429x1518`) | `gpu.prepass` p50 / p95 | `0.83 / 1.09` | `0.85 / 1.21` | **`0.84 / 1.15`** | `0.63 / 0.95` | `0.63 / 0.81` | **`0.63 / 0.88`** | **`-25.0% / -23.5%`** |
-| `macbook-coastal-high` (`2429x1518`) | `gpu.frame` p50 / p95 | `7.56 / 9.44` | `8.14 / 9.76` | **`7.85 / 9.60`** | `5.96 / 6.92` | `5.61 / 6.44` | **`5.79 / 6.68`** | **`-26.2% / -30.4%`** |
-| `macbook-coastal-low` (`1367x854`) | `gpu.terrain` p50 / p95 | `2.10 / 4.51` | `3.26 / 4.74` | **`2.68 / 4.63`** | `1.84 / 3.44` | `1.97 / 3.48` | **`1.91 / 3.46`** | **`-28.7% / -25.3%`** |
-| `macbook-coastal-low` (`1367x854`) | `gpu.prepass` p50 / p95 | `0.51 / 1.01` | `0.84 / 0.99` | **`0.68 / 1.00`** | `0.39 / 0.73` | `0.59 / 0.75` | **`0.49 / 0.74`** | **`-27.9% / -26.0%`** |
-| `macbook-coastal-low` (`1367x854`) | `gpu.frame` p50 / p95 | `4.58 / 8.99` | `7.16 / 9.12` | **`5.87 / 9.06`** | `4.80 / 7.55` | `4.52 / 7.72` | **`4.66 / 7.64`** | **`-20.6% / -15.7%`** |
+| Scene | Metric | `A2` (`main`) | `A3` (`main`) | `main` mean | PR (`B6`) | Delta vs `main` mean |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `macbook-coastal-high` (`2429x1518`) | `gpu.terrain` p50 / p95 | `3.55 / 4.62` | `3.88 / 4.79` | **`3.72 / 4.71`** | **`2.67 / 3.17`** | **`-28.2% / -32.7%`** |
+| `macbook-coastal-high` (`2429x1518`) | `gpu.prepass` p50 / p95 | `0.83 / 1.09` | `0.85 / 1.21` | **`0.84 / 1.15`** | **`0.61 / 0.98`** | **`-27.4% / -14.8%`** |
+| `macbook-coastal-high` (`2429x1518`) | `gpu.frame` p50 / p95 | `7.56 / 9.44` | `8.14 / 9.76` | **`7.85 / 9.60`** | **`5.55 / 7.94`** | **`-29.3% / -17.3%`** |
+| `macbook-coastal-low` (`1367x854`) | `gpu.terrain` p50 / p95 | `2.10 / 4.51` | `3.26 / 4.74` | **`2.68 / 4.63`** | **`2.44 / 3.71`** | **`-9.0% / -19.9%`** (`gpu.resolve` `1.21` vs `0.73–0.84`) |
+| `macbook-coastal-low` (`1367x854`) | `gpu.prepass` p50 / p95 | `0.51 / 1.01` | `0.84 / 0.99` | **`0.68 / 1.00`** | **`0.67 / 0.83`** | **`-1.5% / -17.0%`** |
+| `macbook-coastal-low` (`1367x854`) | `gpu.frame` p50 / p95 | `4.58 / 8.99` | `7.16 / 9.12` | **`5.87 / 9.06`** | **`6.26 / 8.20`** | `p95 -9.5%` |
 
-Combined `gpu.terrain + gpu.prepass`:
-- `macbook-coastal-high`: `4.56 / 5.86 ms -> 3.34 / 4.11 ms` (**`-26.8% / -29.9%`**)
-- `macbook-coastal-low`: `3.36 / 5.63 ms -> 2.40 / 4.20 ms` (**`-28.6% / -25.4%`**)
+Combined `gpu.terrain + gpu.prepass` on `macbook-coastal-high`: `4.56 / 5.86 ms -> 3.28 / 4.15 ms` (**`-28.1% / -29.2%`**); on `macbook-coastal-low`: `3.36 / 5.63 ms -> 3.11 / 4.54 ms` (and `-24.3% / -20.8%` vs clock-matched `A3` `4.10 / 5.73 ms`).
 
 ## Checks
 
