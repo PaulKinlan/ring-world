@@ -92,11 +92,21 @@ Guidance:
 - The author of removed content is not told who reported it. Removed builds simply disappear on
   the next sync for everyone, including the author.
 
+## What disappears for the reporter
+
+After a successful or duplicate report, the game immediately hides that build in shared
+edits, that echo stone (including playback), or that world name in the public directory.
+The report dialog stops listing it too. A failed submission leaves the target available for
+retry. Nothing changes for other players until moderation. Hiding a directory name does not
+block visiting the URL directly.
+
+This is a browser preference, not a server access rule. `arcward.report-hidden.v1` keeps the
+last 1,024 distinct kind/ring/id keys in local storage, never notes or reasons. It applies to
+this browser profile, including after dismissal, until cleared or evicted. If storage is
+unavailable it lasts only for this page. Other devices do not inherit it.
+
 ## Known gaps
 
-- A reported thing stays visible to the reporter until a moderator acts (design 22 asks for
-  "hidden for the reporter at once"; echo stones already do this through their own report
-  route). Follow-up issue.
 - Echo stones and world ops sync by delta, so a removed echo stone disappears for a client only
   on its next full region load. Builds are handled (moderator `remove` op).
 - Link previews (`og/`, `/r/`, `/w/`, `/day/`, `/_/og/card.png`), the Ring of the Day gallery (`/day/:date/atlas`), and the public shared-world directory (`/_/w/directory`) all honour `moderation_hidden_names` (`#5914`, `#5929`), masking hidden ring names and disabling public edge caching when masked. There is no separate public search route yet.
