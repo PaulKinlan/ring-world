@@ -27,3 +27,24 @@
 - `tools/bench/src/attribution/attribution.test.ts`: `6/6` Node unit tests passing (covering all 4 phase deltas, missing/failed/near-zero denominator guards, identical/ineffective toggle & unsupported tier detection, A/A noise inconclusive classification, `A -> B -> A` high-water vs warm-cache plateau vs continued growth, software-adapter ledger rejection + v1 ledger compatibility, matrix/CLI/`--fixture` JSON + Markdown E2E).
 - CLI offline `--list` and `--help` verified with zero browsers.
 - Full `pnpm check --strict --browser=none` run recorded on pushed head before requesting Part-1 audit & `[chromium-slot]` for Stage 2 live Metal 3 active + dormant + A/A + `A -> B -> A` measurements.
+
+## Stage 2 Live Apple Metal 3 Verification
+
+- **Command (on `103470804` + prebundled residency `collect-browser.ts` update):**
+  `pnpm --filter @arcward/tool-bench bench:attribution --feature caves-lighting --quality high --duration 4 --pairs 2 --order abba --residency-cycles 2 --host-class "apple-m3-pro-darwin-arm64" --out .logs/bench/attribution-caves-lighting.json --md .logs/bench/attribution-caves-lighting.md` (exited `0`).
+- **Environment:** `apple · metal-3`, `software=false`, `timestamps=true`, `Chrome 159.0.8154.6`, `darwin-arm64`, `1280x720@1x`, `duration=4s`.
+- **Active Case (`great-noon-walk`, `high`, `4` runs `off -> on -> on -> off`, `0` failed, `status=measured`, coupled dependency `underground-caves`):**
+  - `coldBoot.transferredJsBytes`: `5.26 MiB` -> `5.29 MiB` (`+39.3 KiB +/-494 B`, `+0.7%`, `cost-increase`).
+  - `coldBoot.totalTransferredBytes`: `5.41 MiB` -> `5.44 MiB` (`+39.1 KiB +/-334 B`, `+0.7%`, `cost-increase`).
+  - `coldBoot.firstFrameMs`: `112.288 ms` -> `83.045 ms` (`-29.243 ms +/-29.427 ms`, `-26.0%`, `inconclusive`); `parseCompileMs`: `30.530` -> `33.148 ms` (`+2.618 ms +/-4.185 ms`, `inconclusive`); `firstMovementMs` & `workerReadinessMs`: `n/a (n=0)` (`missing-data`); `coldLoafMaxMs`: `165.383` -> `73.260 ms` (`-92.123 ms +/-68.158 ms`, `cost-decrease`).
+  - `steadyPlay.frameTimeP50Ms`: `17.236 ms` -> `17.231 ms` (`-0.005 ms +/-0.005 ms`, `+0.0%`, `neutral`); `frameTimeP95Ms`: `17.866 ms` -> `17.856 ms` (`-0.010 ms +/-0.010 ms`, `-0.1%`, `neutral`).
+  - `steadyPlay.renderEncodeP50Ms`: `1.408` -> `1.422 ms` (`+0.014 ms +/-0.069 ms`, `inconclusive`); `gpuSumP50Ms`: `5.957` -> `5.821 ms` (`-0.136 ms +/-0.830 ms`, `-2.3%`, `inconclusive`); `gpuSumP95Ms`: `8.592` -> `8.427 ms` (`-0.165 ms +/-0.228 ms`, `-1.9%`, `inconclusive`); `targetPassP50Ms` / `targetPassP95Ms`: `n/a` (`missing-data`, coalesced pass).
+- **Dormant Control (`orbital-sunset-pan`, `high`, `2` runs `off -> on`, `0` failed, `status=measured`):**
+  - `steadyPlay.frameTimeP50Ms`: `17.229 ms` -> `17.232 ms` (`+0.003 ms +/-0.005 ms`, `neutral`); `frameTimeP95Ms`: `17.853 ms` -> `17.858 ms` (`+0.005 ms +/-0.010 ms`, `neutral`); `totalTransferredBytes`: `5.41 MiB` -> `5.44 MiB` (`+38.8 KiB`, `+0.7%`, `cost-increase`); `gpuSumP50Ms`: `7.132` -> `3.939 ms`.
+- **A/A Noise Control (`great-noon-walk`, `4` runs, `0` failed):**
+  - `coldBoot.firstFrameMs` noise floor `29.427 ms`; `steadyPlay.frameTimeP50Ms` `0.005 ms`; `steadyPlay.frameTimeP95Ms` `0.010 ms`.
+- **Residency `A -> B -> A` (`2` cycles, `/r/amber-hollow?class=great&t=0.5` <-> `/r/cobalt-tide?class=small&t=0.5`, `overall=continued-growth`):**
+  - `Worker + WASM / UA Memory` (`ua-memory`): `A0=282.80 MiB`, `Peak B=292.00 MiB`, `Final A=312.59 MiB`, `highWaterDelta=+9.20 MiB`, `retainedGrowth=+29.79 MiB (+10.5%)` (`continued-growth`, step deltas `12534873 -> 18701751`).
+  - `JS Heap Used (estimate)`: `A0=53.67 MiB`, `Peak B=84.72 MiB`, `Final A=88.56 MiB`, `highWaterDelta=+31.05 MiB`, `retainedGrowth=+34.89 MiB (+65.0%)` (`continued-growth`).
+  - `GPU VRAM` & `GPU Resource Count`: `n/a` (`missing-data`); `Network/Page Resource Entries`: `250 -> 250` (`flat`).
+- **Recommendation:** `optimize-or-guard` (flags retained `A -> B -> A` memory growth for `#5982`/`#5991` follow-up while steady frame/GPU cost on `great-noon-walk` stays neutral within noise).

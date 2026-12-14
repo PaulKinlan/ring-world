@@ -294,7 +294,8 @@ async function runSingleBrowserTrial(opts: {
 
 async function runResidencySwitchSequence(opts: {
   readonly browser: Browser;
-  readonly repoRoot: string;
+  readonly baseUrl: string;
+  readonly direct: boolean;
   readonly profile: AttributionFeatureProfile;
   readonly quality: BenchQuality;
   readonly ringAAddress: string;
@@ -302,7 +303,6 @@ async function runResidencySwitchSequence(opts: {
   readonly cycles: number;
   readonly log: (line: string) => void;
 }): Promise<ResidencyStepSample[]> {
-  let server: BenchServer | undefined;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   const steps: ResidencyStepSample[] = [];
@@ -315,37 +315,38 @@ async function runResidencySwitchSequence(opts: {
   }
 
   try {
-    const startedServer = await startBenchServer(opts.repoRoot);
-    server = startedServer;
     context = await opts.browser.newContext({ viewport: { width: 1280, height: 720 } });
     page = await context.newPage();
     await installPerfInitScript(page);
-    const sep = opts.ringAAddress.includes('?') ? '&' : '?';
-    const initialFlags = [...new Set([...opts.profile.onFlags, 'instant-class-switch'])].join(',');
-    const initialUrl = `${startedServer.url}${opts.ringAAddress}${sep}q=${opts.quality}&flags=${initialFlags}`;
+
+    const addrUrl = new URL(opts.ringAAddress, opts.baseUrl);
+    const existingFlags = addrUrl.searchParams.get('flags')?.split(',').filter(Boolean) ?? [];
+    const initialFlags = [
+      ...new Set([...existingFlags, ...opts.profile.onFlags, 'instant-class-switch']),
+    ].join(',');
+    addrUrl.searchParams.set('q', opts.quality);
+    addrUrl.searchParams.set('flags', initialFlags);
+
+    let initialUrl: string;
+    if (opts.direct) {
+      initialUrl = addrUrl.toString();
+    } else {
+      const runnerUrl = new URL('/src/bench/runner.html', opts.baseUrl);
+      runnerUrl.searchParams.set('address', `${addrUrl.pathname}${addrUrl.search}`);
+      initialUrl = runnerUrl.toString();
+    }
+
     opts.log(`residency init ${initialUrl}`);
     await page.goto(initialUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.waitForFunction(
-      () =>
-        Boolean(
-          (globalThis as { __arcwardSkeleton?: { app?: { firstFrame?: Promise<unknown> } } })
-            .__arcwardSkeleton?.app,
-        ),
+      () => {
+        const ui = document.querySelector('#arcward-ui');
+        const canvas = document.getElementById('game') as HTMLCanvasElement | null;
+        return Boolean(ui && canvas && canvas.width > 0);
+      },
       undefined,
-      { timeout: 30_000 },
+      { timeout: 45_000 },
     );
-    await page.evaluate(async () => {
-      const sk = (
-        globalThis as {
-          __arcwardSkeleton?: {
-            applied?: Promise<boolean>;
-            app?: { firstFrame?: Promise<unknown> };
-          };
-        }
-      ).__arcwardSkeleton;
-      await sk?.app?.firstFrame;
-      await sk?.applied;
-    });
 
     for (let i = 0; i < sequence.length; i++) {
       const item = sequence[i] as { role: 'A' | 'B'; address: string };
@@ -354,14 +355,14 @@ async function runResidencySwitchSequence(opts: {
         if (i > 0) await page.keyboard.press(item.role === 'B' ? 'Digit3' : 'Digit1');
         await page.waitForTimeout(1500);
         const snap = await collectInPageMetrics(page);
-        const liveHref = await page.evaluate(
-          () => globalThis.location.pathname + globalThis.location.search,
+        const liveStatus = await page.evaluate(
+          () => document.querySelector('#skeleton-status')?.textContent?.trim() ?? '',
         );
         steps.push({
           stepIndex: i,
           ringLabel: item.role,
           ringId: item.role === 'A' ? 'preset-A' : 'preset-B',
-          address: liveHref || item.address,
+          address: liveStatus ? `${item.address} (${liveStatus.slice(0, 64)})` : item.address,
           settledAfterMs: Date.now() - t0,
           metrics: {
             workerWasmMemoryBytes: snap.uaMemoryBytes,
@@ -391,7 +392,6 @@ async function runResidencySwitchSequence(opts: {
   } finally {
     await page?.close().catch(() => {});
     await context?.close().catch(() => {});
-    await server?.close().catch(() => {});
   }
 }
 
@@ -523,7 +523,8 @@ export async function collectFeatureAttributionRuns(
       opts.includeResidency !== false
         ? await runResidencySwitchSequence({
             browser,
-            repoRoot,
+            baseUrl,
+            direct: opts.direct === true,
             profile,
             quality,
             ringAAddress: opts.ringAAddress ?? '/r/amber-hollow?class=great&t=0.5',
