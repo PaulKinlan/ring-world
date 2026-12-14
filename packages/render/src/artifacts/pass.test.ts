@@ -26,6 +26,7 @@ import {
   ARTIFACT_VISUAL_KINDS,
   type ArtifactRenderItem,
   artifactsOneillBandPairCount,
+  buildArtifactLodBuffers,
   buildArtifactMesh,
   createArtifactPackResult,
   createArtifactPackScratch,
@@ -589,5 +590,96 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
     expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('builds a ~1.1k-tri 16-side Low-tier artifact lathe LOD while preserving 36-side High geometry and selects per ctx.quality (#6298)', async () => {
+    const high = buildArtifactMesh('high');
+    const low = buildArtifactMesh('low');
+    expect(high.indexCount / 3).toBe(5_208);
+    const lowTris = low.indexCount / 3;
+    expect(lowTris).toBeGreaterThanOrEqual(900);
+    expect(lowTris).toBeLessThanOrEqual(1_350);
+    expect(low.indexCount % 3).toBe(0);
+    expect(low.vertices.length).toBe(low.vertexCount * ARTIFACT_VERTEX_FLOATS);
+
+    const lowParts = new Set<number>();
+    for (let i = 0; i < low.vertexCount; i++) {
+      const b = i * ARTIFACT_VERTEX_FLOATS;
+      lowParts.add(low.vertices[b + 3] ?? -1);
+      const nx = low.vertices[b + 4] ?? 0;
+      const ny = low.vertices[b + 5] ?? 0;
+      const nz = low.vertices[b + 6] ?? 0;
+      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 3);
+    }
+    expect([...lowParts].sort()).toEqual([0, 1, 2]);
+
+    const lod = buildArtifactLodBuffers();
+    expect(lod.low.indexOffset).toBe(0);
+    expect(lod.low.indexCount).toBe(low.indexCount);
+    expect(lod.high.indexOffset).toBe(low.indexCount);
+    expect(lod.high.indexCount).toBe(high.indexCount);
+    const totalVerts = lod.vertices.length / ARTIFACT_VERTEX_FLOATS;
+    expect(totalVerts).toBe(low.vertexCount + high.vertexCount);
+    for (const idx of lod.indices) {
+      expect(idx).toBeLessThan(totalVerts);
+    }
+
+    const { device } = makeFakeDevice({ hasF16: false });
+    const pass = createArtifactsPass({ reducedMotion: true });
+    const ring = debugRing();
+    await pass.init(device, ring);
+    pass.setArtifacts([
+      {
+        id: 'lod-test',
+        kind: 'chime',
+        material: 'brass',
+        pos: { ts0: 0, s: 10, u: 0, h: 2 },
+        scale: 1,
+        seed: 7,
+      },
+    ]);
+
+    const drawCalls: Array<[number, number, number, number, number]> = [];
+    const rpMock = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn((ic: number, inst: number, fi: number, bv: number, finst: number) => {
+        drawCalls.push([ic, inst, fi, bv, finst]);
+      }),
+      end: vi.fn(),
+    };
+    const makeCtx = (quality: 'low' | 'high') =>
+      ({
+        encoder: { beginRenderPass: () => rpMock },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        width: 1280,
+        height: 720,
+        timeS: 1,
+        quality,
+        ring,
+        view: {
+          ts0: 0,
+          s: 0,
+          u: 0,
+          h: 2,
+          yaw: 0,
+          pitch: 0,
+          fovRad: 1.1,
+          timeS: 1,
+          tileBaseM: TILE_BASE_M,
+        },
+      }) as unknown as FrameContext;
+
+    pass.encode(makeCtx('low'));
+    pass.encode(makeCtx('high'));
+    expect(drawCalls[0]).toEqual([lod.low.indexCount, 1, lod.low.indexOffset, 0, 0]);
+    expect(drawCalls[1]).toEqual([lod.high.indexCount, 1, lod.high.indexOffset, 0, 0]);
+    pass.destroy();
   });
 });

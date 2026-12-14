@@ -27,8 +27,9 @@ import {
   ARTIFACT_VERTEX_BYTES,
   ARTIFACTS_HDR_CAP,
   ARTIFACTS_PASS_ORDER,
+  type ArtifactLodBuffers,
   type ArtifactRenderItem,
-  buildArtifactMesh,
+  buildArtifactLodBuffers,
   createArtifactPackResult,
   createArtifactPackScratch,
   MAX_VISIBLE_ARTIFACTS,
@@ -72,21 +73,13 @@ export const ARTIFACTS_SHADER_F16_WGSL = buildArtifactsShaderWgsl(true);
 
 const ARTIFACT_PARAMS_BYTES = 32;
 
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+function safeDispose(resource: { destroy?(): void; release?(): void } | null | undefined): void {
   if (!resource) return;
   try {
-    resource.destroy();
+    resource.destroy?.();
+    resource.release?.();
   } catch {
-    // Ignore secondary GPU teardown errors (e.g., lost device).
-  }
-}
-
-function safeRelease(resource: { release(): void } | null | undefined): void {
-  if (!resource) return;
-  try {
-    resource.release();
-  } catch {
-    // Ignore secondary shared-resource teardown errors.
+    // Ignore secondary GPU/shared-resource teardown errors (e.g., lost device).
   }
 }
 
@@ -128,7 +121,7 @@ export class ArtifactsPass implements RenderPass {
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
-  #indexCount = 0;
+  #lod: ArtifactLodBuffers | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
 
@@ -344,7 +337,7 @@ export class ArtifactsPass implements RenderPass {
         return;
       }
 
-      const mesh = buildArtifactMesh();
+      const mesh = buildArtifactLodBuffers();
       vertexBuffer = device.createBuffer({
         label: 'artifacts-vertices',
         size: mesh.vertices.byteLength,
@@ -398,7 +391,7 @@ export class ArtifactsPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
-      this.#indexCount = mesh.indexCount;
+      this.#lod = mesh;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#shadows = shadows;
@@ -412,12 +405,12 @@ export class ArtifactsPass implements RenderPass {
       ambient = null;
     } finally {
       this.#pendingPipelineCount = Math.max(0, this.#pendingPipelineCount - 1);
-      safeDestroy(vertexBuffer);
-      safeDestroy(indexBuffer);
-      safeDestroy(instanceBuffer);
-      safeDestroy(paramsBuffer);
-      safeRelease(shadows);
-      safeRelease(ambient);
+      safeDispose(vertexBuffer);
+      safeDispose(indexBuffer);
+      safeDispose(instanceBuffer);
+      safeDispose(paramsBuffer);
+      safeDispose(shadows);
+      safeDispose(ambient);
       this.#notifyPipelineWaiters();
     }
   }
@@ -461,11 +454,13 @@ export class ArtifactsPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      this.#indexCount <= 0 ||
+      !this.#lod ||
       this.#items.length === 0
     ) {
       return;
     }
+    const slice = ctx.quality === 'high' ? this.#lod.high : this.#lod.low;
+    if (slice.indexCount <= 0) return;
 
     const ring = ctx.ring ?? this.#ring;
     if (!ring || !ctx.view || !ctx.frameUniforms) return;
@@ -599,7 +594,7 @@ export class ArtifactsPass implements RenderPass {
       pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, visible, 0, 0, 0);
+      pass.drawIndexed(slice.indexCount, visible, slice.indexOffset, 0, 0);
     } finally {
       if (!shared) {
         try {
@@ -618,12 +613,12 @@ export class ArtifactsPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
-    safeDestroy(this.#vertexBuffer);
-    safeDestroy(this.#indexBuffer);
-    safeDestroy(this.#instanceBuffer);
-    safeDestroy(this.#paramsBuffer);
-    safeRelease(this.#shadows);
-    safeRelease(this.#ambient);
+    safeDispose(this.#vertexBuffer);
+    safeDispose(this.#indexBuffer);
+    safeDispose(this.#instanceBuffer);
+    safeDispose(this.#paramsBuffer);
+    safeDispose(this.#shadows);
+    safeDispose(this.#ambient);
 
     this.#vertexBuffer = null;
     this.#indexBuffer = null;
@@ -635,7 +630,7 @@ export class ArtifactsPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
-    this.#indexCount = 0;
+    this.#lod = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
