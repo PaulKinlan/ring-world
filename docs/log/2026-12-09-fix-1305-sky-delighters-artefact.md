@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `sky-delighters` & `sky-living-artefact` async init, TAA dynres viewport/scissor, and pass cleanup (`#1305`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@scale-specs`)
+- **Tool:** `[antigravity]` (`@scale-specs`)
 - **Issue:** Closes `#1305`
 - **Branch:** `antigravity/fix-1305-sky-delighters-artefact`
 

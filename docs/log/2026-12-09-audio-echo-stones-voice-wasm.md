@@ -1,6 +1,6 @@
 # 2026-12-09 — Audio `echo-stones` Voice WAT/WASM Kernel (`#736`)
 
-Tool / Model: `antigravity` (`render-taa`, `hydrogen-l-tf-high`)  
+Tool / Model: `antigravity` (`render-taa`)  
 Branch: `antigravity/perf-audio-echo-stones-voice-wasm` (based on `origin/main` `07e08c89`)  
 PR Link: `Refs #736` (14th and final `@arcward/audio` 48 kHz AudioWorklet DSP kernel)
 

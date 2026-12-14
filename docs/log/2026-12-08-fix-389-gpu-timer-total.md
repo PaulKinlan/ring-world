@@ -1,6 +1,6 @@
 # 2026-12-08 — fix-389: exact whole-frame GPU sum callback on `GpuTimer`
 
-- **Agent:** `[antigravity gemini-pro]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#389` (`found`, `size-S`)
 - **Branch:** `antigravity/fix-389-gpu-timer-total` (off green `6b6a400`; holding merge until `main-red` `#395` closes)
 

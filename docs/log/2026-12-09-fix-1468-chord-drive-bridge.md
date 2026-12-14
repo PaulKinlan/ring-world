@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=chord-drive` craft/audio telemetry bridge, ring-swap reset, idle Flycycle FX preservation, and mid-flight `KeyG` guard (`Closes #1468, Refs #331`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-craft`)
+- **Tool:** `antigravity` (builder `m2-craft`)
 - **Issue:** Closes `#1468` (`Refs #331`)
 
 ## What changed

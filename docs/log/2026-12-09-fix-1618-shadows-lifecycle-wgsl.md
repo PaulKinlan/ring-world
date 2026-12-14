@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1618` (`render/shadows`: async `init()` fencing, partial-`targets` contact sizing, WGSL guards)
 
-- **Agent:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Agent:** `antigravity` (`@waterfalls`)
 - **Issue:** `#1618`
 - **Branch:** `antigravity/fix-1618-shadows-lifecycle-wgsl`
 

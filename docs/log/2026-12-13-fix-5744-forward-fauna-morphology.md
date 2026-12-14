@@ -1,6 +1,6 @@
 # 2026-12-13 — Forward `sp.morphology` and `?flags=no-modular-fauna` into `FaunaPass` (`Closes #5744`)
 
-Author: `[antigravity gemini-flash]`
+Author: `[antigravity]`
 
 ## Summary
 

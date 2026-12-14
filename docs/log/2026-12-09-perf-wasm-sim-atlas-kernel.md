@@ -1,6 +1,6 @@
 # Log: Zero-import WAT/WASM Spatial Kernel for `@arcward/sim/atlas`
 
-- **Agent:** `[antigravity gemini-flash]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-wasm-sim-atlas-kernel` (off `origin/main` `c61411b5`)
 - **Date:** 2026-12-09
 

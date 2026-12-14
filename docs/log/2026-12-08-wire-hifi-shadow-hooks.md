@@ -1,6 +1,6 @@
 # 2026-12-08 — Wire live `ShadowResources` (`shadowAtWgsl`) into terrain, ground cover, and tree passes
 
-- **Tool / model:** Antigravity (`gemini-pro` / `auto`, worker `@render-post`)
+- **Tool:** Antigravity (`auto`, worker `@render-post`)
 - **Branch:** `antigravity/wire-hifi-shadow-hooks` (branched from `origin/main` `1eb19b5`)
 - **Refs:** #152 (`render-hifi-integration`), #156 (`render-shadows`)
 

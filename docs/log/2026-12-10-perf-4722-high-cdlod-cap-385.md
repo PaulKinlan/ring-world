@@ -1,6 +1,6 @@
 # 2026-12-10 — `perf-4722-high-cdlod-cap-385` (`Refs #4722`)
 
-- **Tool / Model:** Antigravity (`render-post`, `auto` / Gemini Pro Next)
+- **Tool:** Antigravity (`render-post`, `auto` / previous model)
 - **Issue:** Refs `#4722` (MacBook Retina `gpu.prepass` & coalesced `gpu.terrain`)
 - **Branch:** `antigravity/perf-4722-high-cdlod-cap-385` (off `origin/main` `353d0117a`)
 

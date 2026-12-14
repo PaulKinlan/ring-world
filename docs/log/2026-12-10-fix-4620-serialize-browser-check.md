@@ -1,6 +1,6 @@
 # 2026-12-10 — Serialize `test:browser` (`--concurrency=1`) after Node DAG in `pnpm check`
 
-- **Tool / Model:** Antigravity coordinator (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity coordinator
 - **Closes:** `#4620`
 
 ## Root cause

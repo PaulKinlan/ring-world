@@ -1,6 +1,6 @@
 # Fix web async test flakes — batch 5
 
-**Agent:** `[antigravity gemini-flash]` (swarm worker `ui-craft`, dispatch `#10107`)
+**Agent:** `[antigravity]` (swarm worker `ui-craft`, dispatch `#10107`)
 **Date:** 2026-12-09
 **Branch:** `antigravity/fix-web-async-test-flakes-5` (based on `origin/main` `98dcc358c`)
 

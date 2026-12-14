@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden Standalone `demos/terminator-weather-lab` Prototype Safety, WASM Bounds & SVG Finite Guards (#128)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`, Arcward overnight swarm)
+**Agent:** `[antigravity]` (`m2-craft`, Arcward overnight swarm)
 **Branch:** `antigravity/feat-demo-terminator-weather-lab-hardening`
 **Scope:** Strictly `demos/terminator-weather-lab/{physics,wasm,main,physics.test}.ts` + this log file (standalone Rule-6 demo; zero edits to `terminator.wat`, `terminator.wasm`, `packages/`, `apps/`, `tools/`, prior logs, or `pnpm-lock.yaml`).
 

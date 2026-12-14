@@ -1,6 +1,6 @@
 # 2026-12-10 — Adaptive Inter-Round Pause & Lighter CPU Ref in `@arcward/perfkit`
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Branch:** `antigravity/perf-perfkit-adaptive-pause`
 - **Scope:**
   - `packages/perfkit/src/perf.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1965: web/world-markings store flush serialization, pre-load merge, and render-bridge/boot guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Issue:** #1965
 - **Scope:** `apps/web/src/world-markings/{store.ts,boot.ts,render-bridge.ts,store.test.ts,render-bridge.test.ts}`
 

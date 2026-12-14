@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 41 Design 73: Lean Zero-Dep Build, Worktree Cache Relief & 3P Dependency Removal
 
-- Agent: `[antigravity gemini-4-neon]`
+- Agent: `[antigravity]`
 - Branch: `antigravity/docs-design-73-wave-41-lean-build-and-worktree-relief`
 - Scope: Docs-only architecture specification (Design 73), accepted decision record, 5 strictly disjoint Wave 41 task specs (`#5691`–`#5695`), and Tier 3 RFC (§6 only — no active Tier 3 task issues).
 

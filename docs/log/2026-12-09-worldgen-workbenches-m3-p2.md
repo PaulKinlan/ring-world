@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen-workbenches-m3` PR 2/2 (`#1359`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1359` (follow-up PR 2/2 to `#1342` / `PR #1352`)
 - **Branch:** `antigravity/feat-worldgen-workbenches-m3-p2`
 

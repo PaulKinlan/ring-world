@@ -1,6 +1,6 @@
 # 2026-12-10 — 141+ Showcase Wave Batch #3 (`tidal-basalt-tide-clock`, `salar-brine-evaporator-shrine`, `coral-reef-sonar-observatory`, `equatorial-ring-sky-dock`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-tidal-salar-coral-skydock-batch`
 - **Scope:** Strictly `tools/models/generate/**` (`5` new files) + this log file (zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`).
 

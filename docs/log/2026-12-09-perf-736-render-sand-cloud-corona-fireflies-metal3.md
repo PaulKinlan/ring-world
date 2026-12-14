@@ -1,6 +1,6 @@
 # Session Log: Phase-4 Apple Metal 3 X-Ray & Optimization (`SolarCoronaPass`, `SandDevilsPass`, `MeadowFirefliesPass`, `CloudLightningPass`)
 
-- **Tool / Model:** `antigravity` (`gemini-flash`, swarm worker `render-taa`, task `#9131`, Refs `#736`, `#2280`)
+- **Tool:** `antigravity` (swarm worker `render-taa`, task `#9131`, Refs `#736`, `#2280`)
 - **Date:** 2026-12-09
 - **Base:** `origin/main` @ `0e7a344f`
 - **Branch:** `antigravity/perf-736-render-sand-cloud-corona-fireflies-metal3`

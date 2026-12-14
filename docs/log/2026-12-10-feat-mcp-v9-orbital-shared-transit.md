@@ -1,7 +1,7 @@
 # Log: Remote MCP Server v9 — `plan_orbital_launch` (19th), `list_active_shared_worlds` (20th) & `transit-and-caves` (7th Resource)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-mcp-v9-orbital-shared-transit`
 - **Scope:** Strictly `apps/collector/src/mcp/**` + this log file (disjoint from `apps/collector/src/routes/admin-*`, `packages/core`, and `pnpm-lock.yaml`).
 

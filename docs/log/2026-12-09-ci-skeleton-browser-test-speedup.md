@@ -1,7 +1,7 @@
 # Log: Speed up `apps/web/src/skeleton/skeleton.browser.test.ts` (#2075)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft`)
+- **Tool:** `antigravity` (`ui-craft`)
 - **Task / Issue:** [#2075](https://github.com/PaulKinlan/ring-world/issues/2075) (`Refs #2048, #2059`)
 - **Branch / PR:** `antigravity/perf-web-skeleton-browser-test`
 

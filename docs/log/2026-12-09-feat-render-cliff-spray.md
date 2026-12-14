@@ -1,6 +1,6 @@
 # 2026-12-09 — Wind-Whipped Coastal Sea-Cliff Spray & Surf Spindrift Plumes (`?flags=cliff-spray`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-cliff-spray`
 - **Owned files (6 brand-new files, zero edits to `packages/core`, `coastal-surf/`, `waterfalls/`, `water/`, other render passes, or `pnpm-lock.yaml`):**
   - `packages/render/src/cliff-spray/placement.ts`

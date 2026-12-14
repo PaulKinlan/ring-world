@@ -1,6 +1,6 @@
 # 2026-12-10 — 151+ Showcase Wave Batch #1 (`redwood-canopy-listening-shrine`, `sulfur-vent-mineral-refinery`, `canyon-rim-glide-beacon`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-redwood-sulfur-canyon-batch`
 - **Scope:** Strictly `tools/models/generate/**` (`4` new files) + this log file (zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`).
 

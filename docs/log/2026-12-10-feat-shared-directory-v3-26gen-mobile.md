@@ -1,6 +1,6 @@
 # 2026-12-10 — Shared Directory v3: 26/26 Live Generator Labels & Slugs, Prototype Safety, Option B Band Helper, Live-Presence Yield, Clean View & Mobile Clamp
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-shared-directory-v3-26gen-mobile`
 - **Scope (`apps/web/src/shared-directory/**` + fresh log):**
   - `apps/web/src/shared-directory/model.ts`:

@@ -1,6 +1,6 @@
 # 2026-12-14 — Fix: worldgen seeds from a lineage salt, not `spec.gen` (#5923)
 
-**Owner:** `[antigravity opus-5.5-high]`
+**Owner:** `[antigravity]`
 **Issue:** #5923 · decision `2026-12-13-launch-keeps-todays-worlds`
 
 ## Scope

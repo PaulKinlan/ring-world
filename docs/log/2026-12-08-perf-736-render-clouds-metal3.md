@@ -1,6 +1,6 @@
 # Session log — Issue #736: Apple Metal 3 GPU optimization for `packages/render/src/clouds`
 
-- **Tool / model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Branch:** `antigravity/perf-736-render-clouds`
 - **Refs:** #736

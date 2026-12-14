@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `web/journal` store flush/dispose race, hydration replay & boot guards (#1939)
 
-- **Agent:** `antigravity gemini-4-neon` (`@water-border`)
+- **Agent:** `antigravity` (`@water-border`)
 - **Issue:** `#1939`
 - **Branch:** `antigravity/fix-1939-web-journal-guards`
 

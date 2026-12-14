@@ -1,6 +1,6 @@
 # Log: Phase 2 Bare-`/` `TerrainPass` Apple Metal 3 Optimization (`Refs #736`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, worker `render-post`)
+- **Tool:** Antigravity (worker `render-post`)
 - **Date:** 2026-12-09
 - **Refs:** `#736`
 - **Branch:** `antigravity/perf-736-render-terrain-phase2-metal3`

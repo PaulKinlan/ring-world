@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2077: `@arcward/noise` `fractal.ts` & `lattice.ts` parameter & overflow guards
 
-**Agent:** Antigravity (`gemini-4-neon`, swarm `bank-lip`)  
+**Agent:** Antigravity (swarm `bank-lip`)  
 **Issue:** #2077  
 **Branch:** `antigravity/fix-2077-noise-guards`
 

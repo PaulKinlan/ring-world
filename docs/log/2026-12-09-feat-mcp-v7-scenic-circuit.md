@@ -1,6 +1,6 @@
 # 2026-12-09 — Remote MCP v7: 17th Tool `plan_scenic_circuit`, 5th Prompt `plan_multi_agent_expedition` & 18-Generator Parity
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-mcp-v7-scenic-circuit`
 **Owned scope:** `apps/collector/src/mcp/{scenic-circuit,scenic-circuit.test,types,tools,resources-prompts,mcp.test,mcp-v4.test,compare-brief.test,resources-prompts.test}.ts`, `docs/log/2026-12-09-feat-mcp-v7-scenic-circuit.md`
 

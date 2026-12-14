@@ -1,7 +1,7 @@
 # Session Log — Field Guide v3 (All 18 Ecology Profiles, Biomes Searchbox & 1-Click Copy Field Note)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-field-guide-v3`
 
 ## What changed

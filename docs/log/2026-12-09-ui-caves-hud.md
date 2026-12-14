@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-caves-hud` (issue #1699)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

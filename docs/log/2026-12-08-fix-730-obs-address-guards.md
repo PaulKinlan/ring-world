@@ -1,7 +1,7 @@
 # Fix #730: Guard obs.gauge/count/hist/hub and formatAddress against non-finite values
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `waterfalls`
+- **Tool:** Antigravity, swarm worker `waterfalls`
 - **Issue:** #730 (`bug(obs,address): guard obs.gauge/count/hist/hub against non-finite inputs and prevent NaN URLs in formatAddress`)
 - **Branch:** `antigravity/fix-730-obs-address-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — 360° Horizontal Ice-Crystal Parhelic Circle, ±120° Parhelia & 180° Anthelion Glow (`?flags=parhelic-circle`)
 
-- **Tool & model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool & model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-parhelic-circle`
 - **Pass order:** `PASS_ORDER.clouds + 70` (`380`, strictly after `green-flash` `379` and well before `PASS_ORDER.resolve` `800`)
 - **Files added (`6` brand-new files; zero edits to `packages/core`, `halo-sundogs/`, `circumzenithal-arc/`, `subsun-glint/`, or `pnpm-lock.yaml`):**

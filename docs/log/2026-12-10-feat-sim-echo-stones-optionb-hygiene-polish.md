@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/echo-stones` Option B Glass-Bay Exclusion, Vacuum Helper, Overflow-Safe Wrapping & Cooldown/Provider Guards
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-echo-stones-optionb-hygiene-polish`
 - **Scope:** `packages/sim/src/echo-stones/{option-b.ts,log.ts,state.ts,public.ts,echo-stones.test.ts}` + this log (`6` files, zero edits to `packages/core`, `packages/sim/src/index.ts`, `packages/sim/src/echo-stones/wasm/`, `apps/web/`, prior logs, or `pnpm-lock.yaml`).
 

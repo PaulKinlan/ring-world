@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=mcp-connect` "Invite an AI Agent" MCP & WebMCP Connect Modal
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Tool:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-mcp-connect`
 - **Track:** "Invite an AI Agent" MCP & WebMCP Connect Modal (`?flags=mcp-connect`)
 

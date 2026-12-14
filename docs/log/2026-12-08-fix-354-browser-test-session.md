@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #354: resilient concurrent browser test sessions in `@arcward/testkit`
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** #354 (`tests: browser test runs fail at random with "Failed to connect to the browser session" when several agents test at once`)
 - **Branch:** `antigravity/fix-354-browser-test-session`
 - **PR:** #438

@@ -1,6 +1,6 @@
 # 2026-12-10 — Redwood Calderas (`redwood-calderas-v1`) <=4 KB Zero-Import WAT/WASM L0 Tile Kernel (`26/26` — 100% WASM!)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/perf-wasm-worldgen-redwood-calderas-kernel`
 - **Scope:** Strictly `packages/worldgen/src/generators/redwood-calderas-wasm/**`, `packages/worldgen/src/generators/redwood-calderas-v1.ts`, and this session log (zero edits to `packages/core`, `registry.ts`, `index.ts`, or `pnpm-lock.yaml`).
 

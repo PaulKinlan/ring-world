@@ -1,6 +1,6 @@
 # 2026-12-09 — Multiplayer Phase-2 Durable Object Shards (`RingPresenceDO` & `RegionShardDO`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-collector-presence-do`
 
 ## What changed

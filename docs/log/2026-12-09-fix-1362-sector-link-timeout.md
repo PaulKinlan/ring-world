@@ -1,7 +1,7 @@
 # Log: Fix `apps/web` `start-view.test.ts` CI timeout (`#1362`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Issue:** `#1362`
 
 ## Summary of Changes

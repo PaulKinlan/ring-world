@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `apps/web/src/cairns/` render-bridge & `boot.ts` hotkey/lifecycle guards
 
-- **Agent:** `render-taa` (`hydrogen-l-tf-high`)
+- **Agent:** `render-taa`
 - **Branch:** `antigravity/fix-web-cairns-render-bridge-guards` (branched from `origin/main@c80ebb08`)
 - **Scope:** Defensive runtime guards and regression unit tests in `apps/web/src/cairns/render-bridge.ts`, `apps/web/src/cairns/boot.ts`, `apps/web/src/cairns/render-bridge.test.ts`, and `apps/web/src/cairns/boot.test.ts`. Preserved `apps/web/src/cairns/permalink.ts`, `apps/web/src/flags/`, `workers/render.ts`, `packages/core`, lockfile, and workflows untouched.
 

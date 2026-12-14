@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 X-ray, Beacon Quad Offload, Hardware Early-Z & `shader-f16` on `SystemSpacePass` & `ChordArcPass` (plus Pareto-Optimal X-ray of `SkyLivingArtefactPass` & `EchoStonesPass`)
 
-- **Tool / Model:** Antigravity (`light` swarm worker, `gemini-4-neon-high`)
+- **Tool:** Antigravity (`light` swarm worker)
 - **Branch:** `antigravity/perf-736-render-system-space-chord-echo-metal3`
 - **Tracking:** `Refs #736, #2280`
 - **Files owned & modified:**

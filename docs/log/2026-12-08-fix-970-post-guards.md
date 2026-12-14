@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix post-pass collinear overflow, extreme log2/bin NaN/Infinity, and setDials/destroy guards (#970)
 
-**Tool / model:** Antigravity (`gemini-4-neon-high`)  
+**Tool:** Antigravity  
 **Issue:** #970 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-970-post-guards`
 

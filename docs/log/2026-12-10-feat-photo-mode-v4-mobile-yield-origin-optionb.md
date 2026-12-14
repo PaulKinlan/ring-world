@@ -1,6 +1,6 @@
 # 2026-12-10 — Photo Mode v4 Hardening (`apps/web/src/photo-mode/**`)
 
-Tool / model: `antigravity gemini-4-neon`
+Tool / model: `antigravity`
 Branch: `antigravity/feat-photo-mode-v4-mobile-yield-origin-optionb`
 
 ## What changed

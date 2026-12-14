@@ -1,7 +1,7 @@
 # Log: Core `@arcward/audio` Wind Params, `startAudio` & Wind Worklet Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/fix-audio-wind-params-start-worklet-safety`
 - **Scope:** `packages/audio/src/{wind-params.ts,start.ts,worklet/wind.ts,wind-params.test.ts,start.test.ts}`, `docs/log/2026-12-10-fix-audio-wind-params-start-worklet-safety.md`
 

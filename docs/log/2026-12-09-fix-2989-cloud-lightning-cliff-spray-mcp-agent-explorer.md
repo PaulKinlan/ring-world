@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2989 (cloud-lightning, cliff-spray, mcp-connect-v3, agent-explorer-v3)
 
-- **Tool / Model:** Antigravity (`player-controller`, `gemini-flash`)
+- **Tool:** Antigravity (`player-controller`)
 - **Issue:** Closes #2989 (post-merge regressions from #2934, #2929, #2927, and #2936)
 - **Branch:** `antigravity/fix-2989-cloud-lightning-cliff-spray-mcp-agent-explorer`
 

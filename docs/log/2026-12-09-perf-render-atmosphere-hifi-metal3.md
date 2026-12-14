@@ -1,6 +1,6 @@
 # 2026-12-09 — Real Apple Metal 3 Audit & WGSL Optimization of `atmosphere-hifi` (`Refs #736`)
 
-Tool / Model: `antigravity` (`render-taa`, `hydrogen-l-tf-high`)  
+Tool / Model: `antigravity` (`render-taa`)  
 Branch: `antigravity/perf-render-atmosphere-hifi` (based on `origin/main` `126a5044`)
 
 ## Hardware Profile & X-Ray Findings (`apple · metal-3`, `--headless`)

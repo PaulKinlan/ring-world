@@ -1,6 +1,6 @@
 # M1 Interactive 5-Preset Guided Tour (`?tour=1`) (#279)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** Closes `#279`
 

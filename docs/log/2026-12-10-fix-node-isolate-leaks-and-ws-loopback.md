@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Shared Chromium IPv6 `::1` Stall & `nodeIsolate: false` Cross-File Leaks
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Branch:** `antigravity/fix-node-isolate-leaks-and-ws-loopback`
 - **Scope:**
   - `packages/testkit/src/provider.ts`, `packages/testkit/src/provider.test.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-2073-web-overview-plants-tinter-guards`
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `contracts`)
+- **Agent / Model:** `antigravity` (swarm worker `contracts`)
 - **Issue:** `#2073` (`bug(web/overview-plants): fix maxRings NaN cache leak, sanitize options, fail-closed tintBand & isolate bridge teardown`)
 - **Branch:** `antigravity/fix-2073-web-overview-plants-tinter-guards`
 

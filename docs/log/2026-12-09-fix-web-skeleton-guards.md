@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-web-skeleton-guards`
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `contracts`)
+- **Agent / Model:** `antigravity` (swarm worker `contracts`)
 - **Branch:** `antigravity/fix-web-skeleton-guards`
 
 ## What changed

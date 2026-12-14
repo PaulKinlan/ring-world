@@ -1,6 +1,6 @@
 # PostPass Phase 2 Metal 3 & `#5060` `autoExposure: false` Timestamp Fix
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`ui-craft`)  
+**Agent:** `[antigravity]` (`ui-craft`)  
 **Refs:** `#736`, `#2280`, `#5060`  
 **Branch:** `antigravity/perf-736-render-post-phase2-metal3`  
 **Date:** 2026-12-09  

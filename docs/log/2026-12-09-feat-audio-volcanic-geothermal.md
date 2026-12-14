@@ -1,6 +1,6 @@
 # 2026-12-09 — 20th Procedural AudioWorklet: `packages/audio/src/volcanic-geothermal/` (`arcward-volcanic-geothermal`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-volcanic-geothermal`
 **Scope:** `packages/audio/src/volcanic-geothermal/{types,engine,worklet,start,public,volcanic-geothermal.test}.ts`, `packages/audio/src/{index.ts,worklets.test.ts,workbench.test.ts}`, `docs/log/2026-12-09-feat-audio-volcanic-geothermal.md`
 

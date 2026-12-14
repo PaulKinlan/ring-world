@@ -1,6 +1,6 @@
 # 2026-12-08 ui-onboarding-and-privacy
 
-Tool: Antigravity (Gemini 4 Neon). Task `ui-onboarding-and-privacy`, issue #131, branch
+Tool: Antigravity. Task `ui-onboarding-and-privacy`, issue #131, branch
 `antigravity/ui-onboarding-1`.
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1638: `packages/input` open-dialog & hidden-tab gamepad/pointer/wheel/lock guards and finite `wheelAccum`
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Agent:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** #1638
 - **Branch:** `antigravity/fix-1638-input-dialog-gamepad-guards`
 

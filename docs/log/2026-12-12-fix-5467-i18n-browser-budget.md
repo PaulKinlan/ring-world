@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5467: Replace Raw `Date.now() < 100ms` Budget in `i18n.browser.test.ts` with Rule-9 `measureBudget`
 
 - **Issue:** #5467 (`test(web): i18n.browser.test.ts:152 raw Date.now() < 100ms budget flakes under parallel Chromium load`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5467-i18n-browser-budget`
 
 ## Root Cause

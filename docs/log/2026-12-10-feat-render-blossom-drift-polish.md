@@ -1,6 +1,6 @@
 # 2026-12-10 — Blossom Drift Pass Polish (`packages/render/src/blossom-drift/**`)
 
-- **Agent:** `antigravity gemini-4-neon` (`waterfalls`)
+- **Agent:** `antigravity` (`waterfalls`)
 - **Branch:** `antigravity/feat-render-blossom-drift-polish`
 - **Scope (`6` files):**
   - `packages/render/src/blossom-drift/blossom-drift.wgsl`

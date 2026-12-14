@@ -1,6 +1,6 @@
 # 2026-12-09 — Serve & bundle `/assets/models/` (`#1416`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1416` (`found`, prerequisite for `#1116` `models-integration` and `#1115` `assets-models-publish`)
 - **Branch:** `antigravity/feat-1416-assets-models-serving`
 

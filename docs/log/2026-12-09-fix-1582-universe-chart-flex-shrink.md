@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1582-universe-chart-flex-shrink` (`#1582`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1582` (`found`, caught while verifying Cloudflare preview for `PR #1419`)
 - **Branch:** `antigravity/fix-1582-universe-chart-clip`
 

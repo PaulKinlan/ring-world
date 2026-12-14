@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1822 (`apps/web/src/chord-drive/` standalone mode restore, NaN timer/clock guards & SVG preview/ring-switch safety)
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#1822`
 **Branch:** `antigravity/fix-1822-web-chord-drive-guards`
 

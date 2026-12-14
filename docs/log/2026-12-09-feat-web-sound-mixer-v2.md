@@ -1,6 +1,6 @@
 # 2026-12-09 — Sound Mixer v2: 1-Click Acoustic Preset Profiles & Live Engine Telemetry (`apps/web/src/sound-mixer/`)
 
-**Author:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Author:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-sound-mixer-v2`
 
 ## What changed

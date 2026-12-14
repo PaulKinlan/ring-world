@@ -1,6 +1,6 @@
 # 2026-12-09 — Altitude-Adaptive Flying Cloud Horizon Reach (`packages/render/src/clouds/`)
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-clouds-flying-horizon-reach`
 - **Context:** Flying Draw Distance Strike Team Track C (`#2997`, responding to Paul's flying draw-distance screenshot feedback `#2983`)
 

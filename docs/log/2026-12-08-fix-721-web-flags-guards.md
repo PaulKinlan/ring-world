@@ -1,6 +1,6 @@
 # Fix `#721`: `apps/web/src/flags/**` Lifecycle, Seam-Wrap, and Non-Finite Guards
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+- **Agent / Model:** Antigravity (swarm worker `contracts`)
 - **Date:** 2026-12-08
 - **Issue:** `#721` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-721-web-flags-guards`

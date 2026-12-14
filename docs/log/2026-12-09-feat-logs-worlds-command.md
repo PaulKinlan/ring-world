@@ -1,7 +1,7 @@
 # Session log: `pnpm logs worlds` operator subcommand
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-logs-worlds-command`
 
 ## What changed

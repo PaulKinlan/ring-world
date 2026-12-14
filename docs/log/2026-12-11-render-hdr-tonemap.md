@@ -1,6 +1,6 @@
 # 2026-12-11: render-hdr-tonemap (#4893)
 
-Claude Code (Fable 5.2), thread "Build the HDR sky". Third of the four W1 tasks
+Claude Code, thread "Build the HDR sky". Third of the four W1 tasks
 (`docs/design/42-hdr-sky.md`). Nothing sends a headroom above 1 or asks for the extended
 canvas yet (that is `web-hdr-sky`), so the game is unchanged.
 

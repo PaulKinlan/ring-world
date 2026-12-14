@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#417`: remove fixed-sleep timing race in `perf-hud` browser test
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** `#417` (`ui: perf-hud 'measures main-thread frames' browser test is flaky under load`)
 - **Branch:** `antigravity/fix-417-perf-hud-test-flake` (branched from `origin/main` `24b7700`)
 

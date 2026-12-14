@@ -1,6 +1,6 @@
 # 2026-12-09 — perf-wasm-audio-builders-gate-kernel
 
-**Agent:** `[antigravity gemini-flash]` (Wave 60+ swarm dispatch `#9798`, Step 1)  
+**Agent:** `[antigravity]` (Wave 60+ swarm dispatch `#9798`, Step 1)  
 **Branch:** `antigravity/perf-wasm-audio-builders-gate-kernel` (off `867f63758`)
 
 ## Scope

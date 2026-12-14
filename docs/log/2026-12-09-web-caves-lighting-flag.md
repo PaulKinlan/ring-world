@@ -1,6 +1,6 @@
 # Session log: web-caves-lighting-flag (`#1421`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm worker `render-sky`)
+- **Tool:** Antigravity (swarm worker `render-sky`)
 - **Task:** `docs/tasks/web-caves-lighting-flag.md` (`#1421`, Wave M3-D `?flags=caves-lighting`)
 - **Branch:** `antigravity/feat-web-caves-lighting-flag`
 

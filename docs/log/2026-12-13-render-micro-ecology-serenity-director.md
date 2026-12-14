@@ -1,6 +1,6 @@
 # Serenity Director (#5672)
 
-[fleet gh-5672 GPT-6.3 Astra] Wave 40 Pillar 3A. Started from the issue, then checked the published spec and Design 72 §5 (#5683, resolving #5681).
+[fleet gh-5672] Wave 40 Pillar 3A. Started from the issue, then checked the published spec and Design 72 §5 (#5683, resolving #5681).
 
 - Added Life Density to the drawer and the separate lazy core Options grid used by bare `/`. Both persist in `arcward.options.v1`, reset to Serene, and send live changes to the render worker after first frame. Shared the existing low-start decision, deduplicated flag assembly and option-loader cleanup in `wire.ts` to pay for the hook. No core or default flag changes.
 - The worker admits chunks via the existing slot, error and device lifecycle. The director samples resident terrain and shared lighting, mirrors the biosphere dusk rule from ring light parameters and excludes glass strips. A departing pass keeps its seat until silent (exponential tau 0.6 s, 95% at 1.8 s); an explicit cap decrease takes priority over tails. Hard skips also work before passes implement the optional gain hook. Marine restoration is in #5667; pass-side visual gain and density consumers belong to #5676.

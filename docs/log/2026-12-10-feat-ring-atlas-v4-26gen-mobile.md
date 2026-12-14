@@ -1,6 +1,6 @@
 # 2026-12-10 — Ring Atlas v4: Defaulted Option B 3L+3W Teleport Safety, 26/26 Live Generator Landmarks, 3-Tier Top-Center Yields, Clean View & Mobile Clamp
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-ring-atlas-v4-26gen-mobile`
 - **Scope (`apps/web/src/ring-atlas/**` + fresh log):**
   - `apps/web/src/ring-atlas/types.ts`:

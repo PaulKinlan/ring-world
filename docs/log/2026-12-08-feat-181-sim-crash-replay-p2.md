@@ -1,6 +1,6 @@
 # 2026-12-08 · feat(sim,obs,web): runtime crash-replay wiring behind `?flags=crash-replay` (`Closes #181`, PR 2/2)
 
-- **Tool / model:** Antigravity (Gemini 4 Neon)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-181-sim-crash-replay-p2`
 - **Issue:** `Closes #181` (PR 2/2 per `docs/tasks/sim-crash-replay.md`, building on PR #767 and `contract` PR #768)
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Guard non-finite inputs in `resolvePlacement`, `water/controller`, and `resetCraftAux` (#845)
 
-Tool/model: `antigravity gemini-4-neon` (`@water-border`)
+Tool/model: `antigravity` (`@water-border`)
 
 ## What I did
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 X-Ray (`perf-736`): `eclipse-corona`, `gegenschein`, `rim-launch-plumes`, `landing-beacons`
 
-- **Agent:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-736-render-eclipse-gegenschein-plumes-beacons-metal3` (off `origin/main` `a21cc0a9`)
 - **Scope:** Strictly `packages/render/src/{eclipse-corona,gegenschein,rim-launch-plumes,landing-beacons}/{*.wgsl,pass.ts,pass.test.ts}` and this log (`0` edits to `model.ts`, `beacons.ts`, `types.ts`, `placement.ts`, `packages/core`, `index.ts`, or `pnpm-lock.yaml`).
 

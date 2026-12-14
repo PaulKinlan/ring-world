@@ -1,7 +1,7 @@
 # 2026-12-14: perf(#6129) — Telescope Fixed-Width v128 SIMD, bulk terrace trig & zero-alloc strip views
 
 - **Issue:** `#6129` (`perf(worldgen): accelerate telescope(view+patch) with Fixed-Width v128 SIMD / zero-alloc fast path (6.4 ms hotspot)`)
-- **Author:** `[antigravity gemini-4-hydrogen]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/perf-6129-telescope-simd`
 - **Owned files:**
   - `packages/worldgen/src/telescope/wasm/telescope-base-kernel.wat` (+ rebuilt `telescope-base-kernel.wasm` / `bytes.ts`)

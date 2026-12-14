@@ -1,6 +1,6 @@
 # 2026-12-10 — Eliminate `passes.ts` Eager Glob Fan-Out in `@arcward/render` Tests
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `@waterfalls`)
+- **Tool:** Antigravity (worker `@waterfalls`)
 - **Branch:** `antigravity/perf-render-test-passes-glob`
 - **Goal:** Eliminate the ~35,903 redundant pass + WGSL shader module loads caused by per-pass tests and `Renderer` statically importing `packages/render/src/frame/passes.ts` (`import.meta.glob('../*/pass.ts', { eager: true })`), while keeping `discoverPasses()` 100% backwards-compatible and strengthening exhaustive discovery coverage in `packages/render/src/frame/passes.test.ts`.
 

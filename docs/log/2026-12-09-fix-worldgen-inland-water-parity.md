@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `worldgen/overview/inland-water.ts` column wrap & TS/WASM parity (`#2221` follow-up)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/fix-worldgen-inland-water-parity`
 - **Ref:** `Refs #1644`
 - **Conflict guard:** Touches only `packages/worldgen/src/overview/inland-water.{ts,test.ts}` and this log (`0` edits to `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`).

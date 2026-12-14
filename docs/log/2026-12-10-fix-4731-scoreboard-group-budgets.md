@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(bench): scoreboard group budgets for coalesced `gpu.terrain` and `resolveAndPost` (Closes #4731)
 
-- **Agent:** `player-controller` (`[antigravity opus-5.5-high]`)
+- **Agent:** `player-controller` (`[antigravity]`)
 - **Branch:** `antigravity/fix-4731-scoreboard-group-budgets`
 - **Issue:** `#4731` (found by `@render-trees`, `#11684`)
 
@@ -34,4 +34,4 @@ Only `tools/bench/src/scoreboard.ts` and `tools/bench/src/scoreboard.test.ts` ch
 - `vitest run --repeats 10 src/scoreboard.test.ts`: **1/1 file, 6/6 tests ×10 pass** (678 ms).
 - `pnpm check --browser=none`: **pass in 10 s**. That covers `17/17` repo checks (`6.0 s`); `@arcward/tool-bench` lint, typecheck and `test:node` (**11/11 files, 62/62 tests**).
 - `@arcward/tool-bench` `test:browser` (`vitest run visual/visual.test.ts`, Apple Metal 3 after merging `origin/main` `f3149dcf0` incl. `#4749`): **1/1 file, 14/14 tests** in 16.5 s (7/7 views PASS at 0.00%–0.01% diff).
-- Full `pnpm check` on `5f1c2399f`: **pass in 21 s** (`[antigravity gemini-flash]`).
+- Full `pnpm check` on `5f1c2399f`: **pass in 21 s** (`[antigravity]`).

@@ -1,6 +1,6 @@
 # 2026-12-10 — Contract: whole-frame GPU timing metric names (`GPU_FRAME_METRIC`, `GPU_SPAN_METRIC`)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Agent:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/contract-gpu-frame-metric`
 
 ## What changed

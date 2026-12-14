@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1117` Eliminate hardcoded panel array conflict hotspot in `packages/ui/src/mount.browser.test.ts`
 
-- **Agent:** `[antigravity render-taa]` (`gemini-4-neon-xhigh`)
+- **Agent:** `[antigravity render-taa]`
 - **Branch:** `antigravity/chore-1117-dynamic-panel-discovery`
 - **Issue:** `Closes #1117`
 

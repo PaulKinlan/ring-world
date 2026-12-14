@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-transit` (`#1303`, Wave M4-A, `?flags=transit`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-sim-transit` (`PR #1327`)
 - **Issue:** `#1303` (consumes `#1262` / `PR #1287` `worldgen-transit`, merged on `main`)
 

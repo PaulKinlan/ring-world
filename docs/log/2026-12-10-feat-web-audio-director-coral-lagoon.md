@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire `coral-lagoon` as 21st LIVE Procedural AudioWorklet in `?flags=audio-director`
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-web-audio-director-coral-lagoon`
 - **Owns:** `apps/web/src/audio-director/{types.ts,boot.ts,audio-director.test.ts}`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 worldgen-overview (task `worldgen-overview`, issue #39)
 
-Tool: Antigravity (Gemini 4 Neon XHigh). Branch: `antigravity/worldgen-overview-1`. Pull request #197.
+Tool: Antigravity. Branch: `antigravity/worldgen-overview-1`. Pull request #197.
 
 ## What I did
 

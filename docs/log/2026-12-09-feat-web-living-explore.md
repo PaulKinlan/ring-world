@@ -1,6 +1,6 @@
 # 2026-12-09 — Curated `?flags=living-explore` Umbrella Preset & Explore Modes Drawer
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-web-living-explore`
 
 ## Summary (Concept Sweep Lens 1 #1, `#2822`)

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(audio/chimes)` (#1694)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@water-border`)
+- **Tool:** Antigravity (`@water-border`)
 - **Issue:** #1694
 - **Branch:** `antigravity/fix-1694-audio-chimes-guards`
 - **Owned files:** `packages/audio/src/chimes/{voice.ts,start.ts,chimes.test.ts}`, `docs/log/2026-12-09-fix-1694-audio-chimes-guards.md`

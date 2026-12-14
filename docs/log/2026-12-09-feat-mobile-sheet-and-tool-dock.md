@@ -1,7 +1,7 @@
 # Session Log — Dynamic M2–M6 Phone Sheet Containment & `?flags=ui-tool-dock` Command Dock
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-mobile-sheet-and-tool-dock`
 
 ## What changed

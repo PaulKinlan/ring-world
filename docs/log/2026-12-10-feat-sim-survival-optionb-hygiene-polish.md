@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Survival Option B Defaulted 3L+3W, Dry Glass/Vacuum Drinking Honesty, Land-Strip Respawn & Overflow-Safe Light Polish
 
-- **Tool / Model:** Antigravity (`m2-craft`, `[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`m2-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-sim-survival-optionb-hygiene-polish`
 - **Related issues:** Refs #1329, #2219, #4763
 - **Owned files (`7` files, strictly `packages/sim/src/survival/**` + this new log):**

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(audio/fauna)` (#1651)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@water-border`)
+- **Tool:** Antigravity (`@water-border`)
 - **Issue:** #1651
 - **Branch:** `antigravity/fix-1651-audio-fauna-guards`
 - **Owned files:** `packages/audio/src/fauna/{voice.ts,player.ts,fauna.test.ts}`, `docs/log/2026-12-09-fix-1651-audio-fauna-guards.md`

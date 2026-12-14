@@ -1,7 +1,7 @@
 # 2026-12-11 — Custom Key & Gamepad Rebinding Engine (`packages/input`, `Refs #4857` Slice 1)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Refs #4857` (Slice 1 of custom key/gamepad rebinding, FOV, and color-blind accessibility)
 - **Branch:** `antigravity/feat-4857-input-rebinding` (merged `origin/main` `36bc284b9`, incl. `#5001`)
 

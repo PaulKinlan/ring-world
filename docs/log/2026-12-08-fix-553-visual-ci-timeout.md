@@ -1,6 +1,6 @@
 # Session log — fix #553 (`visual.test.ts` SwiftShader CI contention & silent per-scene error logs)
 
-Tool/model: `antigravity` (`claude-fable-5.2-high`)
+Tool/model: `antigravity`
 
 ## What was wrong
 

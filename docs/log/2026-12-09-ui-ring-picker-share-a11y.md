@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(ui/panels): harden ring-picker & share modal/drawer accessibility` (`#1908`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft` worker, `0` Mac GPU held)
+- **Tool:** `antigravity` (`ui-craft` worker, `0` Mac GPU held)
 - **Branch:** `antigravity/fix-ui-ring-picker-share-a11y` (from `origin/main@4c03f7d0`)
 - **Task:** `#1908` (bare-`/` HUD modal/drawer accessibility hardening matching `#1630` & `#1748`)
 

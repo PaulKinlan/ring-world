@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Digging v5: Prototype-Safe Strata Lookup, Strict Open-Ring Gate, Overflow-Safe Window Wrap, OPFS Cap & Standalone Mobile Yields
 
-**Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Agent:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-digging-web-v4-proto-optionb-mobile`
 **Scope:** Strictly `apps/web/src/digging/{excavation-bridge.ts,store.ts,render-bridge.ts,boot.ts,excavation-bridge.test.ts,digging.browser.test.ts}` + this log. Zero edits to `packages/core`, `packages/sim/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

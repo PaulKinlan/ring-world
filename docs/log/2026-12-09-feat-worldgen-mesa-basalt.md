@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable `mesa-buttes-v1` & `basalt-columns-v1` World Generators (13 -> 15 Built-In)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issue:** `Refs #2219`
 - **Branch:** `antigravity/feat-worldgen-mesa-basalt`
 

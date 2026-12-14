@@ -1,6 +1,6 @@
 # 2026-12-09 — 3D Ringworld Chord-Drive Ballistic Arc Pass (`?flags=chord-arc`)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-render-chord-arc`  
 **Context:** Concept Sweep Lens 2 #4a — 3D Ringworld Chord-Drive Ballistic Arc Ribbon Pass (`?flags=chord-arc`, strictly disjoint from all active tracks, auto-discovered by `discoverPasses()`, `render-bridges.ts`, and `#2328` Flag Hub with zero shared registry edits).
 

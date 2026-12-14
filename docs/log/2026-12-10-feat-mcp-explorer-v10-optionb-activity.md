@@ -1,6 +1,6 @@
 # MCP Explorer CLI v10 — Option B `3L+3W` Normalization, `24+`/`26` Catalog & M3–M6 Activity Parity
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Tool:** `[antigravity]` (`contracts`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-mcp-explorer-v10-optionb-activity`
 - **Scope:** `tools/mcp-explorer/**` and this log file only (`0` edits to `packages/core`, `apps/collector/`, `apps/web/`, or `pnpm-lock.yaml`; preserves 100% of existing 17 CLI commands & JSON schemas).

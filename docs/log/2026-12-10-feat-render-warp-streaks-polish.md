@@ -1,6 +1,6 @@
 # 2026-12-10 — Warp Streaks Polish (`?flags=warp-streaks`, order 358)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-warp-streaks-polish`
 - **Scope:** `packages/render/src/warp-streaks/{model.ts,warp-streaks.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

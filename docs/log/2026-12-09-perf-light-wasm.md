@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-light-wasm` (`#1599`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1599`
 - **Branch:** `antigravity/perf-1599-light-wasm`
 

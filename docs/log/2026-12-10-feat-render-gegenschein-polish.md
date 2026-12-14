@@ -1,6 +1,6 @@
 # 2026-12-10 — Gegenschein Polish (`?flags=gegenschein`, order 323)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-gegenschein-polish`
 - **Scope:** `packages/render/src/gegenschein/{model.ts,gegenschein.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

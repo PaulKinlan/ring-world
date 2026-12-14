@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen/terrain` WASM ring-table aliasing, buffer/octave/coord bounds & trap guards (#1878)
 
-**Agent:** Antigravity (Gemini 4 Neon)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/fix-1878-worldgen-terrain-wasm-guards`  
 **Issue:** #1878
 

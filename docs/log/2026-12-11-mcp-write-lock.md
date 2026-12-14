@@ -1,6 +1,6 @@
 # 2026-12-11: remote MCP write tools need a token
 
-Tool: Claude Code (Opus 5.5), security audit thread. Paul chose "Lock writes now, reads stay
+Tool: Claude Code, security audit thread. Paul chose "Lock writes now, reads stay
 open" on a decision card (15:50 UTC).
 
 - `apps/collector/src/mcp/handler.ts`: `place_cairn`, `place_echo_stone` and

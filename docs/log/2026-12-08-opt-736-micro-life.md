@@ -1,6 +1,6 @@
 # Log: Coalesce post-opaque `ctx.colorView` passes for `gpu.micro-life` (`Refs #736`, PR 1/2)
 
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Issue:** `Refs #736` (Item 1: `gpu.micro-life`, PR 1/2 — zero overlap with `PR #757`)
 - **Scope:** `packages/render/src/frame/{coalesce.ts,coalesce.test.ts,hifi-hooks.ts,renderer.ts,renderer.browser.test.ts}`

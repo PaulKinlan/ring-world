@@ -1,6 +1,6 @@
 # Fix #733: Serve `/assets/surfaces/` in `startBenchServer`
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]` (`render-sky` worker)
+- **Agent:** `[antigravity]` (`render-sky` worker)
 - **Date:** 2026-12-08
 - **Issue:** Closes `#733` (`bug(tool-bench): startBenchServer omits /assets/surfaces/ middleware, breaking ?flags=surfaces in pnpm bench`)
 - **Base commit:** `cef28cc` (`origin/main`, after `PR #732` merged)

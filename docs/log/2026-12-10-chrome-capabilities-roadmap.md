@@ -1,6 +1,6 @@
 # 2026-12-10 — Advanced Chrome Capabilities Audit & Roadmap
 
-Tool: Antigravity coordinator (`gemini-pro`)
+Tool: Antigravity coordinator
 
 ## What was done
 - Audited `chromestatus.com` (Chrome 133–156, 2025–2026) against Arcward `origin/main` (`e94ac091e`) across Performance (WebGPU/Wasm/Scheduling/Network), Security & Observability, Modern CSS UI, Accessibility, Immersion/Input/Media, and Built-in AI/WebMCP.

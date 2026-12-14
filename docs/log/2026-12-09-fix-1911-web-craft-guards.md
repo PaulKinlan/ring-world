@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1911: `web/craft` mid-flight ring-switch render reset, lookahead overflow/teardown & bridge telemetry guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Agent:** `[antigravity]` (`m2-craft`)
 **Issue:** #1911
 **Branch:** `antigravity/fix-1911-web-craft-guards`
 

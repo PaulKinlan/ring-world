@@ -1,6 +1,6 @@
 # 2026-12-08: open ring and star classes
 
-Tool: Claude Code, Claude Opus 5.5. Follow-up to content-ring-classes (#14, PR 51).
+Tool: Claude Code Follow-up to content-ring-classes (#14, PR 51).
 
 ## Done
 - Paul chose to make the ring class list open (decision `2026-12-08-open-ring-classes`).

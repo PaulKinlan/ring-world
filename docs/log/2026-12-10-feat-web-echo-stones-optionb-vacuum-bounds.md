@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Echo-Stones Option B, Vacuum Silence & Boundary Hardening (`apps/web/src/echo-stones/**`)
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Author:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-web-echo-stones-optionb-vacuum-bounds`
 - **Scope (`7` files):** `apps/web/src/echo-stones/{boot.ts,store.ts,render-bridge.ts,boot.test.ts,store.test.ts,render-bridge.test.ts}` + this session log. Zero edits to `packages/core`, `packages/sim/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

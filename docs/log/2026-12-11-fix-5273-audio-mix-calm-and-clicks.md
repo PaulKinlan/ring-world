@@ -1,6 +1,6 @@
 # 2026-12-11 — Fix #5273: Calm remaining default-on standalone audio gains, wire underground-caves mute/a11y, and fix audio-compass clicks
 
-Tool: Antigravity (`gemini-4-neon-high`), swarm worker `light`. Issue [#5273](https://github.com/PaulKinlan/ring-world/issues/5273) (`Refs #5231`).
+Tool: Antigravity, swarm worker `light`. Issue [#5273](https://github.com/PaulKinlan/ring-world/issues/5273) (`Refs #5231`).
 
 ## Audit summary (48 kHz deterministic PCM)
 

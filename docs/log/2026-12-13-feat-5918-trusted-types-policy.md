@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-13
 - **Issue:** `#5918`
-- **Owner:** `@render-post` (`[antigravity gemini-4-hydrogen]`)
+- **Owner:** `@render-post` (`[antigravity]`)
 - **Design refs:** [Design 40](../design/40-security-and-agent-threat-model.md)
 
 ## Implemented Architecture

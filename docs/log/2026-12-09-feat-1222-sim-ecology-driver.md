@@ -1,6 +1,6 @@
 # 2026-12-09 — Frame-Sliced Whole-Ring Ecology Sim Driver (#1222)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1222 (`Refs #537`, `docs/design/12-living-world.md`, `docs/tasks/worldgen-ecology-grid.md`)
 - **Branch:** `antigravity/feat-sim-ecology-driver`
 

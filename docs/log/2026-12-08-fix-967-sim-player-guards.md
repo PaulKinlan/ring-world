@@ -1,6 +1,6 @@
 # 2026-12-08 — Issue #967 (`packages/sim/src/player/{capsule,place}.ts`)
 
-**Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+**Agent:** `[antigravity]`
 **Closes:** `#967`
 
 ## Problem

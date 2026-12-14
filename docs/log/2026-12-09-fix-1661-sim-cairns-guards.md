@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1661`: Guard `sim/cairns` placement, snapshot import, replay & ring reset
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world` swarm builder)
+- **Tool:** `[antigravity]` (`m2-world` swarm builder)
 - **Issue:** `#1661`
 - **Branch:** `antigravity/fix-1661-sim-cairns-guards`
 - **Owned files touched:**

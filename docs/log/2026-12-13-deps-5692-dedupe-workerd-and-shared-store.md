@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 41 Tier 1B (`#5692`): Dedupe `workerd`/`miniflare`, Enable pnpm Global Virtual Store & Drop Duplicate `tools/trace` Playwright
 
-- Agent: `[antigravity gemini-4-neon]`
+- Agent: `[antigravity]`
 - Issue: `#5692` (`docs/tasks/deps-dedupe-workerd-and-shared-store.md`)
 - Branch: `antigravity/deps-5692-dedupe-workerd-and-shared-store`
 - Design / Decision: `docs/design/73-lean-zero-dep-build-and-worktree-architecture.md` (§1, §3.2), `docs/decisions/2026-12-13-lean-zero-dep-build-and-worktree-architecture.md`

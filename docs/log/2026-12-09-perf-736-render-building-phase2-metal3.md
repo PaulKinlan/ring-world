@@ -1,7 +1,7 @@
 # Log: BuildingPass Phase 2 Apple Metal 3 Optimization (`Refs #736, #2280`)
 
 **Date:** 2026-12-09  
-**Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`, `@render-post`)  
+**Tool:** Antigravity (`[antigravity]`, `@render-post`)  
 **Branch:** `antigravity/perf-736-render-building-phase2-metal3`  
 **Task / Scope:** Profile and optimize `BuildingPass` (`packages/render/src/building/{building.wgsl,pass.ts,building.test.ts}`) on Apple Metal 3 and SwiftShader with pipeline `override` specialization constants and bit-safe algebraic optimizations.
 

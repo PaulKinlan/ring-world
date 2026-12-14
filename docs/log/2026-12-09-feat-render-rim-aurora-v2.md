@@ -1,7 +1,7 @@
 # Session log — `RimAuroraPass` v2: O'Neill Shielding, `shader-f16`, Dual-Harmonic Folds & WCAG HDR Cap
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-rim-aurora`
 - **Scope:** Strictly inside `packages/render/src/rim-aurora/**` + this log file (100% backward compatible with `apps/web/src/rim-aurora/render-bridge.ts`, `order = 340`, `?flags=rim-aurora`, zero edits to `packages/core`, `apps/web/`, other passes, or `pnpm-lock.yaml`).
 

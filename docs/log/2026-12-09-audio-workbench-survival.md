@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(audio/workbench)`: M5-A Survival AudioWorklet Audition Controls (`#1844`)
 
-- **Agent:** `[antigravity gemini-flash]` (`@player-controller`)
+- **Agent:** `[antigravity]` (`@player-controller`)
 - **Branch:** `antigravity/feat-audio-workbench-survival`
 - **Issue:** `#1844`
 

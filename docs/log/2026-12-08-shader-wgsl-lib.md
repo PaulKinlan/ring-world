@@ -1,6 +1,6 @@
 # 2026-12-08 shader-wgsl-lib (issue #187 PR 2, refs #165)
 
-Tool: Antigravity, model Gemini 4 Neon XHigh. Branch `antigravity/shader-wgsl-lib-1`.
+Tool: Antigravity, model previous model. Branch `antigravity/shader-wgsl-lib-1`.
 
 ## What was done
 

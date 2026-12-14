@@ -1,6 +1,6 @@
 # Trio render bridge readiness (#5338)
 
-Codex GPT-6.3 Astra. The test waited for three ring listeners, but artifact
+Codex. The test waited for three ring listeners, but artifact
 boot and render-sync mount independently alongside hearth and glitter. A late
 render-sync misses the injected event. Even if subscribed, it can receive a
 replacement snapshot when artifact storage finishes loading. Wait for all four

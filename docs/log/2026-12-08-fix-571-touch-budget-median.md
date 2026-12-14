@@ -1,6 +1,6 @@
 # 2026-12-08: Use JIT-warmed spaced median for touch pointermove budget test (#571)
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issue:** `#571`
 - **Branch:** `antigravity/fix-571-touch-budget-median`
 

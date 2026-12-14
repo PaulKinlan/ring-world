@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix volumetric cloud grazing Venetian-blind slicing (#1207)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1207`
 - **Branch:** `antigravity/fix-1207-clouds-grazing-slicing`
 

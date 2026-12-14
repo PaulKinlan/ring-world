@@ -1,6 +1,6 @@
 # 2026-12-12 — `infra-turbo-scoped-asset-inputs`: Scope `assets/surfaces` and `assets/models` out of Root `turbo.json` (`Closes #5443`, `Refs #5419`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/infra-5419-turbo-scoped-assets` (off `origin/main` `146c7633a`)
 - **Issue:** Closes `#5443` (Refs `#5419` Infra Wave 33 Task #3)
 

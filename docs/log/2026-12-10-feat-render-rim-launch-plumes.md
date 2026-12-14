@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 Rim-Port Spinward Launch Plumes & Orbital Ascent Contrails (`?flags=rim-launch-plumes`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-rim-launch-plumes`
 **Refs:** `#1394`, `#2219`, `docs/design/29-leaving-the-ring.md`
 

@@ -1,6 +1,6 @@
 # 2026-12-11 — Fix `nearestTelescopeFeature` 1.2–1.8 s UI stall on wide arch zoom (#5193)
 
-- **Tool / model:** Antigravity (`worldgen-terrain`, Gemini 4 Neon High)
+- **Tool:** Antigravity (`worldgen-terrain`, previous model)
 - **Issue:** `#5193` (`found`, size M). Branch: `antigravity/perf-5193-arch-telescope-feature-lookup`.
 - **Kept strictly disjoint from:** `PR #5194` (`apps/web/src/arch-telescope/patch-worker.test.ts`).
 

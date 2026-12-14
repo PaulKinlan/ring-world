@@ -1,6 +1,6 @@
 # 2026-12-08 — Clean up partial GPU allocations on `init()` OOM/rejection and preserve live textures on resize OOM in `atmosphere` & `atmosphere-hifi` (#864)
 
-Tool/model: `antigravity gemini-4-neon` (`@water-border`)
+Tool/model: `antigravity` (`@water-border`)
 
 ## What I did
 

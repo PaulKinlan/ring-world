@@ -1,6 +1,6 @@
 # 2026-12-09: `PostPass` and `ResolvePass` on Apple Metal 3: audit, no code change
 
-**Tool / model:** `[antigravity opus-5.5-high]` (`render-sky`; started on `gemini-flash`, switched when its quota ran low)
+**Tool:** `[antigravity]` (`render-sky`; started on previous model, switched when its quota ran low)
 **Branch:** `antigravity/perf-render-post-resolve-metal3`
 **Assignment:** coordinator `#4945`. Benchmark the bloom, tone map and temporal resolve passes at `1080p` and `1440p` on real Apple Metal 3, and optimise the WGSL where that gives a genuine gain with parity.
 

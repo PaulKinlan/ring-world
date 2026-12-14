@@ -1,6 +1,6 @@
 # 2026-12-09 — Light & Noise Workbench Node Completeness Tests (`#2042`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#2042`
 - **Branch:** `antigravity/test-light-noise-workbenches`
 

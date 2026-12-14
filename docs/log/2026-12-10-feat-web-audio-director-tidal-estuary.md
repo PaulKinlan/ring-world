@@ -1,6 +1,6 @@
 # 2026-12-10 — Live M3 `tidal-estuary` (18th Procedural AudioWorklet) in `?flags=audio-director`
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-web-audio-director-tidal-estuary`
 - **Scope:** Strictly `apps/web/src/audio-director/{types.ts,boot.ts,audio-director.test.ts}` + this log file.
 

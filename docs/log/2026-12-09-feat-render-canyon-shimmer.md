@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer (`?flags=canyon-shimmer`, order `327`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)
+- **Tool:** Antigravity (swarm builder `bank-lip`)
 - **Branch:** `antigravity/feat-render-canyon-shimmer`
 - **Note on `PASS_ORDER`:** Verified `origin/main` first; `325 = PASS_ORDER.clouds + 15` is occupied by `TERMINATOR_WEATHER_PASS_ORDER` / `ECOLOGY_PASS_ORDER`, and `326` is assigned to `lagoon-turtles` (`#4440`), so this pass uses verified-unused **`327 = PASS_ORDER.clouds + 17`**.
 - **Owned files (`6` brand-new files; zero edits outside owned paths):**

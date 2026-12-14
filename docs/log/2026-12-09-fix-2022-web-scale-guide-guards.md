@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #2022 (`apps/web/src/scale-guide/` guards & tests)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 **Issue:** #2022 (`Closes #2022`)
 **Branch:** `antigravity/fix-2022-web-scale-guide-guards`
 

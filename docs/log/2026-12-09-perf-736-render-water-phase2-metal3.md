@@ -1,6 +1,6 @@
 # 2026-12-09 — `WaterPass` Phase 2 Apple Metal 3 Investigation & Optimization (`Refs #736, #2280`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, `render-sky`)
+- **Tool:** Antigravity (`render-sky`)
 - **Branch:** `antigravity/perf-736-render-water-phase2-metal3`
 - **Scope (`4` files only; `0` edits to `src/water/wasm.test.ts`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`):**
   - `packages/render/src/water/water.wgsl`

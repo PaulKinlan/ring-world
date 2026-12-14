@@ -1,6 +1,6 @@
 # 2026-12-08: audio-soundscape (#178) — PR 1/2 & PR 2/2
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Task:** `docs/tasks/audio-soundscape.md` (#178)
 - **Branches / PRs:**
   - PR 1/2: `antigravity/feat-178-audio-soundscape-p1` (`packages/audio/**`, `Refs #178`, PR `#874`)

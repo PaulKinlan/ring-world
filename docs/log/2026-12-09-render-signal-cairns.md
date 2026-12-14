@@ -1,6 +1,6 @@
 # 2026-12-09 — render-signal-cairns (`#1684`)
 
-- **Tool & model:** `[antigravity gemini-flash]` (`render-sky` worker)
+- **Tool & model:** `[antigravity]` (`render-sky` worker)
 - **Issue:** `#1684` (`feat(render/signal-cairns): WebGPU stacked stone signal cairns & subtle warm beacon lanterns (?flags=signal-cairns)`)
 - **Task Spec:** `docs/tasks/render-signal-cairns.md`
 - **Branch:** `antigravity/feat-render-signal-cairns`

@@ -1,6 +1,6 @@
 # 2026-12-08 — `perf-736-micro-life-metal3` (`Refs #736`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/perf-736-micro-life-metal3`
 - **Issue:** `Refs #736` (`gpu.micro-life` slice in `packages/render/src/micro-life/**`)
 

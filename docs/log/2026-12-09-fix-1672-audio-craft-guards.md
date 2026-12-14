@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(audio/craft)` (#1672)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@water-border`)
+- **Tool:** Antigravity (`@water-border`)
 - **Issue:** #1672
 - **Branch:** `antigravity/fix-1672-audio-craft-guards`
 - **Owned files:** `packages/audio/src/craft/{voice.ts,player.ts,craft.test.ts}`, `docs/log/2026-12-09-fix-1672-audio-craft-guards.md`

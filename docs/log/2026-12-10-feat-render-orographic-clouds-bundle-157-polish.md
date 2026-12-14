@@ -1,6 +1,6 @@
 # 2026-12-10 — Orographic Mountain Cloud Bundle Hardening (`banner-clouds` + `lenticular-caps`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-render-orographic-clouds-bundle-157-polish`
 - **Owned Scope:** `packages/render/src/banner-clouds/**` and `packages/render/src/lenticular-caps/**`
 

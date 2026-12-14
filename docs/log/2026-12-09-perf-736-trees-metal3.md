@@ -1,7 +1,7 @@
 # Session log: TreesPass Metal 3 audit, indexed impostor quads (#736)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity opus-5.5-high]` (`render-terrain`; switched from `gemini-flash` at 19% quota mid-task)
+- **Agent:** `[antigravity]` (`render-terrain`; switched from previous model at 19% quota mid-task)
 - **Branch:** `antigravity/perf-736-trees-metal3` (from `origin/main@0ddce121`, which includes `#2056`)
 - **Issue:** `Refs #736`
 

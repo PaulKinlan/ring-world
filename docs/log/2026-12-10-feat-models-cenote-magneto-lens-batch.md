@@ -1,6 +1,6 @@
 # 2026-12-10: 151+ Showcase Wave Batch #2 — `biolum-cenote-bell-grotto`, `tundra-magnetosphere-relay`, `oasis-solar-lens-observatory`
 
-**Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Author:** `[antigravity]` (`scale-specs`)
 
 ## What was built
 

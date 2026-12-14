@@ -1,6 +1,6 @@
 # 2026-12-09 — Missing Reference Views (`ref-high-day`, `ref-under-the-plate`, `ref-into-the-ground`) Baselines & GPU Shot Flag Forwarding (`Refs #794`)
 
-- **Agent:** `[antigravity gemini-flash]`
+- **Agent:** `[antigravity]`
 - **Issue:** `Refs #794` (closes the missing Reference Views baselines & documentation gap in `tools/bench/visual/` matching all 7 views in `docs/design/33-visual-target.md` and `docs/tasks/bench-reference-views.md`)
 - **Branch:** `antigravity/feat-794-ref-views-baselines`
 

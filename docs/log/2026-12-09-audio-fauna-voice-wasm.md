@@ -1,6 +1,6 @@
 # Session Log: Hand-Written `<= 4,096 B` WAT/WASM DSP Kernel for `FaunaVoice` (`@arcward/audio`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`@render-post`)
+- **Tool:** `antigravity` (`@render-post`)
 - **Date:** 2026-12-09
 - **Refs:** `#1309`, `#2049`
 - **Owned Scope (`8` files; `0` edits to `packages/audio/src/index.ts`, `packages/audio/src/fauna/public.ts`, or `packages/audio/src/soundscape/`):**

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `builders-gate`, `maglev-transit`, `soaring-wind`, and `excavation-bed` Worklet Hosts & Zero-Alloc Processors
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-builders-maglev-soaring-excavation-worklet-safety`
 - **Owns:** `packages/audio/src/{builders-gate,maglev-transit,soaring-wind,excavation-bed}/{start.ts,worklet.ts,*.test.ts}`
 

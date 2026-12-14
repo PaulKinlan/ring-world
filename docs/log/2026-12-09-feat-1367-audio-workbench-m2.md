@@ -1,6 +1,6 @@
 # 2026-12-09 — Audio workbench M2 footsteps & weather audition controls (`#1367`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1367`
 
 ## What changed

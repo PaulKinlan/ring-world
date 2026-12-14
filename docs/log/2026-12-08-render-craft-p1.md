@@ -1,6 +1,6 @@
 # 2026-12-08 · feat(render/craft): first-person craft framing, boost plumes, Mach shimmer, and skim trails (PR 1/2, `Refs #331`)
 
-- **Tool / model:** Antigravity (`[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-331-render-craft-p1`
 - **Issue:** `Refs #331` (PR 1/2 strictly isolated to `packages/render/src/craft/**` + `tools/bench/gpu-checks/render-craft.ts` + `docs/log/**`; PR 2/2 will wire `Renderer.setCraftState`, `worker.ts`, and `apps/web/src/craft/bridge.ts` once `contract-render-craft` `#830`, `#816`, and `#823` land).
 

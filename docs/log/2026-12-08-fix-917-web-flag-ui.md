@@ -1,6 +1,6 @@
 # 2026-12-08 — `fix-917`: Web flag UIs keyboard a11y, `app.onRingChange`, and `arch-sightlines` startup race (`Closes #917`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@ui-craft`)
+- **Tool:** Antigravity (`@ui-craft`)
 - **Branch:** `antigravity/fix-917-web-flag-ui`
 - **Issue:** `#917`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2917 (`ocean-spouts` `f16` phase freeze & `canopy-mist` PRNG collapse / Rule-9 cap)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, agent `render-trees`)
+- **Tool:** Antigravity (agent `render-trees`)
 - **Branch:** `antigravity/fix-2917-ocean-spouts-and-canopy-mist` (`Closes #2917`, branched from `origin/main` at `61cf406e`)
 - **Owned Scope:** `packages/render/src/ocean-spouts/{ocean-spouts.wgsl,pass.ts,pass.test.ts}`, `packages/render/src/canopy-mist/{placement.ts,pass.test.ts}`, and this log (`0` edits to `index.ts`, `public.ts`, `packages/core`, lockfile, or workflows).
 

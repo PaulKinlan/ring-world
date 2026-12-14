@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1816` (`@arcward/worldgen` worker `setRing`/`init` error isolation & `stop()` teardown hardening)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1816`
 - **Branch:** `antigravity/fix-1816-worldgen-worker-guards`
 

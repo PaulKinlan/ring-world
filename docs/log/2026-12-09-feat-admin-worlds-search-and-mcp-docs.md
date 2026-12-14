@@ -1,7 +1,7 @@
 # Session log: Admin `#worlds` Search & Visit Links + Complete MCP v4 & WebMCP v3 Operations Guide
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-admin-worlds-search-and-mcp-docs`
 
 ## What changed
