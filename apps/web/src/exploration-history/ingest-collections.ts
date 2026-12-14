@@ -32,7 +32,7 @@ export interface HistoryIngestBucket {
   readonly sources: Set<HistorySourceId>;
 }
 
-export interface HistoryIngestContext {
+interface HistoryIngestContext {
   readonly slugToRingKeys: Map<string, string[]>;
   readonly knownGenerators: ReadonlySet<string> | null | undefined;
   readonly getOrCreateBucket: (input: {
