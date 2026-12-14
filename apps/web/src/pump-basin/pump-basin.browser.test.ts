@@ -217,4 +217,45 @@ describe('web pump-basin Chromium integration (#5988)', () => {
     const summaryText = document.querySelector('.aw-pump-basin summary')?.textContent ?? '';
     expect(summaryText).toContain('Pump Basin #1 (Filling');
   });
+
+  it('re-parents into .aw-area.aw-bottom-right above telemetry-notice with zero click overlap', async () => {
+    const spec = protoSpec();
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    uiRoot.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
+    const area = document.createElement('div');
+    area.className = 'aw-area aw-bottom-right';
+    area.style.cssText =
+      'position:absolute;bottom:12px;right:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-end';
+    const privacy = document.createElement('section');
+    privacy.className = 'aw-panel';
+    privacy.dataset.panel = 'telemetry-notice';
+    privacy.style.cssText = 'pointer-events:auto;padding:8px 12px';
+    privacy.textContent = 'Telemetry notice';
+    area.appendChild(privacy);
+    uiRoot.appendChild(area);
+    document.body.appendChild(uiRoot);
+
+    const fakeApp = {
+      spec,
+      sim: {
+        send: () => {},
+        on: () => () => {},
+      },
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const h = attachPumpBasin(fakeApp, { storage: null });
+    cleanups.push(() => h.stop());
+
+    const host = area.querySelector<HTMLElement>('.aw-pump-basin');
+    expect(host).not.toBeNull();
+    expect(host?.getAttribute('data-hud-slot')).toBe('area');
+    expect(host?.nextElementSibling).toBe(privacy);
+
+    const hostRect = host?.getBoundingClientRect();
+    const privRect = privacy.getBoundingClientRect();
+    expect(hostRect).toBeDefined();
+    expect(hostRect && privRect ? hostRect.bottom <= privRect.top : false).toBe(true);
+  });
 });

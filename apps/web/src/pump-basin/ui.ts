@@ -9,6 +9,7 @@ const STYLE_CSS = `
   border-radius:10px;border:1px solid rgba(220,235,255,.22);background:rgba(12,16,24,.84);
   color:#e8eef6;font:12px/1.4 system-ui,sans-serif;position:fixed;bottom:14px;right:14px;
   z-index:var(--aw-z-hud-pill, 15)}
+.aw-pump-basin[data-hud-slot="area"]{position:relative;bottom:auto;right:auto}
 .aw-pump-basin summary{cursor:pointer;min-height:28px;display:flex;align-items:center;font-weight:600}
 .aw-pump-basin .aw-pump-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .aw-pump-basin button{cursor:pointer;min-height:30px;padding:4px 9px;border-radius:6px;
@@ -90,7 +91,37 @@ export function mountPumpBasinUi(doc: Document, handlers: PumpBasinUiHandlers): 
   status.setAttribute('aria-live', 'polite');
   root.appendChild(status);
 
-  (doc.body ?? doc.documentElement)?.appendChild(root);
+  let destroyed = false;
+  let shellObserver: MutationObserver | null = null;
+
+  const mountIntoArea = (): boolean => {
+    if (destroyed || typeof doc.querySelector !== 'function') return false;
+    const area = doc.querySelector('.aw-area.aw-bottom-right');
+    if (!area) return false;
+    root.setAttribute('data-hud-slot', 'area');
+    const privacy =
+      typeof area.querySelector === 'function'
+        ? area.querySelector('[data-panel="telemetry-notice"]')
+        : null;
+    if (privacy && typeof area.insertBefore === 'function') {
+      area.insertBefore(root, privacy);
+    } else if (root.parentElement !== area) {
+      area.appendChild(root);
+    }
+    shellObserver?.disconnect();
+    shellObserver = null;
+    return true;
+  };
+
+  if (!mountIntoArea()) {
+    (doc.body ?? doc.documentElement)?.appendChild(root);
+    if (typeof MutationObserver === 'function' && doc.body) {
+      shellObserver = new MutationObserver(() => {
+        mountIntoArea();
+      });
+      shellObserver.observe(doc.body, { childList: true, subtree: true });
+    }
+  }
 
   return {
     update(view) {
@@ -122,6 +153,9 @@ export function mountPumpBasinUi(doc: Document, handlers: PumpBasinUiHandlers): 
       status.textContent = msg;
     },
     destroy() {
+      destroyed = true;
+      shellObserver?.disconnect();
+      shellObserver = null;
       root.remove();
     },
   };
