@@ -170,6 +170,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'photo-viewpoints',
+    `${WEB}/photo-mode`,
+    'Saved photo viewpoints and before images for Then and Now comparison (up to 12 per ring; delete individually in Photo Mode or via clear browser data)',
+    [localPrefix('arcward.photo-viewpoints.v1:')],
+    { perRing: true, holdsText: true, maxRecordBytes: 2 * MIB },
+  ),
+  entry(
+    'progress',
     'field-notes',
     `${WEB}/field-notes/template`,
     'Photos that have a field note (where and when, not the words)',
@@ -372,6 +380,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.locale.v1')],
     { text: 'text', maxRecordBytes: 64 },
   ),
+  entry('settings', 'report-hidden', `${WEB}/player-reports`, 'Reported things hidden locally', [
+    local('arcward.report-hidden.v1'),
+  ]),
   entry(
     'settings',
     'audio-mute',

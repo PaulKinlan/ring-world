@@ -22,3 +22,4 @@ export {
   sampleProvinceInto,
   TERRAIN_OCTAVES,
 } from './ring-context.ts';
+export { worldgenRootSeed, worldgenSeedSalt } from './seed-lineage.ts';
