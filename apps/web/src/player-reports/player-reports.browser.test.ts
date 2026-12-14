@@ -3,17 +3,17 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
+import type { App } from '../app.ts';
+import { attachSharedDirectory } from '../shared-directory/boot.ts';
+import { createSharedEditsClient } from '../shared-edits/client.ts';
 import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
-import {
-  attachPlayerReports,
-  PLAYER_REPORT_OPEN_EVENT,
-  type PlayerReportsController,
-} from './boot.ts';
+import { attachPlayerReports, PLAYER_REPORT_OPEN_EVENT } from './boot.ts';
 import { REPORT_SENT_MESSAGE } from './model.ts';
 
-const active: PlayerReportsController[] = [];
+const active: { stop(): void }[] = [];
 afterEach(() => {
   while (active.length) active.pop()?.stop();
+  localStorage.removeItem('arcward.report-hidden.v1');
 });
 
 function attach(sent: unknown[], pathname = '/w/amber-hollow') {
@@ -56,6 +56,39 @@ describe('player report panel', () => {
         },
       }),
     );
+    const client = createSharedEditsClient({
+      sharedMode: true,
+      ringKey: 'amber-hollow',
+      circumferenceM: 262144,
+      pollIntervalMs: 0,
+      fetchFn: async () =>
+        Response.json({
+          snapshot: null,
+          nextSeq: 2,
+          ops: ['wall-7', 'wall-8'].map((entityId, i) => ({
+            seq: i + 1,
+            entityId,
+            kind: 'build',
+            action: 'place',
+            clientOpId: `op-${i}`,
+            authorId: 'p_x',
+            authorKind: 'human',
+            simTimeS: 50,
+            createdAt: 1500,
+            payload: {
+              pos: { ts0: 0, s: 110, u: 10, h: 4 },
+              partKind: 'wall',
+              material: 'stone',
+              yawDeg: 0,
+            },
+          })),
+        }),
+    });
+    active.push(client);
+    client.start();
+    const chunk = { chunkX: 3, chunkY: 0, chunkZ: 0 };
+    await client.pullChunk(chunk);
+    expect(client.activeOps()).toHaveLength(2);
     const trigger = ctrl.panel?.trigger as HTMLButtonElement;
     expect(trigger.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     trigger.focus();
@@ -95,8 +128,39 @@ describe('player report panel', () => {
         note: 'rude word',
       },
     ]);
+    expect(client.activeOps().map((op) => op.entityId)).toEqual(['wall-8']);
+    await client.pullChunk(chunk);
+    expect(client.activeOps().map((op) => op.entityId)).toEqual(['wall-8']);
+    expect(dialog.textContent).not.toContain('glass wall');
+    expect(localStorage.getItem('arcward.report-hidden.v1')).toContain('wall-7');
+    expect(localStorage.getItem('arcward.report-hidden.v1')).not.toContain('rude word');
     await userEvent.keyboard('{Escape}');
     expect(dialog.open).toBe(false);
+  });
+
+  it('hides a reported name in the open directory and on refresh, including duplicate reports', async () => {
+    const directory = attachSharedDirectory({} as App, {
+      pathname: '/w/hidden-ring',
+      fetchFn: async () =>
+        Response.json({ worlds: [{ ringKey: 'hidden-ring' }, { ringKey: 'other' }] }),
+    });
+    active.push(directory);
+    directory.setOpen(true);
+    await directory.refresh();
+    expect(directory.entries).toHaveLength(2);
+    const ctrl = attachPlayerReports(null, {
+      pathname: '/w/hidden-ring',
+      fetchFn: async () => Response.json({ duplicate: true }),
+    });
+    active.push(ctrl);
+    ctrl.panel?.open();
+    const dialog = ctrl.panel?.dialog as HTMLDialogElement;
+    dialog.querySelector<HTMLInputElement>('input[value="spam"]')?.click();
+    dialog.querySelector<HTMLFormElement>('form')?.requestSubmit();
+    await expect.poll(() => directory.entries.map((e) => e.ringKey)).toEqual(['other']);
+    expect(dialog.textContent).not.toContain('hidden-ring');
+    await directory.refresh();
+    expect(directory.entries.map((e) => e.ringKey)).toEqual(['other']);
   });
 
   it('opens on one thing when another panel asks', async () => {
