@@ -6,6 +6,8 @@ import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
+import { isSharedEditsBridgeActive } from '../shared-edits/player-tools.ts';
+import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   type BuildAim,
@@ -32,11 +34,13 @@ import {
   type BuildingEnclosureDetail,
   type BuildingOptionBStripInfo,
   classifyBuildingOptionBStrip,
+  computeEnclosedShelter,
   evaluateBuildingEnclosure,
   isBuildingPosOnOptionBWindow,
   validateBuildingPlacement,
 } from './enclosure.ts';
 import { type BuildingRenderSender, createBuildingRenderSender } from './render-bridge.ts';
+import { BuildingSharedSync, type SharedPartMeta } from './shared-sync.ts';
 import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
@@ -423,7 +427,6 @@ function releaseBuildingV3Styles(doc: Document | undefined): void {
 
 const NO_ACTIVE_DOC = { activeElement: null } as const;
 
-const SHELTER_GROUP_RADIUS_M = 14;
 const REMOVE_MAX_RADIUS_M = 16;
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -466,6 +469,8 @@ export interface AttachBuildingOptions {
   readonly enableAudio?: boolean;
   readonly createAudio?: BuildingAudioCreator;
   readonly storage?: Pick<Storage, 'getItem'> | null;
+  readonly pathname?: string;
+  readonly sharedMode?: boolean;
 }
 
 function isReducedMotionPreferred(win: Window | undefined): boolean {
@@ -639,98 +644,6 @@ function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: u
   }
 }
 
-function computeEnclosedShelter(
-  parts: readonly BuildingPartRecord[],
-  circumferenceM: number,
-): EnclosedShelterStatus {
-  if (parts.length === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return {
-      sheltered: false,
-      shelterCenter: null,
-      radiusM: 0,
-      wallCount: 0,
-      roofCount: 0,
-    };
-  }
-
-  let best: EnclosedShelterStatus | null = null;
-  let bestHasBeacon = false;
-  let evaluatedAny = false;
-
-  const evalAnchor = (anchor: RingPos): void => {
-    evaluatedAny = true;
-    let wallCount = 0;
-    let roofCount = 0;
-    let hasBeacon = false;
-    let maxR = 0;
-    for (let j = 0; j < parts.length; j++) {
-      const q = parts[j];
-      if (!q) continue;
-      const ds = deltaPosS(anchor, q.pos, circumferenceM);
-      const du = q.pos.u - anchor.u;
-      const d = Math.hypot(ds, du);
-      if (d > SHELTER_GROUP_RADIUS_M) continue;
-      if (d > maxR) maxR = d;
-      if (q.kind === 'stone-wall') wallCount++;
-      else if (q.kind === 'roof-slate') roofCount++;
-      else if (q.kind === 'shelter-beacon') hasBeacon = true;
-    }
-    const sheltered = wallCount >= 3 && roofCount >= 1 && (hasBeacon || wallCount >= 4);
-    const candidate: EnclosedShelterStatus = {
-      sheltered,
-      shelterCenter: sheltered ? anchor : null,
-      radiusM: Math.round(maxR * 10) / 10,
-      wallCount,
-      roofCount,
-    };
-    if (!best) {
-      best = candidate;
-      bestHasBeacon = hasBeacon;
-      return;
-    }
-    if (candidate.sheltered !== best.sheltered) {
-      if (candidate.sheltered) {
-        best = candidate;
-        bestHasBeacon = hasBeacon;
-      }
-      return;
-    }
-    if (hasBeacon !== bestHasBeacon) {
-      if (hasBeacon) {
-        best = candidate;
-        bestHasBeacon = hasBeacon;
-      }
-      return;
-    }
-    const score = candidate.wallCount + candidate.roofCount;
-    const bestScore = best.wallCount + best.roofCount;
-    if (score > bestScore || (score === bestScore && candidate.wallCount > best.wallCount)) {
-      best = candidate;
-      bestHasBeacon = hasBeacon;
-    }
-  };
-
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (!p) continue;
-    if (p.kind === 'shelter-beacon' || p.kind === 'roof-slate' || p.kind === 'stone-wall') {
-      evalAnchor(p.pos);
-    }
-  }
-  if (!evaluatedAny && parts[0]) {
-    evalAnchor(parts[0].pos);
-  }
-  return (
-    best ?? {
-      sheltered: false,
-      shelterCenter: null,
-      radiusM: 0,
-      wallCount: 0,
-      roofCount: 0,
-    }
-  );
-}
-
 /** Attaches the `?flags=building` modular snap-grid bridge cleanly to `app`. */
 export function attachBuildingBridge(
   app: App,
@@ -800,9 +713,15 @@ export function attachBuildingBridge(
     index: number;
     prevSelected: BuildingPartKind;
     prevYawDeg: number;
+    meta: SharedPartMeta | null;
   } | null = null;
   /** The last completed move, so undo takes the part back instead of deleting it. */
-  let lastMove: { newId: number; rec: BuildingPartRecord; index: number } | null = null;
+  let lastMove: {
+    newId: number;
+    rec: BuildingPartRecord;
+    index: number;
+    oldMeta: SharedPartMeta | null;
+  } | null = null;
   let lastAimKey = '';
   let reticleEl: HTMLDivElement | null = null;
   let reticleMarkEl: HTMLDivElement | null = null;
@@ -832,13 +751,8 @@ export function attachBuildingBridge(
     } catch {
       // Isolate DOM removal errors on stub documents.
     }
-    hintEl = null;
-    hintHowtoEl = null;
-    hintBiomeEl = null;
-    hintBadgeEl = null;
-    hintCopyEl = null;
-    hintPresetBtn = null;
-    hintUndoBtn = null;
+    hintEl = hintHowtoEl = hintBiomeEl = hintBadgeEl = hintCopyEl = null;
+    hintPresetBtn = hintUndoBtn = null;
   }
 
   function formatPartShortName(kind: BuildingPartKind): string {
@@ -1205,6 +1119,7 @@ export function attachBuildingBridge(
   }
 
   function saveParts(): void {
+    if (sharedSync.active) return;
     try {
       store.save({ version: 1, ringKey: currentKey, parts });
     } catch {
@@ -1216,7 +1131,10 @@ export function attachBuildingBridge(
   function finishMove(): void {
     if (!held) return;
     const placed = parts.at(-1);
-    lastMove = placed ? { newId: placed.id, rec: held.rec, index: held.index } : null;
+    lastMove = placed
+      ? { newId: placed.id, rec: held.rec, index: held.index, oldMeta: held.meta }
+      : null;
+    if (held.meta) sharedSync.onLocalRemove(held.rec, currentSpec, held.meta);
     selectedPart = held.prevSelected;
     yawDeg = held.prevYawDeg;
     held = null;
@@ -1230,7 +1148,8 @@ export function attachBuildingBridge(
     const [rec] = parts.splice(idx, 1);
     if (!rec) return false;
     if (rec.id === pulsedPartId) clearPlacedPulse();
-    held = { rec, index: idx, prevSelected: selectedPart, prevYawDeg: yawDeg };
+    const meta = sharedSync.takePartMeta(rec.id);
+    held = { rec, index: idx, prevSelected: selectedPart, prevYawDeg: yawDeg, meta };
     lastMove = null;
     const summary = partSummary(rec);
     selectedPart = summary.kind;
@@ -1245,9 +1164,10 @@ export function attachBuildingBridge(
 
   function cancelMove(): boolean {
     if (!held) return false;
-    const { rec, index, prevSelected, prevYawDeg } = held;
+    const { rec, index, prevSelected, prevYawDeg, meta } = held;
     held = null;
     parts.splice(Math.min(index, parts.length), 0, rec);
+    sharedSync.restorePartMeta(rec.id, meta);
     selectedPart = prevSelected;
     yawDeg = prevYawDeg;
     statusMessage = `Put the ${buildPartLabel(rec.kind)} back`;
@@ -1262,10 +1182,12 @@ export function attachBuildingBridge(
     const rec = idx >= 0 ? parts[idx] : undefined;
     if (!rec) return false;
     const nextDeg = normalizeBuildingYawDeg(partSummary(rec).yawDeg + 90);
-    parts[idx] = { ...rec, yawRad: nextDeg * DEG_TO_RAD };
+    const nextRec = { ...rec, yawRad: nextDeg * DEG_TO_RAD };
+    parts[idx] = nextRec;
     lastMove = null;
     statusMessage = `Turned ${buildPartLabel(rec.kind)} to ${nextDeg}°`;
     saveParts();
+    sharedSync.onLocalRotate(rec, nextRec, nextDeg);
     safeObsEvent('building.part.rotated', { kind: rec.kind, yawDeg: nextDeg });
     recomputeAndPublish(true);
     refreshAim(true);
@@ -1405,6 +1327,7 @@ export function attachBuildingBridge(
       // Ignore isolated audio ring-swap errors.
     }
     if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+      sharedSync.resetRing(false, '');
       currentSpec = undefined;
       currentKey = '';
       parts = [];
@@ -1414,6 +1337,16 @@ export function attachBuildingBridge(
       return;
     }
     currentKey = ringKey(spec);
+    const sharedActive = isSharedEditsBridgeActive(app, opts);
+    sharedSync.resetRing(sharedActive, currentKey);
+    if (sharedActive) {
+      parts = [];
+      nextPartId = 1;
+      wasSheltered = false;
+      sharedSync.hydrateFromHost();
+      recomputeAndPublish(true);
+      return;
+    }
     let savedParts: readonly BuildingPartRecord[] = [];
     try {
       savedParts = store.load(currentKey).parts;
@@ -1441,6 +1374,27 @@ export function attachBuildingBridge(
     nextPartId = id + 1;
     return id;
   }
+
+  const sharedSync = new BuildingSharedSync({
+    doc,
+    getSpec: () => currentSpec,
+    getRingKey: () => currentKey,
+    getParts: () => parts,
+    allocatePartId,
+    hashSeed: hashPartSeed,
+    isWindowBlocked: isBuildingPosOnOptionBWindow,
+    getHeldEntityId: () => held?.meta?.entityId ?? null,
+    onPulseRemoved: (partId) => {
+      if (partId === pulsedPartId) clearPlacedPulse();
+    },
+    setStatusMessage: (msg) => {
+      statusMessage = msg;
+    },
+    publish: () => {
+      recomputeAndPublish(true);
+      if (panelOpen) refreshAim(true);
+    },
+  });
 
   function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
     if (
@@ -1480,11 +1434,8 @@ export function attachBuildingBridge(
     };
     parts.push(rec);
     statusMessage = `Placed ${buildPartLabel(kind)}`;
-    try {
-      store.save({ version: 1, ringKey: currentKey, parts });
-    } catch {
-      // Continue live state even if storage quota is exceeded.
-    }
+    saveParts();
+    sharedSync.onLocalPlace(rec, normDeg);
     safeObsEvent('building.part.placed', { kind, count: parts.length });
     triggerPlacedPulse(rec.id);
     recomputeAndPublish(true);
@@ -1535,11 +1486,8 @@ export function attachBuildingBridge(
     if (!removed) return false;
     if (removed.id === pulsedPartId) clearPlacedPulse();
     statusMessage = `Removed ${removed.kind}`;
-    try {
-      store.save({ version: 1, ringKey: currentKey, parts });
-    } catch {
-      // Continue live state even if storage quota is exceeded.
-    }
+    saveParts();
+    sharedSync.onLocalRemove(removed, currentSpec);
     safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
@@ -1559,26 +1507,26 @@ export function attachBuildingBridge(
     if (lastMove && parts.at(-1)?.id === lastMove.newId) {
       const { rec, index } = lastMove;
       lastMove = null;
-      parts.pop();
+      const newRec = parts.pop();
+      if (newRec) sharedSync.onLocalRemove(newRec, currentSpec);
       parts.splice(Math.min(index, parts.length), 0, rec);
       statusMessage = `Moved the ${buildPartLabel(rec.kind)} back`;
       saveParts();
+      sharedSync.onLocalPlace(rec, partSummary(rec).yawDeg);
       safeObsEvent('building.part.moved', { kind: rec.kind, count: parts.length, undo: true });
       recomputeAndPublish(true);
       refreshAim(true);
       return true;
     }
     lastMove = null;
-    if (parts.length === 0) return false;
-    const removed = parts.pop();
+    const undoIdx = sharedSync.findLastLocalPartIndex(parts);
+    if (undoIdx < 0) return false;
+    const [removed] = parts.splice(undoIdx, 1);
     if (!removed) return false;
     if (removed.id === pulsedPartId) clearPlacedPulse();
     statusMessage = `Undid ${removed.kind}`;
-    try {
-      store.save({ version: 1, ringKey: currentKey, parts });
-    } catch {
-      // Continue live state even if storage quota is exceeded.
-    }
+    saveParts();
+    sharedSync.onLocalRemove(removed, currentSpec);
     safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length, undo: true });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
@@ -1749,8 +1697,12 @@ export function attachBuildingBridge(
     }
   };
 
+  const onSharedDelta = (ev: Event): void => {
+    if (!stopped) sharedSync.handleDeltaEvent(ev);
+  };
   doc?.addEventListener(BUILDING_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
+  doc?.addEventListener(SHARED_EDITS_DELTA_EVENT, onSharedDelta as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
@@ -1795,26 +1747,21 @@ export function attachBuildingBridge(
       flashTimer = null;
       clearPlacedPulse();
       reticleEl?.remove();
-      reticleEl = null;
-      reticleMarkEl = null;
-      reticleLabelEl = null;
+      reticleEl = reticleMarkEl = reticleLabelEl = null;
       removeHintStrip();
       releaseBuildingV3Styles(doc);
       offRing?.();
       try {
         audioBridge.stop();
-      } catch {
-        // Ignore isolated audio teardown errors.
-      }
+      } catch {}
       try {
         opts.onRenderSync?.(null);
-      } catch {
-        // Ignore isolated render listener errors.
-      }
+      } catch {}
       renderSender?.clear(currentKey || undefined);
       renderSender?.close();
       doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
+      doc?.removeEventListener(SHARED_EDITS_DELTA_EVENT, onSharedDelta as EventListener);
       win?.removeEventListener('keydown', onKeyDown as EventListener, true);
       lastHud = null;
       lastEnclosure = evaluateBuildingEnclosure(
