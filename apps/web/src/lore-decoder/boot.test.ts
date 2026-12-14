@@ -4,6 +4,14 @@ import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
+  COMPASS_READY_EVENT,
+  COMPASS_TARGET_EVENT,
+  type CompassTargetDetail,
+  ECHO_STONES_EVENT,
+  ECHO_STONES_READY_EVENT,
+} from '@arcward/ui';
+import {
+  heroLandmarksNear,
   LORE_CONCEPT_IDS,
   MODEL_SITE_TILE_LEVEL,
   modelSitesFor,
@@ -23,6 +31,7 @@ import {
   resolveLoreOptionBBandPairs,
   shouldIgnoreLoreHotkey,
 } from './boot.ts';
+import { resolveCompassPipTarget, sanitizeEchoStoneTargets } from './compass-pip.ts';
 import {
   attachLoreInscriptionsRenderBridge,
   LORE_INSCRIPTIONS_PORT_FLAG,
@@ -61,6 +70,7 @@ function makeStubEnv(clean = false): {
   win: {
     addEventListener(type: string, fn: (ev: unknown) => void): void;
     removeEventListener(type: string, fn: (ev: unknown) => void): void;
+    dispatchEvent(ev: { type: string; detail?: unknown }): boolean;
     dispatchKey(ev: Partial<KeyboardEvent>): void;
   };
   events: Array<{ type: string; detail: unknown }>;
@@ -116,6 +126,13 @@ function makeStubEnv(clean = false): {
     },
     removeEventListener(type: string, fn: (ev: unknown) => void) {
       winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: { type: string; detail?: unknown }) {
+      const set = winListeners.get(ev.type);
+      if (set) {
+        for (const fn of [...set]) fn(ev);
+      }
+      return true;
     },
     dispatchKey(over: Partial<KeyboardEvent>) {
       const ev = {
@@ -602,7 +619,12 @@ describe('lore-decoder/boot (#1353)', () => {
     expect((detail?.inscriptions ?? []).length).toBeGreaterThan(0);
     for (const ins of detail?.inscriptions ?? []) {
       expect(ins.siteId).not.toContain('NaN');
-      expect(ins.siteId).not.toContain(':-');
+      if (ins.siteId.startsWith('hero:')) {
+        // Hero landmark cellU is signed across +/-u bands, while cellS must wrap non-negatively.
+        expect(ins.siteId).toMatch(/^hero:(monolith|portal|spire):\d+:-?\d+$/);
+      } else {
+        expect(ins.siteId).not.toContain(':-');
+      }
     }
 
     const firstSite = detail?.inscriptions?.[0];
@@ -1109,5 +1131,261 @@ describe('lore-decoder/boot (#1353)', () => {
       await Promise.resolve();
     }
     expect(sent2).toHaveLength(1);
+  });
+
+  it('includes heroLandmarksNear monoliths/portals/spires in site-scan, whispers on approach, and wires compass pip + first-light:next (#6306)', () => {
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rCtx = ringContext(spec);
+    const heroes = heroLandmarksNear(rCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 8_000, 16);
+    expect(heroes.length).toBeGreaterThan(0);
+    const targetHero = heroes[0];
+    expect(targetHero).toBeDefined();
+    if (!targetHero) return;
+
+    const store = createMemoryLoreStore();
+    const env = makeStubEnv(false);
+    const createdEls: Array<{
+      tagName: string;
+      className: string;
+      textContent: string;
+      hidden: boolean;
+      attrs: Record<string, string>;
+      setAttribute(k: string, v: string): void;
+      appendChild(c: unknown): void;
+      remove(): void;
+    }> = [];
+    const domDoc = {
+      ...env.doc,
+      head: { appendChild: (c: unknown) => createdEls.push(c as never) },
+      body: {
+        classList: { contains: () => false },
+        appendChild: (c: unknown) => createdEls.push(c as never),
+      },
+      createElement(tag: string) {
+        return {
+          tagName: tag.toUpperCase(),
+          className: '',
+          textContent: '',
+          hidden: false,
+          attrs: {} as Record<string, string>,
+          setAttribute(k: string, v: string) {
+            this.attrs[k] = v;
+          },
+          appendChild() {},
+          remove() {
+            this.hidden = true;
+          },
+        };
+      },
+    };
+
+    // Start ~150 m spinward (+s) of the hero landmark so bearing resolves toward ~180° antispinward.
+    let currentPos = {
+      ts0: targetHero.pos.ts0,
+      s: targetHero.pos.s + 150,
+      u: targetHero.pos.u,
+      h: targetHero.pos.h,
+    };
+    const renderedIds: string[][] = [];
+    const fakeApp = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachLoreDecoder(fakeApp, {
+      doc: domDoc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: {
+        send: (_rk, state) => {
+          renderedIds.push(state.items.map((it) => it.siteId));
+        },
+        clear: () => {},
+        close: () => {},
+      },
+    });
+
+    // Site scan includes hero landmark ID in script-decoder inscriptions and render items.
+    const initPanel = env.events.find((e) => e.type === SCRIPT_DECODER_EVENT)
+      ?.detail as ScriptDecoderPanelDetail;
+    expect(initPanel.inscriptions?.some((ins) => ins.siteId === targetHero.id)).toBe(true);
+    expect(renderedIds[0]?.includes(targetHero.id)).toBe(true);
+    expect(env.events.some((e) => e.type === ECHO_STONES_READY_EVENT)).toBe(true);
+
+    // Compass pip receives an initial bearing pull toward a nearby unstudied hero landmark <= 800 m.
+    const initCompass = [...env.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail | undefined;
+    expect(initCompass?.bearingDeg).toBeTypeOf('number');
+    expect(initCompass?.label).toBeTruthy();
+
+    // Late compass mount handshake replays current compass target immediately.
+    const beforeReadyCount = env.events.filter((e) => e.type === COMPASS_TARGET_EVENT).length;
+    env.doc.dispatchEvent({ type: COMPASS_READY_EVENT, detail: undefined });
+    const compassEventsAfterReady = env.events.filter((e) => e.type === COMPASS_TARGET_EVENT);
+    expect(compassEventsAfterReady.length).toBe(beforeReadyCount + 1);
+    const replayedDetail = compassEventsAfterReady[compassEventsAfterReady.length - 1]?.detail as
+      | CompassTargetDetail
+      | undefined;
+    expect(replayedDetail?.bearingDeg).toBe(initCompass?.bearingDeg);
+
+    // Echo stone <= 800 m and closer than any hero landmark takes compass priority cleanly.
+    const echoStonePos = {
+      ts0: currentPos.ts0,
+      s: currentPos.s,
+      u: currentPos.u + 40,
+      h: currentPos.h,
+    };
+    env.doc.dispatchEvent({
+      type: ECHO_STONES_EVENT,
+      detail: {
+        active: true,
+        stones: [{ id: 'stone-near', pos: echoStonePos, label: 'Ridge chime' }],
+      },
+    });
+    const echoCompass = [...env.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail;
+    expect(echoCompass.bearingDeg).toBeCloseTo(90, 0);
+    expect(echoCompass.label).toBe('Ridge chime');
+
+    // Walking right up to the hero landmark triggers authentic lore whisper with its hero siteId.
+    currentPos = {
+      ts0: targetHero.pos.ts0,
+      s: targetHero.pos.s + 2,
+      u: targetHero.pos.u,
+      h: targetHero.pos.h,
+    };
+    ctrl.refreshNow(false);
+    const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
+    expect(whispers).toHaveLength(1);
+    const heroWhisper = whispers[0]?.detail as LoreWhisperDetail | undefined;
+    expect(heroWhisper?.siteId).toBe(targetHero.id);
+
+    // Dispatching `first-light:next` resolves a reachable sister clue, updates compass pip, and shows a status hint.
+    env.win.dispatchEvent({
+      type: 'first-light:next',
+      detail: { ringKey: initPanel.ringKey, target: { pos: targetHero.pos } },
+    });
+    const clue = ctrl.getJourneyClue();
+    expect(clue).not.toBeNull();
+    expect(clue?.status).toBe('active');
+    const clueCompass = [...env.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail;
+    expect(clueCompass.label).toBe(clue?.targetLabel);
+    expect(typeof clueCompass.bearingDeg).toBe('number');
+    const statusPill = createdEls.find((el) => el.attrs.role === 'status');
+    expect(statusPill?.hidden).toBe(false);
+    expect(statusPill?.textContent).toContain(`Compass: ${clue?.targetLabel}`);
+
+    // Stopping clears the compass pip and removes event listeners cleanly.
+    ctrl.stop();
+    const stopCompass = [...env.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail;
+    expect(stopCompass.bearingDeg).toBeNull();
+  });
+
+  it('resolveCompassPipTarget enforces 800 m radius, studied exclusion, echo-stone sanitization, and clue priority (#6306)', () => {
+    const { spec } = ringSpecFromName('verdant-halo');
+    const viewer = { ts0: 0, s: 1000, u: 0, h: 10 };
+    const safeDeltaS = (a: { ts0: number; s: number }, b: { ts0: number; s: number }) =>
+      b.ts0 * 1000 + b.s - (a.ts0 * 1000 + a.s);
+    const stones = sanitizeEchoStoneTargets({
+      active: true,
+      stones: [
+        { id: 'far-stone', pos: { ts0: 0, s: 1900, u: 0, h: 10 }, label: 'Far stone' },
+        { id: 'too-close', pos: { ts0: 0, s: 1005, u: 0, h: 10 }, label: 'Underfoot' },
+        { id: 'bad-stone', pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 }, label: 'Bad' },
+      ],
+      nearest: { id: 'mid-stone', pos: { ts0: 0, s: 1300, u: 300, h: 10 }, label: 'Chorus stone' },
+    });
+    expect(stones.map((s) => s.id)).toEqual(['far-stone', 'too-close', 'mid-stone']);
+
+    // Hero monolith > 800 m is ignored; echo stone inside 800 m (~424 m at 45 deg) wins cleanly.
+    const heroFarAndNear = [
+      {
+        id: 'hero:monolith:1:0',
+        cellS: 1,
+        cellU: 0,
+        archetype: 0 as const,
+        kind: 'monolith' as const,
+        pos: { ts0: 0, s: 1950, u: 0, h: 10 },
+        scale: 1,
+        heightScale: 1,
+        yawRad: 0,
+        distanceM: 950,
+      },
+      {
+        id: 'hero:spire:2:0',
+        cellS: 2,
+        cellU: 0,
+        archetype: 2 as const,
+        kind: 'spire' as const,
+        pos: { ts0: 0, s: 1200, u: 0, h: 10 },
+        scale: 1,
+        heightScale: 1,
+        yawRad: 0,
+        distanceM: 200,
+      },
+    ];
+
+    // Unstudied spire at 200 m beats Chorus stone at 424 m.
+    const spirePick = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: heroFarAndNear,
+      echoStones: stones,
+      studiedSiteIds: new Set(),
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(spirePick).toEqual({
+      bearingDeg: 0,
+      label: 'trailhead spire',
+      kind: 'landmark',
+      siteId: 'hero:spire:2:0',
+      distanceM: 200,
+    });
+
+    // Once spire is studied, falls back to Chorus stone at ~45 deg.
+    const stonePick = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: heroFarAndNear,
+      echoStones: stones,
+      studiedSiteIds: new Set(['hero:spire:2:0']),
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(stonePick?.kind).toBe('echo-stone');
+    expect(stonePick?.siteId).toBe('mid-stone');
+    expect(stonePick?.bearingDeg).toBe(45);
+
+    // Out of range (> 800 m) returns null cleanly.
+    const farHero = heroFarAndNear[0];
+    expect(farHero).toBeDefined();
+    if (!farHero) return;
+    const none = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: [farHero],
+      echoStones: sanitizeEchoStoneTargets({ active: false, stones }),
+      studiedSiteIds: new Set(),
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(none).toBeNull();
   });
 });

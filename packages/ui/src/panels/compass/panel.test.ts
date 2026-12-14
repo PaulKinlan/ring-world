@@ -2,6 +2,14 @@
 // `packages/ui/src/panels/compass/panel.ts`.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
+import {
+  COMPASS_PIP_EDGE_PAD_PX,
+  COMPASS_READY_EVENT,
+  COMPASS_TARGET_EVENT,
+  COMPASS_VIEW_WIDTH_PX,
+  compassRelativeBearingDeg,
+  compassTargetPipLayout,
+} from './format.ts';
 import panel, { COMPASS_CSS, COMPASS_STYLE_ID } from './panel.ts';
 
 class FakeNode {
@@ -30,12 +38,22 @@ class FakeNode {
   set className(v: string) {
     this.attrs.set('class', v);
   }
+  get hidden(): boolean {
+    return this.attrs.has('hidden');
+  }
+  set hidden(v: boolean) {
+    if (v) this.attrs.set('hidden', '');
+    else this.attrs.delete('hidden');
+  }
 
   setAttribute(k: string, v: string): void {
     this.attrs.set(k, v);
   }
   getAttribute(k: string): string | null {
     return this.attrs.get(k) ?? null;
+  }
+  removeAttribute(k: string): void {
+    this.attrs.delete(k);
   }
   append(...nodes: (FakeNode | string)[]): void {
     for (const n of nodes) {
@@ -72,6 +90,8 @@ class FakeDocument {
   readonly documentElement: FakeNode;
   readonly head: FakeNode;
   readonly body: FakeNode;
+  readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+  readonly dispatched: Array<{ type: string; detail: unknown }> = [];
 
   constructor() {
     this.documentElement = new FakeNode(this, 'html');
@@ -84,6 +104,25 @@ class FakeDocument {
   }
   getElementById(id: string): FakeNode | null {
     return this.documentElement.findAll((n) => n.id === id)[0] ?? null;
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev: { type: string; detail?: unknown }): boolean {
+    this.dispatched.push({ type: ev.type, detail: ev.detail });
+    const set = this.listeners.get(ev.type);
+    if (set) {
+      for (const fn of [...set]) fn(ev);
+    }
+    return true;
   }
 }
 
@@ -215,5 +254,121 @@ describe('compass/panel', () => {
 
     instB.destroy?.();
     expect(doc.getElementById(COMPASS_STYLE_ID)).toBeNull();
+  });
+
+  it('computes shortest wrapped bearing delta and clamps/hides target pip layout cleanly', () => {
+    expect(compassRelativeBearingDeg(350, 10)).toBe(20);
+    expect(compassRelativeBearingDeg(10, 350)).toBe(-20);
+    expect(compassRelativeBearingDeg(0, 180)).toBe(180);
+
+    expect(compassTargetPipLayout(90, 90)).toEqual({
+      visible: true,
+      leftPx: COMPASS_VIEW_WIDTH_PX * 0.5,
+      clamped: 'none',
+    });
+    expect(compassTargetPipLayout(350, 10)).toEqual({
+      visible: true,
+      leftPx: 170,
+      clamped: 'none',
+    });
+    expect(compassTargetPipLayout(0, 120)).toEqual({
+      visible: true,
+      leftPx: COMPASS_VIEW_WIDTH_PX - COMPASS_PIP_EDGE_PAD_PX,
+      clamped: 'right',
+    });
+    expect(compassTargetPipLayout(0, 240)).toEqual({
+      visible: true,
+      leftPx: COMPASS_PIP_EDGE_PAD_PX,
+      clamped: 'left',
+    });
+    expect(compassTargetPipLayout(0, null).visible).toBe(false);
+    expect(compassTargetPipLayout(0, Number.NaN).visible).toBe(false);
+    expect(compassTargetPipLayout(0, undefined).visible).toBe(false);
+  });
+
+  it('bridges targetBearingDeg props and arcward:compass-target DOM events onto .aw-compass-pip (#6306)', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const state = makeState([350, 0]);
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+    };
+    const el = doc.createElement('section');
+    doc.body.append(el);
+
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+
+    expect(doc.dispatched.some((e) => e.type === COMPASS_READY_EVENT)).toBe(true);
+    const pip = el.findAll((n) => n.className === 'aw-compass-pip')[0];
+    expect(pip).toBeDefined();
+    expect(pip?.hidden).toBe(true);
+
+    // Event-driven target across 0/360 seam updates pip position + accessible metadata.
+    doc.dispatchEvent({
+      type: COMPASS_TARGET_EVENT,
+      detail: { bearingDeg: 10, label: 'Builder monolith' },
+    });
+    expect(pip?.hidden).toBe(false);
+    expect(pip?.style.left).toBe('170.00px');
+    expect(pip?.getAttribute('data-clamped')).toBe('none');
+    expect(pip?.getAttribute('data-target-label')).toBe('Builder monolith');
+    expect(pip?.getAttribute('title')).toBe('Builder monolith');
+
+    // Off-axis target (> +half-width) clamps cleanly to the left/right edge.
+    doc.dispatchEvent({
+      type: COMPASS_TARGET_EVENT,
+      detail: { bearingDeg: 200, label: 'Echo stone' },
+    });
+    expect(pip?.hidden).toBe(false);
+    expect(pip?.style.left).toBe('18.00px');
+    expect(pip?.getAttribute('data-clamped')).toBe('left');
+
+    // Explicit UiState targetBearingDeg overrides DOM event, and clearing returns to event target.
+    state.targetBearingDeg = 350;
+    state.targetLabel = 'Journey clue';
+    inst.render?.(new Set(['targetBearingDeg', 'targetLabel']));
+    expect(pip?.style.left).toBe('120.00px');
+    expect(pip?.getAttribute('data-clamped')).toBe('none');
+    expect(pip?.getAttribute('data-target-label')).toBe('Journey clue');
+
+    // Explicit null UiState hides pip even when an event target is cached.
+    state.targetBearingDeg = null;
+    inst.render?.(new Set(['targetBearingDeg']));
+    expect(pip?.hidden).toBe(true);
+
+    // Releasing UiState override restores cached event target; prototype-inherited details are ignored.
+    state.targetBearingDeg = undefined;
+    inst.render?.(new Set(['targetBearingDeg']));
+    expect(pip?.hidden).toBe(false);
+    expect(pip?.getAttribute('data-target-label')).toBe('Echo stone');
+
+    const inheritedDetail = Object.create({ bearingDeg: 45, label: 'Fake' });
+    doc.dispatchEvent({ type: COMPASS_TARGET_EVENT, detail: inheritedDetail });
+    expect(pip?.getAttribute('data-target-label')).toBe('Echo stone');
+
+    // Null bearingDeg hides the pip cleanly.
+    doc.dispatchEvent({ type: COMPASS_TARGET_EVENT, detail: { bearingDeg: null } });
+    expect(pip?.hidden).toBe(true);
+    expect(pip?.getAttribute('data-target-label')).toBeNull();
+
+    inst.destroy?.();
+    expect(doc.listeners.get(COMPASS_TARGET_EVENT)?.size ?? 0).toBe(0);
+    doc.dispatchEvent({
+      type: COMPASS_TARGET_EVENT,
+      detail: { bearingDeg: 350, label: 'After destroy' },
+    });
+    expect(pip?.hidden).toBe(true);
   });
 });
