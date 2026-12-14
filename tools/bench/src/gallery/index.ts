@@ -1,5 +1,21 @@
 export * from './diff.ts';
 export {
+  type BlindIdentitySlot,
+  buildBlindIdentitySlots,
+  IDENTITY_BASELINE_WORLD,
+  IDENTITY_PILOT_WORLDS,
+  type IdentityPilotFamily,
+  type IdentityPilotViewpoint,
+  type IdentityPilotWorldSpec,
+} from './identity-scenes.ts';
+export {
+  composeBlindContactSheetPng,
+  type IdentityFrameCapturer,
+  type IdentityTileResult,
+  type RunIdentityGalleryOptions,
+  runIdentityGallery,
+} from './identity-sheet.ts';
+export {
   GALLERY_ENTRIES,
   GALLERY_UNITS_AND_PRECEDENCE,
   PRESERVED_REFERENCE_VIEWS,
