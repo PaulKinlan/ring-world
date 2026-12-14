@@ -133,6 +133,46 @@ describe('sim/thermals WAT/WASM kernel (#1475)', () => {
     expect(outWasm.liftMps).toBe(outTs.liftMps);
   });
 
+  it('uses Fixed-Width v128 SIMD with zero Relaxed SIMD and 0-ULP parity on odd/boundary batches', () => {
+    const watPath = join(dirname(fileURLToPath(import.meta.url)), 'thermals-kernel.wat');
+    const watSrc = readFileSync(watPath, 'utf8');
+    expect(watSrc).toContain('f64x2.');
+    expect(watSrc).toContain('i32x4.');
+    expect(watSrc).not.toMatch(/relaxed_/);
+
+    const small = presets.small;
+    if (!small) throw new Error('missing small preset');
+    const { spec } = ringSpecFromName('simd-odd-tail', small);
+    const allCols: ThermalColumn[] = [];
+    for (let i = 0; i < 513; i++) {
+      allCols.push({
+        id: `odd-${i}`,
+        kind: i % 3 === 0 ? 'spire' : i % 3 === 1 ? 'cascade' : 'waterfall',
+        pos: { ts0: 4, s: 10 + (i % 7), u: 15 + ((i % 5) - 2) * 12, h: 100 },
+        radiusM: 180 + (i % 40),
+        heightM: 1500,
+        peakLiftMps: 4.0 + (i % 3),
+        conditionScale: 0.95,
+      });
+    }
+    const probe = { ts0: 4, s: 12, u: 18, h: 420 };
+
+    // First saturate all 512 slots, then test odd/boundary slices (511, 17, 3, 1, 512, 513)
+    // to ensure stale slot `count` is cleanly masked in the 2-wide f64x2 SIMD loop.
+    setForceThermalsTsFallback(false);
+    evaluateThermalField(spec, probe, 320, 500, allCols.slice(0, 512), 0, createThermalSample());
+    for (const count of [511, 17, 3, 1, 512, 513]) {
+      const slice = allCols.slice(0, count);
+      setForceThermalsTsFallback(false);
+      const w = evaluateThermalField(spec, probe, 320, 500, slice, 0, createThermalSample());
+      setForceThermalsTsFallback(true);
+      const ts = evaluateThermalField(spec, probe, 320, 500, slice, 0, createThermalSample());
+      expect(w.spireLiftMps).toBe(ts.spireLiftMps);
+      expect(w.cascadeLiftMps).toBe(ts.cascadeLiftMps);
+      expect(w.liftMps).toBe(ts.liftMps);
+    }
+  });
+
   it('accelerates dense evaluateThermalField and rim-cascade scans via measureBudget', async () => {
     const great = presets.great;
     if (!great) throw new Error('missing great preset');
