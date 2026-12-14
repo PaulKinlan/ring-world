@@ -21,17 +21,25 @@
 - `pnpm --filter @arcward/tool-bench two-player "https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1" --write`:
   - Exited with code **`2`** in `718 ms` with zero browsers launched (`"error": "Refusing --write against production target (https://arcward.app); remove --write to run read-only."`).
 - `pnpm --filter @arcward/tool-bench two-player "https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1"` (strictly read-only):
-  - Exited with code **`0`** (`"ok": true`) in `5,956 ms`:
+  - Exited with code **`0`** (`"ok": true`) in **`5,956 ms`**:
     - `sameShard`: `true` (`254/0`, canonical key `1-dev:06f9910c7bde3b8a:aeacd557f559f2a0` on both players).
     - `summaryCount2`: `true` (`maxA: 2`, `maxB: 2`).
     - `poseFramesBothWays`: `true` (`sentA: 9, receivedA: 8`, `sentB: 10, receivedB: 9`, valid `44 B` frames after `Go Public`).
-    - `sameRingKey`: `true` (`6` shared samples: `http:GET echo-stones`, `ws:WS presence/ws`, `ws:WS shard/ws` all on `1-dev:06f9910c7bde3b8a:aeacd557f559f2a0`).
+    - `sameRingKey`: `true` (`6` shared samples: `http:GET echo-stones`, `ws:WS presence/ws`, `ws:WS shard/ws`).
     - `noExplorerLocal`: `true` (`0` leaks).
     - `readOnlySafety`: `true` (`0` mutating requests).
     - `writes`: `skipped` (`production target forces strictly read-only mode`).
 
-### Live `pnpm dev` Discovery (`http://localhost:5173/w/delvor-furraszen/ba-bil/-2.5,1`)
-- Caught a real dev-proxy bug in `apps/web/dev/collector-proxy.ts`: `proxyHttpRequest` (`L262`) and `proxyWebSocketUpgrade` (`L293`) rewrite `Host` to the local `workerd` upstream (`127.0.0.1:<port>`) while leaving `Origin: http://localhost:5173` unchanged, causing `apps/collector` (`withWorldActor` and `presence-do/route.ts`) to reject local `/_/w/` `POST /ops`, `POST /edits`, `/presence/ws`, and `/shard/:rs/:ru/ws` upgrades with `403 forbidden_origin` (`sameRingKey: true`, `noExplorerLocal: true`, `22` samples; writes & WS blocked by `403 forbidden_origin`). Filed as #5996 (`found`, `bug`, `size-S`) outside this PR's `owns`.
+### Live `pnpm dev` Discovery & Green Verification (`http://localhost:5173/w/delvor-furraszen/ba-bil/-2.5,1`)
+- Initial live run surfaced a real dev-proxy origin bug in `apps/web/dev/collector-proxy.ts` (`403 forbidden_origin` on local `/_/w/` writes and WS upgrades), filed and fixed separately as #5996 (`PR #5997`, merged at `facb94b54`).
+- Re-run against `pnpm dev` (after `facb94b54` merged in):
+  - Exited with code **`0`** (`"ok": true`) in **`7,647 ms`** with `0` page errors and `0` console errors:
+    - `sameShard`: `true` (`254/0`, canonical key `1-dev:06f9910c7bde3b8a:aeacd557f559f2a0`).
+    - `summaryCount2`: `true` (`maxA: 2`, `maxB: 2`).
+    - `poseFramesBothWays`: `true` (`sentA: 5, receivedA: 4`, `sentB: 5, receivedB: 4`, valid `44 B` frames after `Go Public`).
+    - `sameRingKey`: `true` (`11` samples across `echo-stones`, `edits`, `region`, `ops`, `presence/ws`, `shard/ws`).
+    - `noExplorerLocal`: `true` (`0` leaks).
+    - `writes`: `passed` (`cairn`: `visibleOnB: true`, `cleanedUp: true`; `dig`: `visibleOnB: true`, `chunk: { chunkX: 16260, chunkY: 0, chunkZ: 4 }`; server-minted `authorIdA`).
 
 ### Automated Tests & Strict Check
 - `src/two-player/two-player.test.ts`: `6/6` pure offline unit tests passing.
