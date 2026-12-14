@@ -27,6 +27,7 @@ import {
   MODEL_SITE_TILE_LEVEL,
   modelSitesFor,
   type RingContext,
+  worldgenSeedSalt,
 } from '@arcward/worldgen';
 import {
   isEchoStoneRingSilent,
@@ -237,7 +238,9 @@ export function seedAncientEchoStones(
   const absS = wrapWebEchoStoneAbsS(pos, circumferenceM);
   const centerTs = floorMod(Math.floor(absS / edgeM), around);
   const centerTu = Math.floor(pos.u / edgeM);
-  const baseSeed = hashSeedString(ctx.spec.seed, ctx.spec.gen);
+  // Seed from the generator lineage, not the raw label, so release `1` keeps the stones `1-dev`
+  // placed (decision 2026-12-13-launch-keeps-todays-worlds, #6022).
+  const baseSeed = hashSeedString(ctx.spec.seed, worldgenSeedSalt(ctx.spec.gen));
   const water = createWater(ctx);
 
   const localTiles: Array<{ ts: number; tu: number; d2: number }> = [];
