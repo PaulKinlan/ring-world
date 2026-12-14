@@ -1,11 +1,53 @@
 # 2026-12-14 — Wave 50 `web-survival-start` (#5967)
 
-- **Branch:** `antigravity/feat-5967-web-survival-start`
-- **Issue:** `#5967` (Design 75 sections 3–12, 27, 31, 22)
-- **Status:** In progress (Draft PR opened to secure claim; implementing browser E2E test first, then wiring all survival subsystems and deleting legacy respawn-in-place / `progression.ts`).
+- **Branch:** `antigravity/feat-5967-web-survival-start` (Draft PR `#6061`)
+- **Issue:** `#5967` (Design 75 sections 3–12, 22, 27, 31)
+- **Flag:** `?flags=survival` (`apps/web/src/flags/survival.ts`)
+- **Status:** Part-1 off-GPU modular implementation & verification complete; Part-2 Metal 3 Chromium verification (`survival-flow.browser.test.ts` and `flags/survival.browser.test.ts`) queued for `[chromium-slot]`.
 
-## Plan
-1. Write browser E2E test first (`apps/web/src/survival/survival-flow.browser.test.ts`): start a survival save, verify offer in new-ring menu and settings (never on first screen), make camp, die/blackout, wake at camp, verify dropped pack marker on compass and map, fetch pack, verify survey danger rating, stop-at-camp prompt with time to dawn, three one-time hints, and shared-world next-camp switch.
-2. Build modular `apps/web/src/survival/` layer (`types.ts`, `content-catalog.ts`, `save-store.ts`, `render-bridge.ts`, `world-adapter.ts`, `overlays.ts`, `check-panel.ts`, `boot.ts`) + `apps/web/src/flags/survival.ts` lazy port handoff.
-3. Delete legacy `apps/web/src/survival/progression.ts`, `progression.test.ts`, `field-hud.ts`, `survival-loop.browser.test.ts`, and all respawn-in-place code.
-4. Run full `pnpm check --strict` on Metal 3 Chromium + verify Explore mode frame/bundle zero cost when flag is off + record 1-hour Expedition session playtest metrics against design 75 section 12 goals.
+## Architecture & Changes
+
+1. **Zero Explore-mode cold overhead (`apps/web/src/flags/survival.ts`):**
+   - Keeps `?flags=survival` completely lazy-loaded. Explore mode loads `0` survival modules, adds `0` DOM nodes, and incurs `0` per-frame overhead.
+   - Added `configure(opts)` creating a `MessageChannel` and transferring `{ __arcwardSurvivalPort: true, port }` to the `'render'` worker so `SurvivalCuesPass` updates screen-space cues off the Explore render path.
+2. **Modular `apps/web/src/survival/` layer (`< 600` LOC per new `.ts` module):**
+   - `types.ts` (shared state, HUD snapshot, and runtime interfaces)
+   - `content-catalog.ts` (registers `@arcward/content` items/recipes cleanly via `ensureSurvivalContentCatalog()`, retiring legacy builtin survival placeholders)
+   - `save-store.ts` (isolated `arcward.survival.save.v1.<scopeKey>` per-ring saves and `arcward.survival.prefs.v1` preferences; shared-world `/w/` detection via `isSharedWorldPath`)
+   - `helpers.ts` (`safeDeltaS` ring wrap distance/bearing helpers and `computeDroppedPackMarker` using `deltaPosS(a, b, C)` from viewer to dropped pack)
+   - `render-bridge.ts` (main-thread-to-render-worker `SurvivalCuesPass` bridge)
+   - `events.ts`, `actions.ts`, `hud-payload.ts`, `world-adapter.ts` (camp placement, blackout/wake at camp never in place, `<= 8 m` dropped-pack pickup, `sectorDangerAt` sector danger rating + Step 3 `survey-lens` edibility/water safety telemetry, `timeToDawnS` stop-at-camp suggestion, `visibilityState === 'hidden'` pause per SM4, and `Channel.on('craft' | 'survey', fn)` listener wiring)
+   - `check-panel.ts` (`[data-survival-check-dialog="true"]`, camp storage via `storeItemInCamp`, crafting, and survival meters with `var(--aw-z-hud-pill, 15)` / forced-colors system tokens)
+   - `overlays.ts` (mode entry offers in `[data-panel="ring-picker"]` new-ring menu and `dialog.aw-opt-dialog` / `[data-panel="options"]` Settings — never on the initial landing screen; queued shared-world `/w/` per-player switch; three one-time hints `check-yourself`, `make-camp`, `danger-rating`; compass + map dropped-pack markers; survey danger readout in `[data-panel="survey-readout"]`; `var(--aw-z-hud-popover, 50)`)
+   - `boot.ts` (runtime coordinator and poll loop)
+3. **Storage Registry & Legacy Cleanup:**
+   - Registered `'survival-save'` (`arcward.survival.save.v1.`, `kind: 'world'`, `perRing: true`) and `'survival-prefs'` (`arcward.survival.prefs.v1`, `kind: 'settings'`) in `apps/web/src/save-registry/stores.ts`.
+   - Deleted legacy Wave 20 respawn-in-place / placeholder modules: `apps/web/src/survival/progression.ts`, `apps/web/src/survival/progression.test.ts`, `apps/web/src/survival/field-hud.ts`, and `apps/web/src/survival/survival-loop.browser.test.ts`.
+4. **Tests Added & Updated:**
+   - `apps/web/src/survival/survival-flow.browser.test.ts`: Chromium E2E flow covering mode entry points, make camp, blackout/wake at camp, compass + map dropped-pack marker, fetch pack, survey danger rating, stop-at-camp prompt, three one-time hints, and shared-world `/w/` queued switch.
+   - `apps/web/src/survival/survival-start.test.ts`: Node unit/integration tests covering save isolation, SM4 tab-hidden pause, wrap-safe compass bearing (`45 deg`, `141 m`), render-worker pass integration, and a 60-minute simulated Expedition against Design 75 §12 pacing goals.
+   - `apps/web/src/survival/boot.test.ts`: Updated off deleted `progression.ts` and benchmarked real poll budget.
+
+## Budgets, Measurements & Telemetry
+
+- **`sampleNow` real poll budget (`boot.test.ts` via `@arcward/perfkit` `measureBudget`, Node run `03:00:04`):**
+  - `[web-survival-start] sampleNow: 118.18 us/poll (raw 118.18 us, runner 1.00, budget 400 us)` — passes comfortably under the `0.40 ms` (`400 us`) budget.
+- **Explore cold-boot bundle & parse isolation (`pnpm --filter @arcward/web bench:lifecycle` after `vite build`, `03:00:44`):**
+  - `graph[index]` entry (`assets/main-C0Iuc6ZD.js`): `10` chunks, `306.6 KiB` raw / `104.0 KiB` gzip9, `wasm=1(1u)`, `coldParseMs=4.581` (mean `4.2410 ms` across 48 samples) — unchanged eager closure compared with baseline (`306.6 KiB` raw / `104.0 KiB` gzip9, `10` chunks).
+  - `worldgen`: `3` chunks, `617.0 KiB` raw / `235.5 KiB` gzip9, `coldParseMs=7.251`
+  - `sim`: `8` chunks, `995.1 KiB` raw / `372.9 KiB` gzip9, `coldParseMs=12.755`
+  - `render`: `7` chunks, `1045.9 KiB` raw / `366.9 KiB` gzip9, `coldParseMs=10.996`
+- **Design 75 §12 60-minute Simulated Expedition Playtest (`survival-start.test.ts`, `03:00:04`):**
+  - `[web-survival-start-playtest] 60m sim: drinks=9, meals=2, ladder=5, camps=1, teleports=1`
+  - Confirms inventory weight management (`DEFAULT_MAX_INVENTORY_WEIGHT_KG = 36` encourages stashing materials at camp via `storeItemInCamp`), night umbra warmth hazard without camp/fire/cloak, steady hydration/food cadence, crafting progression, and fast-travel/teleport loop.
+
+## Verification So Far
+
+- `pnpm --filter @arcward/web exec biome check --write src/survival src/flags/survival.ts src/save-registry/stores.ts` — passed (`Checked 19 files in 16ms`).
+- `node --experimental-strip-types tools/check/src/cli.ts` — passed across all 23 repo checks (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `wasm-bounds`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`, `flag-lifecycle`, `shared-browser-sync`, `ratchets`).
+- Targeted Node tests (`vitest run --project node` on `src/survival/boot.test.ts`, `src/survival/survival-start.test.ts`, `src/flags/survival.test.ts`, `src/workers/render-bridges.test.ts`, `src/save-registry/stores.test.ts`): `5` files / `25/25` tests passed.
+- Pending for Part-2 (`[chromium-slot]`): Metal 3 Chromium verification of `src/survival/survival-flow.browser.test.ts` and coordination on `src/flags/survival.browser.test.ts:216` (still clicking retired `hand-trail-ration` recipe per `packages/sim/src/inventory/catalog.ts`).
+
+## Rollback & Feature Flag
+
+- Everything stays behind `?flags=survival`. Removing or disabling the flag in `apps/web/src/flags/survival.ts` (or reverting the PR) cleanly restores Explore-only behavior with zero shared-world or save-format impact (`arcward.survival.*` keys are isolated from Explore saves).
