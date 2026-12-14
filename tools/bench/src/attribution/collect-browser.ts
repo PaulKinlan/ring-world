@@ -4,67 +4,23 @@ import { formatAdapter, isSoftwareAdapter } from '../compare.ts';
 import { discoverScenes, REPO_ROOT } from '../discover.ts';
 import { awaitWithTimeout, browserLaunchOptions, buildRunnerUrl } from '../runner.ts';
 import { type BenchServer, startBenchServer, startPrebundledBenchServer } from '../server.ts';
-import type { AdapterInfo, BenchQuality, BenchScene } from '../types.ts';
+import type { BenchQuality, BenchScene } from '../types.ts';
+import { buildAlternatingSchedule, finiteOrNull } from './metrics.ts';
+import {
+  type BrowserSceneResultPayload,
+  buildMetricsFromBenchPayload,
+  createEmptyPhaseRecords,
+  type InPageProbeState,
+  type RawPageTelemetrySnapshot,
+  resolveEffectiveDefaultFlags,
+} from './probe-helpers.ts';
 import { resolveFeatureProfile } from './profiles.ts';
-import { buildAlternatingSchedule, finiteOrNull } from './stats.ts';
 import type {
   AttributionFeatureProfile,
   AttributionTrialRecord,
-  ColdBootPhaseMetrics,
-  FirstUsePhaseMetrics,
-  ResidencyPointMetrics,
   ResidencyStepSample,
-  SteadyPlayPhaseMetrics,
   TrialEnvironment,
-  TrialEvidence,
 } from './types.ts';
-
-interface InPageProbeState {
-  loafs: Array<{ startMs: number; durationMs: number; blockingMs: number }>;
-  longTasks: Array<{ startMs: number; durationMs: number }>;
-  marks: Record<string, number>;
-  firstFrameAtMs: number | null;
-}
-
-interface RawPageTelemetrySnapshot {
-  nav: {
-    responseEndMs: number | null;
-    domContentLoadedMs: number | null;
-    loadEventMs: number | null;
-    transferBytes: number | null;
-  } | null;
-  resources: Array<{
-    name: string;
-    initiatorType: string;
-    transferSize: number;
-    encodedBodySize: number;
-    duration: number;
-  }>;
-  probe: InPageProbeState;
-  jsHeapUsedBytes: number | null;
-  uaMemoryBytes: number | null;
-  skeletonFlags: string[];
-  firstMovementMs: number | null;
-}
-
-interface BrowserSceneResultPayload {
-  scene: string;
-  address: string;
-  quality: BenchQuality;
-  durationS: number;
-  elapsedMs: number;
-  firstFrameMs: number | null;
-  adapter: AdapterInfo;
-  isSoftwareAdapter: boolean;
-  timestamps: boolean;
-  threads: Record<string, { count: number; p50: number; p95: number; p99: number; max: number }>;
-  passes: Record<string, { count: number; p50: number; p95: number; p99: number; max: number }>;
-  counts: Record<string, number>;
-  errors: string[];
-  gpuSumP50Ms?: number;
-  gpuSumP95Ms?: number;
-  coalescedGpuPasses?: Record<string, string[]>;
-}
 
 const DEFAULT_VIEWPORT = { width: 1280, height: 720, deviceScaleFactor: 1 } as const;
 
@@ -82,70 +38,12 @@ function gitRevision(repoRoot: string): { sha: string; branch: string } {
   };
 }
 
-function resolveEffectiveDefaultFlags(
-  requestedFlags: readonly string[],
-  quality: BenchQuality,
-): string[] {
-  const req = new Set(requestedFlags);
-  const defaults = new Set<string>([
-    'render-sky',
-    'render-atmosphere',
-    'render-terrain',
-    'surfaces',
-    'render-shadows',
-    'render-water',
-    'render-reflections',
-    'render-trees',
-    'render-ground-cover',
-    'render-clouds',
-    'render-ambient',
-    'render-waterfalls',
-    'overview-skirt',
-    'taa',
-    'render-post',
-    'atmo-hifi',
-    'render-hifi',
-    ...(quality === 'high'
-      ? [
-          'fauna',
-          'ecology',
-          'weather',
-          'weather-precip',
-          'weather-coupled',
-          'underground-caves',
-          'caves-lighting',
-          'habitat-lights',
-          'hero-landmarks',
-          'models',
-          'world-markings',
-          'echo-stones',
-          'building',
-          'lore-decoder',
-        ]
-      : []),
-  ]);
-  for (const f of req) {
-    if (f.startsWith('no-')) defaults.delete(f.slice(3));
-    else if (f.startsWith('-')) defaults.delete(f.slice(1));
-    else defaults.add(f);
-  }
-  return [...defaults].sort();
-}
-
 async function installPerfInitScript(page: Page, scene?: BenchScene): Promise<void> {
   await page.addInitScript((cfg?: BenchScene) => {
-    if (cfg) {
-      (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
-    }
-    const state: InPageProbeState = {
-      loafs: [],
-      longTasks: [],
-      marks: {},
-      firstFrameAtMs: null,
-    };
+    if (cfg) (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
+    const state: InPageProbeState = { loafs: [], longTasks: [], marks: {}, firstFrameAtMs: null };
     (globalThis as { __arcwardAttributionProbe?: InPageProbeState }).__arcwardAttributionProbe =
       state;
-
     if (typeof PerformanceObserver !== 'function') return;
     const watch = (type: string, cb: (list: PerformanceObserverEntryList) => void) => {
       try {
@@ -179,8 +77,7 @@ async function installPerfInitScript(page: Page, scene?: BenchScene): Promise<vo
 
 async function collectInPageMetrics(page: Page): Promise<RawPageTelemetrySnapshot> {
   return await page.evaluate(async () => {
-    const navEntries = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
-    const nav0 = navEntries[0];
+    const nav0 = (performance.getEntriesByType('navigation') as PerformanceNavigationTiming[])[0];
     const resources = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).map(
       (r) => ({
         name: r.name,
@@ -191,12 +88,7 @@ async function collectInPageMetrics(page: Page): Promise<RawPageTelemetrySnapsho
       }),
     );
     const probe: InPageProbeState = (globalThis as { __arcwardAttributionProbe?: InPageProbeState })
-      .__arcwardAttributionProbe ?? {
-      loafs: [],
-      longTasks: [],
-      marks: {},
-      firstFrameAtMs: null,
-    };
+      .__arcwardAttributionProbe ?? { loafs: [], longTasks: [], marks: {}, firstFrameAtMs: null };
 
     const perfWithMem = performance as Performance & {
       memory?: { usedJSHeapSize?: number };
@@ -213,9 +105,7 @@ async function collectInPageMetrics(page: Page): Promise<RawPageTelemetrySnapsho
     ) {
       try {
         const ua = await perfWithMem.measureUserAgentSpecificMemory();
-        if (typeof ua?.bytes === 'number' && Number.isFinite(ua.bytes)) {
-          uaMemoryBytes = ua.bytes;
-        }
+        if (typeof ua?.bytes === 'number' && Number.isFinite(ua.bytes)) uaMemoryBytes = ua.bytes;
       } catch {
         // Leave null when UA memory measurement fails.
       }
@@ -248,160 +138,7 @@ async function collectInPageMetrics(page: Page): Promise<RawPageTelemetrySnapsho
   });
 }
 
-function summarizeTransferredBytes(snap: RawPageTelemetrySnapshot): {
-  jsBytes: number | null;
-  wasmBytes: number | null;
-  totalBytes: number | null;
-} {
-  if (!snap.nav && snap.resources.length === 0) {
-    return { jsBytes: null, wasmBytes: null, totalBytes: null };
-  }
-  let jsBytes = 0;
-  let wasmBytes = 0;
-  let totalBytes = snap.nav?.transferBytes ?? 0;
-  for (const r of snap.resources) {
-    const sz = r.transferSize > 0 ? r.transferSize : r.encodedBodySize;
-    totalBytes += sz;
-    if (/\.wasm(?:$|\?)/i.test(r.name)) wasmBytes += sz;
-    else if (r.initiatorType === 'script' || /\.(?:m?js)(?:$|\?)/i.test(r.name)) jsBytes += sz;
-  }
-  return {
-    jsBytes,
-    wasmBytes,
-    totalBytes,
-  };
-}
-
-function buildMetricsFromBenchPayload(opts: {
-  readonly profile: AttributionFeatureProfile;
-  readonly bench: BrowserSceneResultPayload;
-  readonly snap: RawPageTelemetrySnapshot;
-}): {
-  readonly coldBoot: ColdBootPhaseMetrics;
-  readonly firstUse: FirstUsePhaseMetrics;
-  readonly steadyPlay: SteadyPlayPhaseMetrics;
-  readonly residencyPoint: ResidencyPointMetrics;
-  readonly evidence: TrialEvidence;
-} {
-  const { profile, bench, snap } = opts;
-  const xfer = summarizeTransferredBytes(snap);
-  const firstFrameMs = finiteOrNull(bench.firstFrameMs);
-  const parseCompileMs =
-    snap.nav?.domContentLoadedMs !== null &&
-    snap.nav?.domContentLoadedMs !== undefined &&
-    snap.nav?.responseEndMs !== null &&
-    snap.nav?.responseEndMs !== undefined
-      ? Math.max(
-          0,
-          Math.round((snap.nav.domContentLoadedMs - snap.nav.responseEndMs) * 1000) / 1000,
-        )
-      : null;
-
-  const coldCutoffMs = firstFrameMs ?? 3000;
-  const firstUseEndMs = coldCutoffMs + 1500;
-  const coldLoafs = snap.probe.loafs.filter((l) => l.startMs <= coldCutoffMs);
-  const firstUseLoafs = snap.probe.loafs.filter(
-    (l) => l.startMs > coldCutoffMs && l.startMs <= firstUseEndMs,
-  );
-  const coldLongTasks = snap.probe.longTasks.filter((t) => t.startMs <= coldCutoffMs);
-
-  const renderFrame = bench.threads['render.frame'];
-  const renderInterval = bench.threads['render.interval'];
-  const simTick = bench.threads['sim.tickMs'];
-  const renderEncode = bench.passes['render.encode'];
-  const primaryFrame = renderInterval ?? renderFrame;
-  const loafHist = bench.threads['main.loaf'];
-
-  const gpuPassesP50: Record<string, number> = {};
-  const gpuPassesP95: Record<string, number> = {};
-  if (!bench.isSoftwareAdapter) {
-    for (const [k, v] of Object.entries(bench.passes)) {
-      if (!k.startsWith('gpu.')) continue;
-      gpuPassesP50[k] = v.p50;
-      gpuPassesP95[k] = v.p95;
-    }
-  }
-
-  let targetPassP50Ms: number | null = null;
-  let targetPassP95Ms: number | null = null;
-  if (!bench.isSoftwareAdapter) {
-    for (const key of profile.expectedPassMetrics) {
-      const hit = bench.passes[key];
-      if (hit && hit.count > 0) {
-        targetPassP50Ms = hit.p50;
-        targetPassP95Ms = hit.p95;
-        break;
-      }
-    }
-  }
-
-  const gpuMemCount = finiteOrNull(bench.counts['render:mem.gpu.est']);
-  const gpuResCount = finiteOrNull(bench.counts['render:gpu.resources']);
-  const workers = new Set<string>();
-  for (const key of Object.keys(bench.counts)) {
-    const colon = key.indexOf(':');
-    if (colon > 0) workers.add(key.slice(0, colon));
-  }
-
-  return {
-    coldBoot: {
-      transferredJsBytes: xfer.jsBytes,
-      transferredWasmBytes: xfer.wasmBytes,
-      totalTransferredBytes: xfer.totalBytes,
-      parseCompileMs,
-      workerReadinessMs: finiteOrNull(bench.counts['main:boot.workerReadyMs'] ?? null),
-      firstFrameMs,
-      firstMovementMs: snap.firstMovementMs,
-      coldLoafMaxMs:
-        coldLoafs.length > 0
-          ? Math.max(...coldLoafs.map((l) => l.durationMs))
-          : (loafHist?.max ?? null),
-      coldLongTaskCount: coldLongTasks.length,
-    },
-    firstUse: {
-      pipelineOrShaderStallMs:
-        firstUseLoafs.length > 0 ? Math.max(...firstUseLoafs.map((l) => l.durationMs)) : null,
-      firstUseLongestFrameMs: finiteOrNull(primaryFrame?.max),
-      firstUseLoafCount: firstUseLoafs.length,
-      firstUseRenderMaxMs: finiteOrNull(renderFrame?.max),
-    },
-    steadyPlay: {
-      frameTimeP50Ms: finiteOrNull(primaryFrame?.p50),
-      frameTimeP95Ms: finiteOrNull(primaryFrame?.p95),
-      frameTimeP99Ms: finiteOrNull(primaryFrame?.p99),
-      frameTimeMaxMs: finiteOrNull(primaryFrame?.max),
-      longFrameCount: finiteOrNull(loafHist?.count ?? null),
-      simTickP50Ms: finiteOrNull(simTick?.p50),
-      simTickP95Ms: finiteOrNull(simTick?.p95),
-      renderEncodeP50Ms: finiteOrNull(renderEncode?.p50),
-      renderEncodeP95Ms: finiteOrNull(renderEncode?.p95),
-      gpuSumP50Ms: bench.isSoftwareAdapter ? null : finiteOrNull(bench.gpuSumP50Ms),
-      gpuSumP95Ms: bench.isSoftwareAdapter ? null : finiteOrNull(bench.gpuSumP95Ms),
-      targetPassP50Ms,
-      targetPassP95Ms,
-      gpuPassesP50,
-      gpuPassesP95,
-    },
-    residencyPoint: {
-      workerWasmMemoryBytes: snap.uaMemoryBytes,
-      workerWasmMemoryMethod: snap.uaMemoryBytes !== null ? 'ua-memory' : 'unavailable',
-      jsHeapUsedBytes: snap.jsHeapUsedBytes,
-      gpuMemoryEstBytes: gpuMemCount,
-      gpuResourceCount: gpuResCount,
-      resourceCount: snap.resources.length,
-    },
-    evidence: {
-      requestedFlags: [],
-      effectiveFlags: [],
-      observedPasses: Object.keys(bench.passes).sort(),
-      observedCoalescedPasses: bench.coalescedGpuPasses ?? {},
-      observedCounts: bench.counts,
-      observedWorkers: [...workers].sort(),
-    },
-  };
-}
-
-export interface BrowserAttributionOptions {
+interface BrowserAttributionOptions {
   readonly feature: string;
   readonly activeSceneId?: string;
   readonly dormantSceneId?: string;
@@ -448,12 +185,11 @@ async function runSingleBrowserTrial(opts: {
   };
   let context: BrowserContext | undefined;
   let page: Page | undefined;
-  const chromeVersion = opts.browser.version();
   const baseEnv: TrialEnvironment = {
     revision: opts.revision,
     branch: opts.branch,
     platform: `${process.platform}-${process.arch}`,
-    chromeVersion,
+    chromeVersion: opts.browser.version(),
     adapter: { vendor: '', architecture: '', description: '' },
     adapterLabel: 'unknown',
     isSoftwareAdapter: true,
@@ -520,11 +256,7 @@ async function runSingleBrowserTrial(opts: {
       firstUse: metrics.firstUse,
       steadyPlay: metrics.steadyPlay,
       residencyPoint: metrics.residencyPoint,
-      evidence: {
-        ...metrics.evidence,
-        requestedFlags: [...opts.flags],
-        effectiveFlags: effective,
-      },
+      evidence: { ...metrics.evidence, requestedFlags: [...opts.flags], effectiveFlags: effective },
       environment: {
         ...baseEnv,
         adapter: bench.adapter,
@@ -534,7 +266,6 @@ async function runSingleBrowserTrial(opts: {
       },
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
     return {
       runIndex: opts.runIndex,
       arm: opts.arm,
@@ -542,50 +273,9 @@ async function runSingleBrowserTrial(opts: {
       sceneId: opts.scene.id,
       address: opts.scene.address,
       ok: false,
-      error: msg,
+      error: err instanceof Error ? err.message : String(err),
       elapsedMs: null,
-      coldBoot: {
-        transferredJsBytes: null,
-        transferredWasmBytes: null,
-        totalTransferredBytes: null,
-        parseCompileMs: null,
-        workerReadinessMs: null,
-        firstFrameMs: null,
-        firstMovementMs: null,
-        coldLoafMaxMs: null,
-        coldLongTaskCount: null,
-      },
-      firstUse: {
-        pipelineOrShaderStallMs: null,
-        firstUseLongestFrameMs: null,
-        firstUseLoafCount: null,
-        firstUseRenderMaxMs: null,
-      },
-      steadyPlay: {
-        frameTimeP50Ms: null,
-        frameTimeP95Ms: null,
-        frameTimeP99Ms: null,
-        frameTimeMaxMs: null,
-        longFrameCount: null,
-        simTickP50Ms: null,
-        simTickP95Ms: null,
-        renderEncodeP50Ms: null,
-        renderEncodeP95Ms: null,
-        gpuSumP50Ms: null,
-        gpuSumP95Ms: null,
-        targetPassP50Ms: null,
-        targetPassP95Ms: null,
-        gpuPassesP50: {},
-        gpuPassesP95: {},
-      },
-      residencyPoint: {
-        workerWasmMemoryBytes: null,
-        workerWasmMemoryMethod: 'unavailable',
-        jsHeapUsedBytes: null,
-        gpuMemoryEstBytes: null,
-        gpuResourceCount: null,
-        resourceCount: null,
-      },
+      ...createEmptyPhaseRecords(),
       evidence: {
         requestedFlags: [...opts.flags],
         effectiveFlags: [],
@@ -612,8 +302,6 @@ async function runResidencySwitchSequence(opts: {
   readonly cycles: number;
   readonly log: (line: string) => void;
 }): Promise<ResidencyStepSample[]> {
-  // Residency A -> B -> A must switch rings inside one live App session via Vite dev server
-  // so workers stay alive across ring transitions instead of resetting JS memory per document load.
   let server: BenchServer | undefined;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
@@ -663,11 +351,7 @@ async function runResidencySwitchSequence(opts: {
       const item = sequence[i] as { role: 'A' | 'B'; address: string };
       const t0 = Date.now();
       try {
-        if (i > 0) {
-          // Use real in-app `instant-class-switch` hotkeys (`Digit1` vs `Digit3`) so workers stay alive
-          // across ring switches without cross-document reloads resetting JS/WASM residency.
-          await page.keyboard.press(item.role === 'B' ? 'Digit3' : 'Digit1');
-        }
+        if (i > 0) await page.keyboard.press(item.role === 'B' ? 'Digit3' : 'Digit1');
         await page.waitForTimeout(1500);
         const snap = await collectInPageMetrics(page);
         const liveHref = await page.evaluate(
@@ -694,17 +378,10 @@ async function runResidencySwitchSequence(opts: {
         steps.push({
           stepIndex: i,
           ringLabel: item.role,
-          ringId: item.address.split('?')[0] ?? item.address,
+          ringId: item.role === 'A' ? 'preset-A' : 'preset-B',
           address: item.address,
           settledAfterMs: Date.now() - t0,
-          metrics: {
-            workerWasmMemoryBytes: null,
-            workerWasmMemoryMethod: 'unavailable',
-            jsHeapUsedBytes: null,
-            gpuMemoryEstBytes: null,
-            gpuResourceCount: null,
-            resourceCount: null,
-          },
+          metrics: createEmptyPhaseRecords().residencyPoint,
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -726,7 +403,6 @@ export interface LiveCollectionBundle {
   readonly residencySteps: ResidencyStepSample[];
 }
 
-/** Collects paired ON/OFF, dormant control, A/A noise control, and A->B->A residency runs in Chromium. */
 export async function collectFeatureAttributionRuns(
   opts: BrowserAttributionOptions,
 ): Promise<LiveCollectionBundle> {
@@ -743,20 +419,16 @@ export async function collectFeatureAttributionRuns(
   const scenes = await discoverScenes();
   const byId = new Map(scenes.map((s) => [s.id, s]));
   const baseActive = byId.get(profile.activeSceneId);
-  if (!baseActive) {
-    throw new Error(`Unknown active scene "${profile.activeSceneId}"`);
-  }
+  if (!baseActive) throw new Error(`Unknown active scene "${profile.activeSceneId}"`);
   const baseDormant = byId.get(profile.dormantSceneId) ?? baseActive;
   const quality: BenchQuality = opts.quality ?? 'high';
   const durationS = opts.durationS ?? 6;
   const pairs = opts.pairs ?? 2;
-  const order = opts.order ?? 'abba';
-  const schedule = buildAlternatingSchedule(pairs, order);
+  const schedule = buildAlternatingSchedule(pairs, opts.order ?? 'abba');
   const activeScene: BenchScene = { ...baseActive, quality };
   const dormantScene: BenchScene = { ...baseDormant, quality };
 
-  const headless = opts.headless ?? true;
-  const launchOpts = browserLaunchOptions(headless, opts.chromeArgs);
+  const launchOpts = browserLaunchOptions(opts.headless ?? true, opts.chromeArgs);
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
 
@@ -772,21 +444,18 @@ export async function collectFeatureAttributionRuns(
       browser = br;
     }
     const baseUrl = opts.url ?? server?.url;
-    if (!baseUrl || !browser) {
-      throw new Error('Failed to launch attribution browser or server');
-    }
+    if (!baseUrl || !browser) throw new Error('Failed to launch attribution browser or server');
 
     const activeRuns: AttributionTrialRecord[] = [];
     for (let i = 0; i < schedule.length; i++) {
       const arm = schedule[i] ?? 'off';
-      const flags = arm === 'on' ? profile.onFlags : profile.offFlags;
       log(`active ${profile.feature} [${arm}] #${i + 1}/${schedule.length} (${activeScene.id})`);
       activeRuns.push(
         await runSingleBrowserTrial({
           browser,
           baseUrl,
           scene: activeScene,
-          flags,
+          flags: arm === 'on' ? profile.onFlags : profile.offFlags,
           profile,
           runIndex: i,
           arm,
@@ -803,14 +472,13 @@ export async function collectFeatureAttributionRuns(
     const dormantRuns: AttributionTrialRecord[] = [];
     if (opts.includeDormant !== false) {
       for (const arm of ['off', 'on'] as const) {
-        const flags = arm === 'on' ? profile.onFlags : profile.offFlags;
         log(`dormant ${profile.feature} [${arm}] (${dormantScene.id})`);
         dormantRuns.push(
           await runSingleBrowserTrial({
             browser,
             baseUrl,
             scene: dormantScene,
-            flags,
+            flags: arm === 'on' ? profile.onFlags : profile.offFlags,
             profile,
             runIndex: dormantRuns.length,
             arm,
@@ -851,27 +519,21 @@ export async function collectFeatureAttributionRuns(
       }
     }
 
-    let residencySteps: ResidencyStepSample[] = [];
-    if (opts.includeResidency !== false) {
-      residencySteps = await runResidencySwitchSequence({
-        browser,
-        repoRoot,
-        profile,
-        quality,
-        ringAAddress: opts.ringAAddress ?? '/r/amber-hollow?class=great&t=0.5',
-        ringBAddress: opts.ringBAddress ?? '/r/cobalt-tide?class=small&t=0.5',
-        cycles: opts.residencyCycles ?? 2,
-        log,
-      });
-    }
+    const residencySteps =
+      opts.includeResidency !== false
+        ? await runResidencySwitchSequence({
+            browser,
+            repoRoot,
+            profile,
+            quality,
+            ringAAddress: opts.ringAAddress ?? '/r/amber-hollow?class=great&t=0.5',
+            ringBAddress: opts.ringBAddress ?? '/r/cobalt-tide?class=small&t=0.5',
+            cycles: opts.residencyCycles ?? 2,
+            log,
+          })
+        : [];
 
-    return {
-      profile,
-      activeRuns,
-      dormantRuns,
-      aaRuns,
-      residencySteps,
-    };
+    return { profile, activeRuns, dormantRuns, aaRuns, residencySteps };
   } finally {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});

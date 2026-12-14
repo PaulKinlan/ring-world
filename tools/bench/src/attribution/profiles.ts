@@ -133,7 +133,7 @@ export const ATTRIBUTION_MATRICES: Readonly<Record<string, readonly string[]>> =
 
 const SAFE_FLAG_RE = /^[a-z0-9-]+$/;
 
-export interface ResolveProfileOverrides {
+interface ResolveProfileOverrides {
   readonly activeSceneId?: string;
   readonly dormantSceneId?: string;
   readonly onFlags?: readonly string[];

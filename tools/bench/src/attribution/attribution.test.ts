@@ -9,20 +9,17 @@ import {
   readLedger,
 } from '../ledger/index.ts';
 import { parseAttributionArgs } from './cli.ts';
+import { analyzeAaControl, buildAlternatingSchedule } from './metrics.ts';
 import { resolveFeatureMatrix, resolveFeatureProfile } from './profiles.ts';
 import { formatAttributionMarkdownReport } from './report.ts';
+import { analyzeResidencySequence } from './residency.ts';
 import {
   type AttributionFixtureFile,
   evaluateAttributionFixture,
   evaluateFeatureAttributionBundle,
   runFeatureAttribution,
 } from './run.ts';
-import {
-  analyzeAaControl,
-  analyzeResidencySequence,
-  attributionToPerfLedgerEntry,
-  buildAlternatingSchedule,
-} from './stats.ts';
+import { attributionToPerfLedgerEntry } from './stats.ts';
 import type { AttributionTrialRecord, ResidencyStepSample, TrialEnvironment } from './types.ts';
 
 function makeEnv(overrides: Partial<TrialEnvironment> = {}): TrialEnvironment {

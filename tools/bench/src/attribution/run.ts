@@ -5,16 +5,16 @@ import { REPO_ROOT } from '../discover.ts';
 import { appendLedgerEntry } from '../ledger/store.ts';
 import type { BenchQuality } from '../types.ts';
 import { collectFeatureAttributionRuns, type LiveCollectionBundle } from './collect-browser.ts';
+import { analyzeAaControl } from './metrics.ts';
 import {
   buildAttributionRerunCommand,
   resolveFeatureMatrix,
   resolveFeatureProfile,
 } from './profiles.ts';
 import { formatAttributionMarkdownReport } from './report.ts';
+import { analyzeResidencySequence } from './residency.ts';
 import {
-  analyzeAaControl,
   analyzePairComparison,
-  analyzeResidencySequence,
   attributionToPerfLedgerEntry,
   buildAttributionRecommendation,
 } from './stats.ts';
@@ -26,7 +26,7 @@ import type {
   ResidencyStepSample,
 } from './types.ts';
 
-export interface AttributionFixtureEntry {
+interface AttributionFixtureEntry {
   readonly feature: string;
   readonly activeSceneId?: string;
   readonly dormantSceneId?: string;
@@ -137,7 +137,7 @@ export function evaluateFeatureAttributionBundle(opts: {
   };
 }
 
-export function buildAttributionReport(opts: {
+function buildAttributionReport(opts: {
   readonly features: readonly FeatureAttributionResult[];
   readonly matrixName?: string | null;
   readonly rerunCommand: string;

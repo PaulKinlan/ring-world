@@ -1,484 +1,24 @@
-import { buildInterleavedSchedule, summarizeSamples } from '../auto-research/hillclimb.ts';
+import { summarizeSamples } from '../auto-research/hillclimb.ts';
 import { formatAdapter, isSoftwareAdapter } from '../compare.ts';
 import { type PassTiming, type PerfLedgerEntry, validateLedgerEntry } from '../ledger/schema.ts';
+import {
+  ATTRIBUTION_METRIC_DEFS,
+  type AttributionMetricDef,
+  roundMetric,
+  summarizeArmValues,
+} from './metrics.ts';
 import type {
   AaControlSummary,
-  AaMetricNoiseSummary,
-  ArmDistribution,
   AttributionFeatureProfile,
-  AttributionPhaseId,
   AttributionRecommendation,
   AttributionTrialRecord,
   MetricAttributionRow,
   MetricDeltaVerdict,
-  MetricUnit,
   PairComparisonSummary,
   PairExperimentStatus,
-  ResidencyClassification,
-  ResidencyMetricAnalysis,
-  ResidencyPointMetrics,
   ResidencySequenceAnalysis,
-  ResidencyStepSample,
   ToggleEvidenceProof,
 } from './types.ts';
-
-export interface AttributionMetricDef {
-  readonly phase: AttributionPhaseId;
-  readonly metric: string;
-  readonly label: string;
-  readonly unit: MetricUnit;
-  readonly note: string | null;
-  readonly nearZeroDenominatorFloor: number;
-  readonly minMeaningfulDelta: number;
-  readonly gpuSensitive: boolean;
-  readonly extract: (trial: AttributionTrialRecord) => number | null;
-}
-
-const NEAR_ZERO_FLOOR_BY_UNIT: Readonly<Record<MetricUnit, number>> = {
-  ms: 0.05,
-  bytes: 1024,
-  count: 1,
-  pct: 0.5,
-};
-
-export function finiteOrNull(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function roundMetric(value: number, unit: MetricUnit): number {
-  if (unit === 'bytes' || unit === 'count') return Math.round(value);
-  if (unit === 'pct') return Math.round(value * 10) / 10;
-  return Math.round(value * 1000) / 1000;
-}
-
-export const ATTRIBUTION_METRIC_DEFS: readonly AttributionMetricDef[] = [
-  // Cold boot
-  {
-    phase: 'coldBoot',
-    metric: 'transferredJsBytes',
-    label: 'Transferred JS',
-    unit: 'bytes',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.bytes,
-    minMeaningfulDelta: 4 * 1024,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.transferredJsBytes),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'transferredWasmBytes',
-    label: 'Transferred WASM',
-    unit: 'bytes',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.bytes,
-    minMeaningfulDelta: 4 * 1024,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.transferredWasmBytes),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'totalTransferredBytes',
-    label: 'Total transferred',
-    unit: 'bytes',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.bytes,
-    minMeaningfulDelta: 4 * 1024,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.totalTransferredBytes),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'parseCompileMs',
-    label: 'Parse & compile',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 1,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.parseCompileMs),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'workerReadinessMs',
-    label: 'Worker readiness',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 2,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.workerReadinessMs),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'firstFrameMs',
-    label: 'First frame',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 5,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.firstFrameMs),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'firstMovementMs',
-    label: 'First movement',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 5,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.firstMovementMs),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'coldLoafMaxMs',
-    label: 'Cold max LoAF',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 2,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.coldLoafMaxMs),
-  },
-  {
-    phase: 'coldBoot',
-    metric: 'coldLongTaskCount',
-    label: 'Cold long tasks',
-    unit: 'count',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.count,
-    minMeaningfulDelta: 1,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.coldBoot.coldLongTaskCount),
-  },
-  // First use
-  {
-    phase: 'firstUse',
-    metric: 'pipelineOrShaderStallMs',
-    label: 'Pipeline/shader stall',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 1,
-    gpuSensitive: true,
-    extract: (t) => finiteOrNull(t.firstUse.pipelineOrShaderStallMs),
-  },
-  {
-    phase: 'firstUse',
-    metric: 'firstUseLongestFrameMs',
-    label: 'First-use longest frame',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 2,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.firstUse.firstUseLongestFrameMs),
-  },
-  {
-    phase: 'firstUse',
-    metric: 'firstUseLoafCount',
-    label: 'First-use LoAF count',
-    unit: 'count',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.count,
-    minMeaningfulDelta: 1,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.firstUse.firstUseLoafCount),
-  },
-  // Steady play
-  {
-    phase: 'steadyPlay',
-    metric: 'frameTimeP50Ms',
-    label: 'Frame p50',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.05,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.frameTimeP50Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'frameTimeP95Ms',
-    label: 'Frame p95',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.08,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.frameTimeP95Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'frameTimeP99Ms',
-    label: 'Frame p99',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.1,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.frameTimeP99Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'frameTimeMaxMs',
-    label: 'Frame max',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.25,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.frameTimeMaxMs),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'longFrameCount',
-    label: 'Long frames (>50 ms)',
-    unit: 'count',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.count,
-    minMeaningfulDelta: 1,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.longFrameCount),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'simTickP50Ms',
-    label: 'Sim tick p50',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.05,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.simTickP50Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'simTickP95Ms',
-    label: 'Sim tick p95',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.08,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.simTickP95Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'renderEncodeP50Ms',
-    label: 'Render encode p50',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.05,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.steadyPlay.renderEncodeP50Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'gpuSumP50Ms',
-    label: 'GPU passes sum p50',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.05,
-    gpuSensitive: true,
-    extract: (t) => finiteOrNull(t.steadyPlay.gpuSumP50Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'gpuSumP95Ms',
-    label: 'GPU passes sum p95',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.08,
-    gpuSensitive: true,
-    extract: (t) => finiteOrNull(t.steadyPlay.gpuSumP95Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'targetPassP50Ms',
-    label: 'Target GPU pass p50',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.05,
-    gpuSensitive: true,
-    extract: (t) => finiteOrNull(t.steadyPlay.targetPassP50Ms),
-  },
-  {
-    phase: 'steadyPlay',
-    metric: 'targetPassP95Ms',
-    label: 'Target GPU pass p95',
-    unit: 'ms',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.ms,
-    minMeaningfulDelta: 0.08,
-    gpuSensitive: true,
-    extract: (t) => finiteOrNull(t.steadyPlay.targetPassP95Ms),
-  },
-  // Residency point snapshot
-  {
-    phase: 'residency',
-    metric: 'workerWasmMemoryBytes',
-    label: 'UA / Worker+WASM memory',
-    unit: 'bytes',
-    note: 'labelled-estimate-when-snapshot',
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.bytes,
-    minMeaningfulDelta: 64 * 1024,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.residencyPoint.workerWasmMemoryBytes),
-  },
-  {
-    phase: 'residency',
-    metric: 'jsHeapUsedBytes',
-    label: 'Main JS heap used',
-    unit: 'bytes',
-    note: 'labelled-estimate',
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.bytes,
-    minMeaningfulDelta: 128 * 1024,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.residencyPoint.jsHeapUsedBytes),
-  },
-  {
-    phase: 'residency',
-    metric: 'gpuMemoryEstBytes',
-    label: 'GPU memory (VRAM est.)',
-    unit: 'bytes',
-    note: 'labelled-estimate',
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.bytes,
-    minMeaningfulDelta: 64 * 1024,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.residencyPoint.gpuMemoryEstBytes),
-  },
-  {
-    phase: 'residency',
-    metric: 'gpuResourceCount',
-    label: 'GPU resources',
-    unit: 'count',
-    note: null,
-    nearZeroDenominatorFloor: NEAR_ZERO_FLOOR_BY_UNIT.count,
-    minMeaningfulDelta: 1,
-    gpuSensitive: false,
-    extract: (t) => finiteOrNull(t.residencyPoint.gpuResourceCount),
-  },
-];
-
-export function buildAlternatingSchedule(
-  pairs: number,
-  order: 'abba' | 'baab' = 'abba',
-): ('off' | 'on')[] {
-  const safePairs = Number.isInteger(pairs) && pairs >= 1 ? pairs : 2;
-  if (safePairs === 1) {
-    return order === 'baab' ? ['on', 'off'] : ['off', 'on'];
-  }
-  const tokens = buildInterleavedSchedule(
-    order === 'baab' ? 'BAAB' : 'ABBA',
-    Math.ceil(safePairs / 2),
-  );
-  return tokens.slice(0, safePairs * 2).map((t) => (t === 'A' ? 'off' : 'on'));
-}
-
-export function summarizeArmValues(
-  rawValues: readonly (number | null | undefined)[],
-  failedCount: number,
-  unit: MetricUnit,
-): ArmDistribution {
-  const finite: number[] = [];
-  for (const v of rawValues) {
-    const f = finiteOrNull(v);
-    if (f !== null) finite.push(f);
-  }
-  if (finite.length === 0) {
-    return {
-      n: 0,
-      failedCount,
-      values: [],
-      min: null,
-      q1: null,
-      median: null,
-      q3: null,
-      max: null,
-      iqr: null,
-      spread: null,
-      mean: null,
-      stddev: null,
-      cvPct: null,
-    };
-  }
-  const s = summarizeSamples(finite);
-  return {
-    n: s.count,
-    failedCount,
-    values: finite.map((v) => roundMetric(v, unit)),
-    min: roundMetric(s.min, unit),
-    q1: roundMetric(s.q1, unit),
-    median: roundMetric(s.median, unit),
-    q3: roundMetric(s.q3, unit),
-    max: roundMetric(s.max, unit),
-    iqr: roundMetric(s.iqr, unit),
-    spread: roundMetric(s.max - s.min, unit),
-    mean: roundMetric(s.mean, unit),
-    stddev: roundMetric(s.stddev, unit),
-    cvPct: roundMetric(s.cvPct, 'pct'),
-  };
-}
-
-export function analyzeAaControl(runs: readonly AttributionTrialRecord[]): AaControlSummary {
-  const safeRuns = Array.isArray(runs) ? runs : [];
-  const first = safeRuns[0];
-  const groupA = safeRuns.filter((r) => r.ok && r.arm === 'aa-a');
-  const groupB = safeRuns.filter((r) => r.ok && r.arm === 'aa-b');
-  const okAll = safeRuns.filter((r) => r.ok);
-  const splitIdx = Math.ceil(okAll.length / 2);
-  const effectiveA = groupA.length > 0 ? groupA : okAll.slice(0, splitIdx);
-  const effectiveB = groupB.length > 0 ? groupB : okAll.slice(splitIdx);
-  const failedCount = safeRuns.filter((r) => !r.ok).length;
-
-  const metrics: AaMetricNoiseSummary[] = [];
-  for (const def of ATTRIBUTION_METRIC_DEFS) {
-    const aVals = effectiveA.map(def.extract).filter((v): v is number => v !== null);
-    const bVals = effectiveB.map(def.extract).filter((v): v is number => v !== null);
-    const distA = summarizeArmValues(aVals, 0, def.unit);
-    const distB = summarizeArmValues(bVals, 0, def.unit);
-    const allDist = summarizeArmValues([...aVals, ...bVals], failedCount, def.unit);
-    const medianDiffAbs =
-      distA.median !== null && distB.median !== null
-        ? roundMetric(Math.abs(distB.median - distA.median), def.unit)
-        : null;
-    const pooledIqr = allDist.iqr;
-    const candidates = [medianDiffAbs, pooledIqr].filter((v): v is number => v !== null);
-    const noiseFloorAbs =
-      candidates.length > 0 ? roundMetric(Math.max(...candidates), def.unit) : null;
-    metrics.push({
-      phase: def.phase,
-      metric: def.metric,
-      unit: def.unit,
-      nA: distA.n,
-      nB: distB.n,
-      failedCount,
-      medianA: distA.median,
-      medianB: distB.median,
-      medianDiffAbs,
-      pooledIqr,
-      noiseFloorAbs,
-    });
-  }
-
-  return {
-    sceneId: first?.sceneId ?? 'unknown',
-    address: first?.address ?? '',
-    quality: first?.environment.quality ?? 'high',
-    flags: first?.evidence.requestedFlags ?? [],
-    totalRuns: safeRuns.length,
-    failedRuns: failedCount,
-    metrics,
-    runs: safeRuns,
-  };
-}
 
 function compareMetricRow(
   def: AttributionMetricDef,
@@ -613,13 +153,11 @@ function collectRunPassEvidence(runs: readonly AttributionTrialRecord[]): {
   passes: string[];
   coalesced: string[];
   counts: string[];
-  workers: string[];
 } {
   const flags: string[] = [];
   const passes: string[] = [];
   const coalesced: string[] = [];
   const counts: string[] = [];
-  const workers: string[] = [];
   for (const r of runs) {
     if (!r.ok) continue;
     flags.push(...r.evidence.effectiveFlags);
@@ -628,18 +166,16 @@ function collectRunPassEvidence(runs: readonly AttributionTrialRecord[]): {
       coalesced.push(...children);
     }
     counts.push(...Object.keys(r.evidence.observedCounts));
-    workers.push(...r.evidence.observedWorkers);
   }
   return {
     effectiveFlags: uniqueSorted(flags),
     passes: uniqueSorted(passes),
     coalesced: uniqueSorted(coalesced),
     counts: uniqueSorted(counts),
-    workers: uniqueSorted(workers),
   };
 }
 
-export function verifyToggleEvidence(
+function verifyToggleEvidence(
   profile: AttributionFeatureProfile,
   controlKind: 'active' | 'dormant',
   quality: 'low' | 'high',
@@ -651,14 +187,16 @@ export function verifyToggleEvidence(
   readonly overrideStatus: PairExperimentStatus | null;
   readonly overrideReason: string | null;
 } {
+  const onEv = collectRunPassEvidence(onRuns);
+  const offEv = collectRunPassEvidence(offRuns);
   if (quality === 'low' && !profile.tierSupport.low) {
     return {
       proof: {
-        effectiveOnFlags: collectRunPassEvidence(onRuns).effectiveFlags,
-        effectiveOffFlags: collectRunPassEvidence(offRuns).effectiveFlags,
+        effectiveOnFlags: onEv.effectiveFlags,
+        effectiveOffFlags: offEv.effectiveFlags,
         flagsDiffer: false,
-        onPassesFound: collectRunPassEvidence(onRuns).passes,
-        offPassesFound: collectRunPassEvidence(offRuns).passes,
+        onPassesFound: onEv.passes,
+        offPassesFound: offEv.passes,
         expectedEvidenceMatched: false,
         toggleVerified: false,
         detail: `Feature "${profile.feature}" is skipped by tier "${quality}"`,
@@ -668,12 +206,9 @@ export function verifyToggleEvidence(
     };
   }
 
-  const onEv = collectRunPassEvidence(onRuns);
-  const offEv = collectRunPassEvidence(offRuns);
   const flagsDiffer =
     onEv.effectiveFlags.length !== offEv.effectiveFlags.length ||
     onEv.effectiveFlags.some((f, idx) => f !== offEv.effectiveFlags[idx]);
-
   const expectedSet = new Set([
     ...profile.expectedPassMetrics,
     ...profile.expectedCoalescedNames,
@@ -683,7 +218,6 @@ export function verifyToggleEvidence(
     onEv.passes.some((p) => expectedSet.has(p)) ||
     onEv.coalesced.some((c) => expectedSet.has(c)) ||
     onEv.counts.some((k) => expectedSet.has(k) || k.includes(profile.feature.replace(/-/g, '_')));
-
   const passSetsDiffer =
     onEv.passes.join('|') !== offEv.passes.join('|') ||
     onEv.coalesced.join('|') !== offEv.coalesced.join('|');
@@ -733,9 +267,6 @@ export function verifyToggleEvidence(
     };
   }
 
-  const toggleVerified =
-    flagsDiffer &&
-    (controlKind === 'dormant' || onMatchedExpected || passSetsDiffer || anyDirectionalDelta);
   return {
     proof: {
       effectiveOnFlags: onEv.effectiveFlags,
@@ -744,7 +275,9 @@ export function verifyToggleEvidence(
       onPassesFound: onEv.passes,
       offPassesFound: offEv.passes,
       expectedEvidenceMatched: onMatchedExpected,
-      toggleVerified,
+      toggleVerified:
+        flagsDiffer &&
+        (controlKind === 'dormant' || onMatchedExpected || passSetsDiffer || anyDirectionalDelta),
       detail: onMatchedExpected
         ? `Verified active flag + pass/worker evidence (${
             onEv.passes
@@ -774,10 +307,9 @@ export function analyzePairComparison(opts: {
     first?.sceneId ??
     (opts.controlKind === 'active' ? opts.profile.activeSceneId : opts.profile.dormantSceneId);
   const address = first?.address ?? '';
-  const isSoftwareRun = safeRuns.some((r) => {
-    const sw = r.environment.isSoftwareAdapter || isSoftwareAdapter(r.environment.adapter);
-    return sw;
-  });
+  const isSoftwareRun = safeRuns.some(
+    (r) => r.environment.isSoftwareAdapter || isSoftwareAdapter(r.environment.adapter),
+  );
   const validity = isSoftwareRun ? 'functional-check-only' : 'hardware-comparable';
   const aaMap = new Map<string, number | null>();
   for (const a of opts.aaControl?.metrics ?? []) {
@@ -797,7 +329,6 @@ export function analyzePairComparison(opts: {
   const failedRuns = safeRuns.filter((r) => !r.ok).length;
   const okOff = offRuns.filter((r) => r.ok).length;
   const okOn = onRuns.filter((r) => r.ok).length;
-
   const { proof, overrideStatus, overrideReason } = verifyToggleEvidence(
     opts.profile,
     opts.controlKind,
@@ -853,201 +384,6 @@ export function analyzePairComparison(opts: {
     evidenceProof: proof,
     metrics: rows,
     runs: safeRuns,
-  };
-}
-
-interface ResidencyFieldDef {
-  readonly key: keyof Omit<ResidencyPointMetrics, 'workerWasmMemoryMethod'>;
-  readonly label: string;
-  readonly unit: MetricUnit;
-  readonly noiseFloor: number;
-}
-
-const RESIDENCY_FIELD_DEFS: readonly ResidencyFieldDef[] = [
-  {
-    key: 'workerWasmMemoryBytes',
-    label: 'Worker + WASM / UA Memory',
-    unit: 'bytes',
-    noiseFloor: 256 * 1024,
-  },
-  {
-    key: 'jsHeapUsedBytes',
-    label: 'JS Heap Used (estimate)',
-    unit: 'bytes',
-    noiseFloor: 256 * 1024,
-  },
-  {
-    key: 'gpuMemoryEstBytes',
-    label: 'GPU VRAM (estimate)',
-    unit: 'bytes',
-    noiseFloor: 128 * 1024,
-  },
-  {
-    key: 'gpuResourceCount',
-    label: 'GPU Resource Count',
-    unit: 'count',
-    noiseFloor: 2,
-  },
-  {
-    key: 'resourceCount',
-    label: 'Network/Page Resource Entries',
-    unit: 'count',
-    noiseFloor: 2,
-  },
-];
-
-export function analyzeResidencySequence(opts: {
-  readonly feature: string;
-  readonly quality: 'low' | 'high';
-  readonly ringAAddress: string;
-  readonly ringBAddress: string;
-  readonly steps: readonly ResidencyStepSample[];
-}): ResidencySequenceAnalysis {
-  const safeSteps = Array.isArray(opts.steps) ? opts.steps : [];
-  const onlyA = safeSteps.filter((s) => s.ok && s.ringLabel === 'A');
-  const onlyB = safeSteps.filter((s) => s.ok && s.ringLabel === 'B');
-
-  const firstMethod = safeSteps.find((s) => s.ok)?.metrics.workerWasmMemoryMethod ?? 'unavailable';
-
-  const metricAnalyses: ResidencyMetricAnalysis[] = RESIDENCY_FIELD_DEFS.map((field) => {
-    const aVals = onlyA.map((s) => finiteOrNull(s.metrics[field.key]));
-    const bVals = onlyB.map((s) => finiteOrNull(s.metrics[field.key]));
-    const finiteA = aVals.filter((v): v is number => v !== null);
-    const finiteB = bVals.filter((v): v is number => v !== null);
-    const initialA = finiteA[0] ?? null;
-    const finalA = finiteA.length >= 2 ? (finiteA[finiteA.length - 1] ?? null) : null;
-    const peakB = finiteB.length > 0 ? Math.max(...finiteB) : null;
-
-    const stepDeltasA: (number | null)[] = [];
-    for (let i = 1; i < aVals.length; i++) {
-      const prev = aVals[i - 1];
-      const cur = aVals[i];
-      stepDeltasA.push(
-        prev !== null && prev !== undefined && cur !== null && cur !== undefined
-          ? roundMetric(cur - prev, field.unit)
-          : null,
-      );
-    }
-
-    const methodNote =
-      field.key === 'workerWasmMemoryBytes'
-        ? firstMethod
-        : field.key === 'jsHeapUsedBytes' || field.key === 'gpuMemoryEstBytes'
-          ? 'labelled-estimate'
-          : 'measured';
-
-    if (initialA === null || finalA === null || peakB === null) {
-      return {
-        metric: field.key,
-        label: field.label,
-        unit: field.unit,
-        methodNote,
-        aValues: aVals,
-        bValues: bVals,
-        initialA,
-        peakB,
-        finalA,
-        highWaterDelta: null,
-        retainedGrowth: null,
-        retainedGrowthPct: null,
-        stepDeltasA,
-        classification: 'missing-data',
-        reason: 'Missing A0, B, or settled return A sample',
-      };
-    }
-
-    const highWaterDelta = roundMetric(peakB - initialA, field.unit);
-    const retainedGrowth = roundMetric(finalA - initialA, field.unit);
-    const nearZero = Math.abs(initialA) < NEAR_ZERO_FLOOR_BY_UNIT[field.unit];
-    const retainedGrowthPct = nearZero
-      ? null
-      : roundMetric((retainedGrowth / Math.abs(initialA)) * 100, 'pct');
-
-    let classification: ResidencyClassification;
-    let reason: string;
-
-    if (finiteA.length >= 3) {
-      const laterStepDeltas = stepDeltasA.slice(1).filter((d): d is number => d !== null);
-      const continuedIncrease = laterStepDeltas.some((d) => d > field.noiseFloor);
-      const firstJump = stepDeltasA[0] ?? 0;
-      if (retainedGrowth > field.noiseFloor && continuedIncrease) {
-        classification = 'continued-growth';
-        reason = `Sustained retained growth across visits (${stepDeltasA.map((d) => (d === null ? 'n/a' : String(d))).join(' -> ')})`;
-      } else if (
-        retainedGrowth > field.noiseFloor &&
-        firstJump > field.noiseFloor &&
-        !continuedIncrease
-      ) {
-        classification = 'high-water-plateau';
-        reason = `One-time warm-cache retention on A1 (+${firstJump}), then settled flat across subsequent cycles`;
-      } else if (
-        highWaterDelta > field.noiseFloor &&
-        Math.abs(retainedGrowth) <= field.noiseFloor
-      ) {
-        classification = 'high-water-mark';
-        reason = `Peak B +${highWaterDelta} above A0, returned within ${field.noiseFloor} noise floor on return to A`;
-      } else {
-        classification = 'flat';
-        reason = `No significant peak or retained shift across ${finiteA.length} A visits`;
-      }
-    } else if (retainedGrowth > field.noiseFloor) {
-      classification = 'possible-retained-growth';
-      reason = `Single A->B->A cycle retained +${retainedGrowth}; run >=2 cycles to separate warm-cache plateau from true leak`;
-    } else if (highWaterDelta > field.noiseFloor) {
-      classification = 'high-water-mark';
-      reason = `Peak B +${highWaterDelta} settled back within ${field.noiseFloor} tolerance on return A`;
-    } else {
-      classification = 'flat';
-      reason = 'Flat residency within tolerance';
-    }
-
-    return {
-      metric: field.key,
-      label: field.label,
-      unit: field.unit,
-      methodNote,
-      aValues: aVals,
-      bValues: bVals,
-      initialA,
-      peakB,
-      finalA,
-      highWaterDelta,
-      retainedGrowth,
-      retainedGrowthPct,
-      stepDeltasA,
-      classification,
-      reason,
-    };
-  });
-
-  const priority: readonly ResidencyClassification[] = [
-    'continued-growth',
-    'possible-retained-growth',
-    'high-water-plateau',
-    'high-water-mark',
-    'flat',
-    'missing-data',
-  ];
-  let overallClassification: ResidencyClassification = 'missing-data';
-  for (const p of priority) {
-    if (metricAnalyses.some((m) => m.classification === p)) {
-      overallClassification = p;
-      break;
-    }
-  }
-
-  return {
-    feature: opts.feature,
-    quality: opts.quality,
-    ringAAddress: opts.ringAAddress,
-    ringBAddress: opts.ringBAddress,
-    cycles: Math.max(1, onlyB.length),
-    steps: safeSteps,
-    metrics: metricAnalyses,
-    overallClassification,
-    detail:
-      metricAnalyses.find((m) => m.classification === overallClassification)?.reason ??
-      'Residency analysis incomplete',
   };
 }
 
@@ -1113,7 +449,6 @@ export function buildAttributionRecommendation(opts: {
   if (profile.coupledDependencies.length > 0) {
     uncertaintyParts.push(`coupled bundle includes [${profile.coupledDependencies.join(', ')}]`);
   }
-
   const downstreamTargets = ['#5991', '#5982'];
 
   if (
@@ -1130,7 +465,6 @@ export function buildAttributionRecommendation(opts: {
       downstreamTargets,
     };
   }
-
   if (activePair.validity === 'functional-check-only') {
     return {
       verdict: 'functional-only-needs-hardware',
@@ -1143,7 +477,6 @@ export function buildAttributionRecommendation(opts: {
       downstreamTargets,
     };
   }
-
   if (activePair.status === 'inconclusive') {
     return {
       verdict: 'inconclusive-rerun',
@@ -1168,7 +501,7 @@ export function buildAttributionRecommendation(opts: {
       verdict: 'optimize-or-guard',
       summary: leakDetected
         ? `Keep toggle opt-out documented in #5982 and investigate retained memory growth across A->B->A ring switches before treating ${profile.feature} as leak-free.`
-        : `Attributed cost exceeds 1 ms frame/pass budget impact on High; surface qualitative High-cost guidance in #5982 or optimize before broadening defaults.`,
+        : 'Attributed cost exceeds 1 ms frame/pass budget impact on High; surface qualitative High-cost guidance in #5982 or optimize before broadening defaults.',
       supportingNumbers: supporting,
       uncertainty: uncertaintyParts.join('; ') || 'Comparable hardware measurements complete.',
       rerunCommand,

@@ -108,7 +108,7 @@ function formatResidencySection(res: ResidencySequenceAnalysis): string[] {
   return lines;
 }
 
-export function formatFeatureAttributionMarkdown(res: FeatureAttributionResult): string {
+function formatFeatureAttributionMarkdown(res: FeatureAttributionResult): string {
   const lines: string[] = [];
   lines.push(`## Feature: \`${res.profile.feature}\` (${res.profile.label})`);
   lines.push('');

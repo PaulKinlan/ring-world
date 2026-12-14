@@ -28,7 +28,7 @@ export type ResidencyClassification =
   | 'continued-growth'
   | 'missing-data';
 
-export interface FeatureTierSupport {
+interface FeatureTierSupport {
   readonly high: boolean;
   readonly low: boolean;
 }
@@ -103,7 +103,7 @@ export interface SteadyPlayPhaseMetrics {
   readonly gpuPassesP95: Readonly<Record<string, number>>;
 }
 
-export type ResidencyMemoryMethod = 'ua-memory' | 'wasm-snapshot-estimate' | 'unavailable';
+type ResidencyMemoryMethod = 'ua-memory' | 'wasm-snapshot-estimate' | 'unavailable';
 
 export interface ResidencyPointMetrics {
   readonly workerWasmMemoryBytes: number | null;
