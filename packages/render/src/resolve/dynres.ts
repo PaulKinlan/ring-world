@@ -435,3 +435,25 @@ export class DynamicResolution {
     return this.#sorted[Math.min(n - 1, Math.floor(p * n))] as number;
   }
 }
+
+/**
+ * Minimum target internal pixel budget (~640x480) before DynamicResolution stops shrinking
+ * already DPR-reduced mobile backing canvases so `boot.dpr * internalScale` never compounds
+ * into extreme sub-half-CSS blur (#6297). Applies when `ow * oh >= MOBILE_FLOOR_MIN_OUT_PX`
+ * so synthetic micro-canvases (e.g. `64x32` in unit tests) retain exact fractional scaling.
+ */
+export const MOBILE_INTERNAL_FLOOR_PX = 640 * 480;
+const MOBILE_FLOOR_MIN_OUT_PX = 36_000;
+
+/** Clamps mobile (`'laptop'`) internal scale so backing pixels do not drop below `MOBILE_INTERNAL_FLOOR_PX`. */
+export function applyMobileInternalScaleFloor(
+  quality: string,
+  ow: number,
+  oh: number,
+  scale: number,
+): number {
+  const outPx = ow * oh;
+  if (quality !== 'laptop' || outPx < MOBILE_FLOOR_MIN_OUT_PX) return scale;
+  const floorScale = Math.min(1, Math.sqrt(MOBILE_INTERNAL_FLOOR_PX / outPx));
+  return Math.max(scale, floorScale);
+}

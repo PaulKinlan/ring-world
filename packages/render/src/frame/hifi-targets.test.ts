@@ -18,12 +18,12 @@ import {
   renderTargetExtent,
 } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_INTERNAL_FLOOR_PX } from '../resolve/dynres.ts';
 import { applyJitter, buildPrevViewProj, mat4, transform, viewProjection } from './camera.ts';
 import {
   clampInternalScale,
   INTERNAL_SCALE_FLOOR,
   internalPixelBudget,
-  MOBILE_INTERNAL_FLOOR_PX,
   pixelBudgetFactor,
   resolveInternalSize,
   sortPassesInOrder,
