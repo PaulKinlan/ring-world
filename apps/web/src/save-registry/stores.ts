@@ -245,6 +245,21 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     { perRing: true },
   ),
   entry(
+    'world',
+    'survival-save',
+    `${WEB}/survival`,
+    'Isolated survival save per ring and player (needs, pack, camps, dropped pack, ladder)',
+    [localPrefix('arcward.survival.save.v1.')],
+    { perRing: true },
+  ),
+  entry(
+    'settings',
+    'survival-prefs',
+    `${WEB}/survival`,
+    'Survival HUD preferences and one-time hints seen',
+    [local('arcward.survival.prefs.v1')],
+  ),
+  entry(
     'progress',
     'ring-atlas-bookmarks',
     `${WEB}/ring-atlas`,
