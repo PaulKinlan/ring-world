@@ -2,7 +2,7 @@ import {
   BOOT_FLAG_DESCRIPTORS,
   EAGER_DEFAULT_CONFIGURE_FLAGS,
 } from 'virtual:arcward-flag-manifest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, WorkerKind } from '../app.ts';
 import {
   claimBootPort,
@@ -10,7 +10,7 @@ import {
   hasBootConfigure,
   linkBootPortsToApp,
 } from './flag-helpers.ts';
-import { bootFlagPlaceholders, needsOptInConfigurePreload } from './flag-manifest.ts';
+import { bootFlagPlaceholders } from './flag-manifest.ts';
 
 const DECLARATIVE_BOILERPLATE_FLAGS = [
   'building',
@@ -32,7 +32,7 @@ const DECLARATIVE_BOILERPLATE_FLAGS = [
 
 describe('declarative boot ports & /w/ route gating (#6296)', () => {
   it('excludes boilerplate port flags and shared-worlds from EAGER_DEFAULT_CONFIGURE_FLAGS', () => {
-    const eager = new Set(EAGER_DEFAULT_CONFIGURE_FLAGS);
+    const eager = new Set(EAGER_DEFAULT_CONFIGURE_FLAGS.map((f) => f.name));
     for (const name of DECLARATIVE_BOILERPLATE_FLAGS) {
       expect(eager.has(name), `${name} should be lazy, not eager`).toBe(false);
     }
@@ -67,7 +67,9 @@ describe('declarative boot ports & /w/ route gating (#6296)', () => {
     expect(hasBootConfigure(placeholders.get('craft'))).toBe(false);
   });
 
-  it('gates shared-worlds default configure preload to /w/ routes', () => {
+  it('gates shared-worlds default configure preload to /w/ routes', async () => {
+    vi.resetModules();
+    const { needsOptInConfigurePreload } = await import('./flag-manifest.ts');
     expect(needsOptInConfigurePreload('', '/')).toBe(false);
     expect(needsOptInConfigurePreload('?class=small&t=0.4', '/')).toBe(false);
     expect(needsOptInConfigurePreload('', '/r/amber-hollow')).toBe(false);

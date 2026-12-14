@@ -35,7 +35,7 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let controller: WeatherCoupledController | undefined;
-    const renderPort = claimBootPort(app, WEATHER_COUPLED_PORT_FLAG);
+    const renderPort = claimBootPort(app, WEATHER_COUPLED_PORT_FLAG) ?? undefined;
     const search = getBootInitialSearch(app);
 
     mountLazyFlag(
