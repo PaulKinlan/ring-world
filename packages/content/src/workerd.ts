@@ -118,9 +118,13 @@ export {
 
 const EMPTY_INDICES: readonly number[] = Object.freeze([]);
 
-const content: LoadedContent = loadContent(WORKERD_CONTENT_MODULES);
-const loadedPlantSpecies: LoadedPlantSpecies = loadPlantSpecies(WORKERD_PLANT_SPECIES_MODULES);
-const loadedWaterLooks: LoadedWaterLooks = loadWaterLooks(WORKERD_WATER_LOOK_MODULES);
+const content: LoadedContent = /* @__PURE__ */ loadContent(WORKERD_CONTENT_MODULES);
+const loadedPlantSpecies: LoadedPlantSpecies = /* @__PURE__ */ loadPlantSpecies(
+  WORKERD_PLANT_SPECIES_MODULES,
+);
+const loadedWaterLooks: LoadedWaterLooks = /* @__PURE__ */ loadWaterLooks(
+  WORKERD_WATER_LOOK_MODULES,
+);
 
 /** All ring classes, sorted by id. */
 export const ringClasses: readonly RingClassData[] = content.ringClasses;
