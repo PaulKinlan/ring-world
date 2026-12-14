@@ -1230,7 +1230,10 @@ describe('PostPass contract and hook ordering', () => {
     const artificialCylinder = {
       ...baseSpec,
       ends: 'caps' as const,
-      light: { kind: 'artificial' as const, artificial: { dayLengthS: 3600, phase: 0, condition: 1 } },
+      light: {
+        kind: 'artificial' as const,
+        artificial: { dayLengthS: 3600, phase: 0, condition: 1 },
+      },
     };
     await pass.init(dev, artificialCylinder as never);
 

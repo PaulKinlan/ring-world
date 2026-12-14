@@ -37,7 +37,8 @@ From headless Apple Metal 3 unquantized timestamp telemetry (`resolveAndPost` bu
    - Routed `R_USE_SPEC && R_SCALE_ONE` `step.needSoft` fallback through `m1` in `resolveFinish`, matching `R_LOW_QUALITY` and eliminating an extra `rgba16float` `sceneColor` fetch + `toWorkFast` division on 1:1 native hero moving pixels.
 3. **`packages/render/src/resolve/resolve-seed.wgsl`:**
    - Combined the two `* 0.5` multiplies across `^1` and `^8` `subgroupShuffleXor` sums into a single `* 0.25`.
-4. **`packages/render/src/post/exposure.ts` & `packages/render/src/post/pass.ts`:**
+4. **`packages/render/src/post/exposure.ts`, `packages/render/src/post/exposure-wgsl.ts`, & `packages/render/src/post/pass.ts`:**
+   - Extracted the WGSL shader builders (`EXPOSURE_HISTOGRAM_WGSL`, `buildExposureReduceWgsl`, `EXPOSURE_REDUCE_WGSL`, `EXPOSURE_REDUCE_SUBGROUP_WGSL`) into `exposure-wgsl.ts` (keeping `exposure.ts` within `max-loc`).
    - Added `#paramsWritten` deduplication and `lastUploadedBytes` to `ExposureStage.prepare()` (reset in `destroy()`).
    - Zeroed `starAngularRadiusRad` in `PostPass.encodePost()` when `ring.light.kind === 'artificial'` so `csHistogram` skips `wgCheckStar` ray projections.
 5. **`packages/render/src/post/tonemap.wgsl`:**
