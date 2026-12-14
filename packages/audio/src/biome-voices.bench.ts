@@ -1,11 +1,11 @@
-// Complete 38-voice pure-JS/TS-first vs. WASM AudioWorklet DSP, cold-compile, linear-memory
+// Complete 39-voice pure-JS/TS-first vs. WASM AudioWorklet DSP, cold-compile, linear-memory
 // residency & amortization benchmark suite across `@arcward/audio` (#5639, #5376, Design 70).
 //
-// Covers every checked-in `.wasm` kernel under `packages/audio/src/**` (38 / 38 verified by
-// filesystem discovery; `rim-ascender`, `worklet/wind`, and `soundscape/voice` reverted to pure TS
-// after Design 70 proved JS wins), including the 2 currently tree-shaken kernels
-// (`unified-worklet`, `salar-saltflats`), the 4 per-voice kernels (`chimes`, `music`,
-// `soundscape/reverb`, `stings`), and the repo's only disposable kernel (`footsteps`).
+// Covers every checked-in `.wasm` kernel under `packages/audio/src/**` (17 / 17 unique `.wasm`
+// files across 39 voices verified by filesystem discovery; `rim-ascender` and `worklet/wind`
+// remain pure TS after Design 70 proved JS wins), including the 2 currently tree-shaken kernels
+// (`unified-worklet`, `salar-saltflats`), the 5 per-voice kernels (`chimes`, `music`,
+// `soundscape/reverb`, `soundscape/voice`, `stings`), and the repo's only disposable kernel (`footsteps`).
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -89,8 +89,13 @@ import { SoaringWindEngine } from './soaring-wind/engine.ts';
 import type { SoaringWindSample } from './soaring-wind/types.ts';
 import { setSoaringWindWasmFallbackForTest } from './soaring-wind/wasm/index.ts';
 import { XorShift32 } from './soundscape/dsp.ts';
+import { emptySoundscapeParams, type SoundscapeParams } from './soundscape/params.ts';
 import { CaveReverb } from './soundscape/reverb.ts';
-import { setCaveReverbWasmDisabledForTest } from './soundscape/wasm/index.ts';
+import { SoundscapeVoice } from './soundscape/voice.ts';
+import {
+  setCaveReverbWasmDisabledForTest,
+  setSoundscapeVoiceWasmDisabledForTest,
+} from './soundscape/wasm/index.ts';
 import type { StingParams } from './stings/types.ts';
 import { StingVoice } from './stings/voice.ts';
 import { setStingWasmDisabledForTest } from './stings/wasm/index.ts';
@@ -370,10 +375,10 @@ async function inspectAndTimeWasmKernel(wasmRelPath: string): Promise<WasmBinary
 }
 
 // ---------------------------------------------------------------------------
-// Complete 38-Voice Registry (100% of checked-in @arcward/audio .wasm kernels)
+// Complete 39-Voice Registry (100% of checked-in @arcward/audio .wasm kernels)
 // ---------------------------------------------------------------------------
 
-const ALL_38_VOICES: readonly VoiceBenchEntry[] = [
+const ALL_VOICES: readonly VoiceBenchEntry[] = [
   {
     id: 'alpine-glacier',
     wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
@@ -1021,6 +1026,46 @@ const ALL_38_VOICES: readonly VoiceBenchEntry[] = [
     },
   },
   {
+    id: 'soundscape/voice',
+    wasmRelPath: 'soundscape/wasm/soundscape-kernel.wasm',
+    residencyClass: 'per-voice',
+    inCoreSuite: true,
+    setTsFallback: (ts) => setSoundscapeVoiceWasmDisabledForTest(ts),
+    createRunner: () => {
+      const params: SoundscapeParams = {
+        ...emptySoundscapeParams(),
+        shelter: 0.3,
+        waterProximity: 0.75,
+        waterFlow: 0.65,
+        waterPan: -0.25,
+        airDensity: 1.0,
+        airThicknessM: 10_000,
+        rimProximity: 0.72,
+        rimPan: 0.35,
+        highAltitude: 0.45,
+        enclosure: 0.65,
+        caveDepth: 0.7,
+        dripActivity: 0.7,
+        foliageRustle: 0.8,
+        biomeChorus: 0.7,
+        waterfallProximity: 0.65,
+        waterfallPan: -0.35,
+        craftAirspeed: 0.55,
+        windGain: 0.85,
+        waterGain: 0.8,
+        rimGain: 0.8,
+        caveGain: 0.7,
+        biomeGain: 0.75,
+      };
+      const voice = new SoundscapeVoice(SAMPLE_RATE, 0x3003, params, 320, 34);
+      return {
+        step: (l, r) => {
+          voice.render(l, r, l.length, 320, 34, params);
+        },
+      };
+    },
+  },
+  {
     id: 'stings',
     wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'per-voice',
@@ -1319,14 +1364,14 @@ function classifyVoiceVerdict(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Test 1: Complete 38-Voice Pure-JS/TS vs. WASM Lifecycle & Residency Sweep
+// Test 1: Complete 39-Voice Pure-JS/TS vs. WASM Lifecycle & Residency Sweep
 // ---------------------------------------------------------------------------
 
-test('38-voice complete AudioWorklet DSP, cold-compile, residency & amortization sweep', async () => {
+test('39-voice complete AudioWorklet DSP, cold-compile, residency & amortization sweep', async () => {
   // 1. Verify 100% coverage against every checked-in `.wasm` file under `packages/audio/src/`.
   const discovered = discoverAllWasmFiles(SRC_DIR);
-  const registered = [...new Set(ALL_38_VOICES.map((v) => v.wasmRelPath))].sort();
-  expect(discovered).toHaveLength(16);
+  const registered = [...new Set(ALL_VOICES.map((v) => v.wasmRelPath))].sort();
+  expect(discovered).toHaveLength(17);
   expect(registered).toEqual(discovered);
 
   // Warm V8 WASM compiler engine once with a minimal 8-byte empty module (Design 70 §4).
@@ -1341,7 +1386,7 @@ test('38-voice complete AudioWorklet DSP, cold-compile, residency & amortization
 
   const rows: VoiceDecisionRow[] = [];
 
-  for (const entry of ALL_38_VOICES) {
+  for (const entry of ALL_VOICES) {
     const meta = await inspectAndTimeWasmKernel(entry.wasmRelPath);
     expect(meta.rawBytes, `${entry.id} exceeds 4096 B sync cap`).toBeLessThanOrEqual(
       MAX_SYNC_WASM_BYTES,
@@ -1476,9 +1521,9 @@ test('38-voice complete AudioWorklet DSP, cold-compile, residency & amortization
     }
   }
 
-  // Emit complete 38-voice pure-JS/TS vs. WASM decision table.
+  // Emit complete 39-voice pure-JS/TS vs. WASM decision table.
   console.log(
-    '\n=== @arcward/audio 38-Voice Pure-JS/TS vs. WASM Decision Table (128f @ 48 kHz = 2666.7 us) ===',
+    '\n=== @arcward/audio 39-Voice Pure-JS/TS vs. WASM Decision Table (128f @ 48 kHz = 2666.7 us) ===',
   );
   console.log(
     '| # | Voice | Pure TS (us) | TS % | WASM (us) | WASM % | Speedup | Cold (ms) | Pages (init/max) | N_amort (q / s) | Residency | <20us TS | Verdict |',
@@ -1506,13 +1551,13 @@ test('38-voice complete AudioWorklet DSP, cold-compile, residency & amortization
   const eagerCount = rows.filter((r) => r.meta.eagerTopLevelDecode).length;
 
   console.log(
-    `\nSummary (38 voices): pureTS_sum=${totalTsUs.toFixed(1)} us (${((totalTsUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}% of 1 quantum), wasm_sum=${totalWasmUs.toFixed(1)} us (${((totalWasmUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}%), cold_sum=${totalColdMs.toFixed(2)} ms, pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unboundedCount}, pureTS<20us=${under20Count}, eagerDecode=${eagerCount}`,
+    `\nSummary (39 voices): pureTS_sum=${totalTsUs.toFixed(1)} us (${((totalTsUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}% of 1 quantum), wasm_sum=${totalWasmUs.toFixed(1)} us (${((totalWasmUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}%), cold_sum=${totalColdMs.toFixed(2)} ms, pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unboundedCount}, pureTS<20us=${under20Count}, eagerDecode=${eagerCount}`,
   );
   console.log(
     `Verdicts: WAT_KEEP=${keepCount}, WAT_CONSOLIDATE_SHARED_MODULE=${consolidateCount}, JS_WINS_REVERT=${revertCount}\n`,
   );
 
-  expect(rows).toHaveLength(38);
+  expect(rows).toHaveLength(39);
   expect(unboundedCount, 'all checked-in audio .wasm kernels must declare bounded maxPages').toBe(
     0,
   );
@@ -1521,10 +1566,10 @@ test('38-voice complete AudioWorklet DSP, cold-compile, residency & amortization
 
 // ---------------------------------------------------------------------------
 // Test 2: Vitest `bench.compare` Sweep Across the 25 Remaining Biome/Feature Voices
-// (Combined with the 13 voices in `dsp-core.bench.ts` = 38 / 38 voices)
+// (Combined with the 14 voices in `dsp-core.bench.ts` = 39 / 39 voices)
 // ---------------------------------------------------------------------------
 
-const BIOME_AND_FEATURE_VOICES = ALL_38_VOICES.filter((v) => !v.inCoreSuite);
+const BIOME_AND_FEATURE_VOICES = ALL_VOICES.filter((v) => !v.inCoreSuite);
 
 for (const entry of BIOME_AND_FEATURE_VOICES) {
   test(`biome-voice [128f @ 48kHz]: ${entry.id} (${entry.residencyClass})`, async ({ bench }) => {

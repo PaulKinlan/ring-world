@@ -11,6 +11,13 @@ import {
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
 import {
+  FALLBACK_MS,
+  parseRetryAfterMs,
+  ReadCursors,
+  type ReadPage,
+  regionRefresh,
+} from './region-refresh.ts';
+import {
   addBoundedSet,
   classifySharedWorldStrip,
   isBoundedRegionCoord,
@@ -36,7 +43,6 @@ import {
 
 export type { SharedWorldAckOp, SharedWorldRejectedOp };
 
-const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_MS = 1_000;
 const MAX_POLL_INTERVAL_MS = 300_000;
 const DEFAULT_PAGE_LIMIT = 100;
@@ -70,7 +76,7 @@ export interface SharedWorldSyncClientOptions {
   readonly allowOnUntouched?: boolean;
   /** Initial human-sovereignty toggle hiding AI explorer ops (`hideAgents=1`). Default `false`. */
   readonly hideAgents?: boolean;
-  /** Polling cadence in ms (clamped to `1s..300s`). Default `15000`. */
+  /** Disconnected fallback cadence in ms (`1s..300s`, default 60 s); 0 for page-managed workers. */
   readonly pollIntervalMs?: number;
   /** Page size per region GET (`1..200`). Default `100`. */
   readonly pageLimit?: number;
@@ -166,23 +172,6 @@ function normalizeOrigin(raw: string | undefined): string {
     return '';
   }
   return '';
-}
-
-function parseRetryAfterMs(headerVal: string | null, nowMs: number): number | null {
-  if (!headerVal) return null;
-  const trimmed = headerVal.trim();
-  if (!trimmed) return null;
-  if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    const secs = Number(trimmed);
-    if (Number.isFinite(secs) && secs >= 0) {
-      return Math.min(MAX_BACKOFF_MS, Math.round(secs * 1_000));
-    }
-  }
-  const dateMs = Date.parse(trimmed);
-  if (Number.isFinite(dateMs)) {
-    return Math.max(0, Math.min(MAX_BACKOFF_MS, dateMs - nowMs));
-  }
-  return null;
 }
 
 function isPermanentRejection(status: number): boolean {
@@ -295,7 +284,7 @@ export class SharedWorldSyncClient {
   #activeRegions: SharedWorldRegionCoord[] = [];
   #started = false;
   #stopped = false;
-  #pollTimer: ReturnType<typeof setInterval> | null = null;
+  #offRefresh?: () => void;
   #flushing = false;
   #inFlight: PendingOpEntry | null = null;
   #pulling = false;
@@ -314,7 +303,7 @@ export class SharedWorldSyncClient {
   #nextPullAllowedMs = 0;
   #lastError: string | null = null;
 
-  readonly #cursors = new Map<string, number>();
+  readonly #cursors = new ReadCursors();
   readonly #seenClientOpIds = new Set<string>();
   readonly #seenSeqs = new Set<number>();
   readonly #seenLifecycleEvents = new WeakSet<Event>();
@@ -385,12 +374,15 @@ export class SharedWorldSyncClient {
     this.#sharedMode = Boolean(safeOpts.sharedMode);
     this.#allowOnUntouched = Boolean(safeOpts.allowOnUntouched);
     this.#hideAgents = Boolean(safeOpts.hideAgents);
-    this.#pollIntervalMs = clampInt(
-      safeOpts.pollIntervalMs,
-      DEFAULT_POLL_INTERVAL_MS,
-      MIN_POLL_INTERVAL_MS,
-      MAX_POLL_INTERVAL_MS,
-    );
+    this.#pollIntervalMs =
+      safeOpts.pollIntervalMs === 0
+        ? 0
+        : clampInt(
+            safeOpts.pollIntervalMs,
+            FALLBACK_MS,
+            MIN_POLL_INTERVAL_MS,
+            MAX_POLL_INTERVAL_MS,
+          );
     this.#pageLimit = clampInt(safeOpts.pageLimit, DEFAULT_PAGE_LIMIT, 1, 200);
     this.#maxPagesPerPull = clampInt(safeOpts.maxPagesPerPull, DEFAULT_MAX_PAGES_PER_PULL, 1, 50);
     this.#maxPendingOps = clampInt(
@@ -524,14 +516,14 @@ export class SharedWorldSyncClient {
         sharedMode: this.#sharedMode,
         allowOnUntouched: this.#allowOnUntouched,
         hideAgents: this.#hideAgents,
-        pollIntervalMs: this.#pollIntervalMs,
+        pollIntervalMs: 0, // page schedules targeted reads through sw:pullRegion
         pageLimit: this.#pageLimit,
         maxPagesPerPull: this.#maxPagesPerPull,
         maxPendingOps: this.#maxPendingOps,
         maxAttempts: this.#maxAttempts,
         baseBackoffMs: this.#baseBackoffMs,
         maxTrackedCursors: this.#maxTrackedCursors,
-        eagerHandoffSync: this.#eagerHandoffSync,
+        eagerHandoffSync: false, // the page already requests a sync on handoff
         online: this.isOnline(),
       },
     });
@@ -874,6 +866,7 @@ export class SharedWorldSyncClient {
       nextAttemptMs: this.#now(),
     });
     this.#netHost?.post({ type: 'sw:enqueueOp', id: this.#netClientId, op });
+    if (this.#offRefresh) queueMicrotask(() => void this.flushQueue());
     this.#emitStatus();
     return true;
   }
@@ -994,6 +987,7 @@ export class SharedWorldSyncClient {
             const retryAfterMs = parseRetryAfterMs(
               res.headers?.get?.('retry-after') ?? null,
               nowAfterMs,
+              MAX_BACKOFF_MS,
             );
             const expDelay = Math.min(
               MAX_BACKOFF_MS,
@@ -1041,16 +1035,14 @@ export class SharedWorldSyncClient {
   }
 
   /** Pulls new ops for one `(rs, ru)` region from `since` cursor and dispatches them to listeners. */
-  async pullRegion(
-    rs: number,
-    ru: number,
-    kindFilter?: SharedWorldOpKind,
-  ): Promise<{ applied: number; nextSeq: number }> {
+  async pullRegion(rs: number, ru: number, kindFilter?: SharedWorldOpKind): Promise<ReadPage> {
     if (!isBoundedRegionCoord(rs) || !isBoundedRegionCoord(ru)) {
       return { applied: 0, nextSeq: 0 };
     }
     const coordKey = regionKey({ rs, ru });
-    const startCursor = this.#cursors.get(coordKey) ?? 0;
+    const startCursor = this.#cursors.since(coordKey);
+    const wait = this.#nextPullAllowedMs - this.#now();
+    if (wait > 0) return { applied: 0, nextSeq: startCursor, retryAfterMs: wait };
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { applied: 0, nextSeq: startCursor };
     }
@@ -1074,10 +1066,12 @@ export class SharedWorldSyncClient {
     }
 
     let cursor = startCursor;
+    let hasMore = false;
     let applied = 0;
     const pullRingKey = this.#ringKey;
 
     for (let page = 0; page < this.#maxPagesPerPull && !this.#stopped; page++) {
+      hasMore = false;
       // Abort cleanly if the user switched rings mid-pull.
       if (this.#ringKey !== pullRingKey) break;
       const qs = new URLSearchParams({
@@ -1101,7 +1095,7 @@ export class SharedWorldSyncClient {
       }
       if (!res.ok) {
         this.#lastError = `HTTP ${res.status}`;
-        if (res.status === 429 || res.status >= 500) {
+        if (res.status === 408 || res.status === 429 || res.status >= 500) {
           this.#recordPullBackoff(res.headers?.get?.('retry-after') ?? null);
         }
         this.#emitStatus();
@@ -1111,6 +1105,7 @@ export class SharedWorldSyncClient {
       try {
         rawData = await res.json();
       } catch {
+        this.#recordPullBackoff(null);
         this.#lastError = 'invalid region JSON';
         this.#emitStatus();
         break;
@@ -1121,6 +1116,7 @@ export class SharedWorldSyncClient {
           ? (rawData as Record<string, unknown>)
           : null;
       if (!dataObj) {
+        this.#recordPullBackoff(null);
         this.#lastError = 'invalid region JSON';
         this.#emitStatus();
         break;
@@ -1159,18 +1155,24 @@ export class SharedWorldSyncClient {
         rawNextSeq > pageMaxSeq
           ? rawNextSeq
           : pageMaxSeq;
+      hasMore = own(dataObj, 'hasMore') === true && nextSeq > cursor;
       cursor = Math.max(cursor, nextSeq);
       // Touch cursor entry for LRU ordering and prune distant regions cleanly.
-      this.#cursors.delete(coordKey);
-      this.#cursors.set(coordKey, cursor);
-      this.#pruneCursors();
+      this.#cursors.advance(coordKey, cursor);
+      this.#cursors.prune(this.#maxTrackedCursors, this.#activeRegions);
       this.#lastError = null;
-      if (!own(dataObj, 'hasMore') || ops.length === 0) break;
+      if (!hasMore) break;
     }
 
     if (applied > 0) safeObsCount('shared_world.ops_pulled', applied);
     this.#emitStatus();
-    return { applied, nextSeq: cursor };
+    const retryAfterMs = this.#nextPullAllowedMs - this.#now();
+    return {
+      applied,
+      nextSeq: cursor,
+      ...(hasMore && { hasMore }),
+      ...(retryAfterMs > 0 && { retryAfterMs }),
+    };
   }
 
   /** Flushes pending outgoing ops and pulls the active region plus border neighbors. */
@@ -1226,6 +1228,22 @@ export class SharedWorldSyncClient {
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline, { passive: true }));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline, { passive: true }));
     const host = this.#ensureWorker();
+    if (this.#pollIntervalMs > 0) {
+      this.#offRefresh = regionRefresh.register({
+        store: 'ops',
+        interval: this.#pollIntervalMs,
+        ring: () => this.#ringKey,
+        targets: () => (this.#sharedMode && this.isNetworkEnabled() ? this.#activeRegions : []),
+        pull: async ({ rs, ru }) => {
+          if (this.#doc?.visibilityState !== 'hidden') return this.pullRegion(rs, ru);
+        },
+        maintain: () => {
+          if (!this.#sharedMode || this.#doc?.visibilityState === 'hidden') return;
+          if (this.#pending.length) void this.flushQueue();
+          if (this.#readPos) safeCall(() => this.setPosition(this.#readPos?.()));
+        },
+      });
+    }
     if (host) {
       host.post({
         type: 'sw:visibility',
@@ -1236,12 +1254,6 @@ export class SharedWorldSyncClient {
       this.#emitStatus();
       return;
     }
-    this.#pollTimer = setInterval(() => {
-      if (this.#stopped) return;
-      if (this.#doc?.visibilityState === 'hidden') return;
-      if (this.#now() < this.#nextPullAllowedMs) return;
-      void this.syncNow();
-    }, this.#pollIntervalMs);
     this.#emitStatus();
     if (this.isNetworkEnabled()) {
       void this.syncNow();
@@ -1253,10 +1265,8 @@ export class SharedWorldSyncClient {
     if (this.#stopped) return;
     this.#stopped = true;
     this.#started = false;
-    if (this.#pollTimer !== null) {
-      clearInterval(this.#pollTimer);
-      this.#pollTimer = null;
-    }
+    this.#offRefresh?.();
+    this.#offRefresh = undefined;
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
@@ -1305,16 +1315,6 @@ export class SharedWorldSyncClient {
     this.#lastPullBackoffMs = delay;
     this.#nextPullAllowedMs = nowAfterMs + delay;
     safeObsCount('shared_world.pull_backoff', 1);
-  }
-
-  #pruneCursors(): void {
-    if (this.#cursors.size <= this.#maxTrackedCursors) return;
-    const pinned = new Set(this.#activeRegions.map((r) => regionKey(r)));
-    for (const k of this.#cursors.keys()) {
-      if (this.#cursors.size <= this.#maxTrackedCursors) break;
-      if (pinned.has(k)) continue;
-      this.#cursors.delete(k);
-    }
   }
 
   #samplePosition(): void {
