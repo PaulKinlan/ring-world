@@ -157,7 +157,8 @@ export function edibleNear(
     if (cands.length === 0) continue;
     const ts0 = Math.floor(ps / TILE_BASE_M);
     const cover = plantCover(ctx, ts0, ps - ts0 * TILE_BASE_M, pu);
-    const dist = Math.hypot(ds, pu - u);
+    const dv = pu - u;
+    const dist = Math.sqrt(ds * ds + dv * dv); // sqrt is IEEE-exact; hypot is not
 
     for (let c = 0; c < cands.length; c++) {
       const cand = cands[c] as Candidate;

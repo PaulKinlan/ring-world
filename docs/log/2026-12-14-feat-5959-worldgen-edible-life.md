@@ -66,7 +66,7 @@ Survival). Owns `packages/worldgen/src/life/edibility/**` plus one additive re-e
 ## Measurements
 
 - `edibleNear(..., 100 m)`, warm, 200 queries along s on `great`, laptop, `measureBudget`
-  normalised time: **26.7 µs/query** against the **100 µs** budget. Separate probe runs across the five golden
+  normalised time: **7.4–26.7 µs/query** across runs against the **100 µs** budget. Separate probe runs across the five golden
   rings gave 8–68 µs/query.
 - Water scan of 400 × 41 samples per golden preset:
   - every sea sample was `salt`;
