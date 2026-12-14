@@ -6,6 +6,9 @@ declare module 'virtual:arcward-flag-manifest' {
     readonly replacesSkeletonHud?: boolean;
     readonly configure?: boolean;
     readonly apply?: boolean;
+    readonly bootPorts?: readonly import('./flag-helpers.ts').BootWorkerPortSpec[];
+    readonly bootWorkerFlags?: readonly string[];
+    readonly sharedRouteOnly?: boolean;
   }
 
   export interface DefaultFlagManifestEntry {

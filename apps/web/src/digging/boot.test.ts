@@ -8,6 +8,7 @@ import { heightAt, type RingContext, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate } from '../app.ts';
 import diggingFlag, { DIGGING_FLAG } from '../flags/digging.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import {
   attachDiggingBridge,
   DEFAULT_WEB_DIG_RADIUS_M,
@@ -281,7 +282,7 @@ describe('digging flag & boot bridge (#516)', () => {
         }) as unknown as Worker,
     };
 
-    const cleanup = diggingFlag.configure?.(boot);
+    const cleanup = configureDeclarativeBoot(diggingFlag, boot);
     boot.workers?.('sim', 0);
     boot.workers?.('sim', 1);
     expect(posted.filter((p) => p.kind === 'sim').length).toBe(1);

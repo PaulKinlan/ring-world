@@ -5,6 +5,7 @@ import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import weatherCoupledFlag, { WEATHER_COUPLED_FLAG } from '../flags/weather-coupled.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { buildRing } from '../world.ts';
 import {
   attachWeatherCoupled,
@@ -30,7 +31,7 @@ describe('web weather-coupled flag & living storms runtime', () => {
       location: { pathname: '/', search: '?flags=weather-coupled&storm=squall', hash: '' },
       workerFlags: ['render-sky'],
     } as unknown as AppOptions;
-    const undo = weatherCoupledFlag.configure?.(opts);
+    const undo = configureDeclarativeBoot(weatherCoupledFlag, opts);
     expect(opts.workerFlags).toContain('weather-precip');
     expect(opts.workerFlags).toContain('weather-coupled');
     undo?.();
@@ -39,7 +40,7 @@ describe('web weather-coupled flag & living storms runtime', () => {
       location: { pathname: '/', search: '?flags=weather-coupled,no-weather-precip', hash: '' },
       workerFlags: ['no-weather-precip'],
     } as unknown as AppOptions;
-    const undoOut = weatherCoupledFlag.configure?.(optedOut);
+    const undoOut = configureDeclarativeBoot(weatherCoupledFlag, optedOut);
     expect(optedOut.workerFlags).not.toContain('weather-precip');
     expect(optedOut.workerFlags).toContain('weather-coupled');
     undoOut?.();

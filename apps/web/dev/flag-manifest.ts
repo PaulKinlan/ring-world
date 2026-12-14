@@ -28,6 +28,12 @@ interface DiscoveredFlagHubListing {
   readonly implies?: readonly string[];
 }
 
+interface DiscoveredBootPortSpec {
+  readonly worker: 'render' | 'sim';
+  readonly token: string;
+  readonly unlessFlag?: string;
+}
+
 interface DiscoveredFlagEntry {
   readonly name: string;
   readonly task: string;
@@ -40,6 +46,9 @@ interface DiscoveredFlagEntry {
   readonly replacesSkeletonHud: boolean;
   readonly hasConfigure: boolean;
   readonly hasApply: boolean;
+  readonly bootPorts?: readonly DiscoveredBootPortSpec[];
+  readonly bootWorkerFlags?: readonly string[];
+  readonly sharedRouteOnly: boolean;
 }
 
 function isObjectNode(v: unknown): v is AstNode {
@@ -258,6 +267,43 @@ async function evalStringArray(
   return out;
 }
 
+async function evalBootPorts(
+  repoRoot: string,
+  filePath: string,
+  node: unknown,
+  cache: Map<string, AstNode>,
+): Promise<readonly DiscoveredBootPortSpec[] | undefined> {
+  if (!isObjectNode(node) || node.type !== 'ArrayExpression' || !Array.isArray(node.elements)) {
+    return undefined;
+  }
+  const out: DiscoveredBootPortSpec[] = [];
+  for (const el of node.elements) {
+    if (!isObjectNode(el) || el.type !== 'ObjectExpression' || !Array.isArray(el.properties)) {
+      return undefined;
+    }
+    let worker: unknown;
+    let token: unknown;
+    let unlessFlag: unknown;
+    for (const sp of el.properties as AstNode[]) {
+      const sk = propKeyName(sp);
+      if (sk === 'worker') worker = await evalNodeValue(repoRoot, filePath, sp.value, cache);
+      if (sk === 'token') token = await evalNodeValue(repoRoot, filePath, sp.value, cache);
+      if (sk === 'unlessFlag') {
+        unlessFlag = await evalNodeValue(repoRoot, filePath, sp.value, cache);
+      }
+    }
+    if ((worker !== 'render' && worker !== 'sim') || typeof token !== 'string' || !token) {
+      return undefined;
+    }
+    out.push({
+      worker,
+      token,
+      ...(typeof unlessFlag === 'string' && unlessFlag ? { unlessFlag } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function findDefaultObject(ast: AstNode): AstNode | null {
   const body = Array.isArray(ast.body) ? (ast.body as AstNode[]) : [];
   const localObjects = new Map<string, AstNode>();
@@ -393,6 +439,17 @@ export async function collectFlagManifestEntries(
       defaults = { group, order };
     }
 
+    const bootPorts =
+      props.has('bootPorts')
+        ? await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache)
+        : undefined;
+    const bootWorkerFlags =
+      props.has('bootWorkerFlags')
+        ? await evalStringArray(repoRoot, absPath, props.get('bootWorkerFlags'), astCache)
+        : undefined;
+    const sharedRouteOnly =
+      (await evalNodeValue(repoRoot, absPath, props.get('sharedRouteOnly'), astCache)) === true;
+
     entries.push({
       name,
       task,
@@ -405,6 +462,9 @@ export async function collectFlagManifestEntries(
       replacesSkeletonHud,
       hasConfigure: props.has('configure'),
       hasApply: props.has('apply'),
+      ...(bootPorts ? { bootPorts } : {}),
+      ...(bootWorkerFlags && bootWorkerFlags.length > 0 ? { bootWorkerFlags } : {}),
+      sharedRouteOnly,
     });
   }
 
@@ -422,7 +482,11 @@ function isDefaultFlag(entry: DiscoveredFlagEntry): boolean {
  *   `keyboard-look`) so direct `startSkeleton()` callers honor them synchronously.
  */
 function isEagerBootConfigure(entry: DiscoveredFlagEntry): boolean {
-  return entry.hasConfigure && (isDefaultFlag(entry) || !entry.hasApply);
+  return (
+    entry.hasConfigure &&
+    !entry.sharedRouteOnly &&
+    (isDefaultFlag(entry) || !entry.hasApply)
+  );
 }
 
 function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportName: string): string {
@@ -445,6 +509,9 @@ function renderManifestModule(entries: readonly DiscoveredFlagEntry[]): string {
     ...(e.replacesSkeletonHud ? { replacesSkeletonHud: true } : {}),
     ...(e.hasConfigure ? { configure: true } : {}),
     ...(e.hasApply ? { apply: true } : {}),
+    ...(e.bootPorts ? { bootPorts: e.bootPorts } : {}),
+    ...(e.bootWorkerFlags ? { bootWorkerFlags: e.bootWorkerFlags } : {}),
+    ...(e.sharedRouteOnly ? { sharedRouteOnly: true } : {}),
   }));
 
   return [
