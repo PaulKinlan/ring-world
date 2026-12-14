@@ -20,6 +20,7 @@ import {
   recordSpeciesCallObservation,
   recordSpeciesPhotoObservation,
   resolveCanonicalRingIdentity,
+  type SpeciesEvidenceState,
   saveSpeciesEvidenceStore,
   selectPrimaryNaturalistSpecies,
   syncSpeciesEvidenceRingContext,
@@ -181,16 +182,16 @@ describe('field-guide naturalist species evidence (#5987)', () => {
     const catalog = buildNaturalistSpeciesCatalog(spec);
     const sp = selectPrimaryNaturalistSpecies(catalog) as NonNullable<(typeof catalog)[number]>;
 
-    let st = {
+    let st: SpeciesEvidenceState = {
       ringIdentity: id,
       profiles: catalog,
       selectedSpeciesKey: sp.speciesKey,
-      currentSeasonQuarter: 'summer-peak' as const,
+      currentSeasonQuarter: 'summer-peak',
       seasonPeriodGameS: 14_400,
       upcomingMigrations: [],
       unresolvedCallLead: null,
       recentCallDedupKeys: [],
-      store: { v: 1 as const, entriesById: {}, ringOrder: [] },
+      store: { v: 1, entriesById: {}, ringOrder: [] },
     };
 
     // Near water while roaming MUST NOT credit 'observed-feeding'.
@@ -238,7 +239,7 @@ describe('field-guide naturalist species evidence (#5987)', () => {
     const spA = catalog[0] as NonNullable<(typeof catalog)[number]>;
     const spB = catalog[1] as NonNullable<(typeof catalog)[number]>;
 
-    let st = {
+    let st: SpeciesEvidenceState = {
       ringIdentity: id,
       profiles: catalog,
       selectedSpeciesKey: spA.speciesKey,
@@ -247,7 +248,7 @@ describe('field-guide naturalist species evidence (#5987)', () => {
       upcomingMigrations: [],
       unresolvedCallLead: null,
       recentCallDedupKeys: [],
-      store: { v: 1 as const, entriesById: {}, ringOrder: [] },
+      store: { v: 1, entriesById: {}, ringOrder: [] },
     };
 
     // Missing seasonal data reports unavailable honestly instead of inventing a date.
@@ -367,16 +368,16 @@ describe('field-guide naturalist species evidence (#5987)', () => {
     const catA = buildNaturalistSpeciesCatalog(specA);
     const spA = catA[0] as NonNullable<(typeof catA)[number]>;
 
-    let st = {
+    let st: SpeciesEvidenceState = {
       ringIdentity: idA,
       profiles: catA,
       selectedSpeciesKey: spA.speciesKey,
-      currentSeasonQuarter: 'spring-bloom' as const,
+      currentSeasonQuarter: 'spring-bloom',
       seasonPeriodGameS: 14_400,
       upcomingMigrations: [],
       unresolvedCallLead: null,
       recentCallDedupKeys: [],
-      store: { v: 1 as const, entriesById: {}, ringOrder: [] },
+      store: { v: 1, entriesById: {}, ringOrder: [] },
     };
 
     for (let i = 0; i < MAX_SPECIES_EVIDENCE_PHOTOS + 3; i++) {
@@ -436,16 +437,16 @@ describe('field-guide naturalist species evidence (#5987)', () => {
     const id = resolveCanonicalRingIdentity(spec) as NonNullable<
       ReturnType<typeof resolveCanonicalRingIdentity>
     >;
-    let st = {
+    let st: SpeciesEvidenceState = {
       ringIdentity: id,
       profiles: cat,
       selectedSpeciesKey: cat[0]?.speciesKey ?? null,
-      currentSeasonQuarter: 'spring-bloom' as const,
+      currentSeasonQuarter: 'spring-bloom',
       seasonPeriodGameS: 14_400,
       upcomingMigrations: [],
       unresolvedCallLead: null,
       recentCallDedupKeys: [],
-      store: { v: 1 as const, entriesById: {}, ringOrder: [] },
+      store: { v: 1, entriesById: {}, ringOrder: [] },
     };
 
     const denseSpecies = cat.map((p, idx) => ({
@@ -595,12 +596,15 @@ describe('field-guide naturalist species evidence (#5987)', () => {
       ctrl.setTab('species');
       expect(ctrl.getTab()).toBe('species');
 
+      const st = ctrl.getSpeciesEvidenceState?.();
+      expect(st).toBeDefined();
+      if (!st) return;
       const panelHost = makeEl('div') as unknown as HTMLElement;
       renderSpeciesEvidencePanel({
         doc: stubDoc,
         container: panelHost,
-        state: ctrl.getSpeciesEvidenceState(),
-        onSelectSpecies: (k) => ctrl.selectSpecies(k),
+        state: st,
+        onSelectSpecies: (k) => ctrl.selectSpecies?.(k),
       });
       expect((panelHost as unknown as { children: unknown[] }).children.length).toBeGreaterThan(0);
     } finally {

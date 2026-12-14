@@ -33,8 +33,11 @@
 - `styles.ts`: extracted base CSS from `boot.ts` to keep `boot.ts` under legacy LOC ratchet.
 - `entries.ts` & `boot.ts`: added `'species'` tab (`ArrowLeft`/`ArrowRight` reachable) and passive event hooks (`arcward:fauna-guide`, `arcward:audio-soundscape-cue`, `arcward:photo-saved`, `arcward:fauna-call`, `arcward:ecology`).
 - `species-evidence.test.ts` & `field-guide.browser.test.ts`: comprehensive unit & browser verification.
+- `apps/web/src/save-registry/stores.ts`: registered `local('arcward.fieldguide.species-evidence.v1')` under the existing `'field-guide'` `SAVE_SPECS` entry (required by `#5995` `stores.test.ts`).
 
 ## Verification
 
-- `pnpm --filter @arcward/web exec vitest run --project node src/field-guide/`: `3/3` test files, `20/20` tests passed (`species-evidence.test.ts` `6/6`, dense 24-species/192-creature snapshot batch `< 1 ms/batch`).
-- Off-GPU strict check (`env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): pending run on latest commit.
+- `pnpm --filter @arcward/web exec biome check --write src/field-guide/ src/save-registry/stores.ts`: `16` files checked, `0` errors.
+- `pnpm --filter @arcward/web typecheck`: passed (`0` errors, preserving optional `FieldGuideController` extensions for existing test mocks).
+- `pnpm --filter @arcward/web exec vitest run --project node src/save-registry/stores.test.ts src/field-guide/`: `4/4` test files, `24/24` tests passed (`species-evidence.test.ts` `6/6`, `stores.test.ts` `4/4`, `field-guide.test.ts` `10/10`, `experience-entries.test.ts` `4/4`; dense 24-species/192-creature snapshot batch `< 1 ms/batch`).
+- Full off-GPU `pnpm check --strict --browser=none` run recorded on PR `#issuecomment` for the latest commit; Stage-2 Chromium browser verification queued on `[chromium-slot]`.

@@ -2,7 +2,7 @@
 // Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, top-left zero-overlap pill
 // (`top: 12px; left: 388px;`), centered `<dialog>`, collision-free `Alt+Shift+3` (`Digit3`),
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
-import { floorMod, type RingPos } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
   attachFieldGuideAiTranslate,
@@ -100,9 +100,9 @@ export interface FieldGuideController {
   getContext(): FieldGuideContext;
   getLiveDiscoveries(): readonly FieldGuideLiveHighlight[];
   getDiscovered(): readonly FieldGuideMilestoneId[];
-  getSpeciesEvidenceState(): SpeciesEvidenceState;
-  selectSpecies(speciesKey: string): void;
-  recordSpeciesPhoto(opts: {
+  getSpeciesEvidenceState?(): SpeciesEvidenceState;
+  selectSpecies?(speciesKey: string): void;
+  recordSpeciesPhoto?(opts: {
     readonly photoId: string;
     readonly candidates: readonly PhotoFramingSubjectInput[];
     readonly sector?: string;
@@ -111,7 +111,7 @@ export interface FieldGuideController {
     readonly fovDeg?: number;
     readonly aspect?: number;
   }): PhotoObservationResult;
-  updateSpeciesEcology(opts: {
+  updateSpeciesEcology?(opts: {
     readonly seasonQuarter?:
       | 'spring-bloom'
       | 'summer-peak'
