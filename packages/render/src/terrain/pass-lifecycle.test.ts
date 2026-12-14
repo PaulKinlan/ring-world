@@ -21,6 +21,7 @@ import {
 import { SURFACE_INDEX } from './materials/manifest.ts';
 import {
   buildTerrainShaderWgsl,
+  classifyOptionBWindowTile,
   MAX_TERRAIN_DIG_CUTOUTS,
   TERRAIN_HDR_CAP,
   TERRAIN_SHADER_F16_WGSL,
@@ -1068,7 +1069,13 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       queue: { writeBuffer() {}, writeTexture() {} },
     } as unknown as GPUDevice;
 
-    const optionBRing = { ...debugRing(), ends: 'caps' as const, bands: 6 };
+    const optionBRing = {
+      ...debugRing(),
+      circumferenceM: 4096,
+      radiusM: 4096 / (2 * Math.PI),
+      ends: 'caps' as const,
+      bands: 6,
+    };
     const pass = new TerrainPass({
       ringKey: 'oneill-b',
       initialQuality: 'high',
@@ -1078,17 +1085,17 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       surfaceAutoStream: false,
     });
     await pass.init(device, optionBRing);
-    const cam = { ts0: 0, s: 16, u: 16, h: 25 };
+    const cam = { ts0: 7, s: 52, u: 16, h: 230 };
     const selected = selectTiles({
       ring: optionBRing,
       cam,
       yaw: 0,
-      pitch: -0.08,
+      pitch: 0.04,
       fovRad: 1.2,
       aspect: 16 / 9,
       viewportHeight: 1080,
       quality: 'high',
-      refH: 0,
+      refH: 200,
       frustumCull: true,
       maxTiles: 256,
     });
@@ -1110,15 +1117,15 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       frameUniforms: {},
       view: {
         ...emptyViewState(),
-        ts0: 0,
-        s: 16,
+        ts0: 7,
+        s: 52,
         u: 16,
-        h: 25,
+        h: 230,
         yaw: 0,
-        pitch: -0.08,
+        pitch: 0.04,
         fovRad: 1.2,
       },
-      origin: { absS: 16, u: 16, h: 0 },
+      origin: { absS: 500, u: 16, h: 0 },
       ring: optionBRing,
       timeS: 1,
       quality: 'high',
@@ -1130,9 +1137,11 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.encode(ctx);
     const fsSpecs = specCalls.filter((c) => c.entryPoint === 'fs');
+    // Pure-land near tiles (< 164 m) inside the land strip keep TER_HAS_WINDOW_CUTOUT=0 for Early-Z (#6263),
+    // while window-straddling tiles specialize TER_HAS_WINDOW_CUTOUT=1 (#2521).
     expect(
       fsSpecs.some(
-        (c) => c.constants?.TER_HAS_FINE === 1 && c.constants?.TER_HAS_WINDOW_CUTOUT === 1,
+        (c) => c.constants?.TER_HAS_FINE === 1 && c.constants?.TER_HAS_WINDOW_CUTOUT === 0,
       ),
     ).toBe(true);
     expect(
@@ -1641,7 +1650,13 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     // Switching to an Option B ring and coastal/submerged tiles turns on WATER=1, SUPPRESS=1, WINDOW=1.
     specCalls.length = 0;
-    const optionBRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+    const optionBRing = {
+      ...debugRing(),
+      circumferenceM: 1024,
+      radiusM: 1024 / (2 * Math.PI),
+      ends: 'caps' as const,
+      bands: 6,
+    };
     pass.setSurfacesEnabled(true);
     pass.setRing(optionBRing, 'wet-caps');
     const selB = selectTiles({
@@ -1670,9 +1685,25 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     } as unknown as FrameContext;
     pass.prepass(capsCtx, passEnc);
     pass.encode(capsCtx);
-    const vsCaps = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
+    const vsCapsSolid = specCalls.find(
+      (c) =>
+        c.vertexEntry === 'vs' &&
+        c.fragmentEntry === 'fs' &&
+        c.vertexConstants?.TER_HAS_WINDOW_CUTOUT === 0,
+    );
+    const vsCapsCutout = specCalls.find(
+      (c) =>
+        c.vertexEntry === 'vs' &&
+        c.fragmentEntry === 'fs' &&
+        c.vertexConstants?.TER_HAS_WINDOW_CUTOUT === 1,
+    );
     const vsPreCaps = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
-    expect(vsCaps?.vertexConstants).toEqual({
+    expect(vsCapsSolid?.vertexConstants).toEqual({
+      TER_HAS_WATER: 1,
+      TER_HAS_SUPPRESS: 1,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsCapsCutout?.vertexConstants).toEqual({
       TER_HAS_WATER: 1,
       TER_HAS_SUPPRESS: 1,
       TER_HAS_WINDOW_CUTOUT: 1,
@@ -2947,5 +2978,296 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     }
 
     pass.destroy();
+  });
+
+  it('classifies Option B window spans cleanly, culls pure-window tiles, and keeps pure-land tiles on lean prepass + Early-Z (#6263)', async () => {
+    // 20,480 m banded cylinder with 3 band pairs: window span in each 6,826.67 m period is [0.5125, 0.9875].
+    const bandPairs = 3;
+    const C = 20_480;
+    const bandPerM = bandPairs / C;
+    expect(classifyOptionBWindowTile(-1000, 1000, bandPairs, 1707 / C, bandPerM)).toBe(0);
+    // Tile strictly inside window period [0.5125, 0.9875] -> class 2 (pure window cull).
+    expect(classifyOptionBWindowTile(-500, 500, bandPairs, 5000 / C, bandPerM)).toBe(2);
+    // Negative relative span crossing 0.9875 boundary -> class 1 (straddles).
+    expect(classifyOptionBWindowTile(-600, 200, bandPairs, 6750 / C, bandPerM)).toBe(1);
+    // Negative-k window strictly inside [-0.4875, -0.0125] -> class 2.
+    expect(classifyOptionBWindowTile(-250, 250, bandPairs, -1500 / C, bandPerM)).toBe(2);
+
+    const bandedRing = {
+      ...debugRing(),
+      circumferenceM: C,
+      radiusM: C / (2 * Math.PI),
+      widthM: 32_000,
+      rimWallHeightM: C / (2 * Math.PI),
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const { device } = makeMockDevice();
+    const specPipelines: Array<{
+      vertexEntry?: string;
+      entryPoint?: string;
+      constants?: Record<string, number>;
+      vertexConstants?: Record<string, number>;
+    }> = [];
+    const origCreatePipe = device.createRenderPipelineAsync.bind(device);
+    (
+      device as unknown as { createRenderPipelineAsync: typeof origCreatePipe }
+    ).createRenderPipelineAsync = async (desc) => {
+      specPipelines.push({
+        vertexEntry: desc.vertex?.entryPoint,
+        entryPoint: desc.fragment?.entryPoint,
+        constants: desc.fragment?.constants as Record<string, number> | undefined,
+        vertexConstants: desc.vertex?.constants as Record<string, number> | undefined,
+      });
+      return origCreatePipe(desc);
+    };
+    const pass = new TerrainPass({
+      ringKey: 'banded-6263',
+      initialQuality: 'high',
+      detail: false,
+      surfaces: true,
+      frustumCull: true,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, bandedRing);
+
+    const cam = { ts0: 26, s: 43, u: -2000, h: 120 };
+    const selected = selectTiles({
+      ring: bandedRing,
+      cam,
+      yaw: Math.PI * 0.5,
+      pitch: 0.06,
+      fovRad: 0.882,
+      aspect: 16 / 9,
+      viewportHeight: 1440,
+      quality: 'high',
+      refH: 20,
+      frustumCull: true,
+      maxTiles: 512,
+    });
+    for (const s of selected) {
+      pass.preloadTile(generateSyntheticTile(bandedRing, 'banded-6263', s.key));
+    }
+
+    let drawnInstances = 0;
+    const preDraws: Array<{ indexCount: number; instanceCount: number }> = [];
+    const colorDraws: Array<{ indexCount: number; instanceCount: number }> = [];
+    const makeEnc = (out: Array<{ indexCount: number; instanceCount: number }>) =>
+      ({
+        setPipeline() {},
+        setBindGroup() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        drawIndexed(indexCount: number, instanceCount = 1) {
+          out.push({ indexCount, instanceCount });
+          drawnInstances += instanceCount;
+        },
+        end() {},
+      }) as unknown as GPURenderPassEncoder;
+
+    const ctx = {
+      encoder: {
+        beginRenderPass: () => makeEnc(colorDraws),
+        copyTextureToTexture() {},
+      },
+      colorView: {},
+      depthView: {},
+      frameUniforms: {},
+      view: {
+        ...emptyViewState(),
+        ts0: cam.ts0,
+        s: cam.s,
+        u: cam.u,
+        h: cam.h,
+        yaw: Math.PI * 0.5,
+        pitch: 0.06,
+        fovRad: 0.882,
+      },
+      origin: { absS: 1707, u: cam.u, h: 0 },
+      ring: bandedRing,
+      timeS: 1,
+      quality: 'high',
+      width: 2560,
+      height: 1440,
+      frameSeq: 1,
+      prepassRan: true,
+    } as unknown as FrameContext;
+
+    pass.prepass(ctx, makeEnc(preDraws));
+    await pass.waitForPendingPipelines();
+    preDraws.length = 0;
+    colorDraws.length = 0;
+    drawnInstances = 0;
+
+    pass.prepass({ ...ctx, frameSeq: 2 } as unknown as FrameContext, makeEnc(preDraws));
+    pass.encode({ ...ctx, frameSeq: 2 } as unknown as FrameContext);
+
+    // Pure-window tiles strictly inside (0.5125, 0.9875) were culled before drawIndexed.
+    const totalPreInstances = preDraws.reduce((acc, d) => acc + d.instanceCount, 0);
+    const totalColorInstances = colorDraws.reduce((acc, d) => acc + d.instanceCount, 0);
+    expect(totalPreInstances).toBe(totalColorInstances);
+    expect(totalColorInstances).toBeGreaterThan(0);
+    expect(totalColorInstances).toBeLessThan(selected.length);
+    expect(drawnInstances).toBe(totalPreInstances + totalColorInstances);
+
+    // Solid near/far tiles use Lean prepass (0 window cutout) & Early-Z color, while high-quality
+    // L3 switches to 33x33 (6,912 indices) and L4+ switches to 17x17 (1,920 indices).
+    expect(specPipelines.some((p) => p.entryPoint === 'fsPrepassLean')).toBe(true);
+    expect(specPipelines.some((p) => p.entryPoint === 'fsPrepassFarLean')).toBe(true);
+    expect(
+      specPipelines.some(
+        (p) => p.entryPoint === 'fsPrepassFar' && p.constants?.TER_HAS_WINDOW_CUTOUT === 1,
+      ),
+    ).toBe(true);
+    expect(
+      specPipelines.some(
+        (p) => p.entryPoint === 'fsSurfacesFar' && p.constants?.TER_HAS_WINDOW_CUTOUT === 0,
+      ),
+    ).toBe(true);
+    expect(colorDraws.some((d) => d.indexCount === 6_912)).toBe(true);
+    expect(colorDraws.some((d) => d.indexCount === 1_920)).toBe(true);
+
+    pass.destroy();
+  });
+
+  it('emits 1D-edge height fast-paths, low-quality canopy grad cutoff, and early fsSurfacesFar window discard (#6263)', () => {
+    const wgsl = buildTerrainShaderWgsl(false);
+    expect(wgsl).toContain('if (by == 0.0)');
+    expect(wgsl).toContain('if (bx == 0.0)');
+    expect(wgsl).toContain('if (v == 0.0)');
+    expect(wgsl).toContain('if (u == 0.0)');
+    expect(wgsl).toContain('bumpFade = sm_f(1.0 - smoothstep(700.0, 1200.0, d));');
+    const farAnchorIdx = wgsl.indexOf('fn fsSurfacesFar(in: VOut) -> @location(0) vec4<f32> {');
+    const fsAnchorIdx = wgsl.indexOf('fn fs(in: VOut) -> @location(0) vec4<f32> {');
+    const fsSection = wgsl.slice(fsAnchorIdx, farAnchorIdx);
+    const fsDiscardIdx = fsSection.indexOf('if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0)');
+    expect(fsDiscardIdx).toBeGreaterThan(fsSection.indexOf('if (TER_HAS_TRIPLANAR)'));
+    expect(fsDiscardIdx).toBeLessThan(fsSection.indexOf('evaluateTerrainSurfaceGrad('));
+    const farSection = wgsl.slice(farAnchorIdx);
+    const farDiscardIdx = farSection.indexOf(
+      'if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0)',
+    );
+    const farEvalIdx = farSection.indexOf('evaluateTerrainSurfaceFar(');
+    expect(farDiscardIdx).toBeGreaterThan(-1);
+    expect(farDiscardIdx).toBeLessThan(farEvalIdx);
+  });
+
+  it('uses L2 coarse (33x33) on capped cylinders and L3 far-coarse (17x17) on low while keeping open rings full-res at L2 (#6263)', async () => {
+    const { device } = makeMockDevice();
+    const C = 20_480;
+    const hN = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mN = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const runDraws = async (ends: 'caps' | undefined, quality: 'low' | 'high') => {
+      const ring = {
+        ...debugRing(),
+        circumferenceM: C,
+        radiusM: C / (2 * Math.PI),
+        widthM: 32_000,
+        rimWallHeightM: C / (2 * Math.PI),
+        ends,
+        bands: 0,
+      };
+      const ringKey = `coarse-${ends}-${quality}`;
+      const pass = new TerrainPass({
+        ringKey,
+        initialQuality: quality,
+        detail: false,
+        surfaces: true,
+        frustumCull: true,
+        surfaceAutoStream: false,
+      });
+      await pass.init(device, ring);
+      const cam = { ts0: 26, s: 43, u: -2000, h: 280 };
+      const selected = selectTiles({
+        ring,
+        cam,
+        yaw: Math.PI * 0.5,
+        pitch: 0.02,
+        fovRad: 0.882,
+        aspect: 16 / 9,
+        viewportHeight: quality === 'high' ? 1440 : 810,
+        quality,
+        refH: 20,
+        frustumCull: true,
+        maxTiles: 160,
+      });
+      for (const s of selected) {
+        pass.preloadTile({
+          key: s.key,
+          ringKey,
+          heights: new Float32Array(hN).fill(20),
+          material: new Uint8Array(mN).fill(2),
+          minH: 20,
+          maxH: 20,
+        });
+      }
+      const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+      const makeEnc = () =>
+        ({
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed(indexCount: number, instanceCount = 1) {
+            draws.push({ indexCount, instanceCount });
+          },
+          end() {},
+        }) as unknown as GPURenderPassEncoder;
+      const ctx = {
+        encoder: { beginRenderPass: makeEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: cam.ts0,
+          s: cam.s,
+          u: cam.u,
+          h: cam.h,
+          yaw: Math.PI * 0.5,
+          pitch: 0.02,
+          fovRad: 0.882,
+        },
+        origin: { absS: 1707, u: cam.u, h: 0 },
+        ring,
+        timeS: 1,
+        quality,
+        width: quality === 'high' ? 2560 : 1440,
+        height: quality === 'high' ? 1440 : 810,
+        frameSeq: 1,
+        prepassRan: true,
+      } as unknown as FrameContext;
+      pass.prepass(ctx, makeEnc());
+      pass.encode(ctx);
+      await pass.waitForPendingPipelines();
+      draws.length = 0;
+      const ctx2 = { ...ctx, frameSeq: 2 } as unknown as FrameContext;
+      pass.prepass(ctx2, makeEnc());
+      pass.encode(ctx2);
+      pass.destroy();
+      return { draws, selected };
+    };
+
+    // Closed cylinder: L2 switches to 33x33 (6,912) even on high; L3 switches to 17x17 (1,920)
+    // on low; open ring on high retains 65x65 (26,112) through L2.
+    const capsHigh = await runDraws('caps', 'high');
+    expect(capsHigh.selected.some((s) => s.key.level === 2)).toBe(true);
+    expect(capsHigh.draws.map((d) => d.indexCount)).toContain(6_912);
+
+    const capsLow = await runDraws('caps', 'low');
+    expect(capsLow.selected.some((s) => s.key.level === 2)).toBe(true);
+    expect(capsLow.selected.some((s) => s.key.level >= 3)).toBe(true);
+    expect(capsLow.draws.some((d) => d.indexCount === 6_912)).toBe(true);
+    expect(capsLow.draws.some((d) => d.indexCount === 1_920)).toBe(true);
+
+    const openHigh = await runDraws(undefined, 'high');
+    const l2OpenCount = openHigh.selected.filter((s) => s.key.level === 2).length;
+    expect(l2OpenCount).toBeGreaterThan(0);
+    // Color pass (second half of total draws when all prepass+color run) plus prepass both use
+    // 26,112 on L0..L2 for open high vs L0..L1 for caps high.
+    const sum26k = (d: Array<{ indexCount: number; instanceCount: number }>) =>
+      d.filter((x) => x.indexCount === 26_112).reduce((acc, x) => acc + x.instanceCount, 0);
+    expect(sum26k(openHigh.draws)).toBeGreaterThan(sum26k(capsHigh.draws));
   });
 });
