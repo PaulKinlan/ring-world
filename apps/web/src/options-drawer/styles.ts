@@ -1,6 +1,9 @@
 // Extracted stylesheet for the Unified In-Game Options & Flag Graduation Drawer (`boot.ts`).
+// `.aw-opt-trigger` rules exclude `#arcward-ui *` via zero-specificity `:where(...)` so the base
+// `@arcward/ui` Options button keeps its own layout (preserving `#aw-hud-dock > *` specificity)
+// and is hidden cleanly whenever `options-drawer` mounts its own trigger (#6030).
 export const OPTIONS_DRAWER_CSS = `
-.aw-opt-trigger {
+.aw-opt-trigger:where(:not(#arcward-ui *)) {
   position: fixed;
   top: max(14px, env(safe-area-inset-top, 0px));
   left: calc(50% + 172px);
@@ -20,32 +23,39 @@ export const OPTIONS_DRAWER_CSS = `
   cursor: pointer;
   pointer-events: auto;
 }
-html:not(:has(.aw-cg-trigger)) .aw-opt-trigger {
+html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
   left: calc(50% + 132px);
 }
 @media (max-width: 980px) {
-  .aw-opt-trigger,
-  html:not(:has(.aw-cg-trigger)) .aw-opt-trigger {
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
+  html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
     top: auto;
     left: auto;
     right: 14px;
     bottom: 56px;
   }
 }
-.aw-opt-trigger:hover:not(:disabled) {
+.aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled) {
   background: #1b2840;
   background-color: #1b2840;
   border-color: #baefff;
 }
-.aw-opt-trigger:focus-visible,
+.aw-opt-trigger:where(:not(#arcward-ui *)):focus-visible,
 dialog.aw-opt-dialog button:focus-visible,
 dialog.aw-opt-dialog input:focus-visible {
   outline: 2px solid #ffc872;
   outline-offset: 2px;
 }
-.aw-opt-trigger[hidden],
+.aw-opt-trigger:where(:not(#arcward-ui *))[hidden],
 dialog.aw-opt-dialog [hidden] {
   display: none;
+}
+html:has(button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]) #arcward-ui .aw-panel.aw-p-options {
+  display: none;
+  pointer-events: none;
+}
+html:has(button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]) .aw-ui {
+  --aw-rh-options: 0px;
 }
 html.aw-clean .aw-opt-trigger,
 body.aw-clean .aw-opt-trigger,
@@ -423,7 +433,7 @@ dialog.aw-opt-dialog::backdrop {
   }
 }
 @supports (text-box: trim-both cap alphabetic) {
-  .aw-opt-trigger,
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
   .aw-opt-btn,
   .aw-opt-tab,
   .aw-opt-close,
@@ -438,7 +448,7 @@ dialog.aw-opt-dialog::backdrop {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .aw-opt-trigger,
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
   dialog.aw-opt-dialog,
   dialog.aw-opt-dialog * {
     transition: none;
@@ -510,8 +520,8 @@ dialog.aw-opt-dialog::backdrop {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-  .aw-opt-trigger,
-  .aw-opt-trigger:hover:not(:disabled),
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
+  .aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled),
   .aw-opt-btn,
   .aw-opt-tab,
   .aw-opt-close,
@@ -524,8 +534,8 @@ dialog.aw-opt-dialog::backdrop {
     border: 1px solid ButtonText;
     box-shadow: none;
   }
-  .aw-opt-trigger[aria-expanded="true"],
-  .aw-opt-trigger[aria-expanded="true"]:hover:not(:disabled),
+  .aw-opt-trigger:where(:not(#arcward-ui *))[aria-expanded="true"],
+  .aw-opt-trigger:where(:not(#arcward-ui *))[aria-expanded="true"]:hover:not(:disabled),
   .aw-opt-btn[aria-pressed="true"],
   .aw-opt-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-opt-tab[aria-selected="true"],
@@ -534,7 +544,7 @@ dialog.aw-opt-dialog::backdrop {
     color: HighlightText;
     border: 2px solid Highlight;
   }
-  .aw-opt-trigger:disabled,
+  .aw-opt-trigger:where(:not(#arcward-ui *)):disabled,
   .aw-opt-btn:disabled,
   .aw-opt-tab:disabled,
   .aw-opt-close:disabled {
@@ -548,7 +558,7 @@ dialog.aw-opt-dialog::backdrop {
     color: FieldText;
     border: 1px solid FieldText;
   }
-  .aw-opt-trigger:focus-visible,
+  .aw-opt-trigger:where(:not(#arcward-ui *)):focus-visible,
   dialog.aw-opt-dialog button:focus-visible,
   dialog.aw-opt-dialog input:focus-visible {
     outline: 2px solid Highlight;
