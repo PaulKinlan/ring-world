@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-14
 - **Author:** `[antigravity gemini-flash-next]`
-- **Task:** [sim-survival-camps](file:///Users/paulkinlan/.gemini/jetski/worktrees/6c5bdb62-7fe9-44da-98ff-df0b49ec2b41/swarm-render-sky-eb4ac455/docs/tasks/sim-survival-camps.md) (`Closes #5962`)
+- **Task:** [sim-survival-camps](../tasks/sim-survival-camps.md) (`Closes #5962`)
 - **Branch:** `antigravity/feat-5962-sim-survival-camps`
 
 ## What Was Built
