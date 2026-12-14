@@ -48,7 +48,7 @@ export interface ApplyDigOptions extends DigEditAuthorOptions {
   readonly maxReachM?: number;
   /** Skip edit cadence throttling (useful for replay/programmatic tests). */
   readonly ignoreCadence?: boolean;
-  /** Include 6 face-adjacent ghost-apron neighbour chunks in dirty notifications (default true). */
+  /** Include face, edge and corner ghost-apron neighbour chunks in dirty notifications (default true). */
   readonly includeGhostNeighbours?: boolean;
 }
 

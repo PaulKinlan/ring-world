@@ -2,6 +2,7 @@
 // Public entry point. Other packages may import only from here.
 export {
   CLASS_ATMOSPHERE_FLAG,
+  parseTerrainVersionParam,
   type RingSpecOptions,
   type RingSpecResult,
   ringSpecFromName,

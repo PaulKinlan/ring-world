@@ -114,6 +114,10 @@ function findStaticValueImports(source: string): string[] {
   for (const match of stripped.matchAll(fromRe)) {
     const clause = match[1]?.trim() ?? '';
     const spec = match[2] ?? '';
+    // Vite `?worker&url` imports emit only a compiled worker URL string, never eager code.
+    if (/[?&]worker&url(?:&|$)/.test(spec)) {
+      continue;
+    }
     // Skip named imports/re-exports where every individual binding is explicitly `type Foo`.
     if (clause.startsWith('{') && clause.endsWith('}')) {
       const bindings = clause
