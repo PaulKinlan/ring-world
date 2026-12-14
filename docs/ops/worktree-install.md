@@ -21,11 +21,17 @@ node tools/check/src/gvs-install.ts --isolated --offline --frozen-lockfile
 
 # Updating pnpm-lock.yaml in a dependency PR without waiting on other worktrees
 node tools/check/src/gvs-install.ts --isolated --no-frozen-lockfile
+
+# Running an arbitrary standalone package/Vitest command under the shared GVS reader lock (#6206)
+node tools/check/src/gvs-install.ts --read -- pnpm --filter @arcward/web exec vitest run src/shared-edits/player-tools.browser.test.ts
 ```
 
 ### How coordination works
 
-1. **Readers (`pnpm check`):** `tools/check/src/run-check.ts` registers a private `gvs-reader-<token>-0.lock` marker under `gvs-install-gate` inside `ARCWARD_CHECK_SLOT_DIR` before Phase 2a/2b and releases it on exit. Multiple worktrees running `pnpm check` continue running concurrently with zero reader-vs-reader contention.
+1. **Readers (`pnpm check`, `pnpm test*`, `pnpm build`, Vitest browser runs, and `--read`):**
+   - `tools/check/src/run-check.ts`, `tools/check/src/dag/runner.ts` (`pnpm test`, `pnpm test:node`, `pnpm test:browser`, `pnpm build`, `pnpm golden:update`), and `node tools/check/src/gvs-install.ts --read -- <cmd...>` register a private `gvs-reader-<token>-0.lock` marker under `gvs-install-gate` inside `ARCWARD_CHECK_SLOT_DIR` and pass `ARCWARD_GVS_READER_HELD=1` to child processes.
+   - Direct Vitest browser runs (`pnpm --filter @arcward/web exec vitest run ...`) also automatically acquire the same `gvs-reader-<token>-0.lock` inside `@arcward/testkit`'s `resilientPlaywright` provider before importing `playwright` (retrying transient mid-relink misses if needed) and release it when the browser provider closes (#6206).
+   - Multiple worktrees running checks or tests continue running concurrently with zero reader-vs-reader contention.
 2. **Shared GVS writers (direct installs or `--shared` / wrapper default in persistent worktrees):** The wrapper sets `ARCWARD_GVS_WRITER_HELD=1` for its child so the hook does not wait on its parent. In either path `tools/check/src/gvs-install.ts` acquires `gvs-install-gate` exclusively, drains all active `gvs-reader-*` markers (automatically reclaiming dead PIDs or expired leases), and runs `pnpm install` without racing any active check or concurrent install.
 3. **Isolated writers (`--isolated`, `CI=true`, `ARCWARD_INSTALL_ISOLATED=1`, or any checkout under `os.tmpdir()`):** Passes `--config.enable-global-virtual-store=false` (and `CI=true` unless `--no-frozen-lockfile` / `--frozen-lockfile=false` is requested) so `pnpm` writes only to that checkout's local `node_modules/.pnpm` and never mutates the host `<storeDir>/links` directory — zero cross-worktree wait required.
 
