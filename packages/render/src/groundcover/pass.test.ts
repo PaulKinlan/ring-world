@@ -1546,4 +1546,132 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
       );
     }
   });
+
+  it('uses C1 cleavage, soft radial floor, and exact bottom-flattened analytical normals in rock WGSL (#6245)', () => {
+    expect(rockWgsl).toContain('sqrt(u3 * u3 + 0.015)');
+    expect(rockWgsl).toContain('let dRadialDRaw =');
+    expect(rockWgsl).toContain('let fzDot = fz + dir.z * (-0.48 * dFlatDz);');
+    expect(rockWgsl).toContain('let nLocalRaw = cross(dp1, dp2);');
+    expect(rockWgsl).not.toContain('select(-1.0, 1.0, u3 >= 0.0)');
+
+    // Verify exact agreement between the analytical surface normal formula and central finite
+    // differences across the sphere (including u3 ≈ 0 cleavage and bottomFlatten transition).
+    const evalLocal = (dir: [number, number, number], seed: number) => {
+      const dot3 = (a: [number, number, number], b: [number, number, number]) =>
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const cross3 = (
+        a: [number, number, number],
+        b: [number, number, number],
+      ): [number, number, number] => [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+      ];
+      const norm3 = (v: [number, number, number]): [number, number, number] => {
+        const l = Math.hypot(v[0], v[1], v[2]);
+        return [v[0] / l, v[1] / l, v[2] / l];
+      };
+      const d1 = norm3([0.6, -0.4, 0.45]);
+      const d2 = norm3([-0.5, 0.55, 0.4]);
+      const d3 = norm3([0.5, 0.35, -0.45]);
+      const p1 = (seed * 1.37) % 6.28318530718;
+      const p2 = (seed * 2.91) % 6.28318530718;
+      const p3 = (seed * 4.13) % 6.28318530718;
+      const a1 = dot3(dir, d1) * 3.1 + p1;
+      const a2 = dot3(dir, d2) * 4.4 + p2;
+      const u3 = dot3(dir, d3) + 0.15 * Math.sin(p3);
+      const cleave = Math.sqrt(u3 * u3 + 0.015);
+      const rawRadial = 0.92 + 0.2 * Math.sin(a1) + 0.14 * Math.cos(a2) - 0.18 * cleave;
+      const dMin = rawRadial - 0.58;
+      const rootMin = Math.sqrt(dMin * dMin + 0.0036);
+      const softMin = 0.58 + 0.5 * (dMin + rootMin);
+      const radial = Math.min(1.28, softMin);
+      const dRadialDRaw = softMin < 1.28 ? 0.5 * (1 + dMin / rootMin) : 0;
+
+      const tFlat = Math.max(0, Math.min(1, (-dir[2] - 0.1) / 0.8));
+      const bf = tFlat * tFlat * (3 - 2 * tFlat);
+      const fz = 1 - 0.48 * bf;
+      const dFlatDz = tFlat > 0 && tFlat < 1 ? (-6 * tFlat * (1 - tFlat)) / 0.8 : 0;
+      const fzDot = fz + dir[2] * (-0.48 * dFlatDz);
+
+      const p: [number, number, number] = [radial * dir[0], radial * dir[1], radial * dir[2] * fz];
+      const c1 = 0.2 * 3.1 * Math.cos(a1) * dRadialDRaw;
+      const c2 = -0.14 * 4.4 * Math.sin(a2) * dRadialDRaw;
+      const c3 = -0.18 * (u3 / cleave) * dRadialDRaw;
+      const gRaw: [number, number, number] = [
+        d1[0] * c1 + d2[0] * c2 + d3[0] * c3,
+        d1[1] * c1 + d2[1] * c2 + d3[1] * c3,
+        d1[2] * c1 + d2[2] * c2 + d3[2] * c3,
+      ];
+      const gDot = dot3(gRaw, dir);
+      const gTan: [number, number, number] = [
+        gRaw[0] - dir[0] * gDot,
+        gRaw[1] - dir[1] * gDot,
+        gRaw[2] - dir[2] * gDot,
+      ];
+      const ref: [number, number, number] = Math.abs(dir[2]) > 0.9 ? [1, 0, 0] : [0, 0, 1];
+      const e1 = norm3(cross3(ref, dir));
+      const e2 = cross3(dir, e1);
+      const pDir: [number, number, number] = [dir[0], dir[1], dir[2] * fz];
+      const dr1 = dot3(gTan, e1);
+      const dr2 = dot3(gTan, e2);
+      const dp1: [number, number, number] = [
+        dr1 * pDir[0] + radial * e1[0],
+        dr1 * pDir[1] + radial * e1[1],
+        dr1 * pDir[2] + radial * e1[2] * fzDot,
+      ];
+      const dp2: [number, number, number] = [
+        dr2 * pDir[0] + radial * e2[0],
+        dr2 * pDir[1] + radial * e2[1],
+        dr2 * pDir[2] + radial * e2[2] * fzDot,
+      ];
+      return { p, n: norm3(cross3(dp1, dp2)), e1, e2, fzDot };
+    };
+
+    const norm3 = (v: [number, number, number]): [number, number, number] => {
+      const l = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / l, v[1] / l, v[2] / l];
+    };
+    const eps = 1e-5;
+    for (let i = 0; i < 64; i++) {
+      const z = -1 + (2 * i) / 63;
+      const phi = i * 2.39996;
+      const rxy = Math.sqrt(Math.max(0, 1 - z * z));
+      const dir: [number, number, number] = [rxy * Math.cos(phi), rxy * Math.sin(phi), z];
+      const res = evalLocal(dir, i);
+      expect(res.fzDot).toBeGreaterThan(0.1);
+      const p1p = evalLocal(
+        norm3([dir[0] + eps * res.e1[0], dir[1] + eps * res.e1[1], dir[2] + eps * res.e1[2]]),
+        i,
+      ).p;
+      const p1m = evalLocal(
+        norm3([dir[0] - eps * res.e1[0], dir[1] - eps * res.e1[1], dir[2] - eps * res.e1[2]]),
+        i,
+      ).p;
+      const p2p = evalLocal(
+        norm3([dir[0] + eps * res.e2[0], dir[1] + eps * res.e2[1], dir[2] + eps * res.e2[2]]),
+        i,
+      ).p;
+      const p2m = evalLocal(
+        norm3([dir[0] - eps * res.e2[0], dir[1] - eps * res.e2[1], dir[2] - eps * res.e2[2]]),
+        i,
+      ).p;
+      const t1 = [
+        (p1p[0] - p1m[0]) / (2 * eps),
+        (p1p[1] - p1m[1]) / (2 * eps),
+        (p1p[2] - p1m[2]) / (2 * eps),
+      ];
+      const t2 = [
+        (p2p[0] - p2m[0]) / (2 * eps),
+        (p2p[1] - p2m[1]) / (2 * eps),
+        (p2p[2] - p2m[2]) / (2 * eps),
+      ];
+      const nf = norm3([
+        (t1[1] ?? 0) * (t2[2] ?? 0) - (t1[2] ?? 0) * (t2[1] ?? 0),
+        (t1[2] ?? 0) * (t2[0] ?? 0) - (t1[0] ?? 0) * (t2[2] ?? 0),
+        (t1[0] ?? 0) * (t2[1] ?? 0) - (t1[1] ?? 0) * (t2[0] ?? 0),
+      ]);
+      expect(Math.hypot(res.n[0] - nf[0], res.n[1] - nf[1], res.n[2] - nf[2])).toBeLessThan(1e-7);
+    }
+  });
 });

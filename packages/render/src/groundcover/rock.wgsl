@@ -97,7 +97,7 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
   let p2 = rockHashToUnit(h2) * ROCK_TAU;
   let p3 = rockHashToUnit(h3) * ROCK_TAU;
 
-  // Deterministic 3-plane harmonic sculpting gives each boulder unique chiseled facets.
+  // Deterministic 3-plane C1 harmonic sculpting gives each boulder organic ridges without normal seams.
   let rawD1 = vec3<f32>(rockHashToUnit(h1 >> 4u) - 0.5, rockHashToUnit(h2 >> 4u) - 0.5, 0.45);
   let rawD2 = vec3<f32>(rockHashToUnit(h3 >> 4u) - 0.5, 0.55, rockHashToUnit(h4 >> 4u) - 0.5);
   let rawD3 = vec3<f32>(0.5, rockHashToUnit(h1 >> 8u) - 0.5, rockHashToUnit(h3 >> 8u) - 0.5);
@@ -112,22 +112,40 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
   let u3 = dot(dir, d3) + 0.15 * sin(p3);
   let ridge1 = sin(a1);
   let ridge2 = cos(a2);
-  let cleave = abs(u3);
-  let radial = clamp(0.92 + 0.20 * ridge1 + 0.14 * ridge2 - 0.18 * cleave, 0.58, 1.28);
+  let cleave = sqrt(u3 * u3 + 0.015);
+  let rawRadial = 0.92 + 0.20 * ridge1 + 0.14 * ridge2 - 0.18 * cleave;
+  let dMin = rawRadial - 0.58;
+  let rootMin = sqrt(dMin * dMin + 0.0036);
+  let softMin = 0.58 + 0.5 * (dMin + rootMin);
+  let radial = min(1.28, softMin);
+  let dRadialDRaw = select(0.0, 0.5 * (1.0 + dMin / rootMin), softMin < 1.28);
 
-  // Analytical tangent-plane gradient of the 3 sculpting planes for crisp chiseled stone facets
+  // Analytical tangent-plane surface normal including C1 soft-clamp and underside flattening
   // with zero screen-space dpdx/dpdy quad artifacts under Prepass depthCompare: 'equal'.
-  let gRaw =
+  let gRaw = (
     d1 * (0.20 * 3.1 * cos(a1)) -
     d2 * (0.14 * 4.4 * sin(a2)) -
-    d3 * (0.18 * select(-1.0, 1.0, u3 >= 0.0));
+    d3 * (0.18 * (u3 / cleave))
+  ) * dRadialDRaw;
   let gTan = gRaw - dir * dot(gRaw, dir);
-  let rawSculpted = dir - gTan * 0.65;
-  let sculptedDir = rawSculpted * inverseSqrt(max(dot(rawSculpted, rawSculpted), 1e-8));
 
-  var p = dir * radial;
-  // Flatten the underside slightly so fieldstones & boulders seat cleanly into hillsides.
-  p.z = mix(p.z, p.z * 0.48, bottomFlatten);
+  // Flatten the underside smoothly so fieldstones & boulders seat cleanly without normal mismatch.
+  let fz = 1.0 - 0.48 * bottomFlatten;
+  let tFlat = clamp((-dir.z - 0.1) * (1.0 / 0.8), 0.0, 1.0);
+  let dFlatDz = select(0.0, -6.0 * tFlat * (1.0 - tFlat) * (1.0 / 0.8), tFlat > 0.0 && tFlat < 1.0);
+  let fzDot = fz + dir.z * (-0.48 * dFlatDz);
+
+  let refAxis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.z) > 0.9);
+  let e1Raw = cross(refAxis, dir);
+  let e1 = e1Raw * inverseSqrt(max(dot(e1Raw, e1Raw), 1e-8));
+  let e2 = cross(dir, e1);
+  let pDir = vec3<f32>(dir.x, dir.y, dir.z * fz);
+  let dp1 = dot(gTan, e1) * pDir + radial * vec3<f32>(e1.x, e1.y, e1.z * fzDot);
+  let dp2 = dot(gTan, e2) * pDir + radial * vec3<f32>(e2.x, e2.y, e2.z * fzDot);
+  let nLocalRaw = cross(dp1, dp2);
+  let sculptedDir = nLocalRaw * inverseSqrt(max(dot(nLocalRaw, nLocalRaw), 1e-12));
+
+  let p = vec3<f32>(dir.x * radial, dir.y * radial, dir.z * radial * fz);
 
   let scaleVec = vec3<f32>(radiusM * stretchXY, radiusM / max(stretchXY, 0.5), radiusM * flattenZ);
   let sp = p * scaleVec;
