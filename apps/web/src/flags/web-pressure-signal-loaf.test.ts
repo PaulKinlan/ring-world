@@ -249,7 +249,7 @@ describe('web-pressure-signal chunk LoAF elimination (#6241)', () => {
     expect(getCtx).not.toHaveBeenCalled();
   });
 
-  it('prunes outer modelSitesFor tiles and featuresNear with exact branch-and-bound while keeping fallback equivalence', () => {
+  it('prunes outer modelSitesFor tiles and featuresNear with exact branch-and-bound while keeping fallback equivalence', async () => {
     registerAllWorldGenerators();
     for (const ringClass of ['small', 'great'] as const) {
       const { spec } = ringSpecFromName('amber-reach', { ringClass });
@@ -257,7 +257,7 @@ describe('web-pressure-signal chunk LoAF elimination (#6241)', () => {
       const ctx = ringContext(spec);
       const targetCold = pickFirstLightTarget(spec, ctx, pos, 1_800);
       let targetWarm: ReturnType<typeof pickFirstLightTarget> = null;
-      const m = measureBudget(
+      const m = await measureBudget(
         () => {
           targetWarm = pickFirstLightTarget(spec, ctx, pos, 1_800);
         },
