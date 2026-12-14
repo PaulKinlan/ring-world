@@ -175,7 +175,8 @@ export function goldenLinks(): string[] {
       out.push(...ringLinks(name, presetQuery(name, preset), rng).slice(0, 5));
     }
   }
-  //    Closed ends on the default generator, and a bare `ends=caps`.
+  //    Closed ends with no generator named (the cylinder default from the strips, task
+  //    ringspec-capped-link-defaults), and a bare `ends=caps`.
   for (const name of namesFor('caps-default', 1)) {
     out.push(...ringLinks(name, { class: 'bishop', ends: 'caps', bands: '2' }, rng).slice(0, 3));
     out.push(...ringLinks(`${name}-bare`, { ends: 'caps' }, rng).slice(0, 2));

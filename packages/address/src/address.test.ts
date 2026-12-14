@@ -258,6 +258,14 @@ describe('overrides', () => {
       }),
     ).toBe('/r/amber-hollow');
 
+    // On a closed cylinder an omitted generator means the cylinder default, so an explicit
+    // ring-v1 round-trips there (task ringspec-capped-link-defaults).
+    const cappedRingV1 = ok('/r/glasshouse?ends=caps&bands=6&generator=ring-v1');
+    expect(cappedRingV1.overrides).toEqual({ ends: 'caps', bands: 6, generator: 'ring-v1' });
+    expect(formatAddress(cappedRingV1)).toBe('/r/glasshouse?ends=caps&bands=6&generator=ring-v1');
+    expect(ok(formatAddress(cappedRingV1))).toEqual(cappedRingV1);
+    expect(ok('/r/glasshouse?ends=caps&bands=6').overrides.generator).toBeUndefined();
+
     for (const bad of [
       '',
       '1gen',

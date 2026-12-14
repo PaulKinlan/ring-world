@@ -18,6 +18,14 @@
 - Worldgen experience golden for the capped Option B case: digest only (count and kinds unchanged),
   because the capped spec now takes the built light.
 
+- `@arcward/address` (the `generator=` parameter from #5971): `generator=ring-v1` is parsed and
+  formatted on capped links, dropped as redundant only on open rings.
+- Golden links (`packages/address/src/golden/links-1-dev.json`, `pnpm gen-release snapshot`):
+  49 of 270 samples change, all closed cylinders, and only their `ringKey` (the spec now carries
+  `lightSources`, and the two bare `ends=caps` cases also take the cylinder generator). Every
+  place, sector and link string is unchanged. Allowed before launch (decision
+  `2026-12-13-launch-keeps-todays-worlds`; the fixture is a snapshot until release 1).
+
 ## Review point fixed (PR 5946, Codex)
 
 Before: an explicit `?gen=ring-v1` capped link lost `gen=` when the page rewrote the URL, and the
