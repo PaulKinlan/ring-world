@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "clay",
+  "kind": "material",
+  "weightKg": 1.1,
+  "maxStack": 24,
+  "ladderStep": 1,
+  "note": "Dug clay or wet loam for flasks, seals, and stonework."
+}

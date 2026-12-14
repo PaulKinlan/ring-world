@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "station-repair-kit",
+  "kind": "gear",
+  "weightKg": 3.2,
+  "maxStack": 2,
+  "ladderStep": 5,
+  "note": "Salvage assembly used to bring an offline transit station back online (S4)."
+}

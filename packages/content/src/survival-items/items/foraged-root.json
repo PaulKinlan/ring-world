@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "foraged-root",
+  "kind": "food",
+  "weightKg": 0.35,
+  "maxStack": 12,
+  "ladderStep": 1,
+  "edibilityPart": "root",
+  "nutrition": 28,
+  "hydration": 4,
+  "note": "Generic native root or tuber part; actual safety and yield come from ring edibility."
+}
