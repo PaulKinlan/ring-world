@@ -38,6 +38,7 @@ export const flag = SURVIVAL_CUES_FLAG;
 export const SURVIVAL_CUES_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, survivalCuesBodyWgsl);
 
 // Numeric WebGPU spec bitflags so headless Node tests never depend on DOM globals.
+const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
@@ -192,7 +193,11 @@ export class SurvivalCuesPass implements RenderPass {
       label: SURVIVAL_CUES_PASS_NAME,
       entries: [
         { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
       ],
     });
     const pipelineLayout = device.createPipelineLayout({

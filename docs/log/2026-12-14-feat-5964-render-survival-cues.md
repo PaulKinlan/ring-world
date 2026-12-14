@@ -20,15 +20,16 @@
 ## 2. Verification & Budgets
 
 - **Optimizations Applied on Metal 3:**
-  - Replaced full-screen triangle `draw(3)` with a zero-overlap 4-strip border ring `draw(24)` outside `[-0.45, +0.45]` (exact zero-alpha center region), eliminated fragment divisions via direct premultiplied Porter-Duff compositing and linear/sRGB output selection, vectorized 4-corner hash noise (`scValueNoise`), and added crisp crystal facets without adding a 2nd multi-corner noise lookup on laptop.
-- **Real Apple Metal 3 Hardware Check (`pass.browser.test.ts`, `ARCWARD_BROWSER_WORKERS=1`, `0` WebGPU validation errors):**
-  - `laptop 1920x1080` (`quality: 'low'`): **`p50 = 0.1489 ms`**, `p95 = 0.1565 ms` (`n = 12`, **under `0.15 ms` budget**, Rule-9 cap `1.50 ms`).
-  - `hero 2560x1440` (`quality: 'high'`): **`p50 = 0.2557 ms`**, `p95 = 0.2583 ms` (`n = 12`, target `0.25 ms` coalesced / Rule-9 cap `2.50 ms`).
+  - Replaced full-screen triangle `draw(3)` with a zero-overlap 4-strip border ring `draw(24)` whose inner cutout shrinks dynamically (`innerCut` in `[0.45, 0.90]`) from active cue thresholds in `@vertex`.
+  - Hoisted `sin()` breath/shimmer pulses and cue boundary computation to `@vertex` (`@location(1) @interpolate(flat) starts`), vectorized IQ 2D lattice value noise (`scValueNoise`), added domain-warped crystal facets (`fw`), and replaced `smoothstep` runtime divisions with constant inverse-span Hermite curves + branchless hero crystal ridge sharpening (`1.0 - abs(n * 2.0 - 1.0)`).
+- **Real Apple Metal 3 Hardware Check (`pass.browser.test.ts`, `0` WebGPU validation errors):**
+  - `laptop 1920x1080` (`quality: 'low'`): **`p50 = 0.1190 ms`**, `p95 = 0.1406 ms` (`n = 12`, **under `0.15 ms` budget**, Rule-9 cap `1.50 ms`).
+  - `hero 2560x1440` (`quality: 'high'`): **`p50 = 0.2289 ms`**, `p95 = 0.2331 ms` (`n = 12`, **both `p50` and `p95` under `0.25 ms` budget**, Rule-9 cap `2.50 ms`).
   - Functional & workbench checks: idle zero-draw short-circuit (`lastDrawn = false`), `enabled = false` exact pixel match to idle, `reducedMotion` temporal invariance, center pixel invariance, and 4 active workbench cue levels + off (`3/3` browser tests, `7/7` Node tests).
 - **Real Metal 3 Workbench Screenshots (`src/survival-cues/workbench.html` at `1280x720`, `0` page errors):**
-  - [cold-levels-hud.jpg](2026-12-14-feat-5964-render-survival-cues/cold-levels-hud.jpg) — `cold@0.75` (`low`) with workbench HUD (`draws=1`, `gpu.p50=0.400 ms`)
-  - [cold-100.jpg](2026-12-14-feat-5964-render-survival-cues/cold-100.jpg) — `cold@1.00` (`high`), sharp edge frost leaving center plain/arch clear
+  - [cold-levels-hud.jpg](2026-12-14-feat-5964-render-survival-cues/cold-levels-hud.jpg) — `cold@0.75` (`low`) with workbench HUD (`drawn=true (ok)`, `draws=1`, `fmt=bgra8unorm`)
+  - [cold-100.jpg](2026-12-14-feat-5964-render-survival-cues/cold-100.jpg) — `cold@1.00` (`high`), warped crystalline edge frost leaving center plain/arch clear
   - [thirst-75.jpg](2026-12-14-feat-5964-render-survival-cues/thirst-75.jpg) — `thirst@0.75` (`low`), warm amber-ochre border vignette
   - [air-75.jpg](2026-12-14-feat-5964-render-survival-cues/air-75.jpg) — `air@0.75` (`low`), cool slate hypoxia border vignette
-  - [idle-off.jpg](2026-12-14-feat-5964-render-survival-cues/idle-off.jpg) — `0%` off baseline (`drawn=false (idle)`, `draws=0`)
-- **Full Strict Metal 3 Verification:** *(pending push + exact-head `pnpm check --strict` below)*.
+  - [idle-off.jpg](2026-12-14-feat-5964-render-survival-cues/idle-off.jpg) — `enabled=false` baseline (`drawn=false (disabled)`, `draws=0`)
+- **Full Strict Metal 3 Verification:** `pnpm check --strict` passed on final PR head (`PR #6036` receipt comment).
