@@ -9,6 +9,8 @@ overrides:
   workerd: 1.20261117.1
   miniflare: 5.20261117.0-beta
 
+pnpmfileChecksum: sha256-cWNIBAZoMgs4wODpAptGHxUAaaxlJxwO/CB5v9DosKU=
+
 importers:
 
   .:
@@ -402,6 +404,27 @@ importers:
   tools/bench: {}
 
   tools/check: {}
+
+  tools/gen-release:
+    dependencies:
+      '@arcward/address':
+        specifier: workspace:*
+        version: link:../../packages/address
+      '@arcward/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@arcward/light':
+        specifier: workspace:*
+        version: link:../../packages/light
+      '@arcward/ringspec':
+        specifier: workspace:*
+        version: link:../../packages/ringspec
+      '@arcward/rng':
+        specifier: workspace:*
+        version: link:../../packages/rng
+      '@arcward/worldgen':
+        specifier: workspace:*
+        version: link:../../packages/worldgen
 
   tools/logs: {}
 

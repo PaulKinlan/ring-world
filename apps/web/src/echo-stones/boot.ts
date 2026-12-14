@@ -51,6 +51,7 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedWorldRing } from '../shared-world/ring-spec-header.ts';
 import {
   DEFAULT_ANCIENT_ECHO_STONE_COUNT,
   ECHO_STONE_AUTHOR_ANCIENT,
@@ -71,6 +72,7 @@ import {
   WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
   wrapWebEchoStoneAbsS,
 } from './ring-guards.ts';
+import { dropModeratedPlacements } from './shared-placements.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -107,10 +109,7 @@ export interface EchoStonesController {
   playStone(id: string): boolean;
   /** Stops any active Echo-Stone playback immediately. */
   stopPlayback(): void;
-  /**
-   * Immediately hides an Echo-Stone locally, stops it if playing, and submits an idempotent
-   * moderation report on `/w/` shared worlds (zero network on `/r/`). Never throws.
-   */
+  /** Hides a stone locally, stops it, and reports it on `/w/` (no network on `/r/`). Never throws. */
   reportStone(objectId: string, reason?: string): Promise<ReportRemoteEchoStoneResult>;
   /** Immediately mutes all Echo-Stones by `authorId` from audible playback & visible list. */
   muteAuthor(authorId: string): boolean;
@@ -167,10 +166,7 @@ function monotonicNowMs(): number {
     : Date.now();
 }
 
-/**
- * Returns true when `KeyN` must be ignored because a modal dialog is open, an editable input
- * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
- */
+/** True when `KeyN` must be ignored: modal open, editable focus, modifiers/repeat, or `.aw-clean`. */
 export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
@@ -277,12 +273,6 @@ function stoneAudioSeed(spec: RingSpec, stone: Pick<EchoStoneRecord, 'seq'>): nu
   return (base ^ Math.imul(stone.seq, 0x9e37_79b1)) >>> 0 || 1;
 }
 
-function buildSharedEchoObjectId(authorId: string, seq: number): string {
-  const safeAuthor = authorId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 42) || 'explorer';
-  const suffix = `:${Math.max(1, Math.floor(seq))}`;
-  return `es:${safeAuthor}${suffix}`.slice(0, 64);
-}
-
 /**
  * Main-thread coordinator for `?flags=echo-stones` (task `audio-echo-stones`, #193):
  * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, optional M4
@@ -380,6 +370,7 @@ export function attachEchoStones(
     createSharedEchoStonesClient({
       origin: opts.remoteOrigin,
       ringKey: activeRingKey,
+      ringSpecHeader: sharedWorldRing(activeSpec)?.specHeader,
       circumferenceM: activeSpec?.circumferenceM ?? 0,
       authorId: opts.authorId,
       sharedMode: initialSharedMode,
@@ -390,11 +381,8 @@ export function attachEchoStones(
       win: win ?? null,
       onStonesChange: () => {
         if (stopped) return;
-        if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-          clearPlaybackTimer();
-          playingStoneId = null;
-          player.stop();
-        }
+        dropModeratedPlacements(log, remote, store, lastSimTimeS);
+        stopHiddenPlayback();
         publish();
       },
     });
@@ -951,6 +939,7 @@ export function attachEchoStones(
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
       log.importSnapshot(snap, spec.circumferenceM);
+      dropModeratedPlacements(log, remote, store, lastSimTimeS);
     }
     publish();
   };
@@ -988,6 +977,7 @@ export function attachEchoStones(
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
     const nextShared = detectSharedEchoWorld(app, opts.pathname, win);
+    remote.setRingSpecHeader?.(sharedWorldRing(next.spec)?.specHeader ?? '');
     remote.setRing(ringKey(next.spec), next.spec.circumferenceM, nextShared);
     if (isFinitePos(next.spawn)) {
       remote.setPosition(next.spawn);
@@ -1026,14 +1016,17 @@ export function attachEchoStones(
     return resultPromise;
   };
 
+  function stopHiddenPlayback(): void {
+    if (!playingStoneId || resolveVisibleStone(playingStoneId)) return;
+    clearPlaybackTimer();
+    playingStoneId = null;
+    player.stop();
+  }
+
   const muteAuthor = (authorId: string): boolean => {
     const ok = remote.muteAuthor(authorId);
     if (!ok) return false;
-    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-      clearPlaybackTimer();
-      playingStoneId = null;
-      player.stop();
-    }
+    stopHiddenPlayback();
     if (lastAutoPlayedId && !resolveVisibleStone(lastAutoPlayedId)) {
       lastAutoPlayedId = null;
     }
@@ -1049,11 +1042,7 @@ export function attachEchoStones(
 
   const setHideAgents = (hide: boolean): void => {
     remote.setHideAgents(hide);
-    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-      clearPlaybackTimer();
-      playingStoneId = null;
-      player.stop();
-    }
+    stopHiddenPlayback();
     publish();
   };
 
@@ -1149,9 +1138,9 @@ export function attachEchoStones(
           return;
         }
         const isShared = remote.sharedMode;
-        const explicitId = isShared
-          ? buildSharedEchoObjectId(remote.authorId, log.nextSeq)
-          : undefined;
+        // Local author and sequence repeat across browsers. Allocate once here so the
+        // saved stone and every submission of that placement use the same object ID.
+        const explicitId = isShared ? `es:${crypto.randomUUID()}` : undefined;
         const placeAuthor = isShared ? remote.authorId : ECHO_STONE_AUTHOR_LOCAL;
         const { stone } = log.applyPlace(
           pose.pos,

@@ -8,6 +8,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ringContext } from '../../../context/ring-context.ts';
+import { generateWaterNetwork, generateWaterNetworkForCarve } from '../network.ts';
 import { provinceIdOf } from '../province.ts';
 import { buildTree, buildTreeTs } from '../tree.ts';
 import { WATER_FLOOD_KERNEL_WASM_B64 } from './bytes.ts';
@@ -189,4 +190,90 @@ describe('water/network/wasm flood-kernel (#736)', () => {
     ).toBeNull();
     expect(accumulateDischargeWasm(10, 2, 4, i32, u8, f64, f64, f64, i32)).toBe(false);
   });
+
+  it('matches TS fallback bit-for-bit across ring presets with pooled arrays and zero cross-ring leakage', () => {
+    const entries = CLASSES.flatMap((preset) => {
+      const ctx = ctxFor(`net-parity-${preset}`, preset);
+      const ids = [provinceIdOf(0, 0), provinceIdOf(Math.floor(ctx.provincePeriodS * 0.25), -1)];
+      return ids.map((id) => ({
+        ctx,
+        id,
+        net: generateWaterNetwork(ctx, id),
+        carve: generateWaterNetworkForCarve(ctx, id),
+      }));
+    });
+
+    for (const entry of entries.slice().reverse()) {
+      const { ctx, id, net, carve } = entry;
+      const reFull = generateWaterNetwork(ctx, id);
+      const reCarve = generateWaterNetworkForCarve(ctx, id);
+
+      expect(Buffer.compare(Buffer.from(reFull.flags), Buffer.from(net.flags))).toBe(0);
+      expect(Buffer.compare(Buffer.from(reFull.down), Buffer.from(net.down))).toBe(0);
+      expect(
+        Buffer.compare(Buffer.from(reFull.groundM.buffer), Buffer.from(net.groundM.buffer)),
+      ).toBe(0);
+      expect(
+        Buffer.compare(Buffer.from(reFull.levelM.buffer), Buffer.from(net.levelM.buffer)),
+      ).toBe(0);
+      expect(
+        Buffer.compare(
+          Buffer.from(reFull.dischargeM3s.buffer),
+          Buffer.from(net.dischargeM3s.buffer),
+        ),
+      ).toBe(0);
+      expect(
+        Buffer.compare(Buffer.from(reFull.widthM.buffer), Buffer.from(net.widthM.buffer)),
+      ).toBe(0);
+      expect(
+        Buffer.compare(Buffer.from(reFull.depthM.buffer), Buffer.from(net.depthM.buffer)),
+      ).toBe(0);
+      expect(
+        Buffer.compare(Buffer.from(reFull.speedMps.buffer), Buffer.from(net.speedMps.buffer)),
+      ).toBe(0);
+      expect(
+        Buffer.compare(Buffer.from(reFull.lakeIndex.buffer), Buffer.from(net.lakeIndex.buffer)),
+      ).toBe(0);
+      expect(reFull.lakes).toEqual(net.lakes);
+      expect(reFull.features).toEqual(net.features);
+      expect(reFull.crossings).toEqual(net.crossings);
+      expect(reFull.terminal).toBe(net.terminal);
+      expect(reCarve.lakes).toEqual(carve.lakes);
+
+      // Compare pooled WASM generateWaterNetworkForCarve against non-pooled Pure-TS path.
+      setWaterFloodWasmDisabledForTest(true);
+      try {
+        const tsCarve = generateWaterNetworkForCarve(ctx, id);
+        expect(Buffer.compare(Buffer.from(carve.flags), Buffer.from(tsCarve.flags))).toBe(0);
+        expect(Buffer.compare(Buffer.from(carve.down), Buffer.from(tsCarve.down))).toBe(0);
+        expect(
+          Buffer.compare(Buffer.from(carve.levelM.buffer), Buffer.from(tsCarve.levelM.buffer)),
+        ).toBe(0);
+        expect(
+          Buffer.compare(
+            Buffer.from(carve.dischargeM3s.buffer),
+            Buffer.from(tsCarve.dischargeM3s.buffer),
+          ),
+        ).toBe(0);
+        expect(
+          Buffer.compare(Buffer.from(carve.widthM.buffer), Buffer.from(tsCarve.widthM.buffer)),
+        ).toBe(0);
+        expect(
+          Buffer.compare(Buffer.from(carve.depthM.buffer), Buffer.from(tsCarve.depthM.buffer)),
+        ).toBe(0);
+        expect(
+          Buffer.compare(Buffer.from(carve.speedMps.buffer), Buffer.from(tsCarve.speedMps.buffer)),
+        ).toBe(0);
+        expect(
+          Buffer.compare(
+            Buffer.from(carve.lakeIndex.buffer),
+            Buffer.from(tsCarve.lakeIndex.buffer),
+          ),
+        ).toBe(0);
+        expect(carve.lakes).toEqual(tsCarve.lakes);
+      } finally {
+        setWaterFloodWasmDisabledForTest(false);
+      }
+    }
+  }, 30_000);
 });

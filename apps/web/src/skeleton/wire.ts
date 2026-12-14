@@ -398,6 +398,11 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
             'bindings-editor.load',
           );
           attachOption(
+            import('../options-drawer/fov-options.ts'),
+            (m) => m.attachFovOptions({ app }),
+            'fov-options.load',
+          );
+          attachOption(
             import('../glass-hud/options-toggle.ts'),
             (m) => m.attachGlassHudOptionsToggle({ activeFlags: app.flags }),
             'glass-hud-options.load',

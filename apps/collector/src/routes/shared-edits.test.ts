@@ -169,6 +169,7 @@ describe('isSharedEditsPath routing predicate', () => {
   it('matches only /_/w/:ringKey/edits and subpaths without intercepting Phase-1 world routes', () => {
     expect(isSharedEditsPath('/_/w/amber-hollow/edits')).toBe(true);
     expect(isSharedEditsPath('/_/w/amber-hollow/edits/rollback')).toBe(true);
+    expect(isSharedEditsPath('/_/w/amber-hollow/edits/region/0/0')).toBe(true);
     expect(isSharedEditsPath('/_/w/amber-hollow/edits/12/0/-4')).toBe(true);
     expect(isSharedEditsPath('/_/w/amber-hollow/ops')).toBe(false);
     expect(isSharedEditsPath('/_/w/amber-hollow/region/0/0')).toBe(false);
@@ -779,5 +780,211 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
       expect(res.headers.get('Set-Cookie')).toBeNull();
       expect(((await res.json()) as { viewerAuthorId: string | null }).viewerAuthorId).toBeNull();
     }
+  });
+
+  it('serves bounded region delta reads across adjacent chunks, enforces hideAgents/rollback/validation, and uses idx_shared_edit_ops_region (#6138)', async () => {
+    const { db, raw } = makeSqliteD1();
+    const env = makeEnv(db);
+    const session = await testSession(env);
+    const postHuman = postAs(session.human);
+    const postAgent = postAs(session.agent);
+    const opts = { circumferenceM: CIRC_M, now: () => 1_700_000_000_000 };
+
+    const posA = { ts0: 4, s: 48, u: 120, h: 12 }; // chunkX=3, rs=0, ru=0
+    const posB = { ts0: 4, s: 80, u: 120, h: 12 }; // adjacent chunkX=4, rs=0, ru=0
+    const posOtherRegion = { ts0: 140, s: 16, u: 120, h: 12 }; // rs=1, ru=0
+
+    expect(
+      (
+        await handleSharedEdits(
+          postHuman(
+            'https://arcward.app/_/w/amber-hollow/edits',
+            makeDigOp({
+              clientOpId: 'reg-1',
+              entityId: 'dig-a',
+              payload: { pos: posA, radiusM: 1, strength: 0.7 },
+            }),
+          ),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await handleSharedEdits(
+          postAgent(
+            'https://arcward.app/_/w/amber-hollow/edits',
+            makeBuildOp({
+              clientOpId: 'reg-2',
+              entityId: 'wall-agent-b',
+              authorId: session.agentId,
+              authorKind: 'agent',
+              payload: { pos: posB, partKind: 'wall', material: 'stone', yawDeg: 0 },
+            }),
+          ),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await handleSharedEdits(
+          postHuman(
+            'https://arcward.app/_/w/amber-hollow/edits',
+            makeDigOp({
+              clientOpId: 'reg-3',
+              entityId: 'dig-b',
+              payload: { pos: posB, radiusM: 1, strength: 0.5 },
+            }),
+          ),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await handleSharedEdits(
+          postHuman(
+            'https://arcward.app/_/w/amber-hollow/edits',
+            makeDigOp({
+              clientOpId: 'reg-other',
+              entityId: 'dig-other',
+              payload: { pos: posOtherRegion, radiusM: 1, strength: 0.5 },
+            }),
+          ),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(201);
+
+    const { rs, ru, chunk: chunkA } = chunkAndRegionForPos(posA, CIRC_M);
+    const { chunk: chunkB } = chunkAndRegionForPos(posB, CIRC_M);
+    expect(chunkB.chunkX).toBe(chunkA.chunkX + 1);
+
+    // Bounded pagination: limit=2 returns first two ops + hasMore=true, then cursor page finishes cleanly.
+    const page1 = await handleSharedEdits(
+      new Request(`https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}?since=0&limit=2`, {
+        headers: { Cookie: session.human.Cookie },
+      }),
+      env,
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.headers.get('Cache-Control')).toBe('no-store');
+    expect(page1.headers.get('Vary')).toBe('Cookie');
+    const json1 = (await page1.json()) as {
+      ringKey: string;
+      region: { rs: number; ru: number; edgeM: number; chunkEdgeM: number };
+      since: number;
+      nextSeq: number;
+      hasMore: boolean;
+      chunks: { chunkX: number; chunkY: number; chunkZ: number }[];
+      ops: { entityId: string; seq: number }[];
+      viewerAuthorId: string | null;
+    };
+    expect(json1.ringKey).toBe('amber-hollow');
+    expect(json1.region).toEqual({ rs, ru, edgeM: 2048, chunkEdgeM: 32 });
+    expect(json1.since).toBe(0);
+    expect(json1.hasMore).toBe(true);
+    expect(json1.ops.map((o) => o.entityId)).toEqual(['dig-a', 'wall-agent-b']);
+    expect(json1.chunks).toEqual([chunkA, chunkB]);
+    expect(json1.nextSeq).toBe(json1.ops[1]?.seq);
+    expect(json1.viewerAuthorId).toBe(session.playerId);
+
+    const page2 = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}?since=${json1.nextSeq}&limit=2`,
+      ),
+      env,
+    );
+    expect(page2.status).toBe(200);
+    const json2 = (await page2.json()) as {
+      hasMore: boolean;
+      chunks: { chunkX: number; chunkY: number; chunkZ: number }[];
+      ops: { entityId: string; seq: number }[];
+      nextSeq: number;
+      viewerAuthorId: string | null;
+    };
+    expect(json2.hasMore).toBe(false);
+    expect(json2.ops.map((o) => o.entityId)).toEqual(['dig-b']);
+    expect(json2.chunks).toEqual([chunkB]);
+    expect(json2.viewerAuthorId).toBeNull();
+
+    // hideAgents=1 filters out agent op and preserves human ops only.
+    const humanOnly = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}?since=0&hideAgents=1`,
+      ),
+      env,
+    );
+    expect(humanOnly.status).toBe(200);
+    const humanJson = (await humanOnly.json()) as { ops: { entityId: string }[] };
+    expect(humanJson.ops.map((o) => o.entityId)).toEqual(['dig-a', 'dig-b']);
+
+    // Validation & method errors on region delta read route.
+    expect(
+      (
+        await handleSharedEdits(
+          new Request(`https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}`, {
+            method: 'POST',
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request('https://arcward.app/_/w/amber-hollow/edits/region/1.5/0'),
+          env,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request(`https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}?since=-1`),
+          env,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request(`https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}?limit=abc`),
+          env,
+        )
+      ).status,
+    ).toBe(400);
+
+    // Moderator rollback hides rolled-back edits from region delta reads.
+    const rb = await handleAdminSharedEditsRollback(
+      postAs({})('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: session.agentId,
+        ringKey: 'amber-hollow',
+      }),
+      env,
+    );
+    expect(rb.status).toBe(200);
+    const afterRb = await handleSharedEdits(
+      new Request(`https://arcward.app/_/w/amber-hollow/edits/region/${rs}/${ru}?since=0`),
+      env,
+    );
+    expect(
+      ((await afterRb.json()) as { ops: { entityId: string }[] }).ops.map((o) => o.entityId),
+    ).toEqual(['dig-a', 'dig-b']);
+
+    // Verify SQLite uses idx_shared_edit_ops_region without temp B-tree sorting.
+    const plan = raw
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT seq FROM shared_edit_ops
+         WHERE ring_key = ?1 AND rs = ?2 AND ru = ?3 AND hidden = 0 AND seq > ?4
+         ORDER BY seq ASC LIMIT ?5`,
+      )
+      .all('amber-hollow', rs, ru, 0, 201) as { detail: string }[];
+    expect(plan.map((r) => r.detail).join(' ')).toContain('idx_shared_edit_ops_region');
   });
 });

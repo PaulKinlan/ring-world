@@ -12,8 +12,14 @@
 // moderator `remove` op, so clients that sync deltas (`since=<seq>`) also drop it.
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { countHidden } from '../lib/count-hidden.ts';
 import { loadHiddenRingKeys } from '../lib/hidden-names.ts';
 import { rollbackSharedEditsByAuthor } from '../shared-edits/store.ts';
+import {
+  hideTraceByModeration,
+  hideTracesByAuthor,
+  previewTraceForAdmin,
+} from '../shared-traces/store.ts';
 import { renderAdminReportsPage } from './admin-reports-page.ts';
 import {
   isPlayerReportKind,
@@ -153,6 +159,9 @@ async function previewReportTarget(
       summary: `"${row.transcript}" (${row.timbre}, ${row.cadence})`,
       detail: { region: { rs: row.rs, ru: row.ru }, echoReports: Number(row.report_count) },
     };
+  }
+  if (target.kind === 'trace') {
+    return previewTraceForAdmin(db, target.ringKey, target.targetId);
   }
   const hidden = await db
     .prepare('SELECT 1 AS found FROM moderation_hidden_names WHERE ring_key = ?1 AND name = ?2')
@@ -367,11 +376,15 @@ export async function applyModerationAction(
       };
     } else if (target.kind === 'echo-stone') {
       if (!preview.exists) return { ok: false, status: 404, error: 'echo stone not found' };
-      const res = await db
-        .prepare('UPDATE echo_stones SET hidden = 1 WHERE ring_key = ?1 AND object_id = ?2')
-        .bind(target.ringKey, target.targetId)
-        .run();
-      detail = { hiddenCount: Number(res.meta?.changes ?? 0) };
+      const hide = db
+        .prepare(
+          'UPDATE echo_stones SET hidden = 1 WHERE ring_key = ?1 AND object_id = ?2 AND hidden = 0',
+        )
+        .bind(target.ringKey, target.targetId);
+      detail = { hiddenCount: await countHidden(db, hide) };
+    } else if (target.kind === 'trace') {
+      if (!preview.exists) return { ok: false, status: 404, error: 'trace not found' };
+      detail = await hideTraceByModeration(db, target.ringKey, target.targetId);
     } else {
       await db
         .prepare(
@@ -405,15 +418,17 @@ export async function applyModerationAction(
     }
     const edits = await rollbackSharedEditsByAuthor(db, authorId);
     const worldOps = await rollbackAuthorOps(db, authorId);
-    const stones = await db
+    const stones = db
       .prepare('UPDATE echo_stones SET hidden = 1 WHERE author_id = ?1 AND hidden = 0')
-      .bind(authorId)
-      .run();
+      .bind(authorId);
+    const echoStonesHidden = await countHidden(db, stones);
+    const traces = await hideTracesByAuthor(db, authorId);
     detail = {
       buildsRemoved: tombstones,
       editsHidden: edits.hiddenCount,
       worldOpsHidden: worldOps,
-      echoStonesHidden: Number(stones.meta?.changes ?? 0),
+      echoStonesHidden,
+      tracesHidden: traces.hiddenCount,
     };
   }
 

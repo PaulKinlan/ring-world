@@ -1,37 +1,49 @@
 // Phase-3 shared-world digging & building HTTP routes (`docs/design/37-mcp-webmcp-and-shared-worlds.md`):
 //   - `POST /_/w/:ringKey/edits`
 //   - `GET  /_/w/:ringKey/edits/:chunkX/:chunkY/:chunkZ?since=<seq>&limit=<n>&hideAgents=1`
+//   - `GET  /_/w/:ringKey/edits/region/:rs/:ru?since=<seq>&limit=<n>&hideAgents=1`
 //   - `POST /_/w/:ringKey/edits/rollback` -> `403 forbidden` (rollback is strictly gated behind `/admin/api/world/rollback-edits`)
 //   - `POST /admin/api/world/rollback-edits` (behind Cloudflare Access `/admin`)
 //
 // Matches the exact URL paths, status codes (`201`/`200`, `400`, `403` `protected_zone` /
 // `forbidden_owner` / `forbidden`, `409` `conflict`, `413`, `415`, `429` `rate_limited`), and JSON payloads
 // consumed by `apps/web/src/shared-edits/client.ts` (`?flags=shared-edits`).
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+
 import { IDENTITY_COOKIE_NAME, resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
 import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import { clientIpRateKey, type RateLimiter } from '../lib/rate-limit.ts';
 import { notifyRegionChanged } from '../lib/region-notify.ts';
+import { resolveRingCircumference } from '../lib/ring-circumference.ts';
 import {
   compactChunkSnapshot,
   HourlyEditRateLimiter,
   queryChunkEdits,
   rollbackSharedEditsByAuthor,
+  type SharedEditOpRecord,
   submitSharedEditOp,
 } from '../shared-edits/store.ts';
 import {
   type ProtectedZoneAnchor,
+  SHARED_EDIT_CHUNK_EDGE_M,
   SHARED_EDIT_MAX_OP_BYTES,
   SHARED_EDIT_PROTECTED_ZONE_M,
+  type SharedEditAction,
+  type SharedEditChunkCoord,
+  type SharedEditKind,
 } from '../shared-edits/validate.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
-import { parseAuthorId, parseRegionCoord, parseRingKey } from './world-validate.ts';
+import {
+  parseAuthorId,
+  parseRegionCoord,
+  parseRingKey,
+  WORLD_REGION_EDGE_M,
+  type WorldAuthorKind,
+} from './world-validate.ts';
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
-const MAX_RING_CIRCUMFERENCE_CACHE = 32;
 const IDENTITY_COOKIE_PRESENT_RE = new RegExp(`(?:^|;\\s*)${IDENTITY_COOKIE_NAME}=`);
 
 /** Isolate-scoped hourly edit quota bucket (`256 ops/hr` human, `128 ops/hr` agent) + IP cap (`1024/hr`). */
@@ -49,8 +61,6 @@ export const DEFAULT_SPAWN_PROTECTED_ZONE: ProtectedZoneAnchor = Object.freeze({
 const DEFAULT_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
   DEFAULT_SPAWN_PROTECTED_ZONE,
 ]);
-
-const ringCircumferenceCache = new Map<string, number>();
 
 export interface SharedEditsHandlerOptions {
   readonly circumferenceM?: number;
@@ -78,25 +88,6 @@ function parseNonNegSafeInt(raw: string | null, fallback: number): number | null
   if (!/^\d+$/.test(trimmed)) return null;
   const n = Number(trimmed);
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
-}
-
-function resolveRingCircumferenceM(ringKey: string): number {
-  const cached = ringCircumferenceCache.get(ringKey);
-  if (cached !== undefined) {
-    ringCircumferenceCache.delete(ringKey);
-    ringCircumferenceCache.set(ringKey, cached);
-    return cached;
-  }
-  const preset = Object.hasOwn(presets, ringKey) ? presets[ringKey] : undefined;
-  const { spec } = ringSpecFromName(ringKey, preset);
-  const c =
-    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 262_144;
-  if (ringCircumferenceCache.size >= MAX_RING_CIRCUMFERENCE_CACHE) {
-    const oldest = ringCircumferenceCache.keys().next().value;
-    if (oldest !== undefined) ringCircumferenceCache.delete(oldest);
-  }
-  ringCircumferenceCache.set(ringKey, c);
-  return c;
 }
 
 /** True when `pathname` targets `/_/w/:ringKey/edits` or a subpath beneath it. */
@@ -149,7 +140,26 @@ async function handleEditsPost(
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
   }
 
-  const circumferenceM = opts.circumferenceM ?? resolveRingCircumferenceM(ringKey);
+  let circumferenceM: number;
+  if (opts.circumferenceM !== undefined) {
+    circumferenceM = opts.circumferenceM;
+  } else {
+    const ring = resolveRingCircumference(ringKey, request);
+    if (!ring.ok) {
+      return noStoreJson(
+        {
+          ok: false,
+          code: ring.code,
+          error:
+            ring.code === 'ring_spec_required'
+              ? 'writes to a canonical ring key need the x-arcward-ring-spec header'
+              : 'x-arcward-ring-spec does not hash to this ring key',
+        },
+        400,
+      );
+    }
+    circumferenceM = ring.circumferenceM;
+  }
   const protectedZones = opts.protectedZones ?? DEFAULT_PROTECTED_ZONES;
   const limiter = opts.limiter ?? defaultHourlyLimiter;
   const ipLimiter = opts.ipLimiter ?? defaultIpHourlyLimiter;
@@ -185,8 +195,8 @@ async function handleEditsPost(
   }
 
   if (!result.duplicate) {
-    const { rs, ru, authorKind } = result.op;
-    await notifyRegionChanged(env, ringKey, rs, ru, 'edits', result.seq, authorKind);
+    const { rs, ru, authorKind, chunk } = result.op;
+    await notifyRegionChanged(env, ringKey, rs, ru, 'edits', result.seq, authorKind, chunk);
   }
   let snapshotHash: string | undefined;
   if (result.needsCompaction && !result.duplicate) {
@@ -225,6 +235,132 @@ async function resolveChunkViewerAuthorId(request: Request, env: Env): Promise<s
   return owner.ok && !owner.setCookie ? owner.playerId : null;
 }
 
+interface RegionEditDbRow {
+  seq: number;
+  ring_key: string;
+  chunk_x: number;
+  chunk_y: number;
+  chunk_z: number;
+  rs: number;
+  ru: number;
+  kind: string;
+  action: string;
+  entity_id: string;
+  client_op_id: string;
+  author_id: string;
+  author_kind: string;
+  sim_time_s: number;
+  created_at: number;
+  payload_json: string;
+}
+
+function decodePayloadObj(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore malformed legacy rows.
+  }
+  return {};
+}
+
+function rowToRegionEditRecord(row: RegionEditDbRow): SharedEditOpRecord {
+  return {
+    seq: row.seq,
+    ringKey: row.ring_key,
+    chunk: { chunkX: row.chunk_x, chunkY: row.chunk_y, chunkZ: row.chunk_z },
+    rs: row.rs,
+    ru: row.ru,
+    kind: row.kind as SharedEditKind,
+    action: row.action as SharedEditAction,
+    entityId: row.entity_id,
+    clientOpId: row.client_op_id,
+    authorId: row.author_id,
+    authorKind: row.author_kind as WorldAuthorKind,
+    simTimeS: row.sim_time_s,
+    createdAt: row.created_at,
+    payload: decodePayloadObj(row.payload_json),
+  };
+}
+
+function parseEditsReadQuery(
+  url: URL,
+):
+  | { ok: true; since: number; limit: number; hideAgents: boolean }
+  | { ok: false; error: Response } {
+  const since = parseNonNegSafeInt(url.searchParams.get('since'), 0);
+  if (since === null) {
+    return {
+      ok: false,
+      error: noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'invalid since parameter' },
+        400,
+      ),
+    };
+  }
+  const rawLimit = parseNonNegSafeInt(url.searchParams.get('limit'), DEFAULT_LIMIT);
+  if (rawLimit === null) {
+    return {
+      ok: false,
+      error: noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'invalid limit parameter' },
+        400,
+      ),
+    };
+  }
+  const limit = Math.max(1, Math.min(MAX_LIMIT, rawLimit));
+  const hideAgentsParam = (url.searchParams.get('hideAgents') ?? '').trim().toLowerCase();
+  const hideAgents = hideAgentsParam === '1' || hideAgentsParam === 'true';
+  return { ok: true, since, limit, hideAgents };
+}
+
+async function queryRegionEditDeltas(
+  db: D1Database,
+  ringKey: string,
+  rs: number,
+  ru: number,
+  since: number,
+  limit: number,
+  hideAgents: boolean,
+): Promise<{
+  readonly ops: readonly SharedEditOpRecord[];
+  readonly chunks: readonly SharedEditChunkCoord[];
+  readonly nextSeq: number;
+  readonly hasMore: boolean;
+}> {
+  const sql = hideAgents
+    ? `SELECT seq, ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action,
+              entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, payload_json
+       FROM shared_edit_ops
+       WHERE ring_key = ?1 AND rs = ?2 AND ru = ?3
+         AND hidden = 0 AND author_kind != 'agent' AND seq > ?4
+       ORDER BY seq ASC LIMIT ?5`
+    : `SELECT seq, ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action,
+              entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, payload_json
+       FROM shared_edit_ops
+       WHERE ring_key = ?1 AND rs = ?2 AND ru = ?3
+         AND hidden = 0 AND seq > ?4
+       ORDER BY seq ASC LIMIT ?5`;
+  // Fetch limit + 1 rows to compute `hasMore` accurately in one query.
+  const res = await db
+    .prepare(sql)
+    .bind(ringKey, rs, ru, since, limit + 1)
+    .all<RegionEditDbRow>();
+  const rawRows = Array.isArray(res.results) ? res.results : [];
+  const hasMore = rawRows.length > limit;
+  const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const ops = pageRows.map(rowToRegionEditRecord);
+  const chunkMap = new Map<string, SharedEditChunkCoord>();
+  for (const op of ops) {
+    const key = `${op.chunk.chunkX},${op.chunk.chunkY},${op.chunk.chunkZ}`;
+    if (!chunkMap.has(key)) chunkMap.set(key, op.chunk);
+  }
+  const nextSeq = ops.length > 0 ? (ops[ops.length - 1]?.seq ?? since) : since;
+  return { ops, chunks: [...chunkMap.values()], nextSeq, hasMore };
+}
+
 async function handleChunkEditsGet(
   request: Request,
   url: URL,
@@ -234,18 +370,9 @@ async function handleChunkEditsGet(
   chunkZ: number,
   env: Env,
 ): Promise<Response> {
-  const since = parseNonNegSafeInt(url.searchParams.get('since'), 0);
-  if (since === null) {
-    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid since parameter' }, 400);
-  }
-  const rawLimit = parseNonNegSafeInt(url.searchParams.get('limit'), DEFAULT_LIMIT);
-  if (rawLimit === null) {
-    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid limit parameter' }, 400);
-  }
-  const limit = Math.max(1, Math.min(MAX_LIMIT, rawLimit));
-
-  const hideAgentsParam = (url.searchParams.get('hideAgents') ?? '').trim().toLowerCase();
-  const hideAgents = hideAgentsParam === '1' || hideAgentsParam === 'true';
+  const query = parseEditsReadQuery(url);
+  if (!query.ok) return query.error;
+  const { since, limit, hideAgents } = query;
 
   const chunk = { chunkX, chunkY, chunkZ };
   const [result, viewerAuthorId] = await Promise.all([
@@ -270,10 +397,42 @@ async function handleChunkEditsGet(
   return res;
 }
 
+async function handleRegionEditsGet(
+  request: Request,
+  url: URL,
+  ringKey: string,
+  rs: number,
+  ru: number,
+  env: Env,
+): Promise<Response> {
+  const query = parseEditsReadQuery(url);
+  if (!query.ok) return query.error;
+  const { since, limit, hideAgents } = query;
+
+  const [result, viewerAuthorId] = await Promise.all([
+    queryRegionEditDeltas(worldDb(env), ringKey, rs, ru, since, limit, hideAgents),
+    resolveChunkViewerAuthorId(request, env),
+  ]);
+
+  const res = noStoreJson({
+    ringKey,
+    region: { rs, ru, edgeM: WORLD_REGION_EDGE_M, chunkEdgeM: SHARED_EDIT_CHUNK_EDGE_M },
+    since,
+    nextSeq: result.nextSeq,
+    hasMore: result.hasMore,
+    chunks: result.chunks,
+    ops: result.ops,
+    viewerAuthorId,
+  });
+  res.headers.set('Vary', 'Cookie');
+  return res;
+}
+
 /**
  * Routes Phase-3 shared-edit HTTP endpoints under `/_/w/:ringKey/edits`:
  * - `POST /_/w/:ringKey/edits`
  * - `POST /_/w/:ringKey/edits/rollback` (blocked with `403 forbidden`; requires `/admin`)
+ * - `GET  /_/w/:ringKey/edits/region/:rs/:ru`
  * - `GET  /_/w/:ringKey/edits/:chunkX/:chunkY/:chunkZ`
  */
 export async function handleSharedEdits(
@@ -320,6 +479,19 @@ export async function handleSharedEdits(
       },
       403,
     );
+  }
+
+  if (segs.length === 5 && segs[1] === 'edits' && segs[2] === 'region') {
+    if (request.method !== 'GET') return methodNotAllowed('GET');
+    const rs = parseRegionCoord(segs[3]);
+    const ru = parseRegionCoord(segs[4]);
+    if (rs === null || ru === null) {
+      return noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'invalid region coordinates' },
+        400,
+      );
+    }
+    return handleRegionEditsGet(request, url, ringKey, rs, ru, env);
   }
 
   if (segs.length === 5 && segs[1] === 'edits') {

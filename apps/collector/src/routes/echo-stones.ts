@@ -4,7 +4,7 @@
 //   - `POST /_/w/:ringKey/echo-stones` -> `201` (`200` idempotent replay, `409` conflict, `403` protected_zone, `400`, `429`)
 //   - `GET  /_/w/:ringKey/echo-stones/:rs/:ru?since=&limit=&viewerId=&hideAgents=1` -> `200` `no-store`
 //   - `POST /_/w/:ringKey/echo-stones/:objectId/report` -> `200` `{ ok, reported, duplicate, reportCount, hiddenForReporter, hiddenGlobally }`
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+
 import {
   HourlyEchoRateLimiter,
   placeEchoStone,
@@ -35,11 +35,11 @@ import {
 } from '../lib/body.ts';
 import { checkDualRateLimit, clientIpRateKey, hourlyQuota } from '../lib/rate-limit.ts';
 import { notifyRegionChanged } from '../lib/region-notify.ts';
+import { resolveRingCircumference } from '../lib/ring-circumference.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
-const MAX_RING_CIRCUMFERENCE_CACHE = 32;
 const IMMUTABLE_AUDIO_CACHE = 'public, max-age=31536000, immutable';
 
 /** Isolate-scoped hourly Echo-Stone placement quota (`12/hr` human, `4/hr` agent) + IP cap (`48/hr`). */
@@ -65,8 +65,6 @@ export const DEFAULT_ECHO_SPAWN_ZONE: ProtectedZoneAnchor = Object.freeze({
 const DEFAULT_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
   DEFAULT_ECHO_SPAWN_ZONE,
 ]);
-
-const ringCircumferenceCache = new Map<string, number>();
 
 export interface EchoStonesHandlerOptions {
   readonly circumferenceM?: number;
@@ -96,25 +94,6 @@ function parseNonNegSafeInt(raw: string | null, fallback: number): number | null
   if (!/^\d+$/.test(trimmed)) return null;
   const n = Number(trimmed);
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
-}
-
-function resolveRingCircumferenceM(ringKey: string): number {
-  const cached = ringCircumferenceCache.get(ringKey);
-  if (cached !== undefined) {
-    ringCircumferenceCache.delete(ringKey);
-    ringCircumferenceCache.set(ringKey, cached);
-    return cached;
-  }
-  const preset = Object.hasOwn(presets, ringKey) ? presets[ringKey] : undefined;
-  const { spec } = ringSpecFromName(ringKey, preset);
-  const c =
-    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 262_144;
-  if (ringCircumferenceCache.size >= MAX_RING_CIRCUMFERENCE_CACHE) {
-    const oldest = ringCircumferenceCache.keys().next().value;
-    if (oldest !== undefined) ringCircumferenceCache.delete(oldest);
-  }
-  ringCircumferenceCache.set(ringKey, c);
-  return c;
 }
 
 function isUniqueConstraintError(err: unknown): boolean {
@@ -273,7 +252,26 @@ async function handleStonePost(
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
   }
 
-  const circumferenceM = opts.circumferenceM ?? resolveRingCircumferenceM(ringKey);
+  let circumferenceM: number;
+  if (opts.circumferenceM !== undefined) {
+    circumferenceM = opts.circumferenceM;
+  } else {
+    const ring = resolveRingCircumference(ringKey, request);
+    if (!ring.ok) {
+      return noStoreJson(
+        {
+          ok: false,
+          code: ring.code,
+          error:
+            ring.code === 'ring_spec_required'
+              ? 'writes to a canonical ring key need the x-arcward-ring-spec header'
+              : 'x-arcward-ring-spec does not hash to this ring key',
+        },
+        400,
+      );
+    }
+    circumferenceM = ring.circumferenceM;
+  }
   const protectedZones = opts.protectedZones ?? DEFAULT_PROTECTED_ZONES;
   const limiter = opts.limiter ?? defaultPlaceLimiter;
   const ipLimiter = opts.ipLimiter ?? defaultPlaceIpLimiter;
@@ -331,6 +329,13 @@ async function handleRegionGet(
   if (since === null) {
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid since parameter' }, 400);
   }
+  const removedSince = parseNonNegSafeInt(url.searchParams.get('removedSince'), 0);
+  if (removedSince === null) {
+    return noStoreJson(
+      { ok: false, code: 'invalid_input', error: 'invalid removedSince parameter' },
+      400,
+    );
+  }
   const rawLimit = parseNonNegSafeInt(url.searchParams.get('limit'), DEFAULT_LIMIT);
   if (rawLimit === null) {
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid limit parameter' }, 400);
@@ -342,14 +347,26 @@ async function handleRegionGet(
   const hideAgentsParam = (url.searchParams.get('hideAgents') ?? '').trim().toLowerCase();
   const hideAgents = hideAgentsParam === '1' || hideAgentsParam === 'true';
 
-  const result = await queryRegionEchoStones(worldDb(env), ringKey, rs, ru, {
+  const db = worldDb(env);
+  const result = await queryRegionEchoStones(db, ringKey, rs, ru, {
     since,
     limit,
     viewerId,
     hideAgents,
   });
+  // Read after creations so a concurrent hide can only arrive on this or a later page.
+  // Include removals even for muted/filtered authors whose stones may still be cached.
+  const { results: removals } = await db
+    .prepare(
+      `SELECT seq, object_id FROM echo_stone_removals
+      WHERE ring_key = ? AND rs = ? AND ru = ? AND seq > ? ORDER BY seq LIMIT ?`,
+    )
+    .bind(ringKey, rs, ru, removedSince, limit)
+    .all<{ seq: number; object_id: string }>();
 
   return noStoreJson({
+    removedIds: removals.map((row) => row.object_id),
+    nextRemovedSeq: removals.at(-1)?.seq ?? removedSince,
     ringKey,
     rs,
     ru,

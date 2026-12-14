@@ -54,7 +54,13 @@ import type {
   CraftEnvelopeDetail,
   EcologySeasonDetail,
 } from './events.ts';
-import { isFinitePos, safeDeltaS, safeRingKey, safeSurvivalProfileOf } from './helpers.ts';
+import {
+  isFinitePos,
+  safeDeltaS,
+  safeRingKey,
+  safeSurvivalProfileOf,
+  toSurvivalFootPos,
+} from './helpers.ts';
 import {
   formatInventoryHudDetail,
   formatSurvivalHudDetail,
@@ -70,6 +76,7 @@ import {
   resolveSurvivalPlayerId,
   type SurvivalStorageLike,
 } from './save-store.ts';
+import type { SurvivalSurfaceSampler } from './surface-sampler.ts';
 import type { SurvivalActionOutcome, SurvivalAppLike, SurvivalPlayMode } from './types.ts';
 
 const DEFAULT_FALLBACK_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 12 };
@@ -81,7 +88,9 @@ interface SurvivalAdapterOptions {
   readonly playerId: string;
   readonly defaultNewRingMode: SurvivalPlayMode;
   readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
+  readonly sampleSurface?: SurvivalSurfaceSampler;
   readonly waterLevelM: number;
+  readonly hasExplicitWaterLevel?: boolean;
 }
 
 export class SurvivalWorldAdapter {
@@ -90,7 +99,9 @@ export class SurvivalWorldAdapter {
   private readonly storage: SurvivalStorageLike | null;
   private readonly nowMs: () => number;
   private readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
+  private readonly sampleSurface?: SurvivalSurfaceSampler;
   private readonly waterLevelM: number;
+  private readonly hasExplicitWaterLevel: boolean;
   private pathname: string;
   private curSpec: RingSpec | undefined;
   private curRingKey = '';
@@ -147,7 +158,9 @@ export class SurvivalWorldAdapter {
     this.pathname = opts.pathname || '/';
     this.shared = isSharedWorldPath(this.pathname);
     this.getGroundHeightM = opts.getGroundHeightM;
+    this.sampleSurface = opts.sampleSurface;
     this.waterLevelM = Number.isFinite(opts.waterLevelM) ? opts.waterLevelM : 0;
+    this.hasExplicitWaterLevel = opts.hasExplicitWaterLevel === true;
     this.activeMode = opts.defaultNewRingMode;
     setDeathOwner(this.world, this.playerId);
     setSurvivalItemCatalog(this.world, SURVIVAL_CONTENT_CATALOG);
@@ -214,9 +227,16 @@ export class SurvivalWorldAdapter {
     setSurvivalItemCatalog(this.world, SURVIVAL_CONTENT_CATALOG);
     setDeathItemCatalog(this.world, SURVIVAL_CONTENT_CATALOG);
 
+    const footArrivalPos = toSurvivalFootPos(safePos);
     const saved = spec ? loadSurvivalSave(this.scopeKey, this.storage) : null;
     if (saved) {
-      const rest = restoreWorldFromSave(this.world, saved, safePos, timeS, this.repairedStations);
+      const rest = restoreWorldFromSave(
+        this.world,
+        saved,
+        footArrivalPos,
+        timeS,
+        this.repairedStations,
+      );
       this.arrivalPos = rest.arrivalPos;
       this.activeMode = rest.activeMode;
       this.pendingMode = rest.pendingMode;
@@ -225,7 +245,7 @@ export class SurvivalWorldAdapter {
       this.activeMode = preferredMode;
       this.pendingMode = null;
       this.elapsedPlayS = 0;
-      this.arrivalPos = { ...safePos };
+      this.arrivalPos = footArrivalPos;
       setArrivalPoint(this.world, this.arrivalPos);
       setDeathArrivalPoint(this.world, this.arrivalPos);
       setSurvivalStartTime(this.world, Number.isFinite(timeS) ? timeS : 0);
@@ -305,8 +325,7 @@ export class SurvivalWorldAdapter {
     };
   }
 
-  step(app: SurvivalAppLike): { blackedOutNow: boolean; snapshot: SurvivalAdapterSnapshot } {
-    const spec = this.curSpec;
+  syncView(app: SurvivalAppLike): { pos: RingPos; timeS: number } {
     const view = app.readCurrentView?.();
     const pos: RingPos =
       view && isFinitePos(view.pos) ? { ...view.pos } : { ...this.world.view.pos };
@@ -315,9 +334,14 @@ export class SurvivalWorldAdapter {
       this.world.view.pitch = Number.isFinite(view.look[1]) ? view.look[1] : this.world.view.pitch;
     }
     this.world.view.pos = { ...pos };
-
     const timeS = view && Number.isFinite(view.timeS) ? view.timeS : (this.lastClockS ?? 0);
     setTime(this.world.clock, timeS);
+    return { pos, timeS };
+  }
+
+  step(app: SurvivalAppLike): { blackedOutNow: boolean; snapshot: SurvivalAdapterSnapshot } {
+    const spec = this.curSpec;
+    const { pos, timeS } = this.syncView(app);
     let dtS = 0;
     if (!this.tabHidden && this.activeMode === 'survival') {
       dtS = this.lastClockS !== null ? Math.max(0, Math.min(120, timeS - this.lastClockS)) : 0;
@@ -340,6 +364,7 @@ export class SurvivalWorldAdapter {
         dtS,
         playerId: this.playerId,
         waterLevelM: this.waterLevelM,
+        hasExplicitWaterLevel: this.hasExplicitWaterLevel,
         insideCamp: this.campBonus.inside,
         craftPressurized: this.craftPressurized,
         precipCooling: this.precipCooling,
@@ -348,6 +373,7 @@ export class SurvivalWorldAdapter {
         ecologyState: this.ecologyState,
         craftEnvelope: this.craftEnvelope,
         getGroundHeightM: this.getGroundHeightM,
+        sampleSurface: this.sampleSurface,
         stepInputs: this.stepInputs,
       });
       this.prevPos = { ...pos };

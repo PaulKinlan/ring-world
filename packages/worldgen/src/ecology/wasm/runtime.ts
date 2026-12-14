@@ -64,7 +64,7 @@ interface EcologyKernelExports {
   ): void;
 }
 
-interface EcologyKernelRuntime {
+export interface EcologyKernelRuntime {
   readonly exports: EcologyKernelExports;
   buffer: ArrayBuffer;
   u16: Uint16Array;
@@ -437,4 +437,14 @@ export function stepEcologyColsWasm(
   }
 
   return true;
+}
+
+/** Internal state handle shared with `warmup.ts` for zero-copy multi-step warmup loops. */
+export function getWarmupKernelBridge(): {
+  readonly rt: EcologyKernelRuntime;
+  readonly refresh: () => boolean;
+} | null {
+  const rt = getRuntime();
+  if (rt === null || !refreshViewsIfGrown(rt)) return null;
+  return { rt, refresh: () => refreshViewsIfGrown(rt) };
 }

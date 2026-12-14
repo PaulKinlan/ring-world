@@ -1,16 +1,19 @@
 // Repository `.wasm` importer graph, thread-realm fan-out, and memory residency scanner (#5376).
 // Layer 8: Node built-ins only (zero `@arcward/*` workspace imports).
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { REPO_ROOT } from '../discover.ts';
 import { type DistBundleAuditReport, scanBuiltDistWasmDuplication } from './dist-scanner.ts';
 import {
   buildWorkspaceEntryMap,
   collectRealmSeeds,
+  emptyParsedFileLinks,
+  isTransientFsError,
   type ParsedFileLinks,
   parseFileLinks,
   toPosix,
   WORLDGEN_WORKER_POOL_SIZE,
+  walkRepoFiles,
 } from './import-graph.ts';
 import {
   inspectWasmBinary,
@@ -79,23 +82,6 @@ interface ReachInfo {
   lazy: boolean;
   ephemeral: boolean;
   workers: number;
-}
-
-function walkFiles(dir: string, predicate: (name: string) => boolean, out: string[]): void {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (
-      entry.name === 'node_modules' ||
-      entry.name === 'dist' ||
-      entry.name === '.turbo' ||
-      entry.name === 'fixtures'
-    ) {
-      continue;
-    }
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, predicate, out);
-    else if (predicate(entry.name)) out.push(full);
-  }
 }
 
 function buildFileReachability(
@@ -217,8 +203,8 @@ export function scanRepoWasmLifecycle(opts?: {
     !n.endsWith('.bench.ts') &&
     !n.endsWith('.d.ts');
   for (const dir of ['packages', 'apps']) {
-    walkFiles(join(repoRoot, dir), walkWasm, wasmAbs);
-    walkFiles(join(repoRoot, dir), walkTs, tsFiles);
+    walkRepoFiles(join(repoRoot, dir), walkWasm, wasmAbs, { skipFixtures: true });
+    walkRepoFiles(join(repoRoot, dir), walkTs, tsFiles, { skipFixtures: true });
   }
   wasmAbs.sort();
 
@@ -227,7 +213,12 @@ export function scanRepoWasmLifecycle(opts?: {
   const getParsed = (abs: string): ParsedFileLinks => {
     let hit = parsedCache.get(abs);
     if (!hit) {
-      hit = parseFileLinks(abs, pkgMap);
+      try {
+        hit = parseFileLinks(abs, pkgMap);
+      } catch (err) {
+        if (isTransientFsError(err)) hit = emptyParsedFileLinks();
+        else throw err;
+      }
       parsedCache.set(abs, hit);
     }
     return hit;
@@ -235,7 +226,14 @@ export function scanRepoWasmLifecycle(opts?: {
 
   const bytesContents = new Map<string, { rel: string; text: string }>();
   for (const bf of tsFiles.filter((f) => /bytes(?:-[^/]+)?\.ts$/.test(toPosix(f)))) {
-    bytesContents.set(bf, { rel: toPosix(relative(repoRoot, bf)), text: readFileSync(bf, 'utf8') });
+    try {
+      bytesContents.set(bf, {
+        rel: toPosix(relative(repoRoot, bf)),
+        text: readFileSync(bf, 'utf8'),
+      });
+    } catch (err) {
+      if (!isTransientFsError(err)) throw err;
+    }
   }
 
   const fileReach = buildFileReachability(repoRoot, tsFiles, getParsed);
@@ -279,7 +277,13 @@ export function scanRepoWasmLifecycle(opts?: {
     const wasmPath = toPosix(relative(repoRoot, absWasm));
     const packageName = wasmPath.match(/^((?:packages|apps)\/[^/]+)/)?.[1] ?? 'root';
     const absWat = absWasm.replace(/\.wasm$/, '.wat');
-    const bytes = new Uint8Array(readFileSync(absWasm));
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = new Uint8Array(readFileSync(absWasm));
+    } catch (err) {
+      if (isTransientFsError(err)) continue;
+      throw err;
+    }
     const binary = inspectWasmBinary(bytes);
     const coldCost = profileWasmColdCost(bytes, { samples });
 

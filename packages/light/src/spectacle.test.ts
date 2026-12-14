@@ -197,4 +197,15 @@ describe('nextSpectacle almanac (#176)', () => {
     } as RingSpec;
     expect(nextSpectacle(arraySubSpec, 0, 100).waitS).toBe(0);
   });
+
+  it('invalidates cached spectacle invariants when RingSpec light fields are mutated in-place (#6099)', () => {
+    const mutable = structuredClone(SQUARES);
+    const before = ringSpectacles(mutable);
+    if (mutable.light.kind !== 'squares') throw new Error('expected squares');
+    mutable.light.plates.count = 6;
+    mutable.light.plates.periodS = 120_000;
+    const after = ringSpectacles(mutable);
+    expect(after[0]?.dayFraction).not.toBe(before[0]?.dayFraction);
+    expect(after[0]?.durationS).not.toBe(before[0]?.durationS);
+  });
 });

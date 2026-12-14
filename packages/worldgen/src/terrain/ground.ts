@@ -11,164 +11,33 @@ import {
 } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { type SurfaceSample, sampleSurface } from './ground-surface.ts';
 import {
-  computeRimBounds,
+  computeRimBoundsInto,
   createRingSweepSampler,
   createSweepProbeCache,
+  type HeightSampler,
+  type RimBoundsOut,
   type RingSweepSampler,
 } from './ground-sweep-cache.ts';
 
-const MIN_GRAD_EPS_M = 0.05;
+export type { HeightSampler };
+
 const CONTACT_EPS_M = 1e-5;
 const EMBED_EPS_M = 1e-4;
 const BISECT_ITERS = 20;
+const BISECT_POS_TOL_M = 2e-5;
 const WALKABLE_RESOLVE_NH = 0.5;
-const SLOPE_HORIZ_SQ_EPS = 1e-6;
-const CURVATURE_REFINE_M = 0.0003;
-const GOLDEN_PHI = 0.6180339887498949;
-const OUTER_RIM_INSET_M = 1e-4;
 
-export type HeightSampler = (ts0: number, s: number, u: number) => number;
-
-interface SurfaceSample {
-  clearance: number;
-  ns: number;
-  nu: number;
-  nh: number;
-  underground: boolean;
-}
-
-function considerHemispherePoint(
-  dx: number,
-  dy: number,
-  z: number,
-  cH: number,
-  radiusM: number,
-  rSq: number,
-  out: SurfaceSample,
-): void {
-  if (!Number.isFinite(z)) return;
-  const d2 = dx * dx + dy * dy;
-  if (d2 > rSq + 1e-12) return;
-  if (z >= cH) {
-    if (d2 <= 1e-12) return;
-    const d = Math.sqrt(d2);
-    const clr = d - radiusM;
-    if (clr < out.clearance) {
-      out.clearance = clr;
-      out.ns = -dx / d;
-      out.nu = -dy / d;
-      out.nh = 0;
-    }
-    return;
-  }
-  const dz = cH - z;
-  const dist = Math.sqrt(d2 + dz * dz);
-  const clr = dist - radiusM;
-  if (clr < out.clearance) {
-    out.clearance = clr;
-    const inv = dist > 1e-12 ? 1 / dist : 1;
-    out.ns = -dx * inv;
-    out.nu = -dy * inv;
-    out.nh = dz * inv;
-  }
-}
-
-function evalRadialClearance(
-  sampleWrappedHeight: HeightSampler,
-  ts0: number,
-  s: number,
-  u: number,
-  cH: number,
-  radiusM: number,
-  rSq: number,
-  upS: number,
-  upU: number,
-  d: number,
-  out: SurfaceSample,
-): number {
-  const dx = d * upS;
-  const dy = d * upU;
-  const z = sampleWrappedHeight(ts0, s + dx, u + dy);
-  considerHemispherePoint(dx, dy, z, cH, radiusM, rSq, out);
-  if (z >= cH) return d - radiusM;
-  const dz = cH - z;
-  return Math.sqrt(d * d + dz * dz) - radiusM;
-}
-
-/**
- * Probes along `(upS, upU)` and refines the closest hemisphere/corner contact using golden-section
- * search so discontinuous convex lips roll smoothly without dropping between coarse samples.
- */
-function refineUphillContact(
-  sampleWrappedHeight: HeightSampler,
-  ts0: number,
-  s: number,
-  u: number,
-  h: number,
-  g: number,
-  cH: number,
-  radiusM: number,
-  rSq: number,
-  upS: number,
-  upU: number,
-  dMax: number,
-  out: SurfaceSample,
-): void {
-  const step = dMax * 0.25;
-  let winIdx = 0;
-  let winClr = h - g;
-  for (let i = 1; i <= 4; i++) {
-    const clr = evalRadialClearance(
-      sampleWrappedHeight,
-      ts0,
-      s,
-      u,
-      cH,
-      radiusM,
-      rSq,
-      upS,
-      upU,
-      step * i,
-      out,
-    );
-    if (clr < winClr) {
-      winClr = clr;
-      winIdx = i;
-    }
-  }
-
-  let lo = Math.max(0, winIdx - 1) * step;
-  let hi = Math.min(4, winIdx + 1) * step;
-  let x1 = hi - GOLDEN_PHI * (hi - lo);
-  let x2 = lo + GOLDEN_PHI * (hi - lo);
-  let f1 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x1, out);
-  let f2 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x2, out);
-  for (let it = 0; it < 8; it++) {
-    if (f1 < f2) {
-      hi = x2;
-      x2 = x1;
-      f2 = f1;
-      x1 = hi - GOLDEN_PHI * (hi - lo);
-      f1 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x1, out);
-    } else {
-      lo = x1;
-      x1 = x2;
-      f1 = f2;
-      x2 = lo + GOLDEN_PHI * (hi - lo);
-      f2 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x2, out);
-    }
-  }
-}
-
-function posAtFraction(
+function posAtFractionInto(
   from: RingPos,
   ds: number,
   du: number,
   dh: number,
   t: number,
   tilesAround0: number,
-): RingPos {
+  out: RingPos,
+): void {
   const sOff = from.s + ds * t;
   let carry = Math.floor(sOff / TILE_BASE_M);
   let s = sOff - carry * TILE_BASE_M;
@@ -179,243 +48,21 @@ function posAtFraction(
     s = 0;
   }
   const rawTs = from.ts0 + carry;
-  return {
-    ts0: rawTs >= 0 && rawTs < tilesAround0 ? rawTs : floorMod(rawTs, tilesAround0),
-    s,
-    u: from.u + du * t,
-    h: from.h + dh * t,
-  };
+  out.ts0 = rawTs >= 0 && rawTs < tilesAround0 ? rawTs : floorMod(rawTs, tilesAround0);
+  out.s = s;
+  out.u = from.u + du * t;
+  out.h = from.h + dh * t;
 }
 
-/**
- * Signed 3D distance from the terrain height field to a capsule's bottom hemisphere
- * (foot at `(ts0, s, u, h)`, radius `radiusM`, sphere center at `h + radiusM`) and
- * cylindrical side wall above `h + radiusM`.
- *
- * Unlike a single center tangent plane `(h + r - g) * nh - r`, pointwise hemisphere
- * distance does not project convex downward bank faces backward over a flat top lip.
- */
-function sampleSurface(
-  sampleNormalisedHeight: HeightSampler,
-  sampleWrappedHeight: HeightSampler,
-  ts0: number,
-  s: number,
-  u: number,
-  h: number,
-  radiusM: number,
-  fwdS: number,
-  fwdU: number,
-  out: SurfaceSample,
-): void {
-  const g = sampleNormalisedHeight(ts0, s, u);
-  if (!Number.isFinite(g)) {
-    out.clearance = Number.POSITIVE_INFINITY;
-    out.ns = 0;
-    out.nu = 0;
-    out.nh = 1;
-    out.underground = false;
-    return;
-  }
-  const rOuter = Math.max(0, radiusM - OUTER_RIM_INSET_M);
-  const gradEps = radiusM > 0 ? Math.max(MIN_GRAD_EPS_M, rOuter) : 0.25;
-  const invTwoEps = 1 / (2 * gradEps);
+function copyRingPos(p: RingPos): RingPos {
+  return { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+}
 
-  const zPS = sampleWrappedHeight(ts0, s + gradEps, u);
-  const zMS = sampleWrappedHeight(ts0, s - gradEps, u);
-  const zPU = sampleWrappedHeight(ts0, s, u + gradEps);
-  const zMU = sampleWrappedHeight(ts0, s, u - gradEps);
-  const finiteCardinals =
-    Number.isFinite(zPS) && Number.isFinite(zMS) && Number.isFinite(zPU) && Number.isFinite(zMU);
-  const dhds = finiteCardinals ? (zPS - zMS) * invTwoEps : 0;
-  const dhdu = finiteCardinals ? (zPU - zMU) * invTwoEps : 0;
-  const rawGradSq = dhds * dhds + dhdu * dhdu;
-  const gradSq = Number.isFinite(rawGradSq) ? rawGradSq : 0;
-
-  const cH = h + radiusM;
-
-  // Deeply underground (sphere center itself at or below terrain directly underneath):
-  // fall back to center tangent plane so vertical recovery pushes cleanly above ground.
-  if (cH <= g) {
-    const invLen = 1 / Math.sqrt(gradSq + 1);
-    out.clearance = (cH - g) * invLen - radiusM;
-    out.ns = -dhds * invLen;
-    out.nu = -dhdu * invLen;
-    out.nh = invLen;
-    out.underground = true;
-    return;
-  }
-
-  out.underground = false;
-  out.clearance = h - g;
-  out.ns = 0;
-  out.nu = 0;
-  out.nh = 1;
-
-  if (radiusM <= 0) return;
-
-  const rSq = radiusM * radiusM;
-  if (gradEps <= radiusM) {
-    considerHemispherePoint(gradEps, 0, zPS, cH, radiusM, rSq, out);
-    considerHemispherePoint(-gradEps, 0, zMS, cH, radiusM, rSq, out);
-    considerHemispherePoint(0, gradEps, zPU, cH, radiusM, rSq, out);
-    considerHemispherePoint(0, -gradEps, zMU, cH, radiusM, rSq, out);
-  }
-
-  const curvS = finiteCardinals ? Math.abs(zPS + zMS - 2 * g) : 0;
-  const curvU = finiteCardinals ? Math.abs(zPU + zMU - 2 * g) : 0;
-
-  // Probe along the horizontal sweep direction (both mid-radius and outer rim) for ALL headings,
-  // not only diagonals, so small bumps, crests, valleys, and walls inside (0, rOuter] cannot slip
-  // between center and outer cardinal probes.
-  let fwdTriggered = false;
-  if (rOuter > 0 && (fwdS !== 0 || fwdU !== 0)) {
-    const prevClr = out.clearance;
-    const isDiagonal = Math.abs(fwdS) > 1e-4 && Math.abs(fwdU) > 1e-4;
-    let zFwdOuter: number;
-    if (isDiagonal) {
-      const dx = fwdS * rOuter;
-      const dy = fwdU * rOuter;
-      zFwdOuter = sampleWrappedHeight(ts0, s + dx, u + dy);
-      considerHemispherePoint(dx, dy, zFwdOuter, cH, radiusM, rSq, out);
-    } else if (Math.abs(fwdS) >= Math.abs(fwdU)) {
-      zFwdOuter = fwdS > 0 ? zPS : zMS;
-    } else {
-      zFwdOuter = fwdU > 0 ? zPU : zMU;
-    }
-    const midR = rOuter * 0.5;
-    const zFwdMid = sampleWrappedHeight(ts0, s + fwdS * midR, u + fwdU * midR);
-    considerHemispherePoint(fwdS * midR, fwdU * midR, zFwdMid, cH, radiusM, rSq, out);
-    const fwdFinite = Number.isFinite(zFwdMid) && Number.isFinite(zFwdOuter);
-    const fwdCurv = fwdFinite ? Math.abs(zFwdMid - 0.5 * (g + zFwdOuter)) : 0;
-    if (
-      out.clearance < prevClr ||
-      zFwdMid > g + CURVATURE_REFINE_M ||
-      (gradSq <= SLOPE_HORIZ_SQ_EPS && zFwdOuter > g + CURVATURE_REFINE_M) ||
-      ((zFwdMid > g || zFwdOuter > g) && fwdCurv > CURVATURE_REFINE_M)
-    ) {
-      fwdTriggered = true;
-    }
-  }
-
-  // On non-flat terrain, evaluate the uphill planar tangent point; run corner refinement only
-  // when local curvature or a steep uphill cardinal suggests a convex lip or concave crease.
-  let wideUpS = 0;
-  let wideUpU = 0;
-  let hasWideUp = false;
-  if (gradSq > SLOPE_HORIZ_SQ_EPS) {
-    const gradLen = Math.sqrt(gradSq);
-    const invLen = 1 / Math.sqrt(gradSq + 1);
-    const upS = dhds / gradLen;
-    const upU = dhdu / gradLen;
-    wideUpS = upS;
-    wideUpU = upU;
-    hasWideUp = true;
-    const dTan = radiusM * gradLen * invLen;
-    const zTan = sampleWrappedHeight(ts0, s + dTan * upS, u + dTan * upU);
-    considerHemispherePoint(dTan * upS, dTan * upU, zTan, cH, radiusM, rSq, out);
-
-    const nonPlanarTan = Math.abs(zTan - (g + gradLen * dTan));
-    if (
-      curvS > CURVATURE_REFINE_M ||
-      curvU > CURVATURE_REFINE_M ||
-      nonPlanarTan > CURVATURE_REFINE_M
-    ) {
-      const dMax = Math.min(
-        rOuter > 0 ? rOuter : radiusM * 0.99,
-        Math.max(dTan + 0.08, radiusM * 0.65),
-      );
-      refineUphillContact(
-        sampleWrappedHeight,
-        ts0,
-        s,
-        u,
-        h,
-        g,
-        cH,
-        radiusM,
-        rSq,
-        upS,
-        upU,
-        dMax,
-        out,
-      );
-    }
-  }
-
-  // When horizontal sweeps cross a local ridge crest, valley crease, or bump,
-  // the wide +-rOuter gradient can cancel out or invert sign. Probe a tight local gradient
-  // at +-MIN_GRAD_EPS_M so the true local facet tangent contact is always found.
-  if (
-    (fwdS !== 0 || fwdU !== 0) &&
-    rOuter > MIN_GRAD_EPS_M * 1.5 &&
-    (curvS > CURVATURE_REFINE_M || curvU > CURVATURE_REFINE_M)
-  ) {
-    const fEps = MIN_GRAD_EPS_M;
-    const fPS = sampleWrappedHeight(ts0, s + fEps, u);
-    const fMS = sampleWrappedHeight(ts0, s - fEps, u);
-    const fPU = sampleWrappedHeight(ts0, s, u + fEps);
-    const fMU = sampleWrappedHeight(ts0, s, u - fEps);
-    considerHemispherePoint(fEps, 0, fPS, cH, radiusM, rSq, out);
-    considerHemispherePoint(-fEps, 0, fMS, cH, radiusM, rSq, out);
-    considerHemispherePoint(0, fEps, fPU, cH, radiusM, rSq, out);
-    considerHemispherePoint(0, -fEps, fMU, cH, radiusM, rSq, out);
-    if (
-      Number.isFinite(fPS) &&
-      Number.isFinite(fMS) &&
-      Number.isFinite(fPU) &&
-      Number.isFinite(fMU)
-    ) {
-      const invTwoFine = 1 / (2 * fEps);
-      const fDhds = (fPS - fMS) * invTwoFine;
-      const fDhdu = (fPU - fMU) * invTwoFine;
-      const fGradSq = fDhds * fDhds + fDhdu * fDhdu;
-      if (Number.isFinite(fGradSq) && fGradSq > SLOPE_HORIZ_SQ_EPS) {
-        const fGradLen = Math.sqrt(fGradSq);
-        const fInvLen = 1 / Math.sqrt(fGradSq + 1);
-        const fUpS = fDhds / fGradLen;
-        const fUpU = fDhdu / fGradLen;
-        const fDTan = radiusM * fGradLen * fInvLen;
-        const zFineTan = sampleWrappedHeight(ts0, s + fDTan * fUpS, u + fDTan * fUpU);
-        considerHemispherePoint(fDTan * fUpS, fDTan * fUpU, zFineTan, cH, radiusM, rSq, out);
-        if (!hasWideUp || fUpS * wideUpS + fUpU * wideUpU < 0.85) {
-          const dMax = Math.min(rOuter, Math.max(fDTan + 0.08, radiusM * 0.65));
-          refineUphillContact(
-            sampleWrappedHeight,
-            ts0,
-            s,
-            u,
-            h,
-            g,
-            cH,
-            radiusM,
-            rSq,
-            fUpS,
-            fUpU,
-            dMax,
-            out,
-          );
-        }
-      }
-    }
-  }
-
-  if (fwdTriggered) {
-    refineUphillContact(
-      sampleWrappedHeight,
-      ts0,
-      s,
-      u,
-      h,
-      g,
-      cH,
-      radiusM,
-      rSq,
-      fwdS,
-      fwdU,
-      rOuter,
-      out,
-    );
-  }
+function assignRingPos(src: RingPos, dst: RingPos): void {
+  dst.ts0 = src.ts0;
+  dst.s = src.s;
+  dst.u = src.u;
+  dst.h = src.h;
 }
 
 function scaledNorm3(a: number, b: number, c: number): number {
@@ -442,16 +89,41 @@ function isFinitePos(p: RingPos | null | undefined): p is RingPos {
   );
 }
 
-function safeNormaliseGroundPos(p: RingPos, circumferenceM: number, tilesAround0: number): RingPos {
+function safeNormaliseGroundPosInto(
+  p: RingPos,
+  circumferenceM: number,
+  tilesAround0: number,
+  out: RingPos,
+): void {
+  if (
+    p.ts0 >= 0 &&
+    p.ts0 < tilesAround0 &&
+    Number.isInteger(p.ts0) &&
+    p.s >= 0 &&
+    p.s < TILE_BASE_M
+  ) {
+    assignRingPos(p, out);
+    return;
+  }
   const raw = p.ts0 * TILE_BASE_M + p.s;
   if (Number.isFinite(raw)) {
     const n = normalisePos(p, circumferenceM);
-    if (isFinitePos(n)) return n;
+    if (isFinitePos(n)) {
+      assignRingPos(n, out);
+      return;
+    }
   }
   const ts0 = floorMod(p.ts0, tilesAround0);
   const s = floorMod(p.s, circumferenceM);
   const n = normalisePos({ ts0, s, u: p.u, h: p.h }, circumferenceM);
-  return isFinitePos(n) ? n : { ts0: 0, s: 0, u: p.u, h: p.h };
+  if (isFinitePos(n)) {
+    assignRingPos(n, out);
+  } else {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = p.u;
+    out.h = p.h;
+  }
 }
 
 function clampU(u: number, uLimit: number): number {
@@ -460,30 +132,40 @@ function clampU(u: number, uLimit: number): number {
   return u;
 }
 
-function resolvePenetration(
+function resolvePenetrationInto(
   f: RingPos,
   sample: SurfaceSample,
   circumferenceM: number,
+  tilesAround0: number,
   uLimit: number,
-): RingPos {
+  out: RingPos,
+): void {
   if (sample.underground || sample.nh >= WALKABLE_RESOLVE_NH) {
-    return {
-      ts0: f.ts0,
-      s: f.s,
-      u: clampU(f.u, uLimit),
-      h: f.h - sample.clearance / Math.max(sample.nh, 0.05),
-    };
+    out.ts0 = f.ts0;
+    out.s = f.s;
+    out.u = clampU(f.u, uLimit);
+    out.h = f.h - sample.clearance / Math.max(sample.nh, 0.05);
+    return;
   }
   const push = -sample.clearance;
-  return normalisePos(
+  const sOff = f.s + push * sample.ns;
+  if (sOff >= 0 && sOff < TILE_BASE_M && f.ts0 >= 0 && f.ts0 < tilesAround0) {
+    out.ts0 = f.ts0;
+    out.s = sOff;
+    out.u = clampU(f.u + push * sample.nu, uLimit);
+    out.h = f.h + push * sample.nh;
+    return;
+  }
+  const n = normalisePos(
     {
       ts0: f.ts0,
-      s: f.s + push * sample.ns,
+      s: sOff,
       u: clampU(f.u + push * sample.nu, uLimit),
       h: f.h + push * sample.nh,
     },
     circumferenceM,
   );
+  assignRingPos(n, out);
 }
 
 /**
@@ -524,6 +206,12 @@ function groundFromHeightImpl(
     halfWidthM >= 0;
   const tilesAround0 = validDims ? Math.round(circumferenceM / TILE_BASE_M) : 0;
   const sample: SurfaceSample = { clearance: 0, ns: 0, nu: 0, nh: 1, underground: false };
+  const scrFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const scrTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const scrStart: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const scrTarget: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const scrProbe: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const scrRim: RimBoundsOut = { blocked: false, blockedU: 0, blockedSide: 0, tMax: 1, rimSide: 0 };
 
   return {
     heightAt(ts0: number, s: number, u: number): number {
@@ -536,38 +224,43 @@ function groundFromHeightImpl(
         return { pos: { ts0: 0, s: 0, u: 0, h: 0 } };
       }
       if (!validDims || !(tilesAround0 > 0)) {
-        return { pos: { ts0: from.ts0, s: from.s, u: from.u, h: from.h } };
+        return { pos: copyRingPos(from) };
       }
-      const f = safeNormaliseGroundPos(from, circumferenceM, tilesAround0);
+      safeNormaliseGroundPosInto(from, circumferenceM, tilesAround0, scrFrom);
       if (!isFinitePos(to)) {
-        return { pos: f };
+        return { pos: copyRingPos(scrFrom) };
       }
-      const tPos = safeNormaliseGroundPos(to, circumferenceM, tilesAround0);
-      const ds = deltaPosS(f, tPos, circumferenceM);
-      const du = tPos.u - f.u;
-      const dh = tPos.h - f.h;
+      safeNormaliseGroundPosInto(to, circumferenceM, tilesAround0, scrTo);
+      const ds = deltaPosS(scrFrom, scrTo, circumferenceM);
+      const du = scrTo.u - scrFrom.u;
+      const dh = scrTo.h - scrFrom.h;
 
       // Check rim wall bounds at u = ±(widthM / 2 - radiusM).
       const uLimit = Math.max(0, halfWidthM - r);
       if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) {
-        if (f.u > uLimit) {
+        if (scrFrom.u > uLimit) {
           return {
-            pos: { ts0: f.ts0, s: f.s, u: uLimit, h: f.h },
+            pos: { ts0: scrFrom.ts0, s: scrFrom.s, u: uLimit, h: scrFrom.h },
             hitNormal: [0, -1, 0],
           };
         }
-        if (f.u < -uLimit) {
+        if (scrFrom.u < -uLimit) {
           return {
-            pos: { ts0: f.ts0, s: f.s, u: -uLimit, h: f.h },
+            pos: { ts0: scrFrom.ts0, s: scrFrom.s, u: -uLimit, h: scrFrom.h },
             hitNormal: [0, 1, 0],
           };
         }
-        return { pos: f };
+        return { pos: copyRingPos(scrFrom) };
       }
-      const initialRim = computeRimBounds(f, tPos.u, du, uLimit);
-      if (initialRim.blocked) return initialRim.blocked;
-      let tMax = initialRim.tMax;
-      let rimNormal = initialRim.rimNormal;
+      computeRimBoundsInto(scrFrom.u, scrTo.u, du, uLimit, scrRim);
+      if (scrRim.blocked) {
+        return {
+          pos: { ts0: scrFrom.ts0, s: scrFrom.s, u: scrRim.blockedU, h: scrFrom.h },
+          hitNormal: [0, scrRim.blockedSide, 0],
+        };
+      }
+      let tMax = scrRim.tMax;
+      let rimSide = scrRim.rimSide;
 
       const dist = scaledNorm3(ds, du, dh);
       const horizMax = Math.max(Math.abs(ds), Math.abs(du));
@@ -583,74 +276,93 @@ function groundFromHeightImpl(
         }
       }
       probeCache.beginSweep();
-      sweepSampler?.beginSweep(f, ds, du, r);
+      sweepSampler?.beginSweep(scrFrom, ds, du, r);
+      const sampleAt = (p: RingPos, skipAirRefinement: boolean): void => {
+        sampleSurface(
+          cachedNorm,
+          cachedWrap,
+          p.ts0,
+          p.s,
+          p.u,
+          p.h,
+          r,
+          fwdS,
+          fwdU,
+          skipAirRefinement,
+          sample,
+        );
+      };
       try {
-        sampleSurface(cachedNorm, cachedWrap, f.ts0, f.s, f.u, f.h, r, fwdS, fwdU, sample);
+        sampleAt(scrFrom, false);
         const dot0 = ds * sample.ns + du * sample.nu + dh * sample.nh;
 
         if (dist === 0) {
           if (sample.clearance < -CONTACT_EPS_M) {
-            const resolved = resolvePenetration(f, sample, circumferenceM, uLimit);
-            return isFinitePos(resolved)
-              ? { pos: resolved, hitNormal: [sample.ns, sample.nu, sample.nh] }
-              : { pos: f };
+            resolvePenetrationInto(scrFrom, sample, circumferenceM, tilesAround0, uLimit, scrStart);
+            return isFinitePos(scrStart)
+              ? { pos: copyRingPos(scrStart), hitNormal: [sample.ns, sample.nu, sample.nh] }
+              : { pos: copyRingPos(scrFrom) };
           }
-          return { pos: f };
+          return { pos: copyRingPos(scrFrom) };
         }
 
-        let start = f;
-        let target = tPos;
+        let shifted = false;
+        let cStart = sample.clearance;
         // Resolve initial penetration before searching for a new contact so underground or
         // lip-skimming sweeps never stall at t = 0 with a negative initial clearance.
         if (sample.clearance < -EMBED_EPS_M) {
-          const lifted = resolvePenetration(f, sample, circumferenceM, uLimit);
-          if (!isFinitePos(lifted)) {
-            return { pos: f };
+          resolvePenetrationInto(scrFrom, sample, circumferenceM, tilesAround0, uLimit, scrStart);
+          if (!isFinitePos(scrStart)) {
+            return { pos: copyRingPos(scrFrom) };
           }
           if (dot0 <= 0) {
             return {
-              pos: lifted,
+              pos: copyRingPos(scrStart),
               hitNormal: [sample.ns, sample.nu, sample.nh],
             };
           }
-          start = lifted;
-          target = normalisePos(
-            { ts0: lifted.ts0, s: lifted.s + ds, u: lifted.u + du, h: lifted.h + dh },
-            circumferenceM,
-          );
+          posAtFractionInto(scrStart, ds, du, dh, 1, tilesAround0, scrTarget);
+          shifted = true;
+          cStart = Number.NaN;
         } else if (sample.clearance <= CONTACT_EPS_M && dot0 < -1e-6) {
           // Resting on the surface and pushing straight into it: block immediately.
           return {
-            pos: f,
+            pos: copyRingPos(scrFrom),
             hitNormal: [sample.ns, sample.nu, sample.nh],
           };
         } else if (sample.clearance < -CONTACT_EPS_M) {
           // Grazing negative clearance (-EMBED_EPS_M <= clearance < -CONTACT_EPS_M) moving
-          // tangentially/outward: nudge start out to zero clearance so bisection stays well-bracketed.
-          const nudged = resolvePenetration(f, sample, circumferenceM, uLimit);
-          if (!isFinitePos(nudged)) {
-            return { pos: f };
+          // tangentially/outward: nudge start out to zero clearance so root-finding stays bracketed.
+          resolvePenetrationInto(scrFrom, sample, circumferenceM, tilesAround0, uLimit, scrStart);
+          if (!isFinitePos(scrStart)) {
+            return { pos: copyRingPos(scrFrom) };
           }
-          start = nudged;
-          target = normalisePos(
-            { ts0: start.ts0, s: start.s + ds, u: start.u + du, h: start.h + dh },
-            circumferenceM,
-          );
+          posAtFractionInto(scrStart, ds, du, dh, 1, tilesAround0, scrTarget);
+          shifted = true;
+          cStart = Number.NaN;
+        } else {
+          assignRingPos(scrFrom, scrStart);
+          assignRingPos(scrTo, scrTarget);
         }
 
         // If penetration recovery shifted `start.u` laterally, recompute rim-wall clamping
         // against the shifted sweep so the capsule can never overshoot ±uLimit (#641).
-        if (start !== f) {
-          if (!isFinitePos(target)) {
-            return { pos: start };
+        if (shifted) {
+          if (!isFinitePos(scrTarget)) {
+            return { pos: copyRingPos(scrStart) };
           }
-          const shiftedRim = computeRimBounds(start, start.u + du, du, uLimit);
-          if (shiftedRim.blocked) return shiftedRim.blocked;
-          tMax = shiftedRim.tMax;
-          rimNormal = shiftedRim.rimNormal;
+          computeRimBoundsInto(scrStart.u, scrStart.u + du, du, uLimit, scrRim);
+          if (scrRim.blocked) {
+            return {
+              pos: { ts0: scrStart.ts0, s: scrStart.s, u: scrRim.blockedU, h: scrStart.h },
+              hitNormal: [0, scrRim.blockedSide, 0],
+            };
+          }
+          tMax = scrRim.tMax;
+          rimSide = scrRim.rimSide;
         }
-        if (tMax === 0 && rimNormal) {
-          return { pos: start, hitNormal: rimNormal };
+        if (tMax === 0 && rimSide !== 0) {
+          return { pos: copyRingPos(scrStart), hitNormal: [0, rimSide, 0] };
         }
 
         // Step along [0, tMax] fine enough not to tunnel through slopes or local bumps.
@@ -660,59 +372,87 @@ function groundFromHeightImpl(
           ? Math.max(1, Math.min(256, Math.ceil(travel / stepLen)))
           : 256;
         let tPrev = 0;
+        let cPrev = cStart;
 
         for (let i = 1; i <= steps; i++) {
           const ti = (tMax * i) / steps;
-          const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
-          sampleSurface(cachedNorm, cachedWrap, p.ts0, p.s, p.u, p.h, r, fwdS, fwdU, sample);
+          posAtFractionInto(scrStart, ds, du, dh, ti, tilesAround0, scrProbe);
+          sampleAt(scrProbe, true);
           if (sample.clearance < -CONTACT_EPS_M) {
-            // Refine first contact inside [tPrev, ti] by bisection, keeping the normal from the
-            // penetrating (`hi`) side so discontinuous vertical steps report their wall normal.
+            // Refine first contact inside [tPrev, ti] using Illinois secant + midpoint safeguard,
+            // keeping the normal from the penetrating (`hi`) side for discontinuous step walls.
             let hitNs = sample.ns;
             let hitNu = sample.nu;
             let hitNh = sample.nh;
             let lo = tPrev;
             let hi = ti;
-            for (let b = 0; b < BISECT_ITERS; b++) {
-              const mid = (lo + hi) * 0.5;
-              const pm = posAtFraction(start, ds, du, dh, mid, tilesAround0);
-              sampleSurface(
-                cachedNorm,
-                cachedWrap,
-                pm.ts0,
-                pm.s,
-                pm.u,
-                pm.h,
-                r,
-                fwdS,
-                fwdU,
-                sample,
-              );
-              if (sample.clearance >= -1e-9) {
-                lo = mid;
-              } else {
-                hi = mid;
+            let cLo = cPrev;
+            let cHi = sample.clearance;
+            if (!Number.isFinite(cLo)) {
+              posAtFractionInto(scrStart, ds, du, dh, lo, tilesAround0, scrProbe);
+              sampleAt(scrProbe, false);
+              cLo = sample.clearance;
+              if (cLo < -1e-9) {
+                hi = lo;
+                cHi = cLo;
                 hitNs = sample.ns;
                 hitNu = sample.nu;
                 hitNh = sample.nh;
               }
             }
-            const hitPos = posAtFraction(start, ds, du, dh, lo, tilesAround0);
+            const tolT = Number.isFinite(dist) && dist > 0 ? BISECT_POS_TOL_M / dist : 0;
+            let side = 0;
+            for (let b = 0; b < BISECT_ITERS; b++) {
+              const dt = hi - lo;
+              if (dt <= tolT) break;
+              const useSecant =
+                Number.isFinite(cLo) &&
+                Number.isFinite(cHi) &&
+                cLo > cHi + 1e-12 &&
+                cLo >= -1e-9 &&
+                cHi < -1e-9 &&
+                (b & 3) !== 3;
+              let mid = 0.5 * (lo + hi);
+              if (useSecant) {
+                const alpha = cLo / (cLo - cHi);
+                if (alpha > 0.05 && alpha < 0.95) mid = lo + alpha * dt;
+              }
+              posAtFractionInto(scrStart, ds, du, dh, mid, tilesAround0, scrProbe);
+              sampleAt(scrProbe, false);
+              const cm = sample.clearance;
+              if (cm >= -1e-9) {
+                lo = mid;
+                cLo = cm;
+                if (side === -1 && Number.isFinite(cHi)) cHi *= 0.5;
+                side = -1;
+              } else {
+                hi = mid;
+                cHi = cm;
+                hitNs = sample.ns;
+                hitNu = sample.nu;
+                hitNh = sample.nh;
+                if (side === 1 && Number.isFinite(cLo)) cLo *= 0.5;
+                side = 1;
+              }
+            }
+            posAtFractionInto(scrStart, ds, du, dh, lo, tilesAround0, scrProbe);
             return {
-              pos: hitPos,
+              pos: copyRingPos(scrProbe),
               hitNormal: [hitNs, hitNu, hitNh],
             };
           }
           tPrev = ti;
+          cPrev = sample.clearance;
         }
 
-        if (rimNormal) {
+        if (rimSide !== 0) {
+          posAtFractionInto(scrStart, ds, du, dh, tMax, tilesAround0, scrProbe);
           return {
-            pos: posAtFraction(start, ds, du, dh, tMax, tilesAround0),
-            hitNormal: rimNormal,
+            pos: copyRingPos(scrProbe),
+            hitNormal: [0, rimSide, 0],
           };
         }
-        return { pos: target };
+        return { pos: copyRingPos(scrTarget) };
       } finally {
         sweepSampler?.endSweep();
       }

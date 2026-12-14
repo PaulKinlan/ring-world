@@ -72,7 +72,7 @@ const OVERLAY_CSS = `
 .aw-surv-tip {
   position: fixed;
   right: max(14px, env(safe-area-inset-right, 0px));
-  bottom: max(58px, env(safe-area-inset-bottom, 0px));
+  bottom: max(64px, env(safe-area-inset-bottom, 0px));
   z-index: var(--aw-z-hud-popover, 50);
   max-width: min(320px, calc(100vw - 28px));
   padding: 0.7em 0.85em;
@@ -85,6 +85,20 @@ const OVERLAY_CSS = `
   flex-direction: column;
   gap: 0.4em;
   font-size: 0.84em;
+}
+@media (max-width: 760px), (max-height: 560px) {
+  .aw-surv-tip {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    bottom: max(172px, calc(env(safe-area-inset-bottom, 0px) + 168px));
+  }
+}
+@media (pointer: coarse) {
+  .aw-surv-btn {
+    min-height: 44px;
+    padding: 0.48em 0.85em;
+  }
 }
 .aw-surv-tip[hidden] {
   display: none;

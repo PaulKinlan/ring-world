@@ -7,6 +7,9 @@ export const PHOTO_MODE_HUD_BASE_CSS = `
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
 }
+.aw-photo-overlay:has(.aw-photo-drawer:not([hidden])) {
+  z-index: var(--aw-z-hud-popover, 50);
+}
 .aw-photo-overlay[hidden] {
   display: none;
 }
@@ -213,11 +216,11 @@ button.aw-photo-btn-primary:hover:not(:disabled),
   color: #c9d4e0;
   overflow-wrap: anywhere;
 }
-@media (max-width: 600px) {
+@media (max-width: 600px), (pointer: coarse) {
   .aw-ui button.aw-photo-btn,
   button.aw-photo-btn,
   .aw-photo-btn {
-    min-height: 36px;
+    min-height: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -456,6 +459,16 @@ export const PHOTO_COMPARE_BASE_CSS = `
 }
 .aw-tan-divider[hidden] {
   display: none;
+}
+@media (max-width: 600px), (pointer: coarse) {
+  .aw-tan-handle.aw-tan-handle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .aw-tan-btn.aw-tan-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
 }
 .aw-tan-handle {
   position: absolute;

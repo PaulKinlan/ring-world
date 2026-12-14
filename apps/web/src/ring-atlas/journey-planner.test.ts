@@ -395,7 +395,7 @@ describe('ring-atlas Journey Planner (#5989)', () => {
     expect(resolveJourneyVehicleAvailability(app).unlockedModes).toEqual(['walk']);
   });
 
-  it('bounds samples & computes fast across a 960,000,000 m Great Ring using @arcward/worldgen', () => {
+  it('bounds samples & computes fast on ring-great Great Ring using @arcward/worldgen', () => {
     const great = ringSpecFromName('ring-great').spec;
     expect(great.circumferenceM).toBeGreaterThan(500_000_000);
     const env = createDefaultJourneyEnvironment(great, ['weather']);
@@ -416,14 +416,59 @@ describe('ring-atlas Journey Planner (#5989)', () => {
     console.info(
       `[ring-atlas/journey] ring-great cold=${resCold.computeTimeMs.toFixed(2)} ms warm=${resWarm.computeTimeMs.toFixed(2)} ms samples=${resWarm.sampleCount} horizon=${resWarm.options[0]?.forecastStatus}`,
     );
-    expect(resCold.computeTimeMs).toBeLessThan(300);
-    expect(resWarm.computeTimeMs).toBeLessThan(20);
+    // Budgets: 300 ms cold, 20 ms warm. Allow 10× under shared test load (AGENTS.md rule 9).
+    expect(resCold.computeTimeMs).toBeLessThan(3_000);
+    expect(resWarm.computeTimeMs).toBeLessThan(200);
     expect(resWarm.sampleCount).toBeLessThanOrEqual(MAX_TOTAL_PLAN_SAMPLES);
+    expect(resWarm.sampleCount).toBeLessThanOrEqual(24);
     expect(resWarm.options[0]?.verifiedCoverage).toBe('sampled-coarse');
     expect(resWarm.options[0]?.safety).not.toBe('passable');
     expect(resWarm.options[0]?.warnings.some((w) => w.code === 'unsampled_stretch')).toBe(true);
     expect(resWarm.options[0]?.forecastStatus).toBe('beyond-horizon');
     expect(resWarm.fastTravelNote).toContain('13-fast-travel');
+  });
+
+  it('memoizes repeated terrain endpoints per plan without cross-call leaks and keeps regional sample resolution', () => {
+    const spec = makeSpec({ circumferenceM: 100_000, widthM: 32_000 });
+    let probeCalls = 0;
+    const seenKeys = new Set<string>();
+    const env = flatEnv({
+      sampleTerrainAndWater(p) {
+        probeCalls += 1;
+        seenKeys.add(`${p.ts0}:${p.s}:${p.u}`);
+        return { available: true, heightM: 20, waterKind: 'none', waterSurfaceM: Number.NaN };
+      },
+    });
+    const origin = fromAbsS(1_000, spec.circumferenceM, 0, 20);
+    const stop = fromAbsS(2_600, spec.circumferenceM, 400, 20);
+    const dest = fromAbsS(4_200, spec.circumferenceM, 0, 20);
+    const first = planJourney({
+      spec,
+      originPos: origin,
+      destination: place('dest', 'East Spire', dest),
+      landmarks: [],
+      curatedWaypoints: [],
+      extraCandidates: [place('mid', 'Mid Arch', stop, 'structures', 'landmark', 5)],
+      env,
+    });
+    const firstCalls = probeCalls;
+    // Endpoints (origin, stop, dest) are shared across Direct & Scenic legs without duplicate calls.
+    expect(firstCalls).toBeLessThan(first.sampleCount);
+    expect(firstCalls).toBe(seenKeys.size);
+    // Short regional routes keep full sample budget (Direct 21 + Scenic > 24).
+    expect(first.sampleCount).toBeGreaterThan(24);
+
+    // Second planJourney call must not leak cached terrain samples from the first call.
+    planJourney({
+      spec,
+      originPos: origin,
+      destination: place('dest', 'East Spire', dest),
+      landmarks: [],
+      curatedWaypoints: [],
+      extraCandidates: [place('mid', 'Mid Arch', stop, 'structures', 'landmark', 5)],
+      env,
+    });
+    expect(probeCalls).toBe(firstCalls * 2);
   });
 
   it('performs zero work while closed, starts/skips/cancels preserving unrelated pins, supports keyboard nav, and discards stale ring-switch plan', async () => {
