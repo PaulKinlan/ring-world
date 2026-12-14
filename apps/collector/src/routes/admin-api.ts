@@ -18,6 +18,7 @@ import { queryChromeCapabilities } from '../lib/chrome-caps.ts';
 import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
 import { handleAdminPerfApi } from './admin-perf.ts';
 import { PLAYERS_PARAM_DOC, parsePlayers, playersAnd, playersClause } from './admin-players.ts';
+import { likeText, nameClause } from './admin-sql.ts';
 
 export const API_PREFIX = '/admin/api';
 
@@ -204,19 +205,6 @@ function where(
   for (const [c, ...p] of extra) add(c, ...p);
   for (const [c, ...p] of playersClause(q, q.since ?? 0)) add(c, ...p);
   return { sql: clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '', params };
-}
-
-/** `frame.*` is a prefix; anything else is an exact name (as `pnpm logs --name`). */
-function nameClause(name: string): [string, string] {
-  if (name.endsWith('*')) {
-    const prefix = name.slice(0, -1).replace(/[\\%_]/g, (c) => `\\${c}`);
-    return ["name LIKE ? ESCAPE '\\'", `${prefix}%`];
-  }
-  return ['name = ?', name];
-}
-
-function likeText(q: string): string {
-  return `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 }
 
 function parseJson(text: unknown): unknown {
