@@ -12,6 +12,7 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
+import { keepOp } from './moderation.ts';
 import {
   type AuthorOwnershipState,
   applySyncViewerAuthor,
@@ -23,6 +24,7 @@ import {
   type PendingQueueItem,
   syncAuthorOwnershipFromWorker,
   syncOverlayAndQueueFromWorker,
+  wireAuthorId,
 } from './ownership.ts';
 import {
   type CanonicalSharedEditOp,
@@ -712,13 +714,13 @@ export class SharedEditsClient {
           continue;
         }
         const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(item.ringKey)}/edits`;
+        const wiredAuthorId = wireAuthorId(item.entry.authorId);
         const body = {
           kind: item.entry.kind,
           action: item.entry.action,
           entityId: item.entry.entityId,
           clientOpId: item.entry.clientOpId,
-          authorId: item.entry.authorId,
-          authorKind: item.entry.authorKind,
+          ...(wiredAuthorId ? { authorId: wiredAuthorId, authorKind: item.entry.authorKind } : {}),
           simTimeS: item.entry.simTimeS,
           chunkX: item.entry.chunk.chunkX,
           chunkY: item.entry.chunk.chunkY,
@@ -985,8 +987,7 @@ export class SharedEditsClient {
             : this.#now(),
       };
       if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
-      this.#optimistic.delete(entry.clientOpId);
-      this.#confirmed.set(entry.clientOpId, entry);
+      if (!keepOp(entry, this.#confirmed, this.#optimistic, (d) => this.#emitDelta(d))) continue;
       if (!this.#hideAgents || entry.authorKind !== 'agent') {
         applied += 1;
         this.#emitDelta({ reason: 'remote', op: entry });
@@ -1096,7 +1097,7 @@ export class SharedEditsClient {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ authorId: target }),
+          body: JSON.stringify({ authorId: wireAuthorId(target) }),
         });
         serverSynced = res.ok;
       } catch {

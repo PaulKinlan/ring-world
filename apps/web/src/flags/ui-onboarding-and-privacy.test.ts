@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { buildRing } from '../world.ts';
+import {
+  buildNavigationUrl,
+  isFreshNewWorldNavigation,
+} from './ui-onboarding-and-privacy/navigation.ts';
+import { mountNavigation } from './ui-onboarding-and-privacy/spa.ts';
 import { FOUR_TIER_QUALITY_FLAG, fourTierQualityUiBridge } from './ui-onboarding-and-privacy.ts';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('ui-onboarding-and-privacy four-tier quality bridge (#4603)', () => {
   it('omits setQualityPreset and initialQualityPreset when four-tier-quality flag is absent', () => {
@@ -44,5 +55,105 @@ describe('ui-onboarding-and-privacy four-tier quality bridge (#4603)', () => {
     res2.api.setQualityPreset?.('medium');
     res2.api.setQualityPreset?.('ultra');
     expect(legacyCalls).toEqual(['low', 'high']);
+  });
+
+  it('defaults New world hops to terrainVersion=2 while preserving ?terrainVersion=1|2 across class switches (#5950)', () => {
+    const origin = 'https://arcward.app';
+    expect(buildNavigationUrl('/r/amber-hollow?class=great', '?terrainVersion=1', origin)).toBe(
+      '/r/amber-hollow?class=great&terrainVersion=1',
+    );
+    expect(buildNavigationUrl('/r/amber-hollow?class=great', '?terrainVersion=2', origin)).toBe(
+      '/r/amber-hollow?class=great&terrainVersion=2',
+    );
+    expect(
+      buildNavigationUrl(
+        '/r/amber-hollow?class=great&terrainVersion=2',
+        '?terrainVersion=1',
+        origin,
+      ),
+    ).toBe('/r/amber-hollow?class=great&terrainVersion=2');
+    expect(buildNavigationUrl('/r/amber-hollow?class=great', '?terrainVersion=9', origin)).toBe(
+      '/r/amber-hollow?class=great',
+    );
+
+    expect(isFreshNewWorldNavigation('/r/velvet-ridge', origin, 'amber-hollow')).toBe(true);
+    expect(isFreshNewWorldNavigation('/r/velvet-ridge?flags=hud', origin, 'amber-hollow')).toBe(
+      true,
+    );
+    expect(isFreshNewWorldNavigation('/r/amber-hollow?class=great', origin, 'amber-hollow')).toBe(
+      false,
+    );
+    expect(isFreshNewWorldNavigation('/r/velvet-ridge/basne-gen/1,2', origin, 'amber-hollow')).toBe(
+      false,
+    );
+    expect(isFreshNewWorldNavigation('/w/velvet-ridge', origin, 'amber-hollow')).toBe(false);
+
+    let href = `${origin}/r/amber-hollow?terrainVersion=1`;
+    const pushed: string[] = [];
+    const updates: AppRingUpdate[] = [];
+    const initialSpec = buildRing('amber-hollow', {}).spec;
+    const mockLoc = {
+      get href() {
+        return href;
+      },
+      origin,
+      get pathname() {
+        return new URL(href).pathname;
+      },
+      get search() {
+        return new URL(href).search;
+      },
+      get hash() {
+        return new URL(href).hash;
+      },
+      assign: vi.fn((u: string | URL) => {
+        href = new URL(String(u), origin).href;
+      }),
+      reload: vi.fn(),
+    };
+    vi.stubGlobal('location', mockLoc);
+    const mockWin = {
+      location: mockLoc,
+      history: {
+        state: null,
+        pushState: (_s: unknown, _t: string, u?: string | URL | null) => {
+          const nextUrl = String(u ?? '/');
+          pushed.push(nextUrl);
+          href = new URL(nextUrl, origin).href;
+        },
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal('window', mockWin);
+
+    const appState = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] } as App['address'],
+      flags: [] as string[],
+      spec: initialSpec as App['spec'],
+      hub: { telemetry: false },
+      readCurrentView: () => null,
+      updateRing: (next: AppRingUpdate) => {
+        updates.push(next);
+        appState.spec = next.spec;
+        appState.address = next.address;
+      },
+    };
+    const app = appState as unknown as App;
+
+    const cleanups: Array<() => void> = [];
+    const navigate = mountNavigation(app, cleanups);
+
+    // Same-ring class switch stays on explicit ?terrainVersion=1.
+    navigate('/r/amber-hollow?class=great');
+    expect(pushed[0]).toBe('/r/amber-hollow?class=great&terrainVersion=1');
+    expect(updates[0]?.spec.terrainVersion).toBeUndefined();
+
+    // "New world" hop upgrades to ?terrainVersion=2 and sets spec.terrainVersion = 2.
+    navigate('/r/velvet-ridge');
+    expect(pushed[1]).toBe('/r/velvet-ridge?terrainVersion=2');
+    expect(updates[1]?.spec.terrainVersion).toBe(2);
+
+    for (const c of cleanups) c();
   });
 });

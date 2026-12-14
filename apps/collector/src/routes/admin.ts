@@ -25,6 +25,7 @@ import {
   handleAdminPerfApi,
   renderAdminPerfPage,
 } from './admin-perf.ts';
+import { handleAdminReports, isAdminReportsPath } from './admin-reports.ts';
 import { handleAdminWorldSummary } from './shared-directory.ts';
 import { handleAdminSharedEditsRollback } from './shared-edits.ts';
 import { handleAdminWorldRollback } from './world.ts';
@@ -99,6 +100,18 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === ADMIN_PERF_CENTER_API_PATH) {
     try {
       res = await handleAdminPerfApi(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (isAdminReportsPath(pathname)) {
+    try {
+      res = await handleAdminReports(
+        request,
+        env,
+        who.email || who.serviceToken,
+        env.ENV,
+        scriptNonce(request),
+      );
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }

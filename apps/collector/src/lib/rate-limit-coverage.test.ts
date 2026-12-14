@@ -1,7 +1,7 @@
 // Threat Model 40 Rule S2 & #4862 coverage suite:
 // 1. Verifies `wrangler.jsonc` configures matching `ratelimits` bindings across prod + `previews`.
 // 2. Asserts every public write route (`/_/obs`, `/_/reports`, `/_/w/*/ops`, `/_/w/*/edits`,
-//    `/_/w/*/echo-stones`, `.../audio`, `.../report`) and `/mcp` read/write tools consult
+//    `/_/w/*/echo-stones`, `.../audio`, `.../report`, `/_/report`) and `/mcp` read/write tools consult
 //    both a per-identity and a per-IP Rate Limiting binding and fail closed (`429`) when
 //    either binding denies without touching D1/R2.
 import { readFileSync } from 'node:fs';
@@ -18,6 +18,7 @@ import { handlePush } from '../push/route.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
 import { handleEchoStones } from '../routes/echo-stones.ts';
 import { handleObs } from '../routes/obs.ts';
+import { handlePlayerReport } from '../routes/player-reports.ts';
 import { handleReports } from '../routes/reports.ts';
 import { handleSharedEdits } from '../routes/shared-edits.ts';
 import { handleWorld } from '../routes/world.ts';
@@ -83,6 +84,7 @@ function makeFullSqliteD1(): { db: D1Database; close: () => void } {
     '2026-12-11-push-schedule.sql',
     '2026-12-11-ring_repairs.sql',
     '2026-12-11-signal_fires.sql',
+    '2026-12-13-player-reports.sql',
   ]) {
     sqlite.exec(readFileSync(join(collectorRoot, 'migrations', mig), 'utf8'));
   }
@@ -1036,5 +1038,58 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
     );
     expect(repRes.status).toBe(429);
     expect(batchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /_/report (player reports, #5898) consults both bindings', () => {
+  const seedBuild = async (db: D1Database) => {
+    await db
+      .prepare(
+        `INSERT INTO shared_edit_ops (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action,
+           entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES ('amber-hollow', 1, 1, 0, 0, 0, 'build', 'place', 'wall-1', 'op-1', 'p_x', 'human', 1, 1, 0, '{}')`,
+      )
+      .run();
+  };
+  const report = (env: Env, ip: string) =>
+    handlePlayerReport(
+      new Request('https://arcward.app/_/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+        body: JSON.stringify({
+          kind: 'build',
+          ringKey: 'amber-hollow',
+          targetId: 'wall-1',
+          reason: 'spam',
+        }),
+      }),
+      env,
+    );
+  const count = async (db: D1Database) =>
+    Number(
+      (await db.prepare('SELECT COUNT(*) AS n FROM player_reports').first<{ n: number }>())?.n ?? 0,
+    );
+
+  it('asks the identity and IP bindings, and stores nothing when either says no', async () => {
+    for (const deny of [undefined, 'id', 'ip'] as const) {
+      const { db, close } = makeFullSqliteD1();
+      try {
+        await seedBuild(db);
+        const spy = makeSpyEnv(db, {
+          ...(deny === 'id' ? { denyWorldId: 'player-report:id:' } : {}),
+          ...(deny === 'ip' ? { denyWorldIp: 'player-report:ip:' } : {}),
+        });
+        const res = await report(
+          spy.env,
+          `203.0.113.${deny === undefined ? 1 : deny === 'id' ? 2 : 3}`,
+        );
+        expect(spy.rlWorldId.calls.some((k) => k.startsWith('player-report:id:p_'))).toBe(true);
+        expect(spy.rlWorldIp.calls.some((k) => k.startsWith('player-report:ip:'))).toBe(true);
+        expect(res.status).toBe(deny === undefined ? 201 : 429);
+        expect(await count(db)).toBe(deny === undefined ? 1 : 0);
+      } finally {
+        close();
+      }
+    }
   });
 });
