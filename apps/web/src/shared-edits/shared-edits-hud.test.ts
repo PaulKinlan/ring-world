@@ -1,9 +1,11 @@
 // Regression tests for `#5106` / `#6208` / `#2654` hotkey, Escape, ARIA modal, IME, and Clean View
 // hygiene in `apps/web/src/shared-edits/{boot.ts,types.ts}`.
+import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachSharedEdits, SHARED_EDITS_HUD_CSS } from './boot.ts';
 import { createSharedEditsClient } from './client.ts';
+import { createLocalHistoryHider, resolveDrawerHistoryUiState } from './drawer-history.ts';
 import {
   buildSharedEditsSummaryText,
   classifySharedEditAuthor,
@@ -825,5 +827,234 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
     expect(SHARED_EDITS_HUD_CSS).toContain('.aw-se-btn:disabled');
     expect(SHARED_EDITS_HUD_CSS).toContain('color: GrayText;');
     expect(SHARED_EDITS_HUD_CSS).toContain('.aw-se-sync-status');
+  });
+
+  it('distinguishes /w/ pre-sync Cancel Pending and local Hide History from server state without calling /edits/rollback (#6205)', async () => {
+    const hider = createLocalHistoryHider();
+    const syncedOp: SharedEditOverlayEntry = {
+      chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+      rs: 0,
+      ru: 0,
+      kind: 'build',
+      action: 'place',
+      entityId: 'cairn-1',
+      clientOpId: 'op-1',
+      authorId: 'p_0011',
+      authorKind: 'human',
+      simTimeS: 10,
+      payload: {
+        pos: { ts0: 0, s: 10, u: 0, h: 12 },
+        partKind: 'beacon-mount',
+        material: 'stone',
+        yawDeg: 0,
+      },
+      state: 'confirmed',
+      seq: 1,
+      createdAt: 100,
+    };
+    const pendingOp: SharedEditOverlayEntry = {
+      ...syncedOp,
+      entityId: 'pending-2',
+      clientOpId: 'op-2',
+      state: 'pending',
+      seq: null,
+    };
+    expect(hider.hideEntries([syncedOp, pendingOp])).toBe(1);
+    expect(hider.hiddenActiveCount([syncedOp, pendingOp])).toBe(1);
+    expect(hider.filterFeed([syncedOp, pendingOp]).map((o) => o.clientOpId)).toEqual(['op-2']);
+    expect(hider.unhideAll()).toBe(1);
+    expect(hider.filterFeed([syncedOp, pendingOp])).toHaveLength(2);
+
+    expect(
+      resolveDrawerHistoryUiState({
+        sharedMode: true,
+        ownPendingCount: 0,
+        ownConfirmedCount: 1,
+        visibleConfirmedCount: 1,
+        hiddenCount: 0,
+      }),
+    ).toMatchObject({
+      undoLabel: 'Cancel Pending',
+      undoDisabled: true,
+      secondaryLabel: 'Hide History (1)',
+      secondaryDisabled: false,
+    });
+
+    const dom = makeStubDom();
+    let seq = 0;
+    const requestedUrls: string[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (init?.method === 'POST' && url.endsWith('/edits')) {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        seq += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            seq,
+            op: {
+              seq,
+              kind: body.kind,
+              action: body.action,
+              entityId: body.entityId,
+              clientOpId: body.clientOpId,
+              authorId: 'p_aabbccdd',
+              authorKind: 'human',
+              simTimeS: 5,
+              rs: 0,
+              ru: 0,
+              chunkX: body.chunkX,
+              chunkY: body.chunkY,
+              chunkZ: body.chunkZ,
+              payload: body.payload,
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(JSON.stringify({ snapshot: null, ops: [], nextSeq: seq }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    const wApp = {
+      spec: ringSpecFromName('amber-hollow').spec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 10, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+    } as unknown as App;
+
+    const ctrl = attachSharedEdits(wApp, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      pathname: '/w/amber-hollow',
+      origin: 'https://arcward.app',
+      pollIntervalMs: 0,
+      fetchFn,
+    });
+
+    try {
+      const root = dom.doc.body.children[0] as {
+        children: {
+          children: {
+            className: string;
+            textContent: string;
+            disabled?: boolean;
+            getAttribute: (k: string) => string | null;
+            children?: {
+              textContent: string;
+              disabled?: boolean;
+              getAttribute: (k: string) => string | null;
+              dispatch: (type: string, ev: Record<string, unknown>) => void;
+            }[];
+          }[];
+        }[];
+      };
+      const drawerChildren = root.children[0]?.children ?? [];
+      const actions = drawerChildren.find((c) => c.className === 'aw-se-actions')?.children ?? [];
+      const undoBtn = actions.find((b) => b.getAttribute('data-action') === 'undo-edit');
+      const historyBtn = actions.find((b) => b.getAttribute('data-action') === 'local-history');
+      const feedEl = drawerChildren.find((c) => c.className === 'aw-se-feed');
+      const noticeEl = drawerChildren.find((c) => c.className === 'aw-se-notice');
+
+      // Initially nothing pending or synced -> both disabled.
+      expect(undoBtn?.textContent).toBe('Cancel Pending');
+      expect(undoBtn?.disabled).toBe(true);
+      expect(historyBtn?.textContent).toBe('Hide History');
+      expect(historyBtn?.disabled).toBe(true);
+
+      // Submit edit -> pending enables Cancel Pending (1). Clicking it cancels before sync.
+      ctrl.submitEdit({
+        kind: 'dig',
+        action: 'carve',
+        entityId: 'pending-only',
+        payload: { pos: { ts0: 0, s: 100, u: 0, h: 12 }, radiusM: 1.5 },
+      });
+      expect(undoBtn?.textContent).toBe('Cancel Pending (1)');
+      expect(undoBtn?.disabled).toBe(false);
+      undoBtn?.dispatch('click', {});
+      expect(ctrl.client.activeOps()).toHaveLength(0);
+      expect(undoBtn?.disabled).toBe(true);
+
+      // Sync an edit to the server -> Undo stays disabled (cannot delete server history),
+      // Hide History hides drawer list ONLY without touching activeOps or calling /edits/rollback.
+      ctrl.submitEdit({
+        kind: 'build',
+        action: 'place',
+        entityId: 'synced-tower',
+        payload: {
+          pos: { ts0: 0, s: 120, u: 0, h: 12 },
+          partKind: 'beacon-mount',
+          material: 'stone',
+          yawDeg: 0,
+        },
+      });
+      await ctrl.client.flushQueue();
+      expect(ctrl.client.status().syncedCount).toBe(1);
+      expect(undoBtn?.disabled).toBe(true);
+      expect(historyBtn?.textContent).toBe('Hide History (1)');
+      expect(historyBtn?.disabled).toBe(false);
+      expect((feedEl?.children ?? []).length).toBe(1);
+
+      historyBtn?.dispatch('click', {});
+      expect(requestedUrls.some((u) => u.includes('/edits/rollback'))).toBe(false);
+      expect(ctrl.client.activeOps().map((o) => o.entityId)).toEqual(['synced-tower']);
+      expect((feedEl?.children ?? []).length).toBe(0);
+      expect(historyBtn?.textContent).toBe('Show Hidden (1)');
+      expect(noticeEl?.textContent).toContain('world overlay & server edits stay active');
+      expect(noticeEl?.textContent).toContain('admin-only');
+
+      historyBtn?.dispatch('click', {});
+      expect((feedEl?.children ?? []).length).toBe(1);
+      expect(historyBtn?.textContent).toBe('Hide History (1)');
+    } finally {
+      ctrl.stop();
+    }
+
+    // Solo /r/ mode retains offline Undo Last + Clear Local Edits with zero network.
+    const soloDom = makeStubDom();
+    const soloCtrl = attachSharedEdits(makeStubApp(), {
+      doc: soloDom.doc as unknown as Document,
+      win: soloDom.win as unknown as Window,
+      pathname: '/r/amber-hollow',
+      pollIntervalMs: 0,
+    });
+    try {
+      const soloActions =
+        (
+          soloDom.doc.body.children[0] as {
+            children: {
+              children: {
+                className: string;
+                children?: {
+                  textContent: string;
+                  disabled?: boolean;
+                  getAttribute: (k: string) => string | null;
+                  dispatch: (type: string, ev: Record<string, unknown>) => void;
+                }[];
+              }[];
+            }[];
+          }
+        ).children[0]?.children.find((c) => c.className === 'aw-se-actions')?.children ?? [];
+      const soloUndo = soloActions.find((b) => b.getAttribute('data-action') === 'undo-edit');
+      const soloClear = soloActions.find((b) => b.getAttribute('data-action') === 'local-history');
+      expect(soloUndo?.textContent).toBe('Undo Last');
+      expect(soloClear?.textContent).toBe('Clear Local Edits');
+      soloCtrl.submitEdit({
+        kind: 'dig',
+        action: 'carve',
+        entityId: 'solo-dig',
+        payload: { pos: { ts0: 0, s: 10, u: 0, h: 12 }, radiusM: 1.5 },
+      });
+      expect(soloUndo?.disabled).toBe(false);
+      expect(soloClear?.disabled).toBe(false);
+      soloClear?.dispatch('click', {});
+      expect(soloCtrl.client.activeOps()).toHaveLength(0);
+    } finally {
+      soloCtrl.stop();
+    }
   });
 });
