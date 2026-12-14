@@ -1,7 +1,7 @@
 // Unit & integration tests for Living Ring cost guidance, forced explanations,
 // per-control return-to-automatic, and state/renderer alignment (#5982).
 import { parseFlags, QUALITY_PRESET_SETTINGS, QUALITY_TIERS, type RingSpec } from '@arcward/core';
-import { presets } from '@arcward/ringspec';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { resolveSkeletonDefaultFlags } from '../skeleton/wire.ts';
@@ -326,7 +326,7 @@ describe('options-drawer Living Ring guidance, Use Auto, and state alignment (#5
       }),
     );
 
-    const smallSpec: RingSpec = presets.small;
+    const smallSpec: RingSpec = ringSpecFromName('amber-hollow', presets.small).spec;
     const liveView = {
       pos: { ts0: 42, s: 12.5, u: -80, h: 140 },
       look: [1.1, -0.05] as [number, number],
@@ -464,7 +464,7 @@ describe('options-drawer Living Ring guidance, Use Auto, and state alignment (#5
     expect(loadOptionsPreferences(env.storage).lifeDensity).toBe('serene');
     expect(loadOptionsPreferences(env.storage).fovDeg).toBe(80);
 
-    const lowSpec: RingSpec = presets.small;
+    const lowSpec: RingSpec = ringSpecFromName('amber-hollow', presets.small).spec;
     ctrl = attachOptionsDrawer(
       {
         spec: lowSpec,

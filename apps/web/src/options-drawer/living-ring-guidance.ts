@@ -18,11 +18,11 @@ export type LivingRingAreaId =
   | 'water'
   | 'shadows';
 
-export type ControlSupportStatus = 'supported-live' | 'supported-reload' | 'tier-only';
+type ControlSupportStatus = 'supported-live' | 'supported-reload' | 'tier-only';
 
-export type CostGuidanceRank = 'unranked' | 'low' | 'low-moderate' | 'moderate-cave' | 'high';
+type CostGuidanceRank = 'unranked' | 'low' | 'low-moderate' | 'moderate-cave' | 'high';
 
-export interface LivingRingAreaMapping {
+interface LivingRingAreaMapping {
   readonly id: LivingRingAreaId;
   readonly label: string;
   readonly controls: readonly string[];
@@ -46,7 +46,7 @@ export interface OptionVisualGuidance {
   readonly needsHardwareCheck: boolean;
 }
 
-export interface LifeDensityStateInfo {
+interface LifeDensityStateInfo {
   readonly effectiveMode: 'minimal' | 'serene' | 'rich';
   readonly source: 'low-quality' | 'url' | 'custom' | 'auto';
   readonly visibleEffect: string;
@@ -55,7 +55,7 @@ export interface LifeDensityStateInfo {
   readonly canReturnToAuto: boolean;
 }
 
-export type OptionControlSource =
+type OptionControlSource =
   | 'url-on'
   | 'url-off'
   | 'low-quality'
