@@ -379,9 +379,14 @@ interface ReportTraceResult {
   readonly hiddenGlobally: boolean;
 }
 
+interface ReportTraceOptions {
+  readonly mirrorToQueue?: boolean;
+}
+
 /**
  * Records one report per reporter. The reporter no longer sees the trace; at
- * `TRACE_HIDE_THRESHOLD` distinct reporters it is hidden for everyone.
+ * `TRACE_HIDE_THRESHOLD` distinct reporters it is hidden for everyone. Mirrors into
+ * `player_reports` so `/admin/player-reports` can review every trace report too.
  */
 export async function reportTrace(
   db: D1Database,
@@ -390,6 +395,7 @@ export async function reportTrace(
   reporterId: string,
   reason: TraceReportReason,
   now: number,
+  opts: ReportTraceOptions = {},
 ): Promise<ReportTraceResult | TraceFailure> {
   const row = await readRow(db, ringKey, traceId);
   if (!row || row.removed) return fail(404, 'not_found', 'trace not found');
@@ -420,6 +426,21 @@ export async function reportTrace(
       .prepare('UPDATE shared_traces SET report_count = ? WHERE ring_key = ? AND trace_id = ?')
       .bind(n, ringKey, traceId)
       .run();
+  }
+  if (opts.mirrorToQueue !== false) {
+    try {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO player_reports
+             (target_kind, ring_key, target_id, reporter_id, reason, note, created_at)
+           VALUES ('trace', ?, ?, ?, ?, '', ?)`,
+        )
+        .bind(ringKey, traceId, reporterId, reason, now)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('no such table')) throw err;
+    }
   }
   return {
     ok: true,
@@ -474,4 +495,103 @@ export async function queryRegionTraces(
     if (rec) out.push(rec);
   }
   return out;
+}
+
+interface TraceAdminPreview {
+  readonly exists: boolean;
+  readonly visible: boolean;
+  readonly authorId?: string;
+  readonly authorKind?: string;
+  readonly createdAt?: number;
+  readonly summary: string;
+  readonly detail?: Record<string, unknown>;
+}
+
+/** Reads live moderation metadata for one trace (`GET /admin/api/player-reports`). */
+export async function previewTraceForAdmin(
+  db: D1Database,
+  ringKey: string,
+  traceId: string,
+  nowMs: number = Date.now(),
+): Promise<TraceAdminPreview> {
+  const row = await db
+    .prepare(
+      `SELECT author_id, author_kind, created_at, expires_at, removed, hidden,
+              objective_kind, markers_json, length_m, report_count, rs, ru
+         FROM shared_traces
+        WHERE ring_key = ?1 AND trace_id = ?2`,
+    )
+    .bind(ringKey, traceId)
+    .first<{
+      author_id: string;
+      author_kind: string;
+      created_at: number;
+      expires_at: number;
+      removed: number;
+      hidden: number;
+      objective_kind: string;
+      markers_json: string;
+      length_m: number;
+      report_count: number;
+      rs: number;
+      ru: number;
+    }>();
+  if (!row) return { exists: false, visible: false, summary: 'Trace not found' };
+  let markerCount = 0;
+  try {
+    const parsed = JSON.parse(row.markers_json);
+    if (Array.isArray(parsed)) markerCount = parsed.length;
+  } catch {
+    markerCount = 0;
+  }
+  const lengthM = Number(row.length_m) || 0;
+  return {
+    exists: true,
+    visible:
+      Number(row.removed) === 0 && Number(row.hidden) === 0 && Number(row.expires_at) > nowMs,
+    authorId: row.author_id,
+    authorKind: row.author_kind,
+    createdAt: Number(row.created_at),
+    summary: `${markerCount}-marker ${row.objective_kind} trace (${Math.round(lengthM)} m)`,
+    detail: {
+      objectiveKind: row.objective_kind,
+      markerCount,
+      lengthM,
+      region: { rs: row.rs, ru: row.ru },
+      traceReports: Number(row.report_count),
+      removed: Number(row.removed) === 1,
+      hidden: Number(row.hidden) === 1,
+    },
+  };
+}
+
+/** Moderator removes one trace (`hidden = 1` + `rev` bump). Safe to repeat. */
+export async function hideTraceByModeration(
+  db: D1Database,
+  ringKey: string,
+  traceId: string,
+): Promise<{ readonly hiddenCount: number }> {
+  const res = await db
+    .prepare(
+      `UPDATE shared_traces SET hidden = 1, rev = ${NEXT_REV}
+       WHERE ring_key = ?1 AND trace_id = ?2 AND hidden = 0`,
+    )
+    .bind(ringKey, traceId)
+    .run();
+  return { hiddenCount: Number(res.meta?.changes ?? 0) };
+}
+
+/** Hides every visible trace by one author (`hidden = 1` + `rev` bump). */
+export async function hideTracesByAuthor(
+  db: D1Database,
+  authorId: string,
+): Promise<{ readonly hiddenCount: number }> {
+  const res = await db
+    .prepare(
+      `UPDATE shared_traces SET hidden = 1, rev = ${NEXT_REV}
+       WHERE author_id = ?1 AND hidden = 0`,
+    )
+    .bind(authorId)
+    .run();
+  return { hiddenCount: Number(res.meta?.changes ?? 0) };
 }
