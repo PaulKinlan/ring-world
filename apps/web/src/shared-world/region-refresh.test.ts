@@ -155,6 +155,28 @@ it('keeps /r/ silent even on a matching notice', async () => {
   }
 });
 
+it('limits sustained edit bursts to one read per 250 ms even when reads finish immediately', async () => {
+  const { urls, stop } = setup();
+  const changed = { ...notice, stores: ['edits'] } as const;
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    urls.length = 0;
+    regionRefresh.receive(changed);
+    for (let count = 1; count <= 3; count++) {
+      regionRefresh.receive(changed);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(urls).toHaveLength(count);
+      regionRefresh.receive(changed);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(urls).toHaveLength(4);
+    expect(urls.every((url) => url.pathname.endsWith('/edits/region/0/0'))).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
 it('starts a lone neighbour edit immediately and coalesces later commits behind that read', async () => {
   vi.useFakeTimers();
   const calls: URL[] = [];
