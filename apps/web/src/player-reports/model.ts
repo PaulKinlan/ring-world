@@ -5,6 +5,7 @@
 // - a build part another player placed on this shared world (shared-edits `build/place` ops),
 // - the nearest echo stone another player left,
 // - the ring's own name, which anyone could have typed into a /w/<name> link.
+import { stripBase } from '../base-path.ts';
 
 export const PLAYER_REPORT_ENDPOINT = '/_/report';
 
@@ -42,10 +43,12 @@ export function normalizeRingKey(raw: unknown): string | null {
   return RING_KEY_RE.test(key) && !key.includes('..') ? key : null;
 }
 
-/** The ring name in a `/w/<name>` path, or null on any other page. */
+/** The ring name in a `/w/<name>` path (including under Vite `BASE_URL`), or null on any other page. */
 export function ringKeyFromPathname(pathname: unknown): string | null {
-  if (typeof pathname !== 'string' || !pathname.startsWith('/w/')) return null;
-  const seg = pathname.slice(3).split('/')[0] ?? '';
+  if (typeof pathname !== 'string') return null;
+  const clean = stripBase(pathname.trim());
+  if (!clean.startsWith('/w/')) return null;
+  const seg = clean.slice(3).split('/')[0] ?? '';
   try {
     return normalizeRingKey(decodeURIComponent(seg));
   } catch {
