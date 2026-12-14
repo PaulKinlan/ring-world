@@ -135,10 +135,31 @@ export function addSplineTube(
         ],
         rx: Math.max(0.002, catmullRom(s0.rx, s1.rx, s2.rx, s3.rx, t)),
         ry: Math.max(0.002, catmullRom(s0.ry, s1.ry, s2.ry, s3.ry, t)),
-        topScale: lerp(s1.topScale ?? 1, s2.topScale ?? 1, t),
-        bottomScale: lerp(s1.bottomScale ?? 1, s2.bottomScale ?? 1, t),
-        ridgeAmp: lerp(s1.ridgeAmp ?? 0, s2.ridgeAmp ?? 0, t),
-        superExp: lerp(s1.superExp ?? 1, s2.superExp ?? 1, t),
+        topScale: clamp(
+          catmullRom(s0.topScale ?? 1, s1.topScale ?? 1, s2.topScale ?? 1, s3.topScale ?? 1, t),
+          0.25,
+          2.5,
+        ),
+        bottomScale: clamp(
+          catmullRom(
+            s0.bottomScale ?? 1,
+            s1.bottomScale ?? 1,
+            s2.bottomScale ?? 1,
+            s3.bottomScale ?? 1,
+            t,
+          ),
+          0.25,
+          2.5,
+        ),
+        ridgeAmp: Math.max(
+          0,
+          catmullRom(s0.ridgeAmp ?? 0, s1.ridgeAmp ?? 0, s2.ridgeAmp ?? 0, s3.ridgeAmp ?? 0, t),
+        ),
+        superExp: clamp(
+          catmullRom(s0.superExp ?? 1, s1.superExp ?? 1, s2.superExp ?? 1, s3.superExp ?? 1, t),
+          0.4,
+          2.5,
+        ),
         tone: lerp(s1.tone, s2.tone, t),
         topTone: lerp(s1.topTone ?? s1.tone, s2.topTone ?? s2.tone, t),
         bellyTone: lerp(s1.bellyTone ?? s1.tone, s2.bellyTone ?? s2.tone, t),
@@ -310,9 +331,12 @@ export function addAirfoil(
   const upHint = opts.upHint ?? [0, 0, 1];
 
   const stations: AirfoilStation[] = [];
-  for (let i = 0; i < control.length - 1; i++) {
+  const nCtrl = control.length;
+  for (let i = 0; i < nCtrl - 1; i++) {
+    const a0 = control[Math.max(0, i - 1)] as AirfoilStation;
     const a = control[i] as AirfoilStation;
     const c = control[i + 1] as AirfoilStation;
+    const c1 = control[Math.min(nCtrl - 1, i + 2)] as AirfoilStation;
     for (let k = 0; k < subdiv; k++) {
       if (k === 0) {
         stations.push(a);
@@ -320,10 +344,22 @@ export function addAirfoil(
       }
       const t = k / subdiv;
       stations.push({
-        le: [lerp(a.le[0], c.le[0], t), lerp(a.le[1], c.le[1], t), lerp(a.le[2], c.le[2], t)],
-        te: [lerp(a.te[0], c.te[0], t), lerp(a.te[1], c.te[1], t), lerp(a.te[2], c.te[2], t)],
-        thick: Math.max(0.002, lerp(a.thick, c.thick, t)),
-        camber: lerp(a.camber ?? 0.06, c.camber ?? 0.06, t),
+        le: [
+          catmullRom(a0.le[0], a.le[0], c.le[0], c1.le[0], t),
+          catmullRom(a0.le[1], a.le[1], c.le[1], c1.le[1], t),
+          catmullRom(a0.le[2], a.le[2], c.le[2], c1.le[2], t),
+        ],
+        te: [
+          catmullRom(a0.te[0], a.te[0], c.te[0], c1.te[0], t),
+          catmullRom(a0.te[1], a.te[1], c.te[1], c1.te[1], t),
+          catmullRom(a0.te[2], a.te[2], c.te[2], c1.te[2], t),
+        ],
+        thick: Math.max(0.002, catmullRom(a0.thick, a.thick, c.thick, c1.thick, t)),
+        camber: clamp(
+          catmullRom(a0.camber ?? 0.06, a.camber ?? 0.06, c.camber ?? 0.06, c1.camber ?? 0.06, t),
+          -0.25,
+          0.25,
+        ),
         tone: lerp(a.tone, c.tone, t),
         topTone: lerp(a.topTone ?? a.tone, c.topTone ?? c.tone, t),
         mat: t < 0.5 ? a.mat : c.mat,
@@ -333,7 +369,7 @@ export function addAirfoil(
       });
     }
   }
-  stations.push(control[control.length - 1] as AirfoilStation);
+  stations.push(control[nCtrl - 1] as AirfoilStation);
 
   b.beginPart();
   const nChord = chordSegs * 2;
@@ -400,12 +436,22 @@ export function addAirfoil(
     const ring = rings[idx] as number[];
     const c = centers[idx] as Vec3;
     const nb = centers[clamp(idx + dir, 0, centers.length - 1)] as Vec3;
-    const hint = normalize3(c[0] - nb[0], c[1] - nb[1], c[2] - nb[2]);
+    const dx = c[0] - nb[0];
+    const dy = c[1] - nb[1];
+    const dz = c[2] - nb[2];
+    const spanStep = Math.hypot(dx, dy, dz);
+    const hint = normalize3(dx, dy, dz);
     const st = stations[idx] as AirfoilStation;
+    const cx = st.te[0] - st.le[0];
+    const cy = st.te[1] - st.le[1];
+    const cz = st.te[2] - st.le[2];
+    const chordLen = Math.hypot(cx, cy, cz);
+    const tipExt = dir < 0 ? Math.min(chordLen * 0.18, spanStep * 0.35) : 0;
+    const sweepShift = dir < 0 && chordLen > 1e-4 ? 0.08 : 0;
     const apex = b.pushRaw(
-      c[0],
-      c[1],
-      c[2],
+      c[0] + hint[0] * tipExt + cx * sweepShift,
+      c[1] + hint[1] * tipExt + cy * sweepShift,
+      c[2] + hint[2] * tipExt + cz * sweepShift,
       st.tone,
       opts.part,
       st.u,
