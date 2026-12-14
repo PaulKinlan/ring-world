@@ -111,6 +111,7 @@ export function attachPumpBasin(app: App, options: AttachPumpBasinOptions = {}):
   let lastSyncedFill = -1;
   let lastSyncedRk = '';
   let lastView: PumpBasinView | null = null;
+  let lastUiSyncTimeS = Number.NEGATIVE_INFINITY;
 
   let simPort: MessagePort | null = options.simPort ?? null;
   let renderPort: MessagePort | null = options.renderPort ?? null;
@@ -237,6 +238,7 @@ export function attachPumpBasin(app: App, options: AttachPumpBasinOptions = {}):
     } else if (lastView === null) {
       lastView = localCtrl.viewSnapshot(curPos, curTimeS);
     }
+    lastUiSyncTimeS = curTimeS;
     ui.update(lastView);
   };
 
@@ -252,6 +254,7 @@ export function attachPumpBasin(app: App, options: AttachPumpBasinOptions = {}):
     }
     if (msg.view) {
       lastView = msg.view;
+      lastUiSyncTimeS = curTimeS;
       pushRenderTiles(msg.view.fillProgress);
       ui.update(msg.view);
     }
@@ -278,6 +281,21 @@ export function attachPumpBasin(app: App, options: AttachPumpBasinOptions = {}):
     curPos = v.pos;
     if (typeof v.timeS === 'number' && Number.isFinite(v.timeS) && v.timeS >= 0) {
       curTimeS = v.timeS;
+    }
+    if (!localCtrl?.site.supported) return;
+    const site = localCtrl.site;
+    const prevInside = lastView?.insideWorkZone ?? false;
+    const nearSite =
+      Math.abs(v.pos.u - site.workSitePos.u) <= site.workSiteRadiusM + 2 &&
+      Math.abs(v.pos.ts0 - site.workSitePos.ts0) <= 1;
+    if (nearSite !== prevInside || Math.abs(curTimeS - lastUiSyncTimeS) >= 0.25) {
+      if (simPort) {
+        lastView = localCtrl.viewSnapshot(curPos, curTimeS);
+        lastUiSyncTimeS = curTimeS;
+        ui.update(lastView);
+      } else {
+        refresh();
+      }
     }
   });
 

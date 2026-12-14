@@ -206,5 +206,15 @@ describe('web pump-basin Chromium integration (#5988)', () => {
     const persisted = localStorage.getItem(storageKeyForPumpBasin(ctrl.ringKey));
     expect(persisted).toBeTruthy();
     expect(JSON.parse(persisted ?? '{}').completedAtS).toBeGreaterThanOrEqual(5);
+
+    // Reloading onto the same ring restores completed pumping state from localStorage cleanly.
+    h.stop();
+    const h2 = attachPumpBasin(fakeApp, { storage: localStorage });
+    cleanups.push(() => h2.stop());
+    for (const fn of viewListeners) {
+      fn({ pos: ctrl.site.workSitePos, timeS: 5 + 4 * PUMP_BASIN_STEP_DURATION_S + 24 });
+    }
+    const summaryText = document.querySelector('.aw-pump-basin summary')?.textContent ?? '';
+    expect(summaryText).toContain('Pump Basin #1 (Filling');
   });
 });
