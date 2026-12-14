@@ -296,6 +296,54 @@ describe('gvs-install isolation and plan builder (#5724)', () => {
     );
   });
 
+  it('holds a reader across standalone package and focused Vitest runs, including failures', () => {
+    const dir = makeTempDir('gvs-package-');
+    const slots = join(dir, 'slots');
+    mkdirSync(slots);
+    const runner = fileURLToPath(new URL('./pkg-run.ts', import.meta.url));
+    const dag = join(dir, 'tools/check/src/dag');
+    mkdirSync(dag, { recursive: true });
+    const probe = `#!${process.execPath}
+      import { readdirSync } from 'node:fs';
+      console.log(JSON.stringify({ args: process.argv.slice(2),
+        held: process.env.ARCWARD_GVS_READER_HELD,
+        files: readdirSync(process.env.ARCWARD_CHECK_SLOT_DIR) }));
+      process.exitCode = 7;`;
+    writeFileSync(join(dag, 'runner.ts'), probe);
+    const pnpm = join(dir, 'pnpm.mjs');
+    writeFileSync(pnpm, probe, { mode: 0o755 });
+    const filters = ['src/a b.browser.test.ts', '-t', 'a test'];
+    for (const [input, args] of [
+      [
+        ['test:browser', 'web'],
+        ['run', 'test:browser', '--filter=@arcward/web'],
+      ],
+      [
+        ['test', '@arcward/web', '--vitest', ...filters],
+        ['--fail-if-no-match', '--filter', '@arcward/web', 'exec', 'vitest', 'run', ...filters],
+      ],
+    ] as const) {
+      const child = spawnSync(process.execPath, [runner, ...input], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ARCWARD_CHECK_SLOT_DIR: slots,
+          [GVS_LOCK_ENV]: '1',
+          [GVS_READER_HELD_ENV]: undefined,
+          [PNPM_BIN_ENV]: pnpm,
+        },
+      });
+      expect(child.status, child.stderr).toBe(7);
+      expect(JSON.parse(child.stdout)).toEqual({
+        args,
+        held: '1',
+        files: [expect.stringMatching(/^gvs-reader-[a-f0-9]+-0\.lock$/)],
+      });
+      expect(readdirSync(slots)).toEqual([]);
+    }
+  });
+
   it('executes isolated installs without waiting on readers and serializes shared installs until readers drain', async () => {
     const slotDir = makeTempDir('gvs-proc-slots-');
     const fakeTmp = makeTempDir('gvs-proc-tmproot-');
