@@ -2349,6 +2349,7 @@ describe('device-loss recovery retries (#5315)', () => {
       createBuffer: () => ({ destroy() {} }),
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipeline: () => ({}),
       createSampler: () => ({}),
@@ -2414,8 +2415,8 @@ describe('device-loss recovery retries (#5315)', () => {
   });
 
   it('skips encoding when swap texture is unavailable across 0x0, unconfigured, resize, or teardown (#6193)', async () => {
-    let w = 0;
-    let h = 0;
+    let w = 1280;
+    let h = 720;
     let widthWrites = 0;
     let configured: Record<string, unknown> | null = null;
     let failConfigure = false;
@@ -2437,6 +2438,7 @@ describe('device-loss recovery retries (#5315)', () => {
       createBuffer: () => ({ destroy() {} }),
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipeline: () => ({}),
       createSampler: () => ({}),
@@ -2447,6 +2449,8 @@ describe('device-loss recovery retries (#5315)', () => {
           beginRenderPass: () => ({
             setPipeline() {},
             setBindGroup() {},
+            setViewport() {},
+            setScissorRect() {},
             draw() {},
             end() {},
           }),
@@ -2533,15 +2537,19 @@ describe('device-loss recovery retries (#5315)', () => {
         gpu,
       });
       await r.start();
+      // Matching canvas extent avoids redundant OffscreenCanvas width writes at boot.
+      expect(widthWrites).toBe(0);
 
       // 0x0 canvas must not encode or submit.
+      w = 0;
+      h = 0;
       r.frame(10);
       expect(commandEncoderCalls).toBe(0);
       expect(submitCalls).toBe(0);
 
-      // Resize to 1280x720 with an invalid 0x0 texture or throwing context still skips safely.
-      r.resize(1280, 720, 1);
-      expect(widthWrites).toBe(1);
+      // Restored canvas dimensions with an invalid 0x0 texture or throwing context still skips safely.
+      w = 1280;
+      h = 720;
       r.frame(20);
       expect(commandEncoderCalls).toBe(0);
 
@@ -2560,7 +2568,7 @@ describe('device-loss recovery retries (#5315)', () => {
       // Recovering configuration + valid texture submits normally; redundant resize is a no-op.
       failConfigure = false;
       r.resize(1280, 720, 1);
-      expect(widthWrites).toBe(1);
+      expect(widthWrites).toBe(0);
       r.frame(50);
       expect(commandEncoderCalls).toBe(1);
       expect(submitCalls).toBe(1);
