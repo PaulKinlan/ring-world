@@ -569,12 +569,23 @@ fn sampleFrondCardLod0(
 
   var out: FrondSampleResult;
   out.keep = (resW < 0.5) || (atRaw.x >= cutoutThresh);
+  let nBaseLen2 = dot(baseNormal, baseNormal);
+  let nBase = select(vec3<f32>(0.0, 0.0, 1.0), baseNormal * inverseSqrt(max(nBaseLen2, 1e-8)), nBaseLen2 > 1e-8);
   let nx = (nRaw.x * 2.0 - 1.0) * 0.45 * resW;
   let ny = (nRaw.y * 2.0 - 1.0) * 0.45 * resW;
-  let upHint = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(baseNormal.z) > 0.92);
-  let tanU = normalize(cross(upHint, baseNormal));
-  let tanV = normalize(cross(baseNormal, tanU));
-  out.normalPerturbed = normalize(baseNormal + tanU * nx + tanV * ny);
+  // Continuous upper-hemisphere Frisvad orthonormal basis eliminates the abs(n.z) > 0.92 zenith seam.
+  var tanU: vec3<f32>;
+  var tanV: vec3<f32>;
+  if (nBase.z >= -0.92) {
+    let a = 1.0 / (1.0 + nBase.z);
+    let b = -nBase.x * nBase.y * a;
+    tanU = vec3<f32>(1.0 - nBase.x * nBase.x * a, b, -nBase.x);
+    tanV = vec3<f32>(b, 1.0 - nBase.y * nBase.y * a, -nBase.y);
+  } else {
+    tanU = normalize(cross(vec3<f32>(1.0, 0.0, 0.0), nBase));
+    tanV = cross(nBase, tanU);
+  }
+  out.normalPerturbed = normalize(nBase + tanU * nx + tanV * ny);
   out.transmission = clamp(atRaw.y * transScale * resW, 0.0, 1.0);
   return out;
 }
