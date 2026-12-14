@@ -17,6 +17,8 @@ import {
   JOURNAL_FAUNA_CALL_EVENT,
   JOURNAL_FLIGHT_ENVELOPE_EVENT,
   JOURNAL_LIVE_EVENTS,
+  JOURNAL_LORE_CLUE_EVENT,
+  JOURNAL_LORE_DISCOVERED_EVENT,
   JOURNAL_SHELTER_EVENT,
   JOURNAL_SYSTEM_SPACE_EVENT,
   JOURNAL_TRANSIT_RELAY_EVENT,
@@ -1870,5 +1872,75 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(winListeners.get('focus')?.size ?? 0).toBe(0);
     expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
     expect(winListeners.get('storage')?.size ?? 0).toBe(0);
+  });
+
+  it('parses & deduplicates lore-clue recorded/discovered live-hook events cleanly (#5979)', () => {
+    expect(JOURNAL_LIVE_EVENTS).toContain(JOURNAL_LORE_CLUE_EVENT);
+    expect(JOURNAL_LIVE_EVENTS).toContain(JOURNAL_LORE_DISCOVERED_EVENT);
+
+    const recorded = parseJournalLiveEvent(JOURNAL_LORE_CLUE_EVENT, {
+      clueId: 'clue:r1:vault-2',
+      targetLabel: 'Builder vault',
+      clueText: 'Builder clue toward Vault (~420 m spinward)',
+    });
+    expect(recorded).toMatchObject({
+      action: 'log',
+      milestone: {
+        category: 'M4',
+        key: 'lore-clue:clue:r1:vault-2',
+        note: 'Builder clue: Builder clue toward Vault (~420 m spinward)',
+        oncePerRing: true,
+      },
+    });
+
+    const discovered = parseJournalLiveEvent(JOURNAL_LORE_DISCOVERED_EVENT, {
+      clueId: 'clue:r1:vault-2',
+      targetLabel: 'Builder vault',
+    });
+    expect(discovered).toMatchObject({
+      action: 'log',
+      milestone: {
+        category: 'M4',
+        key: 'lore-discovered:clue:r1:vault-2',
+        note: 'Builder site reached: Builder vault',
+        oncePerRing: true,
+      },
+    });
+
+    // Rejects prototype-polluted / missing clue payloads cleanly.
+    const protoClue = Object.create({ clueId: 'c', targetLabel: 'vault' });
+    expect(parseJournalLiveEvent(JOURNAL_LORE_CLUE_EVENT, protoClue)).toBeNull();
+    expect(parseJournalLiveEvent(JOURNAL_LORE_DISCOVERED_EVENT, {})).toBeNull();
+
+    // Deduplicates once per ring per clueId cleanly.
+    const tracker = createJournalLiveEventTracker();
+    expect(
+      tracker.evaluate(
+        JOURNAL_LORE_CLUE_EVENT,
+        { clueId: 'c1', targetLabel: 'Vault', clueText: 'Toward Vault' },
+        1_000,
+      ),
+    ).not.toBeNull();
+    expect(
+      tracker.evaluate(
+        JOURNAL_LORE_CLUE_EVENT,
+        { clueId: 'c1', targetLabel: 'Vault', clueText: 'Toward Vault' },
+        99_000,
+      ),
+    ).toBeNull();
+    expect(
+      tracker.evaluate(
+        JOURNAL_LORE_DISCOVERED_EVENT,
+        { clueId: 'c1', targetLabel: 'Vault' },
+        2_000,
+      ),
+    ).not.toBeNull();
+    expect(
+      tracker.evaluate(
+        JOURNAL_LORE_DISCOVERED_EVENT,
+        { clueId: 'c1', targetLabel: 'Vault' },
+        99_000,
+      ),
+    ).toBeNull();
   });
 });
