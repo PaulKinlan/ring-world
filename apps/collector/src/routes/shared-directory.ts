@@ -13,6 +13,7 @@ import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
+import { withoutHiddenNames } from './admin-reports.ts';
 import { parseRingKey } from './world-validate.ts';
 
 export const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
@@ -538,7 +539,7 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
     }
   }
 
-  const entries = [...merged.values()];
+  const entries = await withoutHiddenNames(db, [...merged.values()]); // player reports
   entries.sort(
     (a, b) =>
       b.lastActivityMs - a.lastActivityMs ||
@@ -549,8 +550,7 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
 }
 
 /**
- * Public read-only, privacy-safe directory of recently active `/w/<ring>` shared worlds.
- * Returns strictly aggregate counts (`ZERO` author IDs, IPs, or PII) with `Cache-Control: public, max-age=15`.
+ * Public, privacy-safe directory of active `/w/<ring>` worlds: aggregate counts only, `max-age=15`.
  */
 export async function handleSharedDirectory(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
