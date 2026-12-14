@@ -99,5 +99,4 @@ Guidance:
   route). Follow-up issue.
 - Echo stones and world ops sync by delta, so a removed echo stone disappears for a client only
   on its next full region load. Builds are handled (moderator `remove` op).
-- Typed ring names also appear in link previews and the ring-of-the-day gallery; only the
-  public shared-world directory honours `moderation_hidden_names` so far.
+- Link previews (`og/`, `/r/`, `/w/`, `/day/`, `/_/og/card.png`), the Ring of the Day gallery (`/day/:date/atlas`), and the public shared-world directory (`/_/w/directory`) all honour `moderation_hidden_names` (`#5914`, `#5929`), masking hidden ring names and disabling public edge caching when masked. There is no separate public search route yet.

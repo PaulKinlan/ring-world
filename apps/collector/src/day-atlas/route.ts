@@ -13,6 +13,7 @@ import {
   readLimitedBytes,
   TooLarge,
 } from '../lib/body.ts';
+import { maskHiddenDayAtlas } from '../lib/hidden-names.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -99,17 +100,21 @@ async function handleAtlasGet(
     );
   }
 
-  const res = await readDayAtlas(atlasDb(env), parsed.date, parsed.dayNum, nowMs);
+  const db = atlasDb(env);
+  const res = await readDayAtlas(db, parsed.date, parsed.dayNum, nowMs);
   if (!res.ok) {
     return noStoreJson({ ok: false, code: res.code, error: res.error }, res.status);
   }
+  const { masked, document } = await maskHiddenDayAtlas(db, parsed.date, res.document);
 
   const headers = new Headers({
     'Content-Type': 'application/json; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
   });
 
-  if (res.frozen) {
+  if (masked) {
+    headers.set('Cache-Control', 'no-store');
+  } else if (res.frozen) {
     const etag = `"day-atlas-${parsed.date}-v1"`;
     headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
     headers.set('ETag', etag);
@@ -120,7 +125,7 @@ async function handleAtlasGet(
     headers.set('Cache-Control', liveCacheControl(nowMs));
   }
 
-  const body = request.method === 'HEAD' ? null : JSON.stringify(res.document);
+  const body = request.method === 'HEAD' ? null : JSON.stringify(document);
   return new Response(body, { status: 200, headers });
 }
 
