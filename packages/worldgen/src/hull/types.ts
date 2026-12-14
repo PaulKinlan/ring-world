@@ -5,6 +5,7 @@ import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { worldgenRootSeed } from '../context/seed-lineage.ts';
 
 /** Feature flag token gating G10 The hull walk (`?flags=hull-walk`). */
 export const HULL_WALK_FLAG = 'hull-walk';
@@ -236,7 +237,7 @@ export function getHullContext(ctx: RingContext): HullContext {
   const existing = hullContextCache.get(ctx);
   if (existing) return existing;
 
-  const base64 = deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen, 'hull');
+  const base64 = deriveSeed(worldgenRootSeed(ctx.spec), 'hull');
   const C = ctx.spec.circumferenceM;
 
   // Hatch super-cells scale cleanly to <= 4 sub-cells per sector along both `s` and `u`
