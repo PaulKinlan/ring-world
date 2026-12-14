@@ -8,7 +8,7 @@ import type {
   JourneyVehicleMode,
 } from './journey-types.ts';
 
-export const JOURNEY_VEHICLE_LABELS: Readonly<Record<JourneyVehicleMode, string>> = {
+const JOURNEY_VEHICLE_LABELS: Readonly<Record<JourneyVehicleMode, string>> = {
   walk: 'Walk',
   suit: 'Exo-Suit',
   flycycle: 'Flycycle',

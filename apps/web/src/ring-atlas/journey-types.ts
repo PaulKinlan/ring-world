@@ -7,7 +7,7 @@ import type { AtlasLandmarkEntry, AtlasPathKind, RingAtlasBookmark } from './typ
 
 export type JourneyVehicleMode = 'walk' | 'suit' | 'fly' | 'flycycle' | 'ship';
 
-export type JourneyPlaceSource =
+type JourneyPlaceSource =
   | 'landmark'
   | 'curated'
   | 'hero'
@@ -24,7 +24,7 @@ export type JourneySafetyStatus = 'passable' | 'caution' | 'unverified' | 'block
 
 export type JourneyVerifiedCoverage = 'complete' | 'sampled-coarse' | 'unavailable';
 
-export type JourneyWarningCode =
+type JourneyWarningCode =
   | 'steep_slope'
   | 'cliff_blocked'
   | 'water_barrier'

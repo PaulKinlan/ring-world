@@ -14,15 +14,15 @@ import type {
 import { isAtlasCoordinateOnWindowStrip } from './types.ts';
 
 export const MIN_LEG_SAMPLES = 5;
-export const MAX_LEG_SAMPLES = 24;
+const MAX_LEG_SAMPLES = 24;
 export const MAX_TOTAL_PLAN_SAMPLES = 64;
 export const MAX_SAFE_SAMPLE_GAP_M = 250;
 export const WALKABLE_SLOPE_DEG = 42;
-export const CLIFF_SLOPE_DEG = 60;
+const CLIFF_SLOPE_DEG = 60;
 export const RIM_MARGIN_M = 200;
 const RAD_TO_DEG = 180 / Math.PI;
 
-export interface EvaluatedLegResult {
+interface EvaluatedLegResult {
   readonly leg: JourneyLeg;
   readonly climbGainM: number;
   readonly terrainAvailable: boolean;

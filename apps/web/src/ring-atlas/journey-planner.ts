@@ -34,7 +34,7 @@ export {
 } from './journey-env.ts';
 export { MAX_SAFE_SAMPLE_GAP_M, MAX_TOTAL_PLAN_SAMPLES } from './journey-legs.ts';
 
-export const MAX_SCENIC_STOPS = 2;
+const MAX_SCENIC_STOPS = 2;
 const MAX_DETOUR_RATIO = 2.25;
 const FAR_FAST_TRAVEL_M = 500_000;
 

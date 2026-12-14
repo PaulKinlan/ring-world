@@ -74,7 +74,7 @@ function explainAttraction(c: JourneyPlaceCandidate): string {
   return c.summary ? `${tag}: ${c.summary}` : `${tag}: ${c.name}`;
 }
 
-export interface BuildJourneyOptionParams {
+interface BuildJourneyOptionParams {
   readonly id: 'direct' | 'scenic';
   readonly title: string;
   readonly stopPlaces: readonly JourneyPlaceCandidate[];
