@@ -32,6 +32,7 @@ Measured on `apps/web/dist` (`index.html` + all `<script>` / `<link rel="modulep
   - `four-tier-quality`: `1,931 B raw / 978 B gz`
   - `_virtual_arcward-flag-manifest`: `10,983 B raw / 2,522 B gz`
   - `boot-shell`: `231,857 B raw / 81,268 B gz`
+- **After merge with `origin/main@f13d9c544` (includes `#6302` `@arcward/content/rings` split):** **`95,455 B gz`** (`270,149 B raw`, `10` assets + `index.html`; `assets/rings-BL5pRKZK.js` `7,838 B raw / 3,241 B gz`).
 
 ## Changes
 
