@@ -7,8 +7,10 @@ import {
   isPublicSameOriginJsonPath,
   isPublicSocialAssetPath,
   isStaticSubresourcePath,
+  PERMISSIONS_POLICY,
   securityHeaders,
   staticAssetHeaders,
+  TRUSTED_TYPES_REPORT_ONLY,
   withHeaders,
 } from './headers.ts';
 import worker from './worker.ts';
@@ -25,7 +27,7 @@ describe('securityHeaders', () => {
     expect(h.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
     expect(h.get('Reporting-Endpoints')).toBe('default="https://a.test/_/reports"');
     expect(h.get('Document-Policy')).toBe('include-js-call-stacks-in-crash-reports');
-    expect(h.get('Permissions-Policy')).toBe('compute-pressure=(self)');
+    expect(h.get('Permissions-Policy')).toBe(PERMISSIONS_POLICY);
   });
 
   it('uses the -Report-Only forms in report-only mode', () => {
@@ -35,7 +37,7 @@ describe('securityHeaders', () => {
     expect(h.has('Cross-Origin-Opener-Policy')).toBe(false);
     expect(h.get('Cross-Origin-Opener-Policy-Report-Only')).toContain('same-origin');
     expect(h.get('Cross-Origin-Embedder-Policy-Report-Only')).toContain('require-corp');
-    expect(h.get('Permissions-Policy')).toBe('compute-pressure=(self)');
+    expect(h.get('Permissions-Policy')).toBe(PERMISSIONS_POLICY);
   });
 
   it('leaves out every reporting header when opted out, but keeps isolation', () => {
@@ -44,7 +46,7 @@ describe('securityHeaders', () => {
     );
     expect(h.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
     expect(h.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
-    expect(h.get('Permissions-Policy')).toBe('compute-pressure=(self)');
+    expect(h.get('Permissions-Policy')).toBe(PERMISSIONS_POLICY);
     expect(h.has('Reporting-Endpoints')).toBe(false);
     expect(h.has('Document-Policy')).toBe(false);
     for (const v of h.values()) expect(v).not.toContain('report-to');
@@ -137,14 +139,15 @@ describe('document CSP', () => {
         'report-to default',
       ]),
     );
-    expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
+    // Only the Trusted Types staging policy is report-only in enforce mode.
+    expect(h.get('Content-Security-Policy-Report-Only')).toBe(TRUSTED_TYPES_REPORT_ONLY);
     expect(h.get('Reporting-Endpoints')).toBe('default="https://a.test/_/reports"');
   });
 
   it('can stage reporting without weakening isolation and respects telemetry opt-out', () => {
     const h = documentHeaders('report-only');
     expect(h.get('Content-Security-Policy-Report-Only')).toBe(
-      documentHeaders('enforce').get('Content-Security-Policy'),
+      `${documentHeaders('enforce').get('Content-Security-Policy')}, ${TRUSTED_TYPES_REPORT_ONLY}`,
     );
     expect(h.has('Content-Security-Policy')).toBe(false);
     expect(h.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
@@ -153,6 +156,7 @@ describe('document CSP', () => {
       expect(optedOut.get('Content-Security-Policy')).toContain("default-src 'self'");
       expect(optedOut.get('Content-Security-Policy')).not.toContain('report-to');
       expect(optedOut.has('Reporting-Endpoints')).toBe(false);
+      expect(optedOut.has('Content-Security-Policy-Report-Only')).toBe(false);
     }
   });
 });
@@ -320,7 +324,7 @@ describe('withHeaders', () => {
       'same-origin; report-to="default"',
     );
     expect(htmlOut.headers.get('Vary')).toBe('Cookie, Sec-GPC');
-    expect(htmlOut.headers.get('Permissions-Policy')).toBe('compute-pressure=(self)');
+    expect(htmlOut.headers.get('Permissions-Policy')).toBe(PERMISSIONS_POLICY);
 
     const merged = withHeaders(
       new Response('<!doctype html>', {
@@ -334,7 +338,7 @@ describe('withHeaders', () => {
       env,
     );
     expect(merged.headers.get('Permissions-Policy')).toBe(
-      'geolocation=(), compute-pressure=(self)',
+      `geolocation=(), ${PERMISSIONS_POLICY.replace('geolocation=(), ', '')}`,
     );
 
     const preserved = withHeaders(
@@ -348,7 +352,9 @@ describe('withHeaders', () => {
       new Request('https://a.test/'),
       env,
     );
-    expect(preserved.headers.get('Permissions-Policy')).toBe('compute-pressure=()');
+    expect(preserved.headers.get('Permissions-Policy')).toBe(
+      `compute-pressure=(), ${PERMISSIONS_POLICY.replace('compute-pressure=(self), ', '')}`,
+    );
 
     const explicit = withHeaders(
       new Response('<!doctype html>', {
