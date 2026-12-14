@@ -2378,10 +2378,21 @@ export class TerrainPass implements RenderPass {
       }
       sorted[j + 1] = cur;
     }
-    const coarseMinLevel =
-      this.#quality === 'high' ? COARSE_MESH_MIN_LEVEL_HIGH : COARSE_MESH_MIN_LEVEL_LOW;
-    const farCoarseMinLevel =
-      this.#quality === 'high' ? FAR_COARSE_MESH_MIN_LEVEL_HIGH : FAR_COARSE_MESH_MIN_LEVEL_LOW;
+    const isCappedCylinder = ctx.ring.ends === 'caps';
+    const coarseMinLevel = isCappedCylinder
+      ? 2
+      : this.#quality === 'high'
+        ? COARSE_MESH_MIN_LEVEL_HIGH
+        : COARSE_MESH_MIN_LEVEL_LOW;
+    const farCoarseMinLevel = isCappedCylinder
+      ? 3
+      : this.#quality === 'high'
+        ? FAR_COARSE_MESH_MIN_LEVEL_HIGH
+        : FAR_COARSE_MESH_MIN_LEVEL_LOW;
+    const surfacesFarMinSq =
+      isCappedCylinder && this.#quality === 'low'
+        ? PREPASS_NEAR_RADIUS_SQ
+        : SURFACES_FAR_MIN_RADIUS_SQ;
     const fineBuckets = this.#fineBuckets;
     const coarseBuckets = this.#coarseBuckets;
     const farCoarseBuckets = this.#farCoarseBuckets;
@@ -2475,7 +2486,7 @@ export class TerrainPass implements RenderPass {
       } else if (minDist3DSq < PREPASS_NEAR_RADIUS_SQ) {
         bucket =
           (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_RING_NEAR_STEEP : BUCKET_RING_NEAR_FLAT;
-      } else if (minDist3DSq < SURFACES_FAR_MIN_RADIUS_SQ) {
+      } else if (minDist3DSq < surfacesFarMinSq) {
         bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_MID_STEEP : BUCKET_MID_FLAT;
       } else {
         bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_FAR_STEEP : BUCKET_FAR_FLAT;

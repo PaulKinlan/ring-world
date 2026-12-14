@@ -22,7 +22,6 @@ override TER_HAS_RIM_FACE: bool = true;
 override TER_HAS_FAR_OCEAN_REFL: bool = true;
 override TER_HAS_MAT_FOOTPRINT: bool = true;
 override TER_HAS_SMOOTH_SLOPE: bool = true;
-override TER_LOW_QUALITY: bool = false;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
 

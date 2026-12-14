@@ -29,6 +29,7 @@ override TER_HAS_TRIPLANAR: bool = true;
 override TER_HAS_GEOLOGY: bool = true;
 override TER_HAS_FINE: bool = true;
 override TER_MAX_2_LAYERS: bool = false;
+override TER_LOW_QUALITY: bool = false;
 override TER_HAS_NORMAL_ROUGHNESS: bool = true;
 
 struct SurfaceMaterialUniforms {

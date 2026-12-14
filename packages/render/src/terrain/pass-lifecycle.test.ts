@@ -3139,6 +3139,11 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('if (u == 0.0)');
     expect(wgsl).toContain('bumpFade = sm_f(1.0 - smoothstep(700.0, 1200.0, d));');
     const farAnchorIdx = wgsl.indexOf('fn fsSurfacesFar(in: VOut) -> @location(0) vec4<f32> {');
+    const fsAnchorIdx = wgsl.indexOf('fn fs(in: VOut) -> @location(0) vec4<f32> {');
+    const fsSection = wgsl.slice(fsAnchorIdx, farAnchorIdx);
+    const fsDiscardIdx = fsSection.indexOf('if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0)');
+    expect(fsDiscardIdx).toBeGreaterThan(fsSection.indexOf('if (TER_HAS_TRIPLANAR)'));
+    expect(fsDiscardIdx).toBeLessThan(fsSection.indexOf('evaluateTerrainSurfaceGrad('));
     const farSection = wgsl.slice(farAnchorIdx);
     const farDiscardIdx = farSection.indexOf(
       'if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0)',
@@ -3146,5 +3151,123 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     const farEvalIdx = farSection.indexOf('evaluateTerrainSurfaceFar(');
     expect(farDiscardIdx).toBeGreaterThan(-1);
     expect(farDiscardIdx).toBeLessThan(farEvalIdx);
+  });
+
+  it('uses L2 coarse (33x33) on capped cylinders and L3 far-coarse (17x17) on low while keeping open rings full-res at L2 (#6263)', async () => {
+    const { device } = makeMockDevice();
+    const C = 20_480;
+    const hN = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mN = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const runDraws = async (ends: 'caps' | undefined, quality: 'low' | 'high') => {
+      const ring = {
+        ...debugRing(),
+        circumferenceM: C,
+        radiusM: C / (2 * Math.PI),
+        widthM: 32_000,
+        rimWallHeightM: C / (2 * Math.PI),
+        ends,
+        bands: 0,
+      };
+      const ringKey = `coarse-${ends}-${quality}`;
+      const pass = new TerrainPass({
+        ringKey,
+        initialQuality: quality,
+        detail: false,
+        surfaces: true,
+        frustumCull: true,
+        surfaceAutoStream: false,
+      });
+      await pass.init(device, ring);
+      const cam = { ts0: 26, s: 43, u: -2000, h: 280 };
+      const selected = selectTiles({
+        ring,
+        cam,
+        yaw: Math.PI * 0.5,
+        pitch: 0.02,
+        fovRad: 0.882,
+        aspect: 16 / 9,
+        viewportHeight: quality === 'high' ? 1440 : 810,
+        quality,
+        refH: 20,
+        frustumCull: true,
+        maxTiles: 160,
+      });
+      for (const s of selected) {
+        pass.preloadTile({
+          key: s.key,
+          ringKey,
+          heights: new Float32Array(hN).fill(20),
+          material: new Uint8Array(mN).fill(2),
+          minH: 20,
+          maxH: 20,
+        });
+      }
+      const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+      const makeEnc = () =>
+        ({
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed(indexCount: number, instanceCount = 1) {
+            draws.push({ indexCount, instanceCount });
+          },
+          end() {},
+        }) as unknown as GPURenderPassEncoder;
+      const ctx = {
+        encoder: { beginRenderPass: makeEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: cam.ts0,
+          s: cam.s,
+          u: cam.u,
+          h: cam.h,
+          yaw: Math.PI * 0.5,
+          pitch: 0.02,
+          fovRad: 0.882,
+        },
+        origin: { absS: 1707, u: cam.u, h: 0 },
+        ring,
+        timeS: 1,
+        quality,
+        width: quality === 'high' ? 2560 : 1440,
+        height: quality === 'high' ? 1440 : 810,
+        frameSeq: 1,
+        prepassRan: true,
+      } as unknown as FrameContext;
+      pass.prepass(ctx, makeEnc());
+      pass.encode(ctx);
+      await pass.waitForPendingPipelines();
+      draws.length = 0;
+      const ctx2 = { ...ctx, frameSeq: 2 } as unknown as FrameContext;
+      pass.prepass(ctx2, makeEnc());
+      pass.encode(ctx2);
+      pass.destroy();
+      return { draws, selected };
+    };
+
+    // Closed cylinder: L2 switches to 33x33 (6,912) even on high; L3 switches to 17x17 (1,920)
+    // on low; open ring on high retains 65x65 (26,112) through L2.
+    const capsHigh = await runDraws('caps', 'high');
+    expect(capsHigh.selected.some((s) => s.key.level === 2)).toBe(true);
+    expect(capsHigh.draws.map((d) => d.indexCount)).toContain(6_912);
+
+    const capsLow = await runDraws('caps', 'low');
+    expect(capsLow.selected.some((s) => s.key.level === 2)).toBe(true);
+    expect(capsLow.selected.some((s) => s.key.level >= 3)).toBe(true);
+    expect(capsLow.draws.some((d) => d.indexCount === 6_912)).toBe(true);
+    expect(capsLow.draws.some((d) => d.indexCount === 1_920)).toBe(true);
+
+    const openHigh = await runDraws(undefined, 'high');
+    const l2OpenCount = openHigh.selected.filter((s) => s.key.level === 2).length;
+    expect(l2OpenCount).toBeGreaterThan(0);
+    // Color pass (second half of total draws when all prepass+color run) plus prepass both use
+    // 26,112 on L0..L2 for open high vs L0..L1 for caps high.
+    const sum26k = (d: Array<{ indexCount: number; instanceCount: number }>) =>
+      d.filter((x) => x.indexCount === 26_112).reduce((acc, x) => acc + x.instanceCount, 0);
+    expect(sum26k(openHigh.draws)).toBeGreaterThan(sum26k(capsHigh.draws));
   });
 });

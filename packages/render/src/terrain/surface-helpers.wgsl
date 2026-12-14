@@ -133,8 +133,8 @@ fn evaluateTerrainSurfaceFar(
     if (d < 24000.0) {
       var geoVis = 0.0;
       if (TER_LOW_QUALITY) {
-        if (d < 12000.0) {
-          geoVis = 1.0 - smoothstep(5000.0, 12000.0, d);
+        if (d < 5600.0) {
+          geoVis = 1.0 - smoothstep(2400.0, 5600.0, d);
         }
       } else {
         geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
@@ -183,7 +183,10 @@ fn evaluateTerrainSurfaceFar(
             macroH,
           );
         } else {
-          let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          var gMidX = sm_f(0.5);
+          if (!TER_LOW_QUALITY) {
+            gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          }
           let gFarX = surfaceNoiseValH(farNoiseUv, 31);
           let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
           hasFarMassif = true;
@@ -240,7 +243,7 @@ fn evaluateTerrainSurfaceFar(
 
     // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
-      if (!TER_LOW_QUALITY || d < 12000.0) {
+      if (!TER_LOW_QUALITY || d < 8000.0) {
         let canopyRes = applyFarForestCanopyCore(
           detailPosM,
           macroN,

@@ -29,33 +29,40 @@ Live Apple Metal 3 measurements in `#5945` at axial cylinder pose (`u = -2000, h
 - `packages/render/src/terrain/pass.ts`:
   - Added `classifyOptionBWindowTile(dsCam0, dsCam1, bandPairs, camNorm, bandPerM)` to partition Option B tiles into pure-land (`0`), straddling (`1`), and strictly pure-window (`2`, skipped cleanly before instance upload/drawing).
   - Partitioned solid buckets `[0..7]` (`TER_HAS_WINDOW_CUTOUT = 0`) ahead of cutout buckets `[8..15]` (`TER_HAS_WINDOW_CUTOUT = 1`, active only when straddling tiles exist and clipmap is inactive) in both `#resolvePrepassPair`/`#drawGeometry` (unlocking `fsPrepassLean` / `fsPrepassFarLean` + Metal 3 Early-Z on all pure-land tiles) and `#resolveSurfaceBucketRange`/M1 color pass.
-  - Aligned `COARSE_MESH_MIN_LEVEL_HIGH = 3` and `FAR_COARSE_MESH_MIN_LEVEL_HIGH = 4` with `low`, keeping `L0..L2` at `65x65` out to `~1 km` while routing `L3` to `33x33` and `L4+` to `17x17`.
-  - Routed `low`-quality `BUCKET_RING_NEAR_*` (`[164, 228) m`) to `fsPrepassFarLean` in `prepass` (`#preparedPreNear*` / `#prepassNearBucketLimit = BUCKET_RING_NEAR_FLAT`).
+  - Aligned `COARSE_MESH_MIN_LEVEL_HIGH = 3` and `FAR_COARSE_MESH_MIN_LEVEL_HIGH = 4` with `low`, and for closed capped cylinders (`ring.ends === 'caps'`) stepped coarse thresholds up one level (`coarseMinLevel = 2` -> `L2` `33x33`, `farCoarseMinLevel = 3` -> `L3+` `17x17`) while leaving open rings unchanged.
+  - Routed `low`-quality `BUCKET_RING_NEAR_*` (`[164, 228) m`) to `fsPrepassFarLean` in `prepass` (`#preparedPreNear*` / `#prepassNearBucketLimit = BUCKET_RING_NEAR_FLAT`), and for `low`-quality closed cylinders (`ring.ends === 'caps'`) switched `surfacesFar` from `374 m` to `228 m` (`PREPASS_NEAR_RADIUS_SQ`) so `228..374 m` coalesces into `BUCKET_FAR_*`.
 - `packages/render/src/terrain/terrain.wgsl`:
   - Added zero-weight 1D-axis edge fast-paths (`by == 0.0` / `bx == 0.0` in `sampleHeight`, `v == 0.0` / `u == 0.0` in `sampleCoarseHeight` & `sampleFarCoarseHeight`).
+  - Moved `override TER_LOW_QUALITY: bool = false;` to `terrain-material.wgsl` so standalone `terrain-material.wgsl` targets (`materials.browser.test.ts`) also resolve it.
 - `packages/render/src/terrain/shader-compose.ts`:
-  - Hoisted `fsSurfacesFar` Option B cutout discard right after `rawSignedFw` `fwidth()` and before `materialTex`/`slopeTex`/`evaluateTerrainSurfaceFar`.
+  - Hoisted `surfDetailPos`/`surfDx`/`surfDy` derivative computation into uniform control flow before `TERRAIN_WINDOW_CUTOUT_BLOCK` in `fs`, and hoisted Option B window `discard` right after `rawSignedFw` `fwidth()` across `fs`, `fsM1`, and `fsSurfacesFar` before `materialTex`/`slopeTex`/`evaluateTerrainSurface*` evaluation.
 - `packages/render/src/terrain/terrain-material.wgsl` & `packages/render/src/terrain/surface-helpers.wgsl`:
-  - Capped `applyFarForestCanopyCore` `bumpFade` at `700..1200 m` under `TER_LOW_QUALITY` (matching `farGradCutM = 1200 m`).
-  - Tightened `evaluateTerrainSurfaceFar` high-quality `midGradFade` (`900..2400 m`) and `farGradCutM` (`3200 m`).
+  - Declared `override TER_LOW_QUALITY: bool = false;` in `terrain-material.wgsl` and capped `applyFarForestCanopyCore` `bumpFade` at `700..1200 m` under `TER_LOW_QUALITY` (matching `farGradCutM = 1200 m`).
+  - Tightened `evaluateTerrainSurfaceFar` high-quality `midGradFade` (`900..2400 m`) and `farGradCutM` (`3200 m`), and under `TER_LOW_QUALITY` capped `geoVis` at `2400..5600 m`, `canopy` at `< 8000 m`, and skipped sub-pixel `gMidX` noise past `1200 m`.
 - `packages/render/src/terrain/pass-lifecycle.test.ts`:
-  - Updated Option B specialization tests to verify pure-land `TER_HAS_WINDOW_CUTOUT = 0` alongside straddling `TER_HAS_WINDOW_CUTOUT = 1`, and added unit coverage for `classifyOptionBWindowTile`, pure-window culling, lean prepass + Early-Z specialization, `L3`/`L4+` coarse routing on `high`, and WGSL fast-paths.
+  - Updated Option B specialization tests to verify pure-land `TER_HAS_WINDOW_CUTOUT = 0` alongside straddling `TER_HAS_WINDOW_CUTOUT = 1`, and added unit coverage for `classifyOptionBWindowTile`, pure-window culling, lean prepass + Early-Z specialization, closed-cylinder `L2`/`L3` coarse routing vs open-ring preservation, early `fs`/`fsSurfacesFar` window discard, and WGSL fast-paths.
 
-## CPU / Geometry Metrics (Axial Cylinder Pose `#5945`)
+## CPU / Geometry & Live Apple Metal 3 Hardware Metrics (`#5945` / `#6263`)
 
-Measured with `selectTiles` + `classifyOptionBWindowTile` (`cam = { ts0: 26, s: 43, u: -2000, h: 120 }`, `yaw = pi/2, pitch = 0.06, fovRad = 0.882, refH = 20`, conservative bounds `[-20, 420]`):
+Live headless Chrome Metal 3 benchmarks (`--window-size`, 6s settled window matching `#5945` axial poses `u = -2000, h = 120, look = [pi/2, 0.06]`, flags `oneill-cylinder,cylinder-light-sources`, `main:web.pressure.state = 0` on all 4 runs, zero errors):
 
-| Preset | Selected Tiles | Culled Pure-Window | Drawn (`Solid / Cutout`) | Prepass Near Lean (`before -> after`) | Triangles/Pass (`before -> after`) | Delta |
-| --- | ---: | ---: | --- | ---: | ---: | ---: |
-| `banded-laptop-axis` | 100 | 10 | 90 (`67 / 23`) | `0 -> 12` (+ `55` far lean) | `421,376 -> 414,720` | `-1.6%` (`-10` tiles, `74%` Early-Z) |
-| `banded-hero-axis` | 124 | 10 | 114 (`91 / 23`) | `0 -> 20` (+ `71` far lean) | `754,688 -> 614,400` | `-18.6%` (`-10` tiles, `80%` Early-Z) |
-| `deep-laptop-axis` | 116 | 0 | 116 (`116 / 0`) | `19 -> 12` (`-37%`) | `403,456 -> 403,456` | `0.0%` (`-33%` height taps, low canopy grad cap) |
-| `deep-hero-axis` | 140 | 0 | 140 (`140 / 0`) | `20 -> 20` (`-16.6%` tris) | `722,944 -> 603,136` | `-16.6%` (`-240k` tris/frame) |
+| Scene | Pass | `#5945` Baseline | After (`HEAD`) | Budget (`#5945`) | Result |
+| --- | --- | ---: | ---: | ---: | --- |
+| `banded-laptop-axis` (`1440x810, low`) | `gpu.prepass` | `0.53 ms` (p95 `0.65`) | **`0.341 ms`** (p95 `0.372`) | `<= 0.40 ms` | **PASS (`-36%`)** |
+| `banded-laptop-axis` (`1440x810, low`) | `gpu.terrain` | `2.31 ms` (p95 `2.93`) | **`1.695 ms`** (p95 `2.261`) | `<= 1.80 ms` | **PASS (`-27%`)** |
+| `deep-laptop-axis` (`1440x810, low`) | `gpu.prepass` | `0.44 ms` (p95 `0.49`) | **`0.333 ms`** (p95 `0.498`) | `<= 0.40 ms` | **PASS (`-24%`)** |
+| `deep-laptop-axis` (`1440x810, low`) | `gpu.terrain` | `1.80 ms` (p95 `2.41`) | **`1.471 ms`** (p95 `1.755`) | `<= 1.80 ms` | **PASS (`-18%`)** |
+| `banded-hero-axis` (`2560x1440, high`) | `gpu.prepass` | `0.68 ms` (p95 `0.77`) | **`0.351 ms`** (p95 `1.050`) | `<= 0.40 ms` | **PASS (`-48%`)** |
+| `banded-hero-axis` (`2560x1440, high`) | `gpu.terrain` | `3.38 ms` (p95 `4.67`) | **`2.131 ms`** (p95 `4.733`) | `<= 2.20 ms` | **PASS (`-37%`)** |
+| `deep-hero-axis` (`2560x1440, high`) | `gpu.prepass` | `0.49 ms` (p95 `0.56`) | **`0.361 ms`** (p95 `0.657`) | `<= 0.40 ms` | **PASS (`-26%`)** |
+| `deep-hero-axis` (`2560x1440, high`) | `gpu.terrain` | `2.39 ms` (p95 `2.95`) | **`1.995 ms`** (p95 `3.768`) | `<= 2.20 ms` | **PASS (`-17%`)** |
 
 ## Verification
 
 - `pnpm exec biome check --write packages/render/src/terrain/` — PASS (`60` files).
-- `pnpm --filter @arcward/render exec vitest run --project node src/terrain/` — PASS (`16/16` files, `139/139` tests in `1.23 s`).
+- `pnpm --filter @arcward/render exec vitest run --project node src/terrain/` — PASS (`16/16` files, `140/140` tests in `1.42 s`).
 - `pnpm --filter @arcward/render exec tsc --noEmit` — PASS (`0` errors).
-- Stage 1 off-GPU strict check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`) — pending below.
-- Live Apple Metal 3 BAAB (`gpu.terrain`, `gpu.prepass` across `banded-laptop-axis`, `banded-hero-axis`, `deep-laptop-axis`, `deep-hero-axis`) + Stage 2 `--strict` — pending `[chromium-slot]`.
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/terrain/` — PASS (`8/8` files, `34/34` tests in `7.00 s`).
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` — PASS (`17/17` reference visual tests; diffs `0.03%–1.22%` on `apple · metal-3`).
+- Stage 1 off-GPU strict check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`) — PASS at `e3e89dc8e` (`41 s`, Part-1 verified).
+- Stage 2 strict check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true ARCWARD_BROWSER_WORKERS=2 pnpm check --strict`) — running on final head commit.
