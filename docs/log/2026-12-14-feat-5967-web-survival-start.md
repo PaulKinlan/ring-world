@@ -8,8 +8,8 @@
 ## Architecture & Changes
 
 1. **Zero Explore-mode cold overhead (`apps/web/src/flags/survival.ts`):**
-   - Keeps `?flags=survival` completely lazy-loaded. Explore mode loads `0` survival modules, adds `0` DOM nodes, and incurs `0` per-frame overhead.
-   - Added `configure(opts)` creating a `MessageChannel` and transferring `{ __arcwardSurvivalPort: true, port }` to the `'render'` worker so `SurvivalCuesPass` updates screen-space cues off the Explore render path.
+   - Keeps `?flags=survival` completely lazy-loaded (`applyMode: 'live'` compatible, with no pre-boot `configure()` hook). Explore mode loads `0` survival modules, adds `0` DOM nodes, and incurs `0` per-frame overhead.
+   - Added `openSurvivalRenderPort(app)` inside `apply(app)`, creating a `MessageChannel` and sending `{ __arcwardSurvivalPort: true, port }` via `app.render?.send` to the `'render'` worker so `SurvivalCuesPass` updates screen-space cues lazily both at boot and on live toggle.
 2. **Modular `apps/web/src/survival/` layer (`< 600` LOC per new `.ts` module):**
    - `types.ts` (shared state, HUD snapshot, and runtime interfaces)
    - `content-catalog.ts` (registers `@arcward/content` items/recipes cleanly via `ensureSurvivalContentCatalog()`, retiring legacy builtin survival placeholders)
@@ -43,9 +43,12 @@
 
 ## Verification So Far
 
-- `pnpm --filter @arcward/web exec biome check --write src/survival src/flags/survival.ts src/save-registry/stores.ts` — passed (`Checked 19 files in 16ms`).
+- `pnpm --filter @arcward/web exec biome check --write src/survival src/flags/survival.ts src/save-registry/stores.ts` — passed (`Checked 19 files in 16ms`, plus `2` updated files checked in `7ms`).
 - `node --experimental-strip-types tools/check/src/cli.ts` — passed across all 23 repo checks (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `wasm-bounds`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`, `flag-lifecycle`, `shared-browser-sync`, `ratchets`).
-- Targeted Node tests (`vitest run --project node` on `src/survival/boot.test.ts`, `src/survival/survival-start.test.ts`, `src/flags/survival.test.ts`, `src/workers/render-bridges.test.ts`, `src/save-registry/stores.test.ts`): `5` files / `25/25` tests passed.
+- Targeted Node tests (`03:00:04` and `03:05:14`):
+  - `src/survival/boot.test.ts` (`6/6`), `src/workers/render-bridges.test.ts` (`8/8`), `src/save-registry/stores.test.ts` (`4/4`) passed.
+  - `src/survival/survival-start.test.ts` (`5/5`), `src/flags/survival.test.ts` (`3/3`), `src/options-drawer/options-drawer.test.ts` (`11/11`), `src/skeleton/flags-doc.test.ts` (`4/4`) passed (`23/23` in batch).
+- Also filed upstream `found` bug `#6071` (`src/echo-stones/remote.test.ts:438` leaks `report-visibility.ts` module state into `src/player-reports/hidden.test.ts` when Vitest schedules both on the same worker).
 - Pending for Part-2 (`[chromium-slot]`): Metal 3 Chromium verification of `src/survival/survival-flow.browser.test.ts` and coordination on `src/flags/survival.browser.test.ts:216` (still clicking retired `hand-trail-ration` recipe per `packages/sim/src/inventory/catalog.ts`).
 
 ## Rollback & Feature Flag

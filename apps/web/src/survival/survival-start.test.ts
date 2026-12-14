@@ -4,8 +4,9 @@ import { TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { INVENTORY_ACTION_EVENT } from '@arcward/sim';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import survivalFlag from '../flags/survival.ts';
 import { attachSurvivalBridge } from './boot.ts';
 import { computeDroppedPackMarker } from './helpers.ts';
 import {
@@ -21,6 +22,10 @@ import {
   saveSurvivalPreferences,
 } from './save-store.ts';
 import { SURVIVAL_PREFS_KEY, SURVIVAL_SAVE_PREFIX } from './types.ts';
+
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 class TestDoc extends EventTarget {
   readonly documentElement = { classList: { contains: () => false } };
@@ -208,6 +213,39 @@ describe('web-survival-start core mechanics (#5967, Design 75)', () => {
     realSender.close();
     ch.port1.close();
     ch.port2.close();
+  });
+
+  it('transfers survival render port in apply(app) without configure() for live options-drawer compatibility', async () => {
+    const { spec } = makeTestApp('amber-arc');
+    expect(survivalFlag.configure).toBeUndefined();
+    const sentToRender: Array<{ msg: Record<string, unknown>; transfer?: Transferable[] }> = [];
+    const flagApp = {
+      spec,
+      flags: ['survival'],
+      render: {
+        send(msg: Record<string, unknown>, transfer?: Transferable[]) {
+          sentToRender.push({ msg, transfer });
+        },
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 100, s: 10, u: 0, h: 12 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+    const stopFlag = survivalFlag.apply?.(flagApp);
+    expect(typeof stopFlag).toBe('function');
+    expect(sentToRender).toHaveLength(1);
+    const first = sentToRender[0];
+    expect(first?.msg[SURVIVAL_PORT_KEY]).toBe(true);
+    expect(first?.msg.port).toBeTruthy();
+    expect(first?.transfer).toEqual([first?.msg.port]);
+    await import('./boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    stopFlag?.();
+    if (first?.msg.port && typeof (first.msg.port as MessagePort).close === 'function') {
+      (first.msg.port as MessagePort).close();
+    }
   });
 
   it('plays through a 60-minute simulated Expedition against Design 75 §12 pacing goals', () => {
