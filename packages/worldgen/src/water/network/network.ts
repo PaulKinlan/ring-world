@@ -83,7 +83,7 @@ export function generateWaterNetworkForCarve(ctx: RingContext, provinceId: numbe
 }
 
 /** Packed networks kept in memory, most recently used last. */
-const MAX_CACHED = 32;
+const MAX_CACHED = 4;
 const cache = new Map<string, ArrayBuffer>();
 
 /**

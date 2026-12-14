@@ -14,6 +14,7 @@ import {
 import { dhypot } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
 import { carveTileGridWasm } from '../water/carve/tile-wasm/runtime.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
@@ -169,153 +170,159 @@ function generateTileImpl(
     }
   }
 
-  // The provinces whose water reaches this tile (border samples included), then each sample
-  // carved exactly as a single-place query would carve it.
-  gatherRegion(
-    ctx,
-    baseTs0 * TILE_BASE_M + (TILE_QUADS / 2) * step,
-    (TILE_QUADS / 2 + 1) * step,
-    (baseTuVert - 1) * step,
-    (baseTuVert + TILE_QUADS + 1) * step,
-    tileSet,
-  );
-  const gullies = octaveEnd >= GULLY_MIN_OCTAVES;
-  let anyWater = false;
+  try {
+    // The provinces whose water reaches this tile (border samples included), then each sample
+    // carved exactly as a single-place query would carve it.
+    gatherRegion(
+      ctx,
+      baseTs0 * TILE_BASE_M + (TILE_QUADS / 2) * step,
+      (TILE_QUADS / 2 + 1) * step,
+      (baseTuVert - 1) * step,
+      (baseTuVert + TILE_QUADS + 1) * step,
+      tileSet,
+    );
+    const gullies = octaveEnd >= GULLY_MIN_OCTAVES;
+    let anyWater = false;
 
-  const invHalfW = ctx.invHalfWidthM;
-  const wasmCarved =
-    useWasm && wasmBaseH !== null
-      ? carveTileGridWasm(ctx, tileSet, colSAbs, baseTuVert, step, wasmBaseH, gullies, heights)
-      : null;
+    const invHalfW = ctx.invHalfWidthM;
+    const wasmCarved =
+      useWasm && wasmBaseH !== null
+        ? carveTileGridWasm(ctx, tileSet, colSAbs, baseTuVert, step, wasmBaseH, gullies, heights)
+        : null;
 
-  if (wasmCarved !== null) {
-    minH = wasmCarved.minH;
-    maxH = wasmCarved.maxH;
-    anyWater = wasmCarved.anyWater;
-    waterSurface = wasmCarved.waterSurface;
-    waterFlow = wasmCarved.waterFlow;
-    waterKind = wasmCarved.waterKind;
-  } else {
-    for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
-      const u = (baseTuVert + (row - 1)) * step;
-      const rowOff = row * TILE_HEIGHT_SAMPLES;
-      const interiorRow = row >= 1 && row <= TILE_MATERIAL_SAMPLES;
-      let rowYB = 0;
-      let rowBands = 0;
-      let rowRimScale = 0;
-      if (baseHeights === null && coarseOnly) {
-        const uNorm = u * invHalfW;
-        evalBuilderRowTerms(
-          ctx.builderSkew,
-          ctx.builderBandPhase,
-          ctx.builderBandAmp,
-          uNorm,
-          rowBuilder,
-        );
-        rowYB = rowBuilder.yB;
-        rowBands = rowBuilder.bands;
-        rowRimScale = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
-      }
-      for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-        const base =
-          baseHeights !== null
-            ? (baseHeights[rowOff + col] as number)
-            : coarseOnly
-              ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
-              : (useWasm ? evalBaseHeightNormalised : evalBaseHeightNormalisedTs)(
-                  ctx,
-                  colTs0[col] as number,
-                  colS[col] as number,
-                  u,
-                  octaveEnd,
-                );
-        const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
-        const h = carveInSet(
-          tileSet,
-          colSAbs[col] as number,
-          u,
-          base,
-          gullies,
-          interior ? info : null,
-        );
-        const hf = Math.fround(h);
-        heights[rowOff + col] = hf;
-        if (hf < minH) minH = hf;
-        if (hf > maxH) maxH = hf;
-        if (interior && info.kind !== WATER_KIND_IDS.none) {
-          if (!anyWater) {
-            waterSurface = new Float32Array(nMat);
-            waterSurface.fill(Number.NaN);
-            waterFlow = new Int8Array(nMat * 2);
-            waterKind = new Uint8Array(nMat);
-            anyWater = true;
+    if (wasmCarved !== null) {
+      minH = wasmCarved.minH;
+      maxH = wasmCarved.maxH;
+      anyWater = wasmCarved.anyWater;
+      waterSurface = wasmCarved.waterSurface;
+      waterFlow = wasmCarved.waterFlow;
+      waterKind = wasmCarved.waterKind;
+    } else {
+      for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
+        const u = (baseTuVert + (row - 1)) * step;
+        const rowOff = row * TILE_HEIGHT_SAMPLES;
+        const interiorRow = row >= 1 && row <= TILE_MATERIAL_SAMPLES;
+        let rowYB = 0;
+        let rowBands = 0;
+        let rowRimScale = 0;
+        if (baseHeights === null && coarseOnly) {
+          const uNorm = u * invHalfW;
+          evalBuilderRowTerms(
+            ctx.builderSkew,
+            ctx.builderBandPhase,
+            ctx.builderBandAmp,
+            uNorm,
+            rowBuilder,
+          );
+          rowYB = rowBuilder.yB;
+          rowBands = rowBuilder.bands;
+          rowRimScale = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
+        }
+        for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+          const base =
+            baseHeights !== null
+              ? (baseHeights[rowOff + col] as number)
+              : coarseOnly
+                ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
+                : (useWasm ? evalBaseHeightNormalised : evalBaseHeightNormalisedTs)(
+                    ctx,
+                    colTs0[col] as number,
+                    colS[col] as number,
+                    u,
+                    octaveEnd,
+                  );
+          const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
+          const h = carveInSet(
+            tileSet,
+            colSAbs[col] as number,
+            u,
+            base,
+            gullies,
+            interior ? info : null,
+          );
+          const hf = Math.fround(h);
+          heights[rowOff + col] = hf;
+          if (hf < minH) minH = hf;
+          if (hf > maxH) maxH = hf;
+          if (interior && info.kind !== WATER_KIND_IDS.none) {
+            if (!anyWater) {
+              waterSurface = new Float32Array(nMat);
+              waterSurface.fill(Number.NaN);
+              waterFlow = new Int8Array(nMat * 2);
+              waterKind = new Uint8Array(nMat);
+              anyWater = true;
+            }
+            const m = (row - 1) * TILE_MATERIAL_SAMPLES + (col - 1);
+            (waterKind as Uint8Array)[m] = info.kind;
+            (waterSurface as Float32Array)[m] = info.surfaceM;
+            if (info.flowS !== 0) (waterFlow as Int8Array)[2 * m] = quantiseWaterFlow(info.flowS);
+            if (info.flowU !== 0)
+              (waterFlow as Int8Array)[2 * m + 1] = quantiseWaterFlow(info.flowU);
           }
-          const m = (row - 1) * TILE_MATERIAL_SAMPLES + (col - 1);
-          (waterKind as Uint8Array)[m] = info.kind;
-          (waterSurface as Float32Array)[m] = info.surfaceM;
-          if (info.flowS !== 0) (waterFlow as Int8Array)[2 * m] = quantiseWaterFlow(info.flowS);
-          if (info.flowU !== 0) (waterFlow as Int8Array)[2 * m + 1] = quantiseWaterFlow(info.flowU);
         }
       }
     }
-  }
 
-  // Materials at the 65x65 tile vertices, using central-difference slope from the 67x67
-  // height grid so adjacent tiles compute bit-for-bit identical slopes and materials on edges.
-  if (
-    !useWasm ||
-    !classifyTileMaterialsWasm(
-      ctx,
-      heights,
-      anyWater && waterSurface ? waterSurface : EMPTY_WATER_SURFACE,
-      anyWater,
-      baseTuVert,
-      step,
-      material,
-    )
-  ) {
-    const invTwoStep = 0.5 / step;
-    for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
-      const row = vy + 1;
-      const u = (baseTuVert + vy) * step;
-      const uAbs = Math.abs(u * invHalfW);
-      const snowLineM = snowLineForUAbs(uAbs);
-      const hRow = row * TILE_HEIGHT_SAMPLES;
-      const hPrev = (row - 1) * TILE_HEIGHT_SAMPLES;
-      const hNext = (row + 1) * TILE_HEIGHT_SAMPLES;
-      const mRow = vy * TILE_MATERIAL_SAMPLES;
-      for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
-        const col = vx + 1;
-        const hCenter = heights[hRow + col] as number;
-        const dhds =
-          ((heights[hRow + col + 1] as number) - (heights[hRow + col - 1] as number)) * invTwoStep;
-        const dhdu =
-          ((heights[hNext + col] as number) - (heights[hPrev + col] as number)) * invTwoStep;
-        const sq = dhds * dhds + dhdu * dhdu;
-        const slope = Number.isFinite(sq) ? Math.sqrt(sq) : dhypot(dhds, dhdu);
-        material[mRow + vx] = classifyMaterialAtSnowLine(
-          ctx,
-          hCenter,
-          slope,
-          snowLineM,
-          anyWater && waterSurface ? (waterSurface[mRow + vx] as number) : Number.NaN,
-        );
+    // Materials at the 65x65 tile vertices, using central-difference slope from the 67x67
+    // height grid so adjacent tiles compute bit-for-bit identical slopes and materials on edges.
+    if (
+      !useWasm ||
+      !classifyTileMaterialsWasm(
+        ctx,
+        heights,
+        anyWater && waterSurface ? waterSurface : EMPTY_WATER_SURFACE,
+        anyWater,
+        baseTuVert,
+        step,
+        material,
+      )
+    ) {
+      const invTwoStep = 0.5 / step;
+      for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+        const row = vy + 1;
+        const u = (baseTuVert + vy) * step;
+        const uAbs = Math.abs(u * invHalfW);
+        const snowLineM = snowLineForUAbs(uAbs);
+        const hRow = row * TILE_HEIGHT_SAMPLES;
+        const hPrev = (row - 1) * TILE_HEIGHT_SAMPLES;
+        const hNext = (row + 1) * TILE_HEIGHT_SAMPLES;
+        const mRow = vy * TILE_MATERIAL_SAMPLES;
+        for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
+          const col = vx + 1;
+          const hCenter = heights[hRow + col] as number;
+          const dhds =
+            ((heights[hRow + col + 1] as number) - (heights[hRow + col - 1] as number)) *
+            invTwoStep;
+          const dhdu =
+            ((heights[hNext + col] as number) - (heights[hPrev + col] as number)) * invTwoStep;
+          const sq = dhds * dhds + dhdu * dhdu;
+          const slope = Number.isFinite(sq) ? Math.sqrt(sq) : dhypot(dhds, dhdu);
+          material[mRow + vx] = classifyMaterialAtSnowLine(
+            ctx,
+            hCenter,
+            slope,
+            snowLineM,
+            anyWater && waterSurface ? (waterSurface[mRow + vx] as number) : Number.NaN,
+          );
+        }
       }
     }
-  }
 
-  const safeMinH = Number.isFinite(minH) ? minH : 0;
-  const safeMaxH = Number.isFinite(maxH) ? maxH : 0;
-  return {
-    key: { level, ts, tu },
-    ringKey: ctx.ringKey,
-    heights,
-    material,
-    minH: safeMinH,
-    maxH: safeMaxH,
-    // Dry tiles leave the optional water arrays out.
-    ...(anyWater && waterSurface && waterFlow && waterKind
-      ? { waterSurface, waterFlow, waterKind }
-      : {}),
-  };
+    const safeMinH = Number.isFinite(minH) ? minH : 0;
+    const safeMaxH = Number.isFinite(maxH) ? maxH : 0;
+    return {
+      key: { level, ts, tu },
+      ringKey: ctx.ringKey,
+      heights,
+      material,
+      minH: safeMinH,
+      maxH: safeMaxH,
+      // Dry tiles leave the optional water arrays out.
+      ...(anyWater && waterSurface && waterFlow && waterKind
+        ? { waterSurface, waterFlow, waterKind }
+        : {}),
+    };
+  } finally {
+    clearCarveSet(tileSet);
+  }
 }
