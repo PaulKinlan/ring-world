@@ -18,8 +18,10 @@ import { dryWaterState, getWaterState } from '../water/state.ts';
 import {
   type CapsuleState,
   createCapsuleState,
+  didLastStepUseSupportCache,
   EYE_HEIGHT_M,
   getFootPos,
+  invalidateCapsuleSupportCache,
   JUMP_VELOCITY_MPS,
   RUN_SPEED_MPS,
   resetCapsule,
@@ -27,7 +29,12 @@ import {
   stepCapsule,
   WALK_SPEED_MPS,
 } from './capsule.ts';
-import { isFiniteRingPos, isValidCircumference, wrapPlayerDeltaS } from './geom.ts';
+import {
+  isFiniteRingPos,
+  isImmutableGround,
+  isValidCircumference,
+  wrapPlayerDeltaS,
+} from './geom.ts';
 import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
 import { defaultGroundForRing, isFullRingSpec } from './ring-ground.ts';
 import { enforceWalkUnderTerrainSafety, type WalkUnderTerrainRecovery } from './safety.ts';
@@ -64,9 +71,94 @@ interface PlayerRuntime {
   hasLastEye: boolean;
   /** Opt-in brisk exploration & feel state (`?flags=traversal-feel`). */
   feel: TraversalFeelRuntime;
+  /** Revision fields ensuring stationary grounded cache invalidates on any env change (#6088). */
+  cacheWalkRecovery: WalkUnderTerrainRecovery | null;
+  cacheCustomGround: Ground | null;
+  cacheGround: Ground | null;
+  cacheGravityG: number;
+  cacheOmegaRadS: number;
+  cacheRadiusM: number;
+  cacheSpinMps: number;
+  cacheDtS: number;
+  cacheWaterKind: string;
+  cacheWaterMode: string;
+  cacheWaterDepthM: number;
+  cacheWaterSurfaceM: number;
+  cacheFlagsSig: number;
+  cacheSafetyClean: boolean;
 }
 
 const runtimes = new WeakMap<World, PlayerRuntime>();
+
+function sameFloat(a: number, b: number): boolean {
+  return a === b || (Number.isNaN(a) && Number.isNaN(b));
+}
+
+function resetSupportCacheRevision(rt: PlayerRuntime): void {
+  rt.cacheWalkRecovery = null;
+  rt.cacheCustomGround = null;
+  rt.cacheGround = null;
+  rt.cacheGravityG = Number.NaN;
+  rt.cacheOmegaRadS = Number.NaN;
+  rt.cacheRadiusM = Number.NaN;
+  rt.cacheSpinMps = Number.NaN;
+  rt.cacheDtS = Number.NaN;
+  rt.cacheWaterKind = '';
+  rt.cacheWaterMode = '';
+  rt.cacheWaterDepthM = Number.NaN;
+  rt.cacheWaterSurfaceM = Number.NaN;
+  rt.cacheFlagsSig = -1;
+  rt.cacheSafetyClean = false;
+}
+
+function computeRelevantFlagsSig(flags: ReadonlySet<string> | undefined): number {
+  if (!flags) return 0;
+  return (
+    (flags.size << 8) |
+    (flags.has('digging') ? 1 : 0) |
+    (flags.has('building') ? 2 : 0) |
+    (flags.has('water') ? 4 : 0) |
+    (flags.has('no-sim-water') ? 8 : 0) |
+    (flags.has('pump-basin') ? 16 : 0) |
+    (flags.has('traversal-feel') ? 32 : 0) |
+    (flags.has('reduced-motion') ? 64 : 0)
+  );
+}
+
+function createPlayerRuntime(
+  capsule: CapsuleState,
+  customGround: Ground | null,
+  walkRecovery: WalkUnderTerrainRecovery | null,
+  defaultGround: Ground | null,
+  lastRing: RingSpec | null,
+  lastMode: ViewMode,
+): PlayerRuntime {
+  return {
+    capsule,
+    customGround,
+    walkRecovery,
+    defaultGround,
+    lastRing,
+    lastMode,
+    lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
+    hasLastEye: false,
+    feel: createTraversalFeelRuntime(),
+    cacheWalkRecovery: null,
+    cacheCustomGround: null,
+    cacheGround: null,
+    cacheGravityG: Number.NaN,
+    cacheOmegaRadS: Number.NaN,
+    cacheRadiusM: Number.NaN,
+    cacheSpinMps: Number.NaN,
+    cacheDtS: Number.NaN,
+    cacheWaterKind: '',
+    cacheWaterMode: '',
+    cacheWaterDepthM: Number.NaN,
+    cacheWaterSurfaceM: Number.NaN,
+    cacheFlagsSig: -1,
+    cacheSafetyClean: false,
+  };
+}
 
 function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
   let rt = runtimes.get(world);
@@ -77,17 +169,14 @@ function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
       u: world.view.pos.u,
       h: world.view.pos.h - EYE_HEIGHT_M,
     };
-    rt = {
-      capsule: createCapsuleState(footPos, ring.circumferenceM, false),
-      customGround: null,
-      walkRecovery: null,
-      defaultGround: defaultGroundForRing(ring),
-      lastRing: ring,
-      lastMode: world.view.mode,
-      lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
-      hasLastEye: false,
-      feel: createTraversalFeelRuntime(),
-    };
+    rt = createPlayerRuntime(
+      createCapsuleState(footPos, ring.circumferenceM, false),
+      null,
+      null,
+      defaultGroundForRing(ring),
+      ring,
+      world.view.mode,
+    );
     runtimes.set(world, rt);
   }
   return rt;
@@ -135,38 +224,42 @@ export function setPlayerGround(
   if (existing) {
     existing.customGround = ground ?? null;
     existing.walkRecovery = safeRecovery;
+    invalidateCapsuleSupportCache(existing.capsule);
+    resetSupportCacheRevision(existing);
     return;
   }
   if (!world.ring) {
     // Store with placeholder origin; will sync when `setRing` runs.
-    runtimes.set(world, {
-      capsule: {
-        origin: { ts0: 0, s: 0, u: 0, h: 0 },
-        localS: 0,
-        localU: 0,
-        localH: 0,
-        velS: 0,
-        velU: 0,
-        velH: 0,
-        grounded: false,
-        onSteepSlope: false,
-        groundNormal: [0, 0, 1],
-        rebaseCount: 0,
-      },
-      customGround: ground ?? null,
-      walkRecovery: safeRecovery,
-      defaultGround: null,
-      lastRing: null,
-      lastMode: world.view?.mode ?? 'walk',
-      lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
-      hasLastEye: false,
-      feel: createTraversalFeelRuntime(),
-    });
+    runtimes.set(
+      world,
+      createPlayerRuntime(
+        {
+          origin: { ts0: 0, s: 0, u: 0, h: 0 },
+          localS: 0,
+          localU: 0,
+          localH: 0,
+          velS: 0,
+          velU: 0,
+          velH: 0,
+          grounded: false,
+          onSteepSlope: false,
+          groundNormal: [0, 0, 1],
+          rebaseCount: 0,
+        },
+        ground ?? null,
+        safeRecovery,
+        null,
+        null,
+        world.view?.mode ?? 'walk',
+      ),
+    );
     return;
   }
   const rt = getOrCreateRuntime(world, world.ring);
   rt.customGround = ground ?? null;
   rt.walkRecovery = safeRecovery;
+  invalidateCapsuleSupportCache(rt.capsule);
+  resetSupportCacheRevision(rt);
 }
 
 /** Returns the live capsule state for `world` (useful for tests and HUD/debug). */
@@ -264,6 +357,7 @@ export function placePlayer(
     rt.lastRing = ring;
     rt.lastMode = placed.mode;
     resetCapsule(rt.capsule, placed.pos, ring.circumferenceM, placed.mode === 'walk');
+    resetSupportCacheRevision(rt);
     resetTraversalFeelMotion(rt.feel);
     rt.feel.wasGrounded = placed.mode === 'walk';
     if (isTraversalFeelEnabled(world)) {
@@ -316,6 +410,8 @@ function resetRuntimeOnRingDetach(world: World): void {
   rt.capsule.velH = 0;
   rt.capsule.grounded = false;
   rt.capsule.onSteepSlope = false;
+  invalidateCapsuleSupportCache(rt.capsule);
+  resetSupportCacheRevision(rt);
   resetTraversalFeelMotion(rt.feel);
 }
 
@@ -354,6 +450,8 @@ export const system: System = {
         rt.capsule.velU = 0;
         rt.capsule.velH = 0;
         rt.capsule.grounded = false;
+        invalidateCapsuleSupportCache(rt.capsule);
+        resetSupportCacheRevision(rt);
         resetTraversalFeelMotion(rt.feel);
         if (isTraversalFeelEnabled(world) && world.path) {
           view.fovRad = getBaseFovRad(world);
@@ -396,6 +494,7 @@ export const system: System = {
       const footH = liftedOutOfGround ? groundH : Number.isFinite(rawFootH) ? rawFootH : 0;
       const onSurface = finiteGround && Math.abs(footH - groundH) <= 0.05;
       resetCapsule(rt.capsule, { ts0: safeTs0, s: safeS, u: safeU, h: footH }, C, onSurface);
+      resetSupportCacheRevision(rt);
       resetTraversalFeelMotion(rt.feel);
       rt.feel.wasGrounded = onSurface;
       if (feelEnabled && (ringChanged || (teleported && !modeEntered))) {
@@ -504,6 +603,46 @@ export const system: System = {
       if (feelEnabled && scratchFeelStep.cutJump) {
         rt.capsule.velH *= TRAVERSAL_FEEL.shortHopRetention;
       }
+      const ws = getWaterState(world);
+      const allowSupportCache = rt.walkRecovery === null;
+      const spinOmegaRadS = spinFrame ? spinFrame.omegaRadS : 0;
+      const spinRadiusM = spinFrame ? spinFrame.radiusM : 0;
+      const spinMps = Number.isFinite(world.spin.spinMps) ? world.spin.spinMps : 0;
+      const flagsSig = computeRelevantFlagsSig(world.flags);
+      const envChanged =
+        !allowSupportCache ||
+        rt.cacheWalkRecovery !== rt.walkRecovery ||
+        rt.cacheCustomGround !== rt.customGround ||
+        rt.cacheGround !== ground ||
+        !sameFloat(rt.cacheGravityG, gravityG) ||
+        !sameFloat(rt.cacheOmegaRadS, spinOmegaRadS) ||
+        !sameFloat(rt.cacheRadiusM, spinRadiusM) ||
+        !sameFloat(rt.cacheSpinMps, spinMps) ||
+        !sameFloat(rt.cacheDtS, dtS) ||
+        rt.cacheWaterKind !== ws.kind ||
+        rt.cacheWaterMode !== ws.mode ||
+        !sameFloat(rt.cacheWaterDepthM, ws.depthM) ||
+        !sameFloat(rt.cacheWaterSurfaceM, ws.surfaceM) ||
+        rt.cacheFlagsSig !== flagsSig;
+
+      if (envChanged) {
+        invalidateCapsuleSupportCache(rt.capsule);
+        rt.cacheSafetyClean = false;
+        rt.cacheWalkRecovery = rt.walkRecovery;
+        rt.cacheCustomGround = rt.customGround;
+        rt.cacheGround = ground;
+        rt.cacheGravityG = gravityG;
+        rt.cacheOmegaRadS = spinOmegaRadS;
+        rt.cacheRadiusM = spinRadiusM;
+        rt.cacheSpinMps = spinMps;
+        rt.cacheDtS = dtS;
+        rt.cacheWaterKind = ws.kind;
+        rt.cacheWaterMode = ws.mode;
+        rt.cacheWaterDepthM = ws.depthM;
+        rt.cacheWaterSurfaceM = ws.surfaceM;
+        rt.cacheFlagsSig = flagsSig;
+      }
+
       stepCapsule(
         rt.capsule,
         ground,
@@ -516,19 +655,36 @@ export const system: System = {
         jumpVelocityMps,
         feelStepHeightM,
         spinFrame,
+        allowSupportCache,
       );
       if (spinFrame !== undefined) keepClearOfSpinAxis(rt.capsule, ring.radiusM, C);
-      enforceWalkUnderTerrainSafety(
-        rt.capsule,
-        ground,
-        C,
-        rt.walkRecovery,
-        rt.customGround === null,
-      );
+      const usedSupportCache = allowSupportCache && didLastStepUseSupportCache();
+      if (
+        !(
+          usedSupportCache &&
+          rt.cacheSafetyClean &&
+          allowSupportCache &&
+          rt.customGround === null &&
+          isImmutableGround(ground)
+        )
+      ) {
+        const recovered = enforceWalkUnderTerrainSafety(
+          rt.capsule,
+          ground,
+          C,
+          rt.walkRecovery,
+          rt.customGround === null,
+        );
+        rt.cacheSafetyClean =
+          !recovered && allowSupportCache && rt.customGround === null && isImmutableGround(ground);
+      }
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
         const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
         applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);
       }
+    } else {
+      invalidateCapsuleSupportCache(rt.capsule);
+      rt.cacheSafetyClean = false;
     }
 
     if (feelEnabled) {
