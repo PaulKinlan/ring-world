@@ -11,6 +11,7 @@ export * from './features/public.ts';
 export * from './generators/public.ts';
 export * from './groves/public.ts';
 export * from './hull/public.ts';
+export * from './identity/public.ts';
 export * from './journeys/public.ts';
 export * from './landmarks/public.ts';
 export * from './life/edibility/public.ts';
