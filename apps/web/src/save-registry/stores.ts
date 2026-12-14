@@ -442,6 +442,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   entry('settings', 'arch-lens', `${WEB}/arch-lens`, 'Arch lens preferences', [
     local('arcward.arch-lens.v1'),
   ]),
+  entry('settings', 'live-visibility', `${WEB}/live-presence`, 'Shared world visibility', [
+    local('arcward.live-visibility.v1'),
+  ]),
   entry('settings', 'presence-prefs', `${WEB}/presence`, 'Sky arch beacon preferences', [
     local('arcward:sky-arch-beacons:v1'),
   ]),

@@ -1,5 +1,6 @@
 // The page entry (index.html). The walking skeleton starts the real page with the
 // feature flags in ?flags= (src/skeleton/wire.ts); startApp does the boot.
+import { stripBase, withBase } from './base-path.ts';
 import { publishBuildInfoToDocument } from './build-info.ts';
 import { installBootChunkReloadHandler } from './skeleton/chunk-reload.ts';
 import { reportCpuPerformance } from './skeleton/cpu-performance.ts';
@@ -26,8 +27,8 @@ function bootPage(): void {
 // `?phone-report=1` on any ring link opens the phone report page at that place
 // (task bench-phone-report): src/bench/phone/.
 if (new URLSearchParams(location.search).has('phone-report')) {
-  const address = `${location.pathname}${location.search}`;
-  location.replace(`/bench/phone/?address=${encodeURIComponent(address)}`);
+  const address = `${stripBase(location.pathname)}${location.search}`;
+  location.replace(withBase(`/bench/phone/?address=${encodeURIComponent(address)}`));
 } else if (needsOptInConfigurePreload(location.search)) {
   void preloadOptInConfigureFlags(location.search).finally(bootPage);
 } else {
