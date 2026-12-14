@@ -32,7 +32,6 @@ import {
   stationsNear,
 } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { parseRingKey } from '../routes/world-validate.ts';
 import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief.ts';
 import {
   classifyHabitatStrip,
@@ -41,6 +40,7 @@ import {
   safeAbsS,
 } from './habitat.ts';
 import { aliasRingKey, isCuratedRingKey } from './id-alias.ts';
+import { parseStrictMcpRingKey, SHARED_WORLD_RING_OPTIONS } from './shared-world-key.ts';
 import { queryWorldActivityInternal, resolveOptionBSafePos } from './world-activity.ts';
 import {
   appendCylinderShareParams,
@@ -213,14 +213,9 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/**
- * Strict ring-key validation rejecting path traversal (`..`), colons (`:`), and invalid slugs.
- */
+/** Strict ring-key validation accepting ring slugs or canonical `gen:seed16:hash16` keys. */
 export function validateStrictRingKey(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes('..') || trimmed.includes(':')) return null;
-  return parseRingKey(trimmed);
+  return parseStrictMcpRingKey(raw);
 }
 
 function hashSeedString(seed: bigint, extra: string): number {
@@ -238,7 +233,9 @@ function resolveEffectiveSpec(
   bandsInput?: number,
 ): RingSpec {
   const baseRuntime = resolveRingRuntime(ringKey);
-  const baseSpec = baseRuntime ? baseRuntime.spec : ringSpecFromName(ringKey).spec;
+  const baseSpec = baseRuntime
+    ? baseRuntime.spec
+    : ringSpecFromName(ringKey, undefined, SHARED_WORLD_RING_OPTIONS).spec;
 
   const effectiveEnds: RingEnds =
     endsInput === 'caps'
@@ -261,7 +258,7 @@ function resolveEffectiveSpec(
     const generatorId = (baseSpec.generator ??
       (normalizedBands >= 2 ? 'oneill-banded-v1' : 'oneill-habitat-v1')) as WorldGeneratorId;
     const overrides = buildCylinderOverridesFromRuntime(baseRuntime, generatorId, normalizedBands);
-    return ringSpecFromName(ringKey, overrides).spec;
+    return ringSpecFromName(ringKey, overrides, SHARED_WORLD_RING_OPTIONS).spec;
   }
 
   if (baseSpec.ends !== 'caps') return baseSpec;
@@ -271,7 +268,7 @@ function resolveEffectiveSpec(
     ...(baseSpec.generator ? { generator: baseSpec.generator } : {}),
   };
 
-  return ringSpecFromName(ringKey, overrides).spec;
+  return ringSpecFromName(ringKey, overrides, SHARED_WORLD_RING_OPTIONS).spec;
 }
 
 function clampCylinderPos(spec: Readonly<RingSpec>, pos: Readonly<RingPos>): RingPos {
@@ -443,7 +440,9 @@ function buildActiveWorldItem(
   },
 ): ActiveSharedWorldItem {
   const runtime = resolveRingRuntime(rawRingKey);
-  const spec = runtime ? runtime.spec : ringSpecFromName(rawRingKey).spec;
+  const spec = runtime
+    ? runtime.spec
+    : ringSpecFromName(rawRingKey, undefined, SHARED_WORLD_RING_OPTIONS).spec;
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
   const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);
