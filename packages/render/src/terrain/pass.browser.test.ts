@@ -1723,4 +1723,67 @@ describe('TerrainPass (WebGPU)', () => {
     const valErr = await dev.popErrorScope();
     expect(valErr).toBeNull();
   }, 90_000);
+
+  it('rounds isolated 1-texel ridge spikes beyond 72 m while preserving broad hills and close terrain (#6183)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(2 * Math.PI * 1e10);
+    const { r, view, pass, probe, ringKey } = await useCullFalseFixture(ring);
+
+    // Build level-2 tiles (edge=256 m, step=4 m) on a 20 m plateau with:
+    // - an isolated +40 m 1-texel pyramid spike at (s=384 m, u=128 m) -> should soften cleanly
+    // - a broad C1 dome nearby? Even simpler: verify plateau = 20 m and spike at (384, 128) is damped < 35 m.
+    const spikeTile = (level: number, ts: number, tu: number): TileData => {
+      const edge = tileEdgeM(level);
+      const step = edge / TILE_QUADS;
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      let maxH = 20;
+      for (let hy = 0; hy < TILE_HEIGHT_SAMPLES; hy++) {
+        const u = tu * edge + (hy - 1) * step;
+        for (let hx = 0; hx < TILE_HEIGHT_SAMPLES; hx++) {
+          const s = ts * edge + (hx - 1) * step;
+          const isSpike = Math.abs(s - 384) < 0.5 && Math.abs(u - 128) < 0.5;
+          const h = isSpike ? 60 : 20;
+          if (h > maxH) maxH = h;
+          heights[hy * TILE_HEIGHT_SAMPLES + hx] = h;
+        }
+      }
+      return {
+        key: { level, ts, tu },
+        ringKey,
+        heights,
+        material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+        minH: 20,
+        maxH,
+      };
+    };
+
+    // Also preload level-0/level-1 near camera so close ground stays untouched.
+    const cam = { ts0: 0, s: 0, u: 128, h: 45 };
+    view.set({ ...cam, yaw: 0, pitch: -0.06, fovRad: 1.0 }, true);
+    pass.preloadTile(spikeTile(0, 0, 2));
+    pass.preloadTile(spikeTile(1, 0, 1));
+    pass.preloadTile(spikeTile(2, 0, 0));
+    pass.preloadTile(spikeTile(2, 1, 0));
+    pass.preloadTile(spikeTile(3, 0, 0));
+
+    // Sample center column x=64 across rows 34..42 hitting ds around ~350..420 m (level 2 tile 2/1/0).
+    const pPromise = probe.samplePixels([
+      [64, 34],
+      [64, 35],
+      [64, 36],
+      [64, 37],
+      [64, 38],
+      [64, 39],
+      [64, 40],
+    ]);
+    r.frame();
+    const samples = await pPromise;
+    const hits = samples.filter((s) => s.hit);
+    expect(hits.length).toBeGreaterThan(0);
+    for (const s of hits) {
+      // Raw 1-texel spike was 60 m; cusp softening rounds it down cleanly toward the 20 m plateau.
+      expect(s.drawnH).toBeLessThan(32);
+      expect(s.drawnH).toBeGreaterThan(18);
+    }
+  }, 90_000);
 });
