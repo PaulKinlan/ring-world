@@ -204,7 +204,7 @@ describe('lazy non-default world generators & pure catalog metadata (#4765)', ()
     }
 
     const lazySrc = readFileSync(resolve(genDir, 'lazy.ts'), 'utf8');
-    expect(lazySrc).not.toContain('import.meta.glob');
+    expect(lazySrc).not.toMatch(/typeof\s+import\.meta\.glob/);
 
     const loaded = await loadAllWorldGenerators();
     for (const id of diskIds) {

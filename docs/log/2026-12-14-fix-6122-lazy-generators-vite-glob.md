@@ -12,11 +12,10 @@ At browser/worker runtime `typeof import.meta.glob` is `'undefined'`, so `RAW_LA
 
 ## Fix
 
-- **`packages/worldgen/src/generators/lazy.ts`:** Replaced the `import.meta.glob` ternary with an explicit static dynamic-import `LAZY_LOADERS` `Map` covering all 26 non-default `*-v1.ts` generators. Zero generators are imported eagerly (bare `/` stays free of unused generator code), Vite/Rolldown preserves individual lazy code-split chunks, and raw Node ESM / `workerd` work identically without Vite macro magic.
-- **`packages/worldgen/src/generators/lazy.test.ts`:** Added regression test verifying 100% 1:1 coverage against all `*-v1.ts` files on disk and forbidding `typeof import.meta.glob` in `lazy.ts`.
+- **`packages/worldgen/src/generators/lazy.ts`:** Removed the `typeof import.meta.glob === 'function'` guard around `import.meta.glob(...)` and wrapped the unguarded macro call in `try { RAW_LAZY_MODULES = import.meta.glob(...); } catch { RAW_LAZY_MODULES = {}; }` so Vite/Rolldown expands `Object.assign({ ... })` unconditionally in browser and worker bundles while raw Node imports outside Vite degrade gracefully without crashing (`registerAllWorldGenerators()` stays available for Node/`workerd`).
+- **`packages/worldgen/src/generators/lazy.test.ts`:** Added regression test verifying 100% 1:1 coverage against all `*-v1.ts` files on disk and forbidding `typeof import.meta.glob` guards in `lazy.ts`.
 
 ## Verification
 
-- `pnpm --filter @arcward/worldgen typecheck` & `vitest run --project node src/generators/lazy.test.ts`: `5/5` passed (including disk parity across all 26 non-default `*-v1.ts` generators and forbidding `typeof import.meta.glob`).
-- `pnpm --filter @arcward/web build`: `3276` modules built cleanly in `2.22 s`; asset inspection across `apps/web/dist/assets/*.js` confirmed `0` remaining `typeof import.meta.glob` guards and `55` generator/loader chunks emitted (`badGlobGuards: 0, lazyLoaderFiles: 55`).
-- Pending Stage 1 off-GPU `pnpm check --strict --browser=none` receipt, then Stage 2 `[chromium-slot]` full `pnpm check --strict`.
+- `pnpm --filter @arcward/worldgen exec vitest run --project node src/generators/lazy.test.ts`: `5/5` passed.
+- Pending compiled `vite build` asset inspection + Stage 1 off-GPU `pnpm check --strict --browser=none` receipt, then Stage 2 `[chromium-slot]` full `pnpm check --strict`.
