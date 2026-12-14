@@ -1,23 +1,22 @@
 // Synchronous WebAssembly runtime & TS fallback bridge for `@arcward/light` (#1599).
 //
-// `light-kernel.wasm` is 4,083 bytes (<= 4,096 B, Fixed-Width f64x2 v128 SIMD) with zero external
+// `light-kernel.wasm` is 4,089 bytes (<= 4,096 B, Fixed-Width f64x2 v128 SIMD) with zero external
 // host imports so `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
 // and Node. Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers) fall back cleanly.
 import type { RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
-import { computeArtificialFlicker, computeArtificialMasks } from '../artificial/state.ts';
-import { HALF_PI, TWO_PI } from '../constants.ts';
-import {
-  safeAlphaRad,
-  safeDayFrac,
-  safeFinite,
-  safeFract,
-  safeNonNeg,
-  safePositive,
-  safeRadiusM,
-  safeRatio,
-} from '../sanitize.ts';
+import { TWO_PI } from '../constants.ts';
+import { safeDayFrac, safeFinite } from '../sanitize.ts';
 import { LIGHT_KERNEL_WASM_B64 } from './bytes.ts';
+import {
+  getArtRadiusM,
+  getOrbitalInvariant,
+  makeArtificialBatchParams,
+  makeSquaresBatchParams,
+  resolveArtificialParamsCached,
+  squaresParams,
+  squaresParamsFast,
+} from './params.ts';
 
 export const LIGHT_WASM_MAX_BATCH = 2048;
 
@@ -177,153 +176,8 @@ export function setForceLightTsFallback(force: boolean): void {
   forceTsFallback = force;
 }
 
-export interface SquaresBatchParams {
-  alpha: number;
-  radiusM: number;
-  pOverR: number;
-  halfLen: number;
-  count: number;
-  slotAngle: number;
-  slotPhase0: number;
-}
-
-interface SquaresInvariantCache {
-  lightRef: RingSpec['light'];
-  platesRef: unknown;
-  starRef: RingSpec['star'];
-  rawRadiusM: number;
-  rawAlpha: number | undefined;
-  rawPlateRadiusM: number;
-  rawAngularLength: number;
-  rawCount: number;
-  rawPeriodS: number;
-  rawPhase: number;
-  valid: boolean;
-  alpha: number;
-  radiusM: number;
-  pOverR: number;
-  halfLen: number;
-  count: number;
-  slotAngle: number;
-  dayS: number;
-  basePhaseTurns: number;
-}
-
-const _squaresInvariantCache = new WeakMap<RingSpec, SquaresInvariantCache>();
-const _scratchSquaresParams: SquaresBatchParams = {
-  alpha: 0,
-  radiusM: 1,
-  pOverR: 0,
-  halfLen: 0,
-  count: 1,
-  slotAngle: TWO_PI,
-  slotPhase0: 0,
-};
-
-function getSquaresInvariant(spec: RingSpec): SquaresInvariantCache | null {
-  if (spec?.light?.kind !== 'squares' || !spec.light.plates) return null;
-  const light = spec.light;
-  const plates = light.plates;
-  const star = spec.star;
-  const rawAlpha = star?.angularRadiusRad;
-
-  const cached = _squaresInvariantCache.get(spec);
-  if (
-    cached &&
-    cached.lightRef === light &&
-    cached.platesRef === plates &&
-    cached.starRef === star &&
-    Object.is(cached.rawRadiusM, spec.radiusM) &&
-    Object.is(cached.rawAlpha, rawAlpha) &&
-    Object.is(cached.rawPlateRadiusM, plates.plateRadiusM) &&
-    Object.is(cached.rawAngularLength, plates.angularLength) &&
-    Object.is(cached.rawCount, plates.count) &&
-    Object.is(cached.rawPeriodS, plates.periodS) &&
-    Object.is(cached.rawPhase, plates.phase)
-  ) {
-    return cached.valid ? cached : null;
-  }
-
-  const radiusM = safeRadiusM(spec.radiusM);
-  const alpha = safeAlphaRad(rawAlpha ?? 0);
-  const pOverR = safeRatio(safeNonNeg(plates.plateRadiusM), radiusM, 0);
-  const halfLen = 0.5 * safeNonNeg(plates.angularLength);
-  const count = safePositive(plates.count, 1);
-  const slotAngle = TWO_PI / count;
-  const dayS =
-    !Number.isFinite(plates.periodS) ||
-    plates.periodS <= 0 ||
-    !Number.isFinite(plates.count) ||
-    plates.count <= 0
-      ? 0
-      : safeRatio(plates.periodS, plates.count, 0);
-  // Frozen / degenerate shadow-plate rings bypass slot-azimuth subtraction in TS
-  // (`squaresDayFractionAt` returns `safeFract(safePhase / TWO_PI)` directly), whereas
-  // `light-kernel.wat` always subtracts `count * sNorm`; fall back to TS for 0-ULP parity.
-  const valid =
-    Number.isFinite(slotAngle) &&
-    Math.abs(slotAngle) <= HALF_PI * 1e6 &&
-    Math.abs(halfLen) <= 1e6 &&
-    dayS > 0;
-  const safePhase = safeFinite(plates.phase, 0);
-  const basePhaseTurns = (count * safePhase) / TWO_PI;
-
-  const entry: SquaresInvariantCache = {
-    lightRef: light,
-    platesRef: plates,
-    starRef: star,
-    rawRadiusM: spec.radiusM,
-    rawAlpha,
-    rawPlateRadiusM: plates.plateRadiusM,
-    rawAngularLength: plates.angularLength,
-    rawCount: plates.count,
-    rawPeriodS: plates.periodS,
-    rawPhase: plates.phase,
-    valid,
-    alpha,
-    radiusM,
-    pOverR,
-    halfLen,
-    count,
-    slotAngle,
-    dayS,
-    basePhaseTurns,
-  };
-  _squaresInvariantCache.set(spec, entry);
-  return valid ? entry : null;
-}
-
-/** Zero-allocation `squaresParams` lookup writing into `out` (internal WASM hot paths). */
-export function squaresParamsFast(
-  spec: RingSpec,
-  timeS: number,
-  out: SquaresBatchParams,
-): SquaresBatchParams | null {
-  const inv = getSquaresInvariant(spec);
-  if (!inv) return null;
-  out.alpha = inv.alpha;
-  out.radiusM = inv.radiusM;
-  out.pOverR = inv.pOverR;
-  out.halfLen = inv.halfLen;
-  out.count = inv.count;
-  out.slotAngle = inv.slotAngle;
-  out.slotPhase0 = safeFract(inv.basePhaseTurns + safeFinite(timeS, 0) / inv.dayS);
-  return out;
-}
-
-function squaresParams(spec: RingSpec, timeS: number): SquaresBatchParams | null {
-  const res = squaresParamsFast(spec, timeS, _scratchSquaresParams);
-  if (!res) return null;
-  return {
-    alpha: res.alpha,
-    radiusM: res.radiusM,
-    pOverR: res.pOverR,
-    halfLen: res.halfLen,
-    count: res.count,
-    slotAngle: res.slotAngle,
-    slotPhase0: res.slotPhase0,
-  };
-}
+const _scratchSquaresParams = makeSquaresBatchParams();
+const _scratchArtParams = makeArtificialBatchParams();
 
 /** Evaluates Scheme A shadow-squares lighting via synchronous WASM (`false` if fallback required). */
 export function evalSquaresLightWasmInto(
@@ -369,19 +223,6 @@ export function evalSquaresLightWasmInto(
   return true;
 }
 
-interface OrbitalInvariantCache {
-  lightRef: RingSpec['light'];
-  orbitRef: unknown;
-  starRef: RingSpec['star'];
-  rawTiltRad: number;
-  rawAlpha: number | undefined;
-  valid: boolean;
-  tiltRad: number;
-  alpha: number;
-}
-
-const _orbitalInvariantCache = new WeakMap<RingSpec, OrbitalInvariantCache>();
-
 /** Evaluates Scheme B orbital lighting via synchronous WASM (`false` if fallback required). */
 export function evalOrbitalLightWasmInto(
   spec: RingSpec,
@@ -390,44 +231,16 @@ export function evalOrbitalLightWasmInto(
   outDir: [number, number, number],
   outSample: { sunVisible: number; skyLight: number },
 ): boolean {
-  if (spec?.light?.kind !== 'orbital' || !spec.light.orbit || !outDir || !outSample) {
-    return false;
-  }
+  if (!outDir || !outSample) return false;
   const rt = getLightWasmRuntime();
   if (!rt) return false;
 
   const safeSNorm = safeFinite(sNorm, 0);
   if (Math.abs(safeSNorm) >= 1e6) return false;
+  const inv = getOrbitalInvariant(spec);
+  if (!inv || spec.light.kind !== 'orbital' || !spec.light.orbit) return false;
 
-  const light = spec.light;
-  const orbit = light.orbit;
-  const star = spec.star;
-  const rawAlpha = star?.angularRadiusRad;
-  let inv = _orbitalInvariantCache.get(spec);
-  if (
-    !inv ||
-    inv.lightRef !== light ||
-    inv.orbitRef !== orbit ||
-    inv.starRef !== star ||
-    !Object.is(inv.rawTiltRad, orbit.tiltRad) ||
-    !Object.is(inv.rawAlpha, rawAlpha)
-  ) {
-    const tiltRad = safeFinite(orbit.tiltRad, 0);
-    const valid = Math.abs(tiltRad) < 1e6;
-    inv = {
-      lightRef: light,
-      orbitRef: orbit,
-      starRef: star,
-      rawTiltRad: orbit.tiltRad,
-      rawAlpha,
-      valid,
-      tiltRad,
-      alpha: safeAlphaRad(rawAlpha ?? 0),
-    };
-    _orbitalInvariantCache.set(spec, inv);
-  }
-  if (!inv.valid) return false;
-
+  const orbit = spec.light.orbit;
   const spinPhaseRad = safeDayFrac(timeS, orbit.dayLengthS, orbit.phase) * TWO_PI;
 
   rt.sNormIn[0] = safeSNorm;
@@ -443,119 +256,6 @@ export function evalOrbitalLightWasmInto(
   outSample.sunVisible = rt.outSunVis[0] as number;
   outSample.skyLight = rt.outSkyLight[0] as number;
   return true;
-}
-
-export interface ArtificialBatchParams {
-  deadMask: number;
-  dimMask: number;
-  globalFlicker: number;
-  dimGain: number;
-}
-
-const _maskCache = {
-  valid: false,
-  s32: 0,
-  cond: 0,
-  rep: 0,
-  deadMask: 0,
-  dimMask: 0,
-};
-
-const _flickerCache = {
-  valid: false,
-  s32: 0,
-  timeS: 0,
-  cond: 0,
-  rep: 0,
-  globalFlicker: 1,
-  dimGain: 1,
-};
-
-const _scratchArtParams: ArtificialBatchParams = {
-  deadMask: 0,
-  dimMask: 0,
-  globalFlicker: 1,
-  dimGain: 1,
-};
-
-interface ArtificialInvariantCache {
-  lightRef: RingSpec['light'];
-  artRef: unknown;
-  rawRadiusM: number;
-  radiusM: number;
-}
-
-const _artInvariantCache = new WeakMap<RingSpec, ArtificialInvariantCache>();
-
-function getArtRadiusM(spec: RingSpec): number {
-  const light = spec.light;
-  const art = light.kind === 'artificial' ? light.artificial : null;
-  const cached = _artInvariantCache.get(spec);
-  if (
-    cached &&
-    cached.lightRef === light &&
-    cached.artRef === art &&
-    Object.is(cached.rawRadiusM, spec.radiusM)
-  ) {
-    return cached.radiusM;
-  }
-  const radiusM = safeRadiusM(spec.radiusM);
-  _artInvariantCache.set(spec, {
-    lightRef: light,
-    artRef: art,
-    rawRadiusM: spec.radiusM,
-    radiusM,
-  });
-  return radiusM;
-}
-
-/** Resolves cached segment masks and flicker envelope for WASM batch/scalar evaluation. */
-export function resolveArtificialParamsCached(
-  seed32: number,
-  timeS: number,
-  cond: number,
-  repairedMask: number,
-  masksOut: { deadMask: number; dimMask: number } | null,
-  flickerOut: { globalFlicker: number; dimGain: number } | null,
-): void {
-  const s32 = seed32 >>> 0;
-  const rep = repairedMask >>> 0;
-
-  if (masksOut) {
-    if (
-      !_maskCache.valid ||
-      _maskCache.s32 !== s32 ||
-      _maskCache.rep !== rep ||
-      !Object.is(_maskCache.cond, cond)
-    ) {
-      computeArtificialMasks(s32, cond, rep, _maskCache);
-      _maskCache.valid = true;
-      _maskCache.s32 = s32;
-      _maskCache.cond = cond;
-      _maskCache.rep = rep;
-    }
-    masksOut.deadMask = _maskCache.deadMask;
-    masksOut.dimMask = _maskCache.dimMask;
-  }
-
-  if (flickerOut) {
-    if (
-      !_flickerCache.valid ||
-      _flickerCache.s32 !== s32 ||
-      _flickerCache.rep !== rep ||
-      !Object.is(_flickerCache.cond, cond) ||
-      !Object.is(_flickerCache.timeS, timeS)
-    ) {
-      computeArtificialFlicker(s32, timeS, cond, rep, _flickerCache);
-      _flickerCache.valid = true;
-      _flickerCache.s32 = s32;
-      _flickerCache.timeS = timeS;
-      _flickerCache.cond = cond;
-      _flickerCache.rep = rep;
-    }
-    flickerOut.globalFlicker = _flickerCache.globalFlicker;
-    flickerOut.dimGain = _flickerCache.dimGain;
-  }
 }
 
 /** Evaluates artificial masks & flicker together via cached fast path (`false` on fallback or huge `|timeS|`). */

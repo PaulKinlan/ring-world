@@ -47,12 +47,12 @@ function hashUnit(seed32: number, salt: number): number {
   return mix32((seed32 ^ Math.imul(salt | 0, 0x27d4eb2d)) >>> 0) / 4294967296;
 }
 
-export interface ArtificialMaskPair {
+interface ArtificialMaskPair {
   deadMask: number;
   dimMask: number;
 }
 
-export interface ArtificialFlickerPair {
+interface ArtificialFlickerPair {
   globalFlicker: number;
   dimGain: number;
 }
