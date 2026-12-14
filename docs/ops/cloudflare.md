@@ -193,6 +193,20 @@ milliseconds since the epoch:
 instead of `received_at`; check `apps/collector/migrations/` for any table added
 since.)
 
+## Keep Web Analytics auto-injection off (#5870)
+
+Arcward uses `obs`, not a second beacon outside its opt-out and scrubbing rules
+(design 08 and 32). Leave **Web Analytics → Manage site → Disable** selected for
+`arcward.app`. The Worker also sends `Cache-Control: no-transform` on HTML to
+[prevent automatic injection](https://developers.cloudflare.com/web-analytics/get-started/)
+without granting Cloudflare Insights script or network access in CSP. This can
+also prevent edge compression of HTML; it does not change JS, Wasm or asset caching.
+
+After deployment, run `node apps/collector/scripts/csp.production.mjs` from the
+repo root. It checks real HTML on `/` and `/?telemetry=off`; the local CSP smoke
+cannot see a script added after the Worker returns. If the beacon still appears,
+check the zone setting above and disable automatic injection, not CSP.
+
 ## Isolation headers: enforce or report-only
 
 `ISOLATION_MODE` decides whether the Worker sends `Cross-Origin-Opener-Policy` and
