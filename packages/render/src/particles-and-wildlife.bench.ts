@@ -173,7 +173,7 @@ test('render-wasm-residency: complete 29/29 .wasm LEB128 memory, SIMD & cold com
   const simdCount = rows.filter((x) => x.simd).length;
   const growCount = rows.filter((x) => x.memoryGrow).length;
   expect(totalPages).toBe(167);
-  expect(unboundedCount).toBe(15);
+  expect(unboundedCount).toBe(0);
   expect(simdCount).toBe(2);
 
   const precompiled = binaries.map((b) => new WebAssembly.Module(b.bytes));

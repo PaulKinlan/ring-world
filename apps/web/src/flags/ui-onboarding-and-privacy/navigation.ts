@@ -6,9 +6,57 @@ export const FRESH_NAV_KEY = 'arcward.ui.freshNav';
 
 let pendingArrival: 'fresh' | 'shared' | undefined;
 
+const NEW_WORLD_DISQUALIFYING_PARAMS = [
+  'terrainVersion',
+  'class',
+  'ends',
+  'bands',
+  'radius',
+  'width',
+  'light',
+  'day',
+  'g',
+  'ocean',
+  'star',
+  'gen',
+  't',
+  'look',
+  'alt',
+] as const;
+
+export function parseTerrainVersionQuery(raw: string | null | undefined): 1 | 2 | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '1') return 1;
+  if (trimmed === '2') return 2;
+  return undefined;
+}
+
+/**
+ * True when an in-app navigation points at a freshly rolled `/r/<new-ring>` ("New world" button
+ * or `/`) rather than a same-ring class/habitat/quality switch or saved sector/shared link.
+ */
+export function isFreshNewWorldNavigation(
+  path: string,
+  origin: string,
+  currentRing?: string,
+): boolean {
+  const dest = new URL(path, origin);
+  if (dest.pathname === '/' || dest.pathname === '') {
+    return !dest.searchParams.has('terrainVersion');
+  }
+  const segs = dest.pathname.replace(/^\/+|\/+$/g, '').split('/');
+  if (segs.length !== 2 || segs[0] !== 'r' || !segs[1]) return false;
+  if (typeof currentRing === 'string' && segs[1].toLowerCase() === currentRing.toLowerCase()) {
+    return false;
+  }
+  return NEW_WORLD_DISQUALIFYING_PARAMS.every((k) => !dest.searchParams.has(k));
+}
+
 /**
  * Builds the destination URL for in-app navigation (class switch / "New world"), preserving
- * active `?telemetry=off|on` and `?q=low|high` query parameters unless overridden by `path`.
+ * active `?telemetry=off|on`, `?q=low|high`, `?tour=1`, and `?terrainVersion=1|2` query
+ * parameters unless overridden by `path`.
  */
 export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
   const dest = new URL(withBase(path), origin);
@@ -23,6 +71,10 @@ export function buildNavigationUrl(path: string, currentSearch: string, origin: 
   }
   if (params.get('tour') === '1' && !dest.searchParams.has('tour')) {
     dest.searchParams.set('tour', '1');
+  }
+  const keptTerrainVersion = parseTerrainVersionQuery(params.get('terrainVersion'));
+  if (keptTerrainVersion !== undefined && !dest.searchParams.has('terrainVersion')) {
+    dest.searchParams.set('terrainVersion', String(keptTerrainVersion));
   }
   return `${dest.pathname}${dest.search}${dest.hash}`;
 }

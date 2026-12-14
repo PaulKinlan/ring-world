@@ -17,6 +17,8 @@ import { collectorProxy } from './dev/collector-proxy.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
+import { sculptModelsMiddleware } from './dev/sculpt-models-middleware.ts';
+import { sculptNanoBananaMiddleware } from './dev/sculpt-nano-banana-middleware.ts';
 import { surfaces } from './dev/surfaces.ts';
 import { workbenches } from './dev/workbenches.ts';
 
@@ -124,7 +126,7 @@ const DEFAULT_MAIN_BOOT_RE = new RegExp(
  * graph (`#5607`, preserving `#5560` lazy flag splitting).
  */
 const MAIN_BOOT_SHELL_RE =
-  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|cpu-performance|crash-report|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|speculation-rules|stale-chunk|wire)\.ts$|(?:app|base-path|world|quality|build-info|keyboard-guards|sw-register|url-sync)\.ts$|audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]classify\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|mobile[\\/](?:shell|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$|perf-profiler[\\/]device\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/](?:core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|capture|gamepad|wheel)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
+  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|cpu-performance|crash-report|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|speculation-rules|stale-chunk|trusted-types|wire)\.ts$|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|build-info|keyboard-guards|sw-register|url-sync)\.ts$|audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]classify\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|mobile[\\/](?:shell|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$|perf-profiler[\\/]device\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/](?:core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|capture|gamepad|wheel)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
@@ -479,6 +481,8 @@ export default defineConfig(({ command }) => {
     plugins:
       command === 'serve'
         ? [
+            sculptNanoBananaMiddleware(repo),
+            sculptModelsMiddleware(repo),
             collectorProxy({
               configPath: COLLECTOR_CONFIG,
               ...collectorProxyOptions(),

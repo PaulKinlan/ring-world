@@ -20,27 +20,29 @@ import {
   sanitizeMusicProfile,
 } from './types.ts';
 import {
-  createMusicFallbackStateViews,
-  createMusicWasmInstance,
+  createMusicModalInstance,
+  MODAL_ARR_ACTIVE,
+  MODAL_ARR_ATTACK,
+  MODAL_ARR_DECAY_MUL,
+  MODAL_ARR_DELAY,
+  MODAL_ARR_ELAPSED,
+  MODAL_ARR_ENV,
+  MODAL_ARR_OVERTONE_AMP,
+  MODAL_ARR_OVERTONE_RATIO,
+  MODAL_ARR_PAN_L,
+  MODAL_ARR_PAN_R,
+  MODAL_ARR_PHASE,
+  MODAL_ARR_PHASE_INC,
+  MODAL_ARR_SHIMMER_DEPTH,
+  MODAL_ARR_SWEEP_MUL,
+  MODAL_ARR_TARGET_AMP,
+  MODAL_F32_KNEE,
+  MODAL_I32_MONO,
+  MODAL_I32_QUAD_COUNT,
+  MODAL_I32_SVF_ENABLE,
+  type ModalSimdInstance,
   MUSIC_MOTIF_SLOTS,
   MUSIC_PAD_VOICES,
-  MUSIC_WASM_CHUNK_FRAMES,
-  type MusicWasmInstance,
-  STATE_F64_BREATH_PHASE,
-  STATE_F64_DAYLIGHT_SLEW,
-  STATE_F64_DRIFT_PHASE,
-  STATE_F64_ECLIPSE_SLEW,
-  STATE_F64_ENCLOSURE_SLEW,
-  STATE_F64_ENV_ATTACK_STEP,
-  STATE_F64_ENV_DISSOLVE_MUL,
-  STATE_F64_ENV_LEVEL,
-  STATE_F64_ENV_PEAK,
-  STATE_F64_GAIN_SLEW,
-  STATE_F64_LP_L,
-  STATE_F64_LP_R,
-  STATE_F64_WIND_DUCK_SLEW,
-  STATE_I32_ENV_HOLD_SAMPLES,
-  STATE_I32_ENV_STAGE,
 } from './wasm/index.ts';
 
 const PAD_VOICES = MUSIC_PAD_VOICES;
@@ -50,6 +52,7 @@ const SOFT_KNEE = 0.36;
 const SILENCE_THRESHOLD = 1e-5;
 const MIN_MUSIC_SAMPLE_RATE = 8_000;
 const MAX_MUSIC_SAMPLE_RATE = 192_000;
+const SUBCHUNK_FRAMES = 128;
 
 function clampMusicSampleRate(sr: number): number {
   const safe = safeSampleRate(sr);
@@ -78,33 +81,30 @@ export class AmbientMusicVoice {
   readonly #invSr: number;
   readonly #params: AmbientMusicParams;
   #profile: RingMusicProfile;
-  readonly #wasm: MusicWasmInstance | null;
+  readonly #modal: ModalSimdInstance;
 
-  readonly #stateI32: Int32Array;
-  readonly #stateF64: Float64Array;
-
-  // Pad harmonic partials (sub-fifth, root, fifth, mode tone, octave, shimmer).
-  readonly #padPhase: Float64Array;
-  readonly #padPhaseInc: Float64Array;
-  readonly #padAmp: Float64Array;
-  readonly #padPanL: Float64Array;
-  readonly #padPanR: Float64Array;
-
-  // Sparse motif bell/felt-harp voices.
-  readonly #mActive: Int32Array;
-  readonly #mDelay: Int32Array;
-  readonly #mElapsed: Int32Array;
-  readonly #mAttack: Int32Array;
-  readonly #mReleaseRate: Float64Array;
-  readonly #mPhase: Float64Array;
-  readonly #mPhaseInc: Float64Array;
-  readonly #mOvertonePhase: Float64Array;
-  readonly #mOvertoneInc: Float64Array;
-  readonly #mAmp: Float64Array;
-  readonly #mPanL: Float64Array;
-  readonly #mPanR: Float64Array;
+  readonly #padHz = new Float64Array(PAD_VOICES);
+  readonly #padAmp = new Float64Array(PAD_VOICES);
+  readonly #padPanL = new Float64Array(PAD_VOICES);
+  readonly #padPanR = new Float64Array(PAD_VOICES);
+  readonly #mHz = new Float64Array(MOTIF_SLOTS);
 
   readonly #slewAlpha: number;
+  #envStage = 0;
+  #envHoldSamples = 0;
+  #envLevel = 0;
+  #envPeak = 0;
+  #envAttackStep = 0;
+  #envDissolveMul = 0.9999;
+  #breathPhase = 0;
+  #driftPhase = 0;
+  #gainSlew = 0;
+  #windDuckSlew = 1.0;
+  #daylightSlew = 1.0;
+  #eclipseSlew = 0;
+  #enclosureSlew = 0;
+  #lpL = 0;
+  #lpR = 0;
 
   #nextMotifSlot = 0;
   #lastBloomKind: MusicBloomKind = 'horizon';
@@ -114,36 +114,19 @@ export class AmbientMusicVoice {
     this.#invSr = 1 / this.#sr;
     this.#params = emptyAmbientMusicParams();
     this.#profile = sanitizeMusicProfile(profile);
-    const wasm = createMusicWasmInstance();
-    this.#wasm = wasm;
-    const views = wasm ?? createMusicFallbackStateViews();
+    this.#modal = createMusicModalInstance();
 
-    this.#stateI32 = views.stateI32;
-    this.#stateF64 = views.stateF64;
-    this.#padPhase = views.padPhase;
-    this.#padPhaseInc = views.padPhaseInc;
-    this.#padAmp = views.padAmp;
-    this.#padPanL = views.padPanL;
-    this.#padPanR = views.padPanR;
-    this.#mActive = views.mActive;
-    this.#mDelay = views.mDelay;
-    this.#mElapsed = views.mElapsed;
-    this.#mAttack = views.mAttack;
-    this.#mReleaseRate = views.mReleaseRate;
-    this.#mPhase = views.mPhase;
-    this.#mPhaseInc = views.mPhaseInc;
-    this.#mOvertonePhase = views.mOvertonePhase;
-    this.#mOvertoneInc = views.mOvertoneInc;
-    this.#mAmp = views.mAmp;
-    this.#mPanL = views.mPanL;
-    this.#mPanR = views.mPanR;
+    const m = this.#modal;
+    m.i32[MODAL_I32_QUAD_COUNT] = 4; // 6 pad + 8 motif = 14 slots <= 16 (4 quads)
+    m.i32[MODAL_I32_MONO] = 0;
+    m.i32[MODAL_I32_SVF_ENABLE] = 0;
+    m.f32[MODAL_F32_KNEE] = 10.0;
 
     // ~120 ms smooth control slew so wind gusts, ducking, and eclipse transitions never click.
     this.#slewAlpha = 1 - Math.exp(-1 / (0.12 * this.#sr));
-    this.#stateF64[STATE_F64_ENV_DISSOLVE_MUL] = 0.9999;
-    this.#stateF64[STATE_F64_GAIN_SLEW] = this.#params.gain;
-    this.#stateF64[STATE_F64_WIND_DUCK_SLEW] = 1.0;
-    this.#stateF64[STATE_F64_DAYLIGHT_SLEW] = this.#params.daylight;
+    this.#gainSlew = this.#params.gain;
+    this.#windDuckSlew = 1.0;
+    this.#daylightSlew = this.#params.daylight;
     this.#configurePadVoicing('horizon', 0);
   }
 
@@ -156,14 +139,12 @@ export class AmbientMusicVoice {
   }
 
   get isActive(): boolean {
-    if (
-      this.#stateI32[STATE_I32_ENV_STAGE] !== 0 &&
-      (this.#stateF64[STATE_F64_ENV_LEVEL] as number) > SILENCE_THRESHOLD
-    ) {
+    if (this.#envStage !== 0 && this.#envLevel > SILENCE_THRESHOLD) {
       return true;
     }
+    const i32 = this.#modal.i32;
     for (let i = 0; i < MOTIF_SLOTS; i++) {
-      if (this.#mActive[i] !== 0) return true;
+      if ((i32[MODAL_ARR_ACTIVE + PAD_VOICES + i] ?? 0) !== 0) return true;
     }
     return false;
   }
@@ -178,16 +159,17 @@ export class AmbientMusicVoice {
   }
 
   reset(): void {
-    this.#stateI32[STATE_I32_ENV_STAGE] = 0;
-    this.#stateI32[STATE_I32_ENV_HOLD_SAMPLES] = 0;
-    this.#stateF64[STATE_F64_ENV_LEVEL] = 0;
-    this.#stateF64[STATE_F64_ENV_PEAK] = 0;
-    this.#stateF64[STATE_F64_LP_L] = 0;
-    this.#stateF64[STATE_F64_LP_R] = 0;
-    this.#stateF64[STATE_F64_BREATH_PHASE] = 0;
-    this.#stateF64[STATE_F64_DRIFT_PHASE] = 0;
-    this.#mActive.fill(0);
-    this.#padPhase.fill(0);
+    this.#envStage = 0;
+    this.#envHoldSamples = 0;
+    this.#envLevel = 0;
+    this.#envPeak = 0;
+    this.#lpL = 0;
+    this.#lpR = 0;
+    this.#breathPhase = 0;
+    this.#driftPhase = 0;
+    this.#modal.reset();
+    this.#modal.i32[MODAL_I32_QUAD_COUNT] = 4;
+    this.#modal.f32[MODAL_F32_KNEE] = 10.0;
   }
 
   #configurePadVoicing(kind: MusicBloomKind, panBias: number): void {
@@ -195,26 +177,25 @@ export class AmbientMusicVoice {
     const intervals = p.intervals;
     const iv = (idx: number, fb: number): number => intervals[idx % intervals.length] ?? fb;
 
-    // 6-partial contemplative harmonic stack tailored to the earned moment.
-    let s0 = -5; // warm sub-fifth pedal
-    const s1 = 0; // root
-    let s2 = iv(4, 7); // fifth
-    let s3 = iv(2, 4); // modal third / color
-    const s4 = 12; // octave
-    let s5 = 12 + iv(3, 7); // high shimmer overtone
+    let s0 = -5;
+    const s1 = 0;
+    let s2 = iv(4, 7);
+    let s3 = iv(2, 4);
+    const s4 = 12;
+    let s5 = 12 + iv(3, 7);
 
     if (kind === 'dawn') {
-      s3 = iv(5, 11); // radiant major-7 / 9 lift
-      s5 = 14; // open ninth
+      s3 = iv(5, 11);
+      s5 = 14;
     } else if (kind === 'arch-rise') {
-      s0 = -12; // deep ring-scale sub-octave
+      s0 = -12;
       s2 = 7;
       s3 = 14;
-      s5 = 19; // vaulted twelfth
+      s5 = 19;
     } else if (kind === 'eclipse') {
       s0 = -5;
-      s2 = 5; // hushed suspended fourth
-      s3 = 10; // veiled seventh
+      s2 = 5;
+      s3 = 10;
       s5 = 12;
     } else if (kind === 'overlook') {
       s3 = iv(3, 7);
@@ -231,6 +212,7 @@ export class AmbientMusicVoice {
     const spreads = [-0.28, 0.0, 0.24, -0.42, 0.36, -0.18];
 
     const shimmerCents = p.shimmerDepth * 9.0;
+    const f32 = this.#modal.f32;
     for (let i = 0; i < PAD_VOICES; i++) {
       const detune = i === 5 ? shimmerCents : i === 3 ? -shimmerCents * 0.5 : 0;
       const hz = clampFinite(
@@ -239,12 +221,20 @@ export class AmbientMusicVoice {
         this.#sr * 0.42,
         p.rootHz,
       );
-      this.#padPhaseInc[i] = TWO_PI * hz * this.#invSr;
+      this.#padHz[i] = hz;
       this.#padAmp[i] = baseAmps[i] as number;
       const pan = clampFinite((spreads[i] as number) + panBias * 0.5, -1, 1, 0);
       const angle = (pan + 1) * 0.25 * Math.PI;
-      this.#padPanL[i] = Math.cos(angle);
-      this.#padPanR[i] = Math.sin(angle);
+      const pL = Math.cos(angle);
+      const pR = Math.sin(angle);
+      this.#padPanL[i] = pL;
+      this.#padPanR[i] = pR;
+      f32[MODAL_ARR_PAN_L + i] = pL;
+      f32[MODAL_ARR_PAN_R + i] = pR;
+      f32[MODAL_ARR_SWEEP_MUL + i] = 1.0;
+      f32[MODAL_ARR_SHIMMER_DEPTH + i] = 0.0;
+      f32[MODAL_ARR_OVERTONE_RATIO + i] = 2.0;
+      f32[MODAL_ARR_OVERTONE_AMP + i] = 0.08;
     }
   }
 
@@ -258,27 +248,33 @@ export class AmbientMusicVoice {
   ): void {
     const slot = this.#nextMotifSlot;
     this.#nextMotifSlot = (slot + 1) % MOTIF_SLOTS;
+    const s = PAD_VOICES + slot;
 
     const safeHz = clampFinite(freqHz, 60, this.#sr * 0.42, 220);
     const delaySamples = Math.max(0, Math.round(Math.max(0, delayS) * this.#sr));
     const attackSamples = Math.max(1, Math.round(Math.max(0.015, attackS) * this.#sr));
     const safeDecayS = Math.max(0.25, decayS);
-
-    this.#mActive[slot] = 1;
-    this.#mDelay[slot] = delaySamples;
-    this.#mElapsed[slot] = 0;
-    this.#mAttack[slot] = attackSamples;
-    this.#mReleaseRate[slot] = Math.exp(-5.0 / (safeDecayS * this.#sr));
-    this.#mPhase[slot] = 0;
-    this.#mPhaseInc[slot] = TWO_PI * safeHz * this.#invSr;
-    this.#mOvertonePhase[slot] = 0;
-    this.#mOvertoneInc[slot] = TWO_PI * Math.min(safeHz * 2.0, this.#sr * 0.44) * this.#invSr;
-    this.#mAmp[slot] = clampFinite(amp, 0, 0.45, 0.14);
-
+    const safeAmp = clampFinite(amp, 0, 0.45, 0.14);
     const safePan = clampFinite(pan, -1, 1, 0);
     const angle = (safePan + 1) * 0.25 * Math.PI;
-    this.#mPanL[slot] = Math.cos(angle);
-    this.#mPanR[slot] = Math.sin(angle);
+
+    this.#mHz[slot] = safeHz;
+    this.#modal.setSlot(s, {
+      active: true,
+      delaySamples,
+      elapsedSamples: 0,
+      attackSamples,
+      phaseTurns: 0,
+      phaseIncTurns: safeHz * this.#invSr,
+      sweepMul: 1.0,
+      env: safeAmp,
+      decayMul: Math.exp(-5.0 / (safeDecayS * this.#sr)),
+      targetAmp: -1.0, // one-shot exponential decay
+      panL: Math.cos(angle),
+      panR: Math.sin(angle),
+      overtoneRatio: 2.0,
+      overtoneAmp: 0.14,
+    });
   }
 
   /**
@@ -299,6 +295,7 @@ export class AmbientMusicVoice {
     if (intensity <= 0.001) return;
     const panBias = clampFinite(safeOpts.pan, -1, 1, 0);
 
+    const wasIdle = this.#envStage === 0;
     this.#lastBloomKind = kind;
     this.#configurePadVoicing(kind, panBias);
 
@@ -309,20 +306,26 @@ export class AmbientMusicVoice {
       kind === 'arch-rise' ? 3.8 : kind === 'dawn' ? 3.2 : kind === 'eclipse' ? 2.8 : 2.2;
     const dissolveS = p.dissolveTailS * (kind === 'horizon' ? 0.75 : 1.0);
 
-    const envLevel = this.#stateF64[STATE_F64_ENV_LEVEL] as number;
+    const envLevel = this.#envLevel;
     const envPeak = Math.max(envLevel, 0.25 + 0.75 * intensity);
-    this.#stateF64[STATE_F64_ENV_PEAK] = envPeak;
-    this.#stateI32[STATE_I32_ENV_STAGE] = 1;
-    this.#stateF64[STATE_F64_ENV_ATTACK_STEP] = Math.max(
-      1e-7,
-      (envPeak - envLevel) / (attackS * this.#sr),
-    );
-    this.#stateI32[STATE_I32_ENV_HOLD_SAMPLES] = Math.max(1, Math.round(holdS * this.#sr));
-    this.#stateF64[STATE_F64_ENV_DISSOLVE_MUL] = Math.exp(
-      -6.2 / (Math.max(1.0, dissolveS) * this.#sr),
-    );
+    this.#envPeak = envPeak;
+    this.#envStage = 1;
+    this.#envAttackStep = Math.max(1e-7, (envPeak - envLevel) / (attackS * this.#sr));
+    this.#envHoldSamples = Math.max(1, Math.round(holdS * this.#sr));
+    this.#envDissolveMul = Math.exp(-6.2 / (Math.max(1.0, dissolveS) * this.#sr));
 
-    // Schedule 3–4 sparse motif notes derived from the ring's signature degrees.
+    const m = this.#modal;
+    for (let v = 0; v < PAD_VOICES; v++) {
+      m.i32[MODAL_ARR_ACTIVE + v] = -1;
+      m.i32[MODAL_ARR_DELAY + v] = 0;
+      m.i32[MODAL_ARR_ELAPSED + v] = 1;
+      m.i32[MODAL_ARR_ATTACK + v] = 1;
+      if (wasIdle) {
+        m.f32[MODAL_ARR_PHASE + v] = 0;
+        m.f32[MODAL_ARR_ENV + v] = 0;
+      }
+    }
+
     const degs = p.motifDegrees;
     const intervals = p.intervals;
     const noteCount = kind === 'horizon' ? 3 : 4;
@@ -341,6 +344,39 @@ export class AmbientMusicVoice {
     }
   }
 
+  #advanceEnvelopeBlock(chunk: number): void {
+    let rem = chunk;
+    while (rem > 0 && this.#envStage !== 0) {
+      if (this.#envStage === 1) {
+        const needed = Math.ceil((this.#envPeak - this.#envLevel) / this.#envAttackStep);
+        if (needed <= rem) {
+          this.#envLevel = this.#envPeak;
+          this.#envStage = 2;
+          rem -= Math.max(1, needed);
+        } else {
+          this.#envLevel += this.#envAttackStep * rem;
+          rem = 0;
+        }
+      } else if (this.#envStage === 2) {
+        if (this.#envHoldSamples <= rem) {
+          rem -= this.#envHoldSamples;
+          this.#envHoldSamples = 0;
+          this.#envStage = 3;
+        } else {
+          this.#envHoldSamples -= rem;
+          rem = 0;
+        }
+      } else {
+        this.#envLevel = flushDenormal(this.#envLevel * this.#envDissolveMul ** rem);
+        if (this.#envLevel <= SILENCE_THRESHOLD) {
+          this.#envLevel = 0;
+          this.#envStage = 0;
+        }
+        rem = 0;
+      }
+    }
+  }
+
   /** Renders stereo samples into `left` and `right` (zero allocations, denormal/NaN-safe). */
   render(left: Float32Array, right: Float32Array): void {
     if (!(left instanceof Float32Array) || !(right instanceof Float32Array)) return;
@@ -350,8 +386,8 @@ export class AmbientMusicVoice {
     if (!this.isActive) {
       left.fill(0, 0, frames);
       right.fill(0, 0, frames);
-      this.#stateF64[STATE_F64_LP_L] = 0;
-      this.#stateF64[STATE_F64_LP_R] = 0;
+      this.#lpL = 0;
+      this.#lpR = 0;
       return;
     }
 
@@ -365,219 +401,98 @@ export class AmbientMusicVoice {
 
     const breathInc = TWO_PI * this.#profile.breathRateHz * this.#invSr;
     const driftInc = TWO_PI * 0.037 * this.#invSr;
-    const driftRatioDepth = this.#profile.driftCents * 0.00057762265; // ln(2)/1200 per cent
+    const driftRatioDepth = this.#profile.driftCents * 0.00057762265;
     const baseBrightnessHz = this.#profile.brightnessHz;
     const maxCutoff = this.#sr * 0.4;
 
-    const wasm = this.#wasm;
-    if (wasm !== null) {
-      const monoFlag = mono ? 1 : 0;
-      if (frames === 128) {
-        wasm.renderBlock(
-          128,
-          monoFlag,
-          maxCutoff,
-          this.#invSr,
-          alpha,
-          targetGain,
-          targetWindDuck,
-          targetDaylight,
-          targetEclipse,
-          targetEnclosure,
-          breathInc,
-          driftInc,
-          driftRatioDepth,
-          baseBrightnessHz,
-        );
-        left.set(wasm.outL128);
-        right.set(wasm.outR128);
-        return;
-      }
-      let offset = 0;
-      while (offset < frames) {
-        const chunk = Math.min(MUSIC_WASM_CHUNK_FRAMES, frames - offset);
-        wasm.renderBlock(
-          chunk,
-          monoFlag,
-          maxCutoff,
-          this.#invSr,
-          alpha,
-          targetGain,
-          targetWindDuck,
-          targetDaylight,
-          targetEclipse,
-          targetEnclosure,
-          breathInc,
-          driftInc,
-          driftRatioDepth,
-          baseBrightnessHz,
-        );
-        const outL = wasm.outL;
-        const outR = wasm.outR;
-        for (let i = 0; i < chunk; i++) {
-          left[offset + i] = outL[i] as number;
-          right[offset + i] = outR[i] as number;
-        }
-        offset += chunk;
-      }
-      return;
-    }
+    const modal = this.#modal;
+    const i32 = modal.i32;
+    const f32 = modal.f32;
+    const outL = modal.outL;
+    const outR = modal.outR;
 
-    const stI = this.#stateI32;
-    const stF = this.#stateF64;
-    let envStage = stI[STATE_I32_ENV_STAGE] as number;
-    let envHoldSamples = stI[STATE_I32_ENV_HOLD_SAMPLES] as number;
-    let envLevel = stF[STATE_F64_ENV_LEVEL] as number;
-    const envPeak = stF[STATE_F64_ENV_PEAK] as number;
-    const envAttackStep = stF[STATE_F64_ENV_ATTACK_STEP] as number;
-    const envDissolveMul = stF[STATE_F64_ENV_DISSOLVE_MUL] as number;
-    let breathPhase = stF[STATE_F64_BREATH_PHASE] as number;
-    let driftPhase = stF[STATE_F64_DRIFT_PHASE] as number;
-    let gainSlew = stF[STATE_F64_GAIN_SLEW] as number;
-    let windDuckSlew = stF[STATE_F64_WIND_DUCK_SLEW] as number;
-    let daylightSlew = stF[STATE_F64_DAYLIGHT_SLEW] as number;
-    let eclipseSlew = stF[STATE_F64_ECLIPSE_SLEW] as number;
-    let enclosureSlew = stF[STATE_F64_ENCLOSURE_SLEW] as number;
-    let lpL = stF[STATE_F64_LP_L] as number;
-    let lpR = stF[STATE_F64_LP_R] as number;
+    let lpL = this.#lpL;
+    let lpR = this.#lpR;
+    let offset = 0;
 
-    for (let i = 0; i < frames; i++) {
-      gainSlew += (targetGain - gainSlew) * alpha;
-      windDuckSlew += (targetWindDuck - windDuckSlew) * alpha;
-      daylightSlew += (targetDaylight - daylightSlew) * alpha;
-      eclipseSlew += (targetEclipse - eclipseSlew) * alpha;
-      enclosureSlew += (targetEnclosure - enclosureSlew) * alpha;
+    while (offset < frames) {
+      const chunk = Math.min(SUBCHUNK_FRAMES, frames - offset);
+      const decaySlew = 1 - (1 - alpha) ** chunk;
 
-      // Advance bloom envelope (attack -> hold -> dissolve -> idle).
-      if (envStage === 1) {
-        envLevel += envAttackStep;
-        if (envLevel >= envPeak) {
-          envLevel = envPeak;
-          envStage = 2;
-        }
-      } else if (envStage === 2) {
-        envHoldSamples--;
-        if (envHoldSamples <= 0) {
-          envStage = 3;
-        }
-      } else if (envStage === 3) {
-        envLevel = flushDenormal(envLevel * envDissolveMul);
-        if (envLevel <= SILENCE_THRESHOLD) {
-          envLevel = 0;
-          envStage = 0;
-        }
-      }
+      this.#gainSlew += (targetGain - this.#gainSlew) * decaySlew;
+      this.#windDuckSlew += (targetWindDuck - this.#windDuckSlew) * decaySlew;
+      this.#daylightSlew += (targetDaylight - this.#daylightSlew) * decaySlew;
+      this.#eclipseSlew += (targetEclipse - this.#eclipseSlew) * decaySlew;
+      this.#enclosureSlew += (targetEnclosure - this.#enclosureSlew) * decaySlew;
 
-      // Breath & gentle analog ring-age pitch drift.
-      breathPhase += breathInc;
-      if (breathPhase >= TWO_PI) breathPhase -= TWO_PI;
-      driftPhase += driftInc;
-      if (driftPhase >= TWO_PI) driftPhase -= TWO_PI;
+      this.#advanceEnvelopeBlock(chunk);
 
-      const breathMod = 0.84 + 0.16 * Math.sin(breathPhase);
-      const driftMul = 1 + driftRatioDepth * Math.sin(driftPhase);
+      this.#breathPhase = (this.#breathPhase + breathInc * chunk) % TWO_PI;
+      this.#driftPhase = (this.#driftPhase + driftInc * chunk) % TWO_PI;
 
-      let sumL = 0;
-      let sumR = 0;
+      const breathMod = 0.84 + 0.16 * Math.sin(this.#breathPhase);
+      const driftMul = 1 + driftRatioDepth * Math.sin(this.#driftPhase);
+      const padGain = this.#envLevel > SILENCE_THRESHOLD ? this.#envLevel * breathMod : 0;
+      const highWeight = 1 - 0.55 * this.#eclipseSlew;
+      const rampAlpha = Math.min(0.25, 2 / (chunk + 1));
 
-      // 1. Warm harmonic pad layer.
-      if (envLevel > SILENCE_THRESHOLD) {
-        const padGain = envLevel * breathMod;
-        // Eclipse hushes top shimmer partials for an eerie stillness.
-        const highWeight = 1 - 0.55 * eclipseSlew;
-        for (let v = 0; v < PAD_VOICES; v++) {
-          let ph = (this.#padPhase[v] as number) + (this.#padPhaseInc[v] as number) * driftMul;
-          if (ph >= TWO_PI) ph -= TWO_PI;
-          this.#padPhase[v] = ph;
-
-          const base = Math.sin(ph);
-          // Tiny warm 2nd-harmonic saturation for felt-organ body without harshness.
-          const warm = base + 0.08 * Math.sin(ph * 2);
-          const partialScale = v >= 4 ? highWeight : 1;
-          const s = warm * (this.#padAmp[v] as number) * partialScale * padGain;
-          sumL += s * (this.#padPanL[v] as number);
-          sumR += s * (this.#padPanR[v] as number);
-        }
-      }
-
-      // 2. Sparse ring-seeded motif notes.
-      for (let m = 0; m < MOTIF_SLOTS; m++) {
-        if (this.#mActive[m] === 0) continue;
-        const delay = this.#mDelay[m] as number;
-        if (delay > 0) {
-          this.#mDelay[m] = delay - 1;
-          continue;
-        }
-        const elapsed = this.#mElapsed[m] as number;
-        const attack = this.#mAttack[m] as number;
-        let amp = this.#mAmp[m] as number;
-        let env: number;
-        if (elapsed < attack) {
-          env = (elapsed + 1) / attack;
+      for (let v = 0; v < PAD_VOICES; v++) {
+        if (padGain > 0 || (f32[MODAL_ARR_ENV + v] ?? 0) > SILENCE_THRESHOLD) {
+          i32[MODAL_ARR_ACTIVE + v] = -1;
+          f32[MODAL_ARR_PHASE_INC + v] = (this.#padHz[v] ?? 0) * driftMul * this.#invSr;
+          f32[MODAL_ARR_TARGET_AMP + v] =
+            (this.#padAmp[v] ?? 0) * (v >= 4 ? highWeight : 1) * padGain;
+          f32[MODAL_ARR_DECAY_MUL + v] = rampAlpha;
         } else {
-          amp = flushDenormal(amp * (this.#mReleaseRate[m] as number));
-          this.#mAmp[m] = amp;
-          env = 1;
-          if (amp <= SILENCE_THRESHOLD) {
-            this.#mActive[m] = 0;
-            continue;
-          }
+          i32[MODAL_ARR_ACTIVE + v] = 0;
+          f32[MODAL_ARR_ENV + v] = 0;
         }
-        this.#mElapsed[m] = elapsed + 1;
-
-        let ph = (this.#mPhase[m] as number) + (this.#mPhaseInc[m] as number) * driftMul;
-        if (ph >= TWO_PI) ph -= TWO_PI;
-        this.#mPhase[m] = ph;
-
-        let oph = (this.#mOvertonePhase[m] as number) + (this.#mOvertoneInc[m] as number);
-        if (oph >= TWO_PI) oph -= TWO_PI;
-        this.#mOvertonePhase[m] = oph;
-
-        // Warm bell/felt tone with soft octave shimmer that fades faster in dark/eclipse.
-        const overtoneAmt = 0.14 * (0.45 + 0.55 * daylightSlew) * (1 - 0.5 * eclipseSlew);
-        const s = (Math.sin(ph) + overtoneAmt * Math.sin(oph)) * amp * env;
-        sumL += s * (this.#mPanL[m] as number);
-        sumR += s * (this.#mPanR[m] as number);
       }
 
-      // 3. One-pole warm stereo lowpass modulated by daylight, eclipse, and enclosure.
+      const overtoneAmt = 0.14 * (0.45 + 0.55 * this.#daylightSlew) * (1 - 0.5 * this.#eclipseSlew);
+      for (let m = 0; m < MOTIF_SLOTS; m++) {
+        const s = PAD_VOICES + m;
+        if ((i32[MODAL_ARR_ACTIVE + s] ?? 0) !== 0) {
+          f32[MODAL_ARR_PHASE_INC + s] = (this.#mHz[m] ?? 0) * driftMul * this.#invSr;
+          f32[MODAL_ARR_OVERTONE_AMP + s] = overtoneAmt;
+        }
+      }
+
+      modal.renderBlock(chunk);
+
       const cutoffHz = clampFinite(
         baseBrightnessHz *
-          (0.45 + 0.55 * daylightSlew) *
-          (1 - 0.42 * eclipseSlew) *
-          (1 - 0.35 * enclosureSlew),
+          (0.45 + 0.55 * this.#daylightSlew) *
+          (1 - 0.42 * this.#eclipseSlew) *
+          (1 - 0.35 * this.#enclosureSlew),
         300,
         maxCutoff,
         1200,
       );
       const lpAlpha = 1 - Math.exp(-TWO_PI * cutoffHz * this.#invSr);
-      lpL = flushDenormal(lpL + (sumL - lpL) * lpAlpha);
-      lpR = flushDenormal(lpR + (sumR - lpR) * lpAlpha);
+      const scale = this.#gainSlew * this.#windDuckSlew;
 
-      const scale = gainSlew * windDuckSlew;
-      let outL = softLimit(lpL * scale);
-      let outR = softLimit(lpR * scale);
-      if (mono) {
-        const m = 0.5 * (outL + outR);
-        outL = m;
-        outR = m;
+      for (let i = 0; i < chunk; i++) {
+        const inL = outL[i] ?? 0;
+        const inR = outR[i] ?? 0;
+        lpL = flushDenormal(lpL + (inL - lpL) * lpAlpha);
+        lpR = flushDenormal(lpR + (inR - lpR) * lpAlpha);
+        let l = softLimit(lpL * scale);
+        let r = softLimit(lpR * scale);
+        if (mono) {
+          const avg = 0.5 * (l + r);
+          l = avg;
+          r = avg;
+        }
+        left[offset + i] = Math.abs(l) > DENORMAL_FLOOR ? l : 0;
+        right[offset + i] = Math.abs(r) > DENORMAL_FLOOR ? r : 0;
       }
-      left[i] = flushDenormal(Math.abs(outL) > DENORMAL_FLOOR ? outL : 0);
-      right[i] = flushDenormal(Math.abs(outR) > DENORMAL_FLOOR ? outR : 0);
+
+      offset += chunk;
     }
 
-    stI[STATE_I32_ENV_STAGE] = envStage;
-    stI[STATE_I32_ENV_HOLD_SAMPLES] = envHoldSamples;
-    stF[STATE_F64_ENV_LEVEL] = envLevel;
-    stF[STATE_F64_BREATH_PHASE] = breathPhase;
-    stF[STATE_F64_DRIFT_PHASE] = driftPhase;
-    stF[STATE_F64_GAIN_SLEW] = gainSlew;
-    stF[STATE_F64_WIND_DUCK_SLEW] = windDuckSlew;
-    stF[STATE_F64_DAYLIGHT_SLEW] = daylightSlew;
-    stF[STATE_F64_ECLIPSE_SLEW] = eclipseSlew;
-    stF[STATE_F64_ENCLOSURE_SLEW] = enclosureSlew;
-    stF[STATE_F64_LP_L] = lpL;
-    stF[STATE_F64_LP_R] = lpR;
+    this.#lpL = lpL;
+    this.#lpR = lpR;
   }
 }
 

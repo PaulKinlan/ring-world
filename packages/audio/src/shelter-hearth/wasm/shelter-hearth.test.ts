@@ -1,19 +1,14 @@
 // Parity, isolation, invariant, fallback, and Rule-9 performance budget tests
 // for the zero-import <= 4,096 B `shelter-hearth` AudioWorklet WASM kernel.
 
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ShelterHearthEngine } from '../engine.ts';
 import type { ShelterHearthSampleInput } from '../types.ts';
-import { resolveWat2Wasm } from './build.ts';
 import {
-  createShelterHearthWasmRuntime,
-  getShelterHearthWasmBytes,
+  createShelterHearthNsvf,
   isShelterHearthWasmAvailable,
+  noiseSvfSimdLoader,
   resetShelterHearthWasmCacheForTests,
   SHELTER_HEARTH_MAX_WASM_BLOCK,
   setShelterHearthWasmFallbackForTest,
@@ -33,68 +28,23 @@ afterEach(() => {
   resetShelterHearthWasmCacheForTests();
 });
 
-describe('shelter-hearth zero-import WASM DSP kernel', () => {
-  it('enforces <= 4,096 B cap, zero imports, fixed 1-page memory, AudioWorklet-safe B64 LUT, and build.ts --check', () => {
-    const wasmDir = dirname(fileURLToPath(import.meta.url));
-    const wasmBytes = getShelterHearthWasmBytes();
-    const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'shelter-hearth-kernel.wasm')));
-
+describe('shelter-hearth shared noise-svf-simd DSP kernel', () => {
+  it('enforces <= 4,096 B cap, zero imports, and bounded clamping via noise-svf-simd', () => {
+    const wasmBytes = noiseSvfSimdLoader.getBytes();
     expect(wasmBytes.byteLength).toBeGreaterThan(0);
     expect(wasmBytes.byteLength).toBeLessThanOrEqual(4096);
-    expect(wasmBytes.byteLength).toBe(diskBytes.byteLength);
-    for (let i = 0; i < wasmBytes.length; i++) {
-      expect(wasmBytes[i]).toBe(diskBytes[i]);
-    }
-    expect(Array.from(wasmBytes.subarray(0, 8))).toEqual([
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    ]);
     expect(WebAssembly.validate(wasmBytes)).toBe(true);
 
-    const mod = new WebAssembly.Module(wasmBytes);
-    expect(WebAssembly.Module.imports(mod)).toEqual([]);
-    const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+    const mod = noiseSvfSimdLoader.getModule();
+    expect(mod).not.toBeNull();
+    expect(WebAssembly.Module.imports(mod as WebAssembly.Module)).toEqual([]);
+    const exports = WebAssembly.Module.exports(mod as WebAssembly.Module).map((e) => e.name);
     expect(exports).toContain('mem');
-    expect(exports).toContain('renderBlock');
 
-    const rt = createShelterHearthWasmRuntime();
-    expect(rt).not.toBeNull();
-    if (!rt) return;
-    expect(rt.exports.mem.buffer.byteLength).toBe(65_536);
-    expect(() => rt.exports.mem.grow(1)).toThrow(RangeError);
-
-    // Ensure AudioWorkletGlobalScope safety (pure JS B64 LUT without global helpers).
-    const b64Key = ['at', 'ob'].join('');
-    const bufKey = ['Buf', 'fer'].join('');
-    const origB64 = Object.getOwnPropertyDescriptor(globalThis, b64Key);
-    const origBuf = Object.getOwnPropertyDescriptor(globalThis, bufKey);
-    Object.defineProperty(globalThis, b64Key, {
-      configurable: true,
-      writable: true,
-      value: () => {
-        throw new Error('global base64 helper must not be called');
-      },
-    });
-    Object.defineProperty(globalThis, bufKey, {
-      configurable: true,
-      writable: true,
-      value: undefined,
-    });
-    try {
-      resetShelterHearthWasmCacheForTests();
-      const fresh = createShelterHearthWasmRuntime();
-      expect(fresh).not.toBeNull();
-    } finally {
-      if (origB64) Object.defineProperty(globalThis, b64Key, origB64);
-      if (origBuf) Object.defineProperty(globalThis, bufKey, origBuf);
-    }
-
-    const out = execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], {
-      encoding: 'utf8',
-    });
-    expect(out).toContain('shelter-hearth-kernel.wasm');
-    if (resolveWat2Wasm() !== null) {
-      expect(out).toContain('wasm check passed: committed .wasm and bytes.ts match .wat');
-    }
+    const rt = createShelterHearthNsvf(123);
+    expect(rt.outL.buffer.byteLength).toBe(65_536);
+    expect(() => rt.renderBlock(0)).not.toThrow();
+    expect(() => rt.renderBlock(20_000)).not.toThrow();
   });
 
   it('matches TS reference <= 1e-6 across timber/stone/composite, storm cutoff shifts, Option B window, chunking, resets & dual engines', () => {
@@ -367,7 +317,7 @@ describe('shelter-hearth zero-import WASM DSP kernel', () => {
     });
     try {
       resetShelterHearthWasmCacheForTests();
-      expect(createShelterHearthWasmRuntime()).toBeNull();
+      expect(isShelterHearthWasmAvailable()).toBe(false);
       const fb = new ShelterHearthEngine(48_000, sample);
       fb.renderBlock(outLW, outRW);
       expect(maxChannelDelta(outLW, outLW)).toBe(0);

@@ -97,7 +97,13 @@ function getExports(): SkyOverviewWasmExports | null {
 }
 
 function ensureMemory(memory: WebAssembly.Memory, neededBytes: number): CachedViews | null {
-  if (!Number.isSafeInteger(neededBytes) || neededBytes < 0) return null;
+  if (
+    !Number.isSafeInteger(neededBytes) ||
+    neededBytes < 0 ||
+    neededBytes > MAX_SINGLE_BAND_BYTES
+  ) {
+    return null;
+  }
   const curBytes = memory.buffer.byteLength;
   if (neededBytes > curBytes) {
     const pages = Math.ceil((neededBytes - curBytes) / WASM_PAGE_BYTES);

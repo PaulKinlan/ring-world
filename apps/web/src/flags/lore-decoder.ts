@@ -29,6 +29,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: LORE_DECODER_FLAG,
+  defaults: { group: 'world-objects', order: 8 },
   task: 'web-lore-decoder-flag',
   hub: {
     label: 'Lore Decoder',

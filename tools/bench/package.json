@@ -17,6 +17,8 @@
     "test:node": "vitest run --passWithNoTests --exclude visual/visual.test.ts",
     "test:browser": "vitest run visual/visual.test.ts",
     "bench": "node src/cli.ts",
-    "export:public": "node src/public-export/cli.ts"
+    "bench:logic": "node src/logic/cli.ts",
+    "export:public": "node src/public-export/cli.ts",
+    "two-player": "node src/two-player/cli.ts"
   }
 }

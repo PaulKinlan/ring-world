@@ -19,6 +19,7 @@ import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,
@@ -29,6 +30,7 @@ import {
 } from './packer.ts';
 import { createModelsSender, type ModelsSender } from './render-bridge.ts';
 import type { ModelSiteWorkerRequest, ModelSiteWorkerResponse } from './site-worker.ts';
+import siteWorkerUrl from './site-worker.ts?worker&url';
 import {
   DEFAULT_MODEL_SITE_TILE_LEVEL,
   type ModelSiteQueryFn,
@@ -295,12 +297,7 @@ export function attachModels(
       const w =
         typeof safeOpts.createSiteWorker === 'function'
           ? safeOpts.createSiteWorker()
-          : seedWorkerDetmath(
-              new Worker(new URL('./site-worker.ts', import.meta.url), {
-                type: 'module',
-                name: 'model-sites',
-              }),
-            );
+          : seedWorkerDetmath(createTrustedModuleWorker(siteWorkerUrl, 'model-sites'));
       const onMessage = (ev: MessageEvent) => {
         if (stopped) return;
         const msg = ev?.data as Partial<ModelSiteWorkerResponse> | null | undefined;

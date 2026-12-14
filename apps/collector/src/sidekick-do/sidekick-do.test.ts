@@ -1013,7 +1013,9 @@ describe('SidekickDO server continuation (#4878)', () => {
       };
 
       const doState = createFakeDoState();
-      const sidekickDo = new SidekickDO(doState, { env, resolveShard, now: () => wallNow });
+      // A host pause during snapshot decoding can exhaust the slice before the first shard RPC.
+      const options = { env, resolveShard, now: () => wallNow, cpuNow: () => 0 };
+      const sidekickDo = new SidekickDO(doState, options);
 
       const workPos = { ts0: 6, s: 10, u: 128, h: 16 };
       const snap = makeTestSnapshot(
@@ -1097,9 +1099,7 @@ describe('SidekickDO server continuation (#4878)', () => {
       });
 
       const restartedDo = new SidekickDO(doState, {
-        env,
-        resolveShard,
-        now: () => wallNow,
+        ...options,
         alarmIntervalMs: 10,
       });
       for (let i = 0; i < 16; i++) {
@@ -1156,7 +1156,7 @@ describe('SidekickDO server continuation (#4878)', () => {
       // 3. Shared task targeting 35 m spawn protected zone stops cleanly with stopReason 'blocked'
       const spawnPos = { ts0: 0, s: 5, u: 0, h: 12 };
       const blockedState = createFakeDoState();
-      const blockedDo = new SidekickDO(blockedState, { env, resolveShard, now: () => wallNow });
+      const blockedDo = new SidekickDO(blockedState, options);
       const blockedSnap = makeTestSnapshot(
         alice.playerId,
         [
@@ -1207,8 +1207,7 @@ describe('SidekickDO server continuation (#4878)', () => {
       });
       const racingState = createFakeDoState();
       const racingDo = new SidekickDO(racingState, {
-        env,
-        now: () => wallNow,
+        ...options,
         resolveShard: (shardId) => ({
           fetch: async (req) => {
             rpcStartedResolve();
@@ -1275,5 +1274,58 @@ describe('SidekickDO server continuation (#4878)', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('guarantees at least one runner slice when snapshot decode triggers a 25 ms host pause (#5938)', async () => {
+    const env = makeTestEnv();
+    const alice = await testSession(env);
+    const storage = createFakeDoStorage();
+    let wallNow = Date.UTC(2026, 11, 13, 22, 0, 0);
+    let cpuTick = 0;
+    const cpuPausing = () => {
+      cpuTick += 30;
+      return cpuTick;
+    };
+
+    const doInstance = new SidekickDO(createFakeDoState(storage), {
+      env,
+      now: () => wallNow,
+      cpuNow: cpuPausing,
+      sliceMaxCpuMs: 25,
+      sliceMaxOps: 4,
+      dailyCpuMs: 30_000,
+    });
+    const tasks: SidekickTask[] = [
+      {
+        ownerId: alice.playerId,
+        sidekick: `${alice.playerId}:1`,
+        id: 'pause-flatten-1',
+        commandId: 'pause-cmd-1',
+        behaviour: { kind: 'terraform', area: '@target', radiusM: 2.0, shape: 'flatten' },
+      },
+    ];
+    const handoffRes = await doInstance.fetch(
+      new Request('https://sidekick.internal/handoff', {
+        method: 'POST',
+        headers: { ...alice.human, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          worldScope: 'private',
+          leaseVersion: 0,
+          snapshot: encodeSidekickSnapshotWire(makeTestSnapshot(alice.playerId, tasks)),
+          resolvedRefs: { '@target': { ts0: 0, s: 1_024, u: 0, h: 42 } },
+        }),
+      }),
+    );
+    expect(handoffRes.status).toBe(200);
+
+    wallNow += 500;
+    await doInstance.alarm();
+    const status = (await (
+      await doInstance.fetch(
+        new Request('https://sidekick.internal/status', { headers: alice.human }),
+      )
+    ).json()) as { metrics: { alarms: number }; completedOps: number };
+    expect(status.metrics.alarms).toBe(1);
+    expect(status.completedOps).toBeGreaterThan(0);
   });
 });

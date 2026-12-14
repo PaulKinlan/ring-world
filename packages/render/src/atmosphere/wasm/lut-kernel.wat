@@ -7,7 +7,7 @@
   ;;   0x00000..0x3FFFF : transmittance (up to 16,384 texels * 16 B)
   ;;   0x40000..0x7FFFF : dayScatter    (up to 16,384 texels * 16 B)
   ;;   0x80000..0xBFFFF : warmDelta     (up to 16,384 texels * 16 B)
-  (memory (export "mem") 12)
+  (memory (export "mem") 12 12)
 
   ;; High-accuracy exp(z) for z <= 0 (< 2e-11 rel error -> exact f32 output).
   (func $exp_neg (param $z f64) (result f64)
