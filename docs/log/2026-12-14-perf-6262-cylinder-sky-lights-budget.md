@@ -8,8 +8,8 @@
 
 ## Scope & Owned Files
 
-- `packages/render/src/atmosphere-hifi/**` (`tiers.ts`, `pass.ts`, `apply-pass.ts`, `apply.wgsl`, `hifi-sky-pass.ts`, `hifi-sky.wgsl`, `guards.test.ts`, `lifecycle.test.ts`)
-- `packages/render/src/sky/**` (`oneill.ts`, `cylinder-sources.ts`, `cylinder-sources.test.ts`)
+- `packages/render/src/atmosphere-hifi/**` (`tiers.ts`, `pass.ts`, `apply-pass.ts`, `apply.wgsl`, `hifi-sky-pass.ts`, `hifi-sky-pipelines.ts`, `hifi-sky.wgsl`, `guards.test.ts`, `lifecycle.test.ts`)
+- `packages/render/src/sky/**` (`oneill.ts`, `oneill-band-wgsl.ts`, `cylinder-sources.ts`, `cylinder-sources.test.ts`)
 - `packages/render/src/habitat-lights/**` (`pass.ts`, `pass.test.ts`)
 - `packages/render/src/cylinder-cityglow/**` (`cylinder-cityglow.wgsl`)
 - `docs/log/2026-12-14-perf-6262-cylinder-sky-lights-budget.md`

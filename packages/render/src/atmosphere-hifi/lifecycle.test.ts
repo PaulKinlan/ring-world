@@ -765,12 +765,12 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       ...(baseShared as HifiFrameContext),
       view: { ...baseShared.view, u: 0, h: 200 },
       sharedColorPass: depthlessShared,
-    });
+    } as HifiFrameContext);
     apply.encode({
       ...(baseShared as HifiFrameContext),
       view: { ...baseShared.view, u: 0, h: 1000 },
       sharedColorPass: depthlessShared,
-    });
+    } as HifiFrameContext);
     expect(depthlessUsed).toEqual(['atmo-hifi apply (inside-air)', 'atmo-hifi apply']);
 
     apply.destroy();
@@ -1583,7 +1583,7 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       ...(cylPrepCtx as HifiFrameContext),
       encoder: applyEnc,
       sharedColorPass: roShared,
-    });
+    } as HifiFrameContext);
     expect(createdSyncDescs.length).toBe(cylSharedDescsBefore + 1);
     expect(createdSyncDescs.at(-1)?.fragment?.constants).toEqual({
       HIFI_APPLY_INSIDE_AIR: 1,

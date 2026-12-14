@@ -482,7 +482,8 @@ describe('HabitatLightsPass (Node)', () => {
 
     // Open ring (ends: 'rim') preserves raw sunVisible instead of using skyLight (e.g. civil twilight).
     const orbitalOpen = skyPresetById('orbital').spec;
-    const periodS = orbitalOpen.light.orbital?.orbitalPeriodS ?? 86_400;
+    const periodS =
+      orbitalOpen.light.kind === 'orbital' ? orbitalOpen.light.orbit.dayLengthS : 86_400;
     // Orbital twilight just after sunset: sunVisible == 0 while atmospheric skyLight remains high.
     const sunsetAngle = Math.acos(Math.max(-0.04, -1));
     await pass.setRing(orbitalOpen);
