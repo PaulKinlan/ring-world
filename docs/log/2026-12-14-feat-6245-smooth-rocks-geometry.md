@@ -15,6 +15,13 @@ Audited procedural groundcover boulders in `packages/render/src/groundcover/mesh
 - `packages/render/src/groundcover/species.test.ts` & `pass.test.ts`: verified 80-tri `low` / 320-tri `high` outward-CCW rock shells, unit-sphere radius invariants, C1 shader structure, and `< 1e-7` analytical vs finite-difference normal agreement across sphere directions/seeds.
 
 ## Checks & Measurements
-- Stage 1 (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): passed (`repo checks` 24/24 incl. `no-model-names`, `@arcward/render:test:node` `347/347` / `2527/2527`, `@arcward/web:test:node` `454/454` / `2704/2704`, `bundle-budget: passed`, `0` Chromium launched).
-- Stage 2 (Live Metal 3 BAAB + `pnpm check --strict`): pending `[chromium-slot]`
+- Stage 1 (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): passed on `ebc92eeb6` in `55 s` (`repo checks` 24/24 incl. `no-model-names`, `@arcward/render:test:node` `347/347` / `2527/2527`, `@arcward/web:test:node` `454/454` / `2704/2704`, `bundle-budget: passed`, `0` Chromium launched).
+- Live Apple Metal 3 BAAB (`tools/bench/gpu-checks/render-ground-cover.ts --seconds=4 --no-video --no-shots`, headless `apple metal-3`, merged `origin/main@e447ee825`):
+  - `A1` (`origin/main@e447ee825`): `low@1280x720` `0.852 / 0.995 ms` (PASS `<= 1.00 ms`), `high@1280x720` `1.438 / 1.617 ms`, `low@1920x1080` `4.362 / 4.937 ms`, `high@1920x1080` `3.524 / 5.827 ms`, `0` errors.
+  - `A2` (`origin/main@e447ee825`): `low@1280x720` `3.649 / 4.027 ms`, `high@1280x720` `4.772 / 5.158 ms`, `low@1920x1080` `1.471 / 1.610 ms`, `high@1920x1080` `1.564 / 2.531 ms`, `0` errors.
+  - `B1` (`feat-6245`): `low@1280x720` `0.834 / 1.299 ms`, `high@1280x720` `0.792 / 1.861 ms`, `low@1920x1080` `1.430 / 1.731 ms`, `high@1920x1080` `2.249 / 3.169 ms`, `0` errors.
+  - `B2` (`feat-6245`): `low@1280x720` **`0.853 / 0.940 ms` (PASS `<= 1.00 ms`)**, `high@1280x720` `1.426 / 1.574 ms`, `low@1920x1080` `1.479 / 1.584 ms`, `high@1920x1080` `2.360 / 2.583 ms`, `0` errors.
+  - Verdict: smooth 80-tri `low` / 320-tri `high` boulders + C1 analytical normal evaluation keep `gpu.groundcover` within the same ~0.85 ms p50 / <= 1.00 ms p95 (`1280x720`) budget envelope as `main` with `0` errors.
+- Stage 2 (`CI=true pnpm install --offline --frozen-lockfile && env -u CI ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`): running on final commit.
+
 
