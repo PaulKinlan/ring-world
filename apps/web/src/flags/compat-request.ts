@@ -6,6 +6,7 @@
 // compatibility mode, and does nothing at all on a machine where the renderer starts.
 import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 const flag: FeatureFlag = {
   name: 'compat-request',
@@ -17,14 +18,19 @@ const flag: FeatureFlag = {
     let stopped = false;
     let teardown: (() => void) | undefined;
 
-    void import('../compat-request/watch.ts')
-      .then(({ watchCompat }) => {
+    mountLazyFlag(
+      () => import('../compat-request/watch.ts'),
+      ({ watchCompat }) => {
         if (stopped) return;
         teardown = watchCompat({ obs, render: app.render, drawn: app.firstFrame });
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { source: 'compat-request-flag' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) obs.error(err, { source: 'compat-request-flag' });
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

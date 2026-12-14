@@ -4,6 +4,7 @@
 // synchronous listener captures any initial `atlas` snapshot arriving mid-import (#576).
 import type { AtlasSnapshot } from '@arcward/core';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 const flag: FeatureFlag = {
   name: 'app-atlas-store',
@@ -28,7 +29,8 @@ const flag: FeatureFlag = {
       offEarly = undefined;
       pending.clear();
     };
-    void import('../atlas-store/boot.ts').then(
+    mountLazyFlag(
+      () => import('../atlas-store/boot.ts'),
       ({ attachAtlasStore }) => {
         if (stopped) {
           releaseEarly();
@@ -38,9 +40,12 @@ const flag: FeatureFlag = {
         releaseEarly();
         detach = attachAtlasStore(app, buffered.size > 0 ? { initialSnapshots: buffered } : {});
       },
-      () => {
-        releaseEarly();
-        // Storage persistence is optional; dynamic load failure never stops the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          releaseEarly();
+          // Storage persistence is optional; dynamic load failure never stops the game.
+        },
       },
     );
     return () => {

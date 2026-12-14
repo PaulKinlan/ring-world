@@ -3,6 +3,7 @@ import { readCpuPerformance, reportCpuPerformance } from './cpu-performance.ts';
 import {
   createBudgetedYieldQueue,
   mountLazyFlag,
+  scheduleIdleTask,
   yieldAnimationFrame,
   yieldToMain,
 } from './frame-yield.ts';
@@ -382,6 +383,108 @@ describe('Chrome performance capabilities Slice 1 (#4797)', () => {
         await Promise.resolve();
       }
       expect(order).toEqual(['high-1', 'high-2', 'normal-1', 'normal-2', 'normal-3']);
+    });
+  });
+
+  describe('deadline-aware scheduleIdleTask (#6239)', () => {
+    it('defers low-slack IdleDeadline callbacks and omits forced timeout unless specified', () => {
+      const queued: Array<{ cb: IdleRequestCallback; opts: IdleRequestOptions | undefined }> = [];
+      let nextId = 1;
+      const canceled: number[] = [];
+      const win = {
+        requestIdleCallback(cb: IdleRequestCallback, opts?: IdleRequestOptions) {
+          queued.push({ cb, opts });
+          return nextId++;
+        },
+        cancelIdleCallback(id: number) {
+          canceled.push(id);
+        },
+      };
+
+      let ran = 0;
+      const stop = scheduleIdleTask(
+        win,
+        () => {
+          ran++;
+        },
+        { minRemainingMs: 12 },
+      );
+
+      expect(queued).toHaveLength(1);
+      expect(queued[0]?.opts).toBeUndefined();
+
+      // Low-slack callback (< 12 ms remaining, !didTimeout) defers without executing inline.
+      queued.shift()?.cb({ didTimeout: false, timeRemaining: () => 2 } as IdleDeadline);
+      expect(ran).toBe(0);
+      expect(queued).toHaveLength(1);
+
+      // Genuine idle slack (>= 12 ms) runs inline once.
+      queued.shift()?.cb({ didTimeout: false, timeRemaining: () => 18 } as IdleDeadline);
+      expect(ran).toBe(1);
+      expect(queued).toHaveLength(0);
+
+      // Cancelling prevents pending work from running even if the idle callback fires later.
+      const stop2 = scheduleIdleTask(win, () => {
+        ran++;
+      });
+      expect(queued).toHaveLength(1);
+      stop2();
+      expect(canceled).toEqual([3]);
+      queued.shift()?.cb({ didTimeout: false, timeRemaining: () => 40 } as IdleDeadline);
+      expect(ran).toBe(1);
+      stop();
+    });
+
+    it('yields via scheduler.yield() on timed-out low-slack IdleDeadline instead of stalling IdleRequestCallback', async () => {
+      const yieldMock = vi.fn(() => Promise.resolve());
+      vi.stubGlobal('scheduler', { yield: yieldMock });
+      const queued: IdleRequestCallback[] = [];
+      const win = {
+        requestIdleCallback(cb: IdleRequestCallback) {
+          queued.push(cb);
+          return queued.length;
+        },
+        cancelIdleCallback() {},
+      };
+
+      let ran = 0;
+      scheduleIdleTask(
+        win,
+        () => {
+          ran++;
+        },
+        { minRemainingMs: 12, timeoutMs: 2000 },
+      );
+
+      queued.shift()?.({ didTimeout: true, timeRemaining: () => 0 } as IdleDeadline);
+      // Timed-out callback exits IdleRequestCallback immediately and hands off to yieldToMain().
+      expect(ran).toBe(0);
+      expect(yieldMock).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 3; i++) await Promise.resolve();
+      expect(ran).toBe(1);
+    });
+
+    it('keeps default-on lazy boot flags in web-world-screen-atlas chunk queued via mountLazyFlag (#6239)', () => {
+      const flagSources = import.meta.glob<string>(
+        [
+          '../flags/building.ts',
+          '../flags/digging.ts',
+          '../flags/lore-decoder.ts',
+          '../flags/models.ts',
+          '../flags/transit.ts',
+          '../flags/web-season-look.ts',
+          '../flags/web-world-screen-atlas.ts',
+          '../flags/world-markings.ts',
+        ],
+        { eager: true, query: '?raw', import: 'default' },
+      );
+      expect(Object.keys(flagSources)).toHaveLength(8);
+      for (const [file, src] of Object.entries(flagSources)) {
+        expect(src, `${file} must queue lazy attach via mountLazyFlag`).toContain('mountLazyFlag(');
+        expect(src, `${file} must not bypass mountLazyFlag with raw import().then`).not.toMatch(
+          /import\([^)]+\)\s*\.then\(/,
+        );
+      }
     });
   });
 });

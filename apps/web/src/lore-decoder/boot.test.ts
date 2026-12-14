@@ -1029,4 +1029,85 @@ describe('lore-decoder/boot (#1353)', () => {
       dateSpy.mockRestore();
     }
   });
+
+  it('time-slices initial scan across yieldFn turns under deferInitialScan and completes early when opened (#6239)', async () => {
+    const store = createMemoryLoreStore();
+    const env = makeStubEnv(false);
+    const { app } = makeFakeApp('verdant-halo');
+    const pendingYields: Array<() => void> = [];
+    const sent: Array<{ ringKey: string; itemsCount: number }> = [];
+
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      deferInitialScan: true,
+      yieldFn: () =>
+        new Promise<void>((resolve) => {
+          pendingYields.push(resolve);
+        }),
+      renderSender: {
+        send: (rk, state) => {
+          sent.push({ ringKey: rk, itemsCount: state.items.length });
+        },
+        clear: () => {},
+        close: () => {},
+      },
+    });
+
+    // Synchronously on boot, heavy site-scan has not emitted render inscriptions yet.
+    expect(sent).toHaveLength(0);
+    expect(env.events.some((e) => e.type === LORE_INSCRIPTIONS_EVENT)).toBe(false);
+    expect(pendingYields).toHaveLength(1);
+
+    // Advance across all 3 yield boundaries (`featuresNear` -> `modelSitesFor` -> `finalize`).
+    for (let step = 0; step < 3; step++) {
+      expect(pendingYields.length).toBeGreaterThan(0);
+      pendingYields.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.itemsCount).toBeGreaterThan(0);
+    expect(env.events.some((e) => e.type === LORE_INSCRIPTIONS_EVENT)).toBe(true);
+    ctrl.stop();
+
+    // Opening Shift+L mid-scan completes synchronously and cancels stale async work cleanly.
+    const env2 = makeStubEnv(false);
+    const { app: app2 } = makeFakeApp('amber-reach');
+    const yields2: Array<() => void> = [];
+    const sent2: number[] = [];
+    const ctrl2 = attachLoreDecoder(app2, {
+      doc: env2.doc as unknown as Document,
+      win: env2.win as unknown as Window,
+      store: createMemoryLoreStore(),
+      intervalMs: 0,
+      deferInitialScan: true,
+      yieldFn: () =>
+        new Promise<void>((resolve) => {
+          yields2.push(resolve);
+        }),
+      renderSender: {
+        send: (_rk, state) => {
+          sent2.push(state.items.length);
+        },
+        clear: () => {},
+        close: () => {},
+      },
+    });
+    expect(sent2).toEqual([]);
+    ctrl2.setDialogOpen(true);
+    expect(sent2).toHaveLength(1);
+    expect(sent2[0]).toBeGreaterThan(0);
+
+    // Draining stale yield resolves must not emit duplicate sends after sync completion or stop().
+    ctrl2.stop();
+    while (yields2.length > 0) {
+      yields2.shift()?.();
+      await Promise.resolve();
+    }
+    expect(sent2).toHaveLength(1);
+  });
 });
