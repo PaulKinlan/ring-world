@@ -302,26 +302,31 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     expect(f16Sg).toContain('subgroupAny(threadWet) && sgId == 0u');
     expect(f16Sg).toContain('vec3<f16>(sanitizeSsrRgb(');
 
-    const quarter = SSR_RESOLVE_WGSL.slice(SSR_RESOLVE_WGSL.indexOf('fn csResolveQuarter('));
+    const quarter = SSR_RESOLVE_WGSL.slice(
+      SSR_RESOLVE_WGSL.indexOf('fn csResolveQuarter('),
+      SSR_RESOLVE_WGSL.indexOf('fn csResolveChecker('),
+    );
     const earlyGatherIdx = quarter.indexOf('if (!allWater && interior && sameSize)');
     const curTexLoadIdx = quarter.indexOf('textureLoad(curTex');
     expect(earlyGatherIdx).toBeGreaterThan(-1);
     expect(curTexLoadIdx).toBeGreaterThan(earlyGatherIdx);
     expect(quarter).toContain('let invRefl = vec2<f32>(rp.invReflX, rp.invReflY);');
     expect(quarter).toContain('if (!anyNeighbor)');
-    expect(quarter).toContain('let checkerInterior =');
-    expect(quarter).toContain('rp.quarterTrace > 1.5');
-    expect(quarter).toContain('if (!checkerInterior)');
-    expect(quarter).toContain('resolveQuarterCenter(');
 
-    expect(SSR_WGSL).toContain(') -> vec3<f32>');
-    const hizLoop = traceBody.slice(traceBody.indexOf('let hizSize = sp.hiz.xy;'));
-    expect(hizLoop.match(/refineSsrHit\(/g)?.length).toBe(2);
-    expect(traceBody.match(/calcEdgeFade\(/g)?.length).toBe(1);
-    const f16Trace = buildSsrWgsl(true).slice(
-      buildSsrWgsl(true).indexOf('fn traceSsr('),
-      buildSsrWgsl(true).indexOf('fn evalWaterSsrSample('),
+    const checkerResolve = SSR_RESOLVE_WGSL.slice(SSR_RESOLVE_WGSL.indexOf('fn csResolveChecker('));
+    expect(SSR_RESOLVE_WGSL).toContain('@compute @workgroup_size(8, 8, 1)\nfn csResolveChecker(');
+    expect(checkerResolve).toContain('let parity = select(0u, 1u, rp.quarterTrace > 2.5);');
+    expect(checkerResolve).toContain('if (lid.y < 4u)');
+    expect(checkerResolve).toContain('iqx > 0');
+    expect(checkerResolve).toContain('iqx < curMax.x');
+    expect(checkerResolve).toContain('iqy > 0');
+    expect(checkerResolve).toContain('iqy < curMax.y');
+    expect(SSR_RESOLVE_F16_WGSL).toContain('fn csResolveChecker(');
+
+    const checkerTrace = SSR_WGSL.slice(
+      SSR_WGSL.indexOf('fn csWaterSsrChecker('),
+      SSR_WGSL.indexOf('fn csClearWetTiles('),
     );
-    expect(f16Trace.match(/refineSsrHit\(/g)?.length).toBe(4);
+    expect(checkerTrace).not.toContain('skipQy');
   });
 });

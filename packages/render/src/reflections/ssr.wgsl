@@ -122,22 +122,31 @@ fn intersectWaterDist(ray: vec3<f32>) -> f32 {
   return select(-1.0, dist, dist >= 0.0 && dist <= maxDist);
 }
 
-// Returns vec3(hitUv.x, hitUv.y, 1 if valid else 0); edge/distance fade runs once after traceSsr exits.
 fn refineSsrHit(
   sPrev: vec3<f32>,
   sCur: vec3<f32>,
   sceneDepth: f32,
+  stepIdx: i32,
   binSteps: i32,
   sceneSize: vec2<f32>,
   sceneMax: vec2<i32>,
   originDist: f32,
-) -> vec3<f32> {
+  jit: f32,
+  invSteps: f32,
+  aMax: f32,
+  w0: f32,
+  w1: f32,
+  startT: f32,
+  tEnd: f32,
+  maxDist: f32,
+  baseWeight: f32,
+) -> vec4<f32> {
   let invZ = REVERSED_Z_NEAR_M / vec3<f32>(sCur.z, sceneDepth, max(sPrev.z, 1e-6));
   let spanZ = abs(invZ.x - invZ.z);
   let diff = invZ.x - invZ.y;
   let thickness = max(0.65, spanZ * 1.85 + originDist * 0.015);
   if (diff > thickness) {
-    return vec3<f32>(0.0);
+    return vec4<f32>(0.0);
   }
   // Pure screen-space binary refinement between sPrev and sCur (zero matrix ops or divisions).
   var lo = sPrev;
@@ -159,9 +168,15 @@ fn refineSsrHit(
   let hitInvZ = REVERSED_Z_NEAR_M / vec2<f32>(max(hitS.z, 1e-6), max(hitDepth, 1e-6));
   let finalDiff = abs(hitInvZ.x - hitInvZ.y);
   if (finalDiff > thickness * 1.5) {
-    return vec3<f32>(0.0);
+    return vec4<f32>(0.0);
   }
-  return vec3<f32>(hitS.xy, 1.0);
+  let edgeFade = calcEdgeFade(hitS.xy, sp.water.w);
+  let aHit = clamp((f32(stepIdx) + jit) * invSteps * aMax, 0.0, 1.0);
+  let uHit = (aHit * w0) / max((1.0 - aHit) * w1 + aHit * w0, 1e-5);
+  let hitT = startT + tEnd * uHit;
+  let distFade = 1.0 - smoothstep(maxDist * 0.72, maxDist, hitT);
+  let conf = clamp(baseWeight * edgeFade * distFade, 0.0, 1.0);
+  return vec4<f32>(hitS.xy, conf, 1.0);
 }
 
 // Returns vec4(hitUv.x, hitUv.y, confidence, 1 if hit else 0).
@@ -240,14 +255,9 @@ fn traceSsr(
   let sceneSize = sp.sceneSize.xy;
   let sceneMax = vec2<i32>(i32(sceneSize.x) - 1, i32(sceneSize.y) - 1);
 
-  var hitUv = vec2<f32>(0.0);
-  var hitIdx = 0;
-  var hitFound = false;
-
   if (!useHiZ) {
     // 4-wide exact-order parallel depthTex prefetch hides DRAM latency on temporal/wet SSR
-    // while keeping exact scalar sCur += sStep addition order, A->B->C->D hit precedence, and
-    // a single inlined refineSsrHit call site inside the loop (0 bit diffs).
+    // while keeping exact scalar sCur += sStep addition order and A->B->C->D hit precedence (0 bit diffs).
     var i = 0;
     loop {
       if (i + 3 >= effSteps) {
@@ -266,136 +276,166 @@ fn traceSsr(
       let hC = dC > 1e-6 && sC.z <= dC;
       let hD = dD > 1e-6 && sD.z <= dD;
       if (hA || hB || hC || hD) {
-        let mask = u32(hA) | (u32(hB) << 1u) | (u32(hC) << 2u) | (u32(hD) << 3u);
-        var kPrev = sPrev;
-        var kCur = sA;
-        for (var k = 0; k < 4; k++) {
-          if ((mask & (1u << u32(k))) != 0u) {
-            let kd = select(select(dC, dD, k == 3), select(dA, dB, k == 1), k < 2);
-            let r = refineSsrHit(kPrev, kCur, kd, binSteps, sceneSize, sceneMax, originDist);
-            if (r.z > 0.5) {
-              hitUv = r.xy;
-              hitIdx = i + k;
-              hitFound = true;
-              break;
-            }
+        if (hA) {
+          let r = refineSsrHit(
+            sPrev, sA, dA, i, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
           }
-          kPrev = kCur;
-          kCur += sStep;
         }
-        if (hitFound) {
-          break;
+        if (hB) {
+          let r = refineSsrHit(
+            sA, sB, dB, i + 1, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
+        }
+        if (hC) {
+          let r = refineSsrHit(
+            sB, sC, dC, i + 2, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
+        }
+        if (hD) {
+          let r = refineSsrHit(
+            sC, sD, dD, i + 3, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
         }
       }
       sPrev = sD;
       sCur = sD + sStep;
       i += 4;
     }
-    if (!hitFound) {
-      for (; i < effSteps; i++) {
-        let spx = min(vec2<i32>(sCur.xy * sceneSize), sceneMax);
-        let sceneDepth = textureLoad(depthTex, spx, 0);
-        if (sceneDepth > 1e-6 && sCur.z <= sceneDepth) {
-          let r = refineSsrHit(sPrev, sCur, sceneDepth, binSteps, sceneSize, sceneMax, originDist);
-          if (r.z > 0.5) {
-            hitUv = r.xy;
-            hitIdx = i;
-            hitFound = true;
-            break;
-          }
+    for (; i < effSteps; i++) {
+      let spx = min(vec2<i32>(sCur.xy * sceneSize), sceneMax);
+      let sceneDepth = textureLoad(depthTex, spx, 0);
+      if (sceneDepth > 1e-6 && sCur.z <= sceneDepth) {
+        let r = refineSsrHit(
+          sPrev, sCur, sceneDepth, i, binSteps, sceneSize, sceneMax,
+          originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+        );
+        if (r.w > 0.5) {
+          return r;
         }
-        sPrev = sCur;
-        sCur += sStep;
       }
+      sPrev = sCur;
+      sCur += sStep;
     }
-  } else {
-    let hizSize = sp.hiz.xy;
-    let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
-    // 4-wide exact-order parallel hizMip1 prefetch with single loop-shared refineSsrHit site:
-    // minimizes MSL register pressure and instruction cache footprint while preserving exact hit order.
-    var i = 0;
-    loop {
-      if (i + 3 >= effSteps) {
-        break;
-      }
-      let sA = sCur;
-      let sB = sA + sStep;
-      let sC = sB + sStep;
-      let sD = sC + sStep;
-      let cA = textureLoad(hizMip1, min(vec2<i32>(sA.xy * hizSize), hizMax), 0).x;
-      let cB = textureLoad(hizMip1, min(vec2<i32>(sB.xy * hizSize), hizMax), 0).x;
-      let cC = textureLoad(hizMip1, min(vec2<i32>(sC.xy * hizSize), hizMax), 0).x;
-      let cD = textureLoad(hizMip1, min(vec2<i32>(sD.xy * hizSize), hizMax), 0).x;
-      let mA = cA > 1e-6 && sA.z <= cA;
-      let mB = cB > 1e-6 && sB.z <= cB;
-      let mC = cC > 1e-6 && sC.z <= cC;
-      let mD = cD > 1e-6 && sD.z <= cD;
-      if (mA || mB || mC || mD) {
-        let mask = u32(mA) | (u32(mB) << 1u) | (u32(mC) << 2u) | (u32(mD) << 3u);
-        var kPrev = sPrev;
-        var kCur = sA;
-        for (var k = 0; k < 4; k++) {
-          if ((mask & (1u << u32(k))) != 0u) {
-            let kd = textureLoad(depthTex, min(vec2<i32>(kCur.xy * sceneSize), sceneMax), 0);
-            if (kd > 1e-6 && kCur.z <= kd) {
-              let r = refineSsrHit(kPrev, kCur, kd, binSteps, sceneSize, sceneMax, originDist);
-              if (r.z > 0.5) {
-                hitUv = r.xy;
-                hitIdx = i + k;
-                hitFound = true;
-                break;
-              }
-            }
-          }
-          kPrev = kCur;
-          kCur += sStep;
-        }
-        if (hitFound) {
-          break;
-        }
-      }
-      sPrev = sD;
-      sCur = sD + sStep;
-      i += 4;
-    }
-    if (!hitFound) {
-      for (; i < effSteps; i++) {
-        let hpx = min(vec2<i32>(sCur.xy * hizSize), hizMax);
-        let coarseDepth = textureLoad(hizMip1, hpx, 0).x;
-        if (coarseDepth <= 1e-6 || sCur.z > coarseDepth) {
-          sPrev = sCur;
-          sCur += sStep;
-          continue;
-        }
-
-        let spx = min(vec2<i32>(sCur.xy * sceneSize), sceneMax);
-        let sceneDepth = textureLoad(depthTex, spx, 0);
-        // Reversed-Z: ray is behind scene iff sCur.z <= sceneDepth.
-        if (sceneDepth > 1e-6 && sCur.z <= sceneDepth) {
-          let r = refineSsrHit(sPrev, sCur, sceneDepth, binSteps, sceneSize, sceneMax, originDist);
-          if (r.z > 0.5) {
-            hitUv = r.xy;
-            hitIdx = i;
-            hitFound = true;
-            break;
-          }
-        }
-        sPrev = sCur;
-        sCur += sStep;
-      }
-    }
-  }
-
-  if (!hitFound) {
     return vec4<f32>(0.0);
   }
-  let edgeFade = calcEdgeFade(hitUv, sp.water.w);
-  let aHit = clamp((f32(hitIdx) + jit) * invSteps * aMax, 0.0, 1.0);
-  let uHit = (aHit * w0) / max((1.0 - aHit) * w1 + aHit * w0, 1e-5);
-  let hitT = startT + tEnd * uHit;
-  let distFade = 1.0 - smoothstep(maxDist * 0.72, maxDist, hitT);
-  let conf = clamp(baseWeight * edgeFade * distFade, 0.0, 1.0);
-  return vec4<f32>(hitUv, conf, 1.0);
+
+  let hizSize = sp.hiz.xy;
+  let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
+  // 4-wide exact-order parallel hizMip1 prefetch: halves live VGPR footprint and inlined
+  // refineSsrHit sites (12 floats / 4 call sites vs 24 / 8) while still hiding L2 latency
+  // across temporal 6..16-step rays and exiting early without over-fetching steps 4..7.
+  var i = 0;
+  loop {
+    if (i + 3 >= effSteps) {
+      break;
+    }
+    let sA = sCur;
+    let sB = sA + sStep;
+    let sC = sB + sStep;
+    let sD = sC + sStep;
+    let cA = textureLoad(hizMip1, min(vec2<i32>(sA.xy * hizSize), hizMax), 0).x;
+    let cB = textureLoad(hizMip1, min(vec2<i32>(sB.xy * hizSize), hizMax), 0).x;
+    let cC = textureLoad(hizMip1, min(vec2<i32>(sC.xy * hizSize), hizMax), 0).x;
+    let cD = textureLoad(hizMip1, min(vec2<i32>(sD.xy * hizSize), hizMax), 0).x;
+    let mA = cA > 1e-6 && sA.z <= cA;
+    let mB = cB > 1e-6 && sB.z <= cB;
+    let mC = cC > 1e-6 && sC.z <= cC;
+    let mD = cD > 1e-6 && sD.z <= cD;
+    if (mA || mB || mC || mD) {
+      if (mA) {
+        let dA = textureLoad(depthTex, min(vec2<i32>(sA.xy * sceneSize), sceneMax), 0);
+        if (dA > 1e-6 && sA.z <= dA) {
+          let r = refineSsrHit(
+            sPrev, sA, dA, i, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
+        }
+      }
+      if (mB) {
+        let dB = textureLoad(depthTex, min(vec2<i32>(sB.xy * sceneSize), sceneMax), 0);
+        if (dB > 1e-6 && sB.z <= dB) {
+          let r = refineSsrHit(
+            sA, sB, dB, i + 1, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
+        }
+      }
+      if (mC) {
+        let dC = textureLoad(depthTex, min(vec2<i32>(sC.xy * sceneSize), sceneMax), 0);
+        if (dC > 1e-6 && sC.z <= dC) {
+          let r = refineSsrHit(
+            sB, sC, dC, i + 2, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
+        }
+      }
+      if (mD) {
+        let dD = textureLoad(depthTex, min(vec2<i32>(sD.xy * sceneSize), sceneMax), 0);
+        if (dD > 1e-6 && sD.z <= dD) {
+          let r = refineSsrHit(
+            sC, sD, dD, i + 3, binSteps, sceneSize, sceneMax,
+            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+          );
+          if (r.w > 0.5) {
+            return r;
+          }
+        }
+      }
+    }
+    sPrev = sD;
+    sCur = sD + sStep;
+    i += 4;
+  }
+  for (; i < effSteps; i++) {
+    let hpx = min(vec2<i32>(sCur.xy * hizSize), hizMax);
+    let coarseDepth = textureLoad(hizMip1, hpx, 0).x;
+    if (coarseDepth <= 1e-6 || sCur.z > coarseDepth) {
+      sPrev = sCur;
+      sCur += sStep;
+      continue;
+    }
+
+    let spx = min(vec2<i32>(sCur.xy * sceneSize), sceneMax);
+    let sceneDepth = textureLoad(depthTex, spx, 0);
+    // Reversed-Z: ray is behind scene iff sCur.z <= sceneDepth.
+    if (sceneDepth > 1e-6 && sCur.z <= sceneDepth) {
+      let r = refineSsrHit(
+        sPrev, sCur, sceneDepth, i, binSteps, sceneSize, sceneMax,
+        originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
+      );
+      if (r.w > 0.5) {
+        return r;
+      }
+    }
+    sPrev = sCur;
+    sCur += sStep;
+  }
+  return vec4<f32>(0.0);
 }
 
 fn evalWaterSsrSample(
@@ -634,10 +674,6 @@ fn csWaterSsrChecker(
   let odd = (lid.x ^ parity) & 1u;
   let qx = tx * 8u + lid.x;
   let qy = ty * 8u + lid.y * 2u + odd;
-  let skipQy = qy ^ 1u;
-  if (qx < traceW && skipQy < traceH) {
-    textureStore(rawOut, vec2<i32>(i32(qx), i32(skipQy)), vec4<f32>(0.0));
-  }
   if (qx >= traceW || qy >= traceH) {
     return;
   }

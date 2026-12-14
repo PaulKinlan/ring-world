@@ -1963,6 +1963,10 @@ describe('ReflectionsPass contract', () => {
       },
     } as unknown as ReflectionFrameContext;
     pass.encode(checkerCtx);
+    expect(ok.lastResolveQuarterMode.at(-1)).toBe(3);
+    pass.encode(checkerCtx);
+    pass.encode(checkerCtx);
+    pass.encode(checkerCtx);
     expect(ok.lastResolveQuarterMode.at(-1)).toBe(2);
 
     pass.destroy();

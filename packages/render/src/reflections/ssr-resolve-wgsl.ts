@@ -1,5 +1,7 @@
 // SSR temporal resolve & opaque wet-reflection composite WGSL builders.
 
+import { SSR_RESOLVE_CHECKER_WGSL } from './ssr-resolve-checker-wgsl.ts';
+
 /** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
 const SSR_RESOLVE_BODY_WGSL = /* wgsl */ `
 alias sr_hf = f32;
@@ -123,20 +125,6 @@ fn csResolve(
   textureStore(dstTex, px, vec4<f32>(sr_hvec4(outRgb, outConf)));
 }
 
-// Single-tap temporal confidence resolve when a 2x2 block has zero traced axial neighbors.
-fn resolveQuarterCenter(
-  bx: u32,
-  by: u32,
-  invRefl: vec2<f32>,
-  motion: vec2<f32>,
-  cur: sr_hvec4,
-  blend: sr_hf,
-) -> vec4<f32> {
-  let qPrevUv = clamp((vec2<f32>(f32(bx), f32(by)) + vec2<f32>(1.0)) * invRefl, vec2<f32>(0.0), vec2<f32>(1.0)) - motion;
-  let prevC = sr_hvec4(textureSampleLevel(prevTex, linSampler, qPrevUv, 0.0));
-  return vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prevC.a, blend)));
-}
-
 // Quarter-trace resolve: one thread per 2x2 output block. The 5-tap cross is read straight from
 // curTex (no workgroup staging + barrier: Metal 3 measured -10%..-14% at 1440p, bit-exact), blocks
 // with no traced neighbour store their four zeros early, !allWater interior quads cull dry 2x2
@@ -192,35 +180,15 @@ fn csResolveQuarter(
   let cqClamped = min(cq, curMax);
   var cur = sr_hvec4(textureLoad(curTex, cqClamped, 0));
   var curHas = cur.r + cur.g + cur.b + cur.a > sr_hf(0.0);
-  var rawL = sr_hvec4(0.0);
-  var rawR = sr_hvec4(0.0);
-  var rawU = sr_hvec4(0.0);
-  var rawD = sr_hvec4(0.0);
-  var hasL = false;
-  var hasR = false;
-  var hasU = false;
-  var hasD = false;
-  var anyNeighbor = false;
-  // In checkerboard trace mode (quarterTrace > 1.5), interior traced texels have all 4 axial
-  // neighbors explicitly zeroed by csWaterSsrChecker/csClearWaterTiles; skip those 4 curTex reads.
-  let checkerInterior =
-    curHas
-    && rp.quarterTrace > 1.5
-    && cq.x > 0
-    && cq.y > 0
-    && cq.x < curMax.x
-    && cq.y < curMax.y;
-  if (!checkerInterior) {
-    rawL = sr_hvec4(textureLoad(curTex, vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y), 0));
-    rawR = sr_hvec4(textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0));
-    rawU = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0));
-    rawD = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0));
-    hasL = rawL.r + rawL.g + rawL.b + rawL.a > sr_hf(0.0);
-    hasR = rawR.r + rawR.g + rawR.b + rawR.a > sr_hf(0.0);
-    hasU = rawU.r + rawU.g + rawU.b + rawU.a > sr_hf(0.0);
-    hasD = rawD.r + rawD.g + rawD.b + rawD.a > sr_hf(0.0);
-    anyNeighbor = hasL || hasR || hasU || hasD;
-  }
+  let rawL = sr_hvec4(textureLoad(curTex, vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y), 0));
+  let rawR = sr_hvec4(textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0));
+  let rawU = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0));
+  let rawD = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0));
+  let hasL = rawL.r + rawL.g + rawL.b + rawL.a > sr_hf(0.0);
+  let hasR = rawR.r + rawR.g + rawR.b + rawR.a > sr_hf(0.0);
+  let hasU = rawU.r + rawU.g + rawU.b + rawU.a > sr_hf(0.0);
+  let hasD = rawD.r + rawD.g + rawD.b + rawD.a > sr_hf(0.0);
+  let anyNeighbor = hasL || hasR || hasU || hasD;
   if (!curHas) {
     if (anyNeighbor) {
       var sum = vec4<f32>(0.0);
@@ -280,17 +248,16 @@ fn csResolveQuarter(
 
     if (allWater) {
       if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
+        let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
+        let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
+        let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
+        let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
         if (!anyNeighbor) {
-          let outC = resolveQuarterCenter(bx, by, invRefl, motion, cur, blend);
-          textureStore(dstTex, p00, outC);
-          textureStore(dstTex, p10, outC);
-          textureStore(dstTex, p01, outC);
-          textureStore(dstTex, p11, outC);
+          textureStore(dstTex, p00, vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev00.a, blend))));
+          textureStore(dstTex, p10, vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev10.a, blend))));
+          textureStore(dstTex, p01, vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev01.a, blend))));
+          textureStore(dstTex, p11, vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev11.a, blend))));
         } else {
-          let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
-          let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
-          let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
-          let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
           let o00 = sr_hvec4(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
           let o10 = sr_hvec4(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
           let o01 = sr_hvec4(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
@@ -317,17 +284,16 @@ fn csResolveQuarter(
         }
       }
       if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
+        let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
+        let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
+        let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
+        let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
         if (!anyNeighbor) {
-          let outC = resolveQuarterCenter(bx, by, invRefl, motion, cur, blend);
-          textureStore(dstTex, p00, select(vec4<f32>(0.0), outC, w00));
-          textureStore(dstTex, p10, select(vec4<f32>(0.0), outC, w10));
-          textureStore(dstTex, p01, select(vec4<f32>(0.0), outC, w01));
-          textureStore(dstTex, p11, select(vec4<f32>(0.0), outC, w11));
+          textureStore(dstTex, p00, select(vec4<f32>(0.0), vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev00.a, blend))), w00));
+          textureStore(dstTex, p10, select(vec4<f32>(0.0), vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev10.a, blend))), w10));
+          textureStore(dstTex, p01, select(vec4<f32>(0.0), vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev01.a, blend))), w01));
+          textureStore(dstTex, p11, select(vec4<f32>(0.0), vec4<f32>(sr_hvec4(cur.rgb, mix(cur.a, prev11.a, blend))), w11));
         } else {
-          let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
-          let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
-          let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
-          let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
           let o00 = sr_hvec4(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
           let o10 = sr_hvec4(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
           let o01 = sr_hvec4(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
@@ -378,6 +344,7 @@ fn csResolveQuarter(
     }
   }
 }
+${SSR_RESOLVE_CHECKER_WGSL}
 `;
 
 /** Builds the SSR temporal resolve WGSL shader with optional `shader-f16` color/confidence math. */
