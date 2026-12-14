@@ -400,7 +400,7 @@
     )
 
     ;; Physical carriage speed & effectiveG
-    (local.set $rEff (f64.max (f64.const 1000.0) (f64.sub (local.get $radiusM) (local.get $curH))))
+    (local.set $rEff (f64.max (f64.const 1.0) (f64.sub (local.get $radiusM) (local.get $curH))))
     (local.set $spinSpeed (f64.mul (local.get $spinOmega) (local.get $rEff)))
     (local.set $physSpeed (f64.const 0.0))
     (if (local.get $isRimHop)
