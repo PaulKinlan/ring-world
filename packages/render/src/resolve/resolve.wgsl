@@ -101,15 +101,14 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
 }
 
 fn rgbToYCoCg(c: hvec3) -> hvec3 {
-  return hvec3(
-    hf(0.25) * c.r + hf(0.5) * c.g + hf(0.25) * c.b,
-    hf(0.5) * c.r - hf(0.5) * c.b,
-    hf(-0.25) * c.r + hf(0.5) * c.g - hf(0.25) * c.b,
-  );
+  let t = hf(0.25) * (c.r + c.b);
+  let g2 = hf(0.5) * c.g;
+  return hvec3(g2 + t, hf(0.5) * (c.r - c.b), g2 - t);
 }
 
 fn yCoCgToRgb(c: hvec3) -> hvec3 {
-  return hvec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+  let tmp = c.x - c.z;
+  return hvec3(tmp + c.y, c.x + c.z, tmp - c.y);
 }
 
 // Keeps out negative values, NaNs, and infinities using ordered comparisons safe under
@@ -149,7 +148,7 @@ fn fromWork(c: hvec3, invExp: f32) -> vec3<f32> {
   let t = vec3<f32>(clamp(yCoCgToRgb(c), hvec3(hf(0.0)), hvec3(hf(TONE_KNEE * 0.9999))));
   let mx = max(t.r, max(t.g, t.b));
   let scale = invExp / max(1.0 - mx * INV_TONE_KNEE, 1.0 / 65536.0);
-  return sane(t * scale);
+  return min(t * scale, vec3<f32>(MAX_RADIANCE));
 }
 
 fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {
@@ -178,13 +177,15 @@ fn reprojectFromMatrices(uv: vec2<f32>, depth: f32) -> vec3<f32> {
   if (depth > 0.0) {
     w += frame.invViewProj[2] * depth;
   }
-  let cx = frame.prevViewProj[0].x * w.x + frame.prevViewProj[1].x * w.y + frame.prevViewProj[2].x * w.z + frame.prevViewProj[3].x * w.w;
-  let cy = frame.prevViewProj[0].y * w.x + frame.prevViewProj[1].y * w.y + frame.prevViewProj[2].y * w.z + frame.prevViewProj[3].y * w.w;
-  let cw = frame.prevViewProj[0].w * w.x + frame.prevViewProj[1].w * w.y + frame.prevViewProj[2].w * w.z + frame.prevViewProj[3].w * w.w;
-  if (!(cw > 0.0)) {
+  let c =
+    vec3<f32>(frame.prevViewProj[0].xy, frame.prevViewProj[0].w) * w.x +
+    vec3<f32>(frame.prevViewProj[1].xy, frame.prevViewProj[1].w) * w.y +
+    vec3<f32>(frame.prevViewProj[2].xy, frame.prevViewProj[2].w) * w.z +
+    vec3<f32>(frame.prevViewProj[3].xy, frame.prevViewProj[3].w) * w.w;
+  if (!(c.z > 0.0)) {
     return vec3<f32>(uv, 0.0);
   }
-  return vec3<f32>((cx / cw) * 0.5 + 0.5, 0.5 - (cy / cw) * 0.5, 1.0);
+  return vec3<f32>((c.x / c.z) * 0.5 + 0.5, 0.5 - (c.y / c.z) * 0.5, 1.0);
 }
 
 // Cubic convolution (Keys 1981) from 5 bilinear taps. `c` is the depth of the negative
@@ -208,7 +209,7 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let w2 = f * (c + f * (3.0 - 2.0 * c - (2.0 - c) * f));
   let tc0 = (tc1 - 1.0) * inv;
   let tc3 = (tc1 + 2.0) * inv;
-  let tc12 = (tc1 + w2 / max(w12, vec2<f32>(1e-5))) * inv;
+  let tc12 = (tc1 + w2 / w12) * inv;
 
   let centre = textureSampleLevel(historyTex, linearClamp, tc12, 0.0);
   let wc = w12.x * w12.y;
@@ -228,7 +229,6 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
 }
 
 struct ResolveStep {
-  hist: hvec3,
   result: hvec3,
   alpha: hf,
   fromSample: hf,
@@ -279,15 +279,15 @@ fn resolvePrepare(
     let mean = m1;
     let sigma = sqrt(max(m2 - mean * mean, hvec3(hf(0.0))));
     var h = vec4<f32>(0.0);
-    if (distPx < 0.01) {
+    if (R_LOW_QUALITY) {
+      h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
+    } else if (distPx < 0.01) {
       let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
       let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
       h = textureLoad(historyTex, histCoord, 0);
-    } else if (R_LOW_QUALITY) {
-      h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
     } else {
       let spread = hi - lo;
-      let flatCutoff = hf(max(0.08, 0.06 * f32(centre.x)));
+      let flatCutoff = max(hf(0.08), hf(0.06) * centre.x);
       if (isSky || max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
         h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
       } else {
@@ -323,11 +323,10 @@ fn resolvePrepare(
     alpha = max(alpha, hf(0.85 * reactive));
   }
   let result = mix(hist, centre, alpha);
-  let trust = hf(clamp(weight, 0.0, 1.0));
+  let trust = hf(min(weight, 1.0));
   let fromSample = alphaSample * trust;
   let spread = hi - lo;
   return ResolveStep(
-    hist,
     result,
     alpha,
     fromSample,
@@ -347,10 +346,7 @@ fn resolveFinalize(
 ) -> vec4<f32> {
   var result = step.result;
   if (step.needSoft) {
-    result =
-      step.hist * (hf(1.0) - step.alpha) +
-      centre * step.fromSample +
-      soft * (step.alpha - step.fromSample);
+    result = step.result + (soft - centre) * (step.alpha - step.fromSample);
   }
   let newWeight = min(step.weight + step.sampleW, step.wMax);
   return vec4<f32>(fromWork(result, invExp), newWeight / step.wStore);
