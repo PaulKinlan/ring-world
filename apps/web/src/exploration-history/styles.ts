@@ -11,7 +11,8 @@ export const EXPLORATION_HISTORY_CSS = `
   color: #edf6ff;
   pointer-events: auto;
 }
-.aw-clean .aw-eh-host {
+.aw-clean .aw-eh-host,
+body:has(.aw-ui.aw-clean) .aw-eh-host {
   display: none;
 }
 .aw-eh-trigger {
