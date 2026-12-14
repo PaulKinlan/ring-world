@@ -1,6 +1,7 @@
 // Private per-ring concept vocabulary & sighting store for `?flags=lore-decoder` (#1353).
 import type { RingPos } from '@arcward/core';
 import { LORE_CONCEPT_IDS, type LoreConceptId } from '@arcward/worldgen';
+import { type LoreExpeditionRecord, sanitizeExpeditionRecord } from './expedition-progress.ts';
 import type { LoreJourneyClueSummary } from './types.ts';
 
 export type LoreJourneyClueRecord = LoreJourneyClueSummary;
@@ -14,6 +15,8 @@ export interface LoreProgressRecord {
   readonly journeyClue?: LoreJourneyClueRecord | null;
   readonly visitedTargetIds?: readonly string[];
   readonly visitedTargets?: readonly RingPos[];
+  /** The current three-site expedition on this ring (#5985). */
+  readonly expedition?: LoreExpeditionRecord | null;
 }
 
 export const MAX_LORE_VISITED_TARGETS = 16;
@@ -209,6 +212,10 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
     }
   }
 
+  const expedition = Object.hasOwn(rec, 'expedition')
+    ? sanitizeExpeditionRecord(rec.expedition)
+    : null;
+
   const visitedTargets: RingPos[] = [];
   if (Object.hasOwn(rec, 'visitedTargets') && Array.isArray(rec.visitedTargets)) {
     const lim = Math.min(rec.visitedTargets.length, MAX_LORE_VISITED_TARGETS * 2);
@@ -227,6 +234,7 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
     ...(journeyClue ? { journeyClue } : {}),
     ...(visitedTargetIdsSet.size > 0 ? { visitedTargetIds: Array.from(visitedTargetIdsSet) } : {}),
     ...(visitedTargets.length > 0 ? { visitedTargets } : {}),
+    ...(expedition ? { expedition } : {}),
   };
 }
 

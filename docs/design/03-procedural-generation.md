@@ -112,6 +112,39 @@ This is tested, not assumed: automated tests generate neighbouring chunks
 independently and compare their edges exactly, including the pair on either side of
 the wrap point, and compare coarse against fine versions of the same area.
 
+## Ring identities (stage 1, #5980)
+
+After two visits, a player should be able to say which ring was which: "the drowned one" or
+"the garden". Stage 1 is descriptive. `ringIdentityOf(spec)` (in
+`packages/worldgen/src/identity/`) reads facts the generators already produce, and generates
+no new content.
+
+**Facts.** All are measured on a fixed lattice of 24 × 7 points, jittered from the seed domain
+`identity/v1`, so they never depend on the camera, sampling order or worker schedule. They cover:
+
+- water shares, shallows and relief;
+- a dry landing near the arrival point;
+- history events, builder style and age;
+- species counts, pollinators, herbivores and plant height layers;
+- the dominant province styles;
+- Builder ruins and stations in 8 sampled level-6 tiles;
+- light and star.
+
+**Family weights.** The facts weigh five art directions: Drowned, Silent, Garden, Fractured and
+Twilight. These are tendencies, not labels.
+
+**Cues.** The primary family's cues each name the independent system they come from (water,
+terrain, life, history, infrastructure, light) and how a player meets them: visual, structural
+or audio.
+
+**Signature.** It records terrain, ecology and history, so two rings of one family still differ
+in more than tint.
+
+Drowned and Garden are piloted across four seeds each. The other three families are scored but
+marked experimental until their own pilot. Nothing reads identities on default boot yet. Gated
+content changes (for example, tilting a generator toward its family) would come only in a later
+stage, behind a flag, and would bump the identity version.
+
 ## What is deliberately left for later steps
 
 - The actual noise functions and erosion method (step 3 will test candidates).
