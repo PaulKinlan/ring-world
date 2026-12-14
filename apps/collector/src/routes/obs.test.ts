@@ -3,11 +3,16 @@ import type { Env } from '../env.ts';
 import { batch } from '../test/samples.ts';
 import {
   analyticsIndex,
+  D1_SPAN_SESSION_SAMPLE_RATE,
   gpuClass,
   handleObs,
   insertStatement,
+  isAutomatedOrSoftwareGpuBatch,
+  isSampledD1SpanSession,
+  MAX_D1_SPANS_PER_BATCH,
   planBatch,
   ringClass,
+  SLOW_SPAN_D1_MS,
 } from './obs.ts';
 
 const records = batch([
@@ -33,9 +38,17 @@ describe('planBatch', () => {
     }
   });
 
-  it('sends hist and count to Analytics Engine in prod', async () => {
-    const plan = await planBatch(records, 'prod', 1000);
-    expect(plan.rows.map((r) => r.table)).toEqual(['spans', 'events', 'errors']);
+  it('sends hist, count, and span to Analytics Engine in prod and skips fast un-sampled spans in D1 (#6165)', async () => {
+    let unsampledSession = 'unsampled-0';
+    for (let i = 0; i < 100; i++) {
+      if (!isSampledD1SpanSession(`unsampled-${i}`)) {
+        unsampledSession = `unsampled-${i}`;
+        break;
+      }
+    }
+    const prodBatch = { ...records, ctx: { ...records.ctx, session: unsampledSession } };
+    const plan = await planBatch(prodBatch, 'prod', 1000);
+    expect(plan.rows.map((r) => r.table)).toEqual(['events', 'errors']);
     expect(plan.analytics).toEqual([
       {
         blobs: ['hist', 'frame', 'render', 'b1', 'apple', ''],
@@ -43,7 +56,175 @@ describe('planBatch', () => {
         indexes: ['frame'],
       },
       { blobs: ['count', 'chunks', 'gen0', 'b1', 'apple', ''], doubles: [5], indexes: ['chunks'] },
+      {
+        blobs: ['span', 'frame', 'render', 'b1', 'apple', ''],
+        doubles: [2, 1],
+        indexes: ['frame'],
+      },
     ]);
+  });
+
+  it('drops D1 spans for automated/webdriver/software-GPU sessions while keeping AE, events, and errors (#6165)', async () => {
+    let sampledSession = '';
+    for (let i = 0; i < 500; i++) {
+      if (isSampledD1SpanSession(`auto-${i}`)) {
+        sampledSession = `auto-${i}`;
+        break;
+      }
+    }
+    expect(sampledSession).not.toBe('');
+
+    const swGpuBatch = batch(
+      [
+        { k: 'span', n: 'frame', th: 'render', t0: 10, d: 42 },
+        { k: 'event', n: 'boot', th: 'main', t: 10 },
+        { k: 'error', th: 'main', t: 11, msg: 'boom' },
+      ],
+      sampledSession,
+    );
+    swGpuBatch.ctx.gpu = 'Google SwiftShader';
+    expect(isAutomatedOrSoftwareGpuBatch(swGpuBatch)).toBe(true);
+    const swPlan = await planBatch(swGpuBatch, 'prod', 1000);
+    expect(swPlan.rows.map((r) => r.table)).toEqual(['events', 'errors']);
+    expect(swPlan.analytics.map((p) => p.blobs[0])).toEqual(['span']);
+
+    // Persistent automatedSessions memory: initial obs.start automated=true suppresses follow-up batch D1 spans.
+    const aePoints: unknown[] = [];
+    const insertedTables: string[] = [];
+    const env = {
+      ENV: 'prod',
+      ISOLATION_MODE: 'enforce',
+      OBS_DB: {
+        prepare: vi.fn((sql: string) => ({
+          bind: (..._args: unknown[]) => ({ sql }),
+        })),
+        batch: vi.fn(async (stmts: Array<{ sql: string }>) => {
+          for (const s of stmts) insertedTables.push(s.sql);
+          return [];
+        }),
+      } as unknown as D1Database,
+      OBS_AE: {
+        writeDataPoint: vi.fn((p: unknown) => aePoints.push(p)),
+      } as unknown as AnalyticsEngineDataset,
+    } as Env;
+
+    const first = batch(
+      [
+        { k: 'event', n: 'obs.start', th: 'main', t: 1, d: { automated: true } },
+        { k: 'span', n: 'frame', th: 'render', t0: 1, d: 35 },
+      ],
+      sampledSession,
+    );
+    await handleObs(
+      new Request('https://arcward.app/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(first),
+      }),
+      env,
+    );
+    const followUp = batch(
+      [{ k: 'span', n: 'frame', th: 'render', t0: 100, d: 45 }],
+      sampledSession,
+    );
+    await handleObs(
+      new Request('https://arcward.app/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(followUp),
+      }),
+      env,
+    );
+    expect(insertedTables.some((s) => s.includes('INSERT INTO spans'))).toBe(false);
+    expect(insertedTables.some((s) => s.includes('INSERT INTO events'))).toBe(true);
+    expect(aePoints).toHaveLength(2);
+  });
+
+  it('keeps slow spans, slow-frame child spans, and 1-in-20 sampled session spans in D1 while cutting >=85% across mixed traffic (#6165)', async () => {
+    let unsampledSession = 'real-unsampled-0';
+    let sampledSession = '';
+    for (let i = 0; i < 500; i++) {
+      const id = `real-mix-${i}`;
+      if (!sampledSession && isSampledD1SpanSession(id)) sampledSession = id;
+      if (unsampledSession === 'real-unsampled-0' && !isSampledD1SpanSession(id)) {
+        unsampledSession = id;
+      }
+      if (sampledSession && unsampledSession !== 'real-unsampled-0') break;
+    }
+
+    // Slow frame window preserves fast child pass spans inside [t0, t0 + d] for /admin/api/slow,
+    // while fast spans outside the slow window stay out of D1.
+    const slowBatch = batch(
+      [
+        { k: 'span', n: 'frame', th: 'render', t0: 1000, d: 24 },
+        { k: 'span', n: 'gpu.terrain', th: 'render', t0: 1002, d: 3.1 },
+        { k: 'span', n: 'sim.tick', th: 'sim', t0: 2000, d: 0.4 },
+        { k: 'span', n: 'gen.tile', th: 'gen0', t0: 2010, d: SLOW_SPAN_D1_MS },
+      ],
+      unsampledSession,
+    );
+    const slowPlan = await planBatch(slowBatch, 'prod', 5000);
+    expect(
+      slowPlan.rows
+        .filter((r) => r.table === 'spans')
+        .map((r) => r.values.name)
+        .sort(),
+    ).toEqual(['frame', 'gen.tile', 'gpu.terrain']);
+
+    // Hist/count keep AE priority before spans, and D1 spans cap at MAX_D1_SPANS_PER_BATCH.
+    const priorityBatch = batch(
+      [
+        ...Array.from({ length: 240 }, (_, i) => ({
+          k: 'span' as const,
+          n: `slow-${i}`,
+          th: 'render' as const,
+          t0: i * 50,
+          d: SLOW_SPAN_D1_MS + 1,
+        })),
+        ...Array.from({ length: 40 }, (_, i) => ({
+          k: 'count' as const,
+          n: `c${i}`,
+          th: 'main' as const,
+          t: i,
+          v: 1,
+        })),
+      ],
+      sampledSession,
+    );
+    const priorityPlan = await planBatch(priorityBatch, 'prod', 6000);
+    expect(priorityPlan.analytics).toHaveLength(250);
+    expect(priorityPlan.analytics.filter((p) => p.blobs[0] === 'count')).toHaveLength(40);
+    expect(priorityPlan.analytics.filter((p) => p.blobs[0] === 'span')).toHaveLength(210);
+    expect(priorityPlan.rows.filter((r) => r.table === 'spans')).toHaveLength(
+      MAX_D1_SPANS_PER_BATCH,
+    );
+
+    // Representative 100-session mixed workload (40 automated + 60 hardware players, 20 spans/session):
+    // must reduce D1 `spans` rows written by >= 85% (4 billed rows per span -> huge D1 cost cut).
+    expect(D1_SPAN_SESSION_SAMPLE_RATE).toBe(20);
+    let totalSpans = 0;
+    let writtenD1Spans = 0;
+    for (let s = 0; s < 100; s++) {
+      const automated = s < 40;
+      const spans = Array.from({ length: 20 }, (_, i) => ({
+        k: 'span' as const,
+        n: i === 0 ? 'frame' : `pass.${i}`,
+        th: 'render' as const,
+        t0: i * 100,
+        d: i === 0 && s % 25 === 0 ? 18 : 1.2,
+      }));
+      totalSpans += spans.length;
+      const b = batch(
+        automated
+          ? [{ k: 'event', n: 'obs.start', th: 'main', t: 0, d: { automated: true } }, ...spans]
+          : spans,
+        `workload-sess-${s}`,
+      );
+      const p = await planBatch(b, 'prod', 7000);
+      writtenD1Spans += p.rows.filter((r) => r.table === 'spans').length;
+    }
+    const reduction = 1 - writtenD1Spans / totalSpans;
+    expect(reduction).toBeGreaterThanOrEqual(0.85);
   });
 
   it('scrubs error messages', async () => {
