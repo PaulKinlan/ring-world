@@ -909,44 +909,28 @@ export function attachSharedEdits(
     const actions = doc.createElement('div');
     actions.className = 'aw-se-actions';
 
-    hideAgentsBtn = doc.createElement('button');
-    hideAgentsBtn.type = 'button';
-    hideAgentsBtn.className = 'aw-se-btn';
-    hideAgentsBtn.setAttribute('aria-pressed', 'false');
-    hideAgentsBtn.textContent = 'Hide AI Edits';
-    hideAgentsBtn.addEventListener('click', () => {
+    const addAction = (label: string, run: () => void): HTMLButtonElement => {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'aw-se-btn';
+      button.textContent = label;
+      button.addEventListener('click', run);
+      actions.appendChild(button);
+      return button;
+    };
+    hideAgentsBtn = addAction('Hide AI Edits', () => {
       client.setHideAgents(!client.status().hideAgents);
     });
-
-    undoBtn = doc.createElement('button');
-    undoBtn.type = 'button';
-    undoBtn.className = 'aw-se-btn';
-    undoBtn.textContent = 'Undo Last Local Edit';
-    undoBtn.addEventListener('click', () => {
-      client.undoLastLocalOp();
-    });
-
-    rollbackBtn = doc.createElement('button');
-    rollbackBtn.type = 'button';
-    rollbackBtn.className = 'aw-se-btn';
-    rollbackBtn.textContent = 'Clear My Local Edits';
-    rollbackBtn.addEventListener('click', () => {
+    hideAgentsBtn.setAttribute('aria-pressed', 'false');
+    undoBtn = addAction('Undo Last Local Edit', () => client.undoLastLocalOp());
+    rollbackBtn = addAction('Clear My Local Edits', () => {
       void client.rollbackAuthorEdits();
     });
-
-    const copySummaryBtn = doc.createElement('button');
-    copySummaryBtn.type = 'button';
-    copySummaryBtn.className = 'aw-se-btn aw-se-copy-btn';
-    copySummaryBtn.setAttribute('data-action', 'copy-summary');
-    copySummaryBtn.textContent = 'Copy Summary';
-    copySummaryBtn.addEventListener('click', () => {
+    const copySummaryBtn = addAction('Copy Summary', () => {
       void copySummary();
     });
-
-    actions.appendChild(hideAgentsBtn);
-    actions.appendChild(undoBtn);
-    actions.appendChild(rollbackBtn);
-    actions.appendChild(copySummaryBtn);
+    copySummaryBtn.className = 'aw-se-btn aw-se-copy-btn';
+    copySummaryBtn.setAttribute('data-action', 'copy-summary');
 
     copyStatusEl = doc.createElement('div');
     copyStatusEl.className = 'aw-se-copy-status';
