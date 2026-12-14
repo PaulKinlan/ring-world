@@ -25,7 +25,7 @@ import {
 } from './habitat.ts';
 import { aliasAuthorId, aliasEntityId, aliasRingKey, isAgentAuthorId } from './id-alias.ts';
 import { parseOptionalRingPos } from './types.ts';
-import { resolveRingRuntime } from './world-session.ts';
+import { resolveRingRuntime, SHARED_WORLD_RING_OPTIONS } from './world-session.ts';
 
 export type WorldActivityAuthorFilter = 'all' | 'agent' | 'human';
 export type WorldActivityAuthorType = 'agent' | 'human';
@@ -147,7 +147,7 @@ const MAX_ACTIVITY_LIMIT = 50;
 function resolveSpec(ringKey: string): RingSpec {
   const runtime = resolveRingRuntime(ringKey);
   if (runtime) return runtime.spec;
-  return ringSpecFromName(ringKey).spec;
+  return ringSpecFromName(ringKey, undefined, SHARED_WORLD_RING_OPTIONS).spec;
 }
 
 function classifyAuthor(authorKind: string, authorId: string): WorldActivityAuthorType {
@@ -372,10 +372,19 @@ export async function queryWorldActivityInternal(
   const opBinds: (string | number)[] = [];
 
   if (ringKey) {
-    editBinds.push(ringKey);
-    editClauses.push(`ring_key = ?${editBinds.length}`);
-    opBinds.push(ringKey);
-    opClauses.push(`ring_key = ?${opBinds.length}`);
+    const resolved = resolveRingRuntime(ringKey);
+    const canonicalKey = resolved?.canonicalRingKey ?? ringKey;
+    if (canonicalKey !== ringKey) {
+      editBinds.push(canonicalKey, ringKey);
+      editClauses.push(`ring_key IN (?1, ?2)`);
+      opBinds.push(canonicalKey, ringKey);
+      opClauses.push(`ring_key IN (?1, ?2)`);
+    } else {
+      editBinds.push(canonicalKey);
+      editClauses.push(`ring_key = ?${editBinds.length}`);
+      opBinds.push(canonicalKey);
+      opClauses.push(`ring_key = ?${opBinds.length}`);
+    }
   }
   if (authorType !== 'all') {
     editBinds.push(authorType);

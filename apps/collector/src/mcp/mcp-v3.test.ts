@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { ringKey as computeRingKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   registerWorldGenerator,
   ringV1Generator,
@@ -394,7 +395,10 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
       expect(sharedObs.status).toBe(200);
       expect(doCalls).toHaveLength(1);
       expect(callbackEvents).toHaveLength(1);
-      expect(doCalls[0]?.shardName).toBe('v1:amber-hollow:0:0');
+      const amberCanonicalKey = computeRingKey(
+        ringSpecFromName('amber-hollow', {}, { classAtmosphere: true }).spec,
+      );
+      expect(doCalls[0]?.shardName).toBe(`v1:${amberCanonicalKey}:0:0`);
       expect(doCalls[0]?.path).toBe('/internal/agent-pose');
       expect(doCalls[0]?.body).toMatchObject({
         authorId,
