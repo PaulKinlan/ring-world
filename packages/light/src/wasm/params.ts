@@ -19,7 +19,7 @@ import {
   safeRatio,
 } from '../sanitize.ts';
 
-export interface SquaresBatchParams {
+interface SquaresBatchParams {
   alpha: number;
   radiusM: number;
   pOverR: number;
@@ -215,7 +215,7 @@ export function getOrbitalInvariant(spec: RingSpec): OrbitalInvariantCache | nul
   return inv.valid ? inv : null;
 }
 
-export interface ArtificialBatchParams {
+interface ArtificialBatchParams {
   deadMask: number;
   dimMask: number;
   globalFlicker: number;
