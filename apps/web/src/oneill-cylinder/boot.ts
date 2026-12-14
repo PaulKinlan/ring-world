@@ -12,6 +12,7 @@ import {
   type OneillCylinderPresetId,
 } from '@arcward/render';
 import type { App } from '../app.ts';
+import { cylinderLightSourcesOn } from '../flags/cylinder-light-sources.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { timeForT } from '../world.ts';
 import {
@@ -773,7 +774,7 @@ export function attachOneillCylinder(
           };
     const look = next === 'open' && currentView !== null ? currentView.look : pose.look;
     const dayFrac = app.address.t ?? 0.42;
-    const timeS = timeForT(spec, spawn, dayFrac);
+    const timeS = timeForT(spec, spawn, dayFrac, cylinderLightSourcesOn(app));
     const mode = next === 'open' ? (currentView?.mode ?? 'fly') : 'fly';
 
     app.updateRing({

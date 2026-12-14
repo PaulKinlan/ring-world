@@ -10,7 +10,7 @@ import {
 } from '@arcward/core';
 import { datan2, dcos, dhypot, dsin, floorMod } from '@arcward/detmath';
 import { LIGHT_KIND_CYLINDER_SOURCES } from '../constants.ts';
-import { dayFractionAt, lightAtInto } from '../light.ts';
+import { dayFractionAt, lightAtInto, timeForDayFraction } from '../light.ts';
 import {
   axialLineIrradiance,
   cylinderSourceDayFraction,
@@ -234,18 +234,29 @@ export function frameDayFractionAt(
   timeS: number,
   cylinderSources: boolean,
 ): number {
-  const sources = ring.lightSources;
-  const clock =
-    cylinderSources && sources !== undefined && hasCylinderLightSources(ring)
-      ? clockSource(sources)
-      : undefined;
+  const clock = clockSource(ring, cylinderSources);
   return clock !== undefined
     ? cylinderSourceDayFraction(clock, timeS)
     : dayFractionAt(ring, absSM, timeS);
 }
 
-/** The first window source in `sources`, else the first lamp; `undefined` only for an empty list. */
-function clockSource(sources: readonly CylinderLightSource[]): CylinderLightSource | undefined {
+/** Inverse of frameDayFractionAt within the selected clock's first day. */
+export function frameTimeForDayFraction(
+  ring: RingSpec,
+  absSM: number,
+  fraction: number,
+  cylinderSources: boolean,
+): number {
+  const clock = clockSource(ring, cylinderSources);
+  return clock !== undefined
+    ? floorMod(fraction - clock.phase, 1) * clock.dayLengthS
+    : timeForDayFraction(ring, absSM, fraction);
+}
+
+/** The first active window source, else the first lamp; undefined for the scheme clock. */
+function clockSource(ring: RingSpec, cylinderSources: boolean): CylinderLightSource | undefined {
+  const sources = ring.lightSources;
+  if (!cylinderSources || sources === undefined || !hasCylinderLightSources(ring)) return undefined;
   let lamp: CylinderLightSource | undefined;
   for (const s of sources) {
     if (s.kind === 'sun-through-windows') return s;
