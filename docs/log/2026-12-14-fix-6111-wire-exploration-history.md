@@ -29,4 +29,7 @@
 
 5. **Regression Tests (`apps/web/src/exploration-history/exploration-history.test.ts`, `exploration-history.browser.test.ts`):**
    - Added unit tests covering lazy dialog DOM deferral, trigger-click snapshot loading, live `onRingChange` updates while open + `0` closed scans, `loadSeq` race protection, clean `dispose()` teardown, CSS z-ladder/`44px`/phone guards, and `attachExplorationHistoryShell`.
-   - Added Chromium real-DOM tests covering desktop `1440x900`, `390x844` non-overlap against `#arcward-ui` / `.aw-fg-host` (`422px`) / touch controls, `.aw-ui.aw-phone` portrait & landscape thumb-zone clearance, live `onRingChange`, and `ui-onboarding-and-privacy` lazy wiring (Stage 2 Metal 3 run pending `[chromium-slot]`).
+   - Added Chromium real-DOM tests covering desktop `1440x900`, `390x844` non-overlap against `#arcward-ui` / `.aw-fg-host` (`422px`) / touch controls, `.aw-ui.aw-phone` portrait & landscape thumb-zone clearance, live `onRingChange`, and `ui-onboarding-and-privacy` lazy wiring.
+
+## Measurements
+- **Stage 1 Off-GPU (`--browser=none`, commit `3bc86a46d`):** `repo checks` `23/23` (`7.1 s`), `@arcward/web:lint` (`1733` files, `0` fixes), `@arcward/web:test:node` `447/447` files / `2651/2651` tests (`23.97s`), `bundle-budget: passed`, `dev/worklet-dist.test.ts` (`build=2207ms`, `worklets=34`, `jsAssets=782`, `preloads=10`, `bootClosure=63`), total `72 s`.
