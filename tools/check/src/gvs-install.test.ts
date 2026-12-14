@@ -27,6 +27,15 @@ import {
 
 const tempDirs: string[] = [];
 
+// Release the reader as soon as the writer reports contention, not after a fixed sleep.
+function queueSignal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -112,6 +121,7 @@ describe('gvs-install cross-worktree reader-writer lock (#5724)', () => {
     // A queued writer must drain all active readers before running, then leave zero lockfiles.
     const order: string[] = [];
     const waited: Array<{ mode: string; activeReaders: number }> = [];
+    const queued = queueSignal();
     let writerPromise: Promise<void> | undefined;
 
     await withGvsStoreAccess('read', noWait, async () => {
@@ -124,13 +134,14 @@ describe('gvs-install cross-worktree reader-writer lock (#5724)', () => {
             env: {},
             onWait: (info) => {
               waited.push(info);
+              queued.resolve();
             },
           },
           async () => {
             order.push('writer');
           },
         );
-        await new Promise((r) => setTimeout(r, 40));
+        await Promise.race([queued.promise, writerPromise]);
         order.push('reader-2');
       });
       order.push('reader-1');
@@ -402,6 +413,7 @@ describe('gvs-install isolation and plan builder (#5724)', () => {
     // 2. Shared install waits for active reader to release, then executes and propagates exit code.
     const timeline: string[] = [];
     const logs: string[] = [];
+    const queued = queueSignal();
     let installPromise: Promise<number> | undefined;
 
     await withGvsStoreAccess('read', { dir: slotDir, waitTimeoutMs: 0, env: {} }, async () => {
@@ -411,13 +423,16 @@ describe('gvs-install isolation and plan builder (#5724)', () => {
           cwd: workDir,
           env: { ...baseEnv, MOCK_EXIT_CODE: '7' },
           tempRoot: fakeTmp,
-          log: (l) => logs.push(l),
+          log: (l) => {
+            logs.push(l);
+            if (l.includes('waiting for 1 active worktree check')) queued.resolve();
+          },
         },
       ).then((code) => {
         timeline.push(`install:${code}`);
         return code;
       });
-      await new Promise((r) => setTimeout(r, 120));
+      await Promise.race([queued.promise, installPromise]);
       timeline.push('reader:done');
     });
 
