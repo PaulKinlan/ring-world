@@ -248,8 +248,48 @@ export class CaveReverb {
     slapback = 0,
     metallic = 0,
   ): void {
-    if (!left || !Number.isFinite(n) || n <= 0) return;
-    const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
+    this.processBlockOut(
+      left,
+      right,
+      n,
+      left,
+      right,
+      0,
+      wetMix,
+      caveDepth,
+      mono,
+      slapback,
+      metallic,
+    );
+  }
+
+  /**
+   * Processes `n` frames from `srcL`/`srcR` directly into `dstL[dstOff..]`/`dstR[dstOff..]`
+   * without intermediate scratch round-trips.
+   */
+  processBlockOut(
+    srcL: Float32Array,
+    srcR: Float32Array | null,
+    n: number,
+    dstL: Float32Array,
+    dstR: Float32Array | null,
+    dstOff: number,
+    wetMix: number,
+    caveDepth: number,
+    mono: boolean,
+    slapback = 0,
+    metallic = 0,
+    srcLChunks?: readonly Float32Array[],
+    srcRChunks?: readonly Float32Array[],
+  ): void {
+    if (!srcL || !dstL || !Number.isFinite(n) || n <= 0) return;
+    const count = Math.min(
+      Math.floor(n),
+      srcL.length,
+      srcR ? srcR.length : srcL.length,
+      dstL.length - dstOff,
+      dstR ? dstR.length - dstOff : dstL.length - dstOff,
+    );
     if (count <= 0) return;
 
     this.#updateDecayTargets(caveDepth, slapback, metallic);
@@ -257,31 +297,62 @@ export class CaveReverb {
 
     if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
       if (this.#tailActive) this.reset();
+      if (srcL !== dstL || dstOff !== 0) {
+        copySlice(srcL, dstL, dstOff, count);
+        if (srcR && dstR && (srcR !== dstR || dstOff !== 0)) {
+          copySlice(srcR, dstR, dstOff, count);
+        }
+      }
       return;
     }
 
     const fdn = this.#fdn;
-    const hasRight = right !== null;
+    const hasRight = srcR !== null && dstR !== null;
     fdn.i32[FDN_I32_HAS_RIGHT] = hasRight ? 1 : 0;
     fdn.i32[FDN_I32_MONO] = mono ? 1 : 0;
     fdn.f32[FDN_F32_WET_TGT] = targetWet;
     const forceTs = isCaveReverbWasmDisabledForTest();
 
-    if (count === 128 && left.length === 128 && (right === null || right.length === 128)) {
-      fdn.inL128.set(left);
-      if (right !== null) fdn.inR128.set(right);
+    if (
+      count === 128 &&
+      srcL.length === 128 &&
+      dstL.length === 128 &&
+      dstOff === 0 &&
+      (!hasRight || (srcR.length === 128 && dstR.length === 128))
+    ) {
+      fdn.inL128.set(srcL);
+      if (hasRight) fdn.inR128.set(srcR);
       fdn.processBlock(128, forceTs);
-      left.set(fdn.outL128);
-      if (right !== null) right.set(fdn.outR128);
+      dstL.set(fdn.outL128);
+      if (hasRight) dstR.set(fdn.outR128);
     } else {
       let off = 0;
       while (off < count) {
         const chunk = Math.min(REVERB_WASM_CHUNK_FRAMES, count - off);
-        fdn.inL.set(left.subarray(off, off + chunk));
-        if (right !== null) fdn.inR.set(right.subarray(off, off + chunk));
+        const chunkIdx = off >> 10;
+        const inViewL =
+          chunk === REVERB_WASM_CHUNK_FRAMES && srcLChunks && (off & 1023) === 0
+            ? srcLChunks[chunkIdx]
+            : undefined;
+        fdn.inL.set(inViewL ?? srcL.subarray(off, off + chunk));
+        if (hasRight) {
+          const inViewR =
+            chunk === REVERB_WASM_CHUNK_FRAMES && srcRChunks && (off & 1023) === 0
+              ? srcRChunks[chunkIdx]
+              : undefined;
+          fdn.inR.set(inViewR ?? srcR.subarray(off, off + chunk));
+        }
         fdn.processBlock(chunk, forceTs);
-        left.set(fdn.outL.subarray(0, chunk), off);
-        if (right !== null) right.set(fdn.outR.subarray(0, chunk), off);
+        dstL.set(
+          chunk === REVERB_WASM_CHUNK_FRAMES ? fdn.outL : fdn.outL.subarray(0, chunk),
+          dstOff + off,
+        );
+        if (hasRight) {
+          dstR.set(
+            chunk === REVERB_WASM_CHUNK_FRAMES ? fdn.outR : fdn.outR.subarray(0, chunk),
+            dstOff + off,
+          );
+        }
         off += chunk;
       }
     }
@@ -290,5 +361,13 @@ export class CaveReverb {
     if (targetWet <= 1e-6 && this.#wet <= 1e-6 && this.#tailActive) {
       this.reset();
     }
+  }
+}
+
+function copySlice(src: Float32Array, dst: Float32Array, dstOff: number, count: number): void {
+  if (dstOff === 0 && src.length === count && dst.length === count) {
+    dst.set(src);
+  } else {
+    dst.set(src.length === count ? src : src.subarray(0, count), dstOff);
   }
 }

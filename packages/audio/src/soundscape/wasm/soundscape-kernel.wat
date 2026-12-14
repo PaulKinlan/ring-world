@@ -91,27 +91,33 @@
       (f32x4.splat (f32.const 1.0)))
   )
 
-  ;; Step one 4-channel TPT-SVF quad at memory offset $off (ic1 at +0, ic2 at +16, a1 +32, a2 +48, a3 +64),
-  ;; returning bandpass output v1 (f32x4) and updating ic1/ic2 in memory.
-  (func $stepSvf4 (param $off i32) (param $x v128) (result v128)
-    (local $ic1 v128) (local $ic2 v128) (local $a2 v128) (local $v3 v128) (local $v1 v128) (local $v2 v128) (local $two v128)
-    (local.set $ic1 (v128.load offset=0 (local.get $off)))
-    (local.set $ic2 (v128.load offset=16 (local.get $off)))
-    (local.set $a2 (v128.load offset=48 (local.get $off)))
+  ;; Step one 4-channel TPT-SVF quad purely in registers, returning (v1, newIc1, newIc2).
+  (func $stepSvf4v (param $ic1 v128) (param $ic2 v128) (param $a1 v128) (param $a2 v128) (param $a3 v128) (param $x v128) (result v128 v128 v128)
+    (local $v3 v128) (local $v1 v128) (local $v2 v128) (local $two v128)
     (local.set $v3 (f32x4.sub (local.get $x) (local.get $ic2)))
-    (local.set $v1
-      (f32x4.add
-        (f32x4.mul (v128.load offset=32 (local.get $off)) (local.get $ic1))
-        (f32x4.mul (local.get $a2) (local.get $v3))))
-    (local.set $v2
-      (f32x4.add
-        (local.get $ic2)
-        (f32x4.add
-          (f32x4.mul (local.get $a2) (local.get $ic1))
-          (f32x4.mul (v128.load offset=64 (local.get $off)) (local.get $v3)))))
+    (local.set $v1 (f32x4.add (f32x4.mul (local.get $a1) (local.get $ic1)) (f32x4.mul (local.get $a2) (local.get $v3))))
+    (local.set $v2 (f32x4.add (local.get $ic2) (f32x4.add (f32x4.mul (local.get $a2) (local.get $ic1)) (f32x4.mul (local.get $a3) (local.get $v3)))))
     (local.set $two (f32x4.splat (f32.const 2.0)))
-    (v128.store offset=0 (local.get $off) (f32x4.sub (f32x4.mul (local.get $two) (local.get $v1)) (local.get $ic1)))
-    (v128.store offset=16 (local.get $off) (f32x4.sub (f32x4.mul (local.get $two) (local.get $v2)) (local.get $ic2)))
+    (local.get $v1)
+    (f32x4.sub (f32x4.mul (local.get $two) (local.get $v1)) (local.get $ic1))
+    (f32x4.sub (f32x4.mul (local.get $two) (local.get $v2)) (local.get $ic2))
+  )
+
+  ;; Step one 4-channel TPT-SVF quad at memory offset $off, returning bandpass output v1 (f32x4).
+  (func $stepSvf4 (param $off i32) (param $x v128) (result v128)
+    (local $v1 v128) (local $nic1 v128) (local $nic2 v128)
+    (call $stepSvf4v
+      (v128.load offset=0 (local.get $off))
+      (v128.load offset=16 (local.get $off))
+      (v128.load offset=32 (local.get $off))
+      (v128.load offset=48 (local.get $off))
+      (v128.load offset=64 (local.get $off))
+      (local.get $x))
+    (local.set $nic2)
+    (local.set $nic1)
+    (local.set $v1)
+    (v128.store offset=0 (local.get $off) (local.get $nic1))
+    (v128.store offset=16 (local.get $off) (local.get $nic2))
     (local.get $v1)
   )
 
@@ -178,17 +184,20 @@
     (local.set $age4 (v128.load (i32.const 656)))
     (local.set $atkLen4 (v128.load (i32.const 672)))
     (local.set $atkMask (i32x4.lt_s (local.get $age4) (local.get $atkLen4)))
-    (local.set $atkArg
-      (f32x4.add
-        (f32x4.div
-          (f32x4.mul (f32x4.splat (f32.const 3.1415927)) (f32x4.convert_i32x4_s (local.get $age4)))
-          (f32x4.max (f32x4.splat (f32.const 1.0)) (f32x4.convert_i32x4_s (local.get $atkLen4))))
-        (f32x4.splat (f32.const 1.5707964))))
     (local.set $atk4
-      (v128.bitselect
-        (f32x4.sub (f32x4.splat (f32.const 0.5)) (f32x4.mul (f32x4.splat (f32.const 0.5)) (call $sin4_rad (local.get $atkArg))))
-        (f32x4.splat (f32.const 1.0))
-        (local.get $atkMask)))
+      (if (result v128) (v128.any_true (local.get $atkMask))
+        (then
+          (local.set $atkArg
+            (f32x4.add
+              (f32x4.div
+                (f32x4.mul (f32x4.splat (f32.const 3.1415927)) (f32x4.convert_i32x4_s (local.get $age4)))
+                (f32x4.max (f32x4.splat (f32.const 1.0)) (f32x4.convert_i32x4_s (local.get $atkLen4))))
+              (f32x4.splat (f32.const 1.5707964))))
+          (v128.bitselect
+            (f32x4.sub (f32x4.splat (f32.const 0.5)) (f32x4.mul (f32x4.splat (f32.const 0.5)) (call $sin4_rad (local.get $atkArg))))
+            (f32x4.splat (f32.const 1.0))
+            (local.get $atkMask)))
+        (else (f32x4.splat (f32.const 1.0)))))
     (v128.store (i32.const 656) (i32x4.sub (local.get $age4) (local.get $act4))) ;; act4 is -1 for active -> age + 1
 
     (local.set $freq4 (v128.load (i32.const 720)))
@@ -262,17 +271,20 @@
     (call $hsum4 (f32x4.mul (local.get $sig4) (v128.load (i32.const 944))))
   )
 
-  (func (export "renderDryBlock") (param $frames i32)
+  (func (export "renderDryBlock") (param $frames i32) (param $startFrame i32)
     (local $flags i32) (local $mono i32) (local $hasRight i32) (local $reverbActive i32)
     (local $rimActive i32) (local $hissActive i32) (local $folActive i32) (local $wfActive i32)
     (local $craftActive i32) (local $chLoop i32) (local $drLoop i32)
-    (local $needRng0 i32) (local $needRng1 i32) (local $needRng2 i32)
-    (local $i i32) (local $off i32)
+    (local $needRng0 i32) (local $needRng1 i32) (local $needRng2 i32) (local $needQuad2 i32)
+    (local $i i32) (local $end i32) (local $off i32)
+    (local $ic1_0 v128) (local $ic2_0 v128) (local $a1_0 v128) (local $a2_0 v128) (local $a3_0 v128)
+    (local $ic1_1 v128) (local $ic2_1 v128) (local $a1_1 v128) (local $a2_1 v128) (local $a3_1 v128)
+    (local $ic1_2 v128) (local $ic2_2 v128) (local $a1_2 v128) (local $a2_2 v128) (local $a3_2 v128)
     (local $k4 v128) (local $twoPi4 v128) (local $sqrtHalf f32)
     (local $gain0 v128) (local $tgt0 v128) (local $gain1 v128) (local $tgt1 v128)
     (local $gain2 v128) (local $tgt2 v128) (local $gain3 v128) (local $tgt3 v128)
     (local $rng0 v128) (local $rng1 v128) (local $rng2 v128)
-    (local $lfo4 v128) (local $lfoFol4 v128)
+    (local $lfo4 v128) (local $lfoFol4 v128) (local $lfoMix1 v128) (local $scaled4 v128) (local $sPair v128)
     (local $lpL f32) (local $lpR f32) (local $dayAlpha f32) (local $dayG f32)
     (local $dryL f32) (local $dryR f32) (local $baseL f32) (local $baseR f32)
     (local $n0 v128) (local $n1 v128) (local $n2 v128) (local $in4 v128) (local $out4 v128)
@@ -282,8 +294,12 @@
     (local $cL f32) (local $cR f32) (local $subAir f32) (local $cm f32)
     (local $chL f32) (local $chR f32) (local $drL f32) (local $drR f32) (local $m f32)
 
+    (local.set $i (local.get $startFrame))
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (local.set $i (i32.const 0))))
+    (if (i32.ge_s (local.get $i) (i32.const 4096)) (then (return)))
     (if (i32.le_s (local.get $frames) (i32.const 0)) (then (return)))
-    (if (i32.gt_s (local.get $frames) (i32.const 4096)) (then (local.set $frames (i32.const 4096))))
+    (local.set $end (i32.add (local.get $i) (local.get $frames)))
+    (if (i32.gt_s (local.get $end) (i32.const 4096)) (then (local.set $end (i32.const 4096))))
 
     (local.set $flags (i32.load (i32.const 0)))
     (local.set $mono (i32.and (local.get $flags) (i32.const 1)))
@@ -300,6 +316,29 @@
     (local.set $needRng0 (i32.or (local.get $rimActive) (local.get $wfActive)))
     (local.set $needRng1 (i32.or (local.get $hissActive) (local.get $folActive)))
     (local.set $needRng2 (local.get $craftActive))
+    (local.set $needQuad2 (i32.or (local.get $wfActive) (local.get $craftActive)))
+
+    (if (local.get $needRng0)
+      (then
+        (local.set $ic1_0 (v128.load offset=256 (i32.const 0)))
+        (local.set $ic2_0 (v128.load offset=272 (i32.const 0)))
+        (local.set $a1_0 (v128.load offset=288 (i32.const 0)))
+        (local.set $a2_0 (v128.load offset=304 (i32.const 0)))
+        (local.set $a3_0 (v128.load offset=320 (i32.const 0)))))
+    (if (local.get $needRng1)
+      (then
+        (local.set $ic1_1 (v128.load offset=336 (i32.const 0)))
+        (local.set $ic2_1 (v128.load offset=352 (i32.const 0)))
+        (local.set $a1_1 (v128.load offset=368 (i32.const 0)))
+        (local.set $a2_1 (v128.load offset=384 (i32.const 0)))
+        (local.set $a3_1 (v128.load offset=400 (i32.const 0)))))
+    (if (local.get $needQuad2)
+      (then
+        (local.set $ic1_2 (v128.load offset=416 (i32.const 0)))
+        (local.set $ic2_2 (v128.load offset=432 (i32.const 0)))
+        (local.set $a1_2 (v128.load offset=448 (i32.const 0)))
+        (local.set $a2_2 (v128.load offset=464 (i32.const 0)))
+        (local.set $a3_2 (v128.load offset=480 (i32.const 0)))))
 
     (local.set $lfo4 (v128.load (i32.const 16)))
     (local.set $lfoFol4 (v128.load (i32.const 32)))
@@ -327,9 +366,22 @@
     (local.set $rng1 (v128.load (i32.const 208)))
     (local.set $rng2 (v128.load (i32.const 224)))
 
-    (local.set $i (i32.const 0))
+    (local.set $lfoMix1 (f32x4.splat (f32.const 0.0)))
+    (if (local.get $hissActive)
+      (then
+        (local.set $lfoMix1
+          (f32x4.replace_lane 0
+            (f32x4.replace_lane 1 (local.get $lfoMix1) (f32.mul (f32x4.extract_lane 2 (local.get $lfo4)) (f32.const 2.2)))
+            (f32.mul (f32x4.extract_lane 1 (local.get $lfo4)) (f32.const 2.2))))))
+    (if (local.get $folActive)
+      (then
+        (local.set $lfoMix1
+          (f32x4.replace_lane 2
+            (f32x4.replace_lane 3 (local.get $lfoMix1) (f32.mul (f32x4.extract_lane 1 (local.get $lfoFol4)) (f32.const 1.65)))
+            (f32.mul (f32x4.extract_lane 0 (local.get $lfoFol4)) (f32.const 1.65))))))
+
     (loop $frameLoop
-      (if (i32.lt_s (local.get $i) (local.get $frames))
+      (if (i32.lt_s (local.get $i) (local.get $end))
         (then
           ;; Smooth all 13 gains in 4 SIMD operations
           (local.set $gain0 (f32x4.add (local.get $gain0) (f32x4.mul (f32x4.sub (local.get $tgt0) (local.get $gain0)) (local.get $k4))))
@@ -370,7 +422,10 @@
                 (f32x4.replace_lane 3
                   (i8x16.shuffle 0 1 2 3 0 1 2 3 4 5 6 7 12 13 14 15 (local.get $n0) (local.get $n0))
                   (f32.mul (f32.const 0.5) (f32.add (f32x4.extract_lane 2 (local.get $n0)) (f32x4.extract_lane 3 (local.get $n0))))))
-              (local.set $out4 (call $stepSvf4 (i32.const 256) (local.get $in4)))
+              (call $stepSvf4v (local.get $ic1_0) (local.get $ic2_0) (local.get $a1_0) (local.get $a2_0) (local.get $a3_0) (local.get $in4))
+              (local.set $ic2_0)
+              (local.set $ic1_0)
+              (local.set $out4)
               (if (local.get $rimActive)
                 (then
                   (local.set $core
@@ -391,11 +446,13 @@
                 (then (local.set $rumble (f32.mul (f32x4.extract_lane 3 (local.get $out4)) (f32.const 1.45)))))))
 
           ;; SVF Quad 2: [wfHighL, wfHighR, craftBandL, craftBandR]
-          (if (i32.or (local.get $wfActive) (local.get $craftActive))
+          (if (local.get $needQuad2)
             (then
-              (local.set $out4
-                (call $stepSvf4 (i32.const 416)
-                  (i8x16.shuffle 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 (local.get $n0) (local.get $n2))))
+              (call $stepSvf4v (local.get $ic1_2) (local.get $ic2_2) (local.get $a1_2) (local.get $a2_2) (local.get $a3_2)
+                (i8x16.shuffle 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 (local.get $n0) (local.get $n2)))
+              (local.set $ic2_2)
+              (local.set $ic1_2)
+              (local.set $out4)
               (if (local.get $wfActive)
                 (then
                   (local.set $spL (f32.mul (f32x4.extract_lane 0 (local.get $out4)) (f32.const 0.95)))
@@ -436,33 +493,28 @@
           ;; SVF Quad 1: [hissL, hissR, folL, folR]
           (if (local.get $needRng1)
             (then
-              (local.set $out4 (call $stepSvf4 (i32.const 336) (local.get $n1)))
-              (if (local.get $hissActive)
+              (call $stepSvf4v (local.get $ic1_1) (local.get $ic2_1) (local.get $a1_1) (local.get $a2_1) (local.get $a3_1) (local.get $n1))
+              (local.set $ic2_1)
+              (local.set $ic1_1)
+              (local.set $out4)
+              (local.set $scaled4
+                (f32x4.mul
+                  (local.get $out4)
+                  (f32x4.mul
+                    (local.get $lfoMix1)
+                    (i8x16.shuffle 8 9 10 11 8 9 10 11 12 13 14 15 12 13 14 15 (local.get $gain0) (local.get $gain0)))))
+              (if (local.get $mono)
                 (then
-                  (local.set $cL (f32.mul (f32x4.extract_lane 0 (local.get $out4)) (f32x4.extract_lane 1 (local.get $lfo4))))
-                  (local.set $cR (f32.mul (f32x4.extract_lane 1 (local.get $out4)) (f32x4.extract_lane 2 (local.get $lfo4))))
-                  (local.set $wm (f32.mul (f32x4.extract_lane 2 (local.get $gain0)) (f32.const 2.2)))
-                  (if (local.get $mono)
-                    (then
-                      (local.set $cm (f32.mul (f32.mul (f32.add (local.get $cL) (local.get $cR)) (local.get $sqrtHalf)) (local.get $wm)))
-                      (local.set $dryL (f32.add (local.get $dryL) (local.get $cm)))
-                      (local.set $dryR (f32.add (local.get $dryR) (local.get $cm))))
-                    (else
-                      (local.set $dryL (f32.add (local.get $dryL) (f32.mul (local.get $cL) (local.get $wm))))
-                      (local.set $dryR (f32.add (local.get $dryR) (f32.mul (local.get $cR) (local.get $wm))))))))
-              (if (local.get $folActive)
-                (then
-                  (local.set $cL (f32.mul (f32x4.extract_lane 2 (local.get $out4)) (f32x4.extract_lane 0 (local.get $lfoFol4))))
-                  (local.set $cR (f32.mul (f32x4.extract_lane 3 (local.get $out4)) (f32x4.extract_lane 1 (local.get $lfoFol4))))
-                  (local.set $wm (f32.mul (f32x4.extract_lane 3 (local.get $gain0)) (f32.const 1.65)))
-                  (if (local.get $mono)
-                    (then
-                      (local.set $cm (f32.mul (f32.mul (f32.add (local.get $cL) (local.get $cR)) (local.get $sqrtHalf)) (local.get $wm)))
-                      (local.set $dryL (f32.add (local.get $dryL) (local.get $cm)))
-                      (local.set $dryR (f32.add (local.get $dryR) (local.get $cm))))
-                    (else
-                      (local.set $dryL (f32.add (local.get $dryL) (f32.mul (local.get $cL) (local.get $wm))))
-                      (local.set $dryR (f32.add (local.get $dryR) (f32.mul (local.get $cR) (local.get $wm))))))))))
+                  (local.set $cm (f32.mul (call $hsum4 (local.get $scaled4)) (local.get $sqrtHalf)))
+                  (local.set $dryL (f32.add (local.get $dryL) (local.get $cm)))
+                  (local.set $dryR (f32.add (local.get $dryR) (local.get $cm))))
+                (else
+                  (local.set $sPair
+                    (f32x4.add
+                      (local.get $scaled4)
+                      (i8x16.shuffle 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 (local.get $scaled4) (local.get $scaled4))))
+                  (local.set $dryL (f32.add (local.get $dryL) (f32x4.extract_lane 0 (local.get $sPair))))
+                  (local.set $dryR (f32.add (local.get $dryR) (f32x4.extract_lane 1 (local.get $sPair))))))))
 
           ;; Chorus 4-slot SIMD grain pool
           (if (local.get $chLoop)
@@ -523,10 +575,21 @@
     (v128.store (i32.const 208) (local.get $rng1))
     (v128.store (i32.const 224) (local.get $rng2))
 
-    (if (local.get $needRng0) (then (call $flushSvfQuad (i32.const 256))))
-    (if (local.get $needRng1) (then (call $flushSvfQuad (i32.const 336))))
-    (if (i32.or (local.get $wfActive) (local.get $craftActive))
-      (then (call $flushSvfQuad (i32.const 416))))
+    (if (local.get $needRng0)
+      (then
+        (v128.store offset=256 (i32.const 0) (local.get $ic1_0))
+        (v128.store offset=272 (i32.const 0) (local.get $ic2_0))
+        (call $flushSvfQuad (i32.const 256))))
+    (if (local.get $needRng1)
+      (then
+        (v128.store offset=336 (i32.const 0) (local.get $ic1_1))
+        (v128.store offset=352 (i32.const 0) (local.get $ic2_1))
+        (call $flushSvfQuad (i32.const 336))))
+    (if (local.get $needQuad2)
+      (then
+        (v128.store offset=416 (i32.const 0) (local.get $ic1_2))
+        (v128.store offset=432 (i32.const 0) (local.get $ic2_2))
+        (call $flushSvfQuad (i32.const 416))))
     (if (local.get $craftActive) (then (call $flushSvfQuad (i32.const 496))))
   )
 )

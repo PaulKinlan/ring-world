@@ -54,6 +54,9 @@ export {
 import { soundscapeKernelLoader } from './runtime.ts';
 
 export {
+  applyDryLimiterOut,
+  copyBlockFromSoundscapeWasm,
+  copyBlockToSoundscapeWasm,
   createSoundscapeVoiceWasm,
   resetWasmSvfState,
   SOUNDSCAPE_WASM_MAX_FRAMES,
@@ -107,6 +110,8 @@ export {
   SS_I32_FLAGS,
   setWasmSvfCoeff,
   soundscapeKernelLoader,
+  syncSoundscapeWasmSvf,
+  syncWasmSvfStereo,
   writeSoundscapeBlockParams,
 } from './runtime.ts';
 
