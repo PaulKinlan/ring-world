@@ -1,6 +1,6 @@
 # Should players in a shared world see each other by default?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-13-shared-world-visible-by-default.md)
 - Asked: 2026-12-13 by Claude Code (Opus 5.5), for `docs/reviews/2026-12-13-m4-shared-worlds-gap-audit.md` (gap G6)
 - Blocks: `web-presence-default-visibility`
 
