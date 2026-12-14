@@ -1,6 +1,8 @@
 // Kept URL query extra appending split from `instant-class-switch/transform.ts` so `app.ts`
 // never pulls hot-swap ring geometry (`world.ts`) into its own split helper chunk (#5374).
 
+import { canonicalOneillPresetId } from '../oneill-cylinder/preset-id.ts';
+
 function stripAsciiControls(s: string): string {
   let out = '';
   for (let i = 0; i < s.length; i++) {
@@ -15,13 +17,14 @@ function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
 }
 
 export interface KeptQueryParams {
+  readonly cylinder?: string | null | undefined;
   readonly telemetry?: string | null | undefined;
   readonly quality?: string | null | undefined;
   readonly tour?: boolean | undefined;
   readonly hash?: string | undefined;
 }
 
-/** Appends preserved `telemetry`, `q`, `tour`, and hash state onto a formatted address URL. */
+/** Appends preserved `cylinder`, `telemetry`, `q`, `tour`, and hash state onto a formatted address URL. */
 export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): string {
   const safeUrl = typeof url === 'string' ? url : '';
   const safeKept: Record<string, unknown> =
@@ -32,7 +35,11 @@ export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): 
   const quality = ownProp<unknown>(safeKept, 'quality');
   const tour = ownProp<unknown>(safeKept, 'tour');
   const hashVal = ownProp<unknown>(safeKept, 'hash');
+  const raw = ownProp<unknown>(safeKept, 'cylinder');
+  const id = typeof raw === 'string' ? raw.trim().toLowerCase() : undefined;
+  const cylinder = id === 'open' ? id : canonicalOneillPresetId(id);
   const extras: string[] = [];
+  if (cylinder) extras.push(`cylinder=${cylinder}`);
   if (telemetry === 'off' || telemetry === 'on') {
     extras.push(`telemetry=${telemetry}`);
   }

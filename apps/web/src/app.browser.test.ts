@@ -153,7 +153,8 @@ describe('startApp', () => {
       '?flags=oneill-cylinder,cylinder-light-sources&cylinder=banded-cylinder&t=0.5',
     );
     expect(await a.started).toBe(true);
-    const synced = '/r/glasshouse?t=0.5&flags=cylinder-light-sources,oneill-cylinder&cylinder=banded-cylinder';
+    const synced =
+      '/r/glasshouse?t=0.5&flags=cylinder-light-sources,oneill-cylinder&cylinder=banded-cylinder';
     expect(e.urls[0]).toBe(synced);
     a.setQuality('low');
     expect(e.urls.at(-1)).toBe(`${synced}&q=low`);
