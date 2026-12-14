@@ -485,3 +485,88 @@ export async function acquireBrowserSlot(options: AcquireSlotOptions = {}): Prom
     await sleep(Math.min(MAX_TIMEOUT_MS, pollIntervalMs + jitter));
   }
 }
+
+export interface RefCountedSlotEntry {
+  lease: SlotLease | null;
+  pending: Promise<SlotLease> | null;
+  refs: number;
+  abortChecks: Set<() => boolean>;
+}
+
+/**
+ * Shares one cross-process `SlotLease` across concurrent callers inside the same process using
+ * reference counting, preventing self-deadlock while releasing once the final caller closes.
+ */
+export async function acquireRefCountedSlot(
+  registry: Map<string, RefCountedSlotEntry>,
+  key: string,
+  acquire: (shouldAbort: () => boolean) => Promise<SlotLease>,
+  shouldAbort?: () => boolean,
+): Promise<SlotLease> {
+  const check = typeof shouldAbort === 'function' ? shouldAbort : () => false;
+
+  let entry = registry.get(key);
+  if (!entry) {
+    entry = { lease: null, pending: null, refs: 0, abortChecks: new Set() };
+    registry.set(key, entry);
+  }
+  const activeEntry = entry;
+  activeEntry.refs++;
+  activeEntry.abortChecks.add(check);
+
+  if (!activeEntry.lease && !activeEntry.pending) {
+    activeEntry.pending = acquire(
+      () =>
+        activeEntry.abortChecks.size > 0 &&
+        Array.from(activeEntry.abortChecks).every((predicate) => {
+          try {
+            return Boolean(predicate());
+          } catch {
+            return false;
+          }
+        }),
+    );
+  }
+  const pendingPromise = activeEntry.pending;
+
+  let lease: SlotLease;
+  try {
+    lease = activeEntry.lease ?? (await (pendingPromise as Promise<SlotLease>));
+    if (registry.get(key) === activeEntry) {
+      activeEntry.lease = lease;
+      if (activeEntry.pending === pendingPromise) {
+        activeEntry.pending = null;
+      }
+    }
+  } catch (error) {
+    activeEntry.abortChecks.delete(check);
+    if (activeEntry.pending === pendingPromise) {
+      activeEntry.pending = null;
+    }
+    activeEntry.refs--;
+    if (activeEntry.refs === 0 && registry.get(key) === activeEntry) {
+      registry.delete(key);
+    }
+    throw error;
+  } finally {
+    activeEntry.abortChecks.delete(check);
+  }
+
+  let released = false;
+  return {
+    slot: lease.slot,
+    lockPath: lease.lockPath,
+    token: lease.token,
+    release() {
+      if (released) return;
+      released = true;
+      activeEntry.refs--;
+      if (activeEntry.refs <= 0) {
+        if (registry.get(key) === activeEntry) {
+          registry.delete(key);
+        }
+        lease.release();
+      }
+    },
+  };
+}

@@ -4,6 +4,7 @@ import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withGvsStoreAccess } from '../gvs-install.ts';
 import {
   captureOutputManifest,
   computeTaskHash,
@@ -433,25 +434,56 @@ export async function runDag(options: RunDagOptions): Promise<RunDagSummary> {
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const root = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
-  const parsed = parseDagCliArgs(process.argv.slice(2), process.env);
+/** Runs the DAG CLI entrypoint while holding a shared GVS reader lease (#6206). */
+export async function runDagCli(
+  argv: readonly string[],
+  env: Record<string, string | undefined> = process.env,
+  root: string = join(dirname(fileURLToPath(import.meta.url)), '../../../..'),
+  executeDag: typeof runDag = runDag,
+): Promise<number> {
+  const parsed = parseDagCliArgs(argv, env);
   if (parsed.tasks.length === 0) {
     console.error(
       'usage: dag/runner.ts run <tasks...> [--affected] [--filter=...] [--concurrency=N]',
     );
-    process.exit(2);
+    return 2;
   }
-  void runDag({
-    root,
-    tasks: parsed.tasks,
-    filters: parsed.filters,
-    affected: parsed.affected,
-    continueOnError: parsed.continueOnError,
-    force: parsed.force,
-    concurrency: parsed.concurrency,
-    outputLogs: parsed.outputLogs,
-    cacheDir: parsed.cacheDir,
-    baseRef: parsed.baseRef,
-  }).then((res) => process.exit(res.ok ? 0 : 1));
+  let aborted = false;
+  const onAbort = () => {
+    aborted = true;
+  };
+  process.once('SIGINT', onAbort);
+  process.once('SIGTERM', onAbort);
+  try {
+    const res = await withGvsStoreAccess(
+      'read',
+      {
+        env,
+        shouldAbort: () => aborted,
+        onWait: () => console.error('  [gvs-lock] waiting for active worktree pnpm install...'),
+      },
+      (gvsEnv) =>
+        executeDag({
+          root,
+          tasks: parsed.tasks,
+          filters: parsed.filters,
+          affected: parsed.affected,
+          continueOnError: parsed.continueOnError,
+          force: parsed.force,
+          concurrency: parsed.concurrency,
+          outputLogs: parsed.outputLogs,
+          cacheDir: parsed.cacheDir,
+          baseRef: parsed.baseRef,
+          env: { ...env, ...gvsEnv },
+        }),
+    );
+    return res.ok ? 0 : 1;
+  } finally {
+    process.off('SIGINT', onAbort);
+    process.off('SIGTERM', onAbort);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void runDagCli(process.argv.slice(2), process.env).then((code) => process.exit(code));
 }
