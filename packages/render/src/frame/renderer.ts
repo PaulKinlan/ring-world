@@ -581,15 +581,21 @@ export class Renderer {
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
   resize(width: number, height: number, dpr: number): void {
+    if (this.#destroyed) return;
     if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(dpr)) return;
     if (width <= 0 || height <= 0 || dpr <= 0) return;
     const rawMax = this.#gpu?.device.limits.maxTextureDimension2D ?? 8192;
     const max = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 8192;
     const rawW = Math.round(width * dpr);
     const rawH = Math.round(height * dpr);
-    this.#width = Math.max(1, Math.min(max, Number.isFinite(rawW) ? rawW : max));
-    this.#height = Math.max(1, Math.min(max, Number.isFinite(rawH) ? rawH : max));
-    this.#out?.resize(this.#width, this.#height);
+    const nextW = Math.max(1, Math.min(max, Number.isFinite(rawW) ? rawW : max));
+    const nextH = Math.max(1, Math.min(max, Number.isFinite(rawH) ? rawH : max));
+    const out = this.#out;
+    const sameOut = !out || (out.width === nextW && out.height === nextH);
+    if (nextW === this.#width && nextH === this.#height && sameOut) return;
+    this.#width = nextW;
+    this.#height = nextH;
+    out?.resize(nextW, nextH);
   }
 
   /** Adds a hook that runs on the canvas after the tone map. Returns its remover. */
@@ -709,7 +715,8 @@ export class Renderer {
     const uniforms = this.#uniformBuffer;
     const toneMap = this.#toneMap;
     const timer = this.#timer;
-    if (!gpu || !out || !uniforms || !toneMap || !timer || this.#encoding) return;
+    if (this.#destroyed || !gpu || !out || !uniforms || !toneMap || !timer || this.#encoding)
+      return;
     // A lost device turns every command buffer invalid: encode/submit nothing until recovery (#5163).
     if (this.#lostDevice === gpu.device) return;
     // Frame boundary: the one place the canvas may change range. The M1 fallback tone map
@@ -719,6 +726,9 @@ export class Renderer {
         this.#wantedRange === 'extended' && this.#postPassIndex >= 0 ? 'extended' : 'standard';
       if (out.requestedRange !== range) out.setOutputRange(range);
     }
+    const frameTexture =
+      typeof out.acquireCurrent === 'function' ? out.acquireCurrent() : out.current();
+    if (!frameTexture) return;
     const device = gpu.device;
     const h = this.#hist;
     obs.frame();
@@ -939,7 +949,7 @@ export class Renderer {
           toneMap,
           passEncoder,
           ctx,
-          out.current(),
+          frameTexture,
           out.format === this.#format,
           this.#hooks,
           runHooks,
@@ -1014,7 +1024,7 @@ export class Renderer {
           coalescer.setEligible(coalesceHere);
           ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
           if (i === postIdx) {
-            beginPostPassContext(ctx, out.current(), hasPostOverlay, this.#hooks);
+            beginPostPassContext(ctx, frameTexture, hasPostOverlay, this.#hooks);
           } else {
             if (!postEncoded && postIdx < 0 && p.order > PASS_ORDER.post) {
               timer.beginSegment(passes.length);
