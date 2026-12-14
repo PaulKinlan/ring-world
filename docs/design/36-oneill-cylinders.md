@@ -98,5 +98,19 @@ optional query parameters in canonical override order (`class`, `radius`, `width
    | laptop | 0.15 ms | 0.1 ms | 0.2 ms | frame headroom |
    | hero | 0.2 ms | 0.15 ms | 0.4 ms | `clouds` (1.4 -> 1.0 ms) |
 
-   Provisional until measured on real GPUs (task `cylinder-gpu-measure`); both cylinder flags stay
-   off by default until they hold.
+   Measured on Apple Metal 3 (`chrome 159.0.8154.6`, headless unquantized WebGPU timestamps;
+   full per-view tables in `../log/2026-12-14-perf-5945-cylinder-gpu-measure.md`) across
+   `banded-cylinder` and `deep-cylinder` at axial, far-land, and end-cap views (`18/18` scenes,
+   `0` errors):
+
+   - **Total GPU frame (`FRAME_BUDGET_MS`):** passes on both tiers (`3.34–5.02 ms` p50 /
+     `3.59–6.03 ms` p95 on `laptop` `1920x1080` `q=low` vs `8.0 ms` budget, settled dynres
+     `1440x810`; `4.79–7.11 ms` p50 / `5.60–10.28 ms` p95 on `hero` `2560x1440` `q=high` vs
+     `12.0 ms` budget).
+   - **Per-pass budget misses (`cylinderFrameGpuBudgetsMs`):** `resolveAndPost` (`gpu.resolve +
+     gpu.post`: `1.32–1.33 ms` laptop vs `0.70 ms`, `1.12–1.90 ms` hero vs `0.60 ms`, `#6261`),
+     `hifi-sky` (`0.62–1.21 ms` laptop vs `0.50 ms`, `2.11–3.33 ms` hero vs `0.60 ms`) and
+     `deep-hero-farland` `atmo-hifi-apply + clouds` (`2.11 ms` p50 vs `1.90 ms` combined, `#6262`),
+     plus axial `terrain` (`2.31 ms` laptop vs `1.80 ms`, `2.39–3.38 ms` hero vs `2.20 ms`) and
+     axial `prepass` (`0.44–0.53 ms` laptop / `0.49–0.68 ms` hero vs `0.40 ms`, `#6263`). Both
+     cylinder flags stay off by default until `#6261`, `#6262`, and `#6263` are fixed.
