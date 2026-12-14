@@ -3,8 +3,24 @@
 - **Issue:** #6139 (`bug`, `size-M`, `found`)
 - **Branch:** `antigravity/fix-6139-shared-world-store-bridge`
 
-## Goal
-Connect `createSharedWorldStoreBridge` in `apps/web/src/shared-world/boot.ts` (`store-bridge.ts`) to the real gameplay logs/stores so remote shared-world ops apply live, and dispose cleanly on teardown and ring switch with zero leaks.
+## Root Cause & Changes
 
-## Work in Progress
-- Claimed `#6139`, branched from `origin/main`, auditing `apps/web/src/shared-world/boot.ts`, `store-bridge.ts`, and callers.
+`apps/web/src/shared-world/boot.ts` (`attachSharedWorldSync`) previously created and started `SharedWorldSyncClient` without attaching `createSharedWorldStoreBridge`, leaving remote ops delivered via `onRemoteOp` with no live gameplay log/store subscriber on `/w/`.
+
+1. **Wired `createSharedWorldStoreBridge` in `apps/web/src/shared-world/boot.ts`:**
+   - Instantiates/accepts real `RingCairnLog` + `CairnStore`, `RingEchoStoneLog` + `EchoStoneStore`, and `RingMarkingLog` + `WorldMarkingStore` (`createCairnStore`, `createEchoStoneStore`, `createWorldMarkingStore`).
+   - Hydrates per-ring snapshots asynchronously from owned stores (`hydrateDomain`, guarded by generation token `loadGen`) and buffers/replays any remote ops that arrive while `store.load(...)` is in flight so pre-existing local records are never overwritten.
+   - Attaches `createSharedWorldStoreBridge` **before** `client.setPosition(...)` and `client.start()`, exposing `controller.bridge`, `controller.ready`, `controller.logs()`, and forwarding `onApplied` plus `SHARED_WORLD_OP_APPLIED_EVENT` (`arcward:shared-world-op-applied`).
+   - Disposes the active bridge and flushes stores cleanly on `app.onRingChange` before re-creating per-ring logs and mounting a fresh bridge for the new ring (before `client.setRing(...)` / `client.setPosition(...)`), and disposes the bridge + stops the client + flushes/disposes owned stores cleanly on `controller.stop()` (flushing without disposing caller-injected stores).
+2. **Hardened `apps/web/src/shared-world/store-bridge.ts`:**
+   - Rejected cross-ring remote ops (`remote.ringKey !== log.ringKey`) in `applyRemoteOpToCairnLog`, `applyRemoteOpToEchoStoneLog`, and `applyRemoteOpToMarkingLog`.
+   - Made `bridge.stop()` idempotent and guarded post-`stop()` callbacks (`onRemoteOp`, `onOpAck`, `onOpRejected`) and optimistic pushes (`pushCairnOp`, `pushEchoStoneOp`, `pushMarkingOp`, returning `false` cleanly).
+3. **Integration Tests (`apps/web/src/shared-world/shared-world.test.ts`):**
+   - Added end-to-end test covering automatic `/w/` sync delivery into real `RingCairnLog` / `RingEchoStoneLog` / `RingMarkingLog` & stores, concurrent async `store.load(...)` hydration with in-flight remote op replay, cross-ring `ringKey` rejection, bridge disposal & ring-switch isolation on `onRingChange`, and post-`stop()` zero-leak teardown.
+
+## Verification
+
+- `pnpm --filter @arcward/web typecheck` (`tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json`) — passed (`0` errors).
+- `pnpm --filter @arcward/web lint` (`biome check .`, `1,737` files) — passed (`0` errors, `0` warnings).
+- `pnpm --filter @arcward/web exec vitest run --project node src/shared-world/ src/flags/defer-slice-2c.test.ts src/skeleton/bundle-diet.test.ts src/share/` — `8/8` test files (`69/69` tests) passed cleanly.
+- `env -u CI pnpm check --strict --browser=none` — verifying on final commit.
