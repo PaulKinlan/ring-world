@@ -13,7 +13,6 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
-import { jsonHeadersWithRingSpec, RingSpecHeaders } from '../shared-world/ring-spec-header.ts';
 import {
   type EditTarget,
   editReadPath,
@@ -24,6 +23,7 @@ import {
   readFailure,
   regionRefresh,
 } from '../shared-world/region-refresh.ts';
+import { jsonHeadersWithRingSpec, RingSpecHeaders } from '../shared-world/ring-spec-header.ts';
 import { neighborRegionCoords, type SharedWorldRegionCoord } from '../shared-world/types.ts';
 import { keepOp, reportedBuild } from './moderation.ts';
 import {
