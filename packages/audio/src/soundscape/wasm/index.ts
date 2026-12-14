@@ -51,7 +51,67 @@ export {
   fdnSimdLoader,
 };
 
+import { soundscapeKernelLoader } from './runtime.ts';
+
+export {
+  createSoundscapeVoiceWasm,
+  resetWasmSvfState,
+  SOUNDSCAPE_WASM_MAX_FRAMES,
+  type SoundscapeWasmInstance,
+  SS_F32_CH_DECAY,
+  SS_F32_CH_END,
+  SS_F32_CH_ENV,
+  SS_F32_CH_FREQ,
+  SS_F32_CH_GAIN_L,
+  SS_F32_CH_GAIN_R,
+  SS_F32_CH_MOD_PHASE,
+  SS_F32_CH_MOD_RATIO,
+  SS_F32_CH_PHASE,
+  SS_F32_DR_DECAY,
+  SS_F32_DR_END,
+  SS_F32_DR_ENV,
+  SS_F32_DR_FREQ,
+  SS_F32_DR_GAIN_L,
+  SS_F32_DR_GAIN_R,
+  SS_F32_DR_PHASE,
+  SS_F32_FOL4,
+  SS_F32_GAIN0,
+  SS_F32_GAIN1,
+  SS_F32_GAIN2,
+  SS_F32_GAIN3,
+  SS_F32_K,
+  SS_F32_LFO4,
+  SS_F32_LP_L,
+  SS_F32_LP_R,
+  SS_F32_TGT0,
+  SS_F32_TGT1,
+  SS_F32_TGT2,
+  SS_F32_TGT3,
+  SS_F32_TWO_PI_OVER_SR,
+  SS_FLAG_CHORUS,
+  SS_FLAG_CRAFT,
+  SS_FLAG_DRIP,
+  SS_FLAG_FOLIAGE,
+  SS_FLAG_HAS_RIGHT,
+  SS_FLAG_HISS,
+  SS_FLAG_MONO,
+  SS_FLAG_REVERB,
+  SS_FLAG_RIM,
+  SS_FLAG_WF,
+  SS_I32_ACTIVE_CHORUS,
+  SS_I32_ACTIVE_DRIPS,
+  SS_I32_CH_ACTIVE,
+  SS_I32_CH_AGE,
+  SS_I32_CH_ATK_LEN,
+  SS_I32_DR_ACTIVE,
+  SS_I32_FLAGS,
+  setWasmSvfCoeff,
+  soundscapeKernelLoader,
+  writeSoundscapeBlockParams,
+} from './runtime.ts';
+
 let disabledForTest = false;
+let voiceDisabledForTest = false;
 
 /** Instantiates a shared Fixed-Width v128 SIMD FDN instance for `CaveReverb`. */
 export function createCaveReverbFdnInstance(
@@ -80,4 +140,26 @@ export function isCaveReverbWasmActive(): boolean {
 export function getCaveReverbWasmByteLength(): number {
   if (!isCaveReverbWasmActive()) return 0;
   return fdnSimdLoader.getBytes().byteLength;
+}
+
+/** Toggles `SoundscapeVoice` dry-DSP SIMD WASM execution for TS parity tests & benches. */
+export function setSoundscapeVoiceWasmDisabledForTest(disabled: boolean): void {
+  voiceDisabledForTest = disabled;
+}
+
+/** Returns whether `SoundscapeVoice` dry-DSP SIMD WASM execution is disabled via test toggle. */
+export function isSoundscapeVoiceWasmDisabledForTest(): boolean {
+  return voiceDisabledForTest;
+}
+
+/** Returns true when synchronous `soundscape-kernel.wasm` is compiled and enabled. */
+export function isSoundscapeVoiceWasmActive(): boolean {
+  if (voiceDisabledForTest) return false;
+  return soundscapeKernelLoader.getModule() !== null;
+}
+
+/** Returns compiled `soundscape-kernel.wasm` byte length when active, or `0`. */
+export function getSoundscapeVoiceWasmByteLength(): number {
+  if (!isSoundscapeVoiceWasmActive()) return 0;
+  return soundscapeKernelLoader.getBytes().byteLength;
 }

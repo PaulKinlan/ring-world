@@ -5,6 +5,7 @@
 import type { Ground, RingPos } from '@arcward/core';
 import { type CapsuleState, getFootPos } from './capsule.ts';
 import { isFiniteRingPos } from './geom.ts';
+import { invalidateCapsuleSupportCache } from './support-cache.ts';
 
 /**
  * Optional per-world Walk-mode under-terrain safety hook (registered by `digging/system.ts`
@@ -28,9 +29,9 @@ export function enforceWalkUnderTerrainSafety(
   circumferenceM: number,
   walkRecovery: WalkUnderTerrainRecovery | null,
   allowHeightfieldClamp: boolean,
-): void {
+): boolean {
   const foot = getFootPos(capsule, circumferenceM, scratchSafetyFoot);
-  if (!isFiniteRingPos(foot)) return;
+  if (!isFiniteRingPos(foot)) return false;
 
   let recoveryH: number | null = null;
   if (walkRecovery !== null) {
@@ -63,5 +64,8 @@ export function enforceWalkUnderTerrainSafety(
     capsule.groundNormal[0] = 0;
     capsule.groundNormal[1] = 0;
     capsule.groundNormal[2] = 1;
+    invalidateCapsuleSupportCache(capsule);
+    return true;
   }
+  return false;
 }

@@ -10,6 +10,8 @@ const NEEDED = [
   '2026-12-09-shared-edits.sql',
   '2026-12-10-echo-stones.sql',
   '2026-12-13-player-reports.sql',
+  '2026-12-14-world-tombstones.sql',
+  '2026-12-14-echo-removals.sql',
   '2026-12-14-shared-traces.sql',
   '2026-12-14-trace-moderation.sql',
 ];
@@ -46,7 +48,10 @@ export function createReportsD1(): ReportsTestD1 {
         return { results: [], success: true, meta: { changes: Number(info.changes ?? 0) } };
       },
     }) as unknown as D1PreparedStatement;
-  const db = { prepare: (sql: string) => wrap(sql) } as unknown as D1Database;
+  const db = {
+    prepare: (sql: string) => wrap(sql),
+    batch: (statements: D1PreparedStatement[]) => Promise.all(statements.map((s) => s.all())),
+  } as unknown as D1Database;
   return {
     db,
     statements,
