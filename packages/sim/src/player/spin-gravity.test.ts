@@ -271,13 +271,23 @@ describe('rotating-frame spin gravity simulation', () => {
     expect(worldFly.spin.effectiveG).toBeCloseTo(worldFly.spin.gravityG * 0.75, 2);
   });
 
+  it('uses the larger local radius below datum even before the first motion tick', () => {
+    const spec = ringSpecFromName('spin-undercroft', cylinderPresets.islandThree).spec;
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 0, u: 0, h: -100 }, [0, 0]);
+    const ratio = 1 + 100 / spec.radiusM;
+    expect(world.spin.effectiveG).toBeCloseTo(world.spin.gravityG * ratio, 10);
+    setSpin(world, spec.spinMps / 2);
+    expect(world.spin.effectiveG).toBeCloseTo(world.spin.gravityG * ratio, 10);
+  });
+
   it('uses actual spinward flight speed for apparent weight and deflects powered climbs', () => {
     const systems = discoverSystems();
     const base = ringSpecFromName('fly-spin', cylinderPresets.islandThree).spec;
     for (const flags of [['fly'], ['fly', 'traversal-feel']]) {
       const world = createWorld(flags);
       setRing(world, base, { ts0: 0, s: 10, u: 0, h: 200 }, [0, 0]);
-      setPlayerGround(world, createFlatGround(0));
+      setPlayerGround(world, createFlatGround(base.circumferenceM));
       const consumed = { x: 0, y: 0 };
       stepWorld(world, systems, input({ moveY: 1 }), consumed);
       // Map s measures arc on the hull, not on the flyer's smaller orbit.
@@ -291,7 +301,7 @@ describe('rotating-frame spin gravity simulation', () => {
       );
       const rising = createWorld(flags);
       setRing(rising, base, { ts0: 0, s: 10, u: 0, h: 200 }, [0, 0]);
-      setPlayerGround(rising, createFlatGround(0));
+      setPlayerGround(rising, createFlatGround(base.circumferenceM));
       stepWorld(rising, systems, input({ buttons: INPUT_BUTTONS.jump }), consumed);
       const dh = rising.view.pos.h - rising.view.prev.h;
       expect(dh).toBeGreaterThan(0);
