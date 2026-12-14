@@ -175,8 +175,15 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 function hash21(x: number, y: number): number {
-  const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-  return h - Math.floor(h);
+  let p3x = x * 0.1031 - Math.floor(x * 0.1031);
+  let p3y = y * 0.1031 - Math.floor(y * 0.1031);
+  let p3z = p3x;
+  const d = p3x * (p3y + 33.33) + p3y * (p3z + 33.33) + p3z * (p3x + 33.33);
+  p3x += d;
+  p3y += d;
+  p3z += d;
+  const v = (p3x + p3y) * p3z;
+  return v - Math.floor(v);
 }
 
 function valueNoise2(x: number, y: number): number {
@@ -236,11 +243,14 @@ export function evalSurvivalCueMask(
   let frostB = 0;
   if (cold > 0) {
     const shimmer = state.reducedMotion ? 0 : Math.sin(animTime * 1.1) * 0.015;
-    const fx = nx * aspect * 7.5;
-    const fy = ny * 7.5;
-    let n = 0.62 * valueNoise2(fx, fy) + 0.38 * valueNoise2(fx * 2.15 + 3.1, fy * 2.15 - 1.7);
+    const fx = nx * aspect * 11.0;
+    const fy = ny * 11.0;
+    const n0 = valueNoise2(fx, fy);
+    const n1 = valueNoise2(fx * 2.15 + 3.1, fy * 2.15 - 1.7);
+    let n = 0.62 * n0 + 0.38 * n1;
     if (opts.heroMode) {
-      n = n * 0.8 + 0.2 * valueNoise2(fx * 4.5 - 2.3, fy * 4.5 + 4.1);
+      const ridge = 1 - Math.abs(n0 - n1) * 2;
+      n = Math.max(0, Math.min(1, n * 0.82 + ridge * 0.18));
     }
     const reach = 1.02 - cold * 0.56 + shimmer;
     const frostBand = smoothstep(reach - 0.14, reach + 0.16, rim + (n - 0.5) * 0.22);
@@ -254,23 +264,23 @@ export function evalSurvivalCueMask(
 
   let thirstAlpha = 0;
   if (thirst > 0) {
-    const start = 0.94 - thirst * 0.5;
-    const band = smoothstep(start, 1.12, rim);
-    thirstAlpha = Math.min(0.6, band * (0.14 + thirst * 0.46));
+    const start = 0.88 - thirst * 0.46;
+    const band = smoothstep(start, 1.06, rim);
+    thirstAlpha = Math.min(0.72, band * (0.24 + thirst * 0.48));
   }
 
   let airAlpha = 0;
   if (air > 0) {
     // Low-frequency smooth breath modulation (0.35 Hz << 3 Hz WCAG flash limit).
     const breath = state.reducedMotion ? 0 : 0.05 * Math.sin(animTime * 2.2) * air;
-    const start = 0.92 - air * 0.54 + breath;
-    const band = smoothstep(start, 1.1, rim);
-    airAlpha = Math.min(0.72, band * (0.16 + air * 0.56));
+    const start = 0.86 - air * 0.48 + breath;
+    const band = smoothstep(start, 1.04, rim);
+    airAlpha = Math.min(0.78, band * (0.26 + air * 0.52));
   }
 
-  const vigAlpha = Math.min(0.84, 1 - (1 - thirstAlpha) * (1 - airAlpha));
+  const vigAlpha = Math.min(0.88, 1 - (1 - thirstAlpha) * (1 - airAlpha));
   const vigDenom = Math.max(thirstAlpha + airAlpha, 1e-5);
-  const vigR = (0.14 * thirstAlpha + 0.025 * airAlpha) / vigDenom;
+  const vigR = (0.18 * thirstAlpha + 0.02 * airAlpha) / vigDenom;
   const vigG = (0.072 * thirstAlpha + 0.045 * airAlpha) / vigDenom;
   const vigB = (0.022 * thirstAlpha + 0.095 * airAlpha) / vigDenom;
 

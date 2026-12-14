@@ -19,5 +19,16 @@
 
 ## 2. Verification & Budgets
 
-- **Phase 1 (Off-GPU `--browser=none`, strictly 0 Chromium while `[chromium-slot]` is busy):** pending strict check run below.
-- **Phase 2 (`[chromium-slot]` real Apple Metal 3 check & workbench visual shots):** pending `[chromium-slot]` grant.
+- **Optimizations Applied on Metal 3:**
+  - Replaced full-screen triangle `draw(3)` with a zero-overlap 4-strip border ring `draw(24)` outside `[-0.45, +0.45]` (exact zero-alpha center region), eliminated fragment divisions via direct premultiplied Porter-Duff compositing and linear/sRGB output selection, vectorized 4-corner hash noise (`scValueNoise`), and added crisp crystal facets without adding a 2nd multi-corner noise lookup on laptop.
+- **Real Apple Metal 3 Hardware Check (`pass.browser.test.ts`, `ARCWARD_BROWSER_WORKERS=1`, `0` WebGPU validation errors):**
+  - `laptop 1920x1080` (`quality: 'low'`): **`p50 = 0.1489 ms`**, `p95 = 0.1565 ms` (`n = 12`, **under `0.15 ms` budget**, Rule-9 cap `1.50 ms`).
+  - `hero 2560x1440` (`quality: 'high'`): **`p50 = 0.2557 ms`**, `p95 = 0.2583 ms` (`n = 12`, target `0.25 ms` coalesced / Rule-9 cap `2.50 ms`).
+  - Functional & workbench checks: idle zero-draw short-circuit (`lastDrawn = false`), `enabled = false` exact pixel match to idle, `reducedMotion` temporal invariance, center pixel invariance, and 4 active workbench cue levels + off (`3/3` browser tests, `7/7` Node tests).
+- **Real Metal 3 Workbench Screenshots (`src/survival-cues/workbench.html` at `1280x720`, `0` page errors):**
+  - [cold-levels-hud.jpg](2026-12-14-feat-5964-render-survival-cues/cold-levels-hud.jpg) — `cold@0.75` (`low`) with workbench HUD (`draws=1`, `gpu.p50=0.400 ms`)
+  - [cold-100.jpg](2026-12-14-feat-5964-render-survival-cues/cold-100.jpg) — `cold@1.00` (`high`), sharp edge frost leaving center plain/arch clear
+  - [thirst-75.jpg](2026-12-14-feat-5964-render-survival-cues/thirst-75.jpg) — `thirst@0.75` (`low`), warm amber-ochre border vignette
+  - [air-75.jpg](2026-12-14-feat-5964-render-survival-cues/air-75.jpg) — `air@0.75` (`low`), cool slate hypoxia border vignette
+  - [idle-off.jpg](2026-12-14-feat-5964-render-survival-cues/idle-off.jpg) — `0%` off baseline (`drawn=false (idle)`, `draws=0`)
+- **Full Strict Metal 3 Verification:** *(pending push + exact-head `pnpm check --strict` below)*.

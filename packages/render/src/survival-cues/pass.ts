@@ -408,7 +408,7 @@ export class SurvivalCuesPass implements RenderPass {
       applySharedColorViewport(pass, w, h, ctx.width, ctx.height);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, bindGroup);
-      pass.draw(3, 1, 0, 0);
+      pass.draw(24, 1, 0, 0);
     } finally {
       pass.end();
     }

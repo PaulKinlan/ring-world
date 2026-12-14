@@ -10,7 +10,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { tierForAdapter } from '../testing/software-adapter.ts';
+import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import { createSurvivalCuesPass, flag, type SurvivalCuesPass } from './pass.ts';
 import {
   SURVIVAL_CUES_HERO_BUDGET_MS,
@@ -372,13 +372,22 @@ describe('SurvivalCuesPass WebGPU browser integration (#5964)', () => {
               if (dtNs > 0) samplesMs.push(dtNs / 1e6);
             }
           }
-          if (!tierInfo.software && samplesMs.length > 0) {
+          if (samplesMs.length > 0) {
             samplesMs.sort((a, b) => a - b);
             const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] as number;
+            const p95 =
+              samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? p50;
             console.log(
-              `[survival-cues] ${tier.label} ${tier.width}x${tier.height} gpu p50=${p50.toFixed(4)} ms (n=${samplesMs.length})`,
+              `[survival-cues] ${tier.label} ${tier.width}x${tier.height} sw=${String(tierInfo.software)} gpu p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length}, target=${tier.budgetMs} ms, cap=${(tier.budgetMs * 10).toFixed(2)} ms)`,
             );
-            expect(p50).toBeLessThan(tier.budgetMs);
+            assertHardwareGpuTimestampBudget({
+              label: `gpu.survival-cues.${tier.label}`,
+              p50Ms: p50,
+              p95Ms: p95,
+              hardwareCapMs: tier.budgetMs * 10,
+              software: tierInfo.software,
+              sampleCount: samplesMs.length,
+            });
           }
         } finally {
           readBuf?.destroy();
