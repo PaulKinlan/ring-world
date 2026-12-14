@@ -1,5 +1,14 @@
 // Reusable SoA typed buffers and pooled ThermalColumn slots to eliminate per-refresh GC churn (#6090).
+import type { RingPos } from '@arcward/core';
+import { isFiniteRingPos } from '../player/capsule.ts';
 import type { ThermalColumn, ThermalColumnKind } from './types.ts';
+
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!(edge1 > edge0) || !Number.isFinite(x)) return 0;
+  const raw = (x - edge0) / (edge1 - edge0);
+  const t = raw <= 0 ? 0 : Math.min(raw, 1);
+  return t * t * (3 - 2 * t);
+}
 
 export const THERMAL_KIND_SPIRE = 0;
 export const THERMAL_KIND_CASCADE = 1;
@@ -23,7 +32,7 @@ interface SlotKey {
  * Pooled Structure-of-Arrays (SoA) backing buffer paired with pre-allocated mutable
  * `ThermalColumn` slot wrappers so column refreshes reuse memory without heap churn.
  */
-export interface ThermalColumnPool {
+interface ThermalColumnPool {
   slots: ThermalColumn[];
   slotKeys: SlotKey[];
   count: number;
@@ -281,4 +290,155 @@ export function filterPooledThermalColumns<T>(
   }
   target.length = write;
   pool.count = write;
+}
+
+const scratchEvalColPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function evalColumnContribution(
+  colPos: Readonly<RingPos>,
+  radiusM: number,
+  heightM: number,
+  peakLiftMps: number,
+  conditionScale: number,
+  isSpire: boolean,
+  safePos: Readonly<RingPos>,
+  circumferenceM: number,
+  rhoFactor: number,
+  spireAssist: number,
+  deltaS: (from: Readonly<RingPos>, to: Readonly<RingPos>, circumferenceM: number) => number,
+): number {
+  if (
+    !isFiniteRingPos(colPos) ||
+    !Number.isFinite(radiusM) ||
+    !(radiusM > 0) ||
+    !Number.isFinite(heightM) ||
+    !(heightM > 0) ||
+    !Number.isFinite(peakLiftMps) ||
+    !(peakLiftMps > 0) ||
+    !Number.isFinite(conditionScale) ||
+    !(conditionScale > 0)
+  ) {
+    return 0;
+  }
+
+  const zAbove = safePos.h - colPos.h;
+  if (zAbove < -40 || zAbove >= heightM) return 0;
+
+  const ds = deltaS(colPos, safePos, circumferenceM);
+  const du = safePos.u - colPos.u;
+  if (!Number.isFinite(ds) || !Number.isFinite(du)) return 0;
+  const distSq = ds * ds + du * du;
+  const maxR2 = 4 * radiusM * radiusM;
+  let normDistSq: number;
+  if (Number.isFinite(distSq) && Number.isFinite(maxR2) && maxR2 > 0) {
+    if (!(distSq < maxR2)) return 0;
+    normDistSq = distSq / maxR2;
+  } else {
+    const maxR = 2 * radiusM;
+    if (!Number.isFinite(maxR) || !(maxR > 0)) return 0;
+    const ax = Math.abs(ds);
+    const ay = Math.abs(du);
+    const m = Math.max(ax, ay);
+    if (m === 0) {
+      normDistSq = 0;
+    } else {
+      const rx = ds / m;
+      const ry = du / m;
+      const scaled = (m / maxR) * Math.sqrt(rx * rx + ry * ry);
+      if (!(scaled < 1)) return 0;
+      normDistSq = scaled * scaled;
+    }
+  }
+
+  const uR = 1 - normDistSq;
+  const radial = uR * uR * uR;
+  const bottomRamp = smoothstep(-40, 20, zAbove);
+  const topTaper = 1 - smoothstep(heightM * 0.75, heightM, zAbove);
+  const vert = bottomRamp * topTaper;
+  if (!(vert > 0)) return 0;
+
+  const densityScale = isSpire ? Math.max(spireAssist * conditionScale, rhoFactor) : rhoFactor;
+  const contrib = peakLiftMps * conditionScale * radial * vert * densityScale;
+  return Number.isFinite(contrib) ? contrib : 0;
+}
+
+/**
+ * Pure TypeScript fallback column evaluation supporting both trusted pooled SoA buffers
+ * (zero object dereferencing) and arbitrary external `ThermalColumn[]` arrays.
+ */
+export function evaluateThermalColumnsFallback(
+  cols: readonly ThermalColumn[],
+  safePos: Readonly<RingPos>,
+  circumferenceM: number,
+  rhoFactor: number,
+  spireAssist: number,
+  deltaS: (from: Readonly<RingPos>, to: Readonly<RingPos>, circumferenceM: number) => number,
+  outLifts: { spireLift: number; cascadeOnlyLift: number; waterfallLift: number },
+): void {
+  let spireLift = 0;
+  let cascadeOnlyLift = 0;
+  let waterfallLift = 0;
+
+  const trustedPool = getTrustedThermalColumnPool(cols);
+  if (trustedPool) {
+    const count = trustedPool.count;
+    for (let i = 0; i < count; i++) {
+      const kindCode = trustedPool.kindCode[i] ?? THERMAL_KIND_SPIRE;
+      scratchEvalColPos.ts0 = trustedPool.ts0[i] ?? 0;
+      scratchEvalColPos.s = trustedPool.s[i] ?? 0;
+      scratchEvalColPos.u = trustedPool.u[i] ?? 0;
+      scratchEvalColPos.h = trustedPool.h[i] ?? 0;
+      const contrib = evalColumnContribution(
+        scratchEvalColPos,
+        trustedPool.radiusM[i] ?? 0,
+        trustedPool.heightM[i] ?? 0,
+        trustedPool.peakLiftMps[i] ?? 0,
+        trustedPool.conditionScale[i] ?? 0,
+        kindCode === THERMAL_KIND_SPIRE,
+        safePos,
+        circumferenceM,
+        rhoFactor,
+        spireAssist,
+        deltaS,
+      );
+      if (contrib === 0) continue;
+      if (kindCode === THERMAL_KIND_SPIRE) {
+        spireLift += contrib;
+      } else if (kindCode === THERMAL_KIND_CASCADE) {
+        cascadeOnlyLift += contrib;
+      } else {
+        waterfallLift += contrib;
+      }
+    }
+  } else {
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i];
+      if (!col) continue;
+      const contrib = evalColumnContribution(
+        col.pos,
+        col.radiusM,
+        col.heightM,
+        col.peakLiftMps,
+        col.conditionScale,
+        col.kind === 'spire',
+        safePos,
+        circumferenceM,
+        rhoFactor,
+        spireAssist,
+        deltaS,
+      );
+      if (contrib === 0) continue;
+      if (col.kind === 'spire') {
+        spireLift += contrib;
+      } else if (col.kind === 'cascade') {
+        cascadeOnlyLift += contrib;
+      } else {
+        waterfallLift += contrib;
+      }
+    }
+  }
+
+  outLifts.spireLift = spireLift;
+  outLifts.cascadeOnlyLift = cascadeOnlyLift;
+  outLifts.waterfallLift = waterfallLift;
 }

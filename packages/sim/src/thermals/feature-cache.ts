@@ -11,8 +11,8 @@ import { isWithinDist2D, wrapThermalAbsS } from './field.ts';
  * `featureRadiusM = 490 m` across `860 - 490 = 370 m` of travel (`6` consecutive 64 m steps)
  * so both mean `thermals` cost and per-refresh spikes drop together.
  */
-export const THERMAL_FEATURE_WINDOW_RADIUS_M = 860;
-export const MAX_THERMAL_FEATURE_WINDOWS = 16;
+const THERMAL_FEATURE_WINDOW_RADIUS_M = 860;
+const MAX_THERMAL_FEATURE_WINDOWS = 16;
 
 interface CachedFeatureWindow {
   origin: RingPos;
@@ -29,7 +29,7 @@ export interface ThermalFeatureCache {
   ring: RingSpec | null;
   circumferenceM: number;
   widthM: number;
-  seed: number;
+  seed: RingSpec['seed'];
   windows: CachedFeatureWindow[];
   scratchOut: Feature[];
 }
@@ -39,7 +39,7 @@ export function createThermalFeatureCache(): ThermalFeatureCache {
     ring: null,
     circumferenceM: 0,
     widthM: 0,
-    seed: 0,
+    seed: 0n,
     windows: [],
     scratchOut: [],
   };
@@ -49,7 +49,7 @@ export function clearThermalFeatureCache(cache: ThermalFeatureCache): void {
   cache.ring = null;
   cache.circumferenceM = 0;
   cache.widthM = 0;
-  cache.seed = 0;
+  cache.seed = 0n;
   cache.windows.length = 0;
   cache.scratchOut.length = 0;
 }

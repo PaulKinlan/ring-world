@@ -28,9 +28,10 @@ import { EARTH_SCALE_HEIGHT_M } from '../craft/tuning.ts';
 import { isFiniteRingPos, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import {
   beginThermalColumnPool,
+  evaluateThermalColumnsFallback,
   filterPooledThermalColumns,
-  getTrustedThermalColumnPool,
   pushPooledThermalColumn,
+  smoothstep,
   THERMAL_ID_TAG_CASCADE_NEG,
   THERMAL_ID_TAG_CASCADE_POS,
   THERMAL_ID_TAG_SPIRE_PEAK,
@@ -275,12 +276,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function clamp01(v: number): number {
   return clamp(v, 0, 1);
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  if (!(edge1 > edge0) || !Number.isFinite(x)) return 0;
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
 }
 
 function isValidRingGeom(spec: RingSpec | null | undefined): boolean {
@@ -836,73 +831,6 @@ export function collectThermalColumns(
   return target;
 }
 
-function evalColumnContribution(
-  colPos: Readonly<RingPos>,
-  radiusM: number,
-  heightM: number,
-  peakLiftMps: number,
-  conditionScale: number,
-  isSpire: boolean,
-  safePos: Readonly<RingPos>,
-  circumferenceM: number,
-  rhoFactor: number,
-  spireAssist: number,
-): number {
-  if (
-    !isFiniteRingPos(colPos) ||
-    !Number.isFinite(radiusM) ||
-    !(radiusM > 0) ||
-    !Number.isFinite(heightM) ||
-    !(heightM > 0) ||
-    !Number.isFinite(peakLiftMps) ||
-    !(peakLiftMps > 0) ||
-    !Number.isFinite(conditionScale) ||
-    !(conditionScale > 0)
-  ) {
-    return 0;
-  }
-
-  const zAbove = safePos.h - colPos.h;
-  if (zAbove < -40 || zAbove >= heightM) return 0;
-
-  const ds = wrapThermalDeltaS(colPos, safePos, circumferenceM);
-  const du = safePos.u - colPos.u;
-  if (!Number.isFinite(ds) || !Number.isFinite(du)) return 0;
-  const distSq = ds * ds + du * du;
-  const maxR2 = 4 * radiusM * radiusM;
-  let normDistSq: number;
-  if (Number.isFinite(distSq) && Number.isFinite(maxR2) && maxR2 > 0) {
-    if (!(distSq < maxR2)) return 0;
-    normDistSq = distSq / maxR2;
-  } else {
-    const maxR = 2 * radiusM;
-    if (!Number.isFinite(maxR) || !(maxR > 0)) return 0;
-    const ax = Math.abs(ds);
-    const ay = Math.abs(du);
-    const m = Math.max(ax, ay);
-    if (m === 0) {
-      normDistSq = 0;
-    } else {
-      const rx = ds / m;
-      const ry = du / m;
-      const scaled = (m / maxR) * Math.sqrt(rx * rx + ry * ry);
-      if (!(scaled < 1)) return 0;
-      normDistSq = scaled * scaled;
-    }
-  }
-
-  const uR = 1 - normDistSq;
-  const radial = uR * uR * uR;
-  const bottomRamp = smoothstep(-40, 20, zAbove);
-  const topTaper = 1 - smoothstep(heightM * 0.75, heightM, zAbove);
-  const vert = bottomRamp * topTaper;
-  if (!(vert > 0)) return 0;
-
-  const densityScale = isSpire ? Math.max(spireAssist * conditionScale, rhoFactor) : rhoFactor;
-  const contrib = peakLiftMps * conditionScale * radial * vert * densityScale;
-  return Number.isFinite(contrib) ? contrib : 0;
-}
-
 /**
  * Evaluates the complete ring thermal field (terminator + cached spire/cascade/waterfall columns)
  * directly into `out` with zero heap allocations.
@@ -962,75 +890,24 @@ export function evaluateThermalField(
 
   // 2. Columnar thermal contributions (exact float64 deltaPosS across s = 0).
   const rhoFactor = Math.min(1.5, rho);
-  let spireLift = 0;
-  let cascadeOnlyLift = 0;
-  let waterfallLift = 0;
   const cols = Array.isArray(columns) ? columns : [];
 
   const safePos = writeWrappedPos(pos, C, wrappedThermalPos);
   const spireAssist = finiteOr(cfg.spireEmAssistFloor, DEFAULT_THERMAL_TUNING.spireEmAssistFloor);
-  if (evalThermalColumnsWasm(cols, safePos, C, rhoFactor, spireAssist, wasmColsScratch)) {
-    spireLift = wasmColsScratch.spireLift;
-    cascadeOnlyLift = wasmColsScratch.cascadeOnlyLift;
-    waterfallLift = wasmColsScratch.waterfallLift;
-  } else {
-    const trustedPool = getTrustedThermalColumnPool(cols);
-    if (trustedPool) {
-      const count = trustedPool.count;
-      for (let i = 0; i < count; i++) {
-        const kindCode = trustedPool.kindCode[i] ?? THERMAL_KIND_SPIRE;
-        scratchSoaColPos.ts0 = trustedPool.ts0[i] ?? 0;
-        scratchSoaColPos.s = trustedPool.s[i] ?? 0;
-        scratchSoaColPos.u = trustedPool.u[i] ?? 0;
-        scratchSoaColPos.h = trustedPool.h[i] ?? 0;
-        const contrib = evalColumnContribution(
-          scratchSoaColPos,
-          trustedPool.radiusM[i] ?? 0,
-          trustedPool.heightM[i] ?? 0,
-          trustedPool.peakLiftMps[i] ?? 0,
-          trustedPool.conditionScale[i] ?? 0,
-          kindCode === THERMAL_KIND_SPIRE,
-          safePos,
-          C,
-          rhoFactor,
-          spireAssist,
-        );
-        if (contrib === 0) continue;
-        if (kindCode === THERMAL_KIND_SPIRE) {
-          spireLift += contrib;
-        } else if (kindCode === THERMAL_KIND_CASCADE) {
-          cascadeOnlyLift += contrib;
-        } else {
-          waterfallLift += contrib;
-        }
-      }
-    } else {
-      for (let i = 0; i < cols.length; i++) {
-        const col = cols[i];
-        if (!col) continue;
-        const contrib = evalColumnContribution(
-          col.pos,
-          col.radiusM,
-          col.heightM,
-          col.peakLiftMps,
-          col.conditionScale,
-          col.kind === 'spire',
-          safePos,
-          C,
-          rhoFactor,
-          spireAssist,
-        );
-        if (contrib === 0) continue;
-        if (col.kind === 'spire') {
-          spireLift += contrib;
-        } else if (col.kind === 'cascade') {
-          cascadeOnlyLift += contrib;
-        } else {
-          waterfallLift += contrib;
-        }
-      }
-    }
+  if (!evalThermalColumnsWasm(cols, safePos, C, rhoFactor, spireAssist, wasmColsScratch)) {
+    evaluateThermalColumnsFallback(
+      cols,
+      safePos,
+      C,
+      rhoFactor,
+      spireAssist,
+      wrapThermalDeltaS,
+      wasmColsScratch,
+    );
   }
+  const spireLift = wasmColsScratch.spireLift;
+  const cascadeOnlyLift = wasmColsScratch.cascadeOnlyLift;
+  const waterfallLift = wasmColsScratch.waterfallLift;
 
   target.spireLiftMps = Number.isFinite(spireLift) ? spireLift : 0;
   target.cascadeLiftMps = Number.isFinite(cascadeOnlyLift + waterfallLift)
