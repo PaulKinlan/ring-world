@@ -25,11 +25,17 @@ import {
   wrapPlayerAbsS,
   wrapPlayerDeltaS,
 } from './geom.ts';
+import {
+  invalidateCapsuleSupportCache,
+  type StationaryCapsuleOps,
+  stepStationaryGrounded,
+} from './support-cache.ts';
 import { getCapsuleWasmRuntime } from './wasm.ts';
 
 export {
   createFlatGround,
   EYE_HEIGHT_M,
+  invalidateCapsuleSupportCache,
   isFiniteRingPos,
   isValidCircumference,
   RUN_SPEED_MPS,
@@ -151,7 +157,7 @@ function wrapOrSanitise(pos: RingPos, circumferenceM: number): RingPos {
 
 /** Converts a local-frame offset relative to `origin` into a normalised RingPos. */
 export function localToRingPos(
-  origin: RingPos,
+  origin: Readonly<RingPos>,
   localS: number,
   localU: number,
   localH: number,
@@ -183,7 +189,7 @@ export function localToRingPos(
 
 /** Converts a RingPos into a local offset relative to `origin`, using wrapPlayerDeltaS (21 rule 3). */
 export function ringPosToLocal(
-  origin: RingPos,
+  origin: Readonly<RingPos>,
   pos: RingPos,
   circumferenceM: number,
   out: [number, number, number],
@@ -283,6 +289,14 @@ export function resetCapsule(
   state.groundNormal[0] = 0;
   state.groundNormal[1] = 0;
   state.groundNormal[2] = 1;
+  invalidateCapsuleSupportCache(state);
+}
+
+let lastStepUsedSupportCache = false;
+
+/** True when the most recent `stepCapsule` call reused the stationary grounded support cache. */
+export function didLastStepUseSupportCache(): boolean {
+  return lastStepUsedSupportCache;
 }
 
 const scratchNormal: [number, number, number] = [0, 0, 1];
@@ -331,6 +345,18 @@ export const MAX_CAPSULE_STEP_HEIGHT_M = 0.6;
 const scratchSpinRot1: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchSpinRot2: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
 
+const stationaryCapsuleOps: StationaryCapsuleOps<CapsuleState> = {
+  localToRingPos,
+  ringPosToLocal,
+  trySetWalkableGround,
+  isFiniteRingPos,
+  maybeRebase,
+  groundProbeM: GROUND_PROBE_M,
+  skinWidthM: SKIN_WIDTH_M,
+  capsuleRadiusM: CAPSULE_RADIUS_M,
+  capsuleHeightM: CAPSULE_HEIGHT_M,
+};
+
 /**
  * Advances the kinematic capsule one fixed tick (`dtS`) against `ground`.
  *
@@ -357,7 +383,9 @@ export function stepCapsule(
   jumpVelocityMps: number = JUMP_VELOCITY_MPS,
   maxStepHeightM = 0,
   spin?: SpinFrame,
+  allowSupportCache = true,
 ): void {
+  lastStepUsedSupportCache = false;
   if (
     !state ||
     !ground ||
@@ -453,6 +481,7 @@ export function stepCapsule(
         state.grounded = i32[0] !== 0;
         state.onSteepSlope = i32[1] !== 0;
         state.rebaseCount = i32[2] ?? state.rebaseCount;
+        invalidateCapsuleSupportCache(state);
         return;
       }
     } catch {
@@ -462,39 +491,25 @@ export function stepCapsule(
 
   // Grounded and standing still: verify support straight down without applying gravity slide.
   if (state.grounded && !jumpPressed && wishS === 0 && wishU === 0) {
-    state.velS = 0;
-    state.velU = 0;
-    state.velH = 0;
-    localToRingPos(origin, state.localS, state.localU, state.localH, circumferenceM, scratchFrom);
-    localToRingPos(
-      origin,
-      state.localS,
-      state.localU,
-      state.localH - GROUND_PROBE_M,
+    const outcome = stepStationaryGrounded(
+      state,
+      ground,
       circumferenceM,
+      safeGravityG,
+      hasSpin && spin ? spin.radiusM : 0,
+      hasSpin && spin ? spin.omegaRadS : 0,
+      allowSupportCache,
+      scratchFrom,
       scratchTo,
+      scratchHitLocal,
+      stationaryCapsuleOps,
     );
-    const probe = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (trySetWalkableGround(state, probe)) {
-      ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
-      // Only adjust vertically if the surface actually moved more than a tiny skin tolerance;
-      // never move horizontally so standing on a walkable slope has strictly zero slide.
-      const dh = scratchHitLocal[2] - state.localH;
-      if (Math.abs(dh) > SKIN_WIDTH_M * 2) {
-        state.localH = scratchHitLocal[2] + SKIN_WIDTH_M;
-      }
-      maybeRebase(state, circumferenceM);
+    if (outcome !== 'lost') {
+      lastStepUsedSupportCache = outcome === 'hit';
       return;
     }
-    // Preserve upward depenetration if terrain rose/steepened underneath a stationary capsule.
-    if (probe && isFiniteRingPos(probe.pos)) {
-      ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
-      if (scratchHitLocal[2] > state.localH + SKIN_WIDTH_M * 2) {
-        state.localH = scratchHitLocal[2] + SKIN_WIDTH_M;
-      }
-    }
-    // Support vanished or became too steep: transition to airborne and fall this tick.
-    state.grounded = false;
+  } else {
+    invalidateCapsuleSupportCache(state);
   }
 
   let remS: number;
