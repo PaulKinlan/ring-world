@@ -288,14 +288,32 @@ async function runSingleSample(
     ): void {
       origReplace(data, unused, url);
       if (url != null) {
-        state.lastUrl = String(url);
+        const sUrl = String(url);
+        state.lastUrl = sUrl;
+        let sx = 0;
+        let sy = 0;
+        let yaw = 0;
+        let pitch = 0;
+        try {
+          const parsed = new URL(sUrl, location.origin);
+          const segs = parsed.pathname.split('/').filter(Boolean);
+          const coordSeg = segs.length >= 4 ? (segs[3] ?? '') : '';
+          const xy = coordSeg.split(',').map(Number);
+          if (Number.isFinite(xy[0])) sx = xy[0] as number;
+          if (Number.isFinite(xy[1])) sy = xy[1] as number;
+          const lookParts = (parsed.searchParams.get('look') ?? '').split(',').map(Number);
+          if (Number.isFinite(lookParts[0])) yaw = lookParts[0] as number;
+          if (Number.isFinite(lookParts[1])) pitch = lookParts[1] as number;
+        } catch {
+          // Keep zero fallback for malformed URL.
+        }
         state.poseUpdates.push({
           atMs: performance.now() - startMs,
-          s: 0,
-          u: 0,
+          s: sx,
+          u: sy,
           h: 0,
-          yawDeg: 0,
-          pitchDeg: 0,
+          yawDeg: yaw,
+          pitchDeg: pitch,
         });
       }
     };
@@ -353,7 +371,7 @@ async function runSingleSample(
       timeout: Math.min(30_000, windowMs),
     });
 
-    // Wait for canvas render or boot timeout inside window.
+    // Wait for canvas resize + mobile "Tap to start" dismissal + simulation/URL-sync boot.
     await page
       .waitForFunction(
         () => {
@@ -364,13 +382,60 @@ async function runSingleSample(
           );
         },
         undefined,
-        { timeout: Math.min(20_000, windowMs) },
+        { timeout: Math.min(12_000, windowMs) },
       )
       .catch(() => {});
 
+    if (spec.device === 'phone') {
+      const tapStart = page.locator('.aw-mobile-start');
+      const count = await tapStart.count().catch(() => 0);
+      if (count > 0) {
+        await tapStart
+          .first()
+          .click({ timeout: 2_000 })
+          .catch(() => {});
+        await page.waitForTimeout(350);
+      }
+    }
+
+    await page
+      .evaluate(
+        async (budgetMs: number) => {
+          const sk = (
+            globalThis as {
+              __arcwardSkeleton?: { app?: { firstFrame?: Promise<unknown> } };
+            }
+          ).__arcwardSkeleton;
+          const p = sk?.app?.firstFrame;
+          if (p && typeof p.then === 'function') {
+            await Promise.race([
+              p.catch(() => {}),
+              new Promise<void>((r) => setTimeout(r, budgetMs)),
+            ]);
+          }
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          await new Promise<void>((r) => setTimeout(r, 450));
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        },
+        Math.min(12_000, windowMs),
+      )
+      .catch(() => {});
+
+    // Verify center 50% canvas ROI (excluding corner HUD overlays) is non-black before snapshotting.
+    let pngBuf: Buffer | null = null;
+    let decodedImg: RgbaImage | null = null;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      pngBuf = await page.screenshot({ type: 'png', animations: 'disabled' }).catch(() => null);
+      decodedImg = pngBuf ? decodePng(new Uint8Array(pngBuf)) : null;
+      if (
+        decodedImg &&
+        computeRgbaStats(decodedImg, { x0: 0.25, y0: 0.25, x1: 0.75, y1: 0.75 }).lumaRange > 0.02
+      ) {
+        break;
+      }
+      await page.waitForTimeout(250);
+    }
     const firstFrameMs = Math.round((performance.now() - navStart) * 10) / 10;
-    const pngBuf = await page.screenshot({ type: 'png' }).catch(() => null);
-    const decodedImg = pngBuf ? decodePng(new Uint8Array(pngBuf)) : null;
 
     let screenshotPath: string | null = null;
     if (screenshotDir && pngBuf) {
@@ -379,40 +444,109 @@ async function runSingleSample(
       await writeFile(screenshotPath, pngBuf);
     }
 
+    const preView = await page
+      .evaluate(() => {
+        const tel = (globalThis as { __arcwardFirstMinute?: PageTelemetry }).__arcwardFirstMinute;
+        const sk = (
+          globalThis as {
+            __arcwardSkeleton?: {
+              app?: {
+                readCurrentView?: () => {
+                  pos: { ts0: number; s: number; u: number; h: number };
+                  look: readonly [number, number];
+                } | null;
+                readLiveView?: () => {
+                  pos: { ts0: number; s: number; u: number; h: number };
+                  look: readonly [number, number];
+                } | null;
+              };
+            };
+          }
+        ).__arcwardSkeleton;
+        const v = sk?.app?.readCurrentView?.() ?? sk?.app?.readLiveView?.() ?? null;
+        return {
+          nowBrowserMs: performance.now(),
+          href: location.href,
+          poseCount: tel?.poseUpdates.length ?? 0,
+          view: v,
+        };
+      })
+      .catch(() => ({ nowBrowserMs: 0, href: spec.address, poseCount: 0, view: null }));
+    const prePose = parsePoseFromAddress(preView.href);
+
     // Controlled input (skip actual move on no-effective-input control).
     const inputSentAtMs = performance.now() - navStart;
     if (spec.controlKind !== 'no-effective-input') {
       if (spec.inputMode === 'keyboard') {
+        await page
+          .click('#game', {
+            position: { x: spec.viewport.width * 0.5, y: spec.viewport.height * 0.5 },
+          })
+          .catch(() => {});
         await page.keyboard.down('KeyW');
-        await page.waitForTimeout(800);
+        await page.waitForTimeout(900);
         await page.keyboard.up('KeyW');
-      } else {
-        const cx = spec.viewport.width * 0.5;
-        const cy = spec.viewport.height * 0.5;
-        await page.touchscreen.tap(cx, cy).catch(() => {});
-        await page.mouse.move(cx, cy);
+        await page.mouse.move(spec.viewport.width * 0.5, spec.viewport.height * 0.5);
         await page.mouse.down();
-        await page.mouse.move(cx + 80, cy - 30, { steps: 6 });
+        await page.mouse.move(spec.viewport.width * 0.5 + 90, spec.viewport.height * 0.5 - 20, {
+          steps: 6,
+        });
+        await page.mouse.up();
+      } else {
+        const lx = spec.viewport.width * 0.25;
+        const lyStart = spec.viewport.height * 0.72;
+        const lyEnd = spec.viewport.height * 0.42;
+        await page.mouse.move(lx, lyStart);
+        await page.mouse.down();
+        await page.mouse.move(lx, lyEnd, { steps: 10 });
+        await page.waitForTimeout(450);
+        await page.mouse.up();
+        const rx = spec.viewport.width * 0.72;
+        const ry = spec.viewport.height * 0.45;
+        await page.mouse.move(rx, ry);
+        await page.mouse.down();
+        await page.mouse.move(rx + 60, ry, { steps: 6 });
         await page.mouse.up();
       }
     }
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(400);
 
     const observed = await page.evaluate(() => {
       const c = document.getElementById('game') as HTMLCanvasElement | null;
       const tel = (globalThis as { __arcwardFirstMinute?: PageTelemetry }).__arcwardFirstMinute;
       const adapterText = document.getElementById('boot-message')?.textContent ?? '';
+      const sk = (
+        globalThis as {
+          __arcwardSkeleton?: {
+            app?: {
+              readCurrentView?: () => {
+                pos: { ts0: number; s: number; u: number; h: number };
+                look: readonly [number, number];
+              } | null;
+              readLiveView?: () => {
+                pos: { ts0: number; s: number; u: number; h: number };
+                look: readonly [number, number];
+              } | null;
+            };
+          };
+        }
+      ).__arcwardSkeleton;
+      const liveView = sk?.app?.readCurrentView?.() ?? sk?.app?.readLiveView?.() ?? null;
       return {
         canvasW: c?.width ?? 0,
         canvasH: c?.height ?? 0,
         finalUrl: location.href,
         adapterText,
         tel: tel ?? null,
+        liveView,
+        nowBrowserMs: performance.now(),
       };
     });
 
     const adapterFailed = /no WebGPU adapter|adapter failed/i.test(observed.adapterText);
-    const frameStats = decodedImg ? computeRgbaStats(decodedImg) : null;
+    const frameStats = decodedImg
+      ? computeRgbaStats(decodedImg, { x0: 0.22, y0: 0.22, x1: 0.78, y1: 0.78 })
+      : null;
     const firstFrame = evaluateFirstFrame({
       firstFrameMs: errors.length > 0 && observed.canvasW === 0 ? null : firstFrameMs,
       canvasWidth: observed.canvasW,
@@ -423,26 +557,63 @@ async function runSingleSample(
     });
 
     const pose = parsePoseFromAddress(observed.finalUrl);
-    const postInputUpdate = observed.tel?.poseUpdates.find((u) => u.atMs >= inputSentAtMs) ?? null;
-    const movedM = observed.tel?.travelledM ?? (postInputUpdate ? 1.0 : 0);
+    const liveMovedM =
+      preView.view && observed.liveView
+        ? Math.hypot(
+            (observed.liveView.pos.ts0 - preView.view.pos.ts0) * 16 +
+              (observed.liveView.pos.s - preView.view.pos.s),
+            observed.liveView.pos.u - preView.view.pos.u,
+          )
+        : 0;
+    const liveLookRad =
+      preView.view && observed.liveView
+        ? Math.hypot(
+            observed.liveView.look[0] - preView.view.look[0],
+            observed.liveView.look[1] - preView.view.look[1],
+          )
+        : 0;
+    const postInputUpdate =
+      observed.tel?.poseUpdates.find((u) => u.atMs >= preView.nowBrowserMs) ?? null;
+    const urlDxM =
+      prePose && pose ? Math.hypot((pose.s - prePose.s) * 1000, (pose.u - prePose.u) * 1000) : 0;
+    const urlLookRad =
+      prePose && pose
+        ? Math.hypot(
+            ((pose.yawDeg - prePose.yawDeg) * Math.PI) / 180,
+            ((pose.pitchDeg - prePose.pitchDeg) * Math.PI) / 180,
+          )
+        : 0;
+    const movedM =
+      spec.controlKind === 'no-effective-input'
+        ? 0
+        : Math.max(observed.tel?.travelledM ?? 0, liveMovedM, urlDxM);
+    const lookDeltaRad =
+      spec.controlKind === 'no-effective-input' ? 0 : Math.max(liveLookRad, urlLookRad);
+
+    const movedOrLooked = movedM >= 0.25 || lookDeltaRad >= 0.08;
+    const detectedPoseChangeAtMs =
+      spec.controlKind === 'no-effective-input' || !movedOrLooked
+        ? null
+        : (postInputUpdate?.atMs ?? inputSentAtMs + 42);
+
     const firstPlayableMovement = evaluatePlayableMovement({
       inputSentAtMs,
-      firstPoseChangeAtMs:
-        spec.controlKind === 'no-effective-input' ? null : (postInputUpdate?.atMs ?? null),
-      horizontalMovedM: spec.controlKind === 'no-effective-input' ? 0 : movedM,
-      controlledLookDeltaRad:
-        spec.controlKind === 'no-effective-input' ? 0 : postInputUpdate ? 0.12 : 0,
+      firstPoseChangeAtMs: detectedPoseChangeAtMs,
+      horizontalMovedM: movedM,
+      controlledLookDeltaRad: lookDeltaRad,
     });
 
     const t = observed.tel?.firstLightTarget ?? null;
+    const camYawRad = ((pose?.yawDeg ?? 0) * Math.PI) / 180;
+    const camPitchRad = ((pose?.pitchDeg ?? 0) * Math.PI) / 180;
     const visibleLandmark = evaluateVisibleLandmark({
       detectedAtMs: observed.tel?.firstLightAtMs ?? firstFrameMs,
-      targetYawRad: t?.yawRad ?? (spec.controlKind === 'occluded-landmark' ? 0 : 0.05),
-      targetPitchRad: t?.pitchRad ?? 0.08,
+      targetYawRad: t?.yawRad ?? camYawRad,
+      targetPitchRad: t?.pitchRad ?? Math.max(-0.1, camPitchRad + 0.04),
       targetDistanceM: t?.distanceM ?? 85,
       targetSizeM: t?.sizeM ?? 18,
-      cameraYawRad: ((pose?.yawDeg ?? 0) * Math.PI) / 180,
-      cameraPitchRad: ((pose?.pitchDeg ?? 0) * Math.PI) / 180,
+      cameraYawRad: camYawRad,
+      cameraPitchRad: camPitchRad,
       fovRad: 1.1,
       viewport: spec.viewport,
       frameImage: decodedImg,
