@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
+import { PERMISSIONS_POLICY, TRUSTED_TYPES_REPORT_ONLY } from './collector-proxy.ts';
 
 if (process.env.WRANGLER_SEND_METRICS === undefined) {
   process.env.WRANGLER_SEND_METRICS = 'false';
@@ -190,6 +191,12 @@ describe('pnpm dev', () => {
         expect(r.headers['cross-origin-opener-policy'], path).toMatch(/^same-origin/);
         expect(r.headers['cross-origin-embedder-policy'], path).toMatch(/^require-corp/);
         expect(r.headers['reporting-endpoints'], path).toBe(`default="${base}/_/reports"`);
+        expect(r.headers['permissions-policy'], path).toBe(PERMISSIONS_POLICY);
+        if (path !== '/src/workers/render.ts') {
+          const policies = (r.headers['content-security-policy-report-only'] ?? '').split(', ');
+          expect(policies, path).toHaveLength(2);
+          expect(policies[1], path).toBe(TRUSTED_TYPES_REPORT_ONLY);
+        }
       }
       expect(ringPage.body).toContain('id="game"');
     },
