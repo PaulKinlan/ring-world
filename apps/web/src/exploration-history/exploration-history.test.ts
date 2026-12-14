@@ -1,0 +1,553 @@
+// Comprehensive Node tests & vertical-slice DOM tests for Exploration History (#5983).
+import { describe, expect, it } from 'vitest';
+import {
+  aggregateExplorationHistory,
+  attachExplorationHistory,
+  EXPLORATION_HISTORY_REFRESH_EVENT,
+  EXPLORATION_SOURCE_OWNERSHIP,
+  formatHistoryTimestamp,
+  readExplorationSnapshotFromBrowser,
+  type StorageLikeReader,
+} from './public.ts';
+
+class FakeElement {
+  tagName: string;
+  className = '';
+  textContent = '';
+  hidden = false;
+  type = '';
+  value = '';
+  placeholder = '';
+  src = '';
+  alt = '';
+  open = false;
+  scrollTop = 0;
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  children: FakeElement[] = [];
+  parent: FakeElement | null = null;
+  attributes = new Map<string, string>();
+  listeners = new Map<string, Array<(ev: unknown) => void>>();
+  focused = false;
+  readonly doc: FakeDocument;
+
+  constructor(doc: FakeDocument, tagName: string) {
+    this.doc = doc;
+    this.tagName = tagName.toUpperCase();
+  }
+
+  setAttribute(k: string, v: string): void {
+    this.attributes.set(k, v);
+  }
+  getAttribute(k: string): string | null {
+    return this.attributes.get(k) ?? null;
+  }
+  removeAttribute(k: string): void {
+    this.attributes.delete(k);
+    if (k === 'open') this.open = false;
+  }
+  appendChild(child: FakeElement): FakeElement {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes: FakeElement[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+  replaceChildren(...nodes: FakeElement[]): void {
+    this.children = [];
+    for (const n of nodes) this.appendChild(n);
+  }
+  remove(): void {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    this.listeners.set(
+      type,
+      arr.filter((x) => x !== fn),
+    );
+  }
+  dispatchEvent(ev: { type: string; key?: string; preventDefault?: () => void }): boolean {
+    for (const fn of this.listeners.get(ev.type) ?? []) {
+      fn(ev);
+    }
+    return true;
+  }
+  click(): void {
+    this.dispatchEvent({ type: 'click', preventDefault: () => {} });
+  }
+  focus(): void {
+    this.focused = true;
+    this.doc.activeElement = this;
+  }
+  showModal(): void {
+    this.open = true;
+  }
+  close(): void {
+    this.open = false;
+    this.dispatchEvent({ type: 'close' });
+  }
+}
+
+class FakeDocument {
+  body: FakeElement;
+  activeElement: FakeElement | null = null;
+  listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+  constructor() {
+    this.body = new FakeElement(this, 'body');
+  }
+  createElement(tag: string): FakeElement {
+    return new FakeElement(this, tag);
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    this.listeners.set(
+      type,
+      arr.filter((x) => x !== fn),
+    );
+  }
+  dispatchEvent(ev: { type: string }): boolean {
+    for (const fn of this.listeners.get(ev.type) ?? []) fn(ev);
+    return true;
+  }
+}
+
+function collectText(el: FakeElement): string {
+  return [el.textContent, ...el.children.map(collectText)].filter(Boolean).join('\n');
+}
+
+function findButtons(root: FakeElement): FakeElement[] {
+  const out: FakeElement[] = [];
+  const walk = (el: FakeElement) => {
+    if (el.tagName === 'BUTTON') out.push(el);
+    for (const c of el.children) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
+describe('exploration-history (#5983)', () => {
+  it('documents authoritative store ownership and formats unknown vs valid timestamps accurately', () => {
+    expect(EXPLORATION_SOURCE_OWNERSHIP.length).toBeGreaterThanOrEqual(12);
+    expect(formatHistoryTimestamp(null)).toBe('Unknown time');
+    expect(formatHistoryTimestamp(0)).toBe('Unknown time');
+    expect(formatHistoryTimestamp(Number.NaN)).toBe('Unknown time');
+    expect(formatHistoryTimestamp(1_765_500_000_000)).toContain('UTC');
+  });
+
+  it('keeps same-named rings & private/shared contexts separate, deduplicates discoveries, preserves authorship, and handles unavailable generators & missing images', () => {
+    const index = aggregateExplorationHistory(
+      {
+        currentSession: {
+          ringKey: 'canyon-rift-v1:000000000000000a:h1',
+          ringSlug: 'amber-hollow',
+          ringName: 'Amber Hollow',
+          context: 'private',
+          generatorId: 'canyon-rift-v1',
+          vehicle: {
+            kind: 'ship',
+            pos: { ts0: 0, s: 120, u: 10, h: 45 },
+            sectorCode: 'kora-veli',
+          },
+        },
+        fieldJournals: [
+          {
+            ringKey: 'canyon-rift-v1:000000000000000a:h1',
+            ringName: 'Amber Hollow',
+            generatorId: 'canyon-rift-v1',
+            context: 'private',
+            visitedProvinces: [2],
+            entries: [
+              {
+                id: 'fj-1',
+                seq: 1,
+                kind: 'survey',
+                pos: { ts0: 0, s: 500, u: -40, h: 2 },
+                sectorCode: 'tavu-mirel',
+                elevationM: 2,
+                tags: ['builder-ruin', 'glyph-sighting'],
+                glyph: 'water',
+                simTimeS: 42,
+                recordedAtMs: 1_765_400_000_000,
+                pinned: true,
+                author: 'mara-voss',
+                note: 'Submerged ruin inscription',
+              },
+              // Repeated sighting of same glyph + sector should deduplicate cleanly
+              {
+                id: 'fj-1-dup',
+                seq: 2,
+                kind: 'survey',
+                pos: { ts0: 0, s: 502, u: -41, h: 2 },
+                sectorCode: 'tavu-mirel',
+                elevationM: 2,
+                tags: ['glyph-sighting'],
+                glyph: 'water',
+                simTimeS: 45,
+                recordedAtMs: null,
+                pinned: false,
+                author: 'local',
+              },
+            ],
+          },
+          {
+            // Second ring with IDENTICAL display name "Amber Hollow" + different seed & unavailable generator
+            ringKey: 'legacy-vault-v0:0000000000000099:h9',
+            ringName: 'Amber Hollow',
+            generatorId: 'legacy-vault-v0',
+            context: 'shared',
+            visitedProvinces: [1],
+            entries: [
+              {
+                id: 'fj-old-1',
+                seq: 1,
+                kind: 'landmark',
+                pos: { ts0: 0, s: 900, u: 12, h: 15 },
+                sectorCode: 'nilo-pesa',
+                elevationM: 15,
+                tags: ['vista'],
+                glyph: null,
+                simTimeS: 10,
+                recordedAtMs: null,
+                pinned: false,
+                author: 'imported-traveler',
+                note: 'Legacy arch without timestamp',
+              },
+            ],
+          },
+        ],
+        gearRecords: [
+          {
+            ringKey: 'legacy-vault-v0:0000000000000099:h9',
+            ringName: 'Amber Hollow',
+            generatorId: 'legacy-vault-v0',
+            context: 'shared',
+            equippedSuit: 'survey',
+            beacons: [],
+            parkedVehicle: {
+              kind: 'flycycle',
+              pos: { ts0: 0, s: 880, u: 10, h: 12 },
+              sectorCode: 'nilo-pesa',
+              observedAtMs: 1_765_100_000_000,
+            },
+          },
+        ],
+        dayPostcards: [
+          {
+            key: 'dp-missing',
+            date: '2026-12-10',
+            index: 0,
+            url: '/r/amber-hollow',
+            mime: 'image/png',
+            width: 240,
+            height: 150,
+            savedAtMs: 1_765_410_000_000,
+            imageAvailable: false,
+            ringKey: 'canyon-rift-v1:000000000000000a:h1',
+            ringName: 'Amber Hollow',
+            generatorId: 'canyon-rift-v1',
+          },
+        ],
+        loreDecoder: [
+          {
+            ringKey: 'legacy-vault-v0:0000000000000099:h9',
+            ringName: 'Amber Hollow',
+            generatorId: 'legacy-vault-v0',
+            context: 'shared',
+            sightings: { passage: 1, star: 3 },
+            decoded: ['star'],
+            studiedSites: ['nilo-pesa'],
+          },
+        ],
+      },
+      { builtAtMs: 1_765_500_000_000 },
+    );
+
+    expect(index.rings).toHaveLength(2);
+    const privateRing = index.rings[0];
+    const sharedRing = index.rings[1];
+    if (!privateRing || !sharedRing) throw new Error('expected 2 ring records');
+
+    expect(privateRing.displayName).toBe('Amber Hollow');
+    expect(sharedRing.displayName).toBe('Amber Hollow');
+    expect(privateRing.ringIdentityId).not.toBe(sharedRing.ringIdentityId);
+    expect(privateRing.disambiguator).toContain('Private (/r/)');
+    expect(sharedRing.disambiguator).toContain('Shared (/w/)');
+    expect(sharedRing.disambiguator).toContain('seed 00000000');
+
+    // Vehicle status strictly distinguishes active current vs historical last-seen
+    expect(privateRing.vehicle?.status).toBe('current');
+    expect(privateRing.vehicle?.kind).toBe('ship');
+    expect(sharedRing.vehicle?.status).toBe('last-seen');
+    expect(sharedRing.vehicle?.kind).toBe('flycycle');
+
+    // Repeated discovery collapsed & author preserved
+    const ruinItem = privateRing.items.find((i) => i.title === 'Submerged ruin inscription');
+    expect(ruinItem?.author).toBe('mara-voss');
+    expect(
+      privateRing.items.filter((i) => i.dedupKey === 'fj:survey:water:tavu-mirel'),
+    ).toHaveLength(1);
+
+    // Missing image preserved safely
+    const photoItem = privateRing.items.find((i) => i.category === 'photos');
+    expect(photoItem?.photo?.imageStatus).toBe('missing');
+
+    // Unavailable generator fallback + unknown timestamp + open lead filtering
+    expect(sharedRing.generatorAvailable).toBe(false);
+    expect(sharedRing.generatorFallbackNote).toContain('legacy-vault-v0');
+    const legacyNote = sharedRing.items.find((i) => i.title === 'Legacy arch without timestamp');
+    expect(legacyNote?.recordedAtMs).toBeNull();
+    expect(legacyNote?.author).toBe('imported-traveler');
+    expect(sharedRing.counts.openLeads).toBe(1);
+    expect(
+      sharedRing.items.some((i) => i.category === 'open-leads' && i.title.includes('passage')),
+    ).toBe(true);
+  });
+
+  it('degrades gracefully when IndexedDB is blocked and never mutates source storage', async () => {
+    const writes: string[] = [];
+    const data = new Map<string, string>([
+      [
+        'arcward.journal.v1',
+        JSON.stringify({
+          v: 1,
+          rings: {
+            'ring-a': {
+              worldName: 'Salt Reef',
+              generator: 'archipelago-v1',
+              habitatClass: 'Open Ring',
+              walkDistanceM: 1200,
+              flightDistanceM: 300,
+              timeExploringS: 90,
+              milestones: { 'first-steps': 1_765_200_000_000 },
+            },
+          },
+          entries: [],
+        }),
+      ],
+      ['arcward.fauna.sightings.v1', '{corrupt-json'],
+    ]);
+    const storage: StorageLikeReader = {
+      get length() {
+        return data.size;
+      },
+      key(i) {
+        return [...data.keys()][i] ?? null;
+      },
+      getItem(k) {
+        return data.get(k) ?? null;
+      },
+    };
+    const throwingIdb = {
+      open() {
+        writes.push('attempted-open');
+        throw new Error('SecurityError');
+      },
+    } as unknown as IDBFactory;
+
+    const raw = await readExplorationSnapshotFromBrowser({ storage, indexedDB: throwingIdb });
+    const index = aggregateExplorationHistory(raw);
+    expect(index.rings).toHaveLength(1);
+    expect(index.rings[0]?.displayName).toBe('Salt Reef');
+    expect(index.sectionErrors.some((e) => e.source === 'atlas-store')).toBe(true);
+    expect(index.rings[0]?.vehicle).toBeNull();
+  });
+
+  it('runs the vertical slice UI: lazy open, empty first-time guide, zero teleport on selection, confirm-to-travel, back focus/scroll, live refresh, and large-history speed', async () => {
+    const doc = new FakeDocument();
+    const travelCalls: string[] = [];
+    const photoCalls: string[] = [];
+    let scanCount = 0;
+
+    let dynamicLeadInserted = false;
+    const ctrl = attachExplorationHistory({
+      doc: doc as unknown as Document,
+      showTrigger: true,
+      onConfirmTravel: (target) => {
+        travelCalls.push(target.canonicalUrl);
+      },
+      photoLoader: async (p) => {
+        photoCalls.push(p.key);
+        return { available: false, reason: 'removed' };
+      },
+      snapshotReader: async () => {
+        scanCount++;
+        if (scanCount === 1) {
+          // First-time player: zero visited rings
+          return { atlasRings: [], fieldJournals: [] };
+        }
+        return {
+          expeditionJournal: {
+            rings: [
+              {
+                ringKey: 'canyon-rift-v1:1:1',
+                worldName: 'Iron Veil',
+                generatorId: 'canyon-rift-v1',
+                habitatClass: 'Open Ring',
+                walkDistanceM: 420,
+                flightDistanceM: 0,
+                timeExploringS: 45,
+                milestones: { 'first-steps': 1_765_300_000_000 },
+              },
+            ],
+            entries: [
+              {
+                id: 'submerged-glyph',
+                ringKey: 'canyon-rift-v1:1:1',
+                worldName: 'Iron Veil',
+                createdAtMs: 1_765_300_000_000,
+                note: 'Parked flycycle by submerged ruin',
+                pinned: true,
+                generator: 'canyon-rift-v1',
+                habitatClass: 'Open Ring',
+                stripLabel: null,
+                posS: 400,
+                posU: 20,
+                altitudeM: 3,
+                mode: 'walk',
+                deepLinkUrl: '/r/iron-veil/tavu-mirel/0,0',
+                author: 'local',
+              },
+            ],
+          },
+          loreDecoder: dynamicLeadInserted
+            ? [
+                {
+                  ringKey: 'canyon-rift-v1:1:1',
+                  ringName: 'Iron Veil',
+                  generatorId: 'canyon-rift-v1',
+                  sightings: { water: 2 },
+                  decoded: [],
+                  studiedSites: ['tavu-mirel'],
+                },
+              ]
+            : [],
+          vistaBookmarks: [
+            {
+              id: 'vista-1',
+              label: 'Arch Horizon',
+              path: '/r/iron-veil/tavu-mirel/0,0',
+              ring: 'iron-veil',
+              ringClass: 'great',
+              savedAt: 1_765_301_000_000,
+              ringKey: 'canyon-rift-v1:1:1',
+            },
+          ],
+        };
+      },
+    });
+
+    // Zero scans before open!
+    expect(scanCount).toBe(0);
+    expect(photoCalls).toHaveLength(0);
+
+    // First open -> helpful first-step onboarding banner (not blank tabs)
+    await ctrl.open();
+    expect(scanCount).toBe(1);
+    expect(collectText(ctrl.panel.dialog as unknown as FakeElement)).toContain(
+      'Start your personal exploration record',
+    );
+
+    // Refresh with visited data -> select ring -> zero automatic teleport
+    await ctrl.refresh();
+    const ringBtn = findButtons(ctrl.panel.dialog as unknown as FakeElement).find((b) =>
+      collectText(b).includes('Iron Veil'),
+    );
+    expect(ringBtn).toBeDefined();
+    const listBox = (ctrl.panel.dialog as unknown as FakeElement).children.find((c) =>
+      c.children.some((g) => g.className === 'aw-eh-list'),
+    )?.children[0];
+    if (listBox) listBox.scrollTop = 140;
+
+    ringBtn?.click();
+    expect(travelCalls).toHaveLength(0);
+    // Lazy photoLoader called only after opening a ring with a photo
+    expect(photoCalls).toEqual(['vista:vista-1']);
+
+    // Live save update while open picks up new clue without closing or breaking state
+    dynamicLeadInserted = true;
+    doc.dispatchEvent({ type: EXPLORATION_HISTORY_REFRESH_EVENT });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(collectText(ctrl.panel.dialog as unknown as FakeElement)).toContain('Open lead');
+
+    // Click "Preview return" -> still zero travel until explicit confirm!
+    const previewBtn = findButtons(ctrl.panel.dialog as unknown as FakeElement).find(
+      (b) => b.textContent === 'Preview return',
+    );
+    expect(previewBtn).toBeDefined();
+    previewBtn?.click();
+    expect(travelCalls).toHaveLength(0);
+    expect(collectText(ctrl.panel.dialog as unknown as FakeElement)).toContain(
+      'Confirm return destination',
+    );
+
+    const confirmTravelBtn = findButtons(ctrl.panel.dialog as unknown as FakeElement).find((b) =>
+      b.textContent.startsWith('Travel to '),
+    );
+    confirmTravelBtn?.click();
+    expect(travelCalls).toEqual(['/r/iron-veil/tavu-mirel/0,0']);
+
+    // Back restores scrollTop + focus onto originating ring card button
+    const backBtn = findButtons(ctrl.panel.dialog as unknown as FakeElement).find(
+      (b) => b.textContent === 'Back to rings',
+    );
+    backBtn?.click();
+    const restoredListBox = (ctrl.panel.dialog as unknown as FakeElement).children.find((c) =>
+      c.children.some((g) => g.className === 'aw-eh-list'),
+    )?.children[0];
+    expect(restoredListBox?.scrollTop).toBe(140);
+    const restoredBtn = findButtons(ctrl.panel.dialog as unknown as FakeElement).find((b) =>
+      collectText(b).includes('Iron Veil'),
+    );
+    expect(restoredBtn?.focused).toBe(true);
+
+    // Large synthetic history performance benchmark (40 rings, 1,200 entries)
+    const startMs = Date.now();
+    const synthetic = aggregateExplorationHistory({
+      fieldJournals: Array.from({ length: 40 }, (_, r) => ({
+        ringKey: `canyon-rift-v1:${r}:abc${r}`,
+        ringName: `Ring ${r}`,
+        generatorId: 'canyon-rift-v1',
+        visitedProvinces: [0],
+        entries: Array.from({ length: 30 }, (__, e) => ({
+          id: `e-${r}-${e}`,
+          seq: e,
+          kind: 'survey',
+          pos: { ts0: 0, s: e * 10, u: 0, h: 1 },
+          sectorCode: `sec-${e}`,
+          elevationM: 5,
+          tags: ['vista'],
+          glyph: null,
+          simTimeS: e,
+          recordedAtMs: 1_765_000_000_000 + r * 1000 + e,
+          pinned: e === 0,
+          author: 'local',
+          note: `Survey note ${e}`,
+        })),
+      })),
+    });
+    ctrl.panel.setIndex(synthetic);
+    const elapsedMs = Date.now() - startMs;
+    expect(synthetic.rings).toHaveLength(40);
+    expect(elapsedMs).toBeLessThan(250);
+
+    ctrl.dispose();
+  });
+});

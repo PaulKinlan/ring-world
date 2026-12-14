@@ -60,7 +60,7 @@ describe('router public /changelog, /benchmarks, feeds, and /_/benchmarks/summar
       const res = withHeaders(await route(req, env), req, env);
       expect(res.status, path).toBe(200);
       expect(res.headers.get('Content-Type'), path).toBe('text/html; charset=utf-8');
-      expect(res.headers.get('Cache-Control'), path).toBe('no-cache');
+      expect(res.headers.get('Cache-Control'), path).toBe('no-cache, no-transform');
       expect(res.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
       expect(res.headers.get('Cross-Origin-Opener-Policy'), path).toContain('same-origin');
       expect(res.headers.get('Cross-Origin-Embedder-Policy'), path).toContain('require-corp');
@@ -75,7 +75,7 @@ describe('router public /changelog, /benchmarks, feeds, and /_/benchmarks/summar
       const headReq = new Request(`https://arcward.app${path}`, { method: 'HEAD' });
       const headRes = withHeaders(await route(headReq, env), headReq, env);
       expect(headRes.status, `HEAD ${path}`).toBe(200);
-      expect(headRes.headers.get('Cache-Control'), `HEAD ${path}`).toBe('no-cache');
+      expect(headRes.headers.get('Cache-Control'), `HEAD ${path}`).toBe('no-cache, no-transform');
       expect((await headRes.arrayBuffer()).byteLength, `HEAD ${path}`).toBe(0);
 
       const postReq = new Request(`https://arcward.app${path}`, { method: 'POST' });
