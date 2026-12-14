@@ -36,9 +36,11 @@ wait for admitted Node/build and browser work to finish, then run with one Chrom
 worker. Each gate or peer acquisition waits up to `30` min; a dead PID or a lease
 older than `60` min can be reclaimed. Standalone Vitest runs do not use this gate.
 
-`src/gvs-install.ts` (`#5724`) adds a cross-worktree reader-writer gate for pnpm's
+`src/gvs-install.ts` (`#5724`, `#6206`) adds a cross-worktree reader-writer gate for pnpm's
 shared Global Virtual Store (`<storeDir>/links`) using the same lock directory.
-`run-check.ts` registers a concurrent `gvs-reader-*` marker across Phase 2a/2b;
+`run-check.ts`, standalone `dag/runner.ts` runs (`pnpm test*`, `pnpm build`, `pnpm golden:update`),
+`node tools/check/src/gvs-install.ts --read -- <cmd...>`, and `@arcward/testkit`'s
+`resilientPlaywright` browser provider register concurrent `gvs-reader-*` markers;
 `node tools/check/src/gvs-install.ts` drains active readers before running a shared GVS
 install, or bypasses `<storeDir>/links` with `--config.enable-global-virtual-store=false`
 in isolated mode (`--isolated`, `CI=true`, `ARCWARD_INSTALL_ISOLATED=1`, or `os.tmpdir()`).

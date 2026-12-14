@@ -14,7 +14,6 @@
 // - Isolated writers (`--isolated`, `CI=true`, `ARCWARD_INSTALL_ISOLATED=1`, or checkouts inside
 //   `os.tmpdir()` such as `/tmp/verify-*`) pass `--config.enable-global-virtual-store=false` so
 //   they never touch `<storeDir>/links` and can install immediately with zero cross-worktree wait.
-import { spawn } from 'node:child_process';
 import { readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
@@ -26,6 +25,12 @@ import {
   defaultCheckSlotDir,
   isCiEnv,
 } from './check-slots.ts';
+import {
+  executeReadCommandPlan,
+  type SafeCommandSpec,
+  spawnChildCommand,
+  withSignalAbort,
+} from './gvs-read.ts';
 
 /** Environment variable disabling the cross-worktree GVS lock (`0`/`off`/`false`/`none`). */
 export const GVS_LOCK_ENV = 'ARCWARD_GVS_LOCK';
@@ -76,6 +81,7 @@ interface SafeInstallPlan {
 }
 
 interface ParsedCliArgs {
+  read?: boolean;
   isolated?: boolean;
   shared?: boolean;
   dryRun: boolean;
@@ -307,6 +313,10 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       parsed.help = true;
       continue;
     }
+    if (token === '--read') {
+      parsed.read = true;
+      continue;
+    }
     if (token === '--isolated') {
       parsed.isolated = true;
       continue;
@@ -344,7 +354,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       continue;
     }
     // Strip leading `install` if a caller passes `gvs-install.ts install --frozen-lockfile`.
-    if (token === 'install' && parsed.pnpmArgs.length === 0) {
+    if (!parsed.read && token === 'install' && parsed.pnpmArgs.length === 0) {
       continue;
     }
     parsed.pnpmArgs.push(token);
@@ -363,6 +373,9 @@ export function buildSafeInstallPlan(
 ): SafeInstallPlan {
   const env = options.env ?? process.env;
   const parsed = parseCliArgs(argv);
+  if (parsed.read) {
+    throw new Error('--read cannot be combined with pnpm install mode');
+  }
   const cwd = parsed.cwd ?? resolve(options.cwd ?? process.cwd());
   const isolation = resolveInstallIsolation({
     cwd,
@@ -407,33 +420,32 @@ export function buildSafeInstallPlan(
   };
 }
 
-function spawnPnpm(
-  plan: SafeInstallPlan,
-  onChild: (kill: (signal: NodeJS.Signals) => void) => void,
-): Promise<number> {
-  return new Promise((resolveExit, reject) => {
-    const child = spawn(plan.pnpmBin, plan.args, {
-      cwd: plan.cwd,
-      env: plan.env,
-      stdio: 'inherit',
-      shell: false,
-    });
-    onChild((sig) => {
-      try {
-        child.kill(sig);
-      } catch {
-        // Child may already have exited.
-      }
-    });
-    child.on('error', reject);
-    child.on('close', (code, signal) => {
-      if (signal) {
-        resolveExit(signal === 'SIGINT' ? 130 : 143);
-        return;
-      }
-      resolveExit(code ?? 1);
-    });
-  });
+/** Builds a validated, shell-free read-locked command execution plan (`--read`). */
+export function buildSafeReadPlan(
+  argv: readonly string[],
+  options: {
+    cwd?: string;
+    env?: Record<string, string | undefined>;
+  } = {},
+): SafeCommandSpec {
+  const env = options.env ?? process.env;
+  const parsed = parseCliArgs(argv);
+  if (parsed.isolated || parsed.shared) {
+    throw new Error('Cannot combine --read with --isolated or --shared');
+  }
+  const [rawCommand, ...args] = parsed.pnpmArgs;
+  if (!rawCommand) {
+    throw new Error('Missing command after --read (example: --read -- pnpm exec vitest run)');
+  }
+  return {
+    command: assertSafeToken('command', rawCommand),
+    args,
+    cwd: parsed.cwd ?? resolve(options.cwd ?? process.cwd()),
+    env: { ...env },
+    waitTimeoutMs: parsed.waitTimeoutMs ?? DEFAULT_GVS_WAIT_TIMEOUT_MS,
+    slotDir: parsed.slotDir ?? defaultCheckSlotDir(env),
+    dryRun: parsed.dryRun,
+  };
 }
 
 /** Runs `pnpm install` with cross-worktree GVS serialization or isolated non-GVS mode. */
@@ -456,29 +468,18 @@ export async function runSafePnpmInstall(
     return 0;
   }
 
-  let aborted = false;
-  let killChild: ((signal: NodeJS.Signals) => void) | undefined;
-  const onSignal = (signal: NodeJS.Signals) => {
-    aborted = true;
-    killChild?.(signal);
-  };
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
-
-  try {
+  return withSignalAbort(({ aborted, setKill }) => {
     if (plan.mode === 'isolated') {
       log(`[gvs-install] isolated mode (${plan.reason}): skipping shared GVS lock`);
-      return await spawnPnpm(plan, (kill) => {
-        killChild = kill;
-      });
+      return spawnChildCommand(plan.pnpmBin, plan.args, plan.cwd, plan.env, setKill);
     }
 
-    return await withGvsStoreAccess(
+    return withGvsStoreAccess(
       'write',
       {
         dir: plan.slotDir,
         waitTimeoutMs: plan.waitTimeoutMs,
-        shouldAbort: () => aborted,
+        shouldAbort: aborted,
         env: plan.env,
         onWait: ({ activeReaders }) => {
           const detail =
@@ -490,34 +491,61 @@ export async function runSafePnpmInstall(
           );
         },
       },
-      async () =>
-        spawnPnpm(plan, (kill) => {
-          killChild = kill;
-        }),
+      () => spawnChildCommand(plan.pnpmBin, plan.args, plan.cwd, plan.env, setKill),
     );
-  } finally {
-    process.off('SIGINT', onSignal);
-    process.off('SIGTERM', onSignal);
-  }
+  });
+}
+
+/** Runs an arbitrary standalone test/build command while holding a concurrent GVS reader lock (#6206). */
+export async function runSafeGvsRead(
+  argv: readonly string[],
+  options: {
+    cwd?: string;
+    env?: Record<string, string | undefined>;
+    log?: (line: string) => void;
+  } = {},
+): Promise<number> {
+  const plan = buildSafeReadPlan(argv, options);
+  const log = options.log ?? ((line: string) => console.error(line));
+  return executeReadCommandPlan(
+    plan,
+    (lockOpts, run) =>
+      withGvsStoreAccess(
+        'read',
+        {
+          ...lockOpts,
+          onWait: () => {
+            log(
+              '[gvs-install] waiting for active worktree pnpm install before running read command',
+            );
+          },
+        },
+        run,
+      ),
+    log,
+  );
 }
 
 function printUsage(): void {
   console.log(`Usage: node tools/check/src/gvs-install.ts [wrapper flags] [--] [pnpm install flags...]
+       node tools/check/src/gvs-install.ts --read [wrapper flags] -- <command> [args...]
 
-Safely runs \`pnpm install\` across parallel worktrees using enableGlobalVirtualStore (#5724).
+Safely coordinates cross-worktree access to pnpm's enableGlobalVirtualStore (#5724, #6206).
 
 Wrapper flags:
+  --read                   Hold a concurrent GVS reader lock while running an arbitrary command
   --isolated               Disable GVS for this install (never mutates shared <store>/links; zero wait)
   --shared                 Force shared GVS mode even when CI=true or cwd is inside os.tmpdir()
   --wait-timeout-ms=<N>    Max milliseconds to wait for active worktree checks (default: 1800000)
   --cwd=<path>             Target checkout directory (default: current working directory)
   --slot-dir=<path>        Override cross-worktree lock directory (default: ARCWARD_CHECK_SLOT_DIR)
-  --dry-run                Print resolved mode and command without executing pnpm
+  --dry-run                Print resolved mode and command without executing
   -h, --help               Show this help
 
 Examples:
   node tools/check/src/gvs-install.ts --offline --frozen-lockfile
-  node tools/check/src/gvs-install.ts --isolated --offline --frozen-lockfile`);
+  node tools/check/src/gvs-install.ts --isolated --offline --frozen-lockfile
+  node tools/check/src/gvs-install.ts --read -- pnpm --filter @arcward/web exec vitest run src/shared-edits/player-tools.browser.test.ts`);
 }
 
 async function main(): Promise<void> {
@@ -527,7 +555,7 @@ async function main(): Promise<void> {
     printUsage();
     return;
   }
-  const code = await runSafePnpmInstall(argv);
+  const code = parsed.read ? await runSafeGvsRead(argv) : await runSafePnpmInstall(argv);
   process.exit(code);
 }
 
