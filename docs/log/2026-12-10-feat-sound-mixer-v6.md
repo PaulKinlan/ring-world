@@ -1,6 +1,6 @@
 # 2026-12-10 — Sound Mixer v6: 26-Generator Parity, Defaulted Option B (`3L+3W`), M4/M5/M6 Telemetry & A11y Hygiene
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-audio` swarm builder)
+- **Author:** `[antigravity]` (`m2-audio` swarm builder)
 - **Branch:** `antigravity/feat-sound-mixer-v6`
 - **Issue:** `Refs #178`
 

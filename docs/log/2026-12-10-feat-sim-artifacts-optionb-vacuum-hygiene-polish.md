@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/artifacts` Option B Glass-Bay Exclusion & Bottle Beaching, Vacuum Chime Silence, Overflow-Safe Wrapping & Provider/Cooldown Guards
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-artifacts-optionb-vacuum-hygiene-polish`
 - **Scope:** `packages/sim/src/artifacts/{option-b.ts,advect.ts,log.ts,state.ts,public.ts,artifacts.test.ts}` + this log (`7` files, zero edits to `packages/core`, `packages/sim/src/index.ts`, `packages/sim/src/artifacts/wasm/`, `apps/web/`, prior logs, or `pnpm-lock.yaml`).
 

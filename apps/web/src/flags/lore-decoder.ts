@@ -5,6 +5,7 @@
 import { defaultWorkers } from '../app.ts';
 import type { LoreDecoderController } from '../lore-decoder/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag gating builders' script decoder & site inscription scanning. */
 export const LORE_DECODER_FLAG = 'lore-decoder';
@@ -83,17 +84,21 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: LoreDecoderController | undefined;
 
-    void import('../lore-decoder/boot.ts').then(
+    mountLazyFlag(
+      () => import('../lore-decoder/boot.ts'),
       ({ attachLoreDecoder }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
           return;
         }
-        controller = attachLoreDecoder(app, { renderPort });
+        controller = attachLoreDecoder(app, { renderPort, deferInitialScan: true });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
       },
     );
 

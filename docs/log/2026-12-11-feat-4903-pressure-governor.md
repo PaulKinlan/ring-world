@@ -1,6 +1,6 @@
 # 2026-12-11 web-pressure-governor (#4903)
 
-Antigravity (`gemini-flash`, swarm `player-controller`). Task
+Antigravity (swarm `player-controller`). Task
 `docs/tasks/web-pressure-governor.md`, idea W5 "Cool before it stutters", design
 `docs/design/45-cool-before-it-stutters.md`.
 

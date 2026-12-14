@@ -1,6 +1,6 @@
 # 2026-12-10 — Ringworld Flight v2: Passive Craft Envelope Telemetry, O'Neill <= 0.85 R Ceiling Guard & 24-Generator Flight Readiness
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-ringworld-flight-v2`
 - **Issue Refs:** `Refs #331`, `Refs #2219`, `Refs #1411`
 

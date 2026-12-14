@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 `/w/` Live-Presence & Shared-World Join Hardening (v5)
 
-Tool/model: `[antigravity gemini-4-neon]` (swarm worker `contracts`).
+Tool/model: `[antigravity]` (swarm worker `contracts`).
 
 ## What changed
 

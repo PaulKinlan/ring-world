@@ -1,6 +1,6 @@
 # 2026-12-09 — Belt of Venus Antitwilight Arch & Deep-Night Zodiacal Light (`?flags=twilight-arch`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-twilight-arch`
 - **Flag:** `?flags=twilight-arch` (default OFF; zero impact on default frames)
 - **Owned files:** `packages/render/src/twilight-arch/**` + this log file (100% file-disjoint; zero edits to `packages/core`, `sky/`, `terrain/`, `horizon-skirt/`, `axial-beams/`, `cloud-glory/`, `galactic-band/`, `noctilucent/`, `ice-halo/`, or `pnpm-lock.yaml`).

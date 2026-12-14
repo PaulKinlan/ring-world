@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Altitude Aviator's Subsun Specular Ice-Plate Mirror Reflection (`?flags=subsun-glint`)
 
-- **Tool & model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool & model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-subsun-glint`
 - **Pass order:** `PASS_ORDER.clouds + 67` (`377`, strictly after `canyon-swifts` `376` and well before `PASS_ORDER.resolve` `800`)
 - **Files added (`6` brand-new files; zero edits to `packages/core`, `sun-pillars/`, `sun-glitter/`, `halo-sundogs/`, or `pnpm-lock.yaml`):**

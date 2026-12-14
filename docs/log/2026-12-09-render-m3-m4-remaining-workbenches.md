@@ -1,6 +1,6 @@
 # 2026-12-09 — Reusable Interactive Workbench Controllers for UndergroundCavesPass, InscriptionPass, and TransitRidePass (`#1984`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1984` (Refs `#1604`, `#1347`, `#1721`)
 - **Branch:** `antigravity/feat-render-m3-m4-workbenches`
 

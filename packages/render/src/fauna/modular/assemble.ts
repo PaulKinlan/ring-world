@@ -69,90 +69,109 @@ function estimateAppendageTris(
   );
   if (neckLen >= 0.08 && spec.lod < 2) {
     const neckStations = spec.lod === 0 ? 5 : 3;
-    tris += 2 * Math.max(5, Math.floor((spec.lod === 0 ? 12 : 8) * 0.7)) * neckStations;
+    tris += 2 * Math.max(6, Math.floor((spec.lod === 0 ? 14 : 8) * 0.7)) * neckStations;
   }
 
   // Tail loft + tail tip.
+  const rich = spec.lod === 0 && spec.tailSubdiv >= 3;
   const tailCtrl = spec.lod === 2 ? 2 : 4;
   const tailDome = spec.lod === 0 ? 1 : 0;
   tris += 2 * spec.tailSides * ((tailCtrl - 1) * spec.tailSubdiv + 1 + tailDome);
   if (spec.includeTailTip) {
-    const cSegs = spec.lod === 0 ? 3 : 2;
-    if (spineProfile.tailTipKind === 'fluke') tris += 2 * (4 * cSegs * 2);
-    else if (spineProfile.tailTipKind === 'plume') tris += (spec.lod === 0 ? 3 : 1) * 12;
-    else if (spineProfile.tailTipKind === 'club') tris += 2 * (spec.lod === 0 ? 8 * 4 : 5 * 2);
-    else if (spineProfile.tailTipKind === 'bifurcated')
-      tris += 2 * (2 * Math.max(4, spec.tailSides - 1) * 3);
+    const cSegs = spec.lod === 0 ? 4 : 2;
+    const flukeSt = spec.lod === 0 ? 3 : 2;
+    if (spineProfile.tailTipKind === 'fluke') tris += 2 * (4 * cSegs * flukeSt);
+    else if (spineProfile.tailTipKind === 'plume')
+      tris += (spec.lod === 0 ? 3 : 1) * (spec.lod === 0 ? 36 : 16);
+    else if (spineProfile.tailTipKind === 'club') tris += 2 * (spec.lod === 0 ? 10 * 5 : 5 * 2);
+    else if (spineProfile.tailTipKind === 'bifurcated') {
+      const bSides = spec.lod === 0 ? (rich ? 7 : 6) : Math.max(4, spec.tailSides - 1);
+      const bRings = 2 * (rich ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
+      tris += 2 * (2 * bSides * bRings);
+    }
   }
 
   // Dorsal ornaments.
   if (dorsalOrnament.kind !== 'none' && spec.maxOrnaments > 0) {
     const cnt = Math.min(Math.max(1, dorsalOrnament.segmentCount), spec.maxOrnaments);
-    if (dorsalOrnament.kind === 'sail-fin') tris += 4 * (spec.lod === 0 ? 4 : 2) * 2;
+    if (dorsalOrnament.kind === 'sail-fin') tris += 4 * (spec.lod === 0 ? 5 * 3 : 2 * 2);
     else if (dorsalOrnament.kind === 'sensor-mast')
-      tris += 2 * (spec.lod === 0 ? 6 : 4) * 2 + 2 * (spec.lod === 0 ? 6 : 4) * 2;
+      tris += 2 * (spec.lod === 0 ? 8 * 3 : 4 * 2) + 2 * (spec.lod === 0 ? 8 * 3 : 4 * 2);
     else if (dorsalOrnament.kind === 'shell-carapace')
-      tris += cnt * (2 * (spec.lod === 0 ? 8 : 5) * 2);
-    else tris += cnt * 12;
+      tris += cnt * (2 * (spec.lod === 0 ? 10 * 3 : 5 * 2));
+    else tris += cnt * (spec.lod === 0 ? (cnt <= 5 ? 36 : 24) : 16);
   }
 
   // Flank bioluminescent sacs.
   if (surfaceMaterial.biolumIntensity > 0.12 && spec.maxBiolumNodes > 0) {
     const pairs = Math.max(1, Math.min(3, Math.floor(spec.maxBiolumNodes / 2)));
-    tris += pairs * 2 * (2 * (spec.lod === 0 ? 6 : 4) * 2);
+    const bU = spec.lod === 0 ? (rich ? 7 : 6) : 4;
+    const bV = rich ? 4 : 3;
+    tris += pairs * 2 * (2 * bU * (bV - 1));
   }
 
   // Limbs.
   const pairs = Math.min(limbTopology.limbPairs, spec.maxLimbPairs);
   if (pairs > 0) {
     if (limbTopology.legStance === 'fin') {
-      tris += pairs * 2 * (4 * Math.max(2, spec.wingChordSegs - 1) * 2);
+      const fSt = spec.lod === 0 ? 3 : 2;
+      tris += pairs * 2 * (4 * Math.max(2, spec.wingChordSegs - 1) * fSt);
     } else {
       const legCtrl = spec.lod === 2 ? 2 : spec.lod === 1 ? 3 : 4;
       const legDome = spec.lod === 0 ? 1 : 0;
       const perLeg = 2 * spec.limbSides * ((legCtrl - 1) * spec.limbSubdiv + 1 + legDome);
-      const hoverEmissive = limbTopology.legStance === 'hover-strut' && spec.lod === 0 ? 24 : 0;
+      const hoverEmissive = limbTopology.legStance === 'hover-strut' && spec.lod === 0 ? 48 : 0;
       tris += pairs * 2 * (perLeg + hoverEmissive);
     }
   }
 
   // Wings / fins / ring-thruster.
   if (wingOrFin.kind === 'ring-thruster') {
-    tris += 2 * spec.ringMajorSegs * spec.ringMinorSegs + (spec.lod === 0 ? 4 * 24 : 0);
+    tris += 2 * spec.ringMajorSegs * spec.ringMinorSegs + (spec.lod === 0 ? 4 * 48 : 0);
   } else if (wingOrFin.kind !== 'none') {
     const wingPairs = wingOrFin.kind === 'double-vane' && spec.includeSecondaryWings ? 2 : 1;
     const stCount = (spec.wingStations - 1) * spec.wingSpanSubdiv + 1;
     const isSail = wingOrFin.kind === 'membrane-sail' || wingOrFin.kind === 'double-vane';
-    const sparTris = isSail && spec.lod === 0 ? 2 * 5 * 3 : 0;
+    const sparTris = isSail && spec.lod === 0 ? (wingOrFin.kind === 'double-vane' ? 50 : 84) : 0;
     tris += wingPairs * 2 * (4 * spec.wingChordSegs * stCount + sparTris);
   }
 
   // Head + facial feature + eyes + crest.
   tris += 2 * spec.headSegU * (spec.headSegV - 1);
-  if (headProfile.skullShape === 'beaked')
-    tris += 2 * Math.max(4, Math.floor(spec.headSegU * 0.6)) * 3;
-  else if (headProfile.skullShape === 'snouted')
-    tris += 2 * Math.max(5, Math.floor(spec.headSegU * 0.7)) * (spec.lod === 0 ? 3 : 2);
-  else if (headProfile.skullShape === 'crested' && spec.lod < 2) tris += 12;
-  else if (headProfile.skullShape === 'sensor-pod') {
+  if (headProfile.skullShape === 'beaked') {
+    const bSides = Math.max(5, Math.floor(spec.headSegU * 0.6));
+    const bRings = 2 * (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
+    tris += 2 * bSides * bRings;
+  } else if (headProfile.skullShape === 'snouted') {
+    const sSides = Math.max(6, Math.floor(spec.headSegU * 0.7));
+    const sRings = (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
+    tris += 2 * sSides * sRings;
+  } else if (headProfile.skullShape === 'crested' && spec.lod < 2) {
+    tris += spec.lod === 0 ? 36 : 16;
+  } else if (headProfile.skullShape === 'sensor-pod') {
     tris +=
-      2 * Math.max(5, spec.eyeSegU) * (Math.max(3, spec.eyeSegV) - 1) + (spec.lod < 2 ? 24 : 0);
+      2 * Math.max(5, spec.eyeSegU) * (Math.max(3, spec.eyeSegV) - 1) +
+      (spec.lod < 2 ? (spec.lod === 0 ? 48 : 20) : 0);
   }
   if (spec.includeEyes && headProfile.skullShape !== 'sensor-pod') {
     const eyePairs = Math.max(1, Math.min(3, Math.floor(headProfile.eyeCount / 2)));
     tris += eyePairs * 2 * (2 * spec.eyeSegU * (spec.eyeSegV - 1));
   }
   if (spec.includeCrest && headProfile.crestKind !== 'none') {
-    if (headProfile.crestKind === 'frill') tris += (spec.lod === 0 ? 5 : 3) * 12;
-    else if (headProfile.crestKind === 'fin-ridge') tris += 12;
+    if (headProfile.crestKind === 'frill')
+      tris += (spec.lod === 0 ? 5 : 3) * (spec.lod === 0 ? (rich ? 36 : 24) : 16);
+    else if (headProfile.crestKind === 'fin-ridge') tris += spec.lod === 0 ? 64 : 16;
     else if (headProfile.crestKind === 'horn-pair' || headProfile.crestKind === 'antler') {
+      const hSides = spec.lod === 0 ? (rich ? 8 : 6) : 4;
+      const hRings = 2 * (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
       tris +=
-        2 * (2 * (spec.lod === 0 ? 5 : 4) * 3) +
-        (headProfile.crestKind === 'antler' && spec.lod === 0 ? 24 : 0);
+        2 * (2 * hSides * hRings) + (headProfile.crestKind === 'antler' && spec.lod === 0 ? 48 : 0);
     } else if (headProfile.crestKind === 'antenna-array') {
+      const aSides = spec.lod === 0 ? 6 : 4;
+      const aRings = 2 * (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
       const bulb =
-        surfaceMaterial.biolumIntensity > 0.15 && spec.lod < 2 ? 2 * (spec.lod === 0 ? 24 : 16) : 0;
-      tris += 2 * (2 * 4 * 3) + bulb;
+        surfaceMaterial.biolumIntensity > 0.15 && spec.lod < 2 ? 2 * (spec.lod === 0 ? 48 : 16) : 0;
+      tris += 2 * (2 * aSides * aRings) + bulb;
     }
   }
   if (
@@ -160,7 +179,7 @@ function estimateAppendageTris(
     spec.lod === 0 &&
     headProfile.skullShape !== 'sensor-pod'
   ) {
-    tris += 24;
+    tris += 48;
   }
   void bodyPlan;
   return tris;
@@ -178,36 +197,74 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
     (limbTopology.limbPairs >= 2 && wingOrFin.kind !== 'none');
 
   if (lod === 0) {
-    const base = {
+    const shared = {
       lod,
-      tailSides: heavyAppendages ? 8 : 10,
-      tailSubdiv: heavyAppendages ? 2 : 3,
-      limbSides: limbTopology.limbPairs >= 4 ? 7 : 9,
-      limbSubdiv: limbTopology.limbPairs >= 3 ? 1 : 2,
       maxLimbPairs: 4,
-      wingChordSegs: wingOrFin.kind === 'double-vane' ? 3 : 5,
-      wingSpanSubdiv: wingOrFin.kind === 'double-vane' ? 1 : 2,
       wingStations: 4 as const,
       includeSecondaryWings: true,
-      ringMajorSegs: 18,
-      ringMinorSegs: 6,
-      headSegU: heavyAppendages ? 10 : 12,
-      headSegV: heavyAppendages ? 6 : 7,
-      eyeSegU: 6,
-      eyeSegV: 4,
+      ringMajorSegs: 24,
+      ringMinorSegs: 8,
       includeEyes: true,
       includeCrest: true,
       maxOrnaments: dorsalOrnament.kind === 'shell-carapace' ? 5 : 8,
       maxBiolumNodes: 6,
       includeTailTip: true,
     };
-    const appTris = estimateAppendageTris(genome, base);
-    // Target ~1,650 tris total (safely centered in [900..2600]).
-    const wantTorso = clamp(1650 - appTris, 220, 1200);
-    const torsoSubdiv = wantTorso > 580 ? 3 : 2;
-    const torsoDomeRings = wantTorso > 420 ? 2 : 1;
+    let base = {
+      ...shared,
+      tailSides: 12,
+      tailSubdiv: 3,
+      limbSides: 10,
+      limbSubdiv: 2,
+      wingChordSegs: wingOrFin.kind === 'double-vane' ? 4 : 6,
+      wingSpanSubdiv: 2,
+      headSegU: 14,
+      headSegV: 8,
+      eyeSegU: 8,
+      eyeSegV: 5,
+    };
+    let appTris = estimateAppendageTris(genome, base);
+    if (appTris > 1960) {
+      const manyLimbs =
+        limbTopology.limbPairs >= 3 ||
+        (limbTopology.limbPairs >= 2 && wingOrFin.kind === 'double-vane');
+      base = {
+        ...shared,
+        tailSides: 10,
+        tailSubdiv: 2,
+        limbSides: limbTopology.limbPairs >= 4 ? 7 : 8,
+        limbSubdiv: manyLimbs ? 1 : 2,
+        wingChordSegs: wingOrFin.kind === 'double-vane' ? 4 : 5,
+        wingSpanSubdiv: wingOrFin.kind === 'double-vane' ? 1 : 2,
+        headSegU: 11,
+        headSegV: 6,
+        eyeSegU: 6,
+        eyeSegV: 3,
+      };
+      appTris = estimateAppendageTris(genome, base);
+    }
+    if (appTris > 2140) {
+      base = {
+        ...shared,
+        tailSides: 8,
+        tailSubdiv: 2,
+        limbSides: 7,
+        limbSubdiv: 1,
+        wingChordSegs: 3,
+        wingSpanSubdiv: 1,
+        headSegU: 10,
+        headSegV: 5,
+        eyeSegU: 5,
+        eyeSegV: 3,
+      };
+      appTris = estimateAppendageTris(genome, base);
+    }
+    // Target ~2,060 tris total for smooth organic LOD0 silhouettes (safely inside [900..2600]).
+    const wantTorso = clamp(2060 - appTris, 180, 1420);
+    const torsoSubdiv = wantTorso > 560 ? 3 : 2;
+    const torsoDomeRings = wantTorso > 400 ? 2 : 1;
     const stations = 4 * torsoSubdiv + 1 + 2 * torsoDomeRings;
-    const torsoSides = clamp(Math.round(wantTorso / (2 * stations)), 8, 28);
+    const torsoSides = clamp(Math.round(wantTorso / (2 * stations)), 8, 30);
     return {
       ...base,
       torsoSides,
@@ -218,7 +275,7 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
   }
 
   if (lod === 1) {
-    const base = {
+    let base = {
       lod,
       tailSides: 5,
       tailSubdiv: 1,
@@ -241,7 +298,17 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
       maxBiolumNodes: heavyAppendages || wingOrFin.kind !== 'none' ? 0 : 2,
       includeTailTip: !heavyAppendages && wingOrFin.kind !== 'ring-thruster',
     };
-    const appTris = estimateAppendageTris(genome, base);
+    let appTris = estimateAppendageTris(genome, base);
+    if (appTris > 450) {
+      base = {
+        ...base,
+        includeEyes: false,
+        includeTailTip: false,
+        maxOrnaments: Math.min(1, base.maxOrnaments),
+        maxLimbPairs: Math.min(3, base.maxLimbPairs),
+      };
+      appTris = estimateAppendageTris(genome, base);
+    }
     // Target ~395 tris total (safely centered in [300..550]).
     const wantTorso = clamp(395 - appTris, 60, 320);
     const torsoSubdiv = wantTorso > 180 ? 2 : 1;

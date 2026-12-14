@@ -1,6 +1,6 @@
 # 2026-12-10 — Expand Built-In Pluggable World Generators (`24 -> 26`): `bioluminescent-fjords-v1` & `redwood-calderas-v1`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-fjords-redwood-26`
 - **Scope:** `packages/worldgen/src/generators/{bioluminescent-fjords-v1.ts,redwood-calderas-v1.ts,fjords-redwood.test.ts,registry.ts,public.ts}` + `docs/log/2026-12-10-feat-worldgen-fjords-redwood-26.md` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `climate/`, `caves/`, `apps/`, or `pnpm-lock.yaml`).
 

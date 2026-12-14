@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Frigid-Air Alpine Diamond-Dust Ice Crystal Sparkle (`?flags=diamond-dust`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-diamond-dust`
 - **Scope:** Strictly inside `packages/render/src/diamond-dust/**` + this log (`6` brand-new files; zero edits to `packages/core`, `alpine-spindrift/`, `meadow-fireflies/`, `blossom-drift/`, `lenticular-caps/`, `sun-glitter/`, `fog-bow/`, `ice-halo/`, `sun-pillars/`, or `pnpm-lock.yaml`).
 

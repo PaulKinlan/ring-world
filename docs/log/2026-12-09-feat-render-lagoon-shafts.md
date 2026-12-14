@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Coral-Atoll & Lagoon Underwater Light Shafts (`?flags=lagoon-shafts`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 
 ## What was built
 

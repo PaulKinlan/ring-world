@@ -1,6 +1,6 @@
 # 2026-12-09 — fix-1869-worldgen-features-overview-wasm
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1869` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-1869-worldgen-features-overview-wasm`
 

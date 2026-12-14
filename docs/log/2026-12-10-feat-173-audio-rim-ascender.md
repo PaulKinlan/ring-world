@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural Rim-Wall Vacuum Sky-Track & Spill-Mountain Ascender Audio (`@arcward/audio`, Refs #173 Mechanic #3)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/feat-173-audio-rim-ascender`
 - **Issue:** `Refs #173` (Mechanic #3: Rim-wall vacuum sky-tracks & spill-mountain ascenders + Paul's WAT/WASM directive)
 - **Scope (disjoint — `@arcward/audio` & `docs/log/` only):**

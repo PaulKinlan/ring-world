@@ -1,6 +1,6 @@
 # 2026-12-09 — `aurora-sensor-array` & `delta-reed-pavilion` Procedural 3D Model Generators
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-aurora-delta`
 - **Scope:** Strictly `tools/models/generate/{aurora-sensor-array,delta-reed-pavilion,aurora-delta.test}.ts` + this log file (zero edits to `assets/models/**`, existing generators/tests, `packages/core`, or `pnpm-lock.yaml`).
 

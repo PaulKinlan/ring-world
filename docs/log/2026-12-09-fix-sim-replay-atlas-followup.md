@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim/replay` & `sim/atlas` Follow-up Audit (`#2199`, `Refs #1644`, `Refs #736`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-sim-replay-atlas-followup`
 - **Scope:** Post-merge hardening & WASM/TS parity audit of PR `#2199` (`707638e8`) across `packages/sim/src/replay/` and `packages/sim/src/atlas/`, plus a WAT/WASM viability scout for both subfolders (`Refs #736`).
 

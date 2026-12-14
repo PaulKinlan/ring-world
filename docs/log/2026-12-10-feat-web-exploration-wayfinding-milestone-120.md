@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #120: Exploration & Wayfinding Bundle Hardening (`overlooks`, `survey-callouts`, `scenic-tour`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm builder `markings-ui`)
+- **Tool:** `antigravity` (swarm builder `markings-ui`)
 - **Branch:** `antigravity/feat-web-exploration-wayfinding-milestone-120`
 - **Scope (`9` files, `8 M` + `1 A`):**
   - `apps/web/src/overlooks/{boot,boot.test}.ts`

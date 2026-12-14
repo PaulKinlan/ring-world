@@ -1,6 +1,6 @@
 # 2026-12-09 — `ringspec` hex16 negative-bigint, null spec/override, `spinFor` overflow & `logDistance` guards (#1953)
 
-**Agent:** Antigravity (Gemini 4 Neon)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/fix-1953-ringspec-guards`  
 **Issue:** #1953
 

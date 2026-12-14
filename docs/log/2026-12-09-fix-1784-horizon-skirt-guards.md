@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/horizon-skirt)`: TAA dynres `sharedColorPass` viewport/scissor, view/upload/destroy lifecycle & `skirt.wgsl` UB guards (#1784)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Issue:** #1784
 - **Branch:** `antigravity/fix-1784-horizon-skirt-guards`
 

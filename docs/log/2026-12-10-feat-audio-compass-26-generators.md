@@ -1,6 +1,6 @@
 # 2026-12-10 — Audio Compass 26+ World Generator Soundscapes & Future-Proof Fallback
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-audio-compass-26-generators`
 **Owned files:** `apps/web/src/audio-compass/{radar.ts,audio-compass.test.ts}`, `docs/log/2026-12-10-feat-audio-compass-26-generators.md`
 

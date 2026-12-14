@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #817: Clamp ocean seabed height to sea level for Fly swaps
 
-**Tool / model:** Antigravity (`render-terrain`, `hydrogen-l-tf-xhigh`)
+**Tool:** Antigravity (`render-terrain`)
 **Issue:** #817 (`bug`, `size-S`, `found`)
 **Branch:** `antigravity/fix-817-ocean-fly-clearance`
 

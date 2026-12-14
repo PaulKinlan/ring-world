@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/address` Scheme, C1/Percent-Encoded Control-Char & Prototype Hardening (PR `#136`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Tool:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-address-proto-c1-scheme-hardening`
 - **Owned files touched:**
   - `packages/address/src/address.ts`

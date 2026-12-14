@@ -1,6 +1,6 @@
 # 2026-12-09 — Scenic Tour v2: O'Neill Cylinder Interior Flythrough & Pluggable Generator Profiles (`?flags=scenic-tour`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-scenic-tour-v2`
 - **Scope:** Strictly inside `apps/web/src/scenic-tour/**` + this log (zero edits to `apps/web/src/flags/scenic-tour.ts`, `oneill-cylinder/`, `world-lab/`, `flag-hub/`, `living-explore/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; zero new HUD pills).
 

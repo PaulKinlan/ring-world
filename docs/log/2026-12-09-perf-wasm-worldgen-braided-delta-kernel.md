@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf(worldgen/braided-delta): 4,031 B Zero-Import WAT/WASM Kernel (`braided-delta-v1`)
 
-- **Tool / Model:** Antigravity (`worldgen-terrain`, `gemini-flash`)
+- **Tool:** Antigravity (`worldgen-terrain`)
 - **Refs:** #736, #2219
 - **Branch:** `antigravity/perf-wasm-worldgen-braided-delta-kernel`
 

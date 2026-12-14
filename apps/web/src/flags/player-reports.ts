@@ -4,14 +4,14 @@
 // `shared-edits` flag mounts it too) and mounts only on /w/ pages: solo /r/ pages load nothing.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const PLAYER_REPORTS_FLAG = 'player-reports';
 
 function onSharedWorld(): boolean {
-  const path = typeof location !== 'undefined' ? location.pathname : '';
-  return path === '/w' || path.startsWith('/w/');
+  return isSharedWorldPath(resolveWindowPathname());
 }
 
 /**

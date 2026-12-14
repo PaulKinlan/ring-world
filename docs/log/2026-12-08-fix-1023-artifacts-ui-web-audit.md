@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `ui,web/artifacts` standalone `readView`, WCAG marker specificity, AudioContext lifecycle, and `loadRing` placement race (`Closes #1023`)
 
-Tool / model: `antigravity gemini-4-neon` (`testkit-fix` worker).
+Tool / model: `antigravity` (`testkit-fix` worker).
 
 ## What I did
 

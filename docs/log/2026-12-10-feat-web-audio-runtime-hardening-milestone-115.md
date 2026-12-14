@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone PR #115: `@arcward/web` Audio Runtime Hardening & Test-Gap Closure (`apps/web/src/audio/**`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-web-audio-runtime-hardening-milestone-115`
 - **Scope (`8` files, `6 M` + `2 A`):**
   - `apps/web/src/audio/slab.ts`

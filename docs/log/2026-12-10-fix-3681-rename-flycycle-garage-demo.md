@@ -1,6 +1,6 @@
 # 2026-12-10 — Rename `demos/kzinti-flycycle-garage` -> `demos/flycycle-garage` (`Closes #3681`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-3681-rename-flycycle-garage-demo`
 
 ## Changes Made

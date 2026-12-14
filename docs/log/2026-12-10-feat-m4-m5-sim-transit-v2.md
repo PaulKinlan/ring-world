@@ -1,6 +1,6 @@
 # M4/M5 Transit Network & Repairable Relay Sim v2 (`packages/sim/src/transit/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m4-m5-sim-transit-v2`
 - **Refs:** `#1303`, `#331`, `#2219` (M4/M5 Transit Network assignment `#4603`)

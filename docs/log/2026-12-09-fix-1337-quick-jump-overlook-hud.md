@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1337`: Quick-jump & Next-overlook HUD Overlap with Bottom-Right Privacy Panel
 
-**Agent / model:** `visual-qa` (`[antigravity gemini-4-neon]`)
+**Agent / model:** `visual-qa` (`[antigravity]`)
 
 ## What happened
 During live Chrome Apple Metal 3 visual QA of newly-landed M2/M3 feature flags (`?flags=postcard,quick-jump,next-overlook,scale-guide,ui-adaptive-scrim` and combined 16-flag runs at `1440×900 high`), both `Quick-jump (T)` (`apps/web/src/quick-jump/boot.ts`) and `Next overlook (G)` (`apps/web/src/overlooks/boot.ts`) rendered directly on top of the bottom-right `PRIVACY` telemetry card (covering the `Privacy` button) because both appended `position: fixed; right: 16px; bottom: 58px/16px` buttons straight to `document.body` instead of the UI shell's `.aw-area.aw-bottom-right` flex column. Both buttons also remained visible when Clean View (`H`) hid `.aw-ui`.

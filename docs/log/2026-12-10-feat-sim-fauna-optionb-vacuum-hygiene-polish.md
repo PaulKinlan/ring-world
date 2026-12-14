@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Fauna Option B Defaulted 3L+3W Glass-Bay Exclusion, Sterile Vacuum/Wrecked Honesty & Safe Light Sampling
 
-- **Tool / Model:** Antigravity (`m2-craft`, `[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`m2-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-sim-fauna-optionb-vacuum-hygiene-polish`
 - **Related issues:** Refs #2219
 - **Owned files (`5` files, strictly `packages/sim/src/fauna/**` + this new log):**

@@ -1,6 +1,6 @@
 # Session log — Cohesive Sky-Phenomena Bundle Hardening (`rim-aurora`, `starwell-beams`, `subsun-glitter`, Milestone PR #115)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-web-sky-phenomena-milestone-115-hardening`
 - **Scope:** Strictly `apps/web/src/rim-aurora/{activity.ts,boot.ts,render-bridge.ts,aurora.test.ts}`, `apps/web/src/starwell-beams/{shafts.ts,boot.ts,render-bridge.ts,beams.test.ts}`, and `apps/web/src/subsun-glitter/{boot.ts,render-bridge.ts,subsun-glitter.test.ts}` + this session log. Zero edits to `packages/core`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.

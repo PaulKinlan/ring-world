@@ -1,6 +1,6 @@
 # 2026-12-09 — Overhead Ringworld Arch Atmospheric & Optical Realism (`packages/render/src/arch-optics/`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-render-arch-optics`
 
 ## What Changed

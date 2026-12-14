@@ -1,6 +1,6 @@
 # 2026-12-10 — 24th Procedural AudioWorklet `builders-gate` (`arcward-builders-gate`, M6 Orbital Vacuum Hush, Builders' Gate Harmonic Choir & Rim Launch Rail)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-builders-gate`
 
 ## What changed

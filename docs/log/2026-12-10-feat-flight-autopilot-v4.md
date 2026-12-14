@@ -1,6 +1,6 @@
 # 2026-12-10 — Flight Autopilot v4: M6 Orbital Climb Ascent, Passive Craft Flight-Envelope Bridge, 22-Generator Circuits & A11y/Clean-View Hardening
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-flight-autopilot-v4`
 - **Issue Refs:** `Refs #331`, `Refs #2219`, `Refs #1411`
 

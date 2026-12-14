@@ -1,7 +1,7 @@
 # Session Log: Photo Mode "Then and Now" viewpoints & wipe comparator (#5984)
 
 - **Date:** 2026-12-14
-- **Author:** `[antigravity gemini-4-hydrogen (render-taa)]`
+- **Author:** `[antigravity (render-taa)]`
 - **Issue:** `#5984`
 
 ## Diagnosis & Precision Findings

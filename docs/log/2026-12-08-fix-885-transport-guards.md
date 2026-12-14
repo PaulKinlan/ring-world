@@ -1,6 +1,6 @@
 # 2026-12-08 · fix(transport): guard Channel.send and JobPool.broadcast after close(), clear handlers, and reject frozen requests asynchronously (`Closes #885`)
 
-- **Tool / model:** Antigravity (`[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/fix-885-transport-guards`
 - **Issue:** `Closes #885`
 

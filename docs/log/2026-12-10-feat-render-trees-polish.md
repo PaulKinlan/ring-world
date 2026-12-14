@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Trees Render Pass M2/M3/M6 Polish (`packages/render/src/trees/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Agent / Model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-trees-polish`
 - **Scope:** Strictly `packages/render/src/trees/{lighting.ts,cull.wgsl,bands.ts,residency.ts,pass.ts,bands.test.ts,residency.test.ts,lifecycle.test.ts,pass.browser.test.ts}` + this session log (zero edits to `packages/core`, `packages/render/src/index.ts`, any other render pass, or `pnpm-lock.yaml`).
 

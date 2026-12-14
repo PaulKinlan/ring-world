@@ -1,6 +1,6 @@
 # 2026-12-10 — Lazy `?flags=hydro-skimmer` River Hydro-Skimmer & Cascade Launch Web Bridge (`@arcward/web`, Refs #173)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/feat-173-web-hydro-skimmer`
 - **Scope (`6` files):**
   - `apps/web/src/flags/hydro-skimmer.ts` (opt-in lazy dynamic import `import('../hydro-skimmer/boot.ts')`, `0` bare-`/` bytes/DOM/CPU)

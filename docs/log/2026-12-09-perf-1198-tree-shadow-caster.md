@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/trees,shadows)`: bound `TreeShadowCaster` reach, LOD, and per-cascade budgets (`Closes #1198`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)  
+**Tool:** Antigravity (swarm builder `bank-lip`)  
 **Issue:** `Closes #1198`
 
 ## Root cause

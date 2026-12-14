@@ -1,6 +1,6 @@
 # Fix #3082 — `arch-earthshine`, `lagoon-manta`, `glacier-calving`, `subsun-glint`, and `endcap-veil` Post-Merge Regressions
 
-**Tool / Model:** `player-controller` (`antigravity`, `gemini-flash`)
+**Tool:** `player-controller` (`antigravity`)
 **Branch:** `antigravity/fix-3082-earthshine-manta-calving-subsun-veil`
 **Issue:** `Closes #3082` (covers #2945, #2958, #2982, #3005, #3006)
 

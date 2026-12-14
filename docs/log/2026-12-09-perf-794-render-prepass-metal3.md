@@ -1,6 +1,6 @@
 # Session Log: Prepass Hardening & Resolve Metal 3 Profiling (`Refs #794, #736, #2280`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`), swarm worker `player-controller`
+- **Tool:** Antigravity, swarm worker `player-controller`
 - **Branch:** `antigravity/perf-794-render-prepass-metal3` (based on `origin/main` @ `2ecf8cf4a`)
 - **Scope (`3` files):**
   - `packages/render/src/prepass/pass.ts`

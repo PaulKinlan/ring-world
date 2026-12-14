@@ -1,6 +1,6 @@
 # 2026-12-09 — Feat: Wire `?flags=ringworld-flight` Niven + No Man's Sky Flight Showcase Bundle
 
-- **Agent:** `[antigravity gemini-flash]` (`player-controller`)
+- **Agent:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/feat-web-wire-ringworld-flight-bundle`
 - **Requests:** Paul Requests `#1` & `#17`
 

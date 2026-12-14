@@ -1,6 +1,6 @@
 # 2026-12-09 — Clear SceneCopyPass texture refs in finally and reset HifiTargets.depthCopyRequested on destroy (#1392)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1392
 - **Branch:** `antigravity/fix-1392-scenecopy-hifitargets`
 

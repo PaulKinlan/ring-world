@@ -1,6 +1,6 @@
 # 2026-12-09 — WebMCP v5 (`?flags=webmcp`): 14th & 15th In-Browser Agent Tools (`arcward_compare_generators` & `arcward_get_expedition_brief`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-webmcp-v5`
 **Owned scope:** `apps/web/src/webmcp/{boot,compare-brief,types,tools,webmcp.test,webmcp.browser.test}.ts`, `docs/log/2026-12-09-feat-webmcp-v5.md`
 

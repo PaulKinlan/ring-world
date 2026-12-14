@@ -1,6 +1,6 @@
 # 2026-12-11 sim-ring-real-time (#5069)
 
-Claude Code (Fable 5.2), thread "Make rings keep real time". Design
+Claude Code, thread "Make rings keep real time". Design
 `docs/design/61-ring-time.md`, decision `2026-12-11-ring-time-is-real-time`.
 
 ## What was built

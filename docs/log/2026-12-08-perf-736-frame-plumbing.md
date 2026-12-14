@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf & Hardening (`Refs #736`): zero-allocation `ColorPassCoalescer` and O(1) `HifiTargets.ensure()`, plus `view.ts` extreme interpolation/origin guards
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `Refs #736`
 **Branch:** `antigravity/perf-736-frame-plumbing`
 

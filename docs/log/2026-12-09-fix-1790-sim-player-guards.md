@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1790` (`@arcward/sim` player degenerate RingSpec, ring-detach reset, and float64 overflow guards)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1790`
 - **Branch:** `antigravity/fix-1790-sim-player-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — 131+ Showcase Wave Batch #1: Iceberg Fjord Sonar Buoy, Red Dune Solar Still & Badlands Canyon Sky Tram
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-fjord-dune-canyon-batch`
 - **Scope:** Strictly `tools/models/generate/**` + this session log (zero `assets/`, `packages/`, or `pnpm-lock.yaml` edits). Kicks off the `131 -> 140` Showcase Wave generator cohort.
 

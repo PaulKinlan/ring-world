@@ -1,6 +1,6 @@
 # 2026-12-11 — Eliminate Production Gesture-Unlock & `configure.js` LoAF Spikes (`#5078`, `Refs #4797`)
 
-- **Tool / Model:** Antigravity (`gemini-pro`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-4797-prod-loaf-gesture-unlock`
 - **Issue:** Closes `#5078`, Refs `#4797`
 

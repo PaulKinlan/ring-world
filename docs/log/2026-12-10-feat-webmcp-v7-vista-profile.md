@@ -1,7 +1,7 @@
 # Log: WebMCP v7 — In-Browser Landmark Vista Finder & Terrain Profile Digest (`16 -> 18` Tools)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-webmcp-v7-vista-profile`
 - **Scope:** Strictly `apps/web/src/webmcp/**` + this log file (zero edits to `apps/web/src/flags/webmcp.ts`, `apps/collector/`, `apps/web/src/live-presence/`, `packages/core`, or `pnpm-lock.yaml`; zero new HUD pills; cold-boot-diet safe).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Zero-Import Hand-Written WAT/WASM DSP Kernel for `packages/audio/src/tidal-estuary/`
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-wasm-audio-tidal-estuary`
 - **Scope (strictly disjoint — `packages/audio/src/tidal-estuary/` & `docs/log/` only; `0` edits to `packages/audio/src/index.ts`, `workbench.test.ts`, `packages/core`, `apps/web`, `README.md`, or `pnpm-lock.yaml`):**
   - `packages/audio/src/tidal-estuary/wasm/tidal-estuary-kernel.wat`

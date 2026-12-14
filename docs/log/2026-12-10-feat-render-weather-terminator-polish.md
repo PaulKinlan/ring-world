@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Ringworld Shadow-Square Terminator Microclimate Polish (`?flags=terminator-weather`, order `325`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `@waterfalls`
+- **Tool:** Antigravity, swarm worker `@waterfalls`
 - **Branch:** `antigravity/feat-render-weather-terminator-polish`
 - **Scope (`6` files, strictly inside `packages/render/src/weather-terminator/**` + this log):**
   - `packages/render/src/weather-terminator/config.ts`

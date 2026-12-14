@@ -1,6 +1,6 @@
 # Session log: feat #306 Part 2 (`pnpm bench --visual` CLI routing & `bench-reference-views` gpu-check)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #306 (`found`, `size-S`; Part 1 merged in PR #311 and `#153` merged in PR #329)
 - **Branch:** `antigravity/feat-306-bench-visual-cli`

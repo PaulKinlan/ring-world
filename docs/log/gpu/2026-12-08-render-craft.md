@@ -1,6 +1,6 @@
 # render-craft GPU check — Apple Metal 3 (2026-12-08 / updated 2026-12-09)
 
-- **Tool / model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Hardware:** `apple · metal-3` (`Chrome 159.0.8154.6`, headless hardware WebGPU, `--enable-dawn-features=disable_timestamp_query_quantization`)
 - **Command:** `node tools/bench/gpu-checks/render-craft.ts --flash-check --out=docs/log/gpu/2026-12-08-render-craft`
 - **Console / page / WebGPU errors:** `0`

@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen/transit` overflow, null/prototype, degenerate-ring & WASM bounds guards (#1843)
 
-**Agent:** Antigravity (Gemini 4 Neon)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/fix-1843-worldgen-transit-guards`  
 **Issue:** #1843
 

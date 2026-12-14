@@ -127,15 +127,15 @@ function emitTerrestrialLeg(
     capEnd: lod.lod === 0 ? 'dome' : 'flat',
     domeRings: 1,
     mat: bodyPlan === 'construct' ? MAT.trim : MAT.body,
-    creaseDeg: legStance === 'sprawled' || bodyPlan === 'construct' ? 40 : 58,
+    creaseDeg: bodyPlan === 'construct' ? 40 : 62,
   });
 
   b.addAoAnchor(socket.pos, rTop * 2.2, 0.44);
   if (legStance === 'hover-strut' && lod.lod === 0) {
     addEllipsoid(b, [footPos[0], footPos[1], footPos[2] - 0.012], [rFoot, rFoot, rFoot * 0.6], {
       part,
-      segU: lod.lod === 0 ? 6 : 4,
-      segV: 3,
+      segU: 8,
+      segV: 4,
       tone: 1,
       mat: MAT.emissive,
       ao: 1,
@@ -180,7 +180,12 @@ function emitFinLimb(
         u: 0.62,
       },
     ],
-    { part, chordSegs: Math.max(2, lod.wingChordSegs - 1), spanSubdiv: 1, upHint: [0, 0, 1] },
+    {
+      part,
+      chordSegs: Math.max(2, lod.wingChordSegs - 1),
+      spanSubdiv: lod.lod === 0 ? 2 : 1,
+      upHint: [0, 0, 1],
+    },
   );
   b.addAoAnchor(socket.pos, 0.05, 0.35);
 }
@@ -260,7 +265,15 @@ function emitWingPair(
           { pos: sMid.le, rx: 0.011, ry: 0.011, tone: 0.38, u: 0.5 },
           { pos: sTip.le, rx: 0.006, ry: 0.006, tone: 0.52, u: 0.76 },
         ],
-        { part, sides: 5, subdiv: 1, capStart: 'flat', capEnd: 'flat', mat: MAT.horn },
+        {
+          part,
+          sides: wingOrFin.kind === 'double-vane' ? 5 : 6,
+          subdiv: wingOrFin.kind === 'double-vane' ? 1 : 2,
+          capStart: 'dome',
+          capEnd: 'dome',
+          domeRings: 1,
+          mat: MAT.horn,
+        },
       );
     }
     b.addAoAnchor(root, rootChord * 0.42, 0.36);
@@ -312,8 +325,8 @@ export function buildLimbsAndFoils(
           [minorR * 1.35, minorR * 1.35, minorR * 1.35],
           {
             part: 1,
-            segU: 6,
-            segV: 3,
+            segU: 8,
+            segV: 4,
             tone: 1,
             mat: MAT.emissive,
             ao: 1,

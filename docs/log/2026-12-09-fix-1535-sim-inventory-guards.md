@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix sim/inventory dropPackSlot non-positive count guard, cross-ring reset, hudDetail.visible sync & count validation order (#1535)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1535
 - **Branch:** `antigravity/fix-1535-sim-inventory-guards`
 

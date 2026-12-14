@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf #736 / #2280: Apple Metal 3 Audit & Optimization (`weather`, `rim-wall-plumes`, `signal-cairns`, `survey-lens`)
 
-- **Tool / Model:** Antigravity swarm (`render-trees`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity swarm (`render-trees`)
 - **Task / Refs:** `#10155` (`Refs #736, #2280`)
 - **Branch:** `antigravity/perf-736-render-weather-rimplumes-cairns-lens-metal3`
 - **Base (`origin/main`):** `74289afe35a847a2d1a007716e806446b6141f7c` (`git merge-tree --write-tree origin/main HEAD` clean, `MT_MAIN_RC=0`)

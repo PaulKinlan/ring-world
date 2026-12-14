@@ -1,6 +1,6 @@
 # Public `GET /health` Endpoint & Hosted Build Commit Metadata
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Tool:** `[antigravity]` (`contracts`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-worker-health-endpoint`
 - **Scope:** `apps/collector/scripts/build-for-deploy.mjs`, `apps/collector/src/env.ts`, `apps/collector/src/router.ts`, `apps/collector/src/routes/health.ts`, `apps/collector/src/routes/health.test.ts`, `apps/collector/src/test/worker.ts`, and this log file only (`0` edits to `wrangler.jsonc`, `packages/core`, `apps/web/`, or `pnpm-lock.yaml`).

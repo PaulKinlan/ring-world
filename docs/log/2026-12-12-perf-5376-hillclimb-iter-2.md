@@ -2,7 +2,7 @@
 
 - **Issue:** `Refs #5376` (Design 64 Auto-Research Hill-Climbing Loop, Track B CPU Iteration #2)
 - **Branch:** `antigravity/perf-5376-hillclimb-iter-2`
-- **Author:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Author:** `[antigravity]` (`light`)
 - **Scope:** Strictly inside `packages/sim/src/fauna/**` + this log (`0` edits to `worldgen`, `render`, `web`, `collector`, `tools/bench`, or `tools/models`).
 
 ## 1. Whole-Sim Profile & `wat-vs-ts` Candidate Ranking

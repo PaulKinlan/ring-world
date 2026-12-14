@@ -1,7 +1,7 @@
 # Session Log: Web Landing Beacons v2 — O'Neill Option B Glass-Bay Exclusion, Overflow-Safe Wrap, Prototype-Safe Bridge & Ref-Counted Mobile HUD
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Author:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-landing-beacons-v2-optionb-bridge-mobile`
 - **Scope:** `apps/web/src/landing-beacons/{scanner.ts,render-bridge.ts,boot.ts,scanner.test.ts}`
 

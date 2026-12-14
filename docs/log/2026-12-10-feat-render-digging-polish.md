@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Digging Render Polish: Star-Tinted Excavation Fill, Overhang Crevice Bounce, Standalone HiFi-TAA Viewport & Pipeline Settling
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Branch:** `antigravity/feat-render-digging-polish`
 - **Scope:** `packages/render/src/digging/{digging.wgsl,pass.ts,pass.test.ts}` + this log.
 

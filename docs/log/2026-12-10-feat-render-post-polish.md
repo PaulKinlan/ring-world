@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M3/M6 HDR Post-Process & Tonemapping Polish (`packages/render/src/post/`)
 
-**Tool & Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`.
+**Tool & Model:** Antigravity, swarm worker `bank-lip`.
 **Branch:** `antigravity/feat-render-post-polish`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M4 Lore O'Neill Option B Glass Exclusion, Land-Strip Snapping & Pluggable Generator Grounding (`packages/worldgen/src/lore/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-lore-optionb`
 - **Scope:** Strictly `packages/worldgen/src/lore/{option-b.ts,option-b.test.ts,inscriptions.ts,types.ts,index.ts,public.ts}` + this log file (zero edits to `packages/core`, `packages/worldgen/src/generators/`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`; **100% bit-exact preservation for `'ring-v1'` golden & WASM parity tests**).
 

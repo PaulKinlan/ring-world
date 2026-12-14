@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1676` (`packages/audio/src/footsteps/` mono `right === null` downmix, immediate vacuum silence, cadence overflow/NaN-height guards, and `start.ts` hardening)
 
-**Tool / model:** `antigravity gemini-4-neon` (`scale-specs`)
+**Tool:** `antigravity` (`scale-specs`)
 **Issue:** `#1676`
 **Branch:** `antigravity/fix-1676-audio-footsteps-dsp`
 

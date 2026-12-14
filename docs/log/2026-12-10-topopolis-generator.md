@@ -1,6 +1,6 @@
 # 2026-12-10: topopolis generator and shared cylinder factory
 
-Tool: Claude (Sonnet 5.5), working with the fork owner.
+Tool: Claude, working with the fork owner.
 
 Adds the `topopolis-v1` world generator (task `topopolis-heavens-river`, decision `2026-12-10-topopolis-class-on-oneill-cylinders`, proposed): a very long closed cylinder with four meandering rivers along its length and mountain barriers at both ends. The river centre lines sit in fixed circumferential lanes a quarter of the circumference apart and swing by less than half that, so they never cross.
 

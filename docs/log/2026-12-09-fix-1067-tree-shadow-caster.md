@@ -1,6 +1,6 @@
 # 2026-12-09 — Register `TreePass` with `CascadeShadowPart` for live forest CSM shadows (#1067)
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 
 ## What was found
 During Priority #0 visual auditing (`#736`), `registerShadowCaster(...)` (`packages/render/src/shadows/casters.ts`) had zero production callers across the workspace, leaving `CascadeShadowPart` (`4` cascades, `1200 m` hero / `2` cascades, `400 m` laptop) completely empty in live scenes — forests cast zero shadows onto sunlit meadows, hills, or neighboring foliage.

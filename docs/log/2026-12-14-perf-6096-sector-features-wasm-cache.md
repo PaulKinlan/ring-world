@@ -2,7 +2,7 @@
 
 - **Issue:** `#6096` (`found`, `perf`, `size-M`): `sectorFeatures(new) grid-wasm` ran at `28.107 ms` mean (`28.955 ms` baseline p50 in `bench:logic`) because `sectorFeatureCache` used `WeakMap<RingContext, ...>` object-identity keys, causing every `ringContext(spec)` call to miss both `sectorFeatureCache` and `provinceCarve` caches while running 8-neighbor curvature, `.sort()` on every `insertDiverse`, and per-call scratch allocations.
 - **Branch:** `antigravity/perf-6096-sector-features-wasm`
-- **Owner / Tool:** `antigravity` (`gemini-4-hydrogen`)
+- **Owner / Tool:** `antigravity`
 
 ## Changes
 

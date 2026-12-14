@@ -51,6 +51,55 @@ export function cylinderSourcesTierForQuality(quality: Quality): CylinderSources
 /** Floats in the packed source rows the sky passes append (`packCylinderSourceRows` in `@arcward/light`). */
 export const CYLINDER_SOURCE_UNIFORM_FLOATS = CYLINDER_SOURCE_ROW_FLOATS;
 
+/** Frame-precomputed cylinder source state floats appended for `HifiSkyPass` (`cylPre0`, `cylPre1`). */
+export const CYLINDER_PRECOMPUTED_FLOATS = 8;
+
+/**
+ * Packs frame-invariant cylinder source state (`tiltRad`, `open`, `sinTilt`, `cosTilt`,
+ * `lampLevel`, `skyLight`, `warmth`, `mirrorHalfW`) into `out[offset .. offset + 8)`. Allocates nothing.
+ */
+export function packCylinderSourcePrecomputed(
+  sources: readonly CylinderLightSource[],
+  radiusM: number,
+  bandPairs: number,
+  timeS: number,
+  cylLight: Readonly<CylinderSkyLight>,
+  out: Float32Array,
+  offset: number,
+): void {
+  let win: SunThroughWindows | undefined;
+  let lamp: AxialLine | undefined;
+  for (let i = 0; i < sources.length; i++) {
+    const s = sources[i] as CylinderLightSource;
+    if (s.kind === 'sun-through-windows') win ??= s;
+    else lamp ??= s;
+  }
+  let tiltRad = 0;
+  let open = 0;
+  let sinTilt = 0;
+  let cosTilt = 1;
+  if (win !== undefined) {
+    const state = windowMirrorStateInto(win, timeS, scratchMirror);
+    tiltRad = state.tiltRad;
+    open = state.open;
+    sinTilt = Math.sin(tiltRad);
+    cosTilt = Math.cos(tiltRad);
+  }
+  const lampLevel =
+    lamp !== undefined
+      ? Math.min(axialLineIrradiance(lamp, radiusM, timeS) / CYLINDER_LAMP_DAYLIGHT_W_M2, 1)
+      : 0;
+  const mirrorHalfW = bandPairs >= 1 ? Math.max(Math.tan(Math.PI / (2 * bandPairs)), 0.12) : 0;
+  out[offset] = tiltRad;
+  out[offset + 1] = open;
+  out[offset + 2] = sinTilt;
+  out[offset + 3] = cosTilt;
+  out[offset + 4] = lampLevel;
+  out[offset + 5] = cylLight.skyLight;
+  out[offset + 6] = cylLight.warmth;
+  out[offset + 7] = mirrorHalfW;
+}
+
 /**
  * Linear RGB of an axial lamp, for its light on the ground (the frame's `sunColor`) and its visible line in the sky passes. A lamp is an engineered daylight source sized to one solar constant at the wall (`CYLINDER_LAMP_DAYLIGHT_W_M2`) and carries its own spectrum, not that of the star the base ring orbits, which it never sees; so it is a fixed near-neutral white, the colour the lamp line already reached at full output.
  */
@@ -173,6 +222,24 @@ fn cylSkySurfaceLight(
   let lampLevel = cylLampLevel(lamp, clock);
   let lampWarm = 4.0 * lampLevel * (1.0 - lampLevel) * 0.55;
   return CylSkyLight(light.sunDirLocal, light.sunVisible, light.skyLight, max(winWarm, lampWarm));
+}
+
+// Frame-precomputed O(1) twin of cylSkySurfaceLight using pre0 = (tiltRad, open, sinTilt, cosTilt)
+// and pre1 = (lampLevel, skyLight, warmth, mirrorHalfW) packed per frame by HifiSkyPass.
+fn cylSkySurfaceLightPre(
+  bands: f32,
+  pre0: vec4<f32>,
+  pre1: vec4<f32>,
+  sNorm: f32,
+) -> CylSkyLight {
+  var v = vec2<f32>(0.0, pre1.x);
+  if (bands >= 2.0 && pre0.y > 0.0) {
+    let vis = cylWindowCoverageNearest(bands, pre0.x, pre0.y, CYL_TWO_PI * sNorm);
+    v = vec2<f32>(-pre0.z * vis, pre0.w * vis + pre1.x);
+  }
+  let len = length(v);
+  let dir = cylLightDirection(v, len);
+  return CylSkyLight(dir, min(len, 1.0), pre1.y, pre1.z);
 }
 
 // The axial lamp seen along a view ray: x = core coverage in [0, 1], y = halo glow, both scaled by

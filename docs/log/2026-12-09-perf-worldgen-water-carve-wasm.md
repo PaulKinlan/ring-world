@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(worldgen/water-carve,wasm)` (`#1492`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1492` (`enhancement`, `size-M`)
 - **Branch:** `antigravity/perf-worldgen-water-carve-wasm`
 

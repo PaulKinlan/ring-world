@@ -1,6 +1,6 @@
 # Session log — `perf(render/trees)` (`Refs #736`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-736-render-trees` (`origin/main` `9856fa4f`)
 - **Scope (`6` files strictly inside `packages/render/src/trees/` + this log):**

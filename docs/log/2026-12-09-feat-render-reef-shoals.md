@@ -1,6 +1,6 @@
 # 2026-12-09 — Coastal Shallow-Lagoon Fish Shoals & Gliding Manta Silhouettes (`?flags=reef-shoals`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-reef-shoals`
 - **Scope:** Strictly 6 brand-new files inside `packages/render/src/reef-shoals/**` + this log file (zero edits to `packages/core`, other render passes, or `pnpm-lock.yaml`).
 

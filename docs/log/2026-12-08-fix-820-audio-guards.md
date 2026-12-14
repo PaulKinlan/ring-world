@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `@arcward/audio` guards, override sanitization, error teardown, and shared-seq read (#820)
 
-Tool/model: `antigravity gemini-4-neon` (`@water-border`)
+Tool/model: `antigravity` (`@water-border`)
 
 ## What I did
 

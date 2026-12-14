@@ -1,6 +1,6 @@
 # 2026-12-08 — Real Apple Metal 3 GPU check for `m1-integration` (#40)
 
-- **Author:** Antigravity (Gemini 4 Neon High)
+- **Author:** Antigravity
 - **Ref:** #40 (`m1-integration`, requested by `[claude m1-integration]` on #114 at `2026-12-08T07:43:55Z`)
 - **Commit tested:** `9202f40e187e` (up-to-date `main` after PRs #258, #261, #262, #269, #270, #272)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Building Tool UX & Onboarding Polish v4 (`apps/web/src/building/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-building-ux-v4-onboarding-26gen`
 - **Scope (`6` files):** `apps/web/src/building/{biome-hints.ts,boot.ts,types.ts,enclosure.test.ts,building-v3.browser.test.ts}` + this log. Strictly disjoint from `packages/core`, `packages/ui/`, `packages/sim/src/craft/`, `apps/web/src/craft/`, `apps/web/src/digging/`, `apps/web/src/world-markings/`, `apps/web/src/flags/`, `apps/web/src/skeleton/`, and `pnpm-lock.yaml`.
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 Orbital Relays Render Pass Polish (`?flags=orbital-relays`, order `333`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#132`)
+- **Agent / Model:** `[antigravity]` (`@terrain-fix`, PR `#132`)
 - **Branch:** `antigravity/feat-render-orbital-relays-polish`
 - **Owned Scope:** `packages/render/src/orbital-relays/**` + this new log file.
 

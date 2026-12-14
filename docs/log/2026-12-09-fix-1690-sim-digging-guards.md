@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1690: `sim/digging` lazy store allocation, runtime op.kind, cadence, and degenerate-ring guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Agent:** `[antigravity]` (`m2-craft`)
 **Issue:** #1690
 **Branch:** `antigravity/fix-1690-sim-digging-guards`
 

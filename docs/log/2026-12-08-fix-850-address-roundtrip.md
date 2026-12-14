@@ -1,7 +1,7 @@
 # Fix #850 — address formatAddress round-trip normalisation
 
 - **Date:** 2026-12-08
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Issue:** Closes #850 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-850-address-roundtrip` (branched from `origin/main` after `#844` / `#827`)
 

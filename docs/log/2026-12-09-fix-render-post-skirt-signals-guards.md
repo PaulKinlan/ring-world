@@ -1,6 +1,6 @@
 # 2026-12-09 — Render post, sky-living-artefact, horizon-skirt & surfaces guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-render-post-skirt-signals-guards`
 - **Scope:** `packages/render/src/{post/{bloom.ts,exposure.ts,tonemap.wgsl,tonemap.ts,pass.ts,{bloom,exposure,tonemap,pass}.test.ts},sky-living-artefact/{schedule.ts,pass.ts,{schedule,lifecycle}.test.ts},horizon-skirt/{geometry.ts,pass.ts,{geometry,pass}.test.ts},surfaces/{pass.ts,pass.test.ts}}` (strictly leaving `sky-living-artefact/workbench.{ts,test.ts}` untouched).
 

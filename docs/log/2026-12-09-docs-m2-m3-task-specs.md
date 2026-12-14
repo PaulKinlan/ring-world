@@ -1,6 +1,6 @@
 # 2026-12-09 — Docs: M2-16 & M3 Foundation Task Specs Pack
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Tool:** `[antigravity]` (`scale-specs`)
 **Branch:** `antigravity/docs-m2-m3-task-specs`
 **Plan reference:** `docs/plan/2026-12-09-future-milestones.md` (merged in PR #1092)
 

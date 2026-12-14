@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#831`: Eliminate `1280×720` corner overlap and collapse `Foot` telemetry (`packages/ui`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@ui-craft`)
+- **Tool:** Antigravity (`@ui-craft`)
 - **Branch:** `antigravity/fix-831-ui-craft-overlap` (from `origin/main@42b4dc9`)
 - **Issue:** `Closes #831` (`found` bug filed while verifying `?flags=craft` on `1280×720`)
 

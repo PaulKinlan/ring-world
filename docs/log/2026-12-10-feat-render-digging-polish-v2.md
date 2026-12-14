@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Voxel Excavation Render Pass Polish (`?flags=digging`, `packages/render/src/digging/**`)
 
-- **Agent / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Agent / Model:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-digging-polish`
 - **Scope (`5` files):**
   - `packages/render/src/digging/digging.wgsl`

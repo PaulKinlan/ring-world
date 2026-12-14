@@ -1,6 +1,6 @@
 # 2026-12-10 — Sound Mixer v5 (`apps/web/src/sound-mixer/{model,sound-mixer.test}.ts`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-sound-mixer-v5`
 
 ## What changed

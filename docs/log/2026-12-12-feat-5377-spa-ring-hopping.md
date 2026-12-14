@@ -2,7 +2,7 @@
 
 - **Branch:** `antigravity/feat-5377-spa-ring-hopping` (from `origin/main` `a5f443d63`)
 - **Design Doc:** `docs/design/65-client-first-layering-and-transport.md` (Section 2.2, Phase A.3)
-- **Owner:** `[antigravity gemini-flash]` (`player-controller`)
+- **Owner:** `[antigravity]` (`player-controller`)
 
 ## Summary of Changes
 

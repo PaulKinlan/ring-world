@@ -1,6 +1,6 @@
 # 2026-12-08 — `#794` Part 2: Water dry-frame prepass skip, lightweight water prepass normals, and terrain dry-corner suppression fast path
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-794-prepass-water-terrain`
 - **Issue:** `Refs #794` (completes the deferred Part 2 water/terrain prepass optimizations after `#810` and `#813` landed on `main`)
 

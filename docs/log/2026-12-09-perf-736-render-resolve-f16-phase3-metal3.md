@@ -1,6 +1,6 @@
 # `ResolvePass` Metal 3 Phase 3 Investigation & Optimization (`Refs #736, #2280`)
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+**Agent:** `[antigravity]` (`light`)
 **Branch:** `antigravity/perf-736-render-resolve-f16-phase3-metal3`
 **Target:** Scoreboard v3's #3 `1440p` bottleneck (`ResolvePass`, baseline `gpu.resolve` `0.565–0.70 ms` on Apple Metal 3).
 

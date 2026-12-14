@@ -1,6 +1,6 @@
 # 2026-12-10 — 32nd Procedural AudioWorklet `packages/audio/src/obsidian-steppe/` (`arcward-obsidian-steppe`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-obsidian-steppe`
 - **Scope:** Strictly `packages/audio/src/obsidian-steppe/{types.ts,engine.ts,worklet.ts,start.ts,public.ts,obsidian-steppe.test.ts}`, auto-regenerated `packages/audio/src/index.ts`, and this log file.
 

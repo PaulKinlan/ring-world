@@ -1,7 +1,7 @@
 # Session Log: Phase-4 Metal 3 GPU Profiling & Hygiene (`CoastalSurfPass`, `BannerCloudsPass`, `LenticularCapsPass`, `WindRibbonsPass`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-taa` worker)
+- **Tool:** Antigravity (`@render-taa` worker)
 - **Refs:** `#736`, `#2280`, `#8544`
 - **Branch:** `antigravity/perf-736-render-coastal-banner-lenticular-wind-metal3`
 

@@ -2,6 +2,7 @@
 // across orbital night, dusk, and bright noon glare while maintaining WCAG 2.2 AA contrast.
 import { absS, type LightSample, type RingPos } from '@arcward/core';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 function clampUnit(x: number): number {
   if (!Number.isFinite(x)) return 0;
@@ -84,16 +85,21 @@ const flag: FeatureFlag = {
       sync();
     });
 
-    void import('../shared/light-sample-shim.ts')
-      .then((lightPkg) => {
+    mountLazyFlag(
+      () => import('../shared/light-sample-shim.ts'),
+      (lightPkg) => {
         if (stopped) return;
         lightMod = lightPkg;
         scratch = lightPkg.createLightSample();
         sync();
-      })
-      .catch(() => {
-        // Ignore dynamic import cancellation during teardown.
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          // Ignore dynamic import cancellation during teardown.
+        },
+      },
+    );
 
     return () => {
       stopped = true;

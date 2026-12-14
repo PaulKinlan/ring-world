@@ -1,6 +1,6 @@
 # ReflectionsPass Phase 2 Metal 3 Optimization Log (Refs #736)
 
-- **Tool / Model:** Antigravity (`light`, `[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`light`, `[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-reflections-phase2-metal3` (from `origin/main@b5ddddda`)
 - **Scope:** `packages/render/src/reflections/{pass.ts,ssr.ts,ssr.wgsl,pass.test.ts,ssr.test.ts}`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Altitude Soaring Thermal Bird Flocks (`?flags=sky-flocks`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent / Model:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-sky-flocks`
 - **Scope:** 100% file-disjoint opt-in WebGPU render pass strictly inside `packages/render/src/sky-flocks/**` + this log file (zero edits to `packages/core`, `habitat-lights/`, `hero-landmarks/`, `models/`, `groundcover/`, `fauna/`, `thermal-plumes/`, `water/`, or `pnpm-lock.yaml`).
 

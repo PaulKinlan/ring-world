@@ -1,6 +1,6 @@
 # 2026-12-11 feat-4901-world-screen-cockpit
 
-Tool: Antigravity (`gemini-4-neon-high`), swarm worker `light`. Task `web-world-screen-cockpit`
+Tool: Antigravity, swarm worker `light`. Task `web-world-screen-cockpit`
 (issue #4901, design 44: Screens in the world, `?flags=world-screens`).
 
 ## What I built

@@ -1,6 +1,6 @@
 # 2026-12-09 — Soaring HUD v3 (`?flags=soaring-hud`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issues:** `Refs #331, Refs #2219`
 - **Branch:** `antigravity/feat-soaring-hud-v3`
 

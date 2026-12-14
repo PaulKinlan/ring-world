@@ -1,7 +1,7 @@
 # 2026-12-12 — Track B GPU Hill-Climbing Iter 2: `gpu.water` Metal 3 Optimization (`Refs #5376, Refs #4722`)
 
 - **Branch:** `antigravity/perf-5376-gpu-water-hillclimb-iter-2` (base: `origin/main` `dca22b952`, synced to `origin/main` `39bc97826`)
-- **Author:** `[antigravity hydrogen-l-tf-high render-terrain]`
+- **Author:** `[antigravity render-terrain]`
 - **Files owned:** `packages/render/src/water/**`, `docs/log/2026-12-12-perf-5376-gpu-water-hillclimb-iter-2.md`
 - **Target:** `gpu.water` + `gpu.prepass` / `gpu.frame` on Apple Metal 3 Retina (`2429x1518` dynres 0.84, `macbook-coastal-high` & `macbook-into-the-ground-high`), evaluated with paired `ABBAABBA` interleaved prebundled servers, unquantized Dawn timestamps, and DVFS normalization (`gpu.water / gpu.resolve`) via `evaluateHillClimbGate`.
 

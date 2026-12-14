@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Trees Render Pipeline Polish (`packages/render/src/trees/**`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`  
+**Tool:** Antigravity, swarm worker `bank-lip`  
 **Branch:** `antigravity/feat-render-trees-polish`
 
 ## What I Did

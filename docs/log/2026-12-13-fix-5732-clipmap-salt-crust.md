@@ -2,7 +2,7 @@
 
 - **Issue:** `#5732` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-5732-clipmap-salt-crust`
-- **Agent:** `[antigravity gemini-flash]`
+- **Agent:** `[antigravity]`
 - **Scope:** `packages/render/src/terrain-clipmap/terrain-clipmap-fs.wgsl`, `packages/render/src/terrain-clipmap/terrain-planner.test.ts`, and this log (`3` files).
 
 ## Root Cause

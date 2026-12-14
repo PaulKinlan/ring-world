@@ -1,6 +1,6 @@
 # 2026-12-08 — Noise: reject non-integer lattice periods in `wrap()` and `validateOctaves()` (`Closes #866`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/fix-866-noise-integer-period`
 - **Issue:** `#866`
 

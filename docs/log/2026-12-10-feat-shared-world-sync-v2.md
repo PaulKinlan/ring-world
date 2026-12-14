@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 `/w/` Shared World Sync v2: Option B `3L+3W` Habitat Honesty, Pull Backoff & Passive Lifecycle Hygiene
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-shared-world-sync-v2`
 
 ## What changed

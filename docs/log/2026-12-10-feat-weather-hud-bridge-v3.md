@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — M3/M5 Weather & Storm HUD Bridge v3 (`apps/web/src/weather/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-weather-hud-bridge-v3`
 - **Scope (`6` files, strictly inside `apps/web/src/weather/**` + log):**
   - `apps/web/src/weather/profiles.ts`

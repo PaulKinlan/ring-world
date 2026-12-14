@@ -1,7 +1,7 @@
 # Session Log: Migrate `@arcward/audio`, `@arcward/input`, and `@arcward/ui` Timing Tests onto `measureBudget` (`Refs #1039`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/test-1039-audio-input-ui-perfkit`
 - **Issue:** `Refs #1039` (disjoint `audio` + `input` + `ui` slice, built on top of merged dependencies PR `#1045`)
 

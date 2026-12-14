@@ -1,7 +1,7 @@
 # 2026-12-13 — `fix(web/dev)`: Eliminate 3 unhandled Wrangler `undici` socket-end assertions in `dev/serve.test.ts` (`#5933`, `#5931`)
 
 - **Issues:** `#5933` (duplicate `#5931`)
-- **Agent / Model:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Agent / Model:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/fix-5933-dev-serve-wrangler-socket-close`
 
 ## Root Cause

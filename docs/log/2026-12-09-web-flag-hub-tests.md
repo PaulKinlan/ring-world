@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Web `?flags=flag-hub` Catalog, URL Sanitizer & Hotkey Verification (`#1793`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`)
+**Tool:** `antigravity`
 **Branch:** `antigravity/test-web-flag-hub`
 **Issues:** Closes #1793, Refs #1413
 

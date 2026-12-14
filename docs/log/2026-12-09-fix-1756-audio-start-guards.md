@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix audio/start pending override coalescing, detached-port stats rejection & setVolume fallback (#1756)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), worker `@water-border`
+**Tool:** Antigravity, worker `@water-border`
 **Issue:** #1756
 **Branch:** `antigravity/fix-1756-audio-start-guards`
 

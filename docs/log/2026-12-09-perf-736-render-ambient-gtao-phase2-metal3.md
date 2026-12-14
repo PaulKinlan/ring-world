@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 2 Metal 3 Optimization (`AmbientPass` & `HorizonOcclusionBaker`)
 
-- **Tool / Model:** `light` (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** `light` (`[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-ambient-gtao-phase2-metal3` (from `origin/main` `1ad33009`)
 - **Refs:** `#736`, `#2280`
 - **Owned files modified:**

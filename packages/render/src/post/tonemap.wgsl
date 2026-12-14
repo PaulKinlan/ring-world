@@ -19,6 +19,7 @@ override TM_HAS_GAMMA: bool = false;
 override TM_HAS_LIFT_GAIN: bool = false;
 override TM_HAS_VIGNETTE: bool = true;
 override TM_CHECK_ART_DIAL: bool = false;
+override TM_HAS_RCAS: bool = false;
 // HDR sky (docs/design/42-hdr-sky.md). Both are false for every standard output, where
 // they fold away and the shader is exactly what it was.
 // TM_HDR: multiply highlights far above scene white by a gain, up to the hdrHeadroom dial.
@@ -216,7 +217,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
   let rawHdr = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
   var hdr = tvec3(min(select(vec3<f32>(0.0), rawHdr, rawHdr >= vec3<f32>(0.0)), vec3<f32>(65504.0)));
   let rcasSharp = clamp(params.reserved.z, 0.0, 1.0);
-  if (rcasSharp > 0.0) {
+  if (select(rcasSharp > 0.0, TM_HAS_RCAS, TM_USE_SPEC)) {
     hdr = applyRcasHdr(in.uv, hdr, rcasSharp);
   }
   var c = hdr;

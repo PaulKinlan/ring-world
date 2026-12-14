@@ -1,6 +1,6 @@
 # 2026-12-10 — Optimize 4 Slowest Node Test Files (`tools/models`, `tools/trace`, `packages/noise`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, `#7308`)  
+**Tool:** `[antigravity]` (`@terrain-fix`, `#7308`)  
 **Branch:** `antigravity/perf-slow-node-tests-models-trace-noise`
 
 ## Summary

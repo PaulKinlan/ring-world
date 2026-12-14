@@ -1,6 +1,6 @@
 # 2026-12-10 — World Markings / Drawing UX Polish v4 (`feat-world-markings-v4-draw-ux`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+**Agent:** `[antigravity]` (`markings-ui` swarm worker)
 **Branch:** `antigravity/feat-world-markings-v4-draw-ux`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-10 — Arch Sunbeams Polish (`?flags=arch-sunbeams`, order 342)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Agent:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-arch-sunbeams-polish`  
 **Scope:** `packages/render/src/arch-sunbeams/**` + this log file (strictly disjoint, zero `packages/core`, `packages/render/src/index.ts`, or `apps/` edits).
 

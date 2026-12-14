@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec for `#179` (`instant-class-switch`)
 
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Author:** `[antigravity]`
 - **Ref:** `#179` (*Instant 1–5 Ring-Class Switch Preserving Camera Pitch & Elevation (D1 Review)*)
 
 ## What I did

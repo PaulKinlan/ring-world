@@ -1,7 +1,7 @@
 # Session log: Fix `tools/check/src/ui-hygiene.test.ts` 5000 ms CI timeout
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/fix-ui-hygiene-test-timeout`
 
 ## What changed

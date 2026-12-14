@@ -2,7 +2,7 @@
 
 - **Branch:** `antigravity/feat-5377-transport-adapter` (from `origin/main` `3944e1347`)
 - **Design Doc:** `docs/design/65-client-first-layering-and-transport.md` (Section 4.3, Phase B.3)
-- **Owner:** `[antigravity gemini-flash]` (`player-controller`)
+- **Owner:** `[antigravity]` (`player-controller`)
 
 ## Summary of Changes
 

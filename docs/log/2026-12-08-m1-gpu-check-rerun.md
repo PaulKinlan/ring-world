@@ -1,6 +1,6 @@
 # 2026-12-08 — Real Apple Metal 3 GPU check re-run for `m1-integration` (#40)
 
-- **Author:** Antigravity (hydrogen-l-tf-high)
+- **Author:** Antigravity
 - **Ref:** #40 (`m1-integration`, re-run requested by `[claude m1-integration]` on #114 at `2026-12-08T09:07:07Z`)
 - **Commit tested:** `3003e593f219` (up-to-date `main` after PRs #285, #289 / `#275`, #283 / `#277`, and #281 / `#276`)
 

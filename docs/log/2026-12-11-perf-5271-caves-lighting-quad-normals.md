@@ -1,6 +1,6 @@
 # 2026-12-11 — `CavesLightingPass` Phase 3 Optimization (`Closes #5271`, `Refs #4853`)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-5271-caves-lighting-quad-normals` (from `origin/main` at `e593f73d1`)
 - **Owned Scope:** `packages/render/src/caves-lighting/{caves-lighting.wgsl,pass.ts,caves-lighting.test.ts}` and this log (`0` edits outside `caves-lighting/`).
 

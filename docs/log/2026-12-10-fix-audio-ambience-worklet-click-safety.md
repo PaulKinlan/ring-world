@@ -1,7 +1,7 @@
 # Log: Core Bare-`/` `@arcward/audio` Procedural Ambience Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/fix-audio-ambience-worklet-click-safety`
 - **Scope:** `packages/audio/src/ambience/{start.ts,worklet.ts,shared.ts,params.ts,params.test.ts,worklet.test.ts}`, `docs/log/2026-12-10-fix-audio-ambience-worklet-click-safety.md`
 

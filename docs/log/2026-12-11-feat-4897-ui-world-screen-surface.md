@@ -1,6 +1,6 @@
 # 2026-12-11 — `ui-world-screen-surface` (#4897, W4 Screens in the world)
 
-- **Agent:** `[antigravity gemini-pro]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#4897` (`docs/tasks/ui-world-screen-surface.md`, design `docs/design/44-screens-in-the-world.md`)
 - **Flag:** `?flags=world-screens` (`WORLD_SCREENS_FLAG`)
 - **Owns:** `packages/ui/src/world-screens/**` (+ `@generated` export line in `packages/ui/src/index.ts` via `exports-cli.ts`)

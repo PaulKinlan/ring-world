@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #655 (`packages/worldgen` features & overview guards)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #655 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-655-worldgen-features-overview-guards`
 

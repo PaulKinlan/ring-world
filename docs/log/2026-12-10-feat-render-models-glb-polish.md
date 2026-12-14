@@ -1,6 +1,6 @@
 # 2026-12-10 — M5/M6 3D GLB Hero Models Render Pass Polish (`?flags=models`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-models-glb-polish`
 **Refs:** `#4929`, `#3353`, `#1102`
 

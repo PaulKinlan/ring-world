@@ -1,6 +1,6 @@
 # 2026-12-10 — Photo Mode v3: 26/26 Live Generator Framing Guides, Defaulted Option B 3L+3W Skylight Awareness, Clean View, Forced-Colors & Mobile Clamp
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-photo-mode-v3-26gen-mobile`
 - **Scope (`apps/web/src/photo-mode/**` + fresh log):**
   - `apps/web/src/photo-mode/flavor.ts` (new): Pure-leaf curated photography & golden-hour guide covering all **26/26** live registered world generators (`Object.hasOwn`-safe `hasCuratedPhotoModeGenerator`, deterministic `27+` fallback `PHOTO_MODE_FALLBACK_PROFILE`, `resolvePhotoModeGeneratorId`, `resolvePhotoModeOptionBBandPairs` normalizing omitted `bands` on `ends === 'caps'` + `oneill-banded-v1` to `3` pairs `3L+3W` while keeping Option A `bands === 1` and open rings at `0`, multi-tile wrap-safe `isPhotoModePosInOptionBWindow`, and `resolvePhotoModeSceneGuide`).

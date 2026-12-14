@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(ui/time): guard sparse/malformed spectacles, cap count, clamp speed slider overflow & release pointer capture on destroy
 
-Tool/model: `antigravity gemini-4-neon` (`m2-world`)
+Tool/model: `antigravity` (`m2-world`)
 
 ## What was found
 

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Nocturnal Deep-Sky Gegenschein Antisolar Counterglow (`?flags=gegenschein`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-gegenschein`
 - **Feature Flag:** `?flags=gegenschein` (default OFF; zero impact on `main` when flag is unset)
 - **Pass Order:** `GEGENSCHEIN_PASS_ORDER = PASS_ORDER.clouds + 13` (`323`, strictly unused; note `322` is occupied by `UNDERGROUND_CAVES_PASS_ORDER`)

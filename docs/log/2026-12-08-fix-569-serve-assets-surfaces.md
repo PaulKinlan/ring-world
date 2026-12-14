@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #569: Serve `assets/surfaces/` at `/assets/surfaces/` in dev and production
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Issue:** `#569` (`web: serve committed assets/surfaces/ library at /assets/surfaces/ for ?flags=surfaces`)
 - **Branch:** `antigravity/fix-569-serve-assets-surfaces`
 

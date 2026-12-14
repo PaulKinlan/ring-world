@@ -7,6 +7,7 @@
 // Alt+Shift+P or navigating to `/w/<ring>`.
 import type { LivePresenceController } from '../live-presence/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const LIVE_PRESENCE_FLAG = 'live-presence';
 
@@ -31,25 +32,31 @@ const flag: FeatureFlag = {
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(LIVE_PRESENCE_FLAG);
 
+    const mountOpts = {
+      isStopped: () => stopped,
+      onError: () => {
+        // Optional feature flag: dynamic load failure never blocks the game.
+      },
+      ...(explicit ? { priority: 'high' as const } : {}),
+    };
+
     if (explicit) {
-      void import('../live-presence/boot.ts').then(
+      mountLazyFlag(
+        () => import('../live-presence/boot.ts'),
         ({ attachLivePresence }) => {
           if (stopped) return;
           controller = attachLivePresence(app, { mountTrigger: true });
         },
-        () => {
-          // Optional feature flag: dynamic load failure never blocks the game.
-        },
+        mountOpts,
       );
     } else {
-      void import('../live-presence/stub.ts').then(
+      mountLazyFlag(
+        () => import('../live-presence/stub.ts'),
         ({ attachLivePresenceStub }) => {
           if (stopped) return;
           stopStub = attachLivePresenceStub(app, { mountTrigger: false });
         },
-        () => {
-          // Optional feature flag: dynamic load failure never blocks the game.
-        },
+        mountOpts,
       );
     }
 

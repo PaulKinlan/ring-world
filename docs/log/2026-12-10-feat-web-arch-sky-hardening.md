@@ -1,6 +1,6 @@
 # Session log — Cohesive Arch-Sky Bundle Hardening (`arch-sightlines`, `arch-sunbeams`, PR #114)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-web-arch-sky-hardening`
 - **Scope:** Strictly `apps/web/src/arch-sightlines/{math.ts,overlay.ts,boot.ts,math.test.ts}` and `apps/web/src/arch-sunbeams/{rays.ts,render-bridge.ts,boot.ts,sunbeams.test.ts}` + this session log. Zero edits to `packages/core`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.

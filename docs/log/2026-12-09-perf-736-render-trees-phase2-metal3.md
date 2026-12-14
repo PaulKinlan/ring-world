@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 2 Apple Metal 3 `TreePass` Optimization (`Refs #736, #2280`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` original Phase 2 + `render-sky` post-`#2456` rebase & Metal 3 `shader-f16` / `fly5k` verification)
+- **Tool:** `[antigravity]` (`ui-craft` original Phase 2 + `render-sky` post-`#2456` rebase & Metal 3 `shader-f16` / `fly5k` verification)
 - **Branch:** `antigravity/perf-736-render-trees-phase2-metal3`
 - **Base:** rebased onto `origin/main` (`4cbb33e5`, preserving merged `#2456` `feat-render-trees-flying-draw-distance`; original base `089a0860`)
 - **Scope (`8` files in `packages/render/src/trees/` + this log):**

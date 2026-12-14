@@ -1,6 +1,6 @@
 # 2026-12-09 — Nocturnal Settlement Clusters, Coastal Harbor Lights & Ridgeway Lanterns (`?flags=habitat-lights`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent / Model:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-habitat-lights`
 - **Scope:** 100% file-disjoint opt-in WebGPU render pass strictly inside `packages/render/src/habitat-lights/**` + this log file (zero edits to `packages/core`, `hero-landmarks/`, `models/`, `groundcover/`, `fauna/`, `shore-glow/`, `sun-shafts/`, `thermal-plumes/`, `arch-optics/`, `water/`, `waterfalls/`, or `pnpm-lock.yaml`).
 

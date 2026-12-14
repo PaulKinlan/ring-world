@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-building` (Wave M4-C, #1383)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-building`
 - **Issue:** Closes #1383 (Refs #1370 `sim-building`, #1366 `render-building`)
 - **Task spec:** `docs/tasks/ui-building.md`

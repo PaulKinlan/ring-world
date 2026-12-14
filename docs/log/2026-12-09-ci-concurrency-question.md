@@ -1,6 +1,6 @@
 # Session Log: Clickable Morning Question for CI Concurrency (#2050)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm worker `light`)
+- **Tool:** Antigravity (swarm worker `light`)
 - **Date:** 2026-12-09
 - **Issue:** Refs #2050, #114
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Admin Activity Observatory v3 (`/admin/api/activity` & `/admin#activity`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-admin-activity-v3-observatory-cli`
 - **Scope (`owns`):** `apps/collector/src/routes/{admin-activity.ts,admin-page.ts,admin-activity.test.ts,admin-page.test.ts}` + this log file (zero edits to `apps/collector/src/mcp/` or `packages/core`).
 

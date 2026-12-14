@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #3061 (web/collector): oneill-cylinder, controls-guide, and collector MCP compare-brief
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Refs:** `#3061` (follow-up for `#3003`, `#3009`, and `#3013`; `apps/web/src/flag-hub/` intentionally untouched while open `#3143` owns it)
 - **Branch:** `antigravity/fix-3061-oneill-cylinder-controls-guide-collector-mcp`
 

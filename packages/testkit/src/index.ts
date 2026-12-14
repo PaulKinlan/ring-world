@@ -27,6 +27,7 @@ export {
 export {
   type AcquireSlotOptions,
   acquireBrowserSlot,
+  acquireRefCountedSlot,
   CI_BROWSER_SLOTS,
   DEFAULT_BROWSER_SLOTS,
   defaultBrowserSlots,
@@ -34,6 +35,7 @@ export {
   isCiEnv,
   isPidAlive,
   MAX_BROWSER_SLOTS,
+  type RefCountedSlotEntry,
   type SlotLease,
 } from './browser-slots.ts';
 export {
@@ -48,6 +50,18 @@ export {
   resolveVitestCacheConfig,
   type VitestCacheOptions,
 } from './cache-dir.ts';
+export {
+  acquireGvsReaderLease,
+  acquireProcessGvsReader,
+  CHECK_SLOT_DIR_ENV,
+  defaultGvsSlotDir,
+  GVS_LOCK_ENV,
+  GVS_READER_HELD_ENV,
+  type GvsReaderLeaseOptions,
+  type ImportPlaywrightOptions,
+  importPlaywrightWithRetry,
+  isTransientGvsPlaywrightError,
+} from './gvs-reader.ts';
 export {
   CI_NODE_MAX_WORKERS,
   DEFAULT_NODE_MAX_WORKERS,

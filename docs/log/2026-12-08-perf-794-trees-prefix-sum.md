@@ -1,6 +1,6 @@
 # 2026-12-08 — `#794` Parallelize `trees/cull.wgsl` `csPrefixSum` across 256 threads
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-794-trees-prefix-sum` (cleanly off `origin/main@442202b8` post-`#983`)
 - **Issue:** `Refs #794`
 

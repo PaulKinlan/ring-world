@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-736-render-groundcover` (`Refs #736`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/perf-736-render-groundcover` (`Refs #736`)
 
 ## Summary

@@ -2,7 +2,7 @@
 
 - **Issue:** Closes #5432
 - **PR:** https://github.com/PaulKinlan/ring-world/pull/5461
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/fix-5432-tree-ground-blending`
 
 ## Changes Implemented

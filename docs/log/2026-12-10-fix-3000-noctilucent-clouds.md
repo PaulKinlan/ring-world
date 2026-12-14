@@ -1,6 +1,6 @@
 # 2026-12-10 — Refs `#3000`: Eliminate per-frame allocations & add standalone `applySharedColorViewport` in `noctilucent-clouds`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/fix-3000-noctilucent-clouds`
 - **Issue:** Refs `#3000` (`noctilucent-clouds` half; `mesa-basalt` half fixed in PR `#3254`)
 

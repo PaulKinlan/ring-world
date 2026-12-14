@@ -1,6 +1,6 @@
 # 2026-12-10 — Options Drawer `defaultOn` sync with graduated core flags + anti-drift test
 
-- **Agent:** `[antigravity opus-5.5-high]` (`render-terrain`; switched from `gemini-4-neon-high` at 18% quota)
+- **Agent:** `[antigravity]` (`render-terrain`; switched from previous model at 18% quota)
 - **Branch:** `antigravity/fix-options-drawer-defaulton-sync`
 - **Scope:** `apps/web/src/options-drawer/{preferences.ts,options-drawer.test.ts}` and this log. No edits to `README.md`, `apps/web/src/flags/*`, `packages/*`, or `pnpm-lock.yaml`.
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1656` (`packages/audio/src/weather/` mono `right === null` downmix, idle/vacuum SVF reset, cutoff caching, and `start.ts` pending-queue & `stats()` hardening)
 
-**Tool / model:** `antigravity gemini-4-neon` (`scale-specs`)
+**Tool:** `antigravity` (`scale-specs`)
 **Issue:** `#1656`
 **Branch:** `antigravity/fix-1656-audio-weather-dsp`
 

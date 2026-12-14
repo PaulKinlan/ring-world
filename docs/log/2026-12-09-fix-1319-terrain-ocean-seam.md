@@ -1,7 +1,7 @@
 # Log: fix(#1319) PR 1/2 — TerrainPass distant ocean crossfade floor & grazing Fresnel sky reflection
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Agent:** `[antigravity]` (`contracts`)
 - **Issue:** `Refs #1319` (PR 1/2 — `TerrainPass` WGSL; PR 2/2 will follow on `packages/render/src/horizon-skirt/skirt.wgsl` once PR #1272 lands)
 - **Branch:** `antigravity/fix-1319-terrain-ocean-seam`
 

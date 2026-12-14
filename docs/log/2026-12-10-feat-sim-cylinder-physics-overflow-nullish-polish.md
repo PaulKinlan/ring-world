@@ -1,6 +1,6 @@
 # 2026-12-10 — `packages/sim/src/cylinder-physics`: Float64 overflow guards, zero-alloc `coriolisAccelerationInto` & nullish/array hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-cylinder-physics-overflow-nullish-polish`
 - **Scope:** `packages/sim/src/cylinder-physics/{physics.ts,public.ts,physics.test.ts}`
 

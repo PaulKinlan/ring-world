@@ -1,7 +1,7 @@
 # Log: Wire `audio-system-space` AudioWorklet & WCAG captions into `?flags=system-space` (#1646)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1646` (follow-up from `#3952` after `PR #1419` landed M6 `?flags=system-space`)
 - **Branch:** `antigravity/feat-web-system-space-audio`
 

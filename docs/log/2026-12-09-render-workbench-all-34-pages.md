@@ -1,7 +1,7 @@
 # Render Workbench: All 34 / 34 Interactive Pages
 
 Date: 2026-12-09
-Agent: `[antigravity hydrogen-l-tf-high]`
+Agent: `[antigravity]`
 Branch: `antigravity/feat-render-workbench-all-34-pages`
 
 ## Scope

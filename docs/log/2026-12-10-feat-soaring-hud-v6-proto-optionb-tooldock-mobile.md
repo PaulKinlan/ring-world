@@ -1,6 +1,6 @@
 # 2026-12-10 — Soaring HUD v6: Prototype-Safe Biome Lookup, Option B/Extreme-Tile Hardening, `.aw-p-tool-dock` Yield & `390×844` Mobile Clamp
 
-**Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Agent:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-soaring-hud-v6-proto-optionb-tooldock-mobile`
 **Scope:** Strictly `apps/web/src/soaring-hud/{biome-thermals.ts,model.ts,boot.ts,soaring-hud.test.ts,soaring-hud.browser.test.ts}` + this log. Zero edits to `packages/core`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

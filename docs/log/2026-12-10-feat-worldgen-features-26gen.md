@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Notable Features Full 26-Generator Profiles & Multi-Tile Option B Helper
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-features-26gen`
 - **Scope:** Strictly `packages/worldgen/src/features/{profiles.ts,index.ts,public.ts,sector.ts,probe.ts,profiles.test.ts}` and this session log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

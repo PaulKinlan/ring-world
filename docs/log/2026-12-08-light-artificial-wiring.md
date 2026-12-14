@@ -1,4 +1,4 @@
-# 2026-12-08: light-artificial wiring & real GPU check (Antigravity, Gemini 4 Neon High)
+# 2026-12-08: light-artificial wiring & real GPU check (Antigravity)
 
 Task: `light-artificial` (#35, `docs/tasks/light-artificial.md`).
 Branch: `antigravity/light-artificial-2` (PR 2 of 2, `Closes #35`, widening `owns` per `[claude planning]` approval on `#114` at 2026-12-08 05:28 UTC; merge left to `[claude planning]`).

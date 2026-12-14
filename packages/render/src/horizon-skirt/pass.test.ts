@@ -627,7 +627,11 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         'horizon-skirt pipeline.equal',
       ]);
       expect(asyncCalls.length).toBe(3);
-      expect(asyncCalls[0]?.constants).toEqual({ SKIRT_USE_SPEC: 1, SKIRT_HAS_WATER: 0 });
+      expect(asyncCalls[0]?.constants).toEqual({
+        SKIRT_USE_SPEC: 1,
+        SKIRT_HAS_WATER: 0,
+        SKIRT_ALLOW_DISCARD: 0,
+      });
       expect(asyncCalls[0]?.vertexConstants).toMatchObject({
         SKIRT_USE_SPEC: 1,
         SKIRT_HAS_WATER: 0,
@@ -636,6 +640,12 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         SKIRT_USE_SPEC: 1,
         SKIRT_HAS_AIR: 1,
         SKIRT_HAS_WATER: 0,
+      });
+      expect(asyncCalls[2]?.constants).toEqual({
+        SKIRT_USE_SPEC: 1,
+        SKIRT_HAS_AIR: 1,
+        SKIRT_HAS_WATER: 0,
+        SKIRT_ALLOW_DISCARD: 0,
       });
       expect(asyncCalls[1]?.vertexConstants?.SKIRT_HAS_AIR).toBeUndefined();
 
@@ -1150,6 +1160,133 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       pass.encode({ ...baseCtx, passes: [{ name: 'sky' }] } as unknown as FrameContext);
       const m1Uniforms = writes.at(-1);
       expect(m1Uniforms?.[27]).toBe(0);
+      pass.destroy();
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('sets SKIRT_ALLOW_DISCARD=0 on equal-depth color & bandless prepass pipelines while preserving discard on banded O’Neill prepasses (#6149)', async () => {
+    for (const wgsl of [OVERVIEW_SKIRT_SHADER_WGSL, OVERVIEW_SKIRT_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('override SKIRT_ALLOW_DISCARD: bool = true;');
+      expect(wgsl).toContain('if (SKIRT_ALLOW_DISCARD && skirt.band.x > 0.0)');
+    }
+
+    const gpu = makeMockGpu();
+    try {
+      const syncCalls: Array<{
+        label?: string;
+        constants?: Record<string, number>;
+      }> = [];
+      const origCreate = gpu.device.createRenderPipeline.bind(gpu.device);
+      (gpu.device as unknown as Record<string, unknown>).createRenderPipeline = (desc: {
+        label?: string;
+        fragment?: { constants?: Record<string, number> };
+      }) => {
+        syncCalls.push({ label: desc.label, constants: desc.fragment?.constants });
+        return origCreate(desc as GPURenderPipelineDescriptor);
+      };
+      const asyncCalls: Array<{
+        label?: string;
+        constants?: Record<string, number>;
+        resolve: (p: { label: string }) => void;
+      }> = [];
+      (gpu.device as unknown as Record<string, unknown>).createRenderPipelineAsync = (desc: {
+        label?: string;
+        fragment?: { constants?: Record<string, number> };
+      }) =>
+        new Promise((resolve) => {
+          asyncCalls.push({ label: desc.label, constants: desc.fragment?.constants, resolve });
+        });
+
+      const openSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+      const bandedSpec = {
+        ...ringSpecFromName('oneill-banded', presets.small).spec,
+        ends: 'caps' as const,
+        bands: 6,
+      };
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, openSpec);
+
+      expect(syncCalls.find((c) => c.label === 'horizon-skirt pipeline')?.constants).toEqual({
+        SKIRT_USE_SPEC: 0,
+      });
+      expect(syncCalls.find((c) => c.label === 'horizon-skirt pipeline.equal')?.constants).toEqual({
+        SKIRT_USE_SPEC: 0,
+        SKIRT_ALLOW_DISCARD: 0,
+      });
+      expect(
+        syncCalls.find((c) => c.label === 'horizon-skirt pipeline.prepass')?.constants,
+      ).toEqual({ SKIRT_USE_SPEC: 0 });
+
+      const usedPipelines: string[] = [];
+      const prepassEnc = {
+        setPipeline(p: { label: string }) {
+          usedPipelines.push(p.label);
+        },
+        setBindGroup() {},
+        setIndexBuffer() {},
+        drawIndexed() {},
+        draw() {},
+      } as unknown as GPURenderPassEncoder;
+      const makeCtx = (ring: typeof openSpec, seq: number): HifiFrameContext =>
+        ({
+          device: gpu.device,
+          encoder: {
+            beginRenderPass: () => ({
+              setPipeline(p: { label: string }) {
+                usedPipelines.push(p.label);
+              },
+              setBindGroup() {},
+              setIndexBuffer() {},
+              drawIndexed() {},
+              draw() {},
+              end() {},
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), h: 200 },
+          origin: { absS: 0, u: 0, h: 200 },
+          ring,
+          timeS: 0,
+          quality: 'high',
+          width: 640,
+          height: 360,
+          frameSeq: seq,
+          prepassRan: true,
+        }) as unknown as HifiFrameContext;
+
+      pass.uploadOverview(makeFullOverview(ringKey(openSpec), 32, 8));
+      pass.prepass(makeCtx(openSpec, 1), prepassEnc);
+      pass.encode(makeCtx(openSpec, 2));
+      for (const c of asyncCalls) c.resolve({ label: c.label ?? 'spec' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Switch to Option B cylinder (bands = 6 > 0): prepass must use a distinct slot with discard enabled,
+      // while equal-depth color keeps SKIRT_ALLOW_DISCARD = 0.
+      const beforeBanded = asyncCalls.length;
+      pass.setRing(bandedSpec);
+      pass.uploadOverview(makeFullOverview(ringKey(bandedSpec), 32, 8));
+      pass.prepass(makeCtx(bandedSpec, 3), prepassEnc);
+      expect(asyncCalls.length).toBe(beforeBanded + 1);
+      const bandedPrepass = asyncCalls[beforeBanded];
+      expect(bandedPrepass?.label).toBe('horizon-skirt pipeline.prepass.spec(2)');
+      expect(bandedPrepass?.constants).toEqual({ SKIRT_USE_SPEC: 1, SKIRT_HAS_WATER: 0 });
+
+      for (const c of asyncCalls.slice(beforeBanded)) c.resolve({ label: c.label ?? 'spec' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      usedPipelines.length = 0;
+      pass.prepass(makeCtx(bandedSpec, 4), prepassEnc);
+      pass.encode(makeCtx(bandedSpec, 5));
+      expect(usedPipelines).toEqual([
+        'horizon-skirt pipeline.prepass.spec(2)',
+        'horizon-skirt pipeline.equal.spec(2)',
+      ]);
       pass.destroy();
     } finally {
       gpu.restore();

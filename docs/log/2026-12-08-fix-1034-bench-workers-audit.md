@@ -1,6 +1,6 @@
 # 2026-12-08: Fix bench runner/flash/compare and web worker bootstrap/link edge cases (#1034)
 
-**Tool / Model:** `antigravity gemini-4-neon`  
+**Tool:** `antigravity`  
 **Issue:** `#1034` (`bug`, `found`, `size-M`)  
 **Branch:** `antigravity/fix-1034-bench-workers-audit`
 

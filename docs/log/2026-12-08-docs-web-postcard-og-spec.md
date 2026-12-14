@@ -1,6 +1,6 @@
 # 2026-12-08 — Author `docs/tasks/web-postcard-og.md` task spec (`Refs #175`)
 
-**Tool / model:** `antigravity gemini-4-neon`
+**Tool:** `antigravity`
 **Issue:** `Refs #175`
 **Branch:** `antigravity/docs-175-web-postcard-og-spec`
 

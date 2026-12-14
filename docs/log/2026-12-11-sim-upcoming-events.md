@@ -1,6 +1,6 @@
 # 2026-12-11: sim-upcoming-events (#4904)
 
-Tool: Claude Code (Fable 5.2), Paul's Claude project, thread "Build the ring keeps time".
+Tool: Claude Code, Paul's Claude project, thread "Build the ring keeps time".
 
 Task: `docs/tasks/sim-upcoming-events.md` (idea W6, design 46). Library only: nothing on the page
 calls it yet and no flag changes.

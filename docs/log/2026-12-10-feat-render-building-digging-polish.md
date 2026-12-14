@@ -1,6 +1,6 @@
 # Session Log: `feat-render-building-digging-polish` (PR `#149`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-render-building-digging-polish`
 - **Scope:** `packages/render/src/building/{types,batch,building.wgsl,pass,building.test}.ts` + `packages/render/src/digging/{digging.wgsl,pass,pass.test}.ts`

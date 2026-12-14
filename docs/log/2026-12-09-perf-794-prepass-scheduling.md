@@ -1,6 +1,6 @@
 # 2026-12-09: `gpu.prepass` TBDR phase scheduling, foreground tree opaque prepass split, tree cull pruning, and water prepass cuts (`Refs #794, Refs #736`)
 
-- **Tool / Model:** Antigravity (`render-taa`, `gemini-4-neon-xhigh`)
+- **Tool:** Antigravity (`render-taa`)
 - **Branch:** `antigravity/perf-794-prepass`
 - **Issues:** `Refs #794`, `Refs #736`
 

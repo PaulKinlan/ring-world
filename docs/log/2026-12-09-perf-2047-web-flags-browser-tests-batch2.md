@@ -1,7 +1,7 @@
 # Session Log: Accelerate Remaining `@arcward/web` Non-GPU Flag Browser Tests (Batch 2, #2047)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-2047-web-flags-browser-tests-batch2` (`Refs #2047`)
 - **Scope:** Batch 2 across the `15` non-GPU `apps/web/src/flags/*.browser.test.ts` files not touched in Batch 1 (`6` modified, `9` already event-driven without `startSkeleton`/`setTimeout`/`vi.waitFor`; `0` runtime `flags/*.ts`, `instant-class-switch.browser.test.ts`, `core`, `index.ts`, or workflow edits).
 

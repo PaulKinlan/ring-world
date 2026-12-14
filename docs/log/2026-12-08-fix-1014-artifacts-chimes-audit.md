@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `sim/artifacts` & `audio/chimes` audit defects (`Closes #1014`)
 
-Tool / model: `antigravity gemini-4-neon` (`testkit-fix` worker).
+Tool / model: `antigravity` (`testkit-fix` worker).
 
 ## What I did
 

@@ -1,6 +1,6 @@
 # 2026-12-13: M3 exit gate, two open choices for Paul (#4853)
 
-Claude Code (Opus 5.5), thread "Turn the living ring on by default".
+Claude Code, thread "Turn the living ring on by default".
 
 ## State found (origin/main cf1cd71)
 - Season look on the land: #5204-#5212 all closed.

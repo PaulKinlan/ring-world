@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1693: Recreate `SceneTargets` & `HifiTargets` on `GPUDevice` change and isolate `texture.destroy()` throws
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1693`
 - **Branch:** `antigravity/fix-1693-frame-targets-device-switch`
 - **Owned files:**

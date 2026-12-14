@@ -342,6 +342,14 @@ describe('shared-edits HUD (browser)', () => {
     });
     expect(copyText.mock.calls[0]?.[0]).toContain('1 Pins · 1 Notes · 1 Routes');
 
+    // Drawer action buttons distinguish pre-sync Cancel Pending from local Hide History (#6205)
+    const undoBtn = drawer?.querySelector<HTMLButtonElement>('button[data-action="undo-edit"]');
+    const historyBtn = drawer?.querySelector<HTMLButtonElement>(
+      'button[data-action="local-history"]',
+    );
+    expect(undoBtn?.textContent).toContain('Cancel Pending');
+    expect(historyBtn?.textContent).toBe('Hide History');
+
     // Live /w/ region-handoff & rollback telemetry surfaces cleanly inside .aw-se-drawer with WCAG 2.2 AA contrast
     const syncStatusEl = drawer?.querySelector<HTMLElement>('[data-se-sync-status="1"]');
     expect(syncStatusEl?.hidden).toBe(true);

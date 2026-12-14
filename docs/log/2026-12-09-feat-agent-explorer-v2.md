@@ -1,6 +1,6 @@
 # 2026-12-09 — Autonomous Agent Explorer v2 (`?flags=agent-explorer`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-agent-explorer-v2`
 - **Scope:** Strictly inside `apps/web/src/agent-explorer/**` + this log (zero edits to `apps/web/src/flags/agent-explorer.ts`, `webmcp/`, `field-guide/`, `fast-travel/`, `expedition-journal/`, `flag-hub/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; zero new HUD pills).
 

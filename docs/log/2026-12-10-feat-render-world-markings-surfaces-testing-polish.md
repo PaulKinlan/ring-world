@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive Core Render Polish: `world-markings/` + `surfaces/` + `testing/`
 
-- **Agent / tool:** Antigravity (`bank-lip`, Gemini 4 Neon)
+- **Agent / tool:** Antigravity (`bank-lip`, previous model)
 - **Branch:** `antigravity/feat-render-world-markings-polish`
 - **Scope:** `packages/render/src/world-markings/{decal.wgsl,pass.ts,pass.test.ts}`, `packages/render/src/surfaces/{pass.ts,pass.test.ts}`, `packages/render/src/testing/{software-adapter.ts,software-adapter.test.ts}`
 

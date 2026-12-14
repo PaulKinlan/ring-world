@@ -1,7 +1,7 @@
 # Session Log: Metal 3 Profiling, Shader Optimization & Pass Hygiene (`SkyRainbowPass`, `ValleyMistPass`, `NoctilucentPass`, `SeaTrafficPass`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-taa` worker)
+- **Tool:** Antigravity (`@render-taa` worker)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-rainbow-valleymist-noctilucent-seatraffic-metal3`
 

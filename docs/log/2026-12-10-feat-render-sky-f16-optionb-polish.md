@@ -1,7 +1,7 @@
 # Session log — `render/sky`: Metal 3 `shader-f16` `NaN`-safe HDR clamp, defaulted Option B `3L+3W`, zero-stub bitflags, `f16 -> f32` fallback & `0`-byte `reducedMotion` upload skip
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`bank-lip`)
+- **Agent:** `[antigravity]` (`bank-lip`)
 - **Branch:** `antigravity/feat-render-sky-polish`
 
 ## What changed

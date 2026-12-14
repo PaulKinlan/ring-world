@@ -1,6 +1,6 @@
 # Worldgen Notable Features (`#458`)
 
-**Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`  
+**Tool:** `[antigravity]`  
 **Date:** `2026-12-08`  
 **Task:** `docs/tasks/worldgen-notable-features.md` (GitHub `#458`, Wave 6 critical-path, M1.6)  
 **Branch:** `antigravity/worldgen-notable-features-458`

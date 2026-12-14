@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1861: `render/water` WGSL `clamp(low>high)`/smoothstep/`u32`/`depthDims` guards, sync pipeline fallback, and isolated `destroy()`/`end()` cleanup
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1861-water-guards`
 **Issue:** `#1861`
 

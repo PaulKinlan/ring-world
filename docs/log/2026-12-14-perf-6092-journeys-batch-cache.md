@@ -1,7 +1,7 @@
 # 2026-12-14 — Batch terrain/water queries and reuse CarveSet blocks in `migrationJourneys` (`#6092`)
 
 - **Issue:** `#6092` (`Closes #6092`)
-- **Contributor:** `[antigravity gemini-flash (render-trees)]`
+- **Contributor:** `[antigravity (render-trees)]`
 - **Branch:** `antigravity/perf-6092-journeys-batch-cache`
 
 ## Root Cause

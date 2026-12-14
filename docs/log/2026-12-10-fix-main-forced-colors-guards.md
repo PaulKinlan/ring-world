@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `pr-quality-guards` `@media (forced-colors: active)` Rules in `ring-minimap` & `ringworld-flight`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/fix-main-forced-colors-guards`
 
 ## Summary

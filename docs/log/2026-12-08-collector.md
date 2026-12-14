@@ -1,6 +1,6 @@
 # 2026-12-08: collector Worker (task `collector`, issue #13)
 
-Tool: Claude Code, model Claude Opus 5.5. Branch `claude/collector-1208`.
+Tool: Claude Code Branch `claude/collector-1208`.
 
 ## What I did
 

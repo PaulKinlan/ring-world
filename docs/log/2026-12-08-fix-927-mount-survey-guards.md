@@ -1,6 +1,6 @@
 # 2026-12-08: Guard `mountUi` hotkeys and `survey-readout` focus/teardown (#927)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Issue:** `#927` (`bug`, `found`, `size-S`)
 - **Branch:** `antigravity/fix-927-mount-survey-guards`
 
