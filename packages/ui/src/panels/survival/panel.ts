@@ -364,8 +364,13 @@ export function mountSurvivalCues(
     if (destroyed) return;
     const detail = normalizeSurvivalHudDetail(rawDetail);
     if (!detail) return;
-    if (!detail.active || detail.visible === false) {
-      if (!manualBlackout && !checkOpen) root.hidden = true;
+    if (!detail.active) {
+      manualBlackout = false;
+      root.hidden = true;
+      return;
+    }
+    if (detail.visible === false) {
+      if (!manualBlackout) root.hidden = true;
       return;
     }
     buildDom();
