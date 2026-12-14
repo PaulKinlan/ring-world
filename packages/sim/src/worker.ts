@@ -111,6 +111,8 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
+import { SIM_SURVIVAL_FLAG } from './survival/public.ts';
+import { getDroppedPackViewMarker, stepSurvivalDeath } from './survival-death/public.ts';
 import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -440,6 +442,17 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       msg.ringNowS = ringNowS(world.clock);
       msg.previewing = isPreviewing(world.clock);
     }
+    const droppedPack = getDroppedPackViewMarker(world);
+    if (droppedPack) {
+      msg.droppedPack = {
+        pos: {
+          ts0: droppedPack.pos.ts0,
+          s: droppedPack.pos.s,
+          u: droppedPack.pos.u,
+          h: droppedPack.pos.h,
+        },
+      };
+    }
     channel.send(msg);
   }
 
@@ -634,6 +647,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       } else {
         stepWorld(world, r.systems, inputState, consumed, TICK_S);
       }
+      if (world.flags.has(SIM_SURVIVAL_FLAG)) stepSurvivalDeath(world);
     } finally {
       obs.end(span);
     }

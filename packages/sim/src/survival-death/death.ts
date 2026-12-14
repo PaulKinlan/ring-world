@@ -324,7 +324,10 @@ export function handleSurvivalBlackout(world: World, opts?: BlackoutOptions): Bl
       )
     : 0;
 
-  const dropped = dropPackOnDeath(world, opts);
+  const dropped =
+    rt.handledCurrentBlackout && rt.droppedPack != null
+      ? rt.droppedPack
+      : dropPackOnDeath(world, opts);
   const droppedItemCount = dropped ? dropped.items.reduce((n, item) => n + item.count, 0) : 0;
   const cause = rt.lastCause;
   const address = dropped ? formatDeathAddress(world, world.ring, dropped.pos) : '';
