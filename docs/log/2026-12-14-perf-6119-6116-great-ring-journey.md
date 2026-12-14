@@ -27,4 +27,5 @@
 
 ## Verification
 
-- Pending Draft PR (`Closes #6119`, `Closes #6116`) + Stage 1 off-GPU `pnpm check --strict --browser=none`, Part-1 audit, and `[chromium-slot]` full `pnpm check --strict`.
+- Stage 1 off-GPU `pnpm check --strict --browser=none` passed on `511779b53` in `41 s` (`repo checks` `4.7 s`, `4/4` Turbo tasks `35.4 s`, `@arcward/web:lint` `1737` files `0` fixes, `@arcward/web:test:node` `447/447` files / `2654/2654` tests, `bundle-budget: passed`).
+- Stage 2 strict Metal 3 `pnpm check --strict` runs on the final pushed commit and is recorded on `PR #6143`.
