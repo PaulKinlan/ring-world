@@ -253,6 +253,38 @@ function sendCollectorUnavailable(res: ServerResponse): void {
   res.end(JSON.stringify({ error: 'collector unavailable' }));
 }
 
+function rewriteProxiedOrigin(
+  req: Pick<IncomingMessage, 'headers'> & { readonly socket?: { readonly encrypted?: boolean } },
+  target: URL,
+): string | null {
+  const rawOrigin = headerValue(req.headers, 'origin')?.trim();
+  const incomingHost = headerValue(req.headers, 'host')?.trim();
+  if (!rawOrigin || !incomingHost) return null;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(rawOrigin);
+  } catch {
+    return null;
+  }
+  const forwardedProto = headerValue(req.headers, 'x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const expectedProto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? `${forwardedProto}:`
+      : req.socket?.encrypted
+        ? 'https:'
+        : 'http:';
+  if (
+    parsedOrigin.protocol !== expectedProto ||
+    parsedOrigin.host.toLowerCase() !== incomingHost.toLowerCase()
+  ) {
+    return null;
+  }
+  return target.origin;
+}
+
 function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL): void {
   const upstreamUrl = new URL(req.url ?? '/', target);
   const headers: Record<string, string | string[]> = {};
@@ -261,6 +293,8 @@ function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL
   }
   headers.host = upstreamUrl.host;
   if (req.headers.host) headers['x-forwarded-host'] = req.headers.host;
+  const proxiedOrigin = rewriteProxiedOrigin(req, upstreamUrl);
+  if (proxiedOrigin !== null) headers.origin = proxiedOrigin;
 
   const requester = upstreamUrl.protocol === 'https:' ? httpsRequest : httpRequest;
   const upstreamReq = requester(upstreamUrl, { method: req.method, headers }, (upstreamRes) => {
@@ -285,12 +319,20 @@ function proxyWebSocketUpgrade(
   target: URL,
 ): void {
   const port = target.port ? Number(target.port) : target.protocol === 'https:' ? 443 : 80;
+  const proxiedOrigin = rewriteProxiedOrigin(req, target);
   const upstream: Socket = netConnect(port, target.hostname, () => {
     const rawHeaders: string[] = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/1.1`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
       const k = req.rawHeaders[i] ?? '';
       const v = req.rawHeaders[i + 1] ?? '';
-      rawHeaders.push(k.toLowerCase() === 'host' ? `Host: ${target.host}` : `${k}: ${v}`);
+      const lower = k.toLowerCase();
+      if (lower === 'host') {
+        rawHeaders.push(`Host: ${target.host}`);
+      } else if (lower === 'origin' && proxiedOrigin !== null) {
+        rawHeaders.push(`Origin: ${proxiedOrigin}`);
+      } else {
+        rawHeaders.push(`${k}: ${v}`);
+      }
     }
     upstream.write(`${rawHeaders.join('\r\n')}\r\n\r\n`);
     if (head.length > 0) upstream.write(head);

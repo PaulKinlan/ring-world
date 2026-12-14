@@ -1,9 +1,11 @@
 // Unit & live proxy tests for `apps/web/dev/collector-proxy.ts` (`#5695`, Design 73 §4.3).
 import {
   createServer as createHttpServer,
+  request as httpRequest,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
+import { connect as netConnect } from 'node:net';
 import { createServer as createViteServer } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
@@ -205,6 +207,162 @@ describe('collectorProxy Vite plugin', () => {
     } finally {
       await vite.close();
       await offlineVite.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('normalizes same-host Origin on HTTP and WebSocket upgrades while keeping foreign Origins rejected (#5996)', async () => {
+    const seenHttp: Array<{ host?: string; origin?: string; xForwardedHost?: string }> = [];
+    const seenWs: Array<{ host?: string; origin?: string }> = [];
+
+    const upstream = createHttpServer((req, res) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host;
+      seenHttp.push({
+        host,
+        origin,
+        xForwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+      });
+      if (origin && host && origin !== `http://${host}`) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'forbidden_origin' }));
+        return;
+      }
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    upstream.on('upgrade', (req, socket) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host;
+      seenWs.push({ host, origin });
+      if (origin && host && origin !== `http://${host}`) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+      );
+      socket.end();
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upAddr = upstream.address();
+    if (!upAddr || typeof upAddr === 'string') throw new Error('no upstream port');
+    const upstreamOrigin = `http://127.0.0.1:${upAddr.port}`;
+
+    const vite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [collectorProxy({ targetUrl: upstreamOrigin })],
+    });
+
+    const rawHttpPost = (
+      port: number,
+      reqHeaders: Record<string, string>,
+    ): Promise<number | undefined> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(
+          `http://127.0.0.1:${port}/_/w/ring-a/ops`,
+          { method: 'POST', headers: reqHeaders },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode));
+          },
+        );
+        req.on('error', reject);
+        req.end('{}');
+      });
+
+    const rawWsUpgrade = (
+      port: number,
+      hostHeader: string,
+      originHeader: string,
+    ): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = netConnect(port, '127.0.0.1', () => {
+          sock.write(
+            [
+              'GET /_/w/ring-a/presence/ws HTTP/1.1',
+              `Host: ${hostHeader}`,
+              `Origin: ${originHeader}`,
+              'Upgrade: websocket',
+              'Connection: Upgrade',
+              'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version: 13',
+              '\r\n',
+            ].join('\r\n'),
+          );
+        });
+        let head = '';
+        sock.on('data', (chunk) => {
+          head += chunk.toString('utf8');
+          if (head.includes('\r\n')) {
+            sock.destroy();
+            resolve(head.split('\r\n', 1)[0] ?? '');
+          }
+        });
+        sock.on('error', reject);
+      });
+
+    try {
+      await vite.listen();
+      const addr = vite.httpServer?.address();
+      if (!addr || typeof addr === 'string') throw new Error('no vite port');
+
+      // Same-host Origin (`localhost:<port>`) matches proxy Host and is normalized to upstream origin.
+      const okStatus = await rawHttpPost(addr.port, {
+        host: `localhost:${addr.port}`,
+        origin: `http://localhost:${addr.port}`,
+        'content-type': 'application/json',
+      });
+      expect(okStatus).toBe(201);
+
+      // Foreign Origins & mismatched ports/null MUST pass untouched so collector enforces 403.
+      for (const badOrigin of [
+        'https://evil.example',
+        `http://localhost:${addr.port + 1}`,
+        `https://localhost:${addr.port}`,
+        'null',
+      ]) {
+        const denied = await rawHttpPost(addr.port, {
+          host: `localhost:${addr.port}`,
+          origin: badOrigin,
+          'content-type': 'application/json',
+        });
+        expect(denied, `expected 403 for ${badOrigin}`).toBe(403);
+      }
+
+      expect(seenHttp[0]).toEqual({
+        host: `127.0.0.1:${upAddr.port}`,
+        origin: upstreamOrigin,
+        xForwardedHost: `localhost:${addr.port}`,
+      });
+      expect(seenHttp[1]?.origin).toBe('https://evil.example');
+
+      // WebSocket upgrades follow the identical rule.
+      const wsOkLine = await rawWsUpgrade(
+        addr.port,
+        `localhost:${addr.port}`,
+        `http://localhost:${addr.port}`,
+      );
+      expect(wsOkLine).toContain('101 Switching Protocols');
+
+      const wsDeniedLine = await rawWsUpgrade(
+        addr.port,
+        `localhost:${addr.port}`,
+        'https://evil.example',
+      );
+      expect(wsDeniedLine).toContain('403 Forbidden');
+      expect(seenWs).toEqual([
+        { host: `127.0.0.1:${upAddr.port}`, origin: upstreamOrigin },
+        { host: `127.0.0.1:${upAddr.port}`, origin: 'https://evil.example' },
+      ]);
+    } finally {
+      await vite.close();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
