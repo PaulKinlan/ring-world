@@ -6,7 +6,11 @@ wave: 46
 package: apps/web
 owns:
   - apps/web/src/live-presence/client.ts
-  - apps/web/src/live-presence/boot.ts             # the default and the pill wording only
+  - apps/web/src/live-presence/boot.ts # initial visibility, pill wording and explicit choice persistence only
+  - apps/web/src/live-presence/live-presence.test.ts
+  - apps/web/src/save-registry/stores.ts # live visibility entry only
+  - apps/web/src/flags/live-presence.ts # visibility wording only
+  - README.md # generated live-presence flag row only
 depends_on: []
 critical_path: false
 size: S
@@ -22,9 +26,14 @@ registry. `/r/` stays network-silent.
 
 ## Steps
 
-1. Wait for the answer. Tests first: a first visit to `/w/` sends `visibility: public` (or
-   whatever was chosen); a remembered "hidden" wins; `/r/` opens no socket.
-2. Register the remembered choice in the save registry (rule from `/save-registry`).
+1. Tests first: a first visit to `/w/` sends `visibility: public`; hiding via the pill
+   starts the next visit in `stealth` before any public pose is sent. Going public again
+   is remembered too. `/r/` opens no socket.
+2. Persist explicit pill choices in a dedicated live visibility store registered in
+   `SAVE_SPECS` (see `apps/web/src/save-registry/README.md`). Leave the sky-arch beacon
+   `presence-prefs` and agent privacy rules unchanged.
+3. Update the flag wording and run `pnpm --filter @arcward/web flags:doc`. Commit only
+   the generated `live-presence` row in `README.md`.
 
 ## Definition of done
 
