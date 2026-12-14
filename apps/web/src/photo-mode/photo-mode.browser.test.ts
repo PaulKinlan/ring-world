@@ -391,9 +391,13 @@ describe('photo-mode real Chromium layout, Clean View, Option B & mobile clamp',
 
       const backdrop = document.querySelector<HTMLElement>('[data-photo-compare="backdrop"]');
       const divider = document.querySelector<HTMLElement>('[data-compare-divider="1"]');
+      const handle = document.querySelector<HTMLElement>('.aw-tan-handle');
       const toggleBtn = document.querySelector<HTMLButtonElement>('[data-compare-toggle="1"]');
       expect(backdrop?.hidden).toBe(false);
       expect(divider?.getAttribute('aria-valuenow')).toBe('50');
+      expect(handle?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      expect(handle?.getBoundingClientRect().width).toBeGreaterThanOrEqual(43.5);
+      expect(toggleBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
 
       divider?.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true }));
       expect(divider?.getAttribute('aria-valuenow')).toBe('55');
@@ -407,9 +411,20 @@ describe('photo-mode real Chromium layout, Clean View, Option B & mobile clamp',
       expect(mode).toBe('walk');
       expect(fovDeg).toBe(84);
 
+      const overlay = document.querySelector<HTMLElement>('.aw-photo-overlay');
+      const drawer = document.querySelector<HTMLElement>('.aw-photo-drawer');
+      const hudBtn = drawer?.querySelector<HTMLButtonElement>('.aw-photo-btn');
+      expect(overlay).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+      expect(overlay ? getComputedStyle(overlay).zIndex : '').toBe('50');
+      expect(hudBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      ctrl.setActive(false);
+      expect(overlay ? getComputedStyle(overlay).zIndex : '').toBe('15');
+
       expect(ctrl.deleteViewpoint?.(vpId)).toBe(true);
       expect(ctrl.viewpoints?.length).toBe(0);
     } finally {
+      await page.viewport(1280, 720);
       ctrl.stop();
       srcCanvas.width = 0;
       srcCanvas.height = 0;
