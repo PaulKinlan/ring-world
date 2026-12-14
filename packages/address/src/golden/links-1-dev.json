@@ -8614,21 +8614,21 @@
           "u": 20766,
           "heightM": -58.44416402717833,
           "province": [0, 6, 0],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 473880,
           "u": 20766,
           "heightM": -69.28665496377533,
           "province": [0, 6, 0],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 473380,
           "u": 20266,
           "heightM": -62.60643272468877,
           "province": [0, 6, 0],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         }
       ]
     },
@@ -8691,21 +8691,21 @@
           "u": 178834,
           "heightM": -141.49828849240225,
           "province": [0, 7, 1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 532889,
           "u": 178834,
           "heightM": -140.67100910422084,
           "province": [0, 7, 1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 532389,
           "u": 178334,
           "heightM": -141.68599352056168,
           "province": [0, 7, 1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         }
       ]
     },
@@ -8995,14 +8995,14 @@
           "u": 1962,
           "heightM": -0.033678749043843936,
           "province": [3, 0, -1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 9212,
           "u": 1962,
           "heightM": -10.071962414902657,
           "province": [3, 0, -1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 8712,
@@ -9150,21 +9150,21 @@
           "u": -145821,
           "heightM": -48.291424105625055,
           "province": [4, 7, -2],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 534039,
           "u": -145821,
           "heightM": -38.958463030364584,
           "province": [4, 7, -2],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 533539,
           "u": -146321,
           "heightM": -48.71699379986816,
           "province": [4, 7, -2],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         }
       ]
     },
