@@ -36,10 +36,12 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     const msg = document.createElement('div');
     document.body.append(canvas, msg);
 
-    // Boot bare `/` on `amber-hollow` (hilly bishop ring that previously stalled on 8/8 headings),
-    // opting out `expedition-journal` so live walking does not write `walkDistanceM` into shared
-    // Chromium origin `localStorage` while sibling `chromium-isolated` suites run (#4818).
-    const loc = new URL('http://localhost/r/amber-hollow?flags=no-expedition-journal');
+    // Walk the original amber-hollow hills (#4785). The optional sector search races
+    // the first keydown and can send a second setRing with a different spawn and
+    // heading (#6274). Also avoid writing walkDistanceM to shared storage (#4818).
+    const loc = new URL(
+      'http://localhost/r/amber-hollow?flags=no-app-sector-link-landing,no-expedition-journal',
+    );
     active = startSkeleton({
       canvas,
       message: msg,
@@ -109,7 +111,10 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
         }
       });
       const stepM = distanceM(prev, cur);
-      expect(stepM, `walk window ${windowIdx}`).toBeGreaterThan(0.6);
+      expect(
+        stepM,
+        `walk window ${windowIdx} (ticks ${prev.tick}–${cur.tick}, ${totalWalkM.toFixed(2)} m walked)`,
+      ).toBeGreaterThan(0.6);
       totalWalkM += stepM;
       prev = cur;
     }
