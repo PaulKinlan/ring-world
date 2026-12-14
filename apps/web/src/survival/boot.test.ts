@@ -21,6 +21,7 @@ import {
   SURVIVAL_CRAFT_ENVELOPE_EVENT,
   SURVIVAL_ECOLOGY_EVENT,
   SURVIVAL_TOGGLE_KEY,
+  type SurvivalBridgeSnapshot,
   shouldIgnoreSurvivalHotkey,
 } from './boot.ts';
 import { mountCheckPanel } from './check-panel.ts';
