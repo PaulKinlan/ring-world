@@ -126,6 +126,8 @@ export interface ParsedRegionEchoStonesPage {
   readonly since: number;
   readonly nextSeq: number;
   readonly stones: readonly RemoteEchoStoneRecord[];
+  readonly removedIds: readonly string[];
+  readonly nextRemovedSeq: number;
 }
 
 export type UploadEchoAudioResult =
@@ -266,6 +268,7 @@ export interface SharedEchoStonesClient {
   isAuthorMuted(authorId: string): boolean;
   getMutedAuthors(): readonly string[];
   isStoneReported(objectId: string): boolean;
+  isStoneRemoved(objectId: string): boolean;
   getVisibleStones(): readonly RemoteEchoStoneRecord[];
   getStone(objectId: string): RemoteEchoStoneRecord | null;
   uploadAudio(
@@ -669,6 +672,9 @@ export function parseRegionEchoStonesResponse(raw: unknown): ParsedRegionEchoSto
   const since = own(raw, 'since');
   const nextSeq = own(raw, 'nextSeq');
   const rawStones = own(raw, 'stones');
+  // Older collectors omit both fields.
+  const removedIds = own(raw, 'removedIds') ?? [];
+  const nextRemovedSeq = own(raw, 'nextRemovedSeq') ?? 0;
 
   if (
     typeof rawRingKey !== 'string' ||
@@ -681,6 +687,11 @@ export function parseRegionEchoStonesResponse(raw: unknown): ParsedRegionEchoSto
     typeof nextSeq !== 'number' ||
     !Number.isSafeInteger(nextSeq) ||
     nextSeq < 0 ||
+    !Array.isArray(removedIds) ||
+    removedIds.length > ECHO_STONE_MAX_LIMIT ||
+    typeof nextRemovedSeq !== 'number' ||
+    !Number.isSafeInteger(nextRemovedSeq) ||
+    nextRemovedSeq < 0 ||
     !Array.isArray(rawStones)
   ) {
     return null;
@@ -700,6 +711,8 @@ export function parseRegionEchoStonesResponse(raw: unknown): ParsedRegionEchoSto
     since,
     nextSeq,
     stones,
+    removedIds: removedIds.filter(isValidEchoObjectId),
+    nextRemovedSeq,
   };
 }
 
@@ -825,6 +838,9 @@ export function createSharedEchoStonesClient(
 
   const stones = new Map<string, RemoteEchoStoneRecord>();
   const regionCursors = new Map<string, number>();
+  const removalCursors = new Map<string, number>();
+  // Protect optimistic placements and late POST replies as well as the remote cache.
+  const recentlyRemoved = new Set<string>();
   const reportedIds = new Set<string>();
   const mutedAuthors = new Set<string>();
   const activeControllers = new Set<AbortController>();
@@ -898,6 +914,7 @@ export function createSharedEchoStonesClient(
   };
 
   const storeRemoteRecord = (rec: RemoteEchoStoneRecord): boolean => {
+    if (recentlyRemoved.has(rec.objectId)) return false;
     const existing = stones.get(rec.objectId);
     if (existing && existing.seq >= rec.seq) return false;
     if (!existing && stones.size >= ECHO_STONE_MAX_CACHED_STONES) {
@@ -959,6 +976,8 @@ export function createSharedEchoStonesClient(
 
     const params = new URLSearchParams();
     params.set('since', String(since));
+    const removedSince = removalCursors.get(rKey) ?? 0;
+    params.set('removedSince', String(removedSince));
     params.set('limit', String(limit));
     if (hideAgents) {
       params.set('hideAgents', '1');
@@ -1008,7 +1027,15 @@ export function createSharedEchoStonesClient(
 
     const rawBody = await safeReadJson(res);
     const page = parseRegionEchoStonesResponse(rawBody);
-    if (!page) {
+    if (
+      !page ||
+      stopped ||
+      genAtStart !== ringGen ||
+      page.ringKey !== ringKey ||
+      page.rs !== safeRs ||
+      page.ru !== safeRu ||
+      removedSince !== (removalCursors.get(rKey) ?? 0)
+    ) {
       return {
         ok: false,
         status: res.status,
@@ -1019,8 +1046,17 @@ export function createSharedEchoStonesClient(
       };
     }
 
-    const nextCursor = Math.max(since, page.nextSeq);
+    const nextCursor = Math.max(regionCursors.get(rKey) ?? 0, page.nextSeq);
     regionCursors.set(rKey, nextCursor);
+    removalCursors.set(rKey, Math.max(removedSince, page.nextRemovedSeq));
+    for (const id of page.removedIds) {
+      stones.delete(id);
+      recentlyRemoved.add(id);
+      if (recentlyRemoved.size > ECHO_STONE_MAX_CACHED_STONES) {
+        const oldest = recentlyRemoved.values().next().value;
+        if (oldest !== undefined) recentlyRemoved.delete(oldest);
+      }
+    }
 
     let addedVisible = 0;
     for (const rec of page.stones) {
@@ -1030,8 +1066,8 @@ export function createSharedEchoStonesClient(
     }
     if (addedVisible > 0) {
       safeObsCount('echo_stones.remote.synced', addedVisible);
-      notifyChange();
     }
+    if (addedVisible > 0 || page.removedIds.length > 0) notifyChange();
 
     return {
       ok: true,
@@ -1588,6 +1624,8 @@ export function createSharedEchoStonesClient(
       ringGen += 1;
       abortAllInFlight();
       stones.clear();
+      recentlyRemoved.clear();
+      removalCursors.clear();
       regionCursors.clear();
       activeRegion = lastPos ? regionForEchoPos(lastPos, circumferenceM) : null;
 
@@ -1675,6 +1713,9 @@ export function createSharedEchoStonesClient(
       return [...mutedAuthors];
     },
 
+    isStoneRemoved(objectId: string): boolean {
+      return recentlyRemoved.has(objectId);
+    },
     isStoneReported(objectId: string): boolean {
       return typeof objectId === 'string' && reportedIds.has(objectId);
     },

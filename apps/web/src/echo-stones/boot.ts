@@ -390,6 +390,7 @@ export function attachEchoStones(
       win: win ?? null,
       onStonesChange: () => {
         if (stopped) return;
+        dropModeratedPlacements();
         if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
           clearPlaybackTimer();
           playingStoneId = null;
@@ -923,6 +924,23 @@ export function attachEchoStones(
     }
   };
 
+  // Shared placements also live in the author's optimistic log. Match only the
+  // shared ID format, never private `es:<seq>` or generated ancient stones.
+  function dropModeratedPlacements(): void {
+    if (!log || !remote.sharedMode || remote.ringKey !== activeRingKey) return;
+    let changed = false;
+    for (const stone of log.list()) {
+      if (
+        stone.id !== buildSharedEchoObjectId(stone.author, stone.seq) ||
+        !remote.isStoneRemoved(stone.id)
+      )
+        continue;
+      log.applyRemove(stone.id, lastSimTimeS, 'moderation', undefined, false);
+      changed = true;
+    }
+    if (changed) store.save(log.exportSnapshot());
+  }
+
   const loadRing = async (spec: RingSpec): Promise<void> => {
     const gen = ++loadGen;
     clearPlaybackTimer();
@@ -951,6 +969,7 @@ export function attachEchoStones(
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
       log.importSnapshot(snap, spec.circumferenceM);
+      dropModeratedPlacements();
     }
     publish();
   };

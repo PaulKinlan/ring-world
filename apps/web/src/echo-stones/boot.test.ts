@@ -845,6 +845,7 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     };
 
     let placeReject403 = false;
+    let moderated = false;
     const postedReports: string[] = [];
     const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
       const u = String(url);
@@ -856,7 +857,9 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
             ru: 0,
             since: 0,
             nextSeq: 11,
-            stones: [remoteStoneA, remoteStoneB],
+            stones: moderated ? [] : [remoteStoneA, remoteStoneB],
+            removedIds: moderated ? ['es-other-a'] : [],
+            nextRemovedSeq: moderated ? 1 : 0,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -938,6 +941,15 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     expect(reportRes.ok).toBe(true);
     expect(postedReports.length).toBe(1);
     expect(postedReports[0]).toContain('/echo-stones/es-other-b/report');
+
+    // A moderation delta stops current playback and republishes the panel without a reload.
+    ctrl.unmuteAuthor('explorer-lyra');
+    expect(ctrl.playStone('es-other-a')).toBe(true);
+    moderated = true;
+    await ctrl.remote.pollRegion(0, 0);
+    expect(calls.at(-1)).toBe('stop');
+    expect(ctrl.playStone('es-other-a')).toBe(false);
+    expect(events.at(-1)?.stones).toEqual([]);
 
     // Placing on /w/ when server returns 403 protected_zone rolls back cleanly without throwing.
     placeReject403 = true;
