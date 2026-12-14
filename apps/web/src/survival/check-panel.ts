@@ -2,6 +2,7 @@
 // Uses native `<dialog>`, yields to existing top-left pills, cleans up completely on `stop()`,
 // and builds zero nodes via `innerHTML` with full forced-colors & reduced-motion support.
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { DROPPED_PACK_PICKUP_RANGE_M } from './helpers.ts';
 import type { SurvivalBridgeSnapshot } from './types.ts';
 
 const CHECK_STYLE_ID = 'aw-survival-check-style';
@@ -9,9 +10,10 @@ const CHECK_STYLE_ID = 'aw-survival-check-style';
 const CHECK_CSS = `
 .aw-surv-pill {
   position: fixed;
-  top: max(12px, env(safe-area-inset-top, 0px));
-  left: max(12px, env(safe-area-inset-left, 0px));
-  z-index: var(--aw-z-hud-pill, 15);
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--aw-z-hud-popover, 50);
   padding: 0.34em 0.72em;
   border-radius: 999px;
   border: 1px solid rgba(160, 175, 195, 0.4);
@@ -19,6 +21,19 @@ const CHECK_CSS = `
   color: #f4f7fb;
   font: 600 0.8em/1.25 system-ui, sans-serif;
   cursor: pointer;
+  white-space: nowrap;
+}
+@media (max-width: 760px), (max-height: 560px) {
+  body:has(.aw-ui.aw-phone) .aw-surv-pill {
+    top: max(10px, env(safe-area-inset-top, 0px));
+    bottom: auto;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  body:has(.aw-ui:not(.aw-phone) :is(.aw-bottom-left, .aw-bottom-right) > :not([hidden]):not(:empty))
+    .aw-surv-pill {
+    bottom: max(168px, calc(env(safe-area-inset-bottom, 0px) + 160px));
+  }
 }
 .aw-surv-pill[data-alert='warning'],
 .aw-surv-pill[data-alert='critical'] {
@@ -28,12 +43,6 @@ const CHECK_CSS = `
 .aw-surv-pill:focus-visible {
   outline: 2px solid #fbbf24;
   outline-offset: 2px;
-}
-body:has(.aw-oneill-pill:not([hidden])) .aw-surv-pill,
-body:has(.aw-first-light:not([hidden])) .aw-surv-pill,
-body:has(.aw-live-presence:not([hidden])) .aw-surv-pill,
-body:has(.aw-mcpc-trigger:not([hidden])) .aw-surv-pill {
-  top: calc(max(12px, env(safe-area-inset-top, 0px)) + 3.2em);
 }
 html.aw-clean .aw-surv-pill,
 body.aw-clean .aw-surv-pill,
@@ -123,6 +132,13 @@ dialog.aw-surv-dialog::backdrop {
 .aw-surv-act-btn:focus-visible {
   outline: 2px solid #fbbf24;
   outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .aw-surv-pill,
+  .aw-surv-act-btn {
+    min-height: 44px;
+    padding: 0.55em 0.9em;
+  }
 }
 .aw-surv-list {
   display: flex;
@@ -434,8 +450,20 @@ export function mountCheckPanel(
         : '';
     stopBox.textContent = `${view.stopSuggestion.message}${stopExtra}`;
 
-    fetchPackBtn.hidden = view.droppedPackMarker === null;
-    wakeBtn.hidden = !s.needsRespawn && s.health > 0;
+    const inExplore = view.sharedSwitch.activeMode !== 'survival';
+    for (const btn of actionButtons.values()) {
+      btn.disabled = inExplore;
+    }
+
+    const marker = view.droppedPackMarker;
+    fetchPackBtn.hidden = marker === null;
+    const packOutOfRange = marker !== null && marker.distanceM > DROPPED_PACK_PICKUP_RANGE_M;
+    fetchPackBtn.disabled = inExplore || marker === null || packOutOfRange;
+    fetchPackBtn.textContent =
+      marker && packOutOfRange
+        ? `Pick up dropped pack (${Math.round(marker.distanceM)} m)`
+        : 'Pick up dropped pack';
+    wakeBtn.hidden = inExplore || (!s.needsRespawn && s.health > 0);
     wakeBtn.textContent = `Wake at ${view.activeCampLabel}`;
 
     const packRows =
@@ -448,7 +476,8 @@ export function mountCheckPanel(
               'button',
               { type: 'button', class: 'aw-surv-act-btn', 'data-survival-use-slot': String(idx) },
               'Use',
-            );
+            ) as HTMLButtonElement;
+            useBtn.disabled = inExplore;
             useBtn.addEventListener('click', () => callbacks.onConsumeSlot(idx));
             rowBtns.push(useBtn);
             if (view.camps.length > 0) {
@@ -461,7 +490,8 @@ export function mountCheckPanel(
                   'data-survival-store-slot': String(idx),
                 },
                 'Store',
-              );
+              ) as HTMLButtonElement;
+              storeBtn.disabled = inExplore;
               storeBtn.addEventListener('click', () => callbacks.onStoreSlot(idx));
               rowBtns.push(storeBtn);
             }
@@ -495,7 +525,8 @@ export function mountCheckPanel(
             'button',
             { type: 'button', class: 'aw-surv-act-btn', 'data-survival-take-item': cs.itemId },
             'Take',
-          );
+          ) as HTMLButtonElement;
+          takeBtn.disabled = inExplore;
           takeBtn.addEventListener('click', () => callbacks.onTakeCampItem(cs.itemId));
           return el(
             doc,
@@ -516,7 +547,7 @@ export function mountCheckPanel(
           { type: 'button', class: 'aw-surv-act-btn', 'data-survival-craft': r.id },
           `Craft (${r.station})`,
         ) as HTMLButtonElement;
-        btn.disabled = !r.craftable;
+        btn.disabled = inExplore || !r.craftable;
         btn.addEventListener('click', () => callbacks.onCraft(r.id));
         return el(doc, 'div', { class: 'aw-surv-item-row' }, el(doc, 'span', {}, r.label), btn);
       }),

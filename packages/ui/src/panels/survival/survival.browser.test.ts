@@ -333,11 +333,16 @@ describe('ui/panels/survival-cues Chromium (#5963)', () => {
     expect(checkCard?.textContent).toContain('11°C · Air 84%');
     expect(checkCard?.textContent).toContain('Pack: 4 / 16 slots · 6.2 / 36.0 kg');
 
-    // Always show meters toggle keeps Check yourself meters visible across updates.
+    // Always show meters toggle keeps Check yourself meters visible across updates & notifies bridge (#6086).
     cues.setAlwaysMeters(true);
     const alwaysBtn = host.querySelector<HTMLButtonElement>(
       'button[data-action="toggle-always-meters"]',
     );
+    expect(alwaysBtn?.getAttribute('aria-pressed')).toBe('true');
+    alwaysBtn?.click();
+    expect(alwaysBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(actions.at(-1)).toEqual({ action: 'toggle-always-meters' });
+    cues.applySnapshot(sampleHud({ alwaysMeters: true }));
     expect(alwaysBtn?.getAttribute('aria-pressed')).toBe('true');
     cues.setAlwaysMeters(false);
     expect(alwaysBtn?.getAttribute('aria-pressed')).toBe('false');

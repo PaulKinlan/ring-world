@@ -1,7 +1,12 @@
 // Pure math, coordinate, formatting, danger-rating, and cue-mapping helpers for M5 Survival (#5967).
 import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { sectorOf } from '@arcward/ringspec';
-import { type DroppedPack, isSurvivalPosOnOptionBWindow, type SurvivalState } from '@arcward/sim';
+import {
+  type DroppedPack,
+  EYE_HEIGHT_M,
+  isSurvivalPosOnOptionBWindow,
+  type SurvivalState,
+} from '@arcward/sim';
 import {
   type DangerCause,
   type SectorDanger,
@@ -18,6 +23,27 @@ import type {
 } from './types.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
+export const DROPPED_PACK_PICKUP_RANGE_M = 8;
+
+export function toSurvivalFootPos(pos: Readonly<RingPos>): RingPos {
+  const h = Number.isFinite(pos.h) ? pos.h - EYE_HEIGHT_M : 0;
+  return { ts0: pos.ts0, s: pos.s, u: pos.u, h };
+}
+
+export function toSurvivalEyePos(pos: Readonly<RingPos>): RingPos {
+  const h = Number.isFinite(pos.h) ? pos.h + EYE_HEIGHT_M : EYE_HEIGHT_M;
+  return { ts0: pos.ts0, s: pos.s, u: pos.u, h };
+}
+
+export function droppedPackDistanceM(
+  spec: RingSpec,
+  a: Readonly<RingPos>,
+  b: Readonly<RingPos>,
+): number {
+  const ds = safeDeltaS(a, b, spec.circumferenceM);
+  const du = b.u - a.u;
+  return Math.hypot(ds, du);
+}
 const CAUSE_LABELS: Readonly<Record<DangerCause, string>> = {
   none: 'clear',
   dry: 'dry',
