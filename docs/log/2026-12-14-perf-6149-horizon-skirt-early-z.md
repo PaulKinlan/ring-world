@@ -11,7 +11,8 @@
 ## Fix
 
 - **`packages/render/src/horizon-skirt/skirt.wgsl`:** Added `override SKIRT_ALLOW_DISCARD: bool = true;` and gated both `fsPrepass` and `fs` `discard` branches on `if (SKIRT_ALLOW_DISCARD && skirt.band.x > 0.0)`.
-- **`packages/render/src/horizon-skirt/pass.ts`:**
+- **`packages/render/src/horizon-skirt/pipelines.ts` & `pass.ts`:**
+  - Extracted shared `createBaseSkirtPipelines`, `buildSpecializedSkirtPrepassDesc`, and `buildSpecializedSkirtColorDescs` into `pipelines.ts` (`170 <= 600` LOC), shrinking `pass.ts` to `1,127 <= 1,261` LOC.
   - Specialized `pipeline.equal` and `pipeline.equal.spec(idx)` with `SKIRT_ALLOW_DISCARD: 0` (restoring hardware Early-Z/HSR across all rings while keeping `pipeline` / `pipeline.spec` discard-enabled when prepass did not run).
   - Expanded `#specPrepass` to 4 slots indexed by `(hasBands ? 2 : 0) | (hasWater ? 1 : 0)` (`hasBands` from `this.#uniformData[20] > 0`), compiling `SKIRT_ALLOW_DISCARD: 0` for `bands === 0` rings and keeping discard enabled for `bands > 0` O'Neill cylinder prepasses with zero cross-ring pipeline pollution.
 - **`packages/render/src/horizon-skirt/pass.test.ts`:** Updated specialized constant expectations and added unit coverage for `SKIRT_ALLOW_DISCARD` wiring on `pipeline.equal`, `equal.spec`, and `bands === 0` vs `bands > 0` prepass slot isolation.
