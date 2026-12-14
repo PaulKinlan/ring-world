@@ -169,6 +169,32 @@ export function finishLakes(
   return finishLakesImpl(b, true, skipOutlines);
 }
 
+const LAKE_SCRATCH = {
+  head: new Int32Array(0),
+  wetCount: new Int32Array(0),
+  maxDepth: new Float64Array(0),
+  next: new Int32Array(0),
+  bfsTag: new Int32Array(0),
+  bfsQueue: new Int32Array(0),
+  bfsEpoch: 0,
+};
+
+function ensureLakeRawCapacity(minCap: number): void {
+  const cur = LAKE_SCRATCH.head.length;
+  if (cur >= minCap) return;
+  let nextCap = cur > 0 ? cur : 64;
+  while (nextCap < minCap) nextCap *= 2;
+  const nextHead = new Int32Array(nextCap).fill(-1);
+  nextHead.set(LAKE_SCRATCH.head);
+  const nextCount = new Int32Array(nextCap);
+  nextCount.set(LAKE_SCRATCH.wetCount);
+  const nextMaxDepth = new Float64Array(nextCap);
+  nextMaxDepth.set(LAKE_SCRATCH.maxDepth);
+  LAKE_SCRATCH.head = nextHead;
+  LAKE_SCRATCH.wetCount = nextCount;
+  LAKE_SCRATCH.maxDepth = nextMaxDepth;
+}
+
 function finishLakesImpl(
   b: Build,
   useWasm: boolean,
@@ -177,21 +203,58 @@ function finishLakesImpl(
   if (!b || !Number.isSafeInteger(b.n) || b.n <= 0 || !Number.isInteger(b.nx) || b.nx <= 0) {
     return { lakes: [], lakeIndex: new Uint16Array(0) };
   }
-  const lakeIndex = new Uint16Array(b.n).fill(0xffff);
-  let provinceCells = 0;
-  const groups: number[][] = [];
-  for (let idx = 0; idx < b.n; idx++) {
-    if (((b.flags[idx] as number) & CELL_IN) === 0) continue;
-    provinceCells++;
-    const l = b.lakeRaw[idx] as number;
-    if (l < 0) continue;
-    let g = groups[l];
-    if (!g) {
-      g = [];
-      groups[l] = g;
-    }
-    g.push(idx);
+  const n = b.n;
+  const lakeIndex = new Uint16Array(n).fill(0xffff);
+  if (LAKE_SCRATCH.next.length < n) {
+    LAKE_SCRATCH.next = new Int32Array(n);
   }
+  const next = LAKE_SCRATCH.next;
+  const bFlags = b.flags;
+  const lakeRaw = b.lakeRaw;
+  const level = b.level;
+  const ground = b.ground;
+  const cellIn = CELL_IN;
+  const cellLake = CELL_LAKE;
+  const minCells = LAKE_MIN_CELLS;
+  const minDepthM = LAKE_MIN_DEPTH_M;
+  const maxLakeShare = MAX_LAKE_SHARE;
+  const closedLakes = b.closedLakes;
+  const hasClosed = closedLakes.size > 0;
+  let head = LAKE_SCRATCH.head;
+  let wetCount = LAKE_SCRATCH.wetCount;
+  let rawMaxDepth = LAKE_SCRATCH.maxDepth;
+  let headCap = head.length;
+  let provinceCells = 0;
+  let maxRaw = -1;
+
+  // Iterate descending so prepending onto singly-linked lists preserves ascending cell order.
+  for (let idx = n - 1; idx >= 0; idx--) {
+    if (((bFlags[idx] as number) & cellIn) === 0) continue;
+    provinceCells++;
+    const l = lakeRaw[idx] as number;
+    if (l < 0) continue;
+    const lvl = level[idx] as number;
+    const gnd = ground[idx] as number;
+    if (!(lvl > gnd || (hasClosed && closedLakes.has(l)))) continue;
+    if (l > maxRaw) {
+      maxRaw = l;
+      if (l >= headCap) {
+        ensureLakeRawCapacity(l + 1);
+        head = LAKE_SCRATCH.head;
+        wetCount = LAKE_SCRATCH.wetCount;
+        rawMaxDepth = LAKE_SCRATCH.maxDepth;
+        headCap = head.length;
+      }
+    }
+    next[idx] = head[l] as number;
+    head[l] = idx;
+    wetCount[l] = (wetCount[l] as number) + 1;
+    const d = lvl - gnd;
+    if (d > (rawMaxDepth[l] as number)) {
+      rawMaxDepth[l] = d;
+    }
+  }
+
   const dry = b.node.rainMm < DRY_RAIN_MM;
   const maxOpen = 2 + Math.floor(provinceCells / CELLS_PER_LAKE);
 
@@ -204,28 +267,48 @@ function finishLakesImpl(
     volume: number;
   }
   const candidates: Candidate[] = [];
-  for (let raw = 0; raw < groups.length; raw++) {
-    const cells = groups[raw];
-    if (!cells || cells.length === 0) continue;
-    const closed = b.closedLakes.has(raw);
-    let maxDepth = 0;
-    let volume = 0;
-    let levelM = Number.NEGATIVE_INFINITY;
-    const wet: number[] = [];
-    for (const c of cells) {
-      if ((b.level[c] as number) > (b.ground[c] as number) || closed) wet.push(c);
+  try {
+    for (let raw = 0; raw <= maxRaw; raw++) {
+      const count = wetCount[raw] as number;
+      if (count === 0) continue;
+      let cur = head[raw] as number;
+      const preMaxDepth = rawMaxDepth[raw] as number;
+      head[raw] = -1;
+      wetCount[raw] = 0;
+      rawMaxDepth[raw] = 0;
+
+      const closed = hasClosed && closedLakes.has(raw);
+      // keepFourConnected can only shrink wet cells and never increases depth, so open puddles
+      // below the minimum thresholds can never pass after pruning.
+      if (!closed && (count < minCells || preMaxDepth < minDepthM)) continue;
+
+      const wet = new Array<number>(count);
+      for (let wi = 0; wi < count; wi++) {
+        wet[wi] = cur;
+        cur = next[cur] as number;
+      }
+      keepFourConnected(b, wet, useWasm);
+      let maxDepth = 0;
+      let volume = 0;
+      let levelM = Number.NEGATIVE_INFINITY;
+      for (let wi = 0; wi < wet.length; wi++) {
+        const c = wet[wi] as number;
+        const lvl = level[c] as number;
+        const d = lvl - (ground[c] as number);
+        if (d > 0) volume += d;
+        if (d > maxDepth) maxDepth = d;
+        if (lvl > levelM) levelM = lvl;
+      }
+      if (!closed && (maxDepth < minDepthM || wet.length < minCells)) continue;
+      if (!closed && wet.length > maxLakeShare * provinceCells) continue;
+      candidates.push({ raw, closed, wet, maxDepth, levelM, volume });
     }
-    if (wet.length === 0) continue;
-    keepFourConnected(b, wet, useWasm);
-    for (const c of wet) {
-      const d = (b.level[c] as number) - (b.ground[c] as number);
-      if (d > 0) volume += d;
-      if (d > maxDepth) maxDepth = d;
-      if ((b.level[c] as number) > levelM) levelM = b.level[c] as number;
+  } finally {
+    if (maxRaw >= 0) {
+      head.fill(-1, 0, maxRaw + 1);
+      wetCount.fill(0, 0, maxRaw + 1);
+      rawMaxDepth.fill(0, 0, maxRaw + 1);
     }
-    if (!closed && (maxDepth < LAKE_MIN_DEPTH_M || wet.length < LAKE_MIN_CELLS)) continue;
-    if (!closed && wet.length > MAX_LAKE_SHARE * provinceCells) continue;
-    candidates.push({ raw, closed, wet, maxDepth, levelM, volume });
   }
   const open = candidates
     .filter((c) => !c.closed)
@@ -244,8 +327,9 @@ function finishLakesImpl(
     const { raw, closed, wet, maxDepth, levelM } = cand;
     if (lakes.length >= 0xfffe) break;
     const index = lakes.length;
-    for (const c of wet) {
-      b.flags[c] = (b.flags[c] as number) | CELL_LAKE;
+    for (let wi = 0; wi < wet.length; wi++) {
+      const c = wet[wi] as number;
+      bFlags[c] = (bFlags[c] as number) | cellLake;
       lakeIndex[c] = index;
     }
     outlineScratch?.markLake(wet, index);
@@ -283,28 +367,68 @@ function keepFourConnected(b: Build, wet: number[], useWasm: boolean): void {
     if (d > dd || (d === dd && c < deepest)) deepest = c;
   }
   if (useWasm && keepFourConnectedWasm(b.nx, b.ny, wet, deepest)) return;
-  const member = new Set(wet);
-  const seen = new Set<number>([deepest]);
-  const queue = [deepest];
-  for (let q = 0; q < queue.length; q++) {
-    const c = queue[q] as number;
-    const i = c % b.nx;
-    const j = Math.floor(c / b.nx);
-    const next = [
-      i > 0 ? c - 1 : -1,
-      i < b.nx - 1 ? c + 1 : -1,
-      j > 0 ? c - b.nx : -1,
-      j < b.ny - 1 ? c + b.nx : -1,
-    ];
-    for (const k of next) {
-      if (k >= 0 && member.has(k) && !seen.has(k)) {
-        seen.add(k);
-        queue.push(k);
+  if (LAKE_SCRATCH.bfsTag.length < b.n) {
+    LAKE_SCRATCH.bfsTag = new Int32Array(b.n);
+    LAKE_SCRATCH.bfsQueue = new Int32Array(b.n);
+    LAKE_SCRATCH.bfsEpoch = 0;
+  }
+  if (LAKE_SCRATCH.bfsEpoch >= 0x7ffffff0) {
+    LAKE_SCRATCH.bfsTag.fill(0);
+    LAKE_SCRATCH.bfsEpoch = 0;
+  }
+  const tag = LAKE_SCRATCH.bfsTag;
+  const queue = LAKE_SCRATCH.bfsQueue;
+  const memberMark = LAKE_SCRATCH.bfsEpoch + 1;
+  const seenMark = LAKE_SCRATCH.bfsEpoch + 2;
+  LAKE_SCRATCH.bfsEpoch = seenMark;
+
+  for (let i = 0; i < wet.length; i++) {
+    tag[wet[i] as number] = memberMark;
+  }
+  tag[deepest] = seenMark;
+  queue[0] = deepest;
+  let qHead = 0;
+  let qTail = 1;
+  const nx = b.nx;
+  const ny = b.ny;
+  while (qHead < qTail) {
+    const c = queue[qHead++] as number;
+    const i = c % nx;
+    const j = (c - i) / nx;
+    if (i > 0) {
+      const k = c - 1;
+      if (tag[k] === memberMark) {
+        tag[k] = seenMark;
+        queue[qTail++] = k;
+      }
+    }
+    if (i < nx - 1) {
+      const k = c + 1;
+      if (tag[k] === memberMark) {
+        tag[k] = seenMark;
+        queue[qTail++] = k;
+      }
+    }
+    if (j > 0) {
+      const k = c - nx;
+      if (tag[k] === memberMark) {
+        tag[k] = seenMark;
+        queue[qTail++] = k;
+      }
+    }
+    if (j < ny - 1) {
+      const k = c + nx;
+      if (tag[k] === memberMark) {
+        tag[k] = seenMark;
+        queue[qTail++] = k;
       }
     }
   }
   let w = 0;
-  for (const c of wet) if (seen.has(c)) wet[w++] = c;
+  for (let i = 0; i < wet.length; i++) {
+    const c = wet[i] as number;
+    if (tag[c] === seenMark) wet[w++] = c;
+  }
   wet.length = w;
 }
 
