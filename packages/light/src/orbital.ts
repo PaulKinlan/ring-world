@@ -78,6 +78,57 @@ export function orbitalLightInto(
   return orbitalLightIntoTs(spec, orbit, sNorm, timeS, out);
 }
 
+interface OrbitalUniformInvariant {
+  orbitRef: OrbitalLight;
+  starRef: RingSpec['star'];
+  rawWidthM: number;
+  rawRadiusM: number;
+  rawAlpha: number | undefined;
+  rawTiltRad: number;
+  alpha: number;
+  halfWidthOverR: number;
+  cosTilt: number;
+  sinTilt: number;
+  tiltF32: number;
+}
+
+const _orbitalUniformCache = new WeakMap<RingSpec, OrbitalUniformInvariant>();
+
+function getOrbitalUniformInvariant(spec: RingSpec, orbit: OrbitalLight): OrbitalUniformInvariant {
+  const star = spec?.star;
+  const rawAlpha = star?.angularRadiusRad;
+  const cached = _orbitalUniformCache.get(spec);
+  if (
+    cached &&
+    cached.orbitRef === orbit &&
+    cached.starRef === star &&
+    Object.is(cached.rawWidthM, spec.widthM) &&
+    Object.is(cached.rawRadiusM, spec.radiusM) &&
+    Object.is(cached.rawAlpha, rawAlpha) &&
+    Object.is(cached.rawTiltRad, orbit.tiltRad)
+  ) {
+    return cached;
+  }
+
+  const alpha = safeAlphaRad(rawAlpha ?? 0);
+  const tiltRad = safeFinite(orbit.tiltRad, 0);
+  const entry: OrbitalUniformInvariant = {
+    orbitRef: orbit,
+    starRef: star,
+    rawWidthM: spec.widthM,
+    rawRadiusM: spec.radiusM,
+    rawAlpha,
+    rawTiltRad: orbit.tiltRad,
+    alpha,
+    halfWidthOverR: safeHalfWidthOverR(spec),
+    cosTilt: dcos(tiltRad),
+    sinTilt: dsin(tiltRad),
+    tiltF32: Number.isFinite(Math.fround(tiltRad)) ? tiltRad : 0,
+  };
+  _orbitalUniformCache.set(spec, entry);
+  return entry;
+}
+
 /** Packs orbital light parameters into the 16-float uniform block. */
 export function orbitalPackUniforms(
   spec: RingSpec,
@@ -85,22 +136,21 @@ export function orbitalPackUniforms(
   timeS: number,
   out: Float32Array,
 ): void {
-  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
-  const tiltRad = safeFinite(orbit.tiltRad, 0);
+  const inv = getOrbitalUniformInvariant(spec, orbit);
   // Reduce spin phase modulo 2pi in float64 before writing float32 uniforms.
   const spinPhaseRad = safeDayFrac(timeS, orbit.dayLengthS, orbit.phase) * TWO_PI;
 
   // light[0]: common header
   out[0] = LIGHT_KIND_ORBITAL;
-  out[1] = alpha;
-  out[2] = safeHalfWidthOverR(spec);
+  out[1] = inv.alpha;
+  out[2] = inv.halfWidthOverR;
   out[3] = NIGHT_SKY_FLOOR;
 
   // light[1]: primary orbital parameters
-  out[4] = dcos(tiltRad);
-  out[5] = dsin(tiltRad);
+  out[4] = inv.cosTilt;
+  out[5] = inv.sinTilt;
   out[6] = spinPhaseRad;
-  out[7] = Number.isFinite(Math.fround(tiltRad)) ? tiltRad : 0;
+  out[7] = inv.tiltF32;
 
   // light[2]: twilight thresholds
   out[8] = ORBITAL_TWILIGHT_LO;

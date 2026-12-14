@@ -20,8 +20,14 @@ export interface ExplorationHistoryControllerOptions {
   readonly showTrigger?: boolean;
   readonly storage?: StorageLikeReader | null;
   readonly indexedDB?: IDBFactory | null;
-  readonly knownGenerators?: ReadonlySet<string> | null;
-  readonly getCurrentSession?: () => ExplorationRawSnapshot['currentSession'];
+  readonly knownGenerators?:
+    | ReadonlySet<string>
+    | (() => Promise<ReadonlySet<string> | null> | ReadonlySet<string> | null)
+    | null;
+  readonly getCurrentSession?: () =>
+    | ExplorationRawSnapshot['currentSession']
+    | Promise<ExplorationRawSnapshot['currentSession']>;
+  readonly onRingChange?: ((listener: () => void) => () => void) | null;
   readonly onConfirmTravel: (target: HistoryTravelTarget) => void;
   readonly photoLoader?: HistoryPhotoLoader;
   readonly now?: () => number;
@@ -40,28 +46,42 @@ export interface ExplorationHistoryController {
 /**
  * Mounts the Exploration History UI launcher with zero first-paint storage scans.
  * Storage is queried only when `open()` or `refresh()` is triggered (and updates live on
- * `storage` or `arcward:exploration-history-refresh` while open).
+ * `storage`, `arcward:exploration-history-refresh`, or `onRingChange` while open).
  */
 export function attachExplorationHistory(
   opts: ExplorationHistoryControllerOptions,
 ): ExplorationHistoryController {
   let latestIndex: ExplorationHistoryIndex | null = null;
   let disposed = false;
+  let loadSeq = 0;
+
+  const resolveKnownGenerators = async (): Promise<ReadonlySet<string> | null | undefined> => {
+    const genOpt = opts.knownGenerators;
+    if (typeof genOpt === 'function') return await genOpt();
+    return genOpt;
+  };
 
   const loadAndRender = async (): Promise<ExplorationHistoryIndex> => {
-    const raw = opts.snapshotReader
-      ? await opts.snapshotReader()
-      : await readExplorationSnapshotFromBrowser({
-          storage: opts.storage,
-          indexedDB: opts.indexedDB,
-          currentSession: opts.getCurrentSession?.() ?? null,
-        });
+    const seq = ++loadSeq;
+    const [raw, knownGenerators] = await Promise.all([
+      opts.snapshotReader
+        ? opts.snapshotReader()
+        : (async () => {
+            const currentSession = opts.getCurrentSession ? await opts.getCurrentSession() : null;
+            return await readExplorationSnapshotFromBrowser({
+              storage: opts.storage,
+              indexedDB: opts.indexedDB,
+              currentSession,
+            });
+          })(),
+      resolveKnownGenerators(),
+    ]);
     const builtAtMs = opts.now ? opts.now() : Date.now();
     const index = aggregateExplorationHistory(raw, {
-      knownGenerators: opts.knownGenerators,
+      knownGenerators,
       builtAtMs,
     });
-    if (!disposed) {
+    if (!disposed && seq === loadSeq) {
       latestIndex = index;
       panel.setIndex(index);
     }
@@ -73,27 +93,37 @@ export function attachExplorationHistory(
     container: opts.container,
     showTrigger: opts.showTrigger,
     onConfirmTravel: opts.onConfirmTravel,
+    onOpen: () => {
+      if (!disposed) {
+        void loadAndRender();
+      }
+    },
     onRefresh: () => {
-      void loadAndRender();
+      if (!disposed) {
+        void loadAndRender();
+      }
     },
     photoLoader: opts.photoLoader,
   });
 
-  const onStorageChange = (): void => {
+  const refreshIfOpen = (): void => {
     if (!disposed && panel.isOpen()) {
       void loadAndRender();
     }
   };
 
-  const onRefreshEvent = (): void => {
-    if (!disposed && panel.isOpen()) {
-      void loadAndRender();
+  let unsubRingChange: (() => void) | undefined;
+  if (typeof opts.onRingChange === 'function') {
+    try {
+      unsubRingChange = opts.onRingChange(refreshIfOpen);
+    } catch {
+      unsubRingChange = undefined;
     }
-  };
+  }
 
   const win = opts.win ?? (typeof window !== 'undefined' ? window : null);
-  win?.addEventListener?.('storage', onStorageChange);
-  opts.doc.addEventListener?.(EXPLORATION_HISTORY_REFRESH_EVENT, onRefreshEvent);
+  win?.addEventListener?.('storage', refreshIfOpen);
+  opts.doc.addEventListener?.(EXPLORATION_HISTORY_REFRESH_EVENT, refreshIfOpen);
 
   const openAndLoad = async (): Promise<ExplorationHistoryIndex> => {
     panel.open();
@@ -108,8 +138,15 @@ export function attachExplorationHistory(
     panel,
     dispose() {
       disposed = true;
-      win?.removeEventListener?.('storage', onStorageChange);
-      opts.doc.removeEventListener?.(EXPLORATION_HISTORY_REFRESH_EVENT, onRefreshEvent);
+      loadSeq += 1;
+      try {
+        unsubRingChange?.();
+      } catch {
+        // Ignore teardown errors from caller-supplied ring listener removers.
+      }
+      unsubRingChange = undefined;
+      win?.removeEventListener?.('storage', refreshIfOpen);
+      opts.doc.removeEventListener?.(EXPLORATION_HISTORY_REFRESH_EVENT, refreshIfOpen);
       panel.dispose();
     },
   };

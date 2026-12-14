@@ -9,7 +9,7 @@ export const SURVIVAL_READY_EVENT = 'arcward:survival-ready';
 export const SURVIVAL_ACTION_EVENT = 'arcward:survival-action';
 
 export type SurvivalAlertLevel = 'nominal' | 'advisory' | 'warning' | 'critical';
-export type SurvivalActionKind = 'drink' | 'eat' | 'rest-warm' | 'respawn';
+export type SurvivalActionKind = 'drink' | 'eat' | 'rest-warm' | 'respawn' | 'toggle-always-meters';
 export type SurvivalNeedKey = 'hydration' | 'nutrition' | 'warmth' | 'air';
 export type SurvivalNeedCueLevel = 'none' | 'half' | 'quarter' | 'tenth';
 
@@ -46,6 +46,7 @@ export interface SurvivalHazardFlags {
 export interface SurvivalHudDetail {
   readonly active: boolean;
   readonly visible?: boolean;
+  readonly alwaysMeters?: boolean;
   readonly hydration: number;
   readonly nutrition: number;
   readonly warmth: number;
@@ -290,6 +291,7 @@ export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | nu
       ? Math.max(0, Math.round(rawRespawnIn))
       : 0;
   const rawVisible = own(raw, 'visible');
+  const rawAlwaysMeters = own(raw, 'alwaysMeters');
 
   const rawCuesObj = own(raw, 'cues');
   let cues: Partial<SurvivalNeedCues> | undefined;
@@ -316,6 +318,7 @@ export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | nu
   return {
     active: Boolean(own(raw, 'active')),
     visible: typeof rawVisible === 'boolean' ? rawVisible : true,
+    ...(typeof rawAlwaysMeters === 'boolean' ? { alwaysMeters: rawAlwaysMeters } : {}),
     hydration: finiteClamp(own(raw, 'hydration'), 0, 100, 100),
     nutrition: finiteClamp(own(raw, 'nutrition'), 0, 100, 100),
     warmth: finiteClamp(own(raw, 'warmth'), 0, 100, 100),
