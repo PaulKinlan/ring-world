@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable "Fist-of-God" Ringworld World Generator (`feat-worldgen-fist-of-god-generator`, #2219)
 
-- **Agent / Model:** `worldgen-terrain` (`[antigravity gemini-pro]`)
+- **Agent / Model:** `worldgen-terrain` (`[antigravity]`)
 - **Branch:** `antigravity/feat-worldgen-fist-of-god-generator`
 - **Scope (`owns`):**
   - `packages/worldgen/src/generators/fist-of-god-v1.ts` (NEW)

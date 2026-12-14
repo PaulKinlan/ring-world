@@ -1,6 +1,6 @@
 # M4/M5 Web Transit Relay Bridge, Option B Disembarkation Safety & Live Timetable (`apps/web/src/transit/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m4-m5-web-transit-bridge`
 - **Refs:** `#1355`, `#1303`, `#331`, `#2219` (M4/M5 Web Transit App Bridge `#4669`)

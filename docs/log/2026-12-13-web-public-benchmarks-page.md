@@ -1,7 +1,7 @@
 # Session Log — #5629 `web-public-benchmarks-page`
 
 - **Date:** 2026-12-13
-- **Author:** `[antigravity gemini-4-hydrogen]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/feat-5629-web-public-benchmarks-page`
 - **Task Spec:** `docs/tasks/web-public-benchmarks-page.md` (Wave 37, Batch 2)
 - **Design:** `docs/design/69-public-changelog-and-benchmarks.md`, `docs/design/67-ui-house-style.md`

@@ -1,6 +1,6 @@
 # 2026-12-08 ui-mobile-layout (#382)
 
-Tool: Claude Code, Opus 5.5 (project thread "Lay out the menus for phones").
+Tool: Claude Code (project thread "Lay out the menus for phones").
 
 ## What I did
 

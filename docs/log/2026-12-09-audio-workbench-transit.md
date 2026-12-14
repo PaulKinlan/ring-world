@@ -1,6 +1,6 @@
 # 2026-12-09 — `audio-workbench-transit` (`#1729`, extending `#1598`)
 
-Tool / model: `antigravity gemini-flash` (`ui-craft`)
+Tool / model: `antigravity` (`ui-craft`)
 
 ## What I did
 

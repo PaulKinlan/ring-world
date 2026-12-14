@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Meadow Fireflies & Sunlit Butterflies Polish (`?flags=meadow-fireflies`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)  
+**Tool:** Antigravity (swarm worker `@waterfalls`)  
 **Branch:** `antigravity/feat-render-meadow-fireflies-polish`  
 **Scope:** Strictly `packages/render/src/meadow-fireflies/**` plus this session log.
 

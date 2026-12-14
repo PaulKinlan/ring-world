@@ -1,4 +1,4 @@
-# 2026-12-08: water design (Claude, Opus 5.5)
+# 2026-12-08: water design (Claude)
 
 - Paul asked how flowing water is handled. Wrote `docs/design/35-water.md` (section 35;
   33 and 34 are being used by the graphics work). Shortened the water part of 23 to a

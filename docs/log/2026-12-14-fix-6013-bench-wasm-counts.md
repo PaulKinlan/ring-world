@@ -1,7 +1,7 @@
 # Fix hardcoded WASM counts breaking `pnpm bench:logic` (#6013)
 
 - **Date:** 2026-12-14
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Issue:** `#6013`
 - **Branch:** `antigravity/fix-6013-bench-wasm-counts`
 

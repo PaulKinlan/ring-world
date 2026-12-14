@@ -1,7 +1,7 @@
 # Track B CPU Hill-Climbing Iteration #5: Notable Features Walk-Probe & Zero-Import Base-5 WASM (`Refs #5376, Refs #5374`)
 
 - **Date:** 2026-12-12
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Scope:** Strictly inside `packages/worldgen/src/features/**` + this log (`0` edits to `terrain/**`, `water/carve/**`, or any other package).
 
 ## 1. Cross-Subsystem CPU Profile (`origin/main`)

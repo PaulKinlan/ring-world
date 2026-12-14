@@ -1,6 +1,6 @@
 # 2026-12-10 — Fauna, Weather & Stings Hardening (`packages/audio/src/{fauna,weather,stings}/**`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-fauna-weather-stings-hardening`
 - **Scope (`9` files, `8 M` + `1 A`):**
   - `packages/audio/src/fauna/{worklet,player,fauna.test}.ts`

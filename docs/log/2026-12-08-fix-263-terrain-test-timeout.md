@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #263 (`main-red`): raise SwiftShader timeouts in `terrain/pass.browser.test.ts`
 
-- **Author:** Antigravity (Gemini 4 Neon High)
+- **Author:** Antigravity
 - **Issue:** #263 (`main is red: the Main workflow failed at ada8df1`, run `48006455244`)
 
 ## Cause

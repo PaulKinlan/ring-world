@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(sim/survival)` `lightAtInto` `absS` metres, teleport/fly/ring-switch fall-damage & `shelterPos` isolation (`#1514`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Issue:** `#1514` (`found,bug,size-S`)
 - **Branch:** `antigravity/fix-1514-sim-survival-light-teleport`
 

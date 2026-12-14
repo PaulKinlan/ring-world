@@ -1,6 +1,6 @@
 # 2026-12-08 — `sky-living-artefact-signals` (`Closes #180`)
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-180-sky-living-artefact-signals`
 - **Pull request:** `#812` (`Closes #180`, spec `docs/tasks/sky-living-artefact-signals.md`)
 

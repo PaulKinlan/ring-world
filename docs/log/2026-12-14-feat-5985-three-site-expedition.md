@@ -1,6 +1,6 @@
 # 2026-12-14 — three-site archaeological expedition (#5985)
 
-Author: [antigravity opus-5.5-high]. Issue #5985 (audit N02, size-L). It builds on #5979, the
+Author: [antigravity]. Issue #5985 (audit N02, size-L). It builds on #5979, the
 connected discovery journey: a Witness / Explanation / Consequence mystery, solvable in any
 order, drawn from the ring's real history and real generated sites.
 

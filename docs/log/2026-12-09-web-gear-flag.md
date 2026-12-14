@@ -1,6 +1,6 @@
 # Log: `web-gear-flag` — Lazy `?flags=gear` Boot & Gear Persistence (`#1472`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-web-gear-flag`
 - **Issue:** `#1472` (`web-gear-flag`), paired with `#1422` (`sim-gear`, merged `#1424`) and `#1439` (`ui-gear`, merged `#1444`)

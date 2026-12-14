@@ -1,10 +1,10 @@
 # 2026-12-08 — Task spec `ui-survey-callouts` (`Refs #166`)
 
-Tool / model: `antigravity gemini-4-neon` (`scale-specs` builder).
+Tool / model: `antigravity` (`scale-specs` builder).
 
 ## What I did
 
-- Checked `#166` (`Idea: Adaptive-luminance HUD scrim & diegetic HTML-in-canvas survey callouts`), `docs/tasks/ui-adaptive-scrim.md` (Part 1, shipped in `#789`), open PRs, and `#114`; confirmed `#166` Part 2 was unclaimed and unassigned, then claimed `#166` (`[antigravity gemini-4-neon]`).
+- Checked `#166` (`Idea: Adaptive-luminance HUD scrim & diegetic HTML-in-canvas survey callouts`), `docs/tasks/ui-adaptive-scrim.md` (Part 1, shipped in `#789`), open PRs, and `#114`; confirmed `#166` Part 2 was unclaimed and unassigned, then claimed `#166` (`[antigravity]`).
 - Audited design docs and live code across:
   - `docs/decisions/2026-12-07-ui-html-in-canvas.md`, `docs/design/05-architecture.md`, `docs/design/20-core-loop.md`, and `docs/design/30-accessibility.md` (verified exact filenames — no `18-hud-and-screen-layout.md` exists in `docs/design/`).
   - `packages/sim/src/survey/{survey,arch}.ts`, `packages/core/src/messages.ts` (`SurveyResult`), `packages/ui/src/panels/survey-readout/{format,theodolite,panel}.ts`, `packages/ui/src/panels/waypoints/{project,panel}.ts` (verified `projectRingPosInto` & `estimateSurveyHitPos` live in `panels/waypoints/project.ts`, not `packages/ui/src/project.ts`), `packages/ui/src/{scrim,style,types,index}.ts`, and `apps/web/src/flags/ui-adaptive-scrim.ts`.

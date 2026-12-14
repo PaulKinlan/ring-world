@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #709 (`packages/render/src/{device/vram,micro-life}` guards & lifecycle)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #709 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-709-render-vram-microlife-guards`
 

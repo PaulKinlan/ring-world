@@ -1,6 +1,6 @@
 # Log: Zero-Import WAT/WASM & Procedural Audio Lab (`demos/wasm-and-audio-lab`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, worker `render-taa`)
+- **Tool:** Antigravity (worker `render-taa`)
 - **Date:** 2026-12-09
 - **Refs:** `#736, #1844`
 - **Branch:** `antigravity/feat-demos-wasm-and-audio-lab`

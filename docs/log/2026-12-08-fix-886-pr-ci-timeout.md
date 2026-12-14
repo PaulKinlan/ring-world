@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #886: Raise `pr.yml` job timeout from 15 to 20 minutes
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon) (`@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** Closes #886
 - **Branch:** `antigravity/fix-886-pr-ci-timeout`
 

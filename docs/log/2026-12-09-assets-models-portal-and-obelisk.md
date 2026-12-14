@@ -1,6 +1,6 @@
 # 2026-12-09 — Publish `station/transit-portal` & `ruin/lore-obelisk` GLBs into `assets/models/`
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-portal-and-obelisk`
 - **Scope:** Strictly additive asset publish in `assets/models/` + session log (zero edits to `packages/core`, `packages/render/src/models/`, `tools/models/`, or `pnpm-lock.yaml`).
 

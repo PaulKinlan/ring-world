@@ -1,6 +1,6 @@
 # 2026-12-08 — `contract-craft`: additive core contracts for tiered craft control and telemetry (`Refs #331`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@ui-craft`)
+- **Tool:** Antigravity (`@ui-craft`)
 - **Branch:** `antigravity/contract-craft`
 - **Task spec:** `docs/tasks/contract-craft.md` (`#797`, per `docs/decisions/2026-12-08-flying-craft-in-m2.md`)
 

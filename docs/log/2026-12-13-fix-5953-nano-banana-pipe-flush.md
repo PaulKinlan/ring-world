@@ -2,7 +2,7 @@
 
 - **Issue:** `#5953`
 - **Branch:** `antigravity/fix-5953-nano-banana-pipe-flush`
-- **Owner / tool:** `[antigravity gemini-flash]`
+- **Owner / tool:** `[antigravity]`
 
 ## What changed
 

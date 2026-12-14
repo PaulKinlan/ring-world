@@ -1,6 +1,6 @@
 # 2026-12-08 — TreePass prepass & lit shader specialization + culling bounds
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Refs: `#794`, `#736`
 
 ## Summary

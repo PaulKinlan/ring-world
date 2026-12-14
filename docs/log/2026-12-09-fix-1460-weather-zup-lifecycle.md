@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix WeatherPass Z-up wet-surface grazing/ripple axes, async pipeline init, and standalone view cleanup (#1460)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1460
 - **Branch:** `antigravity/fix-1460-weather-zup-lifecycle`
 

@@ -1,10 +1,15 @@
 // Node tests for the sky passes' cylinder light-source packing and CPU light mapping (task cylinder-light-sources-shader).
 import type { AxialLine, SunThroughWindows } from '@arcward/core';
-import { axialLineIrradiance, sunThroughWindowsIrradiance } from '@arcward/light';
+import {
+  axialLineIrradiance,
+  sunThroughWindowsIrradiance,
+  windowMirrorStateInto,
+} from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_PRECOMPUTED_FLOATS,
   CYLINDER_SKY_NIGHT_FLOOR,
   CYLINDER_SOURCE_UNIFORM_FLOATS,
   CYLINDER_SOURCES_HERO,
@@ -14,6 +19,7 @@ import {
   cylinderSkyLightAt,
   cylinderSourcesModeFor,
   hasCylinderLightSources,
+  packCylinderSourcePrecomputed,
   packCylinderSourceUniforms,
   reportCylinderSourcesOverCap,
 } from './cylinder-sources.ts';
@@ -194,7 +200,35 @@ describe('CYLINDER_SOURCES_SKY_WGSL', () => {
     expect(SKY_LIGHT_WGSL).toContain('fn cylSourcesLight(');
     expect(CYLINDER_SOURCES_SKY_WGSL).not.toContain('fn sunThroughWindowsIrradianceWgsl(');
     expect(CYLINDER_SOURCES_SKY_WGSL).toContain('fn cylSkySurfaceLight(');
+    expect(CYLINDER_SOURCES_SKY_WGSL).toContain('fn cylSkySurfaceLightPre(');
     expect(CYLINDER_SOURCES_SKY_WGSL).toContain('fn cylLampTube(');
     expect(CYLINDER_SOURCES_SKY_WGSL).not.toMatch(/array<vec4<f32>,\s*\d+>/);
+  });
+
+  it('packs frame-precomputed cylinder mirror, lamp, and band state without touching surrounding slots', () => {
+    const out = new Float32Array(2 + CYLINDER_PRECOMPUTED_FLOATS + 2).fill(-7);
+    const t = 0.375 * DAY_S;
+    const cylLight = cylinderSkyLightAt(
+      [windows, lamp],
+      RADIUS_M,
+      0.25,
+      t,
+      createCylinderSkyLight(),
+    );
+    const mirror = windowMirrorStateInto(windows, t, { tiltRad: 0, open: 0 });
+    const expectedLamp = Math.min(
+      axialLineIrradiance(lamp, RADIUS_M, t) / CYLINDER_LAMP_DAYLIGHT_W_M2,
+      1,
+    );
+    packCylinderSourcePrecomputed([windows, lamp], RADIUS_M, 3, t, cylLight, out, 2);
+    expect([out[0], out[1], out[10], out[11]]).toEqual([-7, -7, -7, -7]);
+    expect(out[2]).toBeCloseTo(mirror.tiltRad, 6);
+    expect(out[3]).toBeCloseTo(mirror.open, 6);
+    expect(out[4]).toBeCloseTo(Math.sin(mirror.tiltRad), 6);
+    expect(out[5]).toBeCloseTo(Math.cos(mirror.tiltRad), 6);
+    expect(out[6]).toBeCloseTo(expectedLamp, 6);
+    expect(out[7]).toBeCloseTo(cylLight.skyLight, 6);
+    expect(out[8]).toBeCloseTo(cylLight.warmth, 6);
+    expect(out[9]).toBeCloseTo(Math.tan(Math.PI / 6), 6);
   });
 });

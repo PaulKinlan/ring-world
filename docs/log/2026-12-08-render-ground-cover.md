@@ -1,6 +1,6 @@
 # Session log: render-ground-cover (#84)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh` for the implementation; `fable-5.2-high` for the GPU runs, review fixes, checks and this log)
+- **Tool:** Antigravity (previous model for the implementation; previous model for the GPU runs, review fixes, checks and this log)
 - **Date:** 2026-12-08
 - **Issue:** #84 (`docs/tasks/render-ground-cover.md`, Milestone M1.5, wave 4)
 - **PR:** #310 (`antigravity/render-ground-cover-84`)

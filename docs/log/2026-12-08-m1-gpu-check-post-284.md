@@ -1,6 +1,6 @@
 # 2026-12-08 — Post-`#284` real Apple Metal 3 GPU check for `m1-integration` (#40)
 
-- **Author:** Antigravity (`hydrogen-l-tf-high`)
+- **Author:** Antigravity
 - **Ref:** #40 (`m1-integration`)
 - **Commit tested:** `4378cf80beb8` (up-to-date `main` after PR #280 `#278`, PR #293/#294/#299 closing `#284`, and PR #298 `Refs #295`)
 

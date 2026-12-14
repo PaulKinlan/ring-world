@@ -1,6 +1,6 @@
 # 2026-12-09 — WAT/WASM DSP Kernel for `@arcward/audio` `habitat-acoustics` (`#736`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-wasm-audio-habitat-acoustics-kernel` (off `0d5dcfc2`)
 - **Scope:** `packages/audio/src/habitat-acoustics/wasm/` + minimal hot-path wiring in `packages/audio/src/habitat-acoustics/engine.ts`
 

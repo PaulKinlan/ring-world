@@ -2,6 +2,7 @@
 // yields smoothly on manual controls, guards `/w/` shared worlds, respects reduced motion & `#5106`.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { isSharedRoutePath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createTourState,
@@ -30,8 +31,7 @@ const MANUAL_TAKEOVER_CODES = new Set([
 ]);
 
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 function hasCleanModeActive(doc: Document | null | undefined): boolean {

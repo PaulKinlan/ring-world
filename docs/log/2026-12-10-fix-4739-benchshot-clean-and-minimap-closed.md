@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(web): keep bench shots clean and start the Ring Map collapsed (Closes #4739)
 
-- **Agent:** `player-controller` (`[antigravity opus-5.5-high]`)
+- **Agent:** `player-controller` (`[antigravity]`)
 - **Branch:** `antigravity/fix-4739-benchshot-clean-and-minimap-closed`
 - **Issue:** `#4739` (`main-red`): `tools/bench` visual reference views drifted 54–60% from their baselines on Metal 3.
 

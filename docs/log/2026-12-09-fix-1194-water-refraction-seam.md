@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/water)` refraction dry-edge rejection, 90 m prepass seam, NaN guards, caustics/SSS (`#1194`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Issue:** `#1194` (found while auditing `packages/render/src/water/water.wgsl`)
 - **Branch:** `antigravity/fix-1194-water-refraction-seam`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M2 Flying Craft Spawn, Autopilot Cruise & Terrain-Clearance Polish (#5416, Refs #331, #2219)
 
-- **Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-m2-craft-spawn-cruise-clearance-polish`
 - **Scope (`11` files):**
   - `packages/sim/src/craft/envelope.ts`

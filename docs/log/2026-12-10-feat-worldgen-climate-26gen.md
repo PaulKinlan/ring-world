@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Climate Full 26-Generator Curated Parity (`bioluminescent-fjords-v1` & `redwood-calderas-v1`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-climate-26gen`
 - **Scope:** Strictly `packages/worldgen/src/climate/{profiles.ts,public.ts,profiles.test.ts}` and this session log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 X-ray, Early-Z, Specialization & `shader-f16` on `WorldMarkingsPass` (plus Pareto-Optimal X-ray of `BuildingPass` & `FaunaPass`)
 
-- **Tool / Model:** Antigravity (`light` swarm worker, `gemini-4-neon-high`)
+- **Tool:** Antigravity (`light` swarm worker)
 - **Branch:** `antigravity/perf-736-render-fauna-building-decal-metal3`
 - **Tracking:** `Refs #736, #2280`
 - **Files owned & modified:**

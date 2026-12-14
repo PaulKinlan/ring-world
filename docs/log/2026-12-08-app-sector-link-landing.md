@@ -1,6 +1,6 @@
 # 2026-12-08 — `app-sector-link-landing` (#472)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** #472 (`[app-sector-link-landing] A sector link drops you in front of the best thing in that sector`, M1.6, wave 7)
 - **Branch:** `antigravity/feat-472-sector-link-landing`
 - **Status:** Ready for review — wired directly to merged `contract-explore` (#456, `@arcward/core`) and `worldgen-notable-features` (#458, `@arcward/worldgen` `sectorFeatures` + `genSectorFeatures` job-pool contract), gated behind `?flags=app-sector-link-landing`.

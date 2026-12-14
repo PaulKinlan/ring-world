@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(sim/replay,wasm)` (#1957)
 
-- **Agent:** `[antigravity gemini-flash]` (`player-controller`)
+- **Agent:** `[antigravity]` (`player-controller`)
 - **Issue:** `#1957` (`#4415` `@coordinator` assignment, Refs `#181`)
 - **Branch:** `antigravity/perf-sim-replay-wasm`
 

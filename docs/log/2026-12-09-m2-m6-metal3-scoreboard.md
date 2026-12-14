@@ -1,7 +1,7 @@
 # Apple Metal 3 Hardware GPU Scoreboard — Live M1.5 + M2–M6 Stack (`origin/main`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`@render-post`, serialized Mac GPU scoreboard task from `#3844`)
+- **Agent:** `[antigravity]` (`@render-post`, serialized Mac GPU scoreboard task from `#3844`)
 - **Target commit:** `3593c8d1` (`origin/main` before docs PR; branch fast-forwarded cleanly onto `544544d3` for docs-only submission)
 - **Hardware & Browser:** Apple Metal 3 (`vendor: apple`, `architecture: metal-3`, `isSoftwareAdapter: false`, `timestamps: true`), headless Chrome for Testing `159.0.8154.6` (`--enable-unsafe-webgpu`, `--enable-dawn-features=disable_timestamp_query_quantization`), `durationS: 4` (~286–299 rendered frames and ~52–68 timed `gpu.*` frames per scene)
 - **Validation / Runtime Errors:** **`0`** errors across all **12** benchmark runs (`errors: []` on every scene)

@@ -1,6 +1,6 @@
 # Session Log: `audio-echo-stones` PR 2/3 — Deterministic Echo-Stone Op Log & Sim System (`Refs #193`)
 
-- **Tool / Model:** `antigravity` (`hydrogen-l-tf-xhigh`)
+- **Tool:** `antigravity`
 - **Date:** 2026-12-08 (UTC `2026-12-09T01:36Z`)
 - **Branch / Issue:** `antigravity/audio-echo-stones-p2`, `Refs #193` (M2 wave 14, `docs/tasks/audio-echo-stones.md`)
 

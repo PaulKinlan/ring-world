@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 High-Altitude Pilot's Glory & Anti-Solar Cloud-Top Fogbow (`?flags=cloud-glories`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-cloud-glories`
 - **Flag & Order:** `?flags=cloud-glories`, verified-unused `CLOUD_GLORIES_PASS_ORDER = PASS_ORDER.clouds + 4 = 314`
 - **Owns:** `packages/render/src/cloud-glories/**` + this log file

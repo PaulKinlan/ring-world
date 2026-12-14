@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#3346` Part 2: Subterranean Backface-Culled Sky & Terrain Veil (`?flags=caves-lighting`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-3346-caves-lighting-subterranean-sky`
 - **Scope:** Strictly inside `packages/render/src/caves-lighting/**` + this log file (disjoint from `@visual-qa`'s Part 1 left-rail layout fix in `packages/ui/src/style.ts`; zero edits to `packages/core`, `packages/sim`, `apps/`, or `pnpm-lock.yaml`).
 

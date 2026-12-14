@@ -1,6 +1,6 @@
 # 2026-12-13 — Persist scrubbed `errors.data_json` & surface error context (`#5509`)
 
-Author: `[antigravity gemini-4-hydrogen]`
+Author: `[antigravity]`
 Task: [docs/tasks/collector-persist-error-data-json.md](../tasks/collector-persist-error-data-json.md) (#5509)
 
 ## What changed

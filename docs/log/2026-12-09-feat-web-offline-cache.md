@@ -1,6 +1,6 @@
 # 2026-12-09 — Resilient Asset Pre-Warm & Tab-Resume Cache (`?flags=offline-cache`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-offline-cache`
 
 ## What was built

@@ -1,7 +1,7 @@
 # Session log: Remote MCP Server Native `resources/*` & `prompts/*` Protocol Support
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-collector-mcp-resources-prompts`
 
 ## What changed

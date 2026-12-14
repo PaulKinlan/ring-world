@@ -1,6 +1,6 @@
 # Log: Ringworld Flycycle & Ship Time-Trial Course Manager (`?flags=flight-trials`, `Alt+Shift+T`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, worker `render-taa`)
+- **Tool:** Antigravity (worker `render-taa`)
 - **Date:** 2026-12-09
 - **Refs:** `#736, #1844`
 - **Branch:** `antigravity/feat-ring-kzinti-flight-trials`

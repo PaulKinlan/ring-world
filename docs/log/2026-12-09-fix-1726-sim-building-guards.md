@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1726: `sim/building` infinite-loop ID guard, degenerate RingSpec/tick guards & getter ring-sync
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Issue:** #1726
 - **Branch:** `antigravity/fix-1726-sim-building-guards`
 

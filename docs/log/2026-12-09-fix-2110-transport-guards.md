@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2110: `@arcward/transport` `heap.ts`, `snapshot.ts` & `port.ts` guards
 
-**Agent:** Antigravity (`gemini-4-neon`, swarm `bank-lip`)  
+**Agent:** Antigravity (swarm `bank-lip`)  
 **Issue:** #2110  
 **Branch:** `antigravity/fix-2110-transport-guards`
 

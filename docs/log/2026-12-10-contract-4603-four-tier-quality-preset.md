@@ -1,6 +1,6 @@
 # 2026-12-10 — Four-tier `QualityPreset` contract in `@arcward/core` (`Refs #4603`)
 
-- **Tool / Model:** `antigravity` (`hydrogen-l-tf-high`, swarm role `player-controller`)
+- **Tool:** `antigravity` (swarm role `player-controller`)
 - **Branch:** `antigravity/contract-4603-four-tier-quality-preset`
 - **Decision:** Implements the shared type and preset contract for Paul's accepted decision [`docs/decisions/2026-12-10-four-tier-quality-and-smart-default.md`](../decisions/2026-12-10-four-tier-quality-and-smart-default.md).
 

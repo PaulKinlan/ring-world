@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix cross-test `localStorage` pollution between `walk-mechanics` & `expedition-journal` browser tests (#4818)
 
-- **Agent:** Antigravity (`render-post`, Gemini Pro Next)
+- **Agent:** Antigravity (`render-post`, previous model)
 - **Branch:** `antigravity/fix-4818-walk-mechanics-localstorage`
 - **Issue:** Closes #4818
 

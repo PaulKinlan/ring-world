@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 `maglev-transit-car` & M3 `starwell-observation-spire` Procedural 3D Generators
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-m3-m4-maglev-starwell`
 - **Scope:** Strictly `tools/models/generate/{maglev-transit-car,starwell-observation-spire,m3-m4-maglev-starwell.test}.ts` + this log file (zero edits to `assets/models/**`, existing generators/tests, `packages/core`, or `pnpm-lock.yaml`).
 

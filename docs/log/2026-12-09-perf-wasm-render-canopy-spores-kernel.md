@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/render` `canopy-spores` WAT/WASM Kernel (`#9675` Step 2)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-render-canopy-spores-kernel`
 
 ## What Was Done

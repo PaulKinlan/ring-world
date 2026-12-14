@@ -4,6 +4,7 @@
 // `?flags=transit` is active so default `/` page loads pay zero bundle/DOM/CPU/GPU cost.
 import { type App, defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { TransitBootHandle } from '../transit/boot.ts';
 
 export const TRANSIT_FLAG = 'transit';
@@ -80,7 +81,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let handle: TransitBootHandle | undefined;
 
-    void import('../transit/boot.ts').then(
+    mountLazyFlag(
+      () => import('../transit/boot.ts'),
       ({ attachTransitBoot }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -88,8 +90,11 @@ const flag: FeatureFlag = {
         }
         handle = attachTransitBoot(app, { renderPort, progressiveTrunkScan: true });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+        },
       },
     );
 

@@ -1,6 +1,6 @@
 # 2026-12-10: habitat row in the ring picker
 
-Tool: Claude (Sonnet 5.5), working with the fork owner.
+Tool: Claude, working with the fork owner.
 
 On a plain load the only way to enter a closed cylinder (Island Three, Rama, Topopolis) was `?flags=oneill-cylinder`, which also boots into Rama, so the ring picker's Class list (the five ring classes) showed no sign of them. The Ring panel now has a Habitat row beside Class: Open ring, Island Three, Island Three (Banded), Rama and Topopolis, switching the live world with no flag.
 

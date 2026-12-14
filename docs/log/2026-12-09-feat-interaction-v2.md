@@ -1,7 +1,7 @@
 # Session Log — Interaction Model PR 2 (`?flags=interaction-v2`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-interaction-v2-flag`
 
 ## What changed

@@ -2,7 +2,7 @@
 
 - **Issue:** #5291 (`perf`, `size-M`)
 - **Branch:** `antigravity/perf-5291-hull-surface-wasm`
-- **Agent:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 
 ## Summary
 

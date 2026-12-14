@@ -1,6 +1,6 @@
 # 2026-12-08 — fix #395: Eliminate CI contention and warmup gaps in `@arcward/worldgen` perf tests
 
-Tool/model: Antigravity (`coordinator` / `gemini-flash-worker`)
+Tool/model: Antigravity (`coordinator` / previous model)
 Issue: `#395` (`main-red` at `8189236` and `f90ccee`)
 Branch: `antigravity/fix-395-worldgen-perf-ci`
 

@@ -1,6 +1,6 @@
 # Work Log: Flag-Gated Sim Worker Sidekick & Ref-Resolver Wiring (`#5761`, `#5762`)
 
-- **Author:** `[antigravity gemini-4-neon-high]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Issues:** `#5761` (`sim: sidekick worker registration and trusted owner binding have no wiring owner`), `#5762` (`sim: register resolveRefs in the flag-gated worker channel alongside sidekick entity`)
 - **Branch:** `antigravity/feat-5761-5762-sim-sidekick-worker-wiring`

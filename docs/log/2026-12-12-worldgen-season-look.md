@@ -1,6 +1,6 @@
 # 2026-12-12 worldgen-season-look (#5206)
 
-Claude Code (Opus 5.5), thread "Show the seasons on the land".
+Claude Code, thread "Show the seasons on the land".
 
 ## What I did
 

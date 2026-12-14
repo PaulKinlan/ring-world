@@ -1,4 +1,4 @@
-# 2026-12-08: workers and threads (Claude, Fable 5.2)
+# 2026-12-08: workers and threads (Claude)
 
 - Paul gave tech direction: workers throughout (so `OffscreenCanvas`), `SharedArrayBuffer` or `MessagePort` for messaging, `AudioWorklet` for sound, Chrome first with easy polyfills only. Recorded as decision `2026-12-08-workers-and-threads.md`; design in `docs/design/14-threads-and-workers.md`; pointers added in 05 and 08.
 - `SharedArrayBuffer` needs cross-origin isolation (COOP `same-origin` plus COEP). Consequences for Cloudflare: headers set by the serving Worker, R2 assets served on the game's origin, no third-party resources in the page, redirect-based sign-in later.

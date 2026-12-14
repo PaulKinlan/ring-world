@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1749: Clouds WGSL `cloudAboveLevel`/`cloudHeightAboveFloor`/shadowmap UB & `CloudShadowMap` lifecycle hardening
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Issue:** `#1749`
 - **Branch:** `antigravity/fix-1749-clouds-wgsl-shadowmap`
 

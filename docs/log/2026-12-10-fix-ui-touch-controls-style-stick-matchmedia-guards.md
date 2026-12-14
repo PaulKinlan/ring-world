@@ -1,6 +1,6 @@
 # 2026-12-10 — Touch Controls Ref-Counted Style, Stick Bounds & MatchMedia Hardening
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-touch-controls-style-stick-matchmedia-guards`
 - **Scope:** `packages/ui/src/panels/touch-controls/{panel.ts,panel.test.ts}`
 

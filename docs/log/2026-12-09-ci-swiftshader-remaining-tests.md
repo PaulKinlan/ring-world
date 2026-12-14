@@ -1,6 +1,6 @@
 # Session Log: SwiftShader CI Acceleration for `ambient`, `vegetation-look`, `craft`, `frame/hifi` & `post` (`Refs #2047`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Date:** `2026-12-09`
 - **Issue:** `Refs #2047, #1496, #2059`
 - **Branch:** `antigravity/perf-2047-remaining-swiftshader-tests` (`origin/main@fa49d949`)
@@ -24,7 +24,7 @@
 4. **`packages/render/src/craft/pass.browser.test.ts` (`1.97 s` CI, `455` rendered frames):**
    - On software adapters scales Tests 1 & 3 from `160x90 -> 96x54` (`2.78x` fewer pixels across all `455` frames, scaling `diffPixels` counts proportionally by `areaScale`) and Test 2 from `128x72 -> 96x54`.
 5. **`packages/render/src/frame/hifi.browser.test.ts` (`5.08 s` CI):**
-   - ~~On software adapters scales Test 3 (`M1 vs HiFi` twin `Renderer + TerrainPass` parity, `#489`) from `128x72 -> 96x54`~~ **Reverted (follow-up, `[antigravity opus-5.5-high]`):** CI `render-test (1)` on SwiftShader failed the `differOver2 === 0` assertion at `96x54` (`px=(9,12) m1=[147,180,126] hifi=[145,180,123]`), while `128x72` passes. The pixel-identical capture is a parity check, not a speed target, so `hifi.browser.test.ts` is left exactly as on `main` (`128x72` on every adapter).
+   - ~~On software adapters scales Test 3 (`M1 vs HiFi` twin `Renderer + TerrainPass` parity, `#489`) from `128x72 -> 96x54`~~ **Reverted (follow-up, `[antigravity]`):** CI `render-test (1)` on SwiftShader failed the `differOver2 === 0` assertion at `96x54` (`px=(9,12) m1=[147,180,126] hifi=[145,180,123]`), while `128x72` passes. The pixel-identical capture is a parity check, not a speed target, so `hifi.browser.test.ts` is left exactly as on `main` (`128x72` on every adapter).
 
 ## 2. Verification (`apple · metal-3`, `--headless`)
 

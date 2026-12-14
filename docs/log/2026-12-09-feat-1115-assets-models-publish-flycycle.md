@@ -1,6 +1,6 @@
 # 2026-12-09 — `assets-models-publish` (PR 2/2: publish `craft/flycycle`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Task:** `docs/tasks/assets-models-publish.md` (Wave 16, M2)
 - **Issue:** `Closes #1115` (PR 2/2, completing `assets-models-publish` now that `#1126` `assets-model-flycycle` merged)
 - **Branch:** `antigravity/feat-1115-assets-models-publish-flycycle`

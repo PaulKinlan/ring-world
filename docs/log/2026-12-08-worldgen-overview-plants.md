@@ -1,6 +1,6 @@
 # 2026-12-08 — Task `worldgen-overview-plants` (#593): Plant cover overlay for the whole-ring overview map and arch
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 **Issue:** #593 (`task`, `size-S`, `M3`, `wave-11`)
 **Branch:** `antigravity/feat-593-overview-plants`
 

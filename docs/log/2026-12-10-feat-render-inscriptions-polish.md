@@ -1,6 +1,6 @@
 # 2026-12-10 — M4/M5 Inscriptions Polish (`?flags=lore-decoder`): Star-Lit Chisel Bevel Glints, Warm Resonant Decoded Core, O'Neill Option B Glass Exclusion, `usingF16` & `waitForPendingPipelines()`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-inscriptions-polish`
 - **Scope:** Strictly `packages/render/src/inscriptions/{batch.ts,inscriptions.wgsl,pass.ts,inscriptions.test.ts,pass.browser.test.ts}` + this log file. Zero edits to `packages/core`, `wasm/`, `workbench.ts`, other passes, or `pnpm-lock.yaml`.
 

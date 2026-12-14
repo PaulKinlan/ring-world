@@ -1,6 +1,6 @@
 # Session Log: Quantitative Dev-Flow & CI Queue Retrospective v3 (`1,057` Commits, `195` Queued Actions Runs)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Date:** 2026-12-09 (`UTC 2026-12-09T09:11Z`)
 - **Snapshot:** `origin/main@f12e3201` (`1,057` total commits on `origin/main`; `188` commits between `v2@6847c922` and `ac81b9c8`, `195` commits through `f12e3201`; live GitHub Actions & PR audit via `gh api` + `gh run view`)
 - **Builds On:** [`docs/log/2026-12-09-dev-flow-retrospective.md`](./2026-12-09-dev-flow-retrospective.md) (150-PR v1) and [`docs/log/2026-12-09-dev-flow-retrospective-v2.md`](./2026-12-09-dev-flow-retrospective-v2.md) (864-commit v2)

@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/input` Subnormal Stick Math, Negative-Epoch Wheel Decay, Mid-Gesture Modal & Prototype Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-input-stick-wheel-dialog-guards`
 - **Scope:** `packages/input/src/{gamepad.ts,wheel.ts,bindings.ts,capture.ts,gamepad.test.ts,wheel.test.ts,bindings.test.ts,capture.test.ts}`
 

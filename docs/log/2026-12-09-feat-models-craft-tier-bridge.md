@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire `CraftPass.setExternalModelTier` & Harden `apps/web/src/models/` Bridge, Boot & Tile Cache
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Refs:** #1116 (builds on #1821 `CraftPass.setExternalModelTier`)
 - **Branch:** `antigravity/feat-models-craft-tier-bridge`
 

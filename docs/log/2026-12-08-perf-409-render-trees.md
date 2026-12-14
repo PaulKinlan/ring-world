@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf `#409`: Optimize `TreePass` GPU cost & fix live histogram prefixing
 
-- **Agent:** Antigravity (Gemini 4 Neon)
+- **Agent:** Antigravity
 - **Issue:** `#409` (`perf(render-trees): live great-forest-walk raw gpu.trees p95 is 4.467 ms on headless Apple Metal 3`)
 - **Branch:** `antigravity/perf-409-render-trees`
 - **Hardware:** `darwin-arm64` headless Chromium `159.0.8154.6`, `apple metal-3`, `1920x1080`, `dpr 1`

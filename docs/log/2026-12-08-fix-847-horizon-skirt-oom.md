@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 (`fix-847-horizon-skirt-oom`)
 
-**Tool / Model:** `antigravity` / `hydrogen-l-tf-xhigh`  
+**Tool:** `antigravity` / previous model  
 **Issue:** `Closes #847` (`found` bug)  
 **Branch:** `antigravity/fix-847-horizon-skirt-oom`
 

@@ -1,4 +1,4 @@
-# 2026-12-08: repo-scaffold (Claude, Opus 5.5)
+# 2026-12-08: repo-scaffold (Claude)
 
 Task `repo-scaffold`, issue #10. Paul approved kick-off on 2026-12-08.
 

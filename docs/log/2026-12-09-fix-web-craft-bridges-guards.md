@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/web` craft soundscape & lookahead bridges
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `@water-border`)
+- **Agent:** `[antigravity]` (swarm worker `@water-border`)
 - **Branch:** `antigravity/fix-web-craft-bridges-guards` (split cleanly from `@verifier [pre-approved]` `42b9eda7` to stay 100% disjoint from external `#2189` on `apps/web/src/building/` and `#1848` on `craft/audio.ts`)
 - **Scope:** `apps/web/src/craft/{soundscape-bridge,lookahead,soundscape-bridge.test,lookahead.test}.ts`
 

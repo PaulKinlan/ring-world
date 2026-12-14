@@ -1,7 +1,7 @@
 # perf(render): Apple Metal 3 `shader-f16` expansion in `sky/sky.wgsl` & `horizon-skirt/skirt.wgsl` (`Refs #736`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon-high]` (`render-post`)
+- **Author:** `[antigravity]` (`render-post`)
 - **Branch:** `antigravity/perf-736-sky-and-skirt-metal3-f16`
 - **Scope (`owns`):**
   - `packages/render/src/sky/sky.wgsl`

@@ -1,6 +1,6 @@
 # Log: Accelerate `render/trees` Per-Frame Level-2 Tile Culling & Sort in WAT/WASM
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, worker `render-taa`)
+- **Tool:** Antigravity (worker `render-taa`)
 - **Date:** 2026-12-09
 - **Refs:** `#736`
 - **Branch:** `antigravity/perf-render-trees-cpu-wasm`

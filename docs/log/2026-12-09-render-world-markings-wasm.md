@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/world-markings,wasm)` (#1860)
 
-- **Agent:** `[antigravity gemini-flash]` (`player-controller`)
+- **Agent:** `[antigravity]` (`player-controller`)
 - **Issue:** `#1860` (`#4323` `@coordinator` assignment)
 - **Branch:** `antigravity/perf-render-world-markings-wasm`
 

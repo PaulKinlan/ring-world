@@ -1,6 +1,6 @@
 # 2026-12-11 — fix `#5141`: audio wasm tests pass without `wat2wasm`
 
-- **Agent / Model:** `[antigravity opus-5.5-high]` (`light`)
+- **Agent / Model:** `[antigravity]` (`light`)
 - **Issue:** `#5141` (`found`, size S): `packages/audio/src/salar-saltflats/wasm.test.ts` fails in any environment without wabt.
 - **Branch:** `antigravity/fix-5141-audio-wasm-test-wat2wasm`
 

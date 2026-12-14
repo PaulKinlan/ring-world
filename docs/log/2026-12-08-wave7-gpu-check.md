@@ -1,6 +1,6 @@
 # 2026-12-08 — Wave 7 & Post-Wave-7 Integrated `main` Real-GPU Verification (Headless Apple Metal 3)
 
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Author:** `[antigravity]`
 - **Commit tested:** `34da19050a70` (`main` after Wave 7 `#362` `render-reflections`, `#364` `render-ambient`, `#366` `render-clouds`, plus Batch A/B `#530`, `#591`, `#592`, `#598`, `#599`, `#600`/`#607`-cascade, `#622`, `#623`, `#642`, `#647`, `#650`, `#652`, `#653`, `#658`, `#664`, `#669`, `#671`, `#672`)
 - **Platform & Browser:** `darwin-arm64` · Chromium `159.0.8154.6` (`headless=true`)
 - **Adapter:** `apple · metal-3` (`isSoftwareAdapter: false`, `timestamps: true`)

@@ -1,6 +1,6 @@
 # Session log — 2026-12-09 — `assets-models-mesa-and-orbital`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-mesa-and-orbital`
 - **Base:** `origin/main` (`edb2ef62`)
 

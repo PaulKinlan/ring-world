@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Old-Growth Redwood Grove & Cloud-Forest Canopy Procedural AudioWorklet (`redwood-canopy`, 31st Worklet)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-redwood-canopy`
 - **Scope:** Strictly `packages/audio/src/redwood-canopy/**`, `packages/audio/src/index.ts` (regenerated via `exports-cli.ts`), `packages/audio/src/worklets.test.ts` (`31/31` worklets), `packages/audio/src/workbench.test.ts`, and this log file.
 

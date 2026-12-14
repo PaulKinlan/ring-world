@@ -1,6 +1,6 @@
 # 2026-12-08 — `fix-765-atmo-hifi-lifecycle-guards` (`Closes #765`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-765-atmo-hifi-lifecycle-guards`
 - **Issue:** `Closes #765`
 

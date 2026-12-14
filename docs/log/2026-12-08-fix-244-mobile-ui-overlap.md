@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #244: non-overlapping narrow/mobile layout in `@arcward/ui`
 
-**Agent:** `[antigravity gemini-4-neon]` (`ui-craft`)
+**Agent:** `[antigravity]` (`ui-craft`)
 **Issue:** #244
 **Branch:** `antigravity/fix-244-mobile-ui-overlap`
 

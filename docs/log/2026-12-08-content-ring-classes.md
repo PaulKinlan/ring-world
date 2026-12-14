@@ -1,6 +1,6 @@
 # 2026-12-08: content-ring-classes (issue #14)
 
-Tool: Claude Code, Claude Opus 5.5. Branch `claude/content-ring-classes-o4169b`.
+Tool: Claude Code Branch `claude/content-ring-classes-o4169b`.
 
 ## Done
 - `packages/content`: one JSON file per ring class (5), star class (5), material (6) and

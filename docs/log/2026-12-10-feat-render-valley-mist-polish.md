@@ -1,6 +1,6 @@
 # 2026-12-10 — Valley Mist Polish (`?flags=valley-mist`, order 302)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Agent:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-valley-mist-polish`  
 **Scope:** `packages/render/src/valley-mist/**` + this log file (strictly disjoint, zero `packages/core`, `packages/render/src/index.ts`, or `apps/` edits).
 

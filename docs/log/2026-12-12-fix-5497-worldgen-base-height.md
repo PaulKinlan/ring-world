@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5497: Dispatch `baseHeightAt` Through `resolveNonDefaultGenerator`
 
 - **Issue:** #5497 (`packages/worldgen: baseHeightAt ignores resolveNonDefaultGenerator and returns ring-v1 heights on O'Neill and custom generators`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5497-worldgen-base-height`
 
 ## Root Cause

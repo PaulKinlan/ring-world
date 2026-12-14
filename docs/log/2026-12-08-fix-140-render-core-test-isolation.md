@@ -1,6 +1,6 @@
 # 2026-12-08 fix-140-render-core-test-isolation
 
-Tool: Antigravity (Gemini 4 Neon). Issue #140 (`found`), branch
+Tool: Antigravity. Issue #140 (`found`), branch
 `antigravity/fix-140-render-test-isolation`.
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-09 — Nocturnal Bioluminescent Shoreline Surf & Shallow-Lagoon Glow (`?flags=shore-glow`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm role `@terrain-fix`)
+- **Tool:** Antigravity (swarm role `@terrain-fix`)
 - **Branch:** `antigravity/feat-render-shore-glow`
 - **Scope:** Brand-new, 100% file-disjoint folder `packages/render/src/shore-glow/**` + session log (zero edits to `packages/core`, `index.ts`, `water/`, `waterfalls/`, `sky/`, `atmosphere-hifi/`, `weather/`, `terrain/`, `arch-optics/`, `sun-shafts/`, or `pnpm-lock.yaml`).
 

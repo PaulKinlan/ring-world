@@ -1,6 +1,6 @@
 # 2026-12-10 — Audio Compass v5 (`apps/web/src/audio-compass/{radar,boot,audio-compass.test}.ts`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-compass-v5`
 
 ## What changed

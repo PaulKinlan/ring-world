@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #95: Wire `obsidian-steppe` (`arcward-obsidian-steppe`) as 20th Live Procedural AudioWorklet in `?flags=audio-director`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Wire the 32nd procedural AudioWorklet (`packages/audio/src/obsidian-steppe/`, merged in PR `#3947`) into `?flags=audio-director` (`apps/web/src/audio-director/**`) as the **20th live procedural AudioWorklet**, matching the Sound Mixer v9 wire contract (`apps/web/src/sound-mixer/model.ts`, merged in PR `#3959`) 1:1.
 
 ## What Changed

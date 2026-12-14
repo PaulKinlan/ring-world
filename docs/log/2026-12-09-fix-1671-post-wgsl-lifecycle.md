@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1671` (`render/post`: clamp bloom/exposure WGSL bounds, preserve `ExposureStage` reset on throw, partial-`targets` fallback, workbench WGSL UB)
 
-- **Agent:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Agent:** `antigravity` (`@waterfalls`)
 - **Issue:** `#1671`
 - **Branch:** `antigravity/fix-1671-post-wgsl-lifecycle`
 

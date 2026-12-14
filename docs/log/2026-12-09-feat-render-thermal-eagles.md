@@ -1,6 +1,6 @@
 # 2026-12-09 — Thermal-Circling Broad-Winged Raptors (`?flags=thermal-eagles`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-thermal-eagles`
 - **Pass order:** `389` (`PASS_ORDER.clouds + 79`, strictly after cloud-level spectacles and well before `post` `400`)
 

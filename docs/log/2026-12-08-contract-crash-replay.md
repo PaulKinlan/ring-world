@@ -1,6 +1,6 @@
 # 2026-12-08 — Additive `contract-crash-replay` messages in `@arcward/core` (`Refs #181`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/contract-crash-replay-181`
 - **Spec:** `docs/tasks/sim-crash-replay.md` (`Refs #181`)
 

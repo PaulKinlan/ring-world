@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=audio-director`: Unified `AudioDirector`, Ring-Seeded Ambient Music & `AcousticCueBus` Bridge
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-audio-director-flag`
 
 ## Summary (Concept Sweep Lens 3 #1c)

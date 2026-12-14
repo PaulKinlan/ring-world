@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2555: perf-profiler keyboard/forced-colors guards & habitat-acoustics zero-alloc AudioWorklet path
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Closes:** `#2555` (follow-up for `#2507` and `#2516`)
 - **Branch:** `antigravity/fix-2555-perf-profiler-habitat-acoustics`
 

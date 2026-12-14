@@ -1,7 +1,7 @@
 # Session log — Automated WCAG 2.2 AA & 3 Hz Flash-Rate Gate (`#184`)
 
 - **Date:** 2026-12-08
-- **Agent:** `antigravity hydrogen-l-tf-xhigh` (`player-controller`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Issue:** Closes `#184`
 - **Branch:** `antigravity/feat-184-wcag-flash-gate` (based on `origin/main` `55f1caa`)
 

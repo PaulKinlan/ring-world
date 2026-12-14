@@ -6,6 +6,7 @@
 import { defaultWorkers } from '../app.ts';
 import type { SeasonLookController } from '../season-look/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const SEASON_LOOK_FLAG = 'season-look';
 
@@ -75,7 +76,8 @@ const flag: FeatureFlag = {
     const renderPort = entry?.port1 ?? null;
     let stopped = false;
     let controller: SeasonLookController | undefined;
-    void import('../season-look/boot.ts').then(
+    mountLazyFlag(
+      () => import('../season-look/boot.ts'),
       ({ attachSeasonLook }) => {
         if (stopped) {
           closeQuietly(renderPort);
@@ -83,8 +85,11 @@ const flag: FeatureFlag = {
         }
         controller = attachSeasonLook(app, { renderPort });
       },
-      () => {
-        closeQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          closeQuietly(renderPort);
+        },
       },
     );
     return () => {

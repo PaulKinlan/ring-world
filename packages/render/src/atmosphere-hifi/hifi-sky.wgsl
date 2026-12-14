@@ -16,6 +16,9 @@ override HSKY_IS_CAPPED: u32 = 2u;
 // Closed-cylinder light sources (`?flags=cylinder-light-sources`, sky/cylinder-sources.ts): 0 = the
 // ring's own light scheme, 1 = hero (window strip loop), 2 = laptop (nearest landing patch).
 override HSKY_CYL_SOURCES: u32 = 0u;
+// Closed-cylinder window-band and full-cylinder-air specializations (`HifiSkyPass`).
+override HSKY_HAS_BANDS: bool = false;
+override HSKY_FULL_CYL_AIR: bool = false;
 
 const HSKY_PI: f32 = 3.141592653589793;
 const HSKY_TWO_PI: f32 = 6.283185307179586;
@@ -55,6 +58,9 @@ struct HifiSkyUniforms {
   cylWin: vec4<f32>,
   cylLamp: vec4<f32>,
   cylClock: vec4<f32>,
+  // Precomputed frame-invariant cylinder source state (packCylinderSourcePrecomputed).
+  cylPre0: vec4<f32>,
+  cylPre1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -125,7 +131,7 @@ fn hskyLightKind() -> u32 {
 // unused schemes (notably Scheme C artificial bitmasks) instead of compiling all three into every shader.
 fn hskySampleSurfaceLight(sNorm: f32, uNorm: f32) -> LightSampleWgsl {
   if (HSKY_CYL_SOURCES != 0u) {
-    let cyl = cylSkySurfaceLight(sky.cylWin, sky.cylLamp, sky.cylClock, sNorm, HSKY_CYL_SOURCES == 2u);
+    let cyl = cylSkySurfaceLightPre(sky.cylWin.x, sky.cylPre0, sky.cylPre1, sNorm);
     return LightSampleWgsl(cyl.sunDirLocal, cyl.sunVisible, cyl.skyLight);
   }
   let useFrame = frame.light[0].y > 0.0;
@@ -312,6 +318,22 @@ fn hskyLimbDarkening(rNorm: ff16) -> ff16 {
   return max(ff16(0.18), ff16(1.0) - ff16(0.45) * om - ff16(0.20) * om * om);
 }
 
+// Fast far-shell scattering using exp2 (`log2(e) = 1.44269504`) and f16 color math.
+fn hskyFarAtmos(tau2: f32, farLit: f32) -> fvec4 {
+  let t = max(tau2, 0.0);
+  let t2 = exp2(-t * 1.44269504);
+  if (farLit <= 0.0) {
+    return fvec4(fvec3(0.0), hifiToF16Trans(t2));
+  }
+  let limbMix = 1.0 - exp2(-t * 0.93775178);
+  let tint = hifiToF16Rgb(sky.atmos.xyz);
+  let star = hifiToF16HueRgb(sky.starInfo.xyz, 16000.0);
+  let baseLimb = tint * fvec3(0.72, 0.86, 1.0);
+  let limbCol = mix(baseLimb, fvec3(0.42, 0.62, 0.96), ff16(limbMix));
+  let scatter = ff16(farLit * 0.22 * (1.0 - t2));
+  return fvec4(limbCol * star * scatter, hifiToF16Trans(t2));
+}
+
 // Arch's own thin air limb & far-shell scattering (docs/tasks/render-atmosphere-hifi.md).
 fn hskyArchOwnAir(
   cosView: f32,
@@ -321,13 +343,13 @@ fn hskyArchOwnAir(
 ) -> fvec3 {
   let tintRGB = hifiToF16Rgb(sky.atmos.xyz);
   let starCol = hifiToF16HueRgb(sky.starInfo.xyz, 16000.0);
-  let archAirDepth = ff16(1.0 - exp(-0.35 / max(cosView, 0.02)));
+  let archAirDepth = ff16(1.0 - exp2(-0.50494326 / max(cosView, 0.02)));
   let archLimbCol = mix(tintRGB * fvec3(0.45, 0.72, 1.0), fvec3(0.55, 0.78, 1.0), ff16(0.4));
   let limbAdd = archLimbCol * starCol * (archAirDepth * surfaceLit * ff16(0.22));
   var col = shadedIn * (ff16(1.0) - ff16(0.42) * archAirDepth) + limbAdd;
   if (tau2 > 0.0) {
-    let farAtmos = skyFarAtmosphere(tau2, sky.atmos.xyz, sky.starInfo.xyz, f32(surfaceLit));
-    col = col * hifiToF16Trans(farAtmos.transmittance) + hifiToF16Rgb(farAtmos.inScatter);
+    let farAtmos = hskyFarAtmos(tau2, f32(surfaceLit));
+    col = col * farAtmos.a + farAtmos.rgb;
   }
   return hifiToF16Rgb(vec3<f32>(col) * max(sky.hifi.x, 0.0));
 }
@@ -345,12 +367,24 @@ fn hskyShadeEndCap(
 ) -> fvec3 {
   let wqx = tCap * dir.x;
   let wqz = tCap * dir.z - rc;
-  let capPhi = hifiFastAtan2(wqx, -wqz);
-  let capSNorm = fract(sky.cam.x + capPhi * HSKY_INV_TWO_PI);
-  let capLight = hskySampleSurfaceLight(capSNorm, capSideSign);
-  var shaded = hifiToF16Rgb(shadeOneillEndCap(
+  let r2 = wqx * wqx + wqz * wqz;
+  let nearCenter = r2 <= 1e-12;
+  let invR = inverseSqrt(max(r2, 1e-12));
+  let cp = select(-wqz * invR, 1.0, nearCenter);
+  let sp = select(wqx * invR, 0.0, nearCenter);
+  var capLight: LightSampleWgsl;
+  if (HSKY_CYL_SOURCES != 0u && (sky.cylWin.x < 2.0 || sky.cylPre0.y <= 0.0)) {
+    let cyl = cylSkySurfaceLightPre(sky.cylWin.x, sky.cylPre0, sky.cylPre1, 0.0);
+    capLight = LightSampleWgsl(cyl.sunDirLocal, cyl.sunVisible, cyl.skyLight);
+  } else {
+    let capPhi = hifiFastAtan2(wqx, -wqz);
+    let capSNorm = fract(sky.cam.x + capPhi * HSKY_INV_TWO_PI);
+    capLight = hskySampleSurfaceLight(capSNorm, capSideSign);
+  }
+  var shaded = hifiToF16Rgb(shadeOneillEndCapTrig(
     capRq,
-    capPhi,
+    cp,
+    sp,
     capSideSign,
     capOuter,
     tCap,
@@ -363,8 +397,8 @@ fn hskyShadeEndCap(
     sky.atmos.xyz,
   ));
   if (!capOuter && !isVacuum && tau2 > 0.0) {
-    let farAtmos = skyFarAtmosphere(tau2, sky.atmos.xyz, sky.starInfo.xyz, capLight.sunVisible);
-    shaded = shaded * hifiToF16Trans(farAtmos.transmittance) + hifiToF16Rgb(farAtmos.inScatter);
+    let farAtmos = hskyFarAtmos(tau2, capLight.sunVisible);
+    shaded = shaded * farAtmos.a + farAtmos.rgb;
   }
   return shaded;
 }
@@ -630,18 +664,72 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   let verticalTau = sky.shell.w;
   let isVacuum = select(sky.hifi.z > 0.5, false, HSKY_INSIDE_AIR);
 
-  // --- 1. Analytic ray-cylinder intersection ---
+  let isCapped = select(wallOverR < -0.5, HSKY_IS_CAPPED == 1u, HSKY_IS_CAPPED < 2u);
+  let bandPairs = select(0.0, floor(max(-wallOverR - 1.0 + 0.5, 0.0)), isCapped);
+
+  // --- 1. Analytic ray-cylinder intersection (with early interior end-cap accept) ---
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
-  let disc = b * b + a * cCyl;
 
   var tRing: f32 = 1e20;
   var hitOuter = false;
   var bandCov: f32 = 0.0;
   var ringUNorm: f32 = 0.0;
 
-  if (HSKY_INSIDE_AIR) {
-    if (a > 1e-12) {
+  var tWall: f32 = 1e20;
+  var hitWall = false;
+  var wallCov: f32 = 0.0;
+  var wallHOverR: f32 = 0.0;
+  var wallSideSign: f32 = 1.0;
+  var capOuter = false;
+  var capRq: f32 = 1.0;
+  var tWallPlane: f32 = 1e20;
+  var wallOutSign: f32 = 1.0;
+  var hasWallPlane = false;
+  var interiorCapDone = false;
+
+  if (abs(dir.y) > 1e-9) {
+    wallOutSign = select(-1.0, 1.0, dir.y > 0.0);
+    let tp = ((wallOutSign - u0Norm) * halfWOverR) / dir.y;
+    if (tp > 0.0) {
+      tWallPlane = tp;
+      hasWallPlane = true;
+      if (HSKY_INSIDE_AIR && isCapped && abs(u0Norm) <= 1.0) {
+        let capAA = max(tp * pixAng * 0.75, 1e-4);
+        let wallNum = cCyl + tp * (2.0 * b - a * tp);
+        if (wallNum >= 2.0 * capAA) {
+          let wqx = tp * dir.x;
+          let wqz = tp * dir.z - rc;
+          let rq = sqrt(max(wqx * wqx + wqz * wqz, 0.0));
+          tWall = tp;
+          hitWall = true;
+          wallCov = 1.0;
+          wallHOverR = clamp(1.0 - rq, 0.0, 1.0);
+          wallSideSign = wallOutSign;
+          capOuter = false;
+          capRq = clamp(rq, 0.0, 1.0);
+          interiorCapDone = true;
+        }
+      }
+    }
+  }
+
+  if (!interiorCapDone) {
+    let disc = b * b + a * cCyl;
+    if (HSKY_INSIDE_AIR) {
+      if (a > 1e-12) {
+        let sq = sqrt(max(disc, 0.0));
+        let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / max(a, 1e-12), b >= 0.0);
+        let uN = u0Norm + t * dir.y * rOverHalfW;
+        let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
+        let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
+        if (cov > 0.0) {
+          tRing = t;
+          bandCov = cov;
+          ringUNorm = uN;
+        }
+      }
+    } else if (cCyl > 0.0 && a > 1e-12) {
       let sq = sqrt(max(disc, 0.0));
       let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / max(a, 1e-12), b >= 0.0);
       let uN = u0Norm + t * dir.y * rOverHalfW;
@@ -652,76 +740,49 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
         bandCov = cov;
         ringUNorm = uN;
       }
-    }
-  } else if (cCyl > 0.0 && a > 1e-12) {
-    let sq = sqrt(max(disc, 0.0));
-    let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / max(a, 1e-12), b >= 0.0);
-    let uN = u0Norm + t * dir.y * rOverHalfW;
-    let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
-    let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
-    if (cov > 0.0) {
-      tRing = t;
-      bandCov = cov;
-      ringUNorm = uN;
-    }
-  } else if (cCyl == 0.0) {
-    if (b > 0.0 && a > 1e-12) {
-      let t = (2.0 * b) / a;
-      let uN = u0Norm + t * dir.y * rOverHalfW;
-      let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
-      let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
-      if (cov > 0.0) {
-        tRing = t;
-        bandCov = cov;
-        ringUNorm = uN;
+    } else if (cCyl == 0.0) {
+      if (b > 0.0 && a > 1e-12) {
+        let t = (2.0 * b) / a;
+        let uN = u0Norm + t * dir.y * rOverHalfW;
+        let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
+        let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
+        if (cov > 0.0) {
+          tRing = t;
+          bandCov = cov;
+          ringUNorm = uN;
+        }
+      } else if (eh == 0.0 && dir.z < 0.0 && abs(u0Norm) <= 1.0) {
+        tRing = 0.0;
+        bandCov = 1.0;
+        ringUNorm = u0Norm;
       }
-    } else if (eh == 0.0 && dir.z < 0.0 && abs(u0Norm) <= 1.0) {
-      tRing = 0.0;
-      bandCov = 1.0;
-      ringUNorm = u0Norm;
-    }
-  } else if (a > 1e-12 && b > 0.0 && disc >= 0.0) {
-    let sq = sqrt(disc);
-    let tNear = (-cCyl) / max(b + sq, 1e-30);
-    let uNear = u0Norm + tNear * dir.y * rOverHalfW;
-    let duNear = max(tNear * pixAng * rOverHalfW, 1e-6);
-    let covNear = clamp((min(1.0, uNear + 0.5 * duNear) - max(-1.0, uNear - 0.5 * duNear)) / duNear, 0.0, 1.0);
-    if (covNear > 0.0) {
-      tRing = tNear;
-      bandCov = covNear;
-      ringUNorm = uNear;
-      hitOuter = true;
-    } else {
-      let tFar = (b + sq) / a;
-      let uFar = u0Norm + tFar * dir.y * rOverHalfW;
-      let duFar = max(tFar * pixAng * rOverHalfW, 1e-6);
-      let covFar = clamp((min(1.0, uFar + 0.5 * duFar) - max(-1.0, uFar - 0.5 * duFar)) / duFar, 0.0, 1.0);
-      if (covFar > 0.0) {
-        tRing = tFar;
-        bandCov = covFar;
-        ringUNorm = uFar;
+    } else if (a > 1e-12 && b > 0.0 && disc >= 0.0) {
+      let sq = sqrt(disc);
+      let tNear = (-cCyl) / max(b + sq, 1e-30);
+      let uNear = u0Norm + tNear * dir.y * rOverHalfW;
+      let duNear = max(tNear * pixAng * rOverHalfW, 1e-6);
+      let covNear = clamp((min(1.0, uNear + 0.5 * duNear) - max(-1.0, uNear - 0.5 * duNear)) / duNear, 0.0, 1.0);
+      if (covNear > 0.0) {
+        tRing = tNear;
+        bandCov = covNear;
+        ringUNorm = uNear;
+        hitOuter = true;
+      } else {
+        let tFar = (b + sq) / a;
+        let uFar = u0Norm + tFar * dir.y * rOverHalfW;
+        let duFar = max(tFar * pixAng * rOverHalfW, 1e-6);
+        let covFar = clamp((min(1.0, uFar + 0.5 * duFar) - max(-1.0, uFar - 0.5 * duFar)) / duFar, 0.0, 1.0);
+        if (covFar > 0.0) {
+          tRing = tFar;
+          bandCov = covFar;
+          ringUNorm = uFar;
+        }
       }
     }
-  }
-  let hitRing = bandCov > 0.0;
 
-  // --- 2. Analytic rim walls (ends === 'rim') or closed end-cap discs (ends === 'caps', #2219) ---
-  let isCapped = select(wallOverR < -0.5, HSKY_IS_CAPPED == 1u, HSKY_IS_CAPPED < 2u);
-  let bandPairs = select(0.0, floor(max(-wallOverR - 1.0 + 0.5, 0.0)), isCapped);
-  var tWall: f32 = 1e20;
-  var hitWall = false;
-  var wallCov: f32 = 0.0;
-  var wallHOverR: f32 = 0.0;
-  var wallSideSign: f32 = 1.0;
-  var capOuter = false;
-  var capRq: f32 = 1.0;
-  var tWallPlane: f32 = 1e20;
-
-  if (abs(dir.y) > 1e-9) {
-    let outSign = select(-1.0, 1.0, dir.y > 0.0);
-    let tp = ((outSign - u0Norm) * halfWOverR) / dir.y;
-    if (tp > 0.0) {
-      tWallPlane = tp;
+    // --- 2. Analytic rim walls (ends === 'rim') or closed end-cap rim AA (ends === 'caps', #2219) ---
+    if (hasWallPlane) {
+      let tp = tWallPlane;
       if (isCapped) {
         if (abs(u0Norm) <= 1.0 && tp < tRing) {
           let capAA = max(tp * pixAng * 0.75, 1e-4);
@@ -737,7 +798,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
                 hitWall = true;
                 wallCov = cov;
                 wallHOverR = clamp(1.0 - rq, 0.0, 1.0);
-                wallSideSign = outSign;
+                wallSideSign = wallOutSign;
                 capOuter = false;
                 capRq = clamp(rq, 0.0, 1.0);
               }
@@ -762,13 +823,13 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
               hitWall = true;
               wallCov = cov;
               wallHOverR = wallH;
-              wallSideSign = outSign;
+              wallSideSign = wallOutSign;
             }
           }
         }
       }
     }
-    if (isCapped && !HSKY_INSIDE_AIR && abs(u0Norm) > 1.0) {
+    if (isCapped && !HSKY_INSIDE_AIR && abs(u0Norm) > 1.0 && abs(dir.y) > 1e-9) {
       for (var si: i32 = 0; si < 2; si = si + 1) {
         let sideSign = select(1.0, -1.0, si == 0);
         let tw = ((sideSign - u0Norm) * halfWOverR) / dir.y;
@@ -796,6 +857,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
       }
     }
   }
+  let hitRing = bandCov > 0.0;
 
   let tEnd = select(select(1e20, tRing, hitRing), tWall, hitWall && wallCov > 0.5);
   let hitInnerOrWall = (hitWall && wallCov > 0.5 && !capOuter) || (hitRing && !hitOuter);
@@ -810,7 +872,15 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   var m2: f32 = 0.0;
   var tSlabNear: f32 = 0.0;
   var nearFullExit = false;
-  if (HSKY_INSIDE_AIR || airOverR > 0.0) {
+  if (HSKY_FULL_CYL_AIR) {
+    tSlabNear = min(tEnd, tWallPlane);
+    if (hitInnerOrWall) {
+      let tHigh = select(0.0, b / max(a, 1e-12), b > 0.0 && a > 1e-12);
+      let tNear = hifiNearCoveredDist(camHM, dir.z, sky.hifi.y) * invSafeRingR;
+      m2 = max(0.0, tEnd - max(tHigh, tNear)) * invSafeAirOverR;
+    }
+    m1 = max(tSlabNear, 0.0) * invSafeAirOverR;
+  } else if (HSKY_INSIDE_AIR || airOverR > 0.0) {
     let discAir = b * b - a * cAir;
     if (HSKY_INSIDE_AIR || (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0)) {
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
@@ -885,38 +955,47 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
       let qz = tRing * dir.z - rc;
       let phi = hifiFastAtan2(qx, -qz);
       let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
-      if (isCapped && bandPairs >= 0.5) {
-        var landCol = fvec3(0.0);
+      if ((HSKY_IS_CAPPED == 2u || HSKY_HAS_BANDS) && isCapped && bandPairs >= 0.5) {
+        let scaled = fract(sNorm) * bandPairs;
+        let phase = fract(scaled);
         if (fract(fract(sNorm) * bandPairs) < 0.5) {
-          landCol = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
+          let landCol = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
+          shaded = hifiToF16Rgb(evalOneillLandBand(
+            tRing,
+            phase,
+            bandPairs,
+            pixAng,
+            sky.localMeta.x,
+            sky.starInfo.xyz,
+            vec3<f32>(landCol),
+            HSKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0,
+          ));
+          surfaceCov = bandCov;
+        } else {
+          let winSourcesLit = HSKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0;
+          let winEval = evalOneillWindowStrip(
+            dir,
+            rc,
+            sky.band.w,
+            sky.band.x,
+            sky.cam.x,
+            tRing,
+            ringUNorm,
+            scaled,
+            phase,
+            bandPairs,
+            pixAng,
+            sky.localMeta.x,
+            sky.starInfo.xyz,
+            sky.atmos.xyz,
+            winSourcesLit,
+            sky.cylPre0.y,
+            sky.cylPre0.w,
+            sky.cylPre1.w,
+          );
+          shaded = hifiToF16Rgb(winEval.col);
+          surfaceCov = bandCov * winEval.cov;
         }
-        // Under the cylinder sources with a window source packed, the window strips follow its
-        // mirrors (open fraction and tilt), not the ring scheme's clock.
-        let winSourcesLit = HSKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0;
-        var winMirror = vec2<f32>(0.0);
-        if (winSourcesLit) {
-          winMirror = windowMirrorStateWgsl(sky.cylWin.y, sky.cylWin.z, sky.cylWin.w, sky.cylClock.x);
-        }
-        let winEval = evalOneillWindowBand(
-          dir,
-          rc,
-          sky.band.w,
-          sky.band.x,
-          sky.cam.x,
-          tRing,
-          ringUNorm,
-          sNorm,
-          bandPairs,
-          pixAng,
-          sky.localMeta.x,
-          sky.starInfo.xyz,
-          sky.atmos.xyz,
-          vec3<f32>(landCol),
-          winSourcesLit,
-          winMirror,
-        );
-        shaded = hifiToF16Rgb(winEval.col);
-        surfaceCov = bandCov * winEval.cov;
       } else {
         shaded = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
       }
@@ -930,11 +1009,21 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   );
   if (HSKY_STAR_MODE != 0u && surfaceCov < 0.999) {
     let skyLuma = select(ff16(0.0), dot(sv.rgb, fvec3(0.2126, 0.7152, 0.0722)), hasNear);
-    let windowOpen = isCapped && bandPairs >= 0.5 && hitRing && !hitWall;
+    let windowOpen = (HSKY_IS_CAPPED == 2u || HSKY_HAS_BANDS) && isCapped && bandPairs >= 0.5 && hitRing && !hitWall;
     colH += hskyStarfieldVisible(dir, pixAng, starFade * sv.a, skyLuma, windowOpen) * ff16(1.0 - surfaceCov);
   }
 
-  let starRes = hskyEvalStar(dir, tEnd, surfaceCov, hitWall, wallCov, hitRing, bandCov, pixAng, colH);
+  let skipClosedStar =
+    HSKY_CYL_SOURCES != 0u &&
+    HSKY_INSIDE_AIR &&
+    HSKY_IS_CAPPED == 1u &&
+    (sky.cylLamp.x > 0.0 || sky.cylWin.x >= 2.0) &&
+    surfaceCov >= 0.999 &&
+    (hitWall || !HSKY_HAS_BANDS);
+  var starRes = HskyStarEval(colH, fvec3(0.0));
+  if (!skipClosedStar) {
+    starRes = hskyEvalStar(dir, tEnd, surfaceCov, hitWall, wallCov, hitRing, bandCov, pixAng, colH);
+  }
   var col: vec3<f32>;
   if (hasNear) {
     col = vec3<f32>(starRes.col) * f32(starFade * sv.a) + vec3<f32>(sv.rgb) + vec3<f32>(starRes.glare) * f32(ff16(0.25) + ff16(0.75) * sv.a);
@@ -945,7 +1034,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   if (HSKY_CYL_SOURCES != 0u && sky.cylLamp.x > 0.0) {
     let tube = cylLampTube(dir, rc, sky.band.w, halfWOverR, tEnd, pixAng);
     if (tube.x > 0.001 || tube.y > 1e-4) {
-      let level = cylLampLevel(sky.cylLamp, sky.cylClock);
+      let level = sky.cylPre1.x;
       let emitTint = mix(CYL_LAMP_RGB, vec3<f32>(1.0, 0.52, 0.18), sky.localMeta.y * 0.5);
       let housing = vec3<f32>(0.014, 0.017, 0.022);
       let lit = emitTint * (35.0 * level);

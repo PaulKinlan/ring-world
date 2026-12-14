@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/ui` Share Panel Shared-World `/w/` Bookmark Persistence, Surrogate/Storage/Origin & Clean-View Shortcut Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ui-share-shared-world-bookmarks`
 - **Scope:** `packages/ui/src/panels/share/{bookmarks.ts,panel.ts,bookmarks.test.ts,panel.test.ts}`
 

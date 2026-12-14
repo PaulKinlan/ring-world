@@ -1,6 +1,6 @@
 # 2026-12-09 — Coastal Sailing Craft & Kelvin Foam Wakes (`?flags=sea-traffic`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent / Model:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-sea-traffic`
 - **Scope:** 100% file-disjoint opt-in WebGPU render pass strictly inside `packages/render/src/sea-traffic/**` + this log file (zero edits to `packages/core`, `sky-flocks/`, `habitat-lights/`, `hero-landmarks/`, `models/`, `groundcover/`, `fauna/`, `water/`, or `pnpm-lock.yaml`).
 

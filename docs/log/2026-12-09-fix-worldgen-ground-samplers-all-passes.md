@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire Real `@arcward/worldgen` Terrain Samplers into All 38+ Remaining Render Passes & Exclude O'Neill Option B Windows in `HeroLandmarksPass`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Refs:** `#3153` (follow-up to `#3205`, which grounded `HeroLandmarksPass` via `TerrainPass.sampleResidentHeight`)
 - **Branch:** `antigravity/fix-worldgen-ground-samplers-all-passes`
 

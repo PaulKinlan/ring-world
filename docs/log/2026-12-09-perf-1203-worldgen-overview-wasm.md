@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-1203-worldgen-overview-wasm` (`packages/worldgen/src/overview/wasm/**`)
 
-**Agent:** `[antigravity gemini-4-neon-xhigh]`
+**Agent:** `[antigravity]`
 **Closes:** `#1203`
 
 ## Summary

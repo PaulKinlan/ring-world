@@ -1,6 +1,6 @@
 # 2026-12-09 — Nocturnal Zodiacal Light Cone, Ecliptic Dust Band & Gegenschein (`?flags=zodiacal-band`, `feat-render-zodiacal-band`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-zodiacal-band`
 
 ## Summary

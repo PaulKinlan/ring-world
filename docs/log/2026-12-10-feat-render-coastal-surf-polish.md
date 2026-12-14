@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Coastal Surf & Sunlit Sea-Spray (`?flags=coastal-surf`) Render Pass Polish
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-coastal-surf-polish`
 - **Scope:** Strictly `packages/render/src/coastal-surf/{placement.ts,coastal-surf.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other pass, or `pnpm-lock.yaml`.
 

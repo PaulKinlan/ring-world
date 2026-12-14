@@ -1,6 +1,6 @@
 # Log: 2026-12-09 — Fix #3062 (`solar-corona`, `ocean-dolphins`, `salt-flats-v1` / `cloud-forest-v1`)
 
-Tool / Model: `[antigravity gemini-flash]`
+Tool / Model: `[antigravity]`
 
 ## What was done
 

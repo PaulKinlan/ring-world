@@ -1,6 +1,6 @@
 # 2026-12-09 — MCP Connect v4 (`?flags=mcp-connect`): Remote MCP v6 (`16` Tools, `5` Resources) & WebMCP v5 (`15` Tools) Parity + `brief` / `compare-live` Snippets
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-mcp-connect-v4`
 **Owned scope:** `apps/web/src/mcp-connect/{model,boot,mcp-connect.test,mcp-connect.browser.test}.ts`, `docs/log/2026-12-09-feat-mcp-connect-v4.md`
 

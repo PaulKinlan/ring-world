@@ -1,6 +1,6 @@
 # 2026-12-10 — Lagoon Manta Pass Polish (`?flags=lagoon-manta`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-lagoon-manta-polish`
 **Owned scope:** `packages/render/src/lagoon-manta/**` + this log file.
 

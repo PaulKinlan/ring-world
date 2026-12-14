@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2052: Replace 4 remaining relative `wasm < ts` timing assertions
 
-- **Tool / Model:** `[antigravity gemini-flash]` (swarm worker `render-terrain`)
+- **Tool:** `[antigravity]` (swarm worker `render-terrain`)
 - **Closes:** `#2052`
 - **Branch:** `antigravity/fix-2052-wasm-timing-flakes` (from `origin/main@9e24d28b`)
 

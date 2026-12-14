@@ -1,7 +1,7 @@
 # Session Log: Cohesive Airborne Particle Bundle (`canopy-spores` + `diamond-dust`) Hardening (PR #153)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-canopy-diamond-bundle-153-polish`
 - **Scope:** Strictly `packages/render/src/canopy-spores/{placement.ts,canopy-spores.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `packages/render/src/diamond-dust/{placement.ts,diamond-dust.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` (zero edits to `.wat`/`.wasm` binaries, `packages/core`, other passes, prior logs, or `pnpm-lock.yaml`).
 

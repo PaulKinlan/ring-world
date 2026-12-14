@@ -1,6 +1,6 @@
 # 2026-12-09 — RimAuroraPass Metal 3 Phase-3 Optimization (`Refs #736, #2280`)
 
-- **Agent / Model:** Antigravity (`light`, `hydrogen-l-tf-high`)
+- **Agent / Model:** Antigravity (`light`)
 - **Branch:** `antigravity/perf-736-render-rim-aurora-f16-phase3-metal3`
 - **Owned files modified:**
   - `packages/render/src/rim-aurora/aurora.ts`

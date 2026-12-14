@@ -3,6 +3,7 @@
 // stub until clicked or `?` pressed.
 import type { ControlsGuideHandle } from '../controls-guide/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
@@ -26,28 +27,34 @@ const flag: FeatureFlag = {
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(CONTROLS_GUIDE_FLAG);
 
+    const mountOpts = {
+      isStopped: () => stopped,
+      onError: (err: unknown) => {
+        if (!stopped) {
+          reportLazyImportError(err, 'controls-guide-flag');
+        }
+      },
+      ...(explicit ? { priority: 'high' as const } : {}),
+    };
+
     if (explicit) {
-      void import('../controls-guide/boot.ts')
-        .then(({ attachControlsGuide }) => {
+      mountLazyFlag(
+        () => import('../controls-guide/boot.ts'),
+        ({ attachControlsGuide }) => {
           if (stopped) return;
           handle = attachControlsGuide(app);
-        })
-        .catch((err: unknown) => {
-          if (!stopped) {
-            reportLazyImportError(err, 'controls-guide-flag');
-          }
-        });
+        },
+        mountOpts,
+      );
     } else {
-      void import('../controls-guide/stub.ts')
-        .then(({ attachControlsGuideStub }) => {
+      mountLazyFlag(
+        () => import('../controls-guide/stub.ts'),
+        ({ attachControlsGuideStub }) => {
           if (stopped) return;
           stopStub = attachControlsGuideStub(app, { mountTrigger: false });
-        })
-        .catch((err: unknown) => {
-          if (!stopped) {
-            reportLazyImportError(err, 'controls-guide-flag');
-          }
-        });
+        },
+        mountOpts,
+      );
     }
 
     return () => {

@@ -1,6 +1,6 @@
 # 2026-12-09 — Live `?flags=digging` Main-Thread, VolumeStore & `MessagePort` `DiggingPass` Bridge
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`player-controller`)
+- **Tool:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/feat-web-digging-live-bridge` (branched from `origin/main@4e554a5b`)
 - **Owned files (7 total; zero edits to `apps/web/src/workers/render.ts`, `packages/render/src/digging/`, `packages/sim/src/digging/`, `packages/core`, or `pnpm-lock.yaml`):**
   - `apps/web/src/flags/digging.ts`

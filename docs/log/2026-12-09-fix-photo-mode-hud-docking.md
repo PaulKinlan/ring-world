@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix Photo Mode HUD Overlap, Hide HUD Toggle & Escape Close
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-photo-mode-hud-docking`
 - **Scope:** `apps/web/src/photo-mode/{ui.ts,boot.ts,photo-mode.test.ts}`, `docs/log/2026-12-09-fix-photo-mode-hud-docking.md`
 

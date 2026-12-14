@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix bare-`/` `audio-captions` phone portrait/landscape & desktop `960×768` HUD overlaps
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-audio-captions-mobile-desktop-overlap`
 
 ## What was found live on bare `/` (Chrome Apple Metal 3)

@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/autopilot`: Defaulted Option B `oneill-banded-v1` Bands, Overflow-Safe `ts0` Wrap with `0-ULP` WASM Parity & Input Hygiene
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-autopilot-optionb-hygiene-polish`
 - **Refs:** `#331`, `#2219`
 

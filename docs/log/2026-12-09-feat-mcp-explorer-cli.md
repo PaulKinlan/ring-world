@@ -1,6 +1,6 @@
 # 2026-12-09 — Standalone Remote MCP Explorer Client CLI & Quick-Start Guide
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+**Tool:** Antigravity (swarm worker `contracts`)
 **Branch:** `antigravity/feat-mcp-explorer-cli`
 
 ## What I did

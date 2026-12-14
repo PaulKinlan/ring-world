@@ -1,6 +1,6 @@
 # 2026-12-10 — Axial Beams Render Pass Polish (`?flags=axial-beams`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-axial-beams-polish`
 **Scope:** `packages/render/src/axial-beams/{model.ts,axial-beams.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

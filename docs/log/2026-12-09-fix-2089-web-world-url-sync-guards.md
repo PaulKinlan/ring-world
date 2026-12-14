@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #2089 (`apps/web/src/{world.ts,url-sync.ts}` guards & tests)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 **Issue:** #2089 (`Closes #2089`)
 **Branch:** `antigravity/fix-2089-web-world-url-sync-guards`
 

@@ -1,7 +1,7 @@
 # Worker Telemetry Ingest, Reporting API, World Ops & Admin Route Hardening
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-collector-ingest-admin-hardening`
 - **Scope:** `apps/collector/src/lib/{body.ts,validate.ts,validate.test.ts}` and `apps/collector/src/routes/{obs.ts,obs.test.ts,reports.ts,reports.test.ts,admin.ts,world-validate.ts,world.ts,world.test.ts}`
 

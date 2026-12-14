@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Caves Lighting, Echo-Stones & Signal Cairns Hardening Bundle (`caves-lighting`, `echo-stones`, `cairns`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm builder `markings-ui`)
+- **Tool:** `antigravity` (swarm builder `markings-ui`)
 - **Branch:** `antigravity/feat-web-caves-echo-cairns-hardening`
 - **Scope (`9` files, `8 M` + `1 A`):**
   - `apps/web/src/caves-lighting/{mineralogy,render-bridge,boot.test}.ts`

@@ -1,6 +1,6 @@
 # Log: 2026-12-08 — Additive Core Contract for `#264` Artificial-Light Survey & Segment Repairs
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issue:** `Refs #264` (`contract` PR off `origin/main@a316a8b`)
 
 ## Summary

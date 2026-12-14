@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1804`: Eliminate intermittent 1-LSB Metal flake in `waterfalls/pass.browser.test.ts` occlusion check
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world` swarm builder)
+- **Tool:** `[antigravity]` (`m2-world` swarm builder)
 - **Issue:** `#1804`
 - **Branch:** `antigravity/fix-1804-waterfalls-occlusion-flake`
 - **Owned files touched:**

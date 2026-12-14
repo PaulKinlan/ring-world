@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/web` App Shell, Crash-Replay & A11y-Settings Hardening
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-web-app-main-crash-replay-hardening`
 - **Scope (`100%` disjoint):** `apps/web/src/app.ts`, `apps/web/src/app.test.ts`, `apps/web/src/crash-replay/{boot,boot.test}.ts`, `apps/web/src/a11y-settings/{boot,boot.test}.ts`
 

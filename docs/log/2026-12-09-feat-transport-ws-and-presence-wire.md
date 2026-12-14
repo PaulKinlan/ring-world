@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-2 Multiplayer Transport: 44-Byte Binary Pose Codec & `WebSocketPort`
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-transport-ws-and-presence-wire`
 
 ## Summary (`docs/design/37-mcp-webmcp-and-shared-worlds.md`)

@@ -1,6 +1,6 @@
 # 2026-12-10 — Telemetry Notice Ref-Counted Style, WCAG CSS, Same-Origin URL & IME Escape Hardening
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-telemetry-notice-style-url-ime-guards`
 - **Scope:** `packages/ui/src/panels/telemetry-notice/{panel.ts,panel.test.ts}`
 

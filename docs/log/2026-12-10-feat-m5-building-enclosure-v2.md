@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Modular Shelter & Workbench Placement v2: Option B Glass Guard, Live Enclosure & Hearth Warmth Bridge (`?flags=building`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-m5-building-enclosure-v2`
 
 ## Summary

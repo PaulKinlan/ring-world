@@ -1,6 +1,6 @@
 # 2026-12-09 — Guard WGSL `pow(0)` UB, 1:1 `textureLoad` bounds, and `beginRenderPass` view cleanup in `PostToneMapStage` (`#1531`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1531` (`found`, `bug`)
 - **Branch:** `antigravity/fix-1531-post-tonemap-guards`
 

@@ -1,7 +1,7 @@
 # Track B GPU Auto-Research Hill-Climbing Iteration #6: `packages/render/src/trees/**` (`Refs #5376, Refs #4722`)
 
 - **Date:** 2026-12-12
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Final Code Scope:** `0` production/test diffs vs `origin/main` — all tested hypotheses failed Design 64's `>= 2%` + non-overlapping IQR Apple Metal 3 gate and were honestly reverted, leaving this empirical ledger only (`docs/log/2026-12-12-perf-5376-gpu-hillclimb-iter-6-trees.md`).
 
 ## 1. Empirical Baseline Diagnosis (Apple Metal 3)

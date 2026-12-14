@@ -2,7 +2,7 @@
 
 **Issue:** #5370  
 **Branch:** `antigravity/fix-5370-mcp-sibling-cylinder-presets` (off `origin/main`)  
-**Author:** Antigravity (Gemini)  
+**Author:** Antigravity  
 **Scope:**
 - `apps/collector/src/mcp/vista-profile.ts`
 - `apps/collector/src/mcp/vista-profile.test.ts`

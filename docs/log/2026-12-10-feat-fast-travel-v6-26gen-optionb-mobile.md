@@ -1,6 +1,6 @@
 # 2026-12-10 — Fast Travel v6 (`26/26` live generators with `Object.hasOwn` safety, defaulted Option B `3L+3W` warp guard, Live-Presence yields & `390x844` mobile clamp)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`, PR `#93`)
+- **Agent:** `[antigravity]` (`markings-ui`, PR `#93`)
 - **Branch:** `antigravity/feat-fast-travel-v6-26gen-optionb-mobile`
 - **Scope (`5` files):**
   - `apps/web/src/fast-travel/model.ts`

@@ -76,6 +76,7 @@ export const LAZY_SYSTEM_METADATA: Readonly<Record<string, SystemMeta>> = {
   survival: { flag: 'survival' },
   'system-space': { flag: 'system-space' },
   thermals: { flag: 'ring-thermals' },
+  'topopolis-sim': { flag: 'topopolis-sim' },
   transit: { flag: 'transit' },
   'weather-terminator': { flag: 'terminator-weather' },
 };

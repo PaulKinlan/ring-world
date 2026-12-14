@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Ambient GTAO M2/M3/M6 Polish (`packages/render/src/ambient/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Agent / Model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-ambient-gtao-polish`
 - **Scope:** Strictly `packages/render/src/ambient/{gtao.wgsl,resources.ts,pass.ts,gtao.test.ts,pass.browser.test.ts}` + this session log (zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`).
 

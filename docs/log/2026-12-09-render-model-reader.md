@@ -1,6 +1,6 @@
 # Log: Runtime .glb reader and byte-capped model store (`#1100`, `render-model-reader`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)
+- **Tool:** Antigravity (swarm worker `@waterfalls`)
 - **Date:** 2026-12-09
 - **Task / Issue:** `docs/tasks/render-model-reader.md` / `#1100`
 - **Branch:** `antigravity/feat-1100-render-model-reader`

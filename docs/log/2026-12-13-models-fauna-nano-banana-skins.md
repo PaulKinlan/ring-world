@@ -1,6 +1,6 @@
 # 2026-12-13 — `models-fauna-nano-banana-skins` (`#5648`, Wave 39)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Task:** `docs/tasks/models-fauna-nano-banana-skins.md` (`#5648`)
 - **Design:** `docs/design/71-offline-nano-banana-pbr-asset-forge.md` (§3.2, §4)
 - **Branch:** `antigravity/feat-5648-models-fauna-nano-banana-skins`
@@ -47,7 +47,7 @@
 - `pnpm --filter @arcward/web typecheck && lint && test:node && build`: PASS (`403/403` files, `2357/2357` tests; `bundle-budget` cold-boot ratchet green, `+0 B` cold boot).
 - `pnpm models check`: PASS (`150` non-fauna models cleanly validated alongside `checkFaunaModels` on `assets/models/fauna/`).
 
-## Part-2 Apple Metal 3 & Chromium Verification (`[antigravity gemini-flash]`)
+## Part-2 Apple Metal 3 & Chromium Verification (`[antigravity]`)
 
 - Merged latest `origin/main` cleanly (`421627969`+).
 - `env -u CI pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/fauna/pass.browser.test.ts`: **`3/3` passed (`2.04 s`, `apple · metal-3`, `software=false`, `f16=true`)**:

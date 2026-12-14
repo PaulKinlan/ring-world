@@ -1,11 +1,11 @@
 # 2026-12-11 HTML-in-canvas route probe (W4, #4897)
 
-Claude Code (Opus 5.5), thread "Build screens in the world".
+Claude Code, thread "Build screens in the world".
 
 ## What I did
 
 - Was asked to take #4897 `ui-world-screen-surface`. It was already claimed by
-  `[antigravity gemini-pro]` (21:42 UTC) with draft PR 5134 active, so I did not build the
+  `[antigravity]` (21:42 UTC) with draft PR 5134 active, so I did not build the
   host. I did the part of the task that is a finding: which route the current API supports
   from an element to the render worker's device, and its cost.
 - Read the WICG explainer and Chrome's origin trial changes post; wrote standalone probes in

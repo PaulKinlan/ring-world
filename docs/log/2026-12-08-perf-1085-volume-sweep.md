@@ -1,6 +1,6 @@
 # 2026-12-08 — Optimize `worldgen/volume` `sweepCapsule` & density sampling (`Closes #1085`, `Refs #1039`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-1085-volume-sweep`
 - **Issues:** `Closes #1085`, `Refs #1039`
 

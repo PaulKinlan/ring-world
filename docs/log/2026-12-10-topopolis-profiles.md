@@ -1,6 +1,6 @@
 # 2026-12-10: register topopolis-v1 in every per-generator map
 
-Tool: Claude (Sonnet 5.5), working with the fork owner.
+Tool: Claude, working with the fork owner.
 
 Tests across `@arcward/worldgen`, `@arcward/web` and the collector assert that every registered world generator has a curated entry in each per-generator map (caves, climate, ecology, fauna, features, life placement, tree of life, lore, overview, transit, volume, water, weather, and the web feature maps). Registering `topopolis-v1` without those entries failed those tests.
 

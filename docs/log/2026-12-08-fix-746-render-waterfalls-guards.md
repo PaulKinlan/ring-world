@@ -1,7 +1,7 @@
 # Fix #746: WaterfallsPass re-init/mid-init GPU leak fixes and non-finite guards
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `waterfalls`
+- **Tool:** Antigravity, swarm worker `waterfalls`
 - **Issue:** #746 (`bug(render/waterfalls): fix WaterfallsPass re-init/mid-init GPU buffer leaks and add non-finite cull/mist/ribbon guards`)
 - **Branch:** `antigravity/fix-746-render-waterfalls-guards`
 

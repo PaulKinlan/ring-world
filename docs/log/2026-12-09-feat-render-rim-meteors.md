@@ -1,6 +1,6 @@
 # 2026-12-09 — Upper-Atmosphere Grazing Rim Meteors & Ionized Twilight Bolides (`?flags=rim-meteors`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-rim-meteors`
 - **Scope:** Strictly inside `packages/render/src/rim-meteors/**` + this log file (zero edits to `packages/core`, other render passes, or `pnpm-lock.yaml`).
 

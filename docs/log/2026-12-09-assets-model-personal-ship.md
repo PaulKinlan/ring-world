@@ -1,6 +1,6 @@
 # 2026-12-09: Personal Ship Procedural 3D Model (`assets-model-personal-ship`, #1107)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`)
+- **Tool:** Antigravity
 - **Task:** `docs/tasks/assets-model-personal-ship.md` (Wave 14, issue `#1107`, depends on `#1095` `contract-models`)
 - **Branch:** `antigravity/assets-model-personal-ship`
 

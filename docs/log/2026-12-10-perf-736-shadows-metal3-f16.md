@@ -1,6 +1,6 @@
 # 2026-12-10 — Refs #736: Shadow Passes (`contact.wgsl` & `heightfield-march.wgsl`) Apple Metal 3 `shader-f16` & VGPR Optimization
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-736-shadows-metal3-f16` (merged `origin/main` `16ab18889`)
 - **Issue:** `Refs #736`
 

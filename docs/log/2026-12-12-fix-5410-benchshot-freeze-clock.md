@@ -1,6 +1,6 @@
 # Log: #5410 — Freeze `sim` clock at target `?t=` during `?benchShot=1` captures
 
-- **Tool / Model:** Antigravity (Gemini)
+- **Tool:** Antigravity
 - **Issue:** Closes #5410
 - **Branch:** `antigravity/fix-5410-benchshot-freeze-clock` (from `origin/main` `fd7b59293`)
 - **Date:** 2026-12-12

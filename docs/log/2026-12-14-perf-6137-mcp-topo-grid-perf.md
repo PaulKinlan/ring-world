@@ -1,7 +1,7 @@
 # 2026-12-14 — Optimize `render_topo_card` and `sample_local_grid` Worker CPU time (`#6137`)
 
 - **Issue:** `#6137` (`Closes #6137`)
-- **Contributor:** `[antigravity gemini-flash (render-trees)]`
+- **Contributor:** `[antigravity (render-trees)]`
 - **Branch:** `antigravity/perf-6137-mcp-topo-grid-perf`
 
 ## Root Cause

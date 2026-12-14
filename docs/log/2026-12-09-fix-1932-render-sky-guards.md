@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1932: Harden `render/sky` WGSL vacuum-wall `smoothstep`/shift/`atan2` UBs, prototype condition key, sync pipeline fallback & isolated teardown
 
-- **Agent / tool:** antigravity gemini-4-neon (`@terrain-fix`)
+- **Agent / tool:** antigravity previous model (`@terrain-fix`)
 - **Issue:** #1932
 - **Branch:** `antigravity/fix-1932-render-sky-guards`
 - **Owned files:** `packages/render/src/sky/{artificial/artificial.wgsl.ts,sky.wgsl,pass.ts,lifecycle.test.ts}`

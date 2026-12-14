@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix sim water survey wrap across s=0, stale WaterState across teleport/setRing, and non-finite guards (#581)
 
-**Tool / model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Issue:** #581  
 **Branch:** `antigravity/fix-581-sim-wrap-water-guards`
 

@@ -1,7 +1,7 @@
 # Log: Flag Hub v4 — Mobile 390×844 Clamp, Prototype-Key Safety & 26+ Generator Copy
 
 - **Date:** 2026-12-10
-- **Author:** antigravity gemini-4-neon (`testkit-fix`)
+- **Author:** antigravity previous model (`testkit-fix`)
 - **Branch:** `antigravity/feat-flag-hub-v4-mobile-safety`
 - **Scope (`owns`):** `apps/web/src/flag-hub/{presets.ts,search.ts,catalog.test.ts,flag-hub-v2.browser.test.ts}`
 

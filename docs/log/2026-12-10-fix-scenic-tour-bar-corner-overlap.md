@@ -1,6 +1,6 @@
 # 2026-12-10 — Keep Scenic Tour Bar Clear of Bottom-Corner Panels at 1440×900
 
-- **Author:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Author:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-scenic-tour-bar-corner-overlap`
 
 ## What Was Found Live

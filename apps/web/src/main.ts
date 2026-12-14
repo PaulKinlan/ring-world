@@ -8,20 +8,27 @@ import {
   needsOptInConfigurePreload,
   preloadOptInConfigureFlags,
 } from './skeleton/flag-manifest.ts';
+import { yieldToMain } from './skeleton/frame-yield.ts';
 import { injectSpeculationRules } from './skeleton/speculation-rules.ts';
 import { startSkeleton } from './skeleton/wire.ts';
 import { registerServiceWorker } from './sw-register.ts';
 
-publishBuildInfoToDocument(document);
 installBootChunkReloadHandler();
+
+function scheduleBootHousekeeping(): void {
+  void yieldToMain().then(() => {
+    publishBuildInfoToDocument(document);
+    reportCpuPerformance();
+    injectSpeculationRules();
+    void registerServiceWorker();
+  });
+}
 
 function bootPage(): void {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
   const message = document.getElementById('boot-message') as HTMLElement;
   startSkeleton({ canvas, message });
-  reportCpuPerformance();
-  injectSpeculationRules();
-  void registerServiceWorker();
+  scheduleBootHousekeeping();
 }
 
 // `?phone-report=1` on any ring link opens the phone report page at that place
@@ -32,5 +39,5 @@ if (new URLSearchParams(location.search).has('phone-report')) {
 } else if (needsOptInConfigurePreload(location.search)) {
   void preloadOptInConfigureFlags(location.search).finally(bootPage);
 } else {
-  bootPage();
+  void yieldToMain().then(bootPage);
 }

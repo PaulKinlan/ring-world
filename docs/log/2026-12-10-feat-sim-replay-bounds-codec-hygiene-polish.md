@@ -1,6 +1,6 @@
 # 2026-12-10 — `packages/sim/src/replay`: Decode/buffer/replay DoS caps, array/dimension validation & partial-world anchor capture hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-replay-bounds-codec-hygiene-polish`
 - **Scope:** `packages/sim/src/replay/{types.ts,codec.ts,ring-buffer.ts,replayer.ts,index.ts,public.ts,replay.test.ts}`
 

@@ -1,4 +1,4 @@
-# 2026-12-09 assets-model-ruin-kit (Claude Code, Opus 5.5)
+# 2026-12-09 assets-model-ruin-kit (Claude Code)
 
 Task: `docs/tasks/assets-model-ruin-kit.md`, issue #1108. PR #1127.
 

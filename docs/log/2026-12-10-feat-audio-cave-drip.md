@@ -1,6 +1,6 @@
 # 2026-12-10 — 28th Procedural AudioWorklet `packages/audio/src/cave-drip/` (`arcward-cave-drip`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-audio` swarm builder)
+- **Author:** `[antigravity]` (`m2-audio` swarm builder)
 - **Branch:** `antigravity/feat-audio-cave-drip`
 - **Issue:** `Refs #178` (M3 Subterranean Karst Cavern, Limestone Cenote & Builders' Undercroft Procedural Acoustics)
 

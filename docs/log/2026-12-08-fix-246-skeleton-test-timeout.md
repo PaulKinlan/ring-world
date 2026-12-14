@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #246: raise `skeleton.browser.test.ts` `until()` timeouts for CI contention
 
-- **Author:** Antigravity (Gemini 4 Neon High)
+- **Author:** Antigravity
 - **Issue:** #246 (`web: skeleton.browser.test.ts nextView 5s timeout flakes under 2-core CI after real worldgen wiring`)
 
 ## What changed

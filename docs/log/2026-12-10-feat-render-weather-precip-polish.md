@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Precipitation, Rain/Snow & Storm Atmosphere Render Polish (`?flags=weather-precip`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-weather-precip-polish`
 **Refs:** `#1298`, `#4963`
 

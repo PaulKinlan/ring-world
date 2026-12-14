@@ -1,6 +1,6 @@
 # 2026-12-10 — Shadow-Squares Render Pass Polish (`?flags=shadow-squares`, order `264`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, Milestone PR `#130`)
+- **Agent / Model:** `[antigravity]` (`@terrain-fix`, Milestone PR `#130`)
 - **Branch:** `antigravity/feat-render-shadow-squares-polish`
 - **Owned Scope:** `packages/render/src/shadow-squares/**` + this new log file.
 

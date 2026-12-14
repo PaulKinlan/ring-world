@@ -1,6 +1,6 @@
 # Session Log — Photo Studio v3 (`?flags=photo-studio`, `#4028`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Date:** `2026-12-09`
 - **Branch:** `antigravity/feat-photo-studio-v3`
 - **Scope (`5` files, strictly inside `apps/web/src/photo-studio/**` + this log):**

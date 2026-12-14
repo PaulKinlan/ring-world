@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#577`: `worldgen-notable-features` debug overlay bounds, badge placement, and `z-index`
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** `#577` (`bug(web): worldgen-notable-features debug overlay badge covers RING header and clips right-edge labels`)
 - **Branch:** `antigravity/fix-577-notable-features-overlay` (branched from `origin/main`)
 

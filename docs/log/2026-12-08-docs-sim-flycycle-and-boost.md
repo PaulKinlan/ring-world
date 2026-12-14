@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: `sim-flycycle-and-boost`
 
-- **Agent:** Antigravity `gemini-pro` (`player-controller`)
+- **Agent:** Antigravity previous model (`player-controller`)
 - **Branch:** `antigravity/docs-sim-flycycle-spec`
 - **Reference:** `Refs #331` (enhancement proposal: flycycle / personal craft / boost traversal)
 
