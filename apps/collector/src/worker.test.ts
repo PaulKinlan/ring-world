@@ -705,10 +705,17 @@ describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollb
     expect(rbBody.ok).toBe(true);
     expect(rbBody.hiddenCount).toBe(1);
 
-    const after = await w.fetch('/_/w/amber-hollow/region/2/-3?since=0');
+    const after = await w.fetch(`/_/w/amber-hollow/region/2/-3?since=${created.op.seq}`);
     expect(after.status).toBe(200);
     const afterBody = (await after.json()) as { ops: unknown[] };
-    expect(afterBody.ops).toHaveLength(0);
+    expect(afterBody.ops).toEqual([
+      expect.objectContaining({
+        entityId: 'cairn-e2e-1',
+        action: 'remove',
+        authorId: 'moderation',
+        payload: {},
+      }),
+    ]);
   });
 });
 
