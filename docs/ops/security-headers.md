@@ -102,8 +102,7 @@ To enforce:
 
 ## Dev server
 
-`pnpm dev` uses its own copy of these headers (`apps/web/dev/collector-proxy.ts`), which
-does not yet send the full Permissions-Policy or the Trusted Types header: #5919.
+`pnpm dev` (`apps/web/dev/collector-proxy.ts`) sends the identical full `Permissions-Policy` and report-only Trusted Types policy on HTML documents (omitting Trusted Types when telemetry is opted out), pinned against `apps/collector/src/headers.ts` in `apps/web/dev/collector-proxy.test.ts` (#5919).
 
 ## How to check the deployed headers
 
