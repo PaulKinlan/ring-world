@@ -151,16 +151,19 @@ export class CanvasOutput implements Output {
   }
 
   #ensureConfigured(): boolean {
-    if (this.#destroyed || !this.#configured) return false;
+    if (this.#destroyed) return false;
     const getConfig = (this.#context as { getConfiguration?: () => unknown }).getConfiguration;
-    if (typeof getConfig !== 'function') return true;
+    if (typeof getConfig !== 'function') return this.#configured;
     let currentConfig: unknown;
     try {
       currentConfig = getConfig.call(this.#context);
     } catch {
       return false;
     }
-    if (currentConfig) return true;
+    if (currentConfig) {
+      this.#configured = true;
+      return true;
+    }
     return this.#applyConfiguredRange();
   }
 
@@ -177,7 +180,7 @@ export class CanvasOutput implements Output {
   }
 
   acquireCurrent(): GPUTexture | null {
-    if (this.#destroyed || !this.#configured) return null;
+    if (this.#destroyed) return null;
     const w = this.#canvas.width;
     const h = this.#canvas.height;
     if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
@@ -205,9 +208,7 @@ export class CanvasOutput implements Output {
     const h = sanitizeExtent(height);
     if (this.#canvas.width !== w) this.#canvas.width = w;
     if (this.#canvas.height !== h) this.#canvas.height = h;
-    if (this.#configured) {
-      this.#ensureConfigured();
-    }
+    this.#ensureConfigured();
   }
 
   destroy(): void {
