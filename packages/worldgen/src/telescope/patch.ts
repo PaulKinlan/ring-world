@@ -105,7 +105,6 @@ const rowValid = new Uint8Array(N + 2);
 const nodeWetness = new Float64Array(NODE_COUNT);
 const nodeCloud = new Float64Array(NODE_COUNT);
 const zeroCloud = new Float64Array(NODE_COUNT);
-const scratchCloudOut = new Uint8Array(COUNT);
 let nodeOffsets = new Float64Array(0);
 const climate = createClimateSample();
 const blend = createProvinceBlend();
@@ -340,7 +339,7 @@ function buildStatic(ctx: RingContext, lay: TelescopeLayout): StaticPart {
     outHeights: heights,
     outCover: cover,
     outWater: water,
-    outCloud: scratchCloudOut,
+    outCloud: null,
     outAlbedo: albedo,
   });
   if (composed !== null) {

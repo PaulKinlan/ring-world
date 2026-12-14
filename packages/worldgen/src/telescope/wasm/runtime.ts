@@ -2,8 +2,8 @@
 // `telescopePatch` (issue #5268; decision 2026-12-09-wat-wasm-for-hot-algorithms).
 //
 // Two zero-import <= 4,096 B WAT/WASM kernels with static L1/L2-resident linear memory:
-//   1. `telescope-base-kernel.wasm` (3,656 B, 5 pages = 320 KiB): strip-batched uncarved
-//      `ring-v1` base heightfield (`MAX_COLS = 258`, `MAX_ROWS = 8`), matching
+//   1. `telescope-base-kernel.wasm` (<= 4,096 B, 17 pages = 1,088 KiB): strip-batched uncarved
+//      `ring-v1` base heightfield (`MAX_COLS = 258`, `MAX_ROWS = 32`), matching
 //      `evalBaseHeightNormalisedTs` to 0 ULP across all octaves `0..12`, ridged provinces,
 //      terraced provinces (exact `@arcward/detmath` `dsin` on active terraced cells), rims,
 //      and `s = 0` wrap seams.
@@ -11,7 +11,7 @@
 //      x `N <= 256` cols) finite-difference slope + `classifyMaterialAtSnowLine`, cover classes,
 //      3-channel bilinear province RGB offset blending -> RGBA8 albedo, cloud pack, and min/max
 //      reduction for both `telescopeView` and `telescopePatch`.
-import { dcos, dsin } from '@arcward/detmath';
+import { dcos, dsin, dsinBatch } from '@arcward/detmath';
 import {
   evalBuilderRowTerms,
   LOCAL_GAIN,
@@ -33,8 +33,8 @@ const BUILDER_GAIN = 0.5;
 const MAX_PROVINCE_STYLES = 64;
 const MAX_MATERIALS = 16;
 const MAX_COLS = 258;
-const MAX_BASE_STRIP_ROWS = 8;
-const MAX_TERR_ITEMS = 8192;
+const MAX_BASE_STRIP_ROWS = 32;
+const MAX_TERR_ITEMS = 32768;
 const NODE_STEP = 16;
 const MAX_COMPOSE_N = 256;
 const MAX_COMPOSE_NODES = MAX_COMPOSE_N / NODE_STEP + 1; // 17
@@ -195,6 +195,18 @@ interface TelescopeWasmRuntime {
   readonly outCover: Uint8Array;
   readonly outWater: Uint8Array;
   readonly outCloud: Uint8Array;
+  readonly subBaseH32_258: Float64Array;
+  readonly subBaseH32_130: Float64Array;
+  readonly subH4096: Float32Array;
+  readonly subC4096: Uint8Array;
+  readonly subW4096: Uint8Array;
+  readonly subCl4096: Uint8Array;
+  readonly subA4096: Uint8Array;
+  readonly subH2048: Float32Array;
+  readonly subC2048: Uint8Array;
+  readonly subW2048: Uint8Array;
+  readonly subCl2048: Uint8Array;
+  readonly subA2048: Uint8Array;
   lastComposeCtx: RingContext | null;
 }
 
@@ -207,6 +219,8 @@ let wasmUnavailable = false;
 let forceTsFallback = false;
 
 const rowBuilderScratch = { yB: 0, bands: 0 };
+const terrSinArgs = new Float64Array(MAX_TERR_ITEMS);
+const terrSinOut = new Float64Array(MAX_TERR_ITEMS);
 
 /** Returns the raw compiled `telescope-base-kernel.wasm` bytes (`<= 4,096 B`, 0 imports). */
 export function getTelescopeBaseKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -267,14 +281,14 @@ function getRuntime(): TelescopeWasmRuntime | null {
       colXB: new Float64Array(bb, 8480, MAX_COLS),
       colXL: new Float64Array(bb, 10560, MAX_COLS),
       rowUNorm: new Float64Array(bb, 12640, MAX_BASE_STRIP_ROWS),
-      rowYB: new Float64Array(bb, 12704, MAX_BASE_STRIP_ROWS),
-      rowBands: new Float64Array(bb, 12768, MAX_BASE_STRIP_ROWS),
-      rowRimScale: new Float64Array(bb, 12832, MAX_BASE_STRIP_ROWS),
-      rowYL: new Float64Array(bb, 12896, MAX_BASE_STRIP_ROWS),
-      outBaseH: new Float64Array(bb, 24576, 2080),
-      terrIdx: new Int32Array(bb, 126976, MAX_TERR_ITEMS),
-      terrStep: new Float64Array(bb, 159744, MAX_TERR_ITEMS),
-      terrW: new Float64Array(bb, 225280, MAX_TERR_ITEMS),
+      rowYB: new Float64Array(bb, 12896, MAX_BASE_STRIP_ROWS),
+      rowBands: new Float64Array(bb, 13152, MAX_BASE_STRIP_ROWS),
+      rowRimScale: new Float64Array(bb, 13408, MAX_BASE_STRIP_ROWS),
+      rowYL: new Float64Array(bb, 13664, MAX_BASE_STRIP_ROWS),
+      outBaseH: new Float64Array(bb, 24672, 8320),
+      terrIdx: new Int32Array(bb, 432352, MAX_TERR_ITEMS),
+      terrStep: new Float64Array(bb, 563424, MAX_TERR_ITEMS),
+      terrW: new Float64Array(bb, 825568, MAX_TERR_ITEMS),
       lastBaseCtx: null,
 
       composeExports,
@@ -293,6 +307,18 @@ function getRuntime(): TelescopeWasmRuntime | null {
       outCover: new Uint8Array(cb, 98304, NODE_STEP * MAX_COMPOSE_N),
       outWater: new Uint8Array(cb, 102400, NODE_STEP * MAX_COMPOSE_N),
       outCloud: new Uint8Array(cb, 106496, NODE_STEP * MAX_COMPOSE_N),
+      subBaseH32_258: new Float64Array(bb, 24672, MAX_BASE_STRIP_ROWS * 258),
+      subBaseH32_130: new Float64Array(bb, 24672, MAX_BASE_STRIP_ROWS * 130),
+      subH4096: new Float32Array(cb, 65536, NODE_STEP * 256),
+      subC4096: new Uint8Array(cb, 98304, NODE_STEP * 256),
+      subW4096: new Uint8Array(cb, 102400, NODE_STEP * 256),
+      subCl4096: new Uint8Array(cb, 106496, NODE_STEP * 256),
+      subA4096: new Uint8Array(cb, 81920, NODE_STEP * 256 * 4),
+      subH2048: new Float32Array(cb, 65536, NODE_STEP * 128),
+      subC2048: new Uint8Array(cb, 98304, NODE_STEP * 128),
+      subW2048: new Uint8Array(cb, 102400, NODE_STEP * 128),
+      subCl2048: new Uint8Array(cb, 106496, NODE_STEP * 128),
+      subA2048: new Uint8Array(cb, 81920, NODE_STEP * 128 * 4),
       lastComposeCtx: null,
     };
     initGradientTable(bb);
@@ -495,6 +521,7 @@ export function fillTelescopeBaseHeightsWasm(
   for (let r0 = 0; r0 < W; r0 += MAX_BASE_STRIP_ROWS) {
     const stripRows = Math.min(MAX_BASE_STRIP_ROWS, W - r0);
     let anyValid = false;
+    let allRowsValid = true;
     for (let j = 0; j < stripRows; j++) {
       if ((rowValid[r0 + j] as number) !== 0) {
         anyValid = true;
@@ -514,6 +541,7 @@ export function fillTelescopeBaseHeightsWasm(
         rowRimScale[j] = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
         rowYL[j] = u * INV_LOCAL_CELL0;
       } else {
+        allRowsValid = false;
         rowUNorm[j] = 0;
         evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, 0, rowBuilderScratch);
         rowYB[j] = rowBuilderScratch.yB;
@@ -550,20 +578,44 @@ export function fillTelescopeBaseHeightsWasm(
     if (terrCount < 0) return false;
 
     if (terrCount > 0) {
-      // Exact bit-for-bit accumulation order of terrain/layers.ts: sum terraceDelta per pixel,
-      // add `baseH + terraceDelta`, then accumulate remaining local octaves `1..octaveEnd`.
-      let t = 0;
-      while (t < terrCount) {
-        const idx = terrIdx[t] as number;
-        const baseH = outBaseH[idx] as number;
-        let delta = 0;
-        do {
-          const step = terrStep[t] as number;
-          const w = terrW[t] as number;
-          delta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
-          t++;
-        } while (t < terrCount && (terrIdx[t] as number) === idx);
-        outBaseH[idx] = baseH + delta;
+      // Exact bit-for-bit accumulation order of terrain/layers.ts: batch `dsin` across the
+      // strip via `dsinBatch` (avoiding thousands of scalar JS<->WASM crossings), sum
+      // terraceDelta per pixel, then finish remaining local octaves `1..octaveEnd`.
+      if (terrCount >= 8) {
+        for (let t = 0; t < terrCount; t++) {
+          const baseH = outBaseH[terrIdx[t] as number] as number;
+          terrSinArgs[t] = (TWO_PI * baseH) / (terrStep[t] as number);
+        }
+        const sinArgsView = terrSinArgs.subarray(0, terrCount);
+        const sinOutView = terrSinOut.subarray(0, terrCount);
+        dsinBatch(sinArgsView, sinOutView);
+        let t = 0;
+        while (t < terrCount) {
+          const idx = terrIdx[t] as number;
+          const baseH = outBaseH[idx] as number;
+          let delta = 0;
+          do {
+            const step = terrStep[t] as number;
+            const w = terrW[t] as number;
+            delta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * (sinOutView[t] as number));
+            t++;
+          } while (t < terrCount && (terrIdx[t] as number) === idx);
+          outBaseH[idx] = baseH + delta;
+        }
+      } else {
+        let t = 0;
+        while (t < terrCount) {
+          const idx = terrIdx[t] as number;
+          const baseH = outBaseH[idx] as number;
+          let delta = 0;
+          do {
+            const step = terrStep[t] as number;
+            const w = terrW[t] as number;
+            delta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+            t++;
+          } while (t < terrCount && (terrIdx[t] as number) === idx);
+          outBaseH[idx] = baseH + delta;
+        }
       }
       if (octaveEnd > 1) {
         try {
@@ -581,13 +633,24 @@ export function fillTelescopeBaseHeightsWasm(
       }
     }
 
-    for (let j = 0; j < stripRows; j++) {
-      const dstOff = (r0 + j) * W;
-      if ((rowValid[r0 + j] as number) !== 0) {
-        const srcOff = j * W;
-        outBorder.set(outBaseH.subarray(srcOff, srcOff + W), dstOff);
-      } else {
-        outBorder.fill(0, dstOff, dstOff + W);
+    if (allRowsValid) {
+      const len = stripRows * W;
+      const src =
+        len === 8256
+          ? rt.subBaseH32_258
+          : len === 4160
+            ? rt.subBaseH32_130
+            : outBaseH.subarray(0, len);
+      outBorder.set(src, r0 * W);
+    } else {
+      for (let j = 0; j < stripRows; j++) {
+        const dstOff = (r0 + j) * W;
+        if ((rowValid[r0 + j] as number) !== 0) {
+          const srcOff = j * W;
+          outBorder.set(outBaseH.subarray(srcOff, srcOff + W), dstOff);
+        } else {
+          outBorder.fill(0, dstOff, dstOff + W);
+        }
       }
     }
   }
@@ -613,7 +676,7 @@ export interface ComposeTelescopeInput {
   readonly outHeights: Float32Array;
   readonly outCover: Uint8Array;
   readonly outWater: Uint8Array;
-  readonly outCloud: Uint8Array;
+  readonly outCloud: Uint8Array | null;
   readonly outAlbedo: Uint8Array;
 }
 
@@ -753,11 +816,25 @@ export function composeTelescopeWasm(input: ComposeTelescopeInput): ComposeTeles
 
     const pixCount = stripRows * N;
     const dstPix = j0 * N;
-    outHeights.set(rt.outHeights.subarray(0, pixCount), dstPix);
-    outCover.set(rt.outCover.subarray(0, pixCount), dstPix);
-    outWater.set(rt.outWater.subarray(0, pixCount), dstPix);
-    outCloud.set(rt.outCloud.subarray(0, pixCount), dstPix);
-    outAlbedo.set(rt.outAlbedo.subarray(0, pixCount * 4), dstPix * 4);
+    if (pixCount === 4096) {
+      outHeights.set(rt.subH4096, dstPix);
+      outCover.set(rt.subC4096, dstPix);
+      outWater.set(rt.subW4096, dstPix);
+      if (outCloud !== null) outCloud.set(rt.subCl4096, dstPix);
+      outAlbedo.set(rt.subA4096, dstPix * 4);
+    } else if (pixCount === 2048) {
+      outHeights.set(rt.subH2048, dstPix);
+      outCover.set(rt.subC2048, dstPix);
+      outWater.set(rt.subW2048, dstPix);
+      if (outCloud !== null) outCloud.set(rt.subCl2048, dstPix);
+      outAlbedo.set(rt.subA2048, dstPix * 4);
+    } else {
+      outHeights.set(rt.outHeights.subarray(0, pixCount), dstPix);
+      outCover.set(rt.outCover.subarray(0, pixCount), dstPix);
+      outWater.set(rt.outWater.subarray(0, pixCount), dstPix);
+      if (outCloud !== null) outCloud.set(rt.outCloud.subarray(0, pixCount), dstPix);
+      outAlbedo.set(rt.outAlbedo.subarray(0, pixCount * 4), dstPix * 4);
+    }
   }
 
   const minH = rt.outMinMax[0] as number;
@@ -796,7 +873,15 @@ export function fillTelescopeCloudWasm(
     } catch {
       return false;
     }
-    outCloud.set(rt.outCloud.subarray(0, stripRows * N), j0 * N);
+    const pixCount = stripRows * N;
+    outCloud.set(
+      pixCount === 2048
+        ? rt.subCl2048
+        : pixCount === 4096
+          ? rt.subCl4096
+          : rt.outCloud.subarray(0, pixCount),
+      j0 * N,
+    );
   }
   return true;
 }

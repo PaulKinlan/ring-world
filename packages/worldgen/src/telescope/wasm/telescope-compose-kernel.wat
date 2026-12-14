@@ -1,17 +1,14 @@
-;; Hand-written WebAssembly Text (WAT) strip pixel composer kernel for `@arcward/worldgen`
-;; `telescopeView` and `telescopePatch` (issue #5268; decision 2026-12-09-wat-wasm-for-hot-algorithms).
+;; Hand-written WebAssembly Text (WAT) Fixed-Width v128 SIMD strip pixel composer kernel for
+;; `@arcward/worldgen` `telescopeView` and `telescopePatch` (#5268, #6129).
 ;;
 ;; Strictly <= 4,096 bytes compiled, ZERO WASM imports (`new WebAssembly.Instance(mod, {})`),
-;; static 2-page (128 KiB) L1/L2-resident linear memory (zero `memory.grow`).
+;; Fixed-Width v128 SIMD only (no Relaxed SIMD ops), static 2-page (128 KiB) L1/L2-resident
+;; linear memory (zero `memory.grow`), and exact 0-ULP IEEE-754 parity vs pure TypeScript.
 ;;
-;; Evaluates one 16-row strip (`NODE_STEP = 16` rows × `N <= 256` cols = up to 4,096 pixels)
-;; in a single linear pass with strict 0-ULP IEEE-754 parity vs pure TypeScript:
-;;   - `composeStrip`: slope finite-difference + `classifyMaterialAtSnowLine` (or `IN_RAW_MAT` when
-;;     `useRawMat != 0`), water kind cleanup (`groundwater -> none`, `none && mat==water -> sea`),
-;;     bilinear node wetness -> `cover` (`dryland` / `grass` / `woodland`), 3-channel bilinear
-;;     province RGB offset blend + `MAT_BASE_RGB` + `$packChannel` -> RGBA8 `albedo`, bilinear
-;;     node cloud + `$packChannel` -> `cloud`, `f32` heights, and running `OUT_MINMAX[0..1]`.
-;;   - `fillCloudStrip`: fast cloud-only update for `telescopePatch` static cache hits.
+;; Vectorized with `f64x2`:
+;;   - Simultaneous `[dS, dU]` finite-difference scaling (`f64x2.mul`)
+;;   - Simultaneous `[R, G]` bilinear province offset blend (`4x f64x2` weighted FMA-order)
+;;   - Vectorized `$pack2` (`f64x2` [0, 1] -> [0, 255] matching `$packChannel` to 0 ULP)
 ;;
 ;; Memory layout (2 pages = 131,072 bytes):
 ;;   0      ..    383 : MAT_BASE_RGB[16 * 3 = 48] (f64)
@@ -49,6 +46,30 @@
         (local.get $f)
         (f64.ge (f64.sub (local.get $scaled) (local.get $f)) (f64.const 0.5)))))
 
+  ;; Vectorized 2-lane Fixed-Width f64x2 version of `$packChannel` (0-ULP exact, NaN -> 0).
+  (func $pack2 (param $v2 v128) (result v128)
+    (local $scaled2 v128)
+    (local $f2 v128)
+    (local $rounded2 v128)
+    (local $zero2 v128)
+    (local $one2 v128)
+    (local.set $zero2 (f64x2.splat (f64.const 0.0)))
+    (local.set $one2 (f64x2.splat (f64.const 1.0)))
+    (local.set $scaled2 (f64x2.mul (local.get $v2) (f64x2.splat (f64.const 255.0))))
+    (local.set $f2 (f64x2.floor (local.get $scaled2)))
+    (local.set $rounded2
+      (f64x2.add
+        (local.get $f2)
+        (v128.bitselect
+          (local.get $one2)
+          (local.get $zero2)
+          (f64x2.ge (f64x2.sub (local.get $scaled2) (local.get $f2)) (f64x2.splat (f64.const 0.5))))))
+    (i32x4.trunc_sat_f64x2_s_zero
+      (v128.bitselect
+        (f64x2.splat (f64.const 255.0))
+        (v128.bitselect (local.get $rounded2) (local.get $zero2) (f64x2.gt (local.get $v2) (local.get $zero2)))
+        (f64x2.ge (local.get $v2) (local.get $one2)))))
+
   ;; Exact `classifyMaterialAtSnowLine` matching terrain/layers.ts bit-for-bit.
   (func $classifyMat
     (param $h f64)
@@ -64,12 +85,10 @@
     (param $idFoundation i32)
     (result i32)
 
-    ;; !Number.isFinite(h) => |h| == inf or NaN => !(abs(h) <= inf is false? no: !(h - h == 0))
     (if (f64.ne (f64.sub (local.get $h) (local.get $h)) (f64.const 0.0))
       (then (return (local.get $idWater))))
     (if (f64.le (local.get $h) (local.get $waterLevelM))
       (then (return (local.get $idWater))))
-    ;; !Number.isFinite(slope)
     (if (f64.ne (f64.sub (local.get $slope) (local.get $slope)) (f64.const 0.0))
       (then (return (local.get $idRock))))
     (if (i32.and
@@ -86,7 +105,6 @@
 
   ;; Composes up to `rows` (<= 16) rows × `N` cols into OUT_HEIGHTS, OUT_ALBEDO, OUT_COVER,
   ;; OUT_WATER, OUT_CLOUD and updates OUT_MINMAX[0..1].
-  ;; Note: caller sets OUT_MINMAX to [+inf, -inf] before first strip.
   (func (export "composeStrip")
     (param $N i32)
     (param $rows i32)
@@ -130,8 +148,6 @@
     (local $hComp f64)
     (local $minH f64)
     (local $maxH f64)
-    (local $dS f64)
-    (local $dU f64)
     (local $mat i32)
     (local $kind i32)
     (local $cov i32)
@@ -143,17 +159,28 @@
     (local $o10 i32)
     (local $o01 i32)
     (local $o11 i32)
-    (local $ch i32)
-    (local $cVal f64)
-    (local $rgba i32)
     (local $cl f64)
     (local $top f64)
     (local $bot f64)
+    (local $bVal f64)
+
+    ;; SIMD vectors
+    (local $inv2S_2 v128)
+    (local $d2 v128)
+    (local $w00_2 v128)
+    (local $w10_2 v128)
+    (local $w01_2 v128)
+    (local $w11_2 v128)
+    (local $rg2 v128)
+    (local $p2 v128)
+    (local $bc2 v128)
+    (local $pBC v128)
 
     (local.set $W (i32.add (local.get $N) (i32.const 2)))
     (local.set $W8 (i32.shl (local.get $W) (i32.const 3)))
     (local.set $minH (f64.load offset=528 (i32.const 0)))
     (local.set $maxH (f64.load offset=528 (i32.const 8)))
+    (local.set $inv2S_2 (f64x2.splat (local.get $invTwoStep)))
 
     (local.set $j (i32.const 0))
     (local.set $k (i32.const 0))
@@ -162,7 +189,6 @@
         (br_if $jDone (i32.ge_s (local.get $j) (local.get $rows)))
         (if (i32.eqz (i32.load8_u offset=512 (local.get $j)))
           (then
-            ;; Off-ring row: zero heights/water/cloud/albedo and set cover = offRing (0).
             (memory.fill (i32.add (i32.const 65536) (i32.shl (local.get $k) (i32.const 2))) (i32.const 0) (i32.shl (local.get $N) (i32.const 2)))
             (memory.fill (i32.add (i32.const 81920) (i32.shl (local.get $k) (i32.const 2))) (i32.const 0) (i32.shl (local.get $N) (i32.const 2)))
             (memory.fill (i32.add (i32.const 98304) (local.get $k)) (i32.const 0) (local.get $N))
@@ -173,7 +199,6 @@
             (local.set $snowLine (f64.load offset=384 (i32.shl (local.get $j) (i32.const 3))))
             (local.set $fy (f64.mul (f64.convert_i32_s (local.get $j)) (f64.const 0.0625)))
             (local.set $oneMinusFy (f64.sub (f64.const 1.0) (local.get $fy)))
-            ;; hAddr points to IN_BORDER_H[(j + 1) * W + 1]
             (local.set $hAddr
               (i32.add
                 (i32.mul (i32.add (local.get $j) (i32.const 1)) (local.get $W8))
@@ -195,26 +220,25 @@
                 (if (f64.gt (local.get $hComp) (local.get $maxH))
                   (then (local.set $maxH (local.get $hComp))))
 
-                ;; Material ID
+                ;; Material ID with paired f64x2 [dS, dU] finite differences
                 (if (local.get $useRawMat)
                   (then (local.set $mat (i32.load8_u offset=57856 (local.get $k))))
                   (else
-                    (local.set $dS
-                      (f64.mul
-                        (f64.sub
-                          (f64.load offset=16392 (local.get $hAddr))
-                          (f64.load offset=16376 (local.get $hAddr)))
-                        (local.get $invTwoStep)))
-                    (local.set $dU
-                      (f64.mul
-                        (f64.sub
-                          (f64.load (i32.add (i32.const 16384) (i32.add (local.get $hAddr) (local.get $W8))))
-                          (f64.load (i32.add (i32.const 16384) (i32.sub (local.get $hAddr) (local.get $W8)))))
-                        (local.get $invTwoStep)))
+                    (local.set $d2
+                      (f64x2.mul
+                        (f64x2.sub
+                          (v128.load64_lane offset=16384 1
+                            (i32.add (local.get $hAddr) (local.get $W8))
+                            (v128.load64_zero offset=16392 (local.get $hAddr)))
+                          (v128.load64_lane offset=16384 1
+                            (i32.sub (local.get $hAddr) (local.get $W8))
+                            (v128.load64_zero offset=16376 (local.get $hAddr))))
+                        (local.get $inv2S_2)))
+                    (local.set $d2 (f64x2.mul (local.get $d2) (local.get $d2)))
                     (local.set $mat
                       (call $classifyMat
                         (local.get $h)
-                        (f64.sqrt (f64.add (f64.mul (local.get $dS) (local.get $dS)) (f64.mul (local.get $dU) (local.get $dU))))
+                        (f64.sqrt (f64.add (f64x2.extract_lane 0 (local.get $d2)) (f64x2.extract_lane 1 (local.get $d2))))
                         (local.get $snowLine)
                         (local.get $waterLevelM)
                         (local.get $foundationBandM)
@@ -290,46 +314,6 @@
                                               (else (local.set $cov (i32.const 11))))))))))))))))))
                 (i32.store8 offset=98304 (local.get $k) (local.get $cov))
 
-                ;; Albedo RGBA8 (little-endian u32 store)
-                (local.set $isWet (i32.ne (local.get $kind) (i32.const 0)))
-                (local.set $cMat (select (local.get $idWater) (local.get $mat) (local.get $isWet)))
-                (local.set $m3
-                  (if (result i32) (i32.and (i32.ge_s (local.get $cMat) (i32.const 0)) (i32.lt_s (local.get $cMat) (local.get $materialCount)))
-                    (then (i32.mul (local.get $cMat) (i32.const 3)))
-                    (else (i32.const -1))))
-                (local.set $rgba (select (i32.const 0xff000000) (i32.const 0) (local.get $isWet)))
-                (if (i32.ge_s (local.get $m3) (i32.const 0))
-                  (then
-                    (local.set $o00 (i32.add (i32.mul (local.get $n00) (local.get $stride)) (local.get $m3)))
-                    (local.set $o10 (i32.add (i32.mul (local.get $n10) (local.get $stride)) (local.get $m3)))
-                    (local.set $o01 (i32.add (i32.mul (local.get $n01) (local.get $stride)) (local.get $m3)))
-                    (local.set $o11 (i32.add (i32.mul (local.get $n11) (local.get $stride)) (local.get $m3)))))
-
-                (local.set $ch (i32.const 0))
-                (block $chDone
-                  (loop $chLp
-                    (br_if $chDone (i32.ge_s (local.get $ch) (i32.const 3)))
-                    (if (i32.ge_s (local.get $m3) (i32.const 0))
-                      (then
-                        (local.set $cVal
-                          (f64.add
-                            (f64.load (i32.shl (i32.add (local.get $m3) (local.get $ch)) (i32.const 3)))
-                            (f64.add
-                              (f64.add
-                                (f64.add
-                                  (f64.mul (f64.load offset=1088 (i32.shl (i32.add (local.get $o00) (local.get $ch)) (i32.const 3))) (local.get $w00))
-                                  (f64.mul (f64.load offset=1088 (i32.shl (i32.add (local.get $o10) (local.get $ch)) (i32.const 3))) (local.get $w10)))
-                                (f64.mul (f64.load offset=1088 (i32.shl (i32.add (local.get $o01) (local.get $ch)) (i32.const 3))) (local.get $w01)))
-                              (f64.mul (f64.load offset=1088 (i32.shl (i32.add (local.get $o11) (local.get $ch)) (i32.const 3))) (local.get $w11))))))
-                      (else (local.set $cVal (f64.const 0.5))))
-                    (local.set $rgba
-                      (i32.or
-                        (local.get $rgba)
-                        (i32.shl (call $packChannel (local.get $cVal)) (i32.shl (local.get $ch) (i32.const 3)))))
-                    (local.set $ch (i32.add (local.get $ch) (i32.const 1)))
-                    (br $chLp)))
-                (i32.store offset=81920 (i32.shl (local.get $k) (i32.const 2)) (local.get $rgba))
-
                 ;; Cloud bilinear blend
                 (if (local.get $cloudTopBot)
                   (then
@@ -352,7 +336,59 @@
                             (f64.mul (f64.load offset=816 (i32.shl (local.get $n10) (i32.const 3))) (local.get $w10)))
                           (f64.mul (f64.load offset=816 (i32.shl (local.get $n01) (i32.const 3))) (local.get $w01)))
                         (f64.mul (f64.load offset=816 (i32.shl (local.get $n11) (i32.const 3))) (local.get $w11))))))
-                (i32.store8 offset=106496 (local.get $k) (call $packChannel (local.get $cl)))
+
+                ;; Albedo RGB f64x2 vectorized blend ([R, G] in f64x2 + [B, Cloud] in f64x2 -> $pack2)
+                (local.set $isWet (i32.ne (local.get $kind) (i32.const 0)))
+                (local.set $cMat (select (local.get $idWater) (local.get $mat) (local.get $isWet)))
+                (local.set $m3
+                  (if (result i32) (i32.and (i32.ge_s (local.get $cMat) (i32.const 0)) (i32.lt_s (local.get $cMat) (local.get $materialCount)))
+                    (then (i32.mul (local.get $cMat) (i32.const 3)))
+                    (else (i32.const -1))))
+                (if (i32.ge_s (local.get $m3) (i32.const 0))
+                  (then
+                    (local.set $o00 (i32.shl (i32.add (i32.mul (local.get $n00) (local.get $stride)) (local.get $m3)) (i32.const 3)))
+                    (local.set $o10 (i32.shl (i32.add (i32.mul (local.get $n10) (local.get $stride)) (local.get $m3)) (i32.const 3)))
+                    (local.set $o01 (i32.shl (i32.add (i32.mul (local.get $n01) (local.get $stride)) (local.get $m3)) (i32.const 3)))
+                    (local.set $o11 (i32.shl (i32.add (i32.mul (local.get $n11) (local.get $stride)) (local.get $m3)) (i32.const 3)))
+                    (local.set $w00_2 (f64x2.splat (local.get $w00)))
+                    (local.set $w10_2 (f64x2.splat (local.get $w10)))
+                    (local.set $w01_2 (f64x2.splat (local.get $w01)))
+                    (local.set $w11_2 (f64x2.splat (local.get $w11)))
+                    (local.set $rg2
+                      (f64x2.add
+                        (v128.load (i32.shl (local.get $m3) (i32.const 3)))
+                        (f64x2.add
+                          (f64x2.add
+                            (f64x2.add
+                              (f64x2.mul (v128.load offset=1088 (local.get $o00)) (local.get $w00_2))
+                              (f64x2.mul (v128.load offset=1088 (local.get $o10)) (local.get $w10_2)))
+                            (f64x2.mul (v128.load offset=1088 (local.get $o01)) (local.get $w01_2)))
+                          (f64x2.mul (v128.load offset=1088 (local.get $o11)) (local.get $w11_2)))))
+                    (local.set $bVal
+                      (f64.add
+                        (f64.load offset=16 (i32.shl (local.get $m3) (i32.const 3)))
+                        (f64.add
+                          (f64.add
+                            (f64.add
+                              (f64.mul (f64.load offset=1104 (local.get $o00)) (local.get $w00))
+                              (f64.mul (f64.load offset=1104 (local.get $o10)) (local.get $w10)))
+                            (f64.mul (f64.load offset=1104 (local.get $o01)) (local.get $w01)))
+                          (f64.mul (f64.load offset=1104 (local.get $o11)) (local.get $w11))))))
+                  (else
+                    (local.set $rg2 (f64x2.splat (f64.const 0.5)))
+                    (local.set $bVal (f64.const 0.5))))
+                (local.set $p2 (call $pack2 (local.get $rg2)))
+                (local.set $bc2 (f64x2.replace_lane 0 (f64x2.splat (local.get $cl)) (local.get $bVal)))
+                (local.set $pBC (call $pack2 (local.get $bc2)))
+                (i32.store offset=81920 (i32.shl (local.get $k) (i32.const 2))
+                  (i32.or
+                    (i32.or
+                      (select (i32.const 0xff000000) (i32.const 0) (local.get $isWet))
+                      (i32x4.extract_lane 0 (local.get $p2)))
+                    (i32.or
+                      (i32.shl (i32x4.extract_lane 1 (local.get $p2)) (i32.const 8))
+                      (i32.shl (i32x4.extract_lane 0 (local.get $pBC)) (i32.const 16)))))
+                (i32.store8 offset=106496 (local.get $k) (i32x4.extract_lane 1 (local.get $pBC)))
 
                 (local.set $k (i32.add (local.get $k) (i32.const 1)))
                 (local.set $hAddr (i32.add (local.get $hAddr) (i32.const 8)))
