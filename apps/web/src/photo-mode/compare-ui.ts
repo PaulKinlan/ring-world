@@ -6,7 +6,7 @@ import { formatPostcardClock } from '../postcard/compose.ts';
 import { PHOTO_COMPARE_BASE_CSS } from './hud-css.ts';
 import type { ComparisonSessionResult } from './then-and-now.ts';
 
-export const PHOTO_COMPARE_STYLE_ID = 'aw-photo-compare-style';
+const PHOTO_COMPARE_STYLE_ID = 'aw-photo-compare-style';
 
 const PHOTO_COMPARE_CLEAN_VIEW_CSS = `
 html.aw-clean:not(.aw-photo-hide-hud) .aw-tan-backdrop,
@@ -19,7 +19,7 @@ html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-tan-backdrop {
 
 export const PHOTO_COMPARE_CSS = `${PHOTO_COMPARE_BASE_CSS}\n${PHOTO_COMPARE_CLEAN_VIEW_CSS}`;
 
-export interface PhotoCompareUiCallbacks {
+interface PhotoCompareUiCallbacks {
   onDelete(id: string): void;
   onClose(): void;
 }

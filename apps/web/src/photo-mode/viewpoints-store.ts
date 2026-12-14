@@ -4,11 +4,10 @@ import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/cor
 import type { PhotoModeGuide } from './state.ts';
 
 export const PHOTO_VIEWPOINTS_STORAGE_PREFIX = 'arcward.photo-viewpoints.v1:';
-export const PHOTO_VIEWPOINTS_SCHEMA_VERSION = 1;
-export const MAX_VIEWPOINTS_PER_RING = 12;
-export const MAX_VIEWPOINTS_STORAGE_BYTES = 2_000_000;
-export const MAX_VIEWPOINT_LABEL_CHARS = 72;
-export const MAX_VIEWPOINT_IMAGE_BYTES = 1_400_000;
+const MAX_VIEWPOINTS_PER_RING = 12;
+const MAX_VIEWPOINTS_STORAGE_BYTES = 2_000_000;
+const MAX_VIEWPOINT_LABEL_CHARS = 72;
+const MAX_VIEWPOINT_IMAGE_BYTES = 1_400_000;
 
 export interface SavedViewpointPose {
   readonly ts0: number;
@@ -43,7 +42,7 @@ export interface SavedViewpointRecord {
   readonly metadataStatus?: 'current' | 'migrated-legacy';
 }
 
-export interface ViewpointStoreLoadResult {
+interface ViewpointStoreLoadResult {
   readonly viewpoints: SavedViewpointRecord[];
   readonly storedBytes: number;
   readonly legacyMigratedCount: number;
@@ -59,7 +58,7 @@ export interface ViewpointSaveResult {
   readonly count: number;
 }
 
-export interface ViewpointCompatibility {
+interface ViewpointCompatibility {
   readonly compatible: boolean;
   readonly reason?: 'different-ring' | 'incompatible-generator' | 'missing-image';
   readonly message?: string;
@@ -80,14 +79,14 @@ export function sanitizeViewpointText(raw: unknown, maxLen = MAX_VIEWPOINT_LABEL
   return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
 }
 
-export function isSafeViewpointImageDataUrl(raw: unknown): raw is string {
+function isSafeViewpointImageDataUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (trimmed.length < 32 || trimmed.length > MAX_VIEWPOINT_IMAGE_BYTES * 2) return false;
   return /^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
 }
 
-export function isSafeShareUrl(raw: unknown): raw is string {
+function isSafeShareUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return false;
@@ -100,7 +99,7 @@ export function isSafeShareUrl(raw: unknown): raw is string {
   }
 }
 
-export function normalizeGenVersionLineage(gen: unknown): string {
+function normalizeGenVersionLineage(gen: unknown): string {
   const raw = typeof gen === 'string' ? gen.trim().toLowerCase() : '';
   if (!raw || raw === '1' || raw === '1-dev') return '1';
   const match = /^([0-9]+)(?:-dev)?$/.exec(raw);
@@ -402,7 +401,7 @@ export function loadViewpointsForRing(
   }
 }
 
-export function serializeViewpointsPayload(viewpoints: readonly SavedViewpointRecord[]): string {
+function serializeViewpointsPayload(viewpoints: readonly SavedViewpointRecord[]): string {
   const clean = viewpoints.slice(0, MAX_VIEWPOINTS_PER_RING).map((vp) => ({
     v: 1 as const,
     id: vp.id,

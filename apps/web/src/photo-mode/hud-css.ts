@@ -340,7 +340,7 @@ export const PHOTO_COMPARE_BASE_CSS = `
 .aw-tan-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--aw-z-modal, 120);
+  z-index: var(--aw-z-hud-popover, 50);
   background: rgba(5, 8, 13, 0.88);
   display: grid;
   place-items: center;
@@ -535,15 +535,26 @@ export const PHOTO_COMPARE_BASE_CSS = `
     color: CanvasText;
     border: 1px solid CanvasText;
   }
-  .aw-tan-btn {
+  .aw-tan-btn,
+  .aw-tan-btn:hover:not(:disabled),
+  .aw-tan-btn:focus-visible {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-tan-btn--primary {
+  .aw-tan-btn--primary,
+  .aw-tan-btn--primary:hover:not(:disabled),
+  .aw-tan-btn--primary:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-tan-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-tan-divider {
     background: Highlight;

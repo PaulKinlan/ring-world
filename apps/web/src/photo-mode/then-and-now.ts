@@ -14,21 +14,21 @@ function clampAppFovDeg(raw: unknown): number {
   return Math.min(110, Math.max(50, raw));
 }
 
-export const MAX_VIEWPOINT_SNAPSHOT_EDGE_PX = 960;
-export const MAX_ALIGNMENT_POS_DRIFT_M = 0.75;
-export const MAX_ALIGNMENT_LOOK_DRIFT_DEG = 1.0;
+const MAX_VIEWPOINT_SNAPSHOT_EDGE_PX = 960;
+const MAX_ALIGNMENT_POS_DRIFT_M = 0.75;
+const MAX_ALIGNMENT_LOOK_DRIFT_DEG = 1.0;
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
-export interface CropRectPx {
+interface CropRectPx {
   readonly sx: number;
   readonly sy: number;
   readonly sw: number;
   readonly sh: number;
 }
 
-export interface AlignmentCropPlan {
+interface AlignmentCropPlan {
   readonly savedCrop: CropRectPx;
   readonly currentCrop: CropRectPx;
   readonly stageWidth: number;
@@ -38,7 +38,7 @@ export interface AlignmentCropPlan {
   readonly sharedTanHalfY: number;
 }
 
-export interface PoseAlignmentDrift {
+interface PoseAlignmentDrift {
   readonly deltaSM: number;
   readonly deltaUM: number;
   readonly deltaHM: number;
@@ -304,7 +304,7 @@ export const defaultFrameDataUrlEncoder: FrameDataUrlEncoder = (
   }
 };
 
-export interface RecaptureControllerDeps {
+interface RecaptureControllerDeps {
   readonly saved: SavedViewpointRecord;
   readonly currentSpec: Parameters<typeof checkViewpointCompatibility>[1];
   readonly currentGenVersion: string;

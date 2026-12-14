@@ -30,7 +30,7 @@ import {
   type ViewpointSaveResult,
 } from './viewpoints-store.ts';
 
-export interface ViewpointWorkflowDeps {
+interface ViewpointWorkflowDeps {
   readonly app: App;
   readonly doc: Document | undefined;
   readonly win: Window | undefined;
@@ -55,7 +55,7 @@ export interface ViewpointWorkflowDeps {
   readonly onStatus: (msg: string) => void;
 }
 
-export interface ViewpointWorkflowHandle {
+interface ViewpointWorkflowHandle {
   getViewpoints(): readonly SavedViewpointRecord[];
   isComparing(): boolean;
   syncForRing(): void;
