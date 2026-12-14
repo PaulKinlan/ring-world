@@ -16,6 +16,7 @@ import {
   type RingContext,
   SEA_LEVEL_M,
 } from '../../context/ring-context.ts';
+import { worldgenRootSeed } from '../../context/seed-lineage.ts';
 import { evalRimHeight } from '../../terrain/layers.ts';
 import { nearestCellWasm, neighboursOfWasm, onlyPairNearestWasm } from './wasm/index.ts';
 
@@ -194,7 +195,7 @@ const graphs = new WeakMap<RingContext, RingWaterGraph>();
 export function ringWaterGraph(ctx: RingContext): RingWaterGraph {
   let g = graphs.get(ctx);
   if (g) return g;
-  const world = deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen);
+  const world = worldgenRootSeed(ctx.spec);
   const water = deriveSeed(world, 'water');
   g = {
     netSeed: seed32(deriveSeed(water, 'net')),

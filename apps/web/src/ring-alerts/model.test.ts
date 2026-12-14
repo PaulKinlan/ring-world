@@ -241,4 +241,77 @@ describe('keeping the server in step', () => {
     expect(next.cancel).toEqual([]);
     expect(next.add).toEqual([first]);
   });
+
+  it('rejects realTime:false, solves DST quiet transitions cleanly, and deduplicates ring-wide/duplicate rows', () => {
+    // 1. Never plans alerts on non-real-time rings or invalid timestamps.
+    expect(planAlerts([line()], { ...RING, realTime: false }, ALL, NOON, UTC)).toEqual([]);
+    expect(planAlerts([line({ startMs: Number.NaN })], RING, ALL, NOON, UTC)).toEqual([]);
+
+    // 2. DST spring-forward (2026-03-08 America/New_York: 02:00 jumps to 03:00).
+    // Quiet 22:00..08:00; ring-wide turn at 01:30 EST must move cleanly to 08:00 EDT (12:00 UTC), not 09:00 EDT!
+    const estPreSpring = Date.UTC(2026, 2, 8, 5, 0, 0); // 00:00 EST Mar 8
+    const springQuietTurnMs = Date.UTC(2026, 2, 8, 6, 30, 0); // 01:30 EST Mar 8
+    const springPlanned = planAlerts(
+      [line({ kind: 'season-turn', detail: 'spring-bloom', startMs: springQuietTurnMs })],
+      RING,
+      ALL,
+      estPreSpring,
+      { timeZone: 'America/New_York' },
+    );
+    expect(springPlanned).toHaveLength(1);
+    expect(localMinutes(springPlanned[0]?.atMs ?? 0, { timeZone: 'America/New_York' })).toBe(
+      8 * 60,
+    );
+
+    // 3. DST fall-back (2026-11-01 America/New_York: 02:00 falls back to 01:00).
+    // Quiet turn at 00:30 EDT (04:30 UTC) must cross the extra hour to 08:00 EST (13:00 UTC), not stop at 07:00 EST!
+    const edtPreFall = Date.UTC(2026, 10, 1, 4, 0, 0); // 00:00 EDT Nov 1
+    const fallQuietTurnMs = Date.UTC(2026, 10, 1, 5, 30, 0); // 01:30 EDT Nov 1
+    const fallPlanned = planAlerts(
+      [line({ kind: 'season-turn', detail: 'winter-refuge', startMs: fallQuietTurnMs })],
+      RING,
+      ALL,
+      edtPreFall,
+      { timeZone: 'America/New_York' },
+    );
+    expect(fallPlanned).toHaveLength(1);
+    expect(localMinutes(fallPlanned[0]?.atMs ?? 0, { timeZone: 'America/New_York' })).toBe(8 * 60);
+
+    // 4. Deduplicates ring-wide season-turns anchored on two different places + duplicate server rows.
+    const dupPlanned = planAlerts(
+      [
+        line({
+          placeId: 'spot:a',
+          kind: 'season-turn',
+          detail: 'summer-peak',
+          startMs: NOON + HOUR,
+        }),
+        line({
+          placeId: 'spot:b',
+          kind: 'season-turn',
+          detail: 'summer-peak',
+          startMs: NOON + HOUR + 10_000,
+        }),
+        line({ placeId: 'spot:a', kind: 'eclipse', startMs: NOON + 2 * HOUR }),
+        line({ placeId: 'spot:a', kind: 'eclipse', startMs: NOON + 2 * HOUR + 5_000 }),
+      ],
+      RING,
+      ALL,
+      NOON,
+      UTC,
+    );
+    expect(dupPlanned).toHaveLength(2);
+
+    const dupServer = reconcile(
+      [first],
+      [
+        { id: 'dup-1', key: first.key, ring: 'amber-hollow', atMs: first.atMs },
+        { id: 'dup-2', key: first.key, ring: 'amber-hollow', atMs: first.atMs },
+      ],
+      'amber-hollow',
+      NOON,
+    );
+    expect(dupServer.keep.map((s) => s.id)).toEqual(['dup-1']);
+    expect(dupServer.cancel.map((s) => s.id)).toEqual(['dup-2']);
+  });
 });

@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "station-repair-kit",
+  "needs": [{ "item": "salvage", "count": 3 }, { "item": "builder-part", "count": 2 }],
+  "at": "workstation",
+  "makes": "station-repair-kit",
+  "count": 1,
+  "note": "Wire recovered salvage coils into a station field-repair assembly."
+}

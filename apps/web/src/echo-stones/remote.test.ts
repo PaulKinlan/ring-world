@@ -1,6 +1,6 @@
 import type { RingPos } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createSharedEchoStonesClient,
   detectSharedEchoWorld,
@@ -52,6 +52,16 @@ function makeServerStone(overrides: Partial<RemoteEchoStoneRecord> = {}): Remote
 describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  afterAll(() => {
+    try {
+      globalThis.localStorage?.removeItem?.('arcward.report-hidden.v1');
+    } catch {
+      // Node workers lack localStorage unless stubbed or configured.
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
   });
 
   it('enforces strict /w/ vs /r/ route detection and ZERO network calls on untouched worlds', async () => {
@@ -433,6 +443,16 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
       expect(reportRes.reportCount).toBe(1);
     }
     expect(changes).toBeGreaterThanOrEqual(4);
+
+    // The general report dialog must also invalidate cached stones, without another POST.
+    const { hideReported } = await import('./report-visibility.ts');
+    client.start();
+    const before = changes;
+    hideReported({ kind: 'echo-stone', ringKey: VALID_RING_KEY, targetId: 'es-agent-5' });
+    expect(changes).toBeGreaterThan(before);
+    expect(client.getStone('es-agent-5')).toBeNull();
+    expect(client.getVisibleStones()).toEqual([]);
+    client.stop();
   });
 
   it('cancels polling timers and aborts all in-flight AbortController requests cleanly on stop()', async () => {

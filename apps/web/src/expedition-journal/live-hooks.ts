@@ -8,6 +8,8 @@ export const JOURNAL_BEACON_EVENT = 'arcward:gear-beacon-deployed';
 export const JOURNAL_DIG_SALVAGE_EVENT = 'arcward:dig-salvage-yield';
 export const JOURNAL_FLIGHT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
 export const JOURNAL_SYSTEM_SPACE_EVENT = 'arcward:system-space-render';
+export const JOURNAL_LORE_CLUE_EVENT = 'arcward:lore-clue-recorded';
+export const JOURNAL_LORE_DISCOVERED_EVENT = 'arcward:lore-clue-discovered';
 
 export const JOURNAL_LIVE_EVENTS = [
   JOURNAL_FAUNA_CALL_EVENT,
@@ -18,6 +20,8 @@ export const JOURNAL_LIVE_EVENTS = [
   JOURNAL_DIG_SALVAGE_EVENT,
   JOURNAL_FLIGHT_ENVELOPE_EVENT,
   JOURNAL_SYSTEM_SPACE_EVENT,
+  JOURNAL_LORE_CLUE_EVENT,
+  JOURNAL_LORE_DISCOVERED_EVENT,
 ] as const;
 
 export const JOURNAL_DEFAULT_LIVE_COOLDOWN_MS = 60_000;
@@ -370,6 +374,26 @@ export function parseJournalLiveEvent(
         category: 'M6',
         note: `M6 System Space: ${landmarkLabel}`,
         cooldownMs: JOURNAL_DEFAULT_LIVE_COOLDOWN_MS,
+      },
+    };
+  }
+
+  if (eventType === JOURNAL_LORE_CLUE_EVENT || eventType === JOURNAL_LORE_DISCOVERED_EVENT) {
+    const clueId = readOwnString(rec, 'clueId');
+    const targetLabel = readOwnString(rec, 'targetLabel') ?? readOwnString(rec, 'targetKind');
+    const summary = readOwnString(rec, 'clueText');
+    if (!clueId || (!targetLabel && !summary)) return null;
+    const isDiscovered = eventType === JOURNAL_LORE_DISCOVERED_EVENT;
+    return {
+      action: 'log',
+      milestone: {
+        key: `${isDiscovered ? 'lore-discovered' : 'lore-clue'}:${clueId.toLowerCase()}`,
+        category: 'M4',
+        note: isDiscovered
+          ? `Builder site reached: ${targetLabel ?? 'sister site'}`
+          : `Builder clue: ${summary ?? targetLabel ?? 'sister site'}`,
+        cooldownMs: 0,
+        oncePerRing: true,
       },
     };
   }

@@ -14,6 +14,7 @@ import {
   readWorldFile,
   type WorldFileContents,
   WorldFileError,
+  WorldRecoveryError,
 } from '../format/index.ts';
 import {
   chooseSaveTarget,
@@ -207,9 +208,10 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
     status.textContent = text;
     status.dataset.tone = tone;
   };
+  let recovery: WorldRecoveryError | undefined;
   const setBusy = (on: boolean): void => {
     busy = on;
-    saveBtn.disabled = on;
+    saveBtn.disabled = on || !!recovery;
     loadBtn.disabled = on;
   };
 
@@ -319,7 +321,7 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
     const merge = choice(
       'merge',
       'Add it to my world',
-      'Keeps everything you have. Adds the rings, builds and finds you do not have yet. Your settings stay as they are.',
+      'Keeps everything you have. Adds missing saves. If both worlds have a collection such as atlas bookmarks, yours stays intact. Your settings stay as they are.',
       true,
     );
     const replace = choice(
@@ -415,7 +417,10 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
       setBusy(true);
       showReport(report, own, plan.add.length);
     } catch (e) {
-      showProblem('The file was not loaded', e);
+      if (e instanceof WorldRecoveryError) {
+        recovery = e;
+        showRecovery(e);
+      } else showProblem('The file was not loaded', e);
     }
   }
 
@@ -461,6 +466,20 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
     );
   }
 
+  function showRecovery(error: WorldRecoveryError): void {
+    setBusy(false);
+    loadBtn.textContent = 'Retry recovery';
+    say(error.message, 'bad');
+    show(
+      'Recovery incomplete',
+      el('p', { class: 'aw-wf-bad', text: error.message }),
+      actions(
+        button('Close', 'plain', 'close', closeDialog),
+        button('Retry recovery', 'primary', 'retry', () => void onLoad()),
+      ),
+    );
+  }
+
   function showProblem(title: string, e: unknown): void {
     const text = worldFileProblemText(e);
     say(`${title}. ${text}`, 'bad');
@@ -476,6 +495,22 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
     if (busy || stopped) return;
     setBusy(true);
     try {
+      if (recovery) {
+        say('Restoring your saves…');
+        show('Restoring your saves…');
+        const restored = await recovery.retry();
+        if (stopped) return;
+        if (!restored) return showRecovery(recovery);
+        recovery = undefined;
+        loadBtn.textContent = 'Load a world file';
+        say('Your original saves were restored.', 'good');
+        show(
+          'Saves restored',
+          el('p', { text: 'The file was not loaded.' }),
+          actions(button('Close', 'primary', 'close', closeDialog)),
+        );
+        return;
+      }
       const file = await chooseWorldFile(fileEnv);
       if (!file) {
         say('');
@@ -495,6 +530,8 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
   const onSaveClick = (): void => void onSave();
   const onLoadClick = (): void => void onLoad();
   const onCancel = (): void => {
+    // A queued close event from the warning can arrive after recovery reopens the dialog.
+    if (dialog.open) return;
     dialog.replaceChildren();
     // Once a file is loaded, leaving the report any way at all (Escape too) reloads.
     finish();
