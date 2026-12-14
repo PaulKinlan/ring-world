@@ -205,8 +205,14 @@ fn tryQuadSurfaceNormal(
   return false;
 }
 
+// Evaluates the active shafts of one SOA batch one lane at a time (#5956). Apple GPUs have no
+// vector ALU, so a `vec4` op costs 4 scalar ops: evaluating all 4 lanes of a batch that holds 1
+// shaft wasted 3/4 of the shaft math (+0.43 ms on 1440p full-res `wall_mixed`). Each lane runs the
+// same per-component operations the `vec4` form did, and the per-batch `min(..., 60.0)` clamps
+// apply to the lane sums exactly as `dot(..., vec4(1.0))` did.
 fn evalShaftBatch(
   b: SoaShaftBatch,
+  lanes: i32,
   hasSurface: bool,
   surfDist: f32,
   pC: vec3<f32>,
@@ -219,110 +225,100 @@ fn evalShaftBatch(
   surfRgb: ptr<function, clv3>,
   beamRgb: ptr<function, clv3>,
 ) {
-  let distMask = vec4<f32>(surfDist) >= b.minSurfDist;
-  if (!any(distMask)) {
-    return;
-  }
-  let c2d = rayDir.x * b.du - rayDir.y * b.ds;
-  let perpRay2 = (c2d * c2d) * invRayXY2;
-  let rayDotShaft = rayDir.x * b.ds + rayDir.y * b.du;
-  let camInsideHoriz = (b.ds * b.ds + b.du * b.du) <= b.maxSpotR2;
-  let fwdOrInside = (rayDotShaft > vec4<f32>(0.0)) | camInsideHoriz;
-  let hitSpotMask =
-    distMask & fwdOrInside & (perpRay2 < b.maxSpotR2) & (b.beamGain > vec4<f32>(0.0));
-  if (!any(hitSpotMask)) {
-    return;
-  }
+  var beamSum = 0.0;
+  var starBeamSum = 0.0;
+  var spotSum = 0.0;
+  var starSpotSum = 0.0;
+  var anyBeam = false;
+  var anyStarBeam = false;
+  var anySpot = false;
+  var anyStarSpot = false;
+  for (var i = 0; i < lanes; i++) {
+    if (surfDist < b.minSurfDist[i]) {
+      continue;
+    }
+    let ds = b.ds[i];
+    let du = b.du[i];
+    let maxSpotR2 = b.maxSpotR2[i];
+    let beamGain = b.beamGain[i];
+    let c2d = rayDir.x * du - rayDir.y * ds;
+    let perpRay2 = (c2d * c2d) * invRayXY2;
+    let rayDotShaft = rayDir.x * ds + rayDir.y * du;
+    let camInsideHoriz = (ds * ds + du * du) <= maxSpotR2;
+    if (!((rayDotShaft > 0.0 || camInsideHoriz) && perpRay2 < maxSpotR2 && beamGain > 0.0)) {
+      continue;
+    }
+    let topH = b.topH[i];
+    let bottomH = b.bottomH[i];
+    let radiusM = b.radiusM[i];
+    let invDecayLog2 = b.invDecayLog2[i];
+    let starwell = b.starwell[i];
+    let isStarwell = (!CL_USE_SPEC || CL_HAS_STARWELL) && starwell > 0.0;
 
-  let hitBeamMask = hitSpotMask & (perpRay2 < b.maxBeamR2);
-  if (any(hitBeamMask)) {
-    let tClosest = clamp(
-      rayDotShaft * invRayXY2,
-      vec4<f32>(0.0),
-      vec4<f32>(surfDist),
-    );
-    let cx = rayDir.x * tClosest;
-    let cy = rayDir.y * tClosest;
-    let cz = rayDir.z * tClosest;
-    let zOk = (cz >= b.bottomH - 6.0) & (cz <= b.topH + 6.0);
-    let ox = cx - b.ds;
-    let oy = cy - b.du;
-    let beamPerp2 = ox * ox + oy * oy;
-    let bMask = hitBeamMask & zOk & (beamPerp2 < b.maxBeamR2);
-    if (any(bMask)) {
-      let uBeam = min(sqrt(beamPerp2) / max(b.radiusM, vec4<f32>(1e-3)), vec4<f32>(4.0));
-      let radialBeam = vec4<f32>(1.0) - smoothstep(vec4<f32>(0.2), vec4<f32>(1.4), uBeam);
-      let shaftAtten = exp2(
-        clamp(max(vec4<f32>(0.0), b.topH - cz) * b.invDecayLog2, vec4<f32>(-14.0), vec4<f32>(0.0)),
-      );
-      let mF = select(vec4<f32>(0.0), b.beamGain, bMask);
-      let bw = min(
-        dot(radialBeam * shaftAtten * mF, vec4<f32>(1.0)) * (0.16 * f32(beamSurfScale)),
-        60.0,
-      );
-      *beamRgb += shaftSky * clf(bw);
-      if ((!CL_USE_SPEC || CL_HAS_STARWELL) && any(bMask & (b.starwell > vec4<f32>(0.0)))) {
-        let radialCore = vec4<f32>(1.0) - smoothstep(vec4<f32>(0.08), vec4<f32>(0.52), uBeam);
-        let nadir = vec4<f32>(1.0) - smoothstep(
-          vec4<f32>(0.0),
-          vec4<f32>(45.0),
-          clamp(cz - b.bottomH, vec4<f32>(0.0), vec4<f32>(45.0)),
-        );
-        let axialColumn = vec4<f32>(0.42) + vec4<f32>(0.58) * nadir;
-        let sw = min(
-          dot(
-            (radialBeam * nadir * 0.22 + radialCore * axialColumn * 0.28) * b.starwell * mF,
-            vec4<f32>(1.0),
-          ),
-          60.0,
-        );
-        *beamRgb += starwellSky * clf(sw);
+    let maxBeamR2 = b.maxBeamR2[i];
+    if (perpRay2 < maxBeamR2) {
+      let tClosest = clamp(rayDotShaft * invRayXY2, 0.0, surfDist);
+      let cx = rayDir.x * tClosest;
+      let cy = rayDir.y * tClosest;
+      let cz = rayDir.z * tClosest;
+      let ox = cx - ds;
+      let oy = cy - du;
+      let beamPerp2 = ox * ox + oy * oy;
+      if (cz >= bottomH - 6.0 && cz <= topH + 6.0 && beamPerp2 < maxBeamR2) {
+        let uBeam = min(sqrt(beamPerp2) / max(radiusM, 1e-3), 4.0);
+        let radialBeam = 1.0 - smoothstep(0.2, 1.4, uBeam);
+        let shaftAtten = exp2(clamp(max(0.0, topH - cz) * invDecayLog2, -14.0, 0.0));
+        beamSum += radialBeam * shaftAtten * beamGain;
+        anyBeam = true;
+        if (isStarwell) {
+          let radialCore = 1.0 - smoothstep(0.08, 0.52, uBeam);
+          let nadir = 1.0 - smoothstep(0.0, 45.0, clamp(cz - bottomH, 0.0, 45.0));
+          let axialColumn = 0.42 + 0.58 * nadir;
+          starBeamSum += (radialBeam * nadir * 0.22 + radialCore * axialColumn * 0.28) * starwell * beamGain;
+          anyStarBeam = true;
+        }
+      }
+    }
+
+    if (hasSurface && pC.z >= bottomH - 4.0 && pC.z <= topH + 4.0) {
+      let dz = topH - pC.z;
+      let depthBelowTop = max(0.0, dz);
+      let expandR = max(radiusM * (1.0 + 0.35 * clamp(depthBelowTop * b.invDecayM[i], 0.0, 1.0)), 1e-3);
+      let hx = pC.x - ds;
+      let hy = pC.y - du;
+      let horiz2 = hx * hx + hy * hy;
+      let spotOuter = expandR * 1.8;
+      if (horiz2 < spotOuter * spotOuter) {
+        let uSpot = min(sqrt(horiz2) / expandR, 4.0);
+        let spot = 1.0 - smoothstep(0.45, 1.8, uSpot);
+        let shaftAtten = exp2(clamp(depthBelowTop * invDecayLog2, -14.0, 0.0));
+        let blen2 = horiz2 + dz * dz;
+        let invB = inverseSqrt(max(blen2, 1e-8));
+        let safeNdB = select(nC.z, (-hx * nC.x - hy * nC.y + dz * nC.z) * invB, blen2 > 1e-8);
+        let ndotl = max(0.18, clamp(safeNdB, -1.0, 1.0));
+        spotSum += spot * shaftAtten * ndotl * beamGain;
+        anySpot = true;
+        if (isStarwell) {
+          let spotCore = 1.0 - smoothstep(0.16, 0.82, uSpot);
+          let nadirGlow = 1.0 - smoothstep(0.0, 30.0, clamp(pC.z - bottomH, 0.0, 30.0));
+          starSpotSum += (spot * 0.55 + spotCore * 0.42) * nadirGlow * starwell * beamGain;
+          anyStarSpot = true;
+        }
       }
     }
   }
 
-  if (hasSurface) {
-    let zOk = (vec4<f32>(pC.z) >= b.bottomH - 4.0) & (vec4<f32>(pC.z) <= b.topH + 4.0);
-    let sPreMask = hitSpotMask & zOk;
-    if (any(sPreMask)) {
-      let dz = b.topH - pC.z;
-      let depthBelowTop = max(vec4<f32>(0.0), dz);
-      let expandR = max(
-        b.radiusM * (vec4<f32>(1.0) + 0.35 * clamp(depthBelowTop * b.invDecayM, vec4<f32>(0.0), vec4<f32>(1.0))),
-        vec4<f32>(1e-3),
-      );
-      let hx = pC.x - b.ds;
-      let hy = pC.y - b.du;
-      let horiz2 = hx * hx + hy * hy;
-      let spotOuter = expandR * 1.8;
-      let sMask = sPreMask & (horiz2 < spotOuter * spotOuter);
-      if (any(sMask)) {
-        let uSpot = min(sqrt(horiz2) / expandR, vec4<f32>(4.0));
-        let spot = vec4<f32>(1.0) - smoothstep(vec4<f32>(0.45), vec4<f32>(1.8), uSpot);
-        let shaftAtten = exp2(
-          clamp(depthBelowTop * b.invDecayLog2, vec4<f32>(-14.0), vec4<f32>(0.0)),
-        );
-        let blen2 = horiz2 + dz * dz;
-        let invB = inverseSqrt(max(blen2, vec4<f32>(1e-8)));
-        let safeNdB = select(vec4<f32>(nC.z), (-hx * nC.x - hy * nC.y + dz * nC.z) * invB, blen2 > vec4<f32>(1e-8));
-        let ndotl = max(vec4<f32>(0.18), clamp(safeNdB, vec4<f32>(-1.0), vec4<f32>(1.0)));
-        let mF = select(vec4<f32>(0.0), b.beamGain, sMask);
-        let sW = min(dot(spot * shaftAtten * ndotl * mF, vec4<f32>(1.0)) * 0.85, 60.0);
-        *surfRgb += shaftSky * clf(sW);
-        if ((!CL_USE_SPEC || CL_HAS_STARWELL) && any(sMask & (b.starwell > vec4<f32>(0.0)))) {
-          let spotCore = vec4<f32>(1.0) - smoothstep(vec4<f32>(0.16), vec4<f32>(0.82), uSpot);
-          let nadirGlow = vec4<f32>(1.0) - smoothstep(
-            vec4<f32>(0.0),
-            vec4<f32>(30.0),
-            clamp(vec4<f32>(pC.z) - b.bottomH, vec4<f32>(0.0), vec4<f32>(30.0)),
-          );
-          let swW = min(
-            dot((spot * 0.55 + spotCore * 0.42) * nadirGlow * b.starwell * mF, vec4<f32>(1.0)),
-            60.0,
-          );
-          *surfRgb += starwellSky * clf(swW);
-        }
-      }
+  if (anyBeam) {
+    let bw = min(beamSum * (0.16 * f32(beamSurfScale)), 60.0);
+    *beamRgb += shaftSky * clf(bw);
+    if (anyStarBeam) {
+      *beamRgb += starwellSky * clf(min(starBeamSum, 60.0));
+    }
+  }
+  if (anySpot) {
+    *surfRgb += shaftSky * clf(min(spotSum * 0.85, 60.0));
+    if (anyStarSpot) {
+      *surfRgb += starwellSky * clf(min(starSpotSum, 60.0));
     }
   }
 }
@@ -463,6 +459,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let beamSurfScale = clf(clamp(surfDist * (1.0 / 12.0), 0.15, 1.0));
     evalShaftBatch(
       cl.b0,
+      i32(min(runtimeShafts, 4u)),
       hasSurface,
       surfDist,
       pC,
@@ -478,6 +475,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (hasShaftB1) {
       evalShaftBatch(
         cl.b1,
+        i32(min(runtimeShafts, 8u)) - 4,
         hasSurface,
         surfDist,
         pC,

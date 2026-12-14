@@ -1,7 +1,8 @@
-// Clean geometry processing adapter for `/wb/sculpt/` (#5860).
-// Ready to delegate straight to `#5855` `packages/render/src/models/mesh-ops/` once landed
-// while providing deterministic zero-3P-dep implementations right now for live sliders.
+// Geometry processing adapter for `/wb/sculpt/` (#5860, #5875):
+// delegates seam welding & bounded v128 WASM crease-angle normal splitting to `@arcward/render`
+// (`packages/render/src/models/mesh-ops/`) while supporting live interactive subdivision/Taubin.
 import { type DecodedModel, MODEL_MASK_BYTES, type SourceMesh } from '@arcward/core';
+import { computeCreaseNormals, weldVertices } from '@arcward/render';
 import { sourceMeshToDecodedModel } from './glb-codec.ts';
 
 export interface SculptOpsParams {
@@ -48,8 +49,9 @@ function posKey(positions: Float32Array, idx: number): string {
 }
 
 /**
- * Splits/welds normals across edges exceeding `creaseDeg` (`0..180`), averaging area×angle-weighted
- * face normals within each smooth sector so machined rims stay crisp and curves shade organically.
+ * Welds seam duplicates and splits/averages vertex normals via `@arcward/render`'s bounded
+ * `v128` WASM `mesh-ops` pipeline across edges exceeding `creaseDeg` (`0..180`), while
+ * preserving UV wrap coordinates and `MODEL_MASK_BYTES` (`materialId`, `ao`, `wear`, `spare`).
  */
 export function recomputeNormalsCrease(
   mesh: SourceMesh,
@@ -61,155 +63,64 @@ export function recomputeNormalsCrease(
   }
 
   const triCount = Math.floor(mesh.indices.length / 3);
-  if (triCount === 0) return { mesh, masks };
+  const vCount = Math.floor(mesh.positions.length / 3);
+  if (triCount === 0 || vCount === 0) return { mesh, masks };
 
-  const cosThreshold = Math.cos((Math.max(0, Math.min(180, creaseDeg)) * Math.PI) / 180);
-  const faceNormals = new Float32Array(triCount * 3);
-  const faceAreas = new Float32Array(triCount);
+  const tags = new Float32Array(vCount);
+  for (let i = 0; i < vCount; i++) tags[i] = mesh.materialIds[i] ?? 0;
 
-  interface CornerRef {
-    readonly tri: number;
-    readonly angle: number;
-    readonly origVert: number;
-  }
+  // Weld coincident seam vertices (keeping distinct material tags separate) so smooth normals
+  // bridge UV wrap edges, then compute area-weighted crease-split normals in `mesh-ops` WASM.
+  const welded = weldVertices(
+    { positions: mesh.positions, indices: mesh.indices, tags },
+    { tolerance: 1e-4, preserveTags: true, preserveUvs: false, dropDegenerate: false },
+  );
+  const clampedDeg = Math.max(0, Math.min(179.99, creaseDeg));
+  const solved = computeCreaseNormals(
+    { positions: welded.positions, indices: welded.indices, tags: welded.tags },
+    { creaseDeg: clampedDeg, weightMode: 'area', useWasm: true },
+  );
 
-  const byPosKey = new Map<string, CornerRef[]>();
-  const vertPosKeys: string[] = [];
-  const vCount = mesh.positions.length / 3;
-  for (let v = 0; v < vCount; v++) {
-    vertPosKeys.push(posKey(mesh.positions, v));
-  }
-
-  for (let t = 0; t < triCount; t++) {
-    const i0 = mesh.indices[t * 3] ?? 0;
-    const i1 = mesh.indices[t * 3 + 1] ?? 0;
-    const i2 = mesh.indices[t * 3 + 2] ?? 0;
-
-    const ax = mesh.positions[i0 * 3] ?? 0;
-    const ay = mesh.positions[i0 * 3 + 1] ?? 0;
-    const az = mesh.positions[i0 * 3 + 2] ?? 0;
-    const bx = mesh.positions[i1 * 3] ?? 0;
-    const by = mesh.positions[i1 * 3 + 1] ?? 0;
-    const bz = mesh.positions[i1 * 3 + 2] ?? 0;
-    const cx = mesh.positions[i2 * 3] ?? 0;
-    const cy = mesh.positions[i2 * 3 + 1] ?? 0;
-    const cz = mesh.positions[i2 * 3 + 2] ?? 0;
-
-    const e1x = bx - ax;
-    const e1y = by - ay;
-    const e1z = bz - az;
-    const e2x = cx - ax;
-    const e2y = cy - ay;
-    const e2z = cz - az;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    const area2 = Math.hypot(nx, ny, nz);
-    faceAreas[t] = area2 * 0.5;
-    if (area2 > 1e-12) {
-      faceNormals[t * 3] = nx / area2;
-      faceNormals[t * 3 + 1] = ny / area2;
-      faceNormals[t * 3 + 2] = nz / area2;
-    } else {
-      faceNormals[t * 3 + 1] = 1;
-    }
-
-    const corners: readonly [number, number, number, number][] = [
-      [i0, bx - ax, by - ay, bz - az],
-      [i1, cx - bx, cy - by, cz - bz],
-      [i2, ax - cx, ay - cy, az - cz],
-    ];
-    const edgesNext: readonly [number, number, number][] = [
-      [cx - ax, cy - ay, cz - az],
-      [ax - bx, ay - by, az - bz],
-      [bx - cx, by - cy, bz - cz],
-    ];
-
-    for (let c = 0; c < 3; c++) {
-      const corner = corners[c];
-      const nextEdge = edgesNext[c];
-      if (!corner || !nextEdge) continue;
-      const [vi, ux, uy, uz] = corner;
-      const [vx, vy, vz] = nextEdge;
-      const ul = Math.hypot(ux, uy, uz) || 1;
-      const vl = Math.hypot(vx, vy, vz) || 1;
-      const dot = Math.max(-1, Math.min(1, (ux * vx + uy * vy + uz * vz) / (ul * vl)));
-      const angle = Math.acos(dot);
-      const pk = vertPosKeys[vi] ?? '';
-      let arr = byPosKey.get(pk);
-      if (!arr) {
-        arr = [];
-        byPosKey.set(pk, arr);
-      }
-      arr.push({ tri: t, angle, origVert: vi });
-    }
-  }
-
-  // Build split-when-needed vertex arrays keyed by (origVert, smoothNormalKey).
+  // Remap each triangle corner keeping original corner (UV + masks) + WASM smooth/split normal.
   const outPos: number[] = [];
   const outNrm: number[] = [];
   const outUv: number[] = [];
   const outMat: number[] = [];
   const outMask: number[] = [];
-  const outIdx = new Uint32Array(triCount * 3);
-  const cornerVertMap = new Map<string, number>();
+  const cornerCount = triCount * 3;
+  const outIdx = new Uint32Array(cornerCount);
+  const dedup = new Map<string, number>();
 
-  for (let t = 0; t < triCount; t++) {
-    const fnx = faceNormals[t * 3] ?? 0;
-    const fny = faceNormals[t * 3 + 1] ?? 1;
-    const fnz = faceNormals[t * 3 + 2] ?? 0;
-
-    for (let c = 0; c < 3; c++) {
-      const vi = mesh.indices[t * 3 + c] ?? 0;
-      const pk = vertPosKeys[vi] ?? '';
-      const refs = byPosKey.get(pk) ?? [];
-
-      let sx = 0;
-      let sy = 0;
-      let sz = 0;
-      let edgeSharp = 0;
-      for (const ref of refs) {
-        const rnx = faceNormals[ref.tri * 3] ?? 0;
-        const rny = faceNormals[ref.tri * 3 + 1] ?? 1;
-        const rnz = faceNormals[ref.tri * 3 + 2] ?? 0;
-        const d = fnx * rnx + fny * rny + fnz * rnz;
-        if (d >= cosThreshold - 1e-5) {
-          const w = (faceAreas[ref.tri] ?? 1) * Math.max(0.01, ref.angle);
-          sx += rnx * w;
-          sy += rny * w;
-          sz += rnz * w;
-        } else {
-          edgeSharp = Math.max(edgeSharp, (1 - Math.max(-1, d)) * 0.5);
-        }
-      }
-      const sl = Math.hypot(sx, sy, sz);
-      const nx = sl > 1e-8 ? sx / sl : fnx;
-      const ny = sl > 1e-8 ? sy / sl : fny;
-      const nz = sl > 1e-8 ? sz / sl : fnz;
-
-      const cacheKey = `${vi}:${Math.round(nx * 250)},${Math.round(ny * 250)},${Math.round(nz * 250)}`;
-      let outV = cornerVertMap.get(cacheKey);
-      if (outV === undefined) {
-        outV = outMat.length;
-        cornerVertMap.set(cacheKey, outV);
-        outPos.push(
-          mesh.positions[vi * 3] ?? 0,
-          mesh.positions[vi * 3 + 1] ?? 0,
-          mesh.positions[vi * 3 + 2] ?? 0,
-        );
-        outNrm.push(nx, ny, nz);
-        outUv.push(mesh.uvs[vi * 2] ?? 0, mesh.uvs[vi * 2 + 1] ?? 0);
-        outMat.push(mesh.materialIds[vi] ?? 0);
-        const mBase = vi * MODEL_MASK_BYTES;
-        outMask.push(
-          masks[mBase] ?? 0,
-          masks[mBase + 1] ?? 255,
-          Math.max(masks[mBase + 2] ?? 0, Math.round(edgeSharp * 255)),
-          masks[mBase + 3] ?? 0,
-        );
-      }
-      outIdx[t * 3 + c] = outV;
+  for (let c = 0; c < cornerCount; c++) {
+    const inV = mesh.indices[c] ?? 0;
+    const outV = solved.indices[c] ?? 0;
+    const key = `${inV}:${outV}`;
+    let emitV = dedup.get(key);
+    if (emitV === undefined) {
+      emitV = outMat.length;
+      dedup.set(key, emitV);
+      outPos.push(
+        mesh.positions[inV * 3] ?? 0,
+        mesh.positions[inV * 3 + 1] ?? 0,
+        mesh.positions[inV * 3 + 2] ?? 0,
+      );
+      outNrm.push(
+        solved.normals[outV * 3] ?? 0,
+        solved.normals[outV * 3 + 1] ?? 1,
+        solved.normals[outV * 3 + 2] ?? 0,
+      );
+      outUv.push(mesh.uvs[inV * 2] ?? 0, mesh.uvs[inV * 2 + 1] ?? 0);
+      const matId = mesh.materialIds[inV] ?? 0;
+      outMat.push(matId);
+      const mBase = inV * MODEL_MASK_BYTES;
+      outMask.push(
+        masks[mBase] ?? matId,
+        masks[mBase + 1] ?? 255,
+        masks[mBase + 2] ?? 0,
+        masks[mBase + 3] ?? 0,
+      );
     }
+    outIdx[c] = emitV;
   }
 
   return {

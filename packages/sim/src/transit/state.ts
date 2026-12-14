@@ -635,7 +635,7 @@ export function startTransitRide(
   const rimStart = firstHop ? hopIsRimExpress(fromSt, firstTarget, firstHop.lineId) : false;
   const dir = computeTransitDirection(ring, fromSt.surfacePos, firstTarget.surfacePos);
 
-  const gNom = safeRingGravityG(ring);
+  const gNom = safeRingGravityG(activeSpinRing(world) ?? ring);
   const r = rt.ride;
   r.phase = 'riding';
   r.fromId = fromId;
@@ -695,7 +695,7 @@ export function abortTransitRide(world: World): boolean {
   if (!rt) return false;
   if (rt.ride.phase !== 'riding') return false;
   restoreViewModeIfSaved(rt, world);
-  resetRideTelemetry(rt, safeRingGravityG(world.ring));
+  resetRideTelemetry(rt, safeRingGravityG(activeSpinRing(world) ?? world.ring));
   obs.event('transit.ride.aborted', { reason: 'manual' });
   return true;
 }
@@ -834,7 +834,7 @@ export function stepTransit(world: World, dtS: number): void {
   let effG = gNom;
   if (
     evalRideStepWasmInto(
-      ring,
+      physRing,
       fromSt.surfacePos,
       toSt.surfacePos,
       hopFrac,

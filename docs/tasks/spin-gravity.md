@@ -8,6 +8,7 @@ owns:
   - packages/sim/src/**
   - packages/ui/src/panels/ring-picker/**
   - apps/web/src/flags/spin-gravity.ts
+  - README.md # generated spin-gravity flag row only
 depends_on: [contract-spin-gravity]
 critical_path: false
 size: L
@@ -33,7 +34,7 @@ Make a world's spin a live quantity. Today `spinMps` and `gravityG` are fixed by
 1. Write the contract pull request first (additive: a new optional field, nothing renamed).
 2. Tests first: with spin at the spec value every existing sim test passes unchanged; at zero spin there is no centrifugal term; Coriolis deflection of a thrown object matches `2 * omega * v` within tolerance.
 3. Apply the frame in `@arcward/sim`; keep the WASM `try/catch` and finiteness guards the existing kernels have.
-4. Add the picker controls and the flag.
+4. Add the picker controls and the flag. Run `pnpm --filter @arcward/web flags:doc` and commit only the generated `spin-gravity` row in `README.md` alongside the flag.
 
 ## Definition of done
 

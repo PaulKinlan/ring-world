@@ -38,7 +38,12 @@ import {
 } from '../player/capsule.ts';
 import { getPlayerState, setPlayerGround } from '../player/system.ts';
 import { TRAVERSAL_FEEL_FLAG } from '../player/traversal-feel.ts';
-import { setWorldWater } from '../water/state.ts';
+import { setWorldWater, sharedRingContext } from '../water/state.ts';
+import {
+  clearThermalFeatureCache,
+  createThermalFeatureCache,
+  queryCachedThermalFeatures,
+} from './feature-cache.ts';
 import {
   collectThermalColumns,
   conditionStrengthFactor,
@@ -68,6 +73,7 @@ import {
   type ThermalColumn,
   type ThermalSample,
 } from './types.ts';
+import { setForceThermalsTsFallback } from './wasm/index.ts';
 
 /** Finds sample times in [0, dayLength) for dawn, noon, dusk, and midnight using `@arcward/light`. */
 function findLightPhases(
@@ -1745,6 +1751,226 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
       );
       const gh = steepHill.heightAt(glider.pos.ts0, glider.pos.s, glider.pos.u);
       expect(glider.pos.h).toBeGreaterThanOrEqual(gh - 1e-6);
+    }
+  });
+
+  it('reuses pooled ThermalColumn & RingPos slots in place with exact parity across WASM, TS fallback, and O’Neill Option B (#6090)', () => {
+    const { spec } = ringSpecFromName('pool-parity-ring', {
+      ...presets.small,
+      oceanFraction: 0.65,
+    });
+    const ctx = ringContext(spec);
+    const pooled: ThermalColumn[] = [];
+    const posA: RingPos = { ts0: 100, s: 12, u: spec.widthM * 0.5 - 300, h: 120 };
+    const posB: RingPos = { ts0: 160, s: 28, u: 120, h: 120 };
+
+    try {
+      for (const fallback of [false, true]) {
+        setForceThermalsTsFallback(fallback);
+        collectThermalColumns(spec, ctx, posA, DEFAULT_THERMAL_TUNING.spireQueryRadiusM, pooled);
+        expect(pooled.length).toBeGreaterThan(0);
+        const firstColRef = pooled[0];
+        const firstPosRef = pooled[0]?.pos;
+        const freshA = collectThermalColumns(
+          spec,
+          ctx,
+          posA,
+          DEFAULT_THERMAL_TUNING.spireQueryRadiusM,
+          [],
+        );
+        expect(pooled).toEqual(freshA);
+
+        collectThermalColumns(spec, ctx, posB, DEFAULT_THERMAL_TUNING.spireQueryRadiusM, pooled);
+        expect(pooled.length).toBeGreaterThan(0);
+        // Slot 0 object wrapper and its RingPos must be reused in-place (zero new allocations).
+        expect(pooled[0]).toBe(firstColRef);
+        expect(pooled[0]?.pos).toBe(firstPosRef);
+        const freshB = collectThermalColumns(
+          spec,
+          ctx,
+          posB,
+          DEFAULT_THERMAL_TUNING.spireQueryRadiusM,
+          [],
+        );
+        expect(pooled).toEqual(freshB);
+      }
+    } finally {
+      setForceThermalsTsFallback(false);
+    }
+
+    // O'Neill Option B skylight compaction must keep pool SoA slots aligned.
+    const oneillSpec = {
+      ...spec,
+      ends: 'caps' as const,
+      oneillWindowCount: 3,
+      oneillWindowWidthFraction: 0.45,
+    };
+    const oneillPool: ThermalColumn[] = [];
+    const syntheticFeatures: Feature[] = [
+      {
+        id: 1,
+        kind: 'peak',
+        pos: { ts0: 10, s: 0, u: 0, h: 0 },
+        score: 0.9,
+        sizeM: 120,
+        nameSeed: 1,
+      },
+      {
+        id: 2,
+        kind: 'waterfall',
+        pos: { ts0: 10, s: 10, u: 400, h: 0 },
+        score: 0.85,
+        sizeM: 90,
+        nameSeed: 2,
+      },
+    ];
+    collectThermalColumns(
+      oneillSpec,
+      null,
+      { ts0: 10, s: 0, u: 0, h: 200 },
+      1_500,
+      oneillPool,
+      DEFAULT_THERMAL_TUNING,
+      syntheticFeatures,
+    );
+    const oneillFresh = collectThermalColumns(
+      oneillSpec,
+      null,
+      { ts0: 10, s: 0, u: 0, h: 200 },
+      1_500,
+      [],
+      DEFAULT_THERMAL_TUNING,
+      syntheticFeatures,
+    );
+    expect(oneillPool).toEqual(oneillFresh);
+  });
+
+  it('maintains strict thermal field parity across cell-boundary crossings, seam wraps, and ring switches (#6090)', () => {
+    const { spec: ringA } = ringSpecFromName('cache-parity-a', {
+      ...presets.small,
+      oceanFraction: 0.65,
+    });
+    const { spec: ringB } = ringSpecFromName('cache-parity-b', {
+      ...presets.tuned,
+      oceanFraction: 0.25,
+    });
+    const ctxA = sharedRingContext(ringA);
+    const ctxB = sharedRingContext(ringB);
+    const groundA = createFlatGround(ringA.circumferenceM, 0);
+    const groundB = createFlatGround(ringB.circumferenceM, 0);
+
+    const world = createWorld(new Set([RING_THERMALS_FLAG]));
+    setMode(world, 'fly');
+    setThermalsGround(world, groundA);
+    setPlayerGround(world, groundA);
+
+    const tilesA = Math.floor(ringA.circumferenceM / TILE_BASE_M);
+    const refCols: ThermalColumn[] = [];
+    const refSample = createThermalSample();
+    const cachedSampleCopy = createThermalSample();
+
+    try {
+      for (const fallback of [false, true]) {
+        setForceThermalsTsFallback(fallback);
+        setRing(world, ringA, { ts0: tilesA - 12, s: 16, u: 0, h: 120 + EYE_HEIGHT_M }, [0, 0]);
+
+        // Cross s=0 wrap seam and ~40 consecutive 64 m tile boundaries.
+        for (let step = 0; step < 44; step++) {
+          const ts0 = (tilesA - 12 + step) % tilesA;
+          const u = ((step & 7) - 3) * 120;
+          const pos: RingPos = { ts0, s: 16, u, h: 120 + EYE_HEIGHT_M };
+          world.view.pos.ts0 = pos.ts0;
+          world.view.pos.s = pos.s;
+          world.view.pos.u = pos.u;
+          world.view.pos.h = pos.h;
+          if (world.clock) world.clock.timeS = step * TICK_S;
+
+          thermalsSystem.tick(world, TICK_S);
+          const got = getThermalState(world);
+          expect(got).not.toBeNull();
+          if (!got) continue;
+          Object.assign(cachedSampleCopy, got);
+
+          const feetPos: RingPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+          collectThermalColumns(
+            ringA,
+            ctxA,
+            feetPos,
+            DEFAULT_THERMAL_TUNING.spireQueryRadiusM,
+            refCols,
+          );
+          evaluateThermalField(
+            ringA,
+            feetPos,
+            feetPos.h,
+            world.clock?.timeS ?? 0,
+            refCols,
+            0,
+            refSample,
+          );
+
+          expect(cachedSampleCopy.liftMps).toBeCloseTo(refSample.liftMps, 10);
+          expect(cachedSampleCopy.spireLiftMps).toBeCloseTo(refSample.spireLiftMps, 10);
+          expect(cachedSampleCopy.cascadeLiftMps).toBeCloseTo(refSample.cascadeLiftMps, 10);
+          expect(cachedSampleCopy.terminatorLiftMps).toBeCloseTo(refSample.terminatorLiftMps, 10);
+          expect(cachedSampleCopy.surgeS).toBeCloseTo(refSample.surgeS, 10);
+          expect(cachedSampleCopy.dominantSource).toBe(refSample.dominantSource);
+          expect(cachedSampleCopy.airDensity).toBeCloseTo(refSample.airDensity, 12);
+          expect(cachedSampleCopy.effectiveG).toBeCloseTo(refSample.effectiveG, 12);
+        }
+      }
+    } finally {
+      setForceThermalsTsFallback(false);
+    }
+
+    // Ring switch must invalidate cached columns and feature windows immediately (#6076).
+    setRing(world, ringB, { ts0: 25, s: 8, u: 0, h: 140 + EYE_HEIGHT_M }, [0, 0]);
+    expect(getThermalState(world)).toBeNull();
+    setThermalsGround(world, groundB);
+    setPlayerGround(world, groundB);
+    thermalsSystem.tick(world, TICK_S);
+    const gotB = getThermalState(world);
+    expect(gotB).not.toBeNull();
+    if (gotB) {
+      const feetB: RingPos = { ts0: 25, s: 8, u: 0, h: 140 + EYE_HEIGHT_M };
+      collectThermalColumns(ringB, ctxB, feetB, DEFAULT_THERMAL_TUNING.spireQueryRadiusM, refCols);
+      evaluateThermalField(ringB, feetB, feetB.h, world.clock?.timeS ?? 0, refCols, 0, refSample);
+      expect(gotB.liftMps).toBeCloseTo(refSample.liftMps, 10);
+      expect(gotB.spireLiftMps).toBeCloseTo(refSample.spireLiftMps, 10);
+    }
+
+    // Switching custom feature source on and back off must invalidate cached worldgen features cleanly.
+    const cache = createThermalFeatureCache();
+    const initialFeatures = queryCachedThermalFeatures(
+      cache,
+      ringB,
+      ctxB,
+      { ts0: 25, s: 8, u: 0, h: 0 },
+      490,
+    );
+    expect(Array.isArray(initialFeatures)).toBe(true);
+    clearThermalFeatureCache(cache);
+    expect(cache.windows).toHaveLength(0);
+
+    setThermalsFeatureSource(world, () => [
+      {
+        id: 999,
+        kind: 'peak',
+        pos: { ts0: 25, s: 8, u: 0, h: 0 },
+        score: 0.99,
+        sizeM: 180,
+        nameSeed: 99,
+      },
+    ]);
+    thermalsSystem.tick(world, TICK_S);
+    expect(getThermalState(world)?.spireLiftMps).toBeGreaterThan(2);
+
+    setThermalsFeatureSource(world, null);
+    thermalsSystem.tick(world, TICK_S);
+    const restored = getThermalState(world);
+    expect(restored).not.toBeNull();
+    if (restored) {
+      expect(restored.liftMps).toBeCloseTo(refSample.liftMps, 10);
     }
   });
 });

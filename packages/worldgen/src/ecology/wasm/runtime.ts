@@ -64,7 +64,7 @@ interface EcologyKernelExports {
   ): void;
 }
 
-interface EcologyKernelRuntime {
+export interface EcologyKernelRuntime {
   readonly exports: EcologyKernelExports;
   buffer: ArrayBuffer;
   u16: Uint16Array;
@@ -314,7 +314,7 @@ export function stepEcologyColsWasm(
   const nextPtr = align8(tempPtr + (hasTempShift ? maxHaloCols * rows * 2 : 0));
   const dmgPtr = align8(nextPtr + maxBandCols * colSpStride * 2);
   const colSuitPtr = align8(dmgPtr + (runBiology ? maxBandCols * rows * 2 : 0));
-  const totalBytes = colSuitPtr + (hasTempShift || hasWetShift ? 3 * colSpStride * 2 : 0);
+  const totalBytes = colSuitPtr + (hasTempShift || hasWetShift ? 3 * colSpStride * 2 : 0) + 64;
   if (totalBytes > MAX_WASM_BYTES) return false;
 
   if (totalBytes > rt.buffer.byteLength) {
@@ -437,4 +437,14 @@ export function stepEcologyColsWasm(
   }
 
   return true;
+}
+
+/** Internal state handle shared with `warmup.ts` for zero-copy multi-step warmup loops. */
+export function getWarmupKernelBridge(): {
+  readonly rt: EcologyKernelRuntime;
+  readonly refresh: () => boolean;
+} | null {
+  const rt = getRuntime();
+  if (rt === null || !refreshViewsIfGrown(rt)) return null;
+  return { rt, refresh: () => refreshViewsIfGrown(rt) };
 }

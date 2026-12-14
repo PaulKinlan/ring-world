@@ -14,6 +14,7 @@ import {
   type WatchedPlace,
   wallMsFor,
 } from './model.ts';
+import { mountUpcomingPanel, UPCOMING_STYLE_ID } from './panel.ts';
 import { loadWatched, type StorageLike, sanitizePlaceName, saveWatched } from './store.ts';
 
 // Friday 11 December 2026, 19:30:00 UTC.
@@ -237,5 +238,70 @@ describe('watched places store', () => {
       },
     };
     expect(saveWatched('r', [RIDGE], full)).toBe(false);
+  });
+
+  it('elevates expanded floating panel onto popover rung and enforces 44px coarse/mobile targets (#6082)', () => {
+    const byId = new Map<string, Record<string, unknown>>();
+    const makeEl = (tag: string): Record<string, unknown> => {
+      const classes = new Set<string>();
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        textContent: '',
+        hidden: false,
+        disabled: false,
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...c: string[]) => {
+            for (const x of c) classes.add(x);
+          },
+          remove: (...c: string[]) => {
+            for (const x of c) classes.delete(x);
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: () => {},
+        getAttribute: () => null,
+        addEventListener: () => {},
+        appendChild: (c: Record<string, unknown>) => {
+          const id = c.id as string | undefined;
+          if (id) byId.set(id, c);
+          return c;
+        },
+        append: (...cs: Record<string, unknown>[]) => {
+          for (const c of cs) {
+            const id = c.id as string | undefined;
+            if (id) byId.set(id, c);
+          }
+        },
+        remove: () => {},
+        querySelector: () => null,
+      };
+      return el;
+    };
+    const fakeDoc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      getElementById: (id: string) => byId.get(id) ?? null,
+      createElement: (tag: string) => makeEl(tag),
+      querySelector: () => null,
+    } as unknown as Document;
+
+    const panel = mountUpcomingPanel(fakeDoc, {
+      onWaypoint: () => {},
+      onToggleWatch: () => {},
+      onWatchHere: () => {},
+    });
+    const styleEl = byId.get(UPCOMING_STYLE_ID) as { textContent?: string } | undefined;
+    const css = styleEl?.textContent ?? '';
+    expect(css).toContain(
+      '.aw-upcoming.aw-upcoming-floating[open],.aw-upcoming.aw-upcoming-floating:has(> details[open]){z-index:var(--aw-z-hud-popover, 50)}',
+    );
+    expect(css).toContain('@media (max-width:640px),(pointer:coarse)');
+    expect(css).toContain(
+      '.aw-upcoming.aw-upcoming button,.aw-upcoming.aw-upcoming summary{min-height:44px;padding:6px 12px}',
+    );
+    panel.remove();
   });
 });

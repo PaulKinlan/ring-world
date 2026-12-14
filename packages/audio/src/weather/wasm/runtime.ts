@@ -4,6 +4,7 @@
 // `weather-kernel.wasm` is <= 4,096 B with zero imports so `new WebAssembly.Module` compiles
 // synchronously without network fetches or Node/DOM globals (safe inside AudioWorkletGlobalScope).
 // Environments that disallow runtime Wasm compilation fall back cleanly to TypeScript.
+import { decodeWasmBase64 } from '../../dsp-wasm/runtime.ts';
 import { WEATHER_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const WEATHER_KERNEL_MAX_BLOCK = 512;
@@ -87,34 +88,9 @@ interface CompiledWeatherKernel {
   readonly byteLength: number;
 }
 
-const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const B64_LUT = (() => {
-  const lut = new Int16Array(128).fill(-1);
-  for (let i = 0; i < B64_ALPHABET.length; i++) {
-    lut[B64_ALPHABET.charCodeAt(i)] = i;
-  }
-  return lut;
-})();
-
 /** Pure-JS base64 decoder so AudioWorkletGlobalScope (no `atob`/`Buffer`) can compile Wasm synchronously. */
 export function decodeWeatherBase64(b64: string): Uint8Array<ArrayBuffer> {
-  let pad = 0;
-  if (b64.endsWith('==')) pad = 2;
-  else if (b64.endsWith('=')) pad = 1;
-  const outLen = ((b64.length * 3) >> 2) - pad;
-  const out = new Uint8Array(new ArrayBuffer(outLen));
-  let o = 0;
-  for (let i = 0; i < b64.length; i += 4) {
-    const a = Math.max(0, B64_LUT[b64.charCodeAt(i)] ?? 0);
-    const b = Math.max(0, B64_LUT[b64.charCodeAt(i + 1)] ?? 0);
-    const c = Math.max(0, B64_LUT[b64.charCodeAt(i + 2)] ?? 0);
-    const d = Math.max(0, B64_LUT[b64.charCodeAt(i + 3)] ?? 0);
-    const n = (a << 18) | (b << 12) | (c << 6) | d;
-    if (o < outLen) out[o++] = (n >>> 16) & 0xff;
-    if (o < outLen) out[o++] = (n >>> 8) & 0xff;
-    if (o < outLen) out[o++] = n & 0xff;
-  }
-  return out;
+  return decodeWasmBase64(b64);
 }
 
 let cachedModule: CompiledWeatherKernel | null | undefined;

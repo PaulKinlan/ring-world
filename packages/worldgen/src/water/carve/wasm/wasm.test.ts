@@ -385,4 +385,99 @@ describe('worldgen water-carve WAT/WASM kernel (#1492)', () => {
     expect(rt2).not.toBe(rt1);
     expectCarveEqual(after, before);
   });
+
+  it('matches TS bit-for-bit across odd/even segment tails, SIMD grid boundaries, and non-aliasing slabs (#6130)', () => {
+    const small = presets.small;
+    if (!small) throw new Error('missing small preset');
+    const ctx = ringContext(ringSpecFromName('carve-simd-tails', small).spec);
+
+    // Non-aligned dimensions (nx=19 => 8-cell SIMD + 3-col tail; ny=3 => 2 SIMD rows + 1 bottom row; n=57 => 3x16 + 9 tail)
+    const configs = [
+      { nx: 19, ny: 3, activeCols: [0, 7, 8, 9, 17, 18], lakeCols: [0, 8, 9, 18] },
+      { nx: 17, ny: 2, activeCols: [1, 15, 16], lakeCols: [16] },
+      { nx: 7, ny: 2, activeCols: [0, 2, 4, 6], lakeCols: [6] },
+    ] as const;
+
+    const snaps: ProvinceCarve[] = [];
+    for (const cfg of configs) {
+      const n = cfg.nx * cfg.ny;
+      const flags = new Uint8Array(n);
+      const down = new Uint8Array(n).fill(DOWN_NONE);
+      const lakeIndex = new Uint16Array(n).fill(0xffff);
+      const levelM = new Float32Array(n).fill(50);
+      const dischargeM3s = new Float32Array(n);
+      const widthM = new Float32Array(n);
+      const depthM = new Float32Array(n);
+      const speedMps = new Float32Array(n);
+
+      // Odd number of river segments draining into a sink cell or lake on bottom row
+      const sinkCell = (cfg.ny - 1) * cfg.nx + (cfg.nx - 1);
+      flags[sinkCell] = CELL_IN | CELL_SEA;
+      for (const col of cfg.activeCols) {
+        const c = col;
+        if (c === sinkCell) continue;
+        flags[c] = CELL_IN | CELL_RIVER;
+        down[c] = col + 1 < cfg.nx ? 0 : 2;
+        levelM[c] = 60 + col;
+        dischargeM3s[c] = 15 + col;
+        widthM[c] = 12 + col * 0.5;
+        depthM[c] = 1.5;
+        speedMps[c] = 1.1;
+      }
+      for (const lcol of cfg.lakeCols) {
+        const lc = (cfg.ny - 1) * cfg.nx + lcol;
+        flags[lc] = CELL_IN | CELL_LAKE;
+        lakeIndex[lc] = 0;
+        down[lc] = DOWN_NONE;
+      }
+
+      const net: WaterNetwork = {
+        provinceId: 100 + cfg.nx,
+        originS: 500,
+        originU: -250,
+        cellM: 1024,
+        nx: cfg.nx,
+        ny: cfg.ny,
+        rainMm: 800,
+        dry: false,
+        terminal: false,
+        flags,
+        down,
+        groundM: new Float32Array(0),
+        levelM,
+        dischargeM3s,
+        widthM,
+        depthM,
+        speedMps,
+        lakeIndex,
+        crossings: [],
+        lakes: [
+          {
+            levelM: 55,
+            areaM2: 1024 * 1024,
+            maxDepthM: 10,
+            outletCell: -1,
+            cellCount: cfg.lakeCols.length,
+            flags: 0,
+            polygon: new Float32Array(0),
+          },
+        ],
+        features: [],
+      };
+
+      setForceWaterCarveTsFallback(false);
+      const wasmOut = prepareProvince(ctx, net);
+      setForceWaterCarveTsFallback(true);
+      const tsOut = prepareProvince(ctx, net);
+      setForceWaterCarveTsFallback(false);
+      expectCarveEqual(wasmOut, tsOut);
+      snaps.push(wasmOut);
+    }
+
+    // Verify returned ProvinceCarve slabs do not alias WASM linear memory or each other.
+    disposeCarveWasmInstance();
+    expect(snaps[0]?.ax.length).toBe(snaps[0]?.count);
+    expect(snaps[0]?.lakeNear.length).toBe(19 * 3);
+    expect(snaps[1]?.lakeNear.length).toBe(17 * 2);
+  });
 });

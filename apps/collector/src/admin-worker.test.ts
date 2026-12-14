@@ -65,17 +65,17 @@ describe('dev', () => {
   afterAll(async () => {
     await dev?.dispose();
   });
-  it('serves the page, not the game', async () => {
+  it.concurrent('serves the page, not the game', async () => {
     const { res, body } = await get(dev, '/admin');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
     expect(res.headers.get('x-robots-tag')).toBe('noindex');
-    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('cache-control')).toBe('no-store, no-transform');
     expect(res.headers.get('cross-origin-opener-policy')).toBeTruthy();
     expect(body).toContain('Arcward');
   });
 
-  it('describes the API', async () => {
+  it.concurrent('describes the API', async () => {
     const { body } = await get(dev, '/admin/api');
     expect(Object.keys(body.endpoints)).toContain('/admin/api/errors');
   });
@@ -196,6 +196,96 @@ describe('dev', () => {
     const capped = await get(dev, '/admin/api/sessions/sess-a?limit=5000');
     expect(capped.res.status).toBe(200);
     expect(capped.body.limit).toBe(2000);
+  });
+});
+
+describe('players=1 leaves out automated and software-GPU sessions (#5921)', () => {
+  let w: TestWorker;
+  beforeAll(async () => {
+    w = await startTestWorker();
+    const post = (records: Parameters<typeof batch>[0], session: string) =>
+      w.fetch('/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batch(records, session)),
+      });
+    const hist = { k: 'hist', n: 'render.interval', th: 'render', t: 3000, count: 60 } as const;
+    // A real player on a hardware GPU.
+    await post(
+      [
+        {
+          k: 'event',
+          n: 'obs.start',
+          th: 'main',
+          t: 1000,
+          d: { telemetry: true, automated: false },
+        },
+        { k: 'event', n: 'perf.device', th: 'render', t: 1100, d: { arch: 'apple-m3' } },
+        { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 90, start: 1900 } },
+        { ...hist, p50: 16, p95: 18, p99: 20, max: 22 },
+        { k: 'error', t: 2500, msg: 'player boom', th: 'main' },
+      ],
+      'sess-player',
+    );
+    // An agent's Playwright run: navigator.webdriver was true.
+    await post(
+      [
+        {
+          k: 'event',
+          n: 'obs.start',
+          th: 'main',
+          t: 1000,
+          d: { telemetry: true, automated: true },
+        },
+        { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 900, start: 1900 } },
+        { ...hist, p50: 300, p95: 400, p99: 450, max: 500 },
+        { k: 'error', t: 2500, msg: 'agent boom', th: 'render' },
+      ],
+      'sess-agent',
+    );
+    // An older headless session, before `automated` existed: SwiftShader gives it away.
+    await post(
+      [
+        { k: 'event', n: 'obs.start', th: 'main', t: 1000, d: { telemetry: true } },
+        { k: 'event', n: 'perf.device', th: 'render', t: 1100, d: { arch: 'SwiftShader' } },
+        { k: 'event', n: 'render.adapter', th: 'render', t: 1100, d: { isFallbackAdapter: true } },
+        { k: 'error', t: 2500, msg: 'swiftshader boom', th: 'render' },
+      ],
+      'sess-swiftshader',
+    );
+  });
+  afterAll(async () => {
+    await w?.dispose();
+  });
+
+  it('keeps everyone without the filter', async () => {
+    const { body } = await get(w, '/admin/api/summary?since=1h');
+    expect(body.totals.sessions).toBe(3);
+    expect(body.totals.errors).toBe(3);
+  });
+
+  it('drops automated and software-GPU sessions from lists, sessions, frames and summary', async () => {
+    const errs = (await get(w, '/admin/api/errors?since=1h&players=1')).body;
+    expect(errs.rows.map((r: { message: string }) => r.message)).toEqual(['player boom']);
+    const events = (await get(w, '/admin/api/events?since=1h&players=1&limit=100')).body;
+    expect(new Set(events.rows.map((r: { session: string }) => r.session))).toEqual(
+      new Set(['sess-player']),
+    );
+    const sessions = (await get(w, '/admin/api/sessions?since=1h&players=1')).body;
+    expect(sessions.rows.map((r: { session: string }) => r.session)).toEqual(['sess-player']);
+    const frames = (await get(w, '/admin/api/frames?since=1h&players=1')).body;
+    expect(frames.rows).toHaveLength(1);
+    expect(frames.rows[0]).toMatchObject({ name: 'render.interval', p95: 18 });
+    const summary = (await get(w, '/admin/api/summary?since=1h&players=1')).body;
+    expect(summary.totals).toMatchObject({ sessions: 1, errors: 1, hists: 1 });
+    expect(summary.loafSummary.count).toBe(1);
+    expect(summary.loafSummary.maxMs).toBe(90);
+    expect(summary.topErrors.map((e: { message: string }) => e.message)).toEqual(['player boom']);
+  });
+
+  it('rejects a players value it does not understand', async () => {
+    expect((await get(w, '/admin/api/errors?players=maybe')).res.status).toBe(400);
+    expect((await get(w, '/admin/api/errors?since=1h&players=0')).body.rows).toHaveLength(3);
   });
 });
 

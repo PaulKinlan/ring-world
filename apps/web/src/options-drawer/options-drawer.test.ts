@@ -1601,4 +1601,61 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     ctrlLow.stop();
     expect(navigations).toHaveLength(3);
   });
+
+  it('scopes drawer trigger CSS away from #arcward-ui and suppresses/restores base Options pill (#6030)', () => {
+    expect(OPTIONS_DRAWER_CSS).toContain('.aw-opt-trigger:where(:not(#arcward-ui *))');
+    expect(OPTIONS_DRAWER_CSS).toContain(
+      'html:has(button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]) #arcward-ui .aw-panel.aw-p-options',
+    );
+    expect(OPTIONS_DRAWER_CSS).toContain(
+      'html:has(button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]) .aw-ui',
+    );
+
+    const env = createFakeDom();
+    env.win.location.search = '?flags=options-drawer';
+
+    const uiRoot = env.doc.createElement('div');
+    uiRoot.id = 'arcward-ui';
+    const topRight = env.doc.createElement('div');
+    topRight.className = 'aw-area aw-top-right';
+    const baseOptionsPanel = env.doc.createElement('section');
+    baseOptionsPanel.className = 'aw-panel aw-p-options';
+    baseOptionsPanel.hidden = false;
+    topRight.appendChild(baseOptionsPanel);
+    uiRoot.appendChild(topRight);
+    env.body.appendChild(uiRoot);
+
+    const app = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      flags: ['options-drawer'],
+      quality: 'high',
+      qualityPreset: 'high',
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+    const ctrl = attachOptionsDrawer(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: [],
+    });
+
+    expect(baseOptionsPanel.hidden).toBe(true);
+    expect(baseOptionsPanel.getAttribute('data-aw-suppressed-by')).toBe('options-drawer');
+    const drawerTrigger = env.body.children.find((c) => c.className === 'aw-opt-trigger');
+    expect(drawerTrigger?.getAttribute('aria-controls')).toBe('aw-options-drawer-dialog');
+
+    ctrl.stop();
+    expect(baseOptionsPanel.hidden).toBe(false);
+    expect(baseOptionsPanel.getAttribute('data-aw-suppressed-by')).toBeNull();
+  });
+
+  it('stacks mobile trigger below visible top pills and enforces 44px coarse/mobile touch targets (#6082)', () => {
+    expect(OPTIONS_DRAWER_CSS).toContain('--aw-opt-o: 44px;');
+    expect(OPTIONS_DRAWER_CSS).toContain('--aw-opt-c: 40px;');
+    expect(OPTIONS_DRAWER_CSS).toContain('@media (pointer: coarse), (max-width: 640px)');
+    expect(OPTIONS_DRAWER_CSS).toContain('.aw-opt-search.aw-opt-search');
+    expect(OPTIONS_DRAWER_CSS).toContain('.aw-opt-fov-reset.aw-opt-fov-reset');
+    expect(OPTIONS_DRAWER_CSS).toContain('min-height: 44px;');
+    expect(OPTIONS_DRAWER_CSS).toContain('min-width: 44px;');
+  });
 });

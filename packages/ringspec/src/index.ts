@@ -2,10 +2,26 @@
 // Public entry point. Other packages may import only from here.
 export {
   CLASS_ATMOSPHERE_FLAG,
+  parseTerrainVersionParam,
   type RingSpecOptions,
   type RingSpecResult,
   ringSpecFromName,
   ringSpecFromSeed,
 } from './generate.ts';
-export { ringKey, sectorSizeM } from './key.ts';
+export {
+  isValidSectorIndex,
+  type Place,
+  placeFromAddress,
+  ringKey,
+  type SectorCoords,
+  type SectorDecoder,
+  type SectorEncoder,
+  type SectorGridCounts,
+  type SectorLocation,
+  sectorCounts,
+  sectorOf,
+  sectorOffsetAt,
+  sectorSizeM,
+  wrapRingAbsS,
+} from './key.ts';
 export { cylinderPresets, presets } from './presets.ts';

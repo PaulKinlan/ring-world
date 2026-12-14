@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "trail-ration",
+  "needs": [{ "item": "foraged-fruit", "count": 1 }, { "item": "foraged-root", "count": 1 }],
+  "at": "camp",
+  "makes": "trail-ration",
+  "count": 1,
+  "note": "Dry and press safe foraged food parts over camp embers for travel."
+}

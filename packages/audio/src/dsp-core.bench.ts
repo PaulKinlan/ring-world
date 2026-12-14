@@ -41,7 +41,10 @@ import {
 } from './soundscape/params.ts';
 import { CaveReverb } from './soundscape/reverb.ts';
 import { SoundscapeVoice } from './soundscape/voice.ts';
-import { setCaveReverbWasmDisabledForTest } from './soundscape/wasm/index.ts';
+import {
+  setCaveReverbWasmDisabledForTest,
+  setSoundscapeVoiceWasmDisabledForTest,
+} from './soundscape/wasm/index.ts';
 import type { StingParams } from './stings/types.ts';
 import { StingVoice } from './stings/voice.ts';
 import { setStingWasmDisabledForTest } from './stings/wasm/index.ts';
@@ -367,6 +370,7 @@ const CORE_VOICES: readonly CoreVoiceSpec[] = [
     setTsFallback: (forceTs) => {
       setForceAmbienceTsFallback(forceTs);
       setCaveReverbWasmDisabledForTest(forceTs);
+      setSoundscapeVoiceWasmDisabledForTest(forceTs);
     },
     createRunner: () => {
       const params: SoundscapeParams = {

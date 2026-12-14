@@ -3,6 +3,11 @@ import { resolve } from 'node:path';
 import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
+import { PERMISSIONS_POLICY, TRUSTED_TYPES_REPORT_ONLY } from './collector-proxy.ts';
+
+if (process.env.WRANGLER_SEND_METRICS === undefined) {
+  process.env.WRANGLER_SEND_METRICS = 'false';
+}
 
 const web = resolve(import.meta.dirname, '..');
 
@@ -186,6 +191,12 @@ describe('pnpm dev', () => {
         expect(r.headers['cross-origin-opener-policy'], path).toMatch(/^same-origin/);
         expect(r.headers['cross-origin-embedder-policy'], path).toMatch(/^require-corp/);
         expect(r.headers['reporting-endpoints'], path).toBe(`default="${base}/_/reports"`);
+        expect(r.headers['permissions-policy'], path).toBe(PERMISSIONS_POLICY);
+        if (path !== '/src/workers/render.ts') {
+          const policies = (r.headers['content-security-policy-report-only'] ?? '').split(', ');
+          expect(policies, path).toHaveLength(2);
+          expect(policies[1], path).toBe(TRUSTED_TYPES_REPORT_ONLY);
+        }
       }
       expect(ringPage.body).toContain('id="game"');
     },
@@ -249,14 +260,15 @@ describe('pnpm dev', () => {
         for (const src of srcs) {
           const resolved = new URL(src, `${base}${page}`).toString();
           moduleFetches.push(
-            fetchLoopback(resolved, { headers: { referer: `${base}${page}` } }).then(
-              async (mr) => ({
+            fetchLoopback(resolved, { headers: { referer: `${base}${page}` } }).then(async (mr) => {
+              await mr.body?.cancel();
+              return {
                 page,
                 src,
                 status: mr.status,
                 ct: mr.headers.get('content-type') ?? '',
-              }),
-            ),
+              };
+            }),
           );
         }
       }
@@ -268,6 +280,7 @@ describe('pnpm dev', () => {
           headers: { referer: `${base}/wb/render/post.html` },
         }),
       ]);
+      await refererRes.body?.cancel();
 
       for (const m of modules) {
         expect(m.status, `${m.page} -> ${m.src}`).toBe(200);
@@ -312,6 +325,7 @@ describe('pnpm dev', () => {
 
       expect(headRes.status).toBe(200);
       expect(Number(headRes.headers.get('content-length'))).toBe(ktxBytes.byteLength);
+      await headRes.body?.cancel();
 
       expect(readmeRes.status).toBe(404);
       expect(missingRes.status).toBe(404);

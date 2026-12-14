@@ -9,6 +9,7 @@ import {
   loadContent,
   validateContent,
 } from './load.ts';
+import { validateSurvivalItems } from './survival-items/index.ts';
 import type { MaterialData, ProvinceStyleData, RingClassData, StarClassData } from './types.ts';
 import {
   loadedWaterLooks,
@@ -31,6 +32,27 @@ export type {
   LoadedContent,
 } from './load.ts';
 export { formatIssues, loadContent, validateContent } from './load.ts';
+export {
+  type LoadedSurvivalItems,
+  loadSurvivalItemModules,
+  loadSurvivalItems,
+  SURVIVAL_ITEM_SCHEMA,
+  SURVIVAL_LADDER_STEPS,
+  SURVIVAL_RECIPE_SCHEMA,
+  type SurvivalCraftAt,
+  type SurvivalEdibilityPart,
+  type SurvivalItemDef,
+  type SurvivalItemKind,
+  type SurvivalItemModules,
+  type SurvivalItemsCatalog,
+  type SurvivalLadderStep,
+  type SurvivalRecipeDef,
+  type SurvivalRecipeNeed,
+  survivalItem,
+  survivalRecipe,
+  validateLoadedSurvivalItems,
+  validateSurvivalItems,
+} from './survival-items/index.ts';
 export type {
   ContentSet,
   GroundcoverSpecies,
@@ -78,7 +100,7 @@ export const provinceStyles: readonly ProvinceStyleData[] = content.provinceStyl
 
 /** Checks this package's own data. Returns an empty list when valid. */
 export function validate(): ContentIssue[] {
-  return [...validateContent(content), ...validateWater()];
+  return [...validateContent(content), ...validateWater(), ...validateSurvivalItems()];
 }
 
 /** Like validate(), but throws one error listing every problem. */

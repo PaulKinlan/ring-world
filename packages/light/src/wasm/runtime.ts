@@ -1,22 +1,22 @@
 // Synchronous WebAssembly runtime & TS fallback bridge for `@arcward/light` (#1599).
 //
-// `light-kernel.wasm` is 4,052 bytes (<= 4,096 B) with zero external host imports so
-// `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers, and Node.
-// Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers) fall back transparently.
+// `light-kernel.wasm` is 4,089 bytes (<= 4,096 B, Fixed-Width f64x2 v128 SIMD) with zero external
+// host imports so `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
+// and Node. Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers) fall back cleanly.
 import type { RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
-import { HALF_PI, TWO_PI } from '../constants.ts';
-import {
-  safeAlphaRad,
-  safeDayFrac,
-  safeFinite,
-  safeFract,
-  safeNonNeg,
-  safePositive,
-  safeRadiusM,
-  safeRatio,
-} from '../sanitize.ts';
+import { TWO_PI } from '../constants.ts';
+import { safeDayFrac, safeFinite } from '../sanitize.ts';
 import { LIGHT_KERNEL_WASM_B64 } from './bytes.ts';
+import {
+  getArtRadiusM,
+  getOrbitalInvariant,
+  makeArtificialBatchParams,
+  makeSquaresBatchParams,
+  resolveArtificialParamsCached,
+  squaresParams,
+  squaresParamsFast,
+} from './params.ts';
 
 export const LIGHT_WASM_MAX_BATCH = 2048;
 
@@ -36,15 +36,14 @@ export interface LightKernelExports {
     slotPhase0: number,
   ): void;
   evalOrbitalBatch(n: number, alpha: number, tiltRad: number, spinPhaseRad: number): void;
-  evalArtificialState(s32: number, timeS: number, cond: number, rep: number): void;
   evalArtificialBatch(
     n: number,
-    s32: number,
-    cond: number,
-    rep: number,
+    dead: number,
+    dim: number,
+    gf: number,
+    dg: number,
     isTrackSun: number,
     dayPhase: number,
-    timeS: number,
     radiusM: number,
   ): void;
 }
@@ -177,39 +176,8 @@ export function setForceLightTsFallback(force: boolean): void {
   forceTsFallback = force;
 }
 
-function squaresParams(spec: RingSpec, timeS: number) {
-  if (spec?.light?.kind !== 'squares' || !spec.light.plates) return null;
-  const plates = spec.light.plates;
-  const radiusM = safeRadiusM(spec.radiusM);
-  const alpha = safeAlphaRad(spec.star?.angularRadiusRad ?? 0);
-  const pOverR = safeRatio(safeNonNeg(plates.plateRadiusM), radiusM, 0);
-  const halfLen = 0.5 * safeNonNeg(plates.angularLength);
-  const count = safePositive(plates.count, 1);
-  const slotAngle = TWO_PI / count;
-  if (
-    !Number.isFinite(slotAngle) ||
-    Math.abs(slotAngle) > HALF_PI * 1e6 ||
-    Math.abs(halfLen) > 1e6
-  ) {
-    return null;
-  }
-
-  const dayS =
-    !Number.isFinite(plates.periodS) ||
-    plates.periodS <= 0 ||
-    !Number.isFinite(plates.count) ||
-    plates.count <= 0
-      ? 0
-      : safeRatio(plates.periodS, plates.count, 0);
-  // Frozen / degenerate shadow-plate rings bypass slot-azimuth subtraction in TS
-  // (`squaresDayFractionAt` returns `safeFract(safePhase / TWO_PI)` directly), whereas
-  // `light-kernel.wat` always subtracts `count * sNorm`; fall back to TS for 0-ULP parity.
-  if (dayS <= 0) return null;
-  const safePhase = safeFinite(plates.phase, 0);
-  const slotPhase0 = safeFract((count * safePhase) / TWO_PI + safeFinite(timeS, 0) / dayS);
-
-  return { alpha, radiusM, pOverR, halfLen, count, slotAngle, slotPhase0 };
-}
+const _scratchSquaresParams = makeSquaresBatchParams();
+const _scratchArtParams = makeArtificialBatchParams();
 
 /** Evaluates Scheme A shadow-squares lighting via synchronous WASM (`false` if fallback required). */
 export function evalSquaresLightWasmInto(
@@ -223,7 +191,7 @@ export function evalSquaresLightWasmInto(
   if (!outDir || !outSample) return false;
   const rt = getLightWasmRuntime();
   if (!rt) return false;
-  const params = squaresParams(spec, timeS);
+  const params = squaresParamsFast(spec, timeS, _scratchSquaresParams);
   if (!params) return false;
 
   const safeSNorm = safeFinite(sNorm, 0);
@@ -263,23 +231,21 @@ export function evalOrbitalLightWasmInto(
   outDir: [number, number, number],
   outSample: { sunVisible: number; skyLight: number },
 ): boolean {
-  if (spec?.light?.kind !== 'orbital' || !spec.light.orbit || !outDir || !outSample) {
-    return false;
-  }
+  if (!outDir || !outSample) return false;
   const rt = getLightWasmRuntime();
   if (!rt) return false;
 
-  const orbit = spec.light.orbit;
-  const tiltRad = safeFinite(orbit.tiltRad, 0);
   const safeSNorm = safeFinite(sNorm, 0);
-  if (Math.abs(tiltRad) >= 1e6 || Math.abs(safeSNorm) >= 1e6) return false;
+  if (Math.abs(safeSNorm) >= 1e6) return false;
+  const inv = getOrbitalInvariant(spec);
+  if (!inv || spec.light.kind !== 'orbital' || !spec.light.orbit) return false;
 
-  const alpha = safeAlphaRad(spec.star?.angularRadiusRad ?? 0);
+  const orbit = spec.light.orbit;
   const spinPhaseRad = safeDayFrac(timeS, orbit.dayLengthS, orbit.phase) * TWO_PI;
 
   rt.sNormIn[0] = safeSNorm;
   try {
-    rt.exports.evalOrbitalBatch(1, alpha, tiltRad, spinPhaseRad);
+    rt.exports.evalOrbitalBatch(1, inv.alpha, inv.tiltRad, spinPhaseRad);
   } catch {
     return false;
   }
@@ -292,7 +258,7 @@ export function evalOrbitalLightWasmInto(
   return true;
 }
 
-/** Evaluates artificial masks & flicker together via synchronous WASM (`false` on huge `|timeS|`). */
+/** Evaluates artificial masks & flicker together via cached fast path (`false` on fallback or huge `|timeS|`). */
 export function evalArtificialStateWasm(
   seed32: number,
   timeS: number,
@@ -307,20 +273,7 @@ export function evalArtificialStateWasm(
   if (Math.abs(safeTimeS) > 1e9) return false;
 
   const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
-  try {
-    rt.exports.evalArtificialState(seed32 | 0, safeTimeS, cond, repairedMask | 0);
-  } catch {
-    return false;
-  }
-
-  if (masksOut) {
-    masksOut.deadMask = (rt.i32[12] as number) >>> 0;
-    masksOut.dimMask = (rt.i32[13] as number) >>> 0;
-  }
-  if (flickerOut) {
-    flickerOut.globalFlicker = rt.f64[7] as number;
-    flickerOut.dimGain = rt.f64[8] as number;
-  }
+  resolveArtificialParamsCached(seed32, safeTimeS, cond, repairedMask, masksOut, flickerOut);
   return true;
 }
 
@@ -342,7 +295,7 @@ export function evalArtificialLightWasmInto(
   if (!rt) return false;
 
   const art = spec.light.artificial;
-  const radiusM = safeRadiusM(spec.radiusM);
+  const radiusM = getArtRadiusM(spec);
   const safeSNorm = safeFinite(sNorm, 0);
   const safeU = safeFinite(u, 0);
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
@@ -357,18 +310,26 @@ export function evalArtificialLightWasmInto(
   const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
   const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
   const isTrackSun = art.kind === 'track-sun' ? 1 : 0;
+  resolveArtificialParamsCached(
+    seed32,
+    safeTimeS,
+    cond,
+    repairedMask,
+    _scratchArtParams,
+    _scratchArtParams,
+  );
 
   rt.sNormIn[0] = safeSNorm;
   rt.uIn[0] = safeU;
   try {
     rt.exports.evalArtificialBatch(
       1,
-      seed32 | 0,
-      cond,
-      repairedMask | 0,
+      _scratchArtParams.deadMask | 0,
+      _scratchArtParams.dimMask | 0,
+      _scratchArtParams.globalFlicker,
+      _scratchArtParams.dimGain,
       isTrackSun,
       dayPhase,
-      safeTimeS,
       radiusM,
     );
   } catch {
