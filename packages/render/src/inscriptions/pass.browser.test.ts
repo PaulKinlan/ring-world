@@ -210,6 +210,80 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
     view.set({ ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0.0, fovRad: 1.1, timeS: 61.0 }, true);
     const frozenB = await captureFrame(r);
     expect(diffPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    // Wall host has writable depth, so InscriptionPass keeps lastCoalesced false to avoid depthTex RW conflict.
+    expect(pass.lastCoalesced).toBe(false);
+
+    // 5. Behind-camera turn culls off-frustum inscriptions to 0 draw calls (identical to bare wall).
+    view.set(
+      { ts0: 0, s: 100, u: 0, h: 2.5, yaw: Math.PI, pitch: 0.0, fovRad: 1.1, timeS: 61.0 },
+      true,
+    );
+    await captureFrame(r);
+    expect(pass.stats.lastVisibleCount).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+  });
+
+  it('coalesces into a read-only-depth sharedColorPass with pixel parity and zero validation errors', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) return t.skip();
+
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0.0, fovRad: 1.1, timeS: 0 }, true);
+
+    const pass = createInscriptionPass() as InscriptionPass;
+    const roHostPass = {
+      name: 'ro-host',
+      order: PASS_ORDER.groundcover + 5,
+      init: async () => {},
+      setRing: () => {},
+      encode: (ctx: {
+        encoder: GPUCommandEncoder;
+        colorView: GPUTextureView;
+        depthView: GPUTextureView;
+      }) => {
+        const p = ctx.encoder.beginRenderPass({
+          label: 'ro-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        p.end();
+      },
+      destroy: () => {},
+    };
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'wall', module: { default: () => monolithWallPass() } },
+        { id: 'ro-host', module: { default: () => roHostPass } },
+        { id: 'inscriptions', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('inscriptions'));
+
+    pass.setInscriptions([
+      {
+        siteId: 'wall-frieze-coalesced',
+        pos: { ts0: 0, s: 108, u: 0, h: 2.5 },
+        concepts: ['station', 'spinward', 'depth', 'water'],
+        normal: [-1, 0, 0],
+        glyphSizeM: 1.4,
+        depthHalfM: 0.8,
+        weathering: 0.1,
+      },
+    ]);
+    await captureFrame(r);
+    expect(pass.stats.lastVisibleCount).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(r.stats.coalescedGpuPasses['ro-host']).toContain('inscriptions');
   });
 
   it('measures gpu.inscriptions pass budget at laptop (1080p) and hero (1440p) with zero validation errors', async (t) => {
@@ -253,7 +327,7 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
       pass.setRing(ring);
       pass.setDecodedConcepts(['station', 'spinward', 'depth', 'water']);
       pass.setInscriptions(
-        generateProceduralInscriptions(ring, { ts0: 0, s: 100, u: 0, h: 2.5 }, 64, 90),
+        generateProceduralInscriptions(ring, { ts0: 0, s: 100, u: 0, h: 2.5 }, 64, 90, 0.45),
       );
 
       const adapterTier = tierForAdapter(adapter);

@@ -17,8 +17,10 @@ import { frameLightAtInto, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
+  createInscriptionFrustum,
   createInscriptionPackScratch,
   packVisibleInscriptionsInto,
+  updateInscriptionFrustum,
   wrapInscriptionAbsS,
 } from './batch.ts';
 import inscriptionsBodyWgsl from './inscriptions.wgsl?raw';
@@ -152,6 +154,8 @@ export class InscriptionPass implements RenderPass {
   #resolveDestroyWaiter: (() => void) | null = null;
   /** True when the active pipeline compiled with `shader-f16`. */
   usingF16 = false;
+  /** True when the last active draw coalesced into a read-only-depth `ctx.sharedColorPass`. */
+  lastCoalesced = false;
   #layout: GPUBindGroupLayout | null = null;
   #decalBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -177,6 +181,7 @@ export class InscriptionPass implements RenderPass {
 
   readonly #atlasBytes = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
   readonly #scratch = createInscriptionPackScratch(MAX_VISIBLE_INSCRIPTIONS);
+  readonly #frustum = createInscriptionFrustum();
   readonly #decalWords = new Uint32Array(
     this.#scratch.instanceData.buffer,
     this.#scratch.instanceData.byteOffset,
@@ -536,8 +541,15 @@ export class InscriptionPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastUploadedBytes = 0;
+    this.lastCoalesced = false;
 
-    const ring = ctx.ring ?? this.#ring;
+    const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    // WebGPU forbids sampling `depthTex` in @group(0) unless the active depth attachment is read-only.
+    const canCoalesce = Boolean(
+      shared?.encoder && shared.hasDepth && shared.hasReadOnlyDepth === true,
+    );
     if (
       this.#destroyed ||
       !this.#device ||
@@ -550,11 +562,10 @@ export class InscriptionPass implements RenderPass {
       !this.#fallbackNrView ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder ||
-      typeof ctx.encoder.beginRenderPass !== 'function' ||
+      (!canCoalesce &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')) ||
       this.#items.length === 0
     ) {
       return;
@@ -573,6 +584,24 @@ export class InscriptionPass implements RenderPass {
     ) {
       return;
     }
+
+    const rawTargetW = hifiCtx?.targets?.internalWidth;
+    const rawTargetH = hifiCtx?.targets?.internalHeight;
+    const targetW =
+      rawTargetW !== undefined && Number.isFinite(rawTargetW) && rawTargetW >= 1
+        ? rawTargetW
+        : ctx.width;
+    const targetH =
+      rawTargetH !== undefined && Number.isFinite(rawTargetH) && rawTargetH >= 1
+        ? rawTargetH
+        : ctx.height;
+    updateInscriptionFrustum(
+      ctx.view.yaw,
+      ctx.view.pitch,
+      ctx.view.fovRad,
+      targetW / targetH,
+      this.#frustum,
+    );
 
     const safeTs0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
     const safeS = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
@@ -593,14 +622,14 @@ export class InscriptionPass implements RenderPass {
       motionScale,
       INSCRIPTION_DRAW_DISTANCE_M,
       ring,
+      this.#frustum,
     );
     if (visible === 0) return;
 
     this.#uploadAtlasIfDirty();
 
-    const hifiCtx = ctx as HifiFrameContext;
     const nrView =
-      hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views?.normalRoughness ?? null) : null;
+      hifiCtx?.prepassRan !== false ? (hifiCtx?.targets?.views?.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
     const hasDecoded = this.#decodedConcepts.size > 0;
@@ -722,27 +751,30 @@ export class InscriptionPass implements RenderPass {
       this.#lastVisible = visible;
     }
 
-    let pass: GPURenderPassEncoder | null = null;
-    try {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(
-        pass,
-        hifiCtx.targets?.internalWidth,
-        hifiCtx.targets?.internalHeight,
-        ctx.width,
-        ctx.height,
-      );
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
-    } finally {
+    if (canCoalesce && shared) {
+      const rp = shared.encoder;
+      applySharedColorViewport(rp, rawTargetW, rawTargetH, ctx.width, ctx.height);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
+      this.lastCoalesced = true;
+    } else {
+      let pass: GPURenderPassEncoder | null = null;
       try {
-        pass?.end();
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(pass, rawTargetW, rawTargetH, ctx.width, ctx.height);
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
       } finally {
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 
@@ -796,6 +828,7 @@ export class InscriptionPass implements RenderPass {
     this.#hasUploadedParams = false;
     this.stats.lastUploadedBytes = 0;
     this.usingF16 = false;
+    this.lastCoalesced = false;
   }
 }
 
