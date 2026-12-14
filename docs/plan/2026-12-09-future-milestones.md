@@ -87,6 +87,8 @@ M3 turns a beautiful static landscape into a biosphere that looks different on e
 **Accepted decisions:** `2026-12-07-digging-and-building`, `2026-12-08-one-public-world-per-ring`, `2026-12-08-shared-world-address`, `0006-cloudflare-hosting`.
 **Open questions for Paul:** `docs/questions/2026-12-09-fast-travel-experience.md` (`D11`), `docs/questions/2026-12-09-multiplayer-region-scope.md` (`MP2`–`MP4`).
 
+**M4 status (2026-12-13):** waves M4-A to M4-D and the security prerequisites are built on `main` behind flags. The remaining work to make shared worlds real and on by default is wave 46, listed with evidence in [the M4 gap audit](../reviews/2026-12-13-m4-shared-worlds-gap-audit.md).
+
 ### Wave M4-A — Under-Floor Tube Network & Rim Transit
 - **`worldgen-transit`**: Deterministic transit station placement (surface entrances + buried undercroft hubs + rim-wall terminals) linked by ring-wrapping tube lines (`13-fast-travel.md`).
 - **`sim-transit` + `render-transit-ride`**: Station discovery/unlock in `sim-atlas`, compressed-ride journey camera streaming low-detail terrain + flicking shadow-square day/night bands (`24-streaming-and-lod.md`), plus anti-spinward rim-wall weightless transit spectacle.
