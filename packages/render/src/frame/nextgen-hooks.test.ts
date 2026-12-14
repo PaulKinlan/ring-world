@@ -2,6 +2,7 @@
 import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { HullFrameGate } from '../hull/policy.ts';
 import {
   NEXTGEN_DEFAULT_RCAS_SHARPNESS,
   NEXTGEN_FROXEL_VOLUMETRICS_FLAG,
@@ -264,6 +265,7 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       destroy() {},
     };
 
+    const gatedPost = { ...postSpy, outside: false, gate: new HullFrameGate() };
     const r = new Renderer({
       size: { width: 320, height: 180 },
       flags: new Set(),
@@ -276,7 +278,7 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
         { id: 'prepass', module: { default: () => prepassStub } },
         { id: 'trees', module: { default: () => treeSpy } },
         { id: 'resolve', module: { default: () => resolveSpy } },
-        { id: 'post', module: { default: () => postSpy } },
+        { id: 'post', module: { default: () => gatedPost } },
       ],
     });
     try {
@@ -312,6 +314,15 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       r.frame(48);
       expect(setHiZCalls.at(-2)).toBeNull();
       expect(setHiZCalls.at(-1)).toEqual({ mipCount: 8, w: 200, h: 100 });
+
+      // Returning inside resets pass history through the hull gate, without a renderer reset.
+      const beforeExit = setHiZCalls.length;
+      gatedPost.outside = true;
+      r.frame(64);
+      gatedPost.outside = false;
+      r.frame(80);
+      expect(gatedPost.gate.transitions).toBe(2);
+      expect(setHiZCalls.slice(beforeExit)).toEqual([null, { mipCount: 8, w: 200, h: 100 }]);
 
       // Runtime toggles disable & unbind cleanly.
       r.setRcasSharpness(0.35);

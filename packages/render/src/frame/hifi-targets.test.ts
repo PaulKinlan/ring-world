@@ -423,6 +423,29 @@ describe('M1.5 pass order and frame hooks', () => {
     expect([...out]).toEqual([192, 108]);
   });
 
+  it('clears jitter on explicit renderer resets and resumes without stale offsets', () => {
+    const writer = new FrameUniformWriter();
+    const input = {
+      view: emptyViewState(),
+      ring: makeRing(),
+      toCamera: Float64Array.of(0, 0, 0),
+      width: 1280,
+      height: 720,
+      jitterX: 0.001,
+      jitterY: -0.002,
+      frameIndex: 0,
+      exposure: 1,
+    };
+    writer.write(input);
+    writer.resetHistory();
+    const reset = writer.write({ ...input, frameIndex: 1, resetHistory: true });
+    expect([...reset.subarray(O.jitter, O.jitter + 4)]).toEqual([0, 0, 0, 0]);
+    expect(writer.viewProj).toEqual(writer.unjitteredViewProj);
+    const next = writer.write({ ...input, frameIndex: 2 });
+    expect(next[O.jitter]).toBeCloseTo(input.jitterX, 7);
+    expect([...next.subarray(O.jitter + 2, O.jitter + 4)]).toEqual([0, 0]);
+  });
+
   it('applies jitter to viewProj while keeping prevViewProj unjittered with folded float64 motion', () => {
     const base = viewProjection(0.25, -0.1, 1.2, 16 / 9, mat4());
     const jittered = applyJitter(base, 0.002, -0.003, mat4());

@@ -210,8 +210,9 @@ export class FrameUniformWriter {
     const reset = !this.#hasPrev || ringChanged || jumped || !!i.resetHistory;
     this.teleported = this.#hasPrev && (ringChanged || jumped || !!i.resetHistory);
     // Zero sub-pixel jitter on temporal-reset frames so discarded history never boils by +/-0.5 px.
-    const effJx = this.teleported ? 0 : jx;
-    const effJy = this.teleported ? 0 : jy;
+    const suppressJitter = this.teleported || i.resetHistory;
+    const effJx = suppressJitter ? 0 : jx;
+    const effJy = suppressJitter ? 0 : jy;
     if (effJx !== 0 || effJy !== 0) {
       applyJitter(this.unjitteredViewProj, effJx, effJy, this.viewProj);
     } else {

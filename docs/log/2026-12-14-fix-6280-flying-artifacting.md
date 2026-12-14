@@ -30,3 +30,14 @@ This PR addresses temporal reset jitter / `TELEPORT_RESET_M`, stale prev-frame H
 - Updated regression tests in `packages/render/src/frame/hifi-targets.test.ts` and `packages/render/src/frame/nextgen-hooks.test.ts`.
 - Verified `max-loc` caps (`renderer.ts` at 1866 <= 1867).
 - Verified uncached `@arcward/render` Chromium/Metal 3 hardware WebGPU browser suite + full `pnpm check` after merging latest `origin/main` (including `#6276` `resolve.wgsl`); exact-head SHA and suite counts recorded on PR #6290.
+
+### Explicit resets and hull transitions
+
+A renderer reset clears the writer's previous-frame state before supplying
+resetHistory. Suppress jitter on that signal even when teleported is false,
+while preserving ordinary first-frame jitter. Drop the bound depth pyramid
+on a hull side change because the exterior skips the prepass. The first
+interior prepass will repopulate it. Both cases failed on b9270183b.
+The frame uniform and next-gen hook suites now pass all 16 tests, including
+the following frame's previous jitter and a round trip through HullFrameGate.
+Render typecheck and Biome passed locally.
