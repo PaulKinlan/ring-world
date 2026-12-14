@@ -173,6 +173,15 @@ const TERRAIN_FS_ENTRY_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4
 const TERRAIN_FS_M1_ANCHOR = '@fragment\nfn fsM1(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_FS_SURFACES_FAR_ANCHOR =
   '@fragment\nfn fsSurfacesFar(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_WINDOW_CUTOUT_BLOCK = [
+  '  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {',
+  '    let wPhase = fract(in.waterState.w);',
+  '    if (wPhase > 0.5125 && wPhase < 0.9875) {',
+  '      discard;',
+  '    }',
+  '  }',
+].join('\n');
+const TERRAIN_LAYER_ANCHOR = '  let layer = in.layerInfo.x;';
 const TERRAIN_NORMAL_M1_ROTATED = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
@@ -259,9 +268,16 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_M1_ANCHOR)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_M1_ROTATED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
-  // Far surfaces entry point (>= 530 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
-  const hookedSurfacesFarFs = terrainWgsl
-    .slice(fsIdx)
+  // Far surfaces entry point (>= 374 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
+  // Option B window discard runs cleanly right after rawSignedFw fwidth() so discarded fragments
+  // skip material/slope fetches, noise/strata/canopy/snow evaluation, and lighting (#6263).
+  const farFsRaw = terrainWgsl.slice(fsIdx);
+  if (!farFsRaw.includes(TERRAIN_WINDOW_CUTOUT_BLOCK) || !farFsRaw.includes(TERRAIN_LAYER_ANCHOR)) {
+    throw new Error('terrain.wgsl fsSurfacesFar cutout anchors not found');
+  }
+  const hookedSurfacesFarFs = farFsRaw
+    .replace(TERRAIN_WINDOW_CUTOUT_BLOCK, '')
+    .replace(TERRAIN_LAYER_ANCHOR, `${TERRAIN_WINDOW_CUTOUT_BLOCK}\n${TERRAIN_LAYER_ANCHOR}`)
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_SURFACES_FAR_ANCHOR)
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_SURFACES_FAR_HOOKED)

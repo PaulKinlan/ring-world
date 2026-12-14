@@ -146,14 +146,14 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        var farGradCutM = 4800.0;
+        var farGradCutM = 3200.0;
         if (TER_LOW_QUALITY) {
           farGradCutM = 1200.0;
         }
         if (d < farGradCutM) {
           var midGradFade = 0.0;
           if (!TER_LOW_QUALITY) {
-            midGradFade = 1.0 - smoothstep(1200.0, 3600.0, d);
+            midGradFade = 1.0 - smoothstep(900.0, 2400.0, d);
           }
           var gMidX = sm_f(0.0);
           var gMidGrad = sm_v2(0.0, 0.0);
