@@ -52,7 +52,7 @@ describe('legal pages through the Worker', () => {
         const res = withHeaders(await route(req, env), req, env);
         expect(res.status, path).toBe(200);
         expect(res.headers.get('Content-Type'), path).toBe('text/html; charset=utf-8');
-        expect(res.headers.get('Cache-Control'), path).toBe('no-cache');
+        expect(res.headers.get('Cache-Control'), path).toBe('no-cache, no-transform');
         expect(res.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
         expect(res.headers.get('Cross-Origin-Opener-Policy'), path).toContain('same-origin');
         expect(res.headers.get('Cross-Origin-Embedder-Policy'), path).toContain('require-corp');
