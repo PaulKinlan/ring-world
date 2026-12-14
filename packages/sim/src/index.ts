@@ -37,6 +37,7 @@ export * from './signal-fires/public.ts';
 export * from './soaring/public.ts';
 export * from './survey/public.ts';
 export * from './survival/public.ts';
+export * from './survival-camps/public.ts';
 export * from './system-space/public.ts';
 export * from './thermals/public.ts';
 export * from './transit/public.ts';
