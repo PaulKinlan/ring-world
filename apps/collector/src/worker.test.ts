@@ -680,7 +680,13 @@ describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollb
     expect(created.ok).toBe(true);
     expect(created.op.kind).toBe('cairn');
 
-    const region = await w.fetch('/_/w/amber-hollow/region/2/-3?since=0');
+    // Overlap the independent SQLite inspection with the Worker region read.
+    const regionRead = w.fetch('/_/w/amber-hollow/region/2/-3?since=0');
+    const rows = w.query<{ entity_id: string; hidden: number }>(
+      'SELECT entity_id, hidden FROM world_ops WHERE ring_key = ?',
+      'amber-hollow',
+    );
+    const region = await regionRead;
     expect(region.status).toBe(200);
     const body = (await region.json()) as {
       region: { rs: number; ru: number; edgeM: number };
@@ -689,10 +695,6 @@ describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollb
     expect(body.region).toEqual({ rs: 2, ru: -3, edgeM: 2048 });
     expect(body.ops.map((o) => o.entityId)).toEqual(['cairn-e2e-1']);
 
-    const rows = w.query<{ entity_id: string; hidden: number }>(
-      'SELECT entity_id, hidden FROM world_ops WHERE ring_key = ?',
-      'amber-hollow',
-    );
     expect(rows).toEqual([{ entity_id: 'cairn-e2e-1', hidden: 0 }]);
 
     const rb = await w.fetch('/admin/api/world/rollback', {

@@ -31,11 +31,38 @@ import {
   WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
   wrapWebEchoStoneAbsS,
 } from './boot.ts';
+import { dropModeratedPlacements } from './shared-placements.ts';
 import type { EchoStoneStore } from './store.ts';
 
 // Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
 afterEach(async () => {
   await vi.dynamicImportSettled();
+});
+
+it('drops legacy and opaque shared placements but never a private ID', () => {
+  const { spec } = ringSpecFromName('amber-reach');
+  const log = new RingEchoStoneLog(ringKey(spec));
+  const { store, saved } = makeMockStore();
+  for (const id of ['es:1', 'es:explorer-local:2', 'es:12345678-1234-4567-89ab-0123456789ab']) {
+    log.applyPlace(
+      { ts0: 0, s: 500, u: 0, h: 0 },
+      'crystal',
+      'beacon',
+      { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+      0,
+      spec.circumferenceM,
+      'explorer-local',
+      id,
+    );
+  }
+  expect(log.count).toBe(3);
+  dropModeratedPlacements(
+    log,
+    { sharedMode: true, ringKey: log.ringKey, isStoneRemoved: () => true },
+    store,
+    1,
+  );
+  expect(saved.at(-1)?.stones.map((s) => s.id)).toEqual(['es:1']);
 });
 
 class FakeDoc extends EventTarget {
@@ -982,7 +1009,7 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     place();
     expect(events.at(-1)?.totalCount).toBe(1);
     moderatedId = events.at(-1)?.stones?.[0]?.id ?? '';
-    expect(moderatedId).toMatch(/^es:explorer-self:/);
+    expect(moderatedId).toMatch(/^es:(?:explorer-self:\d+|[0-9a-f-]{36})$/);
     nextRemovedSeq++;
     await ctrl.remote.pollRegion(0, 0);
     expect(events.at(-1)?.totalCount).toBe(0);

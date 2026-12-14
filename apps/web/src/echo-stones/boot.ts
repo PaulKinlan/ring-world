@@ -71,7 +71,7 @@ import {
   WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
   wrapWebEchoStoneAbsS,
 } from './ring-guards.ts';
-import { buildSharedEchoObjectId, dropModeratedPlacements } from './shared-placements.ts';
+import { dropModeratedPlacements } from './shared-placements.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -278,6 +278,12 @@ function stoneAudioSeed(spec: RingSpec, stone: Pick<EchoStoneRecord, 'seq'>): nu
   return (base ^ Math.imul(stone.seq, 0x9e37_79b1)) >>> 0 || 1;
 }
 
+function buildSharedEchoObjectId(authorId: string, seq: number): string {
+  const safeAuthor = authorId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 42) || 'explorer';
+  const suffix = `:${Math.max(1, Math.floor(seq))}`;
+  return `es:${safeAuthor}${suffix}`.slice(0, 64);
+}
+
 /**
  * Main-thread coordinator for `?flags=echo-stones` (task `audio-echo-stones`, #193):
  * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, optional M4
@@ -386,11 +392,7 @@ export function attachEchoStones(
       onStonesChange: () => {
         if (stopped) return;
         dropModeratedPlacements(log, remote, store, lastSimTimeS);
-        if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-          clearPlaybackTimer();
-          playingStoneId = null;
-          player.stop();
-        }
+        stopHiddenPlayback();
         publish();
       },
     });
@@ -1023,14 +1025,17 @@ export function attachEchoStones(
     return resultPromise;
   };
 
+  function stopHiddenPlayback(): void {
+    if (!playingStoneId || resolveVisibleStone(playingStoneId)) return;
+    clearPlaybackTimer();
+    playingStoneId = null;
+    player.stop();
+  }
+
   const muteAuthor = (authorId: string): boolean => {
     const ok = remote.muteAuthor(authorId);
     if (!ok) return false;
-    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-      clearPlaybackTimer();
-      playingStoneId = null;
-      player.stop();
-    }
+    stopHiddenPlayback();
     if (lastAutoPlayedId && !resolveVisibleStone(lastAutoPlayedId)) {
       lastAutoPlayedId = null;
     }
@@ -1046,11 +1051,7 @@ export function attachEchoStones(
 
   const setHideAgents = (hide: boolean): void => {
     remote.setHideAgents(hide);
-    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-      clearPlaybackTimer();
-      playingStoneId = null;
-      player.stop();
-    }
+    stopHiddenPlayback();
     publish();
   };
 
