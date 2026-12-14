@@ -705,12 +705,12 @@ export class SharedEditsClient {
     let retried = 0;
 
     try {
-      const nowMs = this.#now();
       let i = 0;
       while (i < this.#pendingQueue.length && !this.#stopped) {
         const item = this.#pendingQueue[i];
         if (!item) break;
-        if (item.nextAttemptMs > nowMs) {
+        // Another command may have arrived while the previous POST was in flight.
+        if (item.nextAttemptMs > this.#now()) {
           i++;
           continue;
         }

@@ -6,7 +6,9 @@ import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
+import { playerEdits } from '../shared-edits/player-tools.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { isSharedWorldPath } from '../shared-world/pathname.ts';
 import {
   type BuildAim,
   type BuildAimView,
@@ -37,6 +39,7 @@ import {
   validateBuildingPlacement,
 } from './enclosure.ts';
 import { type BuildingRenderSender, createBuildingRenderSender } from './render-bridge.ts';
+import { placeCommand, projectParts, removeCommand } from './shared.ts';
 import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
@@ -740,6 +743,15 @@ export function attachBuildingBridge(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   acquireBuildingV3Styles(doc);
   const store = opts.store ?? createBrowserBuildingStore();
+  const shared = isSharedWorldPath(win?.location?.pathname) ? playerEdits(app) : null;
+  const ids = new Map<string, number>();
+  function entityFor(id: number): string | undefined {
+    for (const [entity, local] of ids) if (local === id) return entity;
+    return undefined;
+  }
+  function canChange(rec: BuildingPartRecord): boolean {
+    return !shared || !rec.author || rec.author === shared.client?.status().authorId;
+  }
   const audioBridge = createBuildingAudioBridge({
     doc,
     win,
@@ -1205,6 +1217,7 @@ export function attachBuildingBridge(
   }
 
   function saveParts(): void {
+    if (shared) return;
     try {
       store.save({ version: 1, ringKey: currentKey, parts });
     } catch {
@@ -1226,7 +1239,7 @@ export function attachBuildingBridge(
 
   function pickUpAimed(): boolean {
     const idx = freshAimedIndex();
-    if (idx < 0) return false;
+    if (idx < 0 || !parts[idx] || !canChange(parts[idx])) return false;
     const [rec] = parts.splice(idx, 1);
     if (!rec) return false;
     if (rec.id === pulsedPartId) clearPlacedPulse();
@@ -1260,9 +1273,13 @@ export function attachBuildingBridge(
   function rotateAimed(): boolean {
     const idx = freshAimedIndex();
     const rec = idx >= 0 ? parts[idx] : undefined;
-    if (!rec) return false;
+    if (!rec || !canChange(rec)) return false;
     const nextDeg = normalizeBuildingYawDeg(partSummary(rec).yawDeg + 90);
-    parts[idx] = { ...rec, yawRad: nextDeg * DEG_TO_RAD };
+    const rotated = { ...rec, yawRad: nextDeg * DEG_TO_RAD };
+    const entity = entityFor(rec.id);
+    if (shared && (!entity || !shared.submit(currentKey, placeCommand(entity, rotated))))
+      return false;
+    parts[idx] = rotated;
     lastMove = null;
     statusMessage = `Turned ${buildPartLabel(rec.kind)} to ${nextDeg}°`;
     saveParts();
@@ -1414,9 +1431,11 @@ export function attachBuildingBridge(
       return;
     }
     currentKey = ringKey(spec);
+    ids.clear();
+    shared?.refresh();
     let savedParts: readonly BuildingPartRecord[] = [];
     try {
-      savedParts = store.load(currentKey).parts;
+      if (!shared) savedParts = store.load(currentKey).parts;
     } catch {
       savedParts = [];
     }
@@ -1462,7 +1481,7 @@ export function attachBuildingBridge(
       return false;
     }
     const normDeg = normalizeBuildingYawDeg(partYawDeg);
-    const seq = allocatePartId();
+    const seq = shared && held ? held.rec.id : allocatePartId();
     const kindId = BUILDING_PART_KIND_ID[kind];
     const rec: BuildingPartRecord = {
       id: seq,
@@ -1478,13 +1497,18 @@ export function attachBuildingBridge(
       seed: hashPartSeed(seq, kindId, snapped.ts0, snapped.u),
       createdTick: 0,
     };
+    if (shared) {
+      const entity = held ? entityFor(seq) : crypto.randomUUID();
+      if (!entity || !shared.submit(currentKey, placeCommand(entity, rec))) {
+        statusMessage = 'Shared placement unavailable.';
+        recomputeAndPublish(false);
+        return false;
+      }
+      ids.set(entity, seq);
+    }
     parts.push(rec);
     statusMessage = `Placed ${buildPartLabel(kind)}`;
-    try {
-      store.save({ version: 1, ringKey: currentKey, parts });
-    } catch {
-      // Continue live state even if storage quota is exceeded.
-    }
+    saveParts();
     safeObsEvent('building.part.placed', { kind, count: parts.length });
     triggerPlacedPulse(rec.id);
     recomputeAndPublish(true);
@@ -1531,15 +1555,23 @@ export function attachBuildingBridge(
 
   function removeIndex(index: number): boolean {
     lastMove = null;
+    if (shared) {
+      const rec = parts[index];
+      const entity = rec && entityFor(rec.id);
+      if (
+        !currentSpec ||
+        !rec ||
+        !entity ||
+        !canChange(rec) ||
+        !shared.submit(currentKey, removeCommand(entity, rec, currentSpec.circumferenceM))
+      )
+        return false;
+    }
     const [removed] = parts.splice(index, 1);
     if (!removed) return false;
     if (removed.id === pulsedPartId) clearPlacedPulse();
     statusMessage = `Removed ${removed.kind}`;
-    try {
-      store.save({ version: 1, ringKey: currentKey, parts });
-    } catch {
-      // Continue live state even if storage quota is exceeded.
-    }
+    saveParts();
     safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
@@ -1558,6 +1590,9 @@ export function attachBuildingBridge(
     if (held) return cancelMove();
     if (lastMove && parts.at(-1)?.id === lastMove.newId) {
       const { rec, index } = lastMove;
+      const entity = entityFor(rec.id);
+      if (shared && (!entity || !shared.submit(currentKey, placeCommand(entity, rec))))
+        return false;
       lastMove = null;
       parts.pop();
       parts.splice(Math.min(index, parts.length), 0, rec);
@@ -1570,6 +1605,7 @@ export function attachBuildingBridge(
     }
     lastMove = null;
     if (parts.length === 0) return false;
+    if (shared) return removeIndex(parts.findLastIndex(canChange));
     const removed = parts.pop();
     if (!removed) return false;
     if (removed.id === pulsedPartId) clearPlacedPulse();
@@ -1760,6 +1796,14 @@ export function attachBuildingBridge(
   });
 
   loadForRing(app.spec);
+  const offShared = shared?.subscribe((ops) => {
+    if (stopped || !currentSpec || shared.client?.status().ringKey !== currentKey) return;
+    const projected = projectParts(ops, ids, allocatePartId);
+    if (held && !entityFor(held.rec.id)) cancelMove();
+    parts = projected.filter((rec) => rec.id !== held?.rec.id);
+    recomputeAndPublish(true);
+    refreshAim(true);
+  });
 
   return {
     get panelOpen() {
@@ -1789,6 +1833,7 @@ export function attachBuildingBridge(
       if (stopped) return;
       cancelMove();
       stopped = true;
+      offShared?.();
       aimRaf?.dispose();
       aimRaf = null;
       if (flashTimer !== null) clearTimeout(flashTimer);

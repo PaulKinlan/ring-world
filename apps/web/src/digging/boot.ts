@@ -41,7 +41,10 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
+import { SHARED_EDIT_MAX_DIG_RADIUS_M } from '../shared-edits/dig-payload.ts';
+import { playerEdits } from '../shared-edits/player-tools.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { isSharedWorldPath } from '../shared-world/pathname.ts';
 import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from '../skeleton/bare-launcher-flags.ts';
 import { buildToolBrushOpForHit, extractDirtyChunkSyncBatch, resolveDigAimHit } from './aim.ts';
 import {
@@ -63,6 +66,7 @@ import {
   type DiggingDensityChunkPayload,
   type DiggingRenderSender,
 } from './render-bridge.ts';
+import { digCommand, sharedBrush } from './shared.ts';
 import { createDiggingSimSender, type DiggingSimSender } from './sim-bridge.ts';
 
 export {
@@ -635,6 +639,9 @@ export function attachDiggingBridge(
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const nowMs = opts.nowMs ?? (() => Date.now());
+  const shared = isSharedWorldPath(win?.location?.pathname) ? playerEdits(app) : null;
+  let sharedIds: string[] = [];
+  const pendingYields = new Map<string, DigSalvageYieldDetail>();
   const ownsStore = opts.store === undefined;
   const store = opts.store ?? createDiggingStore(opts);
   const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
@@ -872,7 +879,7 @@ export function attachDiggingBridge(
   };
 
   const persistCurrentRing = (): void => {
-    if (stopped || activeRingKey.length === 0) return;
+    if (shared || stopped || activeRingKey.length === 0) return;
     dirtyPersistence = false;
     const rt = getDiggingState(world);
     const record: DiggingRingSave = {
@@ -1002,6 +1009,10 @@ export function attachDiggingBridge(
   };
 
   const loadRingAsync = async (spec: RingSpec, rk: string, gen: number): Promise<void> => {
+    if (shared) {
+      shared.refresh();
+      return;
+    }
     let saved: DiggingRingSave | null = null;
     try {
       saved = await store.load(rk);
@@ -1090,12 +1101,82 @@ export function attachDiggingBridge(
     );
   };
 
+  const publishYield = (detail: DigSalvageYieldDetail): void => {
+    lastSalvageYield = detail;
+    if (doc) emitEvent(doc, DIG_SALVAGE_YIELD_EVENT, detail);
+  };
+
+  // Append in the common case. Rebuild only if a rejection, filtering or an
+  // earlier server sequence invalidated the prefix already in the volume.
+  const offShared = shared?.subscribe((ops) => {
+    if (stopped || !activeSpec || shared.client?.status().ringKey !== activeRingKey) return;
+    const digs = ops.filter((op) => op.kind === 'dig');
+    const nextIds = digs.map((op) => op.clientOpId);
+    for (const [id, detail] of pendingYields) {
+      const entry = digs.find((op) => op.clientOpId === id);
+      if (entry?.state === 'pending') continue;
+      pendingYields.delete(id);
+      if (entry) publishYield(detail);
+    }
+    const reset = sharedIds.some((id, i) => id !== nextIds[i]);
+    if (!reset && digs.length === sharedIds.length) return;
+    const rt = getDiggingState(world);
+    const lastEditTick = rt.lastEditTick;
+    if (reset) {
+      syncedColumnCompanions.clear();
+      persistedEntries = [];
+      sharedIds = [];
+      setWorldDigging(world, false);
+      setWorldDigging(world, true);
+      renderSender?.clear(activeRingKey);
+      simSender?.clear(activeRingKey);
+      opts.onRenderSync?.({ ringKey: activeRingKey, upserts: [], removals: [] });
+    }
+    const rock = getContext(activeSpec)?.materialIds.rock ?? rt.tool.fillMaterial;
+    for (const entry of digs.slice(sharedIds.length)) {
+      const op = sharedBrush(entry, rock);
+      if (!op) continue;
+      const { entry: applied } = applyDigOp(world, op, {
+        ignoreCadence: true,
+        reachOrigin: op.centre,
+      });
+      if (!applied) continue;
+      persistedEntries.push({ seq: nextPersistedSeq++, tick: applied.tick, op: applied.op });
+      simSender?.applyOp(applied.op, activeRingKey);
+    }
+    sharedIds = nextIds;
+    rt.lastEditTick = lastEditTick;
+    syncDirtyChunks();
+    refreshUi();
+  });
+
   const applyOutcomeAndSync = (
     outcome: ApplyDigOutcome,
     toolKind: DigBrushKind,
   ): ApplyDigOutcome => {
     lastReason = outcome.reason ?? null;
     if (outcome.applied && outcome.entry) {
+      const op = outcome.entry.op;
+      const submitted = shared?.submit(activeRingKey, digCommand(op));
+      if (shared && !submitted) {
+        undoWorldDig(world);
+        syncDirtyChunks();
+        announce(shared.client?.status().lastNotice ?? 'Shared digging unavailable.');
+        return { applied: false, reason: 'invalid-op', entry: null, result: null, dirtyChunks: [] };
+      }
+      if (submitted && activeSpec) {
+        const canonical = sharedBrush(submitted, getContext(activeSpec)?.materialIds.rock ?? 3);
+        const same =
+          canonical &&
+          canonical.kind === op.kind &&
+          canonical.radiusM === op.radiusM &&
+          canonical.strength === op.strength &&
+          (op.kind !== 'fill' ||
+            (canonical.kind === 'fill' && canonical.material === op.material)) &&
+          (op.kind !== 'flatten' ||
+            (canonical.kind === 'flatten' && canonical.targetHM === op.targetHM));
+        sharedIds.push(same ? submitted.clientOpId : '');
+      }
       persistedEntries.push({
         seq: nextPersistedSeq++,
         tick: outcome.entry.tick,
@@ -1129,10 +1210,8 @@ export function attachDiggingBridge(
           outcome.entry.op.radiusM,
           outcome.entry.op.strength ?? getDiggingState(world).tool.strength,
         );
-        lastSalvageYield = yieldDetail;
-        if (doc) {
-          emitEvent(doc, DIG_SALVAGE_YIELD_EVENT, yieldDetail);
-        }
+        if (submitted) pendingYields.set(submitted.clientOpId, yieldDetail);
+        else publishYield(yieldDetail);
       }
     } else if (outcome.result?.hitFoundation) {
       obs.count('dig.web.foundation', 1);
@@ -1235,7 +1314,7 @@ export function attachDiggingBridge(
   };
 
   const undo = (): boolean => {
-    if (stopped || !activeSpec) return false;
+    if (shared || stopped || !activeSpec) return false;
     syncWorldView();
     const undone = undoWorldDig(world);
     if (!undone) {
@@ -1259,7 +1338,7 @@ export function attachDiggingBridge(
   };
 
   const clearAll = (): boolean => {
-    if (stopped || !activeSpec) return false;
+    if (shared || stopped || !activeSpec) return false;
     const hadAny =
       persistedEntries.length > 0 || (getActiveDigVolume(world)?.store.editedChunkCount ?? 0) > 0;
     persistedEntries = [];
@@ -1276,7 +1355,12 @@ export function attachDiggingBridge(
   };
 
   const setTool = (patch: DigBrushPatch): DigBrushTool => {
-    const next = setDigBrush(world, patch);
+    const next = setDigBrush(
+      world,
+      shared && patch.radiusM !== undefined
+        ? { ...patch, radiusM: Math.min(SHARED_EDIT_MAX_DIG_RADIUS_M, patch.radiusM) }
+        : patch,
+    );
     if (persistedEntries.length > 0) {
       persistCurrentRing();
     }
@@ -1410,7 +1494,9 @@ export function attachDiggingBridge(
       clearAll();
     });
 
-    actions.append(applyBtn, undoBtn, seamBtn, clearBtn);
+    // The shared protocol has author rollback, not per-stroke undo or a global reset.
+    if (shared) actions.append(applyBtn, seamBtn);
+    else actions.append(applyBtn, undoBtn, seamBtn, clearBtn);
     pill.append(actions);
 
     const strataEl = doc.createElement('div');
@@ -1555,6 +1641,8 @@ export function attachDiggingBridge(
       void store.flush().catch(() => {});
     }
     const prevKey = activeRingKey;
+    sharedIds = [];
+    pendingYields.clear();
     activeSpec = next.spec;
     activeRingKey = next.spec ? ringKey(next.spec) : '';
     persistedEntries = [];
@@ -1611,6 +1699,7 @@ export function attachDiggingBridge(
         persistCurrentRing();
       }
       stopped = true;
+      offShared?.();
       loadGen++;
       lastSalvageYield = null;
       offRing?.();

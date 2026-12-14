@@ -21,7 +21,8 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     posts++;
     if (reject) return Response.json({ code: 'protected_zone' }, { status: 403 });
     const seq = ops.length + 1;
-    ops.push({ ...JSON.parse(String(init.body)), authorId: 'alice', seq });
+    const { chunkX, chunkY, chunkZ, ...body } = JSON.parse(String(init.body));
+    ops.push({ ...body, chunk: { chunkX, chunkY, chunkZ }, authorId: 'alice', seq });
     return Response.json({ seq });
   };
   const stores = [

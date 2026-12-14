@@ -11,6 +11,7 @@ import {
   type SharedEditsClient,
   type SubmitEditClientResult,
 } from './client.ts';
+import { playerEdits } from './player-tools.ts';
 import {
   buildSharedEditsSummaryText,
   classifySharedEditAuthor,
@@ -705,6 +706,7 @@ export function attachSharedEdits(
     }
   };
 
+  const tools = sharedMode ? playerEdits(app) : null;
   const initialRing = sharedWorldRing(app?.spec);
   const client = createSharedEditsClient({
     origin: safeOpts.origin,
@@ -727,11 +729,16 @@ export function attachSharedEdits(
       dispatchDocEvent(doc, SHARED_EDITS_STATUS_EVENT, st);
     },
     onDelta: (detail: SharedEditDeltaEventDetail) => {
+      tools?.refresh();
       renderActivityFeed();
       dispatchDocEvent(doc, SHARED_EDITS_DELTA_EVENT, detail);
     },
   });
 
+  if (tools) {
+    tools.client = client;
+    tools.refresh();
+  }
   const initialPos = readLivePos();
   if (initialPos) client.setPosition(initialPos);
 
@@ -1232,6 +1239,7 @@ export function attachSharedEdits(
       hideAgentsBtn = null;
       safeCall(releaseStyle);
       releaseStyle = null;
+      if (tools?.client === client) tools.client = undefined;
       client.stop();
     },
   };
