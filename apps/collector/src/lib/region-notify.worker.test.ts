@@ -153,9 +153,111 @@ it('routes a dig to its derived region, once even after replay', async () => {
   await expect.poll(() => humans.length, { timeout: 3000 }).toBe(1);
   expect((await post('edits', body, human)).status).toBe(200);
   await delay(300);
-  expect(all).toEqual([{ type: 'region_changed', rs: 0, ru: -1, stores: ['edits'], seq }]);
+  expect(all).toEqual([
+    {
+      type: 'region_changed',
+      rs: 0,
+      ru: -1,
+      stores: ['edits'],
+      seq,
+      chunks: [{ chunkX: 3, chunkY: 0, chunkZ: -4 }],
+    },
+  ]);
   expect(humans).toEqual(all);
   expect(other).toEqual([]);
+});
+
+it('pushes changed adjacent 32 m chunk coordinates on edits notices so neighbours fetch targeted deltas (#6138)', async () => {
+  const notices = await listen('1/0/ws');
+  const { human } = await testSession(worker);
+  // Warm the 1/0 shard so leading-edge + 250ms coalesce delivers a single batched or sequential push.
+  const warm = await worker.fetch(`${root}/region/1/0`);
+  expect(warm.status).toBe(200);
+  await warm.arrayBuffer();
+
+  // Two ops in adjacent 32 m chunks inside region (rs=1, ru=0): s=2064 (chunkX=64) and s=2096 (chunkX=65).
+  const digRes = await post(
+    'edits',
+    {
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'adj-dig-1',
+      clientOpId: 'adj-dig-1',
+      simTimeS: 5,
+      payload: { pos: { ts0: 0, s: 2064, u: 64, h: 12 }, radiusM: 1, strength: 0.7 },
+    },
+    human,
+  );
+  expect(digRes.status).toBe(201);
+  const digJson = (await digRes.json()) as {
+    seq: number;
+    op: { chunk: { chunkX: number; chunkY: number; chunkZ: number } };
+  };
+
+  const buildRes = await post(
+    'edits',
+    {
+      kind: 'build',
+      action: 'place',
+      entityId: 'adj-wall-1',
+      clientOpId: 'adj-wall-1',
+      simTimeS: 6,
+      payload: {
+        pos: { ts0: 0, s: 2096, u: 64, h: 12 },
+        partKind: 'wall',
+        material: 'stone',
+        yawDeg: 0,
+      },
+    },
+    human,
+  );
+  expect(buildRes.status).toBe(201);
+  const buildJson = (await buildRes.json()) as {
+    seq: number;
+    op: { chunk: { chunkX: number; chunkY: number; chunkZ: number } };
+  };
+
+  expect(digJson.op.chunk).toEqual({ chunkX: 64, chunkY: 0, chunkZ: 2 });
+  expect(buildJson.op.chunk).toEqual({ chunkX: 65, chunkY: 0, chunkZ: 2 });
+
+  // Wait until notices report both changed chunks (either combined or consecutive flushes).
+  const seenChunks = new Set<string>();
+  await expect
+    .poll(
+      () => {
+        for (const msg of notices as {
+          chunks?: { chunkX: number; chunkY: number; chunkZ: number }[];
+        }[]) {
+          for (const c of msg.chunks ?? []) {
+            seenChunks.add(`${c.chunkX},${c.chunkY},${c.chunkZ}`);
+          }
+        }
+        return seenChunks.has('64,0,2') && seenChunks.has('65,0,2');
+      },
+      { timeout: 3000 },
+    )
+    .toBe(true);
+
+  // Target the notified neighbour chunk (65, 0, 2) directly without guessing or full-region fanout.
+  const neighbourRes = await worker.fetch(`${root}/edits/65/0/2?since=0`);
+  expect(neighbourRes.status).toBe(200);
+  const neighbourJson = (await neighbourRes.json()) as { ops: { entityId: string }[] };
+  expect(neighbourJson.ops.map((o) => o.entityId)).toEqual(['adj-wall-1']);
+
+  // Region delta read also retrieves both changed chunks in one bounded call.
+  const regionDeltaRes = await worker.fetch(`${root}/edits/region/1/0?since=0`);
+  expect(regionDeltaRes.status).toBe(200);
+  const regionDeltaJson = (await regionDeltaRes.json()) as {
+    chunks: { chunkX: number; chunkY: number; chunkZ: number }[];
+    ops: { entityId: string }[];
+    hasMore: boolean;
+  };
+  expect(regionDeltaJson.hasMore).toBe(false);
+  expect(regionDeltaJson.chunks).toEqual([
+    { chunkX: 64, chunkY: 0, chunkZ: 2 },
+    { chunkX: 65, chunkY: 0, chunkZ: 2 },
+  ]);
+  expect(regionDeltaJson.ops.map((o) => o.entityId)).toEqual(['adj-dig-1', 'adj-wall-1']);
 });
 
 it('commits sequential signed marking stamps in 1 D1 trip each with Server-Timing and pushes region_changed', async () => {
