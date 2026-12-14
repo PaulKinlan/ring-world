@@ -733,6 +733,11 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(forcedIdx).toBeGreaterThan(captionYieldIdx);
     expect(PHOTO_MODE_HUD_CSS).not.toContain('!important');
     expect(PHOTO_MODE_HUD_CSS).toContain('.aw-toast.aw-show');
+    expect(PHOTO_MODE_HUD_CSS).toContain(
+      '.aw-photo-overlay:has(.aw-photo-drawer:not([hidden])) {\n  z-index: var(--aw-z-hud-popover, 50);',
+    );
+    expect(PHOTO_MODE_HUD_CSS).toContain('@media (max-width: 600px), (pointer: coarse)');
+    expect(PHOTO_MODE_HUD_CSS).toContain('min-height: 44px;');
   });
 
   it('runs exportPhotoPostcard decorators before captioning with error isolation, filename sanitization, and cleanup (#5019)', async () => {

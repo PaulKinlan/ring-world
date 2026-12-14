@@ -33,6 +33,7 @@ import {
   type PumpBasinStorage,
   storageKeyForPumpBasin,
 } from './types.ts';
+import { mountPumpBasinUi, PUMP_BASIN_STYLE_ID } from './ui.ts';
 
 function protoSpec(): RingSpec {
   const base = ringSpecFromName(
@@ -265,5 +266,81 @@ describe('web pump-basin integration (#5988)', () => {
     handle.stop();
     detachSimPort();
     renderCh.port2.close();
+  });
+
+  it('starts collapsed and includes popover z-index, 44px coarse targets, reduced-motion, and forced-colors CSS (#6082)', () => {
+    const byId = new Map<string, Record<string, unknown>>();
+    const makeEl = (tag: string): Record<string, unknown> => {
+      const children: Record<string, unknown>[] = [];
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        type: '',
+        dataset: {},
+        classList: {
+          add: (...c: string[]) => {
+            for (const x of c) classes.add(x);
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v);
+          if (k === 'id') {
+            el.id = v;
+            byId.set(v, el);
+          }
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: () => {},
+        appendChild: (c: Record<string, unknown>) => {
+          children.push(c);
+          const id = c.id as string | undefined;
+          if (id) byId.set(id, c);
+          return c;
+        },
+        append: (...cs: Record<string, unknown>[]) => {
+          for (const c of cs) {
+            children.push(c);
+            const id = c.id as string | undefined;
+            if (id) byId.set(id, c);
+          }
+        },
+        remove: () => {},
+        children,
+      };
+      return el;
+    };
+    const fakeDoc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      documentElement: makeEl('html'),
+      getElementById: (id: string) => byId.get(id) ?? null,
+      createElement: (tag: string) => makeEl(tag),
+      querySelector: () => null,
+    } as unknown as Document;
+
+    const ui = mountPumpBasinUi(fakeDoc, {
+      onWorkStep: () => {},
+      onOverlook: () => {},
+      onWaypoint: () => {},
+    });
+    const details = (fakeDoc.body as unknown as { children: Array<{ open?: boolean }> })
+      .children[0];
+    expect(details?.open).toBe(false);
+    const styleEl = byId.get(PUMP_BASIN_STYLE_ID) as { textContent?: string } | undefined;
+    const css = styleEl?.textContent ?? '';
+    expect(css).toContain('.aw-pump-basin[open]{z-index:var(--aw-z-hud-popover, 50)}');
+    expect(css).toContain('@media (max-width:640px),(pointer:coarse)');
+    expect(css).toContain('min-height:44px');
+    expect(css).toContain('@media (prefers-reduced-motion:reduce)');
+    expect(css).toContain('@media (forced-colors:active)');
+    ui.destroy();
   });
 });

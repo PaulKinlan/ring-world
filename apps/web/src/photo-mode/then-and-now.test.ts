@@ -259,6 +259,10 @@ describe('photo-mode Then and Now viewpoints & alignment (#5984)', () => {
   it('saves viewpoints cleanly, keeps comparator inert when unused, supports touch/arrow/toggle/Escape & reload persistence, and leaks zero releases or listeners', async () => {
     expect(PHOTO_COMPARE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(PHOTO_COMPARE_CSS).toContain('@media (forced-colors: active)');
+    expect(PHOTO_COMPARE_CSS).toContain('@media (max-width: 600px), (pointer: coarse)');
+    expect(PHOTO_COMPARE_CSS).toContain('.aw-tan-handle.aw-tan-handle');
+    expect(PHOTO_COMPARE_CSS).toContain('.aw-tan-btn.aw-tan-btn');
+    expect(PHOTO_COMPARE_CSS).toContain('min-height: 44px;');
     expect(PHOTO_COMPARE_CSS).not.toContain('!important');
 
     const { spec: specA } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
