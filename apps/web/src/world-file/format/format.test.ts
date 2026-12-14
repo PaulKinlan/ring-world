@@ -13,7 +13,7 @@ import {
 import { WorldFileError } from './errors.ts';
 import { exportWorld, recordRing } from './export.ts';
 import { frame, jsonFrame, recordFrame } from './frames.ts';
-import { importWorld, readWorldFile } from './import.ts';
+import { importWorld, readWorldFile, WorldRecoveryError } from './import.ts';
 import {
   FRAME_END,
   FRAME_HEADER,
@@ -593,6 +593,32 @@ describe('versions', () => {
 });
 
 describe('writing fails part-way', () => {
+  it.each(['throw', 'ignore'])(
+    'detects rollback writes that %s and retains a retry',
+    async (failure) => {
+      const target = world({ 'arcward:building:mine': '{"ringKey":"mine"}' });
+      const before = target.local.snapshot();
+      const set = target.local.setItem;
+      target.local.setItem = (k, v) => {
+        if (k === 'arcward.options.v1') throw new Error('quota');
+        if (k !== 'arcward:building:mine') return set(k, v);
+        if (failure === 'throw') throw new Error('still full');
+      };
+      const result = importWorld(exportWorld({ registry: world(MINE).registry }), {
+        mode: 'replace',
+        registry: target.registry,
+      });
+      await expect(result).rejects.toMatchObject({ code: 'recovery-failed' });
+      expect(target.local.snapshot()).not.toBe(before);
+      const error = await result.catch((e: unknown) => e);
+      if (!(error instanceof WorldRecoveryError)) throw new Error('missing recovery');
+      expect(await error.retry()).toBe(false);
+      target.local.setItem = set;
+      expect(await error.retry()).toBe(true);
+      expect(target.local.snapshot()).toBe(before);
+    },
+  );
+
   it('puts back the stores already written', async () => {
     const file = await bytesOf(exportWorld({ registry: world(MINE).registry }));
     const target = world({
