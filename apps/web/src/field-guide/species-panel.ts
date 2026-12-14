@@ -118,6 +118,10 @@ export const FIELD_GUIDE_SPECIES_CSS = `
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-fg-sp-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .aw-fg-stage,
   .aw-fg-dossier,
   .aw-fg-species-cue {
@@ -151,7 +155,7 @@ function createSvgNode(
 }
 
 /** Builds a clean procedural naturalist SVG illustration from real `@arcward/worldgen` morphology. */
-export function renderSpeciesIllustrationSvg(
+function renderSpeciesIllustrationSvg(
   doc: Document,
   profile: NaturalistSpeciesProfile,
   entry: SpeciesEvidenceEntry | null,
@@ -317,7 +321,7 @@ export function renderSpeciesIllustrationSvg(
   return svg;
 }
 
-export interface SpeciesPanelRenderOptions {
+interface SpeciesPanelRenderOptions {
   readonly doc: Document;
   readonly container: HTMLElement;
   readonly state: SpeciesEvidenceState;

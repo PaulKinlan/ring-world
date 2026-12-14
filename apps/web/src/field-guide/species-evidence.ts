@@ -170,7 +170,7 @@ function applySeasonUpdate(
   return { ...entry, firstSeason, observedSeasons };
 }
 
-export interface CallObservationInput {
+interface CallObservationInput {
   readonly ringKey?: string | null;
   readonly kind: string;
   readonly direction?: string | null;
@@ -273,7 +273,7 @@ export function recordSpeciesCallObservation(
   return { ...commitEntry(state, entry, matched), recentCallDedupKeys, unresolvedCallLead: null };
 }
 
-export interface BehaviorSightingInput {
+interface BehaviorSightingInput {
   readonly ringKey?: string | null;
   readonly speciesId?: number | null;
   readonly speciesKey?: string | null;
@@ -378,7 +378,7 @@ export function recordSpeciesBehaviorObservation(
   return commitEntry(state, entry, matched);
 }
 
-export interface PhotoObservationInput {
+interface PhotoObservationInput {
   readonly photoId: string;
   readonly camera: PhotoFramingCameraInput;
   readonly candidates: readonly PhotoFramingSubjectInput[];

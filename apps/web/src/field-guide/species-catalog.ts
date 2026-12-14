@@ -26,8 +26,6 @@ export const DEFAULT_SPECIES_PHOTO_RANGE_M = 240;
 export const DEFAULT_SPECIES_PHOTO_FOV_DEG = (1.2 * 180) / Math.PI;
 export const DEFAULT_CALL_DEDUP_WINDOW_MS = 2_000;
 
-export type SpeciesEvidenceStage = 'heard' | 'seen' | 'observed-feeding' | 'seasonal-return';
-
 export interface CanonicalRingIdentity {
   readonly ringKey: string;
   readonly ringName: string;
@@ -150,7 +148,7 @@ export interface SpeciesEvidenceEntry {
   readonly updatedAtMs: number;
 }
 
-export interface UnresolvedAcousticLead {
+interface UnresolvedAcousticLead {
   readonly caption: string;
   readonly kind: string;
   readonly direction: string;
@@ -207,7 +205,7 @@ export function seasonQuarterFromPhaseDeg(deg: number): FaunaSeasonQuarter {
   return 'winter-refuge';
 }
 
-export function seasonQuarterFromFraction(frac: number): FaunaSeasonQuarter {
+function seasonQuarterFromFraction(frac: number): FaunaSeasonQuarter {
   return seasonQuarterFromPhaseDeg(floorMod(frac, 1) * 360);
 }
 

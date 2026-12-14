@@ -340,7 +340,7 @@ export function saveSpeciesEvidenceStore(
   }
 }
 
-export interface FieldGuideNaturalistLinkSummary {
+interface FieldGuideNaturalistLinkSummary {
   readonly entries: readonly SpeciesEvidenceEntry[];
   readonly totalObservedSpecies: number;
   readonly completedSpeciesCount: number;

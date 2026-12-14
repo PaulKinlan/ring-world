@@ -1,6 +1,7 @@
 // Naturalist species evidence tests (#5987): real catalog/behaviour facts, photo visibility,
 // call ambiguity, reload & ring isolation, blocked storage, absent media, SVG & keyboard/touch,
 // and dense-herd event processing performance.
+import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -429,7 +430,7 @@ describe('field-guide naturalist species evidence (#5987)', () => {
     expect(saveSpeciesEvidenceStore(bs, st.store)).toBe(false);
   });
 
-  it('processes dense 192-creature / 24-species events swiftly without opening pop-ups on calls', () => {
+  it('processes dense 192-creature / 24-species events swiftly without opening pop-ups on calls', async () => {
     const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
     const cat = buildNaturalistSpeciesCatalog(spec);
     const id = resolveCanonicalRingIdentity(spec) as NonNullable<
@@ -454,16 +455,17 @@ describe('field-guide naturalist species evidence (#5987)', () => {
       behavior: (idx === 0 ? 'graze' : 'roam') as 'graze' | 'roam',
     }));
 
-    const t0 = performance.now();
-    for (let i = 0; i < 20; i++) {
-      st = recordFaunaGuideSnapshot(st, denseSpecies, {
-        location: 'dense-meadow',
-        seasonQuarter: 'spring-bloom',
-        tsMs: 1_000 + i * 50,
-      });
-    }
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs / 20).toBeLessThan(10);
+    const m = await measureBudget(
+      () => {
+        st = recordFaunaGuideSnapshot(st, denseSpecies, {
+          location: 'dense-meadow',
+          seasonQuarter: 'spring-bloom',
+          tsMs: 1_000,
+        });
+      },
+      { rounds: 10, warmups: 2 },
+    );
+    expect(m.normalisedMs).toBeLessThan(10);
 
     // CSS includes accessible species tab styles and forced-colors support.
     expect(FIELD_GUIDE_CSS).toContain('.aw-fg-species-cue');

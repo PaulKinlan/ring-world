@@ -41,7 +41,7 @@ export type PhotoVisibilityReason =
   | 'off-camera'
   | 'occluded';
 
-export interface PhotoVisibilityResult {
+interface PhotoVisibilityResult {
   readonly visible: boolean;
   readonly reason: PhotoVisibilityReason;
   readonly distanceM: number;
