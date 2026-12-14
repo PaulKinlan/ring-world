@@ -75,6 +75,7 @@ import {
   syncPostOverlayContextForPass,
 } from './hifi-hooks.ts';
 import { HifiTargets } from './hifi-targets.ts';
+import type { MicroEcologyPassControl } from './micro-ecology-director.ts';
 import {
   createInitialFrameContext,
   type NextGenFrameContext,
@@ -1014,12 +1015,16 @@ export class Renderer {
           }
           if (p.order === PASS_ORDER.prepass && prepassCanEncode(ctx)) {
             for (let j = 0; j < passes.length; j++) {
-              const pp = passes[j] as FrameHookPass;
-              if (pp === p || !pp.preparePrepass) continue;
+              const pp = passes[j] as FrameHookPass & MicroEcologyPassControl;
+              const ecologyDepth = pp.prepass && pp.setSerenityGain;
+              if (pp === p || (!pp.preparePrepass && !ecologyDepth)) continue;
               if (activeGate && !activeGate.shouldEncode(pp)) continue;
               timer.beginSegment(j);
               try {
-                pp.preparePrepass(ctx);
+                // Apply this frame's gain before flocks write depth, not only at colour
+                // time: a newly silent flock must not occlude the sky (#5837).
+                if (ecologyDepth) this.#ecology.allow(pp);
+                pp.preparePrepass?.(ctx);
               } catch (e) {
                 coalescer.abandon();
                 timer.abort();
