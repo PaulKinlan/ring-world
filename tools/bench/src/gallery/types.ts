@@ -8,7 +8,15 @@ export type GalleryWorldGeneratorId =
   | 'ring-v1'
   | 'oneill-habitat-v1'
   | 'oneill-banded-v1'
-  | 'topopolis-v1';
+  | 'topopolis-v1'
+  | 'archipelago-v1'
+  | 'cloud-forest-v1'
+  | 'terraced-garden-v1'
+  | 'redwood-calderas-v1'
+  | 'bioluminescent-fjords-v1'
+  | 'volcanic-caldera-v1'
+  | 'obsidian-steppes-v1'
+  | 'basalt-columns-v1';
 
 export type GalleryLightKind = 'squares' | 'orbital' | 'artificial';
 export type GalleryRingEnds = 'rim' | 'caps';
