@@ -57,8 +57,8 @@ fn csResolveSeed(
     seedCol = seedSanitize(resolved.rgb);
   }
   // 2x2 averages via 2 register shuffles (all lanes participate uniformly; no early return).
-  var q = (seedCol + subgroupShuffleXor(seedCol, 1u)) * 0.5;
-  q = (q + subgroupShuffleXor(q, 8u)) * 0.5;
+  var q = seedCol + subgroupShuffleXor(seedCol, 1u);
+  q = (q + subgroupShuffleXor(q, 8u)) * 0.25;
 
   // 4x4 Karis-weighted cell reduction via 2 vec4 register shuffles:
   // lanes 0 and 4 in each 32-lane half hold the left and right 4x4 cell totals.

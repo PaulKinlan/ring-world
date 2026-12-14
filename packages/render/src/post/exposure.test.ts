@@ -10,6 +10,7 @@ import {
   DEFAULT_MIN_EXPOSURE_LOG2,
   EXPOSURE_HISTOGRAM_WGSL,
   EXPOSURE_REDUCE_WGSL,
+  ExposureStage,
   exposureRangeForRing,
   HISTOGRAM_BINS,
   HISTOGRAM_WORKGROUP_X,
@@ -407,5 +408,57 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
       expect(duplicates).toBe(0);
       expect(covered).toBe(sampleW * sampleH);
     }
+  });
+
+  it('deduplicates unchanged ExposureStage uniform uploads (#6261)', () => {
+    let writeCount = 0;
+    const device = {
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer(buf: { label?: string }) {
+          if (buf !== undefined) writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const stage = new ExposureStage(device);
+    const writesAtInit = writeCount;
+    const baseOpts = {
+      frameUniforms: {} as GPUBuffer,
+      sceneView: {} as GPUTextureView,
+      width: 1920,
+      height: 1080,
+      stride: 32,
+      dtS: 0.016,
+      starAngularRadiusRad: 0,
+      range: { minLog2Lum: -8, maxLog2Lum: 8, minExposure: 0.01, maxExposure: 10 },
+    };
+
+    stage.prepare(baseOpts);
+    expect(stage.lastUploadedBytes).toBe(80);
+    expect(writeCount).toBe(writesAtInit + 1);
+
+    // Second frame clears #needsReset (p[15]: 1 -> 0), uploading once more.
+    stage.prepare(baseOpts);
+    expect(stage.lastUploadedBytes).toBe(80);
+    expect(writeCount).toBe(writesAtInit + 2);
+
+    // Steady-state identical frame skips redundant writeBuffer.
+    stage.prepare(baseOpts);
+    expect(stage.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(writesAtInit + 2);
+
+    // Changing dtS triggers an upload again.
+    stage.prepare({ ...baseOpts, dtS: 0.032 });
+    expect(stage.lastUploadedBytes).toBe(80);
+    expect(writeCount).toBe(writesAtInit + 3);
+
+    stage.destroy();
+    expect(stage.lastUploadedBytes).toBe(0);
   });
 });

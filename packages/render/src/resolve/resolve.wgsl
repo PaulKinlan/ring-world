@@ -272,6 +272,7 @@ fn resolvePrepare(
   // reset or off-screen skips reading and clamping history (plus sqrt variance) altogether.
   let wMax = max(mix(params.tune.y, params.mode.w, moving) - 1.0, 1.0);
   let wStore = max(params.tune.y - 1.0, 1.0);
+  let spread = hi - lo;
   var hist = centre;
   var weight = 0.0;
   let resetHistory = select(params.mode.x >= 0.5, R_NEED_RESET, R_USE_SPEC);
@@ -286,7 +287,6 @@ fn resolvePrepare(
       let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
       h = textureLoad(historyTex, histCoord, 0);
     } else {
-      let spread = hi - lo;
       let flatCutoff = max(hf(0.08), hf(0.06) * centre.x);
       if (isSky || max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
         h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
@@ -325,7 +325,6 @@ fn resolvePrepare(
   let result = mix(hist, centre, alpha);
   let trust = hf(min(weight, 1.0));
   let fromSample = alphaSample * trust;
-  let spread = hi - lo;
   return ResolveStep(
     result,
     alpha,
@@ -398,6 +397,8 @@ fn resolveFinish(
   var soft = centre;
   if (step.needSoft) {
     if (R_LOW_QUALITY) {
+      soft = m1;
+    } else if (R_USE_SPEC && R_SCALE_ONE) {
       soft = m1;
     } else {
       soft = toWorkFast(

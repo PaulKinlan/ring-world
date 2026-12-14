@@ -636,6 +636,8 @@ export class ExposureStage {
   readonly #device: GPUDevice;
   readonly #paramsBuffer: GPUBuffer;
   readonly #paramsData = new Float32Array(EXPOSURE_PARAMS_FLOATS);
+  readonly #paramsWritten = new Float32Array(EXPOSURE_PARAMS_FLOATS).fill(Number.NaN);
+  #lastUploadedBytes = 0;
   readonly #histLayout: GPUBindGroupLayout;
   readonly #histPipeline: GPUComputePipeline;
   readonly #reducePipeline: GPUComputePipeline;
@@ -768,6 +770,11 @@ export class ExposureStage {
     return this.#usingSubgroupReduce;
   }
 
+  /** Uniform bytes uploaded to the GPU on the most recent `prepare()` call (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
   /** Requests the next reduction step to snap straight to the metered target exposure. */
   reset(): void {
     this.#needsReset = true;
@@ -847,13 +854,27 @@ export class ExposureStage {
     p[18] = 1 / width;
     p[19] = 1 / height;
 
-    this.#device.queue.writeBuffer(
-      this.#paramsBuffer,
-      0,
-      p.buffer,
-      p.byteOffset,
-      EXPOSURE_PARAMS_BYTES,
-    );
+    const w = this.#paramsWritten;
+    let dirty = false;
+    for (let i = 0; i < EXPOSURE_PARAMS_FLOATS; i++) {
+      if (w[i] !== p[i]) {
+        dirty = true;
+        break;
+      }
+    }
+    if (dirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        p.buffer,
+        p.byteOffset,
+        EXPOSURE_PARAMS_BYTES,
+      );
+      for (let i = 0; i < EXPOSURE_PARAMS_FLOATS; i++) w[i] = p[i] as number;
+      this.#lastUploadedBytes = EXPOSURE_PARAMS_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
 
     let cached = this.#histBindGroups.get(opts.sceneView);
     if (!cached || cached.frame !== opts.frameUniforms) {
@@ -918,6 +939,8 @@ export class ExposureStage {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#paramsWritten.fill(Number.NaN);
+    this.#lastUploadedBytes = 0;
     safeDestroy(this.#paramsBuffer);
     safeDestroy(this.histogramBuffer);
     safeDestroy(this.histogramSnapshotBuffer);

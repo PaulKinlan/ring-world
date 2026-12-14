@@ -17,13 +17,11 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
     invInSize = 1.0 / inSize;
   }
   let expNow = max(frame.exposure.x, 1e-6);
-  let invExp = 1.0 / expNow;
   let expInvKnee = expNow * INV_TONE_KNEE;
 
-  let uv = (vec2<f32>(outCoord) + 0.5) * invOutSize;
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;
   let inPos = select(
-    uv * inSize + jitterPx,
+    (vec2<f32>(outCoord) + 0.5) * invOutSize * inSize + jitterPx,
     vec2<f32>(outCoord) + 0.5 + jitterPx,
     R_USE_SPEC && R_SCALE_ONE,
   );
@@ -33,27 +31,21 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   let xp = min(texel.x + 1, inDim.x - 1);
   let ym = max(texel.y - 1, 0);
   let yp = min(texel.y + 1, inDim.y - 1);
-  let pL = vec2<i32>(xm, texel.y);
-  let pR = vec2<i32>(xp, texel.y);
-  let pU = vec2<i32>(texel.x, ym);
-  let pD = vec2<i32>(texel.x, yp);
 
   // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
   // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
   // Drop diagonal taps to a 5-tap '+' cross under R_LOW_QUALITY.
   let rawC = textureLoad(sceneColor, texel, 0).rgb;
-  let rawL = textureLoad(sceneColor, pL, 0).rgb;
-  let rawR = textureLoad(sceneColor, pR, 0).rgb;
-  let rawU = textureLoad(sceneColor, pU, 0).rgb;
-  let rawD = textureLoad(sceneColor, pD, 0).rgb;
+  let rawL = textureLoad(sceneColor, vec2<i32>(xm, texel.y), 0).rgb;
+  let rawR = textureLoad(sceneColor, vec2<i32>(xp, texel.y), 0).rgb;
+  let rawU = textureLoad(sceneColor, vec2<i32>(texel.x, ym), 0).rgb;
+  let rawD = textureLoad(sceneColor, vec2<i32>(texel.x, yp), 0).rgb;
   var rawD0 = vec3<f32>(0.0);
   var rawD1 = vec3<f32>(0.0);
   if (!R_LOW_QUALITY) {
     let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
-    let pD0 = select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip);
-    let pD1 = select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip);
-    rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
-    rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
+    rawD0 = textureLoad(sceneColor, select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip), 0).rgb;
+    rawD1 = textureLoad(sceneColor, select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip), 0).rgb;
   }
 
   // Single-instruction hardware 2x2 reversed-Z depth gather around `inPos` (replaces 5
@@ -113,6 +105,8 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
     inFront = was.z > 0.5;
   }
 
+  let uv = (vec2<f32>(outCoord) + 0.5) * invOutSize;
+  let invExp = 1.0 / expNow;
   return resolveFinish(
     outCoord,
     outSize,

@@ -1190,4 +1190,86 @@ describe('PostPass contract and hook ordering', () => {
     ]);
     pass.destroy();
   });
+
+  it('disables star-disc exclusion in csHistogram for artificial-lit closed cylinders (#6261)', async () => {
+    const expWrites: Float32Array[] = [];
+    const dev = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createBuffer: (desc: { label?: string }) => ({ label: desc.label ?? '', destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer(
+          buf: { label?: string },
+          _offset: number,
+          data: ArrayBufferLike | ArrayBufferView,
+          byteOffset = 0,
+          byteLength?: number,
+        ) {
+          if (buf?.label === 'post.exposure.params') {
+            const view = ArrayBuffer.isView(data)
+              ? new Float32Array(
+                  data.buffer,
+                  data.byteOffset + byteOffset,
+                  (byteLength ?? data.byteLength) / 4,
+                )
+              : new Float32Array(data, byteOffset, (byteLength ?? data.byteLength) / 4);
+            expWrites.push(new Float32Array(view));
+          }
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createPostPass();
+    const baseSpec = skyPresetById('tuned').spec;
+    const artificialCylinder = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      light: { kind: 'artificial' as const, artificial: { dayLengthS: 3600, phase: 0, condition: 1 } },
+    };
+    await pass.init(dev, artificialCylinder as never);
+
+    const enc = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        dispatchWorkgroupsIndirect() {},
+        end() {},
+      }),
+      beginRenderPass: () => ({
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    expect(
+      pass.encodePost({
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        sourceView: {} as GPUTextureView,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        outputView: {} as GPUTextureView,
+        outputTexture: { width: 1920, height: 1080 } as unknown as GPUTexture,
+        outputFormat: 'bgra8unorm',
+        quality: 'low',
+        frameIndex: 0,
+        dtS: 0.016,
+      }),
+    ).toBe(true);
+
+    // starExclusionCos > 1.5 cleanly disables wgCheckStar ray testing for artificial lighting.
+    expect(expWrites.at(-1)?.[16]).toBe(2);
+    pass.destroy();
+  });
 });

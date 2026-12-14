@@ -245,24 +245,28 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
   var co = acesFitted(c);
 
   // Display-linear lift / gamma / gain grade (identity bypass when lift=0 and gain=1).
-  let lift = params.liftGrain.xyz;
-  let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
-  let hasLiftGain = any(abs(gain - vec3<f32>(1.0)) > vec3<f32>(1e-5)) || any(abs(lift) > vec3<f32>(1e-5));
-  if ((TM_USE_SPEC && TM_HAS_LIFT_GAIN) || (!TM_USE_SPEC && hasLiftGain)) {
-    let liftH = tvec3(clamp(lift, vec3<f32>(-16.0), vec3<f32>(16.0)));
-    let gainMinusLiftH = tvec3(clamp(gain - lift, vec3<f32>(-16.0), vec3<f32>(16.0)));
-    co = clamp(fma(co, gainMinusLiftH, liftH), tvec3(tf16(0.0)), tvec3(tf16(1.0)));
+  if (!TM_USE_SPEC || TM_HAS_LIFT_GAIN) {
+    let lift = params.liftGrain.xyz;
+    let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
+    let hasLiftGain = any(abs(gain - vec3<f32>(1.0)) > vec3<f32>(1e-5)) || any(abs(lift) > vec3<f32>(1e-5));
+    if (TM_USE_SPEC || hasLiftGain) {
+      let liftH = tvec3(clamp(lift, vec3<f32>(-16.0), vec3<f32>(16.0)));
+      let gainMinusLiftH = tvec3(clamp(gain - lift, vec3<f32>(-16.0), vec3<f32>(16.0)));
+      co = clamp(fma(co, gainMinusLiftH, liftH), tvec3(tf16(0.0)), tvec3(tf16(1.0)));
+    }
   }
-  let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
-  let hasGamma = any(abs(gamma - vec3<f32>(1.0)) > vec3<f32>(1e-4));
-  if ((TM_USE_SPEC && TM_HAS_GAMMA) || (!TM_USE_SPEC && hasGamma)) {
-    let c = vec3<f32>(co);
-    let invGamma = vec3<f32>(1.0) / gamma;
-    co = tvec3(select(
-      vec3<f32>(0.0),
-      exp2(log2(max(c, vec3<f32>(1e-7))) * invGamma),
-      c > vec3<f32>(0.0),
-    ));
+  if (!TM_USE_SPEC || TM_HAS_GAMMA) {
+    let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
+    let hasGamma = any(abs(gamma - vec3<f32>(1.0)) > vec3<f32>(1e-4));
+    if (TM_USE_SPEC || hasGamma) {
+      let c = vec3<f32>(co);
+      let invGamma = vec3<f32>(1.0) / gamma;
+      co = tvec3(select(
+        vec3<f32>(0.0),
+        exp2(log2(max(c, vec3<f32>(1e-7))) * invGamma),
+        c > vec3<f32>(0.0),
+      ));
+    }
   }
 
   // Post-ACES values are bounded in [0, 1]; stay in tf16/tvec3 for dual-issue FP16 throughput on Apple Metal 3.

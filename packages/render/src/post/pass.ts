@@ -535,7 +535,8 @@ export class PostPass implements FrameHookPass {
         eo.height = opts.sourceHeight;
         eo.stride = histogramStrideForQuality(opts.quality, opts.sourceWidth, opts.sourceHeight);
         eo.dtS = dtS;
-        eo.starAngularRadiusRad = this.#ring?.star?.angularRadiusRad ?? 0;
+        eo.starAngularRadiusRad =
+          this.#ring?.light?.kind === 'artificial' ? 0 : (this.#ring?.star?.angularRadiusRad ?? 0);
         eo.range = this.#range;
         eo.config = this.#exposureConfig;
         exposure.prepare(eo);

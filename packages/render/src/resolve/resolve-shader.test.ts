@@ -3,6 +3,8 @@ import {
   RESOLVE_COMPUTE_F16_WGSL,
   RESOLVE_COMPUTE_WGSL,
   RESOLVE_F16_WGSL,
+  RESOLVE_SEED_F16_WGSL,
+  RESOLVE_SEED_WGSL,
   RESOLVE_WGSL,
 } from './pass.ts';
 
@@ -84,6 +86,15 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       expect(src).toContain(
         'alpha - fromSample > hf(0.03) && max(spread.x, max(spread.y, spread.z)) >= hf(0.02)',
       );
+      expect(src).toContain('else if (R_USE_SPEC && R_SCALE_ONE) {\n      soft = m1;');
+      const reprojectIdx = csBody.indexOf('reprojectFromMatrices(nearUv, nearDepth)');
+      const uvIdx = csBody.indexOf('let uv = (vec2<f32>(outCoord) + 0.5) * invOutSize;');
+      const invExpIdx = csBody.indexOf('let invExp = 1.0 / expNow;');
+      expect(uvIdx).toBeGreaterThan(reprojectIdx);
+      expect(invExpIdx).toBeGreaterThan(reprojectIdx);
+    }
+    for (const seed of [RESOLVE_SEED_WGSL, RESOLVE_SEED_F16_WGSL]) {
+      expect(seed).toContain('q = (q + subgroupShuffleXor(q, 8u)) * 0.25;');
     }
   });
 });
