@@ -1,7 +1,7 @@
 // Zero-import WAT/WASM runtime and typed-memory hooks for `sim/transit` station scanning
 // and compressed-ride kinematics (`transit-kernel.wat`, <= 4,096 B, zero steady-state allocs).
 import { LOOK_PITCH_LIMIT_RAD, type RingPos, type RingSpec } from '@arcward/core';
-import { STANDARD_GRAVITY_MPS2 } from '../../player/capsule.ts';
+import { transitSpinOmegaRadS as computeSpinOmega } from '../physics.ts';
 import { TRANSIT_DEFAULT_EYE_HEIGHT_M, type TransitStation } from '../types.ts';
 import { TRANSIT_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -199,17 +199,6 @@ function isPosWasmSafe(pos: RingPos | null | undefined): pos is RingPos {
     h >= -MAX_SAFE_RING_COORD &&
     h <= MAX_SAFE_RING_COORD
   );
-}
-
-function computeSpinOmega(ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>): number {
-  if (!Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
-  if (Number.isFinite(ring.spinMps) && ring.spinMps > 0) {
-    const o = ring.spinMps / ring.radiusM;
-    return Number.isFinite(o) ? o : 0;
-  }
-  const g = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
-  const o = Math.sqrt((g * STANDARD_GRAVITY_MPS2) / ring.radiusM);
-  return Number.isFinite(o) ? o : 0;
 }
 
 /**

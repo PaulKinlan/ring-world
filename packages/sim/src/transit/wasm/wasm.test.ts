@@ -7,7 +7,7 @@ import { CIRC_QUANTUM_M, deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/c
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createWorld, setRing } from '../../core/world.ts';
+import { createWorld, setRing, setSpin } from '../../core/world.ts';
 import {
   sampleCompressedRidePose,
   sampleCompressedRidePoseTs,
@@ -318,14 +318,21 @@ describe('sim/transit WAT/WASM spatial scan & kinematics kernel', () => {
       const rideRes = startTransitRide(w, 'surf-near', 'rim-near', { requireDiscovered: false });
       for (let t = 0; t < 10; t++) stepTransit(w, 0.5);
       const after = getTransitState(w);
+      const effG = after?.ride.effectiveG ?? 0;
+      const physSpeed = after?.ride.physicalSpeedMps ?? 0;
+      // Changing spin must reach both the compiled kernel and its TS fallback mid-ride.
+      setSpin(w, 0);
+      stepTransit(w, 0.1);
+      expect(getTransitState(w)?.ride.effectiveG).toBe(0);
+      expect(w.spin.effectiveG).toBe(0);
       return {
         unlocked,
         nearest: snap?.nearestStation?.id ?? null,
         nearestDist: snap?.nearestDistanceM ?? 0,
         discovered: snap?.discoveredIds ?? [],
         rideOk: rideRes.ok,
-        effG: after?.ride.effectiveG ?? 0,
-        physSpeed: after?.ride.physicalSpeedMps ?? 0,
+        effG,
+        physSpeed,
         viewPos: { ...w.view.pos },
         yaw: w.view.yaw,
         pitch: w.view.pitch,
