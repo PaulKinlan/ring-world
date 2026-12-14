@@ -3,7 +3,7 @@
 import type { RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 
-export const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
+const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
 export const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';
 export const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
 export const NEXT_PROMPT_TIMEOUT_MS = 12_000;
@@ -14,7 +14,7 @@ export const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([
   'waypoints',
 ]);
 
-export const DISCOVERY_GOALS_CSS = `
+const DISCOVERY_GOALS_CSS = `
 details.aw-tooldock-discovery {
   border: 1px solid rgba(147, 229, 255, 0.24);
   border-radius: 0.55em;

@@ -4,8 +4,8 @@ import type { LoreJourneyClueSummary } from './types.ts';
 
 export const LORE_CLUE_HOST_CLASS = 'aw-lore-clue';
 export const LORE_CLUE_STYLE_ID = 'aw-lore-clue-style';
-export const LORE_WHISPER_STYLE_ATTR = 'data-aw-lore-whisper-style';
-export const LORE_WHISPER_CSS = `
+const LORE_WHISPER_STYLE_ATTR = 'data-aw-lore-whisper-style';
+const LORE_WHISPER_CSS = `
 .aw-lore-whisper {
   position: fixed;
   bottom: 64px;
@@ -212,7 +212,7 @@ body:has(.aw-ui.aw-clean) .${LORE_CLUE_HOST_CLASS} {
 
 const clueStyleRefs = new WeakMap<Document, number>();
 
-export interface LoreClueUiHandlers {
+interface LoreClueUiHandlers {
   readonly onNoteInJournal: () => void;
   readonly onOpenJournal: () => void;
   readonly onSetWaypoint: () => void;
@@ -220,7 +220,7 @@ export interface LoreClueUiHandlers {
   readonly onDismiss: () => void;
 }
 
-export interface LoreClueUiHandle {
+interface LoreClueUiHandle {
   render(clue: LoreJourneyClueSummary, canWaypoint: boolean): void;
   hide(): void;
   readonly visible: boolean;
@@ -469,7 +469,7 @@ export function mountLoreClueUi(
   };
 }
 
-export interface LoreWhisperPillHandle {
+interface LoreWhisperPillHandle {
   show(text: string): void;
   hide(): void;
   remove(): void;

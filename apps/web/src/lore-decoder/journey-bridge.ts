@@ -31,7 +31,7 @@ import {
   type LoreJourneyClueSummary,
 } from './types.ts';
 
-export interface LoreJourneyBridgeDeps {
+interface LoreJourneyBridgeDeps {
   readonly app: App;
   readonly doc: Document | undefined;
   readonly win: Window | undefined;
@@ -53,7 +53,7 @@ export interface LoreJourneyBridgeDeps {
   readonly dispatchDocEvent: (type: string, detail: unknown) => void;
 }
 
-export interface LoreJourneyBridge {
+interface LoreJourneyBridge {
   onHydrateBegin(): void;
   onHydrateReady(storedClue: LoreJourneyClueSummary | null): void;
   checkClueArrival(pos: RingPos): void;

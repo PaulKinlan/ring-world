@@ -47,7 +47,7 @@ const MAX_CLUE_DIST_M = 4_500;
 /** Minimum separation (metres) from an explicit First Light primary site when different from anchor. */
 const MIN_PRIMARY_SEPARATION_M = 180;
 
-export interface ReachableClueCandidate {
+interface ReachableClueCandidate {
   readonly siteId: string;
   readonly kind: LoreLandmarkKind;
   readonly label: string;
@@ -56,7 +56,7 @@ export interface ReachableClueCandidate {
   readonly priorityTier: number;
 }
 
-export interface ResolvedJourneyClue {
+interface ResolvedJourneyClue {
   readonly clueId: string;
   readonly ringKey: string;
   readonly ringLabel: string;
@@ -78,7 +78,7 @@ export interface ResolvedJourneyClue {
   readonly returnHref: string;
 }
 
-export interface ResolveJourneyClueInput {
+interface ResolveJourneyClueInput {
   readonly spec: RingSpec;
   readonly ctx: RingContext | null | undefined;
   readonly history: RingHistory;
@@ -158,7 +158,7 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
-export function safeJourneyDeltaS(a: RingPos, b: RingPos, circ: number): number {
+function safeJourneyDeltaS(a: RingPos, b: RingPos, circ: number): number {
   try {
     const ds = deltaPosS(a, b, circ);
     if (Number.isFinite(ds)) return ds;

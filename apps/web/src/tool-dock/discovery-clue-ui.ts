@@ -4,7 +4,7 @@ import type { RingSpec } from '@arcward/core';
 import { LORE_OPEN_CLUE_EVENT, type LoreJourneyClueSummary } from '../lore-decoder/types.ts';
 import { closeOpenDialog, dispatchBusEvent, FIRST_LIGHT_NEXT_HOST_CLASS } from './discovery-css.ts';
 
-export interface ClueRowHandlers {
+interface ClueRowHandlers {
   readonly win: Window | undefined;
   readonly doc: Document;
   readonly onSetWaypoint: (clue: LoreJourneyClueSummary) => void;
