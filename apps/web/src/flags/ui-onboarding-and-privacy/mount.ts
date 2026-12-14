@@ -28,6 +28,7 @@ export function apply(app: App) {
   const arrival = takeArrival();
   let stopped = false;
   let teardown: (() => void) | undefined;
+  let historyTeardown: (() => void) | undefined;
 
   mountLazyFlag(
     preloadOnboardingUi,
@@ -47,10 +48,30 @@ export function apply(app: App) {
     },
   );
 
+  mountLazyFlag(
+    () => import('../../exploration-history/shell.ts'),
+    ({ attachExplorationHistoryShell }) => {
+      if (stopped) return;
+      historyTeardown = attachExplorationHistoryShell(app);
+    },
+    {
+      isStopped: () => stopped,
+      onError: (e) => {
+        reportLazyImportError(e, 'flag.apply:exploration-history', {
+          kind: 'flag.apply',
+          flag: 'exploration-history',
+        });
+      },
+    },
+  );
+
   return () => {
     stopped = true;
     const run = teardown;
     teardown = undefined;
     run?.();
+    const stopHistory = historyTeardown;
+    historyTeardown = undefined;
+    stopHistory?.();
   };
 }

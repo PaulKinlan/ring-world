@@ -5,12 +5,41 @@ export const EXPLORATION_HISTORY_CSS = `
 .aw-eh-host {
   position: fixed;
   left: 14px;
-  top: 368px;
-  z-index: 15;
-  font: 500 13px/1.4 system-ui, -apple-system, sans-serif;
+  --aw-eh-fa: 0px;
+  --aw-eh-rf: 0px;
+  top: calc(368px + var(--aw-eh-fa) + var(--aw-eh-rf));
+  z-index: var(--aw-z-hud-pill, 15);
+  font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
 }
+.aw-eh-host:has(dialog.aw-eh-dialog[open]) {
+  z-index: var(--aw-z-hud-popover, 50);
+}
+body:has(.aw-fa-host:not([hidden]), .aw-fa-pill:not([hidden])) .aw-eh-host {
+  --aw-eh-fa: 54px;
+}
+body:has(.aw-rf-dock:not([hidden])) .aw-eh-host {
+  --aw-eh-rf: 48px;
+}
+@media (orientation: portrait) {
+  body:has(.aw-ui.aw-phone) .aw-eh-host {
+    left: 50%;
+    transform: translateX(-50%);
+    top: auto;
+    bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) + 4px));
+  }
+}
+@media (orientation: landscape) {
+  body:has(.aw-ui.aw-phone) .aw-eh-host {
+    top: max(62px, calc(env(safe-area-inset-top, 0px) + 52px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: auto;
+    transform: none;
+  }
+}
+html.aw-clean .aw-eh-host,
+body.aw-clean .aw-eh-host,
 .aw-clean .aw-eh-host,
 body:has(.aw-ui.aw-clean) .aw-eh-host {
   display: none;
@@ -20,14 +49,16 @@ body:has(.aw-ui.aw-clean) .aw-eh-host {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 44px;
-  padding: 8px 14px;
+  min-height: 32px;
+  padding: 6px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(180, 224, 255, 0.42);
-  background: rgba(10, 16, 24, 0.92);
+  border: 1px solid rgba(180, 224, 255, 0.36);
+  background: rgba(10, 16, 26, 0.86);
   color: #edf6ff;
   font: inherit;
   font-weight: 600;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(8px);
   cursor: pointer;
 }
 .aw-eh-trigger:hover,
@@ -42,6 +73,7 @@ dialog.aw-eh-dialog {
   max-height: min(88dvh, calc(100dvh - 20px));
   margin: auto;
   padding: 14px 16px;
+  z-index: var(--aw-z-hud-popover, 50);
   border-radius: 14px;
   border: 1px solid rgba(180, 224, 255, 0.36);
   background: #0a1018;
@@ -216,6 +248,16 @@ dialog.aw-eh-dialog::backdrop {
   margin-top: 6px;
   border-radius: 6px;
   border: 1px solid rgba(180, 224, 255, 0.25);
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .aw-eh-trigger {
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+  .aw-eh-card {
+    min-height: 44px;
+  }
 }
 @media (max-width: 620px) {
   dialog.aw-eh-dialog {

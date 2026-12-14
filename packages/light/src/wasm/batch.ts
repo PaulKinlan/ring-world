@@ -1,12 +1,22 @@
 // SoA batch lighting evaluation across @arcward/light with zero per-point WASM transitions (#1599).
 import type { LightSample, RingSpec } from '@arcward/core';
-import { clamp, floorMod } from '@arcward/detmath';
-import { artificialLightIntoTs, seedHash32 } from '../artificial/artificial.ts';
+import { floorMod } from '@arcward/detmath';
+import { artificialLightIntoTs } from '../artificial/artificial.ts';
 import { TWO_PI } from '../constants.ts';
 import { orbitalLightIntoTs } from '../orbital.ts';
 import { isPlainRecord, safeAlphaRad, safeDayFrac, safeFinite, safeRadiusM } from '../sanitize.ts';
 import { squaresLightIntoTs } from '../squares.ts';
-import { getLightWasmRuntime, LIGHT_WASM_MAX_BATCH, squaresParams } from './runtime.ts';
+import {
+  dispatchArtificialBatch,
+  makeArtificialBatchParams,
+  makeSquaresBatchParams,
+  prepareArtificialBatchParams,
+  squaresParamsFast,
+} from './params.ts';
+import { getLightWasmRuntime, LIGHT_WASM_MAX_BATCH } from './runtime.ts';
+
+const _batchSquaresParams = makeSquaresBatchParams();
+const _batchArtParams = makeArtificialBatchParams();
 
 function normS(absS: number, circumferenceM: number): number {
   if (!Number.isFinite(absS) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
@@ -128,7 +138,7 @@ export function lightAtBatchInto(
   if (canWasm && rt) {
     try {
       if (light.kind === 'squares' && isPlainRecord(light.plates)) {
-        const params = squaresParams(spec, safeTimeS);
+        const params = squaresParamsFast(spec, safeTimeS, _batchSquaresParams);
         if (params) {
           for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
             const chunk = Math.min(LIGHT_WASM_MAX_BATCH, n - start);
@@ -176,11 +186,13 @@ export function lightAtBatchInto(
           return;
         }
       } else if (light.kind === 'artificial' && isPlainRecord(light.artificial)) {
-        const art = light.artificial;
-        const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
-        const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
-        const isTrackSun = art.kind === 'track-sun' ? 1 : 0;
-        const s32 = seedHash32(spec.seed) | 0;
+        const p = prepareArtificialBatchParams(
+          spec,
+          light.artificial,
+          safeTimeS,
+          repairedMask,
+          _batchArtParams,
+        );
         for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
           const chunk = Math.min(LIGHT_WASM_MAX_BATCH, n - start);
           for (let j = 0; j < chunk; j++) {
@@ -188,16 +200,7 @@ export function lightAtBatchInto(
             rt.sNormIn[j] = normS(safeAbsS[idx] as number, circ);
             rt.uIn[j] = safeFinite(safeUArr[idx] as number, 0);
           }
-          rt.exports.evalArtificialBatch(
-            chunk,
-            s32,
-            cond,
-            repairedMask | 0,
-            isTrackSun,
-            dayPhase,
-            safeTimeS,
-            radiusM,
-          );
+          dispatchArtificialBatch(rt.exports.evalArtificialBatch, chunk, p, radiusM);
           outDirX.set(rt.outDirX.subarray(0, chunk), start);
           outDirY.set(rt.outDirY.subarray(0, chunk), start);
           outDirZ.set(rt.outDirZ.subarray(0, chunk), start);
