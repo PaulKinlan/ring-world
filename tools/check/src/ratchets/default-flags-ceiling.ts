@@ -8,11 +8,11 @@ import { getActiveRepoSnapshot, readSnapshotStrippedCode, readSnapshotText } fro
 import { listTs } from '../workspace.ts';
 
 /**
- * Current Deep Sweep Slice 2B-1 baseline (`#5374`):
- * `53` page flag files (`defaults:` / `defaultEnabled: true`) + `15` `RENDER_ONLY_DEFAULTS` +
- * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `69` unique default-on flags.
+ * Across-the-Ring defaults baseline (`#5905`, extending Deep Sweep Slice 2B-1 `#5374`):
+ * `55` page flag files (`defaults:` / `defaultEnabled: true`, including `transit` + `lore-decoder`) +
+ * `15` `RENDER_ONLY_DEFAULTS` + `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `71` unique default-on flags.
  */
-export const MAX_DEFAULT_ON_FLAGS = 69;
+export const MAX_DEFAULT_ON_FLAGS = 71;
 
 export interface DefaultFlagsOptions {
   /** Override ceiling (primarily for unit tests). */
