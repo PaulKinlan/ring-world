@@ -80,7 +80,18 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 
 Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15m`,
 `24h`, `7d`, epoch ms, ISO time or `all`), `before` (the `next.before` cursor of the previous page), `limit` (default 100, max 1000),
-`session`.
+`session`, `players`.
+
+**Real players only (`players=1`).** Agents test against production in headless
+Chromium, so their sessions land in the same tables as players'. `players=1` leaves out
+sessions that ran under automation (`obs.start` carries `automated: true` when
+`navigator.webdriver` is set) or on a software GPU (`perf.device` arch SwiftShader or
+llvmpipe, or `render.adapter` `isFallbackAdapter`); the software-GPU rule also catches
+sessions from before the `automated` flag shipped (#5921). It works on the list
+endpoints, `/sessions`, `/frames`, `/slow` and `/summary` (not `perf?groupBy=`,
+`/perf/center` or `/capabilities`). Analytics Engine rows have no session, so
+`perf`, `counts` and `frames` with `players=1` read D1, which in production holds only
+the overflow. Example: `/admin/api/summary?since=48h&players=1`.
 
 **Perf in production.** Production sends `hist` and `count` records to Analytics
 Engine (`arcward_obs`), with overflow beyond `250` points per request in D1

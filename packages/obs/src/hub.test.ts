@@ -622,3 +622,42 @@ describe('hub context', () => {
     devCh.port2.close();
   });
 });
+
+describe('obs.start automation flag (#5921)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function startData(): Promise<Record<string, unknown> | undefined> {
+    initObs({ thread: 'main', dev: false });
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    let data: Record<string, unknown> | undefined;
+    hub.addSink({
+      name: 'start',
+      write: (rs) => {
+        for (const r of rs) if (r.k === 'event' && r.n === 'obs.start') data = r.d;
+      },
+    });
+    hub.flush();
+    await new Promise((r) => setTimeout(r, 0));
+    hub.flush();
+    return data;
+  }
+
+  it('marks sessions driven by WebDriver/Playwright as automated', async () => {
+    vi.stubGlobal('navigator', { webdriver: true });
+    expect((await startData())?.automated).toBe(true);
+  });
+
+  it('leaves ordinary browsers unmarked', async () => {
+    vi.stubGlobal('navigator', { webdriver: false });
+    expect((await startData())?.automated).toBe(false);
+  });
+});
