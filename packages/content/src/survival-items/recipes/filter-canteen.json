@@ -1,0 +1,14 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "filter-canteen",
+  "needs": [
+    { "item": "flask", "count": 1 },
+    { "item": "sand", "count": 2 },
+    { "item": "clay", "count": 1 },
+    { "item": "fibre", "count": 2 }
+  ],
+  "at": "camp",
+  "makes": "filter-canteen",
+  "count": 1,
+  "note": "Pack sand, fired clay, and fibre wicks into a worn filtration canteen."
+}
