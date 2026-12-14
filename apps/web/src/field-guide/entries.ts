@@ -46,7 +46,7 @@ export function sanitizeFieldGuideLabel(
 }
 
 export type FieldGuideCategory = 'Habitat' | 'Atmosphere' | 'Astrophysics';
-export type FieldGuideTabId = 'here' | 'biomes' | 'habitat';
+export type FieldGuideTabId = 'here' | 'biomes' | 'habitat' | 'species';
 export type FieldGuideHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 export type FieldGuideStripKind = 'continuous' | 'land' | 'window';
 

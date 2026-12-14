@@ -170,6 +170,119 @@ function acquireStyle(doc: Document): () => void {
   };
 }
 
+/**
+ * Hides the bare-`@arcward/ui` Options pill inside `#arcward-ui` while `options-drawer` is mounted
+ * so two Options triggers never compete or intercept pointer clicks (#6030), and restores its prior
+ * `[hidden]` state on teardown.
+ */
+function suppressSkeletonOptionsPills(doc: Document, win: Window | null | undefined): () => void {
+  const suppressed = new Map<HTMLElement, { hadHiddenAttr: boolean; prevHidden: boolean }>();
+
+  const suppressEl = (el: HTMLElement | null | undefined): void => {
+    if (!el || suppressed.has(el)) return;
+    const hadHiddenAttr =
+      typeof el.hasAttribute === 'function' ? el.hasAttribute('hidden') : Boolean(el.hidden);
+    const prevHidden = Boolean(el.hidden);
+    suppressed.set(el, { hadHiddenAttr, prevHidden });
+    el.hidden = true;
+    try {
+      el.setAttribute?.('data-aw-suppressed-by', 'options-drawer');
+    } catch {
+      // Ignore read-only stub elements.
+    }
+  };
+
+  const walkFallback = (node: Element | null | undefined): void => {
+    if (!node) return;
+    if (node.classList?.contains?.('aw-p-options')) {
+      suppressEl(node as HTMLElement);
+    }
+    const ch = (node as { children?: ArrayLike<Element> }).children;
+    if (!ch) return;
+    for (let i = 0; i < ch.length; i++) {
+      walkFallback(ch[i]);
+    }
+  };
+
+  const scan = (): void => {
+    if (typeof doc.querySelectorAll === 'function') {
+      try {
+        const list = doc.querySelectorAll(
+          '#arcward-ui .aw-panel.aw-p-options, .aw-ui .aw-panel.aw-p-options',
+        );
+        for (let i = 0; i < list.length; i++) {
+          suppressEl(list[i] as HTMLElement);
+        }
+      } catch {
+        // Fallback below for lightweight test stubs.
+      }
+    }
+    const uiRoot = doc.getElementById?.('arcward-ui');
+    if (uiRoot) walkFallback(uiRoot);
+  };
+
+  scan();
+
+  const ObserverCtor =
+    (win as (Window & { MutationObserver?: typeof MutationObserver }) | null | undefined)
+      ?.MutationObserver ?? globalThis.MutationObserver;
+  let observedUiRoot: Element | null = null;
+  let uiObserver: MutationObserver | null = null;
+  let bodyObserver: MutationObserver | null = null;
+
+  const ensureUiObserver = (): void => {
+    if (typeof ObserverCtor !== 'function') return;
+    const uiRoot = doc.getElementById?.('arcward-ui') ?? null;
+    if (uiRoot === observedUiRoot) return;
+    uiObserver?.disconnect();
+    uiObserver = null;
+    observedUiRoot = uiRoot;
+    if (!uiRoot) return;
+    try {
+      const observer = new ObserverCtor(() => scan());
+      observer.observe(uiRoot, { childList: true, subtree: true });
+      uiObserver = observer;
+    } catch {
+      uiObserver = null;
+    }
+  };
+
+  ensureUiObserver();
+  if (typeof ObserverCtor === 'function' && doc.body) {
+    try {
+      const observer = new ObserverCtor(() => {
+        scan();
+        ensureUiObserver();
+      });
+      observer.observe(doc.body, { childList: true });
+      bodyObserver = observer;
+    } catch {
+      bodyObserver = null;
+    }
+  }
+
+  let cleaned = false;
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    bodyObserver?.disconnect();
+    uiObserver?.disconnect();
+    bodyObserver = null;
+    uiObserver = null;
+    observedUiRoot = null;
+    for (const [el, prev] of suppressed.entries()) {
+      try {
+        el.removeAttribute?.('data-aw-suppressed-by');
+        if (!prev.hadHiddenAttr) el.removeAttribute?.('hidden');
+        el.hidden = prev.prevHidden;
+      } catch {
+        // Ignore detached/stub elements.
+      }
+    }
+    suppressed.clear();
+  };
+}
+
 function safeCall(fn: (() => void) | undefined | null): void {
   if (typeof fn !== 'function') return;
   try {
@@ -1010,6 +1123,7 @@ export function attachOptionsDrawer(
     doc.body.appendChild(trigger);
     triggerBtn = trigger;
     removers.push(() => trigger.remove?.());
+    removers.push(suppressSkeletonOptionsPills(doc, win));
 
     const dialog = doc.createElement('dialog') as HTMLDialogElement;
     dialog.id = dialogId;

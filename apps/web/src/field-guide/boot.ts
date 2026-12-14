@@ -2,7 +2,7 @@
 // Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, top-left zero-overlap pill
 // (`top: 12px; left: 388px;`), centered `<dialog>`, collision-free `Alt+Shift+3` (`Digit3`),
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
-import { floorMod, type RingPos } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
   attachFieldGuideAiTranslate,
@@ -35,569 +35,50 @@ import {
 } from './entries.ts';
 import {
   applyFieldGuideDiscoveryUpdate,
+  FIELD_GUIDE_ECOLOGY_EVENT,
+  FIELD_GUIDE_FAUNA_EVENT,
   FIELD_GUIDE_LIVE_DISCOVERY_EVENTS,
   type FieldGuideLiveHighlight,
   parseFieldGuideLiveDiscovery,
 } from './live-discoveries.ts';
+import {
+  createInitialSpeciesEvidenceState,
+  FIELD_GUIDE_SPECIES_EVIDENCE_STORAGE_KEY,
+  loadSpeciesEvidenceStore,
+  type PhotoFramingSubjectInput,
+  type PhotoObservationResult,
+  recordFaunaGuideSnapshot,
+  recordSpeciesCallObservation,
+  recordSpeciesPhotoObservation,
+  type SpeciesEvidenceState,
+  saveSpeciesEvidenceStore,
+  syncSpeciesEvidenceRingContext,
+  type UpcomingMigrationWindow,
+  updateSpeciesEcologyContext,
+} from './species-evidence.ts';
+import { FIELD_GUIDE_SPECIES_CSS, renderSpeciesEvidencePanel } from './species-panel.ts';
+import { FIELD_GUIDE_BASE_CSS } from './styles.ts';
 
 const STYLE_ID = 'aw-field-guide-style';
 const DEFAULT_SAMPLE_MS = 500;
 const styleRefCounts = new WeakMap<Document, number>();
+const FAUNA_GUIDE_EVENT_NAME = 'arcward:fauna-guide';
+const AUDIO_CAPTION_CUE_EVENT_NAME = 'arcward:audio-soundscape-cue';
+const PHOTO_SAVED_EVENT_NAME = 'arcward:photo-saved';
 
-export const FIELD_GUIDE_CSS = `
-.aw-fg-host {
-  position: fixed;
-  top: 12px;
-  left: 388px;
-  z-index: 15; /* HUD ladder: resting launcher (#4734) */
-  pointer-events: none;
-  font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #f0f6ff;
-}
-@media (max-width: 1280px) {
-  .aw-fg-host {
-    top: 60px;
-    left: 252px;
-  }
-}
-@media (max-width: 820px) {
-  .aw-fg-host {
-    top: 368px;
-    left: 14px;
-  }
-}
-.aw-fg-pill {
-  pointer-events: auto;
-  appearance: none;
-  border: 1px solid rgba(176, 222, 255, 0.36);
-  border-radius: 999px;
-  background: rgba(10, 16, 26, 0.88);
-  color: #f0f6ff;
-  font: inherit;
-  padding: 6px 12px;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(8px);
-}
-.aw-fg-pill:hover,
-.aw-fg-pill:focus-visible {
-  background: rgba(18, 28, 44, 0.94);
-  outline: 2px solid #93d5ff;
-  outline-offset: 2px;
-}
-.aw-fg-dialog {
-  box-sizing: border-box;
-  width: min(560px, calc(100vw - 28px));
-  max-height: min(82dvh, 680px);
-  border: 1px solid rgba(176, 222, 255, 0.36);
-  border-radius: 14px;
-  background: rgba(10, 16, 26, 0.95);
-  color: #f0f6ff;
-  padding: 16px;
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
-  font: 500 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.aw-fg-dialog::backdrop {
-  background: rgba(4, 8, 16, 0.62);
-  backdrop-filter: blur(4px);
-}
-.aw-fg-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.aw-fg-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-}
-.aw-fg-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: #f4f9ff;
-  overflow-wrap: anywhere;
-}
-.aw-fg-sub {
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: #b8d4f0;
-  overflow-wrap: anywhere;
-}
-.aw-fg-btn {
-  appearance: none;
-  border: 1px solid rgba(190, 224, 255, 0.38);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.09);
-  color: #f0f6ff;
-  font: inherit;
-  font-size: 12px;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-.aw-fg-btn:hover,
-.aw-fg-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.2);
-  outline: 2px solid #93d5ff;
-  outline-offset: 1px;
-}
-.aw-fg-copy-btn {
-  background: #075985;
-  border-color: #7dd3fc;
-  color: #f8fafc;
-  font-weight: 600;
-}
-.aw-fg-copy-btn:hover,
-.aw-fg-copy-btn:focus-visible {
-  background: #0369a1;
-  border-color: #bae6fd;
-}
-.aw-fg-copy-status {
-  margin: 0 0 8px;
-  min-height: 16px;
-  font-size: 11px;
-  color: #bae6fd;
-}
-.aw-fg-search-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.aw-fg-search {
-  box-sizing: border-box;
-  flex: 1 1 180px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 4px 10px;
-  border-radius: 7px;
-  border: 1px solid rgba(176, 222, 255, 0.4);
-  background: #0b1424;
-  color: #f0f6ff;
-  font: inherit;
-  font-size: 12px;
-}
-.aw-fg-search::placeholder {
-  color: #a8c4e0;
-}
-.aw-fg-search:focus-visible {
-  outline: 2px solid #93d5ff;
-  outline-offset: 2px;
-}
-.aw-fg-search-count {
-  font-size: 11px;
-  color: #b8d4f0;
-  white-space: nowrap;
-}
-.aw-fg-empty {
-  margin: 8px 0;
-  font-size: 12px;
-  color: #c8def5;
-}
-.aw-fg-search-clear[hidden],
-.aw-fg-empty[hidden],
-.aw-fg-sec-title[hidden] {
-  display: none;
-}
-.aw-fg-sec-title {
-  margin: 12px 0 6px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #93d5ff;
-}
-.aw-fg-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.aw-fg-card {
-  border: 1px solid rgba(176, 222, 255, 0.24);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.05);
-  padding: 9px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.aw-fg-card[data-live="true"] {
-  border-color: rgba(110, 231, 183, 0.65);
-  background: rgba(16, 62, 52, 0.34);
-}
-.aw-fg-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.aw-fg-card-name {
-  font-weight: 600;
-  color: #f4f9ff;
-  overflow-wrap: anywhere;
-}
-.aw-fg-chip {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid rgba(176, 222, 255, 0.35);
-  color: #c8def5;
-  flex-shrink: 0;
-}
-.aw-fg-formula {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  color: #93d5ff;
-  overflow-wrap: anywhere;
-}
-.aw-fg-note {
-  font-size: 11px;
-  color: #86efac;
-  overflow-wrap: anywhere;
-}
-.aw-fg-body {
-  margin: 0;
-  font-size: 12px;
-  color: #d9ebff;
-  overflow-wrap: anywhere;
-}
-.aw-fg-check-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 12px;
-}
-.aw-fg-milestones {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 6px;
-  margin-top: 6px;
-}
-.aw-fg-ms {
-  border: 1px solid rgba(176, 222, 255, 0.22);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  padding: 6px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.aw-fg-ms[data-done="true"] {
-  border-color: rgba(110, 231, 183, 0.55);
-  background: rgba(16, 62, 52, 0.28);
-}
-.aw-fg-ms-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #f4f9ff;
-}
-.aw-fg-ms-hint {
-  font-size: 11px;
-  color: #b8d4f0;
-}
-.aw-fg-banner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-bottom: 10px;
-}
-.aw-fg-select {
-  min-height: 28px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 8px;
-  border: 1px solid rgba(176, 222, 255, 0.4);
-  background: #132033;
-  color: #e2f1ff;
-  font: inherit;
-  font-size: 12px;
-}
-.aw-fg-select:focus-visible {
-  outline: 2px solid #93d5ff;
-  outline-offset: 2px;
-}
-.aw-fg-translation {
-  margin-bottom: 10px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(125, 211, 252, 0.45);
-  background: rgba(15, 36, 56, 0.88);
-  color: #f4f9ff;
-}
-.aw-fg-translation[hidden] {
-  display: none;
-}
-.aw-fg-translation-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.aw-fg-translation-body {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: #e2f1ff;
-}
-.aw-fg-badge {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11px;
-  font-weight: 600;
-  border: 1px solid rgba(176, 222, 255, 0.4);
-  background: #132238;
-  color: #e2f1ff;
-  overflow-wrap: anywhere;
-}
-.aw-fg-badge--land {
-  background: #133126;
-  border-color: rgba(74, 222, 128, 0.55);
-  color: #dcfce7;
-}
-.aw-fg-badge--window {
-  background: #0f2942;
-  border-color: rgba(56, 189, 248, 0.6);
-  color: #e0f2fe;
-}
-.aw-fg-tabs {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid rgba(176, 222, 255, 0.24);
-  padding-bottom: 8px;
-}
-.aw-fg-tab {
-  appearance: none;
-  border: 1px solid rgba(176, 222, 255, 0.36);
-  border-radius: 999px;
-  background: #132033;
-  color: #e2f1ff;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 4px 12px;
-  cursor: pointer;
-}
-.aw-fg-tab:focus-visible {
-  outline: 2px solid #93d5ff;
-  outline-offset: 2px;
-}
-.aw-fg-tab[aria-selected="true"] {
-  background: #0369a1;
-  border-color: #7dd3fc;
-  color: #f8fafc;
-}
-.aw-fg-tabpanel[hidden] {
-  display: none;
-}
-.aw-fg-kv-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.aw-fg-kv {
-  border: 1px solid rgba(176, 222, 255, 0.24);
-  border-radius: 8px;
-  background: rgba(15, 25, 42, 0.85);
-  padding: 7px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.aw-fg-kv-k {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #b8d4f0;
-}
-.aw-fg-kv-v {
-  font-size: 13px;
-  font-weight: 700;
-  color: #f4f9ff;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 600px), (max-height: 560px) {
-  .aw-fg-dialog {
-    width: calc(100dvw - 16px);
-    max-width: calc(100dvw - 16px);
-    max-height: calc(100dvh - 140px);
-    padding: 12px;
-  }
-  .aw-fg-head {
-    flex-wrap: wrap;
-    align-items: flex-start;
-  }
-  .aw-fg-pill,
-  .aw-fg-btn,
-  .aw-fg-tab,
-  .aw-fg-search,
-  .aw-fg-select {
-    min-height: 36px;
-  }
-}
-:where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-fg-dialog {
-  max-height: min(76dvh, calc(100dvh - 168px));
-}
-@media (prefers-reduced-motion: no-preference) {
-  .aw-fg-dialog[open] {
-    opacity: 1;
-    transition: opacity 0.16s ease;
-  }
-  @starting-style {
-    .aw-fg-dialog[open] {
-      opacity: 0.01;
-    }
-  }
-}
-@supports (content-visibility: auto) {
-  .aw-fg-card {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 96px;
-  }
-  .aw-fg-ms {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 54px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-fg-dialog,
-  .aw-fg-pill,
-  .aw-fg-tab,
-  .aw-fg-btn {
-    transition: none;
-    animation: none;
-    scale: none;
-  }
-}
-@media (forced-colors: active) {
-  .aw-fg-dialog,
-  .aw-fg-card,
-  .aw-fg-kv,
-  .aw-fg-ms,
-  .aw-fg-translation {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
-  }
-  .aw-fg-title,
-  .aw-fg-sub,
-  .aw-fg-copy-status,
-  .aw-fg-search-count,
-  .aw-fg-empty,
-  .aw-fg-sec-title,
-  .aw-fg-card-name,
-  .aw-fg-formula,
-  .aw-fg-note,
-  .aw-fg-body,
-  .aw-fg-ms-title,
-  .aw-fg-ms-hint,
-  .aw-fg-kv-k,
-  .aw-fg-kv-v {
-    color: inherit;
-  }
-  .aw-fg-badge,
-  .aw-fg-chip {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-  }
-  .aw-fg-pill,
-  .aw-fg-pill:hover:not(:disabled),
-  .aw-fg-btn,
-  .aw-fg-btn:hover:not(:disabled),
-  .aw-fg-copy-btn,
-  .aw-fg-copy-btn:hover:not(:disabled),
-  .aw-fg-tab,
-  .aw-fg-tab:hover:not(:disabled) {
-    forced-color-adjust: auto;
-    background: ButtonFace;
-    color: ButtonText;
-    border: 1px solid ButtonText;
-  }
-  .aw-fg-pill:hover:not(:disabled),
-  .aw-fg-btn:hover:not(:disabled),
-  .aw-fg-copy-btn:hover:not(:disabled),
-  .aw-fg-tab:hover:not(:disabled) {
-    border-color: Highlight;
-  }
-  .aw-fg-pill:disabled,
-  .aw-fg-pill:disabled:hover,
-  .aw-fg-btn:disabled,
-  .aw-fg-btn:disabled:hover,
-  .aw-fg-copy-btn:disabled,
-  .aw-fg-copy-btn:disabled:hover,
-  .aw-fg-tab:disabled,
-  .aw-fg-tab:disabled:hover {
-    background: ButtonFace;
-    color: GrayText;
-    border-color: GrayText;
-    opacity: 1;
-  }
-  .aw-fg-search,
-  .aw-fg-select {
-    forced-color-adjust: auto;
-    background: Field;
-    color: FieldText;
-    border: 1px solid FieldText;
-  }
-  .aw-fg-search::placeholder {
-    color: GrayText;
-  }
-  .aw-fg-tab[aria-selected="true"],
-  .aw-fg-tab[aria-selected="true"]:hover:not(:disabled),
-  .aw-fg-tab[aria-selected="true"]:focus-visible {
-    forced-color-adjust: auto;
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-  }
-  .aw-fg-pill:focus-visible,
-  .aw-fg-btn:focus-visible,
-  .aw-fg-copy-btn:focus-visible,
-  .aw-fg-tab:focus-visible,
-  .aw-fg-search:focus-visible,
-  .aw-fg-select:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-html.aw-clean .aw-fg-host,
-body.aw-clean .aw-fg-host,
-body:has(.aw-ui.aw-clean) .aw-fg-host,
-.aw-clean .aw-fg-host,
-html.aw-clean .aw-fg-dialog,
-body.aw-clean .aw-fg-dialog,
-body:has(.aw-ui.aw-clean) .aw-fg-dialog,
-.aw-clean .aw-fg-dialog {
-  display: none;
-}
-`;
+export const FIELD_GUIDE_CSS = `${FIELD_GUIDE_BASE_CSS}\n${FIELD_GUIDE_SPECIES_CSS}`;
 
 export interface AttachFieldGuideOptions {
   readonly doc?: Document | null;
   readonly win?: Window | null;
   readonly storage?: StorageLike | null;
   readonly sampleMs?: number;
+  readonly nowMs?: () => number;
+  readonly ringKey?: string | null;
   readonly readGroundH?: (pos: Readonly<RingPos>) => number | undefined;
   readonly readDaylight?: () => number | undefined;
+  readonly readPhotoSubjects?: () => readonly PhotoFramingSubjectInput[];
+  readonly readUpcomingMigrations?: () => readonly UpcomingMigrationWindow[];
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
   readonly mountTrigger?: boolean;
@@ -619,6 +100,28 @@ export interface FieldGuideController {
   getContext(): FieldGuideContext;
   getLiveDiscoveries(): readonly FieldGuideLiveHighlight[];
   getDiscovered(): readonly FieldGuideMilestoneId[];
+  getSpeciesEvidenceState?(): SpeciesEvidenceState;
+  selectSpecies?(speciesKey: string): void;
+  recordSpeciesPhoto?(opts: {
+    readonly photoId: string;
+    readonly candidates: readonly PhotoFramingSubjectInput[];
+    readonly sector?: string;
+    readonly timeS?: number;
+    readonly thumbnailUrl?: string | null;
+    readonly fovDeg?: number;
+    readonly aspect?: number;
+  }): PhotoObservationResult;
+  updateSpeciesEcology?(opts: {
+    readonly seasonQuarter?:
+      | 'spring-bloom'
+      | 'summer-peak'
+      | 'autumn-drift'
+      | 'winter-refuge'
+      | null;
+    readonly seasonPhaseDeg?: number | null;
+    readonly seasonPeriodGameS?: number | null;
+    readonly upcomingMigrations?: readonly UpcomingMigrationWindow[];
+  }): SpeciesEvidenceState;
   resetDiscoveries(): void;
   stop(): void;
 }
@@ -737,8 +240,15 @@ export function attachFieldGuide(
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseStyle: (() => void) | null = null;
   let aiTranslateHandle: ChromeCapsTriggerHandle | null = null;
+  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : () => Date.now();
   let discovered: FieldGuideMilestoneId[] = loadDiscoveredMilestones(storage);
   let liveDiscoveries: FieldGuideLiveHighlight[] = [];
+  let speciesState: SpeciesEvidenceState = createInitialSpeciesEvidenceState(
+    app.spec,
+    opts.ringKey,
+    storage,
+  );
+  let lastNearbyActiveSpecies: { speciesId: number; speciesName?: string }[] = [];
   const seenLiveEvents = new WeakSet<Event>();
 
   let hostEl: HTMLDivElement | null = null;
@@ -767,6 +277,7 @@ export function attachFieldGuide(
   let biomesAllEl: HTMLDivElement | null = null;
   let habitatMetricsEl: HTMLDivElement | null = null;
   let habitatRefsEl: HTMLDivElement | null = null;
+  let speciesPanelEl: HTMLDivElement | null = null;
 
   const readCurrentContext = (): FieldGuideContext => {
     let live: ReturnType<NonNullable<App['readLiveView']>> | undefined;
@@ -931,8 +442,20 @@ export function attachFieldGuide(
 
   const setTab = (next: FieldGuideTabId): void => {
     if (stopped) return;
-    activeTab = next === 'biomes' || next === 'habitat' ? next : 'here';
+    activeTab = next === 'biomes' || next === 'habitat' || next === 'species' ? next : 'here';
     syncTabs();
+  };
+
+  const selectSpecies = (speciesKey: string): void => {
+    if (stopped || !speciesKey) return;
+    speciesState = { ...speciesState, selectedSpeciesKey: speciesKey };
+    render();
+  };
+
+  const persistSpeciesState = (next: SpeciesEvidenceState): void => {
+    if (next === speciesState) return;
+    speciesState = next;
+    saveSpeciesEvidenceStore(storage, speciesState.store);
   };
 
   const getFieldNoteText = (): string =>
@@ -1167,6 +690,15 @@ export function attachFieldGuide(
         }
       }
     }
+
+    if (speciesPanelEl) {
+      renderSpeciesEvidencePanel({
+        doc,
+        container: speciesPanelEl,
+        state: speciesState,
+        onSelectSpecies: selectSpecies,
+      });
+    }
   };
 
   const sampleNow = (): FieldGuideContext => {
@@ -1360,6 +892,7 @@ export function attachFieldGuide(
       { id: 'here', label: 'Here' },
       { id: 'biomes', label: 'Biomes' },
       { id: 'habitat', label: 'Habitat' },
+      { id: 'species', label: 'Species' },
     ];
     const tabList = doc.createElement('div');
     tabList.className = 'aw-fg-tabs';
@@ -1543,6 +1076,15 @@ export function attachFieldGuide(
     habitatPanel.appendChild(habitatRefsEl);
     tabPanels.set('habitat', habitatPanel);
 
+    speciesPanelEl = doc.createElement('div');
+    speciesPanelEl.className = 'aw-fg-tabpanel';
+    speciesPanelEl.id = 'aw-fg-panel-species';
+    speciesPanelEl.setAttribute('role', 'tabpanel');
+    speciesPanelEl.setAttribute('aria-labelledby', 'aw-fg-tab-species');
+    speciesPanelEl.setAttribute('data-tabpanel', 'species');
+    speciesPanelEl.hidden = true;
+    tabPanels.set('species', speciesPanelEl);
+
     dialogEl.appendChild(head);
     dialogEl.appendChild(copyStatusEl);
     dialogEl.appendChild(banner);
@@ -1550,6 +1092,7 @@ export function attachFieldGuide(
     dialogEl.appendChild(herePanel);
     dialogEl.appendChild(biomesPanel);
     dialogEl.appendChild(habitatPanel);
+    dialogEl.appendChild(speciesPanelEl);
 
     aiTranslateHandle = attachFieldGuideAiTranslate({
       doc,
@@ -1608,8 +1151,15 @@ export function attachFieldGuide(
     if (storageEv.storageArea != null && storage != null && storageEv.storageArea !== storage) {
       return;
     }
-    if (storageEv.key !== null && storageEv.key !== FIELD_GUIDE_STORAGE_KEY) return;
+    if (
+      storageEv.key !== null &&
+      storageEv.key !== FIELD_GUIDE_STORAGE_KEY &&
+      storageEv.key !== FIELD_GUIDE_SPECIES_EVIDENCE_STORAGE_KEY
+    ) {
+      return;
+    }
     discovered = loadDiscoveredMilestones(storage);
+    speciesState = { ...speciesState, store: loadSpeciesEvidenceStore(storage) };
     render();
     dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
   };
@@ -1619,8 +1169,61 @@ export function attachFieldGuide(
     if (stopped || !ev) return;
     if (seenLiveEvents.has(ev)) return;
     seenLiveEvents.add(ev);
-    const parsed = parseFieldGuideLiveDiscovery(ev.type, (ev as CustomEvent<unknown>).detail);
-    if (!parsed) return;
+    const detail = (ev as CustomEvent<unknown>).detail;
+    if (ev.type === FIELD_GUIDE_FAUNA_EVENT && detail && typeof detail === 'object') {
+      const rec = detail as Record<string, unknown>;
+      persistSpeciesState(
+        recordSpeciesCallObservation(speciesState, {
+          kind:
+            typeof rec.kind === 'string'
+              ? rec.kind
+              : typeof rec.callKind === 'string'
+                ? rec.callKind
+                : 'call',
+          direction: typeof rec.direction === 'string' ? rec.direction : null,
+          distanceM: typeof rec.nearestDistM === 'number' ? rec.nearestDistM : null,
+          caption: typeof rec.message === 'string' ? rec.message : null,
+          speciesId: typeof rec.speciesId === 'number' ? rec.speciesId : null,
+          speciesKey: typeof rec.speciesKey === 'string' ? rec.speciesKey : null,
+          speciesName:
+            typeof rec.speciesName === 'string'
+              ? rec.speciesName
+              : typeof rec.species === 'string'
+                ? rec.species
+                : null,
+          nearbyActiveSpecies: Array.isArray(rec.nearbyActiveSpecies)
+            ? (rec.nearbyActiveSpecies as {
+                speciesId?: number;
+                speciesKey?: string;
+                speciesName?: string;
+              }[])
+            : lastNearbyActiveSpecies,
+          cooledDown: rec.cooledDown === true,
+          tsMs: typeof rec.tsMs === 'number' ? rec.tsMs : nowMs(),
+        }),
+      );
+    } else if (ev.type === FIELD_GUIDE_ECOLOGY_EVENT && detail && typeof detail === 'object') {
+      const rec = detail as Record<string, unknown>;
+      const migs =
+        typeof opts.readUpcomingMigrations === 'function'
+          ? opts.readUpcomingMigrations()
+          : undefined;
+      persistSpeciesState(
+        updateSpeciesEcologyContext(speciesState, {
+          seasonQuarter:
+            typeof rec.seasonQuarter === 'string' ? (rec.seasonQuarter as never) : undefined,
+          seasonPhaseDeg: typeof rec.seasonPhaseDeg === 'number' ? rec.seasonPhaseDeg : null,
+          seasonPeriodGameS:
+            typeof rec.seasonPeriodGameS === 'number' ? rec.seasonPeriodGameS : null,
+          upcomingMigrations: migs,
+        }),
+      );
+    }
+    const parsed = parseFieldGuideLiveDiscovery(ev.type, detail);
+    if (!parsed) {
+      render();
+      return;
+    }
     liveDiscoveries = applyFieldGuideDiscoveryUpdate(liveDiscoveries, parsed);
     render();
     dispatchDocEvent(doc, FIELD_GUIDE_EVENT, {
@@ -1635,9 +1238,92 @@ export function attachFieldGuide(
     win?.addEventListener?.(eventName, onLiveDiscovery, { passive: true });
   }
 
+  const onFaunaGuideEvent = (ev: Event): void => {
+    if (stopped || !ev || seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const detail = (ev as CustomEvent<unknown>).detail as Record<string, unknown> | undefined;
+    if (detail?.active !== true || !Array.isArray(detail.species)) return;
+    const activeList = detail.species as {
+      id: number;
+      name?: string;
+      discovered: boolean;
+      creatureCount: number;
+      behavior: never;
+    }[];
+    lastNearbyActiveSpecies = activeList
+      .filter((s) => s && typeof s.id === 'number' && s.creatureCount > 0)
+      .map((s) => ({
+        speciesId: s.id,
+        ...(typeof s.name === 'string' ? { speciesName: s.name } : {}),
+      }));
+    persistSpeciesState(
+      recordFaunaGuideSnapshot(speciesState, activeList, {
+        location: latest.stripInfo.label,
+        seasonQuarter: speciesState.currentSeasonQuarter,
+        tsMs: nowMs(),
+      }),
+    );
+    render();
+  };
+  doc?.addEventListener?.(FAUNA_GUIDE_EVENT_NAME, onFaunaGuideEvent, { passive: true });
+
+  const onAudioCaptionCue = (ev: Event): void => {
+    if (stopped || !ev || seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const rec = (ev as CustomEvent<unknown>).detail as Record<string, unknown> | undefined;
+    if (!rec || typeof rec.kind !== 'string' || !rec.kind.startsWith('fauna-call')) return;
+    persistSpeciesState(
+      recordSpeciesCallObservation(speciesState, {
+        kind: rec.kind.slice('fauna-call-'.length) || 'call',
+        direction: typeof rec.direction === 'string' ? rec.direction : null,
+        caption: typeof rec.label === 'string' ? rec.label : null,
+        nearbyActiveSpecies: lastNearbyActiveSpecies,
+        tsMs: typeof rec.tsMs === 'number' ? rec.tsMs : nowMs(),
+      }),
+    );
+    render();
+  };
+  doc?.addEventListener?.(AUDIO_CAPTION_CUE_EVENT_NAME, onAudioCaptionCue, { passive: true });
+
+  const onPhotoSaved = (ev: Event): void => {
+    if (stopped || !ev || seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const rec = (ev as CustomEvent<unknown>).detail as Record<string, unknown> | undefined;
+    const candidates = typeof opts.readPhotoSubjects === 'function' ? opts.readPhotoSubjects() : [];
+    const spec = (rec?.spec as RingSpec | undefined) ?? app.spec;
+    const rk = speciesState.ringIdentity?.ringKey;
+    const pos = rec?.pos as RingPos | undefined;
+    const lookRaw = rec?.look as readonly [number, number] | undefined;
+    if (!spec || !rk || !pos || !Array.isArray(lookRaw) || candidates.length === 0) return;
+    const capObj = rec?.caption as { title?: string } | undefined;
+    const res = recordSpeciesPhotoObservation(speciesState, {
+      photoId: typeof rec?.filename === 'string' ? rec.filename : `photo-${nowMs()}`,
+      camera: {
+        ringKey: rk,
+        pos,
+        look: { yaw: lookRaw[0] ?? 0, pitch: lookRaw[1] ?? 0 },
+        circumferenceM: spec.circumferenceM,
+        sampleGroundH: opts.readGroundH
+          ? (ts0, s, u) => opts.readGroundH?.({ ts0, s, u, h: pos.h })
+          : undefined,
+      },
+      candidates,
+      sector: capObj?.title || latest.ringName,
+      timeS: typeof rec?.timeS === 'number' ? rec.timeS : 0,
+      tsMs: nowMs(),
+    });
+    if (res.recorded) {
+      persistSpeciesState(res.state);
+      render();
+    }
+  };
+  doc?.addEventListener?.(PHOTO_SAVED_EVENT_NAME, onPhotoSaved, { passive: true });
+
   const offRing = app.onRingChange?.(() => {
     if (!stopped) {
       liveDiscoveries = [];
+      lastNearbyActiveSpecies = [];
+      speciesState = syncSpeciesEvidenceRingContext(speciesState, app.spec, opts.ringKey);
       sampleNow();
     }
   });
@@ -1670,6 +1356,52 @@ export function attachFieldGuide(
     getContext: () => latest,
     getLiveDiscoveries: () => [...liveDiscoveries],
     getDiscovered: () => [...discovered],
+    getSpeciesEvidenceState: () => speciesState,
+    selectSpecies,
+    recordSpeciesPhoto(photoOpts) {
+      const spec = app.spec;
+      const rk = speciesState.ringIdentity?.ringKey;
+      const live = app.readLiveView?.();
+      const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+      const look = live?.look ?? ([0, 0] as const);
+      if (!spec || !rk) {
+        return {
+          state: speciesState,
+          recorded: false,
+          attributedSpeciesKey: null,
+          reason: 'wrong-ring',
+        };
+      }
+      const res = recordSpeciesPhotoObservation(speciesState, {
+        photoId: photoOpts.photoId,
+        camera: {
+          ringKey: rk,
+          pos,
+          look: { yaw: look[0], pitch: look[1] },
+          circumferenceM: spec.circumferenceM,
+          fovDeg: photoOpts.fovDeg,
+          aspect: photoOpts.aspect,
+          sampleGroundH: opts.readGroundH
+            ? (ts0, s, u) => opts.readGroundH?.({ ts0, s, u, h: pos.h })
+            : undefined,
+        },
+        candidates: photoOpts.candidates,
+        sector: photoOpts.sector ?? latest.ringName,
+        timeS: photoOpts.timeS ?? 0,
+        thumbnailUrl: photoOpts.thumbnailUrl,
+        tsMs: nowMs(),
+      });
+      if (res.recorded) {
+        persistSpeciesState(res.state);
+        render();
+      }
+      return res;
+    },
+    updateSpeciesEcology(ecoOpts) {
+      persistSpeciesState(updateSpeciesEcologyContext(speciesState, ecoOpts));
+      render();
+      return speciesState;
+    },
     resetDiscoveries,
     stop(): void {
       if (stopped) return;
@@ -1686,6 +1418,9 @@ export function attachFieldGuide(
         safeCall(() => doc?.removeEventListener?.(eventName, onLiveDiscovery));
         safeCall(() => win?.removeEventListener?.(eventName, onLiveDiscovery));
       }
+      safeCall(() => doc?.removeEventListener?.(FAUNA_GUIDE_EVENT_NAME, onFaunaGuideEvent));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_CAPTION_CUE_EVENT_NAME, onAudioCaptionCue));
+      safeCall(() => doc?.removeEventListener?.(PHOTO_SAVED_EVENT_NAME, onPhotoSaved));
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.('arcward:open-field-guide', onOpenFieldGuide));
       safeCall(() => win?.removeEventListener?.('storage', onStorage));
@@ -1728,6 +1463,7 @@ export function attachFieldGuide(
       biomesAllEl = null;
       habitatMetricsEl = null;
       habitatRefsEl = null;
+      speciesPanelEl = null;
       safeCall(releaseStyle);
       releaseStyle = null;
     },
