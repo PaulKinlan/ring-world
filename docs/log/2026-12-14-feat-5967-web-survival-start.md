@@ -3,7 +3,7 @@
 - **Branch:** `antigravity/feat-5967-web-survival-start` (Draft PR `#6061`)
 - **Issue:** `#5967` (Design 75 sections 3–12, 22, 27, 31)
 - **Flag:** `?flags=survival` (`apps/web/src/flags/survival.ts`)
-- **Status:** Part-1 off-GPU modular implementation & verification complete; Part-2 Metal 3 Chromium verification (`survival-flow.browser.test.ts` and `flags/survival.browser.test.ts`) queued for `[chromium-slot]`.
+- **Status:** Part-1 off-GPU audit passed (`0deb30c26`); Part-2 Metal 3 Chromium verification active under `[chromium-slot]`.
 
 ## Architecture & Changes
 
@@ -49,7 +49,11 @@
   - `src/survival/boot.test.ts` (`6/6`), `src/workers/render-bridges.test.ts` (`8/8`), `src/save-registry/stores.test.ts` (`4/4`) passed.
   - `src/survival/survival-start.test.ts` (`5/5`), `src/flags/survival.test.ts` (`3/3`), `src/options-drawer/options-drawer.test.ts` (`11/11`), `src/skeleton/flags-doc.test.ts` (`4/4`) passed (`23/23` in batch).
 - Also filed upstream `found` bug `#6071` (`src/echo-stones/remote.test.ts:438` leaks `report-visibility.ts` module state into `src/player-reports/hidden.test.ts` when Vitest schedules both on the same worker).
-- Pending for Part-2 (`[chromium-slot]`): Metal 3 Chromium verification of `src/survival/survival-flow.browser.test.ts` and coordination on `src/flags/survival.browser.test.ts:216` (still clicking retired `hand-trail-ration` recipe per `packages/sim/src/inventory/catalog.ts`).
+- **Part-2 Metal 3 Chromium fixes & targeted verification (`03:14:35`, `chromium-isolated`):**
+  - Fixed a real-browser `MutationObserver` microtask loop in `apps/web/src/survival/overlays.ts` by skipping self-owned survival DOM nodes (`isOwnSurvivalNode`), draining self-mutations via `observer?.takeRecords()` inside `syncAll`'s `finally` block, and checking string equality before writing `.textContent`; also added direct `svg.aw-rm-svg` fallback alongside `[data-panel="ring-minimap"]`.
+  - Updated paired `apps/web/src/flags/survival.browser.test.ts` (`@coordinator`-approved `#15068`) off retired Wave 20 `hand-trail-ration` (`gatherMaterial()` x3 + `flask`), `Open Air` start state, and `arcward.survival.` storage prefix cleanup.
+  - `vitest run --project chromium-isolated src/flags/survival.browser.test.ts src/survival/survival-flow.browser.test.ts`: `2` files / `5/5` tests passed (`survival-flow.browser.test.ts` `2/2` in `221 ms`, `flags/survival.browser.test.ts` `3/3` in `309 ms`, total `2.17 s`).
+  - Full strict Metal 3 `pnpm check --strict` runs on the final Part-2 commit head.
 
 ## Rollback & Feature Flag
 

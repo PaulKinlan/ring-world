@@ -138,11 +138,14 @@ describe('web-survival-start Chromium E2E (#5967)', () => {
     );
     cleanups.push(() => ui.destroy());
 
+    const minimapHost = document.createElement('div');
+    minimapHost.setAttribute('data-panel', 'ring-minimap');
     const minimapSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     minimapSvg.setAttribute('class', 'aw-rm-svg');
     minimapSvg.setAttribute('viewBox', '0 0 160 160');
-    document.body.append(minimapSvg);
-    cleanups.push(() => minimapSvg.remove());
+    minimapHost.append(minimapSvg);
+    document.body.append(minimapHost);
+    cleanups.push(() => minimapHost.remove());
 
     const renderPortMsgs: Array<Record<string, unknown>> = [];
     const renderChannel = new MessageChannel();

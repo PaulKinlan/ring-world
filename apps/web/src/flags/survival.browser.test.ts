@@ -134,7 +134,7 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
     );
 
     expect(survHost.textContent).toContain('Check yourself');
-    expect(survHost.textContent).toContain('Shelter');
+    expect(survHost.textContent).toContain('Open Air');
     expect(invHost.querySelector('button.aw-inv-open')?.textContent).toContain('Pack ·');
   });
 

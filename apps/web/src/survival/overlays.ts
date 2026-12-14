@@ -375,13 +375,13 @@ export function mountSurvivalOverlays(
 
     const noteEl = sec.querySelector<HTMLElement>('[data-survival-switch-note]');
     if (noteEl) {
-      if (sw.isSharedWorld && sw.pendingMode) {
-        noteEl.textContent = `Shared world: ${sw.pendingMode === 'survival' ? 'Survival' : 'Explore'} takes effect at your next camp or arrival.`;
-      } else if (sw.isSharedWorld) {
-        noteEl.textContent = 'Shared world: mode changes apply at camp or arrival.';
-      } else {
-        noteEl.textContent = 'Saves in its own survival slot alongside Explore.';
-      }
+      const nextNote =
+        sw.isSharedWorld && sw.pendingMode
+          ? `Shared world: ${sw.pendingMode === 'survival' ? 'Survival' : 'Explore'} takes effect at your next camp or arrival.`
+          : sw.isSharedWorld
+            ? 'Shared world: mode changes apply at camp or arrival.'
+            : 'Saves in its own survival slot alongside Explore.';
+      if (noteEl.textContent !== nextNote) noteEl.textContent = nextNote;
     }
   };
 
@@ -441,17 +441,21 @@ export function mountSurvivalOverlays(
           compassHost.append(cPin);
         }
         const pct = Math.max(6, Math.min(94, 50 + (marker.relativeAzimuthDeg / 90) * 50));
-        cPin.style.left = `${pct.toFixed(1)}%`;
-        cPin.textContent = `Pack ${Math.round(marker.distanceM)}m`;
-        cPin.title = marker.label;
+        const leftVal = `${pct.toFixed(1)}%`;
+        if (cPin.style.left !== leftVal) cPin.style.left = leftVal;
+        const nextPackText = `Pack ${Math.round(marker.distanceM)}m`;
+        if (cPin.textContent !== nextPackText) cPin.textContent = nextPackText;
+        if (cPin.title !== marker.label) cPin.title = marker.label;
       }
     }
 
     // 2. Minimap SVG or host marker
     const mapHost = doc.querySelector<HTMLElement>('[data-panel="ring-minimap"]');
-    if (mapHost) {
-      const svg = mapHost.querySelector<SVGSVGElement>('svg.aw-rm-svg, svg');
-      const existingSvgPin = mapHost.querySelector('[data-survival-pack-map="true"]');
+    const fallbackSvg = mapHost ? null : doc.querySelector<SVGSVGElement>('svg.aw-rm-svg');
+    const scopeRoot: ParentNode | null = mapHost ?? fallbackSvg;
+    if (scopeRoot) {
+      const svg = mapHost?.querySelector<SVGSVGElement>('svg.aw-rm-svg, svg') ?? fallbackSvg;
+      const existingSvgPin = scopeRoot.querySelector('[data-survival-pack-map="true"]');
       if (!marker || !state.spec) {
         existingSvgPin?.remove();
       } else if (svg && typeof doc.createElementNS === 'function') {
@@ -467,10 +471,14 @@ export function mountSurvivalOverlays(
           circle.setAttribute('stroke-width', '1.5');
           svg.append(circle);
         }
-        circle.setAttribute('cx', String(pt.svgX));
-        circle.setAttribute('cy', String(pt.svgY));
-        circle.setAttribute('aria-label', marker.label);
-      } else {
+        const cx = String(pt.svgX);
+        const cy = String(pt.svgY);
+        if (circle.getAttribute('cx') !== cx) circle.setAttribute('cx', cx);
+        if (circle.getAttribute('cy') !== cy) circle.setAttribute('cy', cy);
+        if (circle.getAttribute('aria-label') !== marker.label) {
+          circle.setAttribute('aria-label', marker.label);
+        }
+      } else if (mapHost) {
         let htmlPin = existingSvgPin as HTMLElement | null;
         if (!htmlPin) {
           htmlPin = el(doc, 'span', {
@@ -479,7 +487,7 @@ export function mountSurvivalOverlays(
           });
           mapHost.append(htmlPin);
         }
-        htmlPin.textContent = marker.label;
+        if (htmlPin.textContent !== marker.label) htmlPin.textContent = marker.label;
       }
     }
   };
@@ -488,16 +496,40 @@ export function mountSurvivalOverlays(
     const id = state.active && state.visible ? state.activeHintId : null;
     currentHintId = id;
     if (!id) {
-      tipHost.hidden = true;
-      tipHost.removeAttribute('data-survival-hint');
+      if (!tipHost.hidden) tipHost.hidden = true;
+      if (tipHost.hasAttribute('data-survival-hint')) tipHost.removeAttribute('data-survival-hint');
       return;
     }
     const copy = formatSurvivalHintCopy(id);
-    tipHost.setAttribute('data-survival-hint', id);
-    tipBtn.setAttribute('data-survival-hint-dismiss', id);
-    tipTitle.textContent = copy.title;
-    tipText.textContent = copy.text;
-    tipHost.hidden = false;
+    if (tipHost.getAttribute('data-survival-hint') !== id) {
+      tipHost.setAttribute('data-survival-hint', id);
+    }
+    if (tipBtn.getAttribute('data-survival-hint-dismiss') !== id) {
+      tipBtn.setAttribute('data-survival-hint-dismiss', id);
+    }
+    if (tipTitle.textContent !== copy.title) tipTitle.textContent = copy.title;
+    if (tipText.textContent !== copy.text) tipText.textContent = copy.text;
+    if (tipHost.hidden) tipHost.hidden = false;
+  };
+
+  const isOwnSurvivalNode = (node: Node | null | undefined): boolean => {
+    let cur: Node | null = node ?? null;
+    while (cur) {
+      if (cur === tipHost) return true;
+      if (
+        cur.nodeType === 1 &&
+        ((cur as Element).hasAttribute('data-survival-new-ring') ||
+          (cur as Element).hasAttribute('data-survival-settings') ||
+          (cur as Element).hasAttribute('data-survival-survey-dt') ||
+          (cur as Element).hasAttribute('data-survival-survey-danger') ||
+          (cur as Element).hasAttribute('data-survival-pack-compass') ||
+          (cur as Element).hasAttribute('data-survival-pack-map'))
+      ) {
+        return true;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
   };
 
   const syncAll = (state: SurvivalOverlayState): void => {
@@ -510,13 +542,16 @@ export function mountSurvivalOverlays(
       syncPackMarkers(state);
       syncHint(state);
     } finally {
+      observer?.takeRecords();
       syncing = false;
     }
   };
 
   if (typeof MutationObserver === 'function' && doc.body) {
-    observer = new MutationObserver(() => {
-      if (!stopped && lastState) syncAll(lastState);
+    observer = new MutationObserver((records) => {
+      if (!stopped && lastState && records.some((r) => !isOwnSurvivalNode(r.target))) {
+        syncAll(lastState);
+      }
     });
     observer.observe(doc.body, { childList: true, subtree: true });
   }
