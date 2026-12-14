@@ -138,13 +138,6 @@ fn toWorkFast(c: vec3<f32>, expNow: f32, expInvKnee: f32) -> hvec3 {
   return rgbToYCoCg(hvec3(s * (expNow / (1.0 + mx * expInvKnee))));
 }
 
-// 16-bit bounded working-space conversion for rgba16float sceneColor neighbors & history.
-fn toWorkFastH(c: hvec3, expNow: f32, expInvKnee: f32) -> hvec3 {
-  let s = min(select(hvec3(hf(0.0)), c, c >= hvec3(hf(0.0))), hvec3(hf(MAX_RADIANCE)));
-  let mx = f32(max(s.r, max(s.g, s.b)));
-  return rgbToYCoCg(s * hf(expNow / (1.0 + mx * expInvKnee)));
-}
-
 fn toWork(c: vec3<f32>, expNow: f32) -> hvec3 {
   return toWorkFast(c, expNow, expNow * INV_TONE_KNEE);
 }
@@ -308,7 +301,7 @@ fn resolvePrepare(
     let width = hf(mix(params.tune.z, params.tune.w, moving) * rAtten);
     let boxLo = max(lo, mean - sigma * width);
     let boxHi = min(hi, mean + sigma * width);
-    hist = clamp(toWorkFastH(hvec3(h.rgb), expNow, expInvKnee), boxLo, boxHi);
+    hist = clamp(toWorkFast(h.rgb, expNow, expInvKnee), boxLo, boxHi);
   }
 
   // 5. Blend. The new sample is the nearest input texel; it counts by how close its
@@ -407,8 +400,8 @@ fn resolveFinish(
     if (R_LOW_QUALITY) {
       soft = m1;
     } else {
-      soft = toWorkFastH(
-        hvec3(textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb),
+      soft = toWorkFast(
+        textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb,
         expNow,
         expInvKnee,
       );

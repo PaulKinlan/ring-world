@@ -74,7 +74,7 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       expect(src).toContain('override R_LOW_QUALITY: bool = false;');
       expect(csBody).toContain('if (!(R_USE_SPEC && R_SCALE_ONE)) {');
       expect(csBody).toContain('if (!R_LOW_QUALITY) {');
-      expect(csBody).toContain('toWorkFastH(rawL');
+      expect(csBody).toContain('toWorkFast(rawL');
       expect(src).toContain('if (R_LOW_QUALITY) {\n      h = textureSampleLevel(');
       expect(src).toContain('if (R_LOW_QUALITY) {\n      soft = m1;');
       expect(src).toContain('soft = m1;');
