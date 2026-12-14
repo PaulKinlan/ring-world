@@ -54,7 +54,7 @@ export const ECHO_STONE_MAX_TRANSCRIPT_LEN = 280;
 export const ECHO_STONE_MAX_REASON_LEN = 120;
 
 /** Default region polling interval on `/w/` shared worlds, ms. */
-export const ECHO_STONE_DEFAULT_POLL_MS = 10_000;
+export const ECHO_STONE_DEFAULT_POLL_MS = 60_000;
 
 /** Upper bound for polling interval, ms. */
 export const ECHO_STONE_MAX_POLL_MS = 3_600_000;
@@ -177,6 +177,7 @@ export type PollRegionEchoStonesResult =
       readonly status: number;
       readonly rs: number;
       readonly ru: number;
+      readonly retryAfter?: string | null;
       readonly code: string;
       readonly error: string;
     };
@@ -807,7 +808,7 @@ export function createSharedEchoStonesClient(
   let ringGen = 0;
   let activeRegion: EchoStoneRegionCoord | null = null;
   let lastPos: RingPos | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let offRefresh: (() => void) | undefined;
 
   const cache = new EchoRegionCache();
   const { stones, cursors: regionCursors, removalCursors, recentlyRemoved } = cache;
@@ -844,10 +845,8 @@ export function createSharedEchoStonesClient(
   };
 
   const clearPollTimer = (): void => {
-    if (pollTimer !== null) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    offRefresh?.();
+    offRefresh = undefined;
   };
 
   const trackedFetch = async (
@@ -980,6 +979,7 @@ export function createSharedEchoStonesClient(
         status: res.status,
         rs: safeRs,
         ru: safeRu,
+        retryAfter: res.headers?.get?.('Retry-After'),
         code: err.code,
         error: err.error,
       };
@@ -1024,14 +1024,17 @@ export function createSharedEchoStonesClient(
     };
   };
 
-  const pollNow = async (): Promise<PollRegionEchoStonesResult[]> => {
-    if (!canNetwork() || polling) return [];
-    if (doc?.visibilityState === 'hidden') return [];
-    const targets = lastPos
+  const regions = () =>
+    lastPos
       ? regionsNearEchoPos(lastPos, circumferenceM, borderMarginM)
       : activeRegion
         ? [activeRegion]
         : [];
+
+  const pollNow = async (): Promise<PollRegionEchoStonesResult[]> => {
+    if (!canNetwork() || polling) return [];
+    if (doc?.visibilityState === 'hidden') return [];
+    const targets = regions();
     if (targets.length === 0) return [];
     polling = true;
     const results: PollRegionEchoStonesResult[] = [];
@@ -1046,17 +1049,25 @@ export function createSharedEchoStonesClient(
     return results;
   };
 
-  const schedulePolling = (): void => {
+  const schedulePolling = async (): Promise<void> => {
     clearPollTimer();
     if (!started || stopped || !sharedMode || pollIntervalMs <= 0) return;
-    pollTimer = setInterval(() => {
-      if (stopped || !sharedMode) {
-        clearPollTimer();
-        return;
-      }
-      if (doc?.visibilityState === 'hidden') return;
-      void pollNow();
-    }, pollIntervalMs);
+    // Echo is part of bare boot. Never load the shared-world chunk on /r/.
+    const generation = ringGen;
+    const { regionRefresh, readFailure } = await import('../shared-world/region-refresh.ts');
+    if (stopped || generation !== ringGen) return;
+    offRefresh = regionRefresh.register({
+      store: 'echo',
+      interval: pollIntervalMs,
+      ring: () => ringKey,
+      targets: regions,
+      pull: async ({ rs, ru }) => {
+        if (doc?.visibilityState === 'hidden' || !canNetwork()) return;
+        const page = await pollRegion(rs, ru);
+        if (!page.ok) return readFailure(page.status, page.retryAfter);
+        return { hasMore: page.stones.length >= defaultLimit && page.nextSeq > page.since };
+      },
+    });
   };
 
   const onVisibilityChange = (): void => {
@@ -1524,7 +1535,7 @@ export function createSharedEchoStonesClient(
       } catch {
         // Ignore listener attachment errors in minimal hosts.
       }
-      schedulePolling();
+      void schedulePolling().catch((err) => obs.error(err, { kind: 'echo_stones.refresh' }));
       if (activeRegion !== null || lastPos !== null) {
         void pollNow();
       }
@@ -1587,7 +1598,7 @@ export function createSharedEchoStonesClient(
         } catch {
           // Ignore duplicate or unsupported listeners.
         }
-        schedulePolling();
+        void schedulePolling().catch((err) => obs.error(err, { kind: 'echo_stones.refresh' }));
         if (activeRegion !== null) {
           void pollNow();
         }
