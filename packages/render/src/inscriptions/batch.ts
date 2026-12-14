@@ -256,6 +256,79 @@ function buildBasisInto(
   out.nz = nz;
 }
 
+export interface InscriptionFrustum {
+  fx: number;
+  fy: number;
+  fz: number;
+  rx: number;
+  ry: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  tanHalfX: number;
+  tanHalfY: number;
+  secHalfX: number;
+  secHalfY: number;
+}
+
+export function createInscriptionFrustum(): InscriptionFrustum {
+  return {
+    fx: 1,
+    fy: 0,
+    fz: 0,
+    rx: 0,
+    ry: 1,
+    ux: 0,
+    uy: 0,
+    uz: 1,
+    tanHalfX: 1,
+    tanHalfY: 1,
+    secHalfX: Math.SQRT2,
+    secHalfY: Math.SQRT2,
+  };
+}
+
+/**
+ * Updates `out` with left-handed Arcward camera frustum planes matching `frame/camera.ts:viewProjection`,
+ * adding a tiny 0.02 tan-padding for TAA sub-pixel jitter safety.
+ */
+export function updateInscriptionFrustum(
+  yaw: number,
+  pitch: number,
+  fovRad: number,
+  aspect: number,
+  out: InscriptionFrustum,
+): InscriptionFrustum {
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  const safePitch = Number.isFinite(pitch) ? pitch : 0;
+  const safeFov =
+    Number.isFinite(fovRad) && fovRad > 0 && fovRad < Math.PI
+      ? Math.min(Math.PI - 0.01, Math.max(0.01, fovRad))
+      : 1.2;
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const cy = Math.cos(safeYaw);
+  const sy = Math.sin(safeYaw);
+  const cp = Math.cos(safePitch);
+  const sp = Math.sin(safePitch);
+
+  out.fx = cp * cy;
+  out.fy = cp * sy;
+  out.fz = sp;
+  out.rx = -sy;
+  out.ry = cy;
+  out.ux = -sp * cy;
+  out.uy = -sp * sy;
+  out.uz = cp;
+
+  const tanHalfY = Math.tan(safeFov * 0.5) + 0.02;
+  const tanHalfX = tanHalfY * safeAspect + 0.02;
+  out.tanHalfY = tanHalfY;
+  out.tanHalfX = tanHalfX;
+  out.secHalfY = Math.hypot(1, tanHalfY);
+  out.secHalfX = Math.hypot(1, tanHalfX);
+  return out;
+}
+
 /**
  * Selects up to `MAX_VISIBLE_INSCRIPTIONS` bands nearest `camPos`, wrapping along `circumferenceM`
  * in Float64 via `deltaPosS`, and packs sorted `96 B` GPU instance records into `scratch`.
@@ -269,6 +342,7 @@ export function packVisibleInscriptionsInto(
   motionScale: number,
   maxDistM = INSCRIPTION_DRAW_DISTANCE_M,
   ring?: RingSpec | null,
+  frustum?: InscriptionFrustum | null,
 ): number {
   if (
     !Array.isArray(items) ||
@@ -299,14 +373,10 @@ export function packVisibleInscriptionsInto(
   let worstDistSq = -1;
 
   const checkOneillWindow = Boolean(ring && inscriptionOneillBandPairCount(ring) > 0);
+  const useFrustum = Boolean(frustum);
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos || !Array.isArray(item.concepts) || item.concepts.length === 0) continue;
-    if (checkOneillWindow) {
-      const bandHalfSpan =
-        clamp(item.glyphSizeM ?? 0.75, 0.3, 3.5) * Math.min(4, item.concepts.length) * 0.5;
-      if (isInscriptionInOneillWindow(ring, item.pos, bandHalfSpan)) continue;
-    }
     const ds = safeInscriptionDeltaS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
@@ -314,6 +384,27 @@ export function packVisibleInscriptionsInto(
 
     const dSq = ds * ds + du * du + dh * dh;
     if (!(dSq <= maxDistSq)) continue;
+
+    const glyphCount = Math.min(4, item.concepts.length);
+    const glyphSizeM = clamp(item.glyphSizeM ?? 0.75, 0.3, 3.5);
+    if (useFrustum && frustum) {
+      const halfHeightM = glyphSizeM * 0.5;
+      const halfWidthM = halfHeightM * glyphCount;
+      const halfDepthM = clamp(item.depthHalfM ?? 0.45, 0.12, 2.0);
+      const boundR = Math.hypot(halfWidthM, halfHeightM, halfDepthM) + 0.05;
+      const fwd = ds * frustum.fx + du * frustum.fy + dh * frustum.fz;
+      if (fwd < -boundR) continue;
+      const depthPos = Math.max(fwd, 0);
+      const side = Math.abs(ds * frustum.rx + du * frustum.ry);
+      if (side > depthPos * frustum.tanHalfX + boundR * frustum.secHalfX) continue;
+      const vert = Math.abs(ds * frustum.ux + du * frustum.uy + dh * frustum.uz);
+      if (vert > depthPos * frustum.tanHalfY + boundR * frustum.secHalfY) continue;
+    }
+
+    if (checkOneillWindow) {
+      const bandHalfSpan = glyphSizeM * glyphCount * 0.5;
+      if (isInscriptionInOneillWindow(ring, item.pos, bandHalfSpan)) continue;
+    }
 
     if (count < cap) {
       selIdx[count] = i;
@@ -419,6 +510,7 @@ export function generateProceduralInscriptions(
   center: Readonly<RingPos>,
   count: number,
   radiusM = 110,
+  spreadHalfAngleRad = Math.PI,
 ): InscriptionRenderItem[] {
   const s32 = Number(BigInt.asUintN(32, ring.seed)) >>> 0;
   let state = (s32 ^ 0x517cc1b7) >>> 0;
@@ -427,12 +519,23 @@ export function generateProceduralInscriptions(
     return state / 4294967296;
   };
 
+  const safeSpread =
+    Number.isFinite(spreadHalfAngleRad) && spreadHalfAngleRad > 0
+      ? Math.min(Math.PI, spreadHalfAngleRad)
+      : Math.PI;
+  const fullCircle = safeSpread >= Math.PI - 1e-4;
+
   const items: InscriptionRenderItem[] = [];
   const checkWindow = inscriptionOneillBandPairCount(ring) > 0;
   const maxAttempts = Math.max(count, count * 4);
   for (let attempt = 0; attempt < maxAttempts && items.length < count; attempt++) {
     const i = items.length;
-    const angle = (attempt / Math.max(1, count)) * Math.PI * 2 + next() * 0.25;
+    const frac = fullCircle
+      ? attempt / Math.max(1, count)
+      : (attempt + 0.5) / Math.max(1, count) - 0.5;
+    const angle = fullCircle
+      ? frac * Math.PI * 2 + next() * 0.25
+      : frac * (safeSpread * 2) + (next() - 0.5) * 0.04;
     const dist = 8 + next() * (radiusM - 8);
     const len = 2 + (attempt % 3); // 2..4 concepts
     const glyphSizeM = 0.72 + (attempt % 4) * 0.14;

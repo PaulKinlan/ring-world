@@ -194,4 +194,107 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
       expect(lowFlags.has(flag), `low-leak:${flag}`).toBe(false);
     }
   });
+
+  it('shows non-hover guidance, returns reduced options to auto, and avoids overlap on desktop and phone (#5982)', () => {
+    const navigations: string[] = [];
+    window.history.replaceState(null, '', '/r/amber-hollow?flags=options-drawer');
+    saveOptionsPreferences(
+      {
+        version: 1,
+        flagOverrides: { 'weather-coupled': false },
+        audioMuted: true,
+        fovDeg: 95,
+        lifeDensity: 'minimal',
+      },
+      window.localStorage,
+    );
+    activeCtrl = attachOptionsDrawer(
+      makeBrowserApp(['options-drawer', ...LIVING_RING_OPTION_FLAGS, 'render-shadows']),
+      {
+        availableFlags: [],
+        navigate: (url) => navigations.push(url),
+      },
+    );
+
+    document.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+    const dialog = document.querySelector<HTMLDialogElement>('#aw-options-drawer-dialog');
+    expect(dialog?.open).toBe(true);
+
+    // 7-area Cost Guide + non-hover consequence & aria-describedby are mounted without hovering.
+    expect(document.querySelectorAll('[data-guide-area]').length).toBe(7);
+    const cavesToggle = document.querySelector<HTMLButtonElement>(
+      'button[data-option-toggle="caves-lighting"]',
+    );
+    const describedBy = cavesToggle?.getAttribute('aria-describedby') ?? '';
+    expect(describedBy).toContain('aw-opt-cons-caves-lighting');
+    expect(document.getElementById('aw-opt-cons-caves-lighting')?.textContent).toContain(
+      'starwell shafts',
+    );
+
+    // Reduce caves-lighting, reload, then return ONLY caves-lighting to automatic (`Use Auto`).
+    cavesToggle?.click();
+    document.querySelector<HTMLButtonElement>('button[data-role="apply-reload"]')?.click();
+    expect(navigations).toHaveLength(1);
+    const firstReloadSearch = new URL(navigations[0] ?? '', window.location.origin).search;
+    expect(parseFlags(firstReloadSearch).has('no-caves-lighting')).toBe(true);
+    expect(parseFlags(firstReloadSearch).has('no-weather-coupled')).toBe(true);
+
+    activeCtrl.stop();
+    window.history.replaceState(null, '', `/r/amber-hollow${firstReloadSearch}`);
+    activeCtrl = attachOptionsDrawer(
+      makeBrowserApp([
+        'options-drawer',
+        'fauna',
+        'weather-precip',
+        'season-look',
+        'render-shadows',
+      ]),
+      {
+        availableFlags: [],
+        navigate: (url) => navigations.push(url),
+      },
+    );
+    document.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+
+    const cavesAuto = document.querySelector<HTMLButtonElement>(
+      'button[data-option-auto="caves-lighting"]',
+    );
+    expect(cavesAuto).not.toBeNull();
+    // Verify help text & buttons have non-zero bounding boxes and do not obscure/overlap each other.
+    const cavesToggle2 = document.querySelector<HTMLButtonElement>(
+      'button[data-option-toggle="caves-lighting"]',
+    );
+    const toggleRect = cavesToggle2?.getBoundingClientRect();
+    const autoRect = cavesAuto?.getBoundingClientRect();
+    const consRect = document.getElementById('aw-opt-cons-caves-lighting')?.getBoundingClientRect();
+    expect(toggleRect?.width).toBeGreaterThan(0);
+    expect(autoRect?.width).toBeGreaterThan(0);
+    expect(consRect?.height).toBeGreaterThan(0);
+    if (toggleRect && autoRect) {
+      const disjoint =
+        toggleRect.right <= autoRect.left + 1 ||
+        autoRect.right <= toggleRect.left + 1 ||
+        toggleRect.bottom <= autoRect.top + 1 ||
+        autoRect.bottom <= toggleRect.top + 1;
+      expect(disjoint).toBe(true);
+    }
+    if (toggleRect && consRect) {
+      const helpClear =
+        consRect.right <= toggleRect.left + 1 ||
+        toggleRect.right <= consRect.left + 1 ||
+        consRect.bottom <= toggleRect.top + 1 ||
+        toggleRect.bottom <= consRect.top + 1;
+      expect(helpClear).toBe(true);
+    }
+
+    cavesAuto?.click();
+    document.querySelector<HTMLButtonElement>('button[data-role="apply-reload"]')?.click();
+    const secondFlags = parseFlags(new URL(navigations[1] ?? '', window.location.origin).search);
+    expect(secondFlags.has('no-caves-lighting')).toBe(false);
+    expect(secondFlags.has('no-weather-coupled')).toBe(true);
+    const saved = loadOptionsPreferences(window.localStorage);
+    expect(saved.audioMuted).toBe(true);
+    expect(saved.fovDeg).toBe(95);
+    expect(saved.lifeDensity).toBe('minimal');
+  });
 });

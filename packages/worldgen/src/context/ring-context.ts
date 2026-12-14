@@ -19,6 +19,7 @@ import { dcos } from '@arcward/detmath';
 import { fbm2, type Octaves } from '@arcward/noise';
 import { ringKey } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
+import { worldgenRootSeed } from './seed-lineage.ts';
 import {
   calibrateSeaOffsetWasm,
   sampleProvinceBatchWasm,
@@ -455,8 +456,7 @@ export function ringContext(spec: RingSpec): RingContext {
   }
 
   const key = ringKey(spec);
-
-  const worldSeed = deriveSeed(spec.seed, 'worldgen', spec.gen);
+  const worldSeed = worldgenRootSeed(spec);
   const builderSeed64 = deriveSeed(worldSeed, 'builder');
   const builderSeed = seed32(builderSeed64);
   const builderParamSeed = seed32(deriveSeed(builderSeed64, 'params'));
