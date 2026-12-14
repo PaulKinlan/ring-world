@@ -89,9 +89,11 @@ describe('MCP shared-world canonical ringKey parity (#5937)', () => {
     expect(fromNoAtmoCanonical?.canonicalRingKey).toBe(noAtmoKey);
     expect(fromNoAtmoCanonical?.spec.circumferenceM).toBe(noAtmoSpec.circumferenceM);
 
-    // Custom-override canonical key preserves the explicit canonical key
-    const customKey = '1-dev:06f9910c7bde3b8a:deadbeef12345678';
-    expect(resolveRingRuntime(customKey)?.canonicalRingKey).toBe(customKey);
+    for (const runtime of [fromName, fromCanonical, bandedFromCanonical, fromNoAtmoCanonical]) {
+      if (!runtime) throw new Error('expected a resolved runtime');
+      expect(ringKey(runtime.spec)).toBe(runtime.canonicalRingKey);
+    }
+    expect(resolveRingRuntime('1-dev:06f9910c7bde3b8a:deadbeef12345678')).toBeNull();
 
     // Malformed colon strings and path traversals are rejected
     expect(parseMcpRingKey('bad:colon')).toBeNull();
@@ -107,6 +109,23 @@ describe('MCP shared-world canonical ringKey parity (#5937)', () => {
     });
     afterAll(async () => {
       await w?.dispose();
+    });
+
+    it('refuses placement when a custom radius cannot be recovered from the key', async () => {
+      const spec = ringSpecFromName('custom-radius', { radiusM: 42000 }, { classAtmosphere: true }).spec;
+      const key = ringKey(spec);
+      expect(resolveRingRuntime(key)).toBeNull();
+      const session = await testSession(w);
+      const res = await callMcpTool(w, { ...session.agent, 'X-Arcward-Agent-Id': 'agent:gemini:shared-key-ops' }, 'place_cairn', {
+        ringKey: key,
+        pos: { ts0: 2, s: 12, u: 4, h: 100 },
+        cairnKind: 'beacon',
+        phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'arch' },
+        entityId: 'unresolved-cairn',
+        clientOpId: 'unresolved-op',
+        simTimeS: 100,
+      });
+      expect(await res.json()).toMatchObject({ error: { code: -32602, message: expect.stringContaining('ringKey') } });
     });
 
     it('shares cairns and echo stones between MCP (by name or canonical key) and web /_/w/ routes on delvor-furraszen', async () => {
