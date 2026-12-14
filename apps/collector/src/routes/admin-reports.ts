@@ -15,6 +15,11 @@ import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '
 import { countHidden } from '../lib/count-hidden.ts';
 import { loadHiddenRingKeys } from '../lib/hidden-names.ts';
 import { rollbackSharedEditsByAuthor } from '../shared-edits/store.ts';
+import {
+  hideTraceByModeration,
+  hideTracesByAuthor,
+  previewTraceForAdmin,
+} from '../shared-traces/store.ts';
 import { renderAdminReportsPage } from './admin-reports-page.ts';
 import {
   isPlayerReportKind,
@@ -154,6 +159,9 @@ async function previewReportTarget(
       summary: `"${row.transcript}" (${row.timbre}, ${row.cadence})`,
       detail: { region: { rs: row.rs, ru: row.ru }, echoReports: Number(row.report_count) },
     };
+  }
+  if (target.kind === 'trace') {
+    return previewTraceForAdmin(db, target.ringKey, target.targetId);
   }
   const hidden = await db
     .prepare('SELECT 1 AS found FROM moderation_hidden_names WHERE ring_key = ?1 AND name = ?2')
@@ -374,6 +382,9 @@ export async function applyModerationAction(
         )
         .bind(target.ringKey, target.targetId);
       detail = { hiddenCount: await countHidden(db, hide) };
+    } else if (target.kind === 'trace') {
+      if (!preview.exists) return { ok: false, status: 404, error: 'trace not found' };
+      detail = await hideTraceByModeration(db, target.ringKey, target.targetId);
     } else {
       await db
         .prepare(
@@ -410,11 +421,14 @@ export async function applyModerationAction(
     const stones = db
       .prepare('UPDATE echo_stones SET hidden = 1 WHERE author_id = ?1 AND hidden = 0')
       .bind(authorId);
+    const echoStonesHidden = await countHidden(db, stones);
+    const traces = await hideTracesByAuthor(db, authorId);
     detail = {
       buildsRemoved: tombstones,
       editsHidden: edits.hiddenCount,
       worldOpsHidden: worldOps,
-      echoStonesHidden: await countHidden(db, stones),
+      echoStonesHidden,
+      tracesHidden: traces.hiddenCount,
     };
   }
 

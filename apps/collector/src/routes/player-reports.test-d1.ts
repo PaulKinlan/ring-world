@@ -12,6 +12,8 @@ const NEEDED = [
   '2026-12-13-player-reports.sql',
   '2026-12-14-world-tombstones.sql',
   '2026-12-14-echo-removals.sql',
+  '2026-12-14-shared-traces.sql',
+  '2026-12-14-trace-moderation.sql',
 ];
 
 export interface ReportsTestD1 {
@@ -92,5 +94,40 @@ export function insertBuildOp(
           material: 'stone',
           yawDeg: 0,
         }),
+  );
+}
+
+/** Inserts one shared-world expedition trace row (and its underlying cairn ops when needed). */
+export function insertTrace(
+  d1: ReportsTestD1,
+  opts: {
+    ringKey?: string;
+    traceId: string;
+    authorId: string;
+    markers?: readonly string[];
+    removed?: 0 | 1;
+    hidden?: 0 | 1;
+    rev?: number;
+    expiresAt?: number;
+  },
+): void {
+  const markers = opts.markers ?? [`${opts.traceId}-m1`, `${opts.traceId}-m2`];
+  const ringKey = opts.ringKey ?? 'amber-hollow';
+  d1.rows(
+    `INSERT INTO shared_traces (
+       ring_key, trace_id, rs, ru, author_id, author_kind, markers_json,
+       objective_kind, objective_json, content_key, length_m, created_at, expires_at,
+       removed, hidden, report_count, rev
+     ) VALUES (?, ?, 0, 0, ?, 'human', ?, 'overlook', '{"ts0":6,"s":0,"u":0,"h":1}', ?, 420, 1000, ?, ?, ?, 0, ?)
+     RETURNING seq`,
+    ringKey,
+    opts.traceId,
+    opts.authorId,
+    JSON.stringify(markers),
+    `ck:${ringKey}:${opts.traceId}`,
+    opts.expiresAt ?? 9_999_999_999_999,
+    opts.removed ?? 0,
+    opts.hidden ?? 0,
+    opts.rev ?? 1,
   );
 }

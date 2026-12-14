@@ -11,7 +11,12 @@ import {
 } from './admin-reports.ts';
 import { renderAdminReportsPage } from './admin-reports-page.ts';
 import { handleEchoStones } from './echo-stones.ts';
-import { createReportsD1, insertBuildOp, type ReportsTestD1 } from './player-reports.test-d1.ts';
+import {
+  createReportsD1,
+  insertBuildOp,
+  insertTrace,
+  type ReportsTestD1,
+} from './player-reports.test-d1.ts';
 import { handleSharedDirectory } from './shared-directory.ts';
 import { handleWorld } from './world.ts';
 
@@ -389,5 +394,101 @@ describe('admin routes', () => {
     const page = await call('/admin/player-reports');
     expect(page.status).toBe(200);
     expect(page.headers.get('content-type')).toContain('text/html');
+  });
+
+  it('previews, removes, dismisses, and rolls back reported expedition traces', async () => {
+    insertTrace(d1, { traceId: 'trace-a1', authorId: A, rev: 4 });
+    insertTrace(d1, { traceId: 'trace-b1', authorId: B, rev: 5 });
+    report('trace', 'trace-a1', 'p_r1', 'griefing', 'loops off cliff');
+    report('trace', 'trace-b1', 'p_r2', 'spam');
+
+    const listed = await call('/admin/api/player-reports');
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as {
+      groups: {
+        kind: string;
+        targetId: string;
+        notes: string[];
+        preview: { exists: boolean; visible: boolean; authorId?: string; summary: string };
+      }[];
+    };
+    const traceA = body.groups.find((g) => g.kind === 'trace' && g.targetId === 'trace-a1');
+    expect(traceA?.notes).toEqual(['loops off cliff']);
+    expect(traceA?.preview).toMatchObject({
+      exists: true,
+      visible: true,
+      authorId: A,
+      summary: '2-marker overlook trace (420 m)',
+    });
+
+    // Dismissing leaves trace-b1 visible and closes its report.
+    const dismissed = await call('/admin/api/player-reports/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'dismiss',
+        kind: 'trace',
+        ringKey: RING,
+        targetId: 'trace-b1',
+      }),
+    });
+    expect(dismissed.status).toBe(200);
+    expect(d1.rows('SELECT hidden, rev FROM shared_traces WHERE trace_id = ?', 'trace-b1')).toEqual(
+      [{ hidden: 0, rev: 5 }],
+    );
+
+    // Removing trace-a1 sets hidden = 1, bumps rev, and leaves trace-b1 intact.
+    const removed = await call('/admin/api/player-reports/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'remove',
+        kind: 'trace',
+        ringKey: RING,
+        targetId: 'trace-a1',
+      }),
+    });
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toMatchObject({
+      ok: true,
+      reportsClosed: 1,
+      detail: { hiddenCount: 1 },
+    });
+    const rowA = d1.rows<{ hidden: number; rev: number }>(
+      'SELECT hidden, rev FROM shared_traces WHERE trace_id = ?',
+      'trace-a1',
+    )[0];
+    expect(rowA?.hidden).toBe(1);
+    expect(rowA?.rev).toBeGreaterThan(5);
+
+    // Removing a missing trace returns 404.
+    expect(
+      await applyModerationAction(
+        d1.db,
+        'remove',
+        { kind: 'trace', ringKey: RING, targetId: 'trace-nope' },
+        'paul',
+      ),
+    ).toMatchObject({ ok: false, status: 404 });
+
+    // Rollback-author from a trace report hides all traces, builds, world ops, and echo stones of author A.
+    insertTrace(d1, { traceId: 'trace-a2', authorId: A, rev: 7 });
+    report('trace', 'trace-a2', 'p_r3', 'offensive');
+    const rb = await applyModerationAction(
+      d1.db,
+      'rollback-author',
+      { kind: 'trace', ringKey: RING, targetId: 'trace-a2' },
+      'paul',
+      99,
+    );
+    expect(rb).toMatchObject({
+      ok: true,
+      authorId: A,
+      reportsClosed: 1,
+      detail: { buildsRemoved: 3, echoStonesHidden: 1, tracesHidden: 1 },
+    });
+    expect(d1.rows('SELECT trace_id FROM shared_traces WHERE hidden = 0')).toEqual([
+      { trace_id: 'trace-b1' },
+    ]);
   });
 });
