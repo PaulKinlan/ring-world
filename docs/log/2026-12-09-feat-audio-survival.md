@@ -1,6 +1,6 @@
 # 2026-12-09 — feat-audio-survival (`#1666`)
 
-- **Tool & model:** `[antigravity gemini-flash]` (`render-sky` worker)
+- **Tool & model:** `[antigravity]` (`render-sky` worker)
 - **Issue:** `#1666` (`feat(audio/survival): procedural AudioWorklet visor breath, heartbeat, shelter warmth & suit cues (?flags=survival)`)
 - **Task Spec:** `docs/tasks/audio-survival.md`
 - **Branch:** `antigravity/feat-audio-survival`

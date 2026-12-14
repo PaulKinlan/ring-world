@@ -1,6 +1,6 @@
 # Session Log: Optimize `clusterPresenceBeacons(256)` Under `0.05 ms` CPU Budget (`Closes #1083`, `Refs #1039`)
 
-- **Tool / Model:** `antigravity` (`gemini-4-neon-xhigh`)
+- **Tool:** `antigravity`
 - **Date:** 2026-12-08 (UTC `2026-12-09T05:04Z`)
 - **Branch / Issue:** `antigravity/perf-1083-presence-cluster`, `Closes #1083`, `Refs #1039`
 

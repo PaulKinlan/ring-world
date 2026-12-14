@@ -1,6 +1,6 @@
 # 2026-12-08 — Harden `@arcward/transport` bounds, priority ordering, and teardown (`Closes #751`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/fix-751-transport-guards`
 - **Issue:** `#751` (`bug, found, size-S`)
 

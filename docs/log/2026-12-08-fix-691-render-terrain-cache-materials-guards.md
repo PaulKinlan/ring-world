@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #691 (`packages/render/src/terrain` cache, depth-probe, mesh, and surface-materials guards)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #691 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-691-render-terrain-cache-materials-guards`
 

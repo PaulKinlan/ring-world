@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #2115: `@arcward/audio` Chimes Guards
 
-- **Agent / Model:** `m2-craft` (`antigravity gemini-4-neon`)
+- **Agent / Model:** `m2-craft` (`antigravity`)
 - **Issue:** `#2115`
 - **Branch:** `antigravity/fix-2115-audio-chimes-guards`
 - **Scope:** Strictly `packages/audio/src/chimes/{start.ts,params.ts,voice.ts,chimes.test.ts}` + this session log.

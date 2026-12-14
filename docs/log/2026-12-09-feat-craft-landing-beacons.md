@@ -1,6 +1,6 @@
 # Session Log — Landing-Zone Beacons & Approach Glide-Slope Guidance (`?flags=landing-beacons`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` worker)
+- **Tool:** `[antigravity]` (`ui-craft` worker)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-craft-landing-beacons` (Refs `#331`, `#1115`)
 

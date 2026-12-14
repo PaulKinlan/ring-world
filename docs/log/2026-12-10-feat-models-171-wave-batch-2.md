@@ -1,6 +1,6 @@
 # 2026-12-10: Milestone PR #130 — 171+ Showcase Wave Batch #2 (5-Model Cohesive Batch Completing 170 -> 180)
 
-**Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Author:** `[antigravity]` (`scale-specs`)
 
 ## What was built
 

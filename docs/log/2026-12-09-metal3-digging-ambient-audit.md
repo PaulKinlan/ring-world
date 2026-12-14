@@ -1,6 +1,6 @@
 # 2026-12-09 — Real Apple Metal 3 Hardware Audit & Optimization: `DiggingPass` & `AmbientPass`
 
-**Tool / Model:** `[antigravity gemini-flash]` (`render-sky`)  
+**Tool:** `[antigravity]` (`render-sky`)  
 **Branch:** `antigravity/perf-render-digging-ambient-metal3`  
 **Scope:** `packages/render/src/digging/digging.wgsl`, `packages/render/src/ambient/{gtao.wgsl,ambient-at.wgsl}` (`0` edits to `ambient/*.browser.test.ts`, `digging/pass.browser.test.ts`, `workbench.ts`, `packages/render/src/index.ts`, `packages/core`, or `pnpm-lock.yaml`).
 

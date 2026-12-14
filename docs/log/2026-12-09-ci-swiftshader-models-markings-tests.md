@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/test)`: Adopt `isSoftwareWebGpuAdapter` & `tierForAdapter` in `models`, `world-markings` & `building` Browser Tests (`#2063`)
 
-- **Agent:** `[antigravity gemini-flash]` (`@render-trees`)
+- **Agent:** `[antigravity]` (`@render-trees`)
 - **Branch:** `antigravity/perf-render-ci-models-markings-tests`
 - **Issue:** `#2063` (`Refs #2046, #2047`)
 

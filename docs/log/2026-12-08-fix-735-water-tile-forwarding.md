@@ -1,6 +1,6 @@
 # Session log — Issue #735: wire live wet terrain tiles into WaterPass
 
-- **Tool / model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Branch:** `antigravity/fix-735-water-tile-forwarding`
 - **Closes:** #735

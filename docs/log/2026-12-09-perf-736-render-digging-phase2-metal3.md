@@ -1,7 +1,7 @@
 # Perf Phase 2 (Metal 3) — `DiggingPass`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-post`)
+- **Agent:** `[antigravity]` (`render-post`)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-digging-phase2-metal3`
 - **Scope (`owns`):** `packages/render/src/digging/{digging.wgsl,pass.ts,pass.test.ts}` and `docs/log/2026-12-09-perf-736-render-digging-phase2-metal3.md`

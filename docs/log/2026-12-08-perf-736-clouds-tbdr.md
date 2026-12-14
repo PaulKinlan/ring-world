@@ -1,6 +1,6 @@
 # Session log — Issue #736: Sparse TBDR tile composite & weather/march optimization for `packages/render/src/clouds`
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Branch:** `antigravity/perf-736-clouds-tbdr`
 - **Refs:** #736 (`gpu.clouds`; layered cleanly on `#770`, `#744`, `#774`, `#781`)

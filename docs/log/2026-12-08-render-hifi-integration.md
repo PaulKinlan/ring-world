@@ -1,6 +1,6 @@
 # 2026-12-08 — render-hifi-integration (`#152`)
 
-- **Agent:** `[antigravity gemini-pro]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/render-hifi-integration-152` (off green `6b6a400`, which includes merged `#151` / PR `#334` `contract-render-hifi`; zero contract mirrors; holding merge of newer `origin/main` commits until `main-red` `#387` closes)
 - **PR:** `#368` (draft until `#84` `render-ground-cover` and `#85` `render-trees` merge so `trees/pass.ts` and `groundcover/pass.ts` can receive the same prepass + neutral hook wiring)
 - **Spec:** `docs/tasks/render-hifi-integration.md`

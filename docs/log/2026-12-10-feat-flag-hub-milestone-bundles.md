@@ -1,6 +1,6 @@
 # 2026-12-10 — Flag Hub M3–M6 Milestone Showcase Bundles (`?flags=flag-hub`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-flag-hub-milestone-bundles`
 
 ## Changes

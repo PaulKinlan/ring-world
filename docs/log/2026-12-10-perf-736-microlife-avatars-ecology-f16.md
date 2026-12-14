@@ -1,6 +1,6 @@
 # 2026-12-10 — `perf-736-microlife-avatars-ecology-f16` (`Refs #736`)
 
-- **Tool / Model:** Antigravity (`render-post`, `gemini-4-neon-high`)
+- **Tool:** Antigravity (`render-post`)
 - **Issue:** Refs `#736` (Apple Metal 3 `shader-f16` expansion for `micro-life`, `avatars`, and `ecology`)
 - **Branch:** `antigravity/perf-736-microlife-avatars-ecology-f16` (off `origin/main` `6dcbafd07`)
 

@@ -1,7 +1,7 @@
 # 2026-12-08 worldgen-tree-shapes (issue #82)
 
-Tool: Antigravity. Model `hydrogen-l-tf-xhigh` up to the first ready-for-review push
-(`a5d9ba6`); the coordinator then moved this worker to `fable-5.2-xhigh`, which did the
+Tool: Antigravity. Model previous model up to the first ready-for-review push
+(`a5d9ba6`); the coordinator then moved this worker to previous model, which did the
 review round below. Branch `antigravity/worldgen-tree-shapes-82`, pull request #305.
 
 ## Goal

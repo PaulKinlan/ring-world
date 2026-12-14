@@ -1,6 +1,6 @@
 # 2026-12-09 — Living Explore v3 Full Flagship Curation & Spectacles Pack (`?flags=living-explore`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-living-explore-v3`  
 **Scope:** Strictly inside `apps/web/src/living-explore/**` + this log (zero edits to `flag-hub/`, `ring-minimap/`, `photo-studio/`, `world-lab/`, `controls-guide/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

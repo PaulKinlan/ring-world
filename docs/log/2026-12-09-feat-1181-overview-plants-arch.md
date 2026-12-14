@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire `?flags=overview-plants` Living-Arch Biosphere Cover (`#1181`)
 
-**Agent:** `antigravity gemini-4-neon` (`m2-world`)  
+**Agent:** `antigravity` (`m2-world`)  
 **Issue:** `#1181` (follow-up integration for `#593` / `docs/tasks/worldgen-overview-plants.md`)  
 **Branch:** `antigravity/feat-overview-plants-arch`
 

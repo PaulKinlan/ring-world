@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `groundAndWaterAt`, `waterAt` & `placeFaunaCell` generator dispatch across pluggable world generators
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-worldgen-water-fauna-generator-dispatch`
 - **Scope:** `packages/worldgen/src/terrain/layers.ts`, `packages/worldgen/src/fauna/{place,generator-grounding.test}.ts` + this log file
 

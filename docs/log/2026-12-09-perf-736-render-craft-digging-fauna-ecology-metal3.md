@@ -1,7 +1,7 @@
 # Metal 3 Optimization & Pass Hardening Audit: `ecology`, `craft`, `digging`, `fauna` (`Refs #736, #2280`)
 
 - **Date:** 2026-12-09
-- **Agent:** `worldgen-terrain` (`[antigravity gemini-flash]`)
+- **Agent:** `worldgen-terrain` (`[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-craft-digging-fauna-ecology-metal3`
 - **Base Commit:** `a80c3ec91b01276b1cc1ed72b472b560f3134b96` (merged latest `origin/main` `d8b1277cd7f46a78dd00d0c931b23e5197a3be9d` including `#3651` `ecology` and `#3669` `digging`)
 - **Owned Scope:**

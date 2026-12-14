@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Workbench Gallery Completeness & M6 System Space Card (`#1761`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`)
+**Tool:** `antigravity`
 **Branch:** `antigravity/feat-workbench-gallery-tests`
 **Issues:** Closes #1761, Refs #1588
 

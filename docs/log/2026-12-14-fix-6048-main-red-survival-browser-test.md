@@ -1,7 +1,7 @@
 # Log: `fix-6048-main-red-survival-browser-test` (#6048)
 
 - **Date:** 2026-12-14
-- **Author:** `[antigravity gemini-flash]` (`@render-sky`)
+- **Author:** `[antigravity]` (`@render-sky`)
 - **Issue:** `#6048` (`main-red` introduced on `02b7aabf3`, `PR #6035` / `#5963`)
 - **Branch:** `antigravity/fix-6048-main-red-survival-browser-test`
 

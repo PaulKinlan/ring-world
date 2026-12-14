@@ -1,6 +1,6 @@
 # 2026-12-09 — Chore #1119: Add live open-PR & recent-claim conflict detector (`pnpm tasks --claims`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Tool:** `[antigravity]` (`scale-specs`)
 **Issue:** #1119
 **Branch:** `antigravity/chore-1119-tasks-claims`
 

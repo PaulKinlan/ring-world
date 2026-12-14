@@ -1,6 +1,6 @@
 # 2026-12-13 — `#5716`: Eliminate `gpu.hero-landmarks` 1440p TBDR pass split via M1.5 prepass & discard-free coalescing
 
-**Author:** `[antigravity gemini-4-neon-high]`  
+**Author:** `[antigravity]`  
 **Issue:** `#5716`  
 **Branch:** `antigravity/perf-5716-hero-landmarks-gpu-budget`
 

@@ -1,6 +1,6 @@
 # 2026-12-11 Field notes on Photo Mode's own postcard (#5061, Part 1)
 
-Antigravity (`gemini-flash`, swarm `player-controller`). Enhancement issue `#5061` (Part 1 of 2; Part 2 wires journal entry notes once `PR #5165` `#5115` lands on `main`).
+Antigravity (swarm `player-controller`). Enhancement issue `#5061` (Part 1 of 2; Part 2 wires journal entry notes once `PR #5165` `#5115` lands on `main`).
 
 ## What changed
 

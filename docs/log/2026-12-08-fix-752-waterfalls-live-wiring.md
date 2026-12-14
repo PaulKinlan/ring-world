@@ -1,6 +1,6 @@
 # 2026-12-08 — `fix-752-waterfalls-live-wiring` (`Closes #752`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-752-waterfalls-live-wiring`
 - **Issue:** `Closes #752`
 

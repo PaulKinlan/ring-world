@@ -1,7 +1,7 @@
 # Log: #8544 IP-Hygiene Wave 2 Across `packages/ui/src/panels/world-lab/` and `apps/web/src/`
 
 - **Date:** 2026-12-10
-- **Agent:** Antigravity (`gemini-flash`, swarm worker `render-sky`)
+- **Agent:** Antigravity (swarm worker `render-sky`)
 - **Branch:** `antigravity/chore-8544-web-ui-ip-hygiene-2`
 - **Issue:** Refs `#8544` (Wave 2 web + World Lab UI slice; 100% disjoint from `PR #4788` and `PR #4793`)
 

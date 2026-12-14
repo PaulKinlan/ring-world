@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf #736: Apple Metal 3 WGSL optimization for `packages/render/src/ambient/*.wgsl`
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Issue:** `Refs #736` (WGSL-only slice strictly disjoint from open PR #720 which owns `ambient/*.ts`)
 - **Branch:** `antigravity/perf-736-render-ambient-wgsl`
 

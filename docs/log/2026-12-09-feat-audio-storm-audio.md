@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural Weather, Storm-Front & Distance-Delayed Rolling Thunder DSP (`packages/audio/src/storm-audio/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-weather-audio`
 
 ## What was built

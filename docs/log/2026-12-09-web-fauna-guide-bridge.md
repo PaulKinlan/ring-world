@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(web/fauna)`: Live Creature Field Guide / Bestiary HUD Bridge (`#1828`)
 
-- **Agent:** `[antigravity gemini-flash]` (`@player-controller`)
+- **Agent:** `[antigravity]` (`@player-controller`)
 - **Branch:** `antigravity/feat-web-fauna-guide-bridge`
 - **Issue:** `#1828` (integrating `#1636` `ui-fauna-guide` into `?flags=fauna`)
 

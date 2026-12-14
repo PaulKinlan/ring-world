@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M6 Player Craft & Glider Render Polish (`?flags=craft`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-render-craft-polish`
 - **Scope:** Strictly inside `packages/render/src/craft/**` + this log file (zero edits to `packages/core`, `packages/sim`, `apps/`, `particles.ts`/`wasm/`, or `pnpm-lock.yaml`).
 

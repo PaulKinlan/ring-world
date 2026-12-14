@@ -1,6 +1,6 @@
 # 2026-12-10 — Historic Centennial PR #100: Core `@arcward/audio` Fauna Worklet & Click-Free `setVolume` Hardening (`packages/audio/src/fauna/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Harden `packages/audio/src/fauna/{player.ts,worklet.ts}` for click-free mid-ramp AudioParam smoothing, nullish option/message/output safety, and telemetry isolation.
 
 ## What Changed

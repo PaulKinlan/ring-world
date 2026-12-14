@@ -1,6 +1,6 @@
 # 2026-12-08 — Worldgen audit: bound volume sweepCapsule steps/probes, clamp walkingFeatureId secJ, and validate unpackNetwork geometry (#861)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** Closes #861
 - **Branch:** `antigravity/fix-861-worldgen-bounds-validation`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Ring Mini-Map v4: Option B Land/Glass Sector Shading, Live M3/M4/M5 Tactical Pins & Hygiene Parity
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-ring-minimap-v4`
 **Owned files:** `apps/web/src/ring-minimap/**`, `docs/log/2026-12-10-feat-ring-minimap-v4.md`
 

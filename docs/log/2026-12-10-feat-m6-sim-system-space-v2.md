@@ -1,6 +1,6 @@
 # M6 Sim System Space v2 — O'Neill End-Cap Axial Docking Hubs, Option B Land-Strip Safe Ports & Float64 Orbital Camera Basis
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m6-sim-system-space-v2`
 - **Refs:** `#331`, `#2219`, `#1411` (M6 Beyond the Ring assignment `#4465`)

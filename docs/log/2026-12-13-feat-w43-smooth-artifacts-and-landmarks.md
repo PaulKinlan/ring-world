@@ -1,6 +1,6 @@
 # 2026-12-13 — `feat-w43-smooth-artifacts-and-landmarks` (#5856)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-5856-smooth-artifacts-and-landmarks`
 - **Issue:** `#5856` (Wave 43-B2)
 - **PR:** `#5858` (`https://github.com/PaulKinlan/ring-world/pull/5858`)

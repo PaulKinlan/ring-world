@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1917` (`@arcward/worldgen` terrain `raycast.ts` & `ground.ts` null/degenerate/overflow/NaN-height guards)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1917`
 - **Branch:** `antigravity/fix-1917-worldgen-terrain-ground-guards`
 

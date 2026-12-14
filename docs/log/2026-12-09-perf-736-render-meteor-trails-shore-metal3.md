@@ -1,7 +1,7 @@
 # Phase-4 Real Apple Metal 3 Profiling & Optimization: `MeteorShowerPass`, `SkyTrailsPass`, `ShoreGlowPass`
 
 - **Date:** 2026-12-09
-- **Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-meteor-trails-shore-metal3`
 - **Issue Refs:** `Refs #736, #2280`
 

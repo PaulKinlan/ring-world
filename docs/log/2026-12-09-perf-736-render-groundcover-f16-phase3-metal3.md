@@ -1,6 +1,6 @@
 # 2026-12-09 — GroundCoverPass Phase 3 Metal 3 Profiling & Prepass Wind Folding (`Refs #736, #2280, #794`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-736-render-groundcover-f16-phase3-metal3`
 - **Scope (`owns`):** `packages/render/src/groundcover/pass.ts`, `packages/render/src/groundcover/pass.test.ts`, `docs/log/2026-12-09-perf-736-render-groundcover-f16-phase3-metal3.md` (zero edits to `cell.ts`, `wasm/*`, `index.ts`, `public.ts`, `packages/core`, lockfiles, or workflows).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/discovery-toast` ref-counted head style, Clean View/forced-colors CSS, malformed entry guards & idempotent teardown
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-discovery-toast-style-clean-guards`
 
 ## What I did

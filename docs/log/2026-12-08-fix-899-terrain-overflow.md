@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#899`: terrain sweep/raycast norm overflow & coarse tile `ts * step` precision wrap
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#899`
 **Branch:** `antigravity/fix-899-terrain-overflow`
 

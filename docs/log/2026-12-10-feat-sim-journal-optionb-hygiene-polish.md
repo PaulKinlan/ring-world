@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/journal` (Centennial `#100`): Option B Glass-Bay Province Exclusion, Land-Strip Snapping, Overflow-Safe Wrap & Snapshot/Author Hygiene
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-journal-optionb-hygiene-polish`
 - **Refs:** `#1109`, `#2219`
 

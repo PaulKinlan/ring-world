@@ -1,6 +1,6 @@
 # 2026-12-13 — Add `AGENTS.md` Rule 12: Minimize Third-Party Dependencies
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/docs-agents-minimize-3p-deps`
 - **Owned files:** `AGENTS.md`, `docs/decisions/2026-12-13-minimize-third-party-dependencies.md`, `docs/log/2026-12-13-agents-minimize-3p-deps.md`
 

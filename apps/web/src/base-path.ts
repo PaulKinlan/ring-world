@@ -27,3 +27,14 @@ export function addressPath(address: WorldAddress, prefix: string = basePrefix()
 export function withBase(path: string, prefix: string = basePrefix()): string {
   return prefix === '' || !path.startsWith('/') ? path : `${prefix}${path}`;
 }
+
+/** True iff `pathname` addresses a canonical `/w/<ring>` shared world under the deployment prefix. */
+export function isSharedRoutePath(
+  pathname: string | null | undefined,
+  prefix: string = basePrefix(),
+): boolean {
+  if (typeof pathname !== 'string') return false;
+  const clean = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const stripped = stripBase(clean, prefix);
+  return stripped === '/w' || stripped.startsWith('/w/');
+}

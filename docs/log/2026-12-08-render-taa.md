@@ -1,6 +1,6 @@
 # render-taa: temporal anti-aliasing, upscaling and dynamic resolution (#157)
 
-Tool and model: Antigravity (`[antigravity fable-5.2-high]` initial staging -> `hydrogen-l-tf-xhigh` -> `auto` after quota failover).
+Tool and model: Antigravity (`[antigravity]` initial staging -> previous model -> `auto` after quota failover).
 Branch: `antigravity/render-taa-157`. Pull request: #346. Task file: `docs/tasks/render-taa.md`.
 
 ## Status

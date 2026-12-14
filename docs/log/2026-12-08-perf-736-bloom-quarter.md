@@ -1,6 +1,6 @@
 # 2026-12-08 — Quarter-res 4×4 Karis bloom (`Refs #736`, `gpu.post`)
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch / issue:** `antigravity/perf-736-bloom-quarter`, `Refs #736`
 
 ## What changed

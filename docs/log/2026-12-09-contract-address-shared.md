@@ -1,6 +1,6 @@
 # 2026-12-09 — `contract(core/address)`: add optional `shared` flag to `WorldAddress`
 
-**Tool / model:** `[antigravity gemini-4-neon]` (agent `scale-specs`)
+**Tool:** `[antigravity]` (agent `scale-specs`)
 
 ## What was done
 

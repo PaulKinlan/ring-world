@@ -1,6 +1,6 @@
 # Log: Sharpen water SSR step resolution and deepen GTAO crevice contrast (`#1082`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)
+- **Tool:** Antigravity (swarm worker `@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** `#1082`
 - **Branch:** `antigravity/fix-1082-reflections-ambient-realism`

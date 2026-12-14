@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/{flight-overdrive,chord-arc,transit-ride}` travel HUD bundle (own-property/bounds/control-char guards, rounding boundaries, 5-selector Clean View, forced-colors meter fills & ref-counted styles)
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-flight-chord-transit-bundle-guards`
 
 ## What I did

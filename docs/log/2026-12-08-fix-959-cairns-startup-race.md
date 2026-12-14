@@ -1,6 +1,6 @@
 # 2026-12-08: Fix `signal-cairns` vs `mountUi` async startup race & live preview verification (#959)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Issue:** `#959` (`bug`, `found`, `size-S`)
 - **Branch:** `antigravity/fix-959-cairns-startup-race`
 - **Pull Request:** `PR #963` (`Closes #959`)

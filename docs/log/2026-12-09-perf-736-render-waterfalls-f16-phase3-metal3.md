@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 3 Metal 3 Optimization: `WaterfallsPass` (`Refs #736, #2280`)
 
-**Agent / Model:** `antigravity hydrogen-l-tf-high` (`render-taa`)  
+**Agent / Model:** `antigravity` (`render-taa`)  
 **Branch:** `antigravity/perf-736-render-waterfalls-f16-phase3-metal3`
 
 ## Summary of Changes

@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Live Presence v3 (`?flags=live-presence`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-live-presence-v3-activity-cli-join`
 - **Scope (`owns`):** `apps/web/src/live-presence/{activity.ts,coexplore.ts,boot.ts,live-presence.test.ts,live-presence.browser.test.ts}` + this log file (zero edits to `apps/web/src/flags/live-presence.ts`, `packages/core`, or `pnpm-lock.yaml`; zero new floating HUD pills).
 

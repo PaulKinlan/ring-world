@@ -1,7 +1,7 @@
 # Perf: Slay #1 Slowest Browser Test (`skeleton.browser.test.ts`) & #1 Slowest Node Test (`dev/serve.test.ts`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/perf-web-slowest-tests`
 
 ## Root Causes Found

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden Standalone `demos/wasm-and-audio-lab` Benchmarks, AudioContext Lifecycle & SVG Finite Guards (#129)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`, Arcward overnight swarm)
+**Agent:** `[antigravity]` (`m2-craft`, Arcward overnight swarm)
 **Branch:** `antigravity/feat-demo-wasm-and-audio-lab-hardening`
 **Scope:** Strictly `demos/wasm-and-audio-lab/{main,lab.test}.ts` + this log file (standalone Rule-6 demo; zero edits to `packages/`, `apps/`, `tools/`, prior logs, or `pnpm-lock.yaml`).
 

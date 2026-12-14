@@ -1,6 +1,6 @@
 # 2026-12-09 — render-transit-ride (#1334)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

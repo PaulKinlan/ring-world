@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf #794: `render/sky-delighters` cone bounds, early-outs, and algebraic corona
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-sky`)
+**Tool:** `[antigravity]` (`@render-sky`)
 **Branch:** `antigravity/perf-794-render-sky-delighters` (off `origin/main@08aa1ee0`)
 **Issue:** `Refs #794` (`gpu.sky-delighters` fragment/scissor optimization; `Closes` intentionally omitted because `#794` spans additional passes)
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Post-Wave-7 & `?flags=taa` Metal 3 verification for `#295`
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`), swarm worker `render-sky`
+- **Tool:** Antigravity, swarm worker `render-sky`
 - **Issue:** `#295` (`perf(render): gpu.atmosphere exceeds 1.0 ms budget on 3/4 M1 scenes`)
 - **Commit / base:** `origin/main` `97efa69` (post-Wave-7 & PR `#674` / `#668`)
 - **Adapter:** `apple · metal-3`, `darwin-arm64`, headless Chrome `159.0.8154.6`, WebGPU `timestamp-query`

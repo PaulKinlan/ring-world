@@ -1,6 +1,6 @@
 # 2026-12-14 — Fix: ancient echo stones seed from the generator lineage (#6022)
 
-**Owner:** `[antigravity opus-5.5-high]`
+**Owner:** `[antigravity]`
 **Issue:** #6022 (follow-up to #5923 / `PR #6021`) · decision `2026-12-13-launch-keeps-todays-worlds`
 
 ## Scope

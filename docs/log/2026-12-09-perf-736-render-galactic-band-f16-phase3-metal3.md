@@ -1,7 +1,7 @@
 # Performance Log — `GalacticBandPass` (`#736`, `#2280`) Phase 3 Metal 3
 
 - **Date:** 2026-12-09
-- **Agent / Tool:** `[antigravity render-sky]` (`hydrogen-l-tf-high`)
+- **Agent / Tool:** `[antigravity render-sky]`
 - **Branch:** `antigravity/perf-736-render-galactic-band-f16-phase3-metal3`
 - **Issue / Refs:** `Refs #736, #2280`
 - **Owned files:**

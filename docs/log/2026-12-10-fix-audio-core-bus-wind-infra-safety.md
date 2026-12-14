@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Infrastructure Hardening (`start.ts`, `worklet/wind.ts`, `bus/{director,cues}.ts`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-core-bus-wind-infra-safety`
 - **Scope (`7` files, `6 M` + `1 A`):**
   - `packages/audio/src/start.ts`

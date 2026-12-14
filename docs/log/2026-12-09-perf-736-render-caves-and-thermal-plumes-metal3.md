@@ -1,6 +1,6 @@
 # Render Optimization Log — ThermalPlumesPass HW Depth Early-Z + GroundCover/Caves Metal 3 Ablations (2026-12-09)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm worker `render-taa`)
+- **Tool:** Antigravity (swarm worker `render-taa`)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-caves-and-thermal-plumes-metal3`
 

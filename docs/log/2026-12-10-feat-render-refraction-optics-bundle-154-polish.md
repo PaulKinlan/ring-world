@@ -1,7 +1,7 @@
 # Session Log: Cohesive Atmospheric Refraction Bundle (`green-flash` + `ice-halo`) Hardening (PR #154)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-refraction-optics-bundle-154-polish`
 - **Scope:** Strictly `packages/render/src/green-flash/{model.ts,green-flash.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `packages/render/src/ice-halo/{model.ts,ice-halo.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` (zero edits to `packages/core`, other passes, prior logs, or `pnpm-lock.yaml`).
 

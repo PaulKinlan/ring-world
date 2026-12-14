@@ -1,6 +1,6 @@
 # 2026-12-14 — `fix-5977-discovery-goals-large-ring` (#5977)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-5977-discovery-goals-large-ring`
 - **Issue:** `#5977` (P1 `found` bug)
 - **Owns:** `apps/web/src/tool-dock/**`, `docs/log/2026-12-14-fix-5977-discovery-goals-large-ring.md`

@@ -1,6 +1,6 @@
 # perf(render/test): adopt `isSoftwareWebGpuAdapter` & shared fixtures in `terrain`, `atmosphere-hifi`, and `reflections` browser tests
 
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-taa`)
+- **Tool:** Antigravity (`@render-taa`)
 - **Branch:** `antigravity/perf-2045-terrain-atmo-browser-tests` (base `1c110a97`)
 - **Issues:** Closes #2045, Refs #2047 (addresses `src/terrain/pass.browser.test.ts`, `src/atmosphere-hifi/pass.browser.test.ts`, and `src/reflections/pass.browser.test.ts` from `#2059` retrospective)
 

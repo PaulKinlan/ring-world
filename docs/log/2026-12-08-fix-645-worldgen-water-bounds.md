@@ -1,7 +1,7 @@
 # Fix #645: Worldgen water binary pack bounds and non-finite query guards
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `waterfalls`
+- **Tool:** Antigravity, swarm worker `waterfalls`
 - **Issue:** #645 (`bug(worldgen/water): unpackNetwork lacks lake polygon/pad4 bounds checks and waterAt/gatherRegion fail on non-finite coords`)
 - **Branch:** `antigravity/fix-645-worldgen-water-bounds`
 

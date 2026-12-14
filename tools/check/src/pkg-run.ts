@@ -7,7 +7,11 @@ if (!task) {
   process.exit(2);
 }
 const args = ['tools/check/src/dag/runner.ts', 'run', task];
-if (name) args.push(`--filter=${name.startsWith('@') ? name : `@arcward/${name}`}`);
+if (name) {
+  args.push(
+    name.startsWith('-') ? name : `--filter=${name.startsWith('@') ? name : `@arcward/${name}`}`,
+  );
+}
 args.push(...rest);
 const r = spawnSync(process.execPath, args, { stdio: 'inherit' });
 process.exit(r.status ?? 1);

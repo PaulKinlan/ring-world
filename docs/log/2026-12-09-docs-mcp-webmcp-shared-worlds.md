@@ -1,6 +1,6 @@
 # 2026-12-09 — Design RFC 37: MCP, WebMCP Agent Explorers and Shared-World Architecture
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/docs-mcp-webmcp-shared-worlds`
 - **Scope (docs-only, 3 files):**
   - `docs/design/37-mcp-webmcp-and-shared-worlds.md`

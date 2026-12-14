@@ -1,6 +1,6 @@
 # 2026-12-09 — M2–M6 Boot & Hotkey Guard Fixes Part 2 (`antigravity/fix-web-m2-m6-boot-guards-p2`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-web-m2-m6-boot-guards-p2`
 - **Issue refs:** `Refs #1644, #1844`
 

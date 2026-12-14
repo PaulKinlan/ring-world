@@ -1,6 +1,6 @@
 # 2026-12-08: Physical World Artifacts PR 2/2 — Dormant UI, Private OPFS Store, Chime Audio Bridge & `?flags=physical-artifacts` (#194)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Issue:** `#194` (`Closes #194`, completes `docs/tasks/physical-artifacts.md` after PR 1/2 `#962`)
 - **Branch:** `antigravity/feat-194-physical-artifacts-ui`
 

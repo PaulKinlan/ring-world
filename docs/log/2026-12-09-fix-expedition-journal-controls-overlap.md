@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=expedition-journal` Pill Overlap over `controls-hint`
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent / Model:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-expedition-journal-controls-overlap`
 
 ## What I Found Live on Chrome Apple Metal 3

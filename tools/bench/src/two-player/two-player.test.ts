@@ -16,6 +16,12 @@ import type {
   WritePhaseResult,
   WritePolicyDecision,
 } from './types.ts';
+import {
+  ensurePublicVisibilityState,
+  parseVisibilityActionText,
+  parseVisibilityButtonState,
+  type VisibilityButtonSnapshot,
+} from './visibility.ts';
 
 const CANONICAL_KEY = '1-dev:06f9abcd:aeac1234';
 const ENCODED_KEY = encodeURIComponent(CANONICAL_KEY);
@@ -353,5 +359,169 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
     ).toBeNull();
     expect(parseSummaryHumanCount('{"type":"summary","humanCount":2}')).toBe(2);
     expect(parseSummaryHumanCount('not-json')).toBeNull();
+  });
+
+  it('interprets visibility toggle action labels without clicking Hide me or unknown states (#6198)', async () => {
+    expect(parseVisibilityActionText('Hide me')).toBe('public');
+    expect(parseVisibilityActionText('  hide  me ')).toBe('public');
+    expect(parseVisibilityActionText('Go Public')).toBe('stealth');
+    expect(parseVisibilityActionText(' go   public ')).toBe('stealth');
+    expect(parseVisibilityActionText('')).toBeNull();
+    expect(parseVisibilityActionText('AI Visible')).toBeNull();
+    expect(parseVisibilityActionText(null)).toBeNull();
+    expect(parseVisibilityButtonState('Hide me', false)).toEqual({
+      state: 'public',
+      disabled: false,
+    });
+
+    // Fresh public player (`Hide me`): stays public with zero clicks.
+    let publicClicks = 0;
+    const freshPublic = await ensurePublicVisibilityState(
+      {
+        readState: async () => parseVisibilityButtonState('Hide me', false),
+        clickToggle: async () => {
+          publicClicks += 1;
+        },
+      },
+      { deadlineMs: 1_000, now: () => 0, sleep: async () => {} },
+    );
+    expect(publicClicks).toBe(0);
+    expect(freshPublic).toEqual({
+      visibilityStart: 'public',
+      visibilityAfter: 'public',
+      clickedGoPublic: false,
+    });
+
+    // Stealth player (`Go Public`): clicks once and waits for `Hide me`.
+    let stealthNow = 0;
+    let stealthClicks = 0;
+    let stealthLabel = 'Go Public';
+    const promotedStealth = await ensurePublicVisibilityState(
+      {
+        readState: async () => parseVisibilityButtonState(stealthLabel, false),
+        clickToggle: async () => {
+          stealthClicks += 1;
+          stealthLabel = 'Hide me';
+        },
+      },
+      {
+        deadlineMs: 1_000,
+        now: () => stealthNow,
+        sleep: async (ms) => {
+          stealthNow += ms;
+        },
+      },
+    );
+    expect(stealthClicks).toBe(1);
+    expect(promotedStealth).toEqual({
+      visibilityStart: 'stealth',
+      visibilityAfter: 'public',
+      clickedGoPublic: true,
+    });
+
+    // Unknown button text: never clicks into stealth or toggles blindly.
+    let unknownNow = 0;
+    let unknownClicks = 0;
+    const unknownRes = await ensurePublicVisibilityState(
+      {
+        readState: async () => parseVisibilityButtonState('Connecting...', false),
+        clickToggle: async () => {
+          unknownClicks += 1;
+        },
+      },
+      {
+        deadlineMs: 500,
+        pollIntervalMs: 250,
+        now: () => unknownNow,
+        sleep: async (ms) => {
+          unknownNow += ms;
+        },
+      },
+    );
+    expect(unknownClicks).toBe(0);
+    expect(unknownRes).toEqual({
+      visibilityStart: null,
+      visibilityAfter: null,
+      clickedGoPublic: false,
+    });
+
+    // Disabled `Go Public` button: does not click.
+    let disabledNow = 0;
+    let disabledClicks = 0;
+    const disabledRes = await ensurePublicVisibilityState(
+      {
+        readState: async () => parseVisibilityButtonState('Go Public', true),
+        clickToggle: async () => {
+          disabledClicks += 1;
+        },
+      },
+      {
+        deadlineMs: 500,
+        pollIntervalMs: 250,
+        now: () => disabledNow,
+        sleep: async (ms) => {
+          disabledNow += ms;
+        },
+      },
+    );
+    expect(disabledClicks).toBe(0);
+    expect(disabledRes).toEqual({
+      visibilityStart: 'stealth',
+      visibilityAfter: 'stealth',
+      clickedGoPublic: false,
+    });
+
+    // Transient unhydrated text before `Hide me` waits and keeps zero clicks.
+    let hydratePoll = 0;
+    let hydrateNow = 0;
+    let hydrateClicks = 0;
+    const hydrated: VisibilityButtonSnapshot[] = [
+      parseVisibilityButtonState('', false),
+      parseVisibilityButtonState('Hide me', false),
+    ];
+    const hydratedRes = await ensurePublicVisibilityState(
+      {
+        readState: async () => hydrated[Math.min(hydratePoll++, hydrated.length - 1)] ?? null,
+        clickToggle: async () => {
+          hydrateClicks += 1;
+        },
+      },
+      {
+        deadlineMs: 1_000,
+        pollIntervalMs: 100,
+        now: () => hydrateNow,
+        sleep: async (ms) => {
+          hydrateNow += ms;
+        },
+      },
+    );
+    expect(hydrateClicks).toBe(0);
+    expect(hydratedRes).toEqual({
+      visibilityStart: 'public',
+      visibilityAfter: 'public',
+      clickedGoPublic: false,
+    });
+
+    // Fresh read-only traffic check passes when both players start public with zero clicks.
+    const freshReadOnlyReport = analyzeTwoPlayerTraffic({
+      targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
+      policy: greenPolicy('read-only'),
+      health: { env: 'prod', isolation: 'enforce' },
+      requests: greenRequests(),
+      sockets: greenSockets(),
+      playerUi: {
+        a: baseUi({ visibilityStart: 'public', visibilityAfter: 'public', clickedGoPublic: false }),
+        b: baseUi({ visibilityStart: 'public', visibilityAfter: 'public', clickedGoPublic: false }),
+      },
+      writeResult: {
+        status: 'skipped',
+        reason: 'production target forces strictly read-only mode',
+      },
+      elapsedMs: 3_100,
+    });
+    expect(freshReadOnlyReport.ok).toBe(true);
+    expect(freshReadOnlyReport.checks.poseFramesBothWays.passed).toBe(true);
+    expect(freshReadOnlyReport.players.a.clickedGoPublic).toBe(false);
+    expect(freshReadOnlyReport.players.b.clickedGoPublic).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 # 2026-12-10 — Reticle Ref-Counted Style, 5-Selector Clean View & Lifecycle Isolation
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-reticle-style-clean-lifecycle-guards`
 - **Scope:** `packages/ui/src/panels/reticle/{panel.ts,panel.test.ts}`
 

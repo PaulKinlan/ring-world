@@ -1,6 +1,13 @@
 // @arcward/ringspec: Seed plus overrides to a complete, valid RingSpec, with physics coupling and corrections.
 // Public entry point. Other packages may import only from here.
 export {
+  type CylinderDayClock,
+  cylinderDayClock,
+  cylinderGeneratorFor,
+  cylinderLightSourcesFor,
+  cylinderSourcesFor,
+} from './cylinder.ts';
+export {
   CLASS_ATMOSPHERE_FLAG,
   parseTerrainVersionParam,
   type RingSpecOptions,

@@ -1,6 +1,6 @@
 # 2026-12-10: fix-perf-offer-and-top-right-polish
 
-Tool: Antigravity (`ui-craft`, gemini-flash).
+Tool: Antigravity (`ui-craft`, previous model).
 
 ## What changed
 

@@ -1,6 +1,6 @@
 # Log — `fix(sim/craft/chord)`: Restore TS/WASM Bit-Exact Finite Paths & Overflow Fallbacks (`Refs #1644`)
 
-**Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/fix-sim-chord-solver-parity` · `Refs #1644`
 
 ## Root Cause (`#2263` Post-Merge Parity Regression)

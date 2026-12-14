@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D generators: `oasis-palm-caravanserai` (M3/M5) & `volcanic-forge-monolith` (M3/M5)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-caravanserai-forge`
 - **Scope:** Additive procedural 3D generator pair in `tools/models/generate/**` (zero edits to `assets/models/**`, `packages/core`, or existing generators/tests).
 

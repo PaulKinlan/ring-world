@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1542: CloudsPass WGSL eager-select/singular-w/normalize guards and CloudNoiseResources bake try/finally
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** #1542
 - **Branch:** `antigravity/fix-1542-clouds-wgsl-guards`
 

@@ -1,7 +1,7 @@
 # Session log — Fix `main-red` `#626` `@arcward/tool-logs#test` SQLite fixture timeouts
 
 - **Date:** 2026-12-08
-- **Agent:** `antigravity gemini-pro` (`player-controller`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Issue:** Closes `#626` (`Main` run `48134917652` at `9cb57db`)
 - **Branch:** `antigravity/fix-626-tool-logs-timeouts` (based on `origin/main` `a9f5113`)
 

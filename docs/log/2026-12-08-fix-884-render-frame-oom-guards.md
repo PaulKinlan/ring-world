@@ -1,7 +1,7 @@
 # Fix #884 — render/frame OOM target cleanup and view circumference guards
 
 - **Date:** 2026-12-08
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Issue:** Closes #884 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-884-render-frame-oom-guards` (branched from `origin/main@a317930`)
 

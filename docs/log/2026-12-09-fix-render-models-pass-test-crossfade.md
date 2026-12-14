@@ -1,6 +1,6 @@
 # 2026-12-09 — Stabilize `ModelPass` `ModelStore` streaming test against manifest ordering
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/fix-render-models-pass-test-crossfade`
 - **Issue:** `Refs #1115, #1434`
 

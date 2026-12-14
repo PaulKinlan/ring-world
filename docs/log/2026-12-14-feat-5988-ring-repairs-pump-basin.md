@@ -1,7 +1,7 @@
 # Log: `feat-5988-ring-repairs-pump-basin` (#5988)
 
 - **Date:** 2026-12-14
-- **Author:** `[antigravity gemini-flash]` (`@render-sky`)
+- **Author:** `[antigravity]` (`@render-sky`)
 - **Issue:** [Ring repairs: make restored machinery change the landscape over time](https://github.com/PaulKinlan/ring-world/issues/5988) (`Closes #5988`)
 - **Branch:** `antigravity/feat-5988-ring-repairs-pump-basin`
 - **Flag:** `?flags=pump-basin` (`stage: 'experimental'`, `ownerIssue: 5988`, `reviewBy: '2027-03-01'`)

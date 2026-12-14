@@ -1,6 +1,6 @@
 # 2026-12-08 — fix #448: pass browser slot env overrides through Turbo
 
-Tool/model: Antigravity (`gemini-pro` / `auto`)
+Tool/model: Antigravity (`auto`)
 Issue: `#448` (`turbo: pass through ARCWARD_BROWSER_SLOTS and ARCWARD_BROWSER_SLOT_DIR in globalPassThroughEnv`)
 Branch: `antigravity/fix-448-turbo-browser-slot-env` (off `origin/main` `5060c7b`)
 

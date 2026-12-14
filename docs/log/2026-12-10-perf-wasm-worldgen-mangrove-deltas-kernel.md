@@ -1,6 +1,6 @@
 # 2026-12-10 — WAT/WASM L0 Tile Kernel for `mangrove-deltas-v1`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/perf-wasm-worldgen-mangrove-deltas-kernel`
 - **Scope:** `packages/worldgen/src/generators/mangrove-deltas-wasm/{mangrove-deltas-kernel.wat,mangrove-deltas-kernel.wasm,build.ts,bytes.ts,runtime.ts,wasm.test.ts}` + `packages/worldgen/src/generators/mangrove-deltas-v1.ts` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

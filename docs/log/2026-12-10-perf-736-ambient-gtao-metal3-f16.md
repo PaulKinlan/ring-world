@@ -1,6 +1,6 @@
 # Log: Apple Metal 3 `shader-f16` GTAO & Temporal Bilateral Pass (`Refs #736`)
 
-- **Tool / Agent:** `[antigravity gemini-4-neon-high]` (`light`)
+- **Tool / Agent:** `[antigravity]` (`light`)
 - **Date:** `2026-12-10`
 - **Branch:** `antigravity/perf-736-ambient-gtao-metal3-f16`
 - **Scope (`4` files, strict `packages/render/src/ambient/` + log):**

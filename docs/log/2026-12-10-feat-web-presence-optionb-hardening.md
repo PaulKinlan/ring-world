@@ -1,7 +1,7 @@
 # Presence Sky-Arch Beacons Option B Land-Strip Snap, `/w/` Jump & Storage Hardening
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-presence-optionb-hardening`
 - **Scope:** `apps/web/src/presence/{boot.ts,boot.test.ts,store.ts,store.test.ts}`
 

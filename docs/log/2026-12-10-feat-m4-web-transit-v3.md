@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Under-Floor Maglev & Rim-Wall Transit Ride v3 (`apps/web/src/transit/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m4-web-transit-v3`
 - **Tracking:** `Refs #1355`, `Refs #1303`, `Refs #2219`, `Refs #331` (board `#5124`)
 - **Owned files touched:** `apps/web/src/transit/flavor.ts`, `apps/web/src/transit/relay-bridge.ts`, `apps/web/src/transit/boot.ts`, `apps/web/src/transit/relay-bridge.test.ts`, `apps/web/src/transit/transit.browser.test.ts`, `docs/log/2026-12-10-feat-m4-web-transit-v3.md` (zero edits to `packages/core`, `packages/ui`, `apps/web/src/flags/`, or `pnpm-lock.yaml`).

@@ -1,7 +1,7 @@
 # MCP Connect v5 Option B NaN Bands, Health Control-Char Safety, URL/Coord Bounds & Clean View Dialog Hardening (`apps/web/src/mcp-connect/**`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-mcp-connect-v5-hardening`
 - **Scope:** `apps/web/src/mcp-connect/{model.ts,boot.ts,mcp-connect.test.ts,mcp-connect.browser.test.ts}`
 

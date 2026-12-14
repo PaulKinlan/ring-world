@@ -1,6 +1,6 @@
 # 2026-12-11 — Craft 3D Models on Default Desktop High & Low Quality (`#4854`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `PaulKinlan/ring-world#4854`
 - **Branch:** `antigravity/fix-4854-craft-models-default`
 

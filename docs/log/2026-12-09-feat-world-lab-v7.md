@@ -1,7 +1,7 @@
 # Session Log — World Lab v7 (16 Generators, 14 Showcases, Searchbox & Per-Card Copy Link)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-world-lab-v7`
 
 ## What changed

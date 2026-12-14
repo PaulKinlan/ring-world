@@ -1,6 +1,6 @@
 # Session log — Issue #2054: Adopt `isSoftwareWebGpuAdapter` in `trees` & `clouds` browser tests
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-render-ci-software-trees-clouds`
 - **Issue:** `Closes #2054`

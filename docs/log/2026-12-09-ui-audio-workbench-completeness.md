@@ -1,6 +1,6 @@
 # Log — `@arcward/ui` (39/39 Panels) & `@arcward/audio` (13/13 Engines) Workbench Completeness
 
-**Tool / model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Date:** 2026-12-09  
 **Branch:** `antigravity/test-ui-audio-workbench-completeness` (from `origin/main@8717e50b`)
 

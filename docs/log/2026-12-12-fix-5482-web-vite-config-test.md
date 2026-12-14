@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5482: Include Root-Level `*.config.test.ts` in `@arcward/web` Vitest, TypeScript, and Turbo Configs
 
 - **Issue:** #5482 (`apps/web/vitest.config.ts and tsconfig.node.json exclude root-level vite.config.test.ts`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5482-web-vite-config-test`
 
 ## Root Cause

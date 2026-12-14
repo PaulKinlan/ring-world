@@ -1,6 +1,6 @@
 # 2026-12-08 render-core follow-up (issue #24)
 
-Tool: Claude Code, model Claude Opus 5.5. After PRs #95 and #104 merged.
+Tool: Claude Code After PRs #95 and #104 merged.
 
 - Metric names now come from core's `metric-names.ts` (PR #106): `frameMetric('render')`,
   `renderPhaseMetric(...)`, `gpuPassMetric(...)`. The `gpu.frame` whole-frame GPU

@@ -1,6 +1,6 @@
 # 2026-12-08: expose read-only TerrainTileSource handle on TerrainPass (Refs #309)
 
-Agent: Antigravity (`gemini-4-neon`). Implements the `@arcward/render` half of #309 while PR #421 is still open on `apps/web/src/integration/worldgen-link.ts`.
+Agent: Antigravity. Implements the `@arcward/render` half of #309 while PR #421 is still open on `apps/web/src/integration/worldgen-link.ts`.
 
 ## What changed
 

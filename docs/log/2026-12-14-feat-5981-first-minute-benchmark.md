@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-14
 - **Issue:** `#5981`
-- **Owner:** `@render-post` (`[antigravity gemini-4-hydrogen]`)
+- **Owner:** `@render-post` (`[antigravity]`)
 - **Design / Feedback Refs:** [First-time player feedback (2026-12-11)](../reviews/2026-12-11-first-time-player-feedback.md), `#5979`, `#5993`, `#5994`
 
 ## Scope

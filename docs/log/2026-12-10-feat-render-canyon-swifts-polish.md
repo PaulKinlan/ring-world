@@ -1,6 +1,6 @@
 # 2026-12-10 — Canyon Swifts Pass Polish (`packages/render/src/canyon-swifts/**`)
 
-- **Agent:** `antigravity gemini-4-neon` (`waterfalls`)
+- **Agent:** `antigravity` (`waterfalls`)
 - **Branch:** `antigravity/feat-render-canyon-swifts-polish`
 - **Scope (`6` files):**
   - `packages/render/src/canyon-swifts/canyon-swifts.wgsl`

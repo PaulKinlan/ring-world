@@ -1,6 +1,6 @@
 # 2026-12-10 — Scenic Tour `#3160` Forced-Colors Button, Hover Specificity & Focus-Visible Parity
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `testkit-fix`)
+- **Tool:** Antigravity (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/fix-3160-scenic-tour-forced-colors`
 - **Scope:** Strictly inside `apps/web/src/scenic-tour/{boot,scenic-tour.test}.ts` + this log file (zero edits outside `apps/web/src/scenic-tour/**`).
 

@@ -1,6 +1,6 @@
 # Log: Opaque Identifier Aliasing for Remote MCP & Agent Context (#4860)
 
-- **Agent:** Antigravity (`gemini-pro`)
+- **Agent:** Antigravity
 - **Date:** 2026-12-11
 - **Issue:** Closes #4860 (`docs/design/40-security-and-agent-threat-model.md` rule A1.2)
 - **Branch:** `antigravity/fix-4860-mcp-id-aliasing`

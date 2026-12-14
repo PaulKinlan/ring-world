@@ -1,6 +1,6 @@
 # 2026-12-11: render-season-preview (#4949)
 
-Tool: Claude Code (Fable 5.2), thread "Build watch a year pass".
+Tool: Claude Code, thread "Build watch a year pass".
 
 ## What changed
 

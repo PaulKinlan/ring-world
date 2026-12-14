@@ -1,6 +1,6 @@
 # 2026-12-08 — Production Workers Analytics Engine SQL API in `/admin/api` (`Closes #183`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/feat-183-collector-analytics-engine`
 - **Issue:** `#183` (`docs/tasks/collector-analytics-engine.md`)
 

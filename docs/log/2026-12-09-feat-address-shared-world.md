@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(address)`: parse & format `/w/<ring>[/<sector>[/<x>,<y>]]` shared-world addresses
 
-**Tool / model:** `[antigravity gemini-4-neon]` (agent `scale-specs`)
+**Tool:** `[antigravity]` (agent `scale-specs`)
 
 ## What was done
 

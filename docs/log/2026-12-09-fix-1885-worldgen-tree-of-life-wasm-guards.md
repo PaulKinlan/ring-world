@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1885` (`@arcward/worldgen` tree-of-life WASM scratch-string memory safety, slot/evalCount bounds & trap fallback)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1885`
 - **Branch:** `antigravity/fix-1885-worldgen-tree-of-life-wasm-guards`
 

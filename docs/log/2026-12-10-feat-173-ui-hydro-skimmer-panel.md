@@ -1,6 +1,6 @@
 # 2026-12-10 — Dormant River Hydro-Skimmer & Cascade Launch Panel (`@arcward/ui`, Refs #173)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/feat-173-ui-hydro-skimmer-panel`
 - **Scope (`9` files):**
   - `packages/ui/src/panels/hydro-skimmer/{types.ts,panel.ts,public.ts,hydro-skimmer.test.ts,hydro-skimmer.browser.test.ts}`

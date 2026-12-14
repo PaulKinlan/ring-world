@@ -1,6 +1,6 @@
 # Session log: fix weather-terminator TAA dynres unprojection, solar-opposition NaN, async init, and pass cleanup (#1278)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** #1278 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-1278-weather-terminator`
 - **Scope:** `packages/render/src/weather-terminator/{weather-terminator.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and this log file.

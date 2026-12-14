@@ -1,6 +1,6 @@
 # Phase 3 `shader-f16` & Specialization Optimization: `ShadowsPass` / `ContactShadowPass` (`Refs #736, #2280`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`@render-trees`)
+- **Tool:** `[antigravity]` (`@render-trees`)
 - **Branch:** `antigravity/perf-736-render-shadows-f16-phase3-metal3`
 - **Owned Files Modified:**
   - `packages/render/src/shadows/contact.wgsl`

@@ -1,6 +1,6 @@
 # 2026-12-10 — Controls Hint Dismissed Storage Allow-List & MatchMedia Safety
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-controls-hint-storage-matchmedia-guards`
 - **Scope:** `packages/ui/src/panels/controls-hint/{panel.ts,panel.test.ts}`
 

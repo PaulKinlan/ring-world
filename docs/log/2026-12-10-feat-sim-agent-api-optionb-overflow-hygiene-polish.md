@@ -1,6 +1,6 @@
 # 2026-12-10 — `packages/sim/src/agent-api`: Option B glass-bay walkability & stuck probing, overflow-safe `ts0` wrap & nullish/contact hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-agent-api-optionb-overflow-hygiene-polish`
 - **Scope:** `packages/sim/src/agent-api/{option-b.ts,observe.ts,grid.ts,autopilot.ts,public.ts,agent-api.test.ts}`
 

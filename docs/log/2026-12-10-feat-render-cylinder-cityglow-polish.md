@@ -1,6 +1,6 @@
 # 2026-12-10 — O'Neill Cylinder City Glow Render Pass Polish (`?flags=cylinder-cityglow`, order `355`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#134`)
+- **Agent / Model:** `[antigravity]` (`@terrain-fix`, PR `#134`)
 - **Branch:** `antigravity/feat-render-cylinder-cityglow-polish`
 - **Owned Scope:** `packages/render/src/cylinder-cityglow/**` + this new log file.
 

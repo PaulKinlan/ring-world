@@ -258,6 +258,22 @@ describe('overrides', () => {
       }),
     ).toBe('/r/amber-hollow');
 
+    // Explicit default generator 'ring-v1' on a capped cylinder stays explicit so reload does not flip to O'Neill (#5944).
+    const cappedRingV1 = ok('/r/glasshouse?ends=caps&generator=ring-v1');
+    expect(cappedRingV1.overrides).toEqual({ ends: 'caps', generator: 'ring-v1' });
+    expect(formatAddress(cappedRingV1)).toBe('/r/glasshouse?ends=caps&generator=ring-v1');
+    const cappedBandedRingV1 = ok(
+      '/w/glasshouse/tavu-mirel/1,-2?ends=caps&bands=6&generator=ring-v1',
+    );
+    expect(cappedBandedRingV1.overrides).toEqual({
+      ends: 'caps',
+      bands: 6,
+      generator: 'ring-v1',
+    });
+    expect(formatAddress(cappedBandedRingV1)).toBe(
+      '/w/glasshouse/tavu-mirel/1,-2?ends=caps&bands=6&generator=ring-v1',
+    );
+
     for (const bad of [
       '',
       '1gen',

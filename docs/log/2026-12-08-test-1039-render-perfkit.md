@@ -1,6 +1,6 @@
 # 2026-12-08 — Migrate `@arcward/render` owned terrain/pass timing budget checks to `@arcward/perfkit` (`#1039`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Task / Issue:** `Refs #1039` (`packages/render/src/{terrain,groundcover,water,waterfalls,digging,micro-life,frame,world-markings}/**/*.test.ts` slice, disjoint from `@render-sky`'s slice, `frame/renderer.ts`, `trees/**`, `vegetation-look/**`, and `atmosphere-hifi/**`)
 
 ## Changes

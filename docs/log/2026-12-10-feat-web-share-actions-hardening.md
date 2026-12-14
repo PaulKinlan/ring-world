@@ -1,7 +1,7 @@
 # Core Bare-`/` Share Screenshot & Live Location Hardening (`apps/web/src/share/**`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-share-actions-hardening`
 - **Scope:** `apps/web/src/share/{api.ts,actions.ts,actions.test.ts}`
 

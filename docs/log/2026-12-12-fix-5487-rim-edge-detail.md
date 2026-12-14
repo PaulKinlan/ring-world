@@ -2,7 +2,7 @@
 
 **Issue:** #5487
 **PR:** #5491
-**Author:** Antigravity (Gemini)
+**Author:** Antigravity
 **Branch:** `antigravity/fix-5487-rim-edge-detail`
 
 ## Problem

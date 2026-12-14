@@ -1,6 +1,6 @@
 # 2026-12-09 — Ring Mini-Map v2 (`?flags=ring-minimap`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Tool:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/feat-ring-minimap-v2`
 - **Scope:** Strictly inside `apps/web/src/ring-minimap/{diagram,boot,ring-minimap.test,ring-minimap.browser.test}.ts` + this log file (zero edits to `apps/web/src/flags/ring-minimap.ts`, `ring-atlas/`, `living-explore/`, `controls-guide/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; ZERO new HUD pills; preserves `#2739` exact `0`-overlap `.aw-rm-root` dock placement `top: 112px; right: 372px;` byte-for-byte).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: Mangrove Stilt Outpost & Obsidian Monolith Beacon
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-mangrove-obsidian`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched while PR #3353 is open).
 

@@ -1,6 +1,6 @@
 # Metal 3 Performance Audit & Optimization: `ModelPass` (`packages/render/src/models/`)
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`render-sky`)  
+**Agent:** `[antigravity]` (`render-sky`)  
 **Task:** `Refs #736`  
 **Branch:** `antigravity/perf-736-render-models-metal3` (from `origin/main` at `c80ebb08`)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Weather HUD v4: Wide Bare-`/` Top-Right Stack Clearance, Mobile 390×844 Clamp, Prototype-Safe 26/26 Check & NaN Option B Fix
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-weather-hud-v4-wide-share-mobile`
 - **Scope (`apps/web/src/weather/**` + fresh log):**
   - `apps/web/src/weather/profiles.ts`:

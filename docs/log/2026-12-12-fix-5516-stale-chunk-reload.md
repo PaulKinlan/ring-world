@@ -1,6 +1,6 @@
 # 2026-12-12 — `fix-5516`: Guarded `vite:preloadError` & Lazy-Flag Stale Chunk Reload Recovery (`Closes #5516`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/fix-5516-stale-chunk-reload` (off `origin/main` `ac5830ba7`)
 - **Issue:** Closes `#5516` (`found,bug,size-S`)
 

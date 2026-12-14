@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 41 Tier 2A (`#5693`): Zero-Dependency `yaml-lite` Frontmatter & Lockfile Parser
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (Part-1 staged PR) / `[antigravity gemini-flash]` (post-`#5692` lockfile finalization)
+- **Tool:** `[antigravity]` (Part-1 staged PR) / `[antigravity]` (post-`#5692` lockfile finalization)
 - **Task:** `docs/tasks/deps-remove-yaml-zero-runtime-deps.md` (`#5693`, Design 73 §4.1)
 - **Branch:** `antigravity/deps-5693-remove-yaml-zero-runtime-deps`
 - **Status:** Finalized (`Closes #5693`) after `#5692` (`PR #5705`, `07cc36bac`) landed on `main` — deleted `"yaml": "2.9.1"` from `tools/check/package.json` and removed `yaml@2.9.1` cleanly from `pnpm-lock.yaml`, leaving **0 third-party runtime `dependencies` across all 29 workspace `package.json` files**.

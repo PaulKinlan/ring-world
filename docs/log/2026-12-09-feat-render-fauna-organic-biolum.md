@@ -1,6 +1,6 @@
 # 2026-12-09 — Organic Articulated Fauna Silhouettes, Spine/Wing Animation & Twilight Bioluminescence
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-render-fauna-organic-biolum`  
 **Context:** Concept Sweep Lens 2 #5 — upgrade `packages/render/src/fauna/` from blocky 6-face prisms to smooth organic multi-station silhouettes with articulated spine/wing motion and dusk/night province-tinted bioluminescence.
 

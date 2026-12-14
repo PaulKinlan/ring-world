@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1988`: Harden `packages/obs` (`sinks/network.ts` & `gpu.ts`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `@waterfalls`)
+- **Tool:** `[antigravity]` (swarm worker `@waterfalls`)
 - **Issue:** `#1988`
 - **Branch:** `antigravity/fix-1988-obs-network-gpu-guards`
 

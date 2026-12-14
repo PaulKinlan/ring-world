@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1727: `FrameUniformWriter` `ring=null` reset & degenerate-ring/exposure guards, and `TextureOutput` isolated `destroy()`
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1727`
 - **Branch:** `antigravity/fix-1727-frame-uniforms-output-guards`
 - **Owned files:**

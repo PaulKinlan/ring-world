@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-worldgen-water-fine-wasm` (`#1517`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/perf-worldgen-water-fine-wasm` (`Closes #1517`)
 
 ## Summary

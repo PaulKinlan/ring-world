@@ -1,7 +1,7 @@
 # Log: `content-plant-species` (#81)
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (Gemini 4 Neon XHigh)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/content-plant-species-1`
 - **Issue:** #81 (`docs/tasks/content-plant-species.md`)
 - **PR:** #205 (`Closes #81`)

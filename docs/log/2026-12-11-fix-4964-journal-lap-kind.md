@@ -1,7 +1,7 @@
 # 2026-12-11 — Add `lap` Journal Entry Kind (`Closes #4964`)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Closes #4964` (`sim/journal: no entry kind for a finished lap (First lap writes a cairn entry instead)`)
 - **Branch:** `antigravity/fix-4964-journal-lap-kind` (off `origin/main` `7d5d5f064`)
 

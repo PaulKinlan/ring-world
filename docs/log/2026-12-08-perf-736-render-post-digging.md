@@ -1,6 +1,6 @@
 # Perf (`Refs #736`): Apple Metal 3 GPU Optimization for `render-post` and `m2-digging-mesh`
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+- **Agent / Model:** Antigravity (swarm worker `contracts`)
 - **Date:** 2026-12-08
 - **Issue:** `Refs #736`
 - **Branch:** `antigravity/perf-736-render-post-digging`

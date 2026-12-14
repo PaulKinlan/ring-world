@@ -1,6 +1,6 @@
 # 2026-12-08 — `fix-616-audio-seqlock-nan-lifecycle` (#616)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix` swarm worker)
+- **Agent:** `[antigravity]` (`testkit-fix` swarm worker)
 - **Branch:** `antigravity/fix-616-audio-seqlock-nan-lifecycle`
 - **Issue:** #616 (proactive bug, lifecycle & edge-case audit of `packages/audio/src/**` and `packages/testkit/src/**`; `packages/testkit/src/**` audited clean)
 

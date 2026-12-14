@@ -1,6 +1,6 @@
 # 2026-12-09 — Converging Anti-Crepuscular Twilight Sky Rays (`?flags=anticrepuscular-rays`, `feat-render-anticrepuscular-rays`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-anticrepuscular-rays`
 
 ## Summary

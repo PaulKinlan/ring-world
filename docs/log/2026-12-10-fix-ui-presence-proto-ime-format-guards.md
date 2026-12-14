@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/presence` event/beacon own-property guards, control-char sanitization, IME Escape, extreme format bounds & hook isolation
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-presence-proto-ime-format-guards`
 
 ## What I did

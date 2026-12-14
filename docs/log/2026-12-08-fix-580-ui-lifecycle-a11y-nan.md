@@ -1,6 +1,6 @@
 # 2026-12-08 — `fix-580-ui-lifecycle-a11y-nan` (#580)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix` swarm worker)
+- **Agent:** `[antigravity]` (`testkit-fix` swarm worker)
 - **Branch:** `antigravity/fix-580-ui-lifecycle-a11y-nan`
 - **Issue:** #580 (proactive bug, a11y & lifecycle audit of `packages/ui/src/**`, 100% disjoint from PR #477)
 

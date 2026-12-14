@@ -1,6 +1,6 @@
 # 2026-12-13 — Static GitHub Pages Homepage (`main:/docs`, Zero GitHub Actions)
 
-- **Tool / Model:** `[antigravity gemini (gh-pages-homepage)]`
+- **Tool:** `[antigravity (gh-pages-homepage)]`
 - **Branch:** `antigravity/feat-gh-pages-homepage` (cut from `origin/main` `fd8514fab`)
 - **Decision:** `docs/decisions/2026-12-13-github-pages-static-homepage.md` (`accepted`, Paul, `2026-12-13`)
 - **Publishing mode:** Classic branch-based GitHub Pages (`branch: main`, `path: /docs`, `docs/.nojekyll`, **zero `.github/workflows/*.yml` files**)

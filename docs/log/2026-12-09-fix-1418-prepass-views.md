@@ -1,6 +1,6 @@
 # 2026-12-09 — Clear all 6 reusable attachment view references in PrepassPass finally blocks (#1418)
 
-Tool/model: `antigravity gemini-4-neon` (`terrain-fix`)
+Tool/model: `antigravity` (`terrain-fix`)
 Branch: `antigravity/fix-1418-prepass-views`
 Issue: `#1418`
 

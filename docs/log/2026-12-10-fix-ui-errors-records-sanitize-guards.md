@@ -1,6 +1,6 @@
 # 2026-12-10 — Errors Panel Record Sanitization, Own-Property & Bounds Hardening
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-errors-records-sanitize-guards`
 - **Scope:** `packages/ui/src/panels/errors/{panel.ts,panel.test.ts}`
 

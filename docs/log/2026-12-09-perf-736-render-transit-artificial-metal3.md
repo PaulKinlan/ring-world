@@ -1,6 +1,6 @@
 # Metal 3 Performance Audit & Optimization: `TransitRidePass` & `SKY_ARTIFICIAL_WGSL`
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`render-sky`)  
+**Agent:** `[antigravity]` (`render-sky`)  
 **Task:** `Refs #736`  
 **Branch:** `antigravity/perf-736-render-transit-artificial-metal3` (from `origin/main` at `6565fafc`)
 

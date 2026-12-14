@@ -1,6 +1,6 @@
 # 2026-12-11 — Design, accepted decisions, and task specs for UI localization & device keys (#5015)
 
-- **Agent:** Antigravity (Gemini)
+- **Agent:** Antigravity
 - **Issue:** #5015
 - **Branch:** `antigravity/design-5015-ui-localization`
 

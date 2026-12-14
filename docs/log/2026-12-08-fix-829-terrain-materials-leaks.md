@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 (`fix-829-terrain-materials-leaks`)
 
-**Tool / Model:** `antigravity` / `hydrogen-l-tf-xhigh`  
+**Tool:** `antigravity` / previous model  
 **Issue:** `Closes #829` (`found` bug)  
 **Branch:** `antigravity/fix-829-terrain-materials-leaks`
 

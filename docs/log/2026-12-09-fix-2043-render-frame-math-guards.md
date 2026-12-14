@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2043: harden `packages/render/src/frame/{view,camera,capture}` float64 & readback math guards
 
-Tool / model: `antigravity gemini-4-neon` (swarm worker `@waterfalls`)  
+Tool / model: `antigravity` (swarm worker `@waterfalls`)  
 Issue: `#2043`  
 Branch: `antigravity/fix-2043-render-frame-math-guards`
 
