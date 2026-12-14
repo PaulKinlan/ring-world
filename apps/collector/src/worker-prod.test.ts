@@ -29,6 +29,41 @@ it('keeps hist and count out of D1 and hides the dev page', async () => {
   expect((await w.fetch('/_/dev/recent', { method: 'POST' })).status).toBe(404);
 });
 
+it('skips automated and fast non-sampled spans in D1 while retaining slow spans in prod (#6165)', async () => {
+  await w.fetch('/_/obs', {
+    method: 'POST',
+    body: JSON.stringify(
+      batch(
+        [
+          { k: 'event', n: 'obs.start', th: 'main', t: 1, d: { automated: true } },
+          { k: 'span', n: 'frame', th: 'render', t0: 1, d: 42 },
+        ],
+        'prod-auto-sess',
+      ),
+    ),
+  });
+  await w.fetch('/_/obs', {
+    method: 'POST',
+    body: JSON.stringify(
+      batch(
+        [
+          { k: 'span', n: 'sim.tick', th: 'sim', t0: 10, d: 1.5 },
+          { k: 'span', n: 'frame', th: 'render', t0: 20, d: 24 },
+          { k: 'span', n: 'gpu.terrain', th: 'render', t0: 22, d: 3 },
+        ],
+        'prod-player-sess-unsampled-1',
+      ),
+    ),
+  });
+  const stored = w.query<{ session: string; name: string; dur: number }>(
+    'SELECT session, name, dur FROM spans ORDER BY t0 ASC',
+  );
+  expect(stored).toEqual([
+    { session: 'prod-player-sess-unsampled-1', name: 'frame', dur: 24 },
+    { session: 'prod-player-sess-unsampled-1', name: 'gpu.terrain', dur: 3 },
+  ]);
+});
+
 function fetchObs() {
   return w.fetch('/_/obs', {
     method: 'POST',
