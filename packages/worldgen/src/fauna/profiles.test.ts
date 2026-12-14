@@ -231,4 +231,15 @@ describe('M3 Fauna O’Neill Option B 3L+3W exclusion & 24+ generator profiles',
     expect(isFaunaPosInOneillWindow([] as unknown as RingSpec, 0, 0)).toBe(false);
     expect(isFaunaRingPosInOneillWindow(spec, [] as unknown as RingPos)).toBe(false);
   });
+
+  it('serves a curated topopolis-v1 fauna profile distinct from oneill-habitat-v1', () => {
+    const topo = resolveGeneratorFaunaProfile('topopolis-v1');
+    const oneill = resolveGeneratorFaunaProfile('oneill-habitat-v1');
+    expect(topo.generatorId).toBe('topopolis-v1');
+    expect(topo.landScale).toBe(1.06);
+    expect(topo.seaScale).toBe(1.34);
+    expect(topo.airScale).toBe(1.16);
+    expect(topo.constructScale).toBe(1.35);
+    expect(topo).not.toEqual({ ...oneill, generatorId: 'topopolis-v1' });
+  });
 });
