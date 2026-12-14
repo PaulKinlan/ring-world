@@ -121,7 +121,9 @@ it('targets only the named store on a wrapped diagonal neighbour and drops retir
 
 it('serializes a burst during a slow fetch into one trailing read', async () => {
   vi.useFakeTimers();
-  const pull = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 700)));
+  const pull = vi.fn(
+    () => new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 700)),
+  );
   const off = regionRefresh.register({
     store: 'ops',
     interval: 60000,
@@ -216,6 +218,117 @@ it('keeps independent worker cursors for the startup chunk and regional edits', 
     expect(urls.map((u) => u.searchParams.get('since'))).toEqual(['0', '0', '12', '12']);
   } finally {
     edits.stop();
+    host.release();
+    dispose();
+    channel.port2.close();
+  }
+});
+
+it.each(['ops', 'edits', 'echo'] as const)(
+  'retries the last %s notice after Retry-After on an open socket',
+  async (store) => {
+    vi.useFakeTimers();
+    let fail = false;
+    const urls: URL[] = [];
+    const opts = {
+      ...shared,
+      useWorker: false,
+      fetchFn: async (input: RequestInfo | URL) => {
+        urls.push(new URL(String(input)));
+        if (fail) {
+          fail = false;
+          return new Response(null, { status: 503, headers: { 'Retry-After': '4' } });
+        }
+        return Response.json({ ...region, ops: [], stones: [], since: 0, nextSeq: 5 });
+      },
+    };
+    const client =
+      store === 'ops'
+        ? createSharedWorldSyncClient(opts)
+        : store === 'edits'
+          ? createSharedEditsClient(opts)
+          : createSharedEchoStonesClient(opts);
+    client.setPosition(pos);
+    client.start();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      regionRefresh.receive({ ...region, type: 'link', open: true });
+      await vi.advanceTimersByTimeAsync(500);
+      urls.length = 0;
+      fail = true;
+      regionRefresh.receive({ ...notice, stores: [store] });
+      await vi.advanceTimersByTimeAsync(4249);
+      expect(urls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(urls.map((url) => url.searchParams.get('since'))).toEqual(['5', '5']);
+      await vi.advanceTimersByTimeAsync(125000);
+      expect(urls).toHaveLength(2);
+      fail = true;
+      regionRefresh.receive({ ...notice, stores: [store] });
+      await vi.advanceTimersByTimeAsync(250);
+      client.stop();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(urls).toHaveLength(3);
+    } finally {
+      client.stop();
+      regionRefresh.receive({ ...region, type: 'link', open: false });
+    }
+  },
+);
+
+it('yields after ten pages then drains the eleventh without a new edit', async () => {
+  vi.useFakeTimers();
+  const cursors: number[] = [];
+  const edits = createSharedEditsClient({
+    ...shared,
+    fetchFn: async (input) => {
+      const url = new URL(String(input));
+      if (!url.pathname.includes('/region/')) return Response.json({ ops: [], nextSeq: 0 });
+      const since = Number(url.searchParams.get('since'));
+      cursors.push(since);
+      return Response.json({ ops: [], nextSeq: since + 1, hasMore: since < 10 });
+    },
+  });
+  edits.setPosition(pos);
+  edits.start();
+  try {
+    regionRefresh.receive({ ...region, type: 'link', open: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(cursors).toHaveLength(10);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(cursors).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(cursors).toHaveLength(11);
+  } finally {
+    edits.stop();
+    regionRefresh.receive({ ...region, type: 'link', open: false });
+  }
+});
+
+it('passes Retry-After, remaining backoff and page continuation through worker replies', async () => {
+  let now = 1_000;
+  let calls = 0;
+  const channel = new MessageChannel();
+  const dispose = startNetWorker(channel.port2, {
+    nowMs: () => now,
+    fetchFn: async () => {
+      if (++calls === 1)
+        return new Response(null, { status: 503, headers: { 'Retry-After': '90' } });
+      return Response.json({ ops: [], nextSeq: calls, hasMore: calls === 2 });
+    },
+  });
+  const host = createPortNetWorkerHost(channel.port1);
+  const ops = createSharedWorldSyncClient({ ...shared, netHost: host, maxPagesPerPull: 1 });
+  try {
+    expect(await ops.pullRegion(0, 0)).toMatchObject({ retryAfterMs: 90_000 });
+    now += 80_000;
+    expect(await ops.pullRegion(0, 0)).toMatchObject({ retryAfterMs: 10_000 });
+    expect(calls).toBe(1);
+    now += 10_000;
+    expect(await ops.pullRegion(0, 0)).toMatchObject({ nextSeq: 2, hasMore: true });
+    expect(await ops.pullRegion(0, 0)).toEqual({ applied: 0, nextSeq: 3 });
+  } finally {
+    ops.stop();
     host.release();
     dispose();
     channel.port2.close();

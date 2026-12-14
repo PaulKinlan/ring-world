@@ -17,22 +17,49 @@ export function editReadPath(target: EditTarget): string | null {
     : null;
 }
 
-export interface EditPage {
-  applied: number;
-  nextSeq: number;
+export interface RefreshResult {
+  retryAfterMs?: number;
   hasMore?: boolean;
 }
 
+// Structured-cloneable: the existing sw:reply and se:reply envelopes pass the
+// reader's result through unchanged, even when HTTP runs in the net worker.
+export interface ReadPage extends RefreshResult {
+  applied: number;
+  nextSeq: number;
+}
+
+export function parseRetryAfterMs(
+  header: string | null,
+  now: number,
+  max = Number.MAX_SAFE_INTEGER,
+): number | null {
+  const value = header?.trim();
+  if (!value) return null;
+  const delay = /^\d+(\.\d+)?$/.test(value)
+    ? Math.round(Number(value) * 1000)
+    : Date.parse(value) - now;
+  return Number.isFinite(delay) ? Math.max(0, Math.min(max, delay)) : null;
+}
+
+export function readFailure(status = 0, header: string | null = null): RefreshResult {
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return {};
+  return { retryAfterMs: parseRetryAfterMs(header, Date.now()) ?? 0 };
+}
+
 export async function readEditPages(
-  read: () => Promise<EditPage>,
+  read: () => Promise<ReadPage>,
   current: () => boolean,
-): Promise<void> {
+): Promise<RefreshResult | undefined> {
   let last = 0;
-  for (let page = 0; page < 10 && current(); page++) {
-    const { hasMore, nextSeq } = await read();
-    if (!hasMore || nextSeq <= last) return;
-    last = nextSeq;
+  for (let page = 0; page < 10; page++) {
+    if (!current()) return;
+    const result = await read();
+    if (!result.hasMore) return result;
+    if (result.nextSeq <= last) return;
+    last = result.nextSeq;
   }
+  return { hasMore: true };
 }
 
 type Store = 'ops' | 'edits' | 'echo';
@@ -125,7 +152,7 @@ interface Reader {
   interval: number;
   ring: () => string;
   targets: () => readonly SharedWorldRegionCoord[];
-  pull: (coord: SharedWorldRegionCoord) => Promise<unknown>;
+  pull: (coord: SharedWorldRegionCoord) => Promise<RefreshResult | undefined>;
   maintain?: () => void;
 }
 
@@ -135,6 +162,7 @@ function address(ring: string, coord: SharedWorldRegionCoord): string {
 
 interface Subscription {
   deadlines: Map<string, number>;
+  pending: Map<string, { at: number; failures: number }>;
   inFlight: Set<string>;
   dirty: Set<string>;
 }
@@ -152,7 +180,12 @@ class RegionRefresh {
   #maintenanceAt = 0;
 
   register(reader: Reader): () => void {
-    this.#readers.set(reader, { deadlines: new Map(), inFlight: new Set(), dirty: new Set() });
+    this.#readers.set(reader, {
+      deadlines: new Map(),
+      pending: new Map(),
+      inFlight: new Set(),
+      dirty: new Set(),
+    });
     this.#schedule();
     return () => {
       this.#readers.delete(reader);
@@ -196,6 +229,10 @@ class RegionRefresh {
   #pull(reader: Reader, key: string, coord: SharedWorldRegionCoord): void {
     const sub = this.#readers.get(reader);
     if (!sub) return;
+    const pending = sub.pending.get(key);
+    // A later notice cannot shorten Retry-After; the eventual GET covers it.
+    if (pending && pending.at > Date.now()) return;
+    sub.pending.delete(key);
     if (sub.inFlight.has(key)) {
       // A notice during a slow read may describe a later commit. Queue one
       // follow-up without racing two responses against the same cursor.
@@ -203,14 +240,25 @@ class RegionRefresh {
       return;
     }
     sub.inFlight.add(key);
-    const finish = () => {
+    const finish = (result: RefreshResult | undefined) => {
       sub.inFlight.delete(key);
-      if (!sub.dirty.delete(key) || this.#readers.get(reader) !== sub) return;
+      const dirty = sub.dirty.delete(key);
+      if (this.#readers.get(reader) !== sub) return;
       const current = reader.targets().find((c) => address(reader.ring(), c) === key);
-      if (current) this.#pull(reader, key, current);
+      if (!current) return;
+      if (result?.retryAfterMs !== undefined || result?.hasMore) {
+        // Yield between page batches. Back off transient failures independently
+        // of link state, including a failed final notice on a healthy socket.
+        const failures =
+          result.retryAfterMs === undefined ? 0 : Math.min(7, (pending?.failures ?? 0) + 1);
+        const delay = failures
+          ? Math.max(result.retryAfterMs ?? 0, Math.min(FALLBACK_MS, 1000 * 2 ** (failures - 1)))
+          : 250;
+        sub.pending.set(key, { at: Date.now() + delay, failures });
+        this.#schedule();
+      } else if (dirty) this.#pull(reader, key, current);
     };
-    // The clients report failures through their own status and backoff paths.
-    void reader.pull(coord).then(finish, finish);
+    void reader.pull(coord).then(finish, () => finish(readFailure()));
   }
 
   #schedule(tick = false): void {
@@ -220,14 +268,20 @@ class RegionRefresh {
     const maintain = tick && now >= this.#maintenanceAt;
     if (!this.#maintenanceAt || maintain) this.#maintenanceAt = now + 1000;
     let next = this.#maintenanceAt;
-    for (const [reader, { deadlines }] of this.#readers) {
+    for (const [reader, { deadlines, pending }] of this.#readers) {
       // Maintain position and outgoing retries even while all links are open.
       if (maintain) reader.maintain?.();
       const active = new Set<string>();
       for (const coord of reader.targets()) {
         const key = address(reader.ring(), coord);
-        if (this.#links.has(key)) continue;
         active.add(key);
+        const retry = pending.get(key);
+        if (retry || this.#links.has(key)) {
+          deadlines.delete(key);
+          if (retry && tick && retry.at <= now) this.#pull(reader, key, coord);
+          else if (retry) next = Math.min(next, retry.at);
+          continue;
+        }
         let deadline = deadlines.get(key) ?? now + reader.interval;
         if (tick && deadline <= now) {
           deadline = now + reader.interval;
@@ -237,6 +291,7 @@ class RegionRefresh {
         next = Math.min(next, deadline);
       }
       for (const key of deadlines.keys()) if (!active.has(key)) deadlines.delete(key);
+      for (const key of pending.keys()) if (!active.has(key)) pending.delete(key);
     }
     this.#timer = setTimeout(() => this.#schedule(true), Math.max(0, next - now));
   }

@@ -176,6 +176,7 @@ export type PollRegionEchoStonesResult =
       readonly status: number;
       readonly rs: number;
       readonly ru: number;
+      readonly retryAfter?: string | null;
       readonly code: string;
       readonly error: string;
     };
@@ -987,6 +988,7 @@ export function createSharedEchoStonesClient(
         status: res.status,
         rs: safeRs,
         ru: safeRu,
+        retryAfter: res.headers?.get?.('Retry-After'),
         code: err.code,
         error: err.error,
       };
@@ -1061,7 +1063,7 @@ export function createSharedEchoStonesClient(
     if (!started || stopped || !sharedMode || pollIntervalMs <= 0) return;
     // Echo is part of bare boot. Never load the shared-world chunk on /r/.
     const generation = ringGen;
-    const { regionRefresh } = await import('../shared-world/region-refresh.ts');
+    const { regionRefresh, readFailure } = await import('../shared-world/region-refresh.ts');
     if (stopped || generation !== ringGen) return;
     offRefresh = regionRefresh.register({
       store: 'echo',
@@ -1069,7 +1071,10 @@ export function createSharedEchoStonesClient(
       ring: () => ringKey,
       targets: regions,
       pull: async ({ rs, ru }) => {
-        if (doc?.visibilityState !== 'hidden' && canNetwork()) await pollRegion(rs, ru);
+        if (doc?.visibilityState === 'hidden' || !canNetwork()) return;
+        const page = await pollRegion(rs, ru);
+        if (!page.ok) return readFailure(page.status, page.retryAfter);
+        return { hasMore: page.stones.length >= defaultLimit && page.nextSeq > page.since };
       },
     });
   };

@@ -10,7 +10,13 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
-import { FALLBACK_MS, ReadCursors, regionRefresh } from './region-refresh.ts';
+import {
+  FALLBACK_MS,
+  parseRetryAfterMs,
+  ReadCursors,
+  type ReadPage,
+  regionRefresh,
+} from './region-refresh.ts';
 import {
   addBoundedSet,
   classifySharedWorldStrip,
@@ -166,23 +172,6 @@ function normalizeOrigin(raw: string | undefined): string {
     return '';
   }
   return '';
-}
-
-function parseRetryAfterMs(headerVal: string | null, nowMs: number): number | null {
-  if (!headerVal) return null;
-  const trimmed = headerVal.trim();
-  if (!trimmed) return null;
-  if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    const secs = Number(trimmed);
-    if (Number.isFinite(secs) && secs >= 0) {
-      return Math.min(MAX_BACKOFF_MS, Math.round(secs * 1_000));
-    }
-  }
-  const dateMs = Date.parse(trimmed);
-  if (Number.isFinite(dateMs)) {
-    return Math.max(0, Math.min(MAX_BACKOFF_MS, dateMs - nowMs));
-  }
-  return null;
 }
 
 function isPermanentRejection(status: number): boolean {
@@ -998,6 +987,7 @@ export class SharedWorldSyncClient {
             const retryAfterMs = parseRetryAfterMs(
               res.headers?.get?.('retry-after') ?? null,
               nowAfterMs,
+              MAX_BACKOFF_MS,
             );
             const expDelay = Math.min(
               MAX_BACKOFF_MS,
@@ -1045,17 +1035,15 @@ export class SharedWorldSyncClient {
   }
 
   /** Pulls new ops for one `(rs, ru)` region from `since` cursor and dispatches them to listeners. */
-  async pullRegion(
-    rs: number,
-    ru: number,
-    kindFilter?: SharedWorldOpKind,
-  ): Promise<{ applied: number; nextSeq: number }> {
+  async pullRegion(rs: number, ru: number, kindFilter?: SharedWorldOpKind): Promise<ReadPage> {
     if (!isBoundedRegionCoord(rs) || !isBoundedRegionCoord(ru)) {
       return { applied: 0, nextSeq: 0 };
     }
     const coordKey = regionKey({ rs, ru });
     const startCursor = this.#cursors.since(coordKey);
-    if (!this.isNetworkEnabled() || !this.isOnline() || this.#now() < this.#nextPullAllowedMs) {
+    const wait = this.#nextPullAllowedMs - this.#now();
+    if (wait > 0) return { applied: 0, nextSeq: startCursor, retryAfterMs: wait };
+    if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { applied: 0, nextSeq: startCursor };
     }
     const fetchFn = this.#fetchFn;
@@ -1078,10 +1066,12 @@ export class SharedWorldSyncClient {
     }
 
     let cursor = startCursor;
+    let hasMore = false;
     let applied = 0;
     const pullRingKey = this.#ringKey;
 
     for (let page = 0; page < this.#maxPagesPerPull && !this.#stopped; page++) {
+      hasMore = false;
       // Abort cleanly if the user switched rings mid-pull.
       if (this.#ringKey !== pullRingKey) break;
       const qs = new URLSearchParams({
@@ -1105,7 +1095,7 @@ export class SharedWorldSyncClient {
       }
       if (!res.ok) {
         this.#lastError = `HTTP ${res.status}`;
-        if (res.status === 429 || res.status >= 500) {
+        if (res.status === 408 || res.status === 429 || res.status >= 500) {
           this.#recordPullBackoff(res.headers?.get?.('retry-after') ?? null);
         }
         this.#emitStatus();
@@ -1115,6 +1105,7 @@ export class SharedWorldSyncClient {
       try {
         rawData = await res.json();
       } catch {
+        this.#recordPullBackoff(null);
         this.#lastError = 'invalid region JSON';
         this.#emitStatus();
         break;
@@ -1125,6 +1116,7 @@ export class SharedWorldSyncClient {
           ? (rawData as Record<string, unknown>)
           : null;
       if (!dataObj) {
+        this.#recordPullBackoff(null);
         this.#lastError = 'invalid region JSON';
         this.#emitStatus();
         break;
@@ -1163,17 +1155,24 @@ export class SharedWorldSyncClient {
         rawNextSeq > pageMaxSeq
           ? rawNextSeq
           : pageMaxSeq;
+      hasMore = own(dataObj, 'hasMore') === true && nextSeq > cursor;
       cursor = Math.max(cursor, nextSeq);
       // Touch cursor entry for LRU ordering and prune distant regions cleanly.
       this.#cursors.advance(coordKey, cursor);
       this.#cursors.prune(this.#maxTrackedCursors, this.#activeRegions);
       this.#lastError = null;
-      if (!own(dataObj, 'hasMore') || ops.length === 0) break;
+      if (!hasMore) break;
     }
 
     if (applied > 0) safeObsCount('shared_world.ops_pulled', applied);
     this.#emitStatus();
-    return { applied, nextSeq: cursor };
+    const retryAfterMs = this.#nextPullAllowedMs - this.#now();
+    return {
+      applied,
+      nextSeq: cursor,
+      ...(hasMore && { hasMore }),
+      ...(retryAfterMs > 0 && { retryAfterMs }),
+    };
   }
 
   /** Flushes pending outgoing ops and pulls the active region plus border neighbors. */
@@ -1236,9 +1235,7 @@ export class SharedWorldSyncClient {
         ring: () => this.#ringKey,
         targets: () => (this.#sharedMode && this.isNetworkEnabled() ? this.#activeRegions : []),
         pull: async ({ rs, ru }) => {
-          if (this.#doc?.visibilityState !== 'hidden' && this.#now() >= this.#nextPullAllowedMs) {
-            await this.pullRegion(rs, ru);
-          }
+          if (this.#doc?.visibilityState !== 'hidden') return this.pullRegion(rs, ru);
         },
         maintain: () => {
           if (!this.#sharedMode || this.#doc?.visibilityState === 'hidden') return;

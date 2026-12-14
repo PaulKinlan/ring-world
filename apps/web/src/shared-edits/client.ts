@@ -14,12 +14,13 @@ import {
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
 import {
-  type EditPage,
   type EditTarget,
   editReadPath,
   FALLBACK_MS,
   ReadCursors,
+  type ReadPage,
   readEditPages,
+  readFailure,
   regionRefresh,
 } from '../shared-world/region-refresh.ts';
 import { neighborRegionCoords, type SharedWorldRegionCoord } from '../shared-world/types.ts';
@@ -864,7 +865,7 @@ export class SharedEditsClient {
   }
 
   /** Pull a 32 m chunk snapshot or a region delta through the same validated worker path. */
-  async pullChunk(chunk: EditTarget): Promise<EditPage> {
+  async pullChunk(chunk: EditTarget): Promise<ReadPage> {
     const key = editReadPath(chunk);
     if (!key) return { applied: 0, nextSeq: 0 };
     const cursor = this.#chunkCursors.since(key);
@@ -894,21 +895,20 @@ export class SharedEditsClient {
     } catch (err) {
       this.#lastNotice = err instanceof Error ? err.message : 'network error';
       this.#emitStatus();
-      return { applied: 0, nextSeq: cursor };
+      return { applied: 0, nextSeq: cursor, retryAfterMs: 0 };
     }
     if (!res.ok) {
       this.#lastNotice = `Chunk sync HTTP ${res.status}`;
       this.#emitStatus();
-      return { applied: 0, nextSeq: cursor };
+      const failure = readFailure(res.status, res.headers?.get?.('Retry-After'));
+      return { applied: 0, nextSeq: cursor, ...failure };
     }
 
     let rawJson: unknown;
     try {
       rawJson = await res.json();
     } catch {
-      this.#lastNotice = 'Invalid chunk JSON';
-      this.#emitStatus();
-      return { applied: 0, nextSeq: cursor };
+      rawJson = null;
     }
     if (this.#stopped || this.#ringKey !== pullRingKey) {
       return { applied: 0, nextSeq: cursor };
@@ -920,7 +920,7 @@ export class SharedEditsClient {
     if (!dataObj) {
       this.#lastNotice = 'Invalid chunk JSON';
       this.#emitStatus();
-      return { applied: 0, nextSeq: cursor };
+      return { applied: 0, nextSeq: cursor, retryAfterMs: 0 };
     }
 
     if (
@@ -1157,7 +1157,7 @@ export class SharedEditsClient {
         pull: async (coord) => {
           const ring = this.#ringKey;
           if (this.#doc?.visibilityState !== 'hidden')
-            await readEditPages(
+            return readEditPages(
               () => this.pullChunk(coord),
               () => this.#ringKey === ring,
             );
