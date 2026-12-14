@@ -20,7 +20,7 @@ export interface CompassEchoStoneTarget {
   readonly label: string;
 }
 
-export interface ResolvedCompassPipTarget {
+interface ResolvedCompassPipTarget {
   readonly bearingDeg: number;
   readonly label: string;
   readonly kind: 'clue' | 'landmark' | 'echo-stone';
@@ -28,7 +28,7 @@ export interface ResolvedCompassPipTarget {
   readonly distanceM: number;
 }
 
-export interface ResolveCompassPipInput {
+interface ResolveCompassPipInput {
   readonly spec: Pick<RingSpec, 'circumferenceM' | 'widthM'> | undefined;
   readonly viewerPos: RingPos;
   readonly journeyClue: LoreJourneyClueSummary | null | undefined;

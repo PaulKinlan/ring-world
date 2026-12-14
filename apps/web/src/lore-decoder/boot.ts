@@ -371,7 +371,7 @@ export function attachLoreDecoder(
   let decodedSet = new Set<LoreConceptId>();
   let localInscriptions: SiteInscription[] = [];
   let localRenderItems: LoreInscriptionRenderItem[] = [];
-  let localHeroLandmarks: HeroLandmarkSite[] = [];
+  let localHeroLandmarks: readonly HeroLandmarkSite[] = [];
   let localEchoStones: CompassEchoStoneTarget[] = [];
   let lastCompassSig = '';
   let lastCompassDetail: CompassTargetDetail = { bearingDeg: null };

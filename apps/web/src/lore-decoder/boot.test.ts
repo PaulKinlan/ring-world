@@ -1272,9 +1272,12 @@ describe('lore-decoder/boot (#1353)', () => {
     expect(heroWhisper?.siteId).toBe(targetHero.id);
 
     // Dispatching `first-light:next` resolves a reachable sister clue, updates compass pip, and shows a status hint.
+    const inscEvent = env.events.find((e) => e.type === LORE_INSCRIPTIONS_EVENT)?.detail as
+      | { ringKey?: string }
+      | undefined;
     env.win.dispatchEvent({
       type: 'first-light:next',
-      detail: { ringKey: initPanel.ringKey, target: { pos: targetHero.pos } },
+      detail: { ringKey: inscEvent?.ringKey, target: { pos: targetHero.pos } },
     });
     const clue = ctrl.getJourneyClue();
     expect(clue).not.toBeNull();

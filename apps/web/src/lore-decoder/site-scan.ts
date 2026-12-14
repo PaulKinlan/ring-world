@@ -51,7 +51,7 @@ interface ScanSiteInscriptionsInput {
 export interface ScanSiteInscriptionsResult {
   readonly inscriptions: SiteInscription[];
   readonly renderItems: LoreInscriptionRenderItem[];
-  readonly heroLandmarks: HeroLandmarkSite[];
+  readonly heroLandmarks: readonly HeroLandmarkSite[];
   readonly scanPos: RingPos;
 }
 
