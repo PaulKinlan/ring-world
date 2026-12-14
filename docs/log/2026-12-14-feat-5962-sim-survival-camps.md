@@ -31,5 +31,5 @@ Implemented M5 Survival Camps strictly inside `packages/sim/src/survival-camps/*
 - **50-Camp Per-Tick Lookup Budget (`measureBudget`):**
   - Raw best round: **`0.262 µs` (`0.000262 ms`)** per lookup across `50` camps on a Great Ring.
   - Normalised: **`0.262 µs`** (`runnerFactor = 1.00`), well under the `< 0.02 ms` (`20 µs`) budget and `< 0.20 ms` Rule-9 ceiling.
-- **Typecheck & Lint (`pnpm -r typecheck` + `pnpm biome check`):** `28/28` packages typechecked cleanly; `0` lint errors or warnings (`// biome-ignore-all assist/source/organizeImports` added in `packages/sim/src/index.ts` header block so both `tools/check/src/exports.ts` ASCII order and Biome pass; filed `found` `#6044` for the upstream `gen-exports` vs Biome `-` / `/` sort divergence).
-- **Off-GPU Strict Suite (`--browser=none`):** *(pending commit + run on exact PR head)*.
+- **Typecheck & Lint (`pnpm -r typecheck` + `pnpm biome check`):** `28/28` packages typechecked cleanly; `0` lint errors or warnings (`#6044` landed in `tools/check/src/exports-sort.ts` so `packages/sim/src/index.ts` requires no `biome-ignore` header).
+- **Full Metal 3 Strict Suite (`pnpm check --strict`):** Verified on latest PR head (`pnpm check passed` comment on PR `#6040`).
