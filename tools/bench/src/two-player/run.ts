@@ -185,19 +185,27 @@ function playerObservedSummaryTwo(
   return false;
 }
 
-async function readVisibilityState(
-  page: Page,
-): Promise<{ state: string | null; disabled: boolean } | null> {
+// Runs in the page: read the action and click in one turn so a changed label
+// cannot turn a delayed Go Public click into Hide me.
+export function inspectVisibility(
+  button: Pick<HTMLButtonElement, 'textContent' | 'disabled' | 'click'>,
+  goPublic: boolean,
+) {
+  const action = button.textContent?.trim();
+  const state = action === 'Hide me' ? 'public' : action === 'Go Public' ? 'stealth' : null;
+  const disabled = button.disabled;
+  const clicked = goPublic && !disabled && state === 'stealth';
+  if (clicked) button.click();
+  return { state, disabled, clicked };
+}
+
+async function readVisibilityState(page: Page, goPublic = false) {
   try {
-    return await page.evaluate((sel) => {
-      const btn = document.querySelector<HTMLButtonElement>(sel);
-      if (!btn) return null;
-      const pressed = btn.getAttribute('aria-pressed');
-      return {
-        state: pressed === 'true' ? 'public' : pressed === 'false' ? 'stealth' : null,
-        disabled: btn.disabled,
-      };
-    }, VISIBILITY_BTN_SELECTOR);
+    return await page.$eval<ReturnType<typeof inspectVisibility>, boolean, HTMLButtonElement>(
+      VISIBILITY_BTN_SELECTOR,
+      inspectVisibility,
+      goPublic,
+    );
   } catch {
     return null;
   }
@@ -206,16 +214,11 @@ async function readVisibilityState(
 async function ensurePublicVisibility(player: PlayerSession, deadlineMs: number): Promise<void> {
   const ready = await pollUntil(deadlineMs, 150, async () => {
     const info = await readVisibilityState(player.page);
-    return info !== null && !info.disabled;
+    return info !== null && !info.disabled && info.state !== null;
   });
-  const before = await readVisibilityState(player.page);
+  const before = await readVisibilityState(player.page, ready);
   player.visibilityStart = before?.state ?? null;
-  if (!ready || !before) {
-    player.visibilityAfter = player.visibilityStart;
-    return;
-  }
-  if (before.state !== 'public') {
-    await player.page.locator(VISIBILITY_BTN_SELECTOR).click();
+  if (before?.clicked) {
     player.clickedGoPublic = true;
     await pollUntil(Math.min(deadlineMs, Date.now() + 5_000), 100, async () => {
       const after = await readVisibilityState(player.page);
