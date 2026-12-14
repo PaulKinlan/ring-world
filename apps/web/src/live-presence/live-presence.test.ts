@@ -222,7 +222,7 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
     client.stop();
   });
 
-  it('defaults to stealth, connects RingPresenceDO + active shard + 3 wrap-safe border neighbors, and adapts send cadence', () => {
+  it('respects initial stealth, connects RingPresenceDO + active shard + 3 wrap-safe border neighbors, and adapts send cadence', () => {
     const spec = ringSpecFromName('amber-hollow', presets.small).spec;
     const rk = ringKey(spec);
     const sockets: MockWebSocket[] = [];
@@ -235,6 +235,7 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
       sharedMode: true,
       origin: 'https://arcward.app',
       localEntityId: 42,
+      initialVisibility: 'stealth',
       nowMs: () => now,
       createSocket: (url) => {
         const ws = new MockWebSocket(url);
@@ -244,7 +245,6 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
       onAvatarsChange: (p) => avatarEvents.push(p),
     });
 
-    // Privacy default MUST be `'stealth'`.
     expect(client.status().visibility).toBe('stealth');
 
     // Stand near (0, 0) corner (< 256 m from both s=0 wrap edge and u=0 edge):
@@ -775,7 +775,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     client.stop();
   });
 
-  it('renders inline aria-live="polite" health readout inside the existing pill and cleans up visibility/online listeners on stop()', () => {
+  function visit(pathname: string, localStorage?: Pick<Storage, 'getItem' | 'setItem'>) {
     const spec = ringSpecFromName('amber-hollow', presets.small).spec;
     const sockets: MockWebSocket[] = [];
     let now = 20_000;
@@ -852,13 +852,10 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     const docListeners = new Map<string, Set<EventListener>>();
     const winListeners = new Map<string, Set<EventListener>>();
 
-    let visibilityState: DocumentVisibilityState = 'visible';
     const stubDoc = {
       head,
       body,
-      get visibilityState() {
-        return visibilityState;
-      },
+      visibilityState: 'visible',
       createElement: (tag: string) => makeEl(tag),
       getElementById: () => null,
       dispatchEvent: () => true,
@@ -902,9 +899,9 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
 
     const ctrl = attachLivePresence(app, {
-      pathname: '/w/amber-hollow',
+      pathname,
       doc: stubDoc,
-      win: stubWin,
+      win: Object.assign(stubWin, { localStorage }),
       manualTickOnly: true,
       nowMs: () => now,
       reconnectBackoff: { baseMs: 2_400, maxMs: 2_400, jitterFraction: 0 },
@@ -915,9 +912,59 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       },
     });
 
-    // Exactly ONE top-level pill mounted in body (ZERO new HUD pills!).
     expect(body.children).toHaveLength(1);
     const pill = body.children[0] as StubEl;
+    return {
+      ctrl,
+      sockets,
+      pill,
+      docListeners,
+      winListeners,
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  it('starts /w/ public and applies explicit pill choices before any handshake or pose', () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+    };
+    for (const [visibility, choice] of [
+      ['public', 'stealth'],
+      ['stealth', 'public'],
+      ['public', null],
+    ] as const) {
+      const { ctrl, sockets, pill } = visit('/w/amber-hollow', storage);
+      ctrl.tickNow();
+      for (const ws of sockets) ws.open();
+      ctrl.tickNow();
+      expect(sockets.length).toBeGreaterThan(1);
+      for (const ws of sockets) {
+        expect(JSON.parse(ws.sentText[0] ?? '{}')).toMatchObject({ visibility });
+      }
+      expect(sockets.some((ws) => ws.sentBinary.length > 0)).toBe(visibility === 'public');
+      if (choice) {
+        if (visibility === 'public') expect(saved.size).toBe(0);
+        const button = pill.children.find(
+          (c) => c.getAttribute('data-role') === 'visibility-toggle',
+        );
+        expect(button?.disabled).toBe(false);
+        for (const click of button?.listeners.get('click') ?? []) click();
+        expect(saved.get('arcward.live-visibility.v1')).toBe(choice);
+      }
+      ctrl.stop();
+    }
+    const solo = visit('/r/amber-hollow', storage);
+    solo.ctrl.tickNow();
+    expect(solo.sockets).toHaveLength(0);
+    solo.ctrl.stop();
+  });
+
+  it('renders inline aria-live="polite" health readout inside the existing pill and cleans up visibility/online listeners on stop()', () => {
+    const { ctrl, sockets, pill, docListeners, winListeners, advance } = visit('/w/amber-hollow');
     expect(pill.className).toBe('aw-live-presence');
     const healthSpan = pill.children.find((c) => c.getAttribute('data-role') === 'link-health');
     expect(healthSpan).toBeDefined();
@@ -928,7 +975,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     for (const s of sockets) s.open();
     ctrl.tickNow();
     const shard = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
-    now += 24;
+    advance(24);
     shard.receiveJson({ type: 'pong', ts: 20_000 });
     expect(healthSpan?.textContent).toBe('Excellent · 24 ms');
     expect(healthSpan?.getAttribute('data-health')).toBe('excellent');
@@ -941,7 +988,6 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
 
     // Browser `visibilitychange` -> `'visible'` triggers tab-wakeup immediate reconnect.
     const countBeforeWake = sockets.length;
-    visibilityState = 'visible';
     for (const fn of docListeners.get('visibilitychange') ?? []) fn(new Event('visibilitychange'));
     expect(sockets).toHaveLength(countBeforeWake + 1);
 
@@ -1511,6 +1557,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       sharedMode: true,
       origin: 'https://arcward.app',
       localEntityId: 77,
+      initialVisibility: 'stealth',
       reconnectBackoff: { baseMs: 1_000, maxMs: 4_000, jitterFraction: 0 },
       nowMs: () => now,
       createSocket: (url) => {
