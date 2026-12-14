@@ -4,12 +4,12 @@ import { Pcg32, seedFromName } from '@arcward/rng';
 import { createSectorDanger, sectorDangerAt, survivalProfileOf } from './profile.ts';
 import type { DangerCause, DangerRating, SurvivalProfile } from './types.ts';
 
-export interface GoldenSurvivalPresetData {
+interface GoldenSurvivalPresetData {
   readonly profile: SurvivalProfile;
   readonly samples: ReadonlyArray<{ readonly rating: DangerRating; readonly cause: DangerCause }>;
 }
 
-export interface GoldenSurvivalData {
+interface GoldenSurvivalData {
   readonly presets: Record<string, GoldenSurvivalPresetData>;
 }
 
