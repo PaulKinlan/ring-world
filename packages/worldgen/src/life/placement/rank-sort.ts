@@ -4,7 +4,7 @@ function isLessRank(
   a: number,
   b: number,
   candRank: Uint32Array,
-  candSpecies: Uint16Array,
+  candSpecies: Int32Array,
   candCell: Uint16Array,
 ): boolean {
   const ra = candRank[a] as number;
@@ -21,7 +21,7 @@ function sortRange(
   loInit: number,
   hiInit: number,
   candRank: Uint32Array,
-  candSpecies: Uint16Array,
+  candSpecies: Int32Array,
   candCell: Uint16Array,
 ): void {
   let lo = loInit;
@@ -79,7 +79,7 @@ export function sortPlantRankOrder(
   arr: Int32Array,
   len: number,
   candRank: Uint32Array,
-  candSpecies: Uint16Array,
+  candSpecies: Int32Array,
   candCell: Uint16Array,
 ): void {
   sortRange(arr, 0, len - 1, candRank, candSpecies, candCell);

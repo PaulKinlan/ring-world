@@ -862,7 +862,7 @@ export function fillPaddedChunk(
               ? (colGround[ci - 1] as number)
               : evalApronHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
           const hSp =
-            unitStride && ls < lastIdx
+            unitStride && ls < size - 1
               ? (colGround[ci + 1] as number)
               : evalApronHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
           const hUm =
@@ -870,7 +870,7 @@ export function fillPaddedChunk(
               ? (colGround[ci - size] as number)
               : evalApronHeight(ctx, vs, vu - 1);
           const hUp =
-            unitStride && lu < lastIdx
+            unitStride && lu < size - 1
               ? (colGround[ci + size] as number)
               : evalApronHeight(ctx, vs, vu + 1);
           const dhds = (hSp - hSm) * 0.5;
@@ -1015,7 +1015,7 @@ export function fillPaddedChunk(
 
         if (fitsActive) {
           const minVh = originVh;
-          const maxVh = originVh + lastIdx * stride;
+          const maxVh = originVh + (size - 1) * stride;
           for (let lu = 0; lu < size; lu++) {
             const rowOff = lu * size;
             for (let ls = 0; ls < size; ls++) {
