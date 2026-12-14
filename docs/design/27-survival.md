@@ -2,6 +2,8 @@
 
 Status: **outline for later.** Survival comes after the walk (00). This section fixes
 the shape so earlier systems leave room for it. Choices S1 to S4 are open.
+The full survival design, which answers S1 to S3 through choices SM1 to SM5, is in
+[75-survival-mode.md](75-survival-mode.md) (draft, 2026-12-13).
 
 ## Principle
 

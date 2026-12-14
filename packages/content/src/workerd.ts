@@ -13,6 +13,31 @@ import {
   loadContent,
   validateContent,
 } from './load.ts';
+import {
+  type LoadedSurvivalItems,
+  loadSurvivalItemModules,
+  SURVIVAL_ITEM_SCHEMA,
+  SURVIVAL_LADDER_STEPS,
+  SURVIVAL_RECIPE_SCHEMA,
+  type SurvivalItemModules,
+  validateLoadedSurvivalItems,
+} from './survival-items/load.ts';
+import type {
+  SurvivalCraftAt,
+  SurvivalEdibilityPart,
+  SurvivalItemDef,
+  SurvivalItemKind,
+  SurvivalItemsCatalog,
+  SurvivalLadderStep,
+  SurvivalRecipeDef,
+  SurvivalRecipeNeed,
+} from './survival-items/types.ts';
+import {
+  loadSurvivalItems,
+  survivalItem,
+  survivalRecipe,
+  validateSurvivalItems,
+} from './survival-items/workerd.ts';
 import type {
   MaterialData,
   PlantSpecies,
@@ -64,8 +89,27 @@ export type {
 } from './types.ts';
 export {
   DEFAULT_WATER_LOOK,
+  type LoadedSurvivalItems,
   type LoadedWaterLooks,
+  loadSurvivalItemModules,
+  loadSurvivalItems,
   loadWaterLooks,
+  SURVIVAL_ITEM_SCHEMA,
+  SURVIVAL_LADDER_STEPS,
+  SURVIVAL_RECIPE_SCHEMA,
+  type SurvivalCraftAt,
+  type SurvivalEdibilityPart,
+  type SurvivalItemDef,
+  type SurvivalItemKind,
+  type SurvivalItemModules,
+  type SurvivalItemsCatalog,
+  type SurvivalLadderStep,
+  type SurvivalRecipeDef,
+  type SurvivalRecipeNeed,
+  survivalItem,
+  survivalRecipe,
+  validateLoadedSurvivalItems,
+  validateSurvivalItems,
   validateWaterLooks,
   WATER_LOOK_SCHEMA,
   type WaterLook,
@@ -103,7 +147,7 @@ export function plantSpeciesFor(provinceStyleId: string): readonly number[] {
 
 /** Checks this package's own data. Returns an empty list when valid. */
 export function validate(): ContentIssue[] {
-  return [...validateContent(content), ...validateWater()];
+  return [...validateContent(content), ...validateWater(), ...validateSurvivalItems()];
 }
 
 /** Like validate(), but throws one error listing every problem. */

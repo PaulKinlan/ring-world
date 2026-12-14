@@ -1,4 +1,4 @@
-import type { CraftTelemetry, RingSpec } from '@arcward/core';
+import type { CraftTelemetry, RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate, AppViewSnapshot } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -138,6 +138,8 @@ export function attachSpinHorizon(
 
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
+  let liveSpinMps: number | undefined;
+  let liveGravityG: number | undefined;
   let latestCraft: CraftTelemetry | null = null;
   let initialCur: AppViewSnapshot | null | undefined;
   try {
@@ -154,6 +156,7 @@ export function attachSpinHorizon(
 
   const initialPrefs = loadSpinHorizonPrefs(safeOpts.storage);
   let presetId: SpinHorizonPresetId = initialPrefs.presetId;
+  let prevPos: RingPos | null = null;
   let prevPitchDeg: number | undefined;
   let rafId: number | undefined;
   let lastFrameMs: number | undefined;
@@ -175,6 +178,16 @@ export function attachSpinHorizon(
       toggle(false);
     },
   });
+
+  function effectiveSpec(): RingSpec | undefined {
+    if (!activeSpec) return undefined;
+    if (liveSpinMps === undefined && liveGravityG === undefined) return activeSpec;
+    return {
+      ...activeSpec,
+      spinMps: liveSpinMps ?? activeSpec.spinMps,
+      gravityG: liveGravityG ?? activeSpec.gravityG,
+    };
+  }
 
   function refresh(dtS = 0): void {
     if (stopped) return;
@@ -202,13 +215,16 @@ export function attachSpinHorizon(
     }
 
     const sample = sampleSpinHorizon({
-      spec: activeSpec,
+      spec: effectiveSpec(),
+      pos: latestView.pos,
+      prevPos,
       craft: latestCraft,
       look: latestView.look,
       presetId,
       dtS,
       prevPitchDeg,
     });
+    prevPos = latestView.pos;
     prevPitchDeg = sample.pitchDeg;
     ui.update(sample);
   }
@@ -282,6 +298,16 @@ export function attachSpinHorizon(
         app.sim.on('view', (msg) => {
           if (stopped || !msg || typeof msg !== 'object') return;
           latestView = { pos: msg.pos, look: msg.look, timeS: msg.timeS, mode: msg.mode };
+          if (typeof msg.spinMps === 'number' && Number.isFinite(msg.spinMps) && msg.spinMps >= 0) {
+            liveSpinMps = msg.spinMps;
+          }
+          if (
+            typeof msg.gravityG === 'number' &&
+            Number.isFinite(msg.gravityG) &&
+            msg.gravityG >= 0
+          ) {
+            liveGravityG = msg.gravityG;
+          }
           if (ui.isVisible() && !isDocHidden() && rafId === undefined) refresh(0);
         }),
       );
@@ -303,6 +329,9 @@ export function attachSpinHorizon(
         app.onRingChange((next: AppRingUpdate) => {
           if (stopped || !next || typeof next !== 'object') return;
           activeSpec = next.spec;
+          liveSpinMps = undefined;
+          liveGravityG = undefined;
+          prevPos = null;
           if (ui.isVisible()) refresh(0);
         }),
       );

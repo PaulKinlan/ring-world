@@ -1,5 +1,6 @@
 // Safe-DOM Photo Mode framing viewfinder & Ring-Day Timelapse drawer (`0` `innerHTML`, #5106 compliant).
 import { formatPostcardClock } from '../postcard/compose.ts';
+import { PHOTO_MODE_HUD_BASE_CSS } from './hud-css.ts';
 import {
   PHOTO_MODE_GUIDES,
   PHOTO_MODE_TIMELAPSE_SPEEDS,
@@ -9,302 +10,16 @@ import {
 
 export const PHOTO_MODE_STYLE_ID = 'aw-photo-mode-style';
 
-export const PHOTO_MODE_HUD_CSS = `
-.aw-photo-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--aw-z-hud-pill, 15);
-  pointer-events: none;
-  font: 13px/1.35 system-ui, -apple-system, sans-serif;
-  color: #f4f6f8;
-}
-.aw-photo-overlay[hidden] {
-  display: none;
-}
+const PHOTO_MODE_CLEAN_VIEW_CSS = `
 html.aw-clean:not(.aw-photo-hide-hud) .aw-photo-overlay,
 body.aw-clean .aw-photo-overlay,
 .aw-clean:not(.aw-photo-hide-hud) .aw-photo-overlay,
 html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
   display: none;
 }
-.aw-photo-guides {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.aw-photo-guides[hidden] {
-  display: none;
-}
-.aw-photo-line-v,
-.aw-photo-line-h {
-  position: absolute;
-  background: rgba(255, 255, 255, 0.28);
-}
-.aw-photo-line-v {
-  top: 0;
-  bottom: 0;
-  width: 1px;
-}
-.aw-photo-line-h {
-  left: 0;
-  right: 0;
-  height: 1px;
-}
-.aw-photo-bar-top,
-.aw-photo-bar-bottom {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: max(0px, calc((100dvh - (100vw / 2.39)) * 0.5));
-  background: rgba(5, 8, 12, 0.88);
-}
-.aw-photo-bar-top {
-  top: 0;
-}
-.aw-photo-bar-bottom {
-  bottom: 0;
-}
-.aw-photo-drawer {
-  position: absolute;
-  left: 50%;
-  bottom: 1rem;
-  transform: translateX(-50%);
-  width: min(23.5rem, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 108px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0.85rem 1rem;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(14, 18, 24, 0.92);
-  pointer-events: auto;
-  display: grid;
-  gap: 0.6rem;
-  box-sizing: border-box;
-  font: 13px/1.35 system-ui, -apple-system, sans-serif;
-  color: #f4f6f8;
-}
-.aw-photo-drawer[hidden] {
-  display: none;
-}
-@media (max-width: 600px) {
-  .aw-photo-drawer {
-    width: calc(100vw - 24px);
-    bottom: 12px;
-    padding: 0.7rem 0.8rem;
-    max-height: calc(100dvh - 128px);
-  }
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-photo-drawer,
-:where(body:has(.aw-toast.aw-show)) .aw-photo-drawer {
-  bottom: 120px;
-  max-height: calc(100dvh - 216px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-photo-drawer,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-photo-drawer {
-  bottom: 152px;
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-photo-drawer {
-  bottom: 196px;
-  max-height: calc(100dvh - 292px);
-}
-html.aw-photo-hide-hud .aw-ui .aw-area > :not(.aw-photo-drawer),
-html.aw-photo-hide-hud .aw-ui .aw-lock-hint,
-html.aw-photo-hide-hud .aw-ui .aw-restore {
-  display: none;
-}
-.aw-photo-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-.aw-photo-title {
-  margin: 0;
-  font-size: 0.95rem;
-  font-weight: 600;
-  color: #f4f6f8;
-}
-.aw-photo-clock {
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  color: #f2b33d;
-}
-.aw-photo-biome {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.45rem 0.55rem;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
-}
-.aw-photo-biome[hidden] {
-  display: none;
-}
-.aw-photo-biome-copy {
-  display: grid;
-  gap: 0.12rem;
-  min-width: 0;
-}
-.aw-photo-biome-label {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: #f2b33d;
-}
-.aw-photo-biome-note {
-  margin: 0;
-  font-size: 0.76rem;
-  color: #d6e0ec;
-  overflow-wrap: anywhere;
-}
-.aw-photo-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-}
-.aw-photo-slider {
-  width: 100%;
-  accent-color: #f2b33d;
-}
-.aw-ui button.aw-photo-btn,
-button.aw-photo-btn,
-.aw-photo-btn {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f4f6f8;
-  font: inherit;
-  min-height: 28px;
-  padding: 0.3rem 0.55rem;
-  cursor: pointer;
-}
-.aw-ui button.aw-photo-btn:hover:not(:disabled),
-button.aw-photo-btn:hover:not(:disabled),
-.aw-photo-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.42);
-}
-.aw-ui button.aw-photo-btn[aria-pressed='true'],
-button.aw-photo-btn[aria-pressed='true'],
-.aw-photo-btn[aria-pressed='true'] {
-  background: #f2b33d;
-  color: #101418;
-  border-color: #f2b33d;
-  font-weight: 600;
-}
-.aw-ui button.aw-photo-btn-primary,
-button.aw-photo-btn-primary,
-.aw-photo-btn-primary {
-  background: #f2b33d;
-  color: #101418;
-  border-color: #f2b33d;
-  font-weight: 600;
-}
-.aw-ui button.aw-photo-btn-primary:hover:not(:disabled),
-button.aw-photo-btn-primary:hover:not(:disabled),
-.aw-photo-btn-primary:hover:not(:disabled) {
-  background: #f7c45e;
-  border-color: #f7c45e;
-}
-.aw-photo-btn:focus-visible,
-.aw-photo-slider:focus-visible {
-  outline: 2px solid #f2b33d;
-  outline-offset: 2px;
-}
-.aw-photo-status {
-  margin: 0;
-  min-height: 1.2em;
-  font-size: 0.8rem;
-  color: #c9d4e0;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 600px) {
-  .aw-ui button.aw-photo-btn,
-  button.aw-photo-btn,
-  .aw-photo-btn {
-    min-height: 36px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-photo-overlay,
-  .aw-photo-btn {
-    transition: none;
-    animation: none;
-  }
-}
-@media (forced-colors: active) {
-  .aw-photo-drawer,
-  .aw-photo-biome {
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
-  }
-  .aw-photo-title,
-  .aw-photo-clock,
-  .aw-photo-biome-label,
-  .aw-photo-biome-note,
-  .aw-photo-status {
-    color: CanvasText;
-  }
-  .aw-ui button.aw-photo-btn,
-  button.aw-photo-btn,
-  .aw-photo-btn {
-    forced-color-adjust: auto;
-    background: ButtonFace;
-    color: ButtonText;
-    border: 1px solid ButtonText;
-  }
-  .aw-ui button.aw-photo-btn:hover:not(:disabled),
-  button.aw-photo-btn:hover:not(:disabled),
-  .aw-photo-btn:hover:not(:disabled) {
-    border-color: Highlight;
-  }
-  .aw-ui button.aw-photo-btn[aria-pressed='true'],
-  button.aw-photo-btn[aria-pressed='true'],
-  .aw-photo-btn[aria-pressed='true'],
-  .aw-ui button.aw-photo-btn[aria-pressed='true']:hover:not(:disabled),
-  button.aw-photo-btn[aria-pressed='true']:hover:not(:disabled),
-  .aw-photo-btn[aria-pressed='true']:hover:not(:disabled),
-  .aw-ui button.aw-photo-btn-primary,
-  button.aw-photo-btn-primary,
-  .aw-photo-btn-primary,
-  .aw-ui button.aw-photo-btn-primary:hover:not(:disabled),
-  button.aw-photo-btn-primary:hover:not(:disabled),
-  .aw-photo-btn-primary:hover:not(:disabled) {
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-  }
-  .aw-ui button.aw-photo-btn:disabled,
-  button.aw-photo-btn:disabled,
-  .aw-photo-btn:disabled {
-    background: ButtonFace;
-    color: GrayText;
-    border-color: GrayText;
-    opacity: 1;
-  }
-  .aw-photo-btn:focus-visible,
-  .aw-photo-slider:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-  .aw-photo-line-v,
-  .aw-photo-line-h {
-    background: CanvasText;
-  }
-  .aw-photo-bar-top,
-  .aw-photo-bar-bottom {
-    background: Canvas;
-    border-color: CanvasText;
-  }
-}
 `;
+
+export const PHOTO_MODE_HUD_CSS = `${PHOTO_MODE_HUD_BASE_CSS}\n${PHOTO_MODE_CLEAN_VIEW_CSS}`;
 
 const styleRefs = new WeakMap<Document, { el: HTMLStyleElement; refs: number }>();
 
@@ -348,18 +63,30 @@ function acquirePhotoModeStyle(doc: Document): () => void {
   };
 }
 
+export interface PhotoModeViewpointItem {
+  readonly id: string;
+  readonly label: string;
+  readonly dayFraction: number;
+  readonly imageBytes: number;
+  readonly imageMissing?: boolean;
+}
+
 export interface PhotoModeUiCallbacks {
   onSetDayFraction(t: number): void;
   onSetSpeed(speed: number): void;
   onSetGuide(guide: PhotoModeGuide): void;
   onSetHideHud(hideHud: boolean): void;
   onApplyBestLight?(): void;
+  onSaveViewpoint?(): void;
+  onCompareViewpoint?(id: string): void;
+  onDeleteViewpoint?(id: string): void;
   onExport(): void;
   onClose(): void;
 }
 
 export interface PhotoModeUi {
   sync(state: PhotoModeState): void;
+  syncViewpoints?(items: readonly PhotoModeViewpointItem[]): void;
   setStatus(message: string): void;
   dispose(): void;
 }
@@ -545,7 +272,29 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
     'Save Postcard PNG',
   );
   exportBtn.addEventListener('click', () => cb.onExport());
-  actionRow.append(hudBtn, exportBtn);
+
+  const saveViewpointBtn = makeEl(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'aw-photo-btn',
+      'data-photo-save-viewpoint': '1',
+      'aria-label': 'Save this viewpoint for Then and Now comparison',
+    },
+    'Save this viewpoint',
+  );
+  saveViewpointBtn.addEventListener('click', () => cb.onSaveViewpoint?.());
+  actionRow.append(hudBtn, saveViewpointBtn, exportBtn);
+
+  const viewpointsBox = makeEl(doc, 'div', {
+    class: 'aw-photo-viewpoints',
+    'data-photo-viewpoints': '1',
+  });
+  viewpointsBox.hidden = true;
+  const viewpointsHead = makeEl(doc, 'div', { class: 'aw-photo-vp-head' }, 'Saved Viewpoints');
+  const viewpointsList = makeEl(doc, 'ul', { class: 'aw-photo-vp-list' });
+  viewpointsBox.append(viewpointsHead, viewpointsList);
 
   const statusEl = makeEl(doc, 'p', {
     class: 'aw-photo-status',
@@ -562,6 +311,7 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
     speedRow,
     toolsRow,
     actionRow,
+    viewpointsBox,
     statusEl,
   );
   overlay.append(guides.root, drawer);
@@ -601,6 +351,59 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
         btn.setAttribute('aria-pressed', state.guide === g ? 'true' : 'false');
       }
       guides.update(state.active ? state.guide : 'none');
+    },
+    syncViewpoints(items: readonly PhotoModeViewpointItem[]): void {
+      if (disposed) return;
+      if (!items || items.length === 0) {
+        viewpointsBox.hidden = true;
+        viewpointsList.replaceChildren();
+        return;
+      }
+      viewpointsBox.hidden = false;
+      viewpointsHead.textContent = `Saved Viewpoints (${items.length})`;
+      const rows: HTMLElement[] = [];
+      for (const vp of items) {
+        const li = makeEl(doc, 'li', {
+          class: 'aw-photo-vp-item',
+          'data-viewpoint-id': vp.id,
+        });
+        const clock = formatPostcardClock(vp.dayFraction) || 'saved';
+        const kb = Math.max(1, Math.round(vp.imageBytes / 1024));
+        const meta = makeEl(
+          doc,
+          'span',
+          { class: 'aw-photo-vp-meta' },
+          `${vp.label} · ${clock} · ${kb} KiB${vp.imageMissing ? ' (image missing)' : ''}`,
+        );
+        const btns = makeEl(doc, 'div', { class: 'aw-photo-vp-actions' });
+        const cmpBtn = makeEl(
+          doc,
+          'button',
+          {
+            type: 'button',
+            class: 'aw-photo-btn',
+            'data-photo-compare-viewpoint': vp.id,
+          },
+          vp.imageMissing ? 'Inspect' : 'Compare',
+        );
+        cmpBtn.addEventListener('click', () => cb.onCompareViewpoint?.(vp.id));
+        const delBtn = makeEl(
+          doc,
+          'button',
+          {
+            type: 'button',
+            class: 'aw-photo-btn',
+            'data-photo-delete-viewpoint': vp.id,
+            'aria-label': `Delete viewpoint ${vp.label}`,
+          },
+          'Delete',
+        );
+        delBtn.addEventListener('click', () => cb.onDeleteViewpoint?.(vp.id));
+        btns.append(cmpBtn, delBtn);
+        li.append(meta, btns);
+        rows.push(li);
+      }
+      viewpointsList.replaceChildren(...rows);
     },
     setStatus(message: string): void {
       if (disposed) return;

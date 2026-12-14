@@ -65,17 +65,17 @@ describe('dev', () => {
   afterAll(async () => {
     await dev?.dispose();
   });
-  it('serves the page, not the game', async () => {
+  it.concurrent('serves the page, not the game', async () => {
     const { res, body } = await get(dev, '/admin');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
     expect(res.headers.get('x-robots-tag')).toBe('noindex');
-    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('cache-control')).toBe('no-store, no-transform');
     expect(res.headers.get('cross-origin-opener-policy')).toBeTruthy();
     expect(body).toContain('Arcward');
   });
 
-  it('serves the email page and stores a forwarding address in the real database', async () => {
+  it.concurrent('serves the email page and stores a forwarding address in the real database', async () => {
     const page = await get(dev, '/admin/email');
     expect(page.res.status).toBe(200);
     expect(page.res.headers.get('content-type')).toContain('text/html');
@@ -90,7 +90,7 @@ describe('dev', () => {
     ).toEqual([{ destination: 'dest@example.net' }]);
   });
 
-  it('describes the API', async () => {
+  it.concurrent('describes the API', async () => {
     const { body } = await get(dev, '/admin/api');
     expect(Object.keys(body.endpoints)).toContain('/admin/api/errors');
   });
