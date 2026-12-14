@@ -311,4 +311,69 @@ describe('createGpu feature negotiation', () => {
     ).rejects.toThrow(/DXGI_ERROR_DEVICE_REMOVED/);
     expect(attempts).toEqual([['timestamp-query', 'shader-f16', 'subgroups']]);
   });
+
+  it('requests higher maxTextureArrayLayers up to 2048 when adapter supports it and falls back cleanly (#6278)', async () => {
+    const requestedDescs: Array<GPUDeviceDescriptor | undefined> = [];
+    const adapter = {
+      features: new Set<string>(),
+      limits: { maxTextureArrayLayers: 4096 },
+      info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        requestedDescs.push(desc);
+        return {
+          features: new Set<string>(),
+          limits: {
+            maxTextureDimension2D: 8192,
+            maxTextureArrayLayers: desc?.requiredLimits?.maxTextureArrayLayers ?? 256,
+          },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const res = await createGpu({
+      async requestAdapter() {
+        return adapter as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(requestedDescs).toHaveLength(1);
+    expect(requestedDescs[0]?.requiredLimits?.maxTextureArrayLayers).toBe(2048);
+    expect(res.device.limits.maxTextureArrayLayers).toBe(2048);
+    res.vram.detach();
+
+    const rejectLimitsDescs: Array<GPUDeviceDescriptor | undefined> = [];
+    const rejectAdapter = {
+      features: new Set<string>(),
+      limits: { maxTextureArrayLayers: 2048 },
+      info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        rejectLimitsDescs.push(desc);
+        if (desc?.requiredLimits) throw new Error('OperationError: limit rejected');
+        return {
+          features: new Set<string>(),
+          limits: { maxTextureDimension2D: 8192, maxTextureArrayLayers: 256 },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const fb = await createGpu({
+      async requestAdapter() {
+        return rejectAdapter as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(rejectLimitsDescs).toHaveLength(2);
+    expect(rejectLimitsDescs[0]?.requiredLimits?.maxTextureArrayLayers).toBe(2048);
+    expect(rejectLimitsDescs[1]?.requiredLimits).toBeUndefined();
+    expect(fb.device.limits.maxTextureArrayLayers).toBe(256);
+    fb.vram.detach();
+  });
 });

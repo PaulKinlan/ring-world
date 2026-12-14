@@ -146,8 +146,10 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
+        var farGradStartM = 1200.0;
         var farGradCutM = 3200.0;
         if (TER_LOW_QUALITY) {
+          farGradStartM = 600.0;
           farGradCutM = 1200.0;
         }
         if (d < farGradCutM) {
@@ -177,7 +179,7 @@ fn evaluateTerrainSurfaceFar(
             (gMidGrad * sm_f(0.10 * midGradFade) +
               gFar.yz * sm_f(0.09) +
               gMassif.yz * sm_f(0.06)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(1200.0, farGradCutM, d)));
+            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(farGradStartM, farGradCutM, d)));
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
@@ -231,9 +233,16 @@ fn evaluateTerrainSurfaceFar(
             snowMask,
             d,
           );
-          albedo = cliffRes.albedo;
-          roughness = cliffRes.roughness;
-          localN = cliffRes.localNormal;
+          if (TER_LOW_QUALITY) {
+            let lowCliffW = sm_f(1.0 - smoothstep(1100.0, 1600.0, d));
+            albedo = mix(albedo, cliffRes.albedo, lowCliffW);
+            roughness = mix(roughness, cliffRes.roughness, lowCliffW);
+            localN = surfaceSafeNormalizeH(mix(localN, cliffRes.localNormal, lowCliffW), macroH);
+          } else {
+            albedo = cliffRes.albedo;
+            roughness = cliffRes.roughness;
+            localN = cliffRes.localNormal;
+          }
         }
       }
     }
@@ -257,9 +266,16 @@ fn evaluateTerrainSurfaceFar(
           hasFarMassif,
           farMassifX,
         );
-        albedo = canopyRes.albedo;
-        roughness = canopyRes.roughness;
-        localN = canopyRes.localNormal;
+        if (TER_LOW_QUALITY) {
+          let lowCanopyW = sm_f(1.0 - smoothstep(5500.0, 8000.0, d));
+          albedo = mix(albedo, canopyRes.albedo, lowCanopyW);
+          roughness = mix(roughness, canopyRes.roughness, lowCanopyW);
+          localN = surfaceSafeNormalizeH(mix(localN, canopyRes.localNormal, lowCanopyW), macroH);
+        } else {
+          albedo = canopyRes.albedo;
+          roughness = canopyRes.roughness;
+          localN = canopyRes.localNormal;
+        }
       }
     }
   }
