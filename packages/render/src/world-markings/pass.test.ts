@@ -1126,4 +1126,103 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     }
     expect(maxAlphaDiff).toBeLessThan(0.005);
   });
+
+  it('coalesces into read-only-depth ctx.sharedColorPass with zero beginRenderPass calls and falls back otherwise (#6150)', async () => {
+    const ring = fakeRing(1_000_000);
+    const fake = makeFakeDevice({ syncOnly: true });
+    const pass = createWorldMarkingsPass();
+    await pass.init(fake.device, ring);
+
+    pass.setMarkings([
+      {
+        id: 'coalesce-mark',
+        pos: { ts0: 0, s: 12, u: 0, h: 2 },
+        normal: [-1, 0, 0],
+        tangent: [0, 1, 0],
+        radiusM: 0.6,
+        stampId: 'arrow',
+        pigment: 'ochre',
+        weathering: 0.1,
+      },
+    ]);
+
+    const sharedViewports: Array<[number, number, number, number]> = [];
+    const sharedGroups: number[] = [];
+    let sharedDraws = 0;
+    const sharedEncoder = {
+      setViewport: (x: number, y: number, w: number, h: number) =>
+        sharedViewports.push([x, y, w, h]),
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: (index: number) => sharedGroups.push(index),
+      draw: () => {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+      targets: {
+        views: {},
+        textures: {},
+        internalWidth: 640,
+        internalHeight: 360,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+      sharedColorPass: {
+        encoder: sharedEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    };
+
+    // 1. Read-only depth sharedColorPass -> zero beginRenderPass, sets dynres viewport, draws 1x.
+    pass.encode(baseCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastVisibleCount).toBe(1);
+    expect(fake.stats().beginPassCalls).toBe(0);
+    expect(sharedDraws).toBe(1);
+    expect(sharedGroups).toEqual([0, 1, 2]);
+    expect(sharedViewports).toEqual([[0, 0, 640, 360]]);
+
+    // 2. Writable or depthless sharedColorPass falls back to standalone depthReadOnly pass (`depthTex` guard).
+    const writableCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
+    };
+    pass.encode(writableCtx);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(fake.stats().beginPassCalls).toBe(1);
+    expect(sharedDraws).toBe(1);
+
+    const depthlessCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false, hasReadOnlyDepth: true },
+    };
+    pass.encode(depthlessCtx);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(fake.stats().beginPassCalls).toBe(2);
+
+    // 3. Zero-visible frame and destroy reset lastCoalesced cleanly.
+    pass.encode({ ...baseCtx, view: fakeView({ s: 5000 }) });
+    expect(pass.lastCoalesced).toBe(false);
+    pass.encode(baseCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    pass.destroy();
+    expect(pass.lastCoalesced).toBe(false);
+  });
 });
