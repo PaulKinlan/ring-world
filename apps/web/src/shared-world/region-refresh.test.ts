@@ -150,6 +150,36 @@ it('keeps /r/ silent even on a matching notice', async () => {
   }
 });
 
+it('uses the same chunk and cursor for worker startup and live edit reads', async () => {
+  const urls: URL[] = [];
+  const channel = new MessageChannel();
+  const dispose = startNetWorker(channel.port2, {
+    fetchFn: async (input) => {
+      urls.push(new URL(String(input)));
+      return Response.json({ ops: [], nextSeq: 12 });
+    },
+  });
+  const host = createPortNetWorkerHost(channel.port1);
+  const edits = createSharedEditsClient({ ...shared, netHost: host });
+  try {
+    edits.setPosition(pos);
+    edits.start();
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    regionRefresh.receive({ ...notice, stores: ['edits'] });
+    await vi.waitFor(() => expect(urls).toHaveLength(2));
+    expect(urls.map((u) => u.pathname)).toEqual([
+      '/_/w/amber/edits/16/2/16',
+      '/_/w/amber/edits/16/2/16',
+    ]);
+    expect(urls.map((u) => u.searchParams.get('since'))).toEqual(['0', '12']);
+  } finally {
+    edits.stop();
+    host.release();
+    dispose();
+    channel.port2.close();
+  }
+});
+
 class Socket extends EventTarget {
   readyState = 0;
   binaryType = 'arraybuffer';

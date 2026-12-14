@@ -10,11 +10,7 @@ import {
   ReconnectBackoff,
   type ReconnectBackoffConfig,
 } from '@arcward/transport';
-import {
-  parseRegionChange,
-  regionRefresh,
-  type ShardEvent,
-} from '../shared-world/region-refresh.ts';
+import { type ShardEvent, ShardRelay } from '../shared-world/region-refresh.ts';
 import {
   neighborRegionCoords,
   regionCoordForPos,
@@ -268,23 +264,11 @@ function createWorkerBackedLivePresenceClient(
   };
 
   const wsTelemetry = createWsErrorReporter();
-  const links = new Map<string, ShardEvent>();
-  const clearLinks = () => {
-    for (const event of links.values()) {
-      if (event.type === 'link') regionRefresh.receive({ ...event, open: false });
-    }
-    links.clear();
-  };
+  const relay = new ShardRelay(safeOpts.onShardEvent);
   const unsub = host.subscribe((msg: NetWorkerOutMessage) => {
     if (stopped) return;
     if (msg.type === 'lp:shard' && msg.id === id) {
-      const event = msg.event;
-      if (event.ringKey !== cachedStatus.ringKey) return;
-      if (event.type === 'link') {
-        if (event.open) links.set(regionKey(event), event);
-        else links.delete(regionKey(event));
-      }
-      regionRefresh.receive(event);
+      if (msg.event.ringKey === cachedStatus.ringKey) relay.receive(msg.event);
       return;
     }
     if (msg.type === 'lp:wsError' && msg.id === id) {
@@ -359,7 +343,7 @@ function createWorkerBackedLivePresenceClient(
     },
     setRing(nextRingKey, nextCirc) {
       if (stopped) return;
-      if (nextRingKey !== cachedStatus.ringKey) clearLinks();
+      if (nextRingKey !== cachedStatus.ringKey) relay.clear();
       cachedActors = [];
       cachedStatus = {
         ...cachedStatus,
@@ -399,7 +383,7 @@ function createWorkerBackedLivePresenceClient(
         presenceConnected: false,
         connectedShards: 0,
       };
-      clearLinks();
+      relay.clear();
       unsub();
       host.post({ type: 'lp:stop', id });
       host.release();
@@ -692,26 +676,26 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     emitStatus();
   };
 
+  const acknowledge = (source: 'presence' | 'shard', ts: unknown, heartbeat = false) => {
+    const ping = pendingPing?.source === source ? pendingPing : null;
+    const fallbackTime = heartbeat ? pendingHeartbeatSentMs : ping?.sentAtMs;
+    const sent = typeof ts === 'number' && Number.isFinite(ts) ? ts : fallbackTime;
+    if (sent == null) return;
+    if (heartbeat) pendingHeartbeatSentMs = null;
+    if (ping) pendingPing = null;
+    const rtt = nowMs() - sent;
+    if (rtt >= 0 && rtt <= MAX_RTT_SAMPLE_MS) {
+      linkTracker.recordSample(rtt);
+      emitStatus();
+    }
+  };
+
   const handleShardJson = (msg: unknown): void => {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || stopped) return;
     const m = msg as Record<string, unknown>;
     const msgType = own(m, 'type');
     if (msgType === 'pong') {
-      const rawTs = own(m, 'ts');
-      const sentAt =
-        typeof rawTs === 'number' && Number.isFinite(rawTs)
-          ? rawTs
-          : pendingPing?.source === 'shard'
-            ? pendingPing.sentAtMs
-            : undefined;
-      if (sentAt !== undefined) {
-        const rawRtt = nowMs() - sentAt;
-        if (pendingPing?.source === 'shard') pendingPing = null;
-        if (Number.isFinite(rawRtt) && rawRtt >= 0 && rawRtt <= MAX_RTT_SAMPLE_MS) {
-          linkTracker.recordSample(rawRtt);
-          emitStatus();
-        }
-      }
+      acknowledge('shard', own(m, 'ts'));
       return;
     }
     if (msgType === 'pose') {
@@ -733,24 +717,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     const m = msg as Record<string, unknown>;
     const msgType = own(m, 'type');
     if (msgType === 'pong' || msgType === 'heartbeat_ack') {
-      const rawTs = own(m, 'ts');
-      const sentAt =
-        typeof rawTs === 'number' && Number.isFinite(rawTs)
-          ? rawTs
-          : msgType === 'heartbeat_ack'
-            ? (pendingHeartbeatSentMs ?? undefined)
-            : pendingPing?.source === 'presence'
-              ? pendingPing.sentAtMs
-              : undefined;
-      if (sentAt !== undefined) {
-        const rawRtt = nowMs() - sentAt;
-        if (msgType === 'heartbeat_ack') pendingHeartbeatSentMs = null;
-        if (pendingPing?.source === 'presence') pendingPing = null;
-        if (Number.isFinite(rawRtt) && rawRtt >= 0 && rawRtt <= MAX_RTT_SAMPLE_MS) {
-          linkTracker.recordSample(rawRtt);
-          emitStatus();
-        }
-      }
+      acknowledge('presence', own(m, 'ts'), msgType === 'heartbeat_ack');
       return;
     }
     if (msgType === 'summary' || msgType === 'constellation') {
@@ -871,9 +838,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     }
   };
 
-  const forward = safeOpts.onShardEvent ?? ((event: ShardEvent) => regionRefresh.receive(event));
-  const closed = (coord: SharedWorldRegionCoord) =>
-    forward({ ...coord, ringKey, type: 'link', open: false });
+  const relay = new ShardRelay(safeOpts.onShardEvent);
   const openShard = (coord: SharedWorldRegionCoord, readOnly: boolean): ShardConnection | null => {
     if (stopped || !sharedMode || !ringKey || !createSocket || isOffline()) return null;
     const key = regionKey(coord);
@@ -902,7 +867,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
             visibility,
             hideAgents,
           });
-          forward({ ...coord, ringKey, type: 'link', open: true });
+          relay.link(ringKey, coord, true);
           // Re-announce local host pose immediately after a writable shard connects/reconnects in public mode.
           if (visibility === 'public' && !readOnly) {
             forceImmediatePose = true;
@@ -918,16 +883,14 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         },
         onJson: (msg) => {
           if (shards.get(key)?.socket !== socket) return;
-          const change = parseRegionChange({ ...coord, ringKey }, msg);
-          if (change) forward(change);
-          else handleShardJson(msg);
+          if (!relay.change(ringKey, coord, msg)) handleShardJson(msg);
         },
         onError: () => reportWsFailure('shard', undefined, key),
         onClose: (info) => {
           const current = shards.get(key);
           if (current?.socket === socket) {
             shards.delete(key);
-            if (opened) closed(coord);
+            relay.link(ringKey, coord, false);
             reportWsFailure('shard', info, key);
             if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
               pendingPing = null;
@@ -967,7 +930,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     for (const [key, conn] of shards) {
       if (!desiredKeys.has(key)) {
         shards.delete(key);
-        closed(conn.coord);
+        relay.link(ringKey, conn.coord, false);
         clearReconnect(key);
         reconnectBackoffs.delete(key);
         fallback.clearKey(key);
@@ -1022,11 +985,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       presenceSocket = null;
       s.close();
     }
-    for (const conn of shards.values()) {
-      shards.delete(conn.key);
-      closed(conn.coord);
-      conn.socket.close();
-    }
+    relay.clear();
+    for (const conn of shards.values()) conn.socket.close();
     shards.clear();
     activeRegion = null;
     neighborRegions = [];

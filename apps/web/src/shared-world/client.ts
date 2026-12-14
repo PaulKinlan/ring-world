@@ -534,7 +534,7 @@ export class SharedWorldSyncClient {
         maxAttempts: this.#maxAttempts,
         baseBackoffMs: this.#baseBackoffMs,
         maxTrackedCursors: this.#maxTrackedCursors,
-        eagerHandoffSync: this.#eagerHandoffSync,
+        eagerHandoffSync: false, // the page already requests a sync on handoff
         online: this.isOnline(),
       },
     });
@@ -1166,7 +1166,7 @@ export class SharedWorldSyncClient {
       cursor = Math.max(cursor, nextSeq);
       // Touch cursor entry for LRU ordering and prune distant regions cleanly.
       this.#cursors.advance(coordKey, cursor);
-      this.#pruneCursors();
+      this.#cursors.prune(this.#maxTrackedCursors, this.#activeRegions);
       this.#lastError = null;
       if (!own(dataObj, 'hasMore') || ops.length === 0) break;
     }
@@ -1318,16 +1318,6 @@ export class SharedWorldSyncClient {
     this.#lastPullBackoffMs = delay;
     this.#nextPullAllowedMs = nowAfterMs + delay;
     safeObsCount('shared_world.pull_backoff', 1);
-  }
-
-  #pruneCursors(): void {
-    if (this.#cursors.size <= this.#maxTrackedCursors) return;
-    const pinned = new Set(this.#activeRegions.map((r) => regionKey(r)));
-    for (const k of this.#cursors.keys()) {
-      if (this.#cursors.size <= this.#maxTrackedCursors) break;
-      if (pinned.has(k)) continue;
-      this.#cursors.delete(k);
-    }
   }
 
   #samplePosition(): void {

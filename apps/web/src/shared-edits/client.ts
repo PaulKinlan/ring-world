@@ -416,8 +416,8 @@ export class SharedEditsClient {
         pos: {
           ts0: 0,
           s: this.#activeChunk.chunkX * 32,
-          u: this.#activeChunk.chunkY * 32,
-          h: this.#activeChunk.chunkZ * 32,
+          u: this.#activeChunk.chunkZ * 32,
+          h: this.#activeChunk.chunkY * 32,
         },
       });
     }
@@ -1119,30 +1119,15 @@ export class SharedEditsClient {
 
   async syncNow(): Promise<{ sent: number; applied: number; rolledBack: number }> {
     if (this.#stopped) return { sent: 0, applied: 0, rolledBack: 0 };
-    if (this.#readPos) {
-      try {
-        const pos = this.#readPos();
-        if (pos) this.setPosition(pos);
-      } catch {
-        // Isolate readPos failures.
-      }
-    }
+    safeCall(() => this.setPosition(this.#readPos?.()));
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { sent: 0, applied: 0, rolledBack: 0 };
     }
     const host = this.#ensureWorker();
     if (host) {
-      let sampledPos: RingPos | null = null;
-      if (this.#readPos) {
-        try {
-          const p = this.#readPos();
-          if (p) sampledPos = { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
-        } catch {
-          // Isolate readPos failures.
-        }
-      }
+      // setPosition (or worker init) already sent the sampled chunk.
       return this.#requestWorker(
-        (reqId) => host.post({ type: 'se:syncNow', id: this.#netClientId, reqId, pos: sampledPos }),
+        (reqId) => host.post({ type: 'se:syncNow', id: this.#netClientId, reqId, pos: null }),
         { sent: 0, applied: 0, rolledBack: 0 },
       );
     }
@@ -1174,11 +1159,8 @@ export class SharedEditsClient {
         store: 'edits',
         interval: this.#pollIntervalMs,
         ring: () => this.#ringKey,
-        // The edits API addresses 32 m chunks, not entire shards (#6138).
         targets: () =>
-          this.#sharedMode && this.isNetworkEnabled() && this.#activeChunk
-            ? [{ rs: this.#activeRs, ru: this.#activeRu }]
-            : [],
+          this.#sharedMode && this.#activeChunk ? [{ rs: this.#activeRs, ru: this.#activeRu }] : [],
         pull: async () => {
           if (this.#doc?.visibilityState !== 'hidden' && this.#activeChunk)
             await this.pullChunk(this.#activeChunk);
@@ -1187,14 +1169,10 @@ export class SharedEditsClient {
           if (!this.#sharedMode || this.#doc?.visibilityState === 'hidden') return;
           if (this.#pendingQueue.length) void this.flushQueue();
           if (!this.#readPos) return;
-          const previous = this.#activeChunk;
+          const previous = this.#activeChunk && chunkKey(this.#activeChunk);
           safeCall(() => this.setPosition(this.#readPos?.()));
-          if (
-            this.#activeChunk &&
-            (!previous || chunkKey(previous) !== chunkKey(this.#activeChunk))
-          ) {
-            void this.pullChunk(this.#activeChunk);
-          }
+          const chunk = this.#activeChunk;
+          if (chunk && previous !== chunkKey(chunk)) void this.pullChunk(chunk);
         },
       });
     }

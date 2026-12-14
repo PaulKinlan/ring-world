@@ -14,7 +14,6 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { FALLBACK_MS, regionRefresh } from '../shared-world/region-refresh.ts';
 import {
   EchoRegionCache,
   type EchoStoneAuthorKind,
@@ -54,7 +53,7 @@ export const ECHO_STONE_MAX_TRANSCRIPT_LEN = 280;
 export const ECHO_STONE_MAX_REASON_LEN = 120;
 
 /** Default region polling interval on `/w/` shared worlds, ms. */
-export const ECHO_STONE_DEFAULT_POLL_MS = FALLBACK_MS;
+export const ECHO_STONE_DEFAULT_POLL_MS = 60_000;
 
 /** Upper bound for polling interval, ms. */
 export const ECHO_STONE_MAX_POLL_MS = 3_600_000;
@@ -1057,9 +1056,13 @@ export function createSharedEchoStonesClient(
     return results;
   };
 
-  const schedulePolling = (): void => {
+  const schedulePolling = async (): Promise<void> => {
     clearPollTimer();
     if (!started || stopped || !sharedMode || pollIntervalMs <= 0) return;
+    // Echo is part of bare boot. Never load the shared-world chunk on /r/.
+    const generation = ringGen;
+    const { regionRefresh } = await import('../shared-world/region-refresh.ts');
+    if (stopped || generation !== ringGen) return;
     offRefresh = regionRefresh.register({
       store: 'echo',
       interval: pollIntervalMs,
@@ -1536,7 +1539,7 @@ export function createSharedEchoStonesClient(
       } catch {
         // Ignore listener attachment errors in minimal hosts.
       }
-      schedulePolling();
+      void schedulePolling().catch((err) => obs.error(err, { kind: 'echo_stones.refresh' }));
       if (activeRegion !== null || lastPos !== null) {
         void pollNow();
       }
@@ -1596,7 +1599,7 @@ export function createSharedEchoStonesClient(
         } catch {
           // Ignore duplicate or unsupported listeners.
         }
-        schedulePolling();
+        void schedulePolling().catch((err) => obs.error(err, { kind: 'echo_stones.refresh' }));
         if (activeRegion !== null) {
           void pollNow();
         }

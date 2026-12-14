@@ -8,7 +8,7 @@ export type ShardEvent = Region &
     | { type: 'region_changed'; stores: readonly Store[]; seq: number }
   );
 
-export function parseRegionChange(region: Region, raw: unknown): ShardEvent | null {
+function parseRegionChange(region: Region, raw: unknown): ShardEvent | null {
   if (!raw || typeof raw !== 'object') return null;
   const { type, rs, ru, stores, seq } = raw as Record<string, unknown>;
   if (
@@ -27,6 +27,42 @@ export function parseRegionChange(region: Region, raw: unknown): ShardEvent | nu
   return { ...region, type, stores, seq };
 }
 
+// Keep the links owned by one presence client together. A stopped worker proxy
+// unsubscribes before the worker's close events can arrive, so close locally too.
+export class ShardRelay {
+  readonly #links = new Map<string, Region>();
+  readonly #send: (event: ShardEvent) => void;
+
+  constructor(send: (event: ShardEvent) => void = (event) => regionRefresh.receive(event)) {
+    this.#send = send;
+  }
+
+  receive(event: ShardEvent): void {
+    if (event.type === 'link') {
+      const key = address(event.ringKey, event);
+      if (event.open) this.#links.set(key, event);
+      else if (!this.#links.delete(key)) return;
+    }
+    this.#send(event);
+  }
+
+  link(ringKey: string, coord: SharedWorldRegionCoord, open: boolean): void {
+    this.receive({ ...coord, ringKey, type: 'link', open });
+  }
+
+  change(ringKey: string, coord: SharedWorldRegionCoord, raw: unknown): boolean {
+    const event = parseRegionChange({ ...coord, ringKey }, raw);
+    if (!event) return false;
+    this.receive(event);
+    return true;
+  }
+
+  clear(): void {
+    for (const region of this.#links.values())
+      this.receive({ ...region, type: 'link', open: false });
+  }
+}
+
 // A cursor belongs to the store reader (possibly inside the net worker), never
 // to the socket. Its seq is a maximum across unrelated sequences, not an ack.
 export class ReadCursors extends Map<string, number> {
@@ -37,6 +73,14 @@ export class ReadCursors extends Map<string, number> {
     const next = Math.max(this.since(key), seq);
     this.delete(key); // touch for LRU eviction
     this.set(key, next);
+  }
+  prune(max: number, active: readonly SharedWorldRegionCoord[]): void {
+    if (this.size <= max) return;
+    const pinned = new Set(active.map(regionKey));
+    for (const key of this.keys()) {
+      if (this.size <= max) break;
+      if (!pinned.has(key)) this.delete(key);
+    }
   }
 }
 
