@@ -1,5 +1,21 @@
-import type { CraftTelemetry, RingSpec } from '@arcward/core';
+import {
+  type CraftTelemetry,
+  deltaPosS,
+  isZeroSpinRing,
+  type RingPos,
+  type RingSpec,
+  STANDARD_GRAVITY_MPS2,
+  spinGravityG,
+} from '@arcward/core';
 import { clamp, datan2, dhypot, dsin, dsqrt, floorMod } from '@arcward/detmath';
+import {
+  type CylinderPhysicsSpec,
+  coriolisAccelerationInto,
+  cylinderAngularVelocityRadS,
+  cylinderRimSpeedMps,
+  effectiveGravityAt,
+  type MutableCylinderAcceleration,
+} from '@arcward/sim';
 
 export type SpinHorizonPresetId = 'live' | 'great' | 'small' | 'bishop';
 
@@ -9,6 +25,9 @@ export type SpinDirectionTag = 'SPINWARD' | 'ANTISPINWARD' | 'CROSSRING';
 
 export interface SpinHorizonInput {
   readonly spec?: RingSpec;
+  readonly pos?: RingPos | null;
+  readonly prevPos?: RingPos | null;
+  readonly altitudeM?: number;
   readonly craft?: CraftTelemetry | null;
   readonly look?: readonly [number, number] | null;
   readonly presetId?: SpinHorizonPresetId;
@@ -48,14 +67,17 @@ export interface SpinHorizonPrefs {
 
 export const SPIN_HORIZON_STORAGE_KEY = 'arcward.spin-horizon.v1';
 export const MAX_SPIN_HORIZON_PREFS_BYTES = 4096;
-const EARTH_G_MS2 = 9.80665;
+const EARTH_G_MS2 = STANDARD_GRAVITY_MPS2;
+const TWO_PI = 2 * Math.PI;
 const RAD_TO_DEG = 180 / Math.PI;
 const BASE_STALL_EAS_MPS = 22;
+const coriolisScratch: MutableCylinderAcceleration = { as: 0, au: 0, ah: 0 };
 
 interface PresetShape {
   readonly label: string;
   readonly radiusM: number;
   readonly gravityG: number;
+  readonly spinMps?: number;
 }
 
 const PRESETS: Record<Exclude<SpinHorizonPresetId, 'live'>, PresetShape> = {
@@ -72,6 +94,24 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+function safeHorizonDeltaS(from: RingPos, to: RingPos, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= 1e11 &&
+    Math.abs(to.ts0) <= 1e11 &&
+    Math.abs(from.s) <= circM * 4 &&
+    Math.abs(to.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(from, to, circM);
+    return Number.isFinite(fast) ? normZero(fast) : 0;
+  }
+  return 0;
+}
+
 export function resolveHorizonPreset(
   presetId: SpinHorizonPresetId,
   liveSpec?: RingSpec,
@@ -86,18 +126,36 @@ export function resolveHorizonPreset(
     Number.isFinite(liveSpec.radiusM) && liveSpec.radiusM > 1000
       ? liveSpec.radiusM
       : PRESETS.great.radiusM;
-  const gravityG = clamp(finiteOr(liveSpec.gravityG, 1), 0.05, 15);
+  const label = `Live (${liveSpec.name || liveSpec.ringClass || 'Ring'})`;
+  const hasExplicitSpin =
+    typeof liveSpec.spinMps === 'number' &&
+    Number.isFinite(liveSpec.spinMps) &&
+    liveSpec.spinMps > 0;
+  const zeroSpin = isZeroSpinRing(liveSpec) || (liveSpec.gravityG === 0 && !hasExplicitSpin);
+  if (zeroSpin) {
+    return { label, radiusM, gravityG: 0, spinMps: 0 };
+  }
+  const hasExplicitG =
+    typeof liveSpec.gravityG === 'number' &&
+    Number.isFinite(liveSpec.gravityG) &&
+    liveSpec.gravityG > 0;
+  const gravityG = hasExplicitG
+    ? clamp(liveSpec.gravityG, 0, 15)
+    : hasExplicitSpin
+      ? clamp(spinGravityG(radiusM, liveSpec.spinMps), 0, 15)
+      : 1;
   return {
-    label: `Live (${liveSpec.name || liveSpec.ringClass || 'Ring'})`,
+    label,
     radiusM,
     gravityG,
+    ...(hasExplicitSpin ? { spinMps: liveSpec.spinMps } : {}),
   };
 }
 
 /**
  * Computes deterministic aerospace artificial horizon telemetry, spinward vs
  * antispinward apparent gravity, Coriolis bank-angle compensation, boost G-load,
- * dynamic pressure, and stall margin via `@arcward/detmath`.
+ * dynamic pressure, and stall margin using shared `@arcward/sim` rotating-frame helpers.
  */
 export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
   const safeInput: SpinHorizonInput =
@@ -113,38 +171,71 @@ export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
     safeInput.craft && typeof safeInput.craft === 'object' && !Array.isArray(safeInput.craft)
       ? safeInput.craft
       : null;
+  const curPos =
+    safeInput.pos && typeof safeInput.pos === 'object' && !Array.isArray(safeInput.pos)
+      ? safeInput.pos
+      : null;
+  const prevPos =
+    safeInput.prevPos && typeof safeInput.prevPos === 'object' && !Array.isArray(safeInput.prevPos)
+      ? safeInput.prevPos
+      : null;
   const safeLook = Array.isArray(safeInput.look) ? safeInput.look : null;
   const preset = resolveHorizonPreset(presetId, safeSpec);
   const radiusM = preset.radiusM;
   const baseG = preset.gravityG;
-  const gMs2 = baseG * EARTH_G_MS2;
+  const frameSpec: CylinderPhysicsSpec = {
+    ends: presetId === 'live' ? safeSpec?.ends : undefined,
+    radiusM,
+    gravityG: baseG,
+    ...(preset.spinMps !== undefined ? { spinMps: preset.spinMps } : {}),
+  };
 
-  const spinVelocityMps = normZero(dsqrt(gMs2 * radiusM));
-  const omegaRadS = normZero(spinVelocityMps / radiusM);
+  const spinVelocityMps = normZero(cylinderRimSpeedMps(frameSpec));
+  const omegaRadS = normZero(cylinderAngularVelocityRadS(frameSpec));
 
   const yawRad = safeLook ? finiteOr(safeLook[0], 0) : 0;
   const lookPitchRad = safeLook ? finiteOr(safeLook[1], 0) : 0;
   const headingDeg = normZero(floorMod(yawRad * RAD_TO_DEG, 360));
 
-  const velS = safeCraft ? finiteOr(safeCraft.velS, 0) : 0;
-  const velU = safeCraft ? finiteOr(safeCraft.velU, 0) : 0;
-  const velH = safeCraft ? finiteOr(safeCraft.velH, 0) : 0;
-  const craftSpeed = safeCraft ? Math.max(0, finiteOr(safeCraft.speedMps, 0)) : 0;
+  const dtS = finiteOr(safeInput.dtS, 0);
+  const altitudeM = finiteOr(safeInput.altitudeM, curPos ? finiteOr(curPos.h, 0) : 0);
+  const hasLiveCraftMotion =
+    safeCraft != null && (safeCraft.mounted === true || safeCraft.tier !== 'none');
+
+  let velS = 0;
+  let velU = 0;
+  let velH = 0;
+  if (hasLiveCraftMotion) {
+    velS = finiteOr(safeCraft.velS, 0);
+    velU = finiteOr(safeCraft.velU, 0);
+    velH = finiteOr(safeCraft.velH, 0);
+  } else if (curPos && prevPos && dtS > 1e-4) {
+    const circM =
+      safeSpec && Number.isFinite(safeSpec.circumferenceM) && safeSpec.circumferenceM > 0
+        ? safeSpec.circumferenceM
+        : radiusM * TWO_PI;
+    const ds = safeHorizonDeltaS(prevPos, curPos, circM);
+    const prevU = finiteOr(prevPos.u, 0);
+    const curU = finiteOr(curPos.u, prevU);
+    const prevH = finiteOr(prevPos.h, altitudeM);
+    velS = ds / dtS;
+    velU = (curU - prevU) / dtS;
+    velH = (altitudeM - prevH) / dtS;
+  }
+  const craftSpeed = hasLiveCraftMotion ? Math.max(0, finiteOr(safeCraft.speedMps, 0)) : 0;
 
   const horizSpeed = normZero(dhypot(velS, velU));
   const airspeedMps = normZero(Math.max(craftSpeed, dhypot(horizSpeed, velH)));
   const spinwardVelMps = normZero(velS);
   const verticalVelMps = normZero(velH);
 
-  // Spinward vs antispinward apparent centrifuge gravity g_eff = (v_spin +/- v_ground)^2 / (R * g0)
-  const denom = radiusM * EARTH_G_MS2;
-  const vTotal = spinVelocityMps + spinwardVelMps;
-  const effectiveG = normZero((vTotal / denom) * vTotal);
+  // Exact rotating-frame apparent gravity at local radius r_eff = max(1, R - altitudeM).
+  const effectiveG = normZero(
+    effectiveGravityAt(frameSpec, altitudeM, spinwardVelMps) / EARTH_G_MS2,
+  );
   const speedMag = Math.abs(spinwardVelMps) > 0.1 ? Math.abs(spinwardVelMps) : airspeedMps;
-  const vSpin = spinVelocityMps + speedMag;
-  const vAnti = spinVelocityMps - speedMag;
-  const spinwardG = normZero((vSpin / denom) * vSpin);
-  const antiSpinwardG = normZero((vAnti / denom) * vAnti);
+  const spinwardG = normZero(effectiveGravityAt(frameSpec, altitudeM, speedMag) / EARTH_G_MS2);
+  const antiSpinwardG = normZero(effectiveGravityAt(frameSpec, altitudeM, -speedMag) / EARTH_G_MS2);
 
   // Pitch from craft climb path when airborne, falling back to camera pitch
   const flightPitchDeg =
@@ -153,8 +244,13 @@ export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
       : lookPitchRad * RAD_TO_DEG;
   const pitchDeg = normZero(clamp(flightPitchDeg, -85, 85));
 
-  // Coriolis lateral compensation bank angle from vertical velocity & spin frame
-  const coriolisLatMs2 = 2 * omegaRadS * verticalVelMps + omegaRadS * velU * 0.5;
+  // Shared rotating-frame Coriolis acceleration (axial velocity u has zero Coriolis: aU = 0).
+  coriolisAccelerationInto(
+    frameSpec,
+    { altitudeM, vs: spinwardVelMps, vu: velU, vh: verticalVelMps },
+    coriolisScratch,
+  );
+  const coriolisLatMs2 = coriolisScratch.as;
   const effGMs2 = Math.max(0.1, effectiveG * EARTH_G_MS2);
   const coriolisBankDeg = normZero(clamp(datan2(coriolisLatMs2, effGMs2) * RAD_TO_DEG, -45, 45));
 
@@ -163,7 +259,6 @@ export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
   const rollDeg = normZero(clamp(coriolisBankDeg + turnBankHintDeg, -75, 75));
 
   // Boost G-load from pitch rate & thrust-coupled climb acceleration
-  const dtS = finiteOr(safeInput.dtS, 0);
   const prevPitch = finiteOr(safeInput.prevPitchDeg, pitchDeg);
   const pitchRateRadS = dtS > 1e-4 ? ((pitchDeg - prevPitch) / dtS) * (Math.PI / 180) : 0;
   const turnNormalG = clamp((airspeedMps * Math.abs(pitchRateRadS)) / EARTH_G_MS2, 0, 6);

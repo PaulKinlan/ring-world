@@ -1,7 +1,7 @@
 import type { ObsRecord } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
-import { gpuErrorScope, watchDevice } from './gpu.ts';
+import { gpuErrorScope, markDeviceDestroyed, watchDevice } from './gpu.ts';
 import {
   attachLocal,
   errorRecord,
@@ -445,6 +445,49 @@ describe('recorder with a listener', () => {
     flushObs();
     expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toBe(true);
     expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.lost')).toBe(true);
+  });
+
+  it('suppresses post-teardown device.lost and uncaptured cascades after markDeviceDestroyed (#5942)', async () => {
+    initObs({ thread: 'render', dev: false, sampleEvery: 1 });
+    const got = capture();
+    const listeners = new Map<string, (ev: Event) => void>();
+    let resolveLost!: (info: GPUDeviceLostInfo) => void;
+    const rejectScopes: Array<(err: unknown) => void> = [];
+    const device = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.set(type, fn);
+      },
+      pushErrorScope() {},
+      popErrorScope: () =>
+        new Promise<GPUError | null>((_res, rej) => {
+          rejectScopes.push(rej);
+        }),
+      lost: new Promise<GPUDeviceLostInfo>((res) => {
+        resolveLost = res;
+      }),
+    } as unknown as GPUDevice;
+
+    watchDevice(device);
+    gpuErrorScope(device, 'teardown-scope', () => {});
+    markDeviceDestroyed(device);
+
+    listeners.get('uncapturederror')?.({
+      error: { message: '[Invalid Texture] is invalid due to a previous error.' },
+    } as unknown as Event);
+    for (const rej of rejectScopes) rej(new Error('scope rejected during device destroy'));
+    resolveLost({
+      reason: 'unknown',
+      message: 'A valid external Instance reference no longer exists.',
+    } as GPUDeviceLostInfo);
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    flushObs();
+
+    expect(got.filter((r) => r.k === 'error')).toHaveLength(0);
+    expect(got.some((r) => r.k === 'event' && r.n === 'gpu.destroyed')).toBe(true);
+    const afterLost = got.find((r) => r.k === 'count' && r.n === 'gpu.uncaptured-after-lost');
+    expect(afterLost?.k === 'count' && afterLost.v).toBe(1);
+    const scopeLost = got.find((r) => r.k === 'count' && r.n === 'gpu.scope-lost');
+    expect(scopeLost?.k === 'count' && scopeLost.v).toBe(2);
   });
 });
 

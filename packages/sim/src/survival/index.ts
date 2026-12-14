@@ -28,6 +28,7 @@ export {
 export {
   consumeNativeFood,
   drinkFreshwater,
+  getSurvivalArrivalPos,
   getSurvivalState,
   respawnAtShelter,
   restAtShelter,

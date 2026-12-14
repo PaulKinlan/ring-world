@@ -86,6 +86,19 @@ describe('worldgen-hull WAT/WASM kernel (#5291)', () => {
     execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
   });
 
+  it('build.ts --check passes without wat2wasm, and a rebuild without it fails cleanly (#6003)', () => {
+    const env = { ...process.env, ARCWARD_WAT2WASM: join(wasmDir, 'no-such-wat2wasm') };
+    const out = execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], {
+      encoding: 'utf8',
+      env,
+    });
+    expect(out).toContain('wasm check passed');
+    expect(out).toContain('wat2wasm absent');
+    expect(() =>
+      execFileSync(process.execPath, [join(wasmDir, 'build.ts')], { stdio: 'pipe', env }),
+    ).toThrow();
+  });
+
   it('matches pure-TS hullSurfaceIntoTs bit-for-bit (0-ULP) across all ring classes, O’Neill options, seams, and detail levels', () => {
     const rings = [
       ['small', SMALL_CTX],

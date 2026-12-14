@@ -1,18 +1,23 @@
 import {
   type CraftTelemetry,
   deltaPosS,
+  isZeroSpinRing,
   normalisePos,
   type RingPos,
   type RingSpec,
+  STANDARD_GRAVITY_MPS2,
+  spinGravityG,
   TILE_BASE_M,
 } from '@arcward/core';
 import { clamp, dexp, dhypot, dsqrt, floorMod } from '@arcward/detmath';
 import {
   axialMicrogravityState,
-  coriolisAcceleration,
+  type CylinderPhysicsSpec,
+  coriolisAccelerationInto,
   effectiveGravityAt,
   isClosedCylinderPhysics,
   type MicrogravityZone,
+  type MutableCylinderAcceleration,
 } from '@arcward/sim';
 
 export type FlightDeckProfile = 'walk' | 'flycycle' | 'ship';
@@ -82,13 +87,14 @@ export interface FlightDeckTelemetry {
 
 const TWO_PI = 2 * Math.PI;
 const RAD_TO_DEG = 180 / Math.PI;
-const EARTH_G0_MPS2 = 9.80665;
+const EARTH_G0_MPS2 = STANDARD_GRAVITY_MPS2;
 const EARTH_SCALE_HEIGHT_M = 8500;
 const SEA_LEVEL_SOUND_MPS = 340.3;
 const STRATO_SOUND_MPS = 295.0;
 const STRATO_ALT_M = 11000;
 const MIN_RADIUS_M = 1000;
 const DEFAULT_CIRC_M = 1_000_000;
+const coriolisScratch: MutableCylinderAcceleration = { as: 0, au: 0, ah: 0 };
 
 const PROFILE_ENVELOPES: Record<FlightDeckProfile, ProfileEnvelope> = {
   walk: {
@@ -137,16 +143,36 @@ function safeRadiusM(spec: RingSpec | undefined, circM: number): number {
   return Math.max(MIN_RADIUS_M, circM / TWO_PI);
 }
 
-function safeGravityG(spec: RingSpec | undefined): number {
-  const g = spec?.gravityG;
-  if (typeof g === 'number' && Number.isFinite(g) && g > 0.01) return clamp(g, 0.01, 20);
-  return 1;
-}
-
-function safeSpinMps(spec: RingSpec | undefined, baseG: number, radiusM: number): number {
-  const spin = spec?.spinMps;
-  if (typeof spin === 'number' && Number.isFinite(spin) && spin > 0) return spin;
-  return dsqrt(baseG * EARTH_G0_MPS2 * radiusM);
+function resolveFrameSpec(
+  spec: RingSpec | undefined,
+  radiusM: number,
+): { readonly baseG: number; readonly spinMps: number; readonly frameSpec: CylinderPhysicsSpec } {
+  const zeroSpin =
+    isZeroSpinRing(spec) ||
+    (spec?.gravityG === 0 &&
+      !(typeof spec?.spinMps === 'number' && Number.isFinite(spec.spinMps) && spec.spinMps > 0));
+  if (zeroSpin) {
+    return {
+      baseG: 0,
+      spinMps: 0,
+      frameSpec: { ends: spec?.ends, radiusM, gravityG: 0, spinMps: 0 },
+    };
+  }
+  const hasExplicitSpin =
+    typeof spec?.spinMps === 'number' && Number.isFinite(spec.spinMps) && spec.spinMps > 0;
+  const gRaw = spec?.gravityG;
+  const hasExplicitG = typeof gRaw === 'number' && Number.isFinite(gRaw) && gRaw > 0;
+  const baseG = hasExplicitG
+    ? clamp(gRaw, 0, 20)
+    : hasExplicitSpin
+      ? clamp(spinGravityG(radiusM, spec.spinMps), 0, 20)
+      : 1;
+  const spinMps = hasExplicitSpin ? spec.spinMps : dsqrt(baseG * EARTH_G0_MPS2 * radiusM);
+  return {
+    baseG,
+    spinMps,
+    frameSpec: { ends: spec?.ends, radiusM, gravityG: baseG, spinMps },
+  };
 }
 
 function resolveSafeProfile(profile: unknown): FlightDeckProfile {
@@ -280,9 +306,7 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   const safePrevLook = Array.isArray(safeInput?.prevLook) ? safeInput.prevLook : null;
   const circM = safeCircM(safeSpec);
   const radiusM = safeRadiusM(safeSpec, circM);
-  const baseG = safeGravityG(safeSpec);
-  const spinMps = safeSpinMps(safeSpec, baseG, radiusM);
-  const omega = spinMps / radiusM;
+  const { baseG, frameSpec } = resolveFrameSpec(safeSpec, radiusM);
   const profile: FlightDeckProfile = resolveSafeProfile(
     safeInput?.profile ?? (safeCraft ? profileFromCraftTier(safeCraft.tier) : 'flycycle'),
   );
@@ -290,11 +314,13 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
 
   const curPos = safeRingPos(safeInput?.pos, circM);
   const dtS = finiteOr(safeInput?.dtS, 0);
+  const hasLiveCraftMotion =
+    safeCraft != null && (safeCraft.mounted === true || safeCraft.tier !== 'none');
 
   let velS = 0;
   let velU = 0;
   let velH = 0;
-  if (safeCraft) {
+  if (hasLiveCraftMotion) {
     velS = finiteOr(safeCraft.velS, 0);
     velU = finiteOr(safeCraft.velU, 0);
     velH = finiteOr(safeCraft.velH, 0);
@@ -308,7 +334,7 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
 
   const derivedSpeed = dhypot(dhypot(velS, velU), velH);
   const speedMps = normZero(
-    safeCraft ? Math.max(0, finiteOr(safeCraft.speedMps, derivedSpeed)) : derivedSpeed,
+    hasLiveCraftMotion ? Math.max(0, finiteOr(safeCraft.speedMps, derivedSpeed)) : derivedSpeed,
   );
   const speedKph = normZero(speedMps * 3.6);
 
@@ -318,17 +344,17 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   );
 
   // Atmospheric scale height H = H_0 * (g_0 / g) from docs/design/01-physics-and-scale.md
-  const scaleHeightM = normZero(EARTH_SCALE_HEIGHT_M * (1 / baseG));
+  const scaleHeightM = normZero(
+    baseG > 0.01 ? EARTH_SCALE_HEIGHT_M * (1 / baseG) : EARTH_SCALE_HEIGHT_M,
+  );
   const atmoBaseDensity = clamp(finiteOr(safeSpec?.atmosphere?.density, 1), 0, 4);
   const computedDensity =
     atmoBaseDensity <= 0
       ? 0
       : clamp(atmoBaseDensity * dexp(-Math.max(0, altMslM) / Math.max(1, scaleHeightM)), 0, 4);
   const hasLiveCraftAir =
-    safeCraft != null &&
-    (safeCraft.mounted === true ||
-      safeCraft.tier !== 'none' ||
-      (typeof safeCraft.airDensity === 'number' && safeCraft.airDensity > 0));
+    hasLiveCraftMotion ||
+    (safeCraft != null && typeof safeCraft.airDensity === 'number' && safeCraft.airDensity > 0);
   const airDensity = normZero(
     hasLiveCraftAir
       ? clamp(finiteOr(safeCraft?.airDensity, computedDensity), 0, 4)
@@ -348,7 +374,7 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   const pitchDeg = normZero(clamp(pitchRad * RAD_TO_DEG, -89.9, 89.9));
 
   let bankDeg = 0;
-  if (safeCraft) {
+  if (hasLiveCraftMotion) {
     bankDeg = clamp(finiteOr(safeCraft.rollRad, 0) * RAD_TO_DEG, -85, 85);
   } else if (safePrevLook && dtS > 1e-4) {
     const prevYaw = finiteOr(safePrevLook[0], yawRad);
@@ -357,43 +383,28 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   }
   bankDeg = normZero(bankDeg);
 
+  // End caps (`ends === 'caps'`) gate geometry-only cylinder regime badges and axis radius;
+  // rotating-frame gravity & Coriolis use the exact shared @arcward/sim frame helpers on all habitats.
   const cylinderActive = safeSpec ? isClosedCylinderPhysics(safeSpec) : false;
-  const micro = cylinderActive && safeSpec ? axialMicrogravityState(safeSpec, altMslM) : null;
+  const micro = cylinderActive && safeSpec ? axialMicrogravityState(frameSpec, altMslM) : null;
   const isCylinder = Boolean(micro?.active);
   const cylinderAxisRadiusM = isCylinder
     ? normZero(Math.max(0, radiusM - Math.max(0, altMslM)))
     : null;
   const microgravityZone: MicrogravityZone | null = isCylinder && micro ? micro.zone : null;
 
-  let deltaCentrifugalG: number;
-  let coriolisSpinwardMps2: number;
-  let coriolisTotalMps2: number;
-  let computedEffG: number;
-  if (isCylinder && safeSpec) {
-    // Closed O'Neill cylinder interior physics (#2219, #2505, #2566):
-    // gravity tapers linearly with radial distance from the spin axis g(h) = g_rim * (R - h) / R,
-    // modulated by spinward velocity shift, with exact right-handed cylinder Coriolis.
-    const effG = Math.max(0, effectiveGravityAt(safeSpec, altMslM, velS) / EARTH_G0_MPS2);
-    const cor = coriolisAcceleration(safeSpec, {
-      altitudeM: altMslM,
-      vs: velS,
-      vu: velU,
-      vh: velH,
-    });
-    computedEffG = normZero(effG);
-    deltaCentrifugalG = normZero(computedEffG - baseG);
-    coriolisSpinwardMps2 = normZero(-cor.ah);
-    coriolisTotalMps2 = normZero(dhypot(cor.as, cor.ah));
-  } else {
-    // Exact open-ring rotating-frame difference: ((v_spin + v_s)^2 - v_spin^2) / R = (2*v_spin*v_s + v_s^2) / R
-    const deltaCentrifugalMps2 = (2 * spinMps * velS + velS * velS) / radiusM;
-    deltaCentrifugalG = normZero(deltaCentrifugalMps2 / EARTH_G0_MPS2);
-    coriolisSpinwardMps2 = normZero(2 * omega * velS);
-    coriolisTotalMps2 = normZero(2 * omega * dhypot(velS, velH));
-    computedEffG = Math.max(0, baseG + deltaCentrifugalG);
-  }
+  const effG = Math.max(0, effectiveGravityAt(frameSpec, altMslM, velS) / EARTH_G0_MPS2);
+  coriolisAccelerationInto(
+    frameSpec,
+    { altitudeM: altMslM, vs: velS, vu: velU, vh: velH },
+    coriolisScratch,
+  );
+  const computedEffG = normZero(effG);
+  const deltaCentrifugalG = normZero(computedEffG - baseG);
+  const coriolisSpinwardMps2 = normZero(-coriolisScratch.ah);
+  const coriolisTotalMps2 = normZero(dhypot(coriolisScratch.as, coriolisScratch.ah));
   const effectiveG = normZero(
-    safeCraft ? Math.max(0, finiteOr(safeCraft.effectiveG, computedEffG)) : computedEffG,
+    hasLiveCraftMotion ? Math.max(0, finiteOr(safeCraft.effectiveG, computedEffG)) : computedEffG,
   );
 
   const boostCharge01 = normZero(

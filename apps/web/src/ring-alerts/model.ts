@@ -30,9 +30,11 @@ export const ALERT_KINDS: readonly UpcomingKind[] = [
 export const KIND_WORDS: Readonly<Record<UpcomingKind, string>> = {
   eclipse: 'eclipses and nightfall',
   'first-light': 'first light',
+  'shadow-edge': 'shadow-edge crossings',
   'season-turn': 'season turns',
   storm: 'storms',
   migration: 'migrations',
+  flowering: 'flowering peaks',
 };
 
 export interface AlertSettings {
@@ -145,35 +147,80 @@ export function quietMinutesLeft(
   return (end - m + 1440) % 1440 || 1440;
 }
 
+/** Advances `atMs` out of quiet hours safely across DST spring-forward/fall-back jumps. */
+function advancePastQuiet(
+  atMs: number,
+  quiet: readonly [number, number],
+  clock: LocalClock,
+): number | null {
+  let candidate = atMs;
+  for (let i = 0; i < 28; i++) {
+    const left = quietMinutesLeft(candidate, quiet, clock);
+    if (left <= 0) return candidate;
+    // Step in <= 60m increments across multi-hour spans so DST clock shifts settle cleanly
+    // onto the exact quiet-end wall clock minute without landing an hour early or late.
+    candidate += Math.min(left, 60) * 60_000;
+  }
+  return quietMinutesLeft(candidate, quiet, clock) > 0 ? null : candidate;
+}
+
 /**
  * The alerts to hold on the server for this ring: soonest first, at most six, at most three on
- * one day of the player's calendar. In quiet hours an alert for one place is dropped (the
- * event will have passed by morning); a season turn, which lasts, moves to the end of them.
+ * one day of the player's calendar. Never schedules from an invalid or non-real-time clock
+ * mapping, resolves DST quiet transitions cleanly, and deduplicates ring-wide and repeated events.
  */
 export function planAlerts(
   lines: readonly UpcomingLine[],
-  ring: { readonly name: string; readonly lightKind: LightKind },
+  ring: { readonly name: string; readonly lightKind: LightKind; readonly realTime?: boolean },
   settings: AlertSettings,
   nowMs: number,
   clock: LocalClock = {},
   room = MAX_PENDING_ALERTS,
 ): PlannedAlert[] {
+  if (ring.realTime === false || !Number.isFinite(nowMs) || nowMs < 0) return [];
   const out: PlannedAlert[] = [];
+  const seenKeys = new Set<string>();
+  const seenRingWide = new Set<string>();
+  const seenPlaceWindows = new Set<string>();
+
   for (const line of lines) {
-    if (!settings.kinds.includes(line.kind) || line.inProgress || line.startMs === null) continue;
+    if (
+      !settings.kinds.includes(line.kind) ||
+      line.inProgress ||
+      line.startMs === null ||
+      !Number.isFinite(line.startMs) ||
+      line.startMs < 0
+    ) {
+      continue;
+    }
     const template = templateFor(line, ring.lightKind);
     if (template === null) continue;
     // A season turn is a moment that starts something lasting: say so when it happens.
     let atMs = line.ringWide ? line.startMs : line.startMs - ALERT_LEAD_MS;
+    if (!Number.isFinite(atMs)) continue;
     const quietLeft = quietMinutesLeft(atMs, settings.quiet, clock);
     if (quietLeft > 0) {
       if (!line.ringWide) continue;
-      atMs += quietLeft * 60_000;
+      const moved = advancePastQuiet(atMs, settings.quiet, clock);
+      if (moved === null) continue;
+      atMs = moved;
     }
     atMs = Math.floor(atMs / 60_000) * 60_000;
     if (atMs < nowMs + MIN_AHEAD_MS || atMs > nowMs + MAX_AHEAD_MS) continue;
+
+    const key = `${ring.name}|${line.key}|${template}`;
+    const timeBucket = Math.round(atMs / SAME_ALERT_MS);
+    const ringWideSig = `${ring.name}|${template}|${timeBucket}`;
+    const placeSig = `${ring.name}|${line.placeId}|${template}|${timeBucket}`;
+    if (seenKeys.has(key) || seenPlaceWindows.has(placeSig)) continue;
+    if (line.ringWide && seenRingWide.has(ringWideSig)) continue;
+
+    seenKeys.add(key);
+    seenPlaceWindows.add(placeSig);
+    if (line.ringWide) seenRingWide.add(ringWideSig);
+
     out.push({
-      key: `${ring.name}|${line.key}|${template}`,
+      key,
       atMs,
       template,
       ring: ring.name,
@@ -197,7 +244,7 @@ export function planAlerts(
 export interface Reconciled {
   /** Already on the server and still right. */
   readonly keep: readonly ScheduledAlert[];
-  /** On the server but no longer true (the event moved, the kind was turned off). */
+  /** On the server but no longer true (moved, unwanted, or duplicate). */
   readonly cancel: readonly ScheduledAlert[];
   /** Not on the server yet. */
   readonly add: readonly PlannedAlert[];
@@ -216,16 +263,18 @@ export function reconcile(
   const cancel: ScheduledAlert[] = [];
   const elsewhere: ScheduledAlert[] = [];
   const wanted = new Map(planned.map((p) => [p.key, p]));
+  const keptKeys = new Set<string>();
   for (const s of scheduled) {
     // Its time has come: the server sent it (or dropped it) and deleted it.
-    if (s.atMs <= nowMs) continue;
+    if (!Number.isFinite(s.atMs) || s.atMs <= nowMs) continue;
     if (s.ring !== ringName) {
       elsewhere.push(s);
       continue;
     }
     const plan = wanted.get(s.key);
-    if (plan && Math.abs(plan.atMs - s.atMs) <= SAME_ALERT_MS) {
+    if (plan && !keptKeys.has(s.key) && Math.abs(plan.atMs - s.atMs) <= SAME_ALERT_MS) {
       keep.push(s);
+      keptKeys.add(s.key);
       wanted.delete(s.key);
     } else {
       cancel.push(s);

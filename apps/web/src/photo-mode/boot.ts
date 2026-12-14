@@ -26,7 +26,10 @@ import {
   shouldIgnorePhotoModeHotkey,
   wrapDayFraction,
 } from './state.ts';
+import type { ComparisonSessionResult, FrameDataUrlEncoder } from './then-and-now.ts';
 import { createPhotoModeUi, type PhotoModeUi } from './ui.ts';
+import type { SavedViewpointRecord, ViewpointSaveResult } from './viewpoints-store.ts';
+import { createViewpointWorkflow } from './viewpoints-workflow.ts';
 
 export const PHOTO_MODE_EVENT = 'arcward:photo-mode';
 export {
@@ -39,6 +42,8 @@ export {
 
 export interface PhotoModeController {
   readonly state: PhotoModeState;
+  readonly viewpoints?: readonly SavedViewpointRecord[];
+  readonly comparing?: boolean;
   setActive(active: boolean): void;
   toggle(): boolean;
   setDayFraction(t: number): void;
@@ -47,6 +52,10 @@ export interface PhotoModeController {
   setHideHud(hideHud: boolean): void;
   applyBestLight(): void;
   exportPostcard(): Promise<boolean>;
+  saveViewpoint?(label?: string): Promise<ViewpointSaveResult>;
+  compareViewpoint?(id: string): Promise<ComparisonSessionResult | null>;
+  closeComparison?(): void;
+  deleteViewpoint?(id: string): boolean;
   stop(): void;
 }
 
@@ -57,6 +66,12 @@ export interface AttachPhotoModeOptions {
   readonly mountUi?: boolean;
   readonly capture?: WorkerFrameCaptureHandle;
   readonly composePostcard?: typeof composePostcardBlob;
+  readonly storage?: Storage | null;
+  readonly encodeFrame?: FrameDataUrlEncoder;
+  readonly loadImageFromDataUrl?: (dataUrl: string, doc?: Document) => Promise<CanvasImageSource>;
+  readonly settleComparison?: () => Promise<void>;
+  readonly now?: () => number;
+  readonly genVersion?: string;
 }
 
 function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
@@ -399,6 +414,42 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     }
   };
 
+  const storage: Storage | null =
+    safeOpts.storage !== undefined
+      ? safeOpts.storage
+      : (() => {
+          try {
+            if (win && 'localStorage' in win) {
+              return (win as { localStorage?: Storage }).localStorage ?? null;
+            }
+            return typeof window !== 'undefined' && typeof localStorage !== 'undefined'
+              ? localStorage
+              : null;
+          } catch {
+            return null;
+          }
+        })();
+  const workflow = createViewpointWorkflow({
+    app,
+    doc,
+    win,
+    capture,
+    storage,
+    encodeFrame: safeOpts.encodeFrame,
+    loadImageFromDataUrl: safeOpts.loadImageFromDataUrl,
+    settleComparison: safeOpts.settleComparison,
+    now: safeOpts.now ?? (() => Date.now()),
+    genVersion: safeOpts.genVersion ?? app?.address?.gen ?? '1-dev',
+    getSpec: () => currentSpec,
+    getState: () => state,
+    readPose: (spec) => readViewPose(app, spec),
+    onViewpointsChanged: (items, msg) => {
+      ui?.syncViewpoints?.(items);
+      if (msg) ui?.setStatus(msg);
+    },
+    onStatus: (msg) => ui?.setStatus(msg),
+  });
+
   if (mountUi && doc && typeof doc.createElement === 'function') {
     ui = createPhotoModeUi(doc, {
       onSetDayFraction: applyDayFraction,
@@ -406,15 +457,23 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       onSetGuide: (guide) => updateState({ guide }),
       onSetHideHud: (hideHud) => updateState({ hideHud }),
       onApplyBestLight: applyBestLight,
+      onSaveViewpoint: () => void workflow.saveViewpoint(),
+      onCompareViewpoint: (id) => void workflow.compareViewpoint(id),
+      onDeleteViewpoint: (id) => workflow.deleteViewpoint(id),
       onExport: () => void exportPostcardNow(),
       onClose: () => setActive(false),
     });
     ui.sync(state);
+    ui.syncViewpoints?.(workflow.getViewpoints());
   }
 
   const onKeyDown = (ev: Event): void => {
     if (stopped || !doc) return;
     const ke = ev as KeyboardEvent;
+    if (ke.code === 'Escape' && workflow.handleEscapeKey()) {
+      ke.preventDefault?.();
+      return;
+    }
     if (!shouldIgnorePhotoModeHotkey(ke, doc, state.active)) {
       ke.preventDefault?.();
       setActive(!state.active);
@@ -451,6 +510,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     offRing = app?.onRingChange?.((next) => {
       if (stopped || !next || !next.spec) return;
       currentSpec = next.spec;
+      workflow.syncForRing();
       const tNow = wrapDayFraction(tAt(next.spec, next.spawn, next.timeS));
       updateState({ dayFraction: tNow, ...scenePatchFor(next.spec, next.spawn) });
     });
@@ -461,6 +521,12 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   return {
     get state() {
       return state;
+    },
+    get viewpoints() {
+      return workflow.getViewpoints();
+    },
+    get comparing() {
+      return workflow.isComparing();
     },
     setActive,
     toggle() {
@@ -477,6 +543,10 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     },
     applyBestLight,
     exportPostcard: exportPostcardNow,
+    saveViewpoint: (label?: string) => workflow.saveViewpoint(label),
+    compareViewpoint: (id: string) => workflow.compareViewpoint(id),
+    closeComparison: () => workflow.closeComparison(),
+    deleteViewpoint: (id: string) => workflow.deleteViewpoint(id),
     stop() {
       if (stopped) return;
       stopped = true;
@@ -485,6 +555,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
         timeScaleChanged = false;
       }
       restoreCleanHudClass();
+      workflow.dispose();
       try {
         win?.removeEventListener?.('keydown', onKeyDown, true);
       } catch {
