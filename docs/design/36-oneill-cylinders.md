@@ -64,6 +64,13 @@ optional query parameters in canonical override order (`class`, `radius`, `width
   dropped on parse and omitted on format.
 - Example canonical link: `/r/glasshouse?ends=caps&bands=6`. Parsed overrides flow straight
   through `buildRing` -> `ringSpecFromName` so URL links regenerate matching cylinders reliably.
+- **What a capped link gets (task `ringspec-capped-link-defaults`):** its size is drawn from the
+  name inside the cylinder ranges, like any ring. Unless the overrides say otherwise it gets the
+  generator its strips need (`oneill-banded-v1` with window strips, `oneill-habitat-v1` without),
+  the class's built (`artificial`) light, so its day is a mirror or lamp cycle rather than one spin,
+  and `lightSources` from its strips (`cylinderLightSourcesFor` in `@arcward/ringspec`, the same
+  rule the preset switcher uses). A capped spec always names its generator, even `ring-v1`, and
+  the page keeps `?gen=ring-v1` on capped links, so an explicit choice survives a reload.
 - **Preset switcher links** (`?flags=oneill-cylinder`) pick a reference preset by name, for
   example `/r/glasshouse?cylinder=banded-cylinder&flags=oneill-cylinder,cylinder-light-sources`
   (`closed-cylinder`, `banded-cylinder`, `deep-cylinder`, `topopolis`, `open`).

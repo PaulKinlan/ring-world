@@ -5,6 +5,7 @@ import {
   DEFAULT_RING_ENDS,
   isCylinderLightSource,
 } from '@arcward/core';
+import { cylinderSourcesFor as shared } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
   intersectRimWalls,
@@ -15,6 +16,7 @@ import {
 import {
   buildOneillCylinderRingSpec,
   cylinderDayClock,
+  cylinderSourcesFor,
   encodeOneillWallSentinel,
   intersectEndCaps,
   intersectExternalSolarMirror,
@@ -358,6 +360,17 @@ describe('O’Neill cylinder light source lists (decision 2026-12-11-cylinder-li
           for (const src of spec.lightSources ?? []) expect(isCylinderLightSource(src)).toBe(true);
           expect(structuredClone(spec).lightSources).toEqual(spec.lightSources);
         }
+      }
+    }
+  });
+});
+
+describe('cylinder light sources agree with @arcward/ringspec (task ringspec-capped-link-defaults)', () => {
+  it('builds the same sources as a generated capped spec for every even strip count', () => {
+    const clock = { dayLengthS: 86_400, phase: 0.25 };
+    for (const bands of [1, 2, 4, 6, 8, 10, 12]) {
+      for (const radiusM of [1_000, 3_259.5, 7_822.8, 100_000]) {
+        expect(cylinderSourcesFor(radiusM, clock, bands)).toEqual(shared(radiusM, clock, bands));
       }
     }
   });

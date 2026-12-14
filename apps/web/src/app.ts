@@ -832,7 +832,9 @@ export function startApp(opts: AppOptions): App {
       },
     );
     let a: WorldAddress = { ...address, overrides: corrected };
-    if (a.gen === spec.gen || a.gen === 'ring-v1') delete a.gen;
+    // `?gen=ring-v1` is redundant on an open ring, but on a closed cylinder an omitted generator
+    // means the cylinder default (`ringspec-capped-link-defaults`), so the link keeps it there.
+    if (a.gen === spec.gen || (a.gen === 'ring-v1' && spec.ends !== 'caps')) delete a.gen;
     let p = placeFromAddress(spec, a);
     if (!p) {
       show(

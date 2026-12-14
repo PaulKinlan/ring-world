@@ -1,5 +1,6 @@
 import { CIRC_QUANTUM_M, CYLINDER_CIRC_QUANTUM_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { cylinderSourcesFor } from './cylinder.ts';
 import { ringSpecFromName } from './generate.ts';
 import { ringKey, specFingerprint } from './key.ts';
 import { cylinderPresets, presets } from './presets.ts';
@@ -98,5 +99,95 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     });
     expect(upperDefault.spec.generator).toBeUndefined();
     expect(upperDefault.corrected.generator).toBe('ring-v1');
+  });
+
+  it('gives a bare capped link the generator and light sources its strips need (design 36)', () => {
+    const banded = ringSpecFromName('glasshouse', { ends: 'caps', bands: 6 }).spec;
+    expect(banded.generator).toBe('oneill-banded-v1');
+    expect(banded.light.kind).toBe('artificial');
+    expect(banded.lightSources).toHaveLength(1);
+    const sun = banded.lightSources?.[0];
+    expect(sun?.kind).toBe('sun-through-windows');
+    if (sun?.kind === 'sun-through-windows' && banded.light.kind === 'artificial') {
+      expect(sun.bands).toBe(6);
+      expect(sun.maxTiltRad).toBeCloseTo(Math.PI / 4, 12);
+      // The mirror cycle is the habitat's built day, not one spin.
+      expect(sun.dayLengthS).toBe(banded.light.artificial.dayLengthS);
+      expect(sun.phase).toBeGreaterThanOrEqual(0);
+      expect(sun.phase).toBeLessThan(1);
+    }
+    expect(specProblems(banded)).toEqual([]);
+
+    const continuous = ringSpecFromName('glasshouse', { ends: 'caps' }).spec;
+    expect(continuous.generator).toBe('oneill-habitat-v1');
+    const lamp = continuous.lightSources?.[0];
+    expect(lamp?.kind).toBe('axial-line');
+    if (lamp?.kind === 'axial-line') {
+      expect(lamp.powerWPerM).toBeCloseTo(1_000 * 2 * Math.PI * continuous.radiusM, 6);
+    }
+    expect(specProblems(continuous)).toEqual([]);
+  });
+
+  it('keeps explicit generator and light overrides on capped links', () => {
+    const { spec } = ringSpecFromName('glasshouse', {
+      ends: 'caps',
+      bands: 6,
+      generator: 'ring-v1',
+      light: 'orbital',
+    });
+    expect(spec.generator).toBe('ring-v1');
+    expect(spec.light.kind).toBe('orbital');
+    // Light sources still follow the strips, on the orbital clock.
+    expect(spec.lightSources?.[0]?.kind).toBe('sun-through-windows');
+  });
+
+  it('never adds light sources to open rings', () => {
+    for (const p of Object.values(presets)) {
+      expect(ringSpecFromName('amber-hollow', p).spec.lightSources).toBeUndefined();
+    }
+  });
+
+  it('presets build the same sources as the render switcher for their strips', () => {
+    for (const p of Object.values(cylinderPresets)) {
+      const spec = ringSpecFromName('glasshouse', p).spec;
+      const clock =
+        spec.light.kind === 'artificial'
+          ? {
+              dayLengthS: spec.light.artificial.dayLengthS,
+              phase: spec.light.artificial.phase / (2 * Math.PI),
+            }
+          : null;
+      if (!clock) continue;
+      expect(spec.lightSources).toEqual(cylinderSourcesFor(spec.radiusM, clock, spec.bands ?? 1));
+    }
+  });
+
+  it('round-trips capped links through corrected overrides, explicit ring-v1 included', () => {
+    const cases = [
+      { ends: 'caps', bands: 6 },
+      { ends: 'caps' },
+      { ends: 'caps', bands: 6, generator: 'ring-v1' },
+      { ends: 'caps', generator: 'ring-v1' },
+    ] as const;
+    for (const o of cases) {
+      const first = ringSpecFromName('glasshouse', o);
+      const reopened = ringSpecFromName('glasshouse', first.corrected);
+      expect(reopened.spec).toEqual(first.spec);
+      expect(ringKey(reopened.spec)).toBe(ringKey(first.spec));
+      // Cloned as a save or worker message would, the spec still names its generator.
+      const parsed = structuredClone(first.spec);
+      expect(parsed.generator).toBe(first.spec.generator);
+      expect(specFingerprint(parsed)).toBe(specFingerprint(first.spec));
+    }
+    const explicit = ringSpecFromName('glasshouse', {
+      ends: 'caps',
+      bands: 6,
+      generator: 'ring-v1',
+    });
+    const implicit = ringSpecFromName('glasshouse', { ends: 'caps', bands: 6 });
+    expect(explicit.spec.generator).toBe('ring-v1');
+    expect(explicit.corrected.generator).toBe('ring-v1');
+    expect(implicit.spec.generator).toBe('oneill-banded-v1');
+    expect(ringKey(explicit.spec)).not.toBe(ringKey(implicit.spec));
   });
 });

@@ -888,6 +888,44 @@ describe('startApp lifecycle and guards (#693)', () => {
     refV2App.stop();
   });
 
+  it('keeps an explicit ?gen=ring-v1 on a closed-cylinder link and the cylinder default without it (ringspec-capped-link-defaults)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const factory: WorkerFactory = (kind, index) =>
+      new FakeWorker(kind, index) as unknown as Worker;
+    const open = async (search: string) => {
+      const urls: string[] = [];
+      const app = startApp({
+        canvas: makeFakeCanvas(),
+        message: makeFakeMessage(),
+        location: { pathname: '/r/glasshouse', search, hash: '' },
+        history: { state: null, replaceState: (_s, _t, url) => urls.push(String(url)) },
+        workers: factory,
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+      });
+      expect(await app.started).toBe(true);
+      const result = { spec: app.spec, gen: app.address.gen, url: urls[0] ?? '' };
+      app.stop();
+      return result;
+    };
+
+    const explicit = await open('?ends=caps&bands=6&gen=ring-v1');
+    expect(explicit.spec?.generator).toBe('ring-v1');
+    expect(explicit.gen).toBe('ring-v1');
+    expect(explicit.url).toContain('gen=ring-v1');
+    // Reopening the link the page wrote keeps the same world.
+    const reopened = await open(new URL(explicit.url, 'https://arcward.app').search);
+    expect(reopened.spec?.generator).toBe('ring-v1');
+    expect(reopened.spec?.radiusM).toBe(explicit.spec?.radiusM);
+
+    const implicit = await open('?ends=caps&bands=6');
+    expect(implicit.spec?.generator).toBe('oneill-banded-v1');
+    expect(implicit.url).not.toContain('gen=');
+  });
+
   it('isolates throwing quality/ring listeners and history.replaceState errors, caps genWorkers, and guards invalid setQuality/updateRing/readAddress inputs', async () => {
     cleanupDom = installNodeDomStubs();
     const workers: FakeWorker[] = [];

@@ -9,7 +9,12 @@ owns:
   - packages/ringspec/src/cylinder.test.ts
   - packages/ringspec/src/generate.ts   # capped defaults for generator, light scheme and lightSources only
   - packages/ringspec/src/index.ts      # additive exports only
-  - packages/render/src/sky/oneill.ts   # cylinderSourcesFor delegates to the shared rule only
+  - packages/render/src/sky/oneill.ts   # keeps its own copy of the rule, exported for the parity test only
+  - packages/render/src/sky/oneill.test.ts   # parity test with the ringspec rule only
+  - apps/web/src/app.ts                 # keep ?gen=ring-v1 on capped links only
+  - apps/web/src/app.test.ts            # capped-link round trip only
+  - apps/web/vite.config.ts             # ringspec cylinder module in the boot group only
+  - packages/worldgen/src/features/experiences/golden.test.ts   # the capped Option B digest only
   - docs/design/36-oneill-cylinders.md  # example links and the "what a capped link gets" paragraph
 depends_on: [contract-cylinder-light-sources]
 critical_path: false
@@ -34,8 +39,10 @@ and the light is the ring's scheme, on an orbital day that equals one spin (abou
 - In `ringSpecFromSeed`, for `ends: 'caps'` only: the generator from the strips unless the
   overrides name one; the class's built (`artificial`) light unless the overrides name a scheme;
   `lightSources` from the strips. Size stays drawn from the name, as before.
-- Render's `cylinderSourcesFor` delegates to the shared rule (same output, odd strip counts read
-  as pairs as before).
+- Render keeps its own copy of the rule (so the page's boot chunk does not pull in ringspec), held
+  equal to ringspec's by a parity test.
+- A capped spec always names its generator, even `ring-v1`, and the page keeps `?gen=ring-v1` on
+  capped links, so an explicit choice survives generate, serialise and reopen (review of PR 5946).
 
 ## Definition of done
 
