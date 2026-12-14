@@ -5,28 +5,7 @@
 
 @group(0) @binding(7) var historyOut: texture_storage_2d<rgba16float, write>;
 
-struct ResolveInput {
-  dim: vec2<i32>,
-  invSize: vec2<f32>,
-  uv: vec2<f32>,
-  jitter: vec2<f32>,
-  pos: vec2<f32>,
-  texel: vec2<i32>,
-};
-
-struct ResolveCross {
-  centre: hvec3,
-  left: hvec3,
-  right: hvec3,
-  up: hvec3,
-  down: hvec3,
-};
-
 fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
-  return resolvePixel(outCoord, resolveInput(outCoord), ResolveCross(), false);
-}
-
-fn resolveInput(outCoord: vec2<i32>) -> ResolveInput {
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
   var inDim = max(vec2<i32>(i32(outSize.x + 0.5), i32(outSize.y + 0.5)), vec2<i32>(1));
@@ -37,6 +16,23 @@ fn resolveInput(outCoord: vec2<i32>) -> ResolveInput {
     inSize = vec2<f32>(inDim);
     invInSize = 1.0 / inSize;
   }
+  let expNow = max(frame.exposure.x, 1e-6);
+  let invExp = 1.0 / expNow;
+  let expInvKnee = expNow * INV_TONE_KNEE;
+  let rp0 = vec3<f32>(frame.prevViewProj[0].xy, frame.prevViewProj[0].w);
+  let rp1 = vec3<f32>(frame.prevViewProj[1].xy, frame.prevViewProj[1].w);
+  let rp2 = vec3<f32>(frame.prevViewProj[2].xy, frame.prevViewProj[2].w);
+  let rp3 = vec3<f32>(frame.prevViewProj[3].xy, frame.prevViewProj[3].w);
+  let iv0 = frame.invViewProj[0];
+  let iv1 = frame.invViewProj[1];
+  let iv2 = frame.invViewProj[2];
+  let iv3 = frame.invViewProj[3];
+  let rCol0 = rp0 * iv0.x + rp1 * iv0.y + rp2 * iv0.z + rp3 * iv0.w;
+  let rCol1 = rp0 * iv1.x + rp1 * iv1.y + rp2 * iv1.z + rp3 * iv1.w;
+  let rCol2 = rp0 * iv2.x + rp1 * iv2.y + rp2 * iv2.z + rp3 * iv2.w;
+  let rCol3 = rp0 * iv3.x + rp1 * iv3.y + rp2 * iv3.z + rp3 * iv3.w;
+  let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
+
   let uv = (vec2<f32>(outCoord) + 0.5) * invOutSize;
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;
   let inPos = select(
@@ -45,22 +41,6 @@ fn resolveInput(outCoord: vec2<i32>) -> ResolveInput {
     R_USE_SPEC && R_SCALE_ONE,
   );
   let texel = clamp(vec2<i32>(floor(inPos)), vec2<i32>(0), inDim - vec2<i32>(1));
-
-  return ResolveInput(inDim, invInSize, uv, jitterPx, inPos, texel);
-}
-
-fn resolvePixel(outCoord: vec2<i32>, input: ResolveInput, taps: ResolveCross, paired: bool) -> vec4<f32> {
-  let outSize = params.outSize.xy;
-  let invOutSize = params.outSize.zw;
-  let inDim = input.dim;
-  let invInSize = input.invSize;
-  let uv = input.uv;
-  let jitterPx = input.jitter;
-  let inPos = input.pos;
-  let texel = input.texel;
-  let expNow = max(frame.exposure.x, 1e-6);
-  let invExp = 1.0 / expNow;
-  let expInvKnee = expNow * INV_TONE_KNEE;
   let xm = max(texel.x - 1, 0);
   let xp = min(texel.x + 1, inDim.x - 1);
   let ym = max(texel.y - 1, 0);
@@ -73,18 +53,11 @@ fn resolvePixel(outCoord: vec2<i32>, input: ResolveInput, taps: ResolveCross, pa
   // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
   // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
   // Drop diagonal taps to a 5-tap '+' cross under R_LOW_QUALITY.
-  var rawC: vec3<f32>;
-  var rawL: vec3<f32>;
-  var rawR: vec3<f32>;
-  var rawU: vec3<f32>;
-  var rawD: vec3<f32>;
-  if (!paired) {
-    rawC = textureLoad(sceneColor, texel, 0).rgb;
-    rawL = textureLoad(sceneColor, pL, 0).rgb;
-    rawR = textureLoad(sceneColor, pR, 0).rgb;
-    rawU = textureLoad(sceneColor, pU, 0).rgb;
-    rawD = textureLoad(sceneColor, pD, 0).rgb;
-  }
+  let rawC = textureLoad(sceneColor, texel, 0).rgb;
+  let rawL = textureLoad(sceneColor, pL, 0).rgb;
+  let rawR = textureLoad(sceneColor, pR, 0).rgb;
+  let rawU = textureLoad(sceneColor, pU, 0).rgb;
+  let rawD = textureLoad(sceneColor, pD, 0).rgb;
   var rawD0 = vec3<f32>(0.0);
   var rawD1 = vec3<f32>(0.0);
   if (!R_LOW_QUALITY) {
@@ -112,7 +85,6 @@ fn resolvePixel(outCoord: vec2<i32>, input: ResolveInput, taps: ResolveCross, pa
   var hasMotion = false;
   if (params.mode.y <= 0.5) {
     if (nearDepth > 0.0) {
-      let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
       let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
       motion = textureLoad(motionTex, mCoord, 0).xy;
       hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
@@ -128,26 +100,15 @@ fn resolvePixel(outCoord: vec2<i32>, input: ResolveInput, taps: ResolveCross, pa
     }
   }
 
-  var crossTaps = taps;
-  if (!paired) {
-    let centre = toWorkFast(rawC, expNow, expInvKnee);
-    crossTaps = ResolveCross(
-      centre,
-      toWorkFast(rawL, expNow, expInvKnee),
-      toWorkFast(rawR, expNow, expInvKnee),
-      toWorkFast(rawU, expNow, expInvKnee),
-      toWorkFast(rawD, expNow, expInvKnee),
-    );
-  }
-  let centre = crossTaps.centre;
+  let centre = toWorkFast(rawC, expNow, expInvKnee);
   var sum1 = centre;
   var sum2 = centre * centre;
   var lo = centre;
   var hi = centre;
-  { let c = crossTaps.left; sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = crossTaps.right; sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = crossTaps.up; sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = crossTaps.down; sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawL, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawR, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawU, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   if (!R_LOW_QUALITY) {
     { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
     { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
@@ -158,9 +119,20 @@ fn resolvePixel(outCoord: vec2<i32>, input: ResolveInput, taps: ResolveCross, pa
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
-    let was = reprojectFromMatrices(nearUv, nearDepth);
-    motion = nearUv - was.xy;
-    inFront = was.z > 0.5;
+    let ndc = vec2<f32>(nearUv.x * 2.0 - 1.0, 1.0 - nearUv.y * 2.0) + frame.jitter.xy;
+    var c = rCol0 * ndc.x + rCol1 * ndc.y + rCol3;
+    if (nearDepth > 0.0) {
+      c += rCol2 * nearDepth;
+    }
+    if (c.z > 0.0) {
+      let invCz = 1.0 / c.z;
+      let wasXy = vec2<f32>(c.x * invCz * 0.5 + 0.5, 0.5 - c.y * invCz * 0.5);
+      motion = nearUv - wasXy;
+      inFront = true;
+    } else {
+      motion = vec2<f32>(0.0);
+      inFront = false;
+    }
   }
 
   return resolveFinish(

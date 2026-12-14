@@ -306,19 +306,24 @@ fn resolvePrepare(
 
   // 5. Blend. The new sample is the nearest input texel; it counts by how close its
   // centre is to this output pixel's centre, in output pixels.
-  let texelCentre = vec2<f32>(texel) + 0.5;
-  let dist = select(
-    (texelCentre - inPos) * (outSize * invInSize),
-    texelCentre - inPos,
-    R_USE_SPEC && R_SCALE_ONE,
-  );
-  let sampleW = sampleWeight(dist, params.mode.z);
+  let fastScaleOne = R_USE_SPEC && R_SCALE_ONE && all(abs(jitterPx) < vec2<f32>(0.5));
+  var sampleW = sampleWeight(-jitterPx, params.mode.z);
+  if (!fastScaleOne) {
+    let texelCentre = vec2<f32>(texel) + 0.5;
+    let dist = select(
+      (texelCentre - inPos) * (outSize * invInSize),
+      texelCentre - inPos,
+      R_USE_SPEC && R_SCALE_ONE,
+    );
+    sampleW = sampleWeight(dist, params.mode.z);
+  }
   let alphaSample = hf(sampleW / max(weight + sampleW, 1e-6));
   // A moving pixel takes at least 1/n of every new frame (n = its history length), so
   // its history cannot outstay its welcome just because this frame's sample fell far
   // from the pixel centre. What the sample itself does not cover comes from the
   // bilinear image: softer, but of this frame and in the right place.
-  var alpha = max(alphaSample, hf(moving / max(params.mode.w, 1.0)));
+  let invMoveHist = 1.0 / max(params.mode.w, 1.0);
+  var alpha = max(alphaSample, hf(moving * invMoveHist));
   if (R_HAS_REACTIVE && reactive > 0.001) {
     alpha = max(alpha, hf(0.85 * reactive));
   }
@@ -349,7 +354,7 @@ fn resolveFinalize(
     result = step.result + (soft - centre) * (step.alpha - step.fromSample);
   }
   let newWeight = min(step.weight + step.sampleW, step.wMax);
-  return vec4<f32>(fromWork(result, invExp), newWeight / step.wStore);
+  return vec4<f32>(fromWork(result, invExp), newWeight * (1.0 / step.wStore));
 }
 
 fn resolveFinish(
