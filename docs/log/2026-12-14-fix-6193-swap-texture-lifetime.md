@@ -8,8 +8,8 @@
 
 ## Session Log
 
-- Claimed `#6193` on branch `antigravity/fix-6193-swap-texture-lifetime` from `origin/main` (`0c8646804`).
-- Opened initial draft PR (`#6196`) within 30 minutes while investigating swap-texture lifetime across `packages/render/src/frame/` and `apps/web/src/app.ts`.
+- Claimed `#6193` on branch `antigravity/fix-6193-swap-texture-lifetime` (pre-rewrite draft `#6196`, merged onto rewritten `origin/main` at `3be9e4b4`).
+- Investigated swap-texture lifetime across `packages/render/src/frame/` and `apps/web/src/app.ts`.
 
 ## Root Cause
 
@@ -26,4 +26,5 @@
 
 ## Checks
 
-- Stage 1 (`--browser=none`): pending clean run after merge with `origin/main`.
+- Stage 1 (`--browser=none`): passed `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` (pre-rewrite `4b0b76e83` in 33 s, re-verified on rewritten `origin/main` `3be9e4b4` merge head; `0` Chromium processes; exact head receipt posted on the PR).
+- Stage 2 (browser / Metal 3): awaiting `[chromium-slot]`.
