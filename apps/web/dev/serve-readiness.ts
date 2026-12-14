@@ -189,8 +189,10 @@ export async function waitForCollectorReady(
 
     attempts += 1;
     const attemptTimeoutMs = Math.max(1, Math.min(baseAttemptTimeoutMs, remainingMs));
+    let res: Response | null = null;
+    let bodyText: string | null = null;
     try {
-      const res = await fetchLoopback(
+      res = await fetchLoopback(
         healthUrl,
         {
           headers: { accept: 'application/json' },
@@ -206,7 +208,20 @@ export async function waitForCollectorReady(
         },
       );
       if (res.status === 200) {
-        const text = await res.text();
+        bodyText = await res.text();
+      } else {
+        await res.body?.cancel();
+      }
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      if (!isTransientLoopbackError(err)) throw err;
+      lastDetail = formatErr(err);
+      res = null;
+    }
+
+    if (res !== null) {
+      if (res.status === 200) {
+        const text = bodyText ?? '';
         let parsed: unknown;
         try {
           parsed = JSON.parse(text);
@@ -230,17 +245,12 @@ export async function waitForCollectorReady(
           elapsedMs: Math.max(0, now() - startedAt),
         };
       }
-      await res.body?.cancel();
       lastDetail = `HTTP ${res.status}`;
       if (!TRANSIENT_COLLECTOR_STATUSES.has(res.status)) {
         throw new Error(
           `Collector /_/health returned non-retryable HTTP ${res.status} for ${healthUrl}`,
         );
       }
-    } catch (err) {
-      if (opts.signal?.aborted) throw err;
-      if (!isTransientLoopbackError(err)) throw err;
-      lastDetail = formatErr(err);
     }
 
     const afterAttemptExit = opts.earlyExitReason?.();
