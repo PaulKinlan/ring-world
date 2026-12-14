@@ -1,24 +1,19 @@
 // Raycast adapter backed by VolumeStore (docs/tasks/m2-digging-volume.md).
 // Delegates untouched segments directly to `raycastGround` and sphere-traces across edited
 // 16^3 chunk intervals with bisection refinement.
-import { deltaPosS, floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { dhypot } from '@arcward/detmath';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { evalBaseHeightNormalised } from '../terrain/layers.ts';
 import type { RaycastHit } from '../terrain/raycast.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
 import type { ProvinceCarve } from '../water/carve/prepare.ts';
 import { type CarveSet, carveInSet, createCarveSet, gatherRegion } from '../water/carve/valley.ts';
 import { interiorRimU } from '../water/fine/sublattice.ts';
 import { sampleDensityAt, sampleVolumeInto } from './field.ts';
-import {
-  chunkOriginS,
-  VOLUME_BAND_M,
-  VOLUME_CHUNK_SPAN_M,
-  type VolumeChunkKey,
-  type VolumeSample,
-  type VolumeStore,
-} from './types.ts';
+import { editedRayIntervals } from './ray-intervals.ts';
+import type { VolumeSample, VolumeStore } from './types.ts';
 import {
   acquireSyncedBaseEval,
   evalHeightNormalisedFast,
@@ -31,7 +26,6 @@ const MIN_MARCH_STEP_M = 0.12;
 const MAX_EDIT_MARCH_STEP_M = 0.45;
 const BISECT_ITERS = 20;
 const HIT_EPS_M = 1e-4;
-const AABB_PAD_M = VOLUME_BAND_M + 0.5;
 const MAX_STEPS = 200_000;
 
 const GROUND_LIPSCHITZ_SLOPE = 12.0;
@@ -40,7 +34,6 @@ const GROUND_BISECT_ITERS = 28;
 const MAX_RAY_REGION_SPAN_M = 4096;
 const MAX_RAY_CELL_CHECK = 64;
 
-const originScratch: [number, number] = [0, 0];
 const sampleScratch: VolumeSample = { densityM: 0, material: 0 };
 const rayCarveSet: CarveSet = createCarveSet();
 const posScratch: { ts0: number; s: number; u: number; h: number } = {
@@ -268,224 +261,161 @@ function raycastGroundSegmentFast(
 
   let hoistedBaseEval: SyncedBaseEvalFn | null = null;
   let hoistedCarveSet: CarveSet | null = null;
-  if (resolveNonDefaultGenerator(ctx.spec) === null && maxDistM <= MAX_RAY_REGION_SPAN_M) {
-    const sStartAbs = start.ts0 * TILE_BASE_M + start.s;
-    const sEndRaw = sStartAbs + ds * maxDistM;
-    const C = ctx.spec.circumferenceM;
-    if (sEndRaw >= 0 && sEndRaw < C) {
-      const s0 = Math.min(sStartAbs, sEndRaw);
-      const s1 = Math.max(sStartAbs, sEndRaw);
-      const uEnd = start.u + du * maxDistM;
-      const u0 = Math.min(start.u, uEnd);
-      const u1 = Math.max(start.u, uEnd);
-      gatherRegion(ctx, (s0 + s1) * 0.5, (s1 - s0) * 0.5, u0, u1, rayCarveSet);
-      if (!carveSetCanAffectRect(rayCarveSet, ctx, s0, s1, u0, u1)) {
-        const wasmHitT = raycastBaseGroundWasm(
+  try {
+    if (resolveNonDefaultGenerator(ctx.spec) === null && maxDistM <= MAX_RAY_REGION_SPAN_M) {
+      const sStartAbs = start.ts0 * TILE_BASE_M + start.s;
+      const sEndRaw = sStartAbs + ds * maxDistM;
+      const C = ctx.spec.circumferenceM;
+      if (sEndRaw >= 0 && sEndRaw < C) {
+        const s0 = Math.min(sStartAbs, sEndRaw);
+        const s1 = Math.max(sStartAbs, sEndRaw);
+        const uEnd = start.u + du * maxDistM;
+        const u0 = Math.min(start.u, uEnd);
+        const u1 = Math.max(start.u, uEnd);
+        gatherRegion(ctx, (s0 + s1) * 0.5, (s1 - s0) * 0.5, u0, u1, rayCarveSet);
+        if (!carveSetCanAffectRect(rayCarveSet, ctx, s0, s1, u0, u1)) {
+          const wasmHitT = raycastBaseGroundWasm(
+            ctx,
+            start.ts0,
+            start.s,
+            start.u,
+            start.h,
+            ds,
+            du,
+            dh,
+            maxDistM,
+            TERRAIN_OCTAVES,
+          );
+          if (wasmHitT !== null) {
+            if (wasmHitT < 0) return makeGroundMiss(ctx, start);
+            const pos =
+              wasmHitT === 0 ? start : posAt(start, ds, du, dh, wasmHitT, ctx.tilesAround0);
+            return {
+              hit: true,
+              pos,
+              distM: wasmHitT,
+              material: evalMaterialFast(ctx, pos.ts0, pos.s, pos.u),
+            };
+          }
+        }
+        hoistedCarveSet = rayCarveSet;
+        hoistedBaseEval = acquireSyncedBaseEval(ctx);
+      }
+    }
+
+    const horiz = Math.sqrt(ds * ds + du * du);
+
+    const c0 = groundClearanceAtT(ctx, start, ds, du, dh, 0, hoistedBaseEval, hoistedCarveSet);
+    if (!Number.isFinite(c0)) return makeGroundMiss(ctx, start);
+    if (c0 <= 0) {
+      return {
+        hit: true,
+        pos: start,
+        distM: 0,
+        material: evalMaterialFast(ctx, start.ts0, start.s, start.u),
+      };
+    }
+
+    let t = 0;
+    if (start.h > ctx.maxPossibleHeightM) {
+      if (dh >= 0) return makeGroundMiss(ctx, start);
+      t = (ctx.maxPossibleHeightM - start.h) / dh;
+      if (!Number.isFinite(t) || t > maxDistM) return makeGroundMiss(ctx, start);
+    }
+
+    if (dh > GROUND_LIPSCHITZ_SLOPE * horiz) return makeGroundMiss(ctx, start);
+
+    const maxClosingRate = Math.max(0.25, GROUND_LIPSCHITZ_SLOPE * horiz - dh);
+    const invRate = 1 / maxClosingRate;
+
+    let tPrev = t;
+    let cPrev =
+      t === 0
+        ? c0
+        : groundClearanceAtT(ctx, start, ds, du, dh, t, hoistedBaseEval, hoistedCarveSet);
+    if (!Number.isFinite(cPrev)) return makeGroundMiss(ctx, start);
+    let directHitT: number | null = null;
+    if (cPrev <= 0) {
+      tPrev = 0;
+    } else {
+      let hitBracket = false;
+      for (let iter = 0; iter < MAX_STEPS && t < maxDistM; iter++) {
+        const rayH = start.h + dh * t;
+        if (dh > 0 && rayH > ctx.maxPossibleHeightM) return makeGroundMiss(ctx, start);
+
+        let dt = cPrev * invRate;
+        if (dt > GROUND_MAX_STEP_M) dt = GROUND_MAX_STEP_M;
+
+        let tNext = t + dt;
+        if (tNext <= t) {
+          if (cPrev <= HIT_EPS_M) {
+            directHitT = t;
+            hitBracket = true;
+            break;
+          }
+          const minStep = Math.max(t * 1e-12, 1e-9);
+          tNext = t + minStep;
+          if (tNext <= t) break;
+        }
+        if (tNext > maxDistM) tNext = maxDistM;
+
+        const cNext = groundClearanceAtT(
           ctx,
-          start.ts0,
-          start.s,
-          start.u,
-          start.h,
+          start,
           ds,
           du,
           dh,
-          maxDistM,
-          TERRAIN_OCTAVES,
+          tNext,
+          hoistedBaseEval,
+          hoistedCarveSet,
         );
-        if (wasmHitT !== null) {
-          if (wasmHitT < 0) return makeGroundMiss(ctx, start);
-          const pos = wasmHitT === 0 ? start : posAt(start, ds, du, dh, wasmHitT, ctx.tilesAround0);
-          return {
-            hit: true,
-            pos,
-            distM: wasmHitT,
-            material: evalMaterialFast(ctx, pos.ts0, pos.s, pos.u),
-          };
-        }
-      }
-      hoistedCarveSet = rayCarveSet;
-      hoistedBaseEval = acquireSyncedBaseEval(ctx);
-    }
-  }
-
-  const horiz = Math.sqrt(ds * ds + du * du);
-
-  const c0 = groundClearanceAtT(ctx, start, ds, du, dh, 0, hoistedBaseEval, hoistedCarveSet);
-  if (!Number.isFinite(c0)) return makeGroundMiss(ctx, start);
-  if (c0 <= 0) {
-    return {
-      hit: true,
-      pos: start,
-      distM: 0,
-      material: evalMaterialFast(ctx, start.ts0, start.s, start.u),
-    };
-  }
-
-  let t = 0;
-  if (start.h > ctx.maxPossibleHeightM) {
-    if (dh >= 0) return makeGroundMiss(ctx, start);
-    t = (ctx.maxPossibleHeightM - start.h) / dh;
-    if (!Number.isFinite(t) || t > maxDistM) return makeGroundMiss(ctx, start);
-  }
-
-  if (dh > GROUND_LIPSCHITZ_SLOPE * horiz) return makeGroundMiss(ctx, start);
-
-  const maxClosingRate = Math.max(0.25, GROUND_LIPSCHITZ_SLOPE * horiz - dh);
-  const invRate = 1 / maxClosingRate;
-
-  let tPrev = t;
-  let cPrev =
-    t === 0 ? c0 : groundClearanceAtT(ctx, start, ds, du, dh, t, hoistedBaseEval, hoistedCarveSet);
-  if (!Number.isFinite(cPrev)) return makeGroundMiss(ctx, start);
-  let directHitT: number | null = null;
-  if (cPrev <= 0) {
-    tPrev = 0;
-  } else {
-    let hitBracket = false;
-    for (let iter = 0; iter < MAX_STEPS && t < maxDistM; iter++) {
-      const rayH = start.h + dh * t;
-      if (dh > 0 && rayH > ctx.maxPossibleHeightM) return makeGroundMiss(ctx, start);
-
-      let dt = cPrev * invRate;
-      if (dt > GROUND_MAX_STEP_M) dt = GROUND_MAX_STEP_M;
-
-      let tNext = t + dt;
-      if (tNext <= t) {
-        if (cPrev <= HIT_EPS_M) {
-          directHitT = t;
+        if (!Number.isFinite(cNext)) return makeGroundMiss(ctx, start);
+        if (cNext <= 0) {
+          tPrev = t;
+          t = tNext;
           hitBracket = true;
           break;
         }
-        const minStep = Math.max(t * 1e-12, 1e-9);
-        tNext = t + minStep;
-        if (tNext <= t) break;
-      }
-      if (tNext > maxDistM) tNext = maxDistM;
-
-      const cNext = groundClearanceAtT(
-        ctx,
-        start,
-        ds,
-        du,
-        dh,
-        tNext,
-        hoistedBaseEval,
-        hoistedCarveSet,
-      );
-      if (!Number.isFinite(cNext)) return makeGroundMiss(ctx, start);
-      if (cNext <= 0) {
+        if (cNext <= HIT_EPS_M && cNext <= cPrev) {
+          directHitT = tNext;
+          hitBracket = true;
+          break;
+        }
         tPrev = t;
         t = tNext;
-        hitBracket = true;
-        break;
+        cPrev = cNext;
       }
-      if (cNext <= HIT_EPS_M && cNext <= cPrev) {
-        directHitT = tNext;
-        hitBracket = true;
-        break;
-      }
-      tPrev = t;
-      t = tNext;
-      cPrev = cNext;
+
+      if (!hitBracket) return makeGroundMiss(ctx, start);
     }
 
-    if (!hitBracket) return makeGroundMiss(ctx, start);
-  }
-
-  let tHit: number;
-  if (directHitT !== null) {
-    tHit = directHitT;
-  } else {
-    let lo = tPrev;
-    let hi = t;
-    for (let i = 0; i < GROUND_BISECT_ITERS; i++) {
-      const mid = (lo + hi) * 0.5;
-      if (groundClearanceAtT(ctx, start, ds, du, dh, mid, hoistedBaseEval, hoistedCarveSet) > 0) {
-        lo = mid;
-      } else {
-        hi = mid;
-      }
-    }
-    tHit = hi;
-  }
-
-  const pos = posAt(start, ds, du, dh, tHit, ctx.tilesAround0);
-  return {
-    hit: true,
-    pos,
-    distM: tHit,
-    material: evalMaterialFast(ctx, pos.ts0, pos.s, pos.u),
-  };
-}
-
-function slabRange(
-  origin: number,
-  dir: number,
-  minB: number,
-  maxB: number,
-  tLo: number,
-  tHi: number,
-): [number, number] | null {
-  if (Math.abs(dir) <= 1e-12) {
-    return origin >= minB && origin <= maxB ? [tLo, tHi] : null;
-  }
-  const inv = 1 / dir;
-  let t0 = (minB - origin) * inv;
-  let t1 = (maxB - origin) * inv;
-  if (!Number.isFinite(t0) || !Number.isFinite(t1)) return null;
-  if (t0 > t1) {
-    const tmp = t0;
-    t0 = t1;
-    t1 = tmp;
-  }
-  const lo = Math.max(t0, tLo);
-  const hi = Math.min(t1, tHi);
-  return lo <= hi ? [lo, hi] : null;
-}
-
-function editedRayIntervals(
-  ctx: RingContext,
-  start: RingPos,
-  ds: number,
-  du: number,
-  dh: number,
-  maxDistM: number,
-  edited: readonly VolumeChunkKey[],
-): [number, number][] {
-  const circ = ctx.spec.circumferenceM;
-  const raw: [number, number][] = [];
-  const half = VOLUME_CHUNK_SPAN_M * 0.5 + AABB_PAD_M;
-  for (let i = 0; i < edited.length; i++) {
-    const key = edited[i] as VolumeChunkKey;
-    chunkOriginS(key.cs, originScratch);
-    const chunkRef: RingPos = {
-      ts0: originScratch[0],
-      s: originScratch[1] + VOLUME_CHUNK_SPAN_M * 0.5,
-      u: (key.cu + 0.5) * VOLUME_CHUNK_SPAN_M,
-      h: (key.ch + 0.5) * VOLUME_CHUNK_SPAN_M,
-    };
-    const relS = deltaPosS(start, chunkRef, circ);
-    const rx = slabRange(0, ds, relS - half, relS + half, 0, maxDistM);
-    if (!rx) continue;
-    const ry = slabRange(start.u, du, chunkRef.u - half, chunkRef.u + half, rx[0], rx[1]);
-    if (!ry) continue;
-    const rz = slabRange(start.h, dh, chunkRef.h - half, chunkRef.h + half, ry[0], ry[1]);
-    if (!rz) continue;
-    raw.push(rz);
-  }
-  if (raw.length <= 1) return raw;
-  raw.sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [raw[0] as [number, number]];
-  for (let i = 1; i < raw.length; i++) {
-    const cur = raw[i] as [number, number];
-    const prev = merged[merged.length - 1] as [number, number];
-    if (cur[0] <= prev[1]) {
-      prev[1] = Math.max(prev[1], cur[1]);
+    let tHit: number;
+    if (directHitT !== null) {
+      tHit = directHitT;
     } else {
-      merged.push(cur);
+      let lo = tPrev;
+      let hi = t;
+      for (let i = 0; i < GROUND_BISECT_ITERS; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (groundClearanceAtT(ctx, start, ds, du, dh, mid, hoistedBaseEval, hoistedCarveSet) > 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      tHit = hi;
     }
+
+    const pos = posAt(start, ds, du, dh, tHit, ctx.tilesAround0);
+    return {
+      hit: true,
+      pos,
+      distM: tHit,
+      material: evalMaterialFast(ctx, pos.ts0, pos.s, pos.u),
+    };
+  } finally {
+    clearCarveSet(rayCarveSet);
   }
-  return merged;
 }
 
 /**

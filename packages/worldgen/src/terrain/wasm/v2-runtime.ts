@@ -71,7 +71,7 @@ interface TerrainV2Runtime {
   readonly terrSinIn: Float64Array;
   readonly terrSinOut: Float64Array;
   readonly outBaseH: Float64Array;
-  lastCtx: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -126,7 +126,7 @@ function getRuntime(): TerrainV2Runtime | null {
       terrSinIn: new Float64Array(45369),
       terrSinOut: new Float64Array(45369),
       outBaseH: new Float64Array(buffer, 24576, TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
-      lastCtx: null,
+      lastCtxRef: null,
     };
     return runtime;
   } catch {
@@ -141,8 +141,8 @@ export function isTerrainV2WasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: TerrainV2Runtime, ctx: RingContext): boolean {
-  if (rt.lastCtx === ctx) return true;
-  rt.lastCtx = null;
+  if (rt.lastCtxRef?.deref() === ctx) return true;
+  rt.lastCtxRef = null;
   const styleCount = validateAndWriteRingTables(
     ctx,
     rt.octH0Builder,
@@ -157,7 +157,7 @@ function ensureRingTables(rt: TerrainV2Runtime, ctx: RingContext): boolean {
   const { hx, hy } = v2WarpStartH0(ctx);
   rt.octH0Fbm[14] = hx;
   rt.octH0Fbm[15] = hy;
-  rt.lastCtx = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 
@@ -299,7 +299,7 @@ export function fillTileBaseHeightsV2Wasm(
       );
     }
   } catch {
-    rt.lastCtx = null;
+    rt.lastCtxRef = null;
     return null;
   }
 

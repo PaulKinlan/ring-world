@@ -33,7 +33,7 @@ import {
   type ProvinceLatticeBounds,
   provinceLatticeBoundsInto,
 } from '../network/tree.ts';
-import { createPointBlockCache, POINT_BLOCK_M } from './point-cache.ts';
+import { clearCarveSet, createPointBlockCache, POINT_BLOCK_M } from './point-cache.ts';
 import {
   bankPlateauM,
   gatherRadiusM,
@@ -958,7 +958,7 @@ function lakeNearEdge(p: ProvinceCarve, i0: number, j0: number): number {
 
 // ---- single places: a 4x4 (16-slot) cache of 64 m blocks, preventing seam thrash ------
 
-const pointBlockCache = createPointBlockCache(createCarveSet, gatherRegion);
+const pointBlockCache = createPointBlockCache(createCarveSet, gatherRegion, clearCarveSet);
 
 /** Carved ground at a normalised place (`ts0` whole tile, `0 <= s < 64`). */
 export function carvePoint(

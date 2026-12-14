@@ -25,6 +25,7 @@ import {
   groundAndWaterAt,
   octavesForLevel,
 } from '../terrain/layers.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { weatherInto } from '../weather/field.ts';
 import { createWeatherSample } from '../weather/types.ts';
@@ -187,25 +188,29 @@ export function telescopeView(
       ) {
         const uMin = Math.max(-ctx.halfWidthM, u0 - step);
         const uMax = Math.min(ctx.halfWidthM, u0 + (N + 1) * step);
-        gatherRegion(ctx, centreAbs, halfS, uMin, uMax, viewCarveSet);
-        for (let r = 0; r < W; r++) {
-          const row = r * W;
-          if ((rowValid[r] as number) === 0) {
-            borderWater.fill(0, row, row + W);
-            continue;
+        try {
+          gatherRegion(ctx, centreAbs, halfS, uMin, uMax, viewCarveSet);
+          for (let r = 0; r < W; r++) {
+            const row = r * W;
+            if ((rowValid[r] as number) === 0) {
+              borderWater.fill(0, row, row + W);
+              continue;
+            }
+            const uc = rowU[r] as number;
+            for (let c = 0; c < W; c++) {
+              border[row + c] = carveInSet(
+                viewCarveSet,
+                colSAbs[c] as number,
+                uc,
+                border[row + c] as number,
+                true,
+                waterInfo,
+              );
+              borderWater[row + c] = waterInfo.kind;
+            }
           }
-          const uc = rowU[r] as number;
-          for (let c = 0; c < W; c++) {
-            border[row + c] = carveInSet(
-              viewCarveSet,
-              colSAbs[c] as number,
-              uc,
-              border[row + c] as number,
-              true,
-              waterInfo,
-            );
-            borderWater[row + c] = waterInfo.kind;
-          }
+        } finally {
+          clearCarveSet(viewCarveSet);
         }
         borderReady = true;
       }
