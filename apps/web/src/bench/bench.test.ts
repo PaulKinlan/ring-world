@@ -16,6 +16,39 @@ const ctx: ObsContext = {
   session: 's1',
 };
 
+it('reports the first Great Ring weather plan separately from repeat plans', async () => {
+  const createEnv = vi.fn(() => ({}));
+  let calls = 0;
+  const plan = vi.fn((_input: unknown) => ({
+    computeTimeMs: calls++ === 0 ? 110 : 2,
+    sampleCount: 62,
+    options: [{ verifiedCoverage: 'sampled-coarse', forecastStatus: 'beyond-horizon' }],
+  }));
+  vi.doMock('../ring-atlas/journey-planner.ts', () => ({
+    createDefaultJourneyEnvironment: createEnv,
+    planJourney: plan,
+    MAX_TOTAL_PLAN_SAMPLES: 100,
+  }));
+  const { measureGreatJourney } = await import('./great-journey.ts');
+  vi.doUnmock('../ring-atlas/journey-planner.ts');
+  const collector = new BenchCollector();
+  collector.write(measureGreatJourney(), ctx);
+  const { threads } = collector.summary({
+    scene: 'great-journey',
+    address: '/r/ring-great',
+    quality: 'low',
+    durationS: 1,
+    elapsedMs: 1000,
+  });
+  expect(createEnv).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ ringClass: 'great' }),
+    ['weather'],
+  );
+  expect(plan.mock.calls.every(([input]) => input === plan.mock.calls[0]?.[0])).toBe(true);
+  expect(threads['journey.cold']).toMatchObject({ count: 1, p95: 110 });
+  expect(threads['journey.warm']).toMatchObject({ count: 20, p95: 2 });
+});
+
 describe('BenchCollector', () => {
   it('merges window histograms conservatively (worst-window p95/p99/max) and captures spans/counts/errors', () => {
     const c = new BenchCollector();

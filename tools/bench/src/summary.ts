@@ -60,6 +60,8 @@ function isFiniteHist(h: unknown): h is HistSummary {
 function isThreadMetricName(metric: string): boolean {
   return (
     metric === 'ui.update' ||
+    metric === 'journey.cold' ||
+    metric === 'journey.warm' ||
     metric === 'render.interval' ||
     metric.endsWith('.frame') ||
     metric.endsWith('.tick') ||
