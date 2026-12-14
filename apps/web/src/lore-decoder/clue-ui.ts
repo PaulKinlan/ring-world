@@ -220,8 +220,13 @@ interface LoreClueUiHandlers {
   readonly onDismiss: () => void;
 }
 
+interface LoreClueRenderOptions {
+  /** Replaces the card's eyebrow line (used by the three-site expedition card, #5985). */
+  readonly eyebrow?: string;
+}
+
 interface LoreClueUiHandle {
-  render(clue: LoreJourneyClueSummary, canWaypoint: boolean): void;
+  render(clue: LoreJourneyClueSummary, canWaypoint: boolean, opts?: LoreClueRenderOptions): void;
   hide(): void;
   readonly visible: boolean;
   remove(): void;
@@ -306,6 +311,7 @@ function makeButton(
 export function mountLoreClueUi(
   doc: Document | undefined,
   handlers: LoreClueUiHandlers,
+  ariaLabel = 'Builder journey clue',
 ): LoreClueUiHandle {
   let rootEl: HTMLElement | null = null;
   let styleHeld = false;
@@ -320,7 +326,7 @@ export function mountLoreClueUi(
       const aside = doc.createElement('aside');
       aside.className = LORE_CLUE_HOST_CLASS;
       aside.setAttribute?.('role', 'region');
-      aside.setAttribute?.('aria-label', 'Builder journey clue');
+      aside.setAttribute?.('aria-label', ariaLabel);
       aside.hidden = true;
       aside.addEventListener?.('keydown', (ev: Event) => {
         const ke = ev as KeyboardEvent;
@@ -339,7 +345,7 @@ export function mountLoreClueUi(
     get visible() {
       return visible;
     },
-    render(clue, canWaypoint) {
+    render(clue, canWaypoint, opts) {
       const root = ensureRoot();
       if (!root || !doc) return;
       clearChildren(root);
@@ -350,11 +356,12 @@ export function mountLoreClueUi(
       const eyebrow = doc.createElement('p');
       eyebrow.className = 'aw-lore-clue-eyebrow';
       eyebrow.textContent =
-        clue.status === 'discovered'
+        opts?.eyebrow ??
+        (clue.status === 'discovered'
           ? 'Builder journey · destination reached'
           : clue.journalRecorded
             ? 'Builder clue · saved in journal'
-            : 'Builder inscription clue';
+            : 'Builder inscription clue');
 
       const closeBtn = makeButton(
         doc,

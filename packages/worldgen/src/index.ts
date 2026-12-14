@@ -17,6 +17,7 @@ export * from './life/edibility/public.ts';
 export * from './life/placement/public.ts';
 export * from './life/shapes/public.ts';
 export * from './life/tree-of-life/public.ts';
+export * from './lore/expedition/public.ts';
 export * from './lore/public.ts';
 export * from './models/public.ts';
 export * from './overview/plants/public.ts';
