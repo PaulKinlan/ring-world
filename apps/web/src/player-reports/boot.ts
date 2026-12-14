@@ -1,9 +1,10 @@
 // Wires the report panel into a running page on /w/<ring> shared worlds (task
 // launch-player-reports, #5898). Listens to the events the shared-edits and echo-stones
 // features already dispatch, so it adds no work to the frame loop and no network until a
-// player actually sends a report. It stores nothing in the browser.
+// player actually sends a report. Only accepted target keys are saved locally.
 import { ringKey as specRingKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { hideReported, isReported } from '../echo-stones/report-visibility.ts';
 import { SHARED_EDITS_DELTA_EVENT, SHARED_EDITS_STATUS_EVENT } from '../shared-edits/types.ts';
 import {
   isValidTarget,
@@ -51,10 +52,15 @@ export function attachPlayerReports(
     }
   };
 
+  const visible = (t: ReportTarget) => !isReported(t.kind, t.ringKey, t.targetId);
   const panel = mountReportPanel({
     doc,
-    candidates: () => candidates.list(ringName),
-    send: (target, reason, note) => sendReport(target, reason, note, fetchFn),
+    candidates: () => candidates.list(ringName).filter(visible),
+    send: async (target, reason, note) => {
+      const result = await sendReport(target, reason, note, fetchFn);
+      if (result.ok) hideReported(target);
+      return result;
+    },
   });
 
   const onDelta = (ev: Event) => candidates.onSharedEditDelta((ev as CustomEvent).detail);
@@ -65,7 +71,7 @@ export function attachPlayerReports(
   const onEcho = (ev: Event) => candidates.onEchoStones((ev as CustomEvent).detail, echoRingKey());
   const onOpen = (ev: Event) => {
     const t = (ev as CustomEvent<ReportTarget | undefined>).detail;
-    panel.open(isValidTarget(t) ? t : undefined);
+    panel.open(isValidTarget(t) && visible(t) ? t : undefined);
   };
   doc.addEventListener(SHARED_EDITS_DELTA_EVENT, onDelta);
   doc.addEventListener(SHARED_EDITS_STATUS_EVENT, onStatus);
