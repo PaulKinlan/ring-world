@@ -51,5 +51,5 @@
 - `pnpm --filter @arcward/worldgen typecheck`: passed (`0` errors).
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/terrain/ground.test.ts src/terrain/ground-sweep-cache.test.ts src/terrain/guards.test.ts src/terrain/wasm-scalar.test.ts`: `4/4` files, `24/24` tests passed (`wasm-scalar.test.ts`: `heightAt=2.631 us, sweepCapsule=0.125 ms, raycastGround=0.988 ms`).
 - `pnpm --filter @arcward/worldgen test:node`: `170 passed | 1 skipped (171)` test files, `940 passed | 1 skipped (941)` tests in `44.24s` (skipped: unrelated `src/overview/picture.test.ts`).
-- Stage 1 full off-GPU strict `pnpm check --strict --browser=none` receipt recorded on the pushed PR head comment.
-- **Pending Stage 2 strict Metal 3 browser check (`[chromium-slot]`):** full `pnpm check --strict` browser verification deferred until a Metal 3 slot is granted; PR stays Draft until Stage 2 passes.
+- Stage 1 full off-GPU strict `pnpm check --strict --browser=none` passed on pre-merge head `bc61632ff` in `89 s` (`14/14` uncached Turbo tasks, `repo checks` `23/23`, `bundle-budget: passed`).
+- Stage 2 strict Metal 3 browser verification (`pnpm check --strict`) runs on the final merged PR head under `[chromium-slot]`; exact-head receipt recorded on PR #6127.
