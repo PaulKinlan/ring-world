@@ -9,7 +9,7 @@ import {
 } from '../save-registry/index.ts';
 import type { JourneyFailureDetail, JourneyScenarioId, JourneyStepTrace } from './types.ts';
 
-export interface IsolatedStorage extends Storage {
+interface IsolatedStorage extends Storage {
   readonly map: Map<string, string>;
   writes: number;
   snapshot(): string;
@@ -47,7 +47,7 @@ export function createIsolatedStorage(initial: Record<string, string> = {}): Iso
   return store;
 }
 
-export interface StorageFaultHandle {
+interface StorageFaultHandle {
   clearFault(): void;
 }
 
@@ -117,7 +117,7 @@ export function createTwoStoreSaveWorld(initial: Record<string, string> = {}): {
   return { local, registry };
 }
 
-export class FakeDomElement {
+class FakeDomElement {
   readonly tagName: string;
   id = '';
   className = '';
@@ -318,7 +318,7 @@ export class FakeDomDocument extends EventTarget {
   }
 }
 
-export interface TestAppHarness {
+interface TestAppHarness {
   readonly app: App;
   setRing(spec: RingSpec, pos: RingPos): void;
   setPos(pos: RingPos, timeS?: number): void;
@@ -422,7 +422,7 @@ export class JourneyAssertionError extends Error {
   }
 }
 
-export function failJourney(
+function failJourney(
   scenario: JourneyScenarioId,
   lastCompletedStep: string,
   seed: string,

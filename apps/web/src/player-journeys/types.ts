@@ -12,9 +12,9 @@ export type JourneyScenarioId =
   | 'reconnect'
   | 'journal';
 
-export type JourneyStatus = 'pass' | 'fail' | 'blocked' | 'unsupported';
+type JourneyStatus = 'pass' | 'fail' | 'blocked' | 'unsupported';
 
-export type JourneyLayer = 'node' | 'browser';
+type JourneyLayer = 'node' | 'browser';
 
 export type JourneyMatrixSubset = 'smoke' | 'full' | 'fault-repro';
 
