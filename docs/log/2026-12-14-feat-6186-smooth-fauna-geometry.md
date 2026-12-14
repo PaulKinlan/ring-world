@@ -35,7 +35,8 @@ Command:
 Command:
 `pnpm --filter @arcward/render exec vitest run src/fauna/modular/assemble.test.ts src/fauna/fauna.test.ts src/fauna/modular-atlas.test.ts src/fauna/pass.test.ts`
 
-- 4 test files, 27 tests passed (592ms)
-- 50-species LOD tri ranges: `LOD0=[2030..2214]` (was `[1630..1926]`), `LOD1=[380..514]`, `LOD2=[144..156]`
-- 3-LOD species compile timing: `best=0.663 ms` (`norm=0.663 ms`, `factor=1.00`, real budget `1.2 ms`)
+- 4 test files, 27 tests passed (513ms)
+- `@arcward/web` `src/fauna/modular-worldgen-integration.test.ts`: 2/2 passed (6.13s)
+- 50-species LOD tri ranges: `LOD0=[2030..2214]` (was `[1630..1926]`), `LOD1=[380..476]`, `LOD2=[144..156]`
+- 3-LOD species compile timing: `best=0.676 ms` (`norm=0.676 ms`, `factor=1.00`, real budget `1.2 ms`)
 - Stage 1 `--browser=none` and Stage 2 `--strict` results pending below.

@@ -118,7 +118,7 @@ function estimateAppendageTris(
       tris += pairs * 2 * (4 * Math.max(2, spec.wingChordSegs - 1) * fSt);
     } else {
       const legCtrl = spec.lod === 2 ? 2 : spec.lod === 1 ? 3 : 4;
-      const legDome = spec.lod < 2 ? 1 : 0;
+      const legDome = spec.lod === 0 ? 1 : 0;
       const perLeg = 2 * spec.limbSides * ((legCtrl - 1) * spec.limbSubdiv + 1 + legDome);
       const hoverEmissive = limbTopology.legStance === 'hover-strut' && spec.lod === 0 ? 48 : 0;
       tris += pairs * 2 * (perLeg + hoverEmissive);
@@ -275,7 +275,7 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
   }
 
   if (lod === 1) {
-    const base = {
+    let base = {
       lod,
       tailSides: 5,
       tailSubdiv: 1,
@@ -298,7 +298,17 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
       maxBiolumNodes: heavyAppendages || wingOrFin.kind !== 'none' ? 0 : 2,
       includeTailTip: !heavyAppendages && wingOrFin.kind !== 'ring-thruster',
     };
-    const appTris = estimateAppendageTris(genome, base);
+    let appTris = estimateAppendageTris(genome, base);
+    if (appTris > 450) {
+      base = {
+        ...base,
+        includeEyes: false,
+        includeTailTip: false,
+        maxOrnaments: Math.min(1, base.maxOrnaments),
+        maxLimbPairs: Math.min(3, base.maxLimbPairs),
+      };
+      appTris = estimateAppendageTris(genome, base);
+    }
     // Target ~395 tris total (safely centered in [300..550]).
     const wantTorso = clamp(395 - appTris, 60, 320);
     const torsoSubdiv = wantTorso > 180 ? 2 : 1;
