@@ -67,7 +67,17 @@ function openIdbReadonly(
       resolve(res);
     };
     try {
+      let abortedUpgrade = false;
       const req = idb.open(name);
+      req.onupgradeneeded = () => {
+        // Read-only probe: back out before IndexedDB commits an empty v1 schema that blocks the owner store.
+        abortedUpgrade = true;
+        try {
+          req.transaction?.abort();
+        } catch {
+          // Already aborted.
+        }
+      };
       req.onsuccess = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(expectedStore)) {
@@ -77,7 +87,14 @@ function openIdbReadonly(
         }
         finish({ db });
       };
-      req.onerror = () => finish({ db: null, error: `${name} IndexedDB unavailable` });
+      req.onerror = (ev) => {
+        if (abortedUpgrade) {
+          ev?.preventDefault?.();
+          finish({ db: null });
+          return;
+        }
+        finish({ db: null, error: `${name} IndexedDB unavailable` });
+      };
       req.onblocked = () => finish({ db: null, error: `${name} IndexedDB blocked` });
     } catch {
       finish({ db: null, error: `${name} IndexedDB blocked by storage policy` });
