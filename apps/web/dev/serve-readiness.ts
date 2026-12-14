@@ -3,12 +3,12 @@
 // inside the setup deadline and stops immediately if the worker exits early or returns hard errors.
 
 export const DEFAULT_ROUTE_ATTEMPT_TIMEOUT_MS = 10_000;
-export const DEFAULT_LOOPBACK_RETRY_DELAY_MS = 50;
-export const DEFAULT_LOOPBACK_MAX_ATTEMPTS = 4;
-export const DEFAULT_COLLECTOR_READY_TOTAL_TIMEOUT_MS = 165_000;
-export const DEFAULT_COLLECTOR_READY_ATTEMPT_TIMEOUT_MS = 45_000;
-export const DEFAULT_COLLECTOR_READY_RETRY_DELAY_MS = 150;
-export const DEFAULT_COLLECTOR_READY_MAX_RETRY_DELAY_MS = 2_000;
+const DEFAULT_LOOPBACK_RETRY_DELAY_MS = 50;
+const DEFAULT_LOOPBACK_MAX_ATTEMPTS = 4;
+const DEFAULT_COLLECTOR_READY_TOTAL_TIMEOUT_MS = 165_000;
+const DEFAULT_COLLECTOR_READY_ATTEMPT_TIMEOUT_MS = 45_000;
+const DEFAULT_COLLECTOR_READY_RETRY_DELAY_MS = 150;
+const DEFAULT_COLLECTOR_READY_MAX_RETRY_DELAY_MS = 2_000;
 
 const TRANSIENT_LOOPBACK_CODES = new Set([
   'ETIMEDOUT',
@@ -25,7 +25,7 @@ const TRANSIENT_LOOPBACK_RE =
 const TRANSIENT_COLLECTOR_STATUSES = new Set([502, 503, 504]);
 
 /** True when `err` (or its `.cause` chain) is a transient loopback socket error or `TimeoutError`. */
-export function isTransientLoopbackError(err: unknown): boolean {
+function isTransientLoopbackError(err: unknown): boolean {
   const seen = new Set<unknown>();
   let cur: unknown = err;
   for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
@@ -40,7 +40,7 @@ export function isTransientLoopbackError(err: unknown): boolean {
   return false;
 }
 
-export interface LoopbackFetchOptions {
+interface LoopbackFetchOptions {
   readonly fetchFn?: typeof fetch;
   readonly maxAttempts?: number;
   readonly retryDelayMs?: number;
@@ -126,7 +126,7 @@ export async function fetchLoopback(
   throw lastErr ?? new Error(`fetchLoopback timed out after ${totalTimeoutMs} ms for ${url}`);
 }
 
-export interface CollectorReadyOptions {
+interface CollectorReadyOptions {
   readonly fetchFn?: typeof fetch;
   readonly totalTimeoutMs?: number;
   readonly attemptTimeoutMs?: number;
