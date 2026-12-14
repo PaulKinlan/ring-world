@@ -9,6 +9,7 @@ import {
   type ChromeCapsTriggerHandle,
 } from '../chrome-caps/ui-triggers.ts';
 import { addressFromView } from '../world.ts';
+import { EXPEDITION_JOURNAL_BASE_CSS } from './journal-css.ts';
 import { createJournalLiveEventTracker, JOURNAL_LIVE_EVENTS } from './live-hooks.ts';
 import {
   createEmptyExpeditionRecord,
@@ -32,8 +33,6 @@ import {
   type JournalFilterMode,
   loadJournalStore,
   MAX_JOURNAL_ENTRIES,
-  mergeExpeditionRecords,
-  mergeJournalEntries,
   resolveExpeditionJournalOrigin,
   resolveJournalGeneratorId,
   resolveJournalHabitatClass,
@@ -44,6 +43,12 @@ import {
   shouldIgnoreExpeditionJournalHotkey,
   stepExpeditionRecord,
 } from './model.ts';
+import {
+  downloadJournalMarkdown,
+  mergeStorePreservingUnsaved,
+  SAVE_WARNING_TEXT,
+  syncSaveWarningUi,
+} from './save-warning.ts';
 
 const STYLE_ID = 'aw-expedition-journal-style';
 const DIALOG_ID = 'aw-expedition-journal-dialog';
@@ -53,367 +58,7 @@ const COPY_FEEDBACK_MS = 2600;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-export const EXPEDITION_JOURNAL_CSS = `
-.aw-ej-host {
-  position: fixed;
-  left: 14px;
-  top: 326px;
-  z-index: 15; /* HUD ladder: resting launcher (#4734) */
-  font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
-  color: #edf6ff;
-  pointer-events: auto;
-}
-.aw-ej-trigger {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(180, 224, 255, 0.42);
-  background: rgba(10, 16, 24, 0.9);
-  color: #edf6ff;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  backdrop-filter: blur(8px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
-}
-.aw-ej-trigger:hover,
-.aw-ej-trigger:focus-visible {
-  background: rgba(24, 38, 56, 0.96);
-  outline: 2px solid #8cd2ff;
-  outline-offset: 2px;
-}
-dialog.aw-ej-dialog {
-  box-sizing: border-box;
-  width: min(468px, calc(100vw - 24px));
-  max-height: min(84dvh, calc(100dvh - 36px));
-  margin: auto;
-  padding: 14px 16px;
-  border-radius: 14px;
-  border: 1px solid rgba(180, 224, 255, 0.36);
-  background: #0a1018;
-  color: #edf6ff;
-  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.68);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  font: 500 12px/1.4 system-ui, -apple-system, sans-serif;
-}
-dialog.aw-ej-dialog::backdrop {
-  background: rgba(4, 8, 14, 0.68);
-}
-.aw-ej-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.aw-ej-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  color: #edf6ff;
-  overflow-wrap: anywhere;
-}
-.aw-ej-close {
-  appearance: none;
-  padding: 4px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(180, 224, 255, 0.34);
-  background: #182436;
-  color: #edf6ff;
-  font: inherit;
-  cursor: pointer;
-}
-.aw-ej-close:hover,
-.aw-ej-close:focus-visible {
-  background: #253852;
-  outline: 2px solid #8cd2ff;
-  outline-offset: 1px;
-}
-.aw-ej-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.aw-ej-stat {
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(180, 224, 255, 0.2);
-  background: #121c2a;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.aw-ej-stat[hidden] {
-  display: none;
-}
-.aw-ej-stat-k {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #9fd0ff;
-}
-.aw-ej-stat-v {
-  font-size: 14px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: #edf6ff;
-}
-.aw-ej-section-title {
-  margin: 0 0 6px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #9fd0ff;
-}
-.aw-ej-list {
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.aw-ej-milestone {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(180, 224, 255, 0.16);
-  background: #121c2a;
-}
-.aw-ej-ms-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.aw-ej-ms-name {
-  font-weight: 600;
-  color: #edf6ff;
-}
-.aw-ej-ms-desc {
-  font-size: 11px;
-  color: #c4dcf2;
-}
-.aw-ej-badge {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  background: #1c2a3a;
-  color: #d8e6f5;
-}
-.aw-ej-badge--on {
-  background: #7be0c3;
-  color: #071620;
-}
-.aw-ej-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.aw-ej-ai-summary {
-  margin-top: 10px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(123, 224, 195, 0.42);
-  background: rgba(16, 40, 48, 0.88);
-  color: #edf6ff;
-}
-.aw-ej-ai-summary[hidden] {
-  display: none;
-}
-.aw-ej-ai-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.aw-ej-ai-body {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: #dff5ee;
-}
-.aw-ej-primary {
-  appearance: none;
-  padding: 7px 14px;
-  border-radius: 999px;
-  border: 1px solid #7be0c3;
-  background: #7be0c3;
-  color: #071620;
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-.aw-ej-primary:hover,
-.aw-ej-primary:focus-visible {
-  background: #9ef0d8;
-  outline: 2px solid #edf6ff;
-  outline-offset: 2px;
-}
-.aw-ej-secondary {
-  appearance: none;
-  padding: 7px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(180, 224, 255, 0.34);
-  background: #182436;
-  color: #edf6ff;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.aw-ej-secondary:hover,
-.aw-ej-secondary:focus-visible {
-  background: #253852;
-  outline: 2px solid #8cd2ff;
-  outline-offset: 2px;
-}
-dialog.aw-ej-dialog button.aw-ej-copy-log-btn {
-  appearance: none;
-  padding: 7px 12px;
-  border-radius: 999px;
-  border: 1px solid #38bdf8;
-  background: #075985;
-  color: #f8fafc;
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover,
-dialog.aw-ej-dialog button.aw-ej-copy-log-btn:focus-visible {
-  background: #0369a1;
-  outline: 2px solid #8cd2ff;
-  outline-offset: 2px;
-}
-.aw-ej-stamp-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.aw-ej-stamp-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid rgba(180, 224, 255, 0.28);
-  background: #162435;
-  color: #d8e6f5;
-  font-size: 10px;
-  font-weight: 700;
-}
-.aw-ej-stamp-chip--gen {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #9fd0ff;
-}
-.aw-ej-stamp-chip--strip {
-  color: #9ef0d8;
-}
-.aw-ej-stamp-chip[hidden] {
-  display: none;
-}
-.aw-ej-entry-form {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-dialog.aw-ej-dialog input.aw-ej-note-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(180, 224, 255, 0.34);
-  background: #121c2a;
-  color: #edf6ff;
-  font: inherit;
-}
-dialog.aw-ej-dialog input.aw-ej-note-input::placeholder {
-  color: #9fb8d4;
-}
-dialog.aw-ej-dialog input.aw-ej-note-input:focus-visible {
-  outline: 2px solid #8cd2ff;
-  outline-offset: 1px;
-}
-dialog.aw-ej-dialog button.aw-ej-log-btn {
-  appearance: none;
-  flex: none;
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid #7be0c3;
-  background: #7be0c3;
-  color: #071620;
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-dialog.aw-ej-dialog button.aw-ej-log-btn:hover,
-dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible {
-  background: #9ef0d8;
-  outline: 2px solid #edf6ff;
-  outline-offset: 1px;
-}
-.aw-ej-search-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-dialog.aw-ej-dialog input.aw-ej-search-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(180, 224, 255, 0.34);
-  background: #121c2a;
-  color: #edf6ff;
-  font: inherit;
-  font-size: 11px;
-}
-dialog.aw-ej-dialog input.aw-ej-search-input::placeholder {
-  color: #9fb8d4;
-}
-dialog.aw-ej-dialog input.aw-ej-search-input:focus-visible {
-  outline: 2px solid #8cd2ff;
-  outline-offset: 1px;
-}
-dialog.aw-ej-dialog button.aw-ej-search-clear {
-  appearance: none;
-  flex: none;
-  padding: 5px 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(180, 224, 255, 0.34);
-  background: #182436;
-  color: #edf6ff;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-dialog.aw-ej-dialog button.aw-ej-search-clear[hidden] {
-  display: none;
-}
-dialog.aw-ej-dialog button.aw-ej-search-clear:hover,
-dialog.aw-ej-dialog button.aw-ej-search-clear:focus-visible {
-  background: #253852;
-  outline: 2px solid #8cd2ff;
-  outline-offset: 1px;
-}
+export const EXPEDITION_JOURNAL_CSS = `${EXPEDITION_JOURNAL_BASE_CSS}
 .aw-ej-filter-row {
   display: flex;
   flex-wrap: wrap;
@@ -555,6 +200,9 @@ dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
   font-size: 11px;
   color: #c4dcf2;
   overflow-wrap: anywhere;
+}
+.aw-ej-status[data-save-warning="true"] {
+  color: #f6c978;
 }
 html.aw-clean .aw-ej-host,
 body.aw-clean .aw-ej-host,
@@ -889,6 +537,7 @@ interface JournalDom {
   readonly entryListEl: HTMLElement;
   readonly entryEmptyEl: HTMLElement;
   readonly copyLogBtn: HTMLButtonElement;
+  readonly exportBtn: HTMLButtonElement;
   readonly actionsEl: HTMLElement;
   readonly milestoneBadges: Map<ExpeditionMilestoneId, HTMLElement>;
   readonly statusEl: HTMLElement;
@@ -903,6 +552,7 @@ function mountJournalDom(
     onClose: () => void;
     onCopy: () => void;
     onCopyMarkdownLog: () => void;
+    onExport: () => void;
     onReset: () => void;
     onAddEntry: (note: string) => void;
     onSearchChange: (query: string) => void;
@@ -1187,6 +837,15 @@ function mountJournalDom(
     copyLogBtn.addEventListener('click', handlers.onCopyMarkdownLog);
     removers.push(() => copyLogBtn.removeEventListener('click', handlers.onCopyMarkdownLog));
 
+    const exportBtn = doc.createElement('button') as HTMLButtonElement;
+    exportBtn.type = 'button';
+    exportBtn.className = 'aw-ej-secondary';
+    exportBtn.dataset.action = 'export-journal-fallback';
+    exportBtn.textContent = 'Export Log';
+    exportBtn.hidden = true;
+    exportBtn.addEventListener('click', handlers.onExport);
+    removers.push(() => exportBtn.removeEventListener('click', handlers.onExport));
+
     const copyBtn = doc.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'aw-ej-primary';
@@ -1196,6 +855,7 @@ function mountJournalDom(
     removers.push(() => copyBtn.removeEventListener('click', handlers.onCopy));
 
     actions.appendChild(resetBtn);
+    actions.appendChild(exportBtn);
     actions.appendChild(copyLogBtn);
     actions.appendChild(copyBtn);
     dialog.appendChild(actions);
@@ -1258,6 +918,7 @@ function mountJournalDom(
       entryListEl,
       entryEmptyEl,
       copyLogBtn,
+      exportBtn,
       actionsEl: actions,
       milestoneBadges,
       statusEl,
@@ -1317,6 +978,7 @@ export function attachExpeditionJournal(
   let prevPos: RingPos | null = null;
   let prevSampleMs: number | null = null;
   let dirty = false;
+  let saveFailed = false;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   const liveEventTracker = createJournalLiveEventTracker();
@@ -1329,9 +991,16 @@ export function attachExpeditionJournal(
       saveTimer = null;
     }
     if (!dirty) return;
-    dirty = false;
     store = { v: 1, rings: { ...store.rings, [currentKey]: record }, entries };
-    saveJournalStore(storage, store);
+    if (saveJournalStore(storage, store)) {
+      dirty = false;
+      const recovered = saveFailed;
+      saveFailed = false;
+      if (dom) syncSaveWarningUi(dom.statusEl, dom.exportBtn, false, recovered);
+      return;
+    }
+    saveFailed = true;
+    if (dom) syncSaveWarningUi(dom.statusEl, dom.exportBtn, true, false);
   };
 
   const scheduleSave = (): void => {
@@ -1501,6 +1170,7 @@ export function attachExpeditionJournal(
       badge.className = on ? 'aw-ej-badge aw-ej-badge--on' : 'aw-ej-badge';
     }
     renderEntriesDom();
+    if (saveFailed) syncSaveWarningUi(dom.statusEl, dom.exportBtn, true, false);
   };
 
   const setOpen = (next: boolean): void => {
@@ -1510,6 +1180,7 @@ export function attachExpeditionJournal(
     open = want;
     if (dom) {
       if (open) {
+        if (dirty) flushStorage();
         syncDom();
         if (typeof dom.dialog.showModal === 'function') {
           try {
@@ -1635,7 +1306,7 @@ export function attachExpeditionJournal(
     dirty = true;
     flushStorage();
     syncDom();
-    if (dom) {
+    if (dom && !saveFailed) {
       const stripNote = entry.stripLabel ? ` (${entry.stripLabel})` : '';
       dom.statusEl.textContent = `Logged entry on ${entry.generator}${stripNote}.`;
     }
@@ -1657,7 +1328,7 @@ export function attachExpeditionJournal(
     dirty = true;
     flushStorage();
     syncDom();
-    if (dom) {
+    if (dom && !saveFailed) {
       dom.statusEl.textContent = nextPinned ? 'Entry pinned.' : 'Entry unpinned.';
     }
     emitEvent();
@@ -1672,7 +1343,7 @@ export function attachExpeditionJournal(
     dirty = true;
     flushStorage();
     syncDom();
-    if (dom) dom.statusEl.textContent = 'Entry removed from journal.';
+    if (dom && !saveFailed) dom.statusEl.textContent = 'Entry removed from journal.';
     emitEvent();
     return true;
   };
@@ -1780,6 +1451,27 @@ export function attachExpeditionJournal(
     }
   };
 
+  const exportMarkdownFallback = (): void => {
+    if (stopped) return;
+    const spec = activeSpec ?? app?.spec;
+    const worldName = spec?.name || app?.address?.ring || 'Arcward Ring';
+    const md = formatJournalEntriesMarkdown({
+      entries,
+      filter: 'all',
+      worldName,
+      query: '',
+    });
+    if (downloadJournalMarkdown(doc, win, md)) {
+      if (dom) {
+        dom.statusEl.textContent = saveFailed
+          ? `${SAVE_WARNING_TEXT} Exported Markdown.`
+          : 'Markdown log exported.';
+      }
+      return;
+    }
+    void copyMarkdownLog();
+  };
+
   const resetRecord = (): void => {
     if (stopped) return;
     record = createEmptyExpeditionRecord();
@@ -1788,7 +1480,7 @@ export function attachExpeditionJournal(
     dirty = true;
     flushStorage();
     syncDom();
-    if (dom) dom.statusEl.textContent = 'Logbook reset for this ring.';
+    if (dom && !saveFailed) dom.statusEl.textContent = 'Logbook reset for this ring.';
     emitEvent();
   };
 
@@ -1805,6 +1497,7 @@ export function attachExpeditionJournal(
       onCopyMarkdownLog: () => {
         void copyMarkdownLog();
       },
+      onExport: () => exportMarkdownFallback(),
       onReset: () => resetRecord(),
       onAddEntry: (note) => {
         addEntry(note);
@@ -1871,9 +1564,17 @@ export function attachExpeditionJournal(
           liveEventTracker.reset();
           activeSpec = update.spec;
           currentKey = ringJournalKey(activeSpec);
-          store = loadJournalStore(storage);
-          record = store.rings[currentKey] ?? createEmptyExpeditionRecord();
-          entries = [...mergeJournalEntries(entries, store.entries ?? [])];
+          const merged = mergeStorePreservingUnsaved(
+            loadJournalStore(storage),
+            store,
+            currentKey,
+            createEmptyExpeditionRecord(),
+            entries,
+            dirty,
+          );
+          store = merged.store;
+          record = merged.record;
+          entries = merged.entries;
           prevPos = null;
           prevSampleMs = null;
           syncDom();
@@ -1886,28 +1587,38 @@ export function attachExpeditionJournal(
     if (ev.storageArea != null && storage != null && ev.storageArea !== storage) return;
     if (ev.key !== null && ev.key !== EXPEDITION_JOURNAL_STORAGE_KEY) return;
     const remoteStore = loadJournalStore(storage);
-    const remoteRec = remoteStore.rings[currentKey];
-    let changed = false;
-    if (remoteRec) {
-      record = mergeExpeditionRecords(record, remoteRec);
-      changed = true;
-    }
-    if (remoteStore.entries && remoteStore.entries.length > 0) {
-      entries = [...mergeJournalEntries(entries, remoteStore.entries)];
-      changed = true;
-    }
-    if (changed) {
-      store = { v: 1, rings: { ...remoteStore.rings, [currentKey]: record }, entries };
+    const hasRemoteRing = remoteStore.rings[currentKey] !== undefined;
+    const hasRemoteEntries = (remoteStore.entries?.length ?? 0) > 0;
+    if (hasRemoteRing || hasRemoteEntries) {
+      const merged = mergeStorePreservingUnsaved(
+        remoteStore,
+        store,
+        currentKey,
+        record,
+        entries,
+        dirty,
+      );
+      store = merged.store;
+      record = merged.record;
+      entries = merged.entries;
       syncDom();
       emitEvent();
     }
+    if (dirty) flushStorage();
   };
   win?.addEventListener('storage', onStorage as EventListener);
 
-  const onPageHide = (): void => {
-    if (!stopped) flushStorage();
+  const retryPendingSave = (): void => {
+    if (!stopped && dirty) flushStorage();
   };
-  win?.addEventListener('pagehide', onPageHide);
+  const onVisibilityChange = (): void => {
+    if (doc?.visibilityState === 'hidden' || doc?.visibilityState === 'visible') {
+      retryPendingSave();
+    }
+  };
+  win?.addEventListener('pagehide', retryPendingSave);
+  win?.addEventListener('focus', retryPendingSave);
+  doc?.addEventListener?.('visibilitychange', onVisibilityChange);
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
@@ -1987,7 +1698,9 @@ export function attachExpeditionJournal(
       }
       safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('storage', onStorage as EventListener));
-      safeCall(() => win?.removeEventListener('pagehide', onPageHide));
+      safeCall(() => win?.removeEventListener('pagehide', retryPendingSave));
+      safeCall(() => win?.removeEventListener('focus', retryPendingSave));
+      safeCall(() => doc?.removeEventListener?.('visibilitychange', onVisibilityChange));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       safeCall(() =>
         doc?.removeEventListener?.('arcward:open-expedition-journal', onOpenExpeditionJournal),
