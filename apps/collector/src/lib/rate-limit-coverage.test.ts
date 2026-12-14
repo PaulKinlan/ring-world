@@ -1,7 +1,7 @@
 // Threat Model 40 Rule S2 & #4862 coverage suite:
 // 1. Verifies `wrangler.jsonc` configures matching `ratelimits` bindings across prod + `previews`.
 // 2. Asserts every public write route (`/_/obs`, `/_/reports`, `/_/w/*/ops`, `/_/w/*/edits`,
-//    `/_/w/*/echo-stones`, `.../audio`, `.../report`, `/_/report`) and `/mcp` read/write tools consult
+//    `/_/w/*/echo-stones`, `.../audio`, `.../report`, `/_/w/*/traces*`, `/_/report`) and `/mcp` read/write tools consult
 //    both a per-identity and a per-IP Rate Limiting binding and fail closed (`429`) when
 //    either binding denies without touching D1/R2.
 import { readFileSync } from 'node:fs';
@@ -21,6 +21,7 @@ import { handleObs } from '../routes/obs.ts';
 import { handlePlayerReport } from '../routes/player-reports.ts';
 import { handleReports } from '../routes/reports.ts';
 import { handleSharedEdits } from '../routes/shared-edits.ts';
+import { handleSharedTraces } from '../routes/shared-traces.ts';
 import { handleWorld } from '../routes/world.ts';
 import { handleSignalFires } from '../signal-fires/route.ts';
 import { batch, crash } from '../test/samples.ts';
@@ -85,6 +86,7 @@ function makeFullSqliteD1(): { db: D1Database; close: () => void } {
     '2026-12-11-ring_repairs.sql',
     '2026-12-11-signal_fires.sql',
     '2026-12-13-player-reports.sql',
+    '2026-12-14-shared-traces.sql',
   ]) {
     sqlite.exec(readFileSync(join(collectorRoot, 'migrations', mig), 'utf8'));
   }
@@ -580,6 +582,40 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
           .first<{ report_count: number }>();
         expect(stoneRow?.report_count).toBe(1);
       }
+
+      // 7b. Expedition traces (#5986): publish, removal and report each ask both bindings first,
+      //     and a denial stores nothing.
+      for (const [label, method, path, scope] of [
+        ['publish', 'POST', '/_/w/amber-hollow/traces', 'trace-write'],
+        ['remove', 'DELETE', '/_/w/amber-hollow/traces/s2-trace-0001', 'trace-write'],
+        ['report', 'POST', '/_/w/amber-hollow/traces/s2-trace-0001/report', 'trace-report'],
+      ] as const) {
+        const makeReq = () =>
+          new Request(`https://arcward.app${path}`, {
+            method,
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.80' },
+            ...(method === 'POST' ? { body: JSON.stringify({ reason: 'spam' }) } : {}),
+          });
+        const s = makeSpyEnv(db);
+        const allowed = await handleSharedTraces(makeReq(), s.env);
+        expect([400, 404], label).toContain(allowed.status);
+        expect(s.rlWorldId.calls, label).toEqual([
+          expect.stringMatching(new RegExp(`^${scope}:id:p_[a-f0-9]{32}$`)),
+        ]);
+        expect(s.rlWorldIp.calls, label).toEqual([`${scope}:ip:ip:203.0.113.80`]);
+        for (const deny of [{ denyWorldIp: `${scope}:ip:` }, { denyWorldId: `${scope}:id:` }]) {
+          expect(
+            (await handleSharedTraces(makeReq(), makeSpyEnv(db, deny).env)).status,
+            label,
+          ).toBe(429);
+        }
+      }
+      expect(
+        await db.prepare('SELECT COUNT(*) AS n FROM shared_traces').first<{ n: number }>(),
+      ).toEqual({ n: 0 });
+      expect(
+        await db.prepare('SELECT COUNT(*) AS n FROM shared_trace_reports').first<{ n: number }>(),
+      ).toEqual({ n: 0 });
 
       // 8. All 3 MCP write tools (`place_cairn`, `place_echo_stone`, `submit_shared_edit`)
       const mcpWritePayloads: Record<string, Record<string, unknown>> = {
