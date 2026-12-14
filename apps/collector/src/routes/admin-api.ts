@@ -18,6 +18,7 @@ import { queryChromeCapabilities } from '../lib/chrome-caps.ts';
 import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
 import { handleAdminPerfApi } from './admin-perf.ts';
 import { PLAYERS_PARAM_DOC, parsePlayers, playersAnd, playersClause } from './admin-players.ts';
+import { listAdminSessions } from './admin-sessions.ts';
 import { likeText, nameClause } from './admin-sql.ts';
 
 export const API_PREFIX = '/admin/api';
@@ -599,94 +600,6 @@ async function slow(db: D1Database, q: Query) {
   return { db: q.db, budget: q.budget, frames, hists };
 }
 
-/** One row per browser session (visit) seen in the window, newest first. */
-async function sessions(db: D1Database, q: Query, now: number) {
-  const since = Math.max(0, q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS);
-  const before = q.before ?? { t: Number.MAX_SAFE_INTEGER };
-  const players = playersAnd(q, since); // `players=1` (#5921)
-  // D1 allows few terms in a compound SELECT, so each table is grouped on its own and
-  // the groups are merged here.
-  const tables = [
-    ['events', 'received_at'],
-    ['spans', 'received_at'],
-    ['hists', 'received_at'],
-    ['counts', 'received_at'],
-    ['reports', 'received_at'],
-    ['errors', 'last_seen'],
-  ] as const;
-  interface Group {
-    session: string;
-    first_seen: number;
-    last_seen: number;
-    n: number;
-    build: string | null;
-    address: string | null;
-  }
-  const groups = await Promise.all(
-    tables.map(([t, time]) =>
-      all<Group>(
-        db,
-        `SELECT session, min(${time}) AS first_seen, max(${time}) AS last_seen, count(*) AS n,` +
-          ` max(build) AS build, ${t === 'reports' ? 'NULL' : 'max(address)'} AS address` +
-          ` FROM ${t} WHERE ${time} >= ? AND session IS NOT NULL${players.sql} GROUP BY session`,
-        [since, ...players.params],
-      ),
-    ),
-  );
-  const bySession = new Map<
-    string,
-    Record<string, unknown> & { last_seen: number; first_seen: number }
-  >();
-  groups.forEach((rows, i) => {
-    const table = tables[i]?.[0] as string;
-    for (const g of rows) {
-      const firstSeen = Number.isFinite(g.first_seen) ? g.first_seen : 0;
-      const lastSeen = Number.isFinite(g.last_seen) ? g.last_seen : 0;
-      const n = Number.isFinite(g.n) ? g.n : 0;
-      let s = bySession.get(g.session);
-      if (!s) {
-        s = {
-          session: g.session,
-          first_seen: firstSeen,
-          last_seen: lastSeen,
-          records: 0,
-          events: 0,
-          spans: 0,
-          hists: 0,
-          counts: 0,
-          reports: 0,
-          errors: 0,
-          build: null,
-          address: null,
-        };
-        bySession.set(g.session, s);
-      }
-      s.first_seen = Math.min(s.first_seen, firstSeen);
-      s.last_seen = Math.max(s.last_seen, lastSeen);
-      s.records = (s.records as number) + n;
-      s[table] = n;
-      s.build ??= g.build;
-      s.address ??= g.address;
-    }
-  });
-  const rows = [...bySession.values()]
-    .filter(
-      (s) =>
-        s.last_seen < before.t ||
-        (s.last_seen === before.t &&
-          before.key !== undefined &&
-          (s.session as string) < before.key),
-    )
-    .sort((a, b) => {
-      if (b.last_seen !== a.last_seen) return b.last_seen - a.last_seen;
-      const bs = String(b.session ?? '');
-      const as = String(a.session ?? '');
-      return bs < as ? -1 : bs > as ? 1 : 0;
-    })
-    .slice(0, q.limit);
-  return { ...page(q, rows, 'last_seen', 'session'), since };
-}
-
 /**
  * Everything one session sent, by table, oldest first: at most `limit` rows per table
  * (default and max `SESSION_DETAIL_LIMIT`) from `offset`. `truncated` names the tables
@@ -803,11 +716,10 @@ async function summary(
     one(`SELECT count(*) AS n FROM spans WHERE received_at >= ?${P}`, since, ...PP),
     one(`SELECT count(*) AS n FROM hists WHERE received_at >= ?${P}`, since, ...PP),
     one(
-      // Every table a session can appear in, as /sessions counts them. D1 limits the
-      // terms of one compound SELECT, so the union is split in two.
+      // Every table a session can appear in, as /sessions discovers them (spans excluded
+      // to avoid full-window scans, #6167). Split in two for D1 compound SELECT limits.
       'SELECT count(DISTINCT session) AS n FROM (' +
         'SELECT session FROM (SELECT session FROM events WHERE received_at >= ?1' +
-        ' UNION ALL SELECT session FROM spans WHERE received_at >= ?1' +
         ' UNION ALL SELECT session FROM hists WHERE received_at >= ?1)' +
         ' UNION ALL SELECT session FROM (SELECT session FROM counts WHERE received_at >= ?1' +
         ' UNION ALL SELECT session FROM reports WHERE received_at >= ?1' +
@@ -1110,7 +1022,13 @@ export async function handleAdminApi(
     case '/slow':
       return json(await slow(db, q));
     case '/sessions':
-      return json(await sessions(db, q, now));
+      return json(
+        await listAdminSessions(db, q, now, {
+          defaultWindowMs: DEFAULT_SESSIONS_WINDOW_MS,
+          all,
+          page,
+        }),
+      );
   }
   const m = /^\/sessions\/([^/]{1,200})$/.exec(path);
   if (m) {
