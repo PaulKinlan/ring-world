@@ -1,5 +1,5 @@
 // Composed WGSL shader strings for WaterPass (lit/prepass surface + underwater overlay).
-import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+import { FRAME_UNIFORMS_WGSL, type RenderPass, type TileKey } from '@arcward/core';
 import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
@@ -75,11 +75,54 @@ const LOW_SHORELINE_COARSE_MIN_LEVEL = 4;
 const LOW_SHORELINE_COARSE_DIST_SQ = 900 * 900;
 const LOW_SHORELINE_FAR_COARSE_DIST_SQ = 2200 * 2200;
 
-export enum WaterTileLod {
-  NearFine = 0,
-  Mid = 1,
-  Coarse = 2,
-  FarCoarse = 3,
+export const WaterTileLod = {
+  NearFine: 0,
+  Mid: 1,
+  Coarse: 2,
+  FarCoarse: 3,
+} as const;
+export type WaterTileLod = (typeof WaterTileLod)[keyof typeof WaterTileLod];
+
+export interface ReflectionsProvider extends RenderPass {
+  readonly reflectionView?: GPUTextureView | null;
+  readonly probeView?: GPUTextureView | null;
+}
+
+export function findReflectionsPass(
+  passes: readonly RenderPass[] | undefined,
+): ReflectionsProvider | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i];
+    if (p && p.name === 'reflections') return p as ReflectionsProvider;
+  }
+  return null;
+}
+
+export interface TerrainSlotBounds {
+  readonly minH: number;
+}
+
+export interface TerrainTileSourceProvider {
+  lookupSlot(key: TileKey): Readonly<TerrainSlotBounds> | null;
+}
+
+interface TerrainPassProvider extends RenderPass {
+  readonly terrainTileSource?: TerrainTileSourceProvider | null;
+  getTerrainTileSource?(): TerrainTileSourceProvider | null;
+}
+
+export function findTerrainTileSource(
+  passes: readonly RenderPass[] | undefined,
+): TerrainTileSourceProvider | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i] as TerrainPassProvider | undefined;
+    if (p && p.name === 'terrain') {
+      return p.terrainTileSource ?? p.getTerrainTileSource?.() ?? null;
+    }
+  }
+  return null;
 }
 
 export function classifyWaterTileLod(

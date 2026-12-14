@@ -19,7 +19,7 @@ Despite `3.16x`–`4.0x` fewer pixels and no `SSR`/`sceneCopy` on `low`, `gpu.wa
 ## Changes
 
 - `packages/render/src/water/pass.ts`, `packages/render/src/water/shaders.ts`:
-  - Added 4th mesh tier `farCoarse` (`stride-8`, `8x8` + skirts = `192` tris / `576` indices, `3.3x` fewer than `16x16` and `45x` fewer than `65x65`) and extracted `classifyWaterTileLod`, `createWaterIndexBuffer`, and `appendWaterInstanceSlice` into `shaders.ts` (`pass.ts` stays at `2,374 <= 2,409` god-file LOC cap).
+  - Added 4th mesh tier `farCoarse` (`stride-8`, `8x8` + skirts = `192` tris / `576` indices, `3.3x` fewer than `16x16` and `45x` fewer than `65x65`) and extracted `classifyWaterTileLod`, `createWaterIndexBuffer`, `appendWaterInstanceSlice`, and pass lookup helpers into `shaders.ts` (`pass.ts` stays at `2,371 <= 2,409` god-file LOC cap; `shaders.ts` `288 <= 600`).
   - On `low`: `100%-wet` tiles step to `32x32` (`< 64 m`), `16x16` (`>= 64 m` or `level >= 1`), and `8x8` (`>= 700 m` or `level >= 3`); mixed shoreline tiles preserve `65x65` `< 128 m`, step to `32x32` at `>= 128 m` (with accurate `detailOrigin.w = edgeM * gridStep / 64` for Nyquist wave filtering), `16x16` at `>= 900 m` / `level >= 4`, and `8x8` at `>= 2200 m` (`flatSurface`).
   - On `high`: prepass-range (`<= 1800 m`) geometry remains unchanged; distant open/flat water `> 1800 m` promotes from `16x16` to `8x8`.
   - Merged contiguous `midLitCount + coarseCount` draws on `coarseIndexBuffer` in `drawWaterLitMesh`.
