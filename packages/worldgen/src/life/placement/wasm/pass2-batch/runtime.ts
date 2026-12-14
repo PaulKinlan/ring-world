@@ -14,6 +14,7 @@ import {
   type RingContext,
   TERRACE_STRENGTH,
 } from '../../../../context/ring-context.ts';
+import { resolveTerrainVersion } from '../../../../terrain/v2.ts';
 import type { ProvinceCarve } from '../../../../water/carve/prepare.ts';
 import { type CarveSet, carveInSet, emptyWaterInfo } from '../../../../water/carve/valley.ts';
 import {
@@ -839,6 +840,7 @@ export function runPass2BatchWasm(input: Pass2BatchInput): {
   readonly count: number;
   readonly instances: Float32Array;
 } | null {
+  if (resolveTerrainVersion(input.ctx) === 2) return null;
   const k = getPass2BatchKernel();
   if (!k) return null;
 
