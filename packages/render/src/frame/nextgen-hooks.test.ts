@@ -306,6 +306,13 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       expect(setHiZCalls.at(-1)).toEqual({ mipCount: 8, w: 200, h: 100 });
       expect(r.nextGen.reactiveView).not.toBeNull();
 
+      // Temporal history reset unbinds stale prev-frame Hi-Z ahead of preparePrepass(),
+      // then re-binds the freshly built pyramid after PrepassPass.
+      r.resetHistory();
+      r.frame(48);
+      expect(setHiZCalls.at(-2)).toBeNull();
+      expect(setHiZCalls.at(-1)).toEqual({ mipCount: 8, w: 200, h: 100 });
+
       // Runtime toggles disable & unbind cleanly.
       r.setRcasSharpness(0.35);
       expect(setRcasValues.at(-1)).toBeCloseTo(0.35, 6);

@@ -189,12 +189,6 @@ export class FrameUniformWriter {
     const fovRad = finiteOr(i.view.fovRad, 1.2);
 
     viewProjection(yaw, pitch, fovRad, w / h, this.unjitteredViewProj);
-    if (jx !== 0 || jy !== 0) {
-      applyJitter(this.unjitteredViewProj, jx, jy, this.viewProj);
-    } else {
-      this.viewProj.set(this.unjitteredViewProj);
-    }
-    invert(this.viewProj, this.invViewProj);
 
     const ringChanged = this.#hasPrev && ring !== this.#prevRing;
     let dx = 0;
@@ -215,6 +209,16 @@ export class FrameUniformWriter {
 
     const reset = !this.#hasPrev || ringChanged || jumped || !!i.resetHistory;
     this.teleported = this.#hasPrev && (ringChanged || jumped || !!i.resetHistory);
+    // Zero sub-pixel jitter on temporal-reset frames so discarded history never boils by +/-0.5 px.
+    const effJx = this.teleported ? 0 : jx;
+    const effJy = this.teleported ? 0 : jy;
+    if (effJx !== 0 || effJy !== 0) {
+      applyJitter(this.unjitteredViewProj, effJx, effJy, this.viewProj);
+    } else {
+      this.viewProj.set(this.unjitteredViewProj);
+    }
+    invert(this.viewProj, this.invViewProj);
+
     if (reset) {
       this.prevViewProj.set(this.unjitteredViewProj);
       v.jitter[2] = 0;
@@ -234,8 +238,8 @@ export class FrameUniformWriter {
       v.jitter[2] = this.#prevJitterX;
       v.jitter[3] = this.#prevJitterY;
     }
-    v.jitter[0] = jx;
-    v.jitter[1] = jy;
+    v.jitter[0] = effJx;
+    v.jitter[1] = effJy;
 
     v.originToCamera[0] = finiteOr(i.toCamera[0], 0);
     v.originToCamera[1] = finiteOr(i.toCamera[1], 0);
@@ -328,8 +332,8 @@ export class FrameUniformWriter {
     this.#prevS = camS;
     this.#prevU = camU;
     this.#prevH = camH;
-    this.#prevJitterX = jx;
-    this.#prevJitterY = jy;
+    this.#prevJitterX = effJx;
+    this.#prevJitterY = effJy;
     this.#prevExposure = exposure;
     this.#hasPrev = true;
     return this.data;

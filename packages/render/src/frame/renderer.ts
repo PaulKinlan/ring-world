@@ -964,6 +964,7 @@ export class Renderer {
           if (pending)
             void this.#mountAdditionalPasses(pending, ring, this.#setupGen, this.#reconcileGen);
         }
+        if (shouldResetHistory) this.#nextGen.resetHiZ(passes);
         this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as FrameHookPass;

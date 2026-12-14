@@ -490,18 +490,22 @@ describe('M1.5 pass order and frame hooks', () => {
     );
     expect(reproj[3]).toBeCloseTo(expected[3] as number, 9);
 
-    // Jump further than TELEPORT_RESET_M resets history and zeros relative motion.
-    writer.write({
+    // Jump further than TELEPORT_RESET_M resets history, zeros relative motion, and strips Halton jitter.
+    const f2 = writer.write({
       view: { ...view1, s: 1 + TELEPORT_RESET_M + 10 },
       ring,
       toCamera: to,
       width: 1280,
       height: 720,
+      jitterX: 0.0015,
+      jitterY: -0.0015,
       frameIndex: 2,
       exposure: 1.8,
     });
     expect(writer.teleported).toBe(true);
+    expect([...f2.subarray(O.jitter, O.jitter + 4)]).toEqual([0, 0, 0, 0]);
     for (let i = 0; i < 16; i++) {
+      expect(writer.viewProj[i]).toBeCloseTo(writer.unjitteredViewProj[i] as number, 9);
       expect(writer.prevViewProj[i]).toBeCloseTo(writer.unjitteredViewProj[i] as number, 9);
     }
   });
