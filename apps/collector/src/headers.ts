@@ -351,9 +351,14 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
       reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
       documentPolicy(request, opts.optedOut),
     );
-  }
-  if (isHtml && isOkOrNotModified && !out.headers.has('Cache-Control')) {
-    out.headers.set('Cache-Control', 'no-cache');
+    if (isOkOrNotModified && !out.headers.has('Cache-Control')) {
+      out.headers.set('Cache-Control', 'no-cache');
+    }
+    // Cloudflare Web Analytics otherwise injects a third-party script after the
+    // Worker, outside both obs opt-outs and our CSP. Keep route cache directives.
+    if (!/(?:^|,)\s*no-transform\s*(?:,|$)/i.test(out.headers.get('Cache-Control') ?? '')) {
+      out.headers.append('Cache-Control', 'no-transform');
+    }
   }
   return out;
 }

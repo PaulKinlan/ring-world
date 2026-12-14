@@ -315,7 +315,7 @@ describe('withHeaders', () => {
       new Request('https://a.test/r/amber-hollow'),
       env,
     );
-    expect(htmlOut.headers.get('Cache-Control')).toBe('no-cache');
+    expect(htmlOut.headers.get('Cache-Control')).toBe('no-cache, no-transform');
     expect(htmlOut.headers.get('Cross-Origin-Opener-Policy')).toBe(
       'same-origin; report-to="default"',
     );
@@ -358,7 +358,16 @@ describe('withHeaders', () => {
       new Request('https://a.test/admin'),
       env,
     );
-    expect(explicit.headers.get('Cache-Control')).toBe('no-store');
+    expect(explicit.headers.get('Cache-Control')).toBe('no-store, no-transform');
+  });
+
+  it('prevents edge beacon injection even with telemetry off and never grants it CSP access', () => {
+    const request = new Request('https://a.test/?telemetry=off', { headers: { 'Sec-GPC': '1' } });
+    const page = new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } });
+    const { headers } = withHeaders(page, request, { ...env, CSP_MODE: 'enforce' });
+    expect(headers.get('Cache-Control')).toBe('no-cache, no-transform');
+    expect(headers.get('Content-Security-Policy')).toContain("connect-src 'self';");
+    expect(headers.get('Content-Security-Policy')).not.toContain('cloudflareinsights.com');
   });
 });
 
@@ -679,7 +688,7 @@ describe('public /changelog and /benchmarks headers (#5630)', () => {
       expect(out.headers.get('Cross-Origin-Opener-Policy'), path).toContain('same-origin');
       expect(out.headers.get('Cross-Origin-Embedder-Policy'), path).toContain('require-corp');
       expect(out.headers.get('Cross-Origin-Resource-Policy'), path).toBe('same-origin');
-      expect(out.headers.get('Cache-Control'), path).toBe('no-cache');
+      expect(out.headers.get('Cache-Control'), path).toBe('no-cache, no-transform');
       expect(out.headers.get('Vary'), path).toBe('Cookie, Sec-GPC');
     }
   });
