@@ -205,6 +205,8 @@
     (local $left i32) (local $progress f64) (local $curInc f64) (local $bodyPh f64) (local $bodyEnv f64) (local $bodyOut f64)
     (local $ringOut f64) (local $ringEnv f64) (local $ringPh f64) (local $sample f64)
     (local $finalL f64) (local $finalR f64) (local $aL f64) (local $aR f64) (local $m f64) (local $off4 i32)
+    (local $vL v128) (local $vR v128) (local $axL v128) (local $axR v128) (local $pk4 v128)
+    (local $knee4 v128) (local $head4 v128) (local $one4 v128) (local $signM v128)
 
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return)))
     (if (i32.gt_s (local.get $count) (i32.const 4096))
@@ -409,9 +411,97 @@
           )
         )
 
-        ;; Final mix, C1 limiter & mono fold-down
-        (local.set $finalL (call $softLimit (f64.mul (local.get $sumL) (local.get $outScale))))
-        (local.set $finalR (call $softLimit (f64.mul (local.get $sumR) (local.get $outScale))))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (f32.store (i32.add (i32.const 2048) (local.get $off4))
+          (f32.demote_f64 (f64.mul (local.get $sumL) (local.get $outScale)))
+        )
+        (f32.store (i32.add (i32.const 18432) (local.get $off4))
+          (f32.demote_f64 (f64.mul (local.get $sumR) (local.get $outScale)))
+        )
+
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $sample_loop)
+      )
+    )
+
+    ;; Fixed-Width v128 SIMD f32x4 C1 soft-knee limiter + mono fold + peak reduction.
+    (local.set $knee4 (f32x4.splat (f32.const 0.68)))
+    (local.set $head4 (f32x4.splat (f32.const 0.22)))
+    (local.set $one4 (f32x4.splat (f32.const 1.0)))
+    (local.set $signM (i32x4.splat (i32.const 0x80000000)))
+    (local.set $pk4 (f32x4.splat (f32.demote_f64 (local.get $blockPeak))))
+    (local.set $i (i32.const 0))
+    (block $simd_done
+      (loop $simd_loop
+        (br_if $simd_done (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+
+        (local.set $vL (v128.load (i32.add (i32.const 2048) (local.get $off4))))
+        (local.set $axL (f32x4.abs (local.get $vL)))
+        (local.set $vL
+          (v128.bitselect
+            (local.get $vL)
+            (v128.or
+              (v128.and (local.get $vL) (local.get $signM))
+              (f32x4.add
+                (local.get $knee4)
+                (f32x4.div
+                  (f32x4.mul (local.get $head4) (f32x4.div (f32x4.sub (local.get $axL) (local.get $knee4)) (local.get $head4)))
+                  (f32x4.add (local.get $one4) (f32x4.div (f32x4.sub (local.get $axL) (local.get $knee4)) (local.get $head4)))
+                )
+              )
+            )
+            (f32x4.le (local.get $axL) (local.get $knee4))
+          )
+        )
+
+        (local.set $vR (v128.load (i32.add (i32.const 18432) (local.get $off4))))
+        (local.set $axR (f32x4.abs (local.get $vR)))
+        (local.set $vR
+          (v128.bitselect
+            (local.get $vR)
+            (v128.or
+              (v128.and (local.get $vR) (local.get $signM))
+              (f32x4.add
+                (local.get $knee4)
+                (f32x4.div
+                  (f32x4.mul (local.get $head4) (f32x4.div (f32x4.sub (local.get $axR) (local.get $knee4)) (local.get $head4)))
+                  (f32x4.add (local.get $one4) (f32x4.div (f32x4.sub (local.get $axR) (local.get $knee4)) (local.get $head4)))
+                )
+              )
+            )
+            (f32x4.le (local.get $axR) (local.get $knee4))
+          )
+        )
+
+        (if (local.get $mono)
+          (then
+            (local.set $vL (f32x4.mul (f32x4.splat (f32.const 0.5)) (f32x4.add (local.get $vL) (local.get $vR))))
+            (local.set $vR (local.get $vL))
+          )
+        )
+        (v128.store (i32.add (i32.const 2048) (local.get $off4)) (local.get $vL))
+        (v128.store (i32.add (i32.const 18432) (local.get $off4)) (local.get $vR))
+        (local.set $pk4 (f32x4.max (local.get $pk4) (f32x4.max (f32x4.abs (local.get $vL)) (f32x4.abs (local.get $vR)))))
+
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simd_loop)
+      )
+    )
+    (local.set $blockPeak
+      (f64.promote_f32
+        (f32.max
+          (f32.max (f32x4.extract_lane 0 (local.get $pk4)) (f32x4.extract_lane 1 (local.get $pk4)))
+          (f32.max (f32x4.extract_lane 2 (local.get $pk4)) (f32x4.extract_lane 3 (local.get $pk4)))
+        )
+      )
+    )
+    (block $tail_done
+      (loop $tail_loop
+        (br_if $tail_done (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $finalL (call $softLimit (f64.promote_f32 (f32.load (i32.add (i32.const 2048) (local.get $off4))))))
+        (local.set $finalR (call $softLimit (f64.promote_f32 (f32.load (i32.add (i32.const 18432) (local.get $off4))))))
         (if (local.get $mono)
           (then
             (local.set $m (f64.mul (f64.const 0.5) (f64.add (local.get $finalL) (local.get $finalR))))
@@ -419,18 +509,14 @@
             (local.set $finalR (local.get $m))
           )
         )
-
-        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
         (f32.store (i32.add (i32.const 2048) (local.get $off4)) (f32.demote_f64 (local.get $finalL)))
         (f32.store (i32.add (i32.const 18432) (local.get $off4)) (f32.demote_f64 (local.get $finalR)))
-
         (local.set $aL (f64.abs (local.get $finalL)))
         (local.set $aR (f64.abs (local.get $finalR)))
         (if (f64.gt (local.get $aL) (local.get $blockPeak)) (then (local.set $blockPeak (local.get $aL))))
         (if (f64.gt (local.get $aR) (local.get $blockPeak)) (then (local.set $blockPeak (local.get $aR))))
-
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $sample_loop)
+        (br $tail_loop)
       )
     )
 

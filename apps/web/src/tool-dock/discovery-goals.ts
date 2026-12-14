@@ -1,31 +1,20 @@
 // Discovery & Goals section inside `Tools` (`tool-dock`), zero-reload Waypoints launcher,
 // and quiet 1-line post-`first-light:next` continuation prompt (`#5375`, #5106-safe).
-import type { ToolDockCategory } from '@arcward/ui';
+import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
+import { isFlagOptedOut, resolveNextDiscoveryGoals } from './discovery-catalog.ts';
 
-export interface ToolDockCatalogEntry {
-  readonly id: string;
-  readonly label: string;
-  readonly description: string;
-  readonly category: ToolDockCategory;
-  readonly shortcut?: string;
-  readonly flag?: string;
-  readonly openEvent?: string;
-  readonly alwaysActive?: boolean;
-  readonly selector?: string;
-  readonly dialogSelector?: string;
-  readonly preferTriggerKey?: boolean;
-  readonly triggerKey?: {
-    readonly code: string;
-    readonly key: string;
-    readonly shiftKey?: boolean;
-  };
-}
+export type { NextDiscoveryGoalsInput, ToolDockCatalogEntry } from './discovery-catalog.ts';
+export {
+  buildFlagEnableUrl,
+  DISCOVERY_TOOL_CATALOG_ENTRIES,
+  isFirstLapEligible,
+  resolveNextDiscoveryGoals,
+} from './discovery-catalog.ts';
 
 const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
 const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';
 const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
-const MAX_TOOL_DOCK_FLAG_CHARS = 64;
 const NEXT_PROMPT_TIMEOUT_MS = 12_000;
 
 const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([
@@ -33,87 +22,6 @@ const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([
   'first-lap',
   'waypoints',
 ]);
-
-export const DISCOVERY_TOOL_CATALOG_ENTRIES: readonly ToolDockCatalogEntry[] = [
-  {
-    id: 'vista-hunts',
-    label: 'Today’s Vista Hunt',
-    description: 'Frame today’s daily vista clue and stamp a celebratory postcard.',
-    category: 'explore',
-    flag: 'vista-hunts',
-    openEvent: 'arcward:open-vista-hunts',
-    selector: '.aw-vista-hunt',
-  },
-  {
-    id: 'first-lap',
-    label: 'First Lap of the Ring',
-    description: 'Drop a lap cairn, circumnavigate a cylinder or small ring & record the lap.',
-    category: 'explore',
-    flag: 'first-lap',
-    openEvent: 'arcward:open-first-lap',
-    selector: '.aw-fl-host',
-  },
-  {
-    id: 'waypoints',
-    label: 'Landmarks & Waypoints',
-    description: 'Curated ring landmarks, personal pins (Shift+M) & adaptive ETA.',
-    category: 'explore',
-    shortcut: 'Alt+Shift+,',
-    flag: 'waypoints',
-    selector: '.aw-wp-actions button[aria-expanded]',
-  },
-  {
-    id: 'arch-telescope',
-    label: 'Arch Telescope',
-    description: 'Raise a 4x–200x telescope (.) to inspect distant places & pin waypoints.',
-    category: 'explore',
-    shortcut: '.',
-    flag: 'arch-telescope',
-    selector: '.aw-arch-telescope button',
-    triggerKey: { code: 'Period', key: '.' },
-  },
-];
-
-function hasControlChars(raw: string): boolean {
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) return true;
-  }
-  return false;
-}
-
-/** Pure helper: appends `flag` into a URL's `?flags=` query parameter without duplicates. */
-export function buildFlagEnableUrl(href: string, flag: string): string {
-  const safeHref = typeof href === 'string' && !hasControlChars(href) ? href : '/';
-  const trimmed =
-    typeof flag === 'string' &&
-    !hasControlChars(flag) &&
-    flag.trim().length <= MAX_TOOL_DOCK_FLAG_CHARS
-      ? flag.trim()
-      : '';
-  if (!trimmed) return safeHref.startsWith('/') && !safeHref.startsWith('//') ? safeHref : '/';
-  try {
-    const url = new URL(safeHref, 'https://arcward.app');
-    const safePath =
-      url.pathname.startsWith('/') &&
-      !url.pathname.startsWith('//') &&
-      !url.pathname.startsWith('/\\')
-        ? url.pathname
-        : '/';
-    const current = url.searchParams
-      .getAll('flags')
-      .flatMap((v) => v.split(','))
-      .map((t) => t.trim())
-      .filter((t) => t && t !== `no-${trimmed}` && t !== `-${trimmed}`);
-    if (!current.includes(trimmed)) current.push(trimmed);
-    url.searchParams.delete('flags');
-    url.searchParams.set('flags', current.join(','));
-    const safeHash = !hasControlChars(url.hash) ? url.hash : '';
-    return `${safePath}${url.search}${safeHash}`;
-  } catch {
-    return '/';
-  }
-}
 
 const DISCOVERY_GOALS_CSS = `
 details.aw-tooldock-discovery {
@@ -299,6 +207,7 @@ function isCleanDoc(doc: Document): boolean {
 interface DiscoveryGoalsOptions {
   readonly app: App;
   readonly hasActiveFlag: (flag: string) => boolean;
+  readonly canLaunchWaypoints?: () => boolean;
   readonly promptTimeoutMs?: number;
 }
 
@@ -321,6 +230,17 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
   let waypointsPromise: Promise<boolean> | null = null;
   let nextPill: HTMLElement | null = null;
   let nextTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastAppSpec: RingSpec | undefined = opts.app?.spec;
+  let activeSpec: RingSpec | undefined = lastAppSpec;
+
+  const readCurrentSpec = (): RingSpec | undefined => {
+    const appSpec = opts.app?.spec;
+    if (appSpec !== lastAppSpec) {
+      lastAppSpec = appSpec;
+      activeSpec = appSpec;
+    }
+    return activeSpec;
+  };
 
   const doc = typeof document !== 'undefined' ? document : undefined;
   const win = typeof window !== 'undefined' ? window : undefined;
@@ -432,9 +352,17 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
 
   const onFirstLightNext = (): void => {
     if (disposed || !hasRealDom || !doc || isCleanDoc(doc)) return;
-    const vistaOn = opts.hasActiveFlag('vista-hunts');
-    const lapOn = opts.hasActiveFlag('first-lap');
-    if (!vistaOn && !lapOn) return;
+    const spec = readCurrentSpec();
+    const canLazyWaypoints =
+      typeof opts.canLaunchWaypoints === 'function'
+        ? opts.canLaunchWaypoints()
+        : Boolean(spec && !isFlagOptedOut(opts.app?.address?.flags, 'waypoints'));
+    const parts = resolveNextDiscoveryGoals({
+      spec,
+      hasActiveFlag: opts.hasActiveFlag,
+      canLaunchWaypoints: canLazyWaypoints,
+    });
+    if (parts.length === 0) return;
 
     removeNextPrompt();
     const host = doc.createElement('aside');
@@ -442,9 +370,6 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     host.setAttribute('role', 'status');
     host.setAttribute('aria-live', 'polite');
 
-    const parts: string[] = [];
-    if (vistaOn) parts.push('Vista Hunt');
-    if (lapOn) parts.push('First Lap');
     const label = doc.createElement('span');
     label.textContent = `What’s next? ${parts.join(' · ')} in Tools (/)`;
 
@@ -474,6 +399,20 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     }
   };
 
+  let offRing: (() => void) | undefined;
+  if (typeof opts.app?.onRingChange === 'function') {
+    try {
+      offRing = opts.app.onRingChange((next) => {
+        if (disposed) return;
+        lastAppSpec = opts.app?.spec;
+        activeSpec = next && 'spec' in next ? next.spec : lastAppSpec;
+        removeNextPrompt();
+      });
+    } catch {
+      // Isolate synthetic listener registration failures.
+    }
+  }
+
   if (win && typeof win.addEventListener === 'function') {
     try {
       win.addEventListener(FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);
@@ -484,7 +423,7 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
 
   return {
     launchWaypoints(): Promise<boolean> {
-      if (disposed || !opts.app?.spec) return Promise.resolve(false);
+      if (disposed || !readCurrentSpec()) return Promise.resolve(false);
       if (waypointsHandle) {
         waypointsHandle.toggleDrawer?.(true);
         return Promise.resolve(true);
@@ -513,6 +452,12 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
       removeNextPrompt();
       observer?.disconnect();
       observer = null;
+      try {
+        offRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      offRing = undefined;
       if (win && typeof win.removeEventListener === 'function') {
         try {
           win.removeEventListener(FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);

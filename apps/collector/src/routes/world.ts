@@ -16,6 +16,7 @@ import {
   RateLimiter,
   tokenBucketQuota,
 } from '../lib/rate-limit.ts';
+import { notifyRegionChanged } from '../lib/region-notify.ts';
 import {
   checkWorldOpInput,
   isWorldOpKind,
@@ -403,6 +404,17 @@ async function handleOpsPost(
       stored.author_id !== op.authorId)
   ) {
     return noStoreJson({ error: 'clientOpId already used by a different op' }, 409);
+  }
+  if (inserted) {
+    await notifyRegionChanged(
+      env,
+      ringKey,
+      stored.rs,
+      stored.ru,
+      'ops',
+      stored.seq,
+      stored.author_kind,
+    );
   }
   return noStoreJson({ ok: true, duplicate: !inserted, op: rowToOp(stored) }, inserted ? 201 : 200);
 }

@@ -3,11 +3,21 @@
 import type { Env } from '../env.ts';
 import { issueAgentToken } from '../identity/agent.ts';
 import { handleSidekickDoRequest, isSidekickDoPath } from './route.ts';
-import { SidekickDO } from './sidekick-do.ts';
+import { SidekickDO as BaseSidekickDO } from './sidekick-do.ts';
+import type { SidekickDoStateLike } from './types.ts';
 
-export { SidekickDO };
+type HarnessEnv = Env & {
+  readonly SIDEKICK_DO?: DurableObjectNamespace;
+  readonly SIDEKICK_TEST_ALARM_INTERVAL_MS?: string;
+};
 
-type HarnessEnv = Env & { readonly SIDEKICK_DO?: DurableObjectNamespace };
+/** Test-only subclass allowing worker tests to shorten alarm cadence without altering prod defaults. */
+export class SidekickDO extends BaseSidekickDO {
+  constructor(state: SidekickDoStateLike, env: HarnessEnv) {
+    const raw = Number(env.SIDEKICK_TEST_ALARM_INTERVAL_MS);
+    super(state, Number.isFinite(raw) && raw > 0 ? { env, alarmIntervalMs: raw } : env);
+  }
+}
 
 const workerHandler = {
   async fetch(request: Request, env: HarnessEnv): Promise<Response> {

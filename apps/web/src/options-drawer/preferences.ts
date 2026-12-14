@@ -442,7 +442,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Builders’ Script & Lore',
         description: 'Decode ring inscriptions, histories & cross-ring mystery glyphs.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
         shortcut: 'Shift+L',
       },

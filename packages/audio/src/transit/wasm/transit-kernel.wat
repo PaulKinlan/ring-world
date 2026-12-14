@@ -193,6 +193,10 @@
     (local $out_l f64)
     (local $out_r f64)
     (local $off i32)
+    (local $vL v128)
+    (local $vR v128)
+    (local $vEps v128)
+    (local $vHalf v128)
 
     (if (i32.le_s (local.get $frames) (i32.const 0)) (then (return (i32.const 0))))
     (if (i32.gt_s (local.get $frames) (i32.const 4096))
@@ -481,20 +485,53 @@
         (if (i32.ge_s (local.get $d_idx_r) (i32.const 2593)) (then (local.set $d_idx_r (i32.const 0))))
 
         (local.set $v2 (f64.mul (local.get $tunnel) (f64.const 0.36)))
-        (local.set $out_l (call $flush (f64.mul (f64.add (local.get $mix_l) (f64.mul (local.get $dl) (local.get $v2))) (local.get $air))))
-        (local.set $out_r (call $flush (f64.mul (f64.add (local.get $mix_r) (f64.mul (local.get $dr) (local.get $v2))) (local.get $air))))
-
-        (if (local.get $collapse)
-          (then
-            (local.set $out_l (call $flush (f64.mul (f64.add (local.get $out_l) (local.get $out_r)) (f64.const 0.5))))
-            (local.set $out_r (local.get $out_l))))
-
         (local.set $k (i32.shl (local.get $i) (i32.const 2)))
-        (f32.store (i32.add (i32.const 19408) (local.get $k)) (f32.demote_f64 (local.get $out_l)))
-        (f32.store (i32.add (i32.const 35792) (local.get $k)) (f32.demote_f64 (local.get $out_r)))
+        (f32.store
+          (i32.add (i32.const 19408) (local.get $k))
+          (f32.demote_f64 (f64.mul (f64.add (local.get $mix_l) (f64.mul (local.get $dl) (local.get $v2))) (local.get $air)))
+        )
+        (f32.store
+          (i32.add (i32.const 35792) (local.get $k))
+          (f32.demote_f64 (f64.mul (f64.add (local.get $mix_r) (f64.mul (local.get $dr) (local.get $v2))) (local.get $air)))
+        )
 
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $frame_loop)))
+
+    ;; Vectorized v128 f32x4 collapse + denormal flush post-pass.
+    (local.set $vEps (f32x4.splat (f32.const 1e-20)))
+    (local.set $vHalf (f32x4.splat (f32.const 0.5)))
+    (local.set $i (i32.const 0))
+    (block $simd_done
+      (loop $simd_loop
+        (br_if $simd_done (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $frames)))
+        (local.set $k (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $vL (v128.load (i32.add (i32.const 19408) (local.get $k))))
+        (local.set $vR (v128.load (i32.add (i32.const 35792) (local.get $k))))
+        (if (local.get $collapse)
+          (then
+            (local.set $vL (f32x4.mul (f32x4.add (local.get $vL) (local.get $vR)) (local.get $vHalf)))
+            (local.set $vR (local.get $vL))))
+        (local.set $vL (v128.and (local.get $vL) (f32x4.gt (f32x4.abs (local.get $vL)) (local.get $vEps))))
+        (local.set $vR (v128.and (local.get $vR) (f32x4.gt (f32x4.abs (local.get $vR)) (local.get $vEps))))
+        (v128.store (i32.add (i32.const 19408) (local.get $k)) (local.get $vL))
+        (v128.store (i32.add (i32.const 35792) (local.get $k)) (local.get $vR))
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simd_loop)))
+    (block $tail_done
+      (loop $tail_loop
+        (br_if $tail_done (i32.ge_s (local.get $i) (local.get $frames)))
+        (local.set $k (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $out_l (f64.promote_f32 (f32.load (i32.add (i32.const 19408) (local.get $k)))))
+        (local.set $out_r (f64.promote_f32 (f32.load (i32.add (i32.const 35792) (local.get $k)))))
+        (if (local.get $collapse)
+          (then
+            (local.set $out_l (f64.mul (f64.add (local.get $out_l) (local.get $out_r)) (f64.const 0.5)))
+            (local.set $out_r (local.get $out_l))))
+        (f32.store (i32.add (i32.const 19408) (local.get $k)) (f32.demote_f64 (call $flush (local.get $out_l))))
+        (f32.store (i32.add (i32.const 35792) (local.get $k)) (f32.demote_f64 (call $flush (local.get $out_r))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tail_loop)))
 
     ;; Flush filters & persist state back to linear memory
     (f64.store (i32.const 80) (local.get $air))

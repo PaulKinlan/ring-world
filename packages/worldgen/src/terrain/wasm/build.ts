@@ -17,6 +17,7 @@ const outTsPath = join(wasmDir, 'bytes.ts');
 const MAX_SYNC_WASM_BYTES = 4096;
 const KERNELS = [
   { name: 'terrain-kernel', constName: 'TERRAIN_KERNEL_WASM_B64' },
+  { name: 'terrain-v2-kernel', constName: 'TERRAIN_V2_KERNEL_WASM_B64' },
   { name: 'scalar-kernel', constName: 'SCALAR_KERNEL_WASM_B64' },
 ] as const;
 const checkOnly = process.argv.includes('--check');

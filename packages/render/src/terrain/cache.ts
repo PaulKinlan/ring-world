@@ -19,6 +19,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { bakeTerrainLayerWasm } from './cache-wasm.ts';
+import { computeTileGeometricCurvatureM } from './curvature-cdlod.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   linearToSrgbByte,
@@ -1120,6 +1121,7 @@ export class TileLayerPool {
   readonly #boundsTs = new Float64Array(KNOWN_BOUNDS_CAPACITY);
   readonly #boundsTu = new Float64Array(KNOWN_BOUNDS_CAPACITY);
   readonly #boundsMinMax = new Float32Array(KNOWN_BOUNDS_CAPACITY * 2);
+  readonly #boundsCurvature = new Float32Array(KNOWN_BOUNDS_CAPACITY);
   #boundsRingKey: RingKey = '';
   #boundsCursor = 0;
   #head = -1;
@@ -1239,6 +1241,7 @@ export class TileLayerPool {
     slot.lastUsedFrame = frame;
     this.#byKey.set(keyStr, slot.layer);
     if (Number.isFinite(data.minH) && Number.isFinite(data.maxH)) {
+      const curvM = computeTileGeometricCurvatureM(data.heights, safeMinH, safeMaxH);
       this.#rememberBounds(
         data.key.level,
         data.key.ts,
@@ -1246,15 +1249,13 @@ export class TileLayerPool {
         data.ringKey,
         safeMinH,
         safeMaxH,
+        curvM,
       );
     }
     return slot;
   }
 
-  /**
-   * Writes known `[minH, maxH]` height bounds for `(level, ts, tu)` on `ringKey` (resident or
-   * recently evicted) into `out` with zero heap allocations. Returns `false` if unseen.
-   */
+  /** Writes known `[minH, maxH]` height bounds for `(level, ts, tu)` on `ringKey` (zero allocations). */
   getKnownHeightBoundsByCoords(
     level: number,
     ts: number,
@@ -1263,21 +1264,26 @@ export class TileLayerPool {
     out: [number, number],
   ): boolean {
     if (this.#boundsRingKey !== ringKey) return false;
-    const levelMap = this.#boundsByLevel[level];
-    if (!levelMap) return false;
-    const row = levelMap.get(tu);
-    if (!row) return false;
-    const idx = row.get(ts);
+    const idx = this.#boundsByLevel[level]?.get(tu)?.get(ts);
     if (idx === undefined) return false;
     out[0] = this.#boundsMinMax[idx * 2] as number;
     out[1] = this.#boundsMinMax[idx * 2 + 1] as number;
     return true;
   }
 
-  /**
-   * Writes known `[minH, maxH]` height bounds for `key` on `ringKey` (resident or recently
-   * evicted) into `out`. Returns `false` if the tile has never been uploaded on this ring.
-   */
+  /** Returns baked geometric coarse-vs-fine curvature deviation (m), or null. */
+  getKnownCurvatureByCoords(
+    level: number,
+    ts: number,
+    tu: number,
+    ringKey: RingKey,
+  ): number | null {
+    const idx =
+      this.#boundsRingKey === ringKey ? this.#boundsByLevel[level]?.get(tu)?.get(ts) : undefined;
+    return idx === undefined ? null : (this.#boundsCurvature[idx] as number);
+  }
+
+  /** Writes known `[minH, maxH]` height bounds for `key` on `ringKey`. */
   getKnownHeightBounds(key: TileKey, ringKey: RingKey, out: [number, number]): boolean {
     return this.getKnownHeightBoundsByCoords(key.level, key.ts, key.tu, ringKey, out);
   }
@@ -1286,11 +1292,9 @@ export class TileLayerPool {
   unpinLayer(layer: number, frame: number): void {
     if (!Number.isFinite(frame)) return;
     const slot = this.#slots[layer];
-    if (!slot?.occupied) return;
-    if (slot.lastUsedFrame >= frame) {
-      slot.lastUsedFrame = frame - 1;
-      this.#moveToTail(layer);
-    }
+    if (!slot?.occupied || slot.lastUsedFrame < frame) return;
+    slot.lastUsedFrame = frame - 1;
+    this.#moveToTail(layer);
   }
 
   /** Resets all slots without allocating new arrays. */
@@ -1307,16 +1311,13 @@ export class TileLayerPool {
       s.keyStr = '';
       s.ringKey = '';
       s.lastUsedFrame = -1;
-      s.prev = -1;
-      s.next = -1;
+      s.prev = s.next = -1;
       this.#free.push(this.capacity - 1 - i);
     }
   }
 
   #clearBounds(): void {
-    for (let i = 0; i < this.#boundsByLevel.length; i++) {
-      this.#boundsByLevel[i]?.clear();
-    }
+    for (let i = 0; i < this.#boundsByLevel.length; i++) this.#boundsByLevel[i]?.clear();
     this.#boundsLevel.fill(-1);
     this.#boundsCursor = 0;
     this.#boundsRingKey = '';
@@ -1329,6 +1330,7 @@ export class TileLayerPool {
     ringKey: RingKey,
     minH: number,
     maxH: number,
+    curvM: number,
   ): void {
     const levelMap = this.#boundsByLevel[level];
     if (!levelMap) return;
@@ -1343,8 +1345,6 @@ export class TileLayerPool {
     }
     let idx = row.get(ts);
     if (idx === undefined) {
-      // Advance ring cursor, skipping slots whose tiles are still GPU-resident so resident
-      // coarse ancestors are never dropped from the bounds index.
       for (let tries = 0; tries < KNOWN_BOUNDS_CAPACITY; tries++) {
         const cand = this.#boundsCursor;
         this.#boundsCursor = (cand + 1) & (KNOWN_BOUNDS_CAPACITY - 1);
@@ -1371,17 +1371,15 @@ export class TileLayerPool {
     }
     this.#boundsMinMax[idx * 2] = minH;
     this.#boundsMinMax[idx * 2 + 1] = maxH;
+    this.#boundsCurvature[idx] = curvM;
   }
 
   #insertHead(layer: number): void {
     const s = this.#slots[layer] as TileSlot;
     s.prev = -1;
     s.next = this.#head;
-    if (this.#head !== -1) {
-      (this.#slots[this.#head] as TileSlot).prev = layer;
-    } else {
-      this.#tail = layer;
-    }
+    if (this.#head !== -1) (this.#slots[this.#head] as TileSlot).prev = layer;
+    else this.#tail = layer;
     this.#head = layer;
   }
 
