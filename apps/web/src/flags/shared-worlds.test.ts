@@ -155,7 +155,7 @@ function spyAllSharedBootModules() {
     getSummaryText: () => '',
     copySummary: async () => false,
     getSyncFeedback: () => null,
-    submitEdit: vi.fn(() => ({ ok: true, entry: {} as never, queuedForNetwork: false })),
+    submitEdit: vi.fn(() => ({ ok: true as const, entry: {} as never, queuedForNetwork: false })),
     status: () => ({}) as ReturnType<sharedEditsBoot.SharedEditsController['status']>,
     stop: stopEdits,
   });
