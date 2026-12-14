@@ -1,4 +1,8 @@
+import { parseAddress } from '@arcward/address';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { buildPhotoPostcardCaption } from '../photo-mode/postcard.ts';
+import { placeFromAddress } from '../world.ts';
 import {
   embedPostcardPngMetadata,
   type PostcardPngMetadata,
@@ -167,5 +171,44 @@ describe('postcard PNG tEXt metadata codec (#175)', () => {
     expect(() => embedPostcardPngMetadata(png, null as unknown as PostcardPngMetadata)).toThrow(
       RangeError,
     );
+  });
+
+  it('documents PNG Arcward-URL quantization drift vs full-precision viewpoint alignment (#5984)', () => {
+    const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
+    const exactPos = { ts0: 2, s: 137.438, u: 42.371, h: 184.62 };
+    const exactLook: [number, number] = [1.23456, -0.21789];
+    const caption = buildPhotoPostcardCaption({
+      spec,
+      baseAddress: { ring: spec.name, overrides: {}, flags: ['photo-mode'] },
+      pos: exactPos,
+      look: exactLook,
+      timeS: 420,
+      origin: 'https://arcward.app',
+    });
+
+    const embedded = embedPostcardPngMetadata(makeMinimalPng(), {
+      url: caption.fullUrl,
+      source: caption.fullUrl,
+      title: caption.title,
+      description: caption.subtitle,
+    });
+    const decoded = readPostcardPngMetadata(embedded);
+    expect(decoded).not.toBeNull();
+    const parsedUrl = new URL(decoded?.url ?? '');
+    const addr = parseAddress(`${parsedUrl.pathname}${parsedUrl.search}`);
+    expect('error' in addr).toBe(false);
+    if ('error' in addr) throw new Error(addr.error);
+    const reconstructed = placeFromAddress(spec, addr);
+    expect(reconstructed).not.toBeNull();
+    if (!reconstructed) throw new Error('expected reconstructed place');
+
+    // `formatAddress` quantizes x/y to 1e-3 km (1 m) and look to 0.1 deg, and omits altitude (`altM`) & FOV/aspect.
+    const ds = Math.abs(reconstructed.pos.s - exactPos.s);
+    const du = Math.abs(reconstructed.pos.u - exactPos.u);
+    const posDriftM = Math.hypot(ds, du);
+    const yawDriftDeg = Math.abs((reconstructed.look[0] - exactLook[0]) * (180 / Math.PI));
+    expect(posDriftM).toBeGreaterThan(0.2);
+    expect(yawDriftDeg).toBeGreaterThan(0.01);
+    expect(reconstructed.altM).toBeUndefined();
   });
 });

@@ -135,6 +135,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.ring-repairs.v1:')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'pump-basin',
+    `${WEB}/pump-basin`,
+    'Pump-basin landscape repair progress and water fill state, per ring',
+    [localPrefix('arcward.pump-basin.v1:')],
+    { perRing: true, maxRecordBytes: 4 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
@@ -170,6 +178,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'photo-viewpoints',
+    `${WEB}/photo-mode`,
+    'Saved photo viewpoints and before images for Then and Now comparison (up to 12 per ring; delete individually in Photo Mode or via clear browser data)',
+    [localPrefix('arcward.photo-viewpoints.v1:')],
+    { perRing: true, holdsText: true, maxRecordBytes: 2 * MIB },
+  ),
+  entry(
+    'progress',
     'field-notes',
     `${WEB}/field-notes/template`,
     'Photos that have a field note (where and when, not the words)',
@@ -193,6 +209,7 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry('progress', 'field-guide', `${WEB}/field-guide`, 'Field guide entries discovered', [
     local('arcward.fieldguide.v1'),
+    local('arcward.fieldguide.species-evidence.v1'),
   ]),
   entry('progress', 'fauna-sightings', `${WEB}/fauna`, 'Creatures sighted', [
     local('arcward.fauna.sightings.v1'),
@@ -242,6 +259,21 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Survival progression, per ring',
     [localPrefix('arcward.survival.progress.v1.')],
     { perRing: true },
+  ),
+  entry(
+    'world',
+    'survival-save',
+    `${WEB}/survival`,
+    'Isolated survival save per ring and player (needs, pack, camps, dropped pack, ladder)',
+    [localPrefix('arcward.survival.save.v1.')],
+    { perRing: true },
+  ),
+  entry(
+    'settings',
+    'survival-prefs',
+    `${WEB}/survival`,
+    'Survival HUD preferences and one-time hints seen',
+    [local('arcward.survival.prefs.v1')],
   ),
   entry(
     'progress',
@@ -356,6 +388,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.locale.v1')],
     { text: 'text', maxRecordBytes: 64 },
   ),
+  entry('settings', 'report-hidden', `${WEB}/player-reports`, 'Reported things hidden locally', [
+    local('arcward.report-hidden.v1'),
+  ]),
   entry(
     'settings',
     'audio-mute',
