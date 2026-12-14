@@ -33,7 +33,7 @@ const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
   [8, -64],
 ];
 
-export interface ScanSiteInscriptionsInput {
+interface ScanSiteInscriptionsInput {
   readonly ctx: RingContext;
   readonly history: RingHistory;
   readonly spec: RingSpec;
