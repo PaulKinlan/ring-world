@@ -1,10 +1,20 @@
-// Unit tests for Discovery & Goals (`tool-dock/discovery-goals.ts`, #5375):
-// - Pure `buildFlagEnableUrl` guardrails
-// - Quiet 1-line `first-light:next` continuation prompt (Explore goals, Dismiss, auto-hide, aw-clean guard)
+// Unit tests for Discovery & Goals (`tool-dock/discovery-goals.ts`, #5375, #5977):
+// - Pure `buildFlagEnableUrl`, `isFirstLapEligible`, & `resolveNextDiscoveryGoals` guardrails
+// - Quiet 1-line `first-light:next` continuation prompt across small & great rings + ring switches
 // - Built-in lazy in-page `waypoints` launch routing without full page reload
+import type { RingSpec } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { App } from '../app.ts';
-import { attachDiscoveryGoals, buildFlagEnableUrl } from './discovery-goals.ts';
+import type { App, AppRingUpdate } from '../app.ts';
+import {
+  attachDiscoveryGoals,
+  buildFlagEnableUrl,
+  isFirstLapEligible,
+  resolveNextDiscoveryGoals,
+} from './discovery-goals.ts';
+
+const smallSpec = ringSpecFromName('small-discovery-test', presets.small).spec;
+const greatSpec = ringSpecFromName('great-discovery-test', presets.great).spec;
 
 class FakeElement extends EventTarget {
   className = '';
@@ -108,7 +118,7 @@ describe('tool-dock/discovery-goals (#5375)', () => {
     globalThis.window = winTarget as unknown as Window & typeof globalThis;
 
     const handle = attachDiscoveryGoals({
-      app: { spec: undefined } as unknown as App,
+      app: { spec: smallSpec } as unknown as App,
       hasActiveFlag: (f) => f === 'vista-hunts' || f === 'first-lap',
       promptTimeoutMs: 5000,
     });
@@ -140,5 +150,128 @@ describe('tool-dock/discovery-goals (#5375)', () => {
     expect(body.children).toHaveLength(0);
 
     handle.stop();
+  });
+
+  it('matches first-lap/model.ts eligibility across small/great worlds and retains available goals (#5977)', () => {
+    expect(isFirstLapEligible(smallSpec)).toBe(true);
+    expect(isFirstLapEligible(greatSpec)).toBe(false);
+    expect(isFirstLapEligible(undefined)).toBe(false);
+    expect(isFirstLapEligible({ circumferenceM: 0, spinMps: 0 })).toBe(false);
+
+    // Great world retains Vista Hunt without offering unstartable First Lap.
+    expect(
+      resolveNextDiscoveryGoals({
+        spec: greatSpec,
+        hasActiveFlag: (f) => f === 'vista-hunts' || f === 'first-lap',
+        canLaunchWaypoints: true,
+      }),
+    ).toEqual(['Vista Hunt']);
+
+    // Small world retains both Vista Hunt & First Lap.
+    expect(
+      resolveNextDiscoveryGoals({
+        spec: smallSpec,
+        hasActiveFlag: (f) => f === 'vista-hunts' || f === 'first-lap',
+        canLaunchWaypoints: true,
+      }),
+    ).toEqual(['Vista Hunt', 'First Lap']);
+
+    // Great world with Vista Hunt disabled falls back to an achievable active or lazy goal.
+    expect(
+      resolveNextDiscoveryGoals({
+        spec: greatSpec,
+        hasActiveFlag: (f) => f === 'first-lap' || f === 'lore-decoder',
+        canLaunchWaypoints: true,
+      }),
+    ).toEqual(['Lore Decoder']);
+    expect(
+      resolveNextDiscoveryGoals({
+        spec: greatSpec,
+        hasActiveFlag: (f) => f === 'first-lap',
+        canLaunchWaypoints: true,
+      }),
+    ).toEqual(['Waypoints']);
+
+    // No ring and no active flags yields empty list.
+    expect(
+      resolveNextDiscoveryGoals({
+        spec: undefined,
+        hasActiveFlag: () => false,
+        canLaunchWaypoints: false,
+      }),
+    ).toEqual([]);
+  });
+
+  it('updates prompt eligibility across ring switches and clears stale prompts (#5977)', () => {
+    const docTarget = new EventTarget();
+    const winTarget = new EventTarget();
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+    const fakeDoc = Object.assign(docTarget, {
+      head,
+      body,
+      documentElement: new FakeElement('html'),
+      createElement: (tag: string) => new FakeElement(tag),
+      getElementById: (id: string) => head.children.find((c) => c.id === id) ?? null,
+      querySelector: () => null,
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = winTarget as unknown as Window & typeof globalThis;
+
+    const app: {
+      spec: RingSpec | undefined;
+      address?: { flags?: string[] };
+      onRingChange: (fn: (next: AppRingUpdate) => void) => () => void;
+    } = {
+      spec: greatSpec,
+      onRingChange(fn) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    };
+    const emitRingChange = (nextSpec: RingSpec) => {
+      app.spec = nextSpec;
+      for (const fn of ringListeners) {
+        fn({ spec: nextSpec } as AppRingUpdate);
+      }
+    };
+
+    const handle = attachDiscoveryGoals({
+      app: app as unknown as App,
+      hasActiveFlag: (f) => f === 'vista-hunts' || f === 'first-lap',
+    });
+
+    // 1. Great ring omits First Lap while keeping Vista Hunt.
+    winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: {} }));
+    expect(body.children).toHaveLength(1);
+    expect(body.children[0]?.children[0]?.textContent).toBe('What’s next? Vista Hunt in Tools (/)');
+
+    // 2. Switching great -> small clears previous prompt and re-enables First Lap on next prompt.
+    emitRingChange(smallSpec);
+    expect(body.children).toHaveLength(0);
+    winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: {} }));
+    expect(body.children[0]?.children[0]?.textContent).toBe(
+      'What’s next? Vista Hunt · First Lap in Tools (/)',
+    );
+
+    // 3. Switching small -> great while prompt is visible removes stale First Lap offer immediately.
+    emitRingChange(greatSpec);
+    expect(body.children).toHaveLength(0);
+    winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: {} }));
+    expect(body.children[0]?.children[0]?.textContent).toBe('What’s next? Vista Hunt in Tools (/)');
+
+    handle.stop();
+    expect(ringListeners.size).toBe(0);
+
+    // 4. Great ring without vista-hunts offers Waypoints instead of an unstartable First Lap.
+    const noVistaHandle = attachDiscoveryGoals({
+      app: { spec: greatSpec } as unknown as App,
+      hasActiveFlag: (f) => f === 'first-lap',
+    });
+    winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: {} }));
+    expect(body.children[0]?.children[0]?.textContent).toBe('What’s next? Waypoints in Tools (/)');
+    noVistaHandle.stop();
   });
 });

@@ -1,5 +1,7 @@
 // Discovery & Goals section inside `Tools` (`tool-dock`), zero-reload Waypoints launcher,
 // and quiet 1-line post-`first-light:next` continuation prompt (`#5375`, #5106-safe).
+import type { RingSpec } from '@arcward/core';
+import { estimateLapTimes } from '@arcward/sim';
 import type { ToolDockCategory } from '@arcward/ui';
 import type { App } from '../app.ts';
 
@@ -296,9 +298,60 @@ function isCleanDoc(doc: Document): boolean {
   return false;
 }
 
+function isWaypointsOptedOut(app: App | undefined): boolean {
+  const flags = app?.address?.flags;
+  return Array.isArray(flags) && (flags.includes('no-waypoints') || flags.includes('-waypoints'));
+}
+
+/**
+ * Matches `first-lap/model.ts`: a ring can only start a First Lap when it has a positive
+ * finite circumference whose fastest craft estimate fits inside `LAP_FEW_SITTINGS_S`.
+ */
+export function isFirstLapEligible(
+  spec: Pick<RingSpec, 'circumferenceM' | 'spinMps'> | undefined,
+): boolean {
+  const circumferenceM = spec?.circumferenceM;
+  if (
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0)
+  ) {
+    return false;
+  }
+  const spinMps =
+    typeof spec?.spinMps === 'number' && Number.isFinite(spec.spinMps) ? spec.spinMps : 0;
+  return estimateLapTimes(circumferenceM, spinMps).offer !== null;
+}
+
+export interface NextDiscoveryGoalsInput {
+  readonly spec: Pick<RingSpec, 'circumferenceM' | 'spinMps'> | undefined;
+  readonly hasActiveFlag: (flag: string) => boolean;
+  readonly canLaunchWaypoints?: boolean;
+}
+
+/**
+ * Resolves achievable post-First-Light goal labels for the active ring, omitting `First Lap`
+ * when a ring is too large (e.g. `great`) and falling back cleanly when `Vista Hunt` is off.
+ */
+export function resolveNextDiscoveryGoals(input: NextDiscoveryGoalsInput): readonly string[] {
+  const goals: string[] = [];
+  if (input.hasActiveFlag('vista-hunts')) goals.push('Vista Hunt');
+  if (input.hasActiveFlag('first-lap') && isFirstLapEligible(input.spec)) {
+    goals.push('First Lap');
+  }
+  if (goals.length > 0) return goals;
+
+  if (input.hasActiveFlag('waypoints')) goals.push('Waypoints');
+  else if (input.hasActiveFlag('lore-decoder')) goals.push('Lore Decoder');
+  else if (input.hasActiveFlag('arch-telescope')) goals.push('Arch Telescope');
+  else if (input.canLaunchWaypoints) goals.push('Waypoints');
+  return goals;
+}
+
 interface DiscoveryGoalsOptions {
   readonly app: App;
   readonly hasActiveFlag: (flag: string) => boolean;
+  readonly canLaunchWaypoints?: () => boolean;
   readonly promptTimeoutMs?: number;
 }
 
@@ -321,6 +374,17 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
   let waypointsPromise: Promise<boolean> | null = null;
   let nextPill: HTMLElement | null = null;
   let nextTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastAppSpec: RingSpec | undefined = opts.app?.spec;
+  let activeSpec: RingSpec | undefined = lastAppSpec;
+
+  const readCurrentSpec = (): RingSpec | undefined => {
+    const appSpec = opts.app?.spec;
+    if (appSpec !== lastAppSpec) {
+      lastAppSpec = appSpec;
+      activeSpec = appSpec;
+    }
+    return activeSpec;
+  };
 
   const doc = typeof document !== 'undefined' ? document : undefined;
   const win = typeof window !== 'undefined' ? window : undefined;
@@ -432,9 +496,17 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
 
   const onFirstLightNext = (): void => {
     if (disposed || !hasRealDom || !doc || isCleanDoc(doc)) return;
-    const vistaOn = opts.hasActiveFlag('vista-hunts');
-    const lapOn = opts.hasActiveFlag('first-lap');
-    if (!vistaOn && !lapOn) return;
+    const spec = readCurrentSpec();
+    const canLazyWaypoints =
+      typeof opts.canLaunchWaypoints === 'function'
+        ? opts.canLaunchWaypoints()
+        : Boolean(spec && !isWaypointsOptedOut(opts.app));
+    const parts = resolveNextDiscoveryGoals({
+      spec,
+      hasActiveFlag: opts.hasActiveFlag,
+      canLaunchWaypoints: canLazyWaypoints,
+    });
+    if (parts.length === 0) return;
 
     removeNextPrompt();
     const host = doc.createElement('aside');
@@ -442,9 +514,6 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     host.setAttribute('role', 'status');
     host.setAttribute('aria-live', 'polite');
 
-    const parts: string[] = [];
-    if (vistaOn) parts.push('Vista Hunt');
-    if (lapOn) parts.push('First Lap');
     const label = doc.createElement('span');
     label.textContent = `What’s next? ${parts.join(' · ')} in Tools (/)`;
 
@@ -474,6 +543,20 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     }
   };
 
+  let offRing: (() => void) | undefined;
+  if (typeof opts.app?.onRingChange === 'function') {
+    try {
+      offRing = opts.app.onRingChange((next) => {
+        if (disposed) return;
+        lastAppSpec = opts.app?.spec;
+        activeSpec = next && 'spec' in next ? next.spec : lastAppSpec;
+        removeNextPrompt();
+      });
+    } catch {
+      // Isolate synthetic listener registration failures.
+    }
+  }
+
   if (win && typeof win.addEventListener === 'function') {
     try {
       win.addEventListener(FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);
@@ -484,7 +567,7 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
 
   return {
     launchWaypoints(): Promise<boolean> {
-      if (disposed || !opts.app?.spec) return Promise.resolve(false);
+      if (disposed || !readCurrentSpec()) return Promise.resolve(false);
       if (waypointsHandle) {
         waypointsHandle.toggleDrawer?.(true);
         return Promise.resolve(true);
@@ -513,6 +596,12 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
       removeNextPrompt();
       observer?.disconnect();
       observer = null;
+      try {
+        offRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      offRing = undefined;
       if (win && typeof win.removeEventListener === 'function') {
         try {
           win.removeEventListener(FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);
