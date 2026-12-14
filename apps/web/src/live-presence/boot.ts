@@ -1,8 +1,4 @@
-// App-level controller & WCAG 2.2 AA M4 Shared Worlds `/w/` co-exploration pill + roster drawer
-// for `?flags=live-presence` (Multiplayer Phase-2 Live Presence: `RingPresenceDO` + Level-5
-// `RegionShardDO` + `ExplorerAvatarsPass` + seamless `/r/` <-> `/w/` toggle + Human/AI co-explorer
-// roster + 1-click `/w/` invite URL). Remembers shared visibility choices, enforces `/r/` zero-network
-// silence, zero `innerHTML`, `#5106`-clean CSS, and collision-free `Alt+Shift+P` toggle.
+// Live presence pill and roster (Alt+Shift+P). Remember /w/ visibility; keep /r/ silent.
 import type { RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -540,19 +536,6 @@ function readMoveMode(rawMode: unknown): PresenceMoveMode {
   return 'walk';
 }
 
-const VISIBILITY_KEY = 'arcward.live-visibility.v1';
-
-function savedVisibility(win: Window | null): LivePresenceVisibility | undefined {
-  try {
-    const value = win?.localStorage?.getItem(VISIBILITY_KEY);
-    if (value == null) return undefined;
-    return value === 'public' ? 'public' : 'stealth';
-  } catch {
-    // An unreadable preference may be a request to hide.
-    return 'stealth';
-  }
-}
-
 function safeCall(fn: (() => void) | null | undefined): void {
   if (!fn) return;
   try {
@@ -938,14 +921,11 @@ export function attachLivePresence(
     if (!pillEl || !dotEl || !labelEl || !healthEl || !visBtn || !agentsBtn) return;
     pillEl.hidden = !pillVisible;
     dotEl.setAttribute('data-state', st.visibility);
-    if (!st.sharedMode) {
-      labelEl.textContent = 'Solo /r/ (offline)';
-    } else if (st.visibility === 'stealth') {
-      const total = st.nearbyHumans + st.nearbyAgents;
-      labelEl.textContent = total > 0 ? `Stealth · ${total} nearby` : 'Stealth';
-    } else {
+    const total = st.nearbyHumans + st.nearbyAgents;
+    if (!st.sharedMode) labelEl.textContent = 'Solo /r/ (offline)';
+    else if (st.visibility === 'public')
       labelEl.textContent = `Public · ${st.nearbyHumans}H ${st.nearbyAgents}AI`;
-    }
+    else labelEl.textContent = total > 0 ? `Stealth · ${total} nearby` : 'Stealth';
     const health = formatLivePresenceHealth(st);
     if (!health.text) {
       healthEl.hidden = true;
@@ -971,20 +951,25 @@ export function attachLivePresence(
       drawerModeBtn.textContent = st.sharedMode ? 'Switch to Solo /r/' : 'Enter Shared /w/';
       drawerModeBtn.disabled = getModeToggleUrl() === null;
     }
-    if (rosterBtn) {
-      const nearbyTotal = st.nearbyHumans + st.nearbyAgents;
-      rosterBtn.textContent = nearbyTotal > 0 ? `Roster (${nearbyTotal})` : 'Roster';
-    }
+    if (rosterBtn) rosterBtn.textContent = total > 0 ? `Roster (${total})` : 'Roster';
     renderDrawer(st);
   };
 
+  const visibilityKey = 'arcward.live-visibility.v1';
+  let initialVisibility = safeOpts.initialVisibility;
+  if (sharedMode && initialVisibility === undefined) {
+    let saved: string | null | undefined = 'stealth'; // Fail closed if storage throws.
+    safeCall(() => {
+      saved = win?.localStorage?.getItem(visibilityKey);
+    });
+    if (saved != null) initialVisibility = saved === 'public' ? 'public' : 'stealth';
+  }
   const client = createLivePresenceClient({
     ...safeOpts,
     ringKey: currentRingSlug,
     circumferenceM: currentCircumferenceM,
     sharedMode,
-    initialVisibility:
-      safeOpts.initialVisibility ?? (sharedMode ? savedVisibility(win) : undefined),
+    initialVisibility,
     readSample: readSampleFn,
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
       safeCall(() => safeOpts.onAvatarsChange?.(payload));
@@ -1023,7 +1008,7 @@ export function attachLivePresence(
     if (stopped || !sharedMode) return;
     const next = client.status().visibility === 'public' ? 'stealth' : 'public';
     client.setVisibility(next);
-    safeCall(() => win?.localStorage.setItem(VISIBILITY_KEY, next));
+    safeCall(() => win?.localStorage.setItem(visibilityKey, next));
   };
 
   const onAgentsClick = (): void => {
