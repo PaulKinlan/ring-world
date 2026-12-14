@@ -254,7 +254,7 @@ function sendCollectorUnavailable(res: ServerResponse): void {
 }
 
 function rewriteProxiedOrigin(
-  req: Pick<IncomingMessage, 'headers'> & { readonly socket?: { readonly encrypted?: boolean } },
+  req: Pick<IncomingMessage, 'headers'> & { readonly socket?: unknown },
   target: URL,
 ): string | null {
   const rawOrigin = headerValue(req.headers, 'origin')?.trim();
@@ -270,10 +270,15 @@ function rewriteProxiedOrigin(
     ?.split(',')[0]
     ?.trim()
     .toLowerCase();
+  const isTls = Boolean(
+    req.socket &&
+      typeof req.socket === 'object' &&
+      (req.socket as { encrypted?: unknown }).encrypted === true,
+  );
   const expectedProto =
     forwardedProto === 'https' || forwardedProto === 'http'
       ? `${forwardedProto}:`
-      : req.socket?.encrypted
+      : isTls
         ? 'https:'
         : 'http:';
   if (
