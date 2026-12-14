@@ -7,6 +7,7 @@
 import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
+import { isSharedWorldPath } from '../shared-world/pathname.ts';
 import type { addressFromView } from '../world.ts';
 import {
   BARE_LAUNCHER_IDS,
@@ -104,6 +105,7 @@ export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): bo
  * - Individual default flags can be disabled via `no-<flag>` or `-<flag>`.
  */
 export interface ResolveDefaultsOptions {
+  readonly shared?: boolean;
   /**
    * True when the page starts on low quality (`startsOnLowQuality`): the defaults that are
    * kept off low-end devices (`LIVING_RING_DEFAULT_FLAGS`) are then left out.
@@ -136,6 +138,12 @@ export function resolveSkeletonDefaultFlags(
     }
   }
   const extras = [
+    // Passive peers need both worker ports before they ever press B or Q.
+    ...(options.shared &&
+    !isFlagDisabled(safeReq, 'shared-worlds') &&
+    !isFlagDisabled(safeReq, 'shared-edits')
+      ? ['building', 'digging']
+      : []),
     // The drone edits collision in sim; mount the matching page and render bridges too.
     ...(safeReq.has('sidekick') && !isFlagDisabled(safeReq, 'sidekick') ? ['digging'] : []),
     ...(hifiRequested ? M15_HIFI_VISUAL_FLAGS : []),
@@ -251,7 +259,8 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
   const lowStart = lowQuality(search, requested, opts);
-  const defaults = resolveSkeletonDefaultFlags(requested, { lowStart });
+  const shared = isSharedWorldPath(loc?.pathname);
+  const defaults = resolveSkeletonDefaultFlags(requested, { lowStart, shared });
   const on = flagsOn([...requested, ...defaults], flags ?? bootFlagPlaceholders());
   const { craftNeedsModelsPass, workerFlags } = resolveSkeletonWorkerFlags({
     requested,
@@ -416,7 +425,7 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
               launchersCtrl = attachBareRootLaunchers(app, {
                 openRenderPort,
                 openSimPort,
-                activeFlagNames: explicitFlagNames,
+                activeFlagNames: shared ? activeFlagNames : explicitFlagNames,
                 injectDomUi: false,
               });
               stops.push(() => launchersCtrl?.stop());

@@ -25,6 +25,16 @@ import {
   WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
+it('mounts passive edit renderers even on low-start shared worlds, respecting opt-outs', () => {
+  const shared = (search: string) =>
+    resolveSkeletonDefaultFlags(parseFlags(search), { lowStart: true, shared: true });
+  expect(shared('')).toEqual(expect.arrayContaining(['building', 'digging']));
+  for (const flag of ['no-shared-worlds', 'no-shared-edits', 'no-digging']) {
+    expect(shared(`?flags=${flag}`)).not.toContain('digging');
+  }
+  expect(shared('?flags=-building')).not.toContain('building');
+});
+
 it('boots the digging bridge for sidekick tasks unless explicitly disabled', () => {
   expect(resolveSkeletonDefaultFlags(parseFlags('?flags=sidekick'))).toContain('digging');
   expect(resolveSkeletonDefaultFlags(parseFlags('?flags=sidekick,no-digging'))).not.toContain(
