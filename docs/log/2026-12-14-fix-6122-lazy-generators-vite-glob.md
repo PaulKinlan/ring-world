@@ -18,4 +18,7 @@ At browser/worker runtime `typeof import.meta.glob` is `'undefined'`, so `RAW_LA
 ## Verification
 
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/generators/lazy.test.ts`: `5/5` passed.
-- Pending compiled `vite build` asset inspection + Stage 1 off-GPU `pnpm check --strict --browser=none` receipt, then Stage 2 `[chromium-slot]` full `pnpm check --strict`.
+- `pnpm --filter @arcward/web build` (`3276` modules in `2.22 s`) + compiled `apps/web/dist/assets/*.js` inspection: `badGlobGuards: 0`, `lazyLoaderFiles: 9`.
+- Raw Node ESM import of `packages/worldgen/src/generators/lazy.ts`: succeeded without crashing (`meta: 1`).
+- Stage 1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` on `c5fc36e48`: passed in `102 s` (`repo checks` `23/23`, `14/14` uncached tasks, `bundle-budget: passed`).
+- Stage 2 Metal 3 strict `pnpm check --strict` runs on the final pushed commit and is recorded on `PR #6123`.
