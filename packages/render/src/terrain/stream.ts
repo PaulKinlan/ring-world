@@ -1,14 +1,4 @@
-// Terrain tile streaming over @arcward/transport's JobPool<GenJob, GenResult>.
-//
-// Responsibilities:
-// - Requests missing tiles prioritized by screen size and distance (with hole-filling coarse
-//   roots prioritized ahead of fine leaves when a region has no resident ancestor yet).
-// - Reprioritises queued requests as the camera moves and cancels requests that leave view.
-// - Uploads completed tiles within the frame's uploadBytesPerFrame budget.
-// - Resolves every selected tile to itself or its nearest resident ancestor (exact sub-tile
-//   UV bounds) so terrain never shows holes while finer tiles stream in.
-// - Shaped with TileJobClient (per-kind queue seam) and optional TileStore (OPFS cache seam,
-//   docs/design/24) so both slot in later without rewriting streaming logic.
+// Terrain tile streaming over @arcward/transport's JobPool<GenJob, GenResult> (OPFS TileStore seam, docs/design/24).
 import {
   type GenJob,
   type GenResult,
@@ -328,20 +318,27 @@ export class TileStreamer {
         if (this.#prefetchedKeys.delete(keyStr)) {
           this.stats.prefetchHits++;
         }
-        // Keep active quadrant's coarse root resident when pool has capacity so
-        // rapid turns/motion never lose fallback coverage and trigger visible holes.
         if (cache.capacity >= 64 && sel.key.level < rootLevel) {
-          // Also keep the immediate parent L+1 warm for tiles entering their morph zone when
-          // the cache has headroom so octave transitions stay morphed and zoom-outs never pop (#1055).
-          if (cache.capacity >= 128 && cache.size < cache.capacity - 24 && sel.morph > 0) {
+          const needsParent =
+            sel.morph > 0 ||
+            sel.distanceM + tileEdgeM(sel.key.level) * Math.SQRT2 >= sel.morphStart;
+          if (cache.capacity >= 128 && cache.size < cache.capacity - 16 && needsParent) {
             const pKey = parentKey(sel.key);
-            const pSlot = cache.touchByString(tileKeyString(pKey), ringKey, frame);
+            const pKeyStr = tileKeyString(pKey);
+            const pSlot = cache.touchByString(pKeyStr, ringKey, frame);
             if (pSlot) protectedRootLayers.add(pSlot.layer);
+            else if (cache.size < cache.capacity - 24) {
+              const pPrio = applyCraftTileBias(
+                tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot) + 50,
+                pKey,
+                craftBias,
+                ring,
+              );
+              this.#recordWanted(pKey, pKeyStr, pPrio, false, false, false);
+            }
           }
           let root: TileKey = sel.key;
-          while (root.level < rootLevel) {
-            root = parentKey(root);
-          }
+          while (root.level < rootLevel) root = parentKey(root);
           const rootSlot = cache.touchByString(tileKeyString(root), ringKey, frame);
           if (rootSlot) protectedRootLayers.add(rootSlot.layer);
         }

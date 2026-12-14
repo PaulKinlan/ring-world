@@ -166,6 +166,12 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     expect(altitudeBandFactor(FLY_ALTITUDE_START_M)).toBe(0);
     expect(altitudeBandFactor(FLY_ALTITUDE_FULL_M)).toBe(1);
     expect(altitudeBandFactor(1200)).toBe(1);
+    // Smoothstep C1 takeoff: gentle onset just above 25 m AGL, 0.5 at exact midpoint.
+    expect(altitudeBandFactor(40)).toBeLessThan(0.05);
+    expect(altitudeBandFactor((FLY_ALTITUDE_START_M + FLY_ALTITUDE_FULL_M) * 0.5)).toBeCloseTo(
+      0.5,
+      6,
+    );
 
     // Ground baseline stays bit-identical for aglM <= 25 m with ultra tier disabled.
     const ground = treeBandDistances('high', 0);

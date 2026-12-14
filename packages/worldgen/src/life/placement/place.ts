@@ -14,6 +14,7 @@ import {
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { clearCarveSet } from '../../water/carve/point-cache.ts';
 import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
 import { getLifePass2Kernel, MAX_LIFE_PASS2_CANDIDATES } from '../wasm/runtime.ts';
@@ -326,8 +327,10 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
   const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const isV2 = resolveTerrainVersion(ctx) === 2;
   const canUsePass2Batch =
     customGen === null &&
+    !isV2 &&
     getPass2BatchKernel() !== null &&
     pctx.species.length <= PASS2_BATCH_MAX_SPECIES &&
     (singleStyle >= 0 || (activeExact && bounds.activeCount <= PASS2_BATCH_MAX_SITES));

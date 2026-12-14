@@ -1,8 +1,5 @@
 // Pure TypeScript mirror of ground cover world-anchored cell hashing, density/clumping,
-// habitat filtering, outer-25% distance fade, and ring/frustum grid framing.
-//
-// All hash arithmetic uses exact 32-bit unsigned integer ops (`Math.imul` / `>>> 0`) so
-// CPU tests and groundcover.wgsl agree bit-for-bit on every cell coordinate.
+// habitat filtering, distance fade, and ring/frustum grid framing (bit-exact with WGSL).
 import {
   CIRC_QUANTUM_M,
   floorMod,
@@ -31,15 +28,11 @@ export const TILE_WINDOW_HALF = (TILE_WINDOW_SIDE - 1) / 2;
 export const TILE_WINDOW_COUNT = TILE_WINDOW_SIDE * TILE_WINDOW_SIDE;
 
 /** Ground cover draw radius by quality tier (metres). */
-export const GROUNDCOVER_RANGE_M: Record<Quality, number> = {
-  low: 30,
-  high: 90,
-};
-
+export const GROUNDCOVER_RANGE_M: Record<Quality, number> = { low: 30, high: 90 };
 /** Blades begin fading at `0.75 * maxRangeM` and reach 0 at `maxRangeM` (outer 25%). */
 export const FADE_START_FRACTION = 0.75;
-
-/** Ground cover disables above this flying speed (metres per second). */
+/** Ground cover tapers between `35 m/s` and `MAX_GROUNDCOVER_SPEED_MPS`, disabling above `50 m/s`. */
+export const GROUNDCOVER_SPEED_TAPER_START_MPS = 35;
 export const MAX_GROUNDCOVER_SPEED_MPS = 50;
 
 /** Angular slack (radians) added to each half field of view before culling. */
@@ -415,10 +408,7 @@ function normAngleSigned(a: number): number {
   return x;
 }
 
-/**
- * Computes the camera-anchored 3x3 level-0 tile table framing and visible cell bounds into `out`
- * with zero heap allocation.
- */
+/** Computes the camera-anchored 5x5 level-0 tile table framing into `out` (zero alloc). */
 export function computeGridFrameInto(
   cam: RingPos,
   origin: { absS: number; u: number },
@@ -432,9 +422,14 @@ export function computeGridFrameInto(
   enabledOverride: boolean,
   out: GridFrame,
 ): GridFrame {
-  const maxRangeM = GROUNDCOVER_RANGE_M[quality];
+  const taperSpan = MAX_GROUNDCOVER_SPEED_MPS - GROUNDCOVER_SPEED_TAPER_START_MPS;
+  const speedT =
+    Number.isFinite(speedMps) && speedMps > GROUNDCOVER_SPEED_TAPER_START_MPS
+      ? Math.min(1, (speedMps - GROUNDCOVER_SPEED_TAPER_START_MPS) / taperSpan)
+      : 0;
+  const maxRangeM = GROUNDCOVER_RANGE_M[quality] * (1 - 0.92 * speedT * speedT * (3 - 2 * speedT));
   out.maxRangeM = maxRangeM;
-  out.fadeStartM = maxRangeM * FADE_START_FRACTION;
+  out.fadeStartM = maxRangeM * FADE_START_FRACTION * (1 - speedT);
 
   if (
     !enabledOverride ||

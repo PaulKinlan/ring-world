@@ -81,7 +81,7 @@ struct VariantTable {
 struct CullTile {
   // xy: camera-relative tile corner (ds, du) m; zw: periodic 4096 m anchor (s, u) for wind phase
   originAndAnchor: vec4<f32>,
-  // x: poolSlotIndex, y: activePrefixCount, z: bandMask, w: reserved
+  // x: poolSlotIndex, y: activePrefixCount, z: bandMask, w: arrivalFadeU16 (0 = opaque)
   slotInfo: vec4<u32>,
 };
 
@@ -339,6 +339,12 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   var mask: u32 = 0u;
   let opaqueThreshH = cf16(OPAQUE_THRESHOLD);
   let minFadeH = cf16(0.001);
+  let rawTileFade = tile.slotInfo.w;
+  let tileFade = select(
+    cf16(1.0),
+    cf16(f32(rawTileFade) * INV_65535),
+    rawTileFade > 0u && rawTileFade < 65535u,
+  );
   let t01 = select(cf16(0.0), ramp01H(fullFadeStart, fullEnd, distM), meshAllowed && distM < fullEnd);
   let t12 = select(
     cf16(0.0),
@@ -347,7 +353,7 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   );
 
   if (meshReady && (tileMask & 1u) != 0u && vInfo.lods.y > 0u && distM < fullEnd) {
-    let wFull = cf16(1.0) - t01;
+    let wFull = (cf16(1.0) - t01) * tileFade;
     if (wFull >= opaqueThreshH) {
       mask = mask | 1u;
       res.fadeFull = cf16(1.0);
@@ -365,20 +371,26 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     distM < simpleEnd
   ) {
     if (distM < fullEnd) {
-      if (t01 >= opaqueThreshH) {
+      let wIn = t01 * tileFade;
+      if (wIn >= opaqueThreshH) {
         mask = mask | 2u;
         res.fadeSimple = cf16(1.0);
-      } else if (t01 > minFadeH) {
+      } else if (wIn > minFadeH) {
         mask = mask | 8u;
-        res.fadeSimple = -t01;
+        res.fadeSimple = -wIn;
       }
     } else if (!impReady) {
       // Impostor atlas is still baking for this newly-seen variant; hold Band 1 solid
       // across the cross-fade ramp instead of dithering trees into thin air.
-      mask = mask | 2u;
-      res.fadeSimple = cf16(1.0);
+      if (tileFade >= opaqueThreshH) {
+        mask = mask | 2u;
+        res.fadeSimple = cf16(1.0);
+      } else if (tileFade > minFadeH) {
+        mask = mask | 8u;
+        res.fadeSimple = tileFade;
+      }
     } else {
-      let wOut = cf16(1.0) - t12;
+      let wOut = (cf16(1.0) - t12) * tileFade;
       if (wOut >= opaqueThreshH) {
         mask = mask | 2u;
         res.fadeSimple = cf16(1.0);
@@ -391,9 +403,10 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
 
   if (impAllowed && distM >= simpleFadeStart && distM < impTierEnd) {
     if (distM < simpleEnd) {
-      if (t12 > minFadeH) {
+      let wImpIn = t12 * tileFade;
+      if (wImpIn > minFadeH) {
         mask = mask | 16u;
-        res.fadeImpostor = -t12;
+        res.fadeImpostor = -wImpIn;
       }
     } else {
       // Pure stochastic IGN dither thinning at constant 1.0x world scale (zero tree shrinking/growing).
@@ -408,9 +421,10 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
       } else {
         keepOut = cf16(1.0) - ramp01H(cfg.impFarBands.x, impEnd, distM);
       }
-      if (keepOut > minFadeH) {
+      let wImpOut = keepOut * tileFade;
+      if (wImpOut > minFadeH) {
         mask = mask | 16u;
-        res.fadeImpostor = keepOut;
+        res.fadeImpostor = wImpOut;
       }
     }
   }
@@ -815,7 +829,7 @@ fn csScatter(
     if (az < 0.0) {
       az += TWO_PI;
     }
-    let azIdx = floor(az * (IMPOSTOR_AZIMUTHS / TWO_PI) + 0.5) % IMPOSTOR_AZIMUTHS;
+    let azNorm = fract(az * (1.0 / TWO_PI));
     let lz = localViewDir.z;
     var elevT = cf16(0.0);
     if (lz >= 0.6065) {
@@ -836,7 +850,7 @@ fn csScatter(
       visibleAux[IMP_AUX_OFFSET + impSlot * IMP_AUX_STRIDE] = vec4<f32>(
         cy,
         sy,
-        azIdx * (1.0 / 8.0),
+        azNorm,
         f32(elevT),
       );
     }

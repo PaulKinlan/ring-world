@@ -262,7 +262,7 @@ fn tcSampleTileBase(
   var mat = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
   var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
   if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let parentLayer = (packedParent >> 2u) & 0x007fffffu;
     let pMatUv = terrainParentMatUv(matUv, packedParent);
     let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
     let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
@@ -298,7 +298,7 @@ fn tcSampleTileBase(
         } else if (mat.a < 0.78) {
           var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
           if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-            let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+            let parentLayer = (packedParent >> 2u) & 0x007fffffu;
             let pMatUv = terrainParentMatUv(matUv, packedParent);
             cleanMat = mix(cleanMat, sampleMatSuppressed(pMatUv, parentLayer, suppressFrac), morph);
           }

@@ -16,6 +16,7 @@ import {
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { WATER_GROUND_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MAX_GRID_DIM = 256;
@@ -208,6 +209,7 @@ export function isWaterWasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: WaterGroundKernelRuntime, ctx: RingContext): boolean {
+  if (resolveTerrainVersion(ctx) === 2) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||

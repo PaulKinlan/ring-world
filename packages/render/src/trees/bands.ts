@@ -110,7 +110,7 @@ export function altitudeBandFactor(aglM: number): number {
   if (!Number.isFinite(aglM) || aglM <= FLY_ALTITUDE_START_M) return 0;
   if (aglM >= FLY_ALTITUDE_FULL_M) return 1;
   const t = (aglM - FLY_ALTITUDE_START_M) / (FLY_ALTITUDE_FULL_M - FLY_ALTITUDE_START_M);
-  return Math.sqrt(t);
+  return t * t * (3 - 2 * t);
 }
 
 /**
