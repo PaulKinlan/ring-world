@@ -276,6 +276,33 @@ fn sampleHeight(
     gy0,
     suppressBefore,
   );
+  // 1D grid-edge morphs slide strictly along s or u; skip unused off-axis texel loads (#6263).
+  if (by == 0.0) {
+    let s10 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      gx0 + 1,
+      gy0,
+      suppressBefore,
+    );
+    return mix(s00, s10, bx);
+  }
+  if (bx == 0.0) {
+    let s01 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      gx0,
+      gy0 + 1,
+      suppressBefore,
+    );
+    return mix(s00, s01, by);
+  }
   let s10 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r,
     waterLevel,
@@ -341,6 +368,32 @@ fn sampleCoarseHeight(
   );
   if (u == 0.0 && v == 0.0) {
     return s00;
+  }
+  if (v == 0.0) {
+    let s10 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      cx + 2,
+      cy,
+      suppressBefore,
+    );
+    return mix(s00, s10, u);
+  }
+  if (u == 0.0) {
+    let s01 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      cx,
+      cy + 2,
+      suppressBefore,
+    );
+    return mix(s00, s01, v);
   }
   let s11 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
@@ -409,6 +462,32 @@ fn sampleFarCoarseHeight(
   );
   if (u == 0.0 && v == 0.0) {
     return s00;
+  }
+  if (v == 0.0) {
+    let s10 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix + 4, iy), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      cx + 4,
+      cy,
+      suppressBefore,
+    );
+    return mix(s00, s10, u);
+  }
+  if (u == 0.0) {
+    let s01 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix, iy + 4), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      cx,
+      cy + 4,
+      suppressBefore,
+    );
+    return mix(s00, s01, v);
   }
   let s11 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix + 4, iy + 4), l, 0).r,
