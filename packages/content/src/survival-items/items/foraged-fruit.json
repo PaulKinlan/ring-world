@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "foraged-fruit",
+  "kind": "food",
+  "weightKg": 0.3,
+  "maxStack": 12,
+  "ladderStep": 1,
+  "edibilityPart": "fruit",
+  "nutrition": 24,
+  "hydration": 10,
+  "note": "Generic native fruit part; actual safety and yield come from ring edibility."
+}

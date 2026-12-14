@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "fire-kit",
+  "needs": [
+    { "item": "wood", "count": 2 },
+    { "item": "fibre", "count": 2 },
+    { "item": "rock", "count": 1 }
+  ],
+  "at": "hands",
+  "makes": "fire-kit",
+  "count": 1,
+  "note": "Shape dry wood spindles, cordage, and striker stone in the field."
+}

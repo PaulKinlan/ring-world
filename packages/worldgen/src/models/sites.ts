@@ -33,6 +33,7 @@ import {
 import { clamp, smoothstep } from '@arcward/detmath';
 import { deriveSeed, hash2, hash3, seed32, toUnit } from '@arcward/rng';
 import { provinceBlendAt, type RingContext } from '../context/ring-context.ts';
+import { worldgenRootSeed } from '../context/seed-lineage.ts';
 import { groundAndWaterAt, materialAt } from '../terrain/layers.ts';
 import type { WaterInfo } from '../water/carve/valley.ts';
 import {
@@ -148,7 +149,7 @@ function seedsFor(ctx: RingContext): SiteSeeds {
           Math.min(0.05, (MODEL_SITE_FOOTPRINT_HALF_M + 2) / spec.circumferenceM)
         : 0;
     seeds = {
-      seed: seed32(deriveSeed(deriveSeed(spec.seed, 'worldgen', spec.gen), 'model-sites')),
+      seed: seed32(deriveSeed(worldgenRootSeed(spec), 'model-sites')),
       cellsAround: validCirc ? spec.circumferenceM / MODEL_SITE_CELL_M : 0,
       beltCellsAround: validCirc ? spec.circumferenceM / MODEL_SITE_BELT_CELL_M : 0,
       rule,

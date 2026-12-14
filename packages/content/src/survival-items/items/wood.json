@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "wood",
+  "kind": "material",
+  "weightKg": 0.9,
+  "maxStack": 16,
+  "ladderStep": 2,
+  "note": "Harvested structural wood for fires, lean-tos, and torch shafts."
+}

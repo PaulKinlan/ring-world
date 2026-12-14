@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "suit-helmet",
+  "needs": [
+    { "item": "salvage", "count": 2 },
+    { "item": "builder-part", "count": 1 },
+    { "item": "sand", "count": 2 }
+  ],
+  "at": "workstation",
+  "makes": "suit-helmet",
+  "count": 1,
+  "note": "Fuse silica visor glass into a salvaged rim breather shell."
+}
