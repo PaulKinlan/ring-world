@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
-import { createReportsD1, insertBuildOp, type ReportsTestD1 } from './player-reports.test-d1.ts';
+import {
+  createReportsD1,
+  insertBuildOp,
+  insertTrace,
+  type ReportsTestD1,
+} from './player-reports.test-d1.ts';
 import {
   checkPlayerReportInput,
   cleanReportNote,
@@ -11,6 +16,7 @@ import {
   PLAYER_REPORT_NOTE_MAX,
   type PlayerReportHandlerOptions,
 } from './player-reports.ts';
+import { handleSharedTraces } from './shared-traces.ts';
 
 let d1: ReportsTestD1;
 let env: Env;
@@ -175,5 +181,71 @@ describe('POST /_/report', () => {
   it('refuses a cross-site POST', async () => {
     const res = await post(build, { Origin: 'https://evil.example' });
     expect(res.status).toBe(403);
+  });
+
+  it("accepts kind: 'trace', keeps shared_trace_reports in sync, and deduplicates across endpoints", async () => {
+    insertTrace(d1, { traceId: 'trace-rep-01', authorId: 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+    insertTrace(d1, {
+      traceId: 'trace-removed',
+      authorId: 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      removed: 1,
+    });
+    expect(checkPlayerReportInput({ ...build, kind: 'trace', targetId: 'bad!' }).ok).toBe(false);
+    expect(checkPlayerReportInput({ ...build, kind: 'trace', targetId: 'trace-rep-01' }).ok).toBe(
+      true,
+    );
+
+    const r1 = await testSession(env);
+    const r2 = await testSession(env);
+    const r3 = await testSession(env);
+    expect(
+      (await post({ ...build, kind: 'trace', targetId: 'trace-missing' }, r1.human)).status,
+    ).toBe(404);
+    expect(
+      (await post({ ...build, kind: 'trace', targetId: 'trace-removed' }, r1.human)).status,
+    ).toBe(404);
+
+    // Reporter 1 reports via POST /_/report -> stored in both player_reports and shared_trace_reports.
+    const first = await post(
+      { ...build, kind: 'trace', targetId: 'trace-rep-01', reason: 'griefing', note: 'bad route' },
+      r1.human,
+    );
+    expect(first.status).toBe(201);
+    expect(d1.rows('SELECT target_kind, target_id, note FROM player_reports')).toEqual([
+      { target_kind: 'trace', target_id: 'trace-rep-01', note: 'bad route' },
+    ]);
+    expect(d1.rows('SELECT trace_id, reporter_id FROM shared_trace_reports')).toEqual([
+      { trace_id: 'trace-rep-01', reporter_id: r1.playerId },
+    ]);
+
+    // Same reporter reporting via the trace endpoint is treated as a duplicate with no extra count.
+    const traceEndpointRepeat = await handleSharedTraces(
+      new Request('https://arcward.app/_/w/amber-hollow/traces/trace-rep-01/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...r1.human },
+        body: JSON.stringify({ reason: 'spam' }),
+      }),
+      env,
+    );
+    expect(traceEndpointRepeat.status).toBe(200);
+    expect(await traceEndpointRepeat.json()).toMatchObject({
+      ok: true,
+      duplicate: true,
+      hiddenGlobally: false,
+    });
+
+    // Two more distinct reporters trigger global auto-hide (3 distinct reporters) and bump rev.
+    expect(
+      (await post({ ...build, kind: 'trace', targetId: 'trace-rep-01' }, r2.human)).status,
+    ).toBe(201);
+    expect(
+      (await post({ ...build, kind: 'trace', targetId: 'trace-rep-01' }, r3.human)).status,
+    ).toBe(201);
+    expect(
+      d1.rows<{ hidden: number; report_count: number; rev: number }>(
+        'SELECT hidden, report_count, rev FROM shared_traces WHERE trace_id = ?',
+        'trace-rep-01',
+      ),
+    ).toEqual([{ hidden: 1, report_count: 3, rev: 2 }]);
   });
 });

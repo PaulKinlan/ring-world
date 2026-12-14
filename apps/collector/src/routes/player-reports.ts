@@ -18,11 +18,13 @@ import {
   HourlyQuotaLimiter,
   hourlyQuota,
 } from '../lib/rate-limit.ts';
+import { reportTrace } from '../shared-traces/store.ts';
+import { parseTraceId } from '../shared-traces/validate.ts';
 import { parseRingKey } from './world-validate.ts';
 
 export const PLAYER_REPORT_ENDPOINT = '/_/report';
 
-const PLAYER_REPORT_KINDS = ['build', 'echo-stone', 'name'] as const;
+const PLAYER_REPORT_KINDS = ['build', 'echo-stone', 'name', 'trace'] as const;
 export type PlayerReportKind = (typeof PLAYER_REPORT_KINDS)[number];
 
 export const PLAYER_REPORT_REASONS = ['offensive', 'spam', 'griefing', 'other'] as const;
@@ -85,10 +87,11 @@ export function cleanReportNote(raw: unknown): string | null {
   return out;
 }
 
-/** Parses a target id for `kind`; a name report names a typed ring name, so it must be a ring key. */
+/** Parses a target id for `kind`; a name report names a typed ring name, and a trace names a trace id. */
 export function parseReportTargetId(kind: PlayerReportKind, raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   if (kind === 'name') return parseRingKey(raw);
+  if (kind === 'trace') return parseTraceId(raw.trim());
   const trimmed = raw.trim();
   return TARGET_ID_RE.test(trimmed) ? trimmed : null;
 }
@@ -146,7 +149,9 @@ async function reportTargetExists(
     kind === 'build'
       ? `SELECT 1 AS found FROM shared_edit_ops
           WHERE ring_key = ?1 AND entity_id = ?2 AND kind = 'build' LIMIT 1`
-      : 'SELECT 1 AS found FROM echo_stones WHERE ring_key = ?1 AND object_id = ?2 LIMIT 1';
+      : kind === 'echo-stone'
+        ? 'SELECT 1 AS found FROM echo_stones WHERE ring_key = ?1 AND object_id = ?2 LIMIT 1'
+        : 'SELECT 1 AS found FROM shared_traces WHERE ring_key = ?1 AND trace_id = ?2 AND removed = 0 LIMIT 1';
   const row = await db.prepare(sql).bind(ringKey, targetId).first<{ found: number }>();
   return Boolean(row);
 }
@@ -224,7 +229,14 @@ async function submitPlayerReport(
     )
     .bind(input.kind, input.ringKey, input.targetId, reporterId, input.reason, input.note, nowMs)
     .first<{ id: number }>();
-  if (inserted) return { ok: true, reportId: Number(inserted.id), duplicate: false };
+  if (inserted) {
+    if (input.kind === 'trace') {
+      await reportTrace(db, input.ringKey, input.targetId, reporterId, input.reason, nowMs, {
+        mirrorToQueue: false,
+      });
+    }
+    return { ok: true, reportId: Number(inserted.id), duplicate: false };
+  }
   // Lost a race with the same reporter's concurrent request: report the stored row.
   const raced = await db
     .prepare(
