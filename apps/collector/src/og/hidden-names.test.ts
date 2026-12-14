@@ -10,10 +10,11 @@ import { resolveDailyRingMeta } from '../day-atlas/ring.ts';
 import { handleDayAtlas } from '../day-atlas/route.ts';
 import type { DayAtlasDocument } from '../day-atlas/store.ts';
 import type { Env } from '../env.ts';
+import { maskHiddenOgMeta } from '../lib/hidden-names.ts';
 import { route } from '../router.ts';
 import { applyModerationAction } from '../routes/admin-reports.ts';
 import { createReportsD1, type ReportsTestD1 } from '../routes/player-reports.test-d1.ts';
-import { buildDayOgMeta, buildOgMeta, maskHiddenOgMeta } from './moderate.ts';
+import { buildDayOgMeta, buildOgMeta } from './moderate.ts';
 import { handleOgCard } from './route.ts';
 
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'migrations');

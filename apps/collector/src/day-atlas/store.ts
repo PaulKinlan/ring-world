@@ -2,7 +2,6 @@
 import { dateOfDay, dayNumber, dayOf, encodeSector } from '@arcward/address';
 import { featureRefKey, parseSectorKey } from '@arcward/core';
 import type { R2Bucket } from '../env.ts';
-import { isHiddenRingName } from '../lib/hidden-names.ts';
 import {
   classifyDayDate,
   DAY_ATLAS_EPOCH,
@@ -99,7 +98,6 @@ export type ReadDayAtlasResult =
   | {
       readonly ok: true;
       readonly frozen: boolean;
-      readonly masked?: boolean;
       readonly document: DayAtlasDocument;
     }
   | {
@@ -443,30 +441,6 @@ export async function freezePendingPastDays(
   return { frozenDates };
 }
 
-async function maskDayAtlasIfHidden(
-  db: D1Database,
-  date: string,
-  frozen: boolean,
-  document: DayAtlasDocument,
-): Promise<ReadDayAtlasResult> {
-  if (!(await isHiddenRingName(db, document.ring.ringKey, document.ring.name))) {
-    return { ok: true, frozen, document };
-  }
-  return {
-    ok: true,
-    frozen,
-    masked: true,
-    document: {
-      ...document,
-      ring: {
-        ...document.ring,
-        name: `Ring of ${date}`,
-        address: `/day/${date}`,
-      },
-    },
-  };
-}
-
 /**
  * Reads the shared atlas document for `date`:
  * - Future dates (`date > todayUTC`): refused (`404 future_day`, never names tomorrow's ring).
@@ -486,14 +460,14 @@ export async function readDayAtlas(
   }
   if (rel === 'past') {
     if (isBeforeEpoch(dayNum)) {
-      return maskDayAtlasIfHidden(db, date, true, emptyFrozenDocument(resolveDailyRingMeta(date)));
+      return { ok: true, frozen: true, document: emptyFrozenDocument(resolveDailyRingMeta(date)) };
     }
     const frozen = await freezeDayAtlas(db, date, nowMs);
-    return maskDayAtlasIfHidden(db, date, true, frozen.document);
+    return { ok: true, frozen: true, document: frozen.document };
   }
   const meta = resolveDailyRingMeta(date);
   const doc = await buildDayAtlasDocument(db, meta, false, null);
-  return maskDayAtlasIfHidden(db, date, false, doc);
+  return { ok: true, frozen: false, document: doc };
 }
 
 /**

@@ -1,4 +1,4 @@
-// Shared lookup helpers for moderator-hidden typed ring names (`moderation_hidden_names`, #5914, #5929).
+// Shared lookup & masking helpers for moderator-hidden typed ring names (`moderation_hidden_names`, #5914, #5929).
 import type { Env } from '../env.ts';
 
 /** Resolves the D1 database that stores `moderation_hidden_names`. */
@@ -54,4 +54,80 @@ export async function loadHiddenRingKeys(db: D1Database | null | undefined): Pro
     if (isMissingHiddenTableError(err)) return new Set();
     throw err;
   }
+}
+
+function stripCardTitleQuery(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.pathname === '/_/og/card.png') parsed.searchParams.delete('v');
+    return parsed.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
+export interface MaskableOgMeta {
+  readonly title: string;
+  readonly canonicalUrl: string;
+  readonly imageUrl: string;
+  readonly fallbackImageUrl: string;
+  readonly verifiedName: string | null;
+}
+
+/**
+ * Masks a moderator-hidden ring name (`moderation_hidden_names`, #5929) from OG/Twitter preview
+ * metadata while preserving habitat geometry, lighting descriptors, and safe image fallback.
+ */
+export function maskHiddenOgMeta<T extends MaskableOgMeta>(meta: T): T {
+  if (!meta.verifiedName) return meta;
+  const prefix = `${meta.verifiedName} — `;
+  const title = meta.title.startsWith(prefix) ? meta.title.slice(prefix.length) : meta.title;
+  let canonicalUrl = meta.canonicalUrl;
+  try {
+    const parsed = new URL(meta.canonicalUrl);
+    if (parsed.pathname.startsWith('/r/') || parsed.pathname.startsWith('/w/')) {
+      canonicalUrl = `${parsed.origin}/`;
+    }
+  } catch {
+    canonicalUrl = 'https://arcward.app/';
+  }
+  return {
+    ...meta,
+    title,
+    canonicalUrl,
+    imageUrl: stripCardTitleQuery(meta.imageUrl),
+    fallbackImageUrl: stripCardTitleQuery(meta.fallbackImageUrl),
+    verifiedName: null,
+  };
+}
+
+export interface MaskableDayAtlasDocument {
+  readonly ring: {
+    readonly name: string;
+    readonly kind: string;
+    readonly ringKey: string;
+    readonly address: string;
+  };
+}
+
+/** Masks a Ring of the Day gallery document when its ring name is in `moderation_hidden_names`. */
+export async function maskHiddenDayAtlas<T extends MaskableDayAtlasDocument>(
+  db: D1Database | null | undefined,
+  date: string,
+  document: T,
+): Promise<{ readonly masked: boolean; readonly document: T }> {
+  if (!(await isHiddenRingName(db, document.ring.ringKey, document.ring.name))) {
+    return { masked: false, document };
+  }
+  return {
+    masked: true,
+    document: {
+      ...document,
+      ring: {
+        ...document.ring,
+        name: `Ring of ${date}`,
+        address: `/day/${date}`,
+      },
+    },
+  };
 }

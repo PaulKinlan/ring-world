@@ -9,7 +9,7 @@ import {
 import type { Env } from './env.ts';
 import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
-import { isHiddenRingName, moderationDb } from './lib/hidden-names.ts';
+import { isHiddenRingName, maskHiddenOgMeta, moderationDb } from './lib/hidden-names.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
 import {
@@ -17,7 +17,6 @@ import {
   buildHomeOgMeta,
   buildOgMeta,
   isDayPath,
-  maskHiddenOgMeta,
   type OgCardMeta,
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
