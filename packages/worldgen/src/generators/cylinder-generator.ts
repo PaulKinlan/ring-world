@@ -15,6 +15,7 @@ import {
 import { clamp } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
+import type { WaterInfo } from '../water/carve/valley.ts';
 import {
   type CylinderOverviewKind,
   generateCylinderOverviewWasm,
@@ -36,13 +37,21 @@ export interface CylinderTerrain {
   evalHeight(ctx: RingContext, sAbsM: number, uM: number, octaves: number): number;
   /** Material for a surface of height `heightM` at normalised axial position `uNorm` in `[-1, 1]`. */
   classifyMaterial(ctx: RingContext, heightM: number, uNorm: number): MaterialId;
+  /** Optional hydrology hook returning `true` after populating `out`. */
+  evalWater?(
+    ctx: RingContext,
+    sWrapM: number,
+    uM: number,
+    groundM: number,
+    out: WaterInfo,
+  ): boolean;
   /** Tile generation, which stays per generator because it carries the fast per-column paths. */
   generateTile(ctx: RingContext, key: TileKey): TileData;
 }
 
 /** Builds a `WorldGenerator` from a cylinder's terrain functions. */
 export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerator {
-  const { evalHeight, classifyMaterial } = terrain;
+  const { evalHeight, classifyMaterial, evalWater } = terrain;
 
   const heightAt = (
     ctx: RingContext,
@@ -141,6 +150,28 @@ export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerato
       (c, sAbsM, uM) => evalHeight(c, sAbsM, uM, TERRAIN_OCTAVES),
     );
 
+  const waterAt = evalWater
+    ? (
+        ctx: RingContext,
+        ts0: number,
+        s: number,
+        u: number,
+        groundM: number,
+        out: WaterInfo,
+      ): boolean => {
+        const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+        const safeS = Number.isFinite(s) ? s : 0;
+        const safeU = Number.isFinite(u) ? u : 0;
+        const sWrapM = wrapCylindricalMeters(
+          safeTs0,
+          safeS,
+          ctx.tilesAround0,
+          ctx.spec.circumferenceM,
+        );
+        return evalWater(ctx, sWrapM, safeU, groundM, out);
+      }
+    : undefined;
+
   return Object.freeze({
     id: terrain.id,
     label: terrain.label,
@@ -148,6 +179,7 @@ export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerato
     supportsEnds: terrain.supportsEnds,
     heightAt,
     materialAt,
+    ...(waterAt ? { waterAt } : {}),
     sampleCoarse,
     generateTile: terrain.generateTile,
     generateOverview,

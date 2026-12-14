@@ -11,8 +11,9 @@ import {
   TILE_MATERIAL_SAMPLES,
   type TileData,
   type TileKey,
+  WATER_KIND_IDS,
 } from '@arcward/core';
-import { clamp, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
 import {
   LOCAL_CELL0_M,
@@ -21,6 +22,7 @@ import {
   TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import type { WaterInfo } from '../water/carve/valley.ts';
 import { createCylinderGenerator } from './cylinder-generator.ts';
 import type { WorldGenerator } from './types.ts';
 import { getOneillTileRuntime, sumOctaveNorm, wrapBaseTileS0 } from './wasm/runtime.ts';
@@ -28,17 +30,39 @@ import { getOneillTileRuntime, sumOctaveNorm, wrapBaseTileS0 } from './wasm/runt
 const TWO_PI = 2 * Math.PI;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
 const RIVER_COUNT = 4;
+/** Number of counter-flowing longitudinal river lanes in a topopolis cylinder. */
+export const TOPOPOLIS_RIVER_COUNT = RIVER_COUNT;
 /** Peak circumferential swing of a river centre line, in circumference fractions. Below `1 / (2 * RIVER_COUNT)` so lanes never meet. */
 const MEANDER_SWING = 0.08;
 /** Axial distance over which a river completes one meander, as a multiple of the circumference. */
 const MEANDER_WAVELENGTHS_PER_CIRC = 1.5;
 /** Fraction of the half length where the end mountain barriers start to rise. */
 const BARRIER_START = 0.9;
+/** Normalised axial fraction `|uNorm|` where the barrier mountain rings begin rising. */
+export const TOPOPOLIS_BARRIER_START = BARRIER_START;
 const RIVER_HALF_WIDTH = 0.012;
 const RIVER_BANK = 0.03;
+const TRANSFER_HALF_AXIAL_M = 120;
+const BASE_AXIAL_FLOW_MS = 1.8;
+const GORGE_SURGE_DELTA_MS = 1.1;
+const TRANSFER_LATERAL_MS = 3.8;
 /** River bed depth below the land surface, in relief amplitudes: deep enough that every bed lies below sea level. */
 const RIVER_DEPTH_AMPS = 2;
 const DEFAULT_RADIUS_M = 88_658;
+
+/** Deterministic river lane & transfer spillway geometry sample for a cylindrical coordinate. */
+export interface TopopolisRiverLaneSample {
+  readonly lane: number;
+  readonly centreNorm: number;
+  readonly signedOffsetNorm: number;
+  readonly distNorm: number;
+  readonly inChannel: boolean;
+  readonly inTransfer: boolean;
+  readonly bankFactor: number;
+  readonly barrierT: number;
+  /** `+1` for foreward-flowing lanes (`0, 2`), `-1` for aftward-flowing lanes (`1, 3`). */
+  readonly flowSign: 1 | -1;
+}
 
 function reliefAmplitudeM(ctx: RingContext): number {
   const r =
@@ -59,6 +83,12 @@ function riverCentre(ctx: RingContext, k: number, uM: number): number {
   return (k + 0.5) / RIVER_COUNT + MEANDER_SWING * dsin(phase);
 }
 
+/** Wrapped circumferential lane centre in `[0, 1)` for lane index `0..3` at axial offset `uM`. */
+export function topopolisRiverCentreNorm(ctx: RingContext, lane: number, uM: number): number {
+  const k = floorMod(Math.floor(lane), RIVER_COUNT);
+  return floorMod(riverCentre(ctx, k, uM), 1);
+}
+
 /** Circular distance (circumference fraction) from `sNorm` to the nearest river centre line at `uM`. */
 function nearestRiverDistance(ctx: RingContext, sNorm: number, uM: number): number {
   let best = 1;
@@ -67,6 +97,52 @@ function nearestRiverDistance(ctx: RingContext, sNorm: number, uM: number): numb
     if (d < best) best = d;
   }
   return best;
+}
+
+/** Samples nearest lane geometry, barrier fade, and transfer spillway proximity at `(sNorm, uM)`. */
+export function topopolisRiverLaneSample(
+  ctx: RingContext,
+  sNorm: number,
+  uM: number,
+): TopopolisRiverLaneSample {
+  const wrappedS = floorMod(Number.isFinite(sNorm) ? sNorm : 0, 1);
+  const safeU = Number.isFinite(uM) ? uM : 0;
+  let bestLane = 0;
+  let bestCentre = 0;
+  let bestSigned = 0;
+  let bestDist = 1;
+  for (let k = 0; k < RIVER_COUNT; k++) {
+    const c = riverCentre(ctx, k, safeU);
+    const signed = floorMod(wrappedS - c + 0.5, 1) - 0.5;
+    const dist = Math.abs(signed);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestSigned = signed;
+      bestCentre = floorMod(c, 1);
+      bestLane = k;
+    }
+  }
+  const absU = Math.abs(clamp(safeU * ctx.invHalfWidthM, -1, 1));
+  const barrierT = smoothstep(BARRIER_START, 1.0, absU);
+  const inChannel = bestDist < RIVER_HALF_WIDTH + RIVER_BANK && barrierT < 0.99;
+  const bankFactor = clamp((bestDist - RIVER_HALF_WIDTH) / RIVER_BANK, 0, 1);
+  const transferPitchM = Math.max(4 * TRANSFER_HALF_AXIAL_M, ctx.spec.circumferenceM * 0.5);
+  const pairOffset = bestLane >= 2 ? 0.375 : 0.125;
+  const stationIdx = Math.round(safeU / transferPitchM - pairOffset);
+  const stationU = (stationIdx + pairOffset) * transferPitchM;
+  const inTransfer =
+    inChannel && absU < BARRIER_START - 0.05 && Math.abs(safeU - stationU) <= TRANSFER_HALF_AXIAL_M;
+  return {
+    lane: bestLane,
+    centreNorm: bestCentre,
+    signedOffsetNorm: bestSigned,
+    distNorm: bestDist,
+    inChannel,
+    inTransfer,
+    bankFactor,
+    barrierT,
+    flowSign: bestLane % 2 === 0 ? 1 : -1,
+  };
 }
 
 function evalTopopolisHeight(ctx: RingContext, sAbsM: number, uM: number, octaves: number): number {
@@ -329,13 +405,54 @@ function topopolisGenerateTile(ctx: RingContext, key: TileKey): TileData {
   return { key, ringKey: ctx.ringKey, heights, material, minH, maxH };
 }
 
+function evalTopopolisWater(
+  ctx: RingContext,
+  sWrapM: number,
+  uM: number,
+  groundM: number,
+  out: WaterInfo,
+): boolean {
+  const c = ctx.spec.circumferenceM;
+  if (!Number.isFinite(groundM) || groundM > ctx.waterLevelM || c <= 0) {
+    out.kind = WATER_KIND_IDS.none;
+    out.surfaceM = Number.NaN;
+    out.flowS = 0;
+    out.flowU = 0;
+    return true;
+  }
+  const safeU = Number.isFinite(uM) ? uM : 0;
+  const sNorm = floorMod(sWrapM, c) / c;
+  const sample = topopolisRiverLaneSample(ctx, sNorm, safeU);
+  const absU = Math.abs(clamp(safeU * ctx.invHalfWidthM, -1, 1));
+  const gorgeFactor = smoothstep(0.68, BARRIER_START, absU);
+  const bankDrag = 1 - 0.28 * sample.bankFactor;
+  const axialMag = (BASE_AXIAL_FLOW_MS + GORGE_SURGE_DELTA_MS * gorgeFactor) * bankDrag;
+  const flowU = axialMag * sample.flowSign;
+
+  const wavelengthM = c * MEANDER_WAVELENGTHS_PER_CIRC;
+  const phase = (safeU / wavelengthM) * TWO_PI + ctx.builderBandPhase + sample.lane * 1.7;
+  const dCentreDu = MEANDER_SWING * (TWO_PI / wavelengthM) * dcos(phase);
+  let flowS = flowU * dCentreDu * c;
+  if (sample.inTransfer) {
+    const lateralDir = sample.lane % 2 === 0 ? 1 : -1;
+    flowS += lateralDir * TRANSFER_LATERAL_MS * (1 - 0.35 * sample.bankFactor);
+  }
+
+  out.kind = WATER_KIND_IDS.river;
+  out.surfaceM = ctx.waterLevelM;
+  out.flowS = flowS;
+  out.flowU = flowU;
+  return true;
+}
+
 export const topopolisV1Generator: WorldGenerator = createCylinderGenerator({
   id: 'topopolis-v1',
-  label: "Topopolis (Heaven's River)",
+  label: 'Topopolis (Four-River Axial)',
   summary:
-    'Very long closed cylinder with four meandering rivers along its length and mountain barriers at both ends.',
+    'Very long closed cylinder with four alternating rivers along its length, lateral transfer spillways, and mountain barriers at both ends.',
   supportsEnds: Object.freeze(['caps'] as const),
   evalHeight: evalTopopolisHeight,
   classifyMaterial: classifyTopopolisMaterial,
+  evalWater: evalTopopolisWater,
   generateTile: topopolisGenerateTile,
 });
