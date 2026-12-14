@@ -5,7 +5,7 @@ import type { CapsuleHit, Ground, RingPos } from '@arcward/core';
 import { isImmutableGround } from './geom.ts';
 
 /** Structural view of `CapsuleState` fields read by the stationary support cache. */
-export interface CachedSupportCapsule {
+interface CachedSupportCapsule {
   readonly origin: RingPos;
   localS: number;
   localU: number;
