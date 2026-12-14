@@ -402,4 +402,46 @@ describe('install offer and badge', () => {
     expect(t.alerts.installOffer).toBe(false);
     expect(t.alerts.state.installOffered).toBe(false);
   });
+
+  it('handles offline scheduling refusal gracefully without throwing or corrupting preferences', async () => {
+    const t = setup({}, { schedule: () => ({ ok: false, reason: 'offline' }) });
+    t.alerts.lines(LINES, RING);
+    const msg = await t.alerts.press(LINES[0] as UpcomingLine);
+    expect(msg).toMatch(/eclipses/);
+    expect([...t.alerts.kinds()]).toEqual(['eclipse']);
+    expect(t.alerts.state.scheduled).toEqual([]);
+
+    // Non-pushable kind returns honest explanation without requesting permission.
+    const tBlocked = setup({ permission: 'default' });
+    const unsupported = await tBlocked.alerts.press(
+      line({ kind: 'flowering', placeId: 'spot:a', startMs: NOON + HOUR }),
+    );
+    expect(unsupported).toMatch(/calendar/i);
+    expect(tBlocked.platformCalls).toEqual(['clearBadge']);
+  });
+
+  it('cancels pending alerts when the watched place is deleted and keeps other rings on switch', async () => {
+    const t = setup();
+    t.alerts.lines(LINES, RING);
+    await t.alerts.press(LINES[0] as UpcomingLine);
+    expect(t.alerts.state.scheduled).toHaveLength(2);
+    t.apiCalls.length = 0;
+
+    // Delete spot:b from upcoming list -> cancels id-2 while keeping id-1.
+    t.alerts.lines([LINES[0] as UpcomingLine], RING);
+    await t.alerts.settled();
+    expect(t.apiCalls).toEqual(['cancel:id-2']);
+    expect(t.alerts.state.scheduled.map((s) => s.id)).toEqual(['id-1']);
+
+    // Ring switch keeps other ring's scheduled alert untouched cleanly.
+    t.apiCalls.length = 0;
+    t.alerts.lines([line({ placeId: 'spot:other', startMs: NOON + 4 * HOUR })], {
+      name: 'velvet-tide',
+      lightKind: 'orbital',
+      realTime: true,
+    });
+    await t.alerts.settled();
+    expect(t.apiCalls).toContain('schedule:night:id-3');
+    expect(t.alerts.state.scheduled.map((s) => s.ring)).toEqual(['amber-hollow', 'velvet-tide']);
+  });
 });
