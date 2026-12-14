@@ -158,14 +158,17 @@ it('keeps /r/ silent even on a matching notice', async () => {
 it('starts a lone neighbour edit immediately and coalesces later commits behind that read', async () => {
   vi.useFakeTimers();
   const calls: URL[] = [];
-  const first = Promise.withResolvers<Response>();
+  let finish!: (response: Response) => void;
+  const first = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
   const edits = createSharedEditsClient({
     ...shared,
     fetchFn: async (input) => {
       const url = new URL(String(input));
       if (url.pathname.includes('/region/')) {
         calls.push(url);
-        if (calls.length === 1) return first.promise;
+        if (calls.length === 1) return first;
       }
       return Response.json({ ops: [], nextSeq: 12 });
     },
@@ -182,7 +185,7 @@ it('starts a lone neighbour edit immediately and coalesces later commits behind 
     regionRefresh.receive(changed);
     await vi.advanceTimersByTimeAsync(51);
     expect(calls).toHaveLength(1);
-    first.resolve(Response.json({ ops: [], nextSeq: 7 }));
+    finish(Response.json({ ops: [], nextSeq: 7 }));
     await vi.advanceTimersByTimeAsync(0);
     expect(calls.map((u) => u.searchParams.get('since'))).toEqual(['0', '7']);
     await vi.advanceTimersByTimeAsync(1000);
