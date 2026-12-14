@@ -11,6 +11,19 @@ import {
 } from '@arcward/ui';
 import type { LoreConceptId, RingContext, RingHistory, SiteInscription } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import {
+  LORE_CLUE_DISCOVERED_EVENT,
+  LORE_CLUE_RECORDED_EVENT,
+  LORE_JOURNEY_CLUE_EVENT,
+  LORE_SET_WAYPOINT_EVENT,
+  type LoreJourneyClueEventDetail,
+  type LoreJourneyClueSummary,
+} from './types.ts';
+
+function isLoreSubflagOptedOut(flags: readonly string[] | undefined, flag: string): boolean {
+  return Array.isArray(flags) && (flags.includes(`no-${flag}`) || flags.includes(`-${flag}`));
+}
+
 import { mountLoreClueUi } from './clue-ui.ts';
 import {
   journeyDistanceM,
@@ -22,14 +35,6 @@ import {
   type LoreProgressRecord,
   MAX_LORE_VISITED_TARGETS,
 } from './store.ts';
-import {
-  LORE_CLUE_DISCOVERED_EVENT,
-  LORE_CLUE_RECORDED_EVENT,
-  LORE_JOURNEY_CLUE_EVENT,
-  LORE_SET_WAYPOINT_EVENT,
-  type LoreJourneyClueEventDetail,
-  type LoreJourneyClueSummary,
-} from './types.ts';
 
 interface LoreJourneyBridgeDeps {
   readonly app: App;
@@ -89,13 +94,9 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
   let firstLightTargetPos: RingPos | null = null;
 
   function canSetWaypoint(): boolean {
-    const appFlags = app.flags ?? [];
-    const addrFlags = app.address?.flags ?? [];
     return (
-      !appFlags.includes('no-waypoints') &&
-      !appFlags.includes('-waypoints') &&
-      !addrFlags.includes('no-waypoints') &&
-      !addrFlags.includes('-waypoints')
+      !isLoreSubflagOptedOut(app.flags, 'waypoints') &&
+      !isLoreSubflagOptedOut(app.address?.flags, 'waypoints')
     );
   }
 

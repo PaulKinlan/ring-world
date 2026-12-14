@@ -6,6 +6,9 @@ import { ringKey } from '@arcward/ringspec';
 const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
 export const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';
 export const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
+export const LORE_JOURNEY_CLUE_EVENT = 'arcward:journey-clue';
+export const LORE_OPEN_CLUE_EVENT = 'arcward:open-journey-clue';
+export const LORE_SET_WAYPOINT_EVENT = 'arcward:set-journey-waypoint';
 export const NEXT_PROMPT_TIMEOUT_MS = 12_000;
 
 export const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([

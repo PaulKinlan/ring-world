@@ -1,8 +1,13 @@
 // DOM & storage helpers for rendering Builder clue rows inside Discovery & Goals and
 // the quiet `first-light:next` continuation prompt without bloating `discovery-goals.ts`.
 import type { RingSpec } from '@arcward/core';
-import { LORE_OPEN_CLUE_EVENT, type LoreJourneyClueSummary } from '../lore-decoder/types.ts';
-import { closeOpenDialog, dispatchBusEvent, FIRST_LIGHT_NEXT_HOST_CLASS } from './discovery-css.ts';
+import type { LoreJourneyClueSummary } from '../lore-decoder/types.ts';
+import {
+  closeOpenDialog,
+  dispatchBusEvent,
+  FIRST_LIGHT_NEXT_HOST_CLASS,
+  LORE_OPEN_CLUE_EVENT,
+} from './discovery-css.ts';
 
 interface ClueRowHandlers {
   readonly win: Window | undefined;

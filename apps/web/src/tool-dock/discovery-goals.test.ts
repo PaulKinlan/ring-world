@@ -6,12 +6,8 @@ import type { RingSpec } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import {
-  LORE_JOURNEY_CLUE_EVENT,
-  LORE_OPEN_CLUE_EVENT,
-  type LoreJourneyClueEventDetail,
-  type LoreJourneyClueSummary,
-} from '../lore-decoder/types.ts';
+import type { LoreJourneyClueEventDetail, LoreJourneyClueSummary } from '../lore-decoder/types.ts';
+import { LORE_JOURNEY_CLUE_EVENT, LORE_OPEN_CLUE_EVENT } from './discovery-css.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,

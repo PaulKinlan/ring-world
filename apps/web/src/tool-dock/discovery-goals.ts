@@ -2,13 +2,7 @@
 // and quiet 1-line post-`first-light:next` continuation prompt (`#5375`, `#5979`, #5106-safe).
 import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
-import {
-  LORE_JOURNEY_CLUE_EVENT,
-  LORE_OPEN_CLUE_EVENT,
-  LORE_SET_WAYPOINT_EVENT,
-  type LoreJourneyClueEventDetail,
-  type LoreJourneyClueSummary,
-} from '../lore-decoder/types.ts';
+import type { LoreJourneyClueEventDetail, LoreJourneyClueSummary } from '../lore-decoder/types.ts';
 import { isFlagOptedOut, resolveNextDiscoveryGoals } from './discovery-catalog.ts';
 import { buildClueNextPromptHost, saveClueCustomPin, syncClueRowDom } from './discovery-clue-ui.ts';
 import {
@@ -19,6 +13,9 @@ import {
   FIRST_LIGHT_NEXT_EVENT,
   FIRST_LIGHT_NEXT_HOST_CLASS,
   isCleanDoc,
+  LORE_JOURNEY_CLUE_EVENT,
+  LORE_OPEN_CLUE_EVENT,
+  LORE_SET_WAYPOINT_EVENT,
   NEXT_PROMPT_TIMEOUT_MS,
   nodeContains,
   releaseDiscoveryStyle,

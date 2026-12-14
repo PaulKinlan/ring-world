@@ -18,7 +18,7 @@
 3. **Passive Journal Milestones (`apps/web/src/expedition-journal/live-hooks.ts`):**
    - Added `JOURNAL_LORE_CLUE_EVENT` (`'arcward:lore-clue-recorded'`) and `JOURNAL_LORE_DISCOVERED_EVENT` (`'arcward:lore-clue-discovered'`) to `JOURNAL_LIVE_EVENTS` and `parseJournalLiveEvent` (`category: 'M4'`, `oncePerRing: true` per sanitized `clueId`, zero changes to `expedition-journal/boot.ts`).
 4. **Quiet Tool Dock & Continuation Prompt (`apps/web/src/tool-dock/`):**
-   - Split styles/bus helpers into `discovery-css.ts` and DOM/storage helpers into `discovery-clue-ui.ts`, keeping `discovery-goals.ts` at `452` LOC and free of static `@arcward/worldgen` imports so bare `/` cold boot stays within budget.
+   - Split styles/bus helpers into `discovery-css.ts` and DOM/storage helpers into `discovery-clue-ui.ts`, keeping `discovery-goals.ts` at `452` LOC and free of any static runtime imports from `lore-decoder/`, `@arcward/worldgen`, or `@arcward/ui` (`import type` only + local event constants), so `boot-features` pulls zero `lazy-shared` chunks (`vite.config.test.ts` `6/6` pass) and bare `/` cold boot stays within budget.
    - Displays a quiet `.aw-tooldock-clue-row` (`Reopen clue` and optional `Set waypoint` persisted dynamically via `../waypoints/storage.ts` + selected in `Waypoints`) inside `Tools -> Discovery & Goals`, upgrades post-`first-light:next` pill to `Clue in mind: <target> (~<m> <bearing>)`, guards against stale cross-ring `ringKey` messages, and falls back cleanly to `#5977` `resolveNextDiscoveryGoals()` when no viable clue is active, `lore-decoder` is disabled, or the clue completes.
 
 ## Reproducible Walkthrough
