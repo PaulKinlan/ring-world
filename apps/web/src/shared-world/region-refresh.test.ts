@@ -68,7 +68,7 @@ it('coalesces named stores for 250 ms and uses the read cursor, never the push s
       'edits',
       'region',
     ]);
-    expect(urls.find((u) => u.pathname.includes('/region/'))?.searchParams.get('since')).toBe('7');
+    expect(urls.map((u) => u.searchParams.get('since'))).toEqual(['7', '7', '7']);
     await vi.advanceTimersByTimeAsync(300);
     expect(urls).toHaveLength(3);
   } finally {
@@ -95,6 +95,48 @@ it('does not poll a connected shard; falls back 60 s after disconnect and cancel
   }
   await vi.advanceTimersByTimeAsync(61000);
   expect(urls).toHaveLength(3);
+});
+
+it('targets only the named store on a wrapped diagonal neighbour and drops retired targets', async () => {
+  const { urls, ops, stop } = setup();
+  try {
+    ops.setPosition({ ...pos, s: 5, u: 5 });
+    await vi.advanceTimersByTimeAsync(0);
+    urls.length = 0;
+    const diagonal = { ...notice, rs: 127, ru: -1, stores: ['ops'] } as const;
+    regionRefresh.receive(diagonal);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(urls.map((u) => u.pathname)).toEqual(['/_/w/amber/region/127/-1']);
+    regionRefresh.receive(diagonal);
+    ops.setPosition(pos);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(urls).toHaveLength(1);
+  } finally {
+    stop();
+  }
+});
+
+it('serializes a burst during a slow fetch into one trailing read', async () => {
+  vi.useFakeTimers();
+  const pull = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 700)));
+  const off = regionRefresh.register({
+    store: 'ops',
+    interval: 60000,
+    ring: () => shared.ringKey,
+    targets: () => [region],
+    pull,
+  });
+  try {
+    for (let i = 0; i < 3; i++) {
+      regionRefresh.receive(notice);
+      await vi.advanceTimersByTimeAsync(300);
+    }
+    expect(pull).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pull).toHaveBeenCalledTimes(2);
+  } finally {
+    off();
+  }
 });
 
 it('keeps /r/ silent even on a matching notice', async () => {

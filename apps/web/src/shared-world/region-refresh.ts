@@ -54,29 +54,29 @@ function address(ring: string, coord: SharedWorldRegionCoord): string {
   return `${ring}/${regionKey(coord)}`;
 }
 
+interface Subscription {
+  deadlines: Map<string, number>;
+  inFlight: Set<string>;
+  dirty: Set<string>;
+}
+
 // One page clock, including when the HTTP reader is a worker proxy. Check
 // targets again at dispatch: a border crossing can retire a pending notice.
 class RegionRefresh {
-  readonly #readers = new Set<Reader>();
+  readonly #readers = new Map<Reader, Subscription>();
   readonly #links = new Set<string>();
   readonly #batches = new Map<
     string,
     { stores: Set<Store>; timer: ReturnType<typeof setTimeout> }
   >();
-  readonly #due = new Map<Reader, Map<string, number>>();
-  readonly #busy = new Map<Reader, Set<string>>();
   #timer?: ReturnType<typeof setTimeout>;
   #maintenanceAt = 0;
 
   register(reader: Reader): () => void {
-    this.#readers.add(reader);
-    this.#due.set(reader, new Map());
-    this.#busy.set(reader, new Set());
+    this.#readers.set(reader, { deadlines: new Map(), inFlight: new Set(), dirty: new Set() });
     this.#schedule();
     return () => {
       this.#readers.delete(reader);
-      this.#due.delete(reader);
-      this.#busy.delete(reader);
       if (!this.#readers.size) {
         for (const batch of this.#batches.values()) clearTimeout(batch.timer);
         this.#batches.clear();
@@ -100,7 +100,7 @@ class RegionRefresh {
       const stores = new Set<Store>();
       const timer = setTimeout(() => {
         this.#batches.delete(key);
-        for (const reader of this.#readers) {
+        for (const reader of this.#readers.keys()) {
           if (!stores.has(reader.store) || reader.ring() !== event.ringKey) continue;
           const target = reader.targets().find((c) => c.rs === event.rs && c.ru === event.ru);
           if (target) this.#pull(reader, key, target);
@@ -115,28 +115,23 @@ class RegionRefresh {
   }
 
   #pull(reader: Reader, key: string, coord: SharedWorldRegionCoord): void {
-    const busy = this.#busy.get(reader);
-    if (!busy) return;
-    if (busy.has(key)) {
+    const sub = this.#readers.get(reader);
+    if (!sub) return;
+    if (sub.inFlight.has(key)) {
       // A notice during a slow read may describe a later commit. Queue one
       // follow-up without racing two responses against the same cursor.
-      this.#due.get(reader)?.set(key, 0);
+      sub.dirty.add(key);
       return;
     }
-    busy.add(key);
-    void reader.pull(coord).finally(() => {
-      busy.delete(key);
-      const due = this.#due.get(reader);
-      if (due?.get(key) !== 0) return;
-      due.delete(key);
-      if (
-        address(reader.ring(), coord) === key &&
-        reader.targets().some((c) => regionKey(c) === regionKey(coord))
-      ) {
-        this.#pull(reader, key, coord);
-      }
-      this.#schedule();
-    });
+    sub.inFlight.add(key);
+    const finish = () => {
+      sub.inFlight.delete(key);
+      if (!sub.dirty.delete(key) || this.#readers.get(reader) !== sub) return;
+      const current = reader.targets().find((c) => address(reader.ring(), c) === key);
+      if (current) this.#pull(reader, key, current);
+    };
+    // The clients report failures through their own status and backoff paths.
+    void reader.pull(coord).then(finish, finish);
   }
 
   #schedule(tick = false): void {
@@ -146,28 +141,23 @@ class RegionRefresh {
     const maintain = tick && now >= this.#maintenanceAt;
     if (!this.#maintenanceAt || maintain) this.#maintenanceAt = now + 1000;
     let next = this.#maintenanceAt;
-    for (const reader of this.#readers) {
+    for (const [reader, { deadlines }] of this.#readers) {
+      // Maintain position and outgoing retries even while all links are open.
       if (maintain) reader.maintain?.();
-      const due = this.#due.get(reader);
-      if (!due) continue;
       const active = new Set<string>();
       for (const coord of reader.targets()) {
         const key = address(reader.ring(), coord);
+        if (this.#links.has(key)) continue;
         active.add(key);
-        if (due.get(key) === 0) continue;
-        if (this.#links.has(key)) {
-          due.delete(key);
-          continue;
-        }
-        let deadline = due.get(key) ?? now + reader.interval;
+        let deadline = deadlines.get(key) ?? now + reader.interval;
         if (tick && deadline <= now) {
           deadline = now + reader.interval;
-          due.set(key, deadline);
           this.#pull(reader, key, coord);
-        } else due.set(key, deadline);
+        }
+        deadlines.set(key, deadline);
         next = Math.min(next, deadline);
       }
-      for (const key of due.keys()) if (!active.has(key)) due.delete(key);
+      for (const key of deadlines.keys()) if (!active.has(key)) deadlines.delete(key);
     }
     this.#timer = setTimeout(() => this.#schedule(true), Math.max(0, next - now));
   }
