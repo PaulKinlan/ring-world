@@ -10,7 +10,6 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { frameDayFractionAt, frameTimeForDayFraction } from '@arcward/light';
-import { cylinderLightSourcesOn } from './flags/cylinder-light-sources.ts';
 import {
   CLASS_ATMOSPHERE_FLAG,
   type Place,
@@ -23,6 +22,7 @@ import {
   sectorSizeM,
   wrapRingAbsS,
 } from '@arcward/ringspec';
+import { cylinderLightSourcesOn } from './flags/cylinder-light-sources.ts';
 
 export {
   CLASS_ATMOSPHERE_FLAG,

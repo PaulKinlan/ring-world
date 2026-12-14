@@ -1039,7 +1039,12 @@ export function startApp(opts: AppOptions): App {
       const sendRing = (p: Place, expectedRingGen = ringGen) => {
         if (stopped || ringGen !== expectedRingGen) return;
         const activeSpec = app.spec ?? spec;
-        const timeS = timeForT(activeSpec, p.pos, app.address.t ?? DEFAULT_START_DAY_FRACTION, cylinderSources);
+        const timeS = timeForT(
+          activeSpec,
+          p.pos,
+          app.address.t ?? DEFAULT_START_DAY_FRACTION,
+          cylinderSources,
+        );
         lastView = {
           pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
           look: [p.look[0], p.look[1]],
