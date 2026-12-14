@@ -24,6 +24,9 @@ const migrationSql = readFileSync(
 function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
   const raw = new DatabaseSync(':memory:');
   raw.exec(migrationSql);
+  raw.exec(
+    readFileSync(join(here, '..', '..', 'migrations', '2026-12-14-world-tombstones.sql'), 'utf8'),
+  );
 
   const makeStatement = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
     ({
@@ -47,6 +50,7 @@ function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
     }) as unknown as D1PreparedStatement;
 
   const db = {
+    batch: (statements: D1PreparedStatement[]) => Promise.all(statements.map((s) => s.all())),
     prepare(sql: string) {
       return makeStatement(sql);
     },
@@ -515,7 +519,17 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
         env,
       );
       const arBody = (await afterRollback.json()) as { ops: unknown[] };
-      expect(arBody.ops).toHaveLength(0);
+      expect(arBody.ops).toEqual(
+        [1, 2, 3, 4].map((i) =>
+          expect.objectContaining({
+            action: 'remove',
+            entityId: `agent-cairn-${i}`,
+            authorId: 'moderation',
+            payload: {},
+          }),
+        ),
+      );
+      expect(await rollbackAuthorOps(db, session.playerId)).toBe(0);
     } finally {
       raw.close();
     }
