@@ -11,7 +11,6 @@ describe('Wave 44 studio-cli preset bridge (#5875)', () => {
       const res = buildWave44StudioPreset({
         presetId: preset.id,
         sdfBlend: 0.4,
-        subdivideLevel: 1,
         taubinIterations: 2,
         creaseDeg: preset.defaultCreaseDeg,
       });

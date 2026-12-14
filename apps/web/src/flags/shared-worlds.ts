@@ -4,6 +4,7 @@
 // (zero extra bundle chunks loaded, zero DOM, zero /_/w/ network requests).
 import { parseFlags } from '@arcward/core';
 import { type App, defaultWorkers } from '../app.ts';
+import { isSharedRoutePath } from '../base-path.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Umbrella flag enabling all /w/ shared-world features without extra query parameters. */
@@ -26,8 +27,7 @@ interface PendingBoot {
 
 const pendingBoots: PendingBoot[] = [];
 
-const isSharedPath = (p: string | null | undefined): boolean =>
-  typeof p === 'string' && (p === '/w' || p.startsWith('/w/'));
+const isSharedPath = (p: string | null | undefined): boolean => isSharedRoutePath(p);
 
 const readLoc = <K extends 'pathname' | 'search'>(key: K): string => {
   try {
