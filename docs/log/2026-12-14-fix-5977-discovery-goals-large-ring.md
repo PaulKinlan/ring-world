@@ -13,4 +13,9 @@
 2. **Ring switches (`app.onRingChange` & live `app.spec` tracking):**
    - Subscribed to `opts.app?.onRingChange` (cleaned up on `stop()`) and tracked `opts.app?.spec` updates so ring transitions (`great <-> small`) dismiss stale prompts from the prior ring and evaluate subsequent `first-light:next` prompts against the active ring.
 3. **Tests (`apps/web/src/tool-dock/discovery-goals.test.ts`):**
-   - Added small/great/missing-ring eligibility, fallback goal priority, and `onRingChange` switch tests.
+   - Added small/great/missing-ring eligibility, fallback goal priority, `-waypoints`/`no-waypoints` opt-out suppression, and `onRingChange` switch tests.
+
+## Checks
+
+- Off-GPU check (`c622427ec`, prior to final `origin/main` merge): `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` passed in `26 s` (`23/23` repo checks `3.3 s`, `@arcward/web:lint` `1,626` files `0` errors, `typecheck` + `build` `2.24 s`, `@arcward/web:test:node` `430/430` files / `2,527/2,527` tests `19.67 s`, `bundle-budget: passed`, `Workers Builds: arcward: completed / success`).
+- Final exact-head strict check (with `origin/main` merged + Metal 3 Playwright Chromium) recorded on PR `#6000` comment.
