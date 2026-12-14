@@ -2,10 +2,26 @@
 // warp poses, and shareable preset link helpers (`?flags=oneill-cylinder`, Refs #2219).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { OneillCylinderPresetAliasId, OneillCylinderPresetId } from '@arcward/render';
-import { canonicalOneillPresetId } from '../skeleton/query-extras.ts';
 
-export { canonicalOneillPresetId };
 export type OneillStripKind = 'land' | 'window' | 'continuous' | 'open';
+
+const ONEILL_PRESET_ALIAS_MAP: Readonly<Record<string, OneillCylinderPresetId>> = {
+  'closed-cylinder': 'closed-cylinder',
+  'banded-cylinder': 'banded-cylinder',
+  'deep-cylinder': 'deep-cylinder',
+  topopolis: 'topopolis',
+  'island-three': 'closed-cylinder',
+  'island-three-banded': 'banded-cylinder',
+  rama: 'deep-cylinder',
+  'heavens-river': 'topopolis',
+};
+
+/** Resolves canonical or legacy O'Neill cylinder preset identifiers to the canonical preset ID. */
+export function canonicalOneillPresetId(raw: unknown): OneillCylinderPresetId | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const key = raw.trim().toLowerCase();
+  return Object.hasOwn(ONEILL_PRESET_ALIAS_MAP, key) ? ONEILL_PRESET_ALIAS_MAP[key] : undefined;
+}
 
 /** Safe cylinder flight ceiling fraction (`<= 0.85 * R`, matching `@arcward/sim` & autopilot). */
 export const ONEILL_SAFE_CEILING_FRAC = 0.85;

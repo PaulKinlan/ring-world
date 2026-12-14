@@ -1,27 +1,6 @@
 // Kept URL query extra appending split from `instant-class-switch/transform.ts` so `app.ts`
 // never pulls hot-swap ring geometry (`world.ts`) into its own split helper chunk (#5374).
 
-import type { OneillCylinderPresetId } from '@arcward/render';
-
-// Shared here so the boot shell never imports the lazy cylinder switcher chunk.
-const ONEILL_PRESET_ALIAS_MAP: Readonly<Record<string, OneillCylinderPresetId>> = {
-  'closed-cylinder': 'closed-cylinder',
-  'banded-cylinder': 'banded-cylinder',
-  'deep-cylinder': 'deep-cylinder',
-  topopolis: 'topopolis',
-  'island-three': 'closed-cylinder',
-  'island-three-banded': 'banded-cylinder',
-  rama: 'deep-cylinder',
-  'heavens-river': 'topopolis',
-};
-
-/** Resolves canonical or legacy O'Neill cylinder preset identifiers to the canonical preset ID. */
-export function canonicalOneillPresetId(raw: unknown): OneillCylinderPresetId | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const key = raw.trim().toLowerCase();
-  return Object.hasOwn(ONEILL_PRESET_ALIAS_MAP, key) ? ONEILL_PRESET_ALIAS_MAP[key] : undefined;
-}
-
 function stripAsciiControls(s: string): string {
   let out = '';
   for (let i = 0; i < s.length; i++) {
@@ -54,11 +33,12 @@ export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): 
   const quality = ownProp<unknown>(safeKept, 'quality');
   const tour = ownProp<unknown>(safeKept, 'tour');
   const hashVal = ownProp<unknown>(safeKept, 'hash');
-  const raw = ownProp<unknown>(safeKept, 'cylinder');
-  const id = typeof raw === 'string' ? raw.trim().toLowerCase() : undefined;
-  const cylinder = id === 'open' ? id : canonicalOneillPresetId(id);
+  const cylinder = ownProp<unknown>(safeKept, 'cylinder');
   const extras: string[] = [];
-  if (cylinder) extras.push(`cylinder=${cylinder}`);
+  // Keep preset slugs (including legacy aliases); only the lazy switcher resolves them.
+  if (typeof cylinder === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(cylinder)) {
+    extras.push(`cylinder=${cylinder}`);
+  }
   if (telemetry === 'off' || telemetry === 'on') {
     extras.push(`telemetry=${telemetry}`);
   }
