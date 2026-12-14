@@ -4,6 +4,11 @@ import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
 import { PERMISSIONS_POLICY, TRUSTED_TYPES_REPORT_ONLY } from './collector-proxy.ts';
+import {
+  DEFAULT_ROUTE_ATTEMPT_TIMEOUT_MS,
+  fetchLoopback,
+  waitForCollectorReady,
+} from './serve-readiness.ts';
 
 if (process.env.WRANGLER_SEND_METRICS === undefined) {
   process.env.WRANGLER_SEND_METRICS = 'false';
@@ -13,90 +18,17 @@ const web = resolve(import.meta.dirname, '..');
 
 // Real unloaded cold Vite + Cloudflare workerd dev-server startup budget is <= 18 s (measured
 // ~2-4 s unloaded on Apple Silicon; under concurrent `tsc`, `vite build`, and Node tests on an
-// 8 GiB VM, cold `createServer`/`listen` exceeded Vitest's 60 s default `hookTimeout`, #5502).
-// Per AGENTS.md Rule 9, set hook/route deadlines to 10x the real unloaded budget.
+// 8 GiB VM, cold `createServer`/`listen` + lazy `workerd` boot exceeded 60 s route timeouts, #5502, #6144).
+// Per AGENTS.md Rule 9, set hook/route deadlines to 10x the real unloaded budget and warm `/_/health`
+// inside `beforeAll` so collector startup lives under the 180 s setup hook rather than a 60 s route test.
 const SERVE_SETUP_BUDGET_MS = 18_000;
 const SERVE_SETUP_TIMEOUT_MS = SERVE_SETUP_BUDGET_MS * 10;
 const SERVE_TEARDOWN_TIMEOUT_MS = 30_000;
 const ROUTE_TEST_BUDGET_MS = 6_000;
 const ROUTE_TEST_TIMEOUT_MS = ROUTE_TEST_BUDGET_MS * 10;
-const ROUTE_ATTEMPT_TIMEOUT_MS = 15_000;
-const LOOPBACK_RETRY_DELAY_MS = 50;
-const LOOPBACK_MAX_ATTEMPTS = 4;
-const TRANSIENT_LOOPBACK_CODES = new Set([
-  'ETIMEDOUT',
-  'ECONNRESET',
-  'ECONNREFUSED',
-  'EPIPE',
-  'UND_ERR_SOCKET',
-  'UND_ERR_CONNECT_TIMEOUT',
-]);
-const TRANSIENT_LOOPBACK_RE =
-  /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT)\b/;
-
-function isTransientLoopbackError(err: unknown): boolean {
-  const seen = new Set<unknown>();
-  let cur: unknown = err;
-  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
-    if (seen.has(cur)) break;
-    seen.add(cur);
-    const rec = cur as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
-    if (rec.name === 'TimeoutError') return true;
-    if (typeof rec.code === 'string' && TRANSIENT_LOOPBACK_CODES.has(rec.code)) return true;
-    if (typeof rec.message === 'string' && TRANSIENT_LOOPBACK_RE.test(rec.message)) return true;
-    cur = rec.cause;
-  }
-  return false;
-}
-
-interface LoopbackFetchOptions {
-  readonly fetchFn?: typeof fetch;
-  readonly maxAttempts?: number;
-  readonly retryDelayMs?: number;
-  readonly attemptTimeoutMs?: number;
-}
-
-async function fetchLoopback(
-  url: string,
-  init: RequestInit = {},
-  opts: LoopbackFetchOptions = {},
-): Promise<Response> {
-  const fetchFn = opts.fetchFn ?? fetch;
-  const maxAttempts = Math.max(1, opts.maxAttempts ?? LOOPBACK_MAX_ATTEMPTS);
-  const retryDelayMs = Math.max(0, opts.retryDelayMs ?? LOOPBACK_RETRY_DELAY_MS);
-  const attemptTimeoutMs = Math.max(1, opts.attemptTimeoutMs ?? ROUTE_ATTEMPT_TIMEOUT_MS);
-  const method = (init.method ?? 'GET').toUpperCase();
-  const canRetry =
-    (method === 'GET' || method === 'HEAD') &&
-    !(typeof ReadableStream !== 'undefined' && init.body instanceof ReadableStream);
-
-  const headers = new Headers(init.headers);
-  if (!headers.has('connection') && !headers.has('upgrade')) {
-    headers.set('connection', 'close');
-  }
-
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (init.signal?.aborted) {
-      return await fetchFn(url, { ...init, headers });
-    }
-    const timeoutSignal = AbortSignal.timeout(attemptTimeoutMs);
-    const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
-    try {
-      return await fetchFn(url, { ...init, headers, signal });
-    } catch (err) {
-      lastErr = err;
-      const shouldRetry =
-        canRetry && !init.signal?.aborted && attempt < maxAttempts && isTransientLoopbackError(err);
-      if (!shouldRetry) throw err;
-      const delayMs = retryDelayMs * attempt;
-      if (delayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
-  }
-  throw lastErr;
-}
+const ROUTE_FETCH_TOTAL_TIMEOUT_MS = ROUTE_TEST_TIMEOUT_MS - 5_000;
+const SETUP_HOOK_SAFETY_MS = 10_000;
+const COLLECTOR_READY_ATTEMPT_TIMEOUT_MS = 45_000;
 
 async function resolveDevServeConfig(): Promise<UserConfig> {
   if (typeof webViteConfig === 'function') {
@@ -114,10 +46,18 @@ describe('pnpm dev', () => {
   let server: ViteDevServer | undefined;
   let base = '';
 
+  function fetchRoute(urlOrPath: string, init?: RequestInit): Promise<Response> {
+    const url = urlOrPath.startsWith('http') ? urlOrPath : `${base}${urlOrPath}`;
+    return fetchLoopback(url, init, {
+      attemptTimeoutMs: DEFAULT_ROUTE_ATTEMPT_TIMEOUT_MS,
+      totalTimeoutMs: ROUTE_FETCH_TOTAL_TIMEOUT_MS,
+    });
+  }
+
   async function get(
     path: string,
   ): Promise<{ status: number; headers: Record<string, string | undefined>; body: string }> {
-    const r = await fetchLoopback(`${base}${path}`, {
+    const r = await fetchRoute(path, {
       headers: { accept: 'text/html,*/*' },
       redirect: 'manual',
     });
@@ -158,10 +98,23 @@ describe('pnpm dev', () => {
       await created.listen();
       const addr = created.httpServer?.address();
       if (!addr || typeof addr === 'string') throw new Error('no port');
+      const origin = `http://127.0.0.1:${addr.port}`;
+      const viteReadyMs = Date.now() - startedAt;
+      const collectorWaitStartedAt = Date.now();
+      const remainingHookMs = Math.max(
+        10_000,
+        SERVE_SETUP_TIMEOUT_MS - viteReadyMs - SETUP_HOOK_SAFETY_MS,
+      );
+      // Collector Worker lazy-boots on the first `/_*` request; warm `/_/health` inside the
+      // 180 s setup hook so slow VM cold-starts never blow the 60 s route test timeout (#6144).
+      const health = await waitForCollectorReady(`${origin}/_/health`, {
+        totalTimeoutMs: remainingHookMs,
+        attemptTimeoutMs: COLLECTOR_READY_ATTEMPT_TIMEOUT_MS,
+      });
       server = created;
-      base = `http://127.0.0.1:${addr.port}`;
+      base = origin;
       console.info(
-        `[serve.test] Vite + workerd dev server ready in ${Date.now() - startedAt} ms (budget ${SERVE_SETUP_BUDGET_MS} ms, timeout ${SERVE_SETUP_TIMEOUT_MS} ms)`,
+        `[serve.test] Vite (${viteReadyMs} ms) + workerd (${Date.now() - collectorWaitStartedAt} ms, attempts=${health.attempts}) ready in ${Date.now() - startedAt} ms (budget ${SERVE_SETUP_BUDGET_MS} ms, timeout ${SERVE_SETUP_TIMEOUT_MS} ms)`,
       );
     } catch (err) {
       await created.close().catch(() => {});
@@ -260,7 +213,7 @@ describe('pnpm dev', () => {
         for (const src of srcs) {
           const resolved = new URL(src, `${base}${page}`).toString();
           moduleFetches.push(
-            fetchLoopback(resolved, { headers: { referer: `${base}${page}` } }).then(async (mr) => {
+            fetchRoute(resolved, { headers: { referer: `${base}${page}` } }).then(async (mr) => {
               await mr.body?.cancel();
               return {
                 page,
@@ -276,7 +229,7 @@ describe('pnpm dev', () => {
       // Also verify direct /wb/src/... resolution with Referer and post.html's workbench module.
       const [modules, refererRes] = await Promise.all([
         Promise.all(moduleFetches),
-        fetchLoopback(`${base}/wb/src/post/workbench.ts`, {
+        fetchRoute('/wb/src/post/workbench.ts', {
           headers: { referer: `${base}/wb/render/post.html` },
         }),
       ]);
@@ -297,9 +250,9 @@ describe('pnpm dev', () => {
     async () => {
       const [manifest, ktxRes, pngRes, headRes, readmeRes, missingRes] = await Promise.all([
         get('/assets/surfaces/manifest.json'),
-        fetchLoopback(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`),
-        fetchLoopback(`${base}/assets/surfaces/1k/fallback/rock-layered.normal.png`),
-        fetchLoopback(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`, { method: 'HEAD' }),
+        fetchRoute('/assets/surfaces/1k/bc/rock-layered.normal.ktx2'),
+        fetchRoute('/assets/surfaces/1k/fallback/rock-layered.normal.png'),
+        fetchRoute('/assets/surfaces/1k/bc/rock-layered.normal.ktx2', { method: 'HEAD' }),
         get('/assets/surfaces/README.md'),
         get('/assets/surfaces/1k/bc/missing.normal.ktx2'),
       ]);
@@ -445,5 +398,199 @@ describe('fetchLoopback (#5812)', () => {
       ),
     ).rejects.toThrow('caller cancelled');
     expect(abortedCalls).toBe(1);
+  });
+
+  it('clamps attempts inside totalTimeoutMs so loopback retries never exceed a test deadline (#6144)', async () => {
+    let nowMs = 1_000;
+    const observedTimeouts: number[] = [];
+    let calls = 0;
+    await expect(
+      fetchLoopback(
+        'http://127.0.0.1:1234/_/health',
+        {},
+        {
+          fetchFn: async () => {
+            calls += 1;
+            nowMs += 400;
+            const timeoutErr = new Error('The operation timed out');
+            timeoutErr.name = 'TimeoutError';
+            throw timeoutErr;
+          },
+          attemptTimeoutMs: 10_000,
+          totalTimeoutMs: 900,
+          maxAttempts: 4,
+          retryDelayMs: 50,
+          now: () => nowMs,
+          sleep: async (ms) => {
+            observedTimeouts.push(ms);
+            nowMs += ms;
+          },
+        },
+      ),
+    ).rejects.toThrow('timed out');
+    expect(calls).toBe(2);
+    expect(observedTimeouts).toEqual([50]);
+  });
+});
+
+describe('waitForCollectorReady (#6144)', () => {
+  it('retries slow 503 startup and transient socket errors until /_/health returns ok: true', async () => {
+    let nowMs = 0;
+    const sleeps: number[] = [];
+    let calls = 0;
+    const result = await waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+      totalTimeoutMs: 60_000,
+      attemptTimeoutMs: 45_000,
+      retryDelayMs: 100,
+      maxRetryDelayMs: 500,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+      fetchFn: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(JSON.stringify({ error: 'collector unavailable' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (calls === 2) {
+          nowMs += 20_000; // Cold Wrangler bundling exceeds old 15 s cap but fits 45 s attempt budget
+          throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4173'), {
+            code: 'ECONNREFUSED',
+          });
+        }
+        nowMs += 500;
+        return new Response(JSON.stringify({ ok: true, env: 'dev' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ ok: true, env: 'dev' });
+    expect(result.attempts).toBe(3);
+    expect(sleeps).toEqual([100, 200]);
+  });
+
+  it('fails fast on early worker exit, non-retryable HTTP status, or unhealthy 200 payload', async () => {
+    let exitCalls = 0;
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 60_000,
+        retryDelayMs: 100,
+        earlyExitReason: () => (exitCalls >= 1 ? 'workerd exited with code 1' : null),
+        fetchFn: async () => {
+          exitCalls += 1;
+          return new Response('unavailable', { status: 503 });
+        },
+        sleep: async () => {},
+      }),
+    ).rejects.toThrow('workerd exited with code 1');
+    expect(exitCalls).toBe(1);
+
+    let badStatusCalls = 0;
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 60_000,
+        fetchFn: async () => {
+          badStatusCalls += 1;
+          return new Response('not found', { status: 404 });
+        },
+        sleep: async () => {},
+      }),
+    ).rejects.toThrow('non-retryable HTTP 404');
+    expect(badStatusCalls).toBe(1);
+
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 60_000,
+        fetchFn: async () =>
+          new Response('<!doctype html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          }),
+      }),
+    ).rejects.toThrow('non-JSON 200 body');
+
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 60_000,
+        fetchFn: async () =>
+          new Response(JSON.stringify({ ok: false }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }),
+    ).rejects.toThrow('unhealthy 200 payload');
+
+    // Hard unhealthy payload mentioning ECONNRESET must reject on call 1 without retrying.
+    let unhealthyResetTextCalls = 0;
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 60_000,
+        retryDelayMs: 10,
+        sleep: async () => {},
+        fetchFn: async () => {
+          unhealthyResetTextCalls += 1;
+          if (unhealthyResetTextCalls === 1) {
+            return new Response(JSON.stringify({ ok: false, reason: 'ECONNRESET' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      }),
+    ).rejects.toThrow('unhealthy 200 payload');
+    expect(unhealthyResetTextCalls).toBe(1);
+
+    // Genuine transport / body-read socket reset (ECONNRESET) still retries cleanly.
+    let socketResetCalls = 0;
+    const recovered = await waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+      totalTimeoutMs: 60_000,
+      retryDelayMs: 10,
+      sleep: async () => {},
+      fetchFn: async () => {
+        socketResetCalls += 1;
+        if (socketResetCalls === 1) {
+          throw Object.assign(new Error('socket hang up ECONNRESET'), { code: 'ECONNRESET' });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    expect(recovered.attempts).toBe(2);
+    expect(recovered.body).toEqual({ ok: true });
+    expect(socketResetCalls).toBe(2);
+  });
+
+  it('bounds total wait to totalTimeoutMs and reports elapsed attempts clearly', async () => {
+    let nowMs = 0;
+    let calls = 0;
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 1_000,
+        attemptTimeoutMs: 600,
+        retryDelayMs: 250,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        fetchFn: async () => {
+          calls += 1;
+          nowMs += 400;
+          return new Response(JSON.stringify({ error: 'collector unavailable' }), { status: 503 });
+        },
+      }),
+    ).rejects.toThrow('did not become ready within 1000 ms (2 attempts, last=HTTP 503)');
+    expect(calls).toBe(2);
   });
 });

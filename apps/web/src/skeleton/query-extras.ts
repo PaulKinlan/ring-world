@@ -15,13 +15,14 @@ function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
 }
 
 export interface KeptQueryParams {
+  readonly cylinder?: string | null | undefined;
   readonly telemetry?: string | null | undefined;
   readonly quality?: string | null | undefined;
   readonly tour?: boolean | undefined;
   readonly hash?: string | undefined;
 }
 
-/** Appends preserved `telemetry`, `q`, `tour`, and hash state onto a formatted address URL. */
+/** Appends preserved `cylinder`, `telemetry`, `q`, `tour`, and hash state onto a formatted address URL. */
 export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): string {
   const safeUrl = typeof url === 'string' ? url : '';
   const safeKept: Record<string, unknown> =
@@ -32,7 +33,12 @@ export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): 
   const quality = ownProp<unknown>(safeKept, 'quality');
   const tour = ownProp<unknown>(safeKept, 'tour');
   const hashVal = ownProp<unknown>(safeKept, 'hash');
+  const cylinder = ownProp<unknown>(safeKept, 'cylinder');
   const extras: string[] = [];
+  // Keep preset slugs (including legacy aliases); only the lazy switcher resolves them.
+  if (typeof cylinder === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(cylinder)) {
+    extras.push(`cylinder=${cylinder}`);
+  }
   if (telemetry === 'off' || telemetry === 'on') {
     extras.push(`telemetry=${telemetry}`);
   }

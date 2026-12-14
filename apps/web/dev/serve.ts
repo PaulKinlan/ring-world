@@ -10,6 +10,7 @@ import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import { COLLECTOR_CONFIG, COLLECTOR_STATE } from '../vite.config.ts';
 import { startLocalCollectorWorker } from './collector-proxy.ts';
+import { waitForCollectorReady } from './serve-readiness.ts';
 
 const here = import.meta.dirname;
 const web = resolve(here, '..');
@@ -48,13 +49,22 @@ if (import.meta.main) {
     configPath: COLLECTOR_CONFIG,
     persistState: ephemeral ? false : { path: COLLECTOR_STATE },
   });
-  process.env.ARCWARD_COLLECTOR_URL = collector.url.origin;
   let cleanedUp = false;
   const disposeCollector = async () => {
     if (cleanedUp) return;
     cleanedUp = true;
     await collector.dispose().catch(() => {});
   };
+  try {
+    await waitForCollectorReady(new URL('/_/health', collector.url).href, {
+      totalTimeoutMs: 30_000,
+      attemptTimeoutMs: 10_000,
+    });
+  } catch (err) {
+    await disposeCollector();
+    throw err;
+  }
+  process.env.ARCWARD_COLLECTOR_URL = collector.url.origin;
   const open = wb ? (pkg ? `/wb/${pkg}/` : '/wb/') : false;
   const server = await createServer({
     root: web,
