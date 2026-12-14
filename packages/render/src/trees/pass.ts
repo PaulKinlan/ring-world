@@ -163,6 +163,7 @@ const INDIRECT_ARGS_BYTES =
 const IMPOSTOR_QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
 const MAX_CULL_TILES = 512;
+const TILE_ARRIVAL_FADE_MS = 250;
 const CULL_TILE_STRIDE_FLOATS = 8; // 2 x vec4 = 32 bytes
 const CULL_TILE_STRIDE_BYTES = CULL_TILE_STRIDE_FLOATS * 4;
 const WORKGROUP_SIZE = 64;
@@ -385,7 +386,7 @@ struct TreeImpPrepassVOut {
   @location(1) prevUvNum: vec3<f32>,
   // x: cos(yaw), y: sin(yaw), z: sin(theta), w: cos(theta)
   @location(2) @interpolate(flat) rotTrig: vec4<f32>,
-  // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: distM
+  // x: continuous azimuth in [0, 1), y: elevT (0..1), z: signed fadeCode, w: distM
   @location(3) @interpolate(flat) impMeta: vec4<f32>,
   @location(4) @interpolate(flat) farOct: vec2<f32>,
   @location(5) @interpolate(flat) instPhase: f32,
@@ -449,16 +450,11 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   if (!treeDitherKeep(in.clipPos.xy, in.impMeta.z)) {
     discard;
   }
-  let elevT = in.impMeta.y;
-  var elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevT >= 1.0);
-  if (elevT > 0.0 && elevT < 1.0) {
-    let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
-    elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevNoise < elevT);
-  }
-  let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
-  let atlasUv = vec2<f32>(
-    fma(inset.x, IMPOSTOR_INV_AZIMUTHS, in.impMeta.x),
-    fma(inset.y, IMPOSTOR_INV_ELEVATIONS, elevRow),
+  let atlasUv = computeImpostorAtlasUvFromParams(
+    in.clipPos.xy,
+    in.quadUv,
+    in.impMeta.x,
+    in.impMeta.y,
   );
   let layer = i32(bucket.ids.z);
   let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
@@ -2062,7 +2058,18 @@ export class TreePass implements RenderPass {
       tileU32[o + 4] = slot.slot >>> 0;
       tileU32[o + 5] = bandSel.activePrefix >>> 0;
       tileU32[o + 6] = bandSel.bandMask >>> 0;
-      tileU32[o + 7] = 0;
+      let tileFadeU16 = 0;
+      if (slot.uploadedAtMs > 0 && t0 >= slot.uploadedAtMs) {
+        const elapsedMs = t0 - slot.uploadedAtMs;
+        if (elapsedMs < TILE_ARRIVAL_FADE_MS) {
+          const u = elapsedMs / TILE_ARRIVAL_FADE_MS;
+          const frac = 0.12 + 0.88 * u * u * (3 - 2 * u);
+          tileFadeU16 = Math.max(1, Math.min(65534, Math.round(frac * 65535)));
+        } else {
+          slot.uploadedAtMs = 0;
+        }
+      }
+      tileU32[o + 7] = tileFadeU16 >>> 0;
 
       for (let c = 0; c < tileChunks; c++) {
         chunkData[chunkCount++] = ((c << 16) | tIdx) >>> 0;

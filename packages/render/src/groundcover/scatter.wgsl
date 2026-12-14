@@ -386,13 +386,17 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   let rockCap = select(ROCK_MAX_CELL_PROB, MICRO_ROCK_MAX_CELL_PROB, isNearField);
   let canRockPre = rockDraw < rockCap;
   var farT = 0.0;
+  var farThinScale = 1.0;
   let farDistActive = maxRangeM > 32.0 && dist2 > FAR_THIN_START_SQ;
   if (farDistActive) {
     farT = smoothstep(FAR_THIN_START_M, maxRangeM, sqrt(dist2));
     if (canGrassPre) {
       let farKeep = mix(1.0, 0.18, farT);
-      if (hashToUnit(hashCell2D(cs, cu, 307u)) >= farKeep) {
+      let thinU = hashToUnit(hashCell2D(cs, cu, 307u));
+      if (farKeep <= thinU - 0.18) {
         canGrassPre = false;
+      } else {
+        farThinScale = smoothstep(thinU - 0.18, thinU, farKeep);
       }
     }
   }
@@ -556,9 +560,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
         radiusM = baseRad * fade * sizeFade;
       }
+      // Smoothly taper pebbles to zero across the minimum-radius cutoff so stones never pop.
+      radiusM *= smoothstep(minRockRad, minRockRad * 1.6, radiusM);
       // Bound of the sculpted, stretched (<= 1.32) and flattened shell round its root.
       if (
-        radiusM >= minRockRad &&
+        radiusM >= 0.015 &&
         !sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25) &&
         !boxOccludedByHiZ(
           toRoot,
@@ -712,7 +718,13 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
         let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
         let shrubToneMulH = select(gcf16(1.0), gcf16(0.82), isShrubTuft);
-        let rawCellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
+        let rawCellHeightM =
+          mix(sp.meta0.z, sp.meta0.w, heightU * heightU) *
+          clumpScale *
+          shrubHeightMul *
+          fade *
+          shoreThin *
+          farThinScale;
         let burialThreshold = clamp(0.55 + rawCellHeightM * 0.35, 0.55, GC_SNOW_FULL_BURIAL);
         let snowVis = select(
           1.0 - smoothstep(0.05, burialThreshold, localSnow),

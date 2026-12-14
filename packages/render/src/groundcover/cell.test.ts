@@ -207,6 +207,40 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
       0,
       1.2,
       16 / 9,
+      'high',
+      35,
+      true,
+      grid,
+    );
+    expect(grid.maxRangeM).toBe(90);
+    expect(grid.fadeStartM).toBeCloseTo(67.5, 6);
+
+    computeGridFrameInto(
+      cam,
+      origin,
+      debugRing().circumferenceM,
+      0,
+      0,
+      1.2,
+      16 / 9,
+      'high',
+      42.5,
+      true,
+      grid,
+    );
+    expect(grid.enabled).toBe(true);
+    expect(grid.maxRangeM).toBeGreaterThan(20);
+    expect(grid.maxRangeM).toBeLessThan(70);
+    expect(grid.fadeStartM).toBeLessThan(grid.maxRangeM * 0.5);
+
+    computeGridFrameInto(
+      cam,
+      origin,
+      debugRing().circumferenceM,
+      0,
+      0,
+      1.2,
+      16 / 9,
       'low',
       MAX_GROUNDCOVER_SPEED_MPS,
       true,
@@ -214,6 +248,8 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
     );
     expect(grid.enabled).toBe(true);
     expect(grid.instanceCount).toBeGreaterThan(0);
+    expect(grid.maxRangeM).toBeLessThan(5);
+    expect(grid.fadeStartM).toBe(0);
 
     computeGridFrameInto(
       cam,
