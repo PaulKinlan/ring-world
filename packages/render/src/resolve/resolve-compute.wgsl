@@ -8,9 +8,14 @@
 fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
-  let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
-  let inSize = vec2<f32>(inDim);
-  let invInSize = 1.0 / inSize;
+  var inDim = max(vec2<i32>(i32(outSize.x + 0.5), i32(outSize.y + 0.5)), vec2<i32>(1));
+  var inSize = outSize;
+  var invInSize = invOutSize;
+  if (!(R_USE_SPEC && R_SCALE_ONE)) {
+    inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
+    inSize = vec2<f32>(inDim);
+    invInSize = 1.0 / inSize;
+  }
   let expNow = max(frame.exposure.x, 1e-6);
   let invExp = 1.0 / expNow;
   let expInvKnee = expNow * INV_TONE_KNEE;
@@ -35,9 +40,7 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
 
   // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
   // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
-  // Low-tier specialized pipelines (`R_LOW_QUALITY`) drop the 2 checkerboard diagonal
-  // taps to a 5-tap '+' cross, cutting sceneColor loads and peak VGPRs while keeping
-  // hero pipelines on the full 7-tap checkerboard.
+  // Drop diagonal taps to a 5-tap '+' cross under R_LOW_QUALITY.
   let rawC = textureLoad(sceneColor, texel, 0).rgb;
   let rawL = textureLoad(sceneColor, pL, 0).rgb;
   let rawR = textureLoad(sceneColor, pR, 0).rgb;
@@ -82,7 +85,7 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
     let reactDim = max(vec2<i32>(textureDimensions(reactiveTex)), vec2<i32>(1));
     if (reactDim.x > 1 || reactDim.y > 1) {
       let rCoord = clamp(texel, vec2<i32>(0), reactDim - vec2<i32>(1));
-      reactive = clamp(textureLoad(reactiveTex, rCoord, 0).r, 0.0, 1.0);
+      reactive = textureLoad(reactiveTex, rCoord, 0).r;
     }
   }
 

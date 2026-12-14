@@ -8,11 +8,12 @@ import { getActiveRepoSnapshot, readSnapshotStrippedCode, readSnapshotText } fro
 import { listTs } from '../workspace.ts';
 
 /**
- * Across-the-Ring defaults baseline (`#5905`, extending Deep Sweep Slice 2B-1 `#5374`):
- * `55` page flag files (`defaults:` / `defaultEnabled: true`, including `transit` + `lore-decoder`) +
- * `15` `RENDER_ONLY_DEFAULTS` + `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `71` unique default-on flags.
+ * Shared-Worlds `/w/` umbrella baseline (`#5907`, extending `#5905` / `#5374`):
+ * `56` page flag files (`defaults:` / `defaultEnabled: true`, +1 for `/w/`-scoped `shared-worlds`
+ * umbrella; `/` and `/r/` stay unchanged with 0 shared flags) + `15` `RENDER_ONLY_DEFAULTS` +
+ * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `72` unique default-on flags.
  */
-export const MAX_DEFAULT_ON_FLAGS = 71;
+export const MAX_DEFAULT_ON_FLAGS = 72;
 
 export interface DefaultFlagsOptions {
   /** Override ceiling (primarily for unit tests). */

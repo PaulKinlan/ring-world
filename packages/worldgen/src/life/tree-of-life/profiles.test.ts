@@ -193,4 +193,17 @@ describe('tree-of-life 26-generator biosphere profiles & Option B habitat strips
       ),
     ).toBe(false);
   });
+
+  it('serves a curated topopolis-v1 biosphere profile distinct from oneill-habitat-v1', () => {
+    expect(hasCuratedBiosphereProfile('topopolis-v1')).toBe(true);
+    const topo = resolveBiosphereProfile('topopolis-v1');
+    const oneill = resolveBiosphereProfile('oneill-habitat-v1');
+    expect(topo.generatorId).toBe('topopolis-v1');
+    expect(topo.biosphereArchetype).toBe('Engineered Quad-River Amphibious Biosphere');
+    expect(topo.terrestrialDiversityScale).toBe(1.05);
+    expect(topo.aquaticCladeWeight).toBe(1.48);
+    expect(topo.wallCladeWeight).toBe(0.72);
+    expect(topo.hasSegmentedHabitatStrips).toBe(false);
+    expect(topo).not.toEqual({ ...oneill, generatorId: 'topopolis-v1' });
+  });
 });

@@ -196,7 +196,7 @@ const STATIC_META_BY_ID: Readonly<Record<string, Omit<WorldGeneratorMeta, 'id'>>
     supportsEnds: RIM_AND_CAPS,
   }),
   'topopolis-v1': Object.freeze({
-    label: "Topopolis (Heaven's River)",
+    label: 'Topopolis (Four-River Axial)',
     summary:
       'Very long closed cylinder with four meandering rivers along its length and mountain barriers at both ends.',
     supportsEnds: CAPS_ONLY,

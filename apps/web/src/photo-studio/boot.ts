@@ -1,9 +1,9 @@
 // Lazy-loaded Cinematic Photo Studio & Postcard Capture controller (`?flags=photo-studio`, v4).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
-import { formatAddress } from '@arcward/address';
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import {
   attachPhotoStudioClipCapture,
   type ChromeCapsTriggerHandle,
@@ -1457,7 +1457,7 @@ export function attachPhotoStudio(
           Array.isArray(rawLook) && rawLook.length >= 2 ? [rawLook[0], rawLook[1]] : [0, 0];
         const timeS = typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS) ? cur.timeS : 0;
         const addr = addressFromView(app.spec, app.address, { pos, look, timeS });
-        return `${origin}${formatAddress(addr)}`;
+        return `${origin}${addressPath(addr)}`;
       } catch {
         // Fall through to current window location.
       }

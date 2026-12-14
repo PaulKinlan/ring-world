@@ -721,4 +721,37 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     expect(fetchedUrl).toBe('/_/w/directory?limit=20');
     expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('parses canonicalRingKey and explorerCount fields (defaulting to 0 when omitted or malformed)', () => {
+    const entries = parseDirectoryResponse({
+      worlds: [
+        {
+          ringKey: '1-dev:0123456789abcdef:fedcba9876543210',
+          worldOpCount: 2,
+          editOpCount: 1,
+          regionCount: 1,
+          lastActivityMs: 1_700_000_005_000,
+          explorerCount: 4,
+        },
+        {
+          ringKey: 'human-plus-agent',
+          worldOpCount: 1,
+          humanCount: 2,
+          agentCount: 1,
+          lastActivityMs: 1_700_000_004_000,
+        },
+        {
+          ringKey: 'quiet-world',
+          worldOpCount: 1,
+          explorerCount: -3,
+          lastActivityMs: 1_700_000_003_000,
+        },
+      ],
+    });
+    expect(entries).toHaveLength(3);
+    expect(entries[0]?.canonicalRingKey).toBe('1-dev:0123456789abcdef:fedcba9876543210');
+    expect(entries[0]?.explorerCount).toBe(4);
+    expect(entries[1]?.explorerCount).toBe(3);
+    expect(entries[2]?.explorerCount).toBe(0);
+  });
 });

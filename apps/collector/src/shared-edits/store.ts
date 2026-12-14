@@ -199,36 +199,24 @@ async function readChunkCompactionState(
   threshold: number,
   fallbackCount: number,
 ): Promise<{ readonly chunkOpCount: number; readonly needsCompaction: boolean }> {
-  const countRow = await db
+  // One D1 read. Without a snapshot the scalar subquery returns NULL and skips
+  // the delta scan; otherwise the chunk index can seek directly past up_to_seq.
+  const row = await db
     .prepare(
-      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
+      `SELECT COUNT(*) AS total,
+              (SELECT (SELECT COUNT(*) FROM shared_edit_ops AS op
+                       WHERE op.ring_key = ?1 AND op.chunk_x = ?2 AND op.chunk_y = ?3
+                         AND op.chunk_z = ?4 AND op.hidden = 0 AND op.seq > snap.up_to_seq)
+               FROM shared_chunk_snapshots AS snap
+               WHERE snap.ring_key = ?1 AND snap.chunk_x = ?2 AND snap.chunk_y = ?3
+                 AND snap.chunk_z = ?4) AS delta
+       FROM shared_edit_ops
        WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
     )
     .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
-    .first<{ cnt: number }>();
-  const chunkOpCount = countRow?.cnt ?? fallbackCount;
-
-  const snapHeader = await db
-    .prepare(
-      `SELECT up_to_seq FROM shared_chunk_snapshots
-       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4`,
-    )
-    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
-    .first<{ up_to_seq: number }>();
-
-  if (!snapHeader) {
-    return { chunkOpCount, needsCompaction: chunkOpCount > threshold };
-  }
-
-  const deltaRow = await db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
-       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4
-         AND hidden = 0 AND seq > ?5`,
-    )
-    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ, snapHeader.up_to_seq)
-    .first<{ cnt: number }>();
-  const uncompactedCount = deltaRow?.cnt ?? 0;
+    .first<{ total: number; delta: number | null }>();
+  const chunkOpCount = row?.total ?? fallbackCount;
+  const uncompactedCount = row?.delta ?? chunkOpCount;
   return { chunkOpCount, needsCompaction: uncompactedCount > threshold };
 }
 

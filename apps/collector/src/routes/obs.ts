@@ -36,11 +36,83 @@ const MAX_MESSAGE = 1024;
 const MAX_STACK = 8192;
 const MAX_DATA = 4096;
 const MAX_CACHED_ORIGINS = 4;
+const MAX_AUTOMATED_SESSIONS = 2048;
+/** Minimum span duration (ms) kept individually in D1 `spans` outside slow frames / sampled sessions (#6165). */
+export const SLOW_SPAN_D1_MS = 8;
+/** Frame/LoAF duration threshold (ms) whose overlapping child spans stay in D1 for `/admin/api/slow`. */
+const SLOW_FRAME_WINDOW_MS = 16;
+const LOAF_SLACK_MS = 16;
+/** Deterministic 1-in-N real-player session sample rate for full baseline span drill-down. */
+export const D1_SPAN_SESSION_SAMPLE_RATE = 20;
+/** Hard cap on D1 `spans` rows inserted by any single `/_/obs` batch. */
+export const MAX_D1_SPANS_PER_BATCH = 200;
 const UTF8_ENCODER = new TextEncoder();
 const FORBIDDEN_COL_NAMES = new Set<string>(['__proto__', 'constructor', 'prototype']);
+const SOFTWARE_GPU_RE =
+  /\b(?:swiftshader|llvmpipe|lavapipe|software)\b|microsoft basic render driver/i;
+const AUTOMATED_UA_RE = /\b(?:HeadlessChrome|Playwright|PhantomJS)\b/i;
 
 /** Isolate-scoped LRU source-map stores keyed by ASSETS binding and request origin. */
 const mapStores = new WeakMap<Fetcher, Map<string, SourceMapStore>>();
+/** Isolate-scoped bounded set of sessions flagged as automated or software-GPU (#5921, #6165). */
+const automatedSessions = new Set<string>();
+
+function rememberAutomatedSession(session: string): void {
+  const key = session.trim();
+  if (!key) return;
+  if (automatedSessions.has(key)) {
+    automatedSessions.delete(key);
+  } else if (automatedSessions.size >= MAX_AUTOMATED_SESSIONS) {
+    const oldest = automatedSessions.values().next().value;
+    if (oldest !== undefined) automatedSessions.delete(oldest);
+  }
+  automatedSessions.add(key);
+}
+
+function isAutomatedRequest(request: Request): boolean {
+  const ua = request.headers.get('User-Agent') ?? '';
+  return AUTOMATED_UA_RE.test(ua);
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** True when batch context or `#5921` marker events identify an automated or software-GPU session. */
+export function isAutomatedOrSoftwareGpuBatch(batch: ObsBatch, userAgent = ''): boolean {
+  if (SOFTWARE_GPU_RE.test(batch.ctx.gpu)) return true;
+  if (userAgent && AUTOMATED_UA_RE.test(userAgent)) return true;
+  for (const r of batch.records) {
+    if (r.k !== 'event' || !isObjectRecord(r.d)) continue;
+    if (r.n === 'obs.start' && (r.d.automated === true || r.d.automated === 1)) return true;
+    if (
+      r.n === 'perf.device' &&
+      typeof r.d.arch === 'string' &&
+      /^(?:swiftshader|llvmpipe)$/i.test(r.d.arch.trim())
+    ) {
+      return true;
+    }
+    if (
+      r.n === 'render.adapter' &&
+      (r.d.isFallbackAdapter === true || r.d.isFallbackAdapter === 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Deterministic 32-bit FNV-1a session sample check (`1 in D1_SPAN_SESSION_SAMPLE_RATE`). */
+export function isSampledD1SpanSession(session: string): boolean {
+  const trimmed = session.trim();
+  if (!trimmed) return false;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < trimmed.length; i++) {
+    h ^= trimmed.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0) % D1_SPAN_SESSION_SAMPLE_RATE === 0;
+}
 
 function getMapStore(assets: Fetcher, origin: string): SourceMapStore {
   let byOrigin = mapStores.get(assets);
@@ -74,17 +146,75 @@ export interface BatchPlan {
   analytics: AnalyticsPoint[];
 }
 
+export interface PlanBatchOptions {
+  readonly automated?: boolean;
+}
+
+type SpanRecord = Extract<ObsBatch['records'][number], { k: 'span' }>;
+
+function extractSlowWindow(record: ObsBatch['records'][number]): [number, number] | null {
+  if (record.k === 'span') {
+    if (
+      (record.n === 'frame' || record.n.startsWith('frame.')) &&
+      record.d >= SLOW_FRAME_WINDOW_MS
+    ) {
+      return [record.t0, record.t0 + record.d];
+    }
+    return null;
+  }
+  if (record.k === 'event' && record.n === 'loaf' && isObjectRecord(record.d)) {
+    const ms = record.d.ms;
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < SLOW_FRAME_WINDOW_MS) return null;
+    const start = record.d.start;
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return [start, start + ms];
+    }
+    const baseT = Number.isFinite(record.t) ? record.t : 0;
+    return [baseT - ms - LOAF_SLACK_MS, baseT];
+  }
+  return null;
+}
+
+function makeSpanRow(
+  r: SpanRecord,
+  now: number,
+  base: { session: string; build: string; address: string },
+): Row {
+  return {
+    table: 'spans',
+    values: {
+      id: crypto.randomUUID(),
+      received_at: now,
+      ...base,
+      thread: r.th,
+      name: r.n,
+      t0: r.t0,
+      dur: r.d,
+    },
+  };
+}
+
+function overlapsSlowWindow(t0: number, t1: number, windows: readonly [number, number][]): boolean {
+  for (let i = 0; i < windows.length; i++) {
+    const w = windows[i];
+    if (w && t0 < w[1] && t1 > w[0]) return true;
+  }
+  return false;
+}
+
 /**
- * Decides where each record of a batch goes. In `prod`, `hist` and `count` go to
+ * Decides where each record of a batch goes. In `prod`, `hist`, `count`, and `span` go to
  * Analytics Engine (blobs: kind, name, thread, build, gpu class, ring class) up to its
- * 250 data points per invocation, and past that to D1; everything else, and everything
- * in dev and preview, goes to D1.
+ * 250 data points per invocation (`hist`/`count` prioritized first); past 250, `hist`/`count`
+ * spill to D1 while `span` rows only write to D1 for non-automated sessions on slow spans,
+ * slow-frame overlap windows, or 1-in-20 sampled sessions (#6165).
  */
 export async function planBatch(
   batch: ObsBatch,
   env: Env['ENV'],
   now: number,
   mapStore?: SourceMapStore,
+  opts: PlanBatchOptions = {},
 ): Promise<BatchPlan> {
   const { ctx } = batch;
   const address = await scrubAddress(ctx.address);
@@ -93,15 +223,23 @@ export async function planBatch(
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
   const toAnalytics = () => env === 'prod' && analytics.length < MAX_ANALYTICS_RECORDS;
+  const isAutomated = Boolean(opts.automated) || isAutomatedOrSoftwareGpuBatch(batch);
+  const deferredSpans: SpanRecord[] = [];
+  const slowWindows: [number, number][] = [];
+
   for (const r of batch.records) {
     const id = crypto.randomUUID();
     switch (r.k) {
-      case 'span':
-        rows.push({
-          table: 'spans',
-          values: { id, received_at: now, ...base, thread: r.th, name: r.n, t0: r.t0, dur: r.d },
-        });
+      case 'span': {
+        if (env === 'prod') {
+          deferredSpans.push(r);
+          const win = extractSlowWindow(r);
+          if (win) slowWindows.push(win);
+        } else if (!(env === 'preview' && isAutomated)) {
+          rows.push(makeSpanRow(r, now, base));
+        }
         break;
+      }
       case 'hist':
         if (toAnalytics()) {
           analytics.push({
@@ -144,6 +282,8 @@ export async function planBatch(
         }
         break;
       case 'event': {
+        const win = extractSlowWindow(r);
+        if (win) slowWindows.push(win);
         rows.push({
           table: 'events',
           values: {
@@ -196,6 +336,43 @@ export async function planBatch(
           },
         });
         break;
+      }
+    }
+  }
+
+  if (deferredSpans.length > 0) {
+    const gpuBucket = gpuClass(ctx.gpu);
+    if (env === 'prod') {
+      for (const r of deferredSpans) {
+        if (!toAnalytics()) break;
+        analytics.push({
+          blobs: ['span', r.n, r.th, ctx.build, gpuBucket, ring],
+          doubles: [r.d, r.t0],
+          indexes: [await analyticsIndex(r.n)],
+        });
+      }
+      if (!isAutomated) {
+        const sampledSession = isSampledD1SpanSession(ctx.session);
+        let d1SpanCount = 0;
+        const slowOrWindow: SpanRecord[] = [];
+        const sampledExtras: SpanRecord[] = [];
+        for (const r of deferredSpans) {
+          if (r.d >= SLOW_SPAN_D1_MS || overlapsSlowWindow(r.t0, r.t0 + r.d, slowWindows)) {
+            slowOrWindow.push(r);
+          } else if (sampledSession) {
+            sampledExtras.push(r);
+          }
+        }
+        for (const r of slowOrWindow) {
+          if (d1SpanCount >= MAX_D1_SPANS_PER_BATCH) break;
+          d1SpanCount++;
+          rows.push(makeSpanRow(r, now, base));
+        }
+        for (const r of sampledExtras) {
+          if (d1SpanCount >= MAX_D1_SPANS_PER_BATCH) break;
+          d1SpanCount++;
+          rows.push(makeSpanRow(r, now, base));
+        }
       }
     }
   }
@@ -352,7 +529,15 @@ export async function handleObs(
   const reqOrigin = parseRequestUrl(request)?.origin;
   const mapStore =
     hasStackError && env.ASSETS && reqOrigin ? getMapStore(env.ASSETS, reqOrigin) : undefined;
-  const plan = await planBatch(batch, env.ENV, now, mapStore);
+  const ua = request.headers.get('User-Agent') ?? '';
+  const automated =
+    automatedSessions.has(sessionKey) ||
+    isAutomatedRequest(request) ||
+    isAutomatedOrSoftwareGpuBatch(batch, ua);
+  if (automated) {
+    rememberAutomatedSession(sessionKey);
+  }
+  const plan = await planBatch(batch, env.ENV, now, mapStore, { automated });
   if (plan.rows.length > 0) {
     await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));
   }
