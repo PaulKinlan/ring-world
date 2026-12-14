@@ -41,3 +41,7 @@ paths), `packages/ui` Help and Options footers and their tests (two links each),
 ## Update
 
 - Paul gave the operator name (Paul Kinlan) and contact (`paul@arcward.app`), 2026-12-13 23:38 UTC. Placeholders replaced; the test now allows only that address. Inbound mail for that address is a separate piece of work.
+
+## Text approved
+
+- Paul approved the text on 2026-12-14 09:22 UTC (decision card). Removed "Draft" from both pages.
