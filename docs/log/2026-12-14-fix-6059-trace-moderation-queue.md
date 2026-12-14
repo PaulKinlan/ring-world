@@ -20,4 +20,4 @@
 
 ## Checks
 - Targeted `@arcward/collector` check (`biome check` on 9 files, `vitest run` on 5 suites incl. `shared-traces.worker.test.ts`, `rate-limit-coverage.test.ts`, `admin-reports.test.ts`, `player-reports.test.ts`, `shared-traces.test.ts`): `5/5` files, `35/35` tests passed.
-- Off-GPU strict check (`env -u CI pnpm check --strict --browser=none`): run recorded on PR #6080.
+- Off-GPU strict check (`env -u CI pnpm check --strict --browser=none`): `repo checks` `23/23`, `@arcward/collector` `5/5` Turbo tasks (`80/80` test files, `568/568` tests), `bundle-budget` passed.
