@@ -15,7 +15,7 @@ export interface CoarseCandidate {
   readonly wetU?: number;
 }
 
-export interface SectorCandidatePools {
+interface SectorCandidatePools {
   readonly peak: CoarseCandidate[];
   readonly ridge: CoarseCandidate[];
   readonly canyon: CoarseCandidate[];
