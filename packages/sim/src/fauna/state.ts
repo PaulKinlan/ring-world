@@ -44,6 +44,8 @@ import {
   invalidateFaunaWindowTileCache,
   materializeAndCullWindow,
   reloadLocalHerdsWindow,
+  resetFaunaWindowState,
+  selectCenterCellWithHysteresis,
 } from './local-window.ts';
 import {
   isFaunaPosInOptionBWindow,
@@ -82,6 +84,9 @@ export { FAUNA_ACTIVE_RADIUS_M, FAUNA_BEHAVIOR_ID, FAUNA_MAX_CREATURES, SIM_FAUN
 
 const TWO_PI = 2 * Math.PI;
 const TILES_PER_FAUNA_CELL = FAUNA_CELL_SIZE_M / TILE_BASE_M; // 8
+const nearbyHerdLiveCount = new Uint16Array(FAUNA_MAX_ACTIVE_HERDS);
+const nearbyHerdAltSum = new Float64Array(FAUNA_MAX_ACTIVE_HERDS);
+const nearbyHerdFirstBeh = new Int16Array(FAUNA_MAX_ACTIVE_HERDS);
 const BEHAVIOR_BY_ID: readonly FaunaBehaviorState[] = [
   'graze',
   'roam',
@@ -331,8 +336,7 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   rt.beckonCount = 0;
   rt.sootheCount = 0;
   rt.hasBeckonOrigin = false;
-  rt.window.loadedSeasonBucket = -1;
-  rt.window.hasLoadedCells = false;
+  resetFaunaWindowState(rt.window);
   rt.hasLastPlayerPos = false;
   rt.hasLightSample = false;
   rt.lastLightClockS = Number.NaN;
@@ -455,7 +459,7 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
 export function setFaunaGroundProvider(world: World, ground: Ground | null): void {
   const rt = getOrCreateRuntime(world);
   rt.customGround = ground;
-  rt.window.hasLoadedCells = false;
+  resetFaunaWindowState(rt.window);
   resetSteeringGroundCache(rt.groundCache);
 }
 
@@ -465,8 +469,7 @@ export function setFaunaEcologyProvider(world: World, ecology: EcologyGrid | nul
   rt.ecology = ecology;
   rt.explicitEcology = ecology !== null;
   rt.ecoSlotGrid = null;
-  rt.window.hasLoadedCells = false;
-  invalidateFaunaTileCache(rt);
+  resetFaunaWindowState(rt.window);
 }
 
 /** Attaches a custom local microclimate/weather provider (or `null` to use `@arcward/worldgen` + `weather-terminator`). */
@@ -625,8 +628,26 @@ export function queryNearbyFauna(world: World, maxResults = 8): readonly NearbyF
   const limit = Math.max(1, Math.min(32, Math.floor(Number.isFinite(maxResults) ? maxResults : 8)));
   wrapPosModRing(world.view.pos, C, wrappedQueryPos);
 
+  const hCount = Math.min(rt.herds.count, FAUNA_MAX_ACTIVE_HERDS);
+  nearbyHerdLiveCount.fill(0, 0, hCount);
+  nearbyHerdAltSum.fill(0, 0, hCount);
+  nearbyHerdFirstBeh.fill(-1, 0, hCount);
+  const cCount = rt.creatures.count;
+  const cHerdIdx = rt.creatures.herdIndex;
+  const cH = rt.creatures.h;
+  const cBeh = rt.creatures.behaviorId;
+  for (let i = 0; i < cCount; i++) {
+    const hi = cHerdIdx[i] as number;
+    if (hi < 0 || hi >= hCount) continue;
+    nearbyHerdLiveCount[hi] = (nearbyHerdLiveCount[hi] as number) + 1;
+    nearbyHerdAltSum[hi] = (nearbyHerdAltSum[hi] as number) + (cH[i] as number);
+    if ((nearbyHerdFirstBeh[hi] as number) < 0) {
+      nearbyHerdFirstBeh[hi] = cBeh[i] as number;
+    }
+  }
+
   const items: NearbyFaunaHerd[] = [];
-  for (let hIdx = 0; hIdx < rt.herds.count; hIdx++) {
+  for (let hIdx = 0; hIdx < hCount; hIdx++) {
     const spId = rt.herds.speciesId[hIdx] as number;
     const sp = rt.catalog.species[spId];
     if (!sp) continue;
@@ -640,15 +661,9 @@ export function queryNearbyFauna(world: World, maxResults = 8): readonly NearbyF
     const distM = Math.hypot(ds, du);
     if (distM > FAUNA_ACTIVE_RADIUS_M) continue;
 
-    let liveCount = 0;
-    let altSum = 0;
-    let behCode = -1;
-    for (let i = 0; i < rt.creatures.count; i++) {
-      if ((rt.creatures.herdIndex[i] as number) !== hIdx) continue;
-      liveCount++;
-      altSum += rt.creatures.h[i] as number;
-      if (behCode < 0) behCode = rt.creatures.behaviorId[i] as number;
-    }
+    const liveCount = nearbyHerdLiveCount[hIdx] as number;
+    const altSum = nearbyHerdAltSum[hIdx] as number;
+    const behCode = nearbyHerdFirstBeh[hIdx] as number;
 
     const dominantBehavior: FaunaBehaviorState =
       behCode >= 0 && behCode < BEHAVIOR_BY_ID.length
@@ -1337,8 +1352,7 @@ export function stepFauna(world: World, dtS: number): void {
     rt.beckonCount = 0;
     rt.sootheCount = 0;
     rt.hasBeckonOrigin = false;
-    rt.window.loadedSeasonBucket = -1;
-    rt.window.hasLoadedCells = false;
+    resetFaunaWindowState(rt.window);
     rt.hasLastPlayerPos = false;
     rt.hasLightSample = false;
     rt.lastLightClockS = Number.NaN;
@@ -1364,8 +1378,7 @@ export function stepFauna(world: World, dtS: number): void {
     if (liveEcology !== rt.ecology) {
       rt.ecology = liveEcology;
       rt.ecoSlotGrid = null;
-      rt.window.hasLoadedCells = false;
-      invalidateFaunaTileCache(rt);
+      resetFaunaWindowState(rt.window);
     }
   }
 
@@ -1389,23 +1402,32 @@ export function stepFauna(world: World, dtS: number): void {
   }
   const pos = wrappedQueryPos;
   const cellsAround = rt.cachedCellsAround;
-  const rawCellS = Math.floor(pos.ts0 / TILES_PER_FAUNA_CELL);
-  const cellS =
-    rawCellS >= 0 && rawCellS < cellsAround ? rawCellS : floorMod(rawCellS, cellsAround);
-  const cellU = Math.floor(pos.u / FAUNA_CELL_SIZE_M);
   const seasonPhase = seasonPhaseAt(rt, ring, world.clock.timeS);
   rt.lastSeasonPhase = seasonPhase;
   rt.lastMigrationBiasRad = ringSeedMigrationBias(rt, ring, seasonPhase);
   const seasonBucket = Math.floor(seasonPhase * 16);
 
-  const movedCells =
-    !rt.window.hasLoadedCells ||
-    cellS !== rt.window.loadedCenterCellS ||
-    cellU !== rt.window.loadedCenterCellU ||
-    seasonBucket !== rt.window.loadedSeasonBucket;
+  const windowTarget = selectCenterCellWithHysteresis(
+    rt.window,
+    ring,
+    pos.ts0,
+    pos.s,
+    pos.u,
+    totalTs0,
+    cellsAround,
+    seasonBucket,
+  );
+  const movedCells = windowTarget.shouldReload;
 
   if (movedCells) {
-    reloadLocalHerds(rt, ring, cellS, cellU, seasonBucket, cellsAround);
+    reloadLocalHerds(
+      rt,
+      ring,
+      windowTarget.centerCellS,
+      windowTarget.centerCellU,
+      seasonBucket,
+      cellsAround,
+    );
   }
 
   let playerSpeed = 0;

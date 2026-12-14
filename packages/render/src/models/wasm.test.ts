@@ -21,8 +21,127 @@ import {
   decodeModelsWasmBase64,
   getModelsCullPackWasmKernel,
   MODELS_WASM_MAX_INSTANCES,
+  MODELS_WASM_MEMORY_PAGES,
   setModelsCullPackWasmFallbackForTesting,
 } from './wasm.ts';
+
+function readWasmU8(bytes: Uint8Array, st: { pos: number }): number {
+  const b = bytes[st.pos];
+  if (b === undefined) throw new Error(`Unexpected WASM EOF at ${st.pos}`);
+  st.pos++;
+  return b;
+}
+
+function readWasmU32(bytes: Uint8Array, st: { pos: number }): number {
+  let val = 0;
+  let shift = 0;
+  for (;;) {
+    const b = readWasmU8(bytes, st);
+    val |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return val >>> 0;
+    shift += 7;
+  }
+}
+
+function skipWasmSignedLeb(bytes: Uint8Array, st: { pos: number }): void {
+  while ((readWasmU8(bytes, st) & 0x80) !== 0) {}
+}
+
+function assertBoundedMemoryAndFixedWidthSimd(
+  bytes: Uint8Array,
+  expectedPages: number,
+): { simdCount: number; codeBodies: number } {
+  const st = { pos: 8 };
+  let memChecked = false;
+  let simdCount = 0;
+  let codeBodies = 0;
+  const skipMemArg = () => {
+    readWasmU32(bytes, st);
+    readWasmU32(bytes, st);
+  };
+  while (st.pos < bytes.byteLength) {
+    const id = readWasmU8(bytes, st);
+    const size = readWasmU32(bytes, st);
+    const secEnd = st.pos + size;
+    if (id === 5) {
+      expect(readWasmU32(bytes, st)).toBe(1);
+      const flags = readWasmU32(bytes, st);
+      const min = readWasmU32(bytes, st);
+      const max = (flags & 1) !== 0 ? readWasmU32(bytes, st) : undefined;
+      expect(flags & 1).toBe(1);
+      expect(min).toBe(expectedPages);
+      expect(max).toBe(expectedPages);
+      memChecked = true;
+    } else if (id === 10) {
+      const funcCount = readWasmU32(bytes, st);
+      for (let f = 0; f < funcCount; f++) {
+        const bodySize = readWasmU32(bytes, st);
+        const bodyEnd = st.pos + bodySize;
+        const localDecls = readWasmU32(bytes, st);
+        for (let d = 0; d < localDecls; d++) {
+          readWasmU32(bytes, st);
+          readWasmU8(bytes, st);
+        }
+        while (st.pos < bodyEnd) {
+          const op = readWasmU8(bytes, st);
+          if (op === 0x02 || op === 0x03 || op === 0x04) {
+            const first = bytes[st.pos];
+            if (first !== undefined && (first === 0x40 || (first >= 0x70 && first <= 0x7f))) {
+              st.pos++;
+            } else {
+              skipWasmSignedLeb(bytes, st);
+            }
+          } else if (op === 0x0c || op === 0x0d || op === 0x10 || (op >= 0x20 && op <= 0x24)) {
+            readWasmU32(bytes, st);
+          } else if (op === 0x0e) {
+            const count = readWasmU32(bytes, st);
+            for (let k = 0; k <= count; k++) readWasmU32(bytes, st);
+          } else if (op === 0x11) {
+            readWasmU32(bytes, st);
+            readWasmU32(bytes, st);
+          } else if (op >= 0x28 && op <= 0x3e) {
+            skipMemArg();
+          } else if (op === 0x3f || op === 0x40) {
+            readWasmU8(bytes, st);
+          } else if (op === 0x41 || op === 0x42) {
+            skipWasmSignedLeb(bytes, st);
+          } else if (op === 0x43) {
+            st.pos += 4;
+          } else if (op === 0x44) {
+            st.pos += 8;
+          } else if (op === 0xfc) {
+            const sub = readWasmU32(bytes, st);
+            if (sub === 8 || sub === 12 || sub === 14) {
+              readWasmU32(bytes, st);
+              readWasmU8(bytes, st);
+            } else if (sub === 10) {
+              st.pos += 2;
+            } else if (sub === 11) {
+              st.pos += 1;
+            } else if (sub === 9 || sub === 13) {
+              readWasmU32(bytes, st);
+            }
+          } else if (op === 0xfd) {
+            const sub = readWasmU32(bytes, st);
+            expect(sub).toBeLessThan(0x100);
+            simdCount++;
+            if (sub <= 11 || sub === 92 || sub === 93) skipMemArg();
+            else if (sub >= 84 && sub <= 91) {
+              skipMemArg();
+              st.pos++;
+            } else if (sub === 12 || sub === 13) st.pos += 16;
+            else if (sub >= 21 && sub <= 34) st.pos += 1;
+          }
+        }
+        expect(st.pos).toBe(bodyEnd);
+        codeBodies++;
+      }
+    }
+    st.pos = secEnd;
+  }
+  expect(memChecked).toBe(true);
+  return { simdCount, codeBodies };
+}
 
 const WASM_PATH = resolve(import.meta.dirname, './wasm/cull-pack-kernel.wasm');
 const RING: RingSpec = skyPresetById('tuned').spec;
@@ -295,6 +414,9 @@ describe('ModelPass WAT/WASM cull & pack kernel (#1876)', () => {
 
     const mod = new WebAssembly.Module(diskBytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    const wasmStats = assertBoundedMemoryAndFixedWidthSimd(diskBytes, MODELS_WASM_MEMORY_PAGES);
+    expect(wasmStats.simdCount).toBeGreaterThan(0);
+    expect(wasmStats.codeBodies).toBeGreaterThan(0);
     const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
     expect(exportNames).toContain('memory');
     expect(exportNames).toContain('pass1_cull_count');
@@ -302,6 +424,7 @@ describe('ModelPass WAT/WASM cull & pack kernel (#1876)', () => {
 
     const kernel = getModelsCullPackWasmKernel();
     expect(kernel).not.toBeNull();
+    expect(kernel?.memory.buffer.byteLength).toBe(MODELS_WASM_MEMORY_PAGES * 65_536);
     expect(kernel?.instances.length).toBe(MODELS_WASM_MAX_INSTANCES * MODEL_INSTANCE_STRIDE);
   });
 
@@ -465,5 +588,36 @@ describe('ModelPass WAT/WASM cull & pack kernel (#1876)', () => {
     );
     expect(normalisedMs).toBeLessThanOrEqual(budgetMs * 10);
     pass.destroy();
+  });
+
+  it('degrades cleanly to TS fallback when WebAssembly.Module throws CompileError (no v128 SIMD)', async () => {
+    vi.resetModules();
+    const RealWebAssembly = globalThis.WebAssembly;
+    const FailingModule = () => {
+      throw new RealWebAssembly.CompileError('v128 SIMD unsupported');
+    };
+    vi.stubGlobal('WebAssembly', {
+      ...RealWebAssembly,
+      Module: FailingModule,
+    });
+    try {
+      const wasmMod = await import('./wasm.ts');
+      const passMod = await import('./pass.ts');
+      expect(wasmMod.getModelsCullPackWasmKernel()).toBeNull();
+
+      const gpu = makeTestGpu();
+      const pass = new passMod.ModelPass({ getModel: () => makeModelWithRadius(2.0) });
+      await pass.init(gpu.device, RING);
+      const count = 32;
+      const packed = buildRandomInstances(count, 99, 1);
+      pass.setInstances(packed, count);
+      pass.encode(gpu.makeCtx(1, { yaw: 0.3, pitch: -0.1, fovRad: 1.1 }));
+      expect(pass.stats.entries).toBeGreaterThan(0);
+      expect(pass.stats.visible).toBeGreaterThan(0);
+      pass.destroy();
+    } finally {
+      vi.stubGlobal('WebAssembly', RealWebAssembly);
+      vi.resetModules();
+    }
   });
 });

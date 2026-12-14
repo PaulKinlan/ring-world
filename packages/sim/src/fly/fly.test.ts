@@ -65,16 +65,19 @@ describe('fly camera', () => {
     expect(d).toBeCloseTo(10 / 60, 9);
     stepWorld(w, [fly], input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
     expect(deltaPosS(w.view.prev, w.view.pos, C)).toBeCloseTo((10 * RUN_FACTOR) / 60, 9);
-    // Pitched forward plus up is no faster than the set speed either.
+    // The command is speed limited. Vertical travel also deflects spinward, so
+    // remove the midpoint frame displacement before measuring the command.
     for (const pitch of [Math.PI / 4, -Math.PI / 4, 1.2]) {
       w.view.pitch = pitch;
       for (const b of [INPUT_BUTTONS.jump, INPUT_BUTTONS.crouch]) {
+        stepWorld(w, [fly], input(), consumed); // level off between independent commands
         stepWorld(w, [fly], input({ moveY: 1, moveX: 1, buttons: b }), consumed);
-        const m = Math.hypot(
-          deltaPosS(w.view.prev, w.view.pos, C),
-          w.view.pos.u - w.view.prev.u,
-          w.view.pos.h - w.view.prev.h,
-        );
+        const dh = w.view.pos.h - w.view.prev.h;
+        const r = ring.radiusM - w.view.prev.h;
+        const ds = deltaPosS(w.view.prev, w.view.pos, C);
+        const commandS =
+          (ds * (r - dh / 2) - (ring.radiusM * w.spin.omegaRadS * dh) / 60) / (r + dh / 2);
+        const m = Math.hypot(commandS, w.view.pos.u - w.view.prev.u, dh);
         expect(m).toBeLessThanOrEqual(10 / 60 + 1e-9);
       }
     }

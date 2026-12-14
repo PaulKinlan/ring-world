@@ -1,0 +1,10 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "lean-to",
+  "kind": "part",
+  "weightKg": 2.5,
+  "maxStack": 2,
+  "ladderStep": 2,
+  "warmthBoost": 20,
+  "note": "Rough shelter windbreak that anchors a camp wake point and stash."
+}

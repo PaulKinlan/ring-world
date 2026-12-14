@@ -12,23 +12,13 @@ import {
   SALAR_SALTFLATS_MODES,
   setSalarSaltflatsWasmEnabled,
 } from './public.ts';
-import { checkSalarSaltflatsArtifacts, resolveWat2Wasm } from './wasm/build.ts';
 import {
-  AUDIO_SALAR_SALTFLATS_KERNEL_WASM_B64,
-  AUDIO_SALAR_SALTFLATS_KERNEL_WASM_BYTES,
-} from './wasm/bytes.ts';
-import {
-  decodeSalarSaltflatsWasmBase64,
-  getSalarSaltflatsWasmBytes,
-  getSalarSaltflatsWasmKernel,
-  getSalarSaltflatsWasmModule,
+  createSalarSaltflatsNsvf,
+  noiseSvfSimdLoader,
   resetSalarSaltflatsWasmForTests,
   SALAR_SALTFLATS_WASM_MAX_BYTES,
   SALAR_SALTFLATS_WASM_MAX_FRAMES,
 } from './wasm/index.ts';
-
-const here = dirname(fileURLToPath(import.meta.url));
-const wasmDir = join(here, 'wasm');
 
 function maxAbsDiff(a: Float32Array, b: Float32Array): number {
   let m = 0;
@@ -55,78 +45,33 @@ function allFinite(a: Float32Array): boolean {
   return true;
 }
 
-describe('packages/audio/src/salar-saltflats/wasm zero-import WAT/WASM DSP kernel', () => {
+describe('packages/audio/src/salar-saltflats/wasm shared noise-svf-simd kernel', () => {
   afterEach(() => {
     resetSalarSaltflatsWasmForTests();
   });
 
-  it('enforces <= 4,096 B sync cap, 0 imports, static 1-page memory, atob-free decode, and build.ts --check parity', () => {
-    const bytes = getSalarSaltflatsWasmBytes();
-    const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'salar-saltflats-kernel.wasm')));
-    expect(bytes.byteLength).toBe(AUDIO_SALAR_SALTFLATS_KERNEL_WASM_BYTES);
+  it('enforces <= 4,096 B sync cap, 0 imports, and bounded clamping via noise-svf-simd', () => {
+    const bytes = noiseSvfSimdLoader.getBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(SALAR_SALTFLATS_WASM_MAX_BYTES);
-    expect(Array.from(bytes)).toEqual(Array.from(diskBytes));
     expect(WebAssembly.validate(bytes)).toBe(true);
 
-    // Pure-JS AudioWorkletGlobalScope-safe decoder rejects malformed inputs cleanly.
-    expect(decodeSalarSaltflatsWasmBase64('').byteLength).toBe(0);
-    expect(decodeSalarSaltflatsWasmBase64('A').byteLength).toBe(0);
-    expect(decodeSalarSaltflatsWasmBase64('!!!!').byteLength).toBe(0);
-    expect(decodeSalarSaltflatsWasmBase64(AUDIO_SALAR_SALTFLATS_KERNEL_WASM_B64).byteLength).toBe(
-      bytes.byteLength,
-    );
-
-    const mod = getSalarSaltflatsWasmModule();
+    const mod = noiseSvfSimdLoader.getModule();
     expect(mod).not.toBeNull();
     if (mod) {
       expect(WebAssembly.Module.imports(mod)).toEqual([]);
       const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
       expect(exports).toContain('mem');
-      expect(exports).toContain('renderBlock');
     }
 
-    const kernel = getSalarSaltflatsWasmKernel();
-    expect(kernel).not.toBeNull();
+    const kernel = createSalarSaltflatsNsvf(0x1234_5678);
     expect(isSalarSaltflatsWasmAvailable()).toBe(true);
     expect(isSalarSaltflatsWasmEnabled()).toBe(true);
-    if (kernel) {
-      expect(kernel.stateF64.buffer.byteLength).toBe(65_536);
-      // Direct kernel guard checks: <= 0 frames is a no-op, > 4096 frames clamps cleanly.
-      kernel.stateF64.fill(0);
-      kernel.stateI32.fill(0);
-      kernel.stateI32[0] = 1;
-      kernel.stateF64[0] = 48_000;
-      kernel.stateF64[1] = 1 / 48_000;
-      kernel.stateF64[21] = Number.NaN;
-      kernel.stateF64[22] = Number.POSITIVE_INFINITY;
-      kernel.stateF64[16] = 1e-30;
-      kernel.renderBlock(0, 1);
-      kernel.renderBlock(-8, 1);
-      kernel.renderBlock(SALAR_SALTFLATS_WASM_MAX_FRAMES + 512, 1);
-      expect(Number.isFinite(kernel.stateF64[21])).toBe(true);
-      expect(kernel.stateF64[16]).toBe(0);
-      expect(allFinite(kernel.outL4096)).toBe(true);
-      expect(allFinite(kernel.outR4096)).toBe(true);
-    }
-
-    // The committed .wasm and bytes.ts must always agree, with or without wabt installed (#5141).
-    const watSource = readFileSync(join(wasmDir, 'salar-saltflats-kernel.wat'), 'utf8');
-    expect(watSource.replace(/;;[^\n]*/g, '')).not.toContain('memory.grow');
-    const byteOnly = checkSalarSaltflatsArtifacts(null);
-    expect(byteOnly.message).toContain('OK: salar-saltflats-kernel.wasm');
-    expect(byteOnly).toMatchObject({ ok: true, recompiled: false });
-
-    // Bit-exact .wat recompile via `build.ts --check` only where wat2wasm is installed.
-    if (resolveWat2Wasm() !== null) {
-      const out = execFileSync(
-        process.execPath,
-        ['--experimental-strip-types', join(wasmDir, 'build.ts'), '--check'],
-        { encoding: 'utf8' },
-      );
-      expect(out).toContain('OK: salar-saltflats-kernel.wasm');
-      expect(out).toContain('match salar-saltflats-kernel.wat');
-    }
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-8)).not.toThrow();
+    expect(() => kernel.renderBlock(SALAR_SALTFLATS_WASM_MAX_FRAMES + 512)).not.toThrow();
+    expect(allFinite(kernel.outL)).toBe(true);
+    expect(allFinite(kernel.outR)).toBe(true);
   });
 
   it('matches pure-TS DSP within < 1e-6 across all 4 modes, auto/manual voices, monoAudio, aliased outR===outL, and 5,000-frame chunking', () => {

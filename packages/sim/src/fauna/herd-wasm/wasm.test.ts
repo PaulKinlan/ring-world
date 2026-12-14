@@ -128,6 +128,7 @@ describe('sim/fauna/herd-wasm WAT kernel', () => {
     expect(exportNames).toContain('steerAndAdvance');
 
     const watCode = readFileSync(join(wasmDir, 'herd-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    expect(watCode).toContain('f64x2.');
     expect(watCode).not.toMatch(/\brelaxed_/i);
     expect(watCode).toContain('(memory (export "mem") 1 1)');
     expect(watCode).not.toContain('memory.grow');
@@ -151,7 +152,7 @@ describe('sim/fauna/herd-wasm WAT kernel', () => {
     const catalog = generateFaunaCatalog(spec);
     const tilesCount = tilesAround(0, spec.circumferenceM);
     const halfW = spec.widthM * 0.5;
-    const activeN = 48;
+    const activeN = 47; // Odd count exercises 2-wide v128 tail cleanly without corrupting tail slots
 
     const wasmHerds = makeHerdBuffer();
     wasmHerds.count = activeN;

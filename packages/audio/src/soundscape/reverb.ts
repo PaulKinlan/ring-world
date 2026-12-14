@@ -1,17 +1,28 @@
 // Zero-allocation 4-channel Hadamard Feedback Delay Network (FDN) cave reverb.
-// Pre-allocates one contiguous Float32Array delay pool (< 64 KB) with mutually coprime delays
-// <= 80 ms, one-pole high-frequency air/stone damping, strict denormal flushing, and
-// synchronous <= 4,096 B WAT/WASM DSP acceleration with transparent TS fallback.
+// Pre-allocates one contiguous Float32 delay pool with mutually coprime delays <= 80 ms,
+// one-pole high-frequency air/stone damping, strict denormal flushing, and shared
+// Fixed-Width v128 SIMD WAT/WASM acceleration (`dsp-wasm/fdn-simd`) with TS parity fallback.
 import { clamp01, flushDenormal, safeSampleRate } from './dsp.ts';
 import {
-  type CaveReverbWasmInstance,
-  createCaveReverbWasmInstance,
+  createCaveReverbFdnInstance,
+  FDN_F32_DAMP,
+  FDN_F32_DRY_SCALE,
+  FDN_F32_FB4,
+  FDN_F32_IN_LW4,
+  FDN_F32_IN_RW4,
+  FDN_F32_METALLIC,
+  FDN_F32_STEP_OUTL,
+  FDN_F32_STEP_OUTR,
+  FDN_F32_WET,
+  FDN_F32_WET_ALPHA,
+  FDN_F32_WET_TGT,
+  FDN_I32_HAS_RIGHT,
+  FDN_I32_MODE,
+  FDN_I32_MONO,
+  FDN_I32_TAIL_ACTIVE,
+  type FdnSimdInstance,
+  isCaveReverbWasmDisabledForTest,
   REVERB_WASM_CHUNK_FRAMES,
-  REVERB_WASM_LEFT_F32_OFFSET,
-  REVERB_WASM_MAX_POOL_FLOATS,
-  REVERB_WASM_RIGHT_F32_OFFSET,
-  REVERB_WASM_STATE_F64_OFFSET,
-  REVERB_WASM_TAIL_ACTIVE_I32_OFFSET,
 } from './wasm/index.ts';
 
 export const CAVE_REVERB_MAX_DELAY_S = 0.08;
@@ -74,30 +85,8 @@ export class CaveReverb {
   outL = 0;
   outR = 0;
 
-  readonly #pool: Float32Array;
-  readonly #wasm: CaveReverbWasmInstance | null;
-  readonly #q128L: Float32Array | null;
-  readonly #q128R: Float32Array | null;
-  readonly #offsets: readonly [number, number, number, number];
-  readonly #d0: number;
-  readonly #d1: number;
-  readonly #d2: number;
-  readonly #d3: number;
+  readonly #fdn: FdnSimdInstance;
   readonly #delaySec: readonly [number, number, number, number];
-  #idx0 = 0;
-  #idx1 = 0;
-  #idx2 = 0;
-  #idx3 = 0;
-  #lp0 = 0;
-  #lp1 = 0;
-  #lp2 = 0;
-  #lp3 = 0;
-  #g0 = 0;
-  #g1 = 0;
-  #g2 = 0;
-  #g3 = 0;
-  #damp = 0.35;
-  #metallic = 0;
   #wet = 0;
   #lastCaveDepth = Number.NaN;
   #lastSlapback = Number.NaN;
@@ -126,34 +115,41 @@ export class CaveReverb {
     const d1 = chosen[1] ?? 29;
     const d2 = chosen[2] ?? 43;
     const d3 = chosen[3] ?? 61;
-    this.#d0 = d0;
-    this.#d1 = d1;
-    this.#d2 = d2;
-    this.#d3 = d3;
     this.delaySamples = [d0, d1, d2, d3];
-    this.#offsets = [0, d0, d0 + d1, d0 + d1 + d2];
     this.#delaySec = [d0 / sr, d1 / sr, d2 / sr, d3 / sr];
-
     const totalFloats = d0 + d1 + d2 + d3;
-    const wasm = totalFloats <= REVERB_WASM_MAX_POOL_FLOATS ? createCaveReverbWasmInstance() : null;
-    this.#wasm = wasm;
-    if (wasm) {
-      wasm.init(d0, d1, d2, d3, this.#smoothRate);
-      this.#pool = new Float32Array(wasm.mem.buffer, 0, totalFloats);
-      this.#q128L = new Float32Array(wasm.mem.buffer, REVERB_WASM_LEFT_F32_OFFSET * 4, 128);
-      this.#q128R = new Float32Array(wasm.mem.buffer, REVERB_WASM_RIGHT_F32_OFFSET * 4, 128);
-    } else {
-      this.#pool = new Float32Array(totalFloats);
-      this.#q128L = null;
-      this.#q128R = null;
-    }
-    this.memoryBytes = this.#pool.byteLength;
+    this.memoryBytes = totalFloats * 4;
+
+    const fdn = createCaveReverbFdnInstance(this.delaySamples);
+    this.#fdn = fdn;
+    fdn.i32[FDN_I32_MODE] = 0;
+    fdn.f32[FDN_F32_WET_ALPHA] = this.#smoothRate;
+    fdn.f32[FDN_F32_DRY_SCALE] = 0.35;
+    // Stereo + mono injection weights matching legacy CaveReverb:
+    // ch0: 0.7L + 0.3*(0.5L+0.5R) = 0.85L + 0.15R
+    // ch1: 0.7R + 0.3*(0.5L+0.5R) = 0.15L + 0.85R
+    // ch2: 0.65R + 0.35*(0.5L+0.5R) = 0.175L + 0.825R
+    // ch3: 0.65L + 0.35*(0.5L+0.5R) = 0.825L + 0.175R
+    fdn.f32[FDN_F32_IN_LW4 + 0] = 0.85;
+    fdn.f32[FDN_F32_IN_LW4 + 1] = 0.15;
+    fdn.f32[FDN_F32_IN_LW4 + 2] = 0.175;
+    fdn.f32[FDN_F32_IN_LW4 + 3] = 0.825;
+    fdn.f32[FDN_F32_IN_RW4 + 0] = 0.15;
+    fdn.f32[FDN_F32_IN_RW4 + 1] = 0.85;
+    fdn.f32[FDN_F32_IN_RW4 + 2] = 0.825;
+    fdn.f32[FDN_F32_IN_RW4 + 3] = 0.175;
+
     this.#updateDecayTargets(0.5, 0, 0);
   }
 
   /** True while wet mix or delay tail energy is active and must continue draining. */
   get isActive(): boolean {
     return this.#wet > 1e-6 || this.#tailActive;
+  }
+
+  /** True when `processBlock(wetMix)` will run the FDN kernel + limiter rather than early-returning. */
+  willProcess(wetMix: number): boolean {
+    return clamp01(wetMix) > 1e-6 || this.#wet > 1e-6;
   }
 
   #updateDecayTargets(caveDepth: number, slapback = 0, metallic = 0): void {
@@ -169,35 +165,24 @@ export class CaveReverb {
     const hallRt60 = HALL_MIN_RT60_S + (HALL_MAX_RT60_S - HALL_MIN_RT60_S) * d;
     const baseRt60 = caveRt60 + (slapRt60 - caveRt60) * s;
     const rt60 = baseRt60 + (hallRt60 - baseRt60) * m;
-    this.#g0 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[0]) / rt60));
-    this.#g1 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[1]) / rt60));
-    this.#g2 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[2]) / rt60));
-    this.#g3 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[3]) / rt60));
-    // Open-air canyon slapback is brighter than damp caves; builders' halls preserve bright metallic reflections.
+
+    const f32 = this.#fdn.f32;
+    f32[FDN_F32_FB4 + 0] = Math.min(0.996, 10 ** ((-3 * this.#delaySec[0]) / rt60));
+    f32[FDN_F32_FB4 + 1] = Math.min(0.996, 10 ** ((-3 * this.#delaySec[1]) / rt60));
+    f32[FDN_F32_FB4 + 2] = Math.min(0.996, 10 ** ((-3 * this.#delaySec[2]) / rt60));
+    f32[FDN_F32_FB4 + 3] = Math.min(0.996, 10 ** ((-3 * this.#delaySec[3]) / rt60));
+
     const caveDamp = 0.24 + 0.34 * d;
     const slapDamp = 0.58 + 0.16 * (1 - d);
     const hallDamp = 0.84 + 0.12 * d;
     const baseDamp = caveDamp + (slapDamp - caveDamp) * s;
-    this.#damp = baseDamp + (hallDamp - baseDamp) * m;
-    this.#metallic = m;
-    this.#wasm?.setParams(this.#g0, this.#g1, this.#g2, this.#g3, this.#damp, this.#metallic);
+    f32[FDN_F32_DAMP] = baseDamp + (hallDamp - baseDamp) * m;
+    f32[FDN_F32_METALLIC] = m;
   }
 
   /** Clears all FDN buffers and filter states cleanly without reallocating. */
   reset(): void {
-    if (this.#wasm) {
-      this.#wasm.reset();
-    } else {
-      this.#pool.fill(0);
-    }
-    this.#idx0 = 0;
-    this.#idx1 = 0;
-    this.#idx2 = 0;
-    this.#idx3 = 0;
-    this.#lp0 = 0;
-    this.#lp1 = 0;
-    this.#lp2 = 0;
-    this.#lp3 = 0;
+    this.#fdn.resetDelays();
     this.#wet = 0;
     this.#tailActive = false;
     this.outL = 0;
@@ -221,15 +206,6 @@ export class CaveReverb {
   ): void {
     this.#updateDecayTargets(caveDepth, slapback, metallic);
     const targetWet = clamp01(wetMix);
-    if (this.#wasm) {
-      this.#wasm.stepSample(inL, inR, targetWet, mono ? 1 : 0);
-      const f64 = this.#wasm.memF64;
-      this.outL = f64[REVERB_WASM_STATE_F64_OFFSET] ?? 0;
-      this.outR = f64[REVERB_WASM_STATE_F64_OFFSET + 1] ?? 0;
-      this.#wet = f64[REVERB_WASM_STATE_F64_OFFSET + 2] ?? 0;
-      this.#tailActive = (this.#wasm.memI32[REVERB_WASM_TAIL_ACTIVE_I32_OFFSET] ?? 0) !== 0;
-      return;
-    }
     if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
       if (this.#tailActive) this.reset();
       const safeL = Number.isFinite(inL) ? inL : 0;
@@ -244,71 +220,20 @@ export class CaveReverb {
       }
       return;
     }
-    this.#stepSample(inL, inR, targetWet, mono);
-  }
 
-  #stepSample(inL: number, inR: number, targetWet: number, mono: boolean): void {
-    this.#wet += (targetWet - this.#wet) * this.#smoothRate;
-    if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
-      this.#wet = 0;
-    }
-    const pool = this.#pool;
-    const o1 = this.#offsets[1];
-    const o2 = this.#offsets[2];
-    const o3 = this.#offsets[3];
-
-    const r0 = pool[this.#idx0] ?? 0;
-    const r1 = pool[o1 + this.#idx1] ?? 0;
-    const r2 = pool[o2 + this.#idx2] ?? 0;
-    const r3 = pool[o3 + this.#idx3] ?? 0;
-
-    // One-pole air/rock absorption filter per delay line.
-    const damp = this.#damp;
-    this.#lp0 = flushDenormal(this.#lp0 + damp * (r0 - this.#lp0));
-    this.#lp1 = flushDenormal(this.#lp1 + damp * (r1 - this.#lp1));
-    this.#lp2 = flushDenormal(this.#lp2 + damp * (r2 - this.#lp2));
-    this.#lp3 = flushDenormal(this.#lp3 + damp * (r3 - this.#lp3));
-
-    const f0 = this.#lp0 * this.#g0;
-    const f1 = this.#lp1 * this.#g1;
-    const f2 = this.#lp2 * this.#g2;
-    const f3 = this.#lp3 * this.#g3;
-
-    // Energy-preserving 4x4 Hadamard orthogonal mixing matrix (0.5 * H4).
-    const h0 = 0.5 * (f0 + f1 + f2 + f3);
-    const h1 = 0.5 * (f0 - f1 + f2 - f3);
-    const h2 = 0.5 * (f0 + f1 - f2 - f3);
-    const h3 = 0.5 * (f0 - f1 - f2 + f3);
-
-    const safeL = Number.isFinite(inL) ? inL : 0;
-    const safeR = Number.isFinite(inR) ? inR : 0;
-    const monoIn = 0.5 * (safeL + safeR);
-
-    pool[this.#idx0] = flushDenormal(h0 + safeL * 0.7 + monoIn * 0.3);
-    pool[o1 + this.#idx1] = flushDenormal(h1 + safeR * 0.7 + monoIn * 0.3);
-    pool[o2 + this.#idx2] = flushDenormal(h2 + safeR * 0.65 + monoIn * 0.35);
-    pool[o3 + this.#idx3] = flushDenormal(h3 + safeL * 0.65 + monoIn * 0.35);
-
-    this.#idx0 = this.#idx0 + 1 >= this.#d0 ? 0 : this.#idx0 + 1;
-    this.#idx1 = this.#idx1 + 1 >= this.#d1 ? 0 : this.#idx1 + 1;
-    this.#idx2 = this.#idx2 + 1 >= this.#d2 ? 0 : this.#idx2 + 1;
-    this.#idx3 = this.#idx3 + 1 >= this.#d3 ? 0 : this.#idx3 + 1;
-
-    const wet = this.#wet;
-    this.#tailActive =
-      wet > 1e-6 || this.#lp0 !== 0 || this.#lp1 !== 0 || this.#lp2 !== 0 || this.#lp3 !== 0;
-    const dryGain = 1 - 0.35 * wet;
-    const shimmer = this.#metallic > 0 ? 0.14 * this.#metallic * (r0 - r1 + r2 - r3) : 0;
-    if (mono) {
-      const wetMono = (r0 + r1 + r2 + r3) * (0.5 * Math.SQRT1_2) + shimmer * 0.5;
-      const out = flushDenormal(Math.tanh(monoIn * dryGain + wetMono * wet));
-      this.outL = out;
-      this.outR = out;
-    } else {
-      const wetL = (r0 + r2) * 0.5 + shimmer;
-      const wetR = (r1 + r3) * 0.5 - shimmer;
-      this.outL = flushDenormal(Math.tanh(safeL * dryGain + wetL * wet));
-      this.outR = flushDenormal(Math.tanh(safeR * dryGain + wetR * wet));
+    const fdn = this.#fdn;
+    fdn.inL[0] = inL;
+    fdn.inR[0] = inR;
+    fdn.i32[FDN_I32_HAS_RIGHT] = 1;
+    fdn.i32[FDN_I32_MONO] = mono ? 1 : 0;
+    fdn.f32[FDN_F32_WET_TGT] = targetWet;
+    fdn.processBlock(1, isCaveReverbWasmDisabledForTest());
+    this.outL = fdn.f32[FDN_F32_STEP_OUTL] ?? 0;
+    this.outR = fdn.f32[FDN_F32_STEP_OUTR] ?? 0;
+    this.#wet = fdn.f32[FDN_F32_WET] ?? 0;
+    this.#tailActive = (fdn.i32[FDN_I32_TAIL_ACTIVE] ?? 0) !== 0;
+    if (targetWet <= 1e-6 && this.#wet <= 1e-6 && this.#tailActive) {
+      this.reset();
     }
   }
 
@@ -330,83 +255,38 @@ export class CaveReverb {
     this.#updateDecayTargets(caveDepth, slapback, metallic);
     const targetWet = clamp01(wetMix);
 
-    // Fast bypass when completely dry and delay energy has settled below denormal floor.
     if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
       if (this.#tailActive) this.reset();
       return;
     }
 
-    const wasm = this.#wasm;
-    if (wasm) {
-      const memF32 = wasm.memF32;
-      const hasRight = right !== null ? 1 : 0;
-      const monoFlag = mono ? 1 : 0;
-      if (
-        count === 128 &&
-        left.length === 128 &&
-        (right === null || right.length === 128) &&
-        this.#q128L !== null &&
-        this.#q128R !== null
-      ) {
-        memF32.set(left, REVERB_WASM_LEFT_F32_OFFSET);
-        if (right !== null) memF32.set(right, REVERB_WASM_RIGHT_F32_OFFSET);
-        wasm.processBlock(128, hasRight, targetWet, monoFlag);
-        left.set(this.#q128L);
-        if (right !== null) right.set(this.#q128R);
-      } else {
-        let off = 0;
-        while (off < count) {
-          const chunk = Math.min(REVERB_WASM_CHUNK_FRAMES, count - off);
-          if (right !== null) {
-            for (let k = 0; k < chunk; k++) {
-              memF32[REVERB_WASM_LEFT_F32_OFFSET + k] = left[off + k] ?? 0;
-              memF32[REVERB_WASM_RIGHT_F32_OFFSET + k] = right[off + k] ?? 0;
-            }
-          } else {
-            for (let k = 0; k < chunk; k++) {
-              memF32[REVERB_WASM_LEFT_F32_OFFSET + k] = left[off + k] ?? 0;
-            }
-          }
-          wasm.processBlock(chunk, hasRight, targetWet, monoFlag);
-          if (right !== null) {
-            for (let k = 0; k < chunk; k++) {
-              left[off + k] = memF32[REVERB_WASM_LEFT_F32_OFFSET + k] ?? 0;
-              right[off + k] = memF32[REVERB_WASM_RIGHT_F32_OFFSET + k] ?? 0;
-            }
-          } else {
-            for (let k = 0; k < chunk; k++) {
-              left[off + k] = memF32[REVERB_WASM_LEFT_F32_OFFSET + k] ?? 0;
-            }
-          }
-          off += chunk;
-        }
-      }
-      this.#wet = wasm.memF64[REVERB_WASM_STATE_F64_OFFSET + 2] ?? 0;
-      this.#tailActive = (wasm.memI32[REVERB_WASM_TAIL_ACTIVE_I32_OFFSET] ?? 0) !== 0;
-      return;
-    }
+    const fdn = this.#fdn;
+    const hasRight = right !== null;
+    fdn.i32[FDN_I32_HAS_RIGHT] = hasRight ? 1 : 0;
+    fdn.i32[FDN_I32_MONO] = mono ? 1 : 0;
+    fdn.f32[FDN_F32_WET_TGT] = targetWet;
+    const forceTs = isCaveReverbWasmDisabledForTest();
 
-    for (let i = 0; i < count; i++) {
-      if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
-        if (this.#tailActive) this.reset();
-        const safeL = Number.isFinite(left[i]) ? (left[i] ?? 0) : 0;
-        const safeR = right ? (Number.isFinite(right[i]) ? (right[i] ?? 0) : 0) : safeL;
-        if (mono) {
-          const out = flushDenormal(Math.tanh(0.5 * (safeL + safeR)));
-          left[i] = out;
-          if (right) right[i] = out;
-        } else {
-          left[i] = flushDenormal(Math.tanh(safeL));
-          if (right) right[i] = flushDenormal(Math.tanh(safeR));
-        }
-        continue;
+    if (count === 128 && left.length === 128 && (right === null || right.length === 128)) {
+      fdn.inL128.set(left);
+      if (right !== null) fdn.inR128.set(right);
+      fdn.processBlock(128, forceTs);
+      left.set(fdn.outL128);
+      if (right !== null) right.set(fdn.outR128);
+    } else {
+      let off = 0;
+      while (off < count) {
+        const chunk = Math.min(REVERB_WASM_CHUNK_FRAMES, count - off);
+        fdn.inL.set(left.subarray(off, off + chunk));
+        if (right !== null) fdn.inR.set(right.subarray(off, off + chunk));
+        fdn.processBlock(chunk, forceTs);
+        left.set(fdn.outL.subarray(0, chunk), off);
+        if (right !== null) right.set(fdn.outR.subarray(0, chunk), off);
+        off += chunk;
       }
-      const inL = left[i] ?? 0;
-      const inR = right ? (right[i] ?? 0) : inL;
-      this.#stepSample(inL, inR, targetWet, mono);
-      left[i] = this.outL;
-      if (right) right[i] = this.outR;
     }
+    this.#wet = fdn.f32[FDN_F32_WET] ?? 0;
+    this.#tailActive = (fdn.i32[FDN_I32_TAIL_ACTIVE] ?? 0) !== 0;
     if (targetWet <= 1e-6 && this.#wet <= 1e-6 && this.#tailActive) {
       this.reset();
     }

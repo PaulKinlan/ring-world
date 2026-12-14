@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "suit-helmet",
+  "kind": "gear",
+  "weightKg": 1.8,
+  "maxStack": 1,
+  "ladderStep": 6,
+  "worn": true,
+  "airSealed": true,
+  "warmthBoost": 15,
+  "note": "Pressurized rim breather helmet for high altitude, thin air, and breach edges."
+}

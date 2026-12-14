@@ -1,17 +1,26 @@
-// Unit & live proxy tests for `apps/web/dev/collector-proxy.ts` (`#5695`, Design 73 §4.3).
+// Unit & live proxy tests for `apps/web/dev/collector-proxy.ts` (`#5695`, `#5919`, Design 73 §4.3).
+import { readFileSync } from 'node:fs';
 import {
   createServer as createHttpServer,
+  request as httpRequest,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
+import { connect as netConnect } from 'node:net';
+import { resolve } from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
   applyDevSecurityHeaders,
   collectorProxy,
+  DENIED_FEATURES,
+  GRANTED_FEATURES,
   hasOptedOut,
   isCollectorRoute,
   isSpaRoute,
+  PERMISSIONS_POLICY,
+  SPECULATION_RULES,
+  TRUSTED_TYPES_REPORT_ONLY,
 } from './collector-proxy.ts';
 
 function mockResponse(statusCode = 200, initialHeaders: Record<string, string> = {}) {
@@ -89,8 +98,45 @@ describe('isCollectorRoute & isSpaRoute', () => {
   });
 });
 
+function extractCollectorArray(src: string, name: string): string[] {
+  const re = new RegExp(`const ${name}[^=]*=\\s*\\[([\\s\\S]*?)\\];`);
+  const match = src.match(re);
+  if (!match?.[1]) throw new Error(`Missing ${name} in apps/collector/src/headers.ts`);
+  return Array.from(match[1].matchAll(/'([^']+)'/g), (m) => m[1] ?? '');
+}
+
+function extractCollectorString(src: string, name: string): string {
+  const re = new RegExp(`const ${name}\\s*=\\s*(['"])([\\s\\S]*?)\\1;`);
+  const match = src.match(re);
+  if (!match?.[2]) throw new Error(`Missing ${name} in apps/collector/src/headers.ts`);
+  return match[2];
+}
+
 describe('applyDevSecurityHeaders & hasOptedOut', () => {
-  it('emits full isolation, reporting, and CSP-Report-Only headers on HTML responses', () => {
+  it('matches apps/collector/src/headers.ts byte-for-byte for Permissions-Policy, Trusted Types, and Speculation Rules', () => {
+    const raw = readFileSync(
+      resolve(import.meta.dirname, '../../collector/src/headers.ts'),
+      'utf8',
+    );
+    const stripped = raw.replace(/\/\/[^\n]*/g, '');
+    const collectorGranted = extractCollectorArray(stripped, 'GRANTED_FEATURES');
+    const collectorDenied = extractCollectorArray(stripped, 'DENIED_FEATURES');
+    const collectorTt = extractCollectorString(stripped, 'TRUSTED_TYPES_REPORT_ONLY');
+    const collectorSpeculation = extractCollectorString(stripped, 'SPECULATION_RULES');
+
+    expect(GRANTED_FEATURES).toEqual(collectorGranted);
+    expect(DENIED_FEATURES).toEqual(collectorDenied);
+    expect(TRUSTED_TYPES_REPORT_ONLY).toBe(collectorTt);
+    expect(SPECULATION_RULES).toBe(collectorSpeculation);
+    expect(PERMISSIONS_POLICY).toBe(
+      [
+        ...collectorGranted.map((f) => `${f}=(self)`),
+        ...collectorDenied.map((f) => `${f}=()`),
+      ].join(', '),
+    );
+  });
+
+  it('emits full isolation, reporting, Permissions-Policy, Trusted Types, and CSP-Report-Only headers on HTML responses', () => {
     const req = { url: '/r/amber-hollow', headers: {} } as IncomingMessage;
     const { res, headers } = mockResponse(200, { 'content-type': 'text/html; charset=utf-8' });
     applyDevSecurityHeaders(req, res, 'http://127.0.0.1:5173');
@@ -100,14 +146,30 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
     expect(headers.get('cross-origin-resource-policy')).toBe('same-origin');
     expect(headers.get('reporting-endpoints')).toBe('default="http://127.0.0.1:5173/_/reports"');
     expect(headers.get('document-policy')).toBe('include-js-call-stacks-in-crash-reports');
-    expect(headers.get('permissions-policy')).toBe('compute-pressure=(self)');
+    expect(headers.get('permissions-policy')).toBe(PERMISSIONS_POLICY);
     expect(headers.get('vary')).toBe('Cookie, Sec-GPC');
     expect(headers.get('x-content-type-options')).toBe('nosniff');
-    expect(headers.get('content-security-policy-report-only')).toContain('report-to default');
+    const policies = (headers.get('content-security-policy-report-only') ?? '').split(', ');
+    expect(policies).toHaveLength(2);
+    expect(policies[0]).toContain("default-src 'self'");
+    expect(policies[0]).toContain('report-to default');
+    expect(policies[1]).toBe(TRUSTED_TYPES_REPORT_ONLY);
     expect(headers.get('cache-control')).toBe('no-cache');
   });
 
-  it('honors arcward_telemetry=off cookie and Sec-GPC: 1 opt-outs and sanitizes origin', () => {
+  it('preserves pre-existing Permissions-Policy directives per feature without duplicating keys', () => {
+    const req = { url: '/r/amber-hollow', headers: {} } as IncomingMessage;
+    const { res, headers } = mockResponse(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'permissions-policy': 'compute-pressure=()',
+    });
+    applyDevSecurityHeaders(req, res, 'http://127.0.0.1:5173');
+    expect(headers.get('permissions-policy')).toBe(
+      `compute-pressure=(), ${PERMISSIONS_POLICY.replace('compute-pressure=(self), ', '')}`,
+    );
+  });
+
+  it('honors arcward_telemetry=off cookie and Sec-GPC: 1 opt-outs (omitting Trusted Types) and sanitizes origin', () => {
     for (const reqHeaders of [
       { cookie: 'foo=1; arcward_telemetry=off' },
       { 'sec-gpc': '1' },
@@ -118,9 +180,13 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
       applyDevSecurityHeaders(req, res, 'http://127.0.0.1:5173');
       expect(headers.get('cross-origin-opener-policy')).toBe('same-origin');
       expect(headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+      expect(headers.get('permissions-policy')).toBe(PERMISSIONS_POLICY);
       expect(headers.has('reporting-endpoints')).toBe(false);
       expect(headers.has('document-policy')).toBe(false);
-      expect(headers.get('content-security-policy-report-only')).not.toContain('report-to default');
+      const cspRo = headers.get('content-security-policy-report-only') ?? '';
+      expect(cspRo).not.toContain('report-to default');
+      expect(cspRo).not.toContain('trusted-types');
+      expect(cspRo).not.toContain('require-trusted-types-for');
     }
 
     const req = { url: '/', headers: {} } as IncomingMessage;
@@ -138,18 +204,22 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
     expect(asset.headers.get('x-content-type-options')).toBe('nosniff');
     expect(asset.headers.has('vary')).toBe(false);
     expect(asset.headers.has('reporting-endpoints')).toBe(false);
+    expect(asset.headers.has('permissions-policy')).toBe(false);
+    expect(asset.headers.has('content-security-policy-report-only')).toBe(false);
 
     const swReq = { url: '/sw.js', headers: {} } as IncomingMessage;
     const sw = mockResponse(200, { 'content-type': 'application/javascript' });
     applyDevSecurityHeaders(swReq, sw.res, 'http://127.0.0.1:5173');
     expect(sw.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
     expect(sw.headers.has('vary')).toBe(false);
+    expect(sw.headers.has('permissions-policy')).toBe(false);
 
     const ogReq = { url: '/og/home.jpg', headers: {} } as IncomingMessage;
     const og = mockResponse(200, { 'content-type': 'image/jpeg' });
     applyDevSecurityHeaders(ogReq, og.res, 'http://127.0.0.1:5173');
     expect(og.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     expect(og.headers.has('vary')).toBe(false);
+    expect(og.headers.has('permissions-policy')).toBe(false);
   });
 });
 
@@ -197,9 +267,170 @@ describe('collectorProxy Vite plugin', () => {
       const offlineRes = await fetch(`http://127.0.0.1:${offAddr.port}/_/health`);
       expect(offlineRes.status).toBe(503);
       expect(await offlineRes.json()).toEqual({ error: 'collector unavailable' });
+
+      // Cancelling a response mid-flight does not throw or leak upstream sockets (#5933).
+      const abortRes = await fetch(`http://127.0.0.1:${addr.port}/_/health?probe=abort`);
+      expect(abortRes.status).toBe(200);
+      await abortRes.body?.cancel();
     } finally {
       await vite.close();
       await offlineVite.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('normalizes same-host Origin on HTTP and WebSocket upgrades while keeping foreign Origins rejected (#5996)', async () => {
+    const seenHttp: Array<{ host?: string; origin?: string; xForwardedHost?: string }> = [];
+    const seenWs: Array<{ host?: string; origin?: string }> = [];
+
+    const upstream = createHttpServer((req, res) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host;
+      seenHttp.push({
+        host,
+        origin,
+        xForwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+      });
+      if (origin && host && origin !== `http://${host}`) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'forbidden_origin' }));
+        return;
+      }
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    upstream.on('upgrade', (req, socket) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host;
+      seenWs.push({ host, origin });
+      if (origin && host && origin !== `http://${host}`) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+      );
+      socket.end();
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upAddr = upstream.address();
+    if (!upAddr || typeof upAddr === 'string') throw new Error('no upstream port');
+    const upstreamOrigin = `http://127.0.0.1:${upAddr.port}`;
+
+    const vite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [collectorProxy({ targetUrl: upstreamOrigin })],
+    });
+
+    const rawHttpPost = (
+      port: number,
+      reqHeaders: Record<string, string>,
+    ): Promise<number | undefined> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(
+          `http://127.0.0.1:${port}/_/w/ring-a/ops`,
+          { method: 'POST', headers: reqHeaders },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode));
+          },
+        );
+        req.on('error', reject);
+        req.end('{}');
+      });
+
+    const rawWsUpgrade = (
+      port: number,
+      hostHeader: string,
+      originHeader: string,
+    ): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = netConnect(port, '127.0.0.1', () => {
+          sock.write(
+            [
+              'GET /_/w/ring-a/presence/ws HTTP/1.1',
+              `Host: ${hostHeader}`,
+              `Origin: ${originHeader}`,
+              'Upgrade: websocket',
+              'Connection: Upgrade',
+              'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version: 13',
+              '\r\n',
+            ].join('\r\n'),
+          );
+        });
+        let head = '';
+        sock.on('data', (chunk) => {
+          head += chunk.toString('utf8');
+          if (head.includes('\r\n')) {
+            sock.destroy();
+            resolve(head.split('\r\n', 1)[0] ?? '');
+          }
+        });
+        sock.on('error', reject);
+      });
+
+    try {
+      await vite.listen();
+      const addr = vite.httpServer?.address();
+      if (!addr || typeof addr === 'string') throw new Error('no vite port');
+
+      // Same-host Origin (`localhost:<port>`) matches proxy Host and is normalized to upstream origin.
+      const okStatus = await rawHttpPost(addr.port, {
+        host: `localhost:${addr.port}`,
+        origin: `http://localhost:${addr.port}`,
+        'content-type': 'application/json',
+      });
+      expect(okStatus).toBe(201);
+
+      // Foreign Origins & mismatched ports/null MUST pass untouched so collector enforces 403.
+      for (const badOrigin of [
+        'https://evil.example',
+        `http://localhost:${addr.port + 1}`,
+        `https://localhost:${addr.port}`,
+        'null',
+      ]) {
+        const denied = await rawHttpPost(addr.port, {
+          host: `localhost:${addr.port}`,
+          origin: badOrigin,
+          'content-type': 'application/json',
+        });
+        expect(denied, `expected 403 for ${badOrigin}`).toBe(403);
+      }
+
+      expect(seenHttp[0]).toEqual({
+        host: `127.0.0.1:${upAddr.port}`,
+        origin: upstreamOrigin,
+        xForwardedHost: `localhost:${addr.port}`,
+      });
+      expect(seenHttp[1]?.origin).toBe('https://evil.example');
+
+      // WebSocket upgrades follow the identical rule.
+      const wsOkLine = await rawWsUpgrade(
+        addr.port,
+        `localhost:${addr.port}`,
+        `http://localhost:${addr.port}`,
+      );
+      expect(wsOkLine).toContain('101 Switching Protocols');
+
+      const wsDeniedLine = await rawWsUpgrade(
+        addr.port,
+        `localhost:${addr.port}`,
+        'https://evil.example',
+      );
+      expect(wsDeniedLine).toContain('403 Forbidden');
+      expect(seenWs).toEqual([
+        { host: `127.0.0.1:${upAddr.port}`, origin: upstreamOrigin },
+        { host: `127.0.0.1:${upAddr.port}`, origin: 'https://evil.example' },
+      ]);
+    } finally {
+      await vite.close();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });

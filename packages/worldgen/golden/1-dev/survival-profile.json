@@ -1,0 +1,389 @@
+{
+  "presets": {
+    "bishop": {
+      "profile": {
+        "waterRate": 0.7551,
+        "foodRate": 0.8,
+        "coldNightDropC": 7.7676,
+        "heatBiasC": 2.909,
+        "airlessSectorShare": 0,
+        "salvageRichness": 0.55,
+        "lifeRichness": 1.2899
+      },
+      "samples": [
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        }
+      ]
+    },
+    "great": {
+      "profile": {
+        "waterRate": 1.0381,
+        "foodRate": 1.0259,
+        "coldNightDropC": 15.1071,
+        "heatBiasC": -0.385,
+        "airlessSectorShare": 0.0388,
+        "salvageRichness": 1,
+        "lifeRichness": 0.9565
+      },
+      "samples": [
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 1,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 2,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        }
+      ]
+    },
+    "orbital": {
+      "profile": {
+        "waterRate": 1.2456,
+        "foodRate": 1.15,
+        "coldNightDropC": 18.3635,
+        "heatBiasC": 0.2875,
+        "airlessSectorShare": 0.12,
+        "salvageRichness": 1.45,
+        "lifeRichness": 0.8131
+      },
+      "samples": [
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 2,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 2,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 2,
+          "cause": "breach"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 2,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        }
+      ]
+    },
+    "small": {
+      "profile": {
+        "waterRate": 0.752,
+        "foodRate": 0.8,
+        "coldNightDropC": 6.0343,
+        "heatBiasC": 0.7649,
+        "airlessSectorShare": 0,
+        "salvageRichness": 0.55,
+        "lifeRichness": 1.2961
+      },
+      "samples": [
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        },
+        {
+          "rating": 0,
+          "cause": "none"
+        }
+      ]
+    },
+    "tuned": {
+      "profile": {
+        "waterRate": 1.4765,
+        "foodRate": 1.35,
+        "coldNightDropC": 28.3012,
+        "heatBiasC": -6.5786,
+        "airlessSectorShare": 0.38,
+        "salvageRichness": 1.75,
+        "lifeRichness": 0.5385
+      },
+      "samples": [
+        {
+          "rating": 2,
+          "cause": "cold"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 1,
+          "cause": "cold"
+        },
+        {
+          "rating": 1,
+          "cause": "cold"
+        },
+        {
+          "rating": 1,
+          "cause": "cold"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 3,
+          "cause": "cold"
+        },
+        {
+          "rating": 1,
+          "cause": "cold"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        },
+        {
+          "rating": 1,
+          "cause": "cold"
+        },
+        {
+          "rating": 1,
+          "cause": "dry"
+        },
+        {
+          "rating": 3,
+          "cause": "thin-air"
+        }
+      ]
+    }
+  }
+}

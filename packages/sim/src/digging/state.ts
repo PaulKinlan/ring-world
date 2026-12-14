@@ -256,7 +256,7 @@ export function getOrCreateVolumeGround(
 }
 
 /**
- * Records touched chunks (and optionally their 6 face-adjacent ghost-apron neighbours) into the
+ * Records touched chunks (and optionally their full 1-voxel ghost apron) into the
  * deduplicated dirty queue for downstream `m2-digging-mesh` remeshing.
  */
 export function recordDirtyChunks(
@@ -280,12 +280,15 @@ export function recordDirtyChunks(
     const k = touched[i] as VolumeChunkKey;
     push(k.cs, k.cu, k.ch);
     if (includeGhostNeighbours) {
-      push(k.cs - 1, k.cu, k.ch);
-      push(k.cs + 1, k.cu, k.ch);
-      push(k.cs, k.cu - 1, k.ch);
-      push(k.cs, k.cu + 1, k.ch);
-      push(k.cs, k.cu, k.ch - 1);
-      push(k.cs, k.cu, k.ch + 1);
+      // fillPaddedChunk samples corners and edges too. Missing a diagonal
+      // leaves its mesh dependent on which neighbouring edit ran last.
+      for (let ds = -1; ds <= 1; ds++) {
+        for (let du = -1; du <= 1; du++) {
+          for (let dh = -1; dh <= 1; dh++) {
+            if (ds || du || dh) push(k.cs + ds, k.cu + du, k.ch + dh);
+          }
+        }
+      }
     }
   }
   return added;

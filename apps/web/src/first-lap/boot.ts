@@ -24,6 +24,7 @@ export interface FirstLapController {
 
 export interface AttachFirstLapOptions {
   readonly doc?: Document;
+  readonly win?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null;
   readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   readonly playChime?: () => void;
   /** Initial card visibility (false tucks idle bare `/` offer until opened from Tools / active lap). */
@@ -56,6 +57,7 @@ export function attachFirstLap(
   opts: AttachFirstLapOptions = {},
 ): FirstLapController {
   const doc = opts.doc ?? globalThis.document;
+  const win = opts.win === undefined ? globalThis : opts.win;
   const storage = opts.storage === undefined ? safeStorage() : opts.storage;
   let stopped = false;
 
@@ -149,8 +151,15 @@ export function attachFirstLap(
   // the first worker view rather than starting a lap with a preview timestamp.
   if (initial && !app.ringRealTime) model.onView(initial.pos, initial.timeS, initial.mode);
 
+  const runWithCairnSync = (fn: () => void): void => {
+    const prevId = model.lapCairn?.id ?? null;
+    fn();
+    if ((model.lapCairn?.id ?? null) !== prevId) syncLapCairn();
+  };
+
   const offView = app.sim?.on('view', (m) => {
-    if (!stopped && m?.pos) model.onView(m.pos, m.ringNowS ?? m.timeS, m.mode);
+    if (!stopped && m?.pos)
+      runWithCairnSync(() => model.onView(m.pos, m.ringNowS ?? m.timeS, m.mode));
   });
   const offCraft = app.sim?.on('craft', (m) => {
     if (!stopped && m) model.setCraft(m.tier, m.mounted);
@@ -175,7 +184,19 @@ export function attachFirstLap(
     const d = (ev as CustomEvent<{ active?: unknown; gliding?: unknown } | null>).detail;
     model.setGliding(Boolean(d && d.active === true && d.gliding));
   };
-  const onHide = (): void => model.flush();
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    const vis = (doc as { visibilityState?: unknown }).visibilityState;
+    if (vis === 'visible') {
+      runWithCairnSync(() => model.sync());
+      return;
+    }
+    runWithCairnSync(() => model.flush());
+  };
+  const onPageHide = (): void => {
+    if (stopped) return;
+    runWithCairnSync(() => model.flush());
+  };
   const onOpenLap = (ev: Event): void => {
     if (stopped) return;
     ev.preventDefault();
@@ -184,8 +205,8 @@ export function attachFirstLap(
   doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
   doc.addEventListener(RING_THERMALS_EVENT, onThermals);
   doc.addEventListener(FIRST_LAP_OPEN_EVENT, onOpenLap);
-  doc.addEventListener('visibilitychange', onHide);
-  globalThis.addEventListener?.('pagehide', onHide);
+  doc.addEventListener('visibilitychange', onVisibilityChange);
+  win?.addEventListener?.('pagehide', onPageHide);
   dispatch(SIGNAL_CAIRNS_READY_EVENT);
 
   return {
@@ -201,8 +222,8 @@ export function attachFirstLap(
       doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
       doc.removeEventListener(RING_THERMALS_EVENT, onThermals);
       doc.removeEventListener(FIRST_LAP_OPEN_EVENT, onOpenLap);
-      doc.removeEventListener('visibilitychange', onHide);
-      globalThis.removeEventListener?.('pagehide', onHide);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
+      win?.removeEventListener?.('pagehide', onPageHide);
       ui.remove();
     },
   };
