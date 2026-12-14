@@ -12,7 +12,13 @@ import {
 } from '../inventory/public.ts';
 import { getPlayerState } from '../player/system.ts';
 import { system as survivalSystem } from '../survival/index.ts';
-import { getSurvivalState, SIM_SURVIVAL_FLAG, setSurvivalShelterPos } from '../survival/public.ts';
+import {
+  getSurvivalState,
+  respawnAtShelter,
+  SIM_SURVIVAL_FLAG,
+  setSurvivalShelterPos,
+} from '../survival/public.ts';
+import { makeCamp, setWakePoint } from '../survival-camps/public.ts';
 import {
   BUDGET_DEATH_TICK_MS,
   dropPackOnDeath,
@@ -334,5 +340,29 @@ describe('sim/survival-death (#5965)', () => {
     // Subsequent ticks while still blacked out do NOT overwrite or re-drop.
     survivalDeathSystem.tick(world, 1 / 60);
     expect(getDroppedPack(world)?.id).toBe('pack-1');
+
+    // Camp integration: makeCamp + setWakePoint routes both handleSurvivalBlackout and respawnAtShelter cleanly (no respawn in place).
+    const camp1Pos = { ts0: 2, s: 10, u: 0, h: 12 };
+    const camp2Pos = { ts0: 6, s: 25, u: -3, h: 12 };
+    const campPack = getInventoryPack(world);
+    grantPackItem(campPack, 'builder-alloy', 4, true);
+    const camp1 = makeCamp(world, camp1Pos, { builtHearth: true });
+    const camp2 = makeCamp(world, camp2Pos, { builtHearth: true, setAsWakePoint: true });
+    expect(camp1).not.toBeNull();
+    expect(camp2).not.toBeNull();
+    if (camp1) expect(setWakePoint(world, camp1)).toBe(true);
+
+    teleport(world, { ts0: 40, s: 0, u: 0, h: 12 }, [0, 0]);
+    surv.health = 0;
+    surv.needsRespawn = true;
+    handleSurvivalBlackout(world);
+    expect(world.view.pos.ts0).toBe(camp1Pos.ts0);
+    expect(world.view.pos.s).toBeCloseTo(camp1Pos.s, 4);
+
+    // respawnAtShelter without shelter wakes at arrival point (ts0=0), never in-place at ts0=40.
+    setSurvivalShelterPos(world, null);
+    teleport(world, { ts0: 40, s: 0, u: 0, h: 12 }, [0, 0]);
+    expect(respawnAtShelter(world)).toBe(true);
+    expect(world.view.pos.ts0).toBe(0);
   });
 });

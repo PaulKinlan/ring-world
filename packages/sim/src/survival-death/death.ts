@@ -18,11 +18,13 @@ import {
   computeAlertLevel,
   computeNeedCueLevel,
   DEFAULT_SURVIVAL_TUNING,
+  getSurvivalArrivalPos,
   getSurvivalState,
   type SurvivalState,
   snapSurvivalPosToLandStripInto,
   survivalEnabled,
 } from '../survival/public.ts';
+import { listCamps, setArrivalPoint, wakePointOf } from '../survival-camps/public.ts';
 import {
   BANNED_DEATH_KEYS,
   copyRingPos,
@@ -80,6 +82,7 @@ export function setDeathArrivalPoint(world: World, pos: Readonly<RingPos>): bool
   const rt = getOrCreateDeathRuntime(world);
   syncDeathRuntimeRing(rt, world);
   rt.arrivalPos = normaliseDeathRingPos(world.ring, pos);
+  setArrivalPoint(world, rt.arrivalPos);
   return true;
 }
 
@@ -208,10 +211,16 @@ function resolveWakePosition(world: World, opts?: WakeFromBlackoutOptions): Ring
   if (isFiniteRingPos(fromResolver)) return copyRingPos(fromResolver);
   if (isFiniteRingPos(opts?.wakePoint)) return copyRingPos(opts.wakePoint);
   const surv = getSurvivalState(world);
-  if (isFiniteRingPos(surv.shelterPos)) return copyRingPos(surv.shelterPos);
   const rt = getExistingDeathRuntime(world);
-  if (rt && isFiniteRingPos(rt.arrivalPos)) return copyRingPos(rt.arrivalPos);
-  return { ts0: 0, s: 0, u: 0, h: 0 };
+  const arrivalFallback =
+    (rt && isFiniteRingPos(rt.arrivalPos) ? rt.arrivalPos : null) ??
+    getSurvivalArrivalPos(world) ??
+    undefined;
+  if (listCamps(world).length > 0) {
+    return wakePointOf(world, arrivalFallback);
+  }
+  if (isFiniteRingPos(surv.shelterPos)) return copyRingPos(surv.shelterPos);
+  return wakePointOf(world, arrivalFallback);
 }
 
 /**
