@@ -7,6 +7,7 @@
   - `packages/worldgen/src/telescope/wasm/telescope-base-kernel.wat` (+ rebuilt `telescope-base-kernel.wasm` / `bytes.ts`)
   - `packages/worldgen/src/telescope/wasm/telescope-compose-kernel.wat` (+ rebuilt `telescope-compose-kernel.wasm` / `bytes.ts`)
   - `packages/worldgen/src/telescope/wasm/runtime.ts`
+  - `packages/worldgen/src/telescope/wasm/tables.ts`
   - `packages/worldgen/src/telescope/wasm/wasm.test.ts`
   - `packages/worldgen/src/telescope/patch.ts`
   - `docs/log/2026-12-14-perf-6129-telescope-simd.md`
