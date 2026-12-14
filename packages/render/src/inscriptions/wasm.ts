@@ -1,8 +1,8 @@
 // Lazy synchronous WebAssembly runtime & TS fallback bridge for `@arcward/render` glyph atlas
 // rasterization (`packages/render/src/inscriptions/wasm.ts`, #1840).
 //
-// `atlas-kernel.wasm` is 1,353 bytes (<= 4,096 B) with zero external imports so
-// `new WebAssembly.Module` compiles synchronously on main threads, Web Workers, and Node.
+// `atlas-kernel.wasm` is 2,381 bytes (<= 4,096 B) with zero external imports and Fixed-Width v128
+// SIMD so `new WebAssembly.Module` compiles synchronously on main threads, Web Workers, and Node.
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers / CSP) fall back safely.
 import {
   type BuilderGlyph,

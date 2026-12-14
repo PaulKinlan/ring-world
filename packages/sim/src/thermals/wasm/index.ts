@@ -5,10 +5,20 @@
 // `new WebAssembly.Module` compiles synchronously on main threads, Web Workers, and Node.
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers) fall back transparently.
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import {
+  acquireThermalColumnPool,
+  getTrustedThermalColumnPool,
+  pushPooledThermalColumn,
+  rollbackThermalColumnPool,
+  THERMAL_ID_TAG_CASCADE_NEG,
+  THERMAL_ID_TAG_CASCADE_POS,
+  THERMAL_KIND_CASCADE,
+} from '../pool.ts';
 import type { ThermalColumn, ThermalTuning } from '../types.ts';
 import { THERMALS_KERNEL_WASM_B64 } from './bytes.ts';
 
 const scratchWasmPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchColWrapPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function wrapPosForWasm(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): RingPos {
   const tilesPerRing = circumferenceM / TILE_BASE_M;
@@ -214,6 +224,53 @@ function packColumnsRange(
   end: number,
   circumferenceM: number,
 ): number {
+  const pool = getTrustedThermalColumnPool(columns);
+  if (pool) {
+    let valid = 0;
+    for (let i = start; i < end; i++) {
+      const ts0 = pool.ts0[i] ?? Number.NaN;
+      const s = pool.s[i] ?? Number.NaN;
+      const u = pool.u[i] ?? Number.NaN;
+      const h = pool.h[i] ?? Number.NaN;
+      const radiusM = pool.radiusM[i] ?? 0;
+      const heightM = pool.heightM[i] ?? 0;
+      const peakLiftMps = pool.peakLiftMps[i] ?? 0;
+      const conditionScale = pool.conditionScale[i] ?? 0;
+      if (
+        !Number.isFinite(ts0) ||
+        !Number.isFinite(s) ||
+        !Number.isFinite(u) ||
+        !Number.isFinite(h) ||
+        !Number.isFinite(radiusM) ||
+        !(radiusM > 0) ||
+        !Number.isFinite(heightM) ||
+        !(heightM > 0) ||
+        !Number.isFinite(peakLiftMps) ||
+        !(peakLiftMps > 0) ||
+        !Number.isFinite(conditionScale) ||
+        !(conditionScale > 0)
+      ) {
+        continue;
+      }
+      scratchColWrapPos.ts0 = ts0;
+      scratchColWrapPos.s = s;
+      scratchColWrapPos.u = u;
+      scratchColWrapPos.h = h;
+      const wrappedCol = wrapPosForWasm(scratchColWrapPos, circumferenceM, scratchWasmPos);
+      rt.colTs0[valid] = wrappedCol.ts0;
+      rt.colS[valid] = wrappedCol.s;
+      rt.colU[valid] = u;
+      rt.colH[valid] = h;
+      rt.colRadius[valid] = radiusM;
+      rt.colHeight[valid] = heightM;
+      rt.colPeakLift[valid] = peakLiftMps;
+      rt.colCondScale[valid] = conditionScale;
+      rt.colKind[valid] = pool.kindCode[i] ?? 0;
+      valid++;
+    }
+    return valid;
+  }
+
   let valid = 0;
   for (let i = start; i < end; i++) {
     const col = columns[i];
@@ -485,28 +542,33 @@ export function appendRimCascadesWasm(
 
     if (!Number.isInteger(count) || count < 0 || count > THERMALS_WASM_MAX_COLS) return false;
 
+    const pool = acquireThermalColumnPool(out);
+    if (pool.count !== out.length) {
+      pool.count = out.length;
+    }
     const peakLiftMps = tuning.rimCascadePeakLiftMps * oceanScale;
     for (let i = 0; i < count; i++) {
-      const side = (rt.cascSide[i] ?? 1) > 0 ? 'p' : 'n';
+      const sideSign = rt.cascSide[i] ?? 1;
       const cellIdx = rt.cascCell[i] ?? 0;
-      out.push({
-        id: `cascade:${side}:${cellIdx}`,
-        kind: 'cascade',
-        pos: {
-          ts0: rt.cascTs0[i] ?? 0,
-          s: rt.cascS[i] ?? 0,
-          u: rt.cascU[i] ?? 0,
-          h: 0,
-        },
-        radiusM: rt.cascRadius[i] ?? tuning.rimCascadeRadiusM,
-        heightM: rt.cascHeight[i] ?? tuning.rimCascadeMaxHeightM,
+      pushPooledThermalColumn(
+        pool,
+        out,
+        THERMAL_KIND_CASCADE,
+        sideSign > 0 ? THERMAL_ID_TAG_CASCADE_POS : THERMAL_ID_TAG_CASCADE_NEG,
+        cellIdx,
+        rt.cascTs0[i] ?? 0,
+        rt.cascS[i] ?? 0,
+        rt.cascU[i] ?? 0,
+        0,
+        rt.cascRadius[i] ?? tuning.rimCascadeRadiusM,
+        rt.cascHeight[i] ?? tuning.rimCascadeMaxHeightM,
         peakLiftMps,
-        conditionScale: condScale,
-      });
+        condScale,
+      );
     }
     return true;
   } catch {
-    out.length = startLen;
+    rollbackThermalColumnPool(out, startLen);
     return false;
   }
 }
