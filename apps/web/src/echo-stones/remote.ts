@@ -11,9 +11,11 @@
 //   caller from the server-issued identity cookie (or agent token) on every read and write.
 // - Exposes per-author mute (`muteAuthor`/`unmuteAuthor`), `hideAgents`, and clean `stop()` cancelling
 //   all poll timers and in-flight `AbortController` requests.
+
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import { jsonHeadersWithRingSpec } from '../shared-world/ring-spec-header.ts';
 import {
   EchoRegionCache,
@@ -295,10 +297,7 @@ function hasControlOrAngleBracket(text: string): boolean {
 }
 
 /** True iff `pathname` addresses a canonical `/w/<ring>` shared world (never `/r/` or `/`). */
-export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
-}
+export const isSharedWorldPathname = onSharedPath;
 
 /** True on a `/w/` shared world: `app.route.kind === 'shared'`, else `isSharedWorldPathname`. */
 export function detectSharedEchoWorld(

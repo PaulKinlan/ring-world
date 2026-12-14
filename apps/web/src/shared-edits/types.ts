@@ -1,7 +1,9 @@
 // Phase-3 shared-world digging & building client types, 32 m volume chunk math,
 // client-side validation (matching `apps/collector/src/shared-edits/validate.ts`),
 // and collision-free `Alt+Shift+X` hotkey guards (`?flags=shared-edits`).
+
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import { validateDigPayload } from './dig-payload.ts';
 
 export { SHARED_EDIT_MAX_DIG_RADIUS_M, SHARED_EDIT_MIN_DIG_RADIUS_M } from './dig-payload.ts';
@@ -225,10 +227,7 @@ export type SharedEditValidationResult =
   | { readonly ok: false; readonly error: string };
 
 /** True iff `pathname` addresses a canonical `/w/<ring>` shared world (never `/r/`). */
-export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
-}
+export const isSharedWorldPathname = onSharedPath;
 
 /**
  * Classifies an edit author into `AI Agent` (`agent:` prefix or `authorKind === 'agent'`)

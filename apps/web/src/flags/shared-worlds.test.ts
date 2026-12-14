@@ -241,59 +241,62 @@ describe('shared-worlds umbrella flag (#5907)', () => {
     }
   });
 
-  it.each(['/', '/ring-world/'])('on %sw/<ring> turns on all 4 shared flags without ?flags=, wires explorer-avatars render port, and tears down cleanly', async (base) => {
-    vi.stubEnv('BASE_URL',base);
-    const pathname = base + 'w/amber-hollow';
-    stubWindowLocation(pathname, '');
-    const spies = spyAllSharedBootModules();
+  it.each(['/', '/ring-world/'])(
+    'on %sw/<ring> turns on all 4 shared flags without ?flags=, wires explorer-avatars render port, and tears down cleanly',
+    async (base) => {
+      vi.stubEnv('BASE_URL', base);
+      const pathname = `${base}w/amber-hollow`;
+      stubWindowLocation(pathname, '');
+      const spies = spyAllSharedBootModules();
 
-    const posted: Array<{ kind: string; msg: unknown }> = [];
-    const bootOpts = {
-      location: { pathname: pathname, search: '', hash: '' },
-      workerFlags: ['render-terrain'],
-      workers: (kind: 'render' | 'sim' | 'worldgen') =>
-        ({
-          postMessage: (msg: unknown) => posted.push({ kind, msg }),
-        }) as unknown as Worker,
-    } as unknown as AppOptions;
+      const posted: Array<{ kind: string; msg: unknown }> = [];
+      const bootOpts = {
+        location: { pathname, search: '', hash: '' },
+        workerFlags: ['render-terrain'],
+        workers: (kind: 'render' | 'sim' | 'worldgen') =>
+          ({
+            postMessage: (msg: unknown) => posted.push({ kind, msg }),
+          }) as unknown as Worker,
+      } as unknown as AppOptions;
 
-    const stopCfg = sharedWorldsFlag.configure?.(bootOpts);
-    expect(bootOpts.workerFlags).toContain('shared-world-sync');
-    expect(bootOpts.workerFlags).toContain('shared-edits');
-    expect(bootOpts.workerFlags).toContain('explorer-avatars');
-    expect(bootOpts.workerFlags).toContain('shared-directory');
+      const stopCfg = sharedWorldsFlag.configure?.(bootOpts);
+      expect(bootOpts.workerFlags).toContain('shared-world-sync');
+      expect(bootOpts.workerFlags).toContain('shared-edits');
+      expect(bootOpts.workerFlags).toContain('explorer-avatars');
+      expect(bootOpts.workerFlags).toContain('shared-directory');
 
-    bootOpts.workers?.('render', 0);
-    expect(
-      posted.some(
-        (p) =>
-          p.kind === 'render' &&
-          Boolean(
-            (p.msg as { __arcwardExplorerAvatarsPort?: boolean }).__arcwardExplorerAvatarsPort,
-          ),
-      ),
-    ).toBe(true);
+      bootOpts.workers?.('render', 0);
+      expect(
+        posted.some(
+          (p) =>
+            p.kind === 'render' &&
+            Boolean(
+              (p.msg as { __arcwardExplorerAvatarsPort?: boolean }).__arcwardExplorerAvatarsPort,
+            ),
+        ),
+      ).toBe(true);
 
-    const { app } = createFakeApp({ shared: true });
-    const stopApply = sharedWorldsFlag.apply?.(app);
-    await vi.dynamicImportSettled();
+      const { app } = createFakeApp({ shared: true });
+      const stopApply = sharedWorldsFlag.apply?.(app);
+      await vi.dynamicImportSettled();
 
-    expect(spies.syncSpy).toHaveBeenCalledTimes(1);
-    expect(spies.editsSpy).toHaveBeenCalledTimes(1);
-    expect(spies.editsSpy.mock.calls[0]?.[1]).toEqual({ mountTrigger: true });
-    expect(spies.avatarsSpy).toHaveBeenCalledTimes(1);
-    expect(spies.avatarsSpy.mock.calls[0]?.[1]?.renderPort).toBeDefined();
-    expect(spies.dirSpy).toHaveBeenCalledTimes(1);
-    expect(spies.reportsSpy).toHaveBeenCalledTimes(1);
+      expect(spies.syncSpy).toHaveBeenCalledTimes(1);
+      expect(spies.editsSpy).toHaveBeenCalledTimes(1);
+      expect(spies.editsSpy.mock.calls[0]?.[1]).toEqual({ mountTrigger: true });
+      expect(spies.avatarsSpy).toHaveBeenCalledTimes(1);
+      expect(spies.avatarsSpy.mock.calls[0]?.[1]?.renderPort).toBeDefined();
+      expect(spies.dirSpy).toHaveBeenCalledTimes(1);
+      expect(spies.reportsSpy).toHaveBeenCalledTimes(1);
 
-    stopApply?.();
-    stopCfg?.();
-    expect(spies.stopSync).toHaveBeenCalledTimes(1);
-    expect(spies.stopEdits).toHaveBeenCalledTimes(1);
-    expect(spies.stopAvatars).toHaveBeenCalledTimes(1);
-    expect(spies.stopDir).toHaveBeenCalledTimes(1);
-    expect(spies.stopReports).toHaveBeenCalledTimes(1);
-  });
+      stopApply?.();
+      stopCfg?.();
+      expect(spies.stopSync).toHaveBeenCalledTimes(1);
+      expect(spies.stopEdits).toHaveBeenCalledTimes(1);
+      expect(spies.stopAvatars).toHaveBeenCalledTimes(1);
+      expect(spies.stopDir).toHaveBeenCalledTimes(1);
+      expect(spies.stopReports).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('on / and /r/<ring> loads none of the 4 shared flags, makes zero /_/w/ requests, and activates only if /w/ opens', async () => {
     const fetchSpy = vi.fn(() => Promise.reject(new Error('unexpected network fetch on /r/')));

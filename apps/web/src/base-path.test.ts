@@ -57,11 +57,13 @@ describe('shared worlds on a project site', () => {
     const { isSharedWorldPath } = await import('./shared-world/pathname.ts');
     const { isSharedWorldPathname: presence } = await import('./shared-world/types.ts');
     const { isSharedWorldPathname: edits } = await import('./shared-edits/types.ts');
-    const { buildSharedWorldInviteUrl, buildWorldModeToggleUrl } = await import('./live-presence/coexplore.ts');
+    const { buildSharedWorldInviteUrl, buildWorldModeToggleUrl } = await import(
+      './live-presence/coexplore.ts'
+    );
     const { ringKeyFromPathname } = await import('./player-reports/model.ts');
     const origin = 'https://example.com';
-    const link = buildLiveLocationLink(origin, {ring:'amber-hollow',overrides:{},flags:[]});
-    const {pathname} = new URL(link.url);
+    const link = buildLiveLocationLink(origin, { ring: 'amber-hollow', overrides: {}, flags: [] });
+    const { pathname } = new URL(link.url);
     expect(pathname).toBe('/ring-world/w/amber-hollow');
     for (const detect of [isSharedWorldPath, presence, edits]) {
       expect(detect(pathname)).toBe(true);
@@ -69,8 +71,10 @@ describe('shared worlds on a project site', () => {
       expect(detect('/ring-worldly/w/amber-hollow')).toBe(false);
     }
     expect(ringKeyFromPathname(pathname)).toBe('amber-hollow');
-    const path = pathname + '/ba-bil/-2.5,1';
-    expect(buildSharedWorldInviteUrl({origin,pathname:path})).toContain(origin + path);
-    expect(buildWorldModeToggleUrl({pathname:path,targetMode:'solo'})).toContain('/ring-world/r/amber-hollow/ba-bil/-2.5,1');
+    const path = `${pathname}/ba-bil/-2.5,1`;
+    expect(buildSharedWorldInviteUrl({ origin, pathname: path })).toContain(origin + path);
+    expect(buildWorldModeToggleUrl({ pathname: path, targetMode: 'solo' })).toContain(
+      '/ring-world/r/amber-hollow/ba-bil/-2.5,1',
+    );
   });
 });

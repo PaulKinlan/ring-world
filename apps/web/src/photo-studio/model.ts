@@ -1,10 +1,12 @@
 // Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
 // composer, 20+ dynamic generator & O'Neill Option B strip metadata, live bearing stamp, shot-card
 // export, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v4).
+
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import { tAt } from '../world.ts';
 
 export type PhotoStudioHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
@@ -228,9 +230,7 @@ export interface LetterboxCrop {
 
 /** True when `pathname` targets a shared multiplayer world (`/w` or `/w/...`). */
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  const trimmed = pathname.trim();
-  return trimmed === '/w' || trimmed.startsWith('/w/');
+  return typeof pathname === 'string' && onSharedPath(pathname.trim());
 }
 
 /**

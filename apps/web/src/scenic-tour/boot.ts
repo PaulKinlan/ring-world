@@ -3,9 +3,11 @@
 // smooth Catmull-Rom spline camera motion, instant player take-over on WASD/drag/tap,
 // discrete reduced-motion viewpoint stepping, strict `/w/` AG3 read-only guard,
 // collision-free `Alt+Shift+U` hotkey, and capture-phase `Escape` close.
+
 import type { Ground, RingPos, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import {
   createScenicTourDirector,
   SCENIC_TOUR_PACE_LABELS,
@@ -84,10 +86,7 @@ export interface AttachScenicTourOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
 }
 
-export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
-}
+export const isSharedWorldPath = onSharedPath;
 
 const NO_ACTIVE_DOC = {} as Document;
 

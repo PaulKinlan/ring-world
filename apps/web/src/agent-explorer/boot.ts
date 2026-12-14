@@ -4,10 +4,12 @@
 // (`arcward:explorer-avatars`), renders a live pure-CPU 17×17 Perception Lens `<canvas>`,
 // displays the last 3 deterministic reasoning ticks, and offers solo-only Jump-to-Agent &
 // Ride-Along Camera (strictly disabled on `/w/` shared worlds per AG3).
+
 import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import {
   type AgentExplorerEngine,
   clampAirborneCylinderAltitude,
@@ -113,10 +115,7 @@ export interface AttachAgentExplorerOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
 }
 
-export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
-}
+export const isSharedWorldPath = onSharedPath;
 
 function safeCall(fn: (() => void) | null | undefined): void {
   if (!fn) return;

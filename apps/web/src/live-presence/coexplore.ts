@@ -1,7 +1,9 @@
 // Pure M4 Shared Worlds `/w/` <-> Solo `/r/` URL switching, 1-click `/w/` invite builder,
 // and live Human + AI Agent co-explorer roster formatter for `?flags=live-presence`.
 // Zero DOM construction and zero heavy package imports.
+
 import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { stripBase, withBase } from '../base-path.ts';
 import type { RemoteExplorerActor } from './client.ts';
 import type { PresenceActorKind, PresenceEmote, PresenceMoveMode } from './wire.ts';
 
@@ -176,7 +178,7 @@ export function resolveWorldRingSlug(
   fallbackRingKey?: string | null,
 ): string | null {
   if (typeof pathname === 'string') {
-    const m = /^\/(?:r|w)\/([^/?#]+)/i.exec(pathname.trim());
+    const m = /^\/(?:r|w)\/([^/?#]+)/i.exec(stripBase(pathname.trim()));
     if (m?.[1]) {
       let decoded = m[1];
       try {
@@ -199,7 +201,7 @@ const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0
 
 function extractSafeCoordinateTail(pathname: string | undefined | null): string {
   if (typeof pathname !== 'string') return '';
-  const cleanPath = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const cleanPath = stripBase(pathname.trim()).split(/[?#]/, 1)[0] ?? '';
   const m = /^\/(?:r|w)\/[^/]+(\/.*)$/i.exec(cleanPath);
   if (!m?.[1]) return '';
   const rawSegments = m[1].split('/').filter((s) => s.length > 0);
@@ -240,7 +242,7 @@ export function isSafeRelativeWorldUrl(url: string): boolean {
   ) {
     return false;
   }
-  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:\/[a-z0-9%._,-]+){0,2}(?:[?#].*)?$/i.test(url);
+  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:\/[a-z0-9%._,-]+){0,2}(?:[?#].*)?$/i.test(stripBase(url));
 }
 
 /**
@@ -280,7 +282,7 @@ export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): 
       ? input.hash
       : '';
   const url = `${prefix}${encodeURIComponent(slug)}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
-  return isSafeRelativeWorldUrl(url) ? url : null;
+  return isSafeRelativeWorldUrl(url) ? withBase(url) : null;
 }
 
 /** Builds a copy-ready full `https://<origin>/w/<slug>?...` invite link for humans & AI agents. */
@@ -317,7 +319,7 @@ export function resolveStrictCliRingKey(
   fallbackRingName?: string | null,
 ): string | null {
   if (typeof pathname === 'string') {
-    const m = /^\/(?:r|w)\/([^/?#]+)/i.exec(pathname.trim());
+    const m = /^\/(?:r|w)\/([^/?#]+)/i.exec(stripBase(pathname.trim()));
     if (m?.[1]) {
       let decoded = m[1];
       try {

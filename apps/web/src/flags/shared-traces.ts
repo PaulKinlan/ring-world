@@ -2,6 +2,7 @@
 // links a few of their own cairns to a destination; others discover the trace later through a
 // subtle nearby cue and can follow it while the author is offline. Private `/r/` worlds never
 // load the feature or touch the network; heavy code stays behind a dynamic import.
+import { isSharedWorldPath } from '../shared-world/pathname.ts';
 import type { SharedTracesController } from '../shared-world/traces/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -10,7 +11,7 @@ export const SHARED_TRACES_FLAG = 'shared-traces';
 function onSharedPath(): boolean {
   try {
     const p = globalThis.location?.pathname;
-    return typeof p === 'string' && (p === '/w' || p.startsWith('/w/'));
+    return isSharedWorldPath(p);
   } catch {
     return false;
   }

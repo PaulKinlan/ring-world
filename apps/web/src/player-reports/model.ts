@@ -1,3 +1,4 @@
+import { stripBase } from '../base-path.ts';
 // Player reports (task launch-player-reports, #5898): what a player can report, and sending it.
 // Pure logic with no DOM, so it is unit tested in Node. The panel is in `panel.ts`.
 //
@@ -44,8 +45,10 @@ export function normalizeRingKey(raw: unknown): string | null {
 
 /** The ring name in a `/w/<name>` path, or null on any other page. */
 export function ringKeyFromPathname(pathname: unknown): string | null {
-  if (typeof pathname !== 'string' || !pathname.startsWith('/w/')) return null;
-  const seg = pathname.slice(3).split('/')[0] ?? '';
+  if (typeof pathname !== 'string') return null;
+  const path = stripBase(pathname);
+  if (!path.startsWith('/w/')) return null;
+  const seg = path.slice(3).split('/')[0] ?? '';
   try {
     return normalizeRingKey(decodeURIComponent(seg));
   } catch {

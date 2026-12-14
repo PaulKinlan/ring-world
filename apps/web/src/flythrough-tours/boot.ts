@@ -1,8 +1,10 @@
 // Runtime controller for `?flags=flythrough-tours` (#2330): drives curated sightseeing tour loops,
 // yields smoothly on manual controls, guards `/w/` shared worlds, respects reduced motion & `#5106`.
+
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import {
   createTourState,
   jumpTourToStop,
@@ -29,10 +31,7 @@ const MANUAL_TAKEOVER_CODES = new Set([
   'Space',
 ]);
 
-export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
-}
+export const isSharedWorldPath = onSharedPath;
 
 function hasCleanModeActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;

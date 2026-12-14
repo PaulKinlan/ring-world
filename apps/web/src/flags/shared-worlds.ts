@@ -2,8 +2,10 @@
 // Automatically turns on shared-world-sync, shared-edits, explorer-avatars, and shared-directory
 // when a /w/ shared world opens, while keeping /, /r/, and ?flags=no-shared-worlds 100% silent
 // (zero extra bundle chunks loaded, zero DOM, zero /_/w/ network requests).
+
 import { parseFlags } from '@arcward/core';
 import { type App, defaultWorkers } from '../app.ts';
+import { isSharedWorldPath as isSharedPath } from '../shared-world/pathname.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Umbrella flag enabling all /w/ shared-world features without extra query parameters. */
@@ -25,9 +27,6 @@ interface PendingBoot {
 }
 
 const pendingBoots: PendingBoot[] = [];
-
-const isSharedPath = (p: string | null | undefined): boolean =>
-  typeof p === 'string' && (p === '/w' || p.startsWith('/w/'));
 
 const readLoc = <K extends 'pathname' | 'search'>(key: K): string => {
   try {

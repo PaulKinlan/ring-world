@@ -5,9 +5,11 @@
 //   explorers on this ring (hiding the count cleanly when 0 or unavailable), and moves to `/w/`
 //   keeping exact ring, sector/region, coordinates, look, and time `t`.
 // - On `/w/<ring>`, provides a single-click "Back to solo" action returning to `/r/` at the exact spot.
-import { formatAddress, toSharedAddress, toUntouchedAddress } from '@arcward/address';
+
+import { toSharedAddress, toUntouchedAddress } from '@arcward/address';
 import { parseFlags, type RingSpec, type WorldAddress } from '@arcward/core';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import { formatExplorerCountLabel, safeCanonicalRingKey } from '../shared-directory/explorers.ts';
 import {
   fetchSharedDirectory,
@@ -200,7 +202,7 @@ export function buildSharedWorldSwitchUrl(input: SharedWorldSwitchInput): string
 
   let formatted: string;
   try {
-    formatted = formatAddress(targetAddr);
+    formatted = addressPath(targetAddr);
   } catch {
     return null;
   }

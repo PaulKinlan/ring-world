@@ -1,6 +1,8 @@
 // Shared types and exact Level-5 (`2,048 m`) region geometry for Phase-1 shared-world
 // async persistence (`/_/w/:ringKey/region/:rs/:ru` and `/_/w/:ringKey/ops`).
+
 import { type RingPos, TILE_BASE_M } from '@arcward/core';
+import { isSharedWorldPath as onSharedPath } from './pathname.ts';
 
 /** Feature flag enabling Phase-1 shared-world async sync (`?flags=shared-world-sync`). */
 export const SHARED_WORLD_SYNC_FLAG = 'shared-world-sync';
@@ -223,10 +225,7 @@ export interface SharedWorldSyncStatus {
 }
 
 /** True iff `pathname` addresses a canonical shared world (`/w/<ring>...`), never `/r/`. */
-export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
-}
+export const isSharedWorldPathname = onSharedPath;
 
 /** Normalizes any built-in (`>= 24`) or future worldgen generator slug, defaulting to `'ring-v1'`. */
 export function normalizeSharedWorldGenerator(raw: string | null | undefined): string {
