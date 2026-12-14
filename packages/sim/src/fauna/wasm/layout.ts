@@ -8,7 +8,7 @@ import {
   type FaunaCreatureBuffer,
 } from '../types.ts';
 
-export interface FaunaKernelMemViews {
+interface FaunaKernelMemViews {
   readonly relS: Float32Array;
   readonly relU: Float32Array;
   readonly bufTs0: Float64Array;
@@ -141,36 +141,36 @@ export const MAX_CREATURES = FAUNA_MAX_CREATURES; // 192
 export const MAX_HERDS = FAUNA_MAX_ACTIVE_HERDS; // 72
 export const MAX_SPECIES = 64;
 
-export const OFF_REL_S = 1024;
-export const OFF_REL_U = 1792;
-export const OFF_BUF_TS0 = 2560;
-export const OFF_BUF_S = 4096;
-export const OFF_BUF_U = 4864;
-export const OFF_BUF_VEL_S = 6400;
-export const OFF_BUF_VEL_U = 7168;
-export const OFF_BUF_SPECIES_ID = 7936;
-export const OFF_BUF_HERD_IDX = 8320;
-export const OFF_BUF_SEED = 8704;
-export const OFF_HERD_ANCHOR_TS0 = 9472;
-export const OFF_HERD_ANCHOR_S = 10048;
-export const OFF_HERD_ANCHOR_U = 10368;
-export const OFF_HERD_FLEE_TIMER = 10944;
-export const OFF_SP_CRUISE = 11264;
-export const OFF_SP_BODY_LEN = 11776;
-export const OFF_SP_BODY_PLAN = 12288;
-export const OFF_SP_ACTIVITY = 12352;
-export const OFF_OUT_BEHAVIOR = 17024;
-export const OFF_BUF_H = 17216;
-export const OFF_BUF_VEL_H = 17984;
-export const OFF_BUF_YAW_RAD = 18752;
-export const OFF_BUF_GAIT_PHASE = 19520;
-export const OFF_CACHE_GROUND_H = 20288;
-export const OFF_CACHE_LAST_S = 21056;
-export const OFF_CACHE_LAST_U = 21824;
-export const OFF_CACHE_HAS = 22592;
-export const OFF_DIRTY_GROUND_IDX = 22784;
-export const OFF_HERD_BASE_H = 23168;
-export const OFF_SP_SHOULDER_H = 23456;
+const OFF_REL_S = 1024;
+const OFF_REL_U = 1792;
+const OFF_BUF_TS0 = 2560;
+const OFF_BUF_S = 4096;
+const OFF_BUF_U = 4864;
+const OFF_BUF_VEL_S = 6400;
+const OFF_BUF_VEL_U = 7168;
+const OFF_BUF_SPECIES_ID = 7936;
+const OFF_BUF_HERD_IDX = 8320;
+const OFF_BUF_SEED = 8704;
+const OFF_HERD_ANCHOR_TS0 = 9472;
+const OFF_HERD_ANCHOR_S = 10048;
+const OFF_HERD_ANCHOR_U = 10368;
+const OFF_HERD_FLEE_TIMER = 10944;
+const OFF_SP_CRUISE = 11264;
+const OFF_SP_BODY_LEN = 11776;
+const OFF_SP_BODY_PLAN = 12288;
+const OFF_SP_ACTIVITY = 12352;
+const OFF_OUT_BEHAVIOR = 17024;
+const OFF_BUF_H = 17216;
+const OFF_BUF_VEL_H = 17984;
+const OFF_BUF_YAW_RAD = 18752;
+const OFF_BUF_GAIT_PHASE = 19520;
+const OFF_CACHE_GROUND_H = 20288;
+const OFF_CACHE_LAST_S = 21056;
+const OFF_CACHE_LAST_U = 21824;
+const OFF_CACHE_HAS = 22592;
+const OFF_DIRTY_GROUND_IDX = 22784;
+const OFF_HERD_BASE_H = 23168;
+const OFF_SP_SHOULDER_H = 23456;
 
 const B64_LUT = new Int8Array(128).fill(-1);
 {

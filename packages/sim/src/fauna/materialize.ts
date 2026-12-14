@@ -21,7 +21,7 @@ const TILE_M = TILE_BASE_M;
 const ACTIVE_RADIUS_SQ = FAUNA_ACTIVE_RADIUS_M * FAUNA_ACTIVE_RADIUS_M;
 const DESPAWN_RADIUS_SQ = FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M;
 
-export function mixSeedLocal(seed: number, salt: number): number {
+function mixSeedLocal(seed: number, salt: number): number {
   let h = (Math.imul(seed ^ salt, 1_597_334_677) + 1) >>> 0;
   h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
   return (h ^ (h >>> 13)) >>> 0 || 1;
