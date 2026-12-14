@@ -25,10 +25,7 @@ const TERRAIN_NORMAL_ANCHOR = [
   '    localN.x * sinTheta + localN.z * cosTheta,',
   '  ));',
 ].join('\n');
-const TERRAIN_NORMAL_HOOKED = [
-  '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
-  '  let cosTheta = in.cylAndMorph.x;',
-  '  let sinTheta = in.cylAndMorph.y;',
+const TERRAIN_SURFACE_GRAD_PREFIX = [
   '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
   '  var surfDx: vec3<f32>;',
   '  var surfDy: vec3<f32>;',
@@ -39,6 +36,11 @@ const TERRAIN_NORMAL_HOOKED = [
   '    surfDx = vec3<f32>(dpdx(in.detailCoord), 0.0);',
   '    surfDy = vec3<f32>(dpdy(in.detailCoord), 0.0);',
   '  }',
+].join('\n');
+const TERRAIN_NORMAL_HOOKED = [
+  '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
+  '  let cosTheta = in.cylAndMorph.x;',
+  '  let sinTheta = in.cylAndMorph.y;',
   '  var N: vec3<f32>;',
   '  if (TER_SURFACES_ACTIVE) {',
   '    if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
@@ -169,10 +171,27 @@ const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
 
+const TERRAIN_CANOPY_BUMP_ANCHOR = '  let bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));';
+const TERRAIN_CANOPY_BUMP_HOOKED = [
+  '  var bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));',
+  '  if (TER_LOW_QUALITY) {',
+  '    bumpFade = sm_f(1.0 - smoothstep(700.0, 1200.0, d));',
+  '  }',
+].join('\n');
+
 const TERRAIN_FS_ENTRY_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_FS_M1_ANCHOR = '@fragment\nfn fsM1(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_FS_SURFACES_FAR_ANCHOR =
   '@fragment\nfn fsSurfacesFar(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_WINDOW_CUTOUT_BLOCK = [
+  '  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {',
+  '    let wPhase = fract(in.waterState.w);',
+  '    if (wPhase > 0.5125 && wPhase < 0.9875) {',
+  '      discard;',
+  '    }',
+  '  }',
+].join('\n');
+const TERRAIN_LAYER_ANCHOR = '  let layer = in.layerInfo.x;';
 const TERRAIN_NORMAL_M1_ROTATED = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
@@ -248,31 +267,50 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
   if (fsIdx < 0) {
     throw new Error('terrain.wgsl fs entry anchor not found');
   }
-  const hooked = terrainWgsl
+  const farFsRaw = terrainWgsl.slice(fsIdx);
+  if (!farFsRaw.includes(TERRAIN_WINDOW_CUTOUT_BLOCK) || !farFsRaw.includes(TERRAIN_LAYER_ANCHOR)) {
+    throw new Error('terrain.wgsl cutout/layer anchors not found');
+  }
+  const hoistCutout = (src: string, prefix = ''): string =>
+    src
+      .replace(TERRAIN_WINDOW_CUTOUT_BLOCK, '')
+      .replace(
+        TERRAIN_LAYER_ANCHOR,
+        `${prefix ? `${prefix}\n` : ''}${TERRAIN_WINDOW_CUTOUT_BLOCK}\n${TERRAIN_LAYER_ANCHOR}`,
+      );
+  const hooked = hoistCutout(terrainWgsl, TERRAIN_SURFACE_GRAD_PREFIX)
     .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT)
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
   // Dedicated M1 entry point avoids compiling evaluateTerrainSurfaceGrad when surfaces are off (#794).
-  const hookedM1Fs = terrainWgsl
-    .slice(fsIdx)
+  const hookedM1Fs = hoistCutout(farFsRaw)
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_M1_ANCHOR)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_M1_ROTATED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
-  // Far surfaces entry point (>= 530 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
-  const hookedSurfacesFarFs = terrainWgsl
-    .slice(fsIdx)
+  // Far surfaces entry point (>= 374 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
+  // Option B window discard runs cleanly right after rawSignedFw fwidth() in fs, fsM1, and
+  // fsSurfacesFar so discarded fragments skip material/slope fetches, surface eval, and lighting (#6263).
+  const hookedSurfacesFarFs = hoistCutout(farFsRaw)
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_SURFACES_FAR_ANCHOR)
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_SURFACES_FAR_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
+  const baseMaterialWgsl = terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP);
+  if (!baseMaterialWgsl.includes(TERRAIN_CANOPY_BUMP_ANCHOR)) {
+    throw new Error('terrain-material.wgsl canopy bump anchor not found');
+  }
+  const hookedMaterialWgsl = baseMaterialWgsl.replace(
+    TERRAIN_CANOPY_BUMP_ANCHOR,
+    TERRAIN_CANOPY_BUMP_HOOKED,
+  );
   let composed = composeWgsl(
     FRAME_UNIFORMS_WGSL,
     SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useShaderF16),
-    terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP),
+    hookedMaterialWgsl,
     TERRAIN_SURFACE_HELPERS_WGSL,
     hooked,
     hookedM1Fs,
