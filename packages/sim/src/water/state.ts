@@ -199,6 +199,19 @@ export function sharedRingContext(spec: RingSpec): RingContext {
   return ctx;
 }
 
+/**
+ * Associates an existing immutable `RingContext` with `spec` when not yet cached so callers
+ * running both `@arcward/worldgen` and `@arcward/sim` on the same thread reuse one context.
+ */
+export function registerSharedRingContext(spec: RingSpec, ctx: RingContext): void {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return;
+  if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) return;
+  if (ctx.spec !== spec) return;
+  if (!contextCache.has(spec)) {
+    contextCache.set(spec, ctx);
+  }
+}
+
 /** True when `ring` carries the full valid RingSpec metadata `@arcward/worldgen` needs. */
 function isFullRingSpec(ring: RingSpec | null | undefined): ring is RingSpec {
   return (
