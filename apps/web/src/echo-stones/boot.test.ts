@@ -845,7 +845,8 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     };
 
     let placeReject403 = false;
-    let moderated = false;
+    let moderatedId = '';
+    let nextRemovedSeq = 0;
     const postedReports: string[] = [];
     const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
       const u = String(url);
@@ -857,9 +858,9 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
             ru: 0,
             since: 0,
             nextSeq: 11,
-            stones: moderated ? [] : [remoteStoneA, remoteStoneB],
-            removedIds: moderated ? ['es-other-a'] : [],
-            nextRemovedSeq: moderated ? 1 : 0,
+            stones: moderatedId ? [] : [remoteStoneA, remoteStoneB],
+            removedIds: moderatedId ? [moderatedId] : [],
+            nextRemovedSeq,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -945,7 +946,8 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     // A moderation delta stops current playback and republishes the panel without a reload.
     ctrl.unmuteAuthor('explorer-lyra');
     expect(ctrl.playStone('es-other-a')).toBe(true);
-    moderated = true;
+    moderatedId = 'es-other-a';
+    nextRemovedSeq++;
     await ctrl.remote.pollRegion(0, 0);
     expect(calls.at(-1)).toBe('stop');
     expect(ctrl.playStone('es-other-a')).toBe(false);
@@ -953,16 +955,18 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
 
     // Placing on /w/ when server returns 403 protected_zone rolls back cleanly without throwing.
     placeReject403 = true;
-    doc.dispatchEvent(
-      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
-        detail: {
-          type: 'place',
-          timbre: 'crystal',
-          cadence: 'beacon',
-          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
-        },
-      }),
-    );
+    const place = () =>
+      doc.dispatchEvent(
+        new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+          detail: {
+            type: 'place',
+            timbre: 'crystal',
+            cadence: 'beacon',
+            phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+          },
+        }),
+      );
+    place();
     await vi.waitFor(
       () => {
         expect(events.at(-1)?.statusMessage?.kind).toBe('error');
@@ -971,6 +975,18 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     );
     expect(events.at(-1)?.statusMessage?.text).toContain('35 m');
     expect(events.at(-1)?.totalCount).toBe(0);
+
+    // An author's shared copy in the local log must not keep playing either.
+    placeReject403 = false;
+    harness.emitView({ ts0: 0, s: 500, u: 0, h: 0 }, 1000);
+    place();
+    expect(events.at(-1)?.totalCount).toBe(1);
+    moderatedId = events.at(-1)?.stones?.[0]?.id ?? '';
+    expect(moderatedId).toMatch(/^es:explorer-self:/);
+    nextRemovedSeq++;
+    await ctrl.remote.pollRegion(0, 0);
+    expect(events.at(-1)?.totalCount).toBe(0);
+    expect(ctrl.playStone(moderatedId)).toBe(false);
 
     // Switching ring resets remote ringKey cleanly without leaking previous ring stones.
     const { spec: nextSpec } = ringSpecFromName('obsidian-vale');
