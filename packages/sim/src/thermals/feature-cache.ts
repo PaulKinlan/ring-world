@@ -6,10 +6,9 @@ import { isWithinDist2D, wrapThermalAbsS } from './field.ts';
 
 /**
  * Prefetch window radius (metres) for a single `featuresNear` call.
- * Minimizes walk-cell area (`pi * (860 / 64)^2 ~= 567` cells, `7.2x` under `WALK_CACHE_LIMIT`)
- * around the theoretical `(R_support + M)^2 / M` optimum (`R_support = 360 m`), covering
+ * Minimizes walk-cell area (`pi * (860 / 256)^2 ~= 35` walking cells) while covering
  * `featureRadiusM = 490 m` across `860 - 490 = 370 m` of travel (`6` consecutive 64 m steps)
- * so both mean `thermals` cost and per-refresh spikes drop together.
+ * so both mean `thermals` cost and per-refresh spikes stay bounded.
  */
 const THERMAL_FEATURE_WINDOW_RADIUS_M = 860;
 const MAX_THERMAL_FEATURE_WINDOWS = 16;
@@ -19,6 +18,7 @@ interface CachedFeatureWindow {
   absS: number;
   radiusM: number;
   features: readonly Feature[];
+  featureAbsS: Float64Array;
 }
 
 /**
@@ -168,12 +168,17 @@ export function queryCachedThermalFeatures(
       if (!f || !isThermalFeatureKind(f.kind) || !isFiniteRingPos(f.pos)) continue;
       thermalFeatures.push(f);
     }
+    const featureAbsS = new Float64Array(thermalFeatures.length);
+    for (let i = 0; i < thermalFeatures.length; i++) {
+      featureAbsS[i] = normalizedAbsS((thermalFeatures[i] as Feature).pos, C);
+    }
 
     win = {
       origin: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
       absS: absPos,
       radiusM: windowRadiusM,
       features: thermalFeatures,
+      featureAbsS,
     };
     if (cache.windows.length >= MAX_THERMAL_FEATURE_WINDOWS) {
       cache.windows.shift();
@@ -183,10 +188,11 @@ export function queryCachedThermalFeatures(
 
   const rSq = featureRadiusM * featureRadiusM;
   const wf = win.features;
+  const wAbs = win.featureAbsS;
   for (let i = 0; i < wf.length; i++) {
     const f = wf[i];
     if (!f) continue;
-    const fAbsS = normalizedAbsS(f.pos, C);
+    const fAbsS = wAbs[i] ?? 0;
     const ds = shortestDeltaAbsS(absPos, fAbsS, C);
     const du = f.pos.u - pos.u;
     if (ds * ds + du * du <= rSq + 1e-6) {
