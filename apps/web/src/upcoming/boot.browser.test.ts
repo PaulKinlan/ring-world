@@ -2,6 +2,7 @@
 import type { MainToSim, MigrationForecastResult, RingPos, SimToMain } from '@arcward/core';
 import { SIGNAL_CAIRNS_EVENT } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { ringSpecFromName } from '../world.ts';
 import { attachUpcoming, UPCOMING_STYLE_ID } from './boot.ts';
@@ -381,6 +382,19 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
 
     // Open details panel so entries are visible & focusable, then test ArrowDown / Home navigation.
     h.q<HTMLElement>('details > summary')?.click();
+    const floatingHost = h.q<HTMLElement>('.aw-upcoming.aw-upcoming-floating');
+    expect(floatingHost ? getComputedStyle(floatingHost).zIndex : '').toBe('50');
+    try {
+      await page.viewport(390, 844);
+      expect(
+        h.q<HTMLElement>('details > summary')?.getBoundingClientRect().height,
+      ).toBeGreaterThanOrEqual(43.5);
+      expect(
+        h.q<HTMLButtonElement>('button[data-visit]')?.getBoundingClientRect().height,
+      ).toBeGreaterThanOrEqual(43.5);
+    } finally {
+      await page.viewport(1280, 720);
+    }
     const entries = h.all('.aw-upcoming-entry');
     expect(entries.length).toBeGreaterThanOrEqual(2);
     entries[0]?.focus();

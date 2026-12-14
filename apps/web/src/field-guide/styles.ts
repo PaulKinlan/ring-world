@@ -17,7 +17,7 @@ export const FIELD_GUIDE_BASE_CSS = `
 }
 @media (max-width: 820px) {
   .aw-fg-host {
-    top: 368px;
+    top: 422px;
     left: 14px;
   }
 }
@@ -406,7 +406,16 @@ export const FIELD_GUIDE_BASE_CSS = `
   .aw-fg-tab,
   .aw-fg-search,
   .aw-fg-select {
-    min-height: 36px;
+    min-height: 44px;
+  }
+}
+@media (pointer: coarse) {
+  .aw-fg-pill,
+  .aw-fg-btn,
+  .aw-fg-tab,
+  .aw-fg-search,
+  .aw-fg-select {
+    min-height: 44px;
   }
 }
 :where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-fg-dialog {
