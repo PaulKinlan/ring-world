@@ -1,6 +1,6 @@
 // Stylesheet for opt-in Survival Cues, Check yourself view, and Blackout screen
 // (`docs/design/67-ui-house-style.md`, `docs/design/30-accessibility.md`, #5963).
-export const SURVIVAL_STYLE_ID = 'aw-survival-style';
+const SURVIVAL_STYLE_ID = 'aw-survival-style';
 
 export const SURVIVAL_HUD_CSS = `
 .aw-panel.aw-p-survival {
