@@ -440,10 +440,11 @@ export class DynamicResolution {
  * Minimum target internal pixel budget (~640x480) before DynamicResolution stops shrinking
  * already DPR-reduced mobile backing canvases so `boot.dpr * internalScale` never compounds
  * into extreme sub-half-CSS blur (#6297). Applies when `ow * oh >= MOBILE_FLOOR_MIN_OUT_PX`
- * so synthetic micro-canvases (e.g. `64x32` in unit tests) retain exact fractional scaling.
+ * (`68_000`, above `320x180 = 57_600` software visual captures and `320x200` smoke canvases,
+ * while still protecting real DPR-0.5 phones >= `180x400 = 72_000` / `195x422 = 82_290`, #6312).
  */
 export const MOBILE_INTERNAL_FLOOR_PX = 640 * 480;
-const MOBILE_FLOOR_MIN_OUT_PX = 36_000;
+const MOBILE_FLOOR_MIN_OUT_PX = 68_000;
 
 /** Clamps mobile (`'laptop'`) internal scale so backing pixels do not drop below `MOBILE_INTERNAL_FLOOR_PX`. */
 export function applyMobileInternalScaleFloor(
