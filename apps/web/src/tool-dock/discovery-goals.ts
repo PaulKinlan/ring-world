@@ -171,6 +171,12 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     return run;
   };
 
+  let observer: MutationObserver | null = null;
+  const finishDomSync = (): void => {
+    observer?.takeRecords();
+    syncingDom = false;
+  };
+
   const syncDiscoveryGroup = (): void => {
     if (disposed || syncingDom || !hasRealDom || !doc) return;
     const dialog = doc.querySelector<HTMLDialogElement>('dialog.aw-tooldock-dialog');
@@ -210,7 +216,7 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
         try {
           syncClueRowDom(existingWrap, readActiveClue(), canLaunchWaypointsNow(), clueHandlers);
         } finally {
-          syncingDom = false;
+          finishDomSync();
         }
       }
       return;
@@ -241,13 +247,63 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
         for (const btn of buttons) wrap.append(btn);
       }
     } finally {
-      syncingDom = false;
+      finishDomSync();
     }
   };
 
-  let observer: MutationObserver | null = null;
+  const watchSelector = 'dialog.aw-tooldock-dialog, .aw-tooldock-list';
+  const isDiscoveryOwnedNode = (node: Node | null | undefined): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as Element;
+    return typeof el.closest === 'function'
+      ? el.closest('.aw-tooldock-discovery, .aw-fl-next') !== null
+      : false;
+  };
+  const isInsideToolDock = (node: Node | null | undefined): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as Element;
+    if (typeof el.matches === 'function' && el.matches(watchSelector)) return true;
+    return typeof el.closest === 'function' ? el.closest(watchSelector) !== null : false;
+  };
+  const containsToolDock = (node: Node | null | undefined): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as Element;
+    if (typeof el.matches === 'function' && el.matches(watchSelector)) return true;
+    return typeof el.querySelector === 'function'
+      ? el.querySelector(watchSelector) !== null
+      : false;
+  };
+  const hasRelevantDiscoveryMutation = (records: readonly MutationRecord[]): boolean => {
+    for (const rec of records) {
+      if (rec.type === 'attributes') {
+        if (!isDiscoveryOwnedNode(rec.target)) {
+          const el = rec.target as Element | null;
+          if (el && typeof el.matches === 'function' && el.matches(watchSelector)) {
+            return true;
+          }
+        }
+        continue;
+      }
+      if (rec.type === 'childList') {
+        if (isDiscoveryOwnedNode(rec.target)) continue;
+        if (isInsideToolDock(rec.target)) return true;
+        for (const node of Array.from(rec.addedNodes ?? [])) {
+          if (containsToolDock(node)) return true;
+        }
+        for (const node of Array.from(rec.removedNodes ?? [])) {
+          if (containsToolDock(node)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   if (hasRealDom && doc && typeof MutationObserver === 'function' && doc.body) {
-    observer = new MutationObserver(() => syncDiscoveryGroup());
+    observer = new MutationObserver((records) => {
+      if (hasRelevantDiscoveryMutation(records)) {
+        syncDiscoveryGroup();
+      }
+    });
     observer.observe(doc.body, {
       childList: true,
       subtree: true,

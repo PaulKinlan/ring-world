@@ -31,11 +31,38 @@ import {
   WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
   wrapWebEchoStoneAbsS,
 } from './boot.ts';
+import { dropModeratedPlacements } from './shared-placements.ts';
 import type { EchoStoneStore } from './store.ts';
 
 // Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
 afterEach(async () => {
   await vi.dynamicImportSettled();
+});
+
+it('drops legacy and opaque shared placements but never a private ID', () => {
+  const { spec } = ringSpecFromName('amber-reach');
+  const log = new RingEchoStoneLog(ringKey(spec));
+  const { store, saved } = makeMockStore();
+  for (const id of ['es:1', 'es:explorer-local:2', 'es:12345678-1234-4567-89ab-0123456789ab']) {
+    log.applyPlace(
+      { ts0: 0, s: 500, u: 0, h: 0 },
+      'crystal',
+      'beacon',
+      { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+      0,
+      spec.circumferenceM,
+      'explorer-local',
+      id,
+    );
+  }
+  expect(log.count).toBe(3);
+  dropModeratedPlacements(
+    log,
+    { sharedMode: true, ringKey: log.ringKey, isStoneRemoved: () => true },
+    store,
+    1,
+  );
+  expect(saved.at(-1)?.stones.map((s) => s.id)).toEqual(['es:1']);
 });
 
 class FakeDoc extends EventTarget {
@@ -901,6 +928,8 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     };
 
     let placeReject403 = false;
+    let moderatedId = '';
+    let nextRemovedSeq = 0;
     const postedReports: string[] = [];
     const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
       const u = String(url);
@@ -912,7 +941,9 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
             ru: 0,
             since: 0,
             nextSeq: 11,
-            stones: [remoteStoneA, remoteStoneB],
+            stones: moderatedId ? [] : [remoteStoneA, remoteStoneB],
+            removedIds: moderatedId ? [moderatedId] : [],
+            nextRemovedSeq,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -995,18 +1026,30 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     expect(postedReports.length).toBe(1);
     expect(postedReports[0]).toContain('/echo-stones/es%3Aexplorer-local%3A1/report');
 
+    // A moderation delta stops current playback and republishes the panel without a reload.
+    ctrl.unmuteAuthor('explorer-lyra');
+    expect(ctrl.playStone('es-other-a')).toBe(true);
+    moderatedId = 'es-other-a';
+    nextRemovedSeq++;
+    await ctrl.remote.pollRegion(0, 0);
+    expect(calls.at(-1)).toBe('stop');
+    expect(ctrl.playStone('es-other-a')).toBe(false);
+    expect(events.at(-1)?.stones).toEqual([]);
+
     // Placing on /w/ when server returns 403 protected_zone rolls back cleanly without throwing.
     placeReject403 = true;
-    doc.dispatchEvent(
-      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
-        detail: {
-          type: 'place',
-          timbre: 'crystal',
-          cadence: 'beacon',
-          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
-        },
-      }),
-    );
+    const place = () =>
+      doc.dispatchEvent(
+        new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+          detail: {
+            type: 'place',
+            timbre: 'crystal',
+            cadence: 'beacon',
+            phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+          },
+        }),
+      );
+    place();
     await vi.waitFor(
       () => {
         expect(events.at(-1)?.statusMessage?.kind).toBe('error');
@@ -1015,6 +1058,18 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     );
     expect(events.at(-1)?.statusMessage?.text).toContain('35 m');
     expect(events.at(-1)?.totalCount).toBe(0);
+
+    // An author's shared copy in the local log must not keep playing either.
+    placeReject403 = false;
+    harness.emitView({ ts0: 0, s: 500, u: 0, h: 0 }, 1000);
+    place();
+    expect(events.at(-1)?.totalCount).toBe(1);
+    moderatedId = events.at(-1)?.stones?.[0]?.id ?? '';
+    expect(moderatedId).toMatch(/^es:(?:explorer-self:\d+|[0-9a-f-]{36})$/);
+    nextRemovedSeq++;
+    await ctrl.remote.pollRegion(0, 0);
+    expect(events.at(-1)?.totalCount).toBe(0);
+    expect(ctrl.playStone(moderatedId)).toBe(false);
 
     // Switching ring resets remote ringKey cleanly without leaking previous ring stones.
     const { spec: nextSpec } = ringSpecFromName('obsidian-vale');

@@ -10,6 +10,7 @@ import {
   MODERATION_AUTHOR_ID,
 } from './admin-reports.ts';
 import { renderAdminReportsPage } from './admin-reports-page.ts';
+import { handleEchoStones } from './echo-stones.ts';
 import {
   createReportsD1,
   insertBuildOp,
@@ -17,6 +18,7 @@ import {
   type ReportsTestD1,
 } from './player-reports.test-d1.ts';
 import { handleSharedDirectory } from './shared-directory.ts';
+import { handleWorld } from './world.ts';
 
 const A = 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const B = 'p_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -180,6 +182,36 @@ describe('applyModerationAction', () => {
     });
   });
 
+  it('pages only removed stone IDs past a caught-up cursor, once per hide and region', async () => {
+    const poll = async (removedSince: number, rs = 0) => {
+      const response = await handleEchoStones(
+        new Request(
+          `https://arcward.app/_/w/${RING}/echo-stones/${rs}/0?since=2&limit=1&removedSince=${removedSince}`,
+        ),
+        env,
+      );
+      return response.json();
+    };
+    for (const targetId of ['stone-a', 'stone-a', 'stone-b']) {
+      await applyModerationAction(
+        d1.db,
+        'remove',
+        { kind: 'echo-stone', ringKey: RING, targetId },
+        'paul',
+        1,
+      );
+    }
+    expect(await poll(0)).toMatchObject({
+      stones: [],
+      nextSeq: 2,
+      removedIds: ['stone-a'],
+      nextRemovedSeq: 1,
+    });
+    expect(await poll(1)).toMatchObject({ removedIds: ['stone-b'], nextRemovedSeq: 2 });
+    expect(await poll(2)).toMatchObject({ removedIds: [], nextRemovedSeq: 2 });
+    expect(await poll(0, 1)).toMatchObject({ removedIds: [], nextRemovedSeq: 0 });
+  });
+
   it('remove hides one echo stone, or a name from public lists', async () => {
     await applyModerationAction(
       d1.db,
@@ -225,6 +257,22 @@ describe('applyModerationAction', () => {
   });
 
   it('rollback-author removes everything that author made, everywhere, and nothing else', async () => {
+    for (const [kind, action] of [
+      ['marking', 'stamp'],
+      ['echo-stone', 'place'],
+      ['craft-ghost', 'publish'],
+    ] as const) {
+      d1.rows(
+        `INSERT INTO world_ops (ring_key,rs,ru,kind,action,entity_id,client_op_id,author_id,author_kind,sim_time_s,created_at,payload_json)
+        VALUES (?,0,0,?,?,?,?,?,'human',1,1,'{"private":true}') RETURNING seq`,
+        RING,
+        kind,
+        action,
+        kind,
+        kind,
+        A,
+      );
+    }
     report('echo-stone', 'stone-a', 'p_r1');
     const r = await applyModerationAction(
       d1.db,
@@ -237,8 +285,23 @@ describe('applyModerationAction', () => {
       ok: true,
       authorId: A,
       reportsClosed: 1,
-      detail: { buildsRemoved: 3, echoStonesHidden: 1 },
+      detail: { buildsRemoved: 3, echoStonesHidden: 1, worldOpsHidden: 3 },
     });
+    const delta = await handleWorld(
+      new Request(`https://arcward.app/_/w/${RING}/region/0/0?since=3`),
+      env,
+    );
+    expect(await delta.json()).toMatchObject({
+      nextSeq: 6,
+      ops: [
+        { kind: 'marking', action: 'erase', entityId: 'marking', payload: {} },
+        { kind: 'echo-stone', action: 'remove', entityId: 'echo-stone' },
+        { kind: 'craft-ghost', action: 'remove', entityId: 'craft-ghost' },
+      ],
+    });
+    expect(d1.rows('SELECT object_id FROM echo_stone_removals')).toEqual([
+      { object_id: 'stone-a' },
+    ]);
     expect(visibleBuilds()).toEqual(['wall-b1']);
     expect(visibleBuilds('blue-shelf')).toEqual([]);
     expect(d1.rows('SELECT object_id FROM echo_stones WHERE hidden = 0')).toEqual([
