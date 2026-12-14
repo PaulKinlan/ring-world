@@ -29,7 +29,14 @@ import {
 export { WORLD_SCREEN_ATLAS_CSS };
 
 const STYLE_ATTR = 'data-aw-world-screen-atlas-style';
-const FALLBACK_SPEC: RingSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+let cachedFallbackSpec: RingSpec | undefined;
+
+function getFallbackSpec(): RingSpec {
+  if (!cachedFallbackSpec) {
+    cachedFallbackSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+  }
+  return cachedFallbackSpec;
+}
 
 export interface AttachWorldScreensOptions {
   readonly doc?: Document;
@@ -141,7 +148,11 @@ export function attachWorldScreens(
     };
   }
 
-  let activeSpec: RingSpec = app.spec ?? FALLBACK_SPEC;
+  let activeSpec: RingSpec | undefined = app.spec;
+  const resolveActiveSpec = (): RingSpec => {
+    if (!activeSpec) activeSpec = app.spec ?? getFallbackSpec();
+    return activeSpec;
+  };
   let stopped = false;
   let ctrl: WorldScreenAtlasController | null = null;
   let transitCtrl: WorldScreenTransitBoardController | null = null;
@@ -162,7 +173,7 @@ export function attachWorldScreens(
   let atlasScreens: readonly WorldScreenBridgeDesc[] = [];
   let transitScreens: readonly WorldScreenBridgeDesc[] = [];
   let cockpitScreens: readonly WorldScreenBridgeDesc[] = [];
-  let lastMergedRingKey: RingKey = ringKey(activeSpec);
+  let lastMergedRingKey: RingKey | null = null;
 
   const flushMergedScreens = (rk: RingKey): void => {
     lastMergedRingKey = rk;
@@ -206,7 +217,7 @@ export function attachWorldScreens(
           }
           if (msg.type === 'clear') {
             atlasScreens = [];
-            flushMergedScreens(lastMergedRingKey);
+            flushMergedScreens(lastMergedRingKey ?? ringKey(resolveActiveSpec()));
             return;
           }
           try {
@@ -223,7 +234,7 @@ export function attachWorldScreens(
     ? {
         setScreens(screens) {
           atlasScreens = screens;
-          flushMergedScreens(ringKey(activeSpec));
+          flushMergedScreens(ringKey(resolveActiveSpec()));
         },
         hitScreen(ray, maxDistanceM) {
           return options.pass?.hitScreen(ray, maxDistanceM) ?? null;
@@ -236,7 +247,7 @@ export function attachWorldScreens(
     const cur = live ? null : app.readCurrentView?.();
     const currentView = app.readCurrentView?.();
     return {
-      spec: activeSpec,
+      spec: resolveActiveSpec(),
       pos: live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 12 },
       look: live?.look ?? cur?.look ?? ([0, 0] as const),
       fovDeg: app.fovDeg ?? 80,
