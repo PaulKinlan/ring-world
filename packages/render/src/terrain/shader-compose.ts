@@ -1,0 +1,297 @@
+// WGSL shader composition for TerrainPass: injects invariant clip position,
+// ambientAt/shadowAt/surfaceMat hooks, M1 fsM1 and far surfaces specializations,
+// and optional shader-f16 precision aliases.
+import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+import { AMBIENT_BIND_GROUP, ambientSampleWgsl } from '../ambient/resources.ts';
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { DEFAULT_SURFACE_BIND_GROUP, terrainMaterialWgsl } from './materials/index.ts';
+import TERRAIN_PREPASS_WGSL from './prepass.wgsl?raw';
+import TERRAIN_SURFACE_HELPERS_WGSL from './surface-helpers.wgsl?raw';
+import terrainWgsl from './terrain.wgsl?raw';
+
+const TERRAIN_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
+const TERRAIN_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
+const TERRAIN_DETAIL_ANCHOR = '  let detailQuality = terrain.detail.x;';
+const TERRAIN_DETAIL_ZERO = '  let detailQuality = 0.0;';
+const TERRAIN_NORMAL_ANCHOR = [
+  '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
+  '  let cosTheta = in.cylAndMorph.x;',
+  '  let sinTheta = in.cylAndMorph.y;',
+  '  var N = normalize(vec3<f32>(',
+  '    localN.x * cosTheta - localN.z * sinTheta,',
+  '    localN.y,',
+  '    localN.x * sinTheta + localN.z * cosTheta,',
+  '  ));',
+].join('\n');
+const TERRAIN_NORMAL_HOOKED = [
+  '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
+  '  let cosTheta = in.cylAndMorph.x;',
+  '  let sinTheta = in.cylAndMorph.y;',
+  '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
+  '  var surfDx: vec3<f32>;',
+  '  var surfDy: vec3<f32>;',
+  '  if (TER_HAS_TRIPLANAR) {',
+  '    surfDx = dpdx(surfDetailPos);',
+  '    surfDy = dpdy(surfDetailPos);',
+  '  } else {',
+  '    surfDx = vec3<f32>(dpdx(in.detailCoord), 0.0);',
+  '    surfDy = vec3<f32>(dpdy(in.detailCoord), 0.0);',
+  '  }',
+  '  var N: vec3<f32>;',
+  '  if (TER_SURFACES_ACTIVE) {',
+  '    if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
+  '      // Classify and shade from pre-wet-rim `mat.rgb`/`mat.a` so wet beaches are never',
+  '      // misclassified as low-roughness ice (`5u`), then apply the darkened wet-sand swash rim.',
+  '      let surfMatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
+  '      let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
+  '      let surfRes = evaluateTerrainSurfaceGrad(',
+  '        surfDetailPos,',
+  '        surfDx,',
+  '        surfDy,',
+  '        localN,',
+  '        mat.rgb,',
+  '        mat.a,',
+  '        surfMoisture,',
+  '        surfMatId,',
+  '        distM,',
+  '        vec2<f32>(cosTheta, sinTheta),',
+  '      );',
+  '      albedo = tv3(surfRes.albedo);',
+  '      roughness = tf(surfRes.roughness);',
+  '      localN = surfRes.localNormal;',
+  '      N = surfRes.normal;',
+  '      if (TER_HAS_WET && landClearanceM > -0.08 && landClearanceM < 2.25) {',
+  '        let shoreNoise = surfaceNoiseValH(surfDetailPos.xy * 0.125, 511);',
+  '        let wetCrestM = 1.65 + f32(shoreNoise) * 0.55;',
+  '        let wetRamp = 1.0 - smoothstep(0.0, wetCrestM, max(landClearanceM, 0.0));',
+  '        let safeWetRamp = max(wetRamp, 0.0);',
+  '        let surfWetShore = tf(',
+  '          (1.0 - shoreWater) *',
+  '          sqrt(safeWetRamp * sqrt(safeWetRamp)) *',
+  '          smoothstep(-0.08, 0.0, landClearanceM) *',
+  '          (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
+  '          clamp(surfaceMat.flags.x, 0.0, 1.0));',
+  '        albedo *= mix(tf(1.0), tf(0.46), surfWetShore);',
+  '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
+  '      }',
+  '    } else {',
+  '      N = vec3<f32>(',
+  '        localN.x * cosTheta - localN.z * sinTheta,',
+  '        localN.y,',
+  '        localN.x * sinTheta + localN.z * cosTheta,',
+  '      );',
+  '    }',
+  '  } else {',
+  '    N = vec3<f32>(',
+  '      localN.x * cosTheta - localN.z * sinTheta,',
+  '      localN.y,',
+  '      localN.x * sinTheta + localN.z * cosTheta,',
+  '    );',
+  '  }',
+].join('\n');
+const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
+  '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
+  '  let cosTheta = in.cylAndMorph.x;',
+  '  let sinTheta = in.cylAndMorph.y;',
+  '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
+  '  var N: vec3<f32>;',
+  '  if (TER_SURFACES_ACTIVE) {',
+  '    if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
+  '      let surfMatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
+  '      let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
+  '      let surfRes = evaluateTerrainSurfaceFar(',
+  '        surfDetailPos,',
+  '        localN,',
+  '        mat.rgb,',
+  '        mat.a,',
+  '        surfMoisture,',
+  '        surfMatId,',
+  '        distM,',
+  '        vec2<f32>(cosTheta, sinTheta),',
+  '      );',
+  '      albedo = tv3(surfRes.albedo);',
+  '      roughness = tf(surfRes.roughness);',
+  '      localN = surfRes.localNormal;',
+  '      N = surfRes.normal;',
+  '      if (TER_HAS_WET && landClearanceM > -0.08 && landClearanceM < 1.95) {',
+  '        let wetRamp = 1.0 - smoothstep(0.0, 1.925, max(landClearanceM, 0.0));',
+  '        let safeWetRamp = max(wetRamp, 0.0);',
+  '        let surfWetShore = tf(',
+  '          (1.0 - shoreWater) *',
+  '          sqrt(safeWetRamp * sqrt(safeWetRamp)) *',
+  '          smoothstep(-0.08, 0.0, landClearanceM) *',
+  '          (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
+  '          clamp(surfaceMat.flags.x, 0.0, 1.0));',
+  '        albedo *= mix(tf(1.0), tf(0.46), surfWetShore);',
+  '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
+  '      }',
+  '    } else {',
+  '      N = vec3<f32>(',
+  '        localN.x * cosTheta - localN.z * sinTheta,',
+  '        localN.y,',
+  '        localN.x * sinTheta + localN.z * cosTheta,',
+  '      );',
+  '    }',
+  '  } else {',
+  '    N = vec3<f32>(',
+  '      localN.x * cosTheta - localN.z * sinTheta,',
+  '      localN.y,',
+  '      localN.x * sinTheta + localN.z * cosTheta,',
+  '    );',
+  '  }',
+].join('\n');
+const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
+const TERRAIN_LIT_COLOR_HOOKED = [
+  '  var ao: tf = tf(1.0);',
+  '  if (TER_HAS_AO) {',
+  '    if (distM < 240.0) {',
+  '      let screenUv = in.pos.xy * frame.internalSize.zw;',
+  '      ao = tf(ambientAt(screenUv, 1.0, distM));',
+  '    }',
+  '  }',
+  '  var shadow: tf = tf(1.0);',
+  '  if (ndotl > 0.0 && sunVis > 1e-5) {',
+  '    if (TER_HAS_NEAR_SHADOW) {',
+  '      shadow = tf(shadowAt(in.camRelPos, N));',
+  '    } else {',
+  '      shadow = tf(shadowAtFar(in.camRelPos, N));',
+  '    }',
+  '  }',
+  '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
+].join('\n');
+const TERRAIN_LIT_COLOR_FAR_HOOKED = [
+  '  var shadow: tf = tf(1.0);',
+  '  if (ndotl > 0.0 && sunVis > 1e-5) {',
+  '    shadow = tf(shadowAtFar(in.camRelPos, N));',
+  '  }',
+  '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
+].join('\n');
+
+const TERRAIN_FS_ENTRY_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_FS_M1_ANCHOR = '@fragment\nfn fsM1(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_FS_SURFACES_FAR_ANCHOR =
+  '@fragment\nfn fsSurfacesFar(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_NORMAL_M1_ROTATED = [
+  '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
+  '  let cosTheta = in.cylAndMorph.x;',
+  '  let sinTheta = in.cylAndMorph.y;',
+  '  if (shoreWater <= 0.5 && (frame.season.z > 0.0 || frame.season.w > 0.0 || frame.seasonExtra.w < 0.0)) {',
+  '    let m1MatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
+  '    let m1Slope = clamp(1.0 - clamp(localN.z, 0.0, 1.0), 0.0, 1.0);',
+  '    if (m1MatId == 2u && frame.season.w > 0.0) {',
+  '      let grassMask = 1.0 - smoothstep(0.20, 0.42, m1Slope);',
+  '      if (grassMask > 0.001) {',
+  '        albedo = mix(albedo, tv3(seasonDryTint(vec3<f32>(albedo))), tf(grassMask));',
+  '      }',
+  '    }',
+  '    if (frame.season.z > 0.0 || frame.seasonExtra.w < 0.0) {',
+  '      let m1Snow = surfaceSnowFactor(in.waterState.x, m1Slope, m1MatId, 420.0);',
+  '      if (m1Snow > 0.005) {',
+  '        let snowMaskH = tf(m1Snow);',
+  '        albedo = mix(albedo, tv3(0.84, 0.87, 0.91), snowMaskH);',
+  '        roughness = mix(roughness, tf(0.42), snowMaskH);',
+  '      }',
+  '    }',
+  '  }',
+  '  var N = vec3<f32>(',
+  '    localN.x * cosTheta - localN.z * sinTheta,',
+  '    localN.y,',
+  '    localN.x * sinTheta + localN.z * cosTheta,',
+  '  );',
+].join('\n');
+
+const F16_MATERIAL_ALIASES = [
+  'alias sm_f = f32;',
+  'alias sm_v2 = vec2<f32>;',
+  'alias sm_v3 = vec3<f32>;',
+  'alias sm_v4 = vec4<f32>;',
+].join('\n');
+
+const F16_MATERIAL_ALIASES_ENABLED = [
+  'alias sm_f = f16;',
+  'alias sm_v2 = vec2<f16>;',
+  'alias sm_v3 = vec3<f16>;',
+  'alias sm_v4 = vec4<f16>;',
+].join('\n');
+
+const F16_TERRAIN_ALIASES = [
+  'alias tf = f32;',
+  'alias tv2 = vec2<f32>;',
+  'alias tv3 = vec3<f32>;',
+  'alias tv4 = vec4<f32>;',
+].join('\n');
+
+const F16_TERRAIN_ALIASES_ENABLED = [
+  'alias tf = f16;',
+  'alias tv2 = vec2<f16>;',
+  'alias tv3 = vec3<f16>;',
+  'alias tv4 = vec4<f16>;',
+].join('\n');
+
+/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt/surfaceMat hooks, M1 fsM1 and far surfaces specializations, and opaque prepass. */
+export function buildTerrainShaderWgsl(useShaderF16 = false): string {
+  if (!terrainWgsl.includes(TERRAIN_POS_ANCHOR)) {
+    throw new Error('terrain.wgsl position output anchor not found');
+  }
+  if (!terrainWgsl.includes(TERRAIN_DETAIL_ANCHOR)) {
+    throw new Error('terrain.wgsl detail quality anchor not found');
+  }
+  if (!terrainWgsl.includes(TERRAIN_NORMAL_ANCHOR)) {
+    throw new Error('terrain.wgsl normal evaluation anchor not found');
+  }
+  if (!terrainWgsl.includes(TERRAIN_LIT_COLOR_ANCHOR)) {
+    throw new Error('terrain.wgsl lighting hook anchor not found');
+  }
+  const fsIdx = terrainWgsl.indexOf(TERRAIN_FS_ENTRY_ANCHOR);
+  if (fsIdx < 0) {
+    throw new Error('terrain.wgsl fs entry anchor not found');
+  }
+  const hooked = terrainWgsl
+    .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT)
+    .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
+    .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_HOOKED)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
+  // Dedicated M1 entry point avoids compiling evaluateTerrainSurfaceGrad when surfaces are off (#794).
+  const hookedM1Fs = terrainWgsl
+    .slice(fsIdx)
+    .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_M1_ANCHOR)
+    .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_M1_ROTATED)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
+  // Far surfaces entry point (>= 530 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
+  const hookedSurfacesFarFs = terrainWgsl
+    .slice(fsIdx)
+    .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_SURFACES_FAR_ANCHOR)
+    .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
+    .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_SURFACES_FAR_HOOKED)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
+  let composed = composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    SEASON_LOOK_WGSL,
+    OCTAHEDRAL_WGSL,
+    ambientSampleWgsl(AMBIENT_BIND_GROUP),
+    shadowAtWgsl(1, useShaderF16),
+    terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP),
+    TERRAIN_SURFACE_HELPERS_WGSL,
+    hooked,
+    hookedM1Fs,
+    hookedSurfacesFarFs,
+    TERRAIN_PREPASS_WGSL,
+  );
+  if (useShaderF16) {
+    if (!composed.includes(F16_MATERIAL_ALIASES) || !composed.includes(F16_TERRAIN_ALIASES)) {
+      throw new Error('terrain shader f16 precision aliases not found');
+    }
+    composed = `enable f16;\n${composed
+      .replace(F16_MATERIAL_ALIASES, F16_MATERIAL_ALIASES_ENABLED)
+      .replace(F16_TERRAIN_ALIASES, F16_TERRAIN_ALIASES_ENABLED)}`;
+  }
+  return composed;
+}
+
+/** Standard `f32` composed terrain render/prepass WGSL. */
+export const TERRAIN_SHADER_WGSL = buildTerrainShaderWgsl(false);
+
+/** `shader-f16` bounded shading/albedo composed terrain render/prepass WGSL. */
+export const TERRAIN_SHADER_F16_WGSL = buildTerrainShaderWgsl(true);
