@@ -231,11 +231,10 @@ function resolveEffectiveSpec(
   ringKey: string,
   endsInput?: OrbitalLaunchEndsInput,
   bandsInput?: number,
-): RingSpec {
+): RingSpec | null {
   const baseRuntime = resolveRingRuntime(ringKey);
-  const baseSpec = baseRuntime
-    ? baseRuntime.spec
-    : ringSpecFromName(ringKey, undefined, SHARED_WORLD_RING_OPTIONS).spec;
+  if (!baseRuntime) return null;
+  const baseSpec = baseRuntime.spec;
 
   const effectiveEnds: RingEnds =
     endsInput === 'caps'
@@ -351,6 +350,7 @@ export function planOrbitalLaunch(
   }
 
   const spec = resolveEffectiveSpec(ringKey, input.ends, input.bands);
+  if (!spec) return { ok: false, message: 'unsupported ringKey specification' };
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
   const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);

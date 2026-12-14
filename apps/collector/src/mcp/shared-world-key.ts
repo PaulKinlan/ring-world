@@ -87,7 +87,7 @@ export function resolveSpecForCanonicalKey(
   canonicalKey: string,
   overrides: RingOverrides | undefined,
   cylinderKeyPresets: Readonly<Record<string, RingOverrides>>,
-): RingSpec {
+): RingSpec | null {
   if (!overrides) {
     const curated = getCuratedCanonicalMap(cylinderKeyPresets).get(canonicalKey);
     if (curated) {
@@ -100,7 +100,8 @@ export function resolveSpecForCanonicalKey(
     const { spec } = ringSpecFromSeed(seed, canonicalKey, overrides, candidateOpts);
     if (ringKeyForSpec(spec) === canonicalKey) return spec;
   }
-  return ringSpecFromSeed(seed, canonicalKey, overrides, SHARED_WORLD_RING_OPTIONS).spec;
+  // A hash identifies overrides but cannot recover them. Never pair guessed terrain with a live key.
+  return null;
 }
 
 /**
