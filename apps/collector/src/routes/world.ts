@@ -40,6 +40,7 @@ import {
   parseRingKey,
   WORLD_MAX_OP_BYTES,
   WORLD_REGION_EDGE_M,
+  type WorldOpKind,
 } from './world-validate.ts';
 
 export const WORLD_ENDPOINT_PREFIX = '/_/w/';
