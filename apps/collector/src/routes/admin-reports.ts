@@ -12,6 +12,7 @@
 // moderator `remove` op, so clients that sync deltas (`since=<seq>`) also drop it.
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { loadHiddenRingKeys } from '../lib/hidden-names.ts';
 import { rollbackSharedEditsByAuthor } from '../shared-edits/store.ts';
 import { renderAdminReportsPage } from './admin-reports-page.ts';
 import {
@@ -455,18 +456,8 @@ export async function withoutHiddenNames<T extends { readonly ringKey: string }>
   db: D1Database,
   entries: T[],
 ): Promise<T[]> {
-  let rows: { ring_key: string }[] = [];
-  try {
-    const res = await db
-      .prepare('SELECT ring_key FROM moderation_hidden_names WHERE name = ring_key')
-      .all<{ ring_key: string }>();
-    rows = res.results ?? [];
-  } catch (err) {
-    // Before the migration is applied the table is missing: nothing is hidden yet.
-    if (!/no such table/i.test(err instanceof Error ? err.message : String(err))) throw err;
-  }
-  if (rows.length === 0) return entries;
-  const hidden = new Set(rows.map((r) => r.ring_key));
+  const hidden = await loadHiddenRingKeys(db);
+  if (hidden.size === 0) return entries;
   return entries.filter((e) => !hidden.has(e.ringKey));
 }
 
