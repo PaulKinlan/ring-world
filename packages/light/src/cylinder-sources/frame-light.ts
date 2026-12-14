@@ -9,11 +9,11 @@ import {
   type SunThroughWindows,
 } from '@arcward/core';
 import { datan2, dcos, dhypot, dsin, floorMod } from '@arcward/detmath';
+import { hasCylinderLightSources } from '../clock.ts';
 import { LIGHT_KIND_CYLINDER_SOURCES } from '../constants.ts';
-import { dayFractionAt, lightAtInto, timeForDayFraction } from '../light.ts';
+import { lightAtInto } from '../light.ts';
 import {
   axialLineIrradiance,
-  cylinderSourceDayFraction,
   type WindowMirrorState,
   windowBeamCoverage,
   windowMirrorStateInto,
@@ -195,15 +195,12 @@ export function cylinderSourcesLightInto(
   return out;
 }
 
-/**
- * `?flags=cylinder-light-sources`: light closed cylinders from `RingSpec.lightSources`. The flag argument of `frameLightAtInto` and `frameDayFractionAt` is this name's presence in the page's flags; the render worker, the sim worker and the main thread each read it from the same resolved list.
- */
-export const CYLINDER_LIGHT_SOURCES_FLAG = 'cylinder-light-sources';
-
-/** True when `ring` is a closed cylinder (`ends === 'caps'`) that lists at least one light source: the rings whose frame light comes from their sources when the flag is on. */
-export function hasCylinderLightSources(ring: Pick<RingSpec, 'ends' | 'lightSources'>): boolean {
-  return ring.ends === 'caps' && (ring.lightSources?.length ?? 0) > 0;
-}
+export {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+  hasCylinderLightSources,
+} from '../clock.ts';
 
 /**
  * The frame light at `(absSM, u, timeS)` into `out`: a closed cylinder's own sources (`cylinderSourcesLightInto`) when `cylinderSources` is set and the ring lists them (`hasCylinderLightSources`), the ring's scheme (`lightAtInto`, with `repairedMask`) otherwise. The one selection every CPU reader that must agree with the rendered frame uses (the render passes, the main-thread effect models, the transit-ride flicker in `@arcward/sim`), with the same flag the render worker chose its `lightFill` by. Allocates nothing.
@@ -223,46 +220,6 @@ export function frameLightAtInto(
     return cylinderSourcesLightInto(sources, ring.radiusM, floorMod(absSM, c) / c, timeS, out);
   }
   return lightAtInto(ring, absSM, u, timeS, out, repairedMask);
-}
-
-/**
- * The local day fraction at `(absSM, timeS)` that matches `frameLightAtInto` with the same flag: on a closed cylinder with sources and the flag set, the clock of the first window source, else of the first lamp (`cylinderSourceDayFraction`; the same first-of-kind order the packed block and the light colour use), so noon (0.5) is when that source is brightest; the ring's scheme (`dayFractionAt`) otherwise.
- */
-export function frameDayFractionAt(
-  ring: RingSpec,
-  absSM: number,
-  timeS: number,
-  cylinderSources: boolean,
-): number {
-  const clock = clockSource(ring, cylinderSources);
-  return clock !== undefined
-    ? cylinderSourceDayFraction(clock, timeS)
-    : dayFractionAt(ring, absSM, timeS);
-}
-
-/** Inverse of frameDayFractionAt within the selected clock's first day. */
-export function frameTimeForDayFraction(
-  ring: RingSpec,
-  absSM: number,
-  fraction: number,
-  cylinderSources: boolean,
-): number {
-  const clock = clockSource(ring, cylinderSources);
-  return clock !== undefined
-    ? floorMod(fraction - clock.phase, 1) * clock.dayLengthS
-    : timeForDayFraction(ring, absSM, fraction);
-}
-
-/** The first active window source, else the first lamp; undefined for the scheme clock. */
-function clockSource(ring: RingSpec, cylinderSources: boolean): CylinderLightSource | undefined {
-  const sources = ring.lightSources;
-  if (!cylinderSources || sources === undefined || !hasCylinderLightSources(ring)) return undefined;
-  let lamp: CylinderLightSource | undefined;
-  for (const s of sources) {
-    if (s.kind === 'sun-through-windows') return s;
-    lamp ??= s;
-  }
-  return lamp;
 }
 
 const TWO_PI_F32 = Math.fround(TWO_PI);

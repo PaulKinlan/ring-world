@@ -9,7 +9,11 @@ import {
   type RingSpec,
   type WorldAddress,
 } from '@arcward/core';
-import { frameDayFractionAt, frameTimeForDayFraction } from '@arcward/light';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
 import {
   CLASS_ATMOSPHERE_FLAG,
   type Place,
@@ -22,7 +26,6 @@ import {
   sectorSizeM,
   wrapRingAbsS,
 } from '@arcward/ringspec';
-import { cylinderLightSourcesOn } from './flags/cylinder-light-sources.ts';
 
 export {
   CLASS_ATMOSPHERE_FLAG,
@@ -104,7 +107,7 @@ export function addressFromView(
     ringNowS?: number;
     previewing?: boolean;
   },
-  cylinderSources = cylinderLightSourcesOn(base ?? {}),
+  cylinderSources = Array.isArray(base?.flags) && base.flags.includes(CYLINDER_LIGHT_SOURCES_FLAG),
 ): WorldAddress {
   const safeBase = isPlainRecord(base) ? base : null;
   const safeView = isPlainRecord(view) ? view : null;

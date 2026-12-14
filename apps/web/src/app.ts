@@ -28,10 +28,10 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '@arcward/light';
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
-import { cylinderLightSourcesOn } from './flags/cylinder-light-sources.ts';
 import {
   classifyRenderFatal,
   GPU_HELP_NOTE,
@@ -852,7 +852,12 @@ export function startApp(opts: AppOptions): App {
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
       look: [p.look[0], p.look[1]],
-      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION, cylinderLightSourcesOn(app)),
+      timeS: timeForT(
+        spec,
+        p.pos,
+        a.t ?? DEFAULT_START_DAY_FRACTION,
+        resolvedFlags.includes(CYLINDER_LIGHT_SOURCES_FLAG),
+      ),
       mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
     };
     safeReplaceState(hist, link(a));
@@ -863,7 +868,7 @@ export function startApp(opts: AppOptions): App {
     return p;
   });
   const spec = app.spec as RingSpec;
-  const cylinderSources = cylinderLightSourcesOn(app);
+  const cylinderSources = app.flags.includes(CYLINDER_LIGHT_SOURCES_FLAG);
 
   /** Resolves once sim has been sent its ring (after the start search, #284). */
   let ringSent: Promise<void> = Promise.resolve();

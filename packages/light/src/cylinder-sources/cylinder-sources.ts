@@ -3,7 +3,10 @@
 // Everything here is a pure CPU model in the cylinder's cross-section; the shader mirrors it later.
 
 import type { AxialLine, CylinderLightSource, SunThroughWindows } from '@arcward/core';
-import { clamp, dcos, fract, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, smoothstep } from '@arcward/detmath';
+import { cylinderSourceDayFraction } from '../clock.ts';
+
+export { cylinderSourceDayFraction };
 
 const TWO_PI = 2 * Math.PI;
 
@@ -12,17 +15,6 @@ const DAY_START = 0.25;
 const DAY_END = 0.75;
 /** Fraction of the lit half over which the mirror opens and closes at dawn and dusk. */
 const DAWN_FRACTION = 0.1;
-
-function dayFraction(timeS: number, dayLengthS: number, phase: number): number {
-  return fract(phase + timeS / dayLengthS);
-}
-
-/**
- * A source's own day fraction at `timeS`, in [0, 1): `fract(phase + timeS / dayLengthS)`, the clock every model here runs on. Noon is 0.5 for both kinds (a window's lit half is [0.25, 0.75], a lamp is brightest where `-cos(2 pi f)` peaks).
- */
-export function cylinderSourceDayFraction(src: CylinderLightSource, timeS: number): number {
-  return dayFraction(timeS, src.dayLengthS, src.phase);
-}
 
 /** Signed angular difference a - b wrapped to (-pi, pi]. */
 function angleDelta(a: number, b: number): number {
@@ -47,7 +39,7 @@ export function windowMirrorStateInto(
   timeS: number,
   out: WindowMirrorState,
 ): WindowMirrorState {
-  const f = dayFraction(timeS, src.dayLengthS, src.phase);
+  const f = cylinderSourceDayFraction(src, timeS);
   if (f <= DAY_START || f >= DAY_END) {
     out.tiltRad = 0;
     out.open = 0;
@@ -122,7 +114,7 @@ export function sunThroughWindowsIrradiance(
  * is high (f = day fraction), dark when it is low, easing between.
  */
 export function axialLineIrradiance(src: AxialLine, radiusM: number, timeS: number): number {
-  const f = dayFraction(timeS, src.dayLengthS, src.phase);
+  const f = cylinderSourceDayFraction(src, timeS);
   const level = clamp(-dcos(TWO_PI * f), 0, 1);
   return (src.powerWPerM / (TWO_PI * radiusM)) * smoothstep(0, 0.4, level);
 }
