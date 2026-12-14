@@ -2,6 +2,7 @@
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import { telemetryDb } from '../lib/d1.ts';
 import { hasControlChars, scrubAddress, scrubFreeText, scrubJsonValue } from '../lib/privacy.ts';
 import {
   checkDualRateLimit,
@@ -257,9 +258,10 @@ export async function handlePerfRun(
 
   const id = crypto.randomUUID();
   const payloadJson = JSON.stringify(run.sanitizedPayload);
-  await env.OBS_DB.prepare(
-    'INSERT INTO perf_runs (id, received_at, build, source, device_class, gpu_vendor, gpu_arch, scene_id, quality, fps_p50, frame_p50_ms, frame_p95_ms, frame_p99_ms, worst_ms, over20_ratio, cold_boot_ms, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  )
+  await telemetryDb(env)
+    .prepare(
+      'INSERT INTO perf_runs (id, received_at, build, source, device_class, gpu_vendor, gpu_arch, scene_id, quality, fps_p50, frame_p50_ms, frame_p95_ms, frame_p99_ms, worst_ms, over20_ratio, cold_boot_ms, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
     .bind(
       id,
       now,

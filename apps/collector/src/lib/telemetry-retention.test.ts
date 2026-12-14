@@ -9,6 +9,8 @@ import worker from '../worker.ts';
 import {
   purgeRawTelemetry,
   RAW_TELEMETRY_TABLES,
+  SPAN_PURGE_MAX_BATCHES,
+  SPAN_RETENTION_MS,
   TELEMETRY_RETENTION_MS,
 } from './telemetry-retention.ts';
 
@@ -23,6 +25,7 @@ const TELEMETRY_MIGRATIONS = [
 const NOW_MS = 1_797_000_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CUTOFF_MS = NOW_MS - TELEMETRY_RETENTION_MS;
+const SPAN_CUTOFF_MS = NOW_MS - SPAN_RETENTION_MS;
 
 function createSqliteD1(migrations: readonly string[] = TELEMETRY_MIGRATIONS) {
   const sqlite = new DatabaseSync(':memory:');
@@ -113,17 +116,18 @@ function ids(raw: DatabaseSync, table: string): string[] {
   );
 }
 
-describe('raw telemetry 30-day retention (#5917)', () => {
-  it('deletes rows older than 30 days from all six tables and keeps rows 30 days old or newer', async () => {
+describe('raw telemetry retention (#5917, #6166)', () => {
+  it('deletes rows older than 7 days for spans and 30 days for the other five tables', async () => {
     const { db, raw, close } = createSqliteD1();
     try {
       const keep: Record<string, string[]> = {};
       for (const { table } of RAW_TELEMETRY_TABLES) {
+        const tableCutoff = table === 'spans' ? SPAN_CUTOFF_MS : CUTOFF_MS;
         insertRow(raw, table, NOW_MS - 90 * DAY_MS);
-        insertRow(raw, table, CUTOFF_MS - 1);
+        insertRow(raw, table, tableCutoff - 1);
         keep[table] = [
-          insertRow(raw, table, CUTOFF_MS), // exactly 30 days old: kept
-          insertRow(raw, table, NOW_MS - 29 * DAY_MS),
+          insertRow(raw, table, tableCutoff), // exact retention boundary: kept
+          insertRow(raw, table, tableCutoff + DAY_MS),
           insertRow(raw, table, NOW_MS),
         ].sort();
       }
@@ -131,12 +135,15 @@ describe('raw telemetry 30-day retention (#5917)', () => {
       const res = await purgeRawTelemetry(db, NOW_MS);
 
       expect(res.cutoffMs).toBe(CUTOFF_MS);
+      expect(res.cutoffs.spans).toBe(SPAN_CUTOFF_MS);
+      expect(res.cutoffs.events).toBe(CUTOFF_MS);
       expect(res.failed).toEqual([]);
       expect(res.truncated).toEqual([]);
       for (const { table } of RAW_TELEMETRY_TABLES) {
         expect(res.deleted[table], table).toBe(2);
         expect(ids(raw, table), table).toEqual(keep[table]);
       }
+      expect(SPAN_PURGE_MAX_BATCHES).toBeGreaterThanOrEqual(60);
     } finally {
       close();
     }
