@@ -418,6 +418,10 @@ export function attachLoreDecoder(
     dispatchDocEvent: (type, detail) => {
       if (doc) emitEvent(doc, type, detail);
     },
+    learnConcepts: (concepts) => {
+      for (const c of concepts) decodedSet.add(c);
+    },
+    showWhisper: (text) => whisperPill.show(text),
   });
 
   function hydrateRing(spec: RingSpec | undefined, label: string): void {
@@ -752,6 +756,7 @@ export function attachLoreDecoder(
         ? { visitedTargetIds: [...progress.visitedTargetIds] }
         : {}),
       ...(progress.visitedTargets?.length ? { visitedTargets: [...progress.visitedTargets] } : {}),
+      ...(progress.expedition ? { expedition: progress.expedition } : {}),
     };
     safeCall(() => store.save(progress));
   }
