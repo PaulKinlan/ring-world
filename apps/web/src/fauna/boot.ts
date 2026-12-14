@@ -18,6 +18,7 @@ import {
   createWorld,
   FAUNA_MAX_CREATURES,
   getFaunaState,
+  registerSharedRingContext,
   SIM_FAUNA_FLAG,
   setRing,
   stepFauna,
@@ -360,6 +361,7 @@ export function attachFaunaExperience(
     let nextCtx: RingContext;
     try {
       nextCtx = sharedMainRingContext(spec);
+      registerSharedRingContext?.(spec, nextCtx);
       setRing(simWorld, spec, spawnPos, spawnLook);
     } catch {
       return;

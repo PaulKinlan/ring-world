@@ -8,3 +8,4 @@ export {
   heightAt,
   ringContext,
 } from '@arcward/worldgen';
+export { sharedMainRingContext } from '../shared-ring-context.ts';

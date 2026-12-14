@@ -1349,8 +1349,8 @@ function buildSubLatticeImpl(
 
 // ---- LRU caches per RingContext ----------------------------------------------------------
 
-const MAX_ROOT_GRIDS = 48;
-const MAX_SUB_LATTICES = 1024;
+const MAX_ROOT_GRIDS = 16;
+const MAX_SUB_LATTICES = 128;
 const rootCache = new WeakMap<RingContext, Map<number, LatticeGrid>>();
 const subCache = new WeakMap<RingContext, Map<string, SubLattice>>();
 

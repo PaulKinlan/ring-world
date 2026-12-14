@@ -107,7 +107,7 @@ interface FaunaPlaceKernelRuntime {
   readonly ptRim: Float64Array;
   readonly ptYL: Float64Array;
   readonly outBaseH: Float64Array;
-  lastCtx: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -177,7 +177,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
       ptRim: new Float64Array(buffer, 9472, FAUNA_WASM_MAX_POINTS),
       ptYL: new Float64Array(buffer, 9984, FAUNA_WASM_MAX_POINTS),
       outBaseH: new Float64Array(buffer, 10496, FAUNA_WASM_MAX_POINTS),
-      lastCtx: null,
+      lastCtxRef: null,
     };
     return runtime;
   } catch {
@@ -187,7 +187,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
 }
 
 function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolean {
-  if (rt.lastCtx === ctx) return true;
+  if (rt.lastCtxRef?.deref() === ctx) return true;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
@@ -223,7 +223,7 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
 
   // Clear cache marker before mutating shared linear-memory tables so a partial failure never
   // leaves stale tables attributed to a previous RingContext.
-  rt.lastCtx = null;
+  rt.lastCtxRef = null;
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
   }
@@ -242,7 +242,7 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
     rt.styleRidge[i] = s.ridgeWeight;
     rt.styleTerrace[i] = s.terraceStepM;
   }
-  rt.lastCtx = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 

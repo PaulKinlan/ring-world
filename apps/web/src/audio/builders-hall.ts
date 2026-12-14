@@ -144,8 +144,9 @@ export function createBuildersHallCache(): BuildersHallCache {
 export function createWorldgenBuildersHallQueries(
   worldgen: WorldgenBuildersHallModule,
   spec: RingSpec,
+  existingCtx?: RingContext,
 ): BuildersHallQueries {
-  const ctx = worldgen.ringContext(spec);
+  const ctx = existingCtx && existingCtx.spec === spec ? existingCtx : worldgen.ringContext(spec);
   return {
     modelSitesFor: worldgen.modelSitesFor
       ? (key) => worldgen.modelSitesFor?.(ctx, key)?.sites ?? []
