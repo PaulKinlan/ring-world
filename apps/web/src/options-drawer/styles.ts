@@ -252,8 +252,9 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 10px;
   border-radius: 10px;
@@ -262,9 +263,16 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-item-copy {
   display: flex;
+  flex: 1 1 16rem;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
+}
+.aw-opt-item-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .aw-opt-item-name {
   font-weight: 600;
@@ -273,6 +281,101 @@ dialog.aw-opt-dialog::backdrop {
 .aw-opt-item-desc {
   font-size: 12px;
   color: #bfd6ea;
+}
+.aw-opt-item-consequence { font-size: 12px; color: #dbeafe; }
+.aw-opt-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.aw-opt-cost-badge,
+.aw-opt-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.aw-opt-cost-badge {
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  color: #e2e8f0;
+}
+.aw-opt-cost-badge[data-cost-rank="low"] {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(134, 239, 172, 0.42);
+  color: #dcfce7;
+}
+.aw-opt-cost-badge[data-cost-rank="low-moderate"],
+.aw-opt-cost-badge[data-cost-rank="moderate-cave"] {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(253, 224, 71, 0.45);
+  color: #fef3c7;
+}
+.aw-opt-cost-badge[data-cost-rank="high"] {
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(252, 165, 165, 0.48);
+  color: #fee2e2;
+}
+.aw-opt-source-badge {
+  background: rgba(125, 211, 252, 0.14);
+  border: 1px solid rgba(125, 211, 252, 0.36);
+  color: #e0f2fe;
+}
+.aw-opt-forced-note { font-size: 11.5px; color: #fde68a; }
+.aw-opt-density-wrap { display: flex; flex-direction: column; gap: 5px; }
+.aw-opt-density-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  font-size: 12px;
+  color: #bfd6ea;
+}
+.aw-opt-quality-note { margin: 0; font-size: 11.5px; color: #bfd6ea; }
+.aw-opt-details,
+.aw-opt-guide {
+  border-radius: 8px;
+  border: 1px solid rgba(147, 229, 255, 0.24);
+  background: rgba(13, 21, 34, 0.72);
+  padding: 4px 8px;
+}
+.aw-opt-details-summary,
+.aw-opt-guide-summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #9be6ff;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+}
+.aw-opt-details-body,
+.aw-opt-guide-tip,
+.aw-opt-guide-card-line,
+.aw-opt-guide-card-meta {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+.aw-opt-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.aw-opt-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(20, 31, 48, 0.86);
+  border: 1px solid rgba(147, 229, 255, 0.2);
+}
+.aw-opt-guide-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.aw-opt-guide-card-title { font-size: 12px; color: #f4f7fc; }
+@media (pointer: coarse) {
+  .aw-opt-btn, .aw-opt-details-summary, .aw-opt-guide-summary { min-height: 36px; }
 }
 .aw-opt-empty {
   padding: 12px 10px;
@@ -360,9 +463,30 @@ dialog.aw-opt-dialog::backdrop {
   .aw-opt-section-title,
   .aw-opt-item-name,
   .aw-opt-item-desc,
+  .aw-opt-item-consequence,
+  .aw-opt-forced-note,
+  .aw-opt-quality-note,
+  .aw-opt-details-summary,
+  .aw-opt-guide-summary,
+  .aw-opt-details-body,
+  .aw-opt-guide-tip,
+  .aw-opt-guide-card-title,
+  .aw-opt-guide-card-line,
+  .aw-opt-guide-card-meta,
+  .aw-opt-density-meta,
   .aw-opt-status {
     forced-color-adjust: auto;
     color: CanvasText;
+  }
+  .aw-opt-details,
+  .aw-opt-guide,
+  .aw-opt-guide-card,
+  .aw-opt-cost-badge,
+  .aw-opt-source-badge {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
   }
   .aw-opt-badge {
     forced-color-adjust: auto;
