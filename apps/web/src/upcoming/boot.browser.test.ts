@@ -333,6 +333,17 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
 
     // Request watching a ridge landmark + field spot via #5987 CustomEvent contract.
     h.q<HTMLButtonElement>('button[data-place^="landmark:"]')?.click();
+    // Invalid coordinates on arcward:upcoming-watch-request must be ignored cleanly.
+    document.dispatchEvent(
+      new CustomEvent('arcward:upcoming-watch-request', {
+        detail: {
+          id: 'fg:bad',
+          name: 'Invalid',
+          source: 'spot',
+          pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        },
+      }),
+    );
     document.dispatchEvent(
       new CustomEvent('arcward:upcoming-watch-request', {
         detail: {
@@ -343,6 +354,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
         },
       }),
     );
+    expect(c.watched.some((p) => p.id === 'fg:bad')).toBe(false);
     await c.refresh();
 
     // Living Calendar shows day groups, place groups, metadata chips, and shadow-edge crossings.

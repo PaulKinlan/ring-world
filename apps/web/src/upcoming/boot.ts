@@ -488,19 +488,25 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     const d = (e as CustomEvent<{ id?: unknown; name?: unknown; source?: unknown; pos?: unknown }>)
       .detail;
     if (!d || typeof d.id !== 'string' || !d.pos || typeof d.pos !== 'object') return;
+    const id = d.id.trim().slice(0, 96);
+    if (!id) return;
     const pos = d.pos as Record<string, unknown>;
     if (
       typeof pos.ts0 !== 'number' ||
+      !Number.isFinite(pos.ts0) ||
       typeof pos.s !== 'number' ||
+      !Number.isFinite(pos.s) ||
       typeof pos.u !== 'number' ||
-      typeof pos.h !== 'number'
+      !Number.isFinite(pos.u) ||
+      typeof pos.h !== 'number' ||
+      !Number.isFinite(pos.h)
     ) {
       return;
     }
     const source: WatchSource =
       d.source === 'cairn' || d.source === 'pin' || d.source === 'landmark' ? d.source : 'spot';
     watch({
-      id: d.id.slice(0, 96),
+      id,
       name: sanitizePlaceName(d.name, 'Field site'),
       source,
       pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
