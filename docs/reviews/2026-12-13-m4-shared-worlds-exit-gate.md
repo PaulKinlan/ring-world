@@ -1,0 +1,63 @@
+# M4 “Shared Worlds” — exit gate
+
+**Open · 14 December 2026 · [#5910](https://github.com/PaulKinlan/ring-world/issues/5910).**
+Two browsers can exchange poses and read back edits. That does **not** show that a player can
+watch a friend build or dig. The game controls still need a connection to shared edits
+([#6195](https://github.com/PaulKinlan/ring-world/issues/6195)). Paul’s two-device trial is pending.
+See the [gap audit](2026-12-13-m4-shared-worlds-gap-audit.md) and [plan §4](../plan/2026-12-09-future-milestones.md).
+
+## Paul’s two-device trial
+
+Use two WebGPU devices with separate browser profiles and keyboards. Record the build, devices,
+browsers and quality settings. The links open the live game; use the same paths on an isolated
+preview for test edits and moderation. Check **what the other screen shows**, not just the HUD.
+
+1. **Meet.** On A open the [solo hillside](https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1).
+   On B open [the shared hillside](https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1).
+   On A choose **Explore with others** → **Enter shared world**. The view should stay put.
+   Fresh profiles start public. Walk apart, turn and check that each sees the other move.
+   On B choose **Hide me**, reload and check A still cannot see B. Choose **Go Public** to rejoin.
+2. **Build together.** Open [the build site](https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1)
+   on both. Find level ground outside the 35 m spawn and landmark protection zones. On A press
+   **Shift+B**, select a supported part and press **B** to place. B should see it without refreshing
+   and be able to add a neighbouring part. Reload A: both parts should remain.
+3. **Dig together.** Open [the same site with the digging tool](https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1?flags=digging)
+   on both. Shared sync alone does not enable this tool. On B use **Shift+Q** to check the carve
+   mode, aim at nearby ground and press **Q**. A should see the cut within a second. Extend it
+   from A, then reload B and check both cuts. Record a missing change as a failure, even if the
+   local tool worked. Choose **Back to solo**: the peer and shared changes should be absent.
+4. **Travel.** In [Amber Hollow](https://arcward.app/r/amber-hollow?class=great&t=0.5) press **Z**,
+   select an unlocked destination, repair any broken segment and board. Check the ride, arrival and return of walking control.
+5. **Read the ring.** In [Velvet Ridge](https://arcward.app/r/velvet-ridge?class=great) press
+   **Shift+L**. Compare the ring history on both devices, then study a site inscription and check
+   the decoder’s progress. A panel opening alone does not prove the ride or the survey works.
+
+## Evidence and budgets
+
+| Check | Result and limits |
+| --- | --- |
+| [Entry](../log/2026-12-14-m4-5909-web-shared-world-entry.md) and [visibility](../log/2026-12-14-web-presence-default-visibility.md) | Solo remains the default. Two fresh preview clients joined shard 254/0 and received **6 and 5** pose frames by 3.5 s without pressing Go Public. Not an avatar rendering check. |
+| [Production smoke, 14 Dec](../log/2026-12-14-review-m4-exit-gate.md) | **Failed** (exit 1). Both saw two humans on shard 254/0, each sent and received five valid poses, and neither wrote content. The tool could not read visibility and clicked both toggles. `poseFramesBothWays` requires confirmed public state: [#6198](https://github.com/PaulKinlan/ring-world/issues/6198). |
+| [Earlier smoke, 13 Dec](../log/2026-12-13-feat-5904-tools-two-player-smoke.md) | Production read-only passed then; local write mode **passed** (7,647 ms). B read A’s cairn and dig over HTTP; the cairn was removed. These runs used Go Public and bypassed the build and dig controls. |
+| [Live refresh](../log/2026-12-14-web-shared-world-live-refresh.md) · target ≤1 s from POST start | Preview marking applied in **605 ms**. Cross-border digs reached the remote client in **1,160 / 1,007 / 981 / 984 ms**, before rendering. Two misses: [#6197](https://github.com/PaulKinlan/ring-world/issues/6197). |
+| [Shared bundle](../log/2026-12-14-m4-5907-web-shared-worlds-bundle.md) | Initial HTML and preloads **109,203 / 115,000 B** gzip (+921 B). |
+| [Travel, building and lore defaults](../log/2026-12-13-feat-5905-across-the-ring-defaults.md) · [CPU](../design/08-performance-and-observability.md) and [GPU](../design/34-rendering-pipeline.md) | Apple Metal 3, High, solo Amber Hollow, two runs: simulation p50 **0.169 / 0.176 ms** (2 ms), UI **0.104 / 0.098 ms** (1 ms). GPU frame p50 **8.580 / 7.209 ms**, summed passes **12.467 / 8.094 ms**. One sum exceeds the 12 ms hero reference. Not a shared scene or a laptop (8 ms) result. |
+
+Repeat the [smoke check](../ops/two-player-smoke.md) on the trial build. Keep production read-only:
+
+```sh
+pnpm --filter @arcward/tool-bench two-player 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1' --read-only
+```
+
+## Moderation and sign-off
+
+On an isolated preview, have B use **Report** on A’s test build, choose a reason and submit.
+Check it disappears for B. In the Access-protected **Player reports** queue, verify the target
+and author before choosing **Roll back this author**. Unlike **Remove this**, this affects that
+author across worlds. Check a fresh client no longer sees A’s work and still sees B’s independent
+work. Use disposable authors only. See the [moderation runbook](../ops/moderation.md).
+
+**Before closing #5910:** rerun the smoke after #6198 and record Paul’s actual observations for each step, including visible lag,
+visual defects and the moderation result. If the trial passes, link Paul’s accepted decision in
+[`docs/decisions/`](../decisions/). Otherwise link a reproducible follow-up for each failure and
+keep M4 open for a retest. Publishing this checklist is not acceptance.
