@@ -13,6 +13,11 @@ import type { App } from '../app.ts';
 import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import { installSpaPopstateSync, navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
+  type AtlasJourneyController,
+  attachAtlasJourneySection,
+  type JourneyUiHost,
+} from './journey-ui.ts';
+import {
   ATLAS_LANDMARK_FILTERS,
   type AtlasLandmarkEntry,
   type AtlasLandmarkFilter,
@@ -575,6 +580,7 @@ export interface RingAtlasController {
   exportJson(): string;
   importJson(rawJson: string): BookmarkImportResult;
   status(): RingAtlasStatus;
+  readonly journey?: AtlasJourneyController | null;
   stop(): void;
 }
 
@@ -590,6 +596,9 @@ export interface AttachRingAtlasOptions {
   readonly onTeleport?: (result: AtlasTeleportResult) => void;
   readonly mountHud?: boolean;
   readonly mountTrigger?: boolean;
+  readonly journeyEnvFactory?: JourneyUiHost['envFactory'];
+  readonly journeyAvailability?: JourneyUiHost['getAvailabilityOverride'];
+  readonly journeyYieldStep?: () => Promise<void>;
 }
 
 /**
@@ -688,6 +697,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   let labelInputEl: HTMLInputElement | null = null;
   let jsonAreaEl: HTMLTextAreaElement | null = null;
   let statusLineEl: HTMLDivElement | null = null;
+  let journeyCtrl: AtlasJourneyController | null = null;
   let releaseStyle: (() => void) | null = null;
 
   const createSvgEl = (tag: string, attrs: Record<string, string | number>): Element => {
@@ -921,6 +931,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     expTitle.textContent = `${expTok.glyph} Explorer position`;
     expEl.appendChild(expTitle);
     mapSvgEl.appendChild(expEl);
+    journeyCtrl?.drawOnSvgMap(mapSvgEl, createSvgEl, coordToSvgXY, circ, MAP_W);
 
     const targetTok = ATLAS_MARKER_PALETTE.target;
     const targetPt = selectedTarget
@@ -1131,10 +1142,18 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         void copyPinLink({ s: lm.s, u: lm.u, h: lm.h, label: lm.title });
       });
 
-      btns.appendChild(warpBtn);
-      btns.appendChild(pinBtn);
-      row.appendChild(info);
-      row.appendChild(btns);
+      const planLmBtn = doc.createElement('button');
+      planLmBtn.type = 'button';
+      planLmBtn.className = 'aw-atlas-btn';
+      planLmBtn.setAttribute('data-action', 'plan-landmark');
+      planLmBtn.textContent = 'Plan Route';
+      planLmBtn.addEventListener('click', () => {
+        selectedTarget = { s: lm.s, u: lm.u, h: lm.h, label: lm.title };
+        void journeyCtrl?.setDestination(`atlas:${lm.id}`);
+      });
+
+      addChildren(btns, warpBtn, pinBtn, planLmBtn);
+      addChildren(row, info, btns);
       landmarkListEl.appendChild(row);
     }
   };
@@ -1165,14 +1184,31 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (statusLineEl) statusLineEl.textContent = msg;
   };
 
+  const addChildren = (parent: Element, ...children: Element[]): void => {
+    for (const c of children) parent.appendChild(c);
+  };
+
+  const mkBtn = (
+    label: string,
+    cls: string,
+    onClick: () => void,
+    action?: string,
+  ): HTMLButtonElement => {
+    const b = (doc as Document).createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    if (action) b.setAttribute('data-action', action);
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    return b;
+  };
+
   const renderFeatured = (): void => {
     if (!doc || !featuredGridEl) return;
     featuredGridEl.replaceChildren();
-    const worlds = buildFeaturedWorlds(ringKey);
-    for (const w of worlds) {
+    for (const w of buildFeaturedWorlds(ringKey)) {
       const card = doc.createElement('div');
       card.className = 'aw-atlas-card';
-
       const head = doc.createElement('div');
       head.className = 'aw-atlas-card-head';
       const name = doc.createElement('span');
@@ -1181,39 +1217,22 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       const badge = doc.createElement('span');
       badge.className = 'aw-atlas-badge';
       badge.textContent = w.badge;
-      head.appendChild(name);
-      head.appendChild(badge);
-
+      addChildren(head, name, badge);
       const desc = doc.createElement('p');
       desc.className = 'aw-atlas-desc';
       desc.textContent = w.description;
-
       const actions = doc.createElement('div');
       actions.className = 'aw-atlas-row';
-      const launchBtn = doc.createElement('button');
-      launchBtn.type = 'button';
-      launchBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
-      launchBtn.textContent = 'Launch';
-      launchBtn.addEventListener('click', () => {
-        navigate(w.url);
-      });
-      const copyBtn = doc.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'aw-atlas-btn';
-      copyBtn.textContent = 'Copy Link';
-      copyBtn.addEventListener('click', () => {
-        const origin = resolveOrigin();
-        const full = origin ? `${origin}${w.url}` : w.url;
-        void copyText(full).then((ok) => {
-          setNotice(ok ? `Copied link for ${w.title}.` : full);
-        });
-      });
-      actions.appendChild(launchBtn);
-      actions.appendChild(copyBtn);
-
-      card.appendChild(head);
-      card.appendChild(desc);
-      card.appendChild(actions);
+      addChildren(
+        actions,
+        mkBtn('Launch', 'aw-atlas-btn aw-atlas-btn-primary', () => navigate(w.url)),
+        mkBtn('Copy Link', 'aw-atlas-btn', () => {
+          const origin = resolveOrigin();
+          const full = origin ? `${origin}${w.url}` : w.url;
+          void copyText(full).then((ok) => setNotice(ok ? `Copied link for ${w.title}.` : full));
+        }),
+      );
+      addChildren(card, head, desc, actions);
       featuredGridEl.appendChild(card);
     }
   };
@@ -1222,6 +1241,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (triggerBtn) {
       triggerBtn.textContent = `Atlas · ${bookmarks.length} (${localizeShortcutLabel('Alt+Shift+Z', win?.navigator)})`;
     }
+    journeyCtrl?.refreshCandidates();
     if (!doc || !bookmarkListEl) return;
     bookmarkListEl.replaceChildren();
     if (bookmarks.length === 0) {
@@ -1231,11 +1251,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       bookmarkListEl.appendChild(empty);
       return;
     }
-
     for (const bm of bookmarks) {
       const row = doc.createElement('div');
       row.className = 'aw-atlas-item';
-
       const info = doc.createElement('div');
       const title = doc.createElement('div');
       title.className = 'aw-atlas-card-title';
@@ -1243,45 +1261,32 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       const meta = doc.createElement('div');
       meta.className = 'aw-atlas-item-meta';
       meta.textContent = `${bm.pathKind}/${bm.ringKey} · s ${Math.round(bm.s)}m · u ${Math.round(bm.u)}m · h ${Math.round(bm.h)}m`;
-      info.appendChild(title);
-      info.appendChild(meta);
-
+      addChildren(info, title, meta);
       const btns = doc.createElement('div');
       btns.className = 'aw-atlas-row';
-
-      const warpBtn = doc.createElement('button');
-      warpBtn.type = 'button';
-      warpBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
-      warpBtn.textContent = 'Warp';
-      warpBtn.addEventListener('click', () => {
-        navigate(buildBookmarkShareUrl(bm));
-      });
-
-      const copyBtn = doc.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'aw-atlas-btn';
-      copyBtn.textContent = 'Copy URL';
-      copyBtn.addEventListener('click', () => {
-        const shareUrl = buildBookmarkShareUrl(bm, resolveOrigin());
-        void copyText(shareUrl).then((ok) => {
-          setNotice(ok ? `Copied share URL for "${bm.label}".` : shareUrl);
-        });
-      });
-
-      const delBtn = doc.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'aw-atlas-btn';
-      delBtn.textContent = 'Delete';
-      delBtn.addEventListener('click', () => {
-        deleteBookmark(bm.id);
-      });
-
-      btns.appendChild(warpBtn);
-      btns.appendChild(copyBtn);
-      btns.appendChild(delBtn);
-
-      row.appendChild(info);
-      row.appendChild(btns);
+      addChildren(
+        btns,
+        mkBtn('Warp', 'aw-atlas-btn aw-atlas-btn-primary', () =>
+          navigate(buildBookmarkShareUrl(bm)),
+        ),
+        mkBtn('Copy URL', 'aw-atlas-btn', () => {
+          const shareUrl = buildBookmarkShareUrl(bm, resolveOrigin());
+          void copyText(shareUrl).then((ok) =>
+            setNotice(ok ? `Copied share URL for "${bm.label}".` : shareUrl),
+          );
+        }),
+        mkBtn(
+          'Plan Route',
+          'aw-atlas-btn',
+          () => {
+            selectedTarget = { s: bm.s, u: bm.u, h: bm.h, label: bm.label };
+            void journeyCtrl?.setDestination(`bookmark:${bm.id}`);
+          },
+          'plan-bookmark',
+        ),
+        mkBtn('Delete', 'aw-atlas-btn', () => deleteBookmark(bm.id)),
+      );
+      addChildren(row, info, btns);
       bookmarkListEl.appendChild(row);
     }
   };
@@ -1295,6 +1300,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (dialogEl) {
       if (dialogOpen) {
         renderHeaderBadges();
+        journeyCtrl?.refreshCandidates();
         renderLandmarks();
         renderMap();
         safeCall(() => app.exitPointerLock?.());
@@ -1541,48 +1547,30 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
     const mapActions = doc.createElement('div');
     mapActions.className = 'aw-atlas-row';
-    const recenterBtn = doc.createElement('button');
-    recenterBtn.type = 'button';
-    recenterBtn.className = 'aw-atlas-btn';
-    recenterBtn.setAttribute('data-action', 'recenter');
-    recenterBtn.textContent = 'Recenter on Explorer';
-    recenterBtn.addEventListener('click', () => {
-      recenterOnExplorer();
-    });
-    const copyCoordBtn = doc.createElement('button');
-    copyCoordBtn.type = 'button';
-    copyCoordBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
-    copyCoordBtn.setAttribute('data-action', 'copy-coord-link');
-    copyCoordBtn.textContent = 'Copy Shareable Coord Link';
-    copyCoordBtn.addEventListener('click', () => {
-      const shareUrl = getCurrentCoordShareUrl();
-      void copyText(shareUrl).then((ok) => {
-        setNotice(ok ? 'Copied shareable coordinate link.' : shareUrl);
-      });
-    });
-    const copySelectedPinBtn = doc.createElement('button');
-    copySelectedPinBtn.type = 'button';
-    copySelectedPinBtn.className = 'aw-atlas-btn';
-    copySelectedPinBtn.setAttribute('data-action', 'copy-selected-pin-link');
-    copySelectedPinBtn.textContent = 'Copy Pin Link';
-    copySelectedPinBtn.addEventListener('click', () => {
-      void copyPinLink();
-    });
-    mapActions.appendChild(recenterBtn);
-    mapActions.appendChild(copyCoordBtn);
-    mapActions.appendChild(copySelectedPinBtn);
+    addChildren(
+      mapActions,
+      mkBtn('Recenter on Explorer', 'aw-atlas-btn', () => recenterOnExplorer(), 'recenter'),
+      mkBtn(
+        'Copy Shareable Coord Link',
+        'aw-atlas-btn aw-atlas-btn-primary',
+        () => {
+          const shareUrl = getCurrentCoordShareUrl();
+          void copyText(shareUrl).then((ok) =>
+            setNotice(ok ? 'Copied shareable coordinate link.' : shareUrl),
+          );
+        },
+        'copy-coord-link',
+      ),
+      mkBtn('Copy Pin Link', 'aw-atlas-btn', () => void copyPinLink(), 'copy-selected-pin-link'),
+    );
 
     mapSectorSummaryEl = doc.createElement('div');
     mapSectorSummaryEl.className = 'aw-atlas-sector-summary';
     mapSectorSummaryEl.setAttribute('data-atlas-sector-summary', 'option-b');
     mapSectorSummaryEl.hidden = true;
 
-    mapWrap.appendChild(mapSvgEl);
-    mapWrap.appendChild(mapSectorSummaryEl);
-    mapWrap.appendChild(legendRow);
-    mapWrap.appendChild(mapActions);
-    mapSec.appendChild(mapTitle);
-    mapSec.appendChild(mapWrap);
+    addChildren(mapWrap, mapSvgEl, mapSectorSummaryEl, legendRow, mapActions);
+    addChildren(mapSec, mapTitle, mapWrap);
 
     // v3 Landmarks Search & Category Filter (`All | Peaks | Coasts | Structures | Strips`)
     const lmSec = doc.createElement('section');
@@ -1601,15 +1589,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     lmChipsGroup.setAttribute('data-atlas-filter-group', 'landmarks');
     landmarkFilterBtns = new Map<AtlasLandmarkFilter, HTMLButtonElement>();
     for (const opt of ATLAS_LANDMARK_FILTERS) {
-      const chip = doc.createElement('button');
-      chip.type = 'button';
-      chip.className = 'aw-atlas-chip';
+      const chip = mkBtn(opt.label, 'aw-atlas-chip', () => setLandmarkFilter(opt.id));
       chip.setAttribute('data-landmark-filter', opt.id);
       chip.setAttribute('aria-pressed', opt.id === 'all' ? 'true' : 'false');
-      chip.textContent = opt.label;
-      chip.addEventListener('click', () => {
-        setLandmarkFilter(opt.id);
-      });
       landmarkFilterBtns.set(opt.id, chip);
       lmChipsGroup.appendChild(chip);
     }
@@ -1621,27 +1603,21 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     landmarkSearchEl.setAttribute('data-atlas-search', 'landmarks');
     landmarkSearchEl.setAttribute('aria-label', 'Search landmarks');
     landmarkSearchEl.placeholder = 'Search peaks, coasts, structures, strips…';
-    landmarkSearchEl.addEventListener('input', () => {
-      setLandmarkQuery(landmarkSearchEl?.value ?? '');
-    });
+    landmarkSearchEl.addEventListener('input', () =>
+      setLandmarkQuery(landmarkSearchEl?.value ?? ''),
+    );
 
     landmarkCountEl = doc.createElement('span');
     landmarkCountEl.className = 'aw-atlas-count';
     landmarkCountEl.setAttribute('data-atlas-landmark-count', 'true');
     landmarkCountEl.setAttribute('role', 'status');
     landmarkCountEl.setAttribute('aria-live', 'polite');
-
-    lmFilterBar.appendChild(lmChipsGroup);
-    lmFilterBar.appendChild(landmarkSearchEl);
-    lmFilterBar.appendChild(landmarkCountEl);
+    addChildren(lmFilterBar, lmChipsGroup, landmarkSearchEl, landmarkCountEl);
 
     landmarkListEl = doc.createElement('div');
     landmarkListEl.className = 'aw-atlas-list';
     landmarkListEl.setAttribute('data-atlas-landmarks-list', 'true');
-
-    lmSec.appendChild(lmTitle);
-    lmSec.appendChild(lmFilterBar);
-    lmSec.appendChild(landmarkListEl);
+    addChildren(lmSec, lmTitle, lmFilterBar, landmarkListEl);
 
     const featSec = doc.createElement('section');
     featSec.className = 'aw-atlas-section';
@@ -1650,8 +1626,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     featTitle.textContent = 'Featured Worlds';
     featuredGridEl = doc.createElement('div');
     featuredGridEl.className = 'aw-atlas-grid';
-    featSec.appendChild(featTitle);
-    featSec.appendChild(featuredGridEl);
+    addChildren(featSec, featTitle, featuredGridEl);
 
     const bmSec = doc.createElement('section');
     bmSec.className = 'aw-atlas-section';
@@ -1666,15 +1641,11 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     labelInputEl.className = 'aw-atlas-input';
     labelInputEl.placeholder = 'Bookmark label (e.g. Dawn Overlook)';
     labelInputEl.setAttribute('aria-label', 'Bookmark label');
-    const saveBtn = doc.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
-    saveBtn.textContent = 'Save Current View';
-    saveBtn.addEventListener('click', () => {
-      saveCurrentBookmark();
-    });
-    saveRow.appendChild(labelInputEl);
-    saveRow.appendChild(saveBtn);
+    addChildren(
+      saveRow,
+      labelInputEl,
+      mkBtn('Save Current View', 'aw-atlas-btn aw-atlas-btn-primary', () => saveCurrentBookmark()),
+    );
 
     bookmarkListEl = doc.createElement('div');
     bookmarkListEl.className = 'aw-atlas-list';
@@ -1691,45 +1662,61 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
     const ioBtns = doc.createElement('div');
     ioBtns.className = 'aw-atlas-row';
-    const expBtn = doc.createElement('button');
-    expBtn.type = 'button';
-    expBtn.className = 'aw-atlas-btn';
-    expBtn.textContent = 'Export JSON';
-    expBtn.addEventListener('click', () => {
-      const payload = exportJson();
-      if (jsonAreaEl) jsonAreaEl.value = payload;
-      void copyText(payload).then((ok) => {
-        setNotice(ok ? 'Exported & copied bookmarks JSON.' : 'Exported bookmarks JSON below.');
-      });
-    });
-    const impBtn = doc.createElement('button');
-    impBtn.type = 'button';
-    impBtn.className = 'aw-atlas-btn';
-    impBtn.textContent = 'Import JSON';
-    impBtn.addEventListener('click', () => {
-      importJson(jsonAreaEl?.value ?? '');
-    });
-    ioBtns.appendChild(expBtn);
-    ioBtns.appendChild(impBtn);
-    ioSec.appendChild(ioTitle);
-    ioSec.appendChild(jsonAreaEl);
-    ioSec.appendChild(ioBtns);
+    addChildren(
+      ioBtns,
+      mkBtn('Export JSON', 'aw-atlas-btn', () => {
+        const payload = exportJson();
+        if (jsonAreaEl) jsonAreaEl.value = payload;
+        void copyText(payload).then((ok) =>
+          setNotice(ok ? 'Exported & copied bookmarks JSON.' : 'Exported bookmarks JSON below.'),
+        );
+      }),
+      mkBtn('Import JSON', 'aw-atlas-btn', () => importJson(jsonAreaEl?.value ?? '')),
+    );
+    addChildren(ioSec, ioTitle, jsonAreaEl, ioBtns);
 
     statusLineEl = doc.createElement('div');
     statusLineEl.className = 'aw-atlas-status';
     statusLineEl.setAttribute('aria-live', 'polite');
 
-    bmSec.appendChild(bmTitle);
-    bmSec.appendChild(saveRow);
-    bmSec.appendChild(bookmarkListEl);
-
-    dialogEl.appendChild(head);
-    dialogEl.appendChild(mapSec);
-    dialogEl.appendChild(lmSec);
-    dialogEl.appendChild(featSec);
-    dialogEl.appendChild(bmSec);
-    dialogEl.appendChild(ioSec);
-    dialogEl.appendChild(statusLineEl);
+    addChildren(bmSec, bmTitle, saveRow, bookmarkListEl);
+    journeyCtrl = attachAtlasJourneySection({
+      doc,
+      app,
+      storage: opts.storage,
+      isOpen: () => dialogOpen && !stopped,
+      getSpec: () => activeSpec,
+      getAddress: () =>
+        app.address ?? { ring: ringKey, overrides: {}, flags: [...(app.flags ?? [])] },
+      getRingKey: () => ringKey,
+      getPathKind: () => pathKind,
+      getBookmarks: () => bookmarks,
+      getPose: () => {
+        const p = readPose();
+        return { pos: fromAbsS(p.s, activeCircM(), p.u, p.h), mode: p.mode };
+      },
+      getSelectedTarget: () => selectedTarget,
+      setTargetMarker: (t) => {
+        selectedTarget = t;
+      },
+      renderMap,
+      setNotice,
+      copyText,
+      getAvailabilityOverride: opts.journeyAvailability,
+      envFactory: opts.journeyEnvFactory,
+      yieldStep: opts.journeyYieldStep,
+    });
+    addChildren(
+      dialogEl,
+      head,
+      mapSec,
+      journeyCtrl.element,
+      lmSec,
+      featSec,
+      bmSec,
+      ioSec,
+      statusLineEl,
+    );
 
     dialogEl.addEventListener('keydown', onDialogKeyDown);
     dialogEl.addEventListener('click', onDialogClick);
@@ -1797,6 +1784,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       ringKey = sanitizeRingSlug(next?.spec?.name, ringKey);
       pathKind = detectAtlasPathKind(resolvePathname());
       selectedTarget = null;
+      journeyCtrl?.onRingSwitched();
       renderHeaderBadges();
       renderLandmarks();
       renderMap();
@@ -1812,6 +1800,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   return {
     get open(): boolean {
       return dialogOpen && !stopped;
+    },
+    get journey(): AtlasJourneyController | null {
+      return journeyCtrl;
     },
     setOpen,
     toggleOpen,
@@ -1849,8 +1840,10 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
       safeCall(() => dialogEl?.removeEventListener?.('cancel', onDialogCancel));
       safeCall(() => dialogEl?.removeEventListener?.('close', onDialogClose));
+      safeCall(() => journeyCtrl?.stop());
       safeCall(() => triggerBtn?.remove?.());
       safeCall(() => dialogEl?.remove?.());
+      journeyCtrl = null;
       triggerBtn = null;
       dialogEl = null;
       genBadgeEl = null;
