@@ -6,6 +6,7 @@
 import type { SharedEditsController } from '../shared-edits/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
+import { mountPlayerReports } from './player-reports.ts';
 
 /** Canonical query flag enabling Phase-3 shared-world digging/building sync (`?flags=shared-edits`). */
 export const SHARED_EDITS_FLAG = 'shared-edits';
@@ -28,6 +29,8 @@ const flag: FeatureFlag = {
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(SHARED_EDITS_FLAG);
 
+    // Shared worlds on: players can report what others build (#5898, docs/ops/moderation.md).
+    const stopReports = explicit ? mountPlayerReports(app) : undefined;
     if (explicit) {
       void import('../shared-edits/boot.ts')
         .then(({ attachSharedEdits }) => {
@@ -50,6 +53,7 @@ const flag: FeatureFlag = {
 
     return () => {
       stopped = true;
+      stopReports?.();
       stopStub?.();
       stopStub = undefined;
       ctrl?.stop();
