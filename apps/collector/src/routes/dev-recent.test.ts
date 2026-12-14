@@ -320,4 +320,154 @@ describe('resolved_stack display in dev-recent and admin (#249)', () => {
     expect(sessBody.errors[0]?.data?.phase).toBe('render');
     db.close();
   });
+
+  it('bounds /admin/api/sessions and /admin/api/summary away from full-window spans scans (#6167)', async () => {
+    const { db, d1 } = makeD1();
+    const seen: Array<{ sql: string; bound: unknown[] }> = [];
+    const trackingD1 = {
+      prepare(sql: string) {
+        const inner = d1.prepare(sql);
+        let bound: unknown[] = [];
+        const stmt = {
+          bind(...args: unknown[]) {
+            bound = args;
+            inner.bind(...args);
+            return stmt;
+          },
+          async all<T>() {
+            seen.push({ sql, bound: [...bound] });
+            return inner.all<T>();
+          },
+          async first<T>() {
+            seen.push({ sql, bound: [...bound] });
+            return inner.first<T>();
+          },
+        };
+        return stmt;
+      },
+      batch: d1.batch,
+    } as unknown as D1Database;
+
+    const insertEv = db.prepare(
+      'INSERT INTO events (id, received_at, session, build, address, thread, name, t) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const insertSpan = db.prepare(
+      'INSERT INTO spans (id, received_at, session, build, address, thread, name, t0, dur) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const BASE_TS = 1_700_000_000_000;
+    const NOW_TS = BASE_TS + 10_000;
+    // Old session with many spans that must NOT be scanned by page 1.
+    insertEv.run('ev-old', BASE_TS + 500, 's-000', 'b-old', 'w/old', 'main', 'obs.start', 500);
+    for (let k = 0; k < 15; k++) {
+      insertSpan.run(
+        `sp-old-${k}`,
+        BASE_TS + 500 + k,
+        's-000',
+        'b-old',
+        'w/old',
+        'render',
+        'frame',
+        k,
+        16,
+      );
+    }
+    // 95 newer sessions so limit=95 exercises chunking <= 90 IDs per spans lookup.
+    for (let i = 1; i <= 95; i++) {
+      const sid = `s-${String(i).padStart(3, '0')}`;
+      const ts = BASE_TS + 1000 + i * 10;
+      insertEv.run(`ev-${i}`, ts, sid, `b-${i}`, `w/${i}`, 'main', 'obs.start', ts);
+      insertSpan.run(`sp-${i}-a`, ts - 5, sid, `b-${i}`, `w/${i}`, 'render', 'frame', 10, 8);
+      insertSpan.run(`sp-${i}-b`, ts, sid, `b-${i}`, `w/${i}`, 'render', 'frame', 20, 9);
+    }
+
+    const env = { OBS_DB: trackingD1, ENV: 'dev' } as unknown as Env;
+
+    // 1. Small page: must only touch spans for the 2 returned sessions via `session IN (...)`.
+    seen.length = 0;
+    const page1Res = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/sessions?since=all&limit=2'),
+      env,
+      NOW_TS,
+    );
+    expect(page1Res.status).toBe(200);
+    const page1 = (await page1Res.json()) as {
+      rows: Array<{ session: string; spans: number; records: number; first_seen: number }>;
+      next: { before: string } | null;
+    };
+    expect(page1.rows.map((r) => r.session)).toEqual(['s-095', 's-094']);
+    expect(page1.rows[0]).toMatchObject({
+      session: 's-095',
+      spans: 2,
+      records: 3,
+      first_seen: BASE_TS + 1945,
+    });
+    expect(page1.next).not.toBeNull();
+
+    const spanQueries1 = seen.filter((q) => /\bFROM\s+spans\b/i.test(q.sql));
+    expect(spanQueries1).toHaveLength(1);
+    expect(spanQueries1[0]?.sql).toMatch(/WHERE\s+session\s+IN\s*\(/i);
+    expect(spanQueries1[0]?.bound).toEqual(['s-095', 's-094', 0]);
+
+    const plan = db
+      .prepare(`EXPLAIN QUERY PLAN ${spanQueries1[0]?.sql}`)
+      .all(...((spanQueries1[0]?.bound ?? []) as SQLInputValue[])) as Array<{ detail: string }>;
+    expect(plan.some((p) => /spans_session_t0/i.test(p.detail))).toBe(true);
+
+    // 2. Next page via cursor pagination returns strictly next sessions without duplicates.
+    seen.length = 0;
+    const page2Res = await handleAdminApi(
+      new Request(
+        `https://arcward.app/admin/api/sessions?since=all&limit=2&before=${encodeURIComponent(page1.next?.before ?? '')}`,
+      ),
+      env,
+      NOW_TS,
+    );
+    expect(page2Res.status).toBe(200);
+    const page2 = (await page2Res.json()) as { rows: Array<{ session: string; spans: number }> };
+    expect(page2.rows.map((r) => r.session)).toEqual(['s-093', 's-092']);
+    expect(page2.rows[0]?.spans).toBe(2);
+
+    // 3. Large page (> 90 sessions) chunks spans lookups cleanly <= 90 IDs (< 100 D1 param limit).
+    seen.length = 0;
+    const largeRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/sessions?since=all&limit=95'),
+      env,
+      NOW_TS,
+    );
+    expect(largeRes.status).toBe(200);
+    const large = (await largeRes.json()) as { rows: Array<{ session: string; spans: number }> };
+    expect(large.rows).toHaveLength(95);
+    expect(large.rows.every((r) => r.spans === 2)).toBe(true);
+    const largeSpanQueries = seen.filter((q) => /\bFROM\s+spans\b/i.test(q.sql));
+    expect(largeSpanQueries).toHaveLength(2);
+    expect(largeSpanQueries.every((q) => q.bound.length <= 91)).toBe(true);
+
+    // 4. Empty window issues zero `spans` queries.
+    seen.length = 0;
+    const emptyRes = await handleAdminApi(
+      new Request(`https://arcward.app/admin/api/sessions?since=${NOW_TS + 1}`),
+      env,
+      NOW_TS,
+    );
+    expect(emptyRes.status).toBe(200);
+    expect(seen.filter((q) => /\bFROM\s+spans\b/i.test(q.sql))).toHaveLength(0);
+
+    // 5. `/admin/api/summary` session count skips `FROM spans` union scan while counting all 96 sessions.
+    seen.length = 0;
+    const sumRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/summary?since=all'),
+      env,
+      NOW_TS,
+    );
+    expect(sumRes.status).toBe(200);
+    const sumBody = (await sumRes.json()) as { totals: { sessions: number; spans: number } };
+    expect(sumBody.totals.sessions).toBe(96);
+    expect(sumBody.totals.spans).toBe(205);
+    const summaryDistinctSpanQueries = seen.filter((q) =>
+      /SELECT\s+session\s+FROM\s+spans\b/i.test(q.sql),
+    );
+    expect(summaryDistinctSpanQueries).toHaveLength(0);
+
+    db.close();
+  });
 });
