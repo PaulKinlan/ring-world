@@ -1,22 +1,15 @@
 // Incremental 3x3 herd-cell window streaming & single-pass creature materialization/culling
 // for `packages/sim/src/fauna/state.ts` (ALGO_TS_FIRST: eliminates cell-boundary wipes and duplicate deltaPosS calls).
-import {
-  floorMod,
-  type Ground,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-  tilesAround,
-} from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, tilesAround } from '@arcward/core';
 import {
   type EcologyGrid,
   FAUNA_CELL_SIZE_M,
   type FaunaCatalog,
-  type FaunaSpecies,
   type HerdTile,
   placeFaunaCell,
   type RingContext,
 } from '@arcward/worldgen';
+import { fastDeltaPosS, materializeAndCullWindow, swapWithLastCreature } from './materialize.ts';
 import {
   isFaunaRingSterile,
   isFaunaWindowStripS,
@@ -29,20 +22,23 @@ import {
 } from './steering.ts';
 import {
   type ActiveHerdBuffer,
-  FAUNA_ACTIVE_RADIUS_M,
-  FAUNA_BEHAVIOR_ID,
-  FAUNA_DESPAWN_RADIUS_M,
   FAUNA_MAX_ACTIVE_HERDS,
   type FaunaCreatureBuffer,
 } from './types.ts';
+import {
+  type FaunaWasmResidency,
+  flushFaunaGroundCacheIfResident,
+  markFaunaCreaturesMutated,
+  markFaunaHerdsMutated,
+} from './wasm-residency.ts';
 
-const TWO_PI = 2 * Math.PI;
-const TILES_PER_FAUNA_CELL = FAUNA_CELL_SIZE_M / TILE_BASE_M; // 8
+export { materializeAndCullWindow };
+
+const TILE_M = TILE_BASE_M;
+const TILES_PER_FAUNA_CELL = FAUNA_CELL_SIZE_M / TILE_M; // 8
 /** 64 m (1 level-0 tile) boundary deadband preventing cell-reload thrashing on edge oscillation. */
-export const FAUNA_WINDOW_HYSTERESIS_M = TILE_BASE_M;
+export const FAUNA_WINDOW_HYSTERESIS_M = TILE_M;
 const JUMP_RELOAD_DIST_SQ = FAUNA_CELL_SIZE_M * 0.5 * (FAUNA_CELL_SIZE_M * 0.5);
-const ACTIVE_RADIUS_SQ = FAUNA_ACTIVE_RADIUS_M * FAUNA_ACTIVE_RADIUS_M;
-const DESPAWN_RADIUS_SQ = FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M;
 
 const targetCS = new Int32Array(9);
 const targetCU = new Int32Array(9);
@@ -56,55 +52,6 @@ function toroidalDelta(fromCell: number, toCell: number, cellsAround: number): n
   if (d > half) d -= cellsAround;
   else if (d < -half) d += cellsAround;
   return d;
-}
-
-function mixSeedLocal(seed: number, salt: number): number {
-  let h = (Math.imul(seed ^ salt, 1_597_334_677) + 1) >>> 0;
-  h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
-  return (h ^ (h >>> 13)) >>> 0 || 1;
-}
-
-/** Fast toroidal `s` delta assuming normalized `ts0 in [0, totalTs0)` and finite `s`. */
-function fastDeltaPosS(
-  pTs0: number,
-  pS: number,
-  qTs0: number,
-  qS: number,
-  halfTiles: number,
-  totalTs0: number,
-): number {
-  let dt = qTs0 - pTs0;
-  if (dt > halfTiles) dt -= totalTs0;
-  else if (dt < -halfTiles) dt += totalTs0;
-  return dt * TILE_BASE_M + (qS - pS);
-}
-
-function swapWithLastCreature(
-  buf: FaunaCreatureBuffer,
-  cache: FaunaGroundCache,
-  dst: number,
-  last: number,
-): void {
-  if (dst !== last) {
-    buf.ts0[dst] = buf.ts0[last] as number;
-    buf.s[dst] = buf.s[last] as number;
-    buf.u[dst] = buf.u[last] as number;
-    buf.h[dst] = buf.h[last] as number;
-    buf.velS[dst] = buf.velS[last] as number;
-    buf.velU[dst] = buf.velU[last] as number;
-    buf.velH[dst] = buf.velH[last] as number;
-    buf.yawRad[dst] = buf.yawRad[last] as number;
-    buf.gaitPhase[dst] = buf.gaitPhase[last] as number;
-    buf.speciesId[dst] = buf.speciesId[last] as number;
-    buf.behaviorId[dst] = buf.behaviorId[last] as number;
-    buf.herdIndex[dst] = buf.herdIndex[last] as number;
-    buf.seed[dst] = buf.seed[last] as number;
-    cache.groundH[dst] = cache.groundH[last] as number;
-    cache.lastSampleS[dst] = cache.lastSampleS[last] as number;
-    cache.lastSampleU[dst] = cache.lastSampleU[last] as number;
-    cache.hasGround[dst] = cache.hasGround[last] as number;
-  }
-  cache.hasGround[last] = 0;
 }
 
 /** Per-world cell streaming state for incremental 3x3 fauna reloading & boundary hysteresis. */
@@ -265,6 +212,7 @@ export function reloadLocalHerdsWindow(
   centerCellU: number,
   seasonBucket: number,
   cellsAround: number,
+  residency?: FaunaWasmResidency | null,
 ): void {
   const oldCenterS = ws.loadedCenterCellS;
   const oldCenterU = ws.loadedCenterCellU;
@@ -346,10 +294,15 @@ export function reloadLocalHerdsWindow(
     herds.count = writeH;
 
     let ci = 0;
+    let flushedForReload = false;
     while (ci < creatures.count) {
       const oldHi = creatures.herdIndex[ci] as number;
       const newHi = oldHi < oldHCount ? (remapHerdIdx[oldHi] ?? -1) : -1;
       if (newHi < 0) {
+        if (!flushedForReload) {
+          flushFaunaGroundCacheIfResident(residency);
+          flushedForReload = true;
+        }
         const last = --creatures.count;
         swapWithLastCreature(creatures, groundCache, ci, last);
       } else {
@@ -362,6 +315,8 @@ export function reloadLocalHerdsWindow(
     creatures.count = 0;
     resetSteeringGroundCache(groundCache);
   }
+  markFaunaCreaturesMutated(residency, true);
+  markFaunaHerdsMutated(residency);
 
   const seasonPhase = seasonBucket / 16;
   const totalTs0 = tilesAround(0, ring.circumferenceM);
@@ -418,7 +373,7 @@ export function reloadLocalHerdsWindow(
       const sp = catalog.species[spId];
       if (sterile && sp && sp.bodyPlan !== 'construct') continue;
       if (hasOptBWins && sp && sp.bodyPlan !== 'glider') {
-        const anchorAbsS = ts0Cell * TILE_BASE_M + (tile.s[i] as number);
+        const anchorAbsS = ts0Cell * TILE_M + (tile.s[i] as number);
         if (isFaunaWindowStripS(ring, anchorAbsS)) continue;
       }
       const idx = herds.count++;
@@ -459,136 +414,5 @@ export function reloadLocalHerdsWindow(
     ws.tileCacheValid = true;
   } else {
     invalidateFaunaWindowTileCache(ws);
-  }
-}
-
-export function materializeAndCullWindow(
-  catalog: FaunaCatalog,
-  herds: ActiveHerdBuffer,
-  buf: FaunaCreatureBuffer,
-  groundCache: FaunaGroundCache,
-  activeGround: Ground | null,
-  waterLevelM: number,
-  ring: RingSpec,
-  playerPos: Readonly<RingPos>,
-  cachedTotalTs0?: number,
-  cachedOptBPairs?: number,
-): void {
-  const totalTs0 =
-    cachedTotalTs0 !== undefined && cachedTotalTs0 > 0
-      ? cachedTotalTs0
-      : tilesAround(0, ring.circumferenceM);
-  const halfTiles = totalTs0 * 0.5;
-  const pTs0 = playerPos.ts0;
-  const pS = playerPos.s;
-  const pU = playerPos.u;
-
-  let i = 0;
-  const bufTs0 = buf.ts0;
-  const bufS = buf.s;
-  const bufU = buf.u;
-  while (i < buf.count) {
-    const ds = fastDeltaPosS(pTs0, pS, bufTs0[i] as number, bufS[i] as number, halfTiles, totalTs0);
-    const du = (bufU[i] as number) - pU;
-    if (ds * ds + du * du <= DESPAWN_RADIUS_SQ) {
-      i++;
-      continue;
-    }
-    const last = --buf.count;
-    swapWithLastCreature(buf, groundCache, i, last);
-  }
-
-  const optBActive =
-    (cachedOptBPairs !== undefined ? cachedOptBPairs : resolveFaunaOptionBBandPairs(ring)) > 0;
-  const hCount = herds.count;
-  const hAnchorTs0 = herds.anchorTs0;
-  const hAnchorS = herds.anchorS;
-  const hAnchorU = herds.anchorU;
-  const hMat = herds.materialized;
-  for (let hIdx = 0; hIdx < hCount; hIdx++) {
-    const ds = fastDeltaPosS(
-      pTs0,
-      pS,
-      hAnchorTs0[hIdx] as number,
-      hAnchorS[hIdx] as number,
-      halfTiles,
-      totalTs0,
-    );
-    const du = (hAnchorU[hIdx] as number) - pU;
-    const distSq = ds * ds + du * du;
-
-    if (hMat[hIdx]) {
-      if (distSq > DESPAWN_RADIUS_SQ) {
-        hMat[hIdx] = 0;
-      }
-      continue;
-    }
-    if (buf.count >= buf.capacity || distSq > ACTIVE_RADIUS_SQ) continue;
-
-    hMat[hIdx] = 1;
-    const spId = herds.speciesId[hIdx] as number;
-    const sp = catalog.species[spId] as FaunaSpecies | undefined;
-    if (!sp) continue;
-
-    const targetN = herds.targetCount[hIdx] as number;
-    const baseSeed = herds.seed[hIdx] as number;
-    const heading = herds.headingRad[hIdx] as number;
-    const baseH = herds.baseH[hIdx] as number;
-    const spreadM = Math.max(4, sp.bodyLengthM * 2.5);
-    const checkCreatureGlass = optBActive && sp.bodyPlan !== 'glider';
-    const anchorTs0 = herds.anchorTs0[hIdx] as number;
-    const anchorS = herds.anchorS[hIdx] as number;
-    const anchorU = herds.anchorU[hIdx] as number;
-    const initBehavior =
-      sp.bodyPlan === 'shoaler'
-        ? FAUNA_BEHAVIOR_ID.swim
-        : sp.bodyPlan === 'glider'
-          ? FAUNA_BEHAVIOR_ID.glide
-          : sp.bodyPlan === 'construct'
-            ? FAUNA_BEHAVIOR_ID.patrol
-            : FAUNA_BEHAVIOR_ID.roam;
-    const vx = Math.cos(heading) * sp.cruiseSpeedMps;
-    const vz = Math.sin(heading) * sp.cruiseSpeedMps;
-
-    for (let m = 0; m < targetN && buf.count < buf.capacity; m++) {
-      const slot = buf.count++;
-      const cSeed = mixSeedLocal(baseSeed, m + 1);
-      const ang = ((cSeed & 0xffff) / 65536) * TWO_PI;
-      const rad = (((cSeed >>> 16) & 0xffff) / 65536) * spreadM;
-      let rawS = anchorS + Math.cos(ang) * rad;
-      if (checkCreatureGlass && isFaunaWindowStripS(ring, anchorTs0 * TILE_BASE_M + rawS)) {
-        rawS = anchorS;
-      }
-      writeNormalizedTileS(buf.ts0, buf.s, slot, anchorTs0, rawS, totalTs0);
-      const ts0 = buf.ts0[slot] as number;
-      const normS = buf.s[slot] as number;
-      const cU = anchorU + Math.sin(ang) * rad;
-      let spawnH = baseH;
-      let cachedGround = 0;
-      if (activeGround) {
-        const gh = activeGround.heightAt(ts0, normS, cU);
-        if (Number.isFinite(gh)) {
-          if (sp.bodyPlan === 'glider') spawnH = Math.max(gh, waterLevelM) + 22;
-          else if (sp.bodyPlan === 'shoaler') spawnH = Math.min(gh + 1, waterLevelM - 0.1);
-          else spawnH = Math.max(gh, waterLevelM);
-          groundCache.groundH[slot] = gh;
-          groundCache.lastSampleS[slot] = normS;
-          groundCache.lastSampleU[slot] = cU;
-          cachedGround = 1;
-        }
-      }
-      buf.u[slot] = cU;
-      buf.h[slot] = spawnH;
-      groundCache.hasGround[slot] = cachedGround;
-      buf.velS[slot] = vx;
-      buf.velU[slot] = vz;
-      buf.velH[slot] = 0;
-      buf.yawRad[slot] = heading;
-      buf.gaitPhase[slot] = ((cSeed & 0xff) / 256) * TWO_PI;
-      buf.speciesId[slot] = spId;
-      buf.behaviorId[slot] = initBehavior;
-      buf.herdIndex[slot] = hIdx;
-      buf.seed[slot] = cSeed;
-    }
   }
 }
