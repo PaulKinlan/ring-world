@@ -506,4 +506,194 @@ describe('tool-dock/discovery-goals (#5375)', () => {
     expect(body.children.some((c) => c.className === 'aw-fl-next')).toBe(false);
     handle.stop();
   });
+
+  it('ignores unrelated body mutations, drains takeRecords on self-sync, and exposes popover/44px CSS (#6082)', () => {
+    class ObserverFakeEl extends FakeElement {
+      matches(sel: string): boolean {
+        return sel
+          .split(',')
+          .map((s) => s.trim())
+          .some((part) => {
+            if (part === 'dialog.aw-tooldock-dialog') {
+              return this.tagName === 'dialog' && this.classList.contains('aw-tooldock-dialog');
+            }
+            if (part === 'details.aw-tooldock-discovery') {
+              return this.tagName === 'details' && this.classList.contains('aw-tooldock-discovery');
+            }
+            if (part === '.aw-tooldock-group[aria-label="Explore"]') {
+              return (
+                this.classList.contains('aw-tooldock-group') &&
+                this.getAttribute('aria-label') === 'Explore'
+              );
+            }
+            const toolMatch = /^button\[data-tool-id="([^"]+)"\]$/.exec(part);
+            if (toolMatch) {
+              return (
+                this.tagName === 'button' && this.getAttribute('data-tool-id') === toolMatch[1]
+              );
+            }
+            if (part.startsWith('.'))
+              return this.classList.contains(part.slice(1).split('[')[0] ?? '');
+            return false;
+          });
+      }
+      closest(sel: string): ObserverFakeEl | null {
+        let cur: ObserverFakeEl | null = this;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentNode as ObserverFakeEl | null;
+        }
+        return null;
+      }
+      override querySelector(sel: string): ObserverFakeEl | null {
+        for (const ch of this.children) {
+          const el = ch as ObserverFakeEl;
+          if (el.matches(sel)) return el;
+          const deep = el.querySelector(sel);
+          if (deep) return deep;
+        }
+        return null;
+      }
+    }
+
+    const head = new ObserverFakeEl('head');
+    const body = new ObserverFakeEl('body');
+    const html = new ObserverFakeEl('html');
+    const dialog = new ObserverFakeEl('dialog');
+    dialog.className = 'aw-tooldock-dialog';
+    dialog.open = true;
+    const list = new ObserverFakeEl('div');
+    list.className = 'aw-tooldock-list';
+    const explore = new ObserverFakeEl('section');
+    explore.className = 'aw-tooldock-group';
+    explore.setAttribute('aria-label', 'Explore');
+    const title = new ObserverFakeEl('div');
+    title.className = 'aw-tooldock-group-title';
+    title.textContent = 'Explore';
+    const vistaBtn = new ObserverFakeEl('button');
+    vistaBtn.setAttribute('data-tool-id', 'vista-hunts');
+    explore.append(title, vistaBtn);
+    list.append(explore);
+    dialog.append(list);
+    body.append(dialog);
+
+    let dialogQueryCount = 0;
+    const docTarget = new EventTarget();
+    const winTarget = new EventTarget();
+    const fakeDoc = Object.assign(docTarget, {
+      head,
+      body,
+      documentElement: html,
+      createElement: (tag: string) => new ObserverFakeEl(tag),
+      getElementById: (id: string) => head.children.find((c) => c.id === id) ?? null,
+      querySelector: (sel: string): ObserverFakeEl | null => {
+        if (sel === 'dialog.aw-tooldock-dialog') {
+          dialogQueryCount += 1;
+          return dialog;
+        }
+        if (sel.includes('aw-tooldock-discovery')) {
+          return dialog.querySelector('.aw-tooldock-discovery');
+        }
+        return body.querySelector(sel);
+      },
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = winTarget as unknown as Window & typeof globalThis;
+
+    const origObserver = (globalThis as { MutationObserver?: unknown }).MutationObserver;
+    let capturedCallback: ((records: MutationRecord[]) => void) | null = null;
+    let takeRecordsCalls = 0;
+    class StubMutationObserver {
+      constructor(cb: (records: MutationRecord[]) => void) {
+        capturedCallback = cb;
+      }
+      observe(): void {}
+      disconnect(): void {}
+      takeRecords(): MutationRecord[] {
+        takeRecordsCalls += 1;
+        return [];
+      }
+    }
+    (globalThis as { MutationObserver?: unknown }).MutationObserver = StubMutationObserver;
+
+    const app = {
+      spec: smallSpec,
+      address: { flags: ['lore-decoder', 'vista-hunts'] },
+      flags: ['lore-decoder', 'vista-hunts'],
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    try {
+      const handle = attachDiscoveryGoals({
+        app,
+        hasActiveFlag: () => true,
+      });
+
+      const styleText =
+        head.children.find((c) => c.id === 'aw-tool-dock-discovery-style')?.textContent ?? '';
+      expect(styleText).toContain('z-index: var(--aw-z-hud-popover, 50);');
+      expect(styleText).toContain('@media (max-width: 640px), (pointer: coarse)');
+      expect(styleText).toContain(
+        '.aw-fl-next-btn, .aw-fl-next-close { min-height: 44px; min-width: 44px; }',
+      );
+
+      const observerCb = capturedCallback as ((records: MutationRecord[]) => void) | null;
+      expect(observerCb).not.toBeNull();
+      dialogQueryCount = 0;
+      takeRecordsCalls = 0;
+
+      // 1. Unrelated body childList & non-tooldock attribute mutations must not query or sync.
+      const unrelatedToast = new ObserverFakeEl('div');
+      unrelatedToast.className = 'aw-toast';
+      const unrelatedPump = new ObserverFakeEl('details');
+      unrelatedPump.className = 'aw-pump-basin';
+      observerCb?.([
+        {
+          type: 'childList',
+          target: body as unknown as Node,
+          addedNodes: [unrelatedToast] as unknown as NodeList,
+          removedNodes: [] as unknown as NodeList,
+        } as MutationRecord,
+        {
+          type: 'attributes',
+          target: unrelatedPump as unknown as Node,
+          attributeName: 'open',
+        } as MutationRecord,
+      ]);
+      expect(dialogQueryCount).toBe(0);
+      expect(takeRecordsCalls).toBe(0);
+
+      // 2. Relevant attribute mutation on dialog.aw-tooldock-dialog triggers sync + takeRecords() drain.
+      observerCb?.([
+        {
+          type: 'attributes',
+          target: dialog as unknown as Node,
+          attributeName: 'open',
+        } as MutationRecord,
+      ]);
+      expect(dialogQueryCount).toBeGreaterThanOrEqual(1);
+      expect(takeRecordsCalls).toBeGreaterThanOrEqual(1);
+
+      // 3. Nested toggle inside details.aw-tooldock-discovery is ignored cleanly.
+      const ownedDetails = dialog.querySelector('.aw-tooldock-discovery');
+      expect(ownedDetails).not.toBeNull();
+      dialogQueryCount = 0;
+      observerCb?.([
+        {
+          type: 'attributes',
+          target: ownedDetails as unknown as Node,
+          attributeName: 'open',
+        } as MutationRecord,
+      ]);
+      expect(dialogQueryCount).toBe(0);
+
+      handle.stop();
+    } finally {
+      if (origObserver === undefined) {
+        delete (globalThis as { MutationObserver?: unknown }).MutationObserver;
+      } else {
+        (globalThis as { MutationObserver?: unknown }).MutationObserver = origObserver;
+      }
+    }
+  });
 });

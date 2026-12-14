@@ -49,6 +49,7 @@ import {
   parseFieldGuideLiveDiscovery,
   sanitizeFieldGuideLiveLabel,
 } from './live-discoveries.ts';
+import { FIELD_GUIDE_SPECIES_CSS } from './species-panel.ts';
 
 function makeMemoryStorage(): StorageLike & { readonly map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -991,7 +992,11 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(captionYieldIdx).toBeGreaterThan(mobileIdx);
     expect(forcedIdx).toBeGreaterThan(captionYieldIdx);
     expect(FIELD_GUIDE_CSS).toContain('max-height: min(82dvh, 680px);');
-    expect(FIELD_GUIDE_CSS).toContain('min-height: 36px;');
+    expect(FIELD_GUIDE_CSS).toContain('top: 422px;');
+    expect(FIELD_GUIDE_CSS).toContain('@media (pointer: coarse)');
+    expect(FIELD_GUIDE_CSS).toContain('min-height: 44px;');
+    expect(FIELD_GUIDE_SPECIES_CSS).toContain('@media (max-width: 600px), (pointer: coarse)');
+    expect(FIELD_GUIDE_SPECIES_CSS).toContain('min-height: 44px;');
     expect(FIELD_GUIDE_CSS).toContain('overflow-wrap: anywhere;');
     expect(FIELD_GUIDE_CSS).toContain('@media (prefers-reduced-motion: no-preference)');
     expect(FIELD_GUIDE_CSS).toContain('@starting-style');

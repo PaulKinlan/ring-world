@@ -29,16 +29,28 @@ html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
 @media (max-width: 980px) {
   .aw-opt-trigger:where(:not(#arcward-ui *)),
   html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
-    top: max(82px, calc(env(safe-area-inset-top, 0px) + 70px));
+    --aw-opt-o: 0px;
+    --aw-opt-f: 0px;
+    --aw-opt-s: 0px;
+    --aw-opt-l: 0px;
+    --aw-opt-c: 0px;
+    top: max(
+      calc(82px + var(--aw-opt-o) + var(--aw-opt-f) + var(--aw-opt-s) + var(--aw-opt-l) + var(--aw-opt-c)),
+      calc(env(safe-area-inset-top, 0px) + 70px + var(--aw-opt-o) + var(--aw-opt-f) + var(--aw-opt-s) + var(--aw-opt-l) + var(--aw-opt-c))
+    );
     left: 50%;
     right: auto;
     bottom: auto;
     transform: translateX(-50%);
   }
+  body:has(.aw-oneill-pill:not([hidden])) .aw-opt-trigger:where(:not(#arcward-ui *)) { --aw-opt-o: 44px; }
+  body:has(.aw-first-light:not([hidden])) .aw-opt-trigger:where(:not(#arcward-ui *)) { --aw-opt-f: 44px; }
+  body:has(.aw-sg-wrap:not([hidden])) .aw-opt-trigger:where(:not(#arcward-ui *)) { --aw-opt-s: 44px; }
+  body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-opt-trigger:where(:not(#arcward-ui *)) { --aw-opt-l: 44px; }
 }
 @media (max-width: 720px) {
-  html:has(.aw-cg-trigger) .aw-opt-trigger:where(:not(#arcward-ui *)) {
-    top: max(122px, calc(env(safe-area-inset-top, 0px) + 110px));
+  html:has(.aw-cg-trigger:not([hidden])) .aw-opt-trigger:where(:not(#arcward-ui *)) {
+    --aw-opt-c: 40px;
   }
 }
 .aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled) {
@@ -390,8 +402,21 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-guide-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 .aw-opt-guide-card-title { font-size: 12px; color: #f4f7fc; }
-@media (pointer: coarse) {
-  .aw-opt-btn, .aw-opt-details-summary, .aw-opt-guide-summary { min-height: 36px; }
+@media (pointer: coarse), (max-width: 640px) {
+  .aw-opt-trigger.aw-opt-trigger:where(:not(#arcward-ui *)),
+  .aw-opt-btn.aw-opt-btn,
+  .aw-opt-tab.aw-opt-tab,
+  .aw-opt-close.aw-opt-close,
+  .aw-opt-select.aw-opt-select,
+  .aw-opt-search.aw-opt-search,
+  .aw-opt-details-summary.aw-opt-details-summary,
+  .aw-opt-guide-summary.aw-opt-guide-summary,
+  .aw-opt-fov-reset.aw-opt-fov-reset {
+    min-height: 44px;
+  }
+  .aw-opt-close.aw-opt-close {
+    min-width: 44px;
+  }
 }
 .aw-opt-empty {
   padding: 12px 10px;

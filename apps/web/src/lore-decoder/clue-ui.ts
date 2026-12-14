@@ -50,7 +50,7 @@ export const LORE_CLUE_CSS = `
   bottom: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: var(--aw-z-hud-pill, 15);
+  z-index: var(--aw-z-hud-popover, 50);
   box-sizing: border-box;
   width: min(560px, calc(100dvw - 24px));
   max-width: min(560px, calc(100dvw - 24px));
@@ -154,7 +154,7 @@ body:has(.aw-ui.aw-clean) .${LORE_CLUE_HOST_CLASS} {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .aw-lore-clue-btn,
   .aw-lore-clue-link,
   .aw-lore-clue-close {
