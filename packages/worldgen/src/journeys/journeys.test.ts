@@ -1,7 +1,8 @@
 // Tests first for `worldgen-migration-journeys` (#4946, design 58, idea G8): stages lie on the
 // route in time order, `herdAt` agrees with the ecology functions, and every stage is on
 // standable ground.
-import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { dsqrt } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -12,7 +13,10 @@ import {
   sampleMigrationFlowInto,
 } from '../ecology/migration.ts';
 import { createSeasonForcing, deriveSeasonCycle, evalSeasonForcing } from '../ecology/season.ts';
-import { probeStandableAbs } from '../features/probe.ts';
+import { makeNormPos, probeStandableAbs } from '../features/probe.ts';
+import { registerAllWorldGenerators } from '../generators/registry.ts';
+import { groundAndWaterAt } from '../terrain/layers.ts';
+import { emptyWaterInfo } from '../water/carve/valley.ts';
 import {
   herdAt,
   JOURNEY_START_SEARCH_M,
@@ -24,6 +28,15 @@ import {
   journeyYearStartS,
   migrationJourneys,
 } from './index.ts';
+import {
+  beginJourneyTerrainSession,
+  canSnapReachConsider,
+  endJourneyTerrainSession,
+  evalGroundAndWaterCached,
+  probeStandablePosCached,
+} from './terrain-cache.ts';
+
+registerAllWorldGenerators();
 
 const ALL_PRESETS = { ...presets, ...cylinderPresets } as Record<string, object>;
 const RING_NAMES = ['amber-hollow', 'tavu-mirel', 'saffron-deep'];
@@ -295,5 +308,100 @@ describe('migrationJourneys', () => {
       `migrationJourneys: ${m.normalisedMs.toFixed(1)} ms (raw ${m.ms.toFixed(1)} ms; budget ${BUDGET_MS} ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(BUDGET_MS * 10);
+  });
+
+  it('matches probeStandableAbs and groundAndWaterAt 0-ULP across block, tile, wrap seams, and custom generators', () => {
+    const baseSmall = (
+      ringSpecFromName('amber-hollow', presets.small as never) as { spec: RingSpec }
+    ).spec;
+    const baseOrbital = (
+      ringSpecFromName('tavu-mirel', presets.orbital as never) as { spec: RingSpec }
+    ).spec;
+    const baseOneill = (
+      ringSpecFromName('saffron-deep', cylinderPresets.islandThreeBanded as never) as {
+        spec: RingSpec;
+      }
+    ).spec;
+    const customIce: RingSpec = { ...baseSmall, generator: 'glacial-icecap' };
+
+    for (const spec of [baseSmall, baseOrbital, baseOneill, customIce]) {
+      const ctx = ringContext(spec);
+      const C = spec.circumferenceM;
+      const session = beginJourneyTerrainSession(ctx);
+      const refWater = emptyWaterInfo();
+      const gotWater = emptyWaterInfo();
+      try {
+        const anchors = [0, 63.75, 2047.75, 4095.75, C - 0.25, C * 0.25];
+        const uList = [-ctx.halfWidthM + 120, -250, 0, 350, ctx.halfWidthM - 120];
+        for (const a of anchors) {
+          for (const ds of [-0.5, 0, 0.5]) {
+            for (const u of uList) {
+              const rawS = a + ds;
+              const wrappedS = floorMod(rawS, C);
+              const expectedProbe = probeStandableAbs(ctx, wrappedS, u)?.pos ?? null;
+              const actualProbe = probeStandablePosCached(session, wrappedS, u);
+              expect(actualProbe).toEqual(expectedProbe);
+
+              const norm = makeNormPos(ctx, rawS, u, 0);
+              const expectedGround = groundAndWaterAt(ctx, norm.ts0, norm.s, norm.u, refWater);
+              const actualGround = evalGroundAndWaterCached(session, rawS, u, gotWater);
+              if (Number.isNaN(expectedGround)) {
+                expect(Number.isNaN(actualGround)).toBe(true);
+              } else {
+                expect(actualGround).toBe(expectedGround);
+              }
+              expect(gotWater.kind).toBe(refWater.kind);
+              if (Number.isNaN(refWater.surfaceM)) {
+                expect(Number.isNaN(gotWater.surfaceM)).toBe(true);
+              } else {
+                expect(gotWater.surfaceM).toBe(refWater.surfaceM);
+              }
+            }
+          }
+        }
+      } finally {
+        endJourneyTerrainSession(session);
+      }
+    }
+  });
+
+  it('isolates batched terrain sessions across ring switches and preserves triangle-inequality pruning bounds', () => {
+    const smallCtx = ctxFor('small', 'amber-hollow');
+    const orbitalCtx = ctxFor('orbital', 'saffron-deep');
+    const cylCtx = ctxFor('islandThreeBanded', 'saffron-deep');
+
+    const expectedSmall = JSON.stringify(migrationJourneys(ringContext(smallCtx.spec), 2));
+    const expectedOrbital = JSON.stringify(migrationJourneys(ringContext(orbitalCtx.spec), 2));
+    const expectedCyl = JSON.stringify(migrationJourneys(ringContext(cylCtx.spec), 2));
+    // Interleave multiple disparate rings on the shared module CarveSet pool, then verify bit-exact parity.
+    const gotOrbital = migrationJourneys(orbitalCtx, 2);
+    const gotCyl = migrationJourneys(cylCtx, 2);
+    const gotSmall = migrationJourneys(smallCtx, 2);
+    expect(gotCyl.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(gotOrbital)).toBe(expectedOrbital);
+    expect(JSON.stringify(gotCyl)).toBe(expectedCyl);
+    expect(JSON.stringify(gotSmall)).toBe(expectedSmall);
+
+    const bounds = {
+      fromS: 1000,
+      fromU: 0,
+      dirS: 1,
+      dirU: 0,
+      dirNorm: 1,
+      minLen: 3500,
+      maxLen: 13_500,
+      maxSafeU: 9900,
+      minEarlierDist: 3000,
+      minAlign: 0.2,
+      earlierSpots: [{ s: 4000, u: 500 }],
+    };
+    // Too close to earlier stop even after +800 m snap radius -> safely prunable.
+    expect(canSnapReachConsider(4200, 600, 800, bounds, dsqrt)).toBe(false);
+    // Out of rim even with 800 m snap radius -> safely prunable.
+    expect(canSnapReachConsider(10_000, 11_000, 800, bounds, dsqrt)).toBe(false);
+    // Outside rim at center, but snap radius 800 m can still reach inside -> must NOT prune.
+    expect(canSnapReachConsider(10_000, 10_400, 800, bounds, dsqrt)).toBe(true);
+    // Valid forward corridor point -> must NOT prune.
+    expect(canSnapReachConsider(11_000, 500, 800, bounds, dsqrt)).toBe(true);
   });
 });
