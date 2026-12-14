@@ -25,6 +25,7 @@ import sharedWorldsFlag, {
 afterEach(async () => {
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -240,13 +241,15 @@ describe('shared-worlds umbrella flag (#5907)', () => {
     }
   });
 
-  it('on /w/<ring> turns on all 4 shared flags without ?flags=, wires explorer-avatars render port, and tears down cleanly', async () => {
-    stubWindowLocation('/w/amber-hollow', '');
+  it.each(['/', '/ring-world/'])('on %sw/<ring> turns on all 4 shared flags without ?flags=, wires explorer-avatars render port, and tears down cleanly', async (base) => {
+    vi.stubEnv('BASE_URL',base);
+    const pathname = base + 'w/amber-hollow';
+    stubWindowLocation(pathname, '');
     const spies = spyAllSharedBootModules();
 
     const posted: Array<{ kind: string; msg: unknown }> = [];
     const bootOpts = {
-      location: { pathname: '/w/amber-hollow', search: '', hash: '' },
+      location: { pathname: pathname, search: '', hash: '' },
       workerFlags: ['render-terrain'],
       workers: (kind: 'render' | 'sim' | 'worldgen') =>
         ({

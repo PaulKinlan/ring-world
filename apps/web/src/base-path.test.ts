@@ -47,3 +47,30 @@ describe('base path at the address producers', () => {
     expect(read.address.ring).toBe('amber-hollow');
   });
 });
+
+describe('shared worlds on a project site', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('boots a copied live location, preserving the base through invite and solo links', async () => {
+    vi.stubEnv('BASE_URL', '/ring-world/');
+    const { buildLiveLocationLink } = await import('./share/actions.ts');
+    const { isSharedWorldPath } = await import('./shared-world/pathname.ts');
+    const { isSharedWorldPathname: presence } = await import('./shared-world/types.ts');
+    const { isSharedWorldPathname: edits } = await import('./shared-edits/types.ts');
+    const { buildSharedWorldInviteUrl, buildWorldModeToggleUrl } = await import('./live-presence/coexplore.ts');
+    const { ringKeyFromPathname } = await import('./player-reports/model.ts');
+    const origin = 'https://example.com';
+    const link = buildLiveLocationLink(origin, {ring:'amber-hollow',overrides:{},flags:[]});
+    const {pathname} = new URL(link.url);
+    expect(pathname).toBe('/ring-world/w/amber-hollow');
+    for (const detect of [isSharedWorldPath, presence, edits]) {
+      expect(detect(pathname)).toBe(true);
+      expect(detect('/ring-world/r/amber-hollow')).toBe(false);
+      expect(detect('/ring-worldly/w/amber-hollow')).toBe(false);
+    }
+    expect(ringKeyFromPathname(pathname)).toBe('amber-hollow');
+    const path = pathname + '/ba-bil/-2.5,1';
+    expect(buildSharedWorldInviteUrl({origin,pathname:path})).toContain(origin + path);
+    expect(buildWorldModeToggleUrl({pathname:path,targetMode:'solo'})).toContain('/ring-world/r/amber-hollow/ba-bil/-2.5,1');
+  });
+});
