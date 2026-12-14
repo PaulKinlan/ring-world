@@ -25,5 +25,5 @@ Follow-up to #6005 (`apps/web/src/base-path.ts`). `buildLiveLocationLink` alread
 ## Verification
 
 - Targeted `@arcward/web` unit suites (`15` files / `149` tests including `vite.config.test.ts` & `bundle-diet.test.ts`): `149/149` passed.
-- Stage 1 strict off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`, `0` Chromium): running on pushed branch head.
-- Stage 2 strict browser check: queued for `[chromium-slot]`.
+- Stage 1 strict off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`, `0` Chromium): `pnpm check passed on b79d8e3ca in 74 s` (`repo checks` `4.6 s`, `4/4` Turbo tasks `33.5 s`: `@arcward/web:lint` `1758` files, `@arcward/web:typecheck`, `@arcward/web:test:node` `454/454` / `2709/2709`, `@arcward/web:build`, `bundle-budget: passed`).
+- Stage 2 strict check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict`): executed on final PR head after merging `origin/main` (`7b146d7e3`).
