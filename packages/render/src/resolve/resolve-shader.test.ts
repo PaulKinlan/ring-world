@@ -28,10 +28,10 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
     for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
       const csBody = src.slice(src.indexOf('fn resolveAt('));
       expect(src).toContain('textureStore(historyOut, outCoord, resolveAt(outCoord));');
-      const colorIdx = csBody.indexOf('let rawC = textureLoad(sceneColor');
+      const colorIdx = csBody.indexOf('rawC = textureLoad(sceneColor');
       const depthIdx = csBody.indexOf('let dg = textureGather(sceneDepth');
       const motionIdx = csBody.indexOf('textureLoad(motionTex');
-      const workIdx = csBody.indexOf('let centre = toWorkFast(');
+      const workIdx = csBody.indexOf('toWorkFast(rawC,');
       const reprojectIdx = csBody.indexOf('reprojectFromMatrices(nearUv, nearDepth)');
       expect(colorIdx).toBeGreaterThan(-1);
       expect(depthIdx).toBeGreaterThan(colorIdx);

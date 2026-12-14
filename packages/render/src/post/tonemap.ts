@@ -760,8 +760,10 @@ export class PostToneMapStage {
       Math.abs(params[18] ?? 0) > 1e-5;
     const hasVignette = (params[7] ?? 0) > 0;
     const checkArtDial = (params[27] ?? 0) > 0.5;
+    // The format cache key already determines gammaEncode; use bit 0 for sharpening.
+    const hasRcas = (params[30] ?? 0) > 0;
     const slot =
-      (gammaEncode ? 1 : 0) |
+      (hasRcas ? 1 : 0) |
       (hasBloom ? 2 : 0) |
       (hasGrain ? 4 : 0) |
       (hasGamma ? 8 : 0) |
@@ -795,6 +797,7 @@ export class PostToneMapStage {
               TM_HAS_LIFT_GAIN: hasLiftGain ? 1 : 0,
               TM_HAS_VIGNETTE: hasVignette ? 1 : 0,
               TM_CHECK_ART_DIAL: checkArtDial ? 1 : 0,
+              TM_HAS_RCAS: hasRcas ? 1 : 0,
               TM_HDR: hdr ? 1 : 0,
               TM_EXTENDED: extended ? 1 : 0,
             },
