@@ -57,6 +57,103 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 `;
 
+export const COARSE_WATER_GRID_STEP = 4;
+export const FAR_COARSE_WATER_GRID_STEP = 8;
+export const PREPASS_MID_WATER_GRID_STEP = 2;
+
+const COARSE_WATER_MIN_LEVEL = 2;
+const COARSE_WATER_DIST_SQ = 96 * 96;
+const COARSE_WATER_SHORELINE_MIN_LEVEL = 5;
+const COARSE_WATER_SHORELINE_DIST_SQ = 3500 * 3500;
+const PREPASS_MID_WATER_DIST_SQ = 260 * 260;
+const LOW_OPEN_COARSE_MIN_LEVEL = 1;
+const LOW_OPEN_COARSE_DIST_SQ = 64 * 64;
+const LOW_FAR_COARSE_MIN_LEVEL = 3;
+const LOW_FAR_COARSE_DIST_SQ = 700 * 700;
+const LOW_SHORELINE_MID_DIST_SQ = 128 * 128;
+const LOW_SHORELINE_COARSE_MIN_LEVEL = 4;
+const LOW_SHORELINE_COARSE_DIST_SQ = 900 * 900;
+const LOW_SHORELINE_FAR_COARSE_DIST_SQ = 2200 * 2200;
+
+export enum WaterTileLod {
+  NearFine = 0,
+  Mid = 1,
+  Coarse = 2,
+  FarCoarse = 3,
+}
+
+export function classifyWaterTileLod(
+  isLow: boolean,
+  inPrepassRange: boolean,
+  tileLevel: number,
+  nearDistSq: number,
+  isAllWet: boolean,
+  flatSurface: boolean,
+  isShoreCoarseEligible: boolean,
+  hasCoarseMesh: boolean,
+  hasFarCoarseMesh: boolean,
+): WaterTileLod {
+  if (
+    hasFarCoarseMesh &&
+    (isLow
+      ? (isAllWet &&
+          (tileLevel >= LOW_FAR_COARSE_MIN_LEVEL || nearDistSq >= LOW_FAR_COARSE_DIST_SQ)) ||
+        (flatSurface &&
+          (tileLevel >= COARSE_WATER_SHORELINE_MIN_LEVEL ||
+            nearDistSq >= LOW_SHORELINE_FAR_COARSE_DIST_SQ))
+      : !inPrepassRange && (isAllWet || flatSurface))
+  ) {
+    return WaterTileLod.FarCoarse;
+  }
+  if (
+    hasCoarseMesh &&
+    (isLow
+      ? (isAllWet &&
+          (tileLevel >= LOW_OPEN_COARSE_MIN_LEVEL || nearDistSq >= LOW_OPEN_COARSE_DIST_SQ)) ||
+        ((tileLevel >= LOW_SHORELINE_COARSE_MIN_LEVEL ||
+          nearDistSq >= LOW_SHORELINE_COARSE_DIST_SQ) &&
+          isShoreCoarseEligible)
+      : (isAllWet && (tileLevel >= COARSE_WATER_MIN_LEVEL || nearDistSq >= COARSE_WATER_DIST_SQ)) ||
+        ((tileLevel >= COARSE_WATER_SHORELINE_MIN_LEVEL ||
+          nearDistSq >= COARSE_WATER_SHORELINE_DIST_SQ) &&
+          isShoreCoarseEligible))
+  ) {
+    return WaterTileLod.Coarse;
+  }
+  if (
+    isLow
+      ? isAllWet || nearDistSq >= LOW_SHORELINE_MID_DIST_SQ
+      : nearDistSq >= PREPASS_MID_WATER_DIST_SQ
+  ) {
+    return WaterTileLod.Mid;
+  }
+  return WaterTileLod.NearFine;
+}
+
+export function createWaterIndexBuffer(
+  device: GPUDevice,
+  label: string,
+  indices: Uint16Array,
+  usage = 0x0018,
+): { buffer: GPUBuffer; count: number } {
+  const byteLength = Math.ceil(indices.byteLength / 4) * 4;
+  const buffer = device.createBuffer({ label, size: byteLength, usage });
+  device.queue.writeBuffer(buffer, 0, indices);
+  return { buffer, count: indices.length };
+}
+
+export function appendWaterInstanceSlice(
+  out: Float32Array,
+  dstIndex: number,
+  src: Float32Array,
+  count: number,
+  floatsPerInstance: number,
+): number {
+  if (count <= 0) return dstIndex;
+  out.set(src.subarray(0, count * floatsPerInstance), dstIndex * floatsPerInstance);
+  return dstIndex + count;
+}
+
 export function drawWaterLitMesh(
   pass: GPURenderPassEncoder,
   indexBuffer: GPUBuffer,
@@ -69,35 +166,50 @@ export function drawWaterLitMesh(
   midCount: number,
   midLitCount: number,
   coarseCount: number,
+  farCoarseIndexBuffer: GPUBuffer | null = null,
+  farCoarseIndexCount = 0,
+  farCoarseCount = 0,
 ): void {
   const fineCount = nearCount + midCount + midLitCount;
-  if (fineCount > 0) {
-    if (prepassMidIndexBuffer && (midCount > 0 || midLitCount > 0)) {
-      if (nearCount > 0) {
-        pass.setIndexBuffer(indexBuffer, 'uint16');
-        pass.drawIndexed(indexCount, nearCount, 0, 0, 0);
-      }
-      if (midCount > 0) {
+  if (prepassMidIndexBuffer && (midCount > 0 || midLitCount > 0)) {
+    if (nearCount > 0) {
+      pass.setIndexBuffer(indexBuffer, 'uint16');
+      pass.drawIndexed(indexCount, nearCount, 0, 0, 0);
+    }
+    if (midCount > 0) {
+      pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
+      pass.drawIndexed(prepassMidIndexCount, midCount, 0, 0, nearCount);
+    }
+    const totalCoarse = midLitCount + coarseCount;
+    if (midLitCount > 0) {
+      if (coarseIndexBuffer) {
+        pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
+        pass.drawIndexed(coarseIndexCount, totalCoarse, 0, 0, nearCount + midCount);
+      } else {
         pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
-        pass.drawIndexed(prepassMidIndexCount, midCount, 0, 0, nearCount);
-      }
-      if (midLitCount > 0) {
-        if (coarseIndexBuffer) {
+        pass.drawIndexed(prepassMidIndexCount, midLitCount, 0, 0, nearCount + midCount);
+        if (coarseCount > 0 && coarseIndexBuffer) {
           pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
-          pass.drawIndexed(coarseIndexCount, midLitCount, 0, 0, nearCount + midCount);
-        } else {
-          pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
-          pass.drawIndexed(prepassMidIndexCount, midLitCount, 0, 0, nearCount + midCount);
+          pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
         }
       }
-    } else {
+    } else if (coarseCount > 0 && coarseIndexBuffer) {
+      pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
+      pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
+    }
+  } else {
+    if (fineCount > 0) {
       pass.setIndexBuffer(indexBuffer, 'uint16');
       pass.drawIndexed(indexCount, fineCount, 0, 0, 0);
     }
+    if (coarseCount > 0 && coarseIndexBuffer) {
+      pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
+      pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
+    }
   }
-  if (coarseCount > 0 && coarseIndexBuffer) {
-    pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
-    pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
+  if (farCoarseCount > 0 && farCoarseIndexBuffer) {
+    pass.setIndexBuffer(farCoarseIndexBuffer, 'uint16');
+    pass.drawIndexed(farCoarseIndexCount, farCoarseCount, 0, 0, fineCount + coarseCount);
   }
 }
 
