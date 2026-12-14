@@ -351,6 +351,36 @@ export function unlockAudioContextOnGesture(
   };
 }
 
+/**
+ * Attaches passive gesture unlock listeners that run `onSyncUnlock` inside the user gesture
+ * (passing `deferWorklet = true` when `AudioWorkletNode` is supported on a DOM event) and
+ * schedules `onDeferredWorklet` through `runAudioPostUnlock` (`#6281`).
+ */
+export function attachDeferredAudioGestureUnlock(
+  target: AudioUnlockEventTarget | null | undefined,
+  onSyncUnlock: (deferWorklet: boolean) => void,
+  onDeferredWorklet: () => void,
+  isDisposed: () => boolean,
+): AudioGestureRetryHandle {
+  return unlockAudioContextOnGesture(
+    (ev) => {
+      if (isDisposed()) return;
+      const deferWorklet = Boolean(ev && typeof AudioWorkletNode === 'function');
+      onSyncUnlock(deferWorklet);
+      if (deferWorklet) {
+        runAudioPostUnlock(
+          ev,
+          () => {
+            if (!isDisposed()) onDeferredWorklet();
+          },
+          { isDisposed },
+        );
+      }
+    },
+    { target: target ?? null },
+  );
+}
+
 export function createAudioGestureUnlock(where: string, enabled = true): AudioGestureUnlock {
   let disposed = false;
   let unlocked: UnlockedAudioGesture | null = null;

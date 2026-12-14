@@ -11,7 +11,7 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from './a11y-bridge.ts';
-import type { AudioGestureUnlock } from './gesture-unlock.ts';
+import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
 import {
   claimBeaconDeployMoment,
   claimBuilderAlloyDiscoveryMoment,
@@ -489,16 +489,27 @@ export function attachAudioStings(
           releaseAudio();
           return;
         }
-        const a11y = a11ySub.get();
-        const muteFactor = muteSub.get() ? 0 : 1;
-        player = audioMod.createStingPlayer(audioCtx, {
-          seed: app.spec?.seed ?? 0x9e37_79b9,
-          initialParams: {
-            uiGain: STING_UI_BASE_GAIN * a11y.uiGain * muteFactor,
-            musicGain: STING_MUSIC_BASE_GAIN * a11y.effectsGain * muteFactor,
-            mono: a11y.monoAudio,
-          },
-        });
+        const startPlayer = () => {
+          if (disposed || !audioMod) {
+            releaseAudio();
+            return;
+          }
+          const a11y = a11ySub.get();
+          const muteFactor = muteSub.get() ? 0 : 1;
+          player = audioMod.createStingPlayer(audioCtx, {
+            seed: app.spec?.seed ?? 0x9e37_79b9,
+            initialParams: {
+              uiGain: STING_UI_BASE_GAIN * a11y.uiGain * muteFactor,
+              musicGain: STING_MUSIC_BASE_GAIN * a11y.effectsGain * muteFactor,
+              mono: a11y.monoAudio,
+            },
+          });
+        };
+        if (typeof AudioWorkletNode === 'function') {
+          enqueueAudioPostUnlock(startPlayer, { isDisposed: () => disposed });
+        } else {
+          startPlayer();
+        }
       })
       .catch((err: unknown) => {
         safeObsError(err, 'flag.audio-stings');

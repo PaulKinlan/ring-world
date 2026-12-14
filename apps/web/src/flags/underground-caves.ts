@@ -29,6 +29,61 @@ interface PendingRenderPort {
 
 const pendingPorts: PendingRenderPort[] = [];
 
+function hasFlagToken(flags: readonly string[] | undefined, token: string): boolean {
+  return Array.isArray(flags) && flags.includes(token);
+}
+
+function searchHasFlagToken(search: string, token: string): boolean {
+  if (!search) return false;
+  return new URLSearchParams(search)
+    .getAll('flags')
+    .some((v) => v.split(',').some((t) => t.trim() === token));
+}
+
+/**
+ * True when `audio-soundscape` (`defaultEnabled: true`) is active for `app`, avoiding a duplicate
+ * `AudioContext` on bare `/` where `audio-soundscape` is absent from `?flags=` (`#6281`).
+ */
+export function hasAudioSoundscapeActive(
+  app: Pick<App, 'flags' | 'address'> | null | undefined,
+  opts?: { readonly search?: string; readonly docAttr?: string | null },
+): boolean {
+  if (
+    hasFlagToken(app?.flags, 'audio-soundscape') ||
+    hasFlagToken(app?.address?.flags, 'audio-soundscape')
+  ) {
+    return true;
+  }
+  const docAttr =
+    opts && Object.hasOwn(opts, 'docAttr')
+      ? opts.docAttr
+      : typeof document !== 'undefined'
+        ? document.documentElement?.getAttribute?.('data-arcward-audio-soundscape')
+        : null;
+  if (docAttr === 'on') return true;
+
+  const search =
+    opts && Object.hasOwn(opts, 'search')
+      ? (opts.search ?? '')
+      : typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+  if (searchHasFlagToken(search, 'audio-soundscape')) return true;
+
+  const disabled =
+    hasFlagToken(app?.flags, 'no-audio-soundscape') ||
+    hasFlagToken(app?.flags, '-audio-soundscape') ||
+    hasFlagToken(app?.address?.flags, 'no-audio-soundscape') ||
+    hasFlagToken(app?.address?.flags, '-audio-soundscape') ||
+    searchHasFlagToken(search, 'no-audio-soundscape') ||
+    searchHasFlagToken(search, '-audio-soundscape');
+  if (disabled) return false;
+
+  // Full game boots populate `app.flags` with default core flags (e.g. `ui-onboarding-and-privacy`)
+  // and activate `defaultEnabled: true` flags like `audio-soundscape` unless opted out.
+  return hasFlagToken(app?.flags, 'ui-onboarding-and-privacy');
+}
+
 function closePortQuietly(port: MessagePort): void {
   try {
     port.close();
@@ -95,12 +150,8 @@ const flag: FeatureFlag = {
       return undefined;
     }
 
-    // If `?flags=audio-soundscape` is already enabled, avoid spinning up a second AudioContext.
-    const soundscapeAlreadyActive =
-      typeof window.location?.search === 'string' &&
-      new URLSearchParams(window.location.search)
-        .getAll('flags')
-        .some((v) => v.split(',').some((t) => t.trim() === 'audio-soundscape'));
+    // Avoid spinning up a second AudioContext when `audio-soundscape` is already active (#6281).
+    const soundscapeAlreadyActive = hasAudioSoundscapeActive(app);
 
     let stopped = false;
     let teardown: (() => void) | undefined;
