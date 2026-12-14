@@ -132,17 +132,15 @@ const AXIAL_LAMP_WALL_IRRADIANCE_W_M2 = 1_000;
 const MIRROR_45_MAX_TILT_RAD = Math.PI / 4;
 
 /**
- * Sources of a closed cylinder of radius `radiusM` whose circumferential strip count is `bands`.
- * The same rule as `cylinderSourcesFor` in `@arcward/ringspec`, which builds a generated
- * `?ends=caps` spec's sources; kept here so the page's boot chunk does not pull in ringspec, and
- * held equal by `oneill.test.ts`. With window strips (`bands >= 2`) the star enters through them, redirected by 45 degree mirrors;
+ * Sources of a closed cylinder of radius `radiusM` whose circumferential strip count is `bands`:
+ * with window strips (`bands >= 2`) the star enters through them, redirected by 45 degree mirrors;
  * continuous land (`bands < 2`) has no window to admit the star, so it is lit by one axial lamp.
  * `axialLineIrradiance` gives `powerWPerM / (2 pi R)` at the wall, so `powerWPerM = E * 2 pi R`
  * for a full-output wall irradiance `E`. A lamp built from several axial strips is one line
  * source of the combined power, because the model has no circumferential structure to a lamp.
  * Strip counts follow `windowBandPairCount`: an odd `bands` n means n pairs, 2n strips.
  */
-export function cylinderSourcesFor(
+function cylinderSourcesFor(
   radiusM: number,
   clock: CylinderDayClock,
   bands: number,

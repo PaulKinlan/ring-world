@@ -47,7 +47,6 @@ import {
   TINT_JITTER,
   TWO_PI,
 } from './constants.ts';
-import { cylinderGeneratorFor, cylinderLightSourcesFor } from './cylinder.ts';
 import {
   clampTo,
   inRange,
@@ -244,11 +243,7 @@ export function ringSpecFromSeed(
   if (ownEnds !== undefined) corrected.ends = ends;
   const bands = ownBands !== undefined ? normaliseBands(ownBands) : DEFAULT_RING_BANDS;
   if (ownBands !== undefined) corrected.bands = bands;
-  // A closed cylinder without a generator override gets the cylinder generator its strips need, so
-  // a shared `?ends=caps&bands=6` link builds the same kind of world the presets do.
-  let generator: WorldGeneratorId = isCylinder
-    ? cylinderGeneratorFor(bands)
-    : DEFAULT_WORLD_GENERATOR;
+  let generator: WorldGeneratorId = DEFAULT_WORLD_GENERATOR;
   if (ownGenerator !== undefined) {
     const trimmed = typeof ownGenerator === 'string' ? ownGenerator.trim().toLowerCase() : '';
     generator =
@@ -376,9 +371,7 @@ export function ringSpecFromSeed(
   // Light scheme (02).
   const opts = lightOptions(rc);
   const drawnOpt = weighted(opts, (l) => l.weight, unit(seed, 'light'));
-  // A closed cylinder's day is its mirror or lamp cycle, not its spin (design 36): without a light
-  // override it takes the class's built light where the class offers one.
-  let opt = isCylinder ? (opts.find((l) => l.kind === 'artificial') ?? drawnOpt) : drawnOpt;
+  let opt = drawnOpt;
   if (ownLight !== undefined) {
     opt = opts.find((l) => l.kind === ownLight) ?? likeliestOption(opts);
     corrected.light = opt.kind;
@@ -505,7 +498,6 @@ export function ringSpecFromSeed(
   if (ends !== DEFAULT_RING_ENDS) spec.ends = ends;
   if (bands !== DEFAULT_RING_BANDS) spec.bands = bands;
   if (generator !== DEFAULT_WORLD_GENERATOR) spec.generator = generator;
-  if (isCylinder) spec.lightSources = cylinderLightSourcesFor(spec);
   return { spec, corrected: canonicalOverrides(corrected) };
 }
 
