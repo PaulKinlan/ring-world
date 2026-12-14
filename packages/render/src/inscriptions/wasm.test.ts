@@ -27,13 +27,19 @@ import {
 } from './wasm.ts';
 
 const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'wasm', 'atlas-kernel.wasm');
+const watPath = join(dirname(fileURLToPath(import.meta.url)), 'wasm', 'atlas-kernel.wat');
 
 describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
   afterEach(() => {
     setForceAtlasWasmFallback(false);
   });
 
-  it('keeps binary strictly <= 4,096 B, zero external imports, synchronous instantiation, and byte-exact bytes.ts', () => {
+  it('keeps binary strictly <= 4,096 B, Fixed-Width v128 SIMD only, zero external imports, and byte-exact bytes.ts', () => {
+    const watCode = readFileSync(watPath, 'utf8');
+    expect(watCode).toContain('f32x4.');
+    expect(watCode).toContain('i8x16.narrow_i16x8_u');
+    expect(watCode).not.toContain('relaxed_');
+
     const fileBytes = new Uint8Array(readFileSync(wasmPath));
     expect(fileBytes.byteLength).toBeLessThanOrEqual(4096);
     expect(WebAssembly.validate(fileBytes)).toBe(true);
@@ -87,6 +93,18 @@ describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
         ];
       } else if (i === 2) {
         strokes = [{ kind: 'arc', cx: 0.5, cy: 0.5, r: 0.22, startRad: 4.9, endRad: 1.4 }];
+      } else if (i === 3) {
+        // Off-cell strokes (completely outside [0, 1] AABB) + edge-clipping partial arc (#6115).
+        strokes = [
+          { kind: 'dot', cx: -0.4, cy: 0.5, r: 0.05 },
+          { kind: 'dot', cx: 1.4, cy: 1.4, r: 0.05 },
+          { kind: 'line', x1: -0.5, y1: -0.5, x2: -0.2, y2: -0.2 },
+          { kind: 'arc', cx: 1.5, cy: 0.5, r: 0.2, startRad: 0, endRad: 2.0 },
+          { kind: 'arc', cx: 0.04, cy: 0.96, r: 0.22, startRad: -0.8, endRad: 0.9 },
+        ];
+      } else if (i === 4) {
+        // Completely off-cell glyph only: AABB must reject all strokes cleanly leaving 0s.
+        strokes = [{ kind: 'dot', cx: 1.6, cy: -0.3, r: 0.06 }];
       }
       edgeGlyphs[cid] = { concept: cid, strokes };
     }
