@@ -89,6 +89,9 @@ Anything not listed still comes from the name.
 | `g` | Gravity in g |
 | `ocean` | Ocean fraction, 0 to 1 |
 | `star` | `yellow`, `orange`, `red`, `white`, `binary` |
+| `ends` | `rim` (default, omitted) or `caps` (closed cylinder) |
+| `bands` | `1` (default, omitted) or even `2`..`12` alternating land/window strips |
+| `generator` | `ring-v1` (default, omitted), `oneill-habitat-v1`, `oneill-banded-v1`, `topopolis-v1`, or another generator id |
 
 Impossible combinations (shadow squares on a small ring) are corrected to the nearest
 valid one, and the address bar updates to show what was actually built.
