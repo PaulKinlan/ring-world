@@ -81,6 +81,14 @@ function ringMatchesQuery(
   return ring.items.some((item) => itemMatches(item, filter, queryLower));
 }
 
+const CLEAN_VIEW_CSS = `
+html.aw-clean .aw-eh-host,
+body.aw-clean .aw-eh-host,
+.aw-clean .aw-eh-host {
+  display: none !important;
+}
+`;
+
 export function mountExplorationHistoryPanel(
   opts: ExplorationHistoryPanelOptions,
 ): ExplorationHistoryPanel {
@@ -90,7 +98,7 @@ export function mountExplorationHistoryPanel(
   host.setAttribute('data-aw-eh', 'host');
 
   const styleEl = doc.createElement('style');
-  styleEl.textContent = EXPLORATION_HISTORY_CSS;
+  styleEl.textContent = `${EXPLORATION_HISTORY_CSS}\n${CLEAN_VIEW_CSS}`;
   host.appendChild(styleEl);
 
   let triggerBtn: HTMLButtonElement | null = null;

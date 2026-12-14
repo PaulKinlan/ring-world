@@ -1,6 +1,8 @@
 // Live core-shell wrapper connecting Exploration History (#5983, #6111) to App state,
 // `onRingChange` refresh, lazy generator & photo loading, and safe SPA/full travel confirmation.
+import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { JOURNAL_GENERATOR_LABELS } from '../expedition-journal/model.ts';
 import { attachExplorationHistory, type ExplorationHistoryController } from './boot.ts';
 import {
   buildCanonicalHistoryLink,
@@ -30,21 +32,17 @@ export function attachExplorationHistoryShell(
     return () => undefined;
   }
 
-  let generatorsPromise: Promise<ReadonlySet<string>> | null = null;
-  const loadKnownGenerators = (): Promise<ReadonlySet<string>> => {
-    if (!generatorsPromise) {
-      generatorsPromise = import('@arcward/worldgen')
-        .then(({ listWorldGenerators }) => new Set(listWorldGenerators().map((g) => g.id)))
-        .catch(() => new Set<string>());
-    }
-    return generatorsPromise;
+  const getKnownGenerators = (): ReadonlySet<string> => {
+    const known = new Set(Object.keys(JOURNAL_GENERATOR_LABELS));
+    const activeGen = app.spec?.generator?.trim().toLowerCase();
+    if (activeGen) known.add(activeGen);
+    return known;
   };
 
   let ctrl: ExplorationHistoryController | null = null;
-  const getCurrentSession = async (): Promise<ExplorationRawSnapshot['currentSession']> => {
+  const getCurrentSession = (): ExplorationRawSnapshot['currentSession'] => {
     const spec = app.spec;
     if (!spec) return null;
-    const { ringKey } = await import('@arcward/ringspec');
     const rk = ringKey(spec);
     const ringSlug = slugifyRingName(spec.name || 'amber-hollow');
     const context = app.address?.shared ? 'shared' : 'private';
@@ -78,7 +76,7 @@ export function attachExplorationHistoryShell(
     doc,
     win: win ?? null,
     showTrigger: opts.showTrigger,
-    knownGenerators: loadKnownGenerators,
+    knownGenerators: getKnownGenerators,
     getCurrentSession,
     onRingChange: subscribeRingChange,
     photoLoader: (photo) => loadDayPostcardObjectUrl(photo.key),
