@@ -269,9 +269,14 @@ describe('headers on every response', () => {
       expect(res.headers.get('vary'), staticPath).toBeNull();
     }
 
-    for (const docPath of ['/', '/r/amber-hollow', '/w/kestrel']) {
-      const res = await w.fetch(docPath);
-      await res.arrayBuffer();
+    const documents = await Promise.all(
+      ['/', '/r/amber-hollow', '/w/kestrel'].map(async (docPath) => {
+        const res = await w.fetch(docPath);
+        await res.arrayBuffer();
+        return { docPath, res };
+      }),
+    );
+    for (const { docPath, res } of documents) {
       expect(res.status, docPath).toBe(200);
       if (docPath.startsWith('/w/')) {
         expect(res.headers.get('cache-control'), docPath).toBe('private, no-store, no-transform');
