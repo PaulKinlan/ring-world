@@ -171,6 +171,14 @@ const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
 
+const TERRAIN_CANOPY_BUMP_ANCHOR = '  let bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));';
+const TERRAIN_CANOPY_BUMP_HOOKED = [
+  '  var bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));',
+  '  if (TER_LOW_QUALITY) {',
+  '    bumpFade = sm_f(1.0 - smoothstep(700.0, 1200.0, d));',
+  '  }',
+].join('\n');
+
 const TERRAIN_FS_ENTRY_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_FS_M1_ANCHOR = '@fragment\nfn fsM1(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_FS_SURFACES_FAR_ANCHOR =
@@ -288,13 +296,21 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_SURFACES_FAR_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
+  const baseMaterialWgsl = terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP);
+  if (!baseMaterialWgsl.includes(TERRAIN_CANOPY_BUMP_ANCHOR)) {
+    throw new Error('terrain-material.wgsl canopy bump anchor not found');
+  }
+  const hookedMaterialWgsl = baseMaterialWgsl.replace(
+    TERRAIN_CANOPY_BUMP_ANCHOR,
+    TERRAIN_CANOPY_BUMP_HOOKED,
+  );
   let composed = composeWgsl(
     FRAME_UNIFORMS_WGSL,
     SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useShaderF16),
-    terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP),
+    hookedMaterialWgsl,
     TERRAIN_SURFACE_HELPERS_WGSL,
     hooked,
     hookedM1Fs,
