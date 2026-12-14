@@ -348,16 +348,16 @@ fn computeImpostorAtlasUvFromParams(
   azNorm: f32,
   elevT: f32,
 ) -> vec2<f32> {
-  // Smooth IGN dither across adjacent 45-deg azimuth slices in [0.2, 0.8] around the midpoint
-  // seam while keeping [0..0.2] and [0.8..1.0] solid with zero dither noise.
+  // Smooth IGN dither across adjacent 45-deg azimuth slices in [0.42, 0.58] around the midpoint
+  // seam while keeping [0..0.42] and [0.58..1.0] solid with zero distant crown stippling.
   let azScaled = fract(azNorm) * IMPOSTOR_AZIMUTHS;
   let azBase = floor(azScaled);
   let azFrac = azScaled - azBase;
   var azSlot = azBase;
-  if (azFrac >= 0.8) {
+  if (azFrac >= 0.58) {
     azSlot = azBase + 1.0;
-  } else if (azFrac > 0.2) {
-    let azT = smoothstep(0.2, 0.8, azFrac);
+  } else if (azFrac > 0.42) {
+    let azT = smoothstep(0.42, 0.58, azFrac);
     let azNoise = treeDitherNoise(clipXY + vec2<f32>(43.0, 11.0));
     azSlot = azBase + select(0.0, 1.0, azNoise < azT);
   }

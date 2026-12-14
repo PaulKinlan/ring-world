@@ -166,10 +166,11 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     expect(altitudeBandFactor(FLY_ALTITUDE_START_M)).toBe(0);
     expect(altitudeBandFactor(FLY_ALTITUDE_FULL_M)).toBe(1);
     expect(altitudeBandFactor(1200)).toBe(1);
-    // Smoothstep C1 takeoff: gentle onset just above 25 m AGL, 0.5 at exact midpoint.
-    expect(altitudeBandFactor(40)).toBeLessThan(0.05);
+    // Sub-linear sqrt(t) aerial extension ramps up mid-altitude Band 1 support smoothly with advanceSmoothedAglM.
+    expect(altitudeBandFactor(40)).toBeGreaterThan(0.2);
+    expect(altitudeBandFactor(40)).toBeLessThan(0.3);
     expect(altitudeBandFactor((FLY_ALTITUDE_START_M + FLY_ALTITUDE_FULL_M) * 0.5)).toBeCloseTo(
-      0.5,
+      Math.SQRT1_2,
       6,
     );
 
