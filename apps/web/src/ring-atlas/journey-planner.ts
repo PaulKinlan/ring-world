@@ -17,10 +17,12 @@ import {
 import { MAX_TOTAL_PLAN_SAMPLES } from './journey-legs.ts';
 import { buildJourneyOption } from './journey-option.ts';
 import type {
+  JourneyEnvironmentAdapter,
   JourneyOption,
   JourneyPlaceCandidate,
   JourneyPlanInput,
   JourneyPlanResult,
+  JourneyTerrainWaterSample,
   JourneyVehicleMode,
 } from './journey-types.ts';
 import { isAtlasCoordinateOnWindowStrip, sanitizeRingSlug } from './types.ts';
@@ -37,6 +39,27 @@ export { MAX_SAFE_SAMPLE_GAP_M, MAX_TOTAL_PLAN_SAMPLES } from './journey-legs.ts
 const MAX_SCENIC_STOPS = 2;
 const MAX_DETOUR_RATIO = 2.25;
 const FAR_FAST_TRAVEL_M = 500_000;
+const LONG_HAUL_DIRECT_BUDGET = 6;
+const LONG_HAUL_SCENIC_BUDGET = 12;
+
+/** Scopes a terrain/water memo to a single `planJourney` call so repeated endpoints share probes with zero cross-ring state. */
+function withPerPlanTerrainMemo(env: JourneyEnvironmentAdapter): JourneyEnvironmentAdapter {
+  const cache = new Map<string, JourneyTerrainWaterSample>();
+  return {
+    weatherAvailable: env.weatherAvailable,
+    forecastHorizonS: env.forecastHorizonS,
+    sampleTerrainAndWater(pos) {
+      const key = `${pos.ts0}:${pos.s}:${pos.u}`;
+      const hit = cache.get(key);
+      if (hit) return hit;
+      const sample = env.sampleTerrainAndWater(pos);
+      cache.set(key, sample);
+      return sample;
+    },
+    sampleLight: env.sampleLight,
+    sampleWeather: env.sampleWeather,
+  };
+}
 
 function pickScenicStops(
   spec: RingSpec,
@@ -164,8 +187,9 @@ export function planJourney(input: JourneyPlanInput): JourneyPlanResult {
         : (unlocked[unlocked.length - 1] ?? null);
   }
 
-  const env =
+  const rawEnv =
     input.env ?? createDefaultJourneyEnvironment(input.spec, input.flags ?? address.flags);
+  const env = withPerPlanTerrainMemo(rawEnv);
   const originPos = safePos(input.originPos, circ, widthM);
   const destPos = safePos(input.destination.pos, circ, widthM);
   const destination: JourneyPlaceCandidate = {
@@ -174,7 +198,8 @@ export function planJourney(input: JourneyPlanInput): JourneyPlanResult {
     addressUrl: input.destination.addressUrl || buildWaypointShareUrl(input.spec, address, destPos),
   };
 
-  const includeHeroNearby = horizontalDistM(originPos, destPos, circ) <= 100_000;
+  const directDist = horizontalDistM(originPos, destPos, circ);
+  const includeHeroNearby = directDist <= 100_000;
   const candidates = buildJourneyCandidates({
     spec: input.spec,
     address,
@@ -189,8 +214,15 @@ export function planJourney(input: JourneyPlanInput): JourneyPlanResult {
 
   const scenicPick = pickScenicStops(input.spec, originPos, destination, candidates, selectedMode);
   const hasScenic = scenicPick.stops.length > 0;
-  const directBudget = hasScenic ? 20 : MAX_TOTAL_PLAN_SAMPLES;
-  const scenicBudget = MAX_TOTAL_PLAN_SAMPLES - directBudget;
+  // Long-haul routes (> 500 km) already exceed MAX_SAFE_SAMPLE_GAP_M = 250 m at MIN_LEG_SAMPLES = 5,
+  // so capping per-leg probes avoids dozens of cold billion-meter-apart province carves.
+  const isLongHaul = directDist > FAR_FAST_TRAVEL_M;
+  const directBudget = isLongHaul
+    ? LONG_HAUL_DIRECT_BUDGET
+    : hasScenic
+      ? 20
+      : MAX_TOTAL_PLAN_SAMPLES;
+  const scenicBudget = isLongHaul ? LONG_HAUL_SCENIC_BUDGET : MAX_TOTAL_PLAN_SAMPLES - directBudget;
 
   const direct = buildJourneyOption({
     id: 'direct',
