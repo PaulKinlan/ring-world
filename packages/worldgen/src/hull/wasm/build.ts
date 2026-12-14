@@ -37,7 +37,7 @@ function resolveWat2Wasm(): string | null {
   return null;
 }
 
-function assertKernelBudget(bytes: Uint8Array): void {
+function assertKernelBudget(bytes: Uint8Array<ArrayBuffer>): void {
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${MODULE_NAME}.wasm failed WebAssembly.validate`);
   }
@@ -55,7 +55,7 @@ function assertKernelBudget(bytes: Uint8Array): void {
   }
 }
 
-function compileWat(wat2wasm: string, outPath: string): Uint8Array {
+function compileWat(wat2wasm: string, outPath: string): Uint8Array<ArrayBuffer> {
   const watPath = join(wasmDir, `${MODULE_NAME}.wat`);
   execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
   const bytes = new Uint8Array(readFileSync(outPath));
