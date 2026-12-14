@@ -2355,4 +2355,163 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('specializes low-tier & far-tier 4-LOD meshes (including stride-8 8x8) and low/distance WGSL fast paths (#6177)', async () => {
+    for (const src of [WATER_SHADER_WGSL, WATER_SHADER_F16_WGSL]) {
+      expect(src).toContain('let speed = select(0.0, sqrt(flowSq), flowSq > 1e-8);');
+      expect(src).toContain(
+        'let crestMask = select(wf16(0.0), wf16(smoothstep(0.55, 1.0, crest)), hasWave);',
+      );
+      expect(src).toContain('if (!isHero) {');
+      expect(src).toContain('if (flyFactor > 0.001 && distM < 2200.0) {');
+      expect(src).toContain('let microCutoff = select(72.0, 110.0, isHero);');
+      expect(src).toContain('if (optDepth * minAbs < 5.6) {');
+      expect(src).toContain('if (distM < select(320.0, 1200.0, isHero)) {');
+      expect(src).toContain('if (isHero && distM < 450.0) {');
+      expect(src).toContain('if (isHero || distM < 110.0) {');
+      expect(src).toContain('if (isHero && flyFactor > 0.001) {');
+    }
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x02 });
+    try {
+      let instanceBufRef: GPUBuffer | null = null;
+      let latestInstances = new Float32Array(0);
+      const drawCalls: Array<{ indexCount: number; instanceCount: number; firstInstance: number }> =
+        [];
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(
+            (
+              indexCount: number,
+              instanceCount = 1,
+              _firstIndex = 0,
+              _baseVertex = 0,
+              firstInstance = 0,
+            ) => {
+              drawCalls.push({ indexCount, instanceCount, firstInstance });
+            },
+          ),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+      const device = {
+        limits: { maxTextureArrayLayers: 32 },
+        features: new Set<string>(),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: vi.fn(() => ({}) as GPUTextureView),
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn((desc: GPUBufferDescriptor) => {
+          const buf = { destroy: vi.fn() } as unknown as GPUBuffer;
+          if (desc.label === 'water.instances') instanceBufRef = buf;
+          return buf;
+        }),
+        queue: {
+          writeBuffer: vi.fn(
+            (
+              buf: unknown,
+              _off: number,
+              src: ArrayBufferView | ArrayBuffer,
+              byteOffset = 0,
+              byteLength?: number,
+            ) => {
+              if (buf === instanceBufRef && src instanceof ArrayBuffer) {
+                latestInstances = new Float32Array(
+                  src.slice(
+                    byteOffset,
+                    byteLength !== undefined ? byteOffset + byteLength : undefined,
+                  ),
+                );
+              }
+            },
+          ),
+          writeTexture: vi.fn(),
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ initialQuality: 'low', cacheCapacity: 16 });
+      await pass.init(device, ring);
+      pass.setUnderwaterDepth(0);
+
+      // Low-tier scene with:
+      // - ts=0 river-bend (< 128 m mixed) -> 65x65 (26,112 indices)
+      // - ts=2 glow-marsh (128 m mixed, >= 128 m) -> 32x32 (6,912 indices, vertexStepM = 2)
+      // - ts=1 stormy-sea (64 m open, >= 64 m) -> 16x16 (1,920 indices)
+      // - ts=15 stormy-sea (960 m open, >= 700 m) -> 8x8 farCoarse (576 indices)
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 2, tu: 0 }, 'glow-marsh'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 1, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 15, tu: 0 }, 'stormy-sea'),
+      );
+
+      const ctx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1367,
+        height: 854,
+        quality: 'low' as const,
+        timeS: 1,
+        frameSeq: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 12 },
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+      pass.encode(ctx);
+      expect(drawCalls).toEqual([
+        { indexCount: 26112, instanceCount: 1, firstInstance: 0 },
+        { indexCount: 6912, instanceCount: 1, firstInstance: 1 },
+        { indexCount: 1920, instanceCount: 1, firstInstance: 2 },
+        { indexCount: 576, instanceCount: 1, firstInstance: 3 },
+      ]);
+      // Instance 1 is the >= 128 m mixed tile on 32x32 grid -> vertexStepM = 2 m.
+      expect(latestInstances[8 + 7]).toBe(2);
+      // Instance 3 is the >= 700 m open sea on 8x8 grid -> vertexStepM = 8 m.
+      expect(latestInstances[24 + 7]).toBe(8);
+
+      // Switching to high promotes ts=2 (128 m < 260 m) & ts=1 (64 m < 96 m) back to 65x65,
+      // ts=15 (960 m <= 1800 m) to 16x16, and > 1800 m open water (ts=32 -> 2048 m) to 8x8 farCoarse.
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 32, tu: 0 }, 'stormy-sea'),
+      );
+      drawCalls.length = 0;
+      pass.encode({ ...ctx, quality: 'high', frameSeq: 2 } as unknown as WaterFrameContext);
+      expect(drawCalls).toEqual([
+        { indexCount: 26112, instanceCount: 3, firstInstance: 0 },
+        { indexCount: 1920, instanceCount: 1, firstInstance: 3 },
+        { indexCount: 576, instanceCount: 1, firstInstance: 4 },
+      ]);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
