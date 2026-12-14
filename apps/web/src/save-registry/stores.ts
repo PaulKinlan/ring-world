@@ -226,6 +226,17 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     { perRing: true, maxRecordBytes: 64 * KIB },
   ),
   entry(
+    'device',
+    'shared-traces',
+    `${WEB}/shared-world/traces`,
+    'Expedition traces on this device: publishes waiting to be retried, traces you hid, and the trace you are following',
+    [
+      local('arcward:shared-traces:outbox:v1'),
+      local('arcward:shared-traces:hidden:v1'),
+      local('arcward:shared-traces:follow:v1'),
+    ],
+  ),
+  entry(
     'progress',
     'first-lap',
     `${WEB}/first-lap`,
