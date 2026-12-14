@@ -482,6 +482,38 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     }
   });
 
+  it('sends the ring proof through the real network worker on boot and ring change', async () => {
+    const proofs: (string | null)[] = [];
+    const bridge = createWorkerBridgeHost(async (_, init) => {
+      proofs.push(new Headers(init?.headers).get('x-arcward-ring-spec'));
+      return Response.json({ seq: proofs.length });
+    });
+    const client = createSharedEditsClient({
+      origin: ORIGIN,
+      ringKey: RING_KEY,
+      ringSpecHeader: 'first',
+      circumferenceM: CIRC_M,
+      sharedMode: true,
+      netHost: bridge.host,
+      pollIntervalMs: 0,
+    });
+    try {
+      for (const entityId of ['one', 'two']) {
+        if (entityId === 'two') client.setRing('another-ring', CIRC_M, true, undefined, 'second');
+        client.submitEdit({
+          kind: 'build',
+          action: 'place',
+          entityId,
+          payload: { pos: SAFE_POS, partKind: 'wall', material: 'timber', yawDeg: 0 },
+        });
+        await client.flushQueue();
+      }
+      expect(proofs).toEqual(['first', 'second']);
+    } finally {
+      client.stop();
+    }
+  });
+
   it('reconciles ownership and prunes pendingQueue across the dedicated network worker path on write and reload', async () => {
     const server = createSignedServerHarness();
     const jarA: CookieJar = { cookieHeader: null, lastSetCookie: null };

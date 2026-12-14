@@ -24,21 +24,39 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     ops.push({ ...JSON.parse(String(init.body)), authorId: 'alice', seq });
     return Response.json({ seq });
   };
-  const stores = [createMemoryBuildingStore(), createDiggingStore({ getOpfsRoot: null, indexedDB: null })] as const;
-  const spies = stores.flatMap(store => [vi.spyOn(store, 'load'), vi.spyOn(store, 'save')]);
+  const stores = [
+    createMemoryBuildingStore(),
+    createDiggingStore({ getOpfsRoot: null, indexedDB: null }),
+  ] as const;
+  const spies = stores.flatMap((store) => [vi.spyOn(store, 'load'), vi.spyOn(store, 'save')]);
   const stops: (() => void)[] = [];
   function join(authorId: string) {
     const app = { spec, readLiveView: () => view, readCurrentView: () => view } as unknown as App;
     const doc = document.implementation.createHTMLDocument();
-    const win = Object.assign(new EventTarget(), {location: {pathname: '/w/test'}}) as unknown as Window;
+    const win = Object.assign(new EventTarget(), {
+      location: { pathname: '/w/test' },
+    }) as unknown as Window;
     const opts = { doc, win, mountHud: false };
     const builds: number[] = [];
     const chunks: number[] = [];
-    const building = attachBuildingBridge(app, { ...opts, store: stores[0], onRenderSync: s => builds.push(s?.count ?? 0) });
-    const digging = attachDiggingBridge(app, { ...opts, store: stores[1], onRenderSync: s => chunks.push(s.upserts.length) });
+    const building = attachBuildingBridge(app, {
+      ...opts,
+      store: stores[0],
+      onRenderSync: (s) => builds.push(s?.count ?? 0),
+    });
+    const digging = attachDiggingBridge(app, {
+      ...opts,
+      store: stores[1],
+      onRenderSync: (s) => chunks.push(s.upserts.length),
+    });
     const edits = attachSharedEdits(app, { ...opts, authorId, fetchFn, pollIntervalMs: 0 });
-    stops.push(() => { edits.stop(); building.stop(); digging.stop(); });
-    const key = (code: string, shiftKey = false) => win.dispatchEvent(new KeyboardEvent('keydown', { code, shiftKey, cancelable: true }));
+    stops.push(() => {
+      edits.stop();
+      building.stop();
+      digging.stop();
+    });
+    const key = (code: string, shiftKey = false) =>
+      win.dispatchEvent(new KeyboardEvent('keydown', { code, shiftKey, cancelable: true }));
     return { key, building, digging, edits, builds, chunks };
   }
   try {
@@ -50,7 +68,7 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     a.key('KeyQ');
     expect(a.digging.getStats().editCount).toBe(1);
     await vi.waitFor(() => expect(a.edits.status().syncedCount).toBe(2));
-    expect(ops.map(op => op.action)).toEqual(['place', 'carve']);
+    expect(ops.map((op) => op.action)).toEqual(['place', 'carve']);
     for (const peer of [b, join('reloaded')]) {
       await peer.edits.client.syncNow();
       expect(peer.builds.at(-1)).toBe(1);

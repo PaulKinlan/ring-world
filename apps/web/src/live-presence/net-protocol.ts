@@ -71,6 +71,7 @@ export interface NetSharedWorldInitConfig {
 
 export interface NetSharedEditsInitConfig {
   readonly origin?: string;
+  readonly ringSpecHeader?: string;
   readonly ringKey?: string;
   readonly circumferenceM?: number;
   readonly ends?: 'rim' | 'caps';
@@ -184,6 +185,7 @@ export type NetWorkerInMessage =
   | { readonly type: 'se:stop'; readonly id: number }
   | {
       readonly type: 'se:setRing';
+      readonly ringSpecHeader?: string;
       readonly id: number;
       readonly ringKey: string;
       readonly circumferenceM: number;

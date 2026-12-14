@@ -363,6 +363,7 @@ export class SharedEditsClient {
     this.#unsubNetHost = host.subscribe((msg: NetWorkerOutMessage) => {
       if (this.#stopped) return;
       if (msg.type === 'se:status' && msg.id === this.#netClientId) {
+        if (msg.status.ringKey !== this.#ringKey) return;
         this.#syncOverlayFromWorker(msg.activeOps);
         syncAuthorOwnershipFromWorker(this.#ownership, msg.status.authorId);
         this.#rolledBackCount = msg.status.rolledBackCount;
@@ -371,6 +372,7 @@ export class SharedEditsClient {
         return;
       }
       if (msg.type === 'se:delta' && msg.id === this.#netClientId) {
+        if (msg.detail.ringKey !== this.#ringKey) return;
         this.#syncOverlayFromWorker(msg.activeOps);
         if (msg.detail.reason === 'confirmed' && msg.detail.op) {
           syncAuthorOwnershipFromWorker(this.#ownership, msg.detail.op.authorId);
@@ -395,6 +397,7 @@ export class SharedEditsClient {
       config: {
         origin: this.#origin,
         ringKey: this.#ringKey,
+        ringSpecHeader: this.#specHeaders.get(this.#ringKey),
         circumferenceM: this.#circumferenceM,
         ends: this.#ends,
         bands: this.#bands,
@@ -540,6 +543,7 @@ export class SharedEditsClient {
       this.#lastNotice = null;
       this.#netHost?.post({
         type: 'se:setRing',
+        ringSpecHeader: this.#specHeaders.get(this.#ringKey),
         id: this.#netClientId,
         ringKey: this.#ringKey,
         circumferenceM: this.#circumferenceM,
