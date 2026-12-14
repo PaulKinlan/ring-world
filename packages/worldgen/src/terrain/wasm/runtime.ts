@@ -76,7 +76,7 @@ interface TerrainKernelRuntime {
   readonly matHeights: Float32Array;
   readonly matWaterSurf: Float32Array;
   readonly matOut: Uint8Array;
-  lastCtx: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -162,7 +162,7 @@ function getRuntime(): TerrainKernelRuntime | null {
       matHeights: new Float32Array(buffer, 200704, TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
       matWaterSurf: new Float32Array(buffer, 218688, TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES),
       matOut: new Uint8Array(buffer, 235648, TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES),
-      lastCtx: null,
+      lastCtxRef: null,
     };
     return runtime;
   } catch {
@@ -180,8 +180,8 @@ const HEIGHT_COUNT = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
 const MATERIAL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
 
 function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
-  if (rt.lastCtx === ctx) return true;
-  rt.lastCtx = null;
+  if (rt.lastCtxRef?.deref() === ctx) return true;
+  rt.lastCtxRef = null;
   const styleCount = validateAndWriteRingTables(
     ctx,
     rt.octH0Builder,
@@ -193,7 +193,7 @@ function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
     rt.styleTerrace,
   );
   if (styleCount === 0) return false;
-  rt.lastCtx = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 
@@ -283,7 +283,7 @@ export function fillTileBaseHeightsWasm(
       LOCAL_OCTAVE_NORM,
     );
   } catch {
-    rt.lastCtx = null;
+    rt.lastCtxRef = null;
     return null;
   }
   return rt.outBaseH;

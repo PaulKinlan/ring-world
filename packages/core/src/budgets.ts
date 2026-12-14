@@ -108,3 +108,46 @@ export const GPU_PASS_BUDGETS_MS: Readonly<Record<QualityLevel, Readonly<GpuPass
     resolveAndPost: 0.6,
   },
 };
+
+/**
+ * GPU time of what only a closed O'Neill cylinder draws (`ends: 'caps'`, design 36), per tier, in
+ * milliseconds: the lines decision 2026-12-09-oneill-cylinder-first-version asks for before
+ * cylinders leave their flag. Provisional until measured on real GPUs; a cylinder that misses them
+ * stays behind its flag.
+ *
+ * - `endCapSky`: the analytic end-cap discs and their source lighting, a share of `sky`.
+ * - `windowStrips`: Option B window-strip cutouts in terrain, skirt and water, a share of `terrain`.
+ * - `effects`: every cylinder-only effect pass together (end-cap veil, mirror glint, city glow,
+ *   axial beams, habitat lights). They do not fit inside an existing group, so they are paid for
+ *   by `effectsFrom`: the laptop frame's spare 0.2 ms, and on the hero tier part of `clouds`,
+ *   since a cylinder's clouds span a few kilometres instead of a ring's whole sky.
+ */
+export interface CylinderGpuBudgetsMs {
+  endCapSky: number;
+  windowStrips: number;
+  effects: number;
+  /** Where `effects` comes from: frame headroom, or that much less for the named pass group. */
+  effectsFrom: 'headroom' | keyof GpuPassBudgetsMs;
+}
+
+export const CYLINDER_GPU_BUDGETS_MS: Readonly<
+  Record<QualityLevel, Readonly<CylinderGpuBudgetsMs>>
+> = {
+  laptop: { endCapSky: 0.15, windowStrips: 0.1, effects: 0.2, effectsFrom: 'headroom' },
+  hero: { endCapSky: 0.2, windowStrips: 0.15, effects: 0.4, effectsFrom: 'clouds' },
+};
+
+/**
+ * The per-pass GPU budgets of a closed cylinder's frame on one tier: the ring frame's groups, with
+ * `effectsFrom` reduced by the cylinder effects, plus those effects. Sums to no more than the
+ * tier's GPU frame budget, as `budgets.test.ts` checks.
+ */
+export function cylinderFrameGpuBudgetsMs(
+  tier: QualityLevel,
+): Readonly<GpuPassBudgetsMs & { cylinderEffects: number }> {
+  const base = GPU_PASS_BUDGETS_MS[tier];
+  const cyl = CYLINDER_GPU_BUDGETS_MS[tier];
+  const out = { ...base, cylinderEffects: cyl.effects };
+  if (cyl.effectsFrom !== 'headroom') out[cyl.effectsFrom] = base[cyl.effectsFrom] - cyl.effects;
+  return out;
+}

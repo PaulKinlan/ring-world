@@ -156,8 +156,9 @@ export interface WorldgenAcousticModule {
 export function createWorldgenAcousticQueries(
   worldgen: WorldgenAcousticModule,
   spec: RingSpec,
+  existingCtx?: RingContext,
 ): AcousticWorldQueries {
-  const ctx = worldgen.ringContext(spec);
+  const ctx = existingCtx && existingCtx.spec === spec ? existingCtx : worldgen.ringContext(spec);
   const water = worldgen.createWater(ctx);
   const climateScratch = worldgen.createClimateSample();
   return {

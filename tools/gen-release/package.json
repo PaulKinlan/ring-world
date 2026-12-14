@@ -1,0 +1,28 @@
+{
+  "name": "@arcward/tool-gen-release",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Golden links and the world generator release: snapshot, freeze and bump GEN_VERSION (07, 0008).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests",
+    "test:node": "vitest run --passWithNoTests",
+    "golden:update": "node src/cli.ts snapshot"
+  },
+  "dependencies": {
+    "@arcward/address": "workspace:*",
+    "@arcward/core": "workspace:*",
+    "@arcward/light": "workspace:*",
+    "@arcward/ringspec": "workspace:*",
+    "@arcward/rng": "workspace:*",
+    "@arcward/worldgen": "workspace:*"
+  }
+}
