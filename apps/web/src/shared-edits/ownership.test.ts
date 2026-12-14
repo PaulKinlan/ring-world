@@ -379,14 +379,17 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     expect(syncA.applied).toBe(3);
     expect(clientA2.status().authorId).toBe(playerA);
 
-    // Local undo after reload removes ONLY Player A's edits (newest first), never Player B's.
-    expect(clientA2.undoLastLocalOp()?.clientOpId).toBe('op-a2');
-    expect(clientA2.undoLastLocalOp()?.clientOpId).toBe('op-a1');
+    // Ownership identifies my edits, but gives no authority to undo them.
     expect(clientA2.undoLastLocalOp()).toBeNull();
-    expect(clientA2.activeOps().map((o) => o.clientOpId)).toEqual(['op-b1']);
+    const history = [
+      ['op-a1', playerA],
+      ['op-a2', playerA],
+      ['op-b1', playerB],
+    ];
+    expect(clientA2.activeOps().map((o) => [o.clientOpId, o.authorId])).toEqual(history);
     clientA2.stop();
 
-    // 4. Reload Player B (fresh client with Jar B) -> undoes ONLY Player B's edit.
+    // 4. Reload Player B (fresh client with Jar B) -> sees the same history.
     const clientB2 = createSharedEditsClient({
       origin: ORIGIN,
       ringKey: RING_KEY,
@@ -402,9 +405,8 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     clientB2.setPosition(SAFE_POS);
     await clientB2.syncNow();
     expect(clientB2.status().authorId).toBe(playerB);
-    expect(clientB2.undoLastLocalOp()?.clientOpId).toBe('op-b1');
     expect(clientB2.undoLastLocalOp()).toBeNull();
-    expect(clientB2.activeOps().map((o) => o.clientOpId)).toEqual(['op-a1', 'op-a2']);
+    expect(clientB2.activeOps().map((o) => [o.clientOpId, o.authorId])).toEqual(history);
     clientB2.stop();
 
     // 5. Anonymous & tampered jars get viewerAuthorId: null, mint no cookie, and cannot undo anyone's edit.
@@ -460,7 +462,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     await switcher.pullChunk(switcherChunk);
     expect(switcher.status().authorId).toBe(playerB);
     expect(switcher.activeOps().find((o) => o.clientOpId === 'op-a1')?.authorId).toBe(playerA);
-    expect(switcher.undoLastLocalOp()?.clientOpId).toBe('op-b1');
+    expect(switcher.activeOps().find((o) => o.clientOpId === 'op-b1')?.authorId).toBe(playerB);
     expect(switcher.undoLastLocalOp()).toBeNull();
 
     // Clear cookie completely and pull again -> resets to placeholder.
@@ -519,10 +521,14 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     expect(workerClientA1.status().pendingCount).toBe(0);
     expect(workerClientA1.status().syncedCount).toBe(1);
     expect(workerClientA1.activeOps()[0]?.authorId).toBe(playerA);
-    // Main-thread #pendingQueue was pruned on worker confirmation, so undo targets confirmed op-wa1 directly.
-    expect(workerClientA1.undoLastLocalOp()?.clientOpId).toBe('op-wa1');
+    const messageCount = bridgeA1.outbound.length;
     expect(workerClientA1.undoLastLocalOp()).toBeNull();
-    expect(workerClientA1.activeOps()).toEqual([]);
+    expect(await workerClientA1.rollbackAuthorEdits()).toEqual({
+      removedLocal: 0,
+      serverSynced: false,
+    });
+    expect(bridgeA1.outbound).toHaveLength(messageCount);
+    expect(workerClientA1.activeOps().map((o) => o.clientOpId)).toEqual(['op-wa1']);
     workerClientA1.stop();
     bridgeA1.dispose();
 
@@ -555,7 +561,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     workerClientB1.stop();
     bridgeB1.dispose();
 
-    // 3. Reload Player A on worker path -> syncNow reconciles main-thread authorId and enables local undo.
+    // 3. Reload Player A on worker path -> syncNow reconciles main-thread authorId without permitting undo.
     const bridgeA2 = createWorkerBridgeHost(server.fetchForJar(jarA));
     const workerClientA2 = createSharedEditsClient({
       origin: ORIGIN,
@@ -575,9 +581,12 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     if (!chunkA2) throw new Error('expected worker active chunk');
     await workerClientA2.syncNow();
     expect(workerClientA2.status().authorId).toBe(playerA);
-    expect(workerClientA2.undoLastLocalOp()?.clientOpId).toBe('op-wa1');
     expect(workerClientA2.undoLastLocalOp()).toBeNull();
-    expect(workerClientA2.activeOps().map((o) => o.clientOpId)).toEqual(['op-wb1']);
+    const history = [
+      ['op-wa1', playerA],
+      ['op-wb1', playerB],
+    ];
+    expect(workerClientA2.activeOps().map((o) => [o.clientOpId, o.authorId])).toEqual(history);
 
     // Verify anonymous reset propagates back from worker to main thread.
     jarA.cookieHeader = null;
@@ -586,7 +595,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     workerClientA2.stop();
     bridgeA2.dispose();
 
-    // 4. Reload Player B on worker path -> undoes ONLY op-wb1.
+    // 4. Reload Player B on worker path -> sees the same history.
     const bridgeB2 = createWorkerBridgeHost(server.fetchForJar(jarB));
     const workerClientB2 = createSharedEditsClient({
       origin: ORIGIN,
@@ -603,7 +612,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     workerClientB2.setPosition(SAFE_POS);
     await workerClientB2.syncNow();
     expect(workerClientB2.status().authorId).toBe(playerB);
-    expect(workerClientB2.undoLastLocalOp()?.clientOpId).toBe('op-wb1');
+    expect(workerClientB2.activeOps().map((o) => [o.clientOpId, o.authorId])).toEqual(history);
     expect(workerClientB2.undoLastLocalOp()).toBeNull();
     workerClientB2.stop();
     bridgeB2.dispose();

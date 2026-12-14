@@ -278,13 +278,24 @@ describe('apps/web/src/shared-edits', () => {
     if (res.ok) expect(res.queuedForNetwork).toBe(false);
 
     await ctrl.client.syncNow();
-    await ctrl.client.rollbackAuthorEdits();
+    expect(ctrl.client.undoLastLocalOp()?.entityId).toBe('dig-local-1');
+    ctrl.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'dig-local-2',
+      payload: { pos, radiusM: 2 },
+    });
+    expect(await ctrl.client.rollbackAuthorEdits()).toEqual({
+      removedLocal: 1,
+      serverSynced: false,
+    });
+    expect(ctrl.client.activeOps()).toEqual([]);
     expect(fetchCalls).toBe(0);
 
     ctrl.stop();
   });
 
-  it('handles optimistic delta -> 200 ack, 403 protected_zone rollback, 409 conflict rollback, hideAgents & author rollback on /w/', async () => {
+  it('handles optimistic delta -> 200 ack, 403 protected_zone rollback, 409 conflict rollback, hideAgents & read-only history on /w/', async () => {
     let now = 1_000;
     const calls: Array<{ url: string; method: string; body?: string }> = [];
     const deltas: SharedEditDeltaEventDetail[] = [];
@@ -443,7 +454,7 @@ describe('apps/web/src/shared-edits', () => {
     client.setHideAgents(true);
     expect(client.activeOps().some((o) => o.authorKind === 'agent')).toBe(false);
 
-    // 4. Local Undo + 1-action Author Rollback
+    // 4. Player controls cannot discard pending or confirmed edits.
     now += 100;
     client.submitEdit({
       kind: 'dig',
@@ -452,14 +463,18 @@ describe('apps/web/src/shared-edits', () => {
       clientOpId: 'op-undo-me',
       payload: { pos, radiusM: 1.0 },
     });
-    const undone = client.undoLastLocalOp();
-    expect(undone?.clientOpId).toBe('op-undo-me');
-    expect(client.status().pendingCount).toBe(0);
-
-    const rb = await client.rollbackAuthorEdits('explorer-1');
-    expect(rb.removedLocal).toBe(1);
-    expect(rb.serverSynced).toBe(true);
-    expect(calls.some((c) => c.url.endsWith('/edits/rollback') && c.method === 'POST')).toBe(true);
+    const before = client.activeOps();
+    const status = client.status();
+    const deltaCount = deltas.length;
+    expect(client.undoLastLocalOp()).toBeNull();
+    expect(await client.rollbackAuthorEdits('explorer-1')).toEqual({
+      removedLocal: 0,
+      serverSynced: false,
+    });
+    expect(client.activeOps()).toEqual(before);
+    expect(client.status()).toEqual(status);
+    expect(deltas).toHaveLength(deltaCount);
+    expect(calls.some((c) => c.url.endsWith('/edits/rollback'))).toBe(false);
 
     client.stop();
   });
@@ -529,7 +544,7 @@ describe('apps/web/src/shared-edits', () => {
       nav: { onLine: true },
     });
 
-    // Case 1: undoLastLocalOp() removes op-1 while op-1 is in flight; neither op-1 is re-added nor op-2 corrupted
+    // Case 1: a player cannot cancel a POST that may already have committed.
     client.submitEdit({
       kind: 'dig',
       action: 'carve',
@@ -539,10 +554,8 @@ describe('apps/web/src/shared-edits', () => {
     });
     const flush1 = client.flushQueue();
     await waitForFetchCall();
-    // Undo op-1 while its POST is still pending!
-    const undone = client.undoLastLocalOp();
-    expect(undone?.clientOpId).toBe('op-1');
-    // Queue a fresh op-2 before op-1's stale POST resolves
+    expect(client.undoLastLocalOp()).toBeNull();
+    // Queue a fresh op-2 before op-1 resolves
     client.submitEdit({
       kind: 'dig',
       action: 'fill',
@@ -550,15 +563,15 @@ describe('apps/web/src/shared-edits', () => {
       clientOpId: 'op-2',
       payload: { pos, radiusM: 1.2 },
     });
-    // Resolve op-1's stale POST -> must NOT confirm op-1 and must NOT splice op-2!
+    // Both acknowledgements must survive.
     resolvers.shift()?.();
     // Deterministically await op-2's POST start, then resolve op-2
     await waitForFetchCall();
     resolvers.shift()?.();
     await flush1;
 
-    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-2']);
-    expect(client.status().syncedCount).toBe(1);
+    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-1', 'op-2']);
+    expect(client.status().syncedCount).toBe(2);
 
     // Case 2: setRing() mid-flight must NOT leak the old ring's op into the new ring
     client.submitEdit({
@@ -752,7 +765,7 @@ describe('apps/web/src/shared-edits', () => {
     nullClient.stop();
   });
 
-  it('omits explorer-local from POST /edits and rollback bodies before ack while reconciling overlay (#5939)', async () => {
+  it('omits explorer-local from POST /edits before ack while reconciling overlay (#5939)', async () => {
     const sentBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -812,17 +825,7 @@ describe('apps/web/src/shared-edits', () => {
     expect(client.activeOps()[0]?.authorId).toBe('explorer-local');
 
     await client.rollbackAuthorEdits('explorer-local');
-    expect(sentBodies[0]?.url).toContain('/edits/rollback');
-    expect(sentBodies[0]?.body).toEqual({});
-    expect(JSON.stringify(sentBodies[0]?.body)).not.toContain('explorer-local');
-
-    client.submitEdit({
-      kind: 'dig',
-      action: 'carve',
-      entityId: 'e-second',
-      clientOpId: 'op-second',
-      payload: { pos, radiusM: 1.0 },
-    });
+    expect(sentBodies).toEqual([]);
     const flushRes = await client.flushQueue();
     expect(flushRes.sent).toBe(1);
     const editPost = sentBodies.find((b) => b.url.endsWith('/edits'));

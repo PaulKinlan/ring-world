@@ -183,6 +183,15 @@ describe('shared-edits HUD (browser)', () => {
     expect(ctrl.open).toBe(true);
     expect(drawer?.hidden).toBe(false);
 
+    const actions = () =>
+      Array.from(
+        drawer?.querySelectorAll('.aw-se-actions button:not([hidden])') ?? [],
+        (el) => el.textContent,
+      );
+    expect(actions()).not.toContain('Undo Last');
+    expect(actions()).not.toContain('Rollback My Edits');
+    expect(drawer?.textContent).toContain('Filters only change this list');
+
     // WASD inside drawer stops bubbling; Escape closes drawer cleanly
     let leakedW = false;
     const onWinKey = (e: KeyboardEvent) => {
@@ -432,6 +441,12 @@ describe('shared-edits HUD (browser)', () => {
     expect(fcCss).not.toContain('!important');
 
     // Clean teardown removes root & ref-counted <style>
+    ctrl.client.setRing('solo', 262_144, false);
+    expect(actions()).toContain('Undo Last Local Edit');
+    expect(actions()).toContain('Clear My Local Edits');
+    ctrl.client.setRing('shared', 262_144, true);
+    expect(actions()).not.toContain('Undo Last Local Edit');
+    expect(actions()).not.toContain('Clear My Local Edits');
     ctrl.stop();
     expect(document.querySelector('[data-panel="shared-edits"]')).toBeNull();
     expect(document.querySelector('style[data-aw-shared-edits-style]')).toBeNull();
