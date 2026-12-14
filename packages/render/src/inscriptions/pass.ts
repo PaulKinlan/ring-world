@@ -1,7 +1,6 @@
 // Auto-discovered OBB glyph inscription decal pass (`?flags=lore-decoder`, order 255, #1347).
 // Zero allocations inside `encode()`, TAA dynamic-resolution safe, and zero-draw skip when empty.
 import {
-  FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
   type RenderPass,
@@ -11,10 +10,8 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
-import { frameLightAtInto, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
-import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
   createInscriptionFrustum,
@@ -23,7 +20,15 @@ import {
   updateInscriptionFrustum,
   wrapInscriptionAbsS,
 } from './batch.ts';
-import inscriptionsBodyWgsl from './inscriptions.wgsl?raw';
+import {
+  buildInscriptionsShaderWgsl,
+  COLOR_TARGET_STATE,
+  DEPTH_STENCIL_STATE,
+  INSCRIPTIONS_HDR_CAP,
+  INSCRIPTIONS_SHADER_F16_WGSL,
+  INSCRIPTIONS_SHADER_WGSL,
+  PRIMITIVE_STATE,
+} from './shader.ts';
 import {
   GLYPH_ATLAS_HEIGHT,
   GLYPH_ATLAS_WIDTH,
@@ -42,31 +47,12 @@ import {
 /** Feature flag gating procedural builders' inscriptions (`?flags=lore-decoder`). */
 export const flag = INSCRIPTIONS_FLAG;
 
-/** Builds the inscriptions OBB decal WGSL shader (pure `f32` fallback or optional `shader-f16` hybrid). */
-export function buildInscriptionsShaderWgsl(useShaderF16 = false): string {
-  const body = useShaderF16
-    ? inscriptionsBodyWgsl
-        .replace('alias insf16 = f32;', 'alias insf16 = f16;')
-        .replace('alias insvec3 = vec3<f32>;', 'alias insvec3 = vec3<f16>;')
-    : inscriptionsBodyWgsl;
-  const composed = composeWgsl(
-    FRAME_UNIFORMS_WGSL,
-    DEPTH_RECONSTRUCT_WGSL,
-    OCTAHEDRAL_WGSL,
-    SKY_LIGHT_WGSL,
-    body,
-  );
-  return useShaderF16 ? `enable f16;\n${composed}` : composed;
-}
-
-/** Full composed pure-`f32` WGSL shader source. */
-export const INSCRIPTIONS_SHADER_WGSL = buildInscriptionsShaderWgsl(false);
-
-/** Full composed `shader-f16` WGSL shader source for Apple Metal 3 / f16-capable GPUs. */
-export const INSCRIPTIONS_SHADER_F16_WGSL = buildInscriptionsShaderWgsl(true);
-
-/** Hue-preserving HDR radiance cap (matches WGSL `INSC_HDR_CAP`). */
-export const INSCRIPTIONS_HDR_CAP = 1.65;
+export {
+  buildInscriptionsShaderWgsl,
+  INSCRIPTIONS_HDR_CAP,
+  INSCRIPTIONS_SHADER_F16_WGSL,
+  INSCRIPTIONS_SHADER_WGSL,
+};
 
 const CUBE_VERTEX_COUNT = 36;
 const PARAMS_FLOATS = 8;
@@ -86,37 +72,6 @@ const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 const GPU_TEX_USAGE_COPY_DST = 0x02;
 const GPU_TEX_USAGE_BINDING = 0x04;
-
-const COLOR_TARGET_STATE: GPUColorTargetState = {
-  format: SCENE_COLOR_FORMAT,
-  blend: {
-    color: {
-      srcFactor: 'src-alpha',
-      dstFactor: 'one-minus-src-alpha',
-      operation: 'add',
-    },
-    alpha: {
-      srcFactor: 'one',
-      dstFactor: 'one-minus-src-alpha',
-      operation: 'add',
-    },
-  },
-};
-
-const PRIMITIVE_STATE: GPUPrimitiveState = {
-  topology: 'triangle-list',
-  frontFace: 'ccw',
-  // `batch.ts` builds `bitangent = cross(normal, tangent)` (det +1, the opposite handedness
-  // to world-markings), which flips the cube winding: `cullMode: 'back'` drops the OBB's
-  // near faces and keeps its far faces, which pass reversed-Z `less-equal` behind the surface.
-  cullMode: 'back',
-};
-
-const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
-  format: SCENE_DEPTH_FORMAT,
-  depthWriteEnabled: false,
-  depthCompare: 'less-equal',
-};
 
 export class InscriptionPass implements RenderPass {
   /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */

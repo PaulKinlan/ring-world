@@ -283,7 +283,7 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
     expect(pass.stats.lastVisibleCount).toBe(1);
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
-    expect(r.stats.coalescedGpuPasses['ro-host']).toContain('inscriptions');
+    expect(r.stats.coalescedGpuPasses?.['ro-host']).toContain('inscriptions');
   });
 
   it('measures gpu.inscriptions pass budget at laptop (1080p) and hero (1440p) with zero validation errors', async (t) => {
