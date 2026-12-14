@@ -105,7 +105,7 @@ export function endJourneyTerrainSession(session: JourneyTerrainSession): void {
 }
 
 /** Normalise wrapped absolute `wrappedAbsS` in `[0, C)` into `(normOut.ts0, normOut.s)` without allocation. */
-export function normWrappedAbsSInto(tilesAround0: number, wrappedAbsS: number): void {
+function normWrappedAbsSInto(tilesAround0: number, wrappedAbsS: number): void {
   let ts0 = Math.floor(wrappedAbsS * INV_TILE_BASE);
   let s = wrappedAbsS - ts0 * TILE_BASE_M;
   if (s >= TILE_BASE_M) {
