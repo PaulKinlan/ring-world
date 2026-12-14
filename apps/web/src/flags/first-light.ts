@@ -4,6 +4,7 @@
 
 import type { FirstLightController } from '../first-light/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical feature flag name for the First Light reactive arrival sequence. */
 export const FIRST_LIGHT_FLAG = 'first-light';
@@ -21,13 +22,17 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: FirstLightController | undefined;
 
-    void import('../first-light/boot.ts').then(
+    mountLazyFlag(
+      () => import('../first-light/boot.ts'),
       ({ attachFirstLight }) => {
         if (stopped) return;
         controller = attachFirstLight(app);
       },
-      () => {
-        // Optional onboarding flag: dynamic load failure never blocks the page.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          // Optional onboarding flag: dynamic load failure never blocks the page.
+        },
       },
     );
 

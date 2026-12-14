@@ -4,6 +4,7 @@
 // #4765: Explicit `?flags=photo-mode` loads eagerly; bare `/` keeps only a Shift+P listener stub.
 import type { PhotoModeController } from '../photo-mode/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const PHOTO_MODE_FLAG = 'photo-mode';
@@ -21,24 +22,34 @@ const flag: FeatureFlag = {
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(PHOTO_MODE_FLAG);
 
+    const mountOpts = {
+      isStopped: () => stopped,
+      onError: (err: unknown) => {
+        if (!stopped) {
+          reportLazyImportError(err, 'photo-mode-flag');
+        }
+      },
+      ...(explicit ? { priority: 'high' as const } : {}),
+    };
+
     if (explicit) {
-      void import('../photo-mode/boot.ts')
-        .then(({ attachPhotoMode }) => {
+      mountLazyFlag(
+        () => import('../photo-mode/boot.ts'),
+        ({ attachPhotoMode }) => {
           if (stopped) return;
           ctrl = attachPhotoMode(app);
-        })
-        .catch((err: unknown) => {
-          reportLazyImportError(err, 'photo-mode-flag');
-        });
+        },
+        mountOpts,
+      );
     } else {
-      void import('../photo-mode/stub.ts')
-        .then(({ attachPhotoModeStub }) => {
+      mountLazyFlag(
+        () => import('../photo-mode/stub.ts'),
+        ({ attachPhotoModeStub }) => {
           if (stopped) return;
           stopStub = attachPhotoModeStub(app);
-        })
-        .catch((err: unknown) => {
-          reportLazyImportError(err, 'photo-mode-flag');
-        });
+        },
+        mountOpts,
+      );
     }
 
     return () => {
