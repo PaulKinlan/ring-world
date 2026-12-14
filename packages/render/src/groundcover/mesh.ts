@@ -277,7 +277,7 @@ export async function buildRockPipelines(
   prepassLayout: GPUPipelineLayout,
   renderModule: GPUShaderModule,
   prepassModule: GPUShaderModule,
-  buffers: readonly GPUVertexBufferLayout[],
+  buffers: GPUVertexBufferLayout[],
   primitive: GPUPrimitiveState,
   depthFormat: GPUTextureFormat,
   normalFormat: GPUTextureFormat,

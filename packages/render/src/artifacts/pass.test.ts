@@ -634,7 +634,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
         kind: 'chime',
         material: 'brass',
         pos: { ts0: 0, s: 10, u: 0, h: 2 },
-        scale: 'normal',
+        scale: 1,
         seed: 7,
       },
     ]);
