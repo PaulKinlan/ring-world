@@ -20,17 +20,18 @@ import {
   createCapsuleState,
   EYE_HEIGHT_M,
   getFootPos,
+  invalidateCapsuleSupportCache,
   JUMP_VELOCITY_MPS,
   RUN_SPEED_MPS,
   resetCapsule,
   type SpinFrame,
-  stepCapsule,
   WALK_SPEED_MPS,
 } from './capsule.ts';
 import { isFiniteRingPos, isValidCircumference, wrapPlayerDeltaS } from './geom.ts';
 import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
 import { defaultGroundForRing, isFullRingSpec } from './ring-ground.ts';
-import { enforceWalkUnderTerrainSafety, type WalkUnderTerrainRecovery } from './safety.ts';
+import type { WalkUnderTerrainRecovery } from './safety.ts';
+import { stepPlayerWalkWithSupportCache } from './walk-support.ts';
 
 export { defaultGroundForRing, isFullRingSpec, type WalkUnderTerrainRecovery };
 
@@ -135,6 +136,7 @@ export function setPlayerGround(
   if (existing) {
     existing.customGround = ground ?? null;
     existing.walkRecovery = safeRecovery;
+    invalidateCapsuleSupportCache(existing.capsule);
     return;
   }
   if (!world.ring) {
@@ -167,6 +169,7 @@ export function setPlayerGround(
   const rt = getOrCreateRuntime(world, world.ring);
   rt.customGround = ground ?? null;
   rt.walkRecovery = safeRecovery;
+  invalidateCapsuleSupportCache(rt.capsule);
 }
 
 /** Returns the live capsule state for `world` (useful for tests and HUD/debug). */
@@ -316,6 +319,7 @@ function resetRuntimeOnRingDetach(world: World): void {
   rt.capsule.velH = 0;
   rt.capsule.grounded = false;
   rt.capsule.onSteepSlope = false;
+  invalidateCapsuleSupportCache(rt.capsule);
   resetTraversalFeelMotion(rt.feel);
 }
 
@@ -354,6 +358,7 @@ export const system: System = {
         rt.capsule.velU = 0;
         rt.capsule.velH = 0;
         rt.capsule.grounded = false;
+        invalidateCapsuleSupportCache(rt.capsule);
         resetTraversalFeelMotion(rt.feel);
         if (isTraversalFeelEnabled(world) && world.path) {
           view.fovRad = getBaseFovRad(world);
@@ -504,9 +509,12 @@ export const system: System = {
       if (feelEnabled && scratchFeelStep.cutJump) {
         rt.capsule.velH *= TRAVERSAL_FEEL.shortHopRetention;
       }
-      stepCapsule(
+      stepPlayerWalkWithSupportCache(
         rt.capsule,
+        world,
         ground,
+        rt.customGround,
+        rt.walkRecovery,
         C,
         gravityG,
         wm.moveS,
@@ -518,17 +526,12 @@ export const system: System = {
         spinFrame,
       );
       if (spinFrame !== undefined) keepClearOfSpinAxis(rt.capsule, ring.radiusM, C);
-      enforceWalkUnderTerrainSafety(
-        rt.capsule,
-        ground,
-        C,
-        rt.walkRecovery,
-        rt.customGround === null,
-      );
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
         const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
         applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);
       }
+    } else {
+      invalidateCapsuleSupportCache(rt.capsule);
     }
 
     if (feelEnabled) {

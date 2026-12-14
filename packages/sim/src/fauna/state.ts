@@ -44,6 +44,8 @@ import {
   invalidateFaunaWindowTileCache,
   materializeAndCullWindow,
   reloadLocalHerdsWindow,
+  resetFaunaWindowState,
+  selectCenterCellWithHysteresis,
 } from './local-window.ts';
 import {
   isFaunaPosInOptionBWindow,
@@ -334,8 +336,7 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   rt.beckonCount = 0;
   rt.sootheCount = 0;
   rt.hasBeckonOrigin = false;
-  rt.window.loadedSeasonBucket = -1;
-  rt.window.hasLoadedCells = false;
+  resetFaunaWindowState(rt.window);
   rt.hasLastPlayerPos = false;
   rt.hasLightSample = false;
   rt.lastLightClockS = Number.NaN;
@@ -458,7 +459,7 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
 export function setFaunaGroundProvider(world: World, ground: Ground | null): void {
   const rt = getOrCreateRuntime(world);
   rt.customGround = ground;
-  rt.window.hasLoadedCells = false;
+  resetFaunaWindowState(rt.window);
   resetSteeringGroundCache(rt.groundCache);
 }
 
@@ -468,8 +469,7 @@ export function setFaunaEcologyProvider(world: World, ecology: EcologyGrid | nul
   rt.ecology = ecology;
   rt.explicitEcology = ecology !== null;
   rt.ecoSlotGrid = null;
-  rt.window.hasLoadedCells = false;
-  invalidateFaunaTileCache(rt);
+  resetFaunaWindowState(rt.window);
 }
 
 /** Attaches a custom local microclimate/weather provider (or `null` to use `@arcward/worldgen` + `weather-terminator`). */
@@ -1352,8 +1352,7 @@ export function stepFauna(world: World, dtS: number): void {
     rt.beckonCount = 0;
     rt.sootheCount = 0;
     rt.hasBeckonOrigin = false;
-    rt.window.loadedSeasonBucket = -1;
-    rt.window.hasLoadedCells = false;
+    resetFaunaWindowState(rt.window);
     rt.hasLastPlayerPos = false;
     rt.hasLightSample = false;
     rt.lastLightClockS = Number.NaN;
@@ -1379,8 +1378,7 @@ export function stepFauna(world: World, dtS: number): void {
     if (liveEcology !== rt.ecology) {
       rt.ecology = liveEcology;
       rt.ecoSlotGrid = null;
-      rt.window.hasLoadedCells = false;
-      invalidateFaunaTileCache(rt);
+      resetFaunaWindowState(rt.window);
     }
   }
 
@@ -1404,23 +1402,32 @@ export function stepFauna(world: World, dtS: number): void {
   }
   const pos = wrappedQueryPos;
   const cellsAround = rt.cachedCellsAround;
-  const rawCellS = Math.floor(pos.ts0 / TILES_PER_FAUNA_CELL);
-  const cellS =
-    rawCellS >= 0 && rawCellS < cellsAround ? rawCellS : floorMod(rawCellS, cellsAround);
-  const cellU = Math.floor(pos.u / FAUNA_CELL_SIZE_M);
   const seasonPhase = seasonPhaseAt(rt, ring, world.clock.timeS);
   rt.lastSeasonPhase = seasonPhase;
   rt.lastMigrationBiasRad = ringSeedMigrationBias(rt, ring, seasonPhase);
   const seasonBucket = Math.floor(seasonPhase * 16);
 
-  const movedCells =
-    !rt.window.hasLoadedCells ||
-    cellS !== rt.window.loadedCenterCellS ||
-    cellU !== rt.window.loadedCenterCellU ||
-    seasonBucket !== rt.window.loadedSeasonBucket;
+  const windowTarget = selectCenterCellWithHysteresis(
+    rt.window,
+    ring,
+    pos.ts0,
+    pos.s,
+    pos.u,
+    totalTs0,
+    cellsAround,
+    seasonBucket,
+  );
+  const movedCells = windowTarget.shouldReload;
 
   if (movedCells) {
-    reloadLocalHerds(rt, ring, cellS, cellU, seasonBucket, cellsAround);
+    reloadLocalHerds(
+      rt,
+      ring,
+      windowTarget.centerCellS,
+      windowTarget.centerCellU,
+      seasonBucket,
+      cellsAround,
+    );
   }
 
   let playerSpeed = 0;
