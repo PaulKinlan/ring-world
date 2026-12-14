@@ -27,8 +27,9 @@ import {
   ARTIFACT_VERTEX_BYTES,
   ARTIFACTS_HDR_CAP,
   ARTIFACTS_PASS_ORDER,
+  type ArtifactLodSlice,
   type ArtifactRenderItem,
-  buildArtifactMesh,
+  buildArtifactLodBuffers,
   createArtifactPackResult,
   createArtifactPackScratch,
   MAX_VISIBLE_ARTIFACTS,
@@ -128,7 +129,8 @@ export class ArtifactsPass implements RenderPass {
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
-  #indexCount = 0;
+  #lowSlice: ArtifactLodSlice = { indexOffset: 0, indexCount: 0 };
+  #highSlice: ArtifactLodSlice = { indexOffset: 0, indexCount: 0 };
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
 
@@ -344,7 +346,7 @@ export class ArtifactsPass implements RenderPass {
         return;
       }
 
-      const mesh = buildArtifactMesh();
+      const mesh = buildArtifactLodBuffers();
       vertexBuffer = device.createBuffer({
         label: 'artifacts-vertices',
         size: mesh.vertices.byteLength,
@@ -398,7 +400,8 @@ export class ArtifactsPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
-      this.#indexCount = mesh.indexCount;
+      this.#lowSlice = mesh.low;
+      this.#highSlice = mesh.high;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#shadows = shadows;
@@ -451,6 +454,7 @@ export class ArtifactsPass implements RenderPass {
     this.stats.lastUploadedBytes = 0;
     this.lastUploadedBytes = 0;
 
+    const slice = ctx.quality === 'high' ? this.#highSlice : this.#lowSlice;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -461,7 +465,7 @@ export class ArtifactsPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      this.#indexCount <= 0 ||
+      slice.indexCount <= 0 ||
       this.#items.length === 0
     ) {
       return;
@@ -599,7 +603,7 @@ export class ArtifactsPass implements RenderPass {
       pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, visible, 0, 0, 0);
+      pass.drawIndexed(slice.indexCount, visible, slice.indexOffset, 0, 0);
     } finally {
       if (!shared) {
         try {
@@ -635,7 +639,8 @@ export class ArtifactsPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
-    this.#indexCount = 0;
+    this.#lowSlice = { indexOffset: 0, indexCount: 0 };
+    this.#highSlice = { indexOffset: 0, indexCount: 0 };
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;

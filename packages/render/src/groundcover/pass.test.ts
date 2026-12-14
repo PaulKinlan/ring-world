@@ -154,8 +154,9 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     );
     pass.encode(makeCtx({ timeS: 13.0 }));
     expect(computeDispatches).toBe(3);
-    expect(renderDraws).toBe(6); // 3 frames x (grass clumps + procedural rocks)
+    expect(renderDraws).toBe(9); // 3 low-tier frames x (grass clumps + smooth boulders + pebble LOD)
     expect(writtenParams).toHaveLength(3);
+    expect(writtenParams[0]?.[331]).toBe(0); // oneillWindow.w = 0 on low quality (#6298)
     for (const buf of writtenParams) {
       // Check worldParams (12..15), camFwd (16..19), wind (316..319), prevWind (320..323), windOrigin (324..327).
       for (const idx of [
@@ -1673,5 +1674,15 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
       ]);
       expect(Math.hypot(res.n[0] - nf[0], res.n[1] - nf[1], res.n[2] - nf[2])).toBeLessThan(1e-7);
     }
+
+    // Verify fast-normal pebble entry points & scatter LOD routing constants (#6298).
+    expect(GROUNDCOVER_ROCK_SHADER_WGSL).toContain('fn vsRockFast(');
+    expect(GROUNDCOVER_ROCK_SHADER_F16_WGSL).toContain('fn vsRockFast(');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL).toContain('fn vsRockPrepassFast(');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL).toContain('fn vsRockPrepassFast(');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL).not.toContain('fn vsRockFast(');
+    expect(GROUNDCOVER_ROCK_SHADER_WGSL).not.toContain('fn vsRockPrepassFast(');
+    expect(scatterWgsl).toContain('LOW_ROCK_SMOOTH_MIN_RADIUS_M: f32 = 0.25');
+    expect(scatterWgsl).toContain('rockIndirect: array<DrawIndexedIndirectArgs, 2>');
   });
 });
