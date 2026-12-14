@@ -17,7 +17,7 @@ export function editReadPath(target: EditTarget): string | null {
     : null;
 }
 
-export interface RefreshResult {
+interface RefreshResult {
   retryAfterMs?: number;
   hasMore?: boolean;
 }
