@@ -34,7 +34,7 @@ import {
   UI_MAX_SPEED_LOG10,
   UI_MIN_SPEED_LOG10,
   UI_NOTCHES_PER_DECADE,
-} from '../flags/ui-onboarding-and-privacy.ts';
+} from '../flags/ui-onboarding-and-privacy/speed.ts';
 import { EXPLORE_DEFAULT_FOV_RAD } from '../integration/explore-api.ts';
 import {
   DEFAULT_CAMERA_FOV_DEG,
@@ -306,11 +306,11 @@ describe('cold-boot bundle diet guards', () => {
     expect(visitedFlags.has('../journal/boot.ts')).toBe(false);
 
     // Confirm nested eager helpers under src/flags/ui-onboarding-and-privacy/ are actively scanned,
-    // while lazy-only helpers reachable solely via onboarding-boot.ts are not falsely scanned.
+    // while lazy-only helpers reachable solely via onboarding-boot.ts stay off eager flags (#6296).
     expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/mount.ts')).toBe(true);
     expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/navigation.ts')).toBe(true);
-    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/quality.ts')).toBe(true);
-    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/speed.ts')).toBe(true);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/quality.ts')).toBe(false);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/speed.ts')).toBe(false);
     expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/view.ts')).toBe(false);
     expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/performance.ts')).toBe(false);
 

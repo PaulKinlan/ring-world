@@ -4,8 +4,9 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { BUILDING_ACTION_EVENT, type BuildingPanelHandle, mountBuildingPanel } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { App } from '../app.ts';
+import type { App, AppOptions } from '../app.ts';
 import buildingFlag from '../flags/building.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { attachBuildingBridge, type BuildingBridgeController } from './boot.ts';
 import { BUILDING_ENCLOSURE_EVENT, type BuildingEnclosureDetail } from './enclosure.ts';
 import { attachBuildingRenderBridge, isBuildingRenderPortMessage } from './render-bridge.ts';
@@ -67,8 +68,9 @@ describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromi
           },
         }) as unknown as Worker,
     };
-    const cleanupConfigure = buildingFlag.configure?.(
-      bootConfig as unknown as Parameters<NonNullable<typeof buildingFlag.configure>>[0],
+    const cleanupConfigure = configureDeclarativeBoot(
+      buildingFlag,
+      bootConfig as unknown as AppOptions,
     );
     expect(typeof cleanupConfigure).toBe('function');
     bootConfig.workers('render');

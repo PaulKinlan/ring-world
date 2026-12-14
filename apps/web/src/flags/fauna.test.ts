@@ -1,6 +1,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import faunaFlag, { FAUNA_FLAG } from './fauna.ts';
 
@@ -48,7 +49,7 @@ describe('flags/fauna (#1356)', () => {
         }) as unknown as Worker,
     } as unknown as AppOptions;
 
-    const offConfigure = faunaFlag.configure?.(boot);
+    const offConfigure = configureDeclarativeBoot(faunaFlag, boot);
     const renderWorker = boot.workers?.('render', 0);
     expect(renderWorker).toBeDefined();
     boot.workers?.('sim', 0);

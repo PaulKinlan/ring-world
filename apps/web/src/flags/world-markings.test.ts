@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AppOptions } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { shouldIgnoreMarkingsHotkey } from '../world-markings/boot.ts';
 import { isWorldMarkingsPortMessage } from '../world-markings/render-bridge.ts';
@@ -90,7 +91,7 @@ describe('flags/world-markings', () => {
         }) as unknown as Worker,
     };
 
-    const stopConfigure = worldMarkingsFlag.configure?.(boot);
+    const stopConfigure = configureDeclarativeBoot(worldMarkingsFlag, boot);
     expect(typeof stopConfigure).toBe('function');
 
     boot.workers?.('sim', 0);

@@ -94,11 +94,26 @@ export function clumpSliceForQuality(mesh: ClumpMeshData, quality: Quality): Clu
 
 export const ROCK_VERTEX_FLOATS = 4;
 export const ROCK_VERTEX_STRIDE_BYTES = ROCK_VERTEX_FLOATS * 4;
+export const MAX_ROCK_INSTANCES = 8_192;
+export const MAX_LOW_BOULDERS = 2_048;
+export const MAX_LOW_PEBBLES = MAX_ROCK_INSTANCES - MAX_LOW_BOULDERS;
+export const LOW_ROCK_SMOOTH_MIN_RADIUS_M = 0.25;
+export const LOW_ROCK_SMOOTH_MAX_DIST_M = 18.0;
+
+export interface RockPipelineBundle {
+  readonly render: GPURenderPipeline;
+  readonly equal: GPURenderPipeline;
+  readonly prepass: GPURenderPipeline;
+  readonly pebbleRender: GPURenderPipeline;
+  readonly pebbleEqual: GPURenderPipeline;
+  readonly pebblePrepass: GPURenderPipeline;
+}
 
 export interface RockMeshData {
   /** Interleaved float32x4 per vertex: [nx, ny, nz, bottomFlatten] on a unit Z-up sphere. */
   readonly vertices: Float32Array;
   readonly indices: Uint16Array;
+  readonly pebble: ClumpDrawSlice;
   readonly low: ClumpDrawSlice;
   readonly high: ClumpDrawSlice;
 }
@@ -222,15 +237,17 @@ function appendRockShell(
   };
 }
 
-/** Builds the shared procedural rock/boulder icosphere buffers for low (80 tris, 42 verts) and high (320 tris, 162 verts) LODs. */
+/** Builds the shared procedural rock buffers for pebble (20 tris, 12 verts), low (80 tris, 42 verts), and high (320 tris, 162 verts) LODs. */
 export function buildRockMesh(): RockMeshData {
   const verts: number[] = [];
   const inds: number[] = [];
+  const pebble = appendRockShell(verts, inds, 0);
   const low = appendRockShell(verts, inds, 1);
   const high = appendRockShell(verts, inds, 2);
   return {
     vertices: new Float32Array(verts),
     indices: new Uint16Array(inds),
+    pebble,
     low,
     high,
   };
@@ -238,4 +255,71 @@ export function buildRockMesh(): RockMeshData {
 
 export function rockSliceForQuality(mesh: RockMeshData, quality: Quality): ClumpDrawSlice {
   return quality === 'high' ? mesh.high : mesh.low;
+}
+
+/** Packs two DrawIndexedIndirectArgs slots ([0] boulder low/high, [1] low-tier 20-tri pebble). */
+export function packRockIndirectResetArgs(
+  outArgs: Uint32Array,
+  mesh: RockMeshData,
+  quality: Quality,
+): void {
+  const boulder = rockSliceForQuality(mesh, quality);
+  outArgs[0] = boulder.indexCount;
+  outArgs[2] = boulder.indexOffset;
+  outArgs[5] = mesh.pebble.indexCount;
+  outArgs[7] = mesh.pebble.indexOffset;
+}
+
+/** Creates the smooth (80/320-tri) and fast-pebble (20-tri) rock pipelines sharing compiled modules. */
+export async function buildRockPipelines(
+  device: GPUDevice,
+  renderLayout: GPUPipelineLayout,
+  prepassLayout: GPUPipelineLayout,
+  renderModule: GPUShaderModule,
+  prepassModule: GPUShaderModule,
+  buffers: GPUVertexBufferLayout[],
+  primitive: GPUPrimitiveState,
+  depthFormat: GPUTextureFormat,
+  normalFormat: GPUTextureFormat,
+  motionFormat: GPUTextureFormat,
+): Promise<RockPipelineBundle> {
+  const mkLit = (label: string, entryPoint: string, equal: boolean) =>
+    device.createRenderPipelineAsync({
+      label,
+      layout: renderLayout,
+      vertex: { module: renderModule, entryPoint, buffers },
+      fragment: {
+        module: renderModule,
+        entryPoint: 'fsRock',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive,
+      depthStencil: {
+        format: depthFormat,
+        depthWriteEnabled: !equal,
+        depthCompare: equal ? 'equal' : 'greater',
+      },
+    });
+  const mkPrepass = (label: string, entryPoint: string) =>
+    device.createRenderPipelineAsync({
+      label,
+      layout: prepassLayout,
+      vertex: { module: prepassModule, entryPoint, buffers },
+      fragment: {
+        module: prepassModule,
+        entryPoint: 'fsRockPrepass',
+        targets: [{ format: normalFormat }, { format: motionFormat }],
+      },
+      primitive,
+      depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'greater' },
+    });
+  const [render, equal, prepass, pebbleRender, pebbleEqual, pebblePrepass] = await Promise.all([
+    mkLit('groundcover rock render', 'vsRock', false),
+    mkLit('groundcover rock.equal', 'vsRock', true),
+    mkPrepass('groundcover rock.prepass', 'vsRockPrepass'),
+    mkLit('groundcover rock pebble render', 'vsRockFast', false),
+    mkLit('groundcover rock pebble.equal', 'vsRockFast', true),
+    mkPrepass('groundcover rock pebble.prepass', 'vsRockPrepassFast'),
+  ]);
+  return { render, equal, prepass, pebbleRender, pebbleEqual, pebblePrepass };
 }

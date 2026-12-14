@@ -32,6 +32,7 @@ import {
   type TileData,
   type TileKey,
   tileEdgeM,
+  tileKeyString,
   tilesAround,
   type ViewState,
   wrapTs,
@@ -605,6 +606,14 @@ export class TerrainPass implements RenderPass {
   #lastSelected = 0;
   #lastDrawn = 0;
   #lastEncodeCpuMs = 0;
+  #smoothedRefH: number | null = null;
+  #refHHadSlot = false;
+  #refHRingKey: RingKey = '';
+  #refHLastTs0 = 0;
+  #refHLastS = 0;
+  #refHLastU = 0;
+  #refHLastH = 0;
+  readonly #preloadedTiles = new Map<string, TileData>();
   readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #uploadLayer = (layer: number, data: TileData): void => {
     this.#cache?.uploadLayer(layer, data);
@@ -720,6 +729,7 @@ export class TerrainPass implements RenderPass {
     const slot = cache.pool.allocate(data, this.#frame);
     if (!slot) return false;
     this.#uploadLayer(slot.layer, data);
+    this.#preloadedTiles.set(tileKeyString(data.key), data);
     return true;
   }
 
@@ -1353,6 +1363,9 @@ export class TerrainPass implements RenderPass {
       this.#streamer.reset();
       this.#resetVelocity();
       this.#cache?.clear();
+      this.#preloadedTiles.clear();
+      this.#smoothedRefH = null;
+      this.#refHHadSlot = false;
       this.#digCutouts.length = 0;
       this.#digCutoutActiveCount = 0;
       this.#clipmap?.invalidateAll();
@@ -1872,7 +1885,7 @@ export class TerrainPass implements RenderPass {
         digCutoutSurfBit |
         equalSurfBit |
         surfLowBit |
-        131072; // clear TER_HAS_SMOOTH_SLOPE beyond 164 m
+        (isLowQuality ? 131072 : 0); // keep smooth C1 slopes active on high quality (#6278)
       const ringFlatWaterBit = (ringFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
       const ringSteepWaterBit = (ringSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
       const ringFlatRim = (ringFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
@@ -1935,12 +1948,12 @@ export class TerrainPass implements RenderPass {
         digCutoutSurfBit |
         equalSurfBit |
         surfLowBit |
-        131072; // clear TER_HAS_SMOOTH_SLOPE beyond 228 m
+        (isLowQuality ? 131072 : 0); // keep smooth C1 slopes active on high quality (#6278)
       const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
       const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
       const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
       const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-      const midGeoBit = isLowQuality ? 0 : 128;
+      const midGeoBit = 128; // keep cliff geology continuous between ring (164..228 m) and far (>= 530 m) (#6278)
       bucketPipes[midFlatIdx] = midFlatActive
         ? this.#resolveSpecializedPipeline(
             this.#specSurf,
@@ -2232,7 +2245,15 @@ export class TerrainPass implements RenderPass {
       this.#quality = ctx.quality;
       this.#paramsData[8] = detailLevelFor(ctx.quality, this.#detailEnabled);
       this.#surfaces?.setQuality(ctx.quality);
+      const prevGen = cache.generation;
       cache.reconfigure(this.#resolveCacheConfig(device, ctx.quality));
+      if (cache.generation !== prevGen && this.#preloadedTiles.size > 0) {
+        for (const tile of this.#preloadedTiles.values()) {
+          if (tile.ringKey && this.#ringKey && tile.ringKey !== this.#ringKey) continue;
+          const slot = cache.pool.allocate(tile, this.#frame);
+          if (slot) this.#uploadLayer(slot.layer, tile);
+        }
+      }
     }
     const surfaces = this.#surfaces;
     if (
@@ -2379,16 +2400,28 @@ export class TerrainPass implements RenderPass {
       sorted[j + 1] = cur;
     }
     const isCappedCylinder = ctx.ring.ends === 'caps';
-    const coarseMinLevel = isCappedCylinder
+    const rootLevelPre = maxTerrainLevelForCircumference(C);
+    // Keep coarse/farCoarse mesh decimation relative to the camera's finest active LOD level so
+    // ground-level GPU budgets stay unchanged (finestActiveLevel = 0) while high-altitude flight
+    // preserves crisp 65x65 geometry directly beneath the camera instead of blocky 17x17 grids (#6278).
+    let finestActiveLevel = drawCount > 0 ? rootLevelPre : 0;
+    for (let i = 0; i < drawCount; i++) {
+      const lv = (sorted[i] as ResolvedDrawTile).selected.key.level;
+      if (lv < finestActiveLevel) finestActiveLevel = lv;
+    }
+    const baseCoarseMinLevel = isCappedCylinder
       ? 2
       : this.#quality === 'high'
         ? COARSE_MESH_MIN_LEVEL_HIGH
         : COARSE_MESH_MIN_LEVEL_LOW;
-    const farCoarseMinLevel = isCappedCylinder
+    const baseFarCoarseMinLevel = isCappedCylinder
       ? 3
       : this.#quality === 'high'
         ? FAR_COARSE_MESH_MIN_LEVEL_HIGH
         : FAR_COARSE_MESH_MIN_LEVEL_LOW;
+    const altShift = finestActiveLevel >= 3 ? finestActiveLevel - 2 : 0;
+    const coarseMinLevel = baseCoarseMinLevel + altShift;
+    const farCoarseMinLevel = baseFarCoarseMinLevel + altShift;
     const surfacesFarMinSq =
       isCappedCylinder && this.#quality === 'low'
         ? PREPASS_NEAR_RADIUS_SQ
@@ -2405,7 +2438,6 @@ export class TerrainPass implements RenderPass {
     farCoarseCounts.fill(0);
     bucketFlags.fill(0);
     const probePre = this.#probeKey;
-    const rootLevelPre = maxTerrainLevelForCircumference(C);
     const snowLineM = this.#surfaces?.province.snowLineM ?? 420;
     const snowAltThresholdM = computeTerrainSnowAltitudeThresholdM(snowLineM, this.#seasonLook);
     const seasonLyingSnow = hasSeasonLyingSnow(this.#seasonLook);
@@ -2676,6 +2708,9 @@ export class TerrainPass implements RenderPass {
     this.#clipmap = null;
     this.#rimEdge.destroy();
     this.#cache?.destroy();
+    this.#preloadedTiles.clear();
+    this.#smoothedRefH = null;
+    this.#refHHadSlot = false;
     this.#cache = null;
     this.#vertexBuffer?.destroy();
     this.#vertexBuffer = null;
@@ -3680,6 +3715,8 @@ export class TerrainPass implements RenderPass {
     const baseTs0 = cam.ts0 + carry;
     const probe = this.#probeKey;
     const rootLevel = maxTerrainLevelForCircumference(circumferenceM);
+    let rawRefH = 0;
+    let foundSlot = false;
     for (let level = 0; level <= rootLevel; level++) {
       const edge = tileEdgeM(level);
       probe.level = level;
@@ -3687,10 +3724,32 @@ export class TerrainPass implements RenderPass {
       probe.tu = Math.floor(cam.u / edge);
       const slot = cache.pool.get(probe, this.#ringKey);
       if (slot) {
-        return Math.min(cam.h, Math.max(WATER_LEVEL_M, slot.centerH));
+        rawRefH = Math.min(cam.h, Math.max(WATER_LEVEL_M, slot.centerH));
+        foundSlot = true;
+        break;
       }
     }
-    return 0;
+    const jumped =
+      this.#smoothedRefH === null ||
+      (!this.#refHHadSlot && foundSlot) ||
+      this.#refHRingKey !== this.#ringKey ||
+      Math.abs(deltaAlong(this.#refHLastTs0, this.#refHLastS, cam.ts0, cam.s, circumferenceM)) >
+        500 ||
+      Math.abs(cam.u - this.#refHLastU) > 500 ||
+      Math.abs(cam.h - this.#refHLastH) > 500;
+    this.#refHHadSlot = foundSlot;
+    this.#refHRingKey = this.#ringKey;
+    this.#refHLastTs0 = cam.ts0;
+    this.#refHLastS = cam.s;
+    this.#refHLastU = cam.u;
+    this.#refHLastH = cam.h;
+    if (jumped) {
+      this.#smoothedRefH = rawRefH;
+    } else {
+      const cur = this.#smoothedRefH as number;
+      this.#smoothedRefH = Math.min(cam.h, cur + (rawRefH - cur) * 0.18);
+    }
+    return this.#smoothedRefH;
   }
 }
 

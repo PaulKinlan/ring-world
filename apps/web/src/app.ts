@@ -436,6 +436,7 @@ export function startApp(opts: AppOptions): App {
   // If the setting could not be stored (cookies blocked), the parameter stays in the
   // link, or the next reload would turn telemetry back on.
   const sp = new URLSearchParams(search);
+  const keptCylinder = sp.get('cylinder')?.trim().toLowerCase();
   const keptTelemetry = sp.get('telemetry');
   const keptTour = sp.get('tour') === '1';
   const tvRaw = sp.get('terrainVersion')?.trim();
@@ -451,6 +452,7 @@ export function startApp(opts: AppOptions): App {
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
   const link = (a: WorldAddress): string => {
     const base = appendKeptQueryExtras(addressPath(a), {
+      cylinder: keptCylinder,
       telemetry: keptTelemetry,
       quality: keptQuality === 'low' || keptQuality === 'high' ? keptQuality : undefined,
       tour: keptTour,

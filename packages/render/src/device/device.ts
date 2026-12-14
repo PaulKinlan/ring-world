@@ -184,15 +184,38 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
   const attempts = buildFeatureRequestAttempts(adapter.features);
+  const adapterMaxLayers =
+    typeof adapter.limits?.maxTextureArrayLayers === 'number' &&
+    Number.isFinite(adapter.limits.maxTextureArrayLayers)
+      ? Math.floor(adapter.limits.maxTextureArrayLayers)
+      : 256;
+  const desiredLayers = Math.min(2048, adapterMaxLayers);
+  const requiredLimits =
+    desiredLayers > 256 ? ({ maxTextureArrayLayers: desiredLayers } as const) : undefined;
   let device: GPUDevice | null | undefined;
   let lastErr: unknown;
   for (let i = 0; i < attempts.length; i++) {
     const requiredFeatures = attempts[i] as GPUFeatureName[];
     try {
-      device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
+      device = await adapter.requestDevice({
+        requiredFeatures,
+        ...(requiredLimits ? { requiredLimits } : {}),
+        label: 'arcward',
+      });
       lastErr = undefined;
       break;
     } catch (err) {
+      if (requiredLimits && !isDeviceLossError(err)) {
+        try {
+          device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
+          lastErr = undefined;
+          break;
+        } catch (fallbackErr) {
+          lastErr = fallbackErr;
+          if (isDeviceLossError(fallbackErr)) break;
+          continue;
+        }
+      }
       lastErr = err;
       // Do not keep stripping optional features on a dead/removed adapter (#5315).
       if (isDeviceLossError(err)) break;

@@ -31,6 +31,7 @@ import { appendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { PERF_PROFILER_FLAG } from '../perf-profiler/model.ts';
 import { PERF_HUD_CHANGE_EVENT, type PerfHudChangeDetail } from '../perf-profiler/toggle.ts';
+import { hasBootConfigure } from '../skeleton/flag-helpers.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { startsOnLowQuality } from '../skeleton/low-start.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
@@ -491,7 +492,7 @@ export function attachOptionsDrawer(
   const graduatedFlags = resolveGraduatedBootFlags(initialSearch, prefs, app?.flags ?? []);
   for (const flagName of graduatedFlags) {
     const def = flagMap.get(flagName);
-    if (!def || typeof def.configure === 'function') continue;
+    if (!def || hasBootConfigure(def)) continue;
     applyLiveFlag(flagName);
   }
 
@@ -674,8 +675,7 @@ export function attachOptionsDrawer(
 
     const entry = OPTION_TOGGLE_CATALOG.find((item) => item.flag === flagName);
     const def = flagMap.get(flagName);
-    const needsReload =
-      entry?.applyMode === 'reload' || (def && typeof def.configure === 'function');
+    const needsReload = entry?.applyMode === 'reload' || hasBootConfigure(def);
 
     if (!needsReload) {
       if (nextOn) {
@@ -713,8 +713,7 @@ export function attachOptionsDrawer(
     saveOptionsPreferences(prefs, storage);
     const entry = OPTION_TOGGLE_CATALOG.find((item) => item.flag === flagName);
     const def = flagMap.get(flagName);
-    const needsReload =
-      entry?.applyMode === 'reload' || (def && typeof def.configure === 'function');
+    const needsReload = entry?.applyMode === 'reload' || hasBootConfigure(def);
     const hasUrlPin = urlRequested.has(flagName) || isOptionOptedOut(urlRequested, flagName);
     const nextAuto =
       resolveEffectiveOptionEnabled(flagName, prefs, new Set(), new Set(), { lowStart }) &&
@@ -795,12 +794,12 @@ export function attachOptionsDrawer(
     for (const flagName of RING_TRAVEL_PACK_FLAGS) {
       const def = flagMap.get(flagName);
       if (nextOn) {
-        if (def && typeof def.configure !== 'function') {
+        if (def && !hasBootConfigure(def)) {
           if (applyLiveFlag(flagName) || liveStops.has(flagName) || activeFlagsSet.has(flagName)) {
             liveCount += 1;
           }
           pendingReloadFlags.delete(flagName);
-        } else if (def && typeof def.configure === 'function') {
+        } else if (hasBootConfigure(def)) {
           pendingReloadFlags.add(flagName);
         } else if (activeFlagsSet.has(flagName)) {
           liveCount += 1;
@@ -881,7 +880,7 @@ export function attachOptionsDrawer(
     }
     for (const flagName of resolveGraduatedBootFlags(initialSearch, prefs, app?.flags ?? [])) {
       const def = flagMap.get(flagName);
-      if (def && typeof def.configure !== 'function') applyLiveFlag(flagName);
+      if (def && !hasBootConfigure(def)) applyLiveFlag(flagName);
     }
     pendingReloadFlags.clear();
     statusText = 'Restored default core options.';

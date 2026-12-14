@@ -11,8 +11,14 @@ import type {
 
 export const SURVIVAL_ITEM_SCHEMA: Schema = survivalItemSchema as Schema;
 export const SURVIVAL_RECIPE_SCHEMA: Schema = survivalRecipeSchema as Schema;
-assertSupported(SURVIVAL_ITEM_SCHEMA);
-assertSupported(SURVIVAL_RECIPE_SCHEMA);
+let survivalSchemasChecked = false;
+
+function ensureSurvivalSchemasSupported(): void {
+  if (survivalSchemasChecked) return;
+  assertSupported(SURVIVAL_ITEM_SCHEMA);
+  assertSupported(SURVIVAL_RECIPE_SCHEMA);
+  survivalSchemasChecked = true;
+}
 
 export const SURVIVAL_LADDER_STEPS: readonly SurvivalLadderStep[] = [1, 2, 3, 4, 5, 6] as const;
 
@@ -142,6 +148,7 @@ export function validateLoadedSurvivalItems(loaded: LoadedSurvivalItems): Conten
     return issues;
   }
 
+  ensureSurvivalSchemasSupported();
   for (const entry of loaded.itemFiles) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       add('survival-items/items/', 'malformed loaded survival item entry');

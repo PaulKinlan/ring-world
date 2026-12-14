@@ -8,37 +8,22 @@
 // the one the sim steps, so a journey does not depend on what has happened in a play session.
 import {
   absS,
-  deltaPosS,
   type Feature,
-  type FeatureKind,
   floorMod,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
-  WATER_KIND_IDS,
 } from '@arcward/core';
-import { clamp, dcos, dsin, dsqrt } from '@arcward/detmath';
+import { clamp, dcos, dsin } from '@arcward/detmath';
 import { ringKey, sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import { provinceBlendAt, type RingContext } from '../context/ring-context.ts';
 import { ECOLOGY_ROLE_ID, HABITAT_ID } from '../ecology/food-web.ts';
 import { createEcologyGrid, type EcologyGrid } from '../ecology/grid.ts';
-import { createEcologyMigrationFlow, sampleMigrationFlowInto } from '../ecology/migration.ts';
-import { createSeasonForcing, deriveSeasonCycle, evalSeasonForcing } from '../ecology/season.ts';
-import { isFeatureInOneillOptionBWindow } from '../features/profiles.ts';
-import { featuresNear } from '../features/walking.ts';
+import { deriveSeasonCycle } from '../ecology/season.ts';
 import { generateTreeOfLife } from '../life/tree-of-life/index.ts';
-import { emptyWaterInfo } from '../water/carve/valley.ts';
-import {
-  beginJourneyTerrainSession,
-  canSnapReachConsider,
-  endJourneyTerrainSession,
-  evalGroundAndWaterCached,
-  fillNormPosInto,
-  type JourneyTerrainSession,
-  probeStandablePosCached,
-  type SnapPruneBounds,
-} from './terrain-cache.ts';
+import { nextStop, type Spot, type Stop, snapSpot } from './stop-search.ts';
+import { beginJourneyTerrainSession, endJourneyTerrainSession } from './terrain-cache.ts';
 import {
   JOURNEY_WITH_HERD_M,
   type Journey,
@@ -59,28 +44,10 @@ const MIN_LEG_M = 1500;
 const MAX_LEG_M = 40_000;
 /** A leg is never longer than this share of the ring's smaller dimension (small cylinders). */
 const MAX_LEG_RING_SHARE = 0.2;
-/** A leg must go at least this much with the flow (cosine of the angle between them). */
-const MIN_ALIGN = 0.2;
-const LEG_SAMPLES = 10;
-/** A leg may cross open water (sea or lake) at up to this many of its samples: herds swim. */
-const MAX_BLOCKED_SAMPLES = 5;
 const RIM_MARGIN_M = 100;
 /** Air too thin for animals (the same threshold the sim's fauna uses). */
 const VACUUM_DENSITY = 0.08;
-const FAN_ANGLES_RAD = [0, 0.44, -0.44, 0.87, -0.87, 1.3, -1.3];
-const FAN_COS_SIN: readonly (readonly [number, number])[] = FAN_ANGLES_RAD.map((a) => [
-  dcos(a),
-  dsin(a),
-]);
-const FAN_LENGTHS = [1, 0.6];
-const SNAP_RADII_M = [20, 60, 150, 350, 800];
 const START_TRIES = 8;
-/** Notable features are looked for this far around where the flow leads (cost grows with area). */
-const FEATURE_SEARCH_MAX_M = 1500;
-const MAX_LEG_CHECKS = 12;
-/** A leg that cannot be walked at full length is tried at these shares of it. */
-const LEG_SHARES = [1, 0.5, 0.25];
-const MIN_HOP_M = 400;
 /**
  * Wintering grounds are looked for on rings this far from the place asked for, nearest first
  * (the landing ground may be out at sea).
@@ -90,32 +57,18 @@ export const JOURNEY_START_SEARCH_M: readonly number[] = [0, 5000, 10_000, 20_00
 const MAX_START_BUILDS = 6;
 /** A journey is worth following when the herd stops in at least this many different places. */
 const MIN_PLACES = 3;
-/** What makes a stop worth seeing, by kind of place. */
-const KIND_WEIGHT: Readonly<Record<FeatureKind, number>> = {
-  shore: 1,
-  waterfall: 1,
-  ridge: 0.9,
-  vista: 0.9,
-  peak: 0.8,
-  basin: 0.8,
-  canyon: 0.7,
-};
-const DIR8: readonly (readonly [number, number])[] = [
-  [1, 0],
-  [Math.SQRT1_2, Math.SQRT1_2],
-  [0, 1],
-  [-Math.SQRT1_2, Math.SQRT1_2],
-  [-1, 0],
-  [-Math.SQRT1_2, -Math.SQRT1_2],
-  [0, -1],
-  [Math.SQRT1_2, -Math.SQRT1_2],
-];
 
-const flow = createEcologyMigrationFlow();
-const forcing = createSeasonForcing();
-const water = emptyWaterInfo();
-const featureQueryPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const gridCache = new WeakMap<RingContext, EcologyGrid>();
+const ringKeyCache = new WeakMap<RingSpec, string>();
+
+function cachedRingKey(spec: RingSpec): string {
+  let key = ringKeyCache.get(spec);
+  if (key === undefined) {
+    key = ringKey(spec);
+    ringKeyCache.set(spec, key);
+  }
+  return key;
+}
 
 function assertCtx(ctx: RingContext, who: string): void {
   if (!ctx || typeof ctx !== 'object' || !ctx.spec || !(ctx.spec.circumferenceM > 0)) {
@@ -165,94 +118,6 @@ function isSterile(spec: RingSpec): boolean {
   return typeof density === 'number' && Number.isFinite(density) && density < VACUUM_DENSITY;
 }
 
-interface Spot {
-  /** Along the ring, metres, not wrapped: differences are true distances. */
-  readonly s: number;
-  readonly u: number;
-  readonly pos: RingPos;
-}
-
-const LEG_FAIL = -1;
-const LEG_WET_BIT = 1;
-const LEG_RIVER_BIT = 2;
-
-function probe(session: JourneyTerrainSession, s: number, u: number): Spot | null {
-  if (Math.abs(u) > session.ctx.halfWidthM - RIM_MARGIN_M) return null;
-  const pos = probeStandablePosCached(session, floorMod(s, session.C), u);
-  return pos ? { s, u, pos } : null;
-}
-
-/** The nearest standable ground to `(s, u)`: there, or on rings of eight spots around it. */
-function snap(
-  session: JourneyTerrainSession,
-  s: number,
-  u: number,
-  maxRadiusM: number,
-): Spot | null {
-  if ((u < 0 ? -u : u) - maxRadiusM - 1e-3 > session.ctx.halfWidthM - RIM_MARGIN_M) return null;
-  const direct = probe(session, s, u);
-  if (direct) return direct;
-  for (let i = 0; i < SNAP_RADII_M.length; i++) {
-    const r = SNAP_RADII_M[i] as number;
-    if (r > maxRadiusM) break;
-    for (let d = 0; d < DIR8.length; d++) {
-      const dir = DIR8[d] as readonly [number, number];
-      const hit = probe(session, s + dir[0] * r, u + dir[1] * r);
-      if (hit) return hit;
-    }
-  }
-  return null;
-}
-
-/** The land flow at a place and ring time. False when nothing migrates there then. */
-function flowAt(ctx: RingContext, grid: EcologyGrid, s: number, u: number, timeS: number): boolean {
-  evalSeasonForcing(grid.season, timeS, 1, forcing);
-  sampleMigrationFlowInto(grid, floorMod(s, ctx.spec.circumferenceM), u, flow, {
-    seasonForcing: forcing,
-    habitat: 'land',
-    ring: ctx.spec,
-  });
-  return flow.dominantSlot >= 0 && flow.intensity > 0.01;
-}
-
-/**
- * Whether the herd can walk straight from `a` to `b`, and whether it gets its feet wet.
- * Returns `LEG_FAIL` when impassable, or bitmask `LEG_WET_BIT | LEG_RIVER_BIT`.
- */
-function legCheck(session: JourneyTerrainSession, a: Spot, b: Spot): number {
-  let blocked = 0;
-  let flags = 0;
-  const ds = b.s - a.s;
-  const du = b.u - a.u;
-  const checkOptB = session.hasOptionBWindows;
-  const spec = session.ctx.spec;
-  for (let k = 1; k <= LEG_SAMPLES; k++) {
-    const f = k / (LEG_SAMPLES + 1);
-    const s = a.s + ds * f;
-    const u = a.u + du * f;
-    if (checkOptB && isFeatureInOneillOptionBWindow(spec, s)) return LEG_FAIL;
-    const ground = evalGroundAndWaterCached(session, s, u, water);
-    if (!Number.isFinite(ground)) return LEG_FAIL;
-    if (water.kind === WATER_KIND_IDS.sea || water.kind === WATER_KIND_IDS.lake) {
-      if (water.surfaceM > ground + 0.5) {
-        flags |= LEG_WET_BIT;
-        if (++blocked > MAX_BLOCKED_SAMPLES) return LEG_FAIL;
-      }
-    } else if (water.kind === WATER_KIND_IDS.river || water.kind === WATER_KIND_IDS.stream) {
-      if (water.surfaceM > ground + 0.01) {
-        flags |= LEG_WET_BIT | LEG_RIVER_BIT;
-      }
-    }
-  }
-  return flags;
-}
-
-interface Candidate {
-  readonly spot: Spot;
-  readonly feature?: Feature;
-  readonly score: number;
-}
-
 /** Sector indices of a feature, as `FeatureRef` wants them (the sector the feature lies in). */
 function featureRef(ctx: RingContext, feature: Feature): { i: number; j: number; id: number } {
   const S = sectorSizeM(ctx.spec);
@@ -271,133 +136,6 @@ function provinceName(ctx: RingContext, pos: RingPos): string {
     // Fall through to the plain word.
   }
   return 'open country';
-}
-
-interface Stop {
-  readonly spot: Spot;
-  readonly feature?: Feature;
-  /** The way here crosses water of any kind. */
-  readonly wet: boolean;
-  /** The way here fords a river or stream. */
-  readonly river: boolean;
-}
-
-/**
- * Where the herd goes next from `from`, during the leg whose middle is `midS`: the most
- * interesting reachable place about `legM` down the flow, or failing that half or a quarter as
- * far (an island may not be `legM` long). Null when nothing migrates here then or nowhere down
- * the flow can be walked to; the herd stays where it is.
- */
-function nextStop(
-  session: JourneyTerrainSession,
-  grid: EcologyGrid,
-  from: Spot,
-  earlier: readonly Stop[],
-  legM: number,
-  midS: number,
-): Stop | null {
-  if (!flowAt(session.ctx, grid, from.s, from.u, midS)) return null;
-  const dirS = flow.dirS;
-  const dirU = flow.dirU;
-  for (const share of LEG_SHARES) {
-    const stop = stopAlong(session, from, earlier, legM * share, dirS, dirU);
-    if (stop) return stop;
-    if (legM * share <= MIN_HOP_M) break;
-  }
-  return null;
-}
-
-function stopAlong(
-  session: JourneyTerrainSession,
-  from: Spot,
-  earlier: readonly Stop[],
-  legM: number,
-  dirS: number,
-  dirU: number,
-): Stop | null {
-  const ctx = session.ctx;
-  const C = session.C;
-  const maxSafeU = ctx.halfWidthM - RIM_MARGIN_M;
-  const minLen = legM * 0.35;
-  const maxLen = legM * 1.35;
-  const minEarlierDist = legM * 0.3;
-  const minEarlierSq = legM * legM * 0.09;
-  const bounds: SnapPruneBounds = {
-    fromS: from.s,
-    fromU: from.u,
-    dirS,
-    dirU,
-    dirNorm: dsqrt(dirS * dirS + dirU * dirU),
-    minLen,
-    maxLen,
-    maxSafeU,
-    minEarlierDist,
-    minAlign: MIN_ALIGN,
-    earlierSpots: earlier.map((stop) => stop.spot),
-  };
-  const candidates: Candidate[] = [];
-  const consider = (spot: Spot, feature?: Feature): void => {
-    const ds = spot.s - from.s;
-    const du = spot.u - from.u;
-    const len = dsqrt(ds * ds + du * du);
-    if (len < minLen || len > maxLen) return;
-    const align = (ds * dirS + du * dirU) / len;
-    if (align < MIN_ALIGN) return;
-    for (let i = 0; i < earlier.length; i++) {
-      const stop = earlier[i] as Stop;
-      const es = spot.s - stop.spot.s;
-      const eu = spot.u - stop.spot.u;
-      if (es * es + eu * eu < minEarlierSq) return;
-    }
-    const interest = feature ? 0.5 + 0.5 * feature.score * KIND_WEIGHT[feature.kind] : 0;
-    const score = interest + 0.6 * align + 0.3 * (1 - Math.abs(len - legM) / legM);
-    candidates.push(feature ? { spot, feature, score } : { spot, score });
-  };
-
-  const endS = from.s + dirS * legM;
-  const endU = clamp(from.u + dirU * legM, -maxSafeU, maxSafeU);
-  let features: Feature[] = [];
-  try {
-    fillNormPosInto(session, endS, endU, 0, featureQueryPos);
-    features = featuresNear(ctx, featureQueryPos, clamp(legM * 0.3, 400, FEATURE_SEARCH_MAX_M));
-  } catch {
-    features = [];
-  }
-  for (let i = 0; i < features.length; i++) {
-    const feature = features[i] as Feature;
-    // The feature's place along the ring, unwrapped onto the herd's side of the seam.
-    const fs = from.s + deltaPosS(from.pos, feature.pos, C);
-    if (!canSnapReachConsider(fs, feature.pos.u, 150, bounds, dsqrt)) continue;
-    const spot = snap(session, fs, feature.pos.u, 150);
-    if (spot) consider(spot, feature);
-  }
-  const snapM = clamp(legM * 0.15, 150, 800);
-  for (let l = 0; l < FAN_LENGTHS.length; l++) {
-    const lengthShare = FAN_LENGTHS[l] as number;
-    for (let a = 0; a < FAN_COS_SIN.length; a++) {
-      const pair = FAN_COS_SIN[a] as readonly [number, number];
-      const ca = pair[0];
-      const sa = pair[1];
-      const s = from.s + (dirS * ca - dirU * sa) * legM * lengthShare;
-      const u = from.u + (dirS * sa + dirU * ca) * legM * lengthShare;
-      if (!canSnapReachConsider(s, u, snapM, bounds, dsqrt)) continue;
-      const spot = snap(session, s, u, snapM);
-      if (spot) consider(spot);
-    }
-  }
-  // Best first; ties keep the order found, which is fixed.
-  candidates.sort((a, b) => b.score - a.score);
-  for (let k = 0; k < candidates.length && k < MAX_LEG_CHECKS; k++) {
-    const cand = candidates[k] as Candidate;
-    const legFlags = legCheck(session, from, cand.spot);
-    if (legFlags === LEG_FAIL) continue;
-    const wet = (legFlags & LEG_WET_BIT) !== 0;
-    const river = (legFlags & LEG_RIVER_BIT) !== 0;
-    return cand.feature
-      ? { spot: cand.spot, feature: cand.feature, wet, river }
-      : { spot: cand.spot, wet, river };
-  }
-  return null;
 }
 
 /** The species that travels from a place: the land grazer or browser the grid holds most of. */
@@ -499,10 +237,14 @@ export function migrationJourneys(
   const seed = seed32(deriveSeed(spec.seed, 'migration-journey'));
   const baseAngle = toUnit(hash2(seed, 0, 0x6a)) * 2 * Math.PI;
   const startRadiusM = Math.min(legM * 0.5, 2500);
+  const specKey = cachedRingKey(spec);
 
   const journeys: Journey[] = [];
   const taken = new Set<number>();
   const usedStarts: Spot[] = [];
+  const mids = new Array<number>(n);
+  for (let i = 0; i < n; i++) mids[i] = (i * (dwellS + legS) + dwellS / 2) / periodS;
+
   const session = beginJourneyTerrainSession(ctx);
   try {
     let builds = 0;
@@ -513,22 +255,24 @@ export function migrationJourneys(
         // The second journey is looked for on the other side of the landing ground first.
         const angle =
           baseAngle + journeys.length * Math.PI + (turn * 2 * Math.PI) / START_TRIES + ringM;
-        const start = snap(
+        const start = snapSpot(
           session,
           nearS + dcos(angle) * radiusM,
           nearU + dsin(angle) * radiusM,
           800,
         );
         if (!start) continue;
-        if (
-          usedStarts.some((p) => {
-            const ds = p.s - start.s;
-            const du = p.u - start.u;
-            return ds * ds + du * du < 1e6;
-          })
-        ) {
-          continue;
+        let tooClose = false;
+        for (let uIdx = 0; uIdx < usedStarts.length; uIdx++) {
+          const p = usedStarts[uIdx] as Spot;
+          const ds = p.s - start.s;
+          const du = p.u - start.u;
+          if (ds * ds + du * du < 1e6) {
+            tooClose = true;
+            break;
+          }
         }
+        if (tooClose) continue;
         usedStarts.push(start);
         const slot = travellerAt(grid, start.s, start.u, taken);
         const species = grid.foodWeb.species[slot];
@@ -548,33 +292,41 @@ export function migrationJourneys(
         if (places < MIN_PLACES) continue;
         taken.add(slot);
 
-        const mids = stops.map((_, i) => (i * (dwellS + legS) + dwellS / 2) / periodS);
         const kinds = stageKinds(stops, mids);
-        const stages: JourneyStage[] = stops.map((stop, i) => {
+        const stages: JourneyStage[] = new Array(n);
+        for (let i = 0; i < n; i++) {
+          const stop = stops[i] as Stop;
           const startS = yearStartS + i * (dwellS + legS);
           const { ts0, s, u, h } = stop.spot.pos;
-          return {
-            index: i,
-            kind: kinds[i] as JourneyStageKind,
-            pos: { ts0, s, u, h },
-            startS,
-            // The last window ends exactly with the year.
-            endS: i === n - 1 ? yearStartS + periodS : startS + dwellS,
-            province: provinceName(ctx, stop.spot.pos),
-            crossesWater: stop.wet,
-            ...(stop.feature
-              ? {
-                  feature: featureRef(ctx, stop.feature),
-                  featureKind: stop.feature.kind,
-                  nameSeed: stop.feature.nameSeed,
-                }
-              : {}),
-          };
-        });
+          const stage: JourneyStage = stop.feature
+            ? {
+                index: i,
+                kind: kinds[i] as JourneyStageKind,
+                pos: { ts0, s, u, h },
+                startS,
+                endS: i === n - 1 ? yearStartS + periodS : startS + dwellS,
+                province: provinceName(ctx, stop.spot.pos),
+                crossesWater: stop.wet,
+                feature: featureRef(ctx, stop.feature),
+                featureKind: stop.feature.kind,
+                nameSeed: stop.feature.nameSeed,
+              }
+            : {
+                index: i,
+                kind: kinds[i] as JourneyStageKind,
+                pos: { ts0, s, u, h },
+                startS,
+                // The last window ends exactly with the year.
+                endS: i === n - 1 ? yearStartS + periodS : startS + dwellS,
+                province: provinceName(ctx, stop.spot.pos),
+                crossesWater: stop.wet,
+              };
+          stages[i] = stage;
+        }
         journeys.push({
           v: 1,
           id: `y${year}-${species.id}`,
-          ringKey: ringKey(spec),
+          ringKey: specKey,
           year,
           speciesId: species.id,
           lineageIndex: species.lineageIndex,

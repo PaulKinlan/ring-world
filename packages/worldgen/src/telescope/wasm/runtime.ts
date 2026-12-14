@@ -366,9 +366,7 @@ export function composeTelescopeWasm(input: ComposeTelescopeInput): ComposeTeles
       for (let jr = 0; jr < stripRows; jr++) {
         const srcRow = (j0 + jr) * N;
         const dstRow = (jr + 1) * W + 1;
-        for (let i = 0; i < N; i++) {
-          rt.inBorderH[dstRow + i] = flatHeights[srcRow + i] as number;
-        }
+        rt.inBorderH.set(flatHeights.subarray(srcRow, srcRow + N), dstRow);
       }
     }
 

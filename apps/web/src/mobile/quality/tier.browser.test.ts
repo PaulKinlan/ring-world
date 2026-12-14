@@ -451,4 +451,70 @@ describe('applyTier', () => {
     expect(boot.dpr).toBeUndefined();
     expect(Object.hasOwn(boot, 'dpr')).toBe(false);
   });
+
+  it('defers mild 20..26 ms phone DPR shrinks while DynamicResolution is stepping, then engages on render.tier-heavy (#6297)', () => {
+    let now = 0;
+    const boot = bootOpts();
+    const state = configureTier(boot, env({ now: () => now }));
+    const { app, sinks, sent } = fakeApp();
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+
+    sink.write([hist(0, 16.7)], {} as never);
+    // render.dynres shows DynamicResolution actively scaling internally (0.75 -> 0.70, not yet at floor).
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.dynres',
+          th: 'render',
+          t: 1000,
+          d: {
+            tier: 'low',
+            from: 0.75,
+            to: 0.7,
+            gpuMs: 9,
+            statMs: 9,
+            budgetMs: 8,
+            usesGpuTime: true,
+          },
+        },
+      ],
+      {} as never,
+    );
+    for (let i = 1; i <= 2; i++) {
+      now = i * 5000;
+      sink.write([hist(now, 23)], {} as never);
+    }
+    expect(sent.filter((m) => m.type === 'resize')).toEqual([]);
+
+    // Once render.tier-heavy confirms DynamicResolution reached its floor, DPR steps down cleanly.
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.tier-heavy',
+          th: 'render',
+          t: 10500,
+          d: {
+            tier: 'low',
+            scale: 0.6,
+            gpuMs: 11,
+            statMs: 11,
+            budgetMs: 8,
+            usesGpuTime: true,
+            streak: 2,
+          },
+        },
+      ],
+      {} as never,
+    );
+    now = 15000;
+    sink.write([hist(now, 23)], {} as never);
+    expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
+      1.4,
+    ]);
+    off?.();
+    state?.dispose();
+  });
 });
