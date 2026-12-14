@@ -63,7 +63,7 @@ export function buildDrawerFeedRow(doc: Document, op: SharedEditOverlayEntry): H
   return row;
 }
 
-export interface LocalHistoryHider {
+interface LocalHistoryHider {
   hideEntries(entries: readonly SharedEditOverlayEntry[]): number;
   unhideAll(): number;
   filterFeed(entries: readonly SharedEditOverlayEntry[]): SharedEditOverlayEntry[];
@@ -115,7 +115,7 @@ export function createLocalHistoryHider(): LocalHistoryHider {
   };
 }
 
-export interface DrawerHistoryUiParams {
+interface DrawerHistoryUiParams {
   readonly sharedMode: boolean;
   readonly ownPendingCount: number;
   readonly ownConfirmedCount: number;
@@ -123,7 +123,7 @@ export interface DrawerHistoryUiParams {
   readonly hiddenCount: number;
 }
 
-export interface DrawerHistoryUiState {
+interface DrawerHistoryUiState {
   readonly undoLabel: string;
   readonly undoDisabled: boolean;
   readonly undoTitle: string;

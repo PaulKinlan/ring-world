@@ -385,7 +385,7 @@ export function cancelPendingAuthorOps(
   return cancelled;
 }
 
-export interface AuthorRollbackOutcome {
+interface AuthorRollbackOutcome {
   readonly removedLocal: number;
   readonly code: 'author_rollback' | 'rollback_forbidden' | 'rollback_unavailable';
   readonly notice: string;

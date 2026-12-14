@@ -623,10 +623,9 @@ export function startNetWorker(
           ?.client.setRing(msg.ringKey, msg.circumferenceM, msg.sharedMode, msg.meta);
         break;
       }
-      case 'se:setPosition': {
+      case 'se:setPosition':
         seClients.get(msg.id)?.client.setPosition(msg.pos);
         break;
-      }
       case 'se:setHideAgents': {
         seClients.get(msg.id)?.client.setHideAgents(msg.hide);
         break;
@@ -638,12 +637,10 @@ export function startNetWorker(
         });
         break;
       }
-      case 'se:undoLast': {
-        const c = seClients.get(msg.id)?.client;
-        if (msg.pendingOnly) c?.undoPendingLocalOp();
-        else c?.undoLastLocalOp();
+      case 'se:undoLast':
+        if (msg.pendingOnly) seClients.get(msg.id)?.client.undoPendingLocalOp();
+        else seClients.get(msg.id)?.client.undoLastLocalOp();
         break;
-      }
       case 'se:rollbackAuthor': {
         const entry = seClients.get(msg.id);
         if (!entry) {
