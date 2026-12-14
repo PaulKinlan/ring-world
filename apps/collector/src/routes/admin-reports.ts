@@ -197,7 +197,7 @@ export async function listReportGroups(
               SUM(reason = 'griefing') AS r_griefing, SUM(reason = 'other') AS r_other
          FROM player_reports ${where}
         GROUP BY target_kind, ring_key, target_id
-        ORDER BY report_count DESC, last_at DESC
+        ORDER BY report_count DESC, last_at DESC, MAX(id) DESC
         LIMIT ?1`,
     )
     .bind(safeLimit)

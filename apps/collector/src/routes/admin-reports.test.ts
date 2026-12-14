@@ -19,6 +19,7 @@ const RING = 'amber-hollow';
 
 let d1: ReportsTestD1;
 let env: Env;
+let clock = 1_000;
 
 function report(kind: string, targetId: string, reporter: string, reason = 'offensive', note = '') {
   d1.rows(
@@ -30,7 +31,7 @@ function report(kind: string, targetId: string, reporter: string, reason = 'offe
     reporter,
     reason,
     note,
-    Date.now(),
+    (clock += 10),
   );
 }
 
@@ -76,10 +77,10 @@ describe('listReportGroups', () => {
     const groups = await listReportGroups(d1.db);
     expect(groups.map((g) => [g.kind, g.targetId, g.reportCount])).toEqual([
       ['build', 'wall-a1', 2],
-      ['echo-stone', 'stone-b', 1],
       ['name', RING, 1],
+      ['echo-stone', 'stone-b', 1],
     ]);
-    const [b, s, n] = groups;
+    const [b, n, s] = groups;
     expect(b?.reasons).toEqual({ offensive: 1, griefing: 1 });
     expect(b?.notes).toEqual(['<b>slur</b>']);
     expect(b?.preview).toMatchObject({
