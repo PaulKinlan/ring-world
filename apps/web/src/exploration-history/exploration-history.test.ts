@@ -375,6 +375,74 @@ describe('exploration-history (#5983)', () => {
     expect(index.rings[0]?.vehicle).toBeNull();
   });
 
+  it('aborts onupgradeneeded cleanly in openIdbReadonly without errors when databases do not exist (#6161)', async () => {
+    const events: string[] = [];
+    const preventDefaults: number[] = [];
+    const missingIdb = {
+      open(name: string) {
+        const req: {
+          onupgradeneeded?: () => void;
+          onsuccess?: () => void;
+          onerror?: (ev: { preventDefault: () => void }) => void;
+          onblocked?: () => void;
+          transaction?: { abort: () => void };
+        } = {
+          transaction: {
+            abort() {
+              events.push(`abort:${name}`);
+              queueMicrotask(() => {
+                req.onerror?.({
+                  preventDefault() {
+                    preventDefaults.push(1);
+                    events.push(`preventDefault:${name}`);
+                  },
+                });
+              });
+            },
+          },
+        };
+        queueMicrotask(() => req.onupgradeneeded?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    const storage: StorageLikeReader = {
+      length: 0,
+      key: () => null,
+      getItem: () => null,
+    };
+
+    const raw = await readExplorationSnapshotFromBrowser({ storage, indexedDB: missingIdb });
+    const index = aggregateExplorationHistory(raw);
+    expect(index.sectionErrors).toEqual([]);
+    expect(events).toEqual([
+      'abort:arcward-atlas',
+      'preventDefault:arcward-atlas',
+      'abort:arcward-field-journal-v1',
+      'preventDefault:arcward-field-journal-v1',
+      'abort:arcward-day-postcards',
+      'preventDefault:arcward-day-postcards',
+    ]);
+    expect(await loadDayPostcardObjectUrl('day-postcard:2026-12-14:0', missingIdb)).toEqual({
+      available: false,
+    });
+    expect(preventDefaults).toHaveLength(4);
+
+    // Non-upgrade errors (e.g. storage unavailable) still report sectionErrors cleanly.
+    const failingIdb = {
+      open() {
+        const req: { onerror?: (ev: { preventDefault: () => void }) => void } = {};
+        queueMicrotask(() => req.onerror?.({ preventDefault() {} }));
+        return req;
+      },
+    } as unknown as IDBFactory;
+    const failed = aggregateExplorationHistory(
+      await readExplorationSnapshotFromBrowser({ storage, indexedDB: failingIdb }),
+    );
+    expect(failed.sectionErrors.some((e) => e.source === 'atlas-store')).toBe(true);
+    expect(failed.sectionErrors.some((e) => e.source === 'field-journal')).toBe(true);
+  });
+
   it('runs the vertical slice UI: lazy open, empty first-time guide, zero teleport on selection, confirm-to-travel, back focus/scroll, live refresh, and large-history speed', async () => {
     const doc = new FakeDocument();
     const travelCalls: string[] = [];

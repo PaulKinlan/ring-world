@@ -1,10 +1,18 @@
 // Real-Chromium DOM & viewport geometry tests for Exploration History core-shell wiring (#6111).
+import type { RingKey } from '@arcward/core';
+import { FieldJournalLog } from '@arcward/sim';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App, AppRingUpdate } from '../app.ts';
 import uiOnboardingFlag from '../flags/ui-onboarding-and-privacy.ts';
+import { createFieldJournalStore } from '../journal/store.ts';
+import { createGameSaveRegistry } from '../save-registry/stores.ts';
 import { ringSpecFromName } from '../world.ts';
-import { attachExplorationHistoryShell } from './public.ts';
+import {
+  attachExplorationHistoryShell,
+  loadDayPostcardObjectUrl,
+  readExplorationSnapshotFromBrowser,
+} from './public.ts';
 
 const cleanups: Array<() => void> = [];
 
@@ -185,5 +193,52 @@ describe('exploration-history real Chromium wiring & mobile layout (#6111)', () 
 
     cleanup?.();
     expect(document.querySelector('.aw-eh-host')).toBeNull();
+  });
+
+  it('readIdbSections never creates empty v1 IndexedDB schemas that break FieldJournal IDB backend (#6161)', async () => {
+    const deleteDb = (name: string) =>
+      new Promise<void>((resolve) => {
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = req.onerror = req.onblocked = () => resolve();
+      });
+
+    const probeDbs = ['arcward-atlas', 'arcward-field-journal-v1', 'arcward-day-postcards'];
+    for (const name of probeDbs) await deleteDb(name);
+
+    const testRing = 'eh-idb-probe-ring' as RingKey;
+    try {
+      await readExplorationSnapshotFromBrowser({ indexedDB });
+      await loadDayPostcardObjectUrl('day-postcard:2026-12-14:0', indexedDB);
+
+      const dbsAfterRead = new Set((await indexedDB.databases()).map((d) => d.name));
+      for (const name of probeDbs) {
+        expect(dbsAfterRead.has(name)).toBe(false);
+      }
+
+      const log = new FieldJournalLog(testRing, 262_144);
+      log.recordEntry({
+        kind: 'postcard',
+        pos: { ts0: 1, s: 10, u: -12, h: 20 },
+        tags: ['vista'],
+        glyph: 'star',
+        pinned: true,
+        simTimeS: 42,
+      });
+
+      const store = await createFieldJournalStore({ forceBackend: 'idb' });
+      try {
+        expect(store.backend).toBe('idb');
+        expect(await store.save(testRing, log.exportSnapshot())).toBe(true);
+      } finally {
+        store.dispose();
+      }
+
+      const records = (await createGameSaveRegistry().getSave('field-journal')?.dump()) ?? [];
+      expect(
+        records.filter((r) => r.area === 'idb' && JSON.stringify(r).includes(testRing)).length,
+      ).toBe(1);
+    } finally {
+      await deleteDb('arcward-field-journal-v1');
+    }
   });
 });
