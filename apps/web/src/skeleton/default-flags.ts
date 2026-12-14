@@ -15,6 +15,9 @@ export const SCENERY_UMBRELLA = 'scenery';
 /** The umbrella opt-out for the `living-ring` group: `?flags=no-living-ring`. */
 export const LIVING_RING_UMBRELLA = 'living-ring';
 
+/** The umbrella flag & opt-out for `/w/` shared worlds: `?flags=no-shared-worlds`. */
+export const SHARED_WORLDS_UMBRELLA = 'shared-worlds';
+
 /**
  * What a group does to the names in it when a default list is resolved. `umbrella` is the `no-<umbrella>` token that drops the whole group, `dropOnLowStart` leaves it out when the page starts on low quality (`low-start.ts`), `dropWhenHifiDisabled` leaves it out under `?flags=no-render-hifi` (the stack it draws on top of goes). `inSkeletonDefaults` is false for a group that is not part of the game page's default list (the bare-root lazy worker flags have their own resolver).
  */

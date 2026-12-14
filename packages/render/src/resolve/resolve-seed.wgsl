@@ -30,7 +30,7 @@ const SEED_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const SEED_MAX_FP16: vec3<f32> = vec3<f32>(65504.0);
 
 fn seedSanitize(c: vec3<f32>) -> vec3<f32> {
-  return min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), SEED_MAX_FP16);
+  return min(c, SEED_MAX_FP16);
 }
 
 @compute @workgroup_size(64, 1, 1)

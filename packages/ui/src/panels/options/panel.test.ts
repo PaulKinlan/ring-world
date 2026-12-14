@@ -497,6 +497,15 @@ describe('options panel pure model & guards', () => {
       expect(changelog?.textContent).toBe('Changelog');
       expect(changelog?.getAttribute('target')).toBe('_blank');
       expect(changelog?.getAttribute('rel')).toBe('noopener noreferrer');
+      for (const [path, label] of [
+        ['/legal/privacy', 'Privacy'],
+        ['/legal/terms', 'Terms'],
+      ] as const) {
+        const a = anchors.find((el) => el.getAttribute('href') === path);
+        expect(a?.textContent, path).toBe(label);
+        expect(a?.getAttribute('target'), path).toBe('_blank');
+        expect(a?.getAttribute('rel'), path).toBe('noopener noreferrer');
+      }
 
       dom.qualityGroup.destroy();
       dom.scaleGroup.destroy();

@@ -53,6 +53,13 @@ const GENERATOR_ECOLOGY_PROFILES: Readonly<Record<string, GeneratorEcologyProfil
       seasonalityScale: 0.75,
       preferredHabitat: 'land',
     }),
+    'topopolis-v1': Object.freeze({
+      generatorId: 'topopolis-v1',
+      productivityScale: 1.18,
+      migrationScale: 1.32,
+      seasonalityScale: 0.62,
+      preferredHabitat: 'land',
+    }),
     'archipelago-v1': Object.freeze({
       generatorId: 'archipelago-v1',
       productivityScale: 1.12,

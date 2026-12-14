@@ -506,6 +506,28 @@ export function buildOptionsDialogDom(opts: {
       },
       'Changelog',
     ),
+    h('span', { 'aria-hidden': 'true' }, '·'),
+    h(
+      'a',
+      {
+        href: '/legal/privacy',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'data-opt-link': 'privacy',
+      },
+      'Privacy',
+    ),
+    h('span', { 'aria-hidden': 'true' }, '·'),
+    h(
+      'a',
+      {
+        href: '/legal/terms',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'data-opt-link': 'terms',
+      },
+      'Terms',
+    ),
   );
   const footerEl = h('footer', { class: 'aw-opt-footer' }, statusLine, publicLinks, resetBtn);
 

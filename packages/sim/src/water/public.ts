@@ -12,6 +12,7 @@ export {
   isSimWaterVacuumRing,
   MAX_SIM_WATER_OPTION_B_PAIRS,
   NO_SIM_WATER_FLAG,
+  registerSharedRingContext,
   resolveSimWaterOptionBBandPairs,
   SIM_WATER_FLAG,
   SIM_WATER_OPTION_B_MARGIN_FRAC,

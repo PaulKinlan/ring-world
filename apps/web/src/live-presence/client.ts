@@ -1,6 +1,6 @@
 // Stateful Phase-2 live-presence client (`docs/design/37-mcp-webmcp-and-shared-worlds.md`).
 // Connects to `RingPresenceDO` + active Level-5 (2,048 m) `RegionShardDO` + up to 3 read-only
-// border-neighbor shards (< 256 m border margin), enforces `'stealth'` privacy default and
+// border-neighbor shards (< 256 m border margin), respects shared visibility choices and
 // `/r/` zero-network silence, adapts pose send rate (`10 Hz` walk / `15 Hz` craft / `0 Hz` idle),
 // and emits decoded remote human + AI-agent poses for `ExplorerAvatarsPass` (`arcward:explorer-avatars`).
 import { deltaPosS, type RingPos } from '@arcward/core';
@@ -129,7 +129,7 @@ export interface LivePresenceClientOptions {
   readonly origin?: string;
   /** Local numeric entity id (`1..65535`). Auto-generated if omitted. */
   readonly localEntityId?: number;
-  /** Initial privacy visibility (`32-telemetry-privacy.md`: MUST default to `'stealth'`). */
+  /** Defaults to public only in shared worlds (decision 2026-12-13-shared-world-visible-by-default). */
   readonly initialVisibility?: LivePresenceVisibility;
   /** Initial AI explorer filter (`false` = show with distinct AI holo-badge). */
   readonly initialHideAgents?: boolean;
@@ -218,6 +218,11 @@ function isNavigatorOnline(): boolean {
   }
 }
 
+function initialVisibility(opts: Partial<LivePresenceClientOptions>): LivePresenceVisibility {
+  if (opts.initialVisibility === undefined) return opts.sharedMode === true ? 'public' : 'stealth';
+  return opts.initialVisibility === 'public' ? 'public' : 'stealth';
+}
+
 function createWorkerBackedLivePresenceClient(
   host: NetWorkerHost,
   safeOpts: Partial<LivePresenceClientOptions>,
@@ -233,8 +238,7 @@ function createWorkerBackedLivePresenceClient(
     safeOpts.circumferenceM > 0
       ? safeOpts.circumferenceM
       : 0;
-  const initVisibility: LivePresenceVisibility =
-    safeOpts.initialVisibility === 'public' ? 'public' : 'stealth';
+  const initVisibility = initialVisibility(safeOpts);
   const initHideAgents = safeOpts.initialHideAgents === true;
   const initialLink = new LinkQualityTracker({
     windowSize: safeOpts.linkWindowSize,
@@ -460,9 +464,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     safeOpts.circumferenceM > 0
       ? safeOpts.circumferenceM
       : 0;
-  // Strictly default to `'stealth'` per `32-telemetry-privacy.md`.
-  let visibility: LivePresenceVisibility =
-    safeOpts.initialVisibility === 'public' ? 'public' : 'stealth';
+  let visibility = initialVisibility(safeOpts);
   let hideAgents = safeOpts.initialHideAgents === true;
   let stopped = false;
   let browserOffline = false;
@@ -1089,7 +1091,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   };
 
   const maybeSendPose = (sample: LocalExplorerSample, now: number): void => {
-    // Enforce `'stealth'` privacy default: never transmit live pose until explicitly `'public'`.
+    // Never transmit live poses while hidden.
     if (visibility !== 'public') {
       idling = true;
       forceImmediatePose = false;
