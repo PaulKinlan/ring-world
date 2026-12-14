@@ -21,7 +21,7 @@
 3. **Zero-Boot DOM Drawer Deferral, Clean View & Trigger Fix (`apps/web/src/exploration-history/panel.ts`):**
    - Deferred creation of `<dialog>` inner DOM (`head`, filter pills, search input, confirm bar, list/errors containers) and dialog listeners until `ensureBodyBuilt()` on first open/interaction (`dialog.children.length === 0` at boot).
    - Wired `onOpen` callback on `button.aw-eh-trigger` click so clicking the live UI launcher immediately hydrates the browser snapshot.
-   - Included `CLEAN_VIEW_CSS` (`html.aw-clean`, `body.aw-clean`, `.aw-clean` -> `display: none !important`) directly in `panel.ts` (`556` LOC) so `flags/clean-view-coverage.test.ts` validates Clean View suppression across all default-on UI surfaces.
+   - Included `CLEAN_VIEW_CSS` (`html.aw-clean`, `body.aw-clean`, `.aw-clean` -> `display: none`) directly in `panel.ts` (`556` LOC) so `flags/clean-view-coverage.test.ts` validates Clean View suppression across all default-on UI surfaces.
 
 4. **HUD Layering, Restraint & Mobile `390x844` / Phone Layout (`apps/web/src/exploration-history/styles.ts`):**
    - Elevated `.aw-eh-host:has(dialog.aw-eh-dialog[open])` and `dialog.aw-eh-dialog` onto `var(--aw-z-hud-popover, 50)` above `#arcward-ui` (`30`), keeping the resting launcher at `var(--aw-z-hud-pill, 15)`.

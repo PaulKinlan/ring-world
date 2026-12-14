@@ -85,7 +85,7 @@ const CLEAN_VIEW_CSS = `
 html.aw-clean .aw-eh-host,
 body.aw-clean .aw-eh-host,
 .aw-clean .aw-eh-host {
-  display: none !important;
+  display: none;
 }
 `;
 
