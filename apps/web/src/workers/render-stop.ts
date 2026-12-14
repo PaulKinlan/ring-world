@@ -2,6 +2,7 @@ import type { WorkerScope } from '@arcward/core';
 
 export interface StoppableRenderWorker {
   stop(): void;
+  stopAsync?(): Promise<void>;
 }
 
 interface RenderStopScope extends WorkerScope {
@@ -59,6 +60,16 @@ export function attachRenderWorkerStop(
     let worker: StoppableRenderWorker | null | undefined;
     try {
       worker = consumeWorker();
+      if (worker && typeof worker.stopAsync === 'function') {
+        void Promise.resolve(worker.stopAsync())
+          .catch(() => {
+            // Ignore secondary teardown errors during render worker shutdown.
+          })
+          .finally(() => {
+            ackAndClose(data.port, scope);
+          });
+        return;
+      }
       worker?.stop();
     } catch {
       // Ignore secondary teardown errors during render worker shutdown.
