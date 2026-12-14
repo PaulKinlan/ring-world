@@ -8,7 +8,6 @@ import type { RingKey, RingPos } from '@arcward/core';
 import type { ReconnectBackoffConfig } from '@arcward/transport';
 import type { AvatarBridgeItem } from '../avatars/render-bridge.ts';
 import type {
-  SharedEditChunkCoord,
   SharedEditDeltaEventDetail,
   SharedEditOpInput,
   SharedEditOverlayEntry,
@@ -222,12 +221,17 @@ export type NetWorkerInMessage =
       readonly type: 'se:pullChunk';
       readonly id: number;
       readonly reqId: number;
-      readonly coord: SharedEditChunkCoord;
+      readonly coord: import('../shared-world/region-refresh.ts').EditTarget;
     }
   | { readonly type: 'se:visibility'; readonly id: number; readonly hidden: boolean }
   | { readonly type: 'se:online'; readonly id: number; readonly online: boolean };
 
 export type NetWorkerOutMessage =
+  | {
+      readonly type: 'lp:shard';
+      readonly id: number;
+      readonly event: import('../shared-world/region-refresh.ts').ShardEvent;
+    }
   // ─── Live Presence -> Main ─────────────────────────────────────────────────
   | { readonly type: 'lp:status'; readonly id: number; readonly status: LivePresenceStatus }
   | {
