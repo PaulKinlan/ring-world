@@ -1,13 +1,10 @@
 // Per-tick M5 Survival Death step & system (`order: 231`, strictly after `survival` 230).
 // Zero allocations per tick when no one is dying.
-import { registerDroppedPackViewHook } from '../core/systems-lazy.ts';
 import type { System, World } from '../core/types.ts';
 import { getSurvivalState, survivalEnabled } from '../survival/public.ts';
 import { dropPackOnDeath, getDroppedPackViewMarker } from './death.ts';
 import { getOrCreateDeathRuntime, syncDeathRuntimeRing } from './runtime.ts';
 import type { DroppedPackMarker } from './types.ts';
-
-let registeredViewHook = false;
 
 /** Attaches a standalone `{ pos }` copy to an outgoing `'view'` payload when a pack is dropped. */
 export function attachDroppedPackViewMarker(
@@ -24,10 +21,6 @@ export function attachDroppedPackViewMarker(
 
 /** Handles blackout pack drops once per `needsRespawn` edge; allocation-free while alive. */
 export function stepSurvivalDeath(world: World): void {
-  if (!registeredViewHook) {
-    registeredViewHook = true;
-    registerDroppedPackViewHook(attachDroppedPackViewMarker);
-  }
   if (!survivalEnabled(world)) return;
   const rt = getOrCreateDeathRuntime(world);
   syncDeathRuntimeRing(rt, world);

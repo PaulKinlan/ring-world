@@ -57,7 +57,7 @@ import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import {
-  attachRegisteredDroppedPackViewMarker,
+  type DroppedPackViewAttachHook,
   discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
@@ -181,6 +181,7 @@ interface Running {
   replayMod: ReplayModule | null;
   hullWalkMod: HullWalkModule | null;
   sidekickBridge: ReturnType<SidekickWorkerModule['createSidekickWorkerBridge']> | null;
+  attachDroppedPack: DroppedPackViewAttachHook | null;
   hullWalkLastPhase: HullWalkWirePhase;
   hullWalkLastActive: boolean;
   hullWalkTicksSinceEmit: number;
@@ -441,7 +442,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       msg.ringNowS = ringNowS(world.clock);
       msg.previewing = isPreviewing(world.clock);
     }
-    attachRegisteredDroppedPackViewMarker(world, msg);
+    run?.attachDroppedPack?.(world, msg);
     channel.send(msg);
   }
 
@@ -709,6 +710,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       replayMod: null,
       hullWalkMod: null,
       sidekickBridge: null,
+      attachDroppedPack: null,
       hullWalkLastPhase: 'inside',
       hullWalkLastActive: false,
       hullWalkTicksSinceEmit: 0,
@@ -780,6 +782,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
             );
             continue;
           }
+          if (typeof res.mod?.attachDroppedPackViewMarker === 'function')
+            currentRun.attachDroppedPack = res.mod.attachDroppedPackViewMarker;
           if (seenNames.has(sys.name)) continue;
           seenNames.add(sys.name);
           extras.push(sys);
@@ -796,9 +800,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           currentRun.sidekickBridge = bridge;
           if (pendingSidekickSession) bridge.setSession(currentRun.world, pendingSidekickSession);
         }
-        if (extras.length > 0) {
-          currentRun.systems = sortSystems([...coreSystems, ...extras]);
-        }
+        if (extras.length > 0) currentRun.systems = sortSystems([...coreSystems, ...extras]);
         if (replayMod) {
           currentRun.replayMod = replayMod;
           currentRun.replay = new replayMod.InputRingBuffer();

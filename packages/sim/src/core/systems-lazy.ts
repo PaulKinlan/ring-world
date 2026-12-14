@@ -15,7 +15,7 @@ import { system as surveySystem } from '../survey/system.ts';
 import { system as waterSystem } from '../water/system.ts';
 import type { System, World } from './types.ts';
 
-export interface DroppedPackViewMarkerPos {
+interface DroppedPackViewMarkerPos {
   readonly ts0: number;
   readonly s: number;
   readonly u: number;
@@ -27,23 +27,9 @@ export type DroppedPackViewAttachHook = (
   msg: { droppedPack?: { pos: DroppedPackViewMarkerPos } },
 ) => void;
 
-let droppedPackViewHook: DroppedPackViewAttachHook | null = null;
-
-/** Registers the lazy `survival-death` view-marker hook when `?flags=survival` loads. */
-export function registerDroppedPackViewHook(hook: DroppedPackViewAttachHook | null): void {
-  droppedPackViewHook = hook;
-}
-
-/** Attaches an active dropped-pack marker to outgoing `'view'` payloads without statically importing `survival-death`. */
-export function attachRegisteredDroppedPackViewMarker(
-  world: World,
-  msg: { droppedPack?: { pos: DroppedPackViewMarkerPos } },
-): void {
-  droppedPackViewHook?.(world, msg);
-}
-
 interface SystemModule {
   system?: System;
+  attachDroppedPackViewMarker?: DroppedPackViewAttachHook;
 }
 
 export interface SystemMeta {
