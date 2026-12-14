@@ -1,6 +1,6 @@
 # 2026-12-08 — `sim-craft-bridge`: Worker craft command handlers & 10 Hz telemetry (`Refs #331`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@light`)
+- **Tool:** Antigravity (`@light`)
 - **Task spec:** [`docs/tasks/sim-craft-bridge.md`](../tasks/sim-craft-bridge.md) (`wave: 12`, `Refs #331`)
 - **Depends on:** `contract-craft` (`#800`, merged `88c5f7c`), `sim-flycycle-and-boost` (`#615`), and `#798` (`#799`, merged `6bbb61b`)
 - **Branch:** `antigravity/feat-331-sim-craft-bridge`

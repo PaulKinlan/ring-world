@@ -1,6 +1,6 @@
 # 2026-12-10 — Field Guide v5 Hardening (`apps/web/src/field-guide/**`)
 
-**Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)  
+**Tool:** `antigravity` (swarm worker `testkit-fix`)  
 **Branch:** `antigravity/feat-field-guide-v5-proto-optionb-storage-mobile`
 
 ## What changed

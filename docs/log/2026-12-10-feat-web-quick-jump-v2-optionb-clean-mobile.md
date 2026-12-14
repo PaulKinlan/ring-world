@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Quick-Jump v2: O'Neill Option B Land-Strip Snap, 4-Selector Clean View, Ref-Counted WCAG CSS & Mobile Yields (`apps/web/src/quick-jump/**`)
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Author:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-web-quick-jump-v2-optionb-clean-mobile`
 - **Scope (`6` files):** `apps/web/src/quick-jump/{target.ts,boot.ts,target.test.ts,boot.test.ts,boot.browser.test.ts}` + this session log. Zero edits to `packages/core`, `packages/sim/`, `packages/render/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

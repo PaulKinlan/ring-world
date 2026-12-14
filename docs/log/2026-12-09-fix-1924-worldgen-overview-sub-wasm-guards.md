@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen/overview` inland-water & plants WASM alignment, byte-cap, buffer/range & trap guards (#1924)
 
-**Agent:** Antigravity (Gemini 4 Neon)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/fix-1924-worldgen-overview-sub-wasm-guards`  
 **Issue:** #1924
 

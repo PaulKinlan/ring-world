@@ -1,6 +1,6 @@
 # 2026-12-09 — MCP Explorer CLI v7 (`circuit` & `party`) + Remote MCP v7 / WebMCP v6 Docs
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-mcp-explorer-cli-v7`
 **Owned scope:** `tools/mcp-explorer/src/{v7,v7.test,cli}.ts`, `tools/mcp-explorer/README.md`, `docs/ops/mcp.md`, `docs/log/2026-12-09-feat-mcp-explorer-cli-v7.md`
 

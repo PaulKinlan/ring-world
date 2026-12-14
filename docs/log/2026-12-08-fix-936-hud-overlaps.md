@@ -1,6 +1,6 @@
 # 2026-12-08 — fix-936-hud-overlaps
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Issue:** #936 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-936-hud-overlaps`
 

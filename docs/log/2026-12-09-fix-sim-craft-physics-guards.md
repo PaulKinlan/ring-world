@@ -1,6 +1,6 @@
 # 2026-12-09 fix-sim-craft-physics-guards
 
-Tool: Antigravity (`worldgen-terrain`, Claude Opus 5.5). Branch: `antigravity/fix-sim-craft-physics-guards`.
+Tool: Antigravity (`worldgen-terrain`, Claude). Branch: `antigravity/fix-sim-craft-physics-guards`.
 Coordinator brief: board `#5084`, task 2, with `packages/sim/src/player/` dropped per `#5145`
 (external PR #2201 covers it).
 

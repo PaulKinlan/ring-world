@@ -1,6 +1,6 @@
 # 2026-12-09: Restore opaque WCAG pill styling and pooled `[hidden]` specificity on Signal Cairns (`#1254`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Issue:** `#1254` (`bug(ui/cairns): projected cairn markers and submit button lose opaque WCAG pill styling to .aw-ui button specificity`)
 - **Branch:** `antigravity/fix-1254-cairn-marker-specificity`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Live Frame-Time & GPU Pass Profiler Flag (`?flags=perf-profiler`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-web-perf-profiler`
 - **Track:** Live Perf Tooling (`#3127`)
 

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/noise` `noise-warp` WAT/WASM Kernel (`#9616`)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-noise-warp-kernel`
 
 ## What Was Done

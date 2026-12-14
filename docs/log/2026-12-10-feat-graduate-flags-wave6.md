@@ -1,6 +1,6 @@
 # 2026-12-10 — Flag Graduation Wave 6: Controls Guide, World Atlas, Shared-World Edits, Sound Mixer & World Lab
 
-- **Author:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+- **Author:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/feat-graduate-flags-wave6`
 - **Decision:** `docs/decisions/2026-12-09-graduate-flags-to-core-with-options.md`
 

@@ -1,6 +1,6 @@
 # Session log — Hand-written <= 4,096 B WAT/WASM DSP kernel for `@arcward/audio` `WeatherVoice`
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-audio-weather-voice-wasm`
 - **Refs:** `#736` (real-time AudioWorklet CPU optimization)

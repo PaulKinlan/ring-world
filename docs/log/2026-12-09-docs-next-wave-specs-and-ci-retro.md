@@ -1,6 +1,6 @@
 # 2026-12-09 — Wave 26 Sharded Task Specs & CI/Dev-Flow Retrospective (`Refs #736, #1844, #2047`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/docs-next-wave-specs-and-ci-retro`
 - **Scope:** `docs/tasks/` + `docs/log/` only (`0` runtime/code/workflow edits).
 

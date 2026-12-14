@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — WAT/WASM Guidance Kernel for `@arcward/sim/autopilot`
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/perf-wasm-sim-autopilot-kernel`
 - **Refs:** `#736`, `#2219`
 - **Scope:** `packages/sim/src/autopilot/{autopilot.ts,public.ts,wasm.test.ts,wasm/*}` + this log (`0` edits to `packages/core`, `pnpm-lock.yaml`, or unowned files).

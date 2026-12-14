@@ -1,6 +1,6 @@
 # 2026-12-08 — render-water (`#323`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (continued from `[antigravity gemini-pro]`)
+- **Agent:** `[antigravity]` (continued from `[antigravity]`)
 - **Branch:** `antigravity/render-water-323` (merged `origin/main` post-`PR #362` `#160` + `PR #607` + `PR #658`, importing `REFLECTION_AT_WGSL` directly from `../reflections/pass.ts`)
 - **PR:** `#404` (`Closes #323`, Ready for Review with `needs-gpu-check`)
 - **Spec:** `docs/tasks/render-water.md` (`docs/design/35-water.md`, `34-rendering-pipeline.md`, `33-visual-target.md`)

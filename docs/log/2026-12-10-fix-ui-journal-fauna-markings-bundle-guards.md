@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive 3-Panel Exploration-Logbook & Markings Bundle (`ui/{field-journal,fauna-guide,world-markings}`)
 
-**Agent:** `m2-world` (`antigravity gemini-4-neon`)
+**Agent:** `m2-world` (`antigravity`)
 **Branch:** `antigravity/fix-ui-journal-fauna-markings-bundle-guards`
 
 ## What changed

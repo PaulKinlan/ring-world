@@ -1,7 +1,7 @@
 # Session Log: Web Flag Hub v4 — URL/Pathname/Hash Bounds, Prototype-Safe View/Apply/Catalog, Isolated Copy/Search & Mobile Overflow Wrapping
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Author:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-flag-hub-v4-url-proto-copy-mobile`
 - **Scope:** `apps/web/src/flag-hub/{url.ts,search.ts,boot.ts,url.test.ts,boot.test.ts,flag-hub-v2.browser.test.ts}`
 

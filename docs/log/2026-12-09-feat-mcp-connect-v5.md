@@ -1,6 +1,6 @@
 # MCP Connect v5 (`?flags=mcp-connect`: Remote MCP v7 `17` Tools / `5` Prompts + WebMCP v6 `16` Tools + Live `circuit` & `party` CLI Snippets)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-mcp-connect-v5`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/craft` own-property telemetry formatting, 5-selector Clean View, forced-colors `:disabled` & hook isolation
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-craft-proto-clean-hook-guards`
 
 ## What I did

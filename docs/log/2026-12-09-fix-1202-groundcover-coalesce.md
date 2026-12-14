@@ -1,6 +1,6 @@
 # 2026-12-09 — `groundcover`: coalesce `GroundCoverPass` into M1.5 `sharedColorPass` (`#1202`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1202-groundcover-coalesce`
 **Issue:** `#1202` (`Refs #736`)
 

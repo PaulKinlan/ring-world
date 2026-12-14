@@ -1,6 +1,6 @@
 # 2026-12-09 — Canyon Swifts (`#3094` / `#3020`) & Green Flash (`#3105` / `#3021`) Zero-Alloc Encode, Viewport & Perfkit Fixes
 
-- **Agent:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/fix-3094-3105-canyon-swifts-green-flash`
 
 ## What Changed

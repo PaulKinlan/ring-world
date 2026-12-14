@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: M3/M4 Fjord Tide Beacon & M3/M5 Caldera Canopy Tower
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-fjord-caldera`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched; once `#3494`, `#3520`, and this PR all merge, 1 atomic batch publish vaults **`75 -> 83` committed runtime 3D GLBs**!).
 

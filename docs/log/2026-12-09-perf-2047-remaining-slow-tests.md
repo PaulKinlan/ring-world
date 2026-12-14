@@ -1,6 +1,6 @@
 # #2047 CI Speedup Batch 5: Remaining Slow `@arcward/web`, `@arcward/sim`, and `@arcward/worldgen` Tests
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-09
 - **Refs:** `#2047`
 - **Branch:** `antigravity/perf-2047-remaining-slow-tests`

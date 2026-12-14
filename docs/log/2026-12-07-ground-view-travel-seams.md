@@ -1,4 +1,4 @@
-# 2026-12-07: concept sketch 02, fast travel, seamless stitching (Claude, Fable 5.2)
+# 2026-12-07: concept sketch 02, fast travel, seamless stitching (Claude)
 
 - Paul asked for a sketch of the world seen from the floor. Built `assets/concepts/world-from-the-ground/`: sketch 01's sky plus a ray-marched placeholder terrain, six province themes, water and builder towers. Findings in its README.
 - Finding worth keeping: CPU (64-bit) and GPU (32-bit) noise disagreed, putting the camera on the wrong ground. Fixed in the sketch with 32-bit maths in JavaScript. Supports the rule that gameplay terrain is generated in one place.

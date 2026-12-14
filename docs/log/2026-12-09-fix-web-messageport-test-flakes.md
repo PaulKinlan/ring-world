@@ -1,6 +1,6 @@
 # 2026-12-09: Replace fixed `setTimeout` `MessagePort` waits across 5 `apps/web` bridge test files
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-web-messageport-test-flakes` (branched from `origin/main` at `57ef24691`)
 
 ## Summary

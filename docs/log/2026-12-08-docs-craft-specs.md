@@ -1,6 +1,6 @@
 # 2026-12-08 — Task specs: `contract-craft`, `sim-craft-bridge`, and `ui-craft`
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@ui-craft`)
+- **Tool:** Antigravity (`@ui-craft`)
 - **Branch:** `antigravity/docs-331-craft-specs`
 - **Reference:** `Refs #331`, `docs/decisions/2026-12-08-flying-craft-in-m2.md`, `docs/tasks/sim-flycycle-and-boost.md`
 

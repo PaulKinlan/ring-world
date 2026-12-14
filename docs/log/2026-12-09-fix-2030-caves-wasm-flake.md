@@ -1,6 +1,6 @@
 # Session log — Issue #2030: Eliminate Rule-9 relative timing flake in `packages/worldgen/src/caves/wasm.test.ts`
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-2030-caves-wasm-flake`
 - **Issue:** `Closes #2030`

@@ -1,6 +1,6 @@
 # Fix #613: Mobile shell/quality-tier configure leaks, post-dispose async races, and non-finite guards
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `terrain-fix`)
+- **Tool:** Antigravity (swarm worker `terrain-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #613
 - **Branch:** `antigravity/fix-613-web-mobile-skeleton-guards`

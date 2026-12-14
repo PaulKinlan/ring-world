@@ -1,6 +1,6 @@
 # 2026-12-08: Guard `packages/sim/src/craft` against non-finite sweep hits/normals, velocity overflow, and corrupted view/dt (#946)
 
-**Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`  
+**Tool:** `[antigravity]`  
 **Issue:** `#946`  
 **Branch:** `antigravity/fix-946-sim-craft-guards`
 

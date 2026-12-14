@@ -1,6 +1,6 @@
 # 2026-12-11: web-first-lap (#4929), idea G3 First lap
 
-Tool: Claude Code (Fable 5.2), thread "Build the first lap".
+Tool: Claude Code, thread "Build the first lap".
 
 ## What it does
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Dawn/Dusk Crepuscular Valley Sun-Shafts (`packages/render/src/sun-shafts/`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-render-sun-shafts`
 
 ## What Changed

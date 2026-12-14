@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-4 Real Apple Metal 3 X-Ray & Optimization (`WaterCausticsPass` + Pareto Audit of `RimAurora`, `RimMeteors`, `CoastalSurf`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), role `player-controller`
+- **Tool:** Antigravity, role `player-controller`
 - **Issue Refs:** `Refs #736, #2280`
 - **Branch:** `antigravity/perf-736-render-water-caustics-metal3` (off `origin/main` `0e7a344f`)
 - **Hardware:** Apple Silicon GPU (`vendor: apple`, `architecture: metal-3`, `shader-f16: true`, `timestamp-query: true`, `gpuErrors: []`)

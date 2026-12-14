@@ -1,6 +1,6 @@
 # 2026-12-13: Additive `RingSpec.terrainVersion?: 1 | 2` Contract (`#5876`)
 
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/contract-ring-spec-terrain-version` (branched off `a9f2fa9e7`)
 - **Refs:** `#5876`
 

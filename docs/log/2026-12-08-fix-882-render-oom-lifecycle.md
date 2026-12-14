@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #882: GPU OOM cleanup & allocate-before-destroy across `trees`, `groundcover`, `clouds`, and `reflections`
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon) (`@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** Closes #882 (found during systematic GPU OOM / lifecycle audit of `packages/render/src/{trees,groundcover,clouds,post,reflections,resolve,prepass}/**`)
 - **Branch:** `antigravity/fix-882-render-oom-lifecycle`
 

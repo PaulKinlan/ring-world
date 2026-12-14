@@ -1,7 +1,7 @@
 # Log: Unified Options Drawer Wave 2 — Graduated Core Controls, Field Exploration Pack (#2330) & Search/Filter
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon-high]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/feat-options-drawer-wave2` (base `origin/main` `d3fb9b0ec`)
 - **Decision / References:** `docs/decisions/2026-12-09-graduate-flags-to-core-with-options.md`, `Refs #2330`
 

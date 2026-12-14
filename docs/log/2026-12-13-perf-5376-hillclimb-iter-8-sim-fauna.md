@@ -1,6 +1,6 @@
 # 2026-12-13 — CPU & Fixed-Width `v128` SIMD Hill-Climb Iter #8 (`packages/sim/src/fauna/**`, Refs `#5376`)
 
-- **Tool / Model:** Antigravity (Gemini 3.1 Pro)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-5376-hillclimb-iter-8-sim-fauna`
 - **Issue:** Refs `#5376` (targeting the `85.6%–95.4%` `@arcward/sim` CPU tick share identified by `bench-sim-suite` in `packages/sim/src/fauna/**`)
 - **Scope:** Strictly `packages/sim/src/fauna/**` and this log file (zero edits to `packages/core/**`, `packages/sim/package.json`, benchmarks, or `apps/web/**`).

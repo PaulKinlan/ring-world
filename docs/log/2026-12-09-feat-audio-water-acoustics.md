@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural Underwater Hydrophone, Bubble Percolation & Waterfall Cascade Synthesizer (`packages/audio/src/water-acoustics/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-water-acoustics`
 **Scope:** `packages/audio/src/water-acoustics/*`, `packages/audio/src/index.ts`, `packages/audio/src/workbench.test.ts`, `packages/audio/src/worklets.test.ts`, `docs/log/2026-12-09-feat-audio-water-acoustics.md`
 

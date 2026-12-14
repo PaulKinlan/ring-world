@@ -1,7 +1,7 @@
 # Session Log: Metal 3 Profiling & Optimization for `endcap-veil`, `axial-beams`, `craft-boost-gates`, and `craft-sonic-cone`
 
 - **Date:** 2026-12-09
-- **Agent / Model:** `render-terrain` (`[antigravity gemini-flash]`)
+- **Agent / Model:** `render-terrain` (`[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-axial-gates-sonic-endcap-metal3`
 - **Issue Refs:** `Refs #736, #2280`
 - **Scope:** `packages/render/src/{axial-beams,craft-boost-gates,craft-sonic-cone,endcap-veil}/{*.wgsl,*pass*.ts,*pass*.test.ts}` and this log (`0` edits to `placement.ts`, `model.ts`, `mesh.ts`, `types.ts`, `courses.ts`, `index.ts`, `packages/core`, `pnpm-lock.yaml`).

@@ -1,6 +1,6 @@
 # Session log — Atmosphere-HiFi SIMD WAT/WASM LUT Kernel
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Tool:** `[antigravity]` (`light`)
 - **Date:** 2026-12-09
 - **Refs:** `#736`
 - **Branch:** `antigravity/perf-render-atmosphere-hifi-luts-wasm`

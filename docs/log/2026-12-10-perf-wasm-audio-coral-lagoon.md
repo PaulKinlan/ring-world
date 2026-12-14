@@ -1,6 +1,6 @@
 # 2026-12-10 — Hand-Written WAT/WASM AudioWorklet DSP Kernel for `@arcward/audio` Coral Lagoon (`Refs #173`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), worker `render-trees`
+- **Tool:** Antigravity, worker `render-trees`
 - **Branch:** `antigravity/perf-wasm-audio-coral-lagoon` (from `origin/main` `9ced9df79`)
 - **Scope (`9` files, strictly inside `packages/audio/src/coral-lagoon/` + log):**
   - `packages/audio/src/coral-lagoon/wasm/coral-lagoon-kernel.wat`

@@ -1,7 +1,7 @@
 # `#2047` Batch 9: `apps/collector`, `@arcward/sim`, `@arcward/worldgen`, & Tools Node Test Speedups
 
 - **Date:** 2026-12-09
-- **Author:** `[antigravity hydrogen-l-tf-high]` (`render-trees`)
+- **Author:** `[antigravity]` (`render-trees`)
 - **Branch:** `antigravity/perf-2047-tools-collector-and-remaining-tests`
 - **Issue:** Refs `#2047`
 - **Goal:** Eliminate redundant `measureBudget` `pauseMs: 50` sleeps and repeated fixture scans across untouched Node test suites in `apps/collector`, `packages/sim/src/{ecology,fauna,inventory,lore,world-markings}`, and `packages/worldgen/src/{context,lore,models}` (while skipping suites that are already `< 500 ms` or exercise intentional real timings/trace recordings).

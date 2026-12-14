@@ -1,6 +1,6 @@
 # Log: M2/M3 Volume 26-Generator Dispatch, Unbreakable Option B Glass-Hull Foundation & Curated Subsurface Profiles
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-worldgen-volume-26gen`
 

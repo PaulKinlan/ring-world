@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1629: `SkyLivingArtefactPass` standalone `beginRenderPass` `try/finally` & `signals.wgsl` guards
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1629`
 - **Branch:** `antigravity/fix-1629-sky-living-artefact-guards`
 - **Owned files:**

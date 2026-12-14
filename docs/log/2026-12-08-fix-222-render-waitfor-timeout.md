@@ -1,6 +1,6 @@
 # Raise WebGPU browser test waitFor timeout in render (#222)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #222
 - **Branch:** `antigravity/fix-222-render-waitfor-timeout`

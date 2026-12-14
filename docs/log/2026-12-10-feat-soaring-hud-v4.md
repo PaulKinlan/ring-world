@@ -1,6 +1,6 @@
 # Soaring HUD v4 — Live Craft Flight-Envelope & Orbital Handoff Banner (`apps/web/src/soaring-hud/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-soaring-hud-v4`
 - **Refs:** `#331`, `#2219`, `#1411` (Soaring HUD v4 `#4896`)

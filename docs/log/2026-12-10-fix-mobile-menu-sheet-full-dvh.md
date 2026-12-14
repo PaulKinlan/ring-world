@@ -1,6 +1,6 @@
 # 2026-12-10: Fix mobile Menu modal sheet (`dialog.aw-sheet`) bottom truncation when toasts or audio captions are visible
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, `visual-qa`)
+**Tool:** Antigravity (`visual-qa`)
 **Branch:** `antigravity/fix-mobile-menu-sheet-full-dvh`
 
 ## Problem caught live on real Chrome Apple Metal 3

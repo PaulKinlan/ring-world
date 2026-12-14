@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/audio` `soaring-wind` WAT/WASM Kernel (`#9959` Step 1)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-audio-soaring-wind-kernel`
 
 ## What Was Done

@@ -1,6 +1,6 @@
 # 2026-12-09 — Dawn/Dusk Low-Lying Valley & River-Basin Ground Mist (`?flags=valley-mist`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm role `@terrain-fix`)
+- **Tool:** Antigravity (swarm role `@terrain-fix`)
 - **Branch:** `antigravity/feat-render-valley-mist`
 - **Scope:** Brand-new, 100% file-disjoint folder `packages/render/src/valley-mist/**` + session log (zero edits to `packages/core`, `index.ts`, `shore-glow/`, `waterfalls/`, `sky/`, `atmosphere-hifi/`, `weather/`, `terrain/`, `arch-optics/`, `sun-shafts/`, `thermal-plumes/`, `habitat-lights/`, or `pnpm-lock.yaml`).
 

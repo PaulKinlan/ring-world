@@ -1,6 +1,6 @@
 # 2026-12-10 — Earned Stings v3: M5 Builder-Alloy Strike, M3 Deep Cavern / Undercroft & M6 Builders' Gate Stings
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-audio` swarm builder)
+- **Author:** `[antigravity]` (`m2-audio` swarm builder)
 - **Branch:** `antigravity/feat-web-audio-stings-v3`
 - **Issue:** `Refs #178`
 

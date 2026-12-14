@@ -1,6 +1,6 @@
 # 2026-12-08 — `ui-survey-callouts` PR 2/2 (`Closes #166`)
 
-Tool / model: `antigravity gemini-4-neon` (`scale-specs` builder).
+Tool / model: `antigravity` (`scale-specs` builder).
 
 ## What I did
 

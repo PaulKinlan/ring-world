@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1858` (`@arcward/worldgen` models prototype condition lookup, non-finite belt/chance inputs, standingHeight/ctx guards & scratch cleanup)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1858`
 - **Branch:** `antigravity/fix-1858-worldgen-models-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-14 — `feat-5979-connected-discovery-journey` (#5979)
 
-- **Tool / Model:** `[antigravity gemini-4-hydrogen (ui-craft)]`
+- **Tool:** `[antigravity (ui-craft)]`
 - **Branch:** `antigravity/feat-5979-connected-discovery-journey`
 - **Issue:** `#5979` (tracks `#5375` quiet-wonder connected discovery loop)
 - **Owns:** `apps/web/src/{first-light,lore-decoder,expedition-journal,tool-dock}/**`, paired tests, `docs/log/2026-12-14-feat-5979-connected-discovery-journey.md`

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #843: Select highest wet lake surface on coarse multi-province overlap
 
-**Tool / model:** Antigravity (`render-terrain`, `hydrogen-l-tf-xhigh`)
+**Tool:** Antigravity (`render-terrain`)
 **Issue:** #843 (`bug`, `size-S`, `found`)
 **Branch:** `antigravity/fix-843-coarse-lake-level`
 

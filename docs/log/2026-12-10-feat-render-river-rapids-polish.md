@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #125: M3 Sunlit River Rapids & Braided-Delta Whitewater Polish (`?flags=river-rapids`, order 369)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Tool:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-river-rapids-polish`  
 **Scope:** Strictly `packages/render/src/river-rapids/**` + this log file.
 

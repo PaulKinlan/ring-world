@@ -1,6 +1,6 @@
 # 2026-12-10 — Flag Graduation Wave 4: Core Exploration, Comfort HUD & Atmosphere Defaults
 
-- **Author:** `[antigravity gemini-4-neon-high]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/feat-core-exploration-graduation-w4`
 - **Decision:** `docs/decisions/2026-12-09-graduate-flags-to-core-with-options.md`
 

@@ -1,6 +1,6 @@
 # Session log — Cohesive Atmosphere & Hearth Bridges Hardening (`weather-coupled`, `shelter-hearth`, `weather-terminator`, PR #113)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-web-atmosphere-hearth-bridges-hardening`
 - **Scope:** Strictly `apps/web/src/weather-coupled/{boot.ts,render-bridge.ts,weather-coupled.test.ts}`, `apps/web/src/shelter-hearth/{boot.ts,render-bridge.ts,shelter-hearth.test.ts}`, and `apps/web/src/weather-terminator/{boot.ts,render-bridge.ts,boot.test.ts,render-bridge.test.ts}` + this session log. Zero edits to `packages/core`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.

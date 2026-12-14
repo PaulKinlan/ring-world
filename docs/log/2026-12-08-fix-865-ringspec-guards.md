@@ -1,7 +1,7 @@
 # Fix #865 — ringspec boundary, open-range, and non-finite guards
 
 - **Date:** 2026-12-08
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Issue:** Closes #865 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-865-ringspec-guards` (branched from `origin/main@244a7a8`)
 

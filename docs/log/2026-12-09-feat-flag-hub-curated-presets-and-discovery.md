@@ -1,6 +1,6 @@
 # Session log — Issue #1644 / #331: Flag Hub curated presets, M2–M6 showcase discovery & hotkey guards
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-flag-hub-curated-presets-and-discovery` (atop `origin/main`)
 - **Refs:** #1644, #331

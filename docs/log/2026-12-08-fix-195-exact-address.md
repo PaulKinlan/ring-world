@@ -1,4 +1,4 @@
-# 2026-12-08: fix #195 preserve exact shareable world links in collector and app.ts (Antigravity, Gemini 4 Neon High)
+# 2026-12-08: fix #195 preserve exact shareable world links in collector and app.ts (Antigravity)
 
 - Implemented issue #195 (collector/web follow-up for #110 `obs-exact-address` and decision `2026-12-08-obs-record-semantics` point 5):
   - `apps/collector/src/lib/privacy.ts`:

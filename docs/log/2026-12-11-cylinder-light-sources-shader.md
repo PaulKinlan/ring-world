@@ -1,6 +1,6 @@
 # 2026-12-11. Cylinder light sources in the sky passes
 
-**Tool:** Claude (Opus 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-feature` (task `cylinder-light-sources-shader`)
 
 ## What I did

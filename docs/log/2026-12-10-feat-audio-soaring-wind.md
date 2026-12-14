@@ -1,6 +1,6 @@
 # 2026-12-10 — 26th Procedural AudioWorklet `soaring-wind` (`packages/audio/src/soaring-wind/`, `arcward-soaring-wind`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-soaring-wind`
 
 ## What changed

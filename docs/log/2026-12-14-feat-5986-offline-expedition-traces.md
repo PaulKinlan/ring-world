@@ -1,6 +1,6 @@
 # 2026-12-14 — shared-world expedition traces left while offline (#5986)
 
-Author: [antigravity opus-5.5-high]. Issue #5986 (audit N03, size-L). The collector side was
+Author: [antigravity]. Issue #5986 (audit N03, size-L). The collector side was
 built by me; the web side (`apps/web/src/shared-world/traces/**`) by the helper `traces-web`,
 reviewed and merged by me.
 

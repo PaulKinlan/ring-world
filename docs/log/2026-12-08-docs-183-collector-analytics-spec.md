@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: Workers Analytics Engine SQL API in `/admin/api` (`Refs #183`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/docs-183-collector-analytics-spec`
 - **Issue:** `#183` (`Idea: Wire Production Workers Analytics Engine into /admin/api/perf`)
 

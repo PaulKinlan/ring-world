@@ -1,6 +1,6 @@
 # 2026-12-10 — Drain dynamic flag imports in `audio-flags-safety.test.ts` (`Closes #4662`)
 
-- **Tool / Model:** `antigravity` (`hydrogen-l-tf-high`, swarm role `player-controller`)
+- **Tool:** `antigravity` (swarm role `player-controller`)
 - **Branch:** `antigravity/fix-4662-webmcp-test-teardown`
 - **Issue:** `#4662` (scope refined in `#11092`/`#11094`: `webmcp.test.ts` only imported `allFlags` from `../skeleton/flags.ts`, whereas `apps/web/src/flags/audio-flags-safety.test.ts` actually invoked `apply()` on lazy audio flags without awaiting dynamic imports)
 

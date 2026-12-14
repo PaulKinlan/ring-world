@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix CloudsPass TAA dynamic-resolution sizing, deferred target retirement, and view cleanup (#1332)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1332
 - **Branch:** `antigravity/fix-1332-clouds-dynres-lifecycle`
 

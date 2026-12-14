@@ -1,6 +1,6 @@
 # 2026-12-08 — `render-reflections` (#160): Screen-space reflections with a sky and arch probe
 
-- **Tool / model:** Antigravity (`gemini-pro` / `auto`, worker `@render-post`)
+- **Tool:** Antigravity (`auto`, worker `@render-post`)
 - **Issue:** #160 (`docs/tasks/render-reflections.md`)
 - **Branch:** `antigravity/render-reflections-160` (branched from `origin/main` `49cf21a`)
 - **PR:** #362 (`Closes #160` — Ready for Review after `#151`, `#152`, `#154`, `#157`, and `#349` / `PR #481` landed on `main`)

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `render/{ambient,shader-debug,debug,scene-copy}`: GTAO eager-`select`/smoothstep/gamma WGSL, sync pipelines, `setConfig`/quality whitelists, sync `onSubmittedWorkDone` & isolated GPU teardown
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-render-infra-passes-guards`
 
 ## Summary of Changes

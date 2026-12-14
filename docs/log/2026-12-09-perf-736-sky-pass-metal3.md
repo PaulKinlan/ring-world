@@ -1,6 +1,6 @@
 # 2026-12-09: `SkyPass` on Apple Metal 3, audit and WGSL optimization (`#4929`, `Refs #736`)
 
-- **Tool / model:** Antigravity, `render-trees` worker. Started on `gemini-flash`, switched to `opus-5.5-high` when flash quota fell to 19%, then switched by coordinator to `hydrogen-l-tf-high` during final verification.
+- **Tool:** Antigravity, `render-trees` worker. Started on previous model, switched to previous model when flash quota fell to 19%, then switched by coordinator to previous model during final verification.
 - **Branch:** `antigravity/perf-736-sky-pass-metal3`, branched from `origin/main@e71f29e9`.
 - **Files changed:** `packages/render/src/sky/sky.wgsl`, `packages/render/src/sky/guards.test.ts`, and this log. I did not edit `sky/pass.browser.test.ts`, `packages/render/src/index.ts`, `packages/core`, workflows or the lockfile.
 

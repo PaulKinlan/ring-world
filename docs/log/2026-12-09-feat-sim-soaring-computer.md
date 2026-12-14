@@ -1,6 +1,6 @@
 # 2026-12-09 — `#331` / `#2219` Glider Total-Energy Variometer & Cross-Country Flight Computer (`packages/sim/src/soaring/`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-soaring-computer`
 - **Issue:** Refs `#331`, Refs `#2219` (`#3319` item 2)
 

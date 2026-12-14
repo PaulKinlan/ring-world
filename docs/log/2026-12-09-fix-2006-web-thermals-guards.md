@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `web/thermals` timer/clock, degenerate ring, async warmup & teardown guards (#2006)
 
-- **Agent:** `antigravity gemini-4-neon` (`@water-border`)
+- **Agent:** `antigravity` (`@water-border`)
 - **Issue:** `#2006`
 - **Branch:** `antigravity/fix-2006-web-thermals-guards`
 

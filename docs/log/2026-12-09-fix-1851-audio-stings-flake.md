@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix `audio-stings.test.ts` Heavy-Load Timing Flake (`#1851`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`)
+**Tool:** `antigravity`
 **Branch:** `antigravity/fix-1851-audio-stings-flake`
 **Issues:** Closes #1851
 

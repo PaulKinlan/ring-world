@@ -1,6 +1,6 @@
 # 2026-12-09 — Standalone Kzinti Flycycle Garage & Boost-Envelope Demo (`demos/kzinti-flycycle-garage/`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-demos-kzinti-flycycle-garage`
 - **Issue Refs:** `Refs #1115, #2329`
 

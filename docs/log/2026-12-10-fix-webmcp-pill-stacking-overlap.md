@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `.aw-webmcp-pill` top-center overlap with `shared-edits` / `shared-directory` & forced-colors parity
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-webmcp-pill-stacking-overlap`
 
 ## What was found live on Apple Metal 3 (`1440×900`)

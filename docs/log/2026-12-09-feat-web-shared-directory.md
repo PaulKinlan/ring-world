@@ -1,6 +1,6 @@
 # 2026-12-09 — Shared-Worlds Active Directory & 1-Click Join Modal (`?flags=shared-directory`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-web-shared-directory`
 - **Scope (6 new files strictly inside `apps/web/src/shared-directory/**`, `apps/web/src/flags/shared-directory.ts`, and log; zero edits to `packages/core`, `pnpm-lock.yaml`, `flag-hub`, `ring-atlas`, `live-presence`, `shared-edits`, `agent-explorer`, or `scenic-tour`):**
   - `apps/web/src/shared-directory/model.ts` — Pure directory parser & validator (`parseDirectoryResponse`, `sanitizeRingSlug`, `isSafeRelativeUrl` rejecting `//` and schemes, `buildJoinSharedWorldUrl` targeting `/w/<ringKey>?flags=live-presence,explorer-avatars,shared-edits`, `formatRelativeActivity`, `fetchSharedDirectory`, and collision-free **`Alt+Shift+7`** `Digit7` hotkey guard).

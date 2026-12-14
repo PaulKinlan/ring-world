@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2001: Let `Shift+F` (Flag Hub) and `Shift+E` (Ecology) Pass Through `capture.ts`
 
-**Tool / model:** Antigravity (`gemini-4-neon`), `visual-qa`
+**Tool:** Antigravity, `visual-qa`
 **Issue:** #2001 (found live on Chrome Apple Metal 3 during Wave 8 deep feature-flag audit)
 
 ## What was broken

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/atlas` gamepad bounds/isolation, ref-counted head style, IME `229`, Clean View & host-hook guards
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-atlas-gamepad-style-ime-guards`
 
 ## What I did

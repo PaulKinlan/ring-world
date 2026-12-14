@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive 3-Pass Twilight, Moonbow & Gorge Spray-Bows Polish (`gorge-spraybows/`, `lunar-moonbow/`, `twilight-arch/`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent / Model:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-twilight-moonbow-spraybows-polish`
 - **Scope (`owns`):**
   - `packages/render/src/gorge-spraybows/{gorge-spraybows.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`

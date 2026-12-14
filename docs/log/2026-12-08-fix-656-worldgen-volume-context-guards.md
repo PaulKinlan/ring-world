@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `aabbTouchesEdits` long-sweep scan & volume/ringContext input guards (#656)
 
-Tool/model: Antigravity (Gemini 4 Neon) (`testkit-fix` swarm worker)
+Tool/model: Antigravity (`testkit-fix` swarm worker)
 Issue: #656
 Branch: `antigravity/fix-656-worldgen-volume-context-guards`
 

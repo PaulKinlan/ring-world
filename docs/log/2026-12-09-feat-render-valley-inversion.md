@@ -1,6 +1,6 @@
 # 2026-12-09 — Dawn & Dusk Mountain-Valley Radiation Fog Sea (`?flags=valley-inversion`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-valley-inversion`
 - **Flag & Order:** `?flags=valley-inversion`, unused `PASS_ORDER.clouds + 68` (`378`, strictly after `subsun-glint` `377` and strictly before `PASS_ORDER.resolve` `800`).
 

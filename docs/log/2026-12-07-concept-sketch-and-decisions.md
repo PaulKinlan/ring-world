@@ -1,4 +1,4 @@
-# 2026-12-07: concept sketch 01, four decisions, name shortlist (Claude, Fable 5.2)
+# 2026-12-07: concept sketch 01, four decisions, name shortlist (Claude)
 
 - Paul asked for concept sketches in code, and for multiple choice on the remaining questions.
 - Decisions from his answers: tone varies per ring (D8), laptops up and mobile later (D7), first ring chosen by eye in the prototype (D1), shortlist names now (D9). Three decision records added; D9 is a shortlist in `docs/design/11-name-shortlist.md`.

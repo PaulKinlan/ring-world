@@ -1,6 +1,6 @@
 # 2026-12-09 — `CraftPass` Phase 2 Real Apple Metal 3 Optimization (`Refs #736, #2280, #1115`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, agent `render-terrain`)
+- **Tool:** Antigravity (agent `render-terrain`)
 - **Branch:** `antigravity/perf-736-render-craft-phase2-metal3` (branched from `origin/main` at `444dfe79`)
 - **Owned Scope:** `packages/render/src/craft/{pass.ts,craft.wgsl,craft.test.ts}` and this log (`0` edits to `particles.ts`, `wasm/`, `index.ts`, `public.ts`, `device/`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`).
 

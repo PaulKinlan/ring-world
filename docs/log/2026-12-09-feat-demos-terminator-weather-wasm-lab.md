@@ -1,6 +1,6 @@
 # 2026-12-09 — Standalone Terminator Weather WAT/WASM Lab (`demos/terminator-weather-lab/`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-demos-terminator-weather-wasm-lab`
 - **Issue Refs:** `Refs #736, #2331`
 

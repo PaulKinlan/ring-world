@@ -1,6 +1,6 @@
 # 2026-12-10 — Bundled Flight HUD Hardening (`apps/web/src/{flight-deck,ringworld-flight}/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-flight-deck-ringworld-flight-hardening`
 - **Scope:** `apps/web/src/flight-deck/{boot.ts,telemetry.ts,ui.ts,flight-deck.test.ts}` + `apps/web/src/ringworld-flight/{envelope.ts,tools-dock.ts,ringworld-flight.test.ts,ringworld-flight.browser.test.ts}` + this log.
 

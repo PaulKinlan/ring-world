@@ -1,7 +1,7 @@
 # Session Log: M2 Inventory & Future Milestones Plan (`docs/plan/2026-12-09-future-milestones.md`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/docs-future-milestones-plan`
 
 ## What Was Done

@@ -1,6 +1,6 @@
 # 2026-12-10 — Remote MCP Server v11 Parity (`26/26` WASM Generators, Hosted `/health` Build Metadata, Defaulted Option B & Signed `/w/` URLs)
 
-Tool/model: `[antigravity gemini-4-neon]` (swarm worker `contracts`).
+Tool/model: `[antigravity]` (swarm worker `contracts`).
 
 ## What changed
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Bare-`/` Digging Launcher `openSimPort` for Live Pit Collision
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Tool:** `[antigravity]` (`m2-craft`)
 **Branch:** `antigravity/fix-bare-digging-sim-port`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-10 — `feat-2331-rim-lightning` (`?flags=rim-lightning`)
 
-- **Tool / Model:** Antigravity (`render-sky`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity (`render-sky`)
 - **Issue:** Closes `#2331` (final `1/7` opt-in WebGPU atmospheric delighter pass alongside `landing-beacons`, `thermal-plumes`, `rim-aurora`, `arch-sunbeams`, `sky-trails`, and `meteor-shower`)
 - **Branch:** `antigravity/feat-2331-rim-lightning`
 

@@ -1,6 +1,6 @@
 # Session log — Issue #1267 (`worldgen-fauna`): Procedural fauna lineages, body plans, and deterministic herd/flock tile placement
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-terrain`)
+- **Tool:** `[antigravity]` (`@render-terrain`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-1267-worldgen-fauna`
 - **Closes:** `#1267`

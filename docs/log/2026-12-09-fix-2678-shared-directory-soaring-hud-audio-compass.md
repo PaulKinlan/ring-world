@@ -1,7 +1,7 @@
 # Session log: Harden Clean View, hotkey & capture-Escape guards in `shared-directory`, `soaring-hud`, and `audio-compass`
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-pro]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-2678-shared-directory-soaring-hud-audio-compass`
 - **Issue:** `Closes #2678` (swarm task `#7404`; follow-up to `#2613`, `#2616`, `#2627`)
 

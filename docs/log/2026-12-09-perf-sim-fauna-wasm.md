@@ -1,6 +1,6 @@
 # `perf-sim-fauna-wasm`: WAT/WASM Flocking, Boid & Behavior Steering Kernel (#1540)
 
-- **Agent:** Antigravity (`gemini-flash`, `@render-trees`)
+- **Agent:** Antigravity (`@render-trees`)
 - **Date:** 2026-12-09
 - **Issue:** #1540 (`Closes #1540`)
 - **Base:** `origin/main@676aec10`

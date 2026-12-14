@@ -1,6 +1,6 @@
 # 2026-12-09 — Cinematic Photo Studio & Postcard Capture (`?flags=photo-studio`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-web-photo-studio`  
 **Scope:** Strictly inside `apps/web/src/photo-studio/**`, `apps/web/src/flags/photo-studio.ts`, and this log (zero edits to `photo-mode/`, `living-explore/`, `world-lab/`, `controls-guide/`, `mcp-connect/`, `flag-hub/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

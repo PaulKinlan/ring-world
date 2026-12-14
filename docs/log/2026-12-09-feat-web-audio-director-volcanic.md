@@ -1,7 +1,7 @@
 # Wire Live `volcanic-geothermal` (`#3011`) into `?flags=audio-director`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-web-audio-director-volcanic`
 - **Scope:** Strictly inside `apps/web/src/audio-director/{types,boot,audio-director.test}.ts` + this log file (zero edits to `apps/web/src/flags/audio-director.ts`, `packages/audio/`, `sound-mixer/`, `audio-compass/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; zero new HUD elements).
 

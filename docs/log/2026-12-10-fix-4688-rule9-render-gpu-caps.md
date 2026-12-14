@@ -1,6 +1,6 @@
 # 2026-12-10 — `fix-4688-rule9-render-gpu-caps` (`Closes #4688`)
 
-- **Tool / Model:** Antigravity (`render-post`, `gemini-4-neon-high`)
+- **Tool:** Antigravity (`render-post`)
 - **Issue:** Closes `#4688`
 - **Branch:** `antigravity/fix-4688-rule9-render-gpu-caps` (off `origin/main` `d21ce7f2e`)
 

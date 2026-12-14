@@ -1,6 +1,6 @@
 # 2026-12-08 — sky-arch-beacons PR 1/2 (presence protocol, float64 arch math, clustering & demo feed)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `@water-border`)  
+**Tool:** Antigravity (swarm worker `@water-border`)  
 **Issue:** `#170` (PR 1/2, `Refs #170`)  
 **Task spec:** `docs/tasks/sky-arch-beacons.md`
 

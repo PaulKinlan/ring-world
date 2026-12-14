@@ -1,6 +1,6 @@
 # 2026-12-09 — `SystemSpaceVoice` WAT/WASM DSP Kernel (`Refs #736`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-audio-system-space-voice-wasm`
 - **Issue:** `Refs #736` (AudioWorklet hot-path DSP acceleration, building on `#2071`)
 

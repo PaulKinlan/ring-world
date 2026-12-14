@@ -1,6 +1,6 @@
 # Session log: 2026-12-11-fix-5013-altitude-locality-audio
 
-- **Tool / Model:** Antigravity (Gemini)
+- **Tool:** Antigravity
 - **Issue:** #5013 (`audio: ground and animal sounds still play while flying high in the air (altitude/locality gating)`)
 - **Branch:** `antigravity/fix-5013-altitude-locality-audio`
 

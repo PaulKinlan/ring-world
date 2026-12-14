@@ -1,6 +1,6 @@
 # Clean up `startRenderWorker` init failures and pre-start throws (PR 1/2, Refs #926)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** #926 (PR 1/2 — `packages/render/src/worker.ts`; `frame/renderer.ts` follows in PR 2/2 once PR #925 merges)
 - **Branch:** `antigravity/fix-926-worker-init`

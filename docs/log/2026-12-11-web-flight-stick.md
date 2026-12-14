@@ -1,6 +1,6 @@
 # 2026-12-11: fly craft with a flight stick (task web-flight-stick, #4911)
 
-Claude Code (Fable 5.2), thread "Build MIDI and flight stick support". Idea W7, design 47.
+Claude Code, thread "Build MIDI and flight stick support". Idea W7, design 47.
 Pull request #5079. Flag `flight-stick`, off by default.
 
 ## What was built

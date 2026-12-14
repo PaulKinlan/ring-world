@@ -1,6 +1,6 @@
 # Bare-`/` 1-Click Screenshot + Web Share & Share Live Location (`/w/` Join Link)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Tool:** `[antigravity]` (`contracts`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-share-screenshot-live-location`
 - **Scope:** `packages/ui/src/{types.ts,core/public.ts,panels/share/panel.ts,panels/share/panel.test.ts,panels/share/panel.browser.test.ts}`, `apps/web/src/share/{api.ts,actions.ts,actions.test.ts}`, `apps/web/src/flags/ui-onboarding-and-privacy.ts`, and this log file only (`0` edits to `packages/core`, `apps/collector/`, `apps/web/src/skeleton/`, `tool-dock/`, or `pnpm-lock.yaml`).

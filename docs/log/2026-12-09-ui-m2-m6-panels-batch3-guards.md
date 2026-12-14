@@ -1,6 +1,6 @@
 # 2026-12-09: M2–M6 HUD panels batch 3 guards (final batch)
 
-Tool: `[antigravity opus-5.5-high]`, swarm worker `player-controller`, with two helpers in
+Tool: `[antigravity]`, swarm worker `player-controller`, with two helpers in
 their own worktrees (`ui-batch3-1`: cairns and transit-ride; `ui-batch3-2`: echo-stones and
 artifacts). I reviewed each helper commit and cherry-picked it onto this branch.
 Branch: `antigravity/fix-ui-m2-m6-panels-batch3-guards`, from `origin/main@0ddce121`.

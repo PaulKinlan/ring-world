@@ -1,6 +1,6 @@
 # 2026-12-10 — Photo Studio v6 Hardening (`apps/web/src/photo-studio/**`)
 
-**Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)  
+**Tool:** `antigravity` (swarm worker `testkit-fix`)  
 **Branch:** `antigravity/feat-photo-studio-v6-proto-overflow-origin-mobile`
 
 ## What changed

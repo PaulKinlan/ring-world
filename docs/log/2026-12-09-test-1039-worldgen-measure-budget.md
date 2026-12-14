@@ -1,6 +1,6 @@
 # Session log — migrate `@arcward/worldgen` hand-timed tests onto `measureBudget` (`Refs #1039`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Date:** 2026-12-09
 - **Issue:** `Refs #1039` (`test: move the remaining hand-timed checks onto measureBudget (@arcward/perfkit)`)
 - **Branch:** `antigravity/test-1039-worldgen-measure-budget`

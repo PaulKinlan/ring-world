@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/obs` O’Neill Cylinder Query Preservation, Surrogate-Safe Truncation, Batch & Missing-`fetch` Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-obs-oneill-scrub-batch-network-guards`
 - **Scope:** `packages/obs/src/{scrub.ts,batch.ts,sinks/network.ts,scrub.test.ts,batch.test.ts,network.test.ts}`
 

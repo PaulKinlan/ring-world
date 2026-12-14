@@ -1,6 +1,6 @@
 # 2026-12-09 — Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination (`?flags=cloud-lightning`)
 
-- **Tool & model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool & model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-cloud-lightning`
 - **Pass order:** `PASS_ORDER.clouds + 53` (`363`, strictly after `zodiacal-band` `362` and well before `PASS_ORDER.resolve` `800`)
 - **Files added (`6` brand-new files; zero edits to `packages/core`, `clouds/`, `cloud-virga/`, `weather/`, or `pnpm-lock.yaml`):**

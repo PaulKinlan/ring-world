@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1722: Vegetation-look WGSL eager-select `inverseSqrt(0)` and `pow(0)` UB guards
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Issue:** `#1722`
 - **Branch:** `antigravity/fix-1722-vegetation-look-wgsl`
 

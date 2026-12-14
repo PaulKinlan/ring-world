@@ -1,6 +1,6 @@
 # 2026-12-11: plan and schedule for ideas W1 to W10 and G1 to G10
 
-Tool: Claude Code (Fable 5.2), thread "Plan and schedule all W and G ideas".
+Tool: Claude Code, thread "Plan and schedule all W and G ideas".
 
 ## Why
 

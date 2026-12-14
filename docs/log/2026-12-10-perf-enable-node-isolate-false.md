@@ -1,6 +1,6 @@
 # 2026-12-10 — Enable `nodeIsolate: false` on Verified Safe Packages
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Branch:** `antigravity/perf-enable-node-isolate-false`
 - **Scope:**
   - `packages/render/vitest.config.ts`

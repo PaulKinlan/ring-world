@@ -1,6 +1,6 @@
 # 2026-12-09 — Add Phase-2 Live Presence Web Client (`?flags=live-presence`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-web-live-presence`
 - **Spec:** `docs/design/37-mcp-webmcp-and-shared-worlds.md` (Phase 2 — Live Presence & Co-Exploration)
 - **Scope (6 new files strictly inside `apps/web/src/live-presence/**`, `apps/web/src/flags/live-presence.ts`, and log; zero `core`, `flag-hub`, `app.ts`, or lockfile edits; cold-boot-diet safe):**

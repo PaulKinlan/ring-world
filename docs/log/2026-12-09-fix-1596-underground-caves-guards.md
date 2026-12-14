@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1596-underground-caves-guards` (`UndergroundCavesPass` WGSL divisor/bounds guards, partial-`targets` fallback & standalone `beginRenderPass` view cleanup)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1596  
 **Branch:** `antigravity/fix-1596-underground-caves-guards`
 

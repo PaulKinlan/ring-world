@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: M5 Survival Supply Cache & M6 Axial Docking Ring
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-supply-axial`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched; all 8 new generators will batch-publish `67 -> 75` GLBs once generator PRs merge).
 

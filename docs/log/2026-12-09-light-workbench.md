@@ -1,6 +1,6 @@
 # 2026-12-09 — `light-workbench` (issue #1723)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

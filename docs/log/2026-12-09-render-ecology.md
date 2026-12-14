@@ -1,6 +1,6 @@
 # 2026-12-09 — render-ecology (`#1626`)
 
-- **Tool & model:** `[antigravity gemini-flash]` (`render-sky` worker)
+- **Tool & model:** `[antigravity]` (`render-sky` worker)
 - **Issue:** `#1626` (`feat(render/ecology): opt-in ?flags=ecology world-anchored vitality & pollen/spore pass`)
 - **Task Spec:** `docs/tasks/render-ecology.md`
 - **Branch:** `antigravity/feat-render-ecology`

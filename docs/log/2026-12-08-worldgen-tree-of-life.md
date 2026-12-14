@@ -1,6 +1,6 @@
 # 2026-12-08 — M3 `worldgen-tree-of-life` (`#517`)
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Task spec:** [`docs/tasks/worldgen-tree-of-life.md`](../tasks/worldgen-tree-of-life.md) (merged via `PR #497` at `1eb19b5`, issue `#517`, M3 wave 9)
 - **Branch:** `antigravity/worldgen-tree-of-life` (branched from `ae0d2ba`, merged through `origin/main` `d1f936b`)
 - **Flag note (per `docs/tasks/README.md`):** This PR delivers a pure, deterministic worldgen library with no visible runtime effect on its own; M1's hand-written `plantSpecies` catalog, worker jobs, and golden fixtures are completely untouched. Exports `TREE_OF_LIFE_FLAG = 'tree-of-life'` for the follow-up integration PR that wires generated flora into placement/rendering behind `?flags=tree-of-life`.

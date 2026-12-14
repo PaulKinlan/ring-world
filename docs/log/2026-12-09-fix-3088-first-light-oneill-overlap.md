@@ -1,6 +1,6 @@
 # 2026-12-09 — Yield `?flags=first-light` cleanly below `.aw-oneill-pill` (`#3088`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-3088-first-light-oneill-overlap`
 - **Issue:** `#3088`
 - **Scope:** `apps/web/src/first-light/{boot,first-light.test,first-light.browser.test}.ts` + this log file

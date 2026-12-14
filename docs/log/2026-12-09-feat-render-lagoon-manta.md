@@ -1,6 +1,6 @@
 # 2026-12-09 — Gliding Subsurface Shallow-Lagoon Manta Rays & Reef Schools (`?flags=lagoon-manta`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-lagoon-manta`
 - **Owned files (6 brand-new files, zero edits to `packages/core`, `water/`, `reef-shoals/`, `kelp-forest/`, other render passes, or `pnpm-lock.yaml`):**
   - `packages/render/src/lagoon-manta/placement.ts`

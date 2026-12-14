@@ -1,7 +1,7 @@
 # Session Log: Web Fast Travel v7 — Pre-`JSON.parse` Bookmark Byte Cap, Prototype-Safe Storage & Live Events, Overflow-Safe `ts0` Wrap, Throwing Height-Sampler Isolation & Mobile `dvh`/Tap-Target Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-fast-travel-v5-storage-proto-overflow-mobile`
 - **Scope (`5` files, strictly `apps/web/src/fast-travel/**` + this new log):**
   - `apps/web/src/fast-travel/model.ts`

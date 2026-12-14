@@ -1,6 +1,6 @@
 # 2026-12-08: expose public `InputHandle.releaseAll()` (`Refs #416`, PR 1)
 
-Agent: Antigravity (`hydrogen-l-tf-xhigh`)
+Agent: Antigravity
 Branch: `antigravity/fix-416-input-release-all`
 Scope: `packages/input/**` (disjoint from open `PR #411` touching `packages/ui/src/types.ts` and `panels/mobile-menu/panel.ts`)
 

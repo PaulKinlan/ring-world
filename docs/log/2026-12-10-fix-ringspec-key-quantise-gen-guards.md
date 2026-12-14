@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/ringspec` Prototype-Safe `canonicalValue`, Hoisted `TextEncoder`, Finite `quantiseCircumference`, Lowercase `generator` & RGB Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ringspec-key-quantise-gen-guards`
 - **Scope:** `packages/ringspec/src/{key.ts,generate.ts,validate.ts,ringspec.test.ts,cylinder.test.ts}`
 

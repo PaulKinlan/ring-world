@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1121: digging triplanar rock/strata micro-normal relief, machined scrith bevels & hoisted `vsPrepass` `prevClip`
 
-Tool / model: `antigravity gemini-4-neon` (`@water-border` swarm worker).
+Tool / model: `antigravity` (`@water-border` swarm worker).
 
 ## What I did
 

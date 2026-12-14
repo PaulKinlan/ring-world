@@ -1,6 +1,6 @@
 # 2026-12-09 — Zero-alloc `InputRingBuffer.record()`, small-capacity epoch wrap, and press/move/anchor guards in `sim/replay` (`Closes #1667`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-craft`)
+- **Tool:** `antigravity` (builder `m2-craft`)
 - **Issue:** Closes `#1667`
 
 ## What changed

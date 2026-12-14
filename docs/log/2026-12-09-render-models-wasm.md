@@ -1,6 +1,6 @@
 # 2026-12-09 — `render/models` Synchronous Zero-Import WAT/WASM Cull & Pack Kernel (`#1876`)
 
-- **Tool / Model:** `antigravity` (`gemini-flash`)
+- **Tool:** `antigravity`
 - **Issue:** `#1876` (requested in `#4342`)
 - **Branch:** `antigravity/perf-models-cull-pack-wasm`
 

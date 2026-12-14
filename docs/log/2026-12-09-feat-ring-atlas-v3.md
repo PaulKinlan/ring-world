@@ -1,6 +1,6 @@
 # Session Log — Ring Atlas v3 (`?flags=ring-atlas`, Refs `#2219`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Date:** `2026-12-09`
 - **Branch:** `antigravity/feat-ring-atlas-v3`
 - **Scope (`5` files, strictly inside `apps/web/src/ring-atlas/**` + this log):**

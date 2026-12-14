@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/tool-surfaces` BC5/KTX2/PNG codecs & library verifier
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-tools-surfaces-codec-guards`
 
 ## What changed

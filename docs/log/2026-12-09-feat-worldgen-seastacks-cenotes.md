@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable `sea-stacks-v1` & `limestone-cenotes-v1` World Generators (`20 -> 22` Built-In)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issue:** `Refs #2219`
 - **Branch:** `antigravity/feat-worldgen-seastacks-cenotes`
 

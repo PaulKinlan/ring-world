@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix Volume `sweepCapsule` Chunk-Border Collision & `heightAt` `botH` Remainder (#1281)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1281
 - **Branch:** `antigravity/fix-volume-ground-chunk-border`
 

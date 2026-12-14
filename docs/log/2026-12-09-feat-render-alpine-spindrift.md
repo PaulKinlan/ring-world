@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Altitude Summit Snow-Spindrift Banners & Windblown Ice-Crystal Plumes (`?flags=alpine-spindrift`)
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-alpine-spindrift`
 - **Scope:** Strictly inside brand-new `packages/render/src/alpine-spindrift/**` + this session log (zero edits to `packages/core`, `terrain/`, `clouds/`, `coastal-surf/`, `cloud-glory/`, `wind-ribbons/`, `rim-meteors/`, `axial-beams/`, `geothermal-plumes/`, or `pnpm-lock.yaml`).
 

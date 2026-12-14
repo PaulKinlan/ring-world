@@ -1,6 +1,6 @@
 # 2026-12-08 — bug(collector): address length limit, event data scrubbing, pathname email redaction, and admin sessions API (#504)
 
-- **Tool / model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** #504 (`found`, `bug`, `size-S`) — filed during proactive audit of `apps/collector/**`, `packages/obs/**`, and `packages/address/**` (also filed unassigned follow-ups #505 for `packages/obs` and #506 for `packages/address`).
 - **Branch:** `antigravity/fix-504-collector-validation-privacy`
 
