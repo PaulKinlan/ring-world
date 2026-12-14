@@ -20,7 +20,7 @@ import {
 import { obs } from '@arcward/obs';
 import { bakeTerrainLayerWasm } from './cache-wasm.ts';
 import { computeTileGeometricCurvatureM } from './curvature-cdlod.ts';
-import { softenPointyRenderHeights } from './height-soften.ts';
+import { resolveSoftenedLayerHeights } from './height-soften.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   linearToSrgbByte,
@@ -1614,41 +1614,29 @@ export class GpuTileCache {
       WATER_LEVEL_M,
     );
     this.#layerMaxH[layer] = data.maxH;
-    const rawUploadHeights = bakeTerrainLayer(
-      data,
-      this.#waterMatId,
-      this.#linearPalette,
-      this.#paletteBytes,
-      this.#paletteU32,
-      this.#heightScratch,
-      this.#slopeScratch,
-      this.#materialScratch,
-      this.#materialScratchU32,
+    const uploadHeights = resolveSoftenedLayerHeights(
+      bakeTerrainLayer(
+        data,
+        this.#waterMatId,
+        this.#linearPalette,
+        this.#paletteBytes,
+        this.#paletteU32,
+        this.#heightScratch,
+        this.#slopeScratch,
+        this.#materialScratch,
+        this.#materialScratchU32,
+        WATER_LEVEL_M,
+        this.#coastalFallbackId,
+        this.#preserveSeabed,
+      ),
+      this.#smoothHeightScratch,
+      data.key.level,
+      data.maxH,
       WATER_LEVEL_M,
-      this.#coastalFallbackId,
-      this.#preserveSeabed,
+      this.#layerHeights,
+      this.#layerHasHeights,
+      layer,
     );
-    const stepM = tileEdgeM(data.key.level) / TILE_QUADS;
-    const uploadHeights =
-      data.maxH > WATER_LEVEL_M + 1.5
-        ? softenPointyRenderHeights(
-            rawUploadHeights,
-            this.#smoothHeightScratch,
-            stepM,
-            WATER_LEVEL_M,
-          )
-        : rawUploadHeights;
-    if (uploadHeights.length >= LAYER_HEIGHT_FLOATS) {
-      this.#layerHeights.set(
-        uploadHeights.length === LAYER_HEIGHT_FLOATS
-          ? uploadHeights
-          : uploadHeights.subarray(0, LAYER_HEIGHT_FLOATS),
-        layer * LAYER_HEIGHT_FLOATS,
-      );
-      this.#layerHasHeights[layer] = 1;
-    } else {
-      this.#layerHasHeights[layer] = 0;
-    }
     queue.writeTexture(
       { texture: this.#heightTex, origin: { x: 0, y: 0, z: layer } },
       uploadHeights.buffer as ArrayBuffer,

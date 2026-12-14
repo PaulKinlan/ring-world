@@ -1,6 +1,43 @@
-import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
+import { TILE_HEIGHT_SAMPLES, TILE_QUADS, tileEdgeM } from '@arcward/core';
 
 const LAYER_HEIGHT_FLOATS = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+
+/**
+ * Applies `softenPointyRenderHeights` when `maxH` clears shoreline elevation and caches the
+ * resulting elevation buffer into `layerHeights[layer]` so GroundCover matches terrain crests.
+ */
+export function resolveSoftenedLayerHeights(
+  rawHeights: Float32Array,
+  smoothScratch: Float32Array,
+  level: number,
+  maxH: number,
+  waterLevelM: number,
+  layerHeights: Float32Array,
+  layerHasHeights: Uint8Array,
+  layer: number,
+): Float32Array {
+  const uploadHeights =
+    maxH > waterLevelM + 1.5
+      ? softenPointyRenderHeights(
+          rawHeights,
+          smoothScratch,
+          tileEdgeM(level) / TILE_QUADS,
+          waterLevelM,
+        )
+      : rawHeights;
+  if (uploadHeights.length >= LAYER_HEIGHT_FLOATS) {
+    layerHeights.set(
+      uploadHeights.length === LAYER_HEIGHT_FLOATS
+        ? uploadHeights
+        : uploadHeights.subarray(0, LAYER_HEIGHT_FLOATS),
+      layer * LAYER_HEIGHT_FLOATS,
+    );
+    layerHasHeights[layer] = 1;
+  } else {
+    layerHasHeights[layer] = 0;
+  }
+  return uploadHeights;
+}
 
 /**
  * Softens isolated upward V-cusp peaks and coarse LOD pyramid spikes once at tile upload time
