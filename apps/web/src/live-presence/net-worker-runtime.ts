@@ -640,7 +640,8 @@ export function startNetWorker(
         });
         break;
       case 'se:undoLast':
-        seClients.get(msg.id)?.client.undoLastLocalOp();
+        if (msg.pendingOnly) seClients.get(msg.id)?.client.undoPendingLocalOp();
+        else seClients.get(msg.id)?.client.undoLastLocalOp();
         break;
       case 'se:rollbackAuthor': {
         const entry = seClients.get(msg.id);

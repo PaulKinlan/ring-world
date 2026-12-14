@@ -1,4 +1,6 @@
+import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type AppRingUpdate,
@@ -728,6 +730,98 @@ describe('startApp lifecycle and guards (#693)', () => {
     expect(appSchema.address.gen).toBe('2');
     expect(schemaUrls[0]).toContain('gen=2');
     appSchema.stop();
+
+    // Capped link round-trip (#5944): implicit capped defaults + explicit ?gen=ring-v1 survival through URL rewrite & reopen.
+    const implicitCapUrls: string[] = [];
+    const appImplicitCap = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/glasshouse', search: '?ends=caps&bands=6', hash: '' },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => implicitCapUrls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appImplicitCap.started).toBe(true);
+    expect(appImplicitCap.spec?.generator).toBe('oneill-banded-v1');
+    expect(appImplicitCap.spec?.light.kind).toBe('artificial');
+    expect(appImplicitCap.spec?.lightSources?.[0]?.kind).toBe('sun-through-windows');
+    const implicitKey = ringKey(appImplicitCap.spec as RingSpec);
+    const implicitReopenUrl = new URL(implicitCapUrls[0] as string, 'https://arcward.app');
+    appImplicitCap.stop();
+
+    const appImplicitReopen = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: implicitReopenUrl.pathname,
+        search: implicitReopenUrl.search,
+        hash: '',
+      },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appImplicitReopen.started).toBe(true);
+    expect(ringKey(appImplicitReopen.spec as RingSpec)).toBe(implicitKey);
+    appImplicitReopen.stop();
+
+    const explicitCapUrls: string[] = [];
+    const appExplicitCap = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/glasshouse', search: '?ends=caps&gen=ring-v1', hash: '' },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => explicitCapUrls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appExplicitCap.started).toBe(true);
+    expect(appExplicitCap.spec?.generator).toBeUndefined();
+    expect(appExplicitCap.spec?.light.kind).toBe('artificial');
+    expect(appExplicitCap.spec?.lightSources?.[0]?.kind).toBe('axial-line');
+    expect(explicitCapUrls[0]).toContain('ends=caps');
+    expect(explicitCapUrls[0]).toContain('generator=ring-v1');
+    const explicitKey = ringKey(appExplicitCap.spec as RingSpec);
+    const explicitReopenUrl = new URL(explicitCapUrls[0] as string, 'https://arcward.app');
+    appExplicitCap.stop();
+
+    const appExplicitReopen = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: explicitReopenUrl.pathname,
+        search: explicitReopenUrl.search,
+        hash: '',
+      },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appExplicitReopen.started).toBe(true);
+    expect(appExplicitReopen.spec?.generator).toBeUndefined();
+    expect(ringKey(appExplicitReopen.spec as RingSpec)).toBe(explicitKey);
+    appExplicitReopen.stop();
   });
 
   it('defaults bare / and fallback rolls to terrainVersion: 2 while preserving /w/ and ref-* v1 and honouring ?terrainVersion=1|2 (#5950)', async () => {

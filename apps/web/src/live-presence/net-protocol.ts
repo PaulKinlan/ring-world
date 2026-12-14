@@ -205,7 +205,7 @@ export type NetWorkerInMessage =
       readonly clientOpId: string;
       readonly createdAt: number;
     }
-  | { readonly type: 'se:undoLast'; readonly id: number }
+  | { readonly type: 'se:undoLast'; readonly id: number; readonly pendingOnly?: boolean }
   | {
       readonly type: 'se:rollbackAuthor';
       readonly id: number;
