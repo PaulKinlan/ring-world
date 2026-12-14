@@ -17,4 +17,5 @@ During parallel Turbo runs (`@arcward/collector:test:node` alongside `@arcward/t
 
 ## Verification
 
-- Pending Stage 1 off-GPU `pnpm check --strict --browser=none`, Draft PR, Part-1 audit, and `[chromium-slot]` full `pnpm check --strict`.
+- Stage 1 off-GPU `pnpm check --strict --browser=none` passed on `9d30ac0cd` in `10 s` (`repo checks` `3.2 s`, `3/3` Turbo tasks `6.7 s`, `@arcward/tool-bench:test:node` `26/26` files / `163/163` tests including `lifecycle.test.ts` `9/9`).
+- Stage 2 strict Metal 3 `pnpm check --strict` runs on the final pushed commit and is recorded on `PR #6134`.
