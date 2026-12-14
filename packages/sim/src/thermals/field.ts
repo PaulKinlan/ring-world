@@ -26,6 +26,20 @@ import {
 } from '../craft/physics.ts';
 import { EARTH_SCALE_HEIGHT_M } from '../craft/tuning.ts';
 import { isFiniteRingPos, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
+import {
+  beginThermalColumnPool,
+  filterPooledThermalColumns,
+  getTrustedThermalColumnPool,
+  pushPooledThermalColumn,
+  THERMAL_ID_TAG_CASCADE_NEG,
+  THERMAL_ID_TAG_CASCADE_POS,
+  THERMAL_ID_TAG_SPIRE_PEAK,
+  THERMAL_ID_TAG_SPIRE_RIDGE,
+  THERMAL_ID_TAG_WATERFALL,
+  THERMAL_KIND_CASCADE,
+  THERMAL_KIND_SPIRE,
+  THERMAL_KIND_WATERFALL,
+} from './pool.ts';
 import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
 import type {
   TerminatorPhase,
@@ -43,6 +57,11 @@ import {
 const lightNow = createLightSample();
 const lightPrev = createLightSample();
 const lightNext = createLightSample();
+const scratchSoaColPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function isColumnOutsideOneillWindow(col: ThermalColumn, spec: RingSpec): boolean {
+  return !isThermalPosInOneillWindow(spec, col.pos);
+}
 const rotScratch = { aS: 0, aU: 0, aH: 0 };
 const cascadeSeenCells = new Set<number>();
 const wasmColsScratch = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
@@ -547,7 +566,7 @@ export function collectThermalColumns(
 ): ThermalColumn[] {
   const target = Array.isArray(out) ? out : [];
   const cfg = tuning ?? DEFAULT_THERMAL_TUNING;
-  target.length = 0;
+  const pool = beginThermalColumnPool(target);
   if (
     !isValidRingGeom(spec) ||
     !isFiniteRingPos(pos) ||
@@ -632,28 +651,40 @@ export function collectThermalColumns(
         const rawHeight = spireMinHeightM + t * (spireMaxHeightM - spireMinHeightM);
         const heightM = topM > 0 ? Math.min(topM, rawHeight) : rawHeight;
         const peakLiftMps = spireMinLiftMps + t * (spireMaxLiftMps - spireMinLiftMps);
-        target.push({
-          id: `spire:${f.kind}:${f.id}`,
-          kind: 'spire',
-          pos: { ts0: f.pos.ts0, s: f.pos.s, u: f.pos.u, h: f.pos.h },
+        pushPooledThermalColumn(
+          pool,
+          target,
+          THERMAL_KIND_SPIRE,
+          f.kind === 'peak' ? THERMAL_ID_TAG_SPIRE_PEAK : THERMAL_ID_TAG_SPIRE_RIDGE,
+          f.id,
+          f.pos.ts0,
+          f.pos.s,
+          f.pos.u,
+          f.pos.h,
           radiusM,
           heightM,
           peakLiftMps,
-          conditionScale: condScale,
-        });
+          condScale,
+        );
       } else if (f.kind === 'waterfall') {
         const radiusM = clamp(Math.max(0, f.sizeM) * wfRadiusScale, wfMinRadiusM, wfMaxRadiusM);
         const heightM = topM > 0 ? Math.min(topM, wfHeightM) : wfHeightM;
         const peakLiftMps = wfPeakLiftMps * (0.7 + 0.3 * clamp01(f.score));
-        target.push({
-          id: `waterfall:${f.id}`,
-          kind: 'waterfall',
-          pos: { ts0: f.pos.ts0, s: f.pos.s, u: f.pos.u, h: f.pos.h },
+        pushPooledThermalColumn(
+          pool,
+          target,
+          THERMAL_KIND_WATERFALL,
+          THERMAL_ID_TAG_WATERFALL,
+          f.id,
+          f.pos.ts0,
+          f.pos.s,
+          f.pos.u,
+          f.pos.h,
           radiusM,
           heightM,
           peakLiftMps,
-          conditionScale: 1.0,
-        });
+          1.0,
+        );
       }
     }
   }
@@ -763,29 +794,34 @@ export function collectThermalColumns(
           const ts0 = Math.floor(sAbs / TILE_BASE_M);
           const s = sAbs - ts0 * TILE_BASE_M;
           const inset = Math.min(halfW * 0.9, (0.2 + 0.55 * r1) * rimBandM);
-          const colPos: RingPos = {
-            ts0,
-            s,
-            u: side * (halfW - inset),
-            h: 0,
-          };
+          const colU = side * (halfW - inset);
+          scratchSoaColPos.ts0 = ts0;
+          scratchSoaColPos.s = s;
+          scratchSoaColPos.u = colU;
+          scratchSoaColPos.h = 0;
           const radiusM = cascRadiusM * (0.8 + 0.4 * r2);
-          const ds = deltaPosS(safePos, colPos, C);
-          const du = colPos.u - safePos.u;
+          const ds = deltaPosS(safePos, scratchSoaColPos, C);
+          const du = colU - safePos.u;
           const limit = queryRadiusM + radiusM * 2;
           if (!isWithinDist2D(ds, du, limit)) continue;
 
           const rawH = cascMaxHeightM * (0.7 + 0.3 * r3);
           const heightM = topM > 0 ? Math.min(topM, rawH) : rawH;
-          target.push({
-            id: `cascade:${side > 0 ? 'p' : 'n'}:${cellIdx}`,
-            kind: 'cascade',
-            pos: colPos,
+          pushPooledThermalColumn(
+            pool,
+            target,
+            THERMAL_KIND_CASCADE,
+            side > 0 ? THERMAL_ID_TAG_CASCADE_POS : THERMAL_ID_TAG_CASCADE_NEG,
+            cellIdx,
+            ts0,
+            s,
+            colU,
+            0,
             radiusM,
             heightM,
-            peakLiftMps: cascPeakLiftMps * oceanScale,
-            conditionScale: condScale,
-          });
+            cascPeakLiftMps * oceanScale,
+            condScale,
+          );
         }
       }
     }
@@ -793,18 +829,78 @@ export function collectThermalColumns(
 
   // Exclude columns over O'Neill Option B transparent glass skylight bays in place (zero alloc).
   if (resolveThermalOptionBBandPairs(spec) > 0 && target.length > 0) {
-    let write = 0;
-    for (let i = 0; i < target.length; i++) {
-      const col = target[i];
-      if (col && !isThermalPosInOneillWindow(spec, col.pos)) {
-        target[write++] = col;
-      }
-    }
-    target.length = write;
+    filterPooledThermalColumns(pool, target, spec, isColumnOutsideOneillWindow);
   }
 
   markThermalColumnsUpdated(target);
   return target;
+}
+
+function evalColumnContribution(
+  colPos: Readonly<RingPos>,
+  radiusM: number,
+  heightM: number,
+  peakLiftMps: number,
+  conditionScale: number,
+  isSpire: boolean,
+  safePos: Readonly<RingPos>,
+  circumferenceM: number,
+  rhoFactor: number,
+  spireAssist: number,
+): number {
+  if (
+    !isFiniteRingPos(colPos) ||
+    !Number.isFinite(radiusM) ||
+    !(radiusM > 0) ||
+    !Number.isFinite(heightM) ||
+    !(heightM > 0) ||
+    !Number.isFinite(peakLiftMps) ||
+    !(peakLiftMps > 0) ||
+    !Number.isFinite(conditionScale) ||
+    !(conditionScale > 0)
+  ) {
+    return 0;
+  }
+
+  const zAbove = safePos.h - colPos.h;
+  if (zAbove < -40 || zAbove >= heightM) return 0;
+
+  const ds = wrapThermalDeltaS(colPos, safePos, circumferenceM);
+  const du = safePos.u - colPos.u;
+  if (!Number.isFinite(ds) || !Number.isFinite(du)) return 0;
+  const distSq = ds * ds + du * du;
+  const maxR2 = 4 * radiusM * radiusM;
+  let normDistSq: number;
+  if (Number.isFinite(distSq) && Number.isFinite(maxR2) && maxR2 > 0) {
+    if (!(distSq < maxR2)) return 0;
+    normDistSq = distSq / maxR2;
+  } else {
+    const maxR = 2 * radiusM;
+    if (!Number.isFinite(maxR) || !(maxR > 0)) return 0;
+    const ax = Math.abs(ds);
+    const ay = Math.abs(du);
+    const m = Math.max(ax, ay);
+    if (m === 0) {
+      normDistSq = 0;
+    } else {
+      const rx = ds / m;
+      const ry = du / m;
+      const scaled = (m / maxR) * Math.sqrt(rx * rx + ry * ry);
+      if (!(scaled < 1)) return 0;
+      normDistSq = scaled * scaled;
+    }
+  }
+
+  const uR = 1 - normDistSq;
+  const radial = uR * uR * uR;
+  const bottomRamp = smoothstep(-40, 20, zAbove);
+  const topTaper = 1 - smoothstep(heightM * 0.75, heightM, zAbove);
+  const vert = bottomRamp * topTaper;
+  if (!(vert > 0)) return 0;
+
+  const densityScale = isSpire ? Math.max(spireAssist * conditionScale, rhoFactor) : rhoFactor;
+  const contrib = peakLiftMps * conditionScale * radial * vert * densityScale;
+  return Number.isFinite(contrib) ? contrib : 0;
 }
 
 /**
@@ -878,70 +974,60 @@ export function evaluateThermalField(
     cascadeOnlyLift = wasmColsScratch.cascadeOnlyLift;
     waterfallLift = wasmColsScratch.waterfallLift;
   } else {
-    for (let i = 0; i < cols.length; i++) {
-      const col = cols[i];
-      if (
-        !col ||
-        !isFiniteRingPos(col.pos) ||
-        !Number.isFinite(col.radiusM) ||
-        !(col.radiusM > 0) ||
-        !Number.isFinite(col.heightM) ||
-        !(col.heightM > 0) ||
-        !Number.isFinite(col.peakLiftMps) ||
-        !(col.peakLiftMps > 0) ||
-        !Number.isFinite(col.conditionScale) ||
-        !(col.conditionScale > 0)
-      ) {
-        continue;
-      }
-
-      const zAbove = safePos.h - col.pos.h;
-      if (zAbove < -40 || zAbove >= col.heightM) continue;
-
-      const ds = wrapThermalDeltaS(col.pos, safePos, C);
-      const du = safePos.u - col.pos.u;
-      if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
-      const distSq = ds * ds + du * du;
-      const maxR2 = 4 * col.radiusM * col.radiusM;
-      let normDistSq: number;
-      if (Number.isFinite(distSq) && Number.isFinite(maxR2) && maxR2 > 0) {
-        if (!(distSq < maxR2)) continue;
-        normDistSq = distSq / maxR2;
-      } else {
-        const maxR = 2 * col.radiusM;
-        if (!Number.isFinite(maxR) || !(maxR > 0)) continue;
-        const ax = Math.abs(ds);
-        const ay = Math.abs(du);
-        const m = Math.max(ax, ay);
-        if (m === 0) {
-          normDistSq = 0;
+    const trustedPool = getTrustedThermalColumnPool(cols);
+    if (trustedPool) {
+      const count = trustedPool.count;
+      for (let i = 0; i < count; i++) {
+        const kindCode = trustedPool.kindCode[i] ?? THERMAL_KIND_SPIRE;
+        scratchSoaColPos.ts0 = trustedPool.ts0[i] ?? 0;
+        scratchSoaColPos.s = trustedPool.s[i] ?? 0;
+        scratchSoaColPos.u = trustedPool.u[i] ?? 0;
+        scratchSoaColPos.h = trustedPool.h[i] ?? 0;
+        const contrib = evalColumnContribution(
+          scratchSoaColPos,
+          trustedPool.radiusM[i] ?? 0,
+          trustedPool.heightM[i] ?? 0,
+          trustedPool.peakLiftMps[i] ?? 0,
+          trustedPool.conditionScale[i] ?? 0,
+          kindCode === THERMAL_KIND_SPIRE,
+          safePos,
+          C,
+          rhoFactor,
+          spireAssist,
+        );
+        if (contrib === 0) continue;
+        if (kindCode === THERMAL_KIND_SPIRE) {
+          spireLift += contrib;
+        } else if (kindCode === THERMAL_KIND_CASCADE) {
+          cascadeOnlyLift += contrib;
         } else {
-          const rx = ds / m;
-          const ry = du / m;
-          const scaled = (m / maxR) * Math.sqrt(rx * rx + ry * ry);
-          if (!(scaled < 1)) continue;
-          normDistSq = scaled * scaled;
+          waterfallLift += contrib;
         }
       }
-
-      const uR = 1 - normDistSq;
-      const radial = uR * uR * uR;
-      const bottomRamp = smoothstep(-40, 20, zAbove);
-      const topTaper = 1 - smoothstep(col.heightM * 0.75, col.heightM, zAbove);
-      const vert = bottomRamp * topTaper;
-      if (!(vert > 0)) continue;
-
-      const densityScale =
-        col.kind === 'spire' ? Math.max(spireAssist * col.conditionScale, rhoFactor) : rhoFactor;
-      const contrib = col.peakLiftMps * col.conditionScale * radial * vert * densityScale;
-      if (!Number.isFinite(contrib)) continue;
-
-      if (col.kind === 'spire') {
-        spireLift += contrib;
-      } else if (col.kind === 'cascade') {
-        cascadeOnlyLift += contrib;
-      } else {
-        waterfallLift += contrib;
+    } else {
+      for (let i = 0; i < cols.length; i++) {
+        const col = cols[i];
+        if (!col) continue;
+        const contrib = evalColumnContribution(
+          col.pos,
+          col.radiusM,
+          col.heightM,
+          col.peakLiftMps,
+          col.conditionScale,
+          col.kind === 'spire',
+          safePos,
+          C,
+          rhoFactor,
+          spireAssist,
+        );
+        if (contrib === 0) continue;
+        if (col.kind === 'spire') {
+          spireLift += contrib;
+        } else if (col.kind === 'cascade') {
+          cascadeOnlyLift += contrib;
+        } else {
+          waterfallLift += contrib;
+        }
       }
     }
   }

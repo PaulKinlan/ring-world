@@ -3,8 +3,14 @@
 import type { Ground, RingPos, RingSpec } from '@arcward/core';
 import type { World } from '../core/types.ts';
 import { getPlayerGround } from '../player/system.ts';
+import {
+  clearThermalFeatureCache,
+  createThermalFeatureCache,
+  type ThermalFeatureCache,
+} from './feature-cache.ts';
 import { createThermalSample } from './field.ts';
 import { createGliderState } from './glide.ts';
+import { markTrustedThermalColumnArray } from './pool.ts';
 import {
   type GliderState,
   RING_THERMALS_FLAG,
@@ -29,6 +35,7 @@ export interface ThermalRuntime {
   lastDominantSource: ThermalSourceKind;
   customGround: Ground | null;
   customFeatureSource: ThermalFeatureSource | null;
+  featureCache: ThermalFeatureCache;
   reducedMotion: boolean;
 }
 
@@ -49,11 +56,13 @@ export function getOrCreateThermalRuntime(world: World): ThermalRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
     const C = world.ring?.circumferenceM ?? 0;
+    const columns: ThermalColumn[] = [];
+    markTrustedThermalColumnArray(columns);
     rt = {
       sample: createThermalSample(),
       hasSample: false,
       glider: createGliderState(world.view?.pos ?? DEFAULT_POS, C),
-      columns: [],
+      columns,
       hasColumns: false,
       columnOrigin: { ts0: 0, s: 0, u: 0, h: 0 },
       lastRing: null,
@@ -63,6 +72,7 @@ export function getOrCreateThermalRuntime(world: World): ThermalRuntime {
       lastDominantSource: 'none',
       customGround: null,
       customFeatureSource: null,
+      featureCache: createThermalFeatureCache(),
       reducedMotion: false,
     };
     runtimes.set(world, rt);
@@ -114,4 +124,6 @@ export function setThermalsFeatureSource(world: World, source: ThermalFeatureSou
   const rt = getOrCreateThermalRuntime(world);
   rt.customFeatureSource = typeof source === 'function' ? source : null;
   rt.hasColumns = false;
+  rt.columns.length = 0;
+  clearThermalFeatureCache(rt.featureCache);
 }
