@@ -1,4 +1,39 @@
-import { regionKey, type SharedWorldRegionCoord } from './types.ts';
+import type { SharedEditChunkCoord } from '../shared-edits/types.ts';
+import { isBoundedRegionCoord, regionKey, type SharedWorldRegionCoord } from './types.ts';
+
+export type EditTarget = SharedEditChunkCoord | SharedWorldRegionCoord;
+
+// Separate cursor namespaces: a chunk snapshot says nothing about edits in
+// other chunks, even in the same region. Never use a path from a notice.
+export function editReadPath(target: EditTarget): string | null {
+  if ('rs' in target) {
+    return isBoundedRegionCoord(target.rs) && isBoundedRegionCoord(target.ru)
+      ? `region/${target.rs}/${target.ru}`
+      : null;
+  }
+  const { chunkX, chunkY, chunkZ } = target;
+  return [chunkX, chunkY, chunkZ].every(isBoundedRegionCoord)
+    ? `${chunkX}/${chunkY}/${chunkZ}`
+    : null;
+}
+
+export interface EditPage {
+  applied: number;
+  nextSeq: number;
+  hasMore?: boolean;
+}
+
+export async function readEditPages(
+  read: () => Promise<EditPage>,
+  current: () => boolean,
+): Promise<void> {
+  let last = 0;
+  for (let page = 0; page < 10 && current(); page++) {
+    const { hasMore, nextSeq } = await read();
+    if (!hasMore || nextSeq <= last) return;
+    last = nextSeq;
+  }
+}
 
 type Store = 'ops' | 'edits' | 'echo';
 type Region = SharedWorldRegionCoord & { ringKey: string };

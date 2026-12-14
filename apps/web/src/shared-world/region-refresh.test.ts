@@ -68,7 +68,10 @@ it('coalesces named stores for 250 ms and uses the read cursor, never the push s
       'edits',
       'region',
     ]);
-    expect(urls.map((u) => u.searchParams.get('since'))).toEqual(['7', '7', '7']);
+    for (const url of urls) {
+      // Initial edits snapshot is chunk-local, so it cannot advance the region cursor.
+      expect(url.searchParams.get('since')).toBe(url.pathname.includes('/edits/') ? '0' : '7');
+    }
     await vi.advanceTimersByTimeAsync(300);
     expect(urls).toHaveLength(3);
   } finally {
@@ -150,7 +153,41 @@ it('keeps /r/ silent even on a matching notice', async () => {
   }
 });
 
-it('uses the same chunk and cursor for worker startup and live edit reads', async () => {
+it('reads neighbour edit deltas by region and drains a bounded page before going idle', async () => {
+  vi.useFakeTimers();
+  const calls: URL[] = [];
+  const edits = createSharedEditsClient({
+    ...shared,
+    hideAgents: true,
+    fetchFn: async (input) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      return Response.json({
+        ops: [],
+        nextSeq: 17,
+        hasMore: url.searchParams.get('since') === '0',
+      });
+    },
+  });
+  try {
+    edits.setPosition({ ...pos, u: 12 });
+    edits.start();
+    await vi.advanceTimersByTimeAsync(0);
+    calls.length = 0;
+    regionRefresh.receive({ ...notice, ru: -1, stores: ['edits'] });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(calls.map((u) => u.pathname)).toEqual([
+      '/_/w/amber/edits/region/0/-1',
+      '/_/w/amber/edits/region/0/-1',
+    ]);
+    expect(calls.map((u) => u.searchParams.get('since'))).toEqual(['0', '17']);
+    expect(calls.every((u) => u.searchParams.get('hideAgents') === '1')).toBe(true);
+  } finally {
+    edits.stop();
+  }
+});
+
+it('keeps independent worker cursors for the startup chunk and regional edits', async () => {
   const urls: URL[] = [];
   const channel = new MessageChannel();
   const dispose = startNetWorker(channel.port2, {
@@ -167,11 +204,16 @@ it('uses the same chunk and cursor for worker startup and live edit reads', asyn
     await vi.waitFor(() => expect(urls).toHaveLength(1));
     regionRefresh.receive({ ...notice, stores: ['edits'] });
     await vi.waitFor(() => expect(urls).toHaveLength(2));
+    regionRefresh.receive({ ...notice, stores: ['edits'] });
+    await vi.waitFor(() => expect(urls).toHaveLength(3));
+    await edits.pullChunk({ chunkX: 16, chunkY: 2, chunkZ: 16 });
     expect(urls.map((u) => u.pathname)).toEqual([
       '/_/w/amber/edits/16/2/16',
+      '/_/w/amber/edits/region/0/0',
+      '/_/w/amber/edits/region/0/0',
       '/_/w/amber/edits/16/2/16',
     ]);
-    expect(urls.map((u) => u.searchParams.get('since'))).toEqual(['0', '12']);
+    expect(urls.map((u) => u.searchParams.get('since'))).toEqual(['0', '0', '12', '12']);
   } finally {
     edits.stop();
     host.release();

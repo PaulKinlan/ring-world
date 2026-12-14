@@ -13,7 +13,16 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
-import { FALLBACK_MS, ReadCursors, regionRefresh } from '../shared-world/region-refresh.ts';
+import {
+  type EditPage,
+  type EditTarget,
+  editReadPath,
+  FALLBACK_MS,
+  ReadCursors,
+  readEditPages,
+  regionRefresh,
+} from '../shared-world/region-refresh.ts';
+import { neighborRegionCoords, type SharedWorldRegionCoord } from '../shared-world/types.ts';
 import { keepOp, reportedBuild } from './moderation.ts';
 import {
   type AuthorOwnershipState,
@@ -33,7 +42,6 @@ import {
   chunkAndRegionForPos,
   chunkKey,
   isPosOnOneillWindowStrip,
-  SHARED_EDIT_MAX_REGION_COORD,
   SHARED_EDITS_ENDPOINT_PREFIX,
   type SharedEditChunkCoord,
   type SharedEditDeltaEventDetail,
@@ -144,17 +152,6 @@ function parseRetryAfterMs(res: Response, baseBackoffMs: number): number | null 
   }
 }
 
-function isBoundedChunkCoord(c: SharedEditChunkCoord): boolean {
-  return (
-    Number.isSafeInteger(c.chunkX) &&
-    Math.abs(c.chunkX) <= SHARED_EDIT_MAX_REGION_COORD &&
-    Number.isSafeInteger(c.chunkY) &&
-    Math.abs(c.chunkY) <= SHARED_EDIT_MAX_REGION_COORD &&
-    Number.isSafeInteger(c.chunkZ) &&
-    Math.abs(c.chunkZ) <= SHARED_EDIT_MAX_REGION_COORD
-  );
-}
-
 function formatRejectNotice(status: number, code: string, fallback: string): string {
   if (status === 403 && code === 'protected_zone') {
     return 'Rolled back: protected 35 m spawn or landmark zone.';
@@ -204,8 +201,7 @@ export class SharedEditsClient {
   #sharedMode: boolean;
   #hideAgents: boolean;
   #activeChunk: SharedEditChunkCoord | null = null;
-  #activeRs = 0;
-  #activeRu = 0;
+  #regions: SharedWorldRegionCoord[] = [];
   #offReports?: () => void;
   #started = false;
   #stopped = false;
@@ -550,11 +546,10 @@ export class SharedEditsClient {
 
   setPosition(pos: Readonly<RingPos> | null | undefined): SharedEditChunkCoord | null {
     if (this.#stopped || !pos || this.#circumferenceM <= 0) return null;
-    const { chunk, rs, ru } = chunkAndRegionForPos(pos, this.#circumferenceM);
+    const { chunk } = chunkAndRegionForPos(pos, this.#circumferenceM);
     const prev = this.#activeChunk;
     this.#activeChunk = chunk;
-    this.#activeRs = rs;
-    this.#activeRu = ru;
+    this.#regions = neighborRegionCoords(pos, this.#circumferenceM);
     this.#netHost?.post({
       type: 'se:setPosition',
       id: this.#netClientId,
@@ -603,8 +598,8 @@ export class SharedEditsClient {
       clientOpId: generatedId,
       simTimeS: 0,
       fallbackChunk: this.#activeChunk,
-      fallbackRs: this.#activeRs,
-      fallbackRu: this.#activeRu,
+      fallbackRs: this.#regions[0]?.rs ?? 0,
+      fallbackRu: this.#regions[0]?.ru ?? 0,
     });
     if (!validated.ok) {
       this.#lastNotice = `Rejected locally: ${validated.error}`;
@@ -868,12 +863,10 @@ export class SharedEditsClient {
     return { sent, rolledBack, retried, remaining: this.#pendingQueue.length };
   }
 
-  /** Pulls authoritative snapshot + delta ops for a 32 m chunk (`GET /_/w/:ringKey/edits/:x/:y/:z`). */
-  async pullChunk(chunk: SharedEditChunkCoord): Promise<{ applied: number; nextSeq: number }> {
-    if (!isBoundedChunkCoord(chunk)) {
-      return { applied: 0, nextSeq: 0 };
-    }
-    const key = chunkKey(chunk);
+  /** Pull a 32 m chunk snapshot or a region delta through the same validated worker path. */
+  async pullChunk(chunk: EditTarget): Promise<EditPage> {
+    const key = editReadPath(chunk);
+    if (!key) return { applied: 0, nextSeq: 0 };
     const cursor = this.#chunkCursors.since(key);
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { applied: 0, nextSeq: cursor };
@@ -893,7 +886,7 @@ export class SharedEditsClient {
     if (this.#hideAgents) qs.set('hideAgents', '1');
     const url =
       `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(pullRingKey)}` +
-      `/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?${qs.toString()}`;
+      `/edits/${key}?${qs.toString()}`;
 
     let res: Response;
     try {
@@ -969,9 +962,9 @@ export class SharedEditsClient {
           authorId: typeof rawAuthorId === 'string' ? rawAuthorId : 'remote',
           clientOpId,
           simTimeS: typeof rawSimTimeS === 'number' ? rawSimTimeS : 0,
-          fallbackChunk: chunk,
-          fallbackRs: typeof rawRs === 'number' ? rawRs : this.#activeRs,
-          fallbackRu: typeof rawRu === 'number' ? rawRu : this.#activeRu,
+          fallbackChunk: 'rs' in chunk ? null : chunk,
+          fallbackRs: typeof rawRs === 'number' ? rawRs : (this.#regions[0]?.rs ?? 0),
+          fallbackRu: typeof rawRu === 'number' ? rawRu : (this.#regions[0]?.ru ?? 0),
         },
       );
       if (!validated.ok) continue;
@@ -998,7 +991,8 @@ export class SharedEditsClient {
     }
     this.#chunkCursors.advance(key, nextCursor);
     this.#emitStatus();
-    return { applied, nextSeq: nextCursor };
+    const hasMore = 'rs' in chunk && ownProp(dataObj, 'hasMore') === true && nextCursor > cursor;
+    return { applied, nextSeq: nextCursor, ...(hasMore && { hasMore }) };
   }
 
   /**
@@ -1159,11 +1153,14 @@ export class SharedEditsClient {
         store: 'edits',
         interval: this.#pollIntervalMs,
         ring: () => this.#ringKey,
-        targets: () =>
-          this.#sharedMode && this.#activeChunk ? [{ rs: this.#activeRs, ru: this.#activeRu }] : [],
-        pull: async () => {
-          if (this.#doc?.visibilityState !== 'hidden' && this.#activeChunk)
-            await this.pullChunk(this.#activeChunk);
+        targets: () => (this.#sharedMode ? this.#regions : []),
+        pull: async (coord) => {
+          const ring = this.#ringKey;
+          if (this.#doc?.visibilityState !== 'hidden')
+            await readEditPages(
+              () => this.pullChunk(coord),
+              () => this.#ringKey === ring,
+            );
         },
         maintain: () => {
           if (!this.#sharedMode || this.#doc?.visibilityState === 'hidden') return;
