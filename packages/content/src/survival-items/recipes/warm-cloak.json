@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "warm-cloak",
+  "needs": [{ "item": "fibre", "count": 6 }, { "item": "salvage", "count": 1 }],
+  "at": "camp",
+  "makes": "warm-cloak",
+  "count": 1,
+  "note": "Line dense woven fibre with salvaged thermal foil against cold strips."
+}
