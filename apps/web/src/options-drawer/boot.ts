@@ -36,6 +36,16 @@ import { startsOnLowQuality } from '../skeleton/low-start.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import { timeForT } from '../world.ts';
 import { renderLifeDensityControl } from './life-density.ts';
+import {
+  clearOptionOverride,
+  describeOptionControlState,
+  getOptionVisualGuidance,
+} from './living-ring-guidance.ts';
+import {
+  appendOptionGuidanceMarkup,
+  renderLivingRingGuideSection,
+} from './living-ring-guide-dom.ts';
+import { LIVING_RING_OPTION_SET } from './packs.ts';
 import { OPTIONS_DRAWER_CSS } from './styles.ts';
 
 export { OPTIONS_DRAWER_CSS };
@@ -52,6 +62,8 @@ import {
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
   isFieldPackFullyEnabled,
+  isLivingRingOptedOutByUmbrella,
+  isOptionOptedOut,
   isRingTravelPackEnabled,
   loadOptionsPreferences,
   MAX_CAMERA_FOV_DEG,
@@ -87,6 +99,7 @@ export interface OptionsDrawerController {
   readonly pendingReloadCount: number;
   setOpen(open: boolean): void;
   toggleOption(flag: string, enabled?: boolean): boolean;
+  resetOptionToAuto(flag: string): boolean;
   toggleFieldPack(enabled?: boolean): boolean;
   toggleRingTravelPack(enabled?: boolean): boolean;
   selectHabitat(presetId: HabitatPresetId): Promise<boolean>;
@@ -581,6 +594,49 @@ export function attachOptionsDrawer(
     return nextOn;
   };
 
+  const resetOptionToAuto = (flagName: string): boolean => {
+    if (stopped) return false;
+    prefs = clearOptionOverride(prefs, flagName);
+    saveOptionsPreferences(prefs, storage);
+    const entry = OPTION_TOGGLE_CATALOG.find((item) => item.flag === flagName);
+    const def = flagMap.get(flagName);
+    const needsReload =
+      entry?.applyMode === 'reload' || (def && typeof def.configure === 'function');
+    const hasUrlPin = urlRequested.has(flagName) || isOptionOptedOut(urlRequested, flagName);
+    const nextAuto =
+      resolveEffectiveOptionEnabled(flagName, prefs, new Set(), new Set(), { lowStart }) &&
+      !(
+        LIVING_RING_OPTION_SET.has(flagName) &&
+        isLivingRingOptedOutByUmbrella(urlRequested, flagName)
+      );
+    const differsFromBoot = nextAuto !== activeFlagsSet.has(flagName);
+
+    if (!needsReload) {
+      if (nextAuto) {
+        if (flagMap.has(flagName) && !activeFlagsSet.has(flagName)) applyLiveFlag(flagName);
+      } else if (liveStops.has(flagName)) {
+        stopLiveFlag(flagName);
+      }
+      if (hasUrlPin || (!nextAuto && activeFlagsSet.has(flagName))) {
+        pendingReloadFlags.add(flagName);
+      } else {
+        pendingReloadFlags.delete(flagName);
+      }
+      statusText = pendingReloadFlags.has(flagName)
+        ? `${entry?.label ?? flagName} set to Automatic (${nextAuto ? 'On' : 'Off'}) — click Apply & Reload.`
+        : `${entry?.label ?? flagName} returned to Automatic (${nextAuto ? 'On' : 'Off'}).`;
+    } else {
+      if (hasUrlPin || differsFromBoot) pendingReloadFlags.add(flagName);
+      else pendingReloadFlags.delete(flagName);
+      statusText = pendingReloadFlags.has(flagName)
+        ? `${entry?.label ?? flagName} set to Automatic (${nextAuto ? 'On' : 'Off'}) — click Apply & Reload.`
+        : `${entry?.label ?? flagName} returned to Automatic (${nextAuto ? 'On' : 'Off'}).`;
+    }
+    obs.event('options.auto', { flag: flagName, automaticEnabled: nextAuto });
+    syncUi();
+    return nextAuto;
+  };
+
   const toggleFieldPack = (explicit?: boolean): boolean => {
     if (stopped) return false;
     const currentlyAllOn = isFieldPackFullyEnabled(prefs, urlRequested, activeFlagsSet);
@@ -680,12 +736,19 @@ export function attachOptionsDrawer(
     } catch {
       currentParams = new URLSearchParams();
     }
-    const url = appendKeptQueryExtras(baseUrl, {
+    const baseOut = appendKeptQueryExtras(baseUrl, {
       telemetry: currentParams.get('telemetry'),
       quality: currentParams.get('q'),
       tour: currentParams.get('tour') === '1',
       hash: win?.location?.hash ?? '',
     });
+    const densityParam = currentParams.get('lifeDensity');
+    let url = baseOut;
+    if (densityParam === 'minimal' || densityParam === 'serene' || densityParam === 'rich') {
+      const parsedOut = new URL(baseOut, 'https://arcward.app');
+      parsedOut.searchParams.set('lifeDensity', densityParam);
+      url = `${parsedOut.pathname}${parsedOut.search}${parsedOut.hash}`;
+    }
     if (typeof safeOpts.navigate === 'function') {
       safeOpts.navigate(url);
     } else navigateRingUrl(url, { app, win });
@@ -824,6 +887,14 @@ export function attachOptionsDrawer(
           lowStart,
           pendingReloadFlags,
         });
+        const controlState = describeOptionControlState(
+          item.flag,
+          prefs,
+          urlRequested,
+          activeFlagsSet,
+          { lowStart, pendingReloadFlags, catalogEntry: item, effectiveEnabled: isOn },
+        );
+        const guidance = getOptionVisualGuidance(item.flag);
         const li = doc.createElement('li');
         li.className = 'aw-opt-item';
         li.dataset.optionFlag = item.flag;
@@ -840,6 +911,16 @@ export function attachOptionsDrawer(
         descEl.textContent = item.description;
         copy.appendChild(nameEl);
         copy.appendChild(descEl);
+        const describedBy = appendOptionGuidanceMarkup(
+          doc,
+          copy,
+          item.flag,
+          controlState,
+          guidance,
+        );
+
+        const actions = doc.createElement('div');
+        actions.className = 'aw-opt-item-actions';
 
         const toggleBtn = doc.createElement('button');
         toggleBtn.type = 'button';
@@ -847,13 +928,28 @@ export function attachOptionsDrawer(
         toggleBtn.dataset.optionToggle = item.flag;
         toggleBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
         toggleBtn.setAttribute('aria-label', `${item.label}: ${isOn ? 'On' : 'Off'}`);
+        if (describedBy) toggleBtn.setAttribute('aria-describedby', describedBy);
         toggleBtn.textContent = isOn ? 'On' : 'Off';
         toggleBtn.addEventListener('click', () => {
           toggleOption(item.flag);
         });
+        actions.appendChild(toggleBtn);
+
+        if (controlState.canResetToAuto) {
+          const autoBtn = doc.createElement('button');
+          autoBtn.type = 'button';
+          autoBtn.className = 'aw-opt-btn';
+          autoBtn.dataset.optionAuto = item.flag;
+          autoBtn.setAttribute('aria-label', `Return ${item.label} to automatic selection`);
+          autoBtn.textContent = 'Use Auto';
+          autoBtn.addEventListener('click', () => {
+            resetOptionToAuto(item.flag);
+          });
+          actions.appendChild(autoBtn);
+        }
 
         li.appendChild(copy);
-        li.appendChild(toggleBtn);
+        li.appendChild(actions);
         nodes.push(li);
       }
       listEl.replaceChildren(...nodes);
@@ -1089,6 +1185,7 @@ export function attachOptionsDrawer(
       btn.type = 'button';
       btn.className = 'aw-opt-btn';
       btn.dataset.quality = q;
+      btn.setAttribute('aria-pressed', (lowStart ? q === 'low' : q === 'high') ? 'true' : 'false');
       btn.textContent = q === 'high' ? 'Quality: High' : 'Quality: Low';
       const onQual = () => {
         if (!win?.location) return;
@@ -1102,13 +1199,27 @@ export function attachOptionsDrawer(
       removers.push(() => btn.removeEventListener('click', onQual));
       qualRow.appendChild(btn);
     }
+    const qualNote = doc.createElement('p');
+    qualNote.className = 'aw-opt-quality-note';
+    qualNote.textContent =
+      'Quality: Low draws grass to 30 m (vs 90 m), trees to 1.5 km (vs 3 km), 2x1024 shadows (vs 4x2048), lighter water & clouds, and pauses Living Ring extras to stay within laptop budgets.';
     quickWorld.appendChild(worldHeading);
     quickWorld.appendChild(habRow);
     quickWorld.appendChild(qualRow);
-    resetDensity = renderLifeDensityControl(doc, quickWorld, prefs, removers, (mode, save) => {
-      prefs = { ...prefs, lifeDensity: mode };
-      if (save) saveOptionsPreferences(prefs, storage);
-    });
+    quickWorld.appendChild(qualNote);
+    resetDensity = renderLifeDensityControl(
+      doc,
+      quickWorld,
+      prefs,
+      removers,
+      (mode, save) => {
+        prefs = { ...prefs, lifeDensity: mode };
+        if (save) saveOptionsPreferences(prefs, storage);
+      },
+      false,
+      { lowStart, search: initialSearch },
+    );
+    renderLivingRingGuideSection(doc, quickWorld);
     quickWorldBoxEl = quickWorld;
     dialog.appendChild(quickWorld);
 
@@ -1510,6 +1621,7 @@ export function attachOptionsDrawer(
     },
     setOpen,
     toggleOption,
+    resetOptionToAuto,
     toggleFieldPack,
     toggleRingTravelPack,
     selectHabitat,
