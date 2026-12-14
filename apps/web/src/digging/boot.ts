@@ -1108,8 +1108,8 @@ export function attachDiggingBridge(
 
   // Append in the common case. Rebuild only if a rejection, filtering or an
   // earlier server sequence invalidated the prefix already in the volume.
-  const offShared = shared?.subscribe((ops) => {
-    if (stopped || !activeSpec || shared.client?.status().ringKey !== activeRingKey) return;
+  const offShared = shared?.subscribe((ops, ring) => {
+    if (stopped || !activeSpec || ring !== activeRingKey) return;
     const digs = ops.filter((op) => op.kind === 'dig');
     const nextIds = digs.map((op) => op.clientOpId);
     for (const [id, detail] of pendingYields) {
@@ -1175,6 +1175,8 @@ export function attachDiggingBridge(
             (canonical.kind === 'fill' && canonical.material === op.material)) &&
           (op.kind !== 'flatten' ||
             (canonical.kind === 'flatten' && canonical.targetHM === op.targetHM));
+        // An empty id cannot match the wire protocol. Force a canonical replay
+        // for rounded strengths, non-rock fill and smooth → flatten.
         sharedIds.push(same ? submitted.clientOpId : '');
       }
       persistedEntries.push({
@@ -1494,7 +1496,7 @@ export function attachDiggingBridge(
       clearAll();
     });
 
-    // The shared protocol has author rollback, not per-stroke undo or a global reset.
+    // Local undo/reset would diverge from the shared log. Neither is a public dig command.
     if (shared) actions.append(applyBtn, seamBtn);
     else actions.append(applyBtn, undoBtn, seamBtn, clearBtn);
     pill.append(actions);

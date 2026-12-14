@@ -3,10 +3,10 @@
 import type { SharedEditsClient } from './client.ts';
 import type { SharedEditOpInput, SharedEditOverlayEntry } from './types.ts';
 
-type Listener = (ops: readonly SharedEditOverlayEntry[], author: string) => void;
+type Listener = (ops: readonly SharedEditOverlayEntry[], ring: string) => void;
 class PlayerEdits {
   client?: SharedEditsClient;
-  readonly listeners = new Set<Listener>();
+  private readonly listeners = new Set<Listener>();
   private scheduled = false;
 
   // A region read can deliver hundreds of deltas synchronously. Project once,
@@ -17,10 +17,11 @@ class PlayerEdits {
     queueMicrotask(() => {
       this.scheduled = false;
       const client = this.client;
-      if (!client?.status().sharedMode) return;
+      if (!client || !this.listeners.size) return;
+      const { sharedMode, ringKey } = client.status();
+      if (!sharedMode) return;
       const ops = client.activeOps().sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity));
-      const { authorId } = client.status();
-      for (const listener of this.listeners) listener(ops, authorId);
+      for (const listener of this.listeners) listener(ops, ringKey);
     });
   }
 

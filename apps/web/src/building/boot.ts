@@ -1796,10 +1796,14 @@ export function attachBuildingBridge(
   });
 
   loadForRing(app.spec);
-  const offShared = shared?.subscribe((ops) => {
-    if (stopped || !currentSpec || shared.client?.status().ringKey !== currentKey) return;
+  const offShared = shared?.subscribe((ops, ring) => {
+    if (stopped || !currentSpec || ring !== currentKey) return;
     const projected = projectParts(ops, ids, allocatePartId);
-    if (held && !entityFor(held.rec.id)) cancelMove();
+    if (held && !entityFor(held.rec.id)) {
+      selectedPart = held.prevSelected;
+      yawDeg = held.prevYawDeg;
+      held = null;
+    }
     parts = projected.filter((rec) => rec.id !== held?.rec.id);
     recomputeAndPublish(true);
     refreshAim(true);

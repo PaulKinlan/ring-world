@@ -40,6 +40,13 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     const opts = { doc, win, mountHud: false };
     const builds: number[] = [];
     const chunks: number[] = [];
+    const sim = {
+      applyOp: vi.fn(),
+      clear: vi.fn(),
+      undo: vi.fn(),
+      restore: vi.fn(),
+      close: vi.fn(),
+    };
     const building = attachBuildingBridge(app, {
       ...opts,
       store: stores[0],
@@ -48,6 +55,7 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     const digging = attachDiggingBridge(app, {
       ...opts,
       store: stores[1],
+      simSender: sim,
       onRenderSync: (s) => chunks.push(s.upserts.length),
     });
     const edits = attachSharedEdits(app, { ...opts, authorId, fetchFn, pollIntervalMs: 0 });
@@ -58,7 +66,7 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     });
     const key = (code: string, shiftKey = false) =>
       win.dispatchEvent(new KeyboardEvent('keydown', { code, shiftKey, cancelable: true }));
-    return { key, building, digging, edits, builds, chunks };
+    return { key, building, digging, edits, builds, chunks, sim };
   }
   try {
     const a = join('alice');
@@ -76,6 +84,10 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
       expect(peer.chunks.at(-1)).toBeGreaterThan(0);
       expect(peer.digging.getLastSalvageYield()).toBeNull();
       expect(peer.digging.getStats().editCount).toBe(1);
+      expect(peer.sim.applyOp.mock.calls).toEqual(a.sim.applyOp.mock.calls);
+      expect(peer.building.getState().parts.s[0]).toBe(a.building.getState().parts.s[0]);
+      expect(peer.building.undoLastPart()).toBe(false);
+      expect(peer.digging.clearAll()).toBe(false);
     }
     expect(posts).toBe(2);
     reject = true;
@@ -84,6 +96,8 @@ it('B and Q reach a passive peer and a fresh page, without echo or private saves
     await vi.waitFor(() => expect(a.edits.status().rolledBackCount).toBe(2));
     expect(a.building.getState().count).toBe(1);
     expect(a.digging.getStats().editCount).toBe(1);
+    expect(a.sim.clear).toHaveBeenCalledOnce();
+    expect(a.sim.applyOp.mock.calls.at(-1)).toEqual(b.sim.applyOp.mock.calls[0]);
     reject = false;
     expect(a.building.undoLastPart()).toBe(true);
     await vi.waitFor(() => expect(ops.at(-1)?.action).toBe('remove'));
