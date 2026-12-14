@@ -4,6 +4,7 @@
 import { obs } from '@arcward/obs';
 import type { ContextualHudHandle } from '../contextual-hud/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const CONTEXTUAL_HUD_FLAG = 'contextual-hud';
 
@@ -23,16 +24,21 @@ const flag: FeatureFlag = {
     let stopped = false;
     let handle: ContextualHudHandle | undefined;
 
-    void import('../contextual-hud/boot.ts')
-      .then(({ attachContextualHud }) => {
+    mountLazyFlag(
+      () => import('../contextual-hud/boot.ts'),
+      ({ attachContextualHud }) => {
         if (stopped) return;
         handle = attachContextualHud(app);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) {
-          obs.error(err, { source: 'contextual-hud-flag' });
-        }
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) {
+            obs.error(err, { source: 'contextual-hud-flag' });
+          }
+        },
+      },
+    );
 
     return () => {
       stopped = true;

@@ -5,6 +5,7 @@
 import { obs } from '@arcward/obs';
 import type { KeyboardLockController } from '../immersion/keyboard-lock.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const KEYBOARD_LOCK_FLAG = 'keyboard-lock';
 
@@ -51,7 +52,8 @@ const flag: FeatureFlag = {
       if (stopped || loading || ctrl) return;
       loading = true;
       detachWake();
-      void import('../immersion/keyboard-lock.ts').then(
+      mountLazyFlag(
+        () => import('../immersion/keyboard-lock.ts'),
         ({ attachKeyboardLock }) => {
           loading = false;
           if (stopped) return;
@@ -62,9 +64,13 @@ const flag: FeatureFlag = {
           }
           ctrl = next;
         },
-        (err: unknown) => {
-          loading = false;
-          if (!stopped) obs.error(err, { kind: 'keyboard-lock.load' });
+        {
+          isStopped: () => stopped,
+          onError: (err) => {
+            loading = false;
+            if (!stopped) obs.error(err, { kind: 'keyboard-lock.load' });
+          },
+          ...(explicit ? { priority: 'high' as const } : {}),
         },
       );
     };

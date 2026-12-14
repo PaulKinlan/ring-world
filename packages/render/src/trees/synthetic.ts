@@ -18,213 +18,7 @@ import {
   tilesAround,
 } from '@arcward/core';
 import { syntheticHeightAt, syntheticMaterial } from '../terrain/synthetic.ts';
-
-const TAU = Math.PI * 2;
-
-function hashU32(a: number, b: number, c: number): number {
-  let h =
-    (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263) + Math.imul(c | 0, 2147483647)) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return (h ^ (h >>> 16)) >>> 0;
-}
-
-function hash01(a: number, b: number, c: number): number {
-  return hashU32(a, b, c) / 4294967296;
-}
-
-class MeshBuilder {
-  readonly pos: number[] = [];
-  readonly norm: number[] = [];
-  readonly attr: number[] = [];
-  readonly idx: number[] = [];
-
-  addVertex(
-    x: number,
-    y: number,
-    z: number,
-    nx: number,
-    ny: number,
-    nz: number,
-    isLeaf: number,
-    sway: number,
-  ): number {
-    const i = this.pos.length / 3;
-    const len = Math.hypot(nx, ny, nz);
-    const inv = len > 1e-6 ? 1 / len : 1;
-    this.pos.push(x, y, z);
-    this.norm.push(nx * inv, ny * inv, nz * inv);
-    this.attr.push(isLeaf, Math.max(0, Math.min(1, sway)));
-    return i;
-  }
-
-  /** Appends a right-handed outward CCW triangle (v1 - v0) x (v2 - v0) pointing outward. */
-  tri(a: number, b: number, c: number): void {
-    this.idx.push(a, b, c);
-  }
-
-  addTaperedCylinder(
-    x0: number,
-    y0: number,
-    z0: number,
-    r0: number,
-    x1: number,
-    y1: number,
-    z1: number,
-    r1: number,
-    sides: number,
-    isLeaf: number,
-    sway0: number,
-    sway1: number,
-  ): void {
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const dz = z1 - z0;
-    const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
-    const ax = dx / len;
-    const ay = dy / len;
-    const az = dz / len;
-    const refX = Math.abs(ay) < 0.9 ? 0 : 1;
-    const refY = Math.abs(ay) < 0.9 ? 1 : 0;
-    let tx = refY * az;
-    let ty = -refX * az;
-    let tz = refX * ay - refY * ax;
-    const tLen = Math.max(1e-4, Math.hypot(tx, ty, tz));
-    tx /= tLen;
-    ty /= tLen;
-    tz /= tLen;
-    const bx = ay * tz - az * ty;
-    const by = az * tx - ax * tz;
-    const bz = ax * ty - ay * tx;
-
-    const slope = (r0 - r1) / len;
-    const base = this.pos.length / 3;
-    for (let s = 0; s < sides; s++) {
-      const ang = (s / sides) * TAU;
-      const ca = Math.cos(ang);
-      const sa = Math.sin(ang);
-      const rx = tx * ca + bx * sa;
-      const ry = ty * ca + by * sa;
-      const rz = tz * ca + bz * sa;
-      const nx = rx + ax * slope;
-      const ny = ry + ay * slope;
-      const nz = rz + az * slope;
-      this.addVertex(x0 + rx * r0, y0 + ry * r0, z0 + rz * r0, nx, ny, nz, isLeaf, sway0);
-      this.addVertex(x1 + rx * r1, y1 + ry * r1, z1 + rz * r1, nx, ny, nz, isLeaf, sway1);
-    }
-    for (let s = 0; s < sides; s++) {
-      const sNext = (s + 1) % sides;
-      const b0 = base + s * 2;
-      const t0 = b0 + 1;
-      const b1 = base + sNext * 2;
-      const t1 = b1 + 1;
-      this.tri(b0, b1, t0);
-      this.tri(b1, t1, t0);
-    }
-    if (r1 > 1e-4) {
-      const tip = this.addVertex(x1, y1, z1, ax, ay, az, isLeaf, sway1);
-      for (let s = 0; s < sides; s++) {
-        const sNext = (s + 1) % sides;
-        this.tri(base + s * 2 + 1, base + sNext * 2 + 1, tip);
-      }
-    }
-  }
-
-  addCanopyBlob(
-    cx: number,
-    cy: number,
-    cz: number,
-    rx: number,
-    ry: number,
-    rz: number,
-    segs: number,
-    rings: number,
-    heightRef: number,
-    seed: number,
-  ): void {
-    const start = this.pos.length / 3;
-    for (let r = 0; r <= rings; r++) {
-      const v = r / rings;
-      const phi = (v - 0.5) * Math.PI;
-      const cp = Math.cos(phi);
-      const sp = Math.sin(phi);
-      for (let s = 0; s < segs; s++) {
-        const ang = (s / segs) * TAU;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        const jitter = r === 0 || r === rings ? 1 : 0.84 + 0.3 * hash01(seed + r * 31, s * 17, 9);
-        const lx = cp * ca * rx * jitter;
-        const ly = sp * ry * jitter;
-        const lz = cp * sa * rz * jitter;
-        const py = Math.max(0.4, cy + ly);
-        const sway = Math.max(0.15, Math.min(1, (py / Math.max(1, heightRef)) ** 1.15));
-        this.addVertex(
-          cx + lx,
-          py,
-          cz + lz,
-          (cp * ca) / rx,
-          (sp + 0.25) / ry,
-          (cp * sa) / rz,
-          1,
-          sway,
-        );
-      }
-    }
-    for (let r = 0; r < rings; r++) {
-      const row0 = start + r * segs;
-      const row1 = start + (r + 1) * segs;
-      for (let s = 0; s < segs; s++) {
-        const sn = (s + 1) % segs;
-        this.tri(row0 + s, row1 + s, row0 + sn);
-        this.tri(row0 + sn, row1 + s, row1 + sn);
-      }
-    }
-  }
-
-  addConeTier(
-    cx: number,
-    yBase: number,
-    cz: number,
-    radius: number,
-    tierH: number,
-    sides: number,
-    heightRef: number,
-  ): void {
-    const sway0 = Math.max(0.15, Math.min(1, yBase / Math.max(1, heightRef)));
-    const sway1 = Math.max(0.2, Math.min(1, (yBase + tierH) / Math.max(1, heightRef)));
-    this.addTaperedCylinder(
-      cx,
-      yBase,
-      cz,
-      radius,
-      cx,
-      yBase + tierH,
-      cz,
-      0.08,
-      sides,
-      1,
-      sway0,
-      sway1,
-    );
-    const bot = this.addVertex(cx, yBase, cz, 0, -1, 0, 1, sway0);
-    const ringStart = this.pos.length / 3;
-    for (let s = 0; s < sides; s++) {
-      const ang = (s / sides) * TAU;
-      this.addVertex(
-        cx + Math.cos(ang) * radius,
-        yBase,
-        cz + Math.sin(ang) * radius,
-        0,
-        -1,
-        0,
-        1,
-        sway0,
-      );
-    }
-    for (let s = 0; s < sides; s++) {
-      this.tri(bot, ringStart + s, ringStart + ((s + 1) % sides));
-    }
-  }
-}
+import { hash01, hashU32, MeshBuilder, type SplineRing, TAU } from './synthetic-geom.ts';
 
 function buildTreeLod(
   b: MeshBuilder,
@@ -233,56 +27,92 @@ function buildTreeLod(
   seed: number,
   simple: boolean,
 ): void {
-  const trunkSides = simple ? 5 : 8;
+  const trunkSides = simple ? 6 : 10;
+  const branchSides = simple ? 4 : 6;
+  const canopySubdiv: 1 | 2 = simple ? 1 : 2;
   const trunkBaseR = heightM * (crown === 'column' ? 0.036 : 0.044);
   const leanX = (hash01(seed, 1, 2) - 0.5) * heightM * 0.06;
   const leanZ = (hash01(seed, 3, 4) - 0.5) * heightM * 0.06;
   const trunkTopY =
     crown === 'cone' ? heightM * 0.88 : crown === 'umbrella' ? heightM * 0.72 : heightM * 0.62;
-  const midX = leanX * 0.45;
-  const midZ = leanZ * 0.45;
-  b.addTaperedCylinder(
-    0,
-    0,
-    0,
-    trunkBaseR,
-    midX,
-    trunkTopY * 0.5,
-    midZ,
-    trunkBaseR * 0.68,
-    trunkSides,
-    0,
-    0,
-    0.25,
-  );
-  b.addTaperedCylinder(
-    midX,
-    trunkTopY * 0.5,
-    midZ,
-    trunkBaseR * 0.68,
-    leanX,
-    trunkTopY,
-    leanZ,
-    trunkBaseR * 0.24,
-    Math.max(4, trunkSides - 1),
-    0,
-    0.25,
-    0.6,
-  );
+
+  const trunkFracs = [0, 0.24, 0.5, 0.76, 1] as const;
+  const trunkRings: SplineRing[] = [
+    {
+      x: 0,
+      y: -0.22,
+      z: 0,
+      r: trunkBaseR * 1.44,
+      sway: 0,
+      fluteAmp: 0.16,
+    },
+  ];
+  for (let i = 0; i < trunkFracs.length; i++) {
+    const f = trunkFracs[i] ?? 0;
+    const curve = f * (0.65 + 0.35 * f);
+    const taper = 1 - 0.76 * f ** 0.85;
+    trunkRings.push({
+      x: leanX * curve,
+      y: trunkTopY * f,
+      z: leanZ * curve,
+      r: trunkBaseR * (i === 0 ? 1.3 : Math.max(0.24, taper)),
+      sway: i === 0 ? 0 : 0.6 * f ** 1.25,
+      ...(i === 0 ? { fluteAmp: 0.14 } : i === 1 ? { fluteAmp: 0.05 } : {}),
+    });
+  }
+  b.addSplineTube(trunkRings, trunkSides, 0, true, true);
 
   if (crown === 'cone') {
     const tiers = simple ? 3 : 6;
-    const sides = simple ? 6 : 9;
+    const sides = simple ? 8 : 12;
     const baseR = heightM * 0.27;
     for (let t = 0; t < tiers; t++) {
       const f = t / tiers;
       const y = heightM * (0.2 + f * 0.64);
       const r = baseR * (1 - f * 0.78) * (0.92 + 0.16 * hash01(seed, t, 11));
       const th = (heightM / tiers) * 1.48;
-      b.addConeTier(leanX * f, y, leanZ * f, r, th, sides, heightM);
+      const curve = f * (0.65 + 0.35 * f);
+      b.addConeTier(
+        leanX * curve,
+        y,
+        leanZ * curve,
+        r,
+        th,
+        sides,
+        heightM,
+        hash01(seed, t, 19) * TAU,
+      );
     }
     return;
   }
+
+  const emitCurvedBranch = (
+    sx: number,
+    sy: number,
+    sz: number,
+    ex: number,
+    ey: number,
+    ez: number,
+    r0: number,
+    r1: number,
+    liftY: number,
+    sway0: number,
+    sway1: number,
+  ): void => {
+    const branchRings: SplineRing[] = [];
+    for (let step = 0; step <= 3; step++) {
+      const t = step / 3;
+      const arc = Math.sin(t * Math.PI) * liftY;
+      branchRings.push({
+        x: sx + (ex - sx) * t,
+        y: sy + (ey - sy) * t + arc,
+        z: sz + (ez - sz) * t,
+        r: r0 + (r1 - r0) * t ** 0.85,
+        sway: sway0 + (sway1 - sway0) * t,
+      });
+    }
+    b.addSplineTube(branchRings, branchSides, 0, true, true);
+  };
 
   if (crown === 'umbrella') {
     const branches = simple ? 3 : 5;
@@ -292,17 +122,16 @@ function buildTreeLod(
       const bx = leanX + Math.cos(ang) * reach;
       const bz = leanZ + Math.sin(ang) * reach;
       const by = heightM * (0.76 + 0.1 * hash01(seed, i, 23));
-      b.addTaperedCylinder(
-        leanX,
+      emitCurvedBranch(
+        leanX * 0.84,
         trunkTopY * 0.84,
-        leanZ,
-        trunkBaseR * 0.34,
+        leanZ * 0.84,
         bx,
         by,
         bz,
-        trunkBaseR * 0.12,
-        4,
-        0,
+        trunkBaseR * 0.36,
+        trunkBaseR * 0.13,
+        heightM * 0.045,
         0.45,
         0.8,
       );
@@ -313,8 +142,7 @@ function buildTreeLod(
         heightM * 0.24,
         heightM * 0.085,
         heightM * 0.24,
-        simple ? 6 : 9,
-        simple ? 3 : 4,
+        canopySubdiv,
         heightM,
         seed + i * 71,
       );
@@ -326,8 +154,7 @@ function buildTreeLod(
       heightM * 0.34,
       heightM * 0.11,
       heightM * 0.34,
-      simple ? 6 : 10,
-      simple ? 3 : 4,
+      canopySubdiv,
       heightM,
       seed + 503,
     );
@@ -347,8 +174,7 @@ function buildTreeLod(
         r,
         heightM * 0.16,
         r,
-        simple ? 6 : 8,
-        simple ? 3 : 4,
+        canopySubdiv,
         heightM,
         seed + i * 43,
       );
@@ -366,34 +192,22 @@ function buildTreeLod(
     const bz = leanZ + Math.sin(ang) * reach;
     const by = heightM * (0.58 + 0.2 * hash01(seed, i, 33));
     if (!simple) {
-      b.addTaperedCylinder(
-        leanX,
+      emitCurvedBranch(
+        leanX * 0.78,
         trunkTopY * 0.78,
-        leanZ,
-        trunkBaseR * 0.36,
+        leanZ * 0.78,
         bx,
         by,
         bz,
-        trunkBaseR * 0.12,
-        4,
-        0,
+        trunkBaseR * 0.36,
+        trunkBaseR * 0.13,
+        crown === 'weeping' ? heightM * 0.055 : heightM * 0.03,
         0.42,
         0.76,
       );
     }
     const r = heightM * (0.19 + 0.06 * hash01(seed, i, 34));
-    b.addCanopyBlob(
-      bx,
-      by,
-      bz,
-      r,
-      r * 0.84 * droop,
-      r,
-      simple ? 6 : 8,
-      simple ? 3 : 4,
-      heightM,
-      seed + i * 97,
-    );
+    b.addCanopyBlob(bx, by, bz, r, r * 0.84 * droop, r, canopySubdiv, heightM, seed + i * 97);
   }
   b.addCanopyBlob(
     leanX,
@@ -402,8 +216,7 @@ function buildTreeLod(
     heightM * 0.25,
     heightM * 0.21 * droop,
     heightM * 0.25,
-    simple ? 6 : 9,
-    simple ? 3 : 4,
+    canopySubdiv,
     heightM,
     seed + 701,
   );

@@ -560,4 +560,86 @@ describe('createVistaHunts', () => {
 
     handle.stop();
   });
+
+  it('skips boot idle generation while tucked on bare / until activated or preparePhoto runs (#6239)', async () => {
+    const { dailyVistaHunt } = await import('@arcward/sim');
+    const expected = dailyVistaHunt(ctx, NOW_MS);
+    const idleJobs: Array<() => void> = [];
+
+    class TuckedDoc extends EventTarget {
+      readonly head = { appendChild: () => {}, querySelector: () => null };
+      readonly body = { appendChild: () => {} };
+      getElementById = () => null;
+      querySelector = () => null;
+      createElement() {
+        return {
+          className: '',
+          id: '',
+          textContent: '',
+          type: '',
+          hidden: false,
+          dataset: {},
+          style: {},
+          setAttribute: () => {},
+          addEventListener: () => {},
+          append: () => {},
+          appendChild: () => {},
+          replaceChildren: () => {},
+          remove: () => {},
+        };
+      }
+      createTextNode = () => ({});
+    }
+
+    const doc = new TuckedDoc();
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: [] },
+      flags: [],
+      sim: { send: () => {}, on: () => () => {} },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const handle = attachVistaHunts(app, {
+      doc: doc as unknown as Document,
+      now: () => NOW_MS,
+      initialVisible: false,
+      whenIdle: (work) => {
+        idleJobs.push(work);
+        return () => {};
+      },
+      capture: {
+        requestRaw: async () => {
+          throw new Error('unused');
+        },
+        provider: async () => {
+          throw new Error('unused');
+        },
+        dispose() {},
+      },
+    });
+
+    // Tucked at boot: zero idle jobs queued until opened or Photo Mode prepares a photo.
+    expect(idleJobs).toHaveLength(0);
+
+    // External Photo Mode save computes today's hunt synchronously on demand even before card open.
+    const detail = {
+      pos: expected.solution.pose.pos,
+      look: [expected.solution.pose.look.yaw, expected.solution.pose.look.pitch] as const,
+      timeS: expected.solution.timeS,
+      decorators: [] as unknown[],
+    };
+    doc.dispatchEvent(new CustomEvent(PHOTO_BEFORE_COMPOSE_EVENT, { detail }));
+    expect(handle.controller?.view.date).toBe(expected.date);
+
+    // Opening Vista Hunts card activates idle generation for the rest of the week.
+    doc.dispatchEvent(new Event('arcward:open-vista-hunts', { cancelable: true }));
+    expect(idleJobs).toHaveLength(1);
+    while (idleJobs.length > 0) idleJobs.shift()?.();
+    expect(handle.controller?.view.rows).toHaveLength(7);
+
+    handle.stop();
+  });
 });
