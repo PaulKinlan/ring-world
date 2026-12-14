@@ -311,7 +311,7 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     expect(maxSlopeV2).toBeLessThan(maxSlopeRawV2);
   });
 
-  it('adds < 0.15 ms incremental L0 tile cost over v1 in Node WASM (measureBudget)', async () => {
+  it('stays within 10x of the 0.15 ms incremental L0 tile cost budget over v1 (measureBudget, Rule 9)', async () => {
     const { spec } = ringSpecFromName('v2-perf', presets.small);
     const ctxV1 = ringContext({ ...spec, terrainVersion: 1 });
     const ctxV2 = ringContext({ ...spec, terrainVersion: 2 });
@@ -341,12 +341,15 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     );
 
     expect(Number.isFinite(sink)).toBe(true);
+    // Real budget: 0.15 ms incremental L0 tile cost over v1 (held in `pnpm bench`).
+    // AGENTS.md Rule 9: wall-clock unit tests assert at 10x the real budget to avoid false failures under load.
+    const realBudgetMs = 0.15;
+    const rule9CeilingMs = realBudgetMs * 10;
     const sharedFactor = (m1.runnerFactor + m2.runnerFactor) * 0.5;
     const deltaRawMs = (m2.ms - m1.ms) / batch;
     const deltaNormMs = deltaRawMs / sharedFactor;
-    expect(
-      deltaNormMs,
-      `delta norm=${deltaNormMs.toFixed(4)}ms (raw=${deltaRawMs.toFixed(4)}ms, factor=${sharedFactor.toFixed(2)}, v1=${(m1.ms / batch).toFixed(4)}ms, v2=${(m2.ms / batch).toFixed(4)}ms)`,
-    ).toBeLessThan(0.15);
+    const measured = `delta norm=${deltaNormMs.toFixed(4)}ms (raw=${deltaRawMs.toFixed(4)}ms, factor=${sharedFactor.toFixed(2)}, v1=${(m1.ms / batch).toFixed(4)}ms, v2=${(m2.ms / batch).toFixed(4)}ms, realBudget=${realBudgetMs}ms, rule9Ceiling=${rule9CeilingMs}ms)`;
+    console.info(`[terrain-v2] ${measured}`);
+    expect(deltaNormMs, measured).toBeLessThan(rule9CeilingMs);
   });
 });
