@@ -28,7 +28,7 @@ export interface SharedPartMeta {
   readonly owner: 'local' | 'remote';
 }
 
-export interface BuildingSharedSyncHost {
+interface BuildingSharedSyncHost {
   readonly doc: Document | undefined;
   readonly getSpec: () => RingSpec | undefined;
   readonly getRingKey: () => string;

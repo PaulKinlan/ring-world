@@ -22,10 +22,10 @@ import {
 
 type DigFillMaterial = Extract<VolumeBrushOp, { readonly kind: 'fill' }>['material'];
 
-export const SHARED_TOOL_OP_PREFIX_MAX = 64;
+const SHARED_TOOL_OP_PREFIX_MAX = 64;
 const MAX_PREMOUNT_OPS = 64;
 
-export interface SharedEditsHostAdapter {
+interface SharedEditsHostAdapter {
   readonly ringKey: () => string;
   readonly authorId: () => string;
   readonly activeOps: () => readonly SharedEditOverlayEntry[];
@@ -239,7 +239,7 @@ export function dispatchSharedToolOp(
   }
 }
 
-export const LOCAL_TO_SHARED_BUILD: Readonly<
+const LOCAL_TO_SHARED_BUILD: Readonly<
   Record<BuildingPartKind, { readonly partKind: BuildPartKind; readonly material: BuildMaterial }>
 > = {
   'stone-wall': { partKind: 'wall', material: 'stone' },
@@ -250,7 +250,7 @@ export const LOCAL_TO_SHARED_BUILD: Readonly<
 };
 
 /** Maps a collector closed-vocabulary `(partKind, material)` to a renderable modular `BuildingPartKind`. */
-export function sharedToLocalBuildKind(
+function sharedToLocalBuildKind(
   partKind: BuildPartKind,
   material?: BuildMaterial,
 ): BuildingPartKind {
@@ -321,7 +321,7 @@ export function buildingRemoveToSharedOp(opts: {
   };
 }
 
-export interface ParsedSharedBuildPlace {
+interface ParsedSharedBuildPlace {
   readonly entityId: string;
   readonly clientOpId: string;
   readonly authorId: string;

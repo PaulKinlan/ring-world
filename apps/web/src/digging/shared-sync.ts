@@ -39,7 +39,7 @@ interface TrackedSharedDig {
   readonly isLocal: boolean;
 }
 
-export interface DiggingSharedSyncHost {
+interface DiggingSharedSyncHost {
   readonly doc: Document | undefined;
   readonly world: World;
   readonly simSender: DiggingSimSender | null;

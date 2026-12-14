@@ -605,10 +605,9 @@ export function startNetWorker(
         });
         break;
       }
-      case 'se:start': {
+      case 'se:start':
         seClients.get(msg.id)?.client.start();
         break;
-      }
       case 'se:stop': {
         const entry = seClients.get(msg.id);
         if (entry) {
@@ -617,7 +616,7 @@ export function startNetWorker(
         }
         break;
       }
-      case 'se:setRing': {
+      case 'se:setRing':
         seClients
           .get(msg.id)
           ?.client.setRing(
@@ -628,26 +627,21 @@ export function startNetWorker(
             msg.ringSpecHeader,
           );
         break;
-      }
-      case 'se:setPosition': {
+      case 'se:setPosition':
         seClients.get(msg.id)?.client.setPosition(msg.pos);
         break;
-      }
-      case 'se:setHideAgents': {
+      case 'se:setHideAgents':
         seClients.get(msg.id)?.client.setHideAgents(msg.hide);
         break;
-      }
-      case 'se:submitOp': {
+      case 'se:submitOp':
         seClients.get(msg.id)?.client.submitEdit({
           ...msg.input,
           clientOpId: msg.clientOpId,
         });
         break;
-      }
-      case 'se:undoLast': {
+      case 'se:undoLast':
         seClients.get(msg.id)?.client.undoLastLocalOp();
         break;
-      }
       case 'se:rollbackAuthor': {
         const entry = seClients.get(msg.id);
         if (!entry) {
@@ -713,14 +707,12 @@ export function startNetWorker(
         });
         break;
       }
-      case 'se:visibility': {
+      case 'se:visibility':
         seClients.get(msg.id)?.env.setHidden(msg.hidden);
         break;
-      }
-      case 'se:online': {
+      case 'se:online':
         seClients.get(msg.id)?.env.setOnline(msg.online);
         break;
-      }
     }
   };
 
