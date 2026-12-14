@@ -383,6 +383,31 @@ describe('SkyFlocksPass (Node)', () => {
     expect(fake.draws).toHaveLength(1);
     expect(fake.beginPassCount).toBe(0);
 
+    const high: HifiFrameContext = {
+      ...hifiCtx,
+      frameSeq: 42,
+      sharedColorPass: { encoder: sharedPassEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    };
+    const writes = vi.spyOn(fake.device.queue, 'writeBuffer');
+    pass.prepass(high, sharedPassEncoder);
+    expect(writes).toHaveBeenCalled();
+    writes.mockClear();
+    high.prepassRan = true;
+    pass.encode(high);
+    expect(writes).not.toHaveBeenCalled();
+    expect(fake.draws).toHaveLength(3);
+    expect(fake.draws[2]).toEqual(fake.draws[1]);
+    expect(fake.beginPassCount).toBe(0);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    writes.mockRestore();
+
+    // A reused encoder alone does not prove this frame has matching bird depth.
+    pass.prepass(high, sharedPassEncoder);
+    high.frameSeq = 43;
+    pass.encode(high);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(fake.beginPassCount).toBe(1);
+
     // Read-only depth sharedColorPass must NOT coalesce a depth-writing pass (falls back to standalone).
     const roPassEnd = vi.fn();
     pass.encode({
@@ -476,7 +501,7 @@ describe('SkyFlocksPass (Node)', () => {
     pass.setGroundSampler(() => 25.0);
     pass.setDebugOverride({ sunVisible: 0.9 });
     await pass.init(syncFallbackDevice, ring);
-    expect(syncPipelines).toBe(2);
+    expect(syncPipelines).toBe(5); // forward + prepass (opaque and fading), equal colour
     writeSpy.mockClear();
 
     const view = emptyViewState();

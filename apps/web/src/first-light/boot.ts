@@ -5,6 +5,7 @@
 // zero HUD overlap, zero innerHTML, Clean View & reduced-motion safe).
 import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import type { RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { skipArrivalTime } from '../ring-real-time/arrival.ts';
@@ -35,9 +36,11 @@ export const FIRST_LIGHT_NEXT_SUGGESTIONS = ['vista-hunts', 'first-lap', 'lore-d
 
 export interface FirstLightNextDetail {
   readonly ringName: string;
+  readonly ringKey?: string;
   readonly pos: RingPos;
   readonly target: FirstLightTarget | null;
   readonly discoveredName: string | null;
+  readonly explicitView?: boolean;
   readonly suggestions: typeof FIRST_LIGHT_NEXT_SUGGESTIONS;
 }
 
@@ -189,6 +192,7 @@ export function attachFirstLight(
 
   let stopped = false;
   let activeSpec: RingSpec | undefined = app.spec;
+  let explicitArrivalView = false;
   let state: FirstLightState = createFirstLightState({
     spectacleLeadS: leadS,
     startedAtMs: nowMs(),
@@ -244,6 +248,14 @@ export function attachFirstLight(
     const livePos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos ?? state.originPos;
     const pos = isFinitePos(livePos) ? livePos : FALLBACK_POS;
     const ringName = activeSpec?.name ?? app.address?.ring ?? '';
+    let activeRingKey: string | undefined;
+    if (activeSpec) {
+      try {
+        activeRingKey = ringKey(activeSpec);
+      } catch {
+        activeRingKey = undefined;
+      }
+    }
     try {
       obs.event('onboarding.first_light.next', {
         ringName,
@@ -258,9 +270,11 @@ export function attachFirstLight(
           new CustomEvent<FirstLightNextDetail>(FIRST_LIGHT_NEXT_EVENT, {
             detail: {
               ringName,
+              ...(activeRingKey ? { ringKey: activeRingKey } : {}),
               pos,
               target: state.target,
               discoveredName: state.discoveredName,
+              explicitView: explicitArrivalView,
               suggestions: FIRST_LIGHT_NEXT_SUGGESTIONS,
             },
           }),
@@ -347,6 +361,7 @@ export function attachFirstLight(
       Array.isArray(app.address?.look) &&
       Number.isFinite(app.address.look[0]) &&
       Number.isFinite(app.address.look[1]);
+    explicitArrivalView = hasExplicitPlace || hasExplicitLook;
 
     // Ring time (design 61): only the first arrival ever opens on the box-art moment (as a
     // preview that eases to now); after that a ring opens at its real time.

@@ -9,6 +9,7 @@ import {
 import type { Env } from './env.ts';
 import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
+import { isHiddenRingName, maskHiddenOgMeta, moderationDb } from './lib/hidden-names.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
 import {
@@ -31,6 +32,7 @@ import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handlePerfRun, PERF_RUN_ENDPOINT } from './routes/perf-run.ts';
+import { handlePlayerReport, PLAYER_REPORT_ENDPOINT } from './routes/player-reports.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
@@ -116,17 +118,25 @@ async function handlePublicSocialAsset(
 }
 
 async function resolveLiveOgMeta(meta: OgCardMeta, origin: string, env: Env): Promise<OgCardMeta> {
+  let effectiveMeta = meta;
+  if (meta.verifiedName && (await isHiddenRingName(moderationDb(env), meta.verifiedName))) {
+    effectiveMeta = maskHiddenOgMeta(meta);
+  }
   try {
     const probe = await env.ASSETS.fetch(
-      new Request(new URL(meta.imagePath, origin), { method: 'HEAD' }),
+      new Request(new URL(effectiveMeta.imagePath, origin), { method: 'HEAD' }),
     );
     await probe.body?.cancel().catch(() => {});
     const probeCt = (probe.headers.get('content-type') ?? '').toLowerCase();
-    if (probe.ok && !probeCt.startsWith('text/html')) return meta;
+    if (probe.ok && !probeCt.startsWith('text/html')) return effectiveMeta;
   } catch {
     // Fall back to deterministic /_/og/card.png if static /og/*.jpg is not in ASSETS yet.
   }
-  return { ...meta, imageUrl: meta.fallbackImageUrl, imageType: meta.fallbackImageType };
+  return {
+    ...effectiveMeta,
+    imageUrl: effectiveMeta.fallbackImageUrl,
+    imageType: effectiveMeta.fallbackImageType,
+  };
 }
 
 interface ServeOgHtmlOptions {
@@ -161,8 +171,10 @@ async function serveHtmlWithOgMeta(
     );
   }
   const liveMeta = await resolveLiveOgMeta(meta, origin, env);
+  const effectiveCacheControl =
+    liveMeta.verifiedName !== meta.verifiedName ? 'no-store' : cacheControl;
   return appendEarlyHintLinks(
-    withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), cacheControl),
+    withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), effectiveCacheControl),
     hints,
   );
 }
@@ -464,10 +476,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
         return handlePerfRun(request, env);
       case REPORTS_ENDPOINT:
         return handleReports(request, env);
+      case PLAYER_REPORT_ENDPOINT:
+        return handlePlayerReport(request, env);
       case HEALTH_ENDPOINT:
         return handleHealth(request, env);
       case OG_CARD_ENDPOINT:
-        return handleOgCard(request);
+        return handleOgCard(request, env);
       case BENCHMARKS_SUMMARY_ENDPOINT:
         return handleBenchmarksSummary(request, env);
       case DEV_RECENT_ENDPOINT:

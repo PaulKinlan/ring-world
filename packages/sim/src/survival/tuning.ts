@@ -1,8 +1,11 @@
-// Calm M5 survival tuning constants derived from `docs/design/27-survival.md`.
-// Explore-friendly pacing: ~1 full meal + ~3.5 drinks across an 86,400 s ring day on temperate terrain.
+// Play-time M5 survival tuning constants derived from `docs/design/75-survival-mode.md` §4.
+// Temperate Expedition pacing: ~25 min per drink (~2.4 drinks/hr), ~75 min per meal,
+// and ~5 min full-to-zero health drain when a need stays empty.
 import type { SurvivalTuning } from './types.ts';
 
-const RING_DAY_S = 86_400;
+const WATER_POOL_DURATION_S = 25 * 60;
+const FOOD_POOL_DURATION_S = 75 * 60;
+const EMPTY_NEED_HEALTH_DURATION_S = 5 * 60;
 
 export const DEFAULT_SURVIVAL_TUNING: SurvivalTuning = {
   comfortTempC: 21,
@@ -11,8 +14,8 @@ export const DEFAULT_SURVIVAL_TUNING: SurvivalTuning = {
   stalledPlateExtraDropC: 12,
   wetChillDropC: 7,
   precipChillDropC: 6,
-  hydrationBaseRatePerS: 350 / RING_DAY_S,
-  nutritionBaseRatePerS: 100 / RING_DAY_S,
+  hydrationBaseRatePerS: 100 / WATER_POOL_DURATION_S,
+  nutritionBaseRatePerS: 100 / FOOD_POOL_DURATION_S,
   desertHeatThresholdC: 32,
   desertHydrationMultiplier: 1.75,
   exertionMultiplier: 1.8,
@@ -24,7 +27,7 @@ export const DEFAULT_SURVIVAL_TUNING: SurvivalTuning = {
   warmthShelterRecoveryPerS: 12,
   safeFallSpeedMps: 8.5,
   fallDamagePerMps: 4.5,
-  criticalHealthDrainPerS: 1.5,
+  criticalHealthDrainPerS: 100 / EMPTY_NEED_HEALTH_DURATION_S,
   advisoryThreshold: 40,
   warningThreshold: 25,
   criticalThreshold: 10,

@@ -46,6 +46,7 @@ import {
   parseSculptRecipe,
   serializeSculptRecipe,
 } from './procedural-recipes.ts';
+import { buildWave44PresetModel, fetchWave44Presets } from './wave44-models-client.ts';
 
 describe('/wb/sculpt/ core modules (off-GPU)', () => {
   it('round-trips octahedral snorm16 unit normals cleanly', () => {
@@ -296,5 +297,105 @@ describe('/wb/sculpt/ core modules (off-GPU)', () => {
     expect(Math.hypot(...sun.sunDir)).toBeCloseTo(1, 5);
     const cam = frameCameraForBounds({ min: [-1, 0, -1], max: [1, 2, 1], radius: 1.5 });
     expect(cam.distance).toBeGreaterThan(2);
+  });
+
+  it('decodes full #5859 Nano Banana payloads, Wave 44 bridge client, and outward mesh-ops recipes (#5875)', async () => {
+    const bp = await requestNanoBananaImage(
+      { mode: 'blueprint', prompt: 'survey helm' },
+      undefined,
+      async () =>
+        new Response(JSON.stringify({ ok: true, rawImageBase64: 'QlA=', mimeType: 'image/png' }), {
+          status: 200,
+        }),
+    );
+    expect(bp.ok).toBe(true);
+    expect(bp.imageDataUrl).toBe('data:image/png;base64,QlA=');
+    expect(bp.alreadyTangentNormal).toBe(false);
+
+    const pbr = await requestNanoBananaImage(
+      { mode: 'pbr-relief', offlinePlateBase64: 'SU1H', offlinePlateMimeType: 'image/png' },
+      undefined,
+      async (_url, init) => {
+        const sent = JSON.parse(String(init?.body ?? '{}')) as { offlinePlateBase64?: string };
+        expect(sent.offlinePlateBase64).toBe('SU1H');
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pbrRelief: {
+              normalPngBase64: 'TlJN',
+              mrPngBase64: 'TVI=',
+              seamless: { seamRatioH: 0.42, seamRatioV: 0.88 },
+            },
+          }),
+          { status: 200 },
+        );
+      },
+    );
+    expect(pbr.ok).toBe(true);
+    expect(pbr.imageDataUrl).toBe('data:image/png;base64,TlJN');
+    expect(pbr.alreadyTangentNormal).toBe(true);
+    expect(pbr.seamlessSummary).toBe('seam 0.42/0.88');
+
+    const presetsOffline = await fetchWave44Presets(async () => {
+      throw new Error('offline');
+    });
+    expect(presetsOffline).toEqual([]);
+
+    const presetsOk = await fetchWave44Presets(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            presets: [
+              { id: 'wave44/explorer-suit', label: 'Suit', description: '', defaultCreaseDeg: 38 },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    expect(presetsOk).toHaveLength(1);
+
+    const { mesh: monoMesh, masks: monoMasks } = generateProceduralRecipe('chamfer-monolith', 0.4);
+    const glbSample = encodeSculptGlb(monoMesh, monoMasks);
+    let bin = '';
+    for (const byte of glbSample) bin += String.fromCharCode(byte);
+    const b64 = btoa(bin);
+    const built = await buildWave44PresetModel(
+      {
+        presetId: 'wave44/chamfer',
+        sdfBlend: 0.4,
+        subdivideLevel: 1,
+        taubinIterations: 2,
+        creaseDeg: 38,
+      },
+      async () =>
+        new Response(
+          JSON.stringify({ ok: true, presetId: 'wave44/chamfer', glbBase64: b64, vertexCount: 10 }),
+          { status: 200 },
+        ),
+    );
+    expect(built.ok).toBe(true);
+    expect(built.glbBytes?.byteLength).toBe(glbSample.byteLength);
+
+    for (const rid of ['lathe-artifact', 'chamfer-monolith'] as const) {
+      const { mesh } = generateProceduralRecipe(rid, 0.5);
+      let vol = 0;
+      for (let i = 0; i < mesh.indices.length; i += 3) {
+        const a = (mesh.indices[i] ?? 0) * 3;
+        const b = (mesh.indices[i + 1] ?? 0) * 3;
+        const c = (mesh.indices[i + 2] ?? 0) * 3;
+        const ax = mesh.positions[a] ?? 0;
+        const ay = mesh.positions[a + 1] ?? 0;
+        const az = mesh.positions[a + 2] ?? 0;
+        const bx = mesh.positions[b] ?? 0;
+        const by = mesh.positions[b + 1] ?? 0;
+        const bz = mesh.positions[b + 2] ?? 0;
+        const cx = mesh.positions[c] ?? 0;
+        const cy = mesh.positions[c + 1] ?? 0;
+        const cz = mesh.positions[c + 2] ?? 0;
+        vol += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+      }
+      expect(vol / 6, `${rid} signed volume must be outward CCW > 0`).toBeGreaterThan(0.1);
+    }
   });
 });

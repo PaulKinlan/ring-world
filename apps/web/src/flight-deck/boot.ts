@@ -157,6 +157,8 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
 
   let stopped = false;
   let activeSpec: RingSpec = app.spec ?? DEFAULT_FALLBACK_SPEC;
+  let liveSpinMps: number | undefined;
+  let liveGravityG: number | undefined;
   let latestCraft: CraftTelemetry | null = null;
   let latestView: AppViewSnapshot;
   try {
@@ -213,6 +215,15 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
     return latestView.mode === 'fly' ? 'flycycle' : 'walk';
   }
 
+  function effectiveSpec(): RingSpec {
+    if (liveSpinMps === undefined && liveGravityG === undefined) return activeSpec;
+    return {
+      ...activeSpec,
+      spinMps: liveSpinMps ?? activeSpec.spinMps,
+      gravityG: liveGravityG ?? activeSpec.gravityG,
+    };
+  }
+
   function refresh(dtS = 0): void {
     if (stopped) return;
     let live: ReturnType<App['readLiveView']> = null;
@@ -244,7 +255,7 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
     }
 
     const telemetry = computeFlightDeckTelemetry({
-      spec: activeSpec,
+      spec: effectiveSpec(),
       pos: latestView.pos,
       prevPos,
       look: latestView.look,
@@ -324,6 +335,16 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
         app.sim.on('view', (msg) => {
           if (stopped || !msg) return;
           latestView = { pos: msg.pos, look: msg.look, timeS: msg.timeS, mode: msg.mode };
+          if (typeof msg.spinMps === 'number' && Number.isFinite(msg.spinMps) && msg.spinMps >= 0) {
+            liveSpinMps = msg.spinMps;
+          }
+          if (
+            typeof msg.gravityG === 'number' &&
+            Number.isFinite(msg.gravityG) &&
+            msg.gravityG >= 0
+          ) {
+            liveGravityG = msg.gravityG;
+          }
           if (ui.isVisible() && rafId === undefined) refresh(0);
         }),
       );
@@ -345,6 +366,8 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
         app.onRingChange((next: AppRingUpdate) => {
           if (stopped || !next?.spec) return;
           activeSpec = next.spec;
+          liveSpinMps = undefined;
+          liveGravityG = undefined;
           prevPos = null;
           prevLook = null;
           if (ui.isVisible()) refresh(0);

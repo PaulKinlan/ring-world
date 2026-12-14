@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "salvage",
+  "kind": "material",
+  "weightKg": 1.4,
+  "maxStack": 12,
+  "ladderStep": 4,
+  "note": "Recovered builders' alloy and conduit hardware from ruins."
+}

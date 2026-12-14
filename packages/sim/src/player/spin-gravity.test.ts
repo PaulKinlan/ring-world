@@ -254,6 +254,24 @@ describe('rotating-frame spin gravity simulation', () => {
     expect(effectiveSpinGravityG(R, omega, 10, -omega * (R - 10))).toBeCloseTo(0, 12);
   });
 
+  it('keeps walking speed local when an elevated deck follows a smaller circle', () => {
+    const {
+      radiusM: R,
+      circumferenceM: C,
+      spinMps,
+    } = ringSpecFromName('deck', cylinderPresets.islandThree).spec;
+    const ground = createFlatGround(C, R / 2);
+    const foot = { ts0: 0, s: 10, u: 0, h: R / 2 };
+    const state = createCapsuleState(foot, C);
+    state.grounded = true;
+    stepCapsule(state, ground, C, 1, 4, 0, false, DT, undefined, undefined, {
+      radiusM: R,
+      omegaRadS: spinMps / R,
+    });
+    expect(state.velS).toBe(4);
+    expect(deltaPosS(foot, getFootPos(state, C), C)).toBeCloseTo(2 * 4 * DT, 10);
+  });
+
   it('drops local effectiveG linearly with altitude in both walk and fly modes', () => {
     const base = ringSpecFromName('spin-altitude', cylinderPresets.islandThree).spec;
     const systems = discoverSystems();
@@ -269,6 +287,48 @@ describe('rotating-frame spin gravity simulation', () => {
     setRing(worldFly, base, { ts0: 0, s: 0, u: 0, h: base.radiusM * 0.25 }, [0, 0]);
     stepWorld(worldFly, systems, input(), consumed);
     expect(worldFly.spin.effectiveG).toBeCloseTo(worldFly.spin.gravityG * 0.75, 2);
+  });
+
+  it('uses the larger local radius below datum even before the first motion tick', () => {
+    const spec = ringSpecFromName('spin-undercroft', cylinderPresets.islandThree).spec;
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 0, u: 0, h: -100 }, [0, 0]);
+    const ratio = 1 + 100 / spec.radiusM;
+    expect(world.spin.effectiveG).toBeCloseTo(world.spin.gravityG * ratio, 10);
+    setSpin(world, spec.spinMps / 2);
+    expect(world.spin.effectiveG).toBeCloseTo(world.spin.gravityG * ratio, 10);
+  });
+
+  it('uses actual spinward flight speed for apparent weight and deflects powered climbs', () => {
+    const systems = discoverSystems();
+    const base = ringSpecFromName('fly-spin', cylinderPresets.islandThree).spec;
+    for (const flags of [['fly'], ['fly', 'traversal-feel']]) {
+      const world = createWorld(flags);
+      setRing(world, base, { ts0: 0, s: 10, u: 0, h: 200 }, [0, 0]);
+      setPlayerGround(world, createFlatGround(base.circumferenceM));
+      const consumed = { x: 0, y: 0 };
+      stepWorld(world, systems, input({ moveY: 1 }), consumed);
+      // Map s measures arc on the hull, not on the flyer's smaller orbit.
+      const vs =
+        (deltaPosS(world.view.prev, world.view.pos, base.circumferenceM) / DT) *
+        (1 - world.view.pos.h / base.radiusM);
+      expect(vs).toBeGreaterThan(0);
+      expect(world.spin.effectiveG).toBeCloseTo(
+        effectiveSpinGravityG(base.radiusM, world.spin.omegaRadS, world.view.pos.h, vs),
+        8,
+      );
+      const rising = createWorld(flags);
+      setRing(rising, base, { ts0: 0, s: 10, u: 0, h: 200 }, [0, 0]);
+      setPlayerGround(rising, createFlatGround(base.circumferenceM));
+      stepWorld(rising, systems, input({ buttons: INPUT_BUTTONS.jump }), consumed);
+      const dh = rising.view.pos.h - rising.view.prev.h;
+      expect(dh).toBeGreaterThan(0);
+      // A powered vertical climb still conserves angular momentum: ds = 1/2 (2 omega vh) dt².
+      const localArc =
+        deltaPosS(rising.view.prev, rising.view.pos, base.circumferenceM) *
+        (1 - (rising.view.prev.h + dh / 2) / base.radiusM);
+      expect(localArc).toBeCloseTo(rising.spin.omegaRadS * dh * DT, 9);
+    }
   });
 
   it('preserves world.ring identity and orbital sun phase across chained setSpin updates', () => {

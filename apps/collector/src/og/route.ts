@@ -1,4 +1,6 @@
 // Worker route handler for deterministic public Open Graph preview cards (`/_/og/card.png`, #175).
+import type { Env } from '../env.ts';
+import { isHiddenRingName, moderationDb } from '../lib/hidden-names.ts';
 import { parseCardParams, renderOgCardPng } from './render-png.ts';
 
 export const OG_CARD_ENDPOINT = '/_/og/card.png';
@@ -15,7 +17,10 @@ function getEdgeCache(): Cache | null {
 }
 
 /** Handles `GET` and `HEAD` requests to `/_/og/card.png` with edge caching and strict 405 checks. */
-export async function handleOgCard(request: Request): Promise<Response> {
+export async function handleOgCard(
+  request: Request,
+  env?: Partial<Pick<Env, 'WORLD_DB' | 'OBS_DB'>> | null,
+): Promise<Response> {
   if (!request || typeof request.url !== 'string') {
     return new Response(JSON.stringify({ error: 'invalid request' }), {
       status: 400,
@@ -42,7 +47,15 @@ export async function handleOgCard(request: Request): Promise<Response> {
     });
   }
 
-  const cache = getEdgeCache();
+  let params = parseCardParams(url.searchParams);
+  const nameMasked =
+    params.verifiedTitle !== null &&
+    (await isHiddenRingName(moderationDb(env), params.verifiedTitle));
+  if (nameMasked) {
+    params = { ...params, verifiedTitle: null };
+  }
+
+  const cache = nameMasked ? null : getEdgeCache();
   const cacheKey = request.method === 'GET' ? new Request(url.href, { method: 'GET' }) : null;
   if (cache && cacheKey) {
     try {
@@ -53,13 +66,12 @@ export async function handleOgCard(request: Request): Promise<Response> {
     }
   }
 
-  const params = parseCardParams(url.searchParams);
   const png = await renderOgCardPng(params);
 
   const headers = {
     'Content-Type': 'image/png',
     'Content-Length': String(png.byteLength),
-    'Cache-Control': CARD_CACHE_CONTROL,
+    'Cache-Control': nameMasked ? 'no-store' : CARD_CACHE_CONTROL,
     'X-Content-Type-Options': 'nosniff',
   };
 

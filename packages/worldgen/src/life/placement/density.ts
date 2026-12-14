@@ -20,6 +20,7 @@ import {
   TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
+import { worldgenRootSeed } from '../../context/seed-lineage.ts';
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import type { WorldGenerator } from '../../generators/types.ts';
 import {
@@ -363,7 +364,7 @@ export function getPlantContext(ctx: RingContext): PlantContext {
   const cached = contextCache.get(ctx);
   if (cached) return cached;
 
-  const worldSeed = deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen);
+  const worldSeed = worldgenRootSeed(ctx.spec);
   const plantSeed64 = deriveSeed(worldSeed, 'plants');
   const coverSeed = seed32(deriveSeed(plantSeed64, 'cover'));
   const placeSeed = seed32(deriveSeed(plantSeed64, 'place'));

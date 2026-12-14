@@ -193,9 +193,10 @@ describe('startApp', () => {
     if (e.message.dataset.kind !== 'warning') {
       expect(e.message.textContent).toMatch(/^The renderer stopped:/);
     }
-    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small$/);
+    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small&terrainVersion=2$/);
     expect(e.urls[0]).not.toBe('/r/amber-hollow');
     expect(a.spec?.name).toBe(a.address.ring);
+    expect(a.spec?.terrainVersion).toBe(2);
   });
 
   it('opens / on a random small ring without an error', async () => {
@@ -204,7 +205,8 @@ describe('startApp', () => {
     expect(e.message.hidden).toBe(true);
     expect(await a.started).toBe(true);
     if (!e.message.hidden) expect(e.message.textContent).toMatch(/^The renderer stopped:/);
-    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small$/);
+    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small&terrainVersion=2$/);
+    expect(a.spec?.terrainVersion).toBe(2);
   });
 
   it('reloads once when ?telemetry= changes the stored setting, and drops it from the link', async () => {

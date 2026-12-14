@@ -1038,6 +1038,11 @@ export const API_INDEX = {
       about: 'histogram windows (or grouped command center when groupBy=build|gpu|device).',
       params: ['...common', 'name', 'thread', 'build', 'groupBy (build | gpu | device)'],
     },
+    [`${API_PREFIX}/player-reports`]: {
+      about:
+        'player reports of builds, echo stones and names, grouped by target with a live preview, plus recent moderator actions (POST .../player-reports/action { action: dismiss | remove | rollback-author, kind, ringKey, targetId }; page /admin/player-reports; docs/ops/moderation.md)',
+      params: ['status (open | resolved | all)', 'limit'],
+    },
     [`${API_PREFIX}/perf/center`]: {
       about: 'commit-correlated Cold-Boot Waterfall, FPS, GPU passes, downshifts, and /_/perf-run.',
       params: ['db', 'since', 'build', 'gpu', 'deviceClass', 'groupBy', 'limit'],

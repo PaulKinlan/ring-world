@@ -4,6 +4,10 @@ import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
 
+if (process.env.WRANGLER_SEND_METRICS === undefined) {
+  process.env.WRANGLER_SEND_METRICS = 'false';
+}
+
 const web = resolve(import.meta.dirname, '..');
 
 // Real unloaded cold Vite + Cloudflare workerd dev-server startup budget is <= 18 s (measured
@@ -249,14 +253,15 @@ describe('pnpm dev', () => {
         for (const src of srcs) {
           const resolved = new URL(src, `${base}${page}`).toString();
           moduleFetches.push(
-            fetchLoopback(resolved, { headers: { referer: `${base}${page}` } }).then(
-              async (mr) => ({
+            fetchLoopback(resolved, { headers: { referer: `${base}${page}` } }).then(async (mr) => {
+              await mr.body?.cancel();
+              return {
                 page,
                 src,
                 status: mr.status,
                 ct: mr.headers.get('content-type') ?? '',
-              }),
-            ),
+              };
+            }),
           );
         }
       }
@@ -268,6 +273,7 @@ describe('pnpm dev', () => {
           headers: { referer: `${base}/wb/render/post.html` },
         }),
       ]);
+      await refererRes.body?.cancel();
 
       for (const m of modules) {
         expect(m.status, `${m.page} -> ${m.src}`).toBe(200);
@@ -312,6 +318,7 @@ describe('pnpm dev', () => {
 
       expect(headRes.status).toBe(200);
       expect(Number(headRes.headers.get('content-length'))).toBe(ktxBytes.byteLength);
+      await headRes.body?.cancel();
 
       expect(readmeRes.status).toBe(404);
       expect(missingRes.status).toBe(404);

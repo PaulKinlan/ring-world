@@ -335,6 +335,108 @@ export function ridged2(
   return ridged2Unchecked(seed32, x, y, o, start, end);
 }
 
+/** Default C2 smooth-abs corner radius `k` for `smoothRidged2` (`sqrt(n^2 + k^2) - k`). */
+export const DEFAULT_SMOOTH_RIDGE_K = 0.14;
+
+/**
+ * Internal unchecked `smoothRidged2` kernel for pre-validated batch/tile callers.
+ * Replaces the C0 `|n|` cusp with C2 smooth-abs `sqrt(n*n + k*k) - k` (falling back
+ * bit-for-bit to `|n|` when `smoothness === 0`). Not exported from `@arcward/noise` public entry.
+ */
+export function smoothRidged2Unchecked(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  start: number,
+  end: number,
+  smoothness = DEFAULT_SMOOTH_RIDGE_K,
+): number {
+  let px = o.firstPeriodX;
+  let py = o.firstPeriodY;
+  x = wrap(x, px);
+  y = wrap(y, py);
+  const gain = o.gain;
+  const kk = smoothness * smoothness;
+  let norm = 0;
+  let amp = 1;
+  for (let i = 0; i < start; i++) {
+    norm += amp;
+    amp *= gain;
+    x *= 2;
+    y *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  const base = octaveStarts(seed32 | 0);
+  let s = 0;
+  for (let i = start; i < end; i++) {
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    const tx = x - fx;
+    const ty = y - fy;
+    let x1 = fx + 1;
+    let y1 = fy + 1;
+    if (x1 === px) x1 = 0;
+    if (y1 === py) y1 = 0;
+    const h0 = cacheStart[base + i] as number;
+    const hx0 = hashLane(h0, fx | 0);
+    const hx1 = hashLane(h0, x1 | 0);
+    const i00 = hashY(hx0, fy | 0) >>> 24;
+    const i10 = hashY(hx1, fy | 0) >>> 24;
+    const i01 = hashY(hx0, y1 | 0) >>> 24;
+    const i11 = hashY(hx1, y1 | 0) >>> 24;
+    const sx = tx - 1;
+    const sy = ty - 1;
+    const d00 = (GX[i00] as number) * tx + (GY[i00] as number) * ty;
+    const d10 = (GX[i10] as number) * sx + (GY[i10] as number) * ty;
+    const d01 = (GX[i01] as number) * tx + (GY[i01] as number) * sy;
+    const d11 = (GX[i11] as number) * sx + (GY[i11] as number) * sy;
+    const u = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+    const v = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+    const a = d00 + u * (d10 - d00);
+    const b = d01 + u * (d11 - d01);
+    const n = a + v * (b - a);
+    const absN = smoothness > 0 ? Math.sqrt(n * n + kk) - smoothness : n < 0 ? -n : n;
+    const r = 1 - absN;
+    s += amp * (2 * r * r - 1);
+    norm += amp;
+    amp *= gain;
+    x *= 2;
+    y *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  for (let i = end; i < o.octaves; i++) {
+    norm += amp;
+    amp *= gain;
+  }
+  return clampUnit(s / norm);
+}
+
+/**
+ * C2-smooth ridged noise: replaces `1 - |n|` with `1 - (sqrt(n^2 + k^2) - k)` so ridge
+ * crests have continuous curvature (`r'(0) = 0`) instead of C0 pyramid cusps. Additive across
+ * octave ranges and periodic like `ridged2`. Full range in `[-1, 1]`.
+ */
+export function smoothRidged2(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  octaveStart = 0,
+  octaveEnd?: number,
+  smoothness = DEFAULT_SMOOTH_RIDGE_K,
+): number {
+  const start = octaveStart;
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  validateOctaves(o, start, end);
+  if (typeof smoothness !== 'number' || !Number.isFinite(smoothness) || smoothness < 0) {
+    throw new RangeError(`smoothRidged2: invalid smoothness ${smoothness} (must be finite >= 0)`);
+  }
+  return smoothRidged2Unchecked(seed32, x, y, o, start, end, smoothness);
+}
+
 /**
  * Internal unchecked `warp2` kernel for pre-validated callers with hoisted displacement seeds.
  * Not exported from `@arcward/noise` public entry.
