@@ -1,6 +1,6 @@
 # 2026-12-09 — Proglacial Lagoon & Fjord Floating Brash-Ice & Ice-Pancake Floes (`?flags=brash-ice`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 
 ## What was built
 

@@ -1,6 +1,6 @@
 # 2026-12-11: the ring for a date (`address-ring-of-the-day`, #4920)
 
-Tool: Claude Code (Fable 5.2), thread "Build ring of the day". Idea G1, design 51.
+Tool: Claude Code, thread "Build ring of the day". Idea G1, design 51.
 
 ## What changed
 

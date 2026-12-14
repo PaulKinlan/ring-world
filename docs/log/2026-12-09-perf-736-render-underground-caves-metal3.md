@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 audit, optimization, and hardening for `UndergroundCavesPass` (`#736`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-render-underground-caves-metal3` (from `origin/main` at `c39ca2b1`)
 - **Ref:** `Refs #736`
 - **Conflict guard:** Zero edits to `pass.browser.test.ts`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`.

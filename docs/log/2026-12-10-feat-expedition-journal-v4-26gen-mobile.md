@@ -1,6 +1,6 @@
 # 2026-12-10 — Expedition Journal v4: 26/26 Live Generator Parity, Prototype-Safe Labels, Option A/B Fix, Dialog Clean View & Mobile Clamp
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-expedition-journal-v4-26gen-mobile`
 - **Scope (`apps/web/src/expedition-journal/**` + fresh log):**
   - `apps/web/src/expedition-journal/model.ts`:

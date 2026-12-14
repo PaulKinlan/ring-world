@@ -1,6 +1,6 @@
 # Session Log — O'Neill Cylinder HUD v2 (`?flags=oneill-cylinder`, Refs `#2219`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Date:** `2026-12-09`
 - **Branch:** `antigravity/feat-oneill-cylinder-hud-v2`
 - **Scope (`5` files, strictly inside `apps/web/src/oneill-cylinder/**` + this log):**

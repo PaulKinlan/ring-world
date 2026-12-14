@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Seasonal Sky-Migration V-Formations & High-Altitude Thermal Flocks (`?flags=migration-flocks`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-migration-flocks`
 - **Flag & Order:** `?flags=migration-flocks`, verified-unused `MIGRATION_FLOCKS_PASS_ORDER = PASS_ORDER.clouds + 2 = 312`
 - **Owns:** `packages/render/src/migration-flocks/**` + this log file

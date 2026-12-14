@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix float64 overflow in transport stress writer (#563)
 
-- **Agent:** Antigravity `gemini-pro` (`player-controller`)
+- **Agent:** Antigravity previous model (`player-controller`)
 - **Branch:** `antigravity/fix-563-writer-worker-imul` (off `origin/main` `d237585`)
 - **Issue:** `Closes #563`
 

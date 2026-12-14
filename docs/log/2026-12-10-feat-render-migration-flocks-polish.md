@@ -1,7 +1,7 @@
 # Log: Migration Flocks Pass Polish (`?flags=migration-flocks`, order `312`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-migration-flocks-polish`
 - **Scope:** `packages/render/src/migration-flocks/{types.ts,model.ts,migration-flocks.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

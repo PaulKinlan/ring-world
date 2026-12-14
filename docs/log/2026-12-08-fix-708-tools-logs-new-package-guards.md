@@ -1,7 +1,7 @@
 # Fix #708: Harden tools/logs and tools/new-package validation & bounds
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `waterfalls`
+- **Tool:** Antigravity, swarm worker `waterfalls`
 - **Issue:** #708 (`bug(tools): harden logs format/args/follower bounds and new-package CLI & purpose validation`)
 - **Branch:** `antigravity/fix-708-tools-logs-new-package-guards`
 

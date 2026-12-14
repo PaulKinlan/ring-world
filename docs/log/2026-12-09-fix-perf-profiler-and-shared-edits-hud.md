@@ -1,6 +1,6 @@
 # Fix bottom-left HUD overlaps on `?flags=perf-profiler` & `?flags=shared-edits`
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-perf-profiler-and-shared-edits-hud`
 

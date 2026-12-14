@@ -1,6 +1,6 @@
 # 2026-12-13 — Perf: Apple Metal 3 `gpu.prepass` & `gpu.terrain` hill-climb (#5834)
 
-**Owner:** `[antigravity opus-5.5-high]` (started as `[antigravity gemini-4-neon-high]`)
+**Owner:** `[antigravity]` (started as `[antigravity]`)
 **Issue:** #5834 · **Pull request:** #5835
 
 ## Scope

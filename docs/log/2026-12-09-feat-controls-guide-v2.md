@@ -1,6 +1,6 @@
 # 2026-12-09 — Controls Guide v2: Categorized Hotkey Reference (`Alt+Shift+0..9` + `Alt+Shift+N`) & Live Filter
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-controls-guide-v2`  
 **Scope:** Strictly inside `apps/web/src/controls-guide/**` + this log (zero edits to `apps/web/src/flags/controls-guide.ts`, `photo-studio/`, `living-explore/`, `flag-hub/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; preserves `#2658` exact `COMPASS`-adjacent `?` trigger button placement).
 

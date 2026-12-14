@@ -1,7 +1,7 @@
 # Session log: Standalone MCP Explorer CLI v4 Parity (`habitat-profile`, `preview-generator`, `--avoid-windows`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-mcp-explorer-v4`
 
 ## What changed

@@ -1,6 +1,6 @@
 # 2026-12-13 — `perf-w45-worldgen-caves-ecology-simd` (#5886)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-5886-worldgen-caves-ecology-simd`
 - **PR:** `#5888` (`Closes #5886`, Wave 45-D)
 - **Owns:** `packages/worldgen/src/caves/**` (excl. `terrain/**`), `packages/worldgen/src/ecology/**`, `docs/log/2026-12-13-perf-w45-worldgen-caves-ecology-simd.md`

@@ -1,4 +1,4 @@
-# 2026-12-08: trace-cli task and scaffold (Claude, Opus 5.5)
+# 2026-12-08: trace-cli task and scaffold (Claude)
 
 - Paul asked (obs-client thread) for a way to launch Chrome and trace with DevTools or
   Perfetto, because some data never reaches the page. His answers: runs on his machine

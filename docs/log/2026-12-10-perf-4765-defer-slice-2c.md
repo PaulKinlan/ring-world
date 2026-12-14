@@ -1,7 +1,7 @@
 # 2026-12-10 — Defer Live Presence, Shared Edits, Shared World Sync, Field Guide, Controls Guide & Photo Mode Off Bare `/` (`Refs #4765` Slice #2c)
 
 - **Date:** 2026-12-10
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Refs #4765` (Slice #2c: remaining default-on bare-`/` feature deferrals and idle timer elimination)
 - **Branch:** `antigravity/perf-4765-defer-slice-2c` (off `origin/main` `420abfdb1`)
 

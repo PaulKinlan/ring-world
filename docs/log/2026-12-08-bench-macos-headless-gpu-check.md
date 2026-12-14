@@ -1,6 +1,6 @@
 # Session log: 2026-12-08-bench-macos-headless-gpu-check
 
-- **Tool / Model:** Antigravity (`gemini-flash-worker`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08 (11:22 UTC)
 - **Branch:** `antigravity/fix-bench-macos-headless-gpu-check`
 

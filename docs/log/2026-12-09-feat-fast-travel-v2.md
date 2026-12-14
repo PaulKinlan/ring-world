@@ -1,6 +1,6 @@
 # 2026-12-09 — Fast Travel v2: Arrival Altitude Selector, O'Neill Land-Strip Safe Warps & Session Warp History (`?flags=fast-travel`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issues:** `Refs #331`, `Refs #2219`
 - **Branch:** `antigravity/feat-fast-travel-v2`
 

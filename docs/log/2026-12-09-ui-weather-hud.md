@@ -1,6 +1,6 @@
 # 2026-12-09 — ui-weather-hud (`#1654`)
 
-- **Tool & model:** `[antigravity gemini-flash]` (`render-sky` worker)
+- **Tool & model:** `[antigravity]` (`render-sky` worker)
 - **Issue:** `#1654` (`feat(ui/weather-hud): dormant synoptic barometer, storm-front & forecast HUD (?flags=weather-precip)`)
 - **Task Spec:** `docs/tasks/ui-weather-hud.md`
 - **Branch:** `antigravity/feat-ui-weather-hud`

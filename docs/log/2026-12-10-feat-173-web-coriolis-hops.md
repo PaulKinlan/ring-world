@@ -1,6 +1,6 @@
 # 2026-12-10: `?flags=coriolis-hops` Web Flag & Live Physics Bridge (`Refs #173`, PR 3/3)
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity gemini-4-neon-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-173-web-coriolis-hops`
 - **Issue:** Refs `#173` (PR 3/3 wiring merged `@arcward/sim` `coriolis-hops` `#4674` + merged `@arcward/ui` `coriolis-hops` panel `#4678`)
 

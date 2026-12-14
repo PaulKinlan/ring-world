@@ -178,15 +178,15 @@ export function buildWave44StudioPreset(req: Wave44BuildRequest): Wave44BuildRes
 
   const presetId = req.presetId as Wave44StudioPresetId;
   const sdfBlend = clampNum(req.sdfBlend, 0, 1, 0.35);
-  const subdivRaw = Math.round(clampNum(req.subdivideLevel, 0, 2, 1));
+  const subdivRaw = Math.round(clampNum(req.subdivideLevel, 0, 3, 2));
   const taubinIters = Math.round(clampNum(req.taubinIterations, 0, 20, 4));
-  const creaseDeg = clampNum(req.creaseDeg, 0, 179, 38);
+  const creaseDeg = clampNum(req.creaseDeg, 0, 179, 52);
   const t0 = performance.now();
 
   if (presetId === 'wave44/explorer-suit') {
     const suit = buildExplorerSuitRecipe();
     const out =
-      taubinIters !== 4 || creaseDeg !== 38
+      taubinIters !== 4 || creaseDeg !== 52
         ? finalizePostProcess(suit.mesh, Math.max(0, taubinIters - 4), creaseDeg, false)
         : {
             glb: suit.glb,

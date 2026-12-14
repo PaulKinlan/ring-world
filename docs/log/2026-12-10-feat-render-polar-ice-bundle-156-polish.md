@@ -1,6 +1,6 @@
 # 2026-12-10 — Polar Sea-Ice Flotilla Bundle Hardening (`brash-ice` + `iceberg-drift`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-render-polar-ice-bundle-156-polish`
 - **Owned Scope:** `packages/render/src/brash-ice/**` and `packages/render/src/iceberg-drift/**`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Native O'Neill Cylinder CDLOD Roots & Option B Window-Strip Cutout (`Refs #2219`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-terrain-oneill-native`
 - **Issue:** `Refs #2219`
 - **Owned files:** strictly inside `packages/render/src/terrain/**`, `packages/render/src/horizon-skirt/**`, and this log file (zero edits to `packages/core`, `packages/render/src/water/`, `packages/render/src/sky/`, `apps/web/`, or `pnpm-lock.yaml`).

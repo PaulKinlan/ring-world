@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1697: Reflections probe & sample WGSL UB guards
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Issue:** `#1697`
 - **Branch:** `antigravity/fix-1697-reflections-wgsl-guards`
 

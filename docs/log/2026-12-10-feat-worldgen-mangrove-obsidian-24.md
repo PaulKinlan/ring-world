@@ -1,6 +1,6 @@
 # 2026-12-10 — Pluggable World Generators: `mangrove-deltas-v1` & `obsidian-steppes-v1` (`22 -> 24`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-mangrove-obsidian-24`
 - **Scope:** Strictly `packages/worldgen/src/generators/{mangrove-deltas-v1.ts,obsidian-steppes-v1.ts,mangrove-obsidian.test.ts,registry.ts,public.ts}` + this log file (zero edits to `packages/core`, `apps/`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # Session log — fix #552 (`atmosphere/pass.browser.test.ts` 60 s SwiftShader CI timeout)
 
-Tool/model: `antigravity` (`claude-fable-5.2-high`)
+Tool/model: `antigravity`
 
 ## What was wrong
 

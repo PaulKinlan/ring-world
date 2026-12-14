@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 (`fix-852-sky-pass-oom`)
 
-**Tool / Model:** `antigravity` / `hydrogen-l-tf-xhigh`  
+**Tool:** `antigravity` / previous model  
 **Issue:** `Closes #852` (`found` bug)  
 **Branch:** `antigravity/fix-852-sky-pass-oom`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — `worldgen-ecology-grid` (#537)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix` swarm worker)
+- **Agent:** `[antigravity]` (`testkit-fix` swarm worker)
 - **Branch:** `antigravity/feat-537-worldgen-ecology-grid`
 - **Issue:** #537 (`docs/tasks/worldgen-ecology-grid.md`, wave 10, M3)
 - **Upstream dependency:** #517 (`worldgen-tree-of-life`, PR #499 — merged; temporary mirror `tree-compat.ts` deleted and all imports wired directly to `../life/tree-of-life/index.ts`, plus PR #550 spec updates for `inStep` and `computeEcologyConfigHash`).

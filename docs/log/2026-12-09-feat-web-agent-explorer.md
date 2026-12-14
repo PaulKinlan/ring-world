@@ -1,6 +1,6 @@
 # 2026-12-09 — Live In-World AI Agent Explorer Companion & Perception HUD (`?flags=agent-explorer`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-web-agent-explorer`
 - **Scope (6 new files, 100% file-disjoint; zero `packages/core`, `pnpm-lock.yaml`, `flag-hub`, `webmcp`, or `live-presence` edits):**
   - `apps/web/src/agent-explorer/types.ts` — Companion archetypes (`Scout` / walk `explorer`, `Surveyor` / `flycycle`, `Glider` / `ship`), goal types (`landmark`, `follow`, `high_peak`, `orbit_horizon`), `MAX_AGENT_COMPANIONS = 3`, `MAX_REASONING_ENTRIES = 3`, collision-free hotkey `Alt+Shift+G` (`KeyG`), and exact `ExplorerAvatarsBridgeDetail` matching `ExplorerAvatarsPass` (`#2435`).

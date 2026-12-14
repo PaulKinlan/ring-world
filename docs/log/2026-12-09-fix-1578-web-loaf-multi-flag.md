@@ -1,7 +1,7 @@
 # Session Log — #1578 Concurrent M2–M6 Flag Load Main-Thread LoAF & Cold Sim Tick Spike
 
 - **Date:** 2026-12-09
-- **Agent / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Agent / Model:** `[antigravity]` (`worldgen-terrain`)
 - **Branch / Issue:** `antigravity/fix-1578-web-flag-loaf-stagger` (`Closes #1578`)
 
 ## Root Causes Diagnosed

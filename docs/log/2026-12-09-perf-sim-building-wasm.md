@@ -1,6 +1,6 @@
 # Log — `perf(sim/building,wasm)`: Zero-Import `1,122 B` WAT/WASM Shelter & Seam Kernel (`Refs #736`)
 
-**Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/perf-sim-building-wasm` · `Refs #736`
 
 ## Scope & Selection

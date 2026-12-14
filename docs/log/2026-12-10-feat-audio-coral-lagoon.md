@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #96: 33rd Procedural AudioWorklet `coral-lagoon` (`arcward-coral-lagoon`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Author the 33rd procedural AudioWorklet (`packages/audio/src/coral-lagoon/`, `arcward-coral-lagoon`) synthesizing coral atoll, kelp cove, tide pool, and bioluminescent shoal acoustic beds with snapping-shrimp cavitation crackles, shallow surf wash, warm lagoon swell, and rising-pitch Minnaert reef bubble pops.
 
 ## What Changed

@@ -845,4 +845,117 @@ describe('apps/web/src/shared-edits', () => {
     expect(postAck?.body.authorKind).toBe('human');
     client.stop();
   });
+
+  it('preserves confirmed edits on /w/ when rollback returns 403 forbidden and supports pending-only undo (#6205)', async () => {
+    let seq = 0;
+    const rollbackCalls: string[] = [];
+    const deltas: SharedEditDeltaEventDetail[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (init?.method === 'POST' && url.endsWith('/edits')) {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        seq += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            seq,
+            op: {
+              seq,
+              kind: body.kind,
+              action: body.action,
+              entityId: body.entityId,
+              clientOpId: body.clientOpId,
+              authorId: 'p_00112233445566778899aabbccddeeff',
+              authorKind: 'human',
+              simTimeS: 10,
+              rs: 0,
+              ru: 0,
+              chunkX: body.chunkX,
+              chunkY: body.chunkY,
+              chunkZ: body.chunkZ,
+              payload: body.payload,
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (init?.method === 'POST' && url.endsWith('/edits/rollback')) {
+        rollbackCalls.push(url);
+        return new Response(
+          JSON.stringify({ ok: false, code: 'forbidden', error: 'public rollback disabled' }),
+          { status: 403 },
+        );
+      }
+      return new Response(JSON.stringify({ snapshot: null, ops: [], nextSeq: seq }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    const client = createSharedEditsClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-arch',
+      circumferenceM: 262_144,
+      sharedMode: true,
+      fetchFn,
+      pollIntervalMs: 0,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onDelta: (d) => deltas.push(d),
+    });
+
+    const pos: RingPos = { ts0: 0, s: 140, u: 12, h: 4 };
+    client.setPosition(pos);
+    client.submitEdit({
+      kind: 'build',
+      action: 'place',
+      entityId: 'synced-cairn',
+      clientOpId: 'op-synced-1',
+      payload: { pos, partKind: 'beacon-mount', material: 'stone', yawDeg: 0 },
+    });
+    await client.flushQueue();
+    expect(client.status().syncedCount).toBe(1);
+    expect(client.status().pendingCount).toBe(0);
+
+    // undoPendingLocalOp cancels ONLY unsynced pending ops and never removes confirmed server edits.
+    expect(client.undoPendingLocalOp()).toBeNull();
+    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-synced-1']);
+
+    // Queue an unsynced op alongside the confirmed one, then cancel it via undoPendingLocalOp.
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'pending-dig',
+      clientOpId: 'op-pending-2',
+      payload: { pos, radiusM: 1.2 },
+    });
+    expect(client.status().pendingCount).toBe(1);
+    expect(client.undoPendingLocalOp()?.clientOpId).toBe('op-pending-2');
+    expect(client.status().pendingCount).toBe(0);
+    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-synced-1']);
+
+    // Queue another pending op, then call rollbackAuthorEdits against collector 403:
+    // pending op cancels cleanly, confirmed edit remains in overlay, notice is truthful.
+    client.submitEdit({
+      kind: 'dig',
+      action: 'fill',
+      entityId: 'pending-dig-3',
+      clientOpId: 'op-pending-3',
+      payload: { pos, radiusM: 1.0 },
+    });
+    const rb1 = await client.rollbackAuthorEdits();
+    expect(rollbackCalls).toHaveLength(1);
+    expect(rb1).toEqual({ removedLocal: 1, serverSynced: false });
+    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-synced-1']);
+    expect(client.status().syncedCount).toBe(1);
+    expect(client.status().lastNotice).toContain('confirmed edits stay on server');
+    expect(deltas.some((d) => d.code === 'rollback_forbidden' && d.status === 403)).toBe(true);
+
+    // Calling rollbackAuthorEdits with only confirmed ops leaves overlay intact and removes 0 ops.
+    const rb2 = await client.rollbackAuthorEdits();
+    expect(rb2).toEqual({ removedLocal: 0, serverSynced: false });
+    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-synced-1']);
+    expect(client.status().lastNotice).toContain('admin-only');
+    client.stop();
+  });
 });

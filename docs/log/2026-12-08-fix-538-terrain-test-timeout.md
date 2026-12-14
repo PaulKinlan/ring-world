@@ -1,6 +1,6 @@
 # Session log — fix #538 (`terrain/pass.browser.test.ts` 45 s SwiftShader CI timeout)
 
-Tool/model: `antigravity` (`claude-fable-5.2-high`)
+Tool/model: `antigravity`
 
 ## What was wrong
 

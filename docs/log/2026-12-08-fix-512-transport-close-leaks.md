@@ -1,6 +1,6 @@
 # 2026-12-08: fix JobPool/serveJobs/Channel close & stop lifecycle leaks and production #onMessage guard (#512)
 
-Agent: Antigravity (`gemini-4-neon`). Fixes `found` issue `#512` discovered during proactive audit of `packages/transport/**`, `packages/rng/**`, and `packages/noise/**`.
+Agent: Antigravity. Fixes `found` issue `#512` discovered during proactive audit of `packages/transport/**`, `packages/rng/**`, and `packages/noise/**`.
 
 ## What changed
 

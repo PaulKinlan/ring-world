@@ -1,6 +1,6 @@
 # Session log: fix `#416` Part 2 (`UiApi.releaseGameInput` + remove `mobile-menu` fake `blur`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-416-ui-release-input`
 - **Issue:** Closes `#416` (follows Part 1 `PR #431` / `8032d16d` which exposed `InputHandle.releaseAll()` in `@arcward/input`)
 

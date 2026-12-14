@@ -38,6 +38,7 @@ describe('Wave 44-B Explorer Suit sculpt & PBR relief recipe (#5874)', () => {
 
     const suit = buildExplorerSuitRecipe();
     const limits = MODEL_LIMITS.prop.maxTrianglesPerLod;
+    expect(suit.triangleCounts[0]).toBeGreaterThanOrEqual(2800);
     expect(suit.triangleCounts[0]).toBeLessThanOrEqual(limits[0]);
     expect(suit.triangleCounts[1]).toBeLessThanOrEqual(limits[1]);
     expect(suit.triangleCounts[2]).toBeLessThanOrEqual(limits[2]);

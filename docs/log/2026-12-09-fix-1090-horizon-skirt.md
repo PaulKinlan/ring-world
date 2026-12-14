@@ -1,6 +1,6 @@
 # 2026-12-09 — `horizon-skirt`: M1.5 prepass + TBDR `sharedColorPass` coalescing & reflective distant ocean (`#1090`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1090-horizon-skirt`
 **Issue:** `#1090` (`Refs #736`)
 

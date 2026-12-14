@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Modular Building Structures Render Polish (`?flags=building`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-building-polish`
 - **Owned Scope:** `packages/render/src/building/**` + this log file (zero edits to `packages/core`, `packages/render/src/index.ts`, WASM kernels, or `apps/`).
 

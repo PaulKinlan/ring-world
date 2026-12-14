@@ -1,6 +1,6 @@
 # 2026-12-08 — `audio-echo-stones` PR 1/3 (`@arcward/audio` Resonance Echo-Stone DSP & Player)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Task:** `docs/tasks/audio-echo-stones.md` — PR 1/3 (`Refs #193`)
 - **Branch / PR:** `antigravity/feat-193-echo-stones-audio` (`PR #1028`)
 - **Scope:** Strictly `packages/audio/src/echo-stones/**` + additive re-exports in `packages/audio/src/index.ts`. Zero `packages/core`, `pnpm-lock.yaml`, `packages/audio/src/soundscape/**`, or `packages/audio/src/chimes/**` edits. Strictly behind `?flags=echo-stones` (dormant / zero Web Audio allocations when idle).

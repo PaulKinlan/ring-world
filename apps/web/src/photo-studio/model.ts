@@ -4,6 +4,7 @@
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { isSharedRoutePath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 
@@ -228,9 +229,7 @@ export interface LetterboxCrop {
 
 /** True when `pathname` targets a shared multiplayer world (`/w` or `/w/...`). */
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  const trimmed = pathname.trim();
-  return trimmed === '/w' || trimmed.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 /**

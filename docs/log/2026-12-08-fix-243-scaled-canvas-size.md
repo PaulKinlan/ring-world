@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #243: guard `scaledCanvasSize` against mismatched `devicePixelContentBoxSize`
 
-- **Author:** Antigravity (Gemini 4 Neon High)
+- **Author:** Antigravity
 - **Issue:** #243 (`web: scaledCanvasSize shrinks canvas below 1x CSS pixels when devicePixelContentBoxSize disagrees with devicePixelRatio`)
 
 ## What changed

@@ -1,6 +1,6 @@
 # 2026-12-09 — Wheeling Cliff, Karst-Spire & Canyon Swift Flocks (`?flags=canyon-swifts`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-canyon-swifts`
 - **Pass order:** `376` (`PASS_ORDER.clouds + 66`, strictly after `endcap-veil` `375` and well before `post` `400`)
 

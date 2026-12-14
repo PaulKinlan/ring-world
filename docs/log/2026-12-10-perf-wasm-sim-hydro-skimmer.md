@@ -1,6 +1,6 @@
 # 2026-12-10 — Refs #173: Hand-Written Zero-Import WAT/WASM Physics Kernel for `packages/sim/src/hydro-skimmer/`
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-wasm-sim-hydro-skimmer`
 - **Issue:** `Refs #173` (Mechanic #5: River Hydro-Skimmers & Continental River-Current Physics)
 

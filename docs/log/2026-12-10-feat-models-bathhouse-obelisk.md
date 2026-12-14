@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D generators: `basalt-geyser-bathhouse` (M3/M5) & `archlight-sundial-obelisk` (M3/M6)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-bathhouse-obelisk`
 - **Scope:** Additive procedural 3D generator pair in `tools/models/generate/**` (zero edits to `assets/models/**`, `packages/core`, or existing generators/tests).
 

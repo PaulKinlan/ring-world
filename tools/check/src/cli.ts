@@ -13,6 +13,7 @@ import { checkLockfile } from './lockfile.ts';
 import { checkModels } from './models.ts';
 import { checkNoAwUiHidden } from './no-aw-ui-hidden.ts';
 import { checkNoInnerHtml } from './no-innerhtml.ts';
+import { checkNoModelNames } from './no-model-names.ts';
 import { checkTestPerfNow } from './perf-now.ts';
 import { checkPrQualityGuards } from './pr-quality-guards.ts';
 import { runRatchets } from './ratchets/index.ts';
@@ -55,6 +56,7 @@ export function runAll(
       ...checkPrQualityGuards(root),
       ...checkFlagLifecycle(root),
       ...checkSharedBrowserSync(root),
+      ...checkNoModelNames(root),
       ...runRatchets(root, { skipBundleBudget: options.skipBundleBudget === true }),
     ];
   });
@@ -70,6 +72,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, ratchets',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, ratchets',
   );
 }

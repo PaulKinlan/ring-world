@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/{building,inventory,gear}` expedition kit bundle (own-property/bounds/control-char guards, 5-selector Clean View, `100dvw` clamps, `aria-modal`, ref-counted styles & hook isolation)
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-building-inventory-gear-bundle-guards`
 
 ## What I did

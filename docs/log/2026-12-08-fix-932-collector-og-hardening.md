@@ -1,6 +1,6 @@
 # Fix `apps/collector` OG HTML `$`-replacement injection, `HEAD /r/*` body violation, unverified `canonicalUrl`, and `zlibCompress` errors (#932)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #932
 - **Branch:** `antigravity/fix-932-collector-og-hardening`

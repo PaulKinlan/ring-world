@@ -1,6 +1,6 @@
 # 2026-12-10 — Off-Main-Thread Audio World Probing & Lock-Free SAB Seqlock Migration (Rank #4 & #6)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/perf-audio-off-main-and-sab`
 - **Base:** `origin/main` (`d0a1562ab`)
 

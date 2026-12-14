@@ -1,6 +1,6 @@
 # Flag registry phase 3: default-on membership comes from each flag's own definition
 
-Tool: Claude Code (Sonnet 5.5). Task: none; phase 3 of the flag registry refactor started in `2026-12-12-flag-registry-single-source.md` and continued in `2026-12-12-flag-registry-catalogue.md`.
+Tool: Claude Code. Task: none; phase 3 of the flag registry refactor started in `2026-12-12-flag-registry-single-source.md` and continued in `2026-12-12-flag-registry-catalogue.md`.
 
 ## What I did
 

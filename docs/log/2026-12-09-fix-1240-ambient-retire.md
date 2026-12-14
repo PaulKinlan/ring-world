@@ -1,6 +1,6 @@
 # 2026-12-09 — Defer AmbientPass GPU target retirement and guard compute/render passes (#1240)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1240`
 - **Branch:** `antigravity/fix-1240-ambient-retire`
 

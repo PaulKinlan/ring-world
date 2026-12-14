@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `tools/surfaces` Bounded Downloads, Unreadable-File Verification & CLI Parsing (#126)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`, Arcward overnight swarm)
+**Agent:** `[antigravity]` (`m2-craft`, Arcward overnight swarm)
 **Branch:** `antigravity/feat-tools-surfaces-hardening`
 **Scope:** Strictly `tools/surfaces/{pack,pack.test}.ts` + this log file (completing 100% of disjoint `tools/**` outside `tools/models/**`; zero edits to `assets/`, `packages/core`, `tools/models/**`, `pnpm-lock.yaml`, or prior logs).
 

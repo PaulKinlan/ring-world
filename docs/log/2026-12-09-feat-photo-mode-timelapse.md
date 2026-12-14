@@ -1,6 +1,6 @@
 # 2026-12-09 — Cinematic Photo & Ring-Day Timelapse Mode (`?flags=photo-mode`)
 
-Agent: Antigravity (`render-taa`, `hydrogen-l-tf-high`)
+Agent: Antigravity (`render-taa`)
 Branch: `antigravity/feat-photo-mode-timelapse` (from `origin/main@c136b1e8`, Refs `#736`)
 
 ## Scope & Implementation

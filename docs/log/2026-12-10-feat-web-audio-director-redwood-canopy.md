@@ -1,6 +1,6 @@
 # 2026-12-10 — Live M3 `redwood-canopy` (19th Procedural AudioWorklet) in `?flags=audio-director`
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-web-audio-director-redwood-canopy`
 - **Scope:** Strictly `apps/web/src/audio-director/{types.ts,boot.ts,audio-director.test.ts}` + this log file.
 

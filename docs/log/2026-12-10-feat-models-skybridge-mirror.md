@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D generators: `cloud-forest-skybridge` (M3/M5) & `salt-flat-mirror-array` (M3/M6)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-skybridge-mirror`
 - **Scope:** Additive procedural 3D generator pair in `tools/models/generate/**` (zero edits to `assets/models/**`, `packages/core`, or existing generators/tests).
 

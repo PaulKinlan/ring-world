@@ -1,7 +1,7 @@
 # Session Log: Metal 3 Audit & WGSL Optimization — WorldMarkings, Inscriptions & TerminatorWeather (#736)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-736-markings-inscriptions-terminator` (rebased cleanly onto `origin/main@8a715c5f`; Metal 3 measurements taken before zero-overlap rebase from `f22105e5`)
 - **Issue:** `Refs #736` (also fixes OBB back-face culling handedness in `InscriptionPass`)
 - **Owned files touched (`9` total):**

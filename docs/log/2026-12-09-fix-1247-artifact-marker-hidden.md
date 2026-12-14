@@ -1,6 +1,6 @@
 # 2026-12-09: Fix hidden pooled artifact marker CSS specificity (`#1247`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Issue:** `#1247` (`bug(ui/artifacts): hidden pooled artifact markers stay visible at (0,0) due to CSS specificity mismatch`)
 - **Branch:** `antigravity/fix-1247-artifact-marker-hidden`
 

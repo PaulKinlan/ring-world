@@ -1,6 +1,6 @@
 # 2026-12-10 M1 MacBook performance audit and lighter-graphics-offer (#4569)
 
-Tool: Claude Code (Fable 5.2), project thread "Make the game run smoothly on M1 Macs".
+Tool: Claude Code, project thread "Make the game run smoothly on M1 Macs".
 
 ## Why
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — World Lab v4: All 9 Pluggable World Generators & 1-Click Showcase World Cards (`?flags=world-lab`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-world-lab-v4`
 - **Scope:** Strictly inside `packages/ui/src/panels/world-lab/**` + this log (zero edits to `packages/ui/src/index.ts`, `packages/ui/src/panels/world-lab/public.ts`, `apps/web/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

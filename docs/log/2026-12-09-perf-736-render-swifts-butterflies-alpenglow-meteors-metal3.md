@@ -1,6 +1,6 @@
 # 2026-12-09 Phase-4 Metal 3 X-Ray (`canyon-swifts`, `meadow-butterflies`, `summit-alpenglow`, `rim-meteors`)
 
-**Tool / Model:** `[antigravity gemini-flash]` (`render-terrain`)  
+**Tool:** `[antigravity]` (`render-terrain`)  
 **Branch:** `antigravity/perf-736-render-swifts-butterflies-alpenglow-meteors-metal3`  
 **Refs:** `#736`, `#2280`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Expedition & Landscape-Crossing 3D Generators (`arch-footbridge` & `explorer-bivouac`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-expedition-structures`
 - **Scope:** Strictly additive expedition & bridge procedural 3D model generators in `tools/models/generate/` + dedicated test suite in `tools/models/src/expedition-structures.test.ts` (zero edits to existing generators, tests, `assets/`, `packages/core`, or `pnpm-lock.yaml`).
 

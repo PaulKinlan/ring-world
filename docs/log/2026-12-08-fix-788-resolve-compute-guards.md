@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #788 (`render/resolve` compute-path lifecycle, allocation, dimension, and WGSL bounds guards)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `@water-border`)  
+**Tool:** `[antigravity]` (swarm worker `@water-border`)  
 **Issue:** Closes #788  
 **Branch:** `antigravity/fix-788-resolve-compute-guards`
 

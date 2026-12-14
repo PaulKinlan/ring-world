@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1966: Harden `render/atmosphere-hifi` WGSL UBs, sync pipeline fallbacks, prototype condition key, isolated teardown & readback recovery
 
-- **Agent / tool:** antigravity gemini-4-neon (`@terrain-fix`)
+- **Agent / tool:** antigravity previous model (`@terrain-fix`)
 - **Issue:** #1966
 - **Branch:** `antigravity/fix-1966-atmosphere-hifi-guards`
 - **Owned files:** `packages/render/src/atmosphere-hifi/{lut-shaders.ts,common.wgsl,apply.wgsl,hifi-sky.wgsl,skylight.wgsl,retire.ts,apply-pass.ts,hifi-sky-pass.ts,pass.ts,guards.test.ts}` (100% disjoint from `#1606`'s `lifecycle.test.ts`)

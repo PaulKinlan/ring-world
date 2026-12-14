@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix WaterfallsPass per-frame allocations, non-finite guards, and init() cleanup (#950)
 
-**Tool / model:** Antigravity (`hydrogen-l-tf-high`)  
+**Tool:** Antigravity  
 **Issue:** #950 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-950-waterfalls-alloc-guards`
 

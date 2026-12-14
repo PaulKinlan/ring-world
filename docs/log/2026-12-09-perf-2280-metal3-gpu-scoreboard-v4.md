@@ -1,7 +1,7 @@
 # Apple Metal 3 End-to-End Hardware GPU Scoreboard v4 (`origin/main@c2439291`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-pro]` (`render-taa` swarm worker)
+- **Tool:** `[antigravity]` (`render-taa` swarm worker)
 - **Branch:** `antigravity/perf-2280-metal3-gpu-scoreboard-v4` (from `origin/main@c243929176c0`)
 - **Refs:** `#736`, `#2280` (apples-to-apples progression from Scoreboard v1 `3593c8d1`, v2 `bee380d0`, and v3 `4b186107`)
 - **Scope:** Strictly `docs/log/2026-12-09-perf-2280-metal3-gpu-scoreboard-v4.md` (`0` code, test, or workflow edits).

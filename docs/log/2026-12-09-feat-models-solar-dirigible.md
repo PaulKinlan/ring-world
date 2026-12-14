@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural Solar Observation Dirigible Generator (`solar-dirigible`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-solar-dirigible`
 - **Scope:** Strictly additive lighter-than-air craft generator `tools/models/generate/solar-dirigible.ts` + `tools/models/src/solar-dirigible.test.ts` (zero edits to existing generators, tests, `assets/`, `packages/core`, or `pnpm-lock.yaml`).
 

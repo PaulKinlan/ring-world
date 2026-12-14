@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1995: Web Postcard Ring-Switch, Style Ref-Count & Codec Guards
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #1995
 - **Branch:** `antigravity/fix-1995-web-postcard-guards`
 

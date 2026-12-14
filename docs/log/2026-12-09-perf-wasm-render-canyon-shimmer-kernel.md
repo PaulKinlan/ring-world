@@ -1,7 +1,7 @@
 # Session Log: Zero-Import WASM Kernel for `@arcward/render` `canyon-shimmer` Placement
 
 - **Date:** 2026-12-09
-- **Agent / Tool:** `[antigravity gemini-flash]` (`worldgen-terrain` swarm worker)
+- **Agent / Tool:** `[antigravity]` (`worldgen-terrain` swarm worker)
 - **Branch:** `antigravity/perf-wasm-render-canyon-shimmer-kernel`
 - **Task:** `#9675` Step 3 — zero-import `<= 4,096 B` WAT/WASM placement kernel for `packages/render/src/canyon-shimmer/`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `⚙ Options` dialog header `Close` button flex-shrinking on `390×844` portrait phone
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-options-mobile-close-button-flex`
 
 ## What was found live on bare `/` (Chrome Apple Metal 3)

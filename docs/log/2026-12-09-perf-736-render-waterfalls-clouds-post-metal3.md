@@ -1,6 +1,6 @@
 # 2026-12-09 — Core Engine Phase-5 Metal 3 X-Ray & Optimization (`WaterfallsPass`, `CloudsPass`, `PostPass`)
 
-**Author:** `render-post` (`antigravity gemini-4-neon-high`)  
+**Author:** `render-post` (`antigravity`)  
 **Refs:** `#736`, `#2280`  
 **Branch:** `antigravity/perf-736-render-waterfalls-clouds-post-metal3`
 

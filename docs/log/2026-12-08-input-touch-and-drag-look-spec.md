@@ -1,6 +1,6 @@
 # 2026-12-08 — M1.5 task spec: `input-touch-and-drag-look` (#213) + live production audit
 
-**Agent:** `[antigravity gemini-4-neon]` (`ui-craft`)
+**Agent:** `[antigravity]` (`ui-craft`)
 **Branch:** `antigravity/input-touch-drag-look-spec-1`
 
 ## What I did

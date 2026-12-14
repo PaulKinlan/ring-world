@@ -1,6 +1,6 @@
 # 2026-12-13 — `render/models` Fixed-Width `v128` SIMD Upgrades (`#5878` Part 2)
 
-- **Owner:** `[antigravity gemini-flash]` (`Closes #5878`; Part 1 `packages/sim/src/{fauna,digging}/**` landed in PR `#5887`)
+- **Owner:** `[antigravity]` (`Closes #5878`; Part 1 `packages/sim/src/{fauna,digging}/**` landed in PR `#5887`)
 - **Scope:** `packages/render/src/models/glb-wasm/**`, `packages/render/src/models/wasm/**`, `packages/render/src/models/{glb-wasm,wasm}.{ts,test.ts}`, and this log file.
 
 ## 1. `glb-kernel.wat` -> Fixed-Width `v128` SIMD

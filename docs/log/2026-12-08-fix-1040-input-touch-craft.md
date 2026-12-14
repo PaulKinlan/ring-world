@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#1040`: `packages/input` modal/overflow/NaN guards, `touch-controls` stuck-Down/mouse/overflow fixes, and `craft` prototype-key/roll-overflow/forced-colors fixes
 
-Tool / model: `antigravity gemini-4-neon` (`@water-border` swarm worker).
+Tool / model: `antigravity` (`@water-border` swarm worker).
 
 ## What I did
 

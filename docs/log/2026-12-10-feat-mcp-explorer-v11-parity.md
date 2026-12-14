@@ -1,6 +1,6 @@
 # 2026-12-10 — MCP Explorer CLI v11 Parity (`26/26` WASM Generators, Option B Auto-Avoid, Signed `/w/` Coords & `health` Command)
 
-Tool/model: `[antigravity gemini-4-neon]` (swarm worker `contracts`).
+Tool/model: `[antigravity]` (swarm worker `contracts`).
 
 ## What changed
 

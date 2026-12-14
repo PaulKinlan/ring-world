@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #230 (`input: latch fast discrete key/mouse/pad taps across 60 Hz sim ticks`)
 
-- **Tool / model:** Antigravity (Gemini 4 Neon High)
+- **Tool:** Antigravity
 - **Issue:** #230 (`found`, `size-S`)
 - **Branch:** `antigravity/fix-230-input-tap-latch`
 

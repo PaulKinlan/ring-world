@@ -2,7 +2,7 @@
 
 - **Issue:** `#6073` (`found`, `bug`, `size-S`): `packages/audio/src/dsp-wasm/wat-build.ts` unconditionally passes `--disable-relaxed-simd` to `wat2wasm`, causing 13 `@arcward/audio` Node test files to fail on hosts running WABT `1.0.34` (such as `/usr/bin/wat2wasm` on Ubuntu 24.04), which predates Relaxed SIMD and rejects the flag.
 - **Branch:** `antigravity/fix-6073-wat2wasm-compat`
-- **Owner / Tool:** `antigravity` (`gemini-4-hydrogen`)
+- **Owner / Tool:** `antigravity`
 
 ## Investigation
 

@@ -1,6 +1,6 @@
 # 2026-12-13 — collector-world-key-canonical (#5901)
 
-- By: Claude Code (Opus 5.5), project thread "Plan and build shared worlds". Spec: `docs/tasks/collector-world-key-canonical.md` (in PR 5913).
+- By: Claude Code, project thread "Plan and build shared worlds". Spec: `docs/tasks/collector-world-key-canonical.md` (in PR 5913).
 
 ## What was wrong
 - Web shared edits (digging, building) were keyed by the ring's display name (`/_/w/delvor-furraszen/edits`), every other `/w/` route by `ringKey(app.spec)` (`/_/w/1-dev:06f9910c7bde3b8a:aeacd557f559f2a0/...`).

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #1018: Transport & Address Guards
 
-- **Agent:** `antigravity render-taa` (`gemini-4-neon-xhigh`)
+- **Agent:** `antigravity render-taa`
 - **Issue:** `#1018`
 - **Branch:** `antigravity/fix-1018-transport-address-guards` (branched off `origin/main@3dba95ab`)
 

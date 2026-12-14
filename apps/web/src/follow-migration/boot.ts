@@ -15,6 +15,7 @@ import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcw
 import type { Journey } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { scheduleIdleTask } from '../skeleton/frame-yield.ts';
 import { stageLabel } from './format.ts';
 import { createFollowMigrationModel, type FollowMigrationModel } from './model.ts';
 import { type FollowMigrationUi, mountFollowMigrationUi } from './ui.ts';
@@ -55,12 +56,7 @@ function safeStorage(): Storage | null {
 }
 
 function defaultWhenIdle(win: Window | undefined, work: () => void): () => void {
-  if (win && typeof win.requestIdleCallback === 'function') {
-    const id = win.requestIdleCallback(() => work(), { timeout: 2000 });
-    return () => win.cancelIdleCallback?.(id);
-  }
-  const id = setTimeout(work, 50);
-  return () => clearTimeout(id);
+  return scheduleIdleTask(win, work, { minRemainingMs: 12 });
 }
 
 function defaultFindJourneys(spec: RingSpec, nowS: number, near: RingPos | null): Journey[] {

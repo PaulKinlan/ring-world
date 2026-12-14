@@ -1,6 +1,6 @@
 # Next-Wave Capabilities, Performance & Exploration Specs
 
-**Who:** `[antigravity hydrogen-l-tf-high]`
+**Who:** `[antigravity]`
 **Branch:** `antigravity/docs-next-wave-capabilities-specs`
 
 ## Summary

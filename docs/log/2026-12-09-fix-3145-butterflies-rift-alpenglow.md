@@ -1,6 +1,6 @@
 # Log: Fix post-merge blockers in meadow-butterflies, galactic-rift & summit-alpenglow (`Closes #3145`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Tool:** `[antigravity]` (`render-terrain`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-3145-butterflies-rift-alpenglow` (base `02e75f69`)
 - **Issue:** `#3145` (post-merge follow-up for `#3044`, `#3049`, `#3058`)

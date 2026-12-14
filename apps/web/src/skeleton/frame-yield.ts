@@ -323,7 +323,7 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
 }
 
 const flagMountQueue = createBudgetedYieldQueue({
-  budgetMs: 8,
+  budgetMs: 4,
   alwaysYieldBeforeJob: false,
 });
 
@@ -382,4 +382,113 @@ export function mountLazyFlag<TMod>(
         // Isolate flag import error reporters.
       }
     });
+}
+
+export interface ScheduleIdleTaskOptions {
+  /** Minimum idle deadline slack (`ms`) required to run inline; lower-slack callbacks defer. Default `8`. */
+  readonly minRemainingMs?: number;
+  /** Optional `requestIdleCallback` timeout (`ms`). Omitted by default so busy frames are not forced. */
+  readonly timeoutMs?: number;
+  /** Fallback `setTimeout` delay (`ms`) when `requestIdleCallback` is unavailable. Default `50`. */
+  readonly fallbackDelayMs?: number;
+  /** Maximum consecutive low-slack reschedules before yielding to a clean task. Default `12`. */
+  readonly maxDefers?: number;
+}
+
+/**
+ * Schedules background work in genuine idle slack (`requestIdleCallback`), deferring when
+ * `IdleDeadline.timeRemaining() < minRemainingMs` and yielding to main via `yieldToMain()` on
+ * timed-out or exhausted defers so `IdleRequestCallback` never stalls an animation frame (#6239).
+ */
+export function scheduleIdleTask(
+  win:
+    | Pick<Window, 'requestIdleCallback' | 'cancelIdleCallback'>
+    | {
+        requestIdleCallback?: Window['requestIdleCallback'];
+        cancelIdleCallback?: Window['cancelIdleCallback'];
+      }
+    | undefined,
+  work: () => void,
+  opts: ScheduleIdleTaskOptions = {},
+): () => void {
+  const minRemainingMs =
+    typeof opts.minRemainingMs === 'number' &&
+    Number.isFinite(opts.minRemainingMs) &&
+    opts.minRemainingMs >= 0
+      ? opts.minRemainingMs
+      : 8;
+  const fallbackDelayMs =
+    typeof opts.fallbackDelayMs === 'number' &&
+    Number.isFinite(opts.fallbackDelayMs) &&
+    opts.fallbackDelayMs >= 0
+      ? opts.fallbackDelayMs
+      : 50;
+  const maxDefers =
+    typeof opts.maxDefers === 'number' && Number.isFinite(opts.maxDefers) && opts.maxDefers >= 0
+      ? Math.floor(opts.maxDefers)
+      : 12;
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : undefined;
+
+  let canceled = false;
+  let idleId: number | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  let defers = 0;
+
+  if (win && typeof win.requestIdleCallback === 'function') {
+    const requestIdle = win.requestIdleCallback.bind(win);
+    const arm = (): void => {
+      if (canceled) return;
+      idleId =
+        timeoutMs !== undefined ? requestIdle(onIdle, { timeout: timeoutMs }) : requestIdle(onIdle);
+    };
+    const onIdle = (deadline: IdleDeadline): void => {
+      idleId = undefined;
+      if (canceled) return;
+      const hasRem = deadline && typeof deadline.timeRemaining === 'function';
+      const rem = hasRem ? deadline.timeRemaining() : Number.POSITIVE_INFINITY;
+      const timedOut = Boolean(deadline?.didTimeout);
+      if (rem < minRemainingMs) {
+        if (!timedOut && defers < maxDefers) {
+          defers++;
+          arm();
+          return;
+        }
+        // Timed-out or exhausted idle callbacks must yield off the current frame before running.
+        void yieldToMain().then(() => {
+          if (!canceled) work();
+        });
+        return;
+      }
+      work();
+    };
+    arm();
+    return () => {
+      if (canceled) return;
+      canceled = true;
+      if (idleId !== undefined) {
+        try {
+          win.cancelIdleCallback?.(idleId);
+        } catch {
+          // Ignore cancel errors on detached windows.
+        }
+        idleId = undefined;
+      }
+    };
+  }
+
+  timerId = setTimeout(() => {
+    timerId = undefined;
+    if (!canceled) work();
+  }, fallbackDelayMs);
+  return () => {
+    if (canceled) return;
+    canceled = true;
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+      timerId = undefined;
+    }
+  };
 }

@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Whitewater River-Rapids Foam & Braided-Delta Current Streaks (`?flags=river-rapids`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-river-rapids`
 - **Flag & Order:** `?flags=river-rapids`, unused `PASS_ORDER.clouds + 59` (`369`, strictly after `lagoon-manta` `368` and strictly before `PASS_ORDER.resolve` `800`).
 

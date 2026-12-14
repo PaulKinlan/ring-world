@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/worldgen` Features, Lore & Weather Profiles Hardening
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Branch: `antigravity/feat-worldgen-features-lore-weather-hardening`
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-09: Wave 57B Apple Metal 3 Optimization & Hygiene — SkyTrails, MeteorShower, BuildersGate & SunPillars (`Refs #736, #2280`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`, `@player-controller`)
+**Tool:** `antigravity` (`@player-controller`)
 **Branch:** `antigravity/perf-736-render-trails-pillars-meteor-gate-metal3`
 **Scope (`13` files):** Strictly `packages/render/src/{sky-trails,sun-pillars,meteor-shower,builders-gate}/{*.wgsl,pass.ts,pass.test.ts}` and this log (`0` edits to `placement.ts`, `model.ts`, `types.ts`, `index.ts`, `packages/core`, or `pnpm-lock.yaml`).
 

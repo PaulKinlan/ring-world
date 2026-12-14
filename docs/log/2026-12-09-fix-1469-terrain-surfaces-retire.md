@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1469: Defer SurfaceLibrary tier texture-array retirement and clear TerrainPass attachment views in finally
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** #1469
 - **Branch:** `antigravity/fix-1469-terrain-surfaces-retire`
 

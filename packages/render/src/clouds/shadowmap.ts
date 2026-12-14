@@ -145,9 +145,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       continue;
     }
     // Bit-exact skip: shapeTex in [0, 1] => shapeVal * hp <= hp, so hp <= threshold guarantees 0 density.
-    let rise = smoothstep(0.0, 0.12, hf);
-    let fall = 1.0 - smoothstep(0.35, 1.0, hf * cachedCovScale);
-    let hp = rise * fall;
+    let r = min(hf * (1.0 / 0.12), 1.0);
+    let hp = (r * r * (3.0 - 2.0 * r)) * (1.0 - smoothstep(0.35, 1.0, hf * cachedCovScale));
     if (hp <= cachedThreshold) {
       continue;
     }
@@ -168,7 +167,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
   let edgeFade = smoothstep(min(su.bounds.w * 0.6, ${CLOUD_SHADOW_EDGE_FADE} * 0.5), ${CLOUD_SHADOW_EDGE_FADE}, edge);
-  let transmittance = mix(1.0, exp(-od), edgeFade);
+  let transmittance = mix(1.0, exp2(-od * 1.44269504), edgeFade);
   textureStore(outShadow, vec2<i32>(gid.xy), vec4<f32>(transmittance, od, 0.0, 1.0));
 }
 `;

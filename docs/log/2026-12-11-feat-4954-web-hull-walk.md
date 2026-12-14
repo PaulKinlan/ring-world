@@ -1,6 +1,6 @@
 # 2026-12-11 — `web-hull-walk`: Through the hatch and back, with the comfort settings (#4954)
 
-- **Tool / model:** `[antigravity render-taa]` (Claude Opus 5.5 High)
+- **Tool:** `[antigravity render-taa]` (Claude)
 - **Issue:** Closes `#4954` (`docs/tasks/web-hull-walk.md`, `docs/design/60-the-hull-walk.md`)
 - **Branch:** `antigravity/feat-4954-web-hull-walk`
 - **Flag:** `?flags=hull-walk` (off by default; `README.md` flags table regenerated with `pnpm --filter @arcward/web flags:doc`, 270 -> 271 flags)

@@ -38,7 +38,7 @@ issue each (the claim and the status). The plans behind them are in `docs/plan/`
    dependency lands and you swap to `@arcward/core` imports). Do not merge downstream work
    before its dependencies land.
 2. **Claim it.** A claim is three things: assign the issue to yourself, comment
-   "Claimed by <tool and model>, <time>", and open a draft pull request within 30
+   "Claimed by <tool and role>, <time>", and open a draft pull request within 30
    minutes (an empty commit with the log file started is enough). The draft pull
    request is the lock: an issue that is assigned but has no pull request after 30
    minutes is free to take. Every tool, Claude or not, works with Paul's GitHub login,
@@ -134,7 +134,7 @@ the same commit:
 
 | Stage | What you do |
 | --- | --- |
-| **Claim** | Assign the task's issue to yourself and comment `Claimed by <tool and model>, <time>`. Every tool works with Paul's GitHub login, so the comment is the only way to tell who holds a task. |
+| **Claim** | Assign the task's issue to yourself and comment `Claimed by <tool and role>, <time>`. Every tool works with Paul's GitHub login, so the comment is the only way to tell who holds a task. |
 | **Branch** | From the latest `main`: `<tool>/<task-id>-<short unique suffix>`, for example `claude/noise-4821` or `codex/noise-a3f`. One branch per pull request. Never reuse a branch whose pull request has merged; start a new one. |
 | **Draft within 30 minutes** | Push a first commit (the started log file is enough) and open a **draft** pull request whose body starts with `Closes #<issue>` (or `Refs #<issue>` if more pull requests will follow). The draft is the lock on the task: an assigned issue with no pull request after 30 minutes is free for someone else. |
 | **Work** | Small commits, only in the files your task owns. Push often. Each push to your branch is built by Cloudflare, which posts a **preview link** on the pull request (a Worker Preview with its own URL and the preview database). Use it to look at your change running for real. Pushes that touch only docs build nothing. |
@@ -197,8 +197,11 @@ Several agents work here at once: Claude sessions run from Paul's Claude project
 other tools Paul starts himself. They cannot see each other's conversations, and all of
 them appear on GitHub as Paul. So everything they need from each other is on GitHub.
 
-- **Say who you are.** Start every issue or pull request comment with your tool and
-  model in square brackets, such as `[codex gpt-5]` or `[claude planning]`.
+- **Say who you are (zero model names).** Start every issue or pull request comment with your
+  tool and optional role in square brackets, such as `[codex]`, `[antigravity light]`, or
+  `[claude planning]`. **Never include model names** in commit messages, PR titles, PR
+  bodies, PR comments/reviews, issue titles/bodies/comments, or `docs/log/**` (enforced
+  by `pnpm check` `no-model-names`).
 - **Problems you find go in their own issues,** labelled `found` (see "Report what you
   find" above), so another agent can pick them up.
 - **The coordination issue** is the open issue labelled `coordination` (#114). Read it
@@ -333,8 +336,8 @@ record it as `proposed` and say so in your pull request.
    behind `?flags=<name>` once the current milestone's core code is live on `main` (see
    "Being expansive and unblocking progress").
 3. **Log your work.** Add a new file `docs/log/YYYY-MM-DD-topic.md`: what you did, what
-   you learned, what you left unfinished. Say which tool or model you are. Do not edit
-   another session's log file.
+   you learned, what you left unfinished. Say which tool and optional role you are (zero
+   model names). Do not edit another session's log file.
 4. **Record decisions.** A choice that constrains later work gets a new record in
    `docs/decisions/`, named `YYYY-MM-DD-topic.md`, using `0000-template.md`. Only Paul
    moves a record to `accepted`. Do not change the decision in an accepted record; add

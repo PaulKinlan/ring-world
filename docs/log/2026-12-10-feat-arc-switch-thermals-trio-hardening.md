@@ -1,6 +1,6 @@
 # 2026-12-10 — Chord Arc, Instant Class Switch & Thermals Trio Hardening (`chord-arc`, `instant-class-switch`, `thermals`)
 
-Tool / Model: `[antigravity gemini-4-neon]`
+Tool / Model: `[antigravity]`
 Branch: `antigravity/feat-arc-switch-thermals-trio-hardening`
 
 ## Summary

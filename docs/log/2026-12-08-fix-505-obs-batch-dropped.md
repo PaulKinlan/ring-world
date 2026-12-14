@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix obs dropped-record accounting, O(N²) drain, and utf8Length lone surrogates (#505)
 
-**Tool / model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Issue:** #505  
 **Branch:** `antigravity/fix-505-obs-batch-dropped`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #836: Guard global hotkeys against open modal dialogs, repeat, shift, and contentEditable
 
-**Tool / model:** `antigravity gemini-4-neon`
+**Tool:** `antigravity`
 **Issue:** `#836`
 **Branch:** `antigravity/fix-hotkey-modal-guards`
 

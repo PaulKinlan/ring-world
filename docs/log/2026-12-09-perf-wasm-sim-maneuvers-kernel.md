@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — WAT/WASM Overdrive & Aerobatics Kernel for `@arcward/sim/maneuvers`
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/perf-wasm-sim-maneuvers-kernel`
 - **Refs:** `#736`, `#2219`
 - **Scope:** `packages/sim/src/maneuvers/{overdrive.ts,public.ts,wasm.test.ts,wasm/*}` + this log (`0` edits to `packages/core`, `pnpm-lock.yaml`, or unowned files).

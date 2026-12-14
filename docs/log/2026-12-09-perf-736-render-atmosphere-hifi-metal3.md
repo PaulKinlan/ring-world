@@ -1,6 +1,6 @@
 # 2026-12-09 — Atmosphere-Hifi Phase 5 Apple Metal 3 Pass Optimization (`#736`, `#2280`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon-high`, swarm worker `light`)  
+**Tool:** Antigravity (swarm worker `light`)  
 **Branch:** `antigravity/perf-736-render-atmosphere-hifi-metal3`  
 **Scope:** Strictly `packages/render/src/atmosphere-hifi/` + `docs/log/` (`0` edits to `packages/render/src/sky/`, `packages/render/src/frame/`, `packages/render/src/atmo-hifi-apply/`, `packages/core`, `packages/render/src/index.ts`, or `pnpm-lock.yaml`).
 

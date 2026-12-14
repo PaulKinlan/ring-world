@@ -1,6 +1,6 @@
 # 2026-12-09: Eliminate fixed `setTimeout` `MessagePort` sleeps across 6 additional `apps/web` tests (batch 4)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-web-async-test-flakes-4` (branched from `origin/main` at `eed6cc992`)
 
 ## Summary

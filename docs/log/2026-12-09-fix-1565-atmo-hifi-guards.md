@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1565 (`atmosphere-hifi` dynres viewport, standalone view cleanup & WGSL guards)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), worker `contracts`
+- **Tool:** Antigravity, worker `contracts`
 - **Issue:** `#1565`
 - **Branch:** `antigravity/fix-1565-atmo-hifi-guards`
 

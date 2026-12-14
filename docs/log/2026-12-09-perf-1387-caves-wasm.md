@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-1387-caves-wasm` (`packages/worldgen/src/caves/**`)
 
-**Agent:** `[antigravity gemini-flash]`
+**Agent:** `[antigravity]`
 **Closes:** `#1387`
 
 ## Summary

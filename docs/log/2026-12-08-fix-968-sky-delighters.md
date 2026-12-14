@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `sky-delighters` WGSL `pow(<0, 2.0)` NaN hazard, viewport/override guards, and scissor cleanup (#968)
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#968` (`found, bug, size-S`), discovered while auditing `packages/render/src/sky-delighters/**` for `#794` (`gpu.sky-delighters` dusk `1.253–1.524 ms` was already coalesced to `0.000 ms` standalone in `#796`).
 - **Branch:** `antigravity/fix-968-sky-delighters` (from `origin/main` after `PR #948` `51155c5`)
 

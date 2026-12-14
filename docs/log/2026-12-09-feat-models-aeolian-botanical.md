@@ -1,6 +1,6 @@
 # Session log — 2026-12-09 — `feat-models-aeolian-botanical`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-aeolian-botanical`
 - **Base:** `origin/main` (`8f1f9e9f`)
 

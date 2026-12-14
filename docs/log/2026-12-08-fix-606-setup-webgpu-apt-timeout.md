@@ -1,6 +1,6 @@
 # 2026-12-08 — Harden `setup-webgpu` `apt-get` timeouts and retries (`#606`)
 
-Tool / model: Antigravity (`gemini-4-neon`), swarm worker `waterfalls`.
+Tool / model: Antigravity, swarm worker `waterfalls`.
 Issue: `#606` (`ci(setup-webgpu): apt-get can stall indefinitely beyond 7 min on transient mirror hang`)
 Branch: `antigravity/fix-606-setup-webgpu-apt-timeout`
 Scope: `.github/actions/setup-webgpu/action.yml` and `docs/log/2026-12-08-fix-606-setup-webgpu-apt-timeout.md`.

@@ -1,6 +1,6 @@
 # Log: Upgrade shared keyboard-guards for ARIA modals, Clean View, and Escape handling (#2047)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`@render-trees`)
+- **Tool:** `[antigravity]` (`@render-trees`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-web-keyboard-guards-shared-modal-and-clean-view`
 - **Refs:** `#2047`

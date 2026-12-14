@@ -1,7 +1,6 @@
 // Parametric O'Neill cylinder end-cap geometry, reference presets (32 km Continuous/Banded, 50 km Deep, 500 km Topopolis),
 // and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A, #4855).
 import {
-  type AxialLine,
   CIRC_QUANTUM_M,
   CYLINDER_CIRC_QUANTUM_M,
   type CylinderLightSource,
@@ -10,7 +9,11 @@ import {
   type RingEnds,
   type RingSpec,
 } from '@arcward/core';
+import { type CylinderDayClock, cylinderDayClock, cylinderSourcesFor } from '@arcward/ringspec';
 import type { SkyCameraSetup } from './geometry.ts';
+import { ONEILL_BAND_STRIP_WGSL } from './oneill-band-wgsl.ts';
+
+export { type CylinderDayClock, cylinderDayClock };
 
 /** Feature flag enabling the O'Neill cylinder Option A renderer & switcher (`?flags=oneill-cylinder`). */
 export const ONEILL_CYLINDER_FLAG = 'oneill-cylinder';
@@ -95,75 +98,6 @@ export function isOneillWindowStrip(
   const f = floorMod(sNorm, 1);
   const p = floorMod(f * pairs, 1);
   return p >= 0.5;
-}
-
-/** A cylinder's day: the clock its light sources run on, taken from its base ring spec. */
-export interface CylinderDayClock {
-  /** Seconds in one day, > 0. */
-  readonly dayLengthS: number;
-  /** Day fraction at `timeS = 0`, in [0, 1). */
-  readonly phase: number;
-}
-
-/**
- * Day clock of a ring spec for its cylinder sources: the orbital or artificial scheme's own
- * `dayLengthS` and `phase`, otherwise (squares) one spin `rotationS` from phase 0. A scheme's
- * `phase` is in radians (the light package reads it as `phase / 2 pi` of a day), while a source's
- * `phase` is a day fraction, so the clock divides by `2 pi` and wraps into `[0, 1)`.
- */
-export function cylinderDayClock(base: RingSpec): CylinderDayClock {
-  const light = base.light;
-  if (light.kind === 'orbital') {
-    return { dayLengthS: light.orbit.dayLengthS, phase: floorMod(light.orbit.phase / TWO_PI, 1) };
-  }
-  if (light.kind === 'artificial') {
-    return {
-      dayLengthS: light.artificial.dayLengthS,
-      phase: floorMod(light.artificial.phase / TWO_PI, 1),
-    };
-  }
-  return { dayLengthS: base.rotationS, phase: 0 };
-}
-
-/** Wall irradiance, W/m^2, that an axial lamp gives at full output (about one solar constant). */
-const AXIAL_LAMP_WALL_IRRADIANCE_W_M2 = 1_000;
-
-/** Largest beam tilt from a window's normal for 45 degree mirrors, radians. */
-const MIRROR_45_MAX_TILT_RAD = Math.PI / 4;
-
-/**
- * Sources of a closed cylinder of radius `radiusM` whose circumferential strip count is `bands`:
- * with window strips (`bands >= 2`) the star enters through them, redirected by 45 degree mirrors;
- * continuous land (`bands < 2`) has no window to admit the star, so it is lit by one axial lamp.
- * `axialLineIrradiance` gives `powerWPerM / (2 pi R)` at the wall, so `powerWPerM = E * 2 pi R`
- * for a full-output wall irradiance `E`. A lamp built from several axial strips is one line
- * source of the combined power, because the model has no circumferential structure to a lamp.
- * Strip counts follow `windowBandPairCount`: an odd `bands` n means n pairs, 2n strips.
- */
-function cylinderSourcesFor(
-  radiusM: number,
-  clock: CylinderDayClock,
-  bands: number,
-): readonly CylinderLightSource[] {
-  const pairs = windowBandPairCount({ ends: 'caps', bands });
-  if (pairs >= 1) {
-    return [
-      {
-        kind: 'sun-through-windows',
-        bands: 2 * pairs,
-        dayLengthS: clock.dayLengthS,
-        phase: clock.phase,
-        maxTiltRad: MIRROR_45_MAX_TILT_RAD,
-      },
-    ];
-  }
-  const lamp: AxialLine = {
-    kind: 'axial-line',
-    powerWPerM: AXIAL_LAMP_WALL_IRRADIANCE_W_M2 * TWO_PI * radiusM,
-    dayLengthS: clock.dayLengthS,
-    phase: clock.phase,
-  };
-  return [lamp];
 }
 
 export type OneillCylinderPresetId =
@@ -518,16 +452,16 @@ fn oneillNoise2(p: vec2<f32>) -> f32 {
   let i = vec2<i32>(pf);
   let f = p - pf;
   let u = f * f * (3.0 - 2.0 * f);
-  let x0 = bitcast<u32>(i.x);
-  let x1 = bitcast<u32>(i.x + 1);
-  let y0 = bitcast<u32>(i.y);
-  let y1 = bitcast<u32>(i.y + 1);
-  let s = 2.3283064365386963e-10;
-  let a = f32(oneillHash2u(vec2<u32>(x0, y0))) * s;
-  let b = f32(oneillHash2u(vec2<u32>(x1, y0))) * s;
-  let c = f32(oneillHash2u(vec2<u32>(x0, y1))) * s;
-  let d = f32(oneillHash2u(vec2<u32>(x1, y1))) * s;
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  let hx0 = bitcast<u32>(i.x) * 374761393u;
+  let hx1 = bitcast<u32>(i.x + 1) * 374761393u;
+  let hy0 = bitcast<u32>(i.y) * 668265263u + 1442695041u;
+  let hy1 = bitcast<u32>(i.y + 1) * 668265263u + 1442695041u;
+  var h = vec4<u32>(hx0 + hy0, hx1 + hy0, hx0 + hy1, hx1 + hy1);
+  h = (h ^ (h >> vec4<u32>(13u))) * 1274126177u;
+  h = h ^ (h >> vec4<u32>(16u));
+  let vals = vec4<f32>(h) * 2.3283064365386963e-10;
+  let rowMix = mix(vals.xz, vals.yw, vec2<f32>(u.x));
+  return mix(rowMix.x, rowMix.y, u.y);
 }
 
 fn oneillRingLine(rq: f32, targetR: f32, halfWidth: f32, aa: f32) -> f32 {
@@ -535,9 +469,11 @@ fn oneillRingLine(rq: f32, targetR: f32, halfWidth: f32, aa: f32) -> f32 {
   return 1.0 - smoothstep(halfWidth, halfWidth + aa, dist);
 }
 
-fn shadeOneillEndCap(
+// Unit-trig variant avoids redundant cos/sin(phi) and replaces sin(3*phi)/sin(9*phi) with Chebyshev polynomials.
+fn shadeOneillEndCapTrig(
   rqIn: f32,
-  phi: f32,
+  cp: f32,
+  sp: f32,
   capSideSign: f32,
   capOuter: bool,
   tCap: f32,
@@ -550,8 +486,6 @@ fn shadeOneillEndCap(
   tintRGB: vec3<f32>,
 ) -> vec3<f32> {
   let rq = clamp(rqIn, 0.0, 1.0);
-  let cp = cos(phi);
-  let sp = sin(phi);
   let aa = clamp(tCap * pixAng * 1.35, 0.0025, 0.055);
   let panel = oneillNoise2(vec2<f32>(cp * rq * 12.0 + 3.1, sp * rq * 12.0 - 1.7));
   let fine = oneillNoise2(vec2<f32>(cp * rq * 30.0 - 5.4, sp * rq * 30.0 + 2.9));
@@ -564,10 +498,12 @@ fn shadeOneillEndCap(
       oneillRingLine(rq, 0.93, 0.014, aa),
     ),
   );
-  let primarySpokeDist = abs(sin(3.0 * phi)) * max(rq, 0.08) * (1.0 / 3.0);
+  let sin3 = sp * (3.0 - 4.0 * sp * sp);
+  let primarySpokeDist = abs(sin3) * max(rq, 0.08) * (1.0 / 3.0);
   let primarySpokes =
     (1.0 - smoothstep(0.007, 0.007 + aa, primarySpokeDist)) * smoothstep(0.10, 0.16, rq);
-  let secondarySpokeDist = abs(sin(9.0 * phi)) * max(rq, 0.16) * (1.0 / 9.0);
+  let sin9 = sin3 * (3.0 - 4.0 * sin3 * sin3);
+  let secondarySpokeDist = abs(sin9) * max(rq, 0.16) * (1.0 / 9.0);
   let secondarySpokes =
     (1.0 - smoothstep(0.0035, 0.0035 + aa, secondarySpokeDist)) *
     smoothstep(0.22, 0.30, rq) *
@@ -604,7 +540,7 @@ fn shadeOneillEndCap(
     0.16,
     1.0,
   );
-  let axialBounce = exp(-rq * 2.4) * (0.14 + 0.38 * skyLight);
+  let axialBounce = exp2(-rq * 3.462468097) * (0.14 + 0.38 * skyLight);
   let diffuse = starCol * (sunVisible * capNdotL * 0.85 + skyLight * 0.22 + axialBounce);
   let ambient = tintRGB * vec3<f32>(0.025, 0.036, 0.058) * (0.25 + 0.75 * skyLight) +
     vec3<f32>(0.005, 0.007, 0.011);
@@ -615,6 +551,37 @@ fn shadeOneillEndCap(
   let hubCol = mix(starCol, vec3<f32>(0.96, 0.98, 1.0), 0.35) * (hubGlow * 1.45 * hubDay);
 
   return albedo * (diffuse + ambient) * (1.0 - hubDisc * 0.35) + hubCol;
+}
+
+fn shadeOneillEndCap(
+  rqIn: f32,
+  phi: f32,
+  capSideSign: f32,
+  capOuter: bool,
+  tCap: f32,
+  pixAng: f32,
+  sunVisible: f32,
+  skyLight: f32,
+  sunDirLocal: vec3<f32>,
+  localSunDir: vec3<f32>,
+  starCol: vec3<f32>,
+  tintRGB: vec3<f32>,
+) -> vec3<f32> {
+  return shadeOneillEndCapTrig(
+    rqIn,
+    cos(phi),
+    sin(phi),
+    capSideSign,
+    capOuter,
+    tCap,
+    pixAng,
+    sunVisible,
+    skyLight,
+    sunDirLocal,
+    localSunDir,
+    starCol,
+    tintRGB,
+  );
 }
 
 struct OneillWindowEval {
@@ -735,4 +702,4 @@ fn evalOneillWindowBand(
   cov = max(cov, frameCov);
   return OneillWindowEval(clamp(cov, 0.0, 1.0), col, true);
 }
-`;
+${ONEILL_BAND_STRIP_WGSL}`;

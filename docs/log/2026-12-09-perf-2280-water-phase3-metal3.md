@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 3 Metal 3 Optimization: `WaterPass` & `prepass.waterSurface` (`Refs #736, #2280`)
 
-**Agent / Model:** `antigravity hydrogen-l-tf-high` (`render-taa`)  
+**Agent / Model:** `antigravity` (`render-taa`)  
 **Branch:** `antigravity/perf-2280-water-phase3-metal3`
 
 ## Summary of Changes

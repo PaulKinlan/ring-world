@@ -1,6 +1,6 @@
 # Session log: 2026-12-09 @arcward/audio CraftAudioVoice WAT/WASM DSP kernel
 
-**Agent:** `[antigravity gemini-flash]` (swarm worker `light`)  
+**Agent:** `[antigravity]` (swarm worker `light`)  
 **Branch:** `antigravity/perf-audio-craft-voice-wasm` (branched from `origin/main` at `8a715c5f`)  
 **Task:** `#4875` (`Refs #736`, `@arcward/audio` `CraftAudioVoice` zero-import WAT/WASM kernel; `0` Mac GPU held)
 

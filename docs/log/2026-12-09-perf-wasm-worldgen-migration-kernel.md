@@ -1,6 +1,6 @@
 # 2026-12-09: `@arcward/worldgen` `ecology/migration` WASM kernel (`#9883`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-wasm-worldgen-migration-kernel` (branched from `origin/main` at `41985d60a`)
 - **Dispatch (`#9883`):** 3-step `@arcward/worldgen` WASM dispatch (`ecology/food-web.ts`, `ecology/migration.ts`, `caves/entrances.ts`)
 

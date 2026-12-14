@@ -1,6 +1,6 @@
 # 2026-12-09 — Defensive & Security Hardening of `@arcward/perfkit` and `@arcward/tool-logs`
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-perfkit-and-logs-cli-guards`
 - **Scope:** Hardened `packages/perfkit/src/{perf,perf.test}.ts` (`0` edits to `packages/perfkit/src/index.ts`) and `tools/logs/src/` (`args`, `remote`, `db`, `queries`, `follow`, `format`, `phone-report`, and tests). `0` edits to `packages/core`, `.github/workflows/**`, or `pnpm-lock.yaml`; `0` raw `performance.now()` in `*.test.ts`.
 

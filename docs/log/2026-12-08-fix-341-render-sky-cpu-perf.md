@@ -1,6 +1,6 @@
 # 2026-12-08 — perf(render/sky): specialize SkyPass pipelines and cut fragment ALU (#341)
 
-- **Agent:** Antigravity (Gemini 4 Neon)
+- **Agent:** Antigravity
 - **Issue:** #341 (`Refs #341` — this PR covers the `packages/render/src/sky/**` `gpu.sky` portion; `packages/render/src/terrain/cache.ts` is currently being edited by PR #426 alongside PR #418, so the `render.frame` CPU half of #341 is deferred until those merge).
 - **Branch:** `antigravity/fix-341-render-sky-cpu-perf`
 - **PR:** #439

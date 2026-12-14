@@ -4,6 +4,7 @@
 // guards for `?flags=ring-atlas` (v3, #4173, Refs #2219).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { hasByLineage } from '@arcward/worldgen';
+import { isSharedRoutePath, withBase } from '../base-path.ts';
 import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
@@ -369,7 +370,7 @@ export function buildCurrentCoordShareUrl(
   qs.set('h', String(roundCoord(input.h, 2) ?? 0));
   qs.set('yaw', String(roundCoord(input.yaw, 3) ?? 0));
   qs.set('pitch', String(roundCoord(input.pitch, 3) ?? 0));
-  const rel = `${prefix}/${ring}?${qs.toString()}`;
+  const rel = withBase(`${prefix}/${ring}?${qs.toString()}`);
   const safeOrigin = resolveRingAtlasOrigin(origin);
   if (safeOrigin) {
     return `${safeOrigin}${rel}`;
@@ -602,10 +603,7 @@ export function sanitizeRingSlug(raw: unknown, fallback = 'amber-hollow'): strin
 
 /** Detects whether a pathname targets `/w/...` (shared world) or `/r/...` (untouched ring). */
 export function detectAtlasPathKind(pathname: string | null | undefined): AtlasPathKind {
-  if (typeof pathname === 'string' && (pathname === '/w' || pathname.startsWith('/w/'))) {
-    return '/w';
-  }
-  return '/r';
+  return isSharedRoutePath(pathname) ? '/w' : '/r';
 }
 
 /** Validates that a launch URL is a safe relative in-app path (rejecting protocol-relative `//` or external origins). */
@@ -619,7 +617,7 @@ export function isSafeRelativeAtlasUrl(url: unknown): url is string {
  */
 export function buildFeaturedWorlds(currentRingName?: string | null): FeaturedWorldEntry[] {
   const ring = sanitizeRingSlug(currentRingName, 'amber-hollow');
-  return [
+  const entries: FeaturedWorldEntry[] = [
     {
       id: 'classic-dawn',
       title: 'Classic Open Ring — Dawn Overlook',
@@ -664,6 +662,7 @@ export function buildFeaturedWorlds(currentRingName?: string | null): FeaturedWo
       url: `/w/${ring}?flags=live-presence,explorer-avatars,shared-edits`,
     },
   ];
+  return entries.map((entry) => ({ ...entry, url: withBase(entry.url) }));
 }
 
 function roundCoord(value: unknown, decimals = 2): number | null {
@@ -716,7 +715,7 @@ export function buildBookmarkShareUrl(bookmark: RingAtlasBookmark, origin?: stri
   qs.set('h', String(roundCoord(bookmark.h, 2) ?? 0));
   qs.set('yaw', String(roundCoord(bookmark.yaw, 3) ?? 0));
   qs.set('pitch', String(roundCoord(bookmark.pitch, 3) ?? 0));
-  const rel = `${prefix}/${ring}?${qs.toString()}`;
+  const rel = withBase(`${prefix}/${ring}?${qs.toString()}`);
   const safeOrigin = resolveRingAtlasOrigin(origin);
   if (safeOrigin) {
     return `${safeOrigin}${rel}`;

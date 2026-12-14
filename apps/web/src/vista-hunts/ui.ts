@@ -218,6 +218,8 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
 
   let plainShownFor = '';
   let current: VistaCardView | null = null;
+  let pendingSync: VistaCardView | null = null;
+  let weekDirty = false;
 
   const setOpen = (open: boolean): void => {
     root.dataset.open = open ? 'true' : 'false';
@@ -230,6 +232,48 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
     plain.hidden = !shown;
     plain.textContent = shown && current ? current.plainClue : '';
     plainBtn.setAttribute('aria-pressed', shown ? 'true' : 'false');
+  };
+
+  const renderWeek = (view: VistaCardView): void => {
+    weekDirty = false;
+    week.replaceChildren(
+      ...view.rows.map((r) => {
+        const item = doc.createElement('li');
+        const btn = el(doc, 'button', 'aw-vh-day');
+        btn.type = 'button';
+        btn.setAttribute('data-date', r.date);
+        if (r.date === view.date) btn.setAttribute('aria-current', 'true');
+        const meta = el(
+          doc,
+          'span',
+          'aw-vh-day-meta',
+          `${r.today ? 'Today' : r.date} · ${r.solved ? 'solved' : 'open'}`,
+        );
+        btn.append(meta, doc.createTextNode(r.clue));
+        item.appendChild(btn);
+        return item;
+      }),
+    );
+  };
+
+  const applySync = (view: VistaCardView): void => {
+    current = view;
+    title.textContent = view.date
+      ? view.today
+        ? `Vista hunt · today`
+        : `Vista hunt · ${view.date}`
+      : 'Vista hunt';
+    clue.textContent = view.clue || 'Working out the day’s hunt…';
+    hint.textContent = view.hint;
+    photoBtn.disabled = view.busy || view.solved || view.date === '';
+    photoBtn.textContent = view.solved ? 'Solved' : view.busy ? 'Taking…' : 'Take the hunt photo';
+    plainBtn.disabled = view.date === '';
+    renderPlain();
+    if (week.hidden) {
+      weekDirty = true;
+    } else {
+      renderWeek(view);
+    }
   };
 
   toggle.addEventListener('click', () => setOpen(root.dataset.open !== 'true'));
@@ -247,6 +291,9 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
   weekBtn.addEventListener('click', () => {
     week.hidden = !week.hidden;
     weekBtn.setAttribute('aria-expanded', week.hidden ? 'false' : 'true');
+    if (!week.hidden && weekDirty && current) {
+      renderWeek(current);
+    }
   });
   week.addEventListener('click', (ev) => {
     const target = (ev.target as Element | null)?.closest?.('button[data-date]');
@@ -259,41 +306,23 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
     setOpen,
     setVisible(visible) {
       root.hidden = !visible;
+      if (visible && pendingSync) {
+        const next = pendingSync;
+        pendingSync = null;
+        applySync(next);
+      }
     },
     sync(view) {
-      current = view;
-      title.textContent = view.date
-        ? view.today
-          ? `Vista hunt · today`
-          : `Vista hunt · ${view.date}`
-        : 'Vista hunt';
-      clue.textContent = view.clue || 'Working out the day’s hunt…';
-      hint.textContent = view.hint;
-      photoBtn.disabled = view.busy || view.solved || view.date === '';
-      photoBtn.textContent = view.solved ? 'Solved' : view.busy ? 'Taking…' : 'Take the hunt photo';
-      plainBtn.disabled = view.date === '';
-      renderPlain();
-
-      week.replaceChildren(
-        ...view.rows.map((r) => {
-          const item = doc.createElement('li');
-          const btn = el(doc, 'button', 'aw-vh-day');
-          btn.type = 'button';
-          btn.setAttribute('data-date', r.date);
-          if (r.date === view.date) btn.setAttribute('aria-current', 'true');
-          const meta = el(
-            doc,
-            'span',
-            'aw-vh-day-meta',
-            `${r.today ? 'Today' : r.date} · ${r.solved ? 'solved' : 'open'}`,
-          );
-          btn.append(meta, doc.createTextNode(r.clue));
-          item.appendChild(btn);
-          return item;
-        }),
-      );
+      if (root.hidden) {
+        pendingSync = view;
+        current = view;
+        return;
+      }
+      pendingSync = null;
+      applySync(view);
     },
     dispose() {
+      pendingSync = null;
       root.remove();
       if (ownsStyle) style?.remove();
     },

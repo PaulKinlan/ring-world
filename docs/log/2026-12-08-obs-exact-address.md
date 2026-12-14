@@ -1,6 +1,6 @@
 # 2026-12-08 obs-exact-address
 
-Tool: Antigravity (Gemini 4 Neon). Task `obs-exact-address`, issue #110, branch
+Tool: Antigravity. Task `obs-exact-address`, issue #110, branch
 `antigravity/obs-exact-address-1`.
 
 ## What I did

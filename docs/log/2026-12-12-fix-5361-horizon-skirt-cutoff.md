@@ -2,7 +2,7 @@
 
 - **Issue:** Closes #5361
 - **PR:** #5380 (`antigravity/fix-5361-horizon-skirt-cutoff`)
-- **Owner:** `render-terrain` (`[antigravity hydrogen-l-tf-high]`)
+- **Owner:** `render-terrain` (`[antigravity]`)
 - **Files owned:** `packages/render/src/horizon-skirt/**`, `docs/log/2026-12-12-fix-5361-horizon-skirt-cutoff.md`
 
 ## Root Cause Analysis

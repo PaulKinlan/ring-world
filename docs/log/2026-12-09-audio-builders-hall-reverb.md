@@ -1,6 +1,6 @@
 # 2026-12-09 — Add Builders' Hall long metallic reverb space, `hallResonance` seqlock param, WCAG cue & workbench control (`Closes #1555`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1555` (`docs/design/25-audio.md` line 38)
 
 ## What changed

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1374-water-retire-coalesce` (`WaterPass` & `GpuWaterTileCache` lifecycle, coalescing, and TAA dynres fixes)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1374  
 **Branch:** `antigravity/fix-1374-water-retire-coalesce`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Feature: PR Quality Guards in `@arcward/tool-check` (`Closes #3110`)
 
-- **Agent:** `render-terrain` (`[antigravity gemini-flash]`)
+- **Agent:** `render-terrain` (`[antigravity]`)
 - **Branch:** `antigravity/feat-tools-check-pr-quality-guards`
 - **Issue:** `#3110`
 - **Owned Files (`0` edits outside `tools/check` + this log):**

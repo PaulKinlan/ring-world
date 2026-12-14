@@ -1,6 +1,6 @@
 # 2026-12-12 — Lossless Retina Metal 3 optimizations in `packages/render/src/post/` (#5297, Refs #4722)
 
-- **Agent:** Antigravity (`gemini-4-neon-high`, `render-post`)
+- **Agent:** Antigravity (`render-post`)
 - **Issue:** #5297 (`Refs #4722`, `found,size-S,perf`)
 - **Branch:** `antigravity/perf-5297-post-retina-metal3`
 

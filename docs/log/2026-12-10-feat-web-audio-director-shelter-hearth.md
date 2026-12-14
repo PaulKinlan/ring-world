@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live M5 `shelter-hearth` AudioWorklet into `?flags=audio-director`
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-director-shelter-hearth`
 
 ## What changed

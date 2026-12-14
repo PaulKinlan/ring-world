@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #152 Biome-Atmosphere Bundle Polish (`canyon-shimmer` + `summit-alpenglow`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-render-biome-atmosphere-bundle-152-polish`
 - **Scope:** Strictly `packages/render/src/canyon-shimmer/{placement.ts,canyon-shimmer.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `packages/render/src/summit-alpenglow/{placement.ts,summit-alpenglow.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (zero edits to `.wat`/`.wasm` binaries or `packages/core`).
 

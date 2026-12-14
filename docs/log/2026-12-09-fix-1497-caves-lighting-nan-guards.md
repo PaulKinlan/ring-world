@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1497-caves-lighting-nan-guards` (`CavesLightingPass` WGSL NaN/div-by-zero guards & partial-targets fallback)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1497  
 **Branch:** `antigravity/fix-1497-caves-lighting-nan-guards`
 

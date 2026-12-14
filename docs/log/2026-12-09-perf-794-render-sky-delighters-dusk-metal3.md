@@ -1,6 +1,6 @@
 # Session Log: SkyDelightersPass Dusk Corona ALU & `shader-f16` Optimization on Metal 3 (`#794`, `#736`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-794-render-sky-delighters-dusk-metal3` (pushed off `origin/main`)
 - **Refs:** `#736`, `#794`, `#2280`

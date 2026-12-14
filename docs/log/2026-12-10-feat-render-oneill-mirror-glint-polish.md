@@ -1,6 +1,6 @@
 # 2026-12-10 — O'Neill Mirror Glint Render Pass Polish (`?flags=oneill-mirror-glint`, order `371`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#133`)
+- **Agent / Model:** `[antigravity]` (`@terrain-fix`, PR `#133`)
 - **Branch:** `antigravity/feat-render-oneill-mirror-glint-polish`
 - **Owned Scope:** `packages/render/src/oneill-mirror-glint/**` + this new log file.
 

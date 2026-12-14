@@ -1,6 +1,6 @@
 # 2026-12-11: Daily ring postcard announcement, thumbnail persistence, and calendar display (#4978)
 
-Agent: Antigravity (`gemini-pro`)
+Agent: Antigravity
 Issue: [#4978](https://github.com/PaulKinlan/ring-world/issues/4978) (`Closes #4978`)
 
 ## What was done

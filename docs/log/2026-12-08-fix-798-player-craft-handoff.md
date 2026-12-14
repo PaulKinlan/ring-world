@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#798`: Player capsule / craft / water tick handoff (`packages/sim`)
 
-**Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`)
+**Tool:** Antigravity
 **Issue:** #798 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-798-player-craft-handoff`
 

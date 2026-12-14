@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #966: non-finite & overflow guards in vegetation-look, shader-debug, and debug
 
-- **Tool / model:** Antigravity (`gemini-4-neon-xhigh`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** Closes #966 (`bug`, `found`, `size-S`)
 - **Branch:** `antigravity/fix-966-render-guards` (off `origin/main@0505485`)
 

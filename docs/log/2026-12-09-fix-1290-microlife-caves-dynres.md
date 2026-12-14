@@ -1,6 +1,6 @@
 # 2026-12-09 — Size coalesced sharedColorPass viewport/scissor from internal targets under TAA dynres in MicroLifePass & UndergroundCavesPass (#1290)
 
-Tool/model: `antigravity gemini-4-neon` (`terrain-fix`)
+Tool/model: `antigravity` (`terrain-fix`)
 Branch: `antigravity/fix-1290-microlife-caves-dynres`
 Issue: `#1290`
 

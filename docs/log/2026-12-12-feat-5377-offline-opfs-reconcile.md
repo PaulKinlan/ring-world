@@ -2,7 +2,7 @@
 
 - **Branch:** `antigravity/feat-5377-offline-opfs-reconcile` (from `origin/main` `aa3d0e88d`)
 - **Design Doc:** `docs/design/65-client-first-layering-and-transport.md` (Sections 2.3 & 2.4, Phase A)
-- **Owner:** `[antigravity gemini-flash]` (`player-controller`)
+- **Owner:** `[antigravity]` (`player-controller`)
 
 ## Summary of Changes
 

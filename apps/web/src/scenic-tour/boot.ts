@@ -5,6 +5,7 @@
 // collision-free `Alt+Shift+U` hotkey, and capture-phase `Escape` close.
 import type { Ground, RingPos, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
+import { isSharedRoutePath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createScenicTourDirector,
@@ -85,8 +86,7 @@ export interface AttachScenicTourOptions {
 }
 
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 const NO_ACTIVE_DOC = {} as Document;

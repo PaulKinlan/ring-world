@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #670 (`packages/sim/src/digging/**` bounds, raycast, brush, and snapshot guards)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `@terrain-fix`)
+**Agent:** `[antigravity]` (swarm worker `@terrain-fix`)
 **Issue:** #670 (`bug`, `found`, `size-S`)
 **Branch:** `antigravity/fix-670-sim-digging-guards`
 

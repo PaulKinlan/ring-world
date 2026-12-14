@@ -1,6 +1,6 @@
 # 2026-12-09 — `ReflectionsPass` Metal 3 audit and `csResolveQuarter` optimisation (`Refs #736`)
 
-Tool / model: `[antigravity opus-5.5-high]` (`render-post`; started on `gemini-flash`, switched for quota).
+Tool / model: `[antigravity]` (`render-post`; started on previous model, switched for quota).
 
 ## What I did
 

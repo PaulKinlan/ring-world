@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1708: `apps/web/src/building` multi-anchor enclosed shelter scan, monotonic part IDs, non-finite pos guards, and hardened `sanitizeBuildingRecord`
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Agent:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** #1708
 - **Branch:** `antigravity/fix-1708-web-building-shelter-guards`
 

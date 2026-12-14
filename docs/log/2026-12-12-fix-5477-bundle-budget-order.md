@@ -1,6 +1,6 @@
 # Log: #5477 — Defer `bundle-budget` ratchet in `pnpm check` until after Phase 2a `@arcward/web:build`
 
-- **Tool / Model:** Antigravity (Gemini)
+- **Tool:** Antigravity
 - **Issue:** Closes #5477
 - **Branch:** `antigravity/fix-5477-bundle-budget-order` (from `origin/main` `a790059a2`)
 - **Date:** 2026-12-12

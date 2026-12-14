@@ -1,6 +1,6 @@
 # launch-privacy-and-terms (#5899)
 
-Claude Code (Claude Opus 5.5), 2026-12-13. PR #5915, stays open until Paul approves the text.
+Claude Code (Claude), 2026-12-13. PR #5915, stays open until Paul approves the text.
 
 ## What was done
 

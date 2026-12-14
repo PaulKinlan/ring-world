@@ -3,7 +3,7 @@
 **Date:** 2026-12-13  
 **Issue:** #5925 (`bug`, `size-S`, `found`)  
 **Branch:** `antigravity/fix-5925-address-generator-override` (from `origin/main` `dcfee87ef`)  
-**Agent:** `[antigravity gemini-4-hydrogen]` (`render-terrain`)
+**Agent:** `[antigravity]` (`render-terrain`)
 
 ## Root cause
 

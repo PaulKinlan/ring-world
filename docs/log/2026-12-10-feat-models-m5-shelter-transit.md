@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Modular Shelter Kit & Repairable Transit Hub 3D Generators
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-m5-shelter-transit`
 - **Scope:** Strictly `tools/models/generate/{modular-shelter-kit,repairable-transit-hub,m5-shelter-transit.test}.ts` + this log file (zero edits to `assets/models/**`, existing generators/tests, `packages/core`, or `pnpm-lock.yaml`).
 

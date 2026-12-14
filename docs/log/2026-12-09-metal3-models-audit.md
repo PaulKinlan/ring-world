@@ -1,6 +1,6 @@
 # 2026-12-09 — `metal3-models-audit` (`Refs #736, #1116`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issues:** `antigravity/perf-736-render-models-wgsl` (`Refs #736, #1116`)
 
 ## Summary

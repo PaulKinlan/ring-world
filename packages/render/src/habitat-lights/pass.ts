@@ -397,7 +397,15 @@ export class HabitatLightsPass implements RenderPass {
         this.#lightSample,
         this.#cylinderSources,
       );
-      sunVis = this.#lightSample.sunVisible;
+      const rawSunVis = this.#lightSample.sunVisible;
+      const skyLight = this.#lightSample.skyLight;
+      // On closed cylinders, scattered interior skyLight fills the enclosed volume even over
+      // Option B window strips or strip seams where local beam sunVisible is 0, so bright
+      // interior daylight still fast-skips nocturnal settlement lights cleanly.
+      sunVis =
+        ring.ends === 'caps' && Number.isFinite(skyLight)
+          ? Math.max(rawSunVis, skyLight * 0.92)
+          : rawSunVis;
     }
 
     const skip = habitatLightsSkipReason(ring, sunVis);

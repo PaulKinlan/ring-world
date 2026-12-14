@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #146: Core `@arcward/web` Workers, Quality, Shared RingContext & Offline Cache Hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-web-infra-workers-quality-offline-hardening`
 - **Owned Scope:**
   - `apps/web/src/workers/render-bridges.ts`

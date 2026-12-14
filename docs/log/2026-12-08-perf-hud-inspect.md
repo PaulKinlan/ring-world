@@ -1,6 +1,6 @@
 # 2026-12-08 perf-hud click-to-inspect sparkline & 1-click JSON export (#288)
 
-Tool: Antigravity (`hydrogen-l-tf-xhigh`), swarm worker `light`.
+Tool: Antigravity, swarm worker `light`.
 
 ## What I did
 

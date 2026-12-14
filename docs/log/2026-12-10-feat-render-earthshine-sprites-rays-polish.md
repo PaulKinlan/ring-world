@@ -1,6 +1,6 @@
 # 2026-12-10 — Polish `arch-earthshine`, `upper-sprites`, and `anticrepuscular-rays` Render Passes
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-earthshine-sprites-rays-polish`
 
 ## Summary

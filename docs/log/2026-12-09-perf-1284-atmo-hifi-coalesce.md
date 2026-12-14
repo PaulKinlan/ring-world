@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1284` `atmosphere-hifi` compute pass coalescing & deferred texture retirement
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1284` (`found`, `size-S`)
 - **Branch:** `antigravity/perf-1284-atmo-hifi-coalesce`
 

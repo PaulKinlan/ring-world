@@ -1,6 +1,6 @@
 # 2026-12-11 — Forward & Replay `onSeasonLook` in Lazy Render Bridges (`Closes #5258`)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/fix-5258-lazy-bridges-season-look` (from `origin/main` at `5114f4ef3`, right after `PR #5240` `#5207`)
 - **Owned Scope:** `apps/web/src/workers/render-bridges-lazy.ts`, `apps/web/src/workers/render-bridges.test.ts`, and this log.
 

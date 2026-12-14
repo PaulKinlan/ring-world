@@ -1,6 +1,6 @@
 # 2026-12-09 — Live `?flags=signal-cairns` `SignalCairnsPass` Render Bridge (`#1868`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1868` (Refs `#1696`, `#171`)
 - **Branch:** `antigravity/feat-web-cairns-render-bridge`
 

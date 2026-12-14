@@ -5,6 +5,7 @@
 // (that is `web-pressure-governor`, #4903). A no-op where the API is missing.
 import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 const flag: FeatureFlag = {
   name: 'web-pressure-signal',
@@ -16,14 +17,19 @@ const flag: FeatureFlag = {
     let stopped = false;
     let teardown: (() => void) | undefined;
 
-    void import('../pressure/record.ts')
-      .then(({ recordPressure }) => {
+    mountLazyFlag(
+      () => import('../pressure/record.ts'),
+      ({ recordPressure }) => {
         if (stopped) return;
         teardown = recordPressure({ obs });
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { source: 'web-pressure-signal-flag' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) obs.error(err, { source: 'web-pressure-signal-flag' });
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

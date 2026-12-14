@@ -1,6 +1,6 @@
 # Fauna morphology genomes (#5671)
 
-[fleet gh-5671 GPT-6.3 Astra] Design 72 §3.1 / Wave 40. The missing spec reported in #5681 was published in #5683 and merged into this branch.
+[fleet gh-5671] Design 72 §3.1 / Wave 40. The missing spec reported in #5681 was published in #5683 and merged into this branch.
 
 - Added `FaunaSpecies.morphology` and exported `deriveMorphologyGenome` and its types through the fauna barrels. Each species uses a separate PCG stream, seeded from its tree species (biosphere for ensured clades and constructs) and name seed. Legacy catalog draws and placement are unchanged.
 - Gravity controls stance, limb proportions and torso width. Foils respond to gravity divided by bounded air density. Activity and sudden dusk enhance eyes, crests and glow. The continuous star spectrum drives emission contrast; open class labels alone never change anatomy. The nonzero uint32 cache key folds the ordered traits with continuous parameters rounded to millionths.

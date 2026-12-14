@@ -1,6 +1,6 @@
 # 2026-12-09 — Physical 42° Waterfall Mist Rainbows, Billowing Spray Plumes & Accelerated Cascade Streaks
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm role `@terrain-fix`)
+- **Tool:** Antigravity (swarm role `@terrain-fix`)
 - **Branch:** `antigravity/feat-render-waterfalls-rainbow-spray`
 - **Scope:** Strictly inside `packages/render/src/waterfalls/**` + session log (zero `packages/core`, `index.ts`, lockfile, or other-pass edits; zero extra render passes, textures, or uniform buffer bytes; preserves 100% of `#2439`'s Metal 3 `shader-f16` and override specializations).
 

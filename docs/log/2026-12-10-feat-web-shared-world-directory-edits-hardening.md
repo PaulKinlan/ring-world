@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #148: Core `@arcward/web` Shared World, Shared Directory & Shared Edits Hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-web-shared-world-directory-edits-hardening`
 - **Owned Scope:**
   - `apps/web/src/shared-world/{types,boot,client,store-bridge,shared-world.test}.ts`

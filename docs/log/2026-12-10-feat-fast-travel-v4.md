@@ -1,6 +1,6 @@
 # Fast Travel v4 (`?flags=fast-travel`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-fast-travel-v4`
 - **Refs:** `#331`, `#2219` (Wave 800 assignment `#4463`)

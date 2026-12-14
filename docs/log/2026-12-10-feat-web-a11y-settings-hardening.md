@@ -1,6 +1,6 @@
 # 2026-12-10 — Accessibility Settings Boot Hardening (`apps/web/src/a11y-settings/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-a11y-settings-hardening`
 
 ## What I did

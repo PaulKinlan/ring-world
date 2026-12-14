@@ -1,7 +1,7 @@
 # 2026-12-12: Real GPU device-removal recovery and fatal UI attribution (#5315)
 
 - **Branch:** `antigravity/fix-5315-device-removal-recovery` (base: `origin/main` `94ee790d5`)
-- **Claim:** `#5315` assigned, commented `[antigravity hydrogen-l-tf-high] Claimed 2026-12-12 18:55Z`.
+- **Claim:** `#5315` assigned, commented `[antigravity] Claimed 2026-12-12 18:55Z`.
 
 ## Root cause
 

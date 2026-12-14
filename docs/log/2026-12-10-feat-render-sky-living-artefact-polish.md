@@ -1,6 +1,6 @@
 # 2026-12-10 — Living-Artefact Sky Signals Render Pass Polish (`?flags=sky-living-artefact-signals`, order `266`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-sky-living-artefact-polish`
 - **Scope (`7` files):** strictly `packages/render/src/sky-living-artefact/{signals.wgsl,schedule.ts,schedule.test.ts,pass.ts,lifecycle.test.ts,pass.browser.test.ts}` + this session log. Zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`.
 

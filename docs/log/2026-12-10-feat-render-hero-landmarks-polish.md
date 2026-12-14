@@ -1,6 +1,6 @@
 # 2026-12-10 — Hero Landmarks Render Pass Polish (`?flags=hero-landmarks`, order `234`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-hero-landmarks-polish`
 - **Scope (`6` files):** strictly `packages/render/src/hero-landmarks/{landmarks.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this session log. Zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`.
 

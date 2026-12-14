@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#807`: `instant-class-switch` rapid-swap stale view fence & test poll (`@arcward/web`)
 
-**Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`)
+**Tool:** Antigravity
 **Issue:** #807 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-807-instant-class-switch-flake`
 
