@@ -303,15 +303,30 @@ export async function runNanoBananaCli(
   };
 }
 
+function writeStreamFlushed(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  if (!text) return Promise.resolve();
+  return new Promise((resolveWrite, rejectWrite) => {
+    stream.write(text, (err) => {
+      if (err) rejectWrite(err);
+      else resolveWrite();
+    });
+  });
+}
+
 if (import.meta.main) {
   runNanoBananaCli(process.argv.slice(2), resolve(import.meta.dirname, '../../../..'))
-    .then((res) => {
-      if (res.stdout) process.stdout.write(res.stdout);
-      if (res.stderr) process.stderr.write(res.stderr);
-      process.exit(res.code);
+    .then(async (res) => {
+      await Promise.all([
+        writeStreamFlushed(process.stdout, res.stdout),
+        writeStreamFlushed(process.stderr, res.stderr),
+      ]);
+      process.exitCode = res.code;
     })
-    .catch((err) => {
-      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-      process.exit(1);
+    .catch(async (err) => {
+      await writeStreamFlushed(
+        process.stderr,
+        `${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exitCode = 1;
     });
 }

@@ -149,6 +149,10 @@
     (local $m f64)
     (local $outL f64)
     (local $outR f64)
+    (local $off4 i32)
+    (local $v4 v128)
+    (local $c85 v128)
+    (local $eps4 v128)
 
     (local.set $g (f64.load align=8 (i32.const 0)))
     (local.set $targetGain (f64.load align=8 (i32.const 8)))
@@ -338,17 +342,69 @@
             (local.set $base (i32.add (local.get $base) (i32.const 192)))
             (br $slot_loop)))
 
-        (local.set $outL (call $soft_limit (f64.mul (local.get $sumL) (local.get $g))))
-        (f32.store offset=1024 align=4 (i32.shl (local.get $i) (i32.const 2)) (f32.demote_f64 (local.get $outL)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (f32.store offset=1024 align=4 (local.get $off4) (f32.demote_f64 (f64.mul (local.get $sumL) (local.get $g))))
+        (if (i32.ne (local.get $hasRight) (i32.const 0))
+          (then
+            (if (i32.eq (local.get $mono) (i32.const 0))
+              (then
+                (f32.store offset=17408 align=4 (local.get $off4) (f32.demote_f64 (f64.mul (local.get $sumR) (local.get $g))))
+              )
+            )
+          )
+        )
+
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $sample_loop)))
+
+    ;; Fixed-Width v128 SIMD f32x4 soft-limit (0.85 * x / (0.85 + |x|)) + denormal flush.
+    (local.set $c85 (f32x4.splat (f32.const 0.85)))
+    (local.set $eps4 (f32x4.splat (f32.const 1e-20)))
+    (local.set $i (i32.const 0))
+    (block $simd_done
+      (loop $simd_loop
+        (br_if $simd_done (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $v4 (v128.load offset=1024 (local.get $off4)))
+        (local.set $v4 (f32x4.div (f32x4.mul (local.get $c85) (local.get $v4)) (f32x4.add (local.get $c85) (f32x4.abs (local.get $v4)))))
+        (local.set $v4 (v128.and (local.get $v4) (f32x4.gt (f32x4.abs (local.get $v4)) (local.get $eps4))))
+        (v128.store offset=1024 (local.get $off4) (local.get $v4))
+        (if (i32.ne (local.get $hasRight) (i32.const 0))
+          (then
+            (if (i32.ne (local.get $mono) (i32.const 0))
+              (then (v128.store offset=17408 (local.get $off4) (local.get $v4)))
+              (else
+                (local.set $v4 (v128.load offset=17408 (local.get $off4)))
+                (local.set $v4 (f32x4.div (f32x4.mul (local.get $c85) (local.get $v4)) (f32x4.add (local.get $c85) (f32x4.abs (local.get $v4)))))
+                (local.set $v4 (v128.and (local.get $v4) (f32x4.gt (f32x4.abs (local.get $v4)) (local.get $eps4))))
+                (v128.store offset=17408 (local.get $off4) (local.get $v4))
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simd_loop)
+      )
+    )
+    (block $tail_done
+      (loop $tail_loop
+        (br_if $tail_done (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $outL (call $soft_limit (f64.promote_f32 (f32.load offset=1024 align=4 (local.get $off4)))))
+        (f32.store offset=1024 align=4 (local.get $off4) (f32.demote_f64 (local.get $outL)))
         (if (i32.ne (local.get $hasRight) (i32.const 0))
           (then
             (if (i32.ne (local.get $mono) (i32.const 0))
               (then (local.set $outR (local.get $outL)))
-              (else (local.set $outR (call $soft_limit (f64.mul (local.get $sumR) (local.get $g))))))
-            (f32.store offset=17408 align=4 (i32.shl (local.get $i) (i32.const 2)) (f32.demote_f64 (local.get $outR)))))
-
+              (else (local.set $outR (call $soft_limit (f64.promote_f32 (f32.load offset=17408 align=4 (local.get $off4))))))
+            )
+            (f32.store offset=17408 align=4 (local.get $off4) (f32.demote_f64 (local.get $outR)))
+          )
+        )
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $sample_loop)))
+        (br $tail_loop)
+      )
+    )
 
     ;; End-of-block denormal flush & activeVoices/noiseRng persistence.
     (local.set $v (i32.const 0))

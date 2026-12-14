@@ -11,6 +11,7 @@ import {
   DEFAULT_LOCAL_AUTHOR_ID,
   isTrustedSameOrigin,
   syncAuthorOwnershipFromWorker,
+  wireAuthorId,
 } from './ownership.ts';
 import type { SharedEditOverlayEntry } from './types.ts';
 
@@ -694,5 +695,20 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
       ),
     ).toBe(false);
     expect(state.authorId).toBe(DEFAULT_LOCAL_AUTHOR_ID);
+  });
+
+  it('never puts the explorer-local placeholder or unverified strings on the wire (#5902)', () => {
+    expect(wireAuthorId(DEFAULT_LOCAL_AUTHOR_ID)).toBeUndefined();
+    expect(wireAuthorId(` ${DEFAULT_LOCAL_AUTHOR_ID} `)).toBeUndefined();
+    expect(wireAuthorId(undefined)).toBeUndefined();
+    expect(wireAuthorId(null)).toBeUndefined();
+    expect(wireAuthorId('')).toBeUndefined();
+    expect(wireAuthorId('arcward_id=p_abc')).toBeUndefined();
+    expect(wireAuthorId('p_0123456789abcdef0123456789abcdef.0123456789abcdef0123')).toBeUndefined();
+    expect(wireAuthorId('agent:bad id')).toBeUndefined();
+    expect(wireAuthorId('p_0123456789abcdef0123456789abcdef')).toBe(
+      'p_0123456789abcdef0123456789abcdef',
+    );
+    expect(wireAuthorId('agent:claude:builder')).toBe('agent:claude:builder');
   });
 });
