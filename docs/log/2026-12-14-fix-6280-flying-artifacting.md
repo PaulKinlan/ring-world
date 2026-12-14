@@ -21,8 +21,12 @@
    - Changed culled/degenerate clip position from `vec4(0.0, 0.0, -1.0, 1.0)` (NDC screen center) to offscreen `vec4(2.0, 2.0, 2.0, 1.0)`.
    - Evaluated Mach ring near-plane clearance uniformly across all 4 quad vertices and clipped wingtip ribbon segments uniformly against `w = 0.15` (with lateral edge clamping) so trailing wake ribbons behind the camera never stretch spikes to screen center.
 
+## Scope note
+
+This PR addresses temporal reset jitter / `TELEPORT_RESET_M`, stale prev-frame Hi-Z on reset frames, `resolve.wgsl` low-quality / native-scale reset blur, and behind-camera slipstream quad collapse (`Refs #6280`). `WaterPass`/`CraftPass` reactive mask / motion vector writes and `FROXEL_TELEPORT_RESET_M` remain open on `#6280` for a separate follow-up PR.
+
 ## Verification
 
 - Updated regression tests in `packages/render/src/frame/hifi-targets.test.ts` and `packages/render/src/frame/nextgen-hooks.test.ts`.
-- Verified `max-loc` caps (`renderer.ts` unchanged at 1865 <= 1867).
-- Full `pnpm check` result recorded on the PR.
+- Verified `max-loc` caps (`renderer.ts` at 1866 <= 1867).
+- Verified uncached `@arcward/render` Chromium/Metal 3 hardware WebGPU browser suite + full `pnpm check` after merging latest `origin/main` (including `#6276` `resolve.wgsl`); exact-head SHA and suite counts recorded on PR #6290.
