@@ -6,12 +6,14 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledLazyPasses } from '../frame/passes.ts';
 import { discoverLazyPasses, PASS_METADATA } from '../frame/passes-lazy.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
-import createSurvivalCuesPass, {
+import {
+  createSurvivalCuesPass,
   flag,
   SURVIVAL_CUES_SHADER_WGSL,
   SurvivalCuesPass,
 } from './pass.ts';
 import {
+  type CpuSurvivalCueSample,
   clampCueUnit,
   evalSurvivalCueMask,
   isLinearTargetFormat,
@@ -26,6 +28,7 @@ import {
 import {
   buildCueValuesForLevel,
   createSurvivalCuesWorkbenchController,
+  mountSurvivalCuesWorkbench,
   parseSurvivalCuesWorkbenchQuery,
   SURVIVAL_CUES_WORKBENCH_LEVELS,
 } from './workbench.ts';
@@ -284,8 +287,8 @@ describe('packages/render/survival-cues pass & metadata', () => {
     const cornerSamples: number[] = [];
     for (const lvl of SURVIVAL_CUES_WORKBENCH_LEVELS) {
       const s = { cold: lvl, thirst: 0, air: 0, enabled: true, reducedMotion: true };
-      const center = evalSurvivalCueMask(0.5, 0.5, s);
-      const corner = evalSurvivalCueMask(0.03, 0.04, s);
+      const center: CpuSurvivalCueSample = evalSurvivalCueMask(0.5, 0.5, s);
+      const corner: CpuSurvivalCueSample = evalSurvivalCueMask(0.03, 0.04, s);
       expect(center.alpha).toBe(0);
       cornerSamples.push(corner.frostAlpha);
     }
@@ -366,6 +369,7 @@ describe('packages/render/survival-cues pass & metadata', () => {
     ctrl.applyCueLevel('combined', 0.75);
     expect(ctrl.snapshot().state.cold).toBe(0.75);
     expect(ctrl.snapshot().state.air).toBeCloseTo(0.6375, 4);
+    expect(typeof mountSurvivalCuesWorkbench).toBe('function');
     ctrl.setQuality('high');
     expect(ctrl.formatStats(0.042)).toContain('0.042 ms');
   });

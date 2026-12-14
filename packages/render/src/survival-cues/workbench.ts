@@ -22,7 +22,7 @@ import { createSkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
-import createSurvivalCuesPass, { type SurvivalCuesPass } from './pass.ts';
+import { createSurvivalCuesPass, type SurvivalCuesPass } from './pass.ts';
 import {
   clampCueUnit,
   SURVIVAL_CUES_FLAG,
@@ -33,16 +33,16 @@ import {
   type SurvivalCuesState,
 } from './types.ts';
 
-export type SurvivalCuesCueKind = 'cold' | 'thirst' | 'air' | 'combined';
+type SurvivalCuesCueKind = 'cold' | 'thirst' | 'air' | 'combined';
 
-export interface SurvivalCuesWorkbenchQuery {
+interface SurvivalCuesWorkbenchQuery {
   readonly cue: SurvivalCuesCueKind;
   readonly level: number;
   readonly state: SurvivalCuesInput;
   readonly quality: Quality;
 }
 
-export interface SurvivalCuesWorkbenchOptions {
+interface SurvivalCuesWorkbenchOptions {
   readonly ring?: RingSpec;
   readonly quality?: Quality;
   readonly initialCue?: SurvivalCuesCueKind;
@@ -50,7 +50,7 @@ export interface SurvivalCuesWorkbenchOptions {
   readonly initialState?: SurvivalCuesInput;
 }
 
-export interface SurvivalCuesWorkbenchSnapshot {
+interface SurvivalCuesWorkbenchSnapshot {
   readonly cue: SurvivalCuesCueKind;
   readonly level: number;
   readonly quality: Quality;
@@ -115,7 +115,7 @@ export function parseSurvivalCuesWorkbenchQuery(search: string): SurvivalCuesWor
   };
 }
 
-export interface SurvivalCuesWorkbenchController {
+interface SurvivalCuesWorkbenchController {
   snapshot(): SurvivalCuesWorkbenchSnapshot;
   applyCueLevel(cue: SurvivalCuesCueKind, level: number): SurvivalCuesWorkbenchSnapshot;
   setState(patch: SurvivalCuesInput): SurvivalCuesWorkbenchSnapshot;
@@ -208,7 +208,7 @@ export function createSurvivalCuesWorkbenchController(
   };
 }
 
-export interface SurvivalCuesWorkbenchMountOptions extends SurvivalCuesWorkbenchOptions {
+interface SurvivalCuesWorkbenchMountOptions extends SurvivalCuesWorkbenchOptions {
   readonly canvas: HTMLCanvasElement;
   readonly statsEl?: HTMLElement | null;
   readonly controls?: {
@@ -224,7 +224,7 @@ export interface SurvivalCuesWorkbenchMountOptions extends SurvivalCuesWorkbench
   readonly autoPlay?: boolean;
 }
 
-export interface SurvivalCuesWorkbenchMountHandle {
+interface SurvivalCuesWorkbenchMountHandle {
   readonly controller: SurvivalCuesWorkbenchController;
   readonly renderer: Renderer;
   readonly pass: SurvivalCuesPass;
@@ -314,8 +314,7 @@ export async function mountSurvivalCuesWorkbench(
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
     if (opts.statsEl) {
-      const gpuPass = renderer.stats.hist?.[SURVIVAL_CUES_PASS_NAME]?.p50 ?? null;
-      opts.statsEl.textContent = controller.formatStats(gpuPass);
+      opts.statsEl.textContent = controller.formatStats(renderer.stats.lastCpuMs);
     }
   };
 

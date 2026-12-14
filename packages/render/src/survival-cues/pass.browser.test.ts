@@ -11,12 +11,14 @@ import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { tierForAdapter } from '../testing/software-adapter.ts';
-import createSurvivalCuesPass, { flag, type SurvivalCuesPass } from './pass.ts';
+import { createSurvivalCuesPass, flag, type SurvivalCuesPass } from './pass.ts';
 import {
   SURVIVAL_CUES_HERO_BUDGET_MS,
   SURVIVAL_CUES_LAPTOP_BUDGET_MS,
   SURVIVAL_CUES_PASS_ORDER,
+  SURVIVAL_CUES_WORKBENCH_LEVELS,
 } from './types.ts';
+import { mountSurvivalCuesWorkbench } from './workbench.ts';
 
 function solidNeutralBackdrop(): RenderPass {
   let pipeline: GPURenderPipeline | null = null;
@@ -194,6 +196,34 @@ describe('SurvivalCuesPass WebGPU browser integration (#5964)', () => {
     }
   });
 
+  it('mounts workbench controller and steps every cue across four active levels plus off cleanly', async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 100;
+    document.body.appendChild(canvas);
+    const handle = await mountSurvivalCuesWorkbench({
+      canvas,
+      quality: 'low',
+      autoPlay: false,
+      initialCue: 'cold',
+      initialLevel: 0.25,
+    });
+    try {
+      expect(handle.ready).toBe(true);
+      expect(handle.fatal).toBe('');
+      for (const cue of ['cold', 'thirst', 'air'] as const) {
+        for (const level of SURVIVAL_CUES_WORKBENCH_LEVELS) {
+          handle.controller.applyCueLevel(cue, level);
+          handle.stepFrames(1);
+          expect(handle.pass.stats.lastDrawn).toBe(level > 0);
+        }
+      }
+    } finally {
+      handle.destroy();
+      canvas.remove();
+    }
+  });
+
   it('meets <= 0.15 ms laptop and <= 0.25 ms hero GPU budgets on hardware WebGPU', async () => {
     const adapter = await navigator.gpu?.requestAdapter();
     expect(adapter).toBeTruthy();
@@ -342,7 +372,7 @@ describe('SurvivalCuesPass WebGPU browser integration (#5964)', () => {
               if (dtNs > 0) samplesMs.push(dtNs / 1e6);
             }
           }
-          if (!tierInfo.isSoftware && samplesMs.length > 0) {
+          if (!tierInfo.software && samplesMs.length > 0) {
             samplesMs.sort((a, b) => a - b);
             const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] as number;
             console.log(

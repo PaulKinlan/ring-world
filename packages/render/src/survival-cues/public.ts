@@ -6,6 +6,7 @@ export {
   SurvivalCuesPass,
 } from './pass.ts';
 export {
+  type CpuSurvivalCueSample,
   clampCueUnit,
   DEFAULT_SURVIVAL_CUES_STATE,
   evalSurvivalCueMask,
