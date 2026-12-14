@@ -416,6 +416,11 @@ describe('M1.5 pass order and frame hooks', () => {
     );
     resolveInternalSize(1280, 720, 'laptop', bottom, 16.67, 8192, out);
     expect([...out]).toEqual([Math.round(1280 * 0.6), Math.round(720 * 0.6)]);
+    // Low-res software visual regression (320x180) and smoke (320x200) captures stay unlifted (#6312).
+    resolveInternalSize(320, 180, 'laptop', top, 16.67, 8192, out);
+    expect([...out]).toEqual([240, 135]);
+    resolveInternalSize(320, 180, 'laptop', bottom, 16.67, 8192, out);
+    expect([...out]).toEqual([192, 108]);
   });
 
   it('applies jitter to viewProj while keeping prevViewProj unjittered with folded float64 motion', () => {
