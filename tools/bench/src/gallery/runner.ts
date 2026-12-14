@@ -13,7 +13,7 @@ import {
 import { formatAdapter, isSoftwareAdapter } from '../compare.ts';
 import { REPO_ROOT } from '../discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../runner.ts';
-import { startBenchServer } from '../server.ts';
+import { startPrebundledBenchServer } from '../server.ts';
 import type { BenchScene } from '../types.ts';
 import {
   evaluateGalleryCapture,
@@ -119,7 +119,7 @@ async function withPlaywrightCapturer(
 ): Promise<void> {
   const { chromium } = await import('playwright');
   const launch = visualLaunchSettings(mode);
-  const server = await startBenchServer(repoRoot);
+  const server = await startPrebundledBenchServer(repoRoot, { tempPrefix: 'arcward-gallery-' });
   const headless = mode === 'hardware' ? process.platform === 'darwin' : true;
   const browser = await chromium.launch(browserLaunchOptions(headless, launch.args));
   const firstFrameTimeoutMs = resolveVisualFirstFrameTimeoutMs(mode);
@@ -129,18 +129,18 @@ async function withPlaywrightCapturer(
       viewport: { width: firstEntryViewport.width, height: firstEntryViewport.height },
       deviceScaleFactor: 1,
     });
-    const page = await context.newPage();
 
     const capture: GalleryFrameCapturer = async (entry) => {
-      await page.setViewportSize({
-        width: entry.viewport.width,
-        height: entry.viewport.height,
-      });
+      const page = await context.newPage();
       const started = performance.now();
       const pageErrors: string[] = [];
       const onErr = (err: Error) => pageErrors.push(err.message);
       page.on('pageerror', onErr);
       try {
+        await page.setViewportSize({
+          width: entry.viewport.width,
+          height: entry.viewport.height,
+        });
         const scene = toBenchSceneStub(entry);
         const targetUrl = buildShotUrl(
           server.url,
@@ -182,6 +182,7 @@ async function withPlaywrightCapturer(
         };
       } finally {
         page.off('pageerror', onErr);
+        await page.close().catch(() => {});
       }
     };
 

@@ -40,8 +40,16 @@ node tools/bench/src/gallery/cli.ts --id starwell-rift-cave-mouth --mode hardwar
 node tools/bench/src/gallery/cli.ts --id amber-hollow-great-arch --mode hardware --update --reason "Reviewed sky scatter update"
 ```
 
-## Off-GPU Verification
+## Verification
 
 - `node tools/bench/src/gallery/cli.ts --check`: `valid=true`, `entries=24`, `distinctWorlds=24`, `preservedRefs=7`, `9/9` coverage axes `PASS`.
-- `pnpm --filter @arcward/tool-bench lint`, `typecheck`, `test:node` (`24/24` files, `152/152` tests, incl. `src/gallery/gallery.test.ts`).
-- Pending final commit & `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` receipt for Part-1 audit (`[chromium-slot]` full Metal 3 `pnpm check --strict` + pilot Metal 3 capture queued after Part-1 PASS).
+- `pnpm --filter @arcward/tool-bench lint`, `typecheck`, `test:node` (`24/24` files, `152/152` tests, incl. `src/gallery/gallery.test.ts` `10/10` tests).
+- **Stage 2 Live Apple Metal 3 Hardware Pilot (`apple · metal-3`, `isSoftwareAdapter=false`, artifacts under gitignored `.logs/bench/gallery/hardware/`):**
+  - Switched `withPlaywrightCapturer` (`runner.ts`) from Vite dev `startBenchServer` to `startPrebundledBenchServer` with a fresh `context.newPage()` per capture after observing an initial Vite dev-mode `Failed to fetch dynamically imported module` failure on multi-view replay (`silver-spindle-closed-cyl`).
+  - Baseline capture (`--subset pilot --mode hardware --update --reason "..."`): `passed=3, failed=0, missing=0, skipped=21`.
+  - Replay compare (`--subset pilot --mode hardware`): `passed=3, failed=0, missing=0, skipped=21` in `11.5 s`:
+    - `amber-hollow-great-arch` (`amber-hollow`, `great`): `pass`, `diff=0.01%`, first frame `148 ms`.
+    - `silver-spindle-closed-cyl` (`silver-spindle`, `closedCylinder`): `pass`, `diff=0.00%`, first frame `117 ms`.
+    - `starwell-rift-cave-mouth` (`starwell-rift`, `great`, `terrainVersion=2`): `pass`, `diff=1.34%`, first frame `142 ms`.
+  - Single-ID compare (`--id starwell-rift-cave-mouth --mode hardware`): `passed=1, failed=0, missing=0, skipped=23` in `5.7 s` (first frame `140 ms`).
+- Final exact-head strict receipt (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`) recorded on PR `#6019`.
