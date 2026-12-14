@@ -66,12 +66,13 @@ const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|pn
 const SW_PATH = '/sw.js';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const PUBLIC_FEED_CACHE_CONTROL = 'public, max-age=300';
-const PUBLIC_HTML_PAGES = new Map<string, string>([
-  ['/changelog', '/changelog/index.html'],
-  ['/changelog/', '/changelog/index.html'],
-  ['/benchmarks', '/benchmarks/index.html'],
-  ['/benchmarks/', '/benchmarks/index.html'],
-]);
+// Each page answers with and without a trailing slash; /legal/* is #5899.
+const PUBLIC_HTML_PAGES = new Map<string, string>(
+  ['/changelog', '/benchmarks', '/legal/privacy', '/legal/terms'].flatMap((p) => [
+    [p, `${p}/index.html`],
+    [`${p}/`, `${p}/index.html`],
+  ]),
+);
 const PUBLIC_STATIC_DATA = new Map<string, string>([
   ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
   ['/changelog.json', 'application/json; charset=utf-8'],
@@ -514,7 +515,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (HASHED_VITE_ASSET_RE.test(pathname)) return handleHashedViteAsset(request, pathname, env);
   // Service Worker script always revalidates so deploys propagate immediately.
   if (pathname === SW_PATH) return handleServiceWorkerAsset(request, env);
-  // Public standalone pages (`/changelog`, `/benchmarks`) and feeds (`/changelog.xml`, `/changelog.json`, `/benchmarks/data.json`, #5630).
+  // Public standalone pages (`/changelog`, `/benchmarks`, `/legal/privacy`, `/legal/terms`) and feeds (`/changelog.xml`, `/changelog.json`, `/benchmarks/data.json`, #5630).
   const publicHtmlTarget = PUBLIC_HTML_PAGES.get(pathname);
   if (publicHtmlTarget) return handlePublicHtmlPage(request, publicHtmlTarget, env);
   const publicDataCt = PUBLIC_STATIC_DATA.get(pathname);

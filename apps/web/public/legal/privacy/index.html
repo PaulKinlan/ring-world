@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arcward privacy</title>
+    <meta name="description" content="What Arcward collects, what it keeps in your browser, and how to turn telemetry off." />
+    <link rel="stylesheet" href="/legal/legal.css" />
+  </head>
+  <body>
+    <main>
+      <p><a href="/">Back to Arcward</a></p>
+      <h1>Privacy</h1>
+      <p class="updated">Draft, last changed 13 December 2026.</p>
+
+      <p>
+        Arcward is a game you play in your browser. It is run by
+        Paul Kinlan. This page says what the game
+        sends to us, what it keeps in your own browser, and what shared worlds store. The
+        game's code is public, so you can check every word of it in the
+        <a href="https://github.com/PaulKinlan/ring-world">source repository</a>.
+      </p>
+
+      <h2>The short version</h2>
+      <ul>
+        <li>We collect performance and error reports so the game runs faster and crashes less.</li>
+        <li>Those automatic reports never include your name, email address, location or anything you type.</li>
+        <li>Text, recordings and pictures reach us only when you choose to share them in a shared world.</li>
+        <li>You can turn reporting off at any time, and Global Privacy Control turns it off for you.</li>
+        <li>Your worlds and progress stay in your browser unless you play in a shared world.</li>
+        <li>We don't sell data, show adverts, or use third-party trackers.</li>
+      </ul>
+
+      <h2>What the game reports</h2>
+      <p>
+        Unless you turn it off, the game sends us these reports. We call them telemetry.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>What</th><th>Example</th><th>Why</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Performance</td><td>How long frames take to draw</td><td>Keep the game smooth on real hardware</td></tr>
+            <tr><td>Errors and crashes</td><td>A stack trace, a graphics error, a browser crash report</td><td>Find and fix bugs</td></tr>
+            <tr><td>Device class</td><td>GPU make and tier, number of CPU cores, browser version</td><td>Group results by hardware</td></tr>
+            <tr><td>World link</td><td>The ring, place and time you were at, as a shareable link</td><td>Open the exact spot where a problem happened</td></tr>
+            <tr><td>Gameplay events</td><td>Time to first discovery</td><td>Tune the game</td></tr>
+            <tr><td>Session id</td><td>A random number made fresh for each visit</td><td>Group the reports from one visit</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        A world link includes the ring's name exactly as it was typed. If you name a ring
+        after yourself, that name can appear in a report. Everything else that could
+        identify you is removed before a report is stored: email addresses, extra web
+        address parameters and long free text are filtered out of error messages.
+      </p>
+      <p>
+        <strong>Telemetry never includes</strong> names, email addresses, accounts, precise
+        location, anything you type, screenshots, recordings of your input, or replays of
+        your session. Things you choose to publish in a shared world are a separate case,
+        described below.
+      </p>
+      <p>
+        Our server sees your IP address when your browser connects, as every web server
+        does. We don't store it in telemetry, and we don't use it to work out where you
+        are. Some limits on how often a browser can write to shared worlds count requests
+        per IP address for a short time to stop abuse.
+      </p>
+
+      <h2>Turning reporting off</h2>
+      <ul>
+        <li>
+          Open <strong>Options</strong> and set <strong>Diagnostics Telemetry</strong> to
+          Off. The game stops sending reports straight away.
+        </li>
+        <li>
+          Turning it off also sets a small first-party cookie,
+          <code>arcward_telemetry=off</code>, so our server stops asking your browser to
+          send its own crash reports to us.
+        </li>
+        <li>
+          If your browser sends <a href="https://globalprivacycontrol.org/">Global Privacy
+          Control</a>, we treat that as Off without you doing anything.
+        </li>
+      </ul>
+
+      <h2>What stays in your browser</h2>
+      <p>
+        The game keeps your worlds, progress and settings in your own browser (local
+        storage, IndexedDB, the private file system and the cache). This data does not
+        leave your device unless you save a world file yourself or play in a shared world.
+        Clearing the site's data in your browser deletes all of it.
+      </p>
+      <p>The full list, generated from the game's code:</p>
+      <!-- save-specs:start (generated from apps/web/src/save-registry/stores.ts; do not edit by hand) -->
+      <h3>What you changed in a ring</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>What</th><th>Where</th></tr></thead>
+          <tbody>
+            <tr><td>Holes and tunnels dug, per ring</td><td>IndexedDB, private files</td></tr>
+            <tr><td>Structures built, per ring</td><td>local storage</td></tr>
+            <tr><td>Signal cairns placed, with their notes, per ring</td><td>IndexedDB, private files</td></tr>
+            <tr><td>Trail marks left on the ground, per ring</td><td>IndexedDB, private files</td></tr>
+            <tr><td>Echo stones placed, per ring</td><td>IndexedDB, private files</td></tr>
+            <tr><td>Artifacts found and moved, per ring</td><td>IndexedDB, private files</td></tr>
+            <tr><td>Gear carried, beacons deployed and transit repaired, per ring</td><td>local storage, private files</td></tr>
+            <tr><td>Signal fires lit and when each burns out, per ring</td><td>local storage</td></tr>
+            <tr><td>Seeds carried and groves planted, per ring</td><td>local storage</td></tr>
+            <tr><td>Single-player ring fault repair progress and completions, per ring</td><td>local storage</td></tr>
+            <tr><td>Pump-basin landscape repair progress and water fill state, per ring</td><td>local storage</td></tr>
+            <tr><td>Isolated survival save per ring and player (needs, pack, camps, dropped pack, ladder)</td><td>local storage</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>What you found or achieved</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>What</th><th>Where</th></tr></thead>
+          <tbody>
+            <tr><td>The survey atlas: what has been explored, per ring</td><td>IndexedDB</td></tr>
+            <tr><td>Field journal entries, per ring</td><td>IndexedDB, private files</td></tr>
+            <tr><td>Distance walked and journey milestones</td><td>local storage</td></tr>
+            <tr><td>Vista hunts solved, per ring</td><td>local storage</td></tr>
+            <tr><td>Saved photo viewpoints and before images for Then and Now comparison (up to 12 per ring; delete individually in Photo Mode or via clear browser data)</td><td>local storage</td></tr>
+            <tr><td>Photos that have a field note (where and when, not the words)</td><td>local storage</td></tr>
+            <tr><td>Discovered Signature World Experiences and shareable coordinates, per ring</td><td>local storage</td></tr>
+            <tr><td>Expedition goals reached, per ring</td><td>local storage</td></tr>
+            <tr><td>Field guide entries discovered</td><td>local storage</td></tr>
+            <tr><td>Creatures sighted</td><td>local storage</td></tr>
+            <tr><td>Landmarks discovered, per ring</td><td>local storage</td></tr>
+            <tr><td>Inscriptions studied and decoded, per ring</td><td>local storage</td></tr>
+            <tr><td>The lap of the ring under way and the laps completed, per ring</td><td>local storage</td></tr>
+            <tr><td>The migration journey being followed and the journeys followed before, per ring</td><td>local storage</td></tr>
+            <tr><td>Rings and star systems discovered</td><td>local storage</td></tr>
+            <tr><td>Survival pack contents, per ring</td><td>local storage</td></tr>
+            <tr><td>Survival progression, per ring</td><td>local storage</td></tr>
+            <tr><td>Places bookmarked on the ring map</td><td>local storage</td></tr>
+            <tr><td>Fast travel bookmarks, per ring</td><td>local storage</td></tr>
+            <tr><td>Pins dropped, per ring</td><td>local storage</td></tr>
+            <tr><td>Places watched for upcoming events, per ring</td><td>local storage</td></tr>
+            <tr><td>That this browser has opened a ring before (only the first arrival opens on first light)</td><td>local storage</td></tr>
+            <tr><td>Saved vistas</td><td>local storage</td></tr>
+            <tr><td>Best times on flight trial courses</td><td>local storage</td></tr>
+            <tr><td>Best-run ghost recordings, per ring</td><td>local storage</td></tr>
+            <tr><td>Best boost gate times, per ring</td><td>local storage</td></tr>
+            <tr><td>Rim scanner records</td><td>local storage</td></tr>
+            <tr><td>Spin horizon records</td><td>local storage</td></tr>
+            <tr><td>Boost router records</td><td>local storage</td></tr>
+            <tr><td>Postcard thumbnails taken on daily rings, per day</td><td>IndexedDB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>How you like the game</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>What</th><th>Where</th></tr></thead>
+          <tbody>
+            <tr><td>Survival HUD preferences and one-time hints seen</td><td>local storage</td></tr>
+            <tr><td>Options: controls, look and feature choices</td><td>local storage</td></tr>
+            <tr><td>Accessibility settings</td><td>local storage</td></tr>
+            <tr><td>HDR sky: Auto or Off, and strength</td><td>local storage</td></tr>
+            <tr><td>UI language preference (auto or explicit locale)</td><td>local storage</td></tr>
+            <tr><td>Reported things hidden locally</td><td>local storage</td></tr>
+            <tr><td>Sound muted or on</td><td>local storage</td></tr>
+            <tr><td>Sound captions on or off</td><td>local storage</td></tr>
+            <tr><td>Flight stick axis choices and inverts, by stick model</td><td>local storage</td></tr>
+            <tr><td>Sound mixer levels</td><td>local storage</td></tr>
+            <tr><td>Ambient sound mixer levels</td><td>local storage</td></tr>
+            <tr><td>Radio frequency last tuned</td><td>local storage</td></tr>
+            <tr><td>Arch lens preferences</td><td>local storage</td></tr>
+            <tr><td>Sky arch beacon preferences</td><td>local storage</td></tr>
+            <tr><td>Echo stones play by themselves or when asked</td><td>local storage</td></tr>
+            <tr><td>Control hints already dismissed</td><td>local storage</td></tr>
+            <tr><td>How often the click-to-look hints have been shown</td><td>local storage</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Facts about this device</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>What</th><th>Where</th></tr></thead>
+          <tbody>
+            <tr><td>Expedition traces on this device: publishes waiting to be retried, traces you hid, and the trace you are following</td><td>local storage</td></tr>
+            <tr><td>Notification choices: kinds, quiet hours, and the ids of alerts the server holds</td><td>local storage</td></tr>
+            <tr><td>Graphics level chosen or stepped down to on this machine</td><td>local storage</td></tr>
+            <tr><td>Answer to the lighter graphics offer on this machine</td><td>local storage</td></tr>
+            <tr><td>That the telemetry notice was read in this browser</td><td>local storage</td></tr>
+            <tr><td>Where to resume after a closed or discarded tab</td><td>local storage, session storage</td></tr>
+            <tr><td>Markers that spot a tab that died without closing</td><td>local storage</td></tr>
+            <tr><td>Which saved records were loaded from someone else’s world file</td><td>local storage</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Things that can be rebuilt</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>What</th><th>Where</th></tr></thead>
+          <tbody>
+            <tr><td>Generated terrain tiles</td><td>private files</td></tr>
+            <tr><td>Generated tile pack files</td><td>private files</td></tr>
+            <tr><td>Game files kept for fast and offline starts</td><td>cache</td></tr>
+            <tr><td>Bookkeeping for the asset cache</td><td>local storage</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>This tab only</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>What</th><th>Where</th></tr></thead>
+          <tbody>
+            <tr><td>Marks a ring change made from the ring picker</td><td>session storage</td></tr>
+            <tr><td>Marks a ring tour in progress</td><td>session storage</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!-- save-specs:end -->
+
+      <h2>Shared worlds</h2>
+      <p>
+        Some rings have a shared world that everyone can visit and change. When you play
+        in one, or use a feature that shares something with other players, our server
+        stores:
+      </p>
+      <ul>
+        <li>
+          <strong>An anonymous player id.</strong> A random id in a signed cookie,
+          <code>arcward_id</code>, that lasts a year. It lets the server know that two
+          changes came from the same browser. It is not linked to your name or email.
+        </li>
+        <li>
+          <strong>What you change.</strong> Digging, building, markers, signal fires,
+          repairs, survey results and postcards you choose to share, with your anonymous id
+          and the time. Other players can see these.
+        </li>
+        <li>
+          <strong>Anything you choose to record or write for others</strong>, such as an
+          echo stone recording, a note on a marker or cairn, or a postcard. When you publish
+          one, the game sends us exactly what you wrote, recorded or took, with your
+          anonymous id, the place and the time. Anyone who visits that ring's shared world
+          can see or hear it. It stays until the shared world is reset or it is removed by
+          moderation. Nothing you type is sent unless you publish it.
+        </li>
+        <li>
+          <strong>Reports.</strong> If you report something another player made, we store
+          the report with your anonymous id so we can act on it and stop abuse.
+        </li>
+        <li>
+          <strong>Notifications you ask for.</strong> If you turn on reminders, we store
+          your browser's push address and the times you asked to be reminded.
+        </li>
+      </ul>
+
+      <h2>How long we keep things</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Data</th><th>Kept</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Telemetry reports</td><td>Deleted within an hour of turning 30 days old. A recurring error is kept for 30 days after it last happened.</td></tr>
+            <tr><td>Totals worked out from reports (no session ids)</td><td>As long as they are useful</td></tr>
+            <tr><td>Changes, notes, recordings and postcards in shared worlds</td><td>Until the shared world is reset, or until removed by moderation</td></tr>
+            <tr><td>Signal fires</td><td>Until they burn out</td></tr>
+            <tr><td>Reports about other players' content</td><td>As long as needed to deal with them</td></tr>
+            <tr><td>Notification requests</td><td>Until you turn notifications off or the reminder has been sent</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Who can see the data</h2>
+      <p>
+        Only the people who run the game can see telemetry and server records, even though
+        the code is public. The game runs on Cloudflare, which processes requests and
+        stores the data for us.
+      </p>
+
+      <h2>Your choices</h2>
+      <p>
+        You can turn telemetry off, clear the site's data in your browser, or ask us to
+        delete what a shared world holds for your anonymous id. To ask, or for any question
+        about this page, contact <a href="mailto:paul@arcward.app">paul@arcward.app</a>. Tell
+        us the ring and roughly when you played, because we can't look you up by name.
+      </p>
+
+      <h2>Changes</h2>
+      <p>
+        If this page changes, the date at the top changes and the full history is in the
+        source repository.
+      </p>
+
+      <nav class="legal" aria-label="Legal pages">
+        <a href="/legal/terms">Terms of use</a> · <a href="/">Back to Arcward</a>
+      </nav>
+    </main>
+  </body>
+</html>

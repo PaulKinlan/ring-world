@@ -215,4 +215,17 @@ describe("M3 Hydrology 26/26 curated profiles & O'Neill Option B (3L+3W) dry gla
     expect(isWaterPosInOneillOptionBWindow(optB, [] as never)).toBe(true);
     expect(() => createWater([] as never)).toThrow(RangeError);
   });
+
+  it('serves a curated topopolis-v1 hydrology profile distinct from oneill-habitat-v1', () => {
+    expect(hasCuratedHydrologyProfile('topopolis-v1')).toBe(true);
+    const topo = resolveGeneratorHydrologyProfile('topopolis-v1');
+    const oneill = resolveGeneratorHydrologyProfile('oneill-habitat-v1');
+    expect(topo.generatorId).toBe('topopolis-v1');
+    expect(topo.regime).toBe('engineered-canal');
+    expect(topo.freshwaterScale).toBe(1.75);
+    expect(topo.cascadeScale).toBe(1.15);
+    expect(topo.coastalExposure).toBe(0.35);
+    expect(topo.summary.length).toBeGreaterThan(16);
+    expect(topo).not.toEqual({ ...oneill, generatorId: 'topopolis-v1' });
+  });
 });

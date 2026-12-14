@@ -1,6 +1,6 @@
-// ?flags=shared-directory — Shared-Worlds Active Directory & 1-Click Join Modal.
+// ?flags=shared-directory (auto-enabled on /w/ by shared-worlds) — Shared-Worlds Active Directory & 1-Click Join Modal.
 // Cold-boot-diet safe: zero static value imports of heavy workspace packages; auto-discovered
-// by `#2328` Flag Hub and loads lazily only when `?flags=shared-directory` is enabled.
+// by `#2328` Flag Hub and loads lazily only when `/w/` opens (via `shared-worlds`) or `?flags=shared-directory` is enabled.
 import type { SharedDirectoryController } from '../shared-directory/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 

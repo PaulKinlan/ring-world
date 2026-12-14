@@ -328,7 +328,7 @@ export function createSurfaceLibrary(
   const streamScope: SurfaceStreamScope = options.streamScope ?? 'province';
   const alienSurfaces = options.alienSurfaces ?? true;
   let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province, { alienSurfaces });
-  const baseUrl = options.baseUrl ?? '/assets/surfaces/';
+  const baseUrl = options.baseUrl ?? `${import.meta.env.BASE_URL}assets/surfaces/`;
   const rawConcurrency = options.maxConcurrency;
   const maxConcurrency =
     rawConcurrency !== undefined && Number.isFinite(rawConcurrency)
