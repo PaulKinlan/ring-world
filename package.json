@@ -24,6 +24,7 @@
     "trace": "pnpm --filter @arcward/tool-trace run trace --",
     "new:package": "node tools/new-package/src/cli.ts",
     "golden:update": "node tools/check/src/pkg-run.ts golden:update",
+    "gen-release": "node tools/gen-release/src/cli.ts",
     "tasks": "node tools/check/src/tasks-cli.ts",
     "format": "biome format --write .",
     "lint": "biome check ."

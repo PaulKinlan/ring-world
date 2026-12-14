@@ -14,6 +14,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { jsonHeadersWithRingSpec } from '../shared-world/ring-spec-header.ts';
 import {
   EchoRegionCache,
   type EchoStoneAuthorKind,
@@ -53,7 +54,7 @@ export const ECHO_STONE_MAX_TRANSCRIPT_LEN = 280;
 export const ECHO_STONE_MAX_REASON_LEN = 120;
 
 /** Default region polling interval on `/w/` shared worlds, ms. */
-export const ECHO_STONE_DEFAULT_POLL_MS = 10_000;
+export const ECHO_STONE_DEFAULT_POLL_MS = 60_000;
 
 /** Upper bound for polling interval, ms. */
 export const ECHO_STONE_MAX_POLL_MS = 3_600_000;
@@ -176,6 +177,7 @@ export type PollRegionEchoStonesResult =
       readonly status: number;
       readonly rs: number;
       readonly ru: number;
+      readonly retryAfter?: string | null;
       readonly code: string;
       readonly error: string;
     };
@@ -217,6 +219,7 @@ export interface SharedEchoStonesStatus {
 export interface SharedEchoStonesClientOptions {
   readonly origin?: string;
   readonly ringKey?: string;
+  readonly ringSpecHeader?: string; // proves ringKey to the collector (#5901)
   readonly circumferenceM?: number;
   readonly authorId?: string;
   /** True on `/w/<ring>` shared worlds; false enforces strict `/r/` zero-network silence. */
@@ -242,6 +245,7 @@ export interface SharedEchoStonesClient {
   start(): void;
   stop(): void;
   setRing(ringKey: string, circumferenceM: number, sharedMode?: boolean): void;
+  setRingSpecHeader?(header: string): void;
   setPosition(pos: Readonly<RingPos> | null | undefined): EchoStoneRegionCoord | null;
   setHideAgents(hide: boolean): void;
   getHideAgents(): boolean;
@@ -296,11 +300,7 @@ export function isSharedWorldPathname(pathname: string | null | undefined): bool
   return pathname === '/w' || pathname.startsWith('/w/');
 }
 
-/**
- * Detects whether the active app session is on a `/w/` shared world.
- * Prefers explicit `app.route?.kind === 'shared'` when present, otherwise checks `pathname`
- * strictly via `isSharedWorldPathname`. Returns `false` on `/r/` untouched worlds and bare `/`.
- */
+/** True on a `/w/` shared world: `app.route.kind === 'shared'`, else `isSharedWorldPathname`. */
 export function detectSharedEchoWorld(
   app: { readonly route?: { readonly kind?: string } | null } | null | undefined,
   explicitPathname?: string,
@@ -430,10 +430,7 @@ function parseUnitNormal3(raw: unknown): UnitNormal3 | null {
   return [normZero(x / len), normZero(y / len), normZero(z / len)];
 }
 
-/**
- * Computes canonical Level-5 (`2,048 m`) wrap-safe region coordinates `(rs, ru)` for `pos`,
- * matching `apps/collector/src/echo-stones/validate.ts:regionForEchoPos`.
- */
+/** Wrap-safe 2,048 m region `(rs, ru)` for `pos`, as the collector's `regionForEchoPos`. */
 export function regionForEchoPos(
   pos: Readonly<RingPos>,
   circumferenceM: number,
@@ -453,10 +450,7 @@ export function regionForEchoPos(
   return { rs, ru };
 }
 
-/**
- * Returns the primary Level-5 `2,048 m` region plus any border-adjacent wrapped regions when
- * `pos` lies within `borderMarginM` of a region seam (so stones across a seam remain audible).
- */
+/** The region of `pos` plus any neighbour within `borderMarginM` of a seam (stones stay audible). */
 export function regionsNearEchoPos(
   pos: Readonly<RingPos>,
   circumferenceM: number,
@@ -764,10 +758,7 @@ function regionKey(rs: number, ru: number): string {
   return `${rs},${ru}`;
 }
 
-/**
- * Creates the M4 shared-world Echo-Stones HTTP sync client (`/_/w/:ringKey/echo-stones`).
- * Enforces strict zero-network silence whenever `sharedMode === false` (`/r/` or bare `/`).
- */
+/** Shared echo stones sync client (`/_/w/:ringKey/echo-stones`); silent unless `sharedMode`. */
 export function createSharedEchoStonesClient(
   opts: SharedEchoStonesClientOptions = {},
 ): SharedEchoStonesClient {
@@ -802,6 +793,7 @@ export function createSharedEchoStonesClient(
   const authorId = parseAuthorId(safeOpts.authorId) ?? DEFAULT_ECHO_AUTHOR_ID;
 
   let ringKey = typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
+  let ringSpecHeader = typeof safeOpts.ringSpecHeader === 'string' ? safeOpts.ringSpecHeader : '';
   let circumferenceM =
     typeof safeOpts.circumferenceM === 'number' &&
     Number.isFinite(safeOpts.circumferenceM) &&
@@ -816,7 +808,7 @@ export function createSharedEchoStonesClient(
   let ringGen = 0;
   let activeRegion: EchoStoneRegionCoord | null = null;
   let lastPos: RingPos | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let offRefresh: (() => void) | undefined;
 
   const cache = new EchoRegionCache();
   const { stones, cursors: regionCursors, removalCursors, recentlyRemoved } = cache;
@@ -853,10 +845,8 @@ export function createSharedEchoStonesClient(
   };
 
   const clearPollTimer = (): void => {
-    if (pollTimer !== null) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    offRefresh?.();
+    offRefresh = undefined;
   };
 
   const trackedFetch = async (
@@ -989,6 +979,7 @@ export function createSharedEchoStonesClient(
         status: res.status,
         rs: safeRs,
         ru: safeRu,
+        retryAfter: res.headers?.get?.('Retry-After'),
         code: err.code,
         error: err.error,
       };
@@ -1033,14 +1024,17 @@ export function createSharedEchoStonesClient(
     };
   };
 
-  const pollNow = async (): Promise<PollRegionEchoStonesResult[]> => {
-    if (!canNetwork() || polling) return [];
-    if (doc?.visibilityState === 'hidden') return [];
-    const targets = lastPos
+  const regions = () =>
+    lastPos
       ? regionsNearEchoPos(lastPos, circumferenceM, borderMarginM)
       : activeRegion
         ? [activeRegion]
         : [];
+
+  const pollNow = async (): Promise<PollRegionEchoStonesResult[]> => {
+    if (!canNetwork() || polling) return [];
+    if (doc?.visibilityState === 'hidden') return [];
+    const targets = regions();
     if (targets.length === 0) return [];
     polling = true;
     const results: PollRegionEchoStonesResult[] = [];
@@ -1055,17 +1049,25 @@ export function createSharedEchoStonesClient(
     return results;
   };
 
-  const schedulePolling = (): void => {
+  const schedulePolling = async (): Promise<void> => {
     clearPollTimer();
     if (!started || stopped || !sharedMode || pollIntervalMs <= 0) return;
-    pollTimer = setInterval(() => {
-      if (stopped || !sharedMode) {
-        clearPollTimer();
-        return;
-      }
-      if (doc?.visibilityState === 'hidden') return;
-      void pollNow();
-    }, pollIntervalMs);
+    // Echo is part of bare boot. Never load the shared-world chunk on /r/.
+    const generation = ringGen;
+    const { regionRefresh, readFailure } = await import('../shared-world/region-refresh.ts');
+    if (stopped || generation !== ringGen) return;
+    offRefresh = regionRefresh.register({
+      store: 'echo',
+      interval: pollIntervalMs,
+      ring: () => ringKey,
+      targets: regions,
+      pull: async ({ rs, ru }) => {
+        if (doc?.visibilityState === 'hidden' || !canNetwork()) return;
+        const page = await pollRegion(rs, ru);
+        if (!page.ok) return readFailure(page.status, page.retryAfter);
+        return { hasMore: page.stones.length >= defaultLimit && page.nextSeq > page.since };
+      },
+    });
   };
 
   const onVisibilityChange = (): void => {
@@ -1351,7 +1353,7 @@ export function createSharedEchoStonesClient(
 
     const outcome = await trackedFetch(baseEchoUrl(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: jsonHeadersWithRingSpec(ringSpecHeader),
       body: JSON.stringify(payload),
     });
     if ('error' in outcome) {
@@ -1533,7 +1535,7 @@ export function createSharedEchoStonesClient(
       } catch {
         // Ignore listener attachment errors in minimal hosts.
       }
-      schedulePolling();
+      void schedulePolling().catch((err) => obs.error(err, { kind: 'echo_stones.refresh' }));
       if (activeRegion !== null || lastPos !== null) {
         void pollNow();
       }
@@ -1558,6 +1560,9 @@ export function createSharedEchoStonesClient(
       }
     },
 
+    setRingSpecHeader(header: string): void {
+      ringSpecHeader = typeof header === 'string' ? header : '';
+    },
     setRing(nextRingKey: string, nextCircumferenceM: number, nextSharedMode?: boolean): void {
       if (stopped) return;
       const cleanKey = typeof nextRingKey === 'string' ? nextRingKey.trim().toLowerCase() : '';
@@ -1593,7 +1598,7 @@ export function createSharedEchoStonesClient(
         } catch {
           // Ignore duplicate or unsupported listeners.
         }
-        schedulePolling();
+        void schedulePolling().catch((err) => obs.error(err, { kind: 'echo_stones.refresh' }));
         if (activeRegion !== null) {
           void pollNow();
         }
