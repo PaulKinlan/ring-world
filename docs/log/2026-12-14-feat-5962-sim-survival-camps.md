@@ -27,9 +27,9 @@ Implemented M5 Survival Camps strictly inside `packages/sim/src/survival-camps/*
 
 ## Verification & Budget Measurements
 
-- **Unit & Budget Suite (`packages/sim/src/survival-camps/survival-camps.test.ts`):** `7/7` passed (`20 ms`).
+- **Unit & Budget Suite (`packages/sim/src/survival-camps/survival-camps.test.ts`):** `7/7` passed (`21 ms`).
 - **50-Camp Per-Tick Lookup Budget (`measureBudget`):**
-  - Raw best round: **`0.226 µs` (`0.000226 ms`)** per lookup across `50` camps on a Great Ring.
-  - Normalised: **`0.226 µs`** (`runnerFactor = 1.00`), well under the `< 0.02 ms` (`20 µs`) budget and `< 0.20 ms` Rule-9 ceiling.
-- **Lint (`pnpm biome check packages/sim/src/survival-camps packages/sim/src/index.ts`):** `0` errors, `0` warnings.
+  - Raw best round: **`0.262 µs` (`0.000262 ms`)** per lookup across `50` camps on a Great Ring.
+  - Normalised: **`0.262 µs`** (`runnerFactor = 1.00`), well under the `< 0.02 ms` (`20 µs`) budget and `< 0.20 ms` Rule-9 ceiling.
+- **Typecheck & Lint (`pnpm -r typecheck` + `pnpm biome check`):** `28/28` packages typechecked cleanly; `0` lint errors or warnings.
 - **Off-GPU Strict Suite (`--browser=none`):** *(pending commit + run on exact PR head)*.

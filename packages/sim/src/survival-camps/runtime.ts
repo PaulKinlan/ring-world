@@ -162,6 +162,7 @@ export function formatCampAddress(world: World, ring: RingSpec, pos: Readonly<Ri
     sector: sector.sector,
     x: sector.x,
     y: sector.y,
+    overrides: {},
     flags: world.flags.size > 0 ? [...world.flags] : [],
   });
 }

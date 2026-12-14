@@ -221,7 +221,7 @@ describe('survival-camps (#5962)', () => {
     expect(getCamp(w, 'camp-1')?.source).toBe('hearth');
 
     // O'Neill Option B cylinder glass window strip rejects camp placement
-    const baseCyl = cylinderPresets['oneill-6'] ?? makeRing('oneill-glass');
+    const baseCyl = cylinderPresets.bandedCylinder;
     const cylSpec: RingSpec = {
       ...ringSpecFromName('oneill-glass', baseCyl).spec,
       ends: 'caps',
@@ -402,7 +402,10 @@ describe('survival-camps (#5962)', () => {
     // Degenerate zero-day spec returns finite 0
     const zeroDaySpec: RingSpec = {
       ...makeRing('zero-day'),
-      light: { kind: 'artificial', artificial: { kind: 'uniform', dayLengthS: 0, phase: 0 } },
+      light: {
+        kind: 'artificial',
+        artificial: { kind: 'axis-line', dayLengthS: 0, phase: 0, condition: 1 },
+      },
     };
     expect(timeToDawnS(zeroDaySpec, 100, makePos(0, 0, 0))).toBe(0);
   });
