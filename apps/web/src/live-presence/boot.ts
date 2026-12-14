@@ -1,7 +1,7 @@
 // App-level controller & WCAG 2.2 AA M4 Shared Worlds `/w/` co-exploration pill + roster drawer
 // for `?flags=live-presence` (Multiplayer Phase-2 Live Presence: `RingPresenceDO` + Level-5
 // `RegionShardDO` + `ExplorerAvatarsPass` + seamless `/r/` <-> `/w/` toggle + Human/AI co-explorer
-// roster + 1-click `/w/` invite URL). Enforces `'stealth'` privacy default, `/r/` zero-network
+// roster + 1-click `/w/` invite URL). Remembers shared visibility choices, enforces `/r/` zero-network
 // silence, zero `innerHTML`, `#5106`-clean CSS, and collision-free `Alt+Shift+P` toggle.
 import type { RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
@@ -540,6 +540,19 @@ function readMoveMode(rawMode: unknown): PresenceMoveMode {
   return 'walk';
 }
 
+const VISIBILITY_KEY = 'arcward.live-visibility.v1';
+
+function savedVisibility(win: Window | null): LivePresenceVisibility | undefined {
+  try {
+    const value = win?.localStorage?.getItem(VISIBILITY_KEY);
+    if (value == null) return undefined;
+    return value === 'public' ? 'public' : 'stealth';
+  } catch {
+    // An unreadable preference may be a request to hide.
+    return 'stealth';
+  }
+}
+
 function safeCall(fn: (() => void) | null | undefined): void {
   if (!fn) return;
   try {
@@ -945,8 +958,7 @@ export function attachLivePresence(
       healthEl.title = health.title;
       if (healthEl.textContent !== health.text) healthEl.textContent = health.text;
     }
-    visBtn.textContent = st.visibility === 'public' ? 'Go Stealth' : 'Go Public';
-    visBtn.setAttribute('aria-pressed', st.visibility === 'public' ? 'true' : 'false');
+    visBtn.textContent = st.visibility === 'public' ? 'Hide me' : 'Go Public';
     visBtn.disabled = !st.sharedMode || st.unavailable;
     agentsBtn.textContent = st.hideAgents ? 'AI Hidden' : 'AI Visible';
     agentsBtn.setAttribute('aria-pressed', st.hideAgents ? 'false' : 'true');
@@ -971,6 +983,8 @@ export function attachLivePresence(
     ringKey: currentRingSlug,
     circumferenceM: currentCircumferenceM,
     sharedMode,
+    initialVisibility:
+      safeOpts.initialVisibility ?? (sharedMode ? savedVisibility(win) : undefined),
     readSample: readSampleFn,
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
       safeCall(() => safeOpts.onAvatarsChange?.(payload));
@@ -1006,9 +1020,10 @@ export function attachLivePresence(
   });
 
   const onVisClick = (): void => {
-    if (stopped) return;
-    const cur = client.status().visibility;
-    client.setVisibility(cur === 'public' ? 'stealth' : 'public');
+    if (stopped || !sharedMode) return;
+    const next = client.status().visibility === 'public' ? 'stealth' : 'public';
+    client.setVisibility(next);
+    safeCall(() => win?.localStorage.setItem(VISIBILITY_KEY, next));
   };
 
   const onAgentsClick = (): void => {

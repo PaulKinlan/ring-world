@@ -963,6 +963,20 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     solo.ctrl.stop();
   });
 
+  it('keeps unreadable or invalid preferences private and lets the pill work without storage', () => {
+    const blocked = (): never => {
+      throw new Error('storage blocked');
+    };
+    for (const getItem of [blocked, () => 'invalid']) {
+      const { ctrl, pill } = visit('/w/amber-hollow', { getItem, setItem: blocked });
+      expect(ctrl.status().visibility).toBe('stealth');
+      const button = pill.children.find((c) => c.getAttribute('data-role') === 'visibility-toggle');
+      for (const click of button?.listeners.get('click') ?? []) click();
+      expect(ctrl.status().visibility).toBe('public');
+      ctrl.stop();
+    }
+  });
+
   it('renders inline aria-live="polite" health readout inside the existing pill and cleans up visibility/online listeners on stop()', () => {
     const { ctrl, sockets, pill, docListeners, winListeners, advance } = visit('/w/amber-hollow');
     expect(pill.className).toBe('aw-live-presence');
