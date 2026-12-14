@@ -59,7 +59,7 @@ export const EVALUATED_PHENOMENA: readonly EvaluatedPhenomenon[] = [
     id: 'tides',
     supported: false,
     provider: 'none (static shoreline/terrain metadata only)',
-    reason: 'Ringworld gravity & artificial seas have no oscillating tidal water-level simulation.',
+    reason: 'Spin-gravity & artificial seas have no oscillating tidal water-level simulation.',
   },
   {
     id: 'planetary-spectacles',
