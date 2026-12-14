@@ -638,6 +638,12 @@ export function stepCapsule(
         remU = wishU * dtS;
         remH = 0;
       }
+      if (hasSpin && spin) {
+        // The deck supports the radial load, but the same local speed spans
+        // more hull arc at altitude, just as it does in free flight below.
+        const h = origin.h + state.localH;
+        remS *= spin.radiusM / Math.max(MIN_SPIN_AXIS_CLEARANCE_M, spin.radiusM - h);
+      }
     } else if (hasSpin && spin) {
       if (!jumped && !state.onSteepSlope && (wishS !== 0 || wishU !== 0)) {
         const airBlend = Math.min(1, 12 * dtS);

@@ -254,6 +254,24 @@ describe('rotating-frame spin gravity simulation', () => {
     expect(effectiveSpinGravityG(R, omega, 10, -omega * (R - 10))).toBeCloseTo(0, 12);
   });
 
+  it('keeps walking speed local when an elevated deck follows a smaller circle', () => {
+    const {
+      radiusM: R,
+      circumferenceM: C,
+      spinMps,
+    } = ringSpecFromName('deck', cylinderPresets.islandThree).spec;
+    const ground = createFlatGround(C, R / 2);
+    const foot = { ts0: 0, s: 10, u: 0, h: R / 2 };
+    const state = createCapsuleState(foot, C);
+    state.grounded = true;
+    stepCapsule(state, ground, C, 1, 4, 0, false, DT, undefined, undefined, {
+      radiusM: R,
+      omegaRadS: spinMps / R,
+    });
+    expect(state.velS).toBe(4);
+    expect(deltaPosS(foot, getFootPos(state, C), C)).toBeCloseTo(2 * 4 * DT, 10);
+  });
+
   it('drops local effectiveG linearly with altitude in both walk and fly modes', () => {
     const base = ringSpecFromName('spin-altitude', cylinderPresets.islandThree).spec;
     const systems = discoverSystems();
