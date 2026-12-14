@@ -7,8 +7,8 @@
 // - On `/w/<ring>`, provides a single-click "Back to solo" action returning to `/r/` at the exact spot.
 import { formatAddress, toSharedAddress, toUntouchedAddress } from '@arcward/address';
 import { parseFlags, type RingSpec, type WorldAddress } from '@arcward/core';
-import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { formatExplorerCountLabel, safeCanonicalRingKey } from '../shared-directory/explorers.ts';
 import {
   fetchSharedDirectory,
   hasBlockingModalDialog,
@@ -62,16 +62,16 @@ export const SHARED_WORLD_ENTRY_CSS = [
   '@media (max-width: 640px) { .aw-sw-entry { top: max(60px, calc(env(safe-area-inset-top, 0px) + 52px)); max-width: calc(100dvw - 24px); } body:has(.aw-oneill-pill:not([hidden])) .aw-sw-entry, body:has(.aw-first-light:not([hidden])) .aw-sw-entry { top: max(108px, calc(env(safe-area-inset-top, 0px) + 98px)); } .aw-sw-entry__pill, .aw-sw-entry__join, .aw-sw-entry__close { min-height: 36px; } }',
   '@media (max-height: 450px) { .aw-sw-entry { top: 52px; } .aw-sw-entry__card { max-height: calc(100dvh - 76px); } }',
   '@media (prefers-reduced-motion: reduce) { .aw-sw-entry__pill, .aw-sw-entry__join, .aw-sw-entry__close { transition: none; } }',
-  '@media (forced-colors: active) { .aw-sw-entry__pill, .aw-sw-entry__join, .aw-sw-entry__close, .aw-sw-entry__card { forced-color-adjust: auto; background: Canvas; background-color: Canvas; color: CanvasText; border-color: ButtonText; box-shadow: none; } .aw-sw-entry__pill, .aw-sw-entry__join, .aw-sw-entry__close { background: ButtonFace; background-color: ButtonFace; color: ButtonText; } .aw-sw-entry__count { forced-color-adjust: auto; background: Canvas; color: Highlight; border-color: Highlight; } .aw-sw-entry__pill:focus-visible, .aw-sw-entry__join:focus-visible, .aw-sw-entry__close:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; } }',
+  '@media (forced-colors: active) { .aw-sw-entry__card { forced-color-adjust: auto; background: Canvas; background-color: Canvas; color: CanvasText; border-color: CanvasText; box-shadow: none; } .aw-sw-entry__pill, .aw-sw-entry__pill:hover, .aw-sw-entry__pill:focus-visible, .aw-sw-entry__join, .aw-sw-entry__join:hover, .aw-sw-entry__join:focus-visible, .aw-sw-entry__close, .aw-sw-entry__close:hover, .aw-sw-entry__close:focus-visible { forced-color-adjust: auto; background: ButtonFace; background-color: ButtonFace; color: ButtonText; border-color: ButtonText; box-shadow: none; } .aw-sw-entry__count { forced-color-adjust: auto; background: Canvas; color: Highlight; border-color: Highlight; } .aw-sw-entry__pill:focus-visible, .aw-sw-entry__join:focus-visible, .aw-sw-entry__close:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; } }',
 ].join('\n');
 
-export interface SharedWorldSwitchInput {
+interface SharedWorldSwitchInput {
   readonly app: Pick<App, 'spec' | 'address' | 'readCurrentView' | 'readLiveView'>;
   readonly targetMode: 'shared' | 'solo';
   readonly search?: string | null;
 }
 
-export interface SharedWorldEntryOptions {
+interface SharedWorldEntryOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly pathname?: string;
@@ -80,7 +80,7 @@ export interface SharedWorldEntryOptions {
   readonly navigate?: (url: string) => void;
 }
 
-export interface SharedWorldEntryController {
+interface SharedWorldEntryController {
   readonly open: boolean;
   readonly sharedMode: boolean;
   readonly explorerCount: number;
@@ -227,14 +227,7 @@ export function findRingExplorerCount(
   ringSlug: string,
 ): number {
   if (!Array.isArray(entries) || entries.length === 0) return 0;
-  let canonical: string | null = null;
-  if (spec) {
-    try {
-      canonical = ringKey(spec).toLowerCase();
-    } catch {
-      canonical = null;
-    }
-  }
+  const canonical = safeCanonicalRingKey(spec);
   const canonicalSlug = canonical ? sanitizeRingSlug(canonical) : null;
   const slug = sanitizeRingSlug(ringSlug);
 
@@ -244,13 +237,6 @@ export function findRingExplorerCount(
     if (slug && entry.ringKey === slug) return entry.explorerCount;
   }
   return 0;
-}
-
-/** Formats explorer count copy or returns `null` when zero or unavailable. */
-export function formatExplorerCountLabel(count: number): string | null {
-  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return null;
-  const n = Math.floor(count);
-  return n === 1 ? '1 explorer on this ring' : `${n} explorers on this ring`;
 }
 
 function isSharedModeActive(app: App, pathname: string): boolean {

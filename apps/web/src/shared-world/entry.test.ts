@@ -2,12 +2,12 @@ import { parseAddress } from '@arcward/address';
 import { ringKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppViewSnapshot } from '../app.ts';
+import { formatExplorerCountLabel } from '../shared-directory/explorers.ts';
 import { addressFromView, buildRing, placeFromAddress, sectorOf, timeForT } from '../world.ts';
 import {
   attachSharedWorldEntry,
   buildSharedWorldSwitchUrl,
   findRingExplorerCount,
-  formatExplorerCountLabel,
   SHARED_WORLD_ENTRY_CSS,
 } from './entry.ts';
 

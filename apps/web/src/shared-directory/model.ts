@@ -1,5 +1,6 @@
 // Pure data model, sanitization, URL safety, and privacy-first client for
 // `?flags=shared-directory` — Shared-Worlds Active Directory (`GET /_/w/directory`).
+import { parseDirectoryExplorerMeta } from './explorers.ts';
 
 export const SHARED_DIRECTORY_FLAG = 'shared-directory';
 /** Collision-free shortcut (`Alt+Shift+7`) avoiding all occupied `Alt+Shift+A..Z`, `8`, and `9`. */
@@ -362,10 +363,6 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
     const rawKey = own(rec, 'ringKey') ?? own(rec, 'ring_key') ?? own(rec, 'ring');
-    const canonicalRingKey =
-      typeof rawKey === 'string' && /^[a-z0-9-]+:[0-9a-f]{16}:[0-9a-f]+$/i.test(rawKey.trim())
-        ? rawKey.trim().toLowerCase()
-        : undefined;
     const slug = sanitizeRingSlug(rawKey);
     if (!slug) continue;
 
@@ -380,20 +377,10 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
 
     const hab = inferHabitatAndGenerator(slug, rec);
     const agentOpCount = toNonNegInt(own(rec, 'agentOpCount') ?? own(rec, 'agent_op_count'));
-    const explicitExplorers =
-      own(rec, 'explorerCount') ??
-      own(rec, 'explorer_count') ??
-      own(rec, 'explorers') ??
-      own(rec, 'activeExplorers') ??
-      own(rec, 'active_explorers');
-    const explorerCount =
-      explicitExplorers !== undefined
-        ? toNonNegInt(explicitExplorers)
-        : toNonNegInt(own(rec, 'humanCount') ?? own(rec, 'human_count')) +
-          toNonNegInt(own(rec, 'agentCount') ?? own(rec, 'agent_count'));
+    const explorerMeta = parseDirectoryExplorerMeta(rec);
     const entry: SharedDirectoryEntry = {
       ringKey: slug,
-      ...(canonicalRingKey ? { canonicalRingKey } : {}),
+      ...explorerMeta,
       worldOpCount: toNonNegInt(own(rec, 'worldOpCount') ?? own(rec, 'world_op_count')),
       editOpCount: toNonNegInt(own(rec, 'editOpCount') ?? own(rec, 'edit_op_count')),
       regionCount: toNonNegInt(own(rec, 'regionCount') ?? own(rec, 'region_count')),
@@ -401,7 +388,6 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
       hasAgentActivity:
         Boolean(own(rec, 'hasAgentActivity') ?? own(rec, 'has_agent_activity')) || agentOpCount > 0,
       agentOpCount,
-      explorerCount,
       habitatClass: hab.habitatClass,
       generatorId: hab.generatorId,
       generatorLabel: hab.generatorLabel,

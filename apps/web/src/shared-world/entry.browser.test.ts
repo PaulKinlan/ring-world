@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App, AppViewSnapshot } from '../app.ts';
 import { addressFromView, buildRing, placeFromAddress, sectorOf, timeForT } from '../world.ts';
-import { attachSharedWorldEntry, type SharedWorldEntryController } from './entry.ts';
+import { attachSharedWorldEntry } from './entry.ts';
 
 function visibleRect(el: Element | null): DOMRect | null {
   if (!el) return null;
@@ -107,7 +107,7 @@ describe('shared-world entry browser checks (#5909)', () => {
     );
     const navigated: string[] = [];
 
-    let ctrl: SharedWorldEntryController | undefined;
+    let ctrl: ReturnType<typeof attachSharedWorldEntry> | undefined;
     ctrl = attachSharedWorldEntry(app, {
       pathname: '/r/amber-hollow',
       fetchFn: fetchSpy as unknown as typeof fetch,
