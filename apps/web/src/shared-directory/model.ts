@@ -1,5 +1,6 @@
 // Pure data model, sanitization, URL safety, and privacy-first client for
 // `?flags=shared-directory` — Shared-Worlds Active Directory (`GET /_/w/directory`).
+import { parseDirectoryExplorerMeta, toNonNegInt } from './explorers.ts';
 
 export const SHARED_DIRECTORY_FLAG = 'shared-directory';
 /** Collision-free shortcut (`Alt+Shift+7`) avoiding all occupied `Alt+Shift+A..Z`, `8`, and `9`. */
@@ -24,12 +25,14 @@ export const SHARED_DIRECTORY_FILTERS: readonly {
 
 export interface SharedDirectoryEntry {
   readonly ringKey: string;
+  readonly canonicalRingKey?: string;
   readonly worldOpCount: number;
   readonly editOpCount: number;
   readonly regionCount: number;
   readonly lastActivityMs: number;
   readonly hasAgentActivity: boolean;
   readonly agentOpCount: number;
+  readonly explorerCount: number;
   readonly habitatClass: SharedDirectoryHabitatClass;
   readonly generatorId: string;
   readonly generatorLabel: string;
@@ -336,11 +339,6 @@ export function buildJoinSharedWorldUrl(rawRingKey: unknown): string | null {
   return isSafeRelativeUrl(url) ? url : null;
 }
 
-function toNonNegInt(v: unknown): number {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 0;
-  return Math.floor(v);
-}
-
 /** Parses `GET /_/w/directory` JSON payloads safely into deduplicated, activity-sorted entries. */
 export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[] {
   let rawList: unknown = null;
@@ -359,7 +357,8 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
     const item = rawList[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
-    const slug = sanitizeRingSlug(own(rec, 'ringKey') ?? own(rec, 'ring_key') ?? own(rec, 'ring'));
+    const rawKey = own(rec, 'ringKey') ?? own(rec, 'ring_key') ?? own(rec, 'ring');
+    const slug = sanitizeRingSlug(rawKey);
     if (!slug) continue;
 
     const rawMs =
@@ -375,6 +374,7 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
     const agentOpCount = toNonNegInt(own(rec, 'agentOpCount') ?? own(rec, 'agent_op_count'));
     const entry: SharedDirectoryEntry = {
       ringKey: slug,
+      ...parseDirectoryExplorerMeta(rec),
       worldOpCount: toNonNegInt(own(rec, 'worldOpCount') ?? own(rec, 'world_op_count')),
       editOpCount: toNonNegInt(own(rec, 'editOpCount') ?? own(rec, 'edit_op_count')),
       regionCount: toNonNegInt(own(rec, 'regionCount') ?? own(rec, 'region_count')),

@@ -834,16 +834,24 @@ export class ResolvePass implements RenderPass {
       } else {
         if (this.#seedChannel) clearBloomSeed(this.#seedChannel);
         const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
+        const awaitingSeed =
+          this.#canSubgroupSeed &&
+          !needReset &&
+          wantsBloomSeed(this.#seedChannel) &&
+          bloomSeedQuarterSize(outW, outH) !== null &&
+          typeof device.createComputePipelineAsync === 'function';
         const computePipeline = taa
-          ? this.#csResolveFor(
-              device,
-              hasMotion,
-              needReset,
-              scaleOne,
-              hasReactive,
-              lowQuality,
-              csResolve,
-            )
+          ? awaitingSeed
+            ? csResolve
+            : this.#csResolveFor(
+                device,
+                hasMotion,
+                needReset,
+                scaleOne,
+                hasReactive,
+                lowQuality,
+                csResolve,
+              )
           : csUpscale;
         try {
           pass = ctx.encoder.beginComputePass(this.#csDesc);
