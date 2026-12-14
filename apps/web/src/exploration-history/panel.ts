@@ -25,6 +25,7 @@ export interface ExplorationHistoryPanelOptions {
   readonly container?: HTMLElement | null;
   readonly showTrigger?: boolean;
   readonly onConfirmTravel: (target: HistoryTravelTarget) => void;
+  readonly onOpen?: () => void;
   readonly onRefresh?: () => void;
   readonly photoLoader?: HistoryPhotoLoader;
   readonly onClose?: () => void;
@@ -80,6 +81,14 @@ function ringMatchesQuery(
   return ring.items.some((item) => itemMatches(item, filter, queryLower));
 }
 
+const CLEAN_VIEW_CSS = `
+html.aw-clean .aw-eh-host,
+body.aw-clean .aw-eh-host,
+.aw-clean .aw-eh-host {
+  display: none;
+}
+`;
+
 export function mountExplorationHistoryPanel(
   opts: ExplorationHistoryPanelOptions,
 ): ExplorationHistoryPanel {
@@ -89,7 +98,7 @@ export function mountExplorationHistoryPanel(
   host.setAttribute('data-aw-eh', 'host');
 
   const styleEl = doc.createElement('style');
-  styleEl.textContent = EXPLORATION_HISTORY_CSS;
+  styleEl.textContent = `${EXPLORATION_HISTORY_CSS}\n${CLEAN_VIEW_CSS}`;
   host.appendChild(styleEl);
 
   let triggerBtn: HTMLButtonElement | null = null;
@@ -107,72 +116,17 @@ export function mountExplorationHistoryPanel(
   dialog.setAttribute('aria-label', 'Exploration History across visited rings');
   host.appendChild(dialog);
 
-  const head = doc.createElement('div');
-  head.className = 'aw-eh-head';
-  const titleEl = doc.createElement('h2');
-  titleEl.className = 'aw-eh-title';
-  titleEl.textContent = 'Recently visited rings';
-  const headActions = doc.createElement('div');
-  headActions.className = 'aw-eh-actions-row';
-
-  const backBtn = doc.createElement('button');
-  backBtn.type = 'button';
-  backBtn.className = 'aw-eh-btn';
-  backBtn.textContent = 'Back to rings';
-  backBtn.hidden = true;
-
-  const refreshBtn = doc.createElement('button');
-  refreshBtn.type = 'button';
-  refreshBtn.className = 'aw-eh-btn';
-  refreshBtn.textContent = 'Refresh';
-
-  const closeBtn = doc.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'aw-eh-btn';
-  closeBtn.textContent = 'Close';
-  closeBtn.setAttribute('aria-label', 'Close Exploration History');
-
-  headActions.append(backBtn, refreshBtn, closeBtn);
-  head.append(titleEl, headActions);
-  dialog.appendChild(head);
-
-  const filterBar = doc.createElement('div');
-  filterBar.className = 'aw-eh-filters';
-  filterBar.setAttribute('role', 'group');
-  filterBar.setAttribute('aria-label', 'Filter exploration records');
-  const filterButtons = new Map<HistoryCategoryFilter, HTMLButtonElement>();
-  for (const f of HISTORY_CATEGORY_FILTERS) {
-    const btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.className = 'aw-eh-pill';
-    btn.textContent = f.label;
-    btn.setAttribute('aria-pressed', f.id === 'all' ? 'true' : 'false');
-    btn.dataset.filter = f.id;
-    filterBar.appendChild(btn);
-    filterButtons.set(f.id, btn);
-  }
-  dialog.appendChild(filterBar);
-
-  const searchInput = doc.createElement('input');
-  searchInput.type = 'search';
-  searchInput.className = 'aw-eh-search';
-  searchInput.placeholder = 'Search ring name, landmark, species, clue, or author';
-  searchInput.setAttribute('aria-label', 'Search exploration history');
-  dialog.appendChild(searchInput);
-
-  const errorsBox = doc.createElement('div');
-  dialog.appendChild(errorsBox);
-
-  const bodyBox = doc.createElement('div');
-  dialog.appendChild(bodyBox);
-
-  const confirmBox = doc.createElement('div');
-  confirmBox.className = 'aw-eh-confirm';
-  confirmBox.hidden = true;
-  dialog.appendChild(confirmBox);
-
   const mountTarget = opts.container ?? doc.body;
   mountTarget?.appendChild(host);
+
+  let built = false;
+  let titleEl!: HTMLElement;
+  let backBtn!: HTMLButtonElement;
+  const filterButtons = new Map<HistoryCategoryFilter, HTMLButtonElement>();
+  let searchInput!: HTMLInputElement;
+  let errorsBox!: HTMLElement;
+  let bodyBox!: HTMLElement;
+  let confirmBox!: HTMLElement;
 
   let currentIndex: ExplorationHistoryIndex = { rings: [], sectionErrors: [], builtAtMs: 0 };
   let selectedRingId: string | null = null;
@@ -400,6 +354,7 @@ export function mountExplorationHistoryPanel(
   };
 
   const render = (): void => {
+    ensureBodyBuilt();
     for (const [fId, btn] of filterButtons) {
       btn.setAttribute('aria-pressed', fId === currentFilter ? 'true' : 'false');
     }
@@ -430,6 +385,98 @@ export function mountExplorationHistoryPanel(
     }
   };
 
+  const ensureBodyBuilt = (): void => {
+    if (built) return;
+    built = true;
+
+    const head = doc.createElement('div');
+    head.className = 'aw-eh-head';
+    titleEl = doc.createElement('h2');
+    titleEl.className = 'aw-eh-title';
+    titleEl.textContent = 'Recently visited rings';
+    const headActions = doc.createElement('div');
+    headActions.className = 'aw-eh-actions-row';
+
+    backBtn = doc.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'aw-eh-btn';
+    backBtn.textContent = 'Back to rings';
+    backBtn.hidden = true;
+
+    const refreshBtn = doc.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'aw-eh-btn';
+    refreshBtn.textContent = 'Refresh';
+
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-eh-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.setAttribute('aria-label', 'Close Exploration History');
+
+    headActions.append(backBtn, refreshBtn, closeBtn);
+    head.append(titleEl, headActions);
+    dialog.appendChild(head);
+
+    const filterBar = doc.createElement('div');
+    filterBar.className = 'aw-eh-filters';
+    filterBar.setAttribute('role', 'group');
+    filterBar.setAttribute('aria-label', 'Filter exploration records');
+    for (const f of HISTORY_CATEGORY_FILTERS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-eh-pill';
+      btn.textContent = f.label;
+      btn.setAttribute('aria-pressed', f.id === 'all' ? 'true' : 'false');
+      btn.dataset.filter = f.id;
+      btn.addEventListener('click', () => {
+        currentFilter = f.id;
+        visibleItemCap = MAX_INITIAL_VISIBLE_ITEMS;
+        render();
+      });
+      filterBar.appendChild(btn);
+      filterButtons.set(f.id, btn);
+    }
+    dialog.appendChild(filterBar);
+
+    searchInput = doc.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'aw-eh-search';
+    searchInput.placeholder = 'Search ring name, landmark, species, clue, or author';
+    searchInput.setAttribute('aria-label', 'Search exploration history');
+    dialog.appendChild(searchInput);
+
+    errorsBox = doc.createElement('div');
+    bodyBox = doc.createElement('div');
+    confirmBox = doc.createElement('div');
+    confirmBox.className = 'aw-eh-confirm';
+    confirmBox.hidden = true;
+    dialog.append(errorsBox, bodyBox, confirmBox);
+
+    closeBtn.addEventListener('click', closePanel);
+    backBtn.addEventListener('click', goBackToList);
+    refreshBtn.addEventListener('click', () => opts.onRefresh?.());
+    searchInput.addEventListener('input', () => {
+      currentSearch = searchInput.value;
+      visibleItemCap = MAX_INITIAL_VISIBLE_ITEMS;
+      render();
+    });
+    dialog.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (pendingTravel) {
+        e.preventDefault();
+        pendingTravel = null;
+        renderConfirmBar();
+      } else if (selectedRingId) {
+        e.preventDefault();
+        goBackToList();
+      }
+    });
+    dialog.addEventListener('close', () => {
+      openState = false;
+    });
+  };
+
   const openPanel = (): void => {
     if (disposed) return;
     openState = true;
@@ -448,7 +495,7 @@ export function mountExplorationHistoryPanel(
   const closePanel = (): void => {
     openState = false;
     pendingTravel = null;
-    renderConfirmBar();
+    if (built) renderConfirmBar();
     try {
       if (typeof dialog.close === 'function' && dialog.open) {
         dialog.close();
@@ -461,37 +508,9 @@ export function mountExplorationHistoryPanel(
     opts.onClose?.();
   };
 
-  triggerBtn?.addEventListener('click', openPanel);
-  closeBtn.addEventListener('click', closePanel);
-  backBtn.addEventListener('click', goBackToList);
-  refreshBtn.addEventListener('click', () => opts.onRefresh?.());
-  for (const [fId, btn] of filterButtons) {
-    btn.addEventListener('click', () => {
-      currentFilter = fId;
-      visibleItemCap = MAX_INITIAL_VISIBLE_ITEMS;
-      render();
-    });
-  }
-  searchInput.addEventListener('input', () => {
-    currentSearch = searchInput.value;
-    visibleItemCap = MAX_INITIAL_VISIBLE_ITEMS;
-    render();
-  });
-
-  dialog.addEventListener('keydown', (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      if (pendingTravel) {
-        e.preventDefault();
-        pendingTravel = null;
-        renderConfirmBar();
-      } else if (selectedRingId) {
-        e.preventDefault();
-        goBackToList();
-      }
-    }
-  });
-  dialog.addEventListener('close', () => {
-    openState = false;
+  triggerBtn?.addEventListener('click', () => {
+    openPanel();
+    opts.onOpen?.();
   });
 
   return {
@@ -521,6 +540,7 @@ export function mountExplorationHistoryPanel(
       render();
     },
     setSearch(query) {
+      ensureBodyBuilt();
       currentSearch = query;
       searchInput.value = query;
       visibleItemCap = MAX_INITIAL_VISIBLE_ITEMS;
