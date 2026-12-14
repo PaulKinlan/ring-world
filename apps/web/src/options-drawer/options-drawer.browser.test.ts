@@ -1,7 +1,10 @@
 // Real-Chromium DOM & localStorage tests for M3 Living Ring Options switches (#5582).
 import { parseFlags } from '@arcward/core';
+import { discoverPanels, mountUi, type UiHandle } from '@arcward/ui';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
+import { ensureHudLadderStyle } from '../hud/z-ladder.ts';
 import { attachOptionsDrawer, type OptionsDrawerController } from './boot.ts';
 import {
   LIVING_RING_OPTION_FLAGS,
@@ -296,5 +299,128 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
     expect(saved.audioMuted).toBe(true);
     expect(saved.fovDeg).toBe(95);
     expect(saved.lifeDensity).toBe('minimal');
+  });
+
+  it('prevents #arcward-ui Options pill from intercepting pointer clicks on .aw-opt-trigger at 1280x800 and 390x844 (#6030)', async () => {
+    const cleanups: Array<() => void> = [];
+
+    const mountProductionUi = (): (() => void) => {
+      const uiRoot = document.createElement('div');
+      uiRoot.id = 'arcward-ui';
+      uiRoot.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+      const releaseLadder = ensureHudLadderStyle(document);
+      document.body.append(uiRoot);
+      const radiusM = (65_536 * 256) / (Math.PI * 2);
+      const uiHandle: UiHandle = mountUi(
+        uiRoot,
+        {
+          presets: [{ id: 'great', name: 'Great' }],
+          dev: false,
+          initial: {
+            ring: {
+              name: 'amber-hollow',
+              ringClass: 'great',
+              radiusM,
+              circumferenceM: 65_536 * 256,
+              widthM: 80_000,
+              dayLengthS: 1_440,
+              gravityG: 1,
+            },
+            address: { ring: 'amber-hollow', overrides: {}, flags: ['options-drawer'] },
+            dayFraction: 0.38,
+            timeScale: 1,
+            mode: 'walk',
+            survey: null,
+          },
+          setTimeScale: () => undefined,
+          setTimeOfDay: () => undefined,
+          setMode: () => undefined,
+        },
+        { panels: discoverPanels() },
+      );
+      const cleanup = () => {
+        uiHandle.destroy();
+        releaseLadder();
+        uiRoot.remove();
+      };
+      cleanups.push(cleanup);
+      return cleanup;
+    };
+
+    try {
+      for (const [w, h] of [
+        [1280, 800],
+        [390, 844],
+      ] as const) {
+        await page.viewport(w, h);
+        const teardownUi = mountProductionUi();
+        window.history.replaceState(
+          null,
+          '',
+          '/r/amber-hollow?class=great&t=0.38&flags=options-drawer',
+        );
+        activeCtrl = attachOptionsDrawer(makeBrowserApp(['options-drawer']), {
+          availableFlags: [],
+        });
+
+        const basePanel = document.querySelector<HTMLElement>('#arcward-ui .aw-panel.aw-p-options');
+        expect(basePanel?.hidden).toBe(true);
+        expect(basePanel ? getComputedStyle(basePanel).display : '').toBe('none');
+
+        const drawerTrigger = document.querySelector<HTMLButtonElement>(
+          'button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]',
+        );
+        expect(drawerTrigger).not.toBeNull();
+        const rect = drawerTrigger?.getBoundingClientRect();
+        expect(rect && rect.width > 0 && rect.height > 0).toBe(true);
+        if (rect && drawerTrigger) {
+          const cx = rect.left + rect.width * 0.5;
+          const cy = rect.top + rect.height * 0.5;
+          expect(document.elementFromPoint(cx, cy)).toBe(drawerTrigger);
+          drawerTrigger.click();
+          const dialog = document.querySelector<HTMLDialogElement>('#aw-options-drawer-dialog');
+          expect(dialog?.open).toBe(true);
+        }
+
+        activeCtrl.stop();
+        activeCtrl = undefined;
+        expect(basePanel?.hidden).toBe(false);
+        teardownUi();
+      }
+
+      // Also guard late `#arcward-ui` mount after `attachOptionsDrawer` is already running.
+      await page.viewport(1280, 800);
+      window.history.replaceState(
+        null,
+        '',
+        '/r/amber-hollow?class=great&t=0.38&flags=options-drawer',
+      );
+      activeCtrl = attachOptionsDrawer(makeBrowserApp(['options-drawer']), {
+        availableFlags: [],
+      });
+      mountProductionUi();
+      await new Promise((r) => setTimeout(r, 0));
+
+      const lateBasePanel = document.querySelector<HTMLElement>(
+        '#arcward-ui .aw-panel.aw-p-options',
+      );
+      expect(lateBasePanel?.hidden).toBe(true);
+      const lateTrigger = document.querySelector<HTMLButtonElement>(
+        'button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]',
+      );
+      const lateRect = lateTrigger?.getBoundingClientRect();
+      if (lateRect && lateTrigger) {
+        expect(
+          document.elementFromPoint(
+            lateRect.left + lateRect.width * 0.5,
+            lateRect.top + lateRect.height * 0.5,
+          ),
+        ).toBe(lateTrigger);
+      }
+    } finally {
+      activeCtrl?.stop();
+      activeCtrl = undefined;
+      while (cleanups.length > 0) cleanups.pop()?.();
+    }
   });
 });
