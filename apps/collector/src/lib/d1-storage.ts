@@ -7,13 +7,13 @@ export const D1_MAX_BYTES = 10 * 1024 * 1024 * 1024;
 /** Warning threshold surfaced on `/admin/api/summary` (~5 GiB, 50% of D1 cap, #6166). */
 export const D1_WARN_BYTES = 5 * 1024 * 1024 * 1024;
 
-export interface D1DatabaseSizeReport {
+interface D1DatabaseSizeReport {
   readonly binding: string;
   readonly bytes: number | null;
   readonly overWarn: boolean;
 }
 
-export interface D1StorageSummary {
+interface D1StorageSummary {
   readonly split: boolean;
   readonly warnBytes: number;
   readonly maxBytes: number;
