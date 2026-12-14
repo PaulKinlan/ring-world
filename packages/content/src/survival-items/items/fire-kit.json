@@ -1,0 +1,10 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "fire-kit",
+  "kind": "gear",
+  "weightKg": 0.6,
+  "maxStack": 2,
+  "ladderStep": 2,
+  "warmthBoost": 30,
+  "note": "Spindle and dry tinder kit to light camp and signal fires."
+}

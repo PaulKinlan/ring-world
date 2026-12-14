@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "rock",
+  "kind": "material",
+  "weightKg": 1.6,
+  "maxStack": 16,
+  "ladderStep": 2,
+  "note": "Fractured rock dug from hills, cliffs, or outcrops."
+}
