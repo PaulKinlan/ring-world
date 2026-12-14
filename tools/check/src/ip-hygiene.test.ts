@@ -184,6 +184,18 @@ describe('ip-hygiene static guard (#8544)', () => {
     );
   });
 
+  it('reports a deleted allowlist target on the next repo scan even with no remaining hits', () => {
+    const file = 'apps/web/src/legacy/model.ts';
+    const opts = { legacyAllowlist: { [file]: 1 } };
+    withTempRepo({ [file]: 'export const label = "Arcward";\n' }, (root) => {
+      expect(checkIpHygiene(root, opts)).toEqual([]);
+      rmSync(join(root, file));
+      expect(checkIpHygiene(root, opts)).toEqual([
+        `${file}: missing IP hygiene target; remove its LEGACY_IP_HYGIENE_ALLOWLIST entry`,
+      ]);
+    });
+  });
+
   it('keeps LEGACY_IP_HYGIENE_ALLOWLIST sorted, valid, and pointing only to existing runtime files', () => {
     const keys = Object.keys(LEGACY_IP_HYGIENE_ALLOWLIST);
     const sorted = [...keys].sort((a, b) => a.localeCompare(b));
