@@ -1,12 +1,9 @@
 // CLI entrypoint for First-Minute Arrival & Playability Benchmark (#5981).
 import { resolve } from 'node:path';
 import { FIRST_MINUTE_SAMPLES } from './cohort.ts';
+import { runSyntheticControlProof } from './controls.ts';
 import { formatFirstMinuteMarkdown } from './report.ts';
-import {
-  runFirstMinuteSuite,
-  runSyntheticControlProof,
-  writeFirstMinuteOutputs,
-} from './runner.ts';
+import { runFirstMinuteSuite, writeFirstMinuteOutputs } from './runner.ts';
 import { OBSERVATION_WINDOW_MS } from './signals.ts';
 import { buildFirstMinuteReport } from './stats.ts';
 

@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { RgbaImage } from '../../visual/png.ts';
 import { parseFirstMinuteArgs } from './cli.ts';
 import { FIRST_MINUTE_SAMPLES } from './cohort.ts';
+import { runSyntheticControlProof } from './controls.ts';
 import { escapeHtml, formatFirstMinuteHtml, formatFirstMinuteMarkdown } from './report.ts';
-import { parsePoseFromAddress, runSyntheticControlProof } from './runner.ts';
+import { parsePoseFromAddress } from './runner.ts';
 import {
   computeRgbaStats,
   evaluateFirstFrame,
