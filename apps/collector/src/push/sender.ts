@@ -1,6 +1,7 @@
 // The 5-minute push schedule (task collector-push-schedule, #4906, #5419): send what is due,
 // delete it, and forget subscriptions the browser has dropped.
 import type { Env } from '../env.ts';
+import { worldDb } from '../lib/d1.ts';
 import {
   claimAlert,
   deleteSubscription,
@@ -63,7 +64,7 @@ export async function runDuePush(
   nowMs: number,
   opts: PushRunOptions = {},
 ): Promise<PushRunResult> {
-  const db = env.OBS_DB;
+  const db = worldDb(env);
   const vapid = opts.vapid !== undefined ? opts.vapid : await vapidKeysFor(env);
   const due = await dueAlerts(db, nowMs, MAX_SENDS_PER_RUN);
   let sent = 0;

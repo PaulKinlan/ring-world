@@ -25,7 +25,9 @@ export interface R2Bucket {
 export interface Env {
   ASSETS: Fetcher;
   OBS_DB: D1Database;
-  /** Optional dedicated D1 database for `/_/w/` shared-world ops; falls back to `OBS_DB`. */
+  /** Optional dedicated D1 database for raw telemetry (`spans`, `events`, `hists`, `counts`, `reports`, `errors`, `perf_runs`); falls back to `OBS_DB`. */
+  TELEMETRY_DB?: D1Database;
+  /** Optional dedicated D1 database for `/_/w/` shared-world, moderation, and push ops; falls back to `OBS_DB`. */
   WORLD_DB?: D1Database;
   /** Optional R2 bucket for shared-world Echo-Stone audio clips; falls back to D1 `echo_stone_audio.blob`. */
   ECHO_AUDIO_BUCKET?: R2Bucket;
@@ -52,6 +54,8 @@ export interface Env {
   ENV: 'dev' | 'preview' | 'prod';
   /** Production only: the preview database, read by the admin dashboard. */
   OBS_DB_PREVIEW?: D1Database;
+  /** Production only: optional dedicated preview telemetry database (`?db=preview`). */
+  TELEMETRY_DB_PREVIEW?: D1Database;
   /** Cloudflare Access team domain guarding /admin, e.g. `team.cloudflareaccess.com`. */
   ACCESS_TEAM_DOMAIN?: string;
   /** Audience tag of the Access application guarding /admin. */
