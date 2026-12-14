@@ -17,7 +17,13 @@ export const SURVIVAL_READY_EVENT = 'arcward:survival-ready';
 /** CustomEvent dispatched by `ui-survival` buttons for manual survival actions. */
 export const SURVIVAL_ACTION_EVENT = 'arcward:survival-action';
 
-export const SURVIVAL_ACTIONS = ['drink', 'eat', 'rest-warm', 'respawn'] as const;
+export const SURVIVAL_ACTIONS = [
+  'drink',
+  'eat',
+  'rest-warm',
+  'respawn',
+  'toggle-always-meters',
+] as const;
 export type SurvivalAction = (typeof SURVIVAL_ACTIONS)[number];
 
 export interface SurvivalActionDetail {
@@ -69,6 +75,7 @@ export interface SurvivalState {
 export interface SurvivalHudDetail {
   readonly active: boolean;
   readonly visible?: boolean;
+  readonly alwaysMeters?: boolean;
   readonly hydration: number;
   readonly nutrition: number;
   readonly warmth: number;

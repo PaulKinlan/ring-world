@@ -38,6 +38,7 @@ export const HUD_DOCK_LAUNCHERS: ReadonlyArray<{
   { selector: '.aw-se-root', name: 'shared-edits' },
   { selector: '.aw-sm-root', name: 'sound-mixer' },
   { selector: '.aw-chud-peek-pill', name: 'contextual-hud' },
+  { selector: '.aw-surv-pill', name: 'survival' },
 ]);
 
 /** Non-modal popovers inside docked hosts; any of them open lifts the dock to the drawer rung. */
@@ -186,7 +187,8 @@ ${orderRules}
       .aw-cg-trigger,
       .aw-opt-trigger,
       .aw-atlas-trigger,
-      .aw-chud-peek-pill
+      .aw-chud-peek-pill,
+      .aw-surv-pill
     ),
     #${HUD_DOCK_ID} > * > :is(
       button,

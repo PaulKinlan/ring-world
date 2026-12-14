@@ -178,4 +178,17 @@ describe('ui/panels/survival pure helpers (#1330)', () => {
       expect(formatPackSummary(norm)).toBe('Pack: 5 / 16 slots · 7.3 / 36.0 kg');
     }
   });
+
+  it('preserves optional alwaysMeters boolean in normalizeSurvivalHudDetail (#6086)', () => {
+    expect(normalizeSurvivalHudDetail({ active: true })?.alwaysMeters).toBeUndefined();
+    expect(normalizeSurvivalHudDetail({ active: true, alwaysMeters: true })?.alwaysMeters).toBe(
+      true,
+    );
+    expect(normalizeSurvivalHudDetail({ active: true, alwaysMeters: false })?.alwaysMeters).toBe(
+      false,
+    );
+    expect(normalizeSurvivalHudDetail({ active: true, alwaysMeters: 'yes' })?.alwaysMeters).toBe(
+      undefined,
+    );
+  });
 });
