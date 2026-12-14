@@ -9,6 +9,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { measureRingFacts } from '../identity/facts.ts';
 import { heightAt, octavesForLevel } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
 import { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
@@ -148,6 +149,22 @@ describe('pluggable world generators: alpine-fjord-v1 & terraced-garden-v1 (#221
       `alpine-fjord-v1 L0 tile: ${budget.normalisedMs.toFixed(2)} ms after runner factor ${budget.runnerFactor.toFixed(2)} (real budget 20 ms)`,
     );
     expect(budget.normalisedMs).toBeLessThan(200);
+  });
+
+  it('lands on a dry terrace across the grand canal seam without filling the canal (#6102)', () => {
+    const { spec } = ringSpecFromName('verdant-reach', { generator: 'terraced-garden-v1' });
+    const ctx = ringContext(spec);
+    expect(measureRingFacts(spec).landingM).toBe(0);
+    const garden = terracedGardenV1Generator;
+    const h = heightAt(ctx, 0, 0, 0);
+    expect(h).toBeGreaterThan(0);
+    expect(garden.sampleCoarse(ctx, 0, 0).water).toBe(false);
+    expect(garden.materialAt(ctx, 0, 0, 0)).toBe(ctx.materialIds.grass);
+    for (const sign of [-1, 1]) {
+      expect(heightAt(ctx, 0, sign * 32, sign * 32)).toBe(h);
+      expect(heightAt(ctx, 0, sign * 600, 0)).toBeLessThan(0);
+      expect(heightAt(ctx, 0, 0, sign * 600)).toBeLessThan(0);
+    }
   });
 
   it('terraced-garden-v1 generates stepped agricultural terraces, geometric irrigation canals, cylinder scaling, and exact s = 0 wrap', async () => {
