@@ -1,6 +1,7 @@
 // Specialization constant builders for TerrainPass WGSL pipeline variants.
 
 export function buildM1SpecConstants(key: number): Record<string, number> {
+  const lowQuality = (key & 256) !== 0;
   return {
     TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
     TER_HAS_DETAIL: (key & 2) !== 0 ? 1 : 0,
@@ -10,11 +11,14 @@ export function buildM1SpecConstants(key: number): Record<string, number> {
     TER_HAS_DIG_CUTOUT: (key & 64) !== 0 ? 1 : 0,
     TER_HAS_RIM_FACE: (key & 128) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: 1,
-    TER_HAS_MAT_FOOTPRINT: 1,
+    TER_HAS_MAT_FOOTPRINT: lowQuality ? 0 : 1,
+    TER_HAS_SMOOTH_SLOPE: lowQuality ? 0 : 1,
+    TER_LOW_QUALITY: lowQuality ? 1 : 0,
   };
 }
 
 export function buildSurfSpecConstants(key: number): Record<string, number> {
+  const lowQuality = (key & 65536) !== 0;
   return {
     TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
     TER_HAS_DETAIL: 0,
@@ -23,7 +27,7 @@ export function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_CANOPY: (key & 8) !== 0 ? 1 : 0,
     TER_HAS_SNOW: (key & 16) !== 0 ? 1 : 0,
     TER_HAS_WET: (key & 32) !== 0 ? 1 : 0,
-    TER_HAS_TRIPLANAR: (key & 64) !== 0 ? 1 : 0,
+    TER_HAS_TRIPLANAR: lowQuality ? 0 : (key & 64) !== 0 ? 1 : 0,
     TER_HAS_GEOLOGY: (key & 128) !== 0 ? 1 : 0,
     TER_HAS_FINE: (key & 256) !== 0 ? 1 : 0,
     TER_MAX_2_LAYERS: (key & 512) !== 0 ? 1 : 0,
@@ -33,13 +37,16 @@ export function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_RIM_FACE: (key & 16384) !== 0 ? 1 : 0,
     TER_HAS_NEAR_SHADOW: (key & 32768) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: 0,
-    TER_HAS_MAT_FOOTPRINT: 1,
+    TER_HAS_MAT_FOOTPRINT: lowQuality ? 0 : 1,
+    TER_HAS_SMOOTH_SLOPE: lowQuality || (key & 131072) !== 0 ? 0 : 1,
+    TER_LOW_QUALITY: lowQuality ? 1 : 0,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
 }
 
 export function buildSurfFarSpecConstants(key: number): Record<string, number> {
+  const lowQuality = (key & 2048) !== 0;
   return {
     TER_HAS_DETAIL: 0,
     TER_HAS_SUPPRESS: (key & 1) !== 0 ? 1 : 0,
@@ -54,6 +61,8 @@ export function buildSurfFarSpecConstants(key: number): Record<string, number> {
     TER_HAS_RIM_FACE: (key & 1024) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: 1,
     TER_HAS_MAT_FOOTPRINT: 0,
+    TER_HAS_SMOOTH_SLOPE: 0,
+    TER_LOW_QUALITY: lowQuality ? 1 : 0,
     TER_MAX_2_LAYERS: 1,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
