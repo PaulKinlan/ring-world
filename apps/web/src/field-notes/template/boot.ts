@@ -26,6 +26,7 @@ import {
 import { composePostcardBlob } from '../../postcard/compose.ts';
 import { createWorkerFrameCapture } from '../../postcard/worker-capture.ts';
 import { sharedMainRingContext } from '../../shared-ring-context.ts';
+import { scheduleIdleTask } from '../../skeleton/frame-yield.ts';
 import { drawNoteBand, fieldNotePostcardFilename } from './band.ts';
 import {
   type FieldNoteStorage,
@@ -318,12 +319,7 @@ function safeStorage(win: Window | undefined): FieldNoteStorage | null {
 }
 
 function whenIdle(win: Window | undefined, work: () => void): () => void {
-  if (win && typeof win.requestIdleCallback === 'function') {
-    const id = win.requestIdleCallback(() => work(), { timeout: 2000 });
-    return () => win.cancelIdleCallback?.(id);
-  }
-  const id = setTimeout(work, 50);
-  return () => clearTimeout(id);
+  return scheduleIdleTask(win, work, { minRemainingMs: 12 });
 }
 
 function viewFromPhotoEventDetail(

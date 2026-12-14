@@ -1,23 +1,36 @@
 # 2026-12-14 · perf(web): boot LoAF slicing for `#6239`
 
-Tracking issue: [#6239](https://github.com/PaulKinlan/ring-world/issues/6239)
+- **Issue:** [#6239](https://github.com/PaulKinlan/ring-world/issues/6239)
+- **Pull Request:** [#6240](https://github.com/PaulKinlan/ring-world/pull/6240)
 
 ## Production LoAF Telemetry (`arcward.app/admin/api/summary?since=24h`)
 - **#1 `web-world-screen-atlas` (`import.then`):** `73` LoAFs, `3,744 ms` total blocking, `maxMs: 320 ms`
 - **#3 `boot-features` (`IdleRequestCallback`):** `18` LoAFs, `1,456 ms` total blocking, `maxMs: 422 ms`
 
-## Root Causes Diagnosed
-1. **Shared `web-world-screen-atlas` flag chunk & un-queued `import.then` callbacks (`apps/web/src/flags/*.ts`, `lore-decoder/boot.ts`, `world-screens/boot.ts`):**
-   - Rolldown groups 25 flag modules into `assets/web-world-screen-atlas-*.js`; seven bare-`/` default-on flags (`building`, `digging`, `lore-decoder`, `models`, `transit`, `web-season-look`, `world-markings`) and `/w/` child loaders (`shared-worlds/apply.ts`) bypassed `mountLazyFlag(...)`, firing back-to-back inside a single `import.then` microtask cascade once `virtual:arcward-default-boot-barrel` resolved.
-   - `attachLoreDecoder` ran `hydrateRing` + `featuresNear(2000m)` + 3x3 `modelSitesFor` + `heightAt` + `generateSiteInscription` synchronously on mount (`52.52 ms` measured in Node via Vite SSR on `amber-reach` on Apple M-series desktop; `150–320 ms` on slower devices).
-   - `attachWorldScreens` eagerly injected inline styles, allocated `<canvas content="drawable">`, ran `transitCtrl.tick()`, and bound closed `dialog.aw-atlas-dialog` into HTML-in-canvas synchronously at attach time.
-2. **`boot-features` `IdleRequestCallback` blocking (`vista-hunts/boot.ts`, `follow-migration/boot.ts`, `field-notes/template/boot.ts`):**
-   - `whenIdle` scheduled `requestIdleCallback(() => work(), { timeout: 2000 })` while ignoring `IdleDeadline.timeRemaining()`.
-   - When `timeout: 2000` fired during active boot/render frames (`didTimeout: true`, `timeRemaining() === 0`), synchronous `dailyVistaHunt` (`60.0–94.2 ms` on M-series desktop for `amber-reach`, up to `422 ms` on prod devices) + repeated hidden `.aw-vh-week` DOM rebuilds ran directly inside an `IdleRequestCallback` LoAF.
+## Root Causes Diagnosed & Measured
+1. **Shared `web-world-screen-atlas` chunk & un-queued `import.then` callbacks:**
+   - Rolldown bundles `25` flag entry modules into `assets/web-world-screen-atlas-*.js`. Seven default-on bare-`/` flags in that chunk (`building.ts`, `digging.ts`, `lore-decoder.ts`, `models.ts`, `transit.ts`, `web-season-look.ts`, `world-markings.ts`) called raw `void import(...).then(...)` instead of `mountLazyFlag(...)`, causing all seven handlers to execute back-to-back in a single `import.then` microtask cascade once `virtual:arcward-default-boot-barrel` resolved.
+   - `attachLoreDecoder` (`apps/web/src/lore-decoder/boot.ts`) ran `hydrateRing` + `featuresNear(2000m)` + `3x3 modelSitesFor` + `heightAt` + `generateSiteInscription` synchronously at attach time (`52.52 ms` measured in Vite SSR on Apple M-series desktop for `amber-reach`, with cold `featuresNear(ctx, pos, 2000)` measured at `77.42 ms` before warm cache — `150–320 ms` on slower user devices).
+   - `attachWorldScreens` (`apps/web/src/world-screens/boot.ts`) eagerly injected inline `<style>`, allocated `<canvas content="drawable">`, ran `transitCtrl.tick()`, and bound closed `dialog.aw-atlas-dialog` DOM into HTML-in-canvas synchronously at attach time.
+2. **`boot-features` `IdleRequestCallback` stalls:**
+   - `apps/web/src/vista-hunts/boot.ts` (the only `requestIdleCallback` caller inside `boot-features`, duplicated with the same pattern in `follow-migration/boot.ts` and `field-notes/template/boot.ts`) scheduled `requestIdleCallback(() => work(), { timeout: 2000 })` without checking `IdleDeadline.timeRemaining()`.
+   - When `timeout: 2000` fired on active boot/render frames (`didTimeout: true`, `timeRemaining() === 0`) while tucked (`initialVisible: false` on bare `/`), synchronous `dailyVistaHunt` (`60.0–94.2 ms` on M-series desktop for `amber-reach` due to cold/widened `10–30 km` `widenedWalkPool` + `MAX_SECTOR_RING = 3`, up to `422 ms` on prod devices) plus repeated `.aw-vh-week` DOM rebuilds blocked inside `IdleRequestCallback`.
 
-## Planned Changes
-- [ ] Add deadline-aware `scheduleIdleTask` in `apps/web/src/skeleton/frame-yield.ts` and lower `flagMountQueue` slice budget from `8 ms` to `4 ms`.
-- [ ] Route remaining direct-`.then()` flags (`building`, `digging`, `lore-decoder`, `models`, `transit`, `web-season-look`, `world-markings`, `shared-worlds` / `shared-worlds/apply`) through `mountLazyFlag`.
-- [ ] Time-slice `attachLoreDecoder` (`deferInitialScan: true`) and `attachWorldScreens` (`deferHeavyInit: true` + lazy closed-atlas binding) without breaking direct synchronous callers/tests.
-- [ ] Eliminate `boot-features` `IdleRequestCallback` LoAFs via deadline checks, omitting forced `2000 ms` boot timeout on background `vista-hunts`, deferring hidden history/DOM sync while tucked, and sharing `scheduleIdleTask` across `vista-hunts`, `follow-migration`, and `field-notes/template`.
-- [ ] Add deterministic unit tests and verify Stage 1 (`--browser=none`) + Stage 2 browser checks.
+## Changes Implemented
+- **`apps/web/src/skeleton/frame-yield.ts` & `apps/web/src/skeleton/chrome-perf.test.ts`:**
+  - Reduced `flagMountQueue` slice budget from `8 ms` to `4 ms` so lazy flag mounts yield earlier after module evaluation.
+  - Added shared `scheduleIdleTask(win, work, opts)` omitting forced `timeout` by default, rescheduling when `!didTimeout && timeRemaining() < minRemainingMs`, and exiting timed-out low-slack `IdleRequestCallback` frames immediately via `yieldToMain()`.
+- **`apps/web/src/flags/{building,digging,lore-decoder,models,transit,web-season-look,web-world-screen-atlas,world-markings}.ts`:**
+  - Routed all seven previously un-queued flags through `mountLazyFlag(...)` with cancellation & port-close error handlers.
+  - Enabled `deferInitialScan: true` for `lore-decoder` and `deferHeavyInit: true` for `web-world-screen-atlas`.
+- **`apps/web/src/lore-decoder/{site-scan.ts,boot.ts,boot.test.ts}`:**
+  - Extracted shared `site-scan.ts` (`scanSiteInscriptionsSync` and time-sliced `scanSiteInscriptionsSliced`) keeping `boot.ts` cleanly below its `god-files` LOC cap while slicing `featuresNear`, `3x3 modelSitesFor`, and inscription synthesis across `yieldToMain()` turns under `deferInitialScan: true` (completing synchronously if opened early via `setDialogOpen(true)`).
+- **`apps/web/src/world-screens/{boot.ts,atlas/atlas.test.ts}`:**
+  - Added `deferHeavyInit?: boolean` to `AttachWorldScreensOptions` (preserving synchronous behavior for direct test callers) to yield between style/`<canvas content="drawable">`/cockpit setup and transit board scan, and to defer closed `dialog.aw-atlas-dialog` HTML-in-canvas binding until opened (`[open]` attribute mutation / `KeyZ`) or genuine idle (`scheduleIdleTask`).
+- **`apps/web/src/vista-hunts/{boot.ts,ui.ts,boot.test.ts}`, `apps/web/src/follow-migration/boot.ts`, `apps/web/src/field-notes/template/boot.ts`:**
+  - Replaced all three duplicated `whenIdle` implementations with shared `scheduleIdleTask` (`minRemainingMs: 16` for `vista-hunts`, `12` for `follow-migration` and `field-notes/template`).
+  - Added `deferLoadUntilActive` when Vista Hunts starts tucked (`initialVisible: false` on bare `/`), hydrating on demand on `arcward:open-vista-hunts`, Photo Mode activation, or `preparePhoto`, and skipping `.aw-vh-week` / hidden DOM mutations in `vista-hunts/ui.ts` while `root.hidden` or `week.hidden` is true.
+
+## Verification
+- Targeted `@arcward/web` Node tests (`vitest run --project node` over `chrome-perf`, `stale-chunk`, `flags`, `bundle-diet`, `initial-preload`, `lore-decoder/boot`, `world-screens/atlas/atlas`, `vista-hunts/boot`, `flags/shared-worlds`): `10/10` files (`84/84` tests) passed prior to full Stage 1 check.
+- Stage 1 strict off-GPU check (`pnpm check --strict --browser=none`) and Stage 2 Playwright browser verification recorded on PR `#6240`.

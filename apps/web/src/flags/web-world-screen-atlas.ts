@@ -81,7 +81,10 @@ const flag: FeatureFlag = {
           if (pending) closePortQuietly(pending.port1);
           return;
         }
-        handle = attachWorldScreens(app, { renderPort: pending?.port1 ?? null });
+        handle = attachWorldScreens(app, {
+          renderPort: pending?.port1 ?? null,
+          deferHeavyInit: true,
+        });
       },
       {
         isStopped: () => stopped,

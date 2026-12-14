@@ -1,0 +1,300 @@
+// Proximity site-inscription scanning helpers for `lore-decoder` (#1353, #6239):
+// shared by synchronous `refreshNow` calls and time-sliced initial boot scans so initial
+// `featuresNear` + `3x3 modelSitesFor` + landmark inscription work never triggers a boot LoAF.
+import {
+  floorMod,
+  fromAbsS,
+  type ModelSite,
+  type RingPos,
+  type RingSpec,
+  tileEdgeM,
+  tilesAround,
+} from '@arcward/core';
+import {
+  featuresNear,
+  generateSiteInscription,
+  heightAt,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
+  type RingContext,
+  type RingHistory,
+  type SiteInscription,
+} from '@arcward/worldgen';
+import type { LoreInscriptionRenderItem } from './render-bridge.ts';
+
+const FEATURE_QUERY_RADIUS_M = 2000;
+const LANDMARK_INSCRIPTION_RANGE_M = 175;
+const MAX_RENDER_INSCRIPTIONS = 64;
+const MAX_MODEL_SITE_TILE_CACHE = 24;
+const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
+  [12, 0],
+  [48, 22],
+  [-42, -18],
+  [8, -64],
+];
+
+export interface ScanSiteInscriptionsInput {
+  readonly ctx: RingContext;
+  readonly history: RingHistory;
+  readonly spec: RingSpec;
+  readonly rawPos: RingPos;
+  readonly modelSiteTileCache: Map<string, readonly ModelSite[]>;
+  readonly sanitizePos: (pos: RingPos | null | undefined) => RingPos;
+  readonly safeDeltaS: (a: RingPos, b: RingPos, circumferenceM: number) => number;
+  readonly absSFromPos: (pos: RingPos, circumferenceM: number) => number;
+  readonly isInOptionBWindow: (spec: RingSpec, pos: Pick<RingPos, 'ts0' | 's'>) => boolean;
+}
+
+export interface ScanSiteInscriptionsResult {
+  readonly inscriptions: SiteInscription[];
+  readonly renderItems: LoreInscriptionRenderItem[];
+  readonly scanPos: RingPos;
+}
+
+function toRenderItem(ins: SiteInscription, glyphSizeM: number): LoreInscriptionRenderItem {
+  return {
+    siteId: ins.siteId,
+    pos: ins.pos,
+    concepts: ins.concepts,
+    normal: [0, 0, 1],
+    glyphSizeM,
+    depthHalfM: 1.5,
+    weathering: 0.22,
+  };
+}
+
+function queryLandmarks(ctx: RingContext, pos: RingPos): ReturnType<typeof featuresNear> {
+  try {
+    const queried = featuresNear(ctx, pos, FEATURE_QUERY_RADIUS_M);
+    return Array.isArray(queried) ? queried : [];
+  } catch {
+    return [];
+  }
+}
+
+function collectModelTileRows(
+  ctx: RingContext,
+  pos: RingPos,
+  baseAbsS: number,
+  C: number,
+  modelSiteTileCache: Map<string, readonly ModelSite[]>,
+  sanitizePos: (pos: RingPos | null | undefined) => RingPos,
+  safeDeltaS: (a: RingPos, b: RingPos, circumferenceM: number) => number,
+): Array<{ site: ModelSite; distSq: number }> {
+  const tileEdge = tileEdgeM(MODEL_SITE_TILE_LEVEL);
+  const nAround = tilesAround(MODEL_SITE_TILE_LEVEL, C);
+  if (!Number.isFinite(tileEdge) || tileEdge <= 0 || !Number.isFinite(nAround) || nAround <= 0) {
+    return [];
+  }
+  const baseTs = Math.floor(baseAbsS / tileEdge);
+  const baseTu = Math.floor(pos.u / tileEdge);
+  const seenTiles = new Set<string>();
+  const modelCandidates: Array<{ site: ModelSite; distSq: number }> = [];
+  for (let dts = -1; dts <= 1; dts++) {
+    const ts = floorMod(baseTs + dts, nAround);
+    for (let dtu = -1; dtu <= 1; dtu++) {
+      const tu = baseTu + dtu;
+      const tileKeyStr = `${ts}:${tu}`;
+      if (seenTiles.has(tileKeyStr)) continue;
+      seenTiles.add(tileKeyStr);
+      let sites = modelSiteTileCache.get(tileKeyStr);
+      if (!sites) {
+        try {
+          const res = modelSitesFor(ctx, { level: MODEL_SITE_TILE_LEVEL, ts, tu });
+          sites = Array.isArray(res?.sites) ? res.sites : [];
+        } catch {
+          sites = [];
+        }
+        if (modelSiteTileCache.size >= MAX_MODEL_SITE_TILE_CACHE) {
+          const oldest = modelSiteTileCache.keys().next().value;
+          if (oldest !== undefined) modelSiteTileCache.delete(oldest);
+        }
+        modelSiteTileCache.set(tileKeyStr, sites);
+      }
+      for (let si = 0; si < sites.length; si++) {
+        const site = sites[si];
+        if (!site?.pos || (site.modelKind !== 'ruin' && site.modelKind !== 'station')) continue;
+        const sPos = sanitizePos(site.pos);
+        const ds = safeDeltaS(pos, sPos, C);
+        const du = sPos.u - pos.u;
+        if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
+        modelCandidates.push({ site, distSq: ds * ds + du * du });
+      }
+    }
+  }
+  modelCandidates.sort((a, b) => a.distSq - b.distSq);
+  return modelCandidates;
+}
+
+function finalizeInscriptions(
+  input: ScanSiteInscriptionsInput,
+  pos: RingPos,
+  baseAbsS: number,
+  landmarks: ReturnType<typeof featuresNear>,
+  modelCandidates: ReadonlyArray<{ site: ModelSite; distSq: number }>,
+): ScanSiteInscriptionsResult {
+  const { ctx, history, spec, sanitizePos, safeDeltaS, absSFromPos, isInOptionBWindow } = input;
+  const C = spec.circumferenceM;
+  const halfW = spec.widthM * 0.5;
+  const sectorScale = Math.max(1024, Math.min(4096, Math.round(C / 1000) || 1024));
+  const cellS = Math.floor(baseAbsS / 512);
+  const cellU = Math.floor(pos.u / 512);
+
+  const next: SiteInscription[] = [];
+  const renderNext: LoreInscriptionRenderItem[] = [];
+  const seenSiteIds = new Set<string>();
+
+  for (let mi = 0; mi < modelCandidates.length && next.length < MAX_RENDER_INSCRIPTIONS; mi++) {
+    const entry = modelCandidates[mi];
+    if (!entry) continue;
+    try {
+      const { site } = entry;
+      const sPos = sanitizePos(site.pos);
+      const yaw = Number.isFinite(site.yawRad) ? site.yawRad : 0;
+      const scale = Number.isFinite(site.scale) ? Math.max(0.5, Math.min(4, site.scale)) : 1;
+      const offDist = 3 + scale;
+      const sampleAbsS = absSFromPos(sPos, C) + Math.cos(yaw) * offDist;
+      const sampleU = Math.max(-halfW, Math.min(halfW, sPos.u + Math.sin(yaw) * offDist));
+      const wrapped = fromAbsS(sampleAbsS, C);
+      if (isInOptionBWindow(spec, wrapped)) continue;
+      const rawGroundH = heightAt(ctx, wrapped.ts0, wrapped.s, sampleU);
+      const siteH = Number.isFinite(rawGroundH) ? rawGroundH : sPos.h;
+      const msPos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
+      const siteId = `model:${site.modelKind}:${site.seed}:${Math.floor(absSFromPos(sPos, C))}`;
+      if (seenSiteIds.has(siteId)) continue;
+      seenSiteIds.add(siteId);
+      const ins = generateSiteInscription(ctx, history, siteId, msPos, { landmarks });
+      next.push(ins);
+      if (renderNext.length < MAX_RENDER_INSCRIPTIONS) {
+        renderNext.push(toRenderItem(ins, site.modelKind === 'station' ? 1.4 : 1.25));
+      }
+    } catch {
+      // Skip malformed model site sample cleanly.
+    }
+  }
+
+  for (let i = 0; i < ANCHOR_OFFSETS_M.length && next.length < MAX_RENDER_INSCRIPTIONS; i++) {
+    const off = ANCHOR_OFFSETS_M[i];
+    if (!off) continue;
+    try {
+      const sampleAbsS = baseAbsS + off[0];
+      const sampleU = Math.max(-halfW, Math.min(halfW, pos.u + off[1]));
+      const wrapped = fromAbsS(sampleAbsS, C);
+      if (isInOptionBWindow(spec, wrapped)) continue;
+      const rawGroundH = heightAt(ctx, wrapped.ts0, wrapped.s, sampleU);
+      const siteH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
+      const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
+      const sectorIdx = (((cellS + i) % sectorScale) + sectorScale) % sectorScale;
+      const siteId = `site:${sectorIdx}:${cellU}:${i}`;
+      if (seenSiteIds.has(siteId)) continue;
+      seenSiteIds.add(siteId);
+      const ins = generateSiteInscription(ctx, history, siteId, sitePos, { landmarks });
+      next.push(ins);
+      if (renderNext.length < MAX_RENDER_INSCRIPTIONS) {
+        renderNext.push(toRenderItem(ins, i === 0 ? 1.2 : 1.05));
+      }
+    } catch {
+      // Skip malformed anchor sample without dropping remaining local sites.
+    }
+  }
+
+  const rangeSq = LANDMARK_INSCRIPTION_RANGE_M * LANDMARK_INSCRIPTION_RANGE_M;
+  for (let i = 0; i < landmarks.length && renderNext.length < MAX_RENDER_INSCRIPTIONS; i++) {
+    const lm = landmarks[i];
+    if (!lm?.pos) continue;
+    try {
+      const lmRawPos = sanitizePos(lm.pos);
+      if (isInOptionBWindow(spec, lmRawPos)) continue;
+      const ds = safeDeltaS(pos, lmRawPos, C);
+      const du = lmRawPos.u - pos.u;
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || ds * ds + du * du > rangeSq) continue;
+      const lmGroundH = heightAt(ctx, lmRawPos.ts0, lmRawPos.s, lmRawPos.u);
+      const lmPos: RingPos = {
+        ts0: lmRawPos.ts0,
+        s: lmRawPos.s,
+        u: lmRawPos.u,
+        h: Number.isFinite(lmGroundH) ? lmGroundH : lmRawPos.h,
+      };
+      const lmIns = generateSiteInscription(ctx, history, `landmark:${lm.id}`, lmPos, {
+        landmarks,
+      });
+      renderNext.push(toRenderItem(lmIns, 1.35));
+    } catch {
+      // Skip malformed landmark without aborting scan.
+    }
+  }
+
+  return {
+    inscriptions: next,
+    renderItems: renderNext,
+    scanPos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+  };
+}
+
+/** Synchronous scan used by explicit `refreshNow()` / tests. */
+export function scanSiteInscriptionsSync(
+  input: ScanSiteInscriptionsInput,
+): ScanSiteInscriptionsResult {
+  const pos = input.sanitizePos(input.rawPos);
+  const C = input.spec.circumferenceM;
+  const baseAbsS = input.absSFromPos(pos, C);
+  const landmarks = queryLandmarks(input.ctx, pos);
+  let modelCandidates: Array<{ site: ModelSite; distSq: number }> = [];
+  try {
+    modelCandidates = collectModelTileRows(
+      input.ctx,
+      pos,
+      baseAbsS,
+      C,
+      input.modelSiteTileCache,
+      input.sanitizePos,
+      input.safeDeltaS,
+    );
+  } catch {
+    modelCandidates = [];
+  }
+  return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates);
+}
+
+/**
+ * Time-sliced scan yielding between `featuresNear`, model-site tile lookup, and anchor/landmark
+ * inscription synthesis so boot-time scanning never triggers a > 50 ms LoAF (#6239).
+ */
+export async function scanSiteInscriptionsSliced(
+  input: ScanSiteInscriptionsInput,
+  opts: {
+    readonly isCanceled: () => boolean;
+    readonly yieldFn: () => Promise<void>;
+  },
+): Promise<ScanSiteInscriptionsResult | null> {
+  await opts.yieldFn();
+  if (opts.isCanceled()) return null;
+
+  const pos = input.sanitizePos(input.rawPos);
+  const C = input.spec.circumferenceM;
+  const baseAbsS = input.absSFromPos(pos, C);
+  const landmarks = queryLandmarks(input.ctx, pos);
+
+  await opts.yieldFn();
+  if (opts.isCanceled()) return null;
+
+  let modelCandidates: Array<{ site: ModelSite; distSq: number }> = [];
+  try {
+    modelCandidates = collectModelTileRows(
+      input.ctx,
+      pos,
+      baseAbsS,
+      C,
+      input.modelSiteTileCache,
+      input.sanitizePos,
+      input.safeDeltaS,
+    );
+  } catch {
+    modelCandidates = [];
+  }
+
+  await opts.yieldFn();
+  if (opts.isCanceled()) return null;
+
+  return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates);
+}

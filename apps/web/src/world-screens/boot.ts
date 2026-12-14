@@ -8,6 +8,7 @@ import { obs } from '@arcward/obs';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { probeWorldScreenSupport, TRANSIT_UI_FLAG } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { scheduleIdleTask, yieldToMain } from '../skeleton/frame-yield.ts';
 import {
   createWorldScreenAtlasController,
   findLiveAtlasElement,
@@ -39,6 +40,15 @@ export interface AttachWorldScreensOptions {
   readonly pass?: WorldScreensPassTarget;
   readonly prefersReducedMotion?: boolean;
   readonly forcedUnsupported?: boolean;
+  /**
+   * When true, yields between style/canvas setup, transit scan, and closed-atlas DOM binding so
+   * `mountLazyFlag` startup does not create boot LoAFs (#6239).
+   */
+  readonly deferHeavyInit?: boolean;
+  /** Optional yield override for deterministic unit tests. */
+  readonly yieldFn?: () => Promise<void>;
+  /** Optional idle scheduler override for deterministic unit tests. */
+  readonly scheduleIdle?: (work: () => void) => () => void;
 }
 
 export interface WorldScreensBootHandle {
@@ -105,6 +115,14 @@ function createWorkerHostCanvas(
   }
 }
 
+function isOpenAtlasElement(el: HTMLElement): boolean {
+  if (el.tagName?.toUpperCase() === 'DIALOG') {
+    const dlg = el as HTMLDialogElement;
+    return Boolean(dlg.open || el.hasAttribute('open'));
+  }
+  return !el.hasAttribute('hidden');
+}
+
 export function attachWorldScreens(
   app: Pick<
     App,
@@ -131,7 +149,15 @@ export function attachWorldScreens(
   let rafId = 0;
   let transitTimer: ReturnType<typeof setInterval> | null = null;
   let waitObserver: MutationObserver | null = null;
-  const releaseStyle = acquireInlineStyle(doc);
+  let closedAtlasObserver: MutationObserver | null = null;
+  let cancelIdleBind: (() => void) | null = null;
+  let releaseStyle: (() => void) | null = null;
+  let workerHost: { readonly canvas: HTMLCanvasElement; dispose(): void } | null = null;
+  let deferredPendingAtlas: HTMLElement | null = null;
+  let surfaceCanvas: HTMLCanvasElement | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+  let pointerBound = false;
+  let keyBound = false;
 
   let atlasScreens: readonly WorldScreenBridgeDesc[] = [];
   let transitScreens: readonly WorldScreenBridgeDesc[] = [];
@@ -205,19 +231,6 @@ export function attachWorldScreens(
       }
     : undefined;
 
-  const canvas =
-    options.canvas !== undefined
-      ? options.canvas
-      : ((doc.querySelector?.('canvas[content="drawable"], canvas[layoutsubtree]') ??
-          doc.querySelector?.('canvas') ??
-          null) as HTMLCanvasElement | null);
-
-  const workerHost =
-    options.surfaceCanvas === undefined
-      ? createWorkerHostCanvas(doc, options.renderPort, options.forcedUnsupported)
-      : null;
-  const surfaceCanvas = options.surfaceCanvas ?? workerHost?.canvas ?? canvas;
-
   const readView = () => {
     const live = app.readLiveView?.();
     const cur = live ? null : app.readCurrentView?.();
@@ -232,36 +245,6 @@ export function attachWorldScreens(
   };
 
   const transitEnabled = Array.isArray(app.flags) && app.flags.includes(TRANSIT_UI_FLAG);
-  if (transitEnabled) {
-    transitCtrl = createWorldScreenTransitBoardController({
-      doc,
-      canvas,
-      surfaceCanvas,
-      transitEnabled: true,
-      getView: readView,
-      prefersReducedMotion: options.prefersReducedMotion,
-      forcedUnsupported: options.forcedUnsupported,
-      onScreensChange: (rk, screens) => {
-        transitScreens = screens;
-        flushMergedScreens(rk);
-      },
-      onUploadFrame: (rk, frame) => {
-        if (!options.renderPort) return;
-        try {
-          const transfer = [...frame.transferables];
-          const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
-          if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
-          else options.renderPort.postMessage(payload);
-        } catch {
-          // Ignore closed/stub MessagePort errors.
-        }
-      },
-    });
-    transitCtrl.tick();
-    transitTimer = setInterval(() => {
-      if (!stopped) transitCtrl?.tick();
-    }, 250);
-  }
 
   const stopLoop = (): void => {
     if (rafId && typeof cancelAnimationFrame === 'function') {
@@ -294,39 +277,13 @@ export function attachWorldScreens(
     rafId = requestAnimationFrame(step);
   };
 
-  cockpitCtrl = createWorldScreenCockpitController({
-    doc,
-    app: app as Pick<App, 'sim' | 'flags' | 'spec'>,
-    canvas,
-    surfaceCanvas,
-    getView: readView,
-    prefersReducedMotion: options.prefersReducedMotion,
-    forcedUnsupported: options.forcedUnsupported,
-    onActiveChange: (active) => {
-      obs.event('world-screens.cockpit', { active });
-      if (active) scheduleLoop();
-    },
-    onScreensChange: (rk, screens) => {
-      cockpitScreens = screens;
-      flushMergedScreens(rk);
-    },
-    onUploadFrame: (rk, frame) => {
-      if (!options.renderPort) return;
-      try {
-        const transfer = [...frame.transferables];
-        const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
-        if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
-        else options.renderPort.postMessage(payload);
-      } catch {
-        // Ignore closed/stub MessagePort errors.
-      }
-    },
-  });
-  cockpitCtrl.tick();
-  if (cockpitCtrl.isActive()) scheduleLoop();
-
   const bindController = (atlasElement: HTMLElement): void => {
     if (stopped || ctrl) return;
+    cancelIdleBind?.();
+    cancelIdleBind = null;
+    closedAtlasObserver?.disconnect();
+    closedAtlasObserver = null;
+    deferredPendingAtlas = null;
     ctrl = createWorldScreenAtlasController({
       doc,
       canvas,
@@ -343,24 +300,11 @@ export function attachWorldScreens(
         if (raised) scheduleLoop();
       },
     });
+    if (isOpenAtlasElement(atlasElement)) {
+      ctrl.syncOpenFromElement();
+    }
     if (ctrl.isRaised()) scheduleLoop();
   };
-
-  const initialAtlas = options.atlasElement ?? findLiveAtlasElement(doc);
-  if (initialAtlas) {
-    bindController(initialAtlas);
-  } else if (typeof MutationObserver === 'function' && (doc.body ?? doc.documentElement)) {
-    waitObserver = new MutationObserver(() => {
-      if (stopped || ctrl) return;
-      const found = findLiveAtlasElement(doc);
-      if (found) {
-        waitObserver?.disconnect();
-        waitObserver = null;
-        bindController(found);
-      }
-    });
-    waitObserver.observe(doc.body ?? doc.documentElement, { childList: true, subtree: true });
-  }
 
   const onPointerMove = (ev: Event): void => {
     const pe = ev as PointerEvent;
@@ -405,20 +349,178 @@ export function attachWorldScreens(
     }
   };
 
-  canvas?.addEventListener('pointermove', onPointerMove);
-  canvas?.addEventListener('pointerdown', onPointerDown);
-  canvas?.addEventListener('pointerup', onPointerUp);
-  canvas?.addEventListener('click', onClick);
-
   const win = doc.defaultView;
   const onWindowKeyDown = (ev: Event): void => {
-    if (stopped || !ctrl) return;
+    if (stopped) return;
     const ke = ev as KeyboardEvent;
     if (ke.code === 'Escape' || ke.key === 'Escape' || ke.code === 'KeyZ') {
-      ctrl.syncOpenFromElement();
+      if (!ctrl && deferredPendingAtlas && isOpenAtlasElement(deferredPendingAtlas)) {
+        bindController(deferredPendingAtlas);
+      }
+      ctrl?.syncOpenFromElement();
     }
   };
-  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+
+  const initDomAndCockpit = (): void => {
+    if (stopped) return;
+    releaseStyle = acquireInlineStyle(doc);
+    canvas =
+      options.canvas !== undefined
+        ? options.canvas
+        : ((doc.querySelector?.('canvas[content="drawable"], canvas[layoutsubtree]') ??
+            doc.querySelector?.('canvas') ??
+            null) as HTMLCanvasElement | null);
+    workerHost =
+      options.surfaceCanvas === undefined
+        ? createWorkerHostCanvas(doc, options.renderPort, options.forcedUnsupported)
+        : null;
+    surfaceCanvas = options.surfaceCanvas ?? workerHost?.canvas ?? canvas;
+
+    cockpitCtrl = createWorldScreenCockpitController({
+      doc,
+      app: app as Pick<App, 'sim' | 'flags' | 'spec'>,
+      canvas,
+      surfaceCanvas,
+      getView: readView,
+      prefersReducedMotion: options.prefersReducedMotion,
+      forcedUnsupported: options.forcedUnsupported,
+      onActiveChange: (active) => {
+        obs.event('world-screens.cockpit', { active });
+        if (active) scheduleLoop();
+      },
+      onScreensChange: (rk, screens) => {
+        cockpitScreens = screens;
+        flushMergedScreens(rk);
+      },
+      onUploadFrame: (rk, frame) => {
+        if (!options.renderPort) return;
+        try {
+          const transfer = [...frame.transferables];
+          const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
+          if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
+          else options.renderPort.postMessage(payload);
+        } catch {
+          // Ignore closed/stub MessagePort errors.
+        }
+      },
+    });
+    cockpitCtrl.tick();
+    if (cockpitCtrl.isActive()) scheduleLoop();
+
+    if (canvas && !pointerBound) {
+      pointerBound = true;
+      canvas.addEventListener('pointermove', onPointerMove);
+      canvas.addEventListener('pointerdown', onPointerDown);
+      canvas.addEventListener('pointerup', onPointerUp);
+      canvas.addEventListener('click', onClick);
+    }
+    if (win?.addEventListener && !keyBound) {
+      keyBound = true;
+      win.addEventListener('keydown', onWindowKeyDown, true);
+    }
+  };
+
+  const initTransit = (): void => {
+    if (stopped || !transitEnabled || transitCtrl) return;
+    transitCtrl = createWorldScreenTransitBoardController({
+      doc,
+      canvas,
+      surfaceCanvas,
+      transitEnabled: true,
+      getView: readView,
+      prefersReducedMotion: options.prefersReducedMotion,
+      forcedUnsupported: options.forcedUnsupported,
+      onScreensChange: (rk, screens) => {
+        transitScreens = screens;
+        flushMergedScreens(rk);
+      },
+      onUploadFrame: (rk, frame) => {
+        if (!options.renderPort) return;
+        try {
+          const transfer = [...frame.transferables];
+          const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
+          if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
+          else options.renderPort.postMessage(payload);
+        } catch {
+          // Ignore closed/stub MessagePort errors.
+        }
+      },
+    });
+    transitCtrl.tick();
+    transitTimer = setInterval(() => {
+      if (!stopped) transitCtrl?.tick();
+    }, 250);
+  };
+
+  const bindOrDeferAtlas = (atlasEl: HTMLElement): void => {
+    if (stopped || ctrl) return;
+    if (!options.deferHeavyInit || isOpenAtlasElement(atlasEl)) {
+      bindController(atlasEl);
+      return;
+    }
+    deferredPendingAtlas = atlasEl;
+    if (typeof MutationObserver === 'function') {
+      closedAtlasObserver?.disconnect();
+      closedAtlasObserver = new MutationObserver(() => {
+        if (stopped || ctrl) return;
+        if (isOpenAtlasElement(atlasEl)) {
+          bindController(atlasEl);
+        }
+      });
+      closedAtlasObserver.observe(atlasEl, {
+        attributes: true,
+        attributeFilter: ['open', 'hidden'],
+      });
+    }
+    const idleFn =
+      options.scheduleIdle ??
+      ((work: () => void) => scheduleIdleTask(win ?? undefined, work, { minRemainingMs: 12 }));
+    cancelIdleBind?.();
+    cancelIdleBind = idleFn(() => {
+      cancelIdleBind = null;
+      if (!stopped && !ctrl) {
+        bindController(atlasEl);
+      }
+    });
+  };
+
+  const discoverAtlas = (): void => {
+    if (stopped || ctrl) return;
+    const initialAtlas = options.atlasElement ?? findLiveAtlasElement(doc);
+    if (initialAtlas) {
+      bindOrDeferAtlas(initialAtlas);
+    } else if (typeof MutationObserver === 'function' && (doc.body ?? doc.documentElement)) {
+      waitObserver = new MutationObserver(() => {
+        if (stopped || ctrl) return;
+        const found = findLiveAtlasElement(doc);
+        if (found) {
+          waitObserver?.disconnect();
+          waitObserver = null;
+          bindOrDeferAtlas(found);
+        }
+      });
+      waitObserver.observe(doc.body ?? doc.documentElement, { childList: true, subtree: true });
+    }
+  };
+
+  if (options.deferHeavyInit) {
+    const yieldFn = options.yieldFn ?? yieldToMain;
+    void (async () => {
+      await yieldFn();
+      if (stopped) return;
+      initDomAndCockpit();
+      await yieldFn();
+      if (stopped) return;
+      initTransit();
+      discoverAtlas();
+    })().catch(() => {
+      // Isolate unexpected async mount errors on teardown.
+    });
+  } else {
+    initDomAndCockpit();
+    initTransit();
+    discoverAtlas();
+  }
 
   const offRing = app.onRingChange?.((next) => {
     activeSpec = next?.spec ?? activeSpec;
@@ -438,6 +540,11 @@ export function attachWorldScreens(
       if (stopped) return;
       stopped = true;
       stopLoop();
+      cancelIdleBind?.();
+      cancelIdleBind = null;
+      closedAtlasObserver?.disconnect();
+      closedAtlasObserver = null;
+      deferredPendingAtlas = null;
       if (transitTimer !== null) {
         clearInterval(transitTimer);
         transitTimer = null;
@@ -445,11 +552,17 @@ export function attachWorldScreens(
       waitObserver?.disconnect();
       waitObserver = null;
       offRing?.();
-      win?.removeEventListener?.('keydown', onWindowKeyDown, true);
-      canvas?.removeEventListener('pointermove', onPointerMove);
-      canvas?.removeEventListener('pointerdown', onPointerDown);
-      canvas?.removeEventListener('pointerup', onPointerUp);
-      canvas?.removeEventListener('click', onClick);
+      if (keyBound) {
+        keyBound = false;
+        win?.removeEventListener?.('keydown', onWindowKeyDown, true);
+      }
+      if (pointerBound && canvas) {
+        pointerBound = false;
+        canvas.removeEventListener('pointermove', onPointerMove);
+        canvas.removeEventListener('pointerdown', onPointerDown);
+        canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('click', onClick);
+      }
       ctrl?.stop();
       ctrl = null;
       transitCtrl?.stop();
@@ -460,7 +573,9 @@ export function attachWorldScreens(
       transitScreens = [];
       cockpitScreens = [];
       workerHost?.dispose();
-      releaseStyle();
+      workerHost = null;
+      releaseStyle?.();
+      releaseStyle = null;
     },
   };
 }
