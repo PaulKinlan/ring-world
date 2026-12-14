@@ -70,7 +70,7 @@ describe('dev', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
     expect(res.headers.get('x-robots-tag')).toBe('noindex');
-    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('cache-control')).toBe('no-store, no-transform');
     expect(res.headers.get('cross-origin-opener-policy')).toBeTruthy();
     expect(body).toContain('Arcward');
   });
