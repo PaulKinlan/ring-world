@@ -54,6 +54,15 @@ give WebGPU in the container: `--enable-unsafe-webgpu --enable-features=Vulkan -
 The adapter is a software one, so absolute frame times are pessimistic; real-device
 numbers come from production telemetry.
 
+**Linux preview stops after four device losses?** In Playwright, set `DEBUG=pw:browser`
+and check Chromium stderr before the first loss. If `Could not find SharedImageBackingFactory`
+mentions `WebGPUSwapBufferProvider`, Chromium could not back the canvas. Relaunch with
+**all three** flags above instead of `--use-angle=swiftshader --enable-unsafe-swiftshader`.
+The adapter may still say SwiftShader; the difference is the presentation path. A HUD or
+successful `requestDevice()` alone doesn't prove presentation works. See the
+[preview comparison](../log/2026-12-14-gh-6118.md); don't assume every `destroyed`
+loss has this cause.
+
 ## Performance audit
 
 Goal: find the most valuable ways to make Arcward load faster, run smoother and respond
