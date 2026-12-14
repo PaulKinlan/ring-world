@@ -1,11 +1,17 @@
 // Comprehensive Node tests & vertical-slice DOM tests for Exploration History (#5983).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { ringSpecFromName } from '../world.ts';
 import {
   aggregateExplorationHistory,
   attachExplorationHistory,
+  attachExplorationHistoryShell,
+  EXPLORATION_HISTORY_CSS,
+  EXPLORATION_HISTORY_OPEN_EVENT,
   EXPLORATION_HISTORY_REFRESH_EVENT,
   EXPLORATION_SOURCE_OWNERSHIP,
   formatHistoryTimestamp,
+  loadDayPostcardObjectUrl,
   readExplorationSnapshotFromBrowser,
   type StorageLikeReader,
 } from './public.ts';
@@ -550,4 +556,196 @@ describe('exploration-history (#5983)', () => {
 
     ctrl.dispose();
   });
+
+  it('defers inner dialog DOM until open, loads snapshot on trigger click, refreshes on onRingChange while open with sequence guard, and leaks 0 ring listeners (#6111)', async () => {
+    const doc = new FakeDocument();
+    const ringListeners = new Set<() => void>();
+    let currentRingName = 'Amber Hollow';
+    let currentRingKey = 'ring-v1:1:a';
+    let scans = 0;
+
+    const ctrl = attachExplorationHistory({
+      doc: doc as unknown as Document,
+      onRingChange: (fn) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+      snapshotReader: async () => {
+        scans += 1;
+        return {
+          currentSession: {
+            ringKey: currentRingKey,
+            ringSlug: currentRingName.toLowerCase().replace(/\s+/g, '-'),
+            ringName: currentRingName,
+            context: 'private',
+            generatorId: 'ring-v1',
+          },
+        };
+      },
+      onConfirmTravel: () => {},
+    });
+
+    // Zero dialog child DOM and zero storage scans before first open.
+    expect(scans).toBe(0);
+    expect((ctrl.panel.dialog as unknown as FakeElement).children).toHaveLength(0);
+    expect(ringListeners.size).toBe(1);
+
+    // Closed ring switch does zero scans or DOM work.
+    currentRingName = 'Silent Ridge';
+    currentRingKey = 'ring-v1:2:b';
+    for (const fn of ringListeners) fn();
+    await Promise.resolve();
+    expect(scans).toBe(0);
+    expect((ctrl.panel.dialog as unknown as FakeElement).children).toHaveLength(0);
+
+    // Clicking the resting launcher trigger builds the body and loads the latest ring immediately.
+    const triggerBtn = (ctrl.panel.root as unknown as FakeElement).children.find(
+      (c) => c.className === 'aw-eh-trigger',
+    );
+    expect(triggerBtn).toBeDefined();
+    triggerBtn?.click();
+    await vi.waitFor(() => {
+      expect(scans).toBe(1);
+      expect(collectText(ctrl.panel.dialog as unknown as FakeElement)).toContain('Silent Ridge');
+    });
+
+    // Live ring swap while drawer is open immediately refreshes rendered ring entries.
+    currentRingName = 'Verdant Reach';
+    currentRingKey = 'canyon-rift-v1:3:c';
+    for (const fn of ringListeners) fn();
+    await vi.waitFor(() => {
+      expect(scans).toBe(2);
+      expect(collectText(ctrl.panel.dialog as unknown as FakeElement)).toContain('Verdant Reach');
+    });
+
+    // Stale slower async scan never overwrites newer ring refresh (loadSeq guard).
+    let resolveSlow!: (v: Awaited<ReturnType<typeof readExplorationSnapshotFromBrowser>>) => void;
+    let callIdx = 0;
+    const seqDoc = new FakeDocument();
+    const seqCtrl = attachExplorationHistory({
+      doc: seqDoc as unknown as Document,
+      snapshotReader: () => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return new Promise((r) => {
+            resolveSlow = r;
+          });
+        }
+        return Promise.resolve({
+          currentSession: {
+            ringKey: 'ring-v1:new:2',
+            ringSlug: 'newer-ring',
+            ringName: 'Newer Ring',
+            context: 'private',
+            generatorId: 'ring-v1',
+          },
+        });
+      },
+      onConfirmTravel: () => {},
+    });
+    const slowP = seqCtrl.open();
+    await seqCtrl.refresh();
+    expect(collectText(seqCtrl.panel.dialog as unknown as FakeElement)).toContain('Newer Ring');
+    resolveSlow({
+      currentSession: {
+        ringKey: 'ring-v1:old:1',
+        ringSlug: 'older-ring',
+        ringName: 'Stale Older Ring',
+        context: 'private',
+        generatorId: 'ring-v1',
+      },
+    });
+    await slowP;
+    expect(collectText(seqCtrl.panel.dialog as unknown as FakeElement)).toContain('Newer Ring');
+    expect(collectText(seqCtrl.panel.dialog as unknown as FakeElement)).not.toContain(
+      'Stale Older Ring',
+    );
+    seqCtrl.dispose();
+
+    ctrl.dispose();
+    expect(ringListeners.size).toBe(0);
+  });
+
+  it('wires attachExplorationHistoryShell lazily, handles open events & travel validation, and keeps popover/44px/phone CSS guards (#6111)', async () => {
+    expect(EXPLORATION_HISTORY_CSS).toContain('z-index: var(--aw-z-hud-pill, 15);');
+    expect(EXPLORATION_HISTORY_CSS).toContain(
+      '.aw-eh-host:has(dialog.aw-eh-dialog[open]) {\n  z-index: var(--aw-z-hud-popover, 50);',
+    );
+    expect(EXPLORATION_HISTORY_CSS).toContain('dialog.aw-eh-dialog {');
+    expect(EXPLORATION_HISTORY_CSS).toContain('body:has(.aw-ui.aw-phone) .aw-eh-host');
+    expect(EXPLORATION_HISTORY_CSS).toContain('@media (max-width: 640px), (pointer: coarse)');
+    expect(EXPLORATION_HISTORY_CSS).toContain('min-height: 44px;');
+    expect(await loadDayPostcardObjectUrl('not-a-postcard', null)).toEqual({ available: false });
+
+    const doc = new FakeDocument();
+    const specA = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    const specB = ringSpecFromName('velvet-ridge', { ringClass: 'small' }).spec;
+    let activeSpec = specA;
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const travels: string[] = [];
+
+    const app = {
+      get spec() {
+        return activeSpec;
+      },
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      flags: [],
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 25, u: 0, h: 4 }, look: [0, 0] as const }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const dispose = attachExplorationHistoryShell(app, {
+      doc: doc as unknown as Document,
+      onTravel: (path) => travels.push(path),
+    });
+
+    // Zero inner DOM nodes until opened via custom event or click.
+    const hostEl = doc.body.children.find((c) => c.className === 'aw-eh-host');
+    expect(hostEl).toBeDefined();
+    const dialogEl = hostEl?.children.find((c) => c.tagName === 'DIALOG');
+    expect(dialogEl?.children).toHaveLength(0);
+    expect(ringListeners.size).toBe(1);
+
+    // Open event hydrates current ring + lazy generators without page navigation.
+    doc.dispatchEvent({ type: EXPLORATION_HISTORY_OPEN_EVENT });
+    await vi.waitFor(
+      () => {
+        expect(dialogEl ? collectText(dialogEl) : '').toContain('Amber Hollow');
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+
+    // Switching rings updates open drawer immediately.
+    activeSpec = specB;
+    for (const fn of ringListeners) fn({ spec: specB } as AppRingUpdate);
+    await vi.waitFor(
+      () => {
+        expect(dialogEl ? collectText(dialogEl) : '').toContain('Velvet Ridge');
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+
+    // Confirm travel uses canonical sanitized route.
+    const ringCard = dialogEl
+      ? findButtons(dialogEl).find((b) => collectText(b).includes('Velvet Ridge'))
+      : undefined;
+    ringCard?.click();
+    const previewBtn = dialogEl
+      ? findButtons(dialogEl).find((b) => b.textContent === 'Return to Velvet Ridge')
+      : undefined;
+    previewBtn?.click();
+    const confirmBtn = dialogEl
+      ? findButtons(dialogEl).find((b) => b.textContent.startsWith('Travel to '))
+      : undefined;
+    confirmBtn?.click();
+    expect(travels).toHaveLength(1);
+    expect(travels[0]?.startsWith('/r/velvet-ridge')).toBe(true);
+
+    dispose();
+    expect(ringListeners.size).toBe(0);
+    expect(doc.body.children.some((c) => c.className === 'aw-eh-host')).toBe(false);
+  }, 15_000);
 });

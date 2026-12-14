@@ -122,9 +122,12 @@ describe('launcher-dock (#4734, #4799)', () => {
     const { doc, head, body } = makeFakeDoc();
     const opts = doc.createElement('button') as unknown as FakeNode;
     opts.className = 'aw-opt-trigger';
+    const survPill = doc.createElement('button') as unknown as FakeNode;
+    survPill.className = 'aw-surv-pill';
     const unrelated = doc.createElement('div') as unknown as FakeNode;
     unrelated.className = 'aw-unrelated';
     body.appendChild(opts);
+    body.appendChild(survPill);
     body.appendChild(unrelated);
 
     const rel1 = attachLauncherDock(doc);
@@ -134,6 +137,7 @@ describe('launcher-dock (#4734, #4799)', () => {
     expect(dock).not.toBeNull();
     expect(doc.getElementById(HUD_DOCK_STYLE_ID)).not.toBeNull();
     expect(opts.parentElement).toBe(dock);
+    expect(survPill.parentElement).toBe(dock);
     expect(unrelated.parentElement).toBe(body);
     expect(head.children).toHaveLength(1);
 
