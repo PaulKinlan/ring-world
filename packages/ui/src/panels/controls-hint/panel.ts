@@ -195,11 +195,31 @@ function saveDismissed(store: Pick<Storage, 'setItem'>, ids: ReadonlySet<string>
   store.setItem(HINTS_DISMISSED_KEY, valid.join(','));
 }
 
+const FIRST_LIGHT_EVENT = 'arcward:first-light';
+
+function hasExplicitFirstLightFlag(flags: readonly string[] | undefined): boolean {
+  if (!Array.isArray(flags)) return false;
+  return (
+    flags.includes('first-light') &&
+    !flags.includes('no-first-light') &&
+    !flags.includes('-first-light')
+  );
+}
+
+function hasVisibleFirstLightBanner(doc: Document): boolean {
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('.aw-first-light:not([hidden])') !== null;
+  } catch {
+    return false;
+  }
+}
+
 const panel: Panel = {
   id: 'controls-hint',
   area: 'top-left',
   order: 10,
-  mount({ api, el }) {
+  mount({ api, state, el }) {
     const store = safeStorage(api.storage);
     const arrival = api.arrival ?? 'fresh';
     const doc = el.ownerDocument;
@@ -220,6 +240,14 @@ const panel: Panel = {
       return arrival === 'shared' ? SHARED_HINTS : FRESH_HINTS;
     }
     const dismissed = loadDismissed(store);
+    let firstLightFromEvent: boolean | null = null;
+    let suppressedInitialLookUp = false;
+    const isFirstLightActive = () => {
+      if (firstLightFromEvent !== null) {
+        return firstLightFromEvent || hasVisibleFirstLightBanner(doc);
+      }
+      return hasVisibleFirstLightBanner(doc) || hasExplicitFirstLightFlag(state.address?.flags);
+    };
 
     let styleAcquired = false;
     const setStyleActive = (need: boolean) => {
@@ -234,9 +262,23 @@ const panel: Panel = {
     const hideAllBtn = h('button', { type: 'button', 'data-action': 'dismiss-all' }, 'Hide hints');
     const row = h('div', { class: 'aw-row' }, hideAllBtn, dismissBtn);
 
-    const remaining = () => list.filter((hint) => !dismissed.has(hint.id));
+    const remaining = () => {
+      const suppressLookUp = suppressedInitialLookUp || isFirstLightActive();
+      return list.filter(
+        (hint) =>
+          !dismissed.has(hint.id) &&
+          !(suppressLookUp && (hint.id === 'look-up' || hint.id === 'touch-look-up')),
+      );
+    };
 
     const draw = () => {
+      if (isFirstLightActive()) {
+        suppressedInitialLookUp = true;
+        setStyleActive(false);
+        el.replaceChildren();
+        el.hidden = true;
+        return;
+      }
       const left = remaining();
       const current = left[0];
       if (!current) {
@@ -258,6 +300,25 @@ const panel: Panel = {
 
     let destroyed = false;
 
+    const onFirstLightState = (ev: Event) => {
+      if (destroyed) return;
+      const detail = (ev as CustomEvent<{ dismissed?: unknown }> | undefined)?.detail;
+      const active = !(detail && typeof detail === 'object' && detail.dismissed === true);
+      firstLightFromEvent = active;
+      if (active) suppressedInitialLookUp = true;
+      draw();
+    };
+    try {
+      win?.addEventListener?.(FIRST_LIGHT_EVENT, onFirstLightState as EventListener);
+    } catch {
+      // Ignore detached or restricted window listener failures.
+    }
+    try {
+      doc.addEventListener?.(FIRST_LIGHT_EVENT, onFirstLightState as EventListener);
+    } catch {
+      // Ignore detached or synthetic document listener failures.
+    }
+
     dismissBtn.addEventListener('click', () => {
       if (destroyed) return;
       const current = remaining()[0];
@@ -277,9 +338,22 @@ const panel: Panel = {
     draw();
     if (!api.mobileLayout || win === null) {
       return {
+        render() {
+          draw();
+        },
         destroy() {
           if (destroyed) return;
           destroyed = true;
+          try {
+            win?.removeEventListener?.(FIRST_LIGHT_EVENT, onFirstLightState as EventListener);
+          } catch {
+            // Ignore teardown errors on detached windows.
+          }
+          try {
+            doc.removeEventListener?.(FIRST_LIGHT_EVENT, onFirstLightState as EventListener);
+          } catch {
+            // Ignore teardown errors on synthetic documents.
+          }
           setStyleActive(false);
         },
       };
@@ -308,9 +382,22 @@ const panel: Panel = {
       // Ignore non-standard MediaQueryList implementations.
     }
     return {
+      render() {
+        draw();
+      },
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        try {
+          win.removeEventListener?.(FIRST_LIGHT_EVENT, onFirstLightState as EventListener);
+        } catch {
+          // Ignore teardown errors on detached windows.
+        }
+        try {
+          doc.removeEventListener?.(FIRST_LIGHT_EVENT, onFirstLightState as EventListener);
+        } catch {
+          // Ignore teardown errors on synthetic documents.
+        }
         try {
           win.removeEventListener?.('resize', onLayout);
         } catch {

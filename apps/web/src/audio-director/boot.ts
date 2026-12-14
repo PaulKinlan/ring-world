@@ -64,6 +64,8 @@ import {
   AUDIO_A11Y_SETTINGS_EVENT,
   AUDIO_A11Y_STORAGE_KEY,
   AUDIO_CAPTIONS_CUE_EVENT,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
   type AudioA11yPreferences,
   publishAudioMutePreference,
   subscribeAudioA11yPreferences,
@@ -145,6 +147,9 @@ const WEATHER_FLASH_EVENT_NAME = 'arcward:weather-flash';
 
 /** Matches `UNDERGROUND_CAVE_ACOUSTICS_EVENT` in `apps/web/src/flags/underground-caves.ts`. */
 const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
+
+/** Coordinated `-40%` cross-duck scale applied to `audio-director` ambient beds when `audio-soundscape` is active (#6305). */
+export const AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK = 0.6;
 
 /** Matches `CAVES_HUD_EVENT` in `@arcward/ui` / `apps/web/src/caves-lighting/boot.ts`. */
 const CAVES_HUD_EVENT_NAME = 'arcward:caves-hud';
@@ -604,6 +609,24 @@ export function attachAudioDirector(
     });
   };
 
+  const hasSoundscapeFlag = Array.isArray(app?.flags) && app.flags.includes('audio-soundscape');
+  const readSoundscapeActive = (): boolean => {
+    if (hasSoundscapeFlag) return true;
+    try {
+      return doc?.documentElement?.getAttribute?.(AUDIO_SOUNDSCAPE_ACTIVE_ATTR) === 'on';
+    } catch {
+      return false;
+    }
+  };
+  let soundscapeActive = readSoundscapeActive();
+  const effectiveA11y = (prefs: AudioA11yPreferences = a11ySub.get()): AudioA11yPreferences =>
+    soundscapeActive
+      ? { ...prefs, ambienceGain: prefs.ambienceGain * AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK }
+      : prefs;
+  const effectiveA11ySub = {
+    get: () => effectiveA11y(),
+  };
+
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
       if (inputs.disposed) return;
@@ -636,7 +659,7 @@ export function attachAudioDirector(
         params: {
           gain: director.getMixState().muted
             ? 0
-            : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * initialA11y.ambienceGain,
+            : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * effectiveA11y(initialA11y).ambienceGain,
           daylight: inputs.daylight,
           eclipse: inputs.eclipse,
           windIntensity: inputs.windIntensity,
@@ -654,7 +677,7 @@ export function attachAudioDirector(
     inputs,
     director,
     nowMs,
-    a11ySub,
+    a11ySub: effectiveA11ySub,
     music,
     failedEngines,
     launchEngine,
@@ -689,10 +712,11 @@ export function attachAudioDirector(
 
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
+    const coordinated = effectiveA11y(prefs);
     const mix = director.getMixState();
     const effectiveGain = mix.muted
       ? 0
-      : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+      : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * coordinated.ambienceGain * mix.duckFactors.ambience;
     music.setParams({
       gain: effectiveGain,
       mono: mix.mono,
@@ -702,8 +726,22 @@ export function attachAudioDirector(
       eclipse: inputs.eclipse,
       duck: stormDuck,
     });
-    for (const engine of allEngines) engine.sync(prefs);
+    for (const engine of allEngines) engine.sync(coordinated);
   };
+  const onSoundscapeState = (ev: Event): void => {
+    if (inputs.disposed) return;
+    const detail = (ev as CustomEvent<{ active?: unknown }> | undefined)?.detail;
+    const next =
+      hasSoundscapeFlag ||
+      (detail && typeof detail === 'object' && Object.hasOwn(detail, 'active')
+        ? detail.active === true
+        : readSoundscapeActive());
+    if (next === soundscapeActive) return;
+    soundscapeActive = next;
+    syncMusicMix();
+    emitStatus();
+  };
+  doc?.addEventListener?.(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
 
   const getStatus = (): AudioDirectorStatus => {
     const mix = director.getMixState();
@@ -2351,6 +2389,7 @@ export function attachAudioDirector(
       }
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState));
       safeCall(() => reducedMotionMql?.removeEventListener?.('change', onReducedMotionMedia));
       for (const engine of allEngines) engine.stop();
       cachedSpec = undefined;

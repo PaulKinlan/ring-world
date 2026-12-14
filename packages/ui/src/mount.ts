@@ -37,8 +37,8 @@ export const UI_UPDATE_MS = 250;
 export const MAX_TOAST_TEXT_LEN = 240;
 const TOAST_MS = 2500;
 const LOCK_HINT_MS = 3500;
-/** The first few times the pointer locks, the hint stays longer (#4831). */
-export const LOCK_HINT_FIRST_MS = 8000;
+/** Keep initial pointer-lock hint brief so first-load overlays stay out of the way (#4831, #6305). */
+export const LOCK_HINT_FIRST_MS = 3500;
 export const LOCK_HINT_FIRST_COUNT = 3;
 export const LOCK_HINT_SEEN_KEY = 'aw-lock-hint-seen';
 export const LOCK_ESC_TIP_KEY = 'aw-lock-esc-tip';
