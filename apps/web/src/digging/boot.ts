@@ -61,12 +61,13 @@ import {
   shouldCloseDiggingOnEscape,
   type WebDigStratum,
 } from './excavation-bridge.ts';
+import { emitEvent, formatOutcomeMessage, isFinitePos } from './feedback.ts';
 import {
   createDiggingRenderSender,
   type DiggingDensityChunkPayload,
   type DiggingRenderSender,
 } from './render-bridge.ts';
-import { digCommand, sharedBrush } from './shared.ts';
+import { digCommand, optimisticBrushId, sharedBrush } from './shared.ts';
 import { createDiggingSimSender, type DiggingSimSender } from './sim-bridge.ts';
 
 export {
@@ -571,60 +572,6 @@ export interface AttachDiggingOptions extends DiggingStoreOptions {
   readonly onRenderSync?: (batch: DiggingRenderSyncBatch) => void;
   /** Test observer invoked when ARIA live feedback changes. */
   readonly onStatusMessage?: (message: string) => void;
-}
-
-function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    !!pos &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
-}
-
-function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: unknown): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
-  }
-}
-
-function formatOutcomeMessage(kind: DigBrushKind, outcome: ApplyDigOutcome): string {
-  if (outcome.applied) {
-    const verb =
-      kind === 'dig'
-        ? 'Excavated'
-        : kind === 'fill'
-          ? 'Filled'
-          : kind === 'flatten'
-            ? 'Flattened'
-            : 'Smoothed';
-    const chunkCount = outcome.dirtyChunks.length;
-    const base = `${verb} ${chunkCount} ${chunkCount === 1 ? 'chunk' : 'chunks'}`;
-    return outcome.result?.hitFoundation
-      ? `${base} (reached unbreakable ring foundation).`
-      : `${base}.`;
-  }
-  switch (outcome.reason) {
-    case 'no-hit':
-      return 'No terrain within 16 m reach.';
-    case 'out-of-reach':
-      return 'Target is out of 16 m reach.';
-    case 'cadence':
-      return 'Brush cooling down.';
-    case 'no-change':
-      return outcome.result?.hitFoundation
-        ? 'Blocked by unbreakable ring foundation.'
-        : 'No terrain change at target.';
-    case 'no-ring':
-      return 'Waiting for ring to finish loading.';
-    case 'disabled':
-      return 'Digging is disabled.';
-    default:
-      return 'Dig edit skipped.';
-  }
 }
 
 /**
@@ -1165,19 +1112,9 @@ export function attachDiggingBridge(
         return { applied: false, reason: 'invalid-op', entry: null, result: null, dirtyChunks: [] };
       }
       if (submitted && activeSpec) {
-        const canonical = sharedBrush(submitted, getContext(activeSpec)?.materialIds.rock ?? 3);
-        const same =
-          canonical &&
-          canonical.kind === op.kind &&
-          canonical.radiusM === op.radiusM &&
-          canonical.strength === op.strength &&
-          (op.kind !== 'fill' ||
-            (canonical.kind === 'fill' && canonical.material === op.material)) &&
-          (op.kind !== 'flatten' ||
-            (canonical.kind === 'flatten' && canonical.targetHM === op.targetHM));
-        // An empty id cannot match the wire protocol. Force a canonical replay
-        // for rounded strengths, non-rock fill and smooth → flatten.
-        sharedIds.push(same ? submitted.clientOpId : '');
+        const rock =
+          getContext(activeSpec)?.materialIds.rock ?? getDiggingState(world).tool.fillMaterial;
+        sharedIds.push(optimisticBrushId(op, submitted, rock));
       }
       persistedEntries.push({
         seq: nextPersistedSeq++,

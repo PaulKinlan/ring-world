@@ -336,21 +336,30 @@ export function applyVerifiedWriteAck(
  */
 export function syncOverlayAndQueueFromWorker(
   ops: readonly SharedEditOverlayEntry[],
+  seenByWorker: Set<string>,
   optimistic: Map<string, SharedEditOverlayEntry>,
   confirmed: Map<string, SharedEditOverlayEntry>,
   pendingQueue: PendingQueueItem[],
   ringKey: string,
   nowMs: number,
 ): void {
+  // FIFO snapshots can predate the latest key press. Absence means rollback
+  // only for commands that the worker has already acknowledged as pending.
+  const unseen = new Map(optimistic);
+  for (const id of seenByWorker) unseen.delete(id);
+  seenByWorker.clear();
   optimistic.clear();
   confirmed.clear();
   for (const op of ops) {
+    unseen.delete(op.clientOpId);
     if (op.state === 'pending') {
+      seenByWorker.add(op.clientOpId);
       optimistic.set(op.clientOpId, op);
     } else {
       confirmed.set(op.clientOpId, op);
     }
   }
+  for (const [id, op] of unseen) optimistic.set(id, op);
   const existingMeta = new Map<string, PendingQueueItem>();
   for (const item of pendingQueue) {
     existingMeta.set(item.entry.clientOpId, item);

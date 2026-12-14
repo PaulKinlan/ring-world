@@ -6,7 +6,6 @@
 // - 32 m volume chunk sync with snapshot + incremental delta cursors and `hideAgents` filter
 // - Local Undo and 1-action author rollback
 import type { RingPos } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import { onReportsChanged } from '../echo-stones/report-visibility.ts';
 import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
 import {
@@ -25,6 +24,7 @@ import {
 } from '../shared-world/region-refresh.ts';
 import { jsonHeadersWithRingSpec, RingSpecHeaders } from '../shared-world/ring-spec-header.ts';
 import { neighborRegionCoords, type SharedWorldRegionCoord } from '../shared-world/types.ts';
+import { safeCall, safeObsCount } from './events.ts';
 import { keepOp, reportedBuild } from './moderation.ts';
 import {
   type AuthorOwnershipState,
@@ -111,23 +111,6 @@ export type SubmitEditClientResult =
       readonly queuedForNetwork: boolean;
     }
   | { readonly ok: false; readonly error: string };
-
-function safeCall(fn: (() => void) | null | undefined): void {
-  if (typeof fn !== 'function') return;
-  try {
-    fn();
-  } catch {
-    // Isolate teardown throws.
-  }
-}
-
-function safeObsCount(name: string, n: number): void {
-  try {
-    obs.count(name, n);
-  } catch {
-    // Isolate telemetry errors.
-  }
-}
 
 function isPermanentRejectStatus(status: number): boolean {
   return (
@@ -337,17 +320,9 @@ export class SharedEditsClient {
   }
 
   #syncOverlayFromWorker(ops: readonly SharedEditOverlayEntry[]): void {
-    // Worker snapshots are FIFO but may predate the latest key press. An
-    // absent pending command is only a rollback once the worker has seen it.
-    const unseen = new Map(this.#optimistic);
-    for (const id of this.#seenByWorker) unseen.delete(id);
-    this.#seenByWorker.clear();
-    for (const op of ops) {
-      unseen.delete(op.clientOpId);
-      if (op.state === 'pending') this.#seenByWorker.add(op.clientOpId);
-    }
     syncOverlayAndQueueFromWorker(
-      unseen.size ? [...ops, ...unseen.values()] : ops,
+      ops,
+      this.#seenByWorker,
       this.#optimistic,
       this.#confirmed,
       this.#pendingQueue,
@@ -515,6 +490,7 @@ export class SharedEditsClient {
     circumferenceM: number,
     sharedMode?: boolean,
     habitat?: {
+      readonly ringSpecHeader?: string;
       readonly ends?: 'rim' | 'caps';
       readonly bands?: number;
       readonly generator?: string;
@@ -523,7 +499,7 @@ export class SharedEditsClient {
   ): void {
     if (this.#stopped) return;
     const nextKey = typeof ringKey === 'string' ? ringKey.trim().toLowerCase() : '';
-    this.#specHeaders.remember(nextKey, ringSpecHeader);
+    this.#specHeaders.remember(nextKey, ringSpecHeader ?? habitat?.ringSpecHeader);
     const nextCirc =
       typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
         ? circumferenceM
@@ -554,12 +530,16 @@ export class SharedEditsClient {
       this.#lastNotice = null;
       this.#netHost?.post({
         type: 'se:setRing',
-        ringSpecHeader: this.#specHeaders.get(this.#ringKey),
         id: this.#netClientId,
         ringKey: this.#ringKey,
         circumferenceM: this.#circumferenceM,
         sharedMode: this.#sharedMode,
-        meta: { ends: this.#ends, bands: this.#bands, generator: this.#generator },
+        meta: {
+          ends: this.#ends,
+          bands: this.#bands,
+          generator: this.#generator,
+          ringSpecHeader: this.#specHeaders.get(this.#ringKey),
+        },
       });
       this.#emitDelta({ reason: 'reset' });
       this.#emitStatus();

@@ -185,12 +185,12 @@ export type NetWorkerInMessage =
   | { readonly type: 'se:stop'; readonly id: number }
   | {
       readonly type: 'se:setRing';
-      readonly ringSpecHeader?: string;
       readonly id: number;
       readonly ringKey: string;
       readonly circumferenceM: number;
       readonly sharedMode?: boolean;
       readonly meta?: {
+        readonly ringSpecHeader?: string;
         readonly ends?: 'rim' | 'caps';
         readonly bands?: number;
         readonly generator?: string;

@@ -620,13 +620,7 @@ export function startNetWorker(
       case 'se:setRing': {
         seClients
           .get(msg.id)
-          ?.client.setRing(
-            msg.ringKey,
-            msg.circumferenceM,
-            msg.sharedMode,
-            msg.meta,
-            msg.ringSpecHeader,
-          );
+          ?.client.setRing(msg.ringKey, msg.circumferenceM, msg.sharedMode, msg.meta);
         break;
       }
       case 'se:setPosition': {

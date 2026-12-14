@@ -1,6 +1,23 @@
 import type { VolumeBrushOp } from '@arcward/worldgen';
 import type { SharedEditOpInput, SharedEditOverlayEntry } from '../shared-edits/types.ts';
 
+// An empty id cannot match a wire op. Force replay for rounded strengths,
+// non-rock fill and smooth → flatten, rather than keeping a divergent volume.
+export function optimisticBrushId(
+  op: VolumeBrushOp,
+  entry: SharedEditOverlayEntry,
+  rock: number,
+): string {
+  const canonical = sharedBrush(entry, rock);
+  if (!canonical || canonical.radiusM !== op.radiusM || canonical.strength !== op.strength)
+    return '';
+  if (op.kind === 'fill' && (canonical.kind !== 'fill' || canonical.material !== op.material))
+    return '';
+  if (op.kind === 'flatten' && (canonical.kind !== 'flatten' || canonical.targetHM !== op.targetHM))
+    return '';
+  return op.kind === canonical.kind ? entry.clientOpId : '';
+}
+
 export function digCommand(op: VolumeBrushOp): SharedEditOpInput {
   return {
     kind: 'dig',

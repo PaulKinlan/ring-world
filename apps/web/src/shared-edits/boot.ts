@@ -11,6 +11,7 @@ import {
   type SharedEditsClient,
   type SubmitEditClientResult,
 } from './client.ts';
+import { dispatchDocEvent, safeCall } from './events.ts';
 import { playerEdits } from './player-tools.ts';
 import {
   buildSharedEditsSummaryText,
@@ -459,25 +460,6 @@ function releaseHudStyle(doc: Document): void {
     } catch {
       // Ignore already-detached style nodes.
     }
-  }
-}
-
-function safeCall(fn: (() => void) | null | undefined): void {
-  if (typeof fn !== 'function') return;
-  try {
-    fn();
-  } catch {
-    // Isolate teardown errors.
-  }
-}
-
-function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
-  if (!doc || typeof doc.dispatchEvent !== 'function') return;
-  try {
-    const Ev = typeof CustomEvent === 'function' ? CustomEvent : null;
-    doc.dispatchEvent(Ev ? new Ev(type, { detail }) : ({ type, detail } as unknown as Event));
-  } catch {
-    // Isolate synthetic document dispatch errors.
   }
 }
 

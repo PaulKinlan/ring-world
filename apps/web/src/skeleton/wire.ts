@@ -7,7 +7,6 @@
 import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
-import { isSharedWorldPath } from '../shared-world/pathname.ts';
 import type { addressFromView } from '../world.ts';
 import {
   BARE_LAUNCHER_IDS,
@@ -259,7 +258,8 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
   const lowStart = lowQuality(search, requested, opts);
-  const shared = isSharedWorldPath(loc?.pathname);
+  // Keep the shared-world feature bundle out of the eager boot shell.
+  const shared = loc?.pathname === '/w' || loc?.pathname?.startsWith('/w/');
   const defaults = resolveSkeletonDefaultFlags(requested, { lowStart, shared });
   const on = flagsOn([...requested, ...defaults], flags ?? bootFlagPlaceholders());
   const { craftNeedsModelsPass, workerFlags } = resolveSkeletonWorkerFlags({
@@ -347,6 +347,11 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   const enableBareLaunchers =
     opts.hud !== false && activeFlagNames.has('ui-onboarding-and-privacy');
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
+  if (shared) {
+    // The launcher must reuse the two already-mounted controllers.
+    for (const tool of ['building', 'digging'])
+      if (activeFlagNames.has(tool)) explicitFlagNames.add(tool);
+  }
   const reportLazy = (err: unknown, kind: string): void => {
     if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
   };
@@ -425,7 +430,7 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
               launchersCtrl = attachBareRootLaunchers(app, {
                 openRenderPort,
                 openSimPort,
-                activeFlagNames: shared ? activeFlagNames : explicitFlagNames,
+                activeFlagNames: explicitFlagNames,
                 injectDomUi: false,
               });
               stops.push(() => launchersCtrl?.stop());

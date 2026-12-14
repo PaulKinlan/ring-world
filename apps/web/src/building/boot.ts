@@ -34,6 +34,7 @@ import {
   type BuildingEnclosureDetail,
   type BuildingOptionBStripInfo,
   classifyBuildingOptionBStrip,
+  computeEnclosedShelter,
   evaluateBuildingEnclosure,
   isBuildingPosOnOptionBWindow,
   validateBuildingPlacement,
@@ -426,7 +427,6 @@ function releaseBuildingV3Styles(doc: Document | undefined): void {
 
 const NO_ACTIVE_DOC = { activeElement: null } as const;
 
-const SHELTER_GROUP_RADIUS_M = 14;
 const REMOVE_MAX_RADIUS_M = 16;
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -640,98 +640,6 @@ function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: u
   } catch {
     // Ignore host DOM listener exceptions cleanly.
   }
-}
-
-function computeEnclosedShelter(
-  parts: readonly BuildingPartRecord[],
-  circumferenceM: number,
-): EnclosedShelterStatus {
-  if (parts.length === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return {
-      sheltered: false,
-      shelterCenter: null,
-      radiusM: 0,
-      wallCount: 0,
-      roofCount: 0,
-    };
-  }
-
-  let best: EnclosedShelterStatus | null = null;
-  let bestHasBeacon = false;
-  let evaluatedAny = false;
-
-  const evalAnchor = (anchor: RingPos): void => {
-    evaluatedAny = true;
-    let wallCount = 0;
-    let roofCount = 0;
-    let hasBeacon = false;
-    let maxR = 0;
-    for (let j = 0; j < parts.length; j++) {
-      const q = parts[j];
-      if (!q) continue;
-      const ds = deltaPosS(anchor, q.pos, circumferenceM);
-      const du = q.pos.u - anchor.u;
-      const d = Math.hypot(ds, du);
-      if (d > SHELTER_GROUP_RADIUS_M) continue;
-      if (d > maxR) maxR = d;
-      if (q.kind === 'stone-wall') wallCount++;
-      else if (q.kind === 'roof-slate') roofCount++;
-      else if (q.kind === 'shelter-beacon') hasBeacon = true;
-    }
-    const sheltered = wallCount >= 3 && roofCount >= 1 && (hasBeacon || wallCount >= 4);
-    const candidate: EnclosedShelterStatus = {
-      sheltered,
-      shelterCenter: sheltered ? anchor : null,
-      radiusM: Math.round(maxR * 10) / 10,
-      wallCount,
-      roofCount,
-    };
-    if (!best) {
-      best = candidate;
-      bestHasBeacon = hasBeacon;
-      return;
-    }
-    if (candidate.sheltered !== best.sheltered) {
-      if (candidate.sheltered) {
-        best = candidate;
-        bestHasBeacon = hasBeacon;
-      }
-      return;
-    }
-    if (hasBeacon !== bestHasBeacon) {
-      if (hasBeacon) {
-        best = candidate;
-        bestHasBeacon = hasBeacon;
-      }
-      return;
-    }
-    const score = candidate.wallCount + candidate.roofCount;
-    const bestScore = best.wallCount + best.roofCount;
-    if (score > bestScore || (score === bestScore && candidate.wallCount > best.wallCount)) {
-      best = candidate;
-      bestHasBeacon = hasBeacon;
-    }
-  };
-
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (!p) continue;
-    if (p.kind === 'shelter-beacon' || p.kind === 'roof-slate' || p.kind === 'stone-wall') {
-      evalAnchor(p.pos);
-    }
-  }
-  if (!evaluatedAny && parts[0]) {
-    evalAnchor(parts[0].pos);
-  }
-  return (
-    best ?? {
-      sheltered: false,
-      shelterCenter: null,
-      radiusM: 0,
-      wallCount: 0,
-      roofCount: 0,
-    }
-  );
 }
 
 /** Attaches the `?flags=building` modular snap-grid bridge cleanly to `app`. */
