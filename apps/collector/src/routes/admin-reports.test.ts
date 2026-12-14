@@ -10,8 +10,15 @@ import {
   MODERATION_AUTHOR_ID,
 } from './admin-reports.ts';
 import { renderAdminReportsPage } from './admin-reports-page.ts';
-import { createReportsD1, insertBuildOp, type ReportsTestD1 } from './player-reports.test-d1.ts';
+import { handleEchoStones } from './echo-stones.ts';
+import {
+  createReportsD1,
+  insertBuildOp,
+  insertTrace,
+  type ReportsTestD1,
+} from './player-reports.test-d1.ts';
 import { handleSharedDirectory } from './shared-directory.ts';
+import { handleWorld } from './world.ts';
 
 const A = 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const B = 'p_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -175,6 +182,36 @@ describe('applyModerationAction', () => {
     });
   });
 
+  it('pages only removed stone IDs past a caught-up cursor, once per hide and region', async () => {
+    const poll = async (removedSince: number, rs = 0) => {
+      const response = await handleEchoStones(
+        new Request(
+          `https://arcward.app/_/w/${RING}/echo-stones/${rs}/0?since=2&limit=1&removedSince=${removedSince}`,
+        ),
+        env,
+      );
+      return response.json();
+    };
+    for (const targetId of ['stone-a', 'stone-a', 'stone-b']) {
+      await applyModerationAction(
+        d1.db,
+        'remove',
+        { kind: 'echo-stone', ringKey: RING, targetId },
+        'paul',
+        1,
+      );
+    }
+    expect(await poll(0)).toMatchObject({
+      stones: [],
+      nextSeq: 2,
+      removedIds: ['stone-a'],
+      nextRemovedSeq: 1,
+    });
+    expect(await poll(1)).toMatchObject({ removedIds: ['stone-b'], nextRemovedSeq: 2 });
+    expect(await poll(2)).toMatchObject({ removedIds: [], nextRemovedSeq: 2 });
+    expect(await poll(0, 1)).toMatchObject({ removedIds: [], nextRemovedSeq: 0 });
+  });
+
   it('remove hides one echo stone, or a name from public lists', async () => {
     await applyModerationAction(
       d1.db,
@@ -220,6 +257,22 @@ describe('applyModerationAction', () => {
   });
 
   it('rollback-author removes everything that author made, everywhere, and nothing else', async () => {
+    for (const [kind, action] of [
+      ['marking', 'stamp'],
+      ['echo-stone', 'place'],
+      ['craft-ghost', 'publish'],
+    ] as const) {
+      d1.rows(
+        `INSERT INTO world_ops (ring_key,rs,ru,kind,action,entity_id,client_op_id,author_id,author_kind,sim_time_s,created_at,payload_json)
+        VALUES (?,0,0,?,?,?,?,?,'human',1,1,'{"private":true}') RETURNING seq`,
+        RING,
+        kind,
+        action,
+        kind,
+        kind,
+        A,
+      );
+    }
     report('echo-stone', 'stone-a', 'p_r1');
     const r = await applyModerationAction(
       d1.db,
@@ -232,8 +285,23 @@ describe('applyModerationAction', () => {
       ok: true,
       authorId: A,
       reportsClosed: 1,
-      detail: { buildsRemoved: 3, echoStonesHidden: 1 },
+      detail: { buildsRemoved: 3, echoStonesHidden: 1, worldOpsHidden: 3 },
     });
+    const delta = await handleWorld(
+      new Request(`https://arcward.app/_/w/${RING}/region/0/0?since=3`),
+      env,
+    );
+    expect(await delta.json()).toMatchObject({
+      nextSeq: 6,
+      ops: [
+        { kind: 'marking', action: 'erase', entityId: 'marking', payload: {} },
+        { kind: 'echo-stone', action: 'remove', entityId: 'echo-stone' },
+        { kind: 'craft-ghost', action: 'remove', entityId: 'craft-ghost' },
+      ],
+    });
+    expect(d1.rows('SELECT object_id FROM echo_stone_removals')).toEqual([
+      { object_id: 'stone-a' },
+    ]);
     expect(visibleBuilds()).toEqual(['wall-b1']);
     expect(visibleBuilds('blue-shelf')).toEqual([]);
     expect(d1.rows('SELECT object_id FROM echo_stones WHERE hidden = 0')).toEqual([
@@ -326,5 +394,101 @@ describe('admin routes', () => {
     const page = await call('/admin/player-reports');
     expect(page.status).toBe(200);
     expect(page.headers.get('content-type')).toContain('text/html');
+  });
+
+  it('previews, removes, dismisses, and rolls back reported expedition traces', async () => {
+    insertTrace(d1, { traceId: 'trace-a1', authorId: A, rev: 4 });
+    insertTrace(d1, { traceId: 'trace-b1', authorId: B, rev: 5 });
+    report('trace', 'trace-a1', 'p_r1', 'griefing', 'loops off cliff');
+    report('trace', 'trace-b1', 'p_r2', 'spam');
+
+    const listed = await call('/admin/api/player-reports');
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as {
+      groups: {
+        kind: string;
+        targetId: string;
+        notes: string[];
+        preview: { exists: boolean; visible: boolean; authorId?: string; summary: string };
+      }[];
+    };
+    const traceA = body.groups.find((g) => g.kind === 'trace' && g.targetId === 'trace-a1');
+    expect(traceA?.notes).toEqual(['loops off cliff']);
+    expect(traceA?.preview).toMatchObject({
+      exists: true,
+      visible: true,
+      authorId: A,
+      summary: '2-marker overlook trace (420 m)',
+    });
+
+    // Dismissing leaves trace-b1 visible and closes its report.
+    const dismissed = await call('/admin/api/player-reports/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'dismiss',
+        kind: 'trace',
+        ringKey: RING,
+        targetId: 'trace-b1',
+      }),
+    });
+    expect(dismissed.status).toBe(200);
+    expect(d1.rows('SELECT hidden, rev FROM shared_traces WHERE trace_id = ?', 'trace-b1')).toEqual(
+      [{ hidden: 0, rev: 5 }],
+    );
+
+    // Removing trace-a1 sets hidden = 1, bumps rev, and leaves trace-b1 intact.
+    const removed = await call('/admin/api/player-reports/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'remove',
+        kind: 'trace',
+        ringKey: RING,
+        targetId: 'trace-a1',
+      }),
+    });
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toMatchObject({
+      ok: true,
+      reportsClosed: 1,
+      detail: { hiddenCount: 1 },
+    });
+    const rowA = d1.rows<{ hidden: number; rev: number }>(
+      'SELECT hidden, rev FROM shared_traces WHERE trace_id = ?',
+      'trace-a1',
+    )[0];
+    expect(rowA?.hidden).toBe(1);
+    expect(rowA?.rev).toBeGreaterThan(5);
+
+    // Removing a missing trace returns 404.
+    expect(
+      await applyModerationAction(
+        d1.db,
+        'remove',
+        { kind: 'trace', ringKey: RING, targetId: 'trace-nope' },
+        'paul',
+      ),
+    ).toMatchObject({ ok: false, status: 404 });
+
+    // Rollback-author from a trace report hides all traces, builds, world ops, and echo stones of author A.
+    insertTrace(d1, { traceId: 'trace-a2', authorId: A, rev: 7 });
+    report('trace', 'trace-a2', 'p_r3', 'offensive');
+    const rb = await applyModerationAction(
+      d1.db,
+      'rollback-author',
+      { kind: 'trace', ringKey: RING, targetId: 'trace-a2' },
+      'paul',
+      99,
+    );
+    expect(rb).toMatchObject({
+      ok: true,
+      authorId: A,
+      reportsClosed: 1,
+      detail: { buildsRemoved: 3, echoStonesHidden: 1, tracesHidden: 1 },
+    });
+    expect(d1.rows('SELECT trace_id FROM shared_traces WHERE hidden = 0')).toEqual([
+      { trace_id: 'trace-b1' },
+    ]);
   });
 });

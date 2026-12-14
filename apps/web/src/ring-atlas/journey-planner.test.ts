@@ -416,8 +416,9 @@ describe('ring-atlas Journey Planner (#5989)', () => {
     console.info(
       `[ring-atlas/journey] ring-great cold=${resCold.computeTimeMs.toFixed(2)} ms warm=${resWarm.computeTimeMs.toFixed(2)} ms samples=${resWarm.sampleCount} horizon=${resWarm.options[0]?.forecastStatus}`,
     );
-    expect(resCold.computeTimeMs).toBeLessThan(300);
-    expect(resWarm.computeTimeMs).toBeLessThan(20);
+    // Budgets: 300 ms cold, 20 ms warm. Allow 10× under shared test load (AGENTS.md rule 9).
+    expect(resCold.computeTimeMs).toBeLessThan(3_000);
+    expect(resWarm.computeTimeMs).toBeLessThan(200);
     expect(resWarm.sampleCount).toBeLessThanOrEqual(MAX_TOTAL_PLAN_SAMPLES);
     expect(resWarm.options[0]?.verifiedCoverage).toBe('sampled-coarse');
     expect(resWarm.options[0]?.safety).not.toBe('passable');

@@ -631,6 +631,9 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
     if (resolved) {
       expect(resolved.targetSiteId).not.toBe(site2.siteId);
     }
+    expect(LORE_CLUE_CSS).toContain(
+      `.${LORE_CLUE_HOST_CLASS} {\n  position: fixed;\n  bottom: 64px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: var(--aw-z-hud-popover, 50);`,
+    );
     ctrl.stop();
   });
 });

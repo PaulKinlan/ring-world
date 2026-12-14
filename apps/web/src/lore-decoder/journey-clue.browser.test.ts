@@ -105,6 +105,14 @@ describe('lore-decoder connected discovery journey UI (Chromium, #5979)', () => 
         expect(cardRect.width).toBeLessThanOrEqual(560);
         expect(cardRect.top).toBeGreaterThanOrEqual(0);
         expect(cardRect.bottom).toBeLessThanOrEqual(pillRect.top);
+        expect(getComputedStyle(card as HTMLElement).zIndex).toBe('50');
+        if (vw === 390) {
+          const clueClose = card?.querySelector<HTMLElement>('.aw-lore-clue-close');
+          const clueBtn = card?.querySelector<HTMLElement>('.aw-lore-clue-btn');
+          expect(clueClose?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+          expect(clueClose?.getBoundingClientRect().width).toBeGreaterThanOrEqual(43.5);
+          expect(clueBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+        }
       }
 
       // Clean View hides both elements without !important.
@@ -181,14 +189,21 @@ describe('lore-decoder connected discovery journey UI (Chromium, #5979)', () => 
       );
       window.dispatchEvent(new CustomEvent('first-light:next', { detail: { ringKey: key } }));
 
+      await page.viewport(390, 844);
       const pill = document.querySelector<HTMLElement>('.aw-fl-next');
       expect(pill).not.toBeNull();
+      expect(pill ? getComputedStyle(pill).zIndex : '').toBe('50');
       expect(pill?.textContent).toContain('Clue in mind: Builder vault (~400 m spinward)');
       const openBtn = pill?.querySelector<HTMLButtonElement>('button.aw-fl-next-btn');
+      const closeBtn = pill?.querySelector<HTMLButtonElement>('button.aw-fl-next-close');
+      expect(openBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      expect(closeBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      expect(closeBtn?.getBoundingClientRect().width).toBeGreaterThanOrEqual(43.5);
       openBtn?.click();
       expect(reopened).toBe(1);
       expect(document.querySelector('.aw-fl-next')).toBeNull();
     } finally {
+      await page.viewport(1440, 900);
       window.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpen);
       goals.stop();
     }
