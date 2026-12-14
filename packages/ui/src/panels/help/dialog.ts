@@ -125,6 +125,19 @@ export function hydrateHelpDialog(opts: {
     },
     'Benchmarks',
   );
+  // Privacy and terms (task launch-privacy-and-terms, #5899).
+  const legalLink = (path: 'privacy' | 'terms', label: string): HTMLElement =>
+    h(
+      'a',
+      {
+        class: 'aw-help-health-link',
+        href: `/legal/${path}`,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'data-help-link': path,
+      },
+      label,
+    );
 
   const renderBuildSlot = (meta: HelpBuildMetadata): void => {
     while (commitSlot.firstChild) commitSlot.firstChild.remove();
@@ -161,6 +174,13 @@ export function hydrateHelpDialog(opts: {
       changelogLink,
       h('span', { 'aria-hidden': 'true' }, '·'),
       benchmarksLink,
+    ),
+    h(
+      'nav',
+      { class: 'aw-help-build-group', 'aria-label': 'Privacy and terms' },
+      legalLink('privacy', 'Privacy'),
+      h('span', { 'aria-hidden': 'true' }, '·'),
+      legalLink('terms', 'Terms'),
     ),
   );
 
