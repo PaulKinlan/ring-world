@@ -10,12 +10,7 @@ import {
 } from '@arcward/sim';
 import type { Env } from '../env.ts';
 import { checkDualRateLimit, RateLimiter, tokenBucketQuota } from '../lib/rate-limit.ts';
-import {
-  checkWorldOpInput,
-  isWorldOpKind,
-  parseRingKey,
-  WORLD_REGION_EDGE_M,
-} from '../routes/world-validate.ts';
+import { checkWorldOpInput, isWorldOpKind, WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
 import {
   compactChunkSnapshot,
   HourlyEditRateLimiter,
@@ -55,6 +50,7 @@ import {
   type ScenicCircuitEndsInput,
   type ScenicCircuitMode,
 } from './scenic-circuit.ts';
+import { ringKeySqlFilter } from './shared-world-key.ts';
 import { createRemoteRegistry, perMinute } from './tool-catalog.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
@@ -83,6 +79,7 @@ import {
   createHeadlessWalkSystem,
   type HeadlessMcpSession,
   neighborRegionCoords,
+  parseMcpRingKey,
   type RingHabitatOverrides,
   regionCoordForPos,
 } from './world-session.ts';
@@ -372,10 +369,24 @@ async function querySharedWorldActivity(
   const limit = limitRaw !== undefined ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 20;
   const scope: 'region' | 'ring' = parsedPos ? 'region' : 'ring';
   const displayRingKey = aliasRingKey(ringKey);
+  const session = await createHeadlessMcpSession(
+    {
+      ringKey,
+      ...(parsedPos ? { pos: parsedPos } : {}),
+      hydrateD1: false,
+    },
+    env,
+  );
+  if (!session) {
+    return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
+  }
+  const canonicalKey = session.canonicalRingKey;
+  const kf = ringKeySqlFilter(canonicalKey, ringKey);
 
   if (!db) {
     return okResult({
       ringKey: displayRingKey,
+      canonicalRingKey: canonicalKey,
       scope,
       hideAgents,
       counts: { total: 0, humans: 0, agents: 0, byKind: {} },
@@ -384,60 +395,45 @@ async function querySharedWorldActivity(
   }
 
   let rows: ActivityDbRow[] = [];
+  const fetchWorldOps = async (coord?: { rs: number; ru: number }): Promise<ActivityDbRow[]> => {
+    const binds: unknown[] = [...kf.binds];
+    const clauses = [
+      kf.clause,
+      ...(coord ? [`rs = ?${binds.length + 1}`, `ru = ?${binds.length + 2}`] : []),
+      'hidden = 0',
+    ];
+    if (coord) binds.push(coord.rs, coord.ru);
+    if (hideAgents) clauses.push(`author_kind != 'agent'`);
+    if (rawKind) {
+      binds.push(rawKind);
+      clauses.push(`kind = ?${binds.length}`);
+    }
+    binds.push(limit);
+    const res = await db
+      .prepare(
+        `SELECT seq, rs, ru, kind, action, entity_id, author_id, author_kind,
+                sim_time_s, created_at, payload_json
+         FROM world_ops
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY seq DESC
+         LIMIT ?${binds.length}`,
+      )
+      .bind(...binds)
+      .all<ActivityDbRow>();
+    return res.results ?? [];
+  };
   try {
     if (parsedPos) {
-      const session = await createHeadlessMcpSession(
-        { ringKey, pos: parsedPos, hydrateD1: false },
-        env,
-      );
-      const circ = session?.runtime.spec.circumferenceM ?? 262_144;
+      const circ = session.runtime.spec.circumferenceM;
       const coords = neighborRegionCoords(parsedPos, circ, 256);
       const collected: ActivityDbRow[] = [];
       for (const coord of coords) {
-        const clauses = ['ring_key = ?1', 'rs = ?2', 'ru = ?3', 'hidden = 0'];
-        const binds: unknown[] = [ringKey, coord.rs, coord.ru];
-        if (hideAgents) clauses.push(`author_kind != 'agent'`);
-        if (rawKind) {
-          binds.push(rawKind);
-          clauses.push(`kind = ?${binds.length}`);
-        }
-        binds.push(limit);
-        const res = await db
-          .prepare(
-            `SELECT seq, rs, ru, kind, action, entity_id, author_id, author_kind,
-                    sim_time_s, created_at, payload_json
-             FROM world_ops
-             WHERE ${clauses.join(' AND ')}
-             ORDER BY seq DESC
-             LIMIT ?${binds.length}`,
-          )
-          .bind(...binds)
-          .all<ActivityDbRow>();
-        if (res.results) collected.push(...res.results);
+        collected.push(...(await fetchWorldOps(coord)));
       }
       collected.sort((a, b) => b.seq - a.seq);
       rows = collected.slice(0, limit);
     } else {
-      const clauses = ['ring_key = ?1', 'hidden = 0'];
-      const binds: unknown[] = [ringKey];
-      if (hideAgents) clauses.push(`author_kind != 'agent'`);
-      if (rawKind) {
-        binds.push(rawKind);
-        clauses.push(`kind = ?${binds.length}`);
-      }
-      binds.push(limit);
-      const res = await db
-        .prepare(
-          `SELECT seq, rs, ru, kind, action, entity_id, author_id, author_kind,
-                  sim_time_s, created_at, payload_json
-           FROM world_ops
-           WHERE ${clauses.join(' AND ')}
-           ORDER BY seq DESC
-           LIMIT ?${binds.length}`,
-        )
-        .bind(...binds)
-        .all<ActivityDbRow>();
-      rows = res.results ?? [];
+      rows = await fetchWorldOps();
     }
   } catch {
     rows = [];
@@ -480,6 +476,7 @@ async function querySharedWorldActivity(
 
   return okResult({
     ringKey: displayRingKey,
+    canonicalRingKey: canonicalKey,
     scope,
     hideAgents,
     counts: {
@@ -572,7 +569,7 @@ function withPosition(
   run: Handler<ToolContext & { ringKey: string; parsedPos: RingPos | undefined }>,
 ): Handler {
   return (args, context) => {
-    const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+    const ringKey = parseMcpRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
     if (!ringKey) {
       return {
         ok: false,
@@ -634,6 +631,7 @@ function placement(toolName: 'place_cairn' | 'place_echo_stone'): Handler {
     if (!session) {
       return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
     }
+    const sharedRingKey = session.canonicalRingKey;
     const { rs, ru } = regionCoordForPos(session.footPos, session.runtime.spec.circumferenceM);
     const entityId =
       typeof args.entityId === 'string' && args.entityId.trim()
@@ -641,19 +639,19 @@ function placement(toolName: 'place_cairn' | 'place_echo_stone'): Handler {
         : makeDeterministicId(
             toolName === 'place_cairn' ? 'cairn' : 'echo',
             identity.authorId,
-            ringKey,
+            sharedRingKey,
             nowMs,
           );
     const clientOpId =
       typeof args.clientOpId === 'string' && args.clientOpId.trim()
         ? args.clientOpId.trim()
-        : makeDeterministicId('mcp', identity.authorId, ringKey, nowMs);
+        : makeDeterministicId('mcp', identity.authorId, sharedRingKey, nowMs);
     const simTimeS = finiteOpt(args.simTimeS) ?? 0;
 
     if (toolName === 'place_cairn') {
       return persistAgentWorldOp(
         env,
-        ringKey,
+        sharedRingKey,
         'cairn',
         identity,
         {
@@ -678,7 +676,7 @@ function placement(toolName: 'place_cairn' | 'place_echo_stone'): Handler {
 
     return persistAgentWorldOp(
       env,
-      ringKey,
+      sharedRingKey,
       'echo-stone',
       identity,
       {
@@ -756,7 +754,7 @@ const handlers: Record<McpToolName, Handler> = {
   async list_world_activity(args, { env }) {
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
-      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      const parsed = parseMcpRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
       if (!parsed) {
         return {
           ok: false,
@@ -823,7 +821,7 @@ const handlers: Record<McpToolName, Handler> = {
 
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
-      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      const parsed = parseMcpRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
       if (!parsed) {
         return {
           ok: false,
@@ -875,7 +873,7 @@ const handlers: Record<McpToolName, Handler> = {
   plan_scenic_circuit(args) {
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
-      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      const parsed = parseMcpRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
       if (!parsed) {
         return {
           ok: false,
@@ -982,7 +980,7 @@ const handlers: Record<McpToolName, Handler> = {
   find_landmark_vista(args) {
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
-      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      const parsed = parseMcpRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
       if (!parsed) {
         return {
           ok: false,
@@ -1184,7 +1182,7 @@ const handlers: Record<McpToolName, Handler> = {
       };
     }
 
-    const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+    const ringKey = parseMcpRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
     if (!ringKey) {
       return {
         ok: false,
@@ -1203,19 +1201,20 @@ const handlers: Record<McpToolName, Handler> = {
     if (!session) {
       return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
     }
+    const sharedRingKey = session.canonicalRingKey;
     const entityId =
       typeof args.entityId === 'string' && args.entityId.trim()
         ? args.entityId.trim()
-        : makeDeterministicId('edit', identity.authorId, ringKey, nowMs);
+        : makeDeterministicId('edit', identity.authorId, sharedRingKey, nowMs);
     const clientOpId =
       typeof args.clientOpId === 'string' && args.clientOpId.trim()
         ? args.clientOpId.trim()
-        : makeDeterministicId('mcpedit', identity.authorId, ringKey, nowMs);
+        : makeDeterministicId('mcpedit', identity.authorId, sharedRingKey, nowMs);
     const simTimeS = finiteOpt(args.simTimeS) ?? 0;
 
     const result = await submitSharedEditOp(
       db,
-      ringKey,
+      sharedRingKey,
       {
         kind: args.kind,
         action: args.action,
@@ -1254,7 +1253,7 @@ const handlers: Record<McpToolName, Handler> = {
 
     let snapshotHash: string | undefined;
     if (result.needsCompaction && !result.duplicate) {
-      const snap = await compactChunkSnapshot(db, ringKey, result.op.chunk, { now });
+      const snap = await compactChunkSnapshot(db, sharedRingKey, result.op.chunk, { now });
       if (snap) snapshotHash = snap.snapshotHash;
     }
 
@@ -1262,7 +1261,7 @@ const handlers: Record<McpToolName, Handler> = {
       ok: true,
       duplicate: result.duplicate,
       seq: result.seq,
-      ringKey,
+      ringKey: sharedRingKey,
       chunk: result.op.chunk,
       region: { rs: result.op.rs, ru: result.op.ru, edgeM: WORLD_REGION_EDGE_M },
       chunkOpCount: result.chunkOpCount,
@@ -1290,7 +1289,7 @@ const handlers: Record<McpToolName, Handler> = {
       if (opts.verifiedAgent && classifyWorldAccess(args) === 'shared') {
         await emitAgentPresencePose(
           {
-            ringKey,
+            ringKey: session.canonicalRingKey,
             authorId: presenceId(identity.authorId),
             mode: 'walk',
             pos: surroundings.pose.pos,
@@ -1490,7 +1489,7 @@ const handlers: Record<McpToolName, Handler> = {
     if (opts.verifiedAgent && classifyWorldAccess(args) === 'shared') {
       await emitAgentPresencePose(
         {
-          ringKey,
+          ringKey: session.canonicalRingKey,
           authorId: presenceId(identity.authorId),
           mode,
           pos: runResult.finalPos,
@@ -1504,6 +1503,7 @@ const handlers: Record<McpToolName, Handler> = {
     }
     return okResult({
       ringKey,
+      canonicalRingKey: session.canonicalRingKey,
       authorId: identity.authorId,
       move: runResult,
     });
