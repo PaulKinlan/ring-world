@@ -65,8 +65,11 @@ import {
   drawWaterLitMesh,
   emptyBindGroupSlot,
   FAR_COARSE_WATER_GRID_STEP,
+  findReflectionsPass,
+  findTerrainTileSource,
   PREPASS_MID_WATER_GRID_STEP,
   safeDestroy,
+  type TerrainTileSourceProvider,
   UNDERWATER_FOG_WGSL,
   WATER_SHADER_F16_WGSL,
   WATER_SHADER_WGSL,
@@ -166,48 +169,6 @@ export interface WaterFrameContext extends HifiFrameContext {
   reflectionView?: GPUTextureView;
   /** Optional explicit animation time (seconds); defaults to `ctx.timeS`. */
   waterTimeS?: number;
-}
-
-interface ReflectionsProvider extends RenderPass {
-  readonly reflectionView?: GPUTextureView | null;
-  readonly probeView?: GPUTextureView | null;
-}
-
-function findReflectionsPass(
-  passes: readonly RenderPass[] | undefined,
-): ReflectionsProvider | null {
-  if (!passes) return null;
-  for (let i = 0; i < passes.length; i++) {
-    const p = passes[i];
-    if (p && p.name === 'reflections') return p as ReflectionsProvider;
-  }
-  return null;
-}
-
-interface TerrainSlotBounds {
-  readonly minH: number;
-}
-
-interface TerrainTileSourceProvider {
-  lookupSlot(key: TileKey): Readonly<TerrainSlotBounds> | null;
-}
-
-interface TerrainPassProvider extends RenderPass {
-  readonly terrainTileSource?: TerrainTileSourceProvider | null;
-  getTerrainTileSource?(): TerrainTileSourceProvider | null;
-}
-
-function findTerrainTileSource(
-  passes: readonly RenderPass[] | undefined,
-): TerrainTileSourceProvider | null {
-  if (!passes) return null;
-  for (let i = 0; i < passes.length; i++) {
-    const p = passes[i] as TerrainPassProvider | undefined;
-    if (p && p.name === 'terrain') {
-      return p.terrainTileSource ?? p.getTerrainTileSource?.() ?? null;
-    }
-  }
-  return null;
 }
 
 const OCCLUSION_RAY_FRACTIONS = [0.15, 0.22, 0.3, 0.4, 0.52, 0.65, 0.8] as const;
