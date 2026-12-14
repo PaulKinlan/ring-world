@@ -12,8 +12,8 @@
    - Verified second death replaces the previous uncollected pack (`pack-2` replaces `pack-1`).
    - Verified shared-world owner check (`pickUpDroppedPack(world, playerId)` rejects non-owners / empty IDs) and pack slot/weight bounds (`grantPackItem`-bounded transfer keeps uncollected remainder on the ground until fetched).
    - Verified Option B safe land-strip wake snap, death cause inference (`thirst | hunger | cold | air | fall | hazard`), prototype-safe snapshot round-trips, ring-switch reset, and auto-drop system tick budget.
-2. **Survival death runtime (`packages/sim/src/survival-death/{types,runtime,death,system,index,public}.ts`):**
-   - `dropPackOnDeath`, `wakeFromBlackout`, `handleSurvivalBlackout`, `pickUpDroppedPack`, `getDroppedPack`, `getDroppedPackViewMarker` (allocation-free cached `{ pos }` marker mirror), `setDeathArrivalPoint`, `setDeathOwner`, `setDeathItemCatalog`, `exportDeathSnapshot`, `importDeathSnapshot`, and auto-discovered `system` (`order: 231`, strictly after `survival` `order: 230`, zero allocations when alive).
+2. **Survival death runtime (`packages/sim/src/survival-death/{types,runtime,death,step,index,public}.ts`):**
+   - `dropPackOnDeath`, `wakeFromBlackout`, `handleSurvivalBlackout`, `pickUpDroppedPack`, `getDroppedPack`, `getDroppedPackViewMarker` (allocation-free cached `{ pos }` marker mirror), `setDeathArrivalPoint`, `setDeathOwner`, `setDeathItemCatalog`, `exportDeathSnapshot`, `importDeathSnapshot`, and `stepSurvivalDeath` / `system` (`order: 231`, strictly after `survival` `order: 230`, zero allocations when alive).
 3. **Pending Stage-2 integration (once `#5962` `PR #6040` and the `packages/core` `contract` PR merge onto `main`):**
    - Add `export * from './survival-death/public.ts'` to `packages/sim/src/index.ts`.
    - Wire `wakePointOf` from `survival-camps`, replace the `world.view.pos` fallback in `packages/sim/src/survival/system.ts` (`respawnAtShelter`), and attach `droppedPack?: { pos: RingPos }` on `worker.ts` `'view'` messages.

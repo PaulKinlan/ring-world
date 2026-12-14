@@ -27,6 +27,7 @@ export {
   setDeathArrivalPoint,
   setDeathItemCatalog,
   setDeathOwner,
+  stepSurvivalDeath,
   type WakeFromBlackoutOptions,
   wakeFromBlackout,
 } from './index.ts';

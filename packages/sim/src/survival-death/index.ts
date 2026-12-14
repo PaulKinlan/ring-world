@@ -12,7 +12,7 @@ export {
   setDeathOwner,
   wakeFromBlackout,
 } from './death.ts';
-export { system } from './system.ts';
+export { stepSurvivalDeath, system } from './step.ts';
 export {
   type BlackoutOptions,
   type BlackoutResult,
