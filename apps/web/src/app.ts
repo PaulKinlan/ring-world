@@ -27,7 +27,6 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
-import { CYLINDER_LIGHT_SOURCES_FLAG } from '@arcward/light';
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
@@ -71,6 +70,7 @@ import {
   addressFromView,
   buildRing,
   CLASS_ATMOSPHERE_FLAG,
+  CYLINDER_LIGHT_SOURCES_FLAG,
   type Place,
   placeFromAddress,
   sectorOf,

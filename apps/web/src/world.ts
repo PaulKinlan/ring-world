@@ -29,6 +29,7 @@ import {
 
 export {
   CLASS_ATMOSPHERE_FLAG,
+  CYLINDER_LIGHT_SOURCES_FLAG,
   type Place,
   type RingSpecOptions,
   ringSpecFromName,
