@@ -70,7 +70,6 @@ import {
   addressFromView,
   buildRing,
   CLASS_ATMOSPHERE_FLAG,
-  CYLINDER_LIGHT_SOURCES_FLAG,
   type Place,
   placeFromAddress,
   sectorOf,
@@ -852,12 +851,7 @@ export function startApp(opts: AppOptions): App {
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
       look: [p.look[0], p.look[1]],
-      timeS: timeForT(
-        spec,
-        p.pos,
-        a.t ?? DEFAULT_START_DAY_FRACTION,
-        resolvedFlags.includes(CYLINDER_LIGHT_SOURCES_FLAG),
-      ),
+      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION, resolvedFlags),
       mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
     };
     safeReplaceState(hist, link(a));
@@ -868,7 +862,6 @@ export function startApp(opts: AppOptions): App {
     return p;
   });
   const spec = app.spec as RingSpec;
-  const cylinderSources = app.flags.includes(CYLINDER_LIGHT_SOURCES_FLAG);
 
   /** Resolves once sim has been sent its ring (after the start search, #284). */
   let ringSent: Promise<void> = Promise.resolve();
@@ -1049,7 +1042,7 @@ export function startApp(opts: AppOptions): App {
           activeSpec,
           p.pos,
           app.address.t ?? DEFAULT_START_DAY_FRACTION,
-          cylinderSources,
+          app.flags,
         );
         lastView = {
           pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
@@ -1217,7 +1210,7 @@ export function startApp(opts: AppOptions): App {
           timeS: m.timeS,
           mode: m.mode,
         };
-        const a = addressFromView(activeSpec, app.address, m, cylinderSources);
+        const a = addressFromView(activeSpec, app.address, m, app.flags);
         sync.push(a);
         const now = performance.now();
         if (now - lastObsAddress < obsAddressMs) return;
