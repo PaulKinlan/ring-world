@@ -1,6 +1,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { App } from '../app.ts';
+import type { App, AppOptions } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import weatherFlag, { WEATHER_FLAG } from './weather.ts';
 
 // Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
@@ -61,9 +62,7 @@ describe('flags/weather (#1369)', () => {
           },
         }) as unknown as Worker,
     };
-    const cleanup = weatherFlag.configure?.(
-      boot as unknown as Parameters<NonNullable<typeof weatherFlag.configure>>[0],
-    );
+    const cleanup = configureDeclarativeBoot(weatherFlag, boot as unknown as AppOptions);
     expect(typeof cleanup).toBe('function');
 
     boot.workers('sim', 0);

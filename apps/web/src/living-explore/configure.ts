@@ -3,6 +3,7 @@
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Canonical query flag enabling the curated Living Explore bundle (`?flags=living-explore`). */
@@ -286,7 +287,7 @@ export function applyLivingExploreConfigure(
   const stops: Array<() => void> = [];
   for (const child of plan.delegatedWebFlags) {
     try {
-      const off = child.configure?.(opts);
+      const off = child.configure ? child.configure(opts) : configureDeclarativeBoot(child, opts);
       if (typeof off === 'function') stops.push(off);
     } catch (err) {
       obs.error(err, { kind: 'living-explore.configure', flag: child.name });
