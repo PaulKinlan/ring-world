@@ -37,7 +37,7 @@ interface ScalarKernelRuntime {
   readonly styleTerrace: Float64Array;
   readonly params: Float64Array;
   readonly iparams: Int32Array;
-  lastCtx: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -118,7 +118,7 @@ function getRuntime(): ScalarKernelRuntime | null {
       styleTerrace: new Float64Array(buffer, 5776, MAX_PROVINCE_STYLES),
       params: new Float64Array(buffer, 6784, 9),
       iparams: new Int32Array(buffer, 6912, 3),
-      lastCtx: null,
+      lastCtxRef: null,
     };
     return runtime;
   } catch {
@@ -133,8 +133,8 @@ export function isTerrainScalarWasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
-  if (rt.lastCtx === ctx) return true;
-  rt.lastCtx = null;
+  if (rt.lastCtxRef?.deref() === ctx) return true;
+  rt.lastCtxRef = null;
   const styleCount = validateAndWriteRingTables(
     ctx,
     rt.octH0Builder,
@@ -162,7 +162,7 @@ function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
   rt.iparams[2] = styleCount | 0;
 
   rt.exports.resetCache();
-  rt.lastCtx = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 
@@ -192,7 +192,7 @@ export function evalBaseHeightScalarWasm(
   try {
     return rt.exports.evalBaseHeight(ts0, s, u, octaveEnd);
   } catch {
-    rt.lastCtx = null;
+    rt.lastCtxRef = null;
     return null;
   }
 }
