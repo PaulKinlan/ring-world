@@ -3,9 +3,15 @@
 // - Quiet 1-line `first-light:next` continuation prompt across small & great rings + ring switches
 // - Built-in lazy in-page `waypoints` launch routing without full page reload
 import type { RingSpec } from '@arcward/core';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import {
+  LORE_JOURNEY_CLUE_EVENT,
+  LORE_OPEN_CLUE_EVENT,
+  type LoreJourneyClueEventDetail,
+  type LoreJourneyClueSummary,
+} from '../lore-decoder/types.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
@@ -284,5 +290,224 @@ describe('tool-dock/discovery-goals (#5375)', () => {
       expect(body.children).toHaveLength(0);
       optedOutHandle.stop();
     }
+  });
+
+  it('connects active Builder journey clues into Tools Discovery & Goals, first-light:next, Waypoint gating, and Clean/ring resets (#5979)', () => {
+    class ClueFakeElement extends FakeElement {
+      href = '';
+      dataset: Record<string, string> = {};
+      firstElementChild: ClueFakeElement | null = null;
+      get firstChild(): ClueFakeElement | null {
+        return (this.children[0] as ClueFakeElement | undefined) ?? null;
+      }
+      insertBefore(node: ClueFakeElement, ref: ClueFakeElement | null): ClueFakeElement {
+        node.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      }
+      replaceChildren(...nodes: ClueFakeElement[]): void {
+        this.children.length = 0;
+        this.append(...nodes);
+      }
+      contains(node: ClueFakeElement): boolean {
+        if (node === this) return true;
+        return this.children.some((c) => (c as ClueFakeElement).contains?.(node) ?? c === node);
+      }
+      override querySelector(sel: string): ClueFakeElement | null {
+        const walk = (root: ClueFakeElement): ClueFakeElement | null => {
+          for (const rawCh of root.children) {
+            const ch = rawCh as ClueFakeElement;
+            if (
+              sel === 'details.aw-tooldock-discovery' &&
+              ch.className.includes('aw-tooldock-discovery')
+            ) {
+              return ch;
+            }
+            if (
+              sel === '.aw-tooldock-group[aria-label="Explore"]' &&
+              ch.className.includes('aw-tooldock-group') &&
+              ch.getAttribute('aria-label') === 'Explore'
+            ) {
+              return ch;
+            }
+            const toolMatch = /^button\[data-tool-id="([^"]+)"\]$/.exec(sel);
+            if (
+              toolMatch &&
+              ch.tagName === 'button' &&
+              ch.getAttribute('data-tool-id') === toolMatch[1]
+            ) {
+              return ch;
+            }
+            const clueActMatch = /\[data-clue-action="([^"]+)"\]/.exec(sel);
+            if (clueActMatch && ch.getAttribute('data-clue-action') === clueActMatch[1]) {
+              return ch;
+            }
+            const cls = sel.startsWith('.') ? sel.slice(1).split('[')[0] : null;
+            if (cls && ch.className.split(/\s+/).includes(cls)) return ch;
+            const nested = walk(ch);
+            if (nested) return nested;
+          }
+          return null;
+        };
+        return walk(this);
+      }
+    }
+
+    const docTarget = new EventTarget();
+    const winTarget = new EventTarget();
+    const head = new ClueFakeElement('head');
+    const body = new ClueFakeElement('body');
+    const html = new ClueFakeElement('html');
+
+    const dialog = new ClueFakeElement('dialog');
+    dialog.className = 'aw-tooldock-dialog';
+    dialog.open = true;
+    const list = new ClueFakeElement('div');
+    list.className = 'aw-tooldock-list';
+    const exploreGroup = new ClueFakeElement('section');
+    exploreGroup.className = 'aw-tooldock-group';
+    exploreGroup.setAttribute('aria-label', 'Explore');
+    const title = new ClueFakeElement('div');
+    title.className = 'aw-tooldock-group-title';
+    title.textContent = 'Explore';
+    const vistaBtn = new ClueFakeElement('button');
+    vistaBtn.setAttribute('data-tool-id', 'vista-hunts');
+    exploreGroup.append(title, vistaBtn);
+    list.append(exploreGroup);
+    dialog.append(list);
+    body.append(dialog);
+
+    const openClueEvents: unknown[] = [];
+    winTarget.addEventListener(LORE_OPEN_CLUE_EVENT, (ev) => {
+      openClueEvents.push((ev as CustomEvent).detail);
+    });
+
+    const fakeDoc = Object.assign(docTarget, {
+      head,
+      body,
+      documentElement: html,
+      createElement: (tag: string) => new ClueFakeElement(tag),
+      getElementById: (id: string) => head.children.find((c) => c.id === id) ?? null,
+      querySelector: (sel: string): ClueFakeElement | null => {
+        if (sel === 'dialog.aw-tooldock-dialog') return dialog;
+        if (sel.includes('aw-tooldock-discovery'))
+          return dialog.querySelector('details.aw-tooldock-discovery');
+        return body.querySelector(sel);
+      },
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = winTarget as unknown as Window & typeof globalThis;
+
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const smallKey = ringKey(smallSpec);
+    const greatKey = ringKey(greatSpec);
+    const app: {
+      spec: RingSpec;
+      address: { flags: string[] };
+      flags: string[];
+      onRingChange: (fn: (next: AppRingUpdate) => void) => () => void;
+    } = {
+      spec: smallSpec,
+      address: { flags: ['lore-decoder', 'vista-hunts'] },
+      flags: ['lore-decoder', 'vista-hunts'],
+      onRingChange(fn) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    };
+
+    let loreEnabled = true;
+    const handle = attachDiscoveryGoals({
+      app: app as unknown as App,
+      hasActiveFlag: (f) => (f === 'lore-decoder' ? loreEnabled : f === 'vista-hunts'),
+    });
+
+    const sampleClue: LoreJourneyClueSummary = {
+      clueId: 'clue:1',
+      ringKey: smallKey,
+      anchorSiteId: 'anchor:0',
+      targetSiteId: 'site:2',
+      targetKind: 'vault',
+      targetLabel: 'Builder vault',
+      targetPos: { ts0: 0, s: 650, u: 12, h: 15 },
+      anchorPos: { ts0: 0, s: 120, u: 0, h: 10 },
+      bearing: 'spinward',
+      distanceM: 530,
+      clueText: 'Inscription points to a Builder vault ~540 m spinward.',
+      historyFact: 'Sealed early.',
+      returnHref: '/r/small-discovery-test',
+      status: 'active',
+      journalRecorded: false,
+    };
+
+    // Wrong ringKey clue is ignored cleanly.
+    winTarget.dispatchEvent(
+      new CustomEvent<LoreJourneyClueEventDetail>(LORE_JOURNEY_CLUE_EVENT, {
+        detail: {
+          active: true,
+          phase: 'offered',
+          ringKey: greatKey,
+          clue: { ...sampleClue, ringKey: greatKey },
+        },
+      }),
+    );
+    expect(dialog.querySelector('.aw-tooldock-clue-row')).toBeNull();
+
+    // Matching clue populates Discovery & Goals row + Reopen clue action.
+    winTarget.dispatchEvent(
+      new CustomEvent<LoreJourneyClueEventDetail>(LORE_JOURNEY_CLUE_EVENT, {
+        detail: { active: true, phase: 'offered', ringKey: smallKey, clue: sampleClue },
+      }),
+    );
+    const clueRow = dialog.querySelector('.aw-tooldock-clue-row');
+    expect(clueRow).not.toBeNull();
+    expect(clueRow?.children[0]?.textContent).toBe('Clue: Builder vault · ~530 m spinward');
+    expect(clueRow?.querySelector('[data-clue-action="waypoint"]')).not.toBeNull();
+
+    clueRow?.querySelector('[data-clue-action="reopen"]')?.click();
+    expect(openClueEvents).toHaveLength(1);
+    expect(dialog.open).toBe(false);
+
+    // first-light:next shows calm clue continuation prompt with Open clue + Set waypoint.
+    winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: { ringKey: smallKey } }));
+    const nextPill = body.children.find((c) => c.className === 'aw-fl-next');
+    expect(nextPill).toBeDefined();
+    expect(nextPill?.children[0]?.textContent).toBe(
+      'Clue in mind: Builder vault (~530 m spinward)',
+    );
+    nextPill?.children[1]?.click();
+    expect(openClueEvents).toHaveLength(2);
+    expect(body.children.some((c) => c.className === 'aw-fl-next')).toBe(false);
+
+    // When clue completes ('discovered'), row clears and first-light:next reverts to #5977 goals.
+    winTarget.dispatchEvent(
+      new CustomEvent<LoreJourneyClueEventDetail>(LORE_JOURNEY_CLUE_EVENT, {
+        detail: {
+          active: true,
+          phase: 'discovered',
+          ringKey: smallKey,
+          clue: { ...sampleClue, status: 'discovered', journalRecorded: true },
+        },
+      }),
+    );
+    expect(dialog.querySelector('.aw-tooldock-clue-row')).toBeNull();
+    winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: { ringKey: smallKey } }));
+    const fallbackPill = body.children.find((c) => c.className === 'aw-fl-next');
+    expect(fallbackPill?.children[0]?.textContent).toBe('What’s next? Vista Hunt in Tools (/)');
+
+    // Ring switch resets clue & next prompt immediately; disabling lore-decoder hides clue row.
+    loreEnabled = false;
+    winTarget.dispatchEvent(
+      new CustomEvent<LoreJourneyClueEventDetail>(LORE_JOURNEY_CLUE_EVENT, {
+        detail: { active: true, phase: 'active', ringKey: smallKey, clue: sampleClue },
+      }),
+    );
+    expect(dialog.querySelector('.aw-tooldock-clue-row')).toBeNull();
+
+    for (const fn of ringListeners) fn({ spec: greatSpec } as AppRingUpdate);
+    expect(body.children.some((c) => c.className === 'aw-fl-next')).toBe(false);
+    handle.stop();
   });
 });

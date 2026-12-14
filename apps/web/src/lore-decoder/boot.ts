@@ -30,6 +30,8 @@ import {
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { createLoreWhisperPill } from './clue-ui.ts';
+import { createLoreJourneyBridge } from './journey-bridge.ts';
 import {
   createLoreInscriptionsSender,
   type LoreInscriptionRenderItem,
@@ -45,7 +47,9 @@ import {
 } from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
+  LORE_OPEN_CLUE_EVENT,
   LORE_WHISPER_EVENT,
+  type LoreJourneyClueSummary,
   type LoreWhisperDetail,
   SCRIPT_DECODER_ACTION_EVENT,
   SCRIPT_DECODER_EVENT,
@@ -57,7 +61,15 @@ import {
   type UiHistoryEvent,
 } from './types.ts';
 
-export { LORE_WHISPER_EVENT, type LoreWhisperDetail } from './types.ts';
+export {
+  LORE_JOURNEY_CLUE_EVENT,
+  LORE_OPEN_CLUE_EVENT,
+  LORE_SET_WAYPOINT_EVENT,
+  LORE_WHISPER_EVENT,
+  type LoreJourneyClueEventDetail,
+  type LoreJourneyClueSummary,
+  type LoreWhisperDetail,
+} from './types.ts';
 
 /** Poll interval checking player displacement for nearby builder inscriptions, ms. */
 export const LORE_SCAN_INTERVAL_MS = 1000;
@@ -84,45 +96,6 @@ const MAX_MODEL_SITE_TILE_CACHE = 24;
 const MIN_SCAN_INTERVAL_MS = 16;
 const MAX_SCAN_INTERVAL_MS = 60_000;
 const MAX_STUDIED_SITES = 256;
-const LORE_WHISPER_STYLE_ATTR = 'data-aw-lore-whisper-style';
-const LORE_WHISPER_CSS = `
-.aw-lore-whisper {
-  position: fixed;
-  bottom: 64px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--aw-z-hud-pill, 15);
-  max-width: min(560px, calc(100vw - 32px));
-  padding: 7px 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(190, 218, 255, 0.24);
-  background: rgba(10, 16, 26, 0.72);
-  backdrop-filter: blur(8px);
-  color: rgba(235, 244, 255, 0.94);
-  font: 500 13px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  pointer-events: none;
-  opacity: 0.96;
-  transition: opacity 280ms ease-out;
-}
-.aw-lore-whisper[hidden] {
-  display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-lore-whisper {
-    transition: none;
-  }
-}
-body:has(.aw-ui.aw-clean) .aw-lore-whisper,
-html.aw-clean .aw-lore-whisper,
-body.aw-clean .aw-lore-whisper,
-.aw-clean .aw-lore-whisper {
-  display: none;
-}
-`;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
   [12, 0],
   [48, 22],
@@ -135,6 +108,8 @@ export interface LoreDecoderController {
   refreshNow(force?: boolean): ScriptDecoderPanelDetail | null;
   setDialogOpen(open: boolean): void;
   studyInscription(siteId: string): boolean;
+  getJourneyClue(): LoreJourneyClueSummary | null;
+  recordCurrentClue(): boolean;
   stop(): void;
 }
 
@@ -147,6 +122,8 @@ export interface AttachLoreDecoderOptions {
   readonly renderPort?: MessagePort | null;
   /** Injectable render sender for deterministic tests. */
   readonly renderSender?: LoreInscriptionsSender | null;
+  /** Optional RingContext factory override for unit tests. */
+  readonly getRingContext?: (spec: RingSpec) => RingContext | null;
 }
 
 function toRenderHistory(history: RingHistory): LoreRingHistoryRenderSpec {
@@ -404,65 +381,44 @@ export function attachLoreDecoder(
   const modelSiteTileCache = new Map<string, readonly ModelSite[]>();
   let lastWhisperAtMs = Number.NEGATIVE_INFINITY;
   let whisperHintShown = false;
-  let whisperTimer: ReturnType<typeof setTimeout> | undefined;
-  let whisperStyleEl: HTMLElement | null = null;
-  let whisperPillEl: HTMLElement | null = null;
+  const whisperPill = createLoreWhisperPill(doc, LORE_WHISPER_FADE_MS);
 
-  function hideWhisperPill(): void {
-    if (whisperTimer !== undefined) {
-      safeCall(() => clearTimeout(whisperTimer));
-      whisperTimer = undefined;
-    }
-    if (whisperPillEl) {
-      whisperPillEl.hidden = true;
-    }
-  }
+  const getCtx =
+    typeof safeOpts.getRingContext === 'function'
+      ? safeOpts.getRingContext
+      : (spec: RingSpec): RingContext | null => {
+          try {
+            return sharedMainRingContext(spec);
+          } catch {
+            return null;
+          }
+        };
 
-  function showWhisperPill(text: string): void {
-    if (stopped || !doc || typeof doc.createElement !== 'function') return;
-    if (isCleanViewActive(doc)) {
-      hideWhisperPill();
-      return;
-    }
-    const host = doc.body ?? doc.documentElement;
-    if (!host || typeof host.appendChild !== 'function') return;
-    if (!whisperStyleEl) {
-      const existing =
-        typeof doc.querySelector === 'function'
-          ? doc.querySelector(`style[${LORE_WHISPER_STYLE_ATTR}="1"]`)
-          : null;
-      if (!existing) {
-        const styleHost = doc.head ?? doc.documentElement ?? host;
-        if (styleHost && typeof styleHost.appendChild === 'function') {
-          const styleEl = doc.createElement('style');
-          styleEl.setAttribute(LORE_WHISPER_STYLE_ATTR, '1');
-          styleEl.textContent = LORE_WHISPER_CSS;
-          styleHost.appendChild(styleEl);
-          whisperStyleEl = styleEl;
-        }
-      }
-    }
-    if (!whisperPillEl) {
-      const pill = doc.createElement('div');
-      pill.className = 'aw-lore-whisper';
-      pill.setAttribute('role', 'status');
-      pill.setAttribute('aria-live', 'polite');
-      pill.setAttribute('aria-atomic', 'true');
-      host.appendChild(pill);
-      whisperPillEl = pill;
-    }
-    whisperPillEl.textContent = text;
-    whisperPillEl.hidden = false;
-    if (whisperTimer !== undefined) {
-      safeCall(() => clearTimeout(whisperTimer));
-    }
-    whisperTimer = setTimeout(() => {
-      whisperTimer = undefined;
-      if (!stopped && whisperPillEl) {
-        whisperPillEl.hidden = true;
-      }
-    }, LORE_WHISPER_FADE_MS);
-  }
+  const journeyBridge = createLoreJourneyBridge({
+    app,
+    doc,
+    win,
+    getSpec: () => currentSpec,
+    getCtx: () => ctx,
+    getHistory: () => history,
+    getCurrentKey: () => currentKey,
+    getCurrentLabel: () => currentLabel,
+    getDecodedSet: () => decodedSet,
+    getProgress: () => progress,
+    setProgress: (next) => {
+      progress = next;
+    },
+    persistProgress: () => persistProgress(),
+    getLocalInscriptions: () => localInscriptions,
+    currentViewPos: () => currentViewPos(),
+    sanitizePos: (pos) => sanitizeRingPos(pos),
+    isCleanView: () => isCleanViewActive(doc),
+    hideWhisperPill: () => whisperPill.hide(),
+    openDecoderDialog: () => setDialogOpen(true),
+    dispatchDocEvent: (type, detail) => {
+      if (doc) emitEvent(doc, type, detail);
+    },
+  });
 
   function hydrateRing(spec: RingSpec | undefined, label: string): void {
     const prevKey = currentKey;
@@ -472,7 +428,8 @@ export function attachLoreDecoder(
     localRenderItems = [];
     modelSiteTileCache.clear();
     lastWhisperAtMs = Number.NEGATIVE_INFINITY;
-    hideWhisperPill();
+    journeyBridge.onHydrateBegin();
+    whisperPill.hide();
     if (!isValidRingSpec(spec)) {
       currentKey = '';
       ctx = null;
@@ -481,11 +438,12 @@ export function attachLoreDecoder(
       hasLastScan = false;
       selectedConcept = null;
       safeCall(() => sender?.clear(prevKey || undefined));
+      journeyBridge.onHydrateReady(null);
       return;
     }
     try {
       const nextKey = ringKey(spec);
-      const nextCtx = sharedMainRingContext(spec);
+      const nextCtx = getCtx(spec);
       const nextHistory = generateRingHistory(spec);
       let loaded: LoreProgressRecord;
       try {
@@ -501,6 +459,7 @@ export function attachLoreDecoder(
       decodedSet = new Set<LoreConceptId>(progress.decoded);
       hasLastScan = false;
       selectedConcept = null;
+      journeyBridge.onHydrateReady(progress.journeyClue ?? null);
     } catch {
       currentSpec = undefined;
       currentKey = '';
@@ -510,6 +469,7 @@ export function attachLoreDecoder(
       hasLastScan = false;
       selectedConcept = null;
       safeCall(() => sender?.clear(prevKey || undefined));
+      journeyBridge.onHydrateReady(null);
     }
   }
 
@@ -787,6 +747,11 @@ export function attachLoreDecoder(
       sightings: { ...progress.sightings },
       decoded: Array.from(decodedSet).sort(),
       studiedSites: progress.studiedSites.slice(0, MAX_STUDIED_SITES),
+      ...(progress.journeyClue ? { journeyClue: progress.journeyClue } : {}),
+      ...(progress.visitedTargetIds?.length
+        ? { visitedTargetIds: [...progress.visitedTargetIds] }
+        : {}),
+      ...(progress.visitedTargets?.length ? { visitedTargets: [...progress.visitedTargets] } : {}),
     };
     safeCall(() => store.save(progress));
   }
@@ -831,13 +796,20 @@ export function attachLoreDecoder(
   }
 
   function studyInscription(siteId: string): boolean {
-    return applyStudyInscription(siteId).studied;
+    const out = applyStudyInscription(siteId);
+    if (out.studied && out.site) {
+      journeyBridge.maybeResolveAndOfferClue(out.site.siteId, out.site.pos, false);
+    }
+    return out.studied;
   }
 
   function checkProximityWhisper(pos: RingPos): void {
-    if (stopped || !currentSpec || !history || localInscriptions.length === 0) return;
+    if (stopped || !currentSpec || !history) return;
+    journeyBridge.checkClueArrival(pos);
+    if (localInscriptions.length === 0) return;
     if (isCleanViewActive(doc)) {
-      hideWhisperPill();
+      whisperPill.hide();
+      journeyBridge.hideCard();
     }
     const now = Date.now();
     if (
@@ -887,8 +859,9 @@ export function attachLoreDecoder(
     if (!isCleanViewActive(doc)) {
       const text = whisperHintShown ? decodedLine : `${decodedLine} · Shift+L`;
       whisperHintShown = true;
-      showWhisperPill(text);
+      whisperPill.show(text);
     }
+    journeyBridge.maybeResolveAndOfferClue(outcome.site.siteId, outcome.site.pos, true);
   }
 
   function refreshNowInternal(force = false, allowWhisper = true): ScriptDecoderPanelDetail | null {
@@ -975,8 +948,14 @@ export function attachLoreDecoder(
     pushRenderState();
   };
 
+  const onFirstLightNext = (ev: Event): void => journeyBridge.onFirstLightNext(ev);
+  const onOpenJourneyClue = (): void => journeyBridge.onOpenJourneyClue();
+
   doc?.addEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
+  doc?.addEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener);
+  win?.addEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener);
+  win?.addEventListener('first-light:next', onFirstLightNext as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
   reducedMql?.addEventListener?.('change', onReducedMotionChange);
 
@@ -993,6 +972,7 @@ export function attachLoreDecoder(
     if (stopped || !msg || typeof msg !== 'object' || Array.isArray(msg)) return;
     if (!Object.hasOwn(msg, 'type')) return;
     if (msg.type === 'survey' || msg.type === 'discovery') {
+      journeyBridge.checkClueArrival(currentViewPos());
       const first = localInscriptions[0];
       if (first) studyInscription(first.siteId);
     }
@@ -1015,18 +995,12 @@ export function attachLoreDecoder(
     refreshNow,
     setDialogOpen,
     studyInscription,
+    getJourneyClue: () => journeyBridge.getJourneyClue(),
+    recordCurrentClue: () => journeyBridge.recordCurrentClue(),
     stop() {
       if (stopped) return;
       stopped = true;
-      hideWhisperPill();
-      if (whisperPillEl) {
-        safeCall(() => whisperPillEl?.remove());
-        whisperPillEl = null;
-      }
-      if (whisperStyleEl) {
-        safeCall(() => whisperStyleEl?.remove());
-        whisperStyleEl = null;
-      }
+      whisperPill.remove();
       modelSiteTileCache.clear();
       if (timer !== undefined) safeCall(() => clearInterval(timer));
       safeCall(offRing);
@@ -1036,6 +1010,15 @@ export function attachLoreDecoder(
       );
       safeCall(() =>
         doc?.removeEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener),
+      );
+      safeCall(() =>
+        doc?.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener),
+      );
+      safeCall(() =>
+        win?.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener),
+      );
+      safeCall(() =>
+        win?.removeEventListener('first-light:next', onFirstLightNext as EventListener),
       );
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
       safeCall(() => reducedMql?.removeEventListener?.('change', onReducedMotionChange));
@@ -1048,6 +1031,7 @@ export function attachLoreDecoder(
       lastPayload = null;
       ctx = null;
       history = null;
+      journeyBridge.stop(currentKey);
       if (doc) {
         emitEvent(doc, SCRIPT_DECODER_EVENT, { active: false });
         emitEvent(doc, LORE_INSCRIPTIONS_EVENT, {
