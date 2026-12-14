@@ -1,5 +1,6 @@
 // Public exports for packages/sim/src/survival-death (#5965).
 export {
+  attachDroppedPackViewMarker,
   type BlackoutOptions,
   type BlackoutResult,
   BUDGET_DEATH_TICK_MS,

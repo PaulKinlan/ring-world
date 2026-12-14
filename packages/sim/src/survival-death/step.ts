@@ -2,8 +2,22 @@
 // Zero allocations per tick when no one is dying.
 import type { System, World } from '../core/types.ts';
 import { getSurvivalState, survivalEnabled } from '../survival/public.ts';
-import { dropPackOnDeath } from './death.ts';
+import { dropPackOnDeath, getDroppedPackViewMarker } from './death.ts';
 import { getOrCreateDeathRuntime, syncDeathRuntimeRing } from './runtime.ts';
+import type { DroppedPackMarker } from './types.ts';
+
+/** Attaches a standalone `{ pos }` copy to an outgoing `'view'` payload when a pack is dropped. */
+export function attachDroppedPackViewMarker(
+  world: World,
+  msg: { droppedPack?: DroppedPackMarker },
+): void {
+  const marker = getDroppedPackViewMarker(world);
+  if (marker) {
+    msg.droppedPack = {
+      pos: { ts0: marker.pos.ts0, s: marker.pos.s, u: marker.pos.u, h: marker.pos.h },
+    };
+  }
+}
 
 /** Handles blackout pack drops once per `needsRespawn` edge; allocation-free while alive. */
 export function stepSurvivalDeath(world: World): void {

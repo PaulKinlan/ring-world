@@ -11,7 +11,7 @@ export {
   wakeFromBlackout,
 } from './death.ts';
 export { exportDeathSnapshot, importDeathSnapshot } from './snapshot.ts';
-export { stepSurvivalDeath, system } from './step.ts';
+export { attachDroppedPackViewMarker, stepSurvivalDeath, system } from './step.ts';
 export {
   type BlackoutOptions,
   type BlackoutResult,
