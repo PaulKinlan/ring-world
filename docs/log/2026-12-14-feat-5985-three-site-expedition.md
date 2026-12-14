@@ -65,8 +65,7 @@ Pure and deterministic, with no DOM. The root barrel gains one generated line.
 - **`store.ts`** gains an additive optional field, `expedition`, which is sanitised on load.
 - **`expedition-bridge.ts`** handles the lifecycle. It is owned by the journey bridge, so
   `boot.ts` changes by only 5 lines (1050 lines, against a cap of 1061).
-  - Opt-in behind `?flags=lore-expedition`, read like the decoder's existing `no-waypoints`
-    sub-flag. A proposed decision; see "Flag".
+  - Opt-in behind the registered experimental flag `?flags=lore-expedition`; see "Flag".
   - Lazy: nothing is planned until the player studies a Builder inscription. That excludes the
     First Light arrival.
   - On a plan, a quiet hint (the existing whisper pill) points to the nearest site.
@@ -215,15 +214,23 @@ the flag, it still plans nothing until the player studies an inscription. After 
 active expedition, the plan is rebuilt once, the first time the player arrives near a site
 (arrival checks are three distance tests).
 
-## Flag (proposed decision)
+## Flag
 
-The expedition is a prototype, so it sits behind an opt-in `lore-expedition` sub-flag of the
-default-on `lore-decoder`, read like the decoder's existing `no-waypoints` sub-flag. It is not a
-new registered feature flag, so no flag registry or flag hub files change. It can become
-default-on with the decoder once played; that choice is for the planning agent and Paul.
+The expedition is a prototype, so it is opt-in behind a registered **experimental** page flag,
+`?flags=lore-expedition`:
+
+- The flag file is `apps/web/src/flags/lore-expedition.ts`, with `stage: 'experimental'`,
+  `ownerIssue: 5985`, a Flag Hub listing, and no `apply()`. The default-on `lore-decoder`
+  reads the flag.
+- The README flags table line is regenerated with `pnpm --filter @arcward/web flags:doc`.
+
+The first draft read an unregistered sub-flag. The `flag-registry-single-source` test rightly
+rejected that, because a flag the code reads must be visible in the Flag Hub. Making it
+default-on with the decoder, once played, is a choice for the planning agent and Paul.
 
 ## Not touched
 
 - `apps/web/src/journal/**`: the expedition journal already dedupes milestones by id.
-- `packages/core`, `packages/ui`, `save-registry`, the flag registry, and every other task's
-  files.
+- `packages/core`, `packages/ui`, `save-registry`, and every other task's files. The only shared
+  files touched are the generated worldgen barrel line, the generated README flags line, and a
+  short section in design 28.

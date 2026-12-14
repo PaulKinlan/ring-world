@@ -18,8 +18,9 @@ import {
 } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
+import { LORE_EXPEDITION_FLAG } from '../flags/lore-expedition.ts';
 import { attachLoreDecoder } from './boot.ts';
-import { createLoreExpeditionBridge, LORE_EXPEDITION_FLAG } from './expedition-bridge.ts';
+import { createLoreExpeditionBridge } from './expedition-bridge.ts';
 import {
   beginExpedition,
   type LoreExpeditionRecord,

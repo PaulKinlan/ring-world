@@ -21,6 +21,7 @@ import {
   readExpeditionSite,
 } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { LORE_EXPEDITION_FLAG } from '../flags/lore-expedition.ts';
 import { mountLoreClueUi } from './clue-ui.ts';
 import {
   beginExpedition,
@@ -35,9 +36,6 @@ import {
   type LoreExpeditionEventDetail,
   type LoreJourneyClueSummary,
 } from './types.ts';
-
-/** Opt-in query flag for the expedition prototype (read like the decoder's other sub-flags). */
-export const LORE_EXPEDITION_FLAG = 'lore-expedition';
 
 const FAMILY_GLYPH: Readonly<Record<ExpeditionFamily, UiJournalBuilderGlyph>> = {
   'water-loss': 'water',
