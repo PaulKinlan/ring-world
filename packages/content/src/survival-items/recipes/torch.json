@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "torch",
+  "needs": [{ "item": "wood", "count": 1 }, { "item": "fibre", "count": 2 }],
+  "at": "hands",
+  "makes": "torch",
+  "count": 1,
+  "note": "Bind dry fibre around a resinous shaft for night travel and caves."
+}

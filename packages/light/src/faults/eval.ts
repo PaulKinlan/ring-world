@@ -10,12 +10,11 @@ import {
   type LightUniformsInput,
   type RingSpec,
 } from '@arcward/core';
-import { clamp, smoothstep } from '@arcward/detmath';
+import { smoothstep } from '@arcward/detmath';
 import {
   ARTIFICIAL_SEGMENTS,
   artificialLightInto,
   artificialPackUniforms,
-  seedHash32,
   TRACK_DEAD_RAIL_EMBER,
 } from '../artificial/index.ts';
 import { NIGHT_SKY_FLOOR, TWO_PI } from '../constants.ts';
@@ -31,7 +30,14 @@ import {
 } from '../sanitize.ts';
 import { squaresLightInto, squaresPackUniforms } from '../squares.ts';
 import { lightAtBatchInto } from '../wasm/batch.ts';
-import { getLightWasmRuntime, LIGHT_WASM_MAX_BATCH, squaresParams } from '../wasm/runtime.ts';
+import {
+  dispatchArtificialBatch,
+  makeArtificialBatchParams,
+  makeSquaresBatchParams,
+  prepareArtificialBatchParams,
+  squaresParamsFast,
+} from '../wasm/params.ts';
+import { getLightWasmRuntime, LIGHT_WASM_MAX_BATCH } from '../wasm/runtime.ts';
 import {
   BUCKET_CLEAN,
   BUCKET_DEEP_DEAD,
@@ -56,6 +62,8 @@ const EPS = 1e-12;
 // Packs `(st << 24) | (b << 12) | j` (`j < 2048`, `b < 1024`, `st < 16`) into a single Uint32 slot.
 const _faultPack = new Uint32Array(LIGHT_WASM_MAX_BATCH);
 const _scratchSample: LightSample = { sunDirLocal: [0, 0, 1], sunVisible: 1, skyLight: 1 };
+const _faultSquaresParams = makeSquaresBatchParams();
+const _faultArtParams = makeArtificialBatchParams();
 
 /**
  * Bit-identical to `floorMod(absS, circ) / circ` clamped to `[0, 1)`, assuming `circ > 0` finite.
@@ -638,7 +646,7 @@ export function lightAtBatchWithFaultsInto(
   if (canWasm && rt) {
     try {
       if (light.kind === 'squares' && isPlainRecord(light.plates)) {
-        const params = squaresParams(spec, safeTimeS);
+        const params = squaresParamsFast(spec, safeTimeS, _faultSquaresParams);
         if (params) {
           const bucketState = compiled.bucketState;
           const sNormIn = rt.sNormIn;
@@ -680,15 +688,17 @@ export function lightAtBatchWithFaultsInto(
           return;
         }
       } else if (light.kind === 'artificial' && isPlainRecord(light.artificial)) {
-        const art = light.artificial;
-        const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
-        const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
-        const isTrackSun = art.kind === 'track-sun' ? 1 : 0;
-        const s32 = seedHash32(spec.seed) | 0;
+        const p = prepareArtificialBatchParams(
+          spec,
+          light.artificial,
+          safeTimeS,
+          repairedMask,
+          _faultArtParams,
+        );
         const sNormIn = rt.sNormIn;
         const uIn = rt.uIn;
 
-        if (isTrackSun === 0) {
+        if (p.isTrackSun === 0) {
           const bucketState = compiled.bucketState;
           for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
             const chunk = Math.min(LIGHT_WASM_MAX_BATCH, n - start);
@@ -702,16 +712,7 @@ export function lightAtBatchWithFaultsInto(
                 _faultPack[faultCount++] = (st << 24) | (b << 12) | j;
               }
             }
-            rt.exports.evalArtificialBatch(
-              chunk,
-              s32,
-              cond,
-              repairedMask | 0,
-              0,
-              dayPhase,
-              safeTimeS,
-              radiusM,
-            );
+            dispatchArtificialBatch(rt.exports.evalArtificialBatch, chunk, p, radiusM);
             if (faultCount > 0) {
               applyAxisChunkFaults(compiled, sNormIn, rt.outSunVis, rt.outSkyLight, faultCount);
             }
@@ -724,7 +725,7 @@ export function lightAtBatchWithFaultsInto(
           return;
         }
 
-        const sunSNorm = safeFract(dayPhase + 0.5);
+        const sunSNorm = safeFract(p.dayPhase + 0.5);
         const railDarkCov = evalDeadCoverageAt(compiled, sunSNorm);
         const railScale = railDarkCov > 0 ? 1 - (1 - TRACK_DEAD_RAIL_EMBER) * railDarkCov : 1;
         for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
@@ -735,16 +736,7 @@ export function lightAtBatchWithFaultsInto(
             const ui = safeUArr[idx] as number;
             uIn[j] = Number.isFinite(ui) ? ui : 0;
           }
-          rt.exports.evalArtificialBatch(
-            chunk,
-            s32,
-            cond,
-            repairedMask | 0,
-            1,
-            dayPhase,
-            safeTimeS,
-            radiusM,
-          );
+          dispatchArtificialBatch(rt.exports.evalArtificialBatch, chunk, p, radiusM);
           if (railDarkCov > 0) {
             const outVis = rt.outSunVis;
             const outSky = rt.outSkyLight;

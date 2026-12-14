@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "sand",
+  "kind": "material",
+  "weightKg": 0.9,
+  "maxStack": 24,
+  "ladderStep": 1,
+  "note": "Dug silica sand used for water filtration and fused lenses."
+}

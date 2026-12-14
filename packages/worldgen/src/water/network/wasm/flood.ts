@@ -69,6 +69,8 @@ export interface FloodWasmExports {
   accumulateDischarge(
     orderLen: number,
     nx: number,
+    n: number,
+    maxQ: number,
     dirsPtr: number,
     orderPtr: number,
     downPtr: number,
@@ -273,7 +275,8 @@ export function fillProvinceMaskWasm(
   const n = nx * ny;
   const sxPtr = WORKSPACE_BASE;
   const syPtr = sxPtr + 25 * 8;
-  const flagsPtr = syPtr + 25 * 8;
+  // flood-kernel.wat reserves 200 bytes at syPtr + 200 for row-hoisted ddy^2[0..24].
+  const flagsPtr = syPtr + 25 * 8 + 25 * 8;
   const totalBytes = align8(flagsPtr + n);
   if (!ensureBytes(s, totalBytes)) return false;
 
@@ -502,6 +505,7 @@ export function accumulateDischargeWasm(
   qExt: Float64Array,
   qPer: Float64Array,
   area: Int32Array,
+  maxQ = 0,
 ): boolean {
   const s = getState();
   if (
@@ -538,6 +542,8 @@ export function accumulateDischargeWasm(
   s.exports.accumulateDischarge(
     orderLength | 0,
     nx | 0,
+    n | 0,
+    maxQ,
     DIRS_OFFSET,
     orderPtr,
     downPtr,

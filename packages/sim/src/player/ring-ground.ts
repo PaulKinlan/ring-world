@@ -4,7 +4,7 @@
 import type { Ground, RingSpec } from '@arcward/core';
 import { groundFor, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import { sharedRingContext } from '../water/state.ts';
-import { createFlatGround, isValidCircumference } from './geom.ts';
+import { createFlatGround, isValidCircumference, markImmutableGround } from './geom.ts';
 
 const worldgenGroundCache = new WeakMap<RingSpec, Ground>();
 
@@ -38,6 +38,7 @@ export function defaultGroundForRing(ring: RingSpec): Ground {
   }
   try {
     g = groundFor(sharedRingContext(ring));
+    markImmutableGround(g);
     if (!needsWorldGeneratorLoad(ring)) {
       worldgenGroundCache.set(ring, g);
     }

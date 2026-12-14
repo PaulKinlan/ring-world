@@ -730,6 +730,164 @@ describe('startApp lifecycle and guards (#693)', () => {
     appSchema.stop();
   });
 
+  it('defaults bare / and fallback rolls to terrainVersion: 2 while preserving /w/ and ref-* v1 and honouring ?terrainVersion=1|2 (#5950)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    // 1. Bare `/` new ring roll defaults to terrainVersion: 2 and preserves ?terrainVersion=2 in URL.
+    const rootUrls: string[] = [];
+    const rootApp = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/', search: '', hash: '' },
+      history: { state: null, replaceState: (_s, _t, u) => rootUrls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await rootApp.started).toBe(true);
+    expect(rootApp.spec?.terrainVersion).toBe(2);
+    expect(rootUrls[0]).toContain('terrainVersion=2');
+    const rootRender = workers.find((w) => w.kind === 'render') as FakeWorker;
+    const rootSetRing = rootRender.sent.find(
+      (m) => (m as { type?: string }).type === 'setRing',
+    ) as {
+      spec: { terrainVersion?: number };
+    };
+    expect(rootSetRing.spec.terrainVersion).toBe(2);
+    rootApp.stop();
+
+    // 2. Bare `/?terrainVersion=1` overrides new-ring roll back to v1 cleanly.
+    const rootV1Urls: string[] = [];
+    const rootV1App = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/', search: '?terrainVersion=1', hash: '' },
+      history: { state: null, replaceState: (_s, _t, u) => rootV1Urls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await rootV1App.started).toBe(true);
+    expect(rootV1App.spec?.terrainVersion).toBeUndefined();
+    expect(rootV1Urls[0]).toContain('terrainVersion=1');
+    rootV1App.stop();
+
+    // 3. Broken-link random fallback rolls terrainVersion: 2.
+    const badUrls: string[] = [];
+    const badApp = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/nonsense/path', search: '', hash: '' },
+      history: { state: null, replaceState: (_s, _t, u) => badUrls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await badApp.started).toBe(true);
+    expect(badApp.spec?.terrainVersion).toBe(2);
+    expect(badUrls[0]).toContain('terrainVersion=2');
+    badApp.stop();
+
+    // 4. Legacy /w/ shared world preserves bit-exact v1 by default and honours ?terrainVersion=2.
+    const sharedUrls: string[] = [];
+    const sharedApp = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/w/amber-hollow', search: '', hash: '' },
+      history: { state: null, replaceState: (_s, _t, u) => sharedUrls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sharedApp.started).toBe(true);
+    expect(sharedApp.address.shared).toBe(true);
+    expect(sharedApp.spec?.terrainVersion).toBeUndefined();
+    expect(sharedUrls[0]).toBe('/w/amber-hollow');
+    sharedApp.stop();
+
+    const sharedV2Urls: string[] = [];
+    const sharedV2App = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/w/amber-hollow', search: '?terrainVersion=2', hash: '' },
+      history: { state: null, replaceState: (_s, _t, u) => sharedV2Urls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sharedV2App.started).toBe(true);
+    expect(sharedV2App.address.shared).toBe(true);
+    expect(sharedV2App.spec?.terrainVersion).toBe(2);
+    expect(sharedV2Urls[0]).toBe('/w/amber-hollow?terrainVersion=2');
+    sharedV2App.stop();
+
+    // 5. ref-* reference views (/r/amber-hollow/basne-gen/...) stay on v1 unless ?terrainVersion=2.
+    const refUrls: string[] = [];
+    const refApp = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: '/r/amber-hollow/basne-gen/158.72,457.728',
+        search: '?class=tuned&t=0.268&look=0,9',
+        hash: '',
+      },
+      history: { state: null, replaceState: (_s, _t, u) => refUrls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await refApp.started).toBe(true);
+    expect(refApp.spec?.terrainVersion).toBeUndefined();
+    expect(refUrls[0]).not.toContain('terrainVersion=');
+    refApp.stop();
+
+    const refV2Urls: string[] = [];
+    const refV2App = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: '/r/amber-hollow/basne-gen/158.72,457.728',
+        search: '?class=tuned&t=0.268&look=0,9&terrainVersion=2',
+        hash: '',
+      },
+      history: { state: null, replaceState: (_s, _t, u) => refV2Urls.push(String(u)) },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await refV2App.started).toBe(true);
+    expect(refV2App.spec?.terrainVersion).toBe(2);
+    expect(refV2Urls[0]).toContain('terrainVersion=2');
+    refV2App.stop();
+  });
+
   it('isolates throwing quality/ring listeners and history.replaceState errors, caps genWorkers, and guards invalid setQuality/updateRing/readAddress inputs', async () => {
     cleanupDom = installNodeDomStubs();
     const workers: FakeWorker[] = [];

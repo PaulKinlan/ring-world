@@ -6,5 +6,24 @@ import type { WorkerScope } from '@arcward/core';
 import { type SimWorkerHandle, startSimWorker } from '@arcward/sim';
 
 export function bootSimWorker(scope: WorkerScope): SimWorkerHandle {
-  return startSimWorker(scope);
+  const handle = startSimWorker(scope);
+  scope?.addEventListener?.('message', (ev: MessageEvent<unknown>) => {
+    const data = ev?.data as Record<string, unknown> | null | undefined;
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      Array.isArray(data) ||
+      !Object.hasOwn(data, '__arcwardPumpBasinSimPort') ||
+      data.__arcwardPumpBasinSimPort !== true ||
+      !Object.hasOwn(data, 'port')
+    ) {
+      return;
+    }
+    const port = data.port as MessagePort | undefined;
+    if (!port || typeof port.addEventListener !== 'function') return;
+    void import('../pump-basin/sim-worker-bridge.ts').then(({ attachPumpBasinSimPort }) => {
+      attachPumpBasinSimPort(port, () => handle.world);
+    });
+  });
+  return handle;
 }

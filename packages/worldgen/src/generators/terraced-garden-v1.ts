@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { gardenLandingRadius } from './terraced-garden-landing.ts';
 import { evalTerracedGardenTileWasm } from './terraced-garden-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
@@ -60,6 +61,12 @@ function gardenCanalCount(ctx: RingContext): number {
   return (raw & 1) === 0 ? raw : raw + 1;
 }
 
+// A square landing terrace entirely inside the flat canal bed (|uNorm| < 0.045).
+// Measure from both sides of the seam. Mirror this profile in the tile kernel.
+function landingDistance(ctx: RingContext, sWrapM: number, uM: number): number {
+  return Math.max(Math.min(sWrapM, ctx.spec.circumferenceM - sWrapM), Math.abs(uM));
+}
+
 function evalGardenSample(
   ctx: RingContext,
   sWrapM: number,
@@ -69,6 +76,13 @@ function evalGardenSample(
   octaves: number,
 ): GardenEval {
   const amp = gardenAmplitudeM(ctx);
+  const distance = landingDistance(ctx, sWrapM, uM);
+  const radius = gardenLandingRadius(ctx);
+  if (distance < radius) {
+    const canalMask = smoothstep(radius * 0.5, radius, distance);
+    const heightM = 12 * (1 - canalMask) - Math.max(12, amp * 0.09) * canalMask;
+    return { heightM, riserMask: 0, canalMask };
+  }
   const absU = Math.abs(uNorm);
   const canals = gardenCanalCount(ctx);
 
@@ -279,6 +293,7 @@ function gardenGenerateTile(ctx: RingContext, key: TileKey): TileData {
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
 
+  const radius = gardenLandingRadius(ctx);
   for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
     const uM = baseUM + (row - 1) * step;
     const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
@@ -316,7 +331,11 @@ function gardenGenerateTile(ctx: RingContext, key: TileKey): TileData {
 
       const feederDist = colFeederDist[col] as number;
       const feederCanalCut = (1 - smoothstep(0.035, 0.085, feederDist)) * feederReach;
-      const canalMask = Math.max(mainCanalCut, feederCanalCut);
+      const distance = landingDistance(ctx, (colLx[col] as number) * LOCAL_CELL0_M, uM);
+      const landing = distance < radius;
+      const canalMask = landing
+        ? smoothstep(radius * 0.5, radius, distance)
+        : Math.max(mainCanalCut, feederCanalCut);
       const feederBankLip =
         smoothstep(0.03, 0.07, feederDist) *
         (1 - smoothstep(0.085, 0.12, feederDist)) *
@@ -333,14 +352,19 @@ function gardenGenerateTile(ctx: RingContext, key: TileKey): TileData {
       }
 
       const benchBaseH = 6 + terracedNorm * amp - orchardSink + detailH;
-      const h = benchBaseH * (1 - canalMask) + canalBedH * canalMask;
+      const h = (landing ? 12 : benchBaseH) * (1 - canalMask) + canalBedH * canalMask;
 
       heights[hRowOff + col] = h;
       if (h < minH) minH = h;
       if (h > maxH) maxH = h;
       const mCol = col - 1;
       if (mRow >= 0 && mRow < TILE_MATERIAL_SAMPLES && mCol >= 0 && mCol < TILE_MATERIAL_SAMPLES) {
-        material[mRowOff + mCol] = classifyGardenMaterial(ctx, h, combinedRiser, canalMask);
+        material[mRowOff + mCol] = classifyGardenMaterial(
+          ctx,
+          h,
+          landing ? 0 : combinedRiser,
+          canalMask,
+        );
       }
     }
   }

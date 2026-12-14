@@ -6,6 +6,11 @@
 // Usage:
 //   node src/ecology/init-wasm/build.ts          Compile .wat -> .wasm and regenerate bytes.ts
 //   node src/ecology/init-wasm/build.ts --check  Verify committed .wasm and bytes.ts match .wat
+//
+// Without `wat2wasm` (decision 2026-12-08-detmath-wasm-toolchain: `pnpm check` needs no native
+// compiler), `--check` validates the committed .wasm (valid, <= 4,096 B, 0 imports) and that
+// bytes.ts encodes exactly it, and skips only the .wat recompile (#6003). `ARCWARD_WAT2WASM`
+// names the only compiler to try, so tests can simulate a host without wabt.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,8 +23,10 @@ const MAX_SYNC_WASM_BYTES = 4096;
 const MODULE_NAME = 'ecology-init-kernel';
 const checkOnly = process.argv.includes('--check');
 
-function resolveWat2Wasm(): string {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+function resolveWat2Wasm(): string | null {
+  const override = process.env.ARCWARD_WAT2WASM;
+  const candidates = override ? [override] : ['wat2wasm', '/opt/homebrew/bin/wat2wasm'];
+  for (const candidate of candidates) {
     try {
       execFileSync(candidate, ['--version'], { stdio: 'ignore' });
       return candidate;
@@ -27,16 +34,18 @@ function resolveWat2Wasm(): string {
       // Try next path.
     }
   }
-  throw new Error('wat2wasm not found on PATH or at /opt/homebrew/bin/wat2wasm');
+  return null;
 }
 
-function compileWat(wat2wasm: string, outPath: string): Uint8Array<ArrayBuffer> {
-  const watPath = join(wasmDir, `${MODULE_NAME}.wat`);
-  execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
-  const raw = readFileSync(outPath);
+function readBytes(path: string): Uint8Array<ArrayBuffer> {
+  const raw = readFileSync(path);
   const buf = new ArrayBuffer(raw.byteLength);
   const bytes = new Uint8Array(buf);
   bytes.set(raw);
+  return bytes;
+}
+
+function assertKernelBudget(bytes: Uint8Array<ArrayBuffer>): void {
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${MODULE_NAME}.wasm failed WebAssembly.validate`);
   }
@@ -50,6 +59,13 @@ function compileWat(wat2wasm: string, outPath: string): Uint8Array<ArrayBuffer> 
       `${MODULE_NAME}.wasm is ${bytes.byteLength} bytes, exceeding the ${MAX_SYNC_WASM_BYTES}-byte synchronous main-thread limit`,
     );
   }
+}
+
+function compileWat(wat2wasm: string, outPath: string): Uint8Array<ArrayBuffer> {
+  const watPath = join(wasmDir, `${MODULE_NAME}.wat`);
+  execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
+  const bytes = readBytes(outPath);
+  assertKernelBudget(bytes);
   return bytes;
 }
 
@@ -66,36 +82,59 @@ function renderTs(bytes: Uint8Array): string {
   ].join('\n');
 }
 
-const wat2wasm = resolveWat2Wasm();
-const tmp = mkdtempSync(join(tmpdir(), 'worldgen-ecology-init-wasm-'));
-try {
-  const built = compileWat(wat2wasm, join(tmp, `${MODULE_NAME}.wasm`));
-  const targetWasm = join(wasmDir, `${MODULE_NAME}.wasm`);
-  if (checkOnly) {
-    const committed = new Uint8Array(readFileSync(targetWasm));
-    if (Buffer.compare(committed, built) !== 0) {
-      console.error(`Mismatch: ${targetWasm} differs from ${MODULE_NAME}.wat`);
-      process.exit(1);
-    }
-  } else {
-    writeFileSync(targetWasm, built);
+function checkCommittedWithoutCompiler(): void {
+  const committed = readBytes(join(wasmDir, `${MODULE_NAME}.wasm`));
+  assertKernelBudget(committed);
+  if (readFileSync(outTsPath, 'utf8') !== renderTs(committed)) {
+    console.error(`Mismatch: ${outTsPath} does not encode the committed ${MODULE_NAME}.wasm`);
+    process.exit(1);
   }
   console.log(
-    `${MODULE_NAME}.wasm: ${built.byteLength} bytes (<= ${MAX_SYNC_WASM_BYTES}, 0 imports)`,
+    `wasm check passed: committed ${MODULE_NAME}.wasm (${committed.byteLength} B, 0 imports) matches bytes.ts (wat2wasm absent, .wat not recompiled)`,
   );
+}
 
-  const tsContent = renderTs(built);
-  if (checkOnly) {
-    const committedTs = readFileSync(outTsPath, 'utf8');
-    if (committedTs !== tsContent) {
-      console.error(`Mismatch: ${outTsPath} is out of date with ${MODULE_NAME}.wat`);
-      process.exit(1);
+function buildOrCheck(wat2wasm: string): void {
+  const tmp = mkdtempSync(join(tmpdir(), 'worldgen-ecology-init-wasm-'));
+  try {
+    const built = compileWat(wat2wasm, join(tmp, `${MODULE_NAME}.wasm`));
+    const targetWasm = join(wasmDir, `${MODULE_NAME}.wasm`);
+    if (checkOnly) {
+      const committed = new Uint8Array(readFileSync(targetWasm));
+      if (Buffer.compare(committed, built) !== 0) {
+        console.error(`Mismatch: ${targetWasm} differs from ${MODULE_NAME}.wat`);
+        process.exit(1);
+      }
+    } else {
+      writeFileSync(targetWasm, built);
     }
-    console.log('wasm check passed: committed .wasm and bytes.ts match ecology-init-kernel.wat');
-  } else {
-    writeFileSync(outTsPath, tsContent);
-    console.log(`wrote ${outTsPath}`);
+    console.log(
+      `${MODULE_NAME}.wasm: ${built.byteLength} bytes (<= ${MAX_SYNC_WASM_BYTES}, 0 imports)`,
+    );
+
+    const tsContent = renderTs(built);
+    if (checkOnly) {
+      const committedTs = readFileSync(outTsPath, 'utf8');
+      if (committedTs !== tsContent) {
+        console.error(`Mismatch: ${outTsPath} is out of date with ${MODULE_NAME}.wat`);
+        process.exit(1);
+      }
+      console.log('wasm check passed: committed .wasm and bytes.ts match ecology-init-kernel.wat');
+    } else {
+      writeFileSync(outTsPath, tsContent);
+      console.log(`wrote ${outTsPath}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-} finally {
-  rmSync(tmp, { recursive: true, force: true });
+}
+
+const wat2wasm = resolveWat2Wasm();
+if (wat2wasm) {
+  buildOrCheck(wat2wasm);
+} else if (checkOnly) {
+  checkCommittedWithoutCompiler();
+} else {
+  console.error('wat2wasm not found; install wabt (e.g. `brew install wabt`) to rebuild .wasm');
+  process.exit(1);
 }

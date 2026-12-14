@@ -2,6 +2,7 @@
 import {
   createGameSaveRegistry,
   type RestoreMode,
+  recordId,
   type SaveDefinition,
   type SaveRecord,
   type SaveRegistry,
@@ -12,6 +13,7 @@ import {
   parseHeader,
   parseRecord,
   parseSectionStart,
+  recordFrame,
   type WorldFileHeader,
 } from './frames.ts';
 import {
@@ -358,10 +360,65 @@ export async function readWorldFile(
   }
 }
 
+interface Backup {
+  save: SaveDefinition;
+  backup: SaveRecord[];
+}
+
+// Storage enumeration order may change when a record is removed and restored.
+// Compare the file representation so binary and structured values are checked too.
+function matchesBackup(records: SaveRecord[], backup: SaveRecord[]): boolean {
+  if (records.length !== backup.length) return false;
+  const original = new Map(backup.map((record) => [recordId(record), record]));
+  for (const record of records) {
+    const id = recordId(record);
+    const expected = original.get(id);
+    if (!expected) return false;
+    original.delete(id);
+    const a = recordFrame(expected);
+    const b = recordFrame(record);
+    if (a.length !== b.length || !a.every((byte, i) => byte === b[i])) return false;
+  }
+  return original.size === 0;
+}
+
+/** Keep only unverified sections in memory for another attempt on this page. */
+export class WorldRecoveryError extends WorldFileError {
+  private readonly pending: Backup[];
+
+  constructor(pending: Backup[], cause: unknown) {
+    super(
+      'recovery-failed',
+      'Some saves may have changed. Keep this page open, free up storage without clearing site data, then retry recovery. Closing the page loses the backup.',
+      { cause },
+    );
+    this.pending = pending;
+  }
+
+  async retry(): Promise<boolean> {
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const entry = this.pending[i];
+      if (!entry) continue;
+      const { save, backup } = entry;
+      try {
+        if (!matchesBackup(await save.dump(), backup)) {
+          await save.restore(backup, 'replace');
+          if (!matchesBackup(await save.dump(), backup)) continue;
+        }
+        this.pending.splice(i, 1);
+      } catch {
+        // Continue recovering independent stores, retaining this backup for retry.
+      }
+    }
+    return this.pending.length === 0;
+  }
+}
+
 /**
  * Loads a world file into the game's stores. All of the file is read and every section is
  * checked by its store before anything is written; if storage fails part-way, the stores
- * already written are put back. Reload the page afterwards (stores keep data in memory).
+ * already written are checked after rollback. A WorldRecoveryError allows retry.
+ * Reload after success because stores keep data in memory.
  */
 export async function importWorld(
   stream: ReadableStream<Uint8Array>,
@@ -418,7 +475,7 @@ export async function importWorld(
     for (const step of plan) step.mode = step.save.canMerge ? 'merge' : step.mode;
   }
 
-  const done: { save: SaveDefinition; backup: SaveRecord[] }[] = [];
+  const done: Backup[] = [];
   const reports: ImportSectionReport[] = [];
   try {
     for (const [i, step] of plan.entries()) {
@@ -434,9 +491,8 @@ export async function importWorld(
       reports.push({ name: step.save.name, mode: step.mode, holdsText: step.save.holdsText, ...r });
     }
   } catch (e) {
-    for (const { save, backup } of done.reverse()) {
-      await save.restore(backup, 'replace').catch(() => {});
-    }
+    const recovery = new WorldRecoveryError(done, e);
+    if (!(await recovery.retry())) throw recovery;
     throw new WorldFileError(
       'write-failed',
       'The world file could not be written to this browser. Your saves were put back as they were.',

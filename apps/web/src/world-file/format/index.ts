@@ -14,6 +14,7 @@ export {
   type WorldFileContents,
   type WorldFileSection,
   type WorldFileUpgrader,
+  WorldRecoveryError,
 } from './import.ts';
 export {
   MAX_FRAME_BYTES,

@@ -1,0 +1,11 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "trail-ration",
+  "kind": "food",
+  "weightKg": 0.45,
+  "maxStack": 8,
+  "ladderStep": 1,
+  "nutrition": 50,
+  "hydration": 8,
+  "note": "Preserved camp travel ration prepared from safe native food parts."
+}

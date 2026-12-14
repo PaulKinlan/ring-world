@@ -44,6 +44,8 @@
 ;;   163840 ..212991 : BUF_AMP[6144] (f64)
 ;;   212992 ..262143 : BUF_RIDGE_W[6144] (f64)
 ;;   262144 ..268287 : BUF_TERRACED[6144] (u8)
+;;   268288 ..268415 : COL_MASK[128] (u8)
+;;   (Post-fill curvature scan reuses 65536..262143 as OUT_CURV[6144] 32B/cell [minNeigh,wallMax,lamMin,lamMax], BUF_TERRACED=candActive)
 
 (module
   (import "env" "dsin" (func $dsin (param f64) (result f64)))
@@ -719,4 +721,127 @@
                   (call $combineAt (local.get $idx) (local.get $localNorm)))))
             (local.set $idx (i32.add (local.get $idx) (i32.const 1)))
             (br $mLp))))))
+
+  ;; Compute 8-neighbour minNeigh/wallMax/lamMin/lamMax via Fixed-Width v128 f64x2 SIMD for interior cells
+  ;; with COL_MASK[ix] == 0 and h0 > wl - 45, writing [minNeigh, wallMax, lamMin, lamMax] at 65536 + (idx << 5).
+  (func (export "scanCurv")
+    (param $nx i32)
+    (param $ny i32)
+    (param $wl f64)
+
+    (local $iy i32)
+    (local $ix i32)
+    (local $nx1 i32)
+    (local $ny1 i32)
+    (local $idx i32)
+    (local $rowBytes i32)
+    (local $cPtr i32)
+    (local $nPtr i32)
+    (local $sPtr i32)
+    (local $outPtr i32)
+    (local $h0 f64)
+    (local $hE f64)
+    (local $hW f64)
+    (local $hN f64)
+    (local $hS f64)
+    (local $hNE f64)
+    (local $hNW f64)
+    (local $hSE f64)
+    (local $hSW f64)
+    (local $vNW_N v128)
+    (local $vSW_S v128)
+    (local $vW_0 v128)
+    (local $vMin v128)
+    (local $vMax v128)
+    (local $vPair v128)
+    (local $kS f64)
+    (local $kU f64)
+    (local $kSU f64)
+    (local $trace f64)
+    (local $diff f64)
+    (local $disc f64)
+    (local $wlLow f64)
+
+    (local.set $nx1 (i32.sub (local.get $nx) (i32.const 1)))
+    (local.set $ny1 (i32.sub (local.get $ny) (i32.const 1)))
+    (local.set $rowBytes (i32.shl (local.get $nx) (i32.const 3)))
+    (local.set $wlLow (f64.sub (local.get $wl) (f64.const 45.0)))
+
+    (local.set $iy (i32.const 1))
+    (block $yDone
+      (loop $yLp
+        (br_if $yDone (i32.ge_s (local.get $iy) (local.get $ny1)))
+        (local.set $idx (i32.add (i32.mul (local.get $iy) (local.get $nx)) (i32.const 1)))
+        ;; Point cPtr 1 cell (8 B) left so (W, 0) / (NW, N) / (SW, S) load at offset=0 and E/NE/SE at offset=16.
+        (local.set $cPtr (i32.add (i32.const 16376) (i32.shl (local.get $idx) (i32.const 3))))
+        (local.set $outPtr (i32.add (i32.const 65536) (i32.shl (local.get $idx) (i32.const 5))))
+        (local.set $ix (i32.const 1))
+        (block $xDone
+          (loop $xLp
+            (br_if $xDone (i32.ge_s (local.get $ix) (local.get $nx1)))
+            (i32.store8 offset=262144 (local.get $idx) (i32.const 0))
+            (if (i32.eqz (i32.load8_u offset=268288 (local.get $ix)))
+              (then
+                (local.set $vW_0 (v128.load (local.get $cPtr)))
+                (local.set $h0 (f64x2.extract_lane 1 (local.get $vW_0)))
+                (if (f64.gt (local.get $h0) (local.get $wlLow))
+                  (then
+                    (local.set $hW (f64x2.extract_lane 0 (local.get $vW_0)))
+                    (local.set $hE (f64.load offset=16 (local.get $cPtr)))
+                    (local.set $nPtr (i32.add (local.get $cPtr) (local.get $rowBytes)))
+                    (local.set $sPtr (i32.sub (local.get $cPtr) (local.get $rowBytes)))
+                    (local.set $vNW_N (v128.load (local.get $nPtr)))
+                    (local.set $vSW_S (v128.load (local.get $sPtr)))
+                    (local.set $hNW (f64x2.extract_lane 0 (local.get $vNW_N)))
+                    (local.set $hN (f64x2.extract_lane 1 (local.get $vNW_N)))
+                    (local.set $hNE (f64.load offset=16 (local.get $nPtr)))
+                    (local.set $hSW (f64x2.extract_lane 0 (local.get $vSW_S)))
+                    (local.set $hS (f64x2.extract_lane 1 (local.get $vSW_S)))
+                    (local.set $hSE (f64.load offset=16 (local.get $sPtr)))
+
+                    (local.set $vPair (f64x2.replace_lane 1 (local.get $vW_0) (local.get $hE)))
+                    (local.set $vMin (f64x2.min (f64x2.min (local.get $vNW_N) (local.get $vSW_S)) (local.get $vPair)))
+                    (local.set $vMax (f64x2.max (f64x2.max (local.get $vNW_N) (local.get $vSW_S)) (local.get $vPair)))
+
+                    (f64.store offset=0 (local.get $outPtr)
+                      (f64.min
+                        (f64.min (f64x2.extract_lane 0 (local.get $vMin)) (f64x2.extract_lane 1 (local.get $vMin)))
+                        (f64.min (local.get $hNE) (local.get $hSE))))
+                    (f64.store offset=8 (local.get $outPtr)
+                      (f64.max
+                        (f64.max (f64x2.extract_lane 0 (local.get $vMax)) (f64x2.extract_lane 1 (local.get $vMax)))
+                        (f64.max (local.get $hNE) (local.get $hSE))))
+
+                    (local.set $vPair
+                      (f64x2.add
+                        (f64x2.sub
+                          (f64x2.replace_lane 1 (f64x2.splat (local.get $hE)) (local.get $hN))
+                          (f64x2.splat (f64.mul (f64.const 2.0) (local.get $h0))))
+                        (f64x2.replace_lane 1 (f64x2.splat (local.get $hW)) (local.get $hS))))
+                    (local.set $kS (f64x2.extract_lane 0 (local.get $vPair)))
+                    (local.set $kU (f64x2.extract_lane 1 (local.get $vPair)))
+                    (local.set $kSU
+                      (f64.mul (f64.const 0.25)
+                        (f64.add (f64.sub (f64.sub (local.get $hNE) (local.get $hNW)) (local.get $hSE)) (local.get $hSW))))
+                    (local.set $trace (f64.add (local.get $kS) (local.get $kU)))
+                    (local.set $diff (f64.sub (local.get $kS) (local.get $kU)))
+                    (local.set $disc
+                      (f64.sqrt
+                        (f64.add
+                          (f64.mul (local.get $diff) (local.get $diff))
+                          (f64.mul (f64.const 4.0) (f64.mul (local.get $kSU) (local.get $kSU))))))
+                    (v128.store offset=16 (local.get $outPtr)
+                      (f64x2.mul
+                        (f64x2.splat (f64.const 0.5))
+                        (f64x2.add
+                          (f64x2.splat (local.get $trace))
+                          (f64x2.replace_lane 0 (f64x2.splat (local.get $disc)) (f64.neg (local.get $disc))))))
+                    (i32.store8 offset=262144 (local.get $idx) (i32.const 1))))))
+            (local.set $idx (i32.add (local.get $idx) (i32.const 1)))
+            (local.set $cPtr (i32.add (local.get $cPtr) (i32.const 8)))
+            (local.set $outPtr (i32.add (local.get $outPtr) (i32.const 32)))
+            (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
+            (br $xLp)))
+        (local.set $iy (i32.add (local.get $iy) (i32.const 1)))
+        (br $yLp))))
 )

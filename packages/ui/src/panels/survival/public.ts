@@ -1,9 +1,17 @@
-// Public exports for packages/ui/src/panels/survival (#1495, #2049).
-export { mountSurvivalPanel, type SurvivalPanelHandle } from './panel.ts';
+// Public exports for packages/ui/src/panels/survival (#1495, #2049, #5963).
 export {
+  mountSurvivalCues,
+  mountSurvivalPanel,
+  type SurvivalPanelHandle,
+} from './panel.ts';
+export {
+  deriveNeedCueLevel,
+  formatPackSummary,
   formatSurvivalAlertLabel,
+  formatSurvivalCue,
   formatSurvivalStatBadge,
   normalizeSurvivalHudDetail,
+  resolveNormalizedCues,
   SIM_SURVIVAL_FLAG,
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
@@ -11,7 +19,13 @@ export {
   type SurvivalActionDetail,
   type SurvivalActionKind,
   type SurvivalAlertLevel,
+  type SurvivalCueEntry,
+  type SurvivalCuesApi,
+  type SurvivalCuesOptions,
   type SurvivalHazardFlags,
   type SurvivalHudDetail,
+  type SurvivalNeedCueLevel,
+  type SurvivalNeedCues,
+  type SurvivalNeedKey,
   UI_SURVIVAL_ALERT_LABELS,
 } from './types.ts';

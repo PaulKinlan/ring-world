@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · survival-cues workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 720px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      #hud button,
+      #hud select,
+      #hud label {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #hud button[aria-pressed='true'] {
+        border-color: #7cd4ff;
+        background: rgb(25 56 86 / 0.9);
+        color: #fff;
+      }
+      #hud input[type='range'] {
+        width: 74px;
+      }
+      @media (forced-colors: active) {
+        #hud button,
+        #hud select {
+          forced-color-adjust: auto;
+          background: ButtonFace;
+          color: ButtonText;
+          border: 1px solid ButtonText;
+        }
+        #hud button[aria-pressed='true'] {
+          border: 2px solid Highlight;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-cue" title="Survival body cue">
+        <option value="cold" selected>Cold (Frost)</option>
+        <option value="thirst">Thirst (Warm Vignette)</option>
+        <option value="air">Thin Air (Hypoxia)</option>
+        <option value="combined">Combined Hazard</option>
+      </select>
+      <button type="button" data-level="0">0%</button>
+      <button type="button" data-level="0.25">25%</button>
+      <button type="button" data-level="0.5">50%</button>
+      <button type="button" data-level="0.75">75%</button>
+      <button type="button" data-level="1">100%</button>
+      <label>Cold <input id="rng-cold" type="range" min="0" max="1" step="0.05" value="0.75" /></label>
+      <label>Thirst <input id="rng-thirst" type="range" min="0" max="1" step="0.05" value="0" /></label>
+      <label>Air <input id="rng-air" type="range" min="0" max="1" step="0.05" value="0" /></label>
+      <button id="btn-enabled" type="button" aria-pressed="true">Cues: on</button>
+      <button id="btn-reduced" type="button" aria-pressed="false">Reduced motion: off</button>
+      <button id="btn-quality" type="button" aria-pressed="false">Quality: low</button>
+    </div>
+    <script type="module">
+      import {
+        mountSurvivalCuesWorkbench,
+        parseSurvivalCuesWorkbenchQuery,
+      } from './workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      const parsed = parseSurvivalCuesWorkbenchQuery(location.search);
+      const syncCanvas = (renderer) => {
+        const w = Math.max(1, Math.round(window.innerWidth || 1280));
+        const h = Math.max(1, Math.round(window.innerHeight || 720));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          renderer?.resize(w, h, 1);
+        }
+      };
+      syncCanvas(null);
+
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
+          window.removeEventListener('resize', onResize);
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        handle = await mountSurvivalCuesWorkbench({
+          canvas,
+          statsEl,
+          quality: parsed.quality,
+          initialCue: parsed.cue,
+          initialLevel: parsed.level,
+          initialState: parsed.state,
+          controls: {
+            cueSel: document.getElementById('sel-cue'),
+            levelBtns: [...document.querySelectorAll('#hud button[data-level]')],
+            coldInput: document.getElementById('rng-cold'),
+            thirstInput: document.getElementById('rng-thirst'),
+            airInput: document.getElementById('rng-air'),
+            enabledBtn: document.getElementById('btn-enabled'),
+            reducedBtn: document.getElementById('btn-reduced'),
+            qualityBtn: document.getElementById('btn-quality'),
+          },
+        });
+        window.__arcwardSurvivalCues = handle;
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        if (handle.fatal) showFatal(handle.fatal);
+        syncCanvas(handle.renderer);
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
+    </script>
+  </body>
+</html>

@@ -1,8 +1,8 @@
 // Synchronous WebAssembly runtime & TS fallback bridge for `@arcward/worldgen` water carve
-// (`packages/worldgen/src/water/carve/wasm/index.ts`, #1492).
+// (`packages/worldgen/src/water/carve/wasm/index.ts`, #1492, #6130).
 //
-// `carve-kernel.wasm` is 2,431 bytes (<= 4,096 B) with zero external imports so
-// `new WebAssembly.Module` compiles synchronously without async APIs.
+// `carve-kernel.wasm` is 3,889 bytes (<= 4,096 B) with Fixed-Width `v128` SIMD and zero external
+// imports so `new WebAssembly.Module` compiles synchronously without async APIs.
 // Environments blocking runtime Wasm compilation (such as Cloudflare Workers) fall back to pure TS.
 import { CARVE_KERNEL_WASM_B64 } from './bytes.ts';
 

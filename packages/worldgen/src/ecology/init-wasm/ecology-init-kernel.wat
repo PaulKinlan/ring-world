@@ -1,40 +1,24 @@
-;; Hand-written zero-import WAT/WASM kernel for `createEcologyGrid` initialization (#5298).
+;; Hand-written zero-import v128 SIMD WAT/WASM kernel for `createEcologyGrid` initialization (#5298, Wave 45-D #5886).
 ;; Strictly <= 4,096 bytes with ZERO external WASM imports so `new WebAssembly.Module`
 ;; compiles synchronously on main threads, Web Workers, and Node with 0-ULP bit-exact parity.
 ;;
 ;; Memory layout (6 initial 64 KiB pages = 384 KiB, bounded max 8 pages = 512 KiB):
-;;   0      ..   2047 : GX[256]          (f64)
-;;   2048   ..   4095 : GY[256]          (f64)
+;;   0      ..   4095 : GXY[256]         (interleaved f64 pair [gx, gy], 16-byte stride)
 ;;   4096   ..   4127 : OCT_START[8]     (i32: [0..2]=builder h0, [3..4]=climate h0)
-;;   4128   ..   4383 : SP_OPT_TEMP[32]  (f64)
-;;   4384   ..   4639 : SP_TEMP_DENOM[32](f64)
-;;   4640   ..   4895 : SP_OPT_WET_Q16[32](f64)
-;;   4896   ..   4927 : SP_HAB_ID[32]    (u8: 0=land, 1=sea, 2=air)
+;;   4128   ..   4383 : SP_OPT_TEMP[32]  (f64, 16-byte aligned)
+;;   4384   ..   4639 : SP_TEMP_DENOM[32](f64, 16-byte aligned)
+;;   4640   ..   4895 : SP_OPT_WET_Q16[32](f64, 16-byte aligned)
+;;   4896   ..   4927 : SP_HAB_ID[32]    (u8: 0=land, 1=sea, 2=air, 3=wall)
 ;;   4928   ..   4959 : COL_HX0[8]       (i32)
 ;;   4960   ..   4991 : COL_HX1[8]       (i32)
 ;;   4992   ..   5055 : COL_TX[8]        (f64)
 ;;   5056   ..   5119 : COL_UX[8]        (f64)
-;;   5120   ..   7167 : ROW_UNORM[256]   (f64)
-;;   7168   ..   9215 : ROW_YB[256]      (f64)
-;;   9216   ..  11263 : ROW_BANDS[256]   (f64)
-;;   11264  ..  13311 : ROW_RIM_SCALE[256](f64)
-;;   13312  ..  15359 : ROW_SNOW_COOL[256](f64)
-;;   15360  ..  16383 : ROW_RAIN_R0[256] (i32: j0 * ns)
-;;   16384  ..  18431 : ROW_RAIN_FY[256] (f64)
-;;   18432  ..  23551 : ROW_Y0[1280]     (i32: [row * 5 + oct], max rows=256)
-;;   23552  ..  28671 : ROW_Y1[1280]     (i32)
-;;   28672  ..  38911 : ROW_TY[1280]     (f64)
-;;   38912  ..  49151 : ROW_VY[1280]     (f64)
-;;   49152  .. 151551 : MEM_RAIN[25600]  (f32: ns * nu <= 25,600)
-;;   151552 .. 153599 : CHUNK_GLASS[2048](u8)
-;;   153600 .. 169983 : CHUNK_HEIGHT[2048](f64)
-;;   169984 .. 186367 : CHUNK_TEMP[2048] (f64)
-;;   186368 .. 202751 : CHUNK_RAIN_BASE[2048](f64)
-;;   202752 .. 219135 : CHUNK_EXP_ARG[2048](f64)
-;;   219136 .. 223231 : OUT_BASE_TEMP[2048](i16)
-;;   223232 .. 227327 : OUT_BASE_WET[2048](u16)
-;;   227328 .. 231423 : OUT_LAND_MASK[2048](u16)
-;;   231424 .. 362495 : OUT_SUITABILITY[65536](u16: 2048 * 32)
+;;   5120   ..  18431 : ROW_* tables
+;;   18432  ..  49151 : ROW_Y0/Y1/TY/VY[1280]
+;;   49152  .. 151551 : MEM_RAIN[25600]  (f32)
+;;   151552 .. 231423 : CHUNK_* scratch & OUT_{BASE_TEMP,BASE_WET,LAND_MASK}
+;;   231424 .. 362495 : OUT_SUITABILITY[65536](u16)
+;;   362496 .. 362527 : per-cell scratch habFitById[4] (f64: land, sea, air, wall)
 (module
   (memory (export "mem") 6 8)
 
@@ -60,38 +44,25 @@
     )
   )
 
+  (func $roundJs2 (param $x v128) (result v128)
+    (local $fl v128)
+    (local.set $fl (f64x2.floor (local.get $x)))
+    (v128.bitselect
+      (f64x2.add (local.get $fl) (v128.const f64x2 1.0 1.0))
+      (local.get $fl)
+      (f64x2.ge (f64x2.sub (local.get $x) (local.get $fl)) (v128.const f64x2 0.5 0.5))
+    )
+  )
+
   (func $fade (param $t f64) (result f64)
     (f64.mul
       (f64.mul (f64.mul (local.get $t) (local.get $t)) (local.get $t))
-      (f64.add
-        (f64.mul
-          (local.get $t)
-          (f64.sub (f64.mul (local.get $t) (f64.const 6.0)) (f64.const 15.0))
-        )
-        (f64.const 10.0)
-      )
+      (f64.add (f64.mul (local.get $t) (f64.sub (f64.mul (local.get $t) (f64.const 6.0)) (f64.const 15.0))) (f64.const 10.0))
     )
   )
 
   (func $hashLane (param $h i32) (param $v i32) (result i32)
-    (i32.mul
-      (i32.rotl
-        (i32.add (local.get $h) (i32.mul (local.get $v) (i32.const -1028477379)))
-        (i32.const 17)
-      )
-      (i32.const 668265263)
-    )
-  )
-
-  (func $hashYIdx (param $hx i32) (param $y i32) (result i32)
-    (local $acc i32)
-    (local.set $acc (call $hashLane (local.get $hx) (local.get $y)))
-    (local.set $acc (i32.xor (local.get $acc) (i32.shr_u (local.get $acc) (i32.const 15))))
-    (local.set $acc (i32.mul (local.get $acc) (i32.const -2048144777)))
-    (local.set $acc (i32.xor (local.get $acc) (i32.shr_u (local.get $acc) (i32.const 13))))
-    (local.set $acc (i32.mul (local.get $acc) (i32.const -1028477379)))
-    (local.set $acc (i32.xor (local.get $acc) (i32.shr_u (local.get $acc) (i32.const 16))))
-    (i32.shl (i32.shr_u (local.get $acc) (i32.const 24)) (i32.const 3))
+    (i32.mul (i32.rotl (i32.add (local.get $h) (i32.mul (local.get $v) (i32.const -1028477379))) (i32.const 17)) (i32.const 668265263))
   )
 
   (func $wrap (param $x f64) (param $period i32) (result f64)
@@ -101,22 +72,12 @@
     (if (i32.and (f64.ge (local.get $x) (f64.const 0.0)) (f64.lt (local.get $x) (local.get $pf)))
       (then (return (f64.add (local.get $x) (f64.const 0.0))))
     )
-    (local.set $r
-      (f64.sub
-        (local.get $x)
-        (f64.mul (f64.floor (f64.div (local.get $x) (local.get $pf))) (local.get $pf))
-      )
-    )
-    (if (f64.lt (local.get $r) (f64.const 0.0))
-      (then (local.set $r (f64.add (local.get $r) (local.get $pf))))
-    )
-    (if (f64.ge (local.get $r) (local.get $pf))
-      (then (local.set $r (f64.sub (local.get $r) (local.get $pf))))
-    )
+    (local.set $r (f64.sub (local.get $x) (f64.mul (f64.floor (f64.div (local.get $x) (local.get $pf))) (local.get $pf))))
+    (if (f64.lt (local.get $r) (f64.const 0.0)) (then (local.set $r (f64.add (local.get $r) (local.get $pf)))))
+    (if (f64.ge (local.get $r) (local.get $pf)) (then (local.set $r (f64.sub (local.get $r) (local.get $pf)))))
     (f64.add (local.get $r) (f64.const 0.0))
   )
 
-  ;; Precomputes column X hash lanes and fade weights into COL_*[slot].
   (func $prepColOct (param $slot i32) (param $x f64) (param $px i32)
     (local $fx f64)
     (local $x0 i32)
@@ -139,7 +100,7 @@
     (f64.store offset=5056 (local.get $s8) (call $fade (local.get $tx)))
   )
 
-  ;; Samples one separable gradient octave from cached COL_*[colOct] and ROW_*[rowSlot].
+  ;; Vectorized 4-corner i32x4 hash + f64x2 gradient-dot bilinear octave sampler (`0-ULP` exact).
   (func $sampleSepOct (param $colOct i32) (param $rowSlot i32) (result f64)
     (local $c4 i32)
     (local $c8 i32)
@@ -147,22 +108,24 @@
     (local $r8 i32)
     (local $hx0 i32)
     (local $hx1 i32)
-    (local $tx f64)
-    (local $u f64)
     (local $y0 i32)
     (local $y1 i32)
-    (local $ty f64)
+    (local $u f64)
     (local $v f64)
-    (local $sx f64)
-    (local $sy f64)
-    (local $o00 i32)
-    (local $o10 i32)
-    (local $o01 i32)
-    (local $o11 i32)
-    (local $d00 f64)
-    (local $d10 f64)
-    (local $d01 f64)
-    (local $d11 f64)
+
+    (local $vh v128)
+    (local $vOff v128)
+    (local $vTxSx v128)
+    (local $vTySy v128)
+    (local $p00 v128)
+    (local $p10 v128)
+    (local $p01 v128)
+    (local $p11 v128)
+    (local $d01Row v128)
+    (local $d23Row v128)
+    (local $vLeft v128)
+    (local $vRight v128)
+    (local $vAB v128)
     (local $a f64)
     (local $b f64)
 
@@ -173,48 +136,57 @@
 
     (local.set $hx0 (i32.load offset=4928 (local.get $c4)))
     (local.set $hx1 (i32.load offset=4960 (local.get $c4)))
-    (local.set $tx (f64.load offset=4992 (local.get $c8)))
     (local.set $u (f64.load offset=5056 (local.get $c8)))
-
     (local.set $y0 (i32.load offset=18432 (local.get $r4)))
     (local.set $y1 (i32.load offset=23552 (local.get $r4)))
-    (local.set $ty (f64.load offset=28672 (local.get $r8)))
     (local.set $v (f64.load offset=38912 (local.get $r8)))
 
-    (local.set $o00 (call $hashYIdx (local.get $hx0) (local.get $y0)))
-    (local.set $o10 (call $hashYIdx (local.get $hx1) (local.get $y0)))
-    (local.set $o01 (call $hashYIdx (local.get $hx0) (local.get $y1)))
-    (local.set $o11 (call $hashYIdx (local.get $hx1) (local.get $y1)))
+    ;; Parallel 4-corner xxHash32 offsets `(hx0,y0), (hx1,y0), (hx0,y1), (hx1,y1)`.
+    (local.set $vh
+      (i32x4.add
+        (i32x4.replace_lane 3 (i32x4.replace_lane 1 (i32x4.splat (local.get $hx0)) (local.get $hx1)) (local.get $hx1))
+        (i32x4.mul
+          (i32x4.replace_lane 3 (i32x4.replace_lane 2 (i32x4.splat (local.get $y0)) (local.get $y1)) (local.get $y1))
+          (i32x4.splat (i32.const -1028477379))
+        )
+      )
+    )
+    (local.set $vh
+      (i32x4.mul
+        (v128.or (i32x4.shl (local.get $vh) (i32.const 17)) (i32x4.shr_u (local.get $vh) (i32.const 15)))
+        (i32x4.splat (i32.const 668265263))
+      )
+    )
+    (local.set $vh (i32x4.mul (v128.xor (local.get $vh) (i32x4.shr_u (local.get $vh) (i32.const 15))) (i32x4.splat (i32.const -2048144777))))
+    (local.set $vh (i32x4.mul (v128.xor (local.get $vh) (i32x4.shr_u (local.get $vh) (i32.const 13))) (i32x4.splat (i32.const -1028477379))))
+    (local.set $vh (v128.xor (local.get $vh) (i32x4.shr_u (local.get $vh) (i32.const 16))))
+    (local.set $vOff (i32x4.shl (i32x4.shr_u (local.get $vh) (i32.const 24)) (i32.const 4)))
 
-    (local.set $sx (f64.sub (local.get $tx) (f64.const 1.0)))
-    (local.set $sy (f64.sub (local.get $ty) (f64.const 1.0)))
+    (local.set $vTxSx (f64x2.sub (f64x2.splat (f64.load offset=4992 (local.get $c8))) (v128.const f64x2 0.0 1.0)))
+    (local.set $vTySy (f64x2.sub (f64x2.splat (f64.load offset=28672 (local.get $r8))) (v128.const f64x2 0.0 1.0)))
 
-    (local.set $d00
-      (f64.add
-        (f64.mul (f64.load (local.get $o00)) (local.get $tx))
-        (f64.mul (f64.load offset=2048 (local.get $o00)) (local.get $ty))
+    (local.set $p00 (f64x2.mul (v128.load (i32x4.extract_lane 0 (local.get $vOff))) (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23 (local.get $vTxSx) (local.get $vTySy))))
+    (local.set $p10 (f64x2.mul (v128.load (i32x4.extract_lane 1 (local.get $vOff))) (i8x16.shuffle 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 (local.get $vTxSx) (local.get $vTySy))))
+    (local.set $p01 (f64x2.mul (v128.load (i32x4.extract_lane 2 (local.get $vOff))) (i8x16.shuffle 0 1 2 3 4 5 6 7 24 25 26 27 28 29 30 31 (local.get $vTxSx) (local.get $vTySy))))
+    (local.set $p11 (f64x2.mul (v128.load (i32x4.extract_lane 3 (local.get $vOff))) (i8x16.shuffle 8 9 10 11 12 13 14 15 24 25 26 27 28 29 30 31 (local.get $vTxSx) (local.get $vTySy))))
+
+    (local.set $d01Row
+      (f64x2.add
+        (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23 (local.get $p00) (local.get $p10))
+        (i8x16.shuffle 8 9 10 11 12 13 14 15 24 25 26 27 28 29 30 31 (local.get $p00) (local.get $p10))
       )
     )
-    (local.set $d10
-      (f64.add
-        (f64.mul (f64.load (local.get $o10)) (local.get $sx))
-        (f64.mul (f64.load offset=2048 (local.get $o10)) (local.get $ty))
+    (local.set $d23Row
+      (f64x2.add
+        (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23 (local.get $p01) (local.get $p11))
+        (i8x16.shuffle 8 9 10 11 12 13 14 15 24 25 26 27 28 29 30 31 (local.get $p01) (local.get $p11))
       )
     )
-    (local.set $d01
-      (f64.add
-        (f64.mul (f64.load (local.get $o01)) (local.get $tx))
-        (f64.mul (f64.load offset=2048 (local.get $o01)) (local.get $sy))
-      )
-    )
-    (local.set $d11
-      (f64.add
-        (f64.mul (f64.load (local.get $o11)) (local.get $sx))
-        (f64.mul (f64.load offset=2048 (local.get $o11)) (local.get $sy))
-      )
-    )
-    (local.set $a (f64.add (local.get $d00) (f64.mul (local.get $u) (f64.sub (local.get $d10) (local.get $d00)))))
-    (local.set $b (f64.add (local.get $d01) (f64.mul (local.get $u) (f64.sub (local.get $d11) (local.get $d01)))))
+    (local.set $vLeft (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23 (local.get $d01Row) (local.get $d23Row)))
+    (local.set $vRight (i8x16.shuffle 8 9 10 11 12 13 14 15 24 25 26 27 28 29 30 31 (local.get $d01Row) (local.get $d23Row)))
+    (local.set $vAB (f64x2.add (local.get $vLeft) (f64x2.mul (f64x2.splat (local.get $u)) (f64x2.sub (local.get $vRight) (local.get $vLeft)))))
+    (local.set $a (f64x2.extract_lane 0 (local.get $vAB)))
+    (local.set $b (f64x2.extract_lane 1 (local.get $vAB)))
     (f64.add (local.get $a) (f64.mul (local.get $v) (f64.sub (local.get $b) (local.get $a))))
   )
 
@@ -235,7 +207,6 @@
     (f64.store offset=38912 (local.get $i8) (call $fade (local.get $ty)))
   )
 
-  ;; Precomputes row-invariant rain bilinear indices and 5-octave Y lattice terms once per grid.
   (func (export "prepareRows")
     (param $rows i32)
     (param $ns i32)
@@ -258,26 +229,12 @@
         (local.set $r8 (i32.shl (local.get $row) (i32.const 3)))
         (local.set $u (f64.load offset=5120 (local.get $r8)))
 
-        ;; Rain bilinear row coordinates matching climate.ts:readGrid(rain, s, u).
-        (local.set $y
-          (f64.mul
-            (f64.mul (f64.add (local.get $u) (f64.const 1.0)) (f64.const 0.5))
-            (f64.convert_i32_s (i32.sub (local.get $nu) (i32.const 1)))
-          )
-        )
-        (local.set $j0
-          (i32.trunc_f64_s
-            (f64.min
-              (f64.convert_i32_s (i32.sub (local.get $nu) (i32.const 2)))
-              (f64.floor (local.get $y))
-            )
-          )
-        )
+        (local.set $y (f64.mul (f64.mul (f64.add (local.get $u) (f64.const 1.0)) (f64.const 0.5)) (f64.convert_i32_s (i32.sub (local.get $nu) (i32.const 1)))))
+        (local.set $j0 (i32.trunc_f64_s (f64.min (f64.convert_i32_s (i32.sub (local.get $nu) (i32.const 2))) (f64.floor (local.get $y)))))
         (if (i32.lt_s (local.get $j0) (i32.const 0)) (then (local.set $j0 (i32.const 0))))
         (i32.store offset=15360 (local.get $r4) (i32.mul (local.get $j0) (local.get $ns)))
         (f64.store offset=16384 (local.get $r8) (f64.sub (local.get $y) (f64.convert_i32_s (local.get $j0))))
 
-        ;; Builder 3 octaves (slots 0..2) and climate 2 octaves (slots 3..4).
         (local.set $base5 (i32.mul (local.get $row) (i32.const 5)))
         (local.set $yb (f64.load offset=7168 (local.get $r8)))
         (call $storeRowY (local.get $base5) (local.get $yb))
@@ -294,8 +251,6 @@
     )
   )
 
-  ;; Phase 1: Evaluates coarse height (if useRingV1 != 0), 2-octave climate fbm2, tempC,
-  ;; bilinear rainBase, and dexp argument into CHUNK_*[0 .. colCount * rows - 1].
   (func (export "prepInitChunk")
     (param $startCol i32)
     (param $colCount i32)
@@ -355,14 +310,8 @@
     (block $colDone
       (loop $colLoop
         (br_if $colDone (i32.ge_s (local.get $lc) (local.get $colCount)))
-        (local.set $sNorm
-          (f64.div
-            (f64.add (f64.convert_i32_s (i32.add (local.get $startCol) (local.get $lc))) (f64.const 0.5))
-            (local.get $totalColsF)
-          )
-        )
+        (local.set $sNorm (f64.div (f64.add (f64.convert_i32_s (i32.add (local.get $startCol) (local.get $lc))) (f64.const 0.5)) (local.get $totalColsF)))
 
-        ;; Builder column prep (only when ring-v1 base heights are evaluated in WASM).
         (if (local.get $useRingV1)
           (then
             (local.set $px (local.get $builderPeriodS))
@@ -377,21 +326,17 @@
           )
         )
 
-        ;; Climate 2-octave column prep.
         (local.set $px (local.get $firstPeriodX))
         (local.set $xc (call $wrap (f64.mul (local.get $sNorm) (f64.convert_i32_s (local.get $px))) (local.get $px)))
         (call $prepColOct (i32.const 3) (local.get $xc) (local.get $px))
         (call $prepColOct (i32.const 4) (f64.mul (local.get $xc) (f64.const 2.0)) (i32.shl (local.get $px) (i32.const 1)))
 
-        ;; Rain bilinear column indices (wrapping modulo ns).
         (local.set $rx (f64.mul (local.get $sNorm) (local.get $nsF64)))
         (local.set $rFloor (f64.floor (local.get $rx)))
         (local.set $fx (f64.sub (local.get $rx) (local.get $rFloor)))
         (local.set $invFx (f64.sub (f64.const 1.0) (local.get $fx)))
         (local.set $ia (i32.rem_s (i32.trunc_f64_s (local.get $rFloor)) (local.get $ns)))
-        (if (i32.lt_s (local.get $ia) (i32.const 0))
-          (then (local.set $ia (i32.add (local.get $ia) (local.get $ns))))
-        )
+        (if (i32.lt_s (local.get $ia) (i32.const 0)) (then (local.set $ia (i32.add (local.get $ia) (local.get $ns)))))
         (local.set $ib (i32.add (local.get $ia) (i32.const 1)))
         (if (i32.eq (local.get $ib) (local.get $ns)) (then (local.set $ib (i32.const 0))))
 
@@ -406,41 +351,17 @@
 
             (if (local.get $useRingV1)
               (then
-                (local.set $sum (f64.const 0.0))
-                (local.set $sum
-                  (f64.add (local.get $sum) (call $sampleSepOct (i32.const 0) (local.get $base5)))
-                )
-                (local.set $sum
-                  (f64.add
-                    (local.get $sum)
-                    (f64.mul (f64.const 0.5) (call $sampleSepOct (i32.const 1) (i32.add (local.get $base5) (i32.const 1))))
-                  )
-                )
-                (local.set $sum
-                  (f64.add
-                    (local.get $sum)
-                    (f64.mul (f64.const 0.25) (call $sampleSepOct (i32.const 2) (i32.add (local.get $base5) (i32.const 2))))
-                  )
-                )
+                (local.set $sum (call $sampleSepOct (i32.const 0) (local.get $base5)))
+                (local.set $sum (f64.add (local.get $sum) (f64.mul (f64.const 0.5) (call $sampleSepOct (i32.const 1) (i32.add (local.get $base5) (i32.const 1))))))
+                (local.set $sum (f64.add (local.get $sum) (f64.mul (f64.const 0.25) (call $sampleSepOct (i32.const 2) (i32.add (local.get $base5) (i32.const 2))))))
                 (local.set $nVal (call $clamp (f64.div (local.get $sum) (f64.const 1.75)) (f64.const -1.0) (f64.const 1.0)))
                 (local.set $raw (f64.add (local.get $nVal) (f64.load offset=9216 (local.get $r8))))
-                (local.set $h
-                  (f64.mul (f64.sub (local.get $raw) (local.get $builderSeaOffset)) (f64.const 900.0))
-                )
+                (local.set $h (f64.mul (f64.sub (local.get $raw) (local.get $builderSeaOffset)) (f64.const 900.0)))
                 (local.set $rimScale (f64.load offset=11264 (local.get $r8)))
                 (if (f64.ne (local.get $rimScale) (f64.const 0.0))
                   (then
                     (local.set $h
-                      (f64.add
-                        (local.get $h)
-                        (f64.mul
-                          (local.get $rimScale)
-                          (f64.add
-                            (f64.const 2600.0)
-                            (f64.mul (f64.const 600.0) (call $clamp (local.get $raw) (f64.const -1.0) (f64.const 1.0)))
-                          )
-                        )
-                      )
+                      (f64.add (local.get $h) (f64.mul (local.get $rimScale) (f64.add (f64.const 2600.0) (f64.mul (f64.const 600.0) (call $clamp (local.get $raw) (f64.const -1.0) (f64.const 1.0))))))
                     )
                   )
                 )
@@ -451,17 +372,10 @@
               )
             )
 
-            ;; Climate 2-octave province noise: matching fbm2 sum = (n0 + 0.5 * n1) / 1.5.
             (local.set $sum (call $sampleSepOct (i32.const 3) (i32.add (local.get $base5) (i32.const 3))))
-            (local.set $sum
-              (f64.add
-                (local.get $sum)
-                (f64.mul (f64.const 0.5) (call $sampleSepOct (i32.const 4) (i32.add (local.get $base5) (i32.const 4))))
-              )
-            )
+            (local.set $sum (f64.add (local.get $sum) (f64.mul (f64.const 0.5) (call $sampleSepOct (i32.const 4) (i32.add (local.get $base5) (i32.const 4))))))
             (local.set $nClim (call $clamp (f64.div (local.get $sum) (f64.const 1.5)) (f64.const -1.0) (f64.const 1.0)))
 
-            ;; Rain grid bilinear sample at (ia/ib, r0/r1).
             (local.set $r0 (i32.load offset=15360 (local.get $r4)))
             (local.set $r1 (i32.add (local.get $r0) (local.get $ns)))
             (local.set $fy (f64.load offset=16384 (local.get $r8)))
@@ -471,42 +385,15 @@
             (local.set $g11 (f64.promote_f32 (f32.load offset=49152 (i32.shl (i32.add (local.get $r1) (local.get $ib)) (i32.const 2)))))
             (local.set $top (f64.add (f64.mul (local.get $g00) (local.get $invFx)) (f64.mul (local.get $g10) (local.get $fx))))
             (local.set $bot (f64.add (f64.mul (local.get $g01) (local.get $invFx)) (f64.mul (local.get $g11) (local.get $fx))))
-            (f64.store
-              offset=186368
-              (local.get $c8)
-              (f64.add (f64.mul (local.get $top) (f64.sub (f64.const 1.0) (local.get $fy))) (f64.mul (local.get $bot) (local.get $fy)))
-            )
+            (f64.store offset=186368 (local.get $c8) (f64.add (f64.mul (local.get $top) (f64.sub (f64.const 1.0) (local.get $fy))) (f64.mul (local.get $bot) (local.get $fy))))
 
-            ;; tempC = seaLevelTempC - 0.0065 * above - ROW_SNOW_COOL + 1.5 * nClim
-            (local.set $above
-              (if (result f64) (f64.gt (local.get $h) (local.get $waterLevelM))
-                (then (f64.sub (local.get $h) (local.get $waterLevelM)))
-                (else (f64.const 0.0))
-              )
-            )
+            (local.set $above (if (result f64) (f64.gt (local.get $h) (local.get $waterLevelM)) (then (f64.sub (local.get $h) (local.get $waterLevelM))) (else (f64.const 0.0))))
             (local.set $tempC
-              (f64.add
-                (f64.sub
-                  (f64.sub (local.get $seaLevelTempC) (f64.mul (f64.const 0.0065) (local.get $above)))
-                  (f64.load offset=13312 (local.get $r8))
-                )
-                (f64.mul (f64.const 1.5) (local.get $nClim))
-              )
+              (f64.add (f64.sub (f64.sub (local.get $seaLevelTempC) (f64.mul (f64.const 0.0065) (local.get $above))) (f64.load offset=13312 (local.get $r8))) (f64.mul (f64.const 1.5) (local.get $nClim)))
             )
             (f64.store offset=169984 (local.get $c8) (local.get $tempC))
-
-            (local.set $warm
-              (call $clamp
-                (f64.mul (f64.const 0.06) (f64.sub (local.get $tempC) (f64.const 14.0)))
-                (f64.const -1.6)
-                (f64.const 0.9)
-              )
-            )
-            (f64.store
-              offset=202752
-              (local.get $c8)
-              (f64.add (f64.mul (f64.const 1.1) (local.get $nClim)) (local.get $warm))
-            )
+            (local.set $warm (call $clamp (f64.mul (f64.const 0.06) (f64.sub (local.get $tempC) (f64.const 14.0))) (f64.const -1.6) (f64.const 0.9)))
+            (f64.store offset=202752 (local.get $c8) (f64.add (f64.mul (f64.const 1.1) (local.get $nClim)) (local.get $warm)))
 
             (local.set $cell (i32.add (local.get $cell) (i32.const 1)))
             (local.set $row (i32.add (local.get $row) (i32.const 1)))
@@ -519,8 +406,7 @@
     )
   )
 
-  ;; Phase 2: Computes rainMm, wetness, landMaskQ16, baseTempC, baseWetnessQ16, and suitabilityQ16
-  ;; for CHUNK_*[0 .. colCount * rows - 1] after JS updates CHUNK_EXP_ARG with `dexp`.
+  ;; Phase 2: Vectorized 2-species `f64x2` SIMD suitability computation across CHUNK_*.
   (func (export "finishInitChunk")
     (param $colCount i32)
     (param $rows i32)
@@ -534,6 +420,8 @@
     (local $cell i32)
     (local $c2 i32)
     (local $c8 i32)
+    (local $spLim2 i32)
+    (local $hasProdScale i32)
     (local $rawH f64)
     (local $tLand f64)
     (local $landFrac f64)
@@ -554,8 +442,27 @@
     (local $tempFit f64)
     (local $wetDiff f64)
     (local $wetFit f64)
-    (local $habFit f64)
     (local $suitF f64)
+
+    (local $vOne v128)
+    (local $vZero v128)
+    (local $v65535 v128)
+    (local $v65536 v128)
+    (local $vProdScale v128)
+    (local $vTemp2 v128)
+    (local $vWet2 v128)
+    (local $vTempFit2 v128)
+    (local $vWetFit2 v128)
+    (local $vHab2 v128)
+    (local $vSuit2 v128)
+
+    (local.set $spLim2 (i32.and (local.get $spCount) (i32.const -2)))
+    (local.set $hasProdScale (f64.ne (local.get $prodScale) (f64.const 1.0)))
+    (local.set $vOne (v128.const f64x2 1.0 1.0))
+    (local.set $vZero (v128.const f64x2 0.0 0.0))
+    (local.set $v65535 (v128.const f64x2 65535.0 65535.0))
+    (local.set $v65536 (v128.const f64x2 65536.0 65536.0))
+    (local.set $vProdScale (f64x2.splat (local.get $prodScale)))
 
     (local.set $cell (i32.const 0))
     (local.set $dst (i32.const 0))
@@ -573,39 +480,14 @@
             (local.set $c2 (i32.shl (local.get $cell) (i32.const 1)))
             (local.set $c8 (i32.shl (local.get $cell) (i32.const 3)))
 
-            ;; landQ16 = inGlass ? 0 : roundClampU16(smoothstep(-40, 40, safeH - waterLevelM) * 65535)
             (if (local.get $inGlass)
               (then (local.set $landQ16 (i32.const 0)))
               (else
                 (local.set $rawH (f64.load offset=153600 (local.get $c8)))
-                (if (f64.ne (f64.sub (local.get $rawH) (local.get $rawH)) (f64.const 0.0))
-                  (then (local.set $rawH (f64.const 0.0)))
-                )
-                (local.set $tLand
-                  (call $clamp
-                    (f64.div
-                      (f64.sub (f64.sub (local.get $rawH) (local.get $waterLevelM)) (f64.const -40.0))
-                      (f64.const 80.0)
-                    )
-                    (f64.const 0.0)
-                    (f64.const 1.0)
-                  )
-                )
-                (local.set $landFrac
-                  (f64.mul
-                    (f64.mul (local.get $tLand) (local.get $tLand))
-                    (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $tLand)))
-                  )
-                )
-                (local.set $landQ16
-                  (i32.trunc_f64_s
-                    (call $clamp
-                      (call $roundJs (f64.mul (local.get $landFrac) (f64.const 65535.0)))
-                      (f64.const 0.0)
-                      (f64.const 65535.0)
-                    )
-                  )
-                )
+                (if (f64.ne (f64.sub (local.get $rawH) (local.get $rawH)) (f64.const 0.0)) (then (local.set $rawH (f64.const 0.0))))
+                (local.set $tLand (call $clamp (f64.div (f64.sub (f64.sub (local.get $rawH) (local.get $waterLevelM)) (f64.const -40.0)) (f64.const 80.0)) (f64.const 0.0) (f64.const 1.0)))
+                (local.set $landFrac (f64.mul (f64.mul (local.get $tLand) (local.get $tLand)) (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $tLand)))))
+                (local.set $landQ16 (i32.trunc_f64_s (call $clamp (call $roundJs (f64.mul (local.get $landFrac) (f64.const 65535.0))) (f64.const 0.0) (f64.const 65535.0))))
               )
             )
             (i32.store16 offset=227328 (local.get $c2) (local.get $landQ16))
@@ -617,109 +499,127 @@
             )
             (i32.store16 offset=219136 (local.get $c2) (i32.trunc_f64_s (call $roundJs (f64.mul (local.get $tempC) (f64.const 10.0)))))
 
-            (local.set $rainMm
-              (call $clamp
-                (f64.mul
-                  (f64.mul (f64.const 1100.0) (f64.load offset=186368 (local.get $c8)))
-                  (f64.load offset=202752 (local.get $c8))
-                )
-                (f64.const 15.0)
-                (f64.const 6000.0)
-              )
-            )
-            (local.set $demand
-              (f64.add (f64.const 350.0) (f64.mul (f64.const 45.0) (f64.max (local.get $tempRaw) (f64.const 0.0))))
-            )
+            (local.set $rainMm (call $clamp (f64.mul (f64.mul (f64.const 1100.0) (f64.load offset=186368 (local.get $c8))) (f64.load offset=202752 (local.get $c8))) (f64.const 15.0) (f64.const 6000.0)))
+            (local.set $demand (f64.add (f64.const 350.0) (f64.mul (f64.const 45.0) (f64.max (local.get $tempRaw) (f64.const 0.0)))))
             (local.set $wetRaw (f64.div (local.get $rainMm) (f64.add (local.get $rainMm) (local.get $demand))))
-            (if (f64.ne (f64.sub (local.get $wetRaw) (local.get $wetRaw)) (f64.const 0.0))
-              (then (local.set $wetRaw (f64.const 0.5)))
-            )
-            (local.set $wetQ16
-              (i32.trunc_f64_s
-                (call $clamp
-                  (call $roundJs (f64.mul (call $clamp (local.get $wetRaw) (f64.const 0.0) (f64.const 1.0)) (f64.const 65535.0)))
-                  (f64.const 0.0)
-                  (f64.const 65535.0)
-                )
-              )
-            )
+            (if (f64.ne (f64.sub (local.get $wetRaw) (local.get $wetRaw)) (f64.const 0.0)) (then (local.set $wetRaw (f64.const 0.5))))
+            (local.set $wetQ16 (i32.trunc_f64_s (call $clamp (call $roundJs (f64.mul (call $clamp (local.get $wetRaw) (f64.const 0.0) (f64.const 1.0)) (f64.const 65535.0))) (f64.const 0.0) (f64.const 65535.0))))
             (i32.store16 offset=223232 (local.get $c2) (local.get $wetQ16))
 
             (local.set $wetQF (f64.convert_i32_s (local.get $wetQ16)))
             (local.set $landF (f64.div (f64.convert_i32_s (local.get $landQ16)) (f64.const 65535.0)))
 
+            ;; Store per-cell habFit table at 362496: [0]=land, [1]=sea, [2]=air, [3]=wall (glass zeroes land/sea/wall).
+            (local.set $landF (if (result f64) (local.get $inGlass) (then (f64.const 0.0)) (else (local.get $landF))))
+            (f64.store (i32.const 362496) (local.get $landF))
+            (f64.store (i32.const 362504) (if (result f64) (local.get $inGlass) (then (f64.const 0.0)) (else (f64.sub (f64.const 1.0) (local.get $landF)))))
+            (f64.store (i32.const 362512) (f64.add (f64.const 0.45) (f64.mul (f64.const 0.55) (f64.div (f64.convert_i32_s (local.get $landQ16)) (f64.const 65535.0)))))
+            (f64.store (i32.const 362520) (local.get $landF))
+
+            (local.set $vTemp2 (f64x2.splat (local.get $tempC)))
+            (local.set $vWet2 (f64x2.splat (local.get $wetQF)))
             (local.set $sp (i32.const 0))
-            (block $spDone
-              (loop $spLoop
-                (br_if $spDone (i32.ge_s (local.get $sp) (local.get $spCount)))
+
+            ;; 2-species f64x2 SIMD pass [0, spCount & ~1).
+            (loop $spVecLoop
+              (if (i32.lt_s (local.get $sp) (local.get $spLim2))
+                (then
+                  (local.set $sp8 (i32.shl (local.get $sp) (i32.const 3)))
+                  (local.set $vTempFit2
+                    (f64x2.min
+                      (local.get $vOne)
+                      (f64x2.max
+                        (v128.const f64x2 0.05 0.05)
+                        (f64x2.sub
+                          (local.get $vOne)
+                          (f64x2.div
+                            (f64x2.abs (f64x2.sub (local.get $vTemp2) (v128.load offset=4128 (local.get $sp8))))
+                            (v128.load offset=4384 (local.get $sp8))
+                          )
+                        )
+                      )
+                    )
+                  )
+                  (local.set $vWetFit2
+                    (f64x2.min
+                      (local.get $vOne)
+                      (f64x2.max
+                        (v128.const f64x2 0.15 0.15)
+                        (f64x2.sub
+                          (local.get $vOne)
+                          (f64x2.mul
+                            (f64x2.div
+                              (f64x2.abs (f64x2.sub (local.get $vWet2) (v128.load offset=4640 (local.get $sp8))))
+                              (local.get $v65536)
+                            )
+                            (v128.const f64x2 0.9 0.9)
+                          )
+                        )
+                      )
+                    )
+                  )
+                  (local.set $vHab2
+                    (v128.load64_lane 1
+                      (i32.add (i32.const 362496) (i32.shl (i32.load8_u offset=4897 (local.get $sp)) (i32.const 3)))
+                      (v128.load64_zero (i32.add (i32.const 362496) (i32.shl (i32.load8_u offset=4896 (local.get $sp)) (i32.const 3))))
+                    )
+                  )
+                  (local.set $vSuit2
+                    (f64x2.min
+                      (local.get $v65535)
+                      (f64x2.max
+                        (local.get $vZero)
+                        (call $roundJs2
+                          (f64x2.mul
+                            (f64x2.mul (f64x2.mul (local.get $vTempFit2) (local.get $vWetFit2)) (local.get $vHab2))
+                            (local.get $v65535)
+                          )
+                        )
+                      )
+                    )
+                  )
+                  (if (local.get $hasProdScale)
+                    (then
+                      (local.set $vSuit2
+                        (f64x2.min (local.get $v65535) (f64x2.max (local.get $vZero) (call $roundJs2 (f64x2.mul (local.get $vSuit2) (local.get $vProdScale)))))
+                      )
+                    )
+                  )
+                  (i32.store16 offset=231424 (i32.shl (local.get $dst) (i32.const 1)) (i32.trunc_f64_s (f64x2.extract_lane 0 (local.get $vSuit2))))
+                  (i32.store16 offset=231426 (i32.shl (local.get $dst) (i32.const 1)) (i32.trunc_f64_s (f64x2.extract_lane 1 (local.get $vSuit2))))
+                  (local.set $dst (i32.add (local.get $dst) (i32.const 2)))
+                  (local.set $sp (i32.add (local.get $sp) (i32.const 2)))
+                  (br $spVecLoop)
+                )
+              )
+            )
+
+            ;; Scalar 1-species tail when `spCount` is odd.
+            (if (i32.lt_s (local.get $sp) (local.get $spCount))
+              (then
                 (local.set $habId (i32.load8_u offset=4896 (local.get $sp)))
                 (if (i32.and (local.get $inGlass) (i32.ne (local.get $habId) (i32.const 2)))
-                  (then
-                    (i32.store16 offset=231424 (i32.shl (local.get $dst) (i32.const 1)) (i32.const 0))
-                  )
+                  (then (i32.store16 offset=231424 (i32.shl (local.get $dst) (i32.const 1)) (i32.const 0)))
                   (else
                     (local.set $sp8 (i32.shl (local.get $sp) (i32.const 3)))
                     (local.set $dt (f64.abs (f64.sub (local.get $tempC) (f64.load offset=4128 (local.get $sp8)))))
-                    (local.set $tempFit
-                      (call $clamp
-                        (f64.sub (f64.const 1.0) (f64.div (local.get $dt) (f64.load offset=4384 (local.get $sp8))))
-                        (f64.const 0.05)
-                        (f64.const 1.0)
-                      )
-                    )
-                    (local.set $wetDiff
-                      (f64.div
-                        (f64.abs (f64.sub (local.get $wetQF) (f64.load offset=4640 (local.get $sp8))))
-                        (f64.const 65536.0)
-                      )
-                    )
-                    (local.set $wetFit
-                      (call $clamp
-                        (f64.sub (f64.const 1.0) (f64.mul (local.get $wetDiff) (f64.const 0.9)))
-                        (f64.const 0.15)
-                        (f64.const 1.0)
-                      )
-                    )
-                    (local.set $habFit
-                      (if (result f64) (i32.eq (local.get $habId) (i32.const 1))
-                        (then (f64.sub (f64.const 1.0) (local.get $landF)))
-                        (else
-                          (if (result f64) (i32.eq (local.get $habId) (i32.const 2))
-                            (then (f64.add (f64.const 0.45) (f64.mul (f64.const 0.55) (local.get $landF))))
-                            (else (local.get $landF))
-                          )
-                        )
-                      )
-                    )
+                    (local.set $tempFit (call $clamp (f64.sub (f64.const 1.0) (f64.div (local.get $dt) (f64.load offset=4384 (local.get $sp8)))) (f64.const 0.05) (f64.const 1.0)))
+                    (local.set $wetDiff (f64.div (f64.abs (f64.sub (local.get $wetQF) (f64.load offset=4640 (local.get $sp8)))) (f64.const 65536.0)))
+                    (local.set $wetFit (call $clamp (f64.sub (f64.const 1.0) (f64.mul (local.get $wetDiff) (f64.const 0.9))) (f64.const 0.15) (f64.const 1.0)))
                     (local.set $suitF
                       (call $clamp
-                        (call $roundJs
-                          (f64.mul
-                            (f64.mul (f64.mul (local.get $tempFit) (local.get $wetFit)) (local.get $habFit))
-                            (f64.const 65535.0)
-                          )
-                        )
+                        (call $roundJs (f64.mul (f64.mul (f64.mul (local.get $tempFit) (local.get $wetFit)) (f64.load (i32.add (i32.const 362496) (i32.shl (local.get $habId) (i32.const 3))))) (f64.const 65535.0)))
                         (f64.const 0.0)
                         (f64.const 65535.0)
                       )
                     )
-                    (if (f64.ne (local.get $prodScale) (f64.const 1.0))
-                      (then
-                        (local.set $suitF
-                          (call $clamp
-                            (call $roundJs (f64.mul (local.get $suitF) (local.get $prodScale)))
-                            (f64.const 0.0)
-                            (f64.const 65535.0)
-                          )
-                        )
-                      )
+                    (if (local.get $hasProdScale)
+                      (then (local.set $suitF (call $clamp (call $roundJs (f64.mul (local.get $suitF) (local.get $prodScale))) (f64.const 0.0) (f64.const 65535.0))))
                     )
                     (i32.store16 offset=231424 (i32.shl (local.get $dst) (i32.const 1)) (i32.trunc_f64_s (local.get $suitF)))
                   )
                 )
                 (local.set $dst (i32.add (local.get $dst) (i32.const 1)))
-                (local.set $sp (i32.add (local.get $sp) (i32.const 1)))
-                (br $spLoop)
               )
             )
 

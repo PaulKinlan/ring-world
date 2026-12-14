@@ -3,8 +3,7 @@
 // and CYLINDER_MATH_WGSL.
 //
 // Design invariants:
-// - Single instanced draw call coalesced into `sharedColorPass` (reversed-Z `depthCompare: 'greater'`,
-//   `depthWriteEnabled: true`, outward CW winding `frontFace: 'cw', cullMode: 'back'`).
+// - One instanced colour draw: reversed-Z greater/write, or equal after the shared depth prepass.
 // - Procedural sinusoidal dihedral wingbeat smoothly alternating with outstretched thermal soaring
 //   glides and realistic inward bank roll; strictly frozen to exact 0-px delta when `reducedMotion`
 //   sets `sfParams.config.y = 0.0`.
@@ -61,9 +60,10 @@ struct VIn {
 // Pipeline-overridable flag: disabled (`0`) when all visible birds have `distFade >= 0.995` so
 // Metal TBDR Early-Z stays active; enabled (`1`) whenever any bird enters the 1.6..2.0 km fade band.
 override SF_ENABLE_DITHER: bool = true;
+override SF_PREPASS: bool = false;
 
 struct VOut {
-  @builtin(position) clipPos: vec4<f32>,
+  @builtin(position) @invariant clipPos: vec4<f32>,
   // rgb: pre-lit plumage radiance (flat-normal bird mesh + affine wingMask -> exact in VS), w: distFade
   @location(0) colorFade: sfvec4,
 };
@@ -164,6 +164,13 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nLenSq > 1e-12,
   );
 
+  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  if (SF_PREPASS) {
+    // Reuse the colour varying for normals; do not light birds twice.
+    out.colorFade = sfvec4(sfvec3(worldNormal), sff16(distFade));
+    return out;
+  }
+
   // Ring-native air-lineage plumage driven by TreeOfLife skyFlock hues + dark wingtip accent.
   let accent = clamp(in.normAccent.w, 0.0, 1.0);
   let ringBody = mix(sfParams.ringPrimary.xyz, sfParams.ringSecondary.xyz, fract(wingPhase * 3.7));
@@ -199,13 +206,11 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     vec3<f32>(64.0),
   );
 
-  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.colorFade = sfvec4(sfvec3(color), sff16(distFade));
   return out;
 }
 
-@fragment
-fn fsSkyBird(in: VOut) -> @location(0) vec4<f32> {
+fn applyCoverage(in: VOut) {
   if (SF_ENABLE_DITHER) {
     let distFade = f32(in.colorFade.w);
     if (distFade < 0.995) {
@@ -214,5 +219,23 @@ fn fsSkyBird(in: VOut) -> @location(0) vec4<f32> {
       }
     }
   }
+}
+
+struct SkyBirdDepth {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+};
+
+@fragment
+fn fsSkyBirdDepth(in: VOut) -> SkyBirdDepth {
+  applyCoverage(in);
+  // No previous articulated pose: request camera-depth reprojection as for fauna.
+  let normal = vec3<f32>(in.colorFade.xyz);
+  return SkyBirdDepth(vec4<f32>(octEncode(normal), 0.56, 0.0), vec2<f32>(2.0));
+}
+
+@fragment
+fn fsSkyBird(in: VOut) -> @location(0) vec4<f32> {
+  applyCoverage(in);
   return vec4<f32>(vec3<f32>(in.colorFade.rgb), 1.0);
 }

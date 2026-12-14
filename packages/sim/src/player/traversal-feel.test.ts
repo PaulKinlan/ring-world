@@ -200,7 +200,7 @@ describe('traversal-feel (?flags=traversal-feel)', () => {
     expect(bouncedUp).toBe(true);
   });
 
-  it('reaches full-hop apex (1.35 m walk, 1.65 m sprint), variable short-hop on early release, and snappy high-gravity descent', () => {
+  it('reaches full-hop apex (1.35 m walk, 1.65 m sprint), variable short-hop on early release, and unscaled rotating-frame descent', () => {
     const measureJump = (run: boolean, holdJump: boolean) => {
       const w = makeWorld();
       const c = { x: 0, y: 0 };
@@ -220,9 +220,8 @@ describe('traversal-feel (?flags=traversal-feel)', () => {
           peakTick = i;
         }
         if ((getPlayerState(w)?.velH ?? 0) < -0.5) {
-          if (getTraversalFeelState(w).gravityMultiplier >= TRAVERSAL_FEEL.fallGravityMult - 1e-6) {
-            sawFallGravity = true;
-          }
+          expect(getTraversalFeelState(w).gravityMultiplier).toBe(1);
+          sawFallGravity = true;
         }
         if (getPlayerState(w)?.grounded) {
           landTick = i;
@@ -248,11 +247,12 @@ describe('traversal-feel (?flags=traversal-feel)', () => {
     expect(sprintShort.peakFootH).toBeGreaterThan(1.1);
     expect(sprintShort.peakFootH).toBeLessThan(sprintFull.peakFootH - 0.3);
 
-    // Snappy descent gravity: falling half completes faster than rising half (zero floatiness!).
+    // Both halves see the same spin, so flight is symmetric to the sampling/ground snap tolerance.
     expect(walkFull.sawFallGravity).toBe(true);
     expect(sprintFull.sawFallGravity).toBe(true);
-    expect(walkFull.landTick - walkFull.peakTick).toBeLessThan(walkFull.peakTick);
-    expect(sprintFull.landTick - sprintFull.peakTick).toBeLessThan(sprintFull.peakTick);
+    for (const hop of [walkFull, sprintFull]) {
+      expect(Math.abs(hop.landTick - 2 * hop.peakTick)).toBeLessThanOrEqual(2);
+    }
   });
 
   it('brakes crisply on direction reversal (zero ice-skating) and steps smoothly up curbs with eye easing', () => {
