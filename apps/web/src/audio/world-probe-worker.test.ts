@@ -118,4 +118,26 @@ describe('off-main-thread audio-soundscape world probe worker (Rank #4)', () => 
     client.dispose();
     expect(terminate).toHaveBeenCalledTimes(1);
   });
+
+  it('constructs only one RingContext per ring switch across acoustic and Builders Hall queries (#6076)', async () => {
+    const worldgen = await import('@arcward/worldgen');
+    let ringContextCalls = 0;
+    const spiedWorldgen = {
+      ...worldgen,
+      ringContext: (spec: Parameters<typeof worldgen.ringContext>[0]) => {
+        ringContextCalls++;
+        return worldgen.ringContext(spec);
+      },
+    };
+    const host = createAudioProbeWorkerHost(spiedWorldgen);
+    const { spec: specA } = buildRing('amber-hollow', { ringClass: 'tuned' });
+    const { spec: specB } = buildRing('cobalt-arch', { ringClass: 'tuned' });
+
+    host.onMessage({ type: 'ring', ringGen: 1, spec: specA });
+    expect(ringContextCalls).toBe(1);
+    host.onMessage({ type: 'ring', ringGen: 2, spec: specB });
+    expect(ringContextCalls).toBe(2);
+    host.onMessage({ type: 'ring', ringGen: 3, spec: specA });
+    expect(ringContextCalls).toBe(3);
+  });
 });

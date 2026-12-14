@@ -1,4 +1,5 @@
 import type { RingPos, RingSpec } from '@arcward/core';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 import flag, { SHARED_EDITS_FLAG } from '../flags/shared-edits.ts';
@@ -63,6 +64,49 @@ function makeFakeApp(spec = makeSpec()): App {
 }
 
 describe('apps/web/src/shared-edits', () => {
+  it('stores /w/ edits under the canonical ring key and proves it with the spec header (#5901)', async () => {
+    const spec = ringSpecFromName('delvor-furraszen', {}, { classAtmosphere: true }).spec;
+    const calls: Array<{ url: string; header: string | null }> = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if ((init?.method ?? 'GET') === 'POST') {
+        const h = new Headers(init?.headers);
+        calls.push({ url, header: h.get('x-arcward-ring-spec') });
+        return new Response(JSON.stringify({ ok: true, seq: 1 }), { status: 201 });
+      }
+      return Response.json({ snapshot: null, ops: [], nextSeq: 0 });
+    }) as unknown as typeof fetch;
+
+    const ctrl = attachSharedEdits(makeFakeApp(spec), {
+      pathname: '/w/delvor-furraszen',
+      origin: 'https://arcward.app',
+      doc: null,
+      win: null,
+      fetchFn,
+      pollIntervalMs: 0,
+      mountHud: false,
+    });
+    const pos: RingPos = { ts0: 0, s: 900, u: 300, h: 5 };
+    ctrl.client.setPosition(pos);
+    expect(
+      ctrl.submitEdit({
+        kind: 'dig',
+        action: 'carve',
+        entityId: 'dig-key',
+        clientOpId: 'op-key',
+        payload: { pos, radiusM: 1 },
+      }).ok,
+    ).toBe(true);
+    await ctrl.client.flushQueue();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(
+      `https://arcward.app/_/w/${encodeURIComponent(ringKey(spec))}/edits`,
+    );
+    expect(calls[0]?.url).not.toContain('delvor-furraszen');
+    expect(calls[0]?.header).toMatch(/^[A-Za-z0-9_-]{200,}$/);
+    ctrl.stop();
+  });
+
   it('computes wrap-safe 32 m chunk & Level-5 2,048 m region coordinates and enforces client validation', () => {
     const C = 262_144; // 8,192 chunks of 32 m; 128 regions of 2,048 m
     expect(isSharedWorldPathname('/w/amber-arch')).toBe(true);

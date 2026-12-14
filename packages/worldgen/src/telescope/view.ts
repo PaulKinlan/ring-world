@@ -25,6 +25,7 @@ import {
   groundAndWaterAt,
   octavesForLevel,
 } from '../terrain/layers.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
 import { createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { weatherInto } from '../weather/field.ts';
 import { createWeatherSample } from '../weather/types.ts';
@@ -189,17 +190,21 @@ export function telescopeView(
       ) {
         const uMin = Math.max(-ctx.halfWidthM, u0 - step);
         const uMax = Math.min(ctx.halfWidthM, u0 + (N + 1) * step);
-        gatherRegion(ctx, centreAbs, halfS, uMin, uMax, viewCarveSet);
-        carveFineTelescopeBorder(
-          ctx,
-          viewCarveSet,
-          W,
-          colSAbs,
-          rowU,
-          rowValid,
-          border,
-          borderWater,
-        );
+        try {
+          gatherRegion(ctx, centreAbs, halfS, uMin, uMax, viewCarveSet);
+          carveFineTelescopeBorder(
+            ctx,
+            viewCarveSet,
+            W,
+            colSAbs,
+            rowU,
+            rowValid,
+            border,
+            borderWater,
+          );
+        } finally {
+          clearCarveSet(viewCarveSet);
+        }
         borderReady = true;
       }
     } else if (
