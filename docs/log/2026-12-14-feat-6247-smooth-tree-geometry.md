@@ -14,7 +14,8 @@
    - `sampleFrondCardLod0` used `select(vec3(0,0,1), vec3(1,0,0), abs(baseNormal.z) > 0.92)` on unnormalized `baseNormal`, causing a circular tangent-frame discontinuity near tree zeniths when resident frond normal relief textures are active.
 
 ## Changes Implemented
-1. **`packages/render/src/trees/synthetic.ts`:**
+1. **`packages/render/src/trees/synthetic-geom.ts` + `packages/render/src/trees/synthetic.ts`:**
+   - Extracted geometry primitives into `synthetic-geom.ts` (`<= 520` LOC) keeping `synthetic.ts` concise (`<= 400` LOC).
    - Replaced `addTaperedCylinder` with `addSplineTube`: continuous 6-ring parallel-transported spline trunks (`10` sides LOD0 / `6` sides LOD1), 4-lobed root-collar fluting (`y = 0` flared `1.3x`) tapering into a closed subterranean root-collar skirt (`y = -0.22`, `sway = 0`), smooth analytical radial/slope/flute normals, and curved 4-ring tapered branches (`6` sides LOD0 / `4` sides LOD1).
    - Replaced UV-sphere blobs in `addCanopyBlob` with cached welded subdivided icospheres (`getIcosphereTemplate`, subdiv `2` -> `162` verts / `320` tris LOD0; subdiv `1` -> `42` verts / `80` tris LOD1), modulated by continuous 3D trigonometric organic lobes and smooth soft-floor clamping, with area-weighted smooth outward vertex normals computed via `emitSmoothHull`.
    - Upgraded `addConeTier` to `12`-sided (LOD0) / `8`-sided (LOD1) 7-ring curved rounded-lip drooping conifer bough tiers with 5-lobe rim scalloping and area-weighted smooth outward normals.
