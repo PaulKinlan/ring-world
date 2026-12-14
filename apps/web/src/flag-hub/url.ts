@@ -1,8 +1,8 @@
 // Pure URL & flag-list helpers preserving `/r/<ring>`, coordinates, `?t=`, `?q=`, `?telemetry=`,
 // `?tour=1`, and hash fragment cleanly (docs/tasks/web-flag-hub-flag.md, #1413).
-import { formatAddress } from '@arcward/address';
 import type { WorldAddress } from '@arcward/core';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import { appendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { addressFromView } from '../world.ts';
 
@@ -158,7 +158,7 @@ export function buildFlagHubUrl(
       };
       const finiteView = extractFiniteView(view);
       const nextAddr = finiteView ? addressFromView(app.spec, baseAddr, finiteView) : baseAddr;
-      return appendKeptQueryExtras(formatAddress(nextAddr), {
+      return appendKeptQueryExtras(addressPath(nextAddr), {
         telemetry: params.get('telemetry'),
         quality: params.get('q'),
         tour: params.get('tour') === '1',

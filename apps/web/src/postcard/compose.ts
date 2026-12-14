@@ -1,6 +1,5 @@
 // Pure caption/filename formatting and 2D canvas compositor for one-click postcard exports (#251).
 // Formatting helpers are zero-DOM so they execute and are tested directly under Node.
-import { formatAddress } from '@arcward/address';
 import {
   floorMod,
   type RingClass,
@@ -9,6 +8,7 @@ import {
   TILE_BASE_M,
   type WorldAddress,
 } from '@arcward/core';
+import { addressPath } from '../base-path.ts';
 import { embedPostcardPngMetadata, type PostcardPngMetadata } from './png-meta.ts';
 
 /** Maximum output width or height (px) when scaling exports to prevent canvas allocation OOM. */
@@ -249,7 +249,7 @@ export function formatPostcardUrl(
   address: WorldAddress,
   origin: string,
 ): { fullUrl: string; displayUrl: string } {
-  const rawPath = formatAddress(address);
+  const rawPath = addressPath(address);
   const path = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : '/';
   let fullUrl = path;
   if (typeof origin === 'string' && origin.trim().length > 0 && origin.trim() !== 'null') {
