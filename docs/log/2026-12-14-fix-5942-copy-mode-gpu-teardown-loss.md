@@ -41,5 +41,6 @@ When sequential WebGPU pages or shared-browser tests (such as the two `laptopPag
   - `@arcward/obs` `src/recorder.test.ts`: `1/1` file / `20/20` tests passed.
   - `@arcward/render` `src/frame/renderer.test.ts` + `src/worker.test.ts`: passed.
   - `@arcward/web` `src/workers/render-stop.test.ts` + `src/app.test.ts`: `2/2` files / `18/18` tests passed.
-- **Full off-GPU `pnpm check --strict --browser=none`:** Recorded after formatting and `origin/main` sync.
+- **Full off-GPU `pnpm check --strict --browser=none` (`ec8cd104d`, uncached `TURBO_FORCE=true`):**
+  - `pnpm check passed on ec8cd104d in 91 s` (`repo checks` in `4.1 s`, `23/23` Turbo tasks in `86.2 s`, `bundle-budget: passed`, `@arcward/web:test:node` `437/437` files / `2578/2578` tests).
 - **Real GPU `[chromium-slot]` check:** Pending `@coordinator` slot grant (`apps/web` `vitest.config.ts` + `vitest.copy.config.ts` including `apps/web/src/mobile/integration.browser.test.ts:689` and full `pnpm check --strict`).
