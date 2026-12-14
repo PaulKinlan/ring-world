@@ -135,4 +135,61 @@ describe('ground-sweep-cache (Design 64 iter #3, Refs #5376)', () => {
     }
     expect(TILE_BASE_M).toBe(64);
   });
+
+  it('reuses padded CarveSet across nearby walks with 0-ULP parity and zero cross-ring leakage', () => {
+    const ctxA = ringContext(ringSpecFromName('padded-carve-a', presets.great).spec);
+    const ctxB = ringContext(ringSpecFromName('padded-carve-b', presets.tuned).spec);
+    const groundA = ringV1GroundFor(ctxA);
+    const groundB = ringV1GroundFor(ctxB);
+    const refA = groundFromHeight(
+      ctxA.spec.circumferenceM,
+      ctxA.halfWidthM,
+      (ts0, s, u) => ringV1HeightAt(ctxA, ts0, s, u),
+      (ts0, s, u) => evalHeightNormalised(ctxA, ts0, s, u, TERRAIN_OCTAVES),
+    );
+    const refB = groundFromHeight(
+      ctxB.spec.circumferenceM,
+      ctxB.halfWidthM,
+      (ts0, s, u) => ringV1HeightAt(ctxB, ts0, s, u),
+      (ts0, s, u) => evalHeightNormalised(ctxB, ts0, s, u, TERRAIN_OCTAVES),
+    );
+
+    // Consecutive walk steps crossing >96 m padded box boundaries, including ts0=0 wrap seam.
+    const anchorTs0 = [0, ctxA.tilesAround0 - 1, Math.floor(ctxA.tilesAround0 * 0.25)] as const;
+    for (const baseTs0 of anchorTs0) {
+      for (let step = 0; step < 8; step++) {
+        const s = step === 0 ? 63.4 : 4 + step * 16;
+        const u = 1190 + step * 3;
+        const ghA = heightAt(ctxA, baseTs0, s, u);
+        const fA = { ts0: baseTs0, s, u, h: ghA + 0.05 };
+        const tA = { ts0: baseTs0, s: s + 0.6, u: u + 0.3, h: ghA - 0.15 };
+        const hitRefA = refA.sweepCapsule(fA, tA, 0.35, 1.8);
+        // Interleave queries on ctxB between steps on ctxA to confirm zero shared cache state.
+        const tsB = (baseTs0 + step * 5) % ctxB.tilesAround0;
+        const ghB = heightAt(ctxB, tsB, 12, 200);
+        const fB = { ts0: tsB, s: 12, u: 200, h: ghB + 0.2 };
+        const tB = { ts0: tsB, s: 12.5, u: 200.4, h: ghB - 0.1 };
+        const hitOptB = groundB.sweepCapsule(fB, tB, 0.35, 1.8);
+        const hitRefB = refB.sweepCapsule(fB, tB, 0.35, 1.8);
+        expect(Object.is(hitOptB.pos.h, hitRefB.pos.h)).toBe(true);
+        expect(Object.is(hitOptB.pos.s, hitRefB.pos.s)).toBe(true);
+
+        const hitOptA = groundA.sweepCapsule(fA, tA, 0.35, 1.8);
+        expect(Object.is(hitOptA.pos.ts0, hitRefA.pos.ts0)).toBe(true);
+        expect(Object.is(hitOptA.pos.s, hitRefA.pos.s)).toBe(true);
+        expect(Object.is(hitOptA.pos.u, hitRefA.pos.u)).toBe(true);
+        expect(Object.is(hitOptA.pos.h, hitRefA.pos.h)).toBe(true);
+      }
+    }
+
+    // Re-running on ctxA after cache pressure must stay deterministic and bit-exact.
+    const replayFrom = { ts0: Math.floor(ctxA.tilesAround0 * 0.25), s: 10, u: 1200, h: 120 };
+    const replayTo = { ts0: Math.floor(ctxA.tilesAround0 * 0.25), s: 14, u: 1202, h: 118 };
+    const replayRef = refA.sweepCapsule(replayFrom, replayTo, 0.4, 1.8);
+    const replayOpt = groundA.sweepCapsule(replayFrom, replayTo, 0.4, 1.8);
+    expect(Object.is(replayOpt.pos.s, replayRef.pos.s)).toBe(true);
+    expect(Object.is(replayOpt.pos.u, replayRef.pos.u)).toBe(true);
+    expect(Object.is(replayOpt.pos.h, replayRef.pos.h)).toBe(true);
+    expect(replayOpt.hitNormal).toEqual(replayRef.hitNormal);
+  });
 });
