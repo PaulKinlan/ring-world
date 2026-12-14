@@ -25,4 +25,11 @@
 
 ## 2. Implementation & Budgets
 
-*(In progress — bounds and off-GPU strict test results will be recorded here before Part-1 audit.)*
+Measured on `amber-hollow` (`presets.small`, `condition: 'failing'`) with `?flags=pump-basin`:
+
+- **Resolved Published Prototype Site (`resolvePumpBasinSite`):** `centerAbsS = 2621984.0 m`, `centerU = 0.0 m`, `workSitePos.ts0 = 40967` (`4` repair steps * `1.5 s` = `6.0 s`, `48` total work units).
+- **Spatial & Tile Footprint:** `[centerAbsS - 96 m, centerAbsS + 96 m]` x `[centerU - 64 m, centerU + 64 m]` (`192 m x 128 m`), patching **`6 / 12`** active level-0 tiles (`<= 3,072` cell cap).
+- **Compact Save Record:** **`225 B` / `4,096 B` cap** stored under `arcward.pump-basin.v1:<ringKey>`.
+- **Tick CPU Budget (`[sim-pump-basin]`):** `dormant = 0.037 us/tick`, `active = 0.119 us/tick` (`factor = 1.00`, zero per-tick allocations).
+- **Hydraulics & Catch-up:** `FILL_DURATION_S = 96 s`, bounded O(1) delta integration clamped to `MAX_CATCHUP_DELTA_S = 3600 s`, headworks inflow `0.85 m/s` at full pool (`2.45 m` max depth over bowl bed).
+- **Verification Scope:** Off-GPU strict workspace gate (`pnpm check --strict --browser=none`) verified on the latest committed HEAD (recorded in the PR check comment); headless Chromium integration & live GPU preview screenshots await `[chromium-slot]` in Part-2.
