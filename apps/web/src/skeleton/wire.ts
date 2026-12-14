@@ -9,13 +9,10 @@ import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
 import type { addressFromView } from '../world.ts';
 import {
-  BARE_LAUNCHER_IDS,
   BARE_ROOT_LAZY_WORKER_FLAGS,
-  type BareLauncherId,
   type BareRenderPortToken,
   type BareSimPortToken,
 } from './bare-launcher-flags.ts';
-import type { BareLaunchersController } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import {
   DEFAULT_FLAGS_BY_GROUP,
@@ -26,13 +23,14 @@ import {
 } from './default-flags.ts';
 import { applyFlagsStaggered, type FeatureFlag, flagsOn } from './flag-helpers.ts';
 import { bootFlagPlaceholders, resolveActiveLazyFlags } from './flag-manifest.ts';
-import { yieldAnimationFrame } from './frame-yield.ts';
+import { enqueueFlagMount } from './frame-yield.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import {
   resolveSceneryLowQualityGateFlags,
   SCENERY_DEFAULT_FLAGS,
   SCENERY_EXTRAS_FLAGS,
 } from './scenery-defaults.ts';
+import { scheduleSecondaryBootAttachments } from './secondary-boot.ts';
 import { installStaleChunkRecovery } from './stale-chunk.ts';
 
 export {
@@ -357,7 +355,13 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
       const attachOption = <T>(load: Promise<T>, bind: (m: T) => () => void, kind: string) => {
         void load
           .then((m) => {
-            if (!stopped) stops.push(bind(m));
+            if (stopped) return;
+            enqueueFlagMount(
+              () => {
+                if (!stopped) stops.push(bind(m));
+              },
+              { isCanceled: () => stopped, onError: (err) => reportLazy(err, kind) },
+            );
           })
           .catch((err: unknown) => reportLazy(err, kind));
       };
@@ -384,85 +388,25 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
       });
       // Schedule secondary HUD/options/launcher enhancements after core immediate flags so
       // `ui-onboarding-and-privacy` (and phone Menu/touch controls) never queue behind them (#5620).
-      void yieldAnimationFrame().then(() => {
-        if (stopped) return;
-        if (opts.hud !== false) {
-          attachOption(
-            import('../save-registry/persistence-ui.ts'),
-            (m) => m.attachStoragePersistenceOptions(),
-            'storage-persistence.load',
-          );
-          attachOption(
-            import('../options-drawer/bindings-editor.ts'),
-            (m) => m.attachBindingsEditorOptions({ input: app.input }),
-            'bindings-editor.load',
-          );
-          attachOption(
-            import('../options-drawer/fov-options.ts'),
-            (m) => m.attachFovOptions({ app }),
-            'fov-options.load',
-          );
-          attachOption(
-            import('../glass-hud/options-toggle.ts'),
-            (m) => m.attachGlassHudOptionsToggle({ activeFlags: app.flags }),
-            'glass-hud-options.load',
-          );
-        }
-        if (enableBareLaunchers) {
-          let launchersCtrl: BareLaunchersController | undefined;
-          const launchersLoad = import('./bare-launchers.ts').then(
-            ({ attachBareRootLaunchers }) => {
-              if (stopped) return undefined;
-              launchersCtrl = attachBareRootLaunchers(app, {
-                openRenderPort,
-                openSimPort,
-                activeFlagNames: explicitFlagNames,
-                injectDomUi: false,
-              });
-              stops.push(() => launchersCtrl?.stop());
-              return launchersCtrl;
-            },
-            (err: unknown) => {
-              reportLazy(err, 'bare-launchers.load');
-              return undefined;
-            },
-          );
-          if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
-            const lazyLaunchers = Object.fromEntries(
-              BARE_LAUNCHER_IDS.map((id) => [
-                id,
-                () => launchersLoad.then((c) => (c ? c.launch(id) : false)),
-              ]),
-            );
-            void import('../tool-dock/boot.ts')
-              .then(({ attachToolDock }) => {
-                if (stopped) return;
-                stops.push(
-                  attachToolDock(app, {
-                    lazyLaunchers,
-                    isLazyLoaded: (id) => launchersCtrl?.isLoaded(id as BareLauncherId) ?? false,
-                    activeFlagNames,
-                  }),
-                );
-              })
-              .catch((err: unknown) => reportLazy(err, 'bare-launcher.tool-dock'));
-          }
-        }
-        if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
-          const modelsPort = openRenderPort('__arcwardModelsPort');
-          if (modelsPort) {
-            void import('../craft/craft-models.ts')
-              .then(({ attachCraftModels }) => {
-                if (stopped) return closePort(modelsPort);
-                const ctrl = attachCraftModels(app, { renderPort: modelsPort });
-                stops.push(() => ctrl.stop());
-              })
-              .catch((err: unknown) => {
-                closePort(modelsPort);
-                reportLazy(err, 'craft.models.load');
-              });
-          }
-        }
+      // Schedule secondary HUD/options/launcher enhancements across separate animation frames
+      // and budgeted mount slices so `boot-*.js` attachments never stack onto one LoAF (#6249).
+      void scheduleSecondaryBootAttachments({
+        app,
+        isStopped: () => stopped,
+        attachOptions: opts.hud !== false,
+        enableBareLaunchers,
+        enableToolDock:
+          !isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock'),
+        craftNeedsModelsPass,
+        modelsFlagActive,
+        activeFlagNames,
+        bareLauncherOpts: { activeFlagNames: explicitFlagNames, injectDomUi: false },
+        explicitFlagNames,
+        openRenderPort,
+        openSimPort,
+        closePort,
+        pushStop: (stopFn) => stops.push(stopFn),
+        reportLazy,
       });
       return appliedResult;
     },

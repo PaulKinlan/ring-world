@@ -6,7 +6,6 @@ import {
   floorMod,
   GEN_VERSION,
   INPUT_SNAPSHOT_BYTES,
-  type MainToGen,
   type MainToRender,
   type MainToSim,
   OBS_ENDPOINT,
@@ -62,6 +61,7 @@ import {
 import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
+import { spawnWorldgenPool } from './skeleton/worldgen-pool-spawn.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import renderWorkerUrl from './workers/render.ts?worker&url';
 import simWorkerUrl from './workers/sim.ts?worker&url';
@@ -865,6 +865,7 @@ export function startApp(opts: AppOptions): App {
 
   /** Resolves once sim has been sent its ring (after the start search, #284). */
   let ringSent: Promise<void> = Promise.resolve();
+  let extraGenWorkersReady: Promise<void> = Promise.resolve();
 
   // (4) snapshots and channels.
   const genCount =
@@ -1114,17 +1115,18 @@ export function startApp(opts: AppOptions): App {
         sendRing(place, ringGen);
       }
 
-      for (let i = 0; i < genCount; i++) {
-        const w = workers('worldgen', i);
-        live.push(w);
-        const onGenError = onWorkerError(`gen${i}`);
-        w.addEventListener('error', onGenError);
-        stops.push(() => w.removeEventListener('error', onGenError));
-        const jobs = (gens[i] as MessageChannel).port2;
-        const genObs = (obsPorts[i + 2] as MessageChannel).port2;
-        const init: MainToGen = { v: 1, type: 'init', index: i, flags, jobs, obs: genObs };
-        w.postMessage(init, [jobs, genObs]);
-      }
+      extraGenWorkersReady = spawnWorldgenPool({
+        genCount,
+        spawnWorker: (i) => workers('worldgen', i),
+        live,
+        stops,
+        gens,
+        obsPorts,
+        flags,
+        isStopped: () => stopped,
+        onWorkerError,
+        onAsyncError: (err) => obs.error(err, { kind: 'boot.worldgen' }),
+      });
     });
 
     // (6) input, resize and the address bar.
@@ -1237,8 +1239,8 @@ export function startApp(opts: AppOptions): App {
     throw err;
   }
 
-  // Started once sim has its ring, so callers (bench paths, tests) act on the real place.
-  void ringSent.then(() => {
+  // Started once sim has its ring and secondary worldgen workers finish spawning.
+  void Promise.all([ringSent, extraGenWorkersReady]).then(() => {
     if (stopped) return;
     obs.event('boot.started', {
       ms: performance.now() - t0,
