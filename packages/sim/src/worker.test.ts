@@ -38,6 +38,7 @@ import {
 import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.ts';
 import { setEcologySimOptions, stepEcologySim } from './ecology/state.ts';
 import { FLY_GROUND_CLEARANCE_M } from './fly/fly.ts';
+import { getInventoryPack, grantPackItem, INVENTORY_FLAG } from './inventory/public.ts';
 import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
 import { getPlayerGround, setPlayerGround } from './player/system.ts';
@@ -46,6 +47,13 @@ import {
   CRASH_REPLAY_MAX_ENCODED_BYTES,
   decodeCrashReplay,
 } from './replay/index.ts';
+import { getSurvivalState, SIM_SURVIVAL_FLAG } from './survival/public.ts';
+import {
+  DEFAULT_DEATH_OWNER,
+  getDroppedPack,
+  handleSurvivalBlackout,
+  pickUpDroppedPack,
+} from './survival-death/public.ts';
 import { getWaterState, setWorldWater } from './water/state.ts';
 import {
   CRAFT_TELEMETRY_EVERY,
@@ -1585,5 +1593,94 @@ describe('sim worker telemetry metrics', () => {
     expect(reply?.id).toBe(2);
     expect(reply?.available).toBe(true);
     expect(reply?.places.map((p) => p.id)).toEqual(['home']);
+  });
+
+  it('auto-drops carried pack on survival blackout and streams droppedPack marker in view messages (#5965)', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    const inputBuf = new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const viewBuf = new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES);
+    const inWriter = new SnapshotWriter(inputBuf, { name: 'input' });
+    inWriter.write(writeInput, emptyInputState());
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [SIM_SURVIVAL_FLAG, INVENTORY_FLAG],
+      snapshots: { input: inputBuf, view: viewBuf },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = ringSpecFromName('worker-survival-death-5965', presets.small).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 0, s: 25, u: 0, h: 10 + EYE_HEIGHT_M },
+      look: [0, 0],
+    });
+    setPlayerGround(world, createFlatGround(ring.circumferenceM, 10));
+
+    const viewMsgs = () =>
+      posted.filter(
+        (m): m is Extract<SimToMain, { type: 'view' }> => (m as { type?: string }).type === 'view',
+      );
+
+    // Alive worker emits no droppedPack marker on view.
+    posted.length = 0;
+    await vi.waitFor(
+      () => {
+        expect(viewMsgs().length).toBeGreaterThan(0);
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+    expect(viewMsgs().at(-1)?.droppedPack).toBeUndefined();
+
+    const pack = getInventoryPack(world);
+    grantPackItem(pack, 'soil', 2, true);
+    grantPackItem(pack, 'warm-cloak', 1, true);
+
+    // Trigger survival blackout -> worker stepSurvivalDeath auto-drops carried items and streams marker.
+    const surv = getSurvivalState(world);
+    surv.health = 0;
+    surv.needsRespawn = true;
+    posted.length = 0;
+    await vi.waitFor(
+      () => {
+        const latest = viewMsgs().at(-1);
+        expect(latest?.droppedPack).toBeDefined();
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+
+    const dropped = getDroppedPack(world);
+    expect(dropped).not.toBeNull();
+    expect(dropped?.items).toEqual([{ itemId: 'soil', count: 2 }]);
+    expect(viewMsgs().at(-1)?.droppedPack).toEqual({ pos: dropped?.pos });
+
+    // Explicit wake preserves the already-dropped pack instead of overwriting it with an empty one.
+    const blackout = handleSurvivalBlackout(world);
+    expect(blackout.died).toBe(true);
+    expect(blackout.droppedItemCount).toBe(2);
+    expect(getDroppedPack(world)?.id).toBe(dropped?.id);
+
+    // Picking up the dropped pack clears droppedPack on subsequent view messages.
+    expect(pickUpDroppedPack(world, DEFAULT_DEATH_OWNER)).toBe(true);
+    posted.length = 0;
+    await vi.waitFor(
+      () => {
+        expect(viewMsgs().length).toBeGreaterThan(0);
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+    expect(viewMsgs().at(-1)?.droppedPack).toBeUndefined();
   });
 });
