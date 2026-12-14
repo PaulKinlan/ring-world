@@ -33,7 +33,14 @@ import {
 import { type EdibleHit, edibleNear } from '@arcward/worldgen';
 import { SURVIVAL_CONTENT_CATALOG } from './content-catalog.ts';
 import type { BuildingEnclosureDetail } from './events.ts';
-import { checkOnOptionBWindow, wrapAbsS } from './helpers.ts';
+import {
+  checkOnOptionBWindow,
+  DROPPED_PACK_PICKUP_RANGE_M,
+  droppedPackDistanceM,
+  toSurvivalEyePos,
+  toSurvivalFootPos,
+  wrapAbsS,
+} from './helpers.ts';
 import type { SurvivalActionOutcome, SurvivalAppLike, SurvivalPlayMode } from './types.ts';
 
 export interface SurvivalActionContext {
@@ -61,22 +68,32 @@ export function syncSurvivalCues(surv: SurvivalState): void {
   surv.alert = computeAlertLevel(surv, DEFAULT_SURVIVAL_TUNING);
 }
 
+function requireSurvivalMode(
+  ctx: SurvivalActionContext,
+  kind: string,
+): SurvivalActionOutcome | null {
+  if (ctx.activeMode !== 'survival') {
+    return { ok: false, kind, message: 'Switch to Survival mode first.' };
+  }
+  return null;
+}
+
 export function makeCampAction(
   ctx: SurvivalActionContext,
   opts?: { builtHearth?: boolean },
 ): SurvivalActionOutcome {
-  if (ctx.activeMode !== 'survival') {
-    return { ok: false, kind: 'make-camp', message: 'Switch to Survival mode first.' };
-  }
-  const pos = ctx.world.view.pos;
-  if (ctx.spec && checkOnOptionBWindow(ctx.spec, pos)) {
+  const blocked = requireSurvivalMode(ctx, 'make-camp');
+  if (blocked) return blocked;
+  const viewPos = ctx.world.view.pos;
+  if (ctx.spec && checkOnOptionBWindow(ctx.spec, viewPos)) {
     return {
       ok: false,
       kind: 'make-camp',
       message: 'Glass window strips cannot support a camp — move onto land.',
     };
   }
-  const campId = makeCamp(ctx.world, pos, {
+  const campPos = toSurvivalFootPos(viewPos);
+  const campId = makeCamp(ctx.world, campPos, {
     catalog: SURVIVAL_CONTENT_CATALOG,
     setAsWakePoint: true,
     builtHearth: opts?.builtHearth ?? ctx.buildingState?.hasBeacon,
@@ -94,7 +111,7 @@ export function makeCampAction(
   surv.sheltered = true;
   surv.hazards.sheltered = true;
   setInventorySheltered(ctx.world, true);
-  ctx.onCampMade(pos);
+  ctx.onCampMade(campPos);
   stepSurvivalLadder(ctx.world);
   ctx.syncAndSave();
   return {
@@ -109,6 +126,8 @@ export function wakeNowAction(
   ctx: SurvivalActionContext,
   app: SurvivalAppLike,
 ): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'wake');
+  if (blocked) return blocked;
   const surv = getSurvivalState(ctx.world);
   if (!surv.needsRespawn && surv.health <= 0) surv.needsRespawn = true;
   const pack = getInventoryPack(ctx.world);
@@ -122,7 +141,7 @@ export function wakeNowAction(
   const wakePos = wakeFromBlackout(ctx.world, {
     resolveWakePoint: (w) => wakePointOf(w, ctx.arrivalPos),
   });
-  const dest = wakePos ?? wakePointOf(ctx.world, ctx.arrivalPos);
+  const dest = wakePos ?? toSurvivalEyePos(wakePointOf(ctx.world, ctx.arrivalPos));
   const look: [number, number] = [ctx.world.view.yaw || 0, ctx.world.view.pitch || 0];
   if (app.sim?.send) {
     try {
@@ -141,6 +160,22 @@ export function wakeNowAction(
 }
 
 export function fetchDroppedPackAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'fetch-pack');
+  if (blocked) return blocked;
+  const dropped = getDroppedPack(ctx.world);
+  if (!dropped) {
+    return { ok: false, kind: 'fetch-pack', message: 'No dropped pack available to pick up.' };
+  }
+  if (ctx.spec) {
+    const dist = droppedPackDistanceM(ctx.spec, ctx.world.view.pos, dropped.pos);
+    if (!Number.isFinite(dist) || dist > DROPPED_PACK_PICKUP_RANGE_M) {
+      return {
+        ok: false,
+        kind: 'fetch-pack',
+        message: `Move within ${DROPPED_PACK_PICKUP_RANGE_M} m of your dropped pack (${Number.isFinite(dist) ? Math.round(dist) : '?'} m away).`,
+      };
+    }
+  }
   const ok = pickUpDroppedPack(ctx.world, ctx.playerId, { catalog: SURVIVAL_CONTENT_CATALOG });
   if (!ok) {
     return { ok: false, kind: 'fetch-pack', message: 'No dropped pack available to pick up.' };
@@ -151,6 +186,8 @@ export function fetchDroppedPackAction(ctx: SurvivalActionContext): SurvivalActi
 }
 
 export function forageNearestAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'forage');
+  if (blocked) return blocked;
   if (!ctx.spec) return { ok: false, kind: 'forage', message: 'No active ring.' };
   if (checkOnOptionBWindow(ctx.spec, ctx.world.view.pos)) {
     return { ok: false, kind: 'forage', message: 'Nothing grows on the glass window strip.' };
@@ -176,6 +213,8 @@ export function forageNearestAction(ctx: SurvivalActionContext): SurvivalActionO
 }
 
 export function eatNearestAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'eat');
+  if (blocked) return blocked;
   const pack = getInventoryPack(ctx.world);
   const foodIds = [
     'trail-ration',
@@ -223,6 +262,8 @@ export function eatNearestAction(ctx: SurvivalActionContext): SurvivalActionOutc
 }
 
 export function drinkHereAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'drink');
+  if (blocked) return blocked;
   const pack = getInventoryPack(ctx.world);
   const flaskIdx = pack.slots.findIndex(
     (s) => s.itemId === 'filter-canteen' || s.itemId === 'flask' || s.itemId === 'freshwater-flask',
@@ -251,6 +292,8 @@ export function drinkHereAction(ctx: SurvivalActionContext): SurvivalActionOutco
 }
 
 export function gatherMaterialAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'gather');
+  if (blocked) return blocked;
   if (!ctx.spec) return { ok: false, kind: 'gather', message: 'No active ring.' };
   if (checkOnOptionBWindow(ctx.spec, ctx.world.view.pos)) {
     return { ok: false, kind: 'gather', message: 'Cannot gather on glass window strip.' };
@@ -272,6 +315,8 @@ export function gatherMaterialAction(ctx: SurvivalActionContext): SurvivalAction
 }
 
 export function salvageRuinAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'salvage');
+  if (blocked) return blocked;
   if (!ctx.spec) return { ok: false, kind: 'salvage', message: 'No active ring.' };
   const pack = getInventoryPack(ctx.world);
   const res = grantPackItem(pack, 'salvage', 2, true);
@@ -288,6 +333,8 @@ export function repairStationAction(
   ctx: SurvivalActionContext,
   explicitId?: string,
 ): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'repair-station');
+  if (blocked) return blocked;
   const stationId =
     explicitId && explicitId.trim().length > 0
       ? explicitId.trim()
@@ -320,6 +367,8 @@ export function craftRecipeAction(
   ctx: SurvivalActionContext,
   recipeId: string,
 ): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'craft');
+  if (blocked) return blocked;
   const surv = getSurvivalState(ctx.world);
   const pack = getInventoryPack(ctx.world);
   const res = craftPackRecipe(pack, recipeId, surv.sheltered, true);
@@ -339,6 +388,7 @@ export function craftRecipeAction(
 }
 
 export function consumeSlotAction(ctx: SurvivalActionContext, slotIndex: number): boolean {
+  if (ctx.activeMode !== 'survival') return false;
   const pack = getInventoryPack(ctx.world);
   const res = consumePackItem(pack, slotIndex, true);
   if (!res.consumed) return false;
@@ -356,12 +406,14 @@ export function dropSlotAction(
   slotIndex: number,
   quantity = 1,
 ): boolean {
+  if (ctx.activeMode !== 'survival') return false;
   const ok = dropPackSlot(getInventoryPack(ctx.world), slotIndex, quantity) !== null;
   if (ok) ctx.syncAndSave();
   return ok;
 }
 
 export function clearOverflowAction(ctx: SurvivalActionContext): void {
+  if (ctx.activeMode !== 'survival') return;
   const pack = getInventoryPack(ctx.world);
   let steps = 0;
   while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0 && steps++ < 4096) {
@@ -371,6 +423,8 @@ export function clearOverflowAction(ctx: SurvivalActionContext): void {
 }
 
 export function restAtCampAction(ctx: SurvivalActionContext): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'rest-warm');
+  if (blocked) return blocked;
   const surv = getSurvivalState(ctx.world);
   if (surv.sheltered) {
     const bonus = ctx.buildingState?.sheltered
@@ -400,6 +454,8 @@ export function storeSlotAction(
   slotIndex: number,
   count = 1,
 ): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'camp-store');
+  if (blocked) return blocked;
   const camps = listCamps(ctx.world);
   const activeCamp = camps[camps.length - 1];
   if (!activeCamp) return { ok: false, kind: 'camp-store', message: 'No camp established.' };
@@ -423,6 +479,8 @@ export function takeCampItemAction(
   itemId: string,
   count = 1,
 ): SurvivalActionOutcome {
+  const blocked = requireSurvivalMode(ctx, 'camp-take');
+  if (blocked) return blocked;
   const camps = listCamps(ctx.world);
   const activeCamp = camps[camps.length - 1];
   if (!activeCamp) return { ok: false, kind: 'camp-take', message: 'No camp established.' };

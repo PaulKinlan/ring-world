@@ -26,10 +26,15 @@ type GeneratorLoader = () => Promise<GeneratorModule>;
 const RIM_AND_CAPS: readonly RingEnds[] = Object.freeze(['rim', 'caps'] as const);
 const CAPS_ONLY: readonly RingEnds[] = Object.freeze(['caps'] as const);
 
-const RAW_LAZY_MODULES: Readonly<Record<string, GeneratorLoader>> =
-  typeof import.meta.glob === 'function'
-    ? import.meta.glob<GeneratorModule>(['./*-v1.ts', '!./ring-v1.ts'])
-    : {};
+// Vite statically expands `import.meta.glob(...)` into `Object.assign({ ... })`; avoid guarding it
+// with a `typeof` check because Vite leaves the `typeof` expression literal so it evaluates false
+// in compiled browser/worker bundles (#6122). Try/catch preserves safe fallback in raw Node.
+let RAW_LAZY_MODULES: Readonly<Record<string, GeneratorLoader>> = {};
+try {
+  RAW_LAZY_MODULES = import.meta.glob<GeneratorModule>(['./*-v1.ts', '!./ring-v1.ts']);
+} catch {
+  RAW_LAZY_MODULES = {};
+}
 
 function extractIdFromGlobPath(path: string): string | null {
   const m = /^\.\/([a-z0-9-]+-v\d+)\.ts$/i.exec(path);

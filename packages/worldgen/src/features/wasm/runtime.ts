@@ -1,7 +1,7 @@
 // Lazy synchronous WebAssembly runtimes for @arcward/worldgen notable features
 // (issue #1446; decision 2026-12-09-wat-wasm-for-hot-algorithms).
 //
-// Both `features-grid-kernel.wasm` (3,543 B) and `features-probe-kernel.wasm` (4,090 B) are
+// Both `features-grid-kernel.wasm` (4,087 B) and `features-probe-kernel.wasm` (4,075 B) are
 // strictly <= 4,096 bytes so `new WebAssembly.Module` compiles synchronously on main threads,
 // Web Workers, and Node without async public APIs. Environments without WebAssembly compilation
 // (such as Cloudflare Workers / workerd) fall back transparently to pure TypeScript.
@@ -10,136 +10,31 @@ import { dcos, dsin } from '@arcward/detmath';
 import {
   evalBuilderRowTerms,
   LOCAL_CELL0_M,
-  LOCAL_GAIN,
   LOCAL_TILES_PER_CELL0,
   type RingContext,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
 import { FEATURES_GRID_KERNEL_WASM_B64, FEATURES_PROBE_KERNEL_WASM_B64 } from './bytes.ts';
+import {
+  decodeBase64,
+  fillGradTables,
+  hashSeed,
+  LOCAL_OCTAVE_NORM,
+  MAX_PROVINCE_STYLES,
+  populateRingTables,
+  type SharedKernelTables,
+} from './tables.ts';
 
 const MAX_SECTOR_COLS = 128;
 const MAX_SECTOR_ROWS = 48;
 const MAX_SECTOR_CELLS = MAX_SECTOR_COLS * MAX_SECTOR_ROWS;
-const MAX_PROVINCE_STYLES = 64;
-const BUILDER_OCTAVE_COUNT = 3;
-const BUILDER_GAIN = 0.5;
 const INV_TILE_BASE = 1 / TILE_BASE_M; // 2^-6, exact
 const INV_LOCAL_TILES = 1 / LOCAL_TILES_PER_CELL0; // 2^-6, exact
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M; // 2^-12, exact
 
-// xxHash32 constants matching @arcward/rng & @arcward/noise bit-for-bit.
-const P2 = 0x85eb_ca77;
-const P3 = 0xc2b2_ae3d;
-const P4 = 0x27d4_eb2f;
-const P5 = 0x1656_67b1;
-const OCTAVE_TAG = 0x6f63_7476;
-
-function hashSeed(seed32: number): number {
-  return (seed32 + P5 + 8) | 0;
-}
-
-function hashLane(h: number, v: number): number {
-  const next = (h + Math.imul(v, P3)) | 0;
-  return Math.imul((next << 17) | (next >>> 15), P4);
-}
-
-function hashY(h: number, y: number): number {
-  let acc = hashLane(h, y);
-  acc ^= acc >>> 15;
-  acc = Math.imul(acc, P2);
-  acc ^= acc >>> 13;
-  acc = Math.imul(acc, P3);
-  acc ^= acc >>> 16;
-  return acc >>> 0;
-}
-
-function octaveStartH0(seed32: number, octaveIndex: number): number {
-  const octSeed = hashY(hashLane(hashSeed(seed32 | 0), octaveIndex), OCTAVE_TAG) | 0;
-  return hashSeed(octSeed);
-}
-
-// Total octave amplitude norm matching packages/noise/src/fractal.ts bit-for-bit.
-const LOCAL_OCTAVE_NORM = (() => {
-  let norm = 0;
-  let amp = 1;
-  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
-    norm += amp;
-    amp *= LOCAL_GAIN;
-  }
-  return norm;
-})();
-
 const DIR8_COS = [1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.SQRT1_2, 0, Math.SQRT1_2];
 const DIR8_SIN = [0, Math.SQRT1_2, 1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.SQRT1_2];
-
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function fillGradTables(buffer: ArrayBuffer): void {
-  const gx = new Float64Array(buffer, 0, 256);
-  const gy = new Float64Array(buffer, 2048, 256);
-  const gradLen = Math.SQRT2;
-  for (let i = 0; i < 256; i++) {
-    const a = (i * 2 * Math.PI) / 256;
-    gx[i] = dcos(a) * gradLen;
-    gy[i] = dsin(a) * gradLen;
-  }
-}
-
-interface SharedKernelTables {
-  readonly octH0Builder: Int32Array;
-  readonly octH0Fbm: Int32Array;
-  readonly octH0Ridged: Int32Array;
-  readonly provCdf: Float64Array;
-  readonly styleAmp: Float64Array;
-  readonly styleRidge: Float64Array;
-  readonly styleTerrace: Float64Array;
-  lastRingKey: string | null;
-}
-
-function populateRingTables(tables: SharedKernelTables, ctx: RingContext): boolean {
-  const styleCount = ctx.provinceStyles.length;
-  if (
-    styleCount === 0 ||
-    styleCount > MAX_PROVINCE_STYLES ||
-    ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
-    ctx.builderOctaves.gain !== BUILDER_GAIN ||
-    ctx.builderOctaves.firstPeriodY !== 0 ||
-    ctx.localOctaves.octaves !== TERRAIN_OCTAVES ||
-    ctx.localOctaves.gain !== LOCAL_GAIN ||
-    ctx.localOctaves.firstPeriodY !== 0
-  ) {
-    return false;
-  }
-  if (tables.lastRingKey === ctx.ringKey) return true;
-  // Clear before mutating shared linear-memory tables so a mid-loop abort never aliases the old key.
-  tables.lastRingKey = null;
-
-  for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
-    tables.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
-  }
-  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
-    tables.octH0Fbm[i] = octaveStartH0(ctx.fbmSeed, i);
-    tables.octH0Ridged[i] = octaveStartH0(ctx.ridgedSeed, i);
-  }
-  const styles = ctx.provinceStyles;
-  const cdf = ctx.provinceCdf;
-  for (let i = 0; i < styleCount; i++) {
-    const s = styles[i];
-    if (!s) return false;
-    tables.provCdf[i] = cdf[i] as number;
-    tables.styleAmp[i] = s.heightAmplitudeM;
-    tables.styleRidge[i] = s.ridgeWeight;
-    tables.styleTerrace[i] = s.terraceStepM;
-  }
-  tables.lastRingKey = ctx.ringKey;
-  return true;
-}
 
 interface GridKernelExports {
   mem: WebAssembly.Memory;
@@ -155,6 +50,7 @@ interface GridKernelExports {
     octaveEnd: number,
     localNorm: number,
   ): void;
+  scanCurv(nx: number, ny: number, wl: number): void;
 }
 
 interface GridKernelRuntime extends SharedKernelTables {
@@ -168,6 +64,14 @@ interface GridKernelRuntime extends SharedKernelTables {
   readonly rowRimScale: Float64Array;
   readonly rowYL: Float64Array;
   readonly outBaseH: Float64Array;
+  readonly colMask: Uint8Array;
+  readonly outCurv: Float64Array;
+  readonly outCandActive: Uint8Array;
+}
+
+export interface SectorGridScanResult {
+  readonly curv: Float64Array;
+  readonly active: Uint8Array;
 }
 
 interface ProbeKernelExports {
@@ -203,7 +107,13 @@ let cachedProbeModule: WebAssembly.Module | null = null;
 let gridRuntime: GridKernelRuntime | null = null;
 let probeRuntime: ProbeKernelRuntime | null = null;
 let wasmUnavailable = false;
+let forceTsFallbackForTest = false;
 const rowBuilderScratch = { yB: 0, bands: 0 };
+
+/** Test helper to force pure-TS fallback in features WASM runtime without restarting Node. */
+export function setFeaturesWasmDisabledForTest(disabled: boolean): void {
+  forceTsFallbackForTest = disabled;
+}
 
 /** Returns the raw compiled `features-grid-kernel.wasm` bytes (<= 4,096 B). */
 export function getFeaturesGridKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -232,8 +142,8 @@ function compileModule(bytes: Uint8Array<ArrayBuffer>): WebAssembly.Module | nul
 }
 
 function getGridRuntime(): GridKernelRuntime | null {
+  if (wasmUnavailable || forceTsFallbackForTest) return null;
   if (gridRuntime !== null) return gridRuntime;
-  if (wasmUnavailable) return null;
   if (cachedGridModule === null) cachedGridModule = compileModule(getFeaturesGridKernelWasmBytes());
   if (cachedGridModule === null) return null;
   try {
@@ -260,6 +170,9 @@ function getGridRuntime(): GridKernelRuntime | null {
       rowRimScale: new Float64Array(buffer, 10624, MAX_SECTOR_ROWS),
       rowYL: new Float64Array(buffer, 11008, MAX_SECTOR_ROWS),
       outBaseH: new Float64Array(buffer, 16384, MAX_SECTOR_CELLS),
+      colMask: new Uint8Array(buffer, 268288, MAX_SECTOR_COLS),
+      outCurv: new Float64Array(buffer, 65536, MAX_SECTOR_CELLS * 4),
+      outCandActive: new Uint8Array(buffer, 262144, MAX_SECTOR_CELLS),
       lastRingKey: null,
     };
     return gridRuntime;
@@ -270,8 +183,8 @@ function getGridRuntime(): GridKernelRuntime | null {
 }
 
 function getProbeRuntime(): ProbeKernelRuntime | null {
+  if (wasmUnavailable || forceTsFallbackForTest) return null;
   if (probeRuntime !== null) return probeRuntime;
-  if (wasmUnavailable) return null;
   if (cachedProbeModule === null)
     cachedProbeModule = compileModule(getFeaturesProbeKernelWasmBytes());
   if (cachedProbeModule === null) return null;
@@ -312,15 +225,11 @@ function getProbeRuntime(): ProbeKernelRuntime | null {
 }
 
 function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
-  const spec = ctx.spec;
+  const s = ctx.spec;
   if (
-    !Number.isFinite(spec.circumferenceM) ||
-    !(spec.circumferenceM > 0) ||
-    !Number.isFinite(spec.radiusM) ||
-    !(spec.radiusM > 0) ||
-    !Number.isFinite(ctx.halfWidthM) ||
+    !(s.circumferenceM > 0) ||
+    !(s.radiusM > 0) ||
     !(ctx.halfWidthM > 0) ||
-    !Number.isFinite(ctx.tilesAround0) ||
     !(ctx.tilesAround0 > 0)
   ) {
     return false;
@@ -331,10 +240,10 @@ function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
   const sf = rt.scalarF64;
   const si = rt.scalarI32;
   // Detect geometry changes too (same seed across modified circumference/width specs in tests).
-  const specKey = `${ctx.ringKey}|${spec.circumferenceM}|${spec.widthM}|${spec.radiusM}|${ctx.waterLevelM}`;
+  const specKey = `${ctx.ringKey}|${s.circumferenceM}|${s.widthM}|${s.radiusM}|${ctx.waterLevelM}`;
   if (tablesFresh || rt.lastSpecKey !== specKey) {
     rt.lastSpecKey = specKey;
-    sf[0] = spec.circumferenceM;
+    sf[0] = s.circumferenceM;
     sf[1] = ctx.invTilesAround0;
     sf[2] = ctx.halfWidthM;
     sf[3] = ctx.invHalfWidthM;
@@ -346,7 +255,7 @@ function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
     sf[9] = ctx.localPeriodS;
     sf[10] = LOCAL_OCTAVE_NORM;
     sf[11] = ctx.waterLevelM;
-    sf[12] = 0.5 / spec.radiusM;
+    sf[12] = 0.5 / s.radiusM;
     sf[13] = ctx.tilesAround0;
     si[0] = ctx.provincePeriodS | 0;
     si[1] = hashSeed(ctx.provinceSeed | 0);
@@ -361,11 +270,7 @@ export function isFeaturesWasmAvailable(): boolean {
   return getGridRuntime() !== null && getProbeRuntime() !== null;
 }
 
-/**
- * Evaluates all `(nx x ny)` sector coarse lattice base heights via `features-grid-kernel.wasm`,
- * matching `evalBaseHeightNormalised` bit-for-bit. Returns `false` if Wasm is unavailable.
- */
-export function fillSectorBaseHeightsWasm(
+function runGridKernelFill(
   ctx: RingContext,
   xs: Float64Array,
   ys: Float64Array,
@@ -373,7 +278,7 @@ export function fillSectorBaseHeightsWasm(
   ny: number,
   octaveEnd: number,
   outHeights: Float64Array,
-): boolean {
+): GridKernelRuntime | null {
   if (
     !Number.isInteger(nx) ||
     !Number.isInteger(ny) ||
@@ -388,22 +293,14 @@ export function fillSectorBaseHeightsWasm(
     ys.length < ny ||
     outHeights.length < nx * ny
   ) {
-    return false;
+    return null;
   }
   const C = ctx.spec.circumferenceM;
   const tilesAround0 = ctx.tilesAround0;
   const invHalfW = ctx.invHalfWidthM;
-  if (
-    !Number.isFinite(C) ||
-    !(C > 0) ||
-    !Number.isFinite(tilesAround0) ||
-    !(tilesAround0 > 0) ||
-    !Number.isFinite(invHalfW)
-  ) {
-    return false;
-  }
+  if (!(C > 0) || !(tilesAround0 > 0) || !Number.isFinite(invHalfW)) return null;
   const rt = getGridRuntime();
-  if (rt === null || !populateRingTables(rt, ctx)) return false;
+  if (rt === null || !populateRingTables(rt, ctx)) return null;
 
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
@@ -414,7 +311,7 @@ export function fillSectorBaseHeightsWasm(
 
   for (let ix = 0; ix < nx; ix++) {
     const absS = xs[ix] as number;
-    if (!Number.isFinite(absS)) return false;
+    if (!Number.isFinite(absS)) return null;
     const wrapped = absS >= 0 && absS < C ? absS : floorMod(absS, C);
     let ts0 = Math.floor(wrapped * INV_TILE_BASE);
     let s = wrapped - ts0 * TILE_BASE_M;
@@ -424,9 +321,7 @@ export function fillSectorBaseHeightsWasm(
     } else if (s < 0) {
       s = 0;
     }
-    if (ts0 < 0 || ts0 >= tilesAround0) {
-      ts0 = floorMod(ts0, tilesAround0);
-    }
+    if (ts0 < 0 || ts0 >= tilesAround0) ts0 = floorMod(ts0, tilesAround0);
     const tilePosS = ts0 + s * INV_TILE_BASE;
     let sNorm = tilePosS * invTilesAround0;
     if (sNorm >= 1) sNorm = 0;
@@ -448,7 +343,7 @@ export function fillSectorBaseHeightsWasm(
 
   for (let iy = 0; iy < ny; iy++) {
     const u = ys[iy] as number;
-    if (!Number.isFinite(u)) return false;
+    if (!Number.isFinite(u)) return null;
     const uNorm = u * invHalfW;
     rowUNorm[iy] = uNorm;
     evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, uNorm, rowBuilderScratch);
@@ -472,11 +367,53 @@ export function fillSectorBaseHeightsWasm(
       LOCAL_OCTAVE_NORM,
     );
   } catch {
-    return false;
+    return null;
   }
-  const count = nx * ny;
-  outHeights.set(rt.outBaseH.subarray(0, count));
-  return true;
+  outHeights.set(rt.outBaseH.subarray(0, nx * ny));
+  return rt;
+}
+
+/**
+ * Evaluates all `(nx x ny)` sector coarse lattice base heights via `features-grid-kernel.wasm`,
+ * matching `evalBaseHeightNormalised` bit-for-bit. Returns `false` if Wasm is unavailable.
+ */
+export function fillSectorBaseHeightsWasm(
+  ctx: RingContext,
+  xs: Float64Array,
+  ys: Float64Array,
+  nx: number,
+  ny: number,
+  octaveEnd: number,
+  outHeights: Float64Array,
+): boolean {
+  return runGridKernelFill(ctx, xs, ys, nx, ny, octaveEnd, outHeights) !== null;
+}
+
+/**
+ * Evaluates sector lattice heights AND runs the v128 SIMD 8-neighbour curvature/min-max scan in WASM.
+ * Returns view slices (`curv`: `[minNeigh, wallMax, lamMin, lamMax]` per cell, `active`: `u8` mask)
+ * backed by grid kernel linear memory, or `null` if Wasm is unavailable.
+ */
+export function fillAndScanSectorWasm(
+  ctx: RingContext,
+  xs: Float64Array,
+  ys: Float64Array,
+  colMask: Uint8Array,
+  nx: number,
+  ny: number,
+  octaveEnd: number,
+  outHeights: Float64Array,
+): SectorGridScanResult | null {
+  if (colMask.length < nx || !Number.isFinite(ctx.waterLevelM)) return null;
+  const rt = runGridKernelFill(ctx, xs, ys, nx, ny, octaveEnd, outHeights);
+  if (rt === null) return null;
+  try {
+    rt.colMask.set(colMask.subarray(0, nx));
+    rt.exports.scanCurv(nx, ny, ctx.waterLevelM);
+  } catch {
+    return null;
+  }
+  return { curv: rt.outCurv, active: rt.outCandActive };
 }
 
 /**

@@ -16,7 +16,7 @@ import type { CreateSurvivalAudioBridgeOptions, SurvivalAudioBridge } from './au
 
 /** Default HUD & survival poll cadence (2 Hz — calm pacing, tab-hidden pauses time). */
 export const SURVIVAL_POLL_MS = 500;
-/** Collision-free hotkey toggling both survival UI and pack HUD (`?flags=survival`). */
+/** Collision-free shortcut toggling both survival UI and pack HUD (`Alt+Shift+B`, `?flags=survival`). */
 export const SURVIVAL_TOGGLE_KEY = 'KeyB';
 /** Collision-free shortcut opening/closing Check yourself & Camp menu (`Alt+Shift+V`). */
 export const SURVIVAL_CHECK_KEY = 'KeyV';

@@ -14,15 +14,18 @@ import {
   snapToStandableNear,
   snapToStandableNearTs,
 } from './probe.ts';
-import { sectorBoundsFor } from './sector.ts';
+import { isFeatureInOneillOptionBWindow, resolveFeatureOptionBBandPairs } from './profiles.ts';
+import { clearSectorFeatureCacheForTest, sectorBoundsFor, sectorFeatures } from './sector.ts';
 import {
   evalBaseHeightAbsWasm,
   evalStencil8Wasm,
   evalVistaEye17Wasm,
+  fillAndScanSectorWasm,
   fillSectorBaseHeightsWasm,
   getFeaturesGridKernelWasmBytes,
   getFeaturesProbeKernelWasmBytes,
   isFeaturesWasmAvailable,
+  setFeaturesWasmDisabledForTest,
   snapFindBaseCandidateWasm,
 } from './wasm/runtime.ts';
 
@@ -265,5 +268,108 @@ describe('worldgen features WAT/WASM kernels (#1446)', () => {
     const brokenB = { ...ctxB, provinceStyles: [ctxB.provinceStyles[0], undefined] } as never;
     expect(evalBaseHeightAbsWasm(brokenB, 512, 128, 8)).toBeNull();
     expect(evalBaseHeightAbsWasm(ctx, 512, 128, 8)).toBe(baseline);
+  });
+
+  it('matches TS 8-neighbour curvature (minNeigh, wallMax, lamMin, lamMax) and active mask bit-for-bit across presets and Option B (#6096)', () => {
+    const testSpecs = [
+      ...PRESET_NAMES.map((p) => ringSpecFromName(`scan-curv-${p}`, presets[p]).spec),
+      {
+        ...ringSpecFromName('scan-curv-caps', presets.small).spec,
+        ends: 'caps' as const,
+        bands: 6,
+      },
+    ];
+    for (const spec of testSpecs) {
+      const ctx = ringContext(spec);
+      const b = sectorBoundsFor(spec, 0, 0);
+      const nx = 24;
+      const ny = 18;
+      const stepS = (b.sEnd - b.sStart) / nx;
+      const stepU = (b.uEnd - b.uStart) / ny;
+      const rimPad = Math.min(4, ctx.halfWidthM * 0.5);
+      const xs = new Float64Array(nx);
+      const ys = new Float64Array(ny);
+      const colMask = new Uint8Array(nx);
+      const bands = resolveFeatureOptionBBandPairs(spec);
+      for (let ix = 0; ix < nx; ix++) {
+        const ax = b.sStart + (ix + 0.5) * stepS;
+        xs[ix] = ax;
+        colMask[ix] = bands > 0 && isFeatureInOneillOptionBWindow(spec, ax) ? 1 : 0;
+      }
+      for (let iy = 0; iy < ny; iy++) {
+        ys[iy] = clamp(
+          b.uStart + (iy + 0.5) * stepU,
+          -ctx.halfWidthM + rimPad,
+          ctx.halfWidthM - rimPad,
+        );
+      }
+
+      const heights = new Float64Array(nx * ny);
+      const scan = fillAndScanSectorWasm(ctx, xs, ys, colMask, nx, ny, 7, heights);
+      expect(scan).not.toBeNull();
+      if (!scan) continue;
+
+      const wlLow = ctx.waterLevelM - 45;
+      for (let iy = 1; iy < ny - 1; iy++) {
+        const rowOff = iy * nx;
+        for (let ix = 1; ix < nx - 1; ix++) {
+          const idx = rowOff + ix;
+          const h0 = heights[idx] as number;
+          const expectedActive = (colMask[ix] ?? 0) === 0 && h0 > wlLow ? 1 : 0;
+          expect(scan.active[idx]).toBe(expectedActive);
+          if (expectedActive === 0) continue;
+
+          const hE = heights[idx + 1] as number;
+          const hW = heights[idx - 1] as number;
+          const hN = heights[idx + nx] as number;
+          const hS = heights[idx - nx] as number;
+          const hNE = heights[idx + nx + 1] as number;
+          const hNW = heights[idx + nx - 1] as number;
+          const hSE = heights[idx - nx + 1] as number;
+          const hSW = heights[idx - nx - 1] as number;
+          const minNeigh = Math.min(hE, hW, hN, hS, hNE, hNW, hSE, hSW);
+          const wallMax = Math.max(hE, hW, hN, hS, hNE, hNW, hSE, hSW);
+          const kS = hE - 2 * h0 + hW;
+          const kU = hN - 2 * h0 + hS;
+          const kSU = 0.25 * (hNE - hNW - hSE + hSW);
+          const trace = kS + kU;
+          const diff = kS - kU;
+          const disc = Math.sqrt(diff * diff + 4 * kSU * kSU);
+          const cOff = idx << 2;
+          expect(scan.curv[cOff]).toBe(minNeigh);
+          expect(scan.curv[cOff + 1]).toBe(wallMax);
+          expect(scan.curv[cOff + 2]).toBe(0.5 * (trace - disc));
+          expect(scan.curv[cOff + 3]).toBe(0.5 * (trace + disc));
+        }
+      }
+    }
+  });
+
+  it('produces identical sectorFeatures() outputs with WASM scanCurv enabled vs pure-TS fallback (#6096)', () => {
+    const specs = [
+      ringSpecFromName('parity-small-6096', presets.small).spec,
+      ringSpecFromName('parity-great-6096', presets.great).spec,
+      {
+        ...ringSpecFromName('parity-caps-6096', presets.small).spec,
+        ends: 'caps' as const,
+        bands: 6,
+      },
+    ];
+    try {
+      for (const spec of specs) {
+        clearSectorFeatureCacheForTest();
+        setFeaturesWasmDisabledForTest(false);
+        const wasmRes = sectorFeatures(ringContext(spec), 1, 0);
+
+        clearSectorFeatureCacheForTest();
+        setFeaturesWasmDisabledForTest(true);
+        const tsRes = sectorFeatures(ringContext(spec), 1, 0);
+
+        expect(wasmRes).toEqual(tsRes);
+      }
+    } finally {
+      setFeaturesWasmDisabledForTest(false);
+      clearSectorFeatureCacheForTest();
+    }
   });
 });

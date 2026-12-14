@@ -297,6 +297,7 @@ export function mountSurvivalCues(
     ) as HTMLButtonElement;
     alwaysMetersBtn.addEventListener('click', () => {
       setAlwaysMeters(!alwaysMeters);
+      emitAction('toggle-always-meters');
     });
 
     closeCheckBtn = h(
@@ -375,6 +376,9 @@ export function mountSurvivalCues(
     }
     buildDom();
     root.hidden = false;
+    if (typeof detail.alwaysMeters === 'boolean' && detail.alwaysMeters !== alwaysMeters) {
+      setAlwaysMeters(detail.alwaysMeters);
+    }
 
     const nextCues = resolveNormalizedCues(detail);
     let newestCue: SurvivalCueEntry | null = null;

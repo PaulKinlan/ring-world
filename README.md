@@ -350,7 +350,7 @@ The **On** / **Off** links open `arcward.app` with that flag forced on or off.
 | `sun-pillars` | off | [On](https://arcward.app/?flags=sun-pillars) · [Off](https://arcward.app/?flags=no-sun-pillars) | Ice-Crystal Vertical Sun Pillars, Circumzenithal Arc & Aviation Subsun (render pass) | render |
 | `sun-shafts` | off | [On](https://arcward.app/?flags=sun-shafts) · [Off](https://arcward.app/?flags=no-sun-shafts) | Dawn/Dusk crepuscular valley sun-shafts (render pass) | render |
 | `surfaces` | **on** | [On](https://arcward.app/?flags=surfaces) · [Off](https://arcward.app/?flags=no-surfaces) | PBR terrain surface materials (the hybrid surface material library in the terrain pass) (render pass) | render |
-| `survival` | off | [On](https://arcward.app/?flags=survival) · [Off](https://arcward.app/?flags=no-survival) | Opt-in survival vitals, thermal/hypoxia hazards, shelter respawn, and pack HUD (KeyB) | page + render |
+| `survival` | off | [On](https://arcward.app/?flags=survival) · [Off](https://arcward.app/?flags=no-survival) | Opt-in survival vitals, thermal/hypoxia hazards, shelter respawn, and pack HUD (Alt+Shift+B) | page + render |
 | `system-space` | off | [On](https://arcward.app/?flags=system-space) · [Off](https://arcward.app/?flags=no-system-space) | Rim-wall launch ports, whole-ring reveal orbital view, and Universe Star Chart (Shift+U) | page + render |
 | `taa` | **on** | [On](https://arcward.app/?flags=taa) · [Off](https://arcward.app/?flags=no-taa) | The temporal resolve (render pass) | render |
 | `tangent-halo` | off | [On](https://arcward.app/?flags=tangent-halo) · [Off](https://arcward.app/?flags=no-tangent-halo) | Solar Upper Tangent Arc & Circumscribed Ice Halo (render pass) | render |
