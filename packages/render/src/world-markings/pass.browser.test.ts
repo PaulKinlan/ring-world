@@ -2,13 +2,23 @@
 // tests M1 depth-gradient fallback + M1.5 octahedral normalRoughness projection on flat rock,
 // angled/grazing rejection, dark cave spore-ink glow vs matte ochre, weathering erosion, and
 // camera-inside-OBB rendering.
-import { FRAME_UNIFORMS_BYTES, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_BYTES,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  PASS_ORDER,
+  type RenderPass,
+  type RingSpec,
+  type ViewState,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AmbientResources } from '../ambient/resources.ts';
 import { createGpu, type Gpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
@@ -16,6 +26,7 @@ import { octEncode } from '../wgsl/octahedral.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
 import {
   createWorldMarkingsPass,
+  flag,
   WORLD_MARKINGS_SHADER_F16_WGSL,
   WORLD_MARKINGS_SHADER_WGSL,
 } from './pass.ts';
@@ -832,5 +843,135 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     pass.destroy();
     frameUniforms.destroy();
     wallParamsBuf.destroy();
+  });
+
+  it('coalesces into an open read-only-depth ctx.sharedColorPass host with zero WebGPU validation errors (#6150)', async () => {
+    if (!gpu) return;
+    const ring = makeRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 2, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 10 }, true);
+
+    const wallClearPass: RenderPass = (() => {
+      let pipeline: GPURenderPipeline | null = null;
+      let layout: GPUBindGroupLayout | null = null;
+      let bg: GPUBindGroup | null = null;
+      let boundUniforms: GPUBuffer | null = null;
+      return {
+        name: 'wall-clear',
+        order: PASS_ORDER.terrain,
+        async init(d: GPUDevice) {
+          layout = d.createBindGroupLayout({
+            entries: [{ binding: 0, visibility: 0x1, buffer: { type: 'uniform' } }],
+          });
+          const pl = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+          const mod = d.createShaderModule({
+            code: /* wgsl */ `
+              ${FRAME_UNIFORMS_WGSL}
+              @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+              @vertex fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+                var uv = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0))[vid];
+                return frame.viewProj * vec4<f32>(12.0, uv.x * 16.0, 2.0 + uv.y * 16.0, 1.0);
+              }
+              @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(0.2, 0.2, 0.22, 1.0); }
+            `,
+          });
+          pipeline = d.createRenderPipeline({
+            layout: pl,
+            vertex: { module: mod, entryPoint: 'vs' },
+            fragment: { module: mod, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+            primitive: { topology: 'triangle-strip', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: true,
+              depthCompare: 'greater-equal',
+            },
+          });
+        },
+        setRing() {},
+        encode(ctx: FrameContext) {
+          if (!pipeline || !layout) return;
+          if (!bg || boundUniforms !== ctx.frameUniforms) {
+            bg = ctx.device.createBindGroup({
+              layout,
+              entries: [{ binding: 0, resource: { buffer: ctx.frameUniforms } }],
+            });
+            boundUniforms = ctx.frameUniforms;
+          }
+          const rp = ctx.encoder.beginRenderPass({
+            colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            depthStencilAttachment: {
+              view: ctx.depthView,
+              depthLoadOp: 'load',
+              depthStoreOp: 'store',
+            },
+          });
+          rp.setPipeline(pipeline);
+          rp.setBindGroup(0, bg);
+          rp.draw(4);
+          rp.end();
+        },
+        destroy() {
+          pipeline = null;
+          layout = null;
+          bg = null;
+        },
+      };
+    })();
+
+    const roHostPass: RenderPass = {
+      name: 'ro-host',
+      order: PASS_ORDER.groundcover,
+      async init() {},
+      setRing() {},
+      encode(ctx: FrameContext) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    };
+
+    const pass = createWorldMarkingsPass();
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'wall-clear', module: { default: () => wallClearPass } },
+        { id: 'ro-host', module: { default: () => roHostPass } },
+        { id: 'world-markings', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+
+    try {
+      r.setRing(ring);
+      await r.start();
+      const dev = r.device as GPUDevice;
+      dev.pushErrorScope('validation');
+      pass.setMarkings([
+        {
+          id: 'coalesced-mark',
+          pos: { ts0: 0, s: 12.0, u: 0, h: 2.0 },
+          normal: [-1, 0, 0],
+          tangent: [0, 1, 0],
+          radiusM: 0.7,
+          stampId: 'handprint',
+          pigment: 'ochre',
+          weathering: 0.05,
+        },
+      ]);
+      await captureFrame(r);
+      expect(await dev.popErrorScope()).toBeNull();
+      expect(pass.lastVisibleCount).toBe(1);
+      expect(pass.lastDrawCalls).toBe(1);
+      expect(pass.lastCoalesced).toBe(true);
+      expect(r.stats.coalescedGpuPasses?.['ro-host']).toContain('world-markings');
+    } finally {
+      r.destroy();
+    }
   });
 });

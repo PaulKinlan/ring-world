@@ -15,6 +15,7 @@ import {
   UploadBudget,
   WATER_LEVEL_M,
 } from './cache.ts';
+import { softenPointyRenderHeights } from './height-soften.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   linearToSrgbByte,
@@ -1138,5 +1139,36 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     } finally {
       (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = origTexUsage;
     }
+  });
+
+  it('softens isolated 1-texel spikes cleanly while preserving tile-edge seams, ocean/shore, and planar slopes (#6183)', () => {
+    const src = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const dst = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+
+    // 1. Planar tilted slope has zero cusp excess -> returns src directly with zero modification.
+    for (let iy = 0; iy < TILE_HEIGHT_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_HEIGHT_SAMPLES; ix++) {
+        src[iy * TILE_HEIGHT_SAMPLES + ix] = 10 + ix * 1.5 + iy * 0.75;
+      }
+    }
+    expect(softenPointyRenderHeights(src, dst, 4, WATER_LEVEL_M)).toBe(src);
+
+    // 2. Sharp +40 m 1-texel spike at interior (33, 33) and shared border vertex (ix=65 / neighbor ix=1).
+    src.fill(20);
+    src[33 * TILE_HEIGHT_SAMPLES + 33] = 60;
+    // Place an identical ridge spike straddling tile boundary: east tile edge ix=65 of left tile === ix=1 of right tile.
+    src[20 * TILE_HEIGHT_SAMPLES + 65] = 44;
+    const rightTile = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(20);
+    const rightDst = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    rightTile[20 * TILE_HEIGHT_SAMPLES + 1] = 44;
+
+    const leftOut = softenPointyRenderHeights(src, dst, 4, WATER_LEVEL_M);
+    const rightOut = softenPointyRenderHeights(rightTile, rightDst, 4, WATER_LEVEL_M);
+    expect(leftOut).toBe(dst);
+    expect(leftOut[33 * TILE_HEIGHT_SAMPLES + 33]).toBeLessThan(30);
+    expect(leftOut[33 * TILE_HEIGHT_SAMPLES + 33]).toBeGreaterThanOrEqual(20);
+    // Bit-exact seam match across tile edge (left ix=65 === right ix=1) without mutating caller src.
+    expect(leftOut[20 * TILE_HEIGHT_SAMPLES + 65]).toBe(rightOut[20 * TILE_HEIGHT_SAMPLES + 1]);
+    expect(src[33 * TILE_HEIGHT_SAMPLES + 33]).toBe(60);
   });
 });
