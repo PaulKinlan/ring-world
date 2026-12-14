@@ -110,6 +110,59 @@ times. What is never sent or stored:
   - A removed cairn degrades a second trace, and a moderator rollback removes it.
 - **`src/lib/rate-limit-coverage.test.ts`:** publish, removal and report each consult both bindings, and a denial stores nothing.
 
-## Web side
+## Web side (`apps/web/src/shared-world/traces/`, flag `?flags=shared-traces`)
 
-The web side is the helper's work; see the section added below once it is merged.
+Built by the helper `traces-web` and reviewed and merged by me.
+
+- **The flag.** `apps/web/src/flags/shared-traces.ts` is experimental, with `ownerIssue: 5986`
+  and a Flag Hub listing. Its code loads by dynamic `import()` only on shared `/w/` worlds, so
+  `/r/` private worlds load nothing and make zero requests. Default pages pay nothing.
+- **`model.ts`:**
+  - contract types and a strict sanitiser for server JSON;
+  - client-side bounds that mirror the server;
+  - a draft builder from the player's own cairns (the signal-cairns panel's local-authored
+    cairns);
+  - `previewTrace`, which shows exactly what others will see: the world, the destination kind,
+    the marker count, the length, and the 30-day lifetime.
+
+  Nothing else is sent: no movement history, notes or bookmarks.
+- **`client.ts`:**
+  - publishes with an idempotent `traceId`;
+  - keeps a bounded `localStorage` outbox (at most 4 entries) for retry after disconnection;
+  - tracks states accurately: `pending`, `saved`, or `failed` (a 4xx response is never retried
+    and never shown as shared, while 429 and 5xx stay pending);
+  - reads region snapshots and replaces the cache with each one;
+  - handles removal, and reports that hide the trace locally at once.
+- **`follow.ts`:** a pure state machine, `discovered → inspecting → following(i) → objective →
+  complete`, plus `dismissed` (stored per ring, capped) and `ended`.
+  - Arrival counts within 25 m.
+  - Missing markers are skipped.
+  - A trace removed while being followed ends cleanly, with no dead end.
+- **`cue.ts`, `panel.ts`, `author.ts`, `style.ts`:**
+  - A subtle, dismissible cue appears near a trace's first live marker ("Someone left a trace
+    here · left 3 h ago"), with no presence wording and no map clutter.
+  - The inspect, follow and report panel and the author's preview → confirm → publish and remove
+    flow use accessible buttons, Escape, keyboard use, ≥ 44 px coarse targets, forced-colors and
+    reduced-motion support, Clean View, and zero `innerHTML`.
+- **`boot.ts`:** polls every 45 s, on region change and when the device comes back online. It
+  covers the standing region, its border neighbours, and the region of the trace being followed
+  (1 to 4 regions).
+- **Tests (35 new, node):**
+  - model 7, client 12, follow 9, flag 3;
+  - **two-profile 4**, against an in-memory collector that implements the same contract
+    (`fixtures/fake-collector.ts`). A publishes and goes offline (1 request in total), and a
+    fresh B discovers, follows and completes the trace.
+  - interrupted publish, then reload, then retry, then saved; a 4xx stays failed;
+  - removal and hide while B is offline are purged on reconnect;
+  - markers hidden by moderation are skipped;
+  - ring and `/r/` isolation.
+
+## Acceptance status
+
+| Item | Status |
+| --- | --- |
+| Two-profile test against the local collector | Done in the live `workerd` + D1 test (A publishes and goes away; a fresh B with no cookie discovers the trace with everything needed to follow it). The web follow flow is tested against a contract-equivalent fake collector. The browser-level two-profile run (two real browser profiles) needs a `[chromium-slot]` turn. |
+| Ring and private isolation; interrupted publish and retry; removal while B is offline; hidden markers after reconnect; a failed publish never appears as shared | Done (collector and web tests). |
+| Accessible navigation, opt-out, clean default view | The panel and cue meet the accessibility rules. The feature is opt-in and off by default. Visual checks need a browser turn. |
+| Record size, request count, query bounds, dense sector | See "Bounds and cost". |
+| Data-flow summary and moderation walkthrough | See above. Admin-queue gap filed as #6059. |
