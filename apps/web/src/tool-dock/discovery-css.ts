@@ -93,10 +93,21 @@ summary.aw-tooldock-discovery-summary:focus-visible {
 .aw-tooldock-clue-btn:focus-visible { outline: 2px solid #9be6ff; outline-offset: 2px; }
 .${FIRST_LIGHT_NEXT_HOST_CLASS} {
   position: fixed;
-  top: 64px;
+  --aw-fl-base: 64px;
+  --aw-fl-o: 0px;
+  --aw-fl-f: 0px;
+  --aw-fl-s: 0px;
+  --aw-fl-l: 0px;
+  --aw-fl-cg: 0px;
+  --aw-fl-opt: 0px;
+  --aw-fl-atlas: 0px;
+  top: calc(
+    var(--aw-fl-base) + var(--aw-fl-o) + var(--aw-fl-f) + var(--aw-fl-s) + var(--aw-fl-l) +
+      var(--aw-fl-cg) + var(--aw-fl-opt) + var(--aw-fl-atlas)
+  );
   left: 50%;
   transform: translateX(-50%);
-  z-index: var(--aw-z-hud-pill, 15);
+  z-index: var(--aw-z-hud-popover, 50);
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -113,7 +124,18 @@ summary.aw-tooldock-discovery-summary:focus-visible {
   pointer-events: auto;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
 }
-body:has(.aw-oneill-pill:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { top: 108px; }
+body:has(.aw-oneill-pill:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-o: 44px; }
+body:has(.aw-first-light:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-f: 44px; }
+body:has(.aw-sg-wrap:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-s: 44px; }
+body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-l: 44px; }
+body:has(.aw-atlas-trigger:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-atlas: 52px; }
+@media (max-width: 980px) {
+  body:has(.aw-opt-trigger:not([hidden]):not(#arcward-ui *)) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-opt: 70px; }
+}
+@media (max-width: 720px) {
+  body:has(.aw-cg-trigger:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-cg: 52px; }
+  body:has(.aw-cg-trigger:not([hidden])):has(.aw-opt-trigger:not([hidden]):not(#arcward-ui *)) .${FIRST_LIGHT_NEXT_HOST_CLASS} { --aw-fl-opt: 58px; }
+}
 .${FIRST_LIGHT_NEXT_HOST_CLASS}[hidden],
 html.aw-clean .${FIRST_LIGHT_NEXT_HOST_CLASS},
 body.aw-clean .${FIRST_LIGHT_NEXT_HOST_CLASS},
@@ -148,10 +170,10 @@ body:has(.aw-ui.aw-clean) .${FIRST_LIGHT_NEXT_HOST_CLASS} {
   cursor: pointer;
 }
 .aw-fl-next-close:focus-visible { outline: 2px solid #9be6ff; outline-offset: 2px; }
-@media (pointer: coarse) {
+@media (max-width: 640px), (pointer: coarse) {
   summary.aw-tooldock-discovery-summary,
   .aw-tooldock-clue-btn { min-height: 44px; }
-  .aw-fl-next-btn, .aw-fl-next-close { min-height: 36px; min-width: 36px; }
+  .aw-fl-next-btn, .aw-fl-next-close { min-height: 44px; min-width: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .${FIRST_LIGHT_NEXT_HOST_CLASS},

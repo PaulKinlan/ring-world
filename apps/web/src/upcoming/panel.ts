@@ -15,7 +15,11 @@ const CSS = `
 .aw-upcoming[data-view=calendar]{width:min(420px,100%);max-height:min(58dvh,500px)}
 .aw-upcoming.aw-upcoming-floating{position:fixed;top:12px;right:12px;z-index:var(--aw-z-hud-pill, 15);
   width:min(320px,calc(100dvw - 24px));max-height:calc(100dvh - 24px);overflow-y:auto}
+.aw-upcoming.aw-upcoming-floating[open],.aw-upcoming.aw-upcoming-floating:has(> details[open]){z-index:var(--aw-z-hud-popover, 50)}
 .aw-upcoming.aw-upcoming-floating[data-view=calendar]{width:min(420px,calc(100dvw - 24px))}
+@media (max-width:640px),(pointer:coarse){
+  .aw-upcoming.aw-upcoming button,.aw-upcoming.aw-upcoming summary{min-height:44px;padding:6px 12px}
+}
 .aw-upcoming summary{cursor:pointer;min-height:28px;display:flex;align-items:center;font-weight:600}
 .aw-upcoming button{min-height:30px;padding:4px 10px;font:inherit;color:inherit;cursor:pointer;
   background:rgb(30 41 59 / .88);border:1px solid rgb(148 163 184 / .42);border-radius:7px}
