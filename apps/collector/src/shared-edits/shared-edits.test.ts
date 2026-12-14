@@ -28,7 +28,7 @@ const migrationSql = readFileSync(
 
 const SMALL_CIRC_M = 262_144;
 
-function createSqliteD1(): { db: D1Database; close: () => void } {
+function createSqliteD1(onQuery?: (sql: string) => void): { db: D1Database; close: () => void } {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
 
@@ -38,10 +38,12 @@ function createSqliteD1(): { db: D1Database; close: () => void } {
         return wrap(sql, next);
       },
       async first<T = unknown>() {
+        onQuery?.(sql);
         const row = sqlite.prepare(sql).get(...(params as never[])) as T | undefined;
         return row ?? null;
       },
       async all<T = unknown>() {
+        onQuery?.(sql);
         const results = sqlite.prepare(sql).all(...(params as never[])) as T[];
         return {
           results,
@@ -58,6 +60,7 @@ function createSqliteD1(): { db: D1Database; close: () => void } {
         };
       },
       async run() {
+        onQuery?.(sql);
         const info = sqlite.prepare(sql).run(...(params as never[]));
         return {
           results: [],
@@ -463,7 +466,13 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
   });
 
   it('compacts only every +threshold uncompacted delta ops and guards monotonic snapshot up_to_seq (#4762)', async () => {
-    const { db, close } = createSqliteD1();
+    const queries: string[] = [];
+    const { db, close } = createSqliteD1((sql) => queries.push(sql));
+    const expectOneReadAfterInsert = () => {
+      const insert = queries.findLastIndex((sql) => sql.startsWith('INSERT INTO shared_edit_ops'));
+      expect(insert).toBeGreaterThanOrEqual(0);
+      expect(queries.slice(insert + 1)).toHaveLength(1);
+    };
     try {
       const pos = { ts0: 6, s: 12, u: 180, h: 12 };
       const submitDig = (i: number) =>
@@ -486,6 +495,7 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       const r1 = await submitDig(1);
       const r2 = await submitDig(2);
       const r3 = await submitDig(3);
+      expectOneReadAfterInsert();
       expect(r1.ok && !r1.needsCompaction).toBe(true);
       expect(r2.ok && !r2.needsCompaction).toBe(true);
       expect(r3.ok && r3.needsCompaction).toBe(true);
@@ -499,6 +509,15 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       // Ops 4 & 5 stay below delta threshold (1, 2 <= 2) so needsCompaction stays false despite chunkOpCount > 2!
       const r4 = await submitDig(4);
       const r5 = await submitDig(5);
+      expectOneReadAfterInsert();
+      queries.length = 0;
+      expect(await submitDig(3)).toMatchObject({
+        duplicate: true,
+        seq: r3.seq,
+        chunkOpCount: 5,
+        needsCompaction: false,
+      });
+      expect(queries).toHaveLength(2); // Dedup lookup + compaction state.
       expect(r4.ok && r4.chunkOpCount === 4 && !r4.needsCompaction).toBe(true);
       expect(r5.ok && r5.chunkOpCount === 5 && !r5.needsCompaction).toBe(true);
 
@@ -536,6 +555,11 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       expect(afterStale.snapshot?.upToSeq).toBe(r6.seq);
       expect(afterStale.snapshot?.snapshotHash).toBe(snap6?.snapshotHash);
       expect(afterStale.ops.map((o) => o.entityId)).toEqual(['delta-dig-7']);
+
+      // A hidden delta must not count toward either total, even with a gap in seq.
+      await db.prepare("UPDATE shared_edit_ops SET hidden = 1 WHERE entity_id = 'delta-dig-7'").run();
+      await submitDig(8);
+      expect(await submitDig(9)).toMatchObject({ chunkOpCount: 8, needsCompaction: false });
 
       // Verify compactChunkSnapshot() itself preserves a higher concurrent up_to_seq and returns the winning row
       await db
