@@ -7,6 +7,7 @@
 import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
+import { isSharedRoutePath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   type AgentExplorerEngine,
@@ -114,8 +115,7 @@ export interface AttachAgentExplorerOptions {
 }
 
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 function safeCall(fn: (() => void) | null | undefined): void {

@@ -1,6 +1,6 @@
 // Pure deterministic Scenic Waypoint Scanner, Swoop-Warp Animator & Bookmark Store
 // for `?flags=fast-travel` (#331, #2219). Zero DOM or worker side effects.
-import { formatAddress, parseAddress } from '@arcward/address';
+import { parseAddress } from '@arcward/address';
 import {
   absS,
   deltaPosS,
@@ -13,6 +13,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
+import { addressPath, isSharedRoutePath, stripBase } from '../base-path.ts';
 import { lineageEntry } from '../shared/generator-lineage.ts';
 import { placeFromAddress, sectorOf } from '../world.ts';
 
@@ -1093,7 +1094,7 @@ export function buildBookmarkShareUrl(
   specOrCircumference: RingSpec | number,
   options?: BookmarkShareUrlOptions,
 ): string {
-  const shared = pathname.startsWith('/w/');
+  const shared = isSharedRoutePath(pathname);
   const safeRing = ringName.replace(/[^a-zA-Z0-9_-]/g, '') || 'amber-hollow';
   const spec: RingSpec =
     typeof specOrCircumference === 'number'
@@ -1147,7 +1148,7 @@ export function buildBookmarkShareUrl(
     addr.gen = options.gen;
   }
 
-  return formatAddress(addr);
+  return addressPath(addr);
 }
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -2154,15 +2155,16 @@ export function parseFastTravelImport(
     } catch {
       return { ok: false, error: 'Could not parse pasted URL. Check syntax and try again.' };
     }
-  } else if (input.startsWith('/r/') || input.startsWith('/w/')) {
+  } else if (stripBase(input).startsWith('/r/') || stripBase(input).startsWith('/w/')) {
     const qIdx = input.indexOf('?');
-    pathnamePart = qIdx >= 0 ? input.slice(0, qIdx) : input;
+    pathnamePart = stripBase(qIdx >= 0 ? input.slice(0, qIdx) : input);
     searchPart = qIdx >= 0 ? input.slice(qIdx) : '';
   } else if (input.startsWith('?') || (input.includes('=') && input.includes('&'))) {
     searchPart = input.startsWith('?') ? input : `?${input}`;
   }
 
   // 1a. Canonical Arcward `/r/<ring>/<sector>/<x>,<y>` or `/w/...` share link
+  pathnamePart = stripBase(pathnamePart);
   if (pathnamePart.startsWith('/r/') || pathnamePart.startsWith('/w/')) {
     try {
       const addr = parseAddress(`${pathnamePart}${searchPart}`);
