@@ -2,10 +2,10 @@
 // - Enforces strict `/r/` zero-network silence (only syncs on `/w/<ring>` shared worlds)
 // - Bridges `SHARED_EDITS_OP_EVENT` (`arcward:shared-edits-op`) into `SharedEditsClient`
 // - Dispatches `SHARED_EDITS_STATUS_EVENT` & `SHARED_EDITS_DELTA_EVENT`
-// - Mounts a compact, zero-`innerHTML`, `#5106`-compliant Shared World Edits pill + drawer
-//   toggled via collision-free `Alt+Shift+X` (`Escape` closes, hidden under `.aw-clean`)
+// - Mounts the zero-`innerHTML` (#5106) edits pill + drawer on `Alt+Shift+X` (hidden in `.aw-clean`)
 import type { App } from '../app.ts';
 import { localizeShortcutLabel } from '../keyboard-guards.ts';
+import { sharedWorldRing } from '../shared-world/ring-spec-header.ts';
 import {
   createSharedEditsClient,
   type SharedEditsClient,
@@ -516,10 +516,7 @@ export interface AttachSharedEditsOptions {
   readonly mountTrigger?: boolean;
 }
 
-/**
- * Attaches the Phase-3 Shared World Edits client & compact WCAG HUD to `app`.
- * Strictly performs ZERO network calls on `/r/<ring>` untouched worlds.
- */
+/** Attaches the shared edits client and HUD to `app`; no network at all on `/r/` worlds. */
 export function attachSharedEdits(
   app: App,
   opts: AttachSharedEditsOptions = {},
@@ -708,9 +705,11 @@ export function attachSharedEdits(
     }
   };
 
+  const initialRing = sharedWorldRing(app?.spec);
   const client = createSharedEditsClient({
     origin: safeOpts.origin,
-    ringKey: app?.spec?.name ?? '',
+    ringKey: initialRing?.ringKey ?? '',
+    ringSpecHeader: initialRing?.specHeader, // one key per shared world (#5901)
     circumferenceM: app?.spec?.circumferenceM ?? 262_144,
     ends: app?.spec?.ends,
     bands: app?.spec?.bands,
@@ -772,6 +771,7 @@ export function attachSharedEdits(
       authorFilter: activeFilter,
       categoryFilter: activeCategory,
       query: searchQuery,
+      ringName: app?.spec?.name,
     });
 
   const copySummary = async (): Promise<boolean> => {
@@ -1085,8 +1085,7 @@ export function attachSharedEdits(
     keyEv.preventDefault?.();
     toggleOpen();
   };
-  // Use capture phase so Escape closes the drawer before input capture calls preventDefault(),
-  // while respecting modals (native & ARIA), IME, editable targets, modifiers, and Clean View.
+  // Capture phase: Escape closes the drawer before input capture calls preventDefault().
   const onOpenSharedEdits = (ev: Event): void => {
     if (stopped) return;
     ev.preventDefault?.();
@@ -1114,7 +1113,6 @@ export function attachSharedEdits(
     if (!parsed) return;
     const prevHandoffs = lastHandoffCount;
     const prevRollbacks = lastSyncRollbackCount;
-    // Queue evictions increment both `evictedCount` and `rejectedCount` on the shared-world client.
     const nextRollbacks = Math.max(parsed.rejectedCount, parsed.evictedCount);
     syncFeedback = parsed;
     lastHandoffCount = parsed.handoffCount;
@@ -1159,11 +1157,13 @@ export function attachSharedEdits(
       syncNoticeText = null;
       lastHandoffCount = 0;
       lastSyncRollbackCount = 0;
+      const nextRing = sharedWorldRing(next.spec);
       client.setRing(
-        next.spec?.name ?? '',
+        nextRing?.ringKey ?? '',
         next.spec?.circumferenceM ?? 262_144,
         isSharedWorldPathname(nextPath),
         { ends: next.spec?.ends, bands: next.spec?.bands, generator: next.spec?.generator },
+        nextRing?.specHeader,
       );
       renderSyncFeedback();
       if (noticeEl && !client.status().lastNotice) {

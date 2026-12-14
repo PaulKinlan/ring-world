@@ -54,7 +54,11 @@ function makeMockActivityDb(opts: {
         const isEdit = sql.includes('FROM shared_edit_ops');
         let rows = [...(isEdit ? sharedEdits : worldOps)];
         let idx = 0;
-        if (sql.includes('ring_key = ?')) {
+        if (sql.includes('ring_key IN (')) {
+          const rkA = String(binds[idx++]);
+          const rkB = String(binds[idx++]);
+          rows = rows.filter((r) => r.ring_key === rkA || r.ring_key === rkB);
+        } else if (sql.includes('ring_key = ?')) {
           const rk = String(binds[idx++]);
           rows = rows.filter((r) => r.ring_key === rk);
         }

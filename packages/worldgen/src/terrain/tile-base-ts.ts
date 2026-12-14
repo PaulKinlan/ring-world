@@ -140,7 +140,7 @@ const bufRidgeW = new Float64Array(GRID_COUNT);
 const bufTerraced = new Uint8Array(GRID_COUNT);
 const rowBuilderScratch = { yB: 0, bands: 0 };
 
-let cachedCtx: RingContext | null = null;
+let cachedCtxRef: WeakRef<RingContext> | null = null;
 let cachedStyleCount = 0;
 
 function accumOctavesTs(
@@ -349,8 +349,8 @@ export function fillTileBaseHeightsTs(
   ) {
     return null;
   }
-  if (cachedCtx !== ctx) {
-    cachedCtx = null;
+  if (cachedCtxRef?.deref() !== ctx) {
+    cachedCtxRef = null;
     cachedStyleCount = validateAndWriteRingTables(
       ctx,
       octH0Builder,
@@ -362,7 +362,7 @@ export function fillTileBaseHeightsTs(
       styleTerrace,
     );
     if (cachedStyleCount === 0) return null;
-    cachedCtx = ctx;
+    cachedCtxRef = new WeakRef(ctx);
   }
 
   const invTilesAround0 = ctx.invTilesAround0;

@@ -1,8 +1,8 @@
 # 2026-12-11. How the sky passes draw a cylinder's light sources
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Decided by: proposed by Claude (Opus 5.5) for the fork owner; Paul to accept
+- Decided by: Paul (card in thread "Finish O'Neill cylinder worlds", 2026-12-14 00:18 UTC: "Accept all four"); proposed by Claude
 
 ## Context
 

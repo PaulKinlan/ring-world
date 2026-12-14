@@ -75,7 +75,7 @@ interface BaseKernelRuntime {
   readonly ctxI32: Int32Array;
   readonly outGrid: Float64Array;
   lastRingKey: string;
-  lastCtxRef: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
 }
 
 export interface VolumeKernelExports {
@@ -190,7 +190,7 @@ export function setForceVolumeTsFallback(enabled: boolean): void {
 function bindBaseViews(
   exports: BaseKernelExports,
   lastRingKey = '',
-  lastCtxRef: RingContext | null = null,
+  lastCtxRef: WeakRef<RingContext> | null = null,
 ): BaseKernelRuntime {
   const { buffer } = exports.mem;
   return {
@@ -285,7 +285,7 @@ export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
 
 function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
   if (!ctx?.provinceStyles || !ctx.provinceCdf || !ctx.builderOctaves) return false;
-  if (rt.lastCtxRef === ctx && rt.lastRingKey === ctx.ringKey) return true;
+  if (rt.lastCtxRef?.deref() === ctx && rt.lastRingKey === ctx.ringKey) return true;
   const styleCount = ctx.provinceStyles.length;
   if (styleCount <= 0 || styleCount > MAX_PROVINCE_STYLES || ctx.provinceCdf.length < styleCount) {
     return false;
@@ -344,7 +344,7 @@ function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
     return false;
   }
   rt.lastRingKey = ctx.ringKey;
-  rt.lastCtxRef = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 
@@ -436,7 +436,7 @@ export function evalBaseHeightWasm(
   let rt = baseRt;
   if (
     rt === null ||
-    rt.lastCtxRef !== ctx ||
+    rt.lastCtxRef?.deref() !== ctx ||
     rt.lastRingKey !== ctx.ringKey ||
     rt.ctxF64.buffer !== rt.exports.mem.buffer
   ) {

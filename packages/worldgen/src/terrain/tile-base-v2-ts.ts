@@ -51,7 +51,7 @@ const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
 
 // Ring & coordinate scratch (71-wide).
-let cachedCtx: RingContext | null = null;
+let cachedCtxRef: WeakRef<RingContext> | null = null;
 let cachedStyleCount = 0;
 const octH0Builder = new Int32Array(4);
 const octH0Fbm = new Int32Array(16);
@@ -272,8 +272,8 @@ export function fillTileBaseHeightsV2Ts(
   ) {
     return null;
   }
-  if (cachedCtx !== ctx) {
-    cachedCtx = null;
+  if (cachedCtxRef?.deref() !== ctx) {
+    cachedCtxRef = null;
     cachedStyleCount = validateAndWriteRingTables(
       ctx,
       octH0Builder,
@@ -285,7 +285,7 @@ export function fillTileBaseHeightsV2Ts(
       styleTerrace,
     );
     if (cachedStyleCount === 0) return null;
-    cachedCtx = ctx;
+    cachedCtxRef = new WeakRef(ctx);
   }
 
   if (
