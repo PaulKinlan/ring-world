@@ -41,6 +41,8 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
+import { isSharedEditsBridgeActive } from '../shared-edits/player-tools.ts';
+import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from '../skeleton/bare-launcher-flags.ts';
 import { buildToolBrushOpForHit, extractDirtyChunkSyncBatch, resolveDigAimHit } from './aim.ts';
@@ -63,6 +65,11 @@ import {
   type DiggingDensityChunkPayload,
   type DiggingRenderSender,
 } from './render-bridge.ts';
+import {
+  DiggingSharedSync,
+  formatDigOutcomeMessage,
+  type PendingLocalDigMeta,
+} from './shared-sync.ts';
 import { createDiggingSimSender, type DiggingSimSender } from './sim-bridge.ts';
 
 export {
@@ -567,6 +574,8 @@ export interface AttachDiggingOptions extends DiggingStoreOptions {
   readonly onRenderSync?: (batch: DiggingRenderSyncBatch) => void;
   /** Test observer invoked when ARIA live feedback changes. */
   readonly onStatusMessage?: (message: string) => void;
+  readonly pathname?: string;
+  readonly sharedMode?: boolean;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -587,49 +596,15 @@ function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: u
   }
 }
 
-function formatOutcomeMessage(kind: DigBrushKind, outcome: ApplyDigOutcome): string {
-  if (outcome.applied) {
-    const verb =
-      kind === 'dig'
-        ? 'Excavated'
-        : kind === 'fill'
-          ? 'Filled'
-          : kind === 'flatten'
-            ? 'Flattened'
-            : 'Smoothed';
-    const chunkCount = outcome.dirtyChunks.length;
-    const base = `${verb} ${chunkCount} ${chunkCount === 1 ? 'chunk' : 'chunks'}`;
-    return outcome.result?.hitFoundation
-      ? `${base} (reached unbreakable ring foundation).`
-      : `${base}.`;
-  }
-  switch (outcome.reason) {
-    case 'no-hit':
-      return 'No terrain within 16 m reach.';
-    case 'out-of-reach':
-      return 'Target is out of 16 m reach.';
-    case 'cadence':
-      return 'Brush cooling down.';
-    case 'no-change':
-      return outcome.result?.hitFoundation
-        ? 'Blocked by unbreakable ring foundation.'
-        : 'No terrain change at target.';
-    case 'no-ring':
-      return 'Waiting for ring to finish loading.';
-    case 'disabled':
-      return 'Digging is disabled.';
-    default:
-      return 'Dig edit skipped.';
-  }
-}
-
 /**
  * Attaches the `?flags=digging` main-thread simulation, OPFS edit-log store,
  * `MessagePort` `DiggingPass` chunk bridge, conflict-free `KeyQ`/`Shift+Q` controls,
  * and `aria-live="polite"` status feedback cleanly to `app`.
  */
 export function attachDiggingBridge(
-  app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> & {
+    readonly address?: App['address'];
+  },
   opts: AttachDiggingOptions = {},
 ): DiggingController {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
@@ -872,7 +847,7 @@ export function attachDiggingBridge(
   };
 
   const persistCurrentRing = (): void => {
-    if (stopped || activeRingKey.length === 0) return;
+    if (stopped || activeRingKey.length === 0 || sharedSync.active) return;
     dirtyPersistence = false;
     const rt = getDiggingState(world);
     const record: DiggingRingSave = {
@@ -1090,20 +1065,39 @@ export function attachDiggingBridge(
     );
   };
 
+  const sharedSync = new DiggingSharedSync({
+    doc,
+    world,
+    simSender,
+    getSpec: () => activeSpec,
+    getRingKey: () => activeRingKey,
+    getPersistedEntries: () => persistedEntries,
+    allocatePersistedSeq: () => nextPersistedSeq++,
+    resetForReplay: (spec) => resetWorldVolumeForRing(spec),
+    isWindowBlocked: (spec, op) => isWebDigPosOnOptionBWindow(spec, op.centre, op.radiusM),
+    syncDirtyChunks,
+    syncWorldView,
+    refreshUi,
+    announce,
+  });
+
   const applyOutcomeAndSync = (
     outcome: ApplyDigOutcome,
     toolKind: DigBrushKind,
+    pendingMeta: PendingLocalDigMeta | null = null,
   ): ApplyDigOutcome => {
     lastReason = outcome.reason ?? null;
     if (outcome.applied && outcome.entry) {
+      const seq = nextPersistedSeq++;
       persistedEntries.push({
-        seq: nextPersistedSeq++,
+        seq,
         tick: outcome.entry.tick,
         op: outcome.entry.op,
       });
       persistCurrentRing();
       syncDirtyChunks();
       simSender?.applyOp(outcome.entry.op, activeRingKey);
+      sharedSync.recordLocalApplied(outcome, seq, pendingMeta);
       triggerReticleFlash();
       const vol = getActiveDigVolume(world);
       obs.count('dig.web.apply', 1);
@@ -1139,7 +1133,7 @@ export function attachDiggingBridge(
     } else {
       obs.count('dig.web.miss', 1);
     }
-    announce(formatOutcomeMessage(toolKind, outcome));
+    announce(formatDigOutcomeMessage(toolKind, outcome));
     return outcome;
   };
 
@@ -1198,11 +1192,13 @@ export function attachDiggingBridge(
         op.kind === 'dig' && resolved.hit.distM > maxReachM - DIG_ANCHOR_OFFSET_M - 0.01
           ? { ...op, centre: resolved.hit.pos }
           : op;
-      const outcome = applyDigOp(world, safeOp, digOpts);
-      return applyOutcomeAndSync({ ...outcome, hit: resolved.hit }, rt.tool.kind);
+      const { digOpts: safeDigOpts, pending } = sharedSync.prepareLocalApply(digOpts);
+      const outcome = applyDigOp(world, safeOp, safeDigOpts);
+      return applyOutcomeAndSync({ ...outcome, hit: resolved.hit }, rt.tool.kind, pending);
     }
-    const outcome = applyDigAtView(world, digOpts);
-    return applyOutcomeAndSync(outcome, rt.tool.kind);
+    const { digOpts: safeDigOpts, pending } = sharedSync.prepareLocalApply(digOpts);
+    const outcome = applyDigAtView(world, safeDigOpts);
+    return applyOutcomeAndSync(outcome, rt.tool.kind, pending);
   };
 
   const applyOp = (op: VolumeBrushOp, digOpts: ApplyDigOptions = {}): ApplyDigOutcome => {
@@ -1230,13 +1226,21 @@ export function attachDiggingBridge(
         dirtyChunks: [],
       };
     }
-    const outcome = applyDigOp(world, op, digOpts);
-    return applyOutcomeAndSync(outcome, op.kind);
+    const { digOpts: safeDigOpts, pending } = sharedSync.prepareLocalApply(digOpts);
+    const outcome = applyDigOp(world, op, safeDigOpts);
+    return applyOutcomeAndSync(outcome, op.kind, pending);
   };
 
   const undo = (): boolean => {
     if (stopped || !activeSpec) return false;
     syncWorldView();
+    if (sharedSync.active) {
+      lastReason = 'shared-undo-unsupported';
+      announce(
+        'Shared terrain edits cannot be undone with Ctrl+Z; use Shared Edits Rollback or the fill brush.',
+      );
+      return false;
+    }
     const undone = undoWorldDig(world);
     if (!undone) {
       lastReason = 'no-change';
@@ -1260,6 +1264,11 @@ export function attachDiggingBridge(
 
   const clearAll = (): boolean => {
     if (stopped || !activeSpec) return false;
+    if (sharedSync.active) {
+      lastReason = 'shared-clear-unsupported';
+      announce('Shared world excavations cannot be reset locally; use Shared Edits Rollback.');
+      return false;
+    }
     const hadAny =
       persistedEntries.length > 0 || (getActiveDigVolume(world)?.store.editedChunkCount ?? 0) > 0;
     persistedEntries = [];
@@ -1535,22 +1544,33 @@ export function attachDiggingBridge(
     ev.stopPropagation?.();
     setPanelOpen(false);
   };
+  const onSharedDelta = (ev: Event): void => {
+    if (!stopped) sharedSync.handleDeltaEvent(ev);
+  };
+  doc?.addEventListener(SHARED_EDITS_DELTA_EVENT, onSharedDelta as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
   win?.addEventListener('keydown', onEscapeKeyDown as EventListener, true);
 
   let readyPromise: Promise<void> = Promise.resolve();
   if (activeSpec) {
     activeRingKey = ringKey(activeSpec);
+    const sharedActive = isSharedEditsBridgeActive(app, opts);
+    sharedSync.resetRing(sharedActive, activeRingKey);
     resetWorldVolumeForRing(activeSpec);
+    if (sharedActive) {
+      sharedSync.hydrateFromHost();
+    }
     refreshUi();
     obs.event('dig.web.ready', { ringKey: activeRingKey });
-    const myGen = ++loadGen;
-    readyPromise = loadRingAsync(activeSpec, activeRingKey, myGen);
+    if (!sharedActive) {
+      const myGen = ++loadGen;
+      readyPromise = loadRingAsync(activeSpec, activeRingKey, myGen);
+    }
   }
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
-    if (activeRingKey.length > 0 && dirtyPersistence) {
+    if (activeRingKey.length > 0 && dirtyPersistence && !sharedSync.active) {
       persistCurrentRing();
       void store.flush().catch(() => {});
     }
@@ -1573,14 +1593,22 @@ export function attachDiggingBridge(
     }
     const myGen = ++loadGen;
     if (!next.spec) {
+      sharedSync.resetRing(false, '');
       setWorldDigging(world, false);
       announce('No ring active.');
       return;
     }
+    const sharedActive = isSharedEditsBridgeActive(app, opts);
+    sharedSync.resetRing(sharedActive, activeRingKey);
     resetWorldVolumeForRing(next.spec, next.spawn, next.look);
+    if (sharedActive) {
+      sharedSync.hydrateFromHost();
+    }
     announce('Digging ready for ring.');
     obs.event('dig.web.ready', { ringKey: activeRingKey });
-    readyPromise = loadRingAsync(next.spec, activeRingKey, myGen);
+    readyPromise = sharedActive
+      ? Promise.resolve()
+      : loadRingAsync(next.spec, activeRingKey, myGen);
   });
 
   return {
@@ -1615,6 +1643,7 @@ export function attachDiggingBridge(
       lastSalvageYield = null;
       offRing?.();
       offView?.();
+      doc?.removeEventListener(SHARED_EDITS_DELTA_EVENT, onSharedDelta as EventListener);
       win?.removeEventListener('keydown', onKeyDown as EventListener);
       win?.removeEventListener('keydown', onEscapeKeyDown as EventListener, true);
       mountObserver?.disconnect();
@@ -1626,18 +1655,10 @@ export function attachDiggingBridge(
         reticleFlashTimer = null;
       }
       reticleEl?.remove();
-      reticleEl = null;
-      reticleLabelEl = null;
       hudRootEl?.remove();
-      hudRootEl = null;
-      hudStrataEl = null;
       liveRegionEl?.remove();
-      liveRegionEl = null;
-      hudStatusEl = null;
-      hudKindEl = null;
-      hudRadiusEl = null;
-      hudCountsEl = null;
-      hudSeamBtn = null;
+      reticleEl = reticleLabelEl = hudRootEl = hudStrataEl = liveRegionEl = null;
+      hudStatusEl = hudKindEl = hudRadiusEl = hudCountsEl = hudSeamBtn = null;
       if (hasHudStyles) {
         hasHudStyles = false;
         releaseDiggingStyles(doc);

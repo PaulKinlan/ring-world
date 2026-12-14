@@ -19,6 +19,7 @@ import {
   dispatchSharedEditsDocEvent as dispatchDocEvent,
   resolveDrawerHistoryUiState,
 } from './drawer-history.ts';
+import { registerSharedEditsHost } from './player-tools.ts';
 import {
   buildSharedEditsSummaryText,
   classifySharedEditAuthor,
@@ -1165,6 +1166,15 @@ export function attachSharedEdits(
   }
 
   client.start();
+  const unregisterHost = registerSharedEditsHost(doc, {
+    ringKey: () => client.status().ringKey,
+    authorId: () => client.status().authorId,
+    activeOps: () => client.activeOps(),
+    submitEdit: (input) => {
+      const res = client.submitEdit(input);
+      if (res.ok && res.queuedForNetwork) void client.flushQueue();
+    },
+  });
   if (safeOpts.startOpen) setOpen(true);
 
   return {
@@ -1205,19 +1215,9 @@ export function attachSharedEdits(
       safeCall(() => win?.removeEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
-      rootEl = null;
-      pillBtn = null;
-      drawerEl = null;
-      modeMetaEl = null;
-      countsEl = null;
-      syncStatusEl = null;
-      noticeEl = null;
-      copyStatusEl = null;
-      searchInputEl = null;
-      searchClearBtn = null;
-      emptyEl = null;
-      filterCountEl = null;
-      feedEl = null;
+      unregisterHost();
+      rootEl = pillBtn = drawerEl = modeMetaEl = countsEl = syncStatusEl = noticeEl = null;
+      copyStatusEl = searchInputEl = searchClearBtn = emptyEl = filterCountEl = feedEl = null;
       filterButtons.clear();
       categoryButtons.clear();
       hideAgentsBtn = null;

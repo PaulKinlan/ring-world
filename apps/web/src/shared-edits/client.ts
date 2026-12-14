@@ -374,6 +374,7 @@ export class SharedEditsClient {
       config: {
         origin: this.#origin,
         ringKey: this.#ringKey,
+        ringSpecHeader: this.#specHeaders.get(this.#ringKey),
         circumferenceM: this.#circumferenceM,
         ends: this.#ends,
         bands: this.#bands,
@@ -521,6 +522,7 @@ export class SharedEditsClient {
         type: 'se:setRing',
         id: this.#netClientId,
         ringKey: this.#ringKey,
+        ringSpecHeader: this.#specHeaders.get(this.#ringKey),
         circumferenceM: this.#circumferenceM,
         sharedMode: this.#sharedMode,
         meta: { ends: this.#ends, bands: this.#bands, generator: this.#generator },

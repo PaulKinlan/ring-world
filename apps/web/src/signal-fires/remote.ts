@@ -3,6 +3,7 @@
 // (`/w/<ring>` or `app.route?.kind === 'shared'`). Relies on server-issued `HttpOnly`
 // `arcward_id` cookies (`credentials: 'same-origin'`), storing no player identity in JS storage.
 import type { RingPos } from '@arcward/core';
+import { isSharedRoutePath } from '../base-path.ts';
 import type { SharedFireRecord } from './model.ts';
 
 /** Poll cadence aligned with collector `Cache-Control: public, max-age=60`. */
@@ -58,7 +59,7 @@ export function detectSharedSignalFiresWorld(
       return route.kind === 'shared';
     }
   }
-  return pathname === '/w' || pathname.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 function parseServerFire(raw: unknown): SharedFireRecord | null {
