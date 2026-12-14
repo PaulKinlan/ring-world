@@ -1,4 +1,4 @@
-# 2026-12-08: contract-render-hifi (#151, Antigravity, Fable 5.2 High)
+# 2026-12-08: contract-render-hifi (#151, Antigravity, previous model)
 
 Task: `contract-render-hifi` (#151, `docs/tasks/contract-render-hifi.md`), an additive
 `contract` pull request for `@arcward/core`. Pull request #334.

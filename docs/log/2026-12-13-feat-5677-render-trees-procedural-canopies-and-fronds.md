@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 40 Pillar 2B (`#5677`): Alien Flora Frond Relief Cards, Canopy Archetypes & Province Mutations
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` -> `[antigravity gemini-4-neon-high]` -> `[antigravity gemini-4-hydrogen]` (post-`#5647`/`#5673` integration & Part-2 readiness)
+- **Tool:** `[antigravity]` -> `[antigravity]` -> `[antigravity]` (post-`#5647`/`#5673` integration & Part-2 readiness)
 - **Task:** `docs/tasks/render-trees-procedural-canopies-and-fronds.md` (`#5677`)
 - **Branch:** `antigravity/feat-5677-render-trees-procedural-canopies-and-fronds`
 - **Status:** Integrated onto `origin/main` (`#5647` 19-surface manifest & `#5673` `FloraGrammar`/`RingProvinceMutation` live, `Closes #5677`). All local mirrors replaced with Layer-6-compliant structural contracts (`FloraGrammarInput`, `RingProvinceMutation`), `TreesPass` (`2759 <= 2782` LOC), `trees.wgsl`, `palette.ts`, and `provinces.ts` (`590 <= 600` LOC) wired cleanly; ready for Part-1 delta verification and `[chromium-slot]` browser/Metal 3 checks.
@@ -31,7 +31,7 @@
 - `pnpm --filter @arcward/render typecheck` & targeted Vitest (`canopy-archetypes.test.ts`, `frond-cards.test.ts`, `province-mutations.test.ts`, `materials.test.ts`): 27/27 PASS.
 - `TURBO_FORCE=true pnpm check --strict --browser=none`: PASS (all repo checks including `dead-code`, `layers`, `imports`, `determinism`, `wgsl`, `exports`, `ip-hygiene`, `pr-quality-guards`, `ratchets`; all affected Turbo `typecheck`, `lint`, `test:node`, `build` tasks across `@arcward/tool-surfaces`, `@arcward/render`, `@arcward/web`; and post-build `bundle-budget` ratchet). Un-exported 7 unused internal helper symbols in `tools/surfaces/flora-fronds*.ts` to keep `dead-code` green.
 
-## Post-`#5647` & `#5673` Integration (`[antigravity gemini-4-hydrogen]`)
+## Post-`#5647` & `#5673` Integration (`[antigravity]`)
 
 - **Structural Un-mirroring (Layer 6 boundary preserved per `packages/render/AGENTS.md`):**
   - Replaced `FloraGrammarMirror` with `FloraGrammarInput` in `packages/render/src/trees/canopy-archetypes.ts` (`405 <= 600` LOC), fixing `canopyAspect -> canopyAspectRatio` so `@arcward/worldgen`'s `FloraGrammar` assigns directly, and added `syncTreeSpeciesPalettes`.

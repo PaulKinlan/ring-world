@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #1961 (`packages/worldgen/src/life/tree-of-life/` non-WASM guards)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 **Issue:** #1961 (`Closes #1961`)
 **Branch:** `antigravity/fix-1961-worldgen-tree-of-life-guards`
 

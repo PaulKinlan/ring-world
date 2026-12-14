@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable World Generators: `volcanic-caldera-v1` & `coral-atoll-v1` (`#2219`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

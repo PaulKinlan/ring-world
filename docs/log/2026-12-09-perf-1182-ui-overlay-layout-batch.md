@@ -1,6 +1,6 @@
 # 2026-12-09 — Eliminate `O(N)` per-frame layout thrashing across 5 projected-marker UI overlays (`#1182`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Tool:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/perf-ui-overlay-layout-batch`
 - **Issue:** `Closes #1182`
 

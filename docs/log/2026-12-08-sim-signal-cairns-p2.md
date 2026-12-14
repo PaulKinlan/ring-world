@@ -1,6 +1,6 @@
 # 2026-12-08 — sim-signal-cairns PR 2/2 (UI panel, OPFS/IDB store, permalinks & flag)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `@water-border`)  
+**Tool:** Antigravity (swarm worker `@water-border`)  
 **Issue:** `#171` (PR 2/2, `Closes #171` — follows PR 1/2 `#897`)  
 **Task spec:** `docs/tasks/sim-signal-cairns.md`
 

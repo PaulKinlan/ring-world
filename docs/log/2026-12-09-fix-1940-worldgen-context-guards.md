@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #1940: `@arcward/worldgen` `RingContext` & Province Guards
 
-- **Agent / Model:** `m2-craft` (`antigravity gemini-4-neon`)
+- **Agent / Model:** `m2-craft` (`antigravity`)
 - **Issue:** `#1940`
 - **Branch:** `antigravity/fix-1940-worldgen-context-guards`
 - **Scope:** Strictly `packages/worldgen/src/context/{ring-context.ts,ring-context.test.ts}` + this session log.

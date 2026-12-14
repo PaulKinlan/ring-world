@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #245: suppress walking-skeleton HUD under `@arcward/ui` and preserve `?q=`
 
-**Agent:** `[antigravity gemini-4-neon]` (`ui-craft`)
+**Agent:** `[antigravity]` (`ui-craft`)
 **Issue:** #245
 **Branch:** `antigravity/fix-245-skeleton-hud-and-q`
 

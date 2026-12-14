@@ -1,6 +1,6 @@
 # 2026-12-09 — Add Workspace Simulation & Worldgen Deps to `@arcward/collector`
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/deps-collector-mcp-workspace`
 
 ## What changed

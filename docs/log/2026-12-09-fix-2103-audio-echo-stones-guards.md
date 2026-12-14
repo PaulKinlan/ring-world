@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2103: audio/echo-stones pre-boot replay race, isolated context/clock & nullish guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Issue:** #2103
 - **Scope:** `packages/audio/src/echo-stones/{player.ts,types.ts,voice.ts,echo-stones.test.ts}`
 

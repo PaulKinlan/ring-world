@@ -1,6 +1,6 @@
 # 2026-12-09 — World Lab v8 (`?flags=world-lab`): Full 20-Generator Showcase Parity, 6 Category Chips & `#3053`/`#3088` HUD Yield
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-world-lab-v8`
 - **Issue:** Refs `#2219`
 

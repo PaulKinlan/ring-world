@@ -1,6 +1,6 @@
 # 2026-12-11: Arrival, models and the M2 world objects on by default
 
-- Tool: Claude Code (Fable 5.2), project thread "Turn on ready feature flags by default".
+- Tool: Claude Code, project thread "Turn on ready feature flags by default".
 - Decisions `2026-12-11-flags-on-as-much-as-possible` and
   `2026-12-09-extra-m2-features-kept` (Paul). Refs #4853, #4854.
 

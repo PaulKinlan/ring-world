@@ -1,6 +1,6 @@
 # 2026-12-10 — Live M3/M6 `aurora-choir` (17th Procedural AudioWorklet) in `?flags=audio-director`
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-web-audio-director-aurora-choir`
 - **Scope:** Strictly `apps/web/src/audio-director/{types.ts,boot.ts,audio-director.test.ts}` + this log file.
 

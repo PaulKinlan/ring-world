@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1673-sim-atlas-guards` (`sim/atlas` degenerate ring geometry, ring-detach teardown & `MAX_SAFE_INTEGER` waypoint ID guards)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1673  
 **Branch:** `antigravity/fix-1673-sim-atlas-guards`
 

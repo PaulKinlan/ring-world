@@ -1,6 +1,6 @@
 # 2026-12-10 — Starship Hangar v2 Hardening (`apps/web/src/starship-hangar/**`)
 
-**Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)  
+**Tool:** `antigravity` (swarm worker `testkit-fix`)  
 **Branch:** `antigravity/feat-starship-hangar-v2-optionb-proto-isolation-mobile`
 
 ## What changed

@@ -1,6 +1,6 @@
 # 2026-12-08 — Start-view pruning & `?flags=next-overlook` (#296)
 
-- **Agent:** Antigravity `gemini-pro` (`player-controller`)
+- **Agent:** Antigravity previous model (`player-controller`)
 - **Branch:** `antigravity/feat-296-start-view-overlooks` (off `origin/main` `ab5411c`)
 - **Issue:** `Closes #296`
 

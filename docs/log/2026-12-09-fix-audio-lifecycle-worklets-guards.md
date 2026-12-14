@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/audio` lifecycle & 11 AudioWorkletProcessors
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Scope:** `packages/audio/src/lifecycle.ts`, `packages/audio/src/lifecycle.test.ts`, `packages/audio/src/worklets.test.ts`, `packages/audio/src/worklet/wind.ts`, and `packages/audio/src/{building,chimes,craft,echo-stones,fauna,footsteps,survival,system-space,transit,weather}/worklet.ts` (100% disjoint from open audio PRs `#2015`, `#2041`, `#2070`, `#2071`, `#2093`, `#2102`, `#2109`, `#2115`, `#2117`, and `#2419`).
 
 ## What changed

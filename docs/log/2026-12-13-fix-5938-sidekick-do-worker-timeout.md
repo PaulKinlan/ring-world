@@ -1,7 +1,7 @@
 # 2026-12-13 — `fix(collector)`: Fix `SidekickDO` worker test 16 s timeout & host-pause alarm starvation (`#5938`)
 
 - **Issue:** `#5938`
-- **Agent / Model:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Agent / Model:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/fix-5938-sidekick-do-worker-timeout`
 
 ## Root Cause

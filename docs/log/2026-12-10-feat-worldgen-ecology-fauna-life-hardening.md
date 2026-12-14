@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/worldgen` Ecology, Fauna & Life Profiles Hardening
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Branch: `antigravity/feat-worldgen-ecology-fauna-life-hardening`
 
 ## What I did

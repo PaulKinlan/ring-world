@@ -1,6 +1,6 @@
 # Sky Trails Pass (`?flags=sky-trails`)
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`ui-craft`)  
+**Agent:** `[antigravity]` (`ui-craft`)  
 **Refs:** `#736`  
 **Branch:** `antigravity/feat-render-sky-trails`  
 **Date:** 2026-12-09  

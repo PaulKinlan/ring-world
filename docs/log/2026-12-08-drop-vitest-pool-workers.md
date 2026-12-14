@@ -1,6 +1,6 @@
 # 2026-12-08: drop @cloudflare/vitest-pool-workers
 
-Tool: Claude Code, model Claude Opus 5.5 (collector thread). Dependencies-only change.
+Tool: Claude Code (collector thread). Dependencies-only change.
 
 - The scaffold pinned `@cloudflare/vitest-pool-workers` 0.23.0. It peers on Vitest 4, fails
   to start under the workspace's Vitest 5.1.2 ("Unexpected identifier 'file'"), and is

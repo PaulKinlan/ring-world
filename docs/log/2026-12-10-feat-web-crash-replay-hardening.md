@@ -1,6 +1,6 @@
 # 2026-12-10 — Crash Replay Boot Hardening (`apps/web/src/crash-replay/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-crash-replay-hardening`
 
 ## What I did

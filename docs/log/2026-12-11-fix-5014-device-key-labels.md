@@ -1,6 +1,6 @@
 # 2026-12-11 — Localize keyboard hints and modifier labels for device & layout (#5014)
 
-- **Agent:** Antigravity (Gemini)
+- **Agent:** Antigravity
 - **Issue:** #5014
 - **Branch:** `antigravity/fix-5014-device-key-labels`
 

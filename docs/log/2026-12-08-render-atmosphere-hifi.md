@@ -1,6 +1,6 @@
 # 2026-12-08: `render-atmosphere-hifi` — Full Hillaire multiple scattering, froxel haze, light shafts & sky light (`#154`)
 
-**Agent:** Antigravity (`[antigravity hydrogen-l-tf-xhigh]`)
+**Agent:** Antigravity (`[antigravity]`)
 **Issue:** `#154` (`docs/tasks/render-atmosphere-hifi.md`)
 **Branch:** `antigravity/render-atmosphere-hifi-154` (from `origin/main` `ee79020`, PR `#303`)
 

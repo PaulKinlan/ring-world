@@ -1,6 +1,6 @@
 # Sidekick push to talk (#4874)
 
-Fleet voice, GPT-6.3 Astra, 2026-12-12.
+Fleet voice, previous model, 2026-12-12.
 
 Before implementation I probed desktop Google Chrome 159.0.8154.58 headless on
 localhost. `SpeechRecognition` exposed `processLocally` and static `install`;

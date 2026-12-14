@@ -1,7 +1,7 @@
 # Log: Web Transit v4 — Prototype-Key Safety, `NaN` Bands / Huge-`ts0` Option B Guard & Mobile Clamp
 
 - **Date:** 2026-12-10
-- **Author:** antigravity gemini-4-neon (`testkit-fix`)
+- **Author:** antigravity previous model (`testkit-fix`)
 - **Branch:** `antigravity/feat-web-transit-v4-proto-optionb-mobile`
 - **Scope (`owns`):** `apps/web/src/transit/{flavor.ts,relay-bridge.ts,boot.ts,relay-bridge.test.ts,transit.browser.test.ts}`
 

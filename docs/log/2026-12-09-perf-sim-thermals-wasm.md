@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(sim/thermals,wasm)` (`#1475`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1475` (`enhancement`, `size-M`)
 - **Branch:** `antigravity/perf-sim-thermals-wasm`
 

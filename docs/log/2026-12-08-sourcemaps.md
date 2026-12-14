@@ -1,4 +1,4 @@
-# 2026-12-08: sourcemaps PR 1 — resolver and private store (Antigravity, Gemini 4 Neon High)
+# 2026-12-08: sourcemaps PR 1 — resolver and private store (Antigravity)
 
 - Implemented the zero-dependency Source Map v3 resolver and private asset store strictly inside `apps/collector/src/sourcemaps/**` (`Refs #37`, `docs/tasks/sourcemaps.md`):
   - `vlq.ts`: ECMA-426 Base64 VLQ decoder (`decodeVlqValue`, `decodeMappings`) with overflow and corrupt-segment guards.

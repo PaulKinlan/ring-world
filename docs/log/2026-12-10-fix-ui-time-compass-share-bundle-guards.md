@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Harden `time`, `compass`, and `share` UI panels
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ui-time-compass-share-bundle-guards`
 - **Scope:** `packages/ui/src/panels/{time,compass,share}/**` (`10` code/test files + this log)
 

@@ -1,7 +1,7 @@
 # Feat: Unified Personal Exploration History Across Rings (#5983)
 
 - **Issue:** #5983 (`web: unify personal exploration history across rings`)
-- **Author:** `[antigravity gemini-4-hydrogen (render-post)]`
+- **Author:** `[antigravity (render-post)]`
 - **Branch:** `antigravity/feat-5983-unified-exploration-history`
 - **Files owned:** strictly `apps/web/src/exploration-history/**` + this log (`0` edits to existing store modules or `app.ts` / `flag-hub` during parallel wave).
 

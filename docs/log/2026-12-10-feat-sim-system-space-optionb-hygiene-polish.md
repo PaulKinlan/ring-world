@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/system-space` (`#103`): Defaulted Option B Port Land-Strip Snapping, Prototype-Safe Condition, Overflow-Safe `ts0` Wrap & Control-Char/Nullish Guards
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-system-space-optionb-hygiene-polish`
 - **Refs:** `#1495`, `#2219`
 

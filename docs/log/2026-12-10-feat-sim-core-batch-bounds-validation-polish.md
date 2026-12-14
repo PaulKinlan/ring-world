@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `@arcward/sim/core` batch buffer bounds, int32 counts, and lifecycle validation
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-core-batch-bounds-validation-polish`
 - **Scope (`11` files):**
   - `packages/sim/src/core/pos.ts`

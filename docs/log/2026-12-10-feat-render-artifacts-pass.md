@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Physical Artifacts 3D WebGPU Render Pass (`?flags=physical-artifacts`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-artifacts-polish`
 **Refs:** `#194`, `#4873`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1704` (`render/trees`: eliminate eager-`select()` `atan2(0,0)` & div-by-zero UB and guard `normalize()` in tree/impostor WGSL)
 
-- **Agent:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Agent:** `antigravity` (`@waterfalls`)
 - **Issue:** `#1704`
 - **Branch:** `antigravity/fix-1704-trees-wgsl-ub`
 

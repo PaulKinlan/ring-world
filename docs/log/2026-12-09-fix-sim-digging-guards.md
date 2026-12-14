@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/sim` digging boundaries (`edit-log.ts` & `raycast.ts`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `@water-border`)
+- **Agent:** `[antigravity]` (swarm worker `@water-border`)
 - **Branch:** `antigravity/fix-sim-digging-guards` (split cleanly from `@verifier-2 [pre-approved]` `aa459cd7` to stay 100% disjoint from external `#2215`/`#2216`)
 - **Scope:** `packages/sim/src/digging/{edit-log,raycast,digging.test}.ts`
 

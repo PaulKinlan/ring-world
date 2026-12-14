@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=habitat-telemetry` Complete Burial Under O'Neill Cylinder & First-Light Pills
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent / Model:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-habitat-telemetry-oneill-overlap`
 
 ## What I Found Live on Chrome Apple Metal 3

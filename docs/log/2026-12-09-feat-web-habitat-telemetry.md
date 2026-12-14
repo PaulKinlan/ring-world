@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=habitat-telemetry`: Live Habitat & Microgravity Flight Telemetry Pill
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-web-habitat-telemetry`
 
 ## Summary

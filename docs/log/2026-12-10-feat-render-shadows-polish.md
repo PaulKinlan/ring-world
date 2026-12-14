@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M3/M6 Cascaded, Heightfield & Contact Shadow Polish (`packages/render/src/shadows/**`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-shadows-polish`
 - **Scope:** Strictly `packages/render/src/shadows/**` + this log file (zero edits to `packages/core`, `packages/render/src/index.ts`, `__golden__/`, or any other pass).
 

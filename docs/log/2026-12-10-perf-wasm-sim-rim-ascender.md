@@ -1,6 +1,6 @@
 # 2026-12-10 — Hand-Written WAT/WASM Physics Kernel for `@arcward/sim` Rim-Ascender (`Refs #173`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), worker `render-trees`
+- **Tool:** Antigravity, worker `render-trees`
 - **Branch:** `antigravity/perf-wasm-sim-rim-ascender` (from `origin/main` `d471ea712`)
 - **Scope (`9` files, strictly inside `packages/sim/src/rim-ascender/` + log):**
   - `packages/sim/src/rim-ascender/wasm/rim-ascender-kernel.wat`

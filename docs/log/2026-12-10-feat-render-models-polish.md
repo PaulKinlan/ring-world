@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Core Bare-`/` 3D GLB Models Render Pass Polish (`packages/render/src/models/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent / Model:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-models-polish`
 - **Scope:** Strictly inside `packages/render/src/models/**` (`model.wgsl.ts`, `pass.ts`, `store.ts`, `model.wgsl.test.ts`, `pass.test.ts`, `store.test.ts`, `pass.browser.test.ts`) + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other render pass, or `pnpm-lock.yaml`.
 

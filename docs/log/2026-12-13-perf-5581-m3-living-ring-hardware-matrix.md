@@ -1,7 +1,7 @@
 # M3 "The Living Ring" Exit Gate — Single-SHA Metal 3 & CPU Hardware Matrix (`#5581`, `Refs #4853`)
 
 - **Date:** 2026-12-13
-- **Tool / Model:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Tool:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/perf-5581-m3-living-ring-hardware-matrix` (`PR #5624`)
 - **Measured Single Commit SHA:** `9c34effe7` (`9c34effe73e238c5b026698eb6343c1815e27614`, synced with `origin/main` `2023c93b2`; zero code edits after lock)
 - **Hardware & Environment:** `darwin-arm64` (Apple Silicon), WebGPU adapter **`apple · metal-3`** (`isSoftwareAdapter: false`, `timestamp-query: true`, `shader-f16: true`, unquantized Dawn timestamps), Chrome for Testing headless WebGPU, Node `v26.8.2`

@@ -1,6 +1,6 @@
 # 2026-12-08: Guard CI SwiftShader adapter loss and worker GPU contention in app.browser.test.ts (#540)
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issue:** `#540`
 - **Branch:** `antigravity/fix-540-web-webgpu-flake`
 

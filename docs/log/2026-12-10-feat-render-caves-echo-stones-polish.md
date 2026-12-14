@@ -1,6 +1,6 @@
 # Session Log: `feat-render-caves-echo-stones-polish` (PR `#151`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-render-caves-echo-stones-polish`
 - **Scope:** `packages/render/src/caves-lighting/{caves-lighting.wgsl,pass.ts,caves-lighting.test.ts}` + `packages/render/src/echo-stones/{echo-stones.wgsl,types.ts,pass.ts,pass.test.ts}`

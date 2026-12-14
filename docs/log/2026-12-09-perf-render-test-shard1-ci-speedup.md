@@ -1,6 +1,6 @@
 # 2026-12-09 — `render-test (1)` CI Timeout & SwiftShader Browser Test Speedup (`Refs #3685`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-render-test-shard1-ci-speedup`
 
 ## Root-Cause Investigation (Ubuntu SwiftShader CI Logs)

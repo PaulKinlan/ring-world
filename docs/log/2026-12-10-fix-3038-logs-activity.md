@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#3038` (`tools/logs` activity canonical `/w/` URL, strict ring key validation, and SQLite error propagation)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Issue:** Closes `#3038`
 - **Branch:** `antigravity/fix-3038-logs-activity`
 

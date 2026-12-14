@@ -1,6 +1,6 @@
 # 2026-12-09 — fix(render,web): post-merge regressions from #2816 and #2822 (Closes #2877)
 
-Tool/model: `[antigravity hydrogen-l-tf-high]`
+Tool/model: `[antigravity]`
 
 ## What was done
 

@@ -1,6 +1,6 @@
 # 2026-12-10: Make the docs easy to navigate
 
-By: Claude (Opus 5.5), Claude project thread "Make the docs easy to navigate", for Paul.
+By: Claude, Claude project thread "Make the docs easy to navigate", for Paul.
 
 Paul asked for the docs to be updated so that people and agents (Claude threads,
 Antigravity, others) can find their way round the project.

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Living Ocean, River & Alpine Lake Sun-Glint Polish (`packages/render/src/water/`)
 
-**Tool & Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`.
+**Tool & Model:** Antigravity, swarm worker `bank-lip`.
 **Branch:** `antigravity/feat-render-water-polish`
 
 ## Summary

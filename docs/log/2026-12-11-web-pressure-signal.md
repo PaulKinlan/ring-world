@@ -1,6 +1,6 @@
 # 2026-12-11 web-pressure-signal (#4902)
 
-Claude Code (Fable 5.2). Task `docs/tasks/web-pressure-signal.md`, idea W5 "Cool before
+Claude Code. Task `docs/tasks/web-pressure-signal.md`, idea W5 "Cool before
 it stutters", design `docs/design/45-cool-before-it-stutters.md`. Pull request 4988.
 
 ## What was built

@@ -1,6 +1,6 @@
 # 2026-12-09 — Terrain CDLOD WAT/WASM tile selector & frustum/error evaluator (`#1903`)
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-trees`)
+**Tool:** `[antigravity]` (`@render-trees`)
 **Branch:** `antigravity/perf-render-terrain-select-wasm` (based on `origin/main@d293b1a1`)
 **Closes:** `#1903`
 

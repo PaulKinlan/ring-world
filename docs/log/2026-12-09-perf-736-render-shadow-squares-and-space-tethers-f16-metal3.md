@@ -1,6 +1,6 @@
 # Perf `#736` (`Refs #2280, #2831, #2832`): `ShadowSquaresPass` & `SpaceTethersPass` Metal 3 Profiling & Hardening
 
-- **Tool / Model:** `antigravity` (`gemini-flash`, swarm worker `light`)
+- **Tool:** `antigravity` (swarm worker `light`)
 - **Branch:** `antigravity/perf-736-render-shadow-squares-and-space-tethers-f16-metal3`
 - **Scope (`0` edits to `packages/render/src/space-tethers/placement.ts`, `packages/core`, `index.ts`, or lockfiles):**
   - `packages/render/src/shadow-squares/{shadow-squares.wgsl,pass.ts,pass.test.ts}`

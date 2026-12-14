@@ -1,6 +1,6 @@
 # 2026-12-09 — `#2219` Pluggable World Generators: `archipelago-v1` & `canyon-rift-v1`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-worldgen-archipelago-canyon`
 - **Issue:** Refs `#2219` (`#3171` & `#3244` item 2)
 

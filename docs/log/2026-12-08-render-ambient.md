@@ -1,6 +1,6 @@
 # 2026-12-08 — `render-ambient` (`#158`)
 
-- **Tool / model:** Antigravity (`gemini-pro` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/render-ambient-158` (branched from `49cf21a`, merged through `origin/main` `3a280e7` after `#151`, `#152`, `#155`, `#156`, `#157`, `#161`, `#162`, and `#527` landed)
 - **PR:** PR `#364` (`Closes #158`, Ready for Review, label `needs-gpu-check`)
 - **Task spec:** [docs/tasks/render-ambient.md](../tasks/render-ambient.md)

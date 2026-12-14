@@ -1,6 +1,6 @@
 # 2026-12-10 — P0 Fix: OverviewSkirtPass Floating Above Valleys, Lakes & Trees (`packages/render/src/horizon-skirt/**`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/fix-p0-horizon-skirt-valley-occlusion`
 - **Scope:** Strictly `packages/render/src/horizon-skirt/**` + this log file (zero edits to `packages/core`, `packages/render/src/index.ts`, `TerrainPass`, `PrepassPass`, or any other pass).
 

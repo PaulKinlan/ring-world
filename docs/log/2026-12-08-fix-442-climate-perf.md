@@ -1,6 +1,6 @@
 # Session log: fix `#442` (`worldgen/climate` perf optimization & CI flake)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-442-climate-perf`
 - **Issue:** Closes `#442` (`test(worldgen/climate): climate grid perf test occasionally exceeds 200 ms on busy CI runners`)
 

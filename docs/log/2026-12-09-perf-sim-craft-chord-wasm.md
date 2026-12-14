@@ -1,6 +1,6 @@
 # Session log: `perf-sim-craft-chord-wasm` (#1532)
 
-- **Tool & model:** `antigravity` (`[antigravity gemini-flash]`)
+- **Tool & model:** `antigravity` (`[antigravity]`)
 - **Date:** 2026-12-09
 - **Issue:** #1532
 - **Branch:** `antigravity/perf-1532-sim-craft-chord-wasm`

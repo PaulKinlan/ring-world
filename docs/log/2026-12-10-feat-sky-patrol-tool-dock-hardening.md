@@ -1,6 +1,6 @@
 # 2026-12-10 — Bundled Sky Patrol & Tool Dock Hardening (`apps/web/src/{sky-patrol,tool-dock}/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-sky-patrol-tool-dock-hardening`
 - **Scope:** `apps/web/src/sky-patrol/{boot.ts,overlay.ts,boot.test.ts}`, `apps/web/src/tool-dock/{boot.ts,boot.test.ts}` + this log.
 

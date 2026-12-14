@@ -1,6 +1,6 @@
 # 2026-12-08 — Guard `waterfalls/features.ts` non-finite inputs and add `fsBillboard`/`fsVolume` shader fast-paths (`#863`)
 
-Tool/model: `[antigravity hydrogen-l-tf-high]`
+Tool/model: `[antigravity]`
 
 ## What changed
 - `packages/render/src/waterfalls/features.ts`:

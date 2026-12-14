@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Soaring Defaulted Option B 3L+3W Target Safety, Vacuum Honesty, Overflow-Safe Wrapping & NaN Self-Healing
 
-- **Tool / Model:** Antigravity (`m2-craft`, `[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`m2-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-sim-soaring-optionb-vacuum-hygiene-polish`
 - **Related issues:** Refs #331, #2219
 - **Owned files (`5` files, strictly `packages/sim/src/soaring/**` + this new log):**

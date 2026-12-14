@@ -1,6 +1,6 @@
 # 2026-12-10 — Field Guide Accessibility, Escape/Dialog Guards & `<= 1280px` COMPASS Non-Overlap (`#2744`, `#2946`, `#3124`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `testkit-fix`)
+- **Tool:** Antigravity (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/fix-field-guide-a11y-escape-overlap`
 - **Scope:** Strictly inside `apps/web/src/field-guide/{entries,boot,field-guide.test,field-guide.browser.test}.ts` + this log file (zero edits outside `apps/web/src/field-guide/**`).
 

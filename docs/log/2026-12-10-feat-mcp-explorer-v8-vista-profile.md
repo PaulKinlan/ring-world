@@ -1,7 +1,7 @@
 # Log: MCP Explorer CLI v8 — `vista` & `profile` Commands
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-mcp-explorer-v8-vista-profile`
 - **Scope:** Strictly `tools/mcp-explorer/**` + this log file (zero third-party dependencies; zero edits to `packages/core`, `apps/`, or `pnpm-lock.yaml`).
 

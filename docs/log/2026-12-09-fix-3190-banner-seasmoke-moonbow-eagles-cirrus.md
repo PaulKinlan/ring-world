@@ -1,6 +1,6 @@
 # Log: Fix post-merge blockers in banner-clouds, sea-smoke, lunar-moonbow, thermal-eagles & cirrus-wisps (`Closes #3190`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Tool:** `[antigravity]` (`render-terrain`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-3190-banner-seasmoke-moonbow-eagles-cirrus` (base `9e864271`)
 - **Issue:** `#3190` (post-merge follow-up for `#3083`, `#3091`, `#3092`, `#3097`, `#3101`)

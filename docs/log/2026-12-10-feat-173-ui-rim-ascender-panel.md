@@ -1,6 +1,6 @@
 # 2026-12-10 — Dormant Rim-Wall Vacuum Sky-Track & Ascender Telemetry Panel (`@arcward/ui`, Refs #173)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/feat-173-ui-rim-ascender-panel`
 - **Scope (`9` files):**
   - `packages/ui/src/panels/rim-ascender/{types.ts,panel.ts,public.ts,rim-ascender.test.ts,rim-ascender.browser.test.ts}`

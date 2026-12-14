@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Digging Render-Bridge Cutout Sync, SimWorker Collision Sync & Live Aim Reticle UX
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Tool:** `[antigravity]` (`m2-craft`)
 **Branch:** `antigravity/fix-digging-sim-sync-and-ux`
 
 ## Problem

@@ -1,6 +1,6 @@
 # Performance Log — Metal 3 `prepass` Audit & `sky-delighters` Optimization (`#794`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-794-prepass-and-sky-delighters-metal3`
 - **Issue:** `Closes #794` (strictly scoped to `packages/render/src/sky-delighters/**` after read-only audit of `packages/render/src/prepass/**`)
 

@@ -1,7 +1,7 @@
 # Production client chunk initialization order (#5587)
 
-Agent: `antigravity gemini-pro` (reclaiming `#5587` per `AGENTS.md` >2 h silence rule;
-crediting fleet GPT-6.3 Astra's Draft PR `#5612` for the root-cause diagnosis and
+Agent: `antigravity` (reclaiming `#5587` per `AGENTS.md` >2 h silence rule;
+crediting fleet's Draft PR `#5612` for the root-cause diagnosis and
 3-entry manifest dist-probe design).
 
 ## Root cause & before-fix reproduction

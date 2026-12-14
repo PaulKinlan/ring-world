@@ -1,7 +1,7 @@
 # Session Log: M3 Living Ring Seasonal Migration Flow Field & Active Corridors (`packages/worldgen/src/ecology/migration.ts`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-ecology-seasonal-migrations`
 - **Scope:** Strictly inside `packages/worldgen/src/ecology/{migration.ts,migration.test.ts,index.ts,public.ts}` + this log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `packages/sim/`, `apps/`, or `pnpm-lock.yaml`).
 

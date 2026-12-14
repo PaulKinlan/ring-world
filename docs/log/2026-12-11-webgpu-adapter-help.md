@@ -1,6 +1,6 @@
 # 2026-12-11: no-WebGPU-adapter troubleshooting warning (#4834)
 
-Tool: Claude Code (Fable 5.2), thread "Fix the playtest feedback issues".
+Tool: Claude Code, thread "Fix the playtest feedback issues".
 
 ## What changed
 

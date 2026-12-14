@@ -1,6 +1,6 @@
 # Perf Log: `@arcward/worldgen` Model Sites WAT/WASM Kernel (`#736`)
 
-- **Author:** `[antigravity hydrogen-l-tf-high]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-wasm-worldgen-models-sites-kernel` (`Refs #736`)
 

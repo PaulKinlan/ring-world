@@ -1,4 +1,4 @@
-# 2026-12-08: tree of life sketch (Claude, Opus 5.5)
+# 2026-12-08: tree of life sketch (Claude)
 
 - Paul asked for more creative, vibrant sketches and for sketches showing the
   generation algorithms for flora and fauna.

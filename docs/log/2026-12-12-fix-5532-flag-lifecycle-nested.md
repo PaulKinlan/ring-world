@@ -1,7 +1,7 @@
 # Log — Fix `#5532`: `flag-lifecycle` Nested Helper Modules (`tools/check`)
 
 - **Date:** 2026-12-12
-- **Agent:** `[antigravity hydrogen-l-tf-high (light)]`
+- **Agent:** `[antigravity (light)]`
 - **Issue:** Closes `#5532`
 - **Branch:** `antigravity/fix-5532-flag-lifecycle-nested` (from `origin/main` `f85fb7527`)
 

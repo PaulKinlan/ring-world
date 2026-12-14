@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1960: Web Atlas Store Concurrency, Clock & Teardown Guards
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #1960
 - **Branch:** `antigravity/fix-1960-web-atlas-store-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1852 (`apps/web/src/quick-jump/` NaN cylinder-hit/ray/distance guards, ring-switch cancel & .aw-clean hotkey guards)
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#1852`
 **Branch:** `antigravity/fix-1852-web-quick-jump-guards`
 

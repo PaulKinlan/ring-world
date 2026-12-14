@@ -1,6 +1,6 @@
 # 2026-12-09 — Deterministic Ring History, Calligraphic Glyph Script & Site Inscriptions (`#1266`, `worldgen-lore`)
 
-- **Agent:** `[antigravity gemini-flash]` (swarm worker `light`)
+- **Agent:** `[antigravity]` (swarm worker `light`)
 - **Task / Issue:** `docs/tasks/worldgen-lore.md`, `Closes #1266` (`milestone: M4`, `wave: 17`)
 - **Branch:** `antigravity/feat-worldgen-lore`
 

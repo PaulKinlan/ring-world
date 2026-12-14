@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Woodland Golden Pollen & Dusk Forest Spores (`?flags=canopy-spores`, order `399`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)
+- **Tool:** Antigravity (swarm builder `bank-lip`)
 - **Branch:** `antigravity/feat-render-canopy-spores`
 - **Owned files (`6` brand-new files; zero edits outside owned paths):**
   - `packages/render/src/canopy-spores/placement.ts`

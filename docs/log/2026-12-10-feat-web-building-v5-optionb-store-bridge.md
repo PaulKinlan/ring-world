@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Building v5: Option B Overflow/Case/NaN Fix, Store Cap, Bridge TypedArray & Mobile Tap Targets (`apps/web/src/building/**`)
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Author:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-web-building-v5-optionb-store-bridge`
 - **Scope (`9` files):** `apps/web/src/building/{enclosure.ts,biome-hints.ts,store.ts,render-bridge.ts,boot.ts,enclosure.test.ts,render-bridge.test.ts,building-v3.browser.test.ts}` + this session log. Zero edits to `packages/core`, `packages/sim/`, `packages/render/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

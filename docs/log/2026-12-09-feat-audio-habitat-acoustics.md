@@ -1,6 +1,6 @@
 # 2026-12-09 — Habitat & Biome Micro-Soundscape DSP (`packages/audio/src/habitat-acoustics/`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-audio-habitat-acoustics`
 - **Track:** Audio Realism — O'Neill Enclosed Cylinder vs Open Ringworld Acoustics & Ring-Seeded Biome Micro-Ambience (`#3111`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#3050`: Zero-Overlap `?flags=ringworld-flight` HUD & Collapsed Flight Tools Drawer
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/fix-3050-ringworld-flight-hud`
 - **Issue:** Closes `#3050`
 

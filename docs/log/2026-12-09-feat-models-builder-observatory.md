@@ -1,6 +1,6 @@
 # 2026-12-09 — Astronomical & Highland 3D Generators (`arch-sundial` & `rim-observatory`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-builder-observatory`
 - **Scope:** Strictly additive astronomical/highland procedural 3D model generators in `tools/models/generate/` + dedicated test suite in `tools/models/src/builder-observatory.test.ts` (zero edits to existing generators, tests, `assets/`, `packages/core`, or `pnpm-lock.yaml`).
 

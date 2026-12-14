@@ -1,6 +1,6 @@
 # Session log: perf-736-render-atmosphere-hifi-phase2-metal3
 
-- **Tool / Model:** Antigravity (`worldgen-terrain`, `[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`worldgen-terrain`, `[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-atmosphere-hifi-phase2-metal3` (`Refs #736, #2280`)
 - **Scope (`4` changed/added files, `0` edits outside `packages/render/src/atmosphere-hifi/{froxel.wgsl,hifi-sky.wgsl,pass.ts,guards.test.ts}` and this log):**
   - `packages/render/src/atmosphere-hifi/froxel.wgsl`

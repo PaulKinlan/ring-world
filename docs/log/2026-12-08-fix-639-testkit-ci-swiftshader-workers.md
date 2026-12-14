@@ -1,6 +1,6 @@
 # 2026-12-08: cap CI browser workers and slots in @arcward/testkit (#639)
 
-Agent: Antigravity (`gemini-4-neon`). Fixes `#639` (`testkit: cap CI browser workers and slots to eliminate SwiftShader oversubscription timeouts`).
+Agent: Antigravity. Fixes `#639` (`testkit: cap CI browser workers and slots to eliminate SwiftShader oversubscription timeouts`).
 
 ## Root cause
 

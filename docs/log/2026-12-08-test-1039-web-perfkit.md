@@ -1,6 +1,6 @@
 # 2026-12-08: Migrate `apps/web` tests off `performance.now()` onto `measureBudget` (`Refs #1039`)
 
-- **Agent:** `antigravity gemini-4-neon-xhigh` (`render-terrain` swarm worker)
+- **Agent:** `antigravity` (`render-terrain` swarm worker)
 - **Issue:** `#1039` (`apps/web` slice)
 - **Branch:** `antigravity/test-1039-web-perfkit`
 

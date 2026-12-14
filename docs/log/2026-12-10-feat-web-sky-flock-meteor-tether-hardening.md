@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Sky Phenomena, Flocks, Meteors & Tethers Hardening Bundle (`cloud-glories`, `migration-flocks`, `meteor-shower`, `space-tethers`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm builder `markings-ui`)
+- **Tool:** `antigravity` (swarm builder `markings-ui`)
 - **Branch:** `antigravity/feat-web-sky-flock-meteor-tether-hardening`
 - **Scope (`14` files, `10 M` + `4 A`):**
   - `apps/web/src/cloud-glories/{boot,render-bridge,cloud-glories.test}.ts` (brand-new 3-test suite)

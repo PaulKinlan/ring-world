@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #455: move `DebugGridPass` before `PASS_ORDER.resolve` (800) / `post` (850)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** #455 (`bug(render/debug): DebugGridPass at order 900 draws into ctx.colorView after resolve (800) / post (850)`)
 - **Branch:** `antigravity/fix-455-debug-grid-order`
 

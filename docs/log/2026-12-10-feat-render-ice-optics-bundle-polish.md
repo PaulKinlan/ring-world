@@ -1,6 +1,6 @@
 # 2026-12-10 — Atmospheric Ice-Optics Bundle Polish (`halo-sundogs/`, `circumzenithal-arc/`, `sun-pillars/`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`, Milestone PR `#145`, bundled cohesive atmospheric ice-optics passes per CI-queue pacing guidance)
+**Tool:** `[antigravity]` (`@waterfalls`, Milestone PR `#145`, bundled cohesive atmospheric ice-optics passes per CI-queue pacing guidance)
 **Branch:** `antigravity/feat-render-ice-optics-bundle-polish`
 **Scope (`16` files: `15 M` + `1 A`):**
 - `packages/render/src/halo-sundogs/{halo-sundogs.wgsl,model.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`

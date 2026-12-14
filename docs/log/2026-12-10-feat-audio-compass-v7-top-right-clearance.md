@@ -1,7 +1,7 @@
 # Log: Audio Compass v7 — Live 4-Panel `.aw-top-right` Clearance & Mobile Clamp
 
 - **Date:** 2026-12-10
-- **Author:** antigravity gemini-4-neon (`testkit-fix`)
+- **Author:** antigravity previous model (`testkit-fix`)
 - **Branch:** `antigravity/feat-audio-compass-v7-top-right-clearance`
 - **Scope (`owns`):** `apps/web/src/audio-compass/{boot.ts,radar.ts,audio-compass.test.ts,audio-compass.browser.test.ts}`
 

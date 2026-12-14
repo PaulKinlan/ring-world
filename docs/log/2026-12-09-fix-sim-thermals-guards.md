@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/sim` thermals WASM, field, glide, state & system guards
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/fix-sim-thermals-guards`
 - **Scope (8 files, strictly inside `packages/sim/src/thermals/**`; zero `.wat`/`.wasm` binary, `packages/core`, or lockfile edits):**
   - `packages/sim/src/thermals/wasm/index.ts`

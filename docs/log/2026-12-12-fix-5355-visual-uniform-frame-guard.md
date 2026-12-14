@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5355: Reject Solid/Black Compositor Frames in Visual Bench Capture & `--update`
 
 - **Issue:** #5355 (`tool-bench: the SwiftShader guard cannot see a black compositor frame, so cli.ts --update can commit black software baselines`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5355-visual-uniform-frame-guard`
 
 ## Root Cause

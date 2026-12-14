@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1771` (`@arcward/sim` craft runtime reset, degenerate RingSpec, and extreme velocity guards)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1771`
 - **Branch:** `antigravity/fix-1771-sim-craft-guards`
 

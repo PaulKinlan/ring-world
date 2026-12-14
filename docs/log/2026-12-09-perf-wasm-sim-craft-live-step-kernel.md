@@ -1,6 +1,6 @@
 # 2026-12-09 — perf-wasm-sim-craft-live-step-kernel (Refs #736, #2329)
 
-- **Author:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Author:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-wasm-sim-craft-live-step-kernel` (from `origin/main` `6d2d0314`)
 - **Owned files touched:**
   - `packages/sim/src/craft/step.ts`

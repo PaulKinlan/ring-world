@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #1013: Worldgen Overview, Features & Placement Guards
 
-- **Agent:** `antigravity render-taa` (`gemini-4-neon-xhigh`)
+- **Agent:** `antigravity render-taa`
 - **Issue:** `#1013`
 - **Branch:** `antigravity/fix-1013-worldgen-guards` (branched off `origin/main@95a799f0`)
 

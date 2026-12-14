@@ -1,6 +1,6 @@
 # 2026-12-09 — Docs: M3 Living World & M4 Transit/Lore Task Specs Pack
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Tool:** `[antigravity]` (`scale-specs`)
 **Branch:** `antigravity/docs-m3-m4-living-world-specs`
 **Plan reference:** `docs/plan/2026-12-09-future-milestones.md` (merged in PR #1092)
 

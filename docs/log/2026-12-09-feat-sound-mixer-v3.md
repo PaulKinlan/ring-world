@@ -1,6 +1,6 @@
 # 2026-12-09 — Sound Mixer v3 (`?flags=sound-mixer`): 5 1-Click Acoustic Mix Presets & Live Habitat / Option B Acoustic Status
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-sound-mixer-v3`
 **Scope:** `apps/web/src/sound-mixer/{model,boot,sound-mixer.test,sound-mixer.browser.test}.ts`, `docs/log/2026-12-09-feat-sound-mixer-v3.md`
 

@@ -1,7 +1,7 @@
 # Session Log: Web Scenic Tour v5 — Prototype-Key Crash Fix, Overflow-Safe `ts0` Wrap, Strict `http(s)` Share URL, 5th Clean View Selector & Mobile Tap-Target Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-scenic-tour-v5-tilebase-proto-url-mobile`
 - **Scope (`5` files, strictly `apps/web/src/scenic-tour/**` + this new log):**
   - `apps/web/src/scenic-tour/routes.ts`

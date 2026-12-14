@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/tool-trace` argument, preset, filename & CDP teardown guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/fix-tools-trace-guards`
 
 ## What changed

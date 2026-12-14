@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Thermals & MV2 Glider O'Neill Option B Safety & Clean Exit Polish (`packages/sim/src/thermals/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-thermals-optionb-landing-polish`
 - **Scope (`6` files):** `packages/sim/src/thermals/{field.ts,glide.ts,system.ts,public.ts,thermals.test.ts}` + this log. Strictly disjoint from `packages/core`, `packages/sim/src/index.ts`, `packages/sim/src/player/`, `packages/sim/src/craft/`, `apps/web/`, and `pnpm-lock.yaml`.
 

@@ -1,6 +1,6 @@
 # 2026-12-08 assets-surface-library (task `assets-surface-library`, issue #150)
 
-Tool: Antigravity (Gemini 4 Neon XHigh). Branch: `antigravity/assets-surface-library-1`. Pull request #214.
+Tool: Antigravity. Branch: `antigravity/assets-surface-library-1`. Pull request #214.
 
 ## What I did
 

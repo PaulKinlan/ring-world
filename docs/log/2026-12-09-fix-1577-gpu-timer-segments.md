@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix GpuTimer Segment & Pass Capacity (`#1577`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Issue:** `#1577` (`bug(render/device): GpuTimer MAX_SEGMENTS = 32 silently drops tail pass timestamps (gpu.resolve, gpu.post) when > 31 passes are active`)
 - **Branch:** `antigravity/fix-1577-gpu-timer-segments`
 

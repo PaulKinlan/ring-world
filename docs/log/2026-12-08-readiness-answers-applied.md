@@ -1,6 +1,6 @@
 # 2026-12-08: Paul's readiness answers applied to the plan, tasks and rules
 
-Tool: Claude (Fable 5.2), the build-planning thread.
+Tool: Claude, the build-planning thread.
 
 Paul answered the six questions from the readiness review
 (`docs/reviews/2026-12-08-agent-readiness-review.md`, decisions `2026-12-08-rr1-...` to

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(web/weather)`: reduced-motion GPU flash gating & #5106 CSS/teardown cleanup (#2408)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`player-controller` swarm worker)
+- **Agent:** `[antigravity]` (`player-controller` swarm worker)
 - **Branch:** `antigravity/fix-2408-weather-reduced-motion-and-5106` (from `origin/main` `d226aa4c`)
 - **Closes:** `#2408` (follow-up to `#2363`)
 

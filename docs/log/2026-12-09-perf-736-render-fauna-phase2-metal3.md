@@ -1,6 +1,6 @@
 # FaunaPass Phase 2 Apple Metal 3 Optimization (`#736`, `#2280`)
 
-**Tool & model:** `[antigravity hydrogen-l-tf-high]`  
+**Tool & model:** `[antigravity]`  
 **Branch:** `antigravity/perf-736-render-fauna-phase2-metal3`  
 **Scope:** `packages/render/src/fauna/{fauna.wgsl,pass.ts,fauna.test.ts,pass.browser.test.ts}` + `docs/log/2026-12-09-perf-736-render-fauna-phase2-metal3.md`
 

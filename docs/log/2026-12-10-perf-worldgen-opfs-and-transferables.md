@@ -1,6 +1,6 @@
 # 2026-12-10 — Worldgen OPFS Overview Cache, SectorFeatures Transferables & Off-Main Model Site Worker
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+**Agent:** `[antigravity]` (`m2-world`)
 **Branch:** `antigravity/perf-worldgen-opfs-and-transferables`
 
 ## Summary

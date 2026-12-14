@@ -1,6 +1,6 @@
 # 2026-12-09 — Ice-Crystal Vertical Sun Pillars, Circumzenithal Arc & Aviation Subsun Glint (`?flags=sun-pillars`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-sun-pillars`
 - **Flag:** `?flags=sun-pillars` (default OFF; zero impact on default frames)
 - **Owned files:** `packages/render/src/sun-pillars/**` + this log file (100% file-disjoint; zero edits to `packages/core`, `sky/`, `ice-halo/`, `cloud-glory/`, `twilight-arch/`, `axial-beams/`, `sky-rainbow/`, `sun-shafts/`, or `pnpm-lock.yaml`).

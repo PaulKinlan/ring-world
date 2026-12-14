@@ -1,6 +1,6 @@
 # Session Log: Zero-Import WAT/WASM DSP Kernel for `FootstepVoice` (`@arcward/audio`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm worker `light`)
+- **Tool:** Antigravity (swarm worker `light`)
 - **Date:** 2026-12-09
 - **Issue:** Refs #736, #1172, `2026-12-09-wat-wasm-for-hot-algorithms`
 

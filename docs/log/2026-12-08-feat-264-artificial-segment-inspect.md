@@ -1,6 +1,6 @@
 # Artificial-Light Segment Diagnostics & Spine Ray Inspection (PR 1 of 2, Refs #264)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** Refs `#264` (keeps `packages/sim/src/survey/` untouched while PR `#587`/`#536` land)
 

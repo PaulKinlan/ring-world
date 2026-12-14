@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M6 Soaring HUD v5 (`apps/web/src/soaring-hud/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m2-soaring-hud-v5`
 - **Tracking:** `Refs #331`, `Refs #2219`, `Refs #1411` (board `#5304`)
 - **Owned files touched:** `apps/web/src/soaring-hud/biome-thermals.ts`, `apps/web/src/soaring-hud/model.ts`, `apps/web/src/soaring-hud/boot.ts`, `apps/web/src/soaring-hud/soaring-hud.test.ts`, `apps/web/src/soaring-hud/soaring-hud.browser.test.ts`, `docs/log/2026-12-10-feat-m2-soaring-hud-v5.md` (zero edits to `apps/web/src/flags/`, `packages/core`, `packages/ui/`, or `pnpm-lock.yaml`).

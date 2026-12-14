@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1612 (`render/craft` WGSL `pow(0)`/`normalize` guards & `CraftPass` viewport/sync fallbacks)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), worker `contracts`
+- **Tool:** Antigravity, worker `contracts`
 - **Issue:** `#1612`
 - **Branch:** `antigravity/fix-1612-craft-wgsl-guards`
 

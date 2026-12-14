@@ -1,6 +1,6 @@
 # 2026-12-10 — Audio Captions Own-Property, Control-Char, Station Cap & Clock-Rebase Hardening
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-audio-captions-proto-cap-clock-guards`
 - **Scope:** `packages/ui/src/panels/audio-captions/{captions.ts,panel.ts,captions.test.ts}`
 

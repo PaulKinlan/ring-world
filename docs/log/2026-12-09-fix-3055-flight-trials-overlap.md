@@ -1,7 +1,7 @@
 # Session Log — Fix `#3055` (`.aw-trials-root` Overlap Beneath `.aw-oneill-pill` / `.aw-first-light`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Issue:** `#3055`
 - **Branch:** `antigravity/fix-3055-flight-trials-overlap`
 

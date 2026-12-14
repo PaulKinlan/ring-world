@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #825: Adaptive scrim WCAG 2.2 AA floor over `--aw-surface-hi` & `cleanView` `.aw-restore` sync
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon) (`@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** Closes #825 (found during post-merge Apple Metal 3 & M1.5/M2 audit on `origin/main@6bbb61b`)
 - **Branch:** `antigravity/fix-825-ui-scrim-wcag-cleanview`
 

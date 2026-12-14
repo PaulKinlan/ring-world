@@ -1,6 +1,6 @@
 # 2026-12-10 — Craft Boost Gates Render Pass Polish (`?flags=craft-boost-gates`, order `332`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#131`)
+- **Agent / Model:** `[antigravity]` (`@terrain-fix`, PR `#131`)
 - **Branch:** `antigravity/feat-render-craft-boost-gates-polish`
 - **Owned Scope:** `packages/render/src/craft-boost-gates/**` + this new log file.
 

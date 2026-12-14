@@ -1,6 +1,6 @@
 # Log: 2026-12-08 — Pocket Orrery Widget in `ring-picker` (`#177`)
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issue:** `Closes #177`
 
 ## Summary

@@ -2,7 +2,7 @@
 
 **Issue:** #5502  
 **Branch:** `antigravity/fix-5502-web-serve-test-hook` (off `origin/main` `8914cf1c7`)  
-**Author:** Antigravity (Gemini)  
+**Author:** Antigravity  
 **Scope:** `apps/web/dev/serve.test.ts`, `docs/log/2026-12-12-fix-5502-web-serve-test-hook.md`
 
 ## Root Cause

@@ -1,6 +1,6 @@
 # 2026-12-10 — Atlas Store Hardening (`apps/web/src/atlas-store/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-atlas-store-hardening`
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-09 — `test(render,ui)`: migrate final `trees` & `echo-stones` tests off `performance.now()` (`Refs #1039`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)  
+**Tool:** Antigravity (swarm builder `bank-lip`)  
 **Issue:** `Refs #1039` (100% disjoint from PR #1076, PR #1149, PR #1153, and all open PRs)
 
 ## What changed

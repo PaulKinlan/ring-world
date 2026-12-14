@@ -1,6 +1,6 @@
 # 2026-12-09 — `chore(tooling)`: Opt `packages/{ui,audio,sim,worldgen}` into `#1495` `gen-exports` `public.ts` Discovery (`#2049`)
 
-- **Agent:** `[antigravity gemini-flash]` (`@render-trees`)
+- **Agent:** `[antigravity]` (`@render-trees`)
 - **Branch:** `antigravity/chore-2049-gen-exports-opt-in`
 - **Issue:** `#2049`
 

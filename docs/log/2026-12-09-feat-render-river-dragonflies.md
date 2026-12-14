@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Wetland & Riverbank Iridescent Dragonfly Darters (`?flags=river-dragonflies`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-river-dragonflies`
 - **Pass order:** `386` (`PASS_ORDER.clouds + 76`, strictly after `sea-smoke` `385` and well before `post` `400`)
 

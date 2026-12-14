@@ -1,6 +1,6 @@
 # Session Log: `perf(ci,bench)` — `tools/bench/visual` static bundle + pooled page capture (#2048)
 
-**Tool / Model:** `[antigravity gemini-flash]`
+**Tool:** `[antigravity]`
 **Issue:** [#2048](https://github.com/PaulKinlan/ring-world/issues/2048) (`Main #876` run `48255440544` job `148135884443`, `@light` Retrospective v3)
 **Date:** 2026-12-09
 

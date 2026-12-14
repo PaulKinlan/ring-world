@@ -1,6 +1,6 @@
 # 2026-12-10 — Craft Sonic Cone Polish (`?flags=craft-sonic-cone`, order 347)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-craft-sonic-cone-polish`
 - **Scope:** `packages/render/src/craft-sonic-cone/{model.ts,sonic-cone.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

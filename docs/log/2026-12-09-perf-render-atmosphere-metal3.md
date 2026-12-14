@@ -1,6 +1,6 @@
 # 2026-12-09 — Real Apple Metal 3 Hardware Audit & Optimization of `AtmospherePass`
 
-- **Agent / Tool:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Agent / Tool:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-render-atmosphere-metal3`
 - **Refs:** `#295`, `#736`
 

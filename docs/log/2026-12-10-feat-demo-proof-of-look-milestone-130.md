@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden Standalone `demos/proof-of-look` Meshes, Renderer Preset/Buffer Safety & URL Parsing (🏆 Milestone #130)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`, Arcward overnight swarm)
+**Agent:** `[antigravity]` (`m2-craft`, Arcward overnight swarm)
 **Branch:** `antigravity/feat-demo-proof-of-look-milestone-130`
 **Scope:** Strictly `demos/proof-of-look/src/{meshes.js,renderer.js,main.js,meshes.test.mjs}` + this log file (standalone Rule-6 demo; closing a real unit-test gap with brand-new `meshes.test.mjs`; zero edits to `packages/`, `apps/`, `tools/`, prior logs, or `pnpm-lock.yaml`).
 

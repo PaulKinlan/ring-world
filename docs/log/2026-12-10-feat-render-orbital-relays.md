@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 Orbital Relay Constellation, High-Orbit Traffic Lanes & Solar-Mirror Glints (`?flags=orbital-relays`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-orbital-relays`
 **Refs:** `#1394`, `#2219`, `docs/design/29-leaving-the-ring.md`
 

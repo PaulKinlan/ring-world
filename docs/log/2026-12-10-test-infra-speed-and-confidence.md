@@ -1,6 +1,6 @@
 # 2026-12-10 — Test Infrastructure Speed & Pre-Merge Confidence Gate
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-test-infra-speed-and-confidence`
 - **Scope:** Root `turbo.json`, package `turbo.json` files (`apps/{web,collector}`, `tools/{models,bench,surfaces}`, `packages/{detmath,noise}`), root & workspace `package.json` scripts (`test:node`, `test:browser`, `build`, `hooks:install`, `pr:merge`), `tools/check/**`, `.githooks/pre-push`
 

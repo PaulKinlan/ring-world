@@ -1,6 +1,6 @@
 # 2026-12-10 internal pixel budget for big screens (#4572)
 
-Tool: Claude Code (Fable 5.2), project thread "Make the game run smoothly on M1 Macs".
+Tool: Claude Code, project thread "Make the game run smoothly on M1 Macs".
 
 ## What I did
 

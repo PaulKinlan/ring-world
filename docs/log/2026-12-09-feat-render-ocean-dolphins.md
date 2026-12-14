@@ -1,6 +1,6 @@
 # 2026-12-09 — Breaching Coastal Dolphin Pods & Sunlit Silver Splash Arcs (`?flags=ocean-dolphins`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-ocean-dolphins`
 - **Owned files (6 brand-new files, zero edits to `packages/core`, `ocean-spouts/`, `lagoon-manta/`, `water/`, other render passes, or `pnpm-lock.yaml`):**
   - `packages/render/src/ocean-dolphins/placement.ts`

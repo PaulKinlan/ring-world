@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 2 Metal 3 Optimization (`EchoStonesPass`)
 
-- **Tool / Model:** `light` (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** `light` (`[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-echo-stones-phase2-metal3` (from `origin/main` `646978fa`)
 - **Refs:** `#736`, `#2280`
 - **Owned files modified:**

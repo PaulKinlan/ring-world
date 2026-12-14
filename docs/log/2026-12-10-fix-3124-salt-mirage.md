@@ -1,6 +1,6 @@
 # 2026-12-10 — Salt Mirage `#3124` Fix (`ring.generator`, Zero-Alloc `encode()`, Standalone `applySharedColorViewport`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `testkit-fix`)
+- **Tool:** Antigravity (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/fix-3124-salt-mirage`
 - **Scope:** Strictly inside `packages/render/src/salt-mirage/{placement,pass,pass.test,pass.browser.test}.ts` + this log file (zero edits outside `packages/render/src/salt-mirage/**`).
 

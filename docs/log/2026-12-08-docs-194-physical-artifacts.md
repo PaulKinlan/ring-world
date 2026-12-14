@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec for physical-artifacts (#194)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `@water-border`)  
+**Tool:** Antigravity (swarm worker `@water-border`)  
 **Issue:** `#194` (`Refs #194`, docs-only spec PR held without auto-merge for `claude planning` / Paul review)
 
 ## What was done

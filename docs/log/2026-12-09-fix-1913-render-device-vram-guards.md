@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1913`: Harden `packages/render/src/device` (`vram.ts` & `device.ts`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `@waterfalls`)
+- **Tool:** `[antigravity]` (swarm worker `@waterfalls`)
 - **Issue:** `#1913`
 - **Branch:** `antigravity/fix-1913-render-device-vram-guards`
 

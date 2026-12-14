@@ -1,6 +1,6 @@
 # 2026-12-09 — Spatial Landmark, Portal & Cairn Harmonic Resonance Synthesizer (`packages/audio/src/beacon-chimes/`)
 
-**Author:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Author:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-beacon-chimes`
 
 ## What changed

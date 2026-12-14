@@ -1,6 +1,6 @@
 # 2026-12-09 — Standalone Whole-Ring Ecology Workbench (#1244)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1244 (`Refs #537`, `docs/tasks/worldgen-ecology-grid.md` follow-up)
 - **Branch:** `antigravity/feat-worldgen-ecology-workbench`
 

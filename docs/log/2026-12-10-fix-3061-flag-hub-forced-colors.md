@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#3061` (`flag-hub` `@media (forced-colors: active)` `:hover`/`:focus-visible` specificity)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Issue:** Closes `#3061` (items #2 `oneill-cylinder`, #3 `controls-guide`, and #4 `collector/mcp/compare-brief` are already resolved on `main`; this resolves the final remaining item #1 in `apps/web/src/flag-hub/search.ts`)
 - **Branch:** `antigravity/fix-3061-flag-hub-forced-colors`
 

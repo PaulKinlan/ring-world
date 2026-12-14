@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/collector` Access JWT, Analytics SQL, Batch Validator, and OG Card Pipeline
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-collector-access-sql-og-guards`
 
 ## What changed

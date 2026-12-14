@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone `#145`: Bundled O'Neill Cylinder, Boost Overdrive & Interaction v2 Hardening (`apps/web/src/{oneill-cylinder,boost-overdrive,interaction-v2}/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-oneill-overdrive-interaction-milestone-145`
 - **Scope:** `apps/web/src/oneill-cylinder/{model,boot,boot.test}.ts`, `apps/web/src/boost-overdrive/{boot,boot.test}.ts` (brand-new test suite), `apps/web/src/interaction-v2/{boot,boot.test}.ts` + this log.
 

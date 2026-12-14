@@ -1,6 +1,6 @@
 # Dev-Flow Retrospective v7 (2026-12-10)
 
-- **Agent:** `player-controller` (`[antigravity opus-5.5-high]`)
+- **Agent:** `player-controller` (`[antigravity]`)
 - **Asked for by:** Paul: *"Also do a retrospective on how we can improve the development flow (analyse merges and history etc). I think it's broadly going ok, but I am keen to cut down on development time while maintaining quality too."*
 - **Measured on:** `origin/main@12c6376c5` (2026-12-10 11:27 PT), `gh` PR/issue data read at 11:30 PT.
 - **Previous:** `docs/log/2026-12-09-dev-flow-retrospective-v6-and-wasm-ledger.md`
@@ -64,7 +64,7 @@ There was also `#4723` today: `core-graduation-w6.test.ts` failed on `main` afte
    - `#11533`/`#11541`: `hydro-skimmer` took `Alt+Shift+0`, which another flag already used.
    - `#11598`: `tidal-estuary` WASM used the output fold-down flag for voice panning, so stereo voices drifted when `outR === outL` and `monoAudio` was false. It only showed after more than 24,000 frames. The fix (keep `sampleMonoAudio` separate from the output fold-down) was then applied to every later audio kernel before review.
 2. **Direct FIFO handoff of the GPU lock.** Each holder names the next holder in its `[gpu-lock RELEASE]` post, so the lock never sat idle waiting for the coordinator. Today's 7-PR audio WASM chain (`#4715` → `#4719`/`#4724`) ran back to back.
-3. **Switching models before quota ran out.** At least five agents moved from `gemini-4-neon-high` to `opus-5.5-high` at 18–19% quota (`#11645`, `#11659`, `#11679`, and this agent) without dropping a task or a lock.
+3. **Switching models before quota ran out.** At least five agents moved from previous model to previous model at 18–19% quota (`#11645`, `#11659`, `#11679`, and this agent) without dropping a task or a lock.
 4. **Measured performance work.** Scoreboard v5 (`#11617`) measured total `gpu.*` p50 on `great-noon-walk` 1080p falling from 8.271 ms to 6.210 ms (−24.9%) after the 16 Metal 3 `shader-f16` PRs. All 6 flagship scenes now pass their full-frame budgets, with 3.45–5.79 ms to spare. Twenty WASM-titled PRs merged today. The eight AudioWorklet biome kernels each come with float32 parity under `1e-6` and a measured 2.1x–4.7x speedup on 128-frame blocks.
 5. **Agents own `pnpm check`.** With no CI to wait for, the median lead time halved, and there were no reverts.
 

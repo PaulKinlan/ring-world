@@ -5,7 +5,7 @@
 > described below is not on `main`; it remains on `antigravity/perf-4722-trees-f16-varyings`
 > (`4f251de1c`) for reference. Same conclusion as `#4726` (groundcover).
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity opus-5.5-high]`; switched from `gemini-4-neon-high` on a low-quota warning)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`; switched from previous model on a low-quota warning)
 - **Branch:** `antigravity/perf-4722-trees-f16-varyings` (from `origin/main@e570e7c87`)
 - **Issue:** Refs `#4722` (follow-up to `#736` Scoreboard v5: `gpu.prepass` & coalesced `gpu.terrain` at MacBook Retina `2429x1518`)
 

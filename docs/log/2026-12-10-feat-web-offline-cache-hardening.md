@@ -1,6 +1,6 @@
 # 2026-12-10 — Offline Cache & Session Resume Hardening (`apps/web/src/offline-cache/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-offline-cache-hardening`
 
 ## What I did

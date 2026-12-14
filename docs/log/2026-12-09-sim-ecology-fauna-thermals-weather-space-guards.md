@@ -1,6 +1,6 @@
 # 2026-12-09 Defensive Hardening & Deterministic Fuzz Audit (`sim/{ecology,fauna,thermals,weather-terminator,system-space}`)
 
-- **Agent / Model:** `[antigravity gemini-flash]` (`player-controller`)
+- **Agent / Model:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/fix-sim-ecology-fauna-thermals-weather-space-guards`
 
 ## Scope & Files Modified

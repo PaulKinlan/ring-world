@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Live Seasonal Migration Corridors & Option B Ecology Bridge (`apps/web/src/ecology/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-web-ecology-migration-optionb`
 - **Scope:** Strictly `apps/web/src/ecology/{migration-bridge.ts,migration-bridge.test.ts,boot.ts}` + this log file (zero edits to `apps/web/src/flags/ecology.ts`, `packages/core`, `apps/web/src/fauna/`, or `pnpm-lock.yaml`; zero new floating HUD pills; cold-boot-diet safe).
 

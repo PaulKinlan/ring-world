@@ -1,6 +1,6 @@
 # Log: M3 Tree-of-Life `26/26` Curated Evolutionary Biosphere Profiles & Multi-Tile Option B Parity
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-worldgen-tree-of-life-26gen`
 

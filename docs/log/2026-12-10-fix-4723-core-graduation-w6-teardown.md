@@ -1,6 +1,6 @@
 # 2026-12-10 — `fix-4723-core-graduation-w6-teardown` (`Closes #4723`)
 
-- **Tool / Model:** Antigravity (`render-post`, `gemini-4-neon-high` -> `opus-5.5-high`)
+- **Tool:** Antigravity (`render-post` -> previous model)
 - **Issue:** `#4723` (`found`, `bug`, `size-S`) — `main` teardown race from `apps/web/src/flags/core-graduation-w6.test.ts`
 - **Branch:** `antigravity/fix-4723-core-graduation-w6-teardown` (off `origin/main` `e570e7c87`)
 

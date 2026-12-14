@@ -1,6 +1,6 @@
 # 2026-12-10 — Publish 15 M3–M6 Procedural 3D Runtime GLBs (`85 -> 100` Models)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-85-to-100-batch`
 - **Scope:** Strictly `assets/models/**` (`15` newly imported `.glb` + `SOURCE.md` pairs + updated `assets/models/manifest.json`) and this log file. Zero edits to `packages/`, `tools/`, or `pnpm-lock.yaml`.
 

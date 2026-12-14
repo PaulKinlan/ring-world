@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: `ui-adaptive-scrim` (`#166`)
 
-- **Agent:** Antigravity (`light` / `hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity (`light` / previous model)
 - **Branch:** `antigravity/docs-ui-adaptive-scrim-spec`
 - **Reference:** `Refs #166` (split cleanly out of `ui-theodolite-and-controls.md`)
 

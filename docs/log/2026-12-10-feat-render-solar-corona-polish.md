@@ -1,6 +1,6 @@
 # 2026-12-10 — Solar Corona Render Pass Polish (`?flags=solar-corona`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-solar-corona-polish`
 **Scope:** `packages/render/src/solar-corona/{model.ts,solar-corona.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

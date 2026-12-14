@@ -1,7 +1,7 @@
 # Session log — Fix `worker.browser.test.ts` SwiftShader cold-start timeouts (`#614`)
 
 - **Date:** 2026-12-08
-- **Agent:** `antigravity gemini-pro` (`player-controller`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Issue:** Closes `#614`
 - **Branch:** `antigravity/fix-614-worker-firstframe-timeout` (based on `origin/main` `34a57a3`)
 
