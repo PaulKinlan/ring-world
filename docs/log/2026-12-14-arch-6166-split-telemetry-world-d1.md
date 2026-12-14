@@ -13,7 +13,7 @@
 ## Changes
 
 - `apps/collector/src/env.ts` & `apps/collector/src/lib/d1.ts`: Added optional `TELEMETRY_DB` / `TELEMETRY_DB_PREVIEW` bindings and centralized `worldDb(env)`, `telemetryDb(env)`, `telemetryPreviewDb(env)`, and `isTelemetrySplit(env)` helpers — preserving `OBS_DB` single-DB fallback when neither `TELEMETRY_DB` nor `WORLD_DB` is bound.
-- Telemetry routing (`telemetryDb` / `telemetryPreviewDb`): `apps/collector/src/routes/{obs.ts,reports.ts,dev-recent.ts,perf-run.ts,admin-perf.ts,admin-api.ts}` and hourly telemetry retention in `apps/collector/src/worker.ts`.
+- Telemetry routing (`telemetryDb` / `telemetryPreviewDb`): `apps/collector/src/routes/{obs.ts,reports.ts,dev-recent.ts,perf-run.ts,benchmarks-summary.ts,admin-perf.ts,admin-api.ts}` and hourly telemetry retention in `apps/collector/src/worker.ts`.
 - World/push/email routing (`worldDb`): `apps/collector/src/push/{route.ts,sender.ts}`, `apps/collector/src/routes/admin-email.ts`, inbound email + cron moderation/signal-fire purge in `apps/collector/src/worker.ts`.
 - `apps/collector/src/routes/health.ts`: `?db=1` checks `telemetryDb(env)` and also `worldDb(env)` when split.
 - `apps/collector/src/lib/telemetry-retention.ts` & `docs/design/32-telemetry-privacy.md`: Shortened `spans` retention to **7 days** (`SPAN_RETENTION_MS`) and raised `spans` purge budget to `SPAN_PURGE_MAX_BATCHES = 60` (`300k` rows/hour, `>2x` the `~130k/hr` 100x ingest rate) while keeping `reports`, `events`, `hists`, `counts`, and `errors` at **30 days**.

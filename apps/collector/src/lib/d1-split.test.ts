@@ -8,6 +8,7 @@ import { testSession } from '../identity/fixtures.ts';
 import { handlePush } from '../push/route.ts';
 import { handleAdminApi } from '../routes/admin-api.ts';
 import { handleAdminEmailApi } from '../routes/admin-email.ts';
+import { handleBenchmarksSummary } from '../routes/benchmarks-summary.ts';
 import { handleDevRecent } from '../routes/dev-recent.ts';
 import { handleHealth } from '../routes/health.ts';
 import { handleObs } from '../routes/obs.ts';
@@ -323,6 +324,70 @@ describe('split telemetry vs world D1 routing (#6166)', () => {
       const healthRes = await handleHealth(new Request('https://arcward.app/health?db=1'), env);
       expect(healthRes.status).toBe(200);
       expect(await healthRes.json()).toMatchObject({ ok: true, db: 'ok' });
+
+      // Public /_/benchmarks/summary reads perf_runs and hists from TELEMETRY_DB, not OBS_DB.
+      const benchNow = Date.now();
+      for (let i = 0; i < 5; i++) {
+        telemetry.raw
+          .prepare(
+            'INSERT INTO perf_runs (id, received_at, build, source, device_class, gpu_vendor, gpu_arch, scene_id, quality, fps_p50, frame_p50_ms, frame_p95_ms, frame_p99_ms, worst_ms, over20_ratio, cold_boot_ms, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            `pr-${i}`,
+            benchNow - 1000,
+            'deadbeef1234',
+            'phone',
+            'phone',
+            'apple',
+            'apple-gpu',
+            'phone-walk',
+            'low',
+            60,
+            16.6,
+            19.2,
+            21.4,
+            25,
+            0.04,
+            1400,
+            '{}',
+          );
+        telemetry.raw
+          .prepare(
+            'INSERT INTO hists (id, received_at, session, thread, name, t, count, p50, p95, p99, max, build, gpu, address) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            `h-${i}`,
+            benchNow - 1000,
+            `sess-bench-${i}`,
+            'render',
+            'render.frame',
+            1000,
+            120,
+            12,
+            16,
+            18,
+            20,
+            'deadbeef1234',
+            'apple',
+            '/r/amber-hollow',
+          );
+      }
+      const benchRes = await handleBenchmarksSummary(
+        new Request('https://arcward.app/_/benchmarks/summary?window=7d'),
+        env,
+        { now: () => benchNow },
+      );
+      expect(benchRes.status).toBe(200);
+      const benchBody = (await benchRes.json()) as {
+        source: string;
+        communityTiers: Array<{ gpuVendor: string; runs: number }>;
+        rumGpuTiers: Array<{ gpuVendor: string; windows: number; samples: number }>;
+      };
+      expect(benchBody.source).toBe('d1');
+      expect(benchBody.communityTiers).toMatchObject([{ gpuVendor: 'apple', runs: 6 }]);
+      expect(benchBody.rumGpuTiers).toMatchObject([
+        { gpuVendor: 'apple', windows: 5, samples: 600 },
+      ]);
     } finally {
       telemetry.close();
       world.close();
