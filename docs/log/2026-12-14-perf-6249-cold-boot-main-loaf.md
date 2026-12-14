@@ -31,6 +31,7 @@ Live 24h production LoAF telemetry identified `main-*.js` (`544–746 ms` `maxMs
 - `apps/web/src/skeleton/secondary-boot.ts`
 - `apps/web/src/skeleton/worldgen-pool-spawn.ts`
 - `apps/web/src/skeleton/cold-boot-loaf.test.ts`
+- `apps/web/vite.config.ts`
 - `docs/log/2026-12-14-perf-6249-cold-boot-main-loaf.md`
 
 ## Verification
