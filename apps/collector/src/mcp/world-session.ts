@@ -48,8 +48,17 @@ import {
   ringContext,
 } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { parseRingKey, WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
+import { isCanonicalRingKey } from '../lib/ring-circumference.ts';
+import { WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
 import { aliasAuthorId, aliasEntityId } from './id-alias.ts';
+import {
+  parseMcpRingKey,
+  resolveSpecForCanonicalKey,
+  ringKeySqlFilter,
+  SHARED_WORLD_RING_OPTIONS,
+} from './shared-world-key.ts';
+
+export { parseMcpRingKey, SHARED_WORLD_RING_OPTIONS };
 
 const MAX_CACHED_RINGS = 4;
 const DEG_TO_RAD = Math.PI / 180;
@@ -58,6 +67,7 @@ const RIM_MARGIN_M = 200;
 
 export interface CachedRingRuntime {
   readonly ringKey: string;
+  readonly canonicalRingKey: string;
   readonly spec: RingSpec;
   readonly ctx: RingContext;
   readonly ground: Ground;
@@ -184,12 +194,12 @@ export function buildLivingExploreLaunchUrl(
   return `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
 }
 
-/** Resolves a ring key / preset (incl. O'Neill cylinder presets) deterministically with bounded LRU cache. */
+/** Resolves a ring key / preset (incl. O'Neill cylinder presets & canonical keys) deterministically with bounded LRU cache. */
 export function resolveRingRuntime(
   rawKey: string,
   overrides?: RingHabitatOverrides,
 ): CachedRingRuntime | null {
-  const key = parseRingKey(rawKey);
+  const key = parseMcpRingKey(rawKey);
   if (!key) return null;
   registerAllWorldGenerators();
   const cacheKey = overrides
@@ -202,7 +212,8 @@ export function resolveRingRuntime(
     ringCache.set(cacheKey, cached);
     return cached;
   }
-  const basePreset = resolvePresetOverrides(key);
+  const isCanonical = isCanonicalRingKey(key);
+  const basePreset = isCanonical ? undefined : resolvePresetOverrides(key);
   const mergedOverrides: RingOverrides | undefined =
     basePreset || overrides
       ? {
@@ -212,11 +223,15 @@ export function resolveRingRuntime(
           ...(overrides?.generator ? { generator: overrides.generator } : {}),
         }
       : undefined;
-  const { spec } = ringSpecFromName(key, mergedOverrides);
+  const spec = isCanonical
+    ? resolveSpecForCanonicalKey(key, mergedOverrides, CYLINDER_KEY_PRESETS)
+    : ringSpecFromName(key, mergedOverrides, SHARED_WORLD_RING_OPTIONS).spec;
+  const canonicalRingKey = isCanonical ? key : ringKeyForSpec(spec);
   const ctx = ringContext(spec);
   const ground = groundFor(ctx);
   const entry: CachedRingRuntime = {
     ringKey: key,
+    canonicalRingKey,
     spec,
     ctx,
     ground,
@@ -345,6 +360,9 @@ async function hydrateRegionOpsFromD1(
   const db = env.WORLD_DB ?? env.OBS_DB;
   if (!db) return;
   const coords = neighborRegionCoords(footPos, rt.spec.circumferenceM, 256);
+  const kf = ringKeySqlFilter(rt.canonicalRingKey, rt.ringKey);
+  const pRs = kf.binds.length + 1;
+  const pRu = kf.binds.length + 2;
   const rows: HydrateRow[] = [];
   try {
     for (const coord of coords) {
@@ -352,12 +370,12 @@ async function hydrateRegionOpsFromD1(
         .prepare(
           `SELECT kind, action, entity_id, author_id, sim_time_s, payload_json
            FROM world_ops
-           WHERE ring_key = ?1 AND rs = ?2 AND ru = ?3 AND hidden = 0
+           WHERE ${kf.clause} AND rs = ?${pRs} AND ru = ?${pRu} AND hidden = 0
              AND kind IN ('cairn', 'echo-stone')
            ORDER BY seq DESC
            LIMIT 200`,
         )
-        .bind(rt.ringKey, coord.rs, coord.ru)
+        .bind(...kf.binds, coord.rs, coord.ru)
         .all<HydrateRow>();
       if (res.results) rows.push(...[...res.results].reverse());
     }
@@ -502,7 +520,7 @@ export async function createHeadlessMcpSession(
   return {
     runtime,
     world,
-    canonicalRingKey: ringKeyForSpec(runtime.spec),
+    canonicalRingKey: runtime.canonicalRingKey,
     footPos,
   };
 }

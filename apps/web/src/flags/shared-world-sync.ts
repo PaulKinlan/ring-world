@@ -1,11 +1,12 @@
-// ?flags=shared-world-sync (docs/design/22-multiplayer.md Phase-1):
+// ?flags=shared-world-sync (docs/design/22-multiplayer.md Phase-1; auto-enabled on /w/ by shared-worlds):
 // Syncs shared `/w/<ring>` Signal Cairns, Echo-Stones, World Markings, and Craft Ghosts
 // against the collector's `/_/w/:ringKey/{region,ops}` endpoints using exact Level-5
 // (2,048 m) region keys, idempotent `clientOpId` retries, and `hideAgents` filtering.
 // Stays 100% silent (zero network requests) on `/r/` untouched worlds.
-// #4765: Explicit `?flags=shared-world-sync` loads eagerly; bare `/` (/r/) loads a tiny gate
-// keeping `boot.ts` and the `net` worker host unloaded unless `/w/<ring>` opens.
+// #4765: Explicit `?flags=shared-world-sync` or `/w/<ring>` loads eagerly; bare `/` (/r/) loads
+// a tiny gate keeping `boot.ts` and the `net` worker host unloaded unless `/w/<ring>` opens.
 import type { SharedWorldSyncController } from '../shared-world/boot.ts';
+import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Matches `SHARED_WORLD_SYNC_FLAG` in `shared-world/types.ts` (inlined for cold-boot diet, Refs #4765). */
@@ -24,8 +25,9 @@ const flag: FeatureFlag = {
     let stopStub: (() => void) | undefined;
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(SHARED_WORLD_SYNC_FLAG);
+    const onSharedPath = app.address?.shared === true || isSharedWorldPath(resolveWindowPathname());
 
-    if (explicit) {
+    if (explicit || onSharedPath) {
       void import('../shared-world/boot.ts').then(
         ({ attachSharedWorldSync }) => {
           if (stopped) return;
