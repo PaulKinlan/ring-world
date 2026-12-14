@@ -33,4 +33,5 @@
 
 ## Verification
 - Targeted `@arcward/web` Node tests (`vitest run --project node` over `chrome-perf`, `stale-chunk`, `flags`, `bundle-diet`, `initial-preload`, `lore-decoder/boot`, `world-screens/atlas/atlas`, `vista-hunts/boot`, `flags/shared-worlds`): `10/10` files (`84/84` tests) passed prior to full Stage 1 check.
-- Stage 1 strict off-GPU check (`pnpm check --strict --browser=none`) and Stage 2 Playwright browser verification recorded on PR `#6240`.
+- Stage 1 strict off-GPU check (`b83c8565`, `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): `pnpm check passed on b83c8565 in 50 s` (`repo checks` `5.9 s`, `@arcward/web:test:node` `454/454` files / `2710/2710` tests, `@arcward/web:build` + `bundle-budget` passed; rebuilt `web-world-screen-atlas-*.js` `.then(` occurrences reduced `34 -> 14`).
+- Merged latest `origin/main` (`34057a096`); Stage 2 full Chromium browser verification on the final commit recorded on PR `#6240`.
