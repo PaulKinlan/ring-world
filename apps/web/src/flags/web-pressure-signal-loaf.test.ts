@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -254,18 +255,20 @@ describe('web-pressure-signal chunk LoAF elimination (#6241)', () => {
       const { spec } = ringSpecFromName('amber-reach', { ringClass });
       const pos = { ts0: 0, s: 100, u: 0, h: 15 };
       const ctx = ringContext(spec);
-      const t0 = performance.now();
       const targetCold = pickFirstLightTarget(spec, ctx, pos, 1_800);
-      const coldMs = performance.now() - t0;
-      const t1 = performance.now();
-      const targetWarm = pickFirstLightTarget(spec, ctx, pos, 1_800);
-      const warmMs = performance.now() - t1;
+      let targetWarm: ReturnType<typeof pickFirstLightTarget> = null;
+      const m = measureBudget(
+        () => {
+          targetWarm = pickFirstLightTarget(spec, ctx, pos, 1_800);
+        },
+        { rounds: 3, warmups: 1 },
+      );
       console.info(
-        `[web-first-light-target:${ringClass}] cold=${coldMs.toFixed(2)}ms warm=${warmMs.toFixed(2)}ms target=${targetCold?.source ?? 'none'}:${targetCold?.kind ?? 'none'}`,
+        `[web-first-light-target:${ringClass}] warm=${m.normalisedMs.toFixed(2)}ms (raw=${m.ms.toFixed(2)}ms, factor=${m.runnerFactor.toFixed(2)}) target=${targetCold?.source ?? 'none'}:${targetCold?.kind ?? 'none'}`,
       );
       expect(targetWarm).toEqual(targetCold);
       // Warm target pick well within boot frame budget even on full great rings.
-      expect(warmMs).toBeLessThan(100);
+      expect(m.normalisedMs).toBeLessThan(20);
     }
 
     // Verify arrival framing works at another sector coordinate where fallback/model tiers engage.
