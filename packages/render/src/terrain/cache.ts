@@ -1035,12 +1035,12 @@ export function qualityTerrainConfig(
   if (quality === 'high') {
     return {
       capacity: Math.min(512, maxLayers),
-      uploadBytesPerFrame: 512 * 1024,
+      uploadBytesPerFrame: 1024 * 1024,
     };
   }
   return {
     capacity: Math.min(256, maxLayers),
-    uploadBytesPerFrame: 256 * 1024,
+    uploadBytesPerFrame: 512 * 1024,
   };
 }
 

@@ -331,12 +331,26 @@ export class TileStreamer {
         // Keep active quadrant's coarse root resident when pool has capacity so
         // rapid turns/motion never lose fallback coverage and trigger visible holes.
         if (cache.capacity >= 64 && sel.key.level < rootLevel) {
-          // Also keep the immediate parent L+1 warm for tiles entering their morph zone when
-          // the cache has headroom so octave transitions stay morphed and zoom-outs never pop (#1055).
-          if (cache.capacity >= 128 && cache.size < cache.capacity - 24 && sel.morph > 0) {
+          // Keep the immediate parent L+1 warm (and prefetch if missing) whenever any corner
+          // of the tile enters its morph band so octave transitions stay morphed without snapping (#1055, #6278).
+          const needsMorphParent =
+            sel.morph > 0 ||
+            sel.distanceM + tileEdgeM(sel.key.level) * Math.SQRT2 >= sel.morphStart;
+          if (cache.capacity >= 128 && cache.size < cache.capacity - 16 && needsMorphParent) {
             const pKey = parentKey(sel.key);
-            const pSlot = cache.touchByString(tileKeyString(pKey), ringKey, frame);
-            if (pSlot) protectedRootLayers.add(pSlot.layer);
+            const pKeyStr = tileKeyString(pKey);
+            const pSlot = cache.touchByString(pKeyStr, ringKey, frame);
+            if (pSlot) {
+              protectedRootLayers.add(pSlot.layer);
+            } else if (cache.size < cache.capacity - 24) {
+              const pPrio = applyCraftTileBias(
+                tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot) + 50,
+                pKey,
+                craftBias,
+                ring,
+              );
+              this.#recordWanted(pKey, pKeyStr, pPrio, false, false, true);
+            }
           }
           let root: TileKey = sel.key;
           while (root.level < rootLevel) {
