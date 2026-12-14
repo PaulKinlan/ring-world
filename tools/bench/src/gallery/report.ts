@@ -1,16 +1,6 @@
-import { escapeMarkdown } from './report-helpers.ts';
+import { escapeHtml, escapeMarkdown } from './report-helpers.ts';
 import type { GalleryFailureKind, GalleryRunReport, GalleryViewResult } from './types.ts';
 import { formatCoverageTableMarkdown } from './validate.ts';
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-    .replaceAll('`', '&#96;');
-}
 
 function isSafeRelativeAssetPath(path: string | undefined): path is string {
   if (typeof path !== 'string') return false;
