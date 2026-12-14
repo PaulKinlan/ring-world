@@ -6,7 +6,6 @@ import {
   type AgentScoutGoal,
   observeSurroundings,
   runAutopilotSimulation,
-  sampleLocalGrid,
   scoutCandidates,
 } from '@arcward/sim';
 import type { Env } from '../env.ts';
@@ -36,6 +35,7 @@ import {
   aliasRingKey,
   isAgentAuthorId,
 } from './id-alias.ts';
+import { sampleLocalGridFast } from './local-grid.ts';
 import {
   listNearbyLandmarks,
   type NearbyLandmarkCategory,
@@ -1388,7 +1388,7 @@ const handlers: Record<McpToolName, Handler> = {
   }),
 
   sample_local_grid: withSession(false, (args, { ringKey, session }) => {
-    const grid = sampleLocalGrid(session.world, {
+    const grid = sampleLocalGridFast(session.world, {
       size: finiteOpt(args.size),
       stepM: finiteOpt(args.stepM),
       ctx: session.runtime.ctx,
@@ -1511,23 +1511,27 @@ const handlers: Record<McpToolName, Handler> = {
 
   render_topo_card: withSession(true, (args, { ringKey, session }) => {
     const view: TopoCardView = args.view === 'horizon' ? 'horizon' : 'topdown';
-    const surroundings = observeSurroundings(session.world, {
-      ctx: session.runtime.ctx,
-      ground: session.runtime.ground,
-      water: null,
-      radiusM: finiteOpt(args.radiusM) ?? (view === 'horizon' ? 1_200 : 160),
-      maxItems: 24,
-    });
+    const radiusM = finiteOpt(args.radiusM);
+    const surroundings =
+      view === 'horizon'
+        ? observeSurroundings(session.world, {
+            ctx: session.runtime.ctx,
+            ground: session.runtime.ground,
+            water: null,
+            radiusM: radiusM ?? 1_200,
+            maxItems: 24,
+          })
+        : null;
     const card = renderTopoCard(session.world, {
       view,
-      radiusM: finiteOpt(args.radiusM),
+      radiusM,
       widthPx: finiteOpt(args.widthPx),
       heightPx: finiteOpt(args.heightPx),
       ctx: session.runtime.ctx,
       ground: session.runtime.ground,
       water: null,
-      radar: surroundings.radar,
-      pose: surroundings.pose,
+      radar: surroundings?.radar,
+      pose: surroundings?.pose,
     });
     return okResult(
       {
