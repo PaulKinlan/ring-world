@@ -3,6 +3,8 @@
 // `updateViaCache: 'none'` after page load so deploys propagate immediately without
 // contending with WebGPU / worker startup, and fails silently in unsupported/private modes.
 
+import { toTrustedScriptUrl } from './skeleton/trusted-types.ts';
+
 export const SW_SCRIPT_URL = '/sw.js';
 export const SW_SCOPE = '/';
 
@@ -142,7 +144,12 @@ export function registerServiceWorker(
 
   const doRegister = (): Promise<ServiceWorkerRegistration | null> => {
     try {
-      return swContainer.register(scriptUrl, { scope, updateViaCache: 'none' }).catch(() => null);
+      return swContainer
+        .register(toTrustedScriptUrl(scriptUrl) as unknown as string, {
+          scope,
+          updateViaCache: 'none',
+        })
+        .catch(() => null);
     } catch {
       return Promise.resolve(null);
     }

@@ -201,6 +201,11 @@ export async function startLocalCollectorWorker(opts: {
   readonly persistState: false | { readonly path: string };
   readonly inspectorPort?: false;
 }): Promise<LocalCollectorWorkerHandle> {
+  // Wrangler's background metrics dispatcher ignores `res.body`, so proxy-closed HTTP responses in
+  // test containers trigger `undici` `Parser3.finish` (`assert(!this.paused)`) mid-suite (#5933).
+  if ((process.env.VITEST || process.env.CI) && process.env.WRANGLER_SEND_METRICS === undefined) {
+    process.env.WRANGLER_SEND_METRICS = 'false';
+  }
   const { unstable_startWorker } = await import('wrangler');
   const tempAssets = mkdtempSync(join(tmpdir(), 'arcward-dev-collector-assets-'));
   writeFileSync(join(tempAssets, 'index.html'), '<!doctype html><title>arcward-dev</title>');
@@ -238,6 +243,7 @@ export async function startLocalCollectorWorker(opts: {
 }
 
 function sendCollectorUnavailable(res: ServerResponse): void {
+  if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) {
     res.end();
     return;
@@ -245,6 +251,43 @@ function sendCollectorUnavailable(res: ServerResponse): void {
   res.statusCode = 503;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify({ error: 'collector unavailable' }));
+}
+
+function rewriteProxiedOrigin(
+  req: Pick<IncomingMessage, 'headers'> & { readonly socket?: unknown },
+  target: URL,
+): string | null {
+  const rawOrigin = headerValue(req.headers, 'origin')?.trim();
+  const incomingHost = headerValue(req.headers, 'host')?.trim();
+  if (!rawOrigin || !incomingHost) return null;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(rawOrigin);
+  } catch {
+    return null;
+  }
+  const forwardedProto = headerValue(req.headers, 'x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const isTls = Boolean(
+    req.socket &&
+      typeof req.socket === 'object' &&
+      (req.socket as { encrypted?: unknown }).encrypted === true,
+  );
+  const expectedProto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? `${forwardedProto}:`
+      : isTls
+        ? 'https:'
+        : 'http:';
+  if (
+    parsedOrigin.protocol !== expectedProto ||
+    parsedOrigin.host.toLowerCase() !== incomingHost.toLowerCase()
+  ) {
+    return null;
+  }
+  return target.origin;
 }
 
 function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL): void {
@@ -255,11 +298,20 @@ function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL
   }
   headers.host = upstreamUrl.host;
   if (req.headers.host) headers['x-forwarded-host'] = req.headers.host;
+  const proxiedOrigin = rewriteProxiedOrigin(req, upstreamUrl);
+  if (proxiedOrigin !== null) headers.origin = proxiedOrigin;
 
   const requester = upstreamUrl.protocol === 'https:' ? httpsRequest : httpRequest;
   const upstreamReq = requester(upstreamUrl, { method: req.method, headers }, (upstreamRes) => {
+    if (res.destroyed || res.writableEnded) {
+      upstreamRes.resume();
+      return;
+    }
     res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
     upstreamRes.pipe(res);
+  });
+  res.once('close', () => {
+    if (!res.writableFinished) upstreamReq.destroy();
   });
   upstreamReq.on('error', () => sendCollectorUnavailable(res));
   req.pipe(upstreamReq);
@@ -272,12 +324,20 @@ function proxyWebSocketUpgrade(
   target: URL,
 ): void {
   const port = target.port ? Number(target.port) : target.protocol === 'https:' ? 443 : 80;
+  const proxiedOrigin = rewriteProxiedOrigin(req, target);
   const upstream: Socket = netConnect(port, target.hostname, () => {
     const rawHeaders: string[] = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/1.1`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
       const k = req.rawHeaders[i] ?? '';
       const v = req.rawHeaders[i + 1] ?? '';
-      rawHeaders.push(k.toLowerCase() === 'host' ? `Host: ${target.host}` : `${k}: ${v}`);
+      const lower = k.toLowerCase();
+      if (lower === 'host') {
+        rawHeaders.push(`Host: ${target.host}`);
+      } else if (lower === 'origin' && proxiedOrigin !== null) {
+        rawHeaders.push(`Origin: ${proxiedOrigin}`);
+      } else {
+        rawHeaders.push(`${k}: ${v}`);
+      }
     }
     upstream.write(`${rawHeaders.join('\r\n')}\r\n\r\n`);
     if (head.length > 0) upstream.write(head);
@@ -292,6 +352,7 @@ function proxyWebSocketUpgrade(
 export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
   let lazyHandle: LocalCollectorWorkerHandle | null = null;
   let lazyBoot: Promise<URL | null> | null = null;
+  let cleanupPromise: Promise<void> | null = null;
   let disposed = false;
 
   const resolveUpstream = async (): Promise<URL | null> => {
@@ -329,12 +390,21 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
     return lazyBoot;
   };
 
-  const cleanup = async (): Promise<void> => {
+  const cleanup = (): Promise<void> => {
     disposed = true;
-    const handle = lazyHandle;
-    lazyHandle = null;
-    lazyBoot = null;
-    if (handle) await handle.dispose().catch(() => {});
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      const handle = lazyHandle;
+      const boot = lazyBoot;
+      lazyHandle = null;
+      lazyBoot = null;
+      if (handle) {
+        await handle.dispose().catch(() => {});
+        return;
+      }
+      if (boot) await boot.catch(() => null);
+    })();
+    return cleanupPromise;
   };
 
   return {

@@ -246,6 +246,7 @@ export class DigEditLog {
   readonly #maxHistory: number;
   readonly #records: StoredEditRecord[] = [];
   #nextSeq = 1;
+  #evicted = 0;
 
   constructor(maxHistory = DEFAULT_MAX_EDIT_HISTORY) {
     this.#maxHistory = Number.isFinite(maxHistory)
@@ -255,6 +256,11 @@ export class DigEditLog {
 
   get length(): number {
     return this.#records.length;
+  }
+
+  /** Applied strokes older than the retained undo window, still present in terrain. */
+  get evictedCount(): number {
+    return this.#evicted;
   }
 
   get maxHistory(): number {
@@ -268,6 +274,7 @@ export class DigEditLog {
   clear(): void {
     this.#records.length = 0;
     this.#nextSeq = 1;
+    this.#evicted = 0;
   }
 
   /** Returns all recorded edits attributed to `author` in sequence order. */
@@ -330,6 +337,7 @@ export class DigEditLog {
     this.#records.push({ entry, before });
     while (this.#records.length > this.#maxHistory) {
       this.#records.shift();
+      this.#evicted++;
     }
 
     return { entry, result };

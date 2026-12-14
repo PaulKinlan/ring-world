@@ -1,6 +1,7 @@
 import {
   DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
   type LightKind,
   type RingEnds,
   type RingOverrides,
@@ -262,6 +263,8 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (ends && ends !== DEFAULT_RING_ENDS) o.ends = ends;
   const bands = parseBands(query.get('bands'));
   if (bands !== undefined && bands !== DEFAULT_RING_BANDS) o.bands = bands;
+  const generator = className(query.get('generator'));
+  if (generator && generator !== DEFAULT_WORLD_GENERATOR) o.generator = generator;
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -291,9 +294,10 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
 /**
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
- * ocean, star, ends, bands), then flags (sorted). Leaving a field out is how a caller says
- * "default": for example the app shell omits `gen` when it is the latest version, and
- * `ends: 'rim'` / `bands: 1` are omitted when equal to their defaults.
+ * ocean, star, ends, bands, generator), then flags (sorted). Leaving a field out is how a
+ * caller says "default": for example the app shell omits `gen` when it is the latest
+ * version, and `ends: 'rim'` / `bands: 1` / `generator: 'ring-v1'` are omitted when equal
+ * to their defaults.
  */
 export function formatAddress(a: WorldAddress): string {
   if (!a || typeof a !== 'object' || Array.isArray(a)) {
@@ -390,6 +394,8 @@ export function formatAddress(a: WorldAddress): string {
   ) {
     q.push(`bands=${ownBands}`);
   }
+  const generator = className(ownProp(o, 'generator') ?? null);
+  if (generator && generator !== DEFAULT_WORLD_GENERATOR) q.push(`generator=${generator}`);
   const flags = normaliseFlags(ownProp(a, 'flags'));
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 

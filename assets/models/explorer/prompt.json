@@ -1,0 +1,43 @@
+{
+  "id": "explorer/explorer-suit",
+  "kind": "explorer-suit-relief",
+  "generatorModel": "nano-banana-3-offline-fallback",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "prompt": "Seamless dual-zone sci-fi explorer suit surface relief texture combining fine ballistic ripstop woven fabric weave with precision-milled brushed titanium-alloy armor micro-panels, subtle beveled harness seam channels, micro-stitch ribs, and recessed hex fastener ports. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "sourceSha256": "567cf69ff202816052c6c9faf1899025dcb35c072c8f88b02b6191f7b8e34e10",
+  "resolution": [
+    512,
+    512
+  ],
+  "outputResolution": {
+    "bc5": [
+      512,
+      512
+    ],
+    "fallback": [
+      256,
+      256
+    ]
+  },
+  "converter": {
+    "tool": "tools/models/src/recipes/explorer-suit-relief.ts",
+    "normalStrength": 2.8,
+    "heightInvert": false,
+    "repairSeam": false,
+    "roughnessProfile": {
+      "baseRoughness": 0.42,
+      "cavityBoost": 0.24,
+      "slopeRoughen": 0.11,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.24,
+      "maxRoughness": 0.78
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.4085,
+    "seamRatioV": 0.9319,
+    "crossEnergyRatio": 0.8804,
+    "tiltMagnitude": 0.0015
+  }
+}
