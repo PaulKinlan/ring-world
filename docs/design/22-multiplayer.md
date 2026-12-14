@@ -144,6 +144,31 @@ Player names, discovery names (20, C2), signs and blueprint names:
 - **Reports** go to us; repeated reports hide content for others before review.
 - **Visibility:** players can hide another player's builds for themselves at once.
 
+## Expedition traces: meeting without being online together (#5986)
+
+An explorer can leave a short route for others to find later: up to six of their own cairns
+in walking order, ending at a viewpoint or objective.
+
+- **Deliberate publishing.** The author previews exactly what others will see (the world, the
+  destination, the marker count, the length, and that it lasts 30 days) and confirms. Nothing
+  is uploaded automatically: no movement history, notes, bookmarks or free text.
+- **Canonical references.** A trace stores cairn ids, not copies of them. Positions and
+  visibility come from the shared world's cairn records on every read, so moderating a cairn
+  reaches every trace that uses it.
+- **Read as a snapshot.** Each read returns a full, bounded snapshot of one region (at most 24
+  traces). Removal, hiding, expiry and cairn moderation therefore replace any cached copy.
+- **No presence.** A trace says that someone left it, and when, never that anyone is online. The
+  author id is never sent to readers.
+- **Following is local.** Following a trace is a local, dismissible experience with no map
+  clutter.
+- **Moderation.** As for echo stones: hidden for the reporter at once and for everyone at three
+  reporters. Authors can remove their own traces, and a moderator's rollback of an author removes
+  that author's traces too. Admin-queue support is #6059.
+
+The routes are `POST|GET|DELETE /_/w/:ring/traces…` (see the collector's
+`src/routes/shared-traces.ts`). The prototype sits behind `?flags=shared-traces` on `/w/` worlds
+only.
+
 ## What earlier work must keep true
 
 - Gameplay terrain generation is bit-for-bit identical on every machine (CPU, not GPU).
