@@ -1,22 +1,30 @@
-// Zero-allocation procedural modal wind-chime synthesizer (`docs/tasks/physical-artifacts.md`).
-// Composes 5 fundamental + 5 overtone 2-pole resonators excited by deterministic wind-gust strikes,
-// exact silence when muted or calm (`< 0.03`), stereo equal-power panning, soft peak ceiling `<= 0.5`,
-// and synchronous <= 4,096 B WAT/WASM block synthesis with transparent TS fallback.
+// Zero-allocation procedural modal wind-chime DSP voice (`docs/tasks/physical-artifacts.md`, #194).
+// Uses shared Fixed-Width v128 SIMD (`modal-simd`) with transparent pure-TS mirror fallback.
+import { nextXorshift32 } from '../dsp-wasm/dsp-shared.ts';
 import {
-  clamp01,
-  clampFinite,
-  flushDenormal,
-  safeSampleRate,
-  TWO_PI,
-  writeConstantPowerPan,
-  XorShift32,
-} from '../soundscape/dsp.ts';
+  MODAL_ARR_ACTIVE,
+  MODAL_ARR_DECAY_MUL,
+  MODAL_ARR_ENV,
+  MODAL_ARR_OVERTONE_AMP,
+  MODAL_ARR_OVERTONE_RATIO,
+  MODAL_ARR_PAN_L,
+  MODAL_ARR_PAN_R,
+  MODAL_ARR_PHASE,
+  MODAL_ARR_PHASE_INC,
+  MODAL_F32_CEIL,
+  MODAL_F32_KNEE,
+  MODAL_F32_MASTER_ALPHA,
+  MODAL_F32_MASTER_ENV,
+  MODAL_F32_MASTER_TGT,
+  MODAL_F32_PEAK,
+  MODAL_I32_MONO,
+  MODAL_I32_QUAD_COUNT,
+} from '../dsp-wasm/modal-simd/index.ts';
+import { clampFinite, flushDenormal, safeSampleRate } from '../soundscape/dsp.ts';
 import {
   CHIME_TUBE_COUNT,
   type ChimeParams,
-  type ChimeTargets,
   computeChimeTargets,
-  DEFAULT_CHIME_PARAMS,
   emptyChimeParams,
   emptyChimeTargets,
   fillScaleFrequenciesHz,
@@ -24,395 +32,306 @@ import {
 } from './params.ts';
 import {
   CHIME_WASM_CHUNK_FRAMES,
-  CHIME_WASM_LEFT_F32_OFFSET,
-  CHIME_WASM_NEXT_STRIKE_I32_OFFSET,
-  CHIME_WASM_RIGHT_F32_OFFSET,
-  CHIME_WASM_STATE_F64_OFFSET,
-  type ChimeWasmInstance,
-  createChimeWasmInstance,
+  createChimeModalInstance,
+  type ModalSimdInstance,
 } from './wasm/index.ts';
 
-const GAIN_SMOOTH_S = 0.02;
-const PEAK_CEILING = 0.5;
-const LN_1000 = 6.907755278982137;
+const TUBE_PAN_SPREAD = [-0.28, -0.14, 0, 0.14, 0.28] as const;
+const GAIN_SMOOTH_S = 0.08;
+const SILENCE_EPS = 1e-6;
 
-function softLimit(raw: number): number {
-  if (raw === 0) return 0;
-  if (!Number.isFinite(raw)) {
-    return raw > 0 ? PEAK_CEILING : raw < 0 ? -PEAK_CEILING : 0;
-  }
-  const abs = raw < 0 ? -raw : raw;
-  const limited = (PEAK_CEILING * raw) / (PEAK_CEILING + abs);
-  const flushed = flushDenormal(limited);
-  return flushed === 0 ? 0 : flushed;
-}
-
+/** Allocation-free 5-tube modal wind-chime synthesizer (`ChimeVoice`). */
 export class ChimeVoice {
   readonly sampleRate: number;
+  readonly seed: number;
   frames = 0;
-
-  readonly #sanitized: ChimeParams = emptyChimeParams();
-  readonly #targets: ChimeTargets = emptyChimeTargets();
-  readonly #rng: XorShift32;
-
-  readonly #wasm: ChimeWasmInstance | null;
-  readonly #q128L: Float32Array | null;
-  readonly #q128R: Float32Array | null;
-
-  readonly #freqs = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #a1: Float64Array;
-  readonly #a2: Float64Array;
-  readonly #sinW: Float64Array;
-  readonly #y1: Float64Array;
-  readonly #y2: Float64Array;
-
-  readonly #oa1: Float64Array;
-  readonly #oa2: Float64Array;
-  readonly #oSinW: Float64Array;
-  readonly #oy1: Float64Array;
-  readonly #oy2: Float64Array;
-
-  readonly #tubePanL: Float32Array;
-  readonly #tubePanR: Float32Array;
-  readonly #panScratch = new Float32Array(2);
+  chimeLevel = 0;
 
   readonly #gainAlpha: number;
-  #currentGain: number;
-  #activeScaleId = -1;
-  #activeMaterialId = -1;
-  #activeSeed = -1;
+  readonly #sanitized: ChimeParams = emptyChimeParams();
+  readonly #targets = emptyChimeTargets();
+  #rng = 1;
+  readonly #freqHz = new Float64Array(CHIME_TUBE_COUNT);
+  readonly #panL = new Float32Array(CHIME_TUBE_COUNT);
+  readonly #panR = new Float32Array(CHIME_TUBE_COUNT);
+  readonly #modal: ModalSimdInstance;
+
+  #lastScaleId = -1;
+  #lastSeed = -1;
+  #lastMaterialId = -1;
   #lastPan = Number.NaN;
-  #lastMono = false;
+  #lastMono: boolean | null = null;
   #nextStrikeSamples = 0;
-  #chimeLevel = 0;
+  #decayMul = 0.9999;
+  #overtoneDecayMul = 0.9995;
 
-  constructor(sampleRate: number, initialParams: Readonly<ChimeParams> = DEFAULT_CHIME_PARAMS) {
-    const sr = safeSampleRate(sampleRate);
-    this.sampleRate = sr;
-    sanitizeChimeParams(initialParams, this.#sanitized);
-    computeChimeTargets(this.#sanitized, this.#targets);
-    this.#rng = new XorShift32(this.#targets.seed ^ 0x517c_c1b7);
-    this.#gainAlpha = 1 - Math.exp(-1 / (GAIN_SMOOTH_S * sr));
-    this.#currentGain = this.#targets.gain;
-
-    const wasm = createChimeWasmInstance();
-    this.#wasm = wasm;
-    if (wasm) {
-      wasm.init(sr, this.#rng.rng, this.#gainAlpha, this.#currentGain);
-      this.#a1 = wasm.a1;
-      this.#a2 = wasm.a2;
-      this.#sinW = wasm.sinW;
-      this.#y1 = wasm.y1;
-      this.#y2 = wasm.y2;
-      this.#oa1 = wasm.oa1;
-      this.#oa2 = wasm.oa2;
-      this.#oSinW = wasm.oSinW;
-      this.#oy1 = wasm.oy1;
-      this.#oy2 = wasm.oy2;
-      this.#tubePanL = wasm.panL;
-      this.#tubePanR = wasm.panR;
-      this.#q128L = new Float32Array(wasm.mem.buffer, CHIME_WASM_LEFT_F32_OFFSET * 4, 128);
-      this.#q128R = new Float32Array(wasm.mem.buffer, CHIME_WASM_RIGHT_F32_OFFSET * 4, 128);
-    } else {
-      this.#a1 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#a2 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#sinW = new Float64Array(CHIME_TUBE_COUNT);
-      this.#y1 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#y2 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#oa1 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#oa2 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#oSinW = new Float64Array(CHIME_TUBE_COUNT);
-      this.#oy1 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#oy2 = new Float64Array(CHIME_TUBE_COUNT);
-      this.#tubePanL = new Float32Array(CHIME_TUBE_COUNT);
-      this.#tubePanR = new Float32Array(CHIME_TUBE_COUNT);
-      this.#q128L = null;
-      this.#q128R = null;
+  constructor(sampleRate: number, initialParams?: Readonly<Partial<ChimeParams>>) {
+    this.sampleRate = safeSampleRate(sampleRate);
+    this.#gainAlpha = 1 - Math.exp(-1 / (GAIN_SMOOTH_S * this.sampleRate));
+    if (initialParams) {
+      sanitizeChimeParams(initialParams, this.#sanitized);
     }
-
-    this.#configureModes(this.#targets);
-    this.#configurePanning(this.#targets.pan, this.#targets.mono);
+    this.seed = this.#sanitized.seed;
+    this.#rng = this.seed || 1;
+    this.#modal = createChimeModalInstance();
+    this.reset();
+    if (initialParams) {
+      this.#syncGeometry(this.#sanitized);
+    }
   }
 
-  get chimeLevel(): number {
-    return this.#chimeLevel;
+  #nextUnit(): number {
+    this.#rng = nextXorshift32(this.#rng);
+    return (this.#rng >>> 0) / 4_294_967_296;
   }
 
-  /** Returns a freshly cloned snapshot of the latest sanitized params (tests/diagnostics only). */
-  paramsSnapshot(): ChimeParams {
+  paramsSnapshot(): Readonly<ChimeParams> {
     return { ...this.#sanitized };
   }
 
-  #configureModes(t: ChimeTargets): void {
-    if (
-      this.#activeScaleId === t.scaleId &&
-      this.#activeMaterialId === t.materialId &&
-      this.#activeSeed === t.seed
-    ) {
-      return;
+  reset(): void {
+    this.frames = 0;
+    this.chimeLevel = 0;
+    this.#rng = this.seed || 1;
+    this.#nextStrikeSamples = 0;
+    this.#lastScaleId = -1;
+    this.#lastSeed = -1;
+    this.#lastMaterialId = -1;
+    this.#lastPan = Number.NaN;
+    this.#lastMono = null;
+
+    this.#modal.reset();
+    // Configure 3 quads (slots 0..4 fundamentals, 5..9 faster-decaying overtones) + exact 0.5*x/(0.5+|x|) clipper.
+    this.#modal.i32[MODAL_I32_QUAD_COUNT] = 3;
+    this.#modal.f32[MODAL_F32_KNEE] = 0;
+    this.#modal.f32[MODAL_F32_CEIL] = 0.5;
+    this.#modal.f32[MODAL_F32_MASTER_ALPHA] = this.#gainAlpha;
+    this.#modal.f32[MODAL_F32_MASTER_ENV] = 0;
+    this.#modal.f32[MODAL_F32_MASTER_TGT] = 0;
+  }
+
+  #syncGeometry(params: ChimeParams, effMono = params.mono): void {
+    computeChimeTargets(params, this.#targets);
+    const t = this.#targets;
+
+    if (t.scaleId !== this.#lastScaleId || t.seed !== this.#lastSeed) {
+      this.#lastScaleId = t.scaleId;
+      this.#lastSeed = t.seed;
+      fillScaleFrequenciesHz(t.scaleId, t.seed, this.#freqHz);
+      for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
+        const f = this.#freqHz[k] ?? 440;
+        this.#modal.f32[MODAL_ARR_PHASE_INC + k] = f / this.sampleRate;
+        this.#modal.f32[MODAL_ARR_PHASE_INC + 5 + k] = (f * t.overtoneRatio) / this.sampleRate;
+      }
     }
-    this.#activeScaleId = t.scaleId;
-    this.#activeMaterialId = t.materialId;
-    this.#activeSeed = t.seed;
 
-    fillScaleFrequenciesHz(t.scaleId, t.seed, this.#freqs);
-    const sr = this.sampleRate;
-    const nyquistSafe = sr * 0.45;
-    const decayFund = Math.exp(-LN_1000 / (Math.max(0.15, t.decayS) * sr));
-    const decayOver = Math.exp(-LN_1000 / (Math.max(0.08, t.decayS * 0.48) * sr));
+    if (t.materialId !== this.#lastMaterialId) {
+      this.#lastMaterialId = t.materialId;
+      this.#decayMul = Math.exp(-1 / (Math.max(0.05, t.decayS) * this.sampleRate));
+      this.#overtoneDecayMul = Math.exp(-1 / (Math.max(0.03, t.decayS * 0.42) * this.sampleRate));
+      for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
+        const f = this.#freqHz[k] ?? 440;
+        this.#modal.f32[MODAL_ARR_PHASE_INC + 5 + k] = (f * t.overtoneRatio) / this.sampleRate;
+        this.#modal.f32[MODAL_ARR_DECAY_MUL + k] = this.#decayMul;
+        this.#modal.f32[MODAL_ARR_DECAY_MUL + 5 + k] = this.#overtoneDecayMul;
+      }
+    }
 
-    for (let i = 0; i < CHIME_TUBE_COUNT; i++) {
-      const f = Math.min(nyquistSafe, this.#freqs[i] ?? 440);
-      const w = (TWO_PI * f) / sr;
-      this.#a1[i] = 2 * decayFund * Math.cos(w);
-      this.#a2[i] = -(decayFund * decayFund);
-      this.#sinW[i] = Math.sin(w);
-
-      const fo = Math.min(nyquistSafe, f * t.overtoneRatio);
-      const wo = (TWO_PI * fo) / sr;
-      this.#oa1[i] = 2 * decayOver * Math.cos(wo);
-      this.#oa2[i] = -(decayOver * decayOver);
-      this.#oSinW[i] = Math.sin(wo);
-
-      // Clear resonator history on mode/pole switch to avoid transient IIR spikes.
-      this.#y1[i] = 0;
-      this.#y2[i] = 0;
-      this.#oy1[i] = 0;
-      this.#oy2[i] = 0;
+    if (t.pan !== this.#lastPan || effMono !== this.#lastMono) {
+      this.#lastPan = t.pan;
+      this.#lastMono = effMono;
+      const spreadScale = effMono ? 0 : 1 - Math.abs(t.pan);
+      for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
+        const p = effMono
+          ? 0
+          : clampFinite(t.pan + (TUBE_PAN_SPREAD[k] ?? 0) * spreadScale, -1, 1, 0);
+        const angle = (p + 1) * (Math.PI * 0.25);
+        const rawL = Math.cos(angle);
+        const rawR = Math.sin(angle);
+        const pL = rawL < 1e-7 ? 0 : rawL;
+        const pR = rawR < 1e-7 ? 0 : rawR;
+        this.#panL[k] = pL;
+        this.#panR[k] = pR;
+        this.#modal.f32[MODAL_ARR_PAN_L + k] = pL;
+        this.#modal.f32[MODAL_ARR_PAN_R + k] = pR;
+        this.#modal.f32[MODAL_ARR_PAN_L + 5 + k] = pL;
+        this.#modal.f32[MODAL_ARR_PAN_R + 5 + k] = pR;
+      }
     }
   }
 
-  #configurePanning(pan: number, mono: boolean): void {
-    if (this.#lastPan === pan && this.#lastMono === mono) return;
-    this.#lastPan = pan;
-    this.#lastMono = mono;
-    const spreadScale = mono ? 0 : 0.08 * (1 - Math.abs(pan));
-    for (let i = 0; i < CHIME_TUBE_COUNT; i++) {
-      const p = mono ? 0 : clampFinite(pan + (i - 2) * spreadScale, -1, 1, 0);
-      writeConstantPowerPan(p, mono, this.#panScratch, 0);
-      this.#tubePanL[i] = this.#panScratch[0] ?? Math.SQRT1_2;
-      this.#tubePanR[i] = this.#panScratch[1] ?? Math.SQRT1_2;
+  #triggerStrike(strikeDrive: number, attackMix: number, overtoneMix: number): void {
+    const tube = Math.floor(this.#nextUnit() * CHIME_TUBE_COUNT) % CHIME_TUBE_COUNT;
+    const vel = (0.12 + 0.16 * this.#nextUnit()) * strikeDrive * attackMix;
+    const overVel = vel * overtoneMix;
+
+    const m = this.#modal;
+    const fHz = this.#freqHz[tube] ?? 440;
+    const inc = fHz / this.sampleRate;
+    const overInc = (fHz * this.#targets.overtoneRatio) / this.sampleRate;
+
+    const fundPrev = m.i32[MODAL_ARR_ACTIVE + tube] !== 0 ? (m.f32[MODAL_ARR_ENV + tube] ?? 0) : 0;
+    m.setSlot(tube, {
+      active: true,
+      phaseTurns: fundPrev > SILENCE_EPS ? (m.f32[MODAL_ARR_PHASE + tube] ?? inc) : inc,
+      phaseIncTurns: inc,
+      env: Math.min(0.85, fundPrev + vel),
+      decayMul: this.#decayMul,
+      panL: this.#panL[tube] ?? Math.SQRT1_2,
+      panR: this.#panR[tube] ?? Math.SQRT1_2,
+      attackSamples: 1,
+      overtoneRatio: 0,
+      overtoneAmp: 0,
+    });
+    m.f32[MODAL_ARR_OVERTONE_RATIO + tube] = 0;
+    m.f32[MODAL_ARR_OVERTONE_AMP + tube] = 0;
+
+    if (overVel > SILENCE_EPS) {
+      const ovSlot = 5 + tube;
+      const ovPrev =
+        m.i32[MODAL_ARR_ACTIVE + ovSlot] !== 0 ? (m.f32[MODAL_ARR_ENV + ovSlot] ?? 0) : 0;
+      m.setSlot(ovSlot, {
+        active: true,
+        phaseTurns: ovPrev > SILENCE_EPS ? (m.f32[MODAL_ARR_PHASE + ovSlot] ?? overInc) : overInc,
+        phaseIncTurns: overInc,
+        env: Math.min(0.65, ovPrev + overVel),
+        decayMul: this.#overtoneDecayMul,
+        panL: this.#panL[tube] ?? Math.SQRT1_2,
+        panR: this.#panR[tube] ?? Math.SQRT1_2,
+        attackSamples: 1,
+        overtoneRatio: 0,
+        overtoneAmp: 0,
+      });
     }
   }
 
-  #triggerStrike(t: ChimeTargets): void {
-    const tube = Math.floor(this.#rng.nextUnit() * CHIME_TUBE_COUNT) % CHIME_TUBE_COUNT;
-    const velocity = (0.12 + 0.16 * this.#rng.nextUnit()) * t.strikeDrive * t.attackMix;
-    this.#y1[tube] = (this.#y1[tube] ?? 0) + velocity * (this.#sinW[tube] ?? 0);
-    const overVel = velocity * t.overtoneMix;
-    this.#oy1[tube] = (this.#oy1[tube] ?? 0) + overVel * (this.#oSinW[tube] ?? 0);
-  }
-
-  #scheduleNextStrike(t: ChimeTargets): void {
-    const drive = clamp01(t.strikeDrive);
+  #scheduleNextStrike(strikeDrive: number): void {
+    const drive = Math.max(0, Math.min(1, strikeDrive));
     if (drive <= 0) {
       this.#nextStrikeSamples = -1;
       return;
     }
     const minS = 0.08 + 0.65 * (1 - drive);
     const maxS = 0.24 + 1.45 * (1 - drive);
-    const waitS = minS + (maxS - minS) * this.#rng.nextUnit();
-    this.#nextStrikeSamples = Math.max(64, Math.round(waitS * this.sampleRate));
+    const waitS = minS + (maxS - minS) * this.#nextUnit();
+    const samples = Math.round(waitS * this.sampleRate);
+    this.#nextStrikeSamples = samples < 64 ? 64 : samples;
   }
 
-  /**
-   * Renders `n` stereo or mono samples into `left` (and `right` when provided).
-   * Zero heap allocations; finite outputs capped at `<= 0.5`; exact `0` when silent.
-   */
+  #anyActiveTube(): boolean {
+    const i32 = this.#modal.i32;
+    const f32 = this.#modal.f32;
+    for (let s = 0; s < 10; s++) {
+      if (i32[MODAL_ARR_ACTIVE + s] !== 0 && (f32[MODAL_ARR_ENV + s] ?? 0) > SILENCE_EPS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   render(
     left: Float32Array,
     right: Float32Array | null,
-    n: number,
+    frameCount: number,
     params: Readonly<Partial<ChimeParams>>,
   ): void {
-    if (
-      !(left instanceof Float32Array) ||
-      (right !== null && !(right instanceof Float32Array)) ||
-      !Number.isFinite(n) ||
-      n <= 0
-    ) {
-      return;
-    }
-    const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
-    if (count <= 0) return;
+    if (!(left instanceof Float32Array) || left.length === 0) return;
+    const rightBuf = right instanceof Float32Array ? right : null;
+    const n = Math.min(frameCount | 0, left.length, rightBuf ? rightBuf.length : left.length);
+    if (n <= 0) return;
 
     sanitizeChimeParams(params, this.#sanitized);
-    const t = computeChimeTargets(this.#sanitized, this.#targets);
-    const hasRight = right !== null;
-    const mono = t.mono || !hasRight;
-    this.#configureModes(t);
-    this.#configurePanning(t.pan, mono);
+    const effMono = this.#sanitized.mono || rightBuf === null || rightBuf === left;
+    this.#syncGeometry(this.#sanitized, effMono);
+    const t = this.#targets;
+
+    const m = this.#modal;
+    const currentGain = m.f32[MODAL_F32_MASTER_ENV] ?? 0;
+
+    if (t.gain <= 0) {
+      m.f32[MODAL_F32_MASTER_ENV] = 0;
+      m.f32[MODAL_F32_MASTER_TGT] = 0;
+      for (let s = 0; s < 10; s++) {
+        m.i32[MODAL_ARR_ACTIVE + s] = 0;
+        m.f32[MODAL_ARR_ENV + s] = 0;
+      }
+      this.chimeLevel = 0;
+      this.frames += n;
+      left.fill(0, 0, n);
+      if (rightBuf && rightBuf !== left) rightBuf.fill(0, 0, n);
+      return;
+    }
 
     if (t.strikeDrive > 0 && this.#nextStrikeSamples < 0) {
       this.#nextStrikeSamples = 0;
-    } else if (t.strikeDrive <= 0) {
-      this.#nextStrikeSamples = -1;
     }
 
-    // Fast exact-silence path when muted or completely unexcited.
-    let energy = 0;
-    const y1Arr = this.#y1;
-    const y2Arr = this.#y2;
-    const oy1Arr = this.#oy1;
-    const oy2Arr = this.#oy2;
-    for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
-      energy +=
-        Math.abs(y1Arr[k] ?? 0) +
-        Math.abs(y2Arr[k] ?? 0) +
-        Math.abs(oy1Arr[k] ?? 0) +
-        Math.abs(oy2Arr[k] ?? 0);
-    }
-    if (t.strikeDrive <= 0 && (t.gain <= 0 || energy <= 1e-12)) {
-      if (t.gain <= 0) {
-        this.#currentGain = 0;
-        for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
-          y1Arr[k] = 0;
-          y2Arr[k] = 0;
-          oy1Arr[k] = 0;
-          oy2Arr[k] = 0;
-        }
-      }
-      this.#wasm?.syncMeta(this.#currentGain, this.#nextStrikeSamples);
-      for (let i = 0; i < count; i++) {
-        left[i] = 0;
-        if (right) right[i] = 0;
-      }
-      this.#chimeLevel = 0;
-      this.frames += count;
+    if (t.strikeDrive <= 0 && !this.#anyActiveTube() && currentGain <= SILENCE_EPS) {
+      m.f32[MODAL_F32_MASTER_ENV] = 0;
+      m.f32[MODAL_F32_MASTER_TGT] = 0;
+      this.chimeLevel = 0;
+      this.frames += n;
+      left.fill(0, 0, n);
+      if (rightBuf && rightBuf !== left) rightBuf.fill(0, 0, n);
       return;
     }
 
-    const wasm = this.#wasm;
-    if (wasm) {
-      wasm.syncMeta(this.#currentGain, this.#nextStrikeSamples);
-      const memF32 = wasm.memF32;
-      const hasRightFlag = hasRight ? 1 : 0;
-      const monoFlag = mono ? 1 : 0;
-      let maxWasmOut = 0;
-      if (
-        count === 128 &&
-        left.length === 128 &&
-        (right === null || right.length === 128) &&
-        this.#q128L !== null &&
-        this.#q128R !== null
-      ) {
-        maxWasmOut = wasm.renderBlock(
-          128,
-          hasRightFlag,
-          monoFlag,
-          t.gain,
-          t.strikeDrive,
-          t.attackMix,
-          t.overtoneMix,
-          1,
-        );
-        left.set(this.#q128L);
-        if (right !== null) right.set(this.#q128R);
+    const mono = t.mono || rightBuf === null || rightBuf === left;
+    m.i32[MODAL_I32_MONO] = mono ? 1 : 0;
+    m.f32[MODAL_F32_MASTER_TGT] = t.gain;
+
+    let offset = 0;
+    let peak = 0;
+    while (offset < n) {
+      if (this.#nextStrikeSamples === 0 && t.strikeDrive > 0) {
+        this.#triggerStrike(t.strikeDrive, t.attackMix, t.overtoneMix);
+        this.#scheduleNextStrike(t.strikeDrive);
+      }
+      const untilStrike =
+        t.strikeDrive > 0 && this.#nextStrikeSamples > 0 ? this.#nextStrikeSamples : n - offset;
+      const chunk = Math.min(CHIME_WASM_CHUNK_FRAMES, n - offset, untilStrike);
+      m.renderBlock(chunk);
+      const chunkPeak = m.f32[MODAL_F32_PEAK] ?? 0;
+      if (chunkPeak > peak) peak = chunkPeak;
+
+      if (chunk === 128) {
+        left.set(m.outL128, offset);
+        if (right && right !== left) {
+          right.set(mono ? m.outL128 : m.outR128, offset);
+        }
       } else {
-        let off = 0;
-        while (off < count) {
-          const chunk = Math.min(CHIME_WASM_CHUNK_FRAMES, count - off);
-          const isLast = off + chunk >= count ? 1 : 0;
-          const chunkMax = wasm.renderBlock(
-            chunk,
-            hasRightFlag,
-            monoFlag,
-            t.gain,
-            t.strikeDrive,
-            t.attackMix,
-            t.overtoneMix,
-            isLast,
-          );
-          if (chunkMax > maxWasmOut) maxWasmOut = chunkMax;
-          if (right !== null) {
-            for (let k = 0; k < chunk; k++) {
-              left[off + k] = memF32[CHIME_WASM_LEFT_F32_OFFSET + k] ?? 0;
-              right[off + k] = memF32[CHIME_WASM_RIGHT_F32_OFFSET + k] ?? 0;
-            }
-          } else {
-            for (let k = 0; k < chunk; k++) {
-              left[off + k] = memF32[CHIME_WASM_LEFT_F32_OFFSET + k] ?? 0;
-            }
+        const wL = m.outL;
+        const wR = m.outR;
+        for (let i = 0; i < chunk; i++) {
+          left[offset + i] = wL[i] ?? 0;
+          if (rightBuf && rightBuf !== left) {
+            rightBuf[offset + i] = mono ? (wL[i] ?? 0) : (wR[i] ?? 0);
           }
-          off += chunk;
         }
       }
-      const rawGain = wasm.memF64[CHIME_WASM_STATE_F64_OFFSET] ?? 0;
-      this.#currentGain = rawGain <= 1e-7 && t.gain === 0 ? 0 : flushDenormal(rawGain);
-      this.#nextStrikeSamples = wasm.memI32[CHIME_WASM_NEXT_STRIKE_I32_OFFSET] ?? -1;
-      this.#chimeLevel = maxWasmOut;
-      this.frames += count;
-      return;
+
+      if (t.strikeDrive > 0 && this.#nextStrikeSamples > 0) {
+        this.#nextStrikeSamples -= chunk;
+      }
+      offset += chunk;
     }
 
-    const alpha = this.#gainAlpha;
-    const targetGain = t.gain;
-    const a1Arr = this.#a1;
-    const a2Arr = this.#a2;
-    const oa1Arr = this.#oa1;
-    const oa2Arr = this.#oa2;
-    const panLArr = this.#tubePanL;
-    const panRArr = this.#tubePanR;
-    let g = this.#currentGain;
-    let maxOut = 0;
-
-    for (let i = 0; i < count; i++) {
-      g += (targetGain - g) * alpha;
-      if (this.#nextStrikeSamples >= 0) {
-        if (this.#nextStrikeSamples === 0) {
-          this.#triggerStrike(t);
-          this.#scheduleNextStrike(t);
+    // Clear sub-threshold tails cleanly on calm wind so level returns to exact 0.
+    let anyActive = false;
+    let levelSum = 0;
+    for (let s = 0; s < 10; s++) {
+      if (m.i32[MODAL_ARR_ACTIVE + s] !== 0) {
+        const e = m.f32[MODAL_ARR_ENV + s] ?? 0;
+        if (e <= SILENCE_EPS) {
+          m.i32[MODAL_ARR_ACTIVE + s] = 0;
+          m.f32[MODAL_ARR_ENV + s] = 0;
         } else {
-          this.#nextStrikeSamples--;
-        }
-      }
-
-      let sumL = 0;
-      let sumR = 0;
-      for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
-        const y1k = y1Arr[k] ?? 0;
-        const y2k = y2Arr[k] ?? 0;
-        const yn = (a1Arr[k] ?? 0) * y1k + (a2Arr[k] ?? 0) * y2k;
-        y2Arr[k] = y1k;
-        y1Arr[k] = yn;
-
-        const oy1k = oy1Arr[k] ?? 0;
-        const oy2k = oy2Arr[k] ?? 0;
-        const oyn = (oa1Arr[k] ?? 0) * oy1k + (oa2Arr[k] ?? 0) * oy2k;
-        oy2Arr[k] = oy1k;
-        oy1Arr[k] = oyn;
-
-        const tube = yn + oyn;
-        sumL += tube * (panLArr[k] ?? 0);
-        sumR += tube * (panRArr[k] ?? 0);
-      }
-
-      const cleanL = softLimit(sumL * g);
-      left[i] = cleanL;
-      const absL = cleanL < 0 ? -cleanL : cleanL;
-      if (absL > maxOut) maxOut = absL;
-
-      if (hasRight) {
-        if (mono) {
-          right[i] = cleanL;
-        } else {
-          const cleanR = softLimit(sumR * g);
-          right[i] = cleanR;
-          const absR = cleanR < 0 ? -cleanR : cleanR;
-          if (absR > maxOut) maxOut = absR;
+          anyActive = true;
+          levelSum += e;
         }
       }
     }
-
-    for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
-      y1Arr[k] = flushDenormal(y1Arr[k] ?? 0);
-      y2Arr[k] = flushDenormal(y2Arr[k] ?? 0);
-      oy1Arr[k] = flushDenormal(oy1Arr[k] ?? 0);
-      oy2Arr[k] = flushDenormal(oy2Arr[k] ?? 0);
-    }
-
-    this.#currentGain = g <= 1e-7 && targetGain === 0 ? 0 : flushDenormal(g);
-    this.#chimeLevel = maxOut;
-    this.frames += count;
+    this.chimeLevel = flushDenormal(anyActive ? Math.min(1, peak + levelSum * 0.25) : 0);
+    this.frames += n;
   }
 }

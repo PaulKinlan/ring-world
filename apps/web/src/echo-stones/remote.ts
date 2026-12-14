@@ -5,8 +5,10 @@
 //   - `PUT  /_/w/:ringKey/echo-stones/audio` (`<= 128 KiB` `audio/ogg` or `audio/webm`, magic-checked)
 //   - `GET  /_/w/:ringKey/echo-stones/audio/:audioKey` (strict `/^[0-9a-f]{64}$/` client guard)
 //   - `POST /_/w/:ringKey/echo-stones` (`201`/`200`, handles `403 protected_zone`, `409`, `429` cleanly)
-//   - `GET  /_/w/:ringKey/echo-stones/:rs/:ru?since=&limit=&viewerId=&hideAgents=1` (Level-5 2,048 m)
+//   - `GET  /_/w/:ringKey/echo-stones/:rs/:ru?since=&limit=&hideAgents=1` (Level-5 2,048 m)
 //   - `POST /_/w/:ringKey/echo-stones/:objectId/report` (immediate local hide + server report)
+// - Never sends a client-chosen author, viewer, or reporter id (#5902). The collector resolves the
+//   caller from the server-issued identity cookie (or agent token) on every read and write.
 // - Exposes per-author mute (`muteAuthor`/`unmuteAuthor`), `hideAgents`, and clean `stop()` cancelling
 //   all poll timers and in-flight `AbortController` requests.
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
@@ -48,7 +50,10 @@ export const ECHO_STONE_MAX_LIMIT = 500;
 /** Upper bound on cached remote Echo-Stone records in memory to prevent unbounded growth. */
 export const ECHO_STONE_MAX_CACHED_STONES = 512;
 
-/** Default human author/viewer identifier when no explicit identity is supplied. */
+/**
+ * Local placeholder author id used only for optimistic local records, object ids, and mute
+ * bookkeeping when no explicit identity is supplied. Never sent to the collector (#5902).
+ */
 export const DEFAULT_ECHO_AUTHOR_ID = 'explorer-local';
 
 /** Default moderation report reason when caller omits one. */
@@ -790,7 +795,6 @@ export function createSharedEchoStonesClient(
     typeof safeOpts.onStonesChange === 'function' ? safeOpts.onStonesChange : undefined;
 
   const authorId = parseAuthorId(safeOpts.authorId) ?? DEFAULT_ECHO_AUTHOR_ID;
-  const authorKind: EchoStoneAuthorKind = AGENT_ID_RE.test(authorId) ? 'agent' : 'human';
 
   let ringKey = typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
   let ringSpecHeader = typeof safeOpts.ringSpecHeader === 'string' ? safeOpts.ringSpecHeader : '';
@@ -947,7 +951,6 @@ export function createSharedEchoStonesClient(
     const params = new URLSearchParams();
     params.set('since', String(since));
     params.set('limit', String(limit));
-    params.set('viewerId', authorId);
     if (hideAgents) {
       params.set('hideAgents', '1');
     }
@@ -1119,11 +1122,7 @@ export function createSharedEchoStonesClient(
     const url = `${baseEchoUrl()}/audio`;
     const outcome = await trackedFetch(url, {
       method: 'PUT',
-      headers: {
-        'Content-Type': checked.contentType,
-        'X-Arcward-Author-Id': authorId,
-        'X-Arcward-Author-Kind': authorKind,
-      },
+      headers: { 'Content-Type': checked.contentType },
       body: bodyCopy,
     });
     if ('error' in outcome) {
@@ -1341,10 +1340,9 @@ export function createSharedEchoStonesClient(
 
     const genAtStart = ringGen;
     const keyAtStart = ringKey;
+    // Author fields are attributed server-side from the verified identity (#4859, #5902).
     const payload: Record<string, unknown> = {
       objectId: input.objectId,
-      authorId: effectiveAuthorId,
-      authorKind: effectiveAuthorKind,
       timbre: input.timbre,
       cadence: input.cadence,
       pos,
@@ -1457,10 +1455,7 @@ export function createSharedEchoStonesClient(
     const outcome = await trackedFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        reporterId: authorId,
-        reason: safeReason,
-      }),
+      body: JSON.stringify({ reason: safeReason }),
     });
     if ('error' in outcome) {
       return {

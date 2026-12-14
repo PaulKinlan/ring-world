@@ -75,7 +75,22 @@ export interface FirstLapModel {
   abandon(): boolean;
   /** Closes the completion card. */
   dismiss(): void;
+  /** Pulls newer cross-tab snapshot state from storage without writing. Returns true if updated. */
+  sync(): boolean;
   flush(): void;
+}
+
+interface ValidatedStoredSnapshot {
+  readonly raw: string;
+  readonly parsed: unknown;
+  readonly revision: number;
+}
+
+function readStoredRevision(parsed: unknown): number {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 0;
+  if (!Object.hasOwn(parsed, 'revision')) return 0;
+  const rev = (parsed as { revision?: unknown }).revision;
+  return typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : 0;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -106,6 +121,11 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
   let completed: LapRecord | null = null;
   let lastSaveMs = Number.NEGATIVE_INFINITY;
   let lapCairnSeq = 0;
+  let baseRevision = 0;
+  let lastPersistedRaw: string | null = null;
+  let lastSyncedSnapshotJson = '';
+  let lastActiveMode: LapMode | null = null;
+  let dirty = false;
 
   const nearCairn = (): LapCairnCandidate | null => {
     if (!spec || !lastPos) return null;
@@ -154,30 +174,91 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
     }
   };
 
-  const save = (): void => {
-    if (!storage || !tracker || !key) return;
-    lastSaveMs = now();
+  const readStorageIfValid = (): ValidatedStoredSnapshot | null => {
+    if (!storage || !tracker || !key) return null;
     try {
-      storage.setItem(FIRST_LAP_STORAGE_PREFIX + key, JSON.stringify(tracker.exportSnapshot()));
+      const raw = storage.getItem(FIRST_LAP_STORAGE_PREFIX + key);
+      if (typeof raw !== 'string' || raw.length > FIRST_LAP_MAX_STORED_BYTES) return null;
+      const parsed: unknown = JSON.parse(raw);
+      // Validate shape/ring before trusting the revision or mutating the live tracker.
+      const probe = new LapTracker(key as LapTracker['ringKey'], tracker.circumferenceM);
+      if (!probe.importSnapshot(parsed)) return null;
+      return { raw, parsed, revision: readStoredRevision(parsed) };
     } catch {
-      // Private mode or a full quota: the lap still works for this visit.
+      return null;
+    }
+  };
+
+  const applyStoredSnapshot = (stored: ValidatedStoredSnapshot): boolean => {
+    if (!tracker?.importSnapshot(stored.parsed)) return false;
+    const snap = tracker.exportSnapshot();
+    currentLapCairn = snap.active
+      ? { id: snap.active.cairnId, pos: { ...snap.active.cairnPos } }
+      : null;
+    completed = null;
+    baseRevision = stored.revision;
+    lastPersistedRaw = stored.raw;
+    lastSyncedSnapshotJson = JSON.stringify(snap);
+    lastActiveMode = snap.active?.mode ?? null;
+    lastSaveMs = now();
+    dirty = false;
+    return true;
+  };
+
+  const isStoredNewer = (stored: ValidatedStoredSnapshot): boolean => {
+    if (stored.raw === lastPersistedRaw) return false;
+    if (stored.revision > baseRevision) return true;
+    // Also treat un-revisioned (rev 0) external writes as newer when raw storage changed.
+    return stored.revision === baseRevision;
+  };
+
+  const syncFromStorage = (): boolean => {
+    const stored = readStorageIfValid();
+    if (!stored || !isStoredNewer(stored)) return false;
+    if (!applyStoredSnapshot(stored)) return false;
+    publish();
+    return true;
+  };
+
+  const save = (): void => {
+    if (!storage || !tracker || !key || !dirty) return;
+    const stored = readStorageIfValid();
+    if (stored && isStoredNewer(stored)) {
+      applyStoredSnapshot(stored);
+      publish();
+      return;
+    }
+    const snapshot = tracker.exportSnapshot();
+    const snapJson = JSON.stringify(snapshot);
+    if (lastPersistedRaw !== null && snapJson === lastSyncedSnapshotJson) {
+      dirty = false;
+      return;
+    }
+    lastSaveMs = now();
+    const nextRevision = (stored?.revision ?? baseRevision) + 1;
+    const payload = JSON.stringify({ ...snapshot, revision: nextRevision });
+    if (payload.length > FIRST_LAP_MAX_STORED_BYTES) return;
+    try {
+      storage.setItem(FIRST_LAP_STORAGE_PREFIX + key, payload);
+      baseRevision = nextRevision;
+      lastPersistedRaw = payload;
+      lastSyncedSnapshotJson = snapJson;
+      dirty = false;
+    } catch {
+      // Private mode or a full quota: keep dirty state; the lap still works for this visit.
     }
   };
 
   const load = (): void => {
-    if (!storage || !tracker || !key) return;
-    try {
-      const raw = storage.getItem(FIRST_LAP_STORAGE_PREFIX + key);
-      if (typeof raw !== 'string' || raw.length > FIRST_LAP_MAX_STORED_BYTES) return;
-      if (tracker.importSnapshot(JSON.parse(raw))) {
-        const activeSnap = tracker.exportSnapshot().active;
-        currentLapCairn = activeSnap
-          ? { id: activeSnap.cairnId, pos: { ...activeSnap.cairnPos } }
-          : null;
-      }
-    } catch {
-      // Damaged or unreadable: start clean.
-    }
+    if (!tracker) return;
+    const stored = readStorageIfValid();
+    if (stored && applyStoredSnapshot(stored)) return;
+    baseRevision = 0;
+    lastPersistedRaw = null;
+    lastSyncedSnapshotJson = JSON.stringify(tracker.exportSnapshot());
+    lastActiveMode = null;
+    lastSaveMs = now();
+    dirty = false;
   };
 
   return {
@@ -188,7 +269,7 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
       return currentLapCairn;
     },
     setRing(next) {
-      if (tracker?.active) save();
+      if (tracker?.active && dirty) save();
       spec = next;
       tracker = null;
       estimate = null;
@@ -197,6 +278,11 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
       lastPos = null;
       cairns = [];
       key = '';
+      baseRevision = 0;
+      lastPersistedRaw = null;
+      lastSyncedSnapshotJson = '';
+      lastActiveMode = null;
+      dirty = false;
       const C = next?.circumferenceM;
       if (next && typeof C === 'number' && Number.isFinite(C) && C > 0) {
         key = ringKey(next);
@@ -230,20 +316,32 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
         gliding,
         teleported,
       });
+      const movedOrModeChanged =
+        !prev ||
+        prev.ts0 !== pos.ts0 ||
+        prev.s !== pos.s ||
+        prev.u !== pos.u ||
+        prev.h !== pos.h ||
+        lastActiveMode !== mode;
+      lastActiveMode = mode;
       const event = tracker.update(pos, mode, lastSimTimeS);
       if (event) {
         completed = event.lap;
         currentLapCairn = { id: event.lap.cairnId, pos: { ...event.lap.cairnPos } };
+        dirty = true;
         save();
         publish();
-        try {
-          opts.onComplete?.(event.lap);
-        } catch {
-          // The ceremony is optional; the lap is already recorded.
+        if (completed) {
+          try {
+            opts.onComplete?.(event.lap);
+          } catch {
+            // The ceremony is optional; the lap is already recorded.
+          }
         }
         return;
       }
-      if (now() - lastSaveMs >= LAP_SAVE_INTERVAL_MS) save();
+      if (movedOrModeChanged) dirty = true;
+      if (dirty && now() - lastSaveMs >= LAP_SAVE_INTERVAL_MS) save();
       publish();
     },
     setCraft(tier, mounted) {
@@ -261,6 +359,8 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
       if (!tracker || !spec || !estimate || estimate.offer === null) {
         return { ok: false, reason: 'unavailable' };
       }
+      // Pull any newer progress or completed laps from storage before mutating.
+      syncFromStorage();
       if (tracker.active) return { ok: false, reason: 'lap-active' };
       if (!lastPos) return { ok: false, reason: 'no-position' };
       const near = nearCairn();
@@ -275,13 +375,20 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
         pos: { ts0: cairnPos.ts0, s: cairnPos.s, u: cairnPos.u, h: cairnPos.h },
       };
       completed = null;
+      lastActiveMode = null;
+      dirty = true;
       save();
       publish();
       return { ok: true, cairnId, placedNew: near === null };
     },
     abandon() {
-      if (!tracker?.abandonLap()) return false;
+      if (!tracker) return false;
+      // If another tab already abandoned or completed this lap, reflect that cleanly.
+      syncFromStorage();
+      if (!tracker.abandonLap()) return false;
       currentLapCairn = null;
+      lastActiveMode = null;
+      dirty = true;
       save();
       publish();
       return true;
@@ -291,8 +398,11 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
       completed = null;
       publish();
     },
+    sync() {
+      return syncFromStorage();
+    },
     flush() {
-      if (tracker) save();
+      if (tracker && dirty) save();
     },
   };
 }

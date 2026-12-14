@@ -25,6 +25,14 @@ import {
   WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
+it('boots the digging bridge for sidekick tasks unless explicitly disabled', () => {
+  expect(resolveSkeletonDefaultFlags(parseFlags('?flags=sidekick'))).toContain('digging');
+  expect(resolveSkeletonDefaultFlags(parseFlags('?flags=sidekick,no-digging'))).not.toContain(
+    'digging',
+  );
+  expect(resolveSkeletonDefaultFlags(parseFlags(''))).not.toContain('digging');
+});
+
 describe('default M1.5 visual stack & render-hifi umbrella', () => {
   it('enables all 16 M1.5 visual flags by default alongside render-terrain and UI/mobile defaults', () => {
     const defaults = resolveSkeletonDefaultFlags(parseFlags(''));
@@ -311,7 +319,7 @@ describe('default Craft 3D model pass wiring across quality tiers (#4854)', () =
 });
 
 describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () => {
-  it('keeps a11y-settings, serene baseline, and lazy M2 launchers on bare / while demoting gear, system-space, transit, lore-decoder, signal-cairns, and rim-ascender to opt-in', () => {
+  it('keeps a11y-settings, serene baseline, and lazy M2 launchers on bare / while demoting gear, system-space, signal-cairns, and rim-ascender to opt-in', () => {
     const bare = resolveSkeletonDefaultFlags(new Set());
     const low = resolveSkeletonDefaultFlags(new Set(), { lowStart: true });
     expect(DOCKED_TOOLS_DEFAULT_FLAGS).toEqual(['a11y-settings']);
@@ -337,7 +345,7 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
       expect(bare).toContain(kept);
     }
     const lazyBare = resolveBareRootWorkerFlags(new Set());
-    for (const launcher of ['craft', 'digging', 'world-markings', 'building']) {
+    for (const launcher of ['craft', 'digging', 'world-markings']) {
       expect(lazyBare).toContain(launcher);
     }
 
@@ -347,8 +355,6 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
     for (const demoted of [
       'gear',
       'system-space',
-      'transit',
-      'lore-decoder',
       'signal-cairns',
       'rim-ascender',
       'chord-drive',
@@ -452,5 +458,28 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
     expect(PASS_METADATA['glass-hud']).toEqual({ flag: 'glass-hud' });
     expect(RENDER_PASS_FLAGS).toContainEqual(['glass-hud', 'glass-hud']);
     expect(flagsOn(['glass-hud'], registered).some((f) => f.name === 'glass-hud')).toBe(true);
+  });
+
+  it('graduates transit, building, and lore-decoder into world-objects defaults with lowStart bypass and no-<flag> opt-outs (#5905)', () => {
+    const registered = allFlags();
+    const bareDefaults = resolveSkeletonDefaultFlags(new Set(), { lowStart: false });
+    const lowDefaults = resolveSkeletonDefaultFlags(new Set(), { lowStart: true });
+    const activeDefaultNames = new Set(flagsOn(bareDefaults, registered).map((f) => f.name));
+
+    for (const name of ['transit', 'building', 'lore-decoder'] as const) {
+      expect(WORLD_OBJECTS_DEFAULT_FLAGS).toContain(name);
+      expect(SKELETON_DEFAULT_FLAGS).toContain(name);
+      expect(bareDefaults).toContain(name);
+      expect(lowDefaults).not.toContain(name);
+      expect(resolveBrowserDefaultFlags(new Set(), '')).toContain(name);
+      expect(resolveBrowserDefaultFlags(new Set(), '?q=low')).not.toContain(name);
+      expect(activeDefaultNames.has(name)).toBe(true);
+
+      const optedOutNo = resolveSkeletonDefaultFlags(parseFlags(`?flags=no-${name}`));
+      const optedOutMinus = resolveSkeletonDefaultFlags(parseFlags(`?flags=-${name}`));
+      expect(optedOutNo).not.toContain(name);
+      expect(optedOutMinus).not.toContain(name);
+      expect(flagsOn(optedOutNo, registered).some((f) => f.name === name)).toBe(false);
+    }
   });
 });
