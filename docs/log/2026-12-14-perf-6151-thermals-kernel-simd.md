@@ -1,7 +1,7 @@
 # 2026-12-14 — `perf(sim/thermals)`: Fixed-Width `v128` SIMD + Field/Cache Fast Paths (`#6151`)
 
 - **Branch:** `antigravity/perf-6151-thermals-kernel-simd`
-- **PR:** `#6157` (`Closes #6151`)
+- **PR:** `#6236` (replaces closed pre-rewrite `#6157`, `Closes #6151`)
 - **Owner / Scope:** `packages/sim/src/thermals/**`, `docs/log/2026-12-14-perf-6151-thermals-kernel-simd.md`
 
 ## Changes
