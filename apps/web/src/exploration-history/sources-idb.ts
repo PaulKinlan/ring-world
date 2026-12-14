@@ -257,3 +257,69 @@ export async function readIdbSections(idb: IDBFactory | null): Promise<IndexedDb
 
   return { atlasRings, fieldJournals, dayPostcards, errors };
 }
+
+/** Lazily loads raw photo bytes for a `day-postcard:<date>:<idx>` entry only when opened (#6111). */
+export async function loadDayPostcardObjectUrl(
+  photoKey: string,
+  idb?: IDBFactory | null,
+): Promise<{
+  readonly available: boolean;
+  readonly objectUrl?: string;
+  readonly reason?: string;
+}> {
+  if (!photoKey.startsWith('day-postcard:')) return { available: false };
+  const parts = photoKey.split(':');
+  const idxRaw = parts.length >= 3 ? parts[parts.length - 1] : undefined;
+  const date = parts.length >= 3 ? parts.slice(1, -1).join(':') : '';
+  const idx = idxRaw ? Number.parseInt(idxRaw, 10) : -1;
+  if (!date || !Number.isInteger(idx) || idx < 0) return { available: false };
+
+  let factory: IDBFactory | null = idb ?? null;
+  if (idb === undefined) {
+    try {
+      factory = typeof globalThis.indexedDB !== 'undefined' ? globalThis.indexedDB : null;
+    } catch {
+      factory = null;
+    }
+  }
+  if (!factory) return { available: false };
+
+  const conn = await openIdbReadonly(factory, 'arcward-day-postcards', 'days');
+  if (!conn.db) return { available: false, ...(conn.error ? { reason: conn.error } : {}) };
+  try {
+    const row = await new Promise<unknown>((resolve) => {
+      try {
+        const tx = conn.db?.transaction('days', 'readonly');
+        const store = tx?.objectStore('days');
+        const req = store?.get(date);
+        if (!req) {
+          resolve(null);
+          return;
+        }
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (!isPlainRecord(row)) return { available: false };
+    const thumbs = own(row, 'thumbnails');
+    if (!Array.isArray(thumbs) || idx >= thumbs.length) return { available: false };
+    const item = thumbs[idx];
+    if (!isPlainRecord(item)) return { available: false };
+    const bytes = own(item, 'bytes');
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return { available: false };
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return { available: false };
+    }
+    const mime = sanitizeHistoryText(own(item, 'mime'), 32) || 'image/png';
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return {
+      available: true,
+      objectUrl: URL.createObjectURL(new Blob([copy], { type: mime })),
+    };
+  } finally {
+    conn.db.close();
+  }
+}

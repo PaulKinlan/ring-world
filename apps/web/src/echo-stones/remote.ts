@@ -14,7 +14,22 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import {
+  EchoRegionCache,
+  type EchoStoneAuthorKind,
+  type ParsedRegionEchoStonesPage,
+  type RemoteEchoStoneRecord,
+  type UnitNormal3,
+} from './region-cache.ts';
 import { isReported, onReportsChanged } from './report-visibility.ts';
+
+export {
+  ECHO_STONE_MAX_CACHED_STONES,
+  type EchoStoneAuthorKind,
+  type ParsedRegionEchoStonesPage,
+  type RemoteEchoStoneRecord,
+  type UnitNormal3,
+} from './region-cache.ts';
 
 /** Collector HTTP route prefix for shared-world endpoints (matches `@arcward/collector`). */
 export const ECHO_STONES_ENDPOINT_PREFIX = '/_/w/';
@@ -47,9 +62,6 @@ export const ECHO_STONE_MAX_POLL_MS = 3_600_000;
 export const ECHO_STONE_DEFAULT_LIMIT = 200;
 export const ECHO_STONE_MAX_LIMIT = 500;
 
-/** Upper bound on cached remote Echo-Stone records in memory to prevent unbounded growth. */
-export const ECHO_STONE_MAX_CACHED_STONES = 512;
-
 /**
  * Local placeholder author id used only for optimistic local records, object ids, and mute
  * bookkeeping when no explicit identity is supplied. Never sent to the collector (#5902).
@@ -62,9 +74,7 @@ export const DEFAULT_ECHO_REPORT_REASON = 'inappropriate';
 export const ECHO_STONE_AUDIO_CONTENT_TYPES = ['audio/ogg', 'audio/webm'] as const;
 export type EchoStoneAudioContentType = (typeof ECHO_STONE_AUDIO_CONTENT_TYPES)[number];
 
-export type EchoStoneAuthorKind = 'human' | 'agent';
 export type EchoAudioStorageKind = 'r2' | 'd1';
-export type UnitNormal3 = readonly [number, number, number];
 
 const TIMBRE_SET = new Set<string>(['crystal', 'brass', 'basalt', 'reed']);
 const CADENCE_SET = new Set<string>([
@@ -89,24 +99,6 @@ export interface EchoStoneRegionCoord {
   readonly ru: number;
 }
 
-export interface RemoteEchoStoneRecord {
-  readonly seq: number;
-  readonly ringKey: string;
-  readonly objectId: string;
-  readonly rs: number;
-  readonly ru: number;
-  readonly authorId: string;
-  readonly authorKind: EchoStoneAuthorKind;
-  readonly timbre: EchoTimbre;
-  readonly cadence: EchoCadence;
-  readonly pos: RingPos;
-  readonly normal: UnitNormal3;
-  readonly audioKey: string | null;
-  readonly transcript: string;
-  readonly createdSimS: number;
-  readonly createdAt: number;
-}
-
 export interface RemoteEchoStonePlaceInput {
   readonly objectId: string;
   readonly authorId?: string;
@@ -118,15 +110,6 @@ export interface RemoteEchoStonePlaceInput {
   readonly audioKey?: string | null;
   readonly transcript: string;
   readonly createdSimS?: number;
-}
-
-export interface ParsedRegionEchoStonesPage {
-  readonly ringKey: string;
-  readonly rs: number;
-  readonly ru: number;
-  readonly since: number;
-  readonly nextSeq: number;
-  readonly stones: readonly RemoteEchoStoneRecord[];
 }
 
 export type UploadEchoAudioResult =
@@ -267,6 +250,7 @@ export interface SharedEchoStonesClient {
   isAuthorMuted(authorId: string): boolean;
   getMutedAuthors(): readonly string[];
   isStoneReported(objectId: string): boolean;
+  isStoneRemoved(objectId: string): boolean;
   getVisibleStones(): readonly RemoteEchoStoneRecord[];
   getStone(objectId: string): RemoteEchoStoneRecord | null;
   uploadAudio(
@@ -670,6 +654,9 @@ export function parseRegionEchoStonesResponse(raw: unknown): ParsedRegionEchoSto
   const since = own(raw, 'since');
   const nextSeq = own(raw, 'nextSeq');
   const rawStones = own(raw, 'stones');
+  // Older collectors omit both fields.
+  const removedIds = own(raw, 'removedIds') ?? [];
+  const nextRemovedSeq = own(raw, 'nextRemovedSeq') ?? 0;
 
   if (
     typeof rawRingKey !== 'string' ||
@@ -682,6 +669,11 @@ export function parseRegionEchoStonesResponse(raw: unknown): ParsedRegionEchoSto
     typeof nextSeq !== 'number' ||
     !Number.isSafeInteger(nextSeq) ||
     nextSeq < 0 ||
+    !Array.isArray(removedIds) ||
+    removedIds.length > ECHO_STONE_MAX_LIMIT ||
+    typeof nextRemovedSeq !== 'number' ||
+    !Number.isSafeInteger(nextRemovedSeq) ||
+    nextRemovedSeq < 0 ||
     !Array.isArray(rawStones)
   ) {
     return null;
@@ -701,6 +693,8 @@ export function parseRegionEchoStonesResponse(raw: unknown): ParsedRegionEchoSto
     since,
     nextSeq,
     stones,
+    removedIds: removedIds.filter(isValidEchoObjectId),
+    nextRemovedSeq,
   };
 }
 
@@ -824,8 +818,8 @@ export function createSharedEchoStonesClient(
   let lastPos: RingPos | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  const stones = new Map<string, RemoteEchoStoneRecord>();
-  const regionCursors = new Map<string, number>();
+  const cache = new EchoRegionCache();
+  const { stones, cursors: regionCursors, removalCursors, recentlyRemoved } = cache;
   const reportedIds = new Set<string>();
   let offReports: (() => void) | undefined;
   const reported = (id: string) =>
@@ -900,17 +894,6 @@ export function createSharedEchoStonesClient(
     return true;
   };
 
-  const storeRemoteRecord = (rec: RemoteEchoStoneRecord): boolean => {
-    const existing = stones.get(rec.objectId);
-    if (existing && existing.seq >= rec.seq) return false;
-    if (!existing && stones.size >= ECHO_STONE_MAX_CACHED_STONES) {
-      const oldestKey = stones.keys().next().value;
-      if (oldestKey !== undefined) stones.delete(oldestKey);
-    }
-    stones.set(rec.objectId, rec);
-    return isRecordVisible(rec);
-  };
-
   const baseEchoUrl = (): string =>
     `${origin}${ECHO_STONES_ENDPOINT_PREFIX}${encodeURIComponent(ringKey)}/echo-stones`;
 
@@ -962,6 +945,8 @@ export function createSharedEchoStonesClient(
 
     const params = new URLSearchParams();
     params.set('since', String(since));
+    const removedSince = removalCursors.get(rKey) ?? 0;
+    params.set('removedSince', String(removedSince));
     params.set('limit', String(limit));
     if (hideAgents) {
       params.set('hideAgents', '1');
@@ -1011,7 +996,15 @@ export function createSharedEchoStonesClient(
 
     const rawBody = await safeReadJson(res);
     const page = parseRegionEchoStonesResponse(rawBody);
-    if (!page) {
+    if (
+      !page ||
+      stopped ||
+      genAtStart !== ringGen ||
+      page.ringKey !== ringKey ||
+      page.rs !== safeRs ||
+      page.ru !== safeRu ||
+      removedSince !== (removalCursors.get(rKey) ?? 0)
+    ) {
       return {
         ok: false,
         status: res.status,
@@ -1022,19 +1015,11 @@ export function createSharedEchoStonesClient(
       };
     }
 
-    const nextCursor = Math.max(since, page.nextSeq);
-    regionCursors.set(rKey, nextCursor);
-
-    let addedVisible = 0;
-    for (const rec of page.stones) {
-      if (storeRemoteRecord(rec)) {
-        addedVisible += 1;
-      }
-    }
+    const { nextCursor, addedVisible } = cache.apply(rKey, page, isRecordVisible);
     if (addedVisible > 0) {
       safeObsCount('echo_stones.remote.synced', addedVisible);
-      notifyChange();
     }
+    if (addedVisible > 0 || page.removedIds.length > 0) notifyChange();
 
     return {
       ok: true,
@@ -1400,7 +1385,7 @@ export function createSharedEchoStonesClient(
     const stone = parseRemoteEchoStoneRecord(own(raw, 'stone'));
 
     if (!stopped && genAtStart === ringGen && keyAtStart === ringKey && stone) {
-      if (storeRemoteRecord(stone)) {
+      if (cache.put(stone) && isRecordVisible(stone)) {
         notifyChange();
       }
     }
@@ -1592,8 +1577,7 @@ export function createSharedEchoStonesClient(
 
       ringGen += 1;
       abortAllInFlight();
-      stones.clear();
-      regionCursors.clear();
+      cache.clear();
       activeRegion = lastPos ? regionForEchoPos(lastPos, circumferenceM) : null;
 
       if (!sharedMode) {
@@ -1680,6 +1664,9 @@ export function createSharedEchoStonesClient(
       return [...mutedAuthors];
     },
 
+    isStoneRemoved(objectId: string): boolean {
+      return recentlyRemoved.has(objectId);
+    },
     isStoneReported(objectId: string): boolean {
       return typeof objectId === 'string' && reported(objectId);
     },

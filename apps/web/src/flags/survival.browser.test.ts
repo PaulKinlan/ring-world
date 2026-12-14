@@ -232,16 +232,21 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
     invHost.querySelector<HTMLButtonElement>('button.aw-inv-close')?.click();
     expect(dialog?.open).toBe(false);
 
-    // KeyB guard: Ctrl+KeyB does not toggle; unshifted KeyB hides then restores both panels.
+    // Alt+Shift+B guard: bare KeyB and Ctrl+KeyB do not toggle; Alt+Shift+B hides then restores both panels.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB' }));
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', ctrlKey: true }));
     expect(survHost.hidden).toBe(false);
     expect(invHost.hidden).toBe(false);
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB' }));
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'KeyB', altKey: true, shiftKey: true }),
+    );
     expect(survHost.hidden).toBe(true);
     expect(invHost.hidden).toBe(true);
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB' }));
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'KeyB', altKey: true, shiftKey: true }),
+    );
     expect(survHost.hidden).toBe(false);
     expect(invHost.hidden).toBe(false);
 

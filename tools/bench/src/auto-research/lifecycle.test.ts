@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBenchArgs } from '../args.ts';
+import { walkRepoFiles } from './import-graph.ts';
 import {
   computeWasmBreakEven,
   formatRepoWasmLifecycleMarkdown,
@@ -19,6 +20,7 @@ import {
   buildWatVsTsReport,
   classifyWatVsTsCandidate,
   formatWatVsTsMarkdown,
+  scanRepoWasmKernels,
 } from './wat-vs-ts.ts';
 
 function buildMinimalWasmBinary(exportByte = 0x66): Uint8Array {
@@ -398,5 +400,52 @@ describe('Amortized WAT-vs-TS decision engine & CLI flags (#5376)', () => {
     );
     expect(() => parseBenchArgs(['--lifecycle', '--flash-check'])).toThrow(/cannot be combined/);
     expect(() => parseBenchArgs(['--visual', '--lifecycle'])).toThrow(/cannot be combined/);
+  });
+
+  it('ignores ephemeral dot-directories such as .wrangler/tmp and missing dirs (#6109)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-6109-'));
+    try {
+      const write = (rel: string, content: string | Uint8Array): void => {
+        const abs = join(tmp, rel);
+        mkdirSync(join(abs, '..'), { recursive: true });
+        writeFileSync(abs, content);
+      };
+      const wasm = buildMinimalWasmBinary(0x61);
+      const b64 = Buffer.from(wasm).toString('base64');
+      write('packages/core/package.json', JSON.stringify({ name: '@arcward/core' }));
+      write('packages/core/src/kernel.wasm', wasm);
+      write('packages/core/src/bytes.ts', `export const B64 = '${b64}';\n`);
+      write(
+        'packages/core/src/index.ts',
+        "import { B64 } from './bytes.ts'; export const x = B64;\n",
+      );
+      // Ephemeral Wrangler tmp bundle files (broken/unreadable syntax or missing mid-walk) must be ignored.
+      write(
+        'apps/collector/.wrangler/tmp/bundle-X5Ox9J/middleware-loader.entry.ts',
+        'import "broken\n',
+      );
+      write(
+        'apps/collector/.wrangler/tmp/bundle-X5Ox9J/transient.wasm',
+        new Uint8Array([0, 1, 2, 3]),
+      );
+      write('apps/collector/src/index.ts', 'export const ok = true;\n');
+
+      const report = scanRepoWasmLifecycle({
+        repoRoot: tmp,
+        samples: 1,
+        timestamp: '2026-12-14T00:00:00Z',
+      });
+      expect(report.totalWasmModules).toBe(1);
+      expect(report.modules[0]?.wasmPath).toBe('packages/core/src/kernel.wasm');
+
+      const kernels = scanRepoWasmKernels(tmp);
+      expect(kernels.map((k) => k.wasmPath)).toEqual(['packages/core/src/kernel.wasm']);
+
+      const walked: string[] = [];
+      walkRepoFiles(join(tmp, 'does-not-exist'), () => true, walked);
+      expect(walked).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
