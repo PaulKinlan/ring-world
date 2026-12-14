@@ -32,6 +32,7 @@ import {
   sharedRingContext,
   waterEnabled,
 } from '../water/state.ts';
+import { clearThermalFeatureCache, queryCachedThermalFeatures } from './feature-cache.ts';
 import {
   collectThermalColumns,
   evaluateThermalField,
@@ -39,6 +40,7 @@ import {
   wrapThermalDeltaS,
 } from './field.ts';
 import { stepThermalGlide } from './glide.ts';
+import { rollbackThermalColumnPool } from './pool.ts';
 import {
   getOrCreateThermalRuntime,
   peekThermalRuntime,
@@ -51,6 +53,16 @@ import { type GliderControls, RING_THERMALS_FLAG } from './types.ts';
 const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
 /** Lowered glider deploy AGL threshold (metres) under `?flags=traversal-feel` for flat-ground & Suit-hop launches. */
 const TRAVERSAL_FEEL_GLIDER_DEPLOY_AGL_M = 1.1;
+/**
+ * Local column refresh hysteresis and feature sub-query radii when using the ring-scoped
+ * sliding-window feature cache:
+ * - Features (`spire`/`waterfall`) have support <= 360 m (`2 * spireMaxRadiusM`), so `660 m`
+ *   around `columnOrigin` guarantees exact parity across `280 m` of travel (`660 - 280 = 380 > 360`).
+ * - Rim cascades have support <= 1_080 m (`2 * 1.2 * rimCascadeRadiusM`), so `1_500 m` around
+ *   `columnOrigin` guarantees exact parity across `280 m` of travel (`1_500 - 280 = 1_220 > 1_080`).
+ */
+const THERMAL_CACHE_REFRESH_DIST_M = 128;
+const THERMAL_FEATURE_SUBQUERY_RADIUS_M = 490;
 
 const scratchHandoff: SuitGlideHandoff = { velS: 0, velU: 0, velH: 0, aglM: 0 };
 
@@ -181,12 +193,20 @@ function maybeRefreshColumns(
 ): void {
   const ring = world.ring;
   if (!ring) return;
+  if (ringChanged) {
+    clearThermalFeatureCache(rt.featureCache);
+  }
+  const useCustomSource = rt.customFeatureSource !== null;
+  const threshold = useCustomSource
+    ? DEFAULT_THERMAL_TUNING.spireRefreshDistM
+    : THERMAL_CACHE_REFRESH_DIST_M;
+  const queryRadiusM = DEFAULT_THERMAL_TUNING.spireQueryRadiusM;
+
   const C = ring.circumferenceM;
   let needRefresh = !rt.hasColumns || ringChanged;
   if (!needRefresh) {
     const ds = wrapThermalDeltaS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
-    const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
     if (!isWithinDist2D(ds, du, threshold)) {
       needRefresh = true;
     }
@@ -194,30 +214,39 @@ function maybeRefreshColumns(
   if (!needRefresh) return;
 
   let ctx: ReturnType<typeof sharedRingContext> | null = null;
-  if (!rt.customFeatureSource && isFullRingSpec(ring)) {
+  if (!useCustomSource && isFullRingSpec(ring)) {
     try {
       ctx = sharedRingContext(ring);
     } catch {
       ctx = null;
     }
   }
-  let customFeatures: ReturnType<NonNullable<ThermalRuntime['customFeatureSource']>> | null = null;
+  let featuresOverride: ReturnType<NonNullable<ThermalRuntime['customFeatureSource']>> | null =
+    null;
   if (rt.customFeatureSource) {
     try {
-      const queried = rt.customFeatureSource(pos, DEFAULT_THERMAL_TUNING.spireQueryRadiusM);
-      customFeatures = Array.isArray(queried) ? queried : null;
+      const queried = rt.customFeatureSource(pos, queryRadiusM);
+      featuresOverride = Array.isArray(queried) ? queried : null;
     } catch {
-      customFeatures = null;
+      featuresOverride = null;
     }
+  } else if (ctx) {
+    featuresOverride = queryCachedThermalFeatures(
+      rt.featureCache,
+      ring,
+      ctx,
+      pos,
+      THERMAL_FEATURE_SUBQUERY_RADIUS_M,
+    );
   }
   collectThermalColumns(
     ring,
     ctx,
     pos,
-    DEFAULT_THERMAL_TUNING.spireQueryRadiusM,
+    queryRadiusM,
     rt.columns,
     DEFAULT_THERMAL_TUNING,
-    customFeatures,
+    featuresOverride,
   );
   copyPos(pos, rt.columnOrigin);
   rt.hasColumns = true;
@@ -248,7 +277,8 @@ function resetRuntimeState(existing: ThermalRuntime, nextRing: World['ring']): v
   }
   existing.hasSample = false;
   existing.hasColumns = false;
-  existing.columns.length = 0;
+  rollbackThermalColumnPool(existing.columns, 0);
+  clearThermalFeatureCache(existing.featureCache);
   existing.wasAirborne = false;
   existing.hasLastEye = false;
   existing.lastDominantSource = 'none';
