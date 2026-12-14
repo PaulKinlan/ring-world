@@ -1684,5 +1684,7 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(GROUNDCOVER_ROCK_SHADER_WGSL).not.toContain('fn vsRockPrepassFast(');
     expect(scatterWgsl).toContain('LOW_ROCK_SMOOTH_MIN_RADIUS_M: f32 = 0.25');
     expect(scatterWgsl).toContain('rockIndirect: array<DrawIndexedIndirectArgs, 2>');
+    expect(scatterWgsl).toContain('atomicMin(&rockIndirect[0].instanceCount, boulderCap)');
+    expect(scatterWgsl).toContain('atomicMin(&rockIndirect[1].instanceCount, MAX_LOW_PEBBLES)');
   });
 });

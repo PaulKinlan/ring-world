@@ -585,15 +585,23 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
           (radiusM < LOW_ROCK_SMOOTH_MIN_RADIUS_M || dist3d >= LOW_ROCK_SMOOTH_MAX_DIST_M);
         var dstRockIdx: u32 = 0xffffffffu;
         if (isPebbleLod) {
-          let pIdx = atomicAdd(&rockIndirect[1].instanceCount, 1u);
-          if (pIdx < MAX_LOW_PEBBLES) {
-            dstRockIdx = MAX_LOW_BOULDERS + pIdx;
+          if (atomicLoad(&rockIndirect[1].instanceCount) < MAX_LOW_PEBBLES) {
+            let pIdx = atomicAdd(&rockIndirect[1].instanceCount, 1u);
+            if (pIdx < MAX_LOW_PEBBLES) {
+              dstRockIdx = MAX_LOW_BOULDERS + pIdx;
+            } else {
+              atomicMin(&rockIndirect[1].instanceCount, MAX_LOW_PEBBLES);
+            }
           }
         } else {
-          let rIdx = atomicAdd(&rockIndirect[0].instanceCount, 1u);
           let boulderCap = select(MAX_LOW_BOULDERS, MAX_ROCK_INSTANCES, isHighQuality);
-          if (rIdx < boulderCap) {
-            dstRockIdx = rIdx;
+          if (atomicLoad(&rockIndirect[0].instanceCount) < boulderCap) {
+            let rIdx = atomicAdd(&rockIndirect[0].instanceCount, 1u);
+            if (rIdx < boulderCap) {
+              dstRockIdx = rIdx;
+            } else {
+              atomicMin(&rockIndirect[0].instanceCount, boulderCap);
+            }
           }
         }
         if (dstRockIdx != 0xffffffffu) {
