@@ -7,6 +7,12 @@ import { getFaunaHerdWasmKernel } from './herd-wasm/runtime.ts';
 import { stepCreaturesTsFast, writeNormalizedTileSFast } from './steering-ts.ts';
 import { type ActiveHerdBuffer, FAUNA_MAX_CREATURES, type FaunaCreatureBuffer } from './types.ts';
 import { getFaunaSteeringWasmKernel } from './wasm/index.ts';
+import {
+  type FaunaWasmResidency,
+  flushFaunaGroundCacheIfResident,
+  markFaunaCreaturesMutated,
+  resetFaunaWasmResidency,
+} from './wasm-residency.ts';
 
 const safePlayerScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const herdSinCosScratch = new Float64Array(2);
@@ -45,7 +51,11 @@ export function writeNormalizedTileS(
   writeNormalizedTileSFast(ts0Arr, sArr, idx, ts0, rawS, tilesAround0);
 }
 
-export function resetSteeringGroundCache(cache: FaunaGroundCache): void {
+export function resetSteeringGroundCache(
+  cache: FaunaGroundCache,
+  residency?: FaunaWasmResidency | null,
+): void {
+  resetFaunaWasmResidency(residency);
   cache.hasGround.fill(0);
 }
 
@@ -139,6 +149,7 @@ function stepCreaturesInternal(
   groundCache: FaunaGroundCache,
   useWasm: boolean,
   skipAdvanceHerds = false,
+  residency?: FaunaWasmResidency | null,
 ): void {
   const n = buf.count;
   if (
@@ -210,11 +221,13 @@ function stepCreaturesInternal(
       tickSeq,
       ground,
       groundCache,
+      residency,
     )
   ) {
     return;
   }
 
+  flushFaunaGroundCacheIfResident(residency);
   stepCreaturesTsFast(
     buf,
     herds,
@@ -234,6 +247,7 @@ function stepCreaturesInternal(
     ground,
     groundCache,
   );
+  markFaunaCreaturesMutated(residency, true);
 }
 
 /**
@@ -257,6 +271,7 @@ export function stepCreaturesInPlace(
   ground: Ground | null,
   groundCache: FaunaGroundCache,
   skipAdvanceHerds = false,
+  residency?: FaunaWasmResidency | null,
 ): void {
   stepCreaturesInternal(
     buf,
@@ -275,6 +290,7 @@ export function stepCreaturesInPlace(
     groundCache,
     true,
     skipAdvanceHerds,
+    residency,
   );
 }
 
