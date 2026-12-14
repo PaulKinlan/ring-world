@@ -456,7 +456,6 @@ export function ringContext(spec: RingSpec): RingContext {
   }
 
   const key = ringKey(spec);
-
   const worldSeed = worldgenRootSeed(spec);
   const builderSeed64 = deriveSeed(worldSeed, 'builder');
   const builderSeed = seed32(builderSeed64);
