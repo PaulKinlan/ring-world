@@ -38,13 +38,25 @@ import {
 
 const TWO_PI = 2 * Math.PI;
 const TILES_PER_FAUNA_CELL = FAUNA_CELL_SIZE_M / TILE_BASE_M; // 8
+/** 64 m (1 level-0 tile) boundary deadband preventing cell-reload thrashing on edge oscillation. */
+export const FAUNA_WINDOW_HYSTERESIS_M = TILE_BASE_M;
+const JUMP_RELOAD_DIST_SQ = FAUNA_CELL_SIZE_M * 0.5 * (FAUNA_CELL_SIZE_M * 0.5);
 const ACTIVE_RADIUS_SQ = FAUNA_ACTIVE_RADIUS_M * FAUNA_ACTIVE_RADIUS_M;
 const DESPAWN_RADIUS_SQ = FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M;
 
 const targetCS = new Int32Array(9);
 const targetCU = new Int32Array(9);
 const targetAlreadyPresent = new Uint8Array(9);
+const nextSlotComplete = new Uint8Array(9);
 const remapHerdIdx = new Int16Array(FAUNA_MAX_ACTIVE_HERDS);
+
+function toroidalDelta(fromCell: number, toCell: number, cellsAround: number): number {
+  let d = toCell - fromCell;
+  const half = cellsAround * 0.5;
+  if (d > half) d -= cellsAround;
+  else if (d < -half) d += cellsAround;
+  return d;
+}
 
 function mixSeedLocal(seed: number, salt: number): number {
   let h = (Math.imul(seed ^ salt, 1_597_334_677) + 1) >>> 0;
@@ -95,12 +107,19 @@ function swapWithLastCreature(
   cache.hasGround[last] = 0;
 }
 
-/** Per-world cell streaming state for incremental 3x3 fauna reloading. */
+/** Per-world cell streaming state for incremental 3x3 fauna reloading & boundary hysteresis. */
 export interface FaunaWindowState {
   loadedCenterCellS: number;
   loadedCenterCellU: number;
   loadedSeasonBucket: number;
+  loadedCellsAround: number;
+  loadedRingRef: RingSpec | null;
   hasLoadedCells: boolean;
+  loadedSlotComplete: Uint8Array;
+  hasPrevViewPos: boolean;
+  prevViewTs0: number;
+  prevViewS: number;
+  prevViewU: number;
   tileCacheSeasonBucket: number;
   tileCacheValid: boolean;
   tileCachePrevCount: number;
@@ -115,11 +134,18 @@ export interface FaunaWindowState {
 }
 
 export function createFaunaWindowState(): FaunaWindowState {
-  return {
+  const ws: FaunaWindowState = {
     loadedCenterCellS: 0,
     loadedCenterCellU: 0,
     loadedSeasonBucket: -1,
+    loadedCellsAround: 0,
+    loadedRingRef: null,
     hasLoadedCells: false,
+    loadedSlotComplete: new Uint8Array(9),
+    hasPrevViewPos: false,
+    prevViewTs0: 0,
+    prevViewS: 0,
+    prevViewU: 0,
     tileCacheSeasonBucket: -1,
     tileCacheValid: false,
     tileCachePrevCount: 0,
@@ -132,12 +158,98 @@ export function createFaunaWindowState(): FaunaWindowState {
     herdOriginCS: new Int32Array(FAUNA_MAX_ACTIVE_HERDS),
     herdOriginCU: new Int32Array(FAUNA_MAX_ACTIVE_HERDS),
   };
+  return ws;
 }
 
 export function invalidateFaunaWindowTileCache(ws: FaunaWindowState): void {
   ws.tileCacheValid = false;
   ws.tileCachePrevCount = 0;
   ws.tileCacheSeasonBucket = -1;
+}
+
+/** Resets all cell-window hysteresis and incremental slot caches cleanly on ring/provider swaps. */
+export function resetFaunaWindowState(ws: FaunaWindowState): void {
+  ws.loadedCenterCellS = ws.loadedCenterCellU = ws.loadedCellsAround = 0;
+  ws.loadedSeasonBucket = -1;
+  ws.loadedRingRef = null;
+  ws.hasLoadedCells = ws.hasPrevViewPos = false;
+  ws.prevViewTs0 = ws.prevViewS = ws.prevViewU = 0;
+  ws.loadedSlotComplete.fill(0);
+  invalidateFaunaWindowTileCache(ws);
+}
+
+/**
+ * Resolves whether the local 3×3 herd window should shift, applying a 64 m outer hysteresis
+ * deadband around the loaded center cell while reloading immediately on jumps >= 256 m or ring swaps.
+ */
+export function selectCenterCellWithHysteresis(
+  ws: FaunaWindowState,
+  ring: RingSpec,
+  posTs0: number,
+  posS: number,
+  posU: number,
+  totalTs0: number,
+  cellsAround: number,
+  seasonBucket: number,
+): { readonly centerCellS: number; readonly centerCellU: number; readonly shouldReload: boolean } {
+  const rawS = Math.floor(posTs0 / TILES_PER_FAUNA_CELL);
+  const cellS = rawS >= 0 && rawS < cellsAround ? rawS : floorMod(rawS, cellsAround);
+  const cellU = Math.floor(posU / FAUNA_CELL_SIZE_M);
+  const halfTiles = totalTs0 * 0.5;
+  const ds = ws.hasPrevViewPos
+    ? fastDeltaPosS(ws.prevViewTs0, ws.prevViewS, posTs0, posS, halfTiles, totalTs0)
+    : 0;
+  const du = ws.hasPrevViewPos ? posU - ws.prevViewU : 0;
+  const stepSq = ds * ds + du * du;
+  ws.hasPrevViewPos = true;
+  ws.prevViewTs0 = posTs0;
+  ws.prevViewS = posS;
+  ws.prevViewU = posU;
+
+  if (
+    !ws.hasLoadedCells ||
+    ws.loadedRingRef !== ring ||
+    ws.loadedCellsAround !== cellsAround ||
+    seasonBucket !== ws.loadedSeasonBucket
+  ) {
+    return { centerCellS: cellS, centerCellU: cellU, shouldReload: true };
+  }
+  if (cellS === ws.loadedCenterCellS && cellU === ws.loadedCenterCellU) {
+    return { centerCellS: cellS, centerCellU: cellU, shouldReload: false };
+  }
+  const dCellS = toroidalDelta(ws.loadedCenterCellS, cellS, cellsAround);
+  if (
+    Math.abs(dCellS) > 1 ||
+    Math.abs(cellU - ws.loadedCenterCellU) > 1 ||
+    stepSq >= JUMP_RELOAD_DIST_SQ
+  ) {
+    return { centerCellS: cellS, centerCellU: cellU, shouldReload: true };
+  }
+  const relS = fastDeltaPosS(
+    ws.loadedCenterCellS * TILES_PER_FAUNA_CELL,
+    0,
+    posTs0,
+    posS,
+    halfTiles,
+    totalTs0,
+  );
+  const relU = posU - ws.loadedCenterCellU * FAUNA_CELL_SIZE_M;
+  const outS =
+    relS < -FAUNA_WINDOW_HYSTERESIS_M || relS >= FAUNA_CELL_SIZE_M + FAUNA_WINDOW_HYSTERESIS_M;
+  const outU =
+    relU < -FAUNA_WINDOW_HYSTERESIS_M || relU >= FAUNA_CELL_SIZE_M + FAUNA_WINDOW_HYSTERESIS_M;
+  if (!outS && !outU) {
+    return {
+      centerCellS: ws.loadedCenterCellS,
+      centerCellU: ws.loadedCenterCellU,
+      shouldReload: false,
+    };
+  }
+  return {
+    centerCellS: outS ? cellS : ws.loadedCenterCellS,
+    centerCellU: outU ? cellU : ws.loadedCenterCellU,
+    shouldReload: true,
+  };
 }
 
 export function reloadLocalHerdsWindow(
@@ -154,44 +266,65 @@ export function reloadLocalHerdsWindow(
   seasonBucket: number,
   cellsAround: number,
 ): void {
+  const oldCenterS = ws.loadedCenterCellS;
+  const oldCenterU = ws.loadedCenterCellU;
   const canIncremental =
-    ws.hasLoadedCells && seasonBucket === ws.loadedSeasonBucket && herds.count > 0;
+    ws.hasLoadedCells &&
+    ws.loadedRingRef === ring &&
+    ws.loadedCellsAround === cellsAround &&
+    seasonBucket === ws.loadedSeasonBucket;
   ws.loadedCenterCellS = centerCellS;
   ws.loadedCenterCellU = centerCellU;
   ws.loadedSeasonBucket = seasonBucket;
+  ws.loadedCellsAround = cellsAround;
+  ws.loadedRingRef = ring;
   ws.hasLoadedCells = true;
+
+  const stepS = canIncremental ? toroidalDelta(oldCenterS, centerCellS, cellsAround) : 0;
+  const stepU = canIncremental ? centerCellU - oldCenterU : 0;
+  const prevSlots = ws.loadedSlotComplete;
 
   let tIdx = 0;
   for (let du = -1; du <= 1; du++) {
     const cu = centerCellU + du;
+    const prevDu = du + stepU;
     for (let ds = -1; ds <= 1; ds++) {
-      targetCS[tIdx] = floorMod(centerCellS + ds, cellsAround);
+      const csRaw = centerCellS + ds;
+      targetCS[tIdx] = csRaw >= 0 && csRaw < cellsAround ? csRaw : floorMod(csRaw, cellsAround);
       targetCU[tIdx] = cu;
-      targetAlreadyPresent[tIdx] = 0;
+      const prevDs = ds + stepS;
+      const reusedComplete =
+        canIncremental &&
+        prevDs >= -1 &&
+        prevDs <= 1 &&
+        prevDu >= -1 &&
+        prevDu <= 1 &&
+        prevSlots[(prevDu + 1) * 3 + (prevDs + 1)] === 1
+          ? 1
+          : 0;
+      targetAlreadyPresent[tIdx] = reusedComplete;
+      nextSlotComplete[tIdx] = reusedComplete;
       tIdx++;
     }
   }
 
   const originCS = ws.herdOriginCS;
   const originCU = ws.herdOriginCU;
-  if (canIncremental) {
+  if (canIncremental && herds.count > 0) {
     let writeH = 0;
     const oldHCount = herds.count;
     for (let h = 0; h < oldHCount; h++) {
       const hcs = originCS[h] as number;
       const hcu = originCU[h] as number;
-      let matchIdx = -1;
-      for (let k = 0; k < 9; k++) {
-        if (targetCS[k] === hcs && targetCU[k] === hcu) {
-          matchIdx = k;
-          targetAlreadyPresent[k] = 1;
-          break;
-        }
-      }
-      if (matchIdx < 0) {
+      const dcs = toroidalDelta(centerCellS, hcs, cellsAround);
+      const dcu = hcu - centerCellU;
+      if (dcs < -1 || dcs > 1 || dcu < -1 || dcu > 1) {
         remapHerdIdx[h] = -1;
         continue;
       }
+      const matchIdx = (dcu + 1) * 3 + (dcs + 1);
+      targetAlreadyPresent[matchIdx] = 1;
+      nextSlotComplete[matchIdx] = 1;
       remapHerdIdx[h] = writeH;
       if (writeH !== h) {
         herds.anchorTs0[writeH] = herds.anchorTs0[h] as number;
@@ -268,10 +401,19 @@ export function reloadLocalHerdsWindow(
       nextTiles[nextCount] = tile;
       nextCount++;
     }
-    if (alreadyInHerds || !tile || herds.count >= FAUNA_MAX_ACTIVE_HERDS) continue;
+    if (alreadyInHerds) continue;
+    if (!tile) {
+      nextSlotComplete[k] = 1;
+      continue;
+    }
+    if (herds.count >= FAUNA_MAX_ACTIVE_HERDS) {
+      nextSlotComplete[k] = 0;
+      continue;
+    }
 
     const ts0Cell = tile.cellS * TILES_PER_FAUNA_CELL;
-    for (let i = 0; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
+    let i = 0;
+    for (; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
       const spId = tile.speciesId[i] as number;
       const sp = catalog.species[spId];
       if (sterile && sp && sp.bodyPlan !== 'construct') continue;
@@ -300,7 +442,10 @@ export function reloadLocalHerdsWindow(
       originCS[idx] = cs;
       originCU[idx] = cu;
     }
+    nextSlotComplete[k] = i >= tile.herdCount ? 1 : 0;
   }
+
+  ws.loadedSlotComplete.set(nextSlotComplete);
 
   if (canCacheTiles) {
     ws.tileCachePrevCS = nextCS;
