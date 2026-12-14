@@ -1,7 +1,7 @@
 // ?flags=live-presence (docs/design/37-mcp-webmcp-and-shared-worlds.md Phase-2):
 // Browser live-presence client connecting `/w/<ring>` tabs to `RingPresenceDO` + Level-5
 // (2,048 m) `RegionShardDO` + up to 3 read-only border-neighbor shards over 44-byte binary
-// pose packets, defaulting to `'stealth'`, enforcing `/r/` zero-network silence, and feeding
+// pose packets, visible by default on `/w/`, enforcing `/r/` zero-network silence, and feeding
 // decoded human + AI-agent poses directly to `ExplorerAvatarsPass` (`arcward:explorer-avatars`).
 // #4765: Explicit `?flags=live-presence` loads eagerly; bare `/` (/r/) loads a tiny stub until
 // Alt+Shift+P or navigating to `/w/<ring>`.
@@ -17,11 +17,11 @@ const flag: FeatureFlag = {
     label: 'Live Presence',
     milestone: 'other',
     description:
-      'Live Presence v2: /r/ <-> /w/ mode toggle, Human+AI co-explorer roster drawer, 1-click /w/ invite & stealth default (Alt+Shift+P).',
+      'Live Presence v2: /r/ <-> /w/ mode toggle, Human+AI co-explorer roster drawer, 1-click /w/ invite & remembered visibility (public by default) (Alt+Shift+P).',
   },
   defaultEnabled: true,
   turnsOn:
-    'Phase-2 live presence (/w/<ring>) via RingPresenceDO + Level-5 RegionShardDO 44 B binary poses, stealth default & AI Explorer toggle (Alt+Shift+P)',
+    'Phase-2 live presence (/w/<ring>) via RingPresenceDO + Level-5 RegionShardDO 44 B binary poses, visible by default (hide with one click) & AI Explorer toggle (Alt+Shift+P)',
   apply(app) {
     if (!app.spec) return undefined;
 

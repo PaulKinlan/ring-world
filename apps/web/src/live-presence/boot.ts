@@ -1,8 +1,4 @@
-// App-level controller & WCAG 2.2 AA M4 Shared Worlds `/w/` co-exploration pill + roster drawer
-// for `?flags=live-presence` (Multiplayer Phase-2 Live Presence: `RingPresenceDO` + Level-5
-// `RegionShardDO` + `ExplorerAvatarsPass` + seamless `/r/` <-> `/w/` toggle + Human/AI co-explorer
-// roster + 1-click `/w/` invite URL). Enforces `'stealth'` privacy default, `/r/` zero-network
-// silence, zero `innerHTML`, `#5106`-clean CSS, and collision-free `Alt+Shift+P` toggle.
+// Live presence pill and roster (Alt+Shift+P). Remember /w/ visibility; keep /r/ silent.
 import type { RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -921,56 +917,53 @@ export function attachLivePresence(
     }
   };
 
+  let temporaryHide = false;
   const renderPill = (st: LivePresenceStatus): void => {
     if (!pillEl || !dotEl || !labelEl || !healthEl || !visBtn || !agentsBtn) return;
     pillEl.hidden = !pillVisible;
     dotEl.setAttribute('data-state', st.visibility);
-    if (!st.sharedMode) {
-      labelEl.textContent = 'Solo /r/ (offline)';
-    } else if (st.visibility === 'stealth') {
-      const total = st.nearbyHumans + st.nearbyAgents;
-      labelEl.textContent = total > 0 ? `Stealth · ${total} nearby` : 'Stealth';
-    } else {
+    const total = st.nearbyHumans + st.nearbyAgents;
+    if (!st.sharedMode) labelEl.textContent = 'Solo /r/ (offline)';
+    else if (st.visibility === 'public')
       labelEl.textContent = `Public · ${st.nearbyHumans}H ${st.nearbyAgents}AI`;
-    }
+    else if (temporaryHide) labelEl.textContent = 'Hidden until reload';
+    else labelEl.textContent = total > 0 ? `Stealth · ${total} nearby` : 'Stealth';
     const health = formatLivePresenceHealth(st);
-    if (!health.text) {
-      healthEl.hidden = true;
-      if (healthEl.textContent !== '') healthEl.textContent = '';
-      healthEl.removeAttribute('data-health');
-      healthEl.title = health.title;
-    } else {
-      healthEl.hidden = false;
-      healthEl.setAttribute('data-health', health.tone);
-      healthEl.title = health.title;
-      if (healthEl.textContent !== health.text) healthEl.textContent = health.text;
-    }
-    visBtn.textContent = st.visibility === 'public' ? 'Go Stealth' : 'Go Public';
-    visBtn.setAttribute('aria-pressed', st.visibility === 'public' ? 'true' : 'false');
+    healthEl.hidden = !health.text;
+    healthEl.title = health.title;
+    if (healthEl.textContent !== health.text) healthEl.textContent = health.text;
+    if (health.text) healthEl.setAttribute('data-health', health.tone);
+    else healthEl.removeAttribute('data-health');
+    visBtn.textContent = st.visibility === 'public' ? 'Hide me' : 'Go Public';
     visBtn.disabled = !st.sharedMode || st.unavailable;
     agentsBtn.textContent = st.hideAgents ? 'AI Hidden' : 'AI Visible';
     agentsBtn.setAttribute('aria-pressed', st.hideAgents ? 'false' : 'true');
     if (modeToggleBtn) {
-      const toggleLabel = st.sharedMode ? 'Solo /r/' : 'Enter /w/';
-      modeToggleBtn.textContent = toggleLabel;
+      modeToggleBtn.textContent = st.sharedMode ? 'Solo /r/' : 'Enter /w/';
       modeToggleBtn.disabled = getModeToggleUrl() === null;
     }
     if (drawerModeBtn) {
       drawerModeBtn.textContent = st.sharedMode ? 'Switch to Solo /r/' : 'Enter Shared /w/';
       drawerModeBtn.disabled = getModeToggleUrl() === null;
     }
-    if (rosterBtn) {
-      const nearbyTotal = st.nearbyHumans + st.nearbyAgents;
-      rosterBtn.textContent = nearbyTotal > 0 ? `Roster (${nearbyTotal})` : 'Roster';
-    }
+    if (rosterBtn) rosterBtn.textContent = total > 0 ? `Roster (${total})` : 'Roster';
     renderDrawer(st);
   };
 
+  const visibilityKey = 'arcward.live-visibility.v1';
+  let initialVisibility = safeOpts.initialVisibility ?? 'stealth';
+  if (sharedMode && safeOpts.initialVisibility === undefined) {
+    safeCall(() => {
+      const saved = win?.localStorage?.getItem(visibilityKey);
+      if (saved === null || saved === 'public') initialVisibility = 'public';
+    });
+  }
   const client = createLivePresenceClient({
     ...safeOpts,
     ringKey: currentRingSlug,
     circumferenceM: currentCircumferenceM,
     sharedMode,
+    initialVisibility,
     readSample: readSampleFn,
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
       safeCall(() => safeOpts.onAvatarsChange?.(payload));
@@ -1006,9 +999,16 @@ export function attachLivePresence(
   });
 
   const onVisClick = (): void => {
-    if (stopped) return;
-    const cur = client.status().visibility;
-    client.setVisibility(cur === 'public' ? 'stealth' : 'public');
+    if (stopped || !sharedMode) return;
+    const next = client.status().visibility === 'public' ? 'stealth' : 'public';
+    client.setVisibility(next);
+    temporaryHide = next === 'stealth';
+    if (win)
+      safeCall(() => {
+        win.localStorage.setItem(visibilityKey, next);
+        temporaryHide = false;
+      });
+    renderPill(client.status());
   };
 
   const onAgentsClick = (): void => {
