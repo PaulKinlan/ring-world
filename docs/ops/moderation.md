@@ -107,8 +107,23 @@ last 1,024 distinct kind/ring/id keys in local storage, never notes or reasons. 
 this browser profile, including after dismissal, until cleared or evicted. If storage is
 unavailable it lasts only for this page. Other devices do not inherit it.
 
+## How other players learn of removals
+
+On the next region polls, clients already past a hidden creation receive a tombstone. D1
+triggers write these in the hide transaction, only on a visible-to-hidden transition:
+
+- World rollback appends an ordinary `remove` (`erase` for markings) by `moderation` at a
+  new sequence in the creation region. It carries no original payload and retains the
+  original human/agent filter. The same path covers `/admin/api/world/rollback`.
+- Echo stones have stable creation sequences, so each region also pages `removedIds` with
+  `removedSince` → `nextRemovedSeq`, independently bounded by the requested page limit. This
+  includes global hides from the report threshold. The client drops cached and locally placed
+  shared copies and stops playback. Large rollbacks can span several polls.
+
+These are forward changes, not a backfill. To undo a hide in D1, also remove its tombstone
+(`!moderation:<creation seq>` in `world_ops`, or the ring/object in `echo_stone_removals`)
+when restoring the original records. Clients need a fresh load for restoration.
+
 ## Known gaps
 
-- Echo stones and world ops sync by delta, so a removed echo stone disappears for a client only
-  on its next full region load. Builds are handled (moderator `remove` op).
 - Link previews (`og/`, `/r/`, `/w/`, `/day/`, `/_/og/card.png`), the Ring of the Day gallery (`/day/:date/atlas`), and the public shared-world directory (`/_/w/directory`) all honour `moderation_hidden_names` (`#5914`, `#5929`), masking hidden ring names and disabling public edge caching when masked. There is no separate public search route yet.
