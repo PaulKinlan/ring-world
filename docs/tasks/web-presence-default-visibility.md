@@ -16,7 +16,7 @@ design: [22-multiplayer.md, 40-security-and-agent-threat-model.md]
 ## Goal
 
 Gap G6. Set the default from Paul's answer to
-`docs/questions/2026-12-13-presence-default-visibility.md`. Recommended option (a): visible by
+`docs/questions/2026-12-13-presence-default-visibility.md`. Paul chose option (a) on 2026-12-14 (decision `2026-12-13-shared-world-visible-by-default`): visible by
 default on `/w/` (nameless figure or light), one click to hide, choice remembered in the save
 registry. `/r/` stays network-silent.
 
