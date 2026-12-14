@@ -34,7 +34,9 @@
 
 ## Verification & Measurements
 
-- **Node unit & build integration suites (`pnpm --filter @arcward/web exec vitest run --project node ...`):**
-  - `8/8` test files, `54/54` tests passed (`src/first-light/first-light.test.ts` `11/11`, `src/lore-decoder/boot.test.ts` `8/8`, `src/lore-decoder/journey-clue.test.ts` `4/4`, `src/lore-decoder/render-bridge.test.ts` `4/4`, `src/tool-dock/discovery-goals.test.ts` `5/5`, `src/tool-dock/boot.test.ts` `10/10`, `src/expedition-journal/expedition-journal.test.ts` `11/11`, `dev/worklet-dist.test.ts` `1/1`).
-  - `dev/worklet-dist.test.ts`: `build=2329ms total=2622ms worklets=34 jsAssets=772 preloads=10 bootClosure=60` (`preloads=10 bootClosure=60` unchanged; bare `/` cold boot protected).
-- **Strict off-GPU gate (after merging latest `origin/main`):** pending final commit + `env -u CI pnpm check --strict --browser=none`.
+- **Off-GPU Phase-1 strict check (`febed0989`, `--browser=none`):**
+  - `env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on febed0989 in 26 s` (`23/23` repo checks `2.8 s`, `@arcward/web:lint` `1,641` files `0` fixes, `typecheck` PASS, `@arcward/web:build` `1.94 s`, `@arcward/web:test:node` `432/432` files / `2,548/2,548` tests in `20.30 s` incl. `vite.config.test.ts` `6/6`, `flag-registry-single-source.test.ts` `3/3`, `dev/worklet-dist.test.ts` `preloads=10 bootClosure=60`, `bundle-budget: passed`).
+- **Playwright Chromium bounding-box & CSSOM suite (`apps/web/src/lore-decoder/journey-clue.browser.test.ts`):**
+  - Verified `0 px` overlap between `.aw-lore-clue` and `.aw-lore-whisper:not([hidden])` across `390x844` and `1440x900` viewports, Clean View `.aw-clean` hiding, `Escape` dismissal, CSSOM `@media (forced-colors)` / `@media (prefers-reduced-motion)` / `@media (pointer: coarse)` rules, and `tool-dock` `Open clue` -> `arcward:open-journey-clue` event dispatch.
+  - Targeted `vitest run --project chromium-isolated src/lore-decoder/journey-clue.browser.test.ts src/first-light/first-light.browser.test.ts src/expedition-journal/expedition-journal.browser.test.ts`: `3/3` files, `5/5` tests passed in `2.30 s`.
+- **Full Chromium strict gate (`[chromium-slot]`):** ran on final PR head via `env -u CI ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` (exact-head SHA & timing recorded in PR receipt comment).
