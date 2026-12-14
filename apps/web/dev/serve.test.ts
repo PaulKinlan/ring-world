@@ -525,6 +525,51 @@ describe('waitForCollectorReady (#6144)', () => {
           }),
       }),
     ).rejects.toThrow('unhealthy 200 payload');
+
+    // Hard unhealthy payload mentioning ECONNRESET must reject on call 1 without retrying.
+    let unhealthyResetTextCalls = 0;
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 60_000,
+        retryDelayMs: 10,
+        sleep: async () => {},
+        fetchFn: async () => {
+          unhealthyResetTextCalls += 1;
+          if (unhealthyResetTextCalls === 1) {
+            return new Response(JSON.stringify({ ok: false, reason: 'ECONNRESET' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      }),
+    ).rejects.toThrow('unhealthy 200 payload');
+    expect(unhealthyResetTextCalls).toBe(1);
+
+    // Genuine transport / body-read socket reset (ECONNRESET) still retries cleanly.
+    let socketResetCalls = 0;
+    const recovered = await waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+      totalTimeoutMs: 60_000,
+      retryDelayMs: 10,
+      sleep: async () => {},
+      fetchFn: async () => {
+        socketResetCalls += 1;
+        if (socketResetCalls === 1) {
+          throw Object.assign(new Error('socket hang up ECONNRESET'), { code: 'ECONNRESET' });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    expect(recovered.attempts).toBe(2);
+    expect(recovered.body).toEqual({ ok: true });
+    expect(socketResetCalls).toBe(2);
   });
 
   it('bounds total wait to totalTimeoutMs and reports elapsed attempts clearly', async () => {
