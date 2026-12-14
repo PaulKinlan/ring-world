@@ -64,7 +64,6 @@ interface PlayerRuntime {
   hasLastEye: boolean;
   /** Opt-in brisk exploration & feel state (`?flags=traversal-feel`). */
   feel: TraversalFeelRuntime;
-  /** Accumulated airborne spinward Coriolis velocity inside closed O'Neill cylinders, m/s. */
 }
 
 const runtimes = new WeakMap<World, PlayerRuntime>();
@@ -194,7 +193,7 @@ export function getTraversalFeelState(world: World): TraversalFeelState {
     jumpBufferS: feel ? feel.jumpBufferS : 0,
     eyeDipOffsetM: feel ? feel.eyeDipOffsetM : 0,
     eyeStepOffsetM: feel ? feel.eyeStepOffsetM : 0,
-    gravityMultiplier: feel ? feel.lastGravityMultiplier : 1,
+    gravityMultiplier: 1,
     horizontalSpeedMps: Number.isFinite(horiz) ? horiz : 0,
     fovBoostRad,
     reducedMotion: isTraversalFeelReducedMotion(world),
@@ -284,13 +283,12 @@ const scratchFeelStep: TraversalFeelStepOut = {
   jumpTriggered: false,
   useCoyoteGround: false,
   jumpVelocityMps: JUMP_VELOCITY_MPS,
-  gravityMultiplier: 1,
+  cutJump: false,
   stepHeightM: 0,
 };
-const scratchSpin: { radiusM: number; omegaRadS: number; gravityScale: number } = {
+const scratchSpin = {
   radiusM: 1,
   omegaRadS: 0,
-  gravityScale: 1,
 };
 
 /** Keeps the capsule's feet at least `SPIN_AXIS_CLEARANCE_M` from the rotation axis, where a weightless player would otherwise coast out of the habitat. */
@@ -461,7 +459,6 @@ export const system: System = {
     const reducedMotion = feelEnabled ? isTraversalFeelReducedMotion(world) : false;
     let effectiveJumpPressed = jumpPressed;
     let jumpVelocityMps = JUMP_VELOCITY_MPS;
-    let feelGravityMult = 1;
     let feelStepHeightM = 0;
 
     if (feelEnabled) {
@@ -486,7 +483,6 @@ export const system: System = {
       moveU = scratchFeelStep.moveU;
       effectiveJumpPressed = scratchFeelStep.jumpTriggered;
       jumpVelocityMps = scratchFeelStep.jumpVelocityMps;
-      feelGravityMult = scratchFeelStep.gravityMultiplier;
       feelStepHeightM = scratchFeelStep.stepHeightM;
     }
 
@@ -505,13 +501,14 @@ export const system: System = {
         // Coyote-time ledge jump: briefly mark grounded so `stepCapsule` performs its exact launch.
         rt.capsule.grounded = true;
       }
-      const stepGravityG = gravityG * feelGravityMult;
-      scratchSpin.gravityScale = feelGravityMult;
+      if (feelEnabled && scratchFeelStep.cutJump) {
+        rt.capsule.velH *= TRAVERSAL_FEEL.shortHopRetention;
+      }
       stepCapsule(
         rt.capsule,
         ground,
         C,
-        stepGravityG,
+        gravityG,
         wm.moveS,
         wm.moveU,
         effectiveJumpPressed,
@@ -541,7 +538,6 @@ export const system: System = {
         rt.feel.coyoteTimerS = 0;
         rt.feel.jumpBufferS = 0;
         rt.feel.jumpAscentActive = false;
-        rt.feel.lastGravityMultiplier = 1;
         rt.feel.eyeDipOffsetM = 0;
         rt.feel.eyeStepOffsetM = 0;
         rt.feel.wasGrounded = false;
