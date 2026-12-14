@@ -1,6 +1,6 @@
 // Minimal static ESM + `import.meta.glob` parser and realm-entrypoint collector (#5376).
 // Layer 8: Node built-ins only (zero `@arcward/*` workspace imports).
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import type { RuntimeThreadRealm } from './repo-wasm-scan.ts';
 
@@ -25,6 +25,54 @@ interface RealmSeed {
 
 export function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
+}
+
+export function isTransientFsError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+export function emptyParsedFileLinks(): ParsedFileLinks {
+  return {
+    staticEdges: new Map(),
+    dynamicTargets: [],
+    reexports: new Map(),
+    definedExports: new Set(),
+  };
+}
+
+/**
+ * Recursively collects files matching `predicate`, skipping dot-directories (`.wrangler`,
+ * `.turbo`, `.git`, `.logs`, etc.), `node_modules`, `dist`, and optionally `fixtures`,
+ * while tolerating ephemeral directories/files removed concurrently during parallel test runs.
+ */
+export function walkRepoFiles(
+  dir: string,
+  predicate: (name: string) => boolean,
+  out: string[],
+  opts?: { readonly skipFixtures?: boolean },
+): void {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    if (isTransientFsError(err)) return;
+    throw err;
+  }
+  const skipFixtures = opts?.skipFixtures ?? false;
+  for (const entry of entries) {
+    if (
+      entry.name.startsWith('.') ||
+      entry.name === 'node_modules' ||
+      entry.name === 'dist' ||
+      (skipFixtures && entry.name === 'fixtures')
+    ) {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkRepoFiles(full, predicate, out, opts);
+    else if (predicate(entry.name)) out.push(full);
+  }
 }
 
 export function buildWorkspaceEntryMap(repoRoot: string): Map<string, string> {
@@ -75,7 +123,14 @@ function resolveGlobPattern(fromAbs: string, pattern: string): string[] {
   const parentDir = resolve(dirname(fromAbs), prefix.endsWith('/') ? prefix.slice(0, -1) : prefix);
   if (!existsSync(parentDir)) return [];
   const matches: string[] = [];
-  for (const entry of readdirSync(parentDir, { withFileTypes: true })) {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(parentDir, { withFileTypes: true });
+  } catch (err) {
+    if (isTransientFsError(err)) return matches;
+    throw err;
+  }
+  for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const cand = resolve(parentDir, `${entry.name}${suffix}`);
     if (existsSync(cand)) matches.push(cand);

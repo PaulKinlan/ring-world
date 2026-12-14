@@ -42,6 +42,7 @@ import {
   resolveSurvivalPlayerId,
   saveSurvivalPreferences,
 } from './save-store.ts';
+import { createSurvivalSurfaceSampler } from './surface-sampler.ts';
 import {
   type AttachSurvivalBridgeOptions,
   SURVIVAL_CHECK_KEY,
@@ -89,11 +90,11 @@ function prefersReducedMotion(win: Window | undefined): boolean {
   }
 }
 
-/** Guards `KeyB` against editable controls, modifiers, IME, open modals, and Clean View. */
+/** Guards `Alt+Shift+B` against editable controls, wrong modifiers, IME, open modals, and Clean View. */
 export function shouldIgnoreSurvivalHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || typeof e !== 'object') return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
-  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
@@ -139,6 +140,10 @@ export function attachSurvivalBridge(
   let lastSurveyDanger: SurvivalSurveyDangerReadout | null = null;
   const seenEvents = new WeakSet<Event>();
 
+  const hasExplicitWaterLevel =
+    typeof opts.waterLevelM === 'number' && Number.isFinite(opts.waterLevelM);
+  const sampleSurface = opts.waterLevelM === undefined ? createSurvivalSurfaceSampler() : undefined;
+
   const adapter = new SurvivalWorldAdapter({
     storage,
     nowMs: nowFn,
@@ -146,7 +151,9 @@ export function attachSurvivalBridge(
     playerId,
     defaultNewRingMode: 'survival',
     getGroundHeightM: opts.getGroundHeightM,
+    sampleSurface,
     waterLevelM: opts.waterLevelM ?? 0,
+    hasExplicitWaterLevel,
   });
 
   const initView = app.readCurrentView?.();
@@ -167,22 +174,6 @@ export function attachSurvivalBridge(
       : createSurvivalAudioBridge({ spec: app.spec, doc, win, ...opts.audioOptions });
 
   const renderSender = createSurvivalRenderSender(opts.renderPort);
-
-  const syncAlwaysMetersDom = (): void => {
-    if (!doc || typeof doc.querySelector !== 'function') return;
-    try {
-      const btn = doc.querySelector<HTMLButtonElement>(
-        '[data-panel="survival"] button[data-action="toggle-always-meters"]',
-      );
-      if (!btn) return;
-      const pressed = btn.getAttribute('aria-pressed') === 'true';
-      if (pressed !== prefs.alwaysMeters) {
-        btn.click();
-      }
-    } catch {
-      // Ignore stub doc errors.
-    }
-  };
 
   const buildControllerSnapshot = (): SurvivalBridgeSnapshot => {
     const snap = adapter.getSnapshot();
@@ -261,9 +252,13 @@ export function attachSurvivalBridge(
     if (stopped) renderSender.clear();
     else renderSender.send(cues);
 
-    dispatchCustom(SURVIVAL_HUD_EVENT, { ...snap.survival, active: activeMode, visible });
+    dispatchCustom(SURVIVAL_HUD_EVENT, {
+      ...snap.survival,
+      active: activeMode,
+      visible,
+      alwaysMeters: prefs.alwaysMeters,
+    });
     dispatchCustom(INVENTORY_HUD_EVENT, { ...snap.inventory, active: activeMode, visible });
-    syncAlwaysMetersDom();
 
     overlays.update({
       active: activeMode,
@@ -295,6 +290,7 @@ export function attachSurvivalBridge(
   };
 
   const handlePanelAction = (kind: CheckPanelActionKind): SurvivalActionOutcome => {
+    adapter.syncView(app);
     switch (kind) {
       case 'forage':
         return recordOutcome(adapter.forageNearest());
@@ -340,12 +336,22 @@ export function attachSurvivalBridge(
     opts.mountFieldHud !== false
       ? mountCheckPanel(doc, {
           onAction: (kind) => void handlePanelAction(kind),
-          onCraft: (recipeId) => void recordOutcome(adapter.craftRecipe(recipeId)),
+          onCraft: (recipeId) => {
+            adapter.syncView(app);
+            void recordOutcome(adapter.craftRecipe(recipeId));
+          },
           onConsumeSlot: (idx) => {
+            adapter.syncView(app);
             if (adapter.consumeSlot(idx)) emitAllUi();
           },
-          onStoreSlot: (idx) => void recordOutcome(adapter.storeSlotInCamp(idx)),
-          onTakeCampItem: (itemId) => void recordOutcome(adapter.takeItemFromCamp(itemId)),
+          onStoreSlot: (idx) => {
+            adapter.syncView(app);
+            void recordOutcome(adapter.storeSlotInCamp(idx));
+          },
+          onTakeCampItem: (itemId) => {
+            adapter.syncView(app);
+            void recordOutcome(adapter.takeItemFromCamp(itemId));
+          },
           onToggleOpen: (open) => {
             if (open && !prefs.hintsSeen['check-yourself']) {
               prefs = { ...prefs, hintsSeen: { ...prefs.hintsSeen, 'check-yourself': true } };
@@ -421,14 +427,19 @@ export function attachSurvivalBridge(
     const rawDetail = (ev as CustomEvent<unknown>).detail;
     const action = own(rawDetail, 'action');
     if (typeof action !== 'string') return;
-    if (action === 'drink') void recordOutcome(adapter.drinkHere());
-    else if (action === 'eat') void recordOutcome(adapter.eatNearest());
+    if (action === 'drink') void handlePanelAction('drink');
+    else if (action === 'eat') void handlePanelAction('eat');
     else if (action === 'rest-warm') {
+      adapter.syncView(app);
       const res = adapter.restAtCamp();
       if (res.ok) audioBridge?.triggerActionCue('shelter-warmth');
       void recordOutcome(res);
     } else if (action === 'respawn') {
       void handlePanelAction('wake');
+    } else if (action === 'toggle-always-meters') {
+      prefs = { ...prefs, alwaysMeters: !prefs.alwaysMeters };
+      saveSurvivalPreferences(storage, prefs);
+      emitAllUi();
     }
   };
 
@@ -438,11 +449,14 @@ export function attachSurvivalBridge(
     const action = own(rawDetail, 'action');
     if (action === 'craft') {
       const recipeId = own(rawDetail, 'recipeId');
-      if (typeof recipeId === 'string' && recipeId)
+      if (typeof recipeId === 'string' && recipeId) {
+        adapter.syncView(app);
         void recordOutcome(adapter.craftRecipe(recipeId));
+      }
     } else if (action === 'consume') {
       const idx = own(rawDetail, 'slotIndex');
       if (typeof idx === 'number') {
+        adapter.syncView(app);
         adapter.consumeSlot(idx);
         emitAllUi();
       }
@@ -450,10 +464,12 @@ export function attachSurvivalBridge(
       const idx = own(rawDetail, 'slotIndex');
       const qty = own(rawDetail, 'quantity');
       if (typeof idx === 'number') {
+        adapter.syncView(app);
         adapter.dropSlot(idx, typeof qty === 'number' ? qty : 1);
         emitAllUi();
       }
     } else if (action === 'clear-overflow') {
+      adapter.syncView(app);
       adapter.clearOverflow();
       emitAllUi();
     }
@@ -678,6 +694,7 @@ export function attachSurvivalBridge(
       if (!stopped) emitAllUi();
     },
     requestModeSwitch(mode: SurvivalPlayMode) {
+      adapter.syncView(app);
       return recordOutcome(adapter.requestModeSwitch(mode));
     },
     makeCampHere(label?: string) {
@@ -691,9 +708,11 @@ export function attachSurvivalBridge(
       return handlePanelAction('fetch-pack');
     },
     storeInActiveCamp(slotIndex: number, count = 1) {
+      adapter.syncView(app);
       return recordOutcome(adapter.storeSlotInCamp(slotIndex, count));
     },
     takeFromActiveCamp(itemId: string, count = 1) {
+      adapter.syncView(app);
       return recordOutcome(adapter.takeItemFromCamp(itemId, count));
     },
     forageNearest() {
@@ -712,6 +731,7 @@ export function attachSurvivalBridge(
       return handlePanelAction('salvage');
     },
     repairCurrentStation(stationId?: string) {
+      adapter.syncView(app);
       return recordOutcome(adapter.repairStation(stationId));
     },
     dismissHint,

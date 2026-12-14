@@ -1,10 +1,11 @@
 // Objective WAT/WASM vs JS/TS decision harness and repository kernel scanner
 // (`docs/design/64-perf-dashboard-and-hill-climbing.md`, issue #5376).
 // Layer 8: Node built-ins only (zero `@arcward/*` workspace imports).
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { REPO_ROOT } from '../discover.ts';
 import { buildInterleavedSchedule, type SampleSummary, summarizeSamples } from './hillclimb.ts';
+import { isTransientFsError, toPosix, walkRepoFiles } from './import-graph.ts';
 import {
   computeWasmBreakEven,
   type RepoWasmLifecycleReport,
@@ -91,22 +92,6 @@ export interface WatVsTsReport {
   readonly kernels: readonly ScannedWasmKernel[];
 }
 
-function toPosix(p: string): string {
-  return p.replace(/\\/g, '/');
-}
-
-function walkWasmFiles(dir: string, out: string[]): void {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.turbo') {
-      continue;
-    }
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) walkWasmFiles(full, out);
-    else if (entry.name.endsWith('.wasm')) out.push(full);
-  }
-}
-
 /**
  * Scans all checked-in `.wasm` binaries under `packages/` and `apps/`, inspecting
  * sibling `.wat` presence, `<= 4,096 B` synchronous compile cap, `WebAssembly.validate`,
@@ -114,8 +99,9 @@ function walkWasmFiles(dir: string, out: string[]): void {
  */
 export function scanRepoWasmKernels(repoRoot = REPO_ROOT): ScannedWasmKernel[] {
   const files: string[] = [];
-  walkWasmFiles(join(repoRoot, 'packages'), files);
-  walkWasmFiles(join(repoRoot, 'apps'), files);
+  const isWasm = (name: string): boolean => name.endsWith('.wasm');
+  walkRepoFiles(join(repoRoot, 'packages'), isWasm, files);
+  walkRepoFiles(join(repoRoot, 'apps'), isWasm, files);
   files.sort();
 
   const out: ScannedWasmKernel[] = [];
@@ -123,7 +109,13 @@ export function scanRepoWasmKernels(repoRoot = REPO_ROOT): ScannedWasmKernel[] {
     const wasmPath = toPosix(relative(repoRoot, absPath));
     const absWat = absPath.replace(/\.wasm$/, '.wat');
     const hasSiblingWat = existsSync(absWat);
-    const bytes = new Uint8Array(readFileSync(absPath));
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = new Uint8Array(readFileSync(absPath));
+    } catch (err) {
+      if (isTransientFsError(err)) continue;
+      throw err;
+    }
     const valid = WebAssembly.validate(bytes);
     let importsCount = 0;
     let exportsCount = 0;
