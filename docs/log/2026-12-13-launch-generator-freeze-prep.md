@@ -74,3 +74,23 @@ Task spec: `docs/tasks/launch-generator-freeze-prep.md` (lands with PR #5895). P
 - The frozen-copy build and `gen=N` routing (after Paul's card), as a task.
 - Folding or retiring generation-affecting flags (`class-atmosphere`) before launch: on
   the printed checklist.
+
+## 2026-12-14: review changes (Codex independent review on d4fe3bf)
+
+- Merged `main` (#5924 moved `placeFromAddress` into `@arcward/ringspec`; #5971 added
+  `generator=`; #5923 stopped seeding from the version label).
+- Place now from `placeFromAddress(spec, a, decodeSector)`; my `placeOf` mirror deleted.
+  The ring is built with the app's link-derived inputs (`ringBuildFor`: class atmosphere,
+  `?terrainVersion=2`, `?gen=<id>`), recorded per link as `build`. The place also records
+  look and altitude.
+- New cases: one ring per world generator (27 listed, caps-only ones via presets), the four
+  cylinder/topopolis presets with `generator=`, `generator=ring-v1` (canonical drops it),
+  `?gen=archipelago-v1`, `terrainVersion=1/2`, positions exactly on sector edges and rims on
+  a great ring and a closed cylinder. Generators are all loaded before recording. 270 links,
+  77 rings, 780 samples. I reviewed the fixture diff by hand: canonical forms, builds and
+  places for the new generator, preset, terrain-version and edge links are as expected.
+- `release --dry-run` now lists the files, releases, verifies, then puts every file back
+  (`snapshotFiles`, unit-tested). A failed recording or verification also puts every file
+  back. Both paths exercised; see the ops doc, "Second dry run".
+- After #5923 the bump changes 0 of 780 samples (268 ring keys change, as they name the
+  version). Checklist updated to match decision `2026-12-13-launch-keeps-todays-worlds`.

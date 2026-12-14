@@ -72,8 +72,8 @@ export function releaseChecklist(previous: string, next: string, dryRun: boolean
   }
   lines.push(
     '[ ] Generation-affecting flags folded in or retired (a link must not depend on a flag default)',
-    "[ ] Remove the '1-dev' fallbacks in worldgen (transit/lattice.ts, climate/climate.ts) or check they match",
-    '[ ] pnpm check --all passes; every package golden (pnpm golden:update) refreshed in this same pull request',
+    '[ ] Golden samples unchanged across the bump (decision 2026-12-13-launch-keeps-todays-worlds): only ringKey may differ',
+    '[ ] pnpm check --all passes; goldens that store the version label itself refreshed in this same pull request',
     '[ ] Decision record docs/decisions/<date>-generator-<version>-released.md written',
     '[ ] Pull request labelled `contract` (it changes packages/core) and reviewed before merge',
     '[ ] After deploy: open a handful of golden links on production and compare with the fixture',

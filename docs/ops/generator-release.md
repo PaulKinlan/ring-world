@@ -45,7 +45,9 @@ pnpm gen-release release 1
 
 This sets `GEN_VERSION = '1'`, records `links-1.json` with `"status": "frozen"`, deletes
 `links-1-dev.json`, runs the golden test again, and prints the checklist of what is left
-by hand. The script refuses to run on `main`, refuses to release a version that already has
+by hand. It first lists the files it will change. If recording or verification fails, it
+puts every file back as it was. `--dry-run` does the same release and verification, then
+puts every file back, so a rehearsal leaves the working tree untouched. The script refuses to run on `main`, refuses to release a version that already has
 a fixture, refuses anything but `1-dev -> 1` or `N -> N+1`, and refuses to re-record a
 frozen fixture.
 
@@ -54,10 +56,10 @@ The checklist it prints (from `release.ts`):
 - Generation-affecting flags folded in or retired. `?flags=class-atmosphere` changes the
   spec today (`CLASS_ATMOSPHERE_FLAG` in `ringspec`); a link must not open a different
   world because a flag's default changed.
-- The two `'1-dev'` fallbacks in worldgen (`transit/lattice.ts`, `climate/climate.ts`)
-  removed or checked.
-- `pnpm check --all` passes, with every package golden refreshed in the same pull request
-  (see "What the dry run found").
+- Golden samples unchanged across the bump (only `ringKey`, which names the generator, may
+  differ), as Paul decided ([decision](../decisions/2026-12-13-launch-keeps-todays-worlds.md)).
+- `pnpm check --all` passes; golden files that store the version label itself are refreshed
+  in the same pull request.
 - A decision record that version 1 is released.
 - The pull request labelled `contract` (it changes `packages/core`) and reviewed.
 - After deploy: a handful of golden links opened on production and compared.
@@ -128,11 +130,23 @@ not pushed). Results are in `docs/log/2026-12-13-launch-generator-freeze-prep.md
    ([decision](../decisions/2026-12-13-launch-keeps-todays-worlds.md)): worldgen stops seeding
    from the label; issue [#5923](https://github.com/PaulKinlan/ring-world/issues/5923).
 
-## Known gaps
+## Second dry run (2026-12-14, after #5923 and #5971)
 
-- The place is computed with worldgen's `sectorBoundsFor`, the same arithmetic as
-  `placeFromAddress` in `apps/web/src/world.ts`, which a tool cannot import. A change to
-  `world.ts` alone would not fail the golden test ([#5924](https://github.com/PaulKinlan/ring-world/issues/5924)).
-- O'Neill presets choose their world generator (`oneill-habitat-v1`, `oneill-banded-v1`)
-  through an override that links cannot carry, so the golden links cover `ends` and
-  `bands` on the default generator only ([#5925](https://github.com/PaulKinlan/ring-world/issues/5925)).
+- `release 1 --dry-run`: listed the three files, recorded and verified `links-1.json`, then
+  put all three back; `git status` was clean afterwards.
+- A failing verification (a planted stale `links-0-dev.json`): the release stopped, put back
+  `ids.ts` and `links-1-dev.json` and removed `links-1.json`; both files' checksums matched.
+- With #5923 merged, the bump from `1-dev` to `1` changed **0 of 780** worldgen samples; only
+  the 268 ring keys changed (they name the generator version). Launch day is now one line.
+
+## How the golden links follow the game
+
+- The place comes from `placeFromAddress` in `@arcward/ringspec` with `decodeSector`, the
+  same call the app makes (#5924 moved it there).
+- The ring is built with what the app derives from the link besides the address
+  (`ringBuildFor` in `record.ts`): `?flags=class-atmosphere`, an explicit
+  `?terrainVersion=2`, and a letter-first `?gen=<generator id>`. These rules live in
+  `apps/web/src/app.ts` boot step 3, which a tool cannot import; a change there is not
+  caught here until it is moved into a package.
+- Every world generator is loaded before recording and has links of its own; the cylinder
+  and topopolis presets carry `generator=` (#5971).
