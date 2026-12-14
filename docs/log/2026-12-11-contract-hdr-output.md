@@ -1,6 +1,6 @@
 # 2026-12-11: contract-hdr-output (#4891)
 
-Claude Code (Fable 5.2), thread "Build the HDR sky". First of the four W1 tasks
+Claude Code, thread "Build the HDR sky". First of the four W1 tasks
 (`docs/design/42-hdr-sky.md`). Pull request 4959, label `contract`, strictly additive.
 
 ## What was added

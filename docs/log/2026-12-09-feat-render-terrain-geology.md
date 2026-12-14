@@ -1,6 +1,6 @@
 # 2026-12-09 — Geological Cliff-Strata, Fracture Crevices, Talus/Scree Transition & Alpine Snow-Sastrugi Detail
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-terrain-geology`
 - **Scope (4 files strictly inside `packages/render/src/terrain/**` + log; zero `packages/core`, `horizon-skirt/`, `water/`, `trees/`, `groundcover/`, or `pnpm-lock.yaml` edits; zero extra render passes, textures, or uniform bytes):**
   - `packages/render/src/terrain/terrain-material.wgsl`:

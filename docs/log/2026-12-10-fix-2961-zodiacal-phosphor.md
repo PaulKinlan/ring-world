@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#2961`: Eliminate per-frame allocations, raw `performance.now()`, and harden standalone fallback in `zodiacal-band` & `sea-phosphor`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Issue:** Closes `#2961`
 - **Branch:** `antigravity/fix-2961-zodiacal-phosphor`
 

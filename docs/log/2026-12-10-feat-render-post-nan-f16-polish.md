@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Core Bare-`/` Post-Processing (Bloom + Exposure + ACES Tone-Map) Polish (`packages/render/src/post/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent / Model:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-post-polish`
 - **Scope:** Strictly inside `packages/render/src/post/**` (`bloom.wgsl`, `tonemap.wgsl`, `bloom.ts`, `tonemap.ts`, `exposure.ts`, `pass.ts`, `pass.test.ts`, `pass.browser.test.ts`) + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other render pass, prior logs, or `pnpm-lock.yaml`.
 

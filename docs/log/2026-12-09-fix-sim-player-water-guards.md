@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/sim/src/{player,water}` WASM, capsule, placement, and water guards
 
-Tool / model: `antigravity gemini-4-neon` (swarm worker `@waterfalls`)  
+Tool / model: `antigravity` (swarm worker `@waterfalls`)  
 Branch: `antigravity/fix-sim-player-water-guards`
 
 ## What changed

@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-a11y-settings` (Wave M4/M5, #1335)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-a11y-settings`
 - **Issue:** Closes #1335
 - **Task spec:** `docs/tasks/ui-a11y-settings.md`

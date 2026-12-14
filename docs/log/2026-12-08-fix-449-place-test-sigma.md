@@ -1,6 +1,6 @@
 # 2026-12-08: fix 1.58-sigma per-species threshold in place.test.ts (#449)
 
-Agent: Antigravity (`gemini-4-neon`). Fixes #449.
+Agent: Antigravity. Fixes #449.
 
 ## What changed
 

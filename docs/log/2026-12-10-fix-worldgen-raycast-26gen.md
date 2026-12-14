@@ -1,6 +1,6 @@
 # Log: Fix `raycastGround` Non-Default WorldGenerator Dispatch (`26/26` Worlds)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/fix-worldgen-raycast-26gen`
 

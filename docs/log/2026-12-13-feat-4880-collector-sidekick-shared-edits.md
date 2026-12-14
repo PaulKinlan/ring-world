@@ -1,6 +1,6 @@
 # 2026-12-13 — `collector-sidekick-shared-edits` (#4880)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-4880-collector-sidekick-shared-edits`
 - **Issue:** `#4880` (`docs/tasks/collector-sidekick-shared-edits.md`)
 - **PR:** `#5809` (`Closes #4880`)

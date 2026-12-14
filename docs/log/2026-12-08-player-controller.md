@@ -1,6 +1,6 @@
 # 2026-12-08: player-controller (kinematic capsule, walk/fly switch, safe placement)
 
-Tool / model: Antigravity (Gemini 4 Neon High).
+Tool / model: Antigravity.
 Task: `docs/tasks/player-controller.md`, issue #31, PR #122.
 
 ## What I did

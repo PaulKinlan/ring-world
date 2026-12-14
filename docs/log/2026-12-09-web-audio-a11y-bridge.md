@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire live Accessibility & Comfort audio controls and earned-moment WCAG captions HUD bridge (`Closes #1537`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1537` (`docs/design/25-audio.md`, `docs/design/30-accessibility.md`)
 
 ## What changed

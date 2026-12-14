@@ -1,6 +1,6 @@
 # Session log: `atmosphere-hifi` Phase 3 Apple Metal 3 & conditional `shader-f16` (`#736`, `#2280`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Tool & model:** `[antigravity]` (`render-terrain`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-736-render-atmosphere-hifi-f16-phase3-metal3` (`Refs #736, #2280`), rebased onto `origin/main` (`88229f58`, incl. `#2517`)
 

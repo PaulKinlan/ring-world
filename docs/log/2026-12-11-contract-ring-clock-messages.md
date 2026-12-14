@@ -1,6 +1,6 @@
 # 2026-12-11 contract: ring clock messages (for #5069, #5070)
 
-Claude Code (Fable 5.2), thread "Make rings keep real time".
+Claude Code, thread "Make rings keep real time".
 
 Additive change to `packages/core/src/messages.ts`, as `docs/tasks/sim-ring-real-time.md`
 asks ("if a new sim message is needed for `returnToNow` or the mode, add it in an additive

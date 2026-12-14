@@ -1,6 +1,6 @@
 # Fix #5746: Expose Coalesced GPU Host Pass Membership in Profiling Output
 
-**Author:** `[antigravity gemini-4-hydrogen]`
+**Author:** `[antigravity]`
 **Branch:** `antigravity/fix-5746-gpu-coalesced-timestamps`
 **Issue:** `Closes #5746`
 

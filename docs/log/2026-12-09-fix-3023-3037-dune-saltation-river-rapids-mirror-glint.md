@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #3023 & #3037 (render): dune-saltation, river-rapids, and oneill-mirror-glint
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Refs:** `#3023`, `#3037` (follow-up for `#2959`, `#2962`, and `#2965`)
 - **Branch:** `antigravity/fix-3023-3037-dune-saltation-river-rapids-mirror-glint`
 

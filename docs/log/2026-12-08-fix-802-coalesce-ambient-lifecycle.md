@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #802: Harden `ColorPassCoalescer` (#744) & `AmbientPass`/`AmbientResources` (#771/#776) lifecycle
 
-**Tool / model:** `antigravity gemini-4-neon`
+**Tool:** `antigravity`
 **Issue:** `#802`
 **Branch:** `antigravity/fix-coalesce-ambient-lifecycle`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 walking-skeleton (#90)
 
-Tool: Claude Code (Opus 5.5), thread "Build the walking skeleton". PR #137.
+Tool: Claude Code, thread "Build the walking skeleton". PR #137.
 
 ## What I did
 

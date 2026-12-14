@@ -1,6 +1,6 @@
 # 2026-12-09 — Aviation Anti-Solar Cloud Glory & Concentric Diffraction Corona (`?flags=cloud-glory`)
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-cloud-glory`
 - **Scope:** Strictly inside brand-new `packages/render/src/cloud-glory/**` + this session log (zero edits to `packages/core`, `noctilucent/`, `ice-halo/`, `thermal-plumes/`, `sun-shafts/`, `arch-optics/`, `galactic-band/`, `valley-mist/`, `shore-glow/`, `sky/`, `clouds/`, or `pnpm-lock.yaml`).
 

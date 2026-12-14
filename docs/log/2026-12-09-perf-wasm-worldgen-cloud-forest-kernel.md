@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `cloud-forest-v1` L0 WAT/WASM Kernel (`cloud-forest-wasm`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue Refs:** Refs #736, #2219
 - **Branch:** `antigravity/perf-wasm-worldgen-cloud-forest-kernel`
 

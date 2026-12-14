@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1833: `render/world-markings` WGSL smoothstep & conditional `shadowAt()`, non-finite pack guards, and isolated cancel/end view cleanup
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1833-world-markings-guards`
 **Issue:** `#1833`
 

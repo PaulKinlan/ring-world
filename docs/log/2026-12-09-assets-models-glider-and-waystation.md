@@ -1,6 +1,6 @@
 # 2026-12-09 — Publish `craft/glider-wing` & `station/waystation-pavilion` GLBs into `assets/models/`
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-glider-and-waystation`
 - **Scope:** Strictly additive asset publish in `assets/models/` + session log (zero edits to `packages/core`, `packages/render/`, `tools/models/`, or `pnpm-lock.yaml`).
 

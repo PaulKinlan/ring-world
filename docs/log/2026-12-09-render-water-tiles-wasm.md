@@ -1,6 +1,6 @@
 # Log — `perf(render/water/tiles,wasm)` (`#1930`)
 
-**Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/perf-render-water-tiles-wasm` · `Closes #1930`
 
 ## What Was Built

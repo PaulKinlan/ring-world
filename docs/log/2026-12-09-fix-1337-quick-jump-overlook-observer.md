@@ -1,6 +1,6 @@
 # 2026-12-09 — Follow-up (`Refs #1337`): One-shot `MutationObserver` for Async `.aw-bottom-right` Shell Mount
 
-**Agent / model:** `visual-qa` (`[antigravity gemini-4-neon]`)
+**Agent / model:** `visual-qa` (`[antigravity]`)
 
 ## What happened
 Live Chrome Apple Metal 3 post-merge verification of PR #1346 on `/r/kulnon-berosrus/ba-bil?flags=postcard,quick-jump,next-overlook,scale-guide,ui-adaptive-scrim` caught a boot-order race: `apps/web/src/flags/ui-onboarding-and-privacy.ts` dynamically imports `@arcward/ui` and mounts `.aw-ui` / `.aw-area.aw-bottom-right` asynchronously *after* `app.started` resolves. Because `quick-jump/boot.ts` and `overlooks/boot.ts` only queried `.aw-area.aw-bottom-right` once inside `app.started.then(...)`, both fell back to `position: fixed` on `document.body` during real boot.

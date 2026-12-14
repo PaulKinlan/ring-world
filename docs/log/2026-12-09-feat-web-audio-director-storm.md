@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire Live `storm-audio` into `?flags=audio-director`
 
-**Author:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Author:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-audio-director-storm`
 
 ## What changed

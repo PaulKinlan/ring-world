@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `BuildingPass` `depthReadOnly` Coalescing Crash, TAA Dynres Viewport, Re-Init, and WGSL NaN Guards (`#1463`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)  
+**Agent:** `[antigravity]` (`scale-specs`)  
 **Issue:** `#1463` (`bug(render/building): prevent depthReadOnly sharedColorPass WebGPU validation error under prepassRan, add TAA dynres viewport/scissor, shadows.flush(), re-init safety, and WGSL normalize NaN guards`)  
 **Branch:** `antigravity/fix-1463-building-pass-depth-readonly`
 

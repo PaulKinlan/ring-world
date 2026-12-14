@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `?flags=flight-deck` burying bare-`/` `audio-captions` (`Sound: On / Captions: On`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-flight-deck-captions-overlap`
 
 ## What was found live on bare `/` (Chrome Apple Metal 3)

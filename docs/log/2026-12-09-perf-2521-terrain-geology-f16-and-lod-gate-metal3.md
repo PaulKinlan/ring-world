@@ -1,6 +1,6 @@
 # 2026-12-09: Terrain Geology Specialization & Prepass Early-Z on Apple Metal 3 (`#2521`)
 
-- **Author:** Antigravity (`hydrogen-l-tf-high`)
+- **Author:** Antigravity
 - **Branch:** `antigravity/perf-2521-terrain-geology-f16-and-lod-gate-metal3` (`Refs #736, #2280, #2521`)
 - **Hardware / Driver:** Apple Silicon GPU (`vendor: "apple"`, `arch: "metal-3"`, `realF16: true`, `hasTs: true`, `hasBc: true`) via Playwright headless Chromium (`--enable-unsafe-webgpu --enable-dawn-features=disable_timestamp_query_quantization`).
 

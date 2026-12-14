@@ -1,6 +1,6 @@
 # 2026-12-11: 52 scenery passes on by default (High quality only)
 
-- Tool: Claude Code (Fable 5.2), project thread "Turn on ready feature flags by default".
+- Tool: Claude Code, project thread "Turn on ready feature flags by default".
 - Decision `2026-12-11-scenery-extras-on` (Paul's card). Refs #4853.
 
 ## What changed

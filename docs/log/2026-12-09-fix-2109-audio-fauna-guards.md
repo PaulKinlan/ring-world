@@ -1,6 +1,6 @@
 # 2026-12-09 — fix-2109-audio-fauna-guards
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-world` (`[antigravity]`)
 **Issue:** `#2109`
 **Branch:** `antigravity/fix-2109-audio-fauna-guards`
 

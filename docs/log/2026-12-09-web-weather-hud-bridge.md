@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Web `?flags=weather-precip` Synoptic Barometer & Forecast HUD Bridge (`#1827`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`)
+**Tool:** `antigravity`
 **Branch:** `antigravity/feat-web-weather-hud-bridge`
 **Issues:** Closes #1827, Refs #1298, #1660
 

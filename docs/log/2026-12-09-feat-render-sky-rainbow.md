@@ -1,6 +1,6 @@
 # 2026-12-09 — Physical 42-Degree Primary & 51-Degree Secondary Double Rainbow (`?flags=sky-rainbow`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-sky-rainbow`
 - **Scope:** Strictly inside `packages/render/src/sky-rainbow/**` + this log (`6` brand-new files; zero edits to `packages/core`, `waterfalls/`, `cloud-glory/`, `ice-halo/`, `twilight-arch/`, `axial-beams/`, `alpine-spindrift/`, `coastal-surf/`, `sky/`, or `pnpm-lock.yaml`).
 

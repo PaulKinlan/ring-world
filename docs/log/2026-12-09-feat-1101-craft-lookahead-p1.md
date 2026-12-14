@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1101` PR 1/2: Craft Velocity-Predictive LOD Look-Ahead & Prefetch Modules
 
-- **Tool / model:** `[antigravity gemini-4-neon-high]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1101` (`Refs #1101`, `Refs #331`) — PR 1/2 (purely additive core look-ahead & prefetch modules; PR 2/2 wires them into `packages/render/src/terrain/stream.ts` and `apps/web/src/integration/worldgen-link.ts` behind `?flags=craft` once `#1071` v2 merges).
 - **Branch:** `antigravity/feat-1101-craft-lod-lookahead`
 

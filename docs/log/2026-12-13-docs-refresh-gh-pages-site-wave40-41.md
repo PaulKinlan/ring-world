@@ -1,6 +1,6 @@
 # 2026-12-13 — Refresh Static GitHub Pages Homepage (`main:/docs`) for Waves 38–41
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/docs-refresh-gh-pages-site-wave40-41`
 - **Scope:** Curated Architecture, Research, and Home highlights in `tools/site/{pages-home,pages-research}.ts` + regenerated deterministic static outputs in `docs/{index,architecture,research,decisions}/index.html` (`0 B` client JS, zero GitHub Actions).
 

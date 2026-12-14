@@ -1,6 +1,6 @@
 # Session Log: Quantitative Dev-Flow Retrospective v4 & `#5106` Static Guardrail (`1,280` Commits)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-post`)
+- **Tool:** `[antigravity]` (`render-post`)
 - **Date:** 2026-12-09 (`UTC 2026-12-09T11:50Z`)
 - **Issues:** `Refs #2047, #1844, #5106`
 - **Branch:** `antigravity/feat-tools-check-a11y-and-retro-v4` (`origin/main@3d7f622c`)

@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Live Presence v4: Full M3/M4/M5/M6 Activity Telemetry & Option B `3L+3W` Strip Awareness
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-live-presence-v4-activity-optionb`
 
 ## What changed

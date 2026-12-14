@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#3087`: Top-Center Yield Rules for `.aw-sd-host` Beneath `.aw-oneill-pill` & `.aw-first-light`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/fix-3087-shared-directory-pill`
 - **Issue:** Closes `#3087`
 

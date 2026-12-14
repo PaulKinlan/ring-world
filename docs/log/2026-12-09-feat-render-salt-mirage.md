@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Salar & Desert Inferior Heat-Mirage Sky-Reflection Pools (`?flags=salt-mirage`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-salt-mirage`
 - **Flag & Order:** `?flags=salt-mirage`, unused `PASS_ORDER.clouds + 71` (`381`, strictly after `parhelic-circle` `380` and strictly before `PASS_ORDER.resolve` `800`).
 

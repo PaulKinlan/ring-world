@@ -1,6 +1,6 @@
 # 2026-12-09 — Ship & Kzinti Flycycle Power/Boost Pip Router HUD (`?flags=boost-router`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-craft-boost-router`
 - **Issue Refs:** `Refs #736, #2329`
 

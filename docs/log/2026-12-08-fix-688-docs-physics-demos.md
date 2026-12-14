@@ -1,6 +1,6 @@
 # 2026-12-08: Design physics & demos audit (#688)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #688  
 **Branch:** `antigravity/fix-688-docs-physics-demos`
 

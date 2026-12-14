@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `fist-of-god-v1` L0 WAT/WASM Kernel (`fist-of-god-wasm`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue Refs:** Refs #736, #2219
 - **Branch:** `antigravity/perf-wasm-worldgen-fist-of-god-kernel`
 

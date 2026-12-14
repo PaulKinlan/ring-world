@@ -1,6 +1,6 @@
 # 2026-12-09 — Live Ringworld Orbital & O'Neill Cross-Section Mini-Map (`?flags=ring-minimap`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-web-ring-minimap`  
 **Scope:** Strictly inside `apps/web/src/ring-minimap/**`, `apps/web/src/flags/ring-minimap.ts`, and this log (zero edits to `photo-studio/`, `living-explore/`, `world-lab/`, `controls-guide/`, `mcp-connect/`, `flag-hub/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

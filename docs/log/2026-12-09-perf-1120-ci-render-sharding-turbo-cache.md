@@ -1,6 +1,6 @@
 # 2026-12-09 — perf(ci): shard `@arcward/render` tests and cache `.turbo` in GitHub Actions (`#1120`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1120`
 - **Branch:** `antigravity/perf-1120-ci-render-sharding-turbo-cache`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Lazy `?flags=audio-stings` earned-moment & discovery stings flag (`#1401`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1401`
 
 ## What changed

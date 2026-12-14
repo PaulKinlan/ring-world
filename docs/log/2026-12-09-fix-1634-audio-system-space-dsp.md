@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1634` (`packages/audio/src/system-space/` DSP isolation, pan hoisting, dormant draining, frames guard, and async `addModule` fencing)
 
-**Tool / model:** `antigravity gemini-4-neon` (`scale-specs`)
+**Tool:** `antigravity` (`scale-specs`)
 **Issue:** `#1634`
 **Branch:** `antigravity/fix-1634-audio-system-space-dsp`
 

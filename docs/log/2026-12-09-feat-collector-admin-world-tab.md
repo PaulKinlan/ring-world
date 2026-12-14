@@ -1,6 +1,6 @@
 # 2026-12-09 — Admin Dashboard Shared Worlds & AI Agents Health Tab (`#worlds`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+**Tool:** Antigravity (swarm worker `contracts`)
 **Branch:** `antigravity/feat-collector-admin-world-tab`
 
 ## What I did

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #3153 (`HeroLandmarksPass` Grounded to Real `TerrainPass` Heights)
 
-- **Tool / Model:** Antigravity (`antigravity gemini-flash`, `@render-terrain`)
+- **Tool:** Antigravity (`antigravity`, `@render-terrain`)
 - **Branch:** `antigravity/fix-3153-hero-landmarks-real-terrain-height` (from `origin/main` `0f6a70144da09bf41f3e358b92ee81202bc4e794`)
 - **Issue:** Closes #3153
 

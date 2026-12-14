@@ -1,6 +1,6 @@
 # 2026-12-09 — Deterministic `'shore'` and `'waterfall'` notable features (`#1137`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-world`)  
+**Agent:** `[antigravity]` (`m2-world`)  
 **Branch:** `antigravity/feat-worldgen-shore-waterfall-features`  
 **Issue:** `#1137`
 

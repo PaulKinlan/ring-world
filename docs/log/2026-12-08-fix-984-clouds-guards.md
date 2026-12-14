@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#984` (`packages/render/src/clouds/{model,wgsl-common}.ts`): NaN & overflow guards
 
-**Tool / model:** `antigravity gemini-4-neon-xhigh` (`render-terrain`)  
+**Tool:** `antigravity` (`render-terrain`)  
 **Issue:** `#984` (`bug, found, size-S`; GPU/pass lifecycle items in `noise.ts`, `shadowmap.ts`, `pass.ts` are covered by in-flight `PR #989` `#977` — this PR is 100% file-disjoint from `#989`)  
 **Branch:** `antigravity/fix-984-clouds-guards` (from `origin/main@3e2796f`)
 

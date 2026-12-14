@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/audio/src/system-space/` voice, cues & player lifecycle (`#2062`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `m2-audio`)
+- **Tool:** `antigravity` (swarm worker `m2-audio`)
 - **Issue:** `#2062`
 - **Branch:** `antigravity/fix-2062-audio-system-space-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Post-dispose clipboard/hotkey guards & compass/bookmark/pin bounds (#717)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-717-ui-share-compass-survey-guards`
 - **Issue:** `Closes #717` (`found,bug,size-S`)
 

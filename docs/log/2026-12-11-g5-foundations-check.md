@@ -1,9 +1,9 @@
 # 2026-12-11 G5 foundations: check after merge
 
-Tool: Claude Code (Opus 5.5), thread "Lay groundwork for visible ring repairs".
+Tool: Claude Code, thread "Lay groundwork for visible ring repairs".
 
 The coordinator asked this thread to build the G5 foundations (#4933, #4934, #4935). When it
-started (22:26 UTC) all three had already merged, built by Antigravity (Gemini 3.1 Pro):
+started (22:26 UTC) all three had already merged, built by Antigravity:
 PR 5129 (contract, labelled `contract`), PR 5138 (worldgen), PR 5151 (light). Nothing was
 rebuilt. This file records the checks the coordinator asked for.
 

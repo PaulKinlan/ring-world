@@ -1,4 +1,4 @@
-# 2026-12-08: contract-plants (`#80`, Antigravity, `hydrogen-l-tf-xhigh`)
+# 2026-12-08: contract-plants (`#80`, Antigravity)
 
 Task: `contract-plants` (`#80`, `docs/tasks/contract-plants.md`), strictly additive `contract` PR for `@arcward/core`.
 Branch: `antigravity/contract-plants-80` (branched from `origin/main` `ee79020`, merged `origin/main` `3576213` after `#315`).

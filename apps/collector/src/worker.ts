@@ -4,6 +4,7 @@ import { handleInboundEmail } from './email/inbound.ts';
 import type { Env } from './env.ts';
 import { withHeaders } from './headers.ts';
 import { json } from './lib/body.ts';
+import { telemetryDb, worldDb } from './lib/d1.ts';
 import { purgeModerationHistory } from './lib/moderation-retention.ts';
 import { purgeRawTelemetry } from './lib/telemetry-retention.ts';
 import { PUSH_CRON, runDuePush } from './push/sender.ts';
@@ -44,13 +45,13 @@ export default {
   // Inbound mail for arcward.app: Email Routing's catch-all sends it here, and each
   // address forwards to the destination set at /admin/email (src/email/inbound.ts).
   async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
-    await handleInboundEmail(message, env.OBS_DB);
+    await handleInboundEmail(message, worldDb(env));
   },
   // Two schedules (wrangler.jsonc `triggers.crons`), told apart by `controller.cron`:
   //   - `*/5 * * * *`: send the timed notifications that are due (src/push/sender.ts, #4906, #5419);
-  //   - `0 * * * *`: clear burnt-out signal fires (src/signal-fires/store.ts, #4927) and delete raw
-  //     telemetry older than 30 days (src/lib/telemetry-retention.ts, #5917). Previews get no
-  //     schedule, so production also purges the preview database it can read.
+  //   - `0 * * * *`: clear burnt-out signal fires (src/signal-fires/store.ts, #4927) and delete expired
+  //     raw telemetry (7d spans, 30d other tables; src/lib/telemetry-retention.ts, #5917, #6166).
+  //     Previews get no schedule, so production also purges the preview database it can read.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === PUSH_CRON) {
       try {
@@ -60,9 +61,10 @@ export default {
       }
       return;
     }
-    const db = env.WORLD_DB ?? env.OBS_DB;
+    const world = worldDb(env);
+    const telemetry = telemetryDb(env);
     ctx.waitUntil(
-      purgeExpiredSignalFires(db).catch((e) => {
+      purgeExpiredSignalFires(world).catch((e) => {
         console.error(JSON.stringify({ arcward: 'collector-scheduled-error', error: String(e) }));
       }),
     );
@@ -70,25 +72,24 @@ export default {
     const logRetentionError = (e: unknown) => {
       console.error(JSON.stringify({ arcward: 'telemetry-retention-error', error: String(e) }));
     };
-    ctx.waitUntil(purgeTelemetryDb(env.OBS_DB, 'obs', nowMs).catch(logRetentionError));
+    ctx.waitUntil(purgeTelemetryDb(telemetry, 'obs', nowMs).catch(logRetentionError));
     ctx.waitUntil(
-      purgeModerationDb(db, 'world', nowMs).catch((e) => {
+      purgeModerationDb(world, 'world', nowMs).catch((e) => {
         console.error(JSON.stringify({ arcward: 'moderation-retention-error', error: String(e) }));
       }),
     );
-    if (env.OBS_DB_PREVIEW && env.OBS_DB_PREVIEW !== env.OBS_DB) {
+    const previewTelemetry = env.TELEMETRY_DB_PREVIEW ?? env.OBS_DB_PREVIEW;
+    if (previewTelemetry && previewTelemetry !== telemetry) {
+      ctx.waitUntil(purgeTelemetryDb(previewTelemetry, 'preview', nowMs).catch(logRetentionError));
+    }
+    if (env.OBS_DB_PREVIEW && env.OBS_DB_PREVIEW !== world && env.OBS_DB_PREVIEW !== telemetry) {
       ctx.waitUntil(
-        purgeTelemetryDb(env.OBS_DB_PREVIEW, 'preview', nowMs).catch(logRetentionError),
+        purgeModerationDb(env.OBS_DB_PREVIEW, 'preview', nowMs).catch((e) => {
+          console.error(
+            JSON.stringify({ arcward: 'moderation-retention-error', error: String(e) }),
+          );
+        }),
       );
-      if (env.OBS_DB_PREVIEW !== db) {
-        ctx.waitUntil(
-          purgeModerationDb(env.OBS_DB_PREVIEW, 'preview', nowMs).catch((e) => {
-            console.error(
-              JSON.stringify({ arcward: 'moderation-retention-error', error: String(e) }),
-            );
-          }),
-        );
-      }
     }
   },
 } satisfies ExportedHandler<Env>;

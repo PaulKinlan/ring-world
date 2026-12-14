@@ -1,6 +1,6 @@
 # 2026-12-09 — WebMCP v2 Browser Agent Toolset Parity (`?flags=webmcp`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-web-webmcp-v2`
 - **Scope:** Strictly inside `apps/web/src/webmcp/**` + this log (zero edits to `packages/core`, `apps/web/src/flags/webmcp.ts`, `flag-hub/`, `mcp-connect/`, `agent-explorer/`, `habitat-telemetry/`, `ring-atlas/`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

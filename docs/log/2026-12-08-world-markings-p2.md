@@ -1,6 +1,6 @@
 # 2026-12-08 — World Markings PR 2/3: Procedural Stamp Atlas & Projected WebGPU Decal Pass (`Refs #172`)
 
-- **Agent:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Issue:** `#172` (`docs/tasks/world-markings.md`, PR 2/3 — `packages/render/src/world-markings/**` + additive `packages/render/src/index.ts`)
 - **Branch:** `antigravity/feat-172-world-markings-p2`
 

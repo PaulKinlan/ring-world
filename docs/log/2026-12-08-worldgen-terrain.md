@@ -1,6 +1,6 @@
 # 2026-12-08 worldgen-terrain (task `worldgen-terrain`, issue #34)
 
-Tool: Antigravity (Gemini 4 Neon XHigh). Branch: `antigravity/worldgen-terrain-1`. Pull request #121.
+Tool: Antigravity. Branch: `antigravity/worldgen-terrain-1`. Pull request #121.
 
 ## What I did
 

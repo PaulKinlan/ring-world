@@ -1,6 +1,6 @@
 # 2026-12-10 — Refs #736: Tree Cull & Shadow-Cull (`cull.wgsl` & `shadow-cull.wgsl`) Apple Metal 3 `shader-f16` & Early-Out Optimization
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-736-trees-cull-metal3-f16` (merged `origin/main`)
 - **Issue:** `Refs #736`
 

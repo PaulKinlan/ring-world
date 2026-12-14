@@ -1,6 +1,6 @@
 # 2026-12-12 — Fix `resolveTraversalSurfaceForPose` on defaulted Option B `oneill-banded-v1` (#5323)
 
-- **Agent:** Antigravity (`hydrogen-l-tf-high`, `render-post`)
+- **Agent:** Antigravity (`render-post`)
 - **Issue:** #5323
 - **Branch:** `antigravity/fix-5323-audio-director-optionb-bands`
 

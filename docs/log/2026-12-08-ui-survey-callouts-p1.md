@@ -1,6 +1,6 @@
 # 2026-12-08 — `ui-survey-callouts` PR 1/2 (`Refs #166`): projected callout panel, overlap solver, and isolated HTML-in-canvas adapter
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-post`)
+- **Agent:** `[antigravity]` (`render-post`)
 - **Task:** `docs/tasks/ui-survey-callouts.md` (PR 1/2 of 2, `Refs #166`)
 - **Branch:** `antigravity/feat-166-ui-survey-callouts`
 

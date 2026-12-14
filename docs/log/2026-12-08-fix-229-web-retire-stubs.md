@@ -1,6 +1,6 @@
 # 2026-12-08 fix-229-web-retire-stubs
 
-Tool: Antigravity (Gemini 4 Neon). Issue #229 (`found`, `size-S`, `bug`), branch
+Tool: Antigravity. Issue #229 (`found`, `size-S`, `bug`), branch
 `antigravity/fix-229-web-retire-stubs`.
 
 ## What I did

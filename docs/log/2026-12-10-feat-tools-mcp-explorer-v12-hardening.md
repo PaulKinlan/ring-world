@@ -1,6 +1,6 @@
 # 2026-12-10 — MCP Explorer CLI v12 Hardening (`tools/mcp-explorer/src/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-tools-mcp-explorer-v12-hardening`
 
 ## What I did

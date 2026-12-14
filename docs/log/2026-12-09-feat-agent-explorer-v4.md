@@ -1,7 +1,7 @@
 # Session Log — Agent Explorer v4 (Bottom HUD Overlap Fix, 4-Stop Scenic Circuit Mode & 1-Click Copy Agent Log)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-agent-explorer-v4`
 
 ## What changed

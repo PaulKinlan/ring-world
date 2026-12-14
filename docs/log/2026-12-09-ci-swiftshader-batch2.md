@@ -1,6 +1,6 @@
 # SwiftShader CI Acceleration Batch 2: `groundcover`, `clouds/noise`, `atmosphere`, `inscriptions`, `frame/renderer` (`Refs #2046, #2047`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Date:** 2026-12-09
 - **Refs:** `#2046`, `#2047`, `#1496`, `#1519`
 

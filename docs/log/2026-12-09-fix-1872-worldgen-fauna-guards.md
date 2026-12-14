@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `worldgen/fauna` WASM tables, bounds, placement & catalog guards (#1872)
 
-- **Agent:** `antigravity gemini-4-neon` (`@water-border`)
+- **Agent:** `antigravity` (`@water-border`)
 - **Issue:** `#1872`
 - **Branch:** `antigravity/fix-1872-worldgen-fauna-guards`
 

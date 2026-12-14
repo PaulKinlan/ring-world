@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #693 (`apps/web/src/app.ts` lifecycle cleanup, boot failure teardown, and non-finite guards)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `@terrain-fix`)
+**Agent:** `[antigravity]` (swarm worker `@terrain-fix`)
 **Issue:** #693 (`bug`, `found`, `size-S`)
 **Branch:** `antigravity/fix-693-web-app-lifecycle`
 

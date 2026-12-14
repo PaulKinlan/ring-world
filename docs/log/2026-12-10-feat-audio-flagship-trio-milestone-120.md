@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone `#120`: Flagship M2 Audio Trio Hardening (`packages/audio/src/{soundscape,ambience,footsteps}/**`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-flagship-trio-milestone-120`
 - **Scope (`12` files, `11 M` + `1 A`):**
   - `packages/audio/src/soundscape/{dsp,worklet,start,start.test,worklet.test}.ts`

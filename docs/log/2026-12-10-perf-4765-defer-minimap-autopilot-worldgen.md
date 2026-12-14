@@ -1,7 +1,7 @@
 # 2026-12-10 — Defer Minimap, Autopilot, Field Journal, Chord Drive & Ring Thermals Off Bare `/` (`Refs #4765` Slice #2b)
 
 - **Date:** 2026-12-10
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Refs #4765` (Slice #2b: defer dormant/hotkey/flight-gated default-on flags off bare `/` main-thread startup)
 - **Branch:** `antigravity/perf-4765-defer-minimap-autopilot-worldgen`
 

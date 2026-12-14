@@ -1,6 +1,6 @@
 # 2026-12-09 — `web-fauna-flag` (Wave M3-B, `#1356` / `PR #1372`)
 
-**Tool / Model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Issue:** `#1356` (`[web-fauna-flag]`)  
 **Task Spec:** `docs/tasks/web-fauna-flag.md`
 

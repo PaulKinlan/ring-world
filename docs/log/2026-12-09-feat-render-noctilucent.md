@@ -1,6 +1,6 @@
 # 2026-12-09 — Electric-Blue Twilight Noctilucent Mesospheric Clouds (`?flags=noctilucent`)
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-noctilucent`
 - **Scope:** Strictly inside brand-new `packages/render/src/noctilucent/**` + this session log (zero edits to `packages/core`, `ice-halo/`, `thermal-plumes/`, `sun-shafts/`, `arch-optics/`, `galactic-band/`, `valley-mist/`, `shore-glow/`, `sky/`, `clouds/`, or `pnpm-lock.yaml`).
 

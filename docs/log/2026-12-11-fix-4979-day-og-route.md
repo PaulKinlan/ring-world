@@ -1,6 +1,6 @@
 # 2026-12-11 — Worker `/day/<date>` and `/day/today` Open Graph Metadata, Caching, & Flag-Free Routing (`Closes #4979`)
 
-- **Tool / Model:** Antigravity (`gemini-pro`)
+- **Tool:** Antigravity
 - **Branch / Issue:** `antigravity/fix-4979-day-og-route` (`Closes #4979`)
 - **Base commit:** `7d5d5f064` (`origin/main`, post-`#4970`)
 

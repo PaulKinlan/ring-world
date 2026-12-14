@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `@arcward/sim/{water,clock}` Option B pair cap, overflow-safe wrap & nullish guards
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-water-optionb-overflow-nullish-polish`
 - **Scope (`8` files):**
   - `packages/sim/src/water/state.ts`

@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(ui/mode): guard wheel/key speed clearing under modals, IME & Clean View, bound extreme readout values & sanitize sector
 
-Tool/model: `antigravity gemini-4-neon` (`m2-world`)
+Tool/model: `antigravity` (`m2-world`)
 
 ## What was found
 

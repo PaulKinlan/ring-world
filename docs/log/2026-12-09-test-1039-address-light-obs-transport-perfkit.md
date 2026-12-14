@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1039` `@arcward/perfkit` migration for `address`, `light`, `obs`, and `transport` tests
 
-- **Agent:** `[antigravity render-taa]` (`gemini-4-neon-xhigh`)
+- **Agent:** `[antigravity render-taa]`
 - **Branch:** `antigravity/test-1039-address-light-obs-transport-perfkit`
 - **Issue:** `Refs #1039` (slice covering `packages/address`, `packages/light`, `packages/obs`, and `packages/transport` `*.test.ts`)
 

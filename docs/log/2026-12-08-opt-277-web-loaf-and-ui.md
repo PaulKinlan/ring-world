@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf #277 (Part 2): `apps/web` boot `main.loaf` & remaining `ui.update` spikes
 
-**Agent:** `[antigravity hydrogen-l-tf]` (`ui-craft`)
+**Agent:** `[antigravity]` (`ui-craft`)
 **Issue:** `Closes #277` (completing remaining `apps/web` boot `main.loaf` + remaining `ui.update` > `1.0 ms` p95 work after PR `#283` landed `@arcward/ui` layout/redraw fixes at `93ca46f`)
 **Branch:** `antigravity/opt-277-web-loaf-and-ui`
 

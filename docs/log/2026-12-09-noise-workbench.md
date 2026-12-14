@@ -1,6 +1,6 @@
 # 2026-12-09 — `noise-workbench` (`#1742`)
 
-Tool / model: `antigravity gemini-flash` (`ui-craft`)
+Tool / model: `antigravity` (`ui-craft`)
 
 ## What I did
 

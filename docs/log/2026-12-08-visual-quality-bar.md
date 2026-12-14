@@ -1,6 +1,6 @@
 # 2026-12-08: the visual quality bar
 
-Tool: Claude Code (Opus 5.5), thread "Raise the graphics to a stunning standard".
+Tool: Claude Code, thread "Raise the graphics to a stunning standard".
 
 ## What Paul asked
 The concept sketches are too low fidelity. The graphics have to be incredible, in the

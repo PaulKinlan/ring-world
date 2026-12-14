@@ -1,6 +1,6 @@
 # 2026-12-09 — `#2219` Live `WorldGenerator` Dispatch Across `@arcward/worldgen` Entrypoints
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-worldgen-live-generator-dispatch`
 - **Issue:** Refs `#2219` (fixing live Apple Metal 3 Bug 2 caught by `@visual-qa` `#3198`)
 

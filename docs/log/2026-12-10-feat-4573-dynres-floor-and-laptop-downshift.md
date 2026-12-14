@@ -1,6 +1,6 @@
 # 2026-12-10 — #4573: Emit `render.dynres` / `render.tier-heavy` at floor and speed up laptop/low-tier downshift
 
-- **Tool / Model:** Antigravity (`player-controller`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity (`player-controller`)
 - **Branch:** `antigravity/feat-4573-dynres-floor-and-laptop-downshift`
 - **Issue:** Closes `#4573`
 

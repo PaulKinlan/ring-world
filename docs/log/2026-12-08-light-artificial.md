@@ -1,4 +1,4 @@
-# 2026-12-08: light-artificial (Antigravity, Gemini 4 Neon High)
+# 2026-12-08: light-artificial (Antigravity)
 
 Task: `light-artificial` (#35, `docs/tasks/light-artificial.md`).
 Branch: `antigravity/light-artificial-1`, PR #208 (`Refs #35`, PR 1 of 2 — strictly inside existing `owns`).

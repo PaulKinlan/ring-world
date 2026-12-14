@@ -1,6 +1,6 @@
 # 2026-12-14 — Fix: worldgen hull and ecology-init `build.ts --check` without `wat2wasm` (#6003)
 
-**Owner:** `[antigravity opus-5.5-high]`
+**Owner:** `[antigravity]`
 **Issue:** #6003 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-6003-worldgen-wat2wasm-guard`
 

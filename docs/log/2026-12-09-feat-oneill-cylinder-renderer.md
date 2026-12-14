@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Cylinder Option A Renderer & `?flags=oneill-cylinder` (#2219 PR 3)
 
-Tool/model: `[antigravity gemini-4-neon]` (`@terrain-fix`).
+Tool/model: `[antigravity]` (`@terrain-fix`).
 
 ## What was built
 

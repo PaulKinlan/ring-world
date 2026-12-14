@@ -1,7 +1,7 @@
 # Log: Record 13 Accepted Decisions from Paul (All 12 Open Questions + Flags-to-Core)
 
 - Date: 2026-12-09
-- Agent: `[antigravity hydrogen-l-tf-high]` coordinator
+- Agent: `[antigravity]` coordinator
 
 ## What was done
 Recorded 13 `accepted` decision records in `docs/decisions/` and marked all 12 previously open question files in `docs/questions/` as `answered`:

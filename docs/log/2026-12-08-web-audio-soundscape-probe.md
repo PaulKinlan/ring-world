@@ -1,6 +1,6 @@
 # 2026-12-08 — Spatial Worldgen Acoustic Probe & `?flags=audio-soundscape` M2 Upgrade (`#1131`, `#1132` PR 2/2)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-1131-1132-web-audio-probe`
 **Issues:** `Closes #1131`, `Closes #1132`
 

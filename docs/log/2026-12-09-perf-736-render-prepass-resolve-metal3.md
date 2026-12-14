@@ -1,6 +1,6 @@
 # 2026-12-09 — `ResolvePass` (`csResolve`) Real Apple Metal 3 Optimization (`Refs #736, #2280`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, agent `render-terrain`)
+- **Tool:** Antigravity (agent `render-terrain`)
 - **Branch:** `antigravity/perf-736-render-prepass-resolve-metal3` (branched from `origin/main` at `2d07f5ec`)
 - **Owned Scope:** `packages/render/src/resolve/{pass.ts,resolve.wgsl,resolve-compute.wgsl,pass.test.ts}` and this log (`0` edits to `prepass/`, `post/`, `terrain/`, `reflections/`, `trees/`, `water/`, `groundcover/`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`).
 

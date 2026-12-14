@@ -1,6 +1,6 @@
 # 2026-12-10 — Sound Mixer v11: `salar-saltflats` Telemetry, Overflow-Safe Strip Wrap, Prototype/Storage Hardening & Mobile Clamp
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sound-mixer-v11`
 - **Scope (`4` files, `3 M` + `1 A`):**
   - `apps/web/src/sound-mixer/model.ts`

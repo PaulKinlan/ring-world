@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #145: Core `shader-debug/` Metal-3 Ordered Depth/Normal/Probe WGSL Guards, Headless Bitflags & Telemetry
 
-- **Agent / tool:** Antigravity (`bank-lip`, Gemini 4 Neon)
+- **Agent / tool:** Antigravity (`bank-lip`, previous model)
 - **Branch:** `antigravity/feat-render-shader-debug-polish`
 - **Scope:** `packages/render/src/shader-debug/{common.wgsl,shader-debug.wgsl,probe.wgsl,pass.ts,probe.ts,pass.test.ts}`
 

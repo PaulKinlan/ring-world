@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/markings` Option B Glass-Bay Exclusion, Overflow-Safe Wrapping, Prototype-ID & Replay Cap Hardening
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-markings-optionb-hygiene-polish`
 - **Scope:** `packages/sim/src/markings/{option-b.ts,surface.ts,log.ts,state.ts,public.ts,markings.test.ts}` + this log (`7` files, zero edits to `packages/core`, `packages/sim/src/index.ts`, `apps/web/`, prior logs, or `pnpm-lock.yaml`).
 

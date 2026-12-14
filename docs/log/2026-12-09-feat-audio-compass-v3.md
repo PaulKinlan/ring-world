@@ -1,7 +1,7 @@
 # Audio Compass v3 — 18-Generator Soundscape Profiles, Wrecked-Hulk Silence, 1-Click Acoustic Snapshot & Zero-Overlap CSS Guards (`?flags=audio-compass`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-audio-compass-v3`
 - **Scope:** Strictly inside `apps/web/src/audio-compass/**` + this log file (zero edits to `apps/web/src/flags/audio-compass.ts`, `packages/core`, `packages/audio/`, `apps/web/src/audio-director/`, `apps/web/src/sound-mixer/`, or `pnpm-lock.yaml`).
 

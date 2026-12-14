@@ -1,6 +1,6 @@
 # 2026-12-09 — `663 B` zero-import WAT/WASM kernel for `bakeHorizonOcclusionCpu` (`#736`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/perf-render-ambient-horizon-wasm` (from `origin/main` at `0c7ce8eb`)
 - **Ref:** `Refs #736`
 - **Pivot rationale:** `packages/render/src/vegetation-look/` exports single-sample CPU mirrors (`foliage.ts`, `wind.ts`) with no batch CPU loop (real work runs in WGSL), `caves-lighting/` packs `<= 12` slots, and `world-markings/` + `inscriptions/` already have WASM kernels. `packages/render/src/ambient/horizon.ts` (`bakeHorizonOcclusionCpu`) runs an `outW * outH * 8 * steps` nested horizon march in pure TypeScript (`~251k` iterations per `67x67` tile, `~917k` per `130x130` tile) with `0` open PR overlaps.

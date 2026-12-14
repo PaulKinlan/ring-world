@@ -1,6 +1,6 @@
 # 2026-12-10 — `?flags=rim-ascender` Live Web Flag & Barometric/Sky-Track Bridge (`Refs #173` Mechanic #3 PR 3/3)
 
-- **Author:** `[antigravity gemini-4-neon-high]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/feat-173-web-rim-ascender` (base `origin/main` `f294ddefc`)
 - **References:** `Refs #173` (Mechanic #3: Rim-Wall Vacuum Sky-Tracks & Spill-Mountain Ascenders; wires merged `@arcward/sim` `#4686` to merged `@arcward/ui` `#4693`)
 

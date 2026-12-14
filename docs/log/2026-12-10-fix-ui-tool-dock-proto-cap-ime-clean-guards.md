@@ -1,6 +1,6 @@
 # 2026-12-10 — Tool Dock Prototype, Cardinality, Control-Char, IME & Clean View Hardening
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-tool-dock-proto-cap-ime-clean-guards`
 - **Scope:** `packages/ui/src/panels/tool-dock/{types.ts,panel.ts,panel.test.ts}`
 

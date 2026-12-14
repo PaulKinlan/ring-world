@@ -1,6 +1,6 @@
 # 2026-12-08 — M2 Procedural Material-Aware Footsteps & Ground-Impact Acoustics (`#1172` PR 1/2)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-1172-audio-footsteps`
 **Issue:** `Refs #1172`
 

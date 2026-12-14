@@ -1,7 +1,7 @@
 # Session Log: Waterfalls Batch Culling & Ribbon Mesh Zero-Import WAT/WASM Kernel (#736)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-render-waterfalls-mesh-wasm` (`Refs #736`)
 - **Scope:** `packages/render/src/waterfalls/{cull.ts,ribbon.ts,wasm/}` (`waterfalls-kernel.wat`, `waterfalls-kernel.wasm`, `build.ts`, `bytes.ts`, `index.ts`, `waterfalls.test.ts`); `0` edits to `pass.browser.test.ts`, `packages/render/src/index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`.
 

@@ -1,6 +1,6 @@
 # Session log — Issue #736: Apple Metal 3 clouds horizon-row compute pruning & shader hoists
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-736-render-clouds` (atop `origin/main@df7c87e9`)
 - **Refs:** #736

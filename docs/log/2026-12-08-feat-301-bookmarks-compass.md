@@ -1,6 +1,6 @@
 # 2026-12-08 — Personal Ring Atlas: Saved Vista Bookmarks & Explorer Compass Tape (`#301`)
 
-- **Agent:** `antigravity gemini-pro` (`@render-trees`)
+- **Agent:** `antigravity` (`@render-trees`)
 - **Issue:** `#301` (`UX & Gameplay: Personal Ring Atlas (Saved Vista Bookmarks & Explorer Compass Tape)`)
 - **Branch:** `antigravity/feat-301-bookmarks-compass`
 

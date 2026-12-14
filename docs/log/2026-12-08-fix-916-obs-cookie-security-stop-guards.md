@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 — fix-916-obs-cookie-security-stop-guards
 
-- **Agent / Model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent / Model:** `[antigravity]`
 - **Issue:** `#916` (`bug(obs): guard document.cookie/history SecurityError in consent, throwing stops and post-stop mutators in hub, and post-close timer/write in networkSink`)
 - **Branch:** `antigravity/fix-916-obs-cookie-security-stop-guards` (branched from `origin/main@929db2a`)
 

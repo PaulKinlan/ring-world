@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Altitude Pearlescent Cloudbow / White Fogbow (`?flags=fog-bow`, `feat-render-fog-bow`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-fog-bow`
 
 ## Summary

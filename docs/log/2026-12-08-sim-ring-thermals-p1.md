@@ -1,6 +1,6 @@
 # 2026-12-08 — `sim-ring-thermals` PR 1/2 (`packages/sim/src/thermals/**`)
 
-**Agent:** `[antigravity gemini-4-neon-xhigh]` (initial scaffold & claim by `[antigravity hydrogen-l-tf-xhigh]`)
+**Agent:** `[antigravity]` (initial scaffold & claim by `[antigravity]`)
 **Refs:** `#173` (M2 wave 14 — behind `?flags=ring-thermals`, OFF by default)
 **Spec:** `docs/tasks/sim-ring-thermals.md`
 

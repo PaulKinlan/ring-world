@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/worldgen` Climate & Water Prototype-Leak, Option B Cap & `ts0 = 1e305` Overflow Hardening (🏆 Milestone `#140`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Tool:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-worldgen-climate-water-proto-overflow-hardening`
 - **Owned files touched:**
   - `packages/worldgen/src/climate/profiles.ts`

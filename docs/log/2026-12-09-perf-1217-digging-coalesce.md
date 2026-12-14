@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/digging)` coalesce `DiggingPass` into M1.5 `sharedColorPass` (`#1217`, `Refs #736`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Issue:** `#1217` (`Refs #736`)
 - **Branch:** `antigravity/perf-1217-digging-coalesce`
 

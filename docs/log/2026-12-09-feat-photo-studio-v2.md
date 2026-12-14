@@ -1,6 +1,6 @@
 # 2026-12-09 — Photo Studio v2: Horizon Crosshair Guide, 5 Solar Lighting Presets & Rich Optional Metadata Stamp
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-photo-studio-v2`  
 **Scope:** Strictly inside `apps/web/src/photo-studio/**` + this log (zero edits to `apps/web/src/flags/photo-studio.ts`, `living-explore/`, `flag-hub/`, `world-lab/`, `expedition-journal/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; ZERO new HUD pills).
 

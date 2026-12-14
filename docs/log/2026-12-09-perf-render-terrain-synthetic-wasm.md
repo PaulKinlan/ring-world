@@ -1,6 +1,6 @@
 # Session log — Terrain Synthetic Analytic Height & Tile WAT/WASM Kernel
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Tool:** `[antigravity]` (`light`)
 - **Date:** 2026-12-09
 - **Refs:** `#736`
 - **Branch:** `antigravity/perf-render-terrain-synthetic-wasm`

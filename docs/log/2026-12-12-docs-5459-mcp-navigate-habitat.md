@@ -2,7 +2,7 @@
 
 **Issue:** #5459  
 **Branch:** `antigravity/docs-5459-mcp-navigate-habitat` (off `origin/main` `f67f49c95`)  
-**Author:** Antigravity (Gemini)  
+**Author:** Antigravity  
 **Scope:** `docs/ops/mcp.md`, `docs/log/2026-12-12-docs-5459-mcp-navigate-habitat.md`
 
 ## Root Cause

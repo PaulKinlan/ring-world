@@ -1,7 +1,7 @@
 # Log: Live `UndergroundCavesPass.setCaveContext` render bridge (`?flags=underground-caves`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft`)
+- **Tool:** `antigravity` (`ui-craft`)
 - **Branch:** `antigravity/fix-web-underground-caves-bridge` (from `origin/main@8781ed01`)
 
 ## Problem found

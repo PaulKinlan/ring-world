@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix left-rail vertical overflow & interactive scrollability for Fly + Caves HUD + Survival + Pack + Building (`Refs #3346`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-left-rail-caves-survival-overflow`
 
 ## Problem (`#3346` Part 1)

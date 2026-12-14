@@ -1,6 +1,6 @@
 # 2026-12-09 — Living Explore v6 (`?flags=living-explore`): 30 -> 59 Verified Zero-HUD Spectacles, Curated Themes & Copy Link
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-living-explore-v6`
 
 ## Summary

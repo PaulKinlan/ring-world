@@ -1,4 +1,4 @@
-# 2026-12-08: transport (Claude, Opus 5.5)
+# 2026-12-08: transport (Claude)
 
 Task `transport`, issue #19, wave 1, critical path. Paul approved starting wave 1.
 

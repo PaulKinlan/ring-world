@@ -1,6 +1,6 @@
 # 2026-12-08 — `gpu.prepass` optimization and Views 6–7 reference scenes (`#794`)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#794` (`perf(render,bench): unclaimed Metal 3 budget misses (gpu.prepass 1.28-2.06 ms vs 0.40 ms, gpu.sky-delighters dusk 1.25-1.52 ms) and missing Views 6-7 ref scenes`; companion `sky-delighters` slice landed in PR `#796`)
 - **Branch:** `antigravity/perf-794-prepass-and-views`
 

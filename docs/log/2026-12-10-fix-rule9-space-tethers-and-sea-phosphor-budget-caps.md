@@ -1,6 +1,6 @@
 # 2026-12-10: Raise `space-tethers` & `sea-phosphor` Browser Test Wall-Clock Caps to Rule-9 `10x` Budget
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/fix-rule9-space-tethers-and-sea-phosphor-budget-caps`
 - **Scope (`3` files):**
   - `packages/render/src/space-tethers/pass.browser.test.ts`

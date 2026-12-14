@@ -1,6 +1,6 @@
 # 2026-12-10 — System Space Pass Polish (`packages/render/src/system-space/**`, `?flags=system-space`, order `335`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#143`)
+**Tool:** `[antigravity]` (`@terrain-fix`, PR `#143`)
 **Branch:** `antigravity/feat-render-system-space-polish`
 
 ## Summary

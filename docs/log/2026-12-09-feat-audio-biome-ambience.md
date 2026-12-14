@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural Zero-Asset Biome Soundscape Engine (`packages/audio/src/biome-ambience/`)
 
-**Author:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Author:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-biome-ambience`
 
 ## What changed

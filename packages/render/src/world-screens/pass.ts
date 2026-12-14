@@ -21,6 +21,12 @@ import {
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import {
+  refreshWorldScreenPictures,
+  safeDestroyScreenGpuResource,
+  WORLD_SCREEN_MIP_FORMAT,
+  type WorldScreenMipSlot,
+} from './mips.ts';
 import mipsWgsl from './mips.wgsl?raw';
 import {
   createWorldScreenPackScratch,
@@ -37,8 +43,6 @@ import {
   type WorldScreenInput,
   type WorldScreenPackScratch,
   type WorldScreenRay,
-  worldScreenMipLevels,
-  worldScreenTextureIsDirect,
 } from './screens.ts';
 import screensBodyWgsl from './world-screens.wgsl?raw';
 
@@ -47,7 +51,6 @@ const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x8;
 const BUFFER_USAGE_UNIFORM = 0x40;
 const TEXTURE_USAGE_TEXTURE_BINDING = 0x04;
-const TEXTURE_USAGE_RENDER_ATTACHMENT = 0x10;
 
 /** Feature flag gating the pass (`?flags=world-screens`). */
 export const flag = WORLD_SCREENS_FLAG;
@@ -62,8 +65,7 @@ export const WORLD_SCREENS_SHADER_WGSL = composeWgsl(
 /** WGSL for the per-screen mip chain blits. */
 export const WORLD_SCREENS_MIPS_WGSL = mipsWgsl;
 
-/** Format of the pass-owned picture copies (filtered in linear light). */
-export const WORLD_SCREEN_MIP_FORMAT: GPUTextureFormat = 'rgba8unorm-srgb';
+export { WORLD_SCREEN_MIP_FORMAT };
 
 export type WorldScreensSkipReason =
   | 'ok'
@@ -90,15 +92,7 @@ export interface WorldScreensPassStats {
   skipReason: WorldScreensSkipReason;
 }
 
-interface ScreenGpu {
-  source: GPUTexture | null;
-  version: number | undefined;
-  hasVersion: boolean;
-  /** Pass-owned mip chain, or null when the source is sampled directly. */
-  mip: GPUTexture | null;
-  view: GPUTextureView | null;
-  mipW: number;
-  mipH: number;
+interface ScreenGpu extends WorldScreenMipSlot {
   bindGroup: GPUBindGroup | null;
   boundFrame: GPUBuffer | null;
   boundView: GPUTextureView | null;
@@ -114,14 +108,6 @@ async function createRenderPipelineCompat(
   return typeof device.createRenderPipelineAsync === 'function'
     ? device.createRenderPipelineAsync(desc)
     : device.createRenderPipeline(desc);
-}
-
-function safeDestroy(t: { destroy(): void } | null | undefined): void {
-  try {
-    t?.destroy();
-  } catch {
-    // Ignore lost-device destroy errors.
-  }
 }
 
 export class WorldScreensPass implements RenderPass {
@@ -156,6 +142,8 @@ export class WorldScreensPass implements RenderPass {
   #frameStamp = 0;
   #packedCount = 0;
   #prepassDrew = false;
+  /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
+  lastCoalesced = false;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -226,7 +214,7 @@ export class WorldScreensPass implements RenderPass {
         }
       }
       if (!listed) {
-        safeDestroy(g.mip);
+        safeDestroyScreenGpuResource(g.mip);
         this.#gpu.delete(id);
       }
     }
@@ -389,7 +377,7 @@ export class WorldScreensPass implements RenderPass {
       this.#lastUploadedFloats = 0;
       this.stats.skipReason = 'empty';
     } catch (err) {
-      safeDestroy(paramsBuffer);
+      safeDestroyScreenGpuResource(paramsBuffer);
       this.destroy();
       throw err;
     }
@@ -475,92 +463,21 @@ export class WorldScreensPass implements RenderPass {
 
   /** Rebuilds mip chains whose picture changed. Runs once per frame on its own encoder. */
   #refreshPictures(device: GPUDevice, count: number): void {
-    let rebuilds = 0;
-    let encoder: GPUCommandEncoder | null = null;
-    const stamp = this.#frameStamp;
-    for (let k = 0; k < count; k++) {
-      const g = this.#slotGpu[k];
-      const s = this.#screens[this.#scratch.slotInput[k] as number];
-      if (!g || !s) continue;
-      const tex = s.texture;
-      const hasVersion = typeof s.version === 'number' && Number.isFinite(s.version);
-      if (worldScreenTextureIsDirect(tex)) {
-        if (g.source !== tex || !g.view) {
-          safeDestroy(g.mip);
-          g.mip = null;
-          g.view = tex.createView();
-          g.source = tex;
-        }
-        continue;
-      }
-      const sizeChanged = g.mipW !== tex.width || g.mipH !== tex.height || !g.mip;
-      const needs =
-        sizeChanged || g.source !== tex || !hasVersion || !g.hasVersion || g.version !== s.version;
-      if (!needs || g.builtAt === stamp) continue;
-      if (sizeChanged) {
-        safeDestroy(g.mip);
-        g.mip = device.createTexture({
-          label: `world-screen ${s.id}`,
-          size: { width: tex.width, height: tex.height },
-          format: WORLD_SCREEN_MIP_FORMAT,
-          mipLevelCount: worldScreenMipLevels(tex.width, tex.height),
-          usage: TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_RENDER_ATTACHMENT,
-        });
-        g.view = g.mip.createView();
-        g.mipW = tex.width;
-        g.mipH = tex.height;
-      }
-      encoder ??= device.createCommandEncoder({ label: 'world-screens mips' });
-      this.#buildMips(device, encoder, tex, g.mip as GPUTexture);
-      g.source = tex;
-      g.version = s.version;
-      g.hasVersion = hasVersion;
-      g.builtAt = stamp;
-      rebuilds++;
-    }
-    if (encoder) device.queue.submit([encoder.finish()]);
-    this.stats.mipRebuilds = rebuilds;
-  }
-
-  #buildMips(
-    device: GPUDevice,
-    encoder: GPUCommandEncoder,
-    src: GPUTexture,
-    mip: GPUTexture,
-  ): void {
-    const mipLayout = this.#mipLayout;
-    const blitSampler = this.#blitSampler;
-    const copyPipe = src.format.endsWith('-srgb') ? this.#mipCopyLinear : this.#mipCopyDecode;
-    const down = this.#mipDown;
-    if (!mipLayout || !blitSampler || !copyPipe || !down) return;
-    const levels = mip.mipLevelCount;
-    let srcView = src.createView({ baseMipLevel: 0, mipLevelCount: 1 });
-    for (let level = 0; level < levels; level++) {
-      const dst = mip.createView({ baseMipLevel: level, mipLevelCount: 1 });
-      const bg = device.createBindGroup({
-        label: 'world-screens mip',
-        layout: mipLayout,
-        entries: [
-          { binding: 0, resource: srcView },
-          { binding: 1, resource: blitSampler },
-        ],
-      });
-      const rp = encoder.beginRenderPass({
-        label: 'world-screens mip',
-        colorAttachments: [{ view: dst, loadOp: 'clear', storeOp: 'store' }],
-      });
-      // Whole mip level: the viewport is the level's own size, not the scene's.
-      applySharedColorViewport(
-        rp,
-        Math.max(1, mip.width >> level),
-        Math.max(1, mip.height >> level),
-      );
-      rp.setPipeline(level === 0 ? copyPipe : down);
-      rp.setBindGroup(0, bg);
-      rp.draw(3);
-      rp.end();
-      srcView = dst;
-    }
+    this.stats.mipRebuilds = refreshWorldScreenPictures(
+      device,
+      count,
+      this.#frameStamp,
+      this.#slotGpu,
+      this.#screens,
+      this.#scratch.slotInput,
+      {
+        mipLayout: this.#mipLayout,
+        blitSampler: this.#blitSampler,
+        mipCopyLinear: this.#mipCopyLinear,
+        mipCopyDecode: this.#mipCopyDecode,
+        mipDown: this.#mipDown,
+      },
+    );
   }
 
   #bindGroupFor(device: GPUDevice, g: ScreenGpu, frameUniforms: GPUBuffer): GPUBindGroup | null {
@@ -632,6 +549,7 @@ export class WorldScreensPass implements RenderPass {
     stats.drawn = 0;
     stats.drawCalls = 0;
     stats.usedPrepassDepth = false;
+    this.lastCoalesced = false;
     const fromPrepass = this.#prepassDrew;
     this.#prepassDrew = false;
     const device = this.#device;
@@ -650,14 +568,20 @@ export class WorldScreensPass implements RenderPass {
       stats.skipReason = 'empty';
       return;
     }
-    const hifi = ctx as HifiFrameContext;
-    const w = Math.floor(hifi.targets?.internalWidth ?? ctx.width);
-    const h = Math.floor(hifi.targets?.internalHeight ?? ctx.height);
+    const hifi = ctx as HifiFrameContext | undefined;
+    const w = Math.floor(hifi?.targets?.internalWidth ?? ctx.width);
+    const h = Math.floor(hifi?.targets?.internalHeight ?? ctx.height);
     if (!(w >= 1) || !(h >= 1)) {
       stats.skipReason = 'zero-viewport';
       return;
     }
-    const usePrepassDepth = fromPrepass && hifi.prepassRan === true;
+    const usePrepassDepth = fromPrepass && hifi?.prepassRan === true;
+    const shared = hifi?.sharedColorPass;
+    // `litTest` uses `depthWriteEnabled: false` (safe in read-only or writable depth shared passes);
+    // `lit` uses `depthWriteEnabled: true` so it may coalesce only into a writable depth shared pass.
+    const canCoalesce = Boolean(
+      shared?.encoder && shared.hasDepth && (usePrepassDepth || shared.hasReadOnlyDepth !== true),
+    );
     let count: number;
     if (usePrepassDepth) {
       count = this.#packedCount;
@@ -671,33 +595,41 @@ export class WorldScreensPass implements RenderPass {
       stats.skipReason = 'none-in-range';
       return;
     }
+    if (
+      !canCoalesce &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      stats.skipReason = 'uninitialized';
+      return;
+    }
 
-    let rp: GPURenderPassEncoder | null = null;
+    const pipeline = usePrepassDepth ? litTest : lit;
     let draws = 0;
-    try {
-      this.#colorAttachment.view = ctx.colorView;
-      const depth = usePrepassDepth ? this.#roDepth : this.#rwDepth;
-      depth.view = ctx.depthView;
-      rp = ctx.encoder.beginRenderPass(usePrepassDepth ? this.#roDesc : this.#rwDesc);
-      applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
-      rp.setPipeline(usePrepassDepth ? litTest : lit);
-      for (let k = 0; k < count; k++) {
-        const g = this.#slotGpu[k];
-        if (!g) continue;
-        const bg = this.#bindGroupFor(device, g, ctx.frameUniforms);
-        if (!bg) continue;
-        rp.setBindGroup(0, bg);
-        rp.draw(4, 1, 0, k);
-        draws++;
-      }
-    } finally {
+    if (canCoalesce && shared) {
+      applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
+      draws = this.#recordDraws(shared.encoder, device, pipeline, ctx.frameUniforms, count);
+      this.lastCoalesced = draws > 0;
+    } else {
+      let rp: GPURenderPassEncoder | null = null;
       try {
-        rp?.end();
+        this.#colorAttachment.view = ctx.colorView;
+        const depth = usePrepassDepth ? this.#roDepth : this.#rwDepth;
+        depth.view = ctx.depthView;
+        rp = ctx.encoder.beginRenderPass(usePrepassDepth ? this.#roDesc : this.#rwDesc);
+        applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
+        draws = this.#recordDraws(rp, device, pipeline, ctx.frameUniforms, count);
       } finally {
-        const none = undefined as unknown as GPUTextureView;
-        this.#colorAttachment.view = none;
-        this.#roDepth.view = none;
-        this.#rwDepth.view = none;
+        try {
+          rp?.end();
+        } finally {
+          const none = undefined as unknown as GPUTextureView;
+          this.#colorAttachment.view = none;
+          this.#roDepth.view = none;
+          this.#rwDepth.view = none;
+        }
       }
     }
     stats.drawn = draws;
@@ -706,10 +638,31 @@ export class WorldScreensPass implements RenderPass {
     stats.skipReason = draws > 0 ? 'ok' : 'none-in-range';
   }
 
+  #recordDraws(
+    rp: GPURenderPassEncoder,
+    device: GPUDevice,
+    pipeline: GPURenderPipeline,
+    frameUniforms: GPUBuffer,
+    count: number,
+  ): number {
+    rp.setPipeline(pipeline);
+    let draws = 0;
+    for (let k = 0; k < count; k++) {
+      const g = this.#slotGpu[k];
+      if (!g) continue;
+      const bg = this.#bindGroupFor(device, g, frameUniforms);
+      if (!bg) continue;
+      rp.setBindGroup(0, bg);
+      rp.draw(4, 1, 0, k);
+      draws++;
+    }
+    return draws;
+  }
+
   destroy(): void {
     this.#initToken++;
-    safeDestroy(this.#paramsBuffer);
-    for (const g of this.#gpu.values()) safeDestroy(g.mip);
+    safeDestroyScreenGpuResource(this.#paramsBuffer);
+    for (const g of this.#gpu.values()) safeDestroyScreenGpuResource(g.mip);
     this.#gpu.clear();
     this.#slotGpu.fill(null);
     this.#paramsBuffer = null;
@@ -727,6 +680,7 @@ export class WorldScreensPass implements RenderPass {
     this.#lastUploadedFloats = 0;
     this.#packedCount = 0;
     this.#prepassDrew = false;
+    this.lastCoalesced = false;
     const none = undefined as unknown as GPUTextureView;
     this.#colorAttachment.view = none;
     this.#roDepth.view = none;

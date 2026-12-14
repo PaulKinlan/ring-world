@@ -1,6 +1,6 @@
 # Session Log: GroundCover CPU/WASM Audit & Sync `@gc-foliage` with `#2136` `foliage.wgsl` (`Refs #736`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-post`)
+- **Tool:** `[antigravity]` (`render-post`)
 - **Date:** 2026-12-09
 - **Issues:** `Refs #736`
 - **Branch:** `antigravity/fix-render-groundcover-foliage-sync`

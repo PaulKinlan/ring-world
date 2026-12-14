@@ -1,7 +1,7 @@
 # Audio Compass v4 — 20/20 Generator Parity, Habitat Cue Filter Chips & 1440×900 / 820×820 Zero-Overlap Verification (`?flags=audio-compass`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-audio-compass-v4`
 - **Scope:** Strictly inside `apps/web/src/audio-compass/{radar,boot,audio-compass.test,audio-compass.browser.test}.ts` + this log file (zero edits to `apps/web/src/flags/audio-compass.ts`, `packages/audio/`, `audio-director/`, `sound-mixer/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; zero new HUD pills).
 

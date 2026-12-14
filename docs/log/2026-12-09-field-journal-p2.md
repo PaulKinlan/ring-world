@@ -1,6 +1,6 @@
 # 2026-12-09: Expedition Field Journal Overlay, OPFS Store, and `?flags=field-journal` (`#1109` PR 2/2)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`)
+- **Tool:** Antigravity
 - **Task:** `docs/tasks/field-journal.md` (Wave 14, issue `#1109`, PR 2/2 `Closes #1109`)
 - **Branch:** `antigravity/feat-1109-field-journal-p2`
 

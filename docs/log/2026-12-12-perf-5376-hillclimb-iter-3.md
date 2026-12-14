@@ -1,6 +1,6 @@
 # 2026-12-12 — Track B Auto-Research CPU Hill-Climbing Iter #3 (`Refs #5376`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-5376-hillclimb-iter-3` (off `origin/main` `3944e1347`)
 - **Design / Refs:** `docs/design/64-perf-dashboard-and-hill-climbing.md`, `Refs #5376`
 - **Scope:** Strictly inside `packages/worldgen/src/terrain/` (`ground.ts`, `ground-sweep-cache.ts`, `ground-sweep-cache.test.ts`, `wasm/scalar-kernel.wat`, `wasm/scalar-kernel.wasm`, `wasm/bytes.ts`) + this log (`100%` disjoint from `water/carve/**` in `PR #5524`).

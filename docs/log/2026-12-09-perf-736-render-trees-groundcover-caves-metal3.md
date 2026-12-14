@@ -1,7 +1,7 @@
 # Session log: Metal 3 X-Ray & pass hygiene — `trees`, `groundcover`, `caves-lighting` (#736, #2280)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`render-post`)
+- **Agent:** `[antigravity]` (`render-post`)
 - **Branch:** `antigravity/perf-736-render-trees-groundcover-caves-metal3`
 - **Issue:** `Refs #736, #2280`
 

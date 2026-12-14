@@ -1,6 +1,6 @@
 # 2026-12-09 — Nocturnal Bioluminescent Shoreline & Shallow-Reef Phosphorescence (`?flags=sea-phosphor`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-sea-phosphor`
 - **Owned files (6 brand-new files, zero edits to `packages/core`, `water/`, `coastal-surf/`, `reef-shoals/`, other render passes, or `pnpm-lock.yaml`):**
   - `packages/render/src/sea-phosphor/placement.ts`

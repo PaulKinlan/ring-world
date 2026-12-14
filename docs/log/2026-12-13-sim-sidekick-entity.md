@@ -1,6 +1,6 @@
 # Sim sidekick entity (#4868)
 
-Fleet GPT-6.3 Astra. Added tests first, then the order-130 system and typed v1 handler in `packages/sim/src/sidekick/entity.ts`. A trusted worker session binds one owner per world and ring, never from the spawn message. The FIFO holds up to 16 tasks. Follow yields to the next command, wait ends movement, and recall clears the queue immediately and starts returning on the next tick. A jump recovers from fast travel or three seconds of stalled pursuit.
+Fleet. Added tests first, then the order-130 system and typed v1 handler in `packages/sim/src/sidekick/entity.ts`. A trusted worker session binds one owner per world and ring, never from the spawn message. The FIFO holds up to 16 tasks. Follow yields to the next command, wait ends movement, and recall clears the queue immediately and starts returning on the next tick. A jump recovers from fast travel or three seconds of stalled pursuit.
 
 `motion.ts` uses a drone-local capsule and craft state. Navigation binds a reference once, steps the existing autopilot on a drone view, and never runs a second sim loop. The 12 focused tests include deterministic replay, wraparound, flight and landing, wall recovery, queue bounds, rejection, timeout, recall and fixed-step integration. Warm `measureBudget` runs (three rounds of 600 ticks, analytic flat ground, state snapshots included, no channel serialization) measured 0.0068 ms walking, 0.0018 ms flying and 0.0136 ms navigating per drone per tick, below 0.2 ms.
 

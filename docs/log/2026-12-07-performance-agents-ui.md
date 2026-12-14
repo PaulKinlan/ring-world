@@ -1,4 +1,4 @@
-# 2026-12-07: performance, observability, parallel agents, UI (Claude, Fable 5.2)
+# 2026-12-07: performance, observability, parallel agents, UI (Claude)
 
 - Paul asked for: performance as a standing priority with tracing, reporting, deep observability, crash and error reporting (ReportingObserver), local in dev and part of the Cloudflare distribution; a structure for many agents at once with no merge pain and fast CI; UI that can use HTML in canvas.
 - Added `docs/design/08-performance-and-observability.md` and `09-parallel-development.md`, a UI section and new modules (`ui`, `obs`, `collector`) in `05-architecture.md`, and three decision records.

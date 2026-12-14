@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf #736: Apple Metal 3 profiling & optimization of `WaterfallsPass`
 
-- **Tool / Model:** `[antigravity gemini-flash]` (swarm worker `render-terrain`)
+- **Tool:** `[antigravity]` (swarm worker `render-terrain`)
 - **Refs:** `#736`
 - **Branch:** `antigravity/perf-736-render-waterfalls` (from `origin/main@909387ce`)
 

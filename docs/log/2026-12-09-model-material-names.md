@@ -1,6 +1,6 @@
 # 2026-12-09 Per-model material names in the model material
 
-Tool: Claude Code (Opus 5.5), project thread "Add weathering to models" (follow-up to #1103).
+Tool: Claude Code, project thread "Add weathering to models" (follow-up to #1103).
 
 ## Why
 

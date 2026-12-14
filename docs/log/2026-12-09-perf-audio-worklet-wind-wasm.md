@@ -1,6 +1,6 @@
 # 2026-12-09 — `744 B` zero-import WAT/WASM DSP kernel for `WindVoice` (`#736`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/perf-audio-worklet-wind-wasm` (from `origin/main` at `7e0086be`)
 - **Ref:** `Refs #736`
 - **Audit & pivot rationale (`#5616`):**

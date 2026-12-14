@@ -1,6 +1,6 @@
 # Session log: fix #403 (bench visual ref-* scene discovery)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #403 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-403-bench-visual`

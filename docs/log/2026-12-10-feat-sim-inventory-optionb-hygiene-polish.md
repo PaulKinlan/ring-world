@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/inventory` (`#101`): Option B Glass-Bay Exclusion, Vacuum/Wrecked Flora Sterility, Overflow-Safe Wrap & Snapshot DoS/Prototype Hardening
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-inventory-optionb-hygiene-polish`
 - **Refs:** `#1349`, `#2219`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Chimes Worklet & Click-Safety Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-chimes-worklet-click-safety`
 - **Scope:** `packages/audio/src/chimes/{start.ts,worklet.ts,chimes.test.ts}`
 

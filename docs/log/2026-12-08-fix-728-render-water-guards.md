@@ -1,6 +1,6 @@
 # 2026-12-08: Fix render/water mid-init GPU leaks, cache capacity & partial-init cleanup, and non-finite guards (#728)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #728  
 **Branch:** `antigravity/fix-728-render-water-guards`
 

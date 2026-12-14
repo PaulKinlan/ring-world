@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable World Generators: `alpine-fjord-v1` & `terraced-garden-v1` (`#2219`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-suborbital-chord-drive` PR 2/2 (`apps/web/src/chord-drive/**`, `apps/web/src/flags/chord-drive*`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Task:** `docs/tasks/sim-suborbital-chord-drive.md` PR 2/2 (`Refs #331`, Milestone M2, behind `?flags=chord-drive`)
 - **Branch:** `antigravity/feat-331-chord-drive-web`
 

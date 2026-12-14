@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `apps/web/src/system-space/{boot,audio,render-bridge,store}.ts`
 
-**Agent:** antigravity gemini-4-neon (`@water-border`)  
+**Agent:** antigravity previous model (`@water-border`)  
 **Branch:** `antigravity/fix-web-system-space-guards`
 
 ## Summary of changes

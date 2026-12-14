@@ -1,7 +1,7 @@
 # Log: Postcard Overlay v3 — Live 4-Panel `.aw-top-right` Clearance & `syncPosition` Tool-Dock Fix
 
 - **Date:** 2026-12-10
-- **Author:** antigravity gemini-4-neon (`testkit-fix`)
+- **Author:** antigravity previous model (`testkit-fix`)
 - **Branch:** `antigravity/feat-postcard-v3-top-right-clearance`
 - **Scope (`owns`):** `apps/web/src/postcard/{overlay.ts,compose.test.ts,postcard.browser.test.ts}`
 

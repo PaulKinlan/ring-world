@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-4 Deep Non-DCE Metal 3 X-Ray & Optimization: `SkyPass` & `AtmospherePass` (`Refs #736, #2280`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), swarm worker `light`
+- **Tool:** Antigravity, swarm worker `light`
 - **Branch:** `antigravity/perf-736-render-sky-and-atmosphere-phase4-metal3`
 - **Scope:** Strictly `packages/render/src/sky/{geometry.ts,pass.ts,guards.test.ts}`, `packages/render/src/atmosphere/{atmosphere.wgsl,pass.ts,pass.test.ts,lut.test.ts}`, and this log file (`0` edits to `packages/core`, `apps/`, `index.ts`, `wasm/`, or lockfiles; `0` edits to `sky.wgsl`).
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#2104`: `render/ecology` WGSL `pulseFreq` clamp, strict `[0, 1)` wrap, prototype quality key, `0`-target fallback, extreme `ts0` & isolated teardown
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** `#2104`
 - **Branch:** `antigravity/fix-2104-render-ecology-guards`
 

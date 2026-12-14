@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #535: Groundcover & tree vegetation-look hooks (`sunVis` attenuation, wrapped world wind origins, blade-height wind scaling)
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 **Issue:** #535 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-535-vegetation-look-hooks`
 

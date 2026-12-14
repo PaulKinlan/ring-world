@@ -1,7 +1,7 @@
 # Session log: Standalone MCP Explorer Autonomous Expedition Loop & World-Generator Comparison
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-mcp-explorer-expedition`
 
 ## What changed

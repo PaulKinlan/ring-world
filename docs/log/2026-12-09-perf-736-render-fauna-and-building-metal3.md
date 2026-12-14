@@ -1,6 +1,6 @@
 # 2026-12-09: FaunaPass and BuildingPass on Apple Metal 3 (perf #736)
 
-Tool: `[antigravity gemini-flash]`, later switched to `opus-5.5-high` for quota. Swarm worker `player-controller`.
+Tool: `[antigravity]`, later switched to previous model for quota. Swarm worker `player-controller`.
 Branch: `antigravity/perf-736-render-fauna-and-building-metal3`, from `origin/main@e93a9cd0`.
 
 ## What changed

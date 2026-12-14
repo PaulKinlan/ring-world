@@ -1,7 +1,7 @@
 # Session Log: AtmosphereHifiApplyPass depthless coalescing & fast-math / ray-differential ALU cuts (#736 PR 2/2)
 
 - **Date:** 2026-12-08
-- **Tool / Model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-atmo-hifi-sky` (stacked on `origin/main@c0eac24` after `PR #924` & `PR #925`; `Refs #736`)
 
 ## Root Cause (`apple · metal-3` 12-flag `2560x1440`)

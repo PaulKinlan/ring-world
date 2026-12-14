@@ -1,7 +1,7 @@
 # Performance Investigation & Hardening: `PrepassPass` on Apple Metal 3 (`#2280`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-taa`)
+- **Tool:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/perf-2280-prepass-metal3-bottleneck`
 - **Refs:** `#736`, `#2280`
 - **Owned files changed:**

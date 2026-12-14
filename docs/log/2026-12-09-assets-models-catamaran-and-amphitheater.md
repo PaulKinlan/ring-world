@@ -1,7 +1,7 @@
 # Session Log: Publish `catamaran-sailer`, `sky-gondola`, `weather-mast`, and `sunken-amphitheater` Runtime GLBs (`33` Total Models)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-catamaran-and-amphitheater`
 
 ## Summary

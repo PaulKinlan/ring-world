@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden Standalone `demos/kzinti-flycycle-garage` Prototype Safety, SVG Finite Guards & Listener Cleanup (#127)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`, Arcward overnight swarm)
+**Agent:** `[antigravity]` (`m2-craft`, Arcward overnight swarm)
 **Branch:** `antigravity/feat-demo-kzinti-flycycle-garage-hardening`
 **Scope:** Strictly `demos/kzinti-flycycle-garage/{physics,main,physics.test}.ts` + this log file (standalone Rule-6 demo; zero edits to `packages/`, `apps/`, `tools/`, prior logs, or `pnpm-lock.yaml`).
 

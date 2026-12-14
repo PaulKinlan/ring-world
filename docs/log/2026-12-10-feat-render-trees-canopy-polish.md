@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Forest Canopy & Foliage Subsurface/Sunlit Polish (`packages/render/src/trees/`)
 
-**Tool & Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`.
+**Tool & Model:** Antigravity, swarm worker `bank-lip`.
 **Branch:** `antigravity/feat-render-trees-canopy-polish`
 
 ## Summary

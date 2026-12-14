@@ -1,6 +1,6 @@
 # 2026-12-10 — Flagship Dialog Panels (`a11y-settings`, `world-markings`, `artifacts`, `field-journal`) Zero-`!important`, WCAG AA Hover, Forced-Colors, Clean View & `#3053`/`#3088` HUD-Yield Sweep
 
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Author:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/feat-ui-dialogs-a11y-sweep`
 - **Scope:** Strictly `packages/ui/src/panels/{a11y-settings,world-markings,artifacts,field-journal}/{panel.ts,*.test.ts}` + this log (zero edits to `packages/ui/src/{index,mount,style,types}.ts`, `packages/core`, or `pnpm-lock.yaml`).
 

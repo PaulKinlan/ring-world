@@ -1,6 +1,6 @@
 # 2026-12-11 — `web-ring-repairs` (`#4938`)
 
-**Agent:** `[antigravity gemini]` (`render-sky`)
+**Agent:** `[antigravity]` (`render-sky`)
 **Task:** `docs/tasks/web-ring-repairs.md` (`#4938` — G5: Find, follow and do repairs; watch the sky change) behind `?flags=ring-repairs`
 **Status:** Ready for Review (`@arcward/sim` direct integration complete after `#4936` `PR #5150` and `#4937` `PR #5156` merged to `main`; temporary `sim-mirror.ts` deleted)
 

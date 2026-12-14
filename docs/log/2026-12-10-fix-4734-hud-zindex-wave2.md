@@ -1,6 +1,6 @@
 # 2026-12-10 — HUD z-index ladder, Wave 2: toggleable tools (Refs #4734)
 
-- **Agent:** `[antigravity opus-5.5-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/fix-4734-hud-zindex-wave2`
 - **Brief:** coordinator `#11714`, built on my read-only inventory `#11711`. Wave 1 (`#4734`, `@render-terrain`) owns the 11 bare-`/` launchers, `packages/ui` and `ui-onboarding-and-privacy.ts`. This branch touches none of those.
 

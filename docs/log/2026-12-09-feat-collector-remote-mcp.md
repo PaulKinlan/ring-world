@@ -1,6 +1,6 @@
 # 2026-12-09 — Remote Headless MCP Server (`POST /mcp` Streamable HTTP)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-collector-remote-mcp`
 
 ## What changed

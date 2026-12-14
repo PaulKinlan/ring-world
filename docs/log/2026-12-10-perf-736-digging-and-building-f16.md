@@ -1,6 +1,6 @@
 # Log: Apple Metal 3 `shader-f16` Varyings & Fragment Shading for Digging & Building (`Refs #736`)
 
-- **Tool / Agent:** `[antigravity gemini-4-neon-high]` (`light`)
+- **Tool / Agent:** `[antigravity]` (`light`)
 - **Date:** `2026-12-10`
 - **Branch:** `antigravity/perf-736-digging-and-building-f16`
 - **Scope (`6` files, strict `packages/render/src/{digging,building}/` + log):**

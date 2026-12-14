@@ -1,7 +1,7 @@
 # Log: Ring Mini-Map v5 — Mobile/Tablet 4-Panel `.aw-top-right` Clearance & Option A `bands: 1` Fix
 
 - **Date:** 2026-12-10
-- **Author:** antigravity gemini-4-neon (`testkit-fix`)
+- **Author:** antigravity previous model (`testkit-fix`)
 - **Branch:** `antigravity/feat-ring-minimap-v5-mobile-optionb`
 - **Scope (`owns`):** `apps/web/src/ring-minimap/{boot.ts,diagram.ts,ring-minimap.test.ts,ring-minimap.browser.test.ts}`
 

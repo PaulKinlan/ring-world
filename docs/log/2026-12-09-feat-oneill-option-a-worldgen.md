@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Cylinders Option A Core & Pluggable WorldGenerator Registry (Refs #2219)
 
-- **Tool / model:** Antigravity (`gemini-4-neon`), agent `m2-craft`
+- **Tool:** Antigravity, agent `m2-craft`
 - **Branch:** `antigravity/feat-oneill-option-a-worldgen`
 - **Scope:** `packages/ringspec/src/{constants,generate,validate,presets,index,cylinder.test}.ts`, `packages/worldgen/src/context/ring-context.ts`, `packages/worldgen/src/generators/{types,ring-v1,oneill-habitat-v1,registry,public,generators.test}.ts`, generated `packages/worldgen/src/index.ts`
 

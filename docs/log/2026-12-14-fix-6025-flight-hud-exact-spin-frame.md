@@ -3,7 +3,7 @@
 **Date:** 2026-12-14  
 **Issue:** #6025 (`bug`, `found`, `size-M`)  
 **Branch:** `antigravity/fix-6025-flight-hud-exact-spin-frame`  
-**Agent:** `[antigravity gemini-4-hydrogen]` (`render-terrain`)
+**Agent:** `[antigravity]` (`render-terrain`)
 
 ## Root cause
 

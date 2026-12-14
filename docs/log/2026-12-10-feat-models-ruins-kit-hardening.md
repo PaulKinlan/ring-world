@@ -1,6 +1,6 @@
 # 2026-12-10: Harden Modular Ruin Kit Core & CPU Preview Rasteriser (`tools/models/generate/ruins/**`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 
 ## What Was Done
 

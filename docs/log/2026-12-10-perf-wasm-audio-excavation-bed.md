@@ -1,6 +1,6 @@
 # 2026-12-10 — Pure Hand-Written WAT/WASM AudioWorklet DSP Kernel for `packages/audio/src/excavation-bed/`
 
-**Tool / Model:** `[antigravity gemini-4-neon-high]` (`@light`)
+**Tool:** `[antigravity]` (`@light`)
 **Branch:** `antigravity/perf-wasm-audio-excavation-bed`
 
 ## What changed
@@ -38,4 +38,4 @@ Strict 9-file scope inside `packages/audio/src/excavation-bed/` + `docs/log/` (`
 - **Full GPU `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`, latest `origin/main` merged, `0` code lines changed in `packages/audio/src/excavation-bed/` since Part-1 PASS `c7460b4f3`):**
   - `build.ts --check`: OK (`2,517 B <= 4,096 B`, byte-exact).
   - Uncached on `4f1ecd5fe`: **`pnpm check passed on 4f1ecd5fe in 31 s`** (`17/17` repo checks `3.6 s`; `@arcward/audio:test:node` `99/99` files / `568/568` tests, `@arcward/web:test:node` `268/268` files / `1,527/1,527` tests, `@arcward/web:build` PASS; uncached `@arcward/audio:test:browser` `14/14` files / `32/32` tests in `8.3 s`).
-- **Model note:** started on `gemini-4-neon-high`; switched to `opus-5.5-high` after an 18% quota warning before the GPU run.
+- **Model note:** started on previous model; switched to previous model after an 18% quota warning before the GPU run.

@@ -1,6 +1,6 @@
 # 2026-12-09 — Archlight & Nocturnal Moonbow (`?flags=lunar-moonbow`, order `388`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)
+- **Tool:** Antigravity (swarm builder `bank-lip`)
 - **Branch:** `antigravity/feat-render-lunar-moonbow`
 - **Owned files (`7` brand-new files; zero edits outside owned paths):**
   - `packages/render/src/lunar-moonbow/types.ts`

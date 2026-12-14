@@ -1,6 +1,6 @@
 # Work Log: Fix Live Prod Manifest Cache-Control, SW Network-First, and Auto-Heal Retry (`#5759`)
 
-- **Author:** `[antigravity gemini-4-neon-high]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Issue:** `#5759` (`Live prod crash: /assets/surfaces/manifest.json served with immutable Cache-Control + SW SWR, breaking returning users on 19-surface deploy`)
 - **Branch:** `antigravity/fix-5759-manifest-cache-control`

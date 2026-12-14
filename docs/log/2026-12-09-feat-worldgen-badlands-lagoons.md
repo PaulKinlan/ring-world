@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable `badlands-hoodoos-v1` & `glacial-lagoons-v1` World Generators (`18 -> 20` Built-In)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issue:** `Refs #2219`
 - **Branch:** `antigravity/feat-worldgen-badlands-lagoons`
 

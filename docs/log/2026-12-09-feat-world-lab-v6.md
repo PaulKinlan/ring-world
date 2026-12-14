@@ -1,6 +1,6 @@
 # 2026-12-09 — World Lab v6 (`?flags=world-lab`): All 13 Live Pluggable Generators, 11 Showcase Cards, Category Filter & Live Registry Sync
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Tool:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-world-lab-v6`
 
 ## What Changed

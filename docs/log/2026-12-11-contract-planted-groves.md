@@ -1,6 +1,6 @@
 # 2026-12-11 contract-planted-groves (#5132)
 
-Tool: Claude Code (Opus 5.5), project thread "Draw planted groves in the world".
+Tool: Claude Code, project thread "Draw planted groves in the world".
 
 ## What I did
 

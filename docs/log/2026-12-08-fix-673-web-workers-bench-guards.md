@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #673: Web phone-bench timer/orphan leaks, worker bootstrap port cleanup, and non-finite bench/worldgen-link guards
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 **Issue:** #673 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-673-web-workers-bench-guards`
 

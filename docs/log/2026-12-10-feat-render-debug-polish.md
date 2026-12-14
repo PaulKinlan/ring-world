@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `debug/` Headless Bitflags, Uniform Dedup, `f32` Clamping & Metal-3 WGSL Hardening
 
-- **Agent / tool:** Antigravity (`bank-lip`, Gemini 4 Neon)
+- **Agent / tool:** Antigravity (`bank-lip`, previous model)
 - **Branch:** `antigravity/feat-render-debug-polish`
 - **Scope:** `packages/render/src/debug/{pass.ts,pass.test.ts}`
 

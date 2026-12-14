@@ -1,6 +1,6 @@
 # 2026-12-09 — Shadow-Square Eclipse Penumbra & Burnt-Orange Diamond-Ring Diffraction Spectacle (`packages/render/src/sky-delighters/`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-sky-delighters-eclipse-diamond-ring`
 
 ## What Changed

@@ -1,6 +1,6 @@
 # 2026-12-13 — Drop `/decisions/` from GitHub Pages & Fix `site.css`
 
-- Agent: `antigravity pages-trim` (`gemini-4-neon`)
+- Agent: `antigravity pages-trim`
 - Branch: `antigravity/feat-drop-decisions-from-gh-pages`
 - Decision: `docs/decisions/2026-12-13-drop-decisions-from-github-pages.md` (accepted by Paul, amending `2026-12-13-github-pages-static-homepage.md`)
 

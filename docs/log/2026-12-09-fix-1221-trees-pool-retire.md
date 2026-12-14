@@ -1,6 +1,6 @@
 # 2026-12-09 — `trees`: 2-slot deferred `#packedPoolBuffer` retirement on live quality toggle (`#1221`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1221-trees-pool-retire`
 **Issue:** `#1221`
 

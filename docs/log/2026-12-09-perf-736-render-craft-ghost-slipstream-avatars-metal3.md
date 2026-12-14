@@ -1,7 +1,7 @@
 # Phase-4 Metal 3 Profiling & Optimization: `CraftGhostPass`, `CraftSlipstreamPass`, `ExplorerAvatarsPass`
 
 - **Date:** 2026-12-09
-- **Agent / Model:** `render-taa` (`antigravity gemini-flash`)
+- **Agent / Model:** `render-taa` (`antigravity`)
 - **Branch:** `antigravity/perf-736-render-craft-ghost-slipstream-avatars-metal3` (off `origin/main` `0f6a7014`)
 - **Refs:** `#736`, `#2280` (`#8980`)
 

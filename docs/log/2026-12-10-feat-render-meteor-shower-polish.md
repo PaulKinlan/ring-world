@@ -1,6 +1,6 @@
 # 2026-12-10 — Meteor Shower Polish (`?flags=meteor-shower`, order 350)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Agent:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-meteor-shower-polish`  
 **Scope:** `packages/render/src/meteor-shower/**` + this log file (strictly disjoint, zero `packages/core` edits).
 

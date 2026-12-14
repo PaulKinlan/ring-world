@@ -1,6 +1,6 @@
 # 2026-12-09 — Remote Headless MCP v2 Agent Explorer Tools (`apps/collector/src/mcp/**`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-collector-remote-mcp-v2`
 
 ## What changed

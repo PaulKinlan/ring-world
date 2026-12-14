@@ -1,6 +1,6 @@
 # 2026-12-08 render-terrain (issue #33)
 
-Tool: Antigravity, model Gemini 4 Neon XHigh. Branch `antigravity/render-terrain-1`, PR #143.
+Tool: Antigravity, model previous model. Branch `antigravity/render-terrain-1`, PR #143.
 
 ## What was done
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M4/M5 UI Panels (`cairns`, `echo-stones`, `script-decoder`, `craft`) Zero-`!important`, Forced-Colors, Clean View & `#3053`/`#3088` HUD-Yield Polish
 
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Author:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/feat-m4-m5-ui-panels-a11y-v2`
 - **Scope:** Strictly `packages/ui/src/panels/{cairns,echo-stones,script-decoder,craft}/**` + this log (zero edits to shared `packages/ui/src/{index,mount,style,types}.ts`, `packages/core`, or `pnpm-lock.yaml`).
 
