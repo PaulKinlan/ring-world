@@ -34,6 +34,7 @@ import {
   TooLarge,
 } from '../lib/body.ts';
 import { checkDualRateLimit, clientIpRateKey, hourlyQuota } from '../lib/rate-limit.ts';
+import { notifyRegionChanged } from '../lib/region-notify.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
 
 const DEFAULT_LIMIT = 200;
@@ -303,6 +304,10 @@ async function handleStonePost(
     return noStoreJson({ ok: false, code: result.code, error: result.error }, result.status);
   }
 
+  if (!result.duplicate) {
+    const { rs, ru, authorKind } = result.stone;
+    await notifyRegionChanged(env, ringKey, rs, ru, 'echo', result.seq, authorKind);
+  }
   return noStoreJson(
     {
       ok: true,
