@@ -8,5 +8,20 @@ export {
   ringSpecFromName,
   ringSpecFromSeed,
 } from './generate.ts';
-export { ringKey, sectorSizeM } from './key.ts';
+export {
+  isValidSectorIndex,
+  type Place,
+  placeFromAddress,
+  ringKey,
+  type SectorCoords,
+  type SectorDecoder,
+  type SectorEncoder,
+  type SectorGridCounts,
+  type SectorLocation,
+  sectorCounts,
+  sectorOf,
+  sectorOffsetAt,
+  sectorSizeM,
+  wrapRingAbsS,
+} from './key.ts';
 export { cylinderPresets, presets } from './presets.ts';
