@@ -69,11 +69,11 @@ import worldgenWorkerUrl from './workers/worldgen.ts?worker&url';
 import {
   addressFromView,
   buildRing,
-  CLASS_ATMOSPHERE_FLAG,
   type Place,
   placeFromAddress,
   sectorOf,
   timeForT,
+  usesClassAtmosphere,
 } from './world.ts';
 
 export type WorkerKind = 'render' | 'sim' | 'worldgen';
@@ -808,7 +808,7 @@ export function startApp(opts: AppOptions): App {
     }
     const linkFlags = address.flags.length > 0 ? address.flags : [...parseFlags(search)];
     const resolvedFlags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
-    const classAtmosphere = resolvedFlags.includes(CLASS_ATMOSPHERE_FLAG);
+    const classAtmosphere = usesClassAtmosphere(address, resolvedFlags);
     // Forward pluggable `?gen=` world generator IDs (`archipelago-v1`, etc.) vs numeric schema versions (`2`).
     const urlGen =
       address.overrides.generator === undefined &&
