@@ -217,6 +217,30 @@ describe('shared-world entry browser checks (#5909)', () => {
     const backBtn = document.querySelector<HTMLButtonElement>('.aw-sw-entry__pill');
     if (!backBtn) throw new Error('missing backBtn');
     expect(backBtn.textContent).toBe('Back to solo');
+
+    // Verify /w/ Back-to-solo pill yields cleanly below visible .aw-live-presence & .aw-sd-host on 1440x900 and 844x390 phone landscape.
+    const livePresence = document.createElement('div');
+    livePresence.className = 'aw-live-presence';
+    livePresence.style.cssText =
+      'position:fixed;top:64px;left:50%;transform:translateX(-50%);width:220px;height:36px;';
+    document.body.appendChild(livePresence);
+    cleanups.push(() => livePresence.remove());
+
+    for (const [w, h] of [
+      [1440, 900],
+      [844, 390],
+    ] as const) {
+      await page.viewport(w, h);
+      await new Promise((r) => setTimeout(r, 20));
+      const backRect = visibleRect(backBtn);
+      const lpRect = visibleRect(livePresence);
+      if (!backRect || !lpRect) throw new Error('missing /w/ pill rect');
+      expect(rectsOverlap(backRect, lpRect), `/w/ overlap with live-presence at ${w}x${h}`).toBe(
+        false,
+      );
+      expect(backRect.bottom).toBeLessThanOrEqual(h);
+    }
+
     backBtn.click();
     expect(soloNav).toHaveLength(1);
     const soloUrl = soloNav[0];
