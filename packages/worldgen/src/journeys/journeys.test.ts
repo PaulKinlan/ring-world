@@ -6,7 +6,7 @@ import { dcos, dsin, dsqrt } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import {
   classifySeasonQuarter,
   createEcologyMigrationFlow,
