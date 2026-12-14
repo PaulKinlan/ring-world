@@ -35,15 +35,28 @@ describe('groundcover species packing & clump mesh', () => {
     expect(clumpSliceForQuality(mesh, 'high')).toBe(mesh.high);
   });
 
-  it('builds watertight outward-CCW low (20-tri) and high (80-tri) procedural rock shells (#1059)', () => {
+  it('builds watertight outward-CCW low (80-tri) and high (320-tri) subdivided rock shells (#1059, #6245)', () => {
     const rock = buildRockMesh();
     expect(rock.vertices.length % ROCK_VERTEX_FLOATS).toBe(0);
     const totalVerts = rock.vertices.length / ROCK_VERTEX_FLOATS;
-    expect(rock.low.indexCount).toBe(20 * 3);
-    expect(rock.high.indexCount).toBe(80 * 3);
+    expect(rock.low.vertexCountPerInstance).toBe(42);
+    expect(rock.low.indexCount).toBe(80 * 3);
+    expect(rock.high.vertexCountPerInstance).toBe(162);
+    expect(rock.high.indexCount).toBe(320 * 3);
+    expect(totalVerts).toBe(42 + 162);
     expect(rock.indices.length).toBe(rock.low.indexCount + rock.high.indexCount);
     expect(rockSliceForQuality(rock, 'low')).toBe(rock.low);
     expect(rockSliceForQuality(rock, 'high')).toBe(rock.high);
+
+    for (let v = 0; v < totalVerts; v++) {
+      const vx = rock.vertices[v * 4] as number;
+      const vy = rock.vertices[v * 4 + 1] as number;
+      const vz = rock.vertices[v * 4 + 2] as number;
+      const bf = rock.vertices[v * 4 + 3] as number;
+      expect(Math.hypot(vx, vy, vz)).toBeCloseTo(1, 5);
+      expect(bf).toBeGreaterThanOrEqual(0);
+      expect(bf).toBeLessThanOrEqual(1);
+    }
 
     for (let t = 0; t < rock.indices.length; t += 3) {
       const ia = rock.indices[t] as number;

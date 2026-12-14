@@ -4,6 +4,7 @@
 import { type App, defaultWorkers } from '../app.ts';
 import type { BuildingBridgeController } from '../building/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag gating Wave M4-C modular shelter construction. */
 export const BUILDING_FLAG = 'building';
@@ -82,7 +83,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: BuildingBridgeController | undefined;
 
-    void import('../building/boot.ts').then(
+    mountLazyFlag(
+      () => import('../building/boot.ts'),
       ({ attachBuildingBridge }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -90,8 +92,11 @@ const flag: FeatureFlag = {
         }
         controller = attachBuildingBridge(app, { renderPort });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+        },
       },
     );
 

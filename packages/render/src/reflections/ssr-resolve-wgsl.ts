@@ -1,5 +1,7 @@
 // SSR temporal resolve & opaque wet-reflection composite WGSL builders.
 
+import { SSR_RESOLVE_CHECKER_WGSL } from './ssr-resolve-checker-wgsl.ts';
+
 /** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
 const SSR_RESOLVE_BODY_WGSL = /* wgsl */ `
 alias sr_hf = f32;
@@ -342,6 +344,7 @@ fn csResolveQuarter(
     }
   }
 }
+${SSR_RESOLVE_CHECKER_WGSL}
 `;
 
 /** Builds the SSR temporal resolve WGSL shader with optional `shader-f16` color/confidence math. */

@@ -458,38 +458,38 @@
     {
       "id": "explorer/explorer-suit",
       "kind": "prop",
-      "file": "explorer/explorer-suit.e6a6365e.glb",
-      "bytes": 53384,
-      "vertexCount": 1421,
+      "file": "explorer/explorer-suit.5fbb4309.glb",
+      "bytes": 68528,
+      "vertexCount": 1745,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 5826,
+          "indexCount": 9447,
           "maxDistanceM": 40
         },
         {
-          "firstIndex": 5826,
-          "indexCount": 2664,
+          "firstIndex": 9447,
+          "indexCount": 2622,
           "maxDistanceM": 120
         },
         {
-          "firstIndex": 8490,
-          "indexCount": 444,
+          "firstIndex": 12069,
+          "indexCount": 549,
           "maxDistanceM": 300
         }
       ],
       "boundsM": {
         "min": [
-          -0.3203358054161072,
-          0.0002141611184924841,
-          -0.20977959036827087
+          -0.3166760206222534,
+          0.00010413076961413026,
+          -0.2046862095594406
         ],
         "max": [
-          0.3147938847541809,
-          1.8070650100708008,
-          0.20120981335639954
+          0.3219393491744995,
+          1.8117064237594604,
+          0.21099115908145905
         ],
-        "radius": 1.8113389015197754
+        "radius": 1.8117600679397583
       },
       "materials": [
         "primary",
@@ -505,34 +505,34 @@
     {
       "id": "prop/shared-wayfinder-cairn",
       "kind": "prop",
-      "file": "prop/shared-wayfinder-cairn/shared-wayfinder-cairn.01c2be82.glb",
-      "bytes": 145236,
-      "vertexCount": 5244,
+      "file": "prop/shared-wayfinder-cairn/shared-wayfinder-cairn.1f3b1f80.glb",
+      "bytes": 230416,
+      "vertexCount": 8520,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 5244,
+          "indexCount": 8520,
           "maxDistanceM": 40
         },
         {
-          "firstIndex": 5244,
+          "firstIndex": 8520,
           "indexCount": 3000,
           "maxDistanceM": 120
         },
         {
-          "firstIndex": 8244,
+          "firstIndex": 11520,
           "indexCount": 750,
           "maxDistanceM": 300
         }
       ],
       "boundsM": {
         "min": [
-          -0.8559508919715881,
+          -0.8774351477622986,
           0,
           -0.8600000143051147
         ],
         "max": [
-          0.8559508919715881,
+          0.8774351477622986,
           2.8499999046325684,
           1.2400000095367432
         ],

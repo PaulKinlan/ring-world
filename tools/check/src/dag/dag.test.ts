@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { GVS_READER_HELD_ENV, withGvsStoreAccess } from '../gvs-install.ts';
 import { didWebBuildSucceed } from '../ratchets/bundle-budget.ts';
 import { parseFileTimes } from '../run-check.ts';
 import {
@@ -37,7 +38,7 @@ import {
   resolveUpstreamPackages,
   selectTargetPackages,
 } from './graph.ts';
-import { parseDagCliArgs, runDag } from './runner.ts';
+import { parseDagCliArgs, runDag, runDagCli } from './runner.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
 const tempDirs: string[] = [];
@@ -502,6 +503,50 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
     };
     for (const key of Object.keys(rawTasks.tasks)) {
       expect(graph.defaultTasks.has(key)).toBe(true);
+    }
+  });
+
+  it('guards standalone CLI invocations (pnpm test* / build) with a GVS reader lease (#6206)', async () => {
+    const slotDir = mkdtempSync(join(tmpdir(), 'dag-gvs-cli-'));
+    try {
+      const seenEnvs: Record<string, string | undefined>[] = [];
+      const seenLocks: string[][] = [];
+      const timeline: string[] = [];
+      let cliPromise: Promise<number> | undefined;
+
+      await withGvsStoreAccess('write', { dir: slotDir, waitTimeoutMs: 0, env: {} }, async () => {
+        cliPromise = runDagCli(
+          ['run', 'test:browser', '--filter=@arcward/web'],
+          { ARCWARD_CHECK_SLOT_DIR: slotDir },
+          REPO_ROOT,
+          async (opts) => {
+            timeline.push('dag:exec');
+            seenEnvs.push(opts.env ?? {});
+            seenLocks.push(readdirSync(slotDir));
+            return {
+              ok: true,
+              total: 1,
+              succeeded: 1,
+              cached: 0,
+              failed: [],
+              durationMs: 1,
+              output: '',
+            };
+          },
+        );
+        await new Promise((r) => setTimeout(r, 120));
+        timeline.push('writer:done');
+      });
+
+      expect(await cliPromise).toBe(0);
+      expect(timeline).toEqual(['writer:done', 'dag:exec']);
+      expect(seenEnvs[0]?.[GVS_READER_HELD_ENV]).toBe('1');
+      expect(seenLocks[0]?.some((f) => /^gvs-reader-[a-f0-9]+-0\.lock$/.test(f))).toBe(true);
+      expect(readdirSync(slotDir)).toEqual([]);
+
+      expect(await runDagCli(['run'], {}, REPO_ROOT)).toBe(2);
+    } finally {
+      rmSync(slotDir, { recursive: true, force: true });
     }
   });
 });
