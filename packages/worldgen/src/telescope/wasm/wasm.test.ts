@@ -117,8 +117,16 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
   it('satisfies <= 4,096 B sync budget, zero WASM imports, and matches checked-in .wat sources', () => {
     expect(isTelescopeWasmAvailable()).toBe(true);
     const modules = [
-      { file: 'telescope-base-kernel.wasm', bytes: getTelescopeBaseKernelWasmBytes() },
-      { file: 'telescope-compose-kernel.wasm', bytes: getTelescopeComposeKernelWasmBytes() },
+      {
+        file: 'telescope-base-kernel.wasm',
+        wat: 'telescope-base-kernel.wat',
+        bytes: getTelescopeBaseKernelWasmBytes(),
+      },
+      {
+        file: 'telescope-compose-kernel.wasm',
+        wat: 'telescope-compose-kernel.wat',
+        bytes: getTelescopeComposeKernelWasmBytes(),
+      },
     ];
     for (const m of modules) {
       expect(m.bytes.byteLength, `${m.file} sync cap`).toBeLessThanOrEqual(MAX_SYNC_WASM_BYTES);
@@ -127,6 +135,9 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
       expect(WebAssembly.Module.imports(compiled), `${m.file} zero imports`).toEqual([]);
       const disk = new Uint8Array(readFileSync(join(wasmDir, m.file)));
       expect(Buffer.compare(Buffer.from(disk), Buffer.from(m.bytes))).toBe(0);
+      const watSource = readFileSync(join(wasmDir, m.wat), 'utf8');
+      expect(watSource, `${m.wat} uses Fixed-Width v128 f64x2 SIMD`).toContain('f64x2.');
+      expect(watSource, `${m.wat} forbids Relaxed SIMD`).not.toContain('relaxed_');
     }
     const out = execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], {
       encoding: 'utf8',
