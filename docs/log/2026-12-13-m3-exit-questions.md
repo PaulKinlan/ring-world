@@ -19,3 +19,4 @@ Claude Code (Opus 5.5), thread "Turn the living ring on by default".
 No code or default changes. Repo checks (`tools/check`) passed.
 - 22:26 UTC: Paul chose (card) to raise the cave lighting budget to 0.65 ms: decision `2026-12-13-m3-cave-lighting-budget`; plan and exit gate updated.
 - 22:26 UTC: Paul chose (card) Option A, current High mix: graduation decision back to accepted with his card as the record; exit gate updated. Remaining before closing #4853: #5837.
+- 2026-12-14 00:50 UTC: main had closed #5837 (PR 5840) and #4853 with a post-fix Metal 3 run (PR 5839). Merged main, kept the cave budget and card citations in the exit gate, set README and plan to M3 done / M4 next.

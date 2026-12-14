@@ -75,7 +75,7 @@ M3 turns a beautiful static landscape into a biosphere that looks different on e
 - **`worldgen-caves`**: Deterministic 3D cave SDF & skylight starwells feeding `m2-digging-volume` (`16-caves-and-underground.md`), including buried builders' undercroft chambers just above the ring foundation datum.
 - **`render-caves-lighting`**: Cave interior bounce/skylight shaft attenuation and torch/suit-lamp point-light support (`<= 0.65 ms` hero GPU; raised from 0.35 ms by decision `2026-12-13-m3-cave-lighting-budget`).
 
-**M3 exit gate (open):** [Try the four areas and review the evidence](../reviews/2026-12-11-m3-living-ring-exit-gate.md). Before closing [#4853](https://github.com/PaulKinlan/ring-world/issues/4853), verify the budgets on hardware, record Paul's choices and ship the accepted defaults with player controls. A feature running on High is not by itself a pass.
+**M3 exit gate (passed 2026-12-14):** [evidence, trial links and decisions](../reviews/2026-12-11-m3-living-ring-exit-gate.md). Paul accepted the current High mix with Options switches (`2026-12-13-m3-living-ring-graduation`) and raised the cave lighting budget to 0.65 ms (`2026-12-13-m3-cave-lighting-budget`); every gate row passes on Apple Metal 3 medians; [#4853](https://github.com/PaulKinlan/ring-world/issues/4853) closed.
 
 **M3 Budgets:** Total hero GPU stays **`<= 12.0 ms`** (`1440p 60 fps`), laptop **`<= 8.0 ms`**, sim tick **`<= 2.0 ms`**, ecology sample `< 2 µs`, fauna tile `< 1.5 ms`.
 

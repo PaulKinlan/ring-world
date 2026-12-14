@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward Sculpt Studio — /wb/sculpt/</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080c12;
+        --panel: #101723;
+        --panel-alt: #151e2d;
+        --border: rgb(148 184 224 / 0.18);
+        --border-strong: rgb(148 184 224 / 0.4);
+        --text: #eef3fb;
+        --muted: #98abc4;
+        --accent: #6ec4ff;
+        --gold: #ffc872;
+        --good: #7ee2a8;
+        --warn: #ffbe6b;
+        --bad: #ff8c8c;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      #sculpt-app {
+        display: grid;
+        grid-template-columns: 300px 1fr 316px;
+        grid-template-rows: 44px 1fr;
+        height: 100vh;
+        width: 100vw;
+      }
+      .sculpt-topbar {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 0 14px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      .sculpt-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      .sculpt-badge {
+        font: 11px/1.2 ui-monospace, Menlo, monospace;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgb(110 196 255 / 0.14);
+        color: var(--accent);
+        border: 1px solid rgb(110 196 255 / 0.3);
+      }
+      .sculpt-topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .sculpt-rail {
+        overflow-y: auto;
+        padding: 12px;
+        background: var(--panel);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .sculpt-rail-left {
+        border-right: 1px solid var(--border);
+      }
+      .sculpt-rail-right {
+        border-left: 1px solid var(--border);
+      }
+      .sculpt-sec {
+        background: var(--panel-alt);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .sculpt-sec h2 {
+        margin: 0;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      .sculpt-field {
+        display: grid;
+        grid-template-columns: 110px 1fr;
+        gap: 6px 8px;
+        align-items: center;
+      }
+      .sculpt-field label {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .sculpt-slider-row {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .sculpt-slider-head {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .sculpt-slider-head strong {
+        color: var(--text);
+        font-family: ui-monospace, Menlo, monospace;
+        font-weight: 600;
+      }
+      select,
+      input[type='text'],
+      input[type='number'],
+      textarea,
+      button {
+        background: #1b2638;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 8px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+        margin: 2px 0;
+      }
+      button {
+        cursor: pointer;
+        font-weight: 500;
+      }
+      button:hover {
+        border-color: var(--border-strong);
+        background: #223047;
+      }
+      button.primary {
+        background: rgb(110 196 255 / 0.18);
+        border-color: rgb(110 196 255 / 0.5);
+        color: #eaf6ff;
+      }
+      button.gold {
+        background: rgb(255 200 114 / 0.18);
+        border-color: rgb(255 200 114 / 0.5);
+        color: #ffe3b0;
+      }
+      .sculpt-btn-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .sculpt-stage {
+        position: relative;
+        overflow: hidden;
+        background: #0a0f18;
+      }
+      #sculpt-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: grab;
+      }
+      #sculpt-canvas:active {
+        cursor: grabbing;
+      }
+      #sculpt-canvas[data-pin-mode='true'] {
+        cursor: crosshair;
+      }
+      #sculpt-pins-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .sculpt-pin-marker {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--gold);
+        color: #080c12;
+        border: 2px solid #080c12;
+        font: 700 11px/20px ui-monospace, Menlo, monospace;
+        text-align: center;
+        pointer-events: auto;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgb(0 0 0 / 0.5);
+      }
+      .sculpt-hud-top {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        padding: 7px 10px;
+        border-radius: 6px;
+        background: rgb(8 12 18 / 0.8);
+        border: 1px solid var(--border);
+        font: 12px/1.4 ui-monospace, Menlo, monospace;
+        pointer-events: none;
+        white-space: pre;
+      }
+      .sculpt-view-bar {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: rgb(10 15 24 / 0.88);
+        border: 1px solid var(--border);
+      }
+      .sculpt-meter {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 4px 8px;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      .sculpt-pin-card {
+        background: #0d1420;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 7px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .sculpt-pin-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 12px;
+      }
+      .sculpt-dropzone {
+        border: 1px dashed var(--border-strong);
+        border-radius: 6px;
+        padding: 8px;
+        text-align: center;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .sculpt-error {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        padding: 14px 18px;
+        background: #2f1419;
+        border: 1px solid var(--bad);
+        border-radius: 8px;
+        color: #ffd7d7;
+        max-width: 440px;
+      }
+      .sculpt-hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="sculpt-app"></div>
+    <script type="module" src="/src/workbench/sculpt/entry.ts"></script>
+  </body>
+</html>

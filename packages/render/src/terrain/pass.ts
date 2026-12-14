@@ -888,6 +888,7 @@ export class TerrainPass implements RenderPass {
       refH: 0,
       frustumCull: opts.frustumCull ?? true,
       tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
+      tileCurvature: (level, ts, tu) => this.#lookupTileCurvatureM(level, ts, tu),
     };
   }
 
@@ -3298,6 +3299,25 @@ export class TerrainPass implements RenderPass {
         this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, this.#boundsScratch[1] + margin);
         return this.#boundsScratch;
       }
+      curLevel++;
+      curTs = Math.floor(curTs / 2);
+      curTu = Math.floor(curTu / 2);
+    }
+    return null;
+  }
+
+  #lookupTileCurvatureM(level: number, ts: number, tu: number): number | null {
+    const cache = this.#cache;
+    if (!cache) return null;
+    const pool = cache.pool;
+    const ringKey = this.#ringKey;
+    let curLevel = level;
+    let curTs = ts;
+    let curTu = tu;
+    const rootLevel = this.#rootLevel;
+    while (curLevel <= rootLevel) {
+      const c = pool.getKnownCurvatureByCoords(curLevel, curTs, curTu, ringKey);
+      if (c !== null) return c;
       curLevel++;
       curTs = Math.floor(curTs / 2);
       curTu = Math.floor(curTu / 2);

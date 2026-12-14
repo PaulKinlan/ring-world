@@ -1256,17 +1256,22 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
       expect(src, `${label} uniform quad derivatives`).toContain('dpdxFine(pCQuad)');
       expect(src, `${label} uniform quad derivatives`).toContain('dpdyFine(pCQuad)');
       expect(src, `${label} normalized beam smoothstep`).toContain(
-        'let uBeam = min(sqrt(beamPerp2) / max(b.radiusM, vec4<f32>(1e-3)), vec4<f32>(4.0));',
+        'let uBeam = min(sqrt(beamPerp2) / max(radiusM, 1e-3), 4.0);',
       );
       expect(src, `${label} normalized spot smoothstep`).toContain(
-        'let uSpot = min(sqrt(horiz2) / expandR, vec4<f32>(4.0));',
+        'let uSpot = min(sqrt(horiz2) / expandR, 4.0);',
       );
-      expect(src, `${label} per-lane dist + fwd mask`).toContain('distMask & fwdOrInside');
-      expect(src, `${label} runtime starwell beam guard`).toContain(
-        'any(bMask & (b.starwell > vec4<f32>(0.0)))',
+      // Shafts run per active lane in scalar form (#5956): Apple GPUs have no vector ALU, so a
+      // vec4 batch holding 1 shaft wasted 3/4 of its math.
+      expect(src, `${label} active-lane shaft loop`).toContain('for (var i = 0; i < lanes; i++) {');
+      expect(src, `${label} batch 0 lane count`).toContain('i32(min(runtimeShafts, 4u)),');
+      expect(src, `${label} batch 1 lane count`).toContain('i32(min(runtimeShafts, 8u)) - 4,');
+      expect(src, `${label} per-lane dist guard`).toContain('if (surfDist < b.minSurfDist[i]) {');
+      expect(src, `${label} per-lane fwd mask`).toContain(
+        '(rayDotShaft > 0.0 || camInsideHoriz) && perpRay2 < maxSpotR2 && beamGain > 0.0',
       );
-      expect(src, `${label} runtime starwell spot guard`).toContain(
-        'any(sMask & (b.starwell > vec4<f32>(0.0)))',
+      expect(src, `${label} runtime starwell guard`).toContain(
+        'let isStarwell = (!CL_USE_SPEC || CL_HAS_STARWELL) && starwell > 0.0;',
       );
       expect(src, `${label} headlamp cone guard`).toContain('if (cl.lampFwd.w > 0.5)');
     }
