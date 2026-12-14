@@ -1,6 +1,6 @@
 # 2026-12-14 — Cut vertex & fragment GPU bottleneck in `gpu.water` (`Closes #6177`)
 
-- **Branch:** `antigravity/perf-6177-water-gpu-pass` (base: `origin/main` `3be9e4b4`)
+- **Branch:** `antigravity/perf-6177-water-gpu-pass` (base: `origin/main` `750b73cd`)
 - **Author:** `[antigravity render-taa]`
 - **Files owned:** `packages/render/src/water/**`, `docs/log/2026-12-14-perf-6177-water-gpu-pass.md`
 
@@ -30,9 +30,22 @@ Despite `3.16x`–`4.0x` fewer pixels and no `SSR`/`sceneCopy` on `low`, `gpu.wa
   - `fs`: checks `optDepth * minAbs < 5.6` before `exp2()` / `sceneCopy` refraction; gates `shoreLace` (`isHero && distM < 450.0`) and `shorePatch` + `sin()` (`distM < select(320.0, 1200.0, isHero)`); tightens `low` `capGlint` (`110 m`) and gates 2nd GGX `sparkle` lobe to `isHero && flyFactor > 0.001`.
 - `packages/render/src/water/pass.test.ts`: Added unit tests covering all WGSL specialization guards and low/high 4-LOD mesh routing (`65x65`, `32x32`, `16x16`, `8x8`) + `detailOrigin.w`.
 
-## Measurements & Checks
+## Measurements (Apple Metal 3 `BAAB`, `--duration 6 --headless`)
+
+Paired runs comparing `origin/main` (`750b73cd`, `A1`/`A2`) vs `c2a35e10` (`B1`/`B2`), including DVFS-normalized `gpu.water / gpu.resolve`:
+
+| Scene | Metric | `A1` | `A2` | `A` mean | `B1` | `B2` | `B` mean | Delta vs `A` mean |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `macbook-coastal-low` (`1367x854`) | `gpu.water` p50 / p95 | `0.210 / 1.607` | `0.381 / 0.934` | `0.296 / 1.271` | `0.282 / 0.787` | `0.243 / 0.793` | **`0.263 / 0.790`** | **`-11.1% / -37.8%`** |
+| `macbook-coastal-low` (`1367x854`) | `water / resolve` p50 / p95 | `0.563 / 1.159` | `0.579 / 1.021` | `0.571 / 1.090` | `0.525 / 0.648` | `0.473 / 0.625` | **`0.499 / 0.637`** | **`-12.6% / -41.6%` norm** |
+| `macbook-coastal-high` (`2429x1518`) | `gpu.water` p50 / p95 | `0.327 / 0.798` | `0.341 / 0.823` | `0.334 / 0.811` | `0.333 / 0.766` | `0.335 / 0.804` | **`0.334 / 0.785`** | `0.0% / -3.2%` |
+| `macbook-coastal-high` (`2429x1518`) | `gpu.frame` p50 / p95 | `5.690 / 6.296` | `5.945 / 7.514` | `5.818 / 6.905` | `5.692 / 6.337` | `5.637 / 6.803` | **`5.665 / 6.570`** | **`-2.6% / -4.9%`** |
+| `great-noon-walk` (`1280x720`, 7 coalesced passes) | `gpu.water` p50 / p95 | `0.557 / 1.272` | `0.548 / 0.872` | `0.553 / 1.072` | `0.518 / 1.162` | `0.642 / 1.069` | `0.580 / 1.116` | within noise |
+
+## Checks & Visual Parity
 
 - `pnpm exec biome check --write packages/render/src/water/` — PASS (`15` files).
 - `pnpm --filter @arcward/render exec vitest run --project node src/water/ src/device/pipeline-constants.test.ts src/waterfalls/` — PASS (`13/13` files, `93/93` tests).
 - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/water/ src/waterfalls/` — PASS (`2/2` files, `14/14` tests, `sw=false`, `f16=true`, `waterfalls-128x72.json` `1.90%`).
-- Live Metal 3 ABBA benchmarks & Stage 2 strict check recorded below on final commit.
+- `pnpm --filter @arcward/tool-bench test:browser` (`visual.test.ts`): `ref-high-day` `1.20%` (`PASS`, vs `1.10%` on `origin/main`), `ref-into-the-ground` `1.87%` (`PASS`, vs `2.01%`), `ref-from-the-ridge` `1.21%` (`PASS`), `ref-first-light` `0.03%` (`PASS`), `ref-long-dusk` `0.03%` (`PASS`), `ref-into-the-star` `0.08%` (`PASS`); `ref-under-the-plate` `3.37%` matches `origin/main` (`3.29%`).
+- Stage 2 strict check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`) — run on final head.
