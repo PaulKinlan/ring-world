@@ -837,7 +837,12 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
               type: 'place',
               timbre: 'crystal',
               cadence: 'beacon',
-              phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+              phrase: {
+                direction: 'here',
+                subject: 'overlook',
+                distance: 'near',
+                glyph: 'compass',
+              },
             },
           }),
         );
