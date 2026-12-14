@@ -415,6 +415,8 @@ describe('web-survival-start core mechanics (#5967, Design 75)', () => {
     expect(teleports.length).toBeGreaterThanOrEqual(1);
     expect(Math.abs(getPos().ts0 - campPos.ts0)).toBeLessThan(5);
 
+    expect(ctrl.fetchDroppedPackNow().ok).toBe(false);
+    setPos({ ts0: campPos.ts0 + 200, s: 5, u: 250, h: 12_000 });
     expect(ctrl.fetchDroppedPackNow().ok).toBe(true);
     expect(ctrl.getSnapshot().view.droppedPackMarker).toBeNull();
     expect([...data.keys()].some((k) => k.startsWith(SURVIVAL_SAVE_PREFIX))).toBe(true);

@@ -1,6 +1,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
+  EYE_HEIGHT_M,
   INVENTORY_ACTION_EVENT,
   INVENTORY_HUD_EVENT,
   INVENTORY_READY_EVENT,
@@ -20,8 +21,11 @@ import {
   SURVIVAL_CRAFT_ENVELOPE_EVENT,
   SURVIVAL_ECOLOGY_EVENT,
   SURVIVAL_TOGGLE_KEY,
+  type SurvivalBridgeSnapshot,
   shouldIgnoreSurvivalHotkey,
 } from './boot.ts';
+import { mountCheckPanel } from './check-panel.ts';
+import { mountSurvivalOverlays } from './overlays.ts';
 import { SURVIVAL_SAVE_PREFIX } from './types.ts';
 
 class MockDoc extends EventTarget {
@@ -182,7 +186,7 @@ describe('survival/boot (#1379, #5967)', () => {
     expect(lastInv?.active).toBe(false);
   });
 
-  it('guards KeyB hotkey safely against editable targets and resets on ring swap', () => {
+  it('guards Alt+Shift+B hotkey safely against bare KeyB, editable targets, and resets on ring swap', () => {
     expect(SURVIVAL_TOGGLE_KEY).toBe('KeyB');
     const doc = new MockDoc();
     expect(
@@ -195,11 +199,41 @@ describe('survival/boot (#1379, #5967)', () => {
           altKey: false,
           shiftKey: false,
           code: 'KeyB',
+          target: { tagName: 'DIV' },
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurvivalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: true,
+          shiftKey: true,
+          code: 'KeyB',
           target: { tagName: 'INPUT', type: 'text' },
         } as unknown as KeyboardEvent,
         doc as unknown as Document,
       ),
     ).toBe(true);
+    expect(
+      shouldIgnoreSurvivalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: true,
+          shiftKey: true,
+          code: 'KeyB',
+          target: { tagName: 'DIV' },
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
 
     const { app, swapRing } = makeFakeApp('verdant-halo');
     const ctrl = attachSurvivalBridge(app, {
@@ -303,8 +337,8 @@ describe('survival/boot (#1379, #5967)', () => {
       repeat: false,
       ctrlKey: false,
       metaKey: false,
-      altKey: false,
-      shiftKey: false,
+      altKey: true,
+      shiftKey: true,
       code: 'KeyB',
       target: { tagName: 'DIV' },
     } as unknown as KeyboardEvent;
@@ -502,5 +536,275 @@ describe('survival/boot (#1379, #5967)', () => {
       expect(doc.counts.get(evt) ?? 0).toBe(0);
       expect(win.counts.get(evt) ?? 0).toBe(0);
     }
+  });
+
+  it('persists Always show meters toggles, gates Explore actions, enforces 8 m pack pickup, and fixes double EYE_HEIGHT_M & live water (#6085, #6086, #6087)', () => {
+    const doc = new MockDoc();
+    const { app, setPos, setTimeS } = makeFakeApp('verdant-halo');
+    const teleports: number[] = [];
+    const origSend = app.sim?.send?.bind(app.sim);
+    if (app.sim) {
+      app.sim.send = (msg: {
+        type?: string;
+        pos?: { ts0: number; s: number; u: number; h: number };
+      }) => {
+        if (msg.type === 'teleport' && msg.pos) teleports.push(msg.pos.h);
+        origSend?.(msg as never);
+      };
+    }
+
+    // Ground at 12 m -> standing player eye height is 12 + EYE_HEIGHT_M.
+    const groundH = 12;
+    setPos({ ts0: 10, s: 8, u: 0, h: groundH + EYE_HEIGHT_M });
+
+    const emittedSurv: SurvivalHudDetail[] = [];
+    doc.addEventListener(SURVIVAL_HUD_EVENT, (ev) => {
+      emittedSurv.push((ev as CustomEvent<SurvivalHudDetail>).detail);
+    });
+
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      audio: null,
+      mountFieldHud: false,
+      storage: null,
+      getGroundHeightM: () => groundH,
+      waterLevelM: 11.9,
+    });
+
+    // 1. Toggle-always-meters action event persists and propagates via SURVIVAL_HUD_EVENT (#6086).
+    expect(emittedSurv.at(-1)?.alwaysMeters).toBe(false);
+    doc.dispatchEvent(
+      new CustomEvent(SURVIVAL_ACTION_EVENT, { detail: { action: 'toggle-always-meters' } }),
+    );
+    expect(ctrl.getSnapshot().view.preferences.alwaysMeters).toBe(true);
+    expect(emittedSurv.at(-1)?.alwaysMeters).toBe(true);
+    setTimeS(10);
+    ctrl.sampleNow();
+    expect(ctrl.getSnapshot().view.preferences.alwaysMeters).toBe(true);
+    expect(emittedSurv.at(-1)?.alwaysMeters).toBe(true);
+
+    // 2. Foot height wading vs dry above water: eye at 12 + 1.65 (foot 12) <= waterLevelM 11.9 + 0.15 => wet!
+    expect(ctrl.getSnapshot().survival.wetness).toBeGreaterThan(0);
+
+    // Move to elevated dry spot (foot 15 > 12.05) and let wetness settle, then gather + craft camp.
+    setPos({ ts0: 14, s: 8, u: 0, h: 15 + EYE_HEIGHT_M });
+    for (let i = 0; i < 18; i++) ctrl.gatherMaterial();
+    doc.dispatchEvent(
+      new CustomEvent(INVENTORY_ACTION_EVENT, {
+        detail: { action: 'craft', recipeId: 'fire-kit' },
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent(INVENTORY_ACTION_EVENT, { detail: { action: 'craft', recipeId: 'lean-to' } }),
+    );
+    expect(ctrl.makeCampHere('High Camp').ok).toBe(true);
+    const savedCamp = ctrl.getSnapshot().view.camps[0];
+    expect(savedCamp?.pos.h).toBeCloseTo(15, 2);
+
+    // 3. Switching to Explore mode blocks survival/pack actions & custom events (#6086).
+    expect(ctrl.requestModeSwitch('explore').ok).toBe(true);
+    expect(ctrl.forageNearest().ok).toBe(false);
+    expect(ctrl.gatherMaterial().ok).toBe(false);
+    expect(ctrl.salvageRuin().ok).toBe(false);
+    expect(ctrl.eatNearest().ok).toBe(false);
+    expect(ctrl.drinkHere().ok).toBe(false);
+    expect(ctrl.repairCurrentStation('relay-1').ok).toBe(false);
+    const beforeHarvest = ctrl.getSnapshot().inventory.harvestedCount;
+    doc.dispatchEvent(
+      new CustomEvent(INVENTORY_ACTION_EVENT, { detail: { action: 'craft', recipeId: 'torch' } }),
+    );
+    expect(ctrl.getSnapshot().inventory.harvestedCount).toBe(beforeHarvest);
+    expect(ctrl.requestModeSwitch('survival').ok).toBe(true);
+
+    // 4. Blackout far away, wake at camp -> teleports to footH + EYE_HEIGHT_M (NOT +2*EYE_HEIGHT_M, #6087).
+    setPos({ ts0: 90, s: 8, u: 180, h: 12_000 });
+    for (let i = 0; i < 60 && !ctrl.getSnapshot().survival.needsRespawn; i++) {
+      setTimeS(20 + i * 120);
+      ctrl.sampleNow();
+    }
+    expect(ctrl.getSnapshot().survival.needsRespawn).toBe(true);
+    expect(ctrl.wakeFromBlackoutNow().ok).toBe(true);
+    expect(teleports.at(-1)).toBeCloseTo(15 + EYE_HEIGHT_M, 2);
+
+    // 5. Out-of-range dropped pack pickup is rejected until walking within 8 m (#6086).
+    expect(ctrl.fetchDroppedPackNow().ok).toBe(false);
+    setPos({ ts0: 90, s: 10, u: 180, h: 12_000 });
+    expect(ctrl.fetchDroppedPackNow().ok).toBe(true);
+
+    // 6. Live default bridge without waterLevelM/getGroundHeightM samples ring water/ground cleanly (#6087).
+    ctrl.stop();
+    const { app: liveApp } = makeFakeApp('verdant-halo');
+    const liveCtrl = attachSurvivalBridge(liveApp, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      audio: null,
+      mountFieldHud: false,
+      storage: null,
+    });
+    expect(Number.isFinite(liveCtrl.sampleNow().survival.hydration)).toBe(true);
+    liveCtrl.stop();
+  });
+
+  it('ships coarse 44px tap targets, dock-ready pill/tip CSS, and disabled Explore & out-of-range pack affordances (#6085, #6086)', () => {
+    interface MiniNode {
+      id: string;
+      hidden: boolean;
+      disabled: boolean;
+      open: boolean;
+      textContent: string;
+      className: string;
+      attrs: Map<string, string>;
+      children: MiniNode[];
+      listeners: Map<string, Array<(ev?: unknown) => void>>;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      append(...nodes: Array<MiniNode | string>): void;
+      replaceChildren(...nodes: Array<MiniNode | string>): void;
+      addEventListener(type: string, fn: (ev?: unknown) => void): void;
+      remove(): void;
+      querySelector(sel: string): MiniNode | null;
+      querySelectorAll(sel: string): MiniNode[];
+    }
+    const makeEl = (tag: string): MiniNode => {
+      const node: MiniNode = {
+        id: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        textContent: '',
+        className: tag,
+        attrs: new Map(),
+        children: [],
+        listeners: new Map(),
+        setAttribute(k, v) {
+          this.attrs.set(k, v);
+          if (k === 'id') this.id = v;
+          if (k === 'class') this.className = v;
+        },
+        getAttribute: (k) => node.attrs.get(k) ?? null,
+        removeAttribute: (k) => void node.attrs.delete(k),
+        append(...nodes) {
+          for (const n of nodes) {
+            if (typeof n === 'string') node.textContent += n;
+            else node.children.push(n);
+          }
+        },
+        replaceChildren(...nodes) {
+          node.children.length = 0;
+          node.textContent = '';
+          node.append(...nodes);
+        },
+        addEventListener(type, fn) {
+          const list = node.listeners.get(type) ?? [];
+          list.push(fn);
+          node.listeners.set(type, list);
+        },
+        remove() {},
+        querySelector(sel) {
+          return node.querySelectorAll(sel)[0] ?? null;
+        },
+        querySelectorAll(sel) {
+          const out: MiniNode[] = [];
+          const attrMatch =
+            sel.match(/^\[([^=\]]+)="([^"]+)"\]$/) ?? sel.match(/^button\[([^=\]]+)="([^"]+)"\]$/);
+          const walk = (cur: MiniNode) => {
+            if (attrMatch && cur.attrs.get(attrMatch[1] ?? '') === attrMatch[2]) out.push(cur);
+            for (const c of cur.children) walk(c);
+          };
+          walk(node);
+          return out;
+        },
+      };
+      return node;
+    };
+    const head = makeEl('head');
+    const body = makeEl('body');
+    const styles: MiniNode[] = [];
+    const domDoc = {
+      head,
+      body,
+      documentElement: head,
+      createElement: (tag: string) => {
+        const el = makeEl(tag);
+        if (tag === 'style') styles.push(el);
+        return el;
+      },
+      createTextNode: (t: string) => t,
+      getElementById: (id: string) => styles.find((s) => s.id === id) ?? null,
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+    } as unknown as Document;
+
+    const noop = () => {};
+    const cp = mountCheckPanel(domDoc, {
+      onAction: noop,
+      onCraft: noop,
+      onConsumeSlot: noop,
+      onStoreSlot: noop,
+      onTakeCampItem: noop,
+      onToggleOpen: noop,
+      releasePointerLock: noop,
+    });
+    const ov = mountSurvivalOverlays(domDoc, {
+      onSelectNewRingMode: noop,
+      onRequestModeSwitch: noop,
+      onToggleAlwaysMeters: noop,
+      onToggleScreenCues: noop,
+      onDismissHint: noop,
+    });
+
+    const checkCss = styles.find((s) => s.id === 'aw-survival-check-style')?.textContent ?? '';
+    const overlayCss = styles.find((s) => s.id === 'aw-survival-overlays-style')?.textContent ?? '';
+    expect(checkCss).not.toContain(
+      'top: max(12px, env(safe-area-inset-top, 0px));\n  left: max(12px',
+    );
+    expect(checkCss).toContain('@media (pointer: coarse)');
+    expect(checkCss).toContain('min-height: 44px');
+    expect(overlayCss).toContain('@media (max-width: 760px)');
+    expect(overlayCss).toContain('@media (pointer: coarse)');
+    expect(overlayCss).toContain('min-height: 44px');
+
+    const { app, setPos } = makeFakeApp('verdant-halo');
+    const ctrl = attachSurvivalBridge(app, {
+      doc: new MockDoc() as unknown as Document,
+      intervalMs: 0,
+      audio: null,
+      mountFieldHud: false,
+      storage: null,
+      getGroundHeightM: () => 12,
+      waterLevelM: 0,
+    });
+    cp.setOpen(true);
+    const snap = ctrl.getSnapshot();
+    const outOfRangeSnap: SurvivalBridgeSnapshot = {
+      ...snap,
+      view: {
+        ...snap.view,
+        sharedSwitch: { ...snap.view.sharedSwitch, activeMode: 'explore' },
+        droppedPackMarker: {
+          packId: 'p1',
+          pos: { ts0: 50, s: 0, u: 0, h: 12 },
+          distanceM: 95,
+          bearingDeg: 0,
+          relativeAzimuthDeg: 0,
+          label: 'Dropped pack',
+        },
+      },
+    };
+    cp.update(outOfRangeSnap);
+    const fetchBtn = body.querySelector('[data-survival-act="fetch-pack"]') as unknown as MiniNode;
+    const forageBtn = body.querySelector('[data-survival-act="forage"]') as unknown as MiniNode;
+    expect(fetchBtn.disabled).toBe(true);
+    expect(fetchBtn.textContent).toContain('95 m');
+    expect(forageBtn.disabled).toBe(true);
+
+    setPos({ ts0: 10, s: 8, u: 0, h: 15 });
+    ov.stop();
+    cp.stop();
+    ctrl.stop();
   });
 });
