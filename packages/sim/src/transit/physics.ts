@@ -1,11 +1,17 @@
 // Pure scalar transit spin/gravity kinematics split out of `transit/kinematics.ts` so UI/contract
 // callers like `apps/web/src/transit/contract.ts` do not transitively pull `transit/wasm`,
 // `player/capsule.ts`, `craft/tuning.ts`, or `@arcward/light` (#5751).
-import { deltaPosS, isZeroSpinRing, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  deltaPosS,
+  effectiveSpinGravityG,
+  isZeroSpinRing,
+  MIN_SPIN_AXIS_CLEARANCE_M as MIN_AXIS_CLEARANCE_M,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
 import { STANDARD_GRAVITY_MPS2 } from '../player/geom.ts';
 import type { TransitRideDirection } from './types.ts';
 
-const MIN_AXIS_CLEARANCE_M = 1_000;
 const WEIGHTLESS_START_FRAC = 0.25;
 const WEIGHTLESS_END_FRAC = 0.75;
 const WEIGHTLESS_G_THRESHOLD = 0.05;
@@ -64,18 +70,16 @@ export function effectiveGravityG(
     return 0;
   }
   const omega = transitSpinOmegaRadS(ring);
+  const g = effectiveSpinGravityG(ring.radiusM, omega, heightM, velSpinwardMps);
+  if (Number.isFinite(g)) return g;
+  // Overflow fallback: divide before squaring extreme finite tangential speeds.
   const safeH = Number.isFinite(heightM) ? heightM : 0;
-  const rawREff = ring.radiusM - safeH;
-  const rEff = Number.isFinite(rawREff)
-    ? Math.max(MIN_AXIS_CLEARANCE_M, rawREff)
-    : MIN_AXIS_CLEARANCE_M;
+  const rEff = Math.max(MIN_AXIS_CLEARANCE_M, ring.radiusM - safeH);
   const safeVs = Number.isFinite(velSpinwardMps) ? velSpinwardMps : 0;
   const vTotal = omega * rEff + safeVs;
   if (!Number.isFinite(vTotal)) return 0;
   const denom = rEff * STANDARD_GRAVITY_MPS2;
   if (!Number.isFinite(denom) || denom <= 0) return 0;
-  const v2 = vTotal * vTotal;
-  if (Number.isFinite(v2)) return v2 / denom;
   const ratio = vTotal / denom;
   const scaled = ratio * vTotal;
   return Number.isFinite(scaled) ? scaled : 0;

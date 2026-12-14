@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "foraged-leaf",
+  "kind": "food",
+  "weightKg": 0.2,
+  "maxStack": 16,
+  "ladderStep": 1,
+  "edibilityPart": "leaf",
+  "nutrition": 16,
+  "hydration": 6,
+  "note": "Generic native leaf part; actual safety and yield come from ring edibility."
+}

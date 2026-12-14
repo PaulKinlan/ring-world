@@ -1,3 +1,4 @@
+import { resolveLifeDensityState } from './living-ring-guidance.ts';
 import {
   loadOptionsPreferences,
   type OptionsPreferences,
@@ -7,6 +8,11 @@ import {
 const modes = ['minimal', 'serene', 'rich'] as const;
 export type LifeDensityMode = (typeof modes)[number];
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
+
+export interface LifeDensityControlContext {
+  readonly lowStart?: boolean;
+  readonly search?: string;
+}
 
 export function readLifeDensityPreference(
   storage?: Pick<Storage, 'getItem'> | null,
@@ -40,7 +46,8 @@ export function connectLifeDensity(
     worker.postMessage({ __arcwardLifeDensity: resolveEffectiveLifeDensity(mode, low, search) });
   send(readLifeDensityPreference());
   subscribers.add(send);
-  const detach = typeof document === 'undefined' ? undefined : attachCoreOptions(document);
+  const detach =
+    typeof document === 'undefined' ? undefined : attachCoreOptions(document, low, search);
   return () => {
     subscribers.delete(send);
     detach?.();
@@ -49,7 +56,7 @@ export function connectLifeDensity(
 
 /** Bare / hydrates the core Options grid on first open. The optional full
  * drawer has a separate World & Visuals section and shares this preference. */
-function attachCoreOptions(doc: Document): () => void {
+function attachCoreOptions(doc: Document, lowStart: boolean, search: string): () => void {
   const cleanup: Array<() => void> = [];
   const mount = () => {
     const grid = doc.querySelector<HTMLElement>('dialog.aw-opt-dialog[open] .aw-opt-grid');
@@ -68,6 +75,7 @@ function attachCoreOptions(doc: Document): () => void {
       cleanup,
       (mode) => writeLifeDensityPreference(mode),
       true,
+      { lowStart, search },
     );
     const resetButton = grid.closest('dialog')?.querySelector('[data-opt-reset]');
     resetButton?.addEventListener('click', reset);
@@ -92,28 +100,78 @@ export function renderLifeDensityControl(
   cleanup: Array<() => void>,
   onChange: (mode: LifeDensityMode, save: boolean) => void,
   core = false,
+  context: LifeDensityControlContext = {},
 ): () => void {
+  const lowStart = context.lowStart === true;
+  const search = context.search ?? '';
+  const wrap = doc.createElement('div');
+  wrap.className = 'aw-opt-density-wrap';
   const group = doc.createElement('div');
   group.className = core ? 'aw-opt-group' : 'aw-opt-quick-row';
   group.setAttribute('role', 'radiogroup');
   group.setAttribute('aria-label', 'Life Density');
+  const descId = `${core ? 'core-' : ''}life-density-desc`;
+  group.setAttribute('aria-describedby', descId);
   const label = doc.createElement('span');
   label.textContent = 'Life Density';
   group.appendChild(label);
+
   const buttons: HTMLButtonElement[] = [];
+  const metaEl = doc.createElement('div');
+  metaEl.id = descId;
+  metaEl.className = 'aw-opt-density-meta';
+  const effectEl = doc.createElement('span');
+  effectEl.className = 'aw-opt-item-consequence';
+  const costEl = doc.createElement('span');
+  costEl.className = 'aw-opt-cost-badge';
+  costEl.dataset.costRank = 'unranked';
+  const forcedEl = doc.createElement('span');
+  forcedEl.className = 'aw-opt-forced-note';
+  forcedEl.dataset.role = 'life-density-forced';
+  forcedEl.hidden = true;
+  metaEl.appendChild(effectEl);
+  metaEl.appendChild(costEl);
+  metaEl.appendChild(forcedEl);
+
+  const autoBtn = doc.createElement('button');
+  autoBtn.type = 'button';
+  autoBtn.className = core ? 'aw-opt-chip' : 'aw-opt-btn';
+  autoBtn.dataset.role = 'life-density-auto';
+  autoBtn.textContent = 'Use Auto (Serene)';
+  autoBtn.hidden = true;
+
+  let currentSaved: LifeDensityMode = prefs.lifeDensity ?? 'serene';
+
   function select(mode: LifeDensityMode, notify: boolean): void {
+    currentSaved = mode;
+    const state = resolveLifeDensityState(mode, lowStart, search);
+    const locked = state.source === 'low-quality' || state.source === 'url';
+    group.dataset.forcedSource = state.source;
     buttons.forEach((button, i) => {
-      const checked = modes[i] === mode;
+      const checked = modes[i] === state.effectiveMode;
       button.tabIndex = checked ? 0 : -1;
       button.setAttribute('aria-checked', String(checked));
+      button.disabled = locked;
+      button.setAttribute('aria-disabled', String(locked));
       const name = ['Minimal', 'Serene', 'Rich'][i] ?? '';
       button.textContent = core ? name : `${checked ? '●' : '○'} ${name}`;
     });
-    if (notify) {
+    effectEl.textContent = state.visibleEffect;
+    costEl.textContent = state.costNote;
+    if (state.forcedReason) {
+      forcedEl.hidden = false;
+      forcedEl.textContent = state.forcedReason;
+    } else {
+      forcedEl.hidden = true;
+      forcedEl.textContent = '';
+    }
+    autoBtn.hidden = !state.canReturnToAuto;
+    if (notify && !locked) {
       onChange(mode, true);
       for (const send of subscribers) if (send !== sync) send(mode);
     }
   }
+
   modes.forEach((mode, i) => {
     const button = doc.createElement('button');
     button.type = 'button';
@@ -124,6 +182,7 @@ export function renderLifeDensityControl(
     button.setAttribute('data-aw-kind', 'choice');
     button.addEventListener('click', () => select(mode, true));
     button.addEventListener('keydown', (event) => {
+      if (button.disabled) return;
       const delta =
         event.key === 'ArrowRight' || event.key === 'ArrowDown'
           ? 1
@@ -139,6 +198,13 @@ export function renderLifeDensityControl(
     group.appendChild(button);
     buttons.push(button);
   });
+
+  autoBtn.addEventListener('click', () => {
+    select('serene', true);
+    buttons[1]?.focus();
+  });
+  group.appendChild(autoBtn);
+
   const sync = (mode: LifeDensityMode) => {
     select(mode, false);
     // The full drawer also holds an in-memory copy used by its other controls.
@@ -146,7 +212,9 @@ export function renderLifeDensityControl(
   };
   subscribers.add(sync);
   cleanup.push(() => subscribers.delete(sync));
-  select(prefs.lifeDensity ?? 'serene', false);
-  parent.appendChild(group);
+  select(currentSaved, false);
+  wrap.appendChild(group);
+  wrap.appendChild(metaEl);
+  parent.appendChild(wrap);
   return () => select('serene', true);
 }

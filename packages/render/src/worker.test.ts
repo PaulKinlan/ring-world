@@ -1025,4 +1025,68 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
     expect(enabled.rcasSharpness).toBeCloseTo(0.55, 6);
     expect(enabled.froxelVolumetrics).toBe(true);
   });
+
+  it('stopAsync() destroys an in-flight Renderer during start() and awaits destroyAsync() (#5942)', async () => {
+    const scope = makeFakeScope();
+    let resolveStart!: (gpu: Awaited<ReturnType<Renderer['start']>>) => void;
+    let resolveDestroy!: () => void;
+    const startSpy = vi.spyOn(Renderer.prototype, 'start').mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveStart = res;
+        }),
+    );
+    const destroyAsyncSpy = vi.spyOn(Renderer.prototype, 'destroyAsync').mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveDestroy = res;
+        }),
+    );
+    const snapCh = new MessageChannel();
+    const obsCh = new MessageChannel();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+      expect(handle.renderer).toBeNull();
+      let settled = false;
+      const stopped = handle.stopAsync?.().then(() => {
+        settled = true;
+      });
+      expect(destroyAsyncSpy).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      resolveDestroy();
+      await stopped;
+      expect(settled).toBe(true);
+      resolveStart({
+        adapter: { info: {} },
+        device: { destroy() {} },
+        info: {},
+        features: [],
+        timestamps: false,
+      } as unknown as Awaited<ReturnType<Renderer['start']>>);
+      await Promise.resolve();
+    } finally {
+      startSpy.mockRestore();
+      destroyAsyncSpy.mockRestore();
+      stopObs();
+      obsCh.port1.close();
+      obsCh.port2.close();
+      snapCh.port1.close();
+      snapCh.port2.close();
+    }
+  });
 });

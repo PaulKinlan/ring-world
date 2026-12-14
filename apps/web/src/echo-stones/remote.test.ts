@@ -1,6 +1,6 @@
 import type { RingPos } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createSharedEchoStonesClient,
   detectSharedEchoWorld,
@@ -52,6 +52,16 @@ function makeServerStone(overrides: Partial<RemoteEchoStoneRecord> = {}): Remote
 describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  afterAll(() => {
+    try {
+      globalThis.localStorage?.removeItem?.('arcward.report-hidden.v1');
+    } catch {
+      // Node workers lack localStorage unless stubbed or configured.
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
   });
 
   it('enforces strict /w/ vs /r/ route detection and ZERO network calls on untouched worlds', async () => {
@@ -320,6 +330,41 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
     }
   });
 
+  it('evicts a moderated stone and notifies even on an otherwise empty delta', async () => {
+    const changed = vi.fn();
+    const urls: string[] = [];
+    const client = createSharedEchoStonesClient({
+      ringKey: VALID_RING_KEY,
+      sharedMode: true,
+      circumferenceM: 262144,
+      pollIntervalMs: 0,
+      onStonesChange: changed,
+      fetchFn: async (url) => {
+        urls.push(String(url));
+        const initial = urls.length === 1;
+        return jsonRes({
+          ringKey: VALID_RING_KEY,
+          rs: 0,
+          ru: 0,
+          since: initial ? 0 : 2,
+          nextSeq: 2,
+          stones: initial ? [makeServerStone(), makeServerStone({ seq: 2, objectId: 'keep' })] : [],
+          removedIds: urls.length === 2 ? ['es-remote-1'] : [],
+          nextRemovedSeq: initial ? 0 : 7,
+        });
+      },
+    });
+    await client.pollRegion(0, 0);
+    expect(client.getStone('es-remote-1')).not.toBeNull();
+    await client.pollRegion(0, 0);
+    expect(client.getStone('es-remote-1')).toBeNull();
+    expect(client.getStone('keep')).not.toBeNull();
+    await client.pollRegion(0, 0);
+    expect(urls[2]).toContain('removedSince=7');
+    expect(changed).toHaveBeenCalledTimes(2);
+    client.stop();
+  });
+
   it('polls regions with cursor tracking, no viewerId, hideAgents=1, prototype-safe parsing, muteAuthor, and immediate reportStone', async () => {
     const requestedUrls: string[] = [];
     const humanStone = makeServerStone({
@@ -433,6 +478,16 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
       expect(reportRes.reportCount).toBe(1);
     }
     expect(changes).toBeGreaterThanOrEqual(4);
+
+    // The general report dialog must also invalidate cached stones, without another POST.
+    const { hideReported } = await import('./report-visibility.ts');
+    client.start();
+    const before = changes;
+    hideReported({ kind: 'echo-stone', ringKey: VALID_RING_KEY, targetId: 'es-agent-5' });
+    expect(changes).toBeGreaterThan(before);
+    expect(client.getStone('es-agent-5')).toBeNull();
+    expect(client.getVisibleStones()).toEqual([]);
+    client.stop();
   });
 
   it('cancels polling timers and aborts all in-flight AbortController requests cleanly on stop()', async () => {

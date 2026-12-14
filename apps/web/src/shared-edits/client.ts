@@ -7,12 +7,14 @@
 // - Local Undo and 1-action author rollback
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { onReportsChanged } from '../echo-stones/report-visibility.ts';
 import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
 import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
 import { jsonHeadersWithRingSpec, RingSpecHeaders } from '../shared-world/ring-spec-header.ts';
+import { keepOp, reportedBuild } from './moderation.ts';
 import {
   type AuthorOwnershipState,
   applySyncViewerAuthor,
@@ -207,6 +209,7 @@ export class SharedEditsClient {
   #activeChunk: SharedEditChunkCoord | null = null;
   #activeRs = 0;
   #activeRu = 0;
+  #offReports?: () => void;
   #started = false;
   #stopped = false;
   #flushing = false;
@@ -376,13 +379,7 @@ export class SharedEditsClient {
           syncAuthorOwnershipFromWorker(this.#ownership, msg.detail.op.authorId);
         }
         if (msg.detail.message !== undefined) this.#lastNotice = msg.detail.message;
-        if (this.#onDelta) {
-          try {
-            this.#onDelta(msg.detail);
-          } catch {
-            // Isolate consumer callback errors.
-          }
-        }
+        this.#emitDelta(msg.detail);
         return;
       }
       if (msg.type === 'se:reply' && msg.id === this.#netClientId) {
@@ -474,15 +471,17 @@ export class SharedEditsClient {
   /** Returns all currently visible active ops (confirmed + pending optimistic, honoring `hideAgents`). */
   activeOps(): SharedEditOverlayEntry[] {
     const out: SharedEditOverlayEntry[] = [];
-    for (const op of this.#confirmed.values()) {
-      if (this.#hideAgents && op.authorKind === 'agent') continue;
-      out.push(op);
-    }
-    for (const op of this.#optimistic.values()) {
-      if (this.#hideAgents && op.authorKind === 'agent') continue;
-      out.push(op);
+    for (const entries of [this.#confirmed, this.#optimistic]) {
+      for (const op of entries.values()) {
+        if (this.#hideAgents && op.authorKind === 'agent') continue;
+        if (!this.#reported(op)) out.push(op);
+      }
     }
     return out;
+  }
+
+  #reported(op: SharedEditOverlayEntry): boolean {
+    return this.#sharedMode && reportedBuild(this.#ringKey, op);
   }
 
   status(): SharedEditsStatus {
@@ -989,8 +988,7 @@ export class SharedEditsClient {
             : this.#now(),
       };
       if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
-      this.#optimistic.delete(entry.clientOpId);
-      this.#confirmed.set(entry.clientOpId, entry);
+      if (!keepOp(entry, this.#confirmed, this.#optimistic, (d) => this.#emitDelta(d))) continue;
       if (!this.#hideAgents || entry.authorKind !== 'agent') {
         applied += 1;
         this.#emitDelta({ reason: 'remote', op: entry });
@@ -1166,6 +1164,7 @@ export class SharedEditsClient {
   start(): void {
     if (this.#stopped || this.#started) return;
     this.#started = true;
+    this.#offReports = onReportsChanged(() => this.#emitDelta({ reason: 'filter' }));
     safeCall(() => this.#doc?.addEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline));
@@ -1196,6 +1195,7 @@ export class SharedEditsClient {
     if (this.#stopped) return;
     this.#stopped = true;
     this.#started = false;
+    this.#offReports?.();
     if (this.#pollTimer !== null) {
       clearInterval(this.#pollTimer);
       this.#pollTimer = null;
@@ -1222,7 +1222,7 @@ export class SharedEditsClient {
   }
 
   #emitDelta(partial: Omit<SharedEditDeltaEventDetail, 'ringKey' | 'activeCount'>): void {
-    if (!this.#onDelta) return;
+    if (!this.#onDelta || (partial.op && this.#reported(partial.op))) return;
     try {
       this.#onDelta({
         ...partial,

@@ -192,5 +192,18 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
       .map((r) => r.detail)
       .join(' ');
     expect(plan).toContain('idx_shared_edit_ops_ring_kind_entity');
+
+    const regionPlan = w
+      .query<{ detail: string }>(
+        'EXPLAIN QUERY PLAN SELECT seq FROM shared_edit_ops WHERE ring_key = ? AND rs = ? AND ru = ? AND hidden = 0 AND seq > ? ORDER BY seq ASC LIMIT ?',
+        'amber-hollow',
+        0,
+        0,
+        0,
+        201,
+      )
+      .map((r) => r.detail)
+      .join(' ');
+    expect(regionPlan).toContain('idx_shared_edit_ops_region');
   });
 });

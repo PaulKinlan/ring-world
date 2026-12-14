@@ -13,6 +13,8 @@ export type WorldFileErrorCode =
   | 'invalid'
   /** Storage failed while writing. What was written before the failure was put back. */
   | 'write-failed'
+  /** At least one original save could not be verified after rollback. */
+  | 'recovery-failed'
   /** Something in the game's own storage cannot be written to a file. */
   | 'cannot-export';
 

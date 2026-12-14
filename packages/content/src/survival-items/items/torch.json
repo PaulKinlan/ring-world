@@ -1,0 +1,10 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "torch",
+  "kind": "gear",
+  "weightKg": 0.7,
+  "maxStack": 4,
+  "ladderStep": 2,
+  "warmthBoost": 18,
+  "note": "Resin-soaked wood torch for shadow-square nights and caves."
+}

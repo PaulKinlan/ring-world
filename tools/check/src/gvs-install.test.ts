@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildSafeInstallPlan,
@@ -39,6 +41,47 @@ afterEach(() => {
 });
 
 describe('gvs-install cross-worktree reader-writer lock (#5724)', () => {
+  it('holds the gate until plain pnpm exits, but skips isolated and already guarded installs', () => {
+    const dir = makeTempDir('gvs-hook-');
+    const hook = fileURLToPath(new URL('../../../.pnpmfile.cjs', import.meta.url));
+    for (const [shared, guarded] of [
+      [true, false],
+      [false, false],
+      [true, true],
+    ]) {
+      const child = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          `
+        const { hooks } = require(${JSON.stringify(hook)});
+        hooks.updateConfig({ enableGlobalVirtualStore: ${shared} });
+        (async () => {
+          await hooks.preResolution();
+          await hooks.preResolution(); // multiple resolutions in one pnpm process
+          console.log(JSON.stringify(require('node:fs').readdirSync(process.env.ARCWARD_CHECK_SLOT_DIR)));
+        })().catch(err => { console.error(err); process.exitCode = 1; });
+      `,
+        ],
+        {
+          env: {
+            ...process.env,
+            ARCWARD_CHECK_SLOT_DIR: dir,
+            ARCWARD_GVS_LOCK: '1',
+            ARCWARD_GVS_WRITER_HELD: guarded ? '1' : undefined,
+          },
+          encoding: 'utf8',
+          timeout: 15_000,
+        },
+      );
+      expect(child.status, child.stderr).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual(
+        shared && !guarded ? ['gvs-install-gate-0.lock'] : [],
+      );
+      expect(readdirSync(dir)).toEqual([]);
+    }
+  });
+
   it('allows concurrent readers, drains active readers before write, and blocks readers during write', async () => {
     const dir = makeTempDir('gvs-rw-');
     const noWait = { dir, waitTimeoutMs: 0, env: {} };
@@ -245,6 +288,7 @@ describe('gvs-install isolation and plan builder (#5724)', () => {
     });
     expect(sharedPlan.mode).toBe('shared');
     expect(sharedPlan.args).toEqual(['install', '--offline', '--frozen-lockfile']);
+    expect(sharedPlan.env.ARCWARD_GVS_WRITER_HELD).toBe('1');
 
     expect(() => buildSafeInstallPlan(['--frozen-lockfile\n--bad'])).toThrow(/control characters/);
     expect(() => buildSafeInstallPlan(['--wait-timeout-ms=-1'])).toThrow(

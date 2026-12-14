@@ -336,6 +336,35 @@ describe('adding a friend’s file', () => {
   });
 });
 
+describe('world recovery', () => {
+  it('warns on incomplete rollback and keeps a retry after closing the dialog', async () => {
+    const file = await worldFile(FRIEND);
+    const r = mount(MINE, { open: async () => file });
+    const before = r.local.snapshot();
+    const set = r.local.setItem;
+    let writes = 0;
+    r.local.setItem = (key, value) => {
+      if (++writes > 1) throw new Error('full');
+      set(key, value);
+    };
+    r.click('load');
+    await until(() => r.dialog().open, 'question');
+    choose('replace');
+    r.click('proceed');
+    r.click('confirm-replace');
+    await until(() => heading(r) === 'Recovery incomplete', 'warning');
+    expect(r.dialog().textContent).not.toContain('Nothing in your world was changed');
+    expect(r.local.snapshot()).not.toBe(before);
+    r.click('close');
+    await until(() => !r.dialog().open, 'close');
+    r.local.setItem = set;
+    r.click('load');
+    await until(() => heading(r) === 'Saves restored', 'recovery');
+    expect(r.local.snapshot()).toBe(before);
+    expect(r.reloads).toBe(0);
+  });
+});
+
 describe('saving', () => {
   it('writes a file the game can read back, through the picker', async () => {
     const r = mount(MINE, { save: true });
