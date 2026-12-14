@@ -382,7 +382,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
 
     // Open details panel so entries are visible & focusable, then test ArrowDown / Home navigation.
     h.q<HTMLElement>('details > summary')?.click();
-    const floatingHost = h.q<HTMLElement>('.aw-upcoming.aw-upcoming-floating');
+    const floatingHost = document.querySelector<HTMLElement>('.aw-upcoming.aw-upcoming-floating');
     expect(floatingHost ? getComputedStyle(floatingHost).zIndex : '').toBe('50');
     try {
       await page.viewport(390, 844);
