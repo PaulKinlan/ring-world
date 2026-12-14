@@ -72,8 +72,29 @@ function isSpectacleKind(kind: unknown): kind is SpectacleKind {
   return kind === 'dawn' || kind === 'dusk' || kind === 'eclipse';
 }
 
-function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
-  if (!isPlainRecord(spec) || !isPlainRecord(spec.light)) return 0;
+interface SpectacleInvariantCache {
+  lightRef: RingSpec['light'];
+  subRef: unknown;
+  starRef: RingSpec['star'];
+  rawRadiusM: number;
+  rawAlpha: number | undefined;
+  rawKind: string;
+  rawA: number | string | undefined;
+  rawB: number | undefined;
+  rawC: number | undefined;
+  rawD: number | undefined;
+  lightKind: RingSpec['light']['kind'];
+  dayS: number;
+  durationS: number;
+  dawnOnset: number;
+  duskOnset: number;
+  eclipseOnset: number;
+  eclipseLabel: string;
+}
+
+const _spectacleCache = new WeakMap<RingSpec, SpectacleInvariantCache>();
+
+function computeSpectacleOnsets(spec: RingSpec): { dawn: number; dusk: number; eclipse: number } {
   const rawAlpha = isPlainRecord(spec.star) ? spec.star.angularRadiusRad : undefined;
   const safeAlpha = Number.isFinite(rawAlpha)
     ? Math.max(rawAlpha as number, MIN_ALPHA_RAD)
@@ -88,10 +109,12 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
         !Number.isFinite(spec.radiusM) ||
         !(spec.radiusM > 0)
       ) {
-        return 0;
+        return { dawn: 0, dusk: 0, eclipse: 0 };
       }
       const slotAngle = TWO_PI / plates.count;
-      if (!Number.isFinite(slotAngle) || !(slotAngle > 0)) return 0;
+      if (!Number.isFinite(slotAngle) || !(slotAngle > 0)) {
+        return { dawn: 0, dusk: 0, eclipse: 0 };
+      }
       const pOverR = Number.isFinite(plates.plateRadiusM) ? plates.plateRadiusM / spec.radiusM : 0;
       const halfLen = Number.isFinite(plates.angularLength)
         ? Math.max(0, 0.5 * plates.angularLength)
@@ -103,10 +126,11 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
           : HALF_PI - safeAlpha;
       const innerContact = Math.max(0, Math.min(0.5 * slotAngle, halfLen - phiEdge));
       const outerContact = Math.max(0, Math.min(0.5 * slotAngle, halfLen + phiEdge));
-      if (kind === 'dawn') return unitFract(innerContact / slotAngle);
-      if (kind === 'dusk') return unitFract(-outerContact / slotAngle);
-      // Diamond-ring totality contact: trailing side of dusk where the star disc vanishes.
-      return unitFract(-innerContact / slotAngle);
+      return {
+        dawn: unitFract(innerContact / slotAngle),
+        dusk: unitFract(-outerContact / slotAngle),
+        eclipse: unitFract(-innerContact / slotAngle),
+      };
     }
     case 'orbital': {
       const orbit = spec.light.orbit;
@@ -114,10 +138,13 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       const cosTilt = Math.max(0, dcos(tiltRad));
       const angleForZ = (z: number): number =>
         cosTilt > 1e-9 ? dacos(clamp(-z / cosTilt, -1, 1)) : HALF_PI;
-      if (kind === 'dawn') return unitFract(angleForZ(-safeAlpha) / TWO_PI);
-      if (kind === 'dusk') return unitFract(1 - angleForZ(safeAlpha) / TWO_PI);
-      // Archlight twilight: moment the descending star limb clears below the local horizon.
-      return unitFract(1 - angleForZ(-safeAlpha) / TWO_PI);
+      const dawnAngle = angleForZ(-safeAlpha);
+      const duskAngle = angleForZ(safeAlpha);
+      return {
+        dawn: unitFract(dawnAngle / TWO_PI),
+        dusk: unitFract(1 - duskAngle / TWO_PI),
+        eclipse: unitFract(1 - dawnAngle / TWO_PI),
+      };
     }
     case 'artificial': {
       const isAxis =
@@ -126,13 +153,101 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       const hi = isAxis ? AXIS_CYCLE_HI : TRACK_BEAM_HI;
       const thetaLo = dacos(-lo);
       const thetaHi = dacos(-hi);
-      if (kind === 'dawn') return unitFract(thetaLo / TWO_PI);
-      if (kind === 'dusk') return unitFract(1 - thetaHi / TWO_PI);
-      return unitFract(1 - thetaLo / TWO_PI);
+      return {
+        dawn: unitFract(thetaLo / TWO_PI),
+        dusk: unitFract(1 - thetaHi / TWO_PI),
+        eclipse: unitFract(1 - thetaLo / TWO_PI),
+      };
     }
     default:
-      return 0;
+      return { dawn: 0, dusk: 0, eclipse: 0 };
   }
+}
+
+function getSpectacleInvariant(spec: RingSpec): SpectacleInvariantCache | null {
+  if (!isPlainRecord(spec) || !isPlainRecord(spec.light)) return null;
+  const light = spec.light;
+  const star = spec.star;
+  const rawAlpha = isPlainRecord(star) ? star.angularRadiusRad : undefined;
+  const lightKind = light.kind;
+
+  let subRef: unknown;
+  let rawA: number | string | undefined;
+  let rawB: number | undefined;
+  let rawC: number | undefined;
+  let rawD: number | undefined;
+  if (lightKind === 'squares' && isPlainRecord(light.plates)) {
+    subRef = light.plates;
+    rawA = light.plates.count;
+    rawB = light.plates.plateRadiusM;
+    rawC = light.plates.angularLength;
+    rawD = light.plates.periodS;
+  } else if (lightKind === 'orbital' && isPlainRecord(light.orbit)) {
+    subRef = light.orbit;
+    rawA = light.orbit.tiltRad;
+    rawB = light.orbit.dayLengthS;
+  } else if (lightKind === 'artificial' && isPlainRecord(light.artificial)) {
+    subRef = light.artificial;
+    rawA = light.artificial.kind;
+    rawB = light.artificial.dayLengthS;
+  }
+
+  const cached = _spectacleCache.get(spec);
+  if (
+    cached &&
+    cached.lightRef === light &&
+    cached.subRef === subRef &&
+    cached.starRef === star &&
+    cached.rawKind === lightKind &&
+    Object.is(cached.rawRadiusM, spec.radiusM) &&
+    Object.is(cached.rawAlpha, rawAlpha) &&
+    Object.is(cached.rawA, rawA) &&
+    Object.is(cached.rawB, rawB) &&
+    Object.is(cached.rawC, rawC) &&
+    Object.is(cached.rawD, rawD)
+  ) {
+    return cached;
+  }
+
+  const rawDayS = dayLengthS(spec);
+  const dayS = Number.isFinite(rawDayS) && rawDayS > 0 ? rawDayS : 0;
+  const rawDuration = duskDurationS(spec);
+  const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
+  const onsets = computeSpectacleOnsets(spec);
+  const entry: SpectacleInvariantCache = {
+    lightRef: light,
+    subRef,
+    starRef: star,
+    rawRadiusM: spec.radiusM,
+    rawAlpha,
+    rawKind: lightKind,
+    rawA,
+    rawB,
+    rawC,
+    rawD,
+    lightKind,
+    dayS,
+    durationS,
+    dawnOnset: onsets.dawn,
+    duskOnset: onsets.dusk,
+    eclipseOnset: onsets.eclipse,
+    eclipseLabel: spectacleLabel('eclipse', lightKind),
+  };
+  _spectacleCache.set(spec, entry);
+  return entry;
+}
+
+function cachedOnsetFor(inv: SpectacleInvariantCache | null, kind: SpectacleKind): number {
+  if (!inv) return 0;
+  if (kind === 'dawn') return inv.dawnOnset;
+  if (kind === 'dusk') return inv.duskOnset;
+  return inv.eclipseOnset;
+}
+
+function cachedLabelFor(inv: SpectacleInvariantCache | null, kind: SpectacleKind): string {
+  if (kind === 'dawn') return 'Dawn';
+  if (kind === 'dusk') return 'Dusk';
+  return inv ? inv.eclipseLabel : 'Nightfall';
 }
 
 /**
@@ -144,10 +259,11 @@ export function spectacleDayFraction(
   kind: SpectacleKind,
   leadS = DEFAULT_SPECTACLE_LEAD_S,
 ): number {
-  const dayS = dayLengthS(spec);
+  const inv = getSpectacleInvariant(spec);
+  if (!inv) return 0;
   const safeLead = sanitizeLeadS(leadS);
-  const leadFrac = Number.isFinite(dayS) && dayS > 0 ? safeLead / dayS : 0;
-  return unitFract(spectacleOnsetFraction(spec, kind) - leadFrac);
+  const leadFrac = inv.dayS > 0 ? safeLead / inv.dayS : 0;
+  return unitFract(cachedOnsetFor(inv, kind) - leadFrac);
 }
 
 /** Lists all jumpable spectacles for `spec` with exact local day fractions and scheme-native labels. */
@@ -155,18 +271,33 @@ export function ringSpectacles(
   spec: RingSpec,
   leadS = DEFAULT_SPECTACLE_LEAD_S,
 ): readonly SpectacleDescriptor[] {
+  const inv = getSpectacleInvariant(spec);
   const safeLead = sanitizeLeadS(leadS);
-  const rawDuration = duskDurationS(spec);
-  const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
-  const lightKind =
-    isPlainRecord(spec) && isPlainRecord(spec.light) ? spec.light.kind : 'artificial';
-  return SPECTACLE_KINDS.map((kind) => ({
-    kind,
-    label: spectacleLabel(kind, lightKind),
-    dayFraction: spectacleDayFraction(spec, kind, safeLead),
-    leadS: safeLead,
-    durationS,
-  }));
+  const durationS = inv ? inv.durationS : 0;
+  const leadFrac = inv && inv.dayS > 0 ? safeLead / inv.dayS : 0;
+  return [
+    {
+      kind: 'dawn',
+      label: 'Dawn',
+      dayFraction: unitFract(cachedOnsetFor(inv, 'dawn') - leadFrac),
+      leadS: safeLead,
+      durationS,
+    },
+    {
+      kind: 'dusk',
+      label: 'Dusk',
+      dayFraction: unitFract(cachedOnsetFor(inv, 'dusk') - leadFrac),
+      leadS: safeLead,
+      durationS,
+    },
+    {
+      kind: 'eclipse',
+      label: cachedLabelFor(inv, 'eclipse'),
+      dayFraction: unitFract(cachedOnsetFor(inv, 'eclipse') - leadFrac),
+      leadS: safeLead,
+      durationS,
+    },
+  ];
 }
 
 /**
@@ -182,36 +313,46 @@ export function nextSpectacle(
 ): SpectacleEvent {
   const baseTime = Number.isFinite(timeS) ? timeS : 0;
   const safeAbsS = Number.isFinite(absS) ? absS : 0;
-  const rawDayS = dayLengthS(spec);
-  const dayS = Number.isFinite(rawDayS) && rawDayS > 0 ? rawDayS : 0;
+  const inv = getSpectacleInvariant(spec);
+  const dayS = inv ? inv.dayS : 0;
   const safeLead = sanitizeLeadS(leadS);
-  const rawDuration = duskDurationS(spec);
-  const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
-  const rawCurFrac = dayS > 0 ? dayFractionAt(spec, safeAbsS, baseTime) : 0;
-  const curFrac = unitFract(rawCurFrac);
-  const candidates = isSpectacleKind(kind) ? [kind] : SPECTACLE_KINDS;
+  const durationS = inv ? inv.durationS : 0;
+  const leadFrac = dayS > 0 ? safeLead / dayS : 0;
+  const curFrac = dayS > 0 ? unitFract(dayFractionAt(spec, safeAbsS, baseTime)) : 0;
 
-  const lightKind =
-    isPlainRecord(spec) && isPlainRecord(spec.light) ? spec.light.kind : 'artificial';
-  let best: SpectacleEvent | null = null;
-  for (const candidate of candidates) {
-    const targetFrac = spectacleDayFraction(spec, candidate, safeLead);
-    const rawDelta = unitFract(targetFrac - curFrac);
+  let bestKind: SpectacleKind = 'dawn';
+  let bestTargetFrac = 0;
+  let bestWaitS = Number.POSITIVE_INFINITY;
+
+  if (isSpectacleKind(kind)) {
+    bestKind = kind;
+    bestTargetFrac = unitFract(cachedOnsetFor(inv, kind) - leadFrac);
+    const rawDelta = unitFract(bestTargetFrac - curFrac);
     const deltaFrac = dayS > 0 && rawDelta <= 1e-12 ? 1 : rawDelta;
-    const waitS = dayS > 0 ? deltaFrac * dayS : 0;
-    const rawTargetTime = baseTime + waitS;
-    const targetTime = Number.isFinite(rawTargetTime) ? rawTargetTime : baseTime;
-    if (best === null || waitS < best.waitS) {
-      best = {
-        kind: candidate,
-        label: spectacleLabel(candidate, lightKind),
-        dayFraction: targetFrac,
-        leadS: safeLead,
-        durationS,
-        timeS: targetTime,
-        waitS,
-      };
+    bestWaitS = dayS > 0 ? deltaFrac * dayS : 0;
+  } else {
+    for (const candidate of SPECTACLE_KINDS) {
+      const targetFrac = unitFract(cachedOnsetFor(inv, candidate) - leadFrac);
+      const rawDelta = unitFract(targetFrac - curFrac);
+      const deltaFrac = dayS > 0 && rawDelta <= 1e-12 ? 1 : rawDelta;
+      const waitS = dayS > 0 ? deltaFrac * dayS : 0;
+      if (waitS < bestWaitS) {
+        bestKind = candidate;
+        bestTargetFrac = targetFrac;
+        bestWaitS = waitS;
+      }
     }
   }
-  return best as SpectacleEvent;
+
+  const rawTargetTime = baseTime + bestWaitS;
+  const targetTime = Number.isFinite(rawTargetTime) ? rawTargetTime : baseTime;
+  return {
+    kind: bestKind,
+    label: cachedLabelFor(inv, bestKind),
+    dayFraction: bestTargetFrac,
+    leadS: safeLead,
+    durationS,
+    timeS: targetTime,
+    waitS: bestWaitS,
+  };
 }
