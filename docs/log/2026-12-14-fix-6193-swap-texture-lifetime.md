@@ -26,5 +26,5 @@
 
 ## Checks
 
-- Stage 1 (`--browser=none`): passed `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` (pre-rewrite `4b0b76e83` in 33 s, re-verified on rewritten `origin/main` `3be9e4b4` merge head; `0` Chromium processes; exact head receipt posted on the PR).
-- Stage 2 (browser / Metal 3): awaiting `[chromium-slot]`.
+- Stage 1 (`--browser=none`): passed `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` (pre-rewrite `4b0b76e83` in 33 s; rewritten `d09051e6` in 100 s, `@arcward/web:test:node` 454/454 files / 2704/2704 tests, `0` Chromium processes).
+- Stage 2 (Metal 3 browser + full `--strict`): `apps/web/src/mobile/integration.browser.test.ts` passed `3/3` in `12.22 s` (phone controls + `a laptop is unchanged (1280x720, mouse)` with zero WebGPU validation errors); full exact-head `pnpm check --strict` receipt posted on `PR #6230`.
