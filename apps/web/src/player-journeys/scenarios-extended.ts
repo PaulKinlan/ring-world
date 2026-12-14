@@ -177,8 +177,8 @@ export function runRingSwitchScenario(): Promise<JourneyResult> {
     );
 
     const storage = createIsolatedStorage({
-      [`arcward.cairns.${keyA}`]: JSON.stringify([{ id: 'cairn-A', s: 120 }]),
-      [`arcward.cairns.${keyB}`]: JSON.stringify([{ id: 'cairn-B', s: 880 }]),
+      [`arcward.waypoints.v1:${keyA}`]: JSON.stringify([{ id: 'wp-A', s: 120 }]),
+      [`arcward.waypoints.v1:${keyB}`]: JSON.stringify([{ id: 'wp-B', s: 880 }]),
     });
     const doc = new FakeDomDocument();
     const win = new EventTarget();
