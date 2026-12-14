@@ -9,7 +9,10 @@ owns:
   - apps/web/src/shared-edits/client.ts
   - apps/web/src/echo-stones/remote.ts      # refresh trigger only (after web-shared-viewer-identity merges)
   - apps/web/src/live-presence/net-protocol.ts
-  - apps/web/src/shared-world/region-refresh.ts   # new
+  - apps/web/src/live-presence/client.ts              # shard notices and link state only
+  - apps/web/src/live-presence/net-worker-runtime.ts  # forward notices and link state to the page only
+  - apps/web/src/shared-world/region-refresh.ts       # new
+  - apps/web/src/shared-world/region-refresh.test.ts  # new
 depends_on: [collector-region-change-push]
 critical_path: true
 size: M
@@ -26,7 +29,9 @@ socket is down. One shared refresher replaces three independent timers.
 
 1. Tests first: a notice triggers one fetch per named store; repeated notices inside 250 ms
    coalesce; with the socket closed the fallback poll runs at 60 s; `/r/` makes zero requests.
-2. `region-refresh.ts` owns the timers and `since` cursors for the active region and its
+2. Deliver `region_changed` and shard link state to the page in both direct and worker modes.
+   Reuse the existing shard socket and worker bridge; no new sockets or global monkeypatches.
+3. `region-refresh.ts` owns the timers and `since` cursors for the active region and its
    (up to 3) read-only neighbours; the three clients register fetchers with it.
 
 ## Definition of done
