@@ -44,13 +44,19 @@ export function createAudioProbeWorkerHost(worldgen: WorldgenMod): AudioProbeWor
   const posScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
   const rebuildQueries = (spec: RingSpec): void => {
+    let sharedCtx: ReturnType<WorldgenMod['ringContext']> | undefined;
     try {
-      acousticQueries = createWorldgenAcousticQueries(worldgen, spec);
+      sharedCtx = worldgen.ringContext(spec);
+    } catch {
+      sharedCtx = undefined;
+    }
+    try {
+      acousticQueries = createWorldgenAcousticQueries(worldgen, spec, sharedCtx);
     } catch {
       acousticQueries = null;
     }
     try {
-      hallQueries = createWorldgenBuildersHallQueries(worldgen, spec);
+      hallQueries = createWorldgenBuildersHallQueries(worldgen, spec, sharedCtx);
     } catch {
       hallQueries = null;
     }
@@ -65,6 +71,11 @@ export function createAudioProbeWorkerHost(worldgen: WorldgenMod): AudioProbeWor
         activeSpec = msg.spec && typeof msg.spec === 'object' ? msg.spec : null;
         acousticQueries = null;
         hallQueries = null;
+        hallCache.ringSpec = null;
+        hallCache.tileKey = '';
+        hallCache.sites.length = 0;
+        hallCache.stations.length = 0;
+        hallCache.entrances.length = 0;
         if (activeSpec) {
           rebuildQueries(activeSpec);
           if (

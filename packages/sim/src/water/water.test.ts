@@ -53,10 +53,12 @@ import {
   isSimWaterVacuumRing,
   MAX_SIM_WATER_OPTION_B_PAIRS,
   NO_SIM_WATER_FLAG,
+  registerSharedRingContext,
   resetWaterIfPresent,
   resolveSimWaterOptionBBandPairs,
   SIM_WATER_FLAG,
   setWorldWater,
+  sharedRingContext,
   syncWaterStateForRing,
   wrapSimWaterAbsS,
 } from './state.ts';
@@ -795,5 +797,20 @@ describe('survey reads water', () => {
     expect(() =>
       waterSystem.tick({ ring: oneillMixed, flags: new Set() } as never, 1 / 60),
     ).not.toThrow();
+  });
+
+  it('reuses registered shared RingContext without duplicating per-ring caches (#6076)', () => {
+    const specA = ringSpecFromName('amber-reach', presets.small).spec;
+    const specB = ringSpecFromName('cobalt-tide', presets.small).spec;
+    const prebuiltA = ringContext(specA);
+    registerSharedRingContext(specA, prebuiltA);
+    expect(sharedRingContext(specA)).toBe(prebuiltA);
+
+    // Mismatched spec/ctx or nullish args are ignored cleanly.
+    const prebuiltB = ringContext(specB);
+    registerSharedRingContext(specA, prebuiltB);
+    registerSharedRingContext(null as never, prebuiltB);
+    expect(sharedRingContext(specA)).toBe(prebuiltA);
+    expect(sharedRingContext(specB)).not.toBe(prebuiltA);
   });
 });
