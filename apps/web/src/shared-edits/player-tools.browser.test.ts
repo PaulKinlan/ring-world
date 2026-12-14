@@ -230,11 +230,12 @@ describe('shared-edits player tools (browser)', () => {
 
     // Protected 35 m zone attempt rolls back cleanly.
     const spawnPos: RingPos = { ts0: 0, s: 10, u: 0, h: 0 };
+    poseA.pos = { ...spawnPos };
     expect(bldA2.placePartAt('stone-wall', spawnPos, 0)).toBe(true);
     expect(bldA2.getState().count).toBe(2);
     expect(
       digA2.applyOp(
-        { kind: 'dig', centre: spawnPos, radiusM: 2.0, strength: 1.0 },
+        { kind: 'dig', centre: spawnPos, radiusM: 2.5, strength: 1.0 },
         { ignoreCadence: true },
       ).applied,
     ).toBe(true);
