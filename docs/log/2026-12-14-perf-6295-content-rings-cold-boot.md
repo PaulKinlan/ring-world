@@ -34,4 +34,4 @@ Workspace policy (`tools/check/src/layers.ts` and `tools/check/src/imports.ts`) 
 ## Checks
 
 - `pnpm --filter @arcward/content test:node`: 7/7 files, 69/69 tests passed (`299ms`)
-- Stage 1 `pnpm check --strict --browser=none`: pending run on final commit
+- Stage 1 `pnpm check --strict --browser=none` on `1d7bedb5e`: passed (`29/29` tasks uncached, `bundle-budget: passed`, `114 s`)
