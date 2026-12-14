@@ -78,3 +78,15 @@ export interface LoreWhisperDetail {
   readonly decodedTotal: number;
   readonly totalConcepts: number;
 }
+
+/** Dispatched on `document` / `window` whenever the three-site Builder expedition changes (#5985). */
+export const LORE_EXPEDITION_EVENT = 'arcward:lore-expedition';
+
+export interface LoreExpeditionEventDetail {
+  readonly ringKey: string;
+  readonly active: boolean;
+  readonly incidentId?: string;
+  readonly title?: string;
+  readonly found: readonly string[];
+  readonly resolved: boolean;
+}

@@ -25,6 +25,7 @@ function isLoreSubflagOptedOut(flags: readonly string[] | undefined, flag: strin
 }
 
 import { mountLoreClueUi } from './clue-ui.ts';
+import { createLoreExpeditionBridge } from './expedition-bridge.ts';
 import {
   journeyDistanceM,
   LORE_CLUE_ARRIVAL_RANGE_M,
@@ -56,6 +57,9 @@ interface LoreJourneyBridgeDeps {
   readonly hideWhisperPill: () => void;
   readonly openDecoderDialog: () => void;
   readonly dispatchDocEvent: (type: string, detail: unknown) => void;
+  /** Adds glyphs to the player's decoded set (the expedition's reward, #5985). */
+  readonly learnConcepts: (concepts: readonly LoreConceptId[]) => void;
+  readonly showWhisper: (text: string) => void;
 }
 
 interface LoreJourneyBridge {
@@ -150,6 +154,16 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     },
   });
 
+  const expedition = createLoreExpeditionBridge({
+    ...deps,
+    hideOtherCards: () => clueUi.hide(),
+  });
+
+  function renderClue(clue: LoreJourneyClueSummary, canWaypoint: boolean): void {
+    expedition.hideCard();
+    clueUi.render(clue, canWaypoint);
+  }
+
   function recordVisitedLocation(pos: RingPos, siteId?: string): void {
     const spec = deps.getSpec();
     if (!spec) return;
@@ -207,13 +221,14 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     emitClueState('discovered');
     if (!deps.isCleanView()) {
       deps.hideWhisperPill();
-      clueUi.render(discovered, false);
+      renderClue(discovered, false);
     }
   }
 
   function checkClueArrival(pos: RingPos): void {
     const spec = deps.getSpec();
     if (stopped || !spec || !deps.getCtx()) return;
+    expedition.checkArrival(pos);
     const C = spec.circumferenceM;
     const activeClue = deps.getProgress().journeyClue ?? offeredClue;
     if (activeClue && activeClue.status === 'active') {
@@ -243,12 +258,13 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     const history = deps.getHistory();
     const currentKey = deps.getCurrentKey();
     if (stopped || !spec || !ctx || !history || gen !== ringGeneration) return null;
+    if (!anchorSiteId.startsWith('first-light:')) expedition.onLoreEngaged(anchorPos);
 
     const progress = deps.getProgress();
     if (progress.journeyClue) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
-        clueUi.render(progress.journeyClue, canSetWaypoint());
+        renderClue(progress.journeyClue, canSetWaypoint());
       }
       emitClueState(progress.journeyClue.status);
       return progress.journeyClue;
@@ -256,7 +272,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     if (offeredClue && offeredClue.ringKey === currentKey) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
-        clueUi.render(offeredClue, canSetWaypoint());
+        renderClue(offeredClue, canSetWaypoint());
       }
       return offeredClue;
     }
@@ -303,7 +319,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     offeredTags = resolved.journalTags;
     emitClueState('offered');
     if (showCard && !deps.isCleanView()) {
-      clueUi.render(nextSummary, canSetWaypoint());
+      renderClue(nextSummary, canSetWaypoint());
     }
     return nextSummary;
   }
@@ -317,7 +333,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     if (progress.journeyClue?.clueId === candidate.clueId && progress.journeyClue.journalRecorded) {
       if (!deps.isCleanView()) {
         deps.hideWhisperPill();
-        clueUi.render(progress.journeyClue, canSetWaypoint());
+        renderClue(progress.journeyClue, canSetWaypoint());
       }
       return true;
     }
@@ -347,7 +363,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     emitClueState(saved.status);
     if (!deps.isCleanView()) {
       deps.hideWhisperPill();
-      clueUi.render(saved, canSetWaypoint());
+      renderClue(saved, canSetWaypoint());
     }
     return true;
   }
@@ -360,6 +376,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       offeredTags = [];
       firstLightTargetPos = null;
       clueUi.hide();
+      expedition.onHydrate();
     },
     onHydrateReady(storedClue) {
       emitClueState(storedClue ? storedClue.status : 'offered');
@@ -394,7 +411,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       const existing = deps.getProgress().journeyClue ?? offeredClue;
       if (existing) {
         deps.hideWhisperPill();
-        clueUi.render(existing, canSetWaypoint());
+        renderClue(existing, canSetWaypoint());
         return;
       }
       maybeResolveAndOfferClue('first-light:reopen', deps.currentViewPos(), true);
@@ -410,6 +427,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       stopped = true;
       ringGeneration += 1;
       clueUi.remove();
+      expedition.stop();
       offeredClue = null;
       firstLightTargetPos = null;
       emitBusEvent(LORE_JOURNEY_CLUE_EVENT, {
