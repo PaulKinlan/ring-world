@@ -25,6 +25,8 @@
    - `packages/ringspec/src/cylinder.test.ts`: verified bare continuous/banded capped links, `cylinderPresets`, explicit `generator: 'ring-v1'` / `light: 'orbital'` overrides, `generate -> corrected -> regenerate` + `structuredClone` round-trips, and unchanged open-ring specs/goldens.
    - `packages/address/src/address.test.ts` & `apps/web/src/app.test.ts`: verified capped-link `ring-v1` URL formatting/parsing and full `startApp` open -> `replaceState` URL -> reopen round-trips for both `?ends=caps&bands=6` and `?ends=caps&gen=ring-v1`.
    - `packages/worldgen/src/features/experiences/golden.test.ts`: updated `solstice-drum-optb` digest (`094bd1f38d4c7ccd -> e1bda4ee97a75927`, identical 3 sites & kinds) for the new `artificial` light + `lightSources` defaults on capped specs without `light:` override (open-ring goldens unchanged).
+   - `packages/address/src/golden/links-1-dev.json`: refreshed via `pnpm gen-release snapshot` — only the 3 closed-cylinder (`ends=caps`) golden link groups (`gehis-honlis`, `duslon-fosnus`, `dinfilve-telfar`) changed due to the added `spec.lightSources`; all open-ring golden links remain bit-for-bit unchanged.
+   - `apps/web/vite.config.ts`: added `cylinder` to `MAIN_BOOT_SHELL_RE`'s `packages/ringspec/src/` file list alongside `generate.ts` so `packages/ringspec/src/cylinder.ts` stays in `boot-shell` (`preloads=10`, cold-boot bundle budget clean).
 
 ## Verification
 
