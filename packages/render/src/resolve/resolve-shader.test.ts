@@ -38,7 +38,9 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       expect(motionIdx).toBeGreaterThan(depthIdx);
       expect(workIdx).toBeGreaterThan(motionIdx);
       expect(reprojectIdx).toBeGreaterThan(workIdx);
-      expect(csBody).toContain('let rCol0 = rp0 * iv0.x + rp1 * iv0.y + rp2 * iv0.z + rp3 * iv0.w;');
+      expect(csBody).toContain(
+        'let rCol0 = rp0 * iv0.x + rp1 * iv0.y + rp2 * iv0.z + rp3 * iv0.w;',
+      );
     }
   });
 

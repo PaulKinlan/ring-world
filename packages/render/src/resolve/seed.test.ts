@@ -178,7 +178,9 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
     for (const src of [RESOLVE_SEED_WGSL, RESOLVE_SEED_F16_WGSL]) {
       expect(src).not.toContain('fn pairedCross(');
       const body = src.slice(src.indexOf('fn csResolveSeed('));
-      expect(body).toContain('if (outCoord.x < outDim.x && outCoord.y < outDim.y) {\n    let resolved = resolveAt(outCoord);');
+      expect(body).toContain(
+        'if (outCoord.x < outDim.x && outCoord.y < outDim.y) {\n    let resolved = resolveAt(outCoord);',
+      );
     }
   });
 
