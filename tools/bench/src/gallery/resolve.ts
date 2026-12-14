@@ -36,7 +36,7 @@ function wrapT(t: number): number {
   return (((Math.round(t * 1000) % 1000) + 1000) % 1000) / 1000;
 }
 
-export interface ParsedGalleryUrl {
+interface ParsedGalleryUrl {
   readonly ringName: string;
   readonly sector: string;
   readonly xKm: number;
@@ -206,7 +206,7 @@ export function parseGalleryPlayableUrl(rawUrl: string): ParsedGalleryUrl {
 }
 
 /** Computes a stable canonical SHA-256 fingerprint of entry ring/generator/terrain/camera facts. */
-export function computeEntryFingerprint(entry: GalleryEntry, parsed: ParsedGalleryUrl): string {
+function computeEntryFingerprint(entry: GalleryEntry, parsed: ParsedGalleryUrl): string {
   const payload = JSON.stringify({
     ringKey: entry.expectations.ringKey,
     ringName: parsed.ringName,
@@ -226,7 +226,7 @@ export function computeEntryFingerprint(entry: GalleryEntry, parsed: ParsedGalle
   return createHash('sha256').update(payload).digest('hex').slice(0, 16);
 }
 
-export interface LiveRuntimeWorldSnapshot {
+interface LiveRuntimeWorldSnapshot {
   readonly ringKey?: string;
   readonly ringClass?: GalleryRingClass;
   readonly generator?: GalleryWorldGeneratorId;

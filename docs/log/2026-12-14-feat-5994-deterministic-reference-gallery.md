@@ -6,7 +6,7 @@
 
 ## Scope
 
-Strictly inside `tools/bench/src/gallery/**` (`types.ts`, `manifest.ts`, `resolve.ts`, `validate.ts`, `diff.ts`, `report.ts`, `report-helpers.ts`, `runner.ts`, `cli.ts`, `index.ts`, `gallery.test.ts`) and this log. Preserved all 7 existing `tools/bench/scenes/ref-*.ts` views and `tools/bench/package.json` untouched.
+Strictly inside `tools/bench/src/gallery/**` (`types.ts`, `manifest.ts`, `manifest-shared.ts`, `manifest-worlds-a.ts`, `manifest-worlds-b.ts`, `resolve.ts`, `validate.ts`, `diff.ts`, `report.ts`, `report-helpers.ts`, `runner.ts`, `cli.ts`, `index.ts`, `gallery.test.ts`) and this log. Preserved all 7 existing `tools/bench/scenes/ref-*.ts` views and `tools/bench/package.json` untouched.
 
 ## What Was Built
 

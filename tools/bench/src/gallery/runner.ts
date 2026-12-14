@@ -33,7 +33,7 @@ import {
 } from './types.ts';
 import { buildCoverageMatrix, selectGalleryEntries } from './validate.ts';
 
-export interface GalleryCapturedFrame {
+interface GalleryCapturedFrame {
   readonly pngBytes: Uint8Array;
   readonly adapter: string;
   readonly isSoftwareAdapter: boolean;
@@ -63,15 +63,15 @@ export interface RunGalleryOptions {
   readonly log?: (line: string) => void;
 }
 
-export function defaultGalleryOutDir(mode: GalleryCaptureMode, repoRoot = REPO_ROOT): string {
+function defaultGalleryOutDir(mode: GalleryCaptureMode, repoRoot = REPO_ROOT): string {
   return resolve(repoRoot, '.logs', 'bench', 'gallery', mode);
 }
 
-export function defaultGalleryBaselinesDir(mode: GalleryCaptureMode, repoRoot = REPO_ROOT): string {
+function defaultGalleryBaselinesDir(mode: GalleryCaptureMode, repoRoot = REPO_ROOT): string {
   return resolve(repoRoot, '.logs', 'bench', 'gallery', 'baselines', mode);
 }
 
-export function buildRerunCommand(entryId: string, mode: GalleryCaptureMode): string {
+function buildRerunCommand(entryId: string, mode: GalleryCaptureMode): string {
   return `node tools/bench/src/gallery/cli.ts --id ${entryId} --mode ${mode}`;
 }
 

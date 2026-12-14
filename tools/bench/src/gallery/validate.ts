@@ -56,7 +56,7 @@ export function formatCoverageTableMarkdown(coverage: readonly GalleryCoverageRo
   return lines.join('\n');
 }
 
-export interface ValidateManifestOptions {
+interface ValidateManifestOptions {
   readonly repoRoot?: string;
   readonly checkPreservedFiles?: boolean;
   readonly resolveWorldFacts?: boolean;
@@ -200,7 +200,7 @@ export function validateGalleryManifest(
   };
 }
 
-export interface GallerySelectionFilter {
+interface GallerySelectionFilter {
   readonly subset?: GallerySubset | 'custom';
   readonly ids?: readonly string[];
   readonly tags?: readonly string[];

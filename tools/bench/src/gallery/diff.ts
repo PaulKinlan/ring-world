@@ -11,7 +11,7 @@ import type {
   GalleryResolvedFacts,
 } from './types.ts';
 
-export interface EvaluateGalleryCaptureInput {
+interface EvaluateGalleryCaptureInput {
   readonly entry: GalleryEntry;
   readonly candidatePng: Uint8Array;
   readonly baselinePng: Uint8Array | null;
@@ -27,7 +27,7 @@ export interface EvaluateGalleryCaptureInput {
   }[];
 }
 
-export interface EvaluatedGalleryComparison {
+interface EvaluatedGalleryComparison {
   readonly status: GalleryFailureKind;
   readonly passed: boolean;
   readonly diffPixels?: number;
@@ -156,7 +156,7 @@ export async function readGalleryBaselineManifest(
   return JSON.parse(raw) as GalleryBaselineManifest;
 }
 
-export interface WriteGalleryBaselineInput {
+interface WriteGalleryBaselineInput {
   readonly baselinesDir: string;
   readonly entry: GalleryEntry;
   readonly facts: GalleryResolvedFacts;
