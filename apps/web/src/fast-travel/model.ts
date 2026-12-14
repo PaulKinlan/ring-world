@@ -1119,7 +1119,6 @@ export function buildBookmarkShareUrl(
       ? { ringClass: spec.ringClass }
       : {};
   const flags = options?.flags ? [...options.flags] : [];
-
   const addr: WorldAddress = {
     ring: safeRing,
     shared,
@@ -1129,7 +1128,6 @@ export function buildBookmarkShareUrl(
     overrides,
     flags,
   };
-
   if (bookmark.mode === 'fly' && Number.isFinite(normPos.h) && normPos.h > 0) {
     addr.alt = Math.round(normPos.h);
   }
@@ -1144,10 +1142,7 @@ export function buildBookmarkShareUrl(
       clamp(bookmark.look[1] * RAD_TO_DEG, -90, 90),
     ];
   }
-  if (options?.gen) {
-    addr.gen = options.gen;
-  }
-
+  if (options?.gen) addr.gen = options.gen;
   return addressPath(addr);
 }
 

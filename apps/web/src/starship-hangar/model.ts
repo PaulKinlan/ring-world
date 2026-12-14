@@ -474,9 +474,6 @@ export function buildHangarBookmarks(
       flags: mergedFlags,
     };
 
-    const untouchedUrl = addressPath(toUntouchedAddress(addr));
-    const sharedUrl = addressPath(toSharedAddress(addr));
-
     return {
       id: bp.id,
       title: bp.title,
@@ -487,8 +484,8 @@ export function buildHangarBookmarks(
       pitchDeg: bp.pitchDeg,
       recommendedTier: bp.recommendedTier,
       pos,
-      untouchedUrl,
-      sharedUrl,
+      untouchedUrl: addressPath(toUntouchedAddress(addr)),
+      sharedUrl: addressPath(toSharedAddress(addr)),
     };
   });
 }
