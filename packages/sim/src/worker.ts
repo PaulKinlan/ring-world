@@ -111,6 +111,7 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
+import { attachDroppedPackViewMarker, stepSurvivalDeath } from './survival-death/public.ts';
 import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -440,6 +441,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       msg.ringNowS = ringNowS(world.clock);
       msg.previewing = isPreviewing(world.clock);
     }
+    attachDroppedPackViewMarker(world, msg);
     channel.send(msg);
   }
 
@@ -447,9 +449,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let wantedClockMode: ClockMode = 'free';
 
   /** Real time for ring time: the system clock, which keeps running while the tab sleeps. */
-  function realNowMs(): number {
-    return Date.now();
-  }
+  const realNowMs = (): number => Date.now();
 
   /** Put the world's clock in the wanted mode for its current ring. Drops any preview. */
   function applyClockMode(r: Running, nowMs?: number): void {
@@ -634,6 +634,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       } else {
         stepWorld(world, r.systems, inputState, consumed, TICK_S);
       }
+      stepSurvivalDeath(world);
     } finally {
       obs.end(span);
     }

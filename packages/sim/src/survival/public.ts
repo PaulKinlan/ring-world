@@ -12,6 +12,7 @@ export {
   evaluateSurvivalExposureInto,
   evaluateSurvivalGatherYield,
   type GravityTraversalCost,
+  getSurvivalArrivalPos,
   getSurvivalState,
   isSurvivalPosOnOptionBWindow,
   isSurvivalVacuumRing,

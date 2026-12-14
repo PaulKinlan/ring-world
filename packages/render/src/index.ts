@@ -504,6 +504,7 @@ export {
   type SubsunGlitterPassStats,
   type SubsunGlitterSkipReason,
 } from './subsun-glitter/types.ts';
+export * from './survival-cues/public.ts';
 export type { TileSlot } from './terrain/cache.ts';
 export {
   type ApplyProvinceMutationOptions,
