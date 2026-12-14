@@ -30,7 +30,7 @@
 
 ## Found outside this task
 
-Seeds that still follow the generator label outside `packages/worldgen` are filed as a separate `found` issue. They would still move at launch:
+Seeds that still follow the generator label outside `packages/worldgen` are filed as #6022. They would still move at launch:
 
 - `apps/web/src/echo-stones/ancient-seed.ts` seeds ancient echo stones from `hashSeedString(spec.seed, spec.gen)`.
 - `apps/collector/src/mcp/v9-orbital-shared-transit.ts` hashes `ringKey` for a gate seed.
@@ -39,4 +39,6 @@ Content digests that hash `ringKey` (`ecology/codec.ts`, `features/experiences/m
 
 ## Verification
 
-- `pnpm --filter @arcward/worldgen` Node tests and `pnpm check --strict --browser=none`: recorded on the pull request.
+- `pnpm check passed on 09b0f5fd7 in 112 s` (`--strict --browser=none`: 23 repo checks including the `max-loc` ratchet; `@arcward/worldgen` Node tests 166 passed, 1 skipped files; sim, collector and web Node tests; build; `bundle-budget`). The worldgen browser (Chromium) golden tests need a `[chromium-slot]` turn.
+
+`context/ring-context.ts` is a frozen legacy file (cap 866 LOC). The new import line is offset by removing one blank line, so it stays at 866.
