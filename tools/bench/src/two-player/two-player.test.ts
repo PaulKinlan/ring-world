@@ -1,0 +1,357 @@
+// Pure offline unit tests for `@arcward/tool-bench two-player` (#5904, Gap G7).
+// Zero Chromium / zero network calls: tests CLI parsing, fail-closed production safety,
+// and all shared-world traffic check verdicts.
+import { describe, expect, it } from 'vitest';
+import {
+  analyzeTwoPlayerTraffic,
+  extractSharedRouteInfo,
+  POSE_PACKET_BYTES,
+  parseSummaryHumanCount,
+} from './analyze.ts';
+import { evaluateWritePolicy, isLocalHost, isProductionHost, parseTwoPlayerArgs } from './args.ts';
+import type {
+  CapturedHttpRequest,
+  CapturedWsConnection,
+  PlayerUiSnapshot,
+  WritePhaseResult,
+  WritePolicyDecision,
+} from './types.ts';
+
+const CANONICAL_KEY = '1-dev:06f9abcd:aeac1234';
+const ENCODED_KEY = encodeURIComponent(CANONICAL_KEY);
+
+function baseUi(overrides: Partial<PlayerUiSnapshot> = {}): PlayerUiSnapshot {
+  return {
+    visibilityStart: 'stealth',
+    visibilityAfter: 'public',
+    clickedGoPublic: true,
+    pageErrors: [],
+    consoleErrors: [],
+    ...overrides,
+  };
+}
+
+function greenPolicy(mode: 'read-only' | 'write' = 'read-only'): WritePolicyDecision {
+  return {
+    ok: true,
+    isProduction: mode === 'read-only',
+    isLocal: mode === 'write',
+    mode,
+    reason: mode === 'read-only' ? 'production read-only' : 'local dev write',
+  };
+}
+
+function greenRequests(ringKeyEncoded = ENCODED_KEY): CapturedHttpRequest[] {
+  return [
+    {
+      player: 'a',
+      method: 'GET',
+      url: `https://arcward.app/_/w/${ringKeyEncoded}/region/254/0?since=0&limit=100`,
+    },
+    {
+      player: 'b',
+      method: 'GET',
+      url: `https://arcward.app/_/w/${ringKeyEncoded}/echo-stones/254/0?since=0&limit=100`,
+    },
+    {
+      player: 'a',
+      method: 'GET',
+      url: 'https://arcward.app/_/w/directory?limit=20',
+    },
+  ];
+}
+
+function greenSockets(ringKeyEncoded = ENCODED_KEY): CapturedWsConnection[] {
+  return [
+    {
+      player: 'a',
+      socketId: 'a-pres',
+      url: `wss://arcward.app/_/w/${ringKeyEncoded}/presence/ws`,
+      sentTexts: [JSON.stringify({ type: 'heartbeat', visibility: 'public' })],
+      receivedTexts: [
+        JSON.stringify({ type: 'summary', humanCount: 1, agentCount: 0 }),
+        JSON.stringify({ type: 'summary', humanCount: 2, agentCount: 0 }),
+      ],
+      sentBinaryLengths: [],
+      receivedBinaryLengths: [],
+    },
+    {
+      player: 'b',
+      socketId: 'b-pres',
+      url: `wss://arcward.app/_/w/${ringKeyEncoded}/presence/ws`,
+      sentTexts: [JSON.stringify({ type: 'heartbeat', visibility: 'public' })],
+      receivedTexts: [JSON.stringify({ type: 'summary', humanCount: 2, agentCount: 0 })],
+      sentBinaryLengths: [],
+      receivedBinaryLengths: [],
+    },
+    {
+      player: 'a',
+      socketId: 'a-shard',
+      url: `wss://arcward.app/_/w/${ringKeyEncoded}/shard/254/0/ws`,
+      sentTexts: [],
+      receivedTexts: [],
+      sentBinaryLengths: [POSE_PACKET_BYTES, POSE_PACKET_BYTES],
+      receivedBinaryLengths: [POSE_PACKET_BYTES],
+    },
+    {
+      player: 'b',
+      socketId: 'b-shard',
+      url: `wss://arcward.app/_/w/${ringKeyEncoded}/shard/254/0/ws`,
+      sentTexts: [],
+      receivedTexts: [],
+      sentBinaryLengths: [POSE_PACKET_BYTES],
+      receivedBinaryLengths: [POSE_PACKET_BYTES, POSE_PACKET_BYTES],
+    },
+    // Border read-only neighbor socket must not pollute primary shard match.
+    {
+      player: 'a',
+      socketId: 'a-border',
+      url: `wss://arcward.app/_/w/${ringKeyEncoded}/shard/255/0/ws?ro=1`,
+      sentTexts: [],
+      receivedTexts: [],
+      sentBinaryLengths: [],
+      receivedBinaryLengths: [],
+    },
+  ];
+}
+
+describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
+  it('parses valid /w/ URL, merges --flags cleanly, and rejects non-/w/ or conflicting flags', () => {
+    const parsed = parseTwoPlayerArgs([
+      'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1?flags=shared-edits',
+      '--flags=shared-world-sync,shared-edits',
+      '--read-only',
+      '--timeout-ms',
+      '45000',
+    ]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.requestedWriteMode).toBe('read-only');
+    expect(parsed.timeoutMs).toBe(45_000);
+    expect(new URL(parsed.url).searchParams.get('flags')).toBe('shared-edits,shared-world-sync');
+
+    expect(parseTwoPlayerArgs([]).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['https://arcward.app/r/amber-hollow']).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['https://arcward.app/w']).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['https://arcward.app/w/']).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['ftp://arcward.app/w/amber-hollow']).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['https://arcward.app/w/a', '--write', '--read-only']).ok).toBe(
+      false,
+    );
+  });
+
+  it('refuses --write on production hostnames or /_/health env=prod, and enables local dev writes', () => {
+    expect(isProductionHost('arcward.app')).toBe(true);
+    expect(isProductionHost('www.arcward.app')).toBe(true);
+    expect(isProductionHost('arcward.kinlan-test.workers.dev')).toBe(true);
+    expect(isProductionHost('branch-1-arcward.kinlan-test.workers.dev')).toBe(false);
+    expect(isLocalHost('127.0.0.1')).toBe(true);
+    expect(isLocalHost('localhost')).toBe(true);
+
+    const refusedHost = evaluateWritePolicy({
+      url: 'https://arcward.app/w/delvor-furraszen',
+      health: null,
+      requestedWriteMode: 'write',
+    });
+    expect(refusedHost.ok).toBe(false);
+    expect(refusedHost.error).toContain('Refusing --write');
+
+    const refusedEnv = evaluateWritePolicy({
+      url: 'https://custom-alias.example.com/w/delvor-furraszen',
+      health: { env: 'prod' },
+      requestedWriteMode: 'write',
+    });
+    expect(refusedEnv.ok).toBe(false);
+
+    const prodAuto = evaluateWritePolicy({
+      url: 'https://arcward.app/w/delvor-furraszen',
+      health: { env: 'prod' },
+      requestedWriteMode: 'auto',
+    });
+    expect(prodAuto).toMatchObject({ ok: true, mode: 'read-only', isProduction: true });
+
+    const localAuto = evaluateWritePolicy({
+      url: 'http://127.0.0.1:5173/w/delvor-furraszen',
+      health: { env: 'dev' },
+      requestedWriteMode: 'auto',
+    });
+    expect(localAuto).toMatchObject({ ok: true, mode: 'write', isLocal: true });
+
+    const previewAuto = evaluateWritePolicy({
+      url: 'https://feat-5904-arcward.kinlan-test.workers.dev/w/delvor-furraszen',
+      health: { env: 'preview' },
+      requestedWriteMode: 'auto',
+    });
+    expect(previewAuto).toMatchObject({ ok: true, mode: 'read-only' });
+
+    const previewWrite = evaluateWritePolicy({
+      url: 'https://feat-5904-arcward.kinlan-test.workers.dev/w/delvor-furraszen',
+      health: { env: 'preview' },
+      requestedWriteMode: 'write',
+    });
+    expect(previewWrite).toMatchObject({ ok: true, mode: 'write' });
+  });
+});
+
+describe('two-player network traffic & invariant analyzer (#5904)', () => {
+  it('passes read-only report when shard, summary=2, pose frames, ringKey, and no explorer-local hold', () => {
+    const report = analyzeTwoPlayerTraffic({
+      targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
+      policy: greenPolicy('read-only'),
+      health: { env: 'prod', isolation: 'enforce' },
+      requests: greenRequests(),
+      sockets: greenSockets(),
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: {
+        status: 'skipped',
+        reason: 'production target forces strictly read-only mode',
+      },
+      elapsedMs: 4200,
+    });
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.sameShard.passed).toBe(true);
+    expect(report.checks.sameShard.shardA).toBe('254/0');
+    expect(report.checks.summaryCount2.passed).toBe(true);
+    expect(report.checks.poseFramesBothWays.passed).toBe(true);
+    expect(report.checks.sameRingKey.passed).toBe(true);
+    expect(report.checks.sameRingKey.distinctRingKeys).toEqual([CANONICAL_KEY]);
+    expect(report.checks.noExplorerLocal.passed).toBe(true);
+    expect(report.checks.readOnlySafety.passed).toBe(true);
+  });
+
+  it('catches split ring key (#5901), viewerId=explorer-local (#5902), one-way poses, and wrong shard', () => {
+    const splitReq: CapturedHttpRequest = {
+      player: 'a',
+      method: 'GET',
+      url: 'https://arcward.app/_/w/delvor-furraszen/edits/2/0/0?since=0',
+    };
+    const leakReq: CapturedHttpRequest = {
+      player: 'b',
+      method: 'GET',
+      url: `https://arcward.app/_/w/${ENCODED_KEY}/echo-stones/254/0?viewerId=explorer-local`,
+    };
+    const brokenSockets = greenSockets().map((s) =>
+      s.socketId === 'b-shard'
+        ? {
+            ...s,
+            url: `wss://arcward.app/_/w/${ENCODED_KEY}/shard/253/0/ws`,
+            receivedBinaryLengths: [],
+          }
+        : s,
+    );
+
+    const report = analyzeTwoPlayerTraffic({
+      targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
+      policy: greenPolicy('read-only'),
+      health: { env: 'prod' },
+      requests: [...greenRequests(), splitReq, leakReq],
+      sockets: brokenSockets,
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: { status: 'skipped', reason: 'read-only' },
+      elapsedMs: 5000,
+    });
+
+    expect(report.ok).toBe(false);
+    expect(report.checks.sameShard.passed).toBe(false);
+    expect(report.checks.poseFramesBothWays.passed).toBe(false);
+    expect(report.checks.sameRingKey.passed).toBe(false);
+    expect(report.checks.sameRingKey.distinctRingKeys).toEqual([CANONICAL_KEY, 'delvor-furraszen']);
+    expect(report.checks.noExplorerLocal.passed).toBe(false);
+    expect(report.checks.noExplorerLocal.leaks).toHaveLength(1);
+    expect(report.checks.noExplorerLocal.leaks[0]?.source).toBe('http-url');
+  });
+
+  it('flags unexpected mutating requests in read-only mode while allowing passive heartbeat cleanup', () => {
+    const passiveHeartbeat: CapturedHttpRequest = {
+      player: 'a',
+      method: 'DELETE',
+      url: `https://arcward.app/_/w/${ENCODED_KEY}/presence/heartbeat`,
+    };
+    const passiveOk = analyzeTwoPlayerTraffic({
+      targetUrl: 'https://arcward.app/w/delvor-furraszen',
+      policy: greenPolicy('read-only'),
+      health: null,
+      requests: [...greenRequests(), passiveHeartbeat],
+      sockets: greenSockets(),
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: { status: 'skipped', reason: 'read-only' },
+      elapsedMs: 1000,
+    });
+    expect(passiveOk.checks.readOnlySafety.passed).toBe(true);
+
+    const forbiddenPost: CapturedHttpRequest = {
+      player: 'a',
+      method: 'POST',
+      url: `https://arcward.app/_/w/${ENCODED_KEY}/ops`,
+      postData: JSON.stringify({ authorId: 'explorer-local' }),
+    };
+    const mutated = analyzeTwoPlayerTraffic({
+      targetUrl: 'https://arcward.app/w/delvor-furraszen',
+      policy: greenPolicy('read-only'),
+      health: null,
+      requests: [...greenRequests(), forbiddenPost],
+      sockets: greenSockets(),
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: { status: 'skipped', reason: 'read-only' },
+      elapsedMs: 1000,
+    });
+    expect(mutated.ok).toBe(false);
+    expect(mutated.checks.readOnlySafety.passed).toBe(false);
+    expect(mutated.checks.noExplorerLocal.passed).toBe(false);
+  });
+
+  it('requires passing write round-trip in write mode and fails cleanly when summary or write fails', () => {
+    const writePass: WritePhaseResult = {
+      status: 'passed',
+      reason: 'ok',
+      cairn: {
+        clientOpId: 'op-1',
+        entityId: 'ent-1',
+        authorIdA: 'guest:a',
+        visibleOnB: true,
+        cleanedUp: true,
+      },
+      dig: {
+        clientOpId: 'op-2',
+        entityId: 'ent-2',
+        chunk: { chunkX: 4, chunkY: 0, chunkZ: 4 },
+        authorIdA: 'guest:a',
+        visibleOnB: true,
+      },
+    };
+    const okWrite = analyzeTwoPlayerTraffic({
+      targetUrl: 'http://127.0.0.1:5173/w/delvor-furraszen',
+      policy: greenPolicy('write'),
+      health: { env: 'dev' },
+      requests: greenRequests(),
+      sockets: greenSockets(),
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: writePass,
+      elapsedMs: 2500,
+    });
+    expect(okWrite.ok).toBe(true);
+
+    const lowSummarySockets = greenSockets().map((s) =>
+      s.socketId === 'a-pres'
+        ? { ...s, receivedTexts: [JSON.stringify({ type: 'summary', humanCount: 1 })] }
+        : s,
+    );
+    const failedSummary = analyzeTwoPlayerTraffic({
+      targetUrl: 'http://127.0.0.1:5173/w/delvor-furraszen',
+      policy: greenPolicy('write'),
+      health: { env: 'dev' },
+      requests: greenRequests(),
+      sockets: lowSummarySockets,
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: { ...writePass, status: 'failed' },
+      elapsedMs: 2500,
+    });
+    expect(failedSummary.ok).toBe(false);
+    expect(failedSummary.checks.summaryCount2.passed).toBe(false);
+    expect(
+      extractSharedRouteInfo('https://arcward.app/_/w/directory', 'a', 'http', 'GET'),
+    ).toBeNull();
+    expect(parseSummaryHumanCount('{"type":"summary","humanCount":2}')).toBe(2);
+    expect(parseSummaryHumanCount('not-json')).toBeNull();
+  });
+});
