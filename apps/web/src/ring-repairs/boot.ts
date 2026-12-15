@@ -63,7 +63,6 @@ export function attachRingRepairs(
   // #6497 primary solo fixture only. Never infer a repair from the combined sky mask.
   const bindSite = (ctrl: RingRepairsController) => {
     if (
-      !app.flags.includes('water-house') ||
       !app.flags.includes('hero-landmarks') ||
       !app.flags.includes('ring-repairs') ||
       app.address.shared ||

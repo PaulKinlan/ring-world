@@ -251,7 +251,6 @@ export function createWaterHouseBridge() {
     setRing(spec: RingSpec, flags: ReadonlySet<string>) {
       clear();
       if (
-        flags.has('water-house') &&
         flags.has('hero-landmarks') &&
         flags.has('ring-repairs') &&
         !flags.has('shared-worlds') &&

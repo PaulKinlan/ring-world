@@ -136,7 +136,7 @@ describe('solo water-house producer (#6583)', () => {
     { ringClass: 'small' },
     { terrainVersion: 2, classAtmosphere: true },
   ).spec;
-  const flags = ['ring-repairs', 'hero-landmarks', 'water-house'];
+  const flags = ['ring-repairs', 'hero-landmarks'];
 
   it('publishes one saved transition, ignores simulated lighting, and restores once per visit', () => {
     const h = harness(spec, flags);
@@ -191,7 +191,8 @@ describe('solo water-house producer (#6583)', () => {
     for (const h of [
       harness(spec, flags, true),
       harness(makeSpec('failing'), flags),
-      harness(spec, ['ring-repairs', 'hero-landmarks']),
+      harness(spec, ['ring-repairs']),
+      harness(spec, ['hero-landmarks']),
     ]) {
       const ctrl = attachRingRepairs(h.app, { storage: h.storage });
       h.simulateMask(1 << 8);

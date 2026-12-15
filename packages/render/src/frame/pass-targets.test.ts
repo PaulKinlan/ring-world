@@ -8,7 +8,7 @@ const spec = {
   terrainVersion: 2 as const,
 };
 const other = ringSpecFromName('amber-hollow').spec;
-const flags = new Set(['hero-landmarks', 'water-house', 'ring-repairs']);
+const flags = new Set(['hero-landmarks', 'ring-repairs']);
 const pos = { ts0: 272725, s: 21.3333, u: -214435.11, h: 681.13 };
 const site = { faultId: 'ls-8', pos, completed: true };
 const update = { v: 1, type: 'setWaterHouseSite', ringKey: ringKey(spec), site } as const;

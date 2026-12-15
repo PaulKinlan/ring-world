@@ -616,7 +616,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         onPasses: (passes, ring) => {
           const grounded = wireTerrainGroundSamplers(passes);
           // Never attach the verified site to a workbench/synthetic sampler.
-          if (flags.has('water-house')) waterHouse.mount(passes, ring, grounded);
+          if (flags.has('ring-repairs') && flags.has('hero-landmarks')) {
+            waterHouse.mount(passes, ring, grounded);
+          }
           wireResolveTierTelemetry(passes, () => flushObs());
           activeResolve = wireResolvePacing(passes, pacing);
           activeHullPass = null;
