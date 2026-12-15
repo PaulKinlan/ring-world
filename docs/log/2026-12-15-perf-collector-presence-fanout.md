@@ -43,5 +43,5 @@ Profiled all three pure-Node `@arcward/collector` benchmark suites (`edge-router
 ## Verification
 
 - `pnpm --filter @arcward/collector exec vitest run src/presence-do/`: `4/4` files, `32/32` tests passed (including `>15,000` differential parity checks).
-- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): run on pushed Draft PR head before Part-1 review.
-- Stage-2 browser check (`pnpm check --strict`, `@arcward/collector:test:browser`): pending `[chromium-slot]`.
+- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): passed uncached on `7fd8def26` in `36 s` (`24/24` repo checks, `@arcward/collector` lint `243` clean / typecheck / build / `test:node` `87/87` files / `628/628` tests, `bundle-budget: passed`, `0` Chromium).
+- Stage-2 full browser check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict`): passed uncached on `8edde16a2` in `44 s` (`24/24` repo checks in `5.1 s`, `5/5` affected tasks incl. `@arcward/collector:test:node` `87/87` / `628/628`, `bundle-budget: passed`, `@arcward/collector:test:browser` `1/1` in `3.4 s` / `2/2` tasks in `7.6 s`, `0` reruns).
