@@ -49,14 +49,28 @@ const CSS = `
   width: min(28em, calc(100dvw - 32px));
   box-sizing: border-box;
 }
-@media (min-width: 720px) and (max-width: 1120px) {
+@media (min-width: 1140px) {
   .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
-    width: min(28em, max(188px, calc(100dvw - 676px)));
+    width: min(28em, calc(100dvw - 818px));
   }
 }
-@media (min-width: 641px) and (max-width: 719px) {
+@media (min-width: 641px) and (max-width: 1139px) {
   .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
-    width: min(20em, max(140px, calc(100dvw - 420px)));
+    position: static;
+    left: auto;
+    bottom: auto;
+    transform: none;
+    align-items: flex-start;
+    width: fit-content;
+    max-width: 100%;
+  }
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions .aw-cap-list {
+    align-items: flex-start;
+  }
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions .aw-cap-pill,
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions .aw-cap-controls {
+    justify-content: flex-start;
+    text-align: start;
   }
 }
 @media (max-width: 640px) {
