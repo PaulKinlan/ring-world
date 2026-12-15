@@ -1,6 +1,6 @@
 // Pooled scratch buffers and cell-run/mask helpers for `carveFineTelescopeBorder`
 // (`packages/worldgen/src/telescope/view-carve.ts`, #6153).
-import { floorMod, WATER_KIND_IDS } from '@arcward/core';
+import { floorMod, TILE_HEIGHT_SAMPLES, WATER_KIND_IDS } from '@arcward/core';
 import type { ProvinceCarve } from '../water/carve/prepare.ts';
 import { gullyDepth } from '../water/carve/streams.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
@@ -48,6 +48,11 @@ export const scrFgBRowVal = new Int32Array(MAX_FINE_W);
 export const scrFgBRowR0 = new Int32Array(MAX_FINE_W);
 export const scrFgBRowR1 = new Int32Array(MAX_FINE_W);
 export const scrWaterInfo = emptyWaterInfo();
+export const scrSubColSAbs = new Float64Array(TILE_HEIGHT_SAMPLES);
+export const scrSubBaseH = new Float64Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+export const scrSubOutH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+export const scrWasmBorder = new Float64Array(MAX_FINE_W * MAX_FINE_W);
+export const scrWasmWater = new Uint8Array(MAX_FINE_W * MAX_FINE_W);
 
 let scrSegMark = new Int32Array(1024);
 let scrSegStamp = 0;
