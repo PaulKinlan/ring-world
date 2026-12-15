@@ -5,5 +5,5 @@
 - Source: tools/models/generate/sea-stack-lighthouse.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: sea-stack-lighthouse.c6081576.glb
+- File: sea-stack-lighthouse.34c010fe.glb
 - Command: pnpm models import tools/models/generate/sea-stack-lighthouse.ts --id station/sea-stack-lighthouse --kind station --licence Arcward procedural --export buildSeaStackLighthouseModel

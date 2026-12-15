@@ -21,7 +21,7 @@ import { obs } from '@arcward/obs';
 import { debugRing } from '../src/debug/ring.ts';
 import { Renderer } from '../src/frame/renderer.ts';
 import { FakeView } from '../src/frame/testing.ts';
-import { readModelGlb } from '../src/models/glb.ts';
+import { decodeRuntimeGlb } from '../src/models/glb-decoder.ts';
 import { modelProvinceLook, weatherAmount } from '../src/models/material/index.ts';
 import { ModelPass, flag as modelsFlag } from '../src/models/pass.ts';
 import { octEncode } from '../src/wgsl/octahedral.ts';
@@ -655,7 +655,7 @@ async function tryLoadPublishedModels(): Promise<void> {
       try {
         const glbRes = await fetch(`/assets/models/${entry.file}`);
         if (!glbRes.ok) continue;
-        const decoded = readModelGlb(await glbRes.arrayBuffer());
+        const decoded = decodeRuntimeGlb(await glbRes.arrayBuffer()).model;
         catalog.push(wrapDecodedModel(entry.id, entry.id, entry.kind, decoded));
         added = true;
       } catch {
