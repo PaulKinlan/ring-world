@@ -11,7 +11,7 @@ import {
   TREE_OF_LIFE_FLAG,
 } from '@arcward/worldgen';
 
-export interface SurfaceProvinceTarget {
+interface SurfaceProvinceTarget {
   setSurfaceProvince(
     styleOrId?: string,
     opts?: {
@@ -21,13 +21,13 @@ export interface SurfaceProvinceTarget {
   ): void;
 }
 
-export interface FloraGrammarTarget {
+interface FloraGrammarTarget {
   setFloraGrammars(
     grammars: readonly FloraGrammar[] | Readonly<Record<string, FloraGrammar>> | null,
   ): void;
 }
 
-export interface RingBiosphereProfile {
+interface RingBiosphereProfile {
   readonly styleId: string;
   readonly mutation: RingProvinceMutation | null;
   readonly grammars: readonly FloraGrammar[];
@@ -35,7 +35,7 @@ export interface RingBiosphereProfile {
 
 const CACHE_MAX_RINGS = 2;
 
-export interface RingBiosphereSync {
+interface RingBiosphereSync {
   setFlags(flags: readonly string[] | undefined): void;
   setRing(spec: RingSpec, key: RingKey): void;
   setPasses(passes: readonly unknown[]): void;
