@@ -213,6 +213,97 @@ export function encodeBodyPlan(plan: FaunaSpecies['bodyPlan']): number {
   }
 }
 
+import type { FaunaWasmResidency } from '../wasm-residency.ts';
+
+export function createHerdInputSyncHelper(memViews: FaunaKernelMemViews) {
+  const { herdAnchorTs0, herdAnchorS, herdAnchorU, herdFleeTimer, herdBaseH } = memViews;
+  let cachedInHerds: ActiveHerdBuffer | null = null;
+  let cachedInHCount = -1;
+  let inHerdTs0: Float64Array = herdAnchorTs0;
+  let inHerdS: Float32Array = herdAnchorS;
+  let inHerdU: Float64Array = herdAnchorU;
+  let inHerdFlee: Float32Array = herdFleeTimer;
+  let inHerdBaseH: Float32Array = herdBaseH;
+
+  let cachedHerdWasmRef: Float64Array | null = null;
+  let cachedHerdWasmHCount = -1;
+  let hwTs0: Float64Array = herdAnchorTs0;
+  let hwS: Float32Array = herdAnchorS;
+  let hwU: Float64Array = herdAnchorU;
+  let hwFlee: Float32Array = herdFleeTimer;
+
+  return function syncHerdsIn(
+    herds: ActiveHerdBuffer,
+    hCount: number,
+    resOwner: FaunaWasmResidency | null,
+    reuseHerdBase: boolean,
+  ): void {
+    if (herds.anchorTs0.length === MAX_HERDS) {
+      if (herds !== cachedInHerds || hCount !== cachedInHCount) {
+        cachedInHerds = herds;
+        cachedInHCount = hCount;
+        if (hCount === MAX_HERDS) {
+          inHerdTs0 = herds.anchorTs0;
+          inHerdS = herds.anchorS;
+          inHerdU = herds.anchorU;
+          inHerdFlee = herds.fleeTimerS;
+          inHerdBaseH = herds.baseH;
+        } else {
+          inHerdTs0 = herds.anchorTs0.subarray(0, hCount);
+          inHerdS = herds.anchorS.subarray(0, hCount);
+          inHerdU = herds.anchorU.subarray(0, hCount);
+          inHerdFlee = herds.fleeTimerS.subarray(0, hCount);
+          inHerdBaseH = herds.baseH.subarray(0, hCount);
+        }
+      }
+      if (
+        resOwner?.herdsInWasm &&
+        resOwner.residentHerdTs0 &&
+        resOwner.residentHerdS &&
+        resOwner.residentHerdU &&
+        resOwner.residentHerdFlee
+      ) {
+        const srcTs0 = resOwner.residentHerdTs0;
+        if (srcTs0 !== cachedHerdWasmRef || hCount !== cachedHerdWasmHCount) {
+          cachedHerdWasmRef = srcTs0;
+          cachedHerdWasmHCount = hCount;
+          if (hCount === MAX_HERDS) {
+            hwTs0 = srcTs0;
+            hwS = resOwner.residentHerdS;
+            hwU = resOwner.residentHerdU;
+            hwFlee = resOwner.residentHerdFlee;
+          } else {
+            hwTs0 = srcTs0.subarray(0, hCount);
+            hwS = resOwner.residentHerdS.subarray(0, hCount);
+            hwU = resOwner.residentHerdU.subarray(0, hCount);
+            hwFlee = resOwner.residentHerdFlee.subarray(0, hCount);
+          }
+        }
+        herdAnchorTs0.set(hwTs0);
+        herdAnchorS.set(hwS);
+        herdAnchorU.set(hwU);
+        herdFleeTimer.set(hwFlee);
+      } else {
+        herdAnchorTs0.set(inHerdTs0);
+        herdAnchorS.set(inHerdS);
+        herdAnchorU.set(inHerdU);
+        herdFleeTimer.set(inHerdFlee);
+      }
+      if (!reuseHerdBase) {
+        herdBaseH.set(inHerdBaseH);
+      }
+      return;
+    }
+    for (let h = 0; h < hCount; h++) {
+      herdAnchorTs0[h] = herds.anchorTs0[h] ?? 0;
+      herdAnchorS[h] = herds.anchorS[h] ?? 0;
+      herdAnchorU[h] = herds.anchorU[h] ?? 0;
+      herdFleeTimer[h] = herds.fleeTimerS[h] ?? 0;
+      herdBaseH[h] = herds.baseH[h] ?? 0;
+    }
+  };
+}
+
 export function encodeActivityCycle(cycle: FaunaSpecies['activityCycle']): number {
   if (cycle === 'diurnal') return 0;
   if (cycle === 'nocturnal') return 1;
