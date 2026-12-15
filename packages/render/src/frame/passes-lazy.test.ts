@@ -177,6 +177,23 @@ it('defers pins until first view, admits once, and silences mounted passes on gl
   }
 });
 
+it('defers micro-life from worker boot flags while keeping standalone flags intact (#6553)', () => {
+  const target = new EventTarget();
+  vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
+  vi.stubGlobal('removeEventListener', target.removeEventListener.bind(target));
+  const workerGate = new LazyEcology(new Set(['micro-life', 'render-clouds']), true);
+  const workbenchGate = new LazyEcology(new Set(['micro-life', 'render-clouds']), false);
+  try {
+    expect(workerGate.flags.has('micro-life')).toBe(false);
+    expect(workerGate.flags.has('render-clouds')).toBe(true);
+    expect(workbenchGate.flags.has('micro-life')).toBe(true);
+  } finally {
+    workerGate.destroy();
+    workbenchGate.destroy();
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
   it('maintains strict 1:1 parity between PASS_METADATA, discoverLazyPasses(), and every on-disk src/*/pass.ts', () => {
     const srcRoot = dirname(dirname(fileURLToPath(import.meta.url)));
