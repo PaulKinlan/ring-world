@@ -31,8 +31,10 @@ const flag: FeatureFlag = {
       userActed = true;
       removeInputListeners();
     };
-    win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
-    win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
+    if (app.ringReady && win) {
+      win.addEventListener('keydown', onUserInput, { passive: true, once: true });
+      win.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
+    }
 
     mountLazyFlag(
       async () => {
