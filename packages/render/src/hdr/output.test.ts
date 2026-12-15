@@ -447,7 +447,6 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
           if (batch.records) records.push(...batch.records);
         },
       } as unknown as MessagePort,
-      now: () => 0,
     });
 
     try {
