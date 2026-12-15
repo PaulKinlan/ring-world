@@ -1,10 +1,10 @@
-// Complete 39-voice pure-JS/TS-first vs. WASM AudioWorklet DSP, cold-compile, linear-memory
+// Complete 38-voice pure-JS/TS-first vs. WASM AudioWorklet DSP, cold-compile, linear-memory
 // residency & amortization benchmark suite across `@arcward/audio` (#5639, #5376, Design 70).
 //
-// Covers every checked-in `.wasm` kernel under `packages/audio/src/**` (17 / 17 unique `.wasm`
-// files across 39 voices verified by filesystem discovery; `rim-ascender` and `worklet/wind`
-// remain pure TS after Design 70 proved JS wins), including the 2 currently tree-shaken kernels
-// (`unified-worklet`, `salar-saltflats`), the 5 per-voice kernels (`chimes`, `music`,
+// Covers every checked-in `.wasm` kernel under `packages/audio/src/**` (16 / 16 unique `.wasm`
+// files across 38 voices verified by filesystem discovery; `rim-ascender` and `worklet/wind`
+// remain pure TS after Design 70 proved JS wins), including the tree-shaken `salar-saltflats`
+// kernel, the 5 per-voice kernels (`chimes`, `music`,
 // `soundscape/reverb`, `soundscape/voice`, `stings`), and the repo's only disposable kernel (`footsteps`).
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -116,8 +116,6 @@ import { setForceTransitVoiceTsFallback } from './transit/wasm/index.ts';
 import { TraversalAudioEngine } from './traversal-audio/engine.ts';
 import type { TraversalAudioParams } from './traversal-audio/types.ts';
 import { setForceTraversalAudioTsFallback } from './traversal-audio/wasm/runtime.ts';
-import { UnifiedMixerDSP } from './unified-worklet/voice.ts';
-import { setUnifiedWorkletWasmFallbackForTest } from './unified-worklet/wasm/index.ts';
 import { VolcanicGeothermalEngine } from './volcanic-geothermal/engine.ts';
 import type { VolcanicGeothermalSample } from './volcanic-geothermal/types.ts';
 import { setForceVolcanicGeothermalTsFallback } from './volcanic-geothermal/wasm/index.ts';
@@ -1221,41 +1219,6 @@ const ALL_VOICES: readonly VoiceBenchEntry[] = [
     },
   },
   {
-    id: 'unified-worklet',
-    wasmRelPath: 'unified-worklet/wasm/unified-worklet-kernel.wasm',
-    residencyClass: 'tree-shaken',
-    inCoreSuite: true,
-    setTsFallback: (ts) => setUnifiedWorkletWasmFallbackForTest(ts),
-    createRunner: (forceTs) => {
-      const mixer = new UnifiedMixerDSP({
-        sampleRate: SAMPLE_RATE,
-        seed: 0xb00b,
-        tier: 'high',
-        forceTs,
-        initialParams: {
-          masterGain: 0.9,
-          windStrength: 0.75,
-          windGain: 0.8,
-          ambientGain: 0.65,
-          waterProximity: 0.8,
-          waterFlow: 0.6,
-          waterGain: 0.8,
-          airDensity: 1.0,
-          airThicknessM: 10_000,
-        },
-      });
-      mixer.triggerVoice({ kind: 'chime', gain: 0.7, pan: -0.2, freqHz: 440, priority: 0.8 });
-      return {
-        step: (l, r, iter) => {
-          if ((iter & 15) === 0) {
-            mixer.triggerVoice({ kind: 'chime', gain: 0.7, pan: 0.2, freqHz: 520, priority: 0.8 });
-          }
-          mixer.processBlock(l, r, l.length);
-        },
-      };
-    },
-  },
-  {
     id: 'volcanic-geothermal',
     wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
@@ -1551,13 +1514,13 @@ test('39-voice complete AudioWorklet DSP, cold-compile, residency & amortization
   const eagerCount = rows.filter((r) => r.meta.eagerTopLevelDecode).length;
 
   console.log(
-    `\nSummary (39 voices): pureTS_sum=${totalTsUs.toFixed(1)} us (${((totalTsUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}% of 1 quantum), wasm_sum=${totalWasmUs.toFixed(1)} us (${((totalWasmUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}%), cold_sum=${totalColdMs.toFixed(2)} ms, pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unboundedCount}, pureTS<20us=${under20Count}, eagerDecode=${eagerCount}`,
+    `\nSummary (38 voices): pureTS_sum=${totalTsUs.toFixed(1)} us (${((totalTsUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}% of 1 quantum), wasm_sum=${totalWasmUs.toFixed(1)} us (${((totalWasmUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}%), cold_sum=${totalColdMs.toFixed(2)} ms, pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unboundedCount}, pureTS<20us=${under20Count}, eagerDecode=${eagerCount}`,
   );
   console.log(
     `Verdicts: WAT_KEEP=${keepCount}, WAT_CONSOLIDATE_SHARED_MODULE=${consolidateCount}, JS_WINS_REVERT=${revertCount}\n`,
   );
 
-  expect(rows).toHaveLength(39);
+  expect(rows).toHaveLength(38);
   expect(unboundedCount, 'all checked-in audio .wasm kernels must declare bounded maxPages').toBe(
     0,
   );
@@ -1566,7 +1529,7 @@ test('39-voice complete AudioWorklet DSP, cold-compile, residency & amortization
 
 // ---------------------------------------------------------------------------
 // Test 2: Vitest `bench.compare` Sweep Across the 25 Remaining Biome/Feature Voices
-// (Combined with the 14 voices in `dsp-core.bench.ts` = 39 / 39 voices)
+// (Combined with the 13 voices in `dsp-core.bench.ts` = 38 / 38 voices)
 // ---------------------------------------------------------------------------
 
 const BIOME_AND_FEATURE_VOICES = ALL_VOICES.filter((v) => !v.inCoreSuite);
