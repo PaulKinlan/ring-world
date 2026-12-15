@@ -62,6 +62,7 @@ const TERRAIN_NORMAL_HOOKED = [
   '      );',
   '      albedo = tv3(surfRes.albedo);',
   '      roughness = tf(surfRes.roughness);',
+  '      cavityAo = tf(surfRes.cavityAo);',
   '      localN = surfRes.localNormal;',
   '      N = surfRes.normal;',
   '      if (TER_HAS_WET && landClearanceM > -0.08 && landClearanceM < 2.25) {',
@@ -115,6 +116,7 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '      );',
   '      albedo = tv3(surfRes.albedo);',
   '      roughness = tf(surfRes.roughness);',
+  '      cavityAo = tf(surfRes.cavityAo);',
   '      localN = surfRes.localNormal;',
   '      N = surfRes.normal;',
   '      if (TER_HAS_WET && landClearanceM > -0.08 && landClearanceM < 1.95) {',
@@ -161,14 +163,17 @@ const TERRAIN_LIT_COLOR_HOOKED = [
   '      shadow = tf(shadowAtFar(in.camRelPos, N));',
   '    }',
   '  }',
-  '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
+  '  let occ = ao * cavityAo;',
+  '  let specOcc = mix(tf(1.0), occ, tf(0.75));',
+  '  let diffOcc = mix(tf(1.0), cavityAo, tf(0.25));',
+  '  let color = shadedAlbedo * hemi * occ + (diffuse * diffOcc + spec * specOcc) * shadow + envSpec * occ;',
 ].join('\n');
 const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
   '    shadow = tf(shadowAtFar(in.camRelPos, N));',
   '  }',
-  '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
+  '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow + envSpec;',
 ].join('\n');
 
 const TERRAIN_CANOPY_BUMP_ANCHOR = '  let bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));';

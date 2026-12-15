@@ -1277,6 +1277,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     roughness = mix(roughness, tf(0.22), wetShoreBand * tf(0.85));
   }
 
+  var cavityAo: tf = tf(1.0);
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let cosTheta = in.cylAndMorph.x;
   let sinTheta = in.cylAndMorph.y;
@@ -1335,11 +1336,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let ndotlH = clamp(dot(Nh, Lh), tf(0.0), tf(1.0));
   let ndotl = f32(ndotlH);
+  let V = -in.camRelPos * invDist;
+  let Vh = tv3(V);
   var spec = tv3(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
     // Compute normalized view direction in f32 before casting to tv3 so large camRelPos (> 65504 m) never overflows f16.
-    let V = -in.camRelPos * invDist;
-    let Vh = tv3(V);
     let hvSum = Lh + Vh;
     let hvLen2 = dot(hvSum, hvSum);
     let Hh = select(Nh, hvSum * inverseSqrt(max(hvLen2, tf(1e-4))), hvLen2 > tf(1e-4));
@@ -1347,12 +1348,28 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     var landSpec = tv3(0.0);
     if (shoreWater < 0.999 && ndoth > 1e-4) {
       if (!TER_LOW_QUALITY || distM < 2500.0) {
-        let r2 = roughness * roughness;
-        let shininess = mix(tf(96.0), tf(4.0), r2);
+        let rSpec = clamp(f32(roughness) + 0.04 * smoothstep(90.0, 1200.0, distM), 0.10, 0.98);
+        let a = rSpec * rSpec;
+        let a2 = a * a;
+        let ndh = f32(ndoth);
+        let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+        // Keep GGX denominator in f32 so denom * denom never underflows in f16 on Metal 3.
+        let ggxD = a2 / (3.14159265 * denom * denom);
+        let ndotvL = clamp(dot(Nh, Vh), tf(0.001), tf(1.0));
+        let vdoth = clamp(dot(Vh, Hh), tf(0.0), tf(1.0));
+        let omvh = tf(1.0) - vdoth;
+        let omvh2 = omvh * omvh;
+        let fresnelL = tf(0.04) + tf(0.96) * (omvh2 * omvh2 * omvh);
+        let kPre = rSpec + 1.0;
+        let kG = kPre * kPre * 0.125;
+        let visG = 0.25 / (
+          max(f32(ndotlH) * (1.0 - kG) + kG, 1e-3) *
+          max(f32(ndotvL) * (1.0 - kG) + kG, 1e-3)
+        );
         let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);
         let lowSpecFade = select(tf(1.0), tf(1.0 - smoothstep(1600.0, 2500.0, distM)), TER_LOW_QUALITY);
-        let specWeight = mix(tf(0.32), tf(0.02), roughness) * farSpecCalm * lowSpecFade;
-        landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
+        let ctTerm = min(ggxD * f32(fresnelL) * visG * f32(ndotlH) * 2.2, 6.0);
+        landSpec = sunCol * (tf(ctTerm) * farSpecCalm * lowSpecFade * sunVisH);
       }
     }
     spec = landSpec;
@@ -1422,6 +1439,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   );
 
   let diffuse = shadedAlbedo * sunCol * (ndotlH * sunVisH * tf(2.2));
+  // Zero-tap analytical grazing sky-horizon Fresnel sheen on wet/smooth terrain (roughness < 0.45).
+  var envSpec = tv3(0.0);
+  if (shoreWater < 0.999 && roughness < tf(0.45) && (!TER_LOW_QUALITY || distM < 1200.0)) {
+    let ndotvEnv = clamp(dot(Nh, Vh), tf(0.001), tf(1.0));
+    let omvEnv = tf(1.0) - ndotvEnv;
+    let omvEnv2 = omvEnv * omvEnv;
+    let fresnelEnv = tf(0.04) + tf(0.96) * (omvEnv2 * omvEnv2 * omvEnv);
+    let wetSmooth = smoothstep(tf(0.45), tf(0.12), roughness);
+    let distEnvFade = tf(1.0 - smoothstep(240.0, 1200.0, distM));
+    let Renv = reflect(-Vh, Nh);
+    let cylUpEnv = tv3(tf(-sinTheta), tf(0.0), tf(cosTheta));
+    let rUpEnv = clamp(dot(Renv, cylUpEnv), tf(0.0), tf(1.0));
+    let omrEnv = tf(1.0) - rUpEnv;
+    let horizonMixEnv = omrEnv * omrEnv;
+    let skyEnvDay = sunCol * mix(tv3(0.10, 0.17, 0.30), tv3(0.36, 0.48, 0.66), horizonMixEnv) *
+      (tf(0.14) + tf(0.86) * sunVisH);
+    let skyEnvCol = mix(tv3(0.008, 0.012, 0.022), skyEnvDay, smoothstep(tf(0.0), tf(0.15), sunVisH));
+    let skyReflVis = smoothstep(tf(-0.15), tf(0.15), dot(Renv, cylUpEnv));
+    envSpec = skyEnvCol * (fresnelEnv * wetSmooth * distEnvFade * skyReflVis * tf(1.0 - shoreWater) * tf(0.85));
+  }
   let color = shadedAlbedo * hemi + diffuse + spec;
   var outColor: tv3 = color + rimFaceEmit;
   // Match WaterPass grazing Schlick Fresnel sky reflection on distant TerrainPass ocean
