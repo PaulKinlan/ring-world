@@ -1,8 +1,10 @@
 // Main-thread loader & handle for `'arcward-footsteps'` procedural material footsteps (`#1172`).
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   FOOTSTEP_PROCESSOR,
   type FootstepIn,
@@ -220,7 +222,7 @@ export function startFootstepAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(footstepUrl);
+    await addTrustedAudioWorkletModule(ctx, footstepUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (!stopped && !failed) {
         failed = true;

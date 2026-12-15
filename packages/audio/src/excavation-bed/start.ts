@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `ExcavationBedProcessor`
 // (`arcward-excavation-bed`, 27th procedural AudioWorklet, M5 Excavation & Stratum Fracture).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeExcavationBedTargets,
   EXCAVATION_BED_PROCESSOR_NAME,
@@ -88,7 +90,7 @@ export function startExcavationBed(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;

@@ -4,7 +4,7 @@
 // incurs zero cost when idle, and falls back gracefully when AudioWorklet is unavailable.
 import { obs } from '@arcward/obs';
 import { airDensityScale, DEFAULT_AIR_THICKNESS_M } from '../ambience/params.ts';
-import { safeTeardownWorklet } from '../lifecycle.ts';
+import { addTrustedAudioWorkletModule, safeTeardownWorklet } from '../lifecycle.ts';
 import { cueDirectionFromPan } from '../soundscape/cues.ts';
 import { clamp01, clampFinite, safeSampleRate } from '../soundscape/dsp.ts';
 import {
@@ -426,7 +426,7 @@ export function createEchoStonePlayer(
     startedAudio = true;
 
     const startup = (async () => {
-      await c.audioWorklet.addModule(workletUrl);
+      await addTrustedAudioWorkletModule(c, workletUrl);
       if (disposed || workletFailed) return;
       if (c.state === 'closed') {
         teardownWorklet(false);

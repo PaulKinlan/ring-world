@@ -2,10 +2,12 @@
 // Allocates zero Web Audio nodes when idle or unflagged (`?flags=craft` OFF by default),
 // starts strictly after user gesture (`unlock()`, `25-audio.md`) or on an already-running
 // caller AudioContext / OfflineAudioContext, and tears down cleanly without closing caller ctx.
+
 import type { CraftTelemetry } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   CRAFT_AUDIO_PROCESSOR,
   type CraftWorkletIn,
@@ -271,7 +273,7 @@ export function createCraftAudioController(
     startedAudio = true;
 
     const startup = (async () => {
-      await c.audioWorklet.addModule(workletUrl);
+      await addTrustedAudioWorkletModule(c, workletUrl);
       if (disposed || workletFailed || gen !== startGen || c.state === 'closed') {
         if (c.state === 'closed' && gen === startGen) {
           teardownWorklet(false);
