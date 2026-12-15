@@ -28,7 +28,11 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { type LifeDensityMode, subscribeLifeDensity } from '../options-drawer/life-density.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { createWorldExperienceController, type WorldExperienceController } from './controller.ts';
-import { buildWorldExperienceSharePath } from './field-guide-bridge.ts';
+import {
+  buildWorldExperienceSharePath,
+  dispatchExperienceTargets,
+  formatSpecimenSlug,
+} from './field-guide-bridge.ts';
 import { createHorizonCuesSender, type HorizonCuesSender } from './render-bridge.ts';
 import type {
   EventTargetLike,
@@ -41,17 +45,10 @@ import type {
 import { createExperienceWhisper, type ExperienceWhisperHandle } from './whisper.ts';
 
 const FAUNA_GUIDE_EVENT_NAME = 'arcward:fauna-guide';
+const WORLD_EXPERIENCE_TARGETS_EVENT = 'arcward:experience-targets';
+const WORLD_EXPERIENCE_TARGETS_READY_EVENT = 'arcward:experience-targets-ready';
 const SPECIMEN_SIGHTING_COOLDOWN_MS = 10_000;
-
-function formatSpecimenSlug(raw: string): string {
-  return raw
-    .replace(/[-_]+/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((p) => `${p[0]?.toUpperCase() ?? ''}${p.slice(1)}`)
-    .join(' ');
-}
+const ACTIVE_DECK_HYSTERESIS_M = 13_500;
 
 export interface ExperiencesController {
   getActiveDeck(): WorldExperienceDeck | null;
@@ -202,11 +199,29 @@ export function attachExperiences(
     sender.setReducedMotion(resolveReducedMotion(win, storage));
   };
 
+  const broadcastCompassTargets = (active: boolean): void => {
+    dispatchExperienceTargets(
+      doc,
+      WORLD_EXPERIENCE_TARGETS_EVENT,
+      activeRingKey,
+      active && activeDeck ? activeDeck.sites : [],
+      (site) => !controller || controller.isDiscovered(site.ringKey, site.id),
+    );
+  };
+
   const refreshDeckAt = (pos: RingPos | null | undefined): void => {
     if (stopped || !activeSpec || !controller) return;
-    const nextRegion = regionKeyFor(activeSpec, pos);
-    if (activeDeck !== null && nextRegion === activeRegionKey) return;
-    activeRegionKey = nextRegion;
+    if (activeDeck !== null && isFinitePos(pos)) {
+      const c = activeSpec.circumferenceM;
+      let ds = floorMod(safeAbsS(pos) - safeAbsS(activeDeck.anchorPos), c);
+      if (ds > c * 0.5) ds -= c;
+      const du = pos.u - (Number.isFinite(activeDeck.anchorPos.u) ? activeDeck.anchorPos.u : 0);
+      if (Math.hypot(ds, du) <= ACTIVE_DECK_HYSTERESIS_M) return;
+    } else {
+      const nextRegion = regionKeyFor(activeSpec, pos);
+      if (activeDeck !== null && nextRegion === activeRegionKey) return;
+      activeRegionKey = nextRegion;
+    }
     try {
       const ctx = getCtx(activeSpec);
       const deck = buildDeck(ctx, isFinitePos(pos) ? pos : undefined);
@@ -215,6 +230,7 @@ export function attachExperiences(
         sender.setRingKey(activeRingKey);
       }
       controller.setDeck(deck);
+      broadcastCompassTargets(true);
     } catch (err) {
       try {
         obs.error(err, { kind: 'experiences.deck' });
@@ -369,6 +385,7 @@ export function attachExperiences(
     if (!primary) return;
     whisper?.show(primary);
     recordExperienceSpecimen(primary, atMs);
+    broadcastCompassTargets(true);
   };
 
   const onFaunaGuideEvent = (ev: Event): void => {
@@ -414,6 +431,7 @@ export function attachExperiences(
     }
     if (morph.surfaceMaterial.biolumIntensity > 0.15) traits.push('bioluminescent nodes');
     const pos = currentPosHint();
+    const specimenName = picked.name ?? formatSpecimenSlug(sp.speciesKey);
     const sharePath = pos
       ? buildWorldExperienceSharePath(app.address?.ring ?? activeSpec.name, pos)
       : undefined;
@@ -423,7 +441,7 @@ export function attachExperiences(
           category: 'fauna-morphology',
           ringKey: activeRingKey,
           specimenId: `fauna:${sp.speciesKey}`,
-          name: picked.name ?? formatSpecimenSlug(sp.speciesKey),
+          name: specimenName,
           archetype: sp.bodyPlan,
           traitsSummary: traits.join(', '),
           gravityG: activeSpec.gravityG,
@@ -434,10 +452,21 @@ export function attachExperiences(
       )
     ) {
       lastSpecimenSightingMs = atMs;
+      whisper?.show({
+        siteId: `fauna:${sp.speciesKey}`,
+        label: `${specimenName} · ${formatSpecimenSlug(sp.bodyPlan)}`,
+      });
     }
   };
 
+  const onExperienceTargetsReady = (): void => {
+    if (!stopped && activeDeck && controller) broadcastCompassTargets(true);
+  };
+
   doc?.addEventListener(FAUNA_GUIDE_EVENT_NAME, onFaunaGuideEvent, { passive: true });
+  doc?.addEventListener(WORLD_EXPERIENCE_TARGETS_READY_EVENT, onExperienceTargetsReady, {
+    passive: true,
+  });
   if ((win as unknown) !== (doc as unknown)) {
     (win as EventTarget | null | undefined)?.addEventListener?.(
       FAUNA_GUIDE_EVENT_NAME,
@@ -533,6 +562,7 @@ export function attachExperiences(
       stopped = true;
       try {
         doc?.removeEventListener(FAUNA_GUIDE_EVENT_NAME, onFaunaGuideEvent);
+        doc?.removeEventListener(WORLD_EXPERIENCE_TARGETS_READY_EVENT, onExperienceTargetsReady);
         if ((win as unknown) !== (doc as unknown)) {
           (win as EventTarget | null | undefined)?.removeEventListener?.(
             FAUNA_GUIDE_EVENT_NAME,
@@ -540,6 +570,7 @@ export function attachExperiences(
           );
         }
       } catch {}
+      broadcastCompassTargets(false);
       whisper?.remove();
       try {
         offView?.();

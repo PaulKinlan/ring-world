@@ -76,6 +76,7 @@ interface LoreJourneyBridge {
   ): LoreJourneyClueSummary | null;
   recordCurrentClue(): boolean;
   onFirstLightNext(ev: Event): void;
+  onFirstLightDismissSeed(ev: Event): void;
   onOpenJourneyClue(): void;
   hideCard(): void;
   getJourneyClue(): LoreJourneyClueSummary | null;
@@ -200,6 +201,9 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         clue: active,
       });
     },
+    onNextLead: () => {
+      maybeResolveAndOfferClue('lore:next-lead', deps.currentViewPos(), true);
+    },
     onOpenDecoder: () => {
       clueUi.hide();
       deps.openDecoderDialog();
@@ -318,7 +322,17 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     if (!anchorSiteId.startsWith('first-light:')) expedition.onLoreEngaged(anchorPos);
 
     const progress = deps.getProgress();
-    if (progress.journeyClue) {
+    const discoveredClue =
+      progress.journeyClue?.status === 'discovered' ? progress.journeyClue : null;
+    const isNextLeadAction = anchorSiteId === 'lore:next-lead';
+    const advancingFromDiscovered =
+      discoveredClue !== null &&
+      (isNextLeadAction ||
+        (anchorSiteId !== discoveredClue.targetSiteId &&
+          anchorSiteId !== discoveredClue.anchorSiteId &&
+          journeyDistanceM(anchorPos, discoveredClue.targetPos, spec.circumferenceM) >
+            LORE_CLUE_ARRIVAL_RANGE_M));
+    if (progress.journeyClue && !advancingFromDiscovered) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
         renderClue(progress.journeyClue, canSetWaypoint());
@@ -326,7 +340,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       emitClueState(progress.journeyClue.status);
       return progress.journeyClue;
     }
-    if (offeredClue && offeredClue.ringKey === currentKey) {
+    if (offeredClue && offeredClue.ringKey === currentKey && !advancingFromDiscovered) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
         renderClue(offeredClue, canSetWaypoint());
@@ -334,25 +348,56 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       return offeredClue;
     }
 
+    const excludeSiteIds = new Set<string>(progress.visitedTargetIds ?? []);
+    if (discoveredClue?.targetSiteId) excludeSiteIds.add(discoveredClue.targetSiteId);
+    const visitedPositions =
+      discoveredClue &&
+      !(progress.visitedTargets ?? []).some(
+        (vp) =>
+          journeyDistanceM(vp, discoveredClue.targetPos, spec.circumferenceM) <=
+          LORE_CLUE_ARRIVAL_RANGE_M,
+      )
+        ? [...(progress.visitedTargets ?? []), discoveredClue.targetPos]
+        : progress.visitedTargets;
+
     const resolved = resolveReachableJourneyClue({
       spec,
       ctx,
       history,
       anchorSiteId,
       anchorPos,
-      primaryTargetPos: firstLightTargetPos,
+      primaryTargetPos: advancingFromDiscovered ? null : firstLightTargetPos,
       decodedSet: deps.getDecodedSet(),
-      visitedPositions: progress.visitedTargets,
-      excludeSiteIds: new Set<string>(progress.visitedTargetIds ?? []),
+      visitedPositions,
+      excludeSiteIds,
       addressBase: app.address,
       ringLabel: deps.getCurrentLabel(),
     });
     if (gen !== ringGeneration || stopped) return null;
     if (!resolved) {
+      if (advancingFromDiscovered && isNextLeadAction) {
+        const { journeyClue: _done, ...restProgress } = progress;
+        deps.setProgress(restProgress);
+        deps.persistProgress();
+        offeredClue = null;
+        clueUi.hide();
+        emitClueState('offered');
+        deps.onCompassStateChange?.();
+        if (!deps.isCleanView()) {
+          deps.showWhisper('No nearby Builder leads — follow the horizon cues.');
+        }
+        return null;
+      }
+      if (advancingFromDiscovered) return discoveredClue;
       offeredClue = null;
       emitClueState('offered');
       deps.onCompassStateChange?.();
       return null;
+    }
+    if (advancingFromDiscovered) {
+      const { journeyClue: _done, ...restProgress } = progress;
+      deps.setProgress(restProgress);
+      deps.persistProgress();
     }
 
     const nextSummary: LoreJourneyClueSummary = {
@@ -467,6 +512,21 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       if (clue && clue.status === 'active') {
         deps.onCompassClueRegistered?.(clue);
       }
+    },
+    onFirstLightDismissSeed(ev) {
+      if (stopped || !deps.getSpec()) return;
+      const detail = (ev as CustomEvent<{ ringKey?: string; pos?: RingPos }> | null)?.detail;
+      if (!detail) return;
+      if (
+        typeof detail.ringKey === 'string' &&
+        detail.ringKey &&
+        detail.ringKey !== deps.getCurrentKey()
+      ) {
+        return;
+      }
+      if (deps.getProgress().journeyClue || offeredClue) return;
+      const anchorPos = detail.pos ? deps.sanitizePos(detail.pos) : deps.currentViewPos();
+      maybeResolveAndOfferClue('first-light:dismiss', anchorPos, false);
     },
     onOpenJourneyClue() {
       if (stopped || !deps.getSpec() || deps.isCleanView()) return;
