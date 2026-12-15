@@ -75,12 +75,22 @@ export function buildSiteParts(
     if (state === 'repaired' && y > 0)
       put('alloy-strut', x, y, h + height - 0.23, [0.27, 1.5, 1.1]);
   }
-  for (const sign of [-1, 1]) {
+  function jamb(sign: number) {
     pier(-1.5, sign * 0.84, plate, 0.2);
-    put('alloy-strut', -1.98, sign * 0.97, floor + 1.94, [0.38, 1.2, 0.45], across, -sign * 0.48);
+    put(
+      'alloy-strut',
+      -1.98,
+      sign * (state ? 1 : 0.97),
+      floor + 1.94,
+      [0.38, 1.2, 0.45],
+      across,
+      -sign * 0.48,
+    );
     put('shelter-beacon', -2.1, sign * (state ? 0.82 : 0.8), floor, [0.56, 0.56, 0.82]);
   }
-  put('timber-beam', -1.7, 0, floor + 2.14, [1.36, 2.6, 1.12], across);
+  function lintel() {
+    put('timber-beam', -1.7, 0, floor + 2.14, [1.36, 2.6, 1.12], across);
+  }
 
   function waterHouse() {
     const slope = 0.38;
@@ -92,8 +102,8 @@ export function buildSiteParts(
         if (state !== 'abandoned' || sign < 0 || x < 0)
           slate(x * 1.22, sign * 1.75, ridge - 1.75 * slope, [1.78, 1.19, 0.65], slope);
       }
-      for (const x of [-bay, bay]) {
-        put('stone-wall', x, sign * 1.96, floor, [1.02, 1, 1], across);
+      for (const x of state === 'repaired' ? [-bay, 0, bay] : [-bay, bay]) {
+        if (x !== 0) put('stone-wall', x, sign * 1.96, floor, [1.02, 1, 1], across);
         put(
           'timber-beam',
           x,
@@ -104,19 +114,11 @@ export function buildSiteParts(
           -sign * Math.atan(slope),
         );
       }
-      if (state === 'repaired')
-        put(
-          'timber-beam',
-          0,
-          sign * 1.42,
-          ridge - 1.42 * slope - 0.27,
-          [1.48, 1.2, 1],
-          across,
-          -sign * Math.atan(slope),
-        );
+      jamb(sign);
       joint(1, sign * 2.85, floor + plate);
     }
     put('stone-wall', 2, 0, floor, [1, 1, 1], across);
+    lintel();
     for (const x of [-1.9, 2])
       put('stone-wall', x, 0, floor + plate, [0.32, 1.3, (ridge - floor - plate) / plate], across);
     put('timber-beam', 0, 0, ridge - 0.2, [2.5, 1.3, 1]);
@@ -179,8 +181,12 @@ export function buildSiteParts(
     }
     pier(bay, 0, 3, 0.35);
   }
-  if (court) arcade();
-  else if (family === 'ridge-relay') relay();
-  else waterHouse();
+  if (family === 'water-house') waterHouse();
+  else {
+    for (const sign of [-1, 1]) jamb(sign);
+    lintel();
+    if (court) arcade();
+    else relay();
+  }
   return { items, floor, steps, attachments, entrance };
 }
