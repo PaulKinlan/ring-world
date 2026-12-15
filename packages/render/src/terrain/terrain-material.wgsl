@@ -1561,11 +1561,17 @@ fn evaluateTerrainSurfaceGrad(
           hasMassifVal = true;
           let tonalDelta = (gMidX - sm_f(0.5)) * sm_f(0.28) + (gFar.x - sm_f(0.5)) * sm_f(0.36) + (gMassif.x - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
+          let ridgeRestraint = mix(1.0, 0.76, smoothstep(0.24, 0.58, slope));
           let cragSlope =
             (gMidGrad * sm_f(0.10 * midGradFade) +
               gFar.yz * sm_f(0.09) +
               gMassif.yz * sm_f(0.06)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
+            sm_f(
+              mix(0.38, 1.0, rockness) *
+                geoVis *
+                ridgeRestraint *
+                (1.0 - smoothstep(3500.0, 16000.0, d)),
+            );
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
