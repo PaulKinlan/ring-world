@@ -6,7 +6,7 @@ import type { RingSpec } from '@arcward/core';
 import type { PassMeta, PassModule } from './pass-filter.ts';
 
 /** Fallback delay before kicking Stage 2 if no `frame()` call arrives first (ms). */
-export const STAGE2_FALLBACK_DELAY_MS = 32;
+const STAGE2_FALLBACK_DELAY_MS = 32;
 
 /**
  * Pass IDs admitted to Stage-1 Frame-1 boot (`<= 8` active simultaneously on any ring:
@@ -57,7 +57,7 @@ export function loadPassSlot(slot: PassSlot): Promise<PassModule> {
   return promise;
 }
 
-export interface PendingStage2Boot {
+interface PendingStage2Boot {
   readonly slots: PassSlot[];
   readonly ring: RingSpec;
   readonly setupGen: number;
