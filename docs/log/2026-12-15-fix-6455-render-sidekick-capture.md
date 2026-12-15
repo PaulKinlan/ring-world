@@ -24,5 +24,8 @@
 
 ## Checks
 
-- Pending Stage-1 full workspace verification (`--browser=none`; zero Chromium launched here).
-- Pending Stage-2 `[chromium-slot]` browser verification (`packages/render` + `17/17` `@arcward/tool-bench test:browser`).
+- **Stage-1 off-GPU check (`--strict --browser=none`; zero Chromium launched):**
+  - `repo checks`: passed (incl. `max-loc`: `packages/render/src/worker.ts` `742 <= 759`, `no-model-names`, `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks passed (`@arcward/render:test:node` `351/351` files / `2,562/2,562` tests; `@arcward/web:test:node` `464/464` files / `2,795/2,795` tests).
+  - `bundle-budget ratchet (post-build)`: `bundle-budget: passed`.
+- **Stage-2 (`[chromium-slot]`):** pending (`packages/render` browser + `17/17` `@arcward/tool-bench test:browser`).
