@@ -248,6 +248,7 @@ export function createWaterHouseBridge() {
         flags.has('water-house') &&
         flags.has('hero-landmarks') &&
         flags.has('ring-repairs') &&
+        !flags.has('shared-worlds') &&
         spec?.terrainVersion === 2 &&
         spec.ringClass === 'small' &&
         spec.condition === 'failing' &&
@@ -255,12 +256,14 @@ export function createWaterHouseBridge() {
       )
         owner = spec;
     },
-    mount(passes: readonly RenderPass[], ring: RingSpec) {
+    mount(passes: readonly RenderPass[], ring: RingSpec, grounded: boolean) {
       if (owner && owner !== ring) return;
       const hero = passes.find((p) => p.name === 'hero-landmarks') as
         | (RenderPass & Partial<SiteTarget>)
         | undefined;
-      const next = typeof hero?.setWaterHouseSite === 'function' ? (hero as SiteTarget) : null;
+      if (!grounded && hero === target && current) publish(null);
+      const next =
+        grounded && typeof hero?.setWaterHouseSite === 'function' ? (hero as SiteTarget) : null;
       if (target === next) return;
       target = next;
       if (current) publish(current);

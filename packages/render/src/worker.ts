@@ -80,8 +80,8 @@ const MAX_EARLY_MESSAGES = 64;
  * the same renderer pass list, preserving `syntheticHeightAt` for isolated unit/workbench runs
  * that lack a `TerrainPass` (#3153).
  */
-export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
-  if (!Array.isArray(passes)) return;
+export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): boolean {
+  if (!Array.isArray(passes)) return false;
   let terrain: {
     sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
   } | null = null;
@@ -120,13 +120,16 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
   if (terrain && heroLandmarks) {
     const source = terrain;
     try {
-      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
-        source.sampleResidentHeight(ts0, sOffsetM, uM),
-      );
+      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) => {
+        const height = source.sampleResidentHeight(ts0, sOffsetM, uM);
+        return Number.isFinite(height) ? height : null;
+      });
+      return true;
     } catch {
       // Ignore faulty pass hooks during pass wiring.
     }
   }
+  return false;
 }
 
 /**
@@ -611,8 +614,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
-          wireTerrainGroundSamplers(passes);
-          if (flags.has('water-house')) waterHouse.mount(passes, ring);
+          const grounded = wireTerrainGroundSamplers(passes);
+          // Never attach the verified site to a workbench/synthetic sampler.
+          if (flags.has('water-house')) waterHouse.mount(passes, ring, grounded);
           wireResolveTierTelemetry(passes, () => flushObs());
           activeResolve = wireResolvePacing(passes, pacing);
           activeHullPass = null;

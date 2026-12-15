@@ -44,21 +44,23 @@ describe('solo water-house bridge', () => {
     bridge.setRing(spec, flags);
     bridge.apply(update);
     bridge.apply(update);
-    bridge.mount(first.passes, spec);
-    bridge.mount(first.passes, spec);
+    bridge.mount(first.passes, spec, false);
+    expect(first.setWaterHouseSite).not.toHaveBeenCalled();
+    bridge.mount(first.passes, spec, true);
+    bridge.mount(first.passes, spec, true);
     bridge.apply(update);
     expect(first.setWaterHouseSite.mock.calls).toEqual([[site]]);
-    bridge.mount(recovered.passes, spec);
+    bridge.mount(recovered.passes, spec, true);
     bridge.apply({ ...clear, ringKey: ringKey(other) });
     expect(recovered.setWaterHouseSite.mock.calls).toEqual([[site]]);
     bridge.apply(clear);
-    bridge.mount(first.passes, spec);
+    bridge.mount(first.passes, spec, true);
     expect(first.setWaterHouseSite).toHaveBeenCalledTimes(1);
     bridge.apply(update);
     bridge.setRing(other, flags);
     bridge.apply(update);
     bridge.setRing(spec, flags);
-    bridge.mount(recovered.passes, spec);
+    bridge.mount(recovered.passes, spec, true);
     expect(recovered.setWaterHouseSite.mock.calls).toEqual([[site], [null]]);
     bridge.apply(update);
     bridge.reset();
@@ -69,7 +71,7 @@ describe('solo water-house bridge', () => {
     const bridge = createWaterHouseBridge();
     const pass = target();
     bridge.setRing(spec, flags);
-    bridge.mount(pass.passes, spec);
+    bridge.mount(pass.passes, spec, true);
     for (const bad of [
       { ...site, faultId: 'ls-9' },
       { ...site, completed: 1 },
@@ -82,6 +84,8 @@ describe('solo water-house bridge', () => {
     bridge.apply({ ...update, ringKey: ringKey(other) });
     bridge.setRing(other, flags);
     bridge.apply({ ...update, ringKey: ringKey(other) });
+    bridge.setRing(spec, new Set([...flags, 'shared-worlds']));
+    bridge.apply(update);
     bridge.setRing(spec, new Set());
     bridge.apply(update);
     expect(pass.setWaterHouseSite).not.toHaveBeenCalled();
