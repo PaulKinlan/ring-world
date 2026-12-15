@@ -16,4 +16,7 @@
 
 ## Verification
 
-- Stage 1 off-GPU checks pending run on final commit.
+- **Stage 1 off-GPU checks (`67b8fc30c`):**
+  - `pnpm --filter @arcward/worldgen exec vitest run --project node src/life/shapes/ src/life/tree-of-life/ src/life/placement/golden.test.ts`: `9/9` files, `53/53` tests passed.
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: passed in `144 s` (`repo checks` `8.4 s`, `17/17` tasks, `@arcward/worldgen:test:node` `176 passed | 1 skipped (177)` / `981 passed | 1 skipped (982)`, `bundle-budget` passed); Part-1 off-GPU audit PASS (`#16057`).
+- **Stage 2 full checks (`origin/main@c3d02ccec` merged):** `pnpm check --strict` and `@arcward/tool-bench test:browser` run on final head commit (receipts posted on PR `#6345`).
