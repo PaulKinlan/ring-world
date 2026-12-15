@@ -5,7 +5,7 @@ import {
   deriveHabitatBiomeMix,
   ringSpecToHabitatRing,
 } from '../model/habitat.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createHabitatEngine({
   app,
@@ -21,8 +21,17 @@ export function createHabitatEngine({
     handle: null,
     active: false,
   };
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus);
+  const readSpecAirDensity = (): number => {
+    const raw = app.spec?.atmosphere?.density;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 1;
+  };
   const syncHabitatParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (inputs.disposed || !state.handle) return;
+    if (inputs.disposed) return;
+    if (!state.handle) {
+      if (inputs.unlocked) ensureHabitatStarted();
+      return;
+    }
     const mix = director.getMixState();
     const effectiveGain = mix.muted
       ? 0
@@ -32,11 +41,7 @@ export function createHabitatEngine({
       inputs.lastAglM,
       app.spec?.oceanFraction,
     );
-    const airDensity =
-      typeof app.spec?.atmosphere?.density === 'number' &&
-      Number.isFinite(app.spec.atmosphere.density)
-        ? app.spec.atmosphere.density
-        : 1;
+    const airDensity = readSpecAirDensity();
     const patch: Partial<HabitatAcousticsParams> = {
       gain: effectiveGain,
       biome: biomeMix.biome,
@@ -56,6 +61,7 @@ export function createHabitatEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(airDensity > 0.01);
   };
 
   const ensureHabitatStarted = (): void => {
@@ -63,7 +69,7 @@ export function createHabitatEngine({
       'habitat',
       opts.startHabitat,
       () => state.handle !== null,
-      null,
+      () => readSpecAirDensity() > 0.01,
       (ctx, factory, isCustom) => {
         const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
         const prefs = a11ySub.get();
@@ -117,6 +123,7 @@ export function createHabitatEngine({
               // Graceful fallback when AudioWorklet fails to load (incognito/headless/CSP).
               if (!isCustom) failedEngines.add('habitat');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 emitStatus();
@@ -132,14 +139,6 @@ export function createHabitatEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () => ({
     active: state.active && !inputs.disposed,
     isEnclosedCylinder: inputs.habitatProfile.isEnclosedCylinder,

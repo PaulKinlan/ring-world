@@ -1,7 +1,7 @@
 import type { TraversalAudioHandle, TraversalAudioParams } from '@arcward/audio';
 import type { AudioA11yPreferences } from '../../audio/a11y-bridge.ts';
 import { AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN } from '../model/traversal.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createTraversalEngine({
   app,
@@ -17,17 +17,22 @@ export function createTraversalEngine({
     handle: null,
     active: false,
   };
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus);
+  const readSpecAirDensity = (): number => {
+    const raw = app.spec?.atmosphere?.density;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 1;
+  };
   const syncTraversalParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (inputs.disposed || !state.handle) return;
+    if (inputs.disposed) return;
+    if (!state.handle) {
+      if (inputs.unlocked) ensureTraversalStarted();
+      return;
+    }
     const mix = director.getMixState();
     const effectiveGain = mix.muted
       ? 0
       : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps;
-    const airDensity =
-      typeof app.spec?.atmosphere?.density === 'number' &&
-      Number.isFinite(app.spec.atmosphere.density)
-        ? app.spec.atmosphere.density
-        : 1;
+    const airDensity = readSpecAirDensity();
     const totalSpeedMps =
       inputs.traversalMode === 'fly' ||
       inputs.traversalMode === 'glider' ||
@@ -51,6 +56,7 @@ export function createTraversalEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(airDensity > 0.01);
   };
 
   const ensureTraversalStarted = (): void => {
@@ -58,7 +64,7 @@ export function createTraversalEngine({
       'traversal',
       opts.startTraversal,
       () => state.handle !== null,
-      null,
+      () => readSpecAirDensity() > 0.01,
       (ctx, factory, isCustom) => {
         const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
         const prefs = a11ySub.get();
@@ -105,6 +111,7 @@ export function createTraversalEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('traversal');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 emitStatus();
@@ -120,14 +127,6 @@ export function createTraversalEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () => ({
     active: state.active && !inputs.disposed,
     mode: inputs.traversalMode,
