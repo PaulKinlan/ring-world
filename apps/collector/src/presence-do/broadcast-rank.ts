@@ -20,7 +20,7 @@ const TIER1_MS = MP3_TIER1_INTERVAL_MS;
 const TIER2_MS = MP3_TIER2_INTERVAL_MS;
 const TIER3_MS = MP3_TIER3_INTERVAL_MS;
 
-export interface BroadcastActorStateLike {
+interface BroadcastActorStateLike {
   pose: PosePacket | null;
   readonly lastSentBySender: Map<number, number>;
 }
