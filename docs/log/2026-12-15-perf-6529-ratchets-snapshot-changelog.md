@@ -21,6 +21,7 @@ Built `@arcward/web` (`pnpm --filter @arcward/web build`) on `79c236e36` and mea
 - `boot-features` and `worldgen-boot` are found by the existing breadth-first walk from the `index.html` preload graph (`boot-features` 1 hop from `boot-shell`, `worldgen-boot` 3 hops via the `worldgen` loader), so stale hashed generations in a reused `dist/` are ignored (#5527). The four lazy-chunk checks now share one `checkLazyChunk` helper; `bundle-budget.ts` is `253` LOC.
 - New unit test covers `boot-features` / `worldgen-boot` pass, fail, and stale-generation exclusion; the ceiling test asserts all five caps.
 - Verified on the real build: default budgets report `0` errors, and with `1 B` budgets all five checks fire with the exact measured sizes above.
+- Re-built on the Stage 2 merge with `origin/main@75c559418`: `0` errors at default caps; measured bare `/` `70,893 B`, onboarding `46,696 B`, `boot-features` `134,678 B`, `worldgen-boot` `43,151 B`, `default-passes` `284,856 B` gz.
 - `jsAssets`: `824` emitted JS files against the existing `<= 830` assertion in `apps/web/dev/worklet-dist.test.ts` (`0.7%` headroom, already tight); left unchanged to avoid touching `apps/web`.
 
 ## 2. `/benchmarks` snapshot (`tools/bench/src/public-export/build.ts`, `docs/perf/public-benchmarks-snapshot.json`)
@@ -32,7 +33,7 @@ Built `@arcward/web` (`pnpm --filter @arcward/web build`) on `79c236e36` and mea
   - `packages/audio` `soundscape` `4096f`: `4.06 ms` vs `211.65 us` (`19.20x`)
   - `packages/sim` `terminator batch-64`: `0.22 ms` vs `9.50 us` (`23.56x`)
   - `apps/web` boot closures: `worldgen-boot` `4.49 ms` (`6` chunks), `sim-boot` `6.73 ms`, `render-boot` `11.28 ms`
-- `node tools/bench/src/public-export/cli.ts --logic-ledger <ledger> --commit 79c236e36 --generated-at 2026-12-15T10:51:30Z` then `--check`: `Snapshot OK (49305 B raw, 9102 B gz, 28 GPU runs, 21 subsystems)`; `149` WASM modules (`55` `v128`, `141` zero-import, `0` unbounded), coverage `16/19` (`84.2%`), `8` cold-boot points.
+- After merging `origin/main@75c559418` for Stage 2, the render subsystem's source wire size changed (`10,516,099 -> 10,540,851 B` raw), so the snapshot was regenerated on the merged tree: `node tools/bench/src/public-export/cli.ts --logic-ledger <ledger> --commit 75c559418 --generated-at 2026-12-15T11:12:00Z` then `--check`: `Snapshot OK (49307 B raw, 9100 B gz, 28 GPU runs, 21 subsystems)`. Logic timings still come from the `79c236e36` ledger; `149` WASM modules (`55` `v128`, `141` zero-import, `0` unbounded), coverage `16/19` (`84.2%`), `8` cold-boot points.
 
 ## 3. Public `/changelog` and static pages
 
