@@ -11,6 +11,12 @@ ring renderer for before/after comparison across render changes (`docs/design/33
 - `ref-under-the-plate` — great ring, the shadow-plate dusk edge moving across the land.
 - `ref-into-the-ground` — valley approach facing a steep rocky wall with digging active.
 
+For `ref-high-day` at 320×180 on a hardware adapter (including Apple Metal), the runner
+samples after terrain readiness at 300 ms intervals. Two consecutive intervals must each
+change at most 2% of pixels by more than 16/channel and have mean RGB change ≤2.
+It compares or saves the last unmodified screenshot, never choosing by baseline similarity.
+Ten samples without convergence fail capture (#6373).
+
 ## Commands
 
 On Linux, set `ARCWARD_WEBGPU_SOFTWARE=1` and point `VK_DRIVER_FILES` at Chrome's `vk_swiftshader_icd.json` to request SwiftShader. The CLI and browser test then require a presenting SwiftShader adapter before capture and default to one page. Every capture (in both compare and `--update` modes) also rejects solid single-colour compositor frames (such as solid black frames caused by a Dawn/Viz Vulkan driver mismatch, `#5340` / `#5355`) before comparing or writing baselines. The CLI still compares all requested views without the test suite's cross-driver skips.
