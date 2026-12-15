@@ -69,6 +69,10 @@ export function runBench(
       if (!ok || !app.sim) {
         throw new Error('app failed to start (WebGPU unavailable or sim worker missing)');
       }
+      if (app.ringReady) {
+        await raceAbort(app.ringReady, ac.signal);
+        throwIfStopped();
+      }
 
       const firstFrameMs = await waitFirstFrame(app.firstFrame, firstFrameTimeoutMs, ac.signal);
       throwIfStopped();
