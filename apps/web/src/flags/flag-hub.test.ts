@@ -52,4 +52,87 @@ describe('flags/flag-hub (#1413)', () => {
     cleanup?.();
     cleanup?.();
   });
+
+  it('mounts the lightweight stub when not explicit, defers boot until Shift+F or open event, and cleans up listeners (#6564)', async () => {
+    const winListeners = new Map<string, Set<EventListener>>();
+    const docListeners = new Map<string, Set<EventListener>>();
+    const dispatched: Array<{ type: string; detail?: unknown }> = [];
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, fn: EventListener) => {
+        const set = winListeners.get(type) ?? new Set();
+        set.add(fn);
+        winListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    });
+    vi.stubGlobal('document', {
+      activeElement: null,
+      body: { classList: { contains: () => false } },
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+      addEventListener: (type: string, fn: EventListener) => {
+        const set = docListeners.get(type) ?? new Set();
+        set.add(fn);
+        docListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: (ev: CustomEvent) => {
+        dispatched.push({ type: ev.type, detail: ev.detail });
+        return true;
+      },
+    });
+
+    try {
+      const implicitApp = {
+        ...fakeApp(),
+        address: { ring: 'amber-reach', overrides: {}, flags: [] },
+        flags: [FLAG_HUB_FLAG],
+      } as unknown as App;
+      const stop = flagHubFlag.apply?.(implicitApp);
+      await import('../flag-hub/stub.ts');
+      await vi.waitFor(() => {
+        expect(winListeners.get('keydown')?.size ?? 0).toBe(1);
+        expect(docListeners.get('arcward:open-flag-hub')?.size ?? 0).toBe(1);
+      });
+      // Stub must not emit arcward:flag-hub before user interaction.
+      expect(dispatched).toEqual([]);
+
+      // Plain KeyF (Fly) must be ignored.
+      const plainF = {
+        code: 'KeyF',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        preventDefault: vi.fn(),
+      } as unknown as Event;
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(plainF);
+      expect(plainF.preventDefault).not.toHaveBeenCalled();
+
+      // Open event triggers upgrade, loads boot.ts, and opens with showTrigger: false.
+      const openEv = { type: 'arcward:open-flag-hub', preventDefault: vi.fn() } as unknown as Event;
+      for (const fn of [...(docListeners.get('arcward:open-flag-hub') ?? [])]) fn(openEv);
+      expect(openEv.preventDefault).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(dispatched.some((e) => e.type === 'arcward:flag-hub')).toBe(true);
+      });
+      const last = dispatched.filter((e) => e.type === 'arcward:flag-hub').at(-1)?.detail as {
+        visible?: boolean;
+        showTrigger?: boolean;
+      };
+      expect(last?.visible).toBe(true);
+      expect(last?.showTrigger).toBe(false);
+
+      stop?.();
+      stop?.();
+      expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+      expect(docListeners.get('arcward:open-flag-hub')?.size ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
