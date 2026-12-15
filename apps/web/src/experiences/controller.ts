@@ -10,7 +10,9 @@ import {
   dispatchRingSpecimenDiscovery,
   dispatchWorldExperienceDiscovery,
   readDiscoveredExperiences,
+  readDiscoveredSpecimens,
   writeDiscoveredExperiences,
+  writeDiscoveredSpecimens,
 } from './field-guide-bridge.ts';
 import {
   dispatchHarmonicCue,
@@ -25,6 +27,7 @@ import {
   type HorizonCuesSink,
   type LifeDensityMode,
   type PersistedExperienceRecord,
+  type PersistedSpecimenRecord,
   type RingSpecimenDiscoveryDetail,
   type StorageLike,
   type WorldExperienceControllerOptions,
@@ -64,6 +67,7 @@ export class WorldExperienceController {
 
   #deck: WorldExperienceDeck | null = null;
   #records: PersistedExperienceRecord[] = [];
+  #specimenRecords: PersistedSpecimenRecord[] = [];
   readonly #discoveredKeys = new Set<string>();
   readonly #seenSpecimens = new Set<string>();
   #lifeDensity: LifeDensityMode;
@@ -90,6 +94,11 @@ export class WorldExperienceController {
     for (let i = 0; i < this.#records.length; i++) {
       const r = this.#records[i];
       if (r) this.#discoveredKeys.add(`${r.ringKey}::${r.siteId}`);
+    }
+    this.#specimenRecords = readDiscoveredSpecimens(this.#storage);
+    for (let i = 0; i < this.#specimenRecords.length; i++) {
+      const s = this.#specimenRecords[i];
+      if (s) this.#seenSpecimens.add(`${s.ringKey}::${s.category}::${s.specimenId}`);
     }
   }
 
@@ -127,6 +136,11 @@ export class WorldExperienceController {
   /** Returns an immutable snapshot of persisted discoveries. */
   getPersistedRecords(): readonly PersistedExperienceRecord[] {
     return this.#records;
+  }
+
+  /** Returns an immutable snapshot of persisted ring specimen sightings. */
+  getPersistedSpecimens(): readonly PersistedSpecimenRecord[] {
+    return this.#specimenRecords;
   }
 
   /** True when `siteId` on `ringKey` has already been discovered. */
@@ -231,12 +245,30 @@ export class WorldExperienceController {
 
   /**
    * Logs a ring-unique fauna morphology (`#5671`), alien flora lineage (`#5673`), or regional
-   * province anomaly sighting to the Field Guide once per `(ringKey, category, specimenId)`.
+   * province anomaly sighting to the Field Guide once per `(ringKey, category, specimenId)`
+   * and persists it in `arcward.specimens.v1` for lazy Field Guide hydration.
    */
-  recordSpecimenSighting(detail: RingSpecimenDiscoveryDetail): boolean {
+  recordSpecimenSighting(detail: RingSpecimenDiscoveryDetail, nowMs: number = Date.now()): boolean {
     const key = `${detail.ringKey}::${detail.category}::${detail.specimenId}`;
     if (this.#seenSpecimens.has(key)) return false;
     this.#seenSpecimens.add(key);
+    this.#specimenRecords.push({
+      category: detail.category,
+      ringKey: detail.ringKey,
+      specimenId: detail.specimenId,
+      name: detail.name,
+      archetype: detail.archetype,
+      traitsSummary: detail.traitsSummary,
+      ...(typeof detail.gravityG === 'number' &&
+      Number.isFinite(detail.gravityG) &&
+      detail.gravityG > 0
+        ? { gravityG: detail.gravityG }
+        : {}),
+      ...(detail.starClass ? { starClass: detail.starClass } : {}),
+      ...(detail.sharePath ? { sharePath: detail.sharePath } : {}),
+      discoveredAtMs: Number.isFinite(nowMs) ? Math.floor(nowMs) : 0,
+    });
+    writeDiscoveredSpecimens(this.#storage, this.#specimenRecords);
     dispatchRingSpecimenDiscovery(this.#target, detail);
     return true;
   }

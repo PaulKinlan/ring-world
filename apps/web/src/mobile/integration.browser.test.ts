@@ -92,7 +92,7 @@ interface Page {
 }
 
 /** The page as main.ts starts it, at /r/<ring> with `search` (no flags unless given). */
-function boot(search = '', dpr?: number): Page {
+function boot(search = ''): Page {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block';
   canvas.tabIndex = 0;
@@ -109,7 +109,10 @@ function boot(search = '', dpr?: number): Page {
     random: () => 0.5,
     genWorkers: 1,
     quality: 'low',
-    dpr,
+    // Keep the real CSS viewport, emulated devicePixelRatio and render worker. Only
+    // reduce the initial drawing buffer: phone controls and laptop parity don't need
+    // full-resolution WebGPU work competing with Vitest's heartbeat (#6374, #6457).
+    dpr: 0.5,
   });
   const views: View[] = [];
   sk.app.sim?.on('view', (m) => views.push(m));
@@ -274,6 +277,7 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
     await emulatePhone();
     expect(devicePixelRatio).toBe(PHONE.dpr);
     const p = boot();
+    expect(p.sk.app.backingSize).toMatchObject({ width: 422, height: 195 });
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
     // No flags in the link: the phone parts are defaults now.
@@ -355,7 +359,9 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
     const PORTRAIT = { width: 390, height: 844, dpr: 3 } as const;
     await emulatePhone(PORTRAIT);
     expect(matchMedia('(pointer: coarse)').matches).toBe(true);
+    expect(devicePixelRatio).toBe(PORTRAIT.dpr);
     const p = boot();
+    expect(p.sk.app.backingSize).toMatchObject({ width: 195, height: 422 });
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
 
@@ -563,10 +569,7 @@ const LAZY_FLAG_TO_PANEL: readonly (readonly [flagName: string, panelId: string]
 ];
 
 async function laptopPage(search: string) {
-  // Parity checks the CSS layout and first frame, not pixel fidelity. Keep the 1280x720
-  // viewport and real worker, but submit a quarter of the pixels on each boot so the
-  // software GPU can keep up while the overlay settles under suite load (#6374).
-  const p = boot(search, 0.5);
+  const p = boot(search);
   expect(await p.sk.app.started).toBe(true);
   expect(await p.sk.applied).toBe(true);
   await until(
