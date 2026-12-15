@@ -36,12 +36,18 @@ const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
   [8, -64],
 ];
 
+interface ScanEchoStoneCandidate {
+  readonly id: string;
+  readonly pos: RingPos;
+}
+
 interface ScanSiteInscriptionsInput {
   readonly ctx: RingContext;
   readonly history: RingHistory;
   readonly spec: RingSpec;
   readonly rawPos: RingPos;
   readonly modelSiteTileCache: Map<string, readonly ModelSite[]>;
+  readonly echoStones?: readonly ScanEchoStoneCandidate[];
   readonly sanitizePos: (pos: RingPos | null | undefined) => RingPos;
   readonly safeDeltaS: (a: RingPos, b: RingPos, circumferenceM: number) => number;
   readonly absSFromPos: (pos: RingPos, circumferenceM: number) => number;
@@ -157,8 +163,14 @@ function finalizeInscriptions(
   const next: SiteInscription[] = [];
   const renderNext: LoreInscriptionRenderItem[] = [];
   const seenSiteIds = new Set<string>();
+  const ancientEchoCount = Array.isArray(input.echoStones)
+    ? input.echoStones.filter((s) => typeof s?.id === 'string' && s.id.startsWith('ancient:'))
+        .length
+    : 0;
   const reservedTailSlots =
-    Math.min(heroSites.length, MAX_HERO_LANDMARKS) + Math.min(ANCHOR_OFFSETS_M.length, 4);
+    Math.min(heroSites.length, MAX_HERO_LANDMARKS) +
+    Math.min(ancientEchoCount, 4) +
+    Math.min(ANCHOR_OFFSETS_M.length, 4);
   const modelLimit = Math.max(1, MAX_RENDER_INSCRIPTIONS - reservedTailSlots);
 
   for (let mi = 0; mi < modelCandidates.length && next.length < modelLimit; mi++) {
@@ -216,6 +228,17 @@ function finalizeInscriptions(
       // Skip malformed hero landmark sample cleanly.
     }
   }
+
+  mergeAncientEchoStoneInscriptions(
+    {
+      ...input,
+      inscriptions: next,
+      renderItems: renderNext,
+      seenSiteIds,
+      landmarks,
+    },
+    pos,
+  );
 
   for (let i = 0; i < ANCHOR_OFFSETS_M.length && next.length < MAX_RENDER_INSCRIPTIONS; i++) {
     const off = ANCHOR_OFFSETS_M[i];
@@ -344,4 +367,61 @@ export async function scanSiteInscriptionsSliced(
   if (opts.isCanceled()) return null;
 
   return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates, heroSites);
+}
+
+/**
+ * Synthesizes carved Builder inscriptions onto nearby `ancient:` Echo-Stone monoliths (`#6415`, `#5375`),
+ * usable both during initial site scan and incrementally when `ECHO_STONES_EVENT` arrives later.
+ */
+export function mergeAncientEchoStoneInscriptions(
+  opts: Pick<
+    ScanSiteInscriptionsInput,
+    'ctx' | 'history' | 'spec' | 'echoStones' | 'sanitizePos' | 'safeDeltaS' | 'isInOptionBWindow'
+  > & {
+    readonly inscriptions: SiteInscription[];
+    readonly renderItems: LoreInscriptionRenderItem[];
+    readonly seenSiteIds?: Set<string>;
+    readonly landmarks?: ReturnType<typeof featuresNear>;
+  },
+  rawPos: RingPos,
+): number {
+  const stones = opts.echoStones;
+  if (!Array.isArray(stones) || stones.length === 0) return 0;
+  const C = opts.spec.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
+  const pos = opts.sanitizePos(rawPos);
+  const seen = opts.seenSiteIds ?? new Set(opts.inscriptions.map((ins) => ins.siteId));
+  const landmarks = opts.landmarks ?? queryLandmarks(opts.ctx, pos);
+  const maxDistSq = FEATURE_QUERY_RADIUS_M * FEATURE_QUERY_RADIUS_M;
+  let added = 0;
+
+  for (let i = 0; i < stones.length && opts.inscriptions.length < MAX_RENDER_INSCRIPTIONS; i++) {
+    const stone = stones[i];
+    if (!stone || typeof stone.id !== 'string' || !stone.id.startsWith('ancient:')) continue;
+    if (seen.has(stone.id) || !stone.pos) continue;
+    try {
+      const sRawPos = opts.sanitizePos(stone.pos);
+      if (opts.isInOptionBWindow(opts.spec, sRawPos)) continue;
+      const ds = opts.safeDeltaS(pos, sRawPos, C);
+      const du = sRawPos.u - pos.u;
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || ds * ds + du * du > maxDistSq) continue;
+      const groundH = heightAt(opts.ctx, sRawPos.ts0, sRawPos.s, sRawPos.u);
+      const sPos: RingPos = {
+        ts0: sRawPos.ts0,
+        s: sRawPos.s,
+        u: sRawPos.u,
+        h: Number.isFinite(groundH) ? groundH : sRawPos.h,
+      };
+      seen.add(stone.id);
+      const ins = generateSiteInscription(opts.ctx, opts.history, stone.id, sPos, { landmarks });
+      opts.inscriptions.push(ins);
+      if (opts.renderItems.length < MAX_RENDER_INSCRIPTIONS) {
+        opts.renderItems.push(toRenderItem(ins, 1.3));
+      }
+      added++;
+    } catch {
+      // Skip malformed ancient echo-stone sample cleanly.
+    }
+  }
+  return added;
 }
