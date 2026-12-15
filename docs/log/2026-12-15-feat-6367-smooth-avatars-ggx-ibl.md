@@ -7,5 +7,9 @@
 - Updated and expanded unit & WGSL checks in `packages/render/src/avatars/pass.test.ts`.
 
 ## Verification
-- Stage 1 (`biome`, `tsc --noEmit`, `vitest run --project node`, `pnpm check --strict --browser=none`) pending run.
-- Stage 2 GPU / `tool-bench` paired BAAB (`<= +0.01 ms` Metal 3) & `pnpm check --strict` pending `[chromium-slot GRANTED]`.
+- `pnpm --filter @arcward/render exec vitest run --project node src/avatars/pass.test.ts`: 10/10 passed.
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/avatars/pass.browser.test.ts`: 3/3 passed (`408 ms` test duration, Metal 3 `f16=true`, `1440p high`):
+  - `explorers3d=16`: `p50=0.1016 ms`, `p95=0.1130 ms`
+  - `instances=128`: `p50=0.5164 ms`, `p95=0.5234 ms`
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser`: 17/17 passed (`apple · metal-3`, `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `2.16%`, `ref-into-the-ground` `1.41%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `1.57%`).
+- Stage 2 strict full-check (`pnpm check --strict`): run on final head.

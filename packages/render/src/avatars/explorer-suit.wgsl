@@ -413,7 +413,6 @@ fn fsSuit(in: SuitVOut, @builtin(front_facing) frontFacing: bool) -> @location(0
   let dayFactor = 0.06 + 0.94 * sunVis;
 
   let H = normalize(L + V);
-  let ndotv = max(dot(N, V), 1e-4);
   let ndotl = max(dot(N, L), 0.0);
   let ndoth = max(dot(N, H), 0.0);
   let vdoth = clamp(dot(V, H), 0.0, 1.0);
