@@ -139,6 +139,7 @@ export const SIGNAL_CAIRN_KIND_BEACON = 1;
 export const SIGNAL_CAIRN_KIND_LAP = 2;
 
 export interface SignalCairnRenderInput {
+  readonly ownedByLocal?: boolean;
   readonly id?: string;
   readonly kind: SignalCairnKind;
   readonly pos: RingPos;

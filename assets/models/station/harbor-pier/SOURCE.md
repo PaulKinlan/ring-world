@@ -5,5 +5,5 @@
 - Source: tools/models/generate/harbor-pier.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: harbor-pier.1365ac27.glb
+- File: harbor-pier.ea16a35b.glb
 - Command: pnpm models import tools/models/generate/harbor-pier.ts --id station/harbor-pier --kind station --licence Arcward procedural --export buildHarborPierModel

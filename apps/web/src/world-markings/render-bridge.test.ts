@@ -111,7 +111,13 @@ describe('apps/web/world-markings/render-bridge', () => {
     expect(pass1.batches.at(-1)).toEqual(batchA);
 
     // Live update arrives on port -> delivered immediately.
-    const batchA2 = [makeItem('m-1'), makeItem('m-2')];
+    const batchA2 = [{ ...makeItem('m-1'), ownedByLocal: true }, makeItem('m-2')];
+    expect(
+      sanitizeWorldMarkingRenderItems([
+        { ...makeItem('local'), ownedByLocal: 1 },
+        Object.assign(Object.create({ ownedByLocal: true }), makeItem('m-2')),
+      ]),
+    ).toEqual([makeItem('local'), makeItem('m-2')]);
     await sendAndWaitPortMessage(ch.port2, () => {
       sender.send(keyA, batchA2);
     });

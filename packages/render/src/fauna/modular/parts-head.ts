@@ -8,10 +8,16 @@ import {
   addSplineTube,
   clamp,
   type SplineMeshBuilder,
+  type TubeStation,
   type Vec3,
 } from './spline-kit.ts';
 
 const MAT = FAUNA_MATERIAL_ID;
+
+// Keep both endpoints when collapsing thin silhouettes to a triangular frustum.
+function taper(compact: boolean, stations: [TubeStation, TubeStation, TubeStation]) {
+  return compact ? [stations[0], stations[2]] : stations;
+}
 
 /** Emits skull, beak/snout/visor, 2/4/6 recessed eyes, cranial crests, and biolum bulbs. */
 export function buildHeadAndSensors(
@@ -49,12 +55,53 @@ export function buildHeadAndSensors(
     uEnd: 0.16,
   });
 
+  const grazer = bodyPlan === 'grazer';
+  const compact = lod.lod === 2 && (grazer || bodyPlan === 'glider' || bodyPlan === 'burrower');
+  if (grazer && lod.lod < 2) {
+    for (const side of [-1, 1]) {
+      addSplineTube(
+        b,
+        [
+          {
+            pos: [center[0] - rx * 0.32, side * ry * 0.56, center[2] + rz * 0.32],
+            rx: rz * 0.16,
+            ry: rz * 0.19,
+            tone: 0.32,
+            u: 0.1,
+          },
+          {
+            pos: [center[0] - rx * 0.58, side * ry * 1.12, center[2] + rz * 0.65],
+            rx: rz * 0.12,
+            ry: rz * 0.38,
+            tone: 0.48,
+            u: 0.12,
+          },
+          {
+            pos: [center[0] - rx * 0.92, side * ry * 1.54, center[2] + rz * 1.15],
+            rx: 0.003,
+            ry: 0.005,
+            tone: 0.64,
+            u: 0.15,
+          },
+        ],
+        {
+          part: 0,
+          sides: lod.lod === 0 ? 6 : 3,
+          subdiv: 1,
+          capStart: 'flat',
+          capEnd: 'flat',
+          mat: MAT.membrane,
+        },
+      );
+    }
+  }
+
   // 2. Shape-specific facial muzzle / beak / visor / crest brow.
   if (headProfile.skullShape === 'beaked') {
     const beakLen = rx * 0.95;
     addSplineTube(
       b,
-      [
+      taper(compact, [
         {
           pos: [center[0] + rx * 0.65, 0, center[2] - rz * 0.08],
           rx: ry * 0.52,
@@ -76,10 +123,10 @@ export function buildHeadAndSensors(
           tone: 0.78,
           u: 0.0,
         },
-      ],
+      ]),
       {
         part: 0,
-        sides: Math.max(5, Math.floor(lod.headSegU * 0.6)),
+        sides: compact ? 3 : Math.max(5, Math.floor(lod.headSegU * 0.6)),
         subdiv: lod.lod === 0 ? 2 : 1,
         capStart: 'flat',
         capEnd: lod.lod === 0 ? 'dome' : 'flat',
@@ -101,9 +148,10 @@ export function buildHeadAndSensors(
           u: 0.05,
         },
         {
-          pos: [center[0] + rx * 0.5 + muzzleLen, 0, center[2] - rz * 0.18],
-          rx: ry * 0.42,
-          ry: rz * 0.36,
+          pos: [center[0] + rx * 0.5 + muzzleLen, 0, center[2] - rz * (grazer ? 0.48 : 0.18)],
+          rx: ry * (grazer ? 0.61 : 0.42),
+          ry: rz * (grazer ? 0.44 : 0.36),
+          superExp: grazer ? 0.65 : 1,
           tone: 0.4,
           bellyTone: 0.16,
           u: 0.0,
@@ -111,7 +159,7 @@ export function buildHeadAndSensors(
       ],
       {
         part: 0,
-        sides: Math.max(6, Math.floor(lod.headSegU * 0.7)),
+        sides: compact ? 3 : Math.max(6, Math.floor(lod.headSegU * 0.7)),
         subdiv: lod.lod === 0 ? 2 : 1,
         capStart: 'flat',
         capEnd: lod.lod === 0 ? 'dome' : 'flat',
@@ -143,7 +191,7 @@ export function buildHeadAndSensors(
     const visorPos: Vec3 = [center[0] + rx * 0.72, 0, center[2] + rz * 0.04];
     addEllipsoid(b, visorPos, [rx * 0.34, ry * 0.72, rz * 0.48], {
       part: 0,
-      segU: Math.max(5, lod.eyeSegU),
+      segU: compact ? 4 : Math.max(5, lod.eyeSegU),
       segV: Math.max(3, lod.eyeSegV),
       tone: 0.85,
       mat: MAT.eye,
@@ -240,6 +288,7 @@ function emitHeadCrest(
   const [cx, , cz] = headCenter;
   const biolum = genome.surfaceMaterial.biolumIntensity > 0.15;
 
+  const distantPair = lod.lod === 2 && genome.bodyPlan === 'grazer';
   if (crestKind === 'frill') {
     const vanes = lod.lod === 0 ? 5 : 3;
     for (let i = 0; i < vanes; i++) {
@@ -288,29 +337,40 @@ function emitHeadCrest(
   } else if (crestKind === 'horn-pair' || crestKind === 'antler') {
     const hornLen = clamp(rx * (1.1 + 0.85 * sc), 0.06, 0.26);
     const rBase = clamp(ry * 0.22, 0.008, 0.025);
+    const leaf = genome.bodyPlan === 'grazer' && crestKind === 'horn-pair';
     const rich = lod.lod === 0 && lod.tailSubdiv >= 3;
     for (const side of [-1, 1] as const) {
-      const base: Vec3 = [cx - rx * 0.12, side * ry * 0.58, cz + rz * 0.72];
+      const base: Vec3 = [
+        cx - rx * 0.12,
+        side * ry * (distantPair ? 0.32 : 0.52),
+        cz + rz * (distantPair ? 0.34 : 0.64),
+      ];
       const mid: Vec3 = [
         base[0] - hornLen * 0.32,
         base[1] + side * hornLen * 0.42,
         base[2] + hornLen * 0.55,
       ];
       const tip: Vec3 = [
-        base[0] - hornLen * 0.2,
+        base[0] - hornLen * (leaf ? 0.88 : 0.2),
         base[1] + side * hornLen * 0.62,
         base[2] + hornLen * 0.95,
       ];
       addSplineTube(
         b,
-        [
+        taper(distantPair, [
           { pos: base, rx: rBase, ry: rBase, tone: 0.5, u: 0.08 },
-          { pos: mid, rx: rBase * 0.68, ry: rBase * 0.68, tone: 0.66, u: 0.06 },
+          {
+            pos: mid,
+            rx: rBase * (leaf ? 1.82 : 0.68),
+            ry: rBase * (leaf ? 0.5 : 0.68),
+            tone: 0.66,
+            u: 0.06,
+          },
           { pos: tip, rx: 0.004, ry: 0.004, tone: 0.85, u: 0.04 },
-        ],
+        ]),
         {
           part: 0,
-          sides: lod.lod === 0 ? (rich ? 8 : 6) : 4,
+          sides: lod.lod === 0 ? (rich ? 8 : 6) : distantPair ? 3 : 4,
           subdiv: lod.lod === 0 ? 2 : 1,
           capStart: 'flat',
           capEnd: lod.lod === 0 ? 'dome' : 'flat',
@@ -341,7 +401,7 @@ function emitHeadCrest(
   } else if (crestKind === 'antenna-array') {
     const antLen = clamp(rx * (1.2 + 0.9 * sc), 0.07, 0.28);
     for (const side of [-1, 1] as const) {
-      const base: Vec3 = [cx + rx * 0.15, side * ry * 0.45, cz + rz * 0.72];
+      const base: Vec3 = [cx + rx * 0.15, side * ry * 0.4, cz + rz * 0.53];
       const tip: Vec3 = [
         base[0] + antLen * 0.58,
         base[1] + side * antLen * 0.52,
@@ -349,7 +409,7 @@ function emitHeadCrest(
       ];
       addSplineTube(
         b,
-        [
+        taper(distantPair, [
           { pos: base, rx: 0.008, ry: 0.008, tone: 0.55, u: 0.05 },
           {
             pos: [
@@ -363,10 +423,10 @@ function emitHeadCrest(
             u: 0.03,
           },
           { pos: tip, rx: 0.004, ry: 0.004, tone: 0.88, u: 0.01 },
-        ],
+        ]),
         {
           part: 0,
-          sides: lod.lod === 0 ? 6 : 4,
+          sides: lod.lod === 0 ? 6 : distantPair ? 3 : 4,
           subdiv: lod.lod === 0 ? 2 : 1,
           capStart: 'flat',
           capEnd: lod.lod === 0 ? 'dome' : 'flat',

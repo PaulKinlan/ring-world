@@ -5,5 +5,5 @@
 - Source: tools/models/generate/cenote-water-sanctuary.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: cenote-water-sanctuary.031bb3a6.glb
+- File: cenote-water-sanctuary.e52b76c4.glb
 - Command: pnpm models import tools/models/generate/cenote-water-sanctuary.ts --id ruin/cenote-water-sanctuary --kind ruin --licence Arcward procedural --export buildCenoteWaterSanctuaryModel
