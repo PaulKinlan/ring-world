@@ -21,10 +21,7 @@ import {
 import type { LightSample } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachAudioDirector, type LightModuleLike } from './boot.ts';
-import {
-  AUDIO_DIRECTOR_IDLE_STOP_MS,
-  createEngineIdleStopGuard,
-} from './runtime/context.ts';
+import { AUDIO_DIRECTOR_IDLE_STOP_MS, createEngineIdleStopGuard } from './runtime/context.ts';
 import { createFakeApp, FakeEventTarget, makeSpec } from './test-fixtures.ts';
 
 function makeFakeLightMod(): LightModuleLike {
@@ -130,9 +127,11 @@ describe('audio-director runtime idle-stop grace period (#6444)', () => {
     let stormThunders = 0;
     let beaconStarts = 0;
     let beaconStops = 0;
-    let beaconCandidates: Array<{ id: number; category: 'portal'; pos: { ts0: number; s: number; u: number; h: number } }> = [
-      { id: 1, category: 'portal', pos: { ts0: 0, s: 120, u: 0, h: 10 } },
-    ];
+    let beaconCandidates: Array<{
+      id: number;
+      category: 'portal';
+      pos: { ts0: number; s: number; u: number; h: number };
+    }> = [{ id: 1, category: 'portal', pos: { ts0: 0, s: 120, u: 0, h: 10 } }];
 
     const ctrl = attachAudioDirector(harness.app, {
       director,
@@ -148,7 +147,10 @@ describe('audio-director runtime idle-stop grace period (#6444)', () => {
       resolveBeaconCandidates: () => beaconCandidates,
       startShelter: (_ctx, _dest, opts): ShelterHearthHandle => {
         shelterStarts++;
-        lastShelterSample = mergeShelterHearthSample(emptyShelterHearthSample(), opts.initialSample);
+        lastShelterSample = mergeShelterHearthSample(
+          emptyShelterHearthSample(),
+          opts.initialSample,
+        );
         let targets = computeShelterHearthTargets(lastShelterSample);
         return {
           ready: Promise.resolve(),
@@ -163,12 +165,16 @@ describe('audio-director runtime idle-stop grace period (#6444)', () => {
             targets = computeShelterHearthTargets(lastShelterSample);
             return targets;
           },
+          triggerEmberPop() {},
           reset() {},
           stats: async () => ({
             blocks: 0,
-            hearthEnvelope: 0,
-            beaconEnvelope: 0,
-            emberPeak: 0,
+            activeEmbers: 0,
+            emberCount: 0,
+            emberEnv: 0,
+            stormEnv: 0,
+            creakEnv: 0,
+            beaconEnv: 0,
             peakAbs: 0,
           }),
           stop() {
@@ -403,12 +409,16 @@ describe('audio-director runtime idle-stop grace period (#6444)', () => {
                   targets = computeShelterHearthTargets(sample);
                   return targets;
                 },
+                triggerEmberPop() {},
                 reset() {},
                 stats: async () => ({
                   blocks: 0,
-                  hearthEnvelope: 0,
-                  beaconEnvelope: 0,
-                  emberPeak: 0,
+                  activeEmbers: 0,
+                  emberCount: 0,
+                  emberEnv: 0,
+                  stormEnv: 0,
+                  creakEnv: 0,
+                  beaconEnv: 0,
                   peakAbs: 0,
                 }),
                 stop() {
@@ -553,9 +563,11 @@ describe('audio-director runtime idle-stop grace period (#6444)', () => {
           reset() {},
           stats: async () => ({
             blocks: 0,
-            coastalEnvelope: 0,
-            canopyEnvelope: 0,
-            alpineEnvelope: 0,
+            activeChirps: 0,
+            coastalEnv: 0,
+            canopyEnv: 0,
+            alpineEnv: 0,
+            axialEnv: 0,
             peakAbs: 0,
           }),
           stop() {
