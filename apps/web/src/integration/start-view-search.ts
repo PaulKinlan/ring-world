@@ -22,7 +22,6 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { resolvePlacement } from '@arcward/sim';
 import {
   baseHeightAt,
   ensureGeneratorForSpec,
@@ -39,6 +38,7 @@ import {
   findArrivalSightlineSteps,
   isStartPosInOptionBWindow,
 } from './arrival-sightline.ts';
+import { canStandExactly } from './start-view-placement.ts';
 
 const DEG = Math.PI / 180;
 const TWO_PI = Math.PI * 2;
@@ -181,14 +181,12 @@ function makeSearchEnv(
         return probeHeight(p.ts0, p.s, p.u);
       }
     : groundAt;
-  const standsExactly = (s: number, u: number) => {
-    const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
+  const standsExactly = (s: number, u: number) =>
+    canStandExactly(ground, fromAbsS(s, c, u, 0), {
       circumferenceM: c,
       widthM: spec.widthM,
       waterLevelM: safeWaterM,
     });
-    return placed.exact && placed.mode === 'walk';
-  };
   const checkStanding = (cell: CachedCell | undefined, s: number, u: number) => {
     if (cell?.standing !== undefined) return cell.standing;
     const ok = standsExactly(s, u);
