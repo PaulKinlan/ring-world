@@ -4,6 +4,7 @@
   - `apps/web/src/experiences/{types,field-guide-bridge,controller,whisper,boot,boot-and-bridge.test}.ts`
   - `apps/web/src/field-guide/{experience-entries,boot,experience-entries.test}.ts`
   - `apps/web/src/audio/{moments,stings-audio-shim,stings-boot,moments.test}.ts`
+  - `apps/web/src/save-registry/stores.ts`
   - `docs/log/2026-12-15-feat-6475-experience-discovery-loop.md`
 - **Base commit:** `1363ff1f2` (`origin/main`)
 - **Zero overlap:** Left `apps/web/src/skeleton/{wire,frame-yield}.ts`, `apps/web/src/tool-dock/boot.ts`, and `packages/render/**` untouched.

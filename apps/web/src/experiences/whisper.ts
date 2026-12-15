@@ -13,7 +13,7 @@ const EXPERIENCE_WHISPER_CSS = `
   bottom: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: var(--aw-z-hud-pill, 16);
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -65,7 +65,7 @@ body:has(.aw-ui.aw-clean) .${EXPERIENCE_WHISPER_HOST_CLASS},
 html.aw-clean .${EXPERIENCE_WHISPER_HOST_CLASS},
 body.aw-clean .${EXPERIENCE_WHISPER_HOST_CLASS},
 .aw-clean .${EXPERIENCE_WHISPER_HOST_CLASS} {
-  display: none !important;
+  display: none;
 }
 `;
 
@@ -75,7 +75,7 @@ export interface ExperienceWhisperHandle {
   remove(): void;
 }
 
-export function isCleanViewActiveForExperiences(doc: Document | null | undefined): boolean {
+function isCleanViewActiveForExperiences(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     const htmlClean = doc.documentElement?.classList?.contains?.('aw-clean') === true;

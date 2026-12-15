@@ -272,7 +272,11 @@ export function attachExperiences(
     if (cachedFloraGrammars !== undefined) return cachedFloraGrammars ?? [];
     try {
       const tol = generateTreeOfLife(spec);
-      const lineages = tol.lineages.filter((l) => l.kind === 'flora');
+      const landFlora = tol.lineages.filter(
+        (l) => l.kingdom === 'flora' && (l.habitat === 'land' || l.habitat === 'wall'),
+      );
+      const lineages =
+        landFlora.length > 0 ? landFlora : tol.lineages.filter((l) => l.kingdom === 'flora');
       cachedFloraGrammars = lineages.map((l) => deriveFloraGrammar(tol.biosphere, l, spec));
     } catch {
       cachedFloraGrammars = null;
