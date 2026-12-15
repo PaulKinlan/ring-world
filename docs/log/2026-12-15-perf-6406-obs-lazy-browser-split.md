@@ -18,6 +18,7 @@ Kept implementation edits inside `packages/obs/src/**` (plus this log and the co
    - Buffers tick-0 events (last `25` breadcrumb candidates), tick-0 telemetry batches (up to `2,000` records, with synchronous `sendBeacon` fallback on early `flush(true)`/`stop()`), pre-hydration worker `MessagePort` payloads, and tick-0 DOM `error`/`unhandledrejection`/capture `error` events (`EARLY_ERROR_CAP = 64`), replaying everything in order once `hub-lazy.ts` hydrates and canceling cleanly on early `stop()`.
 3. **Tests (`packages/obs/src/hub-lazy.test.ts`):**
    - Added 4 targeted unit tests verifying tick-0 breadcrumb seeding -> `networkSink` upload after hydration, synchronous `sendBeacon` fallback before hydration, tick-0 DOM `error` capture + `observePageErrors` replay, and clean early `stop()` cancellation.
+   - Added a `globalThis.__vitest_browser_runner__` fallback shim in `packages/obs/src/unclean-exit/fixtures/child.html` (matching Vitest's worker plugin) so standalone HTML iframe fixtures execute dynamic `import()` cleanly under Vitest's browser dev server.
 
 ## Measurements (`@arcward/web build` before vs after, `origin/main@3b615ce4b`)
 
