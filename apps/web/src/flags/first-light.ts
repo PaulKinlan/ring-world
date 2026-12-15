@@ -31,7 +31,7 @@ const flag: FeatureFlag = {
       userActed = true;
       removeInputListeners();
     };
-    if (app.ringReady && win) {
+    if (win) {
       win.addEventListener('keydown', onUserInput, { passive: true, once: true });
       win.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
     }
@@ -42,9 +42,14 @@ const flag: FeatureFlag = {
         return mod;
       },
       ({ attachFirstLight }) => {
-        removeInputListeners();
-        if (stopped) return;
-        controller = attachFirstLight(app, userActed ? { skipArrivalFraming: true } : undefined);
+        if (stopped) {
+          removeInputListeners();
+          return;
+        }
+        controller = attachFirstLight(app, {
+          skipArrivalFraming: userActed,
+          shouldSkipArrivalFraming: () => userActed,
+        });
       },
       {
         isStopped: () => stopped,

@@ -3,7 +3,7 @@
 // high-notability ridge/arch vista on fresh starts, and renders a 1-line non-blocking reactive
 // prompt centered below the compass that auto-completes purely on player behavior (zero modal,
 // zero HUD overlap, zero innerHTML, Clean View & reduced-motion safe).
-import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { RingContext } from '@arcward/worldgen';
@@ -25,6 +25,14 @@ import {
   pickFirstLightSpectacle,
   pickFirstLightTarget,
 } from './sequence.ts';
+import {
+  acquireFirstLightStyle,
+  FIRST_LIGHT_CSS,
+  FIRST_LIGHT_STYLE_ID,
+  releaseFirstLightStyle,
+} from './style.ts';
+
+export { FIRST_LIGHT_CSS, FIRST_LIGHT_STYLE_ID };
 
 /** CustomEvent name dispatched on `window` whenever First Light progress updates. */
 export const FIRST_LIGHT_EVENT = 'arcward:first-light';
@@ -72,7 +80,11 @@ export interface AttachFirstLightOptions {
   readonly getRingContext?: (spec: RingSpec) => RingContext | null;
   /** Skip initial arrival teleport/time framing when user input already occurred before mount (#6618). */
   readonly skipArrivalFraming?: boolean;
+  /** Live check queried right before sending an arrival teleport so late user input never snaps back (#6641). */
+  readonly shouldSkipArrivalFraming?: () => boolean;
 }
+
+const ARRIVAL_MOVE_GUARD_M = 0.05;
 
 function safeSend(app: App, msg: Parameters<NonNullable<App['sim']>['send']>[0]): void {
   try {
@@ -92,81 +104,8 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
-/** Style tag ID for the ref-counted `?flags=first-light` stylesheet. */
-export const FIRST_LIGHT_STYLE_ID = 'aw-first-light-style';
-
-export const FIRST_LIGHT_CSS = [
-  '.aw-first-light {',
-  '  position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: var(--aw-z-hud-pill, 15);',
-  '  box-sizing: border-box;',
-  '  display: inline-flex; align-items: center; gap: 10px;',
-  '  max-width: min(560px, calc(100dvw - 32px)); padding: 7px 12px 7px 14px;',
-  '  border-radius: 999px; border: 1px solid rgba(148,163,184,0.34);',
-  '  background: rgba(11,15,24,0.86); background-color: rgba(11,15,24,0.86); color: #f1f5f9;',
-  '  backdrop-filter: blur(8px); font: 500 12.5px/1.35 system-ui, -apple-system, sans-serif;',
-  '  pointer-events: auto; user-select: none; box-shadow: 0 6px 20px rgba(0,0,0,0.35);',
-  '  transition: opacity 220ms ease-out, border-color 220ms ease-out;',
-  '}',
-  'body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: 108px; }',
-  '.aw-first-light[data-step="complete"] { border-color: rgba(126,242,166,0.65); }',
-  'aside.aw-first-light[hidden], html.aw-clean .aw-first-light, body.aw-clean .aw-first-light, .aw-clean .aw-first-light, body:has(.aw-ui.aw-clean) .aw-first-light { display: none; }',
-  '.aw-fl-dots { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }',
-  '.aw-fl-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(148,163,184,0.38); }',
-  '.aw-fl-dot[data-state="active"] { background: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,0.28); }',
-  '.aw-fl-dot[data-state="done"] { background: #7ef2a6; }',
-  '.aw-fl-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #f8fafc; }',
-  '.aw-fl-dismiss {',
-  '  flex: 0 0 auto; width: 22px; height: 22px; padding: 0; box-sizing: border-box;',
-  '  display: inline-flex; align-items: center; justify-content: center;',
-  '  border-radius: 50%; border: 1px solid transparent; background: transparent;',
-  '  color: #cbd5e1; font: 600 14px/1 system-ui, sans-serif; cursor: pointer;',
-  '}',
-  '.aw-fl-dismiss:hover { background: rgba(148,163,184,0.2); color: #ffffff; }',
-  '.aw-fl-dismiss:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
-  '@media (max-width: 640px) {',
-  '  .aw-first-light { top: max(64px, calc(env(safe-area-inset-top, 0px) + 52px)); max-width: calc(100dvw - 24px); padding: 4px 8px 4px 12px; font-size: 12px; }',
-  '  body:has(.aw-mobile-hint:not([hidden])) .aw-first-light { top: max(76px, calc(env(safe-area-inset-top, 0px) + 76px)); }',
-  '  body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: max(144px, calc(env(safe-area-inset-top, 0px) + 132px)); }',
-  '  .aw-fl-dismiss { min-width: 44px; min-height: 44px; }',
-  '}',
-  '@media (prefers-reduced-motion: reduce) { .aw-first-light { transition: none; } }',
-  '@media (forced-colors: active) {',
-  '  .aw-first-light { forced-color-adjust: auto; background: Canvas; background-color: Canvas; color: CanvasText; border-color: CanvasText; box-shadow: none; }',
-  '  .aw-fl-text { forced-color-adjust: auto; color: CanvasText; }',
-  '  .aw-fl-dot[data-state="active"], .aw-fl-dot[data-state="done"] { forced-color-adjust: auto; background: Highlight; box-shadow: none; }',
-  '  .aw-fl-dismiss, .aw-fl-dismiss:hover, .aw-fl-dismiss:focus-visible { forced-color-adjust: auto; background: ButtonFace; background-color: ButtonFace; color: ButtonText; border-color: ButtonText; }',
-  '  .aw-fl-dismiss:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }',
-  '}',
-].join('\n');
-
-const firstLightStyleRefs = new WeakMap<Document, number>();
-
-function acquireFirstLightStyle(doc: Document): boolean {
-  if (!doc.head || typeof doc.head.append !== 'function') return false;
-  const prev = firstLightStyleRefs.get(doc) ?? 0;
-  firstLightStyleRefs.set(doc, prev + 1);
-  if (!doc.getElementById(FIRST_LIGHT_STYLE_ID)) {
-    const style = doc.createElement('style');
-    style.id = FIRST_LIGHT_STYLE_ID;
-    style.textContent = FIRST_LIGHT_CSS;
-    doc.head.append(style);
-  }
-  return true;
-}
-
-function releaseFirstLightStyle(doc: Document | undefined): void {
-  if (!doc) return;
-  const prev = firstLightStyleRefs.get(doc) ?? 0;
-  if (prev <= 1) {
-    firstLightStyleRefs.delete(doc);
-    try {
-      doc.getElementById?.(FIRST_LIGHT_STYLE_ID)?.remove();
-    } catch {
-      // Ignore teardown errors on minimal stub documents.
-    }
-  } else {
-    firstLightStyleRefs.set(doc, prev - 1);
-  }
+function hasMovedHorizontally(a: RingPos, b: RingPos, circumferenceM: number): boolean {
+  return Math.hypot(deltaPosS(a, b, circumferenceM), b.u - a.u) > ARRIVAL_MOVE_GUARD_M;
 }
 
 /**
@@ -345,9 +284,31 @@ export function attachFirstLight(
     emitState();
   }
 
+  const arrivalFramingBlocked = (): boolean =>
+    safeOpts.skipArrivalFraming === true || safeOpts.shouldSkipArrivalFraming?.() === true;
+  let pendingArrivalSpec: RingSpec | null = null;
+
+  function sendArrivalTeleport(
+    spec: RingSpec,
+    pos: RingPos,
+    initialYaw: number,
+    target: FirstLightTarget | null,
+  ): number {
+    if (!app.sim || arrivalFramingBlocked()) return initialYaw;
+    const liveAfter = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+    if (liveAfter && hasMovedHorizontally(pos, liveAfter.pos, spec.circumferenceM)) {
+      return initialYaw;
+    }
+    const framedYaw = target ? target.yawRad : initialYaw;
+    const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
+    safeSend(app, { v: PROTOCOL_VERSION, type: 'teleport', pos, look: [framedYaw, framedPitch] });
+    return framedYaw;
+  }
+
   function configureForRing(spec: RingSpec | undefined, applyArrivalFraming: boolean): void {
     clearHideTimer();
     emittedNextForCycle = false;
+    pendingArrivalSpec = null;
     activeSpec = spec;
     if (!spec) {
       state = dismissFirstLight(createFirstLightState({ startedAtMs: nowMs() }));
@@ -355,11 +316,12 @@ export function attachFirstLight(
       return;
     }
 
-    const curView = app.readCurrentView?.() ?? null;
-    const liveView = curView ? null : (app.readLiveView?.() ?? null);
-    const rawPos = curView?.pos ?? liveView?.pos ?? null;
+    const hasLiveReader = typeof app.readLiveView === 'function';
+    const liveView = hasLiveReader ? app.readLiveView() : null;
+    const curView = liveView ? null : (app.readCurrentView?.() ?? null);
+    const rawPos = liveView?.pos ?? curView?.pos ?? null;
     const pos = isFinitePos(rawPos) ? rawPos : FALLBACK_POS;
-    const look = curView?.look ?? liveView?.look ?? null;
+    const look = liveView?.look ?? curView?.look ?? null;
     const initialYaw = Array.isArray(look) && Number.isFinite(look[0]) ? look[0] : 0;
 
     const spectacleChoice = pickFirstLightSpectacle(spec, pos, leadS);
@@ -374,31 +336,24 @@ export function attachFirstLight(
       Number.isFinite(app.address.look[0]) &&
       Number.isFinite(app.address.look[1]);
     explicitArrivalView = hasExplicitPlace || hasExplicitLook;
-    const willFrameArrival =
-      applyArrivalFraming &&
-      !hasExplicitPlace &&
-      !hasExplicitLook &&
-      Boolean(app.sim) &&
-      isFinitePos(rawPos);
-    const target = willFrameArrival ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;
+    const allowArrival = applyArrivalFraming && !arrivalFramingBlocked();
+    const wantsArrivalFrame =
+      allowArrival && !hasExplicitPlace && !hasExplicitLook && Boolean(app.sim);
+    const awaitingGroundedView = wantsArrivalFrame && hasLiveReader && liveView === null;
+    const willFrameNow = wantsArrivalFrame && !awaitingGroundedView && isFinitePos(rawPos);
+    const target = willFrameNow ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;
 
     // Ring time (design 61): only the first arrival ever opens on the box-art moment (as a
     // preview that eases to now); after that a ring opens at its real time.
-    if (
-      applyArrivalFraming &&
-      !hasExplicitTime &&
-      spectacleChoice &&
-      app.sim &&
-      !skipArrivalTime(app)
-    ) {
+    if (allowArrival && !hasExplicitTime && spectacleChoice && app.sim && !skipArrivalTime(app)) {
       safeSend(app, { v: PROTOCOL_VERSION, type: 'setTime', timeS: spectacleChoice.timeS });
     }
 
     let framedYaw = initialYaw;
-    if (willFrameArrival && app.sim) {
-      framedYaw = target ? target.yawRad : initialYaw;
-      const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
-      safeSend(app, { v: PROTOCOL_VERSION, type: 'teleport', pos, look: [framedYaw, framedPitch] });
+    if (awaitingGroundedView) {
+      pendingArrivalSpec = spec;
+    } else if (willFrameNow) {
+      framedYaw = sendArrivalTeleport(spec, pos, initialYaw, target);
     }
 
     state = createFirstLightState({
@@ -421,6 +376,7 @@ export function attachFirstLight(
 
   function dismiss(): void {
     if (stopped || state.dismissed) return;
+    pendingArrivalSpec = null;
     clearHideTimer();
     clearMobileStartWatch();
     const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
@@ -481,6 +437,17 @@ export function attachFirstLight(
     simAttached = true;
     offView = app.sim.on('view', (m) => {
       if (stopped || !activeSpec || !m) return;
+      if (pendingArrivalSpec === activeSpec) {
+        pendingArrivalSpec = null;
+        if (!arrivalFramingBlocked() && isFinitePos(m.pos)) {
+          const target = pickFirstLightTarget(activeSpec, getCtx(activeSpec), m.pos);
+          const viewYaw = Array.isArray(m.look) && Number.isFinite(m.look[0]) ? m.look[0] : 0;
+          const framedYaw = sendArrivalTeleport(activeSpec, m.pos, viewYaw, target);
+          state = { ...state, target, originPos: m.pos, initialYawRad: framedYaw };
+          emitState();
+          return;
+        }
+      }
       const tr = advanceFirstLightOnView(
         state,
         { pos: m.pos, look: m.look, mode: m.mode },
@@ -574,6 +541,7 @@ export function attachFirstLight(
     stop() {
       if (stopped) return;
       stopped = true;
+      pendingArrivalSpec = null;
       clearHideTimer();
       clearMobileStartWatch();
       for (const off of [offView, offSurvey, offDiscovery, offRing]) {

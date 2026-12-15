@@ -63,4 +63,81 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
     settledStop?.();
     settledStop?.();
   });
+
+  it('cancels pending arrival teleport when keydown arrives before sim emits its first grounded view (#6641)', async () => {
+    const winListeners = new Map<string, Set<() => void>>();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        addEventListener: (ev: string, fn: () => void) => {
+          let s = winListeners.get(ev);
+          if (!s) {
+            s = new Set();
+            winListeners.set(ev, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener: (ev: string, fn: () => void) => {
+          winListeners.get(ev)?.delete(fn);
+        },
+      },
+    });
+    try {
+      const sent: Array<Record<string, unknown>> = [];
+      let viewListener: ((msg: unknown) => void) | null = null;
+      let resolveRing!: () => void;
+      const ringReady = new Promise<void>((r) => {
+        resolveRing = r;
+      });
+      const app = {
+        spec: ringSpecFromName('amber-reach').spec,
+        address: { ring: 'amber-reach', overrides: {}, flags: [FIRST_LIGHT_FLAG] },
+        flags: [FIRST_LIGHT_FLAG],
+        ringReady,
+        sim: {
+          send: (msg: Record<string, unknown>) => sent.push(msg),
+          on: (type: string, fn: (msg: unknown) => void) => {
+            if (type === 'view') viewListener = fn;
+            return () => {
+              if (viewListener === fn) viewListener = null;
+            };
+          },
+        },
+        readLiveView: () => null,
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 120, u: 40, h: 0 },
+          look: [0, 0] as const,
+          timeS: 0,
+          mode: 'walk' as const,
+        }),
+      } as unknown as App;
+
+      const stop = firstLightFlag.apply?.(app);
+      resolveRing();
+      await import('../first-light/boot.ts');
+      await new Promise((r) => setTimeout(r, 35));
+
+      // Before sim publishes a grounded view, no h=0 teleport was sent.
+      expect(sent.some((m) => m.type === 'teleport')).toBe(false);
+
+      // User presses a movement key before the first grounded sim 'view' arrives.
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn();
+      (viewListener as ((msg: unknown) => void) | null)?.({
+        pos: { ts0: 0, s: 120, u: 40, h: 38 },
+        look: [0, 0],
+        mode: 'walk',
+      });
+      expect(sent.some((m) => m.type === 'teleport')).toBe(false);
+      stop?.();
+      expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: prevWindow,
+      });
+    }
+  });
 });
