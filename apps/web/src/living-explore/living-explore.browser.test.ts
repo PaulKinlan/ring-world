@@ -236,7 +236,6 @@ describe('living-explore v7 browser UI', () => {
       'cloud-virga',
       'reef-shoals',
       'airglow-limb',
-      'wingtip-trails',
       'water-caustics',
       'sand-devils',
       'nacreous-clouds',
@@ -357,7 +356,7 @@ describe('living-explore v7 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 13/13 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 12/12 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(

@@ -30,16 +30,14 @@ export const RINGWORLD_FLIGHT_WORKER_FLAGS: ReadonlySet<string> = new Set([
   'space-tethers',
   'shadow-squares',
   'starship-docks',
-  'wingtip-trails',
   'wind-ribbons',
-  'rim-meteors',
   'sky-flocks',
   'sky-delighters',
 ]);
 
 /**
- * Curated ordered showcase bundle enabled by `?flags=ringworld-flight` (24 zero-overlap flags).
- * Combines 22 zero-HUD / dormant-slot flight physics, 3D craft models, Great Ring &
+ * Curated ordered showcase bundle enabled by `?flags=ringworld-flight` (22 zero-overlap flags).
+ * Combines 20 zero-HUD / dormant-slot flight physics, 3D craft models, Great Ring &
  * Pulse-Boost aerial spectacles, and spatial audio with only 2 clean, collapsed, non-overlapping
  * flight HUD pills (`flight-autopilot` on the left rail and `soaring-hud` bottom-center).
  */
@@ -64,9 +62,7 @@ export const RINGWORLD_FLIGHT_FLAGS: readonly string[] = [
   'space-tethers',
   'shadow-squares',
   'starship-docks',
-  'wingtip-trails',
   'wind-ribbons',
-  'rim-meteors',
   'sky-flocks',
   'sky-delighters',
   'audio-soundscape',
