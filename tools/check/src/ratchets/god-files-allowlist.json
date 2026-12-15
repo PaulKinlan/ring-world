@@ -216,7 +216,6 @@
   "packages/render/src/galactic-band/pass.ts": 605,
   "packages/render/src/glacier-calving/pass.ts": 789,
   "packages/render/src/glass-hud/glass-hud-pass.ts": 611,
-  "packages/render/src/gorge-spraybows/pass.ts": 698,
   "packages/render/src/groundcover/cell.ts": 638,
   "packages/render/src/groundcover/pass.ts": 2284,
   "packages/render/src/halo-sundogs/pass.ts": 658,
