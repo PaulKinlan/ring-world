@@ -9,6 +9,7 @@ import {
   type MaterialId,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
   type Water,
   type WaterSample,
 } from '@arcward/core';
