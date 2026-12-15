@@ -153,6 +153,14 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
     animation: none;
   }
 }
+@media (forced-colors: active) and (720px < width <= 940px) {
+  /* Keep focus inside the tightly spaced corner controls. */
+  .aw-ui:not(.aw-phone):has(.aw-p-compass:not([hidden]))
+    :is(.aw-p-ring-picker select, .aw-share-btn):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 @media (forced-colors: active) {
   .aw-panel.aw-p-compass {
     forced-color-adjust: auto;
