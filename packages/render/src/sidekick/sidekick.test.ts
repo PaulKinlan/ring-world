@@ -161,8 +161,23 @@ function makeFrameCtx(
   };
 }
 
+function octDecodeInt16(sx: number, sy: number): [number, number, number] {
+  const fx = sx / 32767;
+  const fy = sy / 32767;
+  let nx = fx;
+  let ny = fy;
+  const nz = 1 - Math.abs(fx) - Math.abs(fy);
+  if (nz < 0) {
+    const t = -nz;
+    nx += nx >= 0 ? -t : t;
+    ny += ny >= 0 ? -t : t;
+  }
+  const len = Math.hypot(nx, ny, nz) || 1;
+  return [nx / len, ny / len, nz / len];
+}
+
 describe('SK4 Survey Drone model geometry (#4870)', () => {
-  it('builds 3 procedural sub-models with 3 valid LODs, CCW outward faces, and finite bounds', () => {
+  it('builds 3 smooth-welded procedural sub-models with 3 descending LODs, outward winding, and v/t < 1.2', () => {
     expect(SK4_CONCEPT_SKETCH).toContain('Agent Holo-Badge');
     expect(SK4_MODEL_ROLES.length).toBeGreaterThanOrEqual(7);
 
@@ -174,8 +189,10 @@ describe('SK4 Survey Drone model geometry (#4870)', () => {
     for (const [subIdx, model] of models.entries()) {
       expect(model.lods, `submodel ${subIdx} lods`).toHaveLength(3);
       const verts = model.positions.length / 3;
+      const tris = model.indices.length / 3;
       expect(verts).toBeGreaterThan(20);
       expect(verts).toBeLessThan(65535);
+      expect(verts / tris, `submodel ${subIdx} v/t`).toBeLessThan(1.2);
       expect(model.normalsOct.length).toBe(verts * 2);
       expect(model.uvs.length).toBe(verts * 2);
       expect(model.masks.length).toBe(verts * 4);
@@ -189,15 +206,56 @@ describe('SK4 Survey Drone model geometry (#4870)', () => {
       for (let i = 0; i < model.indices.length; i++) {
         expect(model.indices[i] as number).toBeLessThan(verts);
       }
+
+      let minDot = 1;
+      for (let i = 0; i < model.indices.length; i += 3) {
+        const i0 = model.indices[i] ?? 0;
+        const i1 = model.indices[i + 1] ?? 0;
+        const i2 = model.indices[i + 2] ?? 0;
+        const ax = model.positions[i0 * 3] ?? 0;
+        const ay = model.positions[i0 * 3 + 1] ?? 0;
+        const az = model.positions[i0 * 3 + 2] ?? 0;
+        const bx = model.positions[i1 * 3] ?? 0;
+        const by = model.positions[i1 * 3 + 1] ?? 0;
+        const bz = model.positions[i1 * 3 + 2] ?? 0;
+        const cx = model.positions[i2 * 3] ?? 0;
+        const cy = model.positions[i2 * 3 + 1] ?? 0;
+        const cz = model.positions[i2 * 3 + 2] ?? 0;
+        const abx = bx - ax;
+        const aby = by - ay;
+        const abz = bz - az;
+        const acx = cx - ax;
+        const acy = cy - ay;
+        const acz = cz - az;
+        const fnx = aby * acz - abz * acy;
+        const fny = abz * acx - abx * acz;
+        const fnz = abx * acy - aby * acx;
+        const fLen = Math.hypot(fnx, fny, fnz);
+        expect(fLen).toBeGreaterThan(1e-7);
+        for (const vi of [i0, i1, i2]) {
+          const [nx, ny, nz] = octDecodeInt16(
+            model.normalsOct[vi * 2] ?? 0,
+            model.normalsOct[vi * 2 + 1] ?? 0,
+          );
+          const dot = (fnx * nx + fny * ny + fnz * nz) / fLen;
+          minDot = Math.min(minDot, dot);
+          expect(dot, `submodel ${subIdx} tri ${i / 3} v=${vi}`).toBeGreaterThan(0.5);
+        }
+      }
+
       for (let l = 0; l < model.lods.length; l++) {
         const lod = model.lods[l];
         expect(lod?.indexCount, `submodel ${subIdx} lod ${l}`).toBeGreaterThan(0);
         expect((lod?.indexCount ?? 0) % 3).toBe(0);
       }
-      // Coarser LODs use strictly fewer or equal triangles than LOD0.
       const lod0Count = model.lods[0]?.indexCount ?? 0;
+      const lod1Count = model.lods[1]?.indexCount ?? 0;
       const lod2Count = model.lods[2]?.indexCount ?? 0;
-      expect(lod2Count).toBeLessThanOrEqual(lod0Count);
+      expect(lod1Count).toBeLessThanOrEqual(lod0Count);
+      expect(lod2Count).toBeLessThanOrEqual(lod1Count);
+      console.info(
+        `[sidekick] sub=${subIdx}: verts=${verts}, tris=${tris}, v/t=${(verts / tris).toFixed(3)}, lodTris=${lod0Count / 3}/${lod1Count / 3}/${lod2Count / 3}, minDot=${minDot.toFixed(4)}`,
+      );
     }
   });
 });
