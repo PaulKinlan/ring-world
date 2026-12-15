@@ -366,6 +366,26 @@ describe('AB comparisons, bottleneck ranking, and >5% non-overlapping IQR gate',
     expect(summaries['packages/worldgen']?.pureTsUs).toBe(400);
     expect(summaries['packages/worldgen']?.wasmUs).toBe(100);
     expect(summaries['packages/worldgen']?.speedupX).toBe(4);
+
+    // Pure-TS packages prefer batched/tile tasks over unbatched `scalar` comparison loops (#6304).
+    const noiseTasks: LogicTaskResult[] = [
+      makeTask({
+        benchmark: 'ridged2 scalar 1024',
+        packageId: 'packages/noise',
+        variant: 'pure-ts',
+        p50Us: 3018,
+      }),
+      makeTask({
+        benchmark: 'warp2Tile 65x65',
+        packageId: 'packages/noise',
+        variant: 'pure-ts',
+        p50Us: 626,
+      }),
+    ];
+    const noiseSummaries = buildSubsystemSummaries(noiseTasks, []);
+    expect(noiseSummaries['packages/noise']?.benchmarkLabel).toBe('warp2Tile 65x65');
+    expect(noiseSummaries['packages/noise']?.pureTsUs).toBe(626);
+    expect(noiseSummaries['packages/noise']?.wasmUs).toBeNull();
   });
 
   it('flags >5% non-overlapping IQR regressions and ignores overlapping IQR jitter', () => {

@@ -88,4 +88,29 @@ describe('controls-hint', () => {
     el.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();
     expect(el.textContent).toContain('W A S D');
   });
+
+  it('suppresses competing look-up card while .aw-first-light is visible and skips look-up on dismissal (#6305)', () => {
+    const firstLight = document.createElement('aside');
+    firstLight.className = 'aw-first-light';
+    firstLight.textContent = 'Look up at the arch';
+    document.body.append(firstLight);
+
+    try {
+      const storage = memoryStorage();
+      const { panel } = mountFake({ arrival: 'fresh', storage });
+      const el = panel('controls-hint');
+      expect(el.hidden).toBe(true);
+      expect(el.childElementCount).toBe(0);
+
+      firstLight.hidden = true;
+      window.dispatchEvent(
+        new CustomEvent('arcward:first-light', { detail: { step: 'complete', dismissed: true } }),
+      );
+      expect(el.hidden).toBe(false);
+      expect(el.textContent).toContain('W A S D');
+      expect(el.textContent).not.toContain('Look up');
+    } finally {
+      firstLight.remove();
+    }
+  });
 });

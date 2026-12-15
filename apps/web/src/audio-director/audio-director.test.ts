@@ -1,12 +1,22 @@
 import {
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
+  computeBiomeAmbienceTargets,
   createAudioDirector,
+  emptyBiomeAmbienceSample,
 } from '@arcward/audio';
 import type { LightSample } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
-import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
-import flag, { AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
-import { attachAudioDirector, type LightModuleLike } from './boot.ts';
+import {
+  AUDIO_A11Y_CHANGE_EVENT,
+  AUDIO_CAPTIONS_CUE_EVENT,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+} from '../audio/a11y-bridge.ts';
+import flag, { AUDIO_DIRECTOR_ACTIVE_ATTR, AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
+import {
+  AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK,
+  attachAudioDirector,
+  type LightModuleLike,
+} from './boot.ts';
 import { createFakeApp, FakeEventTarget, makeSpec } from './test-fixtures.ts';
 import {
   AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN,
@@ -691,5 +701,91 @@ describe('apps/web/src/audio-director', () => {
       expect(gain).toBeGreaterThanOrEqual(0.2);
       expect(gain).toBeLessThanOrEqual(0.32);
     }
+  });
+
+  it('cross-ducks generative music and ambient director beds by 40% when audio-soundscape is active (#6305)', () => {
+    expect(AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK).toBeCloseTo(0.6, 5);
+    expect(AUDIO_DIRECTOR_ACTIVE_ATTR).toBe('data-arcward-audio-director');
+
+    const now = 20_000;
+    const winTarget = new FakeEventTarget() as unknown as Window & Record<string, unknown>;
+    const docTarget = new FakeEventTarget();
+    const fake = createFakeApp();
+    const fakeCtx = {
+      state: 'running',
+      currentTime: 0,
+      destination: { label: 'dest' },
+      createGain: () => ({
+        gain: { value: 1 },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: async () => {},
+    } as unknown as BaseAudioContext;
+    const director = createAudioDirector({ context: fakeCtx, nowMs: () => now });
+    const biomeGains: number[] = [];
+
+    const ctrl = attachAudioDirector(fake.app, {
+      director,
+      win: winTarget,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => now,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      initialGestureUnlocked: true,
+      startBiome: (_ctx, _dest, options) => {
+        const cur = { ...emptyBiomeAmbienceSample(), ...options.initialSample };
+        const targets = computeBiomeAmbienceTargets(cur);
+        if (typeof options.initialSample?.gain === 'number') {
+          biomeGains.push(options.initialSample.gain);
+        }
+        return {
+          ready: Promise.resolve(),
+          sample: cur,
+          targets,
+          setSample(sample) {
+            if (typeof sample.gain === 'number') biomeGains.push(sample.gain);
+            return targets;
+          },
+          reset() {},
+          stats: async () => ({
+            blocks: 0,
+            activeChirps: 0,
+            coastalEnv: 0,
+            canopyEnv: 0,
+            alpineEnv: 0,
+            axialEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {},
+        };
+      },
+    });
+
+    // Standalone baseline (`1.0x`): neither music nor biome is cross-ducked.
+    expect(ctrl.music.params.gain).toBeCloseTo(AUDIO_DIRECTOR_MUSIC_BASE_GAIN, 4);
+    expect(biomeGains.at(-1)).toBeCloseTo(AUDIO_DIRECTOR_BIOME_BASE_GAIN, 4);
+
+    // Live audio-soundscape activation applies 0.6x (-40%) to music and biome while keeping category gain un-doubled.
+    docTarget.emit(AUDIO_SOUNDSCAPE_STATE_EVENT, { active: true });
+    expect(ctrl.music.params.gain).toBeCloseTo(
+      AUDIO_DIRECTOR_MUSIC_BASE_GAIN * AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK,
+      4,
+    );
+    expect(biomeGains.at(-1)).toBeCloseTo(
+      AUDIO_DIRECTOR_BIOME_BASE_GAIN * AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK,
+      4,
+    );
+    expect(director.getMixState().categories.ambience).toBeCloseTo(1, 4);
+
+    docTarget.emit(AUDIO_SOUNDSCAPE_STATE_EVENT, { active: false });
+    expect(ctrl.music.params.gain).toBeCloseTo(AUDIO_DIRECTOR_MUSIC_BASE_GAIN, 4);
+
+    ctrl.stop();
+    expect(docTarget.listeners.get(AUDIO_SOUNDSCAPE_STATE_EVENT)?.size ?? 0).toBe(0);
+    director.dispose();
   });
 });
