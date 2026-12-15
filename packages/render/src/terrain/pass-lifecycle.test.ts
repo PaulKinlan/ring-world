@@ -674,8 +674,8 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl32).toContain('cavityAo: f32,');
     expect(wgsl32).toContain('let specOcc = mix(tf(1.0), occ, tf(0.75));');
     expect(wgsl32).toContain('let diffOcc = mix(tf(1.0), cavityAo, tf(0.25));');
-    expect(wgsl32).toContain('let fresnelL = tf(0.04) + tf(0.96) * (omvh2 * omvh2 * omvh);');
-    expect(wgsl32).toContain('let ggxD = a2 / (3.14159265 * denom * denom);');
+    expect(wgsl32).toContain('let fresnelL = tf(0.04) + (f90L - tf(0.04)) * (omvh2 * omvh2 * omvh);');
+    expect(wgsl32).toContain('let ctTerm = min((a2 * 0.318309886) / (denom * denom * 4.0 * visDenom)');
     expect(wgsl32).toContain('if (shoreWater < 0.999 && roughness < tf(0.45)');
 
     const wgsl16 = buildTerrainShaderWgsl(true);
@@ -686,7 +686,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl16).toContain('alias tv3 = vec3<f16>;');
     expect(wgsl16).not.toContain('alias sm_f = f32;');
     expect(wgsl16).not.toContain('alias tf = f32;');
-    expect(wgsl16).toContain('let fresnelL = tf(0.04) + tf(0.96) * (omvh2 * omvh2 * omvh);');
+    expect(wgsl16).toContain('let fresnelL = tf(0.04) + (f90L - tf(0.04)) * (omvh2 * omvh2 * omvh);');
     expect(wgsl16).toContain('let specOcc = mix(tf(1.0), occ, tf(0.75));');
   });
 
