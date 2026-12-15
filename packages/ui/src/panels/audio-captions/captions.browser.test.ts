@@ -389,4 +389,67 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('stays clear of craft, time, telemetry-notice, and top-left panels at 844x390 and 1024x768 without .aw-phone (#6592)', async () => {
+    try {
+      for (const [w, h] of [
+        [844, 390],
+        [1024, 768],
+      ] as const) {
+        await page.viewport(w, h);
+        const { panel, root, ui } = mountFake({
+          storage: memoryStorage(),
+          telemetry: true,
+          gpc: false,
+          setCraftTier: () => {},
+          initial: fakeState({
+            address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+          }),
+        });
+        root.style.width = `${w}px`;
+        root.style.height = `${h}px`;
+        try {
+          document.dispatchEvent(
+            new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+              detail: {
+                kind: 'rim-shear',
+                label: 'Shadow-edge stillness (ahead or ambient)',
+                direction: 'ahead',
+                tsMs: 12_000,
+              },
+            }),
+          );
+          ui.flush();
+          await new Promise((r) => setTimeout(r, 40));
+
+          const capRect = panel('audio-captions').getBoundingClientRect();
+          expect(capRect.width).toBeGreaterThan(100);
+          expect(capRect.height).toBeGreaterThan(20);
+          expect(capRect.right).toBeLessThanOrEqual(w);
+          expect(capRect.bottom).toBeLessThanOrEqual(h);
+
+          for (const otherId of [
+            'craft',
+            'time',
+            'telemetry-notice',
+            'mode',
+            'compass',
+            'ring-picker',
+          ]) {
+            const otherRect = panel(otherId).getBoundingClientRect();
+            if (otherRect.width <= 1 || otherRect.height <= 1) continue;
+            expect(
+              overlaps(capRect, otherRect),
+              `${w}x${h} audio-captions (${JSON.stringify(capRect)}) overlapped ${otherId} (${JSON.stringify(otherRect)})`,
+            ).toBe(false);
+          }
+        } finally {
+          ui.destroy();
+          root.remove();
+        }
+      }
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
 });

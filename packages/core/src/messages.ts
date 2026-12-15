@@ -16,6 +16,7 @@ import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
 import type { OutputRange, QualityPreset } from './quality.ts';
+import type { RingFaultId } from './ring-faults.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
 import type {
   ResolvedSidekickRef,
@@ -96,6 +97,15 @@ export interface FrameCaptureResult {
   readonly error?: string;
 }
 
+/** One verified solo fault, not a save row or a simulated light override. */
+export interface WaterHouseSite {
+  readonly faultId: RingFaultId;
+  /** Footprint centre. The sole supported fixture has a fixed primary bearing of 0°. */
+  readonly pos: RingPos;
+  /** Saved repair state: false keeps the inlet blocked; true restores it open. */
+  readonly completed: boolean;
+}
+
 export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
@@ -115,6 +125,12 @@ export type MainToRender =
   | M<'probeShaderDebug', { normX: number; normY: number }>
   /** Update the 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
   | M<'setArtificialRepairs', { repairedMask: number }>
+  /**
+   * Optional solo channel, initially empty. No message (including mask-only updates)
+   * leaves it unchanged. For the current ring only, replace the snapshot or clear
+   * with null. Replays are idempotent, not repair events. Reset on ring change.
+   */
+  | M<'setWaterHouseSite', { ringKey: RingKey; site: WaterHouseSite | null }>
   /** Update the ring's live spin speed (m/s) without reloading or rebuilding passes. */
   | M<'setSpin', { spinMps: number }>
   /** Request a one-shot HUD-free frame readback without keeping persistent swapchain `COPY_SRC` (#251). */
@@ -401,6 +417,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   probeShaderDebug: true,
   shaderDebugProbe: true,
   setArtificialRepairs: true,
+  setWaterHouseSite: true,
   setSpin: true,
   setCraftState: true,
   setPlantings: true,
