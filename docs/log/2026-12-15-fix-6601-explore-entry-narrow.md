@@ -31,4 +31,11 @@ As a result:
   - `@arcward/web`: `lint` (`1811` clean), `typecheck`, `build`, `test:node` `472/472` files / `2871/2871` tests (`entry.test.ts` `6/6`).
   - `bundle-budget`: passed.
   - Source LOC cap: `apps/web/src/shared-world/entry.ts` `504 <= 600`.
-- **Stage 2 (full `pnpm check --strict` with Chromium browser suites, incl. `entry.browser.test.ts` at `844×390` healthy + recovery + `.aw-phone` + `1440×900` + `390×844`):** pending `[chromium-slot]`.
+- **Stage 2 (full `pnpm check --strict`, default `maxWorkersCap: 1`, `0` reruns):**
+  - `pnpm check passed on 8a60e19c7 in 59 s` (merged cleanly onto `origin/main@dd65773bb`, code diff identical to Part-1 PASS `fdc53c1f5`):
+    - `repo checks` (`24/24`): passed in `4.4 s`
+    - `typecheck, lint, Node tests, and build (affected)` (`4/4` uncached): passed (`@arcward/web` `473/473` files / `2885/2885` tests; `[worklet-dist] worklets=35 jsAssets=670 preloads=8 bootClosure=71 renderClosureGz=128354 defaultPassesClosureGz=345820`)
+    - `bundle-budget`: passed
+    - `browser tests (full: @arcward/collector)` (`2/2`): passed in `7.4 s`
+    - `browser tests (targeted: @arcward/web, 8 affected + 3 smoke)`: `10/10` files / `41/41` tests in `10.3 s` (`src/shared-world/entry.browser.test.ts` `1/1` in `255 ms`)
+    - `browser tests (targeted copy fallback: @arcward/web)`: `6/6` files / `30/30` tests in `7.6 s`
