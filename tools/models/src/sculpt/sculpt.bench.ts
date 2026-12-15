@@ -1,13 +1,17 @@
-// Paired ABBA `@arcward/perfkit` benchmark suite comparing pure TypeScript vs bounded v128 WASM
-// SIMD kernels across Catmull-Clark, Loop, Taubin smoothing, and 64^3 SDF Surface-Nets meshing.
-// Run directly with: `node --experimental-strip-types tools/models/src/sculpt/sculpt.bench.ts`
+// Paired ABBA `@arcward/perfkit` logic benchmark suite comparing pure TypeScript vs bounded v128
+// WASM SIMD kernels across Catmull-Clark, Loop, Taubin smoothing, and 64^3 SDF Surface-Nets meshing.
+// Emits standard `LOGIC_BENCH_JSON:` `LogicBenchReport` lines for `@arcward/tool-bench` (`bench:logic`).
+// Run directly with: `node tools/models/src/sculpt/sculpt.bench.ts`
 import { pathToFileURL } from 'node:url';
-import { measureBudget } from '@arcward/perfkit';
+import { gzipSync } from 'node:zlib';
+import { defineLogicBench, type LogicBenchReport, runLogicBench } from '@arcward/perfkit';
 import {
-  compileSdfBytecode,
-  evalSdfGridTs,
-  extractSurfaceNetsTs,
+  decodeSculptWasmBase64,
   meshSdfSurfaceNets,
+  SCULPT_SDF_NETS_WASM_B64,
+  SCULPT_SUBD_TAUBIN_WASM_B64,
+  SDF_NETS_MIN_PAGES,
+  SUBD_TAUBIN_MIN_PAGES,
   sdfCapsule,
   sdfCatmullRomChain,
   sdfRoundBox,
@@ -61,10 +65,17 @@ export interface SculptBenchSummary {
   readonly sdfTsMs: number;
   readonly sdfWasmMs: number;
   readonly sdfSpeedupX: number;
+  readonly reports: readonly LogicBenchReport[];
+}
+
+function variantP50Ms(report: LogicBenchReport, variantId: string): number {
+  const found = report.variants.find((v) => v.id === variantId);
+  return found ? found.p50Us / 1000 : 0;
 }
 
 export async function runSculptBench(): Promise<SculptBenchSummary> {
   const cage = makeGridBox(7);
+  const triCage = { positions: cage.positions, indices: cage.tris };
   // 35-op articulated character SDF (torso, helmet dome, dual tapered Catmull-Rom limbs)
   const sculptSdf = sdfSmoothUnion(
     sdfSmoothUnion(
@@ -100,96 +111,201 @@ export async function runSculptBench(): Promise<SculptBenchSummary> {
     0.04,
   );
   const bounds = { min: [-0.9, 0.2, -0.6] as const, max: [0.9, 1.9, 0.6] as const };
-  const compiled = compileSdfBytecode(sculptSdf);
   const rawMesh = meshSdfSurfaceNets(sculptSdf, {
     bounds,
     resolution: 64,
     taubinIterations: 0,
     useWasm: true,
   });
-
-  // Warmup all code paths
-  subdivideCatmullClark(cage, { levels: 2, useWasm: true });
-  subdivideCatmullClark(cage, { levels: 2, useWasm: false });
-  subdivideLoop({ positions: cage.positions, indices: cage.tris }, { levels: 2, useWasm: true });
-  taubinSmooth(rawMesh.positions, rawMesh.indices, { iterations: 12, useWasm: true });
-  taubinSmooth(rawMesh.positions, rawMesh.indices, { iterations: 12, useWasm: false });
-  meshSdfSurfaceNets(sculptSdf, {
-    bounds,
-    resolution: 64,
-    taubinIterations: 0,
-    useWasm: true,
-  });
-
-  const ccA1 = await measureBudget(() =>
-    subdivideCatmullClark(cage, { levels: 2, useWasm: false }),
-  );
-  const ccB1 = await measureBudget(() => subdivideCatmullClark(cage, { levels: 2, useWasm: true }));
-  const ccB2 = await measureBudget(() => subdivideCatmullClark(cage, { levels: 2, useWasm: true }));
-  const ccA2 = await measureBudget(() =>
-    subdivideCatmullClark(cage, { levels: 2, useWasm: false }),
-  );
-  const ccTsMs = (ccA1.ms + ccA2.ms) * 0.5;
-  const ccWasmMs = (ccB1.ms + ccB2.ms) * 0.5;
-
-  const loopA1 = await measureBudget(() =>
-    subdivideLoop({ positions: cage.positions, indices: cage.tris }, { levels: 2, useWasm: false }),
-  );
-  const loopB1 = await measureBudget(() =>
-    subdivideLoop({ positions: cage.positions, indices: cage.tris }, { levels: 2, useWasm: true }),
-  );
-
   const vertCount = Math.floor(rawMesh.positions.length / 3);
-  const tA1 = await measureBudget(() =>
-    taubinSmooth(rawMesh.positions, rawMesh.indices, { iterations: 12, useWasm: false }),
-  );
-  const tB1 = await measureBudget(() =>
-    taubinSmooth(rawMesh.positions, rawMesh.indices, { iterations: 12, useWasm: true }),
-  );
 
-  const dx = 1.8 / 63;
-  const dy = 1.7 / 63;
-  const dz = 1.2 / 63;
-  const sdfA1 = await measureBudget(() => {
-    const g = evalSdfGridTs(compiled, 64, 64, 64, -0.9, 0.2, -0.6, dx, dy, dz);
-    extractSurfaceNetsTs(g, 64, 64, 64, -0.9, 0.2, -0.6, dx, dy, dz);
-  });
-  const sdfB1 = await measureBudget(() =>
-    meshSdfSurfaceNets(sculptSdf, {
-      bounds,
-      resolution: 64,
-      taubinIterations: 0,
-      useWasm: true,
+  const subdLifecycle = {
+    wireBytesGz: gzipSync(decodeSculptWasmBase64(SCULPT_SUBD_TAUBIN_WASM_B64)).byteLength,
+    linearMemPages: SUBD_TAUBIN_MIN_PAGES,
+  };
+  const sdfLifecycle = {
+    wireBytesGz: gzipSync(decodeSculptWasmBase64(SCULPT_SDF_NETS_WASM_B64)).byteLength,
+    linearMemPages: SDF_NETS_MIN_PAGES,
+  };
+
+  const ccReport = await runLogicBench(
+    defineLogicBench({
+      id: 'sculpt-cc-2x',
+      domain: 'models',
+      label: 'sculpt/catmull-clark 2x (294 faces)',
+      referenceVariantId: 'pure-ts',
+      parity: { mode: 'max-abs-diff', maxAbsDiff: 1e-4 },
+      input: cage,
+      cycles: 5,
+      warmupCycles: 1,
+      variants: [
+        {
+          id: 'pure-ts',
+          kind: 'pure-ts',
+          run: (input) => subdivideCatmullClark(input, { levels: 2, useWasm: false }),
+          parityRun: (input) => {
+            const m = subdivideCatmullClark(input, { levels: 2, useWasm: false });
+            return { positions: m.positions, indices: m.indices };
+          },
+        },
+        {
+          id: 'wasm-v128-simd',
+          kind: 'wasm-v128-simd',
+          lifecycle: subdLifecycle,
+          run: (input) => subdivideCatmullClark(input, { levels: 2, useWasm: true }),
+          parityRun: (input) => {
+            const m = subdivideCatmullClark(input, { levels: 2, useWasm: true });
+            return { positions: m.positions, indices: m.indices };
+          },
+        },
+      ],
     }),
   );
-  const sdfB2 = await measureBudget(() =>
-    meshSdfSurfaceNets(sculptSdf, {
-      bounds,
-      resolution: 64,
-      taubinIterations: 0,
-      useWasm: true,
+
+  const loopReport = await runLogicBench(
+    defineLogicBench({
+      id: 'sculpt-loop-2x',
+      domain: 'models',
+      label: 'sculpt/loop 2x (588 tris)',
+      referenceVariantId: 'pure-ts',
+      parity: { mode: 'max-abs-diff', maxAbsDiff: 1e-4 },
+      input: triCage,
+      cycles: 5,
+      warmupCycles: 1,
+      variants: [
+        {
+          id: 'pure-ts',
+          kind: 'pure-ts',
+          run: (input) => subdivideLoop(input, { levels: 2, useWasm: false }),
+          parityRun: (input) => {
+            const m = subdivideLoop(input, { levels: 2, useWasm: false });
+            return { positions: m.positions, indices: m.indices };
+          },
+        },
+        {
+          id: 'wasm-v128-simd',
+          kind: 'wasm-v128-simd',
+          lifecycle: subdLifecycle,
+          run: (input) => subdivideLoop(input, { levels: 2, useWasm: true }),
+          parityRun: (input) => {
+            const m = subdivideLoop(input, { levels: 2, useWasm: true });
+            return { positions: m.positions, indices: m.indices };
+          },
+        },
+      ],
     }),
   );
-  const sdfA2 = await measureBudget(() => {
-    const g = evalSdfGridTs(compiled, 64, 64, 64, -0.9, 0.2, -0.6, dx, dy, dz);
-    extractSurfaceNetsTs(g, 64, 64, 64, -0.9, 0.2, -0.6, dx, dy, dz);
-  });
 
-  const sdfTsMs = (sdfA1.ms + sdfA2.ms) * 0.5;
-  const sdfWasmMs = (sdfB1.ms + sdfB2.ms) * 0.5;
+  const taubinReport = await runLogicBench(
+    defineLogicBench({
+      id: 'sculpt-taubin-12x',
+      domain: 'models',
+      label: `sculpt/taubin 12x (${vertCount} verts)`,
+      referenceVariantId: 'pure-ts',
+      parity: { mode: 'max-abs-diff', maxAbsDiff: 1e-4 },
+      input: rawMesh,
+      cycles: 5,
+      warmupCycles: 1,
+      variants: [
+        {
+          id: 'pure-ts',
+          kind: 'pure-ts',
+          run: (input) =>
+            taubinSmooth(input.positions, input.indices, { iterations: 12, useWasm: false }),
+        },
+        {
+          id: 'wasm-v128-simd',
+          kind: 'wasm-v128-simd',
+          lifecycle: subdLifecycle,
+          run: (input) =>
+            taubinSmooth(input.positions, input.indices, { iterations: 12, useWasm: true }),
+        },
+      ],
+    }),
+  );
+
+  const sdfReport = await runLogicBench(
+    defineLogicBench({
+      id: 'sculpt-sdf-64',
+      domain: 'models',
+      label: 'sculpt/sdf-surface-nets 64^3 (35-op)',
+      referenceVariantId: 'pure-ts',
+      parity: { mode: 'max-abs-diff', maxAbsDiff: 1e-4 },
+      input: sculptSdf,
+      cycles: 3,
+      warmupCycles: 1,
+      variants: [
+        {
+          id: 'pure-ts',
+          kind: 'pure-ts',
+          run: (input) =>
+            meshSdfSurfaceNets(input, {
+              bounds,
+              resolution: 64,
+              taubinIterations: 0,
+              useWasm: false,
+            }),
+          parityRun: (input) => {
+            const m = meshSdfSurfaceNets(input, {
+              bounds,
+              resolution: 64,
+              taubinIterations: 0,
+              useWasm: false,
+            });
+            return { positions: m.positions, indices: m.indices };
+          },
+        },
+        {
+          id: 'wasm-v128-simd',
+          kind: 'wasm-v128-simd',
+          lifecycle: sdfLifecycle,
+          run: (input) =>
+            meshSdfSurfaceNets(input, {
+              bounds,
+              resolution: 64,
+              taubinIterations: 0,
+              useWasm: true,
+            }),
+          parityRun: (input) => {
+            const m = meshSdfSurfaceNets(input, {
+              bounds,
+              resolution: 64,
+              taubinIterations: 0,
+              useWasm: true,
+            });
+            return { positions: m.positions, indices: m.indices };
+          },
+        },
+      ],
+    }),
+  );
+
+  const reports: readonly LogicBenchReport[] = [ccReport, loopReport, taubinReport, sdfReport];
+  for (const report of reports) {
+    console.log(`LOGIC_BENCH_JSON:${JSON.stringify(report)}`);
+  }
+
+  const ccTsMs = variantP50Ms(ccReport, 'pure-ts');
+  const ccWasmMs = variantP50Ms(ccReport, 'wasm-v128-simd');
+  const loopTsMs = variantP50Ms(loopReport, 'pure-ts');
+  const loopWasmMs = variantP50Ms(loopReport, 'wasm-v128-simd');
+  const taubinTsMs = variantP50Ms(taubinReport, 'pure-ts');
+  const taubinWasmMs = variantP50Ms(taubinReport, 'wasm-v128-simd');
+  const sdfTsMs = variantP50Ms(sdfReport, 'pure-ts');
+  const sdfWasmMs = variantP50Ms(sdfReport, 'wasm-v128-simd');
   const sdfSpeedupX = sdfTsMs / Math.max(sdfWasmMs, 1e-6);
 
   console.log(
     `[sculpt.bench] CC 2x (294 faces): TS=${ccTsMs.toFixed(3)}ms WASM=${ccWasmMs.toFixed(3)}ms`,
   );
   console.log(
-    `[sculpt.bench] Loop 2x (588 tris): TS=${loopA1.ms.toFixed(3)}ms WASM=${loopB1.ms.toFixed(3)}ms`,
+    `[sculpt.bench] Loop 2x (588 tris): TS=${loopTsMs.toFixed(3)}ms WASM=${loopWasmMs.toFixed(3)}ms`,
   );
   console.log(
-    `[sculpt.bench] Taubin 12x (${vertCount} verts): TS=${tA1.ms.toFixed(3)}ms WASM=${tB1.ms.toFixed(3)}ms (${(tA1.ms / tB1.ms).toFixed(2)}x)`,
+    `[sculpt.bench] Taubin 12x (${vertCount} verts): TS=${taubinTsMs.toFixed(3)}ms WASM=${taubinWasmMs.toFixed(3)}ms (${(taubinTsMs / Math.max(taubinWasmMs, 1e-6)).toFixed(2)}x)`,
   );
   console.log(
-    `[sculpt.bench] 64^3 35-op SDF+SurfaceNets+Normals: TS-extract-only=${sdfTsMs.toFixed(3)}ms WASM-end-to-end=${sdfWasmMs.toFixed(3)}ms (${sdfSpeedupX.toFixed(2)}x)`,
+    `[sculpt.bench] 64^3 35-op SDF+SurfaceNets+Normals: TS=${sdfTsMs.toFixed(3)}ms WASM=${sdfWasmMs.toFixed(3)}ms (${sdfSpeedupX.toFixed(2)}x)`,
   );
 
   // Sanity reference check with sdfCapsule import kept exercised
@@ -198,13 +314,14 @@ export async function runSculptBench(): Promise<SculptBenchSummary> {
   return {
     ccTsMs,
     ccWasmMs,
-    loopTsMs: loopA1.ms,
-    loopWasmMs: loopB1.ms,
-    taubinTsMs: tA1.ms,
-    taubinWasmMs: tB1.ms,
+    loopTsMs,
+    loopWasmMs,
+    taubinTsMs,
+    taubinWasmMs,
     sdfTsMs,
     sdfWasmMs,
     sdfSpeedupX,
+    reports,
   };
 }
 

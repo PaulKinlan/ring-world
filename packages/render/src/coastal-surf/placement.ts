@@ -18,7 +18,7 @@ import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const COASTAL_SURF_FLAG = 'coastal-surf';
-export const COASTAL_SURF_PASS_ORDER = PASS_ORDER.water + 4; // 284: after water (280), before sea-traffic (286) & shore-glow (290)
+export const COASTAL_SURF_PASS_ORDER = PASS_ORDER.water + 4; // 284: after water (280), before sea-traffic (286) & slot 290
 export const COASTAL_SURF_HDR_CAP = 2.4;
 
 export const COASTAL_SURF_CELL_M = 48;

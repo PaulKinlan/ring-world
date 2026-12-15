@@ -5,5 +5,5 @@
 - Source: tools/models/generate/oneill-strip-sky-pier.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: oneill-strip-sky-pier.673f2199.glb
+- File: oneill-strip-sky-pier.26995a38.glb
 - Command: pnpm models import tools/models/generate/oneill-strip-sky-pier.ts --id ruin/oneill-strip-sky-pier --kind ruin --licence Arcward procedural --export buildOneillStripSkyPierModel

@@ -90,6 +90,15 @@ describe('logic benchmark discovery', () => {
       ),
     ).toBe(true);
     expect(all.some((s) => s.packageId === 'apps/web' && s.needsVmModules)).toBe(true);
+    expect(
+      all.some(
+        (s) =>
+          s.suiteId === 'tools/models/src/sculpt/sculpt.bench.ts' &&
+          s.packageId === 'tools/models' &&
+          s.packageName === '@arcward/tool-models' &&
+          s.runnerKind === 'node-script',
+      ),
+    ).toBe(true);
   });
 
   it('filters suites by package name, comma list, or wildcard glob', () => {
@@ -102,6 +111,25 @@ describe('logic benchmark discovery', () => {
     const glob = discoverLogicSuites(REPO_ROOT, { filter: '*lifecycle*' });
     expect(glob.some((s) => s.suiteId === 'packages/noise/src/lifecycle.bench.ts')).toBe(true);
     expect(glob.some((s) => s.suiteId === 'packages/ringspec/src/ringspec.bench.ts')).toBe(false);
+
+    const sculpt = discoverLogicSuites(REPO_ROOT, { filter: 'sculpt' });
+    expect(sculpt.map((s) => s.suiteId)).toEqual(['tools/models/src/sculpt/sculpt.bench.ts']);
+  });
+
+  it('discovers tools/* suites in a synthetic workspace and ignores browser-only tool suites', () => {
+    const workspace = makeTempDir('arcward-logic-tools-');
+    const toolDir = join(workspace, 'tools', 'demo-tool');
+    mkdirSync(join(toolDir, 'src'), { recursive: true });
+    writeFileSync(join(toolDir, 'package.json'), JSON.stringify({ name: '@arcward/tool-demo' }));
+    writeFileSync(join(toolDir, 'src', 'fast.bench.ts'), 'console.log("ok");\n');
+    writeFileSync(join(toolDir, 'src', 'gpu.bench.browser.ts'), 'console.log("skip");\n');
+
+    const found = discoverLogicSuites(workspace);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.suiteId).toBe('tools/demo-tool/src/fast.bench.ts');
+    expect(found[0]?.packageId).toBe('tools/demo-tool');
+    expect(found[0]?.packageName).toBe('@arcward/tool-demo');
+    expect(found[0]?.runnerKind).toBe('node-script');
   });
 
   it('normalizes --variants tokens and aliases ts/wasm families', () => {
@@ -517,5 +545,27 @@ describe('logic benchmark CLI workflow', () => {
     expect(compareCode).toBe(1);
 
     expect(formatSuiteDiscoveryList(discoverLogicSuites(workspace))).toContain('demo-math');
+  });
+
+  it('counts parityOk=false tasks from node-script LogicBenchReport output as suite failures', async () => {
+    const workspace = makeTempDir('arcward-logic-parity-');
+    const toolDir = join(workspace, 'tools', 'bad-parity');
+    mkdirSync(join(toolDir, 'src'), { recursive: true });
+    writeFileSync(join(toolDir, 'package.json'), JSON.stringify({ name: '@arcward/tool-bad' }));
+    writeFileSync(
+      join(toolDir, 'src', 'bad.bench.ts'),
+      'console.log(\'LOGIC_BENCH_JSON:{"name":"bad-kernel","variants":[{"variant":"pure-ts","p50Us":20,"parityOk":true},{"variant":"wasm","p50Us":5,"parityOk":false}]}\');\n',
+    );
+
+    const outJson = join(workspace, 'out', 'bad-ledger.json');
+    const code = await runLogicCli(['--filter', 'bad-parity', '--json', outJson, '--quiet'], {
+      repoRoot: workspace,
+    });
+    expect(code).toBe(1);
+
+    const ledger = validateLogicLedger(JSON.parse(readFileSync(outJson, 'utf8')) as unknown);
+    expect(ledger.suites).toHaveLength(1);
+    expect(ledger.suites[0]?.ok).toBe(false);
+    expect(ledger.suites[0]?.parityFailures).toBe(1);
   });
 });
