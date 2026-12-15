@@ -5,11 +5,11 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-/** Explicit gzip ceilings ratcheted cleanly above the post-#6318/#6321/#6328 bare `/` baseline (`86,923 B` gz). */
+/** Explicit gzip ceilings ratcheted cleanly above the post-#6318/#6321/#6328/#6362 bare `/` baseline (`87,122 B` gz). */
 export const COLD_BOOT_BUDGET_BYTES = {
-  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 86,923 B` gz). */
+  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 87,122 B` gz). */
   initialHtmlAndPreloadGz: 92_000,
-  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (baseline: 46,578 B). */
+  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (baseline: 46,580 B). */
   onboardingBootGz: 90_000,
 } as const;
 

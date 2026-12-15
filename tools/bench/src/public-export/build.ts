@@ -113,12 +113,12 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
   },
   {
     date: '2026-12-15',
-    commit: '7932abd15',
-    label: 'Sub-90 kB Bare / & 92 kB Ratchet (#6318/#6321/#6328)',
-    initialHtmlAndPreloadGz: 86_923,
-    onboardingBootGz: 46_578,
+    commit: '750a9a413',
+    label: 'Sub-90 kB Bare / & 92 kB Ratchet (#6318/#6321/#6328/#6362)',
+    initialHtmlAndPreloadGz: 87_122,
+    onboardingBootGz: 46_580,
     firstFrameP50Ms: null,
-    note: 'Lazy CraftPass, sim-boot -173.6 KiB, and declarative boot ports cut bare / to 86,923 B gz (-8.9 kB vs prior, -45.5% from baseline); tightened budget cap 102 -> 92 kB gz (#6339).',
+    note: 'Lazy CraftPass, sim-boot 6.87 ms (#6318/#6351/#6362), and declarative boot cut bare / to 87,122 B gz (-45.4% from baseline); tightened budget cap 102 -> 92 kB gz (#6339).',
   },
 ];
 
