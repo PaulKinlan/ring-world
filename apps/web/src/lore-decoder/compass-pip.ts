@@ -5,13 +5,27 @@ import type { HeroLandmarkSite } from '@arcward/worldgen';
 import type { LoreJourneyClueSummary } from './types.ts';
 
 const COMPASS_NEARBY_RADIUS_M = 800;
+const COMPASS_EXPERIENCE_RADIUS_M = 6_000;
 const COMPASS_MIN_TARGET_DIST_M = 12;
 const DEG_PER_RAD = 180 / Math.PI;
+
+/** CustomEvent carrying active undiscovered Signature World Experiences for compass fallback (#6607). */
+export const WORLD_EXPERIENCE_TARGETS_EVENT = 'arcward:experience-targets';
+/** CustomEvent requesting active Signature World Experiences replay on lazy `lore-decoder` boot (#6607). */
+export const WORLD_EXPERIENCE_TARGETS_READY_EVENT = 'arcward:experience-targets-ready';
 
 const HERO_LABELS: Readonly<Record<HeroLandmarkSite['kind'], string>> = {
   monolith: 'Builder monolith',
   portal: 'Builder portal',
   spire: 'trailhead spire',
+};
+
+const EXPERIENCE_LABELS: Readonly<Record<string, string>> = {
+  'monolith-sanctuary': 'Monolith Sanctuary',
+  'biolum-bloom-valley': 'Bioluminescent Valley',
+  'tidal-mirror-basin': 'Tidal Mirror Basin',
+  'geothermal-updraft-spire': 'Updraft Spire',
+  'migration-corridor': 'Migration Corridor',
 };
 
 export interface CompassEchoStoneTarget {
@@ -20,10 +34,16 @@ export interface CompassEchoStoneTarget {
   readonly label: string;
 }
 
+export interface CompassExperienceTarget {
+  readonly id: string;
+  readonly pos: RingPos;
+  readonly label: string;
+}
+
 interface ResolvedCompassPipTarget {
   readonly bearingDeg: number;
   readonly label: string;
-  readonly kind: 'clue' | 'landmark' | 'echo-stone';
+  readonly kind: 'clue' | 'landmark' | 'echo-stone' | 'experience';
   readonly siteId: string;
   readonly distanceM: number;
 }
@@ -34,6 +54,7 @@ interface ResolveCompassPipInput {
   readonly journeyClue: LoreJourneyClueSummary | null | undefined;
   readonly heroLandmarks: readonly HeroLandmarkSite[];
   readonly echoStones: readonly CompassEchoStoneTarget[];
+  readonly experienceSites?: readonly CompassExperienceTarget[];
   readonly studiedSiteIds?: ReadonlySet<string>;
   readonly sanitizePos: (pos: RingPos | null | undefined) => RingPos;
   readonly safeDeltaS: (a: RingPos, b: RingPos, circumferenceM: number) => number;
@@ -116,9 +137,48 @@ export function sanitizeEchoStoneTargets(rawDetail: unknown): CompassEchoStoneTa
   return out;
 }
 
+/** Extracts undiscovered `WorldExperienceSite` targets from `arcward:experience-targets` (#6607). */
+export function sanitizeExperienceTargets(
+  rawDetail: unknown,
+  expectedRingKey?: string,
+): CompassExperienceTarget[] {
+  if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return [];
+  const detail = rawDetail as Record<string, unknown>;
+  if (detail.active === false) return [];
+  const detailKey = typeof detail.ringKey === 'string' ? detail.ringKey : '';
+  if (expectedRingKey && detailKey && detailKey !== expectedRingKey) return [];
+  if (!Array.isArray(detail.sites)) return [];
+
+  const out: CompassExperienceTarget[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < detail.sites.length; i++) {
+    const raw = detail.sites[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const rec = raw as Record<string, unknown>;
+    if (rec.discovered === true) continue;
+    const id = typeof rec.id === 'string' && rec.id.trim().length > 0 ? rec.id.trim() : '';
+    if (!id || seen.has(id) || !hasFiniteRingPos(rec.pos)) continue;
+    seen.add(id);
+    const kind = typeof rec.kind === 'string' ? rec.kind : '';
+    const rawLabel = typeof rec.label === 'string' ? rec.label.trim() : '';
+    const label = rawLabel || EXPERIENCE_LABELS[kind] || 'Horizon landmark';
+    out.push({
+      id,
+      pos: {
+        ts0: rec.pos.ts0,
+        s: rec.pos.s,
+        u: rec.pos.u,
+        h: Number.isFinite(rec.pos.h) ? rec.pos.h : 0,
+      },
+      label,
+    });
+  }
+  return out;
+}
+
 /**
- * Resolves the active compass bearing target from lore journey clues, hero landmarks, and echo
- * stones within `800 m`. Returns `null` when nothing eligible is within range or already at site.
+ * Resolves the active compass bearing target from lore journey clues, hero landmarks/echo stones
+ * within `800 m`, and otherwise nearest undiscovered `WorldExperienceSite` within `6,000 m`.
  */
 export function resolveCompassPipTarget(
   input: ResolveCompassPipInput,
@@ -201,6 +261,36 @@ export function resolveCompassPipTarget(
         label: stone.label,
         kind: 'echo-stone',
         siteId: stone.id,
+        distanceM: Math.round(metrics.distanceM),
+      };
+    }
+  }
+
+  if (best || !input.experienceSites?.length) return best;
+
+  for (let i = 0; i < input.experienceSites.length; i++) {
+    const site = input.experienceSites[i];
+    if (!site) continue;
+    const metrics = bearingAndDistance(
+      input.viewerPos,
+      site.pos,
+      circumferenceM,
+      input.sanitizePos,
+      input.safeDeltaS,
+    );
+    if (
+      !metrics ||
+      metrics.distanceM < COMPASS_MIN_TARGET_DIST_M ||
+      metrics.distanceM > COMPASS_EXPERIENCE_RADIUS_M
+    ) {
+      continue;
+    }
+    if (!best || metrics.distanceM < best.distanceM) {
+      best = {
+        bearingDeg: Math.round(metrics.bearingDeg * 10) / 10,
+        label: site.label,
+        kind: 'experience',
+        siteId: site.id,
         distanceM: Math.round(metrics.distanceM),
       };
     }
