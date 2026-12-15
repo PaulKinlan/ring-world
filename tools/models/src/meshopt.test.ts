@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MODEL_VERTEX_LAYOUT } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { decodeModelGlb } from './glb/glb.ts';
 import {
   auditSurfaceFallbackAssets,
   compressGlbWithMeshopt,
@@ -23,6 +24,7 @@ import {
   type SurfaceAuditReport,
   type SurfaceFallbackEntry,
 } from './meshopt.ts';
+import { inflateMeshoptGlb } from './meshopt-decode.ts';
 
 function collectSampleGlbs(modelsDir: string, limit: number): string[] {
   const out: string[] = [];
@@ -115,15 +117,22 @@ describe('meshopt compression', () => {
     let sumGzipped = 0;
     const opts: MeshoptCompressionOptions = { maxPositionErrorM: 1e-5 };
     for (const file of samples) {
-      const raw = new Uint8Array(readFileSync(file));
+      const disk = new Uint8Array(readFileSync(file));
+      const raw = inflateMeshoptGlb(disk);
       const res: MeshoptGlbResult = compressGlbWithMeshopt(raw, opts);
       expect(res.rawBytes).toBe(raw.byteLength);
       expect(res.maxVertexErrorM).toBe(0);
       expect(res.ratio).toBeLessThan(0.5);
+      expect(() => compressGlbWithMeshopt(res.bytes, opts)).toThrow(
+        /already EXT_meshopt_compression/,
+      );
 
       const json = readGlbJson(res.bytes);
       expect(json.extensionsUsed).toContain(EXT_MESHOPT_COMPRESSION);
       expect(json.extensionsRequired).toContain(EXT_MESHOPT_COMPRESSION);
+
+      const decoded = decodeModelGlb(res.bytes);
+      expect(decoded.positions.length).toBeGreaterThan(0);
 
       sumRaw += res.rawBytes;
       sumCompressed += res.compressedBytes;
