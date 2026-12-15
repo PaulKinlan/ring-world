@@ -132,7 +132,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     const itemByName = new Map(items.map((item) => [item.name, item]));
     expect(itemByName.size).toBe(items.length);
     // A render-only pass is listed, demoted scenery stays off, and core scenery/default passes stay on.
-    expect(itemByName.get('ice-halo')?.active).toBe(false);
+    expect(itemByName.get('halo-sundogs')?.active).toBe(false);
     expect(itemByName.get('green-flash')?.active).toBe(false);
     expect(itemByName.get('arch-optics')?.active).toBe(true);
     expect(itemByName.get('render-post')?.active).toBe(true);
@@ -394,7 +394,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       'arch-earthshine',
       'endcap-veil',
       'green-flash',
-      'subsun-glint',
+      'subsun-glitter',
       'glacier-calving',
       'solar-corona',
       'canyon-swifts',

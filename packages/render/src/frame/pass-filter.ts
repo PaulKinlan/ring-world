@@ -32,10 +32,13 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
-/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468). */
+/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468, #6486). */
 export const PASS_FLAG_ALIASES: Readonly<Record<string, string>> = {
   'cloud-glories': 'cloud-glory',
+  'halo-sundogs': 'ice-halo',
   'noctilucent-clouds': 'noctilucent',
+  'solar-corona': 'eclipse-corona',
+  'subsun-glitter': 'subsun-glint',
 };
 
 // URL pins influence scoring, not the eager boot set. The renderer admits these
