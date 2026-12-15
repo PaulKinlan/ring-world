@@ -33,7 +33,7 @@ Built `@arcward/web` (`pnpm --filter @arcward/web build`) on `79c236e36` and mea
   - `packages/audio` `soundscape` `4096f`: `4.06 ms` vs `211.65 us` (`19.20x`)
   - `packages/sim` `terminator batch-64`: `0.22 ms` vs `9.50 us` (`23.56x`)
   - `apps/web` boot closures: `worldgen-boot` `4.49 ms` (`6` chunks), `sim-boot` `6.73 ms`, `render-boot` `11.28 ms`
-- After merging `origin/main@75c559418` for Stage 2, the render subsystem's source wire size changed (`10,516,099 -> 10,540,851 B` raw), so the snapshot was regenerated on the merged tree: `node tools/bench/src/public-export/cli.ts --logic-ledger <ledger> --commit 75c559418 --generated-at 2026-12-15T11:12:00Z` then `--check`: `Snapshot OK (49307 B raw, 9100 B gz, 28 GPU runs, 21 subsystems)`. Logic timings still come from the `79c236e36` ledger; `149` WASM modules (`55` `v128`, `141` zero-import, `0` unbounded), coverage `16/19` (`84.2%`), `8` cold-boot points.
+- After merging `origin/main@75c559418` for Stage 2, the render subsystem's source wire size changed (`10,516,099 -> 10,540,851 B` raw), so the snapshot was regenerated on the merged tree: `node tools/bench/src/public-export/cli.ts --logic-ledger <ledger> --commit 75c559418 --generated-at 2026-12-15T11:12:00Z` then `--check`: `Snapshot OK (49307 B raw, 9099 B gz, 28 GPU runs, 21 subsystems)`. Logic timings still come from the `79c236e36` ledger; `149` WASM modules (`55` `v128`, `141` zero-import, `0` unbounded), coverage `16/19` (`84.2%`), `8` cold-boot points.
 
 ## 3. Public `/changelog` and static pages
 
