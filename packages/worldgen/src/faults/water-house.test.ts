@@ -9,7 +9,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { dcos, dhypot, dsin } from '@arcward/detmath';
-import { cylinderPresets, ringSpecFromName, sectorOffsetAt } from '@arcward/ringspec';
+import { cylinderPresets, ringKey, ringSpecFromName, sectorOffsetAt } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
   sampleWaterHouseWorkbench,
@@ -123,6 +123,20 @@ describe('water-house-site fixture selection (#6497)', () => {
     expect(fixture.sectorYKm).toBeCloseTo(-29.768, 2);
     expect(fixture.dayFractionT).toBe(WATER_HOUSE_DAY_FRACTION_T);
     expect(fixture.replayPath).toBe(WATER_HOUSE_PRIMARY_REPLAY_PATH);
+
+    // The default web replay reaches the same solo site, but has its own repair history.
+    const live = ringSpecFromName(
+      fixture.ring,
+      { ringClass: fixture.ringClass },
+      { terrainVersion: fixture.terrainVersion, classAtmosphere: true },
+    ).spec;
+    expect(ringKey(spec)).toBe('1-dev:d1257431e23b586d:4905dbdbb0bf4874');
+    expect(ringKey(live)).toBe('1-dev:d1257431e23b586d:31e89f3b6ec5d7af');
+    const liveFault = describeRingFaults(ringContext(live)).find(
+      (d) => d.fault.id === fixture.faultId,
+    );
+    expect(liveFault?.scale).toBe('solo');
+    expect(liveFault?.fault.site.pos).toEqual(fixture.sitePos);
 
     // Orthonormal surface basis with upward normal.
     const footprint: FootprintBasis = fixture.footprint;
