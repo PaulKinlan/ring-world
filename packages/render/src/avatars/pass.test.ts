@@ -930,6 +930,15 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
     expect(drawIndexed).toHaveBeenCalledTimes(2);
     expect(draw).not.toHaveBeenCalled();
 
+    // Unattributed suits must disappear from both depth and color draws.
+    pass.authoredVisibility.onlyLocal = true;
+    pass.preparePrepass(ctx);
+    expect(pass.hasPrepassWork).toBe(false);
+    pass.prepass(ctx, rpEnc);
+    pass.encode(ctx);
+    expect(drawIndexed).toHaveBeenCalledTimes(2);
+    expect(draw).not.toHaveBeenCalled();
+
     pass.destroy();
     expect(texDestroy).toHaveBeenCalledTimes(2);
     expect(bufDestroy).toHaveBeenCalledTimes(6);

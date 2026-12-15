@@ -464,6 +464,10 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
 
     // Re-init simulates WebGPU device loss recovery; stored markings remain intact.
     await pass.init(fake.device, ring);
+    pass.authoredVisibility.onlyLocal = true;
+    pass.encode(ctx);
+    expect(pass.lastVisibleCount).toBe(0);
+    pass.authoredVisibility.onlyLocal = false;
     pass.encode(ctx);
     expect(pass.lastVisibleCount).toBe(16);
     expect(pass.lastDrawCalls).toBe(1);
