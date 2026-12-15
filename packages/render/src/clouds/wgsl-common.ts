@@ -203,6 +203,73 @@ export function archCloudAt(
   };
 }
 
+const CLIMATE_TAU = Math.PI * 2;
+
+/**
+ * Opt-in terrain/climate-modulated 2D weather sampler (#6495) extending `weatherAtStandIn` with
+ * periodic non-axis-aligned domain warp (breaking 14 km band regularity across flight) and
+ * bounded moisture/ridge wisp bias. Neutral biases match `weatherAtStandIn` identically.
+ */
+export function weatherAtClimate(
+  worldSM: number,
+  worldUM: number,
+  windOffsetSM: number,
+  windOffsetUM: number,
+  baseCoverage: number,
+  seed: number,
+  moistureBias: number,
+  ridgeAridBias: number,
+  streakAlongS: number,
+): WeatherSample {
+  const c = clamp01(baseCoverage);
+  if (c <= 0) {
+    return { coverage: 0, cloudType: 0, densityScale: 0.75 };
+  }
+  const moist = Number.isFinite(moistureBias) ? Math.min(Math.max(moistureBias, -1), 1) : 0;
+  const arid = Number.isFinite(ridgeAridBias) ? clamp01(ridgeAridBias) : 0;
+  const streak = Number.isFinite(streakAlongS) ? clamp01(streakAlongS) : 0;
+  if (moist === 0 && arid === 0 && streak === 0) {
+    return weatherAtStandIn(worldSM, worldUM, windOffsetSM, windOffsetUM, c, seed);
+  }
+  if (c >= 1) {
+    const base = weatherAtStandIn(worldSM, worldUM, windOffsetSM, windOffsetUM, 1, seed);
+    return {
+      coverage: 1,
+      cloudType: clamp01(base.cloudType * (1 - 0.35 * arid) + 0.12 * moist),
+      densityScale: Math.min(1, Math.max(0.55, base.densityScale - 0.16 * arid + 0.08 * moist)),
+    };
+  }
+  const u = wrapPeriod(worldSM + windOffsetSM, WEATHER_PERIOD_M) / WEATHER_PERIOD_M;
+  const v = wrapPeriod(worldUM + windOffsetUM, WEATHER_PERIOD_M) / WEATHER_PERIOD_M;
+  const warpAmp = 0.026 * Math.min(1, Math.max(Math.abs(moist), arid) + streak * 0.5);
+  const du = warpAmp * Math.sin(CLIMATE_TAU * (3 * u - 2 * v));
+  const dv = warpAmp * Math.cos(CLIMATE_TAU * (5 * v + 2 * u));
+  const macro = periodicFbm2(u + 0.125 + du, v + 0.3125 + dv, 16, 4, seed);
+  const meso = periodicFbm2(u - 0.5 * dv, v + 0.5 * du, 64, 3, (seed + 7919) >>> 0);
+  const wisp = periodicFbm2(u + 0.25, v + dv * (1 + streak), 32, 3, (seed + 12_347) >>> 0);
+  const wispWeight = 0.12 * Math.max(arid, streak);
+  const field =
+    macro * (0.7 - wispWeight * 0.5) + meso * (0.3 - wispWeight * 0.5) + wisp * wispWeight;
+  const biasedCov = clamp01(c + 0.08 * moist - 0.1 * arid);
+  const coverage = c <= 0 ? 0 : remapWeatherCoverage(biasedCov, field);
+  const rawType = periodicFbm2(
+    u + 0.43 + du * 0.5,
+    v + 0.19 + dv * 0.5,
+    8,
+    3,
+    (seed + 15_485) >>> 0,
+  );
+  const cloudType = clamp01(smoothstep(0.28, 0.74, rawType) * (1 - 0.38 * arid) + 0.14 * moist);
+  const densityScale = Math.min(
+    1,
+    Math.max(
+      0.55,
+      0.75 + 0.25 * clamp01(smoothstep(0.32, 0.72, macro)) + 0.08 * moist - 0.16 * arid,
+    ),
+  );
+  return { coverage, cloudType, densityScale };
+}
+
 /**
  * Periodic stand-in 2D weather WGSL function matching `weatherAtStandIn` line for line.
  * Returns `vec3<f32>(coverage, cloudType, densityScale)`.
@@ -269,6 +336,42 @@ fn evalWeatherField(uv: vec2<f32>, baseCoverage: f32, seed: u32) -> vec3<f32> {
   let rawType = cloudPeriodicFbm2(uv + vec2<f32>(0.43, 0.19), 8u, 3u, seed + 15485u);
   let cloudType = clamp(smoothstep(0.28, 0.74, rawType), 0.0, 1.0);
   let densityScale = 0.75 + 0.25 * clamp(smoothstep(0.32, 0.72, macroVal), 0.0, 1.0);
+  return vec3<f32>(cov, cloudType, densityScale);
+}
+
+const CLOUD_WEATHER_TAU: f32 = 6.283185307179586;
+
+// Opt-in climate-modulated weather helper matching weatherAtClimate cleanly.
+fn evalClimateWeatherField(
+  uv: vec2<f32>,
+  baseCoverage: f32,
+  seed: u32,
+  moistureBias: f32,
+  ridgeAridBias: f32,
+  streakAlongS: f32,
+) -> vec3<f32> {
+  let c = clamp(baseCoverage, 0.0, 1.0);
+  if (c <= 0.0) {
+    return vec3<f32>(0.0, 0.0, 0.75);
+  }
+  let moist = clamp(moistureBias, -1.0, 1.0);
+  let arid = clamp(ridgeAridBias, 0.0, 1.0);
+  let streak = clamp(streakAlongS, 0.0, 1.0);
+  if (moist == 0.0 && arid == 0.0 && streak == 0.0) {
+    return evalWeatherField(uv, c, seed);
+  }
+  let warpAmp = 0.026 * min(1.0, max(abs(moist), arid) + streak * 0.5);
+  let du = warpAmp * sin(CLOUD_WEATHER_TAU * (3.0 * uv.x - 2.0 * uv.y));
+  let dv = warpAmp * cos(CLOUD_WEATHER_TAU * (5.0 * uv.y + 2.0 * uv.x));
+  let macroVal = cloudPeriodicFbm2(uv + vec2<f32>(0.125 + du, 0.3125 + dv), 16u, 4u, seed);
+  let mesoVal = cloudPeriodicFbm2(uv + vec2<f32>(-0.5 * dv, 0.5 * du), 64u, 3u, seed + 7919u);
+  let wispVal = cloudPeriodicFbm2(uv + vec2<f32>(0.25, dv * (1.0 + streak)), 32u, 3u, seed + 12347u);
+  let wispW = 0.12 * max(arid, streak);
+  let field = macroVal * (0.7 - wispW * 0.5) + mesoVal * (0.3 - wispW * 0.5) + wispVal * wispW;
+  let cov = select(cloudRemapWeatherCoverage(clamp(c + 0.08 * moist - 0.1 * arid, 0.0, 1.0), field), 1.0, c >= 1.0);
+  let rawType = cloudPeriodicFbm2(uv + vec2<f32>(0.43 + du * 0.5, 0.19 + dv * 0.5), 8u, 3u, seed + 15485u);
+  let cloudType = clamp(smoothstep(0.28, 0.74, rawType) * (1.0 - 0.38 * arid) + 0.14 * moist, 0.0, 1.0);
+  let densityScale = clamp(0.75 + 0.25 * clamp(smoothstep(0.32, 0.72, macroVal), 0.0, 1.0) + 0.08 * moist - 0.16 * arid, 0.55, 1.0);
   return vec3<f32>(cov, cloudType, densityScale);
 }
 `;
