@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Water House Solo Repair Site</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141b25;
+        --border: #334663;
+        --text: #eef4fc;
+        --muted: #b9c9e0;
+        --accent: #93e5ff;
+        --ok: #78e08f;
+        --warn: #f5b942;
+        --bad: #ff7b7b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        line-height: 1.45;
+      }
+      main {
+        max-width: 82rem;
+        margin: 0 auto;
+        padding: 1.25rem;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 25rem;
+        gap: 1.25rem;
+      }
+      @media (max-width: 64rem) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      h1 {
+        font-size: 1.25rem;
+        margin: 0 0 0.25rem;
+      }
+      p {
+        margin: 0 0 0.75rem;
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      canvas {
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: #080c12;
+        display: block;
+        margin-bottom: 0.85rem;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.95rem;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: 7.5rem 1fr;
+        gap: 0.3rem 0.6rem;
+        font-size: 0.83rem;
+        margin: 0 0 0.9rem;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        font-family: ui-monospace, Menlo, monospace;
+        word-break: break-word;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.8rem;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 0.35rem 0.45rem;
+        border-bottom: 1px solid #243247;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      tr.selected {
+        background: #1b283b;
+      }
+      .ok {
+        color: var(--ok);
+      }
+      .bad {
+        color: var(--bad);
+      }
+      .warn {
+        color: var(--warn);
+      }
+      .mono {
+        font-family: ui-monospace, Menlo, monospace;
+        font-size: 0.78rem;
+      }
+      a {
+        color: var(--accent);
+      }
+      select,
+      button {
+        font: inherit;
+        color: var(--text);
+        background: #0f151e;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 0.35rem 0.55rem;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        margin-bottom: 0.75rem;
+        align-items: center;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section>
+        <h1>Water House Solo Repair Site · Candidate &amp; Approach Workbench</h1>
+        <p>
+          Deterministic offline candidate scan (<code>#6497</code>) across
+          <code>describeRingFaults</code> solo faults: local 1 km terrain/water field, pad basis,
+          sightline check, and elevation profile along the primary and alternate approaches.
+        </p>
+
+        <div class="controls">
+          <label for="approachSelect">Active approach:</label>
+          <select id="approachSelect"></select>
+          <button id="runScanBtn" type="button">Run Bounded 8-Seed Scan</button>
+          <span id="scanMs" class="mono"></span>
+        </div>
+
+        <canvas id="topMap" width="760" height="440"></canvas>
+        <canvas id="profile" width="760" height="190"></canvas>
+
+        <div class="panel">
+          <h2 style="font-size: 0.95rem; margin: 0 0 0.5rem">Bounded Fixed Seed Scan</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Seed</th>
+                <th>Scheme / Cond</th>
+                <th>Accepted</th>
+                <th>Status / Rejection Reasons</th>
+              </tr>
+            </thead>
+            <tbody id="scanRows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <h2 style="font-size: 0.95rem; margin: 0 0 0.5rem">Pinned Primary Fixture</h2>
+        <dl>
+          <dt>Ring / Class</dt>
+          <dd id="fRing">—</dd>
+          <dt>Terrain</dt>
+          <dd id="fTerrain">—</dd>
+          <dt>Fault</dt>
+          <dd id="fFault">—</dd>
+          <dt>Site Pos</dt>
+          <dd id="fPos">—</dd>
+          <dt>Sector</dt>
+          <dd id="fSector">—</dd>
+          <dt>Footprint</dt>
+          <dd id="fPad">—</dd>
+          <dt>Normal</dt>
+          <dd id="fNormal">—</dd>
+          <dt>Primary</dt>
+          <dd id="fPrimary">—</dd>
+          <dt>Time (t)</dt>
+          <dd id="fTime">—</dd>
+          <dt>Replay URL</dt>
+          <dd><a id="fUrl" href="/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2">—</a></dd>
+        </dl>
+
+        <h2 style="font-size: 0.95rem; margin: 0 0 0.5rem">Approaches (1 Primary + 2 Alt)</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Role</th>
+              <th>Bearing</th>
+              <th>Start → Site</th>
+              <th>Max Slope</th>
+            </tr>
+          </thead>
+          <tbody id="approachRows"></tbody>
+        </table>
+      </aside>
+    </main>
+
+    <script type="module">
+      import { absS, floorMod, fromAbsS } from '@arcward/core';
+      import { dcos, dsin } from '@arcward/detmath';
+      import {
+        buildPrimaryWaterHouseFixture,
+        buildWaterHouseSpec,
+        scanWaterHouseCandidates,
+      } from '../src/faults/water-house.ts';
+      import { createWater, heightAt, ringContext, sampleSurfaceSlope } from '../src/index.ts';
+
+      const $ = (id) => document.getElementById(id);
+      const mapCanvas = $('topMap');
+      const mapCtx = mapCanvas.getContext('2d');
+      const profCanvas = $('profile');
+      const profCtx = profCanvas.getContext('2d');
+
+      const fixture = buildPrimaryWaterHouseFixture();
+      const spec = buildWaterHouseSpec({
+        label: 'workbench',
+        ring: fixture.ring,
+        ringClass: fixture.ringClass,
+        terrainVersion: fixture.terrainVersion,
+      });
+      const ctx = ringContext(spec);
+      const water = createWater(ctx);
+      const approaches = [fixture.primaryApproach, ...fixture.alternateApproaches];
+      let selectedIndex = 0;
+
+      function populateDetails() {
+        $('fRing').textContent = `${fixture.ring} (${fixture.ringClass})`;
+        $('fTerrain').textContent = `v${fixture.terrainVersion} · ${fixture.lightKind} · ${fixture.condition}`;
+        $('fFault').textContent = `${fixture.faultId} (${fixture.faultKind}, ${fixture.scale}, work ${fixture.workNeeded}, seg ${fixture.segmentIndex})`;
+        const p = fixture.sitePos;
+        $('fPos').textContent = `ts0=${p.ts0} s=${p.s.toFixed(2)} u=${p.u.toFixed(1)} h=${p.h.toFixed(2)} m`;
+        $('fSector').textContent = `${fixture.sectorName} (${fixture.sectorI}, ${fixture.sectorJ}) · x=${fixture.sectorXKm.toFixed(3)} y=${fixture.sectorYKm.toFixed(3)} km`;
+        const fp = fixture.footprint;
+        $('fPad').textContent = `maxSlope ${fp.maxPadSlope.toFixed(3)}, relief ${fp.padReliefM.toFixed(2)} m, wet ${fp.wetSampleCount}`;
+        $('fNormal').textContent = `[${fp.normal.map((v) => v.toFixed(4)).join(', ')}]`;
+        $('fPrimary').textContent = `${fixture.primaryApproach.bearingDeg}° · look ${fixture.primaryApproach.lookYawDeg.toFixed(0)}°, ${fixture.primaryApproach.lookPitchDeg.toFixed(2)}° · dip ${fixture.primaryApproach.channelDipM.toFixed(1)} m`;
+        $('fTime').textContent = String(fixture.dayFractionT);
+        const link = $('fUrl');
+        link.textContent = fixture.replayPath;
+        link.href = fixture.replayPath;
+
+        const sel = $('approachSelect');
+        const tbody = $('approachRows');
+        sel.replaceChildren();
+        tbody.replaceChildren();
+        for (let i = 0; i < approaches.length; i++) {
+          const a = approaches[i];
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = `${a.id} (${a.bearingDeg}°)`;
+          sel.appendChild(opt);
+
+          const tr = document.createElement('tr');
+          if (i === selectedIndex) tr.className = 'selected';
+          const cells = [
+            a.id,
+            `${a.bearingDeg}°`,
+            `${a.startH.toFixed(0)}→${fixture.footprint.centerH.toFixed(0)} m`,
+            a.maxRouteSlope.toFixed(3),
+          ];
+          for (const text of cells) {
+            const td = document.createElement('td');
+            td.textContent = text;
+            tr.appendChild(td);
+          }
+          tr.addEventListener('click', () => {
+            selectedIndex = i;
+            sel.value = String(i);
+            renderViews();
+          });
+          tbody.appendChild(tr);
+        }
+      }
+
+      function drawTopMap() {
+        const W = mapCanvas.width;
+        const H = mapCanvas.height;
+        const spanM = 1100;
+        const gridW = 110;
+        const gridH = 64;
+        const img = mapCtx.createImageData(gridW, gridH);
+        const centerAbsS = absS(fixture.sitePos);
+        const circ = spec.circumferenceM;
+
+        for (let py = 0; py < gridH; py++) {
+          const du = ((py + 0.5) / gridH - 0.5) * 2 * spanM;
+          for (let px = 0; px < gridW; px++) {
+            const ds = ((px + 0.5) / gridW - 0.5) * 2 * spanM * (W / H);
+            const wp = fromAbsS(floorMod(centerAbsS + ds, circ), circ, fixture.sitePos.u + du, 0);
+            const ws = sampleSurfaceSlope(ctx, wp.ts0, wp.s, wp.u);
+            const ww = water.waterAt(wp.ts0, wp.s, wp.u);
+            const idx = (py * gridW + px) * 4;
+            if (ww.kind !== 'none') {
+              img.data[idx] = 35;
+              img.data[idx + 1] = 105;
+              img.data[idx + 2] = 175;
+            } else {
+              const t = Math.max(0, Math.min(1, (ws.h - 590) / 190));
+              const steep = ws.slope > 0.45 ? 45 : 0;
+              img.data[idx] = Math.round(35 + t * 140 + steep);
+              img.data[idx + 1] = Math.round(45 + t * 130 - steep * 0.4);
+              img.data[idx + 2] = Math.round(40 + t * 90);
+            }
+            img.data[idx + 3] = 255;
+          }
+        }
+        const off = new OffscreenCanvas(gridW, gridH);
+        off.getContext('2d').putImageData(img, 0, 0);
+        mapCtx.clearRect(0, 0, W, H);
+        mapCtx.drawImage(off, 0, 0, W, H);
+
+        const toPx = (ds, du) => [
+          W * 0.5 + (ds / (spanM * (W / H))) * (W * 0.5),
+          H * 0.5 + (du / spanM) * (H * 0.5),
+        ];
+
+        for (let i = 0; i < approaches.length; i++) {
+          const a = approaches[i];
+          const rad = (a.bearingDeg * Math.PI) / 180;
+          const [sx, sy] = toPx(dcos(rad) * a.startOffsetM, dsin(rad) * a.startOffsetM);
+          const [cx, cy] = toPx(0, 0);
+          mapCtx.strokeStyle = i === selectedIndex ? '#78e08f' : '#93e5ff';
+          mapCtx.lineWidth = i === selectedIndex ? 3 : 1.5;
+          mapCtx.beginPath();
+          mapCtx.moveTo(sx, sy);
+          mapCtx.lineTo(cx, cy);
+          mapCtx.stroke();
+
+          mapCtx.fillStyle = i === selectedIndex ? '#78e08f' : '#93e5ff';
+          mapCtx.beginPath();
+          mapCtx.arc(sx, sy, 5, 0, Math.PI * 2);
+          mapCtx.fill();
+          mapCtx.fillStyle = '#eef4fc';
+          mapCtx.font = '11px ui-monospace, Menlo, monospace';
+          mapCtx.fillText(`${a.id} (${a.bearingDeg}°)`, sx + 8, sy + 4);
+        }
+
+        const [cx, cy] = toPx(0, 0);
+        mapCtx.strokeStyle = '#f5b942';
+        mapCtx.lineWidth = 2;
+        mapCtx.beginPath();
+        mapCtx.arc(cx, cy, 8, 0, Math.PI * 2);
+        mapCtx.stroke();
+      }
+
+      function drawProfile() {
+        const a = approaches[selectedIndex];
+        const W = profCanvas.width;
+        const H = profCanvas.height;
+        profCtx.clearRect(0, 0, W, H);
+
+        const centerAbsS = absS(fixture.sitePos);
+        const circ = spec.circumferenceM;
+        const rad = (a.bearingDeg * Math.PI) / 180;
+        const cs = dcos(rad);
+        const sn = dsin(rad);
+        const samples = [];
+        let minH = Number.POSITIVE_INFINITY;
+        let maxH = Number.NEGATIVE_INFINITY;
+        for (let d = a.startOffsetM; d >= 0; d -= 20) {
+          const qp = fromAbsS(floorMod(centerAbsS + cs * d, circ), circ, fixture.sitePos.u + sn * d, 0);
+          const h = heightAt(ctx, qp.ts0, qp.s, qp.u);
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+          samples.push({ d, h });
+        }
+        const pad = 16;
+        const spanH = Math.max(10, maxH - minH);
+        profCtx.strokeStyle = '#78e08f';
+        profCtx.lineWidth = 2.5;
+        profCtx.beginPath();
+        for (let i = 0; i < samples.length; i++) {
+          const s = samples[i];
+          const x = pad + (i / (samples.length - 1)) * (W - pad * 2);
+          const y = H - pad - ((s.h - minH) / spanH) * (H - pad * 2);
+          if (i === 0) profCtx.moveTo(x, y);
+          else profCtx.lineTo(x, y);
+        }
+        profCtx.stroke();
+        profCtx.fillStyle = '#eef4fc';
+        profCtx.font = '11px ui-monospace, Menlo, monospace';
+        profCtx.fillText(
+          `${a.label} (${a.bearingDeg}°) · start ${a.startH.toFixed(1)} m → min ${a.minRouteH.toFixed(1)} m → site ${fixture.footprint.centerH.toFixed(1)} m`,
+          12,
+          18,
+        );
+      }
+
+      function renderViews() {
+        const rows = $('approachRows').querySelectorAll('tr');
+        for (let i = 0; i < rows.length; i++) {
+          rows[i].className = i === selectedIndex ? 'selected' : '';
+        }
+        drawTopMap();
+        drawProfile();
+      }
+
+      function runScanTable() {
+        const t0 = performance.now();
+        const scan = scanWaterHouseCandidates();
+        const ms = performance.now() - t0;
+        $('scanMs').textContent = `Scanned ${scan.rings.length} rings in ${ms.toFixed(0)} ms · winner: ${scan.selected ? `${scan.selected.ring}/${scan.selected.faultDetail.fault.id}` : 'none'}`;
+
+        const tbody = $('scanRows');
+        tbody.replaceChildren();
+        for (const r of scan.rings) {
+          const tr = document.createElement('tr');
+          const status =
+            r.acceptedCount > 0
+              ? `PASS (${r.evaluations.filter((e) => e.accepted).map((e) => e.faultDetail.fault.id).join(', ')})`
+              : r.ringRejectReasons.length > 0
+                ? `EMPTY (${r.ringRejectReasons.join(', ')})`
+                : r.evaluations.map((e) => `${e.faultDetail.fault.id}: ${e.reasons.join('+')}`).join('; ');
+          const cells = [
+            r.input.label,
+            `${r.spec.light.kind} / ${r.spec.condition}`,
+            String(r.acceptedCount),
+            status,
+          ];
+          for (let c = 0; c < cells.length; c++) {
+            const td = document.createElement('td');
+            td.textContent = cells[c];
+            if (c === 3) td.className = r.acceptedCount > 0 ? 'ok' : r.ringRejectReasons.length > 0 ? 'warn' : 'bad';
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+      }
+
+      $('approachSelect').addEventListener('change', (ev) => {
+        selectedIndex = Number(ev.target.value) || 0;
+        renderViews();
+      });
+      $('runScanBtn').addEventListener('click', runScanTable);
+
+      populateDetails();
+      renderViews();
+      globalThis.__waterHouseWorkbenchReady = true;
+    </script>
+  </body>
+</html>
