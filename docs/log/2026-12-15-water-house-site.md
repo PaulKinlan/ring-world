@@ -7,6 +7,7 @@ Selected and pinned one reachable, dry, natural `'solo'` repair site (`sill-weir
 Owned paths touched:
 - `packages/worldgen/src/faults/water-house-types.ts`
 - `packages/worldgen/src/faults/water-house.ts`
+- `packages/worldgen/src/faults/water-house-scan.ts`
 - `packages/worldgen/src/faults/water-house.test.ts`
 - `packages/worldgen/workbench/water-house.ts`
 - `docs/log/2026-12-15-water-house-site.md`

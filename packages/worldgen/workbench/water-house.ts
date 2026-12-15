@@ -4,7 +4,7 @@ import { absS, floorMod, fromAbsS } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { ringContext } from '../src/context/ring-context.ts';
 import { sampleSurfaceSlope } from '../src/faults/reachability.ts';
-import { buildPrimaryWaterHouseFixture } from '../src/faults/water-house.ts';
+import { buildPrimaryWaterHouseFixture } from '../src/faults/water-house-scan.ts';
 import {
   buildWaterHouseSpec,
   type WaterHouseApproach,

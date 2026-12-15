@@ -27,12 +27,11 @@ import {
   verifyFaultSiteReachable,
 } from './index.ts';
 import {
-  buildPrimaryWaterHouseFixture,
   computeFootprintBasis,
   evaluateWaterHouseApproach,
   evaluateWaterHouseFault,
-  scanWaterHouseCandidates,
 } from './water-house.ts';
+import { buildPrimaryWaterHouseFixture, scanWaterHouseCandidates } from './water-house-scan.ts';
 import {
   buildWaterHouseSpec,
   type FootprintBasis,
