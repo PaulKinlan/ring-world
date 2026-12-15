@@ -15,7 +15,7 @@ import { stopObs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromSeed, sectorSizeM } from '@arcward/ringspec';
 import { ringContext, sectorFeatures } from '@arcward/worldgen';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startPath } from '../core/path.ts';
 import { stepWorld, TICK_S } from '../core/sim.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
@@ -511,7 +511,7 @@ describe('sim-atlas worker message wiring', () => {
     ports = [];
   });
 
-  it('round-trips loadAtlas (matching and mismatched ring), setWaypoint, and clearWaypoint', () => {
+  it('round-trips loadAtlas (matching and mismatched ring), setWaypoint, and clearWaypoint', async () => {
     const listeners = new Set<(ev: MessageEvent) => void>();
     const posted: SimToMain[] = [];
     const scope = {
@@ -577,8 +577,10 @@ describe('sim-atlas worker message wiring', () => {
       sectorsVisited: 2,
     };
     deliver({ v: 1, type: 'loadAtlas', snapshot: saved });
+    await vi.waitFor(() => {
+      expect(posted.filter((m) => m.type === 'atlas')).toHaveLength(1);
+    });
     const atlasReplies = posted.filter((m) => m.type === 'atlas');
-    expect(atlasReplies).toHaveLength(1);
     expect(atlasReplies[0]?.snapshot).toEqual({ ...saved, visitedSectors: ['0/0'] });
 
     // Snapshot for a different ring is ignored with no replacement `atlas` reply.

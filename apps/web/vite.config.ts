@@ -289,11 +289,21 @@ const RENDER_SHARED_GROUP = {
  */
 const SIM_OPTIN_SHARED_GROUP = {
   name: 'sim-optin-shared',
-  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|autopilot|cairns|coriolis-hops|cylinder-physics|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?boot\.ts$)/,
+  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|cairns|coriolis-hops|cylinder-physics|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook)\.ts$)/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
   priority: 17,
+  includeDependenciesRecursively: false,
+} as const;
+
+const WORLDGEN_OPTIN_SHARED_GROUP = {
+  name: 'worldgen-optin-shared',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life)[\\/]/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 1_200_000,
+  priority: 8,
   includeDependenciesRecursively: false,
 } as const;
 
@@ -355,6 +365,7 @@ export function createRolldownChunkConfig(
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,
           SIM_SHARED_GROUP,
+          WORLDGEN_OPTIN_SHARED_GROUP,
           WORLDGEN_SHARED_GROUP,
           WORKER_AUDIO_LIGHT_SHARED_GROUP,
         ]
