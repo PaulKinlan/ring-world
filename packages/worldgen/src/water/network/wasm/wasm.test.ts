@@ -146,6 +146,11 @@ describe('water/network/wasm (#1502)', () => {
     if (hasWat2Wasm()) {
       execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
     }
+    const wat = readFileSync(join(wasmDir, 'network-kernel.wat'), 'utf8');
+    expect(wat).toContain('$hash2_x4');
+    expect(wat).toContain('$d2Pair');
+    expect(wat).toContain('f64x2.');
+    expect(wat).toContain('i32x4.');
   });
 
   it('matches pure-TS nearestCell, onlyPairNearest, and neighboursOf bit-for-bit across all 5 ring classes', () => {
@@ -184,9 +189,31 @@ describe('water/network/wasm (#1502)', () => {
             expect(onlyPairNearest(ctx, mx, my, pair.ax, pair.ay, pair.bx, pair.by)).toBe(
               onlyPairNearestTs(ctx, mx, my, pair.ax, pair.ay, pair.bx, pair.by),
             );
+            // Probe shifted towards B where d2(B) < r2 to test A/B exclusion mask bit-for-bit.
+            const sx = mx + (siteX(ctx, pair.bx, pair.by) - mx) * 0.35;
+            const sy = my + (siteY(ctx, pair.bx, pair.by) - my) * 0.35;
+            expect(onlyPairNearest(ctx, sx, sy, pair.ax, pair.ay, pair.bx, pair.by)).toBe(
+              onlyPairNearestTs(ctx, sx, sy, pair.ax, pair.ay, pair.bx, pair.by),
+            );
           }
         }
       }
+    }
+
+    // Exercise narrow periods (< 3) to verify wrapX fallback path matches pure-TS bit-for-bit.
+    const narrowBase = ctxFor('narrow', 'micro');
+    for (const narrowPeriod of [1, 2]) {
+      const narrowCtx = { ...narrowBase, provincePeriodS: narrowPeriod };
+      for (const x of [-0.75, 0.25, 0.9, 1.4, 2.3]) {
+        for (const y of [-1.2, 0.1, 1.4]) {
+          nearestCell(narrowCtx, x, y);
+          const got = { ...nearest };
+          nearestCellTs(narrowCtx, x, y);
+          expect(got).toEqual(nearest);
+        }
+      }
+      const id = provinceIdOf(0, 0);
+      expect(neighboursOf(narrowCtx, id)).toEqual(neighboursOfTs(narrowCtx, id));
     }
   });
 

@@ -37,6 +37,12 @@ export interface ThermalRuntime {
   customFeatureSource: ThermalFeatureSource | null;
   featureCache: ThermalFeatureCache;
   reducedMotion: boolean;
+  hasCachedGround: boolean;
+  cachedGroundRef: Ground | null;
+  cachedGroundTs0: number;
+  cachedGroundS: number;
+  cachedGroundU: number;
+  cachedGroundH: number;
 }
 
 const runtimes = new WeakMap<World, ThermalRuntime>();
@@ -74,6 +80,12 @@ export function getOrCreateThermalRuntime(world: World): ThermalRuntime {
       customFeatureSource: null,
       featureCache: createThermalFeatureCache(),
       reducedMotion: false,
+      hasCachedGround: false,
+      cachedGroundRef: null,
+      cachedGroundTs0: 0,
+      cachedGroundS: 0,
+      cachedGroundU: 0,
+      cachedGroundH: 0,
     };
     runtimes.set(world, rt);
   }
@@ -109,6 +121,8 @@ export function setThermalsGround(world: World, ground: Ground | null): void {
   if (!isWorldObject(world)) return;
   const rt = getOrCreateThermalRuntime(world);
   rt.customGround = ground ?? null;
+  rt.hasCachedGround = false;
+  rt.cachedGroundRef = null;
 }
 
 /** Toggles comfort-attenuated glider roll (`0.25x` max bank) for `world`. */
