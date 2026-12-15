@@ -1,4 +1,6 @@
-import { type MainToSim, PROTOCOL_VERSION } from '@arcward/core';
+import { absS, type MainToSim, PROTOCOL_VERSION } from '@arcward/core';
+import { CYLINDER_LIGHT_SOURCES_FLAG, frameDayFractionAt } from '@arcward/light';
+import { buildOneillCylinderRingSpec } from '@arcward/render';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { buildRing, timeForT } from '../world.ts';
@@ -29,6 +31,27 @@ describe('bench shot clock freeze (#5410)', () => {
       { v: PROTOCOL_VERSION, type: 'setTimeScale', x: 0 },
       { v: PROTOCOL_VERSION, type: 'setTime', timeS: expectedTimeS },
     ]);
+  });
+
+  it.each([true, false])('pins glasshouse noon with source lighting %s', (sources) => {
+    const cylinder = buildOneillCylinderRingSpec(
+      buildRing('glasshouse', {}).spec,
+      'banded-cylinder',
+    );
+    const sent: MainToSim[] = [];
+    freezeBenchShotClock(
+      {
+        sim: { send: (m) => sent.push(m) },
+        spec: cylinder,
+        flags: sources ? [CYLINDER_LIGHT_SOURCES_FLAG] : [],
+        readCurrentView: () => ({ pos: spawnPos, timeS: 123 }),
+      },
+      { initialDayFraction: 0.5 },
+    );
+
+    const pin = sent.find((m) => m.type === 'setTime');
+    if (!pin) throw new Error('Expected the shot clock to send setTime');
+    expect(frameDayFractionAt(cylinder, absS(spawnPos), pin.timeS, sources)).toBeCloseTo(0.5, 10);
   });
 
   it('falls back to DEFAULT_START_DAY_FRACTION when ?t= is omitted or non-finite', () => {
