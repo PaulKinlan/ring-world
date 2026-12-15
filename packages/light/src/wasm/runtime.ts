@@ -268,25 +268,6 @@ export function evalOrbitalLightWasmInto(
   return true;
 }
 
-/** Evaluates artificial masks & flicker together via cached fast path (`false` on fallback or huge `|timeS|`). */
-export function evalArtificialStateWasm(
-  seed32: number,
-  timeS: number,
-  condition: number,
-  repairedMask: number,
-  masksOut: { deadMask: number; dimMask: number } | null,
-  flickerOut: { globalFlicker: number; dimGain: number } | null,
-): boolean {
-  const rt = getLightWasmRuntime();
-  if (!rt) return false;
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
-  if (Math.abs(safeTimeS) > 1e9) return false;
-
-  const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
-  resolveArtificialParamsCached(seed32, safeTimeS, cond, repairedMask, masksOut, flickerOut);
-  return true;
-}
-
 /** Evaluates Scheme C artificial lighting via synchronous WASM (`false` if fallback required). */
 export function evalArtificialLightWasmInto(
   seed32: number,

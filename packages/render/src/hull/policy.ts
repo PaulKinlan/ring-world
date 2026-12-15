@@ -19,7 +19,6 @@ export const HULL_OUTSIDE_ATMOSPHERE_PASSES: ReadonlySet<string> = new Set([
   'atmosphere',
   'atmosphere-hifi',
   'atmo-hifi-apply',
-  'airglow-limb',
   'clouds',
   'sky',
 ]);
