@@ -289,8 +289,18 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         const defaultPassesClosure = collectClosure(defaultPasses);
         const defaultPassesClosureGz = closureGzipBytes(defaultPassesClosure);
 
+        const bootFeatures = jsAssets.filter((f) => f.startsWith('boot-features-'));
+        expect(bootFeatures).toHaveLength(1);
+        const bootFeaturesEntryGz = closureGzipBytes(new Set(bootFeatures));
+        const bootFeaturesClosure = collectClosure(bootFeatures);
+        const bootFeaturesClosureGz = closureGzipBytes(bootFeaturesClosure);
+
+        const worldFeatures = jsAssets.filter((f) => f.startsWith('world-features-'));
+        expect(worldFeatures).toHaveLength(1);
+        const worldFeaturesClosure = collectClosure(worldFeatures);
+
         console.info(
-          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size} renderClosureGz=${renderClosureGz} defaultPassesClosureGz=${defaultPassesClosureGz}`,
+          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size} renderClosureGz=${renderClosureGz} defaultPassesClosureGz=${defaultPassesClosureGz} bootFeaturesGz=${bootFeaturesEntryGz} bootFeaturesClosureGz=${bootFeaturesClosureGz}`,
         );
 
         expect(bootClosure.size).toBeLessThanOrEqual(75);
@@ -312,6 +322,23 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           [...defaultPassesClosure].filter((f) => f.startsWith('render-stage2-shared-')),
         ).toEqual([]);
         expect(defaultPassesClosureGz).toBeLessThanOrEqual(375_000);
+        // Bare `/` `boot-features` (desktop + mobile) and `world-features` (desktop) must stay
+        // isolated from dormant opt-in chunks (`lazy-shared`, `ui-shared`, `sim-shared`,
+        // `worldgen-shared`, #6645: boot-features 67.7 KB gz vs 92.5 KB baseline).
+        expect(
+          [...bootFeaturesClosure].filter((f) =>
+            /^(?:lazy-shared|ui-shared|sim-shared|worldgen-shared|world-features|world-worldgen)-/.test(
+              f,
+            ),
+          ),
+        ).toEqual([]);
+        expect(bootFeaturesEntryGz).toBeLessThanOrEqual(78_000);
+        expect(bootFeaturesClosureGz).toBeLessThanOrEqual(445_000);
+        expect(
+          [...worldFeaturesClosure].filter((f) =>
+            /^(?:lazy-shared|ui-shared|sim-shared|worldgen-shared)-/.test(f),
+          ),
+        ).toEqual([]);
         // Tightened post-#6546 shared 8-worker chunk graph & lazy-pass consolidations (#6602: 668 measured).
         expect(jsAssets.length).toBeLessThanOrEqual(700);
 

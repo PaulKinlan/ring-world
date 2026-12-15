@@ -4,7 +4,8 @@
 import type { SoundscapeParams } from '@arcward/audio';
 import type { CraftTelemetry, LightSample, RingPos, RingSpec } from '@arcward/core';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
-import { isOneillOptionBWindowStrip, safeSNorm, type WorldAcousticProbe } from './world-probe.ts';
+import type { WorldAcousticProbe } from './world-probe.ts';
+import { isOneillOptionBWindowStrip, safeSNorm } from './world-probe-math.ts';
 
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;

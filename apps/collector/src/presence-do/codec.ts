@@ -277,6 +277,12 @@ export function clampPoseVelocityEnvelope(
 /** MP3 interest-management cadence tiers: nearest 16 @ 10 Hz, 17–32 @ 2 Hz, >32 @ 0.5 Hz. */
 export type InterestTierHz = 10 | 2 | 0.5;
 
+export const MP3_TIER1_MAX_RANK = 16;
+export const MP3_TIER2_MAX_RANK = 32;
+export const MP3_TIER1_INTERVAL_MS = 100;
+export const MP3_TIER2_INTERVAL_MS = 500;
+export const MP3_TIER3_INTERVAL_MS = 2_000;
+
 export interface InterestPeerCandidate {
   readonly entityId: number;
   readonly actorKind: PresenceActorKind;
@@ -308,8 +314,13 @@ export function selectInterestTiers(
   for (let i = 0; i < filtered.length; i++) {
     const peer = filtered[i];
     if (!peer) continue;
-    const tierHz: InterestTierHz = i < 16 ? 10 : i < 32 ? 2 : 0.5;
-    const minIntervalMs = tierHz === 10 ? 100 : tierHz === 2 ? 500 : 2_000;
+    const tierHz: InterestTierHz = i < MP3_TIER1_MAX_RANK ? 10 : i < MP3_TIER2_MAX_RANK ? 2 : 0.5;
+    const minIntervalMs =
+      tierHz === 10
+        ? MP3_TIER1_INTERVAL_MS
+        : tierHz === 2
+          ? MP3_TIER2_INTERVAL_MS
+          : MP3_TIER3_INTERVAL_MS;
     out.set(peer.entityId, { entityId: peer.entityId, tierHz, minIntervalMs });
   }
   return out;
