@@ -7,7 +7,7 @@ import {
   type RingSpec,
   type WorkerScope,
 } from '@arcward/core';
-import { flushObs, initObs, stopObs } from '@arcward/obs';
+import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
 import { FramePacingController, PACING_METRIC_EVENT } from './frame/pacing.ts';
@@ -565,6 +565,12 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
         protoCalled++;
       },
       onPasses() {
+        protoCalled++;
+      },
+      onView() {
+        protoCalled++;
+      },
+      onStop() {
         protoCalled++;
       },
     });
@@ -1452,6 +1458,95 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       destroySpy.mockRestore();
       captureSpy.mockRestore();
       stopObs();
+      obsCh.port1.close();
+      obsCh.port2.close();
+      snapCh.port1.close();
+      snapCh.port2.close();
+    }
+  });
+
+  it('invokes own onView only when view.tick > 0 advances and invokes onStop once (#6558)', async () => {
+    const scope = makeFakeScope() as ReturnType<typeof makeFakeScope> & {
+      requestAnimationFrame: (cb: (t: number) => void) => number;
+      cancelAnimationFrame: () => void;
+    };
+    let queuedRaf: ((t: number) => void) | null = null;
+    scope.requestAnimationFrame = (cb) => {
+      queuedRaf = cb;
+      return 1;
+    };
+    scope.cancelAnimationFrame = () => {
+      queuedRaf = null;
+    };
+    const startSpy = vi.spyOn(Renderer.prototype, 'start').mockResolvedValueOnce({
+      adapter: { isFallbackAdapter: false, info: {} },
+      info: {},
+      features: [],
+      device: {},
+    } as never);
+    const frameSpy = vi.spyOn(Renderer.prototype, 'frame').mockImplementation(() => {});
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    const errSpy = vi.spyOn(obs, 'error').mockImplementation(() => {});
+    const seenTicks: number[] = [];
+    let stopCount = 0;
+    const handle = startRenderWorker(scope as unknown as WorkerScope, {
+      onView(v) {
+        seenTicks.push(v.tick);
+        if (v.tick === 2) throw new Error('onView boom');
+      },
+      onStop() {
+        stopCount++;
+      },
+    });
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: null,
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+      const r = handle.renderer as Renderer;
+      const runRaf = (t: number) => {
+        const fn = queuedRaf;
+        queuedRaf = null;
+        fn?.(t);
+      };
+      // tick 0 ignored.
+      r.view.tick = 0;
+      runRaf(16);
+      expect(seenTicks).toEqual([]);
+      // tick 1 fires once; repeated tick 1 is deduplicated.
+      r.view.tick = 1;
+      runRaf(32);
+      runRaf(48);
+      expect(seenTicks).toEqual([1]);
+      // tick 2 throws inside hook but worker isolates it and keeps scheduling.
+      r.view.tick = 2;
+      runRaf(64);
+      expect(seenTicks).toEqual([1, 2]);
+      expect(errSpy).toHaveBeenCalledWith(expect.any(Error), { kind: 'render.onView' });
+      expect(queuedRaf).not.toBeNull();
+      // stop() invokes onStop exactly once.
+      handle.stop();
+      handle.stop();
+      expect(stopCount).toBe(1);
+    } finally {
+      handle.stop();
+      startSpy.mockRestore();
+      frameSpy.mockRestore();
+      destroySpy.mockRestore();
+      errSpy.mockRestore();
       obsCh.port1.close();
       obsCh.port2.close();
       snapCh.port1.close();

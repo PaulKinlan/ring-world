@@ -428,7 +428,7 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   entry('settings', 'sound-mixer', `${WEB}/sound-mixer`, 'Sound mixer levels', [
     local('arcward.soundmixer.v1'),
   ]),
-  entry('settings', 'ambient-mixer', `${WEB}/ambient-mixer`, 'Ambient sound mixer levels', [
+  entry('settings', 'ambient-mixer', `${WEB}/sound-mixer`, 'Ambient sound mixer levels (legacy)', [
     local('arcward.ambient-mixer.v1'),
   ]),
   entry(

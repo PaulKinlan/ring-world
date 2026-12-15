@@ -99,6 +99,7 @@ interface ProbeKernelRuntime extends SharedKernelTables {
   readonly scalarI32: Int32Array;
   readonly outF64: Float64Array;
   lastSpecKey: string;
+  lastCtx: RingContext | null;
 }
 
 let cachedGridBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -236,6 +237,7 @@ function getProbeRuntime(): ProbeKernelRuntime | null {
       outF64: new Float64Array(buffer, 7168, 32),
       lastRingKey: null,
       lastSpecKey: '',
+      lastCtx: null,
     };
     probeIdle.touch();
     return probeRuntime;
@@ -247,6 +249,18 @@ function getProbeRuntime(): ProbeKernelRuntime | null {
 
 function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
   const s = ctx.spec;
+  const sf = rt.scalarF64;
+  if (
+    rt.lastCtx === ctx &&
+    rt.lastRingKey === ctx.ringKey &&
+    sf[0] === s.circumferenceM &&
+    sf[2] === ctx.halfWidthM &&
+    sf[11] === ctx.waterLevelM &&
+    sf[12] === 0.5 / s.radiusM &&
+    sf[13] === ctx.tilesAround0
+  ) {
+    return true;
+  }
   if (
     !(s.circumferenceM > 0) ||
     !(s.radiusM > 0) ||
@@ -256,9 +270,9 @@ function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
     return false;
   }
   const tablesFresh = rt.lastRingKey !== ctx.ringKey;
+  rt.lastCtx = null;
   if (!populateRingTables(rt, ctx)) return false;
 
-  const sf = rt.scalarF64;
   const si = rt.scalarI32;
   // Detect geometry changes too (same seed across modified circumference/width specs in tests).
   const specKey = `${ctx.ringKey}|${s.circumferenceM}|${s.widthM}|${s.radiusM}|${ctx.waterLevelM}`;
@@ -283,6 +297,7 @@ function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
     si[2] = ctx.provinceStyles.length | 0;
     rt.exports.resetCache();
   }
+  rt.lastCtx = ctx;
   return true;
 }
 
@@ -566,8 +581,18 @@ export function snapFindBaseCandidateWasm(
     return null;
   }
   if (k >= 0) {
-    outCoords[0] = rt.outF64[0] as number;
-    outCoords[1] = rt.outF64[1] as number;
+    const out = rt.outF64;
+    outCoords[0] = out[0] as number;
+    outCoords[1] = out[1] as number;
+    if (outCoords.length >= 7) {
+      outCoords[2] = out[2] as number;
+      outCoords[3] = out[3] as number;
+      outCoords[4] = out[4] as number;
+      outCoords[5] = out[5] as number;
+      outCoords[6] = out[6] as number;
+    }
+  } else if (radiusM === 0 && outCoords.length >= 7) {
+    outCoords[2] = rt.outF64[2] as number;
   }
   return k;
 }

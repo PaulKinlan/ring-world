@@ -26,7 +26,7 @@ function makeTempFlagsRoot(files: Readonly<Record<string, string>>): string {
 
 describe('tools/check flag-lifecycle (#5455)', () => {
   it('passes cleanly on the live repository with warm RepoSnapshot under budget', () => {
-    expect(LEGACY_UNSTAGED_FLAGS.size).toBe(174);
+    expect(LEGACY_UNSTAGED_FLAGS.size).toBe(173);
     let errors: string[] = [];
     let cpuMs = 0;
     withRepoSnapshot(REPO_ROOT, (snap) => {

@@ -15,26 +15,116 @@ import { fingerprint64 } from '@arcward/rng';
 
 const hex16 = (s: bigint) => BigInt.asUintN(64, s).toString(16).padStart(16, '0');
 const utf8 = new TextEncoder();
+const utf8Scratch = new Uint8Array(4096);
+const sharedSeenStack: object[] = [];
+let sharedSeenInUse = false;
 
-function canonicalValue(v: unknown, seen = new WeakSet<object>()): unknown {
-  if (typeof v === 'bigint') return hex16(v);
-  if (typeof v === 'object' && v !== null) {
-    if (seen.has(v)) {
-      throw new RangeError('canonicalSpec: cyclic reference in spec');
+function fingerprintUtf8(s: string): string {
+  if (s.length * 3 <= utf8Scratch.length) {
+    const { written } = utf8.encodeInto(s, utf8Scratch);
+    return fingerprint64(utf8Scratch.subarray(0, written));
+  }
+  return fingerprint64(utf8.encode(s));
+}
+
+interface SeenTracker {
+  readonly stack: object[];
+  set: Set<object> | null;
+}
+
+function enterObject(v: object, seen: SeenTracker): void {
+  if (seen.set !== null) {
+    if (seen.set.has(v)) throw new RangeError('canonicalSpec: cyclic reference in spec');
+    seen.set.add(v);
+    seen.stack.push(v);
+    return;
+  }
+  const stack = seen.stack;
+  if (stack.includes(v)) throw new RangeError('canonicalSpec: cyclic reference in spec');
+  stack.push(v);
+  if (stack.length > 16) seen.set = new Set(stack);
+}
+
+function leaveObject(v: object, seen: SeenTracker): void {
+  seen.stack.pop();
+  if (seen.set !== null) seen.set.delete(v);
+}
+
+function sortKeysInPlace(keys: string[]): string[] {
+  const len = keys.length;
+  if (len <= 24) {
+    for (let i = 1; i < len; i++) {
+      const x = keys[i] as string;
+      let j = i - 1;
+      if ((keys[j] as string) <= x) continue;
+      while (j >= 0 && (keys[j] as string) > x) {
+        keys[j + 1] = keys[j] as string;
+        j--;
+      }
+      keys[j + 1] = x;
     }
-    seen.add(v);
-    try {
-      if (Array.isArray(v)) return v.map((item) => canonicalValue(item, seen));
-      const out: Record<string, unknown> = Object.create(null);
-      for (const k of Object.keys(v).sort()) {
-        out[k] = canonicalValue((v as Record<string, unknown>)[k], seen);
+    return keys;
+  }
+  for (let i = 1; i < len; i++) {
+    if ((keys[i - 1] as string) > (keys[i] as string)) return keys.sort();
+  }
+  return keys;
+}
+
+/**
+ * Produces a plain-object copy with sorted own enumerable keys and 16-hex-digit bigints so
+ * `JSON.stringify` can take its fast flat-string path (avoiding `Object.create(null)` dictionary
+ * mode and per-call `WeakSet` allocation). Own `__proto__` keys use `Object.defineProperty` so
+ * prototypes are never mutated (#6588).
+ */
+function canonicalValue(v: unknown, seen: SeenTracker, omitName: boolean): unknown {
+  if (typeof v === 'bigint') return hex16(v);
+  if (typeof v !== 'object' || v === null) return v;
+  enterObject(v, seen);
+  try {
+    if (Array.isArray(v)) {
+      const len = v.length;
+      const out = new Array<unknown>(len);
+      for (let i = 0; i < len; i++) {
+        if (i in v) out[i] = canonicalValue(v[i], seen, false);
       }
       return out;
-    } finally {
-      seen.delete(v);
     }
+    const keys = sortKeysInPlace(Object.keys(v));
+    const rec = v as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (let i = 0, len = keys.length; i < len; i++) {
+      const k = keys[i] as string;
+      if (omitName && k === 'name') continue;
+      const val = canonicalValue(rec[k], seen, false);
+      if (k === '__proto__') {
+        Object.defineProperty(out, k, {
+          value: val,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      } else {
+        out[k] = val;
+      }
+    }
+    return out;
+  } finally {
+    leaveObject(v, seen);
   }
-  return v;
+}
+
+function canonicalString(spec: RingSpec, omitName: boolean): string {
+  const reuse = !sharedSeenInUse;
+  const stack = reuse ? sharedSeenStack : [];
+  if (reuse) sharedSeenInUse = true;
+  const seen: SeenTracker = { stack, set: null };
+  try {
+    return JSON.stringify(canonicalValue(spec, seen, omitName));
+  } finally {
+    stack.length = 0;
+    if (reuse) sharedSeenInUse = false;
+  }
 }
 
 /**
@@ -45,12 +135,12 @@ export function canonicalSpec(spec: RingSpec): string {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('canonicalSpec: spec must be an object');
   }
-  return JSON.stringify(canonicalValue(spec));
+  return canonicalString(spec, false);
 }
 
 /** fingerprint64 of the canonical spec, name included: what the golden tests store. */
 export function specFingerprint(spec: RingSpec): string {
-  return fingerprint64(utf8.encode(canonicalSpec(spec)));
+  return fingerprintUtf8(canonicalSpec(spec));
 }
 
 function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
@@ -91,8 +181,7 @@ export function ringKey(spec: RingSpec): RingKey {
       'ringKey: spec.gen must be a non-empty string without ":" or control characters',
     );
   }
-  const { name: _name, ...built } = spec;
-  const h = fingerprint64(utf8.encode(JSON.stringify(canonicalValue(built))));
+  const h = fingerprintUtf8(canonicalString(spec, true));
   return `${ownGen}:${hex16(ownSeed)}:${h}`;
 }
 

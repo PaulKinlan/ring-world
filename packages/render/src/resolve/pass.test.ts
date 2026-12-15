@@ -182,18 +182,18 @@ describe('resolve pass', () => {
       expect(destroyedBuffers).toEqual([1, 2, 3]);
       expect(destroyedTextures).toEqual([1, 2]);
 
-      // destroy() called while an async init() is still awaiting render pipelines must skip
-      // compute pipeline compilation and not leak new buffers.
+      // destroy() called while an async init() is still awaiting parallel render+compute pipelines
+      // must fence post-await installation and not leak new buffers (#6555).
       const computeCreateSpy = vi.fn(() => Promise.resolve({}));
       const deferred = {
         ...makeDevice(true),
         createComputePipelineAsync: computeCreateSpy,
       } as unknown as GPUDevice;
       const pending = pass.init(deferred, ring);
+      expect(computeCreateSpy).toHaveBeenCalledTimes(2);
       pass.destroy();
       for (const resolve of resolvePipelineGates) resolve();
       await pending;
-      expect(computeCreateSpy).not.toHaveBeenCalled();
       expect(bufId).toBe(3);
       expect(texId).toBe(2);
       expect(destroyedBuffers).toEqual([1, 2, 3]);
