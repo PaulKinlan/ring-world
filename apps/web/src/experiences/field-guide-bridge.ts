@@ -318,3 +318,37 @@ export function writeDiscoveredSpecimens(
     return false;
   }
 }
+
+/** Formats slug identifiers into calm title-cased display words. */
+export function formatSpecimenSlug(raw: string): string {
+  return raw
+    .replace(/[-_]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => `${p[0]?.toUpperCase() ?? ''}${p.slice(1)}`)
+    .join(' ');
+}
+
+/** Broadcasts undiscovered `WorldExperienceSite` targets onto `document` for soft compass fallback (#6607). */
+export function dispatchExperienceTargets(
+  target: EventTargetLike | null | undefined,
+  eventName: string,
+  ringKey: RingKey,
+  sites: readonly WorldExperienceSite[],
+  isDiscovered: (site: WorldExperienceSite) => boolean,
+): boolean {
+  if (!target || typeof CustomEvent !== 'function') return false;
+  const pending = sites
+    .filter((site) => !isDiscovered(site))
+    .map((site) => ({ id: site.id, kind: site.kind, pos: site.pos }));
+  try {
+    return target.dispatchEvent(
+      new CustomEvent(eventName, {
+        detail: { active: pending.length > 0, ringKey, sites: pending },
+      }),
+    );
+  } catch {
+    return false;
+  }
+}

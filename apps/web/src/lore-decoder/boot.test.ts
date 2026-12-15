@@ -2,7 +2,7 @@
 // (docs/tasks/web-lore-decoder-flag.md, #1353, #1801).
 import { deltaPosS, type RenderPass, type RingPos, type WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   COMPASS_READY_EVENT,
   COMPASS_TARGET_EVENT,
@@ -33,7 +33,14 @@ import {
   resolveLoreOptionBBandPairs,
   shouldIgnoreLoreHotkey,
 } from './boot.ts';
-import { resolveCompassPipTarget, sanitizeEchoStoneTargets } from './compass-pip.ts';
+import {
+  type CompassExperienceTarget,
+  resolveCompassPipTarget,
+  sanitizeEchoStoneTargets,
+  sanitizeExperienceTargets,
+  WORLD_EXPERIENCE_TARGETS_EVENT,
+  WORLD_EXPERIENCE_TARGETS_READY_EVENT,
+} from './compass-pip.ts';
 import {
   attachLoreInscriptionsRenderBridge,
   LORE_INSCRIPTIONS_PORT_FLAG,
@@ -1537,6 +1544,158 @@ describe('lore-decoder/boot (#1353)', () => {
     const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
     expect(whispers).toHaveLength(1);
     expect((whispers[0]?.detail as LoreWhisperDetail | undefined)?.siteId).toBe(ancientId);
+    ctrl.stop();
+  });
+
+  it('seeds a quiet compass pip on first-light:clue-seed without popup whispers and falls back softly to <= 6 km World Experiences (#6607)', () => {
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rk = ringKey(spec);
+    const rCtx = ringContext(spec);
+    const viewer = { ts0: 0, s: 1000, u: 0, h: 10 };
+    const safeDeltaS = (a: { ts0: number; s: number }, b: { ts0: number; s: number }) =>
+      b.ts0 * 1000 + b.s - (a.ts0 * 1000 + a.s);
+
+    // 1. Unit check: resolveCompassPipTarget falls back to undiscovered WorldExperienceSite <= 6 km,
+    // ignores > 6 km or discovered sites, and still prioritizes active clues and <= 800 m landmarks.
+    const expTargets: CompassExperienceTarget[] = sanitizeExperienceTargets(
+      {
+        active: true,
+        ringKey: rk,
+        sites: [
+          {
+            id: 'exp-done',
+            kind: 'monolith-sanctuary',
+            pos: { ts0: 2, s: 500, u: 0, h: 10 },
+            discovered: true,
+          },
+          {
+            id: 'exp-far',
+            kind: 'migration-corridor',
+            pos: { ts0: 8, s: 0, u: 0, h: 10 },
+          },
+          {
+            id: 'exp-near',
+            kind: 'tidal-mirror-basin',
+            pos: { ts0: 4, s: 200, u: 0, h: 10 },
+          },
+        ],
+      },
+      rk,
+    );
+    expect(expTargets.map((s) => s.id)).toEqual(['exp-far', 'exp-near']);
+
+    const expFallback = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: [],
+      echoStones: [],
+      experienceSites: expTargets,
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(expFallback).toEqual({
+      bearingDeg: 0,
+      label: 'Tidal Mirror Basin',
+      kind: 'experience',
+      siteId: 'exp-near',
+      distanceM: 3200,
+    });
+
+    // Nearby <= 800 m landmark still strictly outranks the 3.2 km experience fallback.
+    const nearLandmarkWins = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: [
+        {
+          id: 'hero:portal:1:0',
+          cellS: 1,
+          cellU: 0,
+          archetype: 1,
+          kind: 'portal',
+          pos: { ts0: 1, s: 300, u: 0, h: 10 },
+          scale: 1,
+          heightScale: 1,
+          yawRad: 0,
+          distanceM: 300,
+        },
+      ],
+      echoStones: [],
+      experienceSites: expTargets,
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(nearLandmarkWins?.kind).toBe('landmark');
+
+    // 2. Controller integration: emits experience-targets-ready on attach, listens to
+    // experience-targets fallback, and quietly seeds clue on first-light:clue-seed without whispers.
+    const env = makeStubEnv(false);
+    const store = createMemoryLoreStore();
+    const appExp = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: viewer, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: viewer,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const envExp = makeStubEnv(false);
+    const ctrlExp = attachLoreDecoder(appExp, {
+      doc: envExp.doc as unknown as Document,
+      win: envExp.win as unknown as Window,
+      store: createMemoryLoreStore(),
+      intervalMs: 0,
+      getRingContext: () => null,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+    expect(envExp.events.some((e) => e.type === WORLD_EXPERIENCE_TARGETS_READY_EVENT)).toBe(true);
+
+    // Broadcast <= 6 km experience when no clue or local hero landmark exists.
+    envExp.doc.dispatchEvent({
+      type: WORLD_EXPERIENCE_TARGETS_EVENT,
+      detail: {
+        active: true,
+        ringKey: rk,
+        sites: [
+          { id: 'exp-near', kind: 'tidal-mirror-basin', pos: { ts0: 0, s: 4200, u: 0, h: 10 } },
+        ],
+      },
+    });
+    const expCompass = [...envExp.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail | undefined;
+    expect(expCompass?.label).toBe('Tidal Mirror Basin');
+    expect(expCompass?.bearingDeg).toBe(0);
+    ctrlExp.stop();
+
+    const ctrl = attachLoreDecoder(appExp, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+
+    // Dispatch quiet early-dismiss clue seed -> resolves active clue + compass pip with zero whisper toast!
+    env.win.dispatchEvent({
+      type: 'first-light:clue-seed',
+      detail: { ringKey: rk, pos: viewer },
+    });
+    const seededClue = ctrl.getJourneyClue();
+    expect(seededClue?.status).toBe('active');
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+    const clueCompass = [...env.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail | undefined;
+    expect(clueCompass?.label).toBe(seededClue?.targetLabel);
+    expect(typeof clueCompass?.bearingDeg).toBe('number');
+
     ctrl.stop();
   });
 });
