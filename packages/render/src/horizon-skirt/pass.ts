@@ -493,7 +493,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#usingF16 = usedF16;
       this.#device = device;
     } catch (err) {
-      this.destroy();
+      if (token === this.#initToken) this.destroy();
       throw err;
     }
   }

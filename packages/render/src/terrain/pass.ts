@@ -2743,11 +2743,10 @@ export class TerrainPass implements RenderPass {
   #ensureRimEdge(device: GPUDevice, widthM: number, camU: number): void {
     if (this.#rimEdgeInitStarted || !this.#rimEdge.isVisibleAt(widthM, camU)) return;
     this.#rimEdgeInitStarted = true;
-    const token = this.#initToken;
+    // RimEdgeRenderer self-fences via its own #initToken; TerrainPass.destroy() invalidates it.
     const p: Promise<void> = this.#rimEdge.init(device).then(
       () => {
         this.#pendingSpecPromises.delete(p);
-        if (token !== this.#initToken) this.#rimEdge.destroy();
       },
       () => {
         this.#pendingSpecPromises.delete(p);
