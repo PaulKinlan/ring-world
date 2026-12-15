@@ -35,7 +35,10 @@ function cleanToken(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.length <= max && !hasControlChars(v);
 }
 function isNonBlank(s: string): boolean {
-  return s.length > 0 && (s.charCodeAt(0) > 0x20 || s.trim().length > 0);
+  if (s.length === 0) return false;
+  const c = s.charCodeAt(0);
+  // Restrict fast path to printable ASCII so non-ASCII Unicode whitespace (\u00a0, \u3000, \ufeff) falls through to trim().
+  return (c > 0x20 && c < 0x7f) || s.trim().length > 0;
 }
 function isValidThread(th: unknown): th is string {
   if (th === 'main' || th === 'render' || th === 'sim' || th === 'audio') return true;

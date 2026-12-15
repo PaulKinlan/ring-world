@@ -190,6 +190,14 @@ describe('obs.ts / obs-sql.ts canonical SQL, UTF-8 bounds & automated-session pa
     expect(checkBatch(makeBatch([{ k: 'count', th: 'main', n: '   ', t: 1, v: 2 }])).ok).toBe(
       false,
     );
+    expect(checkBatch(makeBatch([{ k: 'count', th: 'main', n: '\u00a0', t: 1, v: 2 }])).ok).toBe(
+      false,
+    );
+    expect(
+      checkBatch(makeBatch([{ k: 'count', th: 'main', n: '\u3000\ufeff', t: 1, v: 2 }])).ok,
+    ).toBe(false);
+    expect(checkBatch(makeBatch([], { session: '\u00a0' })).ok).toBe(false);
+    expect(checkBatch(makeBatch([], { session: '\u3000' })).ok).toBe(false);
     expect(checkBatch(makeBatch([{ k: 'count', th: 'main', n: 'a\x00b', t: 1, v: 2 }])).ok).toBe(
       false,
     );
