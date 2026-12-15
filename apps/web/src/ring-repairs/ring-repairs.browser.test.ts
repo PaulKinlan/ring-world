@@ -59,7 +59,8 @@ function buildFakeAtlasDom(doc: Document): HTMLElement {
   return sheet;
 }
 
-function harness(initialSpec: RingSpec) {
+function harness(initialSpec: RingSpec, flags: string[] = [], shared = false) {
+  const masks = new Set<(m: unknown) => void>();
   const simSent: MainToSim[] = [];
   const renderSent: MainToRender[] = [];
   const viewListeners = new Set<
@@ -75,12 +76,18 @@ function harness(initialSpec: RingSpec) {
   };
 
   const app = {
+    flags,
+    address: { shared },
     get spec() {
       return state.spec;
     },
     sim: {
       send: (msg: MainToSim) => void simSent.push(msg),
       on: (type: string, fn: (m: unknown) => void) => {
+        if (type === 'artificialRepairs') {
+          masks.add(fn);
+          return () => masks.delete(fn);
+        }
         if (type === 'view') {
           const cb = fn as (m: { pos: RingPos; timeS: number; mode: 'walk' | 'fly' }) => void;
           viewListeners.add(cb);
@@ -117,8 +124,83 @@ function harness(initialSpec: RingSpec) {
     for (const cb of ringListeners) cb({ spec: next, timeS: state.timeS });
   };
 
-  return { app, state, simSent, renderSent, storage, emitView, switchRing };
+  const simulateMask = (repairedMask: number) => {
+    for (const fn of masks) fn({ repairedMask });
+  };
+  return { app, state, simSent, renderSent, storage, emitView, switchRing, simulateMask };
 }
+
+describe('solo water-house producer (#6583)', () => {
+  const spec = ringSpecFromName(
+    'sill-weir',
+    { ringClass: 'small' },
+    { terrainVersion: 2, classAtmosphere: true },
+  ).spec;
+  const flags = ['ring-repairs', 'hero-landmarks'];
+
+  it('publishes one saved transition, ignores simulated lighting, and restores once per visit', () => {
+    const h = harness(spec, flags);
+    const updates = () => h.renderSent.filter((m) => m.type === 'setWaterHouseSite');
+    const ctrl = attachRingRepairs(h.app, { storage: h.storage });
+    cleanups.push(() => ctrl.stop());
+    const target = ringFaults(ringContext(spec)).find((f) => f.id === 'ls-8');
+    if (!target) throw new Error('missing #6497 primary');
+    const pos = target.site.pos;
+    expect(updates()).toEqual([
+      {
+        v: 1,
+        type: 'setWaterHouseSite',
+        ringKey: '1-dev:d1257431e23b586d:31e89f3b6ec5d7af',
+        site: { faultId: target.id, pos, completed: false },
+      },
+    ]);
+    h.simulateMask(1 << 8);
+    h.emitView(pos, 0);
+    expect(h.renderSent.at(-1)).toMatchObject({
+      type: 'setArtificialRepairs',
+      repairedMask: 1 << 8,
+    });
+    expect(updates()).toHaveLength(1);
+    for (let step = 1; step <= 120 && updates().length === 1; step++) {
+      document
+        .querySelector<HTMLButtonElement>(
+          '.aw-ring-repairs [data-role="site-prompt"] button[data-action="work"]',
+        )
+        ?.click();
+      h.emitView(pos, step * 20);
+    }
+    h.simulateMask(0);
+    expect(updates().map((m) => m.site?.completed)).toEqual([false, true]);
+    h.switchRing(makeSpec('failing'));
+    expect(updates().at(-1)?.site).toBeNull();
+    h.switchRing(spec);
+    expect(updates().map((m) => m.site?.completed)).toEqual([false, true, undefined, true]);
+    ctrl.stop();
+    h.renderSent.length = 0;
+    const reload = attachRingRepairs(h.app, { storage: h.storage });
+    cleanups.push(() => reload.stop());
+    expect(updates().map((m) => m.site?.completed)).toEqual([true]);
+    h.switchRing(ringSpecFromName('sill-weir', { ringClass: 'small' }, { terrainVersion: 2 }).spec);
+    expect(updates().at(-1)).toMatchObject({
+      ringKey: '1-dev:d1257431e23b586d:4905dbdbb0bf4874',
+      site: { completed: false },
+    });
+  });
+
+  it('does not activate in shared worlds, on another ring, or with the flag off', () => {
+    for (const h of [
+      harness(spec, flags, true),
+      harness(makeSpec('failing'), flags),
+      harness(spec, ['ring-repairs']),
+      harness(spec, ['hero-landmarks']),
+    ]) {
+      const ctrl = attachRingRepairs(h.app, { storage: h.storage });
+      h.simulateMask(1 << 8);
+      ctrl.stop();
+      expect(h.renderSent.some((m) => m.type === 'setWaterHouseSite')).toBe(false);
+    }
+  });
+});
 
 describe('web-ring-repairs UI & Atlas integration (#4938)', () => {
   it('pristine ring shows no Faults page in the Atlas and no standalone Faults panel', () => {
