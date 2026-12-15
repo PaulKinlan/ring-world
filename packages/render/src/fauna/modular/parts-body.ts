@@ -110,10 +110,17 @@ export function buildBodySpine(
   const xWaist = xChestFront - torsoSpan * ((chestFrac + waistFrac * 0.5) / torsoFracSum);
   const xPelvis = xPelvisRear + torsoSpan * (pelvisFrac / torsoFracSum) * 0.4;
 
-  const chestW = clamp(spineProfile.pelvisWidth * 1.12, 0.065, 0.22);
+  const grazer = bodyPlan === 'grazer';
+  const digger = bodyPlan === 'burrower';
+  const native = isGround || bodyPlan === 'glider';
+  const chestW = clamp(
+    spineProfile.pelvisWidth * (digger ? 1.35 : 1.12),
+    0.065,
+    digger ? 0.26 : 0.22,
+  );
   const chestD = clamp(spineProfile.chestDepth, 0.07, 0.24);
-  const waistW = chestW * (bodyPlan === 'burrower' ? 0.94 : 0.78);
-  const waistD = chestD * (bodyPlan === 'construct' ? 0.88 : 0.76);
+  const waistW = chestW * (digger ? 0.86 : grazer ? 0.65 : 0.78);
+  const waistD = chestD * (bodyPlan === 'construct' ? 0.88 : grazer ? 0.68 : 0.76);
   const pelvisW = clamp(spineProfile.pelvisWidth, 0.055, 0.21);
   const pelvisD = chestD * (bodyPlan === 'grazer' ? 0.88 : 0.74);
 
@@ -168,8 +175,8 @@ export function buildBodySpine(
       0.22,
       0.62,
       0.1,
-      1.08,
-      0.96,
+      digger ? 0.83 : 1.08,
+      grazer ? 1.16 : digger ? 0.8 : 0.96,
       dorsalOrnament.kind !== 'none' ? 0.015 : 0.005,
     ),
     mkSt(xWaist, 0.58, waistW, waistD, 0.54, 0.26, 0.58, 0.1, 1.02, 0.9),
@@ -210,7 +217,7 @@ export function buildBodySpine(
   const neckRadius = clamp(Math.min(chestW, chestD) * 0.52, 0.028, 0.095);
   const neckDir = normalize3(headPos[0] - neckBase[0], 0, headPos[2] - neckBase[2]);
 
-  if (neckLen >= 0.08 && lod.lod < 2) {
+  if (native || (neckLen >= 0.08 && lod.lod < 2)) {
     const midNeck: Vec3 = [
       lerp(neckBase[0], headPos[0], 0.5),
       0,
@@ -229,12 +236,12 @@ export function buildBodySpine(
       b,
       [
         mkNeck([neckBase[0] - 0.02, 0, neckBase[2]], 1.15, 0.28, 0.22),
-        mkNeck(midNeck, 0.92, 0.3, 0.14),
+        ...(lod.lod === 2 ? [] : [mkNeck(midNeck, 0.92, 0.3, 0.14)]),
         mkNeck(headPos, 0.78, 0.32, 0.08),
       ],
       {
         part: 0,
-        sides: Math.max(6, Math.floor(lod.torsoSides * 0.7)),
+        sides: lod.lod === 2 ? 3 : Math.max(6, Math.floor(lod.torsoSides * 0.7)),
         subdiv: lod.lod === 0 ? 2 : 1,
         capStart: 'flat',
         capEnd: 'flat',
@@ -280,6 +287,18 @@ export function buildBodySpine(
           mkTail(tailMid2, tailBaseR * 0.42, 0.44, 0.94),
           mkTail(tailTip, tipR, 0.55, 0.99),
         ];
+  // Loft the steering fan into the shaft so it cannot detach during tail pitch.
+  const fan = bodyPlan === 'glider' && spineProfile.tailTipKind === 'plume';
+  if (fan) {
+    tailControl.push({
+      ...mkTail([tailTip[0] - 0.115, 0, tailTip[2] + 0.03], 0.011, 0.76, 1),
+      rx: 0.065 + tailBaseR * 0.6,
+      mat: MAT.membrane,
+    });
+  } else if (digger && !lod.includeTailTip && spineProfile.tailTipKind === 'club') {
+    const r = clamp(tailBaseR * 1.45, 0.032, 0.085);
+    tailControl.push(mkTail([tailTip[0] - r, 0, tailTip[2]], r, 0.65, 1));
+  }
   addSplineTube(b, tailControl, {
     part: 5,
     sides: lod.tailSides,
@@ -292,7 +311,7 @@ export function buildBodySpine(
     bellyMat,
   });
 
-  if (lod.includeTailTip) {
+  if (lod.includeTailTip && !fan) {
     emitTailTip(b, spineProfile.tailTipKind, tailTip, tailBaseR, bodyPlan, lod);
   }
 
@@ -309,6 +328,14 @@ export function buildBodySpine(
     );
   }
 
+  // Interpolate through the actual waist rather than bridging the hollow flank.
+  const flankWidth = (t: number) => {
+    const waistT = (xChest - xWaist) / (xChest - xPelvis);
+    return t < waistT
+      ? lerp(chestW, waistW, t / waistT)
+      : lerp(waistW, pelvisW, (t - waistT) / (1 - waistT));
+  };
+
   // Flank dusk bioluminescent sacs/seams (`MAT.emissive`, self-lit `ao = 1.0`).
   if (surfaceMaterial.biolumIntensity > 0.12 && lod.maxBiolumNodes > 0) {
     const pairCount = Math.max(1, Math.min(3, Math.floor(lod.maxBiolumNodes / 2)));
@@ -317,7 +344,7 @@ export function buildBodySpine(
       const t = (i + 1) / (pairCount + 1);
       const sx = lerp(xChest, xPelvis, t);
       const sz = spineArchZ(baselineBodyZ, lerp(0.32, 0.8, t), arch);
-      const sw = lerp(chestW, pelvisW, t) * 0.96;
+      const sw = native ? flankWidth(t) * 0.91 : lerp(chestW, pelvisW, t) * 0.96;
       for (const side of [-1, 1] as const) {
         addEllipsoid(b, [sx, side * sw, sz + 0.01], [nodeR * 1.4, nodeR * 0.7, nodeR * 0.7], {
           part: 0,
@@ -338,13 +365,15 @@ export function buildBodySpine(
   const limbSockets: LimbSocket[] = [];
   for (let p = 0; p < activePairs; p++) {
     const t = activePairs === 1 ? 0.35 : p / (activePairs - 1);
-    const lx = lerp(xChest + 0.03, xPelvis - 0.02, t);
+    const lx = native ? lerp(xChest, xPelvis, t) : lerp(xChest + 0.03, xPelvis - 0.02, t);
     const lz = spineArchZ(baselineBodyZ, lerp(0.28, 0.82, t), arch);
-    const lw = lerp(chestW, pelvisW, t);
+    const lw = native ? flankWidth(t) : lerp(chestW, pelvisW, t);
     const ld = lerp(chestD, pelvisD, t);
     for (const side of [-1, 1] as const) {
       limbSockets.push({
-        pos: [lx, side * lw * 0.82, lz - ld * 0.42],
+        pos: native
+          ? [lx, side * lw * 0.65, lz - ld * 0.28]
+          : [lx, side * lw * 0.82, lz - ld * 0.42],
         side,
         pairIndex: p,
         pairCount: activePairs,
@@ -367,8 +396,8 @@ export function buildBodySpine(
     neckRadius,
     limbSockets,
     wingRoots: [
-      [chestPos[0], -chestW * 0.85, chestPos[2] + chestD * 0.25],
-      [chestPos[0], chestW * 0.85, chestPos[2] + chestD * 0.25],
+      [chestPos[0], -chestW * (bodyPlan === 'glider' ? 0.52 : 0.85), chestPos[2] + chestD * 0.25],
+      [chestPos[0], chestW * (bodyPlan === 'glider' ? 0.52 : 0.85), chestPos[2] + chestD * 0.25],
     ],
     secondaryWingRoots: [
       [waistPos[0] - 0.04, -waistW * 0.85, waistPos[2] + waistD * 0.18],
