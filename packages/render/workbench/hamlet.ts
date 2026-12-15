@@ -99,7 +99,8 @@ export function buildHamletFixture(heightAt: (s: number, u: number) => number) {
     put('alloy-strut', -1.98, sign * 0.97, floor + 1.94, [0.38, 1.2, 0.45], across, -sign * 0.48);
     put('shelter-beacon', -2.1, sign * 0.8, floor, [0.56, 0.56, 0.82]);
   }
-  put('stone-wall', 2, 0, floor, [1, 1, 1], across);
+  // Overlap both rear bays even at the narrowest point below the coping.
+  put('stone-wall', 2, 0, floor, [1.05, 1, 1], across);
   put('timber-beam', -1.7, 0, floor + 2.14, [1.36, 2.6, 1.12], across);
   for (const x of [-1.9, 2]) {
     put('stone-wall', x, 0, floor + 2.4, [0.32, 1.3, (ridge - floor - 2.4) / 2.4], across);
