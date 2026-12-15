@@ -19,6 +19,8 @@ On `explorer/explorer-suit` (`38,808` raw sculpted triangles across 18 parts and
   - Added `recomputeAngleWeightedNormals` to refresh each part's vertex normals from its decimated LOD0 topology while preserving pre-QEM crease splits and the single shared LOD0/1/2 vertex buffer.
   - Mirrored paired `-r` limb parts (`pauldron-r`, `arm-upper-r`, `arm-fore-r`, `leg-thigh-r`, `leg-boot-r`) across X from their already-simplified `-l` counterparts (flipping `x`, `nx`, and triangle winding) for exact L/R symmetry across all 3 LODs.
 - Re-baked `assets/models/explorer/explorer-suit.52edb44e.glb` (replacing `explorer-suit.cebcaf65.glb`, preserving `EXT_meshopt_compression`), `SOURCE.md`, `README.md`, `assets/models/manifest.json`, and `packages/render/src/avatars/suit-bytes.ts`. All 4 relief texture files and `prompt.json` are byte-identical and untouched.
+  - Exact re-bake command: `node tools/models/src/recipes/explorer-suit.ts --out assets/models/explorer --write-bytes packages/render/src/avatars/suit-bytes.ts && pnpm exec biome check --write packages/render/src/avatars/suit-bytes.ts`
+  - Determinism check: re-running into a clean copy produces byte-for-byte identical `explorer-suit.52edb44e.glb` (SHA-256 `52edb44efc9e47998c7dd9ec71a202bad70a7a9c26cb742c16c86d359d5dd0b8`), `SOURCE.md`, `README.md`, and `suit-bytes.ts` payload.
 - `packages/render/src/avatars/suit-partition.ts`: updated the stale `0..35 / 35..75 / 75..120 m` comment to `0..60 / 60..95 / 95..120 m` matching `AVATAR_LOD_MAX_DISTANCES_M`.
 - Tests: added `tools/models/src/sculpt/qem.test.ts` (target accuracy without overshoot, fold-free winding with degenerate input triangle, mirrored symmetry) and extended `tools/models/src/recipes/explorer-suit.test.ts` (`>= 3800` LOD0 tris, strict L/R bone symmetry across all 3 LODs, unit normals).
 
@@ -42,4 +44,5 @@ Per-bone LOD0 triangles (`0..11`):
 ## Checks
 
 - `pnpm models check`: passed (151 models).
-- Stage 1 (no Chromium): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — recorded on the pull request.
+- Stage 1 (no Chromium, `cd165a254` on `origin/main@07bdb83a8`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — passed in `74 s` (recorded on PR #6581).
+- Stage 2 (merged `origin/main@75a192c0c`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` and `env -u CI pnpm --filter @arcward/tool-bench test:browser` — recorded on PR #6581.
