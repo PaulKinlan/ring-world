@@ -13,7 +13,7 @@ import {
   registerAllWorldGenerators,
   ringContext,
 } from '@arcward/worldgen';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { openStartForRing } from '../integration/start-view-search.ts';
 import { attachLoreDecoder } from './boot.ts';
@@ -667,16 +667,17 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
 
     const openBtn = card?.findAll((el) => el.attrs['data-action'] === 'open-journal')[0];
     expect(openBtn).toBeDefined();
-    openBtn?.click();
-
-    await vi.waitFor(() => {
-      const opened = dom.events.some(
-        (e) =>
-          e.type === 'arcward:field-journal' &&
-          (e.detail as { active?: boolean; openDialog?: boolean } | undefined)?.openDialog === true,
-      );
-      expect(opened).toBe(true);
+    // Wait for the dialog itself, not a polling deadline on the cold journal import.
+    const opened = new Promise<void>((resolve) => {
+      function onJournal(event: Event): void {
+        if ((event as CustomEvent).detail?.openDialog !== true) return;
+        dom.doc.removeEventListener('arcward:field-journal', onJournal);
+        resolve();
+      }
+      dom.doc.addEventListener('arcward:field-journal', onJournal);
     });
+    openBtn?.click();
+    await opened;
 
     const journalStates = dom.events
       .filter((e) => e.type === 'arcward:field-journal')
