@@ -522,20 +522,24 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
     };
 
     // Standalone HeroLandmarksPass without TerrainPass leaves its default sampler untouched.
-    wireTerrainGroundSamplers([heroMock as unknown as RenderPass]);
+    expect(wireTerrainGroundSamplers([heroMock as unknown as RenderPass])).toBe(false);
     expect(heroMock.setGroundSampler).not.toHaveBeenCalled();
 
     // When both passes are mounted, HeroLandmarksPass delegates directly to TerrainPass.sampleResidentHeight.
-    wireTerrainGroundSamplers([
-      terrainMock as unknown as RenderPass,
-      heroMock as unknown as RenderPass,
-    ]);
+    expect(
+      wireTerrainGroundSamplers([
+        terrainMock as unknown as RenderPass,
+        heroMock as unknown as RenderPass,
+      ]),
+    ).toBe(true);
     expect(heroMock.setGroundSampler).toHaveBeenCalledTimes(1);
     expect(injected).not.toBeNull();
     if (!injected) throw new Error('expected wired ground sampler');
     const fn = injected as (r: RingSpec, ts0: number, s: number, u: number) => number | null;
     expect(fn(ring, 2, 10, 5)).toBe(157.5);
     expect(fn(ring, 99, 10, 5)).toBeNull();
+    terrainMock.sampleResidentHeight.mockReturnValueOnce(Number.NaN);
+    expect(fn(ring, 2, 10, 5)).toBeNull();
     expect(terrainMock.sampleResidentHeight).toHaveBeenCalledWith(2, 10, 5);
     expect(terrainMock.sampleResidentHeight).toHaveBeenCalledWith(99, 10, 5);
   });

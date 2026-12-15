@@ -1,7 +1,9 @@
-// Procedural SK4 Survey Drone 3D geometry built for ModelPass (`DecodedModel`, 3 LOD levels,
-// CCW front faces mapped to CW by model.wgsl.ts, octahedral normals via `octEncode`, zero
-// colour baked — material roles resolve dynamically from ring/culture palettes).
+// Sculpted SK4 Survey Drone 3D geometry built for ModelPass (`DecodedModel`, 3 LOD levels,
+// crease-welded smooth normals via `SmoothMeshBuilder` & `sampleBezierProfile` in
+// `../artifacts/lathe.ts`, outward winding matching `MODEL_VERTEX_LAYOUT`, octahedral normals
+// via `octEncode`, zero colour baked — material roles resolve dynamically from palettes).
 import { type DecodedModel, MODEL_MASK_BYTES, type ModelLodRange } from '@arcward/core';
+import { SmoothMeshBuilder, sampleBezierProfile } from '../artifacts/lathe.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 
 /** Per-model material role map passed to `ModelPass.setModelMaterials`. */
@@ -36,6 +38,27 @@ const MAT = {
 } as const;
 
 type Vec3 = readonly [number, number, number];
+type RingSpec = readonly [r: number, axis: number, matId: number, ao: number, hard?: boolean];
+type StrutStation = readonly [p: Vec3, rx: number, ry: number, matId: number, ao: number];
+interface VertexMeta {
+  readonly u: number;
+  readonly v: number;
+  readonly matId: number;
+  readonly ao: number;
+  readonly wear: number;
+}
+
+const TWO_PI = Math.PI * 2;
+const clampInt = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(x)));
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function norm3(v: Vec3, fallback: Vec3): Vec3 {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  return len > 1e-8 ? [v[0] / len, v[1] / len, v[2] / len] : fallback;
+}
 
 class Sk4MeshBuilder {
   readonly #pos: number[] = [];
@@ -44,281 +67,316 @@ class Sk4MeshBuilder {
   readonly #masks: number[] = [];
   readonly #idx: number[] = [];
   readonly #lods: ModelLodRange[] = [];
+  #mb = new SmoothMeshBuilder();
+  #meta: VertexMeta[] = [];
+  #min: [number, number, number] = [Infinity, Infinity, Infinity];
+  #max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
 
-  #minX = Number.POSITIVE_INFINITY;
-  #minY = Number.POSITIVE_INFINITY;
-  #minZ = Number.POSITIVE_INFINITY;
-  #maxX = Number.NEGATIVE_INFINITY;
-  #maxY = Number.NEGATIVE_INFINITY;
-  #maxZ = Number.NEGATIVE_INFINITY;
-
-  beginLod(): number {
-    return this.#idx.length;
+  beginLod(): void {
+    this.#mb = new SmoothMeshBuilder();
+    this.#meta = [];
   }
 
-  endLod(firstIndex: number): void {
-    this.#lods.push({ firstIndex, indexCount: this.#idx.length - firstIndex });
+  endLod(creaseDeg = 64): void {
+    const verts: number[] = [];
+    const inds: number[] = [];
+    this.#mb.flush(verts, inds, creaseDeg);
+    const baseVert = this.#pos.length / 3;
+    const firstIndex = this.#idx.length;
+    const count = Math.floor(verts.length / 8);
+
+    for (let i = 0; i < count; i++) {
+      const o = i * 8;
+      const x = verts[o] ?? 0;
+      const y = verts[o + 1] ?? 0;
+      const z = verts[o + 2] ?? 0;
+      const meta = this.#meta[Math.round(verts[o + 3] ?? 0)] ?? {
+        u: 0.5,
+        v: 0.5,
+        matId: 0,
+        ao: 0.86,
+        wear: 0.2,
+      };
+      this.#pos.push(x, y, z);
+      if (x < this.#min[0]) this.#min[0] = x;
+      if (y < this.#min[1]) this.#min[1] = y;
+      if (z < this.#min[2]) this.#min[2] = z;
+      if (x > this.#max[0]) this.#max[0] = x;
+      if (y > this.#max[1]) this.#max[1] = y;
+      if (z > this.#max[2]) this.#max[2] = z;
+
+      const [ux, uy, uz] = norm3(
+        [verts[o + 4] ?? 0, verts[o + 5] ?? 1, verts[o + 6] ?? 0],
+        [0, 1, 0],
+      );
+      const [ex, ey] = octEncode(ux, uy, uz);
+      this.#nrm.push(
+        clampInt((ex * 2 - 1) * 32767, -32767, 32767),
+        clampInt((ey * 2 - 1) * 32767, -32767, 32767),
+      );
+      this.#uv.push(clampInt(meta.u * 65535, 0, 65535), clampInt(meta.v * 65535, 0, 65535));
+      this.#masks.push(
+        meta.matId & 0x7,
+        clampInt(meta.ao * 255, 0, 255),
+        clampInt(meta.wear * 255, 0, 255),
+        0,
+      );
+    }
+
+    for (let i = 0; i < inds.length; i++) this.#idx.push(baseVert + (inds[i] ?? 0));
+    this.#lods.push({ firstIndex, indexCount: inds.length });
+    this.#meta = [];
   }
 
-  #pushVertex(
+  v(
     x: number,
     y: number,
     z: number,
-    nx: number,
-    ny: number,
-    nz: number,
-    u: number,
-    v: number,
     matId: number,
-    ao: number,
-    wear: number,
+    ao = 0.88,
+    wear = 0.2,
+    u = 0.5,
+    vC = 0.5,
   ): number {
-    const idx = this.#pos.length / 3;
-    this.#pos.push(x, y, z);
-    if (x < this.#minX) this.#minX = x;
-    if (y < this.#minY) this.#minY = y;
-    if (z < this.#minZ) this.#minZ = z;
-    if (x > this.#maxX) this.#maxX = x;
-    if (y > this.#maxY) this.#maxY = y;
-    if (z > this.#maxZ) this.#maxZ = z;
-
-    const len = Math.hypot(nx, ny, nz);
-    const ux = len > 1e-8 ? nx / len : 0;
-    const uy = len > 1e-8 ? ny / len : 1;
-    const uz = len > 1e-8 ? nz / len : 0;
-    const [ex, ey] = octEncode(ux, uy, uz);
-    this.#nrm.push(
-      Math.max(-32767, Math.min(32767, Math.round((ex * 2 - 1) * 32767))),
-      Math.max(-32767, Math.min(32767, Math.round((ey * 2 - 1) * 32767))),
-    );
-    this.#uv.push(
-      Math.max(0, Math.min(65535, Math.round(u * 65535))),
-      Math.max(0, Math.min(65535, Math.round(v * 65535))),
-    );
-    this.#masks.push(
-      matId & 0x7,
-      Math.max(0, Math.min(255, Math.round(ao * 255))),
-      Math.max(0, Math.min(255, Math.round(wear * 255))),
-      0,
-    );
-    return idx;
+    const id = this.#meta.length;
+    this.#meta.push({ u, v: vC, matId, ao, wear });
+    return this.#mb.addVertex(x, y, z, id, matId);
   }
 
-  addTriOutward(
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-    outward: Vec3,
-    matId: number,
-    ao = 0.86,
-    wear = 0.2,
-  ): void {
-    const abx = b[0] - a[0];
-    const aby = b[1] - a[1];
-    const abz = b[2] - a[2];
-    const acx = c[0] - a[0];
-    const acy = c[1] - a[1];
-    const acz = c[2] - a[2];
-    let nx = aby * acz - abz * acy;
-    let ny = abz * acx - abx * acz;
-    let nz = abx * acy - aby * acx;
-    const dot = nx * outward[0] + ny * outward[1] + nz * outward[2];
-    let p1 = b;
-    let p2 = c;
-    if (dot < 0) {
-      p1 = c;
-      p2 = b;
-      nx = -nx;
-      ny = -ny;
-      nz = -nz;
-    }
-    const base = this.#pos.length / 3;
-    this.#pushVertex(a[0], a[1], a[2], nx, ny, nz, 0.25, 0.25, matId, ao, wear);
-    this.#pushVertex(p1[0], p1[1], p1[2], nx, ny, nz, 0.75, 0.25, matId, ao, wear);
-    this.#pushVertex(p2[0], p2[1], p2[2], nx, ny, nz, 0.5, 0.75, matId, ao, wear);
-    this.#idx.push(base, base + 1, base + 2);
-  }
-
-  addQuadOutward(
-    p00: Vec3,
-    p10: Vec3,
-    p11: Vec3,
-    p01: Vec3,
-    outward: Vec3,
-    matId: number,
-    ao = 0.86,
-    wear = 0.2,
-  ): void {
-    this.addTriOutward(p00, p10, p11, outward, matId, ao, wear);
-    this.addTriOutward(p00, p11, p01, outward, matId, ao, wear);
-  }
-
-  /** Closed tapered hexagonal/octagonal prism aligned with the +Y axis (`h` height). */
-  addLoftedPrism(
-    cx: number,
-    yBottom: number,
-    yTop: number,
-    cz: number,
-    rxBottom: number,
-    rzBottom: number,
-    rxTop: number,
-    rzTop: number,
+  /** Welded multi-station loft around +Y (zForward=false) or +Z (zForward=true). */
+  addLathe(
+    c0: number,
+    c1: number,
+    aspect: number,
     sides: number,
-    matBody: number,
-    matTop: number,
-    matBottom: number,
-    aoSide = 0.88,
+    zForward: boolean,
+    stations: readonly RingSpec[],
   ): void {
-    const bot: Vec3[] = [];
-    const top: Vec3[] = [];
-    for (let i = 0; i < sides; i++) {
-      const a = (i / sides) * Math.PI * 2 + Math.PI / sides;
-      const cs = Math.cos(a);
-      const sn = Math.sin(a);
-      bot.push([cx + cs * rxBottom, yBottom, cz + sn * rzBottom]);
-      top.push([cx + cs * rxTop, yTop, cz + sn * rzTop]);
-    }
-    for (let i = 0; i < sides; i++) {
-      const next = (i + 1) % sides;
-      const b0 = bot[i] as Vec3;
-      const b1 = bot[next] as Vec3;
-      const t1 = top[next] as Vec3;
-      const t0 = top[i] as Vec3;
-      const midX = (b0[0] + b1[0] + t1[0] + t0[0]) * 0.25 - cx;
-      const midY = (b0[1] + b1[1] + t1[1] + t0[1]) * 0.25 - (yBottom + yTop) * 0.5;
-      const midZ = (b0[2] + b1[2] + t1[2] + t0[2]) * 0.25 - cz;
-      this.addQuadOutward(b0, b1, t1, t0, [midX, midY * 0.35, midZ], matBody, aoSide, 0.24);
-    }
-    const topCenter: Vec3 = [cx, yTop, cz];
-    const botCenter: Vec3 = [cx, yBottom, cz];
-    for (let i = 0; i < sides; i++) {
-      const next = (i + 1) % sides;
-      this.addTriOutward(
-        topCenter,
-        top[next] as Vec3,
-        top[i] as Vec3,
-        [0, 1, 0],
-        matTop,
-        0.96,
-        0.16,
-      );
-      this.addTriOutward(
-        botCenter,
-        bot[i] as Vec3,
-        bot[next] as Vec3,
-        [0, -1, 0],
-        matBottom,
-        0.68,
-        0.28,
-      );
-    }
-  }
-
-  /** Axis-aligned or sheared rectangular strut centered around `[cx, cy, cz]` with extents `(hx, hy, hz)`. */
-  addBeam(
-    x0: number,
-    y0: number,
-    z0: number,
-    x1: number,
-    y1: number,
-    z1: number,
-    halfW: number,
-    halfH: number,
-    matId: number,
-    ao = 0.8,
-  ): void {
-    const dx = x1 - x0;
-    const dz = z1 - z0;
-    const horizLen = Math.hypot(dx, dz) || 1;
-    // Perpendicular horizontal unit normal for beam thickness.
-    const px = (-dz / horizLen) * halfW;
-    const pz = (dx / horizLen) * halfW;
-
-    const a0: Vec3 = [x0 - px, y0 - halfH, z0 - pz];
-    const a1: Vec3 = [x0 + px, y0 - halfH, z0 + pz];
-    const a2: Vec3 = [x0 + px, y0 + halfH, z0 + pz];
-    const a3: Vec3 = [x0 - px, y0 + halfH, z0 - pz];
-
-    const b0: Vec3 = [x1 - px, y1 - halfH, z1 - pz];
-    const b1: Vec3 = [x1 + px, y1 - halfH, z1 + pz];
-    const b2: Vec3 = [x1 + px, y1 + halfH, z1 + pz];
-    const b3: Vec3 = [x1 - px, y1 + halfH, z1 - pz];
-
-    this.addQuadOutward(a3, a2, b2, b3, [0, 1, 0], matId, Math.min(1, ao + 0.1), 0.2);
-    this.addQuadOutward(a0, b0, b1, a1, [0, -1, 0], matId, ao * 0.78, 0.25);
-    this.addQuadOutward(a1, b1, b2, a2, [px, 0, pz], matId, ao, 0.2);
-    this.addQuadOutward(a0, a3, b3, b0, [-px, 0, -pz], matId, ao, 0.2);
-    this.addQuadOutward(a0, a1, a2, a3, [-dx, y0 - y1, -dz], matId, ao, 0.2);
-    this.addQuadOutward(b0, b3, b2, b1, [dx, y1 - y0, dz], matId, ao, 0.2);
-  }
-
-  /** Split-crescent ducted shroud arc centered at `(cx, cy, cz)`. */
-  addCrescentArc(
-    cx: number,
-    cy: number,
-    cz: number,
-    rInner: number,
-    rOuter: number,
-    halfH: number,
-    startRad: number,
-    endRad: number,
-    segments: number,
-    matTop: number,
-    matRim: number,
-  ): void {
-    for (let i = 0; i < segments; i++) {
-      const a0 = startRad + ((endRad - startRad) * i) / segments;
-      const a1 = startRad + ((endRad - startRad) * (i + 1)) / segments;
-      const c0 = Math.cos(a0);
-      const s0 = Math.sin(a0);
-      const c1 = Math.cos(a1);
-      const s1 = Math.sin(a1);
-      const amid = 0.5 * (a0 + a1);
-      const nx = Math.cos(amid);
-      const nz = Math.sin(amid);
-
-      const it0: Vec3 = [cx + c0 * rInner, cy + halfH, cz + s0 * rInner];
-      const ot0: Vec3 = [cx + c0 * rOuter, cy + halfH, cz + s0 * rOuter];
-      const ot1: Vec3 = [cx + c1 * rOuter, cy + halfH, cz + s1 * rOuter];
-      const it1: Vec3 = [cx + c1 * rInner, cy + halfH, cz + s1 * rInner];
-
-      const ib0: Vec3 = [cx + c0 * rInner, cy - halfH, cz + s0 * rInner];
-      const ob0: Vec3 = [cx + c0 * rOuter, cy - halfH, cz + s0 * rOuter];
-      const ob1: Vec3 = [cx + c1 * rOuter, cy - halfH, cz + s1 * rOuter];
-      const ib1: Vec3 = [cx + c1 * rInner, cy - halfH, cz + s1 * rInner];
-
-      this.addQuadOutward(it0, ot0, ot1, it1, [0, 1, 0], matTop, 0.94, 0.22);
-      this.addQuadOutward(ib0, ib1, ob1, ob0, [0, -1, 0], matRim, 0.65, 0.3);
-      this.addQuadOutward(ob0, ob1, ot1, ot0, [nx, 0, nz], matTop, 0.88, 0.35);
-      this.addQuadOutward(ib0, it0, it1, ib1, [-nx, 0, -nz], matRim, 0.72, 0.15);
-
-      if (i === 0) {
-        this.addQuadOutward(ib0, ob0, ot0, it0, [s0, 0, -c0], matRim, 0.82, 0.25);
+    if (stations.length < 2) return;
+    const nSides = Math.max(5, Math.floor(sides));
+    const phase = zForward ? 0 : Math.PI / nSides;
+    const pushRing = (st: RingSpec, vFrac: number): number[] => {
+      const [r, ax, mat, ao] = st;
+      if (r <= 1e-4) {
+        const pole = zForward
+          ? this.v(c0, c1, ax, mat, ao, 0.16, 0.5, vFrac)
+          : this.v(c0, ax, c1, mat, ao, 0.2, 0.5, vFrac);
+        return Array.from({ length: nSides }, () => pole);
       }
-      if (i === segments - 1) {
-        this.addQuadOutward(ib1, it1, ot1, ob1, [-s1, 0, c1], matRim, 0.82, 0.25);
+      const ring: number[] = [];
+      for (let i = 0; i < nSides; i++) {
+        const a = (i / nSides) * TWO_PI + phase;
+        const p = Math.cos(a) * r;
+        const q = Math.sin(a) * r * aspect;
+        ring.push(
+          zForward
+            ? this.v(c0 + p, c1 + q, ax, mat, ao, 0.16, i / nSides, vFrac)
+            : this.v(c0 + p, ax, c1 + q, mat, ao, 0.2, i / nSides, vFrac),
+        );
+      }
+      return ring;
+    };
+
+    let prev = stations[0];
+    if (!prev) return;
+    let prevRing = pushRing(prev, 0);
+    for (let s = 1; s < stations.length; s++) {
+      const st = stations[s];
+      if (!st) continue;
+      const vFrac = s / (stations.length - 1);
+      const curRing = pushRing(st, vFrac);
+      const da = st[1] - prev[1];
+      const dr = st[0] - prev[0];
+      const absDa = Math.abs(da);
+      const axialHint = absDa < 1e-6 ? (dr > 0 ? -1 : 1) : da > 0 ? -dr : dr;
+
+      for (let i = 0; i < nSides; i++) {
+        const next = (i + 1) % nSides;
+        const midA = ((i + 0.5) / nSides) * TWO_PI + phase;
+        const rp = Math.cos(midA) * aspect * absDa;
+        const rq = Math.sin(midA) * absDa;
+        const [hx, hy, hz] = zForward ? [rp, rq, axialHint] : [rp, axialHint, rq];
+        if (prev[0] <= 1e-4 && st[0] > 1e-4) {
+          this.#mb.addTri(prevRing[0] ?? 0, curRing[next] ?? 0, curRing[i] ?? 0, hx, hy, hz);
+        } else if (st[0] <= 1e-4 && prev[0] > 1e-4) {
+          this.#mb.addTri(prevRing[i] ?? 0, prevRing[next] ?? 0, curRing[0] ?? 0, hx, hy, hz);
+        } else if (prev[0] > 1e-4 && st[0] > 1e-4) {
+          this.#mb.addQuad(
+            prevRing[i] ?? 0,
+            curRing[i] ?? 0,
+            curRing[next] ?? 0,
+            prevRing[next] ?? 0,
+            hx,
+            hy,
+            hz,
+          );
+        }
+      }
+      prevRing = st[4] && s < stations.length - 1 ? pushRing(st, vFrac) : curRing;
+      prev = st;
+    }
+  }
+
+  /** Smooth multi-station loft along an arbitrary 3D polyline with tapered poles (`r = 0`). */
+  addLoftedPath(sides: number, stations: readonly StrutStation[]): void {
+    if (stations.length < 2) return;
+    const nSides = Math.max(5, Math.floor(sides));
+    const rings: number[][] = [];
+    const axes: { rx: Vec3; ux: Vec3; fwd: Vec3 }[] = [];
+
+    for (let s = 0; s < stations.length; s++) {
+      const st = stations[s];
+      if (!st) continue;
+      const pPrev = stations[Math.max(0, s - 1)]?.[0] ?? st[0];
+      const pNext = stations[Math.min(stations.length - 1, s + 1)]?.[0] ?? st[0];
+      const fwd = norm3([pNext[0] - pPrev[0], pNext[1] - pPrev[1], pNext[2] - pPrev[2]], [0, 0, 1]);
+      const upRef: Vec3 = Math.abs(fwd[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      const rx = norm3(cross3(fwd, upRef), [1, 0, 0]);
+      const ux = norm3(cross3(rx, fwd), [0, 1, 0]);
+      axes.push({ rx, ux, fwd });
+
+      const [pos, radX, radY, mat, ao] = st;
+      if (radX <= 1e-4 && radY <= 1e-4) {
+        const pole = this.v(pos[0], pos[1], pos[2], mat, ao, 0.22, s / (stations.length - 1), 0.5);
+        rings.push(Array.from({ length: nSides }, () => pole));
+      } else {
+        const ring: number[] = [];
+        for (let i = 0; i < nSides; i++) {
+          const a = (i / nSides) * TWO_PI + Math.PI / nSides;
+          const cx = Math.cos(a) * radX;
+          const sy = Math.sin(a) * radY;
+          ring.push(
+            this.v(
+              pos[0] + rx[0] * cx + ux[0] * sy,
+              pos[1] + rx[1] * cx + ux[1] * sy,
+              pos[2] + rx[2] * cx + ux[2] * sy,
+              mat,
+              ao,
+              0.22,
+              s / (stations.length - 1),
+              i / nSides,
+            ),
+          );
+        }
+        rings.push(ring);
+      }
+    }
+
+    for (let s = 0; s < stations.length - 1; s++) {
+      const a = stations[s];
+      const b = stations[s + 1];
+      const rA = rings[s];
+      const rB = rings[s + 1];
+      const ax = axes[s];
+      if (!a || !b || !rA || !rB || !ax) continue;
+      const pA = a[1] <= 1e-4 && a[2] <= 1e-4;
+      const pB = b[1] <= 1e-4 && b[2] <= 1e-4;
+      const segLen = Math.hypot(b[0][0] - a[0][0], b[0][1] - a[0][1], b[0][2] - a[0][2]) || 1;
+      const dRad = 0.5 * (b[1] - a[1] + (b[2] - a[2]));
+
+      for (let i = 0; i < nSides; i++) {
+        const next = (i + 1) % nSides;
+        const midA = ((i + 0.5) / nSides) * TWO_PI + Math.PI / nSides;
+        const mc = Math.cos(midA) * segLen;
+        const ms = Math.sin(midA) * segLen;
+        const hx = ax.rx[0] * mc + ax.ux[0] * ms - ax.fwd[0] * dRad;
+        const hy = ax.rx[1] * mc + ax.ux[1] * ms - ax.fwd[1] * dRad;
+        const hz = ax.rx[2] * mc + ax.ux[2] * ms - ax.fwd[2] * dRad;
+        if (pA && !pB) this.#mb.addTri(rA[0] ?? 0, rB[next] ?? 0, rB[i] ?? 0, hx, hy, hz);
+        else if (!pA && pB) this.#mb.addTri(rA[i] ?? 0, rA[next] ?? 0, rB[0] ?? 0, hx, hy, hz);
+        else if (!pA && !pB)
+          this.#mb.addQuad(rA[i] ?? 0, rB[i] ?? 0, rB[next] ?? 0, rA[next] ?? 0, hx, hy, hz);
+      }
+    }
+  }
+
+  /** Split-crescent contoured thruster shroud with beveled lip & tapered rounded tips. */
+  addCrescentArc(
+    cy: number,
+    rIn: number,
+    rOut: number,
+    halfH: number,
+    aStart: number,
+    aEnd: number,
+    segments: number,
+    matBody: number,
+    matTip: number,
+  ): void {
+    const rMid = 0.5 * (rIn + rOut);
+    const prof: readonly (readonly [number, number, number, number])[] = [
+      [rIn, -halfH, -0.5, -0.8],
+      [rIn, halfH, -0.5, 0.8],
+      [rOut - 0.022, halfH, 0.15, 0.98],
+      [rOut, halfH * 0.62, 0.9, 0.4],
+      [rOut, -halfH * 0.62, 0.9, -0.4],
+      [rOut - 0.022, -halfH, 0.15, -0.98],
+    ];
+    const makeRing = (ang: number, t: number, mat: number) => {
+      const c = Math.cos(ang);
+      const sn = Math.sin(ang);
+      const taper = 0.55 + 0.45 * Math.sin(t * Math.PI);
+      return prof.map((pt, p) => {
+        const rad = rMid + (pt[0] - rMid) * taper;
+        return this.v(c * rad, cy + pt[1] * taper, sn * rad, mat, 0.9, 0.24, t, p / prof.length);
+      });
+    };
+
+    const rings: number[][] = [];
+    for (let s = 0; s <= segments; s++) {
+      const t = s / segments;
+      rings.push(makeRing(aStart + (aEnd - aStart) * t, t, matBody));
+    }
+    for (let s = 0; s < segments; s++) {
+      const r0 = rings[s];
+      const r1 = rings[s + 1];
+      if (!r0 || !r1) continue;
+      const aMid = aStart + ((aEnd - aStart) * (s + 0.5)) / segments;
+      const cMid = Math.cos(aMid);
+      const sMid = Math.sin(aMid);
+      for (let p = 0; p < prof.length; p++) {
+        const pN = (p + 1) % prof.length;
+        const aPt = prof[p];
+        const bPt = prof[pN];
+        if (!aPt || !bPt) continue;
+        const outDr = 0.5 * (aPt[2] + bPt[2]);
+        const outDy = 0.5 * (aPt[3] + bPt[3]);
+        this.#mb.addQuad(
+          r0[p] ?? 0,
+          r0[pN] ?? 0,
+          r1[pN] ?? 0,
+          r1[p] ?? 0,
+          cMid * outDr,
+          outDy,
+          sMid * outDr,
+        );
+      }
+    }
+    for (const [tEnd, ang, dir] of [
+      [0, aStart, -1],
+      [1, aEnd, 1],
+    ] as const) {
+      const c = Math.cos(ang);
+      const sn = Math.sin(ang);
+      const cap = makeRing(ang, tEnd, matTip);
+      const ctr = this.v(c * rMid, cy, sn * rMid, matTip, 0.86, 0.22);
+      for (let p = 0; p < prof.length; p++) {
+        this.#mb.addTri(ctr, cap[p] ?? 0, cap[(p + 1) % prof.length] ?? 0, -sn * dir, 0, c * dir);
       }
     }
   }
 
   build(): DecodedModel {
-    const minX = Number.isFinite(this.#minX) ? this.#minX : -0.5;
-    const minY = Number.isFinite(this.#minY) ? this.#minY : 0;
-    const minZ = Number.isFinite(this.#minZ) ? this.#minZ : -0.5;
-    const maxX = Number.isFinite(this.#maxX) ? this.#maxX : 0.5;
-    const maxY = Number.isFinite(this.#maxY) ? this.#maxY : 0.5;
-    const maxZ = Number.isFinite(this.#maxZ) ? this.#maxZ : 0.5;
+    const min: [number, number, number] = this.#pos.length > 0 ? this.#min : [-0.5, 0, -0.5];
+    const max: [number, number, number] = this.#pos.length > 0 ? this.#max : [0.5, 0.5, 0.5];
     let maxR2 = 0;
     for (let i = 0; i < this.#pos.length; i += 3) {
-      const px = this.#pos[i] as number;
-      const py = this.#pos[i + 1] as number;
-      const pz = this.#pos[i + 2] as number;
+      const px = this.#pos[i] ?? 0;
+      const py = this.#pos[i + 1] ?? 0;
+      const pz = this.#pos[i + 2] ?? 0;
       const r2 = px * px + py * py + pz * pz;
       if (r2 > maxR2) maxR2 = r2;
     }
-    const radius = Math.max(0.15, Math.sqrt(maxR2));
-    const expectedMasks = (this.#pos.length / 3) * MODEL_MASK_BYTES;
-    if (this.#masks.length !== expectedMasks) {
+    if (this.#masks.length !== (this.#pos.length / 3) * MODEL_MASK_BYTES) {
       throw new Error('SK4 mesh mask byte count mismatch');
     }
     return {
@@ -328,91 +386,78 @@ class Sk4MeshBuilder {
       masks: new Uint8Array(this.#masks),
       indices: new Uint16Array(this.#idx),
       lods: this.#lods,
-      boundsM: {
-        min: [minX, minY, minZ],
-        max: [maxX, maxY, maxZ],
-        radius,
-      },
+      boundsM: { min, max, radius: Math.max(0.15, Math.sqrt(maxR2)) },
     };
   }
 }
 
-function appendChassisLod(b: Sk4MeshBuilder, hullSides: number, arcSegs: number): void {
-  const start = b.beginLod();
-  // Core tapered octagonal survey hull.
-  b.addLoftedPrism(
-    0,
-    0.0,
-    0.14,
-    0,
-    0.24,
-    0.3,
-    0.28,
-    0.34,
-    hullSides,
-    MAT.secondary,
-    MAT.primary,
-    MAT.secondary,
-    0.85,
-  );
-  // Domed upper sensor carapace.
-  b.addLoftedPrism(
-    0,
-    0.14,
-    0.25,
-    -0.02,
-    0.24,
-    0.28,
-    0.14,
-    0.18,
-    hullSides,
-    MAT.primary,
-    MAT.primary,
-    MAT.secondary,
-    0.94,
-  );
-  // Accent chevron nose collar.
-  b.addLoftedPrism(
-    0,
-    0.09,
-    0.16,
-    0.19,
-    0.13,
-    0.11,
-    0.11,
-    0.1,
-    Math.max(6, hullSides - 2),
-    MAT.trim,
-    MAT.accent,
-    MAT.trim,
-    0.9,
-  );
-  // Forward sapphire cyclops lens facing +z.
-  b.addLoftedPrism(
-    0,
-    0.09,
-    0.15,
-    0.28,
-    0.065,
-    0.065,
-    0.052,
-    0.052,
-    Math.max(6, hullSides - 2),
-    MAT.glass,
-    MAT.glass,
-    MAT.trim,
-    0.98,
-  );
-  // Dorsal heading spine fin (marking color for instant heading clarity).
-  b.addBeam(0, 0.24, -0.22, 0, 0.31, 0.08, 0.024, 0.045, MAT.marking, 0.95);
-  // Twin port & starboard structural shroud pylons.
-  b.addBeam(-0.18, 0.1, 0.0, -0.35, 0.09, 0.0, 0.032, 0.026, MAT.metal, 0.82);
-  b.addBeam(0.18, 0.1, 0.0, 0.35, 0.09, 0.0, 0.032, 0.026, MAT.metal, 0.82);
-  // Split-crescent outer thruster shrouds wrapping port (+x? no, -x/+x) sides.
+function taperedStrut(
+  b: Sk4MeshBuilder,
+  p0: Vec3,
+  p1: Vec3,
+  rx: number,
+  ry: number,
+  sides: number,
+  matId: number,
+  ao: number,
+): void {
+  const lerp3 = (t: number): Vec3 => [
+    p0[0] + (p1[0] - p0[0]) * t,
+    p0[1] + (p1[1] - p0[1]) * t,
+    p0[2] + (p1[2] - p0[2]) * t,
+  ];
+  b.addLoftedPath(sides, [
+    [p0, 0, 0, matId, ao * 0.88],
+    [lerp3(0.08), rx * 0.72, ry * 0.72, matId, ao * 0.95],
+    [lerp3(0.18), rx, ry, matId, ao],
+    [lerp3(0.82), rx, ry, matId, ao],
+    [lerp3(0.92), rx * 0.72, ry * 0.72, matId, ao * 0.95],
+    [p1, 0, 0, matId, ao * 0.88],
+  ]);
+}
+
+function bez(
+  r0: number,
+  z0: number,
+  r1: number,
+  z1: number,
+  r2: number,
+  z2: number,
+  r3: number,
+  z3: number,
+  steps: number,
+  creaseEnd = false,
+) {
+  return sampleBezierProfile([{ r0, z0, r1, z1, r2, z2, r3, z3, steps, creaseEnd }]);
+}
+
+function appendChassisLod(
+  b: Sk4MeshBuilder,
+  hullSides: number,
+  arcSegs: number,
+  bezSteps: number,
+): void {
+  b.beginLod();
+  const lower = bez(0, -0.018, 0.14, -0.015, 0.24, 0.035, 0.278, 0.135, bezSteps, true);
+  const upper = bez(0.278, 0.135, 0.26, 0.205, 0.14, 0.252, 0, 0.262, bezSteps);
+  b.addLathe(0, -0.01, 1.22, hullSides, false, [
+    ...lower.map((s): RingSpec => [s.r, s.z, MAT.secondary, 0.85, s.hardBreak]),
+    ...upper.map((s): RingSpec => [s.r, s.z, MAT.primary, 0.94]),
+  ]);
+  b.addLathe(0, 0.125, 1.0, Math.max(6, hullSides - 2), true, [
+    [0.128, 0.16, MAT.trim, 0.84],
+    [0.118, 0.215, MAT.accent, 0.92],
+    [0.092, 0.258, MAT.trim, 0.88, true],
+    [0.068, 0.258, MAT.glass, 0.98, true],
+    [0.056, 0.292, MAT.glass, 0.99],
+    [0.034, 0.314, MAT.glass, 1.0],
+    [0, 0.322, MAT.glass, 1.0],
+  ]);
+  taperedStrut(b, [0, 0.245, -0.22], [0, 0.31, 0.08], 0.022, 0.04, 6, MAT.marking, 0.95);
+  taperedStrut(b, [-0.18, 0.1, 0], [-0.35, 0.09, 0], 0.03, 0.024, 6, MAT.metal, 0.82);
+  taperedStrut(b, [0.18, 0.1, 0], [0.35, 0.09, 0], 0.03, 0.024, 6, MAT.metal, 0.82);
   b.addCrescentArc(
-    0,
     0.09,
-    0,
     0.31,
     0.42,
     0.038,
@@ -423,9 +468,7 @@ function appendChassisLod(b: Sk4MeshBuilder, hullSides: number, arcSegs: number)
     MAT.accent,
   );
   b.addCrescentArc(
-    0,
     0.09,
-    0,
     0.31,
     0.42,
     0.038,
@@ -435,58 +478,58 @@ function appendChassisLod(b: Sk4MeshBuilder, hullSides: number, arcSegs: number)
     MAT.primary,
     MAT.accent,
   );
-  b.endLod(start);
+  b.endLod(64);
 }
 
-function appendSkidsLod(b: Sk4MeshBuilder, shoeSegs: number): void {
-  const start = b.beginLod();
-  for (const side of [-1, 1] as const) {
-    // Twin splayed struts per ski-shoe.
-    b.addBeam(side * 0.14, 0.02, 0.1, side * 0.26, -0.18, 0.13, 0.02, 0.02, MAT.metal, 0.78);
-    b.addBeam(side * 0.14, 0.02, -0.11, side * 0.26, -0.18, -0.13, 0.02, 0.02, MAT.metal, 0.78);
-    // Curved ski-shoe contact blade.
-    b.addBeam(side * 0.26, -0.19, -0.22, side * 0.26, -0.19, 0.22, 0.032, 0.02, MAT.trim, 0.72);
-    if (shoeSegs > 4) {
-      // Turned-up front toe pad on each landing shoe.
-      b.addBeam(side * 0.26, -0.19, 0.2, side * 0.26, -0.13, 0.29, 0.028, 0.016, MAT.accent, 0.88);
-    }
+function appendSkidsLod(b: Sk4MeshBuilder, strutSides: number, includeToe: boolean): void {
+  b.beginLod();
+  for (const s of [-1, 1] as const) {
+    taperedStrut(
+      b,
+      [s * 0.14, 0.02, 0.1],
+      [s * 0.26, -0.18, 0.13],
+      0.02,
+      0.02,
+      strutSides,
+      MAT.metal,
+      0.78,
+    );
+    taperedStrut(
+      b,
+      [s * 0.14, 0.02, -0.11],
+      [s * 0.26, -0.18, -0.13],
+      0.02,
+      0.02,
+      strutSides,
+      MAT.metal,
+      0.78,
+    );
+    const blade: StrutStation[] = [
+      [[s * 0.26, -0.19, -0.24], 0, 0, MAT.trim, 0.72],
+      [[s * 0.26, -0.19, -0.2], 0.024, 0.016, MAT.trim, 0.73],
+      [[s * 0.26, -0.19, -0.14], 0.03, 0.022, MAT.trim, 0.74],
+      [[s * 0.26, -0.19, 0.16], 0.03, 0.022, MAT.trim, 0.76],
+      ...(includeToe
+        ? ([
+            [[s * 0.26, -0.16, 0.24], 0.026, 0.018, MAT.accent, 0.88],
+            [[s * 0.26, -0.125, 0.3], 0, 0, MAT.accent, 0.9],
+          ] as const)
+        : ([[[s * 0.26, -0.185, 0.23], 0, 0, MAT.trim, 0.74]] as const)),
+    ];
+    b.addLoftedPath(strutSides, blade);
   }
-  b.endLod(start);
+  b.endLod(72);
 }
 
-function appendGimbalLod(b: Sk4MeshBuilder, sides: number): void {
-  const start = b.beginLod();
-  b.addLoftedPrism(
-    0,
-    -0.1,
-    0.02,
-    0.05,
-    0.09,
-    0.09,
-    0.11,
-    0.11,
-    sides,
-    MAT.metal,
-    MAT.secondary,
-    MAT.trim,
-    0.82,
-  );
-  b.addLoftedPrism(
-    0,
-    -0.22,
-    -0.1,
-    0.06,
-    0.032,
-    0.032,
-    0.078,
-    0.078,
-    sides,
-    MAT.accent,
-    MAT.metal,
-    MAT.accent,
-    0.95,
-  );
-  b.endLod(start);
+function appendGimbalLod(b: Sk4MeshBuilder, sides: number, nozzleSteps: number): void {
+  b.beginLod();
+  const nozzle = bez(0, -0.225, 0.048, -0.195, 0.068, -0.14, 0.078, -0.1, nozzleSteps, true);
+  const collar = bez(0.088, -0.1, 0.098, -0.065, 0.106, -0.02, 0.112, 0.02, nozzleSteps);
+  b.addLathe(0, 0.055, 1.0, sides, false, [
+    ...nozzle.map((s): RingSpec => [s.r, s.z, MAT.accent, 0.95, s.hardBreak]),
+    ...collar.map((s): RingSpec => [s.r, s.z, MAT.metal, 0.82]),
+  ]);
+  b.endLod(64);
 }
 
 let cachedModels: readonly DecodedModel[] | null = null;
@@ -499,19 +542,19 @@ export function buildSk4DroneModels(): readonly DecodedModel[] {
   if (cachedModels) return cachedModels;
 
   const chassis = new Sk4MeshBuilder();
-  appendChassisLod(chassis, 10, 10); // LOD0 (~280 tris)
-  appendChassisLod(chassis, 8, 6); // LOD1 (~180 tris)
-  appendChassisLod(chassis, 6, 4); // LOD2 (~120 tris)
+  appendChassisLod(chassis, 14, 12, 4);
+  appendChassisLod(chassis, 10, 8, 3);
+  appendChassisLod(chassis, 8, 5, 2);
 
   const skids = new Sk4MeshBuilder();
-  appendSkidsLod(skids, 8);
-  appendSkidsLod(skids, 6);
-  appendSkidsLod(skids, 4);
+  appendSkidsLod(skids, 8, true);
+  appendSkidsLod(skids, 7, true);
+  appendSkidsLod(skids, 6, false);
 
   const gimbal = new Sk4MeshBuilder();
-  appendGimbalLod(gimbal, 8);
-  appendGimbalLod(gimbal, 6);
-  appendGimbalLod(gimbal, 5);
+  appendGimbalLod(gimbal, 12, 4);
+  appendGimbalLod(gimbal, 8, 3);
+  appendGimbalLod(gimbal, 6, 2);
 
   cachedModels = [chassis.build(), skids.build(), gimbal.build()];
   return cachedModels;
