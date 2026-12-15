@@ -33,11 +33,7 @@ import {
 import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
-import {
-  ensureGeneratorForSpec,
-  needsWorldGeneratorLoad,
-  type VolumeBrushOp,
-} from '@arcward/worldgen';
+import { ensureGeneratorForSpec, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import {
   type ClockMode,
   clockMode,
@@ -105,10 +101,7 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import type { DigEditAuthorOptions } from './digging/edit-log.ts';
-import { diggingEnabled, getDiggingState, setWorldDigging } from './digging/state.ts';
-import { applyDigOp, undoWorldDig } from './digging/system.ts';
-import { DiggingWorkerRelay } from './digging/worker-relay.ts';
+import { createLazyDiggingPortHost } from './digging/worker-port-lazy.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -211,29 +204,20 @@ export {
   type TrustedSidekickSession,
 };
 
-const MAX_DIG_SIM_PENDING = 512;
-const MAX_DIG_SIM_RESTORE_OPS = 2_048;
-
 export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}): SimWorkerHandle {
   const channel = new Channel<MainToSim, SimToMain>(createChannelPortSkippingSideband(scope), {
     types: IN_TYPES,
   });
   let run: Running | null = null;
   let disposed = false;
-  let diggingPort: MessagePort | null = null;
-  let activeDigRingKey: string | null = null;
-  let digRelay: DiggingWorkerRelay | null = null;
-
-  function relayDigging(world: World, main?: DiggingSimPortPayload): void {
-    if (!diggingPort || !activeDigRingKey || !world.flags.has(SIDEKICK_FLAG_NAME)) return;
-    digRelay ??= new DiggingWorkerRelay();
-    digRelay.sync(world, diggingPort, activeDigRingKey, main);
-  }
+  const digHost = createLazyDiggingPortHost(
+    () => run?.world ?? null,
+    () => disposed,
+  );
   let pendingFovRad: number | null = null;
   let pendingSidekickSession: TrustedSidekickSession | null = normalizeTrustedSidekickSession(
     opts.sidekickSession,
   );
-  const pendingDigMessages: DiggingSimPortPayload[] = [];
   const inputState: InputState = emptyInputState();
   const scratchInput: InputState = emptyInputState();
   const viewState: ViewState = emptyViewState();
@@ -249,123 +233,14 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   };
 
-  function applyDigOpToLiveWorld(
-    world: World,
-    op: VolumeBrushOp,
-    author?: DigEditAuthorOptions,
-  ): void {
-    if (!world.ring || !isFullRingSpec(world.ring)) return;
-    const centre = op?.centre;
-    if (
-      !centre ||
-      typeof centre !== 'object' ||
-      !Number.isFinite(centre.ts0) ||
-      !Number.isFinite(centre.s) ||
-      !Number.isFinite(centre.u) ||
-      !Number.isFinite(centre.h)
-    ) {
-      return;
-    }
-    if (!diggingEnabled(world)) {
-      setWorldDigging(world, true);
-    }
-    // Restored or already validated strokes need not be near the live camera.
-    applyDigOp(world, op, { ...author, ignoreCadence: true, reachOrigin: centre });
-  }
-
-  function handleDigSimPayload(msg: DiggingSimPortPayload): void {
-    if (disposed) return;
-    if (!run?.world.ring || !isFullRingSpec(run.world.ring)) {
-      if (pendingDigMessages.length >= MAX_DIG_SIM_PENDING) {
-        pendingDigMessages.shift();
-      }
-      pendingDigMessages.push(msg);
-      return;
-    }
-    if (
-      msg.ringKey !== undefined &&
-      activeDigRingKey !== null &&
-      msg.ringKey !== activeDigRingKey
-    ) {
-      return;
-    }
-    const { world } = run;
-    switch (msg.type) {
-      case 'applyOp':
-        applyDigOpToLiveWorld(world, msg.op);
-        break;
-      case 'undo':
-        if (diggingEnabled(world)) {
-          undoWorldDig(world);
-        }
-        break;
-      case 'clear':
-        setWorldDigging(world, false);
-        setWorldDigging(world, true);
-        break;
-      case 'restore': {
-        // Disk IO may finish after a task has started. Replay live edits last,
-        // retaining attribution only from this worker, never from the port.
-        const rt = getDiggingState(world);
-        const live = msg.prepend && rt.ring === world.ring ? rt.log.entries : [];
-        setWorldDigging(world, false);
-        setWorldDigging(world, true);
-        const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);
-        for (let i = 0; i < limit; i++) {
-          const op = msg.ops[i];
-          if (op) applyDigOpToLiveWorld(world, op);
-        }
-        for (const entry of live) applyDigOpToLiveWorld(world, entry.op, entry);
-        break;
-      }
-    }
-    relayDigging(world, msg);
-  }
-
   const onDiggingPortMessage = (ev: MessageEvent): void => {
     const clean = sanitizeDigSimPayload(ev?.data);
-    if (clean) handleDigSimPayload(clean);
-  };
-
-  const closeDiggingPort = (): void => {
-    if (!diggingPort) return;
-    const prev = diggingPort;
-    diggingPort = null;
-    try {
-      prev.removeEventListener('message', onDiggingPortMessage);
-    } catch {
-      // Ignore stale listener removal errors.
-    }
-    try {
-      prev.close();
-    } catch {
-      // Ignore already-closed ports.
-    }
-  };
-
-  const bindDiggingPort = (port: MessagePort): void => {
-    if (disposed) {
-      try {
-        port.close();
-      } catch {
-        // Ignore already-closed ports.
-      }
-      return;
-    }
-    if (diggingPort === port) return;
-    closeDiggingPort();
-    diggingPort = port;
-    try {
-      port.addEventListener('message', onDiggingPortMessage);
-      port.start?.();
-    } catch {
-      // Isolate stubbed or closed port errors.
-    }
+    if (clean) digHost.handlePayload(clean);
   };
 
   const onDiggingPortHandoff = (ev: MessageEvent): void => {
     if (disposed || !isDiggingSimPortMessage(ev?.data)) return;
-    bindDiggingPort(ev.data.port);
+    digHost.bindPort(ev.data.port, onDiggingPortMessage);
   };
 
   const onCameraFovMessage = (ev: MessageEvent): void => {
@@ -595,7 +470,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   }
 
   function flushOutbox(world: World): void {
-    relayDigging(world);
+    digHost.relayIfNeeded(world, SIDEKICK_FLAG_NAME);
     for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
     world.outbox.length = 0;
   }
@@ -888,12 +763,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       }
     }
     const nextDigKey = isFullRingSpec(targetRing) ? safeRingKeyForDig(targetRing) : null;
-    if (nextDigKey !== activeDigRingKey) digRelay = null;
-    activeDigRingKey = nextDigKey;
     targetRun.sidekickBridge?.onRingChanged(targetRun.world);
-    if (pendingDigMessages.length > 0 && isFullRingSpec(targetRing)) {
-      for (const item of pendingDigMessages.splice(0)) if (item) handleDigSimPayload(item);
-    }
+    digHost.onRingChanged(targetRing, nextDigKey);
     resetReplayAnchor(targetRun);
 
     if (deferGround) {
@@ -1163,8 +1034,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     stop() {
       disposed = true;
       pendingSidekickSession = null;
-      pendingDigMessages.length = 0;
-      closeDiggingPort();
+      digHost.dispose(onDiggingPortMessage);
       try {
         const removable = scope as WorkerScope & {
           removeEventListener?: (type: string, listener: EventListener) => void;
