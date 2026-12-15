@@ -47,6 +47,7 @@ export interface LazySystemEntry {
  */
 export const LAZY_SYSTEM_METADATA: Readonly<Record<string, SystemMeta>> = {
   artifacts: { flag: 'physical-artifacts' },
+  atlas: { flag: 'sim-atlas' },
   building: { flag: 'building' },
   cairns: { flag: 'signal-cairns' },
   'echo-stones': { flag: 'echo-stones' },
@@ -87,13 +88,12 @@ function loadDefaultLazySystemsBundle(): Promise<typeof import('./default-lazy-s
   return defaultLazySystemsPromise;
 }
 
-// Negative globs exclude the 8 statically imported core systems and the 5 bundled default-on
+// Negative globs exclude the 7 statically imported core systems and the 5 bundled default-on
 // lazy systems so Vite emits zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings and zero facade chunks
 // while still auto-discovering any opt-in or future system folder.
 const OPT_IN_SYSTEM_LOADERS: Readonly<Record<string, () => Promise<SystemModule>>> =
   import.meta.glob<SystemModule>([
     '../*/system.ts',
-    '!../atlas/system.ts',
     '!../clock/system.ts',
     '!../craft/system.ts',
     '!../digging/system.ts',

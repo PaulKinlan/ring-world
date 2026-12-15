@@ -1,5 +1,5 @@
 // Deterministic world snapshot export/import for survival camps (`48-keep-your-world`, #5962).
-import { ringKeyForSpec } from '../atlas/state.ts';
+import { ringKeyForSpec } from '../atlas/ring-key.ts';
 import type { World } from '../core/types.ts';
 import { setSurvivalShelterPos } from '../survival/public.ts';
 import {

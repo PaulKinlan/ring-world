@@ -18,9 +18,9 @@ import {
 import { obs } from '@arcward/obs';
 import { TICK_HZ } from '../core/sim.ts';
 import { isAtlasPosOnOptionBWindow } from './option-b.ts';
+import { SIM_ATLAS_FLAG } from './survey-hook.ts';
 
-/** Feature flag enabling the sim atlas system (`?flags=sim-atlas`). */
-export const SIM_ATLAS_FLAG = 'sim-atlas';
+export { SIM_ATLAS_FLAG };
 /** Maximum active waypoints retained per ring; adding past this drops the oldest. */
 export const MAX_WAYPOINTS = 16;
 /** Minimum deterministic tick gap between dirty `atlas` sync snapshots (1 s at 60 Hz). */
