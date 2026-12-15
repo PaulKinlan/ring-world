@@ -380,6 +380,9 @@ describe('bench visual unit helpers', () => {
     expect(resolveVisualConcurrency('software', 4, Number.NaN)).toBe(2);
     expect(resolveVisualConcurrency('hardware', 4)).toBe(1);
     expect(resolveVisualConcurrency('hardware', 4, 2)).toBe(2);
+    expect(resolveVisualConcurrency('software', 4, undefined, false)).toBe(1);
+    expect(resolveVisualConcurrency('software', 4, undefined, true)).toBe(2);
+    expect(resolveVisualConcurrency('software', 4, 2, false)).toBe(2);
 
     expect(resolveVisualSettleMs('software', undefined, true)).toBe(200);
     expect(resolveVisualSettleMs('software', undefined, false)).toBe(1200);
