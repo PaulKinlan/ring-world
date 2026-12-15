@@ -42,9 +42,14 @@ const flag: FeatureFlag = {
         return mod;
       },
       ({ attachFirstLight }) => {
-        removeInputListeners();
-        if (stopped) return;
-        controller = attachFirstLight(app, userActed ? { skipArrivalFraming: true } : undefined);
+        if (stopped) {
+          removeInputListeners();
+          return;
+        }
+        controller = attachFirstLight(app, {
+          skipArrivalFraming: userActed,
+          shouldSkipArrivalFraming: () => userActed,
+        });
       },
       {
         isStopped: () => stopped,
