@@ -1,6 +1,6 @@
 // Sculpted procedural 3D hero landmark meshes shared by HeroLandmarksPass (`?flags=hero-landmarks`):
 //   0 = Builder Obelisk Monolith (~34 m stepped chamfered plinth + fluted beveled shaft + floating crown)
-//   1 = Arcward Transit Portal Arch (~28 m span x 30 m tall chamfered twin piers + smooth 24-seg arch)
+//   1 = Arcward Transit Portal Arch (~28 m span x 30 m tall chamfered twin piers + smooth 48-seg arch)
 //   2 = Trailhead Waypoint Beacon Spire (~37 m tall beveled plinth + curved tower + gallery + lantern dome)
 //
 // Coordinates are Z-up metres centered at (0, 0, 0) with bases embedded -2.0 m below ground so
@@ -103,7 +103,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
 
   // Recessed glowing Builder glyph band + turned alloy trim collars.
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
       {
         r0: 2.6,
@@ -114,7 +114,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
         z2: 16.25,
         r3: 2.65,
         z3: 16.4,
-        steps: 2,
+        steps: 4,
       },
     ]),
     tagA: 0.65,
@@ -123,7 +123,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
     capTop: true,
   });
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: [
       { r: 2.38, z: 16.4 },
       { r: 2.32, z: 17.1 },
@@ -135,7 +135,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
     capTop: true,
   });
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
       {
         r0: 2.68,
@@ -146,7 +146,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
         z2: 18.45,
         r3: 2.45,
         z3: 18.6,
-        steps: 2,
+        steps: 4,
       },
     ]),
     tagA: 0.65,
@@ -174,7 +174,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
 
   // Curved alloy crown collar & floating luminous teardrop crystal pinnacle.
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
       {
         r0: 1.48,
@@ -185,7 +185,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
         z2: 30.15,
         r3: 1.52,
         z3: 30.4,
-        steps: 2,
+        steps: 4,
       },
     ]),
     tagA: 0.72,
@@ -194,7 +194,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
     capTop: true,
   });
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
       {
         r0: 0.0,
@@ -205,9 +205,9 @@ function buildMonolith(verts: number[], inds: number[]): void {
         z2: 30.85,
         r3: 0.95,
         z3: 31.25,
-        steps: 2,
+        steps: 4,
       },
-      { r0: 0.95, z0: 31.25, r1: 0.92, z1: 32.0, r2: 0.42, z2: 32.85, r3: 0.0, z3: 33.4, steps: 3 },
+      { r0: 0.95, z0: 31.25, r1: 0.92, z1: 32.0, r2: 0.42, z2: 32.85, r3: 0.0, z3: 33.4, steps: 5 },
     ]),
     tagA: 0.92,
     tagB: 1.0,
@@ -218,7 +218,7 @@ function buildMonolith(verts: number[], inds: number[]): void {
   mb.flush(verts, inds, 48);
 }
 
-/** Sweeps an 8-point chamfered-bevel portal arch ring smoothly across 24 curved segments. */
+/** Sweeps an 8-point chamfered-bevel portal arch ring smoothly across 48 curved segments. */
 function buildPortalArchAperture(mb: SmoothMeshBuilder): void {
   const ringZ = 16.5;
   const rOuter = 12.0;
@@ -226,7 +226,7 @@ function buildPortalArchAperture(mb: SmoothMeshBuilder): void {
   const halfDepth = 2.1;
   const chamferR = 0.46;
   const chamferX = 0.42;
-  const segs = 24;
+  const segs = 48;
   const aStart = -Math.PI * 0.14;
   const aEnd = Math.PI * 1.14;
 
@@ -324,7 +324,7 @@ function buildPortalArchAperture(mb: SmoothMeshBuilder): void {
   if (lastRing) capRing(lastRing, 1, aEnd);
 }
 
-/** Archetype 1: Arcward Transit Portal Arch (twin beveled piers + smooth 24-seg chamfered ring). */
+/** Archetype 1: Arcward Transit Portal Arch (twin beveled piers + smooth 48-seg chamfered ring). */
 function buildPortalArch(verts: number[], inds: number[]): void {
   const mb = new SmoothMeshBuilder();
 
@@ -374,11 +374,11 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
     tagB: 0.0,
   });
 
-  // Smooth 16-segment Bezier concave central stone core tower.
+  // Smooth 36-segment Bezier concave central stone core tower.
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
-      { r0: 3.35, z0: 2.8, r1: 2.75, z1: 6.2, r2: 2.28, z2: 11.2, r3: 2.1, z3: 15.0, steps: 4 },
+      { r0: 3.35, z0: 2.8, r1: 2.75, z1: 6.2, r2: 2.28, z2: 11.2, r3: 2.1, z3: 15.0, steps: 7 },
     ]),
     tagA: 0.0,
     tagB: 0.0,
@@ -407,9 +407,9 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
     });
   }
 
-  // Smooth 16-segment turned alloy observation gallery deck.
+  // Smooth 36-segment turned alloy observation gallery deck.
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
       {
         r0: 2.35,
@@ -420,7 +420,7 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
         z2: 15.6,
         r3: 4.8,
         z3: 16.5,
-        steps: 2,
+        steps: 4,
         creaseEnd: true,
       },
       {
@@ -432,7 +432,7 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
         z2: 17.45,
         r3: 2.95,
         z3: 17.65,
-        steps: 2,
+        steps: 4,
       },
     ]),
     tagA: 0.7,
@@ -441,11 +441,11 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
     capTop: true,
   });
 
-  // Smooth 16-segment curved tapered alloy mast & cross-ring collar.
+  // Smooth 36-segment curved tapered alloy mast & cross-ring collar.
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
-      { r0: 1.18, z0: 17.6, r1: 0.88, z1: 21.8, r2: 0.58, z2: 27.6, r3: 0.44, z3: 32.5, steps: 3 },
+      { r0: 1.18, z0: 17.6, r1: 0.88, z1: 21.8, r2: 0.58, z2: 27.6, r3: 0.44, z3: 32.5, steps: 6 },
     ]),
     tagA: 0.75,
     tagB: 0.0,
@@ -453,7 +453,7 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
     capTop: true,
   });
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
       {
         r0: 1.35,
@@ -464,7 +464,7 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
         z2: 30.7,
         r3: 1.3,
         z3: 30.85,
-        steps: 2,
+        steps: 4,
       },
     ]),
     tagA: 0.72,
@@ -473,12 +473,12 @@ function buildBeaconSpire(verts: number[], inds: number[]): void {
     capTop: true,
   });
 
-  // Curved 16-segment luminous twilight beacon lantern dome (32.5..36.8 m).
+  // Curved 36-segment luminous twilight beacon lantern dome (32.5..36.8 m).
   addLatheSurface(mb, {
-    sides: 16,
+    sides: 36,
     stations: sampleBezierProfile([
-      { r0: 0.52, z0: 32.5, r1: 1.28, z1: 33.1, r2: 1.56, z2: 33.9, r3: 1.48, z3: 34.6, steps: 2 },
-      { r0: 1.48, z0: 34.6, r1: 1.35, z1: 35.45, r2: 0.65, z2: 36.4, r3: 0.0, z3: 36.8, steps: 3 },
+      { r0: 0.52, z0: 32.5, r1: 1.28, z1: 33.1, r2: 1.56, z2: 33.9, r3: 1.48, z3: 34.6, steps: 4 },
+      { r0: 1.48, z0: 34.6, r1: 1.35, z1: 35.45, r2: 0.65, z2: 36.4, r3: 0.0, z3: 36.8, steps: 5 },
     ]),
     tagA: 0.92,
     tagB: 1.0,

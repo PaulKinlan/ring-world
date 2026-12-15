@@ -1,8 +1,8 @@
 // M4 Physical Artifacts WGSL vertex & fragment body (bottles, wind chimes & Builders' relics,
 // ?flags=physical-artifacts, order 252, Refs #194).
-// Dual shader-f16 (af_f / af_v3) + f32 fallback: world/cylinder/clip/normal/shadow/AO math
-// stays strictly f32; fragment Blinn-Phong alloy catchlights, star-tinted bevel glints,
-// patina weathering, and hue-preserving HDR cap (2.4) use af_f / af_v3.
+// Dual shader-f16 (af_f / af_v3) + f32 fallback: world/cylinder/clip/normal/shadow/AO/GGX denom
+// math stays strictly f32; fragment Schlick Fresnel, sky-horizon IBL, patina weathering,
+// and hue-preserving HDR cap (2.4) use af_f / af_v3.
 // Zero pow(), zero derivatives, zero fragment discard (preserves Apple TBDR early-Z),
 // strictly ordered smoothstep(lo < hi), exact 0-byte reducedMotion freeze.
 
@@ -173,8 +173,9 @@ fn fsArtifact(in: ArtifactVertOut) -> @location(0) vec4<f32> {
   let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
 
   let ndotl = max(dot(N, L), 0.0);
-  let ndotv = max(dot(N, V), 0.0);
+  let ndotv = max(dot(N, V), 0.001);
   let ndoth = max(dot(N, H), 0.0);
+  let vdoth = max(dot(V, H), 0.0);
 
   // Shadow + ambient occlusion sampled strictly in f32.
   let shadow = select(1.0, shadowAt(in.worldRel, N), ndotl > 0.0 && sunVis > 1e-5);
@@ -186,6 +187,7 @@ fn fsArtifact(in: ArtifactVertOut) -> @location(0) vec4<f32> {
     let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
+  let aoClamped = clamp(ao, 0.0, 1.5);
 
   let partTag = in.meta0.x;
   let baseRough = clamp(in.meta0.y, 0.08, 0.85);
@@ -216,43 +218,60 @@ fn fsArtifact(in: ArtifactVertOut) -> @location(0) vec4<f32> {
   let starCol = af_v3(safeStar);
   let glowCol = af_v3(safeGlow);
 
-  // Power-free multi-lobe Blinn-Phong metallic catchlights (zero pow()).
-  let h1 = af_f(ndoth);
-  let h2 = h1 * h1;
-  let h4 = h2 * h2;
-  let h8 = h4 * h4;
-  let h16 = h8 * h8;
-  let h32 = h16 * h16;
-  let specSharp = af_f(1.0) - rough;
-  let broadLobe = mix(h4, h8, specSharp);
-  let tightLobe = mix(h16, h32, specSharp);
-  let specLobe = mix(broadLobe, tightLobe, specSharp);
+  // Cook-Torrance GGX microfacet specular + Smith visibility (f32 division avoids f16 denom^2 underflow).
+  let roughF = f32(rough);
+  let a = max(roughF * roughF, 0.015);
+  let a2 = a * a;
+  let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+  let kG = clamp(roughF * 0.45 + 0.08, 0.08, 0.50);
+  let visDenom = max((ndotl * (1.0 - kG) + kG) * (ndotv * (1.0 - kG) + kG), 0.06);
+  let ggxScalar = min((a2 * 0.318309886) / (denom * denom * 4.0 * visDenom), 12.0);
 
-  // Grazing star-tinted bevel rim (power-free cubic Fresnel).
-  let f1 = af_f(1.0 - ndotv);
-  let fresnel = f1 * f1 * f1;
+  // Power-free 5th-power Schlick Fresnel for direct specular (V.H) and grazing env IBL (N.V).
+  let omvh = af_f(clamp(1.0 - vdoth, 0.0, 1.0));
+  let omvh2 = omvh * omvh;
+  let fresnelSpec = omvh2 * omvh2 * omvh;
+  let omv = af_f(clamp(1.0 - ndotv, 0.0, 1.0));
+  let omv2 = omv * omv;
+  let fresnelView = omv2 * omv2 * omv;
   let f0 = mix(af_v3(af_f(0.05)), albedo, metalFactor);
-  let specColor = mix(f0, starCol, fresnel * af_f(0.65));
+  let specFresnel = f0 + (af_v3(af_f(1.0)) - f0) * fresnelSpec;
+  let envFresnel = f0 + (af_v3(af_f(1.0)) - f0) * fresnelView;
 
-  // Diffuse + sky bounce + direct starlit metallic catchlight.
+  // Analytical sky-horizon & ground-bounce IBL via reflect(-V, N), matching terrain & hero-landmarks.
+  let reflZ = reflect(-V, N).z;
+  let rUp = af_f(clamp(reflZ, 0.0, 1.0));
+  let omr = af_f(1.0) - rUp;
+  let skyZenith = af_v3(af_f(0.10), af_f(0.17), af_f(0.30));
+  let skyHorizon = af_v3(af_f(0.36), af_f(0.48), af_f(0.66));
+  let skyEnvDay = starCol * mix(skyZenith, skyHorizon, omr * omr) * af_f(0.22 + 0.78 * sunVis);
+  let skyEnvCol = mix(
+    af_v3(af_f(0.018), af_f(0.026), af_f(0.042)),
+    skyEnvDay,
+    af_f(smoothstep(0.0, 0.15, sunVis)),
+  );
+  let groundBounce = af_v3(af_f(0.055), af_f(0.050), af_f(0.042)) * af_f(0.28 + 0.72 * sunVis);
+  let envReflect = mix(groundBounce, skyEnvCol, af_f(smoothstep(-0.22, 0.18, reflZ)));
+  let hemi = mix(groundBounce, skyEnvCol * af_f(0.75), af_f(0.5 + 0.5 * N.z));
+
+  // Direct sunlight diffuse + GGX specular + sky-horizon reflected sheen + resonant bevel & core glow.
   let directLight = af_f(ndotl * shadow * sunVis);
-  let skyAmbient = af_v3(af_f(0.14), af_f(0.18), af_f(0.24)) * af_f(ao) * starCol;
   let diffTerm =
-    albedo * (af_f(1.0) - metalFactor * af_f(0.75)) * (skyAmbient + starCol * directLight * af_f(1.15));
+    albedo * (af_f(1.0) - metalFactor * af_f(0.82)) * (hemi * af_f(aoClamped) + starCol * directLight * af_f(1.35));
   let specTerm =
-    specColor *
+    specFresnel *
     starCol *
-    specLobe *
-    af_f((0.35 + 1.45 * f32(metalFactor)) * (0.25 + 0.75 * shadow * sunVis));
+    af_f(ggxScalar * ndotl * shadow * sunVis * (0.85 + 0.65 * f32(metalFactor)));
+  let envSpecTerm =
+    envReflect * envFresnel * (af_f(1.0) - rough * af_f(0.62)) * af_f(mix(0.45, 1.0, min(aoClamped, 1.0)));
 
-  // Star-tinted resonant bevel glint along chamfered collars & chime rods.
-  let bevelRim = fresnel * af_f(0.45 + 0.55 * isCollar + 0.35 * isTube);
+  let bevelRim = fresnelView * af_f(0.20 + 0.45 * isCollar + 0.30 * isTube);
   let resonantShimmer = af_f((0.18 + 0.45 * resonance) * (0.65 + 0.35 * pulseWave));
-  let bevelGlint = mix(starCol, glowCol, af_f(0.55)) * bevelRim * af_f(0.75 + 0.45 * resonance);
+  let bevelGlint = mix(starCol, glowCol, af_f(0.65)) * bevelRim * af_f(0.45 + 0.45 * resonance);
   let coreEmit = glowCol * af_f(isCollar * 0.42 + isTube * 0.28) * resonantShimmer;
 
   let lit = clampArtifactHdr(
-    vec3<f32>(diffTerm) + vec3<f32>(specTerm) + vec3<f32>(bevelGlint) + vec3<f32>(coreEmit),
+    vec3<f32>(diffTerm) + vec3<f32>(specTerm) + vec3<f32>(envSpecTerm) + vec3<f32>(bevelGlint) + vec3<f32>(coreEmit),
   );
   return vec4<f32>(lit, distFade);
 }
