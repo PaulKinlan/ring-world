@@ -17,11 +17,17 @@ After `PR #6619` (`96eb60a4f`) decoupled `app.started` from `boot.start-view` vi
   - Prefer grounded `app.readLiveView()` over `app.readCurrentView()` when choosing arrival pose.
   - When `readLiveView()` returns `null` (`sim` has not yet grounded the player), never emit a premature `h = 0` `teleport`; instead defer one-shot arrival framing to the first grounded `sim` `'view'` message (cancelled cleanly on dismiss, stop, ring swap, user input, or movement).
   - Add `shouldSkipArrivalFraming?: () => boolean` and re-check both live user input and horizontal movement (`> 0.05 m`) right before emitting `teleport`.
-- **`apps/web/src/flags/first-light.ts`**: attach passive `{ once: true }` `keydown`/`pointerdown` listeners whenever `window` is present, pass live `shouldSkipArrivalFraming: () => userActed` to `attachFirstLight`, and clean up on `stop()`.
+- **`apps/web/src/flags/first-light.ts`**: keep passive `{ once: true }` `keydown`/`pointerdown` listeners live across deferred framing when `app.ringReady && win` is present, pass live `shouldSkipArrivalFraming: () => userActed` to `attachFirstLight`, and clean up on `stop()`.
 - **`apps/web/src/skeleton/walk-mechanics.browser.test.ts`**: opt out of `no-first-light` alongside `no-app-sector-link-landing,no-expedition-journal` and `await active.app.ringReady` before polling live views.
-- **`apps/web/src/first-light/first-light.test.ts`** & **`apps/web/src/flags/first-light.test.ts`**: add unit tests covering ungrounded `readLiveView() === null` deferral to grounded `sim` `'view'`, cancellation on late `keydown` before grounded view, and horizontal-movement abort during target selection.
+- **`apps/web/src/first-light/first-light.test.ts`**, **`apps/web/src/flags/first-light.test.ts`**, & **`apps/web/src/integration/start-view-decouple.test.ts`**: add/update unit tests covering ungrounded `readLiveView() === null` deferral to grounded `sim` `'view'`, cancellation on late `keydown` before grounded view, and horizontal-movement abort during target selection.
 
 ## Verification
 
-- Stage 1 off-GPU (`--browser=none`, `0` Chromium): pending.
-- Stage 2 browser (`pnpm check --strict` default `maxWorkersCap: 1` incl. `walk-mechanics.browser.test.ts` & `first-light.browser.test.ts`): pending exclusive `[chromium-slot]`.
+- **Stage 1 off-GPU (`61217c5cb`, `0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on 61217c5cb in 32 s` (`repo checks` `24/24` in `3.9 s`, `@arcward/web:test:node` `473/473` files / `2,887/2,887` tests, `bundle-budget: passed`).
+- **Stage 2 full browser (`2d2033b61`, merged onto `origin/main@985112e5c`, default `maxWorkersCap: 1`, `0` reruns):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` -> **`pnpm check passed on 2d2033b61 in 124 s`**:
+    - `repo checks` (`24/24`, `layers..ratchets`): passed in `4.6 s`
+    - `typecheck, lint, Node tests, and build (affected)`: `4/4` in `25.6 s` (`@arcward/web:test:node` `473/473` files / `2,887/2,887` tests, `[worklet-dist] jsAssets=670 preloads=8 bootClosure=71 renderClosureGz=128338 defaultPassesClosureGz=346161`)
+    - `bundle-budget ratchet (post-build)`: `passed`
+    - `@arcward/collector` + `@arcward/web:test:browser` (`0` cached, `0` reruns): `3/3` in `93.2 s` (`chromium-isolated` `144/144` files / `504/504` tests incl. `src/skeleton/walk-mechanics.browser.test.ts` `1/1` in `5187 ms` and `src/first-light/first-light.browser.test.ts` `2/2` in `12 ms`; `chromium` `22 passed | 1 skipped (23)` files / `75 passed | 2 skipped (77)` tests).
+  - **`Workers Builds: arcward`**: `completed / success` on `2d2033b61`.
