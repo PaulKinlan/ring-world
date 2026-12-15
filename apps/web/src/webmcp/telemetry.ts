@@ -315,17 +315,17 @@ export function buildWebMcpEnvironmentTelemetry(
   const pos: RingPos = live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
   const timeS = typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS) ? cur.timeS : 0;
 
-  const rawDayFraction = tAt(spec, pos, timeS);
-  const dayFraction = floorMod(Number.isFinite(rawDayFraction) ? rawDayFraction : 0.5, 1);
-  const daylight = 0.5 - 0.5 * Math.cos(2 * Math.PI * dayFraction);
-  const phase = solarPhaseFromDayFraction(dayFraction);
-
   const rawFlags = Array.isArray(app.flags)
     ? app.flags
     : Array.isArray(app.address?.flags)
       ? app.address.flags
       : [];
   const activeFlags = rawFlags.filter((f): f is string => typeof f === 'string' && f.length > 0);
+
+  const rawDayFraction = tAt(spec, pos, timeS, rawFlags);
+  const dayFraction = floorMod(Number.isFinite(rawDayFraction) ? rawDayFraction : 0.5, 1);
+  const daylight = 0.5 - 0.5 * Math.cos(2 * Math.PI * dayFraction);
+  const phase = solarPhaseFromDayFraction(dayFraction);
 
   return {
     ring: app.address?.ring ?? '',
