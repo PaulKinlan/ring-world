@@ -1495,6 +1495,16 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(wgsl).toContain(
         'let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);',
       );
+      expect(wgsl).toContain('@location(3) camRelPos: vec3<f32>,');
+      expect(wgsl).toContain('@location(6) viewDirDist: vec4<f32>,');
+      expect(wgsl).toContain('fn shadeTreeCuticleSkySheen(');
+      expect(wgsl).toContain('fn shadeTreeFrondVeinGgx(');
+      expect(wgsl).toContain('fn shadeTreeCrownDetail(');
+      expect(wgsl).toContain('if (isLeaf <= 0.02 || distM >= 420.0)');
+      expect(wgsl).toContain('if (isLeaf <= 0.5 || distM >= 90.0 || sunVis <= 1e-4)');
+      expect(wgsl).toContain(
+        'shadeTreeCrownDetail(frondN, in.viewDirDist, in.shadeData.x, isLod0, frondTrans)',
+      );
     }
     for (const wgsl of [TREE_IMPOSTOR_SHADER_WGSL, TREE_IMPOSTOR_SHADER_F16_WGSL]) {
       expect(wgsl).toContain('fn octEncodeTreeImpH(n: tvec3) -> vec2<tf16>');
