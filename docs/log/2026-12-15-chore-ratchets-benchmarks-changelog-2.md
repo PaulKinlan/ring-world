@@ -35,8 +35,8 @@ Built `@arcward/web` (`pnpm --filter @arcward/web build`) on `8b5361dd9` (`2.02 
   - `packages/ringspec` & `packages/rng`: `ringKey + sectorSizeM (64x)` `188.40 µs` (down from `1,142.25 µs`), `fingerprint64 (4 KiB)` `5.58 µs`, `deriveSeed + seed32 (256)` `234.88 µs`.
   - `packages/light`: `squares 5k (cached)` `900.67 µs`, `artificial 5k (cached)` `954.88 µs`, `artificial 5k` `11.56` vs `4.25 ms` (`2.72x` `WASM_WINS`).
   - `tools/models`: `sculpt/sdf-surface-nets 64^3 (35-op)` `103.10` vs `12.23 ms` (`8.43x` `WASM_WINS`), `sculpt/taubin 12x` `2.59x` `WASM_WINS`.
-- Appended the `2026-12-15` `8b5361dd9` cold-boot timeline point (`9` points total, `note` `<= 240` chars to match `apps/web/src/benchmarks/decoders.ts`) and regenerated `docs/perf/public-benchmarks-snapshot.json` (`--commit 8b5361dd9 --generated-at 2026-12-15T14:50:00Z`):
-  - **`49,859 B` raw / `9,281 B` gz**, **`28`** verified Apple Metal-3 GPU runs preserved, **`21`** subsystems, **`16/19` (`84.2%`)** package coverage (`32` package suite files), **`149`** WASM modules (`55` SIMD, `141` zero-import, `611` initial pages = `38.19 MiB`, `0` unbounded).
+- Appended the `2026-12-15` `8b5361dd9` cold-boot timeline point (`9` points total, `note` `<= 240` chars to match `apps/web/src/benchmarks/decoders.ts`) and regenerated `docs/perf/public-benchmarks-snapshot.json` on merged `origin/main@50746f1ac` (`--commit 50746f1ac --generated-at 2026-12-15T14:55:00Z`):
+  - **`49,858 B` raw / `9,277 B` gz**, **`28`** verified Apple Metal-3 GPU runs preserved, **`21`** subsystems, **`16/19` (`84.2%`)** package coverage (`32` package suite files), **`149`** WASM modules (`55` SIMD, `141` zero-import, `611` initial pages = `38.19 MiB`, `0` unbounded).
   - Verified byte-identical via `export:public --check`, `public-export.test.ts` (`9/9`), `apps/web/dev/benchmarks.test.ts` (`4/4`), and `apps/web/src/benchmarks/benchmarks.test.ts` (`3/3`).
 
 ## 3. Player `/changelog` entry & GitHub Pages `docs/` rebuild
@@ -44,3 +44,7 @@ Built `@arcward/web` (`pnpm --filter @arcward/web build`) on `8b5361dd9` (`2.02 
 - Added `docs/changelog/2026-12-15-faster-starts-calmer-audio-and-sculpted-world.md` (plain-English player summary of today's landed performance, audio/visual restraint, mobile UI, and 3D shape improvements; zero model names, zero local paths, zero internal jargon).
 - Rebuilt static GitHub Pages output via `node tools/site/build.ts` (`5` files: `docs/index.html`, `docs/changelog/index.html`, `docs/architecture/index.html`, `docs/research/index.html`, `docs/site.css`; `74` design docs, `12` changelog entries).
 - Verified `node tools/site/build.ts --check`, `node --test tools/site/build.test.ts` (`6/6`), and `apps/web/src/changelog/changelog.test.ts` (`6/6`).
+
+## 4. Found issue filed
+
+- **#6606** (`found`, `bug`, `size-S`, unassigned): `tools/check/src/ui-hygiene.test.ts:18` and `tools/check/src/cli.test.ts:11` call `runAll(REPO_ROOT)` without `{ skipBundleBudget: true }`, which can race concurrent `@arcward/web:build` (`emptyOutDir: true`) when a PR touches both `tools/check` and `apps/web`.
