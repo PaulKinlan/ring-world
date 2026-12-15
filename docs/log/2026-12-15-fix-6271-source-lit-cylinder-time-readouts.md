@@ -21,5 +21,5 @@ After `#6270` threaded the resolved `cylinder-light-sources` flag through `app.t
   - `pip-hud/pip-hud.test.ts` & `webmcp/webmcp.test.ts`: verifies `samplePipTelemetry` (`12:00 LT`) and `buildWebMcpEnvironmentTelemetry` (`solar.dayFraction = 0.5`).
 
 ## Verification
-- Targeted Node tests, `biome check`, `wc -l` god-file caps, and `pnpm --filter @arcward/web typecheck` passed after merging `origin/main@b06aaab82`.
-- Stage 1 (`--browser=none`, `0` Chromium) and Stage 2 strict `pnpm check --strict` receipts recorded on the pull request comments.
+- **Stage 1 (`545b9d5db`, `--browser=none`, `0` Chromium):** Targeted Node tests (`12/12` files, `112/112` tests), `biome check`, `wc -l` god-file caps, and `pnpm check --strict --browser=none` passed in `31 s` (`repo checks` `4.5 s`, `@arcward/web` `457/457` / `2756/2756`, `bundle-budget` passed).
+- **Stage 2 (after merging `origin/main@865022180`):** Exact-head `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict` receipt recorded in PR `#6365` comments.
