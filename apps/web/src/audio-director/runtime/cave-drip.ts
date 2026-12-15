@@ -5,7 +5,7 @@ import {
   formatAudioDirectorCaveDripStatus,
 } from '../model/cave-drip.ts';
 import { buildCaveDripSample } from '../types.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createCaveDripEngine({
   app,
@@ -44,6 +44,10 @@ export function createCaveDripEngine({
   const isCaveDripSampleActive = (sample: CaveDripSample): boolean =>
     sample.enclosure > 0 && sample.airDensity > 0 && !sample.inOptionBWindow;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncCaveDripParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -56,6 +60,7 @@ export function createCaveDripEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isCaveDripSampleActive(sample));
   };
 
   const ensureCaveDripStarted = (): void => {
@@ -88,6 +93,7 @@ export function createCaveDripEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('caveDrip');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -105,15 +111,6 @@ export function createCaveDripEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorCaveDripStatus(
       state.active && !inputs.disposed,

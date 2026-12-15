@@ -10,7 +10,7 @@ import {
   buildObsidianSteppeSample,
   formatAudioDirectorObsidianSteppeStatus,
 } from '../model/obsidian-steppe.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createObsidianSteppeEngine({
   app,
@@ -57,6 +57,10 @@ export function createObsidianSteppeEngine({
     !sample.wrecked &&
     !sample.inOptionBWindow;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncObsidianSteppeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -92,6 +96,7 @@ export function createObsidianSteppeEngine({
         }
       }
     }
+    idleStop.syncActive(isObsidianSteppeSampleActive(sample));
   };
 
   const ensureObsidianSteppeStarted = (): void => {
@@ -125,6 +130,7 @@ export function createObsidianSteppeEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('obsidianSteppe');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -142,15 +148,6 @@ export function createObsidianSteppeEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorObsidianSteppeStatus(
       state.active && !inputs.disposed,

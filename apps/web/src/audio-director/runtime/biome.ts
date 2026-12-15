@@ -10,7 +10,7 @@ import {
   formatAudioDirectorBiomeStatus,
 } from '../model/biome.ts';
 import { WIND_INTENSITY_FULL_MPS } from '../types.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createBiomeEngine({
   app,
@@ -51,14 +51,25 @@ export function createBiomeEngine({
     });
   };
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
+  const isBiomeSampleActive = (sample: BiomeAmbienceSample): boolean => sample.airDensity > 0.01;
+
   const syncBiomeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (inputs.disposed || !state.handle) return;
+    if (inputs.disposed) return;
+    if (!state.handle) {
+      if (inputs.unlocked) ensureBiomeStarted();
+      return;
+    }
     const sample = computeCurrentBiomeSample(prefs);
     try {
       state.targets = state.handle.setSample(sample);
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isBiomeSampleActive(sample));
   };
 
   const ensureBiomeStarted = (): void => {
@@ -66,7 +77,7 @@ export function createBiomeEngine({
       'biome',
       opts.startBiome,
       () => state.handle !== null,
-      null,
+      () => isBiomeSampleActive(computeCurrentBiomeSample()),
       (ctx, factory, isCustom) => {
         const dest = director.categoryInput('soundscape') ?? director.masterOutput ?? null;
         const initialSample = computeCurrentBiomeSample();
@@ -91,6 +102,7 @@ export function createBiomeEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('biome');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -108,15 +120,6 @@ export function createBiomeEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorBiomeStatus(
       state.active && !inputs.disposed,

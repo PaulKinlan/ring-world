@@ -126,6 +126,123 @@ export function safeCall(fn: (() => void) | undefined): void {
   }
 }
 
+/** Grace delay (ms) after an engine goes inactive so smooth worklet fade-out completes before teardown. */
+export const AUDIO_DIRECTOR_IDLE_STOP_MS = 5_000;
+
+export interface EngineIdleStopGuard {
+  /** Tracks condition activity; cancels pending teardown when active, schedules stop after grace delay when inactive. */
+  syncActive(active: boolean): void;
+  /** Resets an already-armed countdown so a fresh transient trigger can finish ringing out. */
+  defer(): void;
+  /** Cancels any pending idle-stop timer immediately. */
+  cancel(): void;
+  /** True while an idle-stop countdown timer is armed. */
+  isPending(): boolean;
+}
+
+export interface CreateEngineIdleStopGuardOptions {
+  readonly isDisposed: () => boolean;
+  readonly isRunning: () => boolean;
+  readonly onIdleStop: () => void;
+  readonly graceMs?: number;
+}
+
+/**
+ * Shared grace-period teardown guard for `audio-director` AudioWorklet engines:
+ * preserves click-free fade-out while inactive, cancels immediately on re-entry or full stop,
+ * and avoids dangling timers via `.unref?.()`.
+ */
+export function createEngineIdleStopGuard(
+  opts: CreateEngineIdleStopGuardOptions,
+): EngineIdleStopGuard {
+  const graceMs =
+    typeof opts.graceMs === 'number' && Number.isFinite(opts.graceMs) && opts.graceMs >= 0
+      ? opts.graceMs
+      : AUDIO_DIRECTOR_IDLE_STOP_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancel = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const arm = (): void => {
+    if (timer !== undefined || opts.isDisposed() || !opts.isRunning()) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (opts.isDisposed() || !opts.isRunning()) return;
+      opts.onIdleStop();
+    }, graceMs);
+    (timer as { unref?: () => void }).unref?.();
+  };
+
+  return {
+    syncActive(active: boolean): void {
+      if (opts.isDisposed() || !opts.isRunning()) {
+        cancel();
+        return;
+      }
+      if (active) {
+        cancel();
+        return;
+      }
+      arm();
+    },
+    defer(): void {
+      if (timer === undefined) return;
+      cancel();
+      arm();
+    },
+    cancel,
+    isPending: () => timer !== undefined,
+  };
+}
+
+export interface ManagedEngineState {
+  handle: { stop(): void } | null;
+  active: boolean;
+}
+
+/** Stops an active worklet handle cleanly and cancels any armed idle-stop timer. */
+export function stopEngineState<TState extends ManagedEngineState>(
+  state: TState,
+  idleStop: EngineIdleStopGuard,
+  onClear?: (state: TState) => void,
+): void {
+  idleStop.cancel();
+  if (!state.handle) return;
+  const toStop = state.handle;
+  state.handle = null;
+  state.active = false;
+  onClear?.(state);
+  safeCall(() => toStop.stop());
+}
+
+/** Wires a shared `EngineIdleStopGuard` and idempotent `stop()` callback for one runtime engine. */
+export function attachEngineIdleStop<TState extends ManagedEngineState>(
+  inputs: Pick<EngineInputs, 'disposed'>,
+  state: TState,
+  emitStatus: () => void,
+  onClear?: (state: TState) => void,
+  graceMs?: number,
+): { readonly idleStop: EngineIdleStopGuard; readonly stop: () => void } {
+  const stop = (): void => {
+    stopEngineState(state, idleStop, onClear);
+  };
+  const idleStop = createEngineIdleStopGuard({
+    isDisposed: () => inputs.disposed,
+    isRunning: () => state.handle !== null,
+    onIdleStop: () => {
+      stop();
+      emitStatus();
+    },
+    graceMs,
+  });
+  return { idleStop, stop };
+}
+
 export function createEngineLauncher(
   opts: AttachAudioDirectorOptions,
   director: AudioDirector,
