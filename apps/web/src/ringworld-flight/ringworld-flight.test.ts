@@ -88,7 +88,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     expect(flightFlagByName('living-explore', registered)).toBeUndefined();
   });
 
-  it('enables all 24 clean flight spectacle + collapsed HUD flags and excludes the 13 competing HUD overlays (#3050)', () => {
+  it('enables all 22 clean flight spectacle + collapsed HUD flags and excludes the 13 competing HUD overlays (#3050)', () => {
     const registered = allFlags();
     const plan = resolveRingworldFlightPlan(
       parseFlags('?flags=ringworld-flight'),
@@ -97,7 +97,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
       new Set(['render-terrain', 'sky-delighters']),
     );
 
-    expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(24);
+    expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(22);
 
     for (const renderFlag of [
       'sky-riders',
@@ -107,9 +107,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
       'space-tethers',
       'shadow-squares',
       'starship-docks',
-      'wingtip-trails',
       'wind-ribbons',
-      'rim-meteors',
       'traversal-feel',
     ]) {
       expect(RINGWORLD_FLIGHT_WORKER_FLAGS.has(renderFlag)).toBe(true);
@@ -369,7 +367,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     const stopFlag = ringworldFlightFlag.apply?.(makeFakeApp());
     stopFlag?.();
     await Promise.resolve();
-    expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(24);
+    expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(22);
   });
 
   it('v2 covers all 24 live world generators, normalizes Option B even 6 / odd 3 (3L+3W), enforces <= 0.85 R ceiling, and sanitizes arcward:craft-flight-envelope', () => {

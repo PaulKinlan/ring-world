@@ -10,7 +10,7 @@ import { syntheticHeightAt } from '../terrain/synthetic.ts';
 const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
 
 export const HABITAT_LIGHTS_FLAG = 'habitat-lights';
-/** Runs after water (280) and shore-glow (290), strictly before atmosphere (300). */
+/** Runs after water (280) and slot 290, strictly before atmosphere (300). */
 export const HABITAT_LIGHTS_PASS_ORDER = PASS_ORDER.water + 12; // 292
 
 export const HABITAT_LIGHT_CELL_M = 896;
