@@ -65,7 +65,9 @@ describe('startBenchServer /assets/models/ middleware (#1928)', () => {
       expect(glbHead.headers.get('cache-control')).toBe(BENCH_MODELS_GLB_CACHE);
       expect(Number(glbHead.headers.get('content-length'))).toBeGreaterThan(0);
 
-      const ruinFile = 'ruin/arch-1/arch-1.ba1f3346.glb';
+      const ruinEntry = json.models?.find((m) => m.id === 'ruin/arch-1');
+      if (!ruinEntry?.file) throw new Error('expected ruin/arch-1 entry in manifest.json');
+      const ruinFile = ruinEntry.file;
       const glbGet = await fetch(`${srv.url}/assets/models/${ruinFile}`);
       expect(glbGet.status).toBe(200);
       expect(glbGet.headers.get('content-type')).toBe('model/gltf-binary');

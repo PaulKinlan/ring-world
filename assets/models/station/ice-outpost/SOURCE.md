@@ -5,5 +5,5 @@
 - Source: tools/models/generate/ice-outpost.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: ice-outpost.2c6effba.glb
+- File: ice-outpost.664390f8.glb
 - Command: pnpm models import tools/models/generate/ice-outpost.ts --id station/ice-outpost --kind station --licence Arcward procedural --export buildIceOutpostModel
