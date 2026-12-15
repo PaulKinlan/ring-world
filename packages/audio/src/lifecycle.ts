@@ -1,6 +1,8 @@
 // Shared lifecycle teardown and context-wide playbackStats underrun monitoring for audio worklets.
 import { obs } from '@arcward/obs';
 
+export { addTrustedAudioWorkletModule } from './trusted-worklet.ts';
+
 /** How often `AudioContext.playbackStats.underrunEvents` is polled (the browser updates it ~1 Hz). */
 export const UNDERRUN_POLL_MS = 1000;
 

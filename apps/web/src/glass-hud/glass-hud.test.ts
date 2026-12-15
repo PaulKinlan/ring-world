@@ -773,6 +773,260 @@ describe('glass-hud controller (Design 66, #5378)', () => {
     expect(compass.hasAttribute(GLASS_HUD_PANEL_COMPOSITED_ATTR)).toBe(false);
     ctrl2.dispose();
   });
+
+  it('captures live panels via 2d-bitmap-bridge when Chrome exposes copyElementImageToTexture + 2D drawElementImage without captureElementImage, avoids overlapping captures, and cleans up on dispose (#6604)', async () => {
+    const origCtx2d = (globalThis as { CanvasRenderingContext2D?: unknown })
+      .CanvasRenderingContext2D;
+    const origCreateImageBitmap = (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+    const drawElementImage = vi.fn();
+    const clearRect = vi.fn();
+    const transferControlToOffscreen = vi.fn(() => {
+      throw new Error('must not transfer 2d-bitmap-bridge host to offscreen');
+    });
+
+    const resolvers: Array<(bmp: ImageBitmap) => void> = [];
+    const closedBitmaps: number[] = [];
+    let nextBmp = 0;
+    const fakeCreateImageBitmap = vi.fn(
+      () =>
+        new Promise<ImageBitmap>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const makeBitmap = () => {
+      const id = ++nextBmp;
+      return {
+        width: 200,
+        height: 50,
+        close: () => closedBitmaps.push(id),
+      } as unknown as ImageBitmap;
+    };
+
+    (globalThis as { GPUQueue?: unknown }).GPUQueue = {
+      prototype: { copyElementImageToTexture: vi.fn() },
+    };
+    (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D = {
+      prototype: { drawElementImage },
+    };
+    (globalThis as { createImageBitmap?: unknown }).createImageBitmap = fakeCreateImageBitmap;
+
+    try {
+      const doc = new MockDocument(1);
+      const createdHostCanvases: Array<
+        MockElement & {
+          width?: number;
+          height?: number;
+          layoutSubtree?: boolean;
+          requestPaint?: ReturnType<typeof vi.fn>;
+          getContext?: (kind: string) => unknown;
+          transferControlToOffscreen?: typeof transferControlToOffscreen;
+        }
+      > = [];
+      const origCreateElement = doc.createElement.bind(doc);
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag) as MockElement & {
+          width?: number;
+          height?: number;
+          layoutSubtree?: boolean;
+          requestPaint?: ReturnType<typeof vi.fn>;
+          getContext?: (kind: string) => unknown;
+          transferControlToOffscreen?: typeof transferControlToOffscreen;
+          cloneNode?: (deep?: boolean) => MockElement;
+        };
+        el.cloneNode = () => {
+          const copy = origCreateElement(el.tagName);
+          copy.id = el.id;
+          copy.className = el.className;
+          copy.textContent = el.textContent;
+          for (const [k, v] of Object.entries(el.attrs)) copy.setAttribute(k, v);
+          return copy;
+        };
+        if (tag.toLowerCase() === 'canvas') {
+          el.width = 300;
+          el.height = 150;
+          el.layoutSubtree = true;
+          el.requestPaint = vi.fn();
+          el.transferControlToOffscreen = transferControlToOffscreen;
+          el.getContext = (kind: string) =>
+            kind === '2d' ? { clearRect, drawElementImage } : null;
+          createdHostCanvases.push(el);
+        }
+        return el;
+      };
+
+      const ui = doc.createElement('div');
+      ui.className = 'aw-ui';
+      const panelA = makePanel(doc, 'telemetry', { left: 12, top: 12, width: 200, height: 50 });
+      panelA.id = 'dup-id-must-be-stripped';
+      const panelB = makePanel(doc, 'compass', { left: 12, top: 76, width: 160, height: 40 });
+      ui.append(panelA, panelB);
+      doc.body.append(ui);
+
+      // Simulate main WebGPU `<canvas id="game">` already transferred to OffscreenCanvas.
+      const gameCanvas = origCreateElement('canvas') as MockElement & {
+        layoutSubtree?: boolean;
+        requestPaint?: () => void;
+        getContext?: () => never;
+      };
+      gameCanvas.layoutSubtree = true;
+      gameCanvas.requestPaint = vi.fn();
+      gameCanvas.getContext = () => {
+        throw new Error('InvalidStateError: transferred to offscreen');
+      };
+
+      const [mainPort, workerPort] = createMockPortPair();
+      const copyExternalImageToTexture = vi.fn();
+      const mockDevice = {
+        createTexture: vi.fn((desc: { size: { width: number; height: number } }) => ({
+          width: desc.size.width,
+          height: desc.size.height,
+          destroy: vi.fn(),
+          createView: vi.fn(() => ({})),
+        })),
+        queue: { copyExternalImageToTexture },
+      } as unknown as GPUDevice;
+      let appliedPanels: readonly GlassHudPassPanelInput[] = [];
+      const mockPass: GlassHudPassLike & {
+        order: number;
+        init: () => Promise<void>;
+        setRing: (s: RingSpec) => void;
+        encode: () => void;
+        destroy: () => void;
+      } = {
+        name: 'glass-hud',
+        order: 870,
+        device: mockDevice,
+        async init() {},
+        setRing() {},
+        encode() {},
+        destroy() {},
+        setPanels: (panels) => {
+          appliedPanels = panels;
+        },
+      };
+      const scopeListeners = new Set<(ev: MessageEvent) => void>();
+      const hooks = attachGlassHudRenderBridge({
+        addEventListener(_type, fn) {
+          scopeListeners.add(fn as (ev: MessageEvent) => void);
+        },
+      });
+      for (const fn of scopeListeners) {
+        fn({
+          data: { __arcwardGlassHudPort: true, port: workerPort },
+        } as unknown as MessageEvent);
+      }
+      hooks.onRing?.(TEST_SPEC);
+      hooks.onPasses?.([mockPass], TEST_SPEC);
+
+      const ctrl = createGlassHudController({
+        doc: doc as unknown as Document,
+        root: ui as unknown as ParentNode,
+        canvas: gameCanvas as unknown as HTMLCanvasElement,
+        renderPort: mainPort as unknown as MessagePort,
+        spec: TEST_SPEC,
+        minPaintIntervalMs: 0,
+      });
+
+      // Automatically spawned a non-transferred 2D host canvas (no initHostCanvas / offscreen transfer).
+      expect(transferControlToOffscreen).not.toHaveBeenCalled();
+      expect(
+        mainPort.posted.some((m) => (m.data as { type?: string }).type === 'initHostCanvas'),
+      ).toBe(false);
+      expect(createdHostCanvases).toHaveLength(1);
+      const hostCanvas = createdHostCanvases[0];
+      if (!hostCanvas) throw new Error('expected dedicated 2D glass-hud host canvas');
+      expect(hostCanvas.getAttribute('content')).toBe('drawable');
+      expect(hostCanvas.hasAttribute('layoutsubtree')).toBe(true);
+      expect(ctrl.getState().support.route).toBe('2d-bitmap-bridge');
+      expect(ctrl.getState().support.workerCapable).toBe(true);
+      expect(ctrl.getState().compositingActive).toBe(false);
+
+      // Mirror direct children are sanitized (no duplicate `id` or `data-panel`, `aria-hidden="true"`).
+      expect(hostCanvas.children).toHaveLength(2);
+      expect(hostCanvas.children[0]?.hasAttribute('drawable')).toBe(true);
+      expect(hostCanvas.children[0]?.children[0]?.hasAttribute('id')).toBe(false);
+      expect(hostCanvas.children[0]?.children[0]?.hasAttribute('data-panel')).toBe(false);
+      expect(hostCanvas.children[0]?.children[0]?.getAttribute('aria-hidden')).toBe('true');
+
+      // Paint event queues both dirty panels sequentially: ONLY ONE createImageBitmap in-flight at a time!
+      hostCanvas.dispatchEvent('paint');
+      expect(fakeCreateImageBitmap).toHaveBeenCalledTimes(1);
+      expect(drawElementImage).toHaveBeenCalledTimes(1);
+      expect(drawElementImage.mock.calls[0]?.[0]).toBe(hostCanvas.children[0]);
+
+      // Resolve panel 1 -> transfers ImageBitmap to worker bridge -> starts panel 2 capture.
+      resolvers.shift()?.(makeBitmap());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copyExternalImageToTexture).toHaveBeenCalledTimes(1);
+      expect(ctrl.getState().compositingActive).toBe(true);
+      expect(ctrl.getState().uploadsCompleted).toBe(1);
+      expect(appliedPanels).toHaveLength(1);
+      expect(fakeCreateImageBitmap).toHaveBeenCalledTimes(2);
+
+      // Dispose while panel 2 capture is in-flight -> resolved bitmap closes cleanly & host canvas removed.
+      ctrl.dispose();
+      expect(hostCanvas.parentNode).toBeNull();
+      expect(hostCanvas.children).toHaveLength(0);
+      resolvers.shift()?.(makeBitmap());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(closedBitmaps).toContain(2);
+      expect(copyExternalImageToTexture).toHaveBeenCalledTimes(1);
+
+      // Runtime failure (drawElementImage throws) drops cleanly to DOM fallback with backdrop restored.
+      drawElementImage.mockImplementationOnce(() => {
+        throw new Error('drawElementImage failed');
+      });
+      const ctrlErr = createGlassHudController({
+        doc: doc as unknown as Document,
+        root: ui as unknown as ParentNode,
+        canvas: gameCanvas as unknown as HTMLCanvasElement,
+        renderPort: mainPort as unknown as MessagePort,
+        spec: TEST_SPEC,
+        minPaintIntervalMs: 0,
+      });
+      const hostCanvas2 = createdHostCanvases[1];
+      if (!hostCanvas2) throw new Error('expected second dedicated 2D glass-hud host canvas');
+      hostCanvas2.dispatchEvent('paint');
+      expect(ctrlErr.getState().mode).toBe('dom-fallback');
+      expect(ctrlErr.getState().fallbackReason).toBe('runtime-error');
+      expect(ctrlErr.getState().compositingActive).toBe(false);
+      expect(panelA.hasAttribute(GLASS_HUD_PANEL_COMPOSITED_ATTR)).toBe(false);
+      ctrlErr.dispose();
+      expect(hostCanvas2.parentNode).toBeNull();
+
+      // Safari / Firefox (no drawElementImage, no requestPaint): stays in dom-fallback with 0 host canvases appended.
+      delete (globalThis as { GPUQueue?: unknown }).GPUQueue;
+      delete (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D;
+      const safariDoc = new MockDocument(1);
+      const safariUi = safariDoc.createElement('div');
+      safariUi.className = 'aw-ui';
+      safariUi.append(makePanel(safariDoc, 'telemetry'));
+      safariDoc.body.append(safariUi);
+      const safariCtrl = createGlassHudController({
+        doc: safariDoc as unknown as Document,
+        root: safariUi as unknown as ParentNode,
+        renderPort: mainPort as unknown as MessagePort,
+        spec: TEST_SPEC,
+      });
+      expect(safariCtrl.getState().mode).toBe('dom-fallback');
+      expect(safariCtrl.getState().compositingActive).toBe(false);
+      expect(safariDoc.body.querySelectorAll('canvas')).toHaveLength(0);
+      safariCtrl.dispose();
+    } finally {
+      if (origCtx2d === undefined) {
+        delete (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D;
+      } else {
+        (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D = origCtx2d;
+      }
+      if (origCreateImageBitmap === undefined) {
+        delete (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+      } else {
+        (globalThis as { createImageBitmap?: unknown }).createImageBitmap = origCreateImageBitmap;
+      }
+    }
+  });
 });
 
 function defaultFutureMs(): number {

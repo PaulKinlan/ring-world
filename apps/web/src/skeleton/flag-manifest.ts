@@ -22,6 +22,7 @@ const resolvedFlags = new Map<string, FeatureFlag>(
 const stubFlags = new WeakSet<FeatureFlag>();
 let defaultBundlePromise: Promise<void> | undefined;
 let optInBundlePromise: Promise<void> | undefined;
+let mobileShellBundlePromise: Promise<void> | undefined;
 
 function cacheFlags(flags: readonly FeatureFlag[]): void {
   for (const flag of flags) {
@@ -53,6 +54,22 @@ function ensureOptInLazyFlags(): Promise<void> {
     );
   }
   return optInBundlePromise;
+}
+
+function ensureMobileShellConfigureFlag(): Promise<void> {
+  if (resolvedFlags.has('mobile-shell')) return Promise.resolve();
+  if (!mobileShellBundlePromise) {
+    mobileShellBundlePromise = import('../flags/mobile-shell.ts').then(
+      (mod) => {
+        if (mod?.default) cacheFlags([mod.default]);
+      },
+      (err: unknown) => {
+        mobileShellBundlePromise = undefined;
+        throw err;
+      },
+    );
+  }
+  return mobileShellBundlePromise;
 }
 
 /**
@@ -172,8 +189,10 @@ export async function preloadOptInConfigureFlags(
   ) {
     tasks.push(ensureOptInLazyFlags());
   }
-  if (needsSharedWorldsPreload(pathname, search) || needsMobileShellPreload(search)) {
+  if (needsSharedWorldsPreload(pathname, search)) {
     tasks.push(ensureDefaultApplyFlags());
+  } else if (needsMobileShellPreload(search)) {
+    tasks.push(ensureMobileShellConfigureFlag());
   }
   if (tasks.length === 0) return;
   try {
