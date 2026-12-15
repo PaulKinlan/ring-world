@@ -54,6 +54,7 @@ export const MANAGED_MICRO_ECOLOGY_IDS = [
   'canyon-swifts',
   'sky-flocks',
   'thermal-eagles',
+  'micro-life',
 ] as const;
 
 export interface PassMeta {

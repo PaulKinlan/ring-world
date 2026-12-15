@@ -4,6 +4,7 @@
 // shell installs only where the primary pointer is coarse, unless `mobile-shell` is in the
 // link (desktop testing). `?flags=no-mobile-shell` turns it off everywhere.
 import { parseFlags } from '@arcward/core';
+import { peekSharedAudioGestureContext } from '../audio/gesture-unlock.ts';
 import { isCoarsePointer } from '../mobile/coarse-pointer.ts';
 import { installMobileShell, type MobileShell } from '../mobile/shell.ts';
 import {
@@ -31,6 +32,13 @@ function disposeShell(mine: MobileShell): void {
   if (shell === mine) shell = undefined;
 }
 
+/** Resumes an already-created suspended shared AudioContext inside the tap gesture without allocating one or blocking `shell.start()` on a suspended/headless promise. */
+function startSharedAudio(): void {
+  const ctx = peekSharedAudioGestureContext();
+  if (ctx?.state !== 'suspended' || typeof ctx.resume !== 'function') return;
+  void Promise.resolve(ctx.resume()).catch(() => {});
+}
+
 const flag: FeatureFlag = {
   name: MOBILE_SHELL_FLAG,
   defaults: { group: 'core', order: 2 },
@@ -51,7 +59,10 @@ const flag: FeatureFlag = {
     if (!hasWebGPU) return undefined;
     const search = (opts.location ?? globalThis.location).search;
     if (!wantsMobileShell(search)) return undefined;
-    const mine = installMobileShell(document, { canvas: opts.canvas });
+    const mine = installMobileShell(document, {
+      canvas: opts.canvas,
+      startAudio: startSharedAudio,
+    });
     shell = mine;
     return () => disposeShell(mine);
   },
@@ -69,7 +80,7 @@ const flag: FeatureFlag = {
         : null);
     const search = getBootInitialSearch(app);
     if (!hasWebGPU || !canvas || !wantsMobileShell(search)) return undefined;
-    const mine = installMobileShell(document, { canvas });
+    const mine = installMobileShell(document, { canvas, startAudio: startSharedAudio });
     shell = mine;
     return () => disposeShell(mine);
   },
