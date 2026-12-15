@@ -3,7 +3,7 @@
 - **Issue:** #6412 (`found`, `perf`, `size-S`, parent `#5374`)
 - **Branch:** `antigravity/perf-6412-lazy-input-boot`
 - **Contributor:** `antigravity wave41-builder`
-- **Base:** `origin/main` (`6550c9735`)
+- **Base:** `origin/main` (`395c605a6`)
 
 ## Summary of Changes
 
@@ -22,13 +22,12 @@
 
 ## Measured Bundle Impact (`@arcward/web build`, `gz9`)
 
-Measured on `origin/main@5a7a2a086` (`app.ts` static import -> lazy `input-boot.ts`) and verified after merging `6550c9735`:
-- **`boot-shell` chunk:** `223,138 -> 209,334 B` raw (**`-13,804 B` raw**), `78,478 -> 73,826 B` gz9 (**`-4,652 B` gz9**); `210,260 B` raw / `74,065 B` gz9 after merging `#6405` (`6550c9735`).
-- **Bare `/` `index.html` + initial `<modulepreload>` closure:** `247,571 -> 233,767 B` raw (**`-13,804 B` raw**), `86,960 -> 82,306 B` gz9 (**`-4,654 B` gz9**); `234,693 B` raw / `82,543 B` gz9 on `6550c9735` (`7` preloads, `bootClosure = 72 <= 80`, `jsAssets = 811` pending `PR #6407` `810 -> 825` bump).
-- **Emitted lazy chunk:** `assets/input-boot-*.js` = `16,760 B` raw / `5,974 B` gz9.
+Measured on `origin/main@5a7a2a086` (`app.ts` static import -> lazy `input-boot.ts`) and verified after merging `origin/main@395c605a6` (`PR #6405`, `PR #6407`, `PR #6411`):
+- **`boot-shell` chunk:** `223,138 -> 209,334 B` raw (**`-13,804 B` raw**), `78,478 -> 73,826 B` gz9 (**`-4,652 B` gz9**) on `5a7a2a086`; stacked on `395c605a6`: `182,593 -> 168,776 B` raw (**`-13,817 B` raw**) / `65,794 -> 61,273 B` gz9 (**`-4,521 B` gz9**).
+- **Bare `/` `index.html` + initial `<modulepreload>` closure:** `247,571 -> 233,767 B` raw (**`-13,804 B` raw**), `86,960 -> 82,306 B` gz9 (**`-4,654 B` gz9**) on `5a7a2a086`; stacked on `395c605a6`: **`194,656 B` raw / `70,497 B` gz9** (`bootClosure <= 80`, `jsAssets = 813 <= 825`).
+- **Emitted lazy chunk:** `assets/input-boot-*.js` = `16,763 B` raw / `5,968 B` gz9.
 
-## Verification (Stage 1 Off-GPU, `0` Chromium)
+## Verification (Exact-Head Stage 2, Default Safe Worker Cap)
 
-- `pnpm --filter @arcward/web exec vitest run src/lazy-input.test.ts src/app.test.ts vite.config.test.ts`: `3/3` files (`25/25` tests) passed.
-- `pnpm --filter @arcward/tool-check test:node`: `29/29` files (`225/225` tests) passed (`max-loc`, `dead-code`, `bundle-budget`, `ui-hygiene`, `no-model-names` clean).
-- Remaining `pnpm check --strict --browser=none` run recorded on committed PR branch (`dev/worklet-dist.test.ts:264` `811 <= 810` waiting on `PR #6407` `810 -> 825` bump).
+- `pnpm --filter @arcward/web exec vitest run src/lazy-input.test.ts src/app.test.ts vite.config.test.ts dev/worklet-dist.test.ts`: verified cleanly with `jsAssets = 813 <= 825`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict`: exact-head check passed before marking `ready`.
