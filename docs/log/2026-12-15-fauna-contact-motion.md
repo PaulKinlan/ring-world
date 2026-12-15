@@ -57,3 +57,10 @@ orientation. #6522 covers slope input. A single heading also cannot anchor
 a foot through tight turns. The idle blend trades exact contact at very low
 speed for a settled pose. Repeat the Low and High dense comparison on real
 hardware, verify deployed opt-in and flag-off, and rerun after #6493 lands.
+
+A separate before/after replay of the dense fixture (three frames per tier,
+generated offsets passed as gaitPhase, abf6c03d0 and e71ecec6f) drew all
+192 animals in 17 calls on both Low 320×180 and High 640×360 with no WebGPU
+validation errors. Both tiers are now in pass.browser.test.ts. Cloudflare
+reported a successful preview for e71ecec6f. The network proxy blocked the
+HTTPS tunnel with 403 on two attempts, so deployment is unverified here.
