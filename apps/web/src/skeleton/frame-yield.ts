@@ -2,7 +2,7 @@
 // Keeps staggered setup and boot chunks from stacking onto the same animation frame
 // (`long-animation-frame` >= 50 ms) while preserving task priority when Chrome's
 // Prioritized Task Scheduling API (`globalThis.scheduler.yield`) is available.
-import { reportIfStaleChunk } from './stale-chunk.ts';
+import { dispatchRegisteredStaleChunk } from './chunk-reload.ts';
 
 interface SchedulerLike {
   yield?: () => Promise<void>;
@@ -388,7 +388,7 @@ export function mountLazyFlag<TMod>(
     })
     .catch((err: unknown) => {
       if (isStopped()) return;
-      if (reportIfStaleChunk(err, 'lazy-flag')) return;
+      if (dispatchRegisteredStaleChunk(err, 'lazy-flag')) return;
       try {
         opts.onError?.(err);
       } catch {

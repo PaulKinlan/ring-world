@@ -37,14 +37,6 @@ import {
   needsGpuHelp,
 } from './gpu-help/classify.ts';
 import {
-  buildPerfDeviceInfo,
-  formatPerfDeviceEventFields,
-  PERF_DEVICE_EVENT,
-  recordAppRenderAdapterFlags,
-  recordAppRenderReady,
-  recordAppRenderSize,
-} from './perf-profiler/device.ts';
-import {
   type BackingResolution,
   backingCanvasSizeForPreset,
   effectiveDprForPreset,
@@ -945,15 +937,31 @@ export function startApp(opts: AppOptions): App {
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
       render.send({ v: 1, type: 'setRing', spec });
+      type PerfDeviceMod = typeof import('./skeleton/boot-deferred.ts');
+      let perfDevicePromise: Promise<PerfDeviceMod> | undefined;
+      let perfDeviceChain: Promise<void> = Promise.resolve();
+      const enqueuePerfDevice = (fn: (m: PerfDeviceMod) => void): void => {
+        perfDevicePromise ??= import('./skeleton/boot-deferred.ts');
+        perfDeviceChain = perfDeviceChain
+          .then(() => perfDevicePromise)
+          .then(
+            (m) => {
+              if (!stopped && m) fn(m);
+            },
+            () => {},
+          );
+      };
       const perfSizeSink: Sink = {
         name: 'app-perf-device',
         write(records) {
           if (stopped || !Array.isArray(records)) return;
           for (const rec of records) {
             if (rec?.k === 'event' && rec.n === 'render.size') {
-              recordAppRenderSize(app, rec.d);
+              const data = rec.d;
+              enqueuePerfDevice((m) => m.recordAppRenderSize(app, data));
             } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
-              recordAppRenderAdapterFlags(app, rec.d);
+              const data = rec.d;
+              enqueuePerfDevice((m) => m.recordAppRenderAdapterFlags(app, data));
             }
           }
         },
@@ -964,12 +972,16 @@ export function startApp(opts: AppOptions): App {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
-        obs.event(PERF_DEVICE_EVENT, formatPerfDeviceEventFields(buildPerfDeviceInfo(app)));
+        enqueuePerfDevice((m) =>
+          obs.event(m.PERF_DEVICE_EVENT, m.formatPerfDeviceEventFields(m.buildPerfDeviceInfo(app))),
+        );
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
-        recordAppRenderReady(app, m.adapter, m.features);
+        const adapter = m.adapter;
+        const features = m.features;
+        enqueuePerfDevice((mod) => mod.recordAppRenderReady(app, adapter, features));
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {
