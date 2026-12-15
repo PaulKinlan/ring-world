@@ -58,6 +58,7 @@ describe('flags/flag-hub (#1413)', () => {
     const docListeners = new Map<string, Set<EventListener>>();
     const dispatched: Array<{ type: string; detail?: unknown }> = [];
     vi.stubGlobal('window', {
+      location: { pathname: '/', search: '', hash: '', origin: 'https://arcward.app' },
       addEventListener: (type: string, fn: EventListener) => {
         const set = winListeners.get(type) ?? new Set();
         set.add(fn);
