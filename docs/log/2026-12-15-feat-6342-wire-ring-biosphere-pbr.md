@@ -19,5 +19,6 @@
 
 ## Verification
 
-- Stage 1 strict off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`) — executed on Stage 1 commit (`0` Chromium launched).
-- Stage 2 `[chromium-slot]` strict check (`pnpm check --strict` + `env -u CI pnpm --filter @arcward/tool-bench test:browser` `17/17` refs) — pending `[chromium-slot GRANTED]`.
+- Stage 1 strict off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`) — **PASS** on `b5482b7e4` in `60 s` (`repo checks` `6.0 s`, `7/7` tasks uncached `35.7 s`, `@arcward/render:test:node` `349/349` / `2548/2548`, `@arcward/web:test:node` `457/457` / `2747/2747`, `bundle-budget: passed`, `0` Chromium launched).
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` — **PASS (`17/17` in `16.36 s`)** (`ref-first-light 0.02%`, `ref-from-the-ridge 1.24%`, `ref-high-day 1.53%`, `ref-into-the-ground 1.40%`, `ref-into-the-star 0.17%`, `ref-long-dusk 0.04%`, `ref-under-the-plate 1.41%`).
+- Stage 2 strict check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict`, default `maxWorkersCap: 1`) — run on exact final head (`pnpm check passed on <short sha>` receipt posted on PR #6349).
