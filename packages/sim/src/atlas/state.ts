@@ -15,7 +15,7 @@ import {
   type Waypoint,
 } from '@arcward/core';
 import { nowEpoch } from '@arcward/obs';
-import { sectorCounts, sectorOffsetAt, sectorSizeM } from '@arcward/ringspec';
+import { sectorCounts, sectorSizeM } from '@arcward/ringspec';
 import { featuresNear } from '@arcward/worldgen';
 import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
@@ -44,6 +44,7 @@ import { ringKeyForSpec } from './ring-key.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
 import { registerAtlasSurveyHook } from './survey-hook.ts';
 import {
+  type AtlasArrivalScanResult,
   type AtlasFeatureBuffer,
   createAtlasFeatureBuffer,
   hypot2,
@@ -71,6 +72,10 @@ export type DiscoveryMessage = Extract<SimToMain, { type: 'discovery' }>;
 
 /** Query radius cached per 64 m tile cell around the player so a still player makes zero lookups. */
 export const ATLAS_QUERY_RADIUS_M = 512;
+const ATLAS_WINDOW_QUERY_RADIUS_M = 860;
+const ATLAS_WINDOW_REFRESH_DIST_M = ATLAS_WINDOW_QUERY_RADIUS_M - ATLAS_QUERY_RADIUS_M; // 348 m
+const ATLAS_QUERY_RADIUS_SQ = ATLAS_QUERY_RADIUS_M * ATLAS_QUERY_RADIUS_M;
+const ATLAS_WINDOW_REFRESH_DIST_SQ = ATLAS_WINDOW_REFRESH_DIST_M * ATLAS_WINDOW_REFRESH_DIST_M;
 
 interface CachedFeatureEntry {
   feature: Feature;
@@ -80,12 +85,22 @@ interface CachedFeatureEntry {
 interface AtlasRuntime {
   atlas: RingAtlas | null;
   lastRing: RingSpec | null;
+  lastSeed: RingSpec['seed'] | undefined;
+  lastGen: RingSpec['gen'] | undefined;
+  lastCirc: number;
+  lastWidth: number;
+  lastRingClass: RingSpec['ringClass'] | undefined;
+  lastName: string;
   readonly waypointIds: WaypointIdCounter;
   source: FeatureSource | null;
   nowMs: () => number;
   hasCell: boolean;
   cellS: number;
   cellU: number;
+  hasWindow: boolean;
+  windowOrigin: RingPos;
+  windowNeedsPerCellFilter: boolean;
+  windowFeatures: CachedFeatureEntry[];
   hasWalkSector: boolean;
   walkSectorI: number;
   walkSectorJ: number;
@@ -94,6 +109,13 @@ interface AtlasRuntime {
   maxAbsJ: number;
   cellFeatures: CachedFeatureEntry[];
   cellBuffer: AtlasFeatureBuffer | null;
+  scanOut: AtlasArrivalScanResult;
+  lastScanVer: number;
+  lastScanTs0: number;
+  lastScanS: number;
+  lastScanU: number;
+  lastScanFootH: number;
+  lastScanHits: number;
 }
 
 const EMPTY_FEATURES: readonly Feature[] = [];
@@ -145,18 +167,30 @@ function safeAlongM(pos: RingPos, circumferenceM: number): number {
   return wrapAtlasAbsS(pos, circumferenceM);
 }
 
+const EMPTY_SCAN_INDICES = new Int32Array(0);
+
 function runtime(world: World): AtlasRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
     rt = {
       atlas: null,
       lastRing: null,
+      lastSeed: undefined,
+      lastGen: undefined,
+      lastCirc: Number.NaN,
+      lastWidth: Number.NaN,
+      lastRingClass: undefined,
+      lastName: '',
       waypointIds: { next: 1 },
       source: null,
       nowMs: nowEpoch,
       hasCell: false,
       cellS: 0,
       cellU: 0,
+      hasWindow: false,
+      windowOrigin: { ts0: 0, s: 0, u: 0, h: 0 },
+      windowNeedsPerCellFilter: false,
+      windowFeatures: [],
       hasWalkSector: false,
       walkSectorI: 0,
       walkSectorJ: 0,
@@ -165,6 +199,13 @@ function runtime(world: World): AtlasRuntime {
       maxAbsJ: 0,
       cellFeatures: [],
       cellBuffer: null,
+      scanOut: { count: 0, indices: EMPTY_SCAN_INDICES },
+      lastScanVer: -1,
+      lastScanTs0: Number.NaN,
+      lastScanS: Number.NaN,
+      lastScanU: Number.NaN,
+      lastScanFootH: Number.NaN,
+      lastScanHits: -1,
     };
     runtimes.set(world, rt);
   }
@@ -182,9 +223,18 @@ export function featureRefFor(spec: RingSpec, feature: Pick<Feature, 'id' | 'pos
 function clearAtlasCache(rt: AtlasRuntime, clearRing: boolean): void {
   if (clearRing) {
     rt.lastRing = null;
+    rt.lastSeed = undefined;
+    rt.lastGen = undefined;
+    rt.lastCirc = Number.NaN;
+    rt.lastWidth = Number.NaN;
+    rt.lastRingClass = undefined;
+    rt.lastName = '';
     rt.atlas = null;
   }
   rt.hasCell = false;
+  rt.hasWindow = false;
+  rt.lastScanHits = -1;
+  rt.windowFeatures.length = 0;
   rt.hasWalkSector = false;
   rt.cellFeatures.length = 0;
   if (rt.cellBuffer) {
@@ -194,6 +244,18 @@ function clearAtlasCache(rt: AtlasRuntime, clearRing: boolean): void {
 }
 
 function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
+  if (
+    rt.atlas &&
+    rt.lastRing === ring &&
+    rt.lastSeed === ring.seed &&
+    rt.lastGen === ring.gen &&
+    rt.lastCirc === ring.circumferenceM &&
+    rt.lastWidth === ring.widthM &&
+    rt.lastRingClass === ring.ringClass &&
+    rt.lastName === ring.name
+  ) {
+    return rt.atlas;
+  }
   const key = ringKeyForSpec(ring);
   if (!rt.atlas || rt.lastRing !== ring || rt.atlas.ringKey !== key) {
     const rawSize = sectorSizeM(ring);
@@ -201,16 +263,31 @@ function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
     const counts = sectorCounts(ring);
     rt.atlas = new RingAtlas(key, rt.waypointIds);
     rt.lastRing = ring;
+    rt.lastSeed = ring.seed;
+    rt.lastGen = ring.gen;
+    rt.lastCirc = ring.circumferenceM;
+    rt.lastWidth = ring.widthM;
+    rt.lastRingClass = ring.ringClass;
+    rt.lastName = ring.name;
     rt.sectorSize = size;
     rt.alongCount = counts.along;
     rt.maxAbsJ = counts.maxAbsJ;
     rt.hasCell = false;
+    rt.hasWindow = false;
+    rt.windowFeatures.length = 0;
     rt.hasWalkSector = false;
     rt.cellFeatures.length = 0;
     if (rt.cellBuffer) {
       rt.cellBuffer.count = 0;
       rt.cellBuffer.version++;
     }
+  } else {
+    rt.lastSeed = ring.seed;
+    rt.lastGen = ring.gen;
+    rt.lastCirc = ring.circumferenceM;
+    rt.lastWidth = ring.widthM;
+    rt.lastRingClass = ring.ringClass;
+    rt.lastName = ring.name;
   }
   return rt.atlas;
 }
@@ -218,7 +295,7 @@ function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
 function syncCellBuffer(rt: AtlasRuntime): void {
   const len = rt.cellFeatures.length;
   if (len === 0) {
-    if (rt.cellBuffer) {
+    if (rt.cellBuffer && rt.cellBuffer.count !== 0) {
       rt.cellBuffer.count = 0;
       rt.cellBuffer.version++;
     }
@@ -254,6 +331,9 @@ export function setWorldFeatureSource(world: World, source: FeatureSource | null
   const rt = runtime(world);
   rt.source = source;
   rt.hasCell = false;
+  rt.hasWindow = false;
+  rt.lastScanHits = -1;
+  rt.windowFeatures.length = 0;
   rt.cellFeatures.length = 0;
   if (rt.cellBuffer) {
     rt.cellBuffer.count = 0;
@@ -477,7 +557,24 @@ export function stepAtlas(world: World): void {
   const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
 
   if (isStandingOnGround(world)) {
-    const { i, j } = sectorOffsetAt(ring, wrappedPos);
+    const rawAlong = wrappedPos.ts0 * TILE_BASE_M + wrappedPos.s;
+    const along = rawAlong >= 0 && rawAlong < C ? rawAlong : floorMod(rawAlong, C);
+    const halfW = W * 0.5;
+    const clampedU = wrappedPos.u < -halfW ? -halfW : Math.min(wrappedPos.u, halfW);
+    const rawI = Math.floor(along / rt.sectorSize);
+    const i = !Number.isFinite(rawI)
+      ? 0
+      : rawI < 0
+        ? 0
+        : rawI >= rt.alongCount
+          ? rt.alongCount - 1
+          : rawI;
+    const rawJ = Math.floor(clampedU / rt.sectorSize + 0.5);
+    const j = !Number.isFinite(rawJ)
+      ? 0
+      : rawJ < -rt.maxAbsJ
+        ? -rt.maxAbsJ
+        : Math.min(rawJ, rt.maxAbsJ);
     if (!rt.hasWalkSector || rt.walkSectorI !== i || rt.walkSectorJ !== j) {
       atlas.visitSector(i, j);
       rt.walkSectorI = i;
@@ -487,14 +584,68 @@ export function stepAtlas(world: World): void {
   }
 
   if (cellChanged) {
-    const nearby = safeFeaturesNear(activeSource(rt), ring, wrappedPos, ATLAS_QUERY_RADIUS_M);
-    rt.cellFeatures.length = 0;
-    for (let k = 0; k < nearby.length; k++) {
-      const feature = nearby[k];
-      if (!isUsableFeature(feature) || isAtlasPosOnOptionBWindow(ring, feature.pos)) continue;
-      rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
+    if (rt.source !== null) {
+      const nearby = safeFeaturesNear(rt.source, ring, wrappedPos, ATLAS_QUERY_RADIUS_M);
+      rt.cellFeatures.length = 0;
+      for (let k = 0; k < nearby.length; k++) {
+        const feature = nearby[k];
+        if (!isUsableFeature(feature) || isAtlasPosOnOptionBWindow(ring, feature.pos)) continue;
+        rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
+      }
+      syncCellBuffer(rt);
+    } else {
+      let needWindowRefresh = !rt.hasWindow;
+      if (!needWindowRefresh) {
+        const dsW = deltaPosS(rt.windowOrigin, wrappedPos, C);
+        const duW = wrappedPos.u - rt.windowOrigin.u;
+        if (!(dsW * dsW + duW * duW <= ATLAS_WINDOW_REFRESH_DIST_SQ)) {
+          needWindowRefresh = true;
+        }
+      }
+      if (needWindowRefresh) {
+        const winNearby = safeFeaturesNear(
+          WORLDGEN_SOURCE,
+          ring,
+          wrappedPos,
+          ATLAS_WINDOW_QUERY_RADIUS_M,
+        );
+        rt.windowFeatures.length = 0;
+        let hasOversized = false;
+        for (let k = 0; k < winNearby.length; k++) {
+          const feature = winNearby[k];
+          if (!isUsableFeature(feature) || isAtlasPosOnOptionBWindow(ring, feature.pos)) continue;
+          if (feature.sizeM > ATLAS_QUERY_RADIUS_M) hasOversized = true;
+          rt.windowFeatures.push({ feature, ref: featureRefFor(ring, feature) });
+        }
+        rt.windowNeedsPerCellFilter = hasOversized || rt.windowFeatures.length > 512;
+        rt.windowOrigin.ts0 = wrappedPos.ts0;
+        rt.windowOrigin.s = wrappedPos.s;
+        rt.windowOrigin.u = wrappedPos.u;
+        rt.windowOrigin.h = wrappedPos.h;
+        rt.hasWindow = true;
+        if (!rt.windowNeedsPerCellFilter) {
+          rt.cellFeatures.length = 0;
+          for (let k = 0; k < rt.windowFeatures.length; k++) {
+            rt.cellFeatures.push(rt.windowFeatures[k] as CachedFeatureEntry);
+          }
+          syncCellBuffer(rt);
+        }
+      }
+      if (rt.windowNeedsPerCellFilter) {
+        rt.cellFeatures.length = 0;
+        const winList = rt.windowFeatures;
+        for (let k = 0; k < winList.length; k++) {
+          const entry = winList[k] as CachedFeatureEntry;
+          const du = entry.feature.pos.u - wrappedPos.u;
+          if (du < -ATLAS_QUERY_RADIUS_M || du > ATLAS_QUERY_RADIUS_M) continue;
+          const ds = deltaPosS(wrappedPos, entry.feature.pos, C);
+          if (ds * ds + du * du <= ATLAS_QUERY_RADIUS_SQ + 1e-6) {
+            rt.cellFeatures.push(entry);
+          }
+        }
+        syncCellBuffer(rt);
+      }
     }
-    syncCellBuffer(rt);
     rt.cellS = cellS;
     rt.cellU = cellU;
     rt.hasCell = true;
@@ -502,21 +653,42 @@ export function stepAtlas(world: World): void {
 
   if (rt.cellBuffer && rt.cellBuffer.count > 0) {
     const footH = wrappedPos.h - EYE_HEIGHT_M;
-    const arrived = scanCachedAtlasArrivals(
-      rt.cellBuffer,
-      wrappedPos.ts0,
-      wrappedPos.s,
-      wrappedPos.u,
-      footH,
-      C,
-      MAX_ARRIVAL_ALTITUDE_M,
-    );
-    for (let k = 0; k < arrived.count; k++) {
-      const item = rt.cellFeatures[arrived.indices[k] as number] as CachedFeatureEntry | undefined;
-      if (!item) continue;
-      const outcome = atlas.recordDiscovery(item.ref, item.feature, 'arrived', safeNowMs(rt));
-      if (outcome.isNew) {
-        pushOutbox(world, { v: 1, type: 'discovery', entry: outcome.entry });
+    const bufVer = rt.cellBuffer.version;
+    if (
+      rt.lastScanHits === 0 &&
+      rt.lastScanVer === bufVer &&
+      rt.lastScanTs0 === wrappedPos.ts0 &&
+      rt.lastScanS === wrappedPos.s &&
+      rt.lastScanU === wrappedPos.u &&
+      rt.lastScanFootH === footH
+    ) {
+      // Stationary player at an empty scan point cannot trigger new arrivals until moving or buffer updates.
+    } else {
+      const arrived = scanCachedAtlasArrivals(
+        rt.cellBuffer,
+        wrappedPos.ts0,
+        wrappedPos.s,
+        wrappedPos.u,
+        footH,
+        C,
+        MAX_ARRIVAL_ALTITUDE_M,
+        rt.scanOut,
+      );
+      rt.lastScanVer = bufVer;
+      rt.lastScanTs0 = wrappedPos.ts0;
+      rt.lastScanS = wrappedPos.s;
+      rt.lastScanU = wrappedPos.u;
+      rt.lastScanFootH = footH;
+      rt.lastScanHits = arrived.count;
+      for (let k = 0; k < arrived.count; k++) {
+        const item = rt.cellFeatures[arrived.indices[k] as number] as
+          | CachedFeatureEntry
+          | undefined;
+        if (!item) continue;
+        const outcome = atlas.recordDiscovery(item.ref, item.feature, 'arrived', safeNowMs(rt));
+        if (outcome.isNew) {
+          pushOutbox(world, { v: 1, type: 'discovery', entry: outcome.entry });
+        }
       }
     }
   }

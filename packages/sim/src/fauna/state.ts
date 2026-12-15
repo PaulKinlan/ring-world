@@ -40,7 +40,9 @@ import { faunaAtan2, faunaHypot2, faunaSinCos, faunaWrapAnglePi } from './det-tr
 import { getFaunaHerdWasmKernel } from './herd-wasm/runtime.ts';
 import {
   createFaunaWindowState,
+  type FaunaMaterializeGuard,
   type FaunaWindowState,
+  type FaunaWindowTarget,
   invalidateFaunaWindowTileCache,
   materializeAndCullWindow,
   reloadLocalHerdsWindow,
@@ -82,6 +84,8 @@ import {
 import {
   createFaunaWasmResidency,
   type FaunaWasmResidency,
+  flushFaunaCreaturesIfResident,
+  flushFaunaHerdsIfResident,
   markFaunaCreaturesMutated,
   markFaunaHerdsMutated,
   resetFaunaWasmResidency,
@@ -164,6 +168,8 @@ interface FaunaRuntime {
   seedAngleCatalog: FaunaCatalog | null;
   seedAngleRingSeedU32: number;
   window: FaunaWindowState;
+  windowTarget: FaunaWindowTarget;
+  matGuard: FaunaMaterializeGuard;
   residency: FaunaWasmResidency;
   groundCache: FaunaGroundCache;
   herds: ActiveHerdBuffer;
@@ -295,7 +301,17 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       seedAngleCatalog: null,
       seedAngleRingSeedU32: Number.NaN,
       window: createFaunaWindowState(),
-      residency: createFaunaWasmResidency(),
+      windowTarget: { centerCellS: 0, centerCellU: 0, shouldReload: false },
+      matGuard: {
+        valid: false,
+        anchorTs0: 0,
+        anchorS: 0,
+        anchorU: 0,
+        minMarginM: 0,
+        accEntityDispM: 0,
+        maxEntitySpeedMps: 45,
+      },
+      residency: createFaunaWasmResidency(true),
       groundCache: createFaunaGroundCache(),
       herds: createHerdBuffer(),
       creatures: createCreatureBuffer(),
@@ -368,6 +384,7 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   rt.seedAngleRingSeedU32 = Number.NaN;
   rt.cachedCellsAround = 1;
   rt.cachedOptBPairs = 0;
+  rt.matGuard.valid = false;
   invalidateFaunaTileCache(rt);
   resetSteeringGroundCache(rt.groundCache, rt.residency);
 }
@@ -400,6 +417,7 @@ function reloadLocalHerds(
 ): void {
   if (!rt.ctx || !rt.catalog) return;
   rt.hasLightSample = false;
+  rt.matGuard.valid = false;
   reloadLocalHerdsWindow(
     rt.window,
     rt.ctx,
@@ -417,8 +435,36 @@ function reloadLocalHerds(
   );
 }
 
-function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonly<RingPos>): void {
+function materializeAndCull(
+  rt: FaunaRuntime,
+  ring: RingSpec,
+  playerPos: Readonly<RingPos>,
+  movedCells: boolean,
+  dtS: number,
+): void {
   if (!rt.catalog) return;
+  const guard = rt.matGuard;
+  const totalTs0 = rt.ctx?.tilesAround0 ?? tilesAround(0, ring.circumferenceM);
+  if (!movedCells && guard.valid) {
+    guard.accEntityDispM += guard.maxEntitySpeedMps * dtS;
+    const pDs = deltaPosSFast(
+      guard.anchorTs0,
+      guard.anchorS,
+      playerPos.ts0,
+      playerPos.s,
+      ring.circumferenceM,
+      ring.circumferenceM * 0.5,
+      totalTs0,
+      totalTs0 * 0.5,
+    );
+    const pDu = playerPos.u - guard.anchorU;
+    const pDisp = pDs === 0 && pDu === 0 ? 0 : faunaHypot2(pDs, pDu);
+    if (pDisp + guard.accEntityDispM < guard.minMarginM) {
+      return;
+    }
+  }
+  flushFaunaCreaturesIfResident(rt.residency);
+  flushFaunaHerdsIfResident(rt.residency);
   materializeAndCullWindow(
     rt.catalog,
     rt.herds,
@@ -428,9 +474,10 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
     rt.ctx?.waterLevelM ?? 0,
     ring,
     playerPos,
-    rt.ctx?.tilesAround0,
+    totalTs0,
     rt.cachedOptBPairs,
     rt.residency,
+    guard,
   );
 }
 
@@ -444,6 +491,8 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
   if (!world.flags.has(SIM_FAUNA_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
   if (!rt?.catalog || rt.lastRing !== world.ring) return null;
+  flushFaunaCreaturesIfResident(rt.residency);
+  flushFaunaHerdsIfResident(rt.residency);
   return {
     active: true,
     ringKey: rt.catalog.ringKey,
@@ -470,6 +519,7 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
 export function setFaunaGroundProvider(world: World, ground: Ground | null): void {
   const rt = getOrCreateRuntime(world);
   rt.customGround = ground;
+  rt.matGuard.valid = false;
   resetFaunaWindowState(rt.window);
   resetSteeringGroundCache(rt.groundCache, rt.residency);
 }
@@ -480,6 +530,7 @@ export function setFaunaEcologyProvider(world: World, ecology: EcologyGrid | nul
   rt.ecology = ecology;
   rt.explicitEcology = ecology !== null;
   rt.ecoSlotGrid = null;
+  rt.matGuard.valid = false;
   resetFaunaWindowState(rt.window);
 }
 
@@ -503,6 +554,7 @@ export function triggerFaunaScatter(
   if (!isFiniteRingPos(originPos) || !Number.isFinite(radiusM) || radiusM <= 0) return 0;
   const rt = runtimes.get(world);
   if (!rt?.catalog || rt.lastRing !== world.ring) return 0;
+  flushFaunaHerdsIfResident(rt.residency);
 
   const C = world.ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
@@ -551,6 +603,7 @@ export function triggerFaunaCall(
   if (!isFiniteRingPos(originPos) || !Number.isFinite(effRadius) || effRadius <= 0) return 0;
   const rt = runtimes.get(world);
   if (!rt?.catalog || rt.lastRing !== world.ring) return 0;
+  flushFaunaHerdsIfResident(rt.residency);
 
   const C = world.ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
@@ -585,6 +638,7 @@ export function triggerFaunaCall(
   }
 
   if (affected > 0) {
+    flushFaunaCreaturesIfResident(rt.residency);
     if (kind === 'beckon') {
       copyPos(wrappedQueryPos, rt.beckonOrigin);
       rt.hasBeckonOrigin = true;
@@ -635,6 +689,8 @@ export function queryNearbyFauna(world: World, maxResults = 8): readonly NearbyF
   if (!world.flags.has(SIM_FAUNA_FLAG) || !world.ring) return [];
   const rt = runtimes.get(world);
   if (!rt?.catalog || rt.lastRing !== world.ring || rt.herds.count <= 0) return [];
+  flushFaunaCreaturesIfResident(rt.residency);
+  flushFaunaHerdsIfResident(rt.residency);
   if (!isFiniteRingPos(world.view.pos)) return [];
 
   const C = world.ring.circumferenceM;
@@ -953,6 +1009,7 @@ export function steerResidentHerdsSeasonalAndBeckonTs(
   const catalog = rt.catalog;
   const ctx = rt.ctx;
   if (!catalog || !ctx) return;
+  flushFaunaHerdsIfResident(rt.residency);
   syncSpeciesEcoSlots(rt);
 
   const herds = rt.herds;
@@ -1216,6 +1273,7 @@ export function steerResidentHerdsSeasonalAndBeckonTs(
       }
     }
   }
+  markFaunaHerdsMutated(rt.residency);
 }
 
 /**
@@ -1287,7 +1345,10 @@ function steerResidentHerdsSeasonalAndBeckon(
 
 /** Internal test helper returning active herd state buffer for differential tests (not re-exported publicly). */
 export function getFaunaHerdsBufferForTest(world: World): ActiveHerdBuffer | null {
-  return runtimes.get(world)?.herds ?? null;
+  const rt = runtimes.get(world);
+  if (!rt) return null;
+  flushFaunaHerdsIfResident(rt.residency);
+  return rt.herds;
 }
 
 /** Internal test helper exercising WASM vs pure-TS herd steering directly on an initialized world. */
@@ -1300,6 +1361,7 @@ export function steerFaunaHerdsForTest(
   const rt = runtimes.get(world);
   const ring = world.ring;
   if (!rt || !ring) return false;
+  flushFaunaHerdsIfResident(rt.residency);
   if (useWasm) {
     steerResidentHerdsSeasonalAndBeckon(rt, ring, seasonPhase, dtS);
   } else {
@@ -1381,6 +1443,13 @@ export function stepFauna(world: World, dtS: number): void {
     rt.cachedCellsAround = rt.ctx
       ? Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL))
       : 1;
+    let maxCruise = 0;
+    for (let s = 0; s < rt.catalog.species.length; s++) {
+      const spd = rt.catalog.species[s]?.cruiseSpeedMps ?? 0;
+      if (Number.isFinite(spd) && spd > maxCruise) maxCruise = spd;
+    }
+    rt.matGuard.maxEntitySpeedMps = maxCruise * 4 + 35;
+    rt.matGuard.valid = false;
     invalidateFaunaTileCache(rt);
     resetSteeringGroundCache(rt.groundCache, rt.residency);
     obs.event('sim.fauna.init', exportCatalogSummary(rt.catalog));
@@ -1393,6 +1462,7 @@ export function stepFauna(world: World, dtS: number): void {
     if (liveEcology !== rt.ecology) {
       rt.ecology = liveEcology;
       rt.ecoSlotGrid = null;
+      rt.matGuard.valid = false;
       resetFaunaWasmResidency(rt.residency);
       resetFaunaWindowState(rt.window);
     }
@@ -1432,6 +1502,7 @@ export function stepFauna(world: World, dtS: number): void {
     totalTs0,
     cellsAround,
     seasonBucket,
+    rt.windowTarget,
   );
   const movedCells = windowTarget.shouldReload;
 
@@ -1448,22 +1519,35 @@ export function stepFauna(world: World, dtS: number): void {
 
   let playerSpeed = 0;
   if (rt.hasLastPlayerPos) {
-    const pDs = deltaPosSFast(
-      rt.lastPlayerPos.ts0,
-      rt.lastPlayerPos.s,
-      pos.ts0,
-      pos.s,
-      C,
-      C * 0.5,
-      totalTs0,
-      totalTs0 * 0.5,
-    );
-    const pDu = pos.u - rt.lastPlayerPos.u;
-    const spd = faunaHypot2(pDs, pDu) / dtS;
-    playerSpeed = Number.isFinite(spd) ? spd : 0;
+    if (
+      pos.ts0 === rt.lastPlayerPos.ts0 &&
+      pos.s === rt.lastPlayerPos.s &&
+      pos.u === rt.lastPlayerPos.u
+    ) {
+      playerSpeed = 0;
+    } else {
+      const pDs = deltaPosSFast(
+        rt.lastPlayerPos.ts0,
+        rt.lastPlayerPos.s,
+        pos.ts0,
+        pos.s,
+        C,
+        C * 0.5,
+        totalTs0,
+        totalTs0 * 0.5,
+      );
+      const pDu = pos.u - rt.lastPlayerPos.u;
+      const spd = faunaHypot2(pDs, pDu) / dtS;
+      playerSpeed = Number.isFinite(spd) ? spd : 0;
+      rt.lastPlayerPos.ts0 = pos.ts0;
+      rt.lastPlayerPos.s = pos.s;
+      rt.lastPlayerPos.u = pos.u;
+      rt.lastPlayerPos.h = pos.h;
+    }
+  } else {
+    copyPos(pos, rt.lastPlayerPos);
+    rt.hasLastPlayerPos = true;
   }
-  copyPos(pos, rt.lastPlayerPos);
-  rt.hasLastPlayerPos = true;
 
   const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
   const timeJumped = !Number.isFinite(rt.lastLightClockS) || Math.abs(tS - rt.lastLightClockS) > 30;
@@ -1495,7 +1579,7 @@ export function stepFauna(world: World, dtS: number): void {
 
   syncClimateAndWeather(world, rt, ring, pos, movedCells);
 
-  materializeAndCull(rt, ring, pos);
+  materializeAndCull(rt, ring, pos, movedCells, dtS);
 
   const herdsAdvanced = steerResidentHerdsSeasonalAndBeckon(
     rt,

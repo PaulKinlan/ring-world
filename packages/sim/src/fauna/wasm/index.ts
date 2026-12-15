@@ -9,6 +9,7 @@ import type { ActiveHerdBuffer, FaunaCreatureBuffer } from '../types.ts';
 import {
   evictAllFaunaWasmResidency,
   type FaunaWasmResidency,
+  flushFaunaCreaturesIfResident,
   flushFaunaGroundCacheIfResident,
   registerFaunaWasmEvictor,
 } from '../wasm-residency.ts';
@@ -206,6 +207,13 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
     let inHerdFlee: Float32Array = herdFleeTimer;
     let inHerdBaseH: Float32Array = herdBaseH;
 
+    let cachedHerdWasmRef: Float64Array | null = null;
+    let cachedHerdWasmHCount = -1;
+    let hwTs0: Float64Array = herdAnchorTs0;
+    let hwS: Float32Array = herdAnchorS;
+    let hwU: Float64Array = herdAnchorU;
+    let hwFlee: Float32Array = herdFleeTimer;
+
     function ensureHerdInputViews(herds: ActiveHerdBuffer, hCount: number): void {
       if (herds === cachedInHerds && hCount === cachedInHCount) return;
       cachedInHerds = herds;
@@ -222,6 +230,25 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         inHerdU = herds.anchorU.subarray(0, hCount);
         inHerdFlee = herds.fleeTimerS.subarray(0, hCount);
         inHerdBaseH = herds.baseH.subarray(0, hCount);
+      }
+    }
+
+    function ensureResidentHerdWasmViews(res: FaunaWasmResidency, hCount: number): void {
+      const srcTs0 = res.residentHerdTs0;
+      if (!srcTs0 || !res.residentHerdS || !res.residentHerdU || !res.residentHerdFlee) return;
+      if (srcTs0 === cachedHerdWasmRef && hCount === cachedHerdWasmHCount) return;
+      cachedHerdWasmRef = srcTs0;
+      cachedHerdWasmHCount = hCount;
+      if (hCount === MAX_HERDS) {
+        hwTs0 = srcTs0;
+        hwS = res.residentHerdS;
+        hwU = res.residentHerdU;
+        hwFlee = res.residentHerdFlee;
+      } else {
+        hwTs0 = srcTs0.subarray(0, hCount);
+        hwS = res.residentHerdS.subarray(0, hCount);
+        hwU = res.residentHerdU.subarray(0, hCount);
+        hwFlee = res.residentHerdFlee.subarray(0, hCount);
       }
     }
 
@@ -297,8 +324,24 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       residentCache.hasGround.set(slHas);
     };
 
+    const flushResidentCreatures = (): void => {
+      if (!residentBuf || residentN <= 0) return;
+      ensureSliceViews(residentN);
+      residentBuf.ts0.set(slTs0);
+      residentBuf.s.set(slS);
+      residentBuf.u.set(slU);
+      residentBuf.h.set(slH);
+      residentBuf.velS.set(slVelS);
+      residentBuf.velU.set(slVelU);
+      residentBuf.velH.set(slVelH);
+      residentBuf.yawRad.set(slYaw);
+      residentBuf.gaitPhase.set(slGait);
+      residentBuf.behaviorId.set(slBeh);
+    };
+
     function evictResident(): void {
       if (residentOwner) {
+        flushFaunaCreaturesIfResident(residentOwner);
         flushFaunaGroundCacheIfResident(residentOwner);
       }
       residentOwner = null;
@@ -445,10 +488,18 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
 
         if (herds.anchorTs0.length === MAX_HERDS) {
           ensureHerdInputViews(herds, hCount);
-          herdAnchorTs0.set(inHerdTs0);
-          herdAnchorS.set(inHerdS);
-          herdAnchorU.set(inHerdU);
-          herdFleeTimer.set(inHerdFlee);
+          if (resOwner?.herdsInWasm && resOwner.residentHerdTs0 !== null) {
+            ensureResidentHerdWasmViews(resOwner, hCount);
+            herdAnchorTs0.set(hwTs0);
+            herdAnchorS.set(hwS);
+            herdAnchorU.set(hwU);
+            herdFleeTimer.set(hwFlee);
+          } else {
+            herdAnchorTs0.set(inHerdTs0);
+            herdAnchorS.set(inHerdS);
+            herdAnchorU.set(inHerdU);
+            herdFleeTimer.set(inHerdFlee);
+          }
           if (!reuseHerdBase) {
             herdBaseH.set(inHerdBaseH);
           }
@@ -501,18 +552,7 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         }
 
         if (standardBuf) {
-          ensureSliceViews(n);
-          buf.ts0.set(slTs0);
-          buf.s.set(slS);
-          buf.u.set(slU);
-          buf.h.set(slH);
-          buf.velS.set(slVelS);
-          buf.velU.set(slVelU);
-          buf.velH.set(slVelH);
-          buf.yawRad.set(slYaw);
-          buf.gaitPhase.set(slGait);
-          buf.behaviorId.set(slBeh);
-          if (resOwner !== null && standardBuf) {
+          if (resOwner?.deferFlush) {
             residentOwner = resOwner;
             residentBuf = buf;
             residentCache = groundCache;
@@ -522,13 +562,42 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
             residentBufGen = resOwner.bufGen;
             residentCacheGen = resOwner.cacheGen;
             residentHerdGen = resOwner.herdGen;
+            resOwner.creaturesInWasm = true;
+            resOwner.flushCreaturesFromWasm = flushResidentCreatures;
             resOwner.cacheInWasm = true;
             resOwner.flushCacheFromWasm = flushResidentCache;
           } else {
-            groundCache.groundH.set(slGroundH);
-            groundCache.lastSampleS.set(slLastS);
-            groundCache.lastSampleU.set(slLastU);
-            groundCache.hasGround.set(slHas);
+            ensureSliceViews(n);
+            buf.ts0.set(slTs0);
+            buf.s.set(slS);
+            buf.u.set(slU);
+            buf.h.set(slH);
+            buf.velS.set(slVelS);
+            buf.velU.set(slVelU);
+            buf.velH.set(slVelH);
+            buf.yawRad.set(slYaw);
+            buf.gaitPhase.set(slGait);
+            buf.behaviorId.set(slBeh);
+            if (resOwner !== null) {
+              residentOwner = resOwner;
+              residentBuf = buf;
+              residentCache = groundCache;
+              residentHerds = herds;
+              residentN = n;
+              residentHCount = hCount;
+              residentBufGen = resOwner.bufGen;
+              residentCacheGen = resOwner.cacheGen;
+              residentHerdGen = resOwner.herdGen;
+              resOwner.creaturesInWasm = false;
+              resOwner.flushCreaturesFromWasm = null;
+              resOwner.cacheInWasm = true;
+              resOwner.flushCacheFromWasm = flushResidentCache;
+            } else {
+              groundCache.groundH.set(slGroundH);
+              groundCache.lastSampleS.set(slLastS);
+              groundCache.lastSampleU.set(slLastU);
+              groundCache.hasGround.set(slHas);
+            }
           }
         } else {
           copyNonStandardOut(memViews, buf, groundCache, n);

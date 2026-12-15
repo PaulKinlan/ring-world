@@ -70,6 +70,16 @@ export function swapWithLastCreature(
   cache.hasGround[last] = 0;
 }
 
+export interface FaunaMaterializeGuard {
+  valid: boolean;
+  anchorTs0: number;
+  anchorS: number;
+  anchorU: number;
+  minMarginM: number;
+  accEntityDispM: number;
+  maxEntitySpeedMps: number;
+}
+
 export function materializeAndCullWindow(
   catalog: FaunaCatalog,
   herds: ActiveHerdBuffer,
@@ -82,6 +92,7 @@ export function materializeAndCullWindow(
   cachedTotalTs0?: number,
   cachedOptBPairs?: number,
   residency?: FaunaWasmResidency | null,
+  guard?: FaunaMaterializeGuard | null,
 ): void {
   const totalTs0 =
     cachedTotalTs0 !== undefined && cachedTotalTs0 > 0
@@ -94,6 +105,7 @@ export function materializeAndCullWindow(
 
   let flushedCache = false;
   let mutated = false;
+  let minMarginM = guard ? FAUNA_DESPAWN_RADIUS_M : 0;
   let i = 0;
   const bufTs0 = buf.ts0;
   const bufS = buf.s;
@@ -109,7 +121,15 @@ export function materializeAndCullWindow(
         halfTiles,
         totalTs0,
       );
-      if (ds * ds + du * du <= DESPAWN_RADIUS_SQ) {
+      const dSq = ds * ds + du * du;
+      if (dSq <= DESPAWN_RADIUS_SQ) {
+        if (guard && minMarginM > 0) {
+          const thresh = FAUNA_DESPAWN_RADIUS_M - minMarginM;
+          if (thresh <= 0 || dSq > thresh * thresh) {
+            const margin = FAUNA_DESPAWN_RADIUS_M - Math.hypot(ds, du);
+            if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+          }
+        }
         i++;
         continue;
       }
@@ -145,12 +165,48 @@ export function materializeAndCullWindow(
         halfTiles,
         totalTs0,
       );
-      if (ds * ds + du * du > DESPAWN_RADIUS_SQ) {
+      const dSq = ds * ds + du * du;
+      if (dSq > DESPAWN_RADIUS_SQ) {
         hMat[hIdx] = 0;
+      } else if (guard && minMarginM > 0) {
+        const thresh = FAUNA_DESPAWN_RADIUS_M - minMarginM;
+        if (thresh <= 0 || dSq > thresh * thresh) {
+          const margin = FAUNA_DESPAWN_RADIUS_M - Math.hypot(ds, du);
+          if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+        }
       }
       continue;
     }
-    if (buf.count >= buf.capacity || du < -FAUNA_ACTIVE_RADIUS_M || du > FAUNA_ACTIVE_RADIUS_M) {
+    const duAbs = du < 0 ? -du : du;
+    if (buf.count >= buf.capacity) {
+      if (guard && minMarginM > 0) {
+        const ds = fastDeltaPosS(
+          pTs0,
+          pS,
+          hAnchorTs0[hIdx] as number,
+          hAnchorS[hIdx] as number,
+          halfTiles,
+          totalTs0,
+        );
+        if (ds * ds + du * du <= ACTIVE_RADIUS_SQ) {
+          minMarginM = 0;
+        }
+      }
+      continue;
+    }
+    if (duAbs > FAUNA_ACTIVE_RADIUS_M) {
+      if (guard && minMarginM > 0 && duAbs - FAUNA_ACTIVE_RADIUS_M < minMarginM) {
+        const ds = fastDeltaPosS(
+          pTs0,
+          pS,
+          hAnchorTs0[hIdx] as number,
+          hAnchorS[hIdx] as number,
+          halfTiles,
+          totalTs0,
+        );
+        const margin = Math.hypot(ds, du) - FAUNA_ACTIVE_RADIUS_M;
+        if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+      }
       continue;
     }
     const ds = fastDeltaPosS(
@@ -161,9 +217,20 @@ export function materializeAndCullWindow(
       halfTiles,
       totalTs0,
     );
-    if (ds * ds + du * du > ACTIVE_RADIUS_SQ) continue;
+    const dSq = ds * ds + du * du;
+    if (dSq > ACTIVE_RADIUS_SQ) {
+      if (guard && minMarginM > 0) {
+        const thresh = FAUNA_ACTIVE_RADIUS_M + minMarginM;
+        if (dSq < thresh * thresh) {
+          const margin = Math.hypot(ds, du) - FAUNA_ACTIVE_RADIUS_M;
+          if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+        }
+      }
+      continue;
+    }
 
     hMat[hIdx] = 1;
+    minMarginM = 0;
     const spId = herds.speciesId[hIdx] as number;
     const sp = catalog.species[spId] as FaunaSpecies | undefined;
     if (!sp) continue;
@@ -254,5 +321,13 @@ export function materializeAndCullWindow(
 
   if (mutated) {
     markFaunaCreaturesMutated(residency, true);
+  }
+  if (guard) {
+    guard.anchorTs0 = pTs0;
+    guard.anchorS = pS;
+    guard.anchorU = pU;
+    guard.minMarginM = mutated ? 0 : minMarginM;
+    guard.accEntityDispM = 0;
+    guard.valid = !mutated && minMarginM > 0;
   }
 }

@@ -103,8 +103,17 @@ function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
 
 function writeWrappedPos(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): RingPos {
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  let ts0 = Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  let s = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawTs0 = pos.ts0;
+  const rawS = pos.s;
+  if (tilesPerRing > 0 && rawTs0 >= 0 && rawTs0 < tilesPerRing && rawS >= 0 && rawS < TILE_BASE_M) {
+    out.ts0 = rawTs0 === 0 ? 0 : rawTs0;
+    out.s = rawS === 0 ? 0 : rawS;
+    out.u = Number.isFinite(pos.u) ? pos.u : 0;
+    out.h = Number.isFinite(pos.h) ? pos.h : 0;
+    return out;
+  }
+  let ts0 = Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(rawTs0, tilesPerRing) : 0;
+  let s = Number.isFinite(rawS) ? rawS : 0;
   if (s < 0 || s >= TILE_BASE_M) {
     const carry = Math.floor(s / TILE_BASE_M);
     s = floorMod(s, TILE_BASE_M);
@@ -376,43 +385,139 @@ export function conditionStrengthFactor(condition: RingSpec['condition']): numbe
   }
 }
 
-/**
- * Evaluates the dawn/dusk terminator thermal updraft/sink and spinward surge at `(absS, u, heightM, timeS)`
- * directly into `out` without heap allocation.
- */
-export function evaluateTerminatorThermal(
+interface ThermalSpecFieldCache {
+  spec: RingSpec | null;
+  circumferenceM: number;
+  radiusM: number;
+  widthM: number;
+  gravityG: number;
+  atmosphereRef: RingSpec['atmosphere'];
+  lightRef: RingSpec['light'];
+  ends: RingSpec['ends'];
+  bands: RingSpec['bands'];
+  generator: RingSpec['generator'];
+  validGeom: boolean;
+  validLight: boolean;
+  gravG: number;
+  omega: number;
+  topM: number;
+  scaleH: number;
+  optBPairs: number;
+  duskS: number;
+  validDusk: boolean;
+  periodS: number;
+}
+
+const cachedSpecField: ThermalSpecFieldCache = {
+  spec: null,
+  circumferenceM: Number.NaN,
+  radiusM: Number.NaN,
+  widthM: Number.NaN,
+  gravityG: Number.NaN,
+  atmosphereRef: undefined as unknown as RingSpec['atmosphere'],
+  lightRef: undefined as unknown as RingSpec['light'],
+  ends: undefined as unknown as RingSpec['ends'],
+  bands: undefined as unknown as RingSpec['bands'],
+  generator: undefined as unknown as RingSpec['generator'],
+  validGeom: false,
+  validLight: false,
+  gravG: 1,
+  omega: 0,
+  topM: 0,
+  scaleH: EARTH_SCALE_HEIGHT_M,
+  optBPairs: 0,
+  duskS: Number.NaN,
+  validDusk: false,
+  periodS: 0,
+};
+
+function syncSpecFieldCache(spec: RingSpec | null | undefined): ThermalSpecFieldCache | null {
+  if (!spec || typeof spec !== 'object') return null;
+  if (
+    cachedSpecField.spec === spec &&
+    cachedSpecField.circumferenceM === spec.circumferenceM &&
+    cachedSpecField.radiusM === spec.radiusM &&
+    cachedSpecField.widthM === spec.widthM &&
+    cachedSpecField.gravityG === spec.gravityG &&
+    cachedSpecField.atmosphereRef === spec.atmosphere &&
+    cachedSpecField.lightRef === spec.light &&
+    cachedSpecField.ends === spec.ends &&
+    cachedSpecField.bands === spec.bands &&
+    cachedSpecField.generator === spec.generator
+  ) {
+    return cachedSpecField;
+  }
+  const validGeom = isValidRingGeom(spec);
+  cachedSpecField.spec = spec;
+  cachedSpecField.circumferenceM = spec.circumferenceM;
+  cachedSpecField.radiusM = spec.radiusM;
+  cachedSpecField.widthM = spec.widthM;
+  cachedSpecField.gravityG = spec.gravityG;
+  cachedSpecField.atmosphereRef = spec.atmosphere;
+  cachedSpecField.lightRef = spec.light;
+  cachedSpecField.ends = spec.ends;
+  cachedSpecField.bands = spec.bands;
+  cachedSpecField.generator = spec.generator;
+  cachedSpecField.validGeom = validGeom;
+  if (validGeom) {
+    const g = safeGravityG(spec);
+    cachedSpecField.gravG = g;
+    cachedSpecField.omega = ringOmegaRadS(spec);
+    cachedSpecField.topM = craftAirThicknessM(spec);
+    cachedSpecField.scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.1, g);
+    cachedSpecField.optBPairs = resolveThermalOptionBBandPairs(spec);
+    const validLight = Boolean(
+      spec.light && typeof spec.light === 'object' && hasValidLightConfig(spec.light),
+    );
+    cachedSpecField.validLight = validLight;
+    if (validLight) {
+      try {
+        const d = duskDurationS(spec);
+        cachedSpecField.duskS = d;
+        cachedSpecField.validDusk = Number.isFinite(d) && d > 0;
+      } catch {
+        cachedSpecField.duskS = Number.NaN;
+        cachedSpecField.validDusk = false;
+      }
+      cachedSpecField.periodS = lightPeriodS(spec);
+    } else {
+      cachedSpecField.duskS = Number.NaN;
+      cachedSpecField.validDusk = false;
+      cachedSpecField.periodS = 0;
+    }
+  } else {
+    cachedSpecField.gravG = 1;
+    cachedSpecField.omega = 0;
+    cachedSpecField.topM = 0;
+    cachedSpecField.scaleH = EARTH_SCALE_HEIGHT_M;
+    cachedSpecField.optBPairs = 0;
+    cachedSpecField.validLight = false;
+    cachedSpecField.duskS = Number.NaN;
+    cachedSpecField.validDusk = false;
+    cachedSpecField.periodS = 0;
+  }
+  return cachedSpecField;
+}
+
+function evaluateTerminatorThermalCore(
   spec: RingSpec,
+  sc: ThermalSpecFieldCache,
   absS: number,
   u: number,
-  heightM: number,
+  safeH: number,
   aglM: number,
   timeS: number,
-  repairedMask = 0,
-  out: ThermalSample = createThermalSample(),
-  tuning: Readonly<ThermalTuning> = DEFAULT_THERMAL_TUNING,
+  rho: number,
+  repairedMask: number,
+  target: ThermalSample,
+  cfg: Readonly<ThermalTuning>,
 ): ThermalSample {
-  const target = out ?? createThermalSample();
-  const cfg = tuning ?? DEFAULT_THERMAL_TUNING;
-  target.terminatorLiftMps = 0;
-  target.surgeS = 0;
-  target.surgeU = 0;
-  target.terminatorPhase = 'none';
-
-  if (!isValidRingGeom(spec) || !spec.light || typeof spec.light !== 'object') {
-    target.airDensity = 0;
-    return target;
-  }
-
-  const safeH = Number.isFinite(heightM) ? heightM : 0;
-  const rho = airDensityAt(spec, safeH);
-  const topM = craftAirThicknessM(spec);
-  target.airDensity = rho;
-
+  const topM = sc.topM;
   if (
     !(rho > 0) ||
     !(topM > 0) ||
     safeH >= topM ||
-    !hasValidLightConfig(spec.light) ||
+    !sc.validLight ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(timeS)
@@ -431,22 +536,24 @@ export function evaluateTerminatorThermal(
     isDegradedArtificial = cond < 0.999;
   }
 
-  let rawDuskS = Number.NaN;
-  try {
-    rawDuskS = duskDurationS(spec);
-  } catch {
-    return target;
+  let rawDuskS = sc.duskS;
+  let validDusk = sc.validDusk;
+  if (!validDusk && sc.validLight && spec.light.kind === 'artificial') {
+    try {
+      rawDuskS = duskDurationS(spec);
+      validDusk = Number.isFinite(rawDuskS) && rawDuskS > 0;
+    } catch {
+      return target;
+    }
   }
-  const validDusk = Number.isFinite(rawDuskS) && rawDuskS > 0;
   const dtProbe = validDusk ? clamp(rawDuskS * 0.05, 1, 60) : 5;
   const safeDuskS = validDusk ? rawDuskS : 100;
 
-  // Reduce time modulo the lighting period so huge timestamps (e.g. 1e15 s) stay accurate across +/-dtProbe.
-  const periodS = lightPeriodS(spec);
+  const periodS = sc.periodS;
   const tWrapped = periodS > 0 ? floorMod(timeS, periodS) : timeS;
-  const wrappedAbsS = floorMod(absS, spec.circumferenceM);
+  const wrappedAbsS =
+    absS >= 0 && absS < spec.circumferenceM ? absS : floorMod(absS, spec.circumferenceM);
 
-  const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.1, safeGravityG(spec));
   const ceilingScale = finiteOr(
     cfg.terminatorCeilingScaleH,
     DEFAULT_THERMAL_TUNING.terminatorCeilingScaleH,
@@ -459,7 +566,7 @@ export function evaluateTerminatorThermal(
     minCeiling,
     finiteOr(cfg.terminatorMaxCeilingM, DEFAULT_THERMAL_TUNING.terminatorMaxCeilingM),
   );
-  const ceilingM = Math.min(topM, clamp(scaleH * ceilingScale, minCeiling, maxCeiling));
+  const ceilingM = Math.min(topM, clamp(sc.scaleH * ceilingScale, minCeiling, maxCeiling));
   if (safeH >= ceilingM) return target;
 
   const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
@@ -468,7 +575,6 @@ export function evaluateTerminatorThermal(
   const altFactor = lowRamp * topTaper;
   if (!(altFactor > 0)) return target;
 
-  // Degraded artificial rings flicker at noon/midnight on brownout segments; gate cleanly to dawn/dusk windows.
   if (spec.light.kind === 'artificial' && spec.light.artificial) {
     let frac = Number.NaN;
     try {
@@ -505,7 +611,6 @@ export function evaluateTerminatorThermal(
   let rate = dsunDt * safeDuskS;
 
   if (isDegradedArtificial) {
-    // Reject dead-rail ember glow (<= 0.08) and 1.25 Hz flicker reversals across +/-0.45*duskDurationS.
     const dtMacro = periodS > 0 ? Math.min(safeDuskS * 0.45, periodS * 0.2) : safeDuskS * 0.45;
     try {
       lightAtInto(spec, wrappedAbsS, u, tWrapped - dtMacro, lightPrev, mask);
@@ -553,6 +658,52 @@ export function evaluateTerminatorThermal(
     target.surgeU = 0;
   }
   return target;
+}
+
+/**
+ * Evaluates the dawn/dusk terminator thermal updraft/sink and spinward surge at `(absS, u, heightM, timeS)`
+ * directly into `out` without heap allocation.
+ */
+export function evaluateTerminatorThermal(
+  spec: RingSpec,
+  absS: number,
+  u: number,
+  heightM: number,
+  aglM: number,
+  timeS: number,
+  repairedMask = 0,
+  out: ThermalSample = createThermalSample(),
+  tuning: Readonly<ThermalTuning> = DEFAULT_THERMAL_TUNING,
+): ThermalSample {
+  const target = out ?? createThermalSample();
+  const cfg = tuning ?? DEFAULT_THERMAL_TUNING;
+  target.terminatorLiftMps = 0;
+  target.surgeS = 0;
+  target.surgeU = 0;
+  target.terminatorPhase = 'none';
+
+  const sc = syncSpecFieldCache(spec);
+  if (!sc?.validGeom || !spec.light || typeof spec.light !== 'object') {
+    target.airDensity = 0;
+    return target;
+  }
+
+  const safeH = Number.isFinite(heightM) ? heightM : 0;
+  const rho = airDensityAt(spec, safeH);
+  target.airDensity = rho;
+  return evaluateTerminatorThermalCore(
+    spec,
+    sc,
+    absS,
+    u,
+    safeH,
+    aglM,
+    timeS,
+    rho,
+    repairedMask,
+    target,
+    cfg,
+  );
 }
 
 /**
@@ -866,22 +1017,21 @@ export function evaluateThermalField(
   target.intensity = 0;
   target.terminatorPhase = 'none';
   target.airDensity = 0;
-  target.effectiveG = isValidRingGeom(spec) ? safeGravityG(spec) : 1;
 
-  if (!isValidRingGeom(spec) || !isFiniteRingPos(pos)) {
+  const sc = syncSpecFieldCache(spec);
+  target.effectiveG = sc?.validGeom ? sc.gravG : 1;
+
+  if (!sc?.validGeom || !isFiniteRingPos(pos)) {
     return target;
   }
 
   const C = spec.circumferenceM;
-  const omega = ringOmegaRadS(spec);
-  rotatingFrameAccel(spec.radiusM, omega, pos.h, 0, 0, rotScratch);
-  const safeAH = Number.isFinite(rotScratch.aH)
-    ? rotScratch.aH
-    : -safeGravityG(spec) * STANDARD_GRAVITY_MPS2;
+  rotatingFrameAccel(spec.radiusM, sc.omega, pos.h, 0, 0, rotScratch);
+  const safeAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -sc.gravG * STANDARD_GRAVITY_MPS2;
   target.effectiveG = -safeAH / STANDARD_GRAVITY_MPS2;
 
   const rho = airDensityAt(spec, pos.h);
-  const topM = craftAirThicknessM(spec);
+  const topM = sc.topM;
   target.airDensity = rho;
   if (!(rho > 0) || !(topM > 0) || pos.h >= topM) {
     return target;
@@ -889,13 +1039,25 @@ export function evaluateThermalField(
 
   // O'Neill Option B transparent glass skylight bays have no sunlit soil/rock boundary layer,
   // so surface thermal plumes & terminator heating stay calm (preserving exact airDensity & effectiveG).
-  if (isThermalPosInOneillWindow(spec, pos)) {
+  if (sc.optBPairs > 0 && isThermalPosInOneillWindow(spec, pos)) {
     return target;
   }
 
   // 1. Terminator thermal contribution (wrap tile index modulo ring tiles ahead of float64 product).
   const absSM = wrapTileAbsS(pos, C);
-  evaluateTerminatorThermal(spec, absSM, pos.u, pos.h, aglM, timeS, repairedMask, target, cfg);
+  evaluateTerminatorThermalCore(
+    spec,
+    sc,
+    absSM,
+    pos.u,
+    pos.h,
+    aglM,
+    timeS,
+    rho,
+    repairedMask,
+    target,
+    cfg,
+  );
 
   // 2. Columnar thermal contributions (exact float64 deltaPosS across s = 0).
   const cols = Array.isArray(columns) ? columns : [];
