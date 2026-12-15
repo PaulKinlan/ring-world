@@ -37,6 +37,13 @@ export {
 } from './glb/glb.ts';
 export { bakeMasks } from './glb/masks.ts';
 export { octDecode, octEncode } from './glb/octahedral.ts';
+export {
+  DEFAULT_CREASE_ANGLE_DEG,
+  hasAuthoredSmoothNormals,
+  type WeldCreaseNormalsOptions,
+  weldAndSmoothSourceMesh,
+  weldMeshIfNeeded,
+} from './glb/weld-normals.ts';
 // tools-model-lod: levels of detail.
 export {
   buildLods,

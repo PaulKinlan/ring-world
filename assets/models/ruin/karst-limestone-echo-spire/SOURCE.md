@@ -5,5 +5,5 @@
 - Source: tools/models/generate/karst-limestone-echo-spire.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: karst-limestone-echo-spire.f0d6d354.glb
+- File: karst-limestone-echo-spire.28a89328.glb
 - Command: pnpm models import tools/models/generate/karst-limestone-echo-spire.ts --id ruin/karst-limestone-echo-spire --kind ruin --licence Arcward procedural --export buildKarstLimestoneEchoSpireModel
