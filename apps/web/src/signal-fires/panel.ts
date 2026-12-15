@@ -39,6 +39,7 @@ export interface PanelState {
 export interface SignalFiresPanel {
   readonly root: HTMLElement;
   update(state: PanelState): void;
+  setOpen(open: boolean): void;
   say(text: string): void;
   remove(): void;
 }
@@ -122,6 +123,9 @@ export function mountSignalFiresPanel(doc: Document, handlers: PanelHandlers): S
     },
     say(text) {
       status.textContent = text;
+    },
+    setOpen(open) {
+      details.open = Boolean(open);
     },
     remove() {
       root.remove();

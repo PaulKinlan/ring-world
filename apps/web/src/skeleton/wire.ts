@@ -7,6 +7,7 @@
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
+import { hasDayHashMarker, isDayRoutePath } from '../base-path.ts';
 import {
   BARE_ROOT_LAZY_WORKER_FLAGS,
   type BareRenderPortToken,
@@ -259,9 +260,14 @@ export function startSkeleton(
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
+  const autoDayFlags =
+    (isDayRoutePath(loc?.pathname) || hasDayHashMarker(loc?.hash)) &&
+    !isFlagDisabled(requested, 'ring-of-the-day')
+      ? ['ring-of-the-day']
+      : [];
   const lowStart = lowQuality(search, requested, opts);
   const defaults = resolveSkeletonDefaultFlags(requested, { lowStart });
-  const on = flagsOn([...requested, ...defaults], flags ?? bootFlagPlaceholders());
+  const on = flagsOn([...requested, ...autoDayFlags, ...defaults], flags ?? bootFlagPlaceholders());
   const { craftNeedsModelsPass, workerFlags } = resolveSkeletonWorkerFlags({
     requested,
     defaults,

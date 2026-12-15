@@ -12,6 +12,7 @@ import {
   CLOUD_SHADOW_SAMPLES,
   type CloudLayer,
   clamp01,
+  clampCloudCoverage,
   cloudDensity,
   cloudHorizonRange,
   cloudMarchStepConfig,
@@ -1037,5 +1038,8 @@ describe('cloudMarchStepConfig & grazing empty-space stride caps (#1207)', () =>
     fitCloudLayerToRadius(1_500, 4_000, Number.NaN, out);
     expect(out.baseM).toBe(1_500);
     expect(out.topM).toBe(4_000);
+    expect(clampCloudCoverage(-0.2)).toBe(0);
+    expect(clampCloudCoverage(1.7)).toBe(1);
+    expect(clampCloudCoverage(0.45)).toBe(0.45);
   });
 });

@@ -368,6 +368,9 @@ describe('attachToolDock lifecycle & routing', () => {
       ['fauna', 'fauna', 'arcward:open-fauna-guide'],
       ['controls-guide', 'controls-guide', 'arcward:open-controls-guide'],
       ['cairns', 'signal-cairns', 'arcward:open-cairns'],
+      ['seed-carrying', 'seed-carrying', 'arcward:open-seed-carrying'],
+      ['signal-fires', 'signal-fires', 'arcward:open-signal-fires'],
+      ['ring-of-the-day', 'ring-of-the-day', 'arcward:open-ring-of-the-day'],
       ['echo-stones', 'echo-stones', 'arcward:open-echo-stones'],
       ['flag-hub', 'flag-hub', 'arcward:open-flag-hub'],
       ['flight-autopilot', 'flight-autopilot', 'arcward:open-flight-autopilot'],
@@ -542,9 +545,15 @@ describe('attachToolDock lifecycle & routing', () => {
     const detachBare = attachToolDock(bareApp);
     await bareApp.started;
     await Promise.resolve();
-    expect(published.at(-1)?.items.find((i) => i.id === 'field-guide')).toMatchObject({
+    for (const flagName of ['field-guide', 'seed-carrying', 'ring-of-the-day'] as const) {
+      expect(published.at(-1)?.items.find((i) => i.id === flagName)).toMatchObject({
+        active: false,
+        badge: 'Launch',
+      });
+    }
+    expect(published.at(-1)?.items.find((i) => i.id === 'signal-fires')).toMatchObject({
       active: false,
-      badge: 'Launch',
+      badge: 'Enable',
     });
     detachBare();
 

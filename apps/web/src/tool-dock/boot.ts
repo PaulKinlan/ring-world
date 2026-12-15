@@ -14,14 +14,13 @@ import {
 } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
-import { isFlagOptedOut } from './discovery-catalog.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
   DISCOVERY_TOOL_CATALOG_ENTRIES,
   type ToolDockCatalogEntry,
 } from './discovery-goals.ts';
-import { createFieldGuideLazyLauncher } from './field-guide-launcher.ts';
+import { createBuiltInToolLaunchers } from './field-guide-launcher.ts';
 
 export { buildFlagEnableUrl, type ToolDockCatalogEntry };
 
@@ -136,6 +135,24 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     selector: '[data-panel="cairns"] button',
   },
   {
+    id: 'seed-carrying',
+    label: 'Seeds & Groves',
+    description: 'Gather tree seeds, carry a pouch & plant groves that grow over ring time.',
+    category: 'build',
+    flag: 'seed-carrying',
+    openEvent: 'arcward:open-seed-carrying',
+    selector: '.aw-seed-carrying summary',
+  },
+  {
+    id: 'signal-fires',
+    label: 'Signal Fires',
+    description: 'Light & feed campfires visible as warm points along the sky arch.',
+    category: 'build',
+    flag: 'signal-fires',
+    openEvent: 'arcward:open-signal-fires',
+    selector: '.aw-signal-fires summary',
+  },
+  {
     id: 'flag-hub',
     label: 'Explore Modes (Flag Hub)',
     description: 'Browse curated presets and toggle optional milestone features.',
@@ -209,6 +226,15 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     openEvent: 'arcward:open-ring-atlas',
     selector: '.aw-atlas-trigger',
     dialogSelector: 'dialog.aw-atlas-dialog',
+  },
+  {
+    id: 'ring-of-the-day',
+    label: 'Ring of the Day',
+    description: "Visit today's daily ring, shared gallery & past-days calendar.",
+    category: 'explore',
+    flag: 'ring-of-the-day',
+    openEvent: 'arcward:open-ring-of-the-day',
+    selector: '.aw-rotd-actions button',
   },
   {
     id: 'field-guide',
@@ -421,23 +447,17 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
   };
   const discoveryGoals = attachDiscoveryGoals({ app, hasActiveFlag: hasFlagName });
   let disposed = false;
-  const fieldGuideLauncher = createFieldGuideLazyLauncher(app, () => disposed);
-  const canLaunchWaypoints = Boolean(
-    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints,
-  );
-  const canLaunchFieldGuide =
-    !hasFlagName('field-guide') &&
-    !isFlagOptedOut(app?.address?.flags, 'field-guide') &&
-    !isFlagOptedOut(app?.flags, 'field-guide') &&
-    !baseLazyLaunchers?.['field-guide'];
-  const lazyLaunchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined =
-    canLaunchWaypoints || canLaunchFieldGuide
-      ? {
-          ...(baseLazyLaunchers ?? {}),
-          ...(canLaunchWaypoints ? { waypoints: () => discoveryGoals.launchWaypoints() } : {}),
-          ...(canLaunchFieldGuide ? { 'field-guide': () => fieldGuideLauncher.launch() } : {}),
-        }
-      : baseLazyLaunchers;
+  const builtInLaunchers = createBuiltInToolLaunchers({
+    app,
+    isDisposed: () => disposed,
+    hasFlagName,
+    baseLaunchers: baseLazyLaunchers,
+    waypointsLauncher: {
+      launch: () => discoveryGoals.launchWaypoints(),
+      isLoaded: () => discoveryGoals.isWaypointsLoaded(),
+    },
+  });
+  const lazyLaunchers = builtInLaunchers.launchers;
   const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
@@ -445,11 +465,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     const set = new Set<string>();
     for (const id of lazyIds) {
       try {
-        if (
-          safeOpts.isLazyLoaded?.(id) ||
-          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded()) ||
-          (id === 'field-guide' && fieldGuideLauncher.isLoaded())
-        ) {
+        if (safeOpts.isLazyLoaded?.(id) || builtInLaunchers.isLoaded(id)) {
           set.add(id);
         }
       } catch {
@@ -666,7 +682,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (disposed) return;
     disposed = true;
     discoveryGoals.stop();
-    fieldGuideLauncher.stop();
+    builtInLaunchers.stop();
     if (typeof document !== 'undefined') {
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);
