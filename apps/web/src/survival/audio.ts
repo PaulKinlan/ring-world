@@ -23,8 +23,11 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
+  type AudioGestureRetryHandle,
+  type AudioGestureUnlock,
+  createAudioGestureUnlock,
   isAudioContextSettled,
-  runAudioPostUnlock,
+  releaseUnlockedAudioContext,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
 
@@ -192,7 +195,7 @@ export function createSurvivalAudioBridge(
     });
   };
 
-  const teardownAudio = (): void => {
+  const teardownAudio = (releaseContext = true): void => {
     if (handle) {
       try {
         handle.stop();
@@ -201,10 +204,10 @@ export function createSurvivalAudioBridge(
       }
       handle = null;
     }
-    if (ownedCtx) {
+    if (releaseContext && ownedCtx) {
       const ctx = ownedCtx;
       ownedCtx = null;
-      safePromiseVoid(() => ctx.close());
+      releaseUnlockedAudioContext(ctx, sharedGesture);
     }
     audioStarted = false;
   };
@@ -212,7 +215,7 @@ export function createSurvivalAudioBridge(
   const desiredActiveNow = (): boolean =>
     !stopped && volumeNow() > 0 && shouldHandleBeActive(currentParams, flagActive);
 
-  const ensureStarted = (forceCueWake = false, gestureEv?: Event): SurvivalAudioHandle | null => {
+  const ensureStarted = (forceCueWake = false): SurvivalAudioHandle | null => {
     if (stopped || !enableAudio || !gestureUnlocked) return null;
     const vol = volumeNow();
     if (vol <= 0) return null;
@@ -245,36 +248,20 @@ export function createSurvivalAudioBridge(
       return handle;
     }
 
-    if (typeof AudioCtxCtor !== 'function') {
+    const ac = ownedCtx;
+    if (!ac || ac.state === 'closed') {
       audioStarted = false;
       return null;
     }
-
     try {
-      const ac = new AudioCtxCtor();
-      ownedCtx = ac;
-      if (ac.state === 'suspended') {
-        safePromiseVoid(() => ac.resume());
-      }
-      runAudioPostUnlock(
-        gestureEv,
-        () => {
-          if (stopped || ownedCtx !== ac || handle) return;
-          try {
-            const created = startSurvivalAudio(ac, startOpts);
-            handle = created;
-            void Promise.resolve(created.ready).catch(() => {
-              if (handle === created) teardownAudio();
-            });
-          } catch {
-            if (ownedCtx === ac) teardownAudio();
-          }
-        },
-        { isDisposed: () => stopped || ownedCtx !== ac },
-      );
+      const created = startSurvivalAudio(ac, startOpts);
+      handle = created;
+      void Promise.resolve(created.ready).catch(() => {
+        if (handle === created) teardownAudio(false);
+      });
       return handle;
     } catch {
-      teardownAudio();
+      teardownAudio(false);
       return null;
     }
   };
@@ -332,12 +319,6 @@ export function createSurvivalAudioBridge(
     { doc, storage: safeOpts.storage },
   );
 
-  const onUserGesture = (ev?: Event): void => {
-    if (stopped) return;
-    gestureUnlocked = true;
-    ensureStarted(false, ev);
-  };
-
   const gestureTarget = win ?? doc;
   const muteSub = subscribeAudioMutePreference(
     () => {
@@ -348,18 +329,41 @@ export function createSurvivalAudioBridge(
     { doc, storage: safeOpts.storage },
   );
 
-  const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
-    target: gestureTarget,
-    capture: true,
-    getContext: () => ownedCtx,
-    isSettled: () => gestureUnlocked && (!audioStarted || isAudioContextSettled(ownedCtx)),
-  });
+  let sharedGesture: AudioGestureUnlock | null = null;
+  let gestureUnlock: AudioGestureRetryHandle | null = null;
+  if (safeOpts.createAudio) {
+    gestureUnlock = unlockAudioContextOnGesture(
+      () => {
+        if (stopped) return;
+        gestureUnlocked = true;
+        ensureStarted(false);
+      },
+      {
+        target: gestureTarget,
+        capture: true,
+        getContext: () => ownedCtx,
+        isSettled: () => gestureUnlocked && (!audioStarted || isAudioContextSettled(ownedCtx)),
+      },
+    );
+  } else {
+    const shared = createAudioGestureUnlock('feature.survival', enableAudio, {
+      target: gestureTarget,
+    });
+    sharedGesture = shared;
+    shared.onUnlock(() => {
+      if (stopped) return;
+      gestureUnlocked = true;
+      if (!ownedCtx) ownedCtx = shared.takeContext();
+      ensureStarted(false);
+    });
+  }
 
   return {
     isStarted: () => audioStarted && handle !== null,
     lastParams: () => ({ ...currentParams }),
     unlock(): void {
-      gestureUnlock.trigger();
+      if (sharedGesture) sharedGesture.trigger?.();
+      else gestureUnlock?.trigger();
     },
     sync(input: SurvivalAudioSyncInput): SurvivalAudioParams {
       if (stopped || !input || typeof input !== 'object') return { ...currentParams };
@@ -442,7 +446,7 @@ export function createSurvivalAudioBridge(
       lastCueMs.clear();
       if (audioStarted) {
         resumeAfterSwap = Boolean(spec);
-        teardownAudio();
+        teardownAudio(false);
       } else {
         resumeAfterSwap = false;
       }
@@ -450,10 +454,11 @@ export function createSurvivalAudioBridge(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      gestureUnlock.dispose();
+      gestureUnlock?.dispose();
       safeCall(() => a11ySub.stop());
       safeCall(() => muteSub.stop());
-      teardownAudio();
+      teardownAudio(true);
+      sharedGesture?.dispose();
     },
   };
 }

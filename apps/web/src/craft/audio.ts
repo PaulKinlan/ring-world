@@ -10,7 +10,13 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { getAudioContextCtor, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import {
+  type AudioGestureRetryHandle,
+  type AudioGestureUnlock,
+  createAudioGestureUnlock,
+  releaseUnlockedAudioContext,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
 import { subscribeCraftTelemetry } from './bridge.ts';
 
 /** Calmed linear base volume for standalone craft audio (`#5273`, `Refs #5231`). */
@@ -65,17 +71,8 @@ export function attachCraftAudio(
   const ctrl = opts.createController
     ? opts.createController()
     : createCraftAudioController(null, {
-        createContext: () => {
-          const Ctor = getAudioContextCtor();
-          if (typeof Ctor !== 'function') return null;
-          try {
-            const created = new Ctor();
-            trackedCtx = created;
-            return created;
-          } catch {
-            return null;
-          }
-        },
+        createContext: () => trackedCtx,
+        ownsContext: false,
       });
 
   let stopped = false;
@@ -109,20 +106,32 @@ export function attachCraftAudio(
     safeCall(() => ctrl.update({ mono: true }));
   }
 
-  const gestureUnlock = unlockAudioContextOnGesture(
-    () => {
-      if (!stopped) safeCall(() => ctrl.unlock());
-    },
-    opts.createController
-      ? { target: win }
-      : {
-          target: win,
-          getContext: () => trackedCtx,
-        },
-  );
+  let sharedGesture: AudioGestureUnlock | null = null;
+  let gestureUnlock: AudioGestureRetryHandle | null = null;
+  if (opts.createController) {
+    gestureUnlock = unlockAudioContextOnGesture(
+      () => {
+        if (!stopped) safeCall(() => ctrl.unlock());
+      },
+      { target: win },
+    );
+  } else {
+    const shared = createAudioGestureUnlock('feature.craft', true, { target: win });
+    sharedGesture = shared;
+    shared.onUnlock(() => {
+      if (stopped) return;
+      if (!trackedCtx) trackedCtx = shared.takeContext();
+      safeCall(() => ctrl.unlock());
+    });
+  }
 
   if (opts.unlockOnAttach === true) {
-    gestureUnlock.trigger();
+    if (sharedGesture) {
+      sharedGesture.trigger?.();
+      if (!ctrl.unlocked) safeCall(() => ctrl.unlock());
+    } else {
+      gestureUnlock?.trigger();
+    }
   }
 
   const offTelemetry = subscribeCraftTelemetry(app, (telemetry) => {
@@ -151,10 +160,14 @@ export function attachCraftAudio(
       stopped = true;
       safeCall(() => a11ySub.stop());
       safeCall(() => muteSub.stop());
-      gestureUnlock.dispose();
+      gestureUnlock?.dispose();
       safeCall(offTelemetry);
       safeCall(offRing);
       safeCall(() => ctrl.dispose());
+      const ctxToRelease = trackedCtx;
+      trackedCtx = null;
+      safeCall(() => releaseUnlockedAudioContext(ctxToRelease, sharedGesture));
+      sharedGesture?.dispose();
     },
   };
 }

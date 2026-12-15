@@ -34,6 +34,8 @@ export interface CreateCraftAudioControllerOptions {
   readonly volume?: number;
   /** Lazy AudioContext factory invoked strictly on user gesture (`unlock()`) when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
+  /** Whether `dispose()` should close a context created by `createContext` (default `true`). */
+  readonly ownsContext?: boolean;
 }
 
 export interface CraftAudioController {
@@ -357,7 +359,7 @@ export function createCraftAudioController(
     }
     if (created) {
       audioCtx = created;
-      ownsContext = true;
+      ownsContext = safeOpts.ownsContext !== false;
     }
   };
 
