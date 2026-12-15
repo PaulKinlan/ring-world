@@ -1127,4 +1127,34 @@ describe('budget', () => {
       expect(warmM.normalisedMs).toBeLessThan(10 * BUDGETS.tileGenMs);
     }
   }, 60_000);
+
+  it('retains all prepared fine carve blocks across repeated L11 and L12 gathers without LRU self-eviction (#6561)', () => {
+    for (const preset of LARGE_PRESETS) {
+      for (const terrainVersion of [1, 2] as const) {
+        const spec = {
+          ...ringSpecFromName(`fine-lru-${preset}-v${terrainVersion}`, presets[preset]).spec,
+          terrainVersion,
+        };
+        const ctx = ringContext(spec);
+        clearFineCarveCache(ctx);
+        for (const level of [11, 12] as const) {
+          const step = 1 << level;
+          const sMid = (TILE_QUADS / 2) * step;
+          const halfS = (TILE_QUADS / 2 + 1) * step;
+          const u0 = -step;
+          const u1 = (TILE_QUADS + 1) * step;
+          const first: ProvinceCarve[] = [];
+          const second: ProvinceCarve[] = [];
+          const grid = createFineCarveGrid();
+          gatherFineCarves(ctx, sMid, halfS, u0, u1, first, grid);
+          gatherFineCarves(ctx, sMid, halfS, u0, u1, second, grid);
+          expect(first.length, `${preset} v${terrainVersion} L${level}`).toBeGreaterThan(0);
+          expect(second.length, `${preset} v${terrainVersion} L${level}`).toBe(first.length);
+          for (let i = 0; i < first.length; i++) {
+            expect(second[i], `${preset} v${terrainVersion} L${level} block ${i}`).toBe(first[i]);
+          }
+        }
+      }
+    }
+  });
 });
