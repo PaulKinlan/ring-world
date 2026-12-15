@@ -49,13 +49,11 @@ import { MAX_CASCADES } from '../shadows/layout.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
-  createLodPick,
-  ditherKeepRange,
-  MODEL_LOD_BAND_OCTAVES,
-  MODEL_LOD_THRESHOLDS_PX,
-  pickLod,
-  projectedSizePx,
-} from './lod.ts';
+  createModelsCullPackTsScratch,
+  cullAndCountModelsTs,
+  packModelsEntriesTs,
+} from './cull-pack-ts.ts';
+import { MODEL_LOD_BAND_OCTAVES, MODEL_LOD_THRESHOLDS_PX } from './lod.ts';
 import {
   createModelMaterialBindGroupLayout,
   MODEL_MATERIAL_UNIFORM_BYTES,
@@ -195,11 +193,13 @@ const C_FADE_OTHER_VISIBLE = 4;
 const CLASSES = 5;
 const BUCKETS_PER_MODEL = MODEL_LOD_COUNT * CLASSES;
 
-const INSTANCE_BYTES = MODEL_INSTANCE_STRIDE * 4;
+const INSTANCE_STRIDE = MODEL_INSTANCE_STRIDE;
+const INSTANCE_BYTES = INSTANCE_STRIDE * 4;
 const MIN_ENTRY_CAPACITY = 256;
 const SPEC_ALL_MASK = 31;
 /** Distance margin above MODEL_DISTANT_MAT_DIST2 (100 m) ensuring every fragment in a macro-only bucket is >= 100 m. */
 const MODEL_MACRO_ONLY_CLEAR_M = 100.5;
+const MACRO_CLEAR_MIN_SQ = MODEL_MACRO_ONLY_CLEAR_M * MODEL_MACRO_ONLY_CLEAR_M;
 
 interface ModelSpecPipelines {
   readonly pPrepass: GPURenderPipeline;
@@ -411,11 +411,7 @@ export class ModelPass implements FrameHookPass {
   #count = 0;
 
   // Per-frame scratch, grown only with the instance count or model count.
-  #staging = new Float32Array(0);
-  #instLod = new Int8Array(0);
-  #instOther = new Int8Array(0);
-  #instWeight = new Float32Array(0);
-  #instVisible = new Uint8Array(0);
+  readonly #tsScratch = createModelsCullPackTsScratch();
   readonly #bucketCount = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL);
   readonly #bucketStart = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL + 1);
   readonly #bucketFill = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL);
@@ -424,11 +420,11 @@ export class ModelPass implements FrameHookPass {
   readonly #radius = new Float32Array(MAX_MODELS);
   readonly #radiusKnown = new Uint8Array(MAX_MODELS);
   readonly #wasmRadii = new Float32Array(MAX_MODELS).fill(-1);
+  readonly #resolveRadius = (mi: number): number =>
+    this.#modelRadius(mi, this.#getModel, this.#store);
   #maxModel = -1;
   #entries = 0;
   #visibleEntries = 0;
-  readonly #pick = createLodPick();
-  readonly #range = new Float32Array(2);
   /**
    * The frame the buckets were prepared for: the renderer's `frameSeq` and the encoder.
    * The encoder alone is not enough (the GPU timer hands out the same proxy every frame).
@@ -1516,8 +1512,8 @@ export class ModelPass implements FrameHookPass {
   #prepareTs(
     device: GPUDevice,
     frameUniforms: GPUBuffer,
-    getModel: ModelSource | null,
-    store: ModelStore | null,
+    _getModel: ModelSource | null,
+    _store: ModelStore | null,
     n: number,
     t0: number,
     fov: number,
@@ -1535,115 +1531,45 @@ export class ModelPass implements FrameHookPass {
     invX: number,
     invY: number,
   ): void {
-    if (this.#instLod.length < n) {
-      this.#instLod = new Int8Array(n);
-      this.#instOther = new Int8Array(n);
-      this.#instWeight = new Float32Array(n);
-      this.#instVisible = new Uint8Array(n);
-      this.#staging = new Float32Array(n * MODEL_INSTANCE_STRIDE * 2);
-    }
-
     const inst = this.#instances;
-    const counts = this.#bucketCount;
-    counts.fill(0);
-    const pick = this.#pick;
-    let maxModel = -1;
-
-    // Pass 1: level, visibility and bucket counts.
-    for (let i = 0; i < n; i++) {
-      const o = i * MODEL_INSTANCE_STRIDE;
-      const m = inst[o + F.modelIndex] as number;
-      const fade = inst[o + F.fade] as number;
-      this.#instLod[i] = -1;
-      if (!(m >= 0 && m < MAX_MODELS) || !(fade > 0)) continue;
-      const mi = m | 0;
-      const radius = this.#modelRadius(mi, getModel, store);
-      if (radius <= 0) continue;
-      const x = inst[o + F.x] as number;
-      const y = inst[o + F.y] as number;
-      const z = inst[o + F.z] as number;
-      const scale = inst[o + F.scale] as number;
-      const r = radius * Math.max(scale, 0);
-      if (!(r > 0) || !Number.isFinite(x + y + z)) continue;
-      const dist = Math.sqrt(x * x + y * y + z * z);
-      pickLod(projectedSizePx(r, dist, fov, heightPx), pick, this.#thresholds, this.#band);
-      // Sphere against the four side planes and the near side of the camera.
-      const d = x * fx + y * fy + z * fz;
-      const cx = x * rx + y * ry;
-      const cu = x * ux + y * uy + z * uz;
-      const visible =
-        d > -r && (Math.abs(cx) - tanX * d) * invX < r && (Math.abs(cu) - tanY * d) * invY < r;
-      this.#instLod[i] = pick.lod;
-      this.#instOther[i] = pick.other;
-      this.#instWeight[i] = pick.otherWeight;
-      this.#instVisible[i] = visible ? 1 : 0;
-      const fading = pick.other >= 0 || fade < 1;
-      const base = mi * BUCKETS_PER_MODEL;
-      const domClass = fading
-        ? visible
-          ? C_FADE_DOM_VISIBLE
-          : C_FADE_HIDDEN
-        : visible
-          ? C_SOLID_VISIBLE
-          : C_SOLID_HIDDEN;
-      counts[base + pick.lod * CLASSES + domClass] =
-        (counts[base + pick.lod * CLASSES + domClass] as number) + 1;
-      if (pick.other >= 0 && visible) {
-        const k = base + pick.other * CLASSES + C_FADE_OTHER_VISIBLE;
-        counts[k] = (counts[k] as number) + 1;
-      }
-      if (mi > maxModel) maxModel = mi;
-    }
-
-    // Prefix sums over the buckets that can be non-zero.
-    const buckets = (maxModel + 1) * BUCKETS_PER_MODEL;
-    const start = this.#bucketStart;
-    const fill = this.#bucketFill;
-    let total = 0;
-    for (let b = 0; b < buckets; b++) {
-      start[b] = total;
-      fill[b] = total;
-      total += counts[b] as number;
-    }
-    start[buckets] = total;
+    const maxModel = cullAndCountModelsTs(
+      inst,
+      n,
+      this.#tsScratch,
+      this.#bucketCount,
+      this.#bucketStart,
+      this.#bucketFill,
+      this.#radius,
+      this.#radiusKnown,
+      this.#resolveRadius,
+      this.#thresholds,
+      this.#band,
+      fov,
+      heightPx,
+      fx,
+      fy,
+      fz,
+      rx,
+      ry,
+      ux,
+      uy,
+      uz,
+      tanX,
+      tanY,
+      invX,
+      invY,
+    );
     this.#maxModel = maxModel;
+    const total =
+      maxModel < 0 ? 0 : (this.#bucketStart[(maxModel + 1) * BUCKETS_PER_MODEL] as number);
     if (total === 0) {
       this.#publish(t0);
       return;
     }
     this.#ensureEntryCapacity(device, total, frameUniforms);
 
-    // Pass 2: write each copy into its bucket.
-    const out = this.#staging;
-    const range = this.#range;
-    let visibleEntries = 0;
-    for (let i = 0; i < n; i++) {
-      const lod = this.#instLod[i] as number;
-      if (lod < 0) continue;
-      const o = i * MODEL_INSTANCE_STRIDE;
-      const mi = (inst[o + F.modelIndex] as number) | 0;
-      const fade = inst[o + F.fade] as number;
-      const other = this.#instOther[i] as number;
-      const w = this.#instWeight[i] as number;
-      const visible = this.#instVisible[i] === 1;
-      const fading = other >= 0 || fade < 1;
-      const base = mi * BUCKETS_PER_MODEL;
-      const domClass = fading
-        ? visible
-          ? C_FADE_DOM_VISIBLE
-          : C_FADE_HIDDEN
-        : visible
-          ? C_SOLID_VISIBLE
-          : C_SOLID_HIDDEN;
-      ditherKeepRange(true, w, fade, range);
-      this.#writeEntry(out, base + lod * CLASSES + domClass, inst, o, range);
-      if (visible) visibleEntries++;
-      if (other >= 0 && visible) {
-        ditherKeepRange(false, w, fade, range);
-        this.#writeEntry(out, base + other * CLASSES + C_FADE_OTHER_VISIBLE, inst, o, range);
-        visibleEntries++;
-      }
-    }
+    const out = this.#tsScratch.staging;
+    const visibleEntries = packModelsEntriesTs(inst, n, this.#tsScratch, this.#bucketFill);
     this.#tagRoles(device, out, maxModel);
     this.#markMacroBuckets(out, maxModel);
     this.#entries = total;
@@ -1670,25 +1596,6 @@ export class ModelPass implements FrameHookPass {
     }
   }
 
-  #writeEntry(
-    out: Float32Array,
-    bucket: number,
-    inst: Float32Array,
-    o: number,
-    range: Float32Array,
-  ): void {
-    const at = (this.#bucketFill[bucket] as number) * MODEL_INSTANCE_STRIDE;
-    this.#bucketFill[bucket] = (this.#bucketFill[bucket] as number) + 1;
-    out[at] = inst[o + F.x] as number;
-    out[at + 1] = inst[o + F.y] as number;
-    out[at + 2] = inst[o + F.z] as number;
-    out[at + 3] = inst[o + F.yaw] as number;
-    out[at + 4] = inst[o + F.scale] as number;
-    out[at + 5] = range[0] as number;
-    out[at + 6] = inst[o + F.tintSeed] as number;
-    out[at + 7] = range[1] as number;
-  }
-
   /**
    * Uploads the role words when they changed, and puts m + 1 into the integer part of the
    * tint seed (slot 6) of every packed copy of a model m whose word is not the identity. The
@@ -1707,7 +1614,7 @@ export class ModelPass implements FrameHookPass {
       const from = start[m * BUCKETS_PER_MODEL] as number;
       const to = start[(m + 1) * BUCKETS_PER_MODEL] as number;
       for (let e = from; e < to; e++) {
-        const at = e * MODEL_INSTANCE_STRIDE + 6;
+        const at = e * INSTANCE_STRIDE + 6;
         const seed = out[at] as number;
         const f = seed - Math.floor(seed);
         // Below 1 even after rounding to f32 at m + 1 = 256 (spacing 2^-15).
@@ -1808,16 +1715,24 @@ export class ModelPass implements FrameHookPass {
           continue;
         }
         let allFar = true;
-        for (let e = first; e < end; e++) {
-          const at = e * MODEL_INSTANCE_STRIDE;
+        for (let e = first, at = first * INSTANCE_STRIDE; e < end; e++, at += INSTANCE_STRIDE) {
           const x = out[at] as number;
           const y = out[at + 1] as number;
           const z = out[at + 2] as number;
-          const scale = out[at + 4] as number;
-          const clear = MODEL_MACRO_ONLY_CLEAR_M + baseR * Math.max(scale, 0);
-          if (x * x + y * y + z * z < clear * clear) {
+          const dSq = x * x + y * y + z * z;
+          if (dSq < MACRO_CLEAR_MIN_SQ) {
             allFar = false;
             break;
+          }
+          if (baseR > 0) {
+            const scale = out[at + 4] as number;
+            if (scale > 0) {
+              const clear = MODEL_MACRO_ONLY_CLEAR_M + baseR * scale;
+              if (dSq < clear * clear) {
+                allFar = false;
+                break;
+              }
+            }
           }
         }
         flags[fBase + lod] = allFar ? 1 : 0;
