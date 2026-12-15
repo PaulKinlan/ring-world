@@ -647,7 +647,7 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     const shortMat = { ...valid, material: new Uint8Array(10) };
     expect(runSurfaceNetsWasm(shortMat, 10, 1, 8, 1, 1, -1, 1, scratch)).toBeNull();
 
-    // Huge dimensions that would overflow 256 MiB or wrap bitwise int32 align8 return null cleanly.
+    // Huge dimensions that would overflow 8 MiB or wrap bitwise int32 align8 return null cleanly.
     const hugeFake = {
       size: 1024,
       pad: 1,
@@ -655,7 +655,7 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
       material: new Uint8Array(0),
     };
     expect(runSurfaceNetsWasm(hugeFake, 1024, 1, 1022, 1, 1, -1, 1, scratch)).toBeNull();
-    // Genuine Int8Array/Uint8Array with size exceeding MAX_WASM_MEMORY_BYTES (256 MiB) also returns null without growing WASM memory.
+    // Genuine Int8Array/Uint8Array with size exceeding MAX_WASM_MEMORY_BYTES (8 MiB) also returns null without growing WASM memory.
     const stubInt8 = Object.create(Int8Array.prototype, { length: { value: 300 ** 3 } });
     const stubMat = Object.create(Uint8Array.prototype, { length: { value: 300 ** 3 } });
     expect(
@@ -672,11 +672,14 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
       ),
     ).toBeNull();
 
-    // Compiled module bounds linear memory at 4,096 pages (256 MiB) and rejects further growth (#5830).
-    const mod = new WebAssembly.Module(Buffer.from(SURFACE_NETS_WASM_B64, 'base64'));
+    // Compiled module fits <= 4096 B, bounds linear memory at 128 pages (8 MiB) and rejects further growth (#5830, #6723).
+    const wasmBytes = Uint8Array.from(atob(SURFACE_NETS_WASM_B64), (c) => c.charCodeAt(0));
+    expect(wasmBytes.length).toBeLessThanOrEqual(4096);
+    expect(wasmBytes).toContain(0xfd);
+    const mod = new WebAssembly.Module(wasmBytes);
     const inst = new WebAssembly.Instance(mod);
     const mem = inst.exports.memory as WebAssembly.Memory;
     expect(mem.buffer.byteLength).toBe(65_536);
-    expect(() => mem.grow(4096)).toThrow(RangeError);
+    expect(() => mem.grow(128)).toThrow(RangeError);
   });
 });
