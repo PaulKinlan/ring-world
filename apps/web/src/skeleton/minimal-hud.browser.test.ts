@@ -11,7 +11,7 @@ import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   OPTIONS_OPEN_TOOL_EVENT,
 } from '@arcward/ui';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { cdp, page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { attachFirstLight } from '../first-light/boot.ts';
@@ -252,18 +252,32 @@ describe('minimal default HUD on bare / (#5224)', () => {
 
     // Fine pointer, no ui-mobile-layout: both panels must stay visible. Check the
     // compass against every panel; lower HUD collisions are tracked in #6592.
-    await page.viewport(844, 390);
     const compass = document.querySelector('[data-panel="compass"]');
-    const tape = visibleRect(compass);
-    expect(tape).not.toBeNull();
-    expect(visibleRect(document.querySelector('[data-panel="ring-picker"]'))).not.toBeNull();
-    for (const panel of document.querySelectorAll('#arcward-ui .aw-panel')) {
-      const rect = visibleRect(panel);
-      if (panel === compass || !rect || !tape) continue;
-      expect(
-        rectsOverlap(tape, rect),
-        `compass overlapped ${panel.getAttribute('data-panel')} at 844x390`,
-      ).toBe(false);
+    const picker = document.querySelector('[data-panel="ring-picker"]');
+    const toggle = picker?.querySelector<HTMLButtonElement>('button.aw-collapse');
+    for (const width of [721, 730, 745, 844]) {
+      await page.viewport(width, 390);
+      const tape = visibleRect(compass);
+      const share = visibleRect(document.querySelector('[data-panel="share"]'));
+      assert(tape && share && picker && toggle);
+      expect.soft(share.left - tape.right, `Share gap at ${width}`).toBeGreaterThanOrEqual(4);
+      expect(visibleRect(picker)).not.toBeNull();
+      for (const panel of document.querySelectorAll('#arcward-ui .aw-panel')) {
+        const rect = visibleRect(panel);
+        if (panel === compass || !rect) continue;
+        expect.soft(
+          rectsOverlap(tape, rect),
+          `compass overlapped ${panel.getAttribute('data-panel')} at ${width}x390`,
+        ).toBe(false);
+      }
+      toggle.click();
+      expect(visibleRect(picker.querySelector('.aw-body'))).not.toBeNull();
+      const gap = tape.left - picker.getBoundingClientRect().right;
+      expect.soft(gap, `expanded picker gap at ${width}`).toBeGreaterThanOrEqual(4);
+      expect
+        .soft(picker.scrollWidth, `picker overflow at ${width}`)
+        .toBeLessThanOrEqual(picker.clientWidth);
+      toggle.click();
     }
 
     for (const [w, h] of [
