@@ -49,7 +49,7 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
       'geothermal-plumes glacier-calving green-flash groundcover habitat-lights halo-sundogs hero-landmarks',
       'horizon-skirt ice-halo iceberg-drift inscriptions kelp-forest landing-beacons lenticular-caps',
       'lunar-moonbow meadow-butterflies meadow-fireflies meteor-shower micro-life models nacreous-clouds',
-      'noctilucent-clouds noctilucent oneill-mirror-glint',
+      'noctilucent-clouds oneill-mirror-glint',
       'parhelic-circle prepass reef-shoals resolve rim-meteors rim-spires river-dragonflies river-rapids',
       'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares shore-glow signal-cairns',
       'sky-delighters sky-flocks sky-living-artefact sky-rainbow sky-riders sky-trails sky snow-squalls',
