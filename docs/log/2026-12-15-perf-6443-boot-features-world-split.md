@@ -2,7 +2,8 @@
 
 ## What changed
 
-- **`apps/web/vite.config.ts`**:
+- **`apps/web/dev/rolldown-chunks.ts` & `apps/web/vite.config.ts`**:
+  - Extracted the Rolldown chunk configuration into `apps/web/dev/rolldown-chunks.ts` (keeping `apps/web/vite.config.ts` at 232 LOC, below the 600-LOC ceiling) and re-exported its public API from `apps/web/vite.config.ts`.
   - Split `DEFAULT_MAIN_BOOT_DIRS` (10 core directories: `atlas-store`, `audio-director`, `contextual-hud`, `crash-replay`, `first-lap`, `first-light`, `flag-hub`, `four-tier-quality`, `tool-dock`, `vista-hunts`) from `DEFAULT_WORLD_BOOT_DIRS` (11 desktop-only `dropOnLowStart` directories: `a11y-settings`, `caves-lighting`, `echo-stones`, `ecology`, `fauna`, `models`, `season-look`, `underground-caves`, `weather`, `weather-coupled`, `world-screens`).
   - Added `MAIN_WORLD_BOOT_FEATURES_GROUP` (`world-features`, priority 29) for `DEFAULT_WORLD_BOOT_DIRS` and the 4 matching UI panels (`a11y-settings`, `caves-hud`, `echo-stones`, `fauna-guide`), while keeping `echo-stones/{ancient-seed,ring-guards}.ts` inside `boot-features` so core `first-light` never statically pulls `world-features`.
   - Added `MAIN_WORLD_BOOT_WORLDGEN_GROUP` (`world-worldgen`, priority 14) for `dropOnLowStart` `@arcward/worldgen` subsystems (`caves`, `ecology`, `fauna`, `life/tree-of-life`, `lore`, `weather`, and heavy `volume/{column-cache,field,ground,index,ray-intervals,raycast,store}.ts`), while keeping `volume/{foundation,profiles,types}.ts`, `volume/wasm/*`, and `generators/dispatch.ts` in `boot-worldgen` (`priority: 12`) so `boot-worldgen` has zero static imports into `world-worldgen`.
