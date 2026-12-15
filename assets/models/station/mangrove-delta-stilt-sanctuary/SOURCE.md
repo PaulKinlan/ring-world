@@ -5,5 +5,5 @@
 - Source: tools/models/generate/mangrove-delta-stilt-sanctuary.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: mangrove-delta-stilt-sanctuary.5a8895ac.glb
+- File: mangrove-delta-stilt-sanctuary.e75ed929.glb
 - Command: pnpm models import tools/models/generate/mangrove-delta-stilt-sanctuary.ts --id station/mangrove-delta-stilt-sanctuary --kind station --licence Arcward procedural --export buildMangroveDeltaStiltSanctuaryModel

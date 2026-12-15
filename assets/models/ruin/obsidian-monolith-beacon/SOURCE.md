@@ -5,5 +5,5 @@
 - Source: tools/models/generate/obsidian-monolith-beacon.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: obsidian-monolith-beacon.f58ab51d.glb
+- File: obsidian-monolith-beacon.22b4d470.glb
 - Command: pnpm models import tools/models/generate/obsidian-monolith-beacon.ts --id ruin/obsidian-monolith-beacon --kind ruin --licence Arcward procedural --export buildObsidianMonolithBeaconModel
