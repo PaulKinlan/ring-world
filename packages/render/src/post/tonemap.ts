@@ -226,7 +226,7 @@ function writeRgb(
   minVal = -Infinity,
 ): void {
   for (let i = 0; i < 3; i++) {
-    out[offset + i] = Math.max(finiteOr(src?.[i], fallback[i]), minVal);
+    out[offset + i] = Math.max(finiteOr(src?.[i], fallback[i] as number), minVal);
   }
 }
 
