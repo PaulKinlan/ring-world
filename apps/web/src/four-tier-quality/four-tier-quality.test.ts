@@ -9,6 +9,7 @@ import {
   type QualityPreset,
   type QualityPresetStorageLike,
 } from '../quality.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { flagsOn } from '../skeleton/flags.ts';
 import { AUTO_DOWNSHIFT_COOLDOWN_MS, attachFourTierQuality } from './boot.ts';
 
@@ -99,7 +100,7 @@ describe('four-tier-quality (#4603, default-on)', () => {
     expect(flag.name).toBe(FOUR_TIER_QUALITY_FLAG);
     expect(flag.defaultEnabled).toBe(true);
     const opts = {} as AppOptions;
-    const undo = flag.configure?.(opts);
+    const undo = configureDeclarativeBoot(flag, opts);
     expect(opts.enableSmartQualityDefault).toBe(true);
     undo?.();
     expect(Object.hasOwn(opts, 'enableSmartQualityDefault')).toBe(false);

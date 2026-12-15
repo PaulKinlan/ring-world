@@ -336,7 +336,7 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
     stopBindings();
     throw err;
   }
-  linkBootPortsToApp(boot, app);
+  linkBootPortsToApp(boot, app, search);
   if (names.length) obs.event('skeleton.flags', { on: names.join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);

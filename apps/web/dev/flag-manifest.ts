@@ -48,7 +48,10 @@ interface DiscoveredFlagEntry {
   readonly hasApply: boolean;
   readonly bootPorts?: readonly DiscoveredBootPortSpec[];
   readonly bootWorkerFlags?: readonly string[];
+  readonly bootStripWorkerFlags?: readonly string[];
+  readonly bootEnableSmartQualityDefault?: boolean;
   readonly sharedRouteOnly: boolean;
+  readonly coarsePointerOnly: boolean;
 }
 
 function isObjectNode(v: unknown): v is AstNode {
@@ -445,8 +448,20 @@ export async function collectFlagManifestEntries(
     const bootWorkerFlags = props.has('bootWorkerFlags')
       ? await evalStringArray(repoRoot, absPath, props.get('bootWorkerFlags'), astCache)
       : undefined;
+    const bootStripWorkerFlags = props.has('bootStripWorkerFlags')
+      ? await evalStringArray(repoRoot, absPath, props.get('bootStripWorkerFlags'), astCache)
+      : undefined;
+    const bootEnableSmartQualityDefault =
+      (await evalNodeValue(
+        repoRoot,
+        absPath,
+        props.get('bootEnableSmartQualityDefault'),
+        astCache,
+      )) === true;
     const sharedRouteOnly =
       (await evalNodeValue(repoRoot, absPath, props.get('sharedRouteOnly'), astCache)) === true;
+    const coarsePointerOnly =
+      (await evalNodeValue(repoRoot, absPath, props.get('coarsePointerOnly'), astCache)) === true;
 
     entries.push({
       name,
@@ -462,7 +477,10 @@ export async function collectFlagManifestEntries(
       hasApply: props.has('apply'),
       ...(bootPorts ? { bootPorts } : {}),
       ...(bootWorkerFlags && bootWorkerFlags.length > 0 ? { bootWorkerFlags } : {}),
+      ...(bootStripWorkerFlags && bootStripWorkerFlags.length > 0 ? { bootStripWorkerFlags } : {}),
+      ...(bootEnableSmartQualityDefault ? { bootEnableSmartQualityDefault: true } : {}),
       sharedRouteOnly,
+      coarsePointerOnly,
     });
   }
 
@@ -480,7 +498,12 @@ function isDefaultFlag(entry: DiscoveredFlagEntry): boolean {
  *   `keyboard-look`) so direct `startSkeleton()` callers honor them synchronously.
  */
 function isEagerBootConfigure(entry: DiscoveredFlagEntry): boolean {
-  return entry.hasConfigure && !entry.sharedRouteOnly && (isDefaultFlag(entry) || !entry.hasApply);
+  return (
+    entry.hasConfigure &&
+    !entry.sharedRouteOnly &&
+    !entry.coarsePointerOnly &&
+    (isDefaultFlag(entry) || !entry.hasApply)
+  );
 }
 
 function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportName: string): string {
@@ -505,7 +528,10 @@ function renderManifestModule(entries: readonly DiscoveredFlagEntry[]): string {
     ...(e.hasApply ? { apply: true } : {}),
     ...(e.bootPorts ? { bootPorts: e.bootPorts } : {}),
     ...(e.bootWorkerFlags ? { bootWorkerFlags: e.bootWorkerFlags } : {}),
+    ...(e.bootStripWorkerFlags ? { bootStripWorkerFlags: e.bootStripWorkerFlags } : {}),
+    ...(e.bootEnableSmartQualityDefault ? { bootEnableSmartQualityDefault: true } : {}),
     ...(e.sharedRouteOnly ? { sharedRouteOnly: true } : {}),
+    ...(e.coarsePointerOnly ? { coarsePointerOnly: true } : {}),
   }));
 
   return [
