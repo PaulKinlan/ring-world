@@ -123,18 +123,20 @@ it('manages micro-life without pinning the default flag, honors opt-outs, and su
 
   // At night in a vegetated meadow, both meadow-fireflies and micro-life run, with firefly suppression on.
   const nightMeadow = { ...meadow, sunDirZ: -1 };
-  const microPass = {
+  const setSerenityGain = vi.fn<(gain: number, densityScale: number) => void>();
+  const setFireflySuppressed = vi.fn<(suppressed: boolean) => void>();
+  const microPass: RenderPass & {
+    setSerenityGain: typeof setSerenityGain;
+    setFireflySuppressed: typeof setFireflySuppressed;
+  } = {
     name: 'micro-life',
     order: 320,
     init: async () => {},
     setRing: () => {},
     encode: () => {},
     destroy: () => {},
-    setSerenityGain: vi.fn(),
-    setFireflySuppressed: vi.fn(),
-  } as RenderPass & {
-    setSerenityGain: ReturnType<typeof vi.fn>;
-    setFireflySuppressed: ReturnType<typeof vi.fn>;
+    setSerenityGain,
+    setFireflySuppressed,
   };
   bare.reset();
   bare.evaluate(nightMeadow, 2);
