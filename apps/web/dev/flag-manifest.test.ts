@@ -53,12 +53,28 @@ describe('vite flag-manifest plugin (#5374)', () => {
       hasConfigure: true,
       hasApply: true,
     });
-    // Default group flag with configure:
+    // Declarative strip-worker-flag default (`atmo-hifi`) stays lazy (`hasConfigure: false`):
     expect(byName.get('atmo-hifi')).toMatchObject({
       name: 'atmo-hifi',
       defaults: { group: 'm15-hifi', order: 1 },
-      hasConfigure: true,
+      hasConfigure: false,
       hasApply: false,
+      bootStripWorkerFlags: ['render-sky', 'render-atmosphere'],
+    });
+    // Declarative smart-quality default (`four-tier-quality`) stays lazy (`hasConfigure: false`):
+    expect(byName.get('four-tier-quality')).toMatchObject({
+      name: 'four-tier-quality',
+      defaultEnabled: true,
+      hasConfigure: false,
+      hasApply: true,
+      bootEnableSmartQualityDefault: true,
+    });
+    // Coarse-pointer gated mobile-shell stays lazy on desktop cold boot:
+    expect(byName.get('mobile-shell')).toMatchObject({
+      name: 'mobile-shell',
+      coarsePointerOnly: true,
+      hasConfigure: true,
+      hasApply: true,
     });
     // Replaces skeleton HUD flag:
     expect(byName.get('ui-onboarding-and-privacy')).toMatchObject({
@@ -84,7 +100,9 @@ describe('vite flag-manifest plugin (#5374)', () => {
     expect(code).not.toContain('flags/living-explore.ts');
     expect(code).not.toContain('flags/ringworld-flight.ts');
     expect(code).not.toContain('flags/craft.ts');
-    expect(code).toContain('flags/atmo-hifi.ts');
+    expect(code).not.toContain('flags/atmo-hifi.ts');
+    expect(code).not.toContain('flags/four-tier-quality.ts');
+    expect(code).not.toContain('flags/mobile-shell.ts');
     expect(code).toContain('flags/walking-skeleton.ts');
     expect(code).toContain('flags/keyboard-look.ts');
 
@@ -93,6 +111,8 @@ describe('vite flag-manifest plugin (#5374)', () => {
     const defaultLazyCode = await load(defaultLazyId as string);
     expect(defaultLazyCode).toContain('DEFAULT_APPLY_FLAGS');
     expect(defaultLazyCode).toContain('flags/craft.ts');
+    expect(defaultLazyCode).toContain('flags/four-tier-quality.ts');
+    expect(defaultLazyCode).toContain('flags/mobile-shell.ts');
     expect(defaultLazyCode).not.toContain('flags/living-explore.ts');
     expect(defaultLazyCode).not.toContain('flags/atmo-hifi.ts');
 
