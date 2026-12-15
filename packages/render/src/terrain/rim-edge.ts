@@ -417,6 +417,14 @@ export class RimEdgeRenderer {
     }
   }
 
+  /** True when `camU` sits within rim-edge skirt visibility of either rim wall. */
+  isVisibleAt(widthM: number, camU: number): boolean {
+    const halfW = widthM * 0.5;
+    if (!Number.isFinite(halfW) || halfW <= 0 || !Number.isFinite(camU)) return false;
+    const visRadiusM = Math.min(RIM_EDGE_MAX_VIS_DIST_M, Math.max(halfW * 0.28, 3_500));
+    return Math.abs(halfW - camU) <= visRadiusM || Math.abs(-halfW - camU) <= visRadiusM;
+  }
+
   prepare(ctx: FrameContext): void {
     this.#drawNorth = false;
     this.#drawSouth = false;

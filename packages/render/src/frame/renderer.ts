@@ -57,10 +57,14 @@ import {
 } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import {
+  emitStageInitTelemetry,
   loadPassSlot,
   type PassSlot,
   partitionBootSlots,
+  partitionStage1Slots,
+  preloadPassSlots,
   Stage2BootScheduler,
+  type StageInitLabel,
 } from './boot-stages.ts';
 import {
   alignedBytesPerRow,
@@ -1246,11 +1250,7 @@ export class Renderer {
     // Pre-warm only Stage-1 active pass chunks in parallel with WebGPU device creation so
     // lazy splitting adds zero serial waterfall latency to first frame (#4765, #6353).
     const { stage1 } = partitionBootSlots(this.#candidateSlots(this.#ring), this.#twoStageBoot);
-    for (const slot of stage1) {
-      if (slot.module === null && slot.load !== null) {
-        void loadPassSlot(slot).catch(() => {});
-      }
-    }
+    preloadPassSlots(stage1.filter((s) => s.load !== null));
     const gpu = await createGpu(this.#opts.gpu ?? globalThis.navigator?.gpu);
     if (this.#destroyed) {
       this.#destroyGpuDevice(gpu.device);
@@ -1457,9 +1457,11 @@ export class Renderer {
     ring: RingSpec,
     setupGen: number,
     reconcileGen: number,
+    stageLabel?: StageInitLabel,
   ): void {
-    const p = this.#mountAdditionalPasses(slots, ring, setupGen, reconcileGen);
-    this.#bootStages.trackMount(p);
+    this.#bootStages.trackMount(
+      this.#mountAdditionalPasses(slots, ring, setupGen, reconcileGen, stageLabel),
+    );
   }
 
   async #initPassBatch(
@@ -1467,18 +1469,12 @@ export class Renderer {
     device: GPUDevice,
     ring: RingSpec,
     isStaleBase: () => boolean,
+    timings?: Record<string, number>,
   ): Promise<Array<{ slot: PassSlot; pass: RenderPass }>> {
     // Device loss mid-batch stops every worker at its next slot (#5163).
     const isStale = (): boolean => isStaleBase() || this.#lostDevice === device;
     if (slots.length === 0 || this.#destroyed || isStale()) return [];
-    const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
-    for (const s of slots) {
-      if (s.module === null) {
-        const loadPromise = loadPassSlot(s);
-        loadPromise.catch(() => {});
-        pendingLoads.set(s, loadPromise);
-      }
-    }
+    const pendingLoads = preloadPassSlots(slots);
     const results: Array<{ slot: PassSlot; pass: RenderPass } | null> = new Array(
       slots.length,
     ).fill(null);
@@ -1490,6 +1486,7 @@ export class Renderer {
         const idx = nextIdx++;
         if (idx >= slots.length) return;
         const slot = slots[idx] as PassSlot;
+        const tPass = timings ? performance.now() : 0;
         const pass = await this.#initSinglePass(
           slot,
           device,
@@ -1497,6 +1494,7 @@ export class Renderer {
           pendingLoads.get(slot),
           isStale,
         );
+        if (timings) timings[slot.id] = Math.round((performance.now() - tPass) * 10) / 10;
         if (!pass) continue;
         if (this.#destroyed || isStale()) {
           this.#guard(pass, () => pass.destroy(), 'destroy');
@@ -1523,18 +1521,20 @@ export class Renderer {
     ring: RingSpec,
     setupGen: number,
     reconcileGen: number,
+    stageLabel?: StageInitLabel,
   ): Promise<void> {
     const gpu = this.#gpu;
     const isStale = (): boolean =>
       setupGen !== this.#setupGen || reconcileGen !== this.#reconcileGen || this.#destroyed;
-    if (!gpu || isStale()) {
-      return;
-    }
-    const made = await this.#initPassBatch(slots, gpu.device, ring, isStale);
+    if (!gpu || isStale()) return;
+    const t0 = stageLabel ? performance.now() : 0;
+    const timings: Record<string, number> | undefined = stageLabel ? {} : undefined;
+    const made = await this.#initPassBatch(slots, gpu.device, ring, isStale, timings);
     if (isStale()) {
       for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
       return;
     }
+    if (stageLabel && timings) emitStageInitTelemetry(stageLabel, performance.now() - t0, timings);
     const activeRing = this.#ring;
     if (!activeRing || made.length === 0) return;
     const activeSet = new Set(this.#candidateSlots(activeRing));
@@ -1582,23 +1582,31 @@ export class Renderer {
     if (!gpu || !ring) return;
     this.#initPassesInFlight = true;
     let made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    let stage1b: PassSlot[] = [];
     let stage2: PassSlot[] = [];
+    const t0 = performance.now();
+    const timings: Record<string, number> = {};
     const isStale = (): boolean =>
       gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0;
     try {
       const partitioned = partitionBootSlots(this.#candidateSlots(ring), this.#twoStageBoot);
+      const split = partitionStage1Slots(partitioned.stage1, this.#twoStageBoot);
+      stage1b = split.stage1b;
       stage2 = partitioned.stage2;
-      made = await this.#initPassBatch(partitioned.stage1, gpu.device, ring, isStale);
+      made = await this.#initPassBatch(split.stage1a, gpu.device, ring, isStale, timings);
     } finally {
-      if (gen === this.#setupGen) {
-        this.#initPassesInFlight = false;
-      }
+      if (gen === this.#setupGen) this.#initPassesInFlight = false;
     }
     // A device loss or a second setup while we waited: this set is stale.
     if (isStale()) {
       for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
       return;
     }
+    emitStageInitTelemetry(
+      stage1b.length > 0 ? 'stage1a' : 'stage1',
+      performance.now() - t0,
+      timings,
+    );
     this.#passes.length = 0;
     this.#mountedSlots.clear();
     for (const { slot, pass } of made) {
@@ -1619,25 +1627,16 @@ export class Renderer {
     }
     this.#syncSegments();
     this.#notifyOnPasses(ring);
-    if (
-      stage2.length > 0 &&
-      !this.#destroyed &&
-      gen === this.#setupGen &&
-      this.#lostDevice !== gpu.device
-    ) {
-      this.#bootStages.queue({
-        slots: stage2,
-        ring,
-        setupGen: gen,
-        reconcileGen: this.#reconcileGen,
-        onKick: (entry) =>
-          this.#mountAdditionalPassesTracked(
-            entry.slots,
-            entry.ring,
-            entry.setupGen,
-            entry.reconcileGen,
-          ),
-      });
+    if (!this.#destroyed && gen === this.#setupGen && this.#lostDevice !== gpu.device) {
+      this.#bootStages.queueDeferred(stage1b, stage2, ring, gen, this.#reconcileGen, (e) =>
+        this.#mountAdditionalPassesTracked(
+          e.slots,
+          e.ring,
+          e.setupGen,
+          e.reconcileGen,
+          e.stageLabel,
+        ),
+      );
     }
   }
 
