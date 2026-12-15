@@ -93,9 +93,13 @@ const WORKER_URLS: Record<WorkerKind, string> = {
   worldgen: worldgenWorkerUrl,
 };
 
+const REAL_WORLDGEN_GEN0_WORKERS = new WeakSet<Worker>();
+
 export const defaultWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
-  return seedWorkerIfReady(createTrustedModuleWorker(WORKER_URLS[kind], name));
+  const worker = seedWorkerIfReady(createTrustedModuleWorker(WORKER_URLS[kind], name));
+  if (kind === 'worldgen' && index === 0) REAL_WORLDGEN_GEN0_WORKERS.add(worker);
+  return worker;
 };
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
@@ -1084,21 +1088,42 @@ export function startApp(opts: AppOptions): App {
       stops.push(() => {
         sendRingUpdate = undefined;
       });
+      let gen0Worker: Worker | undefined;
+      extraGenWorkersReady = spawnWorldgenPool({
+        genCount,
+        spawnWorker: (i) => {
+          const w = workers('worldgen', i);
+          if (i === 0) gen0Worker = w;
+          return w;
+        },
+        live,
+        stops,
+        gens,
+        obsPorts,
+        flags,
+        isStopped: () => stopped,
+        onWorkerError,
+        onAsyncError: (err) => obs.error(err, { kind: 'boot.worldgen' }),
+      });
+
       // A link without a sector starts at an open view along the ring (#284), found in short
       // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
       if (app.address.sector === undefined && place.altM === undefined) {
-        // Run the start-view search lazily in a one-shot worker so module boot neither parses
-        // worldgen/sim nor builds province water networks on the main thread (#277, #370).
+        // Run the start-view search on `gen0` when backed by `defaultWorkers`, falling back
+        // to the ephemeral worker or sliced main thread for stub/test workers (#277, #370, #6371).
         const startGen = ringGen;
         const startViewAbort = new AbortController();
         const cancelStartView = () => startViewAbort.abort();
         abortStartView = cancelStartView;
         stops.push(cancelStartView);
+        const workerHost =
+          gen0Worker && REAL_WORLDGEN_GEN0_WORKERS.has(gen0Worker) ? gen0Worker : undefined;
         ringSent = import('./integration/start-view-client.ts')
           .then(({ findStartPlace }) => {
             if (stopped || ringGen !== startGen) return null;
             return findStartPlace(spec, place, app.address.look !== undefined, {
               signal: startViewAbort.signal,
+              workerHost,
             });
           })
           .then(
@@ -1117,19 +1142,6 @@ export function startApp(opts: AppOptions): App {
       } else {
         sendRing(place, ringGen);
       }
-
-      extraGenWorkersReady = spawnWorldgenPool({
-        genCount,
-        spawnWorker: (i) => workers('worldgen', i),
-        live,
-        stops,
-        gens,
-        obsPorts,
-        flags,
-        isStopped: () => stopped,
-        onWorkerError,
-        onAsyncError: (err) => obs.error(err, { kind: 'boot.worldgen' }),
-      });
     });
 
     // (6) input, resize and the address bar.
