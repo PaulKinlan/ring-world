@@ -12,8 +12,9 @@ ring renderer for before/after comparison across render changes (`docs/design/33
 - `ref-into-the-ground` — valley approach facing a steep rocky wall with digging active.
 
 For `ref-high-day` at 320×180 on a hardware adapter (including Apple Metal), the runner
-samples after terrain readiness at 300 ms intervals. Two consecutive intervals must each
-change at most 2% of pixels by more than 16/channel and have mean RGB change ≤2.
+samples after terrain readiness at 300 ms intervals. All three pairs in a window of three
+consecutive frames must change at most 2% of pixels by more than 16/channel and have mean
+RGB change ≤2. Comparing the first and last frames catches cumulative drift (#6441).
 It compares or saves the last unmodified screenshot, never choosing by baseline similarity.
 Ten samples without convergence fail capture (#6373).
 

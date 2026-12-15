@@ -34,19 +34,26 @@ export async function captureSettledShot(
   if (!lowResOnHardware || sceneId !== 'ref-high-day') return screenshot();
 
   let previous: RgbaImage | undefined;
-  let quietIntervals = 0;
+  let quietStart: RgbaImage | undefined;
   const maxSamples = 10;
   let lastChange = '';
+  const isQuiet = (current: RgbaImage, earlier: RgbaImage) => {
+    // Catch both local changes and broad shifts below the per-channel threshold.
+    const diff = compareRgba(current, earlier);
+    lastChange = `${(100 * diff.diffRatio).toFixed(2)}% changed, mean Δ=${diff.meanAbsDiff.toFixed(2)}`;
+    return diff.passed && diff.meanAbsDiff <= 2;
+  };
   for (let sample = 0; sample < maxSamples; sample++) {
     await pause(300);
     const bytes = await screenshot();
     const current = decodePng(bytes);
-    if (previous) {
-      // Catch both local changes and broad shifts below the per-channel threshold.
-      const diff = compareRgba(current, previous);
-      lastChange = `${(100 * diff.diffRatio).toFixed(2)}% changed, mean Δ=${diff.meanAbsDiff.toFixed(2)}`;
-      quietIntervals = diff.passed && diff.meanAbsDiff <= 2 ? quietIntervals + 1 : 0;
-      if (quietIntervals === 2) return bytes;
+    if (previous && isQuiet(current, previous)) {
+      // Small steps can add up (#6441). Check the endpoints too, then slide
+      // by one frame if only the most recent pair is quiet.
+      if (quietStart && isQuiet(current, quietStart)) return bytes;
+      quietStart = previous;
+    } else {
+      quietStart = undefined;
     }
     previous = current;
   }

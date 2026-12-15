@@ -1,6 +1,10 @@
 // Node unit tests for Wave 40 Field Guide Signature World Experience & Ring Specimen parsers (#5678).
 import { describe, expect, it } from 'vitest';
 import {
+  FIELD_GUIDE_EXPERIENCES_STORAGE_KEY,
+  FIELD_GUIDE_SPECIMENS_STORAGE_KEY,
+  hydratePersistedExperienceHighlight,
+  hydratePersistedSpecimenHighlight,
   parseRingSpecimenDiscovery,
   parseWorldExperienceDiscovery,
   WORLD_EXPERIENCE_GUIDE_META,
@@ -161,5 +165,78 @@ describe('Field Guide Wave 40 experience & specimen entries (#5678)', () => {
     list = applyFieldGuideDiscoveryUpdate(list, uExp);
     list = applyFieldGuideDiscoveryUpdate(list, uFauna);
     expect(list.map((h) => h.kind)).toEqual(['fauna', 'experience', 'specimen']);
+  });
+
+  it('hydrates persisted experiences and specimens scoped to the active ring with 16 KB guard (#6475)', () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+    };
+    map.set(
+      FIELD_GUIDE_EXPERIENCES_STORAGE_KEY,
+      JSON.stringify([
+        {
+          ringKey: 'rk-other',
+          siteId: 's-other',
+          kind: 'tidal-mirror-basin',
+          provinceStyleId: 'stillwater-pans',
+          discoveredAtMs: 5_000,
+          sharePath: '/r/other?s=100&u=0',
+        },
+        {
+          ringKey: 'rk-1',
+          siteId: 's-1',
+          kind: 'monolith-sanctuary',
+          provinceStyleId: 'redwold',
+          discoveredAtMs: 1_000,
+          sharePath: '/r/alpha?s=2000&u=50',
+        },
+        {
+          ringKey: 'rk-1',
+          siteId: 's-2',
+          kind: 'geothermal-updraft-spire',
+          provinceStyleId: 'needle-sea',
+          discoveredAtMs: 2_000,
+          sharePath: '/r/alpha?s=5000&u=-10',
+        },
+      ]),
+    );
+    map.set(
+      FIELD_GUIDE_SPECIMENS_STORAGE_KEY,
+      JSON.stringify([
+        {
+          ringKey: 'rk-1',
+          category: 'flora-lineage',
+          specimenId: 'flora:spiral-spire:orchid-spire-petal',
+          name: 'Spiral Spire',
+          archetype: 'spiral-spire',
+          traitsSummary: '4-tier Orchid Spire Petal canopy',
+          gravityG: 0.9,
+          starClass: 'orange',
+          sharePath: '/r/alpha?s=2000&u=50',
+          discoveredAtMs: 1_500,
+        },
+      ]),
+    );
+
+    const exp = hydratePersistedExperienceHighlight(storage, 'rk-1');
+    expect(exp?.action).toBe('set');
+    if (exp?.action === 'set') {
+      expect(exp.highlight.title).toContain('Geothermal Updraft Spire');
+      expect(exp.highlight.summary).toContain('/r/alpha?s=5000&u=-10');
+      expect(exp.highlight.summary).toContain('(+1 more on this ring)');
+    }
+
+    const spec = hydratePersistedSpecimenHighlight(storage, 'rk-1');
+    expect(spec?.action).toBe('set');
+    if (spec?.action === 'set') {
+      expect(spec.highlight.title).toBe('Alien Flora · Spiral Spire');
+      expect(spec.highlight.summary).toContain('0.90 g');
+    }
+
+    // Empty when active ring has no discoveries or payload exceeds 16 KB cap.
+    expect(hydratePersistedExperienceHighlight(storage, 'rk-missing')).toBeNull();
+    map.set(FIELD_GUIDE_EXPERIENCES_STORAGE_KEY, 'x'.repeat(20_000));
+    expect(hydratePersistedExperienceHighlight(storage, 'rk-1')).toBeNull();
   });
 });
