@@ -30,5 +30,6 @@
 
 ## Verification
 
-- Stage 1 (`0` Chromium): pending full `pnpm check --strict --browser=none` run on committed head.
-- Stage 2 (with `[chromium-slot]`): pending full `pnpm check --strict` + `@arcward/tool-bench test:browser` (`17/17` metal-3 visual refs).
+- **Stage 1 (`0` Chromium, `origin/main@1b640967`):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> **`pnpm check passed on 163684b24 in 50 s`** (`24/24` repo checks `5.5 s`, `7/7` affected lint/typecheck/Node tests/build `43.6 s` incl. `@arcward/render` lint `1353` clean / `test:node` + `materials.test.ts` `18/18` + `province-mutations.test.ts` `3/3` + `pass-lifecycle.test.ts` `29/29`, `@arcward/web` `472/472` / `2873/2873` + `vite build`, `bundle-budget: passed`).
+- **Stage 2 (with `[chromium-slot]`):** pending full `pnpm check --strict` + `@arcward/tool-bench test:browser` (`17/17` metal-3 visual refs).
