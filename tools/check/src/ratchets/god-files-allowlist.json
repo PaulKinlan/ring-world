@@ -269,7 +269,6 @@
   "packages/render/src/sky-living-artefact/pass.ts": 778,
   "packages/render/src/sky-living-artefact/schedule.ts": 868,
   "packages/render/src/sky-living-artefact/workbench.ts": 944,
-  "packages/render/src/sky-riders/mesh.ts": 1038,
   "packages/render/src/sky/geometry.ts": 1113,
   "packages/render/src/sky/oneill.ts": 738,
   "packages/render/src/sky/overview.ts": 642,
