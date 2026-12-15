@@ -743,6 +743,40 @@ describe('app-sector-link-landing (#472)', () => {
     expect(sectorLandingFlag.task).toBe('app-sector-link-landing');
   });
 
+  it('skips sector-wide re-landing on bare ring links while preserving /r/<ring>/<sector> landing (#6354)', () => {
+    const { spec } = ring('small');
+    const sent: unknown[] = [];
+    const bareApp = {
+      spec,
+      sim: { send: (msg: unknown) => sent.push(msg) },
+      address: { ring: 'amber-hollow', overrides: {}, flags: [SECTOR_LINK_LANDING_FLAG] },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+      readCurrentView: () => ({
+        pos: fromAbsS(260, spec.circumferenceM, 0, 20),
+        look: [0.5, 0.14] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+    } as unknown as Parameters<typeof sectorLandingFlag.apply>[0];
+
+    expect(sectorLandingFlag.apply(bareApp)).toBeUndefined();
+    expect(sent).toHaveLength(0);
+
+    const sec = sectorOf(spec, fromAbsS(260, spec.circumferenceM, 0, 20));
+    const sectorApp = {
+      ...bareApp,
+      address: {
+        ring: 'amber-hollow',
+        sector: sec.sector,
+        overrides: {},
+        flags: [SECTOR_LINK_LANDING_FLAG],
+      },
+    } as unknown as Parameters<typeof sectorLandingFlag.apply>[0];
+    const stopSector = sectorLandingFlag.apply(sectorApp);
+    expect(typeof stopSector).toBe('function');
+    if (typeof stopSector === 'function') stopSector();
+  });
+
   it('reuses resolvedStartPlace on bare ring links without spawning a duplicate start-view worker (#5620)', async () => {
     const { spec, ctx } = ring('small');
     const from = fromAbsS(0, spec.circumferenceM, 0, 0);
