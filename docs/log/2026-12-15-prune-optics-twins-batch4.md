@@ -15,5 +15,8 @@
 - Updated `passes-lazy.ts`, `passes-lazy.test.ts` (`121 -> 118`), `cell-cache.test.ts` (`22 -> 20` Wave 4 passes), `apps/web/src/flag-hub/render-pass-flags.ts`, `apps/web/src/skeleton/scenery-defaults.ts` (`45 -> 43`), `apps/web/src/skeleton/wire.test.ts`, `apps/web/src/living-explore/` (`60 -> 57` spectacles, `78 -> 75` bundle flags), `packages/ui/src/panels/world-lab/types.ts`, `tools/check/src/pr-quality-guards.ts`, and `README.md` (`flags:doc`).
 
 ## Verification
-- **Stage 1 (`0` Chromium):** Off-GPU `pnpm check --strict --browser=none` run after commit (recorded on the PR).
-- **Stage 2:** Pending `[chromium-slot GRANTED]`.
+- **Stage 1 (`0` Chromium, `faa6d4365`):**
+  - `pnpm check passed on faa6d4365 in 41 s` (`24/24` repo checks in `4.5 s`, `13/13` Turbo tasks incl. `@arcward/render` `337/337` / `2,499/2,499`, `@arcward/ui` `73/73` / `372/372`, `@arcward/web` `474/474` / `2,897/2,897`, `@arcward/tool-check` `31/31` / `232/232`, post-build `bundle-budget: passed`).
+- **Stage 2 (merged onto `origin/main@4d27663dd` at `a3f470965`, default `maxWorkersCap: 1`, `0` reruns):**
+  - `pnpm check passed on a3f470965 in 172 s` (`24/24` repo checks in `5.4 s`, `13/13` Node/lint/typecheck/build tasks + `bundle-budget: passed`; `@arcward/render:test:browser` `184 passed | 1 skipped (185)` files / `572 passed | 1 skipped (573)` tests in `52.9 s`; `@arcward/collector`, `@arcward/ui` `57/57` / `334/334`, and `@arcward/web` `chromium-isolated` `145/145` / `506/506` + `chromium` `22 passed | 1 skipped (23)` / `75 passed | 2 skipped (77)` in `106.2 s`).
+  - `@arcward/tool-bench test:browser` (`apple · metal-3`, `a3f470965`): `17/17` passed in `24.86 s` (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.52%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.31%`).
