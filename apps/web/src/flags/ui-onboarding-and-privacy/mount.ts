@@ -1,7 +1,26 @@
+import { obs } from '@arcward/obs';
 import type { App } from '../../app.ts';
+import { dispatchRegisteredStaleChunk } from '../../skeleton/chunk-reload.ts';
 import { mountLazyFlag } from '../../skeleton/frame-yield.ts';
-import { reportLazyImportError } from '../../skeleton/stale-chunk.ts';
 import { takeArrival } from './navigation.ts';
+
+function reportOnboardingLazyError(
+  err: unknown,
+  source: string,
+  data: Record<string, unknown>,
+): void {
+  if (dispatchRegisteredStaleChunk(err, source)) return;
+  void import('../../skeleton/boot-deferred.ts').then(
+    ({ reportLazyImportError }) => reportLazyImportError(err, source, data),
+    () => {
+      try {
+        obs.error(err, data);
+      } catch {
+        // Isolate telemetry failures from lazy-import recovery paths.
+      }
+    },
+  );
+}
 
 type OnboardingBootModule = typeof import('../../ui/onboarding-boot.ts');
 
@@ -41,7 +60,7 @@ export function apply(app: App) {
       priority: 'high',
       isStopped: () => stopped,
       onError: (e) => {
-        reportLazyImportError(e, 'flag.apply:ui-onboarding-and-privacy', {
+        reportOnboardingLazyError(e, 'flag.apply:ui-onboarding-and-privacy', {
           kind: 'flag.apply',
           flag: 'ui-onboarding-and-privacy',
         });
@@ -58,7 +77,7 @@ export function apply(app: App) {
     {
       isStopped: () => stopped,
       onError: (e) => {
-        reportLazyImportError(e, 'flag.apply:exploration-history', {
+        reportOnboardingLazyError(e, 'flag.apply:exploration-history', {
           kind: 'flag.apply',
           flag: 'exploration-history',
         });
@@ -76,7 +95,7 @@ export function apply(app: App) {
     {
       isStopped: () => stopped,
       onError: (e) => {
-        reportLazyImportError(e, 'flag.apply:shared-world-entry', {
+        reportOnboardingLazyError(e, 'flag.apply:shared-world-entry', {
           kind: 'flag.apply',
           flag: 'shared-world-entry',
         });

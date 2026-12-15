@@ -18,6 +18,7 @@ import {
   modelSitesFor,
   type RingContext,
 } from '@arcward/worldgen';
+import { seedAncientEchoStones } from '../echo-stones/ancient-seed.ts';
 
 /** Default search radius (metres) for a nearby visible landmark on arrival. */
 export const FIRST_LIGHT_SEARCH_RADIUS_M = 1_800;
@@ -35,7 +36,7 @@ const MIN_TARGET_DIST_M = 45;
 export const FIRST_LIGHT_ARCH_PITCH_RAD = (12 * Math.PI) / 180;
 
 export type FirstLightTargetKind = FeatureKind | HeroLandmarkKind | 'ruin' | 'station';
-export type FirstLightTargetSource = 'hero-landmark' | 'model-site' | 'feature';
+export type FirstLightTargetSource = 'hero-landmark' | 'model-site' | 'echo-stone' | 'feature';
 
 export interface FirstLightTarget {
   readonly kind: FirstLightTargetKind;
@@ -421,6 +422,27 @@ export function pickFirstLightTarget(
           sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
           source: 'feature',
           sourceBonus: 0,
+        });
+      }
+    } catch {
+      // Isolate partial mock contexts in unit tests.
+    }
+  }
+
+  // When no landmark or feature was found within walking reach (<= 550 m), fall back to
+  // deterministic Ancient Echo-Stone monoliths (~75% of rings within 300 m, #6415 / #5375).
+  if (best === null || best.distanceM > FIRST_LIGHT_WALK_REACH_M) {
+    try {
+      const stones = seedAncientEchoStones(ctx, pos);
+      for (const stone of stones) {
+        if (!stone || !isFiniteRingPos(stone.pos)) continue;
+        consider({
+          kind: 'monolith',
+          pos: stone.pos,
+          score: 0.9,
+          sizeM: 28,
+          source: 'echo-stone',
+          sourceBonus: 0.45,
         });
       }
     } catch {

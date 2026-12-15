@@ -61,6 +61,7 @@ interface LoreExpeditionBridgeDeps {
   readonly showWhisper: (text: string) => void;
   readonly hideOtherCards: () => void;
   readonly openDecoderDialog: () => void;
+  readonly onOpenJournal?: () => void;
   readonly dispatchDocEvent: (type: string, detail: unknown) => void;
 }
 
@@ -100,7 +101,10 @@ export function createLoreExpeditionBridge(deps: LoreExpeditionBridgeDeps): Lore
     doc,
     {
       onNoteInJournal: () => {},
-      onOpenJournal: () => deps.dispatchDocEvent('arcward:open-field-journal', undefined),
+      onOpenJournal: () =>
+        deps.onOpenJournal
+          ? deps.onOpenJournal()
+          : deps.dispatchDocEvent('arcward:open-field-journal', undefined),
       onSetWaypoint: () => {},
       onOpenDecoder: () => {
         card.hide();
