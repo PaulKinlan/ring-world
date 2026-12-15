@@ -65,12 +65,16 @@ describe('surface library asset plugin (#569)', () => {
       '/assets/surfaces/%ZZ',
       '/assets/surfaces/3k/bc/rock.normal.ktx2',
       '/assets/surfaces/1k/bc/rock.normal.js',
+      '/assets/surfaces/2k/fallback/moss.normal.png',
     ]) {
       expect(resolveSurfaceAsset(fakeRoot, bad), bad).toBeNull();
     }
   });
 
-  it('copies only runtime surface assets (manifest, 1k/, 2k/) and excludes README.md', () => {
+  it('copies only runtime surface assets (manifest, 1k/, 2k/bc/) and excludes README.md and stale 2k/fallback/', () => {
+    const stale2kFbDir = join(fakeRoot, '2k/fallback');
+    mkdirSync(stale2kFbDir, { recursive: true });
+    writeFileSync(join(stale2kFbDir, 'moss.normal.png'), 'stale');
     const dist = join(tmp, 'dist');
     const copied = copySurfaceAssets(fakeRoot, dist);
     expect(copied).toBe(4);
@@ -80,6 +84,7 @@ describe('surface library asset plugin (#569)', () => {
       true,
     );
     expect(existsSync(join(dist, 'assets/surfaces/2k/bc/moss.hr.ktx2'))).toBe(true);
+    expect(existsSync(join(dist, 'assets/surfaces/2k/fallback/moss.normal.png'))).toBe(false);
     expect(existsSync(join(dist, 'assets/surfaces/README.md'))).toBe(false);
   });
 
