@@ -6,13 +6,14 @@ import {
   type GenJob,
   type GenResult,
   type Ground,
+  type RingOverrides,
   TILE_BASE_M,
   type Water,
   type WorkerScope,
   type WorldAddress,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { cylinderPresets, ringKey } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
 import { JobPool, serveJobs } from '@arcward/transport';
 import {
@@ -32,6 +33,7 @@ import type { App } from '../app.ts';
 import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
 import { withStartViewSidebandScope } from '../workers/start-view-sideband.ts';
 import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
+import { ARRIVAL_RIDGE_OPEN_RAD } from './arrival-sightline.ts';
 import { isDetmathSeedMessage } from './detmath-seed.ts';
 import {
   FEATURE_LANDING_MAX_DIST_M,
@@ -1342,5 +1344,43 @@ describe('web-arrival-monolith-sightline (#5375)', () => {
         (t) => facingAngleDiffRad(onMainPlace.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6,
       ),
     ).toBe(true);
+  });
+
+  it('frames bare amber-hollow (presets.small) and rugged ridge rings onto a visible Hero Landmark within 150-600 m (#5375)', () => {
+    const ruggedCases: ReadonlyArray<{
+      readonly name: string;
+      readonly overrides: RingOverrides;
+    }> = [
+      { name: 'amber-hollow', overrides: presets.small ?? {} },
+      { name: 'probe-ring-7', overrides: {} },
+      { name: 'probe-ring-9', overrides: {} },
+      { name: 'probe-ring-10', overrides: {} },
+      { name: 'probe-ring-15', overrides: {} },
+    ];
+    for (const c of ruggedCases) {
+      const { spec } = buildRing(c.name, c.overrides);
+      const ctx = ringContext(spec);
+      const ground = groundFor(ctx);
+      const from = fromAbsS(0, spec.circumferenceM, 0, 0);
+      const v = openStartForRing(spec, from);
+      expect(v.pos.h, c.name).toBeGreaterThan(ctx.waterLevelM);
+      expect(v.horizonRad, c.name).toBeLessThanOrEqual(ARRIVAL_RIDGE_OPEN_RAD + 1e-6);
+      const placed = resolvePlacement(
+        ground,
+        { ...v.pos, h: 0 },
+        {
+          circumferenceM: spec.circumferenceM,
+          widthM: spec.widthM,
+          waterLevelM: ctx.waterLevelM,
+        },
+      );
+      expect(placed.exact, c.name).toBe(true);
+      expect(placed.mode, c.name).toBe('walk');
+      const targets = sightlineTargetsNear(ctx, v.pos);
+      expect(
+        targets.some((t) => facingAngleDiffRad(v.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6),
+        `${c.name} targets=${JSON.stringify(targets)} look=${JSON.stringify(v.look)}`,
+      ).toBe(true);
+    }
   });
 });

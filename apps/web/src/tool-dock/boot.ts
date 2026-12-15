@@ -14,12 +14,14 @@ import {
 } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
+import { isFlagOptedOut } from './discovery-catalog.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
   DISCOVERY_TOOL_CATALOG_ENTRIES,
   type ToolDockCatalogEntry,
 } from './discovery-goals.ts';
+import { createFieldGuideLazyLauncher } from './field-guide-launcher.ts';
 
 export { buildFlagEnableUrl, type ToolDockCatalogEntry };
 
@@ -418,12 +420,25 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     return Array.isArray(addrFlags) && addrFlags.includes(flag);
   };
   const discoveryGoals = attachDiscoveryGoals({ app, hasActiveFlag: hasFlagName });
+  let disposed = false;
+  const fieldGuideLauncher = createFieldGuideLazyLauncher(app, () => disposed);
+  const canLaunchWaypoints = Boolean(
+    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints,
+  );
+  const canLaunchFieldGuide =
+    !hasFlagName('field-guide') &&
+    !isFlagOptedOut(app?.address?.flags, 'field-guide') &&
+    !isFlagOptedOut(app?.flags, 'field-guide') &&
+    !baseLazyLaunchers?.['field-guide'];
   const lazyLaunchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined =
-    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints
-      ? { ...(baseLazyLaunchers ?? {}), waypoints: () => discoveryGoals.launchWaypoints() }
+    canLaunchWaypoints || canLaunchFieldGuide
+      ? {
+          ...(baseLazyLaunchers ?? {}),
+          ...(canLaunchWaypoints ? { waypoints: () => discoveryGoals.launchWaypoints() } : {}),
+          ...(canLaunchFieldGuide ? { 'field-guide': () => fieldGuideLauncher.launch() } : {}),
+        }
       : baseLazyLaunchers;
   const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
-  let disposed = false;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
     if (!lazyIds) return undefined;
@@ -432,7 +447,8 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       try {
         if (
           safeOpts.isLazyLoaded?.(id) ||
-          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded())
+          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded()) ||
+          (id === 'field-guide' && fieldGuideLauncher.isLoaded())
         ) {
           set.add(id);
         }
@@ -650,6 +666,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (disposed) return;
     disposed = true;
     discoveryGoals.stop();
+    fieldGuideLauncher.stop();
     if (typeof document !== 'undefined') {
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);
