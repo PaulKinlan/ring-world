@@ -4,11 +4,13 @@
 
 import {
   type ArtificialLight,
+  type CylinderLightSource,
   floorMod,
   type OrbitalLight,
   type RingSpec,
   type ShadowPlates,
 } from '@arcward/core';
+import { fract } from '@arcward/detmath';
 import { TWO_PI } from './constants.ts';
 import {
   isPlainRecord,
@@ -19,6 +21,56 @@ import {
   safePositive,
   safeRatio,
 } from './guard.ts';
+
+export const CYLINDER_LIGHT_SOURCES_FLAG = 'cylinder-light-sources';
+
+/** Only closed cylinders with listed sources can replace the scheme clock and light. */
+export function hasCylinderLightSources(ring: Pick<RingSpec, 'ends' | 'lightSources'>): boolean {
+  return ring.ends === 'caps' && (ring.lightSources?.length ?? 0) > 0;
+}
+
+/** A window or lamp peaks at noon (0.5); its phase is already in turns. */
+export function cylinderSourceDayFraction(src: CylinderLightSource, timeS: number): number {
+  return fract(src.phase + timeS / src.dayLengthS);
+}
+
+/** Match the packed frame light: first window, else first lamp, else scheme clock. */
+function clockSource(ring: RingSpec, cylinderSources: boolean): CylinderLightSource | undefined {
+  const sources = ring.lightSources;
+  if (!cylinderSources || sources === undefined || !hasCylinderLightSources(ring)) return undefined;
+  let lamp: CylinderLightSource | undefined;
+  for (const s of sources) {
+    if (s.kind === 'sun-through-windows') return s;
+    lamp ??= s;
+  }
+  return lamp;
+}
+
+/** Local day fraction matching frameLightAtInto with the same flag. */
+export function frameDayFractionAt(
+  ring: RingSpec,
+  absSM: number,
+  timeS: number,
+  cylinderSources: boolean,
+): number {
+  const clock = clockSource(ring, cylinderSources);
+  return clock !== undefined
+    ? cylinderSourceDayFraction(clock, timeS)
+    : dayFractionAt(ring, absSM, timeS);
+}
+
+/** Inverse of frameDayFractionAt within the selected clock's first day. */
+export function frameTimeForDayFraction(
+  ring: RingSpec,
+  absSM: number,
+  fraction: number,
+  cylinderSources: boolean,
+): number {
+  const clock = clockSource(ring, cylinderSources);
+  return clock !== undefined
+    ? floorMod(fraction - clock.phase, 1) * clock.dayLengthS
+    : timeForDayFraction(ring, absSM, fraction);
+}
 
 /** Wraps `absS` along `[0, circumferenceM)` and normalizes to `[0, 1)`. */
 export function normS(absS: number, circumferenceM: number): number {

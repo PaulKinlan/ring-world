@@ -1,10 +1,11 @@
 // Unit tests for ?flags=oneill-cylinder habitat switcher & HUD v2 (#2219).
 import { absS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import { createLightSample, frameDayFractionAt, frameLightAtInto } from '@arcward/light';
 import { isCappedCylinder, ONEILL_CYLINDER_FLAG, ONEILL_CYLINDER_PRESETS } from '@arcward/render';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import oneillFlag from '../flags/oneill-cylinder.ts';
-import { buildRing } from '../world.ts';
+import { addressFromView, buildRing } from '../world.ts';
 import {
   attachOneillCylinder,
   ONEILL_CYLINDER_CSS,
@@ -68,6 +69,26 @@ function makeMockApp(baseSpec: RingSpec): {
 
 describe('web oneill-cylinder flag & boot (#2219)', () => {
   const baseSpec = buildRing('velvet-ridge', {}).spec;
+
+  it('boots and switches glasshouse cylinders at physical noon and writes noon back to the URL', async () => {
+    const { app, updates, resolveStarted } = makeMockApp(buildRing('glasshouse', {}).spec);
+    const flags = [ONEILL_CYLINDER_FLAG, 'cylinder-light-sources'];
+    Object.assign(app, { flags, address: { ...app.address, ring: 'glasshouse', flags, t: 0.5 } });
+    const ctrl = attachOneillCylinder(app, { headless: true, initialSelection: 'deep-cylinder' });
+    resolveStarted(true);
+    await app.started;
+    ctrl.select('banded-cylinder');
+    expect(updates).toHaveLength(2);
+    for (const { spec, spawn, timeS } of updates) {
+      const s = absS(spawn);
+      expect(frameDayFractionAt(spec, s, timeS, true)).toBeCloseTo(0.5, 10);
+      const light = frameLightAtInto(spec, s, 0, timeS, createLightSample(), true);
+      expect(light.sunVisible).toBeGreaterThan(0);
+      const view = { pos: spawn, look: [0, 0] as [number, number], timeS };
+      expect(addressFromView(spec, app.address, view).t).toBeCloseTo(0.5, 10);
+    }
+    ctrl.stop();
+  });
 
   it('registers ?flags=oneill-cylinder cleanly', () => {
     expect(oneillFlag.name).toBe('oneill-cylinder');
