@@ -70,6 +70,14 @@ describe('URL flags and the Flag Hub share one registry', () => {
     expect(read.has('cylinder-light-sources') || read.has('weather')).toBe(true);
   });
 
+  it('sees the worker’s worldgen constant and both biosphere opt-outs', () => {
+    const read = flagsReadInCode();
+    for (const name of ['tree-of-life', 'no-tree-of-life', 'no-province-mutations']) {
+      expect(read.get(name), name).toContain('../integration/ring-biosphere.ts');
+    }
+    expect(allFlags().find((flag) => flag.name === 'tree-of-life')?.hub).toBeDefined();
+  });
+
   it('lists every flag the code reads in the Flag Hub', () => {
     const hidden: string[] = [];
     for (const [name, files] of flagsReadInCode()) {
