@@ -1,4 +1,11 @@
-import type { RingSpec } from '@arcward/core';
+import { absS, fromAbsS, type RingSpec } from '@arcward/core';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
+import { buildOneillCylinderRingSpec } from '@arcward/render';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
@@ -700,6 +707,77 @@ describe('apps/web/src/habitat-telemetry', () => {
       ctrl.stop();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('v7: evaluates solar clock against active cylinder-light-sources clock on deep and banded cylinders (#6271)', () => {
+    const baseSpec = ringSpecFromName('glasshouse', {}).spec;
+    for (const [sel, sFrac] of [
+      ['deep-cylinder', 0],
+      ['banded-cylinder', 1 / 12],
+    ] as const) {
+      const spec = buildOneillCylinderRingSpec(baseSpec, sel);
+      const pos = fromAbsS(spec.circumferenceM * sFrac, spec.circumferenceM, 0, 12);
+      const sAbs = absS(pos);
+      const sourceNoonS = frameTimeForDayFraction(spec, sAbs, 0.5, true);
+      expect(Math.abs(frameDayFractionAt(spec, sAbs, sourceNoonS, false) - 0.5)).toBeGreaterThan(
+        0.05,
+      );
+
+      const fakeDoc = {
+        hidden: false,
+        visibilityState: 'visible',
+        getElementById: () => null,
+        createElement: () => ({}),
+        head: null,
+        body: null,
+      } as unknown as Document;
+
+      const withSourceFlags = attachHabitatTelemetry(
+        {
+          spec,
+          flags: ['oneill-cylinder', CYLINDER_LIGHT_SOURCES_FLAG, HABITAT_TELEMETRY_FLAG],
+          readLiveView: () => ({
+            pos,
+            vel: { vs: 0, vu: 0, vh: 0 },
+            yaw: 0,
+            pitch: 0,
+            speedMps: 0,
+          }),
+          readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: sourceNoonS, mode: 'fly' }),
+        } as unknown as App,
+        { doc: fakeDoc, win: null, sampleMs: 0, mountHud: false },
+      );
+
+      const snapSource = withSourceFlags.getSnapshot();
+      expect(snapSource.solarClock).toEqual({
+        dayFraction: 0.5,
+        localTimeLabel: '12:00 LT',
+        phase: 'Day',
+      });
+      withSourceFlags.stop();
+
+      // Without cylinder-light-sources, keeps reading the orbital scheme clock cleanly.
+      const withoutSourceFlags = attachHabitatTelemetry(
+        {
+          spec,
+          flags: ['oneill-cylinder', HABITAT_TELEMETRY_FLAG],
+          readLiveView: () => ({
+            pos,
+            vel: { vs: 0, vu: 0, vh: 0 },
+            yaw: 0,
+            pitch: 0,
+            speedMps: 0,
+          }),
+          readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: sourceNoonS, mode: 'fly' }),
+        } as unknown as App,
+        { doc: fakeDoc, win: null, sampleMs: 0, mountHud: false },
+      );
+
+      expect(
+        Math.abs(withoutSourceFlags.getSnapshot().solarClock.dayFraction - 0.5),
+      ).toBeGreaterThan(0.05);
+      withoutSourceFlags.stop();
     }
   });
 });

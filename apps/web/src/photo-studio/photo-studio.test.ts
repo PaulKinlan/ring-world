@@ -1,4 +1,11 @@
 // Deterministic Node unit tests for `?flags=photo-studio` (Photo Studio v4).
+import { absS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
+import { buildOneillCylinderRingSpec } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
@@ -1165,5 +1172,71 @@ describe('photo-studio v5 live M3/M5/M6 context stamps, Option B 3L+3W badge, 24
     expect(PHOTO_STUDIO_CSS).toContain('min-height: 36px;');
     expect(PHOTO_STUDIO_CSS).toContain('overflow-wrap: anywhere;');
     expect(PHOTO_STUDIO_CSS).not.toContain('!important');
+  });
+
+  it('uses resolved cylinder-light-sources clock for lighting presets, postcard stamps & deep links (#6271)', async () => {
+    const baseSpec = ringSpecFromName('glasshouse', {}).spec;
+    for (const [sel, sFrac] of [
+      ['deep-cylinder', 0],
+      ['banded-cylinder', 1 / 12],
+    ] as const) {
+      const spec = buildOneillCylinderRingSpec(baseSpec, sel);
+      const pos = fromAbsS(spec.circumferenceM * sFrac, spec.circumferenceM, 0, 25);
+      const sAbs = absS(pos);
+      const flags = ['oneill-cylinder', CYLINDER_LIGHT_SOURCES_FLAG, PHOTO_STUDIO_FLAG];
+      const sourceNoonS = frameTimeForDayFraction(spec, sAbs, 0.5, true);
+      expect(Math.abs(frameDayFractionAt(spec, sAbs, sourceNoonS, false) - 0.5)).toBeGreaterThan(
+        0.05,
+      );
+
+      let curTimeS = sourceNoonS;
+      const sent: Array<Record<string, unknown>> = [];
+      let copiedText = '';
+      const app = {
+        spec,
+        flags,
+        address: { ring: 'glasshouse', overrides: {}, flags: [PHOTO_STUDIO_FLAG], t: 0.5 },
+        sim: {
+          send(msg: Record<string, unknown>) {
+            sent.push(msg);
+            if (msg.type === 'setTime' && typeof msg.timeS === 'number') {
+              curTimeS = msg.timeS;
+            }
+          },
+        },
+        readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+        readCurrentView: () => ({
+          pos,
+          look: [0, 0] as const,
+          timeS: curTimeS,
+          mode: 'fly' as const,
+        }),
+      } as unknown as App;
+
+      const dom = makeStubDom('/r/glasshouse');
+      const ctrl = attachPhotoStudio(app, {
+        doc: dom.doc as unknown as Document,
+        win: dom.win as unknown as Window,
+        copyText: async (text) => {
+          copiedText = text;
+        },
+      });
+
+      // 1. Preset lighting sets physical source noon timeS.
+      expect(ctrl.setLighting('high-noon')).toBe(true);
+      expect(sent.at(-1)).toEqual({ v: PROTOCOL_VERSION, type: 'setTime', timeS: sourceNoonS });
+
+      // 2. Postcard stamp resolves 12:00 LT on source clock (even though orbital scheme is ~02:00).
+      const stamp = buildPostcardStamp(app, 'full');
+      expect(stamp.localTimeLabel).toBe('12:00 LT');
+      expect(stamp.captionLine).toContain('12:00 LT');
+
+      // 3. Shot deep-link forwards app.flags so t=0.5 is preserved even if address.flags omitted source flag.
+      const card = await ctrl.copyShotCard();
+      expect(card).toContain('t=0.5');
+      expect(copiedText).toBe(card);
+
+      ctrl.stop();
+    }
   });
 });

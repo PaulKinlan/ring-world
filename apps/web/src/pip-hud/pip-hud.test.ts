@@ -1,6 +1,19 @@
 // Unit tests for the lazy, strictly feature-detected Document Picture-in-Picture
 // Telemetry / Compass / Ring Coordinates mini-HUD (`Refs #4800`).
-import { type RingOverrides, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  absS,
+  fromAbsS,
+  type RingOverrides,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
+import { buildOneillCylinderRingSpec } from '@arcward/render';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, AppViewSnapshot, LiveViewPose } from '../app.ts';
 import { getSharedRafStats, type SharedRafWindowLike } from '../shared/raf-loop.ts';
@@ -543,6 +556,30 @@ describe('PiP telemetry formatting & seam-wrapped speed sampling', () => {
       second.snapshot.speedMps,
     );
     expect(stale.snapshot.speedMps).toBe(0);
+  });
+
+  it('samples physical light-source solar clock on glasshouse cylinders (#6271)', () => {
+    const bandedSpec = buildOneillCylinderRingSpec(makeSpec('glasshouse'), 'banded-cylinder');
+    const pos = fromAbsS(bandedSpec.circumferenceM / 12, bandedSpec.circumferenceM, 0, 20);
+    const sAbs = absS(pos);
+    const sourceNoonS = frameTimeForDayFraction(bandedSpec, sAbs, 0.5, true);
+    expect(
+      Math.abs(frameDayFractionAt(bandedSpec, sAbs, sourceNoonS, false) - 0.5),
+    ).toBeGreaterThan(0.05);
+
+    const { snapshot } = samplePipTelemetry(
+      {
+        spec: bandedSpec,
+        flags: ['oneill-cylinder', CYLINDER_LIGHT_SOURCES_FLAG],
+        readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+        readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: sourceNoonS, mode: 'fly' }),
+      } as unknown as App,
+      null,
+      1_000,
+      0,
+    );
+    expect(snapshot.localTimeLabel).toBe('12:00 LT');
+    expect(snapshot.solarPhase).toBe('Day');
   });
 });
 
