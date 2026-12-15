@@ -192,4 +192,47 @@ describe('ground-sweep-cache (Design 64 iter #3, Refs #5376)', () => {
     expect(Object.is(replayOpt.pos.h, replayRef.pos.h)).toBe(true);
     expect(replayOpt.hitNormal).toEqual(replayRef.hitNormal);
   });
+
+  it('keeps ringV1GroundFor probeCache across sweeps while invalidating mutable groundFromHeight per sweep (#6473)', () => {
+    // 1. Mutable groundFromHeight must observe height changes immediately between sweeps.
+    let floorH = 5;
+    const mutable = groundFromHeight(262_144, 500, () => floorH);
+    const h1 = mutable.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 6 },
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      0.35,
+      1.8,
+    );
+    expect(h1.pos.h).toBeCloseTo(5, 3);
+    floorH = 2;
+    const h2 = mutable.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 6 },
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      0.35,
+      1.8,
+    );
+    expect(h2.pos.h).toBeCloseTo(2, 3);
+
+    // 2. Repeated sweeps over identical/overlapping points on immutable ringV1GroundFor match 0-ULP.
+    const ctx = ringContext(ringSpecFromName('kansu-fadar', presets.small).spec);
+    const g = ringV1GroundFor(ctx);
+    const ref = groundFromHeight(
+      ctx.spec.circumferenceM,
+      ctx.halfWidthM,
+      (ts0, s, u) => ringV1HeightAt(ctx, ts0, s, u),
+      (ts0, s, u) => evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES),
+    );
+    const baseH = heightAt(ctx, 1, 38, 1522);
+    for (let i = 0; i < 6; i++) {
+      const f = { ts0: 1, s: 38 + i * 0.04, u: 1522, h: baseH + 0.2 };
+      const t = { ts0: 1, s: 38 + i * 0.04 + 0.05, u: 1522, h: baseH - 0.1 };
+      const a = ref.sweepCapsule(f, t, 0.35, 1.8);
+      const b = g.sweepCapsule(f, t, 0.35, 1.8);
+      expect(Object.is(a.pos.ts0, b.pos.ts0)).toBe(true);
+      expect(Object.is(a.pos.s, b.pos.s)).toBe(true);
+      expect(Object.is(a.pos.u, b.pos.u)).toBe(true);
+      expect(Object.is(a.pos.h, b.pos.h)).toBe(true);
+      expect(a.hitNormal).toEqual(b.hitNormal);
+    }
+  });
 });
