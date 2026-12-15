@@ -10,7 +10,9 @@ import type { BenchQuality, BenchScene } from '../src/types.ts';
 import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
-import { captureSettledShot } from './settled-shot.ts';
+import { captureVisualPng, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
+
+export { VISUAL_SCREENSHOT_OPTIONS, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
 
 export type VisualMode = 'software' | 'hardware';
 
@@ -83,13 +85,6 @@ export const VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS = 90_000;
 export const VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS = 30_000;
 /** Single isolated retry allowed when a software visual capture hits a transient first-frame timeout (#2310). */
 export const VISUAL_SOFTWARE_FIRST_FRAME_RETRIES = 1;
-/** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
-export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
-/** Playwright screenshot options shared by every visual scene capture (#594). */
-export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
-  type: 'png',
-  timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
-};
 
 /**
  * Budget for one scene's terrain settle wait before a stall is judged: the page waits this long
@@ -580,17 +575,8 @@ async function captureSceneOnPage(
       );
     }
 
-    // All settle samples share the original single screenshot budget.
-    const deadline = performance.now() + VISUAL_SCREENSHOT_TIMEOUT_MS;
-    const pngBytes = await captureSettledShot(
-      p.scene.id,
-      p.mode === 'software' && !resolvedSoftware,
-      async () => {
-        const timeout = Math.ceil(deadline - performance.now());
-        if (timeout <= 0) throw new Error(`screenshot timed out for ${p.scene.id}`);
-        return new Uint8Array(await page.screenshot({ ...VISUAL_SCREENSHOT_OPTIONS, timeout }));
-      },
-    );
+    const lowResOnHardware = p.mode === 'software' && !resolvedSoftware;
+    const pngBytes = await captureVisualPng(page, p.scene.id, lowResOnHardware);
     if (pageErrors.length > 0) throw new Error(pageErrors.join('; '));
     const captureMs = performance.now() - startedAt;
     await writeFile(currentOutPath, pngBytes);

@@ -1,5 +1,23 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import type { Page } from 'playwright';
 import { compareRgba, decodePng, type RgbaImage } from './png.ts';
+
+/** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
+export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
+export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
+  type: 'png',
+  timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
+};
+
+/** All settle samples share the original single screenshot budget. */
+export function captureVisualPng(page: Page, sceneId: string, lowResOnHardware: boolean) {
+  const deadline = performance.now() + VISUAL_SCREENSHOT_TIMEOUT_MS;
+  return captureSettledShot(sceneId, lowResOnHardware, async () => {
+    const timeout = Math.ceil(deadline - performance.now());
+    if (timeout <= 0) throw new Error(`screenshot timed out for ${sceneId}`);
+    return new Uint8Array(await page.screenshot({ ...VISUAL_SCREENSHOT_OPTIONS, timeout }));
+  });
+}
 
 /**
  * Shot readiness includes terrain uploads, not the cloud/shadow history built AFTER
