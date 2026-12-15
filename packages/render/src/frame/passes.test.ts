@@ -125,15 +125,18 @@ describe('pass discovery', () => {
     expect(optOutIds.has('habitat-lights')).toBe(true);
   });
 
-  it('aliases legacy consolidated pass flags while honoring opt-outs (#6468, #6486, #6535, #6584)', () => {
+  it('aliases legacy consolidated pass flags while honoring opt-outs (#6468, #6486, #6535, #6584, #6626)', () => {
     const all = discoverPasses();
     const aliasedIds = new Set(
       enabledPasses(
         all,
         new Set([
           'cloud-glory',
+          'fog-bow',
           'noctilucent',
           'ice-halo',
+          'parhelic-circle',
+          'tangent-halo',
           'eclipse-corona',
           'subsun-glint',
           'galactic-rift',
@@ -155,6 +158,9 @@ describe('pass discovery', () => {
     expect(aliasedIds.has('meteor-shower')).toBe(true);
     expect(aliasedIds.has('sky-trails')).toBe(true);
     for (const removed of [
+      'fog-bow',
+      'parhelic-circle',
+      'tangent-halo',
       'galactic-rift',
       'valley-inversion',
       'shore-glow',
@@ -170,8 +176,11 @@ describe('pass discovery', () => {
         all,
         new Set([
           'cloud-glory',
+          'fog-bow',
           'noctilucent',
           'ice-halo',
+          'parhelic-circle',
+          'tangent-halo',
           'eclipse-corona',
           'subsun-glint',
           'galactic-rift',
@@ -202,5 +211,13 @@ describe('pass discovery', () => {
     expect(optedOut.has('sea-phosphor')).toBe(false);
     expect(optedOut.has('meteor-shower')).toBe(false);
     expect(optedOut.has('sky-trails')).toBe(false);
+
+    const perAliasOptedOut = new Set(
+      enabledPasses(all, new Set(['fog-bow', '-fog-bow', 'tangent-halo', 'no-tangent-halo'])).map(
+        (e) => e.id,
+      ),
+    );
+    expect(perAliasOptedOut.has('cloud-glories')).toBe(false);
+    expect(perAliasOptedOut.has('halo-sundogs')).toBe(false);
   });
 });
