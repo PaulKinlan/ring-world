@@ -12,8 +12,15 @@ import {
   loadA11yPreferences,
 } from '@arcward/ui';
 import {
+  deriveFloraGrammar,
+  deriveRingProvinceMutations,
+  type FaunaCatalog,
+  type FloraGrammar,
+  generateFaunaCatalog,
+  generateTreeOfLife,
   generateWorldExperienceDeck,
   type RingContext,
+  type RingProvinceMutation,
   WORLD_EXPERIENCE_REGION_CELL_M,
   type WorldExperienceDeck,
 } from '@arcward/worldgen';
@@ -21,13 +28,30 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { type LifeDensityMode, subscribeLifeDensity } from '../options-drawer/life-density.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { createWorldExperienceController, type WorldExperienceController } from './controller.ts';
+import { buildWorldExperienceSharePath } from './field-guide-bridge.ts';
 import { createHorizonCuesSender, type HorizonCuesSender } from './render-bridge.ts';
 import type {
   EventTargetLike,
   HorizonCuesSink,
+  RingSpecimenDiscoveryDetail,
   StorageLike,
   WorldExperienceControllerOptions,
+  WorldExperienceDiscoveryDetail,
 } from './types.ts';
+import { createExperienceWhisper, type ExperienceWhisperHandle } from './whisper.ts';
+
+const FAUNA_GUIDE_EVENT_NAME = 'arcward:fauna-guide';
+const SPECIMEN_SIGHTING_COOLDOWN_MS = 10_000;
+
+function formatSpecimenSlug(raw: string): string {
+  return raw
+    .replace(/[-_]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => `${p[0]?.toUpperCase() ?? ''}${p.slice(1)}`)
+    .join(' ');
+}
 
 export interface ExperiencesController {
   getActiveDeck(): WorldExperienceDeck | null;
@@ -55,6 +79,8 @@ interface AttachExperiencesOptions {
   readonly lowStart?: boolean;
   readonly search?: string;
   readonly nowMs?: () => number;
+  readonly showWhisper?: boolean;
+  readonly whisperFadeMs?: number;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -159,6 +185,17 @@ export function attachExperiences(
   let offRing: (() => void) | undefined;
   let offLifeDensity: (() => void) | undefined;
   let offMotionMedia: (() => void) | undefined;
+  let cachedFaunaCatalog: FaunaCatalog | null | undefined;
+  let cachedFloraGrammars: readonly FloraGrammar[] | null | undefined;
+  let cachedProvinceMutations: Readonly<Record<string, RingProvinceMutation>> | null | undefined;
+  let lastSpecimenSightingMs = Number.NEGATIVE_INFINITY;
+  const seenFaunaEvents = new WeakSet<Event>();
+  const whisper: ExperienceWhisperHandle | null =
+    opts.showWhisper === false
+      ? null
+      : createExperienceWhisper(doc as Document | null | undefined, {
+          fadeMs: opts.whisperFadeMs,
+        });
 
   const syncReducedMotion = (): void => {
     if (stopped || !sender) return;
@@ -205,6 +242,10 @@ export function attachExperiences(
     activeRingKey = nextRk;
     activeRegionKey = '';
     activeDeck = null;
+    cachedFaunaCatalog = undefined;
+    cachedFloraGrammars = undefined;
+    cachedProvinceMutations = undefined;
+    whisper?.hide();
     if (sender) {
       sender.setRingKey(nextRk);
       syncReducedMotion();
@@ -222,6 +263,185 @@ export function attachExperiences(
     refreshDeckAt(posHint);
   };
 
+  const canEmitSpecimen = (atMs: number): boolean =>
+    !Number.isFinite(lastSpecimenSightingMs) ||
+    atMs < lastSpecimenSightingMs ||
+    atMs - lastSpecimenSightingMs >= SPECIMEN_SIGHTING_COOLDOWN_MS;
+
+  const ensureFloraGrammars = (spec: RingSpec): readonly FloraGrammar[] => {
+    if (cachedFloraGrammars !== undefined) return cachedFloraGrammars ?? [];
+    try {
+      const tol = generateTreeOfLife(spec);
+      const lineages = tol.lineages.filter((l) => l.kind === 'flora');
+      cachedFloraGrammars = lineages.map((l) => deriveFloraGrammar(tol.biosphere, l, spec));
+    } catch {
+      cachedFloraGrammars = null;
+    }
+    return cachedFloraGrammars ?? [];
+  };
+
+  const ensureFaunaCatalog = (spec: RingSpec): FaunaCatalog | null => {
+    if (cachedFaunaCatalog !== undefined) return cachedFaunaCatalog;
+    try {
+      cachedFaunaCatalog = generateFaunaCatalog(spec);
+    } catch {
+      cachedFaunaCatalog = null;
+    }
+    return cachedFaunaCatalog;
+  };
+
+  const ensureProvinceMutations = (
+    spec: RingSpec,
+  ): Readonly<Record<string, RingProvinceMutation>> | null => {
+    if (cachedProvinceMutations !== undefined) return cachedProvinceMutations;
+    try {
+      const tol = generateTreeOfLife(spec);
+      cachedProvinceMutations = deriveRingProvinceMutations(spec, tol.biosphere);
+    } catch {
+      cachedProvinceMutations = null;
+    }
+    return cachedProvinceMutations;
+  };
+
+  const recordExperienceSpecimen = (
+    discovery: WorldExperienceDiscoveryDetail,
+    atMs: number,
+  ): void => {
+    if (!controller || !activeSpec || !activeRingKey || !canEmitSpecimen(atMs)) return;
+    let detail: RingSpecimenDiscoveryDetail | null = null;
+    if (discovery.kind === 'biolum-bloom-valley' || discovery.kind === 'migration-corridor') {
+      const grammars = ensureFloraGrammars(activeSpec);
+      const picked = grammars[0];
+      if (picked) {
+        const glowNote =
+          picked.duskGlowStrength && picked.duskGlowStrength > 0.1
+            ? ' with dusk-glowing fruiting nodes'
+            : '';
+        detail = {
+          category: 'flora-lineage',
+          ringKey: activeRingKey,
+          specimenId: `flora:${picked.archetype}:${picked.frondCardId}`,
+          name: formatSpecimenSlug(picked.archetype),
+          archetype: picked.archetype,
+          traitsSummary: `${picked.tierCount}-tier ${formatSpecimenSlug(picked.frondCardId)} canopy${glowNote}`,
+          gravityG: activeSpec.gravityG,
+          starClass: activeSpec.star?.starClass,
+          sharePath: discovery.sharePath,
+        };
+      }
+    }
+    if (!detail) {
+      const mutations = ensureProvinceMutations(activeSpec);
+      const match = mutations
+        ? Object.hasOwn(mutations, discovery.provinceStyleId)
+          ? mutations[discovery.provinceStyleId]
+          : mutations[Object.keys(mutations)[0] ?? '']
+        : undefined;
+      if (match) {
+        detail = {
+          category: 'province-anomaly',
+          ringKey: activeRingKey,
+          specimenId: `province:${match.styleId}`,
+          name: formatSpecimenSlug(match.styleId),
+          archetype: match.styleId,
+          traitsSummary: `Surface layers [${match.layerIndices.join('/')}] · strata ×${match.strataStepMul.toFixed(2)}`,
+          gravityG: activeSpec.gravityG,
+          starClass: activeSpec.star?.starClass,
+          sharePath: discovery.sharePath,
+        };
+      }
+    }
+    if (detail && controller.recordSpecimenSighting(detail, atMs)) {
+      lastSpecimenSightingMs = atMs;
+    }
+  };
+
+  const handleStepOutcome = (
+    newlyDiscovered: readonly WorldExperienceDiscoveryDetail[],
+    atMs: number,
+  ): void => {
+    if (newlyDiscovered.length === 0) return;
+    const primary = newlyDiscovered[0];
+    if (!primary) return;
+    whisper?.show(primary);
+    recordExperienceSpecimen(primary, atMs);
+  };
+
+  const onFaunaGuideEvent = (ev: Event): void => {
+    if (stopped || !controller || !activeSpec || !activeRingKey || seenFaunaEvents.has(ev)) return;
+    seenFaunaEvents.add(ev);
+    const atMs = nowMs();
+    if (!canEmitSpecimen(atMs)) return;
+    const raw = (ev as CustomEvent<unknown> | undefined)?.detail;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const rec = raw as Record<string, unknown>;
+    if (rec.active !== true || !Array.isArray(rec.species)) return;
+    let picked: { id: number; name?: string } | null = null;
+    for (let i = 0; i < rec.species.length; i++) {
+      const item = rec.species[i] as Record<string, unknown> | undefined;
+      if (!item || typeof item !== 'object') continue;
+      const id = item.id;
+      const count = item.creatureCount;
+      if (
+        typeof id !== 'number' ||
+        !Number.isFinite(id) ||
+        typeof count !== 'number' ||
+        count <= 0
+      ) {
+        continue;
+      }
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : undefined;
+      if (!picked || item.discovered === true) {
+        picked = { id, ...(name ? { name } : {}) };
+        if (item.discovered === true) break;
+      }
+    }
+    if (!picked) return;
+    const catalog = ensureFaunaCatalog(activeSpec);
+    const sp = catalog?.species.find((s) => s.id === picked.id);
+    if (!sp) return;
+    const morph = sp.morphology;
+    const traits: string[] = [
+      `${morph.limbTopology.limbPairs * 2}-limbed ${morph.limbTopology.legStance}`,
+    ];
+    if (morph.wingOrFin.kind !== 'none') traits.push(formatSpecimenSlug(morph.wingOrFin.kind));
+    if (morph.headProfile.crestKind !== 'none') {
+      traits.push(formatSpecimenSlug(morph.headProfile.crestKind));
+    }
+    if (morph.surfaceMaterial.biolumIntensity > 0.15) traits.push('bioluminescent nodes');
+    const pos = currentPosHint();
+    const sharePath = pos
+      ? buildWorldExperienceSharePath(app.address?.ring ?? activeSpec.name, pos)
+      : undefined;
+    if (
+      controller.recordSpecimenSighting(
+        {
+          category: 'fauna-morphology',
+          ringKey: activeRingKey,
+          specimenId: `fauna:${sp.speciesKey}`,
+          name: picked.name ?? formatSpecimenSlug(sp.speciesKey),
+          archetype: sp.bodyPlan,
+          traitsSummary: traits.join(', '),
+          gravityG: activeSpec.gravityG,
+          starClass: activeSpec.star?.starClass,
+          ...(sharePath ? { sharePath } : {}),
+        },
+        atMs,
+      )
+    ) {
+      lastSpecimenSightingMs = atMs;
+    }
+  };
+
+  doc?.addEventListener(FAUNA_GUIDE_EVENT_NAME, onFaunaGuideEvent, { passive: true });
+  if ((win as unknown) !== (doc as unknown)) {
+    (win as EventTarget | null | undefined)?.addEventListener?.(
+      FAUNA_GUIDE_EVENT_NAME,
+      onFaunaGuideEvent,
+      { passive: true },
+    );
+  }
+
   const currentPosHint = (): RingPos | null => {
     try {
       const live = app.readLiveView?.();
@@ -237,9 +457,11 @@ export function attachExperiences(
   const attachSimView = (): void => {
     if (stopped || offView || !app.sim) return;
     offView = app.sim.on('view', (msg) => {
-      if (stopped || !msg || !isFinitePos(msg.pos)) return;
+      if (stopped || !msg || !isFinitePos(msg.pos) || !controller) return;
       refreshDeckAt(msg.pos);
-      controller?.step(msg.pos, nowMs());
+      const atMs = nowMs();
+      const res = controller.step(msg.pos, atMs);
+      handleStepOutcome(res.newlyDiscovered, atMs);
     });
   };
 
@@ -298,11 +520,23 @@ export function attachExperiences(
       const usePos = isFinitePos(pos) ? pos : currentPosHint();
       if (!usePos) return;
       refreshDeckAt(usePos);
-      controller.step(usePos, atMs ?? nowMs());
+      const stepTimeMs = atMs ?? nowMs();
+      const res = controller.step(usePos, stepTimeMs);
+      handleStepOutcome(res.newlyDiscovered, stepTimeMs);
     },
     stop(): void {
       if (stopped) return;
       stopped = true;
+      try {
+        doc?.removeEventListener(FAUNA_GUIDE_EVENT_NAME, onFaunaGuideEvent);
+        if ((win as unknown) !== (doc as unknown)) {
+          (win as EventTarget | null | undefined)?.removeEventListener?.(
+            FAUNA_GUIDE_EVENT_NAME,
+            onFaunaGuideEvent,
+          );
+        }
+      } catch {}
+      whisper?.remove();
       try {
         offView?.();
       } catch {}
