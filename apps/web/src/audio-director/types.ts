@@ -134,6 +134,16 @@ export {
   resolveAudioDirectorRedwoodCanopyStatus,
   resolveRedwoodCanopyMode,
 } from './model/redwood-canopy.ts';
+export {
+  AUDIO_DIRECTOR_SALAR_CRACKLE_COOLDOWN_MS,
+  AUDIO_DIRECTOR_SALAR_SALTFLATS_BASE_GAIN,
+  type AudioDirectorSalarSaltflatsStatus,
+  type BuildSalarSaltflatsSampleInput,
+  buildSalarSaltflatsSample,
+  formatAudioDirectorSalarSaltflatsStatus,
+  resolveAudioDirectorSalarSaltflatsStatus,
+  resolveSalarSaltflatsMode,
+} from './model/salar-saltflats.ts';
 export { clamp01, isPoseInOptionBWindow, isWorldSInOptionBWindow } from './model/shared.ts';
 export {
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
