@@ -6,6 +6,7 @@
 // `new WebAssembly.Module` compiles synchronously on main threads, Workers, and Node.
 // Environments that disallow runtime Wasm compilation (e.g. `workerd`) fall back cleanly to TS.
 import type { OverviewData } from '@arcward/core';
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { PACKED_LAKE_BYTES, packedNetworkLayout } from '../../../water/network/pack.ts';
 import type { OverviewInlandWater } from '../../inland-water.ts';
 import { OVERVIEW_INLAND_WATER_KERNEL_WASM_B64 } from './bytes.ts';
@@ -68,10 +69,21 @@ const SCRATCH_BASE = 64;
 const MAX_TOUCHED = 65_536;
 const MAX_WASM_BYTES = 256 * 1024 * 1024;
 let forceTsFallback = false;
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: InlandWaterWasmRuntime | null | undefined;
 let residentWater: OverviewInlandWater | null = null;
 let residentEpoch = 1;
 let residentDirtyFromJs = true;
+const idleController = createWasmIdleController(() => {
+  if (cachedRuntime) cachedRuntime = undefined;
+  residentWater = null;
+  residentDirtyFromJs = true;
+});
+
+/** Releases the growable inland-water WASM instance while keeping the compiled Module cached. */
+export function disposeInlandWaterWasmInstance(): void {
+  idleController.dispose();
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -82,15 +94,19 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function getRuntime(): InlandWaterWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) idleController.touch();
+    return cachedRuntime;
+  }
   if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
     cachedRuntime = null;
     return null;
   }
   try {
-    const bytes = decodeBase64(OVERVIEW_INLAND_WATER_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const instance = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      cachedModule = new WebAssembly.Module(decodeBase64(OVERVIEW_INLAND_WATER_KERNEL_WASM_B64));
+    }
+    const instance = new WebAssembly.Instance(cachedModule);
     const exports = instance.exports as unknown as InlandWaterWasmExports;
     const buf = exports.mem.buffer;
     cachedRuntime = {
@@ -101,6 +117,7 @@ function getRuntime(): InlandWaterWasmRuntime | null {
       u32: new Uint32Array(buf),
       f32: new Float32Array(buf),
     };
+    idleController.touch();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;
