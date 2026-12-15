@@ -17,7 +17,7 @@ const WGSL_RAW_RE = /\.wgsl\?(?:[^#]*&)?raw(?:&|$)/;
  * `// @...` markers (`groundcover/hiz-cull.ts` slices `rock.wgsl` at `// @rock-lit-begin` / `-end`).
  * `wgsl-strip.test.ts` fails if any other runtime anchor lands on a removed line.
  */
-export const KEPT_WGSL_COMMENT_PREFIXES: readonly string[] = ['// @'];
+const KEPT_WGSL_COMMENT_PREFIXES: readonly string[] = ['// @'];
 
 /**
  * Sources left byte-for-byte untouched because runtime code splices them with multi-line block
