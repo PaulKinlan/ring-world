@@ -44,7 +44,15 @@ This implements **Option B (two-graph build, B5 splitting)**:
     self-import and initially emitted a duplicate 120 KB nested `net-*.js`. The companion
     plugin resolves `net.ts?worker&url` inside the child build to `self.location.href`
     (matching Vite's own `webWorkerPlugin` behavior) and asserts in `generateBundle` that
-    the virtual module never lands in a different worker's chunk.
+    the virtual module never lands in a different worker's chunk. In the emitted `dist/assets`,
+    the two `net-*.js` files are the 143 B main-graph URL stub (which only exports the hashed
+    worker URL) and the single 113,821 B `net` worker entry itself — not a duplicate worker
+    bundle (and the two `layers-*.js` files are one for `main` plus one shared across all 6
+    worldgen-using workers).
+  - **Nested non-tracked workers:** none of the 8 ES workers import a non-tracked
+    `?worker&url` (such as an AudioWorklet) today; if one ever did, it would fall back to
+    Vite's default worker config (`worker: { format: 'es' }` without custom `worker.plugins`
+    or `codeSplitting`).
   - **Unchanged boundaries:**
     - The 35 AudioWorklets under `packages/audio/**` are intentionally excluded so they
       stay on Vite's isolated worker path with zero external `import`s.
