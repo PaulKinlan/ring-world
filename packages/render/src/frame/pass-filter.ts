@@ -32,6 +32,21 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
+/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468, #6486, #6535, #6584, #6626, #6650). */
+export const PASS_FLAG_ALIASES: Readonly<Record<string, string | readonly string[]>> = {
+  'cloud-glories': ['cloud-glory', 'fog-bow'],
+  'galactic-band': 'galactic-rift',
+  'halo-sundogs': ['ice-halo', 'parhelic-circle', 'tangent-halo', 'circumzenithal-arc'],
+  'meteor-shower': 'rim-meteors',
+  'noctilucent-clouds': 'noctilucent',
+  'sea-phosphor': 'shore-glow',
+  'sky-rainbow': ['gorge-spraybows', 'lunar-moonbow'],
+  'sky-trails': 'wingtip-trails',
+  'solar-corona': 'eclipse-corona',
+  'subsun-glitter': 'subsun-glint',
+  'valley-mist': 'valley-inversion',
+};
+
 // URL pins influence scoring, not the eager boot set. The renderer admits these
 // flags only as the post-first-view director requests their chunks.
 export const MANAGED_MICRO_ECOLOGY_IDS = [
@@ -43,6 +58,7 @@ export const MANAGED_MICRO_ECOLOGY_IDS = [
   'canyon-swifts',
   'sky-flocks',
   'thermal-eagles',
+  'micro-life',
 ] as const;
 
 export interface PassMeta {
@@ -80,6 +96,18 @@ export function isPassEnabled(
   if (meta.supersededBy?.some((f) => flags.has(f))) return false;
   const flagName = meta.flag;
   if (flagName === undefined || flags.has(flagName)) return true;
+  const legacyEntry = Object.hasOwn(PASS_FLAG_ALIASES, flagName)
+    ? PASS_FLAG_ALIASES[flagName]
+    : undefined;
+  const legacyAliases: readonly string[] =
+    legacyEntry === undefined ? [] : typeof legacyEntry === 'string' ? [legacyEntry] : legacyEntry;
+  if (
+    legacyAliases.length > 0 &&
+    !isFlagDisabled(flags, flagName) &&
+    legacyAliases.some((alias) => flags.has(alias) && !isFlagDisabled(flags, alias))
+  ) {
+    return true;
+  }
   return (
     isClosedCylinderRing(ring) &&
     CLOSED_CYLINDER_AUTO_FLAG_SET.has(flagName) &&

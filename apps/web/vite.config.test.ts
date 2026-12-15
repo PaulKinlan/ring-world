@@ -5,6 +5,8 @@ import viteConfig, {
   collectorProxyOptions,
   createRolldownChunkConfig,
   createServiceWorkerBuildConfig,
+  DEFAULT_MAIN_BOOT_DIRS,
+  DEFAULT_WORLD_BOOT_DIRS,
 } from './vite.config.ts';
 
 function collectGroupTests(target: 'main' | 'worker') {
@@ -145,12 +147,27 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         '/repo/apps/web/src/flags/ui-onboarding-and-privacy/view.ts',
       ),
     ).toBe(false);
-    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/first-light/boot.ts')).toBe(
       true,
+    );
+    expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/flag-hub/stub.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/flag-hub/boot.ts')).toBe(
+      false,
     );
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/packages/ui/src/panels/flag-hub/panel.ts'),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/audio-director/boot.ts'),
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/audio/ambience-boot.ts'),
+    ).toBe(false);
     expect(
       mainOnly.matchesGroup(
         'boot-features',
@@ -214,7 +231,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       );
     }
 
-    // Dormant opt-in helpers and Worker-less fallbacks must stay out of `boot-features` & `boot-shared`.
+    // Dormant opt-in helpers, Worker-less fallbacks, and unlinked boot utilities must stay out of
+    // `boot-features`, `boot-shared`, and `lazy-shared` (#5751, #6371).
     for (const mod of [
       '/repo/apps/web/src/ringworld-flight/compose.ts',
       '/repo/apps/web/src/integration/start-view-search.ts',
@@ -225,6 +243,25 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       );
       expect(mainOnly.matchesGroup('boot-shared', mod), `boot-shared excludes ${mod}`).toBe(false);
     }
+    for (const mod of [
+      '/repo/apps/web/src/integration/start-view-client.ts',
+      '/repo/apps/web/src/integration/detmath-seed.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-features', mod), `boot-features excludes ${mod}`).toBe(
+        false,
+      );
+      expect(mainOnly.matchesGroup('boot-shared', mod), `boot-shared excludes ${mod}`).toBe(false);
+      expect(mainOnly.matchesGroup('lazy-shared', mod), `lazy-shared excludes ${mod}`).toBe(false);
+    }
+    expect(
+      mainOnly.matchesGroup('detmath-seed', '/repo/apps/web/src/integration/detmath-seed.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('detmath-seed', '/repo/packages/detmath/src/wasm/runtime.ts'),
+    ).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/detmath/src/wasm/elem.ts')).toBe(
+      true,
+    );
 
     // When a built `apps/web/dist` exists, assert the emitted bare `/` static closure pulls zero
     // dormant shared chunks (`sim-shared`, `worldgen-shared`, `lazy-shared`, `ringworld-flight`)
@@ -274,6 +311,10 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'sim/src/transit/wasm',
       'terraced-garden-wasm',
       'volcanic-caldera-wasm',
+      'src/audio-director/boot.ts',
+      'src/audio/ambience-boot.ts',
+      'src/flag-hub/boot.ts',
+      'panels/flag-hub/panel.ts',
     ];
     for (const chunk of seen) {
       for (const re of forbiddenChunks) {
@@ -286,6 +327,125 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         const hits = (map.sources ?? []).filter((s) => s.includes(needle));
         expect(hits, `bare / chunk ${chunk} must not contain dormant source ${needle}`).toEqual([]);
       }
+    }
+
+    // `start-view-client`, `detmath-seed`, and `four-tier-quality` must remain unlinked from
+    // `boot-features` and `default-boot-barrel` so bare / never blocks start-view or piles a
+    // 20-chunk barrel evaluation onto `four-tier-quality` `import.then` (#6371, #6459).
+    for (const prefix of ['start-view-client-', 'detmath-seed-']) {
+      const chunks = readdirSync(assetsDir).filter(
+        (f) => f.startsWith(prefix) && f.endsWith('.js'),
+      );
+      expect(chunks.length, `expected emitted ${prefix} chunk(s)`).toBeGreaterThan(0);
+      for (const file of chunks) {
+        const code = readFileSync(join(assetsDir, file), 'utf8');
+        for (const match of code.matchAll(/\bfrom\s*["']\.\/([^"']+\.js)["']/g)) {
+          const dep = match[1] ?? '';
+          expect(
+            /^(?:boot-features|boot-shared|lazy-shared|sim-shared|worldgen-shared)-/.test(dep),
+            `${file} must not statically import ${dep}`,
+          ).toBe(false);
+        }
+      }
+    }
+    const fourTierChunks = readdirSync(assetsDir).filter(
+      (f) => f.startsWith('four-tier-quality-') && f.endsWith('.js'),
+    );
+    expect(fourTierChunks.length, 'expected emitted four-tier-quality chunk(s)').toBeGreaterThan(0);
+    for (const file of fourTierChunks) {
+      const code = readFileSync(join(assetsDir, file), 'utf8');
+      for (const match of code.matchAll(/(?:assets\/|\.\/)([^"'?#]+\.js)/g)) {
+        const dep = match[1] ?? '';
+        expect(
+          /^(?:boot-features|boot-shared|boot-worldgen|layers|lazy-shared|sim-shared|worldgen-shared|_virtual_arcward-default-boot-barrel)-/.test(
+            dep,
+          ),
+          `${file} must not depend on ${dep}`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('splits dropOnLowStart world chunks out of core boot-features, boot-worldgen, and default-boot-barrel (#6443)', () => {
+    const overlap = DEFAULT_MAIN_BOOT_DIRS.filter((d) =>
+      (DEFAULT_WORLD_BOOT_DIRS as readonly string[]).includes(d),
+    );
+    expect(overlap).toEqual([]);
+
+    const mainOnly = collectGroupTests('main');
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/first-light/boot.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ancient-seed.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ring-guards.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/four-tier-quality/boot.ts'),
+    ).toBe(false);
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/ecology/boot.ts')).toBe(
+      false,
+    );
+    expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/ecology/boot.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('world-features', '/repo/packages/ui/src/panels/fauna-guide/panel.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-worldgen', '/repo/packages/worldgen/src/volume/foundation.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-worldgen', '/repo/packages/worldgen/src/volume/profiles.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-worldgen', '/repo/packages/worldgen/src/volume/wasm/runtime.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('world-worldgen', '/repo/packages/worldgen/src/volume/field.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('world-worldgen', '/repo/packages/worldgen/src/caves/profiles.ts'),
+    ).toBe(true);
+
+    const distDir = join(import.meta.dirname, 'dist');
+    const assetsDir = join(distDir, 'assets');
+    if (!existsSync(assetsDir)) return;
+
+    const files = readdirSync(assetsDir).filter((f) => f.endsWith('.js'));
+    const coreSeeds = [
+      'boot-features-',
+      'boot-worldgen-',
+      'boot-sim-',
+      '_virtual_arcward-default-boot-barrel-',
+    ].map((prefix) => {
+      const match = files.find((f) => f.startsWith(prefix));
+      expect(match, `expected ${prefix} chunk in dist/assets`).toBeDefined();
+      return match as string;
+    });
+
+    const seen = new Set<string>();
+    const queue = [...coreSeeds];
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      const full = join(assetsDir, file);
+      if (!existsSync(full)) continue;
+      const code = readFileSync(full, 'utf8');
+      for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+        const dep = match[1];
+        if (dep && !seen.has(dep)) queue.push(dep);
+      }
+    }
+
+    for (const chunk of seen) {
+      expect(
+        /^(?:world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(chunk),
+        `core boot closure must not statically import ${chunk}`,
+      ).toBe(false);
     }
   });
 
@@ -338,6 +498,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     const dormantOptInModules = [
       '/repo/packages/sim/src/atlas/atlas.ts',
       '/repo/packages/sim/src/atlas/state.ts',
+      '/repo/packages/sim/src/digging/state.ts',
+      '/repo/packages/sim/src/digging/system.ts',
       '/repo/packages/sim/src/ecology/state.ts',
       '/repo/packages/sim/src/transit/kinematics.ts',
       '/repo/packages/sim/src/survival/model.ts',
@@ -361,12 +523,15 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       '/repo/packages/sim/src/player/capsule.ts',
       '/repo/packages/sim/src/craft/step.ts',
       '/repo/packages/sim/src/digging/excavation.ts',
+      '/repo/packages/sim/src/digging/runtime-core.ts',
+      '/repo/packages/sim/src/digging/system-core.ts',
       '/repo/packages/sim/src/water/controller.ts',
       '/repo/packages/sim/src/atlas/ring-key.ts',
       '/repo/packages/sim/src/atlas/survey-hook.ts',
       '/repo/packages/sim/src/clock/clock.ts',
       '/repo/packages/sim/src/fly/fly.ts',
       '/repo/packages/sim/src/survey/survey.ts',
+      '/repo/packages/sim/src/survey/volume-raycast-hook.ts',
     ];
     for (const mod of coreWorkerModules) {
       expect(
@@ -417,10 +582,15 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     const forbiddenSimBootSources = [
       'atlas/state.ts',
       'atlas/wasm',
+      'digging/state.ts',
+      'digging/edit-log.ts',
+      'digging/raycast.ts',
       'upcoming/forecast.ts',
       'worldgen/src/ecology/',
       'worldgen/src/features/',
       'worldgen/src/life/tree-of-life/',
+      'worldgen/src/volume/',
+      'worldgen/src/transit/',
       'thermals/wasm',
       'transit/wasm',
       'weather-terminator/wasm',

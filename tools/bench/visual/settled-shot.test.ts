@@ -1,0 +1,83 @@
+import type { Page } from 'playwright';
+import { describe, expect, it, vi } from 'vitest';
+import { encodePng } from './png.ts';
+import { captureSettledShot, resetVisualPage } from './settled-shot.ts';
+
+function frame(value: number): Uint8Array {
+  return encodePng({
+    width: 2,
+    height: 1,
+    data: Uint8Array.of(value, value, value, 255, 200, 200, 200, 255),
+  });
+}
+
+const pause = async () => {};
+
+describe('post-terrain cloud settle (#6373)', () => {
+  it('resets the steady streak after late pass changes and returns the last real screenshot', async () => {
+    const last = frame(95);
+    // A broad shift of 10/channel is below the per-pixel threshold of 16.
+    const frames = [frame(82), frame(83), frame(93), frame(94), last];
+    const shot = vi.fn(async () => frames.shift() ?? frame(0));
+    expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
+    expect(shot).toHaveBeenCalledTimes(5);
+  });
+
+  it('also detects local changes with a small frame-wide mean', async () => {
+    const local = (value: number) => {
+      const data = new Uint8Array(40).fill(255);
+      data[0] = value;
+      return encodePng({ width: 10, height: 1, data });
+    };
+    const frames = [local(0), local(30), local(30), local(30)];
+    const shot = vi.fn(async () => frames.shift() ?? local(0));
+    await captureSettledShot('ref-high-day', true, shot, pause);
+    expect(shot).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects cumulative 5.36% drift across two individually quiet intervals (#6441)', async () => {
+    // 3,088 of 57,600 pixels change by 12 per sample: below the 16-channel
+    // cutoff each time, but 24 across a three-frame window.
+    const sample = (value: number) => {
+      const data = new Uint8Array(320 * 180 * 4).fill(255);
+      for (let i = 0; i < 3088; i++) data[i * 4] = value;
+      return encodePng({ width: 320, height: 180, data });
+    };
+    const last = sample(136);
+    const frames = [sample(100), sample(112), sample(124), sample(136), last];
+    const shot = vi.fn(async () => frames.shift() ?? last);
+    expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
+    expect(shot).toHaveBeenCalledTimes(5);
+  });
+
+  it('bounds sampling even if the image never settles', async () => {
+    let n = 0;
+    const shot = async () => frame(++n % 2 ? 25 : 100);
+    await expect(captureSettledShot('ref-high-day', true, shot, pause)).rejects.toThrow(/settle/);
+    expect(n).toBeLessThanOrEqual(10);
+  });
+
+  it('keeps other references including ref-into-the-ground and software adapters single-shot (#6591)', async () => {
+    const shot = vi.fn(async () => frame(25));
+    await captureSettledShot('ref-first-light', true, shot, pause);
+    await captureSettledShot('ref-into-the-ground', true, shot, pause);
+    await captureSettledShot('ref-high-day', false, shot, pause);
+    expect(shot).toHaveBeenCalledTimes(3);
+  });
+
+  it('resets pooled pages cleanly via about:blank and tolerates closed-page errors (#6591)', async () => {
+    const okGoto = vi.fn(async () => null);
+    await resetVisualPage({ goto: okGoto } as unknown as Page);
+    expect(okGoto).toHaveBeenCalledWith('about:blank', {
+      waitUntil: 'domcontentloaded',
+      timeout: 10_000,
+    });
+
+    const failingGoto = vi.fn(async () => {
+      throw new Error('Target closed');
+    });
+    await expect(
+      resetVisualPage({ goto: failingGoto } as unknown as Page),
+    ).resolves.toBeUndefined();
+  });
+});

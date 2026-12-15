@@ -10,7 +10,7 @@ import {
   formatAudioDirectorShelterStatus,
 } from '../model/shelter.ts';
 import { WIND_INTENSITY_FULL_MPS } from '../types.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createShelterEngine({
   app,
@@ -62,6 +62,10 @@ export function createShelterEngine({
     (sample.enclosure > 0 || sample.hearthLit || sample.hearthWarmth > 0 || sample.beaconLit) &&
     (sample.airDensity > 0 || sample.pressurized);
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncShelterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -74,6 +78,7 @@ export function createShelterEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isShelterSampleActive(sample));
   };
 
   const ensureShelterStarted = (): void => {
@@ -106,6 +111,7 @@ export function createShelterEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('shelter');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -123,15 +129,6 @@ export function createShelterEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorShelterStatus(
       state.active && !inputs.disposed,

@@ -133,6 +133,10 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
       if (!device) throw new Error('device unavailable');
       const gpuDevice = device as GPUDevice;
       gpuDevice.pushErrorScope('validation');
+      // Prime one frame so TerrainSurfacesPass enables surfaces and kicks lazy async
+      // `terrain.surfaces` pipeline compilation (#6555) before capturing the shaded diff.
+      rOn.frame();
+      await terrain.waitForPendingPipelines();
       const shaded = (await captureFrame(rOn)).rgba.slice();
       // A second frame at the same tier must not retry-spam a failed manifest fetch.
       await captureFrame(rOn);

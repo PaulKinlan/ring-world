@@ -1,8 +1,8 @@
 // Deterministic unit and measureBudget tests for `?flags=lore-decoder` runtime bridge
 // (docs/tasks/web-lore-decoder-flag.md, #1353, #1801).
-import type { RenderPass, WorkerScope } from '@arcward/core';
+import { deltaPosS, type RenderPass, type RingPos, type WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   COMPASS_READY_EVENT,
   COMPASS_TARGET_EVENT,
@@ -11,6 +11,7 @@ import {
   ECHO_STONES_READY_EVENT,
 } from '@arcward/ui';
 import {
+  heightAt,
   heroLandmarksNear,
   LORE_CONCEPT_IDS,
   MODEL_SITE_TILE_LEVEL,
@@ -26,12 +27,20 @@ import {
   LORE_OPTION_B_SEAM_MARGIN,
   LORE_WHISPER_COOLDOWN_MS,
   LORE_WHISPER_EVENT,
+  LORE_WHISPER_MIN_DISPLACEMENT_M,
   LORE_WHISPER_RANGE_M,
   type LoreWhisperDetail,
   resolveLoreOptionBBandPairs,
   shouldIgnoreLoreHotkey,
 } from './boot.ts';
-import { resolveCompassPipTarget, sanitizeEchoStoneTargets } from './compass-pip.ts';
+import {
+  type CompassExperienceTarget,
+  resolveCompassPipTarget,
+  sanitizeEchoStoneTargets,
+  sanitizeExperienceTargets,
+  WORLD_EXPERIENCE_TARGETS_EVENT,
+  WORLD_EXPERIENCE_TARGETS_READY_EVENT,
+} from './compass-pip.ts';
 import {
   attachLoreInscriptionsRenderBridge,
   LORE_INSCRIPTIONS_PORT_FLAG,
@@ -1390,5 +1399,303 @@ describe('lore-decoder/boot (#1353)', () => {
       safeDeltaS,
     });
     expect(none).toBeNull();
+  });
+
+  it('keeps synthetic anchor sites outside 45 m whisper range and gates proximity auto-study on >= 8 m player displacement (#6354)', () => {
+    expect(LORE_WHISPER_MIN_DISPLACEMENT_M).toBe(8);
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rCtx = ringContext(spec);
+    const heroes = heroLandmarksNear(rCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 8_000, 16);
+    expect(heroes.length).toBeGreaterThan(0);
+    const targetHero = heroes[0];
+    if (!targetHero) return;
+
+    // 1. Stationary boot near arbitrary origin places all synthetic `site:*` anchors > 45 m away (inside 180 m draw distance).
+    const anchorOrigin: RingPos = { ts0: 0, s: 12, u: 0, h: 10 };
+    const anchorEnv = makeStubEnv(false);
+    const anchorStore = createMemoryLoreStore();
+    const anchorCtrl = attachLoreDecoder(makeFakeApp('verdant-halo').app, {
+      doc: anchorEnv.doc as unknown as Document,
+      win: anchorEnv.win as unknown as Window,
+      store: anchorStore,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+    const anchorRenderEv = anchorEnv.events.find((e) => e.type === LORE_INSCRIPTIONS_EVENT)
+      ?.detail as { inscriptions?: Array<{ siteId: string; pos: RingPos }> } | undefined;
+    const synthSites = (anchorRenderEv?.inscriptions ?? []).filter((ins) =>
+      ins.siteId.startsWith('site:'),
+    );
+    expect(synthSites.length).toBeGreaterThanOrEqual(4);
+    for (const ins of synthSites) {
+      const ds = deltaPosS(anchorOrigin, ins.pos, spec.circumferenceM);
+      const du = ins.pos.u - anchorOrigin.u;
+      const dist = Math.hypot(ds, du);
+      expect(dist).toBeGreaterThan(LORE_WHISPER_RANGE_M);
+      expect(dist).toBeLessThan(180);
+    }
+    anchorCtrl.refreshNow(false);
+    expect(anchorEnv.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+    anchorCtrl.stop();
+
+    // 2. Even if spawned within 45 m of a physical hero monument, proximity auto-study stays silent until >= 8 m movement; manual study works at 0 m.
+    let currentPos = {
+      ts0: targetHero.pos.ts0,
+      s: targetHero.pos.s + 2,
+      u: targetHero.pos.u,
+      h: targetHero.pos.h,
+    };
+    const env = makeStubEnv(false);
+    const store = createMemoryLoreStore();
+    const app = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+    // Small jitter (< 8 m) must still stay silent.
+    currentPos = { ...currentPos, s: targetHero.pos.s + 6 };
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+    // Real movement (>= 8 m) unlocks proximity whisper cleanly.
+    currentPos = { ...currentPos, s: targetHero.pos.s + 12 };
+    ctrl.refreshNow(false);
+    const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
+    expect(whispers).toHaveLength(1);
+    expect((whispers[0]?.detail as LoreWhisperDetail | undefined)?.siteId).toBe(targetHero.id);
+    ctrl.stop();
+  });
+
+  it('anchors carved inscriptions onto ancient Echo-Stone monoliths while preserving the >= 8 m movement whisper gate (#6415, #5375)', () => {
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rCtx = ringContext(spec);
+    const groundH = heightAt(rCtx, 12, 80, 0);
+    const ancientPos: RingPos = { ts0: 12, s: 80, u: 0, h: groundH };
+    const ancientId = 'ancient:clearing:12:0';
+    let currentPos: RingPos = { ts0: 12, s: 82, u: 0, h: groundH };
+    const env = makeStubEnv(false);
+    const store = createMemoryLoreStore();
+    const app = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+
+    env.doc.dispatchEvent({
+      type: ECHO_STONES_EVENT,
+      detail: {
+        active: true,
+        stones: [{ id: ancientId, pos: ancientPos, label: 'Ancient clearing monolith' }],
+      },
+    });
+    const lastInscEv = [...env.events].reverse().find((e) => e.type === LORE_INSCRIPTIONS_EVENT)
+      ?.detail as { inscriptions?: Array<{ siteId: string }> } | undefined;
+    expect(lastInscEv?.inscriptions?.some((ins) => ins.siteId === ancientId)).toBe(true);
+
+    // Standing still or moving < 8 m inside 45 m must NOT auto-whisper.
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+    currentPos = { ts0: 12, s: 87, u: 0, h: groundH };
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+    // Moving >= 8 m from bootOriginPos while still <= 45 m triggers the ancient monolith whisper.
+    currentPos = { ts0: 12, s: 94, u: 0, h: groundH };
+    ctrl.refreshNow(false);
+    const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
+    expect(whispers).toHaveLength(1);
+    expect((whispers[0]?.detail as LoreWhisperDetail | undefined)?.siteId).toBe(ancientId);
+    ctrl.stop();
+  });
+
+  it('seeds a quiet compass pip on first-light:clue-seed without popup whispers and falls back softly to <= 6 km World Experiences (#6607)', () => {
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rk = ringKey(spec);
+    const rCtx = ringContext(spec);
+    const viewer = { ts0: 0, s: 1000, u: 0, h: 10 };
+    const safeDeltaS = (a: { ts0: number; s: number }, b: { ts0: number; s: number }) =>
+      b.ts0 * 1000 + b.s - (a.ts0 * 1000 + a.s);
+
+    // 1. Unit check: resolveCompassPipTarget falls back to undiscovered WorldExperienceSite <= 6 km,
+    // ignores > 6 km or discovered sites, and still prioritizes active clues and <= 800 m landmarks.
+    const expTargets: CompassExperienceTarget[] = sanitizeExperienceTargets(
+      {
+        active: true,
+        ringKey: rk,
+        sites: [
+          {
+            id: 'exp-done',
+            kind: 'monolith-sanctuary',
+            pos: { ts0: 2, s: 500, u: 0, h: 10 },
+            discovered: true,
+          },
+          {
+            id: 'exp-far',
+            kind: 'migration-corridor',
+            pos: { ts0: 8, s: 0, u: 0, h: 10 },
+          },
+          {
+            id: 'exp-near',
+            kind: 'tidal-mirror-basin',
+            pos: { ts0: 4, s: 200, u: 0, h: 10 },
+          },
+        ],
+      },
+      rk,
+    );
+    expect(expTargets.map((s) => s.id)).toEqual(['exp-far', 'exp-near']);
+
+    const expFallback = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: [],
+      echoStones: [],
+      experienceSites: expTargets,
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(expFallback).toEqual({
+      bearingDeg: 0,
+      label: 'Tidal Mirror Basin',
+      kind: 'experience',
+      siteId: 'exp-near',
+      distanceM: 3200,
+    });
+
+    // Nearby <= 800 m landmark still strictly outranks the 3.2 km experience fallback.
+    const nearLandmarkWins = resolveCompassPipTarget({
+      spec,
+      viewerPos: viewer,
+      journeyClue: null,
+      heroLandmarks: [
+        {
+          id: 'hero:portal:1:0',
+          cellS: 1,
+          cellU: 0,
+          archetype: 1,
+          kind: 'portal',
+          pos: { ts0: 1, s: 300, u: 0, h: 10 },
+          scale: 1,
+          heightScale: 1,
+          yawRad: 0,
+          distanceM: 300,
+        },
+      ],
+      echoStones: [],
+      experienceSites: expTargets,
+      sanitizePos: (p) => p ?? viewer,
+      safeDeltaS,
+    });
+    expect(nearLandmarkWins?.kind).toBe('landmark');
+
+    // 2. Controller integration: emits experience-targets-ready on attach, listens to
+    // experience-targets fallback, and quietly seeds clue on first-light:clue-seed without whispers.
+    const env = makeStubEnv(false);
+    const store = createMemoryLoreStore();
+    const appExp = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: viewer, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: viewer,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const envExp = makeStubEnv(false);
+    const ctrlExp = attachLoreDecoder(appExp, {
+      doc: envExp.doc as unknown as Document,
+      win: envExp.win as unknown as Window,
+      store: createMemoryLoreStore(),
+      intervalMs: 0,
+      getRingContext: () => null,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+    expect(envExp.events.some((e) => e.type === WORLD_EXPERIENCE_TARGETS_READY_EVENT)).toBe(true);
+
+    // Broadcast <= 6 km experience when no clue or local hero landmark exists.
+    envExp.doc.dispatchEvent({
+      type: WORLD_EXPERIENCE_TARGETS_EVENT,
+      detail: {
+        active: true,
+        ringKey: rk,
+        sites: [
+          { id: 'exp-near', kind: 'tidal-mirror-basin', pos: { ts0: 0, s: 4200, u: 0, h: 10 } },
+        ],
+      },
+    });
+    const expCompass = [...envExp.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail | undefined;
+    expect(expCompass?.label).toBe('Tidal Mirror Basin');
+    expect(expCompass?.bearingDeg).toBe(0);
+    ctrlExp.stop();
+
+    const ctrl = attachLoreDecoder(appExp, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+
+    // Dispatch quiet early-dismiss clue seed -> resolves active clue + compass pip with zero whisper toast!
+    env.win.dispatchEvent({
+      type: 'first-light:clue-seed',
+      detail: { ringKey: rk, pos: viewer },
+    });
+    const seededClue = ctrl.getJourneyClue();
+    expect(seededClue?.status).toBe('active');
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+    const clueCompass = [...env.events].reverse().find((e) => e.type === COMPASS_TARGET_EVENT)
+      ?.detail as CompassTargetDetail | undefined;
+    expect(clueCompass?.label).toBe(seededClue?.targetLabel);
+    expect(typeof clueCompass?.bearingDeg).toBe('number');
+
+    ctrl.stop();
   });
 });

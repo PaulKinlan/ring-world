@@ -11,7 +11,7 @@ import {
 
 export const AVATAR_3D_MAX_DIST_M = 120;
 const AVATAR_3D_FADE_START_M = 112;
-const AVATAR_LOD_MAX_DISTANCES_M = [35, 75, 120] as const;
+export const AVATAR_LOD_MAX_DISTANCES_M = [60, 95, 120] as const;
 export const AVATAR_SUIT_STORAGE_FLOATS = AVATAR_MAX_COUNT * AVATAR_INSTANCE_FLOATS;
 export const AVATAR_SUIT_STORAGE_BYTES = AVATAR_SUIT_STORAGE_FLOATS * 4;
 
@@ -150,7 +150,7 @@ export function createExplorerPartitionScratch(): ExplorerPartitionScratch {
 }
 
 /**
- * Splits packed avatar instances into `<= 120 m` 3D Explorer LOD buckets (`0..35 / 35..75 / 75..120 m`)
+ * Splits packed avatar instances into `<= 120 m` 3D Explorer LOD buckets (`0..60 / 60..95 / 95..120 m`)
  * and `> 120 m` + non-explorer (`flycycle`, `ship`, `agent-emblem`) billboard instances without allocating.
  */
 export function partitionExplorerInstances(

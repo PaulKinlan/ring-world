@@ -20,6 +20,7 @@ import {
   type RingSpec,
   type TransferItem,
   VIEW_SNAPSHOT_BYTES,
+  type ViewState,
   type WorkerScope,
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
@@ -32,7 +33,11 @@ import {
   FramePacingController,
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
-import { dispatchWorkerSidekickState, enqueueRenderWorkerEarly } from './frame/pass-targets.ts';
+import {
+  createWorkerSidekickCaptureDispatch,
+  dispatchWorkerSidekickState,
+  enqueueRenderWorkerEarly,
+} from './frame/pass-targets.ts';
 import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
@@ -61,6 +66,10 @@ export interface RenderWorkerHooks {
    * frame uniforms (62). The web bridge for `?flags=season-look` and the year dial use it.
    */
   onSeasonLook?: (target: SeasonLookTarget) => void;
+  /** Called after `frame()` when a newer view snapshot tick (`tick > 0`) arrives (#6558). */
+  onView?: (view: ViewState) => void;
+  /** Called once when the render worker stops and releases its resources (#6558). */
+  onStop?: () => void;
 }
 
 const MAX_EARLY_MESSAGES = 64;
@@ -206,38 +215,21 @@ export function wireResolvePacing(
   return wired;
 }
 
-function ownHook<T extends (...args: never[]) => unknown>(
-  hooks: unknown,
-  key: 'onInit' | 'onRing' | 'onPasses' | 'onSeasonLook',
-): T | undefined {
+function ownHook<K extends keyof RenderWorkerHooks>(hooks: unknown, key: K): RenderWorkerHooks[K] {
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return undefined;
   if (!Object.hasOwn(hooks, key)) return undefined;
   const candidate = (hooks as Record<string, unknown>)[key];
-  return typeof candidate === 'function' ? (candidate as T) : undefined;
-}
-
-function isCoalescableEarly(m: MainToRender): boolean {
-  return (
-    m.type === 'resize' ||
-    m.type === 'setRing' ||
-    m.type === 'setQuality' ||
-    m.type === 'setShaderDebug' ||
-    m.type === 'setArtificialRepairs' ||
-    m.type === 'setCraftState' ||
-    m.type === 'setPlantings' ||
-    m.type === 'setHullView'
-  );
+  return typeof candidate === 'function' ? (candidate as RenderWorkerHooks[K]) : undefined;
 }
 
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
-  const onInitHook = ownHook<NonNullable<RenderWorkerHooks['onInit']>>(hooks, 'onInit');
-  const onRingHook = ownHook<NonNullable<RenderWorkerHooks['onRing']>>(hooks, 'onRing');
-  const onPassesHook = ownHook<NonNullable<RenderWorkerHooks['onPasses']>>(hooks, 'onPasses');
-  const onSeasonLookHook = ownHook<NonNullable<RenderWorkerHooks['onSeasonLook']>>(
-    hooks,
-    'onSeasonLook',
-  );
+  const onInitHook = ownHook(hooks, 'onInit');
+  const onRingHook = ownHook(hooks, 'onRing');
+  const onPassesHook = ownHook(hooks, 'onPasses');
+  const onSeasonLookHook = ownHook(hooks, 'onSeasonLook');
+  const onViewHook = ownHook(hooks, 'onView');
+  const onStopHook = ownHook(hooks, 'onStop');
 
   let renderer: Renderer | null = null;
   let pendingRenderer: Renderer | null = null;
@@ -255,11 +247,19 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let failed = false;
   let pendingFrameId: number | null = null;
   let pendingUsedTimeout = false;
+  let lastViewTick = -1;
   // Messages that arrive while the device is still being created are applied after it.
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
-    enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES, isCoalescableEarly);
+    enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES);
+  };
+  const callHook = (fn: (() => void) | undefined, kind: string): void => {
+    try {
+      fn?.();
+    } catch (e) {
+      safeObsError(e, { kind });
+    }
   };
 
   const detachMessageListener = (): void => {
@@ -305,6 +305,18 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       // Scope may already be closing or detached.
     }
   };
+  const postCapturedFrameError = (id: number, err: unknown): void => {
+    const error = err instanceof Error ? err.message : String(err);
+    post({
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id,
+      width: 0,
+      height: 0,
+      rgba: null,
+      error,
+    });
+  };
   const scheduleFrame = (cb: (t: number) => void): void => {
     if (stopped) return;
     if (typeof scope.requestAnimationFrame === 'function') {
@@ -347,9 +359,19 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   // the `gpu.*` passes cannot show (#267). Created lazily, after `initObs`.
   let interval: FrameIntervalMeter | null = null;
   let obsReady = false;
+  let activeFlags: ReadonlySet<string> = new Set();
   let activeQuality: Quality = 'high';
   let activePreset: QualityPreset | undefined;
   let activeResolve: ResolvePacingTarget | null = null;
+  const sidekickCapture = createWorkerSidekickCaptureDispatch({
+    getRenderer: () => renderer,
+    getFlags: () => activeFlags,
+    getQuality: () => activeQuality,
+    getPreset: () => activePreset,
+    isStopped: () => stopped,
+    post: (msg, transfer) => post(msg, transfer),
+    onError: (err) => safeObsError(err, { kind: 'render.message', type: 'captureForSidekick' }),
+  });
   let lastResizeW = Number.NaN;
   let lastResizeH = Number.NaN;
   let lastResizeDpr = Number.NaN;
@@ -397,6 +419,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       safeObsError(e, { kind: 'render.frame' });
     }
     if (stopped || renderer !== r) return;
+    if (onViewHook && r.view.tick > 0 && r.view.tick !== lastViewTick) {
+      lastViewTick = r.view.tick;
+      try {
+        onViewHook(r.view);
+      } catch (e) {
+        safeObsError(e, { kind: 'render.onView' });
+      }
+      if (stopped || renderer !== r) return;
+    }
     pacing.recordCpuSample(r.stats.lastCpuMs, now);
     if (!firstSent && Number.isFinite(r.firstFrameMs) && r.firstFrameMs >= 0) {
       firstSent = true;
@@ -427,10 +458,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
             lastResizeW = m.width;
             lastResizeH = m.height;
             lastResizeDpr = m.dpr;
-            if (hadResize) {
-              pacing.resetRefresh();
-              syncPacingBudget();
-            }
+            if (hadResize) pacing.onResize();
           }
           break;
         }
@@ -490,17 +518,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
               );
             },
             (err: unknown) => {
-              if (stopped) return;
-              const error = err instanceof Error ? err.message : String(err);
-              post({
-                v: PROTOCOL_VERSION,
-                type: 'capturedFrame',
-                id: m.id,
-                width: 0,
-                height: 0,
-                rgba: null,
-                error,
-              });
+              if (!stopped) postCapturedFrameError(m.id, err);
             },
           );
           break;
@@ -512,6 +530,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setSidekickState':
           dispatchWorkerSidekickState(r, m);
+          break;
+        case 'captureForSidekick':
+          sidekickCapture.handle(m);
           break;
         case 'setPlantings':
           renderGroves.set(m);
@@ -539,18 +560,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
     } catch (e) {
       safeObsError(e, { kind: 'render.message', type: m.type });
-      if (m.type === 'captureFrame' && !stopped) {
-        const error = e instanceof Error ? e.message : String(e);
-        post({
-          v: PROTOCOL_VERSION,
-          type: 'capturedFrame',
-          id: m.id,
-          width: 0,
-          height: 0,
-          rgba: null,
-          error,
-        });
-      }
+      if (m.type === 'captureFrame' && !stopped) postCapturedFrameError(m.id, e);
     }
   };
 
@@ -565,11 +575,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       activePreset = initPreset;
       pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, initPreset));
       installWorkerErrorHooks(scope);
-      try {
-        onInitHook?.(m);
-      } catch (e) {
-        safeObsError(e, { kind: 'render.onInit' });
-      }
+      callHook(() => onInitHook?.(m), 'render.onInit');
       if (stopped) {
         releaseInitResources();
         return;
@@ -577,6 +583,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       const flags = new Set(
         Array.isArray(m.flags) ? m.flags.filter((f): f is string => typeof f === 'string') : [],
       );
+      activeFlags = flags;
       const view = new SnapshotReader(asShared(m.snapshots?.view ?? null), {
         name: 'view',
         bytes: VIEW_SNAPSHOT_BYTES,
@@ -611,11 +618,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
               break;
             }
           }
-          try {
-            onPassesHook?.(passes, ring);
-          } catch (e) {
-            safeObsError(e, { kind: 'render.onPasses' });
-          }
+          callHook(() => onPassesHook?.(passes, ring), 'render.onPasses');
         },
       });
       // Use @arcward/light skyLightFill for non-cylinder rings; ?flags=cylinder-light-sources uses local emitters.
@@ -666,17 +669,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       );
       releaseInitResources();
       safeObsError(e, { kind: 'render.fatal' });
-      for (const cap of pendingCaptures) {
-        post({
-          v: PROTOCOL_VERSION,
-          type: 'capturedFrame',
-          id: cap.id,
-          width: 0,
-          height: 0,
-          rgba: null,
-          error: reason,
-        });
-      }
+      for (const cap of pendingCaptures) postCapturedFrameError(cap.id, reason);
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
     }
@@ -696,11 +689,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
     if (msg.type === 'setRing') {
-      try {
-        onRingHook?.(msg.spec);
-      } catch (e) {
-        safeObsError(e, { kind: 'render.onRing' });
-      }
+      callHook(() => onRingHook?.(msg.spec), 'render.onRing');
       if (stopped || failed) return;
     }
     if (msg.type === 'init') {
@@ -716,9 +705,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const stopResources = (): Renderer | null => {
     if (stopped) return null;
     stopped = true;
+    lastViewTick = -1;
     const target = renderer ?? pendingRenderer;
     renderer = null;
     pendingRenderer = null;
+    callHook(onStopHook, 'render.onStop');
     const resolveTarget = activeResolve;
     activeResolve = null;
     try {
@@ -729,6 +720,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     cancelScheduledFrame();
     detachMessageListener();
     releaseInitResources();
+    sidekickCapture.reset();
     return target;
   };
   return {

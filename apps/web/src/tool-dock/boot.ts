@@ -20,6 +20,7 @@ import {
   DISCOVERY_TOOL_CATALOG_ENTRIES,
   type ToolDockCatalogEntry,
 } from './discovery-goals.ts';
+import { createBuiltInToolLaunchers } from './field-guide-launcher.ts';
 
 export { buildFlagEnableUrl, type ToolDockCatalogEntry };
 
@@ -134,6 +135,24 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     selector: '[data-panel="cairns"] button',
   },
   {
+    id: 'seed-carrying',
+    label: 'Seeds & Groves',
+    description: 'Gather tree seeds, carry a pouch & plant groves that grow over ring time.',
+    category: 'build',
+    flag: 'seed-carrying',
+    openEvent: 'arcward:open-seed-carrying',
+    selector: '.aw-seed-carrying summary',
+  },
+  {
+    id: 'signal-fires',
+    label: 'Signal Fires',
+    description: 'Light & feed campfires visible as warm points along the sky arch.',
+    category: 'build',
+    flag: 'signal-fires',
+    openEvent: 'arcward:open-signal-fires',
+    selector: '.aw-signal-fires summary',
+  },
+  {
     id: 'flag-hub',
     label: 'Explore Modes (Flag Hub)',
     description: 'Browse curated presets and toggle optional milestone features.',
@@ -207,6 +226,15 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     openEvent: 'arcward:open-ring-atlas',
     selector: '.aw-atlas-trigger',
     dialogSelector: 'dialog.aw-atlas-dialog',
+  },
+  {
+    id: 'ring-of-the-day',
+    label: 'Ring of the Day',
+    description: "Visit today's daily ring, shared gallery & past-days calendar.",
+    category: 'explore',
+    flag: 'ring-of-the-day',
+    openEvent: 'arcward:open-ring-of-the-day',
+    selector: '.aw-rotd-actions button',
   },
   {
     id: 'field-guide',
@@ -418,22 +446,26 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     return Array.isArray(addrFlags) && addrFlags.includes(flag);
   };
   const discoveryGoals = attachDiscoveryGoals({ app, hasActiveFlag: hasFlagName });
-  const lazyLaunchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined =
-    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints
-      ? { ...(baseLazyLaunchers ?? {}), waypoints: () => discoveryGoals.launchWaypoints() }
-      : baseLazyLaunchers;
-  const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
   let disposed = false;
+  const builtInLaunchers = createBuiltInToolLaunchers({
+    app,
+    isDisposed: () => disposed,
+    hasFlagName,
+    baseLaunchers: baseLazyLaunchers,
+    waypointsLauncher: {
+      launch: () => discoveryGoals.launchWaypoints(),
+      isLoaded: () => discoveryGoals.isWaypointsLoaded(),
+    },
+  });
+  const lazyLaunchers = builtInLaunchers.launchers;
+  const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
     if (!lazyIds) return undefined;
     const set = new Set<string>();
     for (const id of lazyIds) {
       try {
-        if (
-          safeOpts.isLazyLoaded?.(id) ||
-          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded())
-        ) {
+        if (safeOpts.isLazyLoaded?.(id) || builtInLaunchers.isLoaded(id)) {
           set.add(id);
         }
       } catch {
@@ -650,6 +682,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (disposed) return;
     disposed = true;
     discoveryGoals.stop();
+    builtInLaunchers.stop();
     if (typeof document !== 'undefined') {
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);

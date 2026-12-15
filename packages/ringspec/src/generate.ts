@@ -107,6 +107,26 @@ function hasControlChars(s: string): boolean {
   return false;
 }
 
+/** Star-spectrum-coupled atmospheric sky scatter bases for v2 procedural rings (#6609). */
+const STAR_SKY_TINTS: Readonly<Record<string, Rgb>> = {
+  red: [0.54, 0.34, 0.86],
+  orange: [0.34, 0.56, 0.96],
+  yellow: [0.16, 0.48, 1.0],
+  white: [0.11, 0.3, 1.0],
+  binary: [0.26, 0.62, 1.0],
+};
+const TINT_JITTER_V2 = 0.32;
+
+function blendSkyTint(starClassId: string, profileTint: Rgb | undefined): Rgb {
+  const starBase = STAR_SKY_TINTS[starClassId] ?? RAYLEIGH_TINT;
+  if (!profileTint) return starBase;
+  return [
+    starBase[0] * 0.72 + profileTint[0] * 0.28,
+    starBase[1] * 0.72 + profileTint[1] * 0.28,
+    starBase[2] * 0.72 + profileTint[2] * 0.28,
+  ];
+}
+
 function tintStarColor(base: Rgb, tint: Rgb | undefined): Rgb {
   if (!tint) return [base[0], base[1], base[2]];
   const r = Number.isFinite(tint[0]) ? Math.max(0, base[0] * tint[0]) : base[0];
@@ -319,10 +339,11 @@ export function ringSpecFromSeed(
       ? starClasses.find((s) => s.id === profile.starClass)
       : undefined;
 
-  // Star class.
+  // Star class: v2 procedural rings keep the seed-drawn star spectrum (all 5 star classes)
+  // while v1 retains profile.starClass for bit-exact legacy /w/ shared keys & ref-* baselines (#6609).
   const uStar = unit(seed, 'star');
   const drawnStar = weighted(starClasses, (s) => s.drawWeight, uStar);
-  const baseStar = profileStar ?? drawnStar;
+  const baseStar = terrainVersion === 2 ? drawnStar : (profileStar ?? drawnStar);
   let sc: StarClassData = baseStar;
   const starGiven = ownStarClass !== undefined;
   if (starGiven) {
@@ -477,9 +498,13 @@ export function ringSpecFromSeed(
   if (ownOceanFraction !== undefined) corrected.oceanFraction = oceanFraction;
 
   const tintStream = stream(seed, 'tint');
-  const baseTint = profile?.tintRGB ?? RAYLEIGH_TINT;
+  const v2ProceduralSky = useClassAtmosphere && terrainVersion === 2;
+  const baseTint = v2ProceduralSky
+    ? blendSkyTint(sc.id, profile?.tintRGB)
+    : (profile?.tintRGB ?? RAYLEIGH_TINT);
+  const tintJitter = v2ProceduralSky ? TINT_JITTER_V2 : TINT_JITTER;
   const raw = baseTint.map((c) => {
-    const jitter = 1 + TINT_JITTER * (2 * tintStream.nextFloat() - 1);
+    const jitter = 1 + tintJitter * (2 * tintStream.nextFloat() - 1);
     return Number.isFinite(c) ? Math.max(0, c * jitter) : 0;
   });
   const top = Math.max(...raw);
@@ -487,14 +512,14 @@ export function ringSpecFromSeed(
     ? raw.map((c) => c / top)
     : [...RAYLEIGH_TINT]) as unknown as Rgb;
 
+  const naturalStarTint =
+    starGiven || (v2ProceduralSky && profile?.starClass !== sc.id) ? undefined : profile?.starTint;
   const activeStarTint =
     profile === undefined
       ? undefined
       : light.kind === 'artificial'
-        ? (profile.artificialStarTint ?? (starGiven ? undefined : profile.starTint))
-        : starGiven
-          ? undefined
-          : profile.starTint;
+        ? (profile.artificialStarTint ?? naturalStarTint)
+        : naturalStarTint;
 
   const spec: RingSpec = {
     gen: GEN_VERSION,

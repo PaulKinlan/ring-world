@@ -37,6 +37,7 @@ import {
 } from './tables.ts';
 
 export {
+  disposeTelescopeWasmInstances,
   getTelescopeBaseKernelWasmBytes,
   getTelescopeComposeKernelWasmBytes,
   isTelescopeWasmAvailable,

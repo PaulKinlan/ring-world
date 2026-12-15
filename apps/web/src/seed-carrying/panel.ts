@@ -54,6 +54,7 @@ export interface PanelState {
 export interface SeedCarryingPanel {
   readonly root: HTMLElement;
   update(state: PanelState): void;
+  setOpen(open: boolean): void;
   say(text: string): void;
   remove(): void;
 }
@@ -233,6 +234,9 @@ export function mountSeedCarryingPanel(doc: Document, handlers: PanelHandlers): 
     },
     say(text) {
       status.textContent = text;
+    },
+    setOpen(open) {
+      details.open = Boolean(open);
     },
     remove() {
       root.remove();

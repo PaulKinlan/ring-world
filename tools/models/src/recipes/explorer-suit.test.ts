@@ -38,7 +38,7 @@ describe('Wave 44-B Explorer Suit sculpt & PBR relief recipe (#5874)', () => {
 
     const suit = buildExplorerSuitRecipe();
     const limits = MODEL_LIMITS.prop.maxTrianglesPerLod;
-    expect(suit.triangleCounts[0]).toBeGreaterThanOrEqual(2800);
+    expect(suit.triangleCounts[0]).toBeGreaterThanOrEqual(3800);
     expect(suit.triangleCounts[0]).toBeLessThanOrEqual(limits[0]);
     expect(suit.triangleCounts[1]).toBeLessThanOrEqual(limits[1]);
     expect(suit.triangleCounts[2]).toBeLessThanOrEqual(limits[2]);
@@ -122,9 +122,39 @@ describe('Wave 44-B Explorer Suit sculpt & PBR relief recipe (#5874)', () => {
     expect(sourceMd).toContain(`Materials: ${EXPLORER_SUIT_MATERIALS.join(', ')}`);
 
     const suit = buildExplorerSuitRecipe();
-    const expectedHash8 = createHash('sha256').update(suit.glb).digest('hex').slice(0, 8);
+    const expectedHash8 = createHash('sha256').update(suit.meshoptGlb).digest('hex').slice(0, 8);
     const glbPath = join(dir, `explorer-suit.${expectedHash8}.glb`);
     expect(existsSync(glbPath)).toBe(true);
-    expect(readFileSync(glbPath)).toEqual(Buffer.from(suit.glb));
+    expect(readFileSync(glbPath)).toEqual(Buffer.from(suit.meshoptGlb));
+  });
+
+  it('keeps paired L/R limb bones strictly symmetric across all 3 LODs with outward normals (#6578)', () => {
+    const suit = buildExplorerSuitRecipe();
+    const pairs: readonly [number, number][] = [
+      [EXPLORER_SUIT_BONE.leftUpperArm, EXPLORER_SUIT_BONE.rightUpperArm],
+      [EXPLORER_SUIT_BONE.leftForearm, EXPLORER_SUIT_BONE.rightForearm],
+      [EXPLORER_SUIT_BONE.leftThigh, EXPLORER_SUIT_BONE.rightThigh],
+      [EXPLORER_SUIT_BONE.leftShin, EXPLORER_SUIT_BONE.rightShin],
+    ];
+    for (const lod of suit.lods) {
+      const counts = new Int32Array(12);
+      for (let i = 0; i + 2 < lod.indices.length; i += 3) {
+        const bone = suit.boneIds[lod.indices[i] ?? 0] ?? 0;
+        counts[bone] = (counts[bone] ?? 0) + 1;
+      }
+      for (const [l, r] of pairs) {
+        expect(counts[l]).toBeGreaterThan(0);
+        expect(counts[l]).toBe(counts[r]);
+      }
+    }
+    for (let i = 0; i < suit.vertexCount; i++) {
+      const o = i * 3;
+      const len = Math.hypot(
+        suit.mesh.normals[o] ?? 0,
+        suit.mesh.normals[o + 1] ?? 0,
+        suit.mesh.normals[o + 2] ?? 0,
+      );
+      expect(len).toBeCloseTo(1, 3);
+    }
   });
 });

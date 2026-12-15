@@ -26,7 +26,7 @@ import type { UniformInputs } from './uniforms.ts';
 export const HIFI_FLAG = 'render-hifi';
 
 /** Single-frame camera jump (metres) that triggers `resetHistory()` instead of reprojection. */
-export const TELEPORT_RESET_M = 100;
+export const TELEPORT_RESET_M = 1000;
 
 /**
  * Hooks supplied by a temporal resolve / dynamic-resolution pass (typically PASS_ORDER.resolve)
@@ -160,33 +160,31 @@ export interface SharedColorPipelinePair {
   readonly readOnlyDepth: GPURenderPipeline;
 }
 
-/**
- * Compiles the depthless primary pipeline and its `depthReadOnly: true` companion sequentially so
- * mid-init cancellation (`shouldAbort()`) aborts cleanly before issuing the second compilation (#2080).
- */
+/** Compiles depthless + `depthReadOnly: true` pipelines (concurrently when `parallel` is set, #2080, #6555). */
 export async function createSharedColorPipelines(
   device: GPUDevice,
   desc: GPURenderPipelineDescriptor,
   shouldAbort: () => boolean,
+  parallel = false,
 ): Promise<SharedColorPipelinePair | null> {
-  const depthless =
-    typeof device.createRenderPipelineAsync === 'function'
-      ? await device.createRenderPipelineAsync(desc)
-      : device.createRenderPipeline(desc);
   if (shouldAbort()) return null;
-
   const roDesc: GPURenderPipelineDescriptor = {
     ...desc,
     label: desc.label ? `${desc.label} (ro-depth)` : 'ro-depth',
     depthStencil: READ_ONLY_DEPTH_STENCIL,
   };
-  const readOnlyDepth =
-    typeof device.createRenderPipelineAsync === 'function'
-      ? await device.createRenderPipelineAsync(roDesc)
-      : device.createRenderPipeline(roDesc);
+  const asyncFn = device.createRenderPipelineAsync;
+  if (typeof asyncFn !== 'function') {
+    const depthless = device.createRenderPipeline(desc);
+    return shouldAbort() ? null : { depthless, readOnlyDepth: device.createRenderPipeline(roDesc) };
+  }
+  const p1 = asyncFn.call(device, desc);
+  const p2 = parallel ? asyncFn.call(device, roDesc) : null;
+  p2?.catch(() => {});
+  const depthless = await p1;
   if (shouldAbort()) return null;
-
-  return { depthless, readOnlyDepth };
+  const readOnlyDepth = await (p2 ?? asyncFn.call(device, roDesc));
+  return shouldAbort() ? null : { depthless, readOnlyDepth };
 }
 
 /**

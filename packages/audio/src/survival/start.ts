@@ -1,11 +1,12 @@
 // Main-thread loader & lazy AudioWorklet handle for `'arcward-survival'` (docs/tasks/audio-survival.md).
 // When `active === false`, stays strictly dormant (`0` GainNodes, `0` AudioWorkletNodes) until
 // `setActive(true)` or `triggerCue(...)` is called.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   SURVIVAL_PROCESSOR,
   type SurvivalAudioIn,
@@ -57,21 +58,9 @@ export interface SurvivalAudioHandle {
   stop(): void;
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
   try {
     obs.event(name, payload);
-  } catch {
-    // Isolate telemetry errors from audio lifecycle.
-  }
-}
-
-function safeObsCount(name: string, delta: number): void {
-  try {
-    obs.count(name, delta);
   } catch {
     // Isolate telemetry errors from audio lifecycle.
   }
@@ -83,11 +72,6 @@ function safeObsError(err: unknown, context?: Record<string, unknown>): void {
   } catch {
     // Isolate telemetry errors from audio lifecycle.
   }
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
 export function startSurvivalAudio(
@@ -149,24 +133,7 @@ export function startSurvivalAudio(
     return true;
   };
 
-  const pStats = playbackStats(ctx);
-  let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-
-  const pollUnderruns = () => {
-    if (!pStats) return;
-    const { total, delta } = nextUnderrunDelta(
-      pStats.underrunEvents,
-      baseUnderruns,
-      underruns ?? 0,
-    );
-    if (delta > 0) {
-      safeObsCount('audio.underruns', delta);
-      safeObsEvent('audio.underrun', { events: delta, total, source: 'survival' });
-    }
-    underruns = total;
-  };
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const isClosed = (): boolean => ctx.state === 'closed';
 
@@ -195,10 +162,7 @@ export function startSurvivalAudio(
   };
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     pendingParamsIndex = -1;
     const current = node;
@@ -230,7 +194,7 @@ export function startSurvivalAudio(
 
     const outNode = output;
     bootPromise = (async () => {
-      await ctx.audioWorklet.addModule(survivalWorkletUrl);
+      await addTrustedAudioWorkletModule(ctx, survivalWorkletUrl);
       if (stopped || failed || gen !== startGen) return;
       if (isClosed()) {
         failed = true;
@@ -285,11 +249,7 @@ export function startSurvivalAudio(
         }
       }
       workletNode.connect(outNode);
-      if (pStats) {
-        baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-        timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-        (timer as { unref?: () => void }).unref?.();
-      }
+      underrunTracker.start();
       safeObsEvent('audio.survival.start', { sampleRate: ctx.sampleRate });
     })();
 
@@ -314,7 +274,7 @@ export function startSurvivalAudio(
       return output;
     },
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     get active() {
       return isActive && !stopped && !failed;
@@ -361,14 +321,19 @@ export function startSurvivalAudio(
     stats() {
       if (stopped || failed) return Promise.reject(new Error('survival audio is not running'));
       if (!isActive) {
-        return Promise.resolve({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns });
+        return Promise.resolve({
+          blocks: 0,
+          activeTriggers: 0,
+          totalTriggers: 0,
+          underruns: underrunTracker.underruns,
+        });
       }
       const id = nextId++;
       return new Promise<SurvivalAudioStats>((resolve, reject) => {
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
         });
@@ -383,10 +348,9 @@ export function startSurvivalAudio(
       stopped = true;
       startGen++;
       isActive = false;
-      pollUnderruns();
       rejectWaiting('survival audio stopped');
       teardown(true);
-      safeObsEvent('audio.survival.stop', { underruns });
+      safeObsEvent('audio.survival.stop', { underruns: underrunTracker.underruns });
     },
   };
 }

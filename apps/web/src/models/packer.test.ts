@@ -27,6 +27,8 @@ import {
   CRAFT_MODEL_PLACEMENT,
   computeModelFade,
   indexModelManifest,
+  MODELS_DRAW_DISTANCE_M,
+  MODELS_FADE_START_M,
   packModelInstancesInto,
   selectModelIndexForSite,
 } from './packer.ts';
@@ -101,12 +103,57 @@ describe('models/packer', () => {
     expect(selectModelIndexForSite({ modelKind: 'station', seed: 42 }, index)).toBe(-1);
   });
 
-  it('computes smooth draw-distance fade', () => {
+  it('computes smooth draw-distance fade and extends default 2.0 km horizon without LRU eviction (#5375)', () => {
+    expect(MODELS_DRAW_DISTANCE_M).toBe(2000);
+    expect(MODELS_FADE_START_M).toBe(1650);
+
     expect(computeModelFade(0, 950, 1200)).toBe(1);
     expect(computeModelFade(950, 950, 1200)).toBe(1);
     expect(computeModelFade(1075, 950, 1200)).toBeCloseTo(0.5, 5);
     expect(computeModelFade(1200, 950, 1200)).toBe(0);
     expect(computeModelFade(5000, 950, 1200)).toBe(0);
+
+    // Default 2.0 km packing horizon + 1.65 km fade onset.
+    const manifest = makeManifest();
+    const great = ringSpecFromName('velvet-ridge', { ringClass: 'great' }).spec;
+    const camera: RingPos = { ts0: 0, s: 0, u: 0, h: 10 };
+    const site1500: ModelSite = {
+      modelKind: 'ruin',
+      pos: { ts0: 23, s: 28, u: 0, h: 10 }, // 1500 m
+      yawRad: 0,
+      scale: 1,
+      seed: 0,
+    };
+    const site1825: ModelSite = {
+      modelKind: 'ruin',
+      pos: { ts0: 28, s: 33, u: 0, h: 10 }, // 1825 m (midpoint of 1650..2000)
+      yawRad: 0,
+      scale: 1,
+      seed: 0,
+    };
+    const site2000: ModelSite = {
+      modelKind: 'ruin',
+      pos: { ts0: 31, s: 16, u: 0, h: 10 }, // 2000 m (culled)
+      yawRad: 0,
+      scale: 1,
+      seed: 0,
+    };
+    const out = new Float32Array(8 * MODEL_INSTANCE_STRIDE);
+    const count = packModelInstancesInto(
+      out,
+      [site1500, site1825, site2000],
+      camera,
+      great.circumferenceM,
+      manifest,
+    );
+    expect(count).toBe(2);
+    expect(out[MODEL_INSTANCE_FIELD.fade]).toBe(1);
+    expect(out[MODEL_INSTANCE_STRIDE + MODEL_INSTANCE_FIELD.fade]).toBeCloseTo(0.5, 5);
+
+    // Default ModelSiteTileCache holds the full 17x17 = 289 tile sweep at 256 m tiles (no LRU thrash).
+    const cache = new ModelSiteTileCache((_ctx, key) => ({ key, sites: [] }));
+    cache.collectNear(great, { ts0: 100, s: 0, u: 0, h: 10 });
+    expect(cache.cachedTileCount).toBe(289);
   });
 
   it('packs camera-relative instances across great-ring wrap seam in (x=+s, y=+u, z=+h) frame', () => {

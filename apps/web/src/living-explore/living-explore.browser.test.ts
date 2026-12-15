@@ -231,15 +231,11 @@ describe('living-explore v7 browser UI', () => {
       'habitat-lights',
       'geothermal-plumes',
       'valley-mist',
-      'ice-halo',
       'galactic-band',
-      'noctilucent',
-      'cloud-glory',
       'sky-rainbow',
       'cloud-virga',
       'reef-shoals',
       'airglow-limb',
-      'wingtip-trails',
       'water-caustics',
       'sand-devils',
       'nacreous-clouds',
@@ -248,7 +244,6 @@ describe('living-explore v7 browser UI', () => {
       'cylinder-cityglow',
       'kelp-forest',
       'sun-glitter',
-      'fog-bow',
       'canopy-mist',
       'diamond-dust',
       'anticrepuscular-rays',
@@ -257,7 +252,6 @@ describe('living-explore v7 browser UI', () => {
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
-      'circumzenithal-arc',
       'cliff-spray',
       'noctilucent-clouds',
       'cloud-lightning',
@@ -268,7 +262,7 @@ describe('living-explore v7 browser UI', () => {
       'glacier-calving',
       'arch-earthshine',
       'endcap-veil',
-      'subsun-glint',
+      'subsun-glitter',
       'green-flash',
       'canyon-swifts',
       'alpine-spindrift',
@@ -281,7 +275,6 @@ describe('living-explore v7 browser UI', () => {
       'canopy-spores',
       'canyon-shimmer',
       'gegenschein',
-      'eclipse-corona',
       'brash-ice',
       'builders-gate',
       'rim-launch-plumes',
@@ -361,7 +354,7 @@ describe('living-explore v7 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 13/13 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 12/12 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(

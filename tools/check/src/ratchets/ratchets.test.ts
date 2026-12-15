@@ -48,23 +48,33 @@ describe('anti-bloat ratchets (#5445)', () => {
           'apps/web/dist/assets/main-abc.js': compressibleChunk,
           'apps/web/dist/assets/boot-xyz.js': compressibleChunk,
           'apps/web/dist/assets/onboarding-boot-123.js': compressibleChunk,
+          'apps/web/dist/assets/default-passes-123.js': compressibleChunk,
         },
         (root) => {
           expect(
             checkBundleBudget(root, {
               requireDist: true,
-              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 5000 },
+              budgets: {
+                initialHtmlAndPreloadGz: 5000,
+                onboardingBootGz: 5000,
+                frame1DefaultPassesGz: 5000,
+              },
             }),
           ).toEqual([]);
 
           const overErrs = checkBundleBudget(root, {
             requireDist: true,
-            budgets: { initialHtmlAndPreloadGz: 10, onboardingBootGz: 10 },
+            budgets: {
+              initialHtmlAndPreloadGz: 10,
+              onboardingBootGz: 10,
+              frame1DefaultPassesGz: 10,
+            },
           });
-          expect(overErrs.length).toBe(2);
+          expect(overErrs.length).toBe(3);
           expect(overErrs[0]).toContain('bundle-budget:');
           expect(overErrs[0]).toContain('index.html');
           expect(overErrs[1]).toContain('onboarding-boot-123.js');
+          expect(overErrs[2]).toContain('default-passes-123.js');
         },
       );
     });
@@ -79,9 +89,60 @@ describe('anti-bloat ratchets (#5445)', () => {
     });
 
     it('exports positive explicit COLD_BOOT_BUDGET_BYTES ceilings', () => {
-      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(90_000);
-      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(102_000);
-      expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(50_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(60_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(75_000);
+      expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(40_000);
+      expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeLessThanOrEqual(50_000);
+      expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeGreaterThan(60_000);
+      expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeLessThanOrEqual(78_000);
+      expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeGreaterThan(5_000);
+      expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeLessThanOrEqual(12_000);
+      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeGreaterThan(150_000);
+      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeLessThanOrEqual(198_000);
+    });
+
+    it('ratchets the active boot-features and worldgen-boot chunks reached from index.html, ignoring stale generations (#6529)', () => {
+      const makeChunk = (tag: string) =>
+        Array.from({ length: 40 }, (_, i) => `export const ${tag}_${i} = ${i * 2654435761};`).join(
+          '\n',
+        );
+      withTempRepo(
+        {
+          'apps/web/dist/index.html':
+            '<!doctype html><html><head><script type="module" src="/assets/boot-shell-new.js"></script></head></html>',
+          'apps/web/dist/assets/boot-shell-new.js': [
+            'export const f = () => import("./boot-features-NEW1.js");',
+            'export const w = () => import("./worldgen-NEW1.js");',
+          ].join('\n'),
+          'apps/web/dist/assets/worldgen-NEW1.js':
+            'export const spawn = () => new URL("assets/worldgen-boot-NEW1.js", import.meta.url);\n',
+          'apps/web/dist/assets/boot-features-NEW1.js': makeChunk('features'),
+          'apps/web/dist/assets/boot-features-OLD9.js': makeChunk('staleFeatures'),
+          'apps/web/dist/assets/worldgen-boot-NEW1.js': makeChunk('worldgen'),
+          'apps/web/dist/assets/worldgen-boot-OLD9.js': makeChunk('staleWorldgen'),
+        },
+        (root) => {
+          const base = { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 5000 };
+          expect(
+            checkBundleBudget(root, {
+              requireDist: true,
+              budgets: { ...base, bootFeaturesGz: 550, worldgenBootGz: 550 },
+            }),
+          ).toEqual([]);
+
+          const overErrs = checkBundleBudget(root, {
+            requireDist: true,
+            budgets: { ...base, bootFeaturesGz: 100, worldgenBootGz: 100 },
+          });
+          expect(overErrs).toHaveLength(2);
+          expect(overErrs[0]).toContain('boot-features chunk');
+          expect(overErrs[0]).toContain('boot-features-NEW1.js');
+          expect(overErrs[0]).not.toContain('boot-features-OLD9.js');
+          expect(overErrs[1]).toContain('worldgen-boot chunk');
+          expect(overErrs[1]).toContain('worldgen-boot-NEW1.js');
+          expect(overErrs[1]).not.toContain('worldgen-boot-OLD9.js');
+        },
+      );
     });
 
     it('detects whether Phase 2a Turbo output ran @arcward/web:build cleanly (#5477)', () => {

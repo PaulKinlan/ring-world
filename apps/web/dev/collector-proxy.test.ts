@@ -20,7 +20,7 @@ import {
   isSpaRoute,
   PERMISSIONS_POLICY,
   SPECULATION_RULES,
-  TRUSTED_TYPES_REPORT_ONLY,
+  TRUSTED_TYPES_DIRECTIVES,
 } from './collector-proxy.ts';
 
 function mockResponse(statusCode = 200, initialHeaders: Record<string, string> = {}) {
@@ -121,12 +121,12 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
     const stripped = raw.replace(/\/\/[^\n]*/g, '');
     const collectorGranted = extractCollectorArray(stripped, 'GRANTED_FEATURES');
     const collectorDenied = extractCollectorArray(stripped, 'DENIED_FEATURES');
-    const collectorTt = extractCollectorString(stripped, 'TRUSTED_TYPES_REPORT_ONLY');
+    const collectorTt = extractCollectorString(stripped, 'TRUSTED_TYPES_DIRECTIVES');
     const collectorSpeculation = extractCollectorString(stripped, 'SPECULATION_RULES');
 
     expect(GRANTED_FEATURES).toEqual(collectorGranted);
     expect(DENIED_FEATURES).toEqual(collectorDenied);
-    expect(TRUSTED_TYPES_REPORT_ONLY).toBe(collectorTt);
+    expect(TRUSTED_TYPES_DIRECTIVES).toBe(collectorTt);
     expect(SPECULATION_RULES).toBe(collectorSpeculation);
     expect(PERMISSIONS_POLICY).toBe(
       [
@@ -149,11 +149,12 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
     expect(headers.get('permissions-policy')).toBe(PERMISSIONS_POLICY);
     expect(headers.get('vary')).toBe('Cookie, Sec-GPC');
     expect(headers.get('x-content-type-options')).toBe('nosniff');
-    const policies = (headers.get('content-security-policy-report-only') ?? '').split(', ');
-    expect(policies).toHaveLength(2);
-    expect(policies[0]).toContain("default-src 'self'");
-    expect(policies[0]).toContain('report-to default');
-    expect(policies[1]).toBe(TRUSTED_TYPES_REPORT_ONLY);
+    const cspRo = headers.get('content-security-policy-report-only') ?? '';
+    expect(cspRo).toContain("default-src 'self'");
+    expect(cspRo).toContain(TRUSTED_TYPES_DIRECTIVES);
+    expect(cspRo).not.toContain('trusted-types arcward default');
+    expect(cspRo).toContain('report-to default');
+    expect(headers.has('content-security-policy')).toBe(false);
     expect(headers.get('cache-control')).toBe('no-cache');
   });
 
@@ -169,7 +170,7 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
     );
   });
 
-  it('honors arcward_telemetry=off cookie and Sec-GPC: 1 opt-outs (omitting Trusted Types) and sanitizes origin', () => {
+  it('honors arcward_telemetry=off cookie and Sec-GPC: 1 opt-outs (omitting report-to) and sanitizes origin', () => {
     for (const reqHeaders of [
       { cookie: 'foo=1; arcward_telemetry=off' },
       { 'sec-gpc': '1' },
@@ -185,8 +186,7 @@ describe('applyDevSecurityHeaders & hasOptedOut', () => {
       expect(headers.has('document-policy')).toBe(false);
       const cspRo = headers.get('content-security-policy-report-only') ?? '';
       expect(cspRo).not.toContain('report-to default');
-      expect(cspRo).not.toContain('trusted-types');
-      expect(cspRo).not.toContain('require-trusted-types-for');
+      expect(cspRo).toContain(TRUSTED_TYPES_DIRECTIVES);
     }
 
     const req = { url: '/', headers: {} } as IncomingMessage;

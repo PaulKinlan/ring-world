@@ -14,6 +14,7 @@ import type {
 } from '@arcward/content';
 import type { Rgb, Seed } from '@arcward/core';
 import { clamp, dcosBatch, dpowBatch, dsinBatch } from '@arcward/detmath';
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import type { Biosphere } from '../biosphere.ts';
 import type { FloraBodyPlan, Gait, Habitat, Lineage, SurfaceKind, Symmetry } from '../lineages.ts';
 import { type EcologicalRole, type Species, sanitizeSlug } from '../species.ts';
@@ -121,6 +122,14 @@ let state: RuntimeState | null | undefined;
 let linMod: WebAssembly.Module | null = null;
 let spMod: WebAssembly.Module | null = null;
 let asmMod: WebAssembly.Module | null = null;
+const idleController = createWasmIdleController(() => {
+  if (state !== null) state = undefined;
+});
+
+/** Releases the 4-page tree-of-life WASM instances while keeping compiled Modules cached. */
+export function disposeTreeOfLifeWasmInstances(): void {
+  idleController.dispose();
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -130,12 +139,12 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 function makeViews(mem: WebAssembly.Memory): MemViews {
-  const buf = mem.buffer;
+  const b = mem.buffer;
   return {
-    u8: new Uint8Array(buf),
-    u32: new Uint32Array(buf),
-    i32: new Int32Array(buf),
-    f64: new Float64Array(buf),
+    u8: new Uint8Array(b),
+    u32: new Uint32Array(b),
+    i32: new Int32Array(b),
+    f64: new Float64Array(b),
   };
 }
 
@@ -153,19 +162,23 @@ function writeUtf8(u8: Uint8Array, ptr: number, s: string): number {
   return n;
 }
 
+function writeScratchStr(rt: RuntimeState, s: string): number {
+  if (s.length * 3 <= MAX_SCRATCH_STR_BYTES) {
+    return writeUtf8(rt.asmV.u8, 0x0100, s);
+  }
+  const encoded = utf8.encode(s);
+  if (encoded.length > MAX_SCRATCH_STR_BYTES) return -1;
+  rt.asmV.u8.set(encoded, 0x0100);
+  return encoded.length;
+}
+
 function hashKeyUncached(rt: RuntimeState, s: string): readonly [number, number] | null {
   if (typeof s !== 'string') return null;
-  if (s.length * 3 <= MAX_SCRATCH_STR_BYTES) {
-    const len = writeUtf8(rt.asmV.u8, 0x0100, s);
-    rt.asm.elemKeyStr(0x0100, len, 0x0018);
-    return [rt.asmV.u32[6] ?? 0, rt.asmV.u32[7] ?? 0];
-  }
   // Never write past 0x0100 + MAX_SCRATCH_STR_BYTES (0x1100 < 0x2000 assemblage tables)
   // or grow asm.mem (which would detach cached TypedArray views mid-loop).
-  const encoded = utf8.encode(s);
-  if (encoded.length > MAX_SCRATCH_STR_BYTES) return null;
-  rt.asmV.u8.set(encoded, 0x0100);
-  rt.asm.elemKeyStr(0x0100, encoded.length, 0x0018);
+  const len = writeScratchStr(rt, s);
+  if (len < 0) return null;
+  rt.asm.elemKeyStr(0x0100, len, 0x0018);
   return [rt.asmV.u32[6] ?? 0, rt.asmV.u32[7] ?? 0];
 }
 
@@ -191,7 +204,10 @@ export function slugCached(rt: RuntimeState | null, raw: string): string {
 
 export function getTreeOfLifeRuntime(): RuntimeState | null {
   if (!wasmEnabled) return null;
-  if (state !== undefined) return state;
+  if (state !== undefined) {
+    if (state !== null) idleController.touch();
+    return state;
+  }
   if (typeof WebAssembly === 'undefined') {
     state = null;
     return null;
@@ -203,17 +219,13 @@ export function getTreeOfLifeRuntime(): RuntimeState | null {
     const lin = new WebAssembly.Instance(linMod).exports as unknown as LineageExports;
     const sp = new WebAssembly.Instance(spMod).exports as unknown as SpeciesExports;
     const asm = new WebAssembly.Instance(asmMod).exports as unknown as AssemblageExports;
-    const linV = makeViews(lin.mem);
-    const spV = makeViews(sp.mem);
-    const asmV = makeViews(asm.mem);
-
     const rt: RuntimeState = {
       lin,
-      linV,
+      linV: makeViews(lin.mem),
       sp,
-      spV,
+      spV: makeViews(sp.mem),
       asm,
-      asmV,
+      asmV: makeViews(asm.mem),
       keyLinLo: 0,
       keyLinHi: 0,
       keySpLo: 0,
@@ -239,15 +251,12 @@ export function getTreeOfLifeRuntime(): RuntimeState | null {
       state = null;
       return null;
     }
-    rt.keyLinLo = kLin[0];
-    rt.keyLinHi = kLin[1];
-    rt.keySpLo = kSp[0];
-    rt.keySpHi = kSp[1];
-    rt.keyBaseLo = kBase[0];
-    rt.keyBaseHi = kBase[1];
-    rt.keyAsmLo = kAsm[0];
-    rt.keyAsmHi = kAsm[1];
+    [rt.keyLinLo, rt.keyLinHi] = kLin;
+    [rt.keySpLo, rt.keySpHi] = kSp;
+    [rt.keyBaseLo, rt.keyBaseHi] = kBase;
+    [rt.keyAsmLo, rt.keyAsmHi] = kAsm;
     state = rt;
+    idleController.touch();
     return state;
   } catch {
     state = null;
@@ -768,16 +777,7 @@ export function tryScoreAssemblageWasm(
   rt.asmV.u32[4] = rt.keyAsmLo; // 0x0010
   rt.asmV.u32[5] = rt.keyAsmHi;
 
-  let styleLen = -1;
-  if (styleId.length * 3 <= MAX_SCRATCH_STR_BYTES) {
-    styleLen = writeUtf8(rt.asmV.u8, 0x0100, styleId);
-  } else {
-    const encodedStyle = utf8.encode(styleId);
-    if (encodedStyle.length <= MAX_SCRATCH_STR_BYTES) {
-      rt.asmV.u8.set(encodedStyle, 0x0100);
-      styleLen = encodedStyle.length;
-    }
-  }
+  const styleLen = writeScratchStr(rt, styleId);
   if (styleLen < 0) return null;
   try {
     rt.asm.deriveAssemblageSeed(seedHi >>> 0, seedLo >>> 0, 0x0100, styleLen);

@@ -174,11 +174,9 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'canyon-swifts': { flag: 'canyon-swifts' },
   'caves-lighting': { flag: 'caves-lighting' },
   'chord-arc': { flag: 'chord-arc' },
-  'circumzenithal-arc': { flag: 'circumzenithal-arc' },
   'cirrus-wisps': { flag: 'cirrus-wisps' },
   'cliff-spray': { flag: 'cliff-spray' },
   'cloud-glories': { flag: 'cloud-glories' },
-  'cloud-glory': { flag: 'cloud-glory' },
   'cloud-lightning': { flag: 'cloud-lightning' },
   'cloud-virga': { flag: 'cloud-virga' },
   clouds: { flag: 'render-clouds' },
@@ -195,18 +193,14 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   digging: { flag: 'digging' },
   'dune-saltation': { flag: 'dune-saltation' },
   'echo-stones': { flag: 'echo-stones' },
-  'eclipse-corona': { flag: 'eclipse-corona' },
   ecology: { flag: 'ecology' },
   'endcap-veil': { flag: 'endcap-veil' },
   fauna: { flag: 'fauna' },
-  'fog-bow': { flag: 'fog-bow' },
   'galactic-band': { flag: 'galactic-band' },
-  'galactic-rift': { flag: 'galactic-rift' },
   gegenschein: { flag: 'gegenschein' },
   'geothermal-plumes': { flag: 'geothermal-plumes' },
   'glacier-calving': { flag: 'glacier-calving' },
   'glass-hud': { flag: 'glass-hud' },
-  'gorge-spraybows': { flag: 'gorge-spraybows' },
   'green-flash': { flag: 'green-flash' },
   groundcover: { flag: 'render-ground-cover' },
   'habitat-lights': { flag: 'habitat-lights' },
@@ -216,7 +210,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'horizon-cues': { flag: 'horizon-cues' },
   'horizon-skirt': { flag: 'overview-skirt' },
   hull: { flag: 'hull-walk' },
-  'ice-halo': { flag: 'ice-halo' },
   'iceberg-drift': { flag: 'iceberg-drift' },
   inscriptions: { flag: 'lore-decoder' },
   'kelp-forest': { flag: 'kelp-forest' },
@@ -224,7 +217,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'landing-beacons': { flag: 'landing-beacons' },
   'langmuir-foam': { flag: 'langmuir-foam' },
   'lenticular-caps': { flag: 'lenticular-caps' },
-  'lunar-moonbow': { flag: 'lunar-moonbow' },
   'meadow-butterflies': { flag: 'meadow-butterflies' },
   'meadow-fireflies': { flag: 'meadow-fireflies' },
   'meteor-shower': { flag: 'meteor-shower' },
@@ -232,11 +224,9 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'migration-flocks': { flag: 'migration-flocks' },
   models: { flag: 'models' },
   'nacreous-clouds': { flag: 'nacreous-clouds' },
-  noctilucent: { flag: 'noctilucent' },
   'noctilucent-clouds': { flag: 'noctilucent-clouds' },
   'oneill-mirror-glint': { flag: 'oneill-mirror-glint' },
   'orbital-relays': { flag: 'orbital-relays' },
-  'parhelic-circle': { flag: 'parhelic-circle' },
   post: { flag: 'render-post' },
   prepass: { flag: 'render-hifi' },
   'reef-shoals': { flag: 'reef-shoals' },
@@ -245,7 +235,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'rim-aurora': { flag: 'rim-aurora' },
   'rim-launch-plumes': { flag: 'rim-launch-plumes' },
   'rim-lightning': { flag: 'rim-lightning' },
-  'rim-meteors': { flag: 'rim-meteors' },
   'rim-spires': { flag: 'rim-spires' },
   'rim-wall-plumes': { flag: 'rim-wall-plumes' },
   'river-dragonflies': { flag: 'river-dragonflies' },
@@ -263,7 +252,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'shadow-squares': { flag: 'shadow-squares' },
   shadows: { flag: 'render-shadows' },
   'shelter-hearth': { flag: 'shelter-hearth' },
-  'shore-glow': { flag: 'shore-glow' },
   sidekick: { flag: 'sidekick' },
   'signal-cairns': { flag: 'signal-cairns' },
   'signal-fires': { flag: 'signal-fires' },
@@ -279,7 +267,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'space-tethers': { flag: 'space-tethers' },
   'starship-docks': { flag: 'starship-docks' },
   'starwell-beams': { flag: 'starwell-beams' },
-  'subsun-glint': { flag: 'subsun-glint' },
   'subsun-glitter': { flag: 'subsun-glitter' },
   'summit-alpenglow': { flag: 'summit-alpenglow' },
   'sun-glitter': { flag: 'sun-glitter' },
@@ -289,7 +276,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'survival-cues': { flag: 'survival' },
   'survey-lens': { flag: 'gear' },
   'system-space': { flag: 'system-space' },
-  'tangent-halo': { flag: 'tangent-halo' },
   terrain: { flag: 'render-terrain' },
   'thermal-eagles': { flag: 'thermal-eagles' },
   'thermal-plumes': { flag: 'thermal-plumes' },
@@ -298,7 +284,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'twilight-arch': { flag: 'twilight-arch' },
   'underground-caves': { flag: 'underground-caves' },
   'upper-sprites': { flag: 'upper-sprites' },
-  'valley-inversion': { flag: 'valley-inversion' },
   'valley-mist': { flag: 'valley-mist' },
   'volcanic-embers': { flag: 'volcanic-embers' },
   'warp-streaks': { flag: 'warp-streaks' },
@@ -308,60 +293,114 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   weather: { flag: 'weather-precip' },
   'weather-terminator': { flag: 'terminator-weather' },
   'wind-ribbons': { flag: 'wind-ribbons' },
-  'wingtip-trails': { flag: 'wingtip-trails' },
   'world-markings': { flag: 'world-markings' },
   'world-screens': { flag: 'world-screens' },
   'zodiacal-band': { flag: 'zodiacal-band' },
 };
 
 /**
- * Default-on bare `/` pass ids bundled into a single lazy chunk (`./default-passes.ts`) so cold
- * boot fetches 1 chunk instead of 35 staggered per-pass chunks (`#5607`), while keeping all ~127
- * opt-in and dormant/demoted passes (`craft`, scenery extras, etc.) split on demand (#6321).
+ * Stage-1 Frame-1 core pass ids bundled into `./default-passes.ts` (`#6420`).
  */
-export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
-  'ambient',
-  'arch-optics',
+export const STAGE1_DEFAULT_PASS_IDS: readonly string[] = [
   'atmo-hifi-apply',
   'atmosphere-hifi',
-  'building',
-  'caves-lighting',
-  'clouds',
-  'contact-shadows',
-  'digging',
-  'echo-stones',
-  'ecology',
-  'fauna',
-  'groundcover',
-  'habitat-lights',
-  'hero-landmarks',
   'hifi-sky',
   'horizon-skirt',
-  'micro-life',
-  'models',
   'post',
+  'resolve',
+  'terrain',
+  'water',
+];
+
+/**
+ * Stage-2 `m15-hifi` pass ids bundled into `./stage2-hifi-passes.ts` (`#6420`), loaded
+ * asynchronously after Frame 1 across both desktop and low-start.
+ */
+export const STAGE2_HIFI_PASS_IDS: readonly string[] = [
+  'ambient',
+  'clouds',
+  'contact-shadows',
+  'groundcover',
+  'micro-life',
   'prepass',
   'reflections',
-  'resolve',
   'scene-copy',
   'shadows',
   'sky-delighters',
   'surfaces',
-  'terrain',
   'trees',
-  'underground-caves',
-  'water',
   'waterfalls',
+];
+
+/**
+ * Stage-2 world/living-ring/scenery/bare-launcher pass ids bundled into
+ * `./stage2-world-passes.ts` (`#6420`), deferred after Frame 1 on desktop and never fetched on
+ * mobile/low-start (`dropOnLowStart: true` or `bare-root-lazy`).
+ */
+export const STAGE2_WORLD_PASS_IDS: readonly string[] = [
+  'arch-optics',
+  'building',
+  'caves-lighting',
+  'digging',
+  'echo-stones',
+  'ecology',
+  'fauna',
+  'habitat-lights',
+  'hero-landmarks',
+  'models',
+  'underground-caves',
   'weather',
   'world-markings',
   'world-screens',
 ];
 
+/**
+ * Default-on bare `/` pass ids split across Stage-1 (`./default-passes.ts`) and async Stage-2
+ * (`./stage2-hifi-passes.ts`, `./stage2-world-passes.ts`) chunks so Frame-1 boot fetches only
+ * Stage-1 passes instead of all 35 (`#5607`, `#6420`), while keeping all ~127 opt-in and
+ * dormant/demoted passes (`craft`, scenery extras, etc.) split on demand (#6321).
+ */
+export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
+  ...STAGE1_DEFAULT_PASS_IDS,
+  ...STAGE2_HIFI_PASS_IDS,
+  ...STAGE2_WORLD_PASS_IDS,
+].sort();
+
 let defaultPassesBundlePromise: Promise<typeof import('./default-passes.ts')> | null = null;
+let stage2HifiPassesBundlePromise: Promise<typeof import('./stage2-hifi-passes.ts')> | null = null;
+let stage2WorldPassesBundlePromise: Promise<typeof import('./stage2-world-passes.ts')> | null =
+  null;
 
 function loadDefaultPassesBundle(): Promise<typeof import('./default-passes.ts')> {
   defaultPassesBundlePromise ??= import('./default-passes.ts');
   return defaultPassesBundlePromise;
+}
+
+function loadStage2HifiPassesBundle(): Promise<typeof import('./stage2-hifi-passes.ts')> {
+  stage2HifiPassesBundlePromise ??= import('./stage2-hifi-passes.ts');
+  return stage2HifiPassesBundlePromise;
+}
+
+function loadStage2WorldPassesBundle(): Promise<typeof import('./stage2-world-passes.ts')> {
+  stage2WorldPassesBundlePromise ??= import('./stage2-world-passes.ts');
+  return stage2WorldPassesBundlePromise;
+}
+
+function makeBundledPassLoaders(
+  ids: readonly string[],
+  loadModules: () => Promise<Readonly<Record<string, PassModule>>>,
+): Readonly<Record<string, () => Promise<PassModule>>> {
+  return Object.fromEntries(
+    ids.map((id) => [
+      `../${id}/pass.ts`,
+      async (): Promise<PassModule> => {
+        const modules = await loadModules();
+        const mod = modules[id];
+        if (!mod) throw new Error(`missing default pass module "${id}"`);
+        return mod;
+      },
+    ]),
+  );
 }
 
 // Negative globs exclude the 35 bundled default-on passes so Vite emits zero
@@ -409,16 +448,17 @@ const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
 
 const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> = {
   ...OPT_IN_PASS_LOADERS,
-  ...Object.fromEntries(
-    DEFAULT_BOOT_PASS_IDS.map((id) => [
-      `../${id}/pass.ts`,
-      async (): Promise<PassModule> => {
-        const { DEFAULT_PASS_MODULES } = await loadDefaultPassesBundle();
-        const mod = DEFAULT_PASS_MODULES[id];
-        if (!mod) throw new Error(`missing default pass module "${id}"`);
-        return mod;
-      },
-    ]),
+  ...makeBundledPassLoaders(
+    STAGE1_DEFAULT_PASS_IDS,
+    async () => (await loadDefaultPassesBundle()).DEFAULT_PASS_MODULES,
+  ),
+  ...makeBundledPassLoaders(
+    STAGE2_HIFI_PASS_IDS,
+    async () => (await loadStage2HifiPassesBundle()).STAGE2_HIFI_PASS_MODULES,
+  ),
+  ...makeBundledPassLoaders(
+    STAGE2_WORLD_PASS_IDS,
+    async () => (await loadStage2WorldPassesBundle()).STAGE2_WORLD_PASS_MODULES,
   ),
 };
 

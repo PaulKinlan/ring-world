@@ -5,5 +5,5 @@
 - Source: tools/models/generate/mesa-sun-temple.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: mesa-sun-temple.b53eb6bb.glb
+- File: mesa-sun-temple.b364c254.glb
 - Command: pnpm models import tools/models/generate/mesa-sun-temple.ts --id ruin/mesa-sun-temple --kind ruin --licence Arcward procedural --export buildMesaSunTempleModel

@@ -38,6 +38,7 @@ import {
   isOneillWindowStrip,
   packHeroLandmarksInto,
   resolveOneillBandPairs,
+  resolveRingBuilderPaletteIndices,
 } from './placement.ts';
 
 function cylinderRing(): RingSpec {
@@ -194,12 +195,13 @@ describe('HeroLandmarksPass (Node)', () => {
     const atlasVertexCount = atlas.vertices.length / HERO_LANDMARK_VERTEX_FLOATS;
     expect(atlas.indices.length).toBeGreaterThan(atlasVertexCount * 1.5);
 
-    // Total static + instance VRAM stays tiny (< 128 KiB).
+    // Total static + instance VRAM stays tiny (< 256 KiB across 36-side / 48-seg smooth meshes).
     const totalBytes =
       atlas.vertices.byteLength +
       atlas.indices.byteLength +
       HERO_LANDMARK_MAX_VISIBLE * HERO_LANDMARK_INSTANCE_BYTES;
-    expect(totalBytes).toBeLessThan(128 * 1024);
+    expect(totalBytes).toBeLessThan(256 * 1024);
+    expect(atlas.ranges[1]?.indexCount ?? 0).toBeGreaterThanOrEqual(3600);
 
     let hasBeaconEmitter = false;
     let hasAlloyTrim = false;
@@ -208,6 +210,7 @@ describe('HeroLandmarksPass (Node)', () => {
 
     for (const range of atlas.ranges) {
       expect(range.indexCount).toBeGreaterThan(36);
+      expect(range.indexCount).toBeLessThan(65535);
       expect(range.indexCount % 3).toBe(0);
 
       for (let i = range.firstIndex; i < range.firstIndex + range.indexCount; i += 3) {
@@ -838,5 +841,43 @@ describe('HeroLandmarksPass (Node)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('derives a ring-coherent primary/secondary Builder stone & beacon culture per seed (#6609)', () => {
+    const base = debugRing();
+    const scratch = createHeroLandmarkPackScratch();
+    const cam: RingPos = { ts0: 0, s: 0, u: 0, h: 40 };
+    const flatSampler = () => 30;
+
+    const beaconSignatures = new Set<string>();
+    const stoneCulturePairs = new Set<string>();
+
+    for (let i = 1; i <= 16; i++) {
+      const seed = BigInt(i) * 0x9e3779b97f4a7c15n;
+      const idx = resolveRingBuilderPaletteIndices(seed);
+      expect(idx.secondaryStoneIdx).not.toBe(idx.primaryStoneIdx);
+      stoneCulturePairs.add(`${idx.primaryStoneIdx}:${idx.secondaryStoneIdx}`);
+
+      const ring: RingSpec = { ...base, seed };
+      const count = packHeroLandmarksInto(ring, cam, 0, 1.2, 4_500, scratch, flatSampler);
+      if (count > 0) {
+        const inst = scratch.instances;
+        // Beacon colour at slot 12..14 is bounded in [0, 1] and coherent across the ring.
+        const b0 = `${(inst[12] ?? -1).toFixed(2)},${(inst[13] ?? -1).toFixed(2)},${(inst[14] ?? -1).toFixed(2)}`;
+        beaconSignatures.add(b0);
+        for (let k = 0; k < count; k++) {
+          const o = k * HERO_LANDMARK_INSTANCE_FLOATS;
+          for (let c = 8; c <= 14; c++) {
+            const val = inst[o + c] ?? Number.NaN;
+            expect(Number.isFinite(val)).toBe(true);
+            expect(val).toBeGreaterThanOrEqual(0);
+            expect(val).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    }
+
+    expect(stoneCulturePairs.size).toBeGreaterThanOrEqual(6);
+    expect(beaconSignatures.size).toBeGreaterThanOrEqual(3);
   });
 });

@@ -196,7 +196,7 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'world-experiences',
     `${WEB}/experiences`,
     'Discovered Signature World Experiences and shareable coordinates, per ring',
-    [local('arcward.experiences.v1')],
+    [local('arcward.experiences.v1'), local('arcward.specimens.v1')],
     { perRing: true, maxRecordBytes: 16 * KIB },
   ),
   entry(
@@ -428,7 +428,7 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   entry('settings', 'sound-mixer', `${WEB}/sound-mixer`, 'Sound mixer levels', [
     local('arcward.soundmixer.v1'),
   ]),
-  entry('settings', 'ambient-mixer', `${WEB}/ambient-mixer`, 'Ambient sound mixer levels', [
+  entry('settings', 'ambient-mixer', `${WEB}/sound-mixer`, 'Ambient sound mixer levels (legacy)', [
     local('arcward.ambient-mixer.v1'),
   ]),
   entry(

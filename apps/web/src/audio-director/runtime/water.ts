@@ -9,7 +9,7 @@ import {
   buildWaterAcousticsSample,
   formatAudioDirectorWaterStatus,
 } from '../model/water.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createWaterEngine({
   app,
@@ -52,6 +52,10 @@ export function createWaterEngine({
     !sample.inOptionBWindow &&
     (sample.submerged || sample.shoreProximity > 0 || sample.cascadeProximity > 0);
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncWaterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -64,6 +68,7 @@ export function createWaterEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isWaterSampleActive(sample));
   };
 
   const ensureWaterStarted = (): void => {
@@ -96,6 +101,7 @@ export function createWaterEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('water');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -113,15 +119,6 @@ export function createWaterEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorWaterStatus(
       state.active && !inputs.disposed,

@@ -34,26 +34,36 @@ import {
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FakeView } from '../frame/testing.ts';
-import { skyLightFill } from '../sky/light-compat.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { cylinderSourcesLightFill } from '../sky/light-compat.ts';
 import { createSkyPass, flag as skyFlag } from '../sky/pass.ts';
-import { SKY_PRESETS, type SkyPresetId, skyPresetById } from '../sky/presets.ts';
-import { DEFAULT_TERRAIN_MATERIALS } from '../terrain/materials.ts';
 import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
+import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import {
-  generateSyntheticTile,
-  syntheticHeightAt,
-  syntheticMaterial,
-} from '../terrain/synthetic.ts';
+  applyWorkbenchClimateSettings,
+  buildCloudsNearTreeVertices,
+  buildCloudsWorkbenchOverview,
+  type CloudClimateMode,
+  formatWrappedPositionLabel,
+  parseCloudsWorkbenchQuery,
+  resolveCloudsCameraOverrides,
+  scratchCloudClimateState,
+} from './climate.ts';
+import {
+  CLOUDS_WORKBENCH_PRESETS,
+  type CloudsWorkbenchPresetId,
+  cloudsWorkbenchPresetById,
+} from './climate-presets.ts';
 import { STAND_IN_LAYER } from './model.ts';
 import { flag as cloudsFlag, createCloudsPass } from './pass.ts';
 import { CloudShadowResources, cloudShadowAtWgsl } from './shadowmap.ts';
-import { DEFAULT_WIND_MPS } from './wgsl-common.ts';
+import { DEFAULT_WIND_MPS, wrapPeriod } from './wgsl-common.ts';
 
 const DEG = Math.PI / 180;
 
 export interface CloudsSceneOptions {
-  preset?: SkyPresetId;
+  preset?: CloudsWorkbenchPresetId;
   quality?: Quality;
   timeFrac?: number;
   heightM?: number;
@@ -66,6 +76,9 @@ export interface CloudsSceneOptions {
   topM?: number;
   windSpeed?: number;
   windTimeS?: number;
+  climate?: CloudClimateMode;
+  sM?: number;
+  uM?: number;
   enabled?: boolean;
   reproject?: boolean;
   detail?: boolean;
@@ -74,38 +87,6 @@ export interface CloudsSceneOptions {
   nearTrees?: boolean;
   movingWeather?: boolean;
   hud?: boolean;
-}
-
-function buildMatchedOverview(ring: RingSpec, width = 512, height = 24): OverviewData {
-  const albedo = new Uint8Array(width * height * 4);
-  const heights = new Float32Array(width * height);
-  const halfW = 0.5 * ring.widthM;
-  const ringKey = `${ring.gen}:${ring.seed.toString(16)}`;
-  const stepM = Math.max(1000, ring.circumferenceM / width);
-  for (let y = 0; y < height; y++) {
-    const uNorm = ((y + 0.5) / height) * 2 - 1;
-    const uM = uNorm * halfW;
-    for (let x = 0; x < width; x++) {
-      const sNorm = (x + 0.5) / width;
-      const absSM = sNorm * ring.circumferenceM;
-      const ts0 = Math.floor(absSM / TILE_BASE_M);
-      const localS = absSM - ts0 * TILE_BASE_M;
-      const h = syntheticHeightAt(ring, ts0, localS, uM, stepM);
-      const hS = syntheticHeightAt(ring, ts0, localS + 200, uM, stepM);
-      const hU = syntheticHeightAt(ring, ts0, localS, uM + 200, stepM);
-      const slope = Math.hypot(hS - h, hU - h) / 200;
-      const matId = syntheticMaterial(h, slope);
-      const mat = DEFAULT_TERRAIN_MATERIALS[matId] ?? DEFAULT_TERRAIN_MATERIALS[2];
-      const rgb = mat?.baseColorRGB ?? [0.1, 0.28, 0.06];
-      const idx = y * width + x;
-      heights[idx] = h;
-      albedo[idx * 4] = Math.round(Math.min(1, Math.max(0, rgb[0])) * 255);
-      albedo[idx * 4 + 1] = Math.round(Math.min(1, Math.max(0, rgb[1])) * 255);
-      albedo[idx * 4 + 2] = Math.round(Math.min(1, Math.max(0, rgb[2])) * 255);
-      albedo[idx * 4 + 3] = matId === 0 ? 255 : 0;
-    }
-  }
-  return { ringKey, width, height, rows: [0, height], albedo, heights };
 }
 
 // Workbench-only screen-space multiply applying `CloudShadowResources` onto opaque terrain
@@ -233,86 +214,7 @@ class NearTreeSilhouettesPass implements RenderPass {
   #boundFrame: GPUBuffer | null = null;
 
   async init(device: GPUDevice): Promise<void> {
-    const verts: number[] = [];
-    const pushTri = (
-      ax: number,
-      ay: number,
-      az: number,
-      bx: number,
-      by: number,
-      bz: number,
-      cx: number,
-      cy: number,
-      cz: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      verts.push(ax, ay, az, r, g, b, bx, by, bz, r, g, b, cx, cy, cz, r, g, b);
-    };
-    const trees = [
-      { x: 92, y: -38, baseZ: -26, h: 66, rad: 10 },
-      { x: 106, y: -24, baseZ: -26, h: 78, rad: 12 },
-      { x: 118, y: -11, baseZ: -26, h: 60, rad: 9.5 },
-      { x: 96, y: 31, baseZ: -26, h: 72, rad: 11 },
-      { x: 112, y: 44, baseZ: -26, h: 82, rad: 13 },
-    ];
-    for (const tr of trees) {
-      // Trunk
-      const tw = tr.rad * 0.14;
-      pushTri(
-        tr.x,
-        tr.y - tw,
-        tr.baseZ,
-        tr.x,
-        tr.y + tw,
-        tr.baseZ,
-        tr.x,
-        tr.y + tw,
-        tr.baseZ + tr.h * 0.4,
-        0.08,
-        0.05,
-        0.03,
-      );
-      pushTri(
-        tr.x,
-        tr.y - tw,
-        tr.baseZ,
-        tr.x,
-        tr.y + tw,
-        tr.baseZ + tr.h * 0.4,
-        tr.x,
-        tr.y - tw,
-        tr.baseZ + tr.h * 0.4,
-        0.08,
-        0.05,
-        0.03,
-      );
-      // 4 tiered evergreen bough cones facing camera
-      for (let tier = 0; tier < 4; tier++) {
-        const f0 = 0.22 + tier * 0.18;
-        const f1 = Math.min(1, f0 + 0.34);
-        const w = tr.rad * (1 - tier * 0.21);
-        const z0 = tr.baseZ + tr.h * f0;
-        const z1 = tr.baseZ + tr.h * f1;
-        const shade = 0.045 + tier * 0.015;
-        pushTri(
-          tr.x,
-          tr.y - w,
-          z0,
-          tr.x,
-          tr.y + w,
-          z0,
-          tr.x,
-          tr.y,
-          z1,
-          shade * 0.7,
-          shade * 1.4,
-          shade * 0.65,
-        );
-      }
-    }
-    const f32 = new Float32Array(verts);
+    const f32 = buildCloudsNearTreeVertices();
     this.#vertCount = f32.length / 6;
     this.#vb = device.createBuffer({
       label: 'wb near trees vb',
@@ -437,15 +339,17 @@ export function startCloudsWorkbench(): void {
   const windInput = byId<HTMLInputElement>('ctl-wind');
   const windVal = byId<HTMLSpanElement>('val-wind');
 
-  const initialPreset = (q.get('preset') as SkyPresetId) || 'tuned';
+  const wbQuery = parseCloudsWorkbenchQuery(q);
+  const camPreset = resolveCloudsCameraOverrides(wbQuery.cameraPreset);
+  const initialPreset = cloudsWorkbenchPresetById(q.get('preset'));
   let quality: Quality = q.get('quality') === 'low' ? 'low' : 'high';
   const state = {
-    presetId: skyPresetById(initialPreset).id,
-    spec: structuredClone(skyPresetById(initialPreset).spec),
-    timeFrac: Number(q.get('t') ?? 0.5),
-    heightM: Number(q.get('alt') ?? 160),
-    yaw: Number(q.get('yaw') ?? 0.209),
-    pitch: Number(q.get('pitch') ?? 0.192),
+    presetId: initialPreset.id,
+    spec: structuredClone(initialPreset.spec),
+    timeFrac: Number(q.get('t') ?? camPreset.timeFrac),
+    heightM: Number(q.get('alt') ?? camPreset.altM),
+    yaw: Number(q.get('yaw') ?? camPreset.yaw),
+    pitch: Number(q.get('pitch') ?? camPreset.pitch),
     fovDeg: Number(q.get('fov') ?? 62),
     coverage: Number(q.get('coverage') ?? STAND_IN_LAYER.coverage),
     density: Number(q.get('density') ?? STAND_IN_LAYER.density),
@@ -453,13 +357,16 @@ export function startCloudsWorkbench(): void {
     topM: Number(q.get('top') ?? STAND_IN_LAYER.topM),
     windSpeed: Number(q.get('wind') ?? 6),
     windTimeS: 120,
+    climate: wbQuery.climate,
+    sM: wbQuery.sM,
+    uM: wbQuery.uM,
     enabled: q.get('enabled') !== '0',
     reproject: true,
     detail: true,
     shadowOverlay: false,
     groundShadows: true,
     nearTrees: q.get('trees') === '1',
-    movingWeather: q.get('still') !== '1',
+    movingWeather: wbQuery.movingWeather,
     hud: q.get('hud') !== '0',
     ready: false,
     fatal: '',
@@ -574,6 +481,8 @@ export function startCloudsWorkbench(): void {
       ...(useHifiAtmos ? [hifiAtmosFlag] : [skyFlag, atmosFlag]),
       terrainFlag,
       cloudsFlag,
+      // Only acts on closed cylinders with their own sources (the island-three preset).
+      CYLINDER_LIGHT_SOURCES_FLAG,
       'wb-shadow',
       'wb-trees',
     ]),
@@ -587,25 +496,32 @@ export function startCloudsWorkbench(): void {
       errEl.hidden = false;
     },
     onPasses() {
-      const ov = buildMatchedOverview(state.spec);
-      uploadOverview(ov);
+      uploadOverview(buildCloudsWorkbenchOverview(state.spec));
       preloadVisibleTiles();
       state.ready = true;
     },
   });
-  renderer.uniforms.lightFill = skyLightFill;
+  renderer.uniforms.lightFill = cylinderSourcesLightFill;
   renderer.setRing(state.spec);
 
   const scratch = createSelectScratch(512);
+  const climateState = scratchCloudClimateState();
+  const baseLayerScratch = { ...STAND_IN_LAYER };
+  const currentCameraCoords = () => {
+    const wrappedS = wrapPeriod(state.sM, state.spec.circumferenceM);
+    const ts0 = Math.floor(wrappedS / TILE_BASE_M);
+    const localS = wrappedS - ts0 * TILE_BASE_M;
+    const groundH = syntheticHeightAt(state.spec, ts0, localS, state.uM);
+    return { ts0, localS, groundH, camH: Math.max(groundH + 12, state.heightM) };
+  };
   const preloadVisibleTiles = () => {
     const w = Math.max(1, canvas.width || window.innerWidth);
     const h = Math.max(1, canvas.height || window.innerHeight);
-    const groundH = syntheticHeightAt(state.spec, 0, 0, 0);
-    const camH = Math.max(groundH + 12, state.heightM);
+    const { ts0, localS, groundH, camH } = currentCameraCoords();
     selectTilesInto(
       {
         ring: state.spec,
-        cam: { ts0: 0, s: 0, u: 0, h: camH },
+        cam: { ts0, s: localS, u: state.uM, h: camH },
         yaw: state.yaw,
         pitch: state.pitch,
         fovRad: state.fovDeg * DEG,
@@ -631,10 +547,21 @@ export function startCloudsWorkbench(): void {
     cloudsPass.reprojectEnabled = state.reproject;
     cloudsPass.detailEnabled = state.detail;
     cloudsPass.shadowOverlay = state.shadowOverlay;
-    cloudsPass.layer.coverage = state.coverage;
-    cloudsPass.layer.density = state.density;
-    cloudsPass.layer.baseM = state.baseM;
-    cloudsPass.layer.topM = Math.max(state.baseM + 300, state.topM);
+    baseLayerScratch.coverage = state.coverage;
+    baseLayerScratch.density = state.density;
+    baseLayerScratch.baseM = state.baseM;
+    baseLayerScratch.topM = Math.max(state.baseM + 300, state.topM);
+    applyWorkbenchClimateSettings(
+      cloudsPass,
+      state.spec,
+      state.sM,
+      state.uM,
+      state.timeFrac,
+      state.climate,
+      baseLayerScratch,
+      quality,
+      climateState,
+    );
     cloudsPass.windMps[0] = DEFAULT_WIND_MPS[0] * state.windSpeed;
     cloudsPass.windMps[1] = DEFAULT_WIND_MPS[1] * state.windSpeed;
     cloudsPass.windTimeOverrideS = state.windTimeS;
@@ -644,14 +571,13 @@ export function startCloudsWorkbench(): void {
   };
 
   const syncView = (jump = true) => {
-    const groundH = syntheticHeightAt(state.spec, 0, 0, 0);
-    const camH = Math.max(groundH + 12, state.heightM);
+    const { ts0, localS, camH } = currentCameraCoords();
     const timeS = timeForDayFraction(state.spec, 0, state.timeFrac);
     view.set(
       {
-        ts0: 0,
-        s: 0,
-        u: 0,
+        ts0,
+        s: localS,
+        u: state.uM,
         h: camH,
         yaw: state.yaw,
         pitch: state.pitch,
@@ -690,17 +616,21 @@ export function startCloudsWorkbench(): void {
     timeVal.textContent = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
     windInput.value = String(Math.round(state.windSpeed * 10));
     windVal.textContent = `${state.windSpeed.toFixed(1)}×`;
+    const climateBadge =
+      state.climate === 'off'
+        ? ''
+        : ` · climate ${state.climate}:${climateState.regime} @ ${formatWrappedPositionLabel(state.sM, state.spec.circumferenceM)}`;
     hudEl.innerHTML =
-      `<strong>${skyPresetById(state.presetId).label}</strong> · ` +
+      `<strong>${cloudsWorkbenchPresetById(state.presetId).label}</strong> · ` +
       `Clouds: <strong>${state.enabled ? 'ON' : 'OFF'}</strong> · ` +
-      `cov ${state.coverage.toFixed(2)} · ` +
-      `${Math.round(state.baseM)}–${Math.round(state.topM)} m`;
+      `cov ${cloudsPass.layer.coverage.toFixed(2)} · ` +
+      `${Math.round(cloudsPass.layer.baseM)}–${Math.round(cloudsPass.layer.topM)} m${climateBadge}`;
     for (const b of presetsEl.querySelectorAll<HTMLButtonElement>('button')) {
       b.dataset.active = b.dataset.id === state.presetId ? '1' : '0';
     }
   };
 
-  for (const p of SKY_PRESETS) {
+  for (const p of CLOUDS_WORKBENCH_PRESETS) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.dataset.id = p.id;
@@ -710,7 +640,7 @@ export function startCloudsWorkbench(): void {
       state.spec = structuredClone(p.spec);
       broadcastRing(state.spec);
       renderer.setRing(state.spec);
-      uploadOverview(buildMatchedOverview(state.spec));
+      uploadOverview(buildCloudsWorkbenchOverview(state.spec));
       syncView(true);
       preloadVisibleTiles();
       applyPassSettings(true);
@@ -852,6 +782,17 @@ export function startCloudsWorkbench(): void {
         errors: errors.slice(),
         hists,
         clouds: { ...cloudsPass.stats },
+        climate: {
+          mode: state.climate,
+          regime: climateState.regime,
+          baseM: cloudsPass.layer.baseM,
+          topM: cloudsPass.layer.topM,
+          coverage: cloudsPass.layer.coverage,
+          density: cloudsPass.layer.density,
+          typeModStrength: cloudsPass.typeModStrength,
+          skyShadeSync: climateState.skyShadeSync,
+          sunVisible: climateState.sunVisible,
+        },
       };
     },
     setSize(w: number, h: number) {
@@ -869,8 +810,9 @@ export function startCloudsWorkbench(): void {
     setScene(opts: CloudsSceneOptions) {
       let ringChanged = false;
       if (opts.preset && opts.preset !== state.presetId) {
-        state.presetId = opts.preset;
-        state.spec = structuredClone(skyPresetById(opts.preset).spec);
+        const next = cloudsWorkbenchPresetById(opts.preset);
+        state.presetId = next.id;
+        state.spec = structuredClone(next.spec);
         ringChanged = true;
       }
       if (opts.quality && opts.quality !== quality) {
@@ -889,6 +831,9 @@ export function startCloudsWorkbench(): void {
       if (opts.topM !== undefined) state.topM = opts.topM;
       if (opts.windSpeed !== undefined) state.windSpeed = opts.windSpeed;
       if (opts.windTimeS !== undefined) state.windTimeS = opts.windTimeS;
+      if (opts.climate !== undefined) state.climate = opts.climate;
+      if (opts.sM !== undefined) state.sM = opts.sM;
+      if (opts.uM !== undefined) state.uM = opts.uM;
       if (opts.enabled !== undefined) state.enabled = opts.enabled;
       if (opts.reproject !== undefined) state.reproject = opts.reproject;
       if (opts.detail !== undefined) state.detail = opts.detail;
@@ -900,7 +845,7 @@ export function startCloudsWorkbench(): void {
       if (ringChanged) {
         broadcastRing(state.spec);
         renderer.setRing(state.spec);
-        uploadOverview(buildMatchedOverview(state.spec));
+        uploadOverview(buildCloudsWorkbenchOverview(state.spec));
       }
       syncView(true);
       preloadVisibleTiles();

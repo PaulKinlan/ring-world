@@ -5,5 +5,5 @@
 - Source: tools/models/generate/glacier-ice-observatory.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: glacier-ice-observatory.643ba10a.glb
+- File: glacier-ice-observatory.b96e6cc3.glb
 - Command: pnpm models import tools/models/generate/glacier-ice-observatory.ts --id station/glacier-ice-observatory --kind station --licence Arcward procedural --export buildGlacierIceObservatoryModel

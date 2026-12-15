@@ -8,6 +8,7 @@ import {
   type WorldScreenSupportInfo,
   type WorldScreenTransferFrame,
 } from '@arcward/ui';
+import { getHud2dDrawContext } from './bitmap-bridge.ts';
 import type { GlassHudAccessibilityPrefs, TrackedHudPanel } from './panel-tracker.ts';
 import type {
   GlassHudBridgePanelDesc,
@@ -105,11 +106,26 @@ export function createWorkerHostCanvas(
     host.width = 512;
     host.height = 384;
     host.setAttribute('content', 'drawable');
+    host.setAttribute('layoutsubtree', '');
     host.setAttribute('data-aw-glass-hud-host', 'true');
     host.setAttribute('aria-hidden', 'true');
     host.tabIndex = -1;
-    host.style.cssText = 'position:fixed;left:0;top:0;opacity:0;pointer-events:none';
-    if (!probeWorldScreenSupport(host).supported) return null;
+    host.style.cssText =
+      'position:fixed;left:0;top:0;width:512px;height:384px;opacity:0;pointer-events:none';
+    const support = probeWorldScreenSupport(host);
+    if (!support.supported || !support.workerCapable) return null;
+
+    if (support.route === '2d-bitmap-bridge') {
+      if (!getHud2dDrawContext(host)) return null;
+      (doc.body ?? doc.documentElement)?.appendChild(host);
+      return {
+        canvas: host,
+        dispose() {
+          host.remove();
+        },
+      };
+    }
+
     if (typeof host.transferControlToOffscreen !== 'function') return null;
     (doc.body ?? doc.documentElement)?.appendChild(host);
     const offscreen = host.transferControlToOffscreen();
@@ -423,6 +439,37 @@ export function toUnsupportedSupportInfo(reason: string): WorldScreenSupportInfo
   };
 }
 
+export function createIdleNoDocState() {
+  const prefs: GlassHudAccessibilityPrefs = {
+    reducedMotion: false,
+    highContrast: false,
+    forcedColors: false,
+  };
+  const snapshot = {
+    panels: [] as readonly TrackedHudPanel[],
+    cleanView: false,
+    prefs,
+    viewportCssWidth: 0,
+    viewportCssHeight: 0,
+    dpr: 1,
+    changed: false,
+  };
+  const state = {
+    mode: 'dom-fallback' as const,
+    fallbackReason: 'no-canvas' as const,
+    compositingActive: false,
+    support: toUnsupportedSupportInfo('no-canvas'),
+    trackedPanelCount: 0,
+    uploadedPanelCount: 0,
+    cleanView: false,
+    prefs,
+    paintRequests: 0,
+    paintEvents: 0,
+    uploadsCompleted: 0,
+  };
+  return { state, snapshot };
+}
+
 export function resolveSurfaceSupport(params: {
   readonly doc: Document;
   readonly canvas?: HTMLCanvasElement | null;
@@ -455,14 +502,25 @@ export function resolveSurfaceSupport(params: {
           params.doc.querySelector?.('canvas') ??
           null) as HTMLCanvasElement | null);
   const baseProbe = probeWorldScreenSupport(baseCanvas);
-  if (baseProbe.supported) {
+  const baseUsable =
+    baseProbe.supported &&
+    (baseProbe.route !== '2d-bitmap-bridge' || getHud2dDrawContext(baseCanvas) !== null);
+  if (baseUsable) {
     return { surfaceCanvas: baseCanvas, support: baseProbe, workerHost: null };
   }
   const workerHost = createWorkerHostCanvas(params.doc, params.renderPort);
-  const resolved = workerHost?.canvas ?? baseCanvas;
+  if (workerHost) {
+    return {
+      surfaceCanvas: workerHost.canvas,
+      support: probeWorldScreenSupport(workerHost.canvas),
+      workerHost,
+    };
+  }
   return {
-    surfaceCanvas: resolved,
-    support: probeWorldScreenSupport(resolved),
-    workerHost,
+    surfaceCanvas: baseCanvas,
+    support: baseProbe.supported
+      ? toUnsupportedSupportInfo('missing-texture-upload-api')
+      : baseProbe,
+    workerHost: null,
   };
 }

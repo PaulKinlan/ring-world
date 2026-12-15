@@ -6,7 +6,7 @@ import { INPUT_BUTTONS } from '@arcward/core';
 import { invokeAtlasSurveyHook } from '../atlas/survey-hook.ts';
 import { discretePressCount } from '../core/input.ts';
 import type { System } from '../core/types.ts';
-import { getActiveDigVolume } from '../digging/state.ts';
+import { getActiveDigVolume } from '../digging/runtime-core.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
 import {

@@ -837,4 +837,25 @@ describe('audio/craft — createCraftAudioController lazy user-gesture & teardow
     expect(disconnectOut).toHaveBeenCalledTimes(1);
     midCloseCtrl.dispose();
   });
+
+  it('never closes a lazily borrowed AudioContext when ownsContext is false (#6669)', () => {
+    const close = vi.fn(async () => {});
+    const resume = vi.fn(async () => {});
+    const sharedCtx = {
+      state: 'suspended',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      resume,
+      close,
+    } as unknown as AudioContext;
+    const ctrl = createCraftAudioController(null, {
+      createContext: () => sharedCtx,
+      ownsContext: false,
+    });
+    ctrl.unlock();
+    expect(resume).toHaveBeenCalledTimes(1);
+    ctrl.dispose();
+    expect(close).not.toHaveBeenCalled();
+  });
 });

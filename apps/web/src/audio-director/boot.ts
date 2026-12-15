@@ -16,6 +16,7 @@ import {
   type CoralLagoonHandle,
   type CylinderResonanceHandle,
   createAmbientMusicController,
+  DEFAULT_CATEGORY_GAINS,
   type DesertCanyonHandle,
   type ExcavationBedHandle,
   getSharedAudioDirector,
@@ -25,6 +26,7 @@ import {
   type MusicCaptionEvent,
   type ObsidianSteppeHandle,
   type RedwoodCanopyHandle,
+  type SalarSaltflatsHandle,
   type ShelterHearthHandle,
   type ShelterMaterialKind,
   type SoaringWindHandle,
@@ -41,6 +43,7 @@ import {
   type StartHabitatAcousticsOptions,
   type StartObsidianSteppeOptions,
   type StartRedwoodCanopyOptions,
+  type StartSalarSaltflatsOptions,
   type StartShelterHearthOptions,
   type StartSoaringWindOptions,
   type StartStormFrontAudioOptions,
@@ -107,6 +110,7 @@ import { createHabitatEngine } from './runtime/habitat.ts';
 import { createMaglevEngine } from './runtime/maglev.ts';
 import { createObsidianSteppeEngine } from './runtime/obsidian-steppe.ts';
 import { createRedwoodCanopyEngine } from './runtime/redwood-canopy.ts';
+import { createSalarSaltflatsEngine } from './runtime/salar-saltflats.ts';
 import { createShelterEngine } from './runtime/shelter.ts';
 import { createSoaringWindEngine } from './runtime/soaring-wind.ts';
 import { createStormEngine } from './runtime/storm.ts';
@@ -395,6 +399,14 @@ export interface AttachAudioDirectorOptions {
         options: StartCoralLagoonOptions,
       ) => CoralLagoonHandle)
     | null;
+  /** Optional injected `startSalarSaltflats` factory (defaults to `@arcward/audio` `startSalarSaltflats`). */
+  readonly startSalarSaltflats?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartSalarSaltflatsOptions,
+      ) => SalarSaltflatsHandle)
+    | null;
   /** Optional overrides for lazy per-engine dynamic module loaders (useful in deterministic tests). */
   readonly engineLoaders?: Partial<AudioDirectorEngineLoaders>;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
@@ -416,15 +428,15 @@ function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): 
 
 function syncA11yToDirector(director: AudioDirector, prefs: AudioA11yPreferences): void {
   director.setMono(prefs.monoAudio);
-  director.setCategoryGain('ambience', prefs.ambienceGain);
-  director.setCategoryGain('soundscape', prefs.ambienceGain);
-  director.setCategoryGain('weather', prefs.ambienceGain);
-  director.setCategoryGain('stings', prefs.effectsGain);
-  director.setCategoryGain('fauna', prefs.effectsGain);
-  director.setCategoryGain('craft', prefs.effectsGain);
-  director.setCategoryGain('footsteps', prefs.effectsGain);
-  director.setCategoryGain('echoStones', prefs.effectsGain);
-  director.setCategoryGain('ui', prefs.uiGain);
+  director.setCategoryGain('ambience', prefs.ambienceGain * DEFAULT_CATEGORY_GAINS.ambience);
+  director.setCategoryGain('soundscape', prefs.ambienceGain * DEFAULT_CATEGORY_GAINS.soundscape);
+  director.setCategoryGain('weather', prefs.ambienceGain * DEFAULT_CATEGORY_GAINS.weather);
+  director.setCategoryGain('stings', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.stings);
+  director.setCategoryGain('fauna', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.fauna);
+  director.setCategoryGain('craft', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.craft);
+  director.setCategoryGain('footsteps', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.footsteps);
+  director.setCategoryGain('echoStones', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.echoStones);
+  director.setCategoryGain('ui', prefs.uiGain * DEFAULT_CATEGORY_GAINS.ui);
 }
 
 /**
@@ -558,6 +570,8 @@ export function attachAudioDirector(
     lastObsidianShardMs: Number.NEGATIVE_INFINITY,
     prevLagoonPresence: 0,
     lastCoralShrimpMs: Number.NEGATIVE_INFINITY,
+    prevSalarPresence: 0,
+    lastSalarCrackleMs: Number.NEGATIVE_INFINITY,
     listenerVelS: 0,
     listenerVelU: 0,
     listenerVelH: 0,
@@ -728,6 +742,7 @@ export function attachAudioDirector(
     redwoodCanopy: createRedwoodCanopyEngine(engineContext),
     obsidianSteppe: createObsidianSteppeEngine(engineContext),
     coralLagoon: createCoralLagoonEngine(engineContext),
+    salarSaltflats: createSalarSaltflatsEngine(engineContext),
   } satisfies Record<keyof AudioDirectorEngineLoaders, unknown>;
   const allEngines = Object.values(engines);
 
@@ -799,6 +814,7 @@ export function attachAudioDirector(
       redwoodCanopy: engines.redwoodCanopy.status(),
       obsidianSteppe: engines.obsidianSteppe.status(),
       coralLagoon: engines.coralLagoon.status(),
+      salarSaltflats: engines.salarSaltflats.status(),
     };
   };
 
@@ -912,6 +928,29 @@ export function attachAudioDirector(
           }
         }
       }
+      if (
+        (kind === 'arch-rise' || kind === 'overlook' || kind === 'dawn') &&
+        engines.salarSaltflats.handle &&
+        !director.getMixState().muted
+      ) {
+        const curSalar = engines.salarSaltflats.sample();
+        if (
+          !curSalar.wrecked &&
+          !curSalar.inOptionBWindow &&
+          curSalar.airDensity > 0 &&
+          curSalar.salarPresence >= 0.25
+        ) {
+          try {
+            engines.salarSaltflats.handle.triggerBrineChime(
+              inputs.reducedMotion ? 0.45 : 0.74,
+              0,
+              1,
+            );
+          } catch {
+            // Isolate brine-chime port errors.
+          }
+        }
+      }
       emitStatus();
     }
     return fired;
@@ -977,6 +1016,7 @@ export function attachAudioDirector(
         },
         () => {
           engines.coralLagoon.ensureStarted();
+          engines.salarSaltflats.ensureStarted();
           syncMusicMix();
           emitStatus();
         },
@@ -1014,6 +1054,7 @@ export function attachAudioDirector(
     engines.redwoodCanopy.sync();
     engines.obsidianSteppe.sync();
     engines.coralLagoon.sync();
+    engines.salarSaltflats.sync();
   };
 
   function applyMutedState(muted: boolean, broadcast: boolean): void {
@@ -1173,6 +1214,7 @@ export function attachAudioDirector(
       engines.redwoodCanopy.sync();
       engines.obsidianSteppe.sync();
       engines.coralLagoon.sync();
+      engines.salarSaltflats.sync();
     }
   };
 
@@ -1288,6 +1330,7 @@ export function attachAudioDirector(
     engines.redwoodCanopy.sync();
     engines.obsidianSteppe.sync();
     engines.coralLagoon.sync();
+    engines.salarSaltflats.sync();
     if (
       !prevFlooded &&
       inputs.caveFlooded &&
@@ -1325,6 +1368,7 @@ export function attachAudioDirector(
         engines.redwoodCanopy.sync();
         engines.obsidianSteppe.sync();
         engines.coralLagoon.sync();
+        engines.salarSaltflats.sync();
         emitStatus();
       }
       return;
@@ -1358,6 +1402,7 @@ export function attachAudioDirector(
     engines.redwoodCanopy.sync();
     engines.obsidianSteppe.sync();
     engines.coralLagoon.sync();
+    engines.salarSaltflats.sync();
     if (
       !prevFlooded &&
       inputs.caveFlooded &&
@@ -1869,6 +1914,7 @@ export function attachAudioDirector(
         engines.redwoodCanopy.sync();
         engines.obsidianSteppe.sync();
         engines.coralLagoon.sync();
+        engines.salarSaltflats.sync();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -1884,6 +1930,7 @@ export function attachAudioDirector(
         engines.redwoodCanopy.sync();
         engines.obsidianSteppe.sync();
         engines.coralLagoon.sync();
+        engines.salarSaltflats.sync();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         engines.water.sync();
         engines.cylinder.sync();
@@ -1896,6 +1943,7 @@ export function attachAudioDirector(
         engines.redwoodCanopy.sync();
         engines.obsidianSteppe.sync();
         engines.coralLagoon.sync();
+        engines.salarSaltflats.sync();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -2158,6 +2206,9 @@ export function attachAudioDirector(
     inputs.prevLagoonPresence = 0;
     inputs.lastCoralShrimpMs = Number.NEGATIVE_INFINITY;
     engines.coralLagoon.reset();
+    inputs.prevSalarPresence = 0;
+    inputs.lastSalarCrackleMs = Number.NEGATIVE_INFINITY;
+    engines.salarSaltflats.reset();
     if (inputs.unlocked) {
       engines.water.ensureStarted();
       engines.cylinder.ensureStarted();
@@ -2169,6 +2220,7 @@ export function attachAudioDirector(
       engines.redwoodCanopy.ensureStarted();
       engines.obsidianSteppe.ensureStarted();
       engines.coralLagoon.ensureStarted();
+      engines.salarSaltflats.ensureStarted();
       engines.beacons.ensureStarted();
     }
     emitStatus();
@@ -2254,6 +2306,7 @@ export function attachAudioDirector(
     engines.redwoodCanopy.sync();
     engines.obsidianSteppe.sync();
     engines.coralLagoon.sync();
+    engines.salarSaltflats.sync();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -2370,6 +2423,9 @@ export function attachAudioDirector(
     },
     get coralLagoon(): CoralLagoonHandle | null {
       return inputs.disposed ? null : engines.coralLagoon.handle;
+    },
+    get salarSaltflats(): SalarSaltflatsHandle | null {
+      return inputs.disposed ? null : engines.salarSaltflats.handle;
     },
     get muted(): boolean {
       return director.getMixState().muted;

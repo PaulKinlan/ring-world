@@ -555,12 +555,13 @@
     (local.set $by (f32.sub (local.get $y2) (local.get $y0)))
     (local.set $bz (f32.sub (local.get $z2) (local.get $z0)))
 
+    ;; The mirrored view projects outward A × B clockwise.
     (local.set $dot
       (f32.add
-        (f32.mul (f32.sub (f32.mul (local.get $by) (local.get $az)) (f32.mul (local.get $bz) (local.get $ay))) (local.get $nx))
+        (f32.mul (f32.sub (f32.mul (local.get $ay) (local.get $bz)) (f32.mul (local.get $az) (local.get $by))) (local.get $nx))
         (f32.add
-          (f32.mul (f32.sub (f32.mul (local.get $bz) (local.get $ax)) (f32.mul (local.get $bx) (local.get $az))) (local.get $ny))
-          (f32.mul (f32.sub (f32.mul (local.get $bx) (local.get $ay)) (f32.mul (local.get $by) (local.get $ax))) (local.get $nz))
+          (f32.mul (f32.sub (f32.mul (local.get $az) (local.get $bx)) (f32.mul (local.get $ax) (local.get $bz))) (local.get $ny))
+          (f32.mul (f32.sub (f32.mul (local.get $ax) (local.get $by)) (f32.mul (local.get $ay) (local.get $bx))) (local.get $nz))
         )
       )
     )
@@ -593,7 +594,7 @@
     (i32.store (i32.const 164) (i32.add (local.get $ic) (i32.const 6)))
   )
 
-  ;; Side quad (pA, pB, tB, tA) with exact outward normal cross(tA - pA, pB - pA).
+  ;; Side quad (pA, pB, tB, tA) with exact outward normal cross(pB - pA, tA - pA).
   (func $push_side
     (param $ax f32) (param $ay f32) (param $az f32)
     (param $bx f32) (param $by f32) (param $bz f32)
@@ -602,12 +603,12 @@
     (param $accent f32) (param $rough f32)
     (local $ux f32) (local $uy f32) (local $uz f32)
     (local $vx f32) (local $vy f32) (local $vz f32)
-    (local.set $ux (f32.sub (local.get $tax) (local.get $ax)))
-    (local.set $uy (f32.sub (local.get $tay) (local.get $ay)))
-    (local.set $uz (f32.sub (local.get $taz) (local.get $az)))
-    (local.set $vx (f32.sub (local.get $bx) (local.get $ax)))
-    (local.set $vy (f32.sub (local.get $by) (local.get $ay)))
-    (local.set $vz (f32.sub (local.get $bz) (local.get $az)))
+    (local.set $ux (f32.sub (local.get $bx) (local.get $ax)))
+    (local.set $uy (f32.sub (local.get $by) (local.get $ay)))
+    (local.set $uz (f32.sub (local.get $bz) (local.get $az)))
+    (local.set $vx (f32.sub (local.get $tax) (local.get $ax)))
+    (local.set $vy (f32.sub (local.get $tay) (local.get $ay)))
+    (local.set $vz (f32.sub (local.get $taz) (local.get $az)))
     (call $push_quad
       (local.get $ax) (local.get $ay) (local.get $az)
       (local.get $bx) (local.get $by) (local.get $bz)

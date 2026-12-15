@@ -51,7 +51,7 @@ import {
   copyCraftTelemetry,
   defaultCraftTelemetry,
   type MutableCraftTelemetry,
-} from '../craft/pass.ts';
+} from '../craft/telemetry.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { deltaAlong } from '../frame/view.ts';
@@ -521,6 +521,7 @@ export class TerrainPass implements RenderPass {
 
   #device: GPUDevice | null = null;
   readonly #rimEdge = new RimEdgeRenderer();
+  #rimEdgeInitStarted = false;
   #initToken = 0;
   #useShaderF16 = false;
   #shaderModule: GPUShaderModule | null = null;
@@ -548,6 +549,9 @@ export class TerrainPass implements RenderPass {
   readonly #specPrepassPending = new Set<number>();
   readonly #specPrepassFar = new Map<number, GPURenderPipeline>();
   readonly #specPrepassFarPending = new Set<number>();
+  readonly #lazyBasePending = new Set<string>();
+  #prepassRequested = false;
+  #prepassSkippedSeq = -1;
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #destroyWaiter: Promise<void> | null = null;
   #resolveDestroyWaiter: (() => void) | null = null;
@@ -846,6 +850,7 @@ export class TerrainPass implements RenderPass {
     if (this.#surfacesEnabled === enabled) return;
     this.#surfacesEnabled = enabled;
     this.#clipmap?.invalidateAll();
+    if (enabled && this.#pipeline) this.#ensureSurfaceBaselines(this.#prepassRequested);
     const surfaces = this.#surfaces;
     if (!surfaces) return;
     surfaces.setEnabled(enabled);
@@ -1193,109 +1198,23 @@ export class TerrainPass implements RenderPass {
         const preFarVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFar' };
         const preLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassLean' };
         const preFarLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFarLean' };
-        const pipes = await Promise.all([
-          device.createRenderPipelineAsync({
-            label: 'terrain',
-            layout: pipelineLayout,
-            vertex: vState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fsM1',
-              targets: TERRAIN_COLOR_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_GREATER,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.equal',
-            layout: pipelineLayout,
-            vertex: vState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fsM1',
-              targets: TERRAIN_COLOR_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_EQUAL,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.surfaces',
-            layout: pipelineLayout,
-            vertex: vState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fs',
-              targets: TERRAIN_COLOR_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_GREATER,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.surfaces.equal',
-            layout: pipelineLayout,
-            vertex: vState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fs',
-              targets: TERRAIN_COLOR_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_EQUAL,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.surfaces.far',
-            layout: pipelineLayout,
-            vertex: vState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fsSurfacesFar',
-              targets: TERRAIN_COLOR_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_GREATER,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.surfaces.far.equal',
-            layout: pipelineLayout,
-            vertex: vState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fsSurfacesFar',
-              targets: TERRAIN_COLOR_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_EQUAL,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.prepass',
-            layout: pipelineLayout,
-            vertex: preVState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fsPrepass',
-              targets: TERRAIN_PREPASS_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_GREATER,
-          }),
-          device.createRenderPipelineAsync({
-            label: 'terrain.prepass.far',
-            layout: pipelineLayout,
-            vertex: preFarVState,
-            fragment: {
-              module: mod,
-              entryPoint: 'fsPrepassFar',
-              targets: TERRAIN_PREPASS_TARGETS,
-            },
-            primitive: primitiveState,
-            depthStencil: TERRAIN_DEPTH_GREATER,
-          }),
-        ]);
-        return { mod, vState, preVState, preFarVState, preLeanVState, preFarLeanVState, pipes };
+        // Compile only `fsM1` eagerly during Stage-1 init (#6555); `surfaces`, `.equal`, and
+        // `prepass*` baseline pipelines compile lazily once Stage-2 `surfaces`/`prepass` arrive.
+        const pipeline = await device.createRenderPipelineAsync({
+          label: 'terrain',
+          layout: pipelineLayout,
+          vertex: vState,
+          fragment: {
+            module: mod,
+            entryPoint: 'fsM1',
+            targets: TERRAIN_COLOR_TARGETS,
+          },
+          primitive: primitiveState,
+          depthStencil: TERRAIN_DEPTH_GREATER,
+        });
+        return { mod, vState, preVState, preFarVState, preLeanVState, preFarLeanVState, pipeline };
       };
 
-      const rimInitPromise = this.#rimEdge.init(device);
-      rimInitPromise.catch(() => {});
       const requestedF16 = Boolean(device.features?.has('shader-f16'));
       let useF16 = requestedF16;
       let compiled: Awaited<ReturnType<typeof compileTerrainPipelines>>;
@@ -1309,7 +1228,6 @@ export class TerrainPass implements RenderPass {
       } else {
         compiled = await compileTerrainPipelines(false);
       }
-      await rimInitPromise;
       if (token !== this.#initToken) return;
       const {
         mod: module,
@@ -1318,16 +1236,7 @@ export class TerrainPass implements RenderPass {
         preFarVState: prepassFarVertexState,
         preLeanVState: prepassLeanVertexState,
         preFarLeanVState: prepassFarLeanVertexState,
-        pipes: [
-          pipeline,
-          pipelineEqual,
-          pipelineSurfaces,
-          pipelineSurfacesEqual,
-          pipelineSurfacesFar,
-          pipelineSurfacesFarEqual,
-          prepassPipeline,
-          prepassFarPipeline,
-        ],
+        pipeline,
       } = compiled;
       this.#useShaderF16 = useF16;
       this.#shaderModule = module;
@@ -1338,13 +1247,17 @@ export class TerrainPass implements RenderPass {
       this.#prepassLeanVertexState = prepassLeanVertexState;
       this.#prepassFarLeanVertexState = prepassFarLeanVertexState;
       this.#pipeline = pipeline;
-      this.#pipelineEqual = pipelineEqual;
-      this.#pipelineSurfaces = pipelineSurfaces;
-      this.#pipelineSurfacesEqual = pipelineSurfacesEqual;
-      this.#pipelineSurfacesFar = pipelineSurfacesFar;
-      this.#pipelineSurfacesFarEqual = pipelineSurfacesFarEqual;
-      this.#prepassPipeline = prepassPipeline;
-      this.#prepassFarPipeline = prepassFarPipeline;
+      this.#pipelineEqual = null;
+      this.#pipelineSurfaces = null;
+      this.#pipelineSurfacesEqual = null;
+      this.#pipelineSurfacesFar = null;
+      this.#pipelineSurfacesFarEqual = null;
+      this.#prepassPipeline = null;
+      this.#prepassFarPipeline = null;
+      this.#lazyBasePending.clear();
+      this.#prepassRequested = false;
+      this.#prepassSkippedSeq = -1;
+      this.#rimEdgeInitStarted = false;
       this.#specM1.clear();
       this.#specM1Pending.clear();
       this.#specSurf.clear();
@@ -1356,6 +1269,7 @@ export class TerrainPass implements RenderPass {
       this.#specPrepassFar.clear();
       this.#specPrepassFarPending.clear();
       this.#pendingSpecPromises.clear();
+      if (this.#surfacesEnabled) this.#ensureSurfaceBaselines(false);
       if (this.#materialClipmapEnabled) await this.#initClipmap(token);
     } catch (err) {
       if (token === this.#initToken) this.destroy();
@@ -1385,7 +1299,6 @@ export class TerrainPass implements RenderPass {
 
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     const device = this.#device;
-    const prepassPipeline = this.#prepassPipeline;
     const cache = this.#cache;
     const instanceBuffer = this.#instanceBuffer;
     const vertexBuffer = this.#vertexBuffer;
@@ -1398,7 +1311,6 @@ export class TerrainPass implements RenderPass {
       !ctx?.origin ||
       !ctx?.frameUniforms ||
       !device ||
-      !prepassPipeline ||
       !cache ||
       !instanceBuffer ||
       !vertexBuffer ||
@@ -1406,9 +1318,18 @@ export class TerrainPass implements RenderPass {
     ) {
       return;
     }
+    const seq = (ctx as HifiFrameContext).frameSeq;
+    const prepassPipeline = this.#prepassPipeline;
+    if (!prepassPipeline) {
+      if (this.#pipeline) {
+        this.#ensurePrepassBaselines(this.#surfacesEnabled);
+        this.#prepassSkippedSeq = seq !== undefined ? seq : -2;
+      }
+      return;
+    }
+    this.#prepassSkippedSeq = -1;
     const t0 = performance.now();
     const hasDraws = this.#prepareDraws(ctx, device, cache, instanceBuffer, t0);
-    const seq = (ctx as HifiFrameContext).frameSeq;
     this.#preparedFrameSeq = seq !== undefined ? seq : -2;
     if (hasDraws) {
       const hasDigCutout = this.#digCutoutActiveCount > 0;
@@ -1566,6 +1487,10 @@ export class TerrainPass implements RenderPass {
       (seq !== undefined && this.#preparedFrameSeq === seq) ||
       (seq === undefined && this.#preparedFrameSeq === -2);
     this.#preparedFrameSeq = -1;
+    const prepassSkipped =
+      (seq !== undefined && this.#prepassSkippedSeq === seq) ||
+      (seq === undefined && this.#prepassSkippedSeq === -2);
+    this.#prepassSkippedSeq = -1;
 
     const t0 = performance.now();
     const hasDraws = reusedPrepass
@@ -1576,7 +1501,13 @@ export class TerrainPass implements RenderPass {
       return;
     }
 
-    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    if (hifiCtx.prepassRan && !this.#pipelineEqual) {
+      this.#ensurePrepassBaselines(this.#surfacesEnabled);
+    }
+    if (this.#surfacesEnabled) {
+      this.#ensureSurfaceBaselines(this.#prepassRequested || !!hifiCtx.prepassRan);
+    }
+    const useEqual = !!hifiCtx.prepassRan && !prepassSkipped && this.#pipelineEqual !== null;
     const depthState = useEqual ? TERRAIN_DEPTH_EQUAL : TERRAIN_DEPTH_GREATER;
     const hasAo = (this.#ambient?.gtaoStrength ?? 0) > 0;
     const hasDetail = this.#detailEnabled;
@@ -2322,6 +2253,7 @@ export class TerrainPass implements RenderPass {
     cam.h = v.h;
 
     this.#uploadDigCutouts(ctx, device, cam, C);
+    this.#ensureRimEdge(device, ctx.ring.widthM, cam.u);
     this.#rimEdge.prepare(ctx);
 
     // Estimate ground elevation directly under the camera from the finest resident tile
@@ -2717,6 +2649,7 @@ export class TerrainPass implements RenderPass {
     this.#clipmap?.destroy();
     this.#clipmap = null;
     this.#rimEdge.destroy();
+    this.#rimEdgeInitStarted = false;
     this.#cache?.destroy();
     this.#preloadedTiles.clear();
     this.#smoothedRefH = null;
@@ -2775,6 +2708,9 @@ export class TerrainPass implements RenderPass {
     this.#specPrepassPending.clear();
     this.#specPrepassFar.clear();
     this.#specPrepassFarPending.clear();
+    this.#lazyBasePending.clear();
+    this.#prepassRequested = false;
+    this.#prepassSkippedSeq = -1;
     this.#pendingSpecPromises.clear();
     this.#resolveDestroyWaiter?.();
     this.#resolveDestroyWaiter = null;
@@ -2802,6 +2738,156 @@ export class TerrainPass implements RenderPass {
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
+  }
+
+  #ensureRimEdge(device: GPUDevice, widthM: number, camU: number): void {
+    if (this.#rimEdgeInitStarted || !this.#rimEdge.isVisibleAt(widthM, camU)) return;
+    this.#rimEdgeInitStarted = true;
+    // RimEdgeRenderer self-fences via its own #initToken; TerrainPass.destroy() invalidates it.
+    const p: Promise<void> = this.#rimEdge.init(device).then(
+      () => {
+        this.#pendingSpecPromises.delete(p);
+      },
+      () => {
+        this.#pendingSpecPromises.delete(p);
+      },
+    );
+    this.#pendingSpecPromises.add(p);
+  }
+
+  #ensureBasePipeline(
+    label: string,
+    vertex: GPUVertexState | null,
+    entryPoint: string,
+    targets: GPUColorTargetState[],
+    depthStencil: GPUDepthStencilState,
+    assign: (pipe: GPURenderPipeline) => void,
+  ): void {
+    if (this.#lazyBasePending.has(label)) return;
+    const device = this.#device;
+    const module = this.#shaderModule;
+    const layout = this.#pipelineLayout;
+    if (!device || !module || !layout || !vertex) return;
+    if (typeof device.createRenderPipelineAsync !== 'function') return;
+    this.#lazyBasePending.add(label);
+    const token = this.#initToken;
+    const p: Promise<void> = device
+      .createRenderPipelineAsync({
+        label,
+        layout,
+        vertex,
+        fragment: { module, entryPoint, targets },
+        primitive: TERRAIN_PRIMITIVE_STATE,
+        depthStencil,
+      })
+      .then(
+        (compiled) => {
+          this.#pendingSpecPromises.delete(p);
+          if (token === this.#initToken) {
+            this.#lazyBasePending.delete(label);
+            assign(compiled);
+          }
+        },
+        () => {
+          this.#pendingSpecPromises.delete(p);
+          // Keep label marked attempted (matching #resolveSpecializedPipeline) so a rejected
+          // variant never retries compilation every frame.
+        },
+      );
+    this.#pendingSpecPromises.add(p);
+  }
+
+  #ensureSurfaceBaselines(includeEqual: boolean): void {
+    if (!this.#pipelineSurfaces) {
+      this.#ensureBasePipeline(
+        'terrain.surfaces',
+        this.#vertexState,
+        'fs',
+        TERRAIN_COLOR_TARGETS,
+        TERRAIN_DEPTH_GREATER,
+        (p) => {
+          this.#pipelineSurfaces = p;
+        },
+      );
+    }
+    if (!this.#pipelineSurfacesFar) {
+      this.#ensureBasePipeline(
+        'terrain.surfaces.far',
+        this.#vertexState,
+        'fsSurfacesFar',
+        TERRAIN_COLOR_TARGETS,
+        TERRAIN_DEPTH_GREATER,
+        (p) => {
+          this.#pipelineSurfacesFar = p;
+        },
+      );
+    }
+    if (!includeEqual) return;
+    if (!this.#pipelineSurfacesEqual) {
+      this.#ensureBasePipeline(
+        'terrain.surfaces.equal',
+        this.#vertexState,
+        'fs',
+        TERRAIN_COLOR_TARGETS,
+        TERRAIN_DEPTH_EQUAL,
+        (p) => {
+          this.#pipelineSurfacesEqual = p;
+        },
+      );
+    }
+    if (!this.#pipelineSurfacesFarEqual) {
+      this.#ensureBasePipeline(
+        'terrain.surfaces.far.equal',
+        this.#vertexState,
+        'fsSurfacesFar',
+        TERRAIN_COLOR_TARGETS,
+        TERRAIN_DEPTH_EQUAL,
+        (p) => {
+          this.#pipelineSurfacesFarEqual = p;
+        },
+      );
+    }
+  }
+
+  #ensurePrepassBaselines(includeSurfaces: boolean): void {
+    this.#prepassRequested = true;
+    if (!this.#prepassPipeline) {
+      this.#ensureBasePipeline(
+        'terrain.prepass',
+        this.#prepassVertexState,
+        'fsPrepass',
+        TERRAIN_PREPASS_TARGETS,
+        TERRAIN_DEPTH_GREATER,
+        (p) => {
+          this.#prepassPipeline = p;
+        },
+      );
+    }
+    if (!this.#prepassFarPipeline) {
+      this.#ensureBasePipeline(
+        'terrain.prepass.far',
+        this.#prepassFarVertexState,
+        'fsPrepassFar',
+        TERRAIN_PREPASS_TARGETS,
+        TERRAIN_DEPTH_GREATER,
+        (p) => {
+          this.#prepassFarPipeline = p;
+        },
+      );
+    }
+    if (!this.#pipelineEqual) {
+      this.#ensureBasePipeline(
+        'terrain.equal',
+        this.#vertexState,
+        'fsM1',
+        TERRAIN_COLOR_TARGETS,
+        TERRAIN_DEPTH_EQUAL,
+        (p) => {
+          this.#pipelineEqual = p;
+        },
+      );
+    }
+    if (includeSurfaces) this.#ensureSurfaceBaselines(true);
   }
 
   #resolveSpecializedPipeline(

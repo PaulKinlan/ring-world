@@ -1,4 +1,4 @@
-import { deltaPosS } from '@arcward/core';
+import { deltaPosS, SIM_TICK_HZ } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
@@ -36,10 +36,12 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     const msg = document.createElement('div');
     document.body.append(canvas, msg);
 
-    // Boot bare `/` on `amber-hollow` (hilly bishop ring that previously stalled on 8/8 headings),
-    // opting out `expedition-journal` so live walking does not write `walkDistanceM` into shared
-    // Chromium origin `localStorage` while sibling `chromium-isolated` suites run (#4818).
-    const loc = new URL('http://localhost/r/amber-hollow?flags=no-expedition-journal');
+    // Walk the original amber-hollow hills (#4785). Opt out of arrival-mutating flags
+    // (sector search #6274, first-light arrival framing #6641) so walk physics is tested
+    // deterministically, and avoid writing walkDistanceM to shared storage (#4818).
+    const loc = new URL(
+      'http://localhost/r/amber-hollow?flags=no-app-sector-link-landing,no-expedition-journal,no-first-light',
+    );
     active = startSkeleton({
       canvas,
       message: msg,
@@ -49,36 +51,36 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     });
     await active.app.started;
     await active.applied;
+    await active.app.ringReady;
 
     // The first live view can take a while when the full check runs other skeleton boots next to
     // this one (#5131); fail with a clear message instead of a bare `spec missing`.
     const deadline = Date.now() + 30_000;
-    while (!active.app.readLiveView() && Date.now() < deadline) {
+    const readView = active.app.readLiveView;
+    let first = readView();
+    while (!first && Date.now() < deadline) {
       await waitMs(25);
+      first = readView();
     }
-    expect(active.app.readLiveView(), 'first live sim view within 30 s').toBeTruthy();
+    if (!first) throw new Error('no live sim view within 30 s');
     const spec = active.app.spec;
     expect(spec).not.toBeNull();
     if (!spec) throw new Error('spec missing');
 
-    const readView = active.app.readCurrentView;
-    expect(readView).toBeDefined();
-    if (!readView) throw new Error('readCurrentView missing');
+    expect(active.app.readCurrentView?.()?.mode).toBe('walk');
 
-    const v0 = readView();
-    expect(v0).not.toBeNull();
-    if (!v0) throw new Error('view missing');
-    expect(v0.mode).toBe('walk');
-
-    type ViewSnapshot = typeof v0;
+    // Use the same live sample for both position and time (#6274). A fresh
+    // readCurrentView at a boundary can fall back to a half-second-old view
+    // message if the worker is writing. readLiveView instead misses that poll.
+    type ViewSnapshot = NonNullable<ReturnType<typeof readView>>;
+    const distanceM = (from: ViewSnapshot, to: ViewSnapshot) =>
+      Math.hypot(deltaPosS(from.pos, to.pos, spec.circumferenceM), to.pos.u - from.pos.u);
     const waitSimDelta = async (
+      start: ViewSnapshot,
       minDeltaS: number,
       onPoll?: (view: ViewSnapshot, elapsedSimS: number) => void,
       maxWallMs = 15_000,
     ): Promise<ViewSnapshot> => {
-      const start = readView();
-      expect(start).not.toBeNull();
-      if (!start) throw new Error('view missing');
       const deadline = Date.now() + maxWallMs;
       let latest = start;
       while (Date.now() < deadline) {
@@ -86,80 +88,72 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
         const cur = readView();
         if (cur) {
           latest = cur;
-          const elapsedSimS = cur.timeS - start.timeS;
+          const elapsedSimS = (cur.tick - start.tick) / SIM_TICK_HZ;
           onPoll?.(cur, elapsedSimS);
           if (elapsedSimS >= minDeltaS) return cur;
         }
       }
       throw new Error(
-        `sim time stalled: wanted +${minDeltaS.toFixed(2)}s, got +${(latest.timeS - start.timeS).toFixed(3)}s over ${maxWallMs} ms (#5199)`,
+        `sim time stalled: wanted +${minDeltaS.toFixed(2)}s, got +${((latest.tick - start.tick) / SIM_TICK_HZ).toFixed(3)}s over ${maxWallMs} ms (#5199)`,
       );
     };
 
     // 1. Sustained KeyW hold for 1.6 s of sim time with OS key-repeat events: every 0.4 s sim window must keep moving.
     keyEvt('keydown', 'KeyW', 'w', false);
-    let prev = v0.pos;
+    let prev = first;
     let totalWalkM = 0;
     for (let windowIdx = 0; windowIdx < 4; windowIdx++) {
       let lastRepeatAt = Date.now();
-      const cur = await waitSimDelta(0.4, () => {
+      const cur = await waitSimDelta(prev, 0.4, () => {
         const now = Date.now();
         if (now - lastRepeatAt >= 90) {
           lastRepeatAt = now;
           keyEvt('keydown', 'KeyW', 'w', true);
         }
       });
-      const stepM = Math.hypot(deltaPosS(prev, cur.pos, spec.circumferenceM), cur.pos.u - prev.u);
-      expect(stepM, `walk window ${windowIdx}`).toBeGreaterThan(0.6);
+      const stepM = distanceM(prev, cur);
+      expect(
+        stepM,
+        `walk window ${windowIdx} (ticks ${prev.tick}–${cur.tick}, ${totalWalkM.toFixed(2)} m walked)`,
+      ).toBeGreaterThan(0.6);
       totalWalkM += stepM;
-      prev = cur.pos;
+      prev = cur;
     }
     expect(totalWalkM).toBeGreaterThan(3.5);
 
     // 2. Engage Shift sprint while holding KeyW for 0.6 s of sim time: speed must exceed walk pace.
-    const preSprint = readView()?.pos ?? prev;
     keyEvt('keydown', 'ShiftLeft', 'Shift', false);
     let lastSprintRepeatAt = Date.now();
-    const postSprintView = await waitSimDelta(0.6, () => {
+    const postSprintView = await waitSimDelta(prev, 0.6, () => {
       const now = Date.now();
       if (now - lastSprintRepeatAt >= 90) {
         lastSprintRepeatAt = now;
         keyEvt('keydown', 'KeyW', 'w', true);
       }
     });
-    const sprintM = Math.hypot(
-      deltaPosS(preSprint, postSprintView.pos, spec.circumferenceM),
-      postSprintView.pos.u - preSprint.u,
-    );
-    expect(sprintM).toBeGreaterThan(2.5);
+    expect(distanceM(prev, postSprintView)).toBeGreaterThan(2.5);
     keyEvt('keyup', 'ShiftLeft', 'Shift', false);
     keyEvt('keyup', 'KeyW', 'w', false);
 
     // 3. Strafe right (KeyD) and walk backward (KeyS) both produce clean movement.
-    await waitSimDelta(0.12);
-    const preStrafe = readView()?.pos ?? postSprintView.pos;
+    const preStrafe = await waitSimDelta(postSprintView, 0.12);
     keyEvt('keydown', 'KeyD', 'd', false);
-    const postStrafe = (await waitSimDelta(0.4)).pos;
+    const postStrafe = await waitSimDelta(preStrafe, 0.4);
     keyEvt('keyup', 'KeyD', 'd', false);
-    expect(
-      Math.hypot(deltaPosS(preStrafe, postStrafe, spec.circumferenceM), postStrafe.u - preStrafe.u),
-    ).toBeGreaterThan(0.5);
+    expect(distanceM(preStrafe, postStrafe)).toBeGreaterThan(0.5);
 
-    const preBack = readView()?.pos ?? postStrafe;
     keyEvt('keydown', 'KeyS', 's', false);
-    const postBack = (await waitSimDelta(0.4)).pos;
+    const postBack = await waitSimDelta(postStrafe, 0.4);
     keyEvt('keyup', 'KeyS', 's', false);
-    expect(
-      Math.hypot(deltaPosS(preBack, postBack, spec.circumferenceM), postBack.u - preBack.u),
-    ).toBeGreaterThan(0.5);
+    expect(distanceM(postStrafe, postBack)).toBeGreaterThan(0.5);
 
-    // 4. Jump (Space) lifts vertically and lands back in walk mode (#5199: drive by sim timeS rather than wall sleep).
-    const settled = await waitSimDelta(0.18);
+    // 4. Jump (Space) lifts vertically and lands back in walk mode (#5199: drive by sim ticks rather than wall sleep).
+    const settled = await waitSimDelta(postBack, 0.18);
     const preJumpH = settled.pos.h;
     keyEvt('keydown', 'Space', ' ', false);
     let releasedSpace = false;
     let maxH = preJumpH;
-    const postJump = await waitSimDelta(1.0, (cur, elapsedSimS) => {
+    const postJump = await waitSimDelta(settled, 1.0, (cur, elapsedSimS) => {
       if (cur.pos.h > maxH) maxH = cur.pos.h;
       if (!releasedSpace && elapsedSimS >= 0.18) {
         releasedSpace = true;
@@ -169,6 +163,6 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     if (!releasedSpace) keyEvt('keyup', 'Space', ' ', false);
     if (postJump.pos.h > maxH) maxH = postJump.pos.h;
     expect(maxH - preJumpH).toBeGreaterThan(0.4);
-    expect(postJump.mode).toBe('walk');
+    expect(active.app.readCurrentView?.()?.mode).toBe('walk');
   }, 60_000);
 });

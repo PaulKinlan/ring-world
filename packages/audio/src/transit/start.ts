@@ -1,10 +1,11 @@
 // Main-thread loader & lazy AudioWorklet handle for `'arcward-transit'` (#1598).
 // When `active !== true`, zero AudioWorkletNodes are created until activated or triggered.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   TRANSIT_PROCESSOR,
   type TransitAudioIn,
@@ -64,21 +65,9 @@ export interface TransitAudioHandle {
   stop(): void;
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
   try {
     obs.event(name, payload);
-  } catch {
-    // Isolate telemetry errors from audio lifecycle.
-  }
-}
-
-function safeObsCount(name: string, delta: number): void {
-  try {
-    obs.count(name, delta);
   } catch {
     // Isolate telemetry errors from audio lifecycle.
   }
@@ -90,11 +79,6 @@ function safeObsError(err: unknown, context?: Record<string, unknown>): void {
   } catch {
     // Isolate telemetry errors from audio lifecycle.
   }
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
 export function startTransitAudio(
@@ -186,30 +170,10 @@ export function startTransitAudio(
     }
   };
 
-  const pStats = playbackStats(ctx);
-  let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-
-  const pollUnderruns = () => {
-    if (!pStats) return;
-    const { total, delta } = nextUnderrunDelta(
-      pStats.underrunEvents,
-      baseUnderruns,
-      underruns ?? 0,
-    );
-    if (delta > 0) {
-      safeObsCount('audio.underruns', delta);
-      safeObsEvent('audio.underrun', { events: delta, total, source: 'transit' });
-    }
-    underruns = total;
-  };
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     pendingParamsIndex = -1;
     const current = node;
@@ -239,7 +203,7 @@ export function startTransitAudio(
 
     const outNode = output;
     bootPromise = (async () => {
-      await ctx.audioWorklet.addModule(transitWorkletUrl);
+      await addTrustedAudioWorkletModule(ctx, transitWorkletUrl);
       if (stopped || failed) return;
       if (isClosed()) {
         failed = true;
@@ -295,11 +259,7 @@ export function startTransitAudio(
       }
       workletNode.connect(outNode);
       applyOutputGain(false);
-      if (pStats) {
-        baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-        timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-        (timer as { unref?: () => void }).unref?.();
-      }
+      underrunTracker.start();
       safeObsEvent('audio.transit.start', { sampleRate: ctx.sampleRate });
     })();
 
@@ -324,7 +284,7 @@ export function startTransitAudio(
       return output;
     },
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     get active() {
       return isActive && !stopped && !failed;
@@ -414,14 +374,19 @@ export function startTransitAudio(
     stats() {
       if (stopped || failed) return Promise.reject(new Error('audio is not running'));
       if (!isActive) {
-        return Promise.resolve({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns });
+        return Promise.resolve({
+          blocks: 0,
+          activeTriggers: 0,
+          totalTriggers: 0,
+          underruns: underrunTracker.underruns,
+        });
       }
       const id = nextId++;
       return new Promise<TransitAudioStats>((resolve, reject) => {
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
         });
@@ -435,10 +400,9 @@ export function startTransitAudio(
       if (stopped) return;
       stopped = true;
       isActive = false;
-      pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      safeObsEvent('audio.transit.stop', { underruns });
+      safeObsEvent('audio.transit.stop', { underruns: underrunTracker.underruns });
     },
   };
 }

@@ -13,7 +13,7 @@ import {
   registerAllWorldGenerators,
   ringContext,
 } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { openStartForRing } from '../integration/start-view-search.ts';
 import { attachLoreDecoder } from './boot.ts';
@@ -635,5 +635,178 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
       `.${LORE_CLUE_HOST_CLASS} {\n  position: fixed;\n  bottom: 64px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: var(--aw-z-hud-popover, 50);`,
     );
     ctrl.stop();
+  });
+
+  it('lazy-mounts Field Journal and replays the recorded clue when Open journal is clicked on default / without ?flags=field-journal (#6415, #5375)', async () => {
+    registerAllWorldGenerators();
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctx = ringContext(spec);
+    const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const firstLandmark = heroLandmarksNear(ctx, arrival, 4_500, 1)[0];
+    if (!firstLandmark) throw new Error('Expected hero landmark on amber-hollow');
+
+    const dom = makeJourneyDom();
+    const store = createMemoryLoreStore();
+    const { app, setPos } = makeTestApp(spec, arrival, ['first-light', 'lore-decoder']);
+    const ctrl = attachLoreDecoder(app, {
+      doc: dom.doc,
+      win: dom.win,
+      store,
+      intervalMs: 0,
+      getRingContext: () => ctx,
+    });
+
+    // Move near the first landmark so whisper + clue card appear.
+    setPos({ ...firstLandmark.pos, s: firstLandmark.pos.s + 3 });
+    ctrl.refreshNow(false);
+
+    const card = dom.body.findAll((el) => el.className.includes(LORE_CLUE_HOST_CLASS))[0];
+    const recordBtn = card?.findAll((el) => el.attrs['data-action'] === 'record-clue')[0];
+    expect(recordBtn).toBeDefined();
+    recordBtn?.click();
+
+    const openBtn = card?.findAll((el) => el.attrs['data-action'] === 'open-journal')[0];
+    expect(openBtn).toBeDefined();
+    openBtn?.click();
+
+    await vi.waitFor(() => {
+      const opened = dom.events.some(
+        (e) =>
+          e.type === 'arcward:field-journal' &&
+          (e.detail as { active?: boolean; openDialog?: boolean } | undefined)?.openDialog === true,
+      );
+      expect(opened).toBe(true);
+    });
+
+    const journalStates = dom.events
+      .filter((e) => e.type === 'arcward:field-journal')
+      .map(
+        (e) =>
+          e.detail as {
+            active?: boolean;
+            showTrigger?: boolean;
+            openDialog?: boolean;
+            entries?: Array<{ kind?: string }>;
+          },
+      );
+    expect(journalStates.some((s) => s.showTrigger === false && s.openDialog === true)).toBe(true);
+    expect(journalStates.some((s) => (s.entries?.length ?? 0) >= 1)).toBe(true);
+
+    ctrl.stop();
+    const lastState = dom.events
+      .filter((e) => e.type === 'arcward:field-journal')
+      .map((e) => e.detail as { active?: boolean })
+      .pop();
+    expect(lastState?.active).toBe(false);
+  });
+
+  it('chains multi-hop Builder leads across discovered clues via Next lead button and distinct studied ruins (#6607)', () => {
+    registerAllWorldGenerators();
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctx = ringContext(spec);
+    const store = createMemoryLoreStore();
+    const dom = makeJourneyDom();
+    const startPos: RingPos = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const { app, setPos } = makeTestApp(spec, startPos, ['first-light', 'lore-decoder']);
+    const ctrl = attachLoreDecoder(app, {
+      doc: dom.doc,
+      win: dom.win,
+      store,
+      intervalMs: 0,
+      getRingContext: () => ctx,
+    });
+
+    // Seed Clue #1 from a nearby landmark.
+    const landmarks = heroLandmarksNear(ctx, startPos, 8_000, 12);
+    const first = landmarks[0];
+    expect(first).toBeDefined();
+    if (!first) throw new Error('expected hero landmark');
+
+    setPos(first.pos);
+    dom.win.dispatchEvent(
+      new CustomEvent('first-light:next', {
+        detail: {
+          ringName: spec.name,
+          ringKey: ringKey(spec),
+          pos: first.pos,
+          target: { kind: first.kind, label: first.kind, pos: first.pos, source: 'hero-landmark' },
+        },
+      }),
+    );
+
+    const clue1 = ctrl.getJourneyClue();
+    expect(clue1?.status).toBe('active');
+    if (!clue1) throw new Error('expected clue 1');
+
+    // Arrive at Clue #1 target -> discovered card shows "Next lead" button.
+    setPos(clue1.targetPos);
+    ctrl.refreshNow(false);
+    expect(ctrl.getJourneyClue()?.status).toBe('discovered');
+    const card = dom.body.findAll((el) => el.className.includes(LORE_CLUE_HOST_CLASS))[0];
+    const nextLeadBtn = card?.findAll((el) => el.attrs['data-action'] === 'next-lead')[0];
+    expect(nextLeadBtn).toBeDefined();
+
+    // Clicking "Next lead" resolves Clue #2 excluding Clue #1's visited target.
+    nextLeadBtn?.click();
+    const clue2 = ctrl.getJourneyClue();
+    expect(clue2?.status).toBe('active');
+    expect(clue2?.targetSiteId).not.toBe(clue1.targetSiteId);
+    if (!clue2) throw new Error('expected clue 2');
+
+    // Arrive at Clue #2, then travel to & study a distinct unstudied ruin (> 45 m away) -> auto-chains Clue #3!
+    setPos(clue2.targetPos);
+    ctrl.refreshNow(false);
+    expect(ctrl.getJourneyClue()?.status).toBe('discovered');
+
+    const farAnchor = landmarks.find(
+      (lm) =>
+        journeyDistanceM(lm.pos, clue1.targetPos, spec.circumferenceM) > 120 &&
+        journeyDistanceM(lm.pos, clue2.targetPos, spec.circumferenceM) > 120,
+    );
+    if (farAnchor) {
+      setPos(farAnchor.pos);
+      ctrl.refreshNow(true);
+      const clue3 = ctrl.getJourneyClue();
+      if (clue3 && clue3.status === 'active') {
+        expect(clue3.targetSiteId).not.toBe(clue1.targetSiteId);
+        expect(clue3.targetSiteId).not.toBe(clue2.targetSiteId);
+      }
+    }
+
+    // Also verify graceful calm fallback when "Next lead" has no remaining unvisited sister site.
+    const exhaustedStore = createMemoryLoreStore();
+    const tinySpec: RingSpec = { ...spec, circumferenceM: 400 };
+    const tinyKey = ringKey(tinySpec);
+    exhaustedStore.save({
+      version: 1,
+      ringKey: tinyKey,
+      sightings: {},
+      decoded: [],
+      studiedSites: [],
+      visitedTargetIds: [clue1.targetSiteId],
+      visitedTargets: [clue1.targetPos],
+      journeyClue: { ...clue1, ringKey: tinyKey, status: 'discovered' },
+    });
+    const dom3 = makeJourneyDom();
+    const app3 = makeTestApp(tinySpec, clue1.targetPos, ['first-light', 'lore-decoder']);
+    const ctrl3 = attachLoreDecoder(app3.app, {
+      doc: dom3.doc,
+      win: dom3.win,
+      store: exhaustedStore,
+      intervalMs: 0,
+      getRingContext: () => ({ ...ctx, spec: tinySpec }),
+    });
+    dom3.win.dispatchEvent(
+      new CustomEvent(LORE_OPEN_CLUE_EVENT, { detail: { clueId: clue1.clueId } }),
+    );
+    const card3 = dom3.body.findAll((el) => el.className.includes(LORE_CLUE_HOST_CLASS))[0];
+    const nextBtn3 = card3?.findAll((el) => el.attrs['data-action'] === 'next-lead')[0];
+    expect(nextBtn3).toBeDefined();
+    nextBtn3?.click();
+    expect(ctrl3.getJourneyClue()).toBeNull();
+    expect(card3?.hidden).toBe(true);
+
+    ctrl.stop();
+    ctrl3.stop();
   });
 });

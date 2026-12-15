@@ -6,12 +6,14 @@ import {
   type GenJob,
   type GenResult,
   type Ground,
+  type RingOverrides,
   TILE_BASE_M,
   type Water,
+  type WorkerScope,
   type WorldAddress,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { cylinderPresets, ringKey } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
 import { JobPool, serveJobs } from '@arcward/transport';
 import {
@@ -26,9 +28,12 @@ import {
   ringContext,
   sectorFeatures,
 } from '@arcward/worldgen';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
 import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
+import { withStartViewSidebandScope } from '../workers/start-view-sideband.ts';
 import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
+import { ARRIVAL_RIDGE_OPEN_RAD } from './arrival-sightline.ts';
 import { isDetmathSeedMessage } from './detmath-seed.ts';
 import {
   FEATURE_LANDING_MAX_DIST_M,
@@ -50,6 +55,8 @@ import { findStartPlaceOnMain } from './start-view-search.ts';
 import {
   type StartViewRequest,
   type StartViewResponse,
+  type StartViewSidebandRequest,
+  type StartViewSidebandResponse,
   startStartViewWorker,
 } from './start-view-worker.ts';
 
@@ -389,9 +396,229 @@ describe('findStartPlace', () => {
       globalThis.Worker = origWorker;
     }
   });
+
+  it('prefers workerHost sideband without spawning an ephemeral worker or terminating host (#6371)', async () => {
+    const { spec, from } = ring('small');
+    const expected = openStartForRing(spec, from);
+    let terminated = 0;
+    let sawDetmathSeed = false;
+    let ephemeralSpawned = false;
+    class UnusedWorker {
+      constructor() {
+        ephemeralSpawned = true;
+      }
+    }
+    class HostWorker {
+      private listeners = new Map<string, Array<(ev: unknown) => void>>();
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      }
+      listenerCount(type: string) {
+        return this.listeners.get(type)?.length ?? 0;
+      }
+      postMessage(msg: unknown) {
+        if (isDetmathSeedMessage(msg)) {
+          sawDetmathSeed = true;
+          return;
+        }
+        const req = msg as StartViewSidebandRequest;
+        expect(req.__arcwardStartView).toBe(true);
+        queueMicrotask(() => {
+          for (const fn of [...(this.listeners.get('message') ?? [])]) {
+            fn({ data: { v: 1, type: 'pong' } });
+            fn({
+              data: {
+                __arcwardStartViewResult: true,
+                id: req.id + 999,
+                ok: true,
+                view: { pos: from, look: [0, 0], horizonRad: 0 },
+              } satisfies StartViewSidebandResponse,
+            });
+            fn({
+              data: {
+                __arcwardStartViewResult: true,
+                id: req.id,
+                ok: true,
+                view: expected,
+              } satisfies StartViewSidebandResponse,
+            });
+          }
+        });
+      }
+      terminate() {
+        terminated++;
+      }
+    }
+    const host = new HostWorker();
+    const origWorker = globalThis.Worker;
+    globalThis.Worker = UnusedWorker as unknown as typeof Worker;
+    try {
+      const p = await findStartPlace(spec, { pos: from, look: [0, 0] }, false, {
+        workerHost: host,
+      });
+      expect(p.pos).toEqual({ ...expected.pos, h: 0 });
+      expect(p.look).toEqual(expected.look);
+      expect(sawDetmathSeed).toBe(false);
+      expect(ephemeralSpawned).toBe(false);
+      expect(terminated).toBe(0);
+      expect(host.listenerCount('message')).toBe(0);
+      expect(host.listenerCount('error')).toBe(0);
+      expect(host.listenerCount('messageerror')).toBe(0);
+    } finally {
+      globalThis.Worker = origWorker;
+    }
+  });
+
+  it('falls back cleanly from a failing workerHost and cleans up abort listeners without terminating host (#6371)', async () => {
+    const { spec, from } = ring('small');
+    const expected = openStartForRing(spec, from);
+    let hostTerminated = 0;
+    const hostListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const failingHost = {
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        const list = hostListeners.get(type) ?? [];
+        list.push(fn as (ev: unknown) => void);
+        hostListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        const list = hostListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn as (ev: unknown) => void);
+        if (idx !== -1) list.splice(idx, 1);
+      },
+      postMessage() {
+        throw new Error('host channel closed');
+      },
+      terminate() {
+        hostTerminated++;
+      },
+    };
+    const origWorker = globalThis.Worker;
+    globalThis.Worker = undefined as unknown as typeof Worker;
+    try {
+      const p = await findStartPlace(spec, { pos: from, look: [0, 0] }, false, {
+        workerHost: failingHost,
+      });
+      expect(p.pos).toEqual({ ...expected.pos, h: 0 });
+      expect(p.look).toEqual(expected.look);
+      expect(hostTerminated).toBe(0);
+      expect(hostListeners.get('message')?.length ?? 0).toBe(0);
+    } finally {
+      globalThis.Worker = origWorker;
+    }
+
+    const abort = new AbortController();
+    const idleListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const idleHost = {
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        const list = idleListeners.get(type) ?? [];
+        list.push(fn as (ev: unknown) => void);
+        idleListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        const list = idleListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn as (ev: unknown) => void);
+        if (idx !== -1) list.splice(idx, 1);
+      },
+      postMessage() {},
+    };
+    const pending = findStartPlace(spec, { pos: from, look: [0, 0] }, false, {
+      signal: abort.signal,
+      workerHost: idleHost,
+    });
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(idleListeners.get('message')?.length ?? 0).toBe(0);
+  });
+
+  it('withStartViewSidebandScope answers __arcwardStartView without leaking into inner worker listeners (#6371)', async () => {
+    const { spec, from } = ring('small');
+    const expected = openStartForRing(spec, from);
+    const outerListeners = new Set<(ev: unknown) => void>();
+    const posted: unknown[] = [];
+    const innerMessages: unknown[] = [];
+    let innerStopped = 0;
+
+    const fakeScope = {
+      addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+        if (type === 'message' && typeof listener === 'function') {
+          outerListeners.add(listener as (ev: unknown) => void);
+        }
+      },
+      removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+        if (type === 'message' && typeof listener === 'function') {
+          outerListeners.delete(listener as (ev: unknown) => void);
+        }
+      },
+      postMessage(msg: unknown) {
+        posted.push(msg);
+      },
+    } as unknown as WorkerScope;
+
+    const handle = withStartViewSidebandScope(fakeScope, (wrappedScope) => {
+      wrappedScope.addEventListener('message', ((ev: MessageEvent) => {
+        innerMessages.push(ev.data);
+      }) as EventListener);
+      return {
+        stop() {
+          innerStopped++;
+        },
+      };
+    });
+
+    const emitScope = (data: unknown) => {
+      let stoppedProp = 0;
+      for (const fn of [...outerListeners]) {
+        fn({
+          data,
+          stopImmediatePropagation() {
+            stoppedProp++;
+          },
+        });
+      }
+      return stoppedProp;
+    };
+
+    expect(emitScope({ v: 1, type: 'init' })).toBe(0);
+    expect(innerMessages).toEqual([{ v: 1, type: 'init' }]);
+
+    expect(
+      emitScope({
+        __arcwardStartView: true,
+        id: 7,
+        spec,
+        from,
+      } satisfies StartViewSidebandRequest),
+    ).toBe(1);
+
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(innerMessages).toEqual([{ v: 1, type: 'init' }]);
+    expect(posted[0]).toEqual({
+      __arcwardStartViewResult: true,
+      id: 7,
+      ok: true,
+      view: expected,
+    } satisfies StartViewSidebandResponse);
+
+    handle.stop();
+    expect(innerStopped).toBe(1);
+    expect(outerListeners.size).toBe(0);
+  });
 });
 
 describe('app-sector-link-landing (#472)', () => {
+  afterEach(async () => {
+    await vi.dynamicImportSettled();
+  });
   const SEED_NAMES = ['amber-hollow', 'glass-reach', 'cinder-arch', 'velvet-tide'] as const;
   const TEN_DEG_RAD = (10 * Math.PI) / 180;
 
@@ -743,6 +970,41 @@ describe('app-sector-link-landing (#472)', () => {
     expect(sectorLandingFlag.task).toBe('app-sector-link-landing');
   });
 
+  it('skips sector-wide re-landing on bare ring links while preserving /r/<ring>/<sector> landing (#6354)', async () => {
+    const { spec } = ring('small');
+    const sent: unknown[] = [];
+    const bareApp = {
+      spec,
+      sim: { send: (msg: unknown) => sent.push(msg) },
+      address: { ring: 'amber-hollow', overrides: {}, flags: [SECTOR_LINK_LANDING_FLAG] },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+      readCurrentView: () => ({
+        pos: fromAbsS(260, spec.circumferenceM, 0, 20),
+        look: [0.5, 0.14] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+    } as unknown as App;
+
+    expect(sectorLandingFlag.apply?.(bareApp)).toBeUndefined();
+    expect(sent).toHaveLength(0);
+
+    const sec = sectorOf(spec, fromAbsS(260, spec.circumferenceM, 0, 20));
+    const sectorApp = {
+      ...bareApp,
+      address: {
+        ring: 'amber-hollow',
+        sector: sec.sector,
+        overrides: {},
+        flags: [SECTOR_LINK_LANDING_FLAG],
+      },
+    } as unknown as App;
+    const stopSector = sectorLandingFlag.apply?.(sectorApp);
+    expect(typeof stopSector).toBe('function');
+    if (typeof stopSector === 'function') stopSector();
+    await vi.dynamicImportSettled();
+  });
+
   it('reuses resolvedStartPlace on bare ring links without spawning a duplicate start-view worker (#5620)', async () => {
     const { spec, ctx } = ring('small');
     const from = fromAbsS(0, spec.circumferenceM, 0, 0);
@@ -1082,5 +1344,43 @@ describe('web-arrival-monolith-sightline (#5375)', () => {
         (t) => facingAngleDiffRad(onMainPlace.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6,
       ),
     ).toBe(true);
+  });
+
+  it('frames bare amber-hollow (presets.small) and rugged ridge rings onto a visible Hero Landmark within 150-600 m (#5375)', () => {
+    const ruggedCases: ReadonlyArray<{
+      readonly name: string;
+      readonly overrides: RingOverrides;
+    }> = [
+      { name: 'amber-hollow', overrides: presets.small ?? {} },
+      { name: 'probe-ring-7', overrides: {} },
+      { name: 'probe-ring-9', overrides: {} },
+      { name: 'probe-ring-10', overrides: {} },
+      { name: 'probe-ring-15', overrides: {} },
+    ];
+    for (const c of ruggedCases) {
+      const { spec } = buildRing(c.name, c.overrides);
+      const ctx = ringContext(spec);
+      const ground = groundFor(ctx);
+      const from = fromAbsS(0, spec.circumferenceM, 0, 0);
+      const v = openStartForRing(spec, from);
+      expect(v.pos.h, c.name).toBeGreaterThan(ctx.waterLevelM);
+      expect(v.horizonRad, c.name).toBeLessThanOrEqual(ARRIVAL_RIDGE_OPEN_RAD + 1e-6);
+      const placed = resolvePlacement(
+        ground,
+        { ...v.pos, h: 0 },
+        {
+          circumferenceM: spec.circumferenceM,
+          widthM: spec.widthM,
+          waterLevelM: ctx.waterLevelM,
+        },
+      );
+      expect(placed.exact, c.name).toBe(true);
+      expect(placed.mode, c.name).toBe('walk');
+      const targets = sightlineTargetsNear(ctx, v.pos);
+      expect(
+        targets.some((t) => facingAngleDiffRad(v.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6),
+        `${c.name} targets=${JSON.stringify(targets)} look=${JSON.stringify(v.look)}`,
+      ).toBe(true);
+    }
   });
 });

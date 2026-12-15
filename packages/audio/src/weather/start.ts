@@ -1,10 +1,11 @@
 // Main-thread loader & handle for `'arcward-weather'` procedural rainfall and speed-of-sound
 // delayed thunder AudioWorklet (`#1189`, `docs/design/25-audio.md`).
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   WEATHER_PROCESSOR,
   type WeatherIn,
@@ -59,10 +60,6 @@ export interface WeatherAudioHandle {
   stop(): void;
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 function isContextClosed(ctx: BaseAudioContext): boolean {
   try {
     return ctx?.state === 'closed';
@@ -76,15 +73,6 @@ function ownOpt<K extends keyof StartWeatherOptions>(
   key: K,
 ): StartWeatherOptions[K] {
   return Object.hasOwn(opts, key) ? opts[key] : undefined;
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  try {
-    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-    return s && typeof s.underrunEvents === 'number' ? s : null;
-  } catch {
-    return null;
-  }
 }
 
 function rampGain(ctx: BaseAudioContext, output: GainNode, target: number, tauS: number): void {
@@ -210,33 +198,10 @@ export function startWeatherAudio(
     return true;
   };
 
-  const pStats = playbackStats(ctx);
-  let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const pollUnderruns = () => {
-    if (!pStats) return;
-    const { total, delta } = nextUnderrunDelta(
-      pStats.underrunEvents,
-      baseUnderruns,
-      underruns ?? 0,
-    );
-    if (delta > 0) {
-      try {
-        obs.count('audio.underruns', delta);
-        obs.event('audio.underrun', { events: delta, total, source: 'weather' });
-      } catch {
-        // Isolate telemetry failures.
-      }
-    }
-    underruns = total;
-  };
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     const current = node;
     node = null;
@@ -257,7 +222,7 @@ export function startWeatherAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(weatherUrl);
+    await addTrustedAudioWorkletModule(ctx, weatherUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (!stopped && !failed) {
         failed = true;
@@ -331,15 +296,11 @@ export function startWeatherAudio(
       }
     }
     workletNode.connect(output);
-    if (pStats) {
-      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-      (timer as unknown as { unref?: () => void }).unref?.();
-    }
+    underrunTracker.start();
     try {
       obs.event('audio.weather.start', {
         sampleRate: ctx.sampleRate,
-        underrunsMeasured: pStats !== null,
+        underrunsMeasured: underrunTracker.measured,
       });
     } catch {
       // Isolate telemetry failures.
@@ -362,7 +323,7 @@ export function startWeatherAudio(
     ready,
     output,
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     setVolume(v: number) {
       if (stopped || failed) return;
@@ -396,8 +357,8 @@ export function startWeatherAudio(
       return new Promise<WeatherAudioStats>((resolve, reject) => {
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
         });
@@ -410,12 +371,11 @@ export function startWeatherAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      pollUnderruns();
       rampGain(ctx, output, 0, 0.005);
       rejectWaiting('audio stopped');
       teardown(true);
       try {
-        obs.event('audio.weather.stop', { underruns });
+        obs.event('audio.weather.stop', { underruns: underrunTracker.underruns });
       } catch {
         // Isolate telemetry failures during teardown.
       }

@@ -368,6 +368,9 @@ describe('attachToolDock lifecycle & routing', () => {
       ['fauna', 'fauna', 'arcward:open-fauna-guide'],
       ['controls-guide', 'controls-guide', 'arcward:open-controls-guide'],
       ['cairns', 'signal-cairns', 'arcward:open-cairns'],
+      ['seed-carrying', 'seed-carrying', 'arcward:open-seed-carrying'],
+      ['signal-fires', 'signal-fires', 'arcward:open-signal-fires'],
+      ['ring-of-the-day', 'ring-of-the-day', 'arcward:open-ring-of-the-day'],
       ['echo-stones', 'echo-stones', 'arcward:open-echo-stones'],
       ['flag-hub', 'flag-hub', 'arcward:open-flag-hub'],
       ['flight-autopilot', 'flight-autopilot', 'arcward:open-flight-autopilot'],
@@ -519,5 +522,61 @@ describe('attachToolDock lifecycle & routing', () => {
     expect(navigate).not.toHaveBeenCalled();
 
     detach();
+  });
+
+  it('advertises field-guide as Launch on bare / and respects no-field-guide / -field-guide opt-outs (#6445)', async () => {
+    const docTarget = new EventTarget();
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => null,
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = {
+      location: { href: 'https://arcward.app/r/solace' },
+    } as unknown as Window & typeof globalThis;
+
+    const published: ToolDockDetail[] = [];
+    docTarget.addEventListener(TOOL_DOCK_EVENT, (ev) => {
+      const detail = (ev as CustomEvent<ToolDockDetail>).detail;
+      if (detail.active) published.push(detail);
+    });
+
+    const bareApp = { flags: [], started: Promise.resolve(true) } as unknown as App;
+    const detachBare = attachToolDock(bareApp);
+    await bareApp.started;
+    await Promise.resolve();
+    for (const flagName of ['field-guide', 'seed-carrying', 'ring-of-the-day'] as const) {
+      expect(published.at(-1)?.items.find((i) => i.id === flagName)).toMatchObject({
+        active: false,
+        badge: 'Launch',
+      });
+    }
+    expect(published.at(-1)?.items.find((i) => i.id === 'signal-fires')).toMatchObject({
+      active: false,
+      badge: 'Enable',
+    });
+    detachBare();
+
+    for (const optOut of ['no-field-guide', '-field-guide']) {
+      const navigate = vi.fn();
+      const optedOutApp = {
+        flags: [optOut],
+        started: Promise.resolve(true),
+      } as unknown as App;
+      const detachOptOut = attachToolDock(optedOutApp, { navigate });
+      await optedOutApp.started;
+      await Promise.resolve();
+      expect(published.at(-1)?.items.find((i) => i.id === 'field-guide')).toMatchObject({
+        active: false,
+        badge: 'Enable',
+      });
+      docTarget.dispatchEvent(
+        new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+          detail: { id: 'field-guide', flag: 'field-guide', active: false },
+        }),
+      );
+      expect(navigate).toHaveBeenCalledWith('/r/solace?flags=field-guide');
+      detachOptOut();
+    }
   });
 });

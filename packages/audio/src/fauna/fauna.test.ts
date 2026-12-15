@@ -682,4 +682,25 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
     expect(flyingWithGliders.gliderActivity).toBeGreaterThan(0.5);
     expect(isFaunaAudioActive(flyingWithGliders)).toBe(true);
   });
+
+  it('never closes a lazily borrowed AudioContext when ownsContext is false (#6669)', () => {
+    const close = vi.fn(async () => {});
+    const resume = vi.fn(async () => {});
+    const sharedCtx = {
+      state: 'suspended',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      resume,
+      close,
+    } as unknown as AudioContext;
+    const ctrl = createFaunaAudioController(null, {
+      createContext: () => sharedCtx,
+      ownsContext: false,
+    });
+    ctrl.unlock({ deferStart: true });
+    expect(resume).toHaveBeenCalledTimes(1);
+    ctrl.dispose();
+    expect(close).not.toHaveBeenCalled();
+  });
 });

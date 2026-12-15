@@ -107,19 +107,30 @@ export function parsePerfAdapterSummary(raw: unknown): PerfAdapterSummary {
   };
 }
 
+function readNavSpecNumber(
+  nav: unknown,
+  key: 'hardwareConcurrency' | 'deviceMemory',
+): number | null {
+  if (!nav || typeof nav !== 'object' || Array.isArray(nav)) return null;
+  let raw: unknown;
+  try {
+    // WebIDL attributes on `Navigator` live on `Navigator.prototype`, not as own properties.
+    raw = (nav as Record<string, unknown>)[key];
+  } catch {
+    return null;
+  }
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
 /** Reads `navigator.hardwareConcurrency` and non-standard `navigator.deviceMemory` safely. */
 export function readNavigatorDeviceSpecs(nav: unknown = globalThis.navigator): {
   hardwareConcurrency: number | null;
   deviceMemory: number | null;
 } {
-  const coresRaw = ownProp(nav, 'hardwareConcurrency');
-  const memRaw = ownProp(nav, 'deviceMemory');
-  const hardwareConcurrency =
-    typeof coresRaw === 'number' && Number.isFinite(coresRaw) && coresRaw > 0
-      ? Math.round(coresRaw)
-      : null;
-  const deviceMemory =
-    typeof memRaw === 'number' && Number.isFinite(memRaw) && memRaw > 0 ? memRaw : null;
+  const coresRaw = readNavSpecNumber(nav, 'hardwareConcurrency');
+  const memRaw = readNavSpecNumber(nav, 'deviceMemory');
+  const hardwareConcurrency = coresRaw !== null ? Math.round(coresRaw) : null;
+  const deviceMemory = memRaw;
   return { hardwareConcurrency, deviceMemory };
 }
 

@@ -94,10 +94,10 @@ describe('render-building (#1366, ?flags=building)', () => {
         const bx = (v[o2] ?? 0) - (v[o0] ?? 0);
         const by = (v[o2 + 1] ?? 0) - (v[o0 + 1] ?? 0);
         const bz = (v[o2 + 2] ?? 0) - (v[o0 + 2] ?? 0);
-        // CW frontFace outward winding in WebGPU: cross(v2 - v0, v1 - v0) points along +normal.
-        const cx = by * az - bz * ay;
-        const cy = bz * ax - bx * az;
-        const cz = bx * ay - by * ax;
+        // The view mirrors (+u right looking along +s), so outward A × B projects CW.
+        const cx = ay * bz - az * by;
+        const cy = az * bx - ax * bz;
+        const cz = ax * by - ay * bx;
         const dot = cx * (v[o0 + 4] ?? 0) + cy * (v[o0 + 5] ?? 0) + cz * (v[o0 + 6] ?? 0);
         expect(dot).toBeGreaterThan(0);
       }

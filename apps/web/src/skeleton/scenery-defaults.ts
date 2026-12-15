@@ -6,7 +6,7 @@ import type { FrameContext, RenderInit, RenderPass } from '@arcward/core';
 /**
  * Default High-only scenery pass list kept on bare `/` under the Deep Sweep Serene Core
  * baseline (`2026-12-12-deep-sweep-serene-core-and-pruning`, `#5374`). `arch-optics` stays ON
- * by default for the overhead orbital ring arch silhouette; the remaining 50 spectacle passes sit in
+ * by default for the overhead orbital ring arch silhouette; the remaining 45 spectacle passes sit in
  * `SCENERY_EXTRAS_FLAGS` and are reachable via `?flags=<name>` or `?flags=scenery`.
  *
  * Left out on a low-quality start (never phones or Low), gated off at runtime whenever
@@ -17,7 +17,7 @@ import type { FrameContext, RenderInit, RenderPass } from '@arcward/core';
 export const SCENERY_DEFAULT_FLAGS: readonly string[] = ['arch-optics'];
 
 /**
- * The 50 High-only scenery spectacle passes demoted off bare `/` defaults to opt-in (`#5374`).
+ * The 45 High-only scenery spectacle passes demoted off bare `/` defaults to opt-in (`#5374`).
  * Request any pass individually with `?flags=<name>` or enable the full set with `?flags=scenery`.
  */
 export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
@@ -34,28 +34,24 @@ export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
   'canyon-shimmer',
   'cirrus-wisps',
   'cliff-spray',
-  'cloud-glory',
+  'cloud-glories',
   'coastal-surf',
   'diamond-dust',
   'dune-saltation',
   'endcap-veil',
-  'fog-bow',
   'galactic-band',
   'gegenschein',
   'geothermal-plumes',
   'glacier-calving',
-  'gorge-spraybows',
   'green-flash',
   'halo-sundogs',
   'iceberg-drift',
   'lagoon-shafts',
   'langmuir-foam',
   'lenticular-caps',
-  'lunar-moonbow',
   'nacreous-clouds',
   'noctilucent-clouds',
   'oneill-mirror-glint',
-  'parhelic-circle',
   'river-rapids',
   'salt-mirage',
   'sand-devils',
@@ -65,7 +61,6 @@ export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
   'summit-alpenglow',
   'sun-glitter',
   'sun-pillars',
-  'tangent-halo',
   'twilight-arch',
   'upper-sprites',
   'valley-mist',

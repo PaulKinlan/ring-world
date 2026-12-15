@@ -1,14 +1,18 @@
 // Pure persistence, shareable `/r/` link formatter, and zero-HUD-spam CustomEvent bridge
 // connecting discovered Signature World Experiences & ring-unique specimens to the Field Guide (#5678).
-import { absS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { absS, type RingKey, type RingPos, TILE_BASE_M } from '@arcward/core';
 import {
   type EventTargetLike,
   EXPERIENCES_STORAGE_KEY,
   MAX_EXPERIENCE_RECORDS,
   MAX_EXPERIENCES_STORAGE_BYTES,
+  MAX_SPECIMEN_RECORDS,
   type PersistedExperienceRecord,
+  type PersistedSpecimenRecord,
   RING_SPECIMEN_EVENT,
+  type RingSpecimenCategory,
   type RingSpecimenDiscoveryDetail,
+  SPECIMENS_STORAGE_KEY,
   type StorageLike,
   WORLD_EXPERIENCE_EVENT,
   WORLD_EXPERIENCE_KINDS,
@@ -18,6 +22,11 @@ import {
 } from './types.ts';
 
 const VALID_EXPERIENCE_KINDS: ReadonlySet<string> = new Set(WORLD_EXPERIENCE_KINDS);
+const VALID_SPECIMEN_CATEGORIES: ReadonlySet<string> = new Set<RingSpecimenCategory>([
+  'fauna-morphology',
+  'flora-lineage',
+  'province-anomaly',
+]);
 
 function sanitizeSlug(raw: string, maxLen = 64): string {
   const cleaned = raw
@@ -217,6 +226,128 @@ export function dispatchRingSpecimenDiscovery(
   if (!target || typeof CustomEvent !== 'function') return false;
   try {
     return target.dispatchEvent(new CustomEvent(RING_SPECIMEN_EVENT, { detail }));
+  } catch {
+    return false;
+  }
+}
+
+/** Validates and normalizes persisted specimen records with strict prototype-pollution safety. */
+export function normalizePersistedSpecimens(raw: unknown): PersistedSpecimenRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PersistedSpecimenRecord[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < MAX_SPECIMEN_RECORDS; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const category = isOwnString(rec, 'category');
+    const ringKey = isOwnString(rec, 'ringKey');
+    const specimenId = isOwnString(rec, 'specimenId');
+    const name = isOwnString(rec, 'name');
+    const archetype = isOwnString(rec, 'archetype');
+    const traitsSummary = isOwnString(rec, 'traitsSummary') ?? '';
+    if (
+      !category ||
+      !VALID_SPECIMEN_CATEGORIES.has(category) ||
+      !ringKey ||
+      !specimenId ||
+      !name ||
+      !archetype
+    ) {
+      continue;
+    }
+    const dedupeKey = `${ringKey}::${category}::${specimenId}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const gravityG = isOwnFinite(rec, 'gravityG');
+    const starClass = isOwnString(rec, 'starClass');
+    const sharePath = isOwnString(rec, 'sharePath');
+    const discoveredAtMs = isOwnFinite(rec, 'discoveredAtMs') ?? 0;
+    out.push({
+      category: category as RingSpecimenCategory,
+      ringKey,
+      specimenId,
+      name,
+      archetype,
+      traitsSummary,
+      ...(gravityG !== null && gravityG > 0 ? { gravityG } : {}),
+      ...(starClass ? { starClass } : {}),
+      ...(sharePath ? { sharePath } : {}),
+      discoveredAtMs,
+    });
+  }
+  return out;
+}
+
+/** Reads persisted ring-unique specimens safely with strict `16 KB` pre-parse guard. */
+export function readDiscoveredSpecimens(
+  storage: StorageLike | null | undefined,
+): PersistedSpecimenRecord[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(SPECIMENS_STORAGE_KEY);
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_EXPERIENCES_STORAGE_BYTES) {
+      return [];
+    }
+    return normalizePersistedSpecimens(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+/** Persists specimens safely inside `arcward.specimens.v1`, staying `<= 16 KB`. */
+export function writeDiscoveredSpecimens(
+  storage: StorageLike | null | undefined,
+  records: readonly PersistedSpecimenRecord[],
+): boolean {
+  if (!storage) return false;
+  const trimmed = records.slice(-MAX_SPECIMEN_RECORDS);
+  let start = 0;
+  let serialized = JSON.stringify(trimmed);
+  while (serialized.length > MAX_EXPERIENCES_STORAGE_BYTES && start < trimmed.length) {
+    start++;
+    serialized = JSON.stringify(trimmed.slice(start));
+  }
+  if (serialized.length > MAX_EXPERIENCES_STORAGE_BYTES) {
+    return false;
+  }
+  try {
+    storage.setItem(SPECIMENS_STORAGE_KEY, serialized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Formats slug identifiers into calm title-cased display words. */
+export function formatSpecimenSlug(raw: string): string {
+  return raw
+    .replace(/[-_]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => `${p[0]?.toUpperCase() ?? ''}${p.slice(1)}`)
+    .join(' ');
+}
+
+/** Broadcasts undiscovered `WorldExperienceSite` targets onto `document` for soft compass fallback (#6607). */
+export function dispatchExperienceTargets(
+  target: EventTargetLike | null | undefined,
+  eventName: string,
+  ringKey: RingKey,
+  sites: readonly WorldExperienceSite[],
+  isDiscovered: (site: WorldExperienceSite) => boolean,
+): boolean {
+  if (!target || typeof CustomEvent !== 'function') return false;
+  const pending = sites
+    .filter((site) => !isDiscovered(site))
+    .map((site) => ({ id: site.id, kind: site.kind, pos: site.pos }));
+  try {
+    return target.dispatchEvent(
+      new CustomEvent(eventName, {
+        detail: { active: pending.length > 0, ringKey, sites: pending },
+      }),
+    );
   } catch {
     return false;
   }

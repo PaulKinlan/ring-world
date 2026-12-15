@@ -5,5 +5,5 @@
 - Source: tools/models/generate/geyser-basin-steam-condenser.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: geyser-basin-steam-condenser.820c3e07.glb
+- File: geyser-basin-steam-condenser.f4935544.glb
 - Command: pnpm models import tools/models/generate/geyser-basin-steam-condenser.ts --id ruin/geyser-basin-steam-condenser --kind ruin --licence Arcward procedural --export buildGeyserBasinSteamCondenserModel

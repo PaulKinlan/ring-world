@@ -1,6 +1,6 @@
 // Zero-dependency deterministic static site builder for Arcward GitHub Pages (`main:/docs`).
 // Usage:
-//   node tools/site/build.ts          (writes generated HTML/CSS/.nojekyll into docs/)
+//   node tools/site/build.ts          (writes generated HTML/CSS into docs/)
 //   node tools/site/build.ts --check  (verifies docs/ matches fresh deterministic output)
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import { renderResearchPage } from './pages-research.ts';
 import { parseChangelogEntries, parseDesignIndex } from './parse-docs.ts';
 
 const SITE_TOOL_DIR = dirname(fileURLToPath(import.meta.url));
-const REMOVED_SITE_FILES = ['docs/decisions/index.html'] as const;
+const REMOVED_SITE_FILES = ['docs/.nojekyll', 'docs/decisions/index.html'] as const;
 
 interface SiteBuildResult {
   readonly files: ReadonlyMap<string, string>;
@@ -26,7 +26,6 @@ export function buildSiteFiles(repoRoot: string): SiteBuildResult {
   const siteCss = readFileSync(join(SITE_TOOL_DIR, 'site.css'), 'utf8');
 
   const files = new Map<string, string>([
-    ['docs/.nojekyll', ''],
     ['docs/site.css', siteCss],
     [
       'docs/index.html',

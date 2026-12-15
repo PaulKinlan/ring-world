@@ -32,6 +32,10 @@ const MODAL_F32_SVF_IC2_R = 23; // byte 92
 export const MODAL_F32_MASTER_ENV = 24; // byte 96
 export const MODAL_F32_MASTER_TGT = 25; // byte 100
 export const MODAL_F32_MASTER_ALPHA = 26; // byte 104
+export const MODAL_F32_POST_LP_ALPHA = 28; // byte 112 (0 = off)
+export const MODAL_F32_POST_LP_L = 29; // byte 116
+export const MODAL_F32_POST_LP_R = 30; // byte 120
+export const MODAL_I32_LIM_MODE = 31; // byte 124 (0 = rational, 1 = tanh)
 
 // Quad SoA array base indices (for 64 slots = 16 quads, slot index `s = 0..63`):
 export const MODAL_ARR_ACTIVE = 256 >> 2; // i32[64]
@@ -224,9 +228,25 @@ function runModalSimdTs(
     f32[MODAL_F32_SVF_IC2_R] = ic2R;
   }
 
+  const postLpAlpha = f32[MODAL_F32_POST_LP_ALPHA] ?? 0;
+  if (postLpAlpha > 0) {
+    let lpL = f32[MODAL_F32_POST_LP_L] ?? 0;
+    let lpR = f32[MODAL_F32_POST_LP_R] ?? 0;
+    for (let i = 0; i < n; i++) {
+      lpL = flushDenormal(Math.fround(lpL + ((outL[i] ?? 0) - lpL) * postLpAlpha));
+      lpR = flushDenormal(Math.fround(lpR + ((outR[i] ?? 0) - lpR) * postLpAlpha));
+      outL[i] = lpL;
+      outR[i] = lpR;
+    }
+    f32[MODAL_F32_POST_LP_L] = lpL;
+    f32[MODAL_F32_POST_LP_R] = lpR;
+  }
+
   const mono = (i32[MODAL_I32_MONO] ?? 0) !== 0;
+  const limMode = i32[MODAL_I32_LIM_MODE] ?? 0;
   const knee = f32[MODAL_F32_KNEE] ?? 0.72;
   const ceil = f32[MODAL_F32_CEIL] ?? 0.94;
+  const head = ceil - knee;
   let mEnv = f32[MODAL_F32_MASTER_ENV] ?? 1;
   const mTgt = f32[MODAL_F32_MASTER_TGT] ?? 1;
   const mAlpha = f32[MODAL_F32_MASTER_ALPHA] ?? 1;
@@ -241,8 +261,21 @@ function runModalSimdTs(
       l = m;
       r = m;
     }
-    const fl = flushDenormal(softLimitKnee(l, knee, ceil));
-    const fr = flushDenormal(softLimitKnee(r, knee, ceil));
+    let fl: number;
+    let fr: number;
+    if (limMode !== 0) {
+      const al = Math.abs(l);
+      const ar = Math.abs(r);
+      fl = flushDenormal(
+        al > knee ? Math.sign(l) * (knee + head * Math.tanh((al - knee) / head)) : l,
+      );
+      fr = flushDenormal(
+        ar > knee ? Math.sign(r) * (knee + head * Math.tanh((ar - knee) / head)) : r,
+      );
+    } else {
+      fl = flushDenormal(softLimitKnee(l, knee, ceil));
+      fr = flushDenormal(softLimitKnee(r, knee, ceil));
+    }
     outL[i] = fl;
     outR[i] = fr;
     peak = Math.max(peak, Math.abs(fl), Math.abs(fr));

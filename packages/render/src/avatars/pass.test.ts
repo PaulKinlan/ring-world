@@ -47,6 +47,7 @@ import {
 } from './suit-bytes.ts';
 import {
   AVATAR_3D_MAX_DIST_M,
+  AVATAR_LOD_MAX_DISTANCES_M,
   createExplorerPartitionScratch,
   decodeBase64Bytes,
   decodeBc5ToRgba8,
@@ -754,6 +755,20 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
       expect(wgsl).toContain('fsSuit');
       expect(wgsl).toContain('fsSuitPrepass');
       expect(wgsl).toContain('poseExplorerVertex');
+      expect(wgsl).toContain('distalJointWeight');
+      expect(wgsl).toContain('1.0 - smoothstep(pivotY - halfBand, pivotY + halfBand');
+      // Guard WGSL smoothstep(low, high, x) strictly obeys low < high for numeric args
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+      expect(wgsl).toContain('smoothstep(');
+      expect(wgsl).toContain('reflect(-V, N)');
+      expect(wgsl).toContain('smithVis');
+      expect(wgsl).toContain('fSchlick');
+      expect(wgsl).toContain('envIbl');
+      expect(wgsl).toContain('directSun');
       expect(wgsl).not.toContain('discard;');
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
@@ -761,6 +776,7 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
       else expect(wgsl).not.toContain('enable f16;');
     }
 
+    expect(AVATAR_LOD_MAX_DISTANCES_M).toEqual([60, 95, 120]);
     const ring = debugRing();
     const view = { ts0: 0, s: 0, u: 0, h: 40 };
     const u = new Float32Array(AVATAR_UNIFORM_FLOATS);
@@ -777,7 +793,7 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
         id: 'mid-lod1',
         actorKind: 'human',
         form: 'explorer',
-        pos: { ts0: 0, s: 55, u: 0, h: 40 },
+        pos: { ts0: 0, s: 78, u: 0, h: 40 },
         yawRad: 0,
       },
       {
@@ -819,6 +835,29 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
     expect(part.lodCounts).toEqual([1, 1, 1]);
     // 116 m cross-fade adds 1 faded billboard + bb-far + near-ship body + near-ship emblem = 4
     expect(part.billboardInstances).toBe(4);
+
+    // Boundary checks for extended [60, 95, 120] LOD ranges
+    const boundaryDistances = [55, 60, 61, 95, 96];
+    const boundaryAvatars: AvatarRenderInput[] = boundaryDistances.map((dist, idx) => ({
+      id: `bnd-${dist}-${idx}`,
+      actorKind: 'human',
+      form: 'explorer',
+      pos: { ts0: 0, s: dist, u: 0, h: 40 },
+      yawRad: 0,
+    }));
+    const packedBnd = packExplorerAvatarsInto(u, s, boundaryAvatars, ring, view, 2.0);
+    const partBnd = partitionExplorerInstances(
+      s,
+      packedBnd.instances,
+      boundaryAvatars,
+      view.h,
+      ring.radiusM,
+      2.0,
+      false,
+      false,
+      scratch,
+    );
+    expect(partBnd.lodCounts).toEqual([2, 2, 1]);
   });
 
   it('initializes 3D Explorer Suit rig + prepass on texture-capable devices and cleans up on destroy', async () => {
@@ -888,6 +927,15 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
     pass.encode(ctx);
     expect(pass.last3dSuitCount).toBe(1);
     expect(pass.lastBillboardCount).toBe(0);
+    expect(drawIndexed).toHaveBeenCalledTimes(2);
+    expect(draw).not.toHaveBeenCalled();
+
+    // Unattributed suits must disappear from both depth and color draws.
+    pass.authoredVisibility.onlyLocal = true;
+    pass.preparePrepass(ctx);
+    expect(pass.hasPrepassWork).toBe(false);
+    pass.prepass(ctx, rpEnc);
+    pass.encode(ctx);
     expect(drawIndexed).toHaveBeenCalledTimes(2);
     expect(draw).not.toHaveBeenCalled();
 

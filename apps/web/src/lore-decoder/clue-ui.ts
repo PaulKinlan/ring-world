@@ -216,6 +216,7 @@ interface LoreClueUiHandlers {
   readonly onNoteInJournal: () => void;
   readonly onOpenJournal: () => void;
   readonly onSetWaypoint: () => void;
+  readonly onNextLead?: () => void;
   readonly onOpenDecoder: () => void;
   readonly onDismiss: () => void;
 }
@@ -406,6 +407,18 @@ export function mountLoreClueUi(
           ),
         );
       } else {
+        if (clue.status === 'discovered' && handlers.onNextLead) {
+          appendNode(
+            actions,
+            makeButton(
+              doc,
+              'Next lead',
+              'next-lead',
+              'aw-lore-clue-btn aw-lore-clue-btn--primary',
+              handlers.onNextLead,
+            ),
+          );
+        }
         appendNode(
           actions,
           makeButton(

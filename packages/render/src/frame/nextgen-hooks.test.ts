@@ -1,13 +1,16 @@
 // Pure-Node unit tests for Renderer opt-in next-gen Hi-Z, reactive-mask, and RCAS plumbing (#5376, #5374).
-import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { HullFrameGate } from '../hull/policy.ts';
+import { CameraPoseTracker } from './camera-motion.ts';
 import {
   NEXTGEN_DEFAULT_RCAS_SHARPNESS,
   NEXTGEN_FROXEL_VOLUMETRICS_FLAG,
   NEXTGEN_HIZ_CULL_FLAG,
   NEXTGEN_TAAU_REACTIVE_FLAG,
   type NextGenFrameContext,
+  NextGenFramePlumbing,
   nextGenOptionsFromFlags,
 } from './nextgen-hooks.ts';
 import { Renderer } from './renderer.ts';
@@ -264,6 +267,7 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       destroy() {},
     };
 
+    const gatedPost = { ...postSpy, outside: false, gate: new HullFrameGate() };
     const r = new Renderer({
       size: { width: 320, height: 180 },
       flags: new Set(),
@@ -276,7 +280,7 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
         { id: 'prepass', module: { default: () => prepassStub } },
         { id: 'trees', module: { default: () => treeSpy } },
         { id: 'resolve', module: { default: () => resolveSpy } },
-        { id: 'post', module: { default: () => postSpy } },
+        { id: 'post', module: { default: () => gatedPost } },
       ],
     });
     try {
@@ -305,6 +309,22 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       r.frame(32);
       expect(setHiZCalls.at(-1)).toEqual({ mipCount: 8, w: 200, h: 100 });
       expect(r.nextGen.reactiveView).not.toBeNull();
+
+      // Temporal history reset unbinds stale prev-frame Hi-Z ahead of preparePrepass(),
+      // then re-binds the freshly built pyramid after PrepassPass.
+      r.resetHistory();
+      r.frame(48);
+      expect(setHiZCalls.at(-2)).toBeNull();
+      expect(setHiZCalls.at(-1)).toEqual({ mipCount: 8, w: 200, h: 100 });
+
+      // Returning inside resets pass history through the hull gate, without a renderer reset.
+      const beforeExit = setHiZCalls.length;
+      gatedPost.outside = true;
+      r.frame(64);
+      gatedPost.outside = false;
+      r.frame(80);
+      expect(gatedPost.gate.transitions).toBe(2);
+      expect(setHiZCalls.slice(beforeExit)).toEqual([null, { mipCount: 8, w: 200, h: 100 }]);
 
       // Runtime toggles disable & unbind cleanly.
       r.setRcasSharpness(0.35);
@@ -494,5 +514,82 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       r.destroy();
       vi.unstubAllGlobals();
     }
+  });
+
+  it('tracks camera motion with zero stationary churn and runs encodePostColorMotion once per frame (#6280)', () => {
+    const tracker = new CameraPoseTracker();
+    const ring = debugRing();
+    const mkPoseCtx = (s: number, yaw = 0, extra = 0) =>
+      ({
+        ring,
+        width: 1280,
+        height: 720,
+        view: { ts0: 0, s, u: 0, h: 100, yaw, pitch: 0, fovRad: 1.1 },
+        targets: { internalWidth: 960, internalHeight: 540 },
+        extra,
+      }) as unknown as FrameContext;
+
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(100, 0, 0), 0)).toBe(true);
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(100, 0, 0), 0)).toBe(false);
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(101.5, 0, 0), 0)).toBe(true);
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(101.5, 0, 0), 0)).toBe(false);
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(101.5, 0.02, 0), 0)).toBe(true);
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(101.5, 0.02, 0), 0.1)).toBe(true);
+    tracker.reset();
+    expect(tracker.shouldUpdateMotion(mkPoseCtx(101.5, 0.02, 0), 0.1)).toBe(true);
+
+    const plumbing = new NextGenFramePlumbing({ reactiveMask: false });
+    const device = {} as GPUDevice;
+    let motionCalls = 0;
+    const motionPass: RenderPass & { encodeMotionReactive(c: FrameContext): void } = {
+      name: 'craft',
+      order: 330,
+      async init() {},
+      setRing() {},
+      encode() {},
+      encodeMotionReactive() {
+        motionCalls++;
+      },
+      destroy() {},
+    };
+    const enc = {} as GPUCommandEncoder;
+    const ctx = {
+      targets: { views: { motion: {} as GPUTextureView } },
+      reactiveView: undefined,
+    } as unknown as NextGenFrameContext;
+
+    plumbing.prepareFrame(device, enc, ctx, 640, 360, [motionPass]);
+    plumbing.encodePostColorMotion(ctx, [motionPass]);
+    plumbing.encodePostColorMotion(ctx, [motionPass]);
+    expect(motionCalls).toBe(1);
+
+    // Next frame with no motion or reactive target skips callbacks cleanly.
+    const idleCtx = {
+      targets: { views: {} },
+      reactiveView: undefined,
+    } as unknown as NextGenFrameContext;
+    plumbing.prepareFrame(device, enc, idleCtx, 640, 360, [motionPass]);
+    plumbing.encodePostColorMotion(idleCtx, [motionPass]);
+    expect(motionCalls).toBe(1);
+
+    // flushColor always flushes, but only writes deferred motion once the frame reaches resolve,
+    // and always after the flush so the shared colour pass is closed first.
+    const order: string[] = [];
+    const coalescer = { flush: () => order.push('flush') } as unknown as Parameters<
+      NextGenFramePlumbing['flushColor']
+    >[0];
+    const orderedPass = {
+      ...motionPass,
+      encodeMotionReactive() {
+        order.push('motion');
+      },
+    };
+    plumbing.prepareFrame(device, enc, ctx, 640, 360, [orderedPass]);
+    plumbing.flushColor(coalescer, ctx, [orderedPass], PASS_ORDER.sceneCopy);
+    expect(order).toEqual(['flush']);
+    plumbing.flushColor(coalescer, ctx, [orderedPass], PASS_ORDER.resolve);
+    plumbing.flushColor(coalescer, ctx, [orderedPass], PASS_ORDER.post);
+    expect(order).toEqual(['flush', 'flush', 'motion', 'flush']);
+    plumbing.teardown();
   });
 });

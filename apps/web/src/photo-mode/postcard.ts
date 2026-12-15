@@ -9,37 +9,20 @@ import {
 } from '../postcard/compose.ts';
 import type { WorkerFrameCaptureHandle } from '../postcard/worker-capture.ts';
 import { addressFromView } from '../world.ts';
+import {
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoPostcardDecorator,
+} from './events.ts';
 import { wrapDayFraction } from './state.ts';
 
-/**
- * Cancellable document event dispatched just before Photo Mode captures and composes a postcard
- * (#5019). Listeners can inspect the camera pose/time, push Canvas 2D decorators into `decorators`
- * (drawn over the frame before the address caption), optionally override `filename`, or call
- * `event.preventDefault()` to cancel the export.
- */
-export const PHOTO_BEFORE_COMPOSE_EVENT = 'arcward:photo-before-compose';
-
-/** Document event dispatched after Photo Mode finishes saving a postcard PNG (#5019). */
-export const PHOTO_SAVED_EVENT = 'arcward:photo-saved';
-
-/** Canvas 2D callback invoked over the captured frame before the address caption is drawn. */
-export type PhotoPostcardDecorator = (
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-) => void;
-
-export interface PhotoBeforeComposeDetail {
-  readonly spec: RingSpec;
-  readonly pos: RingPos;
-  readonly look: readonly [number, number];
-  readonly timeS: number;
-  readonly dayFraction?: number;
-  /** Mutable list of Canvas 2D decorators drawn in order over the frame before captioning. */
-  readonly decorators: PhotoPostcardDecorator[];
-  /** Optional download filename override (e.g. a vista hunt's `arcward-vista-...png`). */
-  filename?: string;
-}
+export {
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoPostcardDecorator,
+};
 
 export interface PhotoSavedDetail {
   readonly filename: string;
@@ -56,6 +39,7 @@ export interface PhotoSavedDetail {
 export interface PhotoPostcardMetaInput {
   readonly spec: RingSpec;
   readonly baseAddress: WorldAddress;
+  readonly flags?: readonly string[];
   readonly pos: RingPos;
   readonly look: readonly [number, number];
   readonly timeS: number;
@@ -102,11 +86,16 @@ function resolveSafeOrigin(raw: string | undefined): string {
 /** Resolves a canonical Ring-Address caption (with zero external URLs and wrapped solar fraction). */
 export function buildPhotoPostcardCaption(input: PhotoPostcardMetaInput): PostcardCaption {
   const safeOrigin = resolveSafeOrigin(input.origin);
-  const viewAddr = addressFromView(input.spec, input.baseAddress, {
-    pos: input.pos,
-    look: [input.look[0], input.look[1]],
-    timeS: input.timeS,
-  });
+  const viewAddr = addressFromView(
+    input.spec,
+    input.baseAddress,
+    {
+      pos: input.pos,
+      look: [input.look[0], input.look[1]],
+      timeS: input.timeS,
+    },
+    input.flags,
+  );
   const dayFraction =
     input.dayFractionOverride !== undefined
       ? wrapDayFraction(input.dayFractionOverride)

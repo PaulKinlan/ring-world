@@ -1,11 +1,12 @@
 // Lazy gesture-gated Web Audio controller for procedural wildlife soundscapes (`#1309`).
 // Allocates zero Web Audio nodes when idle (`!isFaunaAudioActive`) or before user unlock,
 // computes directional accessibility caption cues cleanly, and never closes caller contexts.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import { createFaunaCueTracker, evaluateFaunaCues, type FaunaCueEvent } from './cues.ts';
 import {
   FAUNA_PROCESSOR,
@@ -48,6 +49,8 @@ export interface CreateFaunaAudioControllerOptions {
   readonly seed?: bigint | number;
   /** Lazy AudioContext factory invoked strictly on `unlock()` when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
+  /** Whether `dispose()` should close a context created by `createContext` (default `true`). */
+  readonly ownsContext?: boolean;
   /** Optional accessibility callback invoked when directional fauna cues trigger. */
   readonly onCue?: (cue: FaunaCueEvent) => void;
   /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
@@ -121,10 +124,6 @@ function paramsDiffer(a: Readonly<FaunaAudioParams>, b: Readonly<FaunaAudioParam
   );
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 function isContextClosed(ctx: BaseAudioContext): boolean {
   try {
     return ctx?.state === 'closed';
@@ -138,15 +137,6 @@ function ownOpt<K extends keyof CreateFaunaAudioControllerOptions>(
   key: K,
 ): CreateFaunaAudioControllerOptions[K] {
   return Object.hasOwn(opts, key) ? opts[key] : undefined;
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  try {
-    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-    return s && typeof s.underrunEvents === 'number' ? s : null;
-  } catch {
-    return null;
-  }
 }
 
 function rampGain(ctx: BaseAudioContext, output: GainNode, target: number, tauS: number): void {
@@ -188,6 +178,7 @@ export function createFaunaAudioController(
   const safeOpts: CreateFaunaAudioControllerOptions =
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const optCreateContext = ownOpt(safeOpts, 'createContext');
+  const optOwnsContext = ownOpt(safeOpts, 'ownsContext');
   const optSeed = ownOpt(safeOpts, 'seed');
   const optVolume = ownOpt(safeOpts, 'volume');
   const optOnCue = ownOpt(safeOpts, 'onCue');
@@ -212,9 +203,7 @@ export function createFaunaAudioController(
   let startedAudio = false;
   let readyPromise: Promise<void> = Promise.resolve();
   let disposed = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let underruns: number | null = null;
-  let baseUnderruns = 0;
+  const underrunTracker = createContextUnderrunTracker(ctx);
   let nextId = 1;
 
   const waiting = new Map<
@@ -279,10 +268,7 @@ export function createFaunaAudioController(
 
   const teardownWorklet = (sendStop: boolean): void => {
     startGen++;
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     hasSent = false;
     const cur = node;
@@ -356,14 +342,10 @@ export function createFaunaAudioController(
     workletLoading = true;
     startedAudio = true;
 
-    const pStats = playbackStats(c);
-    if (pStats) {
-      underruns = 0;
-      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-    }
+    underrunTracker.reset(c);
 
     const startup = (async () => {
-      await c.audioWorklet.addModule(workletUrl);
+      await addTrustedAudioWorkletModule(c, workletUrl);
       if (disposed || workletFailed || gen !== startGen || isContextClosed(c)) {
         if (!disposed && !workletFailed && gen === startGen) {
           workletFailed = true;
@@ -427,30 +409,12 @@ export function createFaunaAudioController(
       }
       workletNode.connect(out);
 
-      if (pStats) {
-        timer = setInterval(() => {
-          const { total, delta } = nextUnderrunDelta(
-            pStats.underrunEvents,
-            baseUnderruns,
-            underruns ?? 0,
-          );
-          if (delta > 0) {
-            try {
-              obs.count('audio.underruns', delta);
-              obs.event('audio.underrun', { events: delta, total, source: 'fauna' });
-            } catch {
-              // Isolate telemetry failures.
-            }
-          }
-          underruns = total;
-        }, UNDERRUN_POLL_MS);
-        (timer as unknown as { unref?: () => void }).unref?.();
-      }
+      underrunTracker.start();
 
       try {
         obs.event('audio.fauna.start', {
           sampleRate: c.sampleRate,
-          underrunsMeasured: pStats !== null,
+          underrunsMeasured: underrunTracker.measured,
         });
       } catch {
         // Isolate telemetry failures.
@@ -490,7 +454,7 @@ export function createFaunaAudioController(
       const created = createCtxFn();
       if (created) {
         audioCtx = created;
-        ownsContext = true;
+        ownsContext = optOwnsContext !== false;
       }
     } catch {
       // Isolate throwing AudioContext factories.
@@ -535,7 +499,7 @@ export function createFaunaAudioController(
       return unlocked;
     },
     get underruns(): number | null {
-      return underruns;
+      return underrunTracker.underruns;
     },
 
     unlock(unlockOpts?: { readonly deferStart?: boolean }): void {
@@ -605,7 +569,8 @@ export function createFaunaAudioController(
           reject(err instanceof Error ? err : new Error('stats postMessage failed'));
         }
       });
-      return { ...s, underruns };
+      underrunTracker.sync();
+      return { ...s, underruns: underrunTracker.underruns };
     },
 
     dispose(): void {

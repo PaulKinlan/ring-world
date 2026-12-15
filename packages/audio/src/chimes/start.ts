@@ -1,8 +1,9 @@
 // Main-thread loader and handle for the procedural modal wind-chime AudioWorklet (`#194`).
+
 import { obs } from '@arcward/obs';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   type ChimeParams,
   emptyChimeParams,
@@ -43,21 +44,9 @@ export interface ChimeAudioHandle {
   stop(): void;
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
   try {
     obs.event(name, payload);
-  } catch {
-    // Isolate telemetry errors from audio lifecycle.
-  }
-}
-
-function safeObsCount(name: string, delta: number): void {
-  try {
-    obs.count(name, delta);
   } catch {
     // Isolate telemetry errors from audio lifecycle.
   }
@@ -69,11 +58,6 @@ function safeObsError(err: unknown, context?: Record<string, unknown>): void {
   } catch {
     // Isolate telemetry errors from audio lifecycle.
   }
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
 /**
@@ -134,29 +118,10 @@ export function startChimeAudio(
     return true;
   };
 
-  const pStats = playbackStats(ctx);
-  let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const pollUnderruns = () => {
-    if (!pStats) return;
-    const { total, delta } = nextUnderrunDelta(
-      pStats.underrunEvents,
-      baseUnderruns,
-      underruns ?? 0,
-    );
-    if (delta > 0) {
-      safeObsCount('audio.underruns', delta);
-      safeObsEvent('audio.underrun', { events: delta, total, source: 'chimes' });
-    }
-    underruns = total;
-  };
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     pendingParamsIndex = -1;
     const current = node;
@@ -172,7 +137,7 @@ export function startChimeAudio(
     if (isClosed()) {
       throw new Error('chimes audio context closed');
     }
-    await ctx.audioWorklet.addModule(chimesUrl);
+    await addTrustedAudioWorkletModule(ctx, chimesUrl);
     if (stopped || failed) return;
     if (isClosed()) {
       throw new Error('chimes audio context closed');
@@ -223,15 +188,11 @@ export function startChimeAudio(
       }
     }
     workletNode.connect(output);
-    if (pStats) {
-      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-      (timer as { unref?: () => void }).unref?.();
-    }
+    underrunTracker.start();
     safeObsEvent('audio.chimes.start', {
       sharedParams: sharedParamsBuf !== null,
       sampleRate: ctx.sampleRate,
-      underrunsMeasured: pStats !== null,
+      underrunsMeasured: underrunTracker.measured,
     });
   })();
   ready.catch((err: unknown) => {
@@ -247,7 +208,7 @@ export function startChimeAudio(
     ready,
     output,
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     setVolume(v: number) {
       if (stopped || failed || ctx.state === 'closed') return;
@@ -288,8 +249,8 @@ export function startChimeAudio(
       return new Promise<ChimeAudioStats>((resolve, reject) => {
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
         });
@@ -302,10 +263,9 @@ export function startChimeAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      safeObsEvent('audio.chimes.stop', { underruns });
+      safeObsEvent('audio.chimes.stop', { underruns: underrunTracker.underruns });
     },
   };
 }

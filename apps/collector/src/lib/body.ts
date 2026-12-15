@@ -1,3 +1,5 @@
+const UTF8_DECODER = new TextDecoder();
+
 /** Thrown when a request body is larger than the limit. */
 export class TooLarge extends Error {}
 
@@ -49,6 +51,7 @@ export async function readLimitedBytes(request: Request, limit: number): Promise
     }
     reader.releaseLock();
   }
+  if (chunks.length === 1) return chunks[0] as Uint8Array;
   const all = new Uint8Array(size);
   let at = 0;
   for (const c of chunks) {
@@ -65,7 +68,7 @@ export async function readLimitedBytes(request: Request, limit: number): Promise
 export async function readLimited(request: Request, limit: number): Promise<string> {
   if (!request) return '';
   const all = await readLimitedBytes(request, limit);
-  return all.byteLength === 0 ? '' : new TextDecoder().decode(all);
+  return all.byteLength === 0 ? '' : UTF8_DECODER.decode(all);
 }
 
 export function json(data: unknown, status = 200): Response {

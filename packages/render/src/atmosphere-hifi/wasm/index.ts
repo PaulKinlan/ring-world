@@ -1,6 +1,7 @@
 // Zero-import synchronous WebAssembly SIMD runtime bridge for atmosphere-hifi CPU LUT builders (#736).
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers / CSP) or lacking Wasm SIMD
 // fall back cleanly to the pure TypeScript reference implementations.
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
 import type { HifiAtmosParams } from '../model.ts';
 import { LUTS_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -59,14 +60,26 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out.subarray(0, p) as Uint8Array<ArrayBuffer>;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: AtmosHifiLutsWasmRuntime | null | undefined;
 let forceTsFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedRuntime = undefined;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the atmosphere-hifi LUT WASM instance while keeping the compiled Module cached. */
+export function disposeAtmosHifiLutsWasmInstance(): void {
+  idleCtrl.dispose();
+}
 
 export function setForceAtmosHifiLutsWasmFallback(fallback: boolean): void {
   forceTsFallback = fallback;
 }
 
 export function resetAtmosHifiLutsWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedRuntime = undefined;
 }
 
@@ -76,7 +89,10 @@ export function hasAtmosHifiLutsWasmRuntime(): boolean {
 
 function getAtmosHifiLutsWasmRuntime(): AtmosHifiLutsWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) idleCtrl.touch();
+    return cachedRuntime;
+  }
   if (
     typeof WebAssembly !== 'object' ||
     WebAssembly === null ||
@@ -87,9 +103,10 @@ function getAtmosHifiLutsWasmRuntime(): AtmosHifiLutsWasmRuntime | null {
     return null;
   }
   try {
-    const bytes = decodeBase64(LUTS_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(decodeBase64(LUTS_KERNEL_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as AtmosHifiLutsExports;
     if (
       !exp.mem ||
@@ -108,6 +125,7 @@ function getAtmosHifiLutsWasmRuntime(): AtmosHifiLutsWasmRuntime | null {
       f32: new Float32Array(buf),
       i32: new Int32Array(buf),
     };
+    idleCtrl.touch();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;

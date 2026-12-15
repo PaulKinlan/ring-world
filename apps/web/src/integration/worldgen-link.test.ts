@@ -23,9 +23,9 @@ import {
   overviewStartColumn,
   ringContext,
 } from '@arcward/worldgen';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { attachCraftLookaheadRenderBridge } from '../craft/lookahead.ts';
-
+import { lazyRenderWorldgen } from './worldgen-lazy.ts';
 import {
   createWorldgenHeightSampler,
   type GenPool,
@@ -48,6 +48,12 @@ import {
   WATERFALLS_PROVINCE_WINDOW,
   type WorldgenHeightSampler,
 } from './worldgen-link.ts';
+
+// The existing suites exercise the loaded path synchronously; the lazy (not yet loaded) path
+// has its own suite in `worldgen-lazy.test.ts` (#6538).
+beforeAll(async () => {
+  await lazyRenderWorldgen.load();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -1911,6 +1917,11 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
       styleOrId: string | undefined;
       opts: { mutation?: unknown; provinceMutations?: boolean } | undefined;
     }> = [];
+    const groundCoverCalls: Array<{
+      grammars: readonly unknown[] | null;
+      mutation: unknown;
+      provinceStyleId: string | undefined;
+    }> = [];
     const treesPass = {
       name: 'trees',
       setFloraGrammars(g: readonly unknown[] | Record<string, unknown> | null) {
@@ -1926,26 +1937,46 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
         surfaceCalls.push({ styleOrId, opts });
       },
     } as unknown as RenderPass;
+    const groundCoverPass = {
+      name: 'groundcover',
+      setBiospherePalette(
+        grammars: readonly unknown[] | null,
+        mutation?: unknown,
+        provinceStyleId?: string,
+      ) {
+        groundCoverCalls.push({ grammars, mutation, provinceStyleId });
+      },
+    } as unknown as RenderPass;
 
     const f = fakePool();
     const link = linkWorldgen({ makePool: () => f.pool });
     link.onInit?.(init(1));
-    link.onPasses?.([treesPass, terrainPass], amber);
+    link.onPasses?.([treesPass, terrainPass, groundCoverPass], amber);
     link.onRing?.(amber);
 
     expect(floraCalls.at(-1)).toBeNull();
+    expect(groundCoverCalls.at(-1)).toEqual({
+      grammars: null,
+      mutation: null,
+      provinceStyleId: undefined,
+    });
     expect(surfaceCalls.at(-1)).toEqual({
       styleOrId: undefined,
       opts: { mutation: null },
     });
 
-    // Non-canonical ring activates ring-seeded FloraGrammar palettes + mutated 19-layer PBR province.
+    // Non-canonical ring activates ring-seeded FloraGrammar palettes + mutated 19-layer PBR province + GroundCoverPass palette (#6609).
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onRing?.(alien);
     expect(floraCalls).toHaveLength(1);
     const grammars = floraCalls[0] as ReadonlyArray<{ archetype: string; frondCardId: string }>;
     expect(grammars.length).toBeGreaterThan(0);
+    expect(groundCoverCalls).toHaveLength(1);
+    expect(groundCoverCalls[0]?.grammars).toBe(grammars);
+    expect(groundCoverCalls[0]?.mutation).not.toBeNull();
+    expect(typeof groundCoverCalls[0]?.provinceStyleId).toBe('string');
     expect(surfaceCalls).toHaveLength(1);
     expect(typeof surfaceCalls[0]?.styleOrId).toBe('string');
     expect(surfaceCalls[0]?.opts?.provinceMutations).toBe(true);
@@ -1954,31 +1985,150 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
     // Device recovery / onPasses re-attachment pushes the same cached alien profile immediately.
     floraCalls.length = 0;
     surfaceCalls.length = 0;
-    link.onPasses?.([treesPass, terrainPass], alien);
+    groundCoverCalls.length = 0;
+    link.onPasses?.([treesPass, terrainPass, groundCoverPass], alien);
     expect(floraCalls[0]).toBe(grammars);
+    expect(groundCoverCalls[0]?.grammars).toBe(grammars);
     expect(surfaceCalls[0]?.opts?.provinceMutations).toBe(true);
 
     // Switching back to canonical amber-hollow resets cleanly to defaults.
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onRing?.(amber);
     expect(floraCalls.at(-1)).toBeNull();
+    expect(groundCoverCalls.at(-1)).toEqual({
+      grammars: null,
+      mutation: null,
+      provinceStyleId: undefined,
+    });
     expect(surfaceCalls.at(-1)).toEqual({ styleOrId: undefined, opts: { mutation: null } });
 
     // ?flags=tree-of-life enables biosphere + province mutations on amber-hollow; ?flags=no-province-mutations suppresses mutations.
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onInit?.({ ...init(1), flags: ['tree-of-life'] } as unknown as RenderInit);
     expect(floraCalls.at(-1)).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.grammars).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.mutation).not.toBeNull();
     expect(surfaceCalls.at(-1)?.opts?.provinceMutations).toBe(true);
 
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onInit?.({
       ...init(1),
       flags: ['tree-of-life', 'no-province-mutations'],
     } as unknown as RenderInit);
     expect(floraCalls.at(-1)).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.grammars).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.mutation).toBeNull();
     expect(surfaceCalls.at(-1)?.opts).toEqual({ mutation: null, provinceMutations: false });
+  });
+
+  it('dispatches genOverview immediately on setRing before onPasses when sky flags are present and uploads completed bands on Frame 1 without duplicate jobs (#6358)', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    const uploads: OverviewData[] = [];
+    const skirtUploads: OverviewData[] = [];
+    const pools: unknown[] = [];
+    const skyPass = (out: OverviewData[]) =>
+      ({ name: 'sky', uploadOverview: (d: OverviewData) => out.push(d) }) as unknown as RenderPass;
+
+    link.onInit?.({ ...init(2), flags: ['atmo-hifi'] } as unknown as RenderInit);
+    link.onRing?.(spec);
+
+    // Overview generation begins immediately during GPU/shader setup before onPasses fires.
+    expect(f.log).toEqual(['broadcast:setRing', 'submit:genOverview', 'submit:genOverview']);
+    const earlyJobs = f.sent.filter((s) => s.job.kind === 'genOverview');
+    expect(earlyJobs).toHaveLength(2);
+
+    // First band completes before onPasses arrives; second band finishes afterwards.
+    earlyJobs[0]?.resolve(band(earlyJobs[0].job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads).toHaveLength(0);
+    expect(link.overviewBands).toBe(1);
+
+    const terrain = {
+      name: 'terrain',
+      setJobPool: (p: unknown) => pools.push(p),
+    } as unknown as RenderPass;
+    link.onPasses?.([skyPass(uploads), terrain], spec);
+    expect(pools).toEqual([f.pool]);
+    // Completed band uploads immediately on Frame 1 with zero duplicate genOverview submissions.
+    expect(uploads).toHaveLength(1);
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview')).toHaveLength(2);
+
+    earlyJobs[1]?.resolve(band(earlyJobs[1].job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads).toHaveLength(2);
+    expect(link.overviewBands).toBe(2);
+
+    // Subsequent onPasses (e.g. Stage-2 skirt mount or device recovery) replays all bands with 0 duplicates.
+    link.onPasses?.([skyPass(uploads), skyPass(skirtUploads), terrain], spec);
+    expect(skirtUploads).toHaveLength(2);
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview')).toHaveLength(2);
+  });
+
+  it('starts early genOverview when onRing arrives before onInit with sky flags (#6358)', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    link.onRing?.(spec);
+    expect(f.sent).toEqual([]);
+
+    link.onInit?.({ ...init(2), flags: ['render-sky'] } as unknown as RenderInit);
+    expect(f.log).toEqual(['broadcast:setRing', 'submit:genOverview', 'submit:genOverview']);
+    expect(f.sent.every((s) => s.job.kind === 'genOverview')).toBe(true);
+  });
+
+  it('cancels stale early genOverview jobs on ring switch before onPasses (#6358)', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    const ringA = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const ringB = ringSpecFromName('crimson-orbit', presets.small).spec;
+    const uploads: OverviewData[] = [];
+    const skyPass = {
+      name: 'sky',
+      uploadOverview: (d: OverviewData) => uploads.push(d),
+    } as unknown as RenderPass;
+
+    link.onInit?.({ ...init(2), flags: ['atmo-hifi'] } as unknown as RenderInit);
+    link.onRing?.(ringA);
+    const jobsA = f.sent.slice();
+    expect(jobsA).toHaveLength(2);
+
+    link.onRing?.(ringB);
+    expect(f.cancelled).toEqual([0, 1]);
+    const jobsB = f.sent.slice(2);
+    expect(jobsB).toHaveLength(2);
+
+    // Late answer from ringA is ignored; ringB bands upload on onPasses.
+    jobsA[0]?.resolve(band(jobsA[0].job));
+    for (const j of jobsB) j.resolve(band(j.job));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    link.onPasses?.([skyPass], ringB);
+    expect(uploads).toHaveLength(2);
+    for (const u of uploads) expect(u.ringKey).toBe(ringKey(ringB));
+  });
+
+  it('suppresses early overview without sky flags and cancels early jobs if onPasses has zero overview takers (#6358)', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    link.onInit?.({ ...init(2), flags: ['terrain'] } as unknown as RenderInit);
+    link.onRing?.(spec);
+    expect(f.sent).toEqual([]);
+
+    link.onInit?.({ ...init(2), flags: ['atmo-hifi'] } as unknown as RenderInit);
+    link.onRing?.(spec);
+    expect(f.sent).toHaveLength(2);
+
+    link.onPasses?.([{ name: 'terrain', setJobPool() {} } as unknown as RenderPass], spec);
+    expect(f.cancelled).toEqual([0, 1]);
+    expect(link.overviewBands).toBe(0);
   });
 });

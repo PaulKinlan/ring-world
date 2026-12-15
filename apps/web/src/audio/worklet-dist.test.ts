@@ -28,11 +28,18 @@ describe('AudioWorklet loader ?worker&url invariant (#4780)', () => {
     };
 
     const addModuleLoaders = Object.entries(loaderSources).filter(([, src]) =>
-      src.includes('audioWorklet.addModule'),
+      src.includes('addTrustedAudioWorkletModule('),
     );
-    expect(addModuleLoaders.length).toBe(37);
+    expect(addModuleLoaders.length).toBe(36);
 
     const violations: string[] = [];
+    for (const [file, src] of Object.entries(loaderSources)) {
+      if (src.includes('audioWorklet.addModule(')) {
+        violations.push(
+          `${file}: calls raw audioWorklet.addModule() instead of addTrustedAudioWorkletModule()`,
+        );
+      }
+    }
     for (const [file, src] of addModuleLoaders) {
       if (RAW_NEW_URL_RE.test(src)) {
         violations.push(`${file}: uses raw new URL(..., import.meta.url) for worklet`);

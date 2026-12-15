@@ -29,13 +29,20 @@ import { isOptionBPhaseInWindow } from '../../profiles.ts';
 import {
   PASS2_FILTER_EMIT_WASM_B64,
   PASS2_GULLY_WASM_B64,
-  PASS2_NOISE_DUAL_WASM_B64,
   PASS2_NOISE_SINGLE_WASM_B64,
   PASS2_PREP_PROV_WASM_B64,
 } from './bytes.ts';
-import { decodeBase64, type Pass2BatchKernel, type Pass2BatchModules } from './kernel-types.ts';
+import {
+  decodeBase64,
+  type Pass2BatchKernel,
+  type Pass2BatchModules,
+  type Pass2NoiseDualKernel,
+  type Pass2NoiseV2Kernel,
+} from './kernel-types.ts';
+import { canUsePass2BatchV2, ensurePass2DualKernel, ensurePass2V2Kernel } from './v2-noise.ts';
 
 export type { Pass2BatchKernel };
+export { canUsePass2BatchV2 };
 
 export const PASS2_BATCH_CHUNK_CAP = 2048;
 export const PASS2_BATCH_MAX_SPECIES = 32;
@@ -103,7 +110,6 @@ function getPass2BatchModules(): Pass2BatchModules | null {
     cachedModules = {
       prep: new WebAssembly.Module(decodeBase64(PASS2_PREP_PROV_WASM_B64)),
       single: new WebAssembly.Module(decodeBase64(PASS2_NOISE_SINGLE_WASM_B64)),
-      dual: new WebAssembly.Module(decodeBase64(PASS2_NOISE_DUAL_WASM_B64)),
       gully: new WebAssembly.Module(decodeBase64(PASS2_GULLY_WASM_B64)),
       filt: new WebAssembly.Module(decodeBase64(PASS2_FILTER_EMIT_WASM_B64)),
     };
@@ -132,26 +138,19 @@ export function getPass2BatchKernel(): Pass2BatchKernel | null {
   try {
     const prepInst = new WebAssembly.Instance(mods.prep, {});
     const singleInst = new WebAssembly.Instance(mods.single, {});
-    const dualInst = new WebAssembly.Instance(mods.dual, {});
     const gullyInst = new WebAssembly.Instance(mods.gully, {});
     const filtInst = new WebAssembly.Instance(mods.filt, {});
 
     const prepBuf = (prepInst.exports.mem as WebAssembly.Memory).buffer;
     const singleBuf = (singleInst.exports.mem as WebAssembly.Memory).buffer;
-    const dualBuf = (dualInst.exports.mem as WebAssembly.Memory).buffer;
     const gullyBuf = (gullyInst.exports.mem as WebAssembly.Memory).buffer;
     const filtBuf = (filtInst.exports.mem as WebAssembly.Memory).buffer;
 
     const singleF64 = new Float64Array(singleBuf);
-    const dualF64 = new Float64Array(dualBuf);
     for (let i = 0; i < 256; i++) {
       const a = (i * TWO_PI) / 256;
-      const gx = dcos(a) * SQRT2;
-      const gy = dsin(a) * SQRT2;
-      singleF64[i] = gx;
-      singleF64[256 + i] = gy;
-      dualF64[i] = gx;
-      dualF64[256 + i] = gy;
+      singleF64[i] = dcos(a) * SQRT2;
+      singleF64[256 + i] = dsin(a) * SQRT2;
     }
 
     cachedKernel = {
@@ -219,27 +218,8 @@ export function getPass2BatchKernel(): Pass2BatchKernel | null {
       ) => void,
       singleFinishTerrace: singleInst.exports.finish_terrace as (n: number) => void,
 
-      dualF64,
-      dualInX: new Float64Array(dualBuf, 8192, 4096),
-      dualInY: new Float64Array(dualBuf, 40960, 4096),
-      dualInBuilder: new Float64Array(dualBuf, 204800, 4096),
-      dualPtTer: new Uint8Array(dualBuf, 368640, 4096),
-      dualInBands: new Float64Array(dualBuf, 524288, 4096),
-      dualInRim: new Float64Array(dualBuf, 557056, 4096),
-      dualInAmp: new Float64Array(dualBuf, 589824, 4096),
-      dualInRidgeW: new Float64Array(dualBuf, 622592, 4096),
-      dualOutBaseH: new Float64Array(dualBuf, 655360, 4096),
-      dualInTerDelta: new Float64Array(dualBuf, 688128, 4096),
-      dualSetSeeds: dualInst.exports.set_seeds as (b: number, c: number) => void,
-      dualBeginTile: dualInst.exports.begin_tile as (x0: number, y0: number) => void,
-      dualEvalAndCombine: dualInst.exports.eval_and_combine as (
-        n: number,
-        pxLocal: number,
-        builderSeaOffset: number,
-        anyTerrace: number,
-        noWrap: number,
-      ) => void,
-      dualFinishTerrace: dualInst.exports.finish_terrace as (n: number) => void,
+      dual: null,
+      v2: null,
 
       gullyF64: new Float64Array(gullyBuf),
       gullyI32: new Int32Array(gullyBuf),
@@ -305,7 +285,6 @@ function ensureRingConfig(k: Pass2BatchKernel, ctx: RingContext, pctx: PlantCont
   k.ridgedSeed = ctx.ridgedSeed;
 
   k.singleSetSeeds(ctx.builderSeed, ctx.fbmSeed, ctx.ridgedSeed);
-  k.dualSetSeeds(ctx.fbmSeed, ctx.ridgedSeed);
 
   // Prep-prov ring config (0..63)
   const pf = k.prepF64;
@@ -654,13 +633,14 @@ function evalNoiseAndCombineStage(
   survCount: number,
   effMode: number,
   carveSet: CarveSet,
-  useDual: boolean,
+  dualNoise: Pass2NoiseDualKernel | null,
+  v2Noise: Pass2NoiseV2Kernel | null,
   noWrap: number,
 ): void {
   const nRidged = k.prepI32[964 >> 2] as number;
   const anyTerrace = k.prepI32[968 >> 2] as number;
 
-  const bandsOut = useDual ? k.dualInBands : k.singleInBands;
+  const bandsOut = v2Noise ? v2Noise.inBands : dualNoise ? dualNoise.inBands : k.singleInBands;
   if (isDx) {
     bandsOut.set(k.prepPtBands.subarray(0, pts));
   } else {
@@ -684,77 +664,113 @@ function evalNoiseAndCombineStage(
   }
 
   let baseHArr: Float64Array;
-  let deltaOut: Float64Array;
-  if (useDual) {
+  if (v2Noise) {
     k.singleInXB.set(k.prepPtXB.subarray(0, pts));
     k.singleInYB.set(k.prepPtYB.subarray(0, pts));
     k.evalBuilder(pts, ctx.builderPeriodS, noWrap);
 
-    k.dualInX.set(k.prepPtXL.subarray(0, pts));
-    k.dualInY.set(k.prepPtYL.subarray(0, pts));
-    k.dualInBuilder.set(k.singleOutBuilder.subarray(0, pts));
-    k.dualInRim.set(k.prepPtRim.subarray(0, pts));
-    k.dualInAmp.set(k.prepPtAmp.subarray(0, pts));
-    k.dualInRidgeW.set(k.prepPtRidgeW.subarray(0, pts));
-    if (anyTerrace !== 0) {
-      k.dualPtTer.set(k.prepPtTerFlag.subarray(0, pts));
-    }
-    k.dualEvalAndCombine(pts, ctx.localPeriodS, ctx.builderSeaOffset, anyTerrace, noWrap);
-    baseHArr = k.dualOutBaseH;
-    deltaOut = k.dualInTerDelta;
-  } else {
-    k.singleInX.set(k.prepPtXL.subarray(0, pts));
-    k.singleInY.set(k.prepPtYL.subarray(0, pts));
-    k.singleInXB.set(k.prepPtXB.subarray(0, pts));
-    k.singleInYB.set(k.prepPtYB.subarray(0, pts));
-    k.singleInRim.set(k.prepPtRim.subarray(0, pts));
-    k.singleInAmp.set(k.prepPtAmp.subarray(0, pts));
-    k.singleInRidgeW.set(k.prepPtRidgeW.subarray(0, pts));
-    if (anyTerrace !== 0) {
-      k.singlePtTer.set(k.prepPtTerFlag.subarray(0, pts));
-    }
-    if (nRidged > 0) {
-      k.singleRidgedIdx.set(k.prepPtRidgedIdx.subarray(0, nRidged));
-    }
-    k.singleEvalAndCombine(
-      pts,
-      ctx.localPeriodS,
-      ctx.builderPeriodS,
-      ctx.builderSeaOffset,
-      nRidged,
-      anyTerrace,
-      noWrap,
-    );
-    baseHArr = k.singleOutBaseH;
-    deltaOut = k.singleInTerDelta;
-  }
+    v2Noise.inX.set(k.prepPtXL.subarray(0, pts));
+    v2Noise.inY.set(k.prepPtYL.subarray(0, pts));
+    v2Noise.inBuilder.set(k.singleOutBuilder.subarray(0, pts));
+    v2Noise.inRim.set(k.prepPtRim.subarray(0, pts));
+    v2Noise.inAmp.set(k.prepPtAmp.subarray(0, pts));
+    v2Noise.inRidgeW.set(k.prepPtRidgeW.subarray(0, pts));
+    v2Noise.evalPreTerrace(pts, ctx.localPeriodS, ctx.builderSeaOffset, noWrap);
 
-  if (anyTerrace !== 0) {
-    const terFlag = k.prepPtTerFlag;
-    const terCntArr = k.prepPtTerCount;
-    const terW = k.prepPtTerW;
-    const terStep = k.prepPtTerStep;
-    for (let i = 0; i < pts; i++) {
-      if (terFlag[i] === 0) continue;
-      const baseH = baseHArr[i] as number;
-      const cnt = terCntArr[i] as number;
-      const base4 = i << 2;
-      if (cnt === 1 && terW[base4] === 1) {
-        const step = terStep[base4] as number;
-        deltaOut[i] = -TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step);
-      } else {
-        let td = 0;
+    baseHArr = v2Noise.outBaseH;
+    if (anyTerrace !== 0) {
+      const terFlag = k.prepPtTerFlag;
+      const terCntArr = k.prepPtTerCount;
+      const terW = k.prepPtTerW;
+      const terStep = k.prepPtTerStep;
+      for (let i = 0; i < pts; i++) {
+        if (terFlag[i] === 0) continue;
+        let h = baseHArr[i] as number;
+        const cnt = terCntArr[i] as number;
+        const base4 = i << 2;
         for (let t = 0; t < cnt; t++) {
           const step = terStep[base4 + t] as number;
-          td +=
+          h +=
             (terW[base4 + t] as number) *
-            (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+            (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * h) / step));
         }
-        deltaOut[i] = td;
+        baseHArr[i] = h;
       }
     }
-    if (useDual) k.dualFinishTerrace(pts);
-    else k.singleFinishTerrace(pts);
+    v2Noise.evalFineAndFinish(pts, ctx.localPeriodS, noWrap);
+  } else {
+    let deltaOut: Float64Array;
+    if (dualNoise) {
+      k.singleInXB.set(k.prepPtXB.subarray(0, pts));
+      k.singleInYB.set(k.prepPtYB.subarray(0, pts));
+      k.evalBuilder(pts, ctx.builderPeriodS, noWrap);
+
+      dualNoise.inX.set(k.prepPtXL.subarray(0, pts));
+      dualNoise.inY.set(k.prepPtYL.subarray(0, pts));
+      dualNoise.inBuilder.set(k.singleOutBuilder.subarray(0, pts));
+      dualNoise.inRim.set(k.prepPtRim.subarray(0, pts));
+      dualNoise.inAmp.set(k.prepPtAmp.subarray(0, pts));
+      dualNoise.inRidgeW.set(k.prepPtRidgeW.subarray(0, pts));
+      if (anyTerrace !== 0) {
+        dualNoise.ptTer.set(k.prepPtTerFlag.subarray(0, pts));
+      }
+      dualNoise.evalAndCombine(pts, ctx.localPeriodS, ctx.builderSeaOffset, anyTerrace, noWrap);
+      baseHArr = dualNoise.outBaseH;
+      deltaOut = dualNoise.inTerDelta;
+    } else {
+      k.singleInX.set(k.prepPtXL.subarray(0, pts));
+      k.singleInY.set(k.prepPtYL.subarray(0, pts));
+      k.singleInXB.set(k.prepPtXB.subarray(0, pts));
+      k.singleInYB.set(k.prepPtYB.subarray(0, pts));
+      k.singleInRim.set(k.prepPtRim.subarray(0, pts));
+      k.singleInAmp.set(k.prepPtAmp.subarray(0, pts));
+      k.singleInRidgeW.set(k.prepPtRidgeW.subarray(0, pts));
+      if (anyTerrace !== 0) {
+        k.singlePtTer.set(k.prepPtTerFlag.subarray(0, pts));
+      }
+      if (nRidged > 0) {
+        k.singleRidgedIdx.set(k.prepPtRidgedIdx.subarray(0, nRidged));
+      }
+      k.singleEvalAndCombine(
+        pts,
+        ctx.localPeriodS,
+        ctx.builderPeriodS,
+        ctx.builderSeaOffset,
+        nRidged,
+        anyTerrace,
+        noWrap,
+      );
+      baseHArr = k.singleOutBaseH;
+      deltaOut = k.singleInTerDelta;
+    }
+
+    if (anyTerrace !== 0) {
+      const terFlag = k.prepPtTerFlag;
+      const terCntArr = k.prepPtTerCount;
+      const terW = k.prepPtTerW;
+      const terStep = k.prepPtTerStep;
+      for (let i = 0; i < pts; i++) {
+        if (terFlag[i] === 0) continue;
+        const baseH = baseHArr[i] as number;
+        const cnt = terCntArr[i] as number;
+        const base4 = i << 2;
+        if (cnt === 1 && terW[base4] === 1) {
+          const step = terStep[base4] as number;
+          deltaOut[i] = -TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step);
+        } else {
+          let td = 0;
+          for (let t = 0; t < cnt; t++) {
+            const step = terStep[base4 + t] as number;
+            td +=
+              (terW[base4 + t] as number) *
+              (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+          }
+          deltaOut[i] = td;
+        }
+      }
+      if (dualNoise) dualNoise.finishTerrace(pts);
+      else k.singleFinishTerrace(pts);
+    }
   }
 
   if (effMode === 0) {
@@ -840,7 +856,8 @@ export function runPass2BatchWasm(input: Pass2BatchInput): {
   readonly count: number;
   readonly instances: Float32Array;
 } | null {
-  if (resolveTerrainVersion(input.ctx) === 2) return null;
+  const isV2 = resolveTerrainVersion(input.ctx) === 2;
+  if (isV2 && !canUsePass2BatchV2(input.ctx, input.uTileMin - 1, input.uTileMax + 1)) return null;
   const k = getPass2BatchKernel();
   if (!k) return null;
 
@@ -855,16 +872,28 @@ export function runPass2BatchWasm(input: Pass2BatchInput): {
 
   ensureRingConfig(k, ctx, pctx);
 
-  // Decide once per tile whether to use the dedicated dual (fbm+ridged) SIMD module or the
-  // single/sparse module, and initialize its generation-tagged fine-octave vertex cache (o=7..11).
-  const useDual =
-    bounds.singleStyle >= 0
-      ? (ctx.provinceStyles[bounds.singleStyle] as ProvinceStyleEntry).ridgeWeight > 0
-      : bounds.activeAnyRidge;
+  // Select mutually exclusive noise kernel: V2 (`pass2-noise-v2`) vs V1 `dual` or `single`.
   const tileX0 = input.baseTs0 * 0.015625;
   const tileY0 = input.uTileMin * 0.000244140625;
-  if (useDual) k.dualBeginTile(tileX0, tileY0);
-  else k.singleBeginTile(tileX0, tileY0);
+  let dualNoise: Pass2NoiseDualKernel | null = null;
+  let v2Noise: Pass2NoiseV2Kernel | null = null;
+  if (isV2) {
+    v2Noise = ensurePass2V2Kernel(k, ctx.fbmSeed, ctx.ridgedSeed);
+    if (!v2Noise) return null;
+    v2Noise.beginTile(tileX0, tileY0);
+  } else {
+    const useDual =
+      bounds.singleStyle >= 0
+        ? (ctx.provinceStyles[bounds.singleStyle] as ProvinceStyleEntry).ridgeWeight > 0
+        : bounds.activeAnyRidge;
+    if (useDual) {
+      dualNoise = ensurePass2DualKernel(k, ctx.fbmSeed, ctx.ridgedSeed);
+      if (!dualNoise) return null;
+      dualNoise.beginTile(tileX0, tileY0);
+    } else {
+      k.singleBeginTile(tileX0, tileY0);
+    }
+  }
 
   // Per-tile config on prep-prov
   const pf = k.prepF64;
@@ -995,7 +1024,8 @@ export function runPass2BatchWasm(input: Pass2BatchInput): {
       chunkN,
       effMode,
       carveSet,
-      useDual,
+      dualNoise,
+      v2Noise,
       tileNoWrap,
     );
     const s1 = k.filterCenter(chunkN);
@@ -1015,7 +1045,8 @@ export function runPass2BatchWasm(input: Pass2BatchInput): {
       s1,
       effMode,
       carveSet,
-      useDual,
+      dualNoise,
+      v2Noise,
       tileNoWrap,
     );
     const s2 = k.filterDx(s1);
@@ -1035,7 +1066,8 @@ export function runPass2BatchWasm(input: Pass2BatchInput): {
       s2,
       effMode,
       carveSet,
-      useDual,
+      dualNoise,
+      v2Noise,
       tileNoWrap,
     );
     acceptedTotal = k.filterDyAndEmit(s2, PLANT_TILE_CAP);

@@ -5,5 +5,5 @@
 - Source: tools/models/generate/orbital-jump-ship.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: orbital-jump-ship.f8cbe93f.glb
+- File: orbital-jump-ship.bd812d27.glb
 - Command: pnpm models import tools/models/generate/orbital-jump-ship.ts --id craft/orbital-jump-ship --kind craft --licence Arcward procedural --export buildOrbitalJumpShipModel

@@ -157,6 +157,11 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
       expect(bodyOnly).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(bodyOnly).toContain('ARTIFACT_HDR_CAP');
       expect(bodyOnly).toContain('clampArtifactHdr');
+      expect(bodyOnly).toContain('let ggxScalar =');
+      expect(bodyOnly).toContain('let visDenom =');
+      expect(bodyOnly).toContain('let specFresnel =');
+      expect(bodyOnly).toContain('let reflZ = reflect(-V, N).z;');
+      expect(bodyOnly).toContain('let envSpecTerm =');
 
       for (const m of bodyOnly.matchAll(
         /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
@@ -592,13 +597,14 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     expect(pass.lastUploadedBytes).toBe(0);
   });
 
-  it('builds a ~1.1k-tri 16-side Low-tier artifact lathe LOD while preserving 36-side High geometry and selects per ctx.quality (#6298)', async () => {
+  it('builds a 24-side Low-tier artifact lathe LOD with <= 0.35x tris of 56-side High geometry and selects per ctx.quality (#6298, #6366)', async () => {
     const high = buildArtifactMesh('high');
     const low = buildArtifactMesh('low');
-    expect(high.indexCount / 3).toBe(5_208);
+    expect(high.indexCount / 3).toBe(10_960);
     const lowTris = low.indexCount / 3;
-    expect(lowTris).toBeGreaterThanOrEqual(900);
-    expect(lowTris).toBeLessThanOrEqual(1_350);
+    expect(lowTris).toBeGreaterThanOrEqual(2_000);
+    expect(lowTris).toBeLessThanOrEqual(3_800);
+    expect(lowTris).toBeLessThanOrEqual((high.indexCount / 3) * 0.35);
     expect(low.indexCount % 3).toBe(0);
     expect(low.vertices.length).toBe(low.vertexCount * ARTIFACT_VERTEX_FLOATS);
 
@@ -620,6 +626,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     expect(lod.high.indexCount).toBe(high.indexCount);
     const totalVerts = lod.vertices.length / ARTIFACT_VERTEX_FLOATS;
     expect(totalVerts).toBe(low.vertexCount + high.vertexCount);
+    expect(totalVerts).toBeLessThan(65_535);
     for (const idx of lod.indices) {
       expect(idx).toBeLessThan(totalVerts);
     }

@@ -9,6 +9,7 @@ import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
 import { configureDeclarativeBoot } from './flag-helpers.ts';
 import { allFlags, flagsOn } from './flags.ts';
+import { statusText, viewSpeedMps } from './status-line.ts';
 import {
   DOCKED_TOOLS_DEFAULT_FLAGS,
   isFlagDisabled,
@@ -21,8 +22,6 @@ import {
   SCENERY_DEFAULT_FLAGS,
   SCENERY_EXTRAS_FLAGS,
   SKELETON_DEFAULT_FLAGS,
-  statusText,
-  viewSpeedMps,
   WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
@@ -205,9 +204,9 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
     }
   });
 
-  it('keeps arch-optics on and demotes the 50 noisy scenery passes to opt-in / ?flags=scenery (#5374)', () => {
+  it('keeps arch-optics on and demotes the 45 noisy scenery passes to opt-in / ?flags=scenery (#5374)', () => {
     expect(SCENERY_DEFAULT_FLAGS).toEqual(['arch-optics']);
-    expect(SCENERY_EXTRAS_FLAGS).toHaveLength(50);
+    expect(SCENERY_EXTRAS_FLAGS).toHaveLength(45);
 
     const bare = resolveSkeletonDefaultFlags(new Set());
     expect(bare).toContain('arch-optics');

@@ -5,5 +5,5 @@
 - Source: tools/models/generate/modular-shelter-kit.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: shelter-roof-canopy.9771f146.glb
+- File: shelter-roof-canopy.80c95c30.glb
 - Command: pnpm models import tools/models/generate/modular-shelter-kit.ts --id prop/shelter-roof-canopy --kind prop --licence Arcward procedural --export buildShelterRoofCanopy

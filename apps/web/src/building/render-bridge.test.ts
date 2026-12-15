@@ -100,13 +100,16 @@ describe('building render-bridge (#1717)', () => {
     // Buffer batch sent BEFORE onPasses arrives, then replay on registration.
     const sender = createBuildingRenderSender(channel.port1);
     const snap = makeSnapshot(rkA, 3);
+    const ownership = new Uint8Array([1, 0, 1, 1]);
     await sendAndWaitPortMessage(channel.port2, () => {
-      sender.send(snap, true);
+      sender.send(snap, true, ownership);
+      ownership.fill(0);
     });
 
     hooks.onPasses?.([mockPass], specA);
     expect(reducedStates.at(-1)).toBe(true);
     expect(received.at(-1)?.count).toBe(3);
+    expect(received.at(-1)?.ownedByLocal).toEqual(new Uint8Array([1, 0, 1]));
     expect(received.at(-1)?.s.length).toBe(3);
     expect(received.at(-1)?.s[2]).toBe(14);
     expect(received.at(-1)?.enclosed[0]).toBe(1);
@@ -147,13 +150,14 @@ describe('building render-bridge (#1717)', () => {
   it('keeps sender slice + postMessage serialization within Rule-9 CPU budget', async () => {
     const spec = ringSpecFromName('amber-reach').spec;
     const snap = makeSnapshot(ringKey(spec), 64);
+    const ownership = new Uint8Array(64).fill(1);
     const channel = new MessageChannel();
     const sender = createBuildingRenderSender(channel.port1);
 
     // Real budget <= 0.15 ms/post; Rule-9 10x CI limit = 1.5 ms.
     const m = await measureBudget(
       () => {
-        for (let i = 0; i < 20; i++) sender.send(snap, false);
+        for (let i = 0; i < 20; i++) sender.send(snap, false, ownership);
       },
       { rounds: 4, warmups: 1, pauseMs: 5 },
     );

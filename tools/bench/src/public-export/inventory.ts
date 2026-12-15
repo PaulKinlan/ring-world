@@ -315,7 +315,7 @@ const SUBSYSTEM_CATALOG: Readonly<Record<string, SubsystemSpec>> = {
     benchmarkLabel: 'OPFS LRU + SW fetch + V8 ESM cold parse',
     pureTsUs: 45,
     wasmUs: null,
-    budgetLabel: 'SPA hop < 50 ms; preload <= 115 kB gz',
+    budgetLabel: 'SPA hop < 50 ms; preload <= 75 kB gz',
     typicalSessionCalls: 250,
     residentThreads: 0,
     threadNote: 'Coordinates main + worker fleet',

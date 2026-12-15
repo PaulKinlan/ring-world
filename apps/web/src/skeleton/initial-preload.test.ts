@@ -13,13 +13,24 @@ import {
   resolveActiveLazyFlags,
 } from './flag-manifest.ts';
 import { allFlags } from './flags.ts';
-import { seedWorkerIfReady } from './lazy-detmath-seed.ts';
+import { realGen0Host, seedWorkerIfReady } from './lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './query-extras.ts';
 import { startSkeleton, BARE_ROOT_LAZY_WORKER_FLAGS as WIRE_BARE_FLAGS } from './wire.ts';
 
 const RAW_SOURCES = {
   ...import.meta.glob(
-    ['../app.ts', './wire.ts', './bare-launchers.ts', './default-flags.ts', './flag-manifest.ts'],
+    [
+      '../main.ts',
+      '../app.ts',
+      './wire.ts',
+      './bare-launchers.ts',
+      './bare-launcher-flags.ts',
+      './chunk-reload.ts',
+      './frame-yield.ts',
+      './default-flags.ts',
+      './flag-manifest.ts',
+      '../flags/ui-onboarding-and-privacy/mount.ts',
+    ],
     {
       eager: true,
       query: '?raw',
@@ -81,6 +92,8 @@ describe('initial HTML preload diet (#5374)', () => {
       './integration/detmath-seed.ts',
       './instant-class-switch/transform.ts',
       './gpu-help/text.ts',
+      './perf-profiler/device.ts',
+      './skeleton/boot-deferred.ts',
       '@arcward/detmath',
       '@arcward/light',
       '@arcward/render',
@@ -91,9 +104,28 @@ describe('initial HTML preload diet (#5374)', () => {
       expect(appImports, `app.ts must not statically import ${forbidden}`).not.toContain(forbidden);
     }
 
+    const mainImports = extractStaticValueImports(readSource('../main.ts'));
+    for (const forbidden of [
+      './build-info.ts',
+      './sw-register.ts',
+      './skeleton/boot-deferred.ts',
+      './skeleton/cpu-performance.ts',
+      './skeleton/speculation-rules.ts',
+      './skeleton/stale-chunk.ts',
+    ]) {
+      expect(mainImports, `main.ts must not statically import ${forbidden}`).not.toContain(
+        forbidden,
+      );
+    }
+
     const wireImports = extractStaticValueImports(readSource('./wire.ts'));
     for (const forbidden of [
       './bare-launchers.ts',
+      './boot-deferred.ts',
+      './crash-report.ts',
+      './secondary-boot.ts',
+      './stale-chunk.ts',
+      './status-line.ts',
       '../world.ts',
       '../craft/bridge.ts',
       './flags.ts',
@@ -102,6 +134,19 @@ describe('initial HTML preload diet (#5374)', () => {
         forbidden,
       );
     }
+
+    expect(extractStaticValueImports(readSource('./chunk-reload.ts'))).not.toContain(
+      './stale-chunk.ts',
+    );
+    expect(extractStaticValueImports(readSource('./frame-yield.ts'))).not.toContain(
+      './stale-chunk.ts',
+    );
+    expect(extractStaticValueImports(readSource('./bare-launcher-flags.ts'))).not.toContain(
+      '../keyboard-guards.ts',
+    );
+    expect(
+      extractStaticValueImports(readSource('../flags/ui-onboarding-and-privacy/mount.ts')),
+    ).not.toContain('../../skeleton/stale-chunk.ts');
 
     for (const rel of ['./default-flags.ts', './flag-manifest.ts']) {
       const imports = extractStaticValueImports(readSource(rel));
@@ -200,8 +245,10 @@ describe('initial HTML preload diet (#5374)', () => {
     };
 
     expect(seedWorkerIfReady(first)).toBe(first);
+    expect(realGen0Host(first as unknown as Worker)).toBeUndefined();
     await vi.dynamicImportSettled();
-    expect(seedWorkerIfReady(second)).toBe(second);
+    expect(seedWorkerIfReady(second, true)).toBe(second);
+    expect(realGen0Host(second as unknown as Worker)).toBe(second);
     expect(secondMsgs.length).toBe(1);
     const seedMsg = secondMsgs[0] as { __arcwardDetmathSeed?: boolean; modules?: unknown };
     expect(seedMsg.__arcwardDetmathSeed).toBe(true);
@@ -309,5 +356,23 @@ describe('initial HTML preload diet (#5374)', () => {
     expect(needsOptInConfigurePreload('?flags=ringworld-flight')).toBe(false);
     const flightFlag = bootFlagPlaceholders().find((f) => f.name === 'ringworld-flight');
     expect(typeof flightFlag?.configure).toBe('function');
+  });
+
+  it('preloads only mobile-shell on coarse-pointer cold boot without downloading default-flags-lazy', async () => {
+    vi.resetModules();
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(pointer: coarse)' }));
+    const manifest = await import('./flag-manifest.ts');
+    expect(manifest.needsOptInConfigurePreload('')).toBe(true);
+
+    await manifest.preloadOptInConfigureFlags('');
+    expect(manifest.needsOptInConfigurePreload('')).toBe(false);
+
+    const after = manifest.bootFlagPlaceholders();
+    const mobileShell = after.find((f) => f.name === 'mobile-shell');
+    expect(typeof mobileShell?.configure).toBe('function');
+
+    // Other default apply-only flags (e.g. audio-soundscape / world-screens) remain unresolved stubs.
+    const worldScreens = after.find((f) => f.name === 'world-screens');
+    expect(worldScreens?.apply).toBeUndefined();
   });
 });

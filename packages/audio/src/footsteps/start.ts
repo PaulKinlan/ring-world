@@ -1,9 +1,10 @@
 // Main-thread loader & handle for `'arcward-footsteps'` procedural material footsteps (`#1172`).
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   FOOTSTEP_PROCESSOR,
   type FootstepIn,
@@ -55,10 +56,6 @@ export interface FootstepAudioHandle {
   stop(): void;
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 function isContextClosed(ctx: BaseAudioContext): boolean {
   try {
     return ctx?.state === 'closed';
@@ -72,15 +69,6 @@ function ownOpt<K extends keyof StartFootstepOptions>(
   key: K,
 ): StartFootstepOptions[K] {
   return Object.hasOwn(opts, key) ? opts[key] : undefined;
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  try {
-    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-    return s && typeof s.underrunEvents === 'number' ? s : null;
-  } catch {
-    return null;
-  }
 }
 
 function rampGain(ctx: BaseAudioContext, output: GainNode, target: number, tauS: number): void {
@@ -210,33 +198,10 @@ export function startFootstepAudio(
     return true;
   };
 
-  const pStats = playbackStats(ctx);
-  let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const pollUnderruns = () => {
-    if (!pStats) return;
-    const { total, delta } = nextUnderrunDelta(
-      pStats.underrunEvents,
-      baseUnderruns,
-      underruns ?? 0,
-    );
-    if (delta > 0) {
-      try {
-        obs.count('audio.underruns', delta);
-        obs.event('audio.underrun', { events: delta, total, source: 'footsteps' });
-      } catch {
-        // Isolate telemetry failures during underrun polling.
-      }
-    }
-    underruns = total;
-  };
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     const current = node;
     node = null;
@@ -257,7 +222,7 @@ export function startFootstepAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(footstepUrl);
+    await addTrustedAudioWorkletModule(ctx, footstepUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (!stopped && !failed) {
         failed = true;
@@ -321,15 +286,11 @@ export function startFootstepAudio(
       }
     }
     workletNode.connect(output);
-    if (pStats) {
-      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-      (timer as unknown as { unref?: () => void }).unref?.();
-    }
+    underrunTracker.start();
     try {
       obs.event('audio.footsteps.start', {
         sampleRate: ctx.sampleRate,
-        underrunsMeasured: pStats !== null,
+        underrunsMeasured: underrunTracker.measured,
       });
     } catch {
       // Isolate telemetry failures during audio startup.
@@ -352,7 +313,7 @@ export function startFootstepAudio(
     ready,
     output,
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     setVolume(v: number) {
       if (stopped || failed) return;
@@ -386,8 +347,8 @@ export function startFootstepAudio(
       return new Promise<FootstepAudioStats>((resolve, reject) => {
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
         });
@@ -400,12 +361,11 @@ export function startFootstepAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      pollUnderruns();
       rampGain(ctx, output, 0, 0.005);
       rejectWaiting('audio stopped');
       teardown(true);
       try {
-        obs.event('audio.footsteps.stop', { underruns });
+        obs.event('audio.footsteps.stop', { underruns: underrunTracker.underruns });
       } catch {
         // Isolate telemetry failures during audio teardown.
       }

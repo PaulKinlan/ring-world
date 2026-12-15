@@ -5,5 +5,5 @@
 - Source: tools/models/generate/coral-tide-observatory.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: coral-tide-observatory.d0223b36.glb
+- File: coral-tide-observatory.c2704d7c.glb
 - Command: pnpm models import tools/models/generate/coral-tide-observatory.ts --id station/coral-tide-observatory --kind station --licence Arcward procedural --export buildCoralTideObservatoryModel

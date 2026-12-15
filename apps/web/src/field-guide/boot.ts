@@ -34,6 +34,12 @@ import {
   shouldToggleFieldGuide,
 } from './entries.ts';
 import {
+  FIELD_GUIDE_EXPERIENCES_STORAGE_KEY,
+  FIELD_GUIDE_SPECIMENS_STORAGE_KEY,
+  hydratePersistedExperienceHighlight,
+  hydratePersistedSpecimenHighlight,
+} from './experience-entries.ts';
+import {
   applyFieldGuideDiscoveryUpdate,
   FIELD_GUIDE_ECOLOGY_EVENT,
   FIELD_GUIDE_FAUNA_EVENT,
@@ -248,6 +254,18 @@ export function attachFieldGuide(
     opts.ringKey,
     storage,
   );
+  const hydratePersistedWave40Discoveries = (): void => {
+    const activeKey = speciesState.ringIdentity?.ringKey ?? opts.ringKey ?? null;
+    const expUpdate = hydratePersistedExperienceHighlight(storage, activeKey);
+    if (expUpdate) {
+      liveDiscoveries = applyFieldGuideDiscoveryUpdate(liveDiscoveries, expUpdate);
+    }
+    const specUpdate = hydratePersistedSpecimenHighlight(storage, activeKey);
+    if (specUpdate) {
+      liveDiscoveries = applyFieldGuideDiscoveryUpdate(liveDiscoveries, specUpdate);
+    }
+  };
+  hydratePersistedWave40Discoveries();
   let lastNearbyActiveSpecies: { speciesId: number; speciesName?: string }[] = [];
   const seenLiveEvents = new WeakSet<Event>();
 
@@ -306,7 +324,7 @@ export function attachFieldGuide(
       try {
         const timeS = app.readCurrentView?.()?.timeS;
         if (typeof timeS === 'number' && Number.isFinite(timeS)) {
-          const dayFrac = floorMod(tAt(app.spec, pos, timeS), 1);
+          const dayFrac = floorMod(tAt(app.spec, pos, timeS, app.flags), 1);
           daylight = 0.5 - 0.5 * Math.cos(2 * Math.PI * dayFrac);
         }
       } catch {
@@ -1114,7 +1132,9 @@ export function attachFieldGuide(
   const onOpenFieldGuide = (ev: Event): void => {
     if (stopped) return;
     ev.preventDefault?.();
-    toggleOpen();
+    const openDetail = (ev as CustomEvent<{ open?: unknown } | undefined>).detail?.open;
+    if (openDetail === true) setOpen(true);
+    else toggleOpen();
   };
   doc?.addEventListener?.('arcward:open-field-guide', onOpenFieldGuide);
 
@@ -1154,12 +1174,15 @@ export function attachFieldGuide(
     if (
       storageEv.key !== null &&
       storageEv.key !== FIELD_GUIDE_STORAGE_KEY &&
-      storageEv.key !== FIELD_GUIDE_SPECIES_EVIDENCE_STORAGE_KEY
+      storageEv.key !== FIELD_GUIDE_SPECIES_EVIDENCE_STORAGE_KEY &&
+      storageEv.key !== FIELD_GUIDE_EXPERIENCES_STORAGE_KEY &&
+      storageEv.key !== FIELD_GUIDE_SPECIMENS_STORAGE_KEY
     ) {
       return;
     }
     discovered = loadDiscoveredMilestones(storage);
     speciesState = { ...speciesState, store: loadSpeciesEvidenceStore(storage) };
+    hydratePersistedWave40Discoveries();
     render();
     dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
   };
@@ -1324,6 +1347,7 @@ export function attachFieldGuide(
       liveDiscoveries = [];
       lastNearbyActiveSpecies = [];
       speciesState = syncSpeciesEvidenceRingContext(speciesState, app.spec, opts.ringKey);
+      hydratePersistedWave40Discoveries();
       sampleNow();
     }
   });

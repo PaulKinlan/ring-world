@@ -1169,6 +1169,10 @@ export function attachSharedEdits(
   const unregisterHost = registerSharedEditsHost(doc, {
     ringKey: () => client.status().ringKey,
     authorId: () => client.status().authorId,
+    verifiedAuthorId: () => {
+      const status = client.status();
+      return status.active && status.sharedMode && status.authorVerified ? status.authorId : null;
+    },
     activeOps: () => client.activeOps(),
     submitEdit: (input) => {
       const res = client.submitEdit(input);

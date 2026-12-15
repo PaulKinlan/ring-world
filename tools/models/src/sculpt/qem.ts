@@ -131,11 +131,17 @@ export function simplifyQemFast(mesh: SourceMesh, targetTriangles: number): QemR
     }
   };
 
+  let initialLiveTris = 0;
   for (let ti = 0; ti < triCount; ti++) {
     const o = ti * 3;
     const i0 = workTri[o] ?? 0;
     const i1 = workTri[o + 1] ?? 0;
     const i2 = workTri[o + 2] ?? 0;
+    if (i0 === i1 || i1 === i2 || i2 === i0) {
+      triAlive[ti] = 0;
+      continue;
+    }
+    initialLiveTris++;
     linkTriVert(i0, ti);
     linkTriVert(i1, ti);
     linkTriVert(i2, ti);
@@ -321,10 +327,9 @@ export function simplifyQemFast(mesh: SourceMesh, targetTriangles: number): QemR
     pushHeap(a, b, err, keepB);
   }
 
-  let liveTris = triCount;
+  let liveTris = initialLiveTris;
   let maxError = 0;
-  let maxRequeues = edgeLen * 4;
-  const touchedTris: number[] = [];
+  let maxRequeues = edgeLen * 8;
 
   while (liveTris > target && heapLen > 0 && maxRequeues > 0) {
     const rawA = hA[0] ?? 0;
@@ -375,7 +380,6 @@ export function simplifyQemFast(mesh: SourceMesh, targetTriangles: number): QemR
     const kz = pos[kp + 2] ?? 0;
 
     // Check normal flip across surviving triangles incident to `drop`
-    touchedTris.length = 0;
     let fold = false;
     let node = vHead[drop] ?? -1;
     while (node !== -1) {
@@ -385,9 +389,7 @@ export function simplifyQemFast(mesh: SourceMesh, targetTriangles: number): QemR
         const t0 = findRoot(workTri[to] ?? 0);
         const t1 = findRoot(workTri[to + 1] ?? 0);
         const t2 = findRoot(workTri[to + 2] ?? 0);
-        if (t0 === keep || t1 === keep || t2 === keep) {
-          touchedTris.push(ti);
-        } else {
+        if (t0 !== keep && t1 !== keep && t2 !== keep) {
           const n0 = t0 === drop ? keep : t0;
           const n1 = t1 === drop ? keep : t1;
           const n2 = t2 === drop ? keep : t2;
@@ -417,14 +419,13 @@ export function simplifyQemFast(mesh: SourceMesh, targetTriangles: number): QemR
             fold = true;
             break;
           }
-          const dot =
-            (nx * (triNorm[to] ?? 0) + ny * (triNorm[to + 1] ?? 0) + nz * (triNorm[to + 2] ?? 0)) /
-            nl;
-          if (dot < 0.25) {
+          const ox = triNorm[to] ?? 0;
+          const oy = triNorm[to + 1] ?? 0;
+          const oz = triNorm[to + 2] ?? 0;
+          if (ox * ox + oy * oy + oz * oz > 1e-12 && (nx * ox + ny * oy + nz * oz) / nl < 0.25) {
             fold = true;
             break;
           }
-          touchedTris.push(ti);
         }
       }
       node = nodeNext[node] ?? -1;
@@ -442,24 +443,52 @@ export function simplifyQemFast(mesh: SourceMesh, targetTriangles: number): QemR
     }
     if (err > maxError) maxError = err;
 
-    // Splice `drop` surviving incident triangles into `keep`'s list and mark collapsed tris dead
-    for (let i = 0; i < touchedTris.length; i++) {
-      const ti = touchedTris[i] ?? 0;
-      const to = ti * 3;
-      const t0 = findRoot(workTri[to] ?? 0);
-      const t1 = findRoot(workTri[to + 1] ?? 0);
-      const t2 = findRoot(workTri[to + 2] ?? 0);
-      if (t0 === t1 || t1 === t2 || t2 === t0) {
-        if ((triAlive[ti] ?? 0) !== 0) {
+    // Splice `drop`'s surviving incident nodes directly into `keep`'s list in-place (reusing the
+    // initial `triCount * 3` pool with zero extra allocations) and mark collapsed triangles dead.
+    let commitNode = vHead[drop] ?? -1;
+    vHead[drop] = -1;
+    while (commitNode !== -1) {
+      const nextNode = nodeNext[commitNode] ?? -1;
+      const ti = nodeTri[commitNode] ?? 0;
+      if ((triAlive[ti] ?? 0) !== 0) {
+        const to = ti * 3;
+        const t0 = findRoot(workTri[to] ?? 0);
+        const t1 = findRoot(workTri[to + 1] ?? 0);
+        const t2 = findRoot(workTri[to + 2] ?? 0);
+        if (t0 === t1 || t1 === t2 || t2 === t0) {
           triAlive[ti] = 0;
           liveTris--;
+        } else {
+          workTri[to] = t0;
+          workTri[to + 1] = t1;
+          workTri[to + 2] = t2;
+          const p0 = t0 * 3;
+          const p1 = t1 * 3;
+          const p2 = t2 * 3;
+          const ax = pos[p0] ?? 0;
+          const ay = pos[p0 + 1] ?? 0;
+          const az = pos[p0 + 2] ?? 0;
+          const e1x = (pos[p1] ?? 0) - ax;
+          const e1y = (pos[p1 + 1] ?? 0) - ay;
+          const e1z = (pos[p1 + 2] ?? 0) - az;
+          const e2x = (pos[p2] ?? 0) - ax;
+          const e2y = (pos[p2 + 1] ?? 0) - ay;
+          const e2z = (pos[p2 + 2] ?? 0) - az;
+          const nx = e1y * e2z - e1z * e2y;
+          const ny = e1z * e2x - e1x * e2z;
+          const nz = e1x * e2y - e1y * e2x;
+          const nl = Math.hypot(nx, ny, nz);
+          if (nl > 1e-10) {
+            const inv = 1 / nl;
+            triNorm[to] = nx * inv;
+            triNorm[to + 1] = ny * inv;
+            triNorm[to + 2] = nz * inv;
+          }
+          nodeNext[commitNode] = vHead[keep] ?? -1;
+          vHead[keep] = commitNode;
         }
-      } else {
-        workTri[to] = t0;
-        workTri[to + 1] = t1;
-        workTri[to + 2] = t2;
-        if (nodeLen < maxNodes) linkTriVert(keep, ti);
       }
+      commitNode = nextNode;
     }
   }
 

@@ -9,7 +9,7 @@ import {
   placeFaunaCell,
   type RingContext,
 } from '@arcward/worldgen';
-import { fastDeltaPosS, materializeAndCullWindow, swapWithLastCreature } from './materialize.ts';
+import { fastDeltaPosS, swapWithLastCreature } from './materialize.ts';
 import {
   isFaunaRingSterile,
   isFaunaWindowStripS,
@@ -27,12 +27,20 @@ import {
 } from './types.ts';
 import {
   type FaunaWasmResidency,
+  flushFaunaCreaturesIfResident,
   flushFaunaGroundCacheIfResident,
+  flushFaunaHerdsIfResident,
   markFaunaCreaturesMutated,
   markFaunaHerdsMutated,
 } from './wasm-residency.ts';
 
-export { materializeAndCullWindow };
+export { type FaunaMaterializeGuard, materializeAndCullWindow } from './materialize.ts';
+
+export interface FaunaWindowTarget {
+  centerCellS: number;
+  centerCellU: number;
+  shouldReload: boolean;
+}
 
 const TILE_M = TILE_BASE_M;
 const TILES_PER_FAUNA_CELL = FAUNA_CELL_SIZE_M / TILE_M; // 8
@@ -138,7 +146,9 @@ export function selectCenterCellWithHysteresis(
   totalTs0: number,
   cellsAround: number,
   seasonBucket: number,
-): { readonly centerCellS: number; readonly centerCellU: number; readonly shouldReload: boolean } {
+  out?: FaunaWindowTarget,
+): FaunaWindowTarget {
+  const target = out ?? { centerCellS: 0, centerCellU: 0, shouldReload: false };
   const rawS = Math.floor(posTs0 / TILES_PER_FAUNA_CELL);
   const cellS = rawS >= 0 && rawS < cellsAround ? rawS : floorMod(rawS, cellsAround);
   const cellU = Math.floor(posU / FAUNA_CELL_SIZE_M);
@@ -159,10 +169,16 @@ export function selectCenterCellWithHysteresis(
     ws.loadedCellsAround !== cellsAround ||
     seasonBucket !== ws.loadedSeasonBucket
   ) {
-    return { centerCellS: cellS, centerCellU: cellU, shouldReload: true };
+    target.centerCellS = cellS;
+    target.centerCellU = cellU;
+    target.shouldReload = true;
+    return target;
   }
   if (cellS === ws.loadedCenterCellS && cellU === ws.loadedCenterCellU) {
-    return { centerCellS: cellS, centerCellU: cellU, shouldReload: false };
+    target.centerCellS = cellS;
+    target.centerCellU = cellU;
+    target.shouldReload = false;
+    return target;
   }
   const dCellS = toroidalDelta(ws.loadedCenterCellS, cellS, cellsAround);
   if (
@@ -170,7 +186,10 @@ export function selectCenterCellWithHysteresis(
     Math.abs(cellU - ws.loadedCenterCellU) > 1 ||
     stepSq >= JUMP_RELOAD_DIST_SQ
   ) {
-    return { centerCellS: cellS, centerCellU: cellU, shouldReload: true };
+    target.centerCellS = cellS;
+    target.centerCellU = cellU;
+    target.shouldReload = true;
+    return target;
   }
   const relS = fastDeltaPosS(
     ws.loadedCenterCellS * TILES_PER_FAUNA_CELL,
@@ -186,17 +205,15 @@ export function selectCenterCellWithHysteresis(
   const outU =
     relU < -FAUNA_WINDOW_HYSTERESIS_M || relU >= FAUNA_CELL_SIZE_M + FAUNA_WINDOW_HYSTERESIS_M;
   if (!outS && !outU) {
-    return {
-      centerCellS: ws.loadedCenterCellS,
-      centerCellU: ws.loadedCenterCellU,
-      shouldReload: false,
-    };
+    target.centerCellS = ws.loadedCenterCellS;
+    target.centerCellU = ws.loadedCenterCellU;
+    target.shouldReload = false;
+    return target;
   }
-  return {
-    centerCellS: outS ? cellS : ws.loadedCenterCellS,
-    centerCellU: outU ? cellU : ws.loadedCenterCellU,
-    shouldReload: true,
-  };
+  target.centerCellS = outS ? cellS : ws.loadedCenterCellS;
+  target.centerCellU = outU ? cellU : ws.loadedCenterCellU;
+  target.shouldReload = true;
+  return target;
 }
 
 export function reloadLocalHerdsWindow(
@@ -214,6 +231,8 @@ export function reloadLocalHerdsWindow(
   cellsAround: number,
   residency?: FaunaWasmResidency | null,
 ): void {
+  flushFaunaCreaturesIfResident(residency);
+  flushFaunaHerdsIfResident(residency);
   const oldCenterS = ws.loadedCenterCellS;
   const oldCenterU = ws.loadedCenterCellU;
   const canIncremental =

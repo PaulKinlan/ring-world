@@ -5,7 +5,7 @@ import {
   buildBeaconChimeParams,
   resolveAudioDirectorBeaconStatus,
 } from '../model/beacons.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createBeaconsEngine({
   app,
@@ -49,12 +49,19 @@ export function createBeaconsEngine({
     });
   };
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.params = null;
+  });
+  const isBeaconParamsActive = (params: BeaconChimeParams): boolean =>
+    params.airDensity > 0 && params.sources.length > 0;
+
   const syncBeaconParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     const params = computeCurrentBeaconParams(prefs);
     state.params = params;
+    const active = isBeaconParamsActive(params);
     if (!state.handle) {
-      if (inputs.unlocked && params.airDensity > 0 && params.sources.length > 0) {
+      if (inputs.unlocked && active) {
         ensureBeaconsStarted();
       }
       return;
@@ -64,6 +71,7 @@ export function createBeaconsEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(active);
   };
 
   const ensureBeaconsStarted = (): void => {
@@ -74,7 +82,7 @@ export function createBeaconsEngine({
       () => {
         const params = computeCurrentBeaconParams();
         state.params = params;
-        return params.airDensity > 0 && params.sources.length > 0;
+        return isBeaconParamsActive(params);
       },
       (ctx, factory, isCustom) => {
         const dest = director.categoryInput('ui') ?? director.masterOutput ?? null;
@@ -100,6 +108,7 @@ export function createBeaconsEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('beacons');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.params = null;
@@ -117,15 +126,6 @@ export function createBeaconsEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.params = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     resolveAudioDirectorBeaconStatus(
       state.active && !inputs.disposed,

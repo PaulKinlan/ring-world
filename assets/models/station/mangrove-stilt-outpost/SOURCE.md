@@ -5,5 +5,5 @@
 - Source: tools/models/generate/mangrove-stilt-outpost.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: mangrove-stilt-outpost.c91189f4.glb
+- File: mangrove-stilt-outpost.ee6be676.glb
 - Command: pnpm models import tools/models/generate/mangrove-stilt-outpost.ts --id station/mangrove-stilt-outpost --kind station --licence Arcward procedural --export buildMangroveStiltOutpostModel

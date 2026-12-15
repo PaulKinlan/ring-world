@@ -5,5 +5,5 @@
 - Source: tools/models/generate/rimwall-sky-rail-terminus.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: rimwall-sky-rail-terminus.940031d6.glb
+- File: rimwall-sky-rail-terminus.c82c798f.glb
 - Command: pnpm models import tools/models/generate/rimwall-sky-rail-terminus.ts --id station/rimwall-sky-rail-terminus --kind station --licence Arcward procedural --export buildRimwallSkyRailTerminusModel

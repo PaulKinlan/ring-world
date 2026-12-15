@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
-import { PERMISSIONS_POLICY, TRUSTED_TYPES_REPORT_ONLY } from './collector-proxy.ts';
+import { PERMISSIONS_POLICY, TRUSTED_TYPES_DIRECTIVES } from './collector-proxy.ts';
 import {
   DEFAULT_ROUTE_ATTEMPT_TIMEOUT_MS,
   fetchLoopback,
@@ -146,9 +146,10 @@ describe('pnpm dev', () => {
         expect(r.headers['reporting-endpoints'], path).toBe(`default="${base}/_/reports"`);
         expect(r.headers['permissions-policy'], path).toBe(PERMISSIONS_POLICY);
         if (path !== '/src/workers/render.ts') {
-          const policies = (r.headers['content-security-policy-report-only'] ?? '').split(', ');
-          expect(policies, path).toHaveLength(2);
-          expect(policies[1], path).toBe(TRUSTED_TYPES_REPORT_ONLY);
+          const cspRo = r.headers['content-security-policy-report-only'] ?? '';
+          expect(cspRo, path).toContain("default-src 'self'");
+          expect(cspRo, path).toContain(TRUSTED_TYPES_DIRECTIVES);
+          expect(cspRo, path).toContain('report-to default');
         }
       }
       expect(ringPage.body).toContain('id="game"');
@@ -434,7 +435,7 @@ describe('fetchLoopback (#5812)', () => {
 });
 
 describe('waitForCollectorReady (#6144)', () => {
-  it('retries slow 503 startup and transient socket errors until /_/health returns ok: true', async () => {
+  it.each([500, 503])('retries startup HTTP %i and socket errors', async (status) => {
     let nowMs = 0;
     const sleeps: number[] = [];
     let calls = 0;
@@ -452,7 +453,7 @@ describe('waitForCollectorReady (#6144)', () => {
         calls += 1;
         if (calls === 1) {
           return new Response(JSON.stringify({ error: 'collector unavailable' }), {
-            status: 503,
+            status,
             headers: { 'content-type': 'application/json' },
           });
         }
@@ -572,7 +573,7 @@ describe('waitForCollectorReady (#6144)', () => {
     expect(socketResetCalls).toBe(2);
   });
 
-  it('bounds total wait to totalTimeoutMs and reports elapsed attempts clearly', async () => {
+  it.each([500, 503])('bounds and reports persistent HTTP %i retries', async (status) => {
     let nowMs = 0;
     let calls = 0;
     await expect(
@@ -587,10 +588,10 @@ describe('waitForCollectorReady (#6144)', () => {
         fetchFn: async () => {
           calls += 1;
           nowMs += 400;
-          return new Response(JSON.stringify({ error: 'collector unavailable' }), { status: 503 });
+          return new Response(JSON.stringify({ error: 'collector unavailable' }), { status });
         },
       }),
-    ).rejects.toThrow('did not become ready within 1000 ms (2 attempts, last=HTTP 503)');
+    ).rejects.toThrow(`did not become ready within 1000 ms (2 attempts, last=HTTP ${status})`);
     expect(calls).toBe(2);
   });
 });

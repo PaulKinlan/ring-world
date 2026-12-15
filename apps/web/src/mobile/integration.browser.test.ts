@@ -109,6 +109,10 @@ function boot(search = ''): Page {
     random: () => 0.5,
     genWorkers: 1,
     quality: 'low',
+    // Keep the real CSS viewport, emulated devicePixelRatio and render worker. Only
+    // reduce the initial drawing buffer: phone controls and laptop parity don't need
+    // full-resolution WebGPU work competing with Vitest's heartbeat (#6374, #6457).
+    dpr: 0.5,
   });
   const views: View[] = [];
   sk.app.sim?.on('view', (m) => views.push(m));
@@ -273,6 +277,7 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
     await emulatePhone();
     expect(devicePixelRatio).toBe(PHONE.dpr);
     const p = boot();
+    expect(p.sk.app.backingSize).toMatchObject({ width: 422, height: 195 });
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
     // No flags in the link: the phone parts are defaults now.
@@ -354,7 +359,9 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
     const PORTRAIT = { width: 390, height: 844, dpr: 3 } as const;
     await emulatePhone(PORTRAIT);
     expect(matchMedia('(pointer: coarse)').matches).toBe(true);
+    expect(devicePixelRatio).toBe(PORTRAIT.dpr);
     const p = boot();
+    expect(p.sk.app.backingSize).toMatchObject({ width: 195, height: 422 });
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
 
@@ -541,7 +548,10 @@ async function canPresent(): Promise<boolean> {
     } catch {
       // Ignore unconfigure errors if context creation or configure failed.
     }
+    // Queue completion covers the clear, not teardown. Don't start the first laptop
+    // worker while Chromium still has the probe device pending destruction (#6374).
     device.destroy();
+    await device.lost;
   }
 }
 
@@ -644,7 +654,8 @@ async function laptopPage(search: string) {
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;
-  const result = { layout, audioCaptionsAnchor, phone, startStep, drew: frame > 0, size };
+  const backing = p.sk.app.backingSize;
+  const result = { layout, audioCaptionsAnchor, phone, startStep, drew: frame > 0, size, backing };
   await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
@@ -665,7 +676,12 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
     expect(now.result.startStep).toBe(false);
     expect(now.result.layout['touch-controls'] ?? 'hidden').toBe('hidden');
     if (present) {
-      expect(now.result.drew).toBe(true);
+      for (const run of [now, main]) {
+        expect(run.errorsText).not.toMatch(/GPU device lost|Invalid Texture/i);
+        expect(run.result.drew).toBe(true);
+        expect(run.result.size).toBe('1280x720');
+        expect(run.result.backing).toMatchObject({ width: 640, height: 360 });
+      }
     } else {
       console.warn('laptop first frame not checked: this browser cannot present WebGPU frames');
     }

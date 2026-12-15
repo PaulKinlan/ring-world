@@ -18,9 +18,13 @@ import {
   modelSitesFor,
   type RingContext,
 } from '@arcward/worldgen';
+import { seedAncientEchoStones } from '../echo-stones/ancient-seed.ts';
 
 /** Default search radius (metres) for a nearby visible landmark on arrival. */
 export const FIRST_LIGHT_SEARCH_RADIUS_M = 1_800;
+
+/** Walking-reach distance threshold (metres) beyond which monument source priority smoothly decays. */
+export const FIRST_LIGHT_WALK_REACH_M = 550;
 
 /** Conservative seam margin (fraction of one Option B pair) around glass window bays. */
 export const FIRST_LIGHT_OPTION_B_SEAM_MARGIN = 0.04;
@@ -32,7 +36,7 @@ const MIN_TARGET_DIST_M = 45;
 export const FIRST_LIGHT_ARCH_PITCH_RAD = (12 * Math.PI) / 180;
 
 export type FirstLightTargetKind = FeatureKind | HeroLandmarkKind | 'ruin' | 'station';
-export type FirstLightTargetSource = 'hero-landmark' | 'model-site' | 'feature';
+export type FirstLightTargetSource = 'hero-landmark' | 'model-site' | 'echo-stone' | 'feature';
 
 export interface FirstLightTarget {
   readonly kind: FirstLightTargetKind;
@@ -202,11 +206,26 @@ interface CandidateEntry {
   sourceBonus: number;
 }
 
-/** Base rank ceiling (`score * 0.7 + kindBonus + sourceBonus`) across `modelSitesFor` ruins/stations. */
-const MAX_MODEL_SITE_BASE_RANK = 0.92 * 0.7 + LANDMARK_PRIORITY.ruin + 0.42;
+/** Base rank ceiling (`score * 0.7 + kindBonus`) across `modelSitesFor` ruins/stations. */
+const MAX_MODEL_SITE_SCORED_BASE = 0.92 * 0.7 + LANDMARK_PRIORITY.ruin;
 
 /** Rank ceiling across `worldgen` terrain features (`score <= 1`, `sweetSpot <= 1`, `sourceBonus = 0`). */
 const MAX_WORLDGEN_FEATURE_RANK = 1.0 * 0.7 + 0.35 + LANDMARK_PRIORITY.monolith;
+
+function walkReachExcess(distM: number, safeRadius: number): number {
+  if (distM <= FIRST_LIGHT_WALK_REACH_M) return 0;
+  const falloffSpan = Math.max(250, safeRadius - FIRST_LIGHT_WALK_REACH_M);
+  return Math.min(1, (distM - FIRST_LIGHT_WALK_REACH_M) / falloffSpan);
+}
+
+function reachSourceScale(distM: number, safeRadius: number): number {
+  const t = 1 - walkReachExcess(distM, safeRadius);
+  return t * t;
+}
+
+function walkReachPenalty(distM: number, safeRadius: number): number {
+  return walkReachExcess(distM, safeRadius) * 0.65;
+}
 
 function minModularDeltaAbs(a: number, b: number, circ: number): number {
   let d = floorMod(b - a, circ);
@@ -269,7 +288,13 @@ export function pickFirstLightTarget(
     const kindBonus = Object.hasOwn(LANDMARK_PRIORITY, cand.kind)
       ? LANDMARK_PRIORITY[cand.kind]
       : 0;
-    const rank = cand.score * 0.7 + sweetSpot * 0.35 + kindBonus + cand.sourceBonus;
+    const effectiveSourceBonus = cand.sourceBonus * reachSourceScale(dist, safeRadius);
+    const rank =
+      cand.score * 0.7 +
+      sweetSpot * 0.35 +
+      kindBonus +
+      effectiveSourceBonus -
+      walkReachPenalty(dist, safeRadius);
     if (rank <= bestRank) return;
 
     bestRank = rank;
@@ -316,7 +341,7 @@ export function pickFirstLightTarget(
   // Visit model-site tiles nearest-first with exact branch-and-bound pruning: once `bestRank`
   // equals or exceeds a tile's distance-bounded ceiling (including across hero landmarks), no
   // remaining tile can beat `best` so outer WASM candidate queries are skipped cleanly.
-  if (bestRank < MAX_MODEL_SITE_BASE_RANK + 0.35) {
+  if (bestRank < MAX_MODEL_SITE_SCORED_BASE + 0.42 + 0.35) {
     try {
       const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
       const tileRadius = Math.min(4, Math.max(1, Math.ceil(safeRadius / tileSizeM)));
@@ -350,7 +375,10 @@ export function pickFirstLightTarget(
 
       for (const tile of tileOrder) {
         const tileUpperBound =
-          MAX_MODEL_SITE_BASE_RANK + maxSweetSpotAtMinDist(tile.minDist, safeRadius) * 0.35;
+          MAX_MODEL_SITE_SCORED_BASE +
+          0.42 * reachSourceScale(tile.minDist, safeRadius) +
+          maxSweetSpotAtMinDist(tile.minDist, safeRadius) * 0.35 -
+          walkReachPenalty(tile.minDist, safeRadius);
         if (bestRank >= tileUpperBound) break;
 
         const res = modelSitesFor(ctx, {
@@ -394,6 +422,27 @@ export function pickFirstLightTarget(
           sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
           source: 'feature',
           sourceBonus: 0,
+        });
+      }
+    } catch {
+      // Isolate partial mock contexts in unit tests.
+    }
+  }
+
+  // When no landmark or feature was found within walking reach (<= 550 m), fall back to
+  // deterministic Ancient Echo-Stone monoliths (~75% of rings within 300 m, #6415 / #5375).
+  if (best === null || best.distanceM > FIRST_LIGHT_WALK_REACH_M) {
+    try {
+      const stones = seedAncientEchoStones(ctx, pos);
+      for (const stone of stones) {
+        if (!stone || !isFiniteRingPos(stone.pos)) continue;
+        consider({
+          kind: 'monolith',
+          pos: stone.pos,
+          score: 0.9,
+          sizeM: 28,
+          source: 'echo-stone',
+          sourceBonus: 0.45,
         });
       }
     } catch {

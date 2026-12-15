@@ -37,6 +37,7 @@ import {
 import { isOptionBPhaseInWindow, isPlantTileEntirelyInOptionBWindow } from './profiles.ts';
 import { sortPlantRankOrder } from './rank-sort.ts';
 import {
+  canUsePass2BatchV2,
   getPass2BatchKernel,
   PASS2_BATCH_CHUNK_CAP,
   PASS2_BATCH_MAX_SITES,
@@ -330,11 +331,10 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   const isV2 = resolveTerrainVersion(ctx) === 2;
   const canUsePass2Batch =
     customGen === null &&
-    !isV2 &&
+    (!isV2 || canUsePass2BatchV2(ctx, uTileMin - 1, uTileMax + 1)) &&
     getPass2BatchKernel() !== null &&
     pctx.species.length <= PASS2_BATCH_MAX_SPECIES &&
     (singleStyle >= 0 || (activeExact && bounds.activeCount <= PASS2_BATCH_MAX_SITES));
-  const pass2 = getLifePass2Kernel();
 
   // Pass 1: collect pre-terrain surviving candidates across active species.
   let preCount = 0;
@@ -573,12 +573,13 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       if (canUsePass2Batch) {
         let rankOrder: Int32Array | null = null;
         if (preCount > PASS2_BATCH_CHUNK_CAP) {
-          if (pass2 && preCount <= MAX_LIFE_PASS2_CANDIDATES) {
-            pass2.candRankU32.set(candRank.subarray(0, preCount));
-            pass2.candSpI32.set(candSpecies.subarray(0, preCount));
-            pass2.candCellU16.set(candCell.subarray(0, preCount));
-            pass2.sortCandidates(preCount);
-            rankOrder = pass2.orderI32;
+          const pass2ForSort = preCount <= MAX_LIFE_PASS2_CANDIDATES ? getLifePass2Kernel() : null;
+          if (pass2ForSort) {
+            pass2ForSort.candRankU32.set(candRank.subarray(0, preCount));
+            pass2ForSort.candSpI32.set(candSpecies.subarray(0, preCount));
+            pass2ForSort.candCellU16.set(candCell.subarray(0, preCount));
+            pass2ForSort.sortCandidates(preCount);
+            rankOrder = pass2ForSort.orderI32;
           } else {
             for (let i = 0; i < preCount; i++) orderIdx[i] = i;
             sortOrder(orderIdx, preCount);
@@ -622,7 +623,8 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
     // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
     // higher-rank candidate evict an already-accepted lower-rank tree or run heightAt past cap/block.
-    if (pass2 && preCount <= MAX_LIFE_PASS2_CANDIDATES) {
+    const pass2 = preCount <= MAX_LIFE_PASS2_CANDIDATES ? getLifePass2Kernel() : null;
+    if (pass2) {
       ensureLifePass2RingParams(ctx, pass2);
       pass2.candRankU32.set(candRank.subarray(0, preCount));
       pass2.candSpI32.set(candSpecies.subarray(0, preCount));

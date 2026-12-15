@@ -11,6 +11,7 @@ import {
 } from '@arcward/ui';
 import type { LoreConceptId, RingContext, RingHistory, SiteInscription } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import type { FieldJournalController } from '../journal/boot.ts';
 import {
   LORE_CLUE_DISCOVERED_EVENT,
   LORE_CLUE_RECORDED_EVENT,
@@ -75,6 +76,7 @@ interface LoreJourneyBridge {
   ): LoreJourneyClueSummary | null;
   recordCurrentClue(): boolean;
   onFirstLightNext(ev: Event): void;
+  onFirstLightDismissSeed(ev: Event): void;
   onOpenJourneyClue(): void;
   hideCard(): void;
   getJourneyClue(): LoreJourneyClueSummary | null;
@@ -98,6 +100,58 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
   let offeredGlyph: UiJournalBuilderGlyph | null = null;
   let offeredTags: readonly UiJournalFieldTag[] = [];
   let firstLightTargetPos: RingPos | null = null;
+  let lazyJournalHandle: FieldJournalController | null = null;
+  let lazyJournalLoading = false;
+  const pendingJournalActions: FieldJournalActionDetail[] = [];
+  const MAX_PENDING_JOURNAL_ACTIONS = 16;
+
+  function emitJournalAction(detail: FieldJournalActionDetail): void {
+    if (!doc) return;
+    if (!lazyJournalHandle && pendingJournalActions.length < MAX_PENDING_JOURNAL_ACTIONS) {
+      pendingJournalActions.push(detail);
+    }
+    deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+  }
+
+  function dispatchOpenJournalEvent(): boolean {
+    if (!doc) return false;
+    try {
+      if (typeof CustomEvent === 'function') {
+        const ev = new CustomEvent('arcward:open-field-journal', { cancelable: true });
+        const result = doc.dispatchEvent(ev);
+        return ev.defaultPrevented === true || result === false;
+      }
+      doc.dispatchEvent({ type: 'arcward:open-field-journal' } as unknown as Event);
+    } catch {
+      // Isolate DOM listener failures.
+    }
+    return false;
+  }
+
+  function openJournalWithLazyFallback(): void {
+    if (stopped || !doc) return;
+    if (dispatchOpenJournalEvent()) {
+      pendingJournalActions.length = 0;
+      return;
+    }
+    if (lazyJournalHandle || lazyJournalLoading || !app?.spec) return;
+    lazyJournalLoading = true;
+    void import('../journal/boot.ts')
+      .then(({ attachFieldJournal }) => {
+        lazyJournalLoading = false;
+        if (stopped || lazyJournalHandle || !app?.spec) return;
+        lazyJournalHandle = attachFieldJournal(app, { showTrigger: false, doc, win });
+        if (pendingJournalActions.length > 0) {
+          for (const detail of pendingJournalActions.splice(0)) {
+            deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+          }
+        }
+        dispatchOpenJournalEvent();
+      })
+      .catch(() => {
+        lazyJournalLoading = false;
+      });
+  }
 
   function canSetWaypoint(): boolean {
     return (
@@ -136,7 +190,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       recordCurrentClue();
     },
     onOpenJournal: () => {
-      if (doc) deps.dispatchDocEvent('arcward:open-field-journal', undefined);
+      openJournalWithLazyFallback();
     },
     onSetWaypoint: () => {
       const recorded = recordCurrentClue();
@@ -146,6 +200,9 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         ringKey: deps.getCurrentKey(),
         clue: active,
       });
+    },
+    onNextLead: () => {
+      maybeResolveAndOfferClue('lore:next-lead', deps.currentViewPos(), true);
     },
     onOpenDecoder: () => {
       clueUi.hide();
@@ -158,6 +215,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
 
   const expedition = createLoreExpeditionBridge({
     ...deps,
+    onOpenJournal: () => openJournalWithLazyFallback(),
     hideOtherCards: () => clueUi.hide(),
   });
 
@@ -218,7 +276,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         glyph: offeredGlyph ?? 'foundation',
         pinned: true,
       };
-      deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+      emitJournalAction(detail);
     }
     emitClueState('discovered');
     deps.onCompassStateChange?.();
@@ -264,7 +322,17 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     if (!anchorSiteId.startsWith('first-light:')) expedition.onLoreEngaged(anchorPos);
 
     const progress = deps.getProgress();
-    if (progress.journeyClue) {
+    const discoveredClue =
+      progress.journeyClue?.status === 'discovered' ? progress.journeyClue : null;
+    const isNextLeadAction = anchorSiteId === 'lore:next-lead';
+    const advancingFromDiscovered =
+      discoveredClue !== null &&
+      (isNextLeadAction ||
+        (anchorSiteId !== discoveredClue.targetSiteId &&
+          anchorSiteId !== discoveredClue.anchorSiteId &&
+          journeyDistanceM(anchorPos, discoveredClue.targetPos, spec.circumferenceM) >
+            LORE_CLUE_ARRIVAL_RANGE_M));
+    if (progress.journeyClue && !advancingFromDiscovered) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
         renderClue(progress.journeyClue, canSetWaypoint());
@@ -272,7 +340,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       emitClueState(progress.journeyClue.status);
       return progress.journeyClue;
     }
-    if (offeredClue && offeredClue.ringKey === currentKey) {
+    if (offeredClue && offeredClue.ringKey === currentKey && !advancingFromDiscovered) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
         renderClue(offeredClue, canSetWaypoint());
@@ -280,25 +348,56 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       return offeredClue;
     }
 
+    const excludeSiteIds = new Set<string>(progress.visitedTargetIds ?? []);
+    if (discoveredClue?.targetSiteId) excludeSiteIds.add(discoveredClue.targetSiteId);
+    const visitedPositions =
+      discoveredClue &&
+      !(progress.visitedTargets ?? []).some(
+        (vp) =>
+          journeyDistanceM(vp, discoveredClue.targetPos, spec.circumferenceM) <=
+          LORE_CLUE_ARRIVAL_RANGE_M,
+      )
+        ? [...(progress.visitedTargets ?? []), discoveredClue.targetPos]
+        : progress.visitedTargets;
+
     const resolved = resolveReachableJourneyClue({
       spec,
       ctx,
       history,
       anchorSiteId,
       anchorPos,
-      primaryTargetPos: firstLightTargetPos,
+      primaryTargetPos: advancingFromDiscovered ? null : firstLightTargetPos,
       decodedSet: deps.getDecodedSet(),
-      visitedPositions: progress.visitedTargets,
-      excludeSiteIds: new Set<string>(progress.visitedTargetIds ?? []),
+      visitedPositions,
+      excludeSiteIds,
       addressBase: app.address,
       ringLabel: deps.getCurrentLabel(),
     });
     if (gen !== ringGeneration || stopped) return null;
     if (!resolved) {
+      if (advancingFromDiscovered && isNextLeadAction) {
+        const { journeyClue: _done, ...restProgress } = progress;
+        deps.setProgress(restProgress);
+        deps.persistProgress();
+        offeredClue = null;
+        clueUi.hide();
+        emitClueState('offered');
+        deps.onCompassStateChange?.();
+        if (!deps.isCleanView()) {
+          deps.showWhisper('No nearby Builder leads — follow the horizon cues.');
+        }
+        return null;
+      }
+      if (advancingFromDiscovered) return discoveredClue;
       offeredClue = null;
       emitClueState('offered');
       deps.onCompassStateChange?.();
       return null;
+    }
+    if (advancingFromDiscovered) {
+      const { journeyClue: _done, ...restProgress } = progress;
+      deps.setProgress(restProgress);
+      deps.persistProgress();
     }
 
     const nextSummary: LoreJourneyClueSummary = {
@@ -354,7 +453,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         glyph: offeredGlyph ?? 'foundation',
         pinned: true,
       };
-      deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, journalAction);
+      emitJournalAction(journalAction);
     }
     emitBusEvent(LORE_CLUE_RECORDED_EVENT, {
       clueId: saved.clueId,
@@ -414,6 +513,21 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         deps.onCompassClueRegistered?.(clue);
       }
     },
+    onFirstLightDismissSeed(ev) {
+      if (stopped || !deps.getSpec()) return;
+      const detail = (ev as CustomEvent<{ ringKey?: string; pos?: RingPos }> | null)?.detail;
+      if (!detail) return;
+      if (
+        typeof detail.ringKey === 'string' &&
+        detail.ringKey &&
+        detail.ringKey !== deps.getCurrentKey()
+      ) {
+        return;
+      }
+      if (deps.getProgress().journeyClue || offeredClue) return;
+      const anchorPos = detail.pos ? deps.sanitizePos(detail.pos) : deps.currentViewPos();
+      maybeResolveAndOfferClue('first-light:dismiss', anchorPos, false);
+    },
     onOpenJourneyClue() {
       if (stopped || !deps.getSpec() || deps.isCleanView()) return;
       const existing = deps.getProgress().journeyClue ?? offeredClue;
@@ -436,6 +550,9 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       ringGeneration += 1;
       clueUi.remove();
       expedition.stop();
+      safeCall(() => lazyJournalHandle?.stop());
+      lazyJournalHandle = null;
+      pendingJournalActions.length = 0;
       offeredClue = null;
       firstLightTargetPos = null;
       emitBusEvent(LORE_JOURNEY_CLUE_EVENT, {

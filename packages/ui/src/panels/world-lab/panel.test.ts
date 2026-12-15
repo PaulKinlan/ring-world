@@ -216,7 +216,8 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(filterWorldLabShowcaseCards('arid-volcanic', 'caldera-glow').map((c) => c.id)).toEqual([
       'obsidian-basalt-steppes',
     ]);
-    expect(filterWorldLabShowcaseCards('oceans-ice', 'shore-glow').map((c) => c.id)).toEqual([
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'sea-phosphor').map((c) => c.id)).toEqual([
+      'volcanic-archipelago',
       'bioluminescent-fjords',
     ]);
     expect(filterWorldLabShowcaseCards('lush-wetlands', 'redwood').map((c) => c.id)).toEqual([
@@ -246,7 +247,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         livingExplore: false,
         includePairings: true,
       }),
-    ).toContain('subsun-glint');
+    ).toContain('subsun-glitter');
 
     const mangroveCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'tidal-mangrove-deltas');
     if (!mangroveCard) throw new Error('expected tidal-mangrove-deltas showcase card');
@@ -266,7 +267,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         includePairings: true,
       }),
     ).toBe(
-      '/r/amber?gen=bioluminescent-fjords-v1&flags=world-lab%2Cliving-explore%2Csea-phosphor%2Cshore-glow%2Cvalley-mist',
+      '/r/amber?gen=bioluminescent-fjords-v1&flags=world-lab%2Cliving-explore%2Csea-phosphor%2Cvalley-mist',
     );
     const redwoodCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'redwood-mist-calderas');
     if (!redwoodCard) throw new Error('expected redwood-mist-calderas showcase card');

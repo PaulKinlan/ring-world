@@ -1,11 +1,12 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { cylinderPresets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, placeFromAddress, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachFirstLight,
+  FIRST_LIGHT_CLUE_SEED_EVENT,
   FIRST_LIGHT_CSS,
   FIRST_LIGHT_EVENT,
   FIRST_LIGHT_NEXT_EVENT,
@@ -28,6 +29,7 @@ import {
   resolveFirstLightOptionBPairs,
   wrapFirstLightAbsS,
 } from './sequence.ts';
+import { FIRST_LIGHT_WALK_REACH_M } from './targets.ts';
 
 function makeFakeApp(
   opts: {
@@ -761,5 +763,244 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('prefers walking-reach features (60-350 m) over distant ~1.6 km monuments while preserving <= 550 m hero priority (#6354)', async () => {
+    expect(FIRST_LIGHT_WALK_REACH_M).toBe(550);
+    registerAllWorldGenerators();
+    const { spec } = ringSpecFromName(
+      'amber-hollow',
+      {},
+      { classAtmosphere: true, terrainVersion: 2 },
+    );
+    const ctx = ringContext(spec);
+    const { fromAbsS } = await import('@arcward/core');
+    const { openStartForRing } = await import('../integration/start-view-search.ts');
+
+    // Curated bare `/` arrival on amber-hollow preserves the ~260 m Hero Portal within walking reach.
+    const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0));
+    const nearTarget = pickFirstLightTarget(spec, ctx, arrival.pos);
+    expect(nearTarget).not.toBeNull();
+    expect(nearTarget?.source).toBe('hero-landmark');
+    expect(nearTarget?.distanceM).toBeLessThanOrEqual(FIRST_LIGHT_WALK_REACH_M);
+
+    // Even when dropped far from any hero landmark (e.g. a sector link with nearest spire at ~1.6 km
+    // and a scenic shore at ~120 m), First Light prefers the walking-reach feature over a 7-minute trek.
+    const sectorDrop = { ts0: 34_096_245, s: 2.18, u: 429_465.6, h: 0 };
+    const dropTarget = pickFirstLightTarget(spec, ctx, sectorDrop);
+    expect(dropTarget).not.toBeNull();
+    expect(dropTarget?.source).toBe('feature');
+    expect(dropTarget?.distanceM).toBeLessThanOrEqual(450);
+  });
+
+  it('falls back to deterministic Ancient Echo-Stone monoliths within walking reach when no nearby hero landmark or feature exists (#6415, #5375)', () => {
+    registerAllWorldGenerators();
+    const { spec } = ringSpecFromName('dawn-quay', { ringClass: 'small' });
+    const ctx = ringContext(spec);
+    const arrival = placeFromAddress(spec, { ring: 'dawn-quay', overrides: {}, flags: [] });
+    expect(arrival).not.toBeNull();
+    if (!arrival) throw new Error('Expected placeFromAddress result');
+
+    const target = pickFirstLightTarget(spec, ctx, arrival.pos);
+    expect(target).not.toBeNull();
+    expect(target?.source).toBe('echo-stone');
+    expect(target?.kind).toBe('monolith');
+    expect(target?.distanceM).toBeLessThanOrEqual(FIRST_LIGHT_WALK_REACH_M);
+    const prompt = formatFirstLightPrompt(
+      createFirstLightState({ spectacleLabel: 'Dawn', spectacleLeadS: 24, target }),
+    );
+    expect(prompt).toMatch(/^Look up at the arch · Approach the monolith ahead/);
+  });
+
+  it('defers visibility and timer while .aw-mobile-start is visible and updates mobile CSS offsets/tap target (#6551)', () => {
+    expect(FIRST_LIGHT_CSS).toContain('body:has(.aw-mobile-hint:not([hidden])) .aw-first-light');
+    expect(FIRST_LIGHT_CSS).toContain('.aw-fl-dismiss { min-width: 44px; min-height: 44px; }');
+
+    let mobileStartVisible = true;
+    let now = 1_000;
+    const docListeners = new Map<string, Set<() => void>>();
+    const baseDom = makeFakeDom();
+    const doc = Object.assign(baseDom.doc as unknown as Record<string, unknown>, {
+      querySelector: (sel: string) =>
+        sel === '.aw-mobile-start:not([hidden])' && mobileStartVisible ? {} : null,
+      addEventListener: (ev: string, fn: () => void) => {
+        let s = docListeners.get(ev);
+        if (!s) {
+          s = new Set();
+          docListeners.set(ev, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        docListeners.get(ev)?.delete(fn);
+      },
+    }) as unknown as Document;
+
+    const { app, listeners } = makeFakeApp();
+    const ctrl = attachFirstLight(app, {
+      doc,
+      win: baseDom.win,
+      nowMs: () => now,
+      getRingContext: () => null,
+    });
+    const pill = baseDom.body.children.find((c) => c.className === 'aw-first-light');
+    expect(pill?.hidden).toBe(true);
+    expect(listeners.get('view')?.size ?? 0).toBe(0);
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(1);
+
+    // Advance clock before dismissing start: startedAtMs resets to dismiss time once shown.
+    now = 9_500;
+    mobileStartVisible = false;
+    for (const fn of [...(docListeners.get('arcward:mobile-start-dismissed') ?? [])]) fn();
+    expect(pill?.hidden).toBe(false);
+    expect(ctrl.getState().startedAtMs).toBe(9_500);
+    expect(listeners.get('view')?.size ?? 0).toBe(1);
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(0);
+    ctrl.stop();
+
+    // Stopping while still deferred cleans up the document listener without showing the pill.
+    mobileStartVisible = true;
+    const ctrl2 = attachFirstLight(app, {
+      doc,
+      win: baseDom.win,
+      nowMs: () => now,
+      getRingContext: () => null,
+    });
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(1);
+    ctrl2.stop();
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(0);
+  });
+
+  it('reads live app.spec when deferred app.started resolves without onRingChange (#6551)', async () => {
+    let spec: RingSpec | undefined;
+    let resolveStarted!: (ok: boolean) => void;
+    const started = new Promise<boolean>((r) => {
+      resolveStarted = r;
+    });
+    const fakeSim = { send: () => {}, on: () => () => {} };
+    const deferredApp = {
+      get spec() {
+        return spec;
+      },
+      address: { ring: 'amber-reach', overrides: {}, flags: ['first-light'] },
+      flags: ['first-light'],
+      sim: undefined as typeof fakeSim | undefined,
+      started,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 120, u: 40, h: 18 },
+        look: [0, 0.05] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 120, u: 40, h: 18 },
+        look: [0, 0.05] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    };
+    const dom = makeFakeDom();
+    const ctrl = attachFirstLight(deferredApp as unknown as App, {
+      doc: dom.doc,
+      win: dom.win,
+      getRingContext: () => null,
+    });
+    const pill = dom.body.children.find((c) => c.className === 'aw-first-light');
+    expect(pill?.hidden).toBe(true);
+
+    // Boot sets app.spec before resolving started without emitting onRingChange (app.ts:844).
+    spec = ringSpecFromName('amber-reach').spec;
+    deferredApp.sim = fakeSim;
+    resolveStarted(true);
+    await started;
+    await Promise.resolve();
+
+    expect(ctrl.getState().dismissed).toBe(false);
+    expect(pill?.hidden).toBe(false);
+    ctrl.stop();
+  });
+
+  it('emits quiet first-light:clue-seed on early manual dismiss without emitting first-light:next (#6607)', () => {
+    const dom = makeFakeDom();
+    const nextEvents: FirstLightNextDetail[] = [];
+    const seedEvents: FirstLightNextDetail[] = [];
+    const win = {
+      dispatchEvent: (ev: CustomEvent<unknown>) => {
+        if (ev.type === FIRST_LIGHT_NEXT_EVENT) {
+          nextEvents.push(ev.detail as FirstLightNextDetail);
+        } else if (ev.type === FIRST_LIGHT_CLUE_SEED_EVENT) {
+          seedEvents.push(ev.detail as FirstLightNextDetail);
+        }
+        return true;
+      },
+    } as unknown as Window;
+
+    const { app } = makeFakeApp({ name: 'amber-reach' });
+    const ctrl = attachFirstLight(app, {
+      doc: dom.doc,
+      win,
+      completeHideMs: 2_000,
+      getRingContext: () => null,
+    });
+
+    ctrl.dismiss();
+    expect(ctrl.getState().dismissed).toBe(true);
+    expect(nextEvents).toHaveLength(0);
+    expect(seedEvents).toHaveLength(1);
+    expect(seedEvents[0]?.ringName).toBe('amber-reach');
+    expect(app.spec).toBeDefined();
+    if (app.spec) expect(seedEvents[0]?.ringKey).toBe(ringKey(app.spec));
+    expect(seedEvents[0]?.pos).toEqual({ ts0: 0, s: 120, u: 40, h: 18 });
+
+    // Second dismiss is idempotent and does not double-emit.
+    ctrl.dismiss();
+    expect(seedEvents).toHaveLength(1);
+    ctrl.stop();
+  });
+
+  it('defers arrival teleport until sim publishes a grounded live view and cancels on late user input or movement (#6641)', () => {
+    // 1. Ungrounded boot (readLiveView() === null, readCurrentView() returns h=0 lastView):
+    // must NOT teleport to h=0; instead waits for the first grounded sim 'view' and frames there.
+    const ungrounded = makeFakeApp({ name: 'amber-reach', pos: { ts0: 0, s: 120, u: 40, h: 0 } });
+    let livePose: { tick: number; pos: RingPos; look: readonly [number, number] } | null = null;
+    (ungrounded.app as { readLiveView: () => typeof livePose }).readLiveView = () => livePose;
+
+    const ctrl1 = attachFirstLight(ungrounded.app, { getRingContext: () => null });
+    expect(ungrounded.sent.some((m) => m.type === 'teleport')).toBe(false);
+
+    const groundedPos: RingPos = { ts0: 0, s: 120, u: 40, h: 42.5 };
+    livePose = { tick: 1, pos: groundedPos, look: [0.1, 0] };
+    ungrounded.emitSim('view', { pos: groundedPos, look: [0.1, 0], mode: 'walk' });
+    const teleports1 = ungrounded.sent.filter((m) => m.type === 'teleport');
+    expect(teleports1).toHaveLength(1);
+    expect(teleports1[0]?.pos).toEqual(groundedPos);
+    ctrl1.stop();
+
+    // 2. Late user input before grounded view arrives cancels deferred arrival teleport completely.
+    const acted = makeFakeApp({ name: 'amber-reach', pos: { ts0: 0, s: 120, u: 40, h: 0 } });
+    let userActed = false;
+    (acted.app as { readLiveView: () => typeof livePose }).readLiveView = () => null;
+    const ctrl2 = attachFirstLight(acted.app, {
+      getRingContext: () => null,
+      shouldSkipArrivalFraming: () => userActed,
+    });
+    expect(acted.sent.some((m) => m.type === 'teleport')).toBe(false);
+    userActed = true;
+    acted.emitSim('view', { pos: groundedPos, look: [0.1, 0], mode: 'walk' });
+    expect(acted.sent.some((m) => m.type === 'teleport')).toBe(false);
+    ctrl2.stop();
+
+    // 3. Horizontal movement during target selection aborts arrival teleport so walking never snaps back.
+    const moving = makeFakeApp({ name: 'amber-reach', pos: groundedPos });
+    let reads = 0;
+    (moving.app as { readLiveView: () => typeof livePose }).readLiveView = () => {
+      reads += 1;
+      return reads === 1
+        ? { tick: 2, pos: groundedPos, look: [0, 0] }
+        : { tick: 5, pos: { ts0: 0, s: 120.8, u: 40, h: 42.5 }, look: [0, 0] };
+    };
+    const ctrl3 = attachFirstLight(moving.app, { getRingContext: () => null });
+    expect(moving.sent.some((m) => m.type === 'teleport')).toBe(false);
+    ctrl3.stop();
   });
 });

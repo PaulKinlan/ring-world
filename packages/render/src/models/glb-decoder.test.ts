@@ -191,6 +191,16 @@ function wrapMeshoptGlb(
   return packGlb(doc, bin);
 }
 
+function resolveManifestModelPath(id: string): string {
+  const modelsDir = join(process.cwd(), '../../assets/models');
+  const manifest = JSON.parse(readFileSync(join(modelsDir, 'manifest.json'), 'utf8')) as {
+    models: Array<{ id: string; file: string }>;
+  };
+  const entry = manifest.models.find((m) => m.id === id);
+  if (!entry) throw new Error(`missing '${id}' in assets/models/manifest.json`);
+  return join(modelsDir, entry.file);
+}
+
 describe('glb-decoder', () => {
   it('detects uncompressed vs EXT_meshopt_compression GLBs quickly without throwing', () => {
     const stride = MODEL_VERTEX_LAYOUT.strideBytes;
@@ -207,18 +217,31 @@ describe('glb-decoder', () => {
   });
 
   it('delegates uncompressed GLBs directly through readModelGlbWithLayout', () => {
-    const samplePath = join(
-      process.cwd(),
-      '../../assets/models/craft/orbital-shuttle/orbital-shuttle.2eb32886.glb',
-    );
-    const buf = readFileSync(samplePath);
-    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-    expect(isMeshoptCompressedGlb(ab)).toBe(false);
-    const direct = readModelGlbWithLayout(ab);
-    const wrapped = decodeRuntimeGlb(ab);
+    const stride = MODEL_VERTEX_LAYOUT.strideBytes;
+    const verts = new Uint8Array(3 * stride);
+    const dv = new DataView(verts.buffer);
+    for (let i = 0; i < 3; i++) dv.setFloat32(i * stride, i, true);
+    const idxs = new Uint8Array(new Uint16Array([0, 1, 2]).buffer);
+    const rawBin = new Uint8Array(align4(verts.byteLength) + align4(idxs.byteLength));
+    rawBin.set(verts, 0);
+    rawBin.set(idxs, align4(verts.byteLength));
+    const plainGlb = packGlb(makeSampleRuntimeDoc(3, 3), rawBin);
+
+    expect(isMeshoptCompressedGlb(plainGlb)).toBe(false);
+    const direct = readModelGlbWithLayout(plainGlb);
+    const wrapped = decodeRuntimeGlb(plainGlb);
     expect(wrapped.model.positions).toEqual(direct.model.positions);
     expect(wrapped.model.indices).toEqual(direct.model.indices);
-    expect(wrapped.interleavedVertexBytes?.buffer).toBe(ab);
+    expect(wrapped.interleavedVertexBytes?.buffer).toBe(plainGlb);
+
+    const shuttleBuf = readFileSync(resolveManifestModelPath('craft/orbital-shuttle'));
+    const shuttleAb = shuttleBuf.buffer.slice(
+      shuttleBuf.byteOffset,
+      shuttleBuf.byteOffset + shuttleBuf.byteLength,
+    );
+    const shuttleDecoded = decodeRuntimeGlb(shuttleAb);
+    expect(shuttleDecoded.model.positions.length).toBeGreaterThan(0);
+    expect(shuttleDecoded.model.indices.length).toBeGreaterThan(0);
   });
 
   it('inflates EXT_meshopt_compression GLBs cleanly for uint16 and uint32 indices', () => {
@@ -353,10 +376,7 @@ describe('glb-decoder', () => {
   });
 
   it('decodes sample runtime GLBs (uncompressed & INDICES/OCTAHEDRAL/EXPONENTIAL) well within BUDGETS.modelLoadMs', async () => {
-    const samplePath = join(
-      process.cwd(),
-      '../../assets/models/craft/orbital-jump-ship/orbital-jump-ship.f8cbe93f.glb',
-    );
+    const samplePath = resolveManifestModelPath('craft/orbital-jump-ship');
     const rawBuf = readFileSync(samplePath);
     const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
     const m = await measureBudget(() => {
@@ -393,5 +413,21 @@ describe('glb-decoder', () => {
     const binHdrOct = 20 + jlen;
     const binOct = new Uint8Array(octStrideErr, binHdrOct + 8, dvOct.getUint32(binHdrOct, true));
     expect(() => decodeRuntimeGlb(packGlb(jsonOct, binOct))).toThrow(/stride 4 or 8/);
+  });
+
+  it('decodes every committed runtime GLB in assets/models/manifest.json with EXT_meshopt_compression', () => {
+    const modelsDir = join(process.cwd(), '../../assets/models');
+    const manifest = JSON.parse(readFileSync(join(modelsDir, 'manifest.json'), 'utf8')) as {
+      models: Array<{ id: string; file: string; vertexCount: number }>;
+    };
+    expect(manifest.models.length).toBeGreaterThanOrEqual(151);
+    for (const entry of manifest.models) {
+      const buf = readFileSync(join(modelsDir, entry.file));
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      expect(isMeshoptCompressedGlb(ab)).toBe(true);
+      const { model } = decodeRuntimeGlb(ab);
+      expect(model.positions.length / 3).toBe(entry.vertexCount);
+      expect(model.indices.length).toBeGreaterThan(0);
+    }
   });
 });

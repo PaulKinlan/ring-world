@@ -1,6 +1,9 @@
 import { REPORTS_ENDPOINT } from '@arcward/core';
+import { isDayAtlasPath } from './day-atlas/path.ts';
 import type { Env } from './env.ts';
 import { OG_CARD_ENDPOINT } from './og/route.ts';
+import { isRingRepairsPath } from './ring-repairs/path.ts';
+import { isSignalFiresPath } from './signal-fires/validate.ts';
 
 export const TELEMETRY_COOKIE = 'arcward_telemetry';
 
@@ -19,6 +22,9 @@ export function scriptNonce(request: Request): string {
 // Chromium ignores 'inline-speculation-rules' alongside a nonce (day links). The
 // deploy-build browser smoke checks this grant against the actual injected bytes.
 const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
+
+// SHA-256 of the static copy-button inline script in apps/web/public/help/webgpu.html.
+export const HELP_WEBGPU_COPY_SCRIPT = "'sha256-dbT01vregLfCh/LbATv8+lQBJ0ameIFCbNRQoKWy4dI='";
 
 /**
  * Powerful features the game uses, granted to this origin only (docs/ops/security-headers.md
@@ -86,19 +92,20 @@ export const PERMISSIONS_POLICY = [
 ].join(', ');
 
 /**
- * Trusted Types, report-only (task launch-security-headers): violations reach the reports
- * endpoint while the `innerHTML` sinks in apps/web and packages/ui are moved to policies.
- * Sent only when reporting is on; without `report-to` it would only add console noise.
+ * Enforced Trusted Types directives (#5918, #6628): every DOM script/worker/worklet sink
+ * routes through the single shared `'arcward'` policy (no `'default'` policy exists).
+ * Included directly in `documentPolicy` (enforced on prod/preview, report-only in dev).
  */
-export const TRUSTED_TYPES_REPORT_ONLY =
-  "require-trusted-types-for 'script'; trusted-types arcward default; report-to default";
+export const TRUSTED_TYPES_DIRECTIVES = "require-trusted-types-for 'script'; trusted-types arcward";
 
-function documentPolicy(request: Request, optedOut: boolean): string {
+function documentPolicy(request: Request, optedOut: boolean, pathname: string): string {
   const nonce = scriptNonces.get(request);
+  const helpHash =
+    pathname === '/help' || pathname.startsWith('/help/') ? ` ${HELP_WEBGPU_COPY_SCRIPT}` : '';
   return [
     "default-src 'self'",
     // WebAssembly and speculation rules do not require JS eval or inline JS.
-    `script-src 'self' 'wasm-unsafe-eval' ${SPECULATION_RULES}${nonce ? ` 'nonce-${nonce}'` : ''}`,
+    `script-src 'self' 'wasm-unsafe-eval' ${SPECULATION_RULES}${helpHash}${nonce ? ` 'nonce-${nonce}'` : ''}`,
     "worker-src 'self'",
     "connect-src 'self'",
     // Game HUD and admin styles are inline; postcard previews use object URLs.
@@ -107,6 +114,7 @@ function documentPolicy(request: Request, optedOut: boolean): string {
     "object-src 'none'",
     "base-uri 'none'",
     "frame-ancestors 'none'",
+    TRUSTED_TYPES_DIRECTIVES,
     ...(optedOut ? [] : ['report-to default']),
   ].join('; ');
 }
@@ -329,6 +337,37 @@ export function staticAssetHeaders(mode: Env['ISOLATION_MODE']): [string, string
   ];
 }
 
+function isHtmlDocumentPath(pathname: string): boolean {
+  if (
+    pathname.startsWith('/_/') ||
+    pathname === '/mcp' ||
+    pathname.startsWith('/mcp/') ||
+    pathname === '/health' ||
+    pathname === '/admin/api' ||
+    pathname.startsWith('/admin/api/') ||
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/og/') ||
+    isDayAtlasPath(pathname) ||
+    isSignalFiresPath(pathname) ||
+    isRingRepairsPath(pathname)
+  ) {
+    return false;
+  }
+  const lower = pathname.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return true;
+  if (
+    lower === '/' ||
+    lower.startsWith('/r/') ||
+    lower.startsWith('/w/') ||
+    lower === '/day' ||
+    lower.startsWith('/day/')
+  ) {
+    return true;
+  }
+  const lastSeg = lower.slice(lower.lastIndexOf('/') + 1);
+  return lastSeg === '' || !lastSeg.includes('.');
+}
+
 /**
  * Returns a copy of `response` with the isolation and reporting headers set. Works on
  * the immutable responses that the assets binding returns.
@@ -338,7 +377,10 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   if (response.status === 101) return response;
   const url = new URL(request.url);
   const ct = (response.headers.get('Content-Type') ?? '').toLowerCase();
-  const isHtml = ct.startsWith('text/html');
+  // Revalidated 304 Not Modified HTML responses from Workers Static Assets often omit Content-Type.
+  const isHtml =
+    ct.startsWith('text/html') ||
+    (response.status === 304 && ct === '' && isHtmlDocumentPath(url.pathname));
   const isOkOrNotModified = response.ok || response.status === 304;
   if (isPublicSocialAssetPath(url.pathname) && isOkOrNotModified && !isHtml) {
     // Public, cookie-independent social card / PNG icon: allow cross-origin unfurling and omit Vary: Cookie, Sec-GPC.
@@ -416,16 +458,13 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   }
   if (isHtml) {
     out.headers.set('X-Content-Type-Options', 'nosniff');
-    // Vite workbenches and the local collector fixture include inline scripts.
+    // Vite workbenches, Vite dev HMR (blob SharedWorker), and the local collector fixture run report-only.
     const reportOnly =
       (env.CSP_MODE ?? (env.ENV === 'dev' ? 'report-only' : 'enforce')) === 'report-only';
     out.headers.append(
       reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
-      documentPolicy(request, opts.optedOut),
+      documentPolicy(request, opts.optedOut, url.pathname),
     );
-    if (!opts.optedOut) {
-      out.headers.append('Content-Security-Policy-Report-Only', TRUSTED_TYPES_REPORT_ONLY);
-    }
     if (isOkOrNotModified && !out.headers.has('Cache-Control')) {
       out.headers.set('Cache-Control', 'no-cache');
     }

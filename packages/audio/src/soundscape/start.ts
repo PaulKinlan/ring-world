@@ -1,8 +1,9 @@
 // Main-thread loader and handle for the procedural macro-space soundscape AudioWorklet
 // (`docs/tasks/audio-soundscape.md`, gated behind `?flags=audio-soundscape`).
+
 import { obs } from '@arcward/obs';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import { FIXED_STRENGTH } from '../wind-params.ts';
 import { clamp01, clampFinite } from './dsp.ts';
 import {
@@ -59,10 +60,6 @@ export interface SoundscapeAudioHandle {
   stop(): void;
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 const MAX_PENDING_STATS = 32;
 
 function isContextClosed(ctx: BaseAudioContext): boolean {
@@ -78,15 +75,6 @@ function ownOpt<K extends keyof StartSoundscapeOptions>(
   key: K,
 ): StartSoundscapeOptions[K] {
   return Object.hasOwn(opts, key) ? opts[key] : undefined;
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  try {
-    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-    return s && typeof s.underrunEvents === 'number' ? s : null;
-  } catch {
-    return null;
-  }
 }
 
 function rampGain(ctx: BaseAudioContext, output: GainNode, target: number, tauS: number): void {
@@ -235,33 +223,10 @@ export function startSoundscapeAudio(
     return true;
   };
 
-  const pStats = playbackStats(ctx);
-  let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const pollUnderruns = () => {
-    if (!pStats) return;
-    const { total, delta } = nextUnderrunDelta(
-      pStats.underrunEvents,
-      baseUnderruns,
-      underruns ?? 0,
-    );
-    if (delta > 0) {
-      try {
-        obs.count('audio.underruns', delta);
-        obs.event('audio.underrun', { events: delta, total, source: 'soundscape' });
-      } catch {
-        // Isolate telemetry failures during underrun polling.
-      }
-    }
-    underruns = total;
-  };
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     resetPending();
     const current = node;
     node = null;
@@ -282,7 +247,7 @@ export function startSoundscapeAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(soundscapeUrl);
+    await addTrustedAudioWorkletModule(ctx, soundscapeUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (!stopped && !failed) {
         failed = true;
@@ -357,17 +322,13 @@ export function startSoundscapeAudio(
       }
     }
     workletNode.connect(output);
-    if (pStats) {
-      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-      (timer as unknown as { unref?: () => void }).unref?.();
-    }
+    underrunTracker.start();
     try {
       obs.event('audio.soundscape.start', {
         sharedView: view !== null,
         sharedParams: sharedParamsBuf !== null,
         sampleRate: ctx.sampleRate,
-        underrunsMeasured: pStats !== null,
+        underrunsMeasured: underrunTracker.measured,
       });
     } catch {
       // Isolate telemetry failures during audio startup.
@@ -390,7 +351,7 @@ export function startSoundscapeAudio(
     ready,
     output,
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     setVolume(v: number) {
       if (stopped || failed) return;
@@ -422,8 +383,8 @@ export function startSoundscapeAudio(
       return new Promise<SoundscapeAudioStats>((resolve, reject) => {
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
         });
@@ -436,12 +397,11 @@ export function startSoundscapeAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      pollUnderruns();
       rampGain(ctx, output, 0, 0.005);
       rejectWaiting('audio stopped');
       teardown(true);
       try {
-        obs.event('audio.soundscape.stop', { underruns });
+        obs.event('audio.soundscape.stop', { underruns: underrunTracker.underruns });
       } catch {
         // Isolate telemetry failures during audio teardown.
       }

@@ -568,7 +568,7 @@ export function buildPostcardStamp(
     }
     if (app?.spec && pos && typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS)) {
       if (fallbackDayFraction === undefined || cur.timeS !== 0) {
-        const computed = tAt(app.spec, pos, cur.timeS);
+        const computed = tAt(app.spec, pos, cur.timeS, app.flags);
         if (Number.isFinite(computed)) {
           dayFraction = computed;
         }

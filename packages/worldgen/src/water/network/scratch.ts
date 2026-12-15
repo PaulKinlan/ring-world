@@ -128,6 +128,31 @@ export function fillProvinceMaskFallback(
   }
 }
 
+export function initBuildDischarge(
+  orderLength: number,
+  order: Int32Array,
+  dry: boolean,
+  runoff: number,
+  q: Float64Array,
+  qPerennial: Float64Array,
+  area: Int32Array,
+): void {
+  if (dry) {
+    for (let k = 0; k < orderLength; k++) {
+      const idx = order[k] as number;
+      q[idx] = runoff;
+      area[idx] = 1;
+    }
+  } else {
+    for (let k = 0; k < orderLength; k++) {
+      const idx = order[k] as number;
+      q[idx] = runoff;
+      qPerennial[idx] = runoff;
+      area[idx] = 1;
+    }
+  }
+}
+
 export function saturateDischargeFallback(
   n: number,
   maxQ: number,

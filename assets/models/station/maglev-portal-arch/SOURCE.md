@@ -5,5 +5,5 @@
 - Source: tools/models/generate/maglev-portal-arch.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: maglev-portal-arch.cd9e1abc.glb
+- File: maglev-portal-arch.14cebff8.glb
 - Command: pnpm models import tools/models/generate/maglev-portal-arch.ts --id station/maglev-portal-arch --kind station --licence Arcward procedural --export buildMaglevPortalArchModel

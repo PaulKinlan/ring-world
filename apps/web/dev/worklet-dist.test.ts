@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { type Manifest, type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 import webViteConfig from '../vite.config.ts';
@@ -255,13 +256,91 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           for (const dep of staticDeps.get(cur) ?? []) queue.push(dep);
         }
 
+        // The render worker loads `@arcward/worldgen` lazily (#6538) and isolates Stage-0
+        // `render-boot` helpers in `render-core-shared` (#6633): its static closure must not pull
+        // worldgen chunks, Stage-1 `render-shared`, or Stage-2 `render-stage2-shared` back in
+        // (#6633: 128,204 B gz measured vs 273,175 B gz baseline).
+        const collectClosure = (roots: readonly string[]): Set<string> => {
+          const closure = new Set<string>();
+          const q = [...roots];
+          while (q.length > 0) {
+            const cur = q.shift();
+            if (!cur || closure.has(cur)) continue;
+            closure.add(cur);
+            for (const dep of staticDeps.get(cur) ?? []) q.push(dep);
+          }
+          return closure;
+        };
+        const closureGzipBytes = (closure: ReadonlySet<string>): number => {
+          let total = 0;
+          for (const chunk of closure) {
+            total += gzipSync(readFileSync(join(assetsDir, chunk))).length;
+          }
+          return total;
+        };
+
+        const renderBoot = jsAssets.filter((f) => f.startsWith('render-boot-'));
+        expect(renderBoot).toHaveLength(1);
+        const renderClosure = collectClosure(renderBoot);
+        const renderClosureGz = closureGzipBytes(renderClosure);
+
+        const defaultPasses = jsAssets.filter((f) => f.startsWith('default-passes-'));
+        expect(defaultPasses).toHaveLength(1);
+        const defaultPassesClosure = collectClosure(defaultPasses);
+        const defaultPassesClosureGz = closureGzipBytes(defaultPassesClosure);
+
+        const bootFeatures = jsAssets.filter((f) => f.startsWith('boot-features-'));
+        expect(bootFeatures).toHaveLength(1);
+        const bootFeaturesEntryGz = closureGzipBytes(new Set(bootFeatures));
+        const bootFeaturesClosure = collectClosure(bootFeatures);
+        const bootFeaturesClosureGz = closureGzipBytes(bootFeaturesClosure);
+
+        const worldFeatures = jsAssets.filter((f) => f.startsWith('world-features-'));
+        expect(worldFeatures).toHaveLength(1);
+        const worldFeaturesClosure = collectClosure(worldFeatures);
+
         console.info(
-          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size}`,
+          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size} renderClosureGz=${renderClosureGz} defaultPassesClosureGz=${defaultPassesClosureGz} bootFeaturesGz=${bootFeaturesEntryGz} bootFeaturesClosureGz=${bootFeaturesClosureGz}`,
         );
 
-        expect(bootClosure.size).toBeLessThanOrEqual(80);
-        // Dormant CraftPass lazy chunk split (#6321) adds 1 split asset over #6309's 800 baseline.
-        expect(jsAssets.length).toBeLessThanOrEqual(810);
+        expect(bootClosure.size).toBeLessThanOrEqual(75);
+        expect(
+          [...renderClosure].filter((f) =>
+            /^(?:layers|worldgen-core-shared|worldgen-shared|worldgen-optin-shared|worldgen-render-lazy|render-shared|render-stage2-shared)-/.test(
+              f,
+            ),
+          ),
+        ).toEqual([]);
+        expect(
+          [...renderClosure].some((f) => f.startsWith('render-core-shared-')),
+          `expected render-boot closure to isolate Stage-0 helpers in render-core-shared (${[...renderClosure].join(', ')})`,
+        ).toBe(true);
+        expect(renderClosureGz).toBeLessThanOrEqual(155_000);
+        // Stage-1 `default-passes` must never pull Stage-2 `render-stage2-shared`
+        // (`reflections`, `craft`, opt-in passes; #6633: ~345 KB gz measured vs ~410 KB baseline).
+        expect(
+          [...defaultPassesClosure].filter((f) => f.startsWith('render-stage2-shared-')),
+        ).toEqual([]);
+        expect(defaultPassesClosureGz).toBeLessThanOrEqual(375_000);
+        // Bare `/` `boot-features` (desktop + mobile) and `world-features` (desktop) must stay
+        // isolated from dormant opt-in chunks (`lazy-shared`, `ui-shared`, `sim-shared`,
+        // `worldgen-shared`, #6645: boot-features 67.7 KB gz vs 92.5 KB baseline).
+        expect(
+          [...bootFeaturesClosure].filter((f) =>
+            /^(?:lazy-shared|ui-shared|sim-shared|worldgen-shared|world-features|world-worldgen)-/.test(
+              f,
+            ),
+          ),
+        ).toEqual([]);
+        expect(bootFeaturesEntryGz).toBeLessThanOrEqual(78_000);
+        expect(bootFeaturesClosureGz).toBeLessThanOrEqual(445_000);
+        expect(
+          [...worldFeaturesClosure].filter((f) =>
+            /^(?:lazy-shared|ui-shared|sim-shared|worldgen-shared)-/.test(f),
+          ),
+        ).toEqual([]);
+        // Tightened post-#6546 shared 8-worker chunk graph & lazy-pass consolidations (#6602: 668 measured).
+        expect(jsAssets.length).toBeLessThanOrEqual(700);
 
         // Tree-shaking `@arcward/audio` keeps all 34 AudioWorklets imported by `apps/web` self-contained
         // while omitting the 3 unreferenced package worklets (`salar-saltflats`, `unified-worklet`, `wind`).

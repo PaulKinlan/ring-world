@@ -528,7 +528,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'bioluminescent-fjords-v1',
-    pairingFlags: ['sea-phosphor', 'shore-glow', 'valley-mist'],
+    pairingFlags: ['sea-phosphor', 'valley-mist'],
   },
   {
     id: 'glaciated-fjords',
@@ -572,7 +572,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'fist-of-god-v1',
-    pairingFlags: ['lenticular-caps', 'alpine-spindrift', 'subsun-glint'],
+    pairingFlags: ['lenticular-caps', 'alpine-spindrift', 'subsun-glitter'],
   },
   {
     id: 'mesa-buttes',
@@ -671,7 +671,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'cloud-forest-v1',
-    pairingFlags: ['canopy-mist', 'valley-mist', 'cloud-glory'],
+    pairingFlags: ['canopy-mist', 'valley-mist', 'cloud-glories'],
   },
   {
     id: 'turquoise-cenotes',

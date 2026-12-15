@@ -12,6 +12,7 @@ import { PASS_ORDER } from '@arcward/core';
 import { createHiZPyramid, type HiZPyramid } from '../hiz/pyramid.ts';
 import { clampRcasSharpness } from '../post/rcas.ts';
 import { createReactiveMaskTarget } from '../resolve/reactive.ts';
+import type { MotionReactivePass } from './camera-motion.ts';
 import type { ColorPassCoalescer } from './coalesce.ts';
 import type { HifiFrameContext } from './hifi-hooks.ts';
 
@@ -213,6 +214,7 @@ export class NextGenFramePlumbing {
   #reactiveTarget: ReturnType<typeof createReactiveMaskTarget> | null = null;
   #hizBoundToPass = false;
   #reactiveBoundToPass = false;
+  #postColorMotionRan = false;
 
   readonly #hizSnapshot: MutableHiZPyramidSnapshot = {
     texture: null,
@@ -327,6 +329,21 @@ export class NextGenFramePlumbing {
   }
 
   /** Allocates/clears the `r8unorm` reactive target at internal extent before passes encode. */
+  /**
+   * Unbinds previous-frame Hi-Z ahead of `preparePrepass()` on temporal-reset frames so passes
+   * never test current-frame projection (reset `prevViewProj`) against last frame's depth pyramid.
+   */
+  resetHiZ(passes: readonly RenderPass[]): void {
+    if (!this.#hizBoundToPass) return;
+    for (let i = 0; i < passes.length; i++) {
+      const target = passes[i];
+      if (isHiZTargetPass(target)) {
+        applyHiZToTarget(target, null);
+      }
+    }
+    this.#hizBoundToPass = false;
+  }
+
   prepareFrame(
     device: GPUDevice,
     encoder: GPUCommandEncoder,
@@ -340,6 +357,7 @@ export class NextGenFramePlumbing {
     ctx.cloudShadowView = undefined;
     ctx.cloudShadowMatrix = undefined;
     ctx.cloudShadowEnabled = undefined;
+    this.#postColorMotionRan = false;
     if (!this.#reactiveEnabled) return;
 
     if (!this.#reactiveTarget) {
@@ -428,6 +446,33 @@ export class NextGenFramePlumbing {
     }
   }
 
+  /**
+   * Flushes the open shared colour pass, then (once the frame reaches `PASS_ORDER.resolve`, the
+   * only consumer of post-colour `motion` / `reactiveView`) runs deferred motion/reactive writes (#6280).
+   */
+  flushColor(
+    coalescer: ColorPassCoalescer,
+    ctx: NextGenFrameContext,
+    passes: readonly RenderPass[],
+    order: number,
+  ): void {
+    coalescer.flush();
+    if (order >= PASS_ORDER.resolve) this.encodePostColorMotion(ctx, passes);
+  }
+
+  /** Encodes deferred post-color `motion` / `reactiveView` updates once `sharedColorPass` has flushed (#6280). */
+  encodePostColorMotion(ctx: NextGenFrameContext, passes: readonly RenderPass[]): void {
+    if (this.#postColorMotionRan) return;
+    this.#postColorMotionRan = true;
+    if (!ctx.targets?.views?.motion && !ctx.reactiveView) return;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i] as (RenderPass & Partial<MotionReactivePass>) | undefined;
+      if (p && typeof p.encodeMotionReactive === 'function') {
+        p.encodeMotionReactive(ctx);
+      }
+    }
+  }
+
   /** Clears per-frame transient context pointers cleanly in `Renderer.frame()`'s `finally` block. */
   finishFrame(ctx: NextGenFrameContext): void {
     ctx.hizPyramid = undefined;
@@ -443,6 +488,7 @@ export class NextGenFramePlumbing {
     this.#destroyReactive();
     this.#hizBoundToPass = false;
     this.#reactiveBoundToPass = false;
+    this.#postColorMotionRan = false;
   }
 
   #destroyHiZ(): void {

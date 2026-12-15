@@ -5,5 +5,5 @@
 - Source: tools/models/generate/biolum-fjord-tidal-observatory.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: biolum-fjord-tidal-observatory.1e7c11f0.glb
+- File: biolum-fjord-tidal-observatory.1e88b354.glb
 - Command: pnpm models import tools/models/generate/biolum-fjord-tidal-observatory.ts --id station/biolum-fjord-tidal-observatory --kind station --licence Arcward procedural --export buildBiolumFjordTidalObservatoryModel

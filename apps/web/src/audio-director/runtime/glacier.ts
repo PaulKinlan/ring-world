@@ -10,7 +10,7 @@ import {
   formatAudioDirectorGlacierStatus,
 } from '../model/glacier.ts';
 import { WIND_INTENSITY_FULL_MPS } from '../types.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createGlacierEngine({
   app,
@@ -58,6 +58,10 @@ export function createGlacierEngine({
     !sample.submerged &&
     (sample.iceCoverage > 0 || sample.calvingProximity > 0);
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncGlacierParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -70,6 +74,7 @@ export function createGlacierEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isGlacierSampleActive(sample));
   };
 
   const ensureGlacierStarted = (): void => {
@@ -102,6 +107,7 @@ export function createGlacierEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('glacier');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -119,15 +125,6 @@ export function createGlacierEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorGlacierStatus(
       state.active && !inputs.disposed,

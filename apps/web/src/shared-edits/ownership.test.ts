@@ -467,6 +467,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     switcherJar.cookieHeader = null;
     await switcher.pullChunk(switcherChunk);
     expect(switcher.status().authorId).toBe(DEFAULT_LOCAL_AUTHOR_ID);
+    expect(switcher.status().authorVerified).toBe(false);
     expect(switcher.undoLastLocalOp()).toBeNull();
     switcher.stop();
 
@@ -519,6 +520,8 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     expect(workerClientA1.status().pendingCount).toBe(0);
     expect(workerClientA1.status().syncedCount).toBe(1);
     expect(workerClientA1.activeOps()[0]?.authorId).toBe(playerA);
+    expect(workerClientA1.activeOps()[0]?.verifiedAuthorId).toBe(playerA);
+    expect(workerClientA1.status().authorVerified).toBe(true);
     // Main-thread #pendingQueue was pruned on worker confirmation, so undo targets confirmed op-wa1 directly.
     expect(workerClientA1.undoLastLocalOp()?.clientOpId).toBe('op-wa1');
     expect(workerClientA1.undoLastLocalOp()).toBeNull();
@@ -575,6 +578,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     if (!chunkA2) throw new Error('expected worker active chunk');
     await workerClientA2.syncNow();
     expect(workerClientA2.status().authorId).toBe(playerA);
+    expect(workerClientA2.status().authorVerified).toBe(true);
     expect(workerClientA2.undoLastLocalOp()?.clientOpId).toBe('op-wa1');
     expect(workerClientA2.undoLastLocalOp()).toBeNull();
     expect(workerClientA2.activeOps().map((o) => o.clientOpId)).toEqual(['op-wb1']);
@@ -682,6 +686,7 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     );
     expect(crossAck.authorChanged).toBe(false);
     expect(crossAck.confirmed.authorId).toBe(DEFAULT_LOCAL_AUTHOR_ID);
+    expect(crossAck.confirmed.verifiedAuthorId).toBeUndefined();
     expect(state.authorId).toBe(DEFAULT_LOCAL_AUTHOR_ID);
 
     expect(

@@ -379,6 +379,8 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
         await r.start();
         r.setRing(ring);
         await waitFor(() => r.stats.passes.includes('terrain'));
+        // Wait for lazy async `terrain.surfaces*` pipelines started when `surfaces: true` (#6555).
+        await pass.waitForPendingPipelines();
         for (let ts = 0; ts < 4; ts++) {
           for (let tu = -2; tu <= 2; tu++) {
             pass.preloadTile(makeGrassTile(4, ts, tu));

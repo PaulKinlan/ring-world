@@ -9,7 +9,7 @@ import {
   buildExcavationBedSample,
   formatAudioDirectorExcavationStatus,
 } from '../model/excavation.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createExcavationEngine({
   app,
@@ -47,6 +47,10 @@ export function createExcavationEngine({
   const isExcavationSampleActive = (sample: ExcavationBedSample): boolean =>
     sample.digIntensity > 0;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncExcavationParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -59,9 +63,11 @@ export function createExcavationEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isExcavationSampleActive(sample));
   };
 
   const ensureExcavationStarted = (force = false): void => {
+    if (force && state.handle) idleStop.defer();
     launchEngine(
       'excavation',
       opts.startExcavation,
@@ -91,6 +97,7 @@ export function createExcavationEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('excavation');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -108,15 +115,6 @@ export function createExcavationEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorExcavationStatus(
       state.active && !inputs.disposed,

@@ -1,6 +1,7 @@
 // Composed WGSL shader strings for WaterPass (lit/prepass surface + underwater overlay).
+import type { WaterLook } from '@arcward/content';
 import { FRAME_UNIFORMS_WGSL, type RenderPass, type TileKey } from '@arcward/core';
-import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
+import reflectionSampleWgsl from '../reflections/reflection-sample.wgsl?raw';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import waterBodyWgsl from './water.wgsl?raw';
@@ -9,7 +10,7 @@ export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
   SEASON_LOOK_WGSL,
   OCTAHEDRAL_WGSL,
-  REFLECTION_AT_WGSL,
+  reflectionSampleWgsl,
   waterBodyWgsl,
 );
 
@@ -247,4 +248,71 @@ export function emptyBindGroupSlot(): WaterBindGroupSlot {
     reflection: null,
     probe: null,
   };
+}
+
+const STAGE_V = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const STAGE_F = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+
+/** Creates the 3 bind-group layouts used by `WaterPass` prepass, lit, and underwater passes. */
+export function createWaterLayouts(device: GPUDevice): {
+  layout: GPUBindGroupLayout;
+  depthLayout: GPUBindGroupLayout;
+  underwaterLayout: GPUBindGroupLayout;
+} {
+  const layout = device.createBindGroupLayout({
+    label: 'water',
+    entries: [
+      { binding: 0, visibility: STAGE_V | STAGE_F, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: STAGE_V | STAGE_F, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: STAGE_V, buffer: { type: 'read-only-storage' } },
+      {
+        binding: 3,
+        visibility: STAGE_V,
+        texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+      },
+      {
+        binding: 4,
+        visibility: STAGE_V | STAGE_F,
+        texture: { sampleType: 'float', viewDimension: '2d-array' },
+      },
+      { binding: 5, visibility: STAGE_V | STAGE_F, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: STAGE_V | STAGE_F, texture: { sampleType: 'float' } },
+      { binding: 7, visibility: STAGE_F, texture: { sampleType: 'float' } },
+      { binding: 8, visibility: STAGE_F, sampler: { type: 'filtering' } },
+      { binding: 9, visibility: STAGE_F, texture: { sampleType: 'float' } },
+      { binding: 10, visibility: STAGE_F, sampler: { type: 'filtering' } },
+    ],
+  });
+  const depthLayout = device.createBindGroupLayout({
+    label: 'water.depth',
+    entries: [{ binding: 0, visibility: STAGE_V | STAGE_F, texture: { sampleType: 'depth' } }],
+  });
+  const underwaterLayout = device.createBindGroupLayout({
+    label: 'water.underwater',
+    entries: [
+      { binding: 0, visibility: STAGE_F, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: STAGE_F, texture: { sampleType: 'depth' } },
+    ],
+  });
+  return { layout, depthLayout, underwaterLayout };
+}
+
+/** Packs 48-byte `UnderwaterParams` uniform buffer for submerged Beer-Lambert tinting. */
+export function packUnderwaterUniforms(
+  uw: Float32Array,
+  look: WaterLook,
+  subDepth: number,
+  nearM: number,
+): void {
+  for (let i = 0; i < 3; i++) {
+    const a = look.absorptionPerM[i] ?? 0;
+    const s = look.scatterRGB[i] ?? 0;
+    const e = look.emissiveRGB[i] ?? 0;
+    uw[i] = Number.isFinite(a) ? Math.max(0, a) : 0;
+    uw[4 + i] = Number.isFinite(s) ? Math.max(0, s) * 2.4 : 0;
+    uw[8 + i] = Number.isFinite(e) ? Math.max(0, e) : 0;
+  }
+  uw[3] = subDepth;
+  uw[7] = nearM;
+  uw[11] = 1.0;
 }

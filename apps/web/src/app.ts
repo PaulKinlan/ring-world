@@ -26,7 +26,7 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
-import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
+import type { InputHandle, InputOptions } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
@@ -36,14 +36,7 @@ import {
   gpuHelpPlatform,
   needsGpuHelp,
 } from './gpu-help/classify.ts';
-import {
-  buildPerfDeviceInfo,
-  formatPerfDeviceEventFields,
-  PERF_DEVICE_EVENT,
-  recordAppRenderAdapterFlags,
-  recordAppRenderReady,
-  recordAppRenderSize,
-} from './perf-profiler/device.ts';
+import { attachLazyInput } from './lazy-input.ts';
 import {
   type BackingResolution,
   backingCanvasSizeForPreset,
@@ -58,10 +51,10 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
-import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
+import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
-import { spawnWorldgenPool } from './skeleton/worldgen-pool-spawn.ts';
+import { spawnWorldgenPool, startBareRingView } from './skeleton/worldgen-pool-spawn.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import renderWorkerUrl from './workers/render.ts?worker&url';
 import simWorkerUrl from './workers/sim.ts?worker&url';
@@ -93,10 +86,11 @@ const WORKER_URLS: Record<WorkerKind, string> = {
   worldgen: worldgenWorkerUrl,
 };
 
-export const defaultWorkers: WorkerFactory = (kind, index) => {
-  const name = kind === 'worldgen' ? `gen${index}` : kind;
-  return seedWorkerIfReady(createTrustedModuleWorker(WORKER_URLS[kind], name));
-};
+export const defaultWorkers: WorkerFactory = (k, i) =>
+  seedWorkerIfReady(
+    createTrustedModuleWorker(WORKER_URLS[k], k === 'worldgen' ? `gen${i}` : k),
+    k === 'worldgen' && i === 0,
+  );
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
 export function genWorkerCount(cores: number | undefined): number {
@@ -208,6 +202,8 @@ export interface App {
   readonly sim: Channel<SimToMain, MainToSim> | undefined;
   /** Resolves when every worker has been started, or false if the game cannot run here. */
   readonly started: Promise<boolean>;
+  /** Resolves once sim has received its initial `setRing` (may settle after `started` on bare links). */
+  readonly ringReady?: Promise<void>;
   /** Resolves with ms since navigation start when render reports its first frame. */
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
@@ -416,6 +412,7 @@ export function startApp(opts: AppOptions): App {
   const workers = opts.workers ?? defaultWorkers;
   const random = opts.random ?? Math.random;
   const started = deferred<boolean>();
+  const ringReady = deferred<void>();
   const firstFrame = deferred<number>();
   const stops: Array<() => void> = [];
   const live: Worker[] = [];
@@ -584,6 +581,7 @@ export function startApp(opts: AppOptions): App {
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
     input: undefined as InputHandle | undefined,
     started: started.promise,
+    ringReady: ringReady.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
       if (stopped || (quality !== 'low' && quality !== 'high')) return;
@@ -722,6 +720,7 @@ export function startApp(opts: AppOptions): App {
         mode: next.mode,
       };
       sendRingUpdate?.(next);
+      ringReady.resolve();
       obs.event('ring.hot_swap', {
         from: next.fromClass,
         to: next.toClass,
@@ -772,6 +771,7 @@ export function startApp(opts: AppOptions): App {
         }
       }
       started.resolve(false);
+      ringReady.resolve();
     },
     stopAsync(): Promise<void> {
       app.stop();
@@ -795,6 +795,7 @@ export function startApp(opts: AppOptions): App {
   });
   if (!ok) {
     started.resolve(false);
+    ringReady.resolve();
     return app;
   }
 
@@ -865,9 +866,8 @@ export function startApp(opts: AppOptions): App {
   });
   const spec = app.spec as RingSpec;
 
-  /** Resolves once sim has been sent its ring (after the start search, #284). */
-  let ringSent: Promise<void> = Promise.resolve();
   let extraGenWorkersReady: Promise<void> = Promise.resolve();
+  let inputReady: Promise<void> = Promise.resolve();
 
   // (4) snapshots and channels.
   const genCount =
@@ -944,15 +944,24 @@ export function startApp(opts: AppOptions): App {
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
       render.send({ v: 1, type: 'setRing', spec });
+      let perfChain: Promise<void> = Promise.resolve();
+      const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
+        perfChain = perfChain
+          .then(() => import('./skeleton/boot-deferred.ts'))
+          .then(
+            (m) => (!stopped ? fn(m) : undefined),
+            () => {},
+          );
+      };
       const perfSizeSink: Sink = {
         name: 'app-perf-device',
         write(records) {
           if (stopped || !Array.isArray(records)) return;
           for (const rec of records) {
             if (rec?.k === 'event' && rec.n === 'render.size') {
-              recordAppRenderSize(app, rec.d);
+              qPerf((m) => m.recordAppRenderSize(app, rec.d));
             } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
-              recordAppRenderAdapterFlags(app, rec.d);
+              qPerf((m) => m.recordAppRenderAdapterFlags(app, rec.d));
             }
           }
         },
@@ -963,12 +972,14 @@ export function startApp(opts: AppOptions): App {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
-        obs.event(PERF_DEVICE_EVENT, formatPerfDeviceEventFields(buildPerfDeviceInfo(app)));
+        qPerf((m) =>
+          obs.event(m.PERF_DEVICE_EVENT, m.formatPerfDeviceEventFields(m.buildPerfDeviceInfo(app))),
+        );
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
-        recordAppRenderReady(app, m.adapter, m.features);
+        qPerf((mod) => mod.recordAppRenderReady(app, m.adapter, m.features));
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {
@@ -1084,40 +1095,7 @@ export function startApp(opts: AppOptions): App {
       stops.push(() => {
         sendRingUpdate = undefined;
       });
-      // A link without a sector starts at an open view along the ring (#284), found in short
-      // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
-      if (app.address.sector === undefined && place.altM === undefined) {
-        // Run the start-view search lazily in a one-shot worker so module boot neither parses
-        // worldgen/sim nor builds province water networks on the main thread (#277, #370).
-        const startGen = ringGen;
-        const startViewAbort = new AbortController();
-        const cancelStartView = () => startViewAbort.abort();
-        abortStartView = cancelStartView;
-        stops.push(cancelStartView);
-        ringSent = import('./integration/start-view-client.ts')
-          .then(({ findStartPlace }) => {
-            if (stopped || ringGen !== startGen) return null;
-            return findStartPlace(spec, place, app.address.look !== undefined, {
-              signal: startViewAbort.signal,
-            });
-          })
-          .then(
-            (found) => {
-              if (abortStartView === cancelStartView) abortStartView = undefined;
-              if (!found || stopped || ringGen !== startGen) return;
-              sendRing(found, startGen);
-            },
-            (e) => {
-              if (abortStartView === cancelStartView) abortStartView = undefined;
-              if (stopped || ringGen !== startGen) return;
-              obs.error(e, { kind: 'boot.start-view' });
-              sendRing(place, startGen);
-            },
-          );
-      } else {
-        sendRing(place, ringGen);
-      }
-
+      const gen0Idx = live.length;
       extraGenWorkersReady = spawnWorldgenPool({
         genCount,
         spawnWorker: (i) => workers('worldgen', i),
@@ -1130,6 +1108,29 @@ export function startApp(opts: AppOptions): App {
         onWorkerError,
         onAsyncError: (err) => obs.error(err, { kind: 'boot.worldgen' }),
       });
+
+      // A link without a sector opens along the ring on `gen0` (or fallback) (#284, #6371, #6618).
+      if (app.address.sector === undefined && place.altM === undefined) {
+        const startGen = ringGen;
+        const launch = startBareRingView({
+          spec,
+          place,
+          hasExplicitLook: app.address.look !== undefined,
+          gen0Host: realGen0Host(live[gen0Idx]),
+          isCancelled: () => stopped || ringGen !== startGen,
+          onPlace: (found) => sendRing(found, startGen),
+          onError: (e) => obs.error(e, { kind: 'boot.start-view' }),
+          onSettled: () => {
+            if (abortStartView === launch.cancel) abortStartView = undefined;
+            ringReady.resolve();
+          },
+        });
+        abortStartView = launch.cancel;
+        stops.push(launch.cancel);
+      } else {
+        sendRing(place, ringGen);
+        ringReady.resolve();
+      }
     });
 
     // (6) input, resize and the address bar.
@@ -1141,22 +1142,21 @@ export function startApp(opts: AppOptions): App {
         name: 'input',
         ports: [live[0] as Worker, live[1] as Worker],
       });
-      const inputOpts: InputOptions = {
-        bindings: defaultBindings,
-        touch: false,
-        ...opts.inputOptions,
-      };
-      if (!app.shared) inputOpts.onPublish = () => writer.publish();
-      const input: InputHandle = startInput(opts.canvas, activeWiring.input, inputOpts);
-      adjustInputSpeed = input.adjustSpeed;
-      app.input = input;
-      exitInputPointerLock = input.exitPointerLock;
-      stops.push(() => {
-        adjustInputSpeed = undefined;
-        exitInputPointerLock = undefined;
-        app.input = undefined;
-        input.stop();
+      const lazyInput = attachLazyInput({
+        canvas: opts.canvas,
+        buffer: activeWiring.input,
+        onPublish: app.shared ? undefined : () => writer.publish(),
+        inputOptions: opts.inputOptions,
+        isStopped: () => stopped,
+        onInput(input) {
+          adjustInputSpeed = input?.adjustSpeed;
+          app.input = input;
+          exitInputPointerLock = input?.exitPointerLock;
+        },
+        onError: (err) => obs.error(err, { kind: 'boot.input' }),
       });
+      inputReady = lazyInput.ready;
+      stops.push(() => lazyInput.stop());
 
       const sizeWatcher = watchSize(
         opts.canvas,
@@ -1242,8 +1242,8 @@ export function startApp(opts: AppOptions): App {
     throw err;
   }
 
-  // Started once sim has its ring and secondary worldgen workers finish spawning.
-  void Promise.all([ringSent, extraGenWorkersReady]).then(() => {
+  // Started once gen workers spawn & input attaches; bare-ring start-view settles ringReady (#6618).
+  void Promise.all([extraGenWorkersReady, inputReady]).then(() => {
     if (stopped) return;
     obs.event('boot.started', {
       ms: performance.now() - t0,

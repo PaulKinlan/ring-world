@@ -60,8 +60,8 @@ const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
 
 // Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
 const COLD_BOOT_BUDGETS = {
-  initialHtmlAndPreloadGz: 102_000,
-  onboardingBootGz: 90_000,
+  initialHtmlAndPreloadGz: 75_000,
+  onboardingBootGz: 50_000,
   firstViewMs: 5_000,
 } as const;
 
@@ -110,6 +110,51 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     onboardingBootGz: 46_239,
     firstFrameP50Ms: null,
     note: 'Dropped Zod schema & /w/ shared-worlds preload off bare / (-15.3 kB gz) plus gesture LoAF fixes (#6239/#6241/#6249/#6281); tightened budget cap 115 -> 102 kB gz (#6304).',
+  },
+  {
+    date: '2026-12-15',
+    commit: '3b615ce4b',
+    label: 'Sub-90 kB Bare / & 92 kB Ratchet (#6318/#6321/#6328/#6362)',
+    initialHtmlAndPreloadGz: 87_070,
+    onboardingBootGz: 46_622,
+    firstFrameP50Ms: null,
+    note: 'Lazy CraftPass, sim-boot 6.75 ms (#6318/#6351/#6362), and declarative boot cut bare / to 87,070 B gz (-45.4% from baseline); tightened budget cap 102 -> 92 kB gz (#6339).',
+  },
+  {
+    date: '2026-12-15',
+    commit: 'bdeb94507',
+    label: 'Wave 62-63 Bare / 75 kB & Frame-1 Pass Split (#6403/#6406/#6412/#6422)',
+    initialHtmlAndPreloadGz: 70_587,
+    onboardingBootGz: 46_598,
+    firstFrameP50Ms: null,
+    note: 'Lazy obs/input + boot-deferred cut bare / to 70,587 B gz (-55.8%); Stage-2 split cut Frame-1 default-passes -62% to 285 kB gz; budgets 75 kB / 310 kB (#6434).',
+  },
+  {
+    date: '2026-12-15',
+    commit: '79c236e36',
+    label: 'Boot-Chunk Ratchets & Asset Diet (#6435/#6448/#6480/#6484)',
+    initialHtmlAndPreloadGz: 70_904,
+    onboardingBootGz: 46_698,
+    firstFrameP50Ms: null,
+    note: 'worldgen-boot -72.5% to 43,151 B gz and boot-features -36.2% to 134,671 B gz now ratcheted (46 kB / 144 kB); onboarding 50 kB and Frame-1 300 kB caps; -83 MB deployed assets (#6529).',
+  },
+  {
+    date: '2026-12-15',
+    commit: '8b5361dd9',
+    label: 'WGSL Strip, Shared Workers & Boot-Features Defer (#6536/#6539/#6546/#6570)',
+    initialHtmlAndPreloadGz: 71_235,
+    onboardingBootGz: 46_660,
+    firstFrameP50Ms: null,
+    note: 'default-passes -37% to 179.3 kB gz (#6536), render-boot -35% to 273.0 kB (#6539), worldgen-boot -83% to 7.3 kB (#6546), boot-features -32% to 90.9 kB (#6570); caps 198/12/102 kB (#6602).',
+  },
+  {
+    date: '2026-12-15',
+    commit: 'f43a9092b',
+    label: 'Render-Boot -53%, Boot-Features -26% & Sim/Audio/DO Wins (#6634/#6649)',
+    initialHtmlAndPreloadGz: 71_820,
+    onboardingBootGz: 46_875,
+    firstFrameP50Ms: null,
+    note: 'render-boot -53% to 128.3 kB gz (#6634), boot-features -26% to 67.7 kB (#6649), start-view decoupled (#6619); transit 24 us (#6632), building-128 6.2 us pure-TS (#6656, 23 sim WASMs), DO fan-out 10.8 us (#6648), /_/obs 2.1x (#6657).',
   },
 ];
 

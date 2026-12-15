@@ -222,7 +222,7 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
       'Grazing-horizon sunset and sunrise refractive atmospheric emerald-cyan dispersion flash.',
   },
   {
-    id: 'subsun-glint',
+    id: 'subsun-glitter',
     label: 'Aviator Subsun Glint',
     milestone: 'm3-living-ring',
     description:
@@ -234,13 +234,6 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
     milestone: 'm6-beyond-ring',
     description:
       'Shadow-square eclipse solar corona helmet streamers and luminous diamond-ring flare.',
-  },
-  {
-    id: 'circumzenithal-arc',
-    label: 'Circumzenithal Arc',
-    milestone: 'm3-living-ring',
-    description:
-      'High-altitude prismatic overhead ice-crystal circumzenithal rainbow arc in crisp skies.',
   },
   {
     id: 'noctilucent-clouds',

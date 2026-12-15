@@ -9,7 +9,7 @@
 ;;   1. `evalVistaEye17(absS, u, h0, detailed)` -> exact [0, 1] horizon + arch clearance score
 ;;   2. `evalStencil8(ps, pu, spanM, octaveEnd)` -> writes 8 neighbor heights into OUT_F64[0..7]
 ;;   3. `snapFindBaseCandidate(startK, sSafe, uSafe, sLo, sHi, uLo, uHi, radiusM)` -> finds first k in [startK..24] passing `isBaseWalkableAbs`
-;;   4. `bisectShoreBase(dryS, dryU, wetS, wetU, octaveEnd)` -> 10-step coastline bisection into OUT_F64[0..1]
+;;      and writes `(cs, cu, h, dhds, dhdu, amp, ridgeW)` to `OUT_F64[0..6]`.
 ;;
 ;; Memory layout (1 page = 65,536 bytes):
 ;;   0     .. 2047 : GX[256] (f64)
@@ -48,6 +48,11 @@
   (global $prevIy (mut i32) (i32.const -2147483648))
   (global $pCount (mut i32) (i32.const 0))
   (global $pInvSumW (mut f64) (f64.const 1.0))
+  (global $lastAmp (mut f64) (f64.const 0.0))
+  (global $lastRidgeW (mut f64) (f64.const 0.0))
+  (global $rejectH (mut f64) (f64.const -inf))
+  (global $F0 f64 (f64.const 0.0))
+  (global $F1 f64 (f64.const 1.0))
 
   (func (export "resetCache")
     (local $p i32)
@@ -103,7 +108,7 @@
     (local.get $x))
 
   (func $clamp01 (param $x f64) (result f64)
-    (call $clamp (local.get $x) (f64.const 0.0) (f64.const 1.0)))
+    (call $clamp (local.get $x) (global.get $F0) (global.get $F1)))
 
   (func $smoothstep (param $edge0 f64) (param $edge1 f64) (param $x f64) (result f64)
     (local $t f64)
@@ -115,18 +120,18 @@
   (func $wrapPos (param $x f64) (param $period f64) (result f64)
     (local $r f64)
     (if (i32.and
-          (f64.ge (local.get $x) (f64.const 0.0))
+          (f64.ge (local.get $x) (global.get $F0))
           (f64.lt (local.get $x) (local.get $period)))
-      (then (return (f64.add (local.get $x) (f64.const 0.0)))))
+      (then (return (f64.add (local.get $x) (global.get $F0)))))
     (local.set $r
       (f64.sub
         (local.get $x)
         (f64.mul (f64.floor (f64.div (local.get $x) (local.get $period))) (local.get $period))))
-    (if (f64.lt (local.get $r) (f64.const 0.0))
+    (if (f64.lt (local.get $r) (global.get $F0))
       (then (local.set $r (f64.add (local.get $r) (local.get $period)))))
     (if (f64.ge (local.get $r) (local.get $period))
       (then (local.set $r (f64.sub (local.get $r) (local.get $period)))))
-    (f64.add (local.get $r) (f64.const 0.0)))
+    (f64.add (local.get $r) (global.get $F0)))
 
   (func $evalFbmSingle
     (param $x f64)
@@ -175,7 +180,7 @@
 
     (local.set $px (local.get $firstPeriodX))
     (local.set $x (call $wrapPos (local.get $x) (local.get $px)))
-    (local.set $amp (f64.const 1.0))
+    (local.set $amp (global.get $F1))
     (local.set $i (i32.const 0))
     (block $skipDone
       (loop $skipLp
@@ -187,7 +192,7 @@
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $skipLp)))
 
-    (local.set $sum (f64.const 0.0))
+    (local.set $sum (global.get $F0))
     (local.set $i (local.get $startOct))
     (block $octDone
       (loop $octLp
@@ -210,10 +215,10 @@
             (local.set $i01 (i32.load offset=16 (local.get $slotOff)))
             (local.set $i11 (i32.load offset=20 (local.get $slotOff))))
           (else
-            (local.set $x1 (f64.add (local.get $fx) (f64.const 1.0)))
+            (local.set $x1 (f64.add (local.get $fx) (global.get $F1)))
             (if (f64.eq (local.get $x1) (local.get $px))
-              (then (local.set $x1 (f64.const 0.0))))
-            (local.set $y1I (call $toI32 (f64.add (local.get $fy) (f64.const 1.0))))
+              (then (local.set $x1 (global.get $F0))))
+            (local.set $y1I (call $toI32 (f64.add (local.get $fy) (global.get $F1))))
             (local.set $h0 (i32.load (i32.add (local.get $h0Base) (i32.shl (local.get $i) (i32.const 2)))))
             (local.set $hx0 (call $hashLane (local.get $h0) (local.get $fxI)))
             (local.set $hx1 (call $hashLane (local.get $h0) (call $toI32 (local.get $x1))))
@@ -224,8 +229,8 @@
             (i32.store offset=16 (local.get $slotOff) (local.tee $i01 (call $gradOff (local.get $hx0) (local.get $y1I))))
             (i32.store offset=20 (local.get $slotOff) (local.tee $i11 (call $gradOff (local.get $hx1) (local.get $y1I))))))
 
-        (local.set $sx (f64.sub (local.get $tx) (f64.const 1.0)))
-        (local.set $sy (f64.sub (local.get $ty) (f64.const 1.0)))
+        (local.set $sx (f64.sub (local.get $tx) (global.get $F1)))
+        (local.set $sy (f64.sub (local.get $ty) (global.get $F1)))
         (local.set $d00 (f64.add (f64.mul (f64.load (local.get $i00)) (local.get $tx)) (f64.mul (f64.load offset=2048 (local.get $i00)) (local.get $ty))))
         (local.set $d10 (f64.add (f64.mul (f64.load (local.get $i10)) (local.get $sx)) (f64.mul (f64.load offset=2048 (local.get $i10)) (local.get $ty))))
         (local.set $d01 (f64.add (f64.mul (f64.load (local.get $i01)) (local.get $tx)) (f64.mul (f64.load offset=2048 (local.get $i01)) (local.get $sy))))
@@ -239,8 +244,8 @@
 
         (if (local.get $isRidged)
           (then
-            (local.set $r (f64.sub (f64.const 1.0) (f64.abs (local.get $n))))
-            (local.set $n (f64.sub (f64.mul (f64.mul (f64.const 2.0) (local.get $r)) (local.get $r)) (f64.const 1.0)))))
+            (local.set $r (f64.sub (global.get $F1) (f64.abs (local.get $n))))
+            (local.set $n (f64.sub (f64.mul (f64.mul (f64.const 2.0) (local.get $r)) (local.get $r)) (global.get $F1)))))
 
         (local.set $sum (f64.add (local.get $sum) (f64.mul (local.get $amp) (local.get $n))))
         (local.set $amp (f64.mul (local.get $amp) (local.get $gain)))
@@ -250,7 +255,7 @@
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $octLp)))
 
-    (call $clamp (f64.div (local.get $sum) (local.get $totalNorm)) (f64.const -1.0) (f64.const 1.0)))
+    (call $clamp (f64.div (local.get $sum) (local.get $totalNorm)) (f64.const -1.0) (global.get $F1)))
 
   (func $pickStyle (param $styleCount i32) (param $u f64) (result i32)
     (local $i i32)
@@ -302,7 +307,7 @@
     (local.set $periodF (f64.convert_i32_s (local.get $provincePeriodS)))
     (local.set $xP (f64.mul (local.get $sNorm) (local.get $periodF)))
     (if (f64.ge (local.get $xP) (local.get $periodF))
-      (then (local.set $xP (f64.const 0.0))))
+      (then (local.set $xP (global.get $F0))))
     (local.set $yP (f64.mul (local.get $uNorm) (f64.const 2.0)))
 
     (local.set $ix (call $toI32 (f64.floor (local.get $xP))))
@@ -360,7 +365,7 @@
     (local.set $dMin (f64.sqrt (local.get $d2Min)))
     (local.set $dMax (f64.add (local.get $dMin) (f64.const 0.18)))
     (local.set $d2Max (f64.mul (local.get $dMax) (local.get $dMax)))
-    (local.set $sumW (f64.const 0.0))
+    (local.set $sumW (global.get $F0))
     (local.set $count (i32.const 0))
     (local.set $i (i32.const 0))
     (block $wDone
@@ -373,7 +378,7 @@
             (local.set $diff (f64.sub (local.get $d) (local.get $dMin)))
             (if (f64.lt (local.get $diff) (f64.const 0.18))
               (then
-                (local.set $t (f64.sub (f64.const 1.0) (f64.mul (local.get $diff) (f64.const 5.555555555555555))))
+                (local.set $t (f64.sub (global.get $F1) (f64.mul (local.get $diff) (f64.const 5.555555555555555))))
                 (local.set $w (f64.mul (f64.mul (local.get $t) (local.get $t)) (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $t)))))
                 (f64.store offset=6976 (i32.shl (local.get $count) (i32.const 3)) (local.get $w))
                 (i32.store offset=7048 (i32.shl (local.get $count) (i32.const 2))
@@ -384,7 +389,7 @@
         (br $wLp)))
 
     (global.set $pCount (local.get $count))
-    (global.set $pInvSumW (f64.div (f64.const 1.0) (local.get $sumW))))
+    (global.set $pInvSumW (f64.div (global.get $F1) (local.get $sumW))))
 
   (func $evalLocalRange
     (param $xL f64) (param $yL f64) (param $startOct i32) (param $endOct i32)
@@ -400,21 +405,20 @@
         (local.get $xL) (local.get $yL) (i32.const 4112) (local.get $lPeriodS)
         (f64.const 0.54) (local.get $startOct) (local.get $endOct) (i32.const 0) (local.get $lNorm)))
     (local.set $ridgedV
-      (if (result f64) (f64.gt (local.get $ridgeW) (f64.const 0.0))
+      (if (result f64) (f64.gt (local.get $ridgeW) (global.get $F0))
         (then
           (call $evalFbmSingle
             (local.get $xL) (local.get $yL) (i32.const 4176) (local.get $lPeriodS)
             (f64.const 0.54) (local.get $startOct) (local.get $endOct) (i32.const 1) (local.get $lNorm)))
-        (else (f64.const 0.0))))
+        (else (global.get $F0))))
     (f64.mul
       (local.get $amp)
       (f64.add
-        (f64.mul (f64.sub (f64.const 1.0) (local.get $ridgeW)) (local.get $fbmV))
+        (f64.mul (f64.sub (global.get $F1) (local.get $ridgeW)) (local.get $fbmV))
         (f64.mul (local.get $ridgeW) (local.get $ridgedV)))))
 
   ;; Bit-exact baseHeightAtAbs(ctx, absS, u, octaveEnd) using scalar tables in linear memory.
   (func $evalBaseAt (export "evalBaseAt") (param $absS f64) (param $u f64) (param $octaveEnd i32) (result f64)
-    (local $C f64)
     (local $wrapped f64)
     (local $s f64)
     (local $ts0 f64)
@@ -450,11 +454,11 @@
     (local.set $s (f64.sub (local.get $wrapped) (f64.mul (local.get $ts0) (f64.const 64.0))))
     (if (f64.ge (local.get $s) (f64.const 64.0))
       (then
-        (local.set $s (f64.const 0.0))
-        (local.set $ts0 (f64.add (local.get $ts0) (f64.const 1.0))))
+        (local.set $s (global.get $F0))
+        (local.set $ts0 (f64.add (local.get $ts0) (global.get $F1))))
       (else
-        (if (f64.lt (local.get $s) (f64.const 0.0))
-          (then (local.set $s (f64.const 0.0))))))
+        (if (f64.lt (local.get $s) (global.get $F0))
+          (then (local.set $s (global.get $F0))))))
     (local.set $tilesAround0 (f64.load offset=6392 (i32.const 0)))
     (if (f64.ge (local.get $ts0) (local.get $tilesAround0))
       (then (local.set $ts0 (f64.sub (local.get $ts0) (local.get $tilesAround0)))))
@@ -464,8 +468,8 @@
 
     (local.set $tilePosS (f64.add (local.get $ts0) (f64.mul (local.get $s) (f64.const 0.015625))))
     (local.set $sNorm (f64.mul (local.get $tilePosS) (f64.load offset=6296 (i32.const 0))))
-    (if (f64.ge (local.get $sNorm) (f64.const 1.0))
-      (then (local.set $sNorm (f64.const 0.0))))
+    (if (f64.ge (local.get $sNorm) (global.get $F1))
+      (then (local.set $sNorm (global.get $F0))))
     (local.set $uNorm (f64.mul (local.get $uClamped) (f64.load offset=6312 (i32.const 0))))
     (local.set $uAbs (f64.abs (local.get $uNorm)))
 
@@ -490,7 +494,7 @@
       (f64.mul (f64.sub (local.get $builderRaw) (f64.load offset=6352 (i32.const 0))) (f64.const 900.0)))
     (if (f64.gt (local.get $uAbs) (f64.const 0.78))
       (then
-        (local.set $rimT (call $smoothstep (f64.const 0.78) (f64.const 1.0) (local.get $uAbs)))
+        (local.set $rimT (call $smoothstep (f64.const 0.78) (global.get $F1) (local.get $uAbs)))
         (local.set $macroH
           (f64.add
             (local.get $macroH)
@@ -500,14 +504,14 @@
                 (f64.const 2600.0)
                 (f64.mul
                   (f64.const 600.0)
-                  (call $clamp (local.get $builderRaw) (f64.const -1.0) (f64.const 1.0)))))))))
+                  (call $clamp (local.get $builderRaw) (f64.const -1.0) (global.get $F1)))))))))
     (if (i32.le_s (local.get $octaveEnd) (i32.const 0))
       (then (return (local.get $macroH))))
 
     ;; Layer 2: Province blend
     (call $evalProvinceBlendAt (local.get $sNorm) (local.get $uNorm))
-    (local.set $amp (f64.const 0.0))
-    (local.set $ridgeW (f64.const 0.0))
+    (local.set $amp (global.get $F0))
+    (local.set $ridgeW (global.get $F0))
     (local.set $hasTerrace (i32.const 0))
     (local.set $i (i32.const 0))
     (block $pDone
@@ -517,16 +521,44 @@
         (local.set $stOff (i32.shl (i32.load offset=7048 (i32.shl (local.get $i) (i32.const 2))) (i32.const 3)))
         (local.set $amp (f64.add (local.get $amp) (f64.mul (local.get $w) (f64.load offset=4752 (local.get $stOff)))))
         (local.set $ridgeW (f64.add (local.get $ridgeW) (f64.mul (local.get $w) (f64.load offset=5264 (local.get $stOff)))))
-        (if (f64.gt (f64.load offset=5776 (local.get $stOff)) (f64.const 0.0))
+        (if (f64.gt (f64.load offset=5776 (local.get $stOff)) (global.get $F0))
           (then (local.set $hasTerrace (i32.const 1))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $pLp)))
+    (global.set $lastAmp (local.get $amp))
+    (global.set $lastRidgeW (local.get $ridgeW))
 
     ;; Layer 4: Local terrain
     (local.set $xL (f64.mul (local.get $tilePosS) (f64.const 0.015625)))
     (if (f64.ge (local.get $xL) (f64.load offset=6360 (i32.const 0)))
-      (then (local.set $xL (f64.const 0.0))))
+      (then (local.set $xL (global.get $F0))))
     (local.set $yL (f64.mul (local.get $uClamped) (f64.const 0.000244140625)))
+
+    ;; Exact octave-0/2/5 early reject for submerged non-terraced probes ($rejectH > -inf).
+    ;; Skipped in 1 compare when $rejectH == -inf or when macroH - amp > $rejectH (guaranteed dry).
+    ;; Each octave has |n| <= 1, and (0.54^k - 0.54^12)/(1 - 0.54^12) < 0.54^k (0.2916, 0.0459).
+    ;; Returns a conservative upper bound <= $rejectH so callers see h <= $rejectH without false skips.
+    (if (i32.and
+          (i32.eqz (local.get $hasTerrace))
+          (f64.le (f64.sub (local.get $macroH) (local.get $amp)) (global.get $rejectH)))
+      (then
+        (local.set $step (f64.add (local.get $macroH) (local.get $amp)))
+        (if (f64.le (local.get $step) (global.get $rejectH))
+          (then (return (local.get $step))))
+        (local.set $baseH
+          (f64.add
+            (local.get $macroH)
+            (call $evalLocalRange (local.get $xL) (local.get $yL) (i32.const 0) (i32.const 2) (local.get $amp) (local.get $ridgeW))))
+        (local.set $step (f64.add (local.get $baseH) (f64.mul (local.get $amp) (f64.const 0.292))))
+        (if (f64.le (local.get $step) (global.get $rejectH))
+          (then (return (local.get $step))))
+        (local.set $baseH
+          (f64.add
+            (local.get $baseH)
+            (call $evalLocalRange (local.get $xL) (local.get $yL) (i32.const 2) (i32.const 5) (local.get $amp) (local.get $ridgeW))))
+        (local.set $step (f64.add (local.get $baseH) (f64.mul (local.get $amp) (f64.const 0.046))))
+        (if (f64.le (local.get $step) (global.get $rejectH))
+          (then (return (local.get $step))))))
 
     (local.set $baseH
       (f64.add
@@ -538,14 +570,14 @@
     (if (i32.eqz (local.get $hasTerrace))
       (then (return (local.get $baseH))))
 
-    (local.set $terraceDelta (f64.const 0.0))
+    (local.set $terraceDelta (global.get $F0))
     (local.set $i (i32.const 0))
     (block $tDone
       (loop $tLp
         (br_if $tDone (i32.ge_s (local.get $i) (global.get $pCount)))
         (local.set $stOff (i32.shl (i32.load offset=7048 (i32.shl (local.get $i) (i32.const 2))) (i32.const 3)))
         (local.set $step (f64.load offset=5776 (local.get $stOff)))
-        (if (f64.gt (local.get $step) (f64.const 0.0))
+        (if (f64.gt (local.get $step) (global.get $F0))
           (then
             (local.set $w (f64.mul (f64.load offset=6976 (i32.shl (local.get $i) (i32.const 3))) (global.get $pInvSumW)))
             (local.set $terraceDelta
@@ -570,28 +602,35 @@
   (func $evalBase12 (param $absS f64) (param $u f64) (result f64)
     (call $evalBaseAt (local.get $absS) (local.get $u) (i32.const 12)))
 
-  (func $isBaseWalkable (param $absS f64) (param $u f64) (result i32)
+  (func $isBaseWalkable (param $absS f64) (param $u f64) (param $minH f64) (param $rejH f64) (result i32)
     (local $h f64)
     (local $dhds f64)
     (local $dhdu f64)
+    (global.set $rejectH (local.get $rejH))
     (local.set $h (call $evalBase12 (local.get $absS) (local.get $u)))
+    (global.set $rejectH (f64.const -inf))
+    (f64.store offset=7184 (i32.const 0) (local.get $h))
     (if (i32.or
-          (f64.ne (f64.sub (local.get $h) (local.get $h)) (f64.const 0.0))
-          (f64.le (local.get $h) (f64.add (f64.load offset=6376 (i32.const 0)) (f64.const 0.08))))
+          (f64.ne (f64.sub (local.get $h) (local.get $h)) (global.get $F0))
+          (f64.le (local.get $h) (local.get $minH)))
       (then (return (i32.const 0))))
+    (f64.store offset=7208 (i32.const 0) (global.get $lastAmp))
+    (f64.store offset=7216 (i32.const 0) (global.get $lastRidgeW))
     (local.set $dhds
       (f64.sub
         (call $evalBase12 (f64.add (local.get $absS) (f64.const 0.5)) (local.get $u))
         (call $evalBase12 (f64.sub (local.get $absS) (f64.const 0.5)) (local.get $u))))
-    (if (i32.or (f64.gt (local.get $dhds) (f64.const 0.88)) (f64.lt (local.get $dhds) (f64.const -0.88)))
+    (if (f64.gt (f64.abs (local.get $dhds)) (f64.const 0.88))
       (then (return (i32.const 0))))
     (local.set $dhdu
       (f64.sub
         (call $evalBase12 (local.get $absS) (f64.add (local.get $u) (f64.const 0.5)))
         (call $evalBase12 (local.get $absS) (f64.sub (local.get $u) (f64.const 0.5)))))
+    (f64.store offset=7192 (i32.const 0) (local.get $dhds))
+    (f64.store offset=7200 (i32.const 0) (local.get $dhdu))
     (f64.le
       (f64.add (f64.mul (local.get $dhds) (local.get $dhds)) (f64.mul (local.get $dhdu) (local.get $dhdu)))
-      (f64.mul (f64.const 0.88) (f64.const 0.88))))
+      (f64.const 0.7744)))
 
   ;; Export 1: snapFindBaseCandidate(startK, sSafe, uSafe, sLo, sHi, uLo, uHi, radiusM) -> k in [0..24] or -1.
   ;; Writes matched (cs, cu) to OUT_F64[0..1].
@@ -612,7 +651,17 @@
     (local $dOff i32)
     (local $cs f64)
     (local $cu f64)
+    (local $minH f64)
+    (local $rejH f64)
 
+    (local.set $minH (f64.add (f64.load offset=6376 (i32.const 0)) (f64.const 0.08)))
+    ;; For radiusM == 0 (single-point probe), cap early-reject at -140 m so callers get exact h
+    ;; above DEEP_SEA_SKIP_M while still skipping deep abyss at octave 0/2/5.
+    (local.set $rejH
+      (select
+        (f64.min (local.get $minH) (f64.const -140.0))
+        (local.get $minH)
+        (f64.eq (local.get $radiusM) (global.get $F0))))
     (local.set $k (local.get $startK))
     (block $done
       (loop $lp
@@ -636,11 +685,12 @@
               (call $clamp
                 (f64.add (local.get $uSafe) (f64.mul (f64.load offset=6496 (local.get $dOff)) (local.get $r)))
                 (local.get $uLo) (local.get $uHi)))))
-        (if (call $isBaseWalkable (local.get $cs) (local.get $cu))
+        (if (call $isBaseWalkable (local.get $cs) (local.get $cu) (local.get $minH) (local.get $rejH))
           (then
             (f64.store offset=7168 (i32.const 0) (local.get $cs))
             (f64.store offset=7176 (i32.const 0) (local.get $cu))
             (return (local.get $k))))
+        (br_if $done (f64.eq (local.get $radiusM) (global.get $F0)))
         (local.set $k (i32.add (local.get $k) (i32.const 1)))
         (br $lp)))
     (i32.const -1))
@@ -688,9 +738,9 @@
     (local.set $octaveEnd (select (i32.const 5) (i32.const 4) (local.get $detailed)))
     (local.set $invCount (select (f64.const 0.125) (f64.const 0.25) (local.get $detailed)))
 
-    (local.set $openDirs (f64.const 0.0))
-    (local.set $farDropScore (f64.const 0.0))
-    (local.set $archClear (f64.const 0.0))
+    (local.set $openDirs (global.get $F0))
+    (local.set $farDropScore (global.get $F0))
+    (local.set $archClear (global.get $F0))
     (local.set $dIdx (i32.const 0))
     (block $dirDone
       (loop $dirLp
@@ -699,7 +749,7 @@
         (local.set $cs (f64.load offset=6432 (local.get $dOff)))
         (local.set $cu (f64.load offset=6496 (local.get $dOff)))
         (local.set $maxSlopeAngle (f64.const -10.0))
-        (local.set $minTerrainRel (f64.const 0.0))
+        (local.set $minTerrainRel (global.get $F0))
 
         (local.set $k (i32.const 0))
         (block $distDone
@@ -729,7 +779,7 @@
             (local.set $k (i32.add (local.get $k) (i32.const 1)))
             (br $distLp)))
 
-        (local.set $rayOpen (f64.sub (f64.const 1.0) (call $smoothstep (f64.const -0.02) (f64.const 0.11) (local.get $maxSlopeAngle))))
+        (local.set $rayOpen (f64.sub (global.get $F1) (call $smoothstep (f64.const -0.02) (f64.const 0.11) (local.get $maxSlopeAngle))))
         (local.set $openDirs (f64.add (local.get $openDirs) (local.get $rayOpen)))
         (local.set $farDropScore (f64.add (local.get $farDropScore) (call $clamp01 (local.get $minTerrainRel))))
         (if (f64.gt (f64.abs (local.get $cs)) (f64.const 0.7))
