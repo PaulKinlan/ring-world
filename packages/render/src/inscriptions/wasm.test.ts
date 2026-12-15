@@ -189,4 +189,111 @@ describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
     rasterizeGlyphAtlasInto(script.glyphs, out2);
     expect(out2).toEqual(out1);
   });
+
+  it('matches unoptimized scalar point-distance oracle 0-LSB (TS) and <=1-LSB (WASM) across styles & edge cases (#6683)', () => {
+    const wrap02Pi = (rad: number) => {
+      const m = rad % (Math.PI * 2);
+      return m < 0 ? m + Math.PI * 2 : m;
+    };
+    const scalarStrokeDist = (px: number, py: number, st: GlyphStroke): number => {
+      if (st.kind === 'dot') {
+        const r = Number.isFinite(st.r) ? Math.max(0.035, st.r) : 0.045;
+        return Math.hypot(px - st.cx, py - st.cy) - r;
+      }
+      if (st.kind === 'arc') {
+        const r = Number.isFinite(st.r) ? Math.max(0.04, st.r) : 0.2;
+        const span = Math.abs(st.endRad - st.startRad);
+        if (span >= Math.PI * 2 - 1e-4) {
+          return Math.abs(Math.hypot(px - st.cx, py - st.cy) - r) - 0.032;
+        }
+        const s = wrap02Pi(Math.min(st.startRad, st.endRad));
+        const len = wrap02Pi(span);
+        const dx = px - st.cx;
+        const dy = py - st.cy;
+        const rel = wrap02Pi(wrap02Pi(Math.atan2(dy, dx)) - s);
+        const arcD =
+          rel <= len
+            ? Math.abs(Math.hypot(dx, dy) - r)
+            : Math.min(
+                Math.hypot(
+                  px - (st.cx + Math.cos(st.startRad) * r),
+                  py - (st.cy + Math.sin(st.startRad) * r),
+                ),
+                Math.hypot(
+                  px - (st.cx + Math.cos(st.endRad) * r),
+                  py - (st.cy + Math.sin(st.endRad) * r),
+                ),
+              );
+        return arcD - 0.032;
+      }
+      const vx = st.x2 - st.x1;
+      const vy = st.y2 - st.y1;
+      const lenSq = vx * vx + vy * vy;
+      const segD =
+        lenSq <= 1e-10
+          ? Math.hypot(px - st.x1, py - st.y1)
+          : (() => {
+              const t = Math.max(0, Math.min(1, ((px - st.x1) * vx + (py - st.y1) * vy) / lenSq));
+              return Math.hypot(px - (st.x1 + vx * t), py - (st.y1 + vy * t));
+            })();
+      return segD - 0.032;
+    };
+
+    const script = buildFallbackGlyphScript(42n);
+    // Include single-corner (0,0) dot, horizontal/vertical lines, diagonal, and tight partial arc.
+    const cornerId = LORE_CONCEPT_IDS[0] as LoreConceptId;
+    const testGlyphs: Record<LoreConceptId, BuilderGlyph> = {
+      ...script.glyphs,
+      [cornerId]: {
+        concept: cornerId,
+        strokes: [
+          { kind: 'dot', cx: 0.002, cy: 0.002, r: 0.035 },
+          { kind: 'line', x1: 0.16, y1: 0.5, x2: 0.84, y2: 0.5 },
+          { kind: 'line', x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 },
+          { kind: 'arc', cx: 0.5, cy: 0.5, r: 0.24, startRad: 0.3, endRad: 3.9 },
+        ],
+      },
+    };
+
+    const oracle = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
+    const tsOut = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
+    const wasmOut = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
+
+    for (let idx = 0; idx < LORE_CONCEPT_IDS.length; idx++) {
+      const cid = LORE_CONCEPT_IDS[idx] as LoreConceptId;
+      const strokes = testGlyphs[cid]?.strokes ?? [];
+      if (strokes.length === 0) continue;
+      const ox = (idx % 6) * 128;
+      const oy = Math.floor(idx / 6) * 128;
+      for (let y = 0; y < 128; y++) {
+        const py = (y + 0.5) / 128;
+        const rowOff = (oy + y) * GLYPH_ATLAS_WIDTH + ox;
+        for (let x = 0; x < 128; x++) {
+          const px = (x + 0.5) / 128;
+          let minD = 1.0;
+          for (let s = 0; s < strokes.length; s++) {
+            const d = scalarStrokeDist(px, py, strokes[s] as GlyphStroke);
+            if (d < minD) minD = d;
+          }
+          const q = Math.round(128 - (minD / 0.065) * 127);
+          oracle[rowOff + x] = Math.max(0, Math.min(255, q));
+        }
+      }
+    }
+
+    rasterizeGlyphAtlasIntoTs(testGlyphs, tsOut);
+    setForceAtlasWasmFallback(false);
+    rasterizeGlyphAtlasInto(testGlyphs, wasmOut);
+
+    let maxTsDiff = 0;
+    let maxWasmDiff = 0;
+    for (let i = 0; i < oracle.length; i++) {
+      const td = Math.abs((tsOut[i] ?? 0) - (oracle[i] ?? 0));
+      const wd = Math.abs((wasmOut[i] ?? 0) - (oracle[i] ?? 0));
+      if (td > maxTsDiff) maxTsDiff = td;
+      if (wd > maxWasmDiff) maxWasmDiff = wd;
+    }
+    expect(maxTsDiff).toBe(0);
+    expect(maxWasmDiff).toBeLessThanOrEqual(1);
+  });
 });
