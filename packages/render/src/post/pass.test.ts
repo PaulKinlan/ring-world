@@ -903,13 +903,17 @@ describe('PostPass contract and hook ordering', () => {
       const rpCalls: string[] = [];
       const computeGates: Array<() => void> = [];
       const renderGates: Array<() => void> = [];
+      let syncComputeCalls = 0;
       const device = {
         features: new Set<string>(['shader-f16']),
         createSampler: () => ({}),
         createBindGroupLayout: () => ({}),
         createPipelineLayout: () => ({}),
         createShaderModule: () => ({}),
-        createComputePipeline: () => ({}),
+        createComputePipeline: () => {
+          syncComputeCalls++;
+          return {};
+        },
         createComputePipelineAsync: () =>
           new Promise<GPUComputePipeline>((resolve) => {
             computeGates.push(() => resolve({} as GPUComputePipeline));
@@ -954,7 +958,11 @@ describe('PostPass contract and hook ordering', () => {
       const pass = createPostPass({ reducedMotion: true });
       expect(pass.usingF16).toBe(false);
       expect(pass.reducedMotion).toBe(true);
-      await pass.init(device, skyPresetById('tuned').spec);
+      const initPromise = pass.init(device, skyPresetById('tuned').spec);
+      expect(syncComputeCalls).toBe(0);
+      expect(computeGates).toHaveLength(7);
+      for (const release of computeGates.splice(0)) release();
+      await initPromise;
       expect(pass.usingF16).toBe(true);
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
