@@ -25,6 +25,27 @@ describe('solo water-house bridge', () => {
     expect(update.ringKey).toBe('1-dev:d1257431e23b586d:4905dbdbb0bf4874');
   });
 
+  it('keeps the web default atmosphere and offline fixture save keys distinct', () => {
+    const live = ringSpecFromName(
+      'sill-weir',
+      { ringClass: 'small' },
+      { terrainVersion: 2, classAtmosphere: true },
+    ).spec;
+    const liveUpdate = { ...update, ringKey: ringKey(live) };
+    const bridge = createWaterHouseBridge();
+    const pass = target();
+    bridge.setRing(live, flags);
+    bridge.mount(pass.passes, live, true);
+    const early: MainToRender[] = [];
+    for (const message of [update, liveUpdate, clear]) enqueueRenderWorkerEarly(early, message, 16);
+    for (const message of early) if (message.type === 'setWaterHouseSite') bridge.apply(message);
+    expect(pass.setWaterHouseSite.mock.calls).toEqual([[site]]);
+    bridge.apply(clear);
+    expect(pass.setWaterHouseSite).toHaveBeenCalledTimes(1);
+    bridge.apply({ ...liveUpdate, site: null });
+    expect(pass.setWaterHouseSite).toHaveBeenLastCalledWith(null);
+  });
+
   it('coalesces early clear and discards updates across A → B → A', () => {
     const early: MainToRender[] = [];
     const queue = (m: MainToRender) => enqueueRenderWorkerEarly(early, m, 16);

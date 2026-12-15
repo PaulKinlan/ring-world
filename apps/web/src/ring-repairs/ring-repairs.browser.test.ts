@@ -131,10 +131,11 @@ function harness(initialSpec: RingSpec, flags: string[] = [], shared = false) {
 }
 
 describe('solo water-house producer (#6583)', () => {
-  const spec: RingSpec = {
-    ...ringSpecFromName('sill-weir', { ringClass: 'small' }).spec,
-    terrainVersion: 2,
-  };
+  const spec = ringSpecFromName(
+    'sill-weir',
+    { ringClass: 'small' },
+    { terrainVersion: 2, classAtmosphere: true },
+  ).spec;
   const flags = ['ring-repairs', 'hero-landmarks', 'water-house'];
 
   it('publishes one saved transition, ignores simulated lighting, and restores once per visit', () => {
@@ -149,7 +150,7 @@ describe('solo water-house producer (#6583)', () => {
       {
         v: 1,
         type: 'setWaterHouseSite',
-        ringKey: '1-dev:d1257431e23b586d:4905dbdbb0bf4874',
+        ringKey: '1-dev:d1257431e23b586d:31e89f3b6ec5d7af',
         site: { faultId: target.id, pos, completed: false },
       },
     ]);
@@ -179,6 +180,11 @@ describe('solo water-house producer (#6583)', () => {
     const reload = attachRingRepairs(h.app, { storage: h.storage });
     cleanups.push(() => reload.stop());
     expect(updates().map((m) => m.site?.completed)).toEqual([true]);
+    h.switchRing(ringSpecFromName('sill-weir', { ringClass: 'small' }, { terrainVersion: 2 }).spec);
+    expect(updates().at(-1)).toMatchObject({
+      ringKey: '1-dev:d1257431e23b586d:4905dbdbb0bf4874',
+      site: { completed: false },
+    });
   });
 
   it('does not activate in shared worlds, on another ring, or with the flag off', () => {

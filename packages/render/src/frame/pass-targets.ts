@@ -200,14 +200,20 @@ export class SidekickStateRouter {
 
 // #6497: the only surveyed solo pad (sill-weir, small, terrain v2).
 // Pin the generation/override key and rounded survey coordinates, not the ring name.
-const WATER_HOUSE_KEY = '1-dev:d1257431e23b586d:4905dbdbb0bf4874';
+// #6658: default class atmosphere and the offline fixture have distinct saves.
+function isWaterHouseKey(key: string): boolean {
+  return (
+    key === '1-dev:d1257431e23b586d:31e89f3b6ec5d7af' ||
+    key === '1-dev:d1257431e23b586d:4905dbdbb0bf4874'
+  );
+}
 type SiteUpdate = Extract<MainToRender, { type: 'setWaterHouseSite' }>;
 interface SiteTarget {
   setWaterHouseSite(site: WaterHouseSite | null): void;
 }
 
 function validSiteUpdate({ ringKey: key, site }: SiteUpdate): boolean {
-  if (key !== WATER_HOUSE_KEY) return false;
+  if (!isWaterHouseKey(key)) return false;
   if (site === null) return true;
   const p = site?.pos;
   return (
@@ -252,7 +258,7 @@ export function createWaterHouseBridge() {
         spec?.terrainVersion === 2 &&
         spec.ringClass === 'small' &&
         spec.condition === 'failing' &&
-        ringKey(spec) === WATER_HOUSE_KEY
+        isWaterHouseKey(ringKey(spec))
       )
         owner = spec;
     },
@@ -269,7 +275,7 @@ export function createWaterHouseBridge() {
       if (current) publish(current);
     },
     apply(message: SiteUpdate) {
-      if (!owner || !validSiteUpdate(message)) return;
+      if (!owner || !validSiteUpdate(message) || ringKey(owner) !== message.ringKey) return;
       const { site } = message;
       if (site?.completed === current?.completed) return;
       current = site;
@@ -308,6 +314,12 @@ export function enqueueRenderWorkerEarly(
     for (let i = early.length - 1; i >= 0; i--) {
       const prev = early[i];
       if (!prev) continue;
+      if (
+        prev.type === 'setWaterHouseSite' &&
+        msg.type === 'setWaterHouseSite' &&
+        prev.ringKey !== msg.ringKey
+      )
+        continue;
       if (
         prev.type === msg.type ||
         (msg.type === 'setRing' &&

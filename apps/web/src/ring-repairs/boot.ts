@@ -68,7 +68,9 @@ export function attachRingRepairs(
       !app.flags.includes('ring-repairs') ||
       app.address.shared ||
       app.flags.includes('shared-worlds') ||
-      ctrl.key !== '1-dev:d1257431e23b586d:4905dbdbb0bf4874' ||
+      // Default web atmosphere and the offline #6497 fixture have separate saves (#6658).
+      (ctrl.key !== '1-dev:d1257431e23b586d:31e89f3b6ec5d7af' &&
+        ctrl.key !== '1-dev:d1257431e23b586d:4905dbdbb0bf4874') ||
       ctrl.spec.terrainVersion !== 2 ||
       ctrl.spec.ringClass !== 'small' ||
       ctrl.spec.condition !== 'failing'
