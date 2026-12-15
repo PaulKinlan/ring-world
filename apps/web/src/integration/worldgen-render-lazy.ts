@@ -18,5 +18,6 @@ export {
   overviewProvinceCount,
   overviewStartColumn,
   ringContext,
+  TREE_OF_LIFE_FLAG,
   unpackNetwork,
 } from '@arcward/worldgen';

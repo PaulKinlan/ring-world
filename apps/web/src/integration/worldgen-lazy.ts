@@ -40,9 +40,6 @@ export const lazyRenderWorldgen: WorldgenSource = {
   },
 };
 
-/** `?flags=` id of the tree-of-life biosphere (mirrors worldgen `TREE_OF_LIFE_FLAG`). */
-export const RENDER_TREE_OF_LIFE_FLAG = 'tree-of-life';
-
 /**
  * Overview texture `[width, height]` for `spec`, identical to worldgen `overviewSize(spec)` at
  * its default `maxWidth` (parity-tested). Kept here so the overview band dispatch stays

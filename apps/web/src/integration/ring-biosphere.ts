@@ -4,12 +4,7 @@ import type { RingKey, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 // Type-only: tree-of-life runtime comes from the lazy render-worker worldgen surface (#6538).
 import type { FloraGrammar, RingProvinceMutation } from '@arcward/worldgen';
-import {
-  lazyRenderWorldgen,
-  RENDER_TREE_OF_LIFE_FLAG,
-  type RenderWorldgen,
-  type WorldgenSource,
-} from './worldgen-lazy.ts';
+import { lazyRenderWorldgen, type RenderWorldgen, type WorldgenSource } from './worldgen-lazy.ts';
 
 interface SurfaceProvinceTarget {
   setSurfaceProvince(
@@ -69,7 +64,7 @@ export function createRingBiosphereSync(
   source: WorldgenSource = lazyRenderWorldgen,
 ): RingBiosphereSync {
   const cache = new Map<RingKey, RingBiosphereProfile>();
-  let biosphereFlag = false;
+  let flagList: readonly string[] = [];
   let noBiosphereFlag = false;
   let noProvinceMutationsFlag = false;
   let spec: RingSpec | null = null;
@@ -111,24 +106,30 @@ export function createRingBiosphereSync(
     return entry;
   };
 
+  const applyCanonical = (): void => {
+    for (const t of floraTargets) safeApply(() => t.setFloraGrammars(null), 'render.floraGrammars');
+    for (const t of surfaceTargets) {
+      safeApply(
+        () => t.setSurfaceProvince(undefined, { mutation: null }),
+        'render.surfaceProvince',
+      );
+    }
+  };
+
   const sync = (): void => {
     if (!spec || !key || (surfaceTargets.length === 0 && floraTargets.length === 0)) return;
-    const active = !noBiosphereFlag && (biosphereFlag || spec.name !== 'amber-hollow');
-    if (!active) {
-      for (const t of floraTargets)
-        safeApply(() => t.setFloraGrammars(null), 'render.floraGrammars');
-      for (const t of surfaceTargets) {
-        safeApply(
-          () => t.setSurfaceProvince(undefined, { mutation: null }),
-          'render.surfaceProvince',
-        );
-      }
+    if (noBiosphereFlag) {
+      applyCanonical();
       return;
     }
+    const canonicalRing = spec.name === 'amber-hollow';
     const wg = source.now();
     if (!wg) {
-      // Non-default rings wait for worldgen; the canonical look stays until it lands (#6538).
-      if (!loading) {
+      // Worldgen loads lazily (#6538). The canonical ring shows the canonical look at once; a
+      // non-canonical ring keeps it until worldgen lands. Either way, re-sync once it has
+      // (the tree-of-life flag id lives in worldgen, so an opted-in canonical ring needs it too).
+      if (canonicalRing) applyCanonical();
+      if (!loading && (!canonicalRing || flagList.length > 0)) {
         loading = true;
         source.load().then(
           () => {
@@ -141,6 +142,10 @@ export function createRingBiosphereSync(
           },
         );
       }
+      return;
+    }
+    if (canonicalRing && !flagList.includes(wg.TREE_OF_LIFE_FLAG)) {
+      applyCanonical();
       return;
     }
     const prof = resolveProfile(wg, spec, key);
@@ -158,7 +163,7 @@ export function createRingBiosphereSync(
   return {
     setFlags(flags) {
       const list = Array.isArray(flags) ? flags : [];
-      biosphereFlag = list.includes(RENDER_TREE_OF_LIFE_FLAG);
+      flagList = list;
       noBiosphereFlag = list.includes('no-tree-of-life');
       noProvinceMutationsFlag = list.includes('no-province-mutations');
     },

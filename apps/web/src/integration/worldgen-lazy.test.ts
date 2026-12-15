@@ -8,12 +8,11 @@ import type {
   RingSpec,
 } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { overviewSize, splitOverviewRows, TREE_OF_LIFE_FLAG } from '@arcward/worldgen';
+import { overviewSize, splitOverviewRows } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorldgenHeightSampler } from './worldgen-height-sampler.ts';
 import {
   lazyRenderWorldgen,
-  RENDER_TREE_OF_LIFE_FLAG,
   type RenderWorldgen,
   renderOverviewRows,
   renderOverviewSize,
@@ -111,7 +110,6 @@ describe('render-worker worldgen-free helpers (#6538)', () => {
     expect(() => renderOverviewSize({ ...specs[0], radiusM: 0 } as RingSpec)).toThrow(RangeError);
     expect(() => renderOverviewRows(0, 2)).toThrow(RangeError);
     expect(() => renderOverviewRows(32, 0)).toThrow(RangeError);
-    expect(RENDER_TREE_OF_LIFE_FLAG).toBe(TREE_OF_LIFE_FLAG);
   });
 
   it('loads the worldgen surface once and then answers synchronously', async () => {
@@ -231,5 +229,36 @@ describe('linkWorldgen with worldgen not loaded yet (#6538)', () => {
     await d.land();
     expect(calls.length).toBeGreaterThan(0);
     expect(typeof calls[calls.length - 1]).toBe('string');
+  });
+
+  it('shows the canonical ring look at once, and opts into the tree of life after worldgen lands', async () => {
+    const canonical = ringSpecFromName('amber-hollow', presets.great).spec;
+    const terrainLog = () => {
+      const calls: Array<string | undefined> = [];
+      const pass = {
+        name: 'terrain',
+        setSurfaceProvince: (style?: string) => calls.push(style),
+      } as unknown as RenderPass;
+      return { calls, pass };
+    };
+    // No flags: canonical look immediately, and the biosphere never asks for worldgen.
+    const plain = deferredSource();
+    const t1 = terrainLog();
+    const link1 = linkWorldgen({ worldgen: plain.source, opfsCache: null });
+    link1.onRing?.(canonical);
+    link1.onPasses?.([t1.pass], canonical);
+    expect(t1.calls).toEqual([undefined]);
+    expect(plain.loads).toBe(0);
+    // `?flags=tree-of-life`: canonical first, then the ring's biosphere once worldgen lands.
+    const opted = deferredSource();
+    const t2 = terrainLog();
+    const link2 = linkWorldgen({ worldgen: opted.source, opfsCache: null });
+    link2.onInit?.({ worldgen: [], flags: ['tree-of-life'] } as unknown as RenderInit);
+    link2.onRing?.(canonical);
+    link2.onPasses?.([t2.pass], canonical);
+    expect(t2.calls).toEqual([undefined]);
+    expect(opted.loads).toBe(1);
+    await opted.land();
+    expect(typeof t2.calls[t2.calls.length - 1]).toBe('string');
   });
 });
