@@ -279,6 +279,70 @@ describe('Static importer, thread-realm & residency scanner (#5376)', () => {
     }
   });
 
+  it('matches 96-column wrapped bytes.ts payloads whose tail spans a line join and contains base64 + (#6688)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-lifecycle-wrap-'));
+    try {
+      const write = (rel: string, content: string | Uint8Array): void => {
+        const abs = join(tmp, rel);
+        mkdirSync(join(abs, '..'), { recursive: true });
+        writeFileSync(abs, content);
+      };
+
+      // Append a valid WASM custom section (id=0) containing 0xfb,0xef,0xbe (-> "++++" in base64)
+      // sized so the final 96-col wrapped line has exactly 4 base64 chars (< 24-char sigTail).
+      const base = buildMinimalWasmBinary(0x77);
+      // Target total byte length = 75 B => base64 length = 100 chars => 96 + 4 tail.
+      const padPayloadLen = 75 - base.length - 4;
+      expect(padPayloadLen).toBeGreaterThanOrEqual(3);
+      const customPayload = new Uint8Array(padPayloadLen);
+      for (let i = 0; i < padPayloadLen; i += 3) {
+        customPayload[i] = 0xfb;
+        if (i + 1 < padPayloadLen) customPayload[i + 1] = 0xef;
+        if (i + 2 < padPayloadLen) customPayload[i + 2] = 0xbe;
+      }
+      const wasm = new Uint8Array(base.length + 4 + padPayloadLen);
+      wasm.set(base, 0);
+      wasm[base.length] = 0x00; // custom section id
+      wasm[base.length + 1] = 2 + padPayloadLen; // section byte length (< 128)
+      wasm[base.length + 2] = 0x01; // name length = 1
+      wasm[base.length + 3] = 0x78; // name = 'x'
+      wasm.set(customPayload, base.length + 4);
+
+      const b64 = Buffer.from(wasm).toString('base64');
+      expect(b64.length % 96).toBe(4);
+      expect(b64.slice(-24)).toContain('+');
+      const wrappedLines: string[] = [];
+      for (let i = 0; i < b64.length; i += 96) {
+        wrappedLines.push(`  '${b64.slice(i, i + 96)}'`);
+      }
+
+      write(
+        'packages/core/package.json',
+        JSON.stringify({ name: '@arcward/core', exports: { '.': './src/index.ts' } }),
+      );
+      write('packages/core/src/index.ts', "export * from './wrapped/bytes.ts';\n");
+      write('packages/core/src/wrapped/kernel.wasm', wasm);
+      write(
+        'packages/core/src/wrapped/bytes.ts',
+        `export const WRAPPED_B64 =\n${wrappedLines.join(' +\n')};\n`,
+      );
+      write('apps/web/src/index.ts', 'export const ok = true;\n');
+      write('apps/collector/src/index.ts', 'export const ok = true;\n');
+
+      const report = scanRepoWasmLifecycle({
+        repoRoot: tmp,
+        samples: 1,
+        timestamp: '2026-12-15T00:00:00Z',
+      });
+      expect(report.totalWasmModules).toBe(1);
+      expect(report.modules[0]?.binary.valid).toBe(true);
+      expect(report.modules[0]?.bytesTsPath).toBe('packages/core/src/wrapped/bytes.ts');
+      expect(report.modules[0]?.jsPairedCost?.compileOk).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('scans the full live repository (>= 100 WASMs) cleanly and formats Markdown', () => {
     const lifecycle = scanRepoWasmLifecycle({ samples: 1 });
     expect(lifecycle.totalWasmModules).toBeGreaterThanOrEqual(100);
