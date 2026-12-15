@@ -652,10 +652,35 @@ describe('obs.start automation flag (#5921)', () => {
   }
 
   it('marks sessions driven by WebDriver/Playwright as automated', async () => {
-    vi.stubGlobal('navigator', { webdriver: true, hardwareConcurrency: 8, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/145.1.2.3 Safari/537.36' });
+    vi.stubGlobal('navigator', {
+      webdriver: true,
+      hardwareConcurrency: 8,
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/145.1.2.3 Safari/537.36',
+    });
     const start = await startData();
-    expect(start).toMatchObject({ automated: true, webdriver: true, browser: 'Chrome/145', platform: 'Linux', hardwareConcurrency: 8 });
+    expect(start).toMatchObject({
+      automated: true,
+      webdriver: true,
+      browser: 'Chrome/145',
+      platform: 'Linux',
+      hardwareConcurrency: 8,
+    });
     expect(JSON.stringify(start)).not.toContain('145.1.2.3');
+  });
+
+  it('recognises headless Chrome even with webdriver off and carries that cohort on errors', async () => {
+    vi.stubGlobal('navigator', { webdriver: false, userAgent: 'HeadlessChrome/144.0' });
+    expect(await startData()).toMatchObject({ automated: true, webdriver: false });
+    const seen: unknown[] = [];
+    hub?.addSink({
+      name: 'errors',
+      write(records) {
+        for (const r of records) if (r.k === 'error') seen.push(r.d);
+      },
+    });
+    obs.error(new Error('headless test'), { step: 'boot' });
+    hub?.flush();
+    expect(seen).toMatchObject([{ automated: true, step: 'boot' }]);
   });
 
   it('leaves ordinary browsers unmarked', async () => {
