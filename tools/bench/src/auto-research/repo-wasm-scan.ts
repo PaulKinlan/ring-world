@@ -224,12 +224,15 @@ export function scanRepoWasmLifecycle(opts?: {
     return hit;
   };
 
-  const bytesContents = new Map<string, { rel: string; text: string }>();
+  const bytesContents = new Map<string, { rel: string; text: string; joined: string }>();
   for (const bf of tsFiles.filter((f) => /bytes(?:-[^/]+)?\.ts$/.test(toPosix(f)))) {
     try {
+      const text = readFileSync(bf, 'utf8');
       bytesContents.set(bf, {
         rel: toPosix(relative(repoRoot, bf)),
-        text: readFileSync(bf, 'utf8'),
+        text,
+        // Collapse multi-line `'...' +\n  '...'` literal joins without touching base64 `+`.
+        joined: text.replace(/['"`]\s*\+\s*['"`]/g, ''),
       });
     } catch (err) {
       if (!isTransientFsError(err)) throw err;
@@ -295,8 +298,8 @@ export function scanRepoWasmLifecycle(opts?: {
       if (
         info.rel.startsWith(`${packageName}/`) &&
         sigHead.length >= 12 &&
-        info.text.includes(sigHead) &&
-        info.text.includes(sigTail)
+        info.joined.includes(sigHead) &&
+        info.joined.includes(sigTail)
       ) {
         bytesAbs = bf;
         break;
