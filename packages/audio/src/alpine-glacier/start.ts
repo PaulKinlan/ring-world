@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `AlpineGlacierProcessor`
 // (`arcward-alpine-glacier`, 21st registered procedural AudioWorklet).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   ALPINE_GLACIER_PROCESSOR_NAME,
   type AlpineGlacierSample,
@@ -83,7 +85,7 @@ export function startAlpineGlacier(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;

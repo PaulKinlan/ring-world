@@ -63,12 +63,10 @@ function nowMs(): number {
 }
 
 function hasModernContentAttribute(canvas: HTMLCanvasElement): boolean {
-  const cand = canvas as ExperimentalCanvasElement;
-  if ('content' in cand) return true;
-  if (typeof HTMLCanvasElement !== 'undefined' && 'content' in HTMLCanvasElement.prototype) {
-    return true;
-  }
-  return false;
+  return (
+    'content' in (canvas as ExperimentalCanvasElement) ||
+    (typeof HTMLCanvasElement !== 'undefined' && 'content' in HTMLCanvasElement.prototype)
+  );
 }
 
 function hasLegacyLayoutSubtree(canvas: HTMLCanvasElement): boolean {
@@ -89,10 +87,10 @@ function detectWebGpuMethod(): 'chrome-155-draw' | 'chrome-150-copy' | null {
     if (!gpuProto) return null;
     if (typeof gpuProto.drawElementImageToTexture === 'function') return 'chrome-155-draw';
     if (typeof gpuProto.copyElementImageToTexture === 'function') return 'chrome-150-copy';
-    return null;
   } catch {
-    return null;
+    // Ignore restricted global prototype reads.
   }
+  return null;
 }
 
 function detect2dDrawElement(): boolean {
@@ -108,6 +106,16 @@ function detect2dDrawElement(): boolean {
   }
 }
 
+function makeSupportInfo(
+  supported: boolean,
+  apiVariant: WorldScreenApiVariant,
+  workerCapable: boolean,
+  route: WorldScreenSupportInfo['route'],
+  reason: string,
+): WorldScreenSupportInfo {
+  return { supported, apiVariant, workerCapable, route, reason };
+}
+
 /**
  * Pure defensive feature detection for HTML-in-canvas + WebGPU screen texture support.
  * Returns structured support info and never throws in Node, Firefox, Safari, or standard Chrome.
@@ -116,77 +124,61 @@ export function probeWorldScreenSupport(
   canvas: HTMLCanvasElement | null | undefined,
 ): WorldScreenSupportInfo {
   if (!canvas || typeof canvas !== 'object') {
-    return {
-      supported: false,
-      apiVariant: 'none',
-      workerCapable: false,
-      route: 'panel-fallback',
-      reason: 'no-canvas',
-    };
+    return makeSupportInfo(false, 'none', false, 'panel-fallback', 'no-canvas');
   }
   try {
     const cand = canvas as ExperimentalCanvasElement;
     if (typeof cand.requestPaint !== 'function') {
-      return {
-        supported: false,
-        apiVariant: 'none',
-        workerCapable: false,
-        route: 'panel-fallback',
-        reason: 'missing-requestPaint',
-      };
+      return makeSupportInfo(false, 'none', false, 'panel-fallback', 'missing-requestPaint');
     }
-    const modern = hasModernContentAttribute(canvas);
-    const legacy = hasLegacyLayoutSubtree(canvas);
-    if (!modern && !legacy) {
-      return {
-        supported: false,
-        apiVariant: 'none',
-        workerCapable: false,
-        route: 'panel-fallback',
-        reason: 'missing-drawable-subtree',
-      };
+    if (!hasModernContentAttribute(canvas) && !hasLegacyLayoutSubtree(canvas)) {
+      return makeSupportInfo(false, 'none', false, 'panel-fallback', 'missing-drawable-subtree');
     }
 
     const webGpuMethod = detectWebGpuMethod();
     const canCapture = typeof cand.captureElementImage === 'function';
     const has2d = detect2dDrawElement();
+    const canCreateBitmap = typeof createImageBitmap === 'function';
 
+    if (webGpuMethod && canCapture) {
+      return makeSupportInfo(
+        true,
+        webGpuMethod,
+        true,
+        'webgpu-element-image',
+        'element-image-worker-supported',
+      );
+    }
+    if (has2d && canCreateBitmap) {
+      return makeSupportInfo(
+        true,
+        '2d-draw-element-image',
+        true,
+        '2d-bitmap-bridge',
+        '2d-drawElementImage-bridge',
+      );
+    }
     if (webGpuMethod) {
-      return {
-        supported: true,
-        apiVariant: webGpuMethod,
-        workerCapable: canCapture,
-        route: canCapture ? 'webgpu-element-image' : 'webgpu-direct',
-        reason: canCapture ? 'element-image-worker-supported' : 'main-thread-webgpu-supported',
-      };
+      return makeSupportInfo(
+        true,
+        webGpuMethod,
+        false,
+        'webgpu-direct',
+        'main-thread-webgpu-supported',
+      );
     }
-
     if (has2d) {
-      return {
-        supported: true,
-        apiVariant: '2d-draw-element-image',
-        workerCapable:
-          typeof OffscreenCanvas !== 'undefined' || typeof createImageBitmap === 'function',
-        route: '2d-bitmap-bridge',
-        reason: '2d-drawElementImage-bridge',
-      };
+      return makeSupportInfo(
+        true,
+        '2d-draw-element-image',
+        false,
+        '2d-bitmap-bridge',
+        '2d-drawElementImage-bridge',
+      );
     }
-
-    return {
-      supported: false,
-      apiVariant: 'none',
-      workerCapable: false,
-      route: 'panel-fallback',
-      reason: 'missing-texture-upload-api',
-    };
+    return makeSupportInfo(false, 'none', false, 'panel-fallback', 'missing-texture-upload-api');
   } catch {
-    return {
-      supported: false,
-      apiVariant: 'none',
-      workerCapable: false,
-      route: 'panel-fallback',
-      reason: 'probe-threw',
-    };
+    return makeSupportInfo(false, 'none', false, 'panel-fallback', 'probe-threw');
   }
 }
 
@@ -248,34 +240,68 @@ function releaseCanvasOptIn(canvas: HTMLCanvasElement): void {
   }
 }
 
-function createBitmapFromScratchCanvas(
+function closeBitmapSafe(bitmap: ImageBitmap | null | undefined): void {
+  try {
+    bitmap?.close?.();
+  } catch {
+    // Ignore already-closed or transferred ImageBitmap.
+  }
+}
+
+function get2dDrawContext(
+  canvas: HTMLCanvasElement | null | undefined,
+): Experimental2DContext | null {
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  try {
+    const ctx = canvas.getContext('2d') as Experimental2DContext | null;
+    if (ctx && typeof ctx.drawElementImage === 'function' && typeof ctx.clearRect === 'function') {
+      return ctx;
+    }
+  } catch {
+    // Transferred OffscreenCanvas or WebGPU-bound canvas throws InvalidStateError.
+  }
+  return null;
+}
+
+function createDedicated2dHostCanvas(
   doc: Document,
-  sourceEl: HTMLElement,
   widthPx: number,
   heightPx: number,
-): ImageBitmap | null {
+): { readonly canvas: ExperimentalCanvasElement; readonly ctx: Experimental2DContext } | null {
+  if (typeof doc.createElement !== 'function') return null;
   try {
-    if (typeof OffscreenCanvas !== 'undefined') {
-      const scratch = new OffscreenCanvas(widthPx, heightPx);
-      const ctx = scratch.getContext('2d') as unknown as Experimental2DContext | null;
-      if (ctx && typeof ctx.drawElementImage === 'function') {
-        ctx.clearRect(0, 0, widthPx, heightPx);
-        ctx.drawElementImage(sourceEl, 0, 0, widthPx, heightPx);
-        return scratch.transferToImageBitmap();
-      }
+    const host = doc.createElement('canvas') as ExperimentalCanvasElement;
+    host.width = widthPx;
+    host.height = heightPx;
+    host.tabIndex = -1;
+    host.setAttribute?.('content', 'drawable');
+    host.setAttribute?.('layoutsubtree', '');
+    host.setAttribute?.('aria-hidden', 'true');
+    host.setAttribute?.('data-aw-ws-2d-host', 'true');
+    if (host.style) {
+      host.style.cssText = `position:fixed;left:0;top:0;width:${widthPx}px;height:${heightPx}px;opacity:0;pointer-events:none`;
     }
-    const c2d = doc.createElement('canvas');
-    c2d.width = widthPx;
-    c2d.height = heightPx;
-    const ctx = c2d.getContext('2d') as Experimental2DContext | null;
-    if (ctx && typeof ctx.drawElementImage === 'function') {
-      ctx.clearRect(0, 0, widthPx, heightPx);
-      ctx.drawElementImage(sourceEl, 0, 0, widthPx, heightPx);
-    }
-    return null;
+    if (typeof host.requestPaint !== 'function') return null;
+    const ctx = get2dDrawContext(host);
+    if (!ctx) return null;
+    (doc.body ?? doc.documentElement)?.append?.(host);
+    return { canvas: host, ctx };
   } catch {
     return null;
   }
+}
+
+function drawHostTo2dCanvas(
+  canvas: HTMLCanvasElement,
+  ctx: Experimental2DContext,
+  hostContainer: HTMLElement,
+  widthPx: number,
+  heightPx: number,
+): void {
+  if (canvas.width !== widthPx) canvas.width = widthPx;
+  if (canvas.height !== heightPx) canvas.height = heightPx;
+  ctx.clearRect(0, 0, widthPx, heightPx);
+  ctx.drawElementImage?.(hostContainer, 0, 0, widthPx, heightPx);
 }
 
 /**
@@ -294,14 +320,17 @@ export function bindWorldScreenToCanvas(params: {
 }): WorldScreenCanvasBinding {
   const { canvas, element, support, onPaint, onFailure } = params;
   const doc = element.ownerDocument;
-  const cand = canvas as ExperimentalCanvasElement;
   const modern = hasModernContentAttribute(canvas);
+  const is2dBridge = support.route === '2d-bitmap-bridge';
 
   let widthPx = params.widthPx;
   let heightPx = params.heightPx;
   let disposed = false;
   let lastElementImage: TransferableElementImage | null = null;
-  let lastBitmap: ImageBitmap | null = null;
+  let pendingBitmap: ImageBitmap | null = null;
+  let pendingCaptureMs = 0;
+  let captureInFlight = false;
+  let captureDirty = false;
 
   const hostContainer = doc.createElement('div');
   hostContainer.className = 'aw-ws-drawable-host';
@@ -314,8 +343,25 @@ export function bindWorldScreenToCanvas(params: {
   hostContainer.style.overflow = 'hidden';
   hostContainer.append(element);
 
-  retainCanvasOptIn(canvas, modern);
-  canvas.append(hostContainer);
+  let paintCanvas: HTMLCanvasElement = canvas;
+  let paintCtx: Experimental2DContext | null = null;
+  let ownsPaintCanvas = false;
+  if (is2dBridge) {
+    const dedicated = createDedicated2dHostCanvas(doc, widthPx, heightPx);
+    if (dedicated) {
+      paintCanvas = dedicated.canvas;
+      paintCtx = dedicated.ctx;
+      ownsPaintCanvas = true;
+    } else {
+      paintCtx = get2dDrawContext(canvas);
+    }
+  }
+  const cand = paintCanvas as ExperimentalCanvasElement;
+
+  if (!ownsPaintCanvas) {
+    retainCanvasOptIn(canvas, modern);
+  }
+  paintCanvas.append(hostContainer);
 
   const releaseBufferedFrames = (): void => {
     try {
@@ -324,16 +370,75 @@ export function bindWorldScreenToCanvas(params: {
       // Ignore already-transferred or closed ElementImage.
     }
     lastElementImage = null;
-    try {
-      lastBitmap?.close?.();
-    } catch {
-      // Ignore closed ImageBitmap.
+    closeBitmapSafe(pendingBitmap);
+    pendingBitmap = null;
+  };
+
+  const start2dBitmapCapture = (): void => {
+    if (disposed) return;
+    if (!paintCtx) {
+      onFailure();
+      return;
     }
-    lastBitmap = null;
+    const t0 = nowMs();
+    try {
+      drawHostTo2dCanvas(paintCanvas, paintCtx, hostContainer, widthPx, heightPx);
+    } catch {
+      onFailure();
+      return;
+    }
+    if (typeof createImageBitmap !== 'function') {
+      try {
+        onPaint(Math.max(0, nowMs() - t0));
+      } catch {
+        onFailure();
+      }
+      return;
+    }
+    captureInFlight = true;
+    captureDirty = false;
+    Promise.resolve(createImageBitmap(paintCanvas)).then(
+      (bitmap) => {
+        captureInFlight = false;
+        if (disposed) {
+          closeBitmapSafe(bitmap);
+          return;
+        }
+        if (!bitmap) {
+          onFailure();
+          return;
+        }
+        closeBitmapSafe(pendingBitmap);
+        pendingBitmap = bitmap;
+        pendingCaptureMs = Math.max(0, nowMs() - t0);
+        try {
+          onPaint(pendingCaptureMs);
+        } catch {
+          onFailure();
+          return;
+        }
+        if (!disposed && captureDirty) {
+          captureDirty = false;
+          start2dBitmapCapture();
+        }
+      },
+      () => {
+        captureInFlight = false;
+        if (!disposed) onFailure();
+      },
+    );
   };
 
   const handlePaint = (): void => {
     if (disposed) return;
+    if (is2dBridge) {
+      if (captureInFlight) {
+        captureDirty = true;
+        return;
+      }
+      start2dBitmapCapture();
+      return;
+    }
     const t0 = nowMs();
     try {
       onPaint(Math.max(0, nowMs() - t0));
@@ -342,8 +447,8 @@ export function bindWorldScreenToCanvas(params: {
     }
   };
 
-  if (typeof canvas.addEventListener === 'function') {
-    canvas.addEventListener('paint', handlePaint);
+  if (typeof paintCanvas.addEventListener === 'function') {
+    paintCanvas.addEventListener('paint', handlePaint);
   }
 
   return {
@@ -354,9 +459,17 @@ export function bindWorldScreenToCanvas(params: {
       heightPx = nextH;
       hostContainer.style.width = `${widthPx}px`;
       hostContainer.style.height = `${heightPx}px`;
+      if (ownsPaintCanvas && paintCanvas.style) {
+        paintCanvas.style.width = `${widthPx}px`;
+        paintCanvas.style.height = `${heightPx}px`;
+      }
     },
     requestPaint(): void {
       if (disposed) return;
+      if (is2dBridge && !paintCtx) {
+        onFailure();
+        return;
+      }
       try {
         cand.requestPaint?.();
       } catch {
@@ -392,22 +505,18 @@ export function bindWorldScreenToCanvas(params: {
             };
           }
         }
-        if (support.apiVariant === '2d-draw-element-image') {
-          const bitmap = createBitmapFromScratchCanvas(doc, hostContainer, widthPx, heightPx);
-          if (bitmap) {
-            releaseBufferedFrames();
-            lastBitmap = bitmap;
-            const captureMs = Math.max(0, nowMs() - t0);
-            return {
-              screenId,
-              version,
-              widthPx,
-              heightPx,
-              captureMs,
-              payload: { kind: 'bitmap', bitmap, apiVariant: '2d-draw-element-image' },
-              transferables: [bitmap],
-            };
-          }
+        if (is2dBridge && pendingBitmap) {
+          const bitmap = pendingBitmap;
+          pendingBitmap = null;
+          return {
+            screenId,
+            version,
+            widthPx,
+            heightPx,
+            captureMs: pendingCaptureMs,
+            payload: { kind: 'bitmap', bitmap, apiVariant: '2d-draw-element-image' },
+            transferables: [bitmap],
+          };
         }
         return null;
       } catch {
@@ -428,17 +537,25 @@ export function bindWorldScreenToCanvas(params: {
             releaseBufferedFrames();
           }
         }
-        if (support.route !== '2d-bitmap-bridge') {
+        if (!is2dBridge) {
           if (drawSourceToWebGpuTexture(queue, hostContainer, texture, widthPx, heightPx)) {
             return true;
           }
         }
-        if (support.apiVariant === '2d-draw-element-image') {
-          const bitmap = createBitmapFromScratchCanvas(doc, hostContainer, widthPx, heightPx);
-          if (bitmap && typeof queue.copyExternalImageToTexture === 'function') {
-            releaseBufferedFrames();
-            lastBitmap = bitmap;
-            queue.copyExternalImageToTexture({ source: bitmap }, { texture }, [widthPx, heightPx]);
+        if (is2dBridge && typeof queue.copyExternalImageToTexture === 'function') {
+          if (pendingBitmap) {
+            queue.copyExternalImageToTexture({ source: pendingBitmap }, { texture }, [
+              widthPx,
+              heightPx,
+            ]);
+            return true;
+          }
+          if (paintCtx) {
+            drawHostTo2dCanvas(paintCanvas, paintCtx, hostContainer, widthPx, heightPx);
+            queue.copyExternalImageToTexture({ source: paintCanvas }, { texture }, [
+              widthPx,
+              heightPx,
+            ]);
             return true;
           }
         }
@@ -458,8 +575,9 @@ export function bindWorldScreenToCanvas(params: {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      if (typeof canvas.removeEventListener === 'function') {
-        canvas.removeEventListener('paint', handlePaint);
+      captureDirty = false;
+      if (typeof paintCanvas.removeEventListener === 'function') {
+        paintCanvas.removeEventListener('paint', handlePaint);
       }
       try {
         cand.clearElementGeometry?.(hostContainer);
@@ -471,7 +589,11 @@ export function bindWorldScreenToCanvas(params: {
         element.remove();
       }
       hostContainer.remove();
-      releaseCanvasOptIn(canvas);
+      if (ownsPaintCanvas) {
+        paintCanvas.remove?.();
+      } else {
+        releaseCanvasOptIn(canvas);
+      }
     },
   };
 }

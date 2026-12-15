@@ -5,5 +5,5 @@
 - Source: tools/models/generate/oasis-palm-caravanserai.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: oasis-palm-caravanserai.84fba24b.glb
+- File: oasis-palm-caravanserai.471c45c2.glb
 - Command: pnpm models import tools/models/generate/oasis-palm-caravanserai.ts --id station/oasis-palm-caravanserai --kind station --licence Arcward procedural --export buildOasisPalmCaravanseraiModel

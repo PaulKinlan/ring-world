@@ -807,7 +807,7 @@ describe('apps/web/src/audio-director', () => {
     director.dispose();
   });
 
-  it('shares one AudioContext across attachAudioDirector and createAudioGestureUnlock in both mount orders (#6334)', () => {
+  it('shares one AudioContext across attachAudioDirector and createAudioGestureUnlock in both mount orders (#6334)', async () => {
     const fake = createFakeApp();
     let ctorCalls = 0;
     let closeCalls = 0;
@@ -875,7 +875,9 @@ describe('apps/web/src/audio-director', () => {
       });
       winTarget.emit('pointerdown');
       expect(ctorCalls).toBe(1);
-      expect(borrowedA).toBeInstanceOf(SharedDirectorFakeCtx);
+      await vi.waitFor(() => {
+        expect(borrowedA).toBeInstanceOf(SharedDirectorFakeCtx);
+      });
 
       ctrlA = attachAudioDirector(fake.app, {
         win: winTarget as unknown as Window & Record<string, unknown>,
@@ -923,7 +925,9 @@ describe('apps/web/src/audio-director', () => {
 
       winTarget.emit('pointerdown');
       expect(ctorCalls).toBe(1);
-      expect(borrowedB).toBeInstanceOf(SharedDirectorFakeCtx);
+      await vi.waitFor(() => {
+        expect(borrowedB).toBeInstanceOf(SharedDirectorFakeCtx);
+      });
 
       ctrlB.stop();
       ctrlB = null;

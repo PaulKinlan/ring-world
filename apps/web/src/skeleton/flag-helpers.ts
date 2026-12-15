@@ -25,6 +25,7 @@ const CORE_IMMEDIATE_FLAGS = new Set([
 ]);
 const LARGE_IMMEDIATE_BATCH_THRESHOLD = 6;
 const MAX_NON_CORE_IMMEDIATE = 4;
+const DEFAULT_IMMEDIATE_SLICE_BUDGET_MS = 10;
 
 /**
  * How a flag appears in the settings UI (the Flag Hub). A flag without one still appears, under "Other Registered Flags" with a label made from its name and its `turnsOn` as the description.
@@ -146,8 +147,16 @@ export interface ApplyFlagsOptions {
   readonly onStop?: (fn: () => void) => void;
   /** Isolates exceptions thrown by an individual flag's `apply(app)`. */
   readonly onError?: (err: unknown, flag: FeatureFlag) => void;
+  /** Maximum ms spent per immediate/staggered flag slice before yielding (default 10 ms; <= 0 disables). */
+  readonly sliceBudgetMs?: number;
   /** Optional yield override for deterministic unit tests. */
   readonly yieldFrame?: () => Promise<void>;
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 function reportFlagError(
@@ -252,32 +261,63 @@ export function applyFlagsStaggered(
     deferred.unshift(...overflowImmediate);
   }
 
-  for (const f of immediate) {
+  const rawBudget = safeOpts.sliceBudgetMs;
+  const sliceBudgetMs =
+    rawBudget === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : typeof rawBudget === 'number' && Number.isFinite(rawBudget)
+        ? rawBudget
+        : DEFAULT_IMMEDIATE_SLICE_BUDGET_MS;
+  const useTimeSlice = Number.isFinite(sliceBudgetMs) && sliceBudgetMs > 0;
+
+  let sliceStartMs = useTimeSlice ? nowMs() : 0;
+  let immediateSplitIndex = immediate.length;
+  for (let i = 0; i < immediate.length; i++) {
     if (safeIsStopped(safeOpts)) return false;
-    runFlagApply(f, app, safeOpts);
+    runFlagApply(immediate[i] as FeatureFlag, app, safeOpts);
+    if (useTimeSlice && i + 1 < immediate.length && nowMs() - sliceStartMs >= sliceBudgetMs) {
+      immediateSplitIndex = i + 1;
+      break;
+    }
   }
 
-  if (deferred.length === 0) {
+  const remainingImmediate = immediate.slice(immediateSplitIndex);
+  if (remainingImmediate.length === 0 && deferred.length === 0) {
     return !safeIsStopped(safeOpts);
   }
 
   const yieldFn =
     typeof safeOpts.yieldFrame === 'function' ? safeOpts.yieldFrame : yieldAnimationFrame;
   return (async () => {
-    for (let i = 0; i < deferred.length; i += sliceSize) {
-      try {
-        await yieldFn();
-      } catch {
-        // Degrade cleanly if a custom yield hook rejects rather than dropping remaining flags.
-      }
-      if (safeIsStopped(safeOpts)) return false;
-      const end = Math.min(deferred.length, i + sliceSize);
-      for (let j = i; j < end; j++) {
+    const drainSliced = async (
+      list: readonly FeatureFlag[],
+      maxBatch: number,
+    ): Promise<boolean> => {
+      for (let i = 0; i < list.length; ) {
+        try {
+          await yieldFn();
+        } catch {
+          // Degrade cleanly if a custom yield hook rejects rather than dropping remaining flags.
+        }
         if (safeIsStopped(safeOpts)) return false;
-        runFlagApply(deferred[j] as FeatureFlag, app, safeOpts);
+        sliceStartMs = useTimeSlice ? nowMs() : 0;
+        const end = Math.min(list.length, i + maxBatch);
+        while (i < end) {
+          if (safeIsStopped(safeOpts)) return false;
+          runFlagApply(list[i] as FeatureFlag, app, safeOpts);
+          i++;
+          if (useTimeSlice && i < end && nowMs() - sliceStartMs >= sliceBudgetMs) break;
+        }
       }
+      return true;
+    };
+    if (
+      remainingImmediate.length > 0 &&
+      !(await drainSliced(remainingImmediate, remainingImmediate.length))
+    ) {
+      return false;
     }
-    return !safeIsStopped(safeOpts);
+    return drainSliced(deferred, sliceSize);
   })();
 }
 

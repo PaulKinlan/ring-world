@@ -5,5 +5,5 @@
 - Source: tools/models/generate/shared-wayfinder-cairn.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: shared-wayfinder-cairn.601997f4.glb
+- File: shared-wayfinder-cairn.762a0ed3.glb
 - Command: pnpm models import tools/models/generate/shared-wayfinder-cairn.ts --id prop/shared-wayfinder-cairn --kind prop --licence Arcward procedural --export buildSharedWayfinderCairnModel

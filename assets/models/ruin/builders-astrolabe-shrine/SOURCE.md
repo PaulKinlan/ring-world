@@ -5,5 +5,5 @@
 - Source: tools/models/generate/builders-astrolabe-shrine.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: builders-astrolabe-shrine.b58f640d.glb
+- File: builders-astrolabe-shrine.67496736.glb
 - Command: pnpm models import tools/models/generate/builders-astrolabe-shrine.ts --id ruin/builders-astrolabe-shrine --kind ruin --licence Arcward procedural --export buildBuildersAstrolabeShrineModel

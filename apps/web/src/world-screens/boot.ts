@@ -6,7 +6,11 @@
 import type { RingKey, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { probeWorldScreenSupport, TRANSIT_UI_FLAG } from '@arcward/ui';
+import {
+  probeWorldScreenSupport,
+  TRANSIT_UI_FLAG,
+  type WorldScreenTransferFrame,
+} from '@arcward/ui';
 import type { App } from '../app.ts';
 import { scheduleIdleTask, yieldToMain } from '../skeleton/frame-yield.ts';
 import {
@@ -90,6 +94,20 @@ function acquireInlineStyle(doc: Document): () => void {
   };
 }
 
+function closeTransferFrame(frame: WorldScreenTransferFrame | undefined): void {
+  if (!frame) return;
+  try {
+    const payload = frame.payload as {
+      image?: { close?: () => void };
+      bitmap?: { close?: () => void };
+    };
+    payload.image?.close?.();
+    payload.bitmap?.close?.();
+  } catch {
+    // Ignore already-closed or transferred frame handles.
+  }
+}
+
 function createWorkerHostCanvas(
   doc: Document,
   renderPort: MessagePort | null | undefined,
@@ -100,22 +118,25 @@ function createWorkerHostCanvas(
   host.width = 512;
   host.height = 384;
   host.setAttribute('content', 'drawable');
+  host.setAttribute('layoutsubtree', '');
   host.setAttribute('aria-hidden', 'true');
   host.tabIndex = -1;
-  host.style.cssText = 'position:fixed;left:0;top:0;opacity:0;pointer-events:none';
-  if (!probeWorldScreenSupport(host).supported) return null;
-  if (typeof host.transferControlToOffscreen !== 'function') return null;
+  host.style.cssText =
+    'position:fixed;left:0;top:0;width:512px;height:384px;opacity:0;pointer-events:none';
+  const support = probeWorldScreenSupport(host);
+  if (!support.supported || !support.workerCapable) return null;
 
+  const dispose = () => host.remove();
+  if (support.route === '2d-bitmap-bridge') {
+    (doc.body ?? doc.documentElement)?.appendChild(host);
+    return { canvas: host, dispose };
+  }
+  if (typeof host.transferControlToOffscreen !== 'function') return null;
   (doc.body ?? doc.documentElement)?.appendChild(host);
   try {
     const offscreen = host.transferControlToOffscreen();
     renderPort.postMessage({ type: 'initHostCanvas', offscreen }, [offscreen]);
-    return {
-      canvas: host,
-      dispose() {
-        host.remove();
-      },
-    };
+    return { canvas: host, dispose };
   } catch {
     host.remove();
     return null;
@@ -224,11 +245,26 @@ export function attachWorldScreens(
             if (transfer && transfer.length > 0) options.renderPort?.postMessage(msg, transfer);
             else options.renderPort?.postMessage(msg);
           } catch {
-            // Ignore closed/stub MessagePort errors.
+            if (msg.type === 'uploadFrame') closeTransferFrame(msg.frame);
           }
         },
       } as unknown as MessagePort)
     : null;
+
+  const postUploadFrame = (rk: RingKey, frame: WorldScreenTransferFrame): void => {
+    if (!options.renderPort) {
+      closeTransferFrame(frame);
+      return;
+    }
+    try {
+      const transfer = [...frame.transferables];
+      const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
+      if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
+      else options.renderPort.postMessage(payload);
+    } catch {
+      closeTransferFrame(frame);
+    }
+  };
 
   const atlasPass: WorldScreensPassTarget | undefined = options.pass
     ? {
@@ -317,47 +353,31 @@ export function attachWorldScreens(
     if (ctrl.isRaised()) scheduleLoop();
   };
 
+  const forwardPointer = (
+    x: number,
+    y: number,
+    type: 'move' | 'down' | 'up' | 'click',
+    opts: { pointerType?: 'mouse'; button?: number; buttons?: number },
+  ): void => {
+    if (!ctrl?.handleCanvasPointer(x, y, type, opts)) {
+      transitCtrl?.handleCanvasPointer(x, y, type, opts);
+    }
+  };
   const onPointerMove = (ev: Event): void => {
     const pe = ev as PointerEvent;
-    const hit = ctrl?.handleCanvasPointer(pe.clientX, pe.clientY, 'move', {
-      pointerType: 'mouse',
-    });
-    if (!hit) {
-      transitCtrl?.handleCanvasPointer(pe.clientX, pe.clientY, 'move', { pointerType: 'mouse' });
-    }
+    forwardPointer(pe.clientX, pe.clientY, 'move', { pointerType: 'mouse' });
   };
   const onPointerDown = (ev: Event): void => {
     const pe = ev as PointerEvent;
-    const hit = ctrl?.handleCanvasPointer(pe.clientX, pe.clientY, 'down', {
-      button: pe.button,
-      buttons: pe.buttons,
-    });
-    if (!hit) {
-      transitCtrl?.handleCanvasPointer(pe.clientX, pe.clientY, 'down', {
-        button: pe.button,
-        buttons: pe.buttons,
-      });
-    }
+    forwardPointer(pe.clientX, pe.clientY, 'down', { button: pe.button, buttons: pe.buttons });
   };
   const onPointerUp = (ev: Event): void => {
     const pe = ev as PointerEvent;
-    const hit = ctrl?.handleCanvasPointer(pe.clientX, pe.clientY, 'up', {
-      button: pe.button,
-      buttons: pe.buttons,
-    });
-    if (!hit) {
-      transitCtrl?.handleCanvasPointer(pe.clientX, pe.clientY, 'up', {
-        button: pe.button,
-        buttons: pe.buttons,
-      });
-    }
+    forwardPointer(pe.clientX, pe.clientY, 'up', { button: pe.button, buttons: pe.buttons });
   };
   const onClick = (ev: Event): void => {
     const me = ev as MouseEvent;
-    const hit = ctrl?.handleCanvasPointer(me.clientX, me.clientY, 'click', { button: me.button });
-    if (!hit) {
-      transitCtrl?.handleCanvasPointer(me.clientX, me.clientY, 'click', { button: me.button });
-    }
+    forwardPointer(me.clientX, me.clientY, 'click', { button: me.button });
   };
 
   const win = doc.defaultView;
@@ -403,17 +423,7 @@ export function attachWorldScreens(
         cockpitScreens = screens;
         flushMergedScreens(rk);
       },
-      onUploadFrame: (rk, frame) => {
-        if (!options.renderPort) return;
-        try {
-          const transfer = [...frame.transferables];
-          const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
-          if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
-          else options.renderPort.postMessage(payload);
-        } catch {
-          // Ignore closed/stub MessagePort errors.
-        }
-      },
+      onUploadFrame: postUploadFrame,
     });
     cockpitCtrl.tick();
     if (cockpitCtrl.isActive()) scheduleLoop();
@@ -445,17 +455,7 @@ export function attachWorldScreens(
         transitScreens = screens;
         flushMergedScreens(rk);
       },
-      onUploadFrame: (rk, frame) => {
-        if (!options.renderPort) return;
-        try {
-          const transfer = [...frame.transferables];
-          const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
-          if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
-          else options.renderPort.postMessage(payload);
-        } catch {
-          // Ignore closed/stub MessagePort errors.
-        }
-      },
+      onUploadFrame: postUploadFrame,
     });
     transitCtrl.tick();
     transitTimer = setInterval(() => {
