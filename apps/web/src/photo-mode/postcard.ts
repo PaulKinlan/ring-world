@@ -56,6 +56,7 @@ export interface PhotoSavedDetail {
 export interface PhotoPostcardMetaInput {
   readonly spec: RingSpec;
   readonly baseAddress: WorldAddress;
+  readonly flags?: readonly string[];
   readonly pos: RingPos;
   readonly look: readonly [number, number];
   readonly timeS: number;
@@ -102,11 +103,16 @@ function resolveSafeOrigin(raw: string | undefined): string {
 /** Resolves a canonical Ring-Address caption (with zero external URLs and wrapped solar fraction). */
 export function buildPhotoPostcardCaption(input: PhotoPostcardMetaInput): PostcardCaption {
   const safeOrigin = resolveSafeOrigin(input.origin);
-  const viewAddr = addressFromView(input.spec, input.baseAddress, {
-    pos: input.pos,
-    look: [input.look[0], input.look[1]],
-    timeS: input.timeS,
-  });
+  const viewAddr = addressFromView(
+    input.spec,
+    input.baseAddress,
+    {
+      pos: input.pos,
+      look: [input.look[0], input.look[1]],
+      timeS: input.timeS,
+    },
+    input.flags,
+  );
   const dayFraction =
     input.dayFractionOverride !== undefined
       ? wrapDayFraction(input.dayFractionOverride)

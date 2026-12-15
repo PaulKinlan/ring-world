@@ -1356,7 +1356,7 @@ export function attachPhotoStudio(
       try {
         const live = app.readLiveView?.() ?? app.readCurrentView?.();
         const pos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 2 };
-        const timeS = timeForT(app.spec, pos, preset.dayFraction);
+        const timeS = timeForT(app.spec, pos, preset.dayFraction, app.flags);
         if (Number.isFinite(timeS)) {
           app.sim.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
         }
@@ -1456,7 +1456,7 @@ export function attachPhotoStudio(
         const look: [number, number] =
           Array.isArray(rawLook) && rawLook.length >= 2 ? [rawLook[0], rawLook[1]] : [0, 0];
         const timeS = typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS) ? cur.timeS : 0;
-        const addr = addressFromView(app.spec, app.address, { pos, look, timeS });
+        const addr = addressFromView(app.spec, app.address, { pos, look, timeS }, app.flags);
         return `${origin}${addressPath(addr)}`;
       } catch {
         // Fall through to current window location.

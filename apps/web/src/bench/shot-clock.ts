@@ -10,7 +10,8 @@ import { timeForT } from '../world.ts';
 interface BenchShotClockAppLike {
   readonly sim?: { send(msg: MainToSim): void } | undefined;
   readonly spec?: RingSpec | undefined;
-  readonly address?: { readonly t?: number } | undefined;
+  readonly flags?: readonly string[] | undefined;
+  readonly address?: { readonly t?: number; readonly flags?: readonly string[] } | undefined;
   readonly readCurrentView?:
     | (() => { readonly pos: RingPos; readonly timeS: number } | null)
     | undefined;
@@ -45,7 +46,7 @@ export function resolveBenchShotTargetTimeS(
   const dayFraction =
     typeof rawT === 'number' && Number.isFinite(rawT) ? rawT : DEFAULT_START_DAY_FRACTION;
   if (app.spec && pos) {
-    const computed = timeForT(app.spec, pos, dayFraction);
+    const computed = timeForT(app.spec, pos, dayFraction, app.flags ?? app.address?.flags);
     if (Number.isFinite(computed)) return computed;
   }
   if (view && typeof view.timeS === 'number' && Number.isFinite(view.timeS)) {

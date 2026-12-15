@@ -225,11 +225,16 @@ export function createViewpointWorkflow(deps: ViewpointWorkflowDeps): ViewpointW
       let shareUrl = '/';
       try {
         shareUrl = formatAddress(
-          addressFromView(spec, deps.app.address, {
-            pos: pose.pos,
-            look: [pose.look[0], pose.look[1]],
-            timeS: pose.timeS,
-          }),
+          addressFromView(
+            spec,
+            deps.app.address,
+            {
+              pos: pose.pos,
+              look: [pose.look[0], pose.look[1]],
+              timeS: pose.timeS,
+            },
+            deps.app.flags,
+          ),
         );
       } catch {
         shareUrl = '/';

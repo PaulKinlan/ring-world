@@ -306,7 +306,7 @@ export function attachFieldGuide(
       try {
         const timeS = app.readCurrentView?.()?.timeS;
         if (typeof timeS === 'number' && Number.isFinite(timeS)) {
-          const dayFrac = floorMod(tAt(app.spec, pos, timeS), 1);
+          const dayFrac = floorMod(tAt(app.spec, pos, timeS, app.flags), 1);
           daylight = 0.5 - 0.5 * Math.cos(2 * Math.PI * dayFrac);
         }
       } catch {
