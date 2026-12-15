@@ -12,6 +12,7 @@ import { PASS_ORDER } from '@arcward/core';
 import { createHiZPyramid, type HiZPyramid } from '../hiz/pyramid.ts';
 import { clampRcasSharpness } from '../post/rcas.ts';
 import { createReactiveMaskTarget } from '../resolve/reactive.ts';
+import type { MotionReactivePass } from './camera-motion.ts';
 import type { ColorPassCoalescer } from './coalesce.ts';
 import type { HifiFrameContext } from './hifi-hooks.ts';
 
@@ -213,6 +214,7 @@ export class NextGenFramePlumbing {
   #reactiveTarget: ReturnType<typeof createReactiveMaskTarget> | null = null;
   #hizBoundToPass = false;
   #reactiveBoundToPass = false;
+  #postColorMotionRan = false;
 
   readonly #hizSnapshot: MutableHiZPyramidSnapshot = {
     texture: null,
@@ -355,6 +357,7 @@ export class NextGenFramePlumbing {
     ctx.cloudShadowView = undefined;
     ctx.cloudShadowMatrix = undefined;
     ctx.cloudShadowEnabled = undefined;
+    this.#postColorMotionRan = false;
     if (!this.#reactiveEnabled) return;
 
     if (!this.#reactiveTarget) {
@@ -443,6 +446,19 @@ export class NextGenFramePlumbing {
     }
   }
 
+  /** Encodes deferred post-color `motion` / `reactiveView` updates once `sharedColorPass` has flushed (#6280). */
+  encodePostColorMotion(ctx: NextGenFrameContext, passes: readonly RenderPass[]): void {
+    if (this.#postColorMotionRan) return;
+    this.#postColorMotionRan = true;
+    if (!ctx.targets?.views?.motion && !ctx.reactiveView) return;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i] as (RenderPass & Partial<MotionReactivePass>) | undefined;
+      if (p && typeof p.encodeMotionReactive === 'function') {
+        p.encodeMotionReactive(ctx);
+      }
+    }
+  }
+
   /** Clears per-frame transient context pointers cleanly in `Renderer.frame()`'s `finally` block. */
   finishFrame(ctx: NextGenFrameContext): void {
     ctx.hizPyramid = undefined;
@@ -458,6 +474,7 @@ export class NextGenFramePlumbing {
     this.#destroyReactive();
     this.#hizBoundToPass = false;
     this.#reactiveBoundToPass = false;
+    this.#postColorMotionRan = false;
   }
 
   #destroyHiZ(): void {

@@ -1048,6 +1048,7 @@ export class Renderer {
             (p.order >= OPAQUE_SKY_COALESCE_START_ORDER && p.order < PASS_ORDER.sceneCopy) ||
             (p.order >= PASS_ORDER.water && p.order < PASS_ORDER.resolve);
           if (!coalesceHere) coalescer.flush();
+          if (p.order >= PASS_ORDER.resolve) this.#nextGen.encodePostColorMotion(ctx, passes);
           coalescer.setEligible(coalesceHere);
           ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
           if (i === postIdx) {
@@ -1103,6 +1104,7 @@ export class Renderer {
         finishPostOverlayFrame(this.#hooks, ctx, passEncoder, postEncoded);
         coalescer.setActivePassName('');
         coalescer.flush();
+        this.#nextGen.encodePostColorMotion(ctx, passes);
         this.#coalesceTelemetry.update(coalescer, this.stats.frames, this.stats);
         coalescer.setEligible(false);
         ctx.sharedColorPass = undefined;
