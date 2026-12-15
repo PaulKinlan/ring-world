@@ -1,35 +1,46 @@
-// Synchronous <= 4,096 B WebAssembly band kernel runtime for @arcward/worldgen weather bands
-// (#1388; decision 2026-12-09-wat-wasm-for-hot-algorithms).
+// Synchronous <= 4,096 B Fixed-Width SIMD WebAssembly band kernel runtime for @arcward/worldgen
+// weather bands (#1388, #6694; decision 2026-12-09-wat-wasm-for-hot-algorithms).
 // Compiles synchronously on main thread, Web Workers, and Node; gracefully falls back to
-// scalar TS (`sampleWeatherBandTs`) when dynamic WebAssembly compilation is disallowed.
+// optimized pure-TS (`sampleWeatherBandTsFast`) when dynamic WebAssembly compilation is disallowed.
 import { createWasmIdleController } from '../../context/wasm-idle.ts';
+import { WEATHER_GX, WEATHER_GY } from '../band-ts.ts';
 import { WEATHER_BAND_KERNEL_WASM_B64 } from './bytes.ts';
 
 interface WeatherBandKernelExports {
   readonly mem: WebAssembly.Memory;
-  fillColLut(
-    width: number,
-    ns: number,
-    invWidth: number,
-    colAPtr: number,
-    colBPtr: number,
-    colFxPtr: number,
-  ): void;
-  evalWeatherBand(
+  initHx(synOct0: number, synOct1: number, px0: number): void;
+  buildBaseWet(
     width: number,
     height: number,
     ns: number,
     nu: number,
-    halfWidthM: number,
-    rimEffectM: number,
+    invWidth: number,
     baseRainMm: number,
     demandBase: number,
-    seasonWetDelta: number,
-    rainPtr: number,
+    rainF32Ptr: number,
     colAPtr: number,
     colBPtr: number,
     colFxPtr: number,
-    synPtr: number,
+    baseWetPtr: number,
+  ): void;
+  evalWeatherBand(
+    width: number,
+    height: number,
+    px0: number,
+    halfWidthM: number,
+    rimEffectM: number,
+    seasonWetDelta: number,
+    x0: number,
+    y0: number,
+    dx: number,
+    dy: number,
+    colFx0Ptr: number,
+    colFx1Ptr: number,
+    colTx0Ptr: number,
+    colU0Ptr: number,
+    colTx1Ptr: number,
+    colU1Ptr: number,
+    baseWetPtr: number,
     cloudPtr: number,
     precipPtr: number,
   ): void;
@@ -39,29 +50,46 @@ interface WeatherWasmState {
   readonly exports: WeatherBandKernelExports;
   lastBuf: ArrayBufferLike | null;
   f64View: Float64Array;
+  f32View: Float32Array;
   u8View: Uint8Array;
+  hxSynOct0: number;
+  hxSynOct1: number;
+  hxPx0: number;
   rainGridRef: Float32Array | null;
   rainNs: number;
   rainNu: number;
-  colWidth: number;
-  colNs: number;
-  colAPtr: number;
-  colBPtr: number;
-  colFxPtr: number;
-  synPtr: number;
-  cloudPtr: number;
-  precipPtr: number;
+  wetWidth: number;
+  wetHeight: number;
+  wetBaseRainMm: number;
+  wetDemandBase: number;
+  wetBasePtr: number;
+  outCloudPtr: number;
+  outPrecipPtr: number;
+  outTotal: number;
+  cloudView: Uint8Array;
+  precipView: Uint8Array;
 }
+
+const DYN_BASE_BYTES = 56_640;
+const MAX_PX0 = 256;
+const MAX_WASM_BYTES = 128 * 65_536; // Matches `(memory (export "mem") 3 128)` = 8 MiB max.
 
 let cachedModule: WebAssembly.Module | null = null;
 let cachedState: WeatherWasmState | null | undefined;
 let disabledForTest = false;
+let usedSinceIdleTick = false;
 const idleController = createWasmIdleController(() => {
+  if (usedSinceIdleTick) {
+    usedSinceIdleTick = false;
+    idleController.touch();
+    return;
+  }
   if (cachedState) cachedState = undefined;
 });
 
 /** Releases the growable weather-band WASM instance while keeping the compiled Module cached. */
 export function disposeWeatherBandWasmInstance(): void {
+  usedSinceIdleTick = false;
   idleController.dispose();
 }
 
@@ -72,16 +100,14 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-const MAX_WASM_BYTES = 0x4000_0000;
-
-function align8(n: number): number {
-  return (n + 7) & ~7;
+function align16(n: number): number {
+  return (n + 15) & ~15;
 }
 
 function getWeatherWasmState(): WeatherWasmState | null {
   if (disabledForTest) return null;
   if (cachedState !== undefined) {
-    if (cachedState !== null) idleController.touch();
+    if (cachedState !== null) usedSinceIdleTick = true;
     return cachedState;
   }
   try {
@@ -90,23 +116,36 @@ function getWeatherWasmState(): WeatherWasmState | null {
     }
     const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as WeatherBandKernelExports;
+    const f64View = new Float64Array(exports.mem.buffer);
+    // Upload interleaved 16B GXY[256] pairs at bytes 0..4095.
+    for (let i = 0; i < 256; i++) {
+      f64View[i * 2] = WEATHER_GX[i] as number;
+      f64View[i * 2 + 1] = WEATHER_GY[i] as number;
+    }
     cachedState = {
       exports,
       lastBuf: exports.mem.buffer,
-      f64View: new Float64Array(exports.mem.buffer),
+      f64View,
+      f32View: new Float32Array(exports.mem.buffer),
       u8View: new Uint8Array(exports.mem.buffer),
+      hxSynOct0: 0,
+      hxSynOct1: 0,
+      hxPx0: -1,
       rainGridRef: null,
       rainNs: 0,
       rainNu: 0,
-      colWidth: -1,
-      colNs: -1,
-      colAPtr: 0,
-      colBPtr: 0,
-      colFxPtr: 0,
-      synPtr: 0,
-      cloudPtr: 0,
-      precipPtr: 0,
+      wetWidth: -1,
+      wetHeight: -1,
+      wetBaseRainMm: 0,
+      wetDemandBase: Number.NaN,
+      wetBasePtr: -1,
+      outCloudPtr: -1,
+      outPrecipPtr: -1,
+      outTotal: -1,
+      cloudView: new Uint8Array(0),
+      precipView: new Uint8Array(0),
     };
+    usedSinceIdleTick = false;
     idleController.touch();
   } catch {
     cachedState = null;
@@ -123,104 +162,68 @@ function refreshViewsIfGrown(st: WeatherWasmState, neededBytes: number): void {
   if (st.lastBuf !== st.exports.mem.buffer) {
     st.lastBuf = st.exports.mem.buffer;
     st.f64View = new Float64Array(st.lastBuf);
+    st.f32View = new Float32Array(st.lastBuf);
     st.u8View = new Uint8Array(st.lastBuf);
+    st.outTotal = -1;
   }
 }
 
 /**
- * Ensures Wasm linear memory has capacity for `(ns * nu)` rain values, column LUT, `width*height`
- * f64 synoptic noise, and cloud/precip byte planes; uploads `rainGrid` & builds column LUT only
- * when needed; and returns a `Float64Array` view backed directly by Wasm memory for `fbm2Tile`.
- * Returns `null` when Wasm is unavailable/disabled so callers fall back to `sampleWeatherBandTs`.
+ * Evaluates the full weather cloud + precipitation byte band inside the fused Fixed-Width SIMD
+ * Wasm kernel (2-octave synoptic fbm2 + ring-invariant `baseWet` cache + cloud/precip quantize).
+ * Returns `false` when Wasm is unavailable, disabled, or bounds fail so callers fall back
+ * transparently to `sampleWeatherBandTsFast`.
  */
-export function tryAcquireWeatherBandSynBuffer(
+export function trySampleWeatherBandWasm(
   rainGrid: Float32Array,
   ns: number,
   nu: number,
-  width: number,
-  height: number,
-): Float64Array | null {
-  if (
-    !Number.isSafeInteger(width) ||
-    !Number.isSafeInteger(height) ||
-    !Number.isSafeInteger(ns) ||
-    !Number.isSafeInteger(nu) ||
-    width <= 0 ||
-    height <= 0 ||
-    ns < 1 ||
-    nu < 2 ||
-    rainGrid.length < ns * nu
-  ) {
-    return null;
-  }
-  const st = getWeatherWasmState();
-  if (!st) return null;
-
-  const rainLen = ns * nu;
-  const total = width * height;
-  const rawEstimate = rainLen * 8 + width * 16 + total * 10 + 64;
-  if (!Number.isFinite(rawEstimate) || rawEstimate <= 0 || rawEstimate > MAX_WASM_BYTES) {
-    return null;
-  }
-  const colAPtr = align8(rainLen * 8);
-  const colBPtr = align8(colAPtr + width * 4);
-  const colFxPtr = align8(colBPtr + width * 4);
-  const synPtr = align8(colFxPtr + width * 8);
-  const cloudPtr = align8(synPtr + total * 8);
-  const precipPtr = cloudPtr + total;
-  const endBytes = align8(precipPtr + total);
-  if (endBytes <= 0 || endBytes > MAX_WASM_BYTES) return null;
-
-  try {
-    refreshViewsIfGrown(st, endBytes);
-  } catch {
-    return null;
-  }
-
-  if (st.rainGridRef !== rainGrid || st.rainNs !== ns || st.rainNu !== nu) {
-    st.f64View.set(rainGrid.subarray(0, rainLen), 0);
-    st.rainGridRef = rainGrid;
-    st.rainNs = ns;
-    st.rainNu = nu;
-  }
-
-  if (
-    st.colWidth !== width ||
-    st.colNs !== ns ||
-    st.colAPtr !== colAPtr ||
-    st.colBPtr !== colBPtr ||
-    st.colFxPtr !== colFxPtr
-  ) {
-    st.exports.fillColLut(width, ns, 1 / width, colAPtr, colBPtr, colFxPtr);
-    st.colWidth = width;
-    st.colNs = ns;
-    st.colAPtr = colAPtr;
-    st.colBPtr = colBPtr;
-    st.colFxPtr = colFxPtr;
-  }
-
-  st.synPtr = synPtr;
-  st.cloudPtr = cloudPtr;
-  st.precipPtr = precipPtr;
-  return st.f64View.subarray(synPtr >>> 3, (synPtr >>> 3) + total);
-}
-
-/** Runs the Wasm weather band pixel pass after `fbm2Tile` fills the acquired buffer. */
-export function tryEvalWeatherBandWasm(
-  width: number,
-  height: number,
-  ns: number,
-  nu: number,
+  synOct0: number,
+  synOct1: number,
+  px0: number,
   halfWidthM: number,
   rimEffectM: number,
   baseRainMm: number,
   demandBase: number,
   seasonWetDelta: number,
+  width: number,
+  height: number,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  invWidth: number,
   outCloud: Uint8Array,
   outPrecip: Uint8Array,
 ): boolean {
-  const st = getWeatherWasmState();
-  if (!st || st.rainGridRef === null || st.colWidth !== width || st.colNs !== ns) return false;
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    !Number.isSafeInteger(ns) ||
+    !Number.isSafeInteger(nu) ||
+    !Number.isSafeInteger(px0) ||
+    width <= 0 ||
+    height <= 0 ||
+    ns < 1 ||
+    nu < 2 ||
+    px0 < 1 ||
+    px0 > MAX_PX0 ||
+    !(rainGrid instanceof Float32Array) ||
+    rainGrid.length < ns * nu ||
+    !Number.isFinite(halfWidthM) ||
+    !Number.isFinite(rimEffectM) ||
+    !Number.isFinite(baseRainMm) ||
+    !Number.isFinite(demandBase) ||
+    !Number.isFinite(seasonWetDelta) ||
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(invWidth)
+  ) {
+    return false;
+  }
+
   const total = width * height;
   if (
     !Number.isSafeInteger(total) ||
@@ -230,31 +233,117 @@ export function tryEvalWeatherBandWasm(
   ) {
     return false;
   }
-  if (st.lastBuf !== st.exports.mem.buffer) {
-    st.lastBuf = st.exports.mem.buffer;
-    st.f64View = new Float64Array(st.lastBuf);
-    st.u8View = new Uint8Array(st.lastBuf);
+  const yMaxAbs = Math.max(Math.abs(y0), Math.abs(y0 + (height - 1) * dy));
+  const xMaxAbs = Math.max(Math.abs(x0), Math.abs(x0 + (width - 1) * dx));
+  if (!(yMaxAbs < 1e8) || !(xMaxAbs < 1e9)) {
+    return false;
   }
+
+  const wPad = (width + 1) & ~1;
+  const rainLen = ns * nu;
+  const colFx0Ptr = DYN_BASE_BYTES;
+  const colFx1Ptr = align16(colFx0Ptr + wPad * 4);
+  const colTx0Ptr = align16(colFx1Ptr + wPad * 4);
+  const colU0Ptr = align16(colTx0Ptr + wPad * 8);
+  const colTx1Ptr = align16(colU0Ptr + wPad * 8);
+  const colU1Ptr = align16(colTx1Ptr + wPad * 8);
+  const baseWetPtr = align16(colU1Ptr + wPad * 8);
+  const outBase = align16(baseWetPtr + total * 8 + 8);
+  const cloudPtr = outBase;
+  const precipPtr = align16(cloudPtr + total + 8);
+  const outEnd = align16(precipPtr + total + 8);
+
+  const rainF32Ptr = outBase;
+  const rainColAPtr = align16(rainF32Ptr + rainLen * 4);
+  const rainColBPtr = align16(rainColAPtr + wPad * 4);
+  const rainColFxPtr = align16(rainColBPtr + wPad * 4);
+  const wetScratchEnd = align16(rainColFxPtr + wPad * 8);
+
+  const endBytes = Math.max(outEnd, wetScratchEnd);
+  if (!Number.isSafeInteger(endBytes) || endBytes <= 0 || endBytes > MAX_WASM_BYTES) {
+    return false;
+  }
+
+  const st = getWeatherWasmState();
+  if (!st) return false;
+  try {
+    refreshViewsIfGrown(st, endBytes);
+  } catch {
+    return false;
+  }
+
+  if (st.hxSynOct0 !== synOct0 || st.hxSynOct1 !== synOct1 || st.hxPx0 !== px0) {
+    st.exports.initHx(synOct0, synOct1, px0);
+    st.hxSynOct0 = synOct0;
+    st.hxSynOct1 = synOct1;
+    st.hxPx0 = px0;
+  }
+
+  if (
+    st.rainGridRef !== rainGrid ||
+    st.rainNs !== ns ||
+    st.rainNu !== nu ||
+    st.wetWidth !== width ||
+    st.wetHeight !== height ||
+    st.wetBaseRainMm !== baseRainMm ||
+    st.wetDemandBase !== demandBase ||
+    st.wetBasePtr !== baseWetPtr
+  ) {
+    st.f32View.set(rainGrid.subarray(0, rainLen), rainF32Ptr >>> 2);
+    st.exports.buildBaseWet(
+      width,
+      height,
+      ns,
+      nu,
+      invWidth,
+      baseRainMm,
+      demandBase,
+      rainF32Ptr,
+      rainColAPtr,
+      rainColBPtr,
+      rainColFxPtr,
+      baseWetPtr,
+    );
+    st.rainGridRef = rainGrid;
+    st.rainNs = ns;
+    st.rainNu = nu;
+    st.wetWidth = width;
+    st.wetHeight = height;
+    st.wetBaseRainMm = baseRainMm;
+    st.wetDemandBase = demandBase;
+    st.wetBasePtr = baseWetPtr;
+  }
+
   st.exports.evalWeatherBand(
     width,
     height,
-    ns,
-    nu,
+    px0,
     halfWidthM,
     rimEffectM,
-    baseRainMm,
-    demandBase,
     seasonWetDelta,
-    0,
-    st.colAPtr,
-    st.colBPtr,
-    st.colFxPtr,
-    st.synPtr,
-    st.cloudPtr,
-    st.precipPtr,
+    x0,
+    y0,
+    dx,
+    dy,
+    colFx0Ptr,
+    colFx1Ptr,
+    colTx0Ptr,
+    colU0Ptr,
+    colTx1Ptr,
+    colU1Ptr,
+    baseWetPtr,
+    cloudPtr,
+    precipPtr,
   );
-  outCloud.set(st.u8View.subarray(st.cloudPtr, st.cloudPtr + total));
-  outPrecip.set(st.u8View.subarray(st.precipPtr, st.precipPtr + total));
+  if (st.outCloudPtr !== cloudPtr || st.outPrecipPtr !== precipPtr || st.outTotal !== total) {
+    st.cloudView = st.u8View.subarray(cloudPtr, cloudPtr + total);
+    st.precipView = st.u8View.subarray(precipPtr, precipPtr + total);
+    st.outCloudPtr = cloudPtr;
+    st.outPrecipPtr = precipPtr;
+    st.outTotal = total;
+  }
+  outCloud.set(st.cloudView);
+  outPrecip.set(st.precipView);
   return true;
 }
 
