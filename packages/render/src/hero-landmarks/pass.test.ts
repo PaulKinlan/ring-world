@@ -249,7 +249,9 @@ describe('HeroLandmarksPass (Node)', () => {
       pass.preparePrepass(ctx);
       pass.prepassOpaque(ctx, pre);
       pass.prepass(ctx, pre);
-      pass.encode({ ...ctx, prepassRan: true });
+      ctx.prepassRan = true;
+      pass.encode(ctx);
+      ctx.prepassRan = false;
       expect(pass.stats.lastPrepassDrawCalls).toBe(2);
       expect(pass.stats.lastDrawCalls).toBe(2);
       expect(fake.drawCalls.at(-1)?.pipeline).toMatch(/equal/i);
