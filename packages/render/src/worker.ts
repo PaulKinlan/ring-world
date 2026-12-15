@@ -82,16 +82,18 @@ const MAX_EARLY_MESSAGES = 64;
  */
 export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): boolean {
   if (!Array.isArray(passes)) return false;
-  let terrain: {
+  type TerrainSource = {
     sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-  } | null = null;
-  let heroLandmarks: {
+  };
+  type LandmarkTarget = {
     setGroundSampler(
       sampler:
         | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
         | null,
     ): void;
-  } | null = null;
+  };
+  let terrain: TerrainSource | null = null;
+  let heroLandmarks: LandmarkTarget | null = null;
 
   for (let i = 0; i < passes.length; i++) {
     const pass = passes[i];
@@ -100,20 +102,12 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): boolea
       pass.name === 'terrain' &&
       typeof (pass as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function'
     ) {
-      terrain = pass as unknown as {
-        sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-      };
+      terrain = pass as TerrainSource;
     } else if (
       pass.name === 'hero-landmarks' &&
       typeof (pass as { setGroundSampler?: unknown }).setGroundSampler === 'function'
     ) {
-      heroLandmarks = pass as unknown as {
-        setGroundSampler(
-          sampler:
-            | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
-            | null,
-        ): void;
-      };
+      heroLandmarks = pass as LandmarkTarget;
     }
   }
 
