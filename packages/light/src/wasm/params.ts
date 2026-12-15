@@ -2,11 +2,7 @@
 
 import type { ArtificialLight, RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
-import {
-  computeArtificialFlicker,
-  computeArtificialMasks,
-  specSeedHash32,
-} from '../artificial/state.ts';
+import { resolveArtificialStateCached, specSeedHash32 } from '../artificial/state.ts';
 import { HALF_PI, TWO_PI } from '../constants.ts';
 import {
   safeAlphaRad,
@@ -228,17 +224,6 @@ export function makeArtificialBatchParams(): ArtificialBatchParams {
   return { deadMask: 0, dimMask: 0, globalFlicker: 1, dimGain: 1, isTrackSun: 0, dayPhase: 0 };
 }
 
-const _maskCache = { valid: false, s32: 0, cond: 0, rep: 0, deadMask: 0, dimMask: 0 };
-const _flickerCache = {
-  valid: false,
-  s32: 0,
-  timeS: 0,
-  cond: 0,
-  rep: 0,
-  globalFlicker: 1,
-  dimGain: 1,
-};
-
 interface ArtificialInvariantCache {
   lightRef: RingSpec['light'];
   artRef: unknown;
@@ -271,53 +256,7 @@ export function getArtRadiusM(spec: RingSpec): number {
 }
 
 /** Resolves cached segment masks and flicker envelope for WASM batch/scalar evaluation. */
-export function resolveArtificialParamsCached(
-  seed32: number,
-  timeS: number,
-  cond: number,
-  repairedMask: number,
-  masksOut: { deadMask: number; dimMask: number } | null,
-  flickerOut: { globalFlicker: number; dimGain: number } | null,
-): void {
-  const s32 = seed32 >>> 0;
-  const rep = repairedMask >>> 0;
-
-  if (masksOut) {
-    if (
-      !_maskCache.valid ||
-      _maskCache.s32 !== s32 ||
-      _maskCache.rep !== rep ||
-      !Object.is(_maskCache.cond, cond)
-    ) {
-      computeArtificialMasks(s32, cond, rep, _maskCache);
-      _maskCache.valid = true;
-      _maskCache.s32 = s32;
-      _maskCache.cond = cond;
-      _maskCache.rep = rep;
-    }
-    masksOut.deadMask = _maskCache.deadMask;
-    masksOut.dimMask = _maskCache.dimMask;
-  }
-
-  if (flickerOut) {
-    if (
-      !_flickerCache.valid ||
-      _flickerCache.s32 !== s32 ||
-      _flickerCache.rep !== rep ||
-      !Object.is(_flickerCache.cond, cond) ||
-      !Object.is(_flickerCache.timeS, timeS)
-    ) {
-      computeArtificialFlicker(s32, timeS, cond, rep, _flickerCache);
-      _flickerCache.valid = true;
-      _flickerCache.s32 = s32;
-      _flickerCache.timeS = timeS;
-      _flickerCache.cond = cond;
-      _flickerCache.rep = rep;
-    }
-    flickerOut.globalFlicker = _flickerCache.globalFlicker;
-    flickerOut.dimGain = _flickerCache.dimGain;
-  }
-}
+export const resolveArtificialParamsCached = resolveArtificialStateCached;
 
 /** Resolves all artificial invariants and cached state into `out` for batch WASM dispatch. */
 export function prepareArtificialBatchParams(
