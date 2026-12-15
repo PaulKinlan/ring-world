@@ -9,7 +9,7 @@
 
 1. **Shared POP cache & weak ETag helpers (`apps/collector/src/lib/edge-cache.ts`):**
    - Extracted `getEdgeCache()`, `fnv1a64Hex()`, `matchesEtag()`, `matchEdgeCacheResponse()`, `putEdgeCacheResponse()`, and `respondJsonWithEdgeCache()` for shared use by `/_/og/card.png` and `/_/benchmarks/summary`.
-2. **POP edge cache + weak `ETag` (`If-None-Match` -> `304`) on `/_/benchmarks/summary` (`apps/collector/src/routes/benchmarks-summary.ts`):**
+2. **POP edge cache + weak `ETag` (`If-None-Match` -> `304`) on `/_/benchmarks/summary` (`apps/collector/src/routes/benchmarks-summary.ts`, `apps/collector/src/routes/benchmarks-summary-helpers.ts`):**
    - Keys `caches.default` canonically on `GET /_/benchmarks/summary?window=<7d|30d|90d>` after IP rate-limit enforcement, serves `HEAD` directly from cached `GET` without hitting D1 or Analytics Engine SQL, computes deterministic weak `ETag` (`W/"bs-..."`) over aggregated tiers/source/window/suppressed counts (timestamp-independent so unchanged data still yields `304` across `max-age=300` boundaries), and handles `If-None-Match` on both cache hits and misses.
 3. **Canonical `OgRenderParams` cache keys & `HEAD` POP cache hit on `/_/og/card.png` (`apps/collector/src/og/route.ts`, `apps/collector/src/og/render-png.ts`):**
    - Added `canonicalOgCardUrl()` built strictly from sanitized `OgRenderParams` (`c,t,rad,w,star,atmo,ocean,seed,v`), eliminating cache misses from query parameter permutation or tracking params (`utm_*`, `fbclid`, etc.), and enabled `caches.default` hits on `HEAD` requests (avoiding full `~3.8-4.1 ms` `renderOgCardPng` CPU work on crawler `HEAD` probes).

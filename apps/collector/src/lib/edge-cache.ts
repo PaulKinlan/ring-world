@@ -86,7 +86,7 @@ export async function putEdgeCacheResponse(
   }
 }
 
-export interface JsonEdgeCacheOptions {
+interface JsonEdgeCacheOptions {
   readonly cache: Cache | null;
   readonly cacheKey: Request | null;
   readonly cacheControl: string;
