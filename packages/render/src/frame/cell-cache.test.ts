@@ -30,7 +30,6 @@ import { createGalacticBandPass } from '../galactic-band/pass.ts';
 import { createGegenscheinPass } from '../gegenschein/pass.ts';
 import { createGlacierCalvingPass } from '../glacier-calving/pass.ts';
 import { GlacierCalvingCellCache, packGlacierCalvingInto } from '../glacier-calving/placement.ts';
-import { GorgeSpraybowsCellCache, packGorgeSpraybowsInto } from '../gorge-spraybows/placement.ts';
 import { createGreenFlashPass } from '../green-flash/pass.ts';
 import { createHaloSundogsPass } from '../halo-sundogs/pass.ts';
 import { createIcebergDriftPass } from '../iceberg-drift/pass.ts';
@@ -44,7 +43,6 @@ import {
   createLenticularCapsScratch,
   packLenticularCapsInto,
 } from '../lenticular-caps/placement.ts';
-import { createLunarMoonbowPass } from '../lunar-moonbow/pass.ts';
 import { createNacreousCloudsPass } from '../nacreous-clouds/pass.ts';
 import { createNoctilucentCloudsPass } from '../noctilucent-clouds/pass.ts';
 import { createOneillMirrorGlintPass } from '../oneill-mirror-glint/pass.ts';
@@ -254,15 +252,12 @@ describe('BoundedCellCache', () => {
     expect(icebergDriftSkipReason(coral, true)).toBe('no-icebergs');
   });
 
-  it('preserves exact 0-ULP output while eliminating >75% of cross-cell probes across all 14 scenery passes', () => {
+  it('preserves exact 0-ULP output while eliminating >75% of cross-cell probes across all 13 scenery passes', () => {
     const great = testRing('great-archipelago-v1');
-    const karst = testRing('karst-towers-v1');
     const fjord = testRing('alpine-fjord-v1');
     const desert = testRing('desert-dunes-v1');
     const caldera = testRing('volcanic-caldera-v1');
 
-    const waveH = (_r: RingSpec, s: number, u: number): number =>
-      Math.sin(s * 0.025) * 20 + Math.cos(u * 0.03) * 15;
     const channelH = (_r: RingSpec, s: number, u: number): number =>
       Math.abs(u - 10) < 18 ? -1.5 : 4.5 + Math.sin(s * 0.01);
     const flatH = () => 3.5;
@@ -303,52 +298,6 @@ describe('BoundedCellCache', () => {
       );
       const coldProbes = probes;
       expect(resSlide.visibleCount).toBeGreaterThan(0);
-      expect(resSlide.visibleCount).toBe(resCold.visibleCount);
-      expect(outSlide.subarray(0, resSlide.visibleCount * 12)).toEqual(
-        outCold.subarray(0, resCold.visibleCount * 12),
-      );
-      expect(slideProbes).toBeLessThan(coldProbes * 0.25);
-    }
-
-    // 2. GorgeSpraybows
-    {
-      let probes = 0;
-      const sampler = (r: RingSpec, s: number, u: number): number => {
-        probes++;
-        return waveH(r, s, u);
-      };
-      const cache = new GorgeSpraybowsCellCache();
-      const outSlide = new Float32Array(48 * 12);
-      const outCold = new Float32Array(48 * 12);
-      packGorgeSpraybowsInto(outSlide, cache, karst, 1200, 0, 40, 0.5, 1, sampler, true);
-      probes = 0;
-      const resSlide = packGorgeSpraybowsInto(
-        outSlide,
-        cache,
-        karst,
-        1272,
-        0,
-        40,
-        0.5,
-        1,
-        sampler,
-        true,
-      );
-      const slideProbes = probes;
-      probes = 0;
-      const resCold = packGorgeSpraybowsInto(
-        outCold,
-        new GorgeSpraybowsCellCache(),
-        karst,
-        1272,
-        0,
-        40,
-        0.5,
-        1,
-        sampler,
-        true,
-      );
-      const coldProbes = probes;
       expect(resSlide.visibleCount).toBe(resCold.visibleCount);
       expect(outSlide.subarray(0, resSlide.visibleCount * 12)).toEqual(
         outCold.subarray(0, resCold.visibleCount * 12),
@@ -1556,7 +1505,7 @@ describe('BoundedCellCache', () => {
     }
   });
 
-  it('Wave 4 (#5009): all 23 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
+  it('Wave 4 (#5009): all 22 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
     const greatArchBase = ringSpecFromName('audit-great-arch', {
       ...presets.great,
       oceanFraction: 0.35,
@@ -1737,19 +1686,6 @@ describe('BoundedCellCache', () => {
             strength: 1,
           });
           return gpu.makeCtx(greatArch, { pitch: 0.25, yaw: 0.4 });
-        },
-      },
-      {
-        name: 'lunar-moonbow',
-        create: () => createLunarMoonbowPass(),
-        activate: (p, gpu) => {
-          (p as ReturnType<typeof createLunarMoonbowPass>).setDebugOverride({
-            sunElevRad: -0.25,
-            archLightDir: [-Math.cos(0.4) * 0.9, -Math.sin(0.4) * 0.9, 0.4359],
-            humidity: 0.9,
-            strength: 1,
-          });
-          return gpu.makeCtx(greatArch, { pitch: 0.15, yaw: 0.4 });
         },
       },
       {
@@ -1950,7 +1886,7 @@ describe('BoundedCellCache', () => {
       },
     ];
 
-    expect(wave4Passes).toHaveLength(23);
+    expect(wave4Passes).toHaveLength(22);
 
     for (const entry of wave4Passes) {
       // 1. Dormant daytime great-arch spawn: 0 boot shaders/pipelines/buffers on init() AND dormant encode().

@@ -117,7 +117,8 @@ export function buildSiteParts(
       jamb(sign);
       joint(1, sign * 2.85, floor + plate);
     }
-    put('stone-wall', 2, 0, floor, [1, 1, 1], across);
+    // Overlap both rear bays even at the narrowest point below the coping.
+    put('stone-wall', 2, 0, floor, [1.05, 1, 1], across);
     lintel();
     for (const x of [-1.9, 2])
       put('stone-wall', x, 0, floor + plate, [0.32, 1.3, (ridge - floor - plate) / plate], across);

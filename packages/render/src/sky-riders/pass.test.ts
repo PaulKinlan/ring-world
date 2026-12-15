@@ -143,21 +143,31 @@ describe('SkyRidersPass (Node)', () => {
     expect(pass.order).toBe(SKY_RIDERS_PASS_ORDER);
   });
 
-  it('builds a valid outward-CW crested flycycle mesh with helm fins, cloak ribbons & plasma chevrons within VRAM budget', () => {
+  it('builds a deterministic, smooth-welded outward-CW crested flycycle mesh with helm fins, cloak ribbons & plasma chevrons within VRAM budget', () => {
     const mesh = buildSkyRiderMesh();
-    expect(mesh.indices.length).toBeGreaterThanOrEqual(240);
+    const meshB = buildSkyRiderMesh();
+    expect(mesh.vertices).toEqual(meshB.vertices);
+    expect(mesh.indices).toEqual(meshB.indices);
+
+    const triCount = mesh.indices.length / 3;
+    const vertCount = mesh.vertices.length / SKY_RIDER_VERTEX_FLOATS;
     expect(mesh.indices.length % 3).toBe(0);
+    expect(triCount).toBeGreaterThanOrEqual(300);
+    expect(triCount).toBeLessThanOrEqual(900);
+    expect(vertCount / triCount).toBeLessThan(1.15);
 
     const totalVram =
       mesh.vertices.byteLength +
       mesh.indices.byteLength +
       SKY_RIDERS_MAX_CRAFT * SKY_RIDER_INSTANCE_BYTES;
-    expect(totalVram).toBeLessThan(64 * 1024);
+    expect(totalVram).toBeLessThan(48 * 1024);
 
     let maxRiderZ = 0;
     let hasCloakVerts = false;
     let hasPlasmaChevrons = false;
     let minTrailingX = 0;
+    let minDot = 1;
+    let minArea = Number.POSITIVE_INFINITY;
 
     for (let i = 0; i < mesh.indices.length; i += 3) {
       const i0 = mesh.indices[i] ?? 0;
@@ -177,26 +187,6 @@ describe('SkyRidersPass (Node)', () => {
       const cy = mesh.vertices[o2 + 1] ?? 0;
       const cz = mesh.vertices[o2 + 2] ?? 0;
 
-      for (const off of [o0, o1, o2]) {
-        const px = mesh.vertices[off] ?? 0;
-        const pz = mesh.vertices[off + 2] ?? 0;
-        const part = mesh.vertices[off + 3] ?? 0;
-        const band = mesh.vertices[off + 7] ?? 0;
-        if (Math.abs(part - 0.22) < 0.02) {
-          maxRiderZ = Math.max(maxRiderZ, pz);
-        }
-        if (part >= 0.4 && part <= 0.78) hasCloakVerts = true;
-        if (band > 0.75 && px < -0.5) {
-          hasPlasmaChevrons = true;
-          minTrailingX = Math.min(minTrailingX, px);
-        }
-      }
-
-      const nx = mesh.vertices[o0 + 4] ?? 0;
-      const ny = mesh.vertices[o0 + 5] ?? 0;
-      const nz = mesh.vertices[o0 + 6] ?? 0;
-      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
-
       const abx = bx - ax;
       const aby = by - ay;
       const abz = bz - az;
@@ -208,7 +198,33 @@ describe('SkyRidersPass (Node)', () => {
       const fnz = abx * acy - aby * acx;
       const fLen = Math.hypot(fnx, fny, fnz);
       expect(fLen).toBeGreaterThan(1e-6);
-      expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+      minArea = Math.min(minArea, 0.5 * fLen);
+
+      for (const off of [o0, o1, o2]) {
+        const px = mesh.vertices[off] ?? 0;
+        const pz = mesh.vertices[off + 2] ?? 0;
+        const part = mesh.vertices[off + 3] ?? 0;
+        const nx = mesh.vertices[off + 4] ?? 0;
+        const ny = mesh.vertices[off + 5] ?? 0;
+        const nz = mesh.vertices[off + 6] ?? 0;
+        const band = mesh.vertices[off + 7] ?? 0;
+
+        expect(Number.isFinite(px)).toBe(true);
+        expect(Number.isFinite(pz)).toBe(true);
+        expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
+        const dot = (fnx * nx + fny * ny + fnz * nz) / fLen;
+        minDot = Math.min(minDot, dot);
+        expect(dot).toBeGreaterThan(0.5);
+
+        if (Math.abs(part - 0.22) < 0.02) {
+          maxRiderZ = Math.max(maxRiderZ, pz);
+        }
+        if (part >= 0.4 && part <= 0.78) hasCloakVerts = true;
+        if (band > 0.75 && px < -0.5) {
+          hasPlasmaChevrons = true;
+          minTrailingX = Math.min(minTrailingX, px);
+        }
+      }
     }
 
     // Pointed cat ears reach z > 0.43; twin cloak ribbons & trailing chevrons past x < -1.0 exist.
@@ -216,6 +232,11 @@ describe('SkyRidersPass (Node)', () => {
     expect(hasCloakVerts).toBe(true);
     expect(hasPlasmaChevrons).toBe(true);
     expect(minTrailingX).toBeLessThan(-1.0);
+    expect(minDot).toBeGreaterThan(0.5);
+    expect(minArea).toBeGreaterThan(1e-7);
+    console.info(
+      `[sky-riders] mesh: verts=${vertCount}, tris=${triCount}, v/t=${(vertCount / triCount).toFixed(3)}, meshBytes=${mesh.vertices.byteLength + mesh.indices.byteLength}, totalVram=${totalVram} (${(totalVram / 1024).toFixed(2)} KiB), minDot=${minDot.toFixed(4)}, minArea=${minArea.toExponential(3)}`,
+    );
   });
 
   it('fast-skips airless/wrecked rings, packs wrap-safe 3-to-5-craft patrols, and enforces O’Neill Option B exclusion & ceiling', () => {

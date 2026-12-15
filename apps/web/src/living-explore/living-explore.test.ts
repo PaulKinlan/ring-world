@@ -280,10 +280,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(79);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(78);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
-    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(61);
-    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(61);
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(60);
+    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(60);
     expect(listWorldGenerators().length).toBeGreaterThanOrEqual(24);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
@@ -330,7 +330,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
-      'circumzenithal-arc',
       'cliff-spray',
       'noctilucent-clouds',
       'cloud-lightning',
@@ -418,7 +417,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     // Live catalog activates all 80 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(79);
+    expect(livePlan.activeNames.length).toBe(78);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
