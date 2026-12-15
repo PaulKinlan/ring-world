@@ -44,4 +44,10 @@ Profiling `pnpm --filter @arcward/render bench` on `origin/main@9b29da4c9` ident
 
 - `node packages/render/src/inscriptions/wasm/build.ts --check`: PASS (`2864 bytes <= 4096`).
 - `npx biome check packages/render/src/inscriptions`: PASS (`13` files, `0` warnings, `0` errors).
-- Stage 1 (`pnpm --filter @arcward/tool-check test` + `pnpm check --strict --browser=none`) and Stage 2 (`pnpm check --strict` after Chromium slot grant): recorded in commit/PR check comments below once run on the committed SHA.
+- `pnpm --filter @arcward/tool-check test` (`729ef49e8`): PASS (`31/31` files, `232/232` tests, incl. `wasm-simd-fallback.test.ts` `2/2`).
+- Stage 1 (`pnpm check --strict --browser=none` on `729ef49e8`): **`pnpm check passed on 729ef49e8 in 36 s`** (`repo checks: passed in 3.0 s`, `7/7` tasks, `@arcward/render:test:node` `338/338` / `2,507/2,507`, `@arcward/web:test:node` `474/474` / `2,898/2,898`, `bundle-budget: passed`).
+- Stage 2 (`729ef49e8`, `0` behind `origin/main@9b29da4c9`):
+  - `Workers Builds: arcward`: `completed / success` (`152895519658`).
+  - `pnpm check --strict`: **`pnpm check passed on 729ef49e8 in 135 s`** (`repo checks: passed in 5.2 s`, `@arcward/web:build` + `bundle-budget: passed`, full `@arcward/render:test:browser` **`185 passed | 1 skipped (186)`** files / **`573 passed | 1 skipped (574)`** tests in `51.1 s`, `0` failures, `0` reruns).
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser` (`apple · metal-3`, `729ef49e8`): **`17/17` passed in `24.47 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.92%`, `ref-into-the-ground` `0.03%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.19%`).
+- Exact-head `pnpm check --strict` receipt on the final docs-log commit posted on `PR #6684`.
