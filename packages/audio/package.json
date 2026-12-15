@@ -26,10 +26,10 @@
   "dependencies": {
     "@arcward/core": "workspace:*",
     "@arcward/transport": "workspace:*",
-    "@arcward/obs": "workspace:*",
-    "@arcward/testkit": "workspace:*"
+    "@arcward/obs": "workspace:*"
   },
   "devDependencies": {
-    "@arcward/perfkit": "workspace:*"
+    "@arcward/perfkit": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }
