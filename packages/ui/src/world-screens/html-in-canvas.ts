@@ -81,8 +81,9 @@ function hasLegacyLayoutSubtree(canvas: HTMLCanvasElement): boolean {
 
 function detectWebGpuMethod(): 'chrome-155-draw' | 'chrome-150-copy' | null {
   try {
-    const gpuProto = (globalThis as { GPUQueue?: { prototype?: Record<string, unknown> } }).GPUQueue
-      ?.prototype;
+    const gpuProto = (
+      globalThis as unknown as { GPUQueue?: { prototype?: Record<string, unknown> } }
+    ).GPUQueue?.prototype;
     if (!gpuProto) return null;
     if (typeof gpuProto.drawElementImageToTexture === 'function') return 'chrome-155-draw';
     if (typeof gpuProto.copyElementImageToTexture === 'function') return 'chrome-150-copy';
@@ -95,7 +96,9 @@ function detectWebGpuMethod(): 'chrome-155-draw' | 'chrome-150-copy' | null {
 function detect2dDrawElement(): boolean {
   try {
     const ctxProto = (
-      globalThis as { CanvasRenderingContext2D?: { prototype?: Record<string, unknown> } }
+      globalThis as unknown as {
+        CanvasRenderingContext2D?: { prototype?: Record<string, unknown> };
+      }
     ).CanvasRenderingContext2D?.prototype;
     return typeof ctxProto?.drawElementImage === 'function';
   } catch {

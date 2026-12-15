@@ -8,9 +8,9 @@ import type { WorldScreenTransferFrame } from '@arcward/ui';
 import type { TrackedHudPanel } from './panel-tracker.ts';
 import type { GlassHudPortPayload } from './render-bridge.ts';
 
-export const GLASS_HUD_MIRROR_ATTR = 'data-aw-glass-hud-mirror';
+const GLASS_HUD_MIRROR_ATTR = 'data-aw-glass-hud-mirror';
 
-export interface Experimental2dHudContext extends CanvasRenderingContext2D {
+interface Experimental2dHudContext extends CanvasRenderingContext2D {
   drawElementImage?: (
     element: Element,
     dx: number,
