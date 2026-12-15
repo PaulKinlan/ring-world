@@ -244,7 +244,7 @@ describe('growTree (worldgen-tree-shapes)', () => {
     const handlers = discoverJobHandlers();
     expect(handlers.has('genTreeMesh')).toBe(true);
 
-    const { spec } = ringSpecFromName('tree-job-test', presets.great);
+    const { spec } = ringSpecFromName('amber-hollow', presets.great);
     const ctx = ringContext(spec);
     const handler = handlers.get('genTreeMesh') as unknown as WorldgenJobHandler<
       Extract<GenJob, { kind: 'genTreeMesh' }>,
@@ -262,8 +262,7 @@ describe('growTree (worldgen-tree-shapes)', () => {
     if (out instanceof Promise) throw new Error('expected synchronous genTreeMesh handler');
     expect(out.result.kind).toBe('treeMesh');
     const direct = growTree(tree.species, tree.index, ctx.spec.seed, 2);
-    expect(out.result.data.positions).toEqual(direct.positions);
-    expect(out.result.data.indices).toEqual(direct.indices);
+    expect(fingerprintTreeMesh(out.result.data)).toBe(fingerprintTreeMesh(direct));
     expect(out.transfer).toEqual([
       out.result.data.positions.buffer,
       out.result.data.normals.buffer,
