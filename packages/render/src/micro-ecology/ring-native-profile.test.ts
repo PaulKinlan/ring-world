@@ -11,6 +11,7 @@ import {
 import { KelpForestPass } from '../kelp-forest/pass.ts';
 import { MeadowButterfliesPass } from '../meadow-butterflies/pass.ts';
 import { MeadowFirefliesPass } from '../meadow-fireflies/pass.ts';
+import { MicroLifePass } from '../micro-life/pass.ts';
 import { ReefShoalsPass } from '../reef-shoals/pass.ts';
 import { RiverDragonfliesPass } from '../river-dragonflies/pass.ts';
 import { SkyFlocksPass } from '../sky-flocks/pass.ts';
@@ -207,7 +208,7 @@ describe('deriveRingMicroEcologyProfile (#5676)', () => {
     expect(state.alpha).toBeCloseTo(0.8, 6);
   });
 
-  it('wires all 8 micro-ecology passes cleanly to MicroEcologySerenityDirector (#5672 + #5676)', () => {
+  it('wires all 9 managed micro-ecology passes cleanly to MicroEcologySerenityDirector (#5672 + #5676 + #6553)', () => {
     const passes: Array<RenderPass & MicroEcologyPassControl> = [
       new KelpForestPass(),
       new ReefShoalsPass(),
@@ -217,6 +218,7 @@ describe('deriveRingMicroEcologyProfile (#5676)', () => {
       new CanyonSwiftsPass(),
       new SkyFlocksPass(),
       new ThermalEaglesPass(),
+      new MicroLifePass(),
     ];
     expect(passes.map((p) => p.name)).toEqual([...MANAGED_MICRO_ECOLOGY_IDS]);
     for (const p of passes) {

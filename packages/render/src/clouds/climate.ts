@@ -17,6 +17,7 @@ import {
 } from '@arcward/light';
 import { DEFAULT_TERRAIN_MATERIALS } from '../terrain/materials.ts';
 import { syntheticHeightAt, syntheticMaterial } from '../terrain/synthetic.ts';
+import { GREAT_RING_PENUMBRA_T, GREAT_RING_UMBRA_T } from './climate-presets.ts';
 import {
   type CloudLayer,
   clamp01,
@@ -37,7 +38,7 @@ export type CloudClimateMode =
 
 type CloudClimateRegime = Exclude<CloudClimateMode, 'off' | 'auto'> | 'balanced';
 
-type CloudsCameraPreset = 'default' | 'valley' | 'ridge' | 'crossing';
+type CloudsCameraPreset = 'default' | 'valley' | 'ridge' | 'crossing' | 'umbra';
 
 export interface CloudClimateInput {
   readonly ring: RingSpec;
@@ -93,6 +94,7 @@ const VALID_CAMERA_PRESETS: ReadonlySet<string> = new Set<CloudsCameraPreset>([
   'valley',
   'ridge',
   'crossing',
+  'umbra',
 ]);
 
 const lightScratch = createLightSample();
@@ -355,7 +357,11 @@ export function resolveCloudsCameraOverrides(preset: CloudsCameraPreset): {
     return { yaw: -0.22, pitch: 0.21, altM: 460, timeFrac: 0.48 };
   }
   if (preset === 'crossing') {
-    return { yaw: 0.08, pitch: 0.24, altM: 210, timeFrac: 0.72 };
+    // Half-lit shadow-plate edge on the `great` preset (dusk-like light on other rings).
+    return { yaw: 0.08, pitch: 0.24, altM: 210, timeFrac: GREAT_RING_PENUMBRA_T };
+  }
+  if (preset === 'umbra') {
+    return { yaw: 0.08, pitch: 0.24, altM: 210, timeFrac: GREAT_RING_UMBRA_T };
   }
   return { yaw: 0.209, pitch: 0.192, altM: 160, timeFrac: 0.5 };
 }

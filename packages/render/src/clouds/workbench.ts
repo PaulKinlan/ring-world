@@ -34,9 +34,9 @@ import {
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FakeView } from '../frame/testing.ts';
-import { skyLightFill } from '../sky/light-compat.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { cylinderSourcesLightFill } from '../sky/light-compat.ts';
 import { createSkyPass, flag as skyFlag } from '../sky/pass.ts';
-import { SKY_PRESETS, type SkyPresetId, skyPresetById } from '../sky/presets.ts';
 import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -50,6 +50,11 @@ import {
   resolveCloudsCameraOverrides,
   scratchCloudClimateState,
 } from './climate.ts';
+import {
+  CLOUDS_WORKBENCH_PRESETS,
+  type CloudsWorkbenchPresetId,
+  cloudsWorkbenchPresetById,
+} from './climate-presets.ts';
 import { STAND_IN_LAYER } from './model.ts';
 import { flag as cloudsFlag, createCloudsPass } from './pass.ts';
 import { CloudShadowResources, cloudShadowAtWgsl } from './shadowmap.ts';
@@ -58,7 +63,7 @@ import { DEFAULT_WIND_MPS, wrapPeriod } from './wgsl-common.ts';
 const DEG = Math.PI / 180;
 
 export interface CloudsSceneOptions {
-  preset?: SkyPresetId;
+  preset?: CloudsWorkbenchPresetId;
   quality?: Quality;
   timeFrac?: number;
   heightM?: number;
@@ -336,11 +341,11 @@ export function startCloudsWorkbench(): void {
 
   const wbQuery = parseCloudsWorkbenchQuery(q);
   const camPreset = resolveCloudsCameraOverrides(wbQuery.cameraPreset);
-  const initialPreset = (q.get('preset') as SkyPresetId) || 'tuned';
+  const initialPreset = cloudsWorkbenchPresetById(q.get('preset'));
   let quality: Quality = q.get('quality') === 'low' ? 'low' : 'high';
   const state = {
-    presetId: skyPresetById(initialPreset).id,
-    spec: structuredClone(skyPresetById(initialPreset).spec),
+    presetId: initialPreset.id,
+    spec: structuredClone(initialPreset.spec),
     timeFrac: Number(q.get('t') ?? camPreset.timeFrac),
     heightM: Number(q.get('alt') ?? camPreset.altM),
     yaw: Number(q.get('yaw') ?? camPreset.yaw),
@@ -476,6 +481,8 @@ export function startCloudsWorkbench(): void {
       ...(useHifiAtmos ? [hifiAtmosFlag] : [skyFlag, atmosFlag]),
       terrainFlag,
       cloudsFlag,
+      // Only acts on closed cylinders with their own sources (the island-three preset).
+      CYLINDER_LIGHT_SOURCES_FLAG,
       'wb-shadow',
       'wb-trees',
     ]),
@@ -494,7 +501,7 @@ export function startCloudsWorkbench(): void {
       state.ready = true;
     },
   });
-  renderer.uniforms.lightFill = skyLightFill;
+  renderer.uniforms.lightFill = cylinderSourcesLightFill;
   renderer.setRing(state.spec);
 
   const scratch = createSelectScratch(512);
@@ -614,7 +621,7 @@ export function startCloudsWorkbench(): void {
         ? ''
         : ` · climate ${state.climate}:${climateState.regime} @ ${formatWrappedPositionLabel(state.sM, state.spec.circumferenceM)}`;
     hudEl.innerHTML =
-      `<strong>${skyPresetById(state.presetId).label}</strong> · ` +
+      `<strong>${cloudsWorkbenchPresetById(state.presetId).label}</strong> · ` +
       `Clouds: <strong>${state.enabled ? 'ON' : 'OFF'}</strong> · ` +
       `cov ${cloudsPass.layer.coverage.toFixed(2)} · ` +
       `${Math.round(cloudsPass.layer.baseM)}–${Math.round(cloudsPass.layer.topM)} m${climateBadge}`;
@@ -623,7 +630,7 @@ export function startCloudsWorkbench(): void {
     }
   };
 
-  for (const p of SKY_PRESETS) {
+  for (const p of CLOUDS_WORKBENCH_PRESETS) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.dataset.id = p.id;
@@ -803,8 +810,9 @@ export function startCloudsWorkbench(): void {
     setScene(opts: CloudsSceneOptions) {
       let ringChanged = false;
       if (opts.preset && opts.preset !== state.presetId) {
-        state.presetId = opts.preset;
-        state.spec = structuredClone(skyPresetById(opts.preset).spec);
+        const next = cloudsWorkbenchPresetById(opts.preset);
+        state.presetId = next.id;
+        state.spec = structuredClone(next.spec);
         ringChanged = true;
       }
       if (opts.quality && opts.quality !== quality) {
