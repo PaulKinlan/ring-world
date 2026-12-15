@@ -311,7 +311,7 @@ export function applyVerifiedWriteAck(
   const verifiedKind = verifiedAuthor ? ack.authorKind : null;
   const confirmed: SharedEditOverlayEntry = {
     ...entry,
-    ...(verifiedAuthor ? { authorId: verifiedAuthor } : {}),
+    ...(verifiedAuthor ? { authorId: verifiedAuthor, verifiedAuthorId: verifiedAuthor } : {}),
     ...(verifiedKind ? { authorKind: verifiedKind } : {}),
     state: 'confirmed',
     seq: ack.seq,

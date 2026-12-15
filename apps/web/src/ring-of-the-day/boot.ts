@@ -33,6 +33,7 @@ export interface RingOfTheDayController {
   readonly element: HTMLElement;
   /** Redraws from the clock and the page's address (the timer calls this too). */
   refresh(): void;
+  setCollapsed(nextCollapsed: boolean): void;
   openCalendar(): CalendarHandle | undefined;
   stop(): void;
 }
@@ -354,12 +355,27 @@ export function attachRingOfTheDay(
   }
 
   refresh();
+  const setCollapsed = (nextCollapsed: boolean): void => {
+    if (stopped) return;
+    collapsed = Boolean(nextCollapsed);
+    refresh();
+  };
+  const onOpenTool = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    setCollapsed(false);
+    const detail = (ev as CustomEvent<{ readonly openCalendar?: boolean } | undefined>).detail;
+    if (detail?.openCalendar === true) showCalendar();
+    else past.focus?.();
+  };
+  doc.addEventListener?.('arcward:open-ring-of-the-day', onOpenTool);
   const tickMs = options.tickMs ?? DEFAULT_TICK_MS;
   const timer = tickMs > 0 ? win.setInterval(refresh, tickMs) : undefined;
 
   return {
     element: card,
     refresh,
+    setCollapsed,
     openCalendar: showCalendar,
     stop() {
       if (stopped) return;
@@ -367,6 +383,7 @@ export function attachRingOfTheDay(
       if (timer !== undefined) win.clearInterval(timer);
       observer?.disconnect();
       observer = undefined;
+      doc.removeEventListener?.('arcward:open-ring-of-the-day', onOpenTool);
       win.removeEventListener('hashchange', onHash);
       win.removeEventListener(POSTCARD_CAPTURED_EVENT, onPostcardCaptured);
       offAtlas?.();

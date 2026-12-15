@@ -30,11 +30,14 @@ export interface AttachSeedCarryingOptions {
   readonly nowMs?: () => number;
   /** Test seam: the ring context for a spec (default: the page's shared one). */
   readonly contextFor?: (spec: RingSpec) => RingContext;
+  /** Opens the panel disclosure immediately on attach (e.g. when launched from Tools). */
+  readonly startOpen?: boolean;
 }
 
 export interface SeedCarryingController {
   /** Runs the once-a-second update now. */
   refresh(): void;
+  setOpen(open?: boolean): void;
   stop(): void;
 }
 
@@ -190,6 +193,17 @@ export function attachSeedCarrying(
 
   useRing(app.spec);
   refresh();
+  const setOpen = (open = true): void => {
+    if (stopped) return;
+    panel.setOpen(open);
+  };
+  if (opts.startOpen) setOpen(true);
+  const onOpenTool = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    setOpen(true);
+  };
+  doc.addEventListener?.('arcward:open-seed-carrying', onOpenTool);
   const timer = setInterval(refresh, TICK_MS);
   const offRing = app.onRingChange?.((next) => {
     useRing(next.spec);
@@ -198,10 +212,12 @@ export function attachSeedCarrying(
 
   return {
     refresh,
+    setOpen,
     stop() {
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      doc.removeEventListener?.('arcward:open-seed-carrying', onOpenTool);
       // Take the groves out of the world again when seed carrying is switched off.
       if (sentRing) {
         app.render?.send({

@@ -260,13 +260,10 @@ export function dispatchWorkerSidekickState(
   }
 }
 
-export interface WorkerSidekickCaptureRenderer {
-  captureOneShot(opts: { scale?: 1 | 2; maxDim?: number }): Promise<{
-    width: number;
-    height: number;
-    rgba: Uint8Array<ArrayBuffer>;
-  }>;
-}
+export type WorkerSidekickCaptureRenderer = Pick<
+  import('./renderer.ts').Renderer,
+  'captureOneShot'
+>;
 
 export interface WorkerSidekickCaptureOptions {
   readonly getRenderer: () => WorkerSidekickCaptureRenderer | null;
@@ -319,7 +316,7 @@ export function createWorkerSidekickCaptureDispatch(opts: WorkerSidekickCaptureO
         get preset() {
           return opts.getPreset();
         },
-        captureOneShot: (capOpts) => r.captureOneShot(capOpts),
+        ...mod.createGuardedCapture(r),
       });
     }
     return activeHandler;

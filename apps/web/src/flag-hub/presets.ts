@@ -222,7 +222,7 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
       'Grazing-horizon sunset and sunrise refractive atmospheric emerald-cyan dispersion flash.',
   },
   {
-    id: 'subsun-glint',
+    id: 'subsun-glitter',
     label: 'Aviator Subsun Glint',
     milestone: 'm3-living-ring',
     description:

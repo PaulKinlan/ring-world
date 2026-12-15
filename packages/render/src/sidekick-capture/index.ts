@@ -11,6 +11,8 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 
+export { createGuardedCapture } from './visibility.ts';
+
 export const SIDEKICK_CAPTURE_MIN_DIM = 256;
 export const SIDEKICK_CAPTURE_MAX_DIM = 512;
 const DEFAULT_WEBP_QUALITY = 0.82;

@@ -200,6 +200,7 @@ export function packBuildingBatchInto(
   scratch: BuildingPackScratch,
   drawDistanceM = BUILDING_DRAW_DISTANCE_M,
   ring?: BuildingHabitatRing | null,
+  onlyLocal = false,
 ): number {
   const counts = scratch.partCounts;
   const offsets = scratch.partOffsets;
@@ -238,7 +239,8 @@ export function packBuildingBatchInto(
   if (limit <= 0) return 0;
 
   const filterOptionB = resolveOptionBPairs(ring) > 0;
-  if (!filterOptionB) {
+  // The WASM packer has no ownership lane.
+  if (!filterOptionB && !onlyLocal) {
     const wasmVisible = packBuildingBatchWithWasm(
       batch,
       camPos.ts0,
@@ -261,6 +263,7 @@ export function packBuildingBatchInto(
 
   const previewArr = batch.preview;
   for (let i = 0; i < limit && visible < maxCap; i++) {
+    if (onlyLocal && batch.ownedByLocal?.[i] !== 1) continue;
     tmpPos.ts0 = batch.ts0 ? (batch.ts0[i] ?? 0) : 0;
     tmpPos.s = batch.s[i] ?? 0;
     tmpPos.u = batch.u[i] ?? 0;
@@ -383,6 +386,7 @@ export function buildBuildingBatchFromItems(
   items: readonly BuildingRenderItem[],
 ): BuildingRenderBatch {
   const n = items.length;
+  const ownedByLocal = new Uint8Array(n);
   const ts0 = new Float64Array(n);
   const s = new Float64Array(n);
   const u = new Float64Array(n);
@@ -400,6 +404,7 @@ export function buildBuildingBatchFromItems(
 
   for (let i = 0; i < n; i++) {
     const it = items[i] as BuildingRenderItem;
+    if (it.ownedByLocal === true) ownedByLocal[i] = 1;
     const kId = BUILDING_PART_ID[it.kind] ?? 1;
     const def = DEFAULT_PART_TINTS[kId] ?? FALLBACK_TINT;
     ts0[i] = it.ts0 ?? 0;
@@ -424,6 +429,7 @@ export function buildBuildingBatchFromItems(
   return {
     ringKey,
     count: n,
+    ownedByLocal,
     ts0,
     s,
     u,

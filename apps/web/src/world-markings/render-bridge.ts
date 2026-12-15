@@ -8,12 +8,31 @@ import { obs } from '@arcward/obs';
 import type {
   MarkingPigmentId,
   MarkingStampId,
+  WorldMarkingRenderItem as RenderItem,
   RenderWorkerHooks,
-  WorldMarkingRenderItem,
 } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
+import type { VisibleWorldMarking } from '@arcward/sim';
 
-export type { WorldMarkingRenderItem };
+export type WorldMarkingRenderItem = RenderItem & { readonly ownedByLocal?: boolean };
+
+export function toRenderItem(
+  v: VisibleWorldMarking,
+  ownedByLocal: boolean,
+): WorldMarkingRenderItem {
+  return {
+    ...(ownedByLocal ? { ownedByLocal: true } : {}),
+    id: v.record.id,
+    pos: v.record.pos,
+    normal: v.record.normal,
+    tangent: v.record.tangent,
+    radiusM: v.record.radiusM,
+    stampId: v.record.stampId,
+    pigment: v.record.pigment,
+    weathering: v.weathering,
+    sheltered: v.record.sheltered,
+  };
+}
 
 export const MAX_WORLD_MARKING_RENDER_ITEMS = 64;
 
@@ -136,6 +155,9 @@ export function sanitizeWorldMarkingRenderItems(
     const sheltered = typeof rawSheltered === 'boolean' ? rawSheltered : false;
 
     out.push({
+      ...(Object.hasOwn(rec, 'ownedByLocal') && rec.ownedByLocal === true
+        ? { ownedByLocal: true }
+        : {}),
       id,
       pos,
       normal,

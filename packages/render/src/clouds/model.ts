@@ -558,6 +558,11 @@ export function fitCloudLayerToRadius(
   out.topM = topM;
 }
 
+/** Clamps cloud coverage safely to `[0, 1]` (#6495). */
+export function clampCloudCoverage(coverage: number): number {
+  return clamp01(coverage);
+}
+
 /**
  * Star light reaching the eye from one sample, per unit of star radiance: the two-lobe
  * phase and Beer's law, summed over the multiple-scattering octaves. `opticalDepthToStar`

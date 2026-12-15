@@ -344,6 +344,8 @@ export class SharedEditsClient {
       if (msg.type === 'se:status' && msg.id === this.#netClientId) {
         this.#syncOverlayFromWorker(msg.activeOps);
         syncAuthorOwnershipFromWorker(this.#ownership, msg.status.authorId);
+        this.#ownership.serverAuthorReconciled =
+          msg.status.authorVerified === true && this.#ownership.authorId === msg.status.authorId;
         this.#rolledBackCount = msg.status.rolledBackCount;
         this.#lastNotice = msg.status.lastNotice;
         this.#emitStatus();
@@ -352,7 +354,12 @@ export class SharedEditsClient {
       if (msg.type === 'se:delta' && msg.id === this.#netClientId) {
         this.#syncOverlayFromWorker(msg.activeOps);
         if (msg.detail.reason === 'confirmed' && msg.detail.op) {
+          // A delta alone does not prove the worker verified the author.
+          const verified =
+            this.#ownership.serverAuthorReconciled &&
+            this.#ownership.authorId === msg.detail.op.authorId;
           syncAuthorOwnershipFromWorker(this.#ownership, msg.detail.op.authorId);
+          this.#ownership.serverAuthorReconciled = verified;
         }
         if (msg.detail.message !== undefined) this.#lastNotice = msg.detail.message;
         this.#emitDelta(msg.detail);
@@ -467,6 +474,7 @@ export class SharedEditsClient {
       sharedMode: this.#sharedMode,
       ringKey: this.#ringKey,
       authorId: this.#ownership.authorId,
+      authorVerified: this.#ownership.serverAuthorReconciled,
       activeChunk: this.#activeChunk,
       hideAgents: this.#hideAgents,
       pendingCount: this.#optimistic.size,
@@ -907,10 +915,11 @@ export class SharedEditsClient {
       return { applied: 0, nextSeq: cursor, retryAfterMs: 0 };
     }
 
+    const trusted = this.#hasCustomFetch || isTrustedSameOrigin(this.#origin);
     if (
       applySyncViewerAuthor(
         dataObj,
-        this.#hasCustomFetch || isTrustedSameOrigin(this.#origin),
+        trusted,
         this.#ownership,
         this.#pendingQueue,
         this.#optimistic,
@@ -954,6 +963,9 @@ export class SharedEditsClient {
       if (!validated.ok) continue;
       const entry: SharedEditOverlayEntry = {
         ...validated.value,
+        ...(trusted && rawAuthorId === validated.value.authorId
+          ? { verifiedAuthorId: validated.value.authorId }
+          : {}),
         state: 'confirmed',
         seq,
         createdAt:

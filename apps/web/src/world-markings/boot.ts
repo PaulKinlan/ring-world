@@ -13,7 +13,6 @@ import {
   RingMarkingLog,
   sampleMarkingSurface,
   TICK_HZ,
-  type VisibleWorldMarking,
   validateMarkingPlacement,
 } from '@arcward/sim';
 import {
@@ -35,7 +34,7 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   createWorldMarkingsSender,
-  type WorldMarkingRenderItem,
+  toRenderItem,
   type WorldMarkingsSender,
 } from './render-bridge.ts';
 import {
@@ -195,20 +194,6 @@ const REJECT_MESSAGES: Readonly<Record<MarkingRejectReason, string>> = {
   cooldown: 'Pigment settling — wait a second before stamping again.',
 };
 
-function toRenderItem(v: VisibleWorldMarking): WorldMarkingRenderItem {
-  return {
-    id: v.record.id,
-    pos: v.record.pos,
-    normal: v.record.normal,
-    tangent: v.record.tangent,
-    radiusM: v.record.radiusM,
-    stampId: v.record.stampId,
-    pigment: v.record.pigment,
-    weathering: v.weathering,
-    sheltered: v.record.sheltered,
-  };
-}
-
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos !== null &&
@@ -267,6 +252,8 @@ export function attachWorldMarkings(
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
   let log: RingMarkingLog | null = activeSpec ? new RingMarkingLog(activeRingKey) : null;
+  // Imported records have no verified session author, even when labelled 'local'.
+  const localStamps = new WeakSet<object>();
   let cachedCtxSpec: RingSpec | undefined;
   let cachedCtx: RingContext | null = null;
   let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
@@ -496,7 +483,10 @@ export function attachWorldMarkings(
         lastSimTimeS,
       )
       .filter((v) => !isMarkingsOnOptionBGlassBay(activeSpec, v.record.pos));
-    renderSender.send(activeRingKey, nearby.map(toRenderItem));
+    renderSender.send(
+      activeRingKey,
+      nearby.map((v) => toRenderItem(v, localStamps.has(v.record))),
+    );
   };
 
   const dispatchPanelEvent = (detail: WorldMarkingsPanelDetail): void => {
@@ -630,7 +620,7 @@ export function attachWorldMarkings(
         const merged = new RingMarkingLog(activeRingKey);
         if (merged.importSnapshot(snap, spec.circumferenceM, spec.widthM * 0.5)) {
           for (const m of log.valuesUnsafe()) {
-            merged.applyStamp(
+            const { marking } = merged.applyStamp(
               m.pos,
               m.normal,
               m.tangent,
@@ -642,6 +632,7 @@ export function attachWorldMarkings(
               spec.circumferenceM,
               m.author,
             );
+            if (localStamps.has(m)) localStamps.add(marking);
           }
           log = merged;
           store.save(log.exportSnapshot());
@@ -863,6 +854,7 @@ export function attachWorldMarkings(
         activeSpec.circumferenceM,
         MARKING_AUTHOR_LOCAL,
       );
+      localStamps.add(marking);
       ringDirty = true;
       if (Number.isFinite(tick)) {
         lastPlaceTick = tick;

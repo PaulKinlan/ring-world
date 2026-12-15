@@ -5,5 +5,5 @@
 - Source: tools/models/generate/obsidian-steppe-monastery.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: obsidian-steppe-monastery.7dc49693.glb
+- File: obsidian-steppe-monastery.0cafe583.glb
 - Command: pnpm models import tools/models/generate/obsidian-steppe-monastery.ts --id ruin/obsidian-steppe-monastery --kind ruin --licence Arcward procedural --export buildObsidianSteppeMonasteryModel
