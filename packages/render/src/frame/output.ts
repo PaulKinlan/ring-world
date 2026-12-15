@@ -45,6 +45,8 @@ export class CanvasOutput implements Output {
   #extendedRefused = false;
   /** Frames after init/range-switch/resize where transient invalid swapchain handles are guarded. */
   #resizeGuardFrames = 0;
+  /** Consecutive swapchain recoveries without a clean guarded frame; bounded to prevent suppression. */
+  #consecutiveRecoveries = 0;
 
   constructor(
     canvas: OffscreenCanvas | HTMLCanvasElement,
@@ -226,11 +228,20 @@ export class CanvasOutput implements Output {
     return true;
   }
 
-  /** Re-synchronizes the swapchain after a guarded validation error. */
-  recoverFromSwapchainError(): void {
-    if (this.#destroyed) return;
+  /**
+   * Re-synchronizes the swapchain after a guarded validation error while consecutive recoveries
+   * remain within `MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES`. Returns false once exhausted.
+   */
+  recoverFromSwapchainError(): boolean {
+    if (this.#destroyed) return false;
+    if (this.#consecutiveRecoveries >= MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES) {
+      this.#resizeGuardFrames = 0;
+      return false;
+    }
+    this.#consecutiveRecoveries++;
     this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 2);
     this.#applyConfiguredRange();
+    return true;
   }
 
   beginFrameGuard(device: GPUDevice): boolean {
@@ -252,9 +263,12 @@ export class CanvasOutput implements Output {
       void device
         .popErrorScope()
         .then((err) => {
-          if (!err || this.#destroyed || isDeviceLost()) return;
-          if (SWAPCHAIN_VALIDATION_RE.test(err.message)) {
-            this.recoverFromSwapchainError();
+          if (this.#destroyed || isDeviceLost()) return;
+          if (!err) {
+            this.#consecutiveRecoveries = 0;
+            return;
+          }
+          if (SWAPCHAIN_VALIDATION_RE.test(err.message) && this.recoverFromSwapchainError()) {
             try {
               obs.count('render.swapchain.recover', 1);
             } catch {
@@ -293,6 +307,7 @@ export class CanvasOutput implements Output {
       changed = true;
     }
     if (changed) {
+      this.#consecutiveRecoveries = 0;
       this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 3);
       this.#applyConfiguredRange();
     } else {
@@ -305,6 +320,7 @@ export class CanvasOutput implements Output {
     this.#destroyed = true;
     this.#configured = false;
     this.#resizeGuardFrames = 0;
+    this.#consecutiveRecoveries = 0;
     try {
       this.#context.unconfigure();
     } catch {
@@ -312,6 +328,8 @@ export class CanvasOutput implements Output {
     }
   }
 }
+
+const MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES = 2;
 
 const SWAPCHAIN_VALIDATION_RE =
   /invalid texture|createview|post\.tonemap|invalid commandbuffer|swap\s*chain|canvas/i;

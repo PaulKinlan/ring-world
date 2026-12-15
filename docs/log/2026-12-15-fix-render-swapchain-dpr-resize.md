@@ -25,13 +25,14 @@ Live production telemetry on build `611a73b3e91f` (08:08 UTC, mobile `img-tec` s
   - Arm `#resizeGuardFrames` (`2` on configure / range switch, `3` on dimension-changing `resize()` or stale swapchain texture) and clear on `destroy()`.
   - Proactively call `#applyConfiguredRange()` when `CanvasOutput.resize()` actually changes canvas width or height.
   - Reject mismatched swapchain texture dimensions (`tw !== w || th !== h`) in `CanvasOutput.acquireCurrent()`, resync via `#applyConfiguredRange()`, and skip that frame cleanly.
-  - Add `beginFrameGuard(device)` / `endFrameGuard(device, guarded, isDeviceLost)` on `Output` / `CanvasOutput` to wrap frame encode+submit in a `validation` error scope strictly during post-resize/reconfigure transition frames (`0` per-frame allocation/scope overhead once settled), calling `recoverFromSwapchainError()` and counting `render.swapchain.recover` on swapchain/texture validation errors while forwarding unrelated validation errors to `obs.error`.
+  - Add `beginFrameGuard(device)` / `endFrameGuard(device, guarded, isDeviceLost)` on `Output` / `CanvasOutput` to wrap frame encode+submit in a `validation` error scope strictly during post-resize/reconfigure transition frames (`0` per-frame allocation/scope overhead once settled).
+  - Bound consecutive swapchain error recoveries via `#consecutiveRecoveries` (`MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES = 2`), resetting to `0` on a clean guarded frame (`popErrorScope() === null`) or dimension-changing `resize()`. Once exhausted (or for any non-swapchain error), stop re-arming and route the error through `obs.error` (`kind: 'gpu.validation'`) so persistent/non-swapchain bugs are never suppressed.
 - `packages/render/src/frame/renderer.ts`:
   - Wrap encode + `queue.submit` in `out.beginFrameGuard?.(device)` / `out.endFrameGuard?.(...)` (`1866` LOC <= `1867` allowlist cap).
-- `packages/render/src/hdr/output.test.ts` & `packages/render/src/frame/renderer.test.ts`:
-  - Add deterministic regression tests reproducing the `1297x582 -> 798x358` DPR resize step, stale-dimension rejection, `[Invalid Texture]` error-scope recovery (`0` uncaptured errors), and zero-overhead return once settled.
+- `packages/render/src/hdr/output.test.ts` (`16` tests) & `packages/render/src/frame/renderer.test.ts` (`27` tests):
+  - Deterministic regression coverage for `1297x582 -> 798x358` DPR resize stale-dimension skipping, `[Invalid Texture]` recovery (`0` uncaptured errors), zero-overhead steady state, non-swapchain error routing to `obs.error` without reconfiguring, and bounded recovery exhaustion.
 
 ## Checks
 
-- Stage 1 (`env -u CI pnpm check --strict --browser=none`): pending run on latest commit.
+- Stage 1 (`--browser=none`, `0` Chromium): pending on updated commit.
 - Stage 2 (browser WebGPU + `17/17` `tool-bench`): queued for `[chromium-slot]`.

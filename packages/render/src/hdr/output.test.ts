@@ -1,6 +1,7 @@
 // render-hdr-output (#4892): the canvas is configured exactly as before for `standard`,
 // as a float Display P3 extended canvas for `extended`, and falls back when the browser
 // does not keep the tone mapping mode. docs/design/42-hdr-sky.md.
+import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { describe, expect, it } from 'vitest';
 import { CanvasOutput, TextureOutput } from '../frame/output.ts';
 import { EXTENDED_CANVAS_FORMAT } from './canvas-config.ts';
@@ -433,5 +434,118 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
     out.endFrameGuard(scopedDevice, true, () => false);
     await Promise.resolve();
     expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+  });
+
+  it('routes non-swapchain errors to obs.error without reconfiguring and bounds consecutive swapchain recoveries (#6516)', async () => {
+    const records: Array<{ k: string; msg?: string }> = [];
+    stopObs();
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: { records?: Array<{ k: string; msg?: string }> }) {
+          if (batch.records) records.push(...batch.records);
+        },
+      } as unknown as MessagePort,
+      now: () => 0,
+    });
+
+    try {
+      let w = 1297;
+      let h = 582;
+      let configured: Config | null = null;
+      let configureCalls = 0;
+      const scopeErrors: Array<GPUError | null> = [];
+      const context = {
+        configure(c: Config) {
+          configureCalls++;
+          configured = c;
+        },
+        unconfigure() {
+          configured = null;
+        },
+        getConfiguration: () => configured,
+        getCurrentTexture: () => ({ width: w, height: h }),
+      };
+      const canvas = {
+        get width() {
+          return w;
+        },
+        set width(v: number) {
+          w = v;
+        },
+        get height() {
+          return h;
+        },
+        set height(v: number) {
+          h = v;
+        },
+        getContext: () => context,
+      } as unknown as OffscreenCanvas;
+      const scopedDevice = {
+        label: 'scoped-fake',
+        pushErrorScope() {
+          scopeErrors.push(null);
+        },
+        async popErrorScope() {
+          return scopeErrors.pop() ?? null;
+        },
+      } as unknown as GPUDevice;
+
+      const out = new CanvasOutput(canvas, scopedDevice, 'bgra8unorm', false);
+      const runGuardedFrame = async (errorMessage: string | null): Promise<boolean> => {
+        const guarded = out.beginFrameGuard(scopedDevice);
+        if (!guarded) return false;
+        if (errorMessage) {
+          scopeErrors[scopeErrors.length - 1] = { message: errorMessage } as GPUError;
+        }
+        out.endFrameGuard(scopedDevice, guarded, () => false);
+        await Promise.resolve();
+        return true;
+      };
+
+      // Non-swapchain validation error must surface through obs.error without reconfiguring.
+      const beforeNonSwap = configureCalls;
+      expect(
+        await runGuardedFrame('Shader validation failed: binding 0 size mismatch in terrain pass'),
+      ).toBe(true);
+      expect(configureCalls).toBe(beforeNonSwap);
+      flushObs();
+      expect(
+        records.some(
+          (r) => r.k === 'error' && r.msg?.includes('binding 0 size mismatch in terrain pass'),
+        ),
+      ).toBe(true);
+
+      // Repeated Invalid Texture stops recovering after MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES (2),
+      // clears the guard window, and reports the persistent error via obs.error.
+      const beforeCapTest = configureCalls;
+      const invalidMsg =
+        '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).';
+      expect(await runGuardedFrame(invalidMsg)).toBe(true);
+      expect(await runGuardedFrame(invalidMsg)).toBe(true);
+      expect(configureCalls).toBe(beforeCapTest + 2);
+
+      // 3rd consecutive failure exhausts the cap: no reconfigure, routes to obs.error, and stops re-arming.
+      expect(await runGuardedFrame(invalidMsg)).toBe(true);
+      expect(configureCalls).toBe(beforeCapTest + 2);
+      expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+      flushObs();
+      expect(
+        records.filter((r) => r.k === 'error' && r.msg?.includes('[Invalid Texture]')),
+      ).toHaveLength(1);
+
+      // Dimension-changing resize resets the recovery budget and re-arms the guard cleanly.
+      out.resize(798, 358);
+      expect(await runGuardedFrame(invalidMsg)).toBe(true);
+      expect(configureCalls).toBe(beforeCapTest + 4);
+      // Clean guarded frame resets consecutive recoveries back to 0.
+      expect(await runGuardedFrame(null)).toBe(true);
+      expect(await runGuardedFrame(invalidMsg)).toBe(true);
+      expect(await runGuardedFrame(invalidMsg)).toBe(true);
+      expect(configureCalls).toBe(beforeCapTest + 6);
+    } finally {
+      stopObs();
+    }
   });
 });
