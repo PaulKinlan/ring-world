@@ -304,7 +304,6 @@
   "packages/render/src/waterfalls/pass.ts": 1421,
   "packages/render/src/weather-terminator/workbench.ts": 934,
   "packages/render/src/wind-ribbons/pass.ts": 617,
-  "packages/render/src/wingtip-trails/pass.ts": 654,
   "packages/render/src/worker.ts": 759,
   "packages/render/src/world-markings/atlas.ts": 733,
   "packages/render/src/world-markings/pass.ts": 1105,

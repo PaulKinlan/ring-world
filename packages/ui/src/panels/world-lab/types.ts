@@ -528,7 +528,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'bioluminescent-fjords-v1',
-    pairingFlags: ['sea-phosphor', 'shore-glow', 'valley-mist'],
+    pairingFlags: ['sea-phosphor', 'valley-mist'],
   },
   {
     id: 'glaciated-fjords',
