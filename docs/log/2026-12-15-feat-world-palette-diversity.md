@@ -35,5 +35,7 @@
 
 ## Verification
 
-- Stage 1 (`0` Chromium): pending full `pnpm check --strict --browser=none` run below.
-- Stage 2 (with `[chromium-slot]`): pending full `pnpm check --strict` + `@arcward/tool-bench test:browser` (`17/17` metal-3 visual refs).
+- **Stage 1 (`0` Chromium, `origin/main@02d55de5c`):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> **`pnpm check passed on 4331ab594 in 54 s`** (`24/24` repo checks `7.2 s`, `26/26` affected typecheck/lint/Node tests/build `46.4 s` incl. `@arcward/ringspec` `6/6` / `44/44` + live Cloudflare `workerd`, `@arcward/render` lint `1353` clean / `test:node` + new `biosphere-palette.test.ts` `4/4` + `hero-landmarks/pass.test.ts` `9/9` CPU pack `0.0823 ms`, `@arcward/worldgen` `179/179` / `1008/1008`, `@arcward/web` `471/471` / `2845/2845` + `vite build`, `bundle-budget: passed`).
+- **Follow-up filed:** Unassigned `#6612` (`found,bug,size-S`) for `apps/web/src/skeleton/spa-ring-nav.ts:155` omitting `terrainVersion: 2` when forwarding SPA "New world" hops into `buildRing`.
+- **Stage 2 (with `[chromium-slot]`):** pending full `pnpm check --strict` + `@arcward/tool-bench test:browser` (`17/17` metal-3 visual refs).
