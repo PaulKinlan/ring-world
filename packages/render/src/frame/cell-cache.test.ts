@@ -1,7 +1,6 @@
 import { emptyViewState, type FrameContext, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { createAirglowLimbPass } from '../airglow-limb/pass.ts';
 import {
   createAlpineSpindriftScratch,
   packAlpineSpindriftInto,
@@ -26,7 +25,6 @@ import { createDiamondDustScratch, packDiamondDustInto } from '../diamond-dust/p
 import { createDuneSaltationScratch, packDuneSaltationInto } from '../dune-saltation/placement.ts';
 import { createEndcapVeilPass } from '../endcap-veil/pass.ts';
 import { createGalacticBandPass } from '../galactic-band/pass.ts';
-import { createGegenscheinPass } from '../gegenschein/pass.ts';
 import { createGlacierCalvingPass } from '../glacier-calving/pass.ts';
 import { GlacierCalvingCellCache, packGlacierCalvingInto } from '../glacier-calving/placement.ts';
 import { createGreenFlashPass } from '../green-flash/pass.ts';
@@ -58,7 +56,6 @@ import {
   packSummitAlpenglowInto,
 } from '../summit-alpenglow/placement.ts';
 import { SunGlitterPass } from '../sun-glitter/pass.ts';
-import { createSunPillarsPass } from '../sun-pillars/pass.ts';
 import { createTwilightArchPass } from '../twilight-arch/pass.ts';
 import { createUpperSpritesPass } from '../upper-sprites/pass.ts';
 import { createValleyMistPass } from '../valley-mist/pass.ts';
@@ -1503,7 +1500,7 @@ describe('BoundedCellCache', () => {
     }
   });
 
-  it('Wave 4 (#5009): all 20 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
+  it('Wave 4 (#5009): all 17 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
     const greatArchBase = ringSpecFromName('audit-great-arch', {
       ...presets.great,
       oceanFraction: 0.35,
@@ -1640,18 +1637,7 @@ describe('BoundedCellCache', () => {
       create: () => LazyPassLike;
       activate: (pass: LazyPassLike, gpu: ReturnType<typeof makeDeferredGpu>) => FrameContext;
     }> = [
-      // Batch 1: Night / Deep-Sky / Eclipse (6)
-      {
-        name: 'airglow-limb',
-        create: () => createAirglowLimbPass(),
-        activate: (p, gpu) => {
-          (p as ReturnType<typeof createAirglowLimbPass>).setDebugOverride({
-            sunElevRad: -0.25,
-            strength: 1,
-          });
-          return gpu.makeCtx(greatArch);
-        },
-      },
+      // Batch 1: Night / Deep-Sky / Eclipse (3)
       {
         name: 'arch-earthshine',
         create: () => createArchEarthshinePass(),
@@ -1670,20 +1656,6 @@ describe('BoundedCellCache', () => {
         activate: (p, gpu) => {
           (p as ReturnType<typeof createGalacticBandPass>).setDebugOverride({ visibility: 1 });
           return gpu.makeCtx(greatArch);
-        },
-      },
-      {
-        name: 'gegenschein',
-        create: () => createGegenscheinPass(),
-        activate: (p, gpu) => {
-          (p as ReturnType<typeof createGegenscheinPass>).setDebugOverride({
-            sunElevRad: -0.35,
-            sunVisible: 0,
-            skyLight: 0.02,
-            antiSunDir: [Math.cos(0.4) * 0.95, Math.sin(0.4) * 0.95, 0.312],
-            strength: 1,
-          });
-          return gpu.makeCtx(greatArch, { pitch: 0.25, yaw: 0.4 });
         },
       },
       {
@@ -1757,7 +1729,7 @@ describe('BoundedCellCache', () => {
           return gpu.makeCtx(greatArch);
         },
       },
-      // Batch 3: Weather / Storm / Rare Optical (4)
+      // Batch 3: Weather / Storm / Rare Optical (3)
       {
         name: 'halo-sundogs',
         create: () => createHaloSundogsPass(),
@@ -1780,18 +1752,6 @@ describe('BoundedCellCache', () => {
             strength: 1,
           });
           return gpu.makeCtx(greatArch, { pitch: 0.2, yaw: 0.4 });
-        },
-      },
-      {
-        name: 'sun-pillars',
-        create: () => createSunPillarsPass(),
-        activate: (p, gpu) => {
-          (p as ReturnType<typeof createSunPillarsPass>).setDebugOverride({
-            sunElevRad: 0.04,
-            sunAzimuthRad: 0.4,
-            aglM: 120,
-          });
-          return gpu.makeCtx(greatArch, { pitch: 0.05, yaw: 0.4 });
         },
       },
       {
@@ -1860,7 +1820,7 @@ describe('BoundedCellCache', () => {
       },
     ];
 
-    expect(wave4Passes).toHaveLength(20);
+    expect(wave4Passes).toHaveLength(17);
 
     for (const entry of wave4Passes) {
       // 1. Dormant daytime great-arch spawn: 0 boot shaders/pipelines/buffers on init() AND dormant encode().

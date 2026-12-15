@@ -43,7 +43,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 57 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 54 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -205,7 +205,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'solar-corona',
       'subsun-glitter',
       'green-flash',
-      'sun-pillars',
       'twilight-arch',
       'cloud-glories',
       'sky-rainbow',
@@ -220,12 +219,9 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'aurora-night-sky',
     label: 'Aurora & Night Sky',
-    summary:
-      'Galactic band, gegenschein, zodiacal glow, airglow, arch earthshine & dusk bioluminescence.',
+    summary: 'Galactic band, arch earthshine, noctilucent clouds & dusk bioluminescence.',
     spectacles: [
       'galactic-band',
-      'gegenschein',
-      'airglow-limb',
       'arch-earthshine',
       'noctilucent-clouds',
       'twilight-arch',
@@ -455,13 +451,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'sky-optics',
       },
       {
-        flag: 'airglow-limb',
-        label: 'Nocturnal Airglow Limb',
-        summary: 'Emerald-gold atmospheric airglow band hugging nightside horizons.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
         flag: 'lenticular-caps',
         label: 'Orographic Lenticular Caps',
         summary: 'Layered wave-cloud lens caps hovering above alpine peaks & ridges.',
@@ -518,23 +507,9 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'sky-optics',
       },
       {
-        flag: 'sun-pillars',
-        label: 'Solar Light Pillars',
-        summary: 'Vertical amber-gold ice-crystal light columns rising above low suns.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
         flag: 'twilight-arch',
         label: 'Belt of Venus Twilight Arch',
         summary: 'Rose-indigo antitwilight arch & Earth-shadow band at dusk and dawn.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'gegenschein',
-        label: 'Nocturnal Gegenschein Counterglow',
-        summary: 'Faint oval deep-sky antisolar interplanetary dust counterglow at midnight.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },

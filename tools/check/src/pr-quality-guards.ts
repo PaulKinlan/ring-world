@@ -21,9 +21,7 @@ export const LEGACY_CLOUD_OFFSET_COLLISIONS: Readonly<Record<number, readonly st
   18: ['signal-cairns', 'transit-ride'],
   20: ['craft', 'weather'],
   38: ['chord-arc', 'sky-trails'],
-  42: ['airglow-limb', 'space-tethers'],
   48: ['diamond-dust', 'warp-streaks'],
-  53: ['cloud-lightning', 'sun-pillars'],
 };
 
 function buildRenderPassAllowlist(
@@ -41,7 +39,7 @@ function buildRenderPassAllowlist(
 export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
   buildRenderPassAllowlist(
     [
-      'airglow-limb alpine-spindrift ambient arch-earthshine arch-optics arch-sunbeams',
+      'alpine-spindrift ambient arch-earthshine arch-optics arch-sunbeams',
       'atmosphere avatars axial-beams banner-clouds blossom-drift building caldera-glow canopy-mist canyon-swifts',
       'caves-lighting chord-arc cirrus-wisps cliff-spray cloud-lightning cloud-virga clouds',
       'coastal-surf craft-boost-gates craft-ghost craft-slipstream craft-sonic-cone craft cylinder-cityglow debug',
@@ -54,7 +52,7 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
       'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares signal-cairns',
       'sky-delighters sky-flocks sky-living-artefact sky-rainbow sky-riders sky-trails sky snow-squalls',
       'solar-corona space-tethers starship-docks starwell-beams summit-alpenglow sun-glitter',
-      'sun-pillars sun-shafts survey-lens system-space terrain thermal-eagles thermal-plumes',
+      'sun-shafts survey-lens system-space terrain thermal-eagles thermal-plumes',
       'transit-ride trees twilight-arch underground-caves valley-mist volcanic-embers',
       'warp-streaks water-caustics water waterfalls weather-terminator weather wind-ribbons',
       'world-markings',

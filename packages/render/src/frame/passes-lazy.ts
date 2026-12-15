@@ -148,7 +148,6 @@ export class LazyEcology {
  * Kept in strict 1:1 parity with on-disk `pass.ts` exports by `passes-lazy.test.ts`.
  */
 export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
-  'airglow-limb': { flag: 'airglow-limb' },
   'alpine-spindrift': { flag: 'alpine-spindrift' },
   ambient: { flag: 'render-ambient' },
   'arch-earthshine': { flag: 'arch-earthshine' },
@@ -196,7 +195,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'endcap-veil': { flag: 'endcap-veil' },
   fauna: { flag: 'fauna' },
   'galactic-band': { flag: 'galactic-band' },
-  gegenschein: { flag: 'gegenschein' },
   'geothermal-plumes': { flag: 'geothermal-plumes' },
   'glacier-calving': { flag: 'glacier-calving' },
   'glass-hud': { flag: 'glass-hud' },
@@ -268,7 +266,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'subsun-glitter': { flag: 'subsun-glitter' },
   'summit-alpenglow': { flag: 'summit-alpenglow' },
   'sun-glitter': { flag: 'sun-glitter' },
-  'sun-pillars': { flag: 'sun-pillars' },
   'sun-shafts': { flag: 'sun-shafts' },
   surfaces: { flag: 'surfaces' },
   'survival-cues': { flag: 'survival' },
