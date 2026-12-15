@@ -234,9 +234,14 @@ function runResolutionGovernor(
         }
         // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
         const max = ceiling();
-        if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
         const targetMin = minScaleFloor();
-        if (targetMin !== activeGovernor.minScale) activeGovernor.setMinScale(targetMin);
+        if (max < activeGovernor.maxScale) {
+          if (targetMin !== activeGovernor.minScale) activeGovernor.setMinScale(targetMin);
+          if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
+        } else {
+          if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
+          if (targetMin !== activeGovernor.minScale) activeGovernor.setMinScale(targetMin);
+        }
         const probeNow = safeEnvNow();
         if (rafId === undefined && Number.isFinite(probeNow)) {
           if (probeNow < lastProbeStartedAt) {

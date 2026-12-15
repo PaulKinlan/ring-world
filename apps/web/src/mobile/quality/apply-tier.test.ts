@@ -287,4 +287,30 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     off?.();
     state?.dispose();
   });
+
+  it('shrinks cleanly below 0.8 when device DPR ceiling drops (e.g. 50% browser zoom)', () => {
+    const nowRef = { now: 0 };
+    let currentDpr = 3;
+    const { doc } = makeDoc();
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, {
+      ...makeFakeEnv(doc, nowRef),
+      dpr: () => currentDpr,
+    });
+    const { app, sinks } = makeFakeApp(['render-hifi']);
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+
+    sink.write([histRecord(0, 16.7)], {} as never);
+    currentDpr = 0.5;
+    nowRef.now = 5000;
+    sink.write([histRecord(nowRef.now, 16.7)], {} as never);
+    expect(boot.dpr).toBe(0.5);
+
+    off?.();
+    state?.dispose();
+  });
 });

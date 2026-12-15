@@ -23,4 +23,4 @@ Refs #5374, Closes #6424.
   - Added unit tests covering `maxProbeHoldMs === 60_000`, `setMinScale` lifting, `0.8` vs `0.5` `no-render-hifi` floor enforcement, `120 -> 60 Hz` periodic and `visibilitychange` rAF re-probe recovery, obs de-duplication, and probe cancellation on `hidden` and teardown.
 
 ## Verification
-- Stage 1 off-GPU checks (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`, `0` Chromium): recorded on PR #6424 head.
+- Stage 1 off-GPU checks (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`, `0` Chromium): recorded on PR #6426 head.
