@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readAddress } from './app.ts';
-import { basePrefix, isSharedRoutePath, stripBase, withBase } from './base-path.ts';
+import {
+  basePrefix,
+  hasDayHashMarker,
+  isDayRoutePath,
+  isSharedRoutePath,
+  stripBase,
+  withBase,
+} from './base-path.ts';
 import { buildNavigationUrl } from './flags/ui-onboarding-and-privacy.ts';
 import { formatPostcardUrl } from './postcard/compose.ts';
 
@@ -66,5 +73,19 @@ describe('base path at the address producers', () => {
     expect(isSharedRoutePath('/ring-world/w/amber-hollow', '')).toBe(false);
     expect(isSharedRoutePath('/r/amber-hollow', '')).toBe(false);
     expect(isSharedRoutePath('/w-foo', '')).toBe(false);
+  });
+
+  it('classifies /day/ routes and #day=YYYY-MM-DD hash markers cleanly (#6504)', () => {
+    expect(isDayRoutePath('/day/today', '')).toBe(true);
+    expect(isDayRoutePath('/day/2026-12-15', '')).toBe(true);
+    expect(isDayRoutePath('/day', '')).toBe(true);
+    expect(isDayRoutePath('/ring-world/day/today', '/ring-world')).toBe(true);
+    expect(isDayRoutePath('/day-other', '')).toBe(false);
+    expect(isDayRoutePath('/r/amber-hollow', '')).toBe(false);
+
+    expect(hasDayHashMarker('#day=2026-12-15')).toBe(true);
+    expect(hasDayHashMarker('#foo=1&day=2026-12-15&bar=2')).toBe(true);
+    expect(hasDayHashMarker('#day=not-a-date')).toBe(false);
+    expect(hasDayHashMarker('')).toBe(false);
   });
 });

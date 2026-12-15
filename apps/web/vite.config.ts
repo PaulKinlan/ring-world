@@ -20,7 +20,9 @@ import {
 } from './dev/rolldown-chunks.ts';
 import { sculptModelsMiddleware } from './dev/sculpt-models-middleware.ts';
 import { sculptNanoBananaMiddleware } from './dev/sculpt-nano-banana-middleware.ts';
+import { sharedWorkers } from './dev/shared-workers.ts';
 import { surfaces } from './dev/surfaces.ts';
+import { wgslStrip } from './dev/wgsl-strip.ts';
 import { workbenches } from './dev/workbenches.ts';
 
 const repo = resolve(import.meta.dirname, '../..');
@@ -159,17 +161,21 @@ function serviceWorker(buildIdValue: string): Plugin {
 export default defineConfig(({ command }) => {
   const currentBuildId = buildId(command);
   const publicPagesPlugins: Plugin[] = [changelogPlugin(repo), benchmarksDataPlugin(repo)];
+  const define = {
+    'import.meta.env.ARCWARD_BUILD': JSON.stringify(currentBuildId),
+    // `off` in static copy builds (`apps/web/dev/build-pages.ts`): there is no collector to send to.
+    'import.meta.env.ARCWARD_TELEMETRY': JSON.stringify(process.env.ARCWARD_TELEMETRY ?? 'on'),
+    'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
+    'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
+  };
   return {
-    define: {
-      'import.meta.env.ARCWARD_BUILD': JSON.stringify(currentBuildId),
-      // `off` in static copy builds (`apps/web/dev/build-pages.ts`): there is no collector to send to.
-      'import.meta.env.ARCWARD_TELEMETRY': JSON.stringify(process.env.ARCWARD_TELEMETRY ?? 'on'),
-      'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
-      'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
-    },
+    define,
     // Workers are ES modules in development and in the build.
     worker: {
       format: 'es',
+      // Worker bundles have their own plugin pipeline; the render worker's passes embed most
+      // of the WGSL, so strip it there too (#6534).
+      plugins: () => (command === 'build' ? [wgslStrip()] : []),
       rolldownOptions: {
         output: {
           // Shared worker chunks can import each other. Preserve module order so
@@ -221,6 +227,8 @@ export default defineConfig(({ command }) => {
             workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
           ]
         : [
+            sharedWorkers(import.meta.dirname, define),
+            wgslStrip(),
             surfaces(repo),
             models(repo),
             flagManifest(repo),

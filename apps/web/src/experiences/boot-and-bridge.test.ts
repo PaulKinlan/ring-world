@@ -14,7 +14,14 @@ import {
   type HorizonCuesPassTaker,
   sanitizeHorizonCueSites,
 } from './render-bridge.ts';
-import { WORLD_EXPERIENCE_EVENT, type WorldExperienceDiscoveryDetail } from './types.ts';
+import {
+  RING_SPECIMEN_EVENT,
+  type RingSpecimenDiscoveryDetail,
+  SPECIMENS_STORAGE_KEY,
+  WORLD_EXPERIENCE_EVENT,
+  type WorldExperienceDiscoveryDetail,
+} from './types.ts';
+import { createExperienceWhisper, EXPERIENCE_WHISPER_HOST_CLASS } from './whisper.ts';
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 15));
@@ -150,10 +157,13 @@ describe('experiences render bridge & lazy boot (#5375)', () => {
     const viewListeners = new Set<(msg: { pos: RingPos }) => void>();
     const ringListeners = new Set<(next: AppRingUpdate) => void>();
     const events: WorldExperienceDiscoveryDetail[] = [];
+    const specimenEvents: RingSpecimenDiscoveryDetail[] = [];
     const target = {
       dispatchEvent(ev: Event) {
         if (ev.type === WORLD_EXPERIENCE_EVENT) {
           events.push((ev as CustomEvent<WorldExperienceDiscoveryDetail>).detail);
+        } else if (ev.type === RING_SPECIMEN_EVENT) {
+          specimenEvents.push((ev as CustomEvent<RingSpecimenDiscoveryDetail>).detail);
         }
         return true;
       },
@@ -228,11 +238,97 @@ describe('experiences render bridge & lazy boot (#5375)', () => {
     expect(events.length).toBe(1);
     expect(events[0]?.siteId).toBe(firstSite.id);
     expect(absS(sitePos)).toBeGreaterThanOrEqual(0);
+    // Discovering an experience site also persists & emits a ring-unique specimen sighting.
+    expect(specimenEvents.length).toBe(1);
+    expect(storeMap.has(SPECIMENS_STORAGE_KEY)).toBe(true);
 
     // Clean stop clears sink sites and detaches sim/ring listeners.
     ctrl.stop();
     expect(sink.sites).toEqual([]);
     expect(viewListeners.size).toBe(0);
     expect(ringListeners.size).toBe(0);
+  });
+
+  it('renders Clean-View-safe discovery whisper and dispatches lazy Field Guide open event (#6475)', () => {
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    const created: Array<{
+      className: string;
+      textContent: string;
+      hidden: boolean;
+      attrs: Record<string, string>;
+      listeners: Record<string, Array<() => void>>;
+      children: unknown[];
+    }> = [];
+    const makeEl = (tag: string) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        hidden: false,
+        type: '',
+        attrs: {} as Record<string, string>,
+        listeners: {} as Record<string, Array<() => void>>,
+        children: [] as unknown[],
+        setAttribute(k: string, v: string) {
+          node.attrs[k] = v;
+        },
+        addEventListener(type: string, fn: () => void) {
+          const list = node.listeners[type] ?? [];
+          list.push(fn);
+          node.listeners[type] = list;
+        },
+        append(...items: unknown[]) {
+          node.children.push(...items);
+        },
+        appendChild(item: unknown) {
+          node.children.push(item);
+          return item;
+        },
+        remove() {
+          node.hidden = true;
+        },
+      };
+      created.push(node);
+      return node;
+    };
+    const fakeDoc = {
+      documentElement: { classList: { contains: () => false }, appendChild: () => {} },
+      body: { classList: { contains: () => false }, appendChild: (x: unknown) => x },
+      head: { appendChild: (x: unknown) => x },
+      querySelector: () => null,
+      createElement: (tag: string) => makeEl(tag),
+      dispatchEvent(ev: CustomEvent<unknown>) {
+        dispatched.push({ type: ev.type, detail: ev.detail });
+        return ev.type !== 'arcward:open-tool';
+      },
+    } as unknown as Document;
+
+    const whisper = createExperienceWhisper(fakeDoc, { fadeMs: 0 });
+    whisper.show({ siteId: 'site-1', label: 'Resonant Monolith Sanctuary' });
+    const aside = created.find((n) => n.className === EXPERIENCE_WHISPER_HOST_CLASS);
+    const label = created.find((n) => n.className === `${EXPERIENCE_WHISPER_HOST_CLASS}-text`);
+    const openBtn = created.find((n) => n.className === `${EXPERIENCE_WHISPER_HOST_CLASS}-btn`);
+    expect(aside?.hidden).toBe(false);
+    expect(aside?.attrs.role).toBe('status');
+    expect(label?.textContent).toBe('Discovered Resonant Monolith Sanctuary');
+
+    openBtn?.listeners.click?.[0]?.();
+    expect(aside?.hidden).toBe(true);
+    expect(dispatched).toEqual([
+      { type: 'arcward:open-tool', detail: { id: 'field-guide', flag: 'field-guide' } },
+    ]);
+
+    // Stays hidden when Clean View (.aw-clean) is active.
+    const cleanDoc = {
+      ...fakeDoc,
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    const cleanWhisper = createExperienceWhisper(cleanDoc, { fadeMs: 0 });
+    const beforeCount = created.length;
+    cleanWhisper.show({ siteId: 'site-2', label: 'Hidden' });
+    expect(created.length).toBe(beforeCount);
+
+    whisper.remove();
+    cleanWhisper.remove();
   });
 });

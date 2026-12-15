@@ -1,6 +1,7 @@
 // render-hdr-output (#4892): the canvas is configured exactly as before for `standard`,
 // as a float Display P3 extended canvas for `extended`, and falls back when the browser
 // does not keep the tone mapping mode. docs/design/42-hdr-sky.md.
+import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { describe, expect, it } from 'vitest';
 import { CanvasOutput, TextureOutput } from '../frame/output.ts';
 import { EXTENDED_CANVAS_FORMAT } from './canvas-config.ts';
@@ -310,4 +311,236 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
     expect(w).toBe(1280);
     expect(h).toBe(720);
   });
+
+  it('reconfigures and rejects stale-extent swapchain textures across DPR resize (#6516)', () => {
+    let w = 1297;
+    let h = 582;
+    let configured: Config | null = null;
+    let configureCalls = 0;
+    let tex: { width: number; height: number } = { width: 1297, height: 582 };
+    const context = {
+      configure(c: Config) {
+        configureCalls++;
+        configured = c;
+      },
+      unconfigure() {
+        configured = null;
+      },
+      getConfiguration: () => configured,
+      getCurrentTexture: () => tex,
+    };
+    const canvas = {
+      get width() {
+        return w;
+      },
+      set width(v: number) {
+        w = v;
+      },
+      get height() {
+        return h;
+      },
+      set height(v: number) {
+        h = v;
+      },
+      getContext: () => context,
+    } as unknown as OffscreenCanvas;
+
+    const out = new CanvasOutput(canvas, device, 'bgra8unorm', false);
+    expect(configureCalls).toBe(1);
+
+    // Step DPR down (e.g. quality.scale 1.5 -> 0.8): canvas shrinks 1297x582 -> 798x358.
+    out.resize(798, 358);
+    expect(w).toBe(798);
+    expect(h).toBe(358);
+    expect(configureCalls).toBe(2);
+
+    // Driver still hands back previous 1297x582 texture for one frame -> skip and resync.
+    expect(out.acquireCurrent()).toBeNull();
+    expect(configureCalls).toBe(3);
+
+    // Next frame acquires a matching 798x358 swapchain texture.
+    tex = { width: 798, height: 358 };
+    expect(out.acquireCurrent()).toBe(tex);
+  });
+
+  it('guards post-resize frames, recovers on Invalid Texture, and drops overhead once settled (#6516)', async () => {
+    const s = scopedCanvas(1297, 582);
+    const out = new CanvasOutput(s.canvas, s.device, 'bgra8unorm', false);
+    // The 2 post-configure frames after boot are guarded, then the guard costs nothing.
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(false);
+    expect(s.depth).toBe(0);
+
+    // DPR resize arms the 3-frame transition guard; an Invalid Texture in it reconfigures once.
+    s.resize(out, 798, 358);
+    const beforeRecover = s.configureCalls;
+    expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+    expect(s.configureCalls).toBe(beforeRecover + 1);
+
+    // After the recovery frames pass cleanly, the guard returns to zero overhead.
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(false);
+    expect(s.depth).toBe(0);
+  });
+
+  it('closes a guard left open by a frame that never submitted, and on destroy (#6516)', async () => {
+    const s = scopedCanvas(1297, 582);
+    const out = new CanvasOutput(s.canvas, s.device, 'bgra8unorm', false);
+    // A frame acquires (guard pushed) then bails out before submit: no endFrameGuard call.
+    expect(out.acquireCurrent()).not.toBeNull();
+    expect(s.depth).toBe(1);
+    // The next acquire pops the stale scope before pushing its own: the stack never grows.
+    expect(out.acquireCurrent()).not.toBeNull();
+    expect(s.depth).toBe(1);
+    out.destroy();
+    expect(s.depth).toBe(0);
+    expect(s.pushes).toBe(s.pops);
+  });
+
+  it('routes non-swapchain errors to obs.error without reconfiguring and bounds consecutive swapchain recoveries (#6516)', async () => {
+    const records: Array<{ k: string; msg?: string }> = [];
+    stopObs();
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: { records?: Array<{ k: string; msg?: string }> }) {
+          if (batch.records) records.push(...batch.records);
+        },
+      } as unknown as MessagePort,
+    });
+
+    try {
+      const s = scopedCanvas(1297, 582);
+      const out = new CanvasOutput(s.canvas, s.device, 'bgra8unorm', false);
+
+      // Non-swapchain validation error must surface through obs.error without reconfiguring.
+      const beforeNonSwap = s.configureCalls;
+      expect(
+        await s.frame(out, 'Shader validation failed: binding 0 size mismatch in terrain pass'),
+      ).toBe(true);
+      expect(s.configureCalls).toBe(beforeNonSwap);
+      flushObs();
+      expect(
+        records.some(
+          (r) => r.k === 'error' && r.msg?.includes('binding 0 size mismatch in terrain pass'),
+        ),
+      ).toBe(true);
+
+      // Repeated Invalid Texture recovers at most MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES (2) times.
+      const beforeCap = s.configureCalls;
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(beforeCap + 2);
+
+      // The 3rd consecutive failure exhausts the cap: no reconfigure, obs.error, guard disarmed.
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(beforeCap + 2);
+      expect(await s.frame(out, null)).toBe(false);
+      flushObs();
+      expect(
+        records.filter((r) => r.k === 'error' && r.msg?.includes('[Invalid Texture]')),
+      ).toHaveLength(1);
+
+      // A dimension-changing resize resets the recovery budget and re-arms the guard.
+      s.resize(out, 798, 358);
+      const afterResize = s.configureCalls;
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(afterResize + 1);
+      // A clean guarded frame resets consecutive recoveries back to 0.
+      expect(await s.frame(out, null)).toBe(true);
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(afterResize + 3);
+      expect(s.depth).toBe(0);
+    } finally {
+      stopObs();
+    }
+  });
 });
+
+const INVALID_TEXTURE =
+  '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).';
+
+/** A resizable fake canvas whose device keeps a real error-scope stack (#6516). */
+function scopedCanvas(width: number, height: number) {
+  let w = width;
+  let h = height;
+  let configured: Config | null = null;
+  let configureCalls = 0;
+  let pushes = 0;
+  let pops = 0;
+  const scopes: Array<GPUError | null> = [];
+  const context = {
+    configure(c: Config) {
+      configureCalls++;
+      configured = c;
+    },
+    unconfigure() {
+      configured = null;
+    },
+    getConfiguration: () => configured,
+    getCurrentTexture: () => ({ width: w, height: h }),
+  };
+  const canvas = {
+    get width() {
+      return w;
+    },
+    set width(v: number) {
+      w = v;
+    },
+    get height() {
+      return h;
+    },
+    set height(v: number) {
+      h = v;
+    },
+    getContext: () => context,
+  } as unknown as OffscreenCanvas;
+  const device = {
+    label: 'scoped-fake',
+    pushErrorScope() {
+      pushes++;
+      scopes.push(null);
+    },
+    async popErrorScope() {
+      pops++;
+      return scopes.pop() ?? null;
+    },
+  } as unknown as GPUDevice;
+  return {
+    canvas,
+    device,
+    get configureCalls() {
+      return configureCalls;
+    },
+    get depth() {
+      return scopes.length;
+    },
+    get pushes() {
+      return pushes;
+    },
+    get pops() {
+      return pops;
+    },
+    resize(out: CanvasOutput, nextW: number, nextH: number) {
+      out.resize(nextW, nextH);
+    },
+    /**
+     * One frame: acquire, optionally raise a validation error while encoding, submit (close the
+     * guard) and let the pop settle. Returns whether the frame ran inside a guard.
+     */
+    async frame(out: CanvasOutput, error: string | null): Promise<boolean> {
+      const before = pushes;
+      if (!out.acquireCurrent()) throw new Error('expected a drawable texture');
+      const guarded = pushes > before;
+      if (error && guarded) scopes[scopes.length - 1] = { message: error } as GPUError;
+      out.endFrameGuard();
+      await Promise.resolve();
+      await Promise.resolve();
+      return guarded;
+    },
+  };
+}

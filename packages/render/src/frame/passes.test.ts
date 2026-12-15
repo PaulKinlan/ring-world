@@ -125,21 +125,59 @@ describe('pass discovery', () => {
     expect(optOutIds.has('habitat-lights')).toBe(true);
   });
 
-  it('aliases legacy consolidated pass flags (?flags=cloud-glory, ?flags=noctilucent) while honoring opt-outs (#6468)', () => {
+  it('aliases legacy consolidated pass flags while honoring opt-outs (#6468, #6486, #6535)', () => {
     const all = discoverPasses();
     const aliasedIds = new Set(
-      enabledPasses(all, new Set(['cloud-glory', 'noctilucent'])).map((e) => e.id),
+      enabledPasses(
+        all,
+        new Set([
+          'cloud-glory',
+          'noctilucent',
+          'ice-halo',
+          'eclipse-corona',
+          'subsun-glint',
+          'galactic-rift',
+          'valley-inversion',
+        ]),
+      ).map((e) => e.id),
     );
     expect(aliasedIds.has('cloud-glories')).toBe(true);
     expect(aliasedIds.has('noctilucent-clouds')).toBe(true);
+    expect(aliasedIds.has('halo-sundogs')).toBe(true);
+    expect(aliasedIds.has('solar-corona')).toBe(true);
+    expect(aliasedIds.has('subsun-glitter')).toBe(true);
+    expect(aliasedIds.has('galactic-band')).toBe(true);
+    expect(aliasedIds.has('valley-mist')).toBe(true);
+    expect(aliasedIds.has('galactic-rift')).toBe(false);
+    expect(aliasedIds.has('valley-inversion')).toBe(false);
 
     const optedOut = new Set(
       enabledPasses(
         all,
-        new Set(['cloud-glory', 'noctilucent', 'no-cloud-glories', '-noctilucent']),
+        new Set([
+          'cloud-glory',
+          'noctilucent',
+          'ice-halo',
+          'eclipse-corona',
+          'subsun-glint',
+          'galactic-rift',
+          'valley-inversion',
+          'no-cloud-glories',
+          '-noctilucent',
+          'no-halo-sundogs',
+          '-eclipse-corona',
+          'no-subsun-glitter',
+          '-galactic-rift',
+          'no-valley-mist',
+        ]),
       ).map((e) => e.id),
     );
     expect(optedOut.has('cloud-glories')).toBe(false);
     expect(optedOut.has('noctilucent-clouds')).toBe(false);
+    expect(optedOut.has('halo-sundogs')).toBe(false);
+    expect(optedOut.has('solar-corona')).toBe(false);
+    expect(optedOut.has('subsun-glitter')).toBe(false);
+    expect(optedOut.has('galactic-band')).toBe(false);
+    expect(optedOut.has('valley-mist')).toBe(false);
   });
 });

@@ -45,11 +45,17 @@ export const EXPERIENCE_HARMONIC_EVENT = 'arcward:experience-harmonic';
 /** LocalStorage key persisting discovered Signature World Experiences across sessions. */
 export const EXPERIENCES_STORAGE_KEY = 'arcward.experiences.v1';
 
+/** LocalStorage key persisting discovered ring-unique fauna/flora/province specimens across sessions. */
+export const SPECIMENS_STORAGE_KEY = 'arcward.specimens.v1';
+
 /** Strict byte cap guarding `localStorage` reads/writes against quota or storage DoS. */
 export const MAX_EXPERIENCES_STORAGE_BYTES = 16_384;
 
 /** Maximum persisted discovery records retained in `arcward.experiences.v1`. */
 export const MAX_EXPERIENCE_RECORDS = 128;
+
+/** Maximum persisted specimen records retained in `arcward.specimens.v1`. */
+export const MAX_SPECIMEN_RECORDS = 64;
 
 /** Proximity evaluation cadence (`2 Hz` => `500 ms` minimum step interval, `<= 0.05 ms` CPU). */
 export const EXPERIENCE_PROXIMITY_INTERVAL_MS = 500;
@@ -64,6 +70,19 @@ export interface PersistedExperienceRecord {
   readonly provinceStyleId: string;
   readonly discoveredAtMs: number;
   readonly sharePath: string;
+}
+
+export interface PersistedSpecimenRecord {
+  readonly category: RingSpecimenCategory;
+  readonly ringKey: RingKey;
+  readonly specimenId: string;
+  readonly name: string;
+  readonly archetype: string;
+  readonly traitsSummary: string;
+  readonly gravityG?: number;
+  readonly starClass?: string;
+  readonly sharePath?: string;
+  readonly discoveredAtMs: number;
 }
 
 export interface WorldExperienceDiscoveryDetail {

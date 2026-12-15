@@ -20,8 +20,6 @@
 import {
   CRAFT_FLAG,
   type CraftTelemetry,
-  DEFAULT_WORLD_GENERATOR,
-  floorMod,
   type GenBroadcast,
   type GenJob,
   type GenResult,
@@ -31,33 +29,14 @@ import {
   type RenderPass,
   type RingKey,
   type RingSpec,
-  TILE_BASE_M,
   type TileData,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type RenderWorkerHooks, renderGroves } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 import { JobPool } from '@arcward/transport';
-import {
-  addPackedNetworkToOverview,
-  applyInlandWater,
-  baseHeightAt,
-  createOverviewInlandWaterForSpec,
-  ensureGeneratorForSpec,
-  type GroveOverviewPatch,
-  generatorForSpec,
-  needsWorldGeneratorLoad,
-  type OverviewInlandWater,
-  overviewProvinceAt,
-  overviewProvinceCount,
-  overviewSize,
-  overviewStartColumn,
-  type RingContext,
-  ringContext,
-  splitOverviewRows,
-  unpackNetwork,
-  type WorldGenerator,
-} from '@arcward/worldgen';
+// Type-only: every worldgen runtime value comes from `worldgen-lazy.ts` (#6538).
+import type { GroveOverviewPatch, OverviewInlandWater, RingContext } from '@arcward/worldgen';
 import {
   CraftPrefetchController,
   type CraftPrefetchRequest,
@@ -67,13 +46,29 @@ import {
 import type { OverviewPlantsTinter } from '../overview-plants/tinter.ts';
 import {
   applyArchGrovePatches,
-  archGrovePatches,
   diffArchGrovePatches,
   indexArchGrovePatches,
 } from '../seed-carrying/arch-groves.ts';
 import { createLowQualitySceneryGate } from '../skeleton/scenery-defaults.ts';
 import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
 import { createRingBiosphereSync } from './ring-biosphere.ts';
+import {
+  createWorldgenHeightSampler,
+  type WorldgenHeightSampler,
+} from './worldgen-height-sampler.ts';
+import {
+  lazyRenderWorldgen,
+  type RenderWorldgen,
+  renderOverviewRows,
+  renderOverviewSize,
+  type WorldgenSource,
+} from './worldgen-lazy.ts';
+
+export {
+  createWorldgenHeightSampler,
+  type WorldgenHeightSampler,
+  type WorldgenHeightSamplerHandle,
+} from './worldgen-height-sampler.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
@@ -199,18 +194,6 @@ interface TerrainTileSourceProvider {
 interface GroundCoverTerrainSourceTaker {
   setTerrainSource(source: TerrainTileSourceLike | null): void;
 }
-/**
- * Polymorphic real-terrain height sampler matching both 3-arg `(ring, absS, uM)` and
- * 4-arg `(ring, ts0, sOffsetM, uM)` render-pass ground/height sampler contracts (follow-up to #3153).
- */
-export type WorldgenHeightSampler = {
-  (ring: RingSpec, absS: number, uM: number): number;
-  (ring: RingSpec, ts0: number, sOffsetM: number, uM: number): number;
-};
-export interface WorldgenHeightSamplerHandle {
-  readonly sample: WorldgenHeightSampler;
-  reset(): void;
-}
 interface GroundSamplerTaker {
   setGroundSampler(sampler: WorldgenHeightSampler): void;
 }
@@ -293,119 +276,8 @@ const providesResidentHeight = (p: RenderPass): boolean =>
   p.name === 'terrain' &&
   typeof (p as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function';
 
-/**
- * Lazily cached, allocation-free worldgen terrain height sampler for render passes.
- * Uses zero-carve `baseHeightAt` on `ring-v1` (avoiding synchronous D8 river-network stalls on
- * the render worker) and `generator.heightAt` on all pluggable non-default world generators.
- */
-export function createWorldgenHeightSampler(): WorldgenHeightSamplerHandle {
-  let cachedRing: RingSpec | null = null;
-  let cachedKey: RingKey | null = null;
-  let cachedGenId: string | null = null;
-  let cachedCtx: RingContext | null = null;
-  let cachedGen: WorldGenerator | null = null;
-
-  const sample: WorldgenHeightSampler = (
-    ring: RingSpec,
-    a: number,
-    b: number,
-    c?: number,
-  ): number => {
-    if (
-      !ring ||
-      !Number.isFinite(ring.circumferenceM) ||
-      ring.circumferenceM <= 0 ||
-      !Number.isFinite(ring.widthM) ||
-      ring.widthM <= 0
-    ) {
-      return Number.NaN;
-    }
-
-    let ctx: RingContext;
-    let gen: WorldGenerator;
-    const reqGenId = ring.generator ?? DEFAULT_WORLD_GENERATOR;
-    if (
-      ring === cachedRing &&
-      cachedGenId === reqGenId &&
-      cachedCtx !== null &&
-      cachedGen !== null
-    ) {
-      ctx = cachedCtx;
-      gen = cachedGen;
-    } else {
-      const rk = ringKey(ring);
-      if (
-        rk === cachedKey &&
-        cachedGenId === reqGenId &&
-        cachedCtx !== null &&
-        cachedGen !== null
-      ) {
-        cachedRing = ring;
-        ctx = cachedCtx;
-        gen = cachedGen;
-      } else {
-        ctx = ringContext(ring);
-        gen = generatorForSpec(ring);
-        cachedRing = ring;
-        cachedKey = rk;
-        cachedGenId = reqGenId;
-        cachedCtx = ctx;
-        cachedGen = gen;
-      }
-    }
-
-    let ts0: number;
-    let sOff: number;
-    let uM: number;
-    if (c === undefined) {
-      if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
-      const wrappedS = floorMod(a, ring.circumferenceM);
-      ts0 = Math.floor(wrappedS / TILE_BASE_M);
-      sOff = wrappedS - ts0 * TILE_BASE_M;
-      uM = b;
-    } else {
-      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) return Number.NaN;
-      ts0 = a;
-      sOff = b;
-      uM = c;
-    }
-
-    if (sOff < 0 || sOff >= TILE_BASE_M) {
-      const carry = Math.floor(sOff / TILE_BASE_M);
-      sOff -= carry * TILE_BASE_M;
-      if (sOff >= TILE_BASE_M) {
-        sOff = 0;
-        ts0 += carry + 1;
-      } else if (sOff < 0) {
-        sOff = 0;
-        ts0 += carry;
-      } else {
-        ts0 += carry;
-      }
-    }
-    const tilesAround0 = ctx.tilesAround0;
-    if (ts0 < 0 || ts0 >= tilesAround0) {
-      ts0 = floorMod(ts0, tilesAround0);
-    }
-
-    return gen.id === DEFAULT_WORLD_GENERATOR
-      ? baseHeightAt(ctx, ts0, sOff, uM)
-      : gen.heightAt(ctx, ts0, sOff, uM);
-  };
-
-  return {
-    sample,
-    reset() {
-      cachedRing = null;
-      cachedKey = null;
-      cachedGenId = null;
-      cachedCtx = null;
-      cachedGen = null;
-    },
-  };
-}
-
 function extractPackedWaterfallProvince(
+  unpackNetwork: RenderWorldgen['unpackNetwork'],
   buf: ArrayBuffer,
   fallbackProvinceId: number,
 ): CachedWaterfallProvince | null {
@@ -536,6 +408,8 @@ export interface WorldgenLinkOptions {
   getCraftTelemetry?: () => CraftTelemetry | null;
   /** Optional persistent OPFS overview/tile cache (`null` disables OPFS; defaults to auto-detect). */
   opfsCache?: OpfsWorldgenCache | null;
+  /** For tests: where worldgen comes from (default: the shared lazy import, #6538). */
+  worldgen?: WorldgenSource;
 }
 
 function defaultOpfsCache(): OpfsWorldgenCache | null {
@@ -583,13 +457,43 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let overviewGen = 0;
   let pending: number[] = [];
   const overviewCache = new Map<RingKey, CachedOverview>();
-  const ringBiosphere = createRingBiosphereSync();
+  // Worldgen arrives lazily (#6538): `withWorldgen` runs work now or once it lands (starting
+  // the load on first need, or a tick after the first pass list), each queued fn at most once.
+  const wgSource = opts.worldgen ?? lazyRenderWorldgen;
+  const wgWaiting = new Set<(wg: RenderWorldgen) => void>();
+  let wgLoading = false;
+  let wgKickScheduled = false;
+  const startWorldgenLoad = (): void => {
+    if (wgLoading || wgSource.now()) return;
+    wgLoading = true;
+    wgSource.load().then(
+      (wg) => {
+        wgLoading = false;
+        onWorldgenReady(wg);
+      },
+      (err: unknown) => {
+        wgLoading = false;
+        wgWaiting.clear();
+        obs.error(err, { kind: 'worldgen.lazy-load' });
+      },
+    );
+  };
+  const withWorldgen = (fn: (wg: RenderWorldgen) => void): void => {
+    const now = wgSource.now();
+    if (now) {
+      fn(now);
+      return;
+    }
+    wgWaiting.add(fn);
+    startWorldgenLoad();
+  };
+  const ringBiosphere = createRingBiosphereSync(wgSource);
   let overviewTakers: OverviewTaker[] = [];
   let wantsOverviewEarly = false;
   let passesObserved = false;
   let waterTakers: WaterTileTaker[] = [];
   let waterfallsTakers: WaterfallsFeatureTaker[] = [];
-  const heightSampler = createWorldgenHeightSampler();
+  const heightSampler = createWorldgenHeightSampler(wgSource);
   const waterCovered = new Map<string, number>();
   const waterResident = new Set<string>();
   let wetUploadSeq = 0;
@@ -743,7 +647,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
             return;
           }
           try {
-            const parsed = extractPackedWaterfallProvince(res.data, provinceId);
+            const wg = wgSource.now();
+            const parsed = wg
+              ? extractPackedWaterfallProvince(wg.unpackNetwork, res.data, provinceId)
+              : null;
             if (parsed) cacheWaterfallProvince(activeSpec, parsed);
           } catch (err) {
             obs.error(err, { kind: 'render.waterfalls.unpack' });
@@ -775,15 +682,20 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
 
   const syncWaterfallsFocus = (): void => {
     if (!pool || !spec || !key || waterfallsTakers.length === 0) return;
+    const wg = wgSource.now();
+    if (!wg) {
+      withWorldgen(syncWaterfallsFocus);
+      return;
+    }
     const focusS = resolveFocusS(spec);
-    const startCol = overviewStartColumn(spec, focusS);
+    const startCol = wg.overviewStartColumn(spec, focusS);
     if (startCol === waterfallsFocusCol) return;
     waterfallsFocusCol = startCol;
-    const total = overviewProvinceCount(spec);
+    const total = wg.overviewProvinceCount(spec);
     const windowCount = Math.min(total, WATERFALLS_PROVINCE_WINDOW);
     const nextQueue: number[] = [];
     for (let i = 0; i < windowCount; i++) {
-      const provinceId = overviewProvinceAt(spec, startCol, i);
+      const provinceId = wg.overviewProvinceAt(spec, startCol, i);
       const existing = waterfallsLoaded.get(provinceId);
       if (existing) {
         // Refresh LRU position so currently nearby provinces stay resident.
@@ -1016,12 +928,18 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       grovePatchesByBand.delete(band);
       return band;
     }
+    const wg = wgSource.now();
+    if (!wg) {
+      // Upload the plain band now; groves are patched in once worldgen lands (#6538).
+      withWorldgen(syncGroves);
+      return band;
+    }
     try {
       if (groveCtxKey !== key || !groveCtx) {
-        groveCtx = ringContext(spec);
+        groveCtx = wg.ringContext(spec);
         groveCtxKey = key;
       }
-      const patches = archGrovePatches(groveCtx, band, plantings, renderGroves.timeS(key));
+      const patches = wg.groveOverviewPatches(groveCtx, band, plantings, renderGroves.timeS(key));
       const indexed = indexArchGrovePatches(band.width, patches);
       if (indexed) grovePatchesByBand.set(band, indexed);
       else grovePatchesByBand.delete(band);
@@ -1031,15 +949,18 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       return band;
     }
   };
-  renderGroves.subscribe((change) => {
-    if (change.ringKey !== key || overviewTakers.length === 0 || !spec || bands.length === 0) {
-      return;
-    }
+  const syncGroves = (): void => {
+    if (!key || overviewTakers.length === 0 || !spec || bands.length === 0) return;
     const plantings = renderGroves.plantings(key);
     const timeS = renderGroves.timeS(key);
+    const wg = wgSource.now();
+    if (!wg) {
+      withWorldgen(syncGroves);
+      return;
+    }
     try {
       if (plantings.length > 0 && (groveCtxKey !== key || !groveCtx)) {
-        groveCtx = ringContext(spec);
+        groveCtx = wg.ringContext(spec);
         groveCtxKey = key;
       }
       const deltaPatches: OverviewTexelPatch[] = [];
@@ -1054,7 +975,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         const prev = grovePatchesByBand.get(shown);
         const nextPatches =
           plantings.length > 0 && groveCtx
-            ? archGrovePatches(groveCtx, shown, plantings, timeS)
+            ? wg.groveOverviewPatches(groveCtx, shown, plantings, timeS)
             : [];
         const { delta, nextMap } = diffArchGrovePatches(shown.width, prev, nextPatches);
         if (delta.length === 0) continue;
@@ -1080,6 +1001,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     } catch (e) {
       obs.error(e, { kind: 'worldgen.overview-groves' });
     }
+  };
+  renderGroves.subscribe((change) => {
+    if (change.ringKey === key) syncGroves();
   });
 
   const safeUploadOverview = (band: OverviewData): void => uploadRaw(archGroves(band));
@@ -1168,8 +1092,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     dirtyWindow[1] = inlandDirtyR1;
     inlandDirtyR0 = Number.POSITIVE_INFINITY;
     inlandDirtyR1 = -1;
+    const wg = wgSource.now();
+    if (!wg) return;
     for (const b of bands) {
-      if (applyInlandWater(inland, b, dirtyWindow)) {
+      if (wg.applyInlandWater(inland, b, dirtyWindow)) {
         if (upload) {
           uploadOverviewBand(b, dirtyWindow);
         } else {
@@ -1224,7 +1150,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
 
   const drainInland = (): void => {
     inlandDrainTimer = null;
-    if (!inland || !inlandSpec || !inlandKey) return;
+    const wg = wgSource.now();
+    if (!wg || !inland || !inlandSpec || !inlandKey) return;
     const t0 = performance.now();
     let processed = 0;
     while (inlandQueue.length > 0) {
@@ -1235,7 +1162,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       const buf = inlandQueue.shift() as ArrayBuffer;
       let touched: [number, number] | null = null;
       try {
-        touched = addPackedNetworkToOverview(inlandSpec, inland, buf);
+        touched = wg.addPackedNetworkToOverview(inlandSpec, inland, buf);
       } catch (e) {
         obs.error(e, { kind: 'worldgen.overview-inland-water' });
       }
@@ -1258,14 +1185,15 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   };
 
   const pumpInland = (): void => {
-    if (!pool || !inland || !inlandSpec || !inlandKey) return;
+    const wg = wgSource.now();
+    if (!wg || !pool || !inland || !inlandSpec || !inlandKey) return;
     const gen = inlandGen;
     const k = inlandKey;
     while (
       inlandPending.length + inlandQueue.length < INLAND_WATER_IN_FLIGHT &&
       inlandNext < inlandTotal
     ) {
-      const provinceId = overviewProvinceAt(inlandSpec, inlandStartCol, inlandNext);
+      const provinceId = wg.overviewProvinceAt(inlandSpec, inlandStartCol, inlandNext);
       const priority = INLAND_WATER_PRIORITY + inlandNext;
       inlandNext++;
       if (inland.added.has(provinceId)) continue;
@@ -1304,17 +1232,26 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     cached?: CachedOverview,
   ): void => {
     stopInland();
-    inlandTotal = overviewProvinceCount(s);
+    const wg = wgSource.now();
+    if (!wg) {
+      // Inland water waits for worldgen (#6538); a newer ring or overview run supersedes it.
+      const gen = inlandGen;
+      withWorldgen(() => {
+        if (gen === inlandGen && requested === k) startInland(s, k, width, height, cached);
+      });
+      return;
+    }
+    inlandTotal = wg.overviewProvinceCount(s);
     if (cached?.inlandComplete) {
       inlandComplete = true;
       return;
     }
     const focusS = resolveFocusS(s);
-    inland = cached?.inland ?? createOverviewInlandWaterForSpec(s, width, height);
+    inland = cached?.inland ?? wg.createOverviewInlandWaterForSpec(s, width, height);
     inlandComplete = false;
     inlandSpec = s;
     inlandKey = k;
-    inlandStartCol = overviewStartColumn(s, focusS);
+    inlandStartCol = wg.overviewStartColumn(s, focusS);
     inlandT0 = performance.now();
     if (cached) cached.inland = inland;
     if (inland.added.size >= inlandTotal) {
@@ -1341,7 +1278,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (!pool || requested === k) return;
     cancelOverview();
     requested = k;
-    const [width, height] = overviewSize(s);
+    const [width, height] = renderOverviewSize(s);
     const cached = overviewCache.get(k);
     if (cached && cached.width === width && cached.height === height) {
       touchCache(k, cached);
@@ -1361,7 +1298,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
     const gen = overviewGen;
     const t0 = performance.now();
-    const rows = splitOverviewRows(height, Math.max(1, workers));
+    const rows = renderOverviewRows(height, Math.max(1, workers));
     let left = rows.length;
     let failed = 0;
     let retried = 0;
@@ -1424,7 +1361,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         }
         removeId(pending, id);
         bands.push(res.data);
-        if (inland) applyInlandWater(inland, res.data);
+        if (inland) wgSource.now()?.applyInlandWater(inland, res.data);
         uploadOverviewBand(res.data);
         if (opfsCache) {
           void opfsCache.writeOverviewBand(k, res.data);
@@ -1441,7 +1378,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
             if (cachedBand) {
               opfsHits++;
               bands.push(cachedBand);
-              if (inland) applyInlandWater(inland, cachedBand);
+              if (inland) wgSource.now()?.applyInlandWater(inland, cachedBand);
               uploadOverviewBand(cachedBand);
               finishBand();
               return;
@@ -1459,21 +1396,49 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
+  const ensureRingGenerator = (wg: RenderWorldgen): void => {
+    const s = spec;
+    if (!s || !wg.needsWorldGeneratorLoad(s)) return;
+    void wg
+      .ensureGeneratorForSpec(s)
+      .then(() => {
+        if (spec === s) heightSampler.reset();
+      })
+      .catch(() => {
+        // Keep canonical fallback sampler if lazy generator chunk fails.
+      });
+  };
+  let groundTakers: GroundSamplerTaker[] = [];
+  let heightTakers: HeightSamplerTaker[] = [];
+  /** Hands the real-terrain sampler to the current takers once worldgen can answer (#6538). */
+  const wireSamplers = (): void => {
+    if (!wgSource.now()) return;
+    const ground = groundTakers;
+    const height = heightTakers;
+    groundTakers = [];
+    heightTakers = [];
+    for (const p of ground)
+      safePassInvoke(() => p.setGroundSampler(heightSampler.sample), 'render.groundSampler');
+    for (const p of height)
+      safePassInvoke(() => p.setHeightSampler(heightSampler.sample), 'render.heightSampler');
+  };
+  const onWorldgenReady = (wg: RenderWorldgen): void => {
+    ensureRingGenerator(wg);
+    wireSamplers();
+    const queued = [...wgWaiting];
+    wgWaiting.clear();
+    for (const fn of queued) fn(wg);
+  };
+
   const setRing = (s: RingSpec): void => {
     spec = s;
     key = ringKey(s);
     groveCtx = null;
     groveCtxKey = null;
     heightSampler.reset();
-    if (needsWorldGeneratorLoad(s)) {
-      void ensureGeneratorForSpec(s)
-        .then(() => {
-          if (spec === s) heightSampler.reset();
-        })
-        .catch(() => {
-          // Keep canonical fallback sampler if lazy generator chunk fails.
-        });
-    }
+    const wgNow = wgSource.now();
+    // Without worldgen yet, `onWorldgenReady` loads this ring's generator when it lands.
+    if (wgNow) ensureRingGenerator(wgNow);
     craftTelemetry = null;
     craftPrefetch?.reset(pool);
     clearWaterTracking();
@@ -1609,6 +1574,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
           'render.water.farFade',
         );
       const hasResidentTerrainSampler = passes.some(providesResidentHeight);
+      const ground: GroundSamplerTaker[] = [];
+      const height: HeightSamplerTaker[] = [];
       for (const p of passes) {
         if (suppressesFlatWater(p))
           p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
@@ -1620,10 +1587,20 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         // Preserve TerrainPass.sampleResidentHeight on HeroLandmarksPass (#3205) when mounted;
         // wire all other terrain-grounded passes (38+ live passes) to real @arcward/worldgen terrain.
         if (takesGroundSampler(p) && !(hasResidentTerrainSampler && p.name === 'hero-landmarks'))
-          safePassInvoke(() => p.setGroundSampler(heightSampler.sample), 'render.groundSampler');
-        if (takesHeightSampler(p))
-          safePassInvoke(() => p.setHeightSampler(heightSampler.sample), 'render.heightSampler');
+          ground.push(p);
+        if (takesHeightSampler(p)) height.push(p);
         if (takesPool(p)) p.setJobPool(pool);
+      }
+      // Samplers go to passes only once worldgen can answer (#6538); until then passes keep
+      // their own stand-in ground, exactly as before their first `onPasses`.
+      groundTakers = ground;
+      heightTakers = height;
+      if (wgSource.now()) wireSamplers();
+      else if (ground.length > 0 || height.length > 0) startWorldgenLoad();
+      else if (!wgKickScheduled) {
+        // Nothing needs worldgen yet: fetch it a tick after the first pass list, off Frame 1.
+        wgKickScheduled = true;
+        setTimeout(startWorldgenLoad, 0);
       }
       for (const wf of waterfallsTakers) {
         for (const rt of rapidsTargets)

@@ -5,5 +5,5 @@
 - Source: tools/models/generate/caldera-obsidian-seismograph.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: caldera-obsidian-seismograph.49085a8b.glb
+- File: caldera-obsidian-seismograph.f0d6d354.glb
 - Command: pnpm models import tools/models/generate/caldera-obsidian-seismograph.ts --id ruin/caldera-obsidian-seismograph --kind ruin --licence Arcward procedural --export buildCalderaObsidianSeismographModel

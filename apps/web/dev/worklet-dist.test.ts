@@ -260,6 +260,27 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         );
 
         expect(bootClosure.size).toBeLessThanOrEqual(80);
+
+        // The render worker loads `@arcward/worldgen` lazily (#6538): its Frame-1 static
+        // closure must not pull the worldgen `layers` / `worldgen-shared` / `worldgen-optin-shared`
+        // chunks back in.
+        const renderBoot = jsAssets.filter((f) => f.startsWith('render-boot-'));
+        expect(renderBoot).toHaveLength(1);
+        const renderClosure = new Set<string>();
+        const renderQueue = [...renderBoot];
+        while (renderQueue.length > 0) {
+          const cur = renderQueue.shift();
+          if (!cur || renderClosure.has(cur)) continue;
+          renderClosure.add(cur);
+          for (const dep of staticDeps.get(cur) ?? []) renderQueue.push(dep);
+        }
+        expect(
+          [...renderClosure].filter((f) =>
+            /^(?:layers|worldgen-core-shared|worldgen-shared|worldgen-optin-shared|worldgen-render-lazy)-/.test(
+              f,
+            ),
+          ),
+        ).toEqual([]);
         // Dormant CraftPass lazy chunk split (#6321) + Wave 62 bare `/` cold-boot lazy splits
         // (`hub-lazy` in #6406 + `world-boot-barrel` in #6443 + headroom for follow-up lazy chunks).
         expect(jsAssets.length).toBeLessThanOrEqual(830);

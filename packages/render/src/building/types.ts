@@ -83,6 +83,8 @@ export interface BuildingMeshBuffers {
 export interface BuildingPartInstanceBufferLike {
   readonly capacity?: number;
   readonly count: number;
+  /** Trusted bridge mask; only an explicit 1 identifies a local row. */
+  readonly ownedByLocal?: Uint8Array;
   readonly ts0?: Float64Array | Int32Array;
   readonly s: Float64Array | Float32Array;
   readonly u: Float64Array;
@@ -120,6 +122,7 @@ export interface BuildingStateSnapshotLike {
 export type BuildingRenderBatch = BuildingPartInstanceBufferLike;
 
 export interface BuildingRenderItem {
+  readonly ownedByLocal?: boolean;
   readonly kind: BuildingPartKind;
   readonly ts0?: number;
   readonly s: number;

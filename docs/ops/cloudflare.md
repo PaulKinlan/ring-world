@@ -80,6 +80,26 @@ check run "Workers Builds: arcward" links to the build, and Cloudflare's app com
 the URL when it posts one. `GET /_/health` on any deployment answers with its `env`
 (`preview` or `prod`) and isolation mode.
 
+### Reviewing a workbench-only change
+
+A Worker preview can be healthy and still return **404** for `/wb/render/building.html`.
+[Vite registers the workbench routes](../../apps/web/vite.config.ts) only in the dev
+server. For a task whose only review surface is a dev workbench, inspect it locally
+on the PR commit, as in [the water house review](../log/2026-12-15-building-hamlet-fixture.md).
+
+1. From the repo root, run `pnpm install --frozen-lockfile`, then `pnpm wb render`
+   (substitute the package name for other workbenches).
+2. Use the printed local origin and keep the task's full path and query. For the
+   water house, open `/wb/render/building.html?preset=hamlet&camera=approach&play=0`.
+   Check for the Hamlet preset, Approach camera and **Orbit: off**. Wait for the
+   parts to load (`visible=43/43` for this view) before capturing.
+3. In the PR and log, label the inspection **local Vite**, record the commit, path
+   and query, and include the requested captures and measurements. Keep any pending
+   real-GPU checks explicit (`needs-gpu-check`).
+
+If the change also affects the deployed game, check that surface separately on
+Cloudflare with the relevant flags. A local capture does not verify the deployment.
+
 ### Reproducing a report after merge
 
 Treat previews as review links, not archives. Record the PR, **Git commit**

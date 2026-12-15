@@ -345,4 +345,129 @@ describe('createModelStore (#1100)', () => {
     expect(buffers[1]?.usage).toBe(0x0010 | 0x0008);
     store.destroy();
   });
+
+  it('decodes and uploads EXT_meshopt_compression runtime GLB assets cleanly', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 32, INDEX: 16, COPY_DST: 8 });
+    const stride = MODEL_VERTEX_LAYOUT.strideBytes;
+    const rawVerts = new Uint8Array(3 * stride);
+    const vDv = new DataView(rawVerts.buffer);
+    for (let i = 0; i < 3; i++) vDv.setFloat32(i * stride, i * 0.5, true);
+    const encVerts = new Uint8Array(2 + rawVerts.byteLength);
+    encVerts[0] = 0xa0;
+    encVerts[1] = 0x00;
+    encVerts.set(rawVerts, 2);
+    const encIndices = new Uint8Array([0xe0, 0x02, 0, 2, 2]);
+    const binLen = align4(encVerts.byteLength) + align4(encIndices.byteLength);
+    const bin = new Uint8Array(binLen);
+    bin.set(encVerts, 0);
+    bin.set(encIndices, align4(encVerts.byteLength));
+    const jsonRaw = new TextEncoder().encode(
+      JSON.stringify({
+        asset: { version: '2.0' },
+        extensionsUsed: ['EXT_meshopt_compression'],
+        extensionsRequired: ['EXT_meshopt_compression'],
+        buffers: [{ byteLength: binLen }],
+        bufferViews: [
+          {
+            buffer: 0,
+            byteOffset: 0,
+            byteLength: rawVerts.byteLength,
+            byteStride: stride,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteOffset: 0,
+                byteLength: encVerts.byteLength,
+                byteStride: stride,
+                count: 3,
+                mode: 'ATTRIBUTES',
+                filter: 'NONE',
+              },
+            },
+          },
+          {
+            buffer: 0,
+            byteOffset: 0,
+            byteLength: 6,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteOffset: align4(encVerts.byteLength),
+                byteLength: encIndices.byteLength,
+                byteStride: 2,
+                count: 3,
+                mode: 'INDICES',
+              },
+            },
+          },
+        ],
+        accessors: [
+          { bufferView: 0, byteOffset: 0, componentType: 5126, count: 3, type: 'VEC3' },
+          {
+            bufferView: 0,
+            byteOffset: 12,
+            componentType: 5122,
+            normalized: true,
+            count: 3,
+            type: 'VEC2',
+          },
+          {
+            bufferView: 0,
+            byteOffset: 16,
+            componentType: 5123,
+            normalized: true,
+            count: 3,
+            type: 'VEC2',
+          },
+          {
+            bufferView: 0,
+            byteOffset: 20,
+            componentType: 5121,
+            normalized: true,
+            count: 3,
+            type: 'VEC4',
+          },
+          { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' },
+        ],
+        meshes: [
+          {
+            primitives: [
+              {
+                attributes: { POSITION: 0, _NORMAL_OCT: 1, TEXCOORD_0: 2, _MASKS: 3 },
+                indices: 4,
+                mode: 4,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const jsonLen = align4(jsonRaw.byteLength);
+    const total = 12 + 8 + jsonLen + 8 + binLen;
+    const glb = new ArrayBuffer(total);
+    const dv = new DataView(glb);
+    const u8 = new Uint8Array(glb);
+    dv.setUint32(0, 0x46546c67, true);
+    dv.setUint32(4, 2, true);
+    dv.setUint32(8, total, true);
+    dv.setUint32(12, jsonLen, true);
+    dv.setUint32(16, 0x4e4f534a, true);
+    u8.set(jsonRaw, 20);
+    for (let i = jsonRaw.byteLength; i < jsonLen; i++) u8[20 + i] = 0x20;
+    const binHdr = 20 + jsonLen;
+    dv.setUint32(binHdr, binLen, true);
+    dv.setUint32(binHdr + 4, 0x004e4942, true);
+    u8.set(bin, binHdr + 8);
+
+    const { device, buffers } = makeFakeDevice();
+    const manifest = makeManifest(['meshopt-model']);
+    const store = createModelStore(device, manifest, async () => glb);
+    const lod0 = await store.request('meshopt-model', 0);
+    expect(lod0).toBeDefined();
+    expect(lod0?.vertexCount).toBe(3);
+    expect(lod0?.indexCount).toBe(3);
+    expect(buffers).toHaveLength(2);
+    expect(store.stats.residentModels).toBe(1);
+    store.destroy();
+  });
 });

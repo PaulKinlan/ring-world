@@ -5,5 +5,5 @@
 - Source: tools/models/generate/sky-gondola.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: sky-gondola.72677911.glb
+- File: sky-gondola.cd8f25cd.glb
 - Command: pnpm models import tools/models/generate/sky-gondola.ts --id craft/sky-gondola --kind craft --licence Arcward procedural --export buildSkyGondolaModel
