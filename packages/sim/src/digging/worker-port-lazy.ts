@@ -9,7 +9,7 @@ type WorkerPortSession = InstanceType<WorkerPortModule['DiggingWorkerPortSession
 
 const MAX_DIG_SIM_PENDING = 512;
 
-export interface LazyDiggingPortHost {
+interface LazyDiggingPortHost {
   handlePayload(msg: DiggingSimPortPayload): void;
   onRingChanged(ring: RingSpec, nextDigKey: string | null): void;
   relayIfNeeded(world: World, sidekickFlag: string): void;
