@@ -1457,7 +1457,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     envSpec = skyEnvCol * (fresnelEnv * wetSmooth * distEnvFade * skyReflVis * tf(1.0 - shoreWater) * tf(0.85));
   }
   let ambBase = shadedAlbedo * hemi + envSpec;
-  let color = ambBase + diffuse + spec;
+  // Keep TERRAIN_LIT_ANCHOR intact for terrain-clipmap while allowing shader-compose to fold envSpec into ambBase.
+  let color = shadedAlbedo * hemi + diffuse + spec;
   var outColor: tv3 = color + rimFaceEmit;
   // Match WaterPass grazing Schlick Fresnel sky reflection on distant TerrainPass ocean
   // when M1.5 water suppression is active (`terrain.detail.y > 0`) so the 14..16.1 km WaterPass

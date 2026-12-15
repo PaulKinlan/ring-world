@@ -146,8 +146,8 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '    );',
   '  }',
 ].join('\n');
-const TERRAIN_LIT_COLOR_ANCHOR = '  let color = ambBase + diffuse + spec;';
-const TERRAIN_LIT_COLOR_HOOKED = [
+const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
+const TERRAIN_AO_SHADOW_LINES = [
   '  var ao: tf = tf(1.0);',
   '  if (TER_HAS_AO) {',
   '    if (distM < 240.0) {',
@@ -163,6 +163,9 @@ const TERRAIN_LIT_COLOR_HOOKED = [
   '      shadow = tf(shadowAtFar(in.camRelPos, N));',
   '    }',
   '  }',
+];
+const TERRAIN_LIT_COLOR_HOOKED = [
+  ...TERRAIN_AO_SHADOW_LINES,
   '  let occ = ao * cavityAo;',
   '  let specOcc = mix(tf(1.0), occ, tf(0.75));',
   '  let diffOcc = mix(tf(1.0), cavityAo, tf(0.25));',
@@ -174,6 +177,44 @@ const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '    shadow = tf(shadowAtFar(in.camRelPos, N));',
   '  }',
   '  let color = ambBase + (diffuse + spec) * shadow;',
+].join('\n');
+
+const TERRAIN_LAND_SPEC_ANCHOR = [
+  '        let r2Spec = f32(roughness * roughness);',
+  '        let a = clamp(mix(0.10, 0.28, r2Spec) + 0.04 * smoothstep(90.0, 1200.0, distM), 0.10, 0.55);',
+  '        let a2 = a * a;',
+  '        let ndh = f32(ndoth);',
+  '        let denom = ndh * ndh * (a2 - 1.0) + 1.0;',
+  '        let ndotvL = clamp(dot(Nh, Vh), tf(0.001), tf(1.0));',
+  '        let vdoth = clamp(dot(Vh, Hh), tf(0.0), tf(1.0));',
+  '        let omvh = tf(1.0) - vdoth;',
+  '        let omvh2 = omvh * omvh;',
+  '        // Roughness-attenuated grazing F90 avoids glossy sheen on matte dry turf/soil while preserving',
+  '        // full F0=0.04..1.0 Schlick Fresnel on smooth/wet terrain (roughness < 0.45).',
+  '        let f90L = mix(tf(1.0), tf(0.14), roughness * roughness);',
+  '        let fresnelL = tf(0.04) + (f90L - tf(0.04)) * (omvh2 * omvh2 * omvh);',
+  '        let roughSpecScale = mix(tf(1.0), tf(0.45), smoothstep(tf(0.45), tf(0.90), roughness));',
+  '        let kG = clamp(f32(roughness) * 0.35 + 0.12, 0.15, 0.48);',
+  '        let visDenom = max(mix(f32(ndotlH), 1.0, kG) * mix(f32(ndotvL), 1.0, kG), 0.08);',
+  '        // Single f32 reciprocal avoids denom^2 underflow in f16 and trims Metal 3 VGPR pressure.',
+  '        let ctTerm = min((a2 * 0.318309886) / (denom * denom * 4.0 * visDenom) * f32(fresnelL) * f32(ndotlH) * 0.95, 6.0);',
+  '        let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);',
+  '        let lowSpecFade = select(tf(1.0), tf(1.0 - smoothstep(1600.0, 2500.0, distM)), TER_LOW_QUALITY);',
+  '        landSpec = sunCol * (tf(ctTerm) * roughSpecScale * farSpecCalm * lowSpecFade * sunVisH);',
+].join('\n');
+
+const TERRAIN_LAND_SPEC_M1 = [
+  '        let r2 = roughness * roughness;',
+  '        let shininess = mix(tf(96.0), tf(4.0), r2);',
+  '        let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);',
+  '        let lowSpecFade = select(tf(1.0), tf(1.0 - smoothstep(1600.0, 2500.0, distM)), TER_LOW_QUALITY);',
+  '        let specWeight = mix(tf(0.32), tf(0.02), roughness) * farSpecCalm * lowSpecFade;',
+  '        landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);',
+].join('\n');
+
+const TERRAIN_LIT_COLOR_M1_HOOKED = [
+  ...TERRAIN_AO_SHADOW_LINES,
+  '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
 ].join('\n');
 
 const TERRAIN_CANOPY_BUMP_ANCHOR = '  let bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));';
@@ -268,6 +309,9 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
   if (!terrainWgsl.includes(TERRAIN_LIT_COLOR_ANCHOR)) {
     throw new Error('terrain.wgsl lighting hook anchor not found');
   }
+  if (!terrainWgsl.includes(TERRAIN_LAND_SPEC_ANCHOR)) {
+    throw new Error('terrain.wgsl land spec anchor not found');
+  }
   const fsIdx = terrainWgsl.indexOf(TERRAIN_FS_ENTRY_ANCHOR);
   if (fsIdx < 0) {
     throw new Error('terrain.wgsl fs entry anchor not found');
@@ -292,7 +336,8 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
   const hookedM1Fs = hoistCutout(farFsRaw)
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_M1_ANCHOR)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_M1_ROTATED)
-    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
+    .replace(TERRAIN_LAND_SPEC_ANCHOR, TERRAIN_LAND_SPEC_M1)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_M1_HOOKED);
   // Far surfaces entry point (>= 374 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
   // Option B window discard runs cleanly right after rawSignedFw fwidth() in fs, fsM1, and
   // fsSurfacesFar so discarded fragments skip material/slope fetches, surface eval, and lighting (#6263).
