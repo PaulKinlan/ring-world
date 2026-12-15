@@ -1,0 +1,54 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Page } from 'playwright';
+import { compareRgba, decodePng, type RgbaImage } from './png.ts';
+
+/** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
+export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
+export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
+  type: 'png',
+  timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
+};
+
+/** All settle samples share the original single screenshot budget. */
+export function captureVisualPng(page: Page, sceneId: string, lowResOnHardware: boolean) {
+  const deadline = performance.now() + VISUAL_SCREENSHOT_TIMEOUT_MS;
+  return captureSettledShot(sceneId, lowResOnHardware, async () => {
+    const timeout = Math.ceil(deadline - performance.now());
+    if (timeout <= 0) throw new Error(`screenshot timed out for ${sceneId}`);
+    return new Uint8Array(await page.screenshot({ ...VISUAL_SCREENSHOT_OPTIONS, timeout }));
+  });
+}
+
+/**
+ * Shot readiness includes terrain uploads, not the cloud/shadow history built AFTER
+ * those uploads. On a real GPU the low-res run can reach this point mid-transition
+ * (#6373). Space samples by roughly one cloud history (16 frames at 60 Hz) and
+ * require two quiet intervals. Never consult a baseline or synthesize a frame.
+ */
+export async function captureSettledShot(
+  sceneId: string,
+  lowResOnHardware: boolean,
+  screenshot: () => Promise<Uint8Array>,
+  pause: (ms: number) => Promise<void> = delay,
+): Promise<Uint8Array> {
+  if (!lowResOnHardware || sceneId !== 'ref-high-day') return screenshot();
+
+  let previous: RgbaImage | undefined;
+  let quietIntervals = 0;
+  const maxSamples = 10;
+  let lastChange = '';
+  for (let sample = 0; sample < maxSamples; sample++) {
+    await pause(300);
+    const bytes = await screenshot();
+    const current = decodePng(bytes);
+    if (previous) {
+      // Catch both local changes and broad shifts below the per-channel threshold.
+      const diff = compareRgba(current, previous);
+      lastChange = `${(100 * diff.diffRatio).toFixed(2)}% changed, mean Δ=${diff.meanAbsDiff.toFixed(2)}`;
+      quietIntervals = diff.passed && diff.meanAbsDiff <= 2 ? quietIntervals + 1 : 0;
+      if (quietIntervals === 2) return bytes;
+    }
+    previous = current;
+  }
+  throw new Error(`${sceneId} did not settle after ${maxSamples} samples (${lastChange})`);
+}
