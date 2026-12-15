@@ -23,7 +23,7 @@ const MAX_CHUNK_CELLS = 2048;
 const MAX_CHOSEN = 12;
 const MAX_DPOW_SLOTS = MAX_CHUNK_CELLS * MAX_CHOSEN;
 const MAX_STR_BYTES = 1024;
-const IDLE_RELEASE_MS = 10_000;
+const IDLE_RELEASE_MS = 1000;
 
 const B64_LUT = (() => {
   const lut = new Uint8Array(128).fill(255);
