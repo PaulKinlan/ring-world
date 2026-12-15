@@ -37,7 +37,13 @@ Measured against `origin/main@fa5ab55cc` (`migration-kernel.wasm`: `3,720 B`, `0
 
 ## Verification (Stage-1, Off-GPU)
 
-- `node packages/worldgen/src/ecology/migration-wasm/build.ts --check` — passed (`3,467 B <= 4,096 B`)
+- `node packages/worldgen/src/ecology/migration-wasm/build.ts --check` — passed (`3,468 B <= 4,096 B` with `else-if` `$gradU` rim clamp on `b675b94a1`)
 - `pnpm --filter @arcward/worldgen exec vitest run src/ecology/migration.test.ts src/ecology/migration-wasm/wasm.test.ts src/ecology/ecology.test.ts src/ecology/wasm.test.ts` — `4/4` files (`27/27` tests) passed (`0-ULP` parity)
 - `pnpm --filter @arcward/tool-check exec vitest run src/wasm-simd-fallback.test.ts` — `2/2` tests passed
-- `TURBO_FORCE=true pnpm check --strict --browser=none` — pending final commit
+- `env -u CI pnpm check --strict --browser=none` — passed on `b675b94a1` in `94 s` (`180 passed | 1 skipped` worldgen Node tests), and on merged `origin/main@d8a517d99` (`c967f6185`) in `40 s`.
+
+## Verification (Stage-2, With Chromium)
+
+- `env -u CI pnpm check --strict` (on code commit `c967f6185`, `MAIN_AHEAD_BY=0` vs `origin/main@d8a517d99`):
+  - `pnpm check passed on c967f6185 in 13 s` (`repo checks: passed in 4.5 s`, `@arcward/worldgen:test:browser`: `23/23` files / `34/34` tests passed in `3.53 s`, `bundle-budget: passed`).
+- `Workers Builds: arcward` — passed (`59s`) on `c967f6185`.
