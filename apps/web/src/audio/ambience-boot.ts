@@ -42,7 +42,6 @@ function readAtmosphereDensity(spec: App['spec']): number {
 
 export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () => void {
   let disposed = false;
-  let ctx: AudioContext | null = null;
   let handle: AmbienceAudioHandle | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -165,17 +164,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     } catch {
       // Ignore handle teardown errors.
     }
-    const closing = ctx;
-    ctx = null;
-    if (closing) {
-      // Close in the same tick as dispose so the device is released at once;
-      // a throwing or non-promise close() must not break teardown.
-      try {
-        void Promise.resolve(closing.close()).catch(() => {});
-      } catch {
-        // Ignore synchronous close() errors on teardown.
-      }
-    }
+    gesture.dispose();
   };
 
   const updateFromPose = (
@@ -263,7 +252,6 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     if (disposed) return;
     const audioCtx = gesture.takeContext();
     if (!audioCtx) return;
-    ctx = audioCtx;
 
     void Promise.all([import('./ambience-audio-shim.ts'), resumePromise])
       .then(

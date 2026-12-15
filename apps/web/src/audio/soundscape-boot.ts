@@ -80,7 +80,6 @@ export function attachAudioSoundscape(
     : undefined;
 
   let disposed = false;
-  let ctx: AudioContext | null = null;
   let handle: SoundscapeAudioHandle | null = null;
   let footstepHandle: FootstepAudioHandle | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -206,17 +205,7 @@ export function attachAudioSoundscape(
     } catch {
       // Ignore footstep teardown errors.
     }
-    const closing = ctx;
-    ctx = null;
-    if (closing) {
-      // Close in the same tick as dispose so the device is released at once;
-      // a throwing or non-promise close() must not break teardown.
-      try {
-        void Promise.resolve(closing.close()).catch(() => {});
-      } catch {
-        // Ignore synchronous close() errors on teardown.
-      }
-    }
+    gesture.dispose();
   };
 
   const onViewTime = (timeS: number) => {
@@ -426,7 +415,6 @@ export function attachAudioSoundscape(
     if (disposed) return;
     const audioCtx = gesture.takeContext();
     if (!audioCtx) return;
-    ctx = audioCtx;
 
     void Promise.all([lazyModules, resumePromise])
       .then(async () => {

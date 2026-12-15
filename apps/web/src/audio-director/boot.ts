@@ -72,7 +72,9 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
+  createAudioGestureUnlock,
   enqueueAudioPostUnlock,
+  getAudioContextCtor,
   isAudioContextSettled,
   runAudioPostUnlock,
   unlockAudioContextOnGesture,
@@ -447,7 +449,13 @@ export function attachAudioDirector(
       ? Math.floor(opts.pollMs)
       : AUDIO_DIRECTOR_POLL_MS;
 
-  const director = opts.director ?? getSharedAudioDirector({ nowMs });
+  // Bind the singleton to the flag hub even when the director graph mounts first.
+  // Injected directors keep their own context and gesture policy.
+  const lease =
+    !opts.director && getAudioContextCtor()
+      ? createAudioGestureUnlock('audio-director', true, win)
+      : undefined;
+  const director = opts.director ?? getSharedAudioDirector({ nowMs, context: lease?.prepare() });
   const inputs: EngineInputs = {
     disposed: false,
     unlocked: false,
@@ -900,7 +908,7 @@ export function attachAudioDirector(
     if (inputs.disposed) return true;
     const firstUnlock = !inputs.unlocked;
     inputs.unlocked = true;
-    const resumePromise = director.resume();
+    const resumePromise = lease ? true : director.resume();
     const syncImmediately =
       !ev || Boolean(opts.createMusic) || typeof AudioWorkletNode !== 'function';
     const startSubsystems = () => {
@@ -1034,11 +1042,13 @@ export function attachAudioDirector(
     return next;
   };
 
-  const gestureUnlock = unlockAudioContextOnGesture((ev) => runUnlockAttempt(ev), {
-    target: win,
-    getContext: () => director.context,
-    isSettled: () => director.context === null || isAudioContextSettled(director.context),
-  });
+  const gestureUnlock =
+    lease ??
+    unlockAudioContextOnGesture((ev) => runUnlockAttempt(ev), {
+      target: win,
+      getContext: () => director.context,
+      isSettled: () => director.context === null || isAudioContextSettled(director.context),
+    });
 
   const unlock = (): void => {
     gestureUnlock.trigger();
@@ -2417,6 +2427,12 @@ export function attachAudioDirector(
     }
   }
 
+  lease?.onUnlock(({ resumePromise, ctx }, ev) => {
+    // Music also tries to resume a suspended context. Wait for activation before
+    // starting that graph; WebKit retries remain owned by the shared listener.
+    if (isAudioContextSettled(ctx)) runUnlockAttempt(ev);
+    else void resumePromise.then(() => runUnlockAttempt(ev));
+  });
   if (opts.initialGestureUnlocked) {
     unlock();
   } else {

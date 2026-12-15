@@ -66,11 +66,13 @@ export interface UnlockedAudioGesture {
 }
 
 export interface AudioGestureUnlock {
-  /** Registers a consumer called synchronously on first unlock (or immediately if already unlocked). */
+  /** Browser callbacks yield after the gesture; late and mock consumers run immediately. */
   onUnlock(cb: (unlocked: UnlockedAudioGesture) => void): void;
-  /** Transfers ownership of the unlocked `AudioContext` to the caller (returns `null` if none). */
+  /** Borrows the context once. Never close it directly; release the handle instead. */
   takeContext(): AudioContext | null;
-  /** Removes event listeners and closes any unclaimed `AudioContext` synchronously. */
+  /** Alias for dispose on shared handles. */
+  releaseContext?(): void;
+  /** Releases this borrower. The last one removes listeners and closes the stream. */
   dispose(): void;
 }
 
@@ -160,23 +162,16 @@ export function unlockAudioContextOnGesture(
   const target: AudioUnlockEventTarget | null =
     opts.target !== undefined ? opts.target : typeof window !== 'undefined' ? window : null;
   const capture = opts.capture === true;
-  const hasExplicitCheck =
-    typeof opts.isSettled === 'function' || typeof opts.getContext === 'function';
+  const hasExplicitCheck = opts.isSettled || opts.getContext;
 
   let disposed = false;
   const attached = new Set<AudioUnlockGestureEvent>();
   let watchedCtx: AudioContextStateLike | null = null;
 
   const detachOne = (type: AudioUnlockGestureEvent): void => {
-    if (!attached.delete(type) || !target || typeof target.removeEventListener !== 'function') {
-      return;
-    }
+    if (!attached.delete(type)) return;
     try {
-      if (capture) {
-        target.removeEventListener(type, onGesture, true);
-      } else {
-        target.removeEventListener(type, onGesture);
-      }
+      target?.removeEventListener?.(type, onGesture, capture);
     } catch {
       // Ignore host listener removal errors.
     }
@@ -185,57 +180,44 @@ export function unlockAudioContextOnGesture(
   const unwatchContext = (): void => {
     const ctx = watchedCtx;
     watchedCtx = null;
-    if (!ctx || typeof ctx.removeEventListener !== 'function') return;
     try {
-      ctx.removeEventListener('statechange', onStateChange);
+      ctx?.removeEventListener?.('statechange', onStateChange);
     } catch {
       // Ignore closed/synthetic AudioContext listener errors.
     }
   };
 
   const detachAll = (): void => {
-    for (const type of [...attached]) {
+    for (const type of attached) {
       detachOne(type);
     }
     unwatchContext();
   };
 
   const readContext = (): AudioContextStateLike | null => {
-    if (typeof opts.getContext !== 'function') return null;
     try {
-      return opts.getContext() ?? null;
+      return opts.getContext?.() ?? null;
     } catch {
       return null;
     }
   };
 
   const checkExplicitSettled = (): boolean => {
-    if (typeof opts.isSettled === 'function') {
-      try {
-        if (opts.isSettled()) return true;
-      } catch {
-        return false;
-      }
+    try {
+      return opts.isSettled ? opts.isSettled() : isAudioContextSettled(readContext());
+    } catch {
       return false;
     }
-    if (typeof opts.getContext === 'function') {
-      return isAudioContextSettled(readContext());
-    }
-    return false;
   };
 
   const onStateChange: EventListener = () => {
-    if (disposed) {
-      unwatchContext();
-      return;
-    }
-    if (checkExplicitSettled()) {
+    if (disposed || checkExplicitSettled()) {
       detachAll();
     }
   };
 
   const syncContextWatcher = (): void => {
-    if (disposed || attached.size === 0 || typeof opts.getContext !== 'function') {
+    if (disposed || !attached.size) {
       unwatchContext();
       return;
     }
@@ -252,51 +234,19 @@ export function unlockAudioContextOnGesture(
   };
 
   const settleAfterAttempt = (result: unknown, evType: string | undefined): void => {
-    if (disposed) {
+    if (disposed || result === true || checkExplicitSettled()) {
       detachAll();
       return;
     }
-
-    if (hasExplicitCheck) {
-      if (result === true || checkExplicitSettled()) {
-        detachAll();
-        return;
-      }
-      syncContextWatcher();
-      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-        void Promise.resolve(result).then(
-          (resolved) => {
-            if (disposed) return;
-            if (resolved === true || checkExplicitSettled()) {
-              detachAll();
-            } else {
-              syncContextWatcher();
-            }
-          },
-          () => {
-            if (!disposed) syncContextWatcher();
-          },
-        );
-      }
-      return;
-    }
-
-    if (result === true) {
-      detachAll();
-      return;
-    }
-    if (result === false) {
-      return;
-    }
+    if (hasExplicitCheck) syncContextWatcher();
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(result).then(
-        (resolved) => {
-          if (!disposed && resolved === true) detachAll();
-        },
-        () => {},
+        (resolved) => settleAfterAttempt(resolved, undefined),
+        syncContextWatcher,
       );
       return;
     }
+    if (hasExplicitCheck || result === false) return;
 
     // Opaque void-returning unlocker: cascade from pointerdown -> touchend -> click/keydown
     // so iOS WebKit always retries on touchend/click after a non-activating pointerdown or scroll.
@@ -381,94 +331,104 @@ export function attachDeferredAudioGestureUnlock(
   );
 }
 
-export function createAudioGestureUnlock(where: string, enabled = true): AudioGestureUnlock {
-  let disposed = false;
-  let unlocked: UnlockedAudioGesture | null = null;
-  let claimed = false;
-  let listener: ((unlocked: UnlockedAudioGesture) => void) | null = null;
+type Subscriber = (unlocked: UnlockedAudioGesture, event?: Event) => void;
 
-  const tryResume = (audioCtx: AudioContext): Promise<void> => {
-    try {
-      return Promise.resolve(audioCtx.resume()).catch(() => {});
-    } catch {
-      return Promise.resolve();
-    }
-  };
+function createHub(where: string, target: AudioUnlockEventTarget | null) {
+  let ctor: ReturnType<typeof getAudioContextCtor>;
+  const borrowers = new Set<(event?: Event) => void>();
+  let ctx: AudioContext | null = null;
+  let unlocked: UnlockedAudioGesture | undefined;
 
-  const retryHandle = unlockAudioContextOnGesture(
-    () => {
-      if (disposed) return true;
-      if (unlocked) {
-        if (isAudioContextSettled(unlocked.ctx)) return true;
-        const retryPromise = tryResume(unlocked.ctx);
-        unlocked = { ctx: unlocked.ctx, resumePromise: retryPromise };
-        return retryPromise.then(() => isAudioContextSettled(unlocked?.ctx));
-      }
-
-      const AudioContextCtor = getAudioContextCtor();
-      if (typeof AudioContextCtor !== 'function') return false;
-
-      let audioCtx: AudioContext;
+  // The director binds its graph at mount. Other flags wait until the actual gesture.
+  function prepare() {
+    if (ctx) return ctx;
+    ctor = getAudioContextCtor();
+    if (ctor) {
       try {
-        audioCtx = new AudioContextCtor();
-      } catch (err: unknown) {
-        safeObsError(err, where);
-        // Construction failed (e.g. restricted host or transient audio policy error); stop retrying.
-        return true;
+        ctx = new ctor();
+      } catch (error) {
+        safeObsError(error, where);
       }
+    }
+    return ctx;
+  }
 
-      const resumePromise = tryResume(audioCtx);
-      unlocked = { ctx: audioCtx, resumePromise };
-      const cb = listener;
-      if (cb) {
-        listener = null;
-        try {
-          cb(unlocked);
-        } catch {
-          // Isolate subscriber callback errors from the browser gesture handler.
-        }
+  const retry = unlockAudioContextOnGesture(
+    (ev) => {
+      const audio = prepare();
+      if (!audio) return Boolean(ctor);
+      if (unlocked && isAudioContextSettled(audio)) return true;
+      let resumePromise: Promise<void>;
+      try {
+        resumePromise = Promise.resolve(audio.resume()).catch(() => {});
+      } catch {
+        resumePromise = Promise.resolve();
       }
-      if (isAudioContextSettled(audioCtx)) return true;
-      return resumePromise.then(() => isAudioContextSettled(audioCtx));
+      const first = !unlocked;
+      unlocked = { ctx: audio, resumePromise };
+      if (first) for (const notify of borrowers) notify(ev);
+      return resumePromise;
     },
-    {
-      target: enabled && typeof window !== 'undefined' ? window : null,
-      getContext: () => unlocked?.ctx,
-    },
+    { target, getContext: () => ctx },
   );
 
-  return {
-    onUnlock(cb) {
-      if (disposed || typeof cb !== 'function') return;
-      if (unlocked) {
+  function borrow() {
+    let claimed = false;
+    let listener: Subscriber | undefined;
+    const notify = (ev?: Event) => {
+      const cb = listener;
+      if (!cb || !unlocked) return;
+      listener = undefined;
+      runAudioPostUnlock(ev, () => {
         try {
-          cb(unlocked);
+          if (borrowers.has(notify) && unlocked) cb(unlocked, ev);
         } catch {
-          // Isolate immediate consumer callback errors.
+          // One failing subscriber must not prevent other flags from starting.
         }
-      } else {
+      });
+    };
+    borrowers.add(notify);
+    const dispose = (): void => {
+      if (!borrowers.delete(notify) || borrowers.size) return;
+      retry.dispose();
+      if (currentHub === hub) currentHub = undefined;
+      try {
+        if (ctx && ctx.state !== 'closed') void Promise.resolve(ctx.close()).catch(() => {});
+      } catch {
+        // Synthetic hosts may throw synchronously on close.
+      }
+    };
+    return {
+      prepare,
+      trigger: retry.trigger,
+      onUnlock(cb: Subscriber) {
         listener = cb;
-      }
-    },
-    takeContext() {
-      if (!unlocked || claimed) return null;
-      claimed = true;
-      return unlocked.ctx;
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      listener = null;
-      retryHandle.dispose();
-      if (unlocked && !claimed) {
+        notify();
+      },
+      takeContext() {
+        if (!borrowers.has(notify) || claimed || !unlocked) return null;
         claimed = true;
-        const closing = unlocked.ctx;
-        try {
-          void Promise.resolve(closing.close()).catch(() => {});
-        } catch {
-          // Ignore synchronous close() errors on teardown.
-        }
-      }
-    },
+        return unlocked.ctx;
+      },
+      releaseContext: dispose,
+      dispose,
+    };
+  }
+  const hub = {
+    borrow,
+    matches: () => !ctor || (ctor === getAudioContextCtor() && ctx?.state !== 'closed'),
   };
+  return hub;
+}
+
+let currentHub: ReturnType<typeof createHub> | undefined;
+
+export function createAudioGestureUnlock(
+  where: string,
+  enabled = true,
+  target: AudioUnlockEventTarget | null = typeof window === 'undefined' ? null : window,
+) {
+  if (!enabled) return createHub(where, null).borrow();
+  if (!currentHub?.matches()) currentHub = createHub(where, target);
+  return currentHub.borrow();
 }

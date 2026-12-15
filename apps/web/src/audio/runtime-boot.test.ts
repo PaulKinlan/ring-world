@@ -108,7 +108,9 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     const a = createAudioGestureUnlock('a');
     const b = createAudioGestureUnlock('b');
     const notified = vi.fn();
-    a.onUnlock(() => { throw new Error('bad subscriber'); });
+    a.onUnlock(() => {
+      throw new Error('bad subscriber');
+    });
     b.onUnlock(notified);
     win.dispatchEvent(new Event('pointerdown'));
     const ctx = a.takeContext();
@@ -124,7 +126,8 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     win.dispatchEvent(new Event('click'));
     const replaced = c.takeContext();
     expect(replaced).not.toBe(ctx);
-    Object.assign(replaced!, { state: 'closed' });
+    if (!replaced) throw new Error('missing replacement context');
+    Object.assign(replaced, { state: 'closed' });
     const d = createAudioGestureUnlock('d');
     win.dispatchEvent(new Event('click'));
     const fresh = d.takeContext();
@@ -135,6 +138,42 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     expect(fresh?.close).not.toHaveBeenCalled();
     d.dispose();
     expect(fresh?.close).toHaveBeenCalledOnce();
+  });
+
+  it('yields between browser subscribers and skips borrowers disposed in the queue', async () => {
+    const win = new EventTarget();
+    const resume = vi.fn();
+    vi.stubGlobal('window', win);
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        resume = resume;
+        close = vi.fn();
+      },
+    );
+    vi.stubGlobal('AudioWorkletNode', class {});
+    const events: string[] = [];
+    vi.stubGlobal('scheduler', {
+      yield: async () => {
+        events.push('yield');
+      },
+    });
+    const handles = ['a', 'b', 'c'].map((id) => {
+      const handle = createAudioGestureUnlock(id);
+      handle.onUnlock(() => events.push(id));
+      return handle;
+    });
+    try {
+      win.dispatchEvent(new Event('pointerdown'));
+      handles[2]?.dispose();
+      expect(resume).toHaveBeenCalledOnce();
+      expect(events).toEqual(['yield']);
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+      expect(events.slice(0, 4)).toEqual(['yield', 'a', 'yield', 'b']);
+      expect(events).not.toContain('c');
+    } finally {
+      for (const handle of handles) handle.dispose();
+    }
   });
 
   it('hardens createAudioGestureUnlock against throwing AudioContext/obs/resume/close/callbacks and cleans up unclaimed contexts', async () => {

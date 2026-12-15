@@ -88,7 +88,6 @@ export function attachAudioStings(
     : undefined;
 
   let disposed = false;
-  let ctx: AudioContext | null = null;
   let player: StingPlayer | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -191,17 +190,7 @@ export function attachAudioStings(
     } catch {
       // Ignore player dispose errors.
     }
-    const closing = ctx;
-    ctx = null;
-    if (closing) {
-      // Close in the same tick as dispose so the device is released at once;
-      // a throwing or non-promise close() must not break teardown.
-      try {
-        void Promise.resolve(closing.close()).catch(() => {});
-      } catch {
-        // Ignore synchronous close() errors on teardown.
-      }
-    }
+    gesture.dispose();
   };
 
   const onViewTime = (timeS: number) => {
@@ -481,7 +470,6 @@ export function attachAudioStings(
     if (disposed) return;
     const audioCtx = gesture.takeContext();
     if (!audioCtx) return;
-    ctx = audioCtx;
 
     void Promise.all([lazyModules, resumePromise])
       .then(() => {
