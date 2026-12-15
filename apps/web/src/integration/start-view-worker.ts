@@ -11,6 +11,26 @@ export interface StartViewRequest {
 
 export type StartViewResponse = { ok: true; view: StartView } | { ok: false; message: string };
 
+/** Sideband request sent to an already-spawned worldgen `gen0` worker (#6371). */
+export interface StartViewSidebandRequest extends StartViewRequest {
+  readonly __arcwardStartView: true;
+  readonly id: number;
+}
+
+export type StartViewSidebandResponse =
+  | {
+      readonly __arcwardStartViewResult: true;
+      readonly id: number;
+      readonly ok: true;
+      readonly view: StartView;
+    }
+  | {
+      readonly __arcwardStartViewResult: true;
+      readonly id: number;
+      readonly ok: false;
+      readonly message: string;
+    };
+
 interface StartViewWorkerScope {
   addEventListener(type: 'message', listener: (ev: MessageEvent<StartViewRequest>) => void): void;
   postMessage(message: StartViewResponse): void;
