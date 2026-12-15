@@ -13,6 +13,7 @@ import {
 import { RIM_MARGIN_M } from '../craft/tuning.ts';
 import { getBuildingPartSpec, isValidBuildingPartKind } from './catalog.ts';
 import { isBuildingSiteOnOptionBWindow, normaliseBuildingPosSafe } from './option-b.ts';
+import { evaluateEnclosedShelterGrid } from './shelter-grid.ts';
 import {
   BUILDING_AUTHOR_LOCAL,
   BUILDING_DEFAULT_MAX_OPS,
@@ -20,7 +21,6 @@ import {
   BUILDING_MAX_AUTHOR_LEN,
   BUILDING_MAX_PARTS,
   BUILDING_MAX_SLOPE_RAD,
-  BUILDING_SHELTER_RADIUS_M,
   BUILDING_SNAPSHOT_VERSION,
   BUILDING_STEP_H_M,
   type BuildingAuthorKind,
@@ -37,7 +37,6 @@ import {
   MAX_BUILDING_PLACE_REACH_M,
   type ReplayBuildingOpsOptions,
 } from './types.ts';
-import { evaluateEnclosedShelterWasm } from './wasm/index.ts';
 
 function wrapRad(rad: number): number {
   const twoPi = Math.PI * 2;
@@ -326,15 +325,6 @@ function isValidPartId(id: unknown): id is number {
   );
 }
 
-function countBits4(mask: number): number {
-  let c = 0;
-  if ((mask & 1) !== 0) c++;
-  if ((mask & 2) !== 0) c++;
-  if ((mask & 4) !== 0) c++;
-  if ((mask & 8) !== 0) c++;
-  return c;
-}
-
 /**
  * Evaluates enclosed-shelter status zero-allocation from placed parts and populates
  * `buf.enclosed` per instance (`1` inside an enclosed beacon/roof+3-wall shelter).
@@ -345,116 +335,7 @@ export function evaluateEnclosedShelterInto(
   buf: BuildingPartInstanceBuffer | null,
   out: BuildingShelterEvaluation,
 ): BuildingShelterEvaluation {
-  const count = parts.length;
-  if (
-    count > 0 &&
-    Number.isFinite(circumferenceM) &&
-    circumferenceM > 0 &&
-    evaluateEnclosedShelterWasm(parts, circumferenceM, buf, out)
-  ) {
-    return out;
-  }
-  for (let i = 0; i < count; i++) {
-    const p = parts[i];
-    if (p) p.enclosed = false;
-    if (buf && i < buf.capacity) buf.enclosed[i] = 0;
-  }
-  out.sheltered = false;
-  out.shelterCenter = null;
-  out.radiusM = BUILDING_SHELTER_RADIUS_M;
-  out.wallCount = 0;
-  out.roofCount = 0;
-  if (count === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return out;
-
-  const rMax = BUILDING_SHELTER_RADIUS_M;
-  const rMaxSq = rMax * rMax;
-
-  // Evaluate all shelter-beacon anchors first, then roof-slate anchors, so an open beacon
-  // elsewhere on the ring never masks a fully enclosed shelter (#1522).
-  let bestWalls = 0;
-  let bestRoofs = 0;
-  let winningAnchor: BuildingPartRecord | null = null;
-
-  for (let pass = 0; pass < 2 && !winningAnchor; pass++) {
-    const targetKind = pass === 0 ? 'shelter-beacon' : 'roof-slate';
-    for (let a = 0; a < count; a++) {
-      const anchor = parts[a];
-      if (!anchor || anchor.kind !== targetKind || !isPosFinite(anchor.pos)) continue;
-
-      let wallCount = 0;
-      let roofCount = 0;
-      let quadrantMask = 0;
-      for (let i = 0; i < count; i++) {
-        const p = parts[i];
-        if (!p || !isValidBuildingPartKind(p.kind) || !isPosFinite(p.pos)) continue;
-        const ds = deltaPosS(anchor.pos, p.pos, circumferenceM);
-        const du = p.pos.u - anchor.pos.u;
-        const dh = p.pos.h - anchor.pos.h;
-        if (
-          !Number.isFinite(ds) ||
-          !Number.isFinite(du) ||
-          !Number.isFinite(dh) ||
-          ds * ds + du * du > rMaxSq ||
-          Math.abs(dh) > 6.5
-        ) {
-          continue;
-        }
-
-        const spec = getBuildingPartSpec(p.kind);
-        if (spec.roofCover) {
-          roofCount++;
-        } else if (spec.wallSupport) {
-          wallCount++;
-          if (Math.abs(ds) >= Math.abs(du)) {
-            quadrantMask |= ds >= 0 ? 1 : 2;
-          } else {
-            quadrantMask |= du >= 0 ? 4 : 8;
-          }
-        }
-      }
-
-      if (wallCount >= 3 && countBits4(quadrantMask) >= 3 && roofCount >= 1) {
-        winningAnchor = anchor;
-        out.wallCount = wallCount;
-        out.roofCount = roofCount;
-        break;
-      }
-      if (wallCount + roofCount > bestWalls + bestRoofs) {
-        bestWalls = wallCount;
-        bestRoofs = roofCount;
-      }
-    }
-  }
-
-  if (!winningAnchor) {
-    out.wallCount = bestWalls;
-    out.roofCount = bestRoofs;
-    return out;
-  }
-
-  out.sheltered = true;
-  out.shelterCenter = {
-    ts0: winningAnchor.pos.ts0,
-    s: winningAnchor.pos.s,
-    u: winningAnchor.pos.u,
-    h: winningAnchor.pos.h,
-  };
-  for (let i = 0; i < count; i++) {
-    const p = parts[i];
-    if (!p) continue;
-    const ds = deltaPosS(winningAnchor.pos, p.pos, circumferenceM);
-    const du = p.pos.u - winningAnchor.pos.u;
-    const dh = p.pos.h - winningAnchor.pos.h;
-    const inside =
-      Number.isFinite(ds) &&
-      Number.isFinite(du) &&
-      Number.isFinite(dh) &&
-      ds * ds + du * du <= rMaxSq &&
-      Math.abs(dh) <= 6.5;
-    p.enclosed = inside;
-    if (buf && i < buf.capacity) buf.enclosed[i] = inside ? 1 : 0;
-  }
-  return out;
+  return evaluateEnclosedShelterGrid(parts, circumferenceM, buf, out);
 }
 
 export class RingBuildingLog {
