@@ -365,4 +365,73 @@ describe('terrain cache WAT/WASM baker (#1910)', () => {
     );
     expect(m.normalisedMs).toBeLessThan(10);
   });
+
+  it('uses fixed-width SIMD without Relaxed SIMD and matches subnormal & tail-overlap boundaries', () => {
+    const wat = readFileSync(join(HERE, 'cache-wasm/cache-kernel.wat'), 'utf8');
+    expect(wat).toMatch(/\b(f32x4|i32x4|i8x16)\./);
+    expect(wat).not.toContain('relaxed_');
+
+    const linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteU32 = new Uint32Array(paletteBytes.buffer);
+    packTerrainMaterials(DEFAULT_TERRAIN_MATERIALS, linearPalette);
+    packTerrainMaterialsRgba8Srgb(DEFAULT_TERRAIN_MATERIALS, paletteBytes);
+
+    // Gentle gradient whose level-0 slope (~1.2e-5) falls into f16 subnormal range (< 2^-14),
+    // plus sub-water-level height at the 4488 tail and distinct material at index 4224.
+    const heights = new Float32Array(H_LEN);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        heights[gy * TILE_HEIGHT_SAMPLES + gx] = 10 + (gx + gy * 2) * 0.002;
+      }
+    }
+    heights[H_LEN - 1] = -5;
+    const material = new Uint8Array(M_LEN).fill(1);
+    material[M_LEN - 1] = 2;
+
+    const tile: TileData = {
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey: 'r',
+      heights,
+      material,
+      minH: -5,
+      maxH: 11,
+    };
+
+    const bw = makeBuffers();
+    const bt = makeBuffers();
+    setForceTerrainCacheTsFallback(false);
+    const hw = bakeTerrainLayer(
+      tile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      bw.heightScratch,
+      bw.slopeScratch,
+      bw.materialScratch,
+      bw.materialScratchU32,
+    );
+    setForceTerrainCacheTsFallback(true);
+    const ht = bakeTerrainLayer(
+      tile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      bt.heightScratch,
+      bt.slopeScratch,
+      bt.materialScratch,
+      bt.materialScratchU32,
+    );
+
+    expect(hw[H_LEN - 1]).toBe(ht[H_LEN - 1]);
+    for (let i = 0; i < bw.slopeScratch.length; i++) {
+      expect(isHalfFinite(bw.slopeScratch[i] ?? 0)).toBe(true);
+      expect(
+        Math.abs(halfToNumber(bw.slopeScratch[i] ?? 0) - halfToNumber(bt.slopeScratch[i] ?? 0)),
+      ).toBeLessThanOrEqual(1e-6);
+    }
+    expect(bw.materialScratchU32[M_LEN - 1]).toBe(bt.materialScratchU32[M_LEN - 1]);
+  });
 });
