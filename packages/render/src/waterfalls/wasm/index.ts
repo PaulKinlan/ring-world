@@ -1,6 +1,7 @@
 // Zero-import synchronous WASM kernel wrapper for `render/waterfalls` culling and ribbon
 // mesh construction (`packages/render/src/waterfalls/{cull,ribbon}.ts`).
 // Falls back cleanly to pure TS when `WebAssembly` is unavailable or synchronous compilation fails.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import type { MistMode, VisibleWaterfall, WaterfallCameraState } from '../cull.ts';
 import type { WaterfallFeature } from '../features.ts';
 import { RIBBON_VERTEX_STRIDE_FLOATS, type RibbonMesh } from '../ribbon.ts';
@@ -83,6 +84,18 @@ interface WaterfallsWasmKernel {
   readonly idxU16: Uint16Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
+let cachedKernel: WaterfallsWasmKernel | null | undefined;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 2-page waterfalls WASM instance while keeping the compiled Module cached. */
+export function disposeWaterfallsWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
 function initWaterfallsWasmKernel(): WaterfallsWasmKernel | null {
   try {
     if (
@@ -93,9 +106,10 @@ function initWaterfallsWasmKernel(): WaterfallsWasmKernel | null {
     ) {
       return null;
     }
-    const wasmBytes = getWaterfallsWasmBytes();
-    const mod = new WebAssembly.Module(wasmBytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getWaterfallsWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as Partial<WaterfallsWasmExports>;
     if (
       !exports.mem ||
@@ -125,17 +139,18 @@ function initWaterfallsWasmKernel(): WaterfallsWasmKernel | null {
   }
 }
 
-let cachedKernel: WaterfallsWasmKernel | null | undefined;
-
 function getWaterfallsWasmKernel(): WaterfallsWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initWaterfallsWasmKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
 /** Clears the cached synchronous WASM instance so runtime fallback can be exercised in tests. */
 export function resetWaterfallsWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
 }
 
