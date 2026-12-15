@@ -19,63 +19,93 @@ import {
   type ThreadId,
   type WorkerScope,
 } from '@arcward/core';
-import { type JobOutput, listen, type PortLike, serveJobs } from '@arcward/transport';
+import { listen, type PortLike, serveJobs } from '@arcward/transport';
 import { type RingContext, ringContext } from './context/ring-context.ts';
 import { ensureGeneratorForSpec, needsWorldGeneratorLoad } from './generators/lazy.ts';
+import * as overviewJobModule from './overview/job.ts';
+import * as terrainJobModule from './terrain/job.ts';
+import * as waterJobModule from './water/job.ts';
+import {
+  extractJobHandler,
+  isPlainRecord,
+  type JobModule,
+  registerJobHandlers,
+  type WorldgenJobHandler,
+} from './worker-registry.ts';
 
-/** Contract implemented by every `./**\/job.ts` handler module inside `@arcward/worldgen`. */
-export interface WorldgenJobHandler<
-  J extends { kind: string; ringKey: RingKey } = GenJob,
-  R = GenResult,
-> {
-  readonly kind: J['kind'];
-  handle(ctx: RingContext, job: J): JobOutput<R> | Promise<JobOutput<R>>;
-}
+export { discoverJobHandlers } from './worker-handlers-eager.ts';
+export {
+  type JobModule,
+  registerJobHandlers,
+  type WorldgenJobHandler,
+} from './worker-registry.ts';
 
-export interface JobModule {
-  jobHandler?: WorldgenJobHandler<GenJob, GenResult>;
-  default?: WorldgenJobHandler<GenJob, GenResult>;
-}
+export type LazyJobLoaderEntry = readonly [
+  kind: string,
+  load: () => Promise<JobModule | Record<string, unknown>>,
+];
 
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const DEFAULT_LAZY_JOB_LOADERS: readonly LazyJobLoaderEntry[] = [
+  ['genPlants', () => import('./life/placement/job.ts')],
+  ['genTreeMesh', () => import('./life/shapes/job.ts')],
+  ['genGrovePlants', () => import('./groves/job.ts')],
+  ['genSectorFeatures', () => import('./features/job.ts')],
+  ['genTelescopePatch', () => import('./telescope/job.ts')],
+];
+
+function createLazyJobHandler(
+  kind: string,
+  load: () => Promise<JobModule | Record<string, unknown>>,
+): WorldgenJobHandler<GenJob, GenResult> {
+  let resolved: WorldgenJobHandler<GenJob, GenResult> | null = null;
+  let pending: Promise<WorldgenJobHandler<GenJob, GenResult>> | null = null;
+
+  const ensureLoaded = (): Promise<WorldgenJobHandler<GenJob, GenResult>> => {
+    if (resolved) return Promise.resolve(resolved);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => load())
+        .then((mod) => {
+          const handler = extractJobHandler(`lazy job "${kind}"`, mod, kind);
+          resolved = handler;
+          return handler;
+        })
+        .catch((err) => {
+          pending = null;
+          throw err;
+        });
+    }
+    return pending;
+  };
+
+  return {
+    kind: kind as GenJob['kind'],
+    handle(ctx, job) {
+      if (resolved) return resolved.handle(ctx, job);
+      return ensureLoaded().then((handler) => handler.handle(ctx, job));
+    },
+  };
 }
 
 /**
- * Build a deterministic `kind -> handler` registry from discovered job modules.
- * Exported for unit testing.
+ * Builds the worker job registry keeping Tile-0 / early terrain, water, and overview handlers
+ * eager while dynamically importing secondary and opt-in job modules on first dispatch (#6433).
  */
-export function registerJobHandlers(
-  modules: Record<string, JobModule>,
+export function discoverLazyJobHandlers(
+  lazyLoaders: readonly LazyJobLoaderEntry[] = DEFAULT_LAZY_JOB_LOADERS,
 ): Map<string, WorldgenJobHandler<GenJob, GenResult>> {
-  if (!isPlainRecord(modules)) {
-    throw new RangeError('registerJobHandlers: modules must be an object');
-  }
-  const registry = new Map<string, WorldgenJobHandler<GenJob, GenResult>>();
-  // Explicit path sort (plan section 3, rule 4).
-  for (const file of Object.keys(modules).sort()) {
-    const mod = modules[file];
-    const handler = isPlainRecord(mod) ? (mod.jobHandler ?? mod.default) : undefined;
-    if (
-      !isPlainRecord(handler) ||
-      typeof handler.kind !== 'string' ||
-      handler.kind.trim().length === 0 ||
-      typeof handler.handle !== 'function'
-    ) {
-      throw new Error(`${file} does not export \`jobHandler\` (or default) with kind and handle`);
+  const registry = registerJobHandlers({
+    './overview/job.ts': overviewJobModule as JobModule,
+    './terrain/job.ts': terrainJobModule as JobModule,
+    './water/job.ts': waterJobModule as JobModule,
+  });
+  for (const [kind, load] of lazyLoaders) {
+    if (registry.has(kind)) {
+      throw new Error(`duplicate worldgen job handler for kind "${kind}"`);
     }
-    const typedHandler = handler as unknown as WorldgenJobHandler<GenJob, GenResult>;
-    if (registry.has(typedHandler.kind)) {
-      throw new Error(`duplicate worldgen job handler for kind "${typedHandler.kind}" (${file})`);
-    }
-    registry.set(typedHandler.kind, typedHandler);
+    registry.set(kind, createLazyJobHandler(kind, load));
   }
   return registry;
-}
-
-/** Discover every `./**\/job.ts` handler in `@arcward/worldgen` at any nesting depth. */
-export function discoverJobHandlers(): Map<string, WorldgenJobHandler<GenJob, GenResult>> {
-  return registerJobHandlers(import.meta.glob<JobModule>('./**/job.ts', { eager: true }));
 }
 
 export interface WorldgenWorkerHandle {
@@ -114,7 +144,7 @@ function isPostablePort(v: unknown): v is MessagePort {
  */
 export function startWorldgenWorker(
   scope: WorkerScope,
-  handlers: Map<string, WorldgenJobHandler<GenJob, GenResult>> = discoverJobHandlers(),
+  handlers: Map<string, WorldgenJobHandler<GenJob, GenResult>> = discoverLazyJobHandlers(),
 ): WorldgenWorkerHandle {
   if (!isPlainRecord(scope)) {
     throw new RangeError('startWorldgenWorker: scope must be an object');
