@@ -28,7 +28,7 @@ const WORD_HAS_OTHER_VIS = 0x2000;
 const WORD_VISIBLE = 0x1000;
 const WORD_BUCKET_MASK = 0x0fff;
 
-export interface ModelsCullPackTsScratch {
+interface ModelsCullPackTsScratch {
   domWord: Uint16Array;
   otherBucket: Uint16Array;
   weight: Float32Array;
