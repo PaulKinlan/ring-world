@@ -20,6 +20,9 @@ Live production telemetry (`arcward.app/admin/api/summary?since=2h`) recorded `r
 
 ## Verification
 
-- Stage 1 (`0` Chromium):
+- Stage 1 (`0` Chromium, `dcef77e78`):
   - `pnpm --filter @arcward/render exec vitest run --project node src/frame/coalesce-telemetry.test.ts src/frame/coalesce.test.ts src/frame/renderer.test.ts`: 3 files, 38 tests passed (539 ms).
-  - Pending Stage 1 `pnpm check --strict --browser=none` and Stage 2 Chromium / `tool-bench` visual checks once `[chromium-slot]` is granted.
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: passed in 37 s (7/7 tasks, `@arcward/web:test:node` 457/457 / 2741/2741, bundle-budget passed).
+- Stage 2 (merged `origin/main@7932abd15`):
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser`: `17/17` passed (`14.95s`, all 7 Apple Metal 3 reference views matched within tolerance).
+  - Final `pnpm check --strict` run recorded on PR head.
