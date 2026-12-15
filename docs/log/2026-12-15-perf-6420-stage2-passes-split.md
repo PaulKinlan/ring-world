@@ -44,4 +44,6 @@ Of those 35 bundled passes:
 
 ## Checks
 
-- Pending full Stage-1 `pnpm check --strict --browser=none`.
+- `pnpm --filter @arcward/render exec vitest run src/frame/passes-lazy.test.ts`: `12/12` passed.
+- `pnpm --filter @arcward/web exec vitest run dev/default-boot-barrel.test.ts dev/worklet-dist.test.ts`: `3/3` passed (`worklets=34`, `jsAssets=816 <= 825`, `bootClosure=72 <= 80`).
+- Stage-1 `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` run on PR #6422 head commit (receipt commented on PR #6422).

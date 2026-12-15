@@ -382,18 +382,18 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     }
 
     // Partitioning into Stage-1 vs Stage-2 never puts any Stage-2 pass in Stage-1 slots.
-    const slots: PassSlot[] = entries.map((e) => ({
+    const desktopFlags = new Set([...BARE_ROOT_RENDER_FLAGS, 'fauna', 'models', 'arch-optics']);
+    const desktopCandidates: PassSlot[] = enabledLazyPasses(entries, desktopFlags, {
+      ends: 'rim',
+      bands: 1,
+    }).map((e) => ({
       id: e.id,
       meta: e.meta,
       module: null,
       load: e.load,
       loadPromise: null,
     }));
-    const partitioned = partitionBootSlots(
-      slots,
-      new Set([...BARE_ROOT_RENDER_FLAGS, 'fauna', 'models', 'arch-optics']),
-      { ends: 'rim', bands: 1 },
-    );
+    const partitioned = partitionBootSlots(desktopCandidates, true);
     for (const slot of partitioned.stage1) {
       expect(s2Hifi.has(slot.id), `Stage-1 must exclude ${slot.id}`).toBe(false);
       expect(s2World.has(slot.id), `Stage-1 must exclude ${slot.id}`).toBe(false);
@@ -409,9 +409,9 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     let stage2WorldLoads = 0;
     const stubModule = (flagName: string): PassModule => ({
       flag: flagName,
-      createPass: () =>
+      default: () =>
         ({ name: flagName, order: 100, init() {}, encode() {} }) as unknown as ReturnType<
-          PassModule['createPass']
+          PassModule['default']
         >,
     });
 
