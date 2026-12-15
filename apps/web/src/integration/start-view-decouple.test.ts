@@ -895,4 +895,65 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
     detachFirstLight?.();
     detachFirstLap?.();
   });
+
+  it('skips first-light arrival teleport when user keydown occurs before mount completes (#6618)', async () => {
+    const keyListeners = new Set<() => void>();
+    const prevWin = (globalThis as { window?: unknown }).window;
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        addEventListener(type: string, fn: () => void) {
+          if (type === 'keydown') keyListeners.add(fn);
+        },
+        removeEventListener(type: string, fn: () => void) {
+          if (type === 'keydown') keyListeners.delete(fn);
+        },
+      },
+      configurable: true,
+    });
+    try {
+      const { spec } = buildRing('amber-hollow', presets.small ?? {});
+      const sent: unknown[] = [];
+      let resolveRingReady!: () => void;
+      const ringReady = new Promise<void>((r) => {
+        resolveRingReady = r;
+      });
+      const stubApp = {
+        spec,
+        address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+        flags: ['first-light'],
+        started: Promise.resolve(true),
+        ringReady,
+        readCurrentView: () => ({
+          pos: { ts0: 2, s: 12, u: 5, h: 18 },
+          look: [0.3, 0.05] as const,
+          timeS: 1000,
+          mode: 'walk' as const,
+        }),
+        readLiveView: () => null,
+        sim: {
+          on: () => () => {},
+          send(msg: unknown) {
+            sent.push(msg);
+          },
+        },
+      } as unknown as App;
+
+      const detach = firstLightFlag.apply?.(stubApp);
+      // Simulate player pressing KeyW while ringReady / lazy mount is pending.
+      expect(keyListeners.size).toBe(1);
+      for (const fn of [...keyListeners]) fn();
+      expect(keyListeners.size).toBe(0);
+
+      resolveRingReady();
+      await vi.dynamicImportSettled();
+      await new Promise((r) => setTimeout(r, 25));
+
+      expect(sent.some((m) => (m as { type?: string })?.type === 'teleport')).toBe(false);
+      expect(sent.some((m) => (m as { type?: string })?.type === 'setTime')).toBe(false);
+      detach?.();
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+      else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true });
+    }
+  });
 });

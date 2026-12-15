@@ -70,6 +70,8 @@ export interface AttachFirstLightOptions {
   readonly nowMs?: () => number;
   /** Optional RingContext factory override for unit tests. */
   readonly getRingContext?: (spec: RingSpec) => RingContext | null;
+  /** Skip initial arrival teleport/time framing when user input already occurred before mount (#6618). */
+  readonly skipArrivalFraming?: boolean;
 }
 
 function safeSend(app: App, msg: Parameters<NonNullable<App['sim']>['send']>[0]): void {
@@ -551,7 +553,7 @@ export function attachFirstLight(
     clearMobileStartWatch();
     startedSequence = true;
     attachSimListeners();
-    configureForRing(app.spec, true);
+    configureForRing(app.spec, safeOpts.skipArrivalFraming !== true);
   }
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {

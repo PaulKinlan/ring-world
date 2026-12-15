@@ -20,7 +20,19 @@ const flag: FeatureFlag = {
   apply(app) {
     if (!app.spec) return undefined;
     let stopped = false;
+    let userActed = false;
     let controller: FirstLightController | undefined;
+    const win = typeof window !== 'undefined' ? window : null;
+    const removeInputListeners = () => {
+      win?.removeEventListener('keydown', onUserInput);
+      win?.removeEventListener('pointerdown', onUserInput);
+    };
+    const onUserInput = () => {
+      userActed = true;
+      removeInputListeners();
+    };
+    win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
+    win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
 
     mountLazyFlag(
       async () => {
@@ -28,12 +40,14 @@ const flag: FeatureFlag = {
         return mod;
       },
       ({ attachFirstLight }) => {
+        removeInputListeners();
         if (stopped) return;
-        controller = attachFirstLight(app);
+        controller = attachFirstLight(app, userActed ? { skipArrivalFraming: true } : undefined);
       },
       {
         isStopped: () => stopped,
         onError: () => {
+          removeInputListeners();
           // Optional onboarding flag: dynamic load failure never blocks the page.
         },
       },
@@ -41,6 +55,7 @@ const flag: FeatureFlag = {
 
     return () => {
       stopped = true;
+      removeInputListeners();
       controller?.stop();
       controller = undefined;
     };
