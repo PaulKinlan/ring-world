@@ -15,7 +15,7 @@ interface SidebandMessageEvent {
 }
 
 /** True when `data` is a start-view sideband request meant for `gen0`. */
-export function isStartViewSidebandRequest(data: unknown): data is StartViewSidebandRequest {
+function isStartViewSidebandRequest(data: unknown): data is StartViewSidebandRequest {
   if (!data || typeof data !== 'object') return false;
   const candidate = data as Partial<StartViewSidebandRequest>;
   return candidate.__arcwardStartView === true && typeof candidate.id === 'number';
