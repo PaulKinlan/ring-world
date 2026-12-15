@@ -21,6 +21,7 @@ import {
 import { sculptModelsMiddleware } from './dev/sculpt-models-middleware.ts';
 import { sculptNanoBananaMiddleware } from './dev/sculpt-nano-banana-middleware.ts';
 import { surfaces } from './dev/surfaces.ts';
+import { wgslStrip } from './dev/wgsl-strip.ts';
 import { workbenches } from './dev/workbenches.ts';
 
 const repo = resolve(import.meta.dirname, '../..');
@@ -170,6 +171,9 @@ export default defineConfig(({ command }) => {
     // Workers are ES modules in development and in the build.
     worker: {
       format: 'es',
+      // Worker bundles have their own plugin pipeline; the render worker's passes embed most
+      // of the WGSL, so strip it there too (#6534).
+      plugins: () => (command === 'build' ? [wgslStrip()] : []),
       rolldownOptions: {
         output: {
           // Shared worker chunks can import each other. Preserve module order so
@@ -221,6 +225,7 @@ export default defineConfig(({ command }) => {
             workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
           ]
         : [
+            wgslStrip(),
             surfaces(repo),
             models(repo),
             flagManifest(repo),

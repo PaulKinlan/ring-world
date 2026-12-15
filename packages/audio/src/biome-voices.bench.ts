@@ -1334,7 +1334,7 @@ test('39-voice complete AudioWorklet DSP, cold-compile, residency & amortization
   // 1. Verify 100% coverage against every checked-in `.wasm` file under `packages/audio/src/`.
   const discovered = discoverAllWasmFiles(SRC_DIR);
   const registered = [...new Set(ALL_VOICES.map((v) => v.wasmRelPath))].sort();
-  expect(discovered).toHaveLength(17);
+  expect(discovered).toHaveLength(16);
   expect(registered).toEqual(discovered);
 
   // Warm V8 WASM compiler engine once with a minimal 8-byte empty module (Design 70 §4).

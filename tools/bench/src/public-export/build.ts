@@ -61,7 +61,7 @@ const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
 // Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
 const COLD_BOOT_BUDGETS = {
   initialHtmlAndPreloadGz: 75_000,
-  onboardingBootGz: 90_000,
+  onboardingBootGz: 50_000,
   firstViewMs: 5_000,
 } as const;
 
@@ -128,6 +128,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     onboardingBootGz: 46_598,
     firstFrameP50Ms: null,
     note: 'Lazy obs/input + boot-deferred cut bare / to 70,587 B gz (-55.8%); Stage-2 split cut Frame-1 default-passes -62% to 285 kB gz; budgets 75 kB / 310 kB (#6434).',
+  },
+  {
+    date: '2026-12-15',
+    commit: '79c236e36',
+    label: 'Boot-Chunk Ratchets & Asset Diet (#6435/#6448/#6480/#6484)',
+    initialHtmlAndPreloadGz: 70_904,
+    onboardingBootGz: 46_698,
+    firstFrameP50Ms: null,
+    note: 'worldgen-boot -72.5% to 43,151 B gz and boot-features -36.2% to 134,671 B gz now ratcheted (46 kB / 144 kB); onboarding 50 kB and Frame-1 300 kB caps; -83 MB deployed assets (#6529).',
   },
 ];
 
