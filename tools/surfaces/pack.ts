@@ -10,7 +10,7 @@
 //   node tools/surfaces/pack.ts --cache <dir> --out assets/surfaces [--download] [--verify]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   BC4_HR_RDO,
@@ -93,7 +93,7 @@ export interface SurfaceManifestEntry {
     };
     '2k': {
       bc: { normal: PackedFileRef; hr: PackedFileRef };
-      fallback: { normal: PackedFileRef; hr: PackedFileRef };
+      fallback?: { normal: PackedFileRef; hr: PackedFileRef };
     };
   };
 }
@@ -808,7 +808,7 @@ export async function packLibrary(opts: {
   let bc1kBytes = 0;
   let bc2kBytes = 0;
   let fallback1kBytes = 0;
-  let fallback2kBytes = 0;
+  const fallback2kBytes = 0;
 
   for (const item of catalog) {
     if (opts.download) {
@@ -862,21 +862,13 @@ export async function packLibrary(opts: {
       1,
     );
     const fb1kHrRef = wRef(`1k/fallback/${item.id}.hr.png`, pf.fb1kHr, pd.fb1kHr, 1);
-    const fb2kNormalRef = wRef(
-      `2k/fallback/${item.id}.normal.png`,
-      pf.fb2kNormal,
-      pd.fb2kNormal,
-      1,
-    );
-    const fb2kHrRef = wRef(`2k/fallback/${item.id}.hr.png`, pf.fb2kHr, pd.fb2kHr, 1);
 
     bc1kBytes += bc1kNormalRef.bytes + bc1kHrRef.bytes;
     bc2kBytes += bc2kNormalRef.bytes + bc2kHrRef.bytes;
     fallback1kBytes += fb1kNormalRef.bytes + fb1kHrRef.bytes;
-    fallback2kBytes += fb2kNormalRef.bytes + fb2kHrRef.bytes;
 
     console.log(
-      `[pack] ${item.id.padEnd(14)} 1K-BC=${((bc1kNormalRef.bytes + bc1kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | 2K-BC=${((bc2kNormalRef.bytes + bc2kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | 1K-FB=${((fb1kNormalRef.bytes + fb1kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | 2K-FB=${((fb2kNormalRef.bytes + fb2kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | meanH=${packed.stats.meanHeight.toFixed(3)} meanR=${packed.stats.meanRoughness.toFixed(3)} | PSNR(N=${packed.quality.normalPsnr2kDb.toFixed(1)},HR=${packed.quality.hrPsnr2kDb.toFixed(1)})dB`,
+      `[pack] ${item.id.padEnd(14)} 1K-BC=${((bc1kNormalRef.bytes + bc1kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | 2K-BC=${((bc2kNormalRef.bytes + bc2kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | 1K-FB=${((fb1kNormalRef.bytes + fb1kHrRef.bytes) / 1024).toFixed(0).padStart(4)} KB | meanH=${packed.stats.meanHeight.toFixed(3)} meanR=${packed.stats.meanRoughness.toFixed(3)} | PSNR(N=${packed.quality.normalPsnr2kDb.toFixed(1)},HR=${packed.quality.hrPsnr2kDb.toFixed(1)})dB`,
     );
 
     entries.push({
@@ -901,7 +893,6 @@ export async function packLibrary(opts: {
         },
         '2k': {
           bc: { normal: bc2kNormalRef, hr: bc2kHrRef },
-          fallback: { normal: fb2kNormalRef, hr: fb2kHrRef },
         },
       },
     });
@@ -1091,11 +1082,11 @@ export function verifyPackedLibrary(
           );
         }
       }
-      const fb = readVerifiedRef(
-        sid,
-        getRef(tiers, tier, 'fallback', kind),
-        `${tier}.fallback.${kind}`,
-      );
+      const fbRef = getRef(tiers, tier, 'fallback', kind);
+      const fb =
+        tier === '2k' && fbRef === null
+          ? null
+          : readVerifiedRef(sid, fbRef, `${tier}.fallback.${kind}`);
       if (fb) {
         try {
           const hdr = verifyPng(fb.bytes);
@@ -1160,6 +1151,10 @@ export function verifyPackedLibrary(
   if (fb2kSum >= max2kBytes)
     errors.push(`2K fallback total ${fb2kSum} bytes exceeds budget (${max2kBytes})`);
 
+  if (fb2kSum === 0 && existsSync(join(outDir, '2k/fallback'))) {
+    const stale = readdirSync(join(outDir, '2k/fallback'));
+    if (stale.length > 0) errors.push(`Unexpected stale 2k/fallback files (${stale.length})`);
+  }
   return errors;
 }
 

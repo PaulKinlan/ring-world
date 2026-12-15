@@ -1,4 +1,13 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MODEL_VERTEX_LAYOUT } from '@arcward/core';
@@ -131,15 +140,32 @@ describe('meshopt compression', () => {
     const manifest = JSON.parse(readFileSync(join(surfacesDir, 'manifest.json'), 'utf8')) as {
       surfaces: readonly unknown[];
     };
-    const expectedFallbackFiles = manifest.surfaces.length * 2;
+    const expectedFiles = manifest.surfaces.length * 2;
     const report: SurfaceAuditReport = auditSurfaceFallbackAssets(surfacesDir);
-    const first: SurfaceFallbackEntry | undefined = report.redundantFallback2kFiles[0];
-    expect(first?.hasBc2kPeer).toBe(true);
-    expect(expectedFallbackFiles).toBeGreaterThanOrEqual(26);
-    expect(report.fallback2kFiles).toBe(expectedFallbackFiles);
-    expect(report.fallback2kBytes).toBeGreaterThan(30_000_000);
-    expect(report.redundantFallback2kFiles.length).toBe(expectedFallbackFiles);
-    expect(report.potentialSavingsBytes).toBe(report.fallback2kBytes);
-    expect(report.fallback1kFiles).toBe(expectedFallbackFiles);
+    expect(report.fallback2kFiles).toBe(0);
+    expect(report.fallback2kBytes).toBe(0);
+    expect(report.potentialSavingsBytes).toBe(0);
+    expect(report.redundantFallback2kFiles).toEqual([]);
+    expect(report.fallback1kFiles).toBe(expectedFiles);
+    expect(report.bc2kFiles).toBe(expectedFiles);
+
+    // Synthetic probe still detects redundant 2K fallback PNGs whenever peers exist.
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-surface-audit-'));
+    try {
+      for (const sub of ['2k/fallback', '1k/fallback', '2k/bc', '1k/bc']) {
+        mkdirSync(join(tmp, sub), { recursive: true });
+      }
+      writeFileSync(join(tmp, '2k/fallback/rock.normal.png'), new Uint8Array(1234));
+      writeFileSync(join(tmp, '1k/fallback/rock.normal.png'), new Uint8Array(400));
+      writeFileSync(join(tmp, '2k/bc/rock.normal.ktx2'), new Uint8Array(900));
+      const syn = auditSurfaceFallbackAssets(tmp);
+      const entry: SurfaceFallbackEntry | undefined = syn.redundantFallback2kFiles[0];
+      expect(entry?.hasBc2kPeer).toBe(true);
+      expect(entry?.hasFallback1kPeer).toBe(true);
+      expect(syn.fallback2kFiles).toBe(1);
+      expect(syn.potentialSavingsBytes).toBe(1234);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
