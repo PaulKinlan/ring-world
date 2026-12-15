@@ -43,6 +43,23 @@ export interface EarnedMomentTracker {
   deepCavernEarned: boolean;
   /** Whether the M6 Builders' Gate orbital approach sting has fired on the current ring. */
   systemGateEarned: boolean;
+  /** World Experience siteIds whose discovery sting already fired on the current ring. */
+  readonly seenExperienceSites: Set<string>;
+  /** Timestamp of the last gentle World Experience harmonic breath (`-Infinity` if never). */
+  lastHarmonicMs: number;
+  /** SiteId of the last World Experience harmonic breath (`null` if none). */
+  lastHarmonicSiteId: string | null;
+}
+
+export const EXPERIENCE_HARMONIC_COOLDOWN_MS = 22_000;
+export const EXPERIENCE_HARMONIC_SWITCH_COOLDOWN_MS = 6_000;
+export const EXPERIENCE_HARMONIC_PEAK_GAIN = 0.024;
+
+export interface HarmonicStingParams {
+  readonly frequencyHz: number;
+  readonly overtoneHz: number;
+  readonly gainScale: number;
+  readonly pan: number;
 }
 
 export const NIGHT_DAYLIGHT_MAX = 0.2;
@@ -80,6 +97,9 @@ export function createEarnedMomentTracker(): EarnedMomentTracker {
     shelterHearthEarned: false,
     deepCavernEarned: false,
     systemGateEarned: false,
+    seenExperienceSites: new Set<string>(),
+    lastHarmonicMs: Number.NEGATIVE_INFINITY,
+    lastHarmonicSiteId: null,
   };
 }
 
@@ -306,4 +326,86 @@ export function claimSystemSpaceGateMoment(
   if (!reachedGate) return false;
   tracker.systemGateEarned = true;
   return true;
+}
+
+/**
+ * Claims at most one restrained `'discovery'` sting per unique Wave 40 World Experience site
+ * on the active ring (`#6475`), honoring `DISCOVERY_COOLDOWN_MS`.
+ */
+export function claimWorldExperienceMoment(
+  tracker: EarnedMomentTracker,
+  siteId: string | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  const cleanId = typeof siteId === 'string' ? siteId.trim() : '';
+  if (!cleanId || tracker.seenExperienceSites.has(cleanId)) return false;
+  if (!claimDiscoveryMoment(tracker, nowMs)) return false;
+  tracker.seenExperienceSites.add(cleanId);
+  return true;
+}
+
+/**
+ * Validates and rate-limits incoming `arcward:experience-harmonic` payloads into whisper-quiet
+ * dual-sine breath parameters (`<= 0.024` linear gainScale, cooldown-gated, #6475).
+ */
+export function evaluateHarmonicStingParams(
+  tracker: EarnedMomentTracker,
+  rawDetail: unknown,
+  nowMs: number,
+): HarmonicStingParams | null {
+  if (
+    !tracker ||
+    typeof tracker !== 'object' ||
+    Array.isArray(tracker) ||
+    !rawDetail ||
+    typeof rawDetail !== 'object' ||
+    Array.isArray(rawDetail)
+  ) {
+    return null;
+  }
+  const rec = rawDetail as Record<string, unknown>;
+  if ((Object.hasOwn(rec, 'active') ? rec.active : undefined) !== true) return null;
+  const rawGain = Object.hasOwn(rec, 'gain') ? rec.gain : undefined;
+  const rawFreq = Object.hasOwn(rec, 'fundamentalHz') ? rec.fundamentalHz : undefined;
+  const rawRatio = Object.hasOwn(rec, 'overtoneRatio') ? rec.overtoneRatio : undefined;
+  const rawBearing = Object.hasOwn(rec, 'bearingRad') ? rec.bearingRad : 0;
+  const rawSiteId = Object.hasOwn(rec, 'siteId') ? rec.siteId : undefined;
+  if (
+    typeof rawGain !== 'number' ||
+    !Number.isFinite(rawGain) ||
+    rawGain <= 0.08 ||
+    typeof rawFreq !== 'number' ||
+    !Number.isFinite(rawFreq) ||
+    rawFreq < 40 ||
+    rawFreq > 260 ||
+    typeof rawRatio !== 'number' ||
+    !Number.isFinite(rawRatio) ||
+    rawRatio < 1 ||
+    rawRatio > 2.5
+  ) {
+    return null;
+  }
+  const siteId = typeof rawSiteId === 'string' && rawSiteId.trim() ? rawSiteId.trim() : null;
+  const now = Number.isFinite(nowMs) ? nowMs : 0;
+  if (Number.isFinite(tracker.lastHarmonicMs) && now < tracker.lastHarmonicMs) {
+    tracker.lastHarmonicMs = now - EXPERIENCE_HARMONIC_COOLDOWN_MS;
+  }
+  const minGap =
+    siteId !== null && tracker.lastHarmonicSiteId === siteId
+      ? EXPERIENCE_HARMONIC_COOLDOWN_MS
+      : EXPERIENCE_HARMONIC_SWITCH_COOLDOWN_MS;
+  if (now - tracker.lastHarmonicMs < minGap) return null;
+
+  tracker.lastHarmonicMs = now;
+  tracker.lastHarmonicSiteId = siteId;
+  const gain01 = Math.max(0, Math.min(1, rawGain));
+  const bearing = typeof rawBearing === 'number' && Number.isFinite(rawBearing) ? rawBearing : 0;
+  const pan = Math.max(-0.8, Math.min(0.8, Math.sin(bearing)));
+  return {
+    frequencyHz: rawFreq,
+    overtoneHz: Math.max(60, Math.min(520, rawFreq * rawRatio)),
+    gainScale: EXPERIENCE_HARMONIC_PEAK_GAIN * gain01,
+    pan,
+  };
 }

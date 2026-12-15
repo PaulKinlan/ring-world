@@ -5,6 +5,7 @@
 
 import {
   FOUNDATION_SURFACE_ID,
+  resolveSurfaceFormatPair,
   SURFACE_INDEX,
   type SurfaceFormat,
   type SurfaceId,
@@ -105,7 +106,7 @@ export function computeSurfaceTransferBytes(
     seen.add(id);
     const entry = byId.get(id);
     if (!entry) continue;
-    const pair = entry.tiers[tier][format];
+    const pair = resolveSurfaceFormatPair(entry, tier, format);
     total += pair.normal.bytes + pair.hr.bytes;
   }
   return total;

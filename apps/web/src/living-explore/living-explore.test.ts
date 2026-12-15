@@ -276,14 +276,14 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
 }
 
 describe('living-explore v7 (?flags=living-explore)', () => {
-  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes all 68 verified zero-HUD world-life & atmospheric spectacles', () => {
+  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes all 66 verified zero-HUD world-life & atmospheric spectacles', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(86);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(84);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
-    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(68);
-    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(68);
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(66);
+    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(66);
     expect(listWorldGenerators().length).toBeGreaterThanOrEqual(24);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
@@ -373,7 +373,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(flagByName('nonexistent-future-flag', allFlags())).toBeUndefined();
   });
 
-  it('composes all 85 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
+  it('composes all 84 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
     const fullCatalog = LIVING_EXPLORE_FLAGS.map((name) => makeStubFlag(name));
     const fullPlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), fullCatalog, [
       'render-terrain',
@@ -386,7 +386,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
 
     // Opt-out symmetry (`no-<flag>` and `-<flag>`) incl. weather-coupled & v4 zero-HUD spectacles.
     const optOutRequested = parseFlags(
-      '?flags=living-explore,photo-mode,no-weather-coupled,no-audio-stings,-first-light,no-traversal-feel,no-sun-shafts,no-sky-flocks,-cloud-glory,no-geothermal-plumes',
+      '?flags=living-explore,photo-mode,no-weather-coupled,no-audio-stings,-first-light,no-traversal-feel,no-sun-shafts,no-sky-flocks,-cloud-glories,no-geothermal-plumes',
     );
     const partialCatalog = LIVING_EXPLORE_FLAGS.filter((n) => n !== 'ui-tool-dock').map((n) =>
       makeStubFlag(n),
@@ -404,22 +404,22 @@ describe('living-explore v7 (?flags=living-explore)', () => {
       'sun-shafts',
       'sky-flocks',
       'geothermal-plumes',
-      'cloud-glory',
+      'cloud-glories',
     ]);
     expect(optOutPlan.missingNames).toEqual(['ui-tool-dock']);
     expect(optOutPlan.activeNames).not.toContain('weather-coupled');
     expect(optOutPlan.activeNames).not.toContain('sun-shafts');
     expect(optOutPlan.activeNames).not.toContain('sky-flocks');
-    expect(optOutPlan.activeNames).not.toContain('cloud-glory');
+    expect(optOutPlan.activeNames).not.toContain('cloud-glories');
     expect(optOutPlan.activeNames).not.toContain('geothermal-plumes');
     expect(optOutPlan.addedWorkerFlags).not.toContain('photo-mode');
     expect(optOutPlan.addedWorkerFlags).not.toContain('a11y-settings');
     expect(new Set(optOutPlan.addedWorkerFlags).size).toBe(optOutPlan.addedWorkerFlags.length);
 
-    // Live catalog activates all 86 flags on origin/main cleanly with zero missing flags.
+    // Live catalog activates all 84 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(86);
+    expect(livePlan.activeNames.length).toBe(84);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -471,8 +471,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
         'shore-glow',
         'hero-landmarks',
         'valley-mist',
-        'noctilucent',
-        'cloud-glory',
         'cloud-glories',
         'sky-rainbow',
         'sun-glitter',
@@ -700,8 +698,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(opts.workerFlags).toContain('valley-mist');
     expect(opts.workerFlags).toContain('ice-halo');
     expect(opts.workerFlags).toContain('galactic-band');
-    expect(opts.workerFlags).toContain('noctilucent');
-    expect(opts.workerFlags).toContain('cloud-glory');
+    expect(opts.workerFlags).toContain('noctilucent-clouds');
     expect(opts.workerFlags).toContain('sky-rainbow');
     expect(opts.workerFlags).toContain('cloud-virga');
     expect(opts.workerFlags).toContain('reef-shoals');

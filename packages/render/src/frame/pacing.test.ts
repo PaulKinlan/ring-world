@@ -64,7 +64,7 @@ describe('FramePacingController (120 Hz pacing, #4574)', () => {
     expect(pacer.refreshSampleCount).toBe(30);
     expect(events).toHaveLength(1);
 
-    // Resetting on resize/visibility re-learns a 60 Hz display on the next 30 deltas.
+    // An explicit refresh reset re-learns a 60 Hz display on the next 30 deltas.
     expect(pacer.resetRefresh()).toBeNull();
     expect(pacer.refreshMs).toBeUndefined();
     expect(pacer.refreshSampleCount).toBe(0);
@@ -193,12 +193,43 @@ describe('FramePacingController (120 Hz pacing, #4574)', () => {
     expect(pacer.probeFailureCount).toBe(1);
     expect(pacer.probeBlockedMs).toBeGreaterThan(3000);
 
+    const blocked = pacer.probeBlockedMs;
+    pacer.onResize();
+    expect(pacer.divider).toBe(2);
+    expect(pacer.refreshMs).toBeCloseTo(dt120);
+    expect(pacer.probeFailureCount).toBe(1);
+    expect(pacer.probeBlockedMs).toBe(blocked);
+
     // Wait 1.5 s under fast load (< 4 s probe backoff): still held at half-rate.
     for (let i = 0; i < 180; i++) {
       t += dt120;
       runRafFrame(pacer, t, 4.5, events);
     }
     expect(pacer.divider).toBe(2);
+  });
+
+  it('discards pre-resize costs and only changes refresh after sustained cadence drift', () => {
+    const pacer = new FramePacingController({ minSamples: 3, settleFrames: 0 });
+    let t = 0;
+    const step = (dt: number) => {
+      t += dt;
+      return pacer.beginRaf(t);
+    };
+    for (let i = 0; i <= 30; i++) step(8);
+    pacer.recordGpuSample(12);
+    pacer.recordCpuSample(1);
+    pacer.recordCpuSample(1);
+    pacer.onResize();
+    for (let i = 0; i < 3; i++) pacer.recordCpuSample(1);
+    expect(pacer.divider).toBe(1);
+
+    for (let i = 0; i < 29; i++) step(16);
+    step(8);
+    for (let i = 0; i < 29; i++) step(16);
+    expect(pacer.refreshMs).toBe(8);
+    expect(step(16).refreshMs).toBe(16);
+    for (let i = 0; i < 30; i++) step(8);
+    expect(pacer.refreshMs).toBe(8);
   });
 
   it('keeps 60 Hz displays at full rate even when GPU+CPU frame time is 12 ms and tracks split GPU/CPU samples', () => {

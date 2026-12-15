@@ -187,147 +187,169 @@ export class CloudGloriesPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
     this.#ring = ring;
     this.#destroyResources();
     this.#device = device;
+  }
 
-    let uniformBuffer: GPUBuffer | null = null;
-    try {
-      const wantsF16 = device.features?.has('shader-f16') === true;
-      const layout = device.createBindGroupLayout({
-        label: 'cloud-glories.bgl',
-        entries: [
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  #createPipelineSetup(device: GPUDevice) {
+    const vf = GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT;
+    const layout = device.createBindGroupLayout({
+      label: 'cloud-glories.bgl',
+      entries: [
+        { binding: 0, visibility: vf, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: vf, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    });
+    const pipelineLayout = device.createPipelineLayout({
+      label: 'cloud-glories.layout',
+      bindGroupLayouts: [layout],
+    });
+    const makeDescs = (enableF16: boolean) => {
+      const module = device.createShaderModule({
+        label: enableF16 ? 'cloud-glories-f16' : 'cloud-glories-f32',
+        code: buildCloudGloriesShaderWgsl(enableF16),
+      });
+      const fragment: GPUFragmentState = {
+        module,
+        entryPoint: 'fsMain',
+        targets: [
           {
-            binding: 0,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 2,
-            visibility: GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+              alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+            },
           },
         ],
-      });
-      const pipelineLayout = device.createPipelineLayout({
-        label: 'cloud-glories.layout',
-        bindGroupLayouts: [layout],
-      });
-      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
-        if (typeof device.createRenderPipelineAsync === 'function') {
-          try {
-            return await compilePipeline(device, desc);
-          } catch (asyncErr) {
-            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
-            if (typeof device.createRenderPipeline === 'function') {
-              return device.createRenderPipeline(desc);
-            }
-            throw asyncErr;
-          }
-        }
-        return device.createRenderPipeline(desc);
       };
-      const buildPipelines = async (
-        enableF16: boolean,
-      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
-        const module = device.createShaderModule({
-          label: enableF16 ? 'cloud-glories-f16' : 'cloud-glories-f32',
-          code: buildCloudGloriesShaderWgsl(enableF16),
-        });
-        const fragmentState: GPUFragmentState = {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
-                alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
-              },
-            },
-          ],
-        };
-        const baseDesc: GPURenderPipelineDescriptor = {
-          label: 'cloud-glories.pipeline',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vsMain' },
-          fragment: fragmentState,
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-        };
-
-        const depthless = await createPipe(baseDesc);
-        if (this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
-
-        const roDesc: GPURenderPipelineDescriptor = {
-          ...baseDesc,
-          label: 'cloud-glories.ro-depth',
-          vertex: {
-            module,
-            entryPoint: 'vsMain',
-            constants: { CG_EARLY_Z: 1 },
-          },
-          fragment: {
-            ...fragmentState,
-            constants: { CG_EARLY_Z: 1 },
-          },
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'less',
-          },
-        };
-        const readOnlyDepth = await createPipe(roDesc);
-        if (this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
-        return { depthless, readOnlyDepth };
+      const baseDesc: GPURenderPipelineDescriptor = {
+        label: 'cloud-glories.pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vsMain' },
+        fragment,
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: 'cloud-glories.ro-depth',
+        vertex: { module, entryPoint: 'vsMain', constants: { CG_EARLY_Z: 1 } },
+        fragment: { ...fragment, constants: { CG_EARLY_Z: 1 } },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less',
+        },
+      };
+      return { baseDesc, roDesc };
+    };
+    return { layout, makeDescs };
+  }
 
-      let useF16 = wantsF16;
-      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
-      try {
-        built = await buildPipelines(useF16);
-      } catch (err) {
-        if (!useF16 || this.#initToken !== token || this.#destroyed) throw err;
-        useF16 = false;
-        built = await buildPipelines(false);
-      }
-      if (!built || this.#initToken !== token || this.#destroyed) {
-        return;
-      }
-
-      uniformBuffer = device.createBuffer({
-        label: 'cloud-glories.uniforms',
-        size: CLOUD_GLORIES_UNIFORM_BYTES,
-        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
-      });
-
-      if (this.#initToken !== token || this.#destroyed) {
-        safeDestroy(uniformBuffer);
-        return;
-      }
-
-      this.#layout = layout;
-      this.#pipeline = built.depthless;
-      this.#readOnlyDepthPipeline = built.readOnlyDepth;
-      this.#uniformBuffer = uniformBuffer;
-      this.#hasUploadedUniforms = false;
-      this.lastUploadedBytes = 0;
-      this.#usingF16 = useF16;
-      this.#stats.usingF16 = useF16;
-      this.#stats.lastSkipReason = 'ok';
-    } catch (err) {
+  #commitGpuResources(
+    device: GPUDevice,
+    layout: GPUBindGroupLayout,
+    built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline },
+    useF16: boolean,
+    isStale?: () => boolean,
+  ): boolean {
+    if (isStale?.()) return false;
+    const uniformBuffer = device.createBuffer({
+      label: 'cloud-glories.uniforms',
+      size: CLOUD_GLORIES_UNIFORM_BYTES,
+      usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+    });
+    if (isStale?.()) {
       safeDestroy(uniformBuffer);
-      throw err;
+      return false;
+    }
+    this.#layout = layout;
+    this.#pipeline = built.depthless;
+    this.#readOnlyDepthPipeline = built.readOnlyDepth;
+    this.#uniformBuffer = uniformBuffer;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
+    this.#usingF16 = useF16;
+    this.#stats.usingF16 = useF16;
+    this.#stats.lastSkipReason = 'ok';
+    return true;
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#destroyed || this.#pipeline !== null;
+    const wantsF16 = device.features?.has('shader-f16') === true;
+    const { layout, makeDescs } = this.#createPipelineSetup(device);
+    const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        try {
+          return await compilePipeline(device, desc);
+        } catch (asyncErr) {
+          if (!isStale() && typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(desc);
+          }
+          throw asyncErr;
+        }
+      }
+      return device.createRenderPipeline(desc);
+    };
+    const buildPipelines = async (enableF16: boolean) => {
+      const { baseDesc, roDesc } = makeDescs(enableF16);
+      const depthless = await createPipe(baseDesc);
+      if (isStale()) return null;
+      const readOnlyDepth = await createPipe(roDesc);
+      return isStale() ? null : { depthless, readOnlyDepth };
+    };
+    let useF16 = wantsF16;
+    let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+    try {
+      built = await buildPipelines(useF16);
+    } catch (err) {
+      if (!useF16 || isStale()) throw err;
+      useF16 = false;
+      built = await buildPipelines(false);
+    }
+    if (built) this.#commitGpuResources(device, layout, built, useF16, isStale);
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#uniformBuffer && this.#layout) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.warmupGpu().catch(() => {});
+      return false;
+    }
+    try {
+      const wantsF16 = device.features?.has('shader-f16') === true;
+      const { layout, makeDescs } = this.#createPipelineSetup(device);
+      const buildSync = (enableF16: boolean) => {
+        const { baseDesc, roDesc } = makeDescs(enableF16);
+        return {
+          depthless: device.createRenderPipeline(baseDesc),
+          readOnlyDepth: device.createRenderPipeline(roDesc),
+        };
+      };
+      let useF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        built = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        built = buildSync(false);
+      }
+      return this.#commitGpuResources(device, layout, built, useF16);
+    } catch {
+      return false;
     }
   }
 
@@ -339,28 +361,22 @@ export class CloudGloriesPass implements RenderPass {
     this.lastUploadedBytes = 0;
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuf = this.#uniformBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const shared = ctx?.sharedColorPass;
-    const sharedPipe = pipeline
-      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
-      : null;
-    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    const hasCoalescedTarget = Boolean(
+      shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth),
+    );
     const hasStandalone = Boolean(
       ctx?.colorView && typeof ctx?.encoder?.beginRenderPass === 'function',
     );
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !uniformBuf ||
-      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      (!canCoalesce && !hasStandalone)
+      (!hasCoalescedTarget && !hasStandalone)
     ) {
       this.#recordSkip('uninitialized', resolveCloudGloriesHabitatMode(ring), 0, -1);
       return;
@@ -404,6 +420,21 @@ export class CloudGloriesPass implements RenderPass {
         packed.bandPairs,
         packed.antiSolarDot,
       );
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized', packed.habitatMode, packed.bandPairs, packed.antiSolarDot);
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    if (!pipeline || !uniformBuf || !this.#layout || (!canCoalesce && !hasStandalone)) {
+      this.#recordSkip('uninitialized', packed.habitatMode, packed.bandPairs, packed.antiSolarDot);
       return;
     }
 
