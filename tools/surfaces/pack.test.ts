@@ -778,7 +778,7 @@ describe('Committed assets/surfaces library', () => {
     assert.ok(manifest.totals.bc1kBytes < budgets.max1kBytes);
     assert.ok(manifest.totals.bc2kBytes < budgets.max2kBytes);
     assert.ok(manifest.totals.fallback1kBytes < budgets.max1kBytes);
-    assert.ok(manifest.totals.fallback2kBytes < budgets.max2kBytes);
+    assert.equal(manifest.totals.fallback2kBytes, 0);
 
     // Every catalog surface is documented with CC0 licence in assets/surfaces/README.md,
     // and every local-height surface carries Rule 5 prompt.json + SOURCE.md provenance.
