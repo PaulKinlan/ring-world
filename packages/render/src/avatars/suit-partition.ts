@@ -150,7 +150,7 @@ export function createExplorerPartitionScratch(): ExplorerPartitionScratch {
 }
 
 /**
- * Splits packed avatar instances into `<= 120 m` 3D Explorer LOD buckets (`0..35 / 35..75 / 75..120 m`)
+ * Splits packed avatar instances into `<= 120 m` 3D Explorer LOD buckets (`0..60 / 60..95 / 95..120 m`)
  * and `> 120 m` + non-explorer (`flycycle`, `ship`, `agent-emblem`) billboard instances without allocating.
  */
 export function partitionExplorerInstances(
