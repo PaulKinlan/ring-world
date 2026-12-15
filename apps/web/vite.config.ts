@@ -90,33 +90,41 @@ export type RolldownCodeSplittingConfig = Exclude<
 /** Minimum target byte size for grouped shared chunks (`#5442`). */
 export const MIN_SHARED_CHUNK_BYTES = 4096;
 
-/** Default-on main-thread feature directories whose `boot.ts` runs on bare `/` (`#5607`). */
+/** Core bare `/` main-thread feature directories active on both desktop and low-start (`#5607`, `#6443`). */
 export const DEFAULT_MAIN_BOOT_DIRS = [
-  'a11y-settings',
   'atlas-store',
   'audio-director',
-  'caves-lighting',
   'contextual-hud',
   'crash-replay',
-  'echo-stones',
-  'ecology',
-  'fauna',
   'first-lap',
   'first-light',
   'flag-hub',
   'four-tier-quality',
+  'tool-dock',
+  'vista-hunts',
+] as const;
+
+/** Desktop-only `dropOnLowStart` feature directories never mounted on mobile / `?q=low` (`#6443`). */
+export const DEFAULT_WORLD_BOOT_DIRS = [
+  'a11y-settings',
+  'caves-lighting',
+  'echo-stones',
+  'ecology',
+  'fauna',
   'models',
   'season-look',
-  'tool-dock',
   'underground-caves',
-  'vista-hunts',
   'weather',
   'weather-coupled',
   'world-screens',
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/]arrival-sightline\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide|flag-hub)[\\\\/]panel\\.ts$)`,
+  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/]arrival-sightline\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/]flag-hub[\\\\/]panel\\.ts$)`,
+);
+
+const DEFAULT_WORLD_BOOT_RE = new RegExp(
+  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:${DEFAULT_WORLD_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|(?:ancient-seed|ring-guards)\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide)[\\\\/]panel\\.ts$)`,
 );
 
 /**
@@ -143,6 +151,15 @@ const MAIN_BOOT_FEATURES_GROUP = {
   minShareCount: 1,
   minSize: 0,
   priority: 30,
+  includeDependenciesRecursively: false,
+} as const;
+
+const MAIN_WORLD_BOOT_FEATURES_GROUP = {
+  name: 'world-features',
+  test: DEFAULT_WORLD_BOOT_RE,
+  minShareCount: 1,
+  minSize: 0,
+  priority: 29,
   includeDependenciesRecursively: false,
 } as const;
 
@@ -224,13 +241,29 @@ const MAIN_BOOT_SIM_GROUP = {
 } as const;
 
 /**
- * Active bare `/` `@arcward/worldgen` modules (`#5751`), strictly excluding dormant generator WASM
- * packages (`generators/*-wasm`), `overview`, `life/shapes`, `life/placement`, `groves`, `hull`,
- * `journeys`, `telescope`, `faults`, and `worker` so `boot-features` never imports `worldgen-shared`.
+ * Desktop-only `dropOnLowStart` `@arcward/worldgen` modules (`caves`, `ecology`, `fauna`,
+ * `life/tree-of-life`, `lore`, `volume` heavy column/ray modules, `weather`) isolated from
+ * `boot-features` and `boot-worldgen` so mobile / `?q=low` never downloads or parses them (`#6443`).
+ */
+const MAIN_WORLD_BOOT_WORLDGEN_GROUP = {
+  name: 'world-worldgen',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|ecology|fauna|life[\\/]tree-of-life|lore|weather)[\\/]|volume[\\/](?:(?:column-cache|field|ground|index|ray-intervals|raycast|store)\.ts$))/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 14,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Core bare `/` `@arcward/worldgen` modules (`#5751`, `#6443`), strictly excluding dormant
+ * generator WASM packages (`generators/*-wasm`), `overview`, `life/shapes`, `life/placement`,
+ * `groves`, `hull`, `journeys`, `telescope`, `faults`, and `worker` so `boot-features` never
+ * imports `worldgen-shared`.
  */
 const MAIN_BOOT_WORLDGEN_GROUP = {
   name: 'boot-worldgen',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|context|ecology|fauna|features|landmarks|life[\\/]tree-of-life|lore|models|terrain|transit|vista-hunts|volume|weather)[\\/]|generators[\\/](?:lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$)/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$)/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -406,6 +439,7 @@ export function createRolldownChunkConfig(
       : [
           MAIN_BOOT_SHELL_GROUP,
           MAIN_BOOT_FEATURES_GROUP,
+          MAIN_WORLD_BOOT_FEATURES_GROUP,
           MAIN_DETMATH_SEED_GROUP,
           MAIN_BOOT_SHARED_GROUP,
           MAIN_BOOT_UI_GROUP,
@@ -418,6 +452,7 @@ export function createRolldownChunkConfig(
           RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_SHARED_GROUP,
+          MAIN_WORLD_BOOT_WORLDGEN_GROUP,
           MAIN_BOOT_WORLDGEN_GROUP,
           MAIN_LAZY_SHARED_GROUP,
           WORLDGEN_SHARED_GROUP,

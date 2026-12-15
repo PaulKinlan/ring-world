@@ -5,6 +5,8 @@ import viteConfig, {
   collectorProxyOptions,
   createRolldownChunkConfig,
   createServiceWorkerBuildConfig,
+  DEFAULT_MAIN_BOOT_DIRS,
+  DEFAULT_WORLD_BOOT_DIRS,
 } from './vite.config.ts';
 
 function collectGroupTests(target: 'main' | 'worker') {
@@ -145,7 +147,10 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         '/repo/apps/web/src/flags/ui-onboarding-and-privacy/view.ts',
       ),
     ).toBe(false);
-    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/first-light/boot.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
       true,
     );
     expect(
@@ -326,6 +331,86 @@ describe('apps/web/vite.config.ts (#5442)', () => {
           ).toBe(false);
         }
       }
+    }
+  });
+
+  it('splits dropOnLowStart world chunks out of core boot-features, boot-worldgen, and default-boot-barrel (#6443)', () => {
+    const overlap = DEFAULT_MAIN_BOOT_DIRS.filter((d) =>
+      (DEFAULT_WORLD_BOOT_DIRS as readonly string[]).includes(d),
+    );
+    expect(overlap).toEqual([]);
+
+    const mainOnly = collectGroupTests('main');
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/first-light/boot.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ancient-seed.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ring-guards.ts'),
+    ).toBe(true);
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/ecology/boot.ts')).toBe(
+      false,
+    );
+    expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/ecology/boot.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('world-features', '/repo/packages/ui/src/panels/fauna-guide/panel.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-worldgen', '/repo/packages/worldgen/src/volume/foundation.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-worldgen', '/repo/packages/worldgen/src/volume/profiles.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-worldgen', '/repo/packages/worldgen/src/volume/wasm/runtime.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('world-worldgen', '/repo/packages/worldgen/src/volume/field.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('world-worldgen', '/repo/packages/worldgen/src/caves/profiles.ts'),
+    ).toBe(true);
+
+    const distDir = join(import.meta.dirname, 'dist');
+    const assetsDir = join(distDir, 'assets');
+    if (!existsSync(assetsDir)) return;
+
+    const files = readdirSync(assetsDir).filter((f) => f.endsWith('.js'));
+    const coreSeeds = [
+      'boot-features-',
+      'boot-worldgen-',
+      'boot-sim-',
+      '_virtual_arcward-default-boot-barrel-',
+    ].map((prefix) => {
+      const match = files.find((f) => f.startsWith(prefix));
+      expect(match, `expected ${prefix} chunk in dist/assets`).toBeDefined();
+      return match as string;
+    });
+
+    const seen = new Set<string>();
+    const queue = [...coreSeeds];
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      const full = join(assetsDir, file);
+      if (!existsSync(full)) continue;
+      const code = readFileSync(full, 'utf8');
+      for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+        const dep = match[1];
+        if (dep && !seen.has(dep)) queue.push(dep);
+      }
+    }
+
+    for (const chunk of seen) {
+      expect(
+        /^(?:world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(chunk),
+        `core boot closure must not statically import ${chunk}`,
+      ).toBe(false);
     }
   });
 
