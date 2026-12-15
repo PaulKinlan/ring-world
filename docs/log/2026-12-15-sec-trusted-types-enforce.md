@@ -40,5 +40,11 @@
    - Updated `docs/ops/security-headers.md` to document enforced Trusted Types, tightened `trusted-types arcward` allowlist, opt-out enforcement behavior, and dev HMR report-only rationale.
 
 ## Verification
-- Stage 1 (`--browser=none`, `0` Chromium): pending below.
-- Stage 2 (full `pnpm check --strict` including `apps/collector` `csp.browser.mjs` and `@arcward/web` browser tests after `[chromium-slot]` grant): pending.
+- **Stage 1 (`--browser=none`, `0` Chromium):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` passed in `62 s` (`0` cached):
+    - `24/24` repo checks (`layers..ratchets`) passed in `7.2 s`.
+    - `8/8` affected Turbo tasks (`@arcward/collector` & `@arcward/web` `typecheck`, `lint`, `test:node`, `build`) passed in `54.5 s`.
+    - `@arcward/collector:test:node`: `86/86` files (`625/625` tests).
+    - `@arcward/web:test:node`: `472/472` files (`2873/2873` tests), including `dev/collector-proxy.test.ts` (`8/8` byte-for-byte parity) and `dev/serve.test.ts` (`12/12` live Vite + workerd).
+    - `bundle-budget`: passed.
+- **Stage 2 (full `pnpm check --strict` including `apps/collector` `csp.browser.mjs` and `@arcward/web` browser tests after `[chromium-slot]` grant):** pending.
