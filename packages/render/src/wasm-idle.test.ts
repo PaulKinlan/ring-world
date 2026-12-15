@@ -31,10 +31,7 @@ import {
   prepareOverviewBand,
 } from './sky/overview.ts';
 import { disposeSkyOverviewWasmInstance } from './sky/wasm.ts';
-import {
-  disposeTerrainCacheWasmInstance,
-  getTerrainCacheWasmRuntime,
-} from './terrain/cache-wasm.ts';
+import { bakeTerrainLayerWasm, disposeTerrainCacheWasmInstance } from './terrain/cache-wasm.ts';
 import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from './wasm-idle.ts';
 import { bakeWaterRippleMipsWithWasm, disposeWaterTilesWasmInstance } from './water/wasm.ts';
 import { fillMistBillboardsInto } from './waterfalls/mist.ts';
@@ -226,19 +223,65 @@ describe('Tier-1 & Tier-1B render WASM idle-instance disposal (#5374, #6419)', (
     const wmB = bakeWaterRippleMipsWithWasm();
     expect(wmB).toEqual(wmA);
 
-    // 9. terrain/cache-kernel (sRGB LUT re-populated on fresh instantiation)
+    // 9. terrain/cache-kernel (sRGB LUT re-populated on fresh instantiation -> 0-ULP bake parity)
+    const hLen = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mLen = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const tileHeights = new Float32Array(hLen);
+    for (let i = 0; i < hLen; i++) tileHeights[i] = Math.sin(i * 0.05) * 12;
+    const tileMat = new Uint8Array(mLen).fill(1);
     const dummyTile: TileData = {
       key: { level: 0, ts: 0, tu: 0 },
-      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
-      materials: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES),
+      heights: tileHeights,
+      material: tileMat,
       water: null,
     } as unknown as TileData;
-    expect(dummyTile.key.level).toBe(0);
-    const tcA = getTerrainCacheWasmRuntime();
+    const linPal = new Float32Array(256 * 4);
+    linPal[4] = 0.25;
+    linPal[5] = 0.45;
+    linPal[6] = 0.15;
+    linPal[7] = 1.0;
+    const palU32 = new Uint32Array(256).fill(0xff227744);
+    const hA = new Float32Array(hLen);
+    const sA = new Uint16Array(mLen * 2);
+    const mA = new Uint8Array(mLen * 4);
+    const mU32A = new Uint32Array(mA.buffer);
+    const hB = new Float32Array(hLen);
+    const sB = new Uint16Array(mLen * 2);
+    const mB = new Uint8Array(mLen * 4);
+    const mU32B = new Uint32Array(mB.buffer);
+    const tcOutA = bakeTerrainLayerWasm(
+      dummyTile,
+      0,
+      0.5,
+      linPal,
+      palU32,
+      hA,
+      sA,
+      mA,
+      mU32A,
+      0,
+      1,
+      false,
+    );
     disposeTerrainCacheWasmInstance();
-    const tcB = getTerrainCacheWasmRuntime();
-    expect(tcA !== null && tcB !== null).toBe(true);
-    expect(tcB).not.toBe(tcA);
+    const tcOutB = bakeTerrainLayerWasm(
+      dummyTile,
+      0,
+      0.5,
+      linPal,
+      palU32,
+      hB,
+      sB,
+      mB,
+      mU32B,
+      0,
+      1,
+      false,
+    );
+    expect(tcOutA !== null && tcOutB !== null).toBe(true);
+    expect(hB).toEqual(hA);
+    expect(sB).toEqual(sA);
+    expect(mB).toEqual(mA);
 
     // 10 & 11. waterfalls & mist kernels
     const wfA = buildRibbonMesh(6, 4, 8);
