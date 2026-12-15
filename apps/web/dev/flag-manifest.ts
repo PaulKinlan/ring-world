@@ -370,7 +370,11 @@ export async function collectFlagManifestEntries(
       if (key !== null) props.set(key, prop.value);
     }
 
-    const name = await evalNodeValue(repoRoot, absPath, props.get('name'), astCache);
+    const val = (node: unknown) => evalNodeValue(repoRoot, absPath, node, astCache);
+    const strArr = (prop: string) => evalStringArray(repoRoot, absPath, props.get(prop), astCache);
+    const boolProp = async (prop: string) => (await val(props.get(prop))) === true;
+
+    const name = await val(props.get('name'));
     if (typeof name !== 'string' || !FLAG_NAME_RE.test(name)) {
       throw new TypeError(`${file}: bad flag name "${String(name)}"`);
     }
@@ -380,15 +384,12 @@ export async function collectFlagManifestEntries(
     }
     byName.set(name, file);
 
-    const taskRaw = await evalNodeValue(repoRoot, absPath, props.get('task'), astCache);
-    const turnsOnRaw = await evalNodeValue(repoRoot, absPath, props.get('turnsOn'), astCache);
+    const taskRaw = await val(props.get('task'));
+    const turnsOnRaw = await val(props.get('turnsOn'));
     const task = typeof taskRaw === 'string' ? taskRaw : '';
     const turnsOn = typeof turnsOnRaw === 'string' ? turnsOnRaw : '';
-
-    const defaultEnabled =
-      (await evalNodeValue(repoRoot, absPath, props.get('defaultEnabled'), astCache)) === true;
-    const replacesSkeletonHud =
-      (await evalNodeValue(repoRoot, absPath, props.get('replacesSkeletonHud'), astCache)) === true;
+    const defaultEnabled = await boolProp('defaultEnabled');
+    const replacesSkeletonHud = await boolProp('replacesSkeletonHud');
 
     let hub: DiscoveredFlagHubListing | undefined;
     const rawHub = props.get('hub');
@@ -442,26 +443,12 @@ export async function collectFlagManifestEntries(
       defaults = { group, order };
     }
 
-    const bootPorts = props.has('bootPorts')
-      ? await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache)
-      : undefined;
-    const bootWorkerFlags = props.has('bootWorkerFlags')
-      ? await evalStringArray(repoRoot, absPath, props.get('bootWorkerFlags'), astCache)
-      : undefined;
-    const bootStripWorkerFlags = props.has('bootStripWorkerFlags')
-      ? await evalStringArray(repoRoot, absPath, props.get('bootStripWorkerFlags'), astCache)
-      : undefined;
-    const bootEnableSmartQualityDefault =
-      (await evalNodeValue(
-        repoRoot,
-        absPath,
-        props.get('bootEnableSmartQualityDefault'),
-        astCache,
-      )) === true;
-    const sharedRouteOnly =
-      (await evalNodeValue(repoRoot, absPath, props.get('sharedRouteOnly'), astCache)) === true;
-    const coarsePointerOnly =
-      (await evalNodeValue(repoRoot, absPath, props.get('coarsePointerOnly'), astCache)) === true;
+    const bootPorts = await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache);
+    const bootWorkerFlags = await strArr('bootWorkerFlags');
+    const bootStripWorkerFlags = await strArr('bootStripWorkerFlags');
+    const bootEnableSmartQualityDefault = await boolProp('bootEnableSmartQualityDefault');
+    const sharedRouteOnly = await boolProp('sharedRouteOnly');
+    const coarsePointerOnly = await boolProp('coarsePointerOnly');
 
     entries.push({
       name,

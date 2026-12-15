@@ -1,7 +1,7 @@
 // Lightweight pointer/touch/viewport detection for lazy-gating `mobile/shell.ts` off desktop
 // cold boots (#6328) without importing the full mobile shell runtime into `boot-shell`.
 
-export interface MobilePointerWindow {
+interface MobilePointerWindow {
   readonly innerWidth?: number;
   readonly innerHeight?: number;
   readonly navigator?: { readonly maxTouchPoints?: number };
