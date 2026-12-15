@@ -247,6 +247,7 @@ test('mcp-worldgen (pure-TS workerd mode): ring profile, terrain/water/climate p
     };
 
     const pos = { ts0: 12, s: 48, u: 120, h: 85 };
+    const landRiverPos = { ts0: 176_103, s: 32, u: 1_250, h: 20.6 };
 
     // Warm ring context cache once and verify zero dynamic WASM compiled.
     expect(await callTool('get_habitat_profile', { ringKey: 'amber-hollow' })).toBeGreaterThan(0);
@@ -269,6 +270,12 @@ test('mcp-worldgen (pure-TS workerd mode): ring profile, terrain/water/climate p
         'sample_local_grid (7x7 pure-TS height/water)',
         'sample_local_grid',
         { ringKey: 'amber-hollow', pos, gridSize: 7, stepM: 32 },
+        250,
+      ],
+      [
+        'sample_local_grid land/river (7x7 pure-TS)',
+        'sample_local_grid',
+        { ringKey: 'amber-hollow', pos: landRiverPos, size: 7, stepM: 32 },
         250,
       ],
       [
@@ -298,6 +305,12 @@ test('mcp-worldgen (pure-TS workerd mode): ring profile, terrain/water/climate p
         'render_topo_card (pure-TS CPU SVG heightmap)',
         'render_topo_card',
         { ringKey: 'amber-hollow', pos, sizePx: 240, radiusM: 600 },
+        250,
+      ],
+      [
+        'render_topo_card land/river (17x17 CPU SVG)',
+        'render_topo_card',
+        { ringKey: 'amber-hollow', pos: landRiverPos, sizePx: 240, radiusM: 600 },
         250,
       ],
       [

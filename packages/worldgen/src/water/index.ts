@@ -1,4 +1,6 @@
 // Water in worldgen: the river network, carving, hydrology profiles, and the water service (design 35).
+
+export { emptyWaterInfo, type WaterInfo } from './carve/index.ts';
 export {
   type GeneratorHydrologyProfile,
   type HydrologyRegime,
