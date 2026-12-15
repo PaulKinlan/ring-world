@@ -45,3 +45,5 @@ Vectorize `packages/worldgen/src/water/fine/wasm/fine-kernel.wat` (`3,631 B`, `0
   - Linear RAM: `65,536 B` active (`-50%` initial vs `131,072 B`), `2 MiB` ceiling (`-87.5%` vs `16 MiB`), `0 B` after `1000ms` idle.
 - `node packages/worldgen/src/water/fine/wasm/build.ts --check`: `4,012 B <= 4,096 B`
 - `biome check` on `packages/worldgen/src/water/fine/`: `8` files passed.
+- Stage 1 (`--strict --browser=none`, `0` Chromium) on `5b9685724`: `pnpm check passed on 5b9685724 in 121 s` (`@arcward/worldgen:test:node` `180/181`, `1,024/1,025`; `@arcward/tool-check` `31/31`, `233/233`).
+- Stage 2 (`pnpm check --strict` after merging `origin/main@fa1bfec28`) on `9ac1e27b5`: `pnpm check passed on 9ac1e27b5 in 96 s` (`@arcward/worldgen:test:browser`: `23/23` files, `34/34` tests passed in `3.40 s`, `Tasks: 17/17`, `bundle-budget: passed`).
