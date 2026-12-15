@@ -14,7 +14,11 @@
 // `compatOnly: true` over `render.fatal` events with category `no-adapter` or
 // `device-create`. The names are outside the shared metric table on purpose
 // (`classifyMetric` gives null): recorded and sent, not drawn by the frame HUD.
-import { classifyRenderFatal, needsGpuHelp, type RenderFatalCategory } from '../gpu-help/text.ts';
+import {
+  classifyRenderFatal,
+  needsGpuHelp,
+  type RenderFatalCategory,
+} from '../gpu-help/classify.ts';
 import { type CompatProbeResult, probeCompatibility } from './probe.ts';
 
 /**
