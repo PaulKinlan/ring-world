@@ -35,8 +35,6 @@ export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
   'src/flag-hub/boot.ts',
   'src/four-tier-quality/boot.ts',
   'src/glass-hud/options-toggle.ts',
-  'src/integration/detmath-seed.ts',
-  'src/integration/start-view-client.ts',
   'src/live-presence/stub.ts',
   'src/mobile/quality/apply-tier.ts',
   'src/models/boot.ts',
