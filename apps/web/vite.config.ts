@@ -332,7 +332,7 @@ const SIM_OPTIN_SHARED_GROUP = {
 
 const WORLDGEN_OPTIN_SHARED_GROUP = {
   name: 'worldgen-optin-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life|volume|transit|faults|groves|hull|journeys|telescope)[\\/]/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/](?:placement|shapes|tree-of-life|wasm)|volume|transit|faults|groves|hull|journeys|telescope|weather)[\\/]/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
