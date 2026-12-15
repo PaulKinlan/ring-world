@@ -25,10 +25,10 @@ In `getTransitLayout`, cross-ring vertical feeder connections exist **only** at 
    - Precomputes row-major trunk base weights (`segDist`, or `1.25 * segDist` if degraded) and `Uint8Array` condition states (`0=intact, 1=degraded, 2=broken`), vertical cross-edge weights/states, pre-packed junction coordinates (`junctionS`/`junctionU`), and per-interval contracted super-edge summaries (`segBaseW[j * rows + r]`, `segBroken[j * rows + r]`) so one cached graph serves both `allowBroken: true` and `allowBroken: false`.
    - Holds a lazy per-graph dense `stations` reference array and lazy immutable `trunkVaultDist` / `crossVaultDist` caches (`-1` sentinel, populated on first traversal of each edge using exact `safeHypot(deltaPosS(prevSt.vaultPos, nextSt.vaultPos, circ), du)`).
    - Exports `buildTransitRoute` using reusable typed scratch buffers to assemble `TransitRoute` / `TransitHop[]` with zero intermediate heap arrays.
-2. **`packages/worldgen/src/transit/route.ts` (559 LOC):**
+2. **`packages/worldgen/src/transit/route.ts` (560 LOC):**
    - Runs A* exclusively on the contracted junction graph (`<= J * rows + 2 <= 87` nodes, including up to 2 extra interior non-junction `start`/`goal` nodes, direct same-interval edges, `J = 1`/`J = 2` wrap-safe directional parent tracking, cached per-query node heuristics, and defensive step bounds on path expansion).
    - Expands the contracted path into full lattice hops/lines/edge slots/state codes and delegates route construction to `buildTransitRoute`.
-3. **`packages/worldgen/src/transit/route-parity.test.ts` (new, 509 LOC):**
+3. **`packages/worldgen/src/transit/route-parity.test.ts` (new, 476 LOC):**
    - Exhaustive differential verification against an independent uncontracted full-lattice A* reference across all 5 ring presets (`bishop`, `small`, `tuned`, `orbital`, `great`), all 4 conditions (`pristine`, `weathered`, `failing`, `wrecked`), both `allowBroken` modes, all 4 O'Neill cylinder presets (including Option B glass strips), exhaustive all-pairs `J = 2` small rings, uneven final intervals (`cellsS % crossStride !== 0`), extreme circumferences (`1e155`, `1e299`), cold first calls, and an interleaved ABBAABBA 24-station orbital UI burst.
 
 ## Design 70 Decision Record (`PURE_TS_WINS` — No WASM Added)

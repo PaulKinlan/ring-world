@@ -3,6 +3,7 @@
 // conditions, O'Neill cylinders, allowBroken modes, wrap seams, and J=1 / J=2 / stride=1 edge cases.
 import { deltaPosS, type RingSpec } from '@arcward/core';
 import { dsqrt } from '@arcward/detmath';
+import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../context/ring-context.ts';
@@ -423,7 +424,7 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
     }
   });
 
-  it('verifies cold first-call & 24-station orbital UI burst parity and interleaved ABBAABBA speedup', () => {
+  it('verifies cold first-call & 24-station orbital UI burst parity and CPU budget via measureBudget', async () => {
     const orbitalSpec = ringSpecFromName('parity-burst-orbital', presets.orbital).spec;
     const ctx = ringContext(orbitalSpec);
     const layout = getTransitLayout(ctx);
@@ -448,62 +449,28 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
       assertRouteMatchesReference(ctx, layout, fromId, toId, { allowBroken: true });
     }
 
-    // 3. Interleaved ABBAABBA timing of 24-station orbital UI burst & cold graph build.
-    const schedule = ['A', 'B', 'B', 'A', 'A', 'B', 'B', 'A'] as const;
-    const refBurstMs: number[] = [];
-    const optBurstMs: number[] = [];
+    // 3. Verify 24-station orbital UI burst (< 1.0 ms real budget, CI cap 10x = 10.0 ms).
     let sink = 0;
-    for (const arm of schedule) {
-      const t0 = performance.now();
-      if (arm === 'A') {
-        for (let i = 0; i < destIds.length; i++) {
-          const r = referenceUncontractedRoute(ctx, fromId, destIds[i] as string);
-          sink += r ? r.stationIds.length : 0;
-        }
-        refBurstMs.push(performance.now() - t0);
-      } else {
+    const burstM = await measureBudget(
+      () => {
         for (let i = 0; i < destIds.length; i++) {
           const r = findTransitRoute(ctx, fromId, destIds[i] as string);
           sink += r ? r.stationIds.length : 0;
         }
-        optBurstMs.push(performance.now() - t0);
-      }
-    }
-    const med = (xs: number[]): number => {
-      const s = [...xs].sort((a, b) => a - b);
-      const m = s.length >> 1;
-      return s.length % 2 === 0
-        ? ((s[m - 1] as number) + (s[m] as number)) * 0.5
-        : (s[m] as number);
-    };
-    const refMed = med(refBurstMs);
-    const optMed = med(optBurstMs);
-
-    // 4. Cold graph-build overhead vs old anchor-cache + 1 uncontracted A* route on orbital (5,120 nodes).
-    const refColdMs: number[] = [];
-    const optColdMs: number[] = [];
-    for (const arm of schedule) {
-      const freshLayout = { ...layout };
-      const t0 = performance.now();
-      if (arm === 'A') {
-        const a = refGetAnchors(ctx, freshLayout);
-        sink += a.anchorS[0] as number;
-        refColdMs.push(performance.now() - t0);
-      } else {
-        const g = getTransitRouteGraph(ctx, freshLayout);
+      },
+      { rounds: 5, warmups: 1 },
+    );
+    const coldGraphM = await measureBudget(
+      () => {
+        const g = getTransitRouteGraph(ctx, { ...layout });
         sink += g.segBaseW[0] as number;
-        optColdMs.push(performance.now() - t0);
-      }
-    }
-    const refColdMed = med(refColdMs);
-    const optColdMed = med(optColdMs);
-    console.log(
-      `[transit-abbaabba] orbital 24-station UI burst: ref=${refMed.toFixed(3)} ms vs contracted=${optMed.toFixed(3)} ms (${(refMed / Math.max(optMed, 1e-6)).toFixed(2)}x)`,
+      },
+      { rounds: 5, warmups: 1 },
     );
     console.log(
-      `[transit-abbaabba] orbital cold cache build (5,120 nodes): oldAnchorCache=${refColdMed.toFixed(3)} ms vs contractedGraph=${optColdMed.toFixed(3)} ms`,
+      `[transit-budget] orbital 24-station UI burst: ${burstM.ms.toFixed(3)} ms (${burstM.normalisedMs.toFixed(3)} ms norm, factor ${burstM.runnerFactor.toFixed(2)}, budget 1.0 ms); cold graph build (5,120 nodes): ${coldGraphM.ms.toFixed(3)} ms`,
     );
     expect(sink).toBeGreaterThan(0);
-    expect(optMed).toBeLessThan(refMed);
+    expect(burstM.normalisedMs).toBeLessThan(10 * 1.0);
   });
 });

@@ -12,6 +12,7 @@ import {
   safeHypot,
   shortestAbsDeltaS,
   sumTrunkRangeInto,
+  type TransitRouteGraph,
   type TrunkRangeSummary,
 } from './route-graph.ts';
 import type { TransitRoute, TransitRouteOptions } from './types.ts';
@@ -240,7 +241,7 @@ export function findTransitRoute(
   }
 
   const allowBroken = opts?.allowBroken ?? true;
-  const graph = getTransitRouteGraph(ctx, layout);
+  const graph: TransitRouteGraph = getTransitRouteGraph(ctx, layout);
   const cols = graph.cols;
   const rows = graph.rows;
   const stride = graph.stride;
