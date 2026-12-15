@@ -6,7 +6,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['airglow-limb', 'airglow-limb'],
   ['alpine-spindrift', 'alpine-spindrift'],
   ['ambient', 'render-ambient'],
-  ['anticrepuscular-rays', 'anticrepuscular-rays'],
   ['arch-earthshine', 'arch-earthshine'],
   ['arch-optics', 'arch-optics'],
   ['arch-sunbeams', 'arch-sunbeams'],
@@ -78,7 +77,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['micro-life', 'micro-life'],
   ['migration-flocks', 'migration-flocks'],
   ['models', 'models'],
-  ['nacreous-clouds', 'nacreous-clouds'],
   ['noctilucent-clouds', 'noctilucent-clouds'],
   ['oneill-mirror-glint', 'oneill-mirror-glint'],
   ['orbital-relays', 'orbital-relays'],
@@ -150,5 +148,4 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['wind-ribbons', 'wind-ribbons'],
   ['world-markings', 'world-markings'],
   ['world-screens', 'world-screens'],
-  ['zodiacal-band', 'zodiacal-band'],
 ]);

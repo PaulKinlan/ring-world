@@ -13,8 +13,13 @@ import {
   buildSkyViewLutCpuTs,
   buildTransmittanceLutCpu,
   buildTransmittanceLutCpuTs,
+  evalMultiScatterPointCpu,
+  integrateSkyRayCpu,
+  integrateSlabTransmittanceCpu,
+  uToTransCos,
+  vToSkyViewEl,
 } from './luts.ts';
-import { type HifiAtmosParams, hifiAtmosParams } from './model.ts';
+import { HIFI_TWO_PI, type HifiAtmosParams, hifiAtmosParams, lutSlabDistanceM } from './model.ts';
 import { LUTS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   buildTransmittanceLutWasm,
@@ -92,6 +97,10 @@ describe('render/atmosphere-hifi WAT/WASM SIMD LUT kernel (#736)', () => {
       expect(hasAtmosHifiLutsWasmRuntime()).toBe(false);
       expect(buildTransmittanceLutCpu(params, 16, 8, 8).data).toEqual(refTrans.data);
       expect(buildMultiScatterLutCpu(params, refTrans, 8, 6).data).toEqual(refMs.data);
+      const refSky = buildSkyViewLutCpuTs(params, refTrans, refMs, 10, [0, 0, 1], 1, 16, 8, 6);
+      expect(buildSkyViewLutCpu(params, refTrans, refMs, 10, [0, 0, 1], 1, 16, 8, 6).data).toEqual(
+        refSky.data,
+      );
 
       // 3) CSP / workerd WebAssembly.Module throws fallback
       resetAtmosHifiLutsWasmCacheForTests();
@@ -225,5 +234,82 @@ describe('render/atmosphere-hifi WAT/WASM SIMD LUT kernel (#736)', () => {
     expect(tStats.normalisedMs).toBeLessThan(30);
     expect(mStats.normalisedMs).toBeLessThan(400);
     expect(sStats.normalisedMs).toBeLessThan(200);
+  });
+
+  it('matches scalar point formulas and non-multiple-of-4 / size=1 edge cases (#6675)', () => {
+    setForceAtmosHifiLutsWasmFallback(false);
+    for (const presetId of ['great', 'orbital'] as const) {
+      const params = hifiAtmosParams(skyPresetById(presetId).spec);
+      for (const steps of [1, 2, 3, 5, 17] as const) {
+        const tW = buildTransmittanceLutCpu(params, 17, 5, steps);
+        const tT = buildTransmittanceLutCpuTs(params, 17, 5, steps);
+        expect(maxAbsDiff(tW.data, tT.data)).toBeLessThan(1e-5);
+        for (let j = 0; j < 5; j++) {
+          const h = (j / 4) * params.airThicknessM;
+          for (let i = 0; i < 17; i++) {
+            const ref = integrateSlabTransmittanceCpu(params, h, uToTransCos(i / 16), steps);
+            const idx = (j * 17 + i) * 4;
+            expect(Math.abs((tT.data[idx] ?? 0) - ref[0])).toBeLessThan(1e-6);
+            expect(Math.abs((tT.data[idx + 1] ?? 0) - ref[1])).toBeLessThan(1e-6);
+            expect(Math.abs((tT.data[idx + 2] ?? 0) - ref[2])).toBeLessThan(1e-6);
+          }
+        }
+      }
+
+      const tRef = buildTransmittanceLutCpuTs(params, 16, 8, 12);
+      const mW = buildMultiScatterLutCpu(params, tRef, 9, 7);
+      const mT = buildMultiScatterLutCpuTs(params, tRef, 9, 7);
+      expect(maxAbsDiff(mW.data, mT.data)).toBeLessThan(1e-5);
+      for (const j of [0, 4, 8]) {
+        const h = (j / 8) * params.airThicknessM;
+        for (const i of [0, 3, 5, 8]) {
+          const ref = evalMultiScatterPointCpu(params, tRef, h, (i / 8) * 2 - 1, 7);
+          const idx = (j * 9 + i) * 4;
+          expect(Math.abs((mT.data[idx] ?? 0) - ref.psiMs[0])).toBeLessThan(1e-6);
+          expect(Math.abs((mT.data[idx + 1] ?? 0) - ref.psiMs[1])).toBeLessThan(1e-6);
+          expect(Math.abs((mT.data[idx + 2] ?? 0) - ref.psiMs[2])).toBeLessThan(1e-6);
+        }
+      }
+
+      const sunDir: readonly [number, number, number] = [0.4, 0.2, 0.894427];
+      const sW = buildSkyViewLutCpu(params, tRef, mT, 200, sunDir, 0.8, 17, 7, 9);
+      const sT = buildSkyViewLutCpuTs(params, tRef, mT, 200, sunDir, 0.8, 17, 7, 9);
+      expect(maxAbsDiff(sW.data, sT.data)).toBeLessThan(1e-5);
+      for (const j of [0, 3, 6]) {
+        const el = vToSkyViewEl(j / 6);
+        const dz = Math.sin(el);
+        const cosEl = Math.cos(el);
+        const dist = lutSlabDistanceM(200, dz, params.airThicknessM);
+        for (const i of [0, 5, 16]) {
+          const az = (i / 16) * HIFI_TWO_PI;
+          const ref = integrateSkyRayCpu(
+            params,
+            tRef,
+            mT,
+            200,
+            [Math.cos(az) * cosEl, Math.sin(az) * cosEl, dz],
+            sunDir,
+            0.8,
+            dist,
+            9,
+          );
+          const idx = (j * 17 + i) * 4;
+          expect(Math.abs((sT.data[idx] ?? 0) - ref.inScatter[0])).toBeLessThan(1e-5);
+          expect(Math.abs((sT.data[idx + 1] ?? 0) - ref.inScatter[1])).toBeLessThan(1e-5);
+          expect(Math.abs((sT.data[idx + 2] ?? 0) - ref.inScatter[2])).toBeLessThan(1e-5);
+        }
+      }
+
+      // size=1 and 1x1 LUT boundaries
+      const t1W = buildTransmittanceLutCpu(params, 1, 1, 1);
+      const t1T = buildTransmittanceLutCpuTs(params, 1, 1, 1);
+      expect(maxAbsDiff(t1W.data, t1T.data)).toBeLessThan(1e-5);
+      const m1W = buildMultiScatterLutCpu(params, t1W, 1, 3);
+      const m1T = buildMultiScatterLutCpuTs(params, t1T, 1, 3);
+      expect(maxAbsDiff(m1W.data, m1T.data)).toBeLessThan(1e-5);
+      const s1W = buildSkyViewLutCpu(params, t1W, m1W, 0, sunDir, 1, 1, 1, 3);
+      const s1T = buildSkyViewLutCpuTs(params, t1T, m1T, 0, sunDir, 1, 1, 1, 3);
+      expect(maxAbsDiff(s1W.data, s1T.data)).toBeLessThan(1e-5);
+    }
   });
 });

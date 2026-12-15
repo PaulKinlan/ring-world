@@ -674,18 +674,20 @@ export class FaunaPass implements RenderPass {
     // `#paramsData` is a Float32Array: compare against the f32-rounded values, and freeze
     // `animTime = 0` under `reducedMotion` so stationary frames upload 0 bytes across timeS.
     const animTime = this.#reducedMotion ? 0 : Math.fround(floorMod(timeS, 1024));
-    const motionScale = this.#reducedMotion ? 0 : 1;
+    // Match the packers’ phaseOffset precedence. Only a live gait accumulates distance.
+    const liveGait = this.#batch.gaitPhase && !this.#batch.phaseOffset;
+    const motionMode = this.#reducedMotion ? 0 : liveGait ? 1 : 2;
     const drawDist = Math.fround(this.#drawDistanceM);
     const shadowDist = Math.fround(FAUNA_CONTACT_SHADOW_DIST_M);
     let uploadedBytes = 0;
     if (
       this.#paramsData[0] !== animTime ||
-      this.#paramsData[1] !== motionScale ||
+      this.#paramsData[1] !== motionMode ||
       this.#paramsData[2] !== drawDist ||
       this.#paramsData[3] !== shadowDist
     ) {
       this.#paramsData[0] = animTime;
-      this.#paramsData[1] = motionScale;
+      this.#paramsData[1] = motionMode;
       this.#paramsData[2] = drawDist;
       this.#paramsData[3] = shadowDist;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);

@@ -32,18 +32,19 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
-/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468, #6486, #6535, #6584, #6626, #6650). */
+/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468, #6486, #6535, #6584, #6626, #6650, #6672). */
 export const PASS_FLAG_ALIASES: Readonly<Record<string, string | readonly string[]>> = {
   'cloud-glories': ['cloud-glory', 'fog-bow'],
-  'galactic-band': 'galactic-rift',
+  'galactic-band': ['galactic-rift', 'zodiacal-band'],
   'halo-sundogs': ['ice-halo', 'parhelic-circle', 'tangent-halo', 'circumzenithal-arc'],
   'meteor-shower': 'rim-meteors',
-  'noctilucent-clouds': 'noctilucent',
+  'noctilucent-clouds': ['noctilucent', 'nacreous-clouds'],
   'sea-phosphor': 'shore-glow',
   'sky-rainbow': ['gorge-spraybows', 'lunar-moonbow'],
   'sky-trails': 'wingtip-trails',
   'solar-corona': 'eclipse-corona',
   'subsun-glitter': 'subsun-glint',
+  'sun-shafts': 'anticrepuscular-rays',
   'valley-mist': 'valley-inversion',
 };
 

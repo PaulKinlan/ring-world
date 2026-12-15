@@ -266,7 +266,7 @@ function buildUpdate(
     look = [curView.look[0], curView.look[1]];
     mode = curView.mode;
     altM = curView.mode === 'fly' ? curView.pos.h : undefined;
-    if (address.t === undefined) dayFrac = tAt(app.spec, curView.pos, curView.timeS);
+    if (address.t === undefined) dayFrac = tAt(app.spec, curView.pos, curView.timeS, activeFlags);
   }
   return {
     update: {
@@ -274,7 +274,7 @@ function buildUpdate(
       address,
       spawn,
       look: [look[0], look[1]],
-      timeS: timeForT(spec, spawn, dayFrac),
+      timeS: timeForT(spec, spawn, dayFrac, activeFlags),
       ...(altM !== undefined ? { altM } : {}),
       mode,
       fromClass: app.spec.ringClass,

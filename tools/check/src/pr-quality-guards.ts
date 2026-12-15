@@ -41,14 +41,14 @@ function buildRenderPassAllowlist(
 export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
   buildRenderPassAllowlist(
     [
-      'airglow-limb alpine-spindrift ambient anticrepuscular-rays arch-earthshine arch-optics arch-sunbeams',
+      'airglow-limb alpine-spindrift ambient arch-earthshine arch-optics arch-sunbeams',
       'atmosphere avatars axial-beams banner-clouds blossom-drift building caldera-glow canopy-mist canyon-swifts',
       'caves-lighting chord-arc cirrus-wisps cliff-spray cloud-lightning cloud-virga clouds',
       'coastal-surf craft-boost-gates craft-ghost craft-slipstream craft-sonic-cone craft cylinder-cityglow debug',
       'diamond-dust digging dune-saltation echo-stones ecology endcap-veil fauna',
       'geothermal-plumes glacier-calving green-flash groundcover habitat-lights halo-sundogs hero-landmarks',
       'horizon-skirt iceberg-drift inscriptions kelp-forest landing-beacons lenticular-caps',
-      'meadow-butterflies meadow-fireflies meteor-shower micro-life models nacreous-clouds',
+      'meadow-butterflies meadow-fireflies meteor-shower micro-life models',
       'noctilucent-clouds oneill-mirror-glint',
       'prepass reef-shoals resolve rim-spires river-dragonflies river-rapids',
       'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares signal-cairns',
@@ -57,7 +57,7 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
       'sun-pillars sun-shafts survey-lens system-space terrain thermal-eagles thermal-plumes',
       'transit-ride trees twilight-arch underground-caves valley-mist volcanic-embers',
       'warp-streaks water-caustics water waterfalls weather-terminator weather wind-ribbons',
-      'world-markings zodiacal-band',
+      'world-markings',
     ].join(' '),
     { atmosphere: 3, prepass: 3, water: 2 },
   );
@@ -65,7 +65,6 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
 /** Pre-existing `performance.now()` calls inside `encode()` on `origin/main` (strictly capped). */
 export const LEGACY_ENCODE_PERF_NOW_ALLOWLIST: Readonly<Record<string, number>> = {
   'packages/render/src/ambient/pass.ts': 5,
-  'packages/render/src/anticrepuscular-rays/pass.ts': 6,
   'packages/render/src/arch-earthshine/pass.ts': 6,
   'packages/render/src/atmosphere-hifi/pass.ts': 4,
   'packages/render/src/atmosphere/pass.ts': 6,
@@ -85,7 +84,6 @@ export const LEGACY_ENCODE_PERF_NOW_ALLOWLIST: Readonly<Record<string, number>> 
   'packages/render/src/trees/pass.ts': 3,
   'packages/render/src/valley-mist/pass.ts': 7,
   'packages/render/src/waterfalls/pass.ts': 8,
-  'packages/render/src/zodiacal-band/pass.ts': 6,
 };
 
 /** Pre-existing `ring.gen` / `ring?.gen` references in `packages/render/src/**` (strictly capped). */
