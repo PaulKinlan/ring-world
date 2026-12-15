@@ -20,7 +20,7 @@ import type { HorizonCuesSink } from './types.ts';
 
 export const HORIZON_CUES_FLAG = 'horizon-cues';
 export const HORIZON_CUES_PORT_FLAG = '__arcwardHorizonCuesPort';
-export const MAX_HORIZON_CUES_RING_KEY_CHARS = 256;
+const MAX_HORIZON_CUES_RING_KEY_CHARS = 256;
 const MAX_CORRIDOR_WAYPOINTS = 16;
 
 const EXPERIENCE_KIND_SET: ReadonlySet<string> = new Set(WORLD_EXPERIENCE_KINDS);
@@ -32,7 +32,7 @@ const PEAK_WINDOW_SET: ReadonlySet<string> = new Set<ExperiencePeakWindow>([
   'midday',
 ]);
 
-export type HorizonCuesPortPayload =
+type HorizonCuesPortPayload =
   | {
       readonly type: 'setSites';
       readonly ringKey: RingKey;
@@ -407,22 +407,37 @@ export function attachHorizonCuesRenderBridge(
   });
 
   return {
-    onInit(device, ring, flags) {
-      baseHooks?.onInit?.(device, ring, flags);
-      activeRingKey = safeRingKey(ring) ?? activeRingKey;
+    onInit(init) {
+      try {
+        baseHooks?.onInit?.(init);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
-    onRing(ring, ctx) {
-      baseHooks?.onRing?.(ring, ctx);
-      const nextKey = safeRingKey(ring);
+    onRing(spec: RingSpec) {
+      const nextKey = safeRingKey(spec);
       if (nextKey !== activeRingKey) {
         activeRingKey = nextKey;
         replayActive();
       }
+      try {
+        baseHooks?.onRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
-    onPasses(passes) {
-      baseHooks?.onPasses?.(passes);
-      takers = passes.filter(takesHorizonCues);
+    onPasses(passes: readonly RenderPass[], ring: RingSpec) {
+      const passKey = safeRingKey(ring);
+      if (passKey !== null) {
+        activeRingKey = passKey;
+      }
+      takers = Array.isArray(passes) ? passes.filter(takesHorizonCues) : [];
       replayActive();
+      try {
+        baseHooks?.onPasses?.(passes, ring);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

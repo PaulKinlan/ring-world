@@ -35,12 +35,15 @@ export interface ExperiencesController {
   stop(): void;
 }
 
-export interface AttachExperiencesOptions {
+interface AttachExperiencesOptions {
   readonly renderPort?: MessagePort | null;
   readonly sink?: HorizonCuesSink | null;
   readonly storage?: StorageLike | null;
   readonly target?: EventTargetLike | null;
-  readonly doc?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null;
+  readonly doc?: Pick<
+    EventTarget,
+    'addEventListener' | 'removeEventListener' | 'dispatchEvent'
+  > | null;
   readonly win?:
     | (Pick<Window, 'matchMedia' | 'location'> & {
         readonly localStorage?: Storage | null;

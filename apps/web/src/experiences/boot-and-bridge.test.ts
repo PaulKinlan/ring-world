@@ -1,4 +1,3 @@
-import { MessageChannel } from 'node:worker_threads';
 import { absS, parseFlags, type RenderPass, type RingPos, type WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { generateWorldExperienceDeck, ringContext } from '@arcward/worldgen';
@@ -102,8 +101,8 @@ describe('experiences render bridge & lazy boot (#5375)', () => {
     const deckA = generateWorldExperienceDeck(ctxA);
     const pass = makePassTaker();
 
-    hooks.onRing?.(ringA, ctxA as never);
-    hooks.onPasses?.([pass]);
+    hooks.onRing?.(ringA);
+    hooks.onPasses?.([pass], ringA);
 
     const ch = new MessageChannel();
     const sender = createHorizonCuesSender(ch.port1 as unknown as MessagePort, rkA);
@@ -112,7 +111,7 @@ describe('experiences render bridge & lazy boot (#5375)', () => {
     }
 
     sender.setReducedMotion(true);
-    sender.setSerenityGain(1, 0.75);
+    sender.setSerenityGain?.(1, 0.75);
     sender.setSites(deckA.sites);
     await flushMicrotasks();
 
@@ -121,14 +120,14 @@ describe('experiences render bridge & lazy boot (#5375)', () => {
     expect(pass.calls.serenity.at(-1)).toEqual([1, 0.75]);
 
     // Ring change to ringB isolates ringA's stale batch; switching back to ringA replays it.
-    hooks.onRing?.(ringB, ringContext(ringB) as never);
+    hooks.onRing?.(ringB);
     expect(pass.latestSites.length).toBe(0);
-    hooks.onRing?.(ringA, ctxA as never);
+    hooks.onRing?.(ringA);
     expect(pass.latestSites.length).toBe(deckA.sites.length);
 
     // WebGPU pass rebuild replays latest state automatically.
     const passRebuilt = makePassTaker();
-    hooks.onPasses?.([passRebuilt]);
+    hooks.onPasses?.([passRebuilt], ringA);
     expect(passRebuilt.latestSites.length).toBe(deckA.sites.length);
     expect(passRebuilt.calls.reduced.at(-1)).toBe(true);
 
