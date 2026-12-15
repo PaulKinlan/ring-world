@@ -73,7 +73,7 @@ test('landmarks: heroLandmarksNear warm & widening (2.4k -> 6k -> 12k)', async (
     'heroLandmarksNear(8000m warm) pure-ts',
     'heroLandmarksNear(widen 2.4k->6k->12k warm) pure-ts',
     'heroLandmarksNear(widen 2.4k->6k->12k cold-cells) pure-ts',
-  ]) {
+  ] as const) {
     const us = r.get(name).latency.mean * 1000;
     console.log(`worldgen-landmarks\t${name.padEnd(52)}\tts ${us.toFixed(2).padStart(8)} us`);
   }

@@ -13,7 +13,6 @@ import { testLight } from './test-light.ts';
 registerAllWorldGenerators();
 
 const BENCH_OPTS = { time: 45, warmupTime: 10 } as const;
-const HUNT_BENCH_OPTS = { time: 120, warmupTime: 10 } as const;
 const SMALL_SPEC: RingSpec = ringSpecFromName('amber-hollow', presets.small).spec;
 const DAY_MS = Date.UTC(2026, 11, 15);
 
@@ -27,10 +26,10 @@ test('vista-hunts: vistaHunt (warm-ctx) & vistaFacts/vistaHolds predicate', asyn
   );
 
   const r = await bench.compare(
-    bench('vistaHunt(warm-ctx) pure-ts', HUNT_BENCH_OPTS, () => {
+    bench('vistaHunt(warm-ctx) pure-ts', () => {
       sink += vistaHunt(ctx, DAY_MS, testLight).clue.length;
     }),
-    bench('vistaFacts+vistaHolds pure-ts', BENCH_OPTS, () => {
+    bench('vistaFacts+vistaHolds pure-ts', () => {
       const facts = vistaFacts(
         SMALL_SPEC,
         hunt,
@@ -47,6 +46,7 @@ test('vista-hunts: vistaHunt (warm-ctx) & vistaFacts/vistaHolds predicate', asyn
       );
       sink += (facts.framed ? 1 : 0) + (holds ? 1 : 0);
     }),
+    BENCH_OPTS,
   );
 
   const huntUs = r.get('vistaHunt(warm-ctx) pure-ts').latency.mean * 1000;
