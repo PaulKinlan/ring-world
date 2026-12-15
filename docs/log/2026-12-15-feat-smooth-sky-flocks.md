@@ -30,4 +30,8 @@ Each anatomical assembly is flushed independently with angle-weighted crease-awa
 | Draw calls | `1` coalesced | `1` coalesced | `0` extra draw calls |
 
 - `pnpm --filter @arcward/render exec vitest run --project node src/sky-flocks/pass.test.ts`: passed (`8/8` tests).
-- Pending Stage-1 off-GPU `pnpm check --strict --browser=none` and Stage-2 Chromium `[chromium-slot]` verification.
+- **Stage-1 off-GPU check (`0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on fd477bd41 in 50 s` (`repo checks` `24/24` in `5.7 s`, affected `@arcward/render` + `@arcward/web` `474/474` files / `2,893/2,893` tests, `bundle-budget: passed`).
+- **Stage-2 real-GPU check (`origin/main@a7fbcef05` merged, identical code commit `4ed6a83c3`):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict`: `pnpm check passed on 4ed6a83c3 in 43 s` (`repo checks` `24/24` in `4.6 s`, `@arcward/render:test:node` `340/340`, `@arcward/web:test:node` `474/474`, `sky-flocks/pass.browser.test.ts` `4/4` in `57 ms` at `p50=0.0428 ms p95=0.0463 ms` `1920x1080 high f16=true drawn=57 calls=1`).
+  - Full `@arcward/render:test:browser`: `187 passed | 1 skipped (188)` files / `578 passed | 1 skipped (579)` tests in `16.88 s` (`0` reruns; `sky-flocks/pass.browser.test.ts` `4/4` in `71 ms`, `p50=0.0112 ms p95=0.0122 ms`).
+  - `@arcward/tool-bench test:browser` (`apple · metal-3`): **`17/17` passed in `20.41 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.52%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.30%`).
