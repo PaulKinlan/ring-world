@@ -1,16 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../../app.ts';
-import { mountLazyFlag } from '../../skeleton/frame-yield.ts';
+import * as frameYield from '../../skeleton/frame-yield.ts';
 import { apply, preloadOnboardingUi } from './mount.ts';
 
-// mountLazyFlag invokes its loader synchronously, before scheduling any DOM work.
-vi.mock('../../skeleton/frame-yield.ts', () => ({ mountLazyFlag: vi.fn() }));
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('onboarding lazy imports (#6716)', () => {
   it.each([false, true])(
     'keeps world controls behind first paint (stopped: %s)',
     async (stopped) => {
-      vi.mocked(mountLazyFlag).mockClear();
+      // Spy on the live export: the shared Node worker may have loaded onboarding already.
+      const mountLazyFlag = vi.spyOn(frameYield, 'mountLazyFlag').mockImplementation(() => {});
       let paint!: (ms: number) => void;
       const firstFrame = new Promise<number>((resolve) => {
         paint = resolve;
