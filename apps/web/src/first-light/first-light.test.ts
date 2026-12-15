@@ -869,4 +869,53 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     ctrl2.stop();
     expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(0);
   });
+
+  it('reads live app.spec when deferred app.started resolves without onRingChange (#6551)', async () => {
+    let spec: RingSpec | undefined;
+    let resolveStarted!: (ok: boolean) => void;
+    const started = new Promise<boolean>((r) => {
+      resolveStarted = r;
+    });
+    const fakeSim = { send: () => {}, on: () => () => {} };
+    const deferredApp = {
+      get spec() {
+        return spec;
+      },
+      address: { ring: 'amber-reach', overrides: {}, flags: ['first-light'] },
+      flags: ['first-light'],
+      sim: undefined as typeof fakeSim | undefined,
+      started,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 120, u: 40, h: 18 },
+        look: [0, 0.05] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 120, u: 40, h: 18 },
+        look: [0, 0.05] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    };
+    const dom = makeFakeDom();
+    const ctrl = attachFirstLight(deferredApp as unknown as App, {
+      doc: dom.doc,
+      win: dom.win,
+      getRingContext: () => null,
+    });
+    const pill = dom.body.children.find((c) => c.className === 'aw-first-light');
+    expect(pill?.hidden).toBe(true);
+
+    // Boot sets app.spec before resolving started without emitting onRingChange (app.ts:844).
+    spec = ringSpecFromName('amber-reach').spec;
+    deferredApp.sim = fakeSim;
+    resolveStarted(true);
+    await started;
+    await Promise.resolve();
+
+    expect(ctrl.getState().dismissed).toBe(false);
+    expect(pill?.hidden).toBe(false);
+    ctrl.stop();
+  });
 });

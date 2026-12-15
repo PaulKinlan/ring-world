@@ -25,4 +25,6 @@ Eliminate mobile-shell and First Light overlap/clutter and improve coarse-pointe
 
 ## Verification
 
-- Pending Stage 1 off-GPU check (`pnpm check --strict --browser=none`) and Stage 2 Chromium check (`pnpm check --strict`).
+- **Stage 1 (off-GPU, `d88d89435`):** `pnpm check --strict --browser=none` passed in `44 s` (`@arcward/web:test:node` `470/470` files, `2838/2838` tests); `@arcward/tool-check test` `31/31` files, `232/232` tests.
+- **Part-1 review follow-up:** `@verifier` flagged that `begin()` in `apps/web/src/first-light/boot.ts` passed stale `activeSpec` instead of live `app.spec` on the deferred `!app.sim && app.started` path (where `app.ts:844` assigns `app.spec` without firing `onRingChange`). Switched `begin()` to `configureForRing(app.spec, true)`, simplified `offRing` to `if (stopped || !next || !startedSequence) return;`, and added a regression unit test in `apps/web/src/first-light/first-light.test.ts`.
+- **Stage 2 (Chromium):** Pending `[chromium-slot]`.

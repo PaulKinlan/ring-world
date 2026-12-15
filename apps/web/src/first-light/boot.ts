@@ -539,13 +539,12 @@ export function attachFirstLight(
     clearMobileStartWatch();
     startedSequence = true;
     attachSimListeners();
-    configureForRing(activeSpec, true);
+    configureForRing(app.spec, true);
   }
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped || !next) return;
-    if (!startedSequence) activeSpec = next.spec;
-    else configureForRing(next.spec, false);
+    if (stopped || !next || !startedSequence) return;
+    configureForRing(next.spec, false);
   });
 
   if (app.sim || !app.started) begin();
