@@ -15,6 +15,77 @@ import {
 /** Sentinel document object ensuring Escape handlers never match across unrelated documents. */
 export const NO_ACTIVE_DOC: Readonly<Record<string, never>> = Object.freeze({});
 
+const AUDIO_DIRECTOR_ACTIVE_ATTR = 'data-arcward-audio-director';
+const AUDIO_DIRECTOR_STATUS_EVENT = 'arcward:audio-director-status';
+const AUDIO_DIRECTOR_GLOBAL_KEY = '__arcwardAudioDirector';
+
+export interface AudioDirectorActiveSubscription {
+  get(): boolean;
+  stop(): void;
+}
+
+/**
+ * Tracks whether `audio-director` is currently active (matching `audio/soundscape-boot.ts` and
+ * `audio/ambience-boot.ts`) so standalone weather audio does not double-stack on its storm engine.
+ */
+export function subscribeAudioDirectorActive(
+  appFlags: readonly string[] | undefined,
+  doc: Document | undefined,
+  win: Window | undefined,
+  onChange: (active: boolean) => void,
+): AudioDirectorActiveSubscription {
+  const hasFlag = Array.isArray(appFlags) && appFlags.includes('audio-director');
+  const read = (): boolean => {
+    if (hasFlag) return true;
+    try {
+      if (doc?.documentElement?.getAttribute?.(AUDIO_DIRECTOR_ACTIVE_ATTR) === 'on') return true;
+    } catch {
+      // Ignore restricted document attribute access.
+    }
+    try {
+      const host = (win ?? globalThis) as unknown as {
+        __arcwardAudioDirector?: { getStatus?: () => { readonly active?: boolean } };
+      };
+      return host[AUDIO_DIRECTOR_GLOBAL_KEY]?.getStatus?.()?.active === true;
+    } catch {
+      return false;
+    }
+  };
+  let active = read();
+  let stopped = false;
+  const onStatus = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<{ active?: unknown }> | undefined)?.detail;
+    const next =
+      detail &&
+      typeof detail === 'object' &&
+      !Array.isArray(detail) &&
+      Object.hasOwn(detail, 'active')
+        ? detail.active === true
+        : read();
+    if (next === active) return;
+    active = next;
+    onChange(active);
+  };
+  try {
+    doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT, onStatus);
+  } catch {
+    // Ignore restricted document listener environments.
+  }
+  return {
+    get: () => active,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      try {
+        doc?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT, onStatus);
+      } catch {
+        // Ignore restricted document listener cleanup.
+      }
+    },
+  };
+}
+
 export interface WeatherHabitatProfileContext {
   readonly onOneillWindow: boolean;
   readonly oneillPairCount: number;
