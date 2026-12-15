@@ -51,9 +51,9 @@ export function createAuroraChoirEngine({
     !sample.wrecked &&
     (sample.auroraIntensity > 0 || sample.eclipseDepth > 0);
 
-    const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
-      s.targets = null;
-    });
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
   const syncAuroraChoirParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
