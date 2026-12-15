@@ -295,7 +295,6 @@
   "packages/render/src/trees/residency.ts": 1299,
   "packages/render/src/trees/shadow-caster.ts": 765,
   "packages/render/src/underground-caves/workbench.ts": 1102,
-  "packages/render/src/valley-inversion/pass.ts": 674,
   "packages/render/src/valley-mist/pass.ts": 669,
   "packages/render/src/volcanic-embers/pass.ts": 628,
   "packages/render/src/volcanic-embers/placement.ts": 677,
