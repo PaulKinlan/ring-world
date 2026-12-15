@@ -18,7 +18,9 @@ import type { WorldGenerator } from '../types.ts';
 import { decodeOneillWasmBase64 } from '../wasm/runtime.ts';
 import { CYLINDER_OVERVIEW_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeCylinderOverviewWasmInstance,
   getCylinderOverviewWasmBytes,
+  getCylinderOverviewWasmMemoryBytesForTest,
   getCylinderOverviewWasmModule,
   resetCylinderOverviewWasmForTest,
   setCylinderOverviewWasmDisabledForTest,
@@ -89,6 +91,18 @@ describe('cylinder-overview-kernel WAT/WASM module (#5281)', () => {
     if (mod) {
       expect(WebAssembly.Module.imports(mod)).toEqual([]);
     }
+
+    // Verify tightened 3-page (192 KiB, -50% vs 6 pages) linear memory and idle disposal.
+    const { spec } = ringSpecFromName('cyl-ov-mem', cylinderPresets.islandThree);
+    const ctx = ringContext(spec);
+    const first = oneillHabitatV1Generator.generateOverview(ctx, 128, 16);
+    expect(getCylinderOverviewWasmMemoryBytesForTest()).toBe(3 * 65536);
+    disposeCylinderOverviewWasmInstance();
+    expect(getCylinderOverviewWasmMemoryBytesForTest()).toBe(0);
+    expect(getCylinderOverviewWasmModule()).toBe(mod);
+    const afterDispose = oneillHabitatV1Generator.generateOverview(ctx, 128, 16);
+    expect(afterDispose.heights).toEqual(first.heights);
+    expect(afterDispose.albedo).toEqual(first.albedo);
   });
 
   it('falls back transparently to pure TS when WebAssembly is unavailable or lacunarity !== 2', () => {
