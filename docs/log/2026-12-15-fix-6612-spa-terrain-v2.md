@@ -17,5 +17,5 @@ When clicking **New world** in-app, `apps/web/src/flags/ui-onboarding-and-privac
    - Added unit coverage verifying exact `RingSpec` parity with cold-load `buildRing` for `?terrainVersion=2` (with and without `class-atmosphere`), bare `/` default to `2` (including hash preservation), explicit `?terrainVersion=1` overrides on `/` and `/r/<ring>`, invalid `?terrainVersion=9` fallback behavior, and Back/Forward `popstate` transitions between v1 and v2 worlds.
 
 ## Verification
-- Stage 1 (`0` Chromium): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — pending on committed head.
-- Stage 2 (full browser check): pending `[chromium-slot]`.
+- Stage 1 (`0` Chromium, `9d0d10944`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — **`pnpm check passed on 9d0d10944 in 30 s`** (`repo checks` `24/24` in `4.3 s`, `@arcward/web` `4/4` uncached in `25.5 s`: `lint` `1808` clean, `typecheck`, `build`, `test:node` `471/471` files / `2861/2861` tests, `bundle-budget: passed`).
+- Stage 2 (full browser `pnpm check --strict`, merged onto `origin/main@ceac33547`): recorded in the exact-head PR receipt comment on `PR #6617`.
