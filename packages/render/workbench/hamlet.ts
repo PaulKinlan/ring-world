@@ -68,13 +68,18 @@ export function buildHamletFixture(
   };
   // Reuse the host's free-flight mark (the other two snap to walking height).
   if (regional && params.get('range') === '200') {
-    const h = Math.max(ground(-201.5, 0) + 8, floor + 30);
+    // The intervening ridge can hide the entire low arcade. Clear the
+    // steepest sightline from the threshold, not just the camera's foot.
+    let h = floor + 30;
+    for (let d = 4; d <= 200; d += 2) {
+      h = Math.max(h, floor + (200 * (ground(-1.5 - d, 0) - floor)) / d + 12);
+    }
     cameras.roof = {
       ...site(-201.5, 0),
       h,
       yaw,
       pitch: Math.atan2(floor + (relay ? 5 : 2) - h, 200),
-      fovRad: 0.1,
+      fovRad: 0.075,
     };
   }
   return { items, floor, cameras, steps };

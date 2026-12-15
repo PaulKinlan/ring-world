@@ -33,6 +33,12 @@ test('only recognised family URLs opt into the regional camera marks and scenery
   }
 });
 
+test('the 200 m mark looks over intervening ridges, not through them', () => {
+  const terrain = (s: number) => (Math.abs(s) < 3 ? 40 : 0);
+  const fixture = buildHamletFixture(terrain, new URLSearchParams('family=flood-court&range=200'));
+  assert.ok((fixture.cameras.roof.h + fixture.floor) / 2 > 40);
+});
+
 // Conservative local mesh envelopes from building/meshes.ts, including collars.
 const extents = {
   'stone-wall': [1.04, 0.28, 2.4],
