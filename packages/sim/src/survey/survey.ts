@@ -8,13 +8,7 @@ import {
   type Water,
 } from '@arcward/core';
 import { inspectArtificialAxisRay } from '@arcward/light';
-import {
-  type RingContext,
-  raycastGround,
-  raycastVolume,
-  sampleCoarse,
-  type VolumeStore,
-} from '@arcward/worldgen';
+import { type RingContext, raycastGround, sampleCoarse, type VolumeStore } from '@arcward/worldgen';
 import type { View } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
@@ -25,6 +19,7 @@ import {
   wrapSurveyAbsS,
   wrapSurveyPosInto,
 } from './option-b.ts';
+import { getSurveyVolumeRaycast } from './volume-raycast-hook.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
 export type SurveyWater = NonNullable<SurveyResult['water']>;
@@ -140,9 +135,11 @@ export function surveyViewWithHit(
     if (isFiniteRingPos(startPos)) {
       let groundHit: ReturnType<typeof raycastGround> | null = null;
       try {
+        const raycastVol =
+          volumeStore && volumeStore.editedChunkCount > 0 ? getSurveyVolumeRaycast() : null;
         groundHit =
-          volumeStore && volumeStore.editedChunkCount > 0
-            ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
+          raycastVol && volumeStore
+            ? raycastVol(ctx, volumeStore, startPos, dir, tEnd - tStart)
             : raycastGround(ctx, startPos, dir, tEnd - tStart);
       } catch {
         groundHit = null;
