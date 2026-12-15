@@ -8,12 +8,12 @@ import { getActiveRepoSnapshot, readSnapshotStrippedCode, readSnapshotText } fro
 import { listTs } from '../workspace.ts';
 
 /**
- * Shared-Worlds `/w/` umbrella baseline (`#5907`, extending `#5905` / `#5374`):
- * `56` page flag files (`defaults:` / `defaultEnabled: true`, +1 for `/w/`-scoped `shared-worlds`
- * umbrella; `/` and `/r/` stay unchanged with 0 shared flags) + `15` `RENDER_ONLY_DEFAULTS` +
- * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `72` unique default-on flags.
+ * Living-Ring Pillar 4B baseline (`#6449` / `#5375`, extending `#5907`):
+ * `57` page flag files (`defaults:` / `defaultEnabled: true`, +1 for `living-ring`
+ * `horizon-cues`) + `15` `RENDER_ONLY_DEFAULTS` +
+ * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `73` unique default-on flags.
  */
-export const MAX_DEFAULT_ON_FLAGS = 72;
+export const MAX_DEFAULT_ON_FLAGS = 73;
 
 export interface DefaultFlagsOptions {
   /** Override ceiling (primarily for unit tests). */

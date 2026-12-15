@@ -54,6 +54,25 @@ export function connectLifeDensity(
   };
 }
 
+/**
+ * Subscribes a main-thread controller to resolved `LifeDensityMode` changes without
+ * mounting an extra Options DOM listener. Invokes `onMode` once immediately.
+ */
+export function subscribeLifeDensity(
+  onMode: (mode: LifeDensityMode) => void,
+  search = '',
+  low = false,
+): () => void {
+  const notify = (mode: LifeDensityMode) => {
+    onMode(resolveEffectiveLifeDensity(mode, low, search));
+  };
+  notify(readLifeDensityPreference());
+  subscribers.add(notify);
+  return () => {
+    subscribers.delete(notify);
+  };
+}
+
 /** Bare / hydrates the core Options grid on first open. The optional full
  * drawer has a separate World & Visuals section and shares this preference. */
 function attachCoreOptions(doc: Document, lowStart: boolean, search: string): () => void {
