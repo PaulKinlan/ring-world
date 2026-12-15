@@ -1,6 +1,7 @@
 // Zero-import synchronous WASM runtime for `packages/worldgen/src/ecology/migration.ts`.
 // Pure-JS LUT base64 decoder, static 6-page linear memory (0 memory.grow), zero per-call
 // heap allocations on `evalFlowStencilWasm`, and batch `scanCorridorsWasm` for grids <= 2,048 cells.
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { WORLDGEN_MIGRATION_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const MIGRATION_WASM_MAX_BYTES = 4096;
@@ -106,13 +107,24 @@ export function getMigrationWasmBytes(): Uint8Array<ArrayBuffer> {
 }
 
 let forceTsFallback = false;
+let cachedModule: WebAssembly.Module | null = null;
+let cachedByteLength = 0;
 let cachedRuntime: MigrationWasmRuntime | null | undefined;
+const idleController = createWasmIdleController(() => {
+  if (cachedRuntime) cachedRuntime = undefined;
+});
+
+/** Releases the 6-page migration WASM instance while keeping the compiled Module cached. */
+export function disposeMigrationWasmInstance(): void {
+  idleController.dispose();
+}
 
 export function setForceMigrationTsFallback(enabled: boolean): void {
   forceTsFallback = enabled;
 }
 
 export function resetMigrationWasmForTests(): void {
+  idleController.clear();
   forceTsFallback = false;
   cachedRuntime = undefined;
 }
@@ -122,15 +134,19 @@ function initMigrationWasmRuntime(): MigrationWasmRuntime | null {
     return null;
   }
   try {
-    const bytes = getMigrationWasmBytes();
-    if (bytes.byteLength === 0 || bytes.byteLength > MIGRATION_WASM_MAX_BYTES) {
-      return null;
+    if (cachedModule === null) {
+      const bytes = getMigrationWasmBytes();
+      if (bytes.byteLength === 0 || bytes.byteLength > MIGRATION_WASM_MAX_BYTES) {
+        return null;
+      }
+      const mod = new WebAssembly.Module(bytes);
+      if (WebAssembly.Module.imports(mod).length !== 0) {
+        return null;
+      }
+      cachedModule = mod;
+      cachedByteLength = bytes.byteLength;
     }
-    const mod = new WebAssembly.Module(bytes);
-    if (WebAssembly.Module.imports(mod).length !== 0) {
-      return null;
-    }
-    const inst = new WebAssembly.Instance(mod);
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as MigrationWasmExports;
     if (
       !exports.mem ||
@@ -144,7 +160,7 @@ function initMigrationWasmRuntime(): MigrationWasmRuntime | null {
       return null;
     }
     return {
-      wasmByteLength: bytes.byteLength,
+      wasmByteLength: cachedByteLength,
       exports,
       optTempTenths: new Int16Array(buf, 0, MIGRATION_WASM_MAX_SPECIES),
       invTempTolQ16: new Uint16Array(buf, 64, MIGRATION_WASM_MAX_SPECIES),
@@ -187,6 +203,7 @@ export function getMigrationWasmRuntime(): MigrationWasmRuntime | null {
   if (cachedRuntime === undefined) {
     cachedRuntime = initMigrationWasmRuntime();
   }
+  if (cachedRuntime !== null) idleController.touch();
   return cachedRuntime;
 }
 
