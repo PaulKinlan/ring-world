@@ -14,18 +14,13 @@ import {
 } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
-import { isFlagOptedOut } from './discovery-catalog.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
   DISCOVERY_TOOL_CATALOG_ENTRIES,
   type ToolDockCatalogEntry,
 } from './discovery-goals.ts';
-import {
-  createFieldGuideLazyLauncher,
-  createRingOfTheDayLazyLauncher,
-  createSeedCarryingLazyLauncher,
-} from './field-guide-launcher.ts';
+import { createBuiltInToolLaunchers } from './field-guide-launcher.ts';
 
 export { buildFlagEnableUrl, type ToolDockCatalogEntry };
 
@@ -452,34 +447,17 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
   };
   const discoveryGoals = attachDiscoveryGoals({ app, hasActiveFlag: hasFlagName });
   let disposed = false;
-  const fieldGuideLauncher = createFieldGuideLazyLauncher(app, () => disposed);
-  const seedCarryingLauncher = createSeedCarryingLazyLauncher(app, () => disposed);
-  const ringOfTheDayLauncher = createRingOfTheDayLazyLauncher(app, () => disposed);
-  const isLazyAllowed = (flag: string): boolean =>
-    !hasFlagName(flag) &&
-    !isFlagOptedOut(app?.address?.flags, flag) &&
-    !isFlagOptedOut(app?.flags, flag) &&
-    !baseLazyLaunchers?.[flag];
-  const canLaunchWaypoints = Boolean(
-    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints,
-  );
-  const canLaunchFieldGuide = isLazyAllowed('field-guide');
-  const canLaunchSeedCarrying = isLazyAllowed('seed-carrying');
-  const canLaunchRingOfTheDay = isLazyAllowed('ring-of-the-day');
-  const lazyLaunchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined =
-    canLaunchWaypoints || canLaunchFieldGuide || canLaunchSeedCarrying || canLaunchRingOfTheDay
-      ? {
-          ...(baseLazyLaunchers ?? {}),
-          ...(canLaunchWaypoints ? { waypoints: () => discoveryGoals.launchWaypoints() } : {}),
-          ...(canLaunchFieldGuide ? { 'field-guide': () => fieldGuideLauncher.launch() } : {}),
-          ...(canLaunchSeedCarrying
-            ? { 'seed-carrying': () => seedCarryingLauncher.launch() }
-            : {}),
-          ...(canLaunchRingOfTheDay
-            ? { 'ring-of-the-day': () => ringOfTheDayLauncher.launch() }
-            : {}),
-        }
-      : baseLazyLaunchers;
+  const builtInLaunchers = createBuiltInToolLaunchers({
+    app,
+    isDisposed: () => disposed,
+    hasFlagName,
+    baseLaunchers: baseLazyLaunchers,
+    waypointsLauncher: {
+      launch: () => discoveryGoals.launchWaypoints(),
+      isLoaded: () => discoveryGoals.isWaypointsLoaded(),
+    },
+  });
+  const lazyLaunchers = builtInLaunchers.launchers;
   const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
@@ -487,13 +465,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     const set = new Set<string>();
     for (const id of lazyIds) {
       try {
-        if (
-          safeOpts.isLazyLoaded?.(id) ||
-          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded()) ||
-          (id === 'field-guide' && fieldGuideLauncher.isLoaded()) ||
-          (id === 'seed-carrying' && seedCarryingLauncher.isLoaded()) ||
-          (id === 'ring-of-the-day' && ringOfTheDayLauncher.isLoaded())
-        ) {
+        if (safeOpts.isLazyLoaded?.(id) || builtInLaunchers.isLoaded(id)) {
           set.add(id);
         }
       } catch {
@@ -710,9 +682,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (disposed) return;
     disposed = true;
     discoveryGoals.stop();
-    fieldGuideLauncher.stop();
-    seedCarryingLauncher.stop();
-    ringOfTheDayLauncher.stop();
+    builtInLaunchers.stop();
     if (typeof document !== 'undefined') {
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);

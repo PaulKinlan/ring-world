@@ -6,6 +6,7 @@ import type { DayGalleryController } from '../day-gallery/boot.ts';
 import type { FieldGuideController } from '../field-guide/boot.ts';
 import type { RingOfTheDayController } from '../ring-of-the-day/boot.ts';
 import type { SeedCarryingController } from '../seed-carrying/boot.ts';
+import { isFlagOptedOut } from './discovery-catalog.ts';
 
 interface ToolLazyLauncher {
   launch(): Promise<boolean>;
@@ -133,4 +134,53 @@ export function createRingOfTheDayLazyLauncher(
       bundle.gallery.stop();
     },
   );
+}
+
+export interface BuiltInToolLaunchersHandle {
+  readonly launchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined;
+  isLoaded(id: string): boolean;
+  stop(): void;
+}
+
+export function createBuiltInToolLaunchers(opts: {
+  readonly app: App;
+  readonly isDisposed: () => boolean;
+  readonly hasFlagName: (flag: string) => boolean;
+  readonly baseLaunchers?: Readonly<Record<string, () => Promise<boolean> | boolean>>;
+  readonly waypointsLauncher?: { launch(): Promise<boolean>; isLoaded(): boolean };
+}): BuiltInToolLaunchersHandle {
+  const { app, isDisposed, hasFlagName, baseLaunchers, waypointsLauncher } = opts;
+  const builtIns: Readonly<Record<string, ToolLazyLauncher>> = {
+    'field-guide': createFieldGuideLazyLauncher(app, isDisposed),
+    'seed-carrying': createSeedCarryingLazyLauncher(app, isDisposed),
+    'ring-of-the-day': createRingOfTheDayLazyLauncher(app, isDisposed),
+  };
+  const active: Record<string, () => Promise<boolean> | boolean> = { ...(baseLaunchers ?? {}) };
+  let added = false;
+  if (waypointsLauncher && app?.spec && !hasFlagName('waypoints') && !baseLaunchers?.waypoints) {
+    active.waypoints = () => waypointsLauncher.launch();
+    added = true;
+  }
+  for (const [id, launcher] of Object.entries(builtIns)) {
+    if (
+      !hasFlagName(id) &&
+      !isFlagOptedOut(app?.address?.flags, id) &&
+      !isFlagOptedOut(app?.flags, id) &&
+      !baseLaunchers?.[id]
+    ) {
+      active[id] = () => launcher.launch();
+      added = true;
+    }
+  }
+  return {
+    launchers: added ? active : baseLaunchers,
+    isLoaded(id: string): boolean {
+      if (id === 'waypoints') return Boolean(waypointsLauncher?.isLoaded());
+      const own = Object.hasOwn(builtIns, id) ? builtIns[id] : undefined;
+      return Boolean(own?.isLoaded());
+    },
+    stop(): void {
+      for (const launcher of Object.values(builtIns)) launcher.stop();
+    },
+  };
 }
