@@ -106,9 +106,6 @@ importers:
       '@arcward/sim':
         specifier: workspace:*
         version: link:../../packages/sim
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../../packages/testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../../packages/transport
@@ -122,6 +119,9 @@ importers:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../../packages/perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../../packages/testkit
 
   packages/address:
     dependencies:
@@ -147,9 +147,6 @@ importers:
       '@arcward/obs':
         specifier: workspace:*
         version: link:../obs
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -157,6 +154,9 @@ importers:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/capabilities:
     devDependencies:
@@ -187,13 +187,13 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
     devDependencies:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/light:
     dependencies:
@@ -235,13 +235,13 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
     devDependencies:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/perfkit: {}
 
@@ -262,9 +262,6 @@ importers:
       '@arcward/ringspec':
         specifier: workspace:*
         version: link:../ringspec
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -272,6 +269,9 @@ importers:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/ringspec:
     dependencies:
@@ -319,9 +319,6 @@ importers:
       '@arcward/ringspec':
         specifier: workspace:*
         version: link:../ringspec
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -332,6 +329,9 @@ importers:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/testkit: {}
 
@@ -340,13 +340,13 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
     devDependencies:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/ui:
     dependencies:
@@ -359,13 +359,13 @@ importers:
       '@arcward/obs':
         specifier: workspace:*
         version: link:../obs
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
     devDependencies:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/worldgen:
     dependencies:
@@ -387,9 +387,6 @@ importers:
       '@arcward/rng':
         specifier: workspace:*
         version: link:../rng
-      '@arcward/testkit':
-        specifier: workspace:*
-        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -397,6 +394,9 @@ importers:
       '@arcward/perfkit':
         specifier: workspace:*
         version: link:../perfkit
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   tools/bench: {}
 

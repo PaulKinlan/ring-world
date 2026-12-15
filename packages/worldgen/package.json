@@ -27,10 +27,10 @@
     "@arcward/detmath": "workspace:*",
     "@arcward/content": "workspace:*",
     "@arcward/ringspec": "workspace:*",
-    "@arcward/transport": "workspace:*",
-    "@arcward/testkit": "workspace:*"
+    "@arcward/transport": "workspace:*"
   },
   "devDependencies": {
-    "@arcward/perfkit": "workspace:*"
+    "@arcward/perfkit": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }

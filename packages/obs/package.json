@@ -20,10 +20,10 @@
     "bench": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-vm-modules\" vitest bench --run --project \"node (bench)\""
   },
   "dependencies": {
-    "@arcward/core": "workspace:*",
-    "@arcward/testkit": "workspace:*"
+    "@arcward/core": "workspace:*"
   },
   "devDependencies": {
-    "@arcward/perfkit": "workspace:*"
+    "@arcward/perfkit": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }
