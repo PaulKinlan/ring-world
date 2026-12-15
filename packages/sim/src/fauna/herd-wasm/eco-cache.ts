@@ -7,7 +7,7 @@ import {
   mixHerdSeedU32,
 } from './layout.ts';
 
-export interface HerdSpeciesSyncState {
+interface HerdSpeciesSyncState {
   lastCatalog: FaunaCatalog | null;
   lastSpeciesCount: number;
   lastCatalogValid: boolean;
@@ -83,7 +83,7 @@ export function syncHerdSpeciesTable(
   return true;
 }
 
-export interface HerdEcoCellCache {
+interface HerdEcoCellCache {
   grid: EcologyGrid | null;
   step: number;
   spCount: number;

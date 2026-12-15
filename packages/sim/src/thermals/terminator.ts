@@ -88,7 +88,7 @@ function lightPeriodS(spec: RingSpec): number {
   }
 }
 
-export interface ThermalSpecFieldCache {
+interface ThermalSpecFieldCache {
   spec: RingSpec | null;
   circumferenceM: number;
   radiusM: number;
