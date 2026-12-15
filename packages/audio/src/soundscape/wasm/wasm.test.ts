@@ -347,7 +347,7 @@ describe('audio/soundscape SoundscapeVoice Fixed-Width v128 SIMD WAT/WASM kernel
 
     const wat2wasm = resolveWat2Wasm();
     if (wat2wasm) {
-      const rebuilt = execFileSync(wat2wasm, [voiceWatPath, '-o', '-']);
+      const rebuilt = execFileSync(wat2wasm, [voiceWatPath, '--output=-']);
       expect(Buffer.compare(bytes, rebuilt)).toBe(0);
     }
 

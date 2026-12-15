@@ -8,8 +8,12 @@ import {
   claimRelayRepairMoment,
   claimShelterWarmthMoment,
   claimSystemSpaceGateMoment,
+  claimWorldExperienceMoment,
   createEarnedMomentTracker,
+  EXPERIENCE_HARMONIC_COOLDOWN_MS,
+  EXPERIENCE_HARMONIC_PEAK_GAIN,
   evaluateEarnedMoment,
+  evaluateHarmonicStingParams,
 } from './moments.ts';
 
 describe('audio/moments — earned-moment sting detector (#1401)', () => {
@@ -241,5 +245,74 @@ describe('audio/moments — earned-moment sting detector (#1401)', () => {
     expect(claimBuilderAlloyDiscoveryMoment(bad, 'builder-alloy', 2, 0)).toBe(false);
     expect(claimDeepCavernMoment(bad, 0.9, 50, 'undercroft')).toBe(false);
     expect(claimSystemSpaceGateMoment(bad, true, 'gate-approach', 1, true)).toBe(false);
+  });
+
+  it('gates Wave 40 World Experience stings and restrained harmonic cues cleanly (#6475)', () => {
+    const t = createEarnedMomentTracker();
+    expect(claimWorldExperienceMoment(t, '', 1_000)).toBe(false);
+    expect(claimWorldExperienceMoment(t, 'exp-1', 1_000)).toBe(true);
+    // Same site never replays on same ring, and distinct sites honor discovery cooldown.
+    expect(claimWorldExperienceMoment(t, 'exp-1', 10_000)).toBe(false);
+    expect(claimWorldExperienceMoment(t, 'exp-2', 3_000)).toBe(false);
+    expect(claimWorldExperienceMoment(t, 'exp-2', 6_000)).toBe(true);
+
+    // Harmonic breath ignores inactive/too-quiet/invalid payloads & clamps peak gain <= 0.024.
+    expect(
+      evaluateHarmonicStingParams(
+        t,
+        { active: false, gain: 0.9, fundamentalHz: 73.42, overtoneRatio: 1.5 },
+        10_000,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateHarmonicStingParams(
+        t,
+        { active: true, gain: 0.05, fundamentalHz: 73.42, overtoneRatio: 1.5 },
+        10_000,
+      ),
+    ).toBeNull();
+    const first = evaluateHarmonicStingParams(
+      t,
+      {
+        active: true,
+        siteId: 'sanctuary-1',
+        gain: 0.8,
+        fundamentalHz: 73.42,
+        overtoneRatio: 1.5,
+        bearingRad: 0.5,
+      },
+      10_000,
+    );
+    expect(first).not.toBeNull();
+    expect(first?.gainScale).toBeLessThanOrEqual(EXPERIENCE_HARMONIC_PEAK_GAIN);
+    expect(first?.overtoneHz).toBeCloseTo(73.42 * 1.5, 4);
+
+    // Same site suppressed until EXPERIENCE_HARMONIC_COOLDOWN_MS elapses.
+    expect(
+      evaluateHarmonicStingParams(
+        t,
+        {
+          active: true,
+          siteId: 'sanctuary-1',
+          gain: 0.9,
+          fundamentalHz: 73.42,
+          overtoneRatio: 1.5,
+        },
+        10_000 + EXPERIENCE_HARMONIC_COOLDOWN_MS - 100,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateHarmonicStingParams(
+        t,
+        {
+          active: true,
+          siteId: 'sanctuary-1',
+          gain: 0.9,
+          fundamentalHz: 73.42,
+          overtoneRatio: 1.5,
+        },
+        10_000 + EXPERIENCE_HARMONIC_COOLDOWN_MS + 100,
+      ),
+    ).not.toBeNull();
   });
 });
