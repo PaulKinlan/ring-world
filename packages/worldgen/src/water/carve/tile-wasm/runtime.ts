@@ -1,15 +1,4 @@
-// Synchronous WebAssembly runtime & batch 67x67 tile-carve orchestrator for `@arcward/worldgen`
-// (`packages/worldgen/src/water/carve/tile-wasm/runtime.ts`).
-//
-// Two zero-import <= 4,096 B WAT/WASM kernels with static linear memory (zero `memory.grow`):
-//   1. `tile-gully-lake-kernel.wasm` (3,994 B): gullies, coarse/fine lake stencils (with 1-cell
-//      cached 2D value noise), and `finalizeSimple` for the 80–95% of tiles with 0 segments & 0 lakes.
-//   2. `tile-seg-kernel.wasm` (3,345 B): batched segment valley/bank/levee/flow carving,
-//      lake-hit merging, contributor damping, and `finalizeFull`.
-//
-// Preserves strict 0-ULP IEEE-754 parity vs `carveInSet` + `gullyDepth` (`valley.ts` / `streams.ts`)
-// across all ring classes (`small`, `bishop`, `orbital`, `tuned`, `great`), all LODs (`L0..L12`),
-// wrap seams (`s = 0`), rim boundaries, overlapping valleys, and multi-block fine lakes.
+// Synchronous WASM runtime & batch 67x67 tile-carve orchestrator (0-ULP parity vs carveInSet + gullyDepth).
 import {
   floorMod,
   quantiseWaterFlow,
@@ -18,6 +7,7 @@ import {
   WATER_KIND_IDS,
 } from '@arcward/core';
 import type { RingContext } from '../../../context/ring-context.ts';
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import type { FineCarveGrid } from '../../fine/carve.ts';
 import { interiorRimU } from '../../fine/sublattice.ts';
 import type { ProvinceCarve } from '../prepare.ts';
@@ -36,7 +26,7 @@ const LAKE_HITS_MAX = 3_400;
 const GL_LAKE_HITS_OFF = 121_856;
 const SEG_LAKE_HITS_OFF = 409_152;
 const LAKE_HIT_BYTES = 40;
-
+const LAKE_HITS_BYTES = LAKE_HITS_MAX * LAKE_HIT_BYTES + 320;
 const SHORE_WAVE_SHARE = 0.3;
 const SHORE_WAVE_MAX_M = 400;
 
@@ -115,8 +105,24 @@ export interface CarveTileResult {
 
 let cachedGlBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedSegBytes: Uint8Array<ArrayBuffer> | null = null;
+let cachedGlMod: WebAssembly.Module | null = null;
+let cachedSegMod: WebAssembly.Module | null = null;
 let cachedRuntime: TileCarveWasmRuntime | null | undefined;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = undefined;
+});
+
+/** Drop linear-memory WASM instances (13 pages / 832 KiB) while keeping compiled modules cached. */
+export function disposeTileCarveWasmInstances(): void {
+  idleController.dispose();
+}
+
+export function getTileCarveWasmMemoryBytesForTest(): number {
+  return cachedRuntime
+    ? cachedRuntime.glExports.mem.buffer.byteLength + cachedRuntime.segExports.mem.buffer.byteLength
+    : 0;
+}
 
 export function setForceTileCarveTsFallback(fallback: boolean): void {
   forceTsFallback = fallback;
@@ -147,10 +153,10 @@ function getRuntime(): TileCarveWasmRuntime | null {
       return null;
     }
     try {
-      const glMod = new WebAssembly.Module(getTileGullyLakeKernelWasmBytes());
-      const segMod = new WebAssembly.Module(getTileSegKernelWasmBytes());
-      const glInst = new WebAssembly.Instance(glMod, {});
-      const segInst = new WebAssembly.Instance(segMod, {});
+      cachedGlMod ??= new WebAssembly.Module(getTileGullyLakeKernelWasmBytes());
+      cachedSegMod ??= new WebAssembly.Module(getTileSegKernelWasmBytes());
+      const glInst = new WebAssembly.Instance(cachedGlMod, {});
+      const segInst = new WebAssembly.Instance(cachedSegMod, {});
       const glExports = glInst.exports as unknown as GullyLakeExports;
       const segExports = segInst.exports as unknown as SegExports;
       const glBuf = glExports.mem.buffer;
@@ -167,7 +173,7 @@ function getRuntime(): TileCarveWasmRuntime | null {
         glSummaryF64: new Float64Array(glBuf, 89_056, 4),
         glLakeBufF64: new Float64Array(glBuf, LAKE_BUF_OFF, (LAKE_BATCH_CAP * LAKE_STRIDE_B) / 8),
         glLakeBufI32: new Int32Array(glBuf, LAKE_BUF_OFF, (LAKE_BATCH_CAP * LAKE_STRIDE_B) / 4),
-        glLakeHitsU8: new Uint8Array(glBuf, GL_LAKE_HITS_OFF, LAKE_HITS_MAX * LAKE_HIT_BYTES + 320),
+        glLakeHitsU8: new Uint8Array(glBuf, GL_LAKE_HITS_OFF, LAKE_HITS_BYTES),
 
         segExports,
         segBaseH: new Float64Array(segBuf, 0, HEIGHT_COUNT),
@@ -181,17 +187,14 @@ function getRuntime(): TileCarveWasmRuntime | null {
         segSummaryF64: new Float64Array(segBuf, 398_872, 4),
         segBufF64: new Float64Array(segBuf, SEG_BUF_OFF, (SEG_BATCH_CAP * SEG_STRIDE_B) / 8),
         segBufI32: new Int32Array(segBuf, SEG_BUF_OFF, (SEG_BATCH_CAP * SEG_STRIDE_B) / 4),
-        segLakeHitsU8: new Uint8Array(
-          segBuf,
-          SEG_LAKE_HITS_OFF,
-          LAKE_HITS_MAX * LAKE_HIT_BYTES + 320,
-        ),
+        segLakeHitsU8: new Uint8Array(segBuf, SEG_LAKE_HITS_OFF, LAKE_HITS_BYTES),
       };
     } catch {
       cachedRuntime = null;
       return null;
     }
   }
+  if (cachedRuntime) idleController.touch();
   return cachedRuntime;
 }
 
@@ -1200,23 +1203,19 @@ export function carveTileGridWasm(
     outHeights.set(rt.glOutHeights);
     const minH = rt.glSummaryF64[0] as number;
     const maxH = rt.glSummaryF64[1] as number;
-    if (!anyWater) {
-      return {
-        minH,
-        maxH,
-        anyWater: false,
-        waterSurface: undefined,
-        waterFlow: undefined,
-        waterKind: undefined,
-      };
+    let waterSurface: Float32Array | undefined;
+    let waterFlow: Int8Array | undefined;
+    let waterKind: Uint8Array | undefined;
+    if (anyWater) {
+      waterSurface = new Float32Array(MATERIAL_COUNT);
+      waterFlow = new Int8Array(MATERIAL_COUNT * 2);
+      waterKind = new Uint8Array(MATERIAL_COUNT);
+      waterSurface.set(rt.glOutWaterSurf);
+      waterFlow.set(rt.glOutWaterFlow);
+      waterKind.set(rt.glOutWaterKind);
     }
-    const waterSurface = new Float32Array(MATERIAL_COUNT);
-    const waterFlow = new Int8Array(MATERIAL_COUNT * 2);
-    const waterKind = new Uint8Array(MATERIAL_COUNT);
-    waterSurface.set(rt.glOutWaterSurf);
-    waterFlow.set(rt.glOutWaterFlow);
-    waterKind.set(rt.glOutWaterKind);
-    return { minH, maxH, anyWater: true, waterSurface, waterFlow, waterKind };
+    idleController.touch();
+    return { minH, maxH, anyWater, waterSurface, waterFlow, waterKind };
   }
 
   const packed = rt.segExports.finalizeFull(ctx.waterLevelM);
@@ -1303,5 +1302,6 @@ export function carveTileGridWasm(
     }
   }
 
+  idleController.touch();
   return { minH, maxH, anyWater, waterSurface, waterFlow, waterKind };
 }
