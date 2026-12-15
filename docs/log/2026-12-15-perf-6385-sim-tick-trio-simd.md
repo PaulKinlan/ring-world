@@ -50,5 +50,5 @@ Baseline (`origin/main@874ffe392`) vs post-final-edit on `presets.great` (`27` a
 
 - `pnpm --filter @arcward/sim typecheck`: passed (`0` errors)
 - `pnpm exec biome check packages/sim/src/atlas packages/sim/src/thermals packages/sim/src/fauna`: `57` files, `0` errors
-- `pnpm --filter @arcward/sim test:node`: `120` passed, `1` skipped (`121` files); `920` passed, `1` skipped (`921` tests)
+- `pnpm --filter @arcward/sim test:node`: `120` passed, `1` skipped (`121` files); `921` passed, `1` skipped (`922` tests)
 - `src/movement-and-world.bench.ts`: `atlas/scan-512` `ts 6.70 us` vs `wasm 1.18 us` (`5.66x`, cold `0.040 ms`)
