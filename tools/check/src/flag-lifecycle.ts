@@ -12,12 +12,11 @@ const COMMENT_OR_STR_RE = /(['"`])(?:\\.|(?!\1)[^\\])*\1|\/\*[\s\S]*?\*\/|\/\/[^
 
 /**
  * Frozen snapshot of pre-existing `apps/web/src/flags/*.ts` files on `1f8890da6` that predate
- * required `stage` annotations (`174` files). Delete an entry whenever its file is removed.
+ * required `stage` annotations (`173` files). Delete an entry whenever its file is removed.
  */
 export const LEGACY_UNSTAGED_FLAGS: ReadonlySet<string> = new Set([
   'a11y-settings.ts',
   'agent-explorer.ts',
-  'ambient-mixer.ts',
   'app-atlas-store.ts',
   'app-sector-link-landing.ts',
   'arch-lens.ts',

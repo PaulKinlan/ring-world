@@ -23,13 +23,13 @@ interface BaseSkirtPipelines {
   readonly prepassPipeline: GPURenderPipeline;
 }
 
-/** Builds the three unspecialized baseline pipelines (`greater`, `equal`, and `prepass`). */
-export function createBaseSkirtPipelines(
+/** Builds the three unspecialized baseline pipelines (`greater`, `equal`, and `prepass`) concurrently. */
+export async function createBaseSkirtPipelines(
   device: GPUDevice,
   pipelineLayout: GPUPipelineLayout,
   code: string,
   useF16: boolean,
-): BaseSkirtPipelines {
+): Promise<BaseSkirtPipelines> {
   const module = device.createShaderModule({
     label: useF16 ? 'horizon-skirt wgsl.f16' : 'horizon-skirt wgsl',
     code,
@@ -44,48 +44,60 @@ export function createBaseSkirtPipelines(
   // disabling it restores hardware Early-Z/HSR (#6149).
   const fragEqualBaseConstants = { SKIRT_USE_SPEC: 0, SKIRT_ALLOW_DISCARD: 0 };
   const vertexState: GPUVertexState = { module, entryPoint: 'vs', constants: vertBaseConstants };
+  const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+    typeof device.createRenderPipelineAsync === 'function'
+      ? device.createRenderPipelineAsync(desc)
+      : Promise.resolve(device.createRenderPipeline(desc));
 
-  const pipeline = device.createRenderPipeline({
-    label: 'horizon-skirt pipeline',
-    layout: pipelineLayout,
-    vertex: vertexState,
-    fragment: {
-      module,
-      entryPoint: 'fs',
-      constants: fragBaseConstants,
-      targets: SKIRT_COLOR_TARGETS,
-    },
-    primitive: SKIRT_PRIMITIVE,
-    depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
-  });
-
-  const pipelineEqual = device.createRenderPipeline({
-    label: 'horizon-skirt pipeline.equal',
-    layout: pipelineLayout,
-    vertex: vertexState,
-    fragment: {
-      module,
-      entryPoint: 'fs',
-      constants: fragEqualBaseConstants,
-      targets: SKIRT_COLOR_TARGETS,
-    },
-    primitive: SKIRT_PRIMITIVE,
-    depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
-  });
-
-  const prepassPipeline = device.createRenderPipeline({
-    label: 'horizon-skirt pipeline.prepass',
-    layout: pipelineLayout,
-    vertex: { module, entryPoint: 'vsPrepass', constants: vertBaseConstants },
-    fragment: {
-      module,
-      entryPoint: 'fsPrepass',
-      constants: fragBaseConstants,
-      targets: SKIRT_PREPASS_TARGETS,
-    },
-    primitive: SKIRT_PRIMITIVE,
-    depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
-  });
+  const [pipeline, pipelineEqual, prepassPipeline] = await Promise.all([
+    compile({
+      label: 'horizon-skirt pipeline',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: fragBaseConstants,
+        targets: SKIRT_COLOR_TARGETS,
+      },
+      primitive: SKIRT_PRIMITIVE,
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    }),
+    compile({
+      label: 'horizon-skirt pipeline.equal',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: fragEqualBaseConstants,
+        targets: SKIRT_COLOR_TARGETS,
+      },
+      primitive: SKIRT_PRIMITIVE,
+      depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
+    }),
+    compile({
+      label: 'horizon-skirt pipeline.prepass',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vsPrepass', constants: vertBaseConstants },
+      fragment: {
+        module,
+        entryPoint: 'fsPrepass',
+        constants: fragBaseConstants,
+        targets: SKIRT_PREPASS_TARGETS,
+      },
+      primitive: SKIRT_PRIMITIVE,
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    }),
+  ]);
 
   return { module, pipeline, pipelineEqual, prepassPipeline };
 }
