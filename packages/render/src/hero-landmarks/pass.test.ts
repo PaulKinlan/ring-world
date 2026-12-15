@@ -194,12 +194,13 @@ describe('HeroLandmarksPass (Node)', () => {
     const atlasVertexCount = atlas.vertices.length / HERO_LANDMARK_VERTEX_FLOATS;
     expect(atlas.indices.length).toBeGreaterThan(atlasVertexCount * 1.5);
 
-    // Total static + instance VRAM stays tiny (< 128 KiB).
+    // Total static + instance VRAM stays tiny (< 256 KiB across 36-side / 48-seg smooth meshes).
     const totalBytes =
       atlas.vertices.byteLength +
       atlas.indices.byteLength +
       HERO_LANDMARK_MAX_VISIBLE * HERO_LANDMARK_INSTANCE_BYTES;
-    expect(totalBytes).toBeLessThan(128 * 1024);
+    expect(totalBytes).toBeLessThan(256 * 1024);
+    expect(atlas.ranges[1]?.indexCount ?? 0).toBeGreaterThanOrEqual(3600);
 
     let hasBeaconEmitter = false;
     let hasAlloyTrim = false;
@@ -208,6 +209,7 @@ describe('HeroLandmarksPass (Node)', () => {
 
     for (const range of atlas.ranges) {
       expect(range.indexCount).toBeGreaterThan(36);
+      expect(range.indexCount).toBeLessThan(65535);
       expect(range.indexCount % 3).toBe(0);
 
       for (let i = range.firstIndex; i < range.firstIndex + range.indexCount; i += 3) {
