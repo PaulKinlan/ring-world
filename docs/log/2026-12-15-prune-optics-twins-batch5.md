@@ -26,4 +26,8 @@ Continuing `#5374` Deep Sweep (Subtlety, Restraint & Bloat Pruning, following Ba
 
 ## Verification
 
-- **Stage 1 (`--strict --browser=none`, `0` Chromium):** verified on pushed Draft PR head (exact receipt recorded on PR).
+- **Stage 1 (`--strict --browser=none`, `0` Chromium) on `0dc8ab58c` (`origin/main@690e6f632`):** `pnpm check passed on 0dc8ab58c in 55 s` (`24/24` repo checks in `3.0 s`, `13/13` uncached Turbo tasks: `@arcward/render` `337/337` / `2,490/2,490`, `@arcward/ui` `73/73` / `372/372`, `@arcward/web` `475/475` / `2,901/2,901`, `@arcward/tool-check` `31/31` / `233/233`, `bundle-budget: passed`).
+- **Stage 2 (`pnpm check --strict` full browser suites + `17/17` metal-3 visual bench) on `5649afaff` (`origin/main@4b6c0a27c`):**
+  - `pnpm check passed on 5649afaff in 190 s` (`24/24` repo checks in `4.7 s`, `@arcward/web:test:node` `476/476` / `2,909/2,909`, `bundle-budget: passed`; `@arcward/render:test:browser` `183 passed | 1 skipped (184)` / `570 passed | 1 skipped (571)` in `49.9 s`; `@arcward/ui:test:browser` `57/57` / `334/334`; `@arcward/web:test:browser` `chromium-isolated` `145/145` / `508/508` + `copy` `22 passed | 1 skipped (23)` / `75 passed | 2 skipped (77)` in `99.3 s`; `0` failures, `0` reruns).
+  - `@arcward/tool-bench:test:browser` (`apple · metal-3`): **`17/17` passed** in `22.16 s` (all 7 reference views `<= 1.39%`: `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `1.39%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.12%`).
+  - `Workers Builds: arcward`: `completed / success` (`id=152965354038` on `5649afaff`).
