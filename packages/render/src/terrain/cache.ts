@@ -688,60 +688,54 @@ function applyBoundaryCoastalFallback(
   }
 }
 
-/**
- * Bakes 65x65 rg16float central-difference slopes from a 67x67 height grid (`slopeScratch`),
- * zeroing water texels and clamping neighbor heights to `clampFloorM` when requested.
- */
+/** Bakes 65x65 rg16float central-difference slopes from a 67x67 height grid into `out`. */
 function bakeSlopesFromHeights(
-  slopeSrc: Float32Array,
-  matIds: Uint8Array,
-  waterId: number,
-  skipWater: boolean,
-  clampFloorM: number,
-  invTwoStep: number,
-  slopeScratch: Uint16Array,
+  src: Float32Array,
+  mats: Uint8Array,
+  wId: number,
+  skipW: boolean,
+  floorM: number,
+  inv2: number,
+  out: Uint16Array,
 ): void {
-  const clampEnabled = Number.isFinite(clampFloorM);
-  const slopeF16 = getSlopeF16View(slopeScratch);
+  const clampOn = Number.isFinite(floorM);
+  const f16 = getSlopeF16View(out);
   for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
     const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
     const mRow = iy * TILE_MATERIAL_SAMPLES;
     const outBase = mRow * 2;
     for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
       const o = outBase + ix * 2;
-      if (skipWater && (matIds[mRow + ix] as number) === waterId) {
-        slopeScratch[o] = 0;
-        slopeScratch[o + 1] = 0;
+      if (skipW && (mats[mRow + ix] as number) === wId) {
+        out[o] = 0;
+        out[o + 1] = 0;
         continue;
       }
       const idx = hRow + ix;
-      let hW = slopeSrc[idx - 1] as number;
-      let hE = slopeSrc[idx + 1] as number;
-      let hS = slopeSrc[idx - TILE_HEIGHT_SAMPLES] as number;
-      let hN = slopeSrc[idx + TILE_HEIGHT_SAMPLES] as number;
-      if (clampEnabled) {
-        if (hW < clampFloorM) hW = clampFloorM;
-        if (hE < clampFloorM) hE = clampFloorM;
-        if (hS < clampFloorM) hS = clampFloorM;
-        if (hN < clampFloorM) hN = clampFloorM;
+      let hW = src[idx - 1] as number;
+      let hE = src[idx + 1] as number;
+      let hS = src[idx - TILE_HEIGHT_SAMPLES] as number;
+      let hN = src[idx + TILE_HEIGHT_SAMPLES] as number;
+      if (clampOn) {
+        if (hW < floorM) hW = floorM;
+        if (hE < floorM) hE = floorM;
+        if (hS < floorM) hS = floorM;
+        if (hN < floorM) hN = floorM;
       }
-      const dhds = clampHalfFinite((hE - hW) * invTwoStep);
-      const dhdu = clampHalfFinite((hN - hS) * invTwoStep);
-      if (slopeF16) {
-        slopeF16[o] = dhds;
-        slopeF16[o + 1] = dhdu;
+      const dhds = clampHalfFinite((hE - hW) * inv2);
+      const dhdu = clampHalfFinite((hN - hS) * inv2);
+      if (f16) {
+        f16[o] = dhds;
+        f16[o + 1] = dhdu;
       } else {
-        slopeScratch[o] = floatToHalf(dhds);
-        slopeScratch[o + 1] = floatToHalf(dhdu);
+        out[o] = floatToHalf(dhds);
+        out[o + 1] = floatToHalf(dhdu);
       }
     }
   }
 }
 
-/**
- * Re-bakes `slopeScratch` from `uploadHeights` when `resolveSoftenedLayerHeights` modified
- * crest texels, keeping `slopeTex` synchronized with softened `heightTex` geometry (#6383).
- */
+/** Re-bakes `slopeScratch` from `uploadHeights` when crest softening modified `heightTex` (#6383). */
 export function syncSoftenedLayerSlopes(
   uploadHeights: Float32Array,
   bakedHeights: Float32Array,
@@ -753,21 +747,10 @@ export function syncSoftenedLayerSlopes(
   slopeScratch: Uint16Array,
 ): boolean {
   if (uploadHeights === bakedHeights) return false;
-  const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
-  const skipWater = !preserveSeabed && hasWater;
-  const clampFloorM =
-    !preserveSeabed && (hasWater || data.minH < waterLevelM)
-      ? waterLevelM
-      : Number.NEGATIVE_INFINITY;
-  bakeSlopesFromHeights(
-    uploadHeights,
-    data.material,
-    waterId,
-    skipWater,
-    clampFloorM,
-    invTwoStep,
-    slopeScratch,
-  );
+  const inv2 = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
+  const skipW = !preserveSeabed && hasWater;
+  const floorM = !preserveSeabed && (hasWater || data.minH < waterLevelM) ? waterLevelM : -Infinity;
+  bakeSlopesFromHeights(uploadHeights, data.material, waterId, skipW, floorM, inv2, slopeScratch);
   return true;
 }
 
@@ -852,15 +835,7 @@ export function bakeTerrainLayer(
       }
       uploadHeights = heightScratch;
     }
-    bakeSlopesFromHeights(
-      heights,
-      matIds,
-      waterId,
-      false,
-      Number.NEGATIVE_INFINITY,
-      invTwoStep,
-      slopeScratch,
-    );
+    bakeSlopesFromHeights(heights, matIds, waterId, false, -Infinity, invTwoStep, slopeScratch);
   } else if (hasWater && !hasLand) {
     heightScratch.fill(sentinelM);
     slopeScratch.fill(0);
@@ -879,15 +854,7 @@ export function bakeTerrainLayer(
       uploadHeights = heightScratch;
     }
 
-    bakeSlopesFromHeights(
-      slopeSrc,
-      matIds,
-      waterId,
-      hasWater,
-      Number.NEGATIVE_INFINITY,
-      invTwoStep,
-      slopeScratch,
-    );
+    bakeSlopesFromHeights(slopeSrc, matIds, waterId, hasWater, -Infinity, invTwoStep, slopeScratch);
 
     if (hasWater) {
       for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
@@ -1653,6 +1620,7 @@ export class GpuTileCache {
       this.#layerHasHeights,
       layer,
     );
+    const hasW = ((this.#layerMetaFlags[layer] ?? 0) & TILE_LAYER_FLAG_WATER) !== 0;
     syncSoftenedLayerSlopes(
       uploadHeights,
       bakedHeights,
@@ -1660,7 +1628,7 @@ export class GpuTileCache {
       this.#waterMatId,
       WATER_LEVEL_M,
       this.#preserveSeabed,
-      ((this.#layerMetaFlags[layer] ?? 0) & TILE_LAYER_FLAG_WATER) !== 0,
+      hasW,
       this.#slopeScratch,
     );
     queue.writeTexture(
