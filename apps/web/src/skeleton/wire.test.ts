@@ -204,9 +204,9 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
     }
   });
 
-  it('keeps arch-optics on and demotes the 43 noisy scenery passes to opt-in / ?flags=scenery (#5374)', () => {
+  it('keeps arch-optics on and demotes the 40 noisy scenery passes to opt-in / ?flags=scenery (#5374)', () => {
     expect(SCENERY_DEFAULT_FLAGS).toEqual(['arch-optics']);
-    expect(SCENERY_EXTRAS_FLAGS).toHaveLength(43);
+    expect(SCENERY_EXTRAS_FLAGS).toHaveLength(40);
 
     const bare = resolveSkeletonDefaultFlags(new Set());
     expect(bare).toContain('arch-optics');
