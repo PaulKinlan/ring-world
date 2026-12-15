@@ -4,8 +4,13 @@
 // shell installs only where the primary pointer is coarse, unless `mobile-shell` is in the
 // link (desktop testing). `?flags=no-mobile-shell` turns it off everywhere.
 import { parseFlags } from '@arcward/core';
-import { installMobileShell, isCoarsePointer, type MobileShell } from '../mobile/shell.ts';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import { isCoarsePointer } from '../mobile/coarse-pointer.ts';
+import { installMobileShell, type MobileShell } from '../mobile/shell.ts';
+import {
+  type FeatureFlag,
+  getBootHostMeta,
+  getBootInitialSearch,
+} from '../skeleton/flag-helpers.ts';
 
 export const MOBILE_SHELL_FLAG = 'mobile-shell';
 
@@ -29,6 +34,7 @@ function disposeShell(mine: MobileShell): void {
 const flag: FeatureFlag = {
   name: MOBILE_SHELL_FLAG,
   defaults: { group: 'core', order: 2 },
+  coarsePointerOnly: true,
   task: 'mobile-shell',
   hub: {
     label: 'Mobile Shell',
@@ -49,9 +55,22 @@ const flag: FeatureFlag = {
     shell = mine;
     return () => disposeShell(mine);
   },
-  apply() {
-    const mine = shell;
-    if (!mine) return undefined;
+  apply(app) {
+    if (shell) {
+      const mine = shell;
+      return () => disposeShell(mine);
+    }
+    const meta = getBootHostMeta(app);
+    const hasWebGPU = meta?.hasWebGPU ?? (typeof navigator !== 'undefined' && 'gpu' in navigator);
+    const canvas =
+      meta?.canvas ??
+      (typeof document !== 'undefined'
+        ? (document.querySelector('canvas') as HTMLElement | null)
+        : null);
+    const search = getBootInitialSearch(app);
+    if (!hasWebGPU || !canvas || !wantsMobileShell(search)) return undefined;
+    const mine = installMobileShell(document, { canvas });
+    shell = mine;
     return () => disposeShell(mine);
   },
 };
