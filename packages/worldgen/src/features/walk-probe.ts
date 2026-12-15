@@ -17,6 +17,8 @@ import {
   groundAndWaterAt,
   heightAt,
 } from '../terrain/layers.ts';
+import type { ProvinceCarve } from '../water/carve/prepare.ts';
+import { gullyDepth } from '../water/carve/streams.ts';
 import {
   type CarveSet,
   carveInSet,
@@ -44,10 +46,143 @@ const MAX_U_MARGIN_M = 2.0;
 
 const scratchWater: WaterInfo = emptyWaterInfo();
 const scratchBlend = createProvinceBlend();
-const snapCoordsScratch = new Float64Array(2);
+const snapCoordsScratch = new Float64Array(7);
 const normOut = { ts0: 0, s: 0 };
 
 let lastCenterH = Number.NaN;
+
+function relSProvince(sAbs: number, originS: number, spanS: number, C: number): number {
+  let r = sAbs - originS;
+  if (r > (spanS + C) * 0.5) r -= C;
+  else if (r < (spanS - C) * 0.5) r += C;
+  return r;
+}
+
+/**
+ * Returns `true` only when no river segment or lake in `regionSet` can affect any point
+ * in `[sMin, sMax] x [uMin, uMax]` (ignores gullies, which never create water surfaces above sea).
+ * Conservative: returns `false` on fine grids or seam wraps.
+ */
+export function isBoxRiverLakeFree(
+  regionSet: CarveSet,
+  C: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+): boolean {
+  const provinces = regionSet.provinces;
+  const np = provinces.length;
+  if (np === 0 && !regionSet.fineGrid) return true;
+  if (regionSet.fineGrid || sMin < 0 || sMax >= C) return false;
+  for (let pi = 0; pi < np; pi++) {
+    const p = provinces[pi] as ProvinceCarve;
+    if (p.count === 0 && p.lakeLevel.length === 0) continue;
+    const cellM = p.cellM;
+    const rs0 = relSProvince(sMin, p.originS, p.spanS, C);
+    const rs1 = relSProvince(sMax, p.originS, p.spanS, C);
+    if (rs1 < rs0) return false;
+    const ru0 = uMin - p.originU;
+    const ru1 = uMax - p.originU;
+    const nx = p.nx;
+    const ny = p.ny;
+    if (p.count > 0) {
+      const pad = p.bucketPad ?? 0;
+      const bnx = nx + 2 * pad;
+      const bny = ny + 2 * pad;
+      const bci0 = Math.max(Math.floor(rs0 / cellM) + pad, 0);
+      const bci1 = Math.min(Math.floor(rs1 / cellM) + pad, bnx - 1);
+      const bcj0 = Math.max(Math.floor(ru0 / cellM) + pad, 0);
+      const bcj1 = Math.min(Math.floor(ru1 / cellM) + pad, bny - 1);
+      for (let bcj = bcj0; bcj <= bcj1; bcj++) {
+        const brow = bcj * bnx;
+        for (let bci = bci0; bci <= bci1; bci++) {
+          const bcell = brow + bci;
+          if (p.bucketStart[bcell] !== p.bucketStart[bcell + 1]) return false;
+        }
+      }
+    }
+    if (p.lakeLevel.length > 0) {
+      const li0 = Math.floor(rs0 / cellM - 0.5);
+      const li1 = Math.floor(rs1 / cellM - 0.5);
+      const lj0 = Math.floor(ru0 / cellM - 0.5);
+      const lj1 = Math.floor(ru1 / cellM - 0.5);
+      if (li1 >= -1 && lj1 >= -1 && li0 < nx && lj0 < ny) {
+        if (li0 < 0 || lj0 < 0) return false;
+        const lci1 = Math.min(li1, nx - 1);
+        const lcj1 = Math.min(lj1, ny - 1);
+        for (let lj = lj0; lj <= lcj1; lj++) {
+          const row = lj * nx;
+          for (let li = li0; li <= lci1; li++) {
+            if (p.lakeNear[row + li] !== 0) return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function hasGullyAt(
+  provinces: readonly ProvinceCarve[],
+  C: number,
+  sAbs: number,
+  u: number,
+): boolean {
+  for (let pi = 0; pi < provinces.length; pi++) {
+    const p = provinces[pi] as ProvinceCarve;
+    const rs = relSProvince(sAbs, p.originS, p.spanS, C);
+    const ru = u - p.originU;
+    const ci = Math.floor(rs / p.cellM);
+    const cj = Math.floor(ru / p.cellM);
+    if (ci < 0 || cj < 0 || ci >= p.nx || cj >= p.ny) continue;
+    const cell = cj * p.nx + ci;
+    const dir = p.gullyDir[cell] as number;
+    if (dir === 255) continue;
+    return gullyDepth(p, cell, dir, rs, ru) > 0;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` only when neither `(s, u)` nor its 4 `±0.5 m` slope-stencil neighbours are
+ * altered by any river, lake, or gully in `regionSet` (allowing direct WASM base-terrain reuse).
+ */
+function isStencilCarveFree(regionSet: CarveSet, C: number, s: number, u: number): boolean {
+  const sLo = s - SLOPE_EPS_M;
+  const sHi = s + SLOPE_EPS_M;
+  const uLo = u - SLOPE_EPS_M;
+  const uHi = u + SLOPE_EPS_M;
+  if (!isBoxRiverLakeFree(regionSet, C, sLo, sHi, uLo, uHi)) return false;
+  const provinces = regionSet.provinces;
+  if (provinces.length === 0) return true;
+  return (
+    !hasGullyAt(provinces, C, s, u) &&
+    !hasGullyAt(provinces, C, sHi, u) &&
+    !hasGullyAt(provinces, C, sLo, u) &&
+    !hasGullyAt(provinces, C, s, uHi) &&
+    !hasGullyAt(provinces, C, s, uLo)
+  );
+}
+
+function buildProbeFromWasmScratch(
+  ctx: RingContext,
+  cs: number,
+  cu: number,
+): StandableProbe | null {
+  const h = snapCoordsScratch[2] as number;
+  const dhds = snapCoordsScratch[3] as number;
+  const dhdu = snapCoordsScratch[4] as number;
+  const maxAmpM = snapCoordsScratch[5] as number;
+  const ridgeWeight = snapCoordsScratch[6] as number;
+  const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+  const uAbs = (cu < 0 ? -cu : cu) * ctx.invHalfWidthM;
+  const matId = classifyMaterial(ctx, h, slope, uAbs, Number.NaN);
+  lastCenterH = h;
+  if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) return null;
+  const pos = makeNormPos(ctx, cs, cu, h);
+  return { pos, absS: posToAbsS(pos), slope, matId, maxAmpM, ridgeWeight };
+}
 
 /** Last centre ground height evaluated by `probeStandableInSet` (for deep-sea skip reuse). */
 export function getLastWalkProbeCenterH(): number {
@@ -194,6 +329,33 @@ export function probeStandableInSet(
     };
   }
 
+  const normAbsS = pos.ts0 * TILE_BASE_M + pos.s;
+  if (isStencilCarveFree(regionSet, ctx.spec.circumferenceM, normAbsS, u)) {
+    const foundK = snapFindBaseCandidateWasm(
+      ctx,
+      0,
+      absS,
+      u,
+      absS,
+      absS,
+      u,
+      u,
+      0,
+      snapCoordsScratch,
+    );
+    if (foundK !== null) {
+      if (foundK < 0) {
+        lastCenterH = snapCoordsScratch[2] as number;
+        return null;
+      }
+      return buildProbeFromWasmScratch(
+        ctx,
+        snapCoordsScratch[0] as number,
+        snapCoordsScratch[1] as number,
+      );
+    }
+  }
+
   const h = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u, scratchWater);
   lastCenterH = h;
   if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
@@ -279,6 +441,7 @@ export function snapToStandableNearInSet(
     resolveNonDefaultGenerator(ctx.spec) === null &&
     resolveFeatureOptionBBandPairs(ctx.spec) === 0
   ) {
+    const noWaterCarve = regionSet.provinces.length === 0 && !regionSet.fineGrid;
     let k = 0;
     let usedWasm = false;
     while (k <= 24) {
@@ -297,12 +460,18 @@ export function snapToStandableNearInSet(
       if (foundK === null) break;
       usedWasm = true;
       if (foundK < 0) return null;
-      const hit = probeStandableInSet(
-        ctx,
-        regionSet,
-        snapCoordsScratch[0] as number,
-        snapCoordsScratch[1] as number,
-      );
+      const cs = snapCoordsScratch[0] as number;
+      const cu = snapCoordsScratch[1] as number;
+      if (
+        Math.abs(cu) <= ctx.halfWidthM - MAX_U_MARGIN_M &&
+        (noWaterCarve || isStencilCarveFree(regionSet, ctx.spec.circumferenceM, cs, cu))
+      ) {
+        const hit = buildProbeFromWasmScratch(ctx, cs, cu);
+        if (hit) return hit;
+        k = foundK + 1;
+        continue;
+      }
+      const hit = probeStandableInSet(ctx, regionSet, cs, cu);
       if (hit) return hit;
       k = foundK + 1;
     }
