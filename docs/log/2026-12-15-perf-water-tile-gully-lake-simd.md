@@ -37,4 +37,5 @@ Vectorize `packages/worldgen/src/water/carve/tile-wasm/tile-gully-lake-kernel.wa
 - **Repo / package checks:**
   - `node packages/worldgen/src/water/carve/tile-wasm/build.ts --check`: `4,037 B <= 4,096 B` (`tile-seg-kernel.wasm`: `3,935 B <= 4,096 B`)
   - `biome check` on `packages/worldgen/src/water/carve/tile-wasm/`: pass
-  - `env -u CI pnpm check --strict --browser=none`: pending on final commit.
+  - `@arcward/worldgen` full vitest run (`180 passed | 1 skipped (181)`, `1023 passed | 1 skipped (1024)`) and `@arcward/tool-check` (`31 passed (31)`, `233 passed (233)`)
+  - Stage 1 (`--strict --browser=none`, `0` Chromium) on non-doc head `a81a1cc16`: `pnpm check passed on a81a1cc16 in 88 s` (`repo checks: 4.6 s`, `Tasks: 17/17`, `bundle-budget: passed`).
