@@ -18,6 +18,7 @@ import {
   copyNonStandardIn,
   copyNonStandardOut,
   createFaunaKernelMemViews,
+  createHerdInputSyncHelper,
   decodeBase64,
   encodeActivityCycle,
   encodeBodyPlan,
@@ -113,11 +114,6 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       cacheLastU,
       cacheHas,
       dirtyGroundIdx,
-      herdAnchorTs0,
-      herdAnchorS,
-      herdAnchorU,
-      herdFleeTimer,
-      herdBaseH,
       spCruise,
       spBodyLen,
       spShoulderH,
@@ -199,58 +195,7 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       }
     }
 
-    let cachedInHerds: ActiveHerdBuffer | null = null;
-    let cachedInHCount = -1;
-    let inHerdTs0: Float64Array = herdAnchorTs0;
-    let inHerdS: Float32Array = herdAnchorS;
-    let inHerdU: Float64Array = herdAnchorU;
-    let inHerdFlee: Float32Array = herdFleeTimer;
-    let inHerdBaseH: Float32Array = herdBaseH;
-
-    let cachedHerdWasmRef: Float64Array | null = null;
-    let cachedHerdWasmHCount = -1;
-    let hwTs0: Float64Array = herdAnchorTs0;
-    let hwS: Float32Array = herdAnchorS;
-    let hwU: Float64Array = herdAnchorU;
-    let hwFlee: Float32Array = herdFleeTimer;
-
-    function ensureHerdInputViews(herds: ActiveHerdBuffer, hCount: number): void {
-      if (herds === cachedInHerds && hCount === cachedInHCount) return;
-      cachedInHerds = herds;
-      cachedInHCount = hCount;
-      if (hCount === MAX_HERDS) {
-        inHerdTs0 = herds.anchorTs0;
-        inHerdS = herds.anchorS;
-        inHerdU = herds.anchorU;
-        inHerdFlee = herds.fleeTimerS;
-        inHerdBaseH = herds.baseH;
-      } else {
-        inHerdTs0 = herds.anchorTs0.subarray(0, hCount);
-        inHerdS = herds.anchorS.subarray(0, hCount);
-        inHerdU = herds.anchorU.subarray(0, hCount);
-        inHerdFlee = herds.fleeTimerS.subarray(0, hCount);
-        inHerdBaseH = herds.baseH.subarray(0, hCount);
-      }
-    }
-
-    function ensureResidentHerdWasmViews(res: FaunaWasmResidency, hCount: number): void {
-      const srcTs0 = res.residentHerdTs0;
-      if (!srcTs0 || !res.residentHerdS || !res.residentHerdU || !res.residentHerdFlee) return;
-      if (srcTs0 === cachedHerdWasmRef && hCount === cachedHerdWasmHCount) return;
-      cachedHerdWasmRef = srcTs0;
-      cachedHerdWasmHCount = hCount;
-      if (hCount === MAX_HERDS) {
-        hwTs0 = srcTs0;
-        hwS = res.residentHerdS;
-        hwU = res.residentHerdU;
-        hwFlee = res.residentHerdFlee;
-      } else {
-        hwTs0 = srcTs0.subarray(0, hCount);
-        hwS = res.residentHerdS.subarray(0, hCount);
-        hwU = res.residentHerdU.subarray(0, hCount);
-        hwFlee = res.residentHerdFlee.subarray(0, hCount);
-      }
-    }
+    const syncHerdsIn = createHerdInputSyncHelper(memViews);
 
     // Pre-cached subarray views for `n < MAX_CREATURES` (zero steady-state allocations).
     let cachedSliceN = MAX_CREATURES;
@@ -486,32 +431,7 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
           residentHCount === hCount &&
           resOwner.herdGen === residentHerdGen;
 
-        if (herds.anchorTs0.length === MAX_HERDS) {
-          ensureHerdInputViews(herds, hCount);
-          if (resOwner?.herdsInWasm && resOwner.residentHerdTs0 !== null) {
-            ensureResidentHerdWasmViews(resOwner, hCount);
-            herdAnchorTs0.set(hwTs0);
-            herdAnchorS.set(hwS);
-            herdAnchorU.set(hwU);
-            herdFleeTimer.set(hwFlee);
-          } else {
-            herdAnchorTs0.set(inHerdTs0);
-            herdAnchorS.set(inHerdS);
-            herdAnchorU.set(inHerdU);
-            herdFleeTimer.set(inHerdFlee);
-          }
-          if (!reuseHerdBase) {
-            herdBaseH.set(inHerdBaseH);
-          }
-        } else {
-          for (let h = 0; h < hCount; h++) {
-            herdAnchorTs0[h] = herds.anchorTs0[h] ?? 0;
-            herdAnchorS[h] = herds.anchorS[h] ?? 0;
-            herdAnchorU[h] = herds.anchorU[h] ?? 0;
-            herdFleeTimer[h] = herds.fleeTimerS[h] ?? 0;
-            herdBaseH[h] = herds.baseH[h] ?? 0;
-          }
-        }
+        syncHerdsIn(herds, hCount, resOwner, reuseHerdBase);
 
         try {
           const dirtyCount = exports.steer(

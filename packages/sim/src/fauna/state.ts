@@ -50,6 +50,17 @@ import {
   selectCenterCellWithHysteresis,
 } from './local-window.ts';
 import {
+  canSkipMaterializeGuard,
+  classifyFaunaSeasonQuarter,
+  createCreatureBuffer,
+  createFaunaMaterializeGuard,
+  createHerdBuffer,
+  hashSeedU32,
+  hasValidLightConfig,
+  mixSeed,
+  wrapPosModRing,
+} from './materialize.ts';
+import {
   isFaunaPosInOptionBWindow,
   isFaunaWindowStripS,
   resolveFaunaOptionBBandPairs,
@@ -74,7 +85,6 @@ import {
   type FaunaBehaviorState,
   type FaunaCallKind,
   type FaunaCreatureBuffer,
-  type FaunaSeasonQuarter,
   type FaunaStateSnapshot,
   type FaunaWeatherProvider,
   type FaunaWeatherSample,
@@ -109,14 +119,6 @@ const BEHAVIOR_BY_ID: readonly FaunaBehaviorState[] = [
   'burrow',
   'patrol',
 ];
-
-function classifyFaunaSeasonQuarter(phase: number): FaunaSeasonQuarter {
-  const p = Number.isFinite(phase) ? floorMod(phase, 1) : 0;
-  if (p < 0.25) return 'spring-bloom';
-  if (p < 0.5) return 'summer-peak';
-  if (p < 0.75) return 'autumn-drift';
-  return 'winter-refuge';
-}
 
 interface FaunaRuntime {
   lastRing: RingSpec | null;
@@ -188,66 +190,6 @@ const ecoCellCacheTotalBio = new Float64Array(256);
 const ecoCellCacheDmgMul = new Float64Array(256);
 let ecoCellStampSeq = 0;
 
-function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
-  if (!light) return false;
-  if (light.kind === 'squares') return light.plates != null;
-  if (light.kind === 'orbital') return light.orbit != null;
-  if (light.kind === 'artificial') return light.artificial != null;
-  return false;
-}
-
-function wrapPosModRing(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): void {
-  const tiles = tilesAround(0, circumferenceM);
-  let ts0 = Number.isFinite(pos.ts0) && tiles > 0 ? floorMod(pos.ts0, tiles) : 0;
-  let s = Number.isFinite(pos.s) ? pos.s : 0;
-  if (s < 0 || s >= TILE_BASE_M) {
-    const carry = Math.floor(s / TILE_BASE_M);
-    s = floorMod(s, TILE_BASE_M);
-    if (Number.isFinite(carry) && tiles > 0) ts0 = floorMod(ts0 + carry, tiles);
-  }
-  out.ts0 = Number.isFinite(ts0) ? ts0 : 0;
-  out.s = Number.isFinite(s) ? s : 0;
-  out.u = Number.isFinite(pos.u) ? pos.u : 0;
-  out.h = Number.isFinite(pos.h) ? pos.h : 0;
-}
-
-function createCreatureBuffer(): FaunaCreatureBuffer {
-  return {
-    capacity: FAUNA_MAX_CREATURES,
-    count: 0,
-    ts0: new Float64Array(FAUNA_MAX_CREATURES),
-    s: new Float32Array(FAUNA_MAX_CREATURES),
-    u: new Float64Array(FAUNA_MAX_CREATURES),
-    h: new Float32Array(FAUNA_MAX_CREATURES),
-    velS: new Float32Array(FAUNA_MAX_CREATURES),
-    velU: new Float32Array(FAUNA_MAX_CREATURES),
-    velH: new Float32Array(FAUNA_MAX_CREATURES),
-    yawRad: new Float32Array(FAUNA_MAX_CREATURES),
-    gaitPhase: new Float32Array(FAUNA_MAX_CREATURES),
-    speciesId: new Uint16Array(FAUNA_MAX_CREATURES),
-    behaviorId: new Uint8Array(FAUNA_MAX_CREATURES),
-    herdIndex: new Uint16Array(FAUNA_MAX_CREATURES),
-    seed: new Uint32Array(FAUNA_MAX_CREATURES),
-  };
-}
-
-function createHerdBuffer(): ActiveHerdBuffer {
-  return {
-    count: 0,
-    anchorTs0: new Float64Array(FAUNA_MAX_ACTIVE_HERDS),
-    anchorS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
-    anchorU: new Float64Array(FAUNA_MAX_ACTIVE_HERDS),
-    baseH: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
-    headingRad: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
-    targetCount: new Uint8Array(FAUNA_MAX_ACTIVE_HERDS),
-    speciesId: new Uint16Array(FAUNA_MAX_ACTIVE_HERDS),
-    seed: new Uint32Array(FAUNA_MAX_ACTIVE_HERDS),
-    materialized: new Uint8Array(FAUNA_MAX_ACTIVE_HERDS),
-    fleeTimerS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
-    beckonTimerS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
-  };
-}
-
 function getOrCreateRuntime(world: World): FaunaRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
@@ -302,15 +244,7 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       seedAngleRingSeedU32: Number.NaN,
       window: createFaunaWindowState(),
       windowTarget: { centerCellS: 0, centerCellU: 0, shouldReload: false },
-      matGuard: {
-        valid: false,
-        anchorTs0: 0,
-        anchorS: 0,
-        anchorU: 0,
-        minMarginM: 0,
-        accEntityDispM: 0,
-        maxEntitySpeedMps: 45,
-      },
+      matGuard: createFaunaMaterializeGuard(),
       residency: createFaunaWasmResidency(true),
       groundCache: createFaunaGroundCache(),
       herds: createHerdBuffer(),
@@ -319,28 +253,6 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
     runtimes.set(world, rt);
   }
   return rt;
-}
-
-function hashSeedU32(seed: unknown): number {
-  if (typeof seed === 'bigint') {
-    const lo = Number(seed & 0xffff_ffffn);
-    const hi = Number((seed >> 32n) & 0xffff_ffffn);
-    let h = (Math.imul(lo ^ hi ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
-    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
-    return (h ^ (h >>> 13)) >>> 0 || 1;
-  }
-  if (typeof seed === 'number' && Number.isFinite(seed)) {
-    let h = (Math.imul((seed >>> 0) ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
-    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
-    return (h ^ (h >>> 13)) >>> 0 || 1;
-  }
-  return 1;
-}
-
-function mixSeed(seed: number, salt: number): number {
-  let h = (Math.imul(seed ^ salt, 1_597_334_677) + 1) >>> 0;
-  h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
-  return (h ^ (h >>> 13)) >>> 0 || 1;
 }
 
 function invalidateFaunaTileCache(rt: FaunaRuntime): void {
@@ -445,24 +357,7 @@ function materializeAndCull(
   if (!rt.catalog) return;
   const guard = rt.matGuard;
   const totalTs0 = rt.ctx?.tilesAround0 ?? tilesAround(0, ring.circumferenceM);
-  if (!movedCells && guard.valid) {
-    guard.accEntityDispM += guard.maxEntitySpeedMps * dtS;
-    const pDs = deltaPosSFast(
-      guard.anchorTs0,
-      guard.anchorS,
-      playerPos.ts0,
-      playerPos.s,
-      ring.circumferenceM,
-      ring.circumferenceM * 0.5,
-      totalTs0,
-      totalTs0 * 0.5,
-    );
-    const pDu = playerPos.u - guard.anchorU;
-    const pDisp = pDs === 0 && pDu === 0 ? 0 : faunaHypot2(pDs, pDu);
-    if (pDisp + guard.accEntityDispM < guard.minMarginM) {
-      return;
-    }
-  }
+  if (canSkipMaterializeGuard(guard, ring, playerPos, totalTs0, movedCells, dtS)) return;
   flushFaunaCreaturesIfResident(rt.residency);
   flushFaunaHerdsIfResident(rt.residency);
   materializeAndCullWindow(

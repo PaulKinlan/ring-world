@@ -1,10 +1,8 @@
 // Per-world atlas runtime, walking-scale query cache, feature source binding and survey hook.
 import {
   type AtlasSnapshot,
-  deltaPosS,
   type Feature,
   type FeatureRef,
-  featureRefKey,
   floorMod,
   type RingPos,
   type RingSpec,
@@ -21,10 +19,8 @@ import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, isFullRingSpec } from '../player/system.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
-import { GROUND_SURVEY_MAX_M } from '../survey/survey.ts';
 import { sharedRingContext } from '../water/state.ts';
 import {
-  isFeatureKind,
   isValidPos,
   MAX_ARRIVAL_ALTITUDE_M,
   RingAtlas,
@@ -41,16 +37,26 @@ import {
   wrapAtlasPosInto,
 } from './option-b.ts';
 import { ringKeyForSpec } from './ring-key.ts';
-import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
+import { snapFeatureOnRay } from './snap.ts';
 import { registerAtlasSurveyHook } from './survey-hook.ts';
+import { type AtlasArrivalScanResult, scanCachedAtlasArrivals } from './wasm/runtime.ts';
 import {
-  type AtlasArrivalScanResult,
-  type AtlasFeatureBuffer,
-  createAtlasFeatureBuffer,
-  hypot2,
-  scanCachedAtlasArrivals,
-} from './wasm/runtime.ts';
+  ATLAS_QUERY_RADIUS_M,
+  ATLAS_WINDOW_QUERY_RADIUS_M,
+  type AtlasWindowState,
+  type CachedFeatureEntry,
+  collectSurveyCandidates,
+  EMPTY_FEATURES,
+  type FeatureSource,
+  filterAtlasWindowCellFeatures,
+  isUsableFeature,
+  needsAtlasWindowRefresh,
+  populateAtlasWindowFromNearby,
+  safeFeaturesNear,
+  syncCellFeatureBuffer,
+} from './window-cache.ts';
 
+export type { FeatureSource };
 export {
   ATLAS_OPTION_B_WINDOW_MARGIN,
   isAtlasPosOnOptionBWindow,
@@ -62,27 +68,13 @@ export {
   wrapAtlasPosInto,
 };
 
-/** Query boundary matching `@arcward/worldgen`'s `featuresNear` (injectable for deterministic tests). */
-export interface FeatureSource {
-  featuresNear(spec: RingSpec, pos: RingPos, radiusM: number): readonly Feature[];
-}
-
 /** Outbox message union emitted for newly recorded discoveries. */
 export type DiscoveryMessage = Extract<SimToMain, { type: 'discovery' }>;
 
 /** Query radius cached per 64 m tile cell around the player so a still player makes zero lookups. */
-export const ATLAS_QUERY_RADIUS_M = 512;
-const ATLAS_WINDOW_QUERY_RADIUS_M = 860;
-const ATLAS_WINDOW_REFRESH_DIST_M = ATLAS_WINDOW_QUERY_RADIUS_M - ATLAS_QUERY_RADIUS_M; // 348 m
-const ATLAS_QUERY_RADIUS_SQ = ATLAS_QUERY_RADIUS_M * ATLAS_QUERY_RADIUS_M;
-const ATLAS_WINDOW_REFRESH_DIST_SQ = ATLAS_WINDOW_REFRESH_DIST_M * ATLAS_WINDOW_REFRESH_DIST_M;
+export { ATLAS_QUERY_RADIUS_M };
 
-interface CachedFeatureEntry {
-  feature: Feature;
-  ref: FeatureRef;
-}
-
-interface AtlasRuntime {
+interface AtlasRuntime extends AtlasWindowState {
   atlas: RingAtlas | null;
   lastRing: RingSpec | null;
   lastSeed: RingSpec['seed'] | undefined;
@@ -97,18 +89,12 @@ interface AtlasRuntime {
   hasCell: boolean;
   cellS: number;
   cellU: number;
-  hasWindow: boolean;
-  windowOrigin: RingPos;
-  windowNeedsPerCellFilter: boolean;
-  windowFeatures: CachedFeatureEntry[];
   hasWalkSector: boolean;
   walkSectorI: number;
   walkSectorJ: number;
   sectorSize: number;
   alongCount: number;
   maxAbsJ: number;
-  cellFeatures: CachedFeatureEntry[];
-  cellBuffer: AtlasFeatureBuffer | null;
   scanOut: AtlasArrivalScanResult;
   lastScanVer: number;
   lastScanTs0: number;
@@ -118,7 +104,6 @@ interface AtlasRuntime {
   lastScanHits: number;
 }
 
-const EMPTY_FEATURES: readonly Feature[] = [];
 const WORLDGEN_SOURCE: FeatureSource = {
   featuresNear(spec, pos, radiusM) {
     if (!isFullRingSpec(spec)) return EMPTY_FEATURES;
@@ -146,20 +131,6 @@ function safeNowMs(rt: AtlasRuntime): number {
     return Number.isFinite(v) ? v : 0;
   } catch {
     return 0;
-  }
-}
-
-function safeFeaturesNear(
-  source: FeatureSource,
-  ring: RingSpec,
-  pos: RingPos,
-  radiusM: number,
-): readonly Feature[] {
-  try {
-    const res = source.featuresNear(ring, pos, radiusM);
-    return Array.isArray(res) ? res : EMPTY_FEATURES;
-  } catch {
-    return EMPTY_FEATURES;
   }
 }
 
@@ -293,29 +264,7 @@ function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
 }
 
 function syncCellBuffer(rt: AtlasRuntime): void {
-  const len = rt.cellFeatures.length;
-  if (len === 0) {
-    if (rt.cellBuffer && rt.cellBuffer.count !== 0) {
-      rt.cellBuffer.count = 0;
-      rt.cellBuffer.version++;
-    }
-    return;
-  }
-  let buf = rt.cellBuffer;
-  if (!buf || buf.ts0.length < len) {
-    buf = createAtlasFeatureBuffer(Math.max(len, 64));
-    rt.cellBuffer = buf;
-  }
-  for (let i = 0; i < len; i++) {
-    const f = (rt.cellFeatures[i] as CachedFeatureEntry).feature;
-    buf.ts0[i] = f.pos.ts0;
-    buf.s[i] = f.pos.s;
-    buf.u[i] = f.pos.u;
-    buf.h[i] = f.pos.h;
-    buf.sizeM[i] = f.sizeM;
-  }
-  buf.count = len;
-  buf.version++;
+  syncCellFeatureBuffer(rt);
 }
 
 function activeSource(rt: AtlasRuntime): FeatureSource {
@@ -358,81 +307,6 @@ export function getWorldAtlas(world: World): RingAtlas | null {
 
 function isStandingOnGround(world: World): boolean {
   return world.view.mode === 'walk' && !world.path && getPlayerState(world)?.grounded === true;
-}
-
-function isUsableFeature(feature: Feature | undefined): feature is Feature {
-  return (
-    !!feature &&
-    Number.isSafeInteger(feature.id) &&
-    isValidPos(feature.pos) &&
-    isFeatureKind(feature.kind) &&
-    Number.isFinite(feature.sizeM) &&
-    feature.sizeM >= 0
-  );
-}
-
-/**
- * Samples overlapping discs along the horizontal segment from `origin` to `hitPos` so foreground
- * features inside the 2-degree survey cone are gathered alongside features near `hitPos`.
- */
-function collectSurveyCandidates(
-  source: FeatureSource,
-  ring: RingSpec,
-  origin: RingPos,
-  hitPos: RingPos,
-  hitDistM: number,
-): Feature[] {
-  const C = ring.circumferenceM;
-  if (!isValidPos(origin) || !isValidPos(hitPos) || !Number.isFinite(C) || !(C > 0)) return [];
-  const normOrigin = normaliseAtlasPosSafe(origin, C);
-  const normHit = normaliseAtlasPosSafe(hitPos, C);
-  const dsTotal = deltaPosS(normOrigin, normHit, C);
-  const duTotal = normHit.u - normOrigin.u;
-  const dhTotal = normHit.h - normOrigin.h;
-  const horizDist = hypot2(dsTotal, duTotal);
-  const safeHitDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : horizDist);
-  if (!(horizDist > 0)) {
-    return safeFeaturesNear(source, ring, normHit, surveySnapQueryRadiusM(safeHitDist)).filter(
-      (f) => isUsableFeature(f) && !isAtlasPosOnOptionBWindow(ring, f.pos),
-    );
-  }
-
-  const horizLimit = Math.min(horizDist, GROUND_SURVEY_MAX_M);
-  const seen = new Set<string>();
-  const out: Feature[] = [];
-  const addDisc = (pos: RingPos, radiusM: number): void => {
-    const batch = safeFeaturesNear(source, ring, pos, radiusM);
-    for (let i = 0; i < batch.length; i++) {
-      const f = batch[i];
-      if (!isUsableFeature(f) || isAtlasPosOnOptionBWindow(ring, f.pos)) continue;
-      const key = featureRefKey(featureRefFor(ring, f));
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(f);
-    }
-  };
-
-  let t = 0;
-  let lastQueried = -1;
-  const sampleScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-  const wrappedSample: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-  while (t < horizLimit) {
-    const frac = t / horizDist;
-    const slantDist = frac * safeHitDist;
-    const radiusM = surveySnapQueryRadiusM(slantDist);
-    sampleScratch.ts0 = normOrigin.ts0;
-    sampleScratch.s = normOrigin.s + dsTotal * frac;
-    sampleScratch.u = normOrigin.u + duTotal * frac;
-    sampleScratch.h = normOrigin.h + dhTotal * frac;
-    addDisc(wrapAtlasPosInto(sampleScratch, C, wrappedSample), radiusM);
-    lastQueried = t;
-    t += radiusM * 1.2;
-  }
-
-  if (lastQueried < horizDist) {
-    addDisc(normHit, surveySnapQueryRadiusM(safeHitDist));
-  }
-  return out;
 }
 
 /** Replaces the active ring's atlas from `loadAtlas` and returns the synced snapshot if accepted. */
@@ -507,7 +381,14 @@ export function attachSurveyFeature(
     return null;
   }
   const rt = runtime(world);
-  const candidates = collectSurveyCandidates(activeSource(rt), ring, view.pos, hitPos, hitDistM);
+  const candidates = collectSurveyCandidates(
+    activeSource(rt),
+    ring,
+    view.pos,
+    hitPos,
+    hitDistM,
+    featureRefFor,
+  );
   if (candidates.length === 0) return null;
   const snapped = snapFeatureOnRay(
     ring,
@@ -594,56 +475,25 @@ export function stepAtlas(world: World): void {
       }
       syncCellBuffer(rt);
     } else {
-      let needWindowRefresh = !rt.hasWindow;
-      if (!needWindowRefresh) {
-        const dsW = deltaPosS(rt.windowOrigin, wrappedPos, C);
-        const duW = wrappedPos.u - rt.windowOrigin.u;
-        if (!(dsW * dsW + duW * duW <= ATLAS_WINDOW_REFRESH_DIST_SQ)) {
-          needWindowRefresh = true;
-        }
-      }
-      if (needWindowRefresh) {
+      if (needsAtlasWindowRefresh(rt, wrappedPos, C)) {
         const winNearby = safeFeaturesNear(
           WORLDGEN_SOURCE,
           ring,
           wrappedPos,
           ATLAS_WINDOW_QUERY_RADIUS_M,
         );
-        rt.windowFeatures.length = 0;
-        let hasOversized = false;
-        for (let k = 0; k < winNearby.length; k++) {
-          const feature = winNearby[k];
-          if (!isUsableFeature(feature) || isAtlasPosOnOptionBWindow(ring, feature.pos)) continue;
-          if (feature.sizeM > ATLAS_QUERY_RADIUS_M) hasOversized = true;
-          rt.windowFeatures.push({ feature, ref: featureRefFor(ring, feature) });
-        }
-        rt.windowNeedsPerCellFilter = hasOversized || rt.windowFeatures.length > 512;
-        rt.windowOrigin.ts0 = wrappedPos.ts0;
-        rt.windowOrigin.s = wrappedPos.s;
-        rt.windowOrigin.u = wrappedPos.u;
-        rt.windowOrigin.h = wrappedPos.h;
-        rt.hasWindow = true;
-        if (!rt.windowNeedsPerCellFilter) {
-          rt.cellFeatures.length = 0;
-          for (let k = 0; k < rt.windowFeatures.length; k++) {
-            rt.cellFeatures.push(rt.windowFeatures[k] as CachedFeatureEntry);
-          }
-          syncCellBuffer(rt);
-        }
+        populateAtlasWindowFromNearby(
+          rt,
+          ring,
+          wrappedPos,
+          winNearby,
+          isUsableFeature,
+          isAtlasPosOnOptionBWindow,
+          featureRefFor,
+        );
       }
       if (rt.windowNeedsPerCellFilter) {
-        rt.cellFeatures.length = 0;
-        const winList = rt.windowFeatures;
-        for (let k = 0; k < winList.length; k++) {
-          const entry = winList[k] as CachedFeatureEntry;
-          const du = entry.feature.pos.u - wrappedPos.u;
-          if (du < -ATLAS_QUERY_RADIUS_M || du > ATLAS_QUERY_RADIUS_M) continue;
-          const ds = deltaPosS(wrappedPos, entry.feature.pos, C);
-          if (ds * ds + du * du <= ATLAS_QUERY_RADIUS_SQ + 1e-6) {
-            rt.cellFeatures.push(entry);
-          }
-        }
-        syncCellBuffer(rt);
+        filterAtlasWindowCellFeatures(rt, wrappedPos, C);
       }
     }
     rt.cellS = cellS;
