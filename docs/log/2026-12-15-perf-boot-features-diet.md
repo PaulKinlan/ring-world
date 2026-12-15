@@ -37,5 +37,11 @@ Profiling the bare `/` production chunk graph (`apps/web/dist/assets`) on `origi
 
 ## Verification
 
-- Stage 1 off-GPU (`--strict --browser=none`, `0` Chromium): pending.
-- Stage 2 browser (`pnpm check --strict` default `maxWorkersCap: 1`): pending exclusive `[chromium-slot]`.
+- **Stage 1 off-GPU (`f3e8982a2`, `0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on f3e8982a2 in 50 s` (`repo checks` `24/24` in `4.8 s`, `@arcward/tool-check` `31/31` / `232/232`, `@arcward/web:test:node` `474/474` files / `2,893/2,893` tests, `bundle-budget: passed`).
+- **Stage 2 full browser (`5ee5617db`, merged onto `origin/main@ddce07843`, default `maxWorkersCap: 1`, `0` reruns):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` -> **`pnpm check passed on 5ee5617db in 131 s`**:
+    - `repo checks` (`24/24`, `layers..ratchets`): passed in `4.7 s`
+    - `typecheck, lint, Node tests, and build (affected)`: `7/7` in `28.4 s` (`@arcward/tool-check` `31/31` / `232/232`, `@arcward/web:test:node` `474/474` files / `2,893/2,893` tests, `[worklet-dist] jsAssets=674 preloads=8 bootClosure=72 renderClosureGz=128316 defaultPassesClosureGz=346212 bootFeaturesGz=67736 bootFeaturesClosureGz=425134`)
+    - `bundle-budget ratchet (post-build)`: `passed` (`bootFeaturesGz <= 78,000 B`)
+    - `@arcward/collector` + `@arcward/web:test:browser` (`0` cached, `0` reruns): `3/3` in `96.7 s` (`chromium-isolated` `145/145` files / `506/506` tests; `chromium` `22 passed | 1 skipped (23)` files / `75 passed | 2 skipped (77)` tests).
+  - **`Workers Builds: arcward`**: `completed / success` on `5ee5617db`.
