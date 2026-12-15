@@ -174,9 +174,7 @@ describe('apps/web/src/audio-director salar-saltflats (#6452)', () => {
       close: () => {},
     } as unknown as BaseAudioContext;
     const director = createAudioDirector({ context: fakeCtx });
-    const harness = createFakeApp(salarSpec, {
-      pos: { ts0: 0, s: 1_200, u: 0, h: 6 },
-    });
+    const harness = createFakeApp(salarSpec);
 
     let salarStarts = 0;
     let salarDest: AudioNode | null = null;
@@ -244,7 +242,7 @@ describe('apps/web/src/audio-director salar-saltflats (#6452)', () => {
             return targets;
           },
           setSample: (patch) => {
-            salarUpdates.push(patch);
+            if (patch) salarUpdates.push(patch);
             mergeSalarSaltflatsSample(sample, patch);
             targets = computeSalarSaltflatsTargets(sample);
             return targets;
