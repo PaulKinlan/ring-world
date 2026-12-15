@@ -832,6 +832,8 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
       resolveRingReady = r;
     });
 
+    let livePose: { tick: number; pos: RingPos; look: readonly [number, number] } | null = null;
+    let simViewListener: ((msg: unknown) => void) | null = null;
     const stubApp = {
       spec,
       address: { ring: 'amber-hollow', overrides: {}, flags: [] },
@@ -842,9 +844,14 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
         readCount++;
         return { pos: currentPos, look: [0.3, 0.05] as const, timeS: 1000, mode: 'walk' as const };
       },
-      readLiveView: () => null,
+      readLiveView: () => livePose,
       sim: {
-        on: () => () => {},
+        on(type: string, fn: (msg: unknown) => void) {
+          if (type === 'view') simViewListener = fn;
+          return () => {
+            if (simViewListener === fn) simViewListener = null;
+          };
+        },
         send(msg: unknown) {
           sent.push(msg);
         },
@@ -878,19 +885,27 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
     expect(sent).toEqual([]);
     detachSectorLanding?.();
 
-    // Once startBareRingView -> sendRing updates lastView and resolves ringReady, both mount with placedPos.
+    // Once startBareRingView -> sendRing updates lastView and resolves ringReady, both mount.
+    // First Light waits for the first grounded sim 'view' before emitting arrival teleport (#6641).
     currentPos = placedPos;
     resolveRingReady();
 
     await vi.waitFor(() => {
       expect(readCount).toBeGreaterThanOrEqual(1);
       expect(firstLapSpy).toHaveBeenCalledTimes(1);
-      expect(sent.some((m) => (m as { type?: string })?.type === 'teleport')).toBe(true);
+      expect(simViewListener).not.toBeNull();
+    });
+    expect(sent.some((m) => (m as { type?: string })?.type === 'teleport')).toBe(false);
+    livePose = { tick: 1, pos: placedPos, look: [0.3, 0.05] };
+    (simViewListener as ((msg: unknown) => void) | null)?.({
+      pos: placedPos,
+      look: [0.3, 0.05],
+      mode: 'walk',
     });
     const teleport = sent.find((m) => (m as { type?: string })?.type === 'teleport') as {
       pos: RingPos;
     };
-    expect(teleport.pos).toEqual(placedPos);
+    expect(teleport?.pos).toEqual(placedPos);
 
     detachFirstLight?.();
     detachFirstLap?.();

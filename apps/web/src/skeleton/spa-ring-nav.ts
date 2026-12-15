@@ -14,6 +14,58 @@ const DEFAULT_DAY_T = 0.38;
 const MAX_URL_CHARS = 4096;
 const TOPOLOGY_KEYS = ['q', 'telemetry', 'dev', 'mode'] as const;
 
+/** View Transition type token for solo `/r/*` SPA ring swaps (Refs #5374, #4799). */
+export const SPA_RING_VIEW_TRANSITION_TYPE = 'ring-swap';
+/** Lazily installed `<style>` id for solo SPA ring-swap cross-fade rules. */
+export const SPA_RING_VIEW_TRANSITION_STYLE_ID = 'aw-spa-ring-vt-style';
+/** Subtle cross-fade duration in milliseconds (`<= 220 ms`). */
+export const SPA_RING_VIEW_TRANSITION_DURATION_MS = 180;
+const VT_ACTIVE_ATTR = 'data-aw-vt';
+
+// Keep `:active-view-transition-type(...)` and `html[data-aw-vt=...]` in separate rule blocks so
+// Chrome 111-124 (without View Transitions Level 2 types) does not invalidate the attribute fallback.
+const vtRuleBlock = (sel: string): string =>
+  `${sel}::view-transition-group(root),${sel}::view-transition-old(root),${sel}::view-transition-new(root){animation-duration:${SPA_RING_VIEW_TRANSITION_DURATION_MS}ms;animation-timing-function:ease-out;pointer-events:none}` +
+  `${sel}::view-transition-old(root){animation-name:aw-ring-swap-out}` +
+  `${sel}::view-transition-new(root){animation-name:aw-ring-swap-in}` +
+  `@media (prefers-reduced-motion:reduce),(forced-colors:active){${sel}::view-transition-group(root),${sel}::view-transition-old(root),${sel}::view-transition-new(root){animation-duration:0.01ms}}`;
+
+export const SPA_RING_VIEW_TRANSITION_CSS =
+  `${vtRuleBlock(`html[${VT_ACTIVE_ATTR}="${SPA_RING_VIEW_TRANSITION_TYPE}"]`)}` +
+  `${vtRuleBlock(`:active-view-transition-type(${SPA_RING_VIEW_TRANSITION_TYPE})`)}` +
+  `@keyframes aw-ring-swap-out{from{opacity:1}to{opacity:0}}` +
+  `@keyframes aw-ring-swap-in{from{opacity:0}to{opacity:1}}`;
+
+export interface SpaViewTransitionLike {
+  readonly ready?: Promise<unknown>;
+  readonly updateCallbackDone?: Promise<unknown>;
+  readonly finished?: Promise<unknown>;
+  skipTransition?: () => void;
+}
+export type SpaStartViewTransitionFn = (
+  callbackOrOptions:
+    | (() => void | Promise<void>)
+    | { update: () => void | Promise<void>; types?: string[] },
+) => SpaViewTransitionLike;
+export type SpaViewTransitionDocument = Partial<
+  Pick<Document, 'visibilityState' | 'head' | 'createElement' | 'getElementById' | 'querySelector'>
+> & {
+  readonly defaultView?: Partial<Pick<Window, 'matchMedia'>> | null;
+  readonly documentElement?: Partial<
+    Pick<Element, 'classList' | 'setAttribute' | 'removeAttribute'>
+  > | null;
+  readonly body?: Partial<Pick<Element, 'classList'>> | null;
+  startViewTransition?: SpaStartViewTransitionFn;
+};
+export type SpaViewTransitionSkipReason =
+  | 'disabled'
+  | 'unsupported'
+  | 'hidden'
+  | 'reduced-motion'
+  | 'forced-colors'
+  | 'clean-view'
+  | 'reentrant';
+
 export type SpaNavOutcome = 'spa' | 'reload' | 'rejected';
 export type SpaLocationLike = Partial<
   Pick<Location, 'href' | 'origin' | 'pathname' | 'search' | 'hash' | 'assign' | 'reload'>
@@ -21,7 +73,8 @@ export type SpaLocationLike = Partial<
 export type SpaWindowLike = {
   readonly location?: SpaLocationLike | null;
   readonly history?: Partial<Pick<History, 'state' | 'pushState'>> | null;
-} & Partial<Pick<Window, 'addEventListener' | 'removeEventListener'>>;
+  readonly document?: SpaViewTransitionDocument | null;
+} & Partial<Pick<Window, 'addEventListener' | 'removeEventListener' | 'matchMedia'>>;
 export type SpaNavAppLike = Pick<
   App,
   'address' | 'flags' | 'spec' | 'hub' | 'updateRing' | 'readCurrentView'
@@ -29,8 +82,10 @@ export type SpaNavAppLike = Pick<
 export interface NavigateRingOptions {
   readonly app?: SpaNavAppLike | null;
   readonly win?: SpaWindowLike | null;
+  readonly doc?: SpaViewTransitionDocument | null;
   readonly keepView?: boolean;
   readonly pushHistory?: boolean;
+  readonly viewTransition?: boolean;
   readonly random?: () => number;
 }
 
@@ -39,6 +94,9 @@ const popstateStates = new WeakMap<
   object,
   { app: SpaNavAppLike; activeHref: string; refs: number; readonly handler: () => void }
 >();
+const latestNavSeq = new WeakMap<object, number>();
+const activeRingTransitions = new WeakMap<object, SpaViewTransitionLike>();
+const runningRingTransitions = new WeakSet<object>();
 
 const safeRun = <T>(fn: () => T): T | undefined => {
   try {
@@ -284,10 +342,201 @@ export function installSpaPopstateSync(
   };
 }
 
+function safeMatchMedia(
+  win: Partial<Pick<Window, 'matchMedia'>> | null | undefined,
+  query: string,
+): boolean {
+  return safeRun(() => Boolean(win?.matchMedia?.(query)?.matches)) ?? false;
+}
+
+function isCleanViewDoc(doc: SpaViewTransitionDocument | null | undefined): boolean {
+  if (!doc) return false;
+  return (
+    safeRun(
+      () =>
+        Boolean(doc.documentElement?.classList?.contains?.('aw-clean')) ||
+        Boolean(doc.body?.classList?.contains?.('aw-clean')) ||
+        doc.querySelector?.('.aw-ui.aw-clean, .aw-clean') != null,
+    ) ?? false
+  );
+}
+
+function hasCleanQuery(u: URL | null | undefined): boolean {
+  if (!u) return false;
+  const clean = u.searchParams.get('clean')?.trim().toLowerCase();
+  if (clean === '1' || clean === 'true') return true;
+  return u.searchParams.get('benchShot')?.trim() === '1';
+}
+
+function hasReducedMotion(
+  doc: SpaViewTransitionDocument,
+  win: Partial<Pick<Window, 'matchMedia'>> | null | undefined,
+): boolean {
+  const classReduced =
+    safeRun(
+      () =>
+        Boolean(doc.documentElement?.classList?.contains?.('aw-reduced-motion')) ||
+        Boolean(doc.body?.classList?.contains?.('aw-reduced-motion')),
+    ) ?? false;
+  return classReduced || safeMatchMedia(win, '(prefers-reduced-motion: reduce)');
+}
+
+function resolveDoc(
+  win: SpaWindowLike | null,
+  opts: NavigateRingOptions,
+): SpaViewTransitionDocument | null {
+  if (opts.doc !== undefined) return opts.doc ?? null;
+  if (win && 'document' in win) return win.document ?? null;
+  if (opts.win !== undefined) {
+    if (
+      typeof window !== 'undefined' &&
+      (win as unknown) === window &&
+      typeof document !== 'undefined'
+    )
+      return document as unknown as SpaViewTransitionDocument;
+    return null;
+  }
+  return typeof document !== 'undefined'
+    ? (document as unknown as SpaViewTransitionDocument)
+    : null;
+}
+
+/**
+ * Evaluates whether a progressive `document.startViewTransition` ring-swap cross-fade may run,
+ * gating off unsupported browsers, hidden tabs, `prefers-reduced-motion: reduce`,
+ * `forced-colors: active`, Clean View (active or transitioning via URL), and re-entrant swaps.
+ */
+export function evaluateSpaRingViewTransition(opts?: {
+  readonly doc?: SpaViewTransitionDocument | null;
+  readonly win?: SpaWindowLike | null;
+  readonly curLoc?: URL | null;
+  readonly dest?: URL | null;
+  readonly disabled?: boolean;
+}):
+  | { readonly enabled: true; readonly doc: SpaViewTransitionDocument }
+  | { readonly enabled: false; readonly reason: SpaViewTransitionSkipReason } {
+  if (opts?.disabled === true) return { enabled: false, reason: 'disabled' };
+  const doc = opts?.doc ?? null;
+  if (!doc || typeof doc.startViewTransition !== 'function')
+    return { enabled: false, reason: 'unsupported' };
+  const vis = safeRun(() => doc.visibilityState);
+  if (vis !== undefined && vis !== 'visible') return { enabled: false, reason: 'hidden' };
+  const mediaWin = opts?.win ?? doc.defaultView ?? null;
+  if (hasReducedMotion(doc, mediaWin)) return { enabled: false, reason: 'reduced-motion' };
+  if (safeMatchMedia(mediaWin, '(forced-colors: active)'))
+    return { enabled: false, reason: 'forced-colors' };
+  if (isCleanViewDoc(doc) || hasCleanQuery(opts?.curLoc) || hasCleanQuery(opts?.dest))
+    return { enabled: false, reason: 'clean-view' };
+  if (runningRingTransitions.has(doc)) return { enabled: false, reason: 'reentrant' };
+  return { enabled: true, doc };
+}
+
+function ensureRingViewTransitionStyle(doc: SpaViewTransitionDocument): void {
+  safeRun(() => {
+    if (!doc.head || typeof doc.createElement !== 'function') return;
+    if (doc.getElementById?.(SPA_RING_VIEW_TRANSITION_STYLE_ID)) return;
+    const style = doc.createElement('style');
+    style.id = SPA_RING_VIEW_TRANSITION_STYLE_ID;
+    style.textContent = SPA_RING_VIEW_TRANSITION_CSS;
+    doc.head.appendChild(style);
+  });
+}
+
+function clearVtAttr(doc: SpaViewTransitionDocument): void {
+  safeRun(() => doc.documentElement?.removeAttribute?.(VT_ACTIVE_ATTR));
+}
+
+function settleQuietly(promise: Promise<unknown> | undefined): Promise<void> {
+  if (!promise || typeof promise.then !== 'function') return Promise.resolve();
+  return promise.then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+function runSpaRingViewTransition(
+  applySwap: () => void,
+  opts: {
+    readonly doc: SpaViewTransitionDocument | null;
+    readonly win: SpaWindowLike | null;
+    readonly curLoc: URL | null;
+    readonly dest: URL;
+    readonly disabled: boolean;
+  },
+): void {
+  const gate = evaluateSpaRingViewTransition(opts);
+  if (!gate.enabled) {
+    applySwap();
+    return;
+  }
+  const { doc } = gate;
+  ensureRingViewTransitionStyle(doc);
+
+  const prev = activeRingTransitions.get(doc);
+  if (prev) {
+    activeRingTransitions.delete(doc);
+    safeRun(() => prev.skipTransition?.());
+  }
+
+  safeRun(() => doc.documentElement?.setAttribute?.(VT_ACTIVE_ATTR, SPA_RING_VIEW_TRANSITION_TYPE));
+
+  let invoked = false;
+  let transition: SpaViewTransitionLike | undefined;
+  const runUpdate = (): void => {
+    if (invoked) return;
+    invoked = true;
+    runningRingTransitions.add(doc);
+    try {
+      applySwap();
+      if (isCleanViewDoc(doc)) safeRun(() => transition?.skipTransition?.());
+    } finally {
+      runningRingTransitions.delete(doc);
+    }
+  };
+
+  try {
+    const start = doc.startViewTransition as SpaStartViewTransitionFn;
+    try {
+      transition = start.call(doc, { update: runUpdate, types: [SPA_RING_VIEW_TRANSITION_TYPE] });
+    } catch {
+      if (!invoked) {
+        transition = start.call(doc, runUpdate);
+      }
+    }
+  } catch {
+    clearVtAttr(doc);
+    if (!invoked) applySwap();
+    return;
+  }
+
+  if (!transition || typeof transition !== 'object') {
+    clearVtAttr(doc);
+    if (!invoked) applySwap();
+    return;
+  }
+
+  activeRingTransitions.set(doc, transition);
+  const cleanup = () => {
+    if (activeRingTransitions.get(doc) === transition) {
+      activeRingTransitions.delete(doc);
+      clearVtAttr(doc);
+    }
+  };
+  if (invoked && isCleanViewDoc(doc)) {
+    safeRun(() => transition.skipTransition?.());
+    cleanup();
+    return;
+  }
+  void settleQuietly(transition.ready);
+  void settleQuietly(transition.updateCallbackDone);
+  void settleQuietly(transition.finished).finally(cleanup);
+}
+
 /**
  * Navigates cleanly to `targetUrl`: rejects non-HTTP(S) schemes (`javascript:`, `data:`), uses
- * `< 50 ms` SPA `pushState` + `app.updateRing` when same-origin solo-ring topology matches and
- * `app.spec` + `app.updateRing` are ready, and otherwise falls back to `win.location.assign`.
+ * `< 50 ms` SPA `pushState` + `app.updateRing` (progressively wrapped in a `<= 220 ms`
+ * `ring-swap` View Transition when safe & supported) when same-origin solo-ring topology matches
+ * and `app.spec` + `app.updateRing` are ready, and otherwise falls back to `win.location.assign`.
  */
 export function navigateRingUrl(targetUrl: string, opts: NavigateRingOptions = {}): SpaNavOutcome {
   const win = opts.win !== undefined ? opts.win : defaultWin();
@@ -302,6 +551,8 @@ export function navigateRingUrl(targetUrl: string, opts: NavigateRingOptions = {
     safeRun(() => win?.location?.assign?.(url));
     return 'reload';
   }
+  const seq = (latestNavSeq.get(app) ?? 0) + 1;
+  latestNavSeq.set(app, seq);
   if (win && typeof win.addEventListener === 'function') {
     if (!popstateRegisteredWins.has(win) || popstateStates.get(win)?.app !== app)
       installSpaPopstateSync(app, win);
@@ -310,9 +561,22 @@ export function navigateRingUrl(targetUrl: string, opts: NavigateRingOptions = {
   }
   if (opts.pushHistory !== false)
     safeRun(() => win?.history?.pushState?.(null, '', built.canonicalUrl));
-  const t0 = performance.now();
-  app.updateRing?.(built.update);
-  const elapsedMs = Math.max(0, performance.now() - t0);
-  if (app.hub) safeRun(() => obs.hist('nav.spa_ring_hop_ms').add(elapsedMs));
+  let applied = false;
+  const applySwap = (): void => {
+    if (applied) return;
+    applied = true;
+    if (latestNavSeq.get(app) !== seq) return;
+    const t0 = performance.now();
+    app.updateRing?.(built.update);
+    const elapsedMs = Math.max(0, performance.now() - t0);
+    if (app.hub) safeRun(() => obs.hist('nav.spa_ring_hop_ms').add(elapsedMs));
+  };
+  runSpaRingViewTransition(applySwap, {
+    doc: resolveDoc(win, opts),
+    win,
+    curLoc,
+    dest,
+    disabled: opts.viewTransition === false,
+  });
   return 'spa';
 }
