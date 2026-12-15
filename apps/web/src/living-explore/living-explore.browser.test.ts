@@ -252,7 +252,6 @@ describe('living-explore v7 browser UI', () => {
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
-      'circumzenithal-arc',
       'cliff-spray',
       'noctilucent-clouds',
       'cloud-lightning',
