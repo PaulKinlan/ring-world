@@ -572,7 +572,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'fist-of-god-v1',
-    pairingFlags: ['lenticular-caps', 'alpine-spindrift', 'subsun-glint'],
+    pairingFlags: ['lenticular-caps', 'alpine-spindrift', 'subsun-glitter'],
   },
   {
     id: 'mesa-buttes',

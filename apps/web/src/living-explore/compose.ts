@@ -43,7 +43,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 66 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 64 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -115,7 +115,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'twilight-arch',
       'green-flash',
       'halo-sundogs',
-      'subsun-glint',
+      'subsun-glitter',
       'shore-glow',
       'hero-landmarks',
       'valley-mist',
@@ -127,7 +127,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'alpine-spindrift',
       'canopy-mist',
       'lagoon-shafts',
-      'eclipse-corona',
+      'solar-corona',
       'canopy-spores',
       'canyon-shimmer',
     ],
@@ -192,7 +192,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 66 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 64 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
@@ -203,12 +203,10 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
     spectacles: [
       'arch-optics',
       'sun-shafts',
-      'ice-halo',
       'halo-sundogs',
       'circumzenithal-arc',
       'solar-corona',
-      'eclipse-corona',
-      'subsun-glint',
+      'subsun-glitter',
       'green-flash',
       'sun-pillars',
       'anticrepuscular-rays',
@@ -438,13 +436,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'sky-optics',
       },
       {
-        flag: 'ice-halo',
-        label: '22° Solar Ice Halo',
-        summary: 'High-altitude cirrus sundogs & crystalline ice-halo arcs.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
         flag: 'galactic-band',
         label: 'Galactic Star Band',
         summary: 'Luminous Milky Way nebula ribbon arcing across night skies.',
@@ -564,7 +555,7 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'sky-optics',
       },
       {
-        flag: 'subsun-glint',
+        flag: 'subsun-glitter',
         label: 'Aviator Subsun Glint',
         summary: 'Shimmering horizontal ice-plate mirror glint glowing below the horizon.',
         defaultInBundle: true,
@@ -595,13 +586,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'gegenschein',
         label: 'Nocturnal Gegenschein Counterglow',
         summary: 'Faint oval deep-sky antisolar interplanetary dust counterglow at midnight.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'eclipse-corona',
-        label: 'Shadow-Square Eclipse Corona',
-        summary: 'Ringworld shadow-square eclipse diamond-ring glint & chromospheric rim.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },
