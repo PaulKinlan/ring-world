@@ -77,7 +77,7 @@ for (const family of families)
         for (const [i, part] of site.items.entries()) {
           // Positive determinant preserves the tested CW winding of every part.
           expect(part.size.every((v) => v >= 0.2 && v <= 6)).toBe(true);
-          expect(part).not.toHaveProperty('ownerId');
+          expect(part.ownedByLocal).toBeUndefined();
           const b = boxes[i];
           if (!b) throw Error('missing mesh');
           expect(Object.values(b).every(Number.isFinite)).toBe(true);
@@ -125,7 +125,7 @@ for (const family of families)
       expect(profiles.size).toBe(3);
     });
   }
-it('packs mixed scenery through the 64 byte instance limit without preview/owner metadata', () => {
+it('packs mixed scenery to the 64 byte instance limit but never as local builds', () => {
   const items = families.flatMap((f) => buildSiteParts(42, f, 'intact', { ground: () => 0 }).items);
   const parts = Array.from(
     { length: MAX_VISIBLE_BUILDINGS + 1 },
@@ -140,6 +140,8 @@ it('packs mixed scenery through the 64 byte instance limit without preview/owner
   expect(batch.preview).toBeUndefined();
   expect(BUILDING_INSTANCE_BYTES).toBe(64);
   const scratch = createBuildingPackScratch();
-  expect(packBuildingBatchInto(batch, { ts0: 0, s: -200, u: 0, h: 2 }, 1e6, scratch)).toBe(2048);
+  const camera = { ts0: 0, s: -200, u: 0, h: 2 };
+  expect(packBuildingBatchInto(batch, camera, 1e6, scratch)).toBe(2048);
   expect([...scratch.partCounts].filter(Boolean)).toHaveLength(5);
+  expect(packBuildingBatchInto(batch, camera, 1e6, scratch, 480, null, true)).toBe(0);
 });
