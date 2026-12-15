@@ -48,7 +48,7 @@ export const FIELD_EXPLORATION_PACK_FLAGS: readonly string[] = Object.freeze([
   'arch-lens',
   'ring-codex',
   'flythrough-tours',
-  'ambient-mixer',
+  'sound-mixer',
 ]);
 
 /** All 6 Ring-Native Travel Mechanics (`#173`), toggled together or individually. */
