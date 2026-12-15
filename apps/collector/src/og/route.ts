@@ -1,6 +1,6 @@
 // Worker route handler for deterministic public Open Graph preview cards (`/_/og/card.png`, #175).
 import type { Env } from '../env.ts';
-import { getEdgeCache } from '../lib/edge-cache.ts';
+import { getEdgeCache, matchEdgeCacheResponse, putEdgeCacheResponse } from '../lib/edge-cache.ts';
 import { isHiddenRingName, moderationDb } from '../lib/hidden-names.ts';
 import { type OgRenderParams, parseCardParams, renderOgCardPng } from './render-png.ts';
 
@@ -70,24 +70,8 @@ export async function handleOgCard(
   const cacheKey = cache
     ? new Request(canonicalOgCardUrl(url.origin, params), { method: 'GET' })
     : null;
-  if (cache && cacheKey) {
-    try {
-      const hit = await cache.match(cacheKey);
-      if (hit) {
-        if (request.method === 'HEAD') {
-          void hit.body?.cancel().catch(() => {});
-          return new Response(null, {
-            status: hit.status,
-            statusText: hit.statusText,
-            headers: hit.headers,
-          });
-        }
-        return hit;
-      }
-    } catch {
-      // Cache lookup failures must never break card generation.
-    }
-  }
+  const cached = await matchEdgeCacheResponse(cache, cacheKey, request);
+  if (cached) return cached;
 
   const png = await renderOgCardPng(params);
 
@@ -99,26 +83,15 @@ export async function handleOgCard(
   };
 
   if (request.method === 'HEAD') {
-    if (cache && cacheKey) {
-      try {
-        await cache.put(
-          cacheKey,
-          new Response(png as Uint8Array<ArrayBuffer>, { status: 200, headers }),
-        );
-      } catch {
-        // Ignore cache write errors in tests or quota-constrained environments.
-      }
-    }
+    await putEdgeCacheResponse(
+      cache,
+      cacheKey,
+      new Response(png as Uint8Array<ArrayBuffer>, { status: 200, headers }),
+    );
     return new Response(null, { status: 200, headers });
   }
 
   const response = new Response(png as Uint8Array<ArrayBuffer>, { status: 200, headers });
-  if (cache && cacheKey) {
-    try {
-      await cache.put(cacheKey, response.clone());
-    } catch {
-      // Ignore cache write errors in tests or quota-constrained environments.
-    }
-  }
+  await putEdgeCacheResponse(cache, cacheKey, response.clone());
   return response;
 }

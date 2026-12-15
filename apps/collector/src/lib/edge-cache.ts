@@ -39,3 +39,83 @@ export function matchesEtag(ifNoneMatch: string | null, etag: string): boolean {
   }
   return false;
 }
+
+/** Matches a POP cache entry for `GET`/`HEAD`, returning `304` on matching `If-None-Match`. */
+export async function matchEdgeCacheResponse(
+  cache: Cache | null,
+  cacheKey: Request | null,
+  request: Request,
+  buildNotModifiedHeaders?: (etag: string, hit: Response) => HeadersInit,
+): Promise<Response | null> {
+  if (!cache || !cacheKey) return null;
+  try {
+    const hit = await cache.match(cacheKey);
+    if (!hit) return null;
+    if (buildNotModifiedHeaders) {
+      const hitEtag = hit.headers.get('ETag');
+      if (hitEtag && matchesEtag(request.headers.get('If-None-Match'), hitEtag)) {
+        void hit.body?.cancel().catch(() => {});
+        return new Response(null, { status: 304, headers: buildNotModifiedHeaders(hitEtag, hit) });
+      }
+    }
+    if (request.method === 'HEAD') {
+      void hit.body?.cancel().catch(() => {});
+      return new Response(null, {
+        status: hit.status,
+        statusText: hit.statusText,
+        headers: hit.headers,
+      });
+    }
+    return hit;
+  } catch {
+    return null;
+  }
+}
+
+/** Writes a `GET` response to Cloudflare's POP cache, ignoring test/quota errors. */
+export async function putEdgeCacheResponse(
+  cache: Cache | null,
+  cacheKey: Request | null,
+  response: Response,
+): Promise<void> {
+  if (!cache || !cacheKey) return;
+  try {
+    await cache.put(cacheKey, response);
+  } catch {
+    // Ignore cache write errors in tests or quota-constrained environments.
+  }
+}
+
+export interface JsonEdgeCacheOptions {
+  readonly cache: Cache | null;
+  readonly cacheKey: Request | null;
+  readonly cacheControl: string;
+  readonly etagSeed: string;
+  readonly bodyJson: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** Caches a JSON `200` in Cloudflare POP cache and responds with `200`, `HEAD`, or `304` (`ETag`). */
+export async function respondJsonWithEdgeCache(
+  request: Request,
+  opts: JsonEdgeCacheOptions,
+): Promise<Response> {
+  const etag = `W/"${opts.etagSeed}"`;
+  const baseHeaders = { 'Cache-Control': opts.cacheControl, ETag: etag, ...opts.headers };
+  const fullHeaders = { 'Content-Type': 'application/json; charset=utf-8', ...baseHeaders };
+  const isNotModified = matchesEtag(request.headers.get('If-None-Match'), etag);
+  const isHead = request.method === 'HEAD';
+  if (isNotModified || isHead) {
+    await putEdgeCacheResponse(
+      opts.cache,
+      opts.cacheKey,
+      new Response(opts.bodyJson, { status: 200, headers: fullHeaders }),
+    );
+    return isNotModified
+      ? new Response(null, { status: 304, headers: baseHeaders })
+      : new Response(null, { status: 200, headers: fullHeaders });
+  }
+  const res200 = new Response(opts.bodyJson, { status: 200, headers: fullHeaders });
+  await putEdgeCacheResponse(opts.cache, opts.cacheKey, res200.clone());
+  return res200;
+}

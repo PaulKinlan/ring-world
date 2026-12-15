@@ -39,6 +39,13 @@ import { handleSharedTraces, isSharedTracesPath } from './routes/shared-traces.t
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isSignalFiresPath } from './signal-fires/validate.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
+import {
+  handlePublicHtmlPage,
+  handlePublicStaticData,
+  PUBLIC_HTML_PAGES,
+  PUBLIC_STATIC_DATA,
+  probeStaticOgAsset,
+} from './static-assets.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
@@ -65,24 +72,6 @@ const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
 const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
 const SW_PATH = '/sw.js';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const PUBLIC_FEED_CACHE_CONTROL = 'public, max-age=300';
-// Each page answers with and without a trailing slash; /legal/* is #5899.
-// Fetch `${p}/` first to hit Wrangler Static Assets directly in 1 round-trip without 307 redirects.
-const PUBLIC_HTML_PAGES = new Map<string, readonly [primary: string, fallback: string]>(
-  ['/changelog', '/benchmarks', '/legal/privacy', '/legal/terms'].flatMap((p) => {
-    const pair = [`${p}/`, `${p}/index.html`] as const;
-    return [
-      [p, pair],
-      [`${p}/`, pair],
-    ];
-  }),
-);
-const ogStaticExistsCache = new WeakMap<Fetcher, Map<string, boolean>>();
-const PUBLIC_STATIC_DATA = new Map<string, string>([
-  ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
-  ['/changelog.json', 'application/json; charset=utf-8'],
-  ['/benchmarks/data.json', 'application/json; charset=utf-8'],
-]);
 
 function contentTypeForSocialImage(pathname: string): string {
   const lower = pathname.toLowerCase();
@@ -122,30 +111,6 @@ async function handlePublicSocialAsset(
   out.headers.set('Content-Type', contentTypeForSocialImage(pathname));
   out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
   return out;
-}
-
-async function probeStaticOgAsset(imagePath: string, origin: string, env: Env): Promise<boolean> {
-  const assets = env.ASSETS;
-  const cachedMap = assets ? ogStaticExistsCache.get(assets) : undefined;
-  const cached = cachedMap?.get(imagePath);
-  if (cached !== undefined) return cached;
-  try {
-    const probe = await assets.fetch(new Request(new URL(imagePath, origin), { method: 'HEAD' }));
-    await probe.body?.cancel().catch(() => {});
-    const probeCt = (probe.headers.get('content-type') ?? '').toLowerCase();
-    const ok = probe.ok && !probeCt.startsWith('text/html');
-    if (assets) {
-      let map = cachedMap;
-      if (!map) {
-        map = new Map<string, boolean>();
-        ogStaticExistsCache.set(assets, map);
-      }
-      map.set(imagePath, ok);
-    }
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 async function resolveLiveOgMeta(meta: OgCardMeta, origin: string, env: Env): Promise<OgCardMeta> {
@@ -377,69 +342,6 @@ function withNoCacheHtml(res: Response, cacheControl = 'no-cache'): Response {
   if (!res.ok && res.status !== 304) return res;
   const out = new Response(res.status === 304 ? null : res.body, res);
   out.headers.set('Cache-Control', cacheControl);
-  return out;
-}
-
-async function handlePublicHtmlPage(
-  request: Request,
-  targets: readonly [primary: string, fallback: string],
-  env: Env,
-): Promise<Response> {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return methodNotAllowed();
-  }
-  const [primary, fallback] = targets;
-  let res = await env.ASSETS.fetch(new Request(new URL(primary, request.url), request));
-  let ct = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (res.status !== 304 && (!res.ok || !ct.startsWith('text/html'))) {
-    await res.body?.cancel().catch(() => {});
-    res = await env.ASSETS.fetch(new Request(new URL(fallback, request.url), request));
-    ct = (res.headers.get('content-type') ?? '').toLowerCase();
-  }
-  if (res.status === 304) {
-    await res.body?.cancel().catch(() => {});
-    const out = new Response(null, res);
-    out.headers.set('Cache-Control', 'no-cache');
-    return out;
-  }
-  if (!res.ok || !ct.startsWith('text/html')) {
-    await res.body?.cancel().catch(() => {});
-    return json({ error: 'not found' }, 404);
-  }
-  const body = request.method === 'HEAD' ? null : res.body;
-  if (request.method === 'HEAD') await res.body?.cancel().catch(() => {});
-  const out = new Response(body, res);
-  out.headers.set('Content-Type', 'text/html; charset=utf-8');
-  out.headers.set('Cache-Control', 'no-cache');
-  return out;
-}
-
-async function handlePublicStaticData(
-  request: Request,
-  contentType: string,
-  env: Env,
-): Promise<Response> {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return methodNotAllowed();
-  }
-  const res = await env.ASSETS.fetch(request);
-  if (res.status === 304) {
-    await res.body?.cancel().catch(() => {});
-    const out = new Response(null, res);
-    out.headers.set('Cache-Control', PUBLIC_FEED_CACHE_CONTROL);
-    return out;
-  }
-  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-  // Never serve Wrangler's SPA index.html fallback for missing feeds or benchmark snapshots.
-  if (!res.ok || ct.startsWith('text/html')) {
-    await res.body?.cancel().catch(() => {});
-    return json({ error: 'not found' }, 404);
-  }
-  const body = request.method === 'HEAD' ? null : res.body;
-  if (request.method === 'HEAD') await res.body?.cancel().catch(() => {});
-  const out = new Response(body, res);
-  out.headers.set('Content-Type', contentType);
-  out.headers.set('Cache-Control', PUBLIC_FEED_CACHE_CONTROL);
   return out;
 }
 

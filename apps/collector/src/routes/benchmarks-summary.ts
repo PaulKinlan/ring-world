@@ -10,7 +10,12 @@ import {
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { telemetryDb } from '../lib/d1.ts';
-import { fnv1a64Hex, getEdgeCache, matchesEtag } from '../lib/edge-cache.ts';
+import {
+  fnv1a64Hex,
+  getEdgeCache,
+  matchEdgeCacheResponse,
+  respondJsonWithEdgeCache,
+} from '../lib/edge-cache.ts';
 import { hasControlChars } from '../lib/privacy.ts';
 import {
   checkDualRateLimit,
@@ -546,33 +551,13 @@ export async function handleBenchmarksSummary(
   const cacheUrl = new URL(BENCHMARKS_SUMMARY_ENDPOINT, url.origin);
   cacheUrl.searchParams.set('window', `${windowDays}d`);
   const cacheKey = cache ? new Request(cacheUrl.href, { method: 'GET' }) : null;
-  if (cache && cacheKey) {
-    try {
-      const hit = await cache.match(cacheKey);
-      if (hit) {
-        const hitEtag = hit.headers.get('ETag');
-        if (hitEtag && matchesEtag(request.headers.get('If-None-Match'), hitEtag)) {
-          void hit.body?.cancel().catch(() => {});
-          return new Response(null, {
-            status: 304,
-            headers: {
-              'Cache-Control': hit.headers.get('Cache-Control') ?? PUBLIC_CACHE_CONTROL,
-              ETag: hitEtag,
-              'X-Content-Type-Options': 'nosniff',
-              'Cross-Origin-Resource-Policy': 'same-origin',
-            },
-          });
-        }
-        if (request.method === 'HEAD') {
-          void hit.body?.cancel().catch(() => {});
-          return new Response(null, { status: 200, headers: hit.headers });
-        }
-        return hit;
-      }
-    } catch {
-      // Edge cache lookup failures must never block fresh summary generation.
-    }
-  }
+  const cached = await matchEdgeCacheResponse(cache, cacheKey, request, (hitEtag, hit) => ({
+    'Cache-Control': hit.headers.get('Cache-Control') ?? PUBLIC_CACHE_CONTROL,
+    ETag: hitEtag,
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  }));
+  if (cached) return cached;
 
   const sinceMs = Math.max(0, nowMs - windowDays * DAY_MS);
   const db = telemetryDb(env);
@@ -610,7 +595,7 @@ export async function handleBenchmarksSummary(
     suppressedBuckets: community.suppressed + rum.suppressed,
   };
 
-  const etag = `W/"bs-${fnv1a64Hex(
+  const etagSeed = `bs-${fnv1a64Hex(
     JSON.stringify({
       v: payload.v,
       windowDays: payload.windowDays,
@@ -620,40 +605,13 @@ export async function handleBenchmarksSummary(
       rumGpuTiers: payload.rumGpuTiers,
       suppressedBuckets: payload.suppressedBuckets,
     }),
-  )}"`;
-  const baseHeaders = {
-    'Cache-Control': PUBLIC_CACHE_CONTROL,
-    ETag: etag,
-    'X-Content-Type-Options': 'nosniff',
-    'Cross-Origin-Resource-Policy': 'same-origin',
-  };
-  const bodyJson = JSON.stringify(payload);
-  const fullHeaders = {
-    'Content-Type': 'application/json; charset=utf-8',
-    ...baseHeaders,
-  };
-  const isNotModified = matchesEtag(request.headers.get('If-None-Match'), etag);
-  const isHead = request.method === 'HEAD';
-  if (isNotModified || isHead) {
-    if (cache && cacheKey) {
-      try {
-        await cache.put(cacheKey, new Response(bodyJson, { status: 200, headers: fullHeaders }));
-      } catch {
-        // Ignore cache write errors in quota-constrained or test environments.
-      }
-    }
-    if (isNotModified) {
-      return new Response(null, { status: 304, headers: baseHeaders });
-    }
-    return new Response(null, { status: 200, headers: fullHeaders });
-  }
-  const res200 = new Response(bodyJson, { status: 200, headers: fullHeaders });
-  if (cache && cacheKey) {
-    try {
-      await cache.put(cacheKey, res200.clone());
-    } catch {
-      // Ignore cache write errors in quota-constrained or test environments.
-    }
-  }
-  return res200;
+  )}`;
+  return respondJsonWithEdgeCache(request, {
+    cache,
+    cacheKey,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+    etagSeed,
+    bodyJson: JSON.stringify(payload),
+    headers: { 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' },
+  });
 }
