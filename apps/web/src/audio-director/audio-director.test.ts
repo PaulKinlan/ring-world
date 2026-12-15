@@ -1,8 +1,10 @@
 import {
   type AmbientMusicController,
+  AUDIO_BUS_CATEGORIES,
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
   computeBiomeAmbienceTargets,
   createAudioDirector,
+  DEFAULT_CATEGORY_GAINS,
   emptyBiomeAmbienceSample,
   resetSharedAudioDirector,
 } from '@arcward/audio';
@@ -83,6 +85,11 @@ describe('apps/web/src/audio-director', () => {
     expect(ctrl.music.profile.starClass).toBe('red');
     expect(ctrl.music.profile.modeName).toBe('dorian');
     expect(winTarget[AUDIO_DIRECTOR_GLOBAL_KEY]).toBe(ctrl);
+    // Boot a11y sync (default 1.0 sliders) preserves DEFAULT_CATEGORY_GAINS instead of overwriting to 1.0 (#6552)
+    const initialMix = director.getMixState();
+    for (const cat of AUDIO_BUS_CATEGORIES) {
+      expect(initialMix.categories[cat]).toBeCloseTo(DEFAULT_CATEGORY_GAINS[cat], 4);
+    }
 
     // Hot-swap to white-star great ring -> open-fifth mode & longer dissolve tail
     const prevTail = ctrl.music.profile.dissolveTailS;
@@ -108,7 +115,7 @@ describe('apps/web/src/audio-director', () => {
     docTarget.emit('arcward:underground-cave-acoustics', { enclosure: 0.82 });
     expect(ctrl.music.params.enclosure).toBeCloseTo(0.82, 2);
 
-    // a11y-settings updates sync mono & per-category gains into BOTH director and music
+    // a11y-settings updates scale mono & per-category gains against DEFAULT_CATEGORY_GAINS (#6552)
     docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, {
       monoAudio: true,
       ambienceGain: 0.5,
@@ -117,10 +124,15 @@ describe('apps/web/src/audio-director', () => {
     });
     const mix = director.getMixState();
     expect(mix.mono).toBe(true);
-    expect(mix.categories.ambience).toBeCloseTo(0.5, 2);
-    expect(mix.categories.weather).toBeCloseTo(0.5, 2);
-    expect(mix.categories.stings).toBeCloseTo(0.4, 2);
-    expect(mix.categories.ui).toBeCloseTo(0.25, 2);
+    expect(mix.categories.ambience).toBeCloseTo(DEFAULT_CATEGORY_GAINS.ambience * 0.5, 4);
+    expect(mix.categories.soundscape).toBeCloseTo(DEFAULT_CATEGORY_GAINS.soundscape * 0.5, 4);
+    expect(mix.categories.weather).toBeCloseTo(DEFAULT_CATEGORY_GAINS.weather * 0.5, 4);
+    expect(mix.categories.stings).toBeCloseTo(DEFAULT_CATEGORY_GAINS.stings * 0.4, 4);
+    expect(mix.categories.fauna).toBeCloseTo(DEFAULT_CATEGORY_GAINS.fauna * 0.4, 4);
+    expect(mix.categories.craft).toBeCloseTo(DEFAULT_CATEGORY_GAINS.craft * 0.4, 4);
+    expect(mix.categories.footsteps).toBeCloseTo(DEFAULT_CATEGORY_GAINS.footsteps * 0.4, 4);
+    expect(mix.categories.echoStones).toBeCloseTo(DEFAULT_CATEGORY_GAINS.echoStones * 0.4, 4);
+    expect(mix.categories.ui).toBeCloseTo(DEFAULT_CATEGORY_GAINS.ui * 0.25, 4);
     expect(ctrl.music.params.mono).toBe(true);
     expect(ctrl.music.params.gain).toBeCloseTo(AUDIO_DIRECTOR_MUSIC_BASE_GAIN * 0.5, 3);
 
@@ -782,7 +794,10 @@ describe('apps/web/src/audio-director', () => {
       AUDIO_DIRECTOR_BIOME_BASE_GAIN * AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK,
       4,
     );
-    expect(director.getMixState().categories.ambience).toBeCloseTo(1, 4);
+    expect(director.getMixState().categories.ambience).toBeCloseTo(
+      DEFAULT_CATEGORY_GAINS.ambience,
+      4,
+    );
 
     docTarget.emit(AUDIO_SOUNDSCAPE_STATE_EVENT, { active: false });
     expect(ctrl.music.params.gain).toBeCloseTo(AUDIO_DIRECTOR_MUSIC_BASE_GAIN, 4);
