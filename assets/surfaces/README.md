@@ -48,10 +48,10 @@ Nano Banana 3 plates live under [`sources/`](./sources/).
     browser `DecompressionStream('deflate')` with zero WASM decoder).
   - `1k/bc/<id>.hr.ktx2` (`512×512`, 10 mips) and `2k/bc/<id>.hr.ktx2` (`1024×1024`, 11 mips):
     `VK_FORMAT_BC5_UNORM_BLOCK` (`bc5-rg-unorm`), `R = linear height`, `G = linear roughness`.
-- **Uncompressed RGB8 PNG fallback (GPUs without `texture-compression-bc`):**
-  - `1k/fallback/<id>.normal.png` (`512×512`) and `2k/fallback/<id>.normal.png` (`1024×1024`):
+- **Uncompressed RGB8 PNG fallback (GPUs without `texture-compression-bc`, capped at 1K):**
+  - `1k/fallback/<id>.normal.png` (`512×512`):
     RGB8 `(nx, ny, nz)` (no alpha channel, avoiding `premultiplyAlpha` issues; same `.rg` bindings).
-  - `1k/fallback/<id>.hr.png` (`256×256`) and `2k/fallback/<id>.hr.png` (`512×512`):
+  - `1k/fallback/<id>.hr.png` (`256×256`):
     RGB8 `(height, roughness, 0)`.
 - **Manifest (`manifest.json`):** records per-surface colour-free statistics (`meanHeight`,
   `stdHeight`, `meanRoughness`, `stdRoughness`) for far-distance anti-tiling fade, default tile
@@ -63,8 +63,8 @@ Nano Banana 3 plates live under [`sources/`](./sources/).
 | --- | --- | --- | --- |
 | **1K BC5 KTX2** (19 surfaces, full mip chains) | **13.65 MB** (`13,650,815` B) | `< 16.00 MB` | 14.7% under budget |
 | **2K BC5 KTX2** (19 surfaces, full mip chains) | **51.42 MB** (`51,420,105` B) | `< 56.00 MB` | 8.2% under budget |
-| **1K Fallback PNG** (non-BC GPUs) | **12.04 MB** (`12,036,267` B) | `< 16.00 MB` | 24.8% under budget |
-| **2K Fallback PNG** (non-BC GPUs) | **47.15 MB** (`47,145,857` B) | `< 56.00 MB` | 15.8% under budget |
+| **1K Fallback PNG** (non-BC GPUs, tier cap `1k`) | **12.04 MB** (`12,036,267` B) | `< 16.00 MB` | 24.8% under budget |
+| **2K Fallback PNG** | **0 MB** (`0` B; omitted, capped at 1K) | — | — |
 
 Per-surface strict caps enforced on every offline Nano Banana 3 plate: `<= 850 KB` (1K BC5 & fallback) and `<= 3.20 MB` (2K BC5 & fallback), with `normalPsnr2kDb >= 28 dB`. At runtime, `packages/render/src/terrain/materials/streaming.ts` streams only the active province's unique layers on initial load (`<= 4.50 MB` @ 1K BC5 / `<= 16.00 MB` @ 2K BC5) and lazily fetches additional layers only on province transitions.
 
