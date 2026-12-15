@@ -10,7 +10,7 @@ import {
   buildRedwoodCanopySample,
   formatAudioDirectorRedwoodCanopyStatus,
 } from '../model/redwood-canopy.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createRedwoodCanopyEngine({
   app,
@@ -54,6 +54,10 @@ export function createRedwoodCanopyEngine({
   const isRedwoodCanopySampleActive = (sample: RedwoodCanopySample): boolean =>
     sample.canopyDensity > 0 && sample.airDensity > 0 && !sample.wrecked && !sample.inOptionBWindow;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncRedwoodCanopyParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -89,6 +93,7 @@ export function createRedwoodCanopyEngine({
         }
       }
     }
+    idleStop.syncActive(isRedwoodCanopySampleActive(sample));
   };
 
   const ensureRedwoodCanopyStarted = (): void => {
@@ -122,6 +127,7 @@ export function createRedwoodCanopyEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('redwoodCanopy');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -139,15 +145,6 @@ export function createRedwoodCanopyEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorRedwoodCanopyStatus(
       state.active && !inputs.disposed,
