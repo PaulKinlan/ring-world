@@ -1,21 +1,14 @@
-// The main-thread hub (plan section 10): gathers records from every thread's obs port and
-// from the main thread itself, watches the page, and hands everything to the sinks.
+// The main-thread hub (plan section 10): lightweight tick-0 buffer + lazy runtime hydration
+// so heavy browser observers, network batching, and error breadcrumbs code-split out of boot-shell.
 import { isMessage, type ObsContext, type ObsRecord } from '@arcward/core';
-import { safeJson, utf8Length } from './batch.ts';
-import { attachBreadcrumbsToErrorData, BreadcrumbRing } from './breadcrumbs.ts';
-import {
-  observeMemory,
-  observePageErrors,
-  observePerformance,
-  observeReports,
-} from './browser-sources.ts';
 import { telemetryEnabled } from './consent.ts';
+import type { BufferedBatch, HubLazyRuntime } from './hub-lazy.ts';
+import { safeJson, utf8Length } from './json.ts';
 import { attachLocal, currentThread, flushAll, nowEpoch, obs } from './recorder.ts';
+import type { BufferedPageErrorEvent } from './runtime/browser-observers.ts';
+import type { NetworkSinkOptions } from './runtime/network.ts';
 import { scrubContextAddress } from './scrub.ts';
 import type { Sink } from './sink.ts';
-import { consoleSink } from './sinks/console.ts';
-import { type NetworkSinkOptions, networkSink } from './sinks/network.ts';
-import { userTimingSink } from './sinks/user-timing.ts';
 
 export interface HubOptions {
   /** The collector route, normally OBS_ENDPOINT. */
@@ -66,6 +59,10 @@ const CONTEXT_HISTORY = 256;
 const MAX_CRASH_REPLAY_CHARS = 3584;
 const COLLECTOR_MAX_DATA_BYTES = 4096;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const EARLY_EVENT_CAP = 25;
+const EARLY_ERROR_CAP = 64;
+const EARLY_PORT_MSG_CAP = 512;
+const EARLY_NET_RECORDS_CAP = 2000;
 
 function sanitizeCrashReplay(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -122,20 +119,40 @@ function safeContext(ctx: ObsContext): ObsContext {
   return { ...ctx, address: addr };
 }
 
+function createTick0ErrorConsoleSink(): Sink {
+  return {
+    name: 'console',
+    write(records) {
+      for (const r of records) {
+        if (r.k === 'error') {
+          console.error(`[${r.th}] ${r.msg}`, ...(r.stack ? [`\n${r.stack}`] : []), r.d ?? '');
+        }
+      }
+    },
+  };
+}
+
 export function startHub(opts: HubOptions): Hub {
   if (currentThread() !== 'main') throw new Error('startHub runs on the main thread only');
   const safeOpts = opts && typeof opts === 'object' ? opts : ({} as HubOptions);
   const telemetry = safeOpts.telemetry ?? telemetryEnabled();
   const dev = safeOpts.dev ?? false;
+  const observePage = safeOpts.observePage ?? true;
   const allowCrashReplay = safeOpts.allowCrashReplayUpload ?? (dev || isPreviewHostname());
   let crashReplayProvider: (() => string | undefined) | null = null;
   let ctx = safeContext(safeOpts.ctx);
-  const sinks: Sink[] = [consoleSink(dev ? 'all' : 'errors')];
-  if (dev) sinks.push(userTimingSink());
-  if (telemetry) sinks.push(networkSink({ endpoint: safeOpts.endpoint, ...safeOpts.network }));
+
+  const errorConsoleSink = createTick0ErrorConsoleSink();
+  const sinks: Sink[] = [errorConsoleSink];
   const ports: MessagePort[] = [];
   const stops: Array<() => void> = [];
-  const breadcrumbs = new BreadcrumbRing();
+  const earlyEvents: Array<Extract<ObsRecord, { k: 'event' }>> = [];
+  const pendingNet: BufferedBatch[] = [];
+  let pendingNetCount = 0;
+  const pendingDev: ObsRecord[] = [];
+  const pendingPortMsgs: unknown[] = [];
+  let lazy: HubLazyRuntime | null = null;
+
   /**
    * Recent contexts with the time each took effect, oldest first. Workers flush once a
    * second, so their records can arrive after a change; each record gets the context
@@ -152,7 +169,53 @@ export function startHub(opts: HubOptions): Hub {
     return history[0]?.ctx ?? ctx;
   }
 
+  function bufferNet(records: ObsRecord[], c: ObsContext): void {
+    if (!telemetry || lazy !== null) return;
+    pendingNet.push({ ctx: c, records });
+    pendingNetCount += records.length;
+    while (pendingNetCount > EARLY_NET_RECORDS_CAP && pendingNet.length > 0) {
+      const oldest = pendingNet.shift();
+      if (oldest) pendingNetCount -= oldest.records.length;
+    }
+  }
+
+  function beaconPendingNet(): void {
+    if (!telemetry || pendingNet.length === 0) return;
+    const beacon =
+      typeof safeOpts.network?.beacon === 'function'
+        ? safeOpts.network.beacon
+        : typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function'
+          ? (url: string, body: string) =>
+              navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))
+          : undefined;
+    if (!beacon) {
+      pendingNet.length = 0;
+      pendingNetCount = 0;
+      return;
+    }
+    for (const batch of pendingNet) {
+      const body = safeJson({ v: 1, ctx: batch.ctx, records: batch.records });
+      if (body !== undefined) {
+        try {
+          beacon(safeOpts.endpoint, body);
+        } catch {
+          // Ignore sendBeacon errors on teardown.
+        }
+      }
+    }
+    pendingNet.length = 0;
+    pendingNetCount = 0;
+  }
+
   function write(records: ObsRecord[], c: ObsContext): void {
+    if (!lazy) {
+      bufferNet(records, c);
+      if (dev) {
+        for (const r of records) {
+          if (pendingDev.length < EARLY_NET_RECORDS_CAP) pendingDev.push(r);
+        }
+      }
+    }
     for (const s of [...sinks]) {
       try {
         s.write(records, c);
@@ -178,7 +241,12 @@ export function startHub(opts: HubOptions): Hub {
         }
       }
       if (r.k === 'event') {
-        breadcrumbs.push(r);
+        if (lazy) {
+          lazy.pushBreadcrumb(r);
+        } else if (r.n !== 'obs.start' && r.n !== 'loaf') {
+          if (earlyEvents.length >= EARLY_EVENT_CAP) earlyEvents.shift();
+          earlyEvents.push(r);
+        }
         continue;
       }
       if (r.k !== 'error') continue;
@@ -205,10 +273,15 @@ export function startHub(opts: HubOptions): Hub {
           }
         }
       }
-      const nextData = attachBreadcrumbsToErrorData(r.d, breadcrumbs, COLLECTOR_MAX_DATA_BYTES);
-      if (nextData !== r.d) {
-        out ??= records.slice();
-        out[i] = { ...r, d: nextData };
+      if (lazy) {
+        const nextData = lazy.attachBreadcrumbs(
+          r.d as Record<string, unknown> | undefined,
+          COLLECTOR_MAX_DATA_BYTES,
+        );
+        if (nextData !== r.d) {
+          out ??= records.slice();
+          out[i] = { ...r, d: nextData };
+        }
       }
     }
     return out ?? records;
@@ -246,13 +319,23 @@ export function startHub(opts: HubOptions): Hub {
     if (runCtx && run.length > 0) write(run, runCtx);
   }
 
+  function handlePortMessage(m: unknown): void {
+    if (stopped) return;
+    if (isMessage(m) && m.type === 'obs' && Array.isArray(m.records)) {
+      receive(m.records);
+    }
+  }
+
   function addPort(port: MessagePort): void {
     if (stopped || !port || ports.includes(port)) return;
     try {
       port.onmessage = (ev: MessageEvent) => {
         if (stopped) return;
-        const m = ev?.data;
-        if (isMessage(m) && m.type === 'obs' && Array.isArray(m.records)) receive(m.records);
+        if (lazy) {
+          handlePortMessage(ev?.data);
+        } else if (pendingPortMsgs.length < EARLY_PORT_MSG_CAP) {
+          pendingPortMsgs.push(ev?.data);
+        }
       };
       ports.push(port);
     } catch {
@@ -262,6 +345,7 @@ export function startHub(opts: HubOptions): Hub {
 
   function flushNow(final = false): void {
     flushAll();
+    if (final && !lazy) beaconPendingNet();
     for (const s of [...sinks]) {
       try {
         s.flush?.(final);
@@ -284,8 +368,20 @@ export function startHub(opts: HubOptions): Hub {
     for (const p of safeOpts.ports) addPort(p);
   }
 
-  if (safeOpts.observePage ?? true) {
-    stops.push(observePageErrors(), observeReports(), observePerformance(), observeMemory());
+  const earlyErrors: BufferedPageErrorEvent[] = [];
+  let earlyErrorDetach: (() => void) | null = null;
+  if (observePage) {
+    const pushEarly = (kind: BufferedPageErrorEvent['kind'], ev: Event) => {
+      if (!stopped && earlyErrors.length < EARLY_ERROR_CAP) earlyErrors.push({ kind, ev });
+    };
+    const onErr = (ev: Event) => pushEarly('error', ev);
+    const onCapErr = (ev: Event) => pushEarly('resource-error', ev);
+    const onRej = (ev: Event) => pushEarly('unhandledrejection', ev);
+    if (typeof globalThis.addEventListener === 'function') {
+      globalThis.addEventListener('error', onErr);
+      globalThis.addEventListener('error', onCapErr, true);
+      globalThis.addEventListener('unhandledrejection', onRej);
+    }
     const onHide = () => flush(true);
     const onVisibility = () => {
       if (globalThis.document?.visibilityState === 'hidden') flush(true);
@@ -296,7 +392,18 @@ export function startHub(opts: HubOptions): Hub {
     if (typeof globalThis.document?.addEventListener === 'function') {
       globalThis.document.addEventListener('visibilitychange', onVisibility);
     }
+    earlyErrorDetach = () => {
+      try {
+        globalThis.removeEventListener?.('error', onErr);
+        globalThis.removeEventListener?.('error', onCapErr, true);
+        globalThis.removeEventListener?.('unhandledrejection', onRej);
+      } catch {
+        // Ignore removal errors on teardown.
+      }
+    };
     stops.push(() => {
+      earlyErrorDetach?.();
+      earlyErrorDetach = null;
       try {
         if (typeof globalThis.removeEventListener === 'function') {
           globalThis.removeEventListener('pagehide', onHide);
@@ -314,15 +421,41 @@ export function startHub(opts: HubOptions): Hub {
     });
   }
 
-  const safeFlushMs =
-    Number.isFinite(safeOpts.flushMs) && safeOpts.flushMs > 0
-      ? Math.min(safeOpts.flushMs, 2_147_483_647)
-      : 10_000;
-  const timer = setInterval(() => flushNow(false), safeFlushMs);
-  (timer as { unref?: () => void }).unref?.();
-  stops.push(() => clearInterval(timer));
   // `automated` lets the admin API's `players=1` filter drop agents' test sessions (#5921).
   obs.event('obs.start', { telemetry, dev, automated: isAutomated() });
+
+  void import('./hub-lazy.ts').then(
+    (mod) => {
+      if (stopped) return;
+      lazy = mod.hydrateHubRuntime({
+        endpoint: safeOpts.endpoint,
+        network: safeOpts.network,
+        telemetry,
+        dev,
+        observePage,
+        flushMs: safeOpts.flushMs,
+        sinks,
+        errorConsoleSink,
+        stops,
+        onFlush: (f) => flushNow(f),
+        earlyEvents,
+        pendingNet,
+        pendingDev,
+        detachEarlyPageErrors: () => {
+          earlyErrorDetach?.();
+          earlyErrorDetach = null;
+          return earlyErrors.splice(0);
+        },
+      });
+      if (pendingPortMsgs.length > 0) {
+        const msgs = pendingPortMsgs.splice(0);
+        for (const m of msgs) handlePortMessage(m);
+      }
+    },
+    (err) => {
+      console.error('[obs] lazy hub runtime load failed', err);
+    },
+  );
 
   return {
     telemetry,
@@ -370,6 +503,7 @@ export function startHub(opts: HubOptions): Hub {
         }
       }
       ports.length = 0;
+      pendingPortMsgs.length = 0;
       for (const s of stops) {
         try {
           s();
@@ -380,7 +514,12 @@ export function startHub(opts: HubOptions): Hub {
       flushNow(true);
       attachLocal(undefined);
       closed = true;
-      breadcrumbs.clear();
+      earlyEvents.length = 0;
+      pendingNet.length = 0;
+      pendingNetCount = 0;
+      pendingDev.length = 0;
+      earlyErrors.length = 0;
+      lazy?.clear();
       for (const s of [...sinks]) {
         try {
           s.close?.();

@@ -3,6 +3,7 @@
 // Linear memory is bounded `(memory 4 256)` = 256 KiB..16 MiB, failing closed to null
 // on unsupported SIMD (`CompileError`) or memory cap (`RangeError`) so callers
 // seamlessly fall back to the pure TS implementation.
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../../wasm-idle.ts';
 import { MESH_OPS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const MESH_OPS_WASM_PAGE_BYTES = 65_536;
@@ -97,10 +98,9 @@ function ensureWasmBytes(mem: WebAssembly.Memory, neededBytes: number): boolean 
   }
 }
 
-function createKernelFromBytes(bytes: Uint8Array<ArrayBuffer>): MeshOpsWasmKernel | null {
+function createKernelFromModule(mod: WebAssembly.Module): MeshOpsWasmKernel | null {
   let exports: MeshOpsRawExports;
   try {
-    const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
     exports = inst.exports as unknown as MeshOpsRawExports;
   } catch {
@@ -195,9 +195,19 @@ function createKernelFromBytes(bytes: Uint8Array<ArrayBuffer>): MeshOpsWasmKerne
   };
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: MeshOpsWasmKernel | null | undefined;
 let compiledBytesCache: Uint8Array<ArrayBuffer> | null = null;
 let wasmEnabledOverride: boolean | null = null;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the mesh-ops WASM instance while keeping the compiled Module cached. */
+export function disposeMeshOpsWasmInstance(): void {
+  idleCtrl.dispose();
+}
 
 /** Enables or disables the WASM kernel for fallback parity testing. */
 export function setMeshOpsWasmEnabledForTests(enabled: boolean | null): void {
@@ -207,15 +217,22 @@ export function setMeshOpsWasmEnabledForTests(enabled: boolean | null): void {
 /** Returns the cached `mesh-ops` v128 WASM kernel, or `null` when unavailable. */
 export function getMeshOpsWasmKernel(): MeshOpsWasmKernel | null {
   if (wasmEnabledOverride === false) return null;
-  if (cachedKernel !== undefined) return cachedKernel;
+  if (cachedKernel !== undefined) {
+    if (cachedKernel !== null) idleCtrl.touch();
+    return cachedKernel;
+  }
   try {
-    if (!compiledBytesCache) {
-      compiledBytesCache = decodeMeshOpsWasmBase64(MESH_OPS_KERNEL_WASM_B64);
+    if (!cachedModule) {
+      if (!compiledBytesCache) {
+        compiledBytesCache = decodeMeshOpsWasmBase64(MESH_OPS_KERNEL_WASM_B64);
+      }
+      cachedModule = new WebAssembly.Module(compiledBytesCache);
     }
-    cachedKernel = createKernelFromBytes(compiledBytesCache);
+    cachedKernel = createKernelFromModule(cachedModule);
   } catch {
     cachedKernel = null;
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
@@ -225,7 +242,7 @@ export function createIsolatedMeshOpsWasmKernel(
 ): MeshOpsWasmKernel | null {
   try {
     const bytes = overrideBytes ?? decodeMeshOpsWasmBase64(MESH_OPS_KERNEL_WASM_B64);
-    return createKernelFromBytes(bytes);
+    return createKernelFromModule(new WebAssembly.Module(bytes));
   } catch {
     return null;
   }

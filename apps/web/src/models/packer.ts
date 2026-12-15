@@ -22,10 +22,10 @@ export const MODELS_FLAG = 'models';
 export const MODELS_SITE_TILE_LEVEL = 2;
 
 /** Maximum draw distance (metres) for world-placed model instances. */
-export const MODELS_DRAW_DISTANCE_M = 1200;
+export const MODELS_DRAW_DISTANCE_M = 2000;
 
 /** Distance (metres) where world-placed model instances begin smoothly fading out. */
-export const MODELS_FADE_START_M = 950;
+export const MODELS_FADE_START_M = 1650;
 
 /** Maximum packed instances forwarded per frame (matches `ModelPass` GPU cap). */
 export const MODELS_MAX_INSTANCES = 4096;

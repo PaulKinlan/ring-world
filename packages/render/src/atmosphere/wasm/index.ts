@@ -1,6 +1,7 @@
 // Zero-import synchronous WASM kernel wrapper for `render/atmosphere` CPU LUT generation
 // (`packages/render/src/atmosphere/lut.ts`). Falls back cleanly to pure TS when
 // `WebAssembly` is unavailable or synchronous `WebAssembly.Module` compilation fails.
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
 import { ATMOS_LUT_WIDTH, type AtmosLutTables } from '../lut.ts';
 import { ATMOS_LUT_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -66,6 +67,18 @@ interface AtmosLutWasmKernel {
   readonly memF32: Float32Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
+let cachedKernel: AtmosLutWasmKernel | null | undefined;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the 12-page atmosphere LUT WASM instance while keeping the compiled Module cached. */
+export function disposeAtmosLutWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
 function initAtmosLutWasmKernel(): AtmosLutWasmKernel | null {
   try {
     if (
@@ -76,9 +89,10 @@ function initAtmosLutWasmKernel(): AtmosLutWasmKernel | null {
     ) {
       return null;
     }
-    const wasmBytes = getAtmosLutWasmBytes();
-    const mod = new WebAssembly.Module(wasmBytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getAtmosLutWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as Partial<AtmosLutWasmExports>;
     if (!exports.mem || typeof exports.buildAtmosLuts !== 'function') {
       return null;
@@ -92,17 +106,18 @@ function initAtmosLutWasmKernel(): AtmosLutWasmKernel | null {
   }
 }
 
-let cachedKernel: AtmosLutWasmKernel | null | undefined;
-
 function getAtmosLutWasmKernel(): AtmosLutWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initAtmosLutWasmKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
 /** Clears the cached synchronous WASM instance so runtime fallback can be exercised in tests. */
 export function resetAtmosLutWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
 }
 

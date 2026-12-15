@@ -6,7 +6,7 @@ import {
   formatAudioDirectorDesertStatus,
 } from '../model/desert.ts';
 import { WIND_INTENSITY_FULL_MPS } from '../types.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createDesertEngine({
   app,
@@ -54,6 +54,10 @@ export function createDesertEngine({
     !sample.submerged &&
     (sample.duneProximity > 0 || sample.slotEnclosure > 0);
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncDesertParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -66,6 +70,7 @@ export function createDesertEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isDesertSampleActive(sample));
   };
 
   const ensureDesertStarted = (): void => {
@@ -98,6 +103,7 @@ export function createDesertEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('desert');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -115,15 +121,6 @@ export function createDesertEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorDesertStatus(
       state.active && !inputs.disposed,

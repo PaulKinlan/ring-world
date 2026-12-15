@@ -9,7 +9,7 @@ import {
   buildTransitMaglevSample,
   formatAudioDirectorMaglevStatus,
 } from '../model/maglev.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createMaglevEngine({
   app,
@@ -48,6 +48,10 @@ export function createMaglevEngine({
   const isMaglevSampleActive = (sample: TransitMaglevSample): boolean =>
     sample.speedMps > 0 || sample.braking > 0;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncMaglevParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -60,6 +64,7 @@ export function createMaglevEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isMaglevSampleActive(sample));
   };
 
   const ensureMaglevStarted = (): void => {
@@ -92,6 +97,7 @@ export function createMaglevEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('maglev');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -109,15 +115,6 @@ export function createMaglevEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorMaglevStatus(
       state.active && !inputs.disposed,

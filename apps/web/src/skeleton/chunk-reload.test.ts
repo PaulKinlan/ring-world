@@ -4,7 +4,9 @@ import {
   CHUNK_RELOAD_COOLDOWN_MS,
   CHUNK_RELOAD_STORAGE_KEY,
   type ChunkReloadStorage,
+  dispatchRegisteredStaleChunk,
   installBootChunkReloadHandler,
+  registerActiveStaleChunkReporter,
   tryGuardedStaleChunkReload,
 } from './chunk-reload.ts';
 
@@ -135,5 +137,59 @@ describe('guarded stale-chunk reload (#5516)', () => {
 
   it('installBootChunkReloadHandler safely no-ops in non-window Node contexts', () => {
     expect(installBootChunkReloadHandler()).toBeNull();
+  });
+
+  it('dispatches active reporter hooks and handles tick-0 window preload/import failures (#6403)', () => {
+    const forwarded: Array<{ err: unknown; source?: string; fromPreload?: boolean }> = [];
+    registerActiveStaleChunkReporter((err, source, fromPreload) => {
+      forwarded.push({ err, source, fromPreload });
+      return true;
+    });
+    try {
+      expect(dispatchRegisteredStaleChunk(new Error('chunk missing'), 'lazy-flag', false)).toBe(
+        true,
+      );
+      expect(forwarded).toHaveLength(1);
+    } finally {
+      registerActiveStaleChunkReporter(null);
+    }
+    expect(dispatchRegisteredStaleChunk(new Error('chunk missing'), 'lazy-flag')).toBe(false);
+
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const storage = new Map<string, string>();
+    const reloadSpy = vi.fn();
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storage.set(k, v);
+        },
+      },
+      location: { reload: reloadSpy },
+      addEventListener: (type: string, fn: (ev: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (ev: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+    try {
+      const handle = installBootChunkReloadHandler();
+      expect(handle).not.toBeNull();
+      const err = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-features-abc123.js',
+      );
+      for (const fn of listeners.get('vite:preloadError') ?? []) {
+        fn({ type: 'vite:preloadError', payload: err } as unknown as Event);
+      }
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(handle?.interceptedCount).toBe(1);
+      handle?.stop();
+      expect(listeners.get('vite:preloadError')?.size ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -9,7 +9,7 @@ import {
   buildCylinderResonanceSample,
   formatAudioDirectorCylinderStatus,
 } from '../model/cylinder.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createCylinderEngine({
   app,
@@ -46,6 +46,10 @@ export function createCylinderEngine({
   const isCylinderSampleActive = (sample: CylinderResonanceSample): boolean =>
     sample.ends === 'caps' && sample.airDensity > 0 && !sample.wrecked;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncCylinderParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -58,6 +62,7 @@ export function createCylinderEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isCylinderSampleActive(sample));
   };
 
   const ensureCylinderStarted = (): void => {
@@ -90,6 +95,7 @@ export function createCylinderEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('cylinder');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -107,15 +113,6 @@ export function createCylinderEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorCylinderStatus(
       state.active && !inputs.disposed,

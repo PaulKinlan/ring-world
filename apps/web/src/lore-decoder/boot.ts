@@ -45,6 +45,7 @@ import {
   type LoreRingHistoryRenderSpec,
 } from './render-bridge.ts';
 import {
+  mergeAncientEchoStoneInscriptions,
   type ScanSiteInscriptionsResult,
   scanSiteInscriptionsSliced,
   scanSiteInscriptionsSync,
@@ -506,6 +507,7 @@ export function attachLoreDecoder(
       spec: currentSpec,
       rawPos,
       modelSiteTileCache,
+      echoStones: localEchoStones,
       sanitizePos: sanitizeRingPos,
       safeDeltaS: safeLoreDeltaS,
       absSFromPos,
@@ -918,6 +920,26 @@ export function attachLoreDecoder(
   const onEchoStones = (ev: Event): void => {
     if (stopped || !ev) return;
     localEchoStones = sanitizeEchoStoneTargets((ev as CustomEvent<unknown>).detail);
+    if (hasLastScan && ctx && history && isValidRingSpec(currentSpec)) {
+      const added = mergeAncientEchoStoneInscriptions(
+        {
+          ctx,
+          history,
+          spec: currentSpec,
+          echoStones: localEchoStones,
+          sanitizePos: sanitizeRingPos,
+          safeDeltaS: safeLoreDeltaS,
+          isInOptionBWindow: isLorePosInOptionBWindow,
+          inscriptions: localInscriptions,
+          renderItems: localRenderItems,
+        },
+        currentViewPos(),
+      );
+      if (added > 0) {
+        pushRenderState();
+        publish(true);
+      }
+    }
     syncCompassTarget(false);
   };
 
