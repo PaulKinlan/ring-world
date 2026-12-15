@@ -44,7 +44,6 @@ import {
   WORLD_EXPERIENCE_MIN_COUNT,
   WORLD_EXPERIENCE_MIN_RANGE_M,
   WORLD_EXPERIENCE_MIN_SPACING_M,
-  WORLD_EXPERIENCE_REGION_CELL_M,
   type WorldExperienceDeck,
   type WorldExperienceKind,
   type WorldExperienceSite,
@@ -54,6 +53,10 @@ export { experiencesWithinRadius, hashWorldExperienceDeck, nearestWorldExperienc
 
 const DECK_CACHE_LIMIT = 64;
 const CANDIDATE_COUNT = 36;
+const NEAR_HORIZON_CANDIDATE_COUNT = 12;
+const FIRST_FLIGHT_ANCHOR_CELL_M = 2_500;
+const FIRST_HORIZON_PREFERRED_M = 3_200;
+const FIRST_HORIZON_MAX_M = 4_500;
 const GOLDEN_ANGLE_RAD = 2.399963229728653;
 const TWO_PI = 2 * Math.PI;
 const AIRLESS_DENSITY_THRESHOLD = 0.05;
@@ -139,9 +142,21 @@ function collectRegionalCandidates(
     });
   };
 
-  for (let i = 0; i < CANDIDATE_COUNT; i++) {
-    const frac = (i + 0.5) / CANDIDATE_COUNT;
-    const radiusM = minRadiusM + (maxRadiusM - minRadiusM) * (0.08 + 0.86 * frac);
+  const horizonCapM = Math.min(maxRadiusM, FIRST_HORIZON_MAX_M);
+  const preferredHorizonCapM = Math.min(maxRadiusM, FIRST_HORIZON_PREFERRED_M);
+  for (let i = 0; i < NEAR_HORIZON_CANDIDATE_COUNT; i++) {
+    const frac = (i + 0.5) / NEAR_HORIZON_CANDIDATE_COUNT;
+    const spanM = Math.max(0, preferredHorizonCapM - minRadiusM);
+    const radiusM = minRadiusM + spanM * (0.05 + 0.9 * frac);
+    const angle = baseAngle + i * GOLDEN_ANGLE_RAD + (rng.nextFloat() - 0.5) * 0.2;
+    pushCandidate(floorMod(anchorAbsS + dcos(angle) * radiusM, C), anchorU + dsin(angle) * radiusM);
+  }
+
+  for (let i = NEAR_HORIZON_CANDIDATE_COUNT; i < CANDIDATE_COUNT; i++) {
+    const frac =
+      (i - NEAR_HORIZON_CANDIDATE_COUNT + 0.5) / (CANDIDATE_COUNT - NEAR_HORIZON_CANDIDATE_COUNT);
+    const innerStartM = Math.min(maxRadiusM, Math.max(minRadiusM, horizonCapM * 0.8));
+    const radiusM = innerStartM + (maxRadiusM - innerStartM) * frac;
     const angle = baseAngle + i * GOLDEN_ANGLE_RAD + (rng.nextFloat() - 0.5) * 0.2;
     pushCandidate(floorMod(anchorAbsS + dcos(angle) * radiusM, C), anchorU + dsin(angle) * radiusM);
   }
@@ -153,7 +168,7 @@ function collectRegionalCandidates(
     for (let p = 0; p < pairs; p++) {
       const landCenterS = floorMod(((p + 0.25) / pairs) * C, C);
       for (let uStep = -4; uStep <= 4; uStep++) {
-        const candU = anchorU + uStep * 2_600;
+        const candU = anchorU + uStep * 2_000;
         if (Math.abs(candU) > maxU) continue;
         pushCandidate(landCenterS, candU);
       }
@@ -236,13 +251,12 @@ export function generateWorldExperienceDeck(
       ? clamp(anchorPos.u, -halfW * 0.85, halfW * 0.85)
       : 0;
 
-  // Quantize to a stable regional macro-cell so nearby queries share the exact cached deck.
-  const regionCellM = Math.min(
-    WORLD_EXPERIENCE_REGION_CELL_M,
-    Math.max(4_000, Math.floor(C * 0.5)),
-  );
+  // Quantize to a uniform local anchor grid (zero s=0 seam remainder) so spawn and nearby queries
+  // cache identically while keeping the anchor within ~1.8 km of entry.
+  const regionCellM = Math.min(FIRST_FLIGHT_ANCHOR_CELL_M, Math.max(2_000, Math.floor(C * 0.25)));
   const regionCountS = Math.max(1, Math.floor(C / regionCellM));
-  const regionIndexS = floorMod(Math.floor(rawAnchorS / regionCellM), regionCountS);
+  const regionCellS = C / regionCountS;
+  const regionIndexS = floorMod(Math.floor(rawAnchorS / regionCellS), regionCountS);
   const regionIndexU = Math.round(rawAnchorU / regionCellM);
 
   const canCache = !safeOpts.history && !safeOpts.biosphere && !safeOpts.treeOfLife;
@@ -253,7 +267,7 @@ export function generateWorldExperienceDeck(
     if (cached) return cached;
   }
 
-  const anchorAbsS = floorMod((regionIndexS + 0.5) * regionCellM, C);
+  const anchorAbsS = floorMod((regionIndexS + 0.5) * regionCellS, C);
   const anchorU = clamp(regionIndexU * regionCellM, -halfW * 0.5, halfW * 0.5);
   const canonicalAnchorPos = ringPosFromAbsS(ctx, anchorAbsS, anchorU, 0);
 
@@ -291,14 +305,23 @@ export function generateWorldExperienceDeck(
     readonly dist: number;
   }> = [];
   const usedProvinces = new Set<string>();
+  const firstHorizonCapM = Math.min(maxRadiusM, FIRST_HORIZON_MAX_M);
+  const firstHorizonPreferredM = Math.min(maxRadiusM, FIRST_HORIZON_PREFERRED_M);
 
-  for (let k = 0; k < chosenKinds.length; k++) {
-    const kind = chosenKinds[k] as WorldExperienceKind;
+  const pickBestCandidate = (
+    kind: WorldExperienceKind,
+    rangeCapM: number,
+  ): HabitatCandidate | null => {
     let bestCand: HabitatCandidate | null = null;
     let bestScore = -1e12;
-
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i] as HabitatCandidate;
+      if (
+        rangeCapM < maxRadiusM &&
+        wrappedDistance2D(anchorAbsS, anchorU, cand.absS, cand.u, C) > rangeCapM
+      ) {
+        continue;
+      }
       let tooClose = false;
       for (let j = 0; j < placed.length; j++) {
         const prev = placed[j];
@@ -317,6 +340,17 @@ export function generateWorldExperienceDeck(
         bestCand = cand;
       }
     }
+    return bestCand;
+  };
+
+  for (let k = 0; k < chosenKinds.length; k++) {
+    const kind = chosenKinds[k] as WorldExperienceKind;
+    const isFirstHorizon = k === 0;
+    const bestCand = isFirstHorizon
+      ? (pickBestCandidate(kind, firstHorizonPreferredM) ??
+        pickBestCandidate(kind, firstHorizonCapM) ??
+        pickBestCandidate(kind, maxRadiusM))
+      : pickBestCandidate(kind, maxRadiusM);
 
     if (!bestCand) continue;
 
@@ -330,7 +364,10 @@ export function generateWorldExperienceDeck(
       grounded.pos.u,
       C,
     );
-    let violates = groundedAnchorDist < minRadiusM || groundedAnchorDist > maxRadiusM;
+    const candAnchorDist = wrappedDistance2D(anchorAbsS, anchorU, bestCand.absS, bestCand.u, C);
+    const siteMaxM =
+      isFirstHorizon && candAnchorDist <= firstHorizonCapM ? firstHorizonCapM : maxRadiusM;
+    let violates = groundedAnchorDist < minRadiusM || groundedAnchorDist > siteMaxM;
     if (!violates) {
       for (let j = 0; j < placed.length; j++) {
         const prev = placed[j];
