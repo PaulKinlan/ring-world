@@ -529,15 +529,10 @@ export function startApp(opts: AppOptions): App {
   // flushing pending DOM changes; watchSize refines it from the device box.
   // Embedded canvases have no such layout contract.
   const viewport = opts.canvas?.id === 'game' && opts.canvas.ownerDocument?.defaultView;
-  const initialRect = viewport
+  const { width, height } = viewport
     ? { width: viewport.innerWidth, height: viewport.innerHeight }
     : (opts.canvas?.getBoundingClientRect?.() ?? { width: 0, height: 0 });
-  const initialScaled = scaledCanvasSizeForPreset(
-    initialRect.width,
-    initialRect.height,
-    readDpr(),
-    initialQuality.preset,
-  );
+  const initialScaled = scaledCanvasSizeForPreset(width, height, readDpr(), initialQuality.preset);
   let backingSize: BackingResolution = backingCanvasSizeForPreset(
     initialScaled.width,
     initialScaled.height,
