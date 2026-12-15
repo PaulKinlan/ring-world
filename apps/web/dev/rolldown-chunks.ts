@@ -39,7 +39,7 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|soundscape-boot|stings-boot|world-probe-math)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|gpu-help[\\\\/]text\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|soundscape-boot|stings-boot|world-probe-math)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
@@ -53,7 +53,7 @@ const DEFAULT_WORLD_BOOT_RE = new RegExp(
  * graph (`#5607`, preserving `#5560` lazy flag splitting).
  */
 const MAIN_BOOT_SHELL_RE =
-  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/](?:src[\\/](?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
+  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|boot-gate|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/](?:src[\\/](?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
@@ -100,13 +100,15 @@ const MAIN_DETMATH_SEED_GROUP = {
 } as const;
 
 /**
- * Small cross-feature helpers statically imported by bare `/` default-on features (`#5751`).
- * Keeping them in `boot-shared` prevents `boot-features` from pulling `lazy-shared` (and with
- * it dormant opt-in flight-bundle chunks and all 128 opt-in flag modules).
+ * Small zero-worldgen cross-feature helpers statically imported by bare `/` boot chunks
+ * (`#5751`, `#6695`). Keeping `@arcward/worldgen` / `@arcward/noise` out of `boot-shared` and
+ * keeping `onboarding-boot` / `gpu-help` helpers out of `lazy-shared` / `boot-features` prevents
+ * `onboarding-boot`, `boot-deferred`, and `gpu-help/panel` from pulling `lazy-shared`,
+ * `boot-features`, `boot-worldgen`, `layers`, or `detmath-seed` onto frame 0.
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|(?:build-info|keyboard-guards)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|stale-chunk)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|noise|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|(?:build-info|keyboard-guards)\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]text\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|oneill-cylinder[\\/]registry\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis|model|toggle)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|spa-ring-nav|stale-chunk)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -131,13 +133,13 @@ const MAIN_WORLD_SHARED_GROUP = {
 } as const;
 
 /**
- * Active bare `/` UI primitives and panel types (`#5751`, `#6645`), isolated from dormant opt-in
- * panel types/styles (`ring-picker/tour`, `survey-*`, `building`, `artifacts`, `world-screens`,
- * etc.) in `ui-shared`.
+ * Active bare `/` UI primitives, onboarding-boot trigger styles/formatters, and panel types
+ * (`#5751`, `#6645`, `#6695`), isolated from dormant opt-in panel types/styles (`survey-*`,
+ * `building`, `artifacts`, `world-screens`, etc.) in `ui-shared`.
  */
 const MAIN_BOOT_UI_GROUP = {
   name: 'boot-ui',
-  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$))/,
+  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:(?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$)|atlas[\\/]helpers\.ts$|compass[\\/]format\.ts$|help[\\/](?:guards|trigger-style)\.ts$|mode[\\/]format\.ts$|ring-picker[\\/](?:tour|trigger-style)\.ts$|share[\\/]trigger-style\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -192,14 +194,14 @@ const MAIN_WORLD_BOOT_WORLDGEN_GROUP = {
 } as const;
 
 /**
- * Core bare `/` `@arcward/worldgen` modules (`#5751`, `#6443`), strictly excluding dormant
- * generator WASM packages (`generators/*-wasm`), `overview`, `life/shapes`, `life/placement`,
- * `groves`, `hull`, `journeys`, `telescope`, `faults`, and `worker` so `boot-features` never
- * imports `worldgen-shared`.
+ * Core bare `/` `@arcward/worldgen` modules plus worldgen-backed boot helpers (`#5751`, `#6443`,
+ * `#6695`), strictly excluding dormant generator WASM packages (`generators/*-wasm`), `overview`,
+ * `life/shapes`, `life/placement`, `groves`, `hull`, `journeys`, `telescope`, `faults`, and
+ * `worker` so `boot-features` never imports `worldgen-shared` and `boot-shared` stays worldgen-free.
  */
 const MAIN_BOOT_WORLDGEN_GROUP = {
   name: 'boot-worldgen',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$)/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:shared-ring-context\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/]noise[\\/]src[\\/]|packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
