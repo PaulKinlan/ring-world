@@ -21,6 +21,7 @@ import {
   surfaceTierForQuality,
 } from './manifest.ts';
 import {
+  type BuildProvinceSurfaceOptions,
   type ProvinceSurfaceSet,
   packSurfaceUniforms,
   resolveProvinceSurfaceSet,
@@ -53,13 +54,17 @@ export interface SurfaceStreamReport {
   readonly elapsedMs: number;
 }
 
+type SurfaceProvinceArg = string | ProvinceStyleData | ProvinceSurfaceSet;
+
 export interface SurfaceLibraryOptions {
   /** Initial M1 quality (`low` -> 1K / 2 layers, `high` -> 2K / 4 layers). */
   readonly quality: Quality;
   /** Whether `?flags=surfaces` is active (`false` returns M1 flat albedo/normal cleanly). */
   readonly enabled?: boolean;
   /** Initial province style or id driving colour-free surface tinting and priority order. */
-  readonly province?: string | ProvinceStyleData | ProvinceSurfaceSet;
+  readonly province?: SurfaceProvinceArg;
+  /** Optional mutation overrides applied when resolving `province` (#6342). */
+  readonly provinceOptions?: BuildProvinceSurfaceOptions;
   /** Streaming scope (`'province'` lazy-loads active province layers first; `'all'` streams every layer). */
   readonly streamScope?: SurfaceStreamScope;
   /** Whether to resolve ring-native alien surface slots (default `true`; `false` for `?flags=no-alien-surfaces`). */
@@ -90,7 +95,7 @@ export interface SurfaceLibrary {
   readonly province: ProvinceSurfaceSet;
   setEnabled(enabled: boolean): void;
   setQuality(quality: Quality): void;
-  setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void;
+  setProvince(styleOrId?: SurfaceProvinceArg, opts?: BuildProvinceSurfaceOptions): void;
   startStreaming(priorityIds?: readonly SurfaceId[]): Promise<SurfaceStreamReport>;
   flushRetired(): void;
   abort(): void;
@@ -327,13 +332,14 @@ export function createSurfaceLibrary(
   let enabled = options.enabled ?? false;
   const streamScope: SurfaceStreamScope = options.streamScope ?? 'province';
   const alienSurfaces = options.alienSurfaces ?? true;
-  let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province, { alienSurfaces });
+  let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province, {
+    alienSurfaces,
+    ...options.provinceOptions,
+  });
   const baseUrl = options.baseUrl ?? `${import.meta.env.BASE_URL}assets/surfaces/`;
-  const rawConcurrency = options.maxConcurrency;
+  const rawC = options.maxConcurrency;
   const maxConcurrency =
-    rawConcurrency !== undefined && Number.isFinite(rawConcurrency)
-      ? Math.max(1, Math.min(8, Math.floor(rawConcurrency)))
-      : 3;
+    rawC !== undefined && Number.isFinite(rawC) ? Math.max(1, Math.min(8, Math.floor(rawC))) : 3;
   const fetchFn = options.fetchFn ?? ((url: string, init?: RequestInit) => fetch(url, init));
   const decodePngFn = options.decodePngFn ?? defaultDecodePng;
 
@@ -765,8 +771,8 @@ export function createSurfaceLibrary(
       bindGroup = nextBindGroup;
       flushUniforms();
     },
-    setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void {
-      const next = resolveProvinceSurfaceSet(styleOrId, { alienSurfaces });
+    setProvince(styleOrId?: SurfaceProvinceArg, opts?: BuildProvinceSurfaceOptions): void {
+      const next = resolveProvinceSurfaceSet(styleOrId, { alienSurfaces, ...opts });
       if (next === province) return;
       province = next;
       flushUniforms();
@@ -787,10 +793,7 @@ export function createSurfaceLibrary(
       if (destroyed) return;
       abort();
       destroyed = true;
-      retirePrevNormal?.destroy();
-      retirePrevHr?.destroy();
-      retireNowNormal?.destroy();
-      retireNowHr?.destroy();
+      for (const r of [retirePrevNormal, retirePrevHr, retireNowNormal, retireNowHr]) r?.destroy();
       retirePrevNormal = null;
       retirePrevHr = null;
       retireNowNormal = null;

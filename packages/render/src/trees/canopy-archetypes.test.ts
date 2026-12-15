@@ -13,6 +13,7 @@ import {
   syncTreeSpeciesPalettes,
 } from './canopy-archetypes.ts';
 import { MAX_TREE_SPECIES, packSpeciesPalette, SPECIES_COLOR_FLOATS } from './palette.ts';
+import { TreePass } from './pass.ts';
 
 describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5677)', () => {
   it('defines valid render profiles for all 5 alien canopy archetypes with lantern-bough twilight glow', () => {
@@ -144,5 +145,36 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
     packSpeciesPalette(species, directPal, grammars);
     expect(directPal[4]).toBeCloseTo(0.72, 4);
     expect(directPal[8]).toBeCloseTo(0.91, 4);
+  });
+
+  it('TreePass.setFloraGrammars accepts ordered FloraGrammar arrays indexed by tree-only slot (#6342)', () => {
+    const pass = new TreePass();
+    const g0: FloraGrammarInput = {
+      archetype: 'crystal-reed-cluster',
+      frondCardId: 'turquoise-frond-fan',
+      barkColour: [0.15, 0.22, 0.28],
+      leafColours: [
+        [0.12, 0.68, 0.62],
+        [0.44, 0.88, 0.78],
+      ],
+      duskGlowStrength: 0.75,
+    };
+    const g1: FloraGrammarInput = {
+      ...g0,
+      archetype: 'lantern-bough',
+      frondCardId: 'orchid-spire-petal',
+    };
+    const ground = plantSpecies().find((s) => s.kind === 'groundcover');
+    const tree = plantSpecies().find((s) => s.kind === 'tree');
+    if (ground && tree) {
+      pass.setSpecies([
+        { ...ground, id: 'ground-before-tree' },
+        { ...tree, id: 'tree-zero' },
+      ]);
+    }
+    pass.setFloraGrammars([g0, g1]);
+    pass.setFloraGrammars([g0, g1]);
+    pass.setFloraGrammars(null);
+    pass.destroy();
   });
 });

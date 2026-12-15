@@ -73,6 +73,7 @@ import {
 } from '../seed-carrying/arch-groves.ts';
 import { createLowQualitySceneryGate } from '../skeleton/scenery-defaults.ts';
 import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
+import { createRingBiosphereSync } from './ring-biosphere.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
@@ -245,7 +246,13 @@ interface WaterfallsFeatureTaker {
   clearFeatures?(): void;
   connectWaterPass?(waterPass: RapidsTuningTarget | null): void;
 }
-
+const safePassInvoke = (fn: () => void, kind: string): void => {
+  try {
+    fn();
+  } catch (err) {
+    obs.error(err, { kind });
+  }
+};
 const takesPool = (p: RenderPass): p is RenderPass & JobPoolTaker =>
   typeof (p as Partial<JobPoolTaker>).setJobPool === 'function';
 const takesOverview = (p: RenderPass): p is RenderPass & OverviewTaker =>
@@ -575,6 +582,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let overviewGen = 0;
   let pending: number[] = [];
   const overviewCache = new Map<RingKey, CachedOverview>();
+  const ringBiosphere = createRingBiosphereSync();
   let overviewTakers: OverviewTaker[] = [];
   let waterTakers: WaterTileTaker[] = [];
   let waterfallsTakers: WaterfallsFeatureTaker[] = [];
@@ -1463,6 +1471,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     craftPrefetch?.reset(pool);
     clearWaterTracking();
     stopWaterfalls(true);
+    ringBiosphere.setRing(s, key);
+    ringBiosphere.sync();
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
     if (waterfallsTakers.length > 0) syncWaterfallsFocus();
@@ -1543,14 +1553,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     },
     onInit(init: RenderInit) {
       sceneryGate.onInit(init);
-      craftEnabled =
-        Boolean(opts.craftLookahead) ||
-        (Array.isArray(init.flags) && init.flags.includes(CRAFT_FLAG));
+      const flags = Array.isArray(init.flags) ? init.flags : [];
+      ringBiosphere.setFlags(flags);
+      craftEnabled = Boolean(opts.craftLookahead) || flags.includes(CRAFT_FLAG);
       if (!craftEnabled) {
         craftTelemetry = null;
         craftPrefetch?.reset(pool);
       }
-      if (init.worldgen.length === 0) return;
+      if (init.worldgen.length === 0) {
+        ringBiosphere.sync();
+        return;
+      }
       craftPrefetch?.reset(pool);
       cancelOverview();
       stopWaterfalls(false);
@@ -1578,59 +1591,37 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         if (takesOverview(p)) overviewTakers.push(p);
         if (takesWaterfalls(p)) waterfallsTakers.push(p);
         if (takesRapidsTuning(p)) rapidsTargets.push(p);
-        if (sharedTerrainSource === null) {
-          sharedTerrainSource = resolveTerrainTileSource(p);
-        }
+        if (sharedTerrainSource === null) sharedTerrainSource = resolveTerrainTileSource(p);
       }
-      if (waterfallsTakers.length === 0) {
-        cancelWaterfallsJobs();
-      }
+      if (waterfallsTakers.length === 0) cancelWaterfallsJobs();
       syncTileHooks();
-      for (const wt of waterTakers) {
-        try {
-          wt.setFarFade?.(WATER_SUPPRESS_FLAT_BEFORE_M, WATER_FAR_FADE_END_M);
-        } catch (err) {
-          obs.error(err, { kind: 'render.water.farFade' });
-        }
-      }
+      ringBiosphere.setPasses(passes);
+      ringBiosphere.sync();
+      for (const wt of waterTakers)
+        safePassInvoke(
+          () => wt.setFarFade?.(WATER_SUPPRESS_FLAT_BEFORE_M, WATER_FAR_FADE_END_M),
+          'render.water.farFade',
+        );
       const hasResidentTerrainSampler = passes.some(providesResidentHeight);
       for (const p of passes) {
-        if (suppressesFlatWater(p)) {
+        if (suppressesFlatWater(p))
           p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
-        }
-        if (takesGroundCoverTerrainSource(p)) {
-          try {
-            p.setTerrainSource(sharedTerrainSource);
-          } catch (err) {
-            obs.error(err, { kind: 'render.groundcover.terrainSource' });
-          }
-        }
+        if (takesGroundCoverTerrainSource(p))
+          safePassInvoke(
+            () => p.setTerrainSource(sharedTerrainSource),
+            'render.groundcover.terrainSource',
+          );
         // Preserve TerrainPass.sampleResidentHeight on HeroLandmarksPass (#3205) when mounted;
         // wire all other terrain-grounded passes (38+ live passes) to real @arcward/worldgen terrain.
-        if (takesGroundSampler(p) && !(hasResidentTerrainSampler && p.name === 'hero-landmarks')) {
-          try {
-            p.setGroundSampler(heightSampler.sample);
-          } catch (err) {
-            obs.error(err, { kind: 'render.groundSampler' });
-          }
-        }
-        if (takesHeightSampler(p)) {
-          try {
-            p.setHeightSampler(heightSampler.sample);
-          } catch (err) {
-            obs.error(err, { kind: 'render.heightSampler' });
-          }
-        }
+        if (takesGroundSampler(p) && !(hasResidentTerrainSampler && p.name === 'hero-landmarks'))
+          safePassInvoke(() => p.setGroundSampler(heightSampler.sample), 'render.groundSampler');
+        if (takesHeightSampler(p))
+          safePassInvoke(() => p.setHeightSampler(heightSampler.sample), 'render.heightSampler');
         if (takesPool(p)) p.setJobPool(pool);
       }
       for (const wf of waterfallsTakers) {
-        for (const rt of rapidsTargets) {
-          try {
-            wf.connectWaterPass?.(rt);
-          } catch (err) {
-            obs.error(err, { kind: 'render.waterfalls.connect' });
-          }
-        }
+        for (const rt of rapidsTargets)
+          safePassInvoke(() => wf.connectWaterPass?.(rt), 'render.waterfalls.connect');
       }
       if (waterfallsTakers.length > 0 && spec) {
         for (const entry of waterfallsLoaded.values()) {

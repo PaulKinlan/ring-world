@@ -74,6 +74,7 @@ import {
   type TileSlot,
 } from './cache.ts';
 import {
+  type BuildProvinceSurfaceOptions,
   computeEffectiveSnowLineM,
   computeTerrainSnowAltitudeThresholdM,
   createSurfaceLibrary,
@@ -568,6 +569,7 @@ export class TerrainPass implements RenderPass {
   #clipmap: TerrainClipmapAdapter | null = null;
   readonly #surfaceAutoStream: boolean;
   #surfaceProvince: string | ProvinceStyleData | ProvinceSurfaceSet | undefined;
+  #surfaceProvinceOptions: BuildProvinceSurfaceOptions | undefined;
   #surfaceStreamTier: SurfaceTier | null = null;
   #boundUniforms: GPUBuffer | null = null;
   #boundCacheGen = -1;
@@ -630,6 +632,7 @@ export class TerrainPass implements RenderPass {
     this.#materialClipmapEnabled = opts.materialClipmap ?? false;
     this.#surfaceAutoStream = opts.surfaceAutoStream ?? true;
     this.#surfaceProvince = opts.surfaceOptions?.province;
+    this.#surfaceProvinceOptions = opts.surfaceOptions?.provinceOptions;
     this.#suppressFlatWaterBeforeM = sanitizeSuppressFlatWaterM(opts.suppressFlatWaterBeforeM);
     this.#quality = opts.initialQuality ?? 'low';
     this.#paramsData[4] = this.#waterMaterial.baseColorRGB[0];
@@ -852,10 +855,14 @@ export class TerrainPass implements RenderPass {
     }
   }
 
-  /** Selects the province style tinting the colour-free terrain surface library (#161). */
-  setSurfaceProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void {
+  /** Selects the province style (and optional ring mutation) tinting the terrain surface library (#161, #6342). */
+  setSurfaceProvince(
+    styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet,
+    opts?: BuildProvinceSurfaceOptions,
+  ): void {
     this.#surfaceProvince = styleOrId;
-    this.#surfaces?.setProvince(styleOrId);
+    this.#surfaceProvinceOptions = opts;
+    this.#surfaces?.setProvince(styleOrId, opts);
     this.#clipmap?.invalidateAll();
   }
 
@@ -1146,6 +1153,9 @@ export class TerrainPass implements RenderPass {
         quality: this.#quality,
         enabled: this.#surfacesEnabled,
         ...(this.#surfaceProvince !== undefined ? { province: this.#surfaceProvince } : {}),
+        ...(this.#surfaceProvinceOptions !== undefined
+          ? { provinceOptions: this.#surfaceProvinceOptions }
+          : {}),
       };
       const surfaces = createSurfaceLibrary(device, surfaceOpts);
       this.#surfaces = surfaces;
