@@ -26,5 +26,9 @@ As a result:
 
 ## Verification
 
-- **Stage 1 (`0` Chromium, `pnpm check --strict --browser=none`):** pending run.
-- **Stage 2 (full `pnpm check --strict` with Chromium browser suites):** pending `[chromium-slot]`.
+- **Stage 1 (`0` Chromium, `pnpm check --strict --browser=none`):**
+  - `repo checks` (`24/24`): passed (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, ratchets`).
+  - `@arcward/web`: `lint` (`1811` clean), `typecheck`, `build`, `test:node` `472/472` files / `2871/2871` tests (`entry.test.ts` `6/6`).
+  - `bundle-budget`: passed.
+  - Source LOC cap: `apps/web/src/shared-world/entry.ts` `504 <= 600`.
+- **Stage 2 (full `pnpm check --strict` with Chromium browser suites, incl. `entry.browser.test.ts` at `844×390` healthy + recovery + `.aw-phone` + `1440×900` + `390×844`):** pending `[chromium-slot]`.
