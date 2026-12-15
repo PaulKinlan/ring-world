@@ -32,11 +32,11 @@ function disposeShell(mine: MobileShell): void {
   if (shell === mine) shell = undefined;
 }
 
-/** Resumes an already-created suspended shared AudioContext without allocating one when audio is off. */
-function startSharedAudio(): Promise<void> | undefined {
+/** Resumes an already-created suspended shared AudioContext inside the tap gesture without allocating one or blocking `shell.start()` on a suspended/headless promise. */
+function startSharedAudio(): void {
   const ctx = peekSharedAudioGestureContext();
-  if (ctx?.state !== 'suspended' || typeof ctx.resume !== 'function') return undefined;
-  return ctx.resume();
+  if (ctx?.state !== 'suspended' || typeof ctx.resume !== 'function') return;
+  void Promise.resolve(ctx.resume()).catch(() => {});
 }
 
 const flag: FeatureFlag = {

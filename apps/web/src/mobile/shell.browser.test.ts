@@ -592,8 +592,8 @@ describe('mobile-shell flag', () => {
     expect(document.getElementById('aw-mobile-shell')).toBeNull();
   });
 
-  it('resumes an existing suspended shared AudioContext on Start without creating one eagerly (#6551)', () => {
-    const resume = vi.fn(async () => {});
+  it('resumes an existing suspended shared AudioContext on Start without creating one eagerly or blocking (#6551)', () => {
+    const resume = vi.fn(() => new Promise<void>(() => {}));
     const fakeCtx = {
       state: 'suspended',
       resume,
@@ -607,7 +607,8 @@ describe('mobile-shell flag', () => {
       location: { pathname: '/r/test', search: '?flags=mobile-shell', hash: '' },
     });
     try {
-      startButton()?.click();
+      // Non-bubbling click isolates mobile-shell's own startAudio callback from the window gesture hub.
+      startButton()?.dispatchEvent(new MouseEvent('click', { bubbles: false }));
       expect(resume).toHaveBeenCalledOnce();
     } finally {
       off?.();

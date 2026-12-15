@@ -490,6 +490,8 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     starting = (async () => {
       try {
         const fullscreen = await fsCall;
+        // A refused request fires no fullscreenchange: offer the button right away instead of waiting on wakeLock/audio.
+        refreshFullButton();
         // The orientation lock needs full screen first.
         let orientation: StartResult = 'unsupported';
         const lock = win.screen?.orientation?.lock;
@@ -524,8 +526,6 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
           }
         }
         report('mobile.started', { ...results });
-        // A refused request fires no fullscreenchange: offer the button again from here too.
-        refreshFullButton();
         return results;
       } finally {
         starting = undefined;

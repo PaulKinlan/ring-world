@@ -12,7 +12,7 @@ import {
   OPTIONS_OPEN_TOOL_EVENT,
 } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { cdp, page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { attachFirstLight } from '../first-light/boot.ts';
 import audioSoundscapeFlag from '../flags/audio-soundscape.ts';
@@ -34,6 +34,7 @@ import ringMinimapFlag from '../flags/ring-minimap.ts';
 import sharedEditsFlag from '../flags/shared-edits.ts';
 import signalCairnsFlag from '../flags/signal-cairns.ts';
 import soundMixerFlag from '../flags/sound-mixer.ts';
+import uiMobileLayoutFlag from '../flags/ui-mobile-layout.ts';
 import uiFlag from '../flags/ui-onboarding-and-privacy.ts';
 import firstLapFlag from '../flags/web-first-lap.ts';
 import seasonLookFlag from '../flags/web-season-look.ts';
@@ -249,11 +250,10 @@ describe('minimal default HUD on bare / (#5224)', () => {
       ),
     ).toHaveLength(0);
 
-    // Check zero pairwise collisions among visible HUD cards at 1440x900, 390x844, and 844x390.
+    // Check zero pairwise collisions among visible HUD cards at 1440x900 and 390x844.
     for (const [w, h] of [
       [1440, 900],
       [390, 844],
-      [844, 390],
     ] as const) {
       await page.viewport(w, h);
       await new Promise((r) => setTimeout(r, 40));
@@ -470,10 +470,59 @@ describe('minimal default HUD on bare / (#5224)', () => {
     );
   });
 
-  it('defers .aw-first-light behind .aw-mobile-start and keeps mobile-shell overlays clear at 390x844 and 844x390 (#6551)', async () => {
-    await page.viewport(390, 844);
-    sk = await bootRoute('?telemetry=off');
-    const canvas = document.querySelector<HTMLElement>('canvas') as HTMLElement;
+  it('defers .aw-first-light behind .aw-mobile-start and keeps mobile-shell overlays clear in phone layout at 390x844 and 844x390 (#6551)', async () => {
+    const dev = cdp() as unknown as {
+      send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+    };
+    const setPhone = async (width: number, height: number) => {
+      await page.viewport(width, height);
+      await dev.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      await dev.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      await vi.waitFor(
+        () => {
+          if (!matchMedia('(pointer: coarse)').matches || innerWidth !== width) {
+            throw new Error(`waiting for ${width}x${height} phone emulation`);
+          }
+        },
+        { interval: 10, timeout: 5_000 },
+      );
+    };
+    await setPhone(390, 844);
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    const workers: WorkerFactory = (kind) => new FakeWorker(kind) as unknown as Worker;
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: { pathname: '/', search: '?flags=ui-mobile-layout&telemetry=off', hash: '' },
+        history: { replaceState: () => {}, state: null },
+        workers,
+        hasWebGPU: true,
+        workerFlags: [],
+        dev: false,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [...BARE_HUD_FLAGS, uiMobileLayoutFlag],
+    );
+    await expect(sk.app.started).resolves.toBe(true);
+    await expect(sk.applied).resolves.toBe(true);
+    await vi.waitFor(
+      () => {
+        if (!document.querySelector('#arcward-ui .aw-phone .aw-menu-btn')) {
+          throw new Error('waiting for phone layout Menu button');
+        }
+      },
+      { interval: 10, timeout: 10_000 },
+    );
     const shell = installMobileShell(document, {
       canvas,
       portraitHintHideMs: 0,
@@ -487,13 +536,14 @@ describe('minimal default HUD on bare / (#5224)', () => {
       expect(flEl?.hidden).toBe(true);
 
       start?.click();
+      await shell.start();
       expect(flEl?.hidden).toBe(false);
 
       for (const [w, h] of [
         [390, 844],
         [844, 390],
       ] as const) {
-        await page.viewport(w, h);
+        await setPhone(w, h);
         await new Promise((r) => setTimeout(r, 40));
         const hintEl = document.querySelector<HTMLElement>('.aw-mobile-hint');
         if (h > w) expect(visibleRect(hintEl)).not.toBeNull();
@@ -502,22 +552,45 @@ describe('minimal default HUD on bare / (#5224)', () => {
         const flRect = visibleRect(flEl);
         expect(flRect).not.toBeNull();
         if (!flRect) continue;
-        for (const el of [
+        const items = [
           hintEl,
           document.querySelector<HTMLElement>('.aw-mobile-full'),
+          document.querySelector<HTMLElement>('#arcward-ui .aw-phone .aw-menu-btn'),
           ...document.querySelectorAll('#arcward-ui .aw-panel'),
-        ]) {
-          const r = visibleRect(el);
-          if (!r) continue;
-          const label = el?.getAttribute('data-panel') ?? el?.className ?? 'unknown';
-          expect(rectsOverlap(flRect, r), `.aw-first-light overlapped ${label} at ${w}x${h}`).toBe(
-            false,
+        ]
+          .map((el) => ({
+            el,
+            label: el?.getAttribute('data-panel') ?? el?.className ?? 'unknown',
+            rect: visibleRect(el),
+          }))
+          .filter(
+            (item): item is { el: Element; label: string; rect: DOMRect } =>
+              item.el !== null && item.rect !== null,
           );
+        for (const item of items) {
+          expect(
+            rectsOverlap(flRect, item.rect),
+            `.aw-first-light overlapped ${item.label} at ${w}x${h}`,
+          ).toBe(false);
+        }
+        // Also verify zero pairwise overlap among visible phone HUD panels at landscape/portrait.
+        for (let i = 0; i < items.length; i++) {
+          for (let j = i + 1; j < items.length; j++) {
+            const a = items[i];
+            const b = items[j];
+            if (!a || !b || a.el.contains(b.el) || b.el.contains(a.el)) continue;
+            expect(
+              rectsOverlap(a.rect, b.rect),
+              `${a.label} overlapped ${b.label} at ${w}x${h}`,
+            ).toBe(false);
+          }
         }
       }
     } finally {
       fl.stop();
       shell.dispose();
+      await dev.send('Emulation.clearDeviceMetricsOverride');
+      await dev.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   });
 });
