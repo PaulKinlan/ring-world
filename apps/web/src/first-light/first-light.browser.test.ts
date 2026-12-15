@@ -100,11 +100,25 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
     expect(document.getElementById(FIRST_LIGHT_STYLE_ID)).toBeNull();
   });
 
-  it('fits within 390x844 mobile viewport with >= 36px dismiss tap target and yields below .aw-oneill-pill', async () => {
+  it('fits within 390x844 mobile viewport with >= 44px dismiss tap target, defers behind .aw-mobile-start, and yields below .aw-mobile-hint and .aw-oneill-pill', async () => {
     await page.viewport(390, 844);
+    const mobileStart = document.createElement('button');
+    mobileStart.className = 'aw-mobile-start';
+    mobileStart.textContent = 'Tap to start';
+    document.body.appendChild(mobileStart);
+
     const ctrl = attachFirstLight(makeBrowserApp(), {
       getRingContext: () => null,
     });
+    const mobileHint = document.createElement('div');
+    mobileHint.className = 'aw-mobile-hint';
+    mobileHint.style.position = 'fixed';
+    mobileHint.style.top = '8px';
+    mobileHint.style.left = '60px';
+    mobileHint.style.right = '106px';
+    mobileHint.style.height = '60px';
+    mobileHint.textContent = 'Turn your phone sideways for the full view';
+
     const oneillPill = document.createElement('div');
     oneillPill.className = 'aw-oneill-pill';
     oneillPill.style.position = 'fixed';
@@ -120,6 +134,13 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
       const dismissBtn = fl?.querySelector<HTMLButtonElement>('.aw-fl-dismiss');
       expect(fl).not.toBeNull();
       expect(dismissBtn).not.toBeNull();
+      // Stays hidden while .aw-mobile-start is visible.
+      expect(fl?.hidden).toBe(true);
+
+      // Removing .aw-mobile-start triggers visibility via MutationObserver.
+      mobileStart.remove();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(fl?.hidden).toBe(false);
 
       const flRect = (fl as HTMLElement).getBoundingClientRect();
       expect(flRect.left).toBeGreaterThanOrEqual(0);
@@ -127,14 +148,24 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
       expect(flRect.top).toBeGreaterThanOrEqual(63);
 
       const btnRect = (dismissBtn as HTMLButtonElement).getBoundingClientRect();
-      expect(btnRect.width).toBeGreaterThanOrEqual(35.5);
-      expect(btnRect.height).toBeGreaterThanOrEqual(35.5);
+      expect(btnRect.width).toBeGreaterThanOrEqual(43.5);
+      expect(btnRect.height).toBeGreaterThanOrEqual(43.5);
       expect(btnRect.right).toBeLessThanOrEqual(390.5);
 
+      // Visible .aw-mobile-hint (8..68px) -> .aw-first-light yields to >= 76px with 0 px overlap.
+      document.body.appendChild(mobileHint);
+      const hintRect = mobileHint.getBoundingClientRect();
+      const belowHintRect = (fl as HTMLElement).getBoundingClientRect();
+      expect(belowHintRect.top).toBeGreaterThanOrEqual(hintRect.bottom);
+      expect(belowHintRect.top).toBeGreaterThanOrEqual(75.5);
+
+      // .aw-oneill-pill still takes precedence (144px) even with .aw-mobile-hint visible.
       document.body.appendChild(oneillPill);
       const yieldedRect = (fl as HTMLElement).getBoundingClientRect();
       expect(yieldedRect.top).toBeGreaterThanOrEqual(143);
     } finally {
+      mobileStart.remove();
+      mobileHint.remove();
       oneillPill.remove();
       ctrl.stop();
       await page.viewport(1440, 900);
