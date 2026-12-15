@@ -1,10 +1,12 @@
 // Main-thread loader & lazy AudioWorklet handle for `'arcward-survival'` (docs/tasks/audio-survival.md).
 // When `active === false`, stays strictly dormant (`0` GainNodes, `0` AudioWorkletNodes) until
 // `setActive(true)` or `triggerCue(...)` is called.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   SURVIVAL_PROCESSOR,
   type SurvivalAudioIn,
@@ -192,7 +194,7 @@ export function startSurvivalAudio(
 
     const outNode = output;
     bootPromise = (async () => {
-      await ctx.audioWorklet.addModule(survivalWorkletUrl);
+      await addTrustedAudioWorkletModule(ctx, survivalWorkletUrl);
       if (stopped || failed || gen !== startGen) return;
       if (isClosed()) {
         failed = true;

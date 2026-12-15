@@ -5,5 +5,5 @@
 - Source: tools/models/generate/zenith-arch-chronometer-dome.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: zenith-arch-chronometer-dome.e95d8011.glb
+- File: zenith-arch-chronometer-dome.e710c2ab.glb
 - Command: pnpm models import tools/models/generate/zenith-arch-chronometer-dome.ts --id station/zenith-arch-chronometer-dome --kind station --licence Arcward procedural --export buildZenithArchChronometerDomeModel

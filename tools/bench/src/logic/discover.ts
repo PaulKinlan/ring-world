@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { DiscoveredLogicSuite, LogicRunnerKind } from './types.ts';
 
-const WORKSPACE_GROUPS = ['packages', 'apps'] as const;
+const WORKSPACE_GROUPS = ['packages', 'apps', 'tools'] as const;
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.turbo', '.git', '.cache', 'coverage']);
 
 function toPosix(path: string): string {
@@ -118,7 +118,7 @@ function matchesSuiteFilter(suite: DiscoveredLogicSuite, tokens: readonly string
 }
 
 /**
- * Discovers all Node-runnable `*.bench.ts` suites across `packages/*` and `apps/*`.
+ * Discovers all Node-runnable `*.bench.ts` suites across `packages/*`, `apps/*`, and `tools/*`.
  * Excludes browser-only `*.bench.browser.ts` suites.
  */
 export function discoverLogicSuites(

@@ -5,5 +5,5 @@
 - Source: tools/models/generate/iceberg-fjord-sonar-buoy.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: iceberg-fjord-sonar-buoy.ecb1655d.glb
+- File: iceberg-fjord-sonar-buoy.41697732.glb
 - Command: pnpm models import tools/models/generate/iceberg-fjord-sonar-buoy.ts --id ruin/iceberg-fjord-sonar-buoy --kind ruin --licence Arcward procedural --export buildIcebergFjordSonarBuoyModel

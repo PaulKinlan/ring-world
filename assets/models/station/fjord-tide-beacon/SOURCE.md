@@ -5,5 +5,5 @@
 - Source: tools/models/generate/fjord-tide-beacon.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: fjord-tide-beacon.e706f2a5.glb
+- File: fjord-tide-beacon.6e17a478.glb
 - Command: pnpm models import tools/models/generate/fjord-tide-beacon.ts --id station/fjord-tide-beacon --kind station --licence Arcward procedural --export buildFjordTideBeaconModel
