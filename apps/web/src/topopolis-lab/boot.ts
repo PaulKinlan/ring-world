@@ -77,7 +77,7 @@ export function attachTopopolisLab(
     };
     const spawn = { ts0: 0, s: 0, u: 0, h: 20_000 };
     const look: readonly [number, number] = [Math.PI / 2, 0.08];
-    const timeS = timeForT(nextSpec, spawn, app.address?.t ?? 0.42);
+    const timeS = timeForT(nextSpec, spawn, app.address?.t ?? 0.42, app.flags);
     if (typeof app.updateRing === 'function') {
       app.updateRing({
         spec: nextSpec,
