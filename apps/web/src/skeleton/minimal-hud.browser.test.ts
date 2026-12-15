@@ -2,7 +2,7 @@
 // - Removes bottom-center `#aw-hud-dock` and bare-launcher DOM strips
 // - Suppresses duplicate triggers and resting secondary pills on bare `/`
 // - Preserves standalone triggers under explicit `?flags=<name>` deep links
-// - Verifies zero overlaps at 1440x900 desktop & 390x844 phone viewports
+// - Verifies zero overlaps at desktop, narrow landscape and portrait viewport sizes
 // - Opens tucked secondary tools in-page from Tools & Options (`arcward:open-tool`) without reload
 import { PROTOCOL_VERSION } from '@arcward/core';
 import {
@@ -176,7 +176,7 @@ async function bootRoute(search: string, { settle = true } = {}): Promise<Skelet
 }
 
 describe('minimal default HUD on bare / (#5224)', () => {
-  it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at 1440x900 and 390x844', async () => {
+  it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at desktop, landscape and portrait sizes', async () => {
     await page.viewport(1440, 900);
     sk = await bootRoute('?telemetry=off');
 
@@ -250,7 +250,22 @@ describe('minimal default HUD on bare / (#5224)', () => {
       ),
     ).toHaveLength(0);
 
-    // Check zero pairwise collisions among visible HUD cards at 1440x900 and 390x844.
+    // Fine pointer, no ui-mobile-layout: both panels must stay visible. Check the
+    // compass against every panel; lower HUD collisions are tracked in #6592.
+    await page.viewport(844, 390);
+    const compass = document.querySelector('[data-panel="compass"]');
+    const tape = visibleRect(compass);
+    expect(tape).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="ring-picker"]'))).not.toBeNull();
+    for (const panel of document.querySelectorAll('#arcward-ui .aw-panel')) {
+      const rect = visibleRect(panel);
+      if (panel === compass || !rect || !tape) continue;
+      expect(
+        rectsOverlap(tape, rect),
+        `compass overlapped ${panel.getAttribute('data-panel')} at 844x390`,
+      ).toBe(false);
+    }
+
     for (const [w, h] of [
       [1440, 900],
       [390, 844],

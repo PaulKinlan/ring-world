@@ -240,14 +240,32 @@ const LAYERS_CHUNK_GROUP = {
 } as const;
 
 /**
- * Stage-2 / opt-in `@arcward/render` subsystems (`#6420`): prevents Stage-2 and opt-in
- * shared modules (`models`, `sky-delighters`, `micro-ecology`, `shader-debug`, non-Stage-1
- * `shadows/*`, Stage-2 pass dirs, etc.) from pooling into `render-shared` while keeping
- * `render-boot` and `default-passes` completely free of `render-stage2-shared` imports.
+ * Stage-0 `render-boot` core helpers (`#6633`): keeps `render-boot` decoupled from Stage-1
+ * `render-shared` (`sky/*`, `terrain/*`, `atmosphere/*`, `atmosphere-hifi/*`, `shadows/*`,
+ * `ambient/*`, `wgsl/*`) and Stage-2 `render-stage2-shared` so WebGPU device init and the
+ * sky-first-frame bootstrap never download or parse Stage-1/Stage-2 pass code up front.
+ */
+const RENDER_CORE_SHARED_GROUP = {
+  name: 'render-core-shared',
+  test: /packages[\\/]render[\\/]src[\\/](?:device[\\/]|frame[\\/](?:camera|view|targets|hifi-hooks|pass-filter|authored-visibility)\.ts$|hiz[\\/]cull-math\.ts$|resolve[\\/](?:dynres|reactive)\.ts$|post[\\/]rcas\.ts$|sky[\\/](?:cylinder-sources|light-compat)\.ts$|groves[\\/]store\.ts$|craft[\\/]telemetry\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 1_200_000,
+  priority: 18,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Stage-2 / opt-in `@arcward/render` subsystems (`#6420`, `#6633`): prevents Stage-2 and opt-in
+ * shared modules (`reflections`, `craft` particles/wasm, `meadow-butterflies`, `artifacts`,
+ * `signal-cairns`, `shelter-hearth`, `horizon-cues`, `terrain/synthetic*`, `models`,
+ * `sky-delighters`, `micro-ecology`, `shader-debug`, non-Stage-1 `shadows/*`, Stage-2 pass dirs,
+ * etc.) from pooling into `render-shared` while keeping `render-boot` and `default-passes`
+ * completely free of `render-stage2-shared` imports.
  */
 const RENDER_STAGE2_SHARED_GROUP = {
   name: 'render-stage2-shared',
-  test: /packages[\\/]render[\\/]src[\\/](?:(?:arch-optics|building|caves-lighting|clouds|contact-shadows|digging|echo-stones|ecology|fauna|groundcover|habitat-lights|hero-landmarks|micro-ecology|micro-life|models|prepass|scene-copy|shader-debug|sky-delighters|surfaces|trees|underground-caves|waterfalls|weather|world-markings|world-screens)[\\/]|shadows[\\/](?!(?:resources|layout|shadow-at)\.ts$|shadow-sample\.wgsl)|ambient[\\/](?!resources\.ts$|ambient-at\.wgsl)|terrain[\\/]synthetic[\\/])(?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
+  test: /packages[\\/]render[\\/]src[\\/](?:(?:arch-optics|artifacts|building|caves-lighting|clouds|contact-shadows|digging|echo-stones|ecology|fauna|groundcover|habitat-lights|hero-landmarks|horizon-cues|meadow-butterflies|micro-ecology|micro-life|models|prepass|scene-copy|shader-debug|shelter-hearth|signal-cairns|sky-delighters|surfaces|trees|underground-caves|waterfalls|weather|world-markings|world-screens)[\\/]|craft[\\/](?!(?:telemetry|lookahead)\.ts$)|frame[\\/]cell-cache\.ts$|reflections[\\/](?!reflection-sample\.wgsl)|shadows[\\/](?!(?:resources|layout|shadow-at)\.ts$|shadow-sample\.wgsl)|ambient[\\/](?!resources\.ts$|ambient-at\.wgsl)|terrain[\\/]synthetic(?:\.ts$|[\\/]|-wasm[\\/]))(?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -354,6 +372,7 @@ export function createRolldownChunkConfig(
       ? [
           WORKER_CORE_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
+          RENDER_CORE_SHARED_GROUP,
           RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,

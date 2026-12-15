@@ -43,6 +43,19 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
 @media (max-width: 720px) {
   .aw-panel.aw-p-compass { display: none; }
 }
+/* Keep the resting corner cards out of the centred tape (#6576). Allow for
+   the 12px corner inset and an 8px gutter; leave expanded controls alone. */
+@media (width > 720px) {
+  .aw-ui:not(.aw-phone) .aw-top-left:has(> .aw-p-compass:not([hidden]))
+    > :is(.aw-p-ring-picker:has(> .aw-body[hidden]), .aw-p-controls-hint) {
+    max-width: min(27.5em, calc(50dvw - ${COMPASS_VIEW_WIDTH_PX / 2}px - 20px));
+  }
+}
+@media (720px < width <= 940px) {
+  .aw-ui:not(.aw-phone):has(.aw-p-compass:not([hidden])) .aw-p-share .aw-share-compact-label {
+    display: none;
+  }
+}
 .aw-p-compass .aw-compass-window {
   position: relative;
   width: ${COMPASS_VIEW_WIDTH_PX}px;

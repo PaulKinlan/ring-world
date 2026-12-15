@@ -117,10 +117,12 @@ describe('shared-world entry browser checks (#5909)', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(0);
 
-    // Mount synthetic top compass & corner bars and assert 0px overlap at 1440x900 & 844x390 phone landscape.
+    // Mount real-geometry centered compass (x=302..542, y=12..65.6 at 844x390) and verify 0px overlap
+    // on wide desktop (1440x900), narrow fine-pointer desktop (844x390), GPU recovery state, and portrait phone (390x844).
     const compass = document.createElement('div');
+    compass.className = 'aw-panel aw-p-compass';
     compass.style.cssText =
-      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:260px;height:36px;';
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:240px;height:53.6px;z-index:30;';
     document.body.appendChild(compass);
     cleanups.push(() => compass.remove());
 
@@ -136,11 +138,74 @@ describe('shared-world entry browser checks (#5909)', () => {
       expect(pillRect, `pill must be visible at ${w}x${h}`).not.toBeNull();
       expect(compassRect).not.toBeNull();
       if (!pillRect || !compassRect) throw new Error('missing rect');
-      expect(rectsOverlap(pillRect, compassRect), `overlap with compass at ${w}x${h}`).toBe(false);
+      expect(
+        rectsOverlap(pillRect, compassRect, 0),
+        `overlap with compass at ${w}x${h} (pill top=${pillRect.top}, compass bottom=${compassRect.bottom})`,
+      ).toBe(false);
+      expect(pillRect.top).toBeGreaterThanOrEqual(compassRect.bottom);
       expect(pillRect.left).toBeGreaterThanOrEqual(0);
       expect(pillRect.right).toBeLessThanOrEqual(w);
       expect(pillRect.bottom).toBeLessThanOrEqual(h);
     }
+
+    // Narrow desktop 844x390 GPU device-loss recovery state: visible #boot-message banner must not
+    // obscure Explore with others, and both must stay clear of the compass and inside the viewport (#6601).
+    await page.viewport(844, 390);
+    const bootMsg = document.createElement('div');
+    bootMsg.id = 'boot-message';
+    bootMsg.dataset.kind = 'error';
+    bootMsg.textContent = 'The renderer stopped: device lost (destroyed)';
+    bootMsg.style.cssText =
+      'position:fixed;left:50%;top:68px;transform:translateX(-50%);z-index:28;box-sizing:border-box;max-width:min(36rem,calc(100vw - 2rem));padding:0.75rem 1rem;font:15px/1.45 system-ui,sans-serif;';
+    document.body.appendChild(bootMsg);
+    cleanups.push(() => bootMsg.remove());
+    await new Promise((r) => setTimeout(r, 20));
+    {
+      const pillEl = document.querySelector<HTMLButtonElement>('.aw-sw-entry__pill');
+      const pillRect = visibleRect(pillEl);
+      const compassRect = visibleRect(compass);
+      const msgRect = visibleRect(bootMsg);
+      expect(pillRect).not.toBeNull();
+      expect(compassRect).not.toBeNull();
+      expect(msgRect).not.toBeNull();
+      if (!pillRect || !compassRect || !msgRect) throw new Error('missing recovery rect');
+      expect(rectsOverlap(pillRect, compassRect, 0), 'recovery overlap with compass').toBe(false);
+      expect(rectsOverlap(pillRect, msgRect, 0), 'recovery overlap with #boot-message').toBe(false);
+      expect(pillRect.top).toBeGreaterThanOrEqual(msgRect.bottom);
+      expect(pillRect.bottom).toBeLessThanOrEqual(390);
+    }
+    bootMsg.remove();
+
+    // Phone landscape 844x390 with .aw-ui.aw-phone (compass hidden): entry compacts to top: 52px.
+    const phoneUi = document.createElement('div');
+    phoneUi.className = 'aw-ui aw-phone';
+    document.body.appendChild(phoneUi);
+    cleanups.push(() => phoneUi.remove());
+    await new Promise((r) => setTimeout(r, 20));
+    {
+      const pillEl = document.querySelector<HTMLButtonElement>('.aw-sw-entry__pill');
+      const pillRect = visibleRect(pillEl);
+      expect(pillRect).not.toBeNull();
+      expect(pillRect?.top).toBeCloseTo(52, 1);
+    }
+    phoneUi.remove();
+
+    // Phone portrait 390x844: pill stays cleanly inside viewport bounds.
+    await page.viewport(390, 844);
+    await new Promise((r) => setTimeout(r, 20));
+    {
+      const pillEl = document.querySelector<HTMLButtonElement>('.aw-sw-entry__pill');
+      const pillRect = visibleRect(pillEl);
+      expect(pillRect).not.toBeNull();
+      if (!pillRect) throw new Error('missing portrait rect');
+      expect(pillRect.left).toBeGreaterThanOrEqual(0);
+      expect(pillRect.right).toBeLessThanOrEqual(390);
+      expect(pillRect.bottom).toBeLessThanOrEqual(844);
+    }
+
+    // Restore 844x390 narrow desktop and verify opened disclosure card stays inside viewport height.
+    await page.viewport(844, 390);
+    await new Promise((r) => setTimeout(r, 20));
 
     // Keyboard/pointer open fetches /_/w/directory once and shows explorer count.
     const pill = document.querySelector<HTMLButtonElement>('.aw-sw-entry__pill');
@@ -154,6 +219,12 @@ describe('shared-world entry browser checks (#5909)', () => {
       expect(count?.hidden).toBe(false);
       expect(count?.textContent).toBe('4 explorers on this ring');
     });
+    {
+      const cardRect = visibleRect(document.querySelector('.aw-sw-entry__card'));
+      expect(cardRect).not.toBeNull();
+      if (!cardRect) throw new Error('missing cardRect');
+      expect(cardRect.bottom).toBeLessThanOrEqual(390);
+    }
 
     // Click Enter shared world -> verifies exact ring, sector, coords, look, and t preserved.
     const joinBtn = document.querySelector<HTMLButtonElement>('.aw-sw-entry__join');

@@ -499,12 +499,23 @@ describe('web shared-world entry (#5909)', () => {
     sharedCtrl.stop();
   });
 
-  it('includes Clean View CSS suppression and forced-colors hygiene', () => {
+  it('includes Clean View CSS suppression, narrow-desktop compass clearance, recovery clearance, and forced-colors hygiene (#6601)', () => {
     expect(SHARED_WORLD_ENTRY_CSS).toContain('html.aw-clean .aw-sw-entry');
     expect(SHARED_WORLD_ENTRY_CSS).toContain('body.aw-clean .aw-sw-entry');
     expect(SHARED_WORLD_ENTRY_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-sw-entry');
     expect(SHARED_WORLD_ENTRY_CSS).toContain('@media (forced-colors: active)');
     expect(SHARED_WORLD_ENTRY_CSS).not.toContain('!important');
+    // Desktop and narrow desktop (> 720px without .aw-phone) clear the 12..65.6px compass (top: 72px)
+    // and never unconditionally pull up to top: 52px under @media (max-height: 450px).
+    expect(SHARED_WORLD_ENTRY_CSS).toContain(
+      'top: calc(max(12px, env(safe-area-inset-top, 0px)) + 60px);',
+    );
+    expect(SHARED_WORLD_ENTRY_CSS).not.toMatch(
+      /@media \(max-height: 450px\) \{\s*\.aw-sw-entry\s*\{\s*top:\s*52px;/,
+    );
+    expect(SHARED_WORLD_ENTRY_CSS).toContain('@media (max-height: 450px) and (max-width: 720px)');
+    expect(SHARED_WORLD_ENTRY_CSS).toContain(':where(body:has(.aw-ui.aw-phone)) .aw-sw-entry');
+    expect(SHARED_WORLD_ENTRY_CSS).toContain('body:has(#boot-message:not([hidden])) .aw-sw-entry');
   });
 
   it('preserves Vite BASE_URL prefix across mode-switch URLs, coordinates, and shared pill state (#6210)', () => {
