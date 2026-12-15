@@ -257,7 +257,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
       expect(lazyIds, sc.label).toEqual(expectedIds);
     }
 
-    // Bare `/` selects only the ~25 active passes (leaving >115 dormant passes unloaded) and
+    // Bare `/` selects only the ~25 active passes (leaving >112 dormant passes unloaded) and
     // keeps superseded legacy M1 `sky` & `atmosphere` unloaded when `atmo-hifi` is active.
     const bareIds = enabledLazyPasses(lazy, BARE_ROOT_RENDER_FLAGS, openRing).map((e) => e.id);
     expect(bareIds).toContain('terrain');
@@ -268,7 +268,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     expect(bareIds).not.toContain('debug');
     expect(bareIds).not.toContain('shader-debug');
     expect(bareIds).not.toContain('sidekick');
-    expect(lazy.length - bareIds.length).toBeGreaterThan(115);
+    expect(lazy.length - bareIds.length).toBeGreaterThan(112);
   });
 
   it('loads ONLY enabled pass chunks and handles unlisted fallback entries cleanly', async () => {
