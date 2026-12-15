@@ -2,6 +2,7 @@
 // `buildAllBuildingMeshes`), backed by `building-kernel.wasm` (2,768 B <= 4,096 B, 0 imports).
 // Falls back transparently to scalar TS in `workerd` or environments disallowing sync WebAssembly.
 
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
 import type { BuildingPackScratch } from './batch.ts';
 import {
   BUILDING_INSTANCE_FLOATS,
@@ -109,6 +110,15 @@ let runtime: BuildingWasmRuntime | null = null;
 let wasmUnavailable = false;
 let disabledForTest = false;
 
+const idleCtrl = createWasmIdleController(() => {
+  runtime = null;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the 16-page building WASM instance while keeping the compiled Module cached. */
+export function disposeBuildingWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
   const out = new Uint8Array(new ArrayBuffer(bin.length));
@@ -124,7 +134,10 @@ export function getBuildingWasmBytes(): Uint8Array<ArrayBuffer> {
 
 function acquireRuntime(): BuildingWasmRuntime | null {
   if (disabledForTest || wasmUnavailable) return null;
-  if (runtime) return runtime;
+  if (runtime) {
+    idleCtrl.touch();
+    return runtime;
+  }
   if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
     wasmUnavailable = true;
     return null;
@@ -145,6 +158,7 @@ function acquireRuntime(): BuildingWasmRuntime | null {
       f32: new Float32Array(buf),
       f64: new Float64Array(buf),
     };
+    idleCtrl.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

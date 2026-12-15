@@ -1,6 +1,7 @@
 // Zero-import synchronous WASM kernel wrapper for `render/waterfalls` mist packers
 // (`packages/render/src/waterfalls/mist.ts`). Falls back cleanly to pure TS on runtimes
 // without synchronous `WebAssembly.Module` compilation (`workerd`).
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../wasm-idle.ts';
 import type { VisibleWaterfall } from './cull.ts';
 import { MIST_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 
@@ -65,11 +66,24 @@ interface MistWasmKernel {
   readonly outF32: Float32Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
+let cachedKernel: MistWasmKernel | null | undefined;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 4-page waterfalls-mist WASM instance while keeping the compiled Module cached. */
+export function disposeWaterfallsMistWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
 function initMistWasmKernel(): MistWasmKernel | null {
   try {
-    const wasmBytes = getWaterfallsMistWasmBytes();
-    const mod = new WebAssembly.Module(wasmBytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getWaterfallsMistWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as Partial<MistWasmExports>;
     if (!exports.mem || typeof exports.bakeMistBillboards !== 'function') {
       return null;
@@ -88,17 +102,18 @@ function initMistWasmKernel(): MistWasmKernel | null {
   }
 }
 
-let cachedKernel: MistWasmKernel | null | undefined;
-
 function getMistWasmKernel(): MistWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initMistWasmKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
 /** Clears the cached synchronous WASM instance so runtime fallback can be exercised in tests. */
 export function resetWaterfallsMistWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
 }
 
