@@ -13,9 +13,14 @@
 - Extended `PASS_FLAG_ALIASES` in `packages/render/src/frame/pass-filter.ts` to support `string | readonly string[]` so `cloud-glories` aliases `['cloud-glory', 'fog-bow']` and `halo-sundogs` aliases `['ice-halo', 'parhelic-circle', 'tangent-halo']` while preserving both canonical and per-alias `no-<flag>` / `-<flag>` opt-out semantics.
 - Updated `passes-lazy.ts`, `passes-lazy.test.ts` (`127 -> 124`), `passes.test.ts`, `cell-cache.test.ts` (`24 -> 23`), `apps/web/src/flag-hub/render-pass-flags.ts`, `apps/web/src/skeleton/scenery-defaults.ts` (`50 -> 47`), `apps/web/src/skeleton/wire.test.ts`, `apps/web/src/living-explore/` (`62 -> 61` spectacles, `80 -> 79` bundle flags), `tools/check/src/pr-quality-guards.ts`, and `README.md` (`flags:doc`).
 
-## Verification (Stage 1 — `0` Chromium)
-- Targeted Node suites:
-  - `@arcward/render` Node frame suite: `5/5` files, `29/29` tests PASS
-  - `@arcward/web` Node targeted suite (`catalog.test.ts`, `living-explore.test.ts`, `flags-doc.test.ts`, `wire.test.ts`): `4/4` files, `37/37` tests PASS
-  - `@arcward/tool-check`: full suite PASS
-- Stage 1 full off-GPU `pnpm check --strict --browser=none` run after commit (recorded on the PR).
+## Verification
+- **Stage 1 (`0` Chromium, `081909604`):**
+  - Targeted Node suites: `@arcward/render` frame `5/5` (`29/29`), `@arcward/web` Node `4/4` (`37/37`), `@arcward/tool-check` `31/31` (`232/232`).
+  - `pnpm check --strict --browser=none` passed on `081909604` in `58 s` (`24/24` repo checks, `10/10` Turbo tasks, `@arcward/web` `472/472` / `2,873/2,873`, post-build `bundle-budget: passed`).
+- **Stage 2 (merged onto `origin/main@5388743aa` at `245b20d7f`, default `maxWorkersCap: 1`, `0` cached, `0` reruns):**
+  - `pnpm check passed on 245b20d7f in 187 s`:
+    - `repo checks` (`24/24`): `4.7 s`
+    - `typecheck, lint, Node tests, and build (affected)` (`10/10`): `35.5 s` (`@arcward/render` `343/343` / `2,542/2,542`; `@arcward/web` `474/474` / `2,893/2,893`; `bundle-budget: passed`)
+    - `browser tests (full: @arcward/render)`: `190 passed | 1 skipped (191)` files / `585 passed | 1 skipped (586)` tests in `50.7 s`
+    - `browser tests (full: @arcward/collector, @arcward/web)`: `3/3` tasks in `95.7 s` (`@arcward/web` `chromium-isolated` `145/145` / `506/506`, `chromium` `22 passed | 1 skipped (23)` / `75 passed | 2 skipped (77)`)
+  - `@arcward/tool-bench test:browser` (`apple · metal-3`, `245b20d7f`): `17/17` passed in `21.21 s` (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.80%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.28%`).
