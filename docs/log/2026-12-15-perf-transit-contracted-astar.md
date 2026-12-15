@@ -74,7 +74,8 @@ In `getTransitLayout`, cross-ring vertical feeder connections exist **only** at 
 
 ### Stage 1 (Off-GPU, `0` Chromium)
 - `ARCWARD_NODE_ONLY=1 pnpm --filter @arcward/worldgen exec vitest run src/transit/transit.test.ts src/transit/golden.test.ts src/transit/option-b.test.ts src/transit/route-parity.test.ts`: **4/4 files, 24/24 tests passed** (`golden/1-dev/transit.json` exact bit-for-bit match).
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: pending run below.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: **`pnpm check passed on 715e003f6 in 115 s`** (`24/24` repo checks in `5.3 s`, `17/17` affected Turbo tasks incl. `@arcward/worldgen` `180/180` files / `1,014/1,014` tests, `bundle-budget: passed`).
 
-### Stage 2 (On-GPU, gated on `[chromium-slot]`)
-- Pending `@verifier` Part-1 PASS and `@coordinator` `[chromium-slot GRANTED]`.
+### Stage 2 (On-GPU, Chromium WebGPU)
+- Merged latest `origin/main@443424801` -> code commit `6c17d55c2`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict`: **`pnpm check passed on 6c17d55c2 in 87 s`** (`24/24` repo checks in `4.5 s`, `17/17` affected Turbo tasks, `bundle-budget: passed`, `@arcward/worldgen:test:browser` **`22/22` files / `33/33` tests in `3.9 s`** uncached, `0` reruns, including `src/transit/golden.browser.test.ts` `1/1` in `93 ms`).
