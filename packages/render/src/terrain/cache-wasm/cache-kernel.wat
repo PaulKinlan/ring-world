@@ -24,11 +24,6 @@
   (memory (export "mem") 5 5)
 
   (global $dilationStamp (mut i32) (i32.const 0))
-  (global $accR (mut f64) (f64.const 0))
-  (global $accG (mut f64) (f64.const 0))
-  (global $accB (mut f64) (f64.const 0))
-  (global $accA (mut f64) (f64.const 0))
-  (global $accCnt (mut i32) (i32.const 0))
 
   (func $max0 (param $v i32) (result i32)
     (select (i32.const 0) (local.get $v) (i32.le_s (local.get $v) (i32.const 0))))
@@ -41,8 +36,8 @@
     (if (i32.le_s (local.get $n) (i32.const 0)) (then (return)))
     (local.set $k (i32.const 0))
     (loop $mk
-      (i32.store8
-        (i32.add (i32.const 222480) (i32.load16_u (i32.add (i32.const 243624) (i32.shl (local.get $k) (i32.const 1)))))
+      (i32.store8 offset=222480
+        (i32.load16_u offset=243624 (i32.shl (local.get $k) (i32.const 1)))
         (i32.const 1))
       (local.set $k (i32.add (local.get $k) (i32.const 1)))
       (br_if $mk (i32.lt_s (local.get $k) (local.get $n)))))
@@ -50,97 +45,56 @@
   (func $wAddr (param $idx i32) (result i32)
     (i32.add (i32.const 87280) (i32.shl (local.get $idx) (i32.const 4))))
 
-  (func $clampAndHalf (param $v f64) (result i32)
-    (local $x i32)
-    (local $sign i32)
-    (local $mant i32)
-    (local $exp i32)
-    (local $rounded i32)
-    (if (f64.ne (local.get $v) (local.get $v))
-      (then (return (i32.const 0))))
-    (local.set $v
-      (f64.max (f64.const -65504.0) (f64.min (f64.const 65504.0) (local.get $v))))
-    (local.set $x (i32.reinterpret_f32 (f32.demote_f64 (local.get $v))))
+  (func $subHalf (param $x i32) (result i32)
+    (local $sign i32) (local $exp i32) (local $mant i32)
     (local.set $sign (i32.and (i32.shr_u (local.get $x) (i32.const 16)) (i32.const 0x8000)))
-    (local.set $mant (i32.and (local.get $x) (i32.const 0x007fffff)))
-    (local.set $exp (i32.sub (i32.and (i32.shr_u (local.get $x) (i32.const 23)) (i32.const 0xff)) (i32.const 112)))
-    (if (i32.le_s (local.get $exp) (i32.const 0))
+    (local.set $exp (i32.sub (i32.shr_u (i32.and (local.get $x) (i32.const 0x7fffffff)) (i32.const 23)) (i32.const 112)))
+    (if (i32.lt_s (local.get $exp) (i32.const -10))
+      (then (return (local.get $sign))))
+    (local.set $mant
+      (i32.shr_u
+        (i32.or (i32.and (local.get $x) (i32.const 0x007fffff)) (i32.const 0x00800000))
+        (i32.sub (i32.const 1) (local.get $exp))))
+    (i32.or (local.get $sign) (i32.shr_u (i32.add (local.get $mant) (i32.const 0x1000)) (i32.const 13))))
+
+  (func $f32x4ToF16 (param $v v128) (result v128)
+    (local $c v128) (local $absX v128) (local $sign v128)
+    (local $mant i32) (local $norm v128) (local $res v128)
+    (local $k i32) (local $xk i32) (local $ax i32)
+    (local.set $c
+      (f32x4.max (f32x4.splat (f32.const -65504.0))
+        (f32x4.min (f32x4.splat (f32.const 65504.0))
+          (v128.and (local.get $v) (f32x4.eq (local.get $v) (local.get $v))))))
+    (local.set $absX (v128.and (local.get $c) (i32x4.splat (i32.const 0x7fffffff))))
+    (local.set $sign (v128.and (i32x4.shr_u (local.get $c) (i32.const 16)) (i32x4.splat (i32.const 0x8000))))
+    (local.set $norm
+      (v128.or
+        (local.get $sign)
+        (i32x4.shr_u
+          (i32x4.add
+            (i32x4.add
+              (i32x4.sub (local.get $absX) (i32x4.splat (i32.const 0x38000000)))
+              (i32x4.splat (i32.const 0x0fff)))
+            (v128.and (i32x4.shr_u (local.get $absX) (i32.const 13)) (i32x4.splat (i32.const 1))))
+          (i32.const 13))))
+    (local.set $res (v128.bitselect (local.get $sign) (local.get $norm) (i32x4.eq (local.get $absX) (i32x4.splat (i32.const 0)))))
+    (if (v128.any_true
+          (i32x4.lt_u
+            (i32x4.sub (local.get $absX) (i32x4.splat (i32.const 1)))
+            (i32x4.splat (i32.const 0x387fffff))))
       (then
-        (if (i32.lt_s (local.get $exp) (i32.const -10))
-          (then (return (local.get $sign))))
-        (local.set $mant
-          (i32.shr_u
-            (i32.or (local.get $mant) (i32.const 0x00800000))
-            (i32.sub (i32.const 1) (local.get $exp))))
-        (return (i32.or (local.get $sign) (i32.shr_u (i32.add (local.get $mant) (i32.const 0x1000)) (i32.const 13))))))
-    (if (i32.ge_s (local.get $exp) (i32.const 31))
-      (then (return (i32.or (local.get $sign) (i32.const 0x7bff)))))
-    (local.set $rounded
-      (i32.add
-        (i32.add (local.get $mant) (i32.const 0x0fff))
-        (i32.and (i32.shr_u (local.get $mant) (i32.const 13)) (i32.const 1))))
-    (if (i32.ge_s (local.get $rounded) (i32.const 0x00800000))
-      (then
-        (local.set $exp (i32.add (local.get $exp) (i32.const 1)))
-        (if (i32.ge_s (local.get $exp) (i32.const 31))
-          (then (return (i32.or (local.get $sign) (i32.const 0x7bff)))))
-        (return (i32.or (local.get $sign) (i32.shl (local.get $exp) (i32.const 10))))))
-    (i32.or
-      (i32.or (local.get $sign) (i32.shl (local.get $exp) (i32.const 10)))
-      (i32.shr_u (local.get $rounded) (i32.const 13))))
-
-  (func $writeSlope (param $outPtr i32) (param $hPtr i32) (param $invTwoStep f64)
-    (i32.store
-      (local.get $outPtr)
-      (i32.or
-        (call $clampAndHalf
-          (f64.mul
-            (f64.sub
-              (f64.promote_f32 (f32.load offset=4 (local.get $hPtr)))
-              (f64.promote_f32 (f32.load (i32.sub (local.get $hPtr) (i32.const 4)))))
-            (local.get $invTwoStep)))
-        (i32.shl
-          (call $clampAndHalf
-            (f64.mul
-              (f64.sub
-                (f64.promote_f32 (f32.load offset=268 (local.get $hPtr)))
-                (f64.promote_f32 (f32.load (i32.sub (local.get $hPtr) (i32.const 268)))))
-              (local.get $invTwoStep)))
-          (i32.const 16)))))
-
-  (func $copyRgba (param $dst i32) (param $src i32)
-    (i64.store (local.get $dst) (i64.load (local.get $src)))
-    (i64.store offset=8 (local.get $dst) (i64.load offset=8 (local.get $src))))
-
-  (func $blend121 (param $dst i32) (param $pL i32) (param $pC i32) (param $pR i32)
-    (f32.store (local.get $dst)
-      (f32.demote_f64
-        (f64.add
-          (f64.add
-            (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load (local.get $pL))))
-            (f64.mul (f64.const 0.5) (f64.promote_f32 (f32.load (local.get $pC)))))
-          (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load (local.get $pR)))))))
-    (f32.store offset=4 (local.get $dst)
-      (f32.demote_f64
-        (f64.add
-          (f64.add
-            (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load offset=4 (local.get $pL))))
-            (f64.mul (f64.const 0.5) (f64.promote_f32 (f32.load offset=4 (local.get $pC)))))
-          (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load offset=4 (local.get $pR)))))))
-    (f32.store offset=8 (local.get $dst)
-      (f32.demote_f64
-        (f64.add
-          (f64.add
-            (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load offset=8 (local.get $pL))))
-            (f64.mul (f64.const 0.5) (f64.promote_f32 (f32.load offset=8 (local.get $pC)))))
-          (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load offset=8 (local.get $pR)))))))
-    (f32.store offset=12 (local.get $dst)
-      (f32.demote_f64
-        (f64.add
-          (f64.add
-            (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load offset=12 (local.get $pL))))
-            (f64.mul (f64.const 0.5) (f64.promote_f32 (f32.load offset=12 (local.get $pC)))))
-          (f64.mul (f64.const 0.25) (f64.promote_f32 (f32.load offset=12 (local.get $pR))))))))
+        (v128.store (i32.const 268992) (local.get $c))
+        (v128.store (i32.const 269008) (local.get $res))
+        (local.set $k (i32.const 0))
+        (loop $sub
+          (local.set $xk (i32.load offset=268992 (local.get $k)))
+          (local.set $ax (i32.and (local.get $xk) (i32.const 0x7fffffff)))
+          (if (i32.lt_u (i32.sub (local.get $ax) (i32.const 1)) (i32.const 0x387fffff))
+            (then (i32.store offset=269008 (local.get $k) (call $subHalf (local.get $xk)))))
+          (local.set $k (i32.add (local.get $k) (i32.const 4)))
+          (br_if $sub (i32.lt_u (local.get $k) (i32.const 16))))
+        (return (v128.load (i32.const 269008)))))
+    (local.get $res))
 
   (func $blendAxis
     (param $srcBase i32) (param $dstBase i32)
@@ -150,39 +104,63 @@
     (param $waterId i32) (param $hasWater i32)
     (local $iy i32) (local $ix i32) (local $row i32) (local $idx i32)
     (local $bOff i32) (local $sPtr i32) (local $dPtr i32) (local $pL i32) (local $pR i32)
+    (local $v025 v128) (local $v050 v128) (local $vL v128) (local $vC v128) (local $vR v128)
     (if (i32.gt_s (local.get $x0) (local.get $x1)) (then (return)))
+    (local.set $v025 (f32x4.splat (f32.const 0.25)))
+    (local.set $v050 (f32x4.splat (f32.const 0.5)))
     (local.set $iy (local.get $y0))
     (loop $yl
       (local.set $row (i32.mul (local.get $iy) (i32.const 65)))
+      (local.set $bOff (i32.shl (i32.add (local.get $row) (local.get $x0)) (i32.const 4)))
+      (local.set $sPtr (i32.add (local.get $srcBase) (local.get $bOff)))
+      (local.set $dPtr (i32.add (local.get $dstBase) (local.get $bOff)))
       (local.set $ix (local.get $x0))
-      (loop $xl
-        (local.set $idx (i32.add (local.get $row) (local.get $ix)))
-        (local.set $bOff (i32.shl (local.get $idx) (i32.const 4)))
-        (local.set $sPtr (i32.add (local.get $srcBase) (local.get $bOff)))
-        (local.set $dPtr (i32.add (local.get $dstBase) (local.get $bOff)))
-        (if (i32.eqz (local.get $hasWater))
-          (then
-            (call $blend121
-              (local.get $dPtr)
-              (i32.sub (local.get $sPtr) (local.get $ptrStep))
-              (local.get $sPtr)
-              (i32.add (local.get $sPtr) (local.get $ptrStep))))
-          (else
-            (if (i32.ne (i32.load8_u (i32.add (i32.const 17960) (local.get $idx))) (local.get $waterId))
-              (then
-                (local.set $pL
-                  (select
-                    (i32.sub (local.get $sPtr) (local.get $ptrStep))
-                    (local.get $sPtr)
-                    (i32.ne (i32.load8_u (i32.add (i32.const 17960) (i32.sub (local.get $idx) (local.get $matStep)))) (local.get $waterId))))
-                (local.set $pR
-                  (select
-                    (i32.add (local.get $sPtr) (local.get $ptrStep))
-                    (local.get $sPtr)
-                    (i32.ne (i32.load8_u (i32.add (i32.const 17960) (i32.add (local.get $idx) (local.get $matStep)))) (local.get $waterId))))
-                (call $blend121 (local.get $dPtr) (local.get $pL) (local.get $sPtr) (local.get $pR))))))
-        (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
-        (br_if $xl (i32.le_s (local.get $ix) (local.get $x1))))
+      (if (i32.and (i32.eqz (local.get $hasWater)) (i32.eq (local.get $ptrStep) (i32.const 16)))
+        (then
+          (local.set $vL (v128.load (i32.sub (local.get $sPtr) (i32.const 16))))
+          (local.set $vC (v128.load (local.get $sPtr)))
+          (loop $xlh
+            (local.set $vR (v128.load offset=16 (local.get $sPtr)))
+            (v128.store (local.get $dPtr)
+              (f32x4.add
+                (f32x4.mul (f32x4.add (local.get $vL) (local.get $vR)) (local.get $v025))
+                (f32x4.mul (local.get $vC) (local.get $v050))))
+            (local.set $vL (local.get $vC))
+            (local.set $vC (local.get $vR))
+            (local.set $sPtr (i32.add (local.get $sPtr) (i32.const 16)))
+            (local.set $dPtr (i32.add (local.get $dPtr) (i32.const 16)))
+            (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
+            (br_if $xlh (i32.le_s (local.get $ix) (local.get $x1)))))
+        (else
+          (loop $xl
+            (block $skip
+              (if (local.get $hasWater)
+                (then
+                  (local.set $idx (i32.add (local.get $row) (local.get $ix)))
+                  (br_if $skip (i32.eq (i32.load8_u offset=17960 (local.get $idx)) (local.get $waterId)))
+                  (local.set $pL
+                    (select
+                      (i32.sub (local.get $sPtr) (local.get $ptrStep))
+                      (local.get $sPtr)
+                      (i32.ne (i32.load8_u offset=17960 (i32.sub (local.get $idx) (local.get $matStep))) (local.get $waterId))))
+                  (local.set $pR
+                    (select
+                      (i32.add (local.get $sPtr) (local.get $ptrStep))
+                      (local.get $sPtr)
+                      (i32.ne (i32.load8_u offset=17960 (i32.add (local.get $idx) (local.get $matStep))) (local.get $waterId)))))
+                (else
+                  (local.set $pL (i32.sub (local.get $sPtr) (local.get $ptrStep)))
+                  (local.set $pR (i32.add (local.get $sPtr) (local.get $ptrStep)))))
+              (v128.store (local.get $dPtr)
+                (f32x4.add
+                  (f32x4.mul
+                    (f32x4.add (v128.load (local.get $pL)) (v128.load (local.get $pR)))
+                    (local.get $v025))
+                  (f32x4.mul (v128.load (local.get $sPtr)) (local.get $v050)))))
+            (local.set $sPtr (i32.add (local.get $sPtr) (i32.const 16)))
+            (local.set $dPtr (i32.add (local.get $dPtr) (i32.const 16)))
+            (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
+            (br_if $xl (i32.le_s (local.get $ix) (local.get $x1))))))
       (local.set $iy (i32.add (local.get $iy) (i32.const 1)))
       (br_if $yl (i32.le_s (local.get $iy) (local.get $y1)))))
 
@@ -204,13 +182,13 @@
       (local.set $row (i32.mul (local.get $iy) (i32.const 65)))
       (loop $sx
         (local.set $idx (i32.add (local.get $row) (local.get $ix)))
-        (local.set $id (i32.load8_u (i32.add (i32.const 17960) (local.get $idx))))
+        (local.set $id (i32.load8_u offset=17960 (local.get $idx)))
         (if (i32.or (i32.eqz (local.get $hasWater)) (i32.ne (local.get $id) (local.get $waterId)))
           (then
             (local.set $differs (i32.const 0))
             (if (i32.lt_s (local.get $ix) (i32.const 64))
               (then
-                (local.set $nid (i32.load8_u (i32.add (i32.const 17961) (local.get $idx))))
+                (local.set $nid (i32.load8_u offset=17961 (local.get $idx)))
                 (if (i32.and
                       (i32.ne (local.get $nid) (local.get $id))
                       (i32.or (i32.eqz (local.get $hasWater)) (i32.ne (local.get $nid) (local.get $waterId))))
@@ -220,7 +198,7 @@
                       (then (local.set $maxX (i32.add (local.get $ix) (i32.const 1)))))))))
             (if (i32.lt_s (local.get $iy) (i32.const 64))
               (then
-                (local.set $nid (i32.load8_u (i32.add (i32.const 18025) (local.get $idx))))
+                (local.set $nid (i32.load8_u offset=18025 (local.get $idx)))
                 (if (i32.and
                       (i32.ne (local.get $nid) (local.get $id))
                       (i32.or (i32.eqz (local.get $hasWater)) (i32.ne (local.get $nid) (local.get $waterId))))
@@ -258,9 +236,9 @@
       (loop $hy
         (local.set $row (i32.mul (local.get $iy) (i32.const 65)))
         (local.set $wPtr (i32.shl (i32.add (local.get $row) (i32.sub (local.get $hx0) (i32.const 1))) (i32.const 4)))
-        (call $copyRgba (i32.add (i32.const 154880) (local.get $wPtr)) (i32.add (i32.const 87280) (local.get $wPtr)))
+        (v128.store offset=154880 (local.get $wPtr) (v128.load offset=87280 (local.get $wPtr)))
         (local.set $wPtr (i32.shl (i32.add (local.get $row) (i32.add (local.get $hx1) (i32.const 1))) (i32.const 4)))
-        (call $copyRgba (i32.add (i32.const 154880) (local.get $wPtr)) (i32.add (i32.const 87280) (local.get $wPtr)))
+        (v128.store offset=154880 (local.get $wPtr) (v128.load offset=87280 (local.get $wPtr)))
         (local.set $iy (i32.add (local.get $iy) (i32.const 1)))
         (br_if $hy (i32.le_s (local.get $iy) (local.get $hy1))))
       (call $blendAxis
@@ -273,12 +251,12 @@
       (local.set $ix (local.get $x0))
       (loop $vedge
         (local.set $nid (i32.shl (local.get $ix) (i32.const 4)))
-        (call $copyRgba
-          (i32.add (i32.const 87280) (i32.add (local.get $topOff) (local.get $nid)))
-          (i32.add (i32.const 154880) (i32.add (local.get $topOff) (local.get $nid))))
-        (call $copyRgba
-          (i32.add (i32.const 87280) (i32.add (local.get $botOff) (local.get $nid)))
-          (i32.add (i32.const 154880) (i32.add (local.get $botOff) (local.get $nid))))
+        (v128.store offset=87280
+          (i32.add (local.get $topOff) (local.get $nid))
+          (v128.load offset=154880 (i32.add (local.get $topOff) (local.get $nid))))
+        (v128.store offset=87280
+          (i32.add (local.get $botOff) (local.get $nid))
+          (v128.load offset=154880 (i32.add (local.get $botOff) (local.get $nid))))
         (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
         (br_if $vedge (i32.le_s (local.get $ix) (local.get $x1))))
       (call $blendAxis
@@ -289,65 +267,53 @@
       (local.set $pass (i32.add (local.get $pass) (i32.const 1)))
       (br_if $passes (i32.lt_s (local.get $pass) (i32.const 4)))))
 
-  (func $accReset
-    (global.set $accR (f64.const 0))
-    (global.set $accG (f64.const 0))
-    (global.set $accB (f64.const 0))
-    (global.set $accA (f64.const 0))
-    (global.set $accCnt (i32.const 0)))
-
-  (func $accFromPtr (param $p i32)
-    (global.set $accR (f64.add (global.get $accR) (f64.promote_f32 (f32.load (local.get $p)))))
-    (global.set $accG (f64.add (global.get $accG) (f64.promote_f32 (f32.load offset=4 (local.get $p)))))
-    (global.set $accB (f64.add (global.get $accB) (f64.promote_f32 (f32.load offset=8 (local.get $p)))))
-    (global.set $accA (f64.add (global.get $accA) (f64.promote_f32 (f32.load offset=12 (local.get $p)))))
-    (global.set $accCnt (i32.add (global.get $accCnt) (i32.const 1))))
-
-  (func $accIfFilled (param $nIdx i32)
-    (if (i32.load8_u (i32.add (i32.const 222480) (local.get $nIdx)))
-      (then (call $accFromPtr (call $wAddr (local.get $nIdx))))))
-
-  (func $accStoreAvgWork (param $mIdx i32) (result i32)
-    (local $cnt i32)
-    (local $inv f64)
-    (local $wPtr i32)
-    (local.set $cnt (global.get $accCnt))
-    (if (i32.eqz (local.get $cnt)) (then (return (i32.const 0))))
-    (local.set $inv (f64.div (f64.const 1.0) (f64.convert_i32_s (local.get $cnt))))
-    (local.set $wPtr (call $wAddr (local.get $mIdx)))
-    (f32.store (local.get $wPtr) (f32.demote_f64 (f64.mul (global.get $accR) (local.get $inv))))
-    (f32.store offset=4 (local.get $wPtr) (f32.demote_f64 (f64.mul (global.get $accG) (local.get $inv))))
-    (f32.store offset=8 (local.get $wPtr) (f32.demote_f64 (f64.mul (global.get $accB) (local.get $inv))))
-    (f32.store offset=12 (local.get $wPtr) (f32.demote_f64 (f64.mul (global.get $accA) (local.get $inv))))
-    (i32.const 1))
+  (func $accPair (param $acc v128) (param $cnt i32) (param $mIdx i32) (param $step i32) (result v128 i32)
+    (local $nIdx i32)
+    (local.set $nIdx (i32.sub (local.get $mIdx) (local.get $step)))
+    (if (i32.load8_u offset=222480 (local.get $nIdx))
+      (then
+        (local.set $acc (f32x4.add (local.get $acc) (v128.load (call $wAddr (local.get $nIdx)))))
+        (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))))
+    (local.set $nIdx (i32.add (local.get $mIdx) (local.get $step)))
+    (if (i32.load8_u offset=222480 (local.get $nIdx))
+      (then
+        (local.set $acc (f32x4.add (local.get $acc) (v128.load (call $wAddr (local.get $nIdx)))))
+        (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))))
+    (local.get $acc)
+    (local.get $cnt))
 
   (func $tryFillCoastalTexel (param $mIdx i32) (param $ix i32) (param $iy i32) (result i32)
-    (local $isX i32) (local $isY i32)
+    (local $isX i32) (local $isY i32) (local $cnt i32) (local $acc v128)
     (local.set $isX (i32.or (i32.eqz (local.get $ix)) (i32.eq (local.get $ix) (i32.const 64))))
     (local.set $isY (i32.or (i32.eqz (local.get $iy)) (i32.eq (local.get $iy) (i32.const 64))))
     (if (i32.and (local.get $isX) (local.get $isY)) (then (return (i32.const 0))))
-    (call $accReset)
+    (local.set $acc (i32x4.splat (i32.const 0)))
+    (local.set $cnt (i32.const 0))
     (if (local.get $isX)
       (then
-        (call $accIfFilled (i32.sub (local.get $mIdx) (i32.const 65)))
-        (call $accIfFilled (i32.add (local.get $mIdx) (i32.const 65))))
+        (call $accPair (local.get $acc) (local.get $cnt) (local.get $mIdx) (i32.const 65))
+        (local.set $cnt) (local.set $acc))
       (else
         (if (local.get $isY)
           (then
-            (call $accIfFilled (i32.sub (local.get $mIdx) (i32.const 1)))
-            (call $accIfFilled (i32.add (local.get $mIdx) (i32.const 1))))
+            (call $accPair (local.get $acc) (local.get $cnt) (local.get $mIdx) (i32.const 1))
+            (local.set $cnt) (local.set $acc))
           (else
-            (call $accIfFilled (i32.sub (local.get $mIdx) (i32.const 1)))
-            (call $accIfFilled (i32.add (local.get $mIdx) (i32.const 1)))
-            (call $accIfFilled (i32.sub (local.get $mIdx) (i32.const 65)))
-            (call $accIfFilled (i32.add (local.get $mIdx) (i32.const 65)))
-            (if (i32.eqz (global.get $accCnt))
+            (call $accPair (local.get $acc) (local.get $cnt) (local.get $mIdx) (i32.const 1))
+            (local.set $cnt) (local.set $acc)
+            (call $accPair (local.get $acc) (local.get $cnt) (local.get $mIdx) (i32.const 65))
+            (local.set $cnt) (local.set $acc)
+            (if (i32.eqz (local.get $cnt))
               (then
-                (call $accIfFilled (i32.sub (local.get $mIdx) (i32.const 66)))
-                (call $accIfFilled (i32.sub (local.get $mIdx) (i32.const 64)))
-                (call $accIfFilled (i32.add (local.get $mIdx) (i32.const 64)))
-                (call $accIfFilled (i32.add (local.get $mIdx) (i32.const 66)))))))))
-    (call $accStoreAvgWork (local.get $mIdx)))
+                (call $accPair (local.get $acc) (local.get $cnt) (local.get $mIdx) (i32.const 64))
+                (local.set $cnt) (local.set $acc)
+                (call $accPair (local.get $acc) (local.get $cnt) (local.get $mIdx) (i32.const 66))
+                (local.set $cnt) (local.set $acc)))))))
+    (if (i32.eqz (local.get $cnt)) (then (return (i32.const 0))))
+    (v128.store
+      (call $wAddr (local.get $mIdx))
+      (f32x4.mul (local.get $acc) (f32x4.splat (f32.div (f32.const 1.0) (f32.convert_i32_s (local.get $cnt))))))
+    (i32.const 1))
 
   (func $collectNextFrontier (param $newCount i32) (param $outPtr i32) (result i32)
     (local $stamp i32) (local $fLen i32) (local $k i32) (local $idx i32)
@@ -364,7 +330,7 @@
     (local.set $fLen (i32.const 0))
     (local.set $k (i32.const 0))
     (loop $kl
-      (local.set $idx (i32.load16_u (i32.add (i32.const 243624) (i32.shl (local.get $k) (i32.const 1)))))
+      (local.set $idx (i32.load16_u offset=243624 (i32.shl (local.get $k) (i32.const 1))))
       (local.set $iy (i32.div_s (local.get $idx) (i32.const 65)))
       (local.set $ix (i32.sub (local.get $idx) (i32.mul (local.get $iy) (i32.const 65))))
       (local.set $y0 (call $max0 (i32.sub (local.get $iy) (i32.const 1))))
@@ -377,11 +343,11 @@
         (local.set $nx (local.get $x0))
         (loop $nxl
           (local.set $nIdx (i32.add (local.get $nRow) (local.get $nx)))
-          (if (i32.eqz (i32.load8_u (i32.add (i32.const 222480) (local.get $nIdx))))
+          (if (i32.eqz (i32.load8_u offset=222480 (local.get $nIdx)))
             (then
-              (if (i32.ne (i32.load (i32.add (i32.const 252080) (i32.shl (local.get $nIdx) (i32.const 2)))) (local.get $stamp))
+              (if (i32.ne (i32.load offset=252080 (i32.shl (local.get $nIdx) (i32.const 2))) (local.get $stamp))
                 (then
-                  (i32.store (i32.add (i32.const 252080) (i32.shl (local.get $nIdx) (i32.const 2))) (local.get $stamp))
+                  (i32.store offset=252080 (i32.shl (local.get $nIdx) (i32.const 2)) (local.get $stamp))
                   (i32.store16 (i32.add (local.get $outPtr) (i32.shl (local.get $fLen) (i32.const 1))) (local.get $nIdx))
                   (local.set $fLen (i32.add (local.get $fLen) (i32.const 1)))))))
           (local.set $nx (i32.add (local.get $nx) (i32.const 1)))
@@ -395,52 +361,47 @@
   (func $fillCorner (param $ix i32) (param $iy i32) (param $dx i32) (param $dy i32) (param $fbPtr i32)
     (local $mIdx i32)
     (local.set $mIdx (i32.add (i32.mul (local.get $iy) (i32.const 65)) (local.get $ix)))
-    (if (i32.load8_u (i32.add (i32.const 222480) (local.get $mIdx))) (then (return)))
+    (if (i32.load8_u offset=222480 (local.get $mIdx)) (then (return)))
     (if (i32.or
-          (i32.load8_u (i32.add (i32.const 222480) (i32.add (i32.mul (local.get $iy) (i32.const 65)) (i32.add (local.get $ix) (local.get $dx)))))
+          (i32.load8_u offset=222480 (i32.add (i32.mul (local.get $iy) (i32.const 65)) (i32.add (local.get $ix) (local.get $dx))))
           (i32.or
-            (i32.load8_u (i32.add (i32.const 222480) (i32.add (i32.mul (i32.add (local.get $iy) (local.get $dy)) (i32.const 65)) (local.get $ix))))
-            (i32.load8_u (i32.add (i32.const 222480) (i32.add (i32.mul (i32.add (local.get $iy) (local.get $dy)) (i32.const 65)) (i32.add (local.get $ix) (local.get $dx)))))))
+            (i32.load8_u offset=222480 (i32.add (i32.mul (i32.add (local.get $iy) (local.get $dy)) (i32.const 65)) (local.get $ix)))
+            (i32.load8_u offset=222480 (i32.add (i32.mul (i32.add (local.get $iy) (local.get $dy)) (i32.const 65)) (i32.add (local.get $ix) (local.get $dx))))))
       (then
-        (call $copyRgba (call $wAddr (local.get $mIdx)) (local.get $fbPtr))
-        (i32.store8 (i32.add (i32.const 222480) (local.get $mIdx)) (i32.const 1)))))
+        (v128.store (call $wAddr (local.get $mIdx)) (v128.load (local.get $fbPtr)))
+        (i32.store8 offset=222480 (local.get $mIdx) (i32.const 1)))))
 
   (func $fillEdge (param $ix i32) (param $iy i32) (param $waterId i32)
     (local $mIdx i32) (local $y0 i32) (local $y1 i32) (local $x0 i32) (local $x1 i32)
-    (local $ny i32) (local $nx i32) (local $row i32) (local $nId i32)
+    (local $ny i32) (local $nx i32) (local $row i32) (local $nId i32) (local $cnt i32) (local $acc v128)
     (local.set $mIdx (i32.add (i32.mul (local.get $iy) (i32.const 65)) (local.get $ix)))
-    (if (i32.load8_u (i32.add (i32.const 222480) (local.get $mIdx))) (then (return)))
+    (if (i32.load8_u offset=222480 (local.get $mIdx)) (then (return)))
     (local.set $y0 (call $max0 (i32.sub (local.get $iy) (i32.const 4))))
     (local.set $y1 (call $min64 (i32.add (local.get $iy) (i32.const 4))))
     (local.set $x0 (call $max0 (i32.sub (local.get $ix) (i32.const 4))))
     (local.set $x1 (call $min64 (i32.add (local.get $ix) (i32.const 4))))
-    (call $accReset)
+    (local.set $acc (i32x4.splat (i32.const 0)))
+    (local.set $cnt (i32.const 0))
     (local.set $ny (local.get $y0))
     (loop $nyf
       (local.set $row (i32.mul (local.get $ny) (i32.const 65)))
       (local.set $nx (local.get $x0))
       (loop $nxf
-        (local.set $nId (i32.load8_u (i32.add (i32.const 17960) (i32.add (local.get $row) (local.get $nx)))))
+        (local.set $nId (i32.load8_u offset=17960 (i32.add (local.get $row) (local.get $nx))))
         (if (i32.ne (local.get $nId) (local.get $waterId))
-          (then (call $accFromPtr (i32.add (i32.const 22192) (i32.shl (local.get $nId) (i32.const 4))))))
+          (then
+            (local.set $acc (f32x4.add (local.get $acc) (v128.load offset=22192 (i32.shl (local.get $nId) (i32.const 4)))))
+            (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))))
         (local.set $nx (i32.add (local.get $nx) (i32.const 1)))
         (br_if $nxf (i32.le_s (local.get $nx) (local.get $x1))))
       (local.set $ny (i32.add (local.get $ny) (i32.const 1)))
       (br_if $nyf (i32.le_s (local.get $ny) (local.get $y1))))
-    (if (call $accStoreAvgWork (local.get $mIdx))
-      (then (i32.store8 (i32.add (i32.const 222480) (local.get $mIdx)) (i32.const 1)))))
-
-  (func $fastSrgb (param $lin f64) (result i32)
-    (if (i32.or
-          (f64.ne (f64.sub (local.get $lin) (local.get $lin)) (f64.const 0.0))
-          (f64.le (local.get $lin) (f64.const 0.0)))
-      (then (return (i32.const 0))))
-    (if (f64.ge (local.get $lin) (f64.const 1.0))
-      (then (return (i32.const 255))))
-    (i32.load8_u
-      (i32.add
-        (i32.const 27312)
-        (i32.trunc_f64_s (f64.add (f64.mul (f64.sqrt (local.get $lin)) (f64.const 8192.0)) (f64.const 0.5))))))
+    (if (local.get $cnt)
+      (then
+        (v128.store
+          (call $wAddr (local.get $mIdx))
+          (f32x4.mul (local.get $acc) (f32x4.splat (f32.div (f32.const 1.0) (f32.convert_i32_s (local.get $cnt))))))
+        (i32.store8 offset=222480 (local.get $mIdx) (i32.const 1)))))
 
   ;; Returns bitmask:
   ;;   bit 0 (1): upload data.heights unchanged
@@ -460,30 +421,42 @@
     (local $useOrigH i32) (local $i i32) (local $id i32)
     (local $iy i32) (local $ix i32) (local $hBase i32) (local $hPtr i32)
     (local $hSrc i32) (local $mRow i32) (local $mIdx i32) (local $outOff i32)
-    (local $h f64) (local $rawH f64) (local $sentinelF32 f32)
+    (local $rawH f64) (local $sentinelF32 f32)
     (local $uId i32) (local $fillVal i32)
     (local $newCount i32) (local $frontierPtr i32) (local $nextPtr i32) (local $tmp i32)
     (local $frontierLen i32) (local $pass i32) (local $k i32) (local $fbPtr i32)
-    (local $wPtr i32) (local $aVal f64) (local $aByte i32) (local $matOut i32)
+    (local $wPtr i32) (local $matOut i32)
+    (local $wBits i32) (local $dryBits i32) (local $mPtr i32) (local $m4 i32)
+    (local $waterPack32 i32) (local $skipWaterSlopes i32)
+    (local $wVec v128) (local $dryVec v128) (local $chunk v128)
+    (local $wlVec v128) (local $invVec v128) (local $zeroVec v128) (local $waterMask32 v128)
+    (local $s4 v128) (local $u4 v128) (local $packed4 v128) (local $keepMask v128)
+    (local $oneVec v128) (local $alphaMask v128) (local $scaleVec v128) (local $halfVec v128)
+    (local $rgba v128) (local $clamped v128) (local $idxVec v128)
 
     (local.set $hasWater (i32.const 0))
     (local.set $hasLand (i32.const 0))
     (local.set $firstDryId (i32.const -1))
     (local.set $hasMixedDry (i32.const 0))
-    (local.set $i (i32.const 0))
+    (local.set $wVec (i8x16.splat (local.get $waterId)))
+    (local.set $i (i32.const 17960))
     (loop $scan
-      (local.set $id (i32.load8_u (i32.add (i32.const 17960) (local.get $i))))
-      (if (i32.eq (local.get $id) (local.get $waterId))
-        (then (local.set $hasWater (i32.const 1)))
-        (else
+      (local.set $chunk (v128.load align=1 (local.get $i)))
+      (local.set $wBits (i8x16.bitmask (i8x16.eq (local.get $chunk) (local.get $wVec))))
+      (if (local.get $wBits)
+        (then (local.set $hasWater (i32.const 1))))
+      (local.set $dryBits (i32.xor (local.get $wBits) (i32.const 0xffff)))
+      (if (local.get $dryBits)
+        (then
           (local.set $hasLand (i32.const 1))
           (if (i32.lt_s (local.get $firstDryId) (i32.const 0))
-            (then (local.set $firstDryId (local.get $id)))
-            (else
-              (if (i32.ne (local.get $id) (local.get $firstDryId))
-                (then (local.set $hasMixedDry (i32.const 1))))))))
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br_if $scan (i32.lt_s (local.get $i) (i32.const 4225))))
+            (then
+              (local.set $firstDryId (i32.load8_u (i32.add (local.get $i) (i32.ctz (local.get $dryBits)))))
+              (local.set $dryVec (i8x16.splat (local.get $firstDryId)))))
+          (if (i32.and (i8x16.bitmask (i8x16.ne (local.get $chunk) (local.get $dryVec))) (local.get $dryBits))
+            (then (local.set $hasMixedDry (i32.const 1))))))
+      (local.set $i (select (i32.const 22169) (i32.add (local.get $i) (i32.const 16)) (i32.eq (local.get $i) (i32.const 22168))))
+      (br_if $scan (i32.lt_u (local.get $i) (i32.const 22185))))
 
     (if (i32.and (i32.eqz (local.get $preserveSeabed)) (i32.and (local.get $hasWater) (i32.eqz (local.get $hasLand))))
       (then (return (i32.const 2))))
@@ -501,32 +474,64 @@
             (memory.copy (i32.const 35512) (i32.const 0) (i32.const 17956))
             (local.set $hSrc (i32.const 0)))
           (else
+            (local.set $wlVec (f32x4.splat (f32.demote_f64 (local.get $waterLevelM))))
             (local.set $i (i32.const 0))
             (loop $ch
-              (local.set $h (f64.promote_f32 (f32.load (i32.shl (local.get $i) (i32.const 2)))))
-              (f32.store
-                (i32.add (i32.const 35512) (i32.shl (local.get $i) (i32.const 2)))
-                (f32.demote_f64 (f64.max (local.get $h) (local.get $waterLevelM))))
-              (local.set $i (i32.add (local.get $i) (i32.const 1)))
-              (br_if $ch (i32.lt_s (local.get $i) (i32.const 4489))))
+              (v128.store offset=35512 align=4
+                (local.get $i)
+                (f32x4.max (v128.load (local.get $i)) (local.get $wlVec)))
+              (local.set $i (select (i32.const 17940) (i32.add (local.get $i) (i32.const 16)) (i32.eq (local.get $i) (i32.const 17936))))
+              (br_if $ch (i32.lt_u (local.get $i) (i32.const 17952))))
             (local.set $hSrc (i32.const 35512))))))
 
+    (local.set $invVec (f32x4.splat (f32.demote_f64 (local.get $invTwoStep))))
+    (local.set $zeroVec (i32x4.splat (i32.const 0)))
+    (local.set $waterMask32 (i32x4.splat (local.get $waterId)))
+    (local.set $waterPack32 (i32.mul (i32.and (local.get $waterId) (i32.const 255)) (i32.const 0x01010101)))
+    (local.set $skipWaterSlopes (i32.and (local.get $hasWater) (i32.eqz (local.get $preserveSeabed))))
     (local.set $iy (i32.const 0))
     (loop $msy
       (local.set $hBase (i32.add (local.get $hSrc) (i32.add (i32.shl (i32.mul (i32.add (local.get $iy) (i32.const 1)) (i32.const 67)) (i32.const 2)) (i32.const 4))))
       (local.set $mRow (i32.mul (local.get $iy) (i32.const 65)))
+      (local.set $mPtr (i32.add (i32.const 17960) (local.get $mRow)))
       (local.set $outOff (i32.add (i32.const 53472) (i32.shl (local.get $mRow) (i32.const 2))))
       (local.set $ix (i32.const 0))
       (loop $msx
         (if (i32.and
-              (i32.and (local.get $hasWater) (i32.eqz (local.get $preserveSeabed)))
-              (i32.eq (i32.load8_u (i32.add (i32.const 17960) (i32.add (local.get $mRow) (local.get $ix)))) (local.get $waterId)))
-          (then (i32.store (local.get $outOff) (i32.const 0)))
-          (else (call $writeSlope (local.get $outOff) (local.get $hBase) (local.get $invTwoStep))))
-        (local.set $hBase (i32.add (local.get $hBase) (i32.const 4)))
-        (local.set $outOff (i32.add (local.get $outOff) (i32.const 4)))
-        (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
-        (br_if $msx (i32.lt_s (local.get $ix) (i32.const 65))))
+              (local.get $skipWaterSlopes)
+              (i32.eq (local.tee $m4 (i32.load align=1 (local.get $mPtr))) (local.get $waterPack32)))
+          (then (v128.store align=4 (local.get $outOff) (local.get $zeroVec)))
+          (else
+            (local.set $s4
+              (call $f32x4ToF16
+                (f32x4.mul
+                  (f32x4.sub
+                    (v128.load offset=4 align=4 (local.get $hBase))
+                    (v128.load align=4 (i32.sub (local.get $hBase) (i32.const 4))))
+                  (local.get $invVec))))
+            (local.set $u4
+              (call $f32x4ToF16
+                (f32x4.mul
+                  (f32x4.sub
+                    (v128.load offset=268 align=4 (local.get $hBase))
+                    (v128.load align=4 (i32.sub (local.get $hBase) (i32.const 268))))
+                  (local.get $invVec))))
+            (local.set $packed4 (v128.or (local.get $s4) (i32x4.shl (local.get $u4) (i32.const 16))))
+            (if (local.get $skipWaterSlopes)
+              (then
+                (local.set $packed4
+                  (v128.and
+                    (local.get $packed4)
+                    (i32x4.ne
+                      (i32x4.extend_low_i16x8_u (i16x8.extend_low_i8x16_u (i32x4.splat (local.get $m4))))
+                      (local.get $waterMask32))))))
+            (v128.store align=4 (local.get $outOff) (local.get $packed4))))
+        (local.set $id (select (i32.const 1) (i32.const 4) (i32.eq (local.get $ix) (i32.const 60))))
+        (local.set $hBase (i32.add (local.get $hBase) (i32.shl (local.get $id) (i32.const 2))))
+        (local.set $mPtr (i32.add (local.get $mPtr) (local.get $id)))
+        (local.set $outOff (i32.add (local.get $outOff) (i32.shl (local.get $id) (i32.const 2))))
+        (local.set $ix (i32.add (local.get $ix) (local.get $id)))
+        (br_if $msx (i32.lt_s (local.get $ix) (i32.const 64))))
       (local.set $iy (i32.add (local.get $iy) (i32.const 1)))
       (br_if $msy (i32.lt_s (local.get $iy) (i32.const 65))))
 
@@ -538,17 +543,16 @@
           (local.set $mRow (i32.mul (local.get $iy) (i32.const 65)))
           (local.set $ix (i32.const 0))
           (loop $mhx
-            (if (i32.eq (i32.load8_u (i32.add (i32.const 17960) (i32.add (local.get $mRow) (local.get $ix)))) (local.get $waterId))
+            (if (i32.eq (i32.load8_u offset=17960 (i32.add (local.get $mRow) (local.get $ix))) (local.get $waterId))
               (then
                 (local.set $hPtr (i32.shl (i32.add (i32.add (local.get $hBase) (local.get $ix)) (i32.const 1)) (i32.const 2)))
                 (local.set $rawH (f64.promote_f32 (f32.load (local.get $hPtr))))
                 (if (local.get $preserveSeabed)
                   (then
                     (if (i32.and (f64.le (local.get $rawH) (local.get $waterLevelM)) (f64.gt (local.get $rawH) (local.get $sentinelM)))
-                      (then (f32.store (i32.add (i32.const 35512) (local.get $hPtr)) (local.get $sentinelF32)))))
+                      (then (f32.store offset=35512 (local.get $hPtr) (local.get $sentinelF32)))))
                   (else
-                    (f32.store
-                      (i32.add (i32.const 35512) (local.get $hPtr))
+                    (f32.store offset=35512 (local.get $hPtr)
                       (f32.demote_f64
                         (select
                           (f64.min (local.get $rawH) (local.get $sentinelM))
@@ -577,15 +581,13 @@
 
     (local.set $i (i32.const 0))
     (loop $seed
-      (local.set $id (i32.load8_u (i32.add (i32.const 17960) (local.get $i))))
+      (local.set $id (i32.load8_u offset=17960 (local.get $i)))
       (if (i32.ne (local.get $id) (local.get $waterId))
         (then
-          (call $copyRgba
-            (call $wAddr (local.get $i))
-            (i32.add (i32.const 22192) (i32.shl (local.get $id) (i32.const 4))))
-          (i32.store8 (i32.add (i32.const 222480) (local.get $i)) (i32.const 1)))
+          (v128.store (call $wAddr (local.get $i)) (v128.load offset=22192 (i32.shl (local.get $id) (i32.const 4))))
+          (i32.store8 offset=222480 (local.get $i) (i32.const 1)))
         (else
-          (i32.store8 (i32.add (i32.const 222480) (local.get $i)) (i32.const 0))))
+          (i32.store8 offset=222480 (local.get $i) (i32.const 0))))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $seed (i32.lt_s (local.get $i) (i32.const 4225))))
 
@@ -601,11 +603,11 @@
           (local.set $ix (i32.const 0))
           (loop $c0x
             (local.set $mIdx (i32.add (local.get $mRow) (local.get $ix)))
-            (if (i32.eqz (i32.load8_u (i32.add (i32.const 222480) (local.get $mIdx))))
+            (if (i32.eqz (i32.load8_u offset=222480 (local.get $mIdx)))
               (then
                 (if (call $tryFillCoastalTexel (local.get $mIdx) (local.get $ix) (local.get $iy))
                   (then
-                    (i32.store16 (i32.add (i32.const 243624) (i32.shl (local.get $newCount) (i32.const 1))) (local.get $mIdx))
+                    (i32.store16 offset=243624 (i32.shl (local.get $newCount) (i32.const 1)) (local.get $mIdx))
                     (local.set $newCount (i32.add (local.get $newCount) (i32.const 1)))))))
             (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
             (br_if $c0x (i32.lt_s (local.get $ix) (i32.const 65))))
@@ -627,13 +629,13 @@
             (local.set $k (i32.const 0))
             (loop $fl
               (local.set $mIdx (i32.load16_u (i32.add (local.get $frontierPtr) (i32.shl (local.get $k) (i32.const 1)))))
-              (if (i32.eqz (i32.load8_u (i32.add (i32.const 222480) (local.get $mIdx))))
+              (if (i32.eqz (i32.load8_u offset=222480 (local.get $mIdx)))
                 (then
                   (local.set $iy (i32.div_s (local.get $mIdx) (i32.const 65)))
                   (local.set $ix (i32.sub (local.get $mIdx) (i32.mul (local.get $iy) (i32.const 65))))
                   (if (call $tryFillCoastalTexel (local.get $mIdx) (local.get $ix) (local.get $iy))
                     (then
-                      (i32.store16 (i32.add (i32.const 243624) (i32.shl (local.get $newCount) (i32.const 1))) (local.get $mIdx))
+                      (i32.store16 offset=243624 (i32.shl (local.get $newCount) (i32.const 1)) (local.get $mIdx))
                       (local.set $newCount (i32.add (local.get $newCount) (i32.const 1)))))))
               (local.set $k (i32.add (local.get $k) (i32.const 1)))
               (br_if $fl (i32.lt_s (local.get $k) (local.get $frontierLen))))
@@ -664,34 +666,46 @@
               (local.set $ix (i32.add (local.get $ix) (i32.const 1)))
               (br_if $eh (i32.lt_s (local.get $ix) (i32.const 64))))))))
 
-    (local.set $fillVal (i32.load (i32.add (i32.const 26288) (i32.shl (i32.and (local.get $waterId) (i32.const 255)) (i32.const 2)))))
+    (local.set $fillVal (i32.load offset=26288 (i32.shl (i32.and (local.get $waterId) (i32.const 255)) (i32.const 2))))
+    (local.set $oneVec (f32x4.splat (f32.const 1.0)))
+    (local.set $alphaMask (i32x4.replace_lane 3 (local.get $zeroVec) (i32.const -1)))
+    (local.set $scaleVec (f32x4.splat (f32.const 8192.0)))
+    (local.set $halfVec (f32x4.splat (f32.const 0.5)))
     (local.set $i (i32.const 0))
+    (local.set $wPtr (i32.const 87280))
+    (local.set $matOut (i32.const 70376))
     (loop $pack
-      (local.set $matOut (i32.add (i32.const 70376) (i32.shl (local.get $i) (i32.const 2))))
-      (if (i32.load8_u (i32.add (i32.const 222480) (local.get $i)))
+      (if (i32.or (i32.eqz (local.get $hasWater)) (i32.load8_u offset=222480 (local.get $i)))
         (then
-          (local.set $wPtr (call $wAddr (local.get $i)))
-          (local.set $aVal (f64.promote_f32 (f32.load offset=12 (local.get $wPtr))))
-          (local.set $aByte
-            (if (result i32)
-              (i32.or
-                (f64.ne (local.get $aVal) (local.get $aVal))
-                (f64.le (local.get $aVal) (f64.const 0.0)))
-              (then (i32.const 0))
-              (else
-                (if (result i32) (f64.ge (local.get $aVal) (f64.const 1.0))
-                  (then (i32.const 255))
-                  (else (i32.trunc_f64_s (f64.add (f64.mul (local.get $aVal) (f64.const 255.0)) (f64.const 0.5))))))))
+          (local.set $rgba (v128.load (local.get $wPtr)))
+          (local.set $clamped
+            (f32x4.min (local.get $oneVec)
+              (v128.and (local.get $rgba)
+                (v128.and
+                  (v128.and (f32x4.eq (local.get $rgba) (local.get $rgba)) (f32x4.gt (local.get $rgba) (local.get $zeroVec)))
+                  (v128.or (local.get $alphaMask) (f32x4.eq (f32x4.sub (local.get $rgba) (local.get $rgba)) (local.get $zeroVec)))))))
+          (local.set $idxVec
+            (i32x4.trunc_sat_f32x4_s
+              (f32x4.add
+                (f32x4.mul (f32x4.sqrt (local.get $clamped)) (local.get $scaleVec))
+                (local.get $halfVec))))
           (i32.store (local.get $matOut)
             (i32.or
-              (call $fastSrgb (f64.promote_f32 (f32.load (local.get $wPtr))))
+              (i32.load8_u offset=27312 (i32x4.extract_lane 0 (local.get $idxVec)))
               (i32.or
-                (i32.shl (call $fastSrgb (f64.promote_f32 (f32.load offset=4 (local.get $wPtr)))) (i32.const 8))
+                (i32.shl (i32.load8_u offset=27312 (i32x4.extract_lane 1 (local.get $idxVec))) (i32.const 8))
                 (i32.or
-                  (i32.shl (call $fastSrgb (f64.promote_f32 (f32.load offset=8 (local.get $wPtr)))) (i32.const 16))
-                  (i32.shl (local.get $aByte) (i32.const 24)))))))
+                  (i32.shl (i32.load8_u offset=27312 (i32x4.extract_lane 2 (local.get $idxVec))) (i32.const 16))
+                  (i32.shl
+                    (i32.trunc_f64_s
+                      (f64.add
+                        (f64.mul (f64.promote_f32 (f32x4.extract_lane 3 (local.get $clamped))) (f64.const 255.0))
+                        (f64.const 0.5)))
+                    (i32.const 24)))))))
         (else
           (i32.store (local.get $matOut) (local.get $fillVal))))
+      (local.set $wPtr (i32.add (local.get $wPtr) (i32.const 16)))
+      (local.set $matOut (i32.add (local.get $matOut) (i32.const 4)))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $pack (i32.lt_s (local.get $i) (i32.const 4225))))
 
