@@ -69,6 +69,14 @@ export interface AttachFirstLightOptions {
   readonly getRingContext?: (spec: RingSpec) => RingContext | null;
 }
 
+function safeSend(app: App, msg: Parameters<NonNullable<App['sim']>['send']>[0]): void {
+  try {
+    app.sim?.send(msg);
+  } catch {
+    // Ignore if sim channel is closed.
+  }
+}
+
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
@@ -112,8 +120,9 @@ export const FIRST_LIGHT_CSS = [
   '.aw-fl-dismiss:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
   '@media (max-width: 640px) {',
   '  .aw-first-light { top: max(64px, calc(env(safe-area-inset-top, 0px) + 52px)); max-width: calc(100dvw - 24px); padding: 4px 8px 4px 12px; font-size: 12px; }',
+  '  body:has(.aw-mobile-hint:not([hidden])) .aw-first-light { top: max(76px, calc(env(safe-area-inset-top, 0px) + 76px)); }',
   '  body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: max(144px, calc(env(safe-area-inset-top, 0px) + 132px)); }',
-  '  .aw-fl-dismiss { min-width: 36px; min-height: 36px; }',
+  '  .aw-fl-dismiss { min-width: 44px; min-height: 44px; }',
   '}',
   '@media (prefers-reduced-motion: reduce) { .aw-first-light { transition: none; } }',
   '@media (forced-colors: active) {',
@@ -204,16 +213,26 @@ export function attachFirstLight(
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
   let emittedNextForCycle = false;
 
-  function clearHideTimer(): void {
-    if (hideTimer !== null) {
-      clearTimeout(hideTimer);
-      hideTimer = null;
+  const MOBILE_START_DISMISSED = 'arcward:mobile-start-dismissed';
+  const hasMobileStart = (): boolean =>
+    Boolean(doc?.querySelector?.('.aw-mobile-start:not([hidden])'));
+
+  function safeObs(name: string, data: Record<string, string | number | boolean>): void {
+    try {
+      obs.event(name, data);
+    } catch {
+      // Never block gameplay on telemetry failure.
     }
+  }
+
+  function clearHideTimer(): void {
+    if (hideTimer !== null) clearTimeout(hideTimer);
+    hideTimer = null;
   }
 
   function renderDom(): void {
     if (!rootEl || !textEl) return;
-    if (state.dismissed) {
+    if (state.dismissed || hasMobileStart()) {
       rootEl.hidden = true;
       return;
     }
@@ -256,14 +275,10 @@ export function attachFirstLight(
         activeRingKey = undefined;
       }
     }
-    try {
-      obs.event('onboarding.first_light.next', {
-        ringName,
-        discoveredName: state.discoveredName ?? '',
-      });
-    } catch {
-      // Never block gameplay on telemetry failure.
-    }
+    safeObs('onboarding.first_light.next', {
+      ringName,
+      discoveredName: state.discoveredName ?? '',
+    });
     if (win && typeof CustomEvent !== 'undefined') {
       try {
         win.dispatchEvent(
@@ -308,24 +323,13 @@ export function attachFirstLight(
     const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
     for (let i = 0; i < newlyCompleted.length; i++) {
       const stepName = newlyCompleted[i];
-      try {
-        obs.event('onboarding.first_light.step', {
-          step: stepName,
-          elapsedMs,
-        });
-      } catch {
-        // Never block gameplay on telemetry failure.
-      }
+      if (stepName) safeObs('onboarding.first_light.step', { step: stepName, elapsedMs });
     }
     if (state.step === 'complete') {
-      try {
-        obs.event('onboarding.first_light.complete', {
-          elapsedMs,
-          travelledM: Math.round(state.travelledM),
-        });
-      } catch {
-        // Never block gameplay on telemetry failure.
-      }
+      safeObs('onboarding.first_light.complete', {
+        elapsedMs,
+        travelledM: Math.round(state.travelledM),
+      });
       scheduleCompletionHide();
     }
     emitState();
@@ -377,31 +381,14 @@ export function attachFirstLight(
       app.sim &&
       !skipArrivalTime(app)
     ) {
-      try {
-        app.sim.send({
-          v: PROTOCOL_VERSION,
-          type: 'setTime',
-          timeS: spectacleChoice.timeS,
-        });
-      } catch {
-        // Ignore if sim channel is closed.
-      }
+      safeSend(app, { v: PROTOCOL_VERSION, type: 'setTime', timeS: spectacleChoice.timeS });
     }
 
     let framedYaw = initialYaw;
     if (willFrameArrival && app.sim) {
       framedYaw = target ? target.yawRad : initialYaw;
       const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
-      try {
-        app.sim.send({
-          v: PROTOCOL_VERSION,
-          type: 'teleport',
-          pos,
-          look: [framedYaw, framedPitch],
-        });
-      } catch {
-        // Ignore if sim channel is closed.
-      }
+      safeSend(app, { v: PROTOCOL_VERSION, type: 'teleport', pos, look: [framedYaw, framedPitch] });
     }
 
     state = createFirstLightState({
@@ -414,30 +401,20 @@ export function attachFirstLight(
       startedAtMs: nowMs(),
     });
 
-    try {
-      obs.event('onboarding.first_light.start', {
-        spectacle: state.spectacleLabel,
-        hasTarget: target !== null,
-        targetDistM: target ? Math.round(target.distanceM) : -1,
-      });
-    } catch {
-      // Never block gameplay on telemetry failure.
-    }
+    safeObs('onboarding.first_light.start', {
+      spectacle: state.spectacleLabel,
+      hasTarget: target !== null,
+      targetDistM: target ? Math.round(target.distanceM) : -1,
+    });
     emitState();
   }
 
   function dismiss(): void {
     if (stopped || state.dismissed) return;
     clearHideTimer();
+    clearMobileStartWatch();
     const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
-    try {
-      obs.event('onboarding.first_light.dismiss', {
-        step: state.step,
-        elapsedMs,
-      });
-    } catch {
-      // Ignore telemetry failures.
-    }
+    safeObs('onboarding.first_light.dismiss', { step: state.step, elapsedMs });
     state = dismissFirstLight(state);
     emitState();
   }
@@ -448,6 +425,7 @@ export function attachFirstLight(
     styleAcquired = acquireFirstLightStyle(doc);
     const pill = doc.createElement('aside');
     pill.className = 'aw-first-light';
+    pill.hidden = true;
     pill.setAttribute('role', 'status');
     pill.setAttribute('aria-label', 'First Light arrival guide');
 
@@ -521,24 +499,60 @@ export function attachFirstLight(
     });
   }
 
+  let startedSequence = false;
+  let startObserver: MutationObserver | null = null;
+  let watchingStartEvent = false;
+  function clearMobileStartWatch(): void {
+    startObserver?.disconnect();
+    startObserver = null;
+    if (!watchingStartEvent) return;
+    watchingStartEvent = false;
+    doc?.removeEventListener?.(MOBILE_START_DISMISSED, onMobileStartChange);
+  }
+  const onMobileStartChange = (): void => {
+    if (!hasMobileStart()) begin();
+  };
+  function begin(): void {
+    if (stopped || state.dismissed || startedSequence) return;
+    if (hasMobileStart()) {
+      if (rootEl) rootEl.hidden = true;
+      if (!watchingStartEvent && doc?.addEventListener) {
+        watchingStartEvent = true;
+        doc.addEventListener(MOBILE_START_DISMISSED, onMobileStartChange);
+      }
+      const canObserve =
+        typeof MutationObserver === 'function' &&
+        typeof Node === 'function' &&
+        doc?.body instanceof Node;
+      if (!startObserver && canObserve && doc?.body) {
+        startObserver = new MutationObserver(onMobileStartChange);
+        const obsOpts = {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['hidden'],
+        };
+        startObserver.observe(doc.body, obsOpts);
+      }
+      return;
+    }
+    clearMobileStartWatch();
+    startedSequence = true;
+    attachSimListeners();
+    configureForRing(app.spec, true);
+  }
+
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped || !next) return;
+    if (stopped || !next || !startedSequence) return;
     configureForRing(next.spec, false);
   });
 
-  if (app.sim || !app.started) {
-    attachSimListeners();
-    configureForRing(app.spec, true);
-  } else {
+  if (app.sim || !app.started) begin();
+  else
     void app.started.then(
-      (ok) => {
-        if (!ok || stopped) return;
-        attachSimListeners();
-        configureForRing(app.spec, true);
-      },
+      (ok) => ok && !stopped && begin(),
       () => {},
     );
-  }
 
   return {
     getState: () => state,
@@ -547,25 +561,13 @@ export function attachFirstLight(
       if (stopped) return;
       stopped = true;
       clearHideTimer();
-      try {
-        offView?.();
-      } catch {
-        // Isolate listener teardown.
-      }
-      try {
-        offSurvey?.();
-      } catch {
-        // Isolate listener teardown.
-      }
-      try {
-        offDiscovery?.();
-      } catch {
-        // Isolate listener teardown.
-      }
-      try {
-        offRing?.();
-      } catch {
-        // Isolate listener teardown.
+      clearMobileStartWatch();
+      for (const off of [offView, offSurvey, offDiscovery, offRing]) {
+        try {
+          off?.();
+        } catch {
+          // Isolate listener teardown.
+        }
       }
       rootEl?.remove();
       rootEl = null;
