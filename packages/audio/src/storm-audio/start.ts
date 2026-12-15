@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `WeatherAudioProcessor` (`arcward-weather-audio`).
 // Named `startStormFrontAudio` to stay 100% export-disjoint from legacy `weather/start.ts` (`startWeatherAudio`).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeStormThunderModel,
   emptyWeatherAudioParams,
@@ -79,7 +81,7 @@ export function startStormFrontAudio(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;

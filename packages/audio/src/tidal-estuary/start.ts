@@ -1,5 +1,7 @@
 // Main-thread AudioWorklet lifecycle host for `TidalEstuaryProcessor` (`arcward-tidal-estuary`).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeTidalEstuaryTargets,
   emptyTidalEstuarySample,
@@ -100,7 +102,7 @@ function loadModule(ctx: BaseAudioContext, url: string | URL): Promise<void> {
   const existing = byUrl.get(href);
   if (existing) return existing;
   const p = Promise.resolve()
-    .then(() => ctx.audioWorklet.addModule(href))
+    .then(() => addTrustedAudioWorkletModule(ctx, href))
     .catch((err: unknown) => {
       byUrl.delete(href);
       throw err;

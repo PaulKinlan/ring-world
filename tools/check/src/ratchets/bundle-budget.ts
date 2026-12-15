@@ -7,21 +7,22 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 /**
- * Explicit gzip ceilings, about 5-8% above the `79c236e36` build (#6529): bare `/` `70,904 B`,
- * `onboarding-boot` `46,698 B`, `boot-features` `134,671 B`, `worldgen-boot` `43,151 B`,
- * Frame-1 `default-passes` `284,856 B`.
+ * Explicit gzip ceilings above the `8b5361dd9` build (#6602): bare `/` `71,235 B`,
+ * `onboarding-boot` `46,660 B`, `boot-features` `90,907 B` (-32.5% in #6570),
+ * `worldgen-boot` `7,277 B` (-83.1% in #6546), Frame-1 `default-passes` `179,336 B`
+ * (-37.0% in #6536).
  */
 export const COLD_BOOT_BUDGET_BYTES = {
-  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 70,904 B` gz). */
+  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 71,235 B` gz). */
   initialHtmlAndPreloadGz: 75_000,
-  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (`84,129 B -> 46,698 B` gz). */
+  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (`84,129 B -> 46,660 B` gz). */
   onboardingBootGz: 50_000,
-  /** Gzip bytes for `assets/boot-features-*.js`, imported by `boot-shell` (`-36.2%` in #6448, `134,671 B` gz). */
-  bootFeaturesGz: 144_000,
-  /** Gzip bytes for `assets/worldgen-boot-*.js` worker entry (`-72.5%` in #6435, `43,151 B` gz). */
-  worldgenBootGz: 46_000,
-  /** Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`747,431 B gz9 -> 284,856 B` gz). */
-  frame1DefaultPassesGz: 300_000,
+  /** Gzip bytes for `assets/boot-features-*.js`, imported by `boot-shell` (`134,671 B -> 90,907 B` gz in #6570). */
+  bootFeaturesGz: 102_000,
+  /** Gzip bytes for `assets/worldgen-boot-*.js` worker entry (`43,151 B -> 7,277 B` gz in #6546). */
+  worldgenBootGz: 12_000,
+  /** Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`747,431 B gz9 -> 179,336 B` gz in #6536). */
+  frame1DefaultPassesGz: 198_000,
 } as const;
 
 export interface BundleBudgetOptions {

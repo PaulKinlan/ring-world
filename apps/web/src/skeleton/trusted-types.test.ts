@@ -86,6 +86,7 @@ describe('Arcward Trusted Types policy (#5918)', () => {
       '/assets/render.js#hash',
       '/sw.js?v=1',
       '/src/workers/render.ts',
+      '/@fs/packages/audio/src/worklet/wind.ts',
       '/admin/boot.js',
       '/_/reports',
       '/assets/bad\n.js',
@@ -111,6 +112,13 @@ describe('Arcward Trusted Types policy (#5918)', () => {
 
     const devWorker = toTrustedScriptUrl('/src/workers/render.ts?worker_file&type=module', devOpts);
     expect(String(devWorker)).toBe('/src/workers/render.ts?worker_file&type=module');
+    const devFsWorklet = toTrustedScriptUrl(
+      '/@fs/packages/audio/src/worklet/wind.ts?worker_file&type=module',
+      devOpts,
+    );
+    expect(String(devFsWorklet)).toBe(
+      '/@fs/packages/audio/src/worklet/wind.ts?worker_file&type=module',
+    );
 
     // No trustedTypes (Node / unsupported browsers): validates and returns raw string cleanly.
     const fallbackSw = toTrustedScriptUrl('/sw.js', { trustedTypes: null, isDev: false });
