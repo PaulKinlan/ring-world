@@ -25,8 +25,10 @@ import {
   claimRelayRepairMoment,
   claimShelterWarmthMoment,
   claimSystemSpaceGateMoment,
+  claimWorldExperienceMoment,
   createEarnedMomentTracker,
   evaluateEarnedMoment,
+  evaluateHarmonicStingParams,
 } from './moments.ts';
 import { wrapAudioAbsS } from './slab.ts';
 
@@ -41,6 +43,8 @@ const DIG_SALVAGE_YIELD_EVENT_NAME = 'arcward:dig-salvage-yield';
 const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
 const CAVES_HUD_EVENT_NAME = 'arcward:caves-hud';
 const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
+const WORLD_EXPERIENCE_EVENT_NAME = 'arcward:world-experience';
+const EXPERIENCE_HARMONIC_EVENT_NAME = 'arcward:experience-harmonic';
 
 const POLL_MS = 500;
 /** Calmed linear base gains for UI and earned-moment stings (`#5273`, `Refs #5231`). */
@@ -54,6 +58,15 @@ function clamp01(x: number): number {
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function readEventDetail(ev: Event, seen: WeakSet<Event>): Record<string, unknown> | null {
+  if (seen.has(ev)) return null;
+  seen.add(ev);
+  const detail = (ev as CustomEvent<unknown> | undefined)?.detail;
+  return detail && typeof detail === 'object' && !Array.isArray(detail)
+    ? (detail as Record<string, unknown>)
+    : null;
 }
 
 function safeObsError(err: unknown, where: string): void {
@@ -118,11 +131,22 @@ export function attachAudioStings(
   let cachedWorldCtx: RingContext | null = null;
   let tracker = createEarnedMomentTracker();
   const seenCrossEvents = new WeakSet<Event>();
+  let activeHarmonicStop: (() => void) | null = null;
+  const stopActiveHarmonic = () => {
+    const fn = activeHarmonicStop;
+    activeHarmonicStop = null;
+    try {
+      fn?.();
+    } catch {}
+  };
 
   const applyPlayerGains = () => {
-    if (disposed || !player) return;
+    if (disposed) return;
     const prefs = a11ySub.get();
-    const muteFactor = muteSub.get() ? 0 : 1;
+    const muted = muteSub.get();
+    if (muted || prefs.effectsGain <= 0) stopActiveHarmonic();
+    if (!player) return;
+    const muteFactor = muted ? 0 : 1;
     try {
       player.setUiGain(STING_UI_BASE_GAIN * prefs.uiGain * muteFactor);
       player.setMusicGain(STING_MUSIC_BASE_GAIN * prefs.effectsGain * muteFactor);
@@ -180,6 +204,7 @@ export function attachAudioStings(
     // Keep WCAG captions active regardless of gesture unlock or muted channel gain.
     const caption = audioMod.formatStingCaption(kind);
     if (caption) emitCaption(caption);
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       player?.play(kind);
     } catch {
@@ -188,6 +213,7 @@ export function attachAudioStings(
   };
 
   const releaseAudio = () => {
+    stopActiveHarmonic();
     const active = player;
     player = null;
     try {
@@ -220,6 +246,7 @@ export function attachAudioStings(
 
   const onRingChange = (next: AppRingUpdate) => {
     if (disposed || !next || typeof next !== 'object') return;
+    stopActiveHarmonic();
     tracker = createEarnedMomentTracker();
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
@@ -236,10 +263,8 @@ export function attachAudioStings(
   };
 
   const onBuildingEnclosure = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
     const rawEnc = ownProp(detail, 'enclosure');
     const rawWarmth = ownProp(detail, 'hearthWarmth');
     const enc = typeof rawEnc === 'number' ? rawEnc : 0;
@@ -257,17 +282,20 @@ export function attachAudioStings(
       detail && typeof detail === 'object' && !Array.isArray(detail)
         ? ownProp(detail, 'active')
         : undefined;
-    const active = typeof rawActive === 'boolean' ? rawActive : true;
-    if (claimBeaconDeployMoment(tracker, active, performance.now())) {
+    if (
+      claimBeaconDeployMoment(
+        tracker,
+        typeof rawActive === 'boolean' ? rawActive : true,
+        performance.now(),
+      )
+    ) {
       triggerMoment('waypoint-lock');
     }
   };
 
   const onTransitRelayRepaired = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
     const rawStationId = ownProp(detail, 'stationId');
     const rawStatus = ownProp(detail, 'status');
     const stationId = typeof rawStationId === 'string' ? rawStationId : undefined;
@@ -278,20 +306,16 @@ export function attachAudioStings(
   };
 
   const onCraftFlightEnvelope = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
     if (claimOrbitalHandoffMoment(tracker, ownProp(detail, 'orbitalHandoffReady') === true)) {
       triggerMoment('arch-reveal');
     }
   };
 
   const onDigSalvageYield = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
     const rawStratum = ownProp(detail, 'stratum');
     const rawAlloy = ownProp(detail, 'builderAlloy');
     const stratum = typeof rawStratum === 'string' ? rawStratum : undefined;
@@ -302,10 +326,8 @@ export function attachAudioStings(
   };
 
   const onCaveAcoustics = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
     const rawEnc = ownProp(detail, 'enclosure');
     const rawDepth = ownProp(detail, 'depthBelowM');
     const rawCaveKind = ownProp(detail, 'caveKind');
@@ -318,11 +340,8 @@ export function attachAudioStings(
   };
 
   const onCavesHud = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    if (ownProp(detail, 'active') === false) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail || ownProp(detail, 'active') === false) return;
     const rawEnc = ownProp(detail, 'enclosure');
     const rawDepth = ownProp(detail, 'depthBelowM');
     const enc = typeof rawEnc === 'number' ? rawEnc : 0;
@@ -333,10 +352,8 @@ export function attachAudioStings(
   };
 
   const onSystemSpaceRender = (ev: Event) => {
-    if (disposed || seenCrossEvents.has(ev)) return;
-    seenCrossEvents.add(ev);
-    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
     const active = ownProp(detail, 'active') === true;
     const rawPhase = ownProp(detail, 'plumeClimbPhase');
     const rawApproach = ownProp(detail, 'gateApproach01');
@@ -346,6 +363,45 @@ export function attachAudioStings(
     if (claimSystemSpaceGateMoment(tracker, active, phase, approach, handoff)) {
       triggerMoment('arch-reveal');
     }
+  };
+
+  const onWorldExperience = (ev: Event) => {
+    const detail = disposed ? null : readEventDetail(ev, seenCrossEvents);
+    if (!detail) return;
+    const rawSiteId = ownProp(detail, 'siteId');
+    const siteId = typeof rawSiteId === 'string' ? rawSiteId : undefined;
+    if (claimWorldExperienceMoment(tracker, siteId, performance.now())) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onExperienceHarmonic = (ev: Event) => {
+    const mod = disposed ? null : audioMod;
+    const detail = mod ? readEventDetail(ev, seenCrossEvents) : null;
+    if (!detail || !mod || !ctx || ctx.state !== 'running' || muteSub.get()) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const prefs = a11ySub.get();
+    if (!(prefs.effectsGain > 0)) return;
+    const params = evaluateHarmonicStingParams(tracker, detail, performance.now());
+    if (!params) return;
+    stopActiveHarmonic();
+    try {
+      activeHarmonicStop = mod.scheduleHarmonicBreath(
+        ctx,
+        params,
+        prefs.effectsGain,
+        prefs.monoAudio,
+        (fn) => {
+          if (activeHarmonicStop === fn) activeHarmonicStop = null;
+        },
+      );
+    } catch {
+      stopActiveHarmonic();
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.hidden) stopActiveHarmonic();
   };
 
   const crossDoc = typeof document !== 'undefined' ? document : null;
@@ -359,7 +415,10 @@ export function attachAudioStings(
     [CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics],
     [CAVES_HUD_EVENT_NAME, onCavesHud],
     [SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender],
+    [WORLD_EXPERIENCE_EVENT_NAME, onWorldExperience],
+    [EXPERIENCE_HARMONIC_EVENT_NAME, onExperienceHarmonic],
   ];
+  crossDoc?.addEventListener('visibilitychange', onVisibilityChange, { passive: true });
   const attachCrossListeners = (target: EventTarget | null) => {
     if (!target) return;
     for (const [name, fn] of crossEventPairs) {
@@ -520,6 +579,8 @@ export function attachAudioStings(
     onRingChange,
     dispose() {
       disposed = true;
+      stopActiveHarmonic();
+      crossDoc?.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;

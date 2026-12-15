@@ -7,6 +7,15 @@ import type { FieldGuideDiscoveryUpdate } from './live-discoveries.ts';
 
 /** Maximum sanitized character length for dynamic experience/specimen labels. */
 const MAX_EXPERIENCE_LABEL_CHARS = 80;
+const MAX_PERSISTED_STORAGE_BYTES = 16_384;
+const MAX_PERSISTED_ITEMS = 128;
+
+export const FIELD_GUIDE_EXPERIENCES_STORAGE_KEY = 'arcward.experiences.v1';
+export const FIELD_GUIDE_SPECIMENS_STORAGE_KEY = 'arcward.specimens.v1';
+
+interface ReadonlyStorageLike {
+  getItem(key: string): string | null;
+}
 
 interface ExperienceFieldGuideMeta {
   readonly kind: WorldExperienceKind;
@@ -226,6 +235,120 @@ export function parseRingSpecimenDiscovery(rawDetail: unknown): FieldGuideDiscov
       tier: 'M4',
       title: `${prefix} · ${name}`,
       summary,
+    },
+  };
+}
+
+function readBoundedJsonArray(
+  storage: ReadonlyStorageLike | null | undefined,
+  key: string,
+): unknown[] {
+  if (!storage || typeof storage.getItem !== 'function') return [];
+  try {
+    const raw = storage.getItem(key);
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_PERSISTED_STORAGE_BYTES) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Hydrates persisted Wave 40 World Experience discoveries (`arcward.experiences.v1`) for
+ * the active ring when Field Guide is lazily launched later in a session (`#6475`).
+ */
+export function hydratePersistedExperienceHighlight(
+  storage: ReadonlyStorageLike | null | undefined,
+  activeRingKey: string | null | undefined,
+): FieldGuideDiscoveryUpdate | null {
+  const items = readBoundedJsonArray(storage, FIELD_GUIDE_EXPERIENCES_STORAGE_KEY);
+  if (items.length === 0) return null;
+  const targetRing = typeof activeRingKey === 'string' ? activeRingKey.trim() : '';
+  const seen = new Set<string>();
+  let count = 0;
+  let bestRec: Record<string, unknown> | null = null;
+  let bestAtMs = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < items.length && i < MAX_PERSISTED_ITEMS; i++) {
+    const rec = asRecord(items[i]);
+    if (!rec) continue;
+    const rk = readOwnString(rec, 'ringKey', 96);
+    const siteId = readOwnString(rec, 'siteId', 80);
+    const kind = readOwnString(rec, 'kind', 40);
+    if (!rk || !siteId || !kind || !Object.hasOwn(WORLD_EXPERIENCE_GUIDE_META, kind)) continue;
+    if (targetRing && rk !== targetRing) continue;
+    const dedupe = `${rk}::${siteId}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    count++;
+    const discoveredAtMs = readOwnFinite(rec, 'discoveredAtMs') ?? 0;
+    if (discoveredAtMs >= bestAtMs) {
+      bestAtMs = discoveredAtMs;
+      bestRec = rec;
+    }
+  }
+
+  if (!bestRec) return null;
+  const parsed = parseWorldExperienceDiscovery(bestRec);
+  if (parsed?.action !== 'set' || count <= 1) return parsed;
+  return {
+    action: 'set',
+    highlight: {
+      ...parsed.highlight,
+      summary: `${parsed.highlight.summary} (+${count - 1} more on this ring)`,
+    },
+  };
+}
+
+/**
+ * Hydrates persisted ring-unique fauna/flora/province specimen sightings (`arcward.specimens.v1`)
+ * for the active ring when Field Guide is lazily launched (`#6475`).
+ */
+export function hydratePersistedSpecimenHighlight(
+  storage: ReadonlyStorageLike | null | undefined,
+  activeRingKey: string | null | undefined,
+): FieldGuideDiscoveryUpdate | null {
+  const items = readBoundedJsonArray(storage, FIELD_GUIDE_SPECIMENS_STORAGE_KEY);
+  if (items.length === 0) return null;
+  const targetRing = typeof activeRingKey === 'string' ? activeRingKey.trim() : '';
+  const seen = new Set<string>();
+  let count = 0;
+  let bestRec: Record<string, unknown> | null = null;
+  let bestAtMs = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < items.length && i < MAX_PERSISTED_ITEMS; i++) {
+    const rec = asRecord(items[i]);
+    if (!rec) continue;
+    const rk = readOwnString(rec, 'ringKey', 96);
+    const cat = readOwnString(rec, 'category', 32);
+    const specimenId = readOwnString(rec, 'specimenId', 80);
+    if (!rk || !cat || !specimenId) continue;
+    if (cat !== 'fauna-morphology' && cat !== 'flora-lineage' && cat !== 'province-anomaly') {
+      continue;
+    }
+    if (targetRing && rk !== targetRing) continue;
+    const dedupe = `${rk}::${cat}::${specimenId}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    count++;
+    const discoveredAtMs = readOwnFinite(rec, 'discoveredAtMs') ?? 0;
+    if (discoveredAtMs >= bestAtMs) {
+      bestAtMs = discoveredAtMs;
+      bestRec = rec;
+    }
+  }
+
+  if (!bestRec) return null;
+  const parsed = parseRingSpecimenDiscovery(bestRec);
+  if (parsed?.action !== 'set' || count <= 1) return parsed;
+  return {
+    action: 'set',
+    highlight: {
+      ...parsed.highlight,
+      summary: `${parsed.highlight.summary} (+${count - 1} more cataloged)`,
     },
   };
 }
