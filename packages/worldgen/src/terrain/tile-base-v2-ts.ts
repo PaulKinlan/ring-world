@@ -1,24 +1,20 @@
-// Pure-TypeScript reference implementation for terrain v2 (Wave 45-A, #5876):
+// Pure-TypeScript reference implementation for terrain v2 (Wave 45-A, #5876; #6678):
 // 71x71 domain-warped C2 smooth-abs multifractal base + 2-pass 69x69->67x67 thermal talus
 // & curvature crest-rounding filter, kept 0-ULP bit-exact with `terrain-v2-kernel.wat`.
 import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
-import { dsin } from '@arcward/detmath';
 import {
   BUILDER_HEIGHT_SCALE_M,
   LOCAL_GAIN,
   type RingContext,
-  TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
+import { fillTileProvinceV2 } from './tile-base-v2-province.ts';
 import {
-  evalProvinceAtCached,
+  applyTerraceBatchV2,
   prepareTileAxesV2Ts,
-  provSi,
-  provW,
   runTalusPassTs,
 } from './tile-base-v2-talus-ts.ts';
 import {
-  evalGradOctavePair,
   evalV2OctaveEnvelope,
   SMOOTH_RIDGE_K,
   SMOOTH_RIDGE_K2,
@@ -45,10 +41,19 @@ import {
 
 const G = V2_GRID_SAMPLES; // 71
 const G2 = G * G; // 5041
-const TALUS_STRIDE = G; // 71 (tightly packed 284B/row)
-const TALUS_BUF_LEN = G2; // 5041
-const TWO_PI = 2 * Math.PI;
-const INV_TWO_PI = 1 / TWO_PI;
+const SR_K = SMOOTH_RIDGE_K;
+const SR_K2 = SMOOTH_RIDGE_K2;
+const OCT_NORM = LOCAL_OCTAVE_NORM;
+const GAIN_L = LOCAL_GAIN;
+const B_H_SCALE = BUILDER_HEIGHT_SCALE_M;
+const WARP_STR = V2_WARP_STRENGTH;
+const STENCIL_PAD = V2_STENCIL_PAD;
+const H_SAMPLES = TILE_HEIGHT_SAMPLES;
+const clampU = clampUnit;
+const fadeQ = fade;
+const hLane = hashLane32;
+const hY = hashY32;
+const evalEnv = evalV2OctaveEnvelope;
 
 // Ring & coordinate scratch (71-wide).
 let cachedCtxRef: WeakRef<RingContext> | null = null;
@@ -68,6 +73,7 @@ const rowYB = new Float64Array(G);
 const rowBands = new Float64Array(G);
 const rowRimScale = new Float64Array(G);
 const rowYL = new Float64Array(G);
+const rowYP = new Float64Array(G);
 
 const scrX = new Float64Array(G);
 const scrTx = new Float64Array(G);
@@ -85,12 +91,11 @@ const bufRidged = new Float64Array(G2);
 const bufAmp = new Float64Array(G2);
 const bufRidgeW = new Float64Array(G2);
 const bufEnv = new Float64Array(G2);
-const bufTerraced = new Uint8Array(G2);
 
-const talusA = new Float32Array(TALUS_BUF_LEN);
-const talusB = new Float32Array(TALUS_BUF_LEN);
-const outBaseH = new Float64Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
-const pairScratch: [number, number] = [0, 0];
+const talusA = new Float32Array(G2);
+const talusB = new Float32Array(G2);
+const outBaseH = new Float64Array(H_SAMPLES * H_SAMPLES);
+const { gx: GX, gy: GY } = getLatticeGradTables();
 
 function fillRowGradCache71(
   dst: Float64Array,
@@ -98,50 +103,53 @@ function fillRowGradCache71(
   hx1Arr: Int32Array,
   fyI: number,
   y1I: number,
-  gx: Float64Array,
-  gy: Float64Array,
 ): void {
   let prevHx0 = 0;
   let prevHx1 = 0;
   let hasPrev = false;
-  let g00 = 0;
-  let g01 = 0;
-  let g10 = 0;
-  let g11 = 0;
-  let g20 = 0;
-  let g21 = 0;
-  let g30 = 0;
-  let g31 = 0;
   for (let col = 0; col < G; col++) {
     const hx0 = hx0Arr[col] as number;
     const hx1 = hx1Arr[col] as number;
+    const off = col << 3;
     if (!hasPrev || hx0 !== prevHx0 || hx1 !== prevHx1) {
-      const i00 = hashY32(hx0, fyI) >>> 24;
-      const i10 = hashY32(hx1, fyI) >>> 24;
-      const i01 = hashY32(hx0, y1I) >>> 24;
-      const i11 = hashY32(hx1, y1I) >>> 24;
-      g00 = gx[i00] as number;
-      g01 = gy[i00] as number;
-      g10 = gx[i10] as number;
-      g11 = gy[i10] as number;
-      g20 = gx[i01] as number;
-      g21 = gy[i01] as number;
-      g30 = gx[i11] as number;
-      g31 = gy[i11] as number;
+      const i00 = hY(hx0, fyI) >>> 24;
+      const i10 = hY(hx1, fyI) >>> 24;
+      const i01 = hY(hx0, y1I) >>> 24;
+      const i11 = hY(hx1, y1I) >>> 24;
+      dst[off] = GX[i00] as number;
+      dst[off + 1] = GY[i00] as number;
+      dst[off + 2] = GX[i10] as number;
+      dst[off + 3] = GY[i10] as number;
+      dst[off + 4] = GX[i01] as number;
+      dst[off + 5] = GY[i01] as number;
+      dst[off + 6] = GX[i11] as number;
+      dst[off + 7] = GY[i11] as number;
       prevHx0 = hx0;
       prevHx1 = hx1;
       hasPrev = true;
+    } else {
+      for (let k = 0; k < 8; k++) dst[off + k] = dst[off - 8 + k] as number;
     }
-    const off = col << 3;
-    dst[off] = g00;
-    dst[off + 1] = g01;
-    dst[off + 2] = g10;
-    dst[off + 3] = g11;
-    dst[off + 4] = g20;
-    dst[off + 5] = g21;
-    dst[off + 6] = g30;
-    dst[off + 7] = g31;
   }
+}
+
+function bilerpCell8(
+  g: Float64Array,
+  off: number,
+  tx: number,
+  sx: number,
+  ty: number,
+  sy: number,
+  u: number,
+  v: number,
+): number {
+  const d00 = (g[off] as number) * tx + (g[off + 1] as number) * ty;
+  const d10 = (g[off + 2] as number) * sx + (g[off + 3] as number) * ty;
+  const d01 = (g[off + 4] as number) * tx + (g[off + 5] as number) * sy;
+  const d11 = (g[off + 6] as number) * sx + (g[off + 7] as number) * sy;
+  const a = d00 + u * (d10 - d00);
+  const b = d01 + u * (d11 - d01);
+  return a + v * (b - a);
 }
 
 function accumOctavesV2Ts(
@@ -151,17 +159,12 @@ function accumOctavesV2Ts(
   gain: number,
   startOct: number,
   endOct: number,
-  clearAcc: boolean,
   includeSmoothRidged: boolean,
   fbmAcc: Float64Array,
   h0Primary: Int32Array,
-  gx: Float64Array,
-  gy: Float64Array,
 ): void {
-  if (clearAcc) {
-    fbmAcc.fill(0);
-    if (includeSmoothRidged) bufRidged.fill(0);
-  }
+  fbmAcc.fill(0);
+  if (includeSmoothRidged) bufRidged.fill(0);
   if (startOct >= endOct) return;
   let amp = 1;
   let px = firstPeriodX;
@@ -187,12 +190,12 @@ function accumOctavesV2Ts(
       const fxI = fx | 0;
       const x1I = x1 | 0;
       scrTx[col] = tx;
-      scrU[col] = fade(tx);
-      scrHx0[col] = hashLane32(h0, fxI);
-      scrHx1[col] = hashLane32(h0, x1I);
+      scrU[col] = fadeQ(tx);
+      scrHx0[col] = hLane(h0, fxI);
+      scrHx1[col] = hLane(h0, x1I);
       if (includeSmoothRidged) {
-        scrHx0R[col] = hashLane32(h0R, fxI);
-        scrHx1R[col] = hashLane32(h0R, x1I);
+        scrHx0R[col] = hLane(h0R, fxI);
+        scrHx1R[col] = hLane(h0R, x1I);
       }
       scrX[col] = x * 2;
     }
@@ -206,12 +209,12 @@ function accumOctavesV2Ts(
       const sy = ty - 1;
       const fyI = fy | 0;
       const y1I = (fy + 1) | 0;
-      const v = fade(ty);
+      const v = fadeQ(ty);
       if (fyI !== prevFyI || y1I !== prevY1I) {
         prevFyI = fyI;
         prevY1I = y1I;
-        fillRowGradCache71(rowGradsF, scrHx0, scrHx1, fyI, y1I, gx, gy);
-        if (includeSmoothRidged) fillRowGradCache71(rowGradsR, scrHx0R, scrHx1R, fyI, y1I, gx, gy);
+        fillRowGradCache71(rowGradsF, scrHx0, scrHx1, fyI, y1I);
+        if (includeSmoothRidged) fillRowGradCache71(rowGradsR, scrHx0R, scrHx1R, fyI, y1I);
       }
 
       const rowOff = row * G;
@@ -220,25 +223,12 @@ function accumOctavesV2Ts(
         const tx = scrTx[col] as number;
         const sx = tx - 1;
         const u = scrU[col] as number;
-        const d00 = (rowGradsF[gOff] as number) * tx + (rowGradsF[gOff + 1] as number) * ty;
-        const d10 = (rowGradsF[gOff + 2] as number) * sx + (rowGradsF[gOff + 3] as number) * ty;
-        const d01 = (rowGradsF[gOff + 4] as number) * tx + (rowGradsF[gOff + 5] as number) * sy;
-        const d11 = (rowGradsF[gOff + 6] as number) * sx + (rowGradsF[gOff + 7] as number) * sy;
-        const a = d00 + u * (d10 - d00);
-        const b = d01 + u * (d11 - d01);
-        const n = a + v * (b - a);
         const idx = rowOff + col;
-        fbmAcc[idx] = (fbmAcc[idx] as number) + amp * n;
-
+        fbmAcc[idx] =
+          (fbmAcc[idx] as number) + amp * bilerpCell8(rowGradsF, gOff, tx, sx, ty, sy, u, v);
         if (includeSmoothRidged) {
-          const r00 = (rowGradsR[gOff] as number) * tx + (rowGradsR[gOff + 1] as number) * ty;
-          const r10 = (rowGradsR[gOff + 2] as number) * sx + (rowGradsR[gOff + 3] as number) * ty;
-          const r01 = (rowGradsR[gOff + 4] as number) * tx + (rowGradsR[gOff + 5] as number) * sy;
-          const r11 = (rowGradsR[gOff + 6] as number) * sx + (rowGradsR[gOff + 7] as number) * sy;
-          const ra = r00 + u * (r10 - r00);
-          const rb = r01 + u * (r11 - r01);
-          const rn = ra + v * (rb - ra);
-          const r = 1 - (Math.sqrt(rn * rn + SMOOTH_RIDGE_K2) - SMOOTH_RIDGE_K);
+          const rn = bilerpCell8(rowGradsR, gOff, tx, sx, ty, sy, u, v);
+          const r = 1 - (Math.sqrt(rn * rn + SR_K2) - SR_K);
           bufRidged[idx] = (bufRidged[idx] as number) + amp * (2 * r * r - 1);
         }
       }
@@ -247,6 +237,99 @@ function accumOctavesV2Ts(
     amp *= gain;
     px *= 2;
     scalePow *= 2;
+  }
+}
+
+const warpGradF = new Float64Array(8);
+const warpGradR = new Float64Array(8);
+
+function loadWarpCell8(
+  dst: Float64Array,
+  h0: number,
+  fxI: number,
+  x1I: number,
+  fyI: number,
+  y1I: number,
+): void {
+  const hx0 = hLane(h0, fxI);
+  const hx1 = hLane(h0, x1I);
+  const i00 = hY(hx0, fyI) >>> 24;
+  const i10 = hY(hx1, fyI) >>> 24;
+  const i01 = hY(hx0, y1I) >>> 24;
+  const i11 = hY(hx1, y1I) >>> 24;
+  dst[0] = GX[i00] as number;
+  dst[1] = GY[i00] as number;
+  dst[2] = GX[i10] as number;
+  dst[3] = GY[i10] as number;
+  dst[4] = GX[i01] as number;
+  dst[5] = GY[i01] as number;
+  dst[6] = GX[i11] as number;
+  dst[7] = GY[i11] as number;
+}
+
+function evalWarpedOctaveTs(
+  octIdx: 0 | 1,
+  h0F: number,
+  h0R: number,
+  period: number,
+  scale: number,
+  uniform: boolean,
+  uniformAmp: number,
+  uniformRidgeW: number,
+  anyRidge: boolean,
+): void {
+  let cFxF = -0x8000_0000;
+  let cFyF = -0x8000_0000;
+  let cFxR = -0x8000_0000;
+  let cFyR = -0x8000_0000;
+
+  for (let i = 0; i < G2; i++) {
+    let wx = (bufFbm[i] as number) * scale;
+    if (wx >= period) wx = 0;
+    const wy = (bufRidged[i] as number) * scale;
+    const fx = Math.floor(wx);
+    const fy = Math.floor(wy);
+    const tx = wx - fx;
+    const ty = wy - fy;
+    let x1 = fx + 1;
+    if (x1 === period) x1 = 0;
+    const fxI = fx | 0;
+    const x1I = x1 | 0;
+    const fyI = fy | 0;
+    const y1I = (fy + 1) | 0;
+    const sx = tx - 1;
+    const sy = ty - 1;
+    const u = fadeQ(tx);
+    const v = fadeQ(ty);
+
+    if (fxI !== cFxF || fyI !== cFyF) {
+      loadWarpCell8(warpGradF, h0F, fxI, x1I, fyI, y1I);
+      cFxF = fxI;
+      cFyF = fyI;
+    }
+    const nF = bilerpCell8(warpGradF, 0, tx, sx, ty, sy, u, v);
+
+    const ridgeW = uniform ? uniformRidgeW : (bufRidgeW[i] as number);
+    let mix = nF;
+    if (anyRidge && ridgeW !== 0) {
+      if (fxI !== cFxR || fyI !== cFyR) {
+        loadWarpCell8(warpGradR, h0R, fxI, x1I, fyI, y1I);
+        cFxR = fxI;
+        cFyR = fyI;
+      }
+      const rn = bilerpCell8(warpGradR, 0, tx, sx, ty, sy, u, v);
+      const r = 1 - (Math.sqrt(rn * rn + SR_K2) - SR_K);
+      mix = (1 - ridgeW) * nF + ridgeW * (2 * r * r - 1);
+    }
+
+    if (octIdx === 0) {
+      const amp = uniform ? uniformAmp : (bufAmp[i] as number);
+      bufEnv[i] = amp * evalEnv(mix);
+      gridMacroH[i] = (gridMacroH[i] as number) + amp * (mix / OCT_NORM);
+    } else {
+      gridMacroH[i] =
+        (gridMacroH[i] as number) + (bufEnv[i] as number) * ((GAIN_L * mix) / OCT_NORM);
+    }
   }
 }
 
@@ -313,15 +396,13 @@ export function fillTileBaseHeightsV2Ts(
       rowBands,
       rowRimScale,
       rowYL,
+      rowYP,
     )
   ) {
     return null;
   }
   const builderPeriodS = ctx.builderPeriodS;
   const localPeriodS = ctx.localPeriodS;
-  const invHalfW = ctx.invHalfWidthM;
-
-  const { gx, gy } = getLatticeGradTables();
 
   // 1. Builder macro + rim across 71x71 stencil.
   accumOctavesV2Ts(
@@ -331,12 +412,9 @@ export function fillTileBaseHeightsV2Ts(
     BUILDER_GAIN,
     0,
     BUILDER_OCTAVE_COUNT,
-    true,
     false,
     gridMacroH,
     octH0Builder,
-    gx,
-    gy,
   );
   const builderSeaOffset = ctx.builderSeaOffset;
   let idx = 0;
@@ -344,66 +422,31 @@ export function fillTileBaseHeightsV2Ts(
     const bands = rowBands[row] as number;
     const rimScale = rowRimScale[row] as number;
     for (let col = 0; col < G; col++) {
-      const builderRaw = clampUnit((gridMacroH[idx] as number) / 1.75) + bands;
-      let macroH = (builderRaw - builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
-      if (rimScale !== 0) {
-        macroH += rimScale * (2600 + 600 * clampUnit(builderRaw));
-      }
+      const builderRaw = clampU((gridMacroH[idx] as number) / 1.75) + bands;
+      let macroH = (builderRaw - builderSeaOffset) * B_H_SCALE;
+      if (rimScale !== 0) macroH += rimScale * (2600 + 600 * clampU(builderRaw));
       gridMacroH[idx] = macroH;
       idx++;
     }
   }
 
   if (octaveEnd > 0) {
-    // 2. Province blend across 71x71 stencil.
-    const provincePeriodS = ctx.provincePeriodS;
+    // 2. Exact province classification / compacted Voronoi blend across 71x71 stencil.
     const pSeedH0 = ((ctx.provinceSeed | 0) + 374761401) | 0;
-    const styleCount = cachedStyleCount;
-    let prevIx = -0x8000_0000;
-    let prevIy = -0x8000_0000;
-    let anyRidge = false;
-    let anyTerrace = false;
-    idx = 0;
-    for (let row = 0; row < G; row++) {
-      const yP = rowYL[row] as number;
-      // Note: province coordinate Y uses uNorm * provinceUCells; match runtime convention:
-      const uNorm = (baseTuVert + (row - 3)) * step * invHalfW;
-      const yProv = uNorm * 2 * (provincePeriodS > 0 ? 1 : 0);
-      void yP;
-      for (let col = 0; col < G; col++) {
-        const res = evalProvinceAtCached(
-          col,
-          yProv,
-          provincePeriodS,
-          pSeedH0,
-          styleCount,
-          prevIx,
-          prevIy,
-          colSNorm,
-          provCdfBuf,
-        );
-        prevIx = res.ix;
-        prevIy = res.iy;
-        const count = res.count;
-        const invSumW = res.invSumW;
-        let amp = 0;
-        let ridgeW = 0;
-        let cellTerrace = 0;
-        for (let i = 0; i < count; i++) {
-          const w = (provW[i] as number) * invSumW;
-          const stIdx = provSi[i] as number;
-          amp += w * (styleAmp[stIdx] as number);
-          ridgeW += w * (styleRidge[stIdx] as number);
-          if ((styleTerrace[stIdx] as number) > 0) cellTerrace = 1;
-        }
-        bufAmp[idx] = amp;
-        bufRidgeW[idx] = ridgeW;
-        bufTerraced[idx] = cellTerrace;
-        if (ridgeW > 0) anyRidge = true;
-        if (cellTerrace !== 0) anyTerrace = true;
-        idx++;
-      }
-    }
+    const prov = fillTileProvinceV2(
+      colSNorm,
+      rowYP,
+      ctx.provincePeriodS,
+      pSeedH0,
+      cachedStyleCount,
+      provCdfBuf,
+      styleAmp,
+      styleRidge,
+      styleTerrace,
+      bufAmp,
+      bufRidgeW,
+      G,
+    );
 
     // 3. Domain warp fields (1 separable octave per axis in bufFbm/bufRidged).
     const { hx: warpHx, hy: warpHy } = v2WarpStartH0(ctx);
@@ -413,29 +456,23 @@ export function fillTileBaseHeightsV2Ts(
       colXL,
       rowYL,
       localPeriodS,
-      LOCAL_GAIN,
+      GAIN_L,
       0,
       1,
-      true,
       false,
       bufFbm,
       octH0Fbm.subarray(14, 15),
-      gx,
-      gy,
     );
     accumOctavesV2Ts(
       colXL,
       rowYL,
       localPeriodS,
-      LOCAL_GAIN,
+      GAIN_L,
       0,
       1,
-      true,
       false,
       bufRidged,
       octH0Fbm.subarray(15, 16),
-      gx,
-      gy,
     );
 
     idx = 0;
@@ -443,86 +480,39 @@ export function fillTileBaseHeightsV2Ts(
       const yL = rowYL[row] as number;
       for (let col = 0; col < G; col++) {
         const xL = colXL[col] as number;
-        bufFbm[idx] = wrapPos(xL + V2_WARP_STRENGTH * (bufFbm[idx] as number), localPeriodS);
-        bufRidged[idx] = yL + V2_WARP_STRENGTH * (bufRidged[idx] as number);
+        bufFbm[idx] = wrapPos(xL + WARP_STR * (bufFbm[idx] as number), localPeriodS);
+        bufRidged[idx] = yL + WARP_STR * (bufRidged[idx] as number);
         idx++;
       }
     }
 
     // 4. Warped octave 0 (+ envelope + optional province terracing).
-    const h0F0 = octH0Fbm[0] as number;
-    const h0R0 = octH0Ridged[0] as number;
-    const yProvStart = baseTuVert - 3;
-    void yProvStart;
-    prevIx = -0x8000_0000;
-    prevIy = -0x8000_0000;
-    idx = 0;
-    for (let row = 0; row < G; row++) {
-      const uNorm = (baseTuVert + (row - 3)) * step * invHalfW;
-      const yProv = uNorm * 2;
-      for (let col = 0; col < G; col++) {
-        const wxL = bufFbm[idx] as number;
-        const wyL = bufRidged[idx] as number;
-        evalGradOctavePair(h0F0, h0R0, wxL, wyL, localPeriodS, gx, gy, pairScratch);
-        const nF0 = pairScratch[0];
-        const rn0 = pairScratch[1];
-        const r0 = 1 - (Math.sqrt(rn0 * rn0 + SMOOTH_RIDGE_K2) - SMOOTH_RIDGE_K);
-        const nSr0 = 2 * r0 * r0 - 1;
-        const ridgeW = bufRidgeW[idx] as number;
-        const amp = bufAmp[idx] as number;
-        const mix0 = (1 - ridgeW) * nF0 + ridgeW * nSr0;
-        bufEnv[idx] = evalV2OctaveEnvelope(mix0);
-        let h0 = (gridMacroH[idx] as number) + amp * (mix0 / LOCAL_OCTAVE_NORM);
-
-        if (anyTerrace && bufTerraced[idx] !== 0) {
-          const res = evalProvinceAtCached(
-            col,
-            yProv,
-            provincePeriodS,
-            pSeedH0,
-            styleCount,
-            prevIx,
-            prevIy,
-            colSNorm,
-            provCdfBuf,
-          );
-          prevIx = res.ix;
-          prevIy = res.iy;
-          let terraceDelta = 0;
-          for (let i = 0; i < res.count; i++) {
-            const stepM = styleTerrace[provSi[i] as number] as number;
-            if (stepM > 0) {
-              const w = (provW[i] as number) * res.invSumW;
-              terraceDelta +=
-                w * (-TERRACE_STRENGTH * (stepM * INV_TWO_PI) * dsin((TWO_PI * h0) / stepM));
-            }
-          }
-          h0 += terraceDelta;
-        }
-        gridMacroH[idx] = h0;
-        idx++;
-      }
-    }
+    evalWarpedOctaveTs(
+      0,
+      octH0Fbm[0] as number,
+      octH0Ridged[0] as number,
+      localPeriodS,
+      1,
+      prov.uniform,
+      prov.uniformAmp,
+      prov.uniformRidgeW,
+      prov.anyRidge,
+    );
+    if (prov.hasTerrace) applyTerraceBatchV2(prov, gridMacroH, null, G);
 
     // 5. Warped octave 1 weighted by octave-0 multifractal envelope.
     if (octaveEnd > 1) {
-      const h0F1 = octH0Fbm[1] as number;
-      const h0R1 = octH0Ridged[1] as number;
-      const p2 = localPeriodS * 2;
-      for (let i = 0; i < G2; i++) {
-        const wx2 = wrapPos((bufFbm[i] as number) * 2, p2);
-        const wy2 = (bufRidged[i] as number) * 2;
-        evalGradOctavePair(h0F1, h0R1, wx2, wy2, p2, gx, gy, pairScratch);
-        const nF1 = pairScratch[0];
-        const rn1 = pairScratch[1];
-        const r1 = 1 - (Math.sqrt(rn1 * rn1 + SMOOTH_RIDGE_K2) - SMOOTH_RIDGE_K);
-        const nSr1 = 2 * r1 * r1 - 1;
-        const ridgeW = bufRidgeW[i] as number;
-        const mix1 = (1 - ridgeW) * nF1 + ridgeW * nSr1;
-        gridMacroH[i] =
-          (gridMacroH[i] as number) +
-          (bufAmp[i] as number) * (bufEnv[i] as number) * ((LOCAL_GAIN * mix1) / LOCAL_OCTAVE_NORM);
-      }
+      evalWarpedOctaveTs(
+        1,
+        octH0Fbm[1] as number,
+        octH0Ridged[1] as number,
+        localPeriodS * 2,
+        2,
+        prov.uniform,
+        prov.uniformAmp,
+        prov.uniformRidgeW,
+        prov.anyRidge,
+      );
     }
 
     // 6. Separable fine octaves [2, octaveEnd) weighted by octave-0 envelope.
@@ -531,44 +521,40 @@ export function fillTileBaseHeightsV2Ts(
         colXL,
         rowYL,
         localPeriodS,
-        LOCAL_GAIN,
+        GAIN_L,
         2,
         octaveEnd,
-        true,
-        anyRidge,
+        prov.anyRidge,
         bufFbm,
         octH0Fbm,
-        gx,
-        gy,
       );
+      const anyR = prov.anyRidge;
+      const uni = prov.uniform;
+      const uRW = prov.uniformRidgeW;
       for (let i = 0; i < G2; i++) {
-        const amp = bufAmp[i] as number;
-        const ridgeW = bufRidgeW[i] as number;
-        const env = bufEnv[i] as number;
-        const fbmV = clampUnit((bufFbm[i] as number) / LOCAL_OCTAVE_NORM);
-        const srV = ridgeW > 0 ? clampUnit((bufRidged[i] as number) / LOCAL_OCTAVE_NORM) : 0;
-        gridMacroH[i] =
-          (gridMacroH[i] as number) + amp * env * ((1 - ridgeW) * fbmV + ridgeW * srV);
+        const fbmV = clampU((bufFbm[i] as number) / OCT_NORM);
+        const rw = uni ? uRW : (bufRidgeW[i] as number);
+        const mixed =
+          anyR && rw > 0
+            ? (1 - rw) * fbmV + rw * clampU((bufRidged[i] as number) / OCT_NORM)
+            : fbmV;
+        gridMacroH[i] = (gridMacroH[i] as number) + (bufEnv[i] as number) * mixed;
       }
     }
   }
 
   // 7. Transfer 71x71 to f32 buffer and run 2 thermal talus + crest rounding passes:
   //    71x71 -> 69x69 (pass 1) -> 67x67 (pass 2) for exact 0.0 mismatch across all borders.
-  for (let i = 0; i < G2; i++) {
-    talusA[i] = Math.fround(gridMacroH[i] as number);
-  }
+  for (let i = 0; i < G2; i++) talusA[i] = Math.fround(gridMacroH[i] as number);
   const threshold = V2_TALUS_SLOPE * step;
   runTalusPassTs(talusA, talusB, 1, G - 2, threshold);
-  runTalusPassTs(talusB, talusA, V2_STENCIL_PAD, G - 1 - V2_STENCIL_PAD, threshold);
+  runTalusPassTs(talusB, talusA, STENCIL_PAD, G - 1 - STENCIL_PAD, threshold);
 
   // 8. Extract final 67x67 output (f64 promoted identically to f32).
   let outIdx = 0;
-  for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
-    const srcOff = (row + V2_STENCIL_PAD) * TALUS_STRIDE + V2_STENCIL_PAD;
-    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-      outBaseH[outIdx++] = talusA[srcOff + col] as number;
-    }
+  for (let row = 0; row < H_SAMPLES; row++) {
+    const srcOff = (row + STENCIL_PAD) * G + STENCIL_PAD;
+    for (let col = 0; col < H_SAMPLES; col++) outBaseH[outIdx++] = talusA[srcOff + col] as number;
   }
   return outBaseH;
 }
