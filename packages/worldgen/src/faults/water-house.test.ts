@@ -11,6 +11,11 @@ import {
 import { dcos, dhypot, dsin } from '@arcward/detmath';
 import { cylinderPresets, ringSpecFromName, sectorOffsetAt } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import {
+  sampleWaterHouseWorkbench,
+  type WaterHouseProfileSample,
+  type WaterHouseWorkbenchSnapshot,
+} from '../../workbench/water-house.ts';
 import { isCavePosInOneillWindow } from '../caves/profiles.ts';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
@@ -23,12 +28,14 @@ import {
 } from './index.ts';
 import {
   buildPrimaryWaterHouseFixture,
-  buildWaterHouseSpec,
   computeFootprintBasis,
   evaluateWaterHouseApproach,
   evaluateWaterHouseFault,
-  type FootprintBasis,
   scanWaterHouseCandidates,
+} from './water-house.ts';
+import {
+  buildWaterHouseSpec,
+  type FootprintBasis,
   WATER_HOUSE_APPROACH_DIST_M,
   WATER_HOUSE_DAY_FRACTION_T,
   WATER_HOUSE_FIXED_SEED_SET,
@@ -46,7 +53,7 @@ import {
   type WaterHouseRingScan,
   type WaterHouseScanResult,
   type WaterHouseSeedInput,
-} from './water-house.ts';
+} from './water-house-types.ts';
 
 function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -431,5 +438,20 @@ describe('water-house-site fixture selection (#6497)', () => {
       expect(seamRes.approach.startPos.ts0).toBe(expectedStart.ts0);
       expect(seamRes.approach.startPos.s).toBeCloseTo(expectedStart.s, 9);
     }
+  });
+
+  it('samples the water-house workbench grid and annotated ridge-to-channel profile', () => {
+    const snap: WaterHouseWorkbenchSnapshot = sampleWaterHouseWorkbench(12, 1000);
+    expect(snap.fixture.faultId).toBe('ls-8');
+    expect(snap.heightsM.length).toBe(144);
+    expect(snap.slopes.length).toBe(144);
+    expect(snap.primaryProfile.length).toBe(10);
+    const first: WaterHouseProfileSample | undefined = snap.primaryProfile[0];
+    const last: WaterHouseProfileSample | undefined =
+      snap.primaryProfile[snap.primaryProfile.length - 1];
+    expect(first?.distanceM).toBe(900);
+    expect(first?.dry).toBe(true);
+    expect(last?.distanceM).toBe(0);
+    expect(last?.h).toBeCloseTo(snap.fixture.footprint.centerH, 4);
   });
 });

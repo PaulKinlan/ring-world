@@ -5,9 +5,10 @@
 Selected and pinned one reachable, dry, natural `'solo'` repair site (`sill-weir`, `class: 'small'`, `terrainVersion: 2`, fault `ls-8`) from `describeRingFaults(ctx)` for the M4 water-house fixture table, with 1 primary ridge-to-channel uphill approach, 2 verified alternate approaches, orthonormal footprint basis, deterministic rejection of unsuitable seeds/slopes/windows, reload and seam-wrap invariance, and an offline workbench.
 
 Owned paths touched:
+- `packages/worldgen/src/faults/water-house-types.ts`
 - `packages/worldgen/src/faults/water-house.ts`
 - `packages/worldgen/src/faults/water-house.test.ts`
-- `packages/worldgen/workbench/water-house.html`
+- `packages/worldgen/workbench/water-house.ts`
 - `docs/log/2026-12-15-water-house-site.md`
 
 No existing golden worlds, save keys, bare startup paths, or cross-package barrels (`packages/core`, `packages/worldgen/src/index.ts`, `packages/worldgen/src/faults/index.ts`) were modified.
@@ -59,10 +60,10 @@ Scanned `WATER_HOUSE_FIXED_SEED_SET` (8 seeds, `terrainVersion: 2`):
 
 ## Reproduction Commands & Stage Checks
 
-- Unit suite (`packages/worldgen/src/faults/water-house.test.ts`, 8 tests):
-  `pnpm --filter @arcward/worldgen exec vitest run --project node src/faults/water-house.test.ts` -> 8/8 passed.
+- Unit suite (`packages/worldgen/src/faults/water-house.test.ts`, 9 tests):
+  `pnpm --filter @arcward/worldgen exec vitest run --project node src/faults/water-house.test.ts` -> 9/9 passed.
 - Biome & TypeScript (`packages/worldgen`):
-  `pnpm --filter @arcward/worldgen exec biome check src/faults/water-house.ts src/faults/water-house.test.ts workbench/water-house.html && pnpm --filter @arcward/worldgen exec tsc --noEmit -p tsconfig.json` -> clean.
+  `pnpm --filter @arcward/worldgen exec biome check src/faults/water-house-types.ts src/faults/water-house.ts src/faults/water-house.test.ts workbench/water-house.ts && pnpm --filter @arcward/worldgen exec tsc --noEmit -p tsconfig.json` -> clean.
 - Stage 1 off-GPU check (recorded after this log write; see PR comments for exact SHA check result).
 
 ## Limitations & Pending Stage 2 Verification

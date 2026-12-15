@@ -3,19 +3,15 @@
 // Pure arithmetic + @arcward/detmath + @arcward/ringspec only (zero upper-layer imports).
 import {
   absS,
-  type Condition,
   deltaPosS,
   floorMod,
   fromAbsS,
-  type LightKind,
-  type RingClass,
   type RingFaultKind,
   type RingPos,
-  type RingSpec,
   type Water,
 } from '@arcward/core';
 import { datan2, dcos, dhypot, dsin, dsqrt } from '@arcward/detmath';
-import { ringSpecFromName, sectorOffsetAt } from '@arcward/ringspec';
+import { sectorOffsetAt } from '@arcward/ringspec';
 import { type NearbyCaveEntrance, queryNearbyCaveEntrances } from '../caves/entrances.ts';
 import { isCavePosInOneillWindow } from '../caves/profiles.ts';
 import { type RingContext, ringContext, SEA_LEVEL_M } from '../context/ring-context.ts';
@@ -25,206 +21,38 @@ import { isTransitRingPosInOneillOptionBWindow } from '../transit/option-b.ts';
 import { createWater } from '../water/water-at.ts';
 import { describeRingFaults } from './faults.ts';
 import { sampleSurfaceSlope, verifyFaultSiteReachable } from './reachability.ts';
-import type { RingFaultDetail, RingFaultScale } from './types.ts';
+import type { RingFaultDetail } from './types.ts';
+import {
+  buildWaterHouseSpec,
+  type FootprintBasis,
+  WATER_HOUSE_APPROACH_DIST_M,
+  WATER_HOUSE_DAY_FRACTION_T,
+  WATER_HOUSE_FIXED_SEED_SET,
+  WATER_HOUSE_MAX_PAD_SLOPE,
+  WATER_HOUSE_MAX_ROUTE_SLOPE,
+  WATER_HOUSE_MIN_CAVE_CLEARANCE_M,
+  WATER_HOUSE_MIN_WATER_CLEARANCE_M,
+  WATER_HOUSE_PRIMARY_REPLAY_PATH,
+  WATER_HOUSE_PRIMARY_SECTOR_NAME,
+  type WaterHouseApproach,
+  type WaterHouseBearingRejection,
+  type WaterHouseCandidateEvaluation,
+  type WaterHouseFixtureEntry,
+  type WaterHouseRejectReason,
+  type WaterHouseRingScan,
+  type WaterHouseScanResult,
+  type WaterHouseSeedInput,
+} from './water-house-types.ts';
 
 const PI = Math.PI;
 const DEG_TO_RAD = PI / 180;
 const RAD_TO_DEG = 180 / PI;
 const SLOPE_SAMPLE_M = 4;
-
-/** Maximum terrain slope allowed across the 24 m x 24 m water-house foundation pad. */
-export const WATER_HOUSE_MAX_PAD_SLOPE = 0.35;
-/** Maximum terrain slope allowed along any walkable approach route (well below sim's 1.0 cap). */
-export const WATER_HOUSE_MAX_ROUTE_SLOPE = 0.45;
-/** Minimum elevation above sea level (metres) for foundation and approach terrain. */
-export const WATER_HOUSE_MIN_WATER_CLEARANCE_M = 2.0;
-/** Minimum horizontal clearance (metres) outside any sinkhole/cave collar along pad or route. */
-export const WATER_HOUSE_MIN_CAVE_CLEARANCE_M = 36.0;
-/** Radial sample distances (metres) around site centre for foundation slope and water checks. */
-const WATER_HOUSE_PAD_RADII_M = [6, 12] as const;
-/** Default overlook approach distance (metres) from ridge start to repair site centre. */
-export const WATER_HOUSE_APPROACH_DIST_M = 900;
-/** Step interval (metres) along an approach path for slope, water, window, and cave checks. */
-const WATER_HOUSE_STEP_M = 10;
-/** Explorer eye height (metres) used for ridge-to-tower sightline raycasts. */
-const WATER_HOUSE_EYE_HEIGHT_M = 1.7;
-/** Target height (metres above pad) of the split tower crown for sightline verification. */
-const WATER_HOUSE_TOWER_CROWN_M = 12.0;
-/** Visual aim target height (metres above pad) for initial camera pitch at 900 m. */
-const WATER_HOUSE_TOWER_AIM_M = 8.0;
-/** Default ring time fraction (`?t=`) for crisp daylight/silhouette contrast on the primary site. */
-export const WATER_HOUSE_DAY_FRACTION_T = 0.35;
-
-/** Pronounceable sector name for `sill-weir` (`i=66, j=-1`) verified against `@arcward/address`. */
-export const WATER_HOUSE_PRIMARY_SECTOR_NAME = 'fon-bol';
-/** Playable `/r/` replay URL placing the player on the primary 900 m ridge looking at `ls-8`. */
-export const WATER_HOUSE_PRIMARY_REPLAY_PATH =
-  '/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2';
-
-export type WaterHouseRejectReason =
-  | 'pristine-ring'
-  | 'unsupported-kind'
-  | 'not-solo-scale'
-  | 'unreachable-site'
-  | 'window-excluded'
-  | 'submerged-or-wet'
-  | 'buried-or-elevated'
-  | 'foundation-slope-exceeded'
-  | 'no-clear-approach'
-  | 'steep-route-slope'
-  | 'cave-collision-hazard'
-  | 'sightline-occluded';
-
-/** Local right-handed surface frame `(tangentS, tangentU, normal)` and pad safety stats. */
-export interface FootprintBasis {
-  readonly normal: readonly [number, number, number];
-  readonly tangentS: readonly [number, number, number];
-  readonly tangentU: readonly [number, number, number];
-  readonly centerH: number;
-  readonly centerSlope: number;
-  readonly maxPadSlope: number;
-  readonly padReliefM: number;
-  readonly minGroundH: number;
-  readonly wetSampleCount: number;
-}
-
-/** One verified walkable approach from an overlook/ridge/basin start to the repair site. */
-export interface WaterHouseApproach {
-  readonly id: string;
-  readonly label: string;
-  readonly bearingDeg: number;
-  readonly startOffsetM: number;
-  readonly startPos: RingPos;
-  readonly startH: number;
-  readonly lookYawDeg: number;
-  readonly lookPitchDeg: number;
-  readonly minRouteH: number;
-  readonly maxRouteH: number;
-  readonly channelDipM: number;
-  readonly maxRouteSlope: number;
-  readonly minCaveClearanceM: number;
-  readonly losClearAtStart: boolean;
-  readonly losClearAtMid: boolean;
-  readonly losClearAtClose: boolean;
-}
-
-/** Rejected bearing diagnostic recorded during site approach scanning. */
-export interface WaterHouseBearingRejection {
-  readonly bearingDeg: number;
-  readonly reasons: readonly WaterHouseRejectReason[];
-  readonly maxRouteSlope: number;
-  readonly minCaveClearanceM: number;
-}
-
-/** Evaluation result for one generated fault candidate. */
-export interface WaterHouseCandidateEvaluation {
-  readonly ring: string;
-  readonly ringClass: RingClass;
-  readonly terrainVersion: 1 | 2;
-  readonly condition: Condition;
-  readonly lightKind: LightKind;
-  readonly faultDetail: RingFaultDetail;
-  readonly accepted: boolean;
-  readonly reasons: readonly WaterHouseRejectReason[];
-  readonly footprint: FootprintBasis | null;
-  readonly primaryApproach: WaterHouseApproach | null;
-  readonly alternateApproaches: readonly WaterHouseApproach[];
-  readonly rejectedBearings: readonly WaterHouseBearingRejection[];
-  readonly score: number;
-}
-
-/** Seed entry in the bounded offline candidate scan. */
-export interface WaterHouseSeedInput {
-  readonly label: string;
-  readonly ring: string;
-  readonly ringClass: RingClass;
-  readonly terrainVersion: 1 | 2;
-  readonly light?: LightKind;
-  readonly condition?: Condition;
-  readonly ends?: 'rim' | 'caps';
-  readonly bands?: number;
-  readonly generator?: 'oneill-banded-v1';
-}
-
-/** Ring-level evaluation result including rejected rings (`pristine`, `orbital`, etc.). */
-export interface WaterHouseRingScan {
-  readonly input: WaterHouseSeedInput;
-  readonly spec: RingSpec;
-  readonly acceptedCount: number;
-  readonly ringRejectReasons: readonly WaterHouseRejectReason[];
-  readonly evaluations: readonly WaterHouseCandidateEvaluation[];
-}
-
-/** Full offline scan summary across the bounded fixed seed set. */
-export interface WaterHouseScanResult {
-  readonly rings: readonly WaterHouseRingScan[];
-  readonly accepted: readonly WaterHouseCandidateEvaluation[];
-  readonly selected: WaterHouseCandidateEvaluation | null;
-}
-
-/** Complete published fixture entry for the primary water-house site. */
-export interface WaterHouseFixtureEntry {
-  readonly ring: string;
-  readonly ringClass: RingClass;
-  readonly terrainVersion: 1 | 2;
-  readonly condition: Condition;
-  readonly lightKind: LightKind;
-  readonly faultId: string;
-  readonly faultKind: RingFaultKind;
-  readonly scale: RingFaultScale;
-  readonly workNeeded: number;
-  readonly segmentIndex: number | null;
-  readonly sitePos: RingPos;
-  readonly sectorI: number;
-  readonly sectorJ: number;
-  readonly sectorName: string;
-  readonly sectorXKm: number;
-  readonly sectorYKm: number;
-  readonly footprint: FootprintBasis;
-  readonly primaryApproach: WaterHouseApproach;
-  readonly alternateApproaches: readonly [WaterHouseApproach, WaterHouseApproach];
-  readonly dayFractionT: number;
-  readonly replayPath: string;
-}
-
-/**
- * Bounded fixed seed set scanned offline to select the primary solo repair site while
- * explicitly exercising pristine, unsupported orbital, buried, steep, and dry-surface cases.
- */
-export const WATER_HOUSE_FIXED_SEED_SET: readonly WaterHouseSeedInput[] = Object.freeze([
-  {
-    label: 'pristine-control',
-    ring: 'amber-hollow',
-    ringClass: 'small',
-    terrainVersion: 2,
-    condition: 'pristine',
-  },
-  { label: 'orbital-unsupported', ring: 'amber-hollow', ringClass: 'small', terrainVersion: 2 },
-  {
-    label: 'basne-gen-artificial',
-    ring: 'basne-gen',
-    ringClass: 'small',
-    terrainVersion: 2,
-    light: 'artificial',
-  },
-  {
-    label: 'ash-weir-artificial',
-    ring: 'ash-weir',
-    ringClass: 'small',
-    terrainVersion: 2,
-    light: 'artificial',
-  },
-  {
-    label: 'clear-runnel-artificial',
-    ring: 'clear-runnel',
-    ringClass: 'small',
-    terrainVersion: 2,
-    light: 'artificial',
-  },
-  { label: 'ridge-flume-natural', ring: 'ridge-flume', ringClass: 'small', terrainVersion: 2 },
-  { label: 'sill-weir-natural', ring: 'sill-weir', ringClass: 'small', terrainVersion: 2 },
-  { label: 'copper-flume-natural', ring: 'copper-flume', ringClass: 'small', terrainVersion: 2 },
-]);
+const PAD_RADII_M = [6, 12] as const;
+const ROUTE_STEP_M = 10;
+const EYE_HEIGHT_M = 1.7;
+const TOWER_CROWN_M = 12.0;
+const TOWER_AIM_M = 8.0;
 
 function isExcludedWindowPos(ctx: RingContext, pos: RingPos): boolean {
   if (isCavePosInOneillWindow(ctx.spec, pos.ts0, pos.s)) return true;
@@ -242,27 +70,7 @@ function addReason(reasons: WaterHouseRejectReason[], reason: WaterHouseRejectRe
 }
 
 function bearingDistanceDeg(a: number, b: number): number {
-  const diff = Math.abs(floorMod(a - b + 180, 360) - 180);
-  return diff;
-}
-
-/**
- * Builds the `RingSpec` for a `WaterHouseSeedInput` without altering bare startup or golden presets.
- */
-export function buildWaterHouseSpec(input: WaterHouseSeedInput): RingSpec {
-  const overrides = {
-    ringClass: input.ringClass,
-    ...(input.light !== undefined ? { light: input.light } : {}),
-    ...(input.ends !== undefined ? { ends: input.ends } : {}),
-    ...(input.bands !== undefined ? { bands: input.bands } : {}),
-    ...(input.generator !== undefined ? { generator: input.generator } : {}),
-  };
-  const base = ringSpecFromName(input.ring, overrides).spec;
-  return {
-    ...base,
-    terrainVersion: input.terrainVersion,
-    ...(input.condition !== undefined ? { condition: input.condition } : {}),
-  };
+  return Math.abs(floorMod(a - b + 180, 360) - 180);
 }
 
 /**
@@ -288,11 +96,8 @@ export function computeFootprintBasis(
   const hUp = heightAt(ctx, pos.ts0, pos.s, uP);
   const hUm = heightAt(ctx, pos.ts0, pos.s, uM);
 
-  const dsSpan = 2 * SLOPE_SAMPLE_M;
-  const duSpan = Math.max(1e-3, uP - uM);
-  const tangentS = normalizeVec3(dsSpan, 0, hSp - hSm);
-  const rawTanU = normalizeVec3(0, duSpan, hUp - hUm);
-  // Cross product `tangentS x rawTanU` yields upward surface normal, then re-orthogonalize tangentU.
+  const tangentS = normalizeVec3(2 * SLOPE_SAMPLE_M, 0, hSp - hSm);
+  const rawTanU = normalizeVec3(0, Math.max(1e-3, uP - uM), hUp - hUm);
   const normal = normalizeVec3(
     tangentS[1] * rawTanU[2] - tangentS[2] * rawTanU[1],
     tangentS[2] * rawTanU[0] - tangentS[0] * rawTanU[2],
@@ -309,8 +114,8 @@ export function computeFootprintBasis(
   let maxGroundH = centerSurf.h;
   let wetSampleCount = water.waterAt(pos.ts0, pos.s, pos.u).kind === 'none' ? 0 : 1;
 
-  for (let rIdx = 0; rIdx < WATER_HOUSE_PAD_RADII_M.length; rIdx++) {
-    const r = WATER_HOUSE_PAD_RADII_M[rIdx] ?? 12;
+  for (let rIdx = 0; rIdx < PAD_RADII_M.length; rIdx++) {
+    const r = PAD_RADII_M[rIdx] ?? 12;
     for (let dir = 0; dir < 8; dir++) {
       const ang = (dir * PI) / 4;
       const sampleAbsS = floorMod(centerAbsS + dcos(ang) * r, circ);
@@ -321,8 +126,7 @@ export function computeFootprintBasis(
       }
       const qp = fromAbsS(sampleAbsS, circ, sampleU, 0);
       const qs = sampleSurfaceSlope(ctx, qp.ts0, qp.s, qp.u);
-      const qw = water.waterAt(qp.ts0, qp.s, qp.u);
-      if (qw.kind !== 'none') wetSampleCount += 1;
+      if (water.waterAt(qp.ts0, qp.s, qp.u).kind !== 'none') wetSampleCount += 1;
       if (qs.slope > maxPadSlope) maxPadSlope = qs.slope;
       if (qs.h < minGroundH) minGroundH = qs.h;
       if (qs.h > maxGroundH) maxGroundH = qs.h;
@@ -352,8 +156,7 @@ function minCaveCollarClearanceM(
     const c = caves[i];
     if (!c) continue;
     const ds = deltaPosS(pos, c.entrance.pos, circ);
-    const du = pos.u - c.entrance.pos.u;
-    const clear = dhypot(ds, du) - c.entrance.radiusM;
+    const clear = dhypot(ds, pos.u - c.entrance.pos.u) - c.entrance.radiusM;
     if (clear < minClear) minClear = clear;
   }
   return minClear;
@@ -375,19 +178,17 @@ function hasClearSightline(
     ts0: startPos.ts0,
     s: startPos.s,
     u: startPos.u,
-    h: startGroundH + WATER_HOUSE_EYE_HEIGHT_M,
+    h: startGroundH + EYE_HEIGHT_M,
   };
   const dsTo = -bearingCos * distM;
   const duTo = -bearingSin * distM;
-  const dhTo = siteGroundH + WATER_HOUSE_TOWER_CROWN_M - eyePos.h;
+  const dhTo = siteGroundH + TOWER_CROWN_M - eyePos.h;
   const len3 = dhypot(dhypot(dsTo, duTo), dhTo);
   if (!(len3 > 10)) return true;
   const hit = raycastGround(ctx, eyePos, [dsTo / len3, duTo / len3, dhTo / len3], len3 - 8);
   if (!hit.hit) return true;
-  // Ignore trivial hits very close to the tower plinth itself.
-  const hitAbsS = absS(hit.pos);
   const circ = ctx.spec.circumferenceM;
-  let remS = hitAbsS - siteAbsS;
+  let remS = absS(hit.pos) - siteAbsS;
   if (remS > circ * 0.5) remS -= circ;
   if (remS < -circ * 0.5) remS += circ;
   return dhypot(remS, hit.pos.u - siteU) <= 10;
@@ -419,7 +220,6 @@ export function evaluateWaterHouseApproach(
   const ang = bearingDeg * DEG_TO_RAD;
   const cs = dcos(ang);
   const sn = dsin(ang);
-
   const reasons: WaterHouseRejectReason[] = [];
   let maxRouteSlope = 0;
   let minCaveClearanceM = Number.POSITIVE_INFINITY;
@@ -428,7 +228,7 @@ export function evaluateWaterHouseApproach(
   let startH = siteGroundH;
   let startPos = sitePos;
 
-  const stepCount = Math.max(1, Math.ceil(distanceM / WATER_HOUSE_STEP_M));
+  const stepCount = Math.max(1, Math.ceil(distanceM / ROUTE_STEP_M));
   for (let k = 0; k <= stepCount; k++) {
     const dist = (distanceM * (stepCount - k)) / stepCount;
     const wAbsS = floorMod(centerAbsS + cs * dist, circ);
@@ -438,9 +238,7 @@ export function evaluateWaterHouseApproach(
       continue;
     }
     const wp = fromAbsS(wAbsS, circ, wU, 0);
-    if (isExcludedWindowPos(ctx, wp)) {
-      addReason(reasons, 'window-excluded');
-    }
+    if (isExcludedWindowPos(ctx, wp)) addReason(reasons, 'window-excluded');
     const ws = sampleSurfaceSlope(ctx, wp.ts0, wp.s, wp.u);
     const ww = water.waterAt(wp.ts0, wp.s, wp.u);
     if (
@@ -462,7 +260,6 @@ export function evaluateWaterHouseApproach(
     if (caveClear < WATER_HOUSE_MIN_CAVE_CLEARANCE_M) {
       addReason(reasons, 'cave-collision-hazard');
     }
-
     if (k === 0) {
       startH = ws.h;
       startPos = { ts0: wp.ts0, s: wp.s, u: wp.u, h: ws.h };
@@ -521,20 +318,12 @@ export function evaluateWaterHouseApproach(
     sn,
     closeDist,
   );
-
   if (!losClearAtStart || !losClearAtMid || !losClearAtClose) {
     addReason(reasons, 'sightline-occluded');
   }
-
   if (reasons.length > 0) {
     return { ok: false, reasons, maxRouteSlope, minCaveClearanceM, approach: null };
   }
-
-  const lookYawDeg = floorMod(datan2(-sn, -cs) * RAD_TO_DEG, 360);
-  const lookPitchDeg =
-    datan2(siteGroundH + WATER_HOUSE_TOWER_AIM_M - (startH + WATER_HOUSE_EYE_HEIGHT_M), distanceM) *
-    RAD_TO_DEG;
-  const channelDipM = Math.max(0, siteGroundH - minRouteH);
 
   return {
     ok: true,
@@ -548,11 +337,12 @@ export function evaluateWaterHouseApproach(
       startOffsetM: distanceM,
       startPos,
       startH,
-      lookYawDeg,
-      lookPitchDeg,
+      lookYawDeg: floorMod(datan2(-sn, -cs) * RAD_TO_DEG, 360),
+      lookPitchDeg:
+        datan2(siteGroundH + TOWER_AIM_M - (startH + EYE_HEIGHT_M), distanceM) * RAD_TO_DEG,
       minRouteH,
       maxRouteH,
-      channelDipM,
+      channelDipM: Math.max(0, siteGroundH - minRouteH),
       maxRouteSlope,
       minCaveClearanceM,
       losClearAtStart,
@@ -563,10 +353,32 @@ export function evaluateWaterHouseApproach(
 }
 
 function scoreApproachAsPrimary(a: WaterHouseApproach): number {
-  // Prefer routes with a ridge start overlooking a lower valley/channel rising uphill to the site.
   const hasRidgeAndChannel = a.startH > a.minRouteH + 10 && a.channelDipM >= 8 ? 120 : 0;
-  const uphillSignal = Math.min(40, a.channelDipM * 2);
-  return hasRidgeAndChannel + uphillSignal - a.maxRouteSlope * 100;
+  return hasRidgeAndChannel + Math.min(40, a.channelDipM * 2) - a.maxRouteSlope * 100;
+}
+
+function rejectEvaluation(
+  ctx: RingContext,
+  detail: RingFaultDetail,
+  reasons: readonly WaterHouseRejectReason[],
+  footprint: FootprintBasis | null,
+  rejectedBearings: readonly WaterHouseBearingRejection[],
+): WaterHouseCandidateEvaluation {
+  return {
+    ring: ctx.spec.name,
+    ringClass: ctx.spec.ringClass,
+    terrainVersion: ctx.spec.terrainVersion === 2 ? 2 : 1,
+    condition: ctx.spec.condition,
+    lightKind: ctx.spec.light.kind,
+    faultDetail: detail,
+    accepted: false,
+    reasons,
+    footprint,
+    primaryApproach: null,
+    alternateApproaches: [],
+    rejectedBearings,
+    score: Number.NEGATIVE_INFINITY,
+  };
 }
 
 /**
@@ -582,27 +394,17 @@ export function evaluateWaterHouseFault(
   const spec = ctx.spec;
   const reasons: WaterHouseRejectReason[] = [];
 
-  if (detail.scale !== 'solo') {
-    addReason(reasons, 'not-solo-scale');
-  }
+  if (detail.scale !== 'solo') addReason(reasons, 'not-solo-scale');
   if (requiredKind !== null && fault.kind !== requiredKind) {
     addReason(reasons, 'unsupported-kind');
   }
 
   const pos = fault.site.pos;
-  if (isExcludedWindowPos(ctx, pos)) {
-    addReason(reasons, 'window-excluded');
-  }
-
-  const reach = verifyFaultSiteReachable(ctx, fault);
-  if (!reach.reachable) {
-    addReason(reasons, 'unreachable-site');
-  }
+  if (isExcludedWindowPos(ctx, pos)) addReason(reasons, 'window-excluded');
+  if (!verifyFaultSiteReachable(ctx, fault).reachable) addReason(reasons, 'unreachable-site');
 
   const footprint = computeFootprintBasis(ctx, pos, water);
-  if (Math.abs(pos.h - footprint.centerH) > 1.5) {
-    addReason(reasons, 'buried-or-elevated');
-  }
+  if (Math.abs(pos.h - footprint.centerH) > 1.5) addReason(reasons, 'buried-or-elevated');
   if (
     footprint.wetSampleCount > 0 ||
     footprint.minGroundH < SEA_LEVEL_M + WATER_HOUSE_MIN_WATER_CLEARANCE_M
@@ -642,29 +444,11 @@ export function evaluateWaterHouseFault(
     }
   }
 
-  if (validApproaches.length < 3) {
-    addReason(reasons, 'no-clear-approach');
-  }
-
+  if (validApproaches.length < 3) addReason(reasons, 'no-clear-approach');
   if (reasons.length > 0 || validApproaches.length < 3) {
-    return {
-      ring: spec.name,
-      ringClass: spec.ringClass,
-      terrainVersion: spec.terrainVersion === 2 ? 2 : 1,
-      condition: spec.condition,
-      lightKind: spec.light.kind,
-      faultDetail: detail,
-      accepted: false,
-      reasons,
-      footprint,
-      primaryApproach: null,
-      alternateApproaches: [],
-      rejectedBearings,
-      score: Number.NEGATIVE_INFINITY,
-    };
+    return rejectEvaluation(ctx, detail, reasons, footprint, rejectedBearings);
   }
 
-  // Pick primary approach (ridge->channel->uphill priority), then two angularly distinct alternates.
   const ranked = validApproaches
     .slice()
     .sort(
@@ -673,21 +457,7 @@ export function evaluateWaterHouseFault(
     );
   const best = ranked[0];
   if (!best) {
-    return {
-      ring: spec.name,
-      ringClass: spec.ringClass,
-      terrainVersion: spec.terrainVersion === 2 ? 2 : 1,
-      condition: spec.condition,
-      lightKind: spec.light.kind,
-      faultDetail: detail,
-      accepted: false,
-      reasons: ['no-clear-approach'],
-      footprint,
-      primaryApproach: null,
-      alternateApproaches: [],
-      rejectedBearings,
-      score: Number.NEGATIVE_INFINITY,
-    };
+    return rejectEvaluation(ctx, detail, ['no-clear-approach'], footprint, rejectedBearings);
   }
 
   const primaryApproach: WaterHouseApproach = {
@@ -698,17 +468,13 @@ export function evaluateWaterHouseFault(
 
   const alternates: WaterHouseApproach[] = [];
   for (let pass = 0; pass < 2 && alternates.length < 2; pass++) {
-    const minSeparationDeg = pass === 0 ? 60 : 20;
+    const minSep = pass === 0 ? 60 : 20;
     for (let i = 1; i < ranked.length && alternates.length < 2; i++) {
       const cand = ranked[i];
       if (!cand) continue;
       if (alternates.some((a) => a.bearingDeg === cand.bearingDeg)) continue;
-      if (bearingDistanceDeg(cand.bearingDeg, primaryApproach.bearingDeg) < minSeparationDeg) {
-        continue;
-      }
-      if (
-        alternates.some((a) => bearingDistanceDeg(cand.bearingDeg, a.bearingDeg) < minSeparationDeg)
-      ) {
+      if (bearingDistanceDeg(cand.bearingDeg, primaryApproach.bearingDeg) < minSep) continue;
+      if (alternates.some((a) => bearingDistanceDeg(cand.bearingDeg, a.bearingDeg) < minSep)) {
         continue;
       }
       alternates.push({
@@ -720,6 +486,10 @@ export function evaluateWaterHouseFault(
             : 'Alternate high-terrace descent',
       });
     }
+  }
+
+  if (alternates.length < 2) {
+    return rejectEvaluation(ctx, detail, ['no-clear-approach'], footprint, rejectedBearings);
   }
 
   const naturalLightBonus = spec.name === 'sill-weir' || spec.light.kind === 'artificial' ? 20 : 0;
@@ -736,8 +506,8 @@ export function evaluateWaterHouseFault(
     condition: spec.condition,
     lightKind: spec.light.kind,
     faultDetail: detail,
-    accepted: alternates.length === 2,
-    reasons: alternates.length === 2 ? [] : ['no-clear-approach'],
+    accepted: true,
+    reasons: [],
     footprint,
     primaryApproach,
     alternateApproaches: alternates,
@@ -794,7 +564,6 @@ export function scanWaterHouseCandidates(
     rings.push({ input, spec, acceptedCount, ringRejectReasons, evaluations });
   }
 
-  // Prefer natural (non-overridden) rings when scores are comparable, then highest geometry score.
   let selected: WaterHouseCandidateEvaluation | null = null;
   let bestRank = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < accepted.length; i++) {
@@ -803,8 +572,7 @@ export function scanWaterHouseCandidates(
     const matchingInput = rings.find(
       (r) => r.spec.name === cand.ring && r.acceptedCount > 0,
     )?.input;
-    const naturalOverrideBonus = matchingInput?.light === undefined ? 500 : 0;
-    const rank = cand.score + naturalOverrideBonus;
+    const rank = cand.score + (matchingInput?.light === undefined ? 500 : 0);
     if (rank > bestRank) {
       bestRank = rank;
       selected = cand;
@@ -819,27 +587,21 @@ export function scanWaterHouseCandidates(
  * (`sill-weir`, `class: 'small'`, `terrainVersion: 2`, fault `ls-8`) directly from worldgen.
  */
 export function buildPrimaryWaterHouseFixture(): WaterHouseFixtureEntry {
-  const input: WaterHouseSeedInput = {
+  const spec = buildWaterHouseSpec({
     label: 'primary-water-house',
     ring: 'sill-weir',
     ringClass: 'small',
     terrainVersion: 2,
-  };
-  const spec = buildWaterHouseSpec(input);
+  });
   const ctx = ringContext(spec);
   const water = createWater(ctx);
   const target = describeRingFaults(ctx).find((d) => d.fault.id === 'ls-8');
-  if (!target) {
-    throw new Error('Expected fault ls-8 on sill-weir small terrainVersion=2');
-  }
+  if (!target) throw new Error('Expected fault ls-8 on sill-weir small terrainVersion=2');
   const ev = evaluateWaterHouseFault(ctx, target, water, 'light-segment');
-  if (!ev.accepted || !ev.footprint || !ev.primaryApproach || ev.alternateApproaches.length < 2) {
-    throw new Error(`Primary water-house candidate ls-8 rejected: ${ev.reasons.join(', ')}`);
-  }
   const alt1 = ev.alternateApproaches[0];
   const alt2 = ev.alternateApproaches[1];
-  if (!alt1 || !alt2) {
-    throw new Error('Expected two alternate approaches for sill-weir ls-8');
+  if (!ev.accepted || !ev.footprint || !ev.primaryApproach || !alt1 || !alt2) {
+    throw new Error(`Primary water-house candidate ls-8 rejected: ${ev.reasons.join(', ')}`);
   }
   const sec = sectorOffsetAt(spec, ev.primaryApproach.startPos);
 
