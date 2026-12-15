@@ -61,8 +61,8 @@ const TRAVERSAL_FEEL_GLIDER_DEPLOY_AGL_M = 1.1;
  * - Rim cascades have support <= 1_080 m (`2 * 1.2 * rimCascadeRadiusM`), so `1_500 m` around
  *   `columnOrigin` guarantees exact parity across `280 m` of travel (`1_500 - 280 = 1_220 > 1_080`).
  */
-const THERMAL_CACHE_REFRESH_DIST_M = 128;
-const THERMAL_FEATURE_SUBQUERY_RADIUS_M = 490;
+const THERMAL_CACHE_REFRESH_DIST_M = 250;
+const THERMAL_FEATURE_SUBQUERY_RADIUS_M = 640;
 
 const scratchHandoff: SuitGlideHandoff = { velS: 0, velU: 0, velH: 0, aglM: 0 };
 
@@ -344,9 +344,10 @@ export const system: System = {
     const ringChanged = rt.lastRing !== ring;
     if (ringChanged) {
       rt.lastDominantSource = 'none';
+      rt.hasCachedGround = false;
+      rt.cachedGroundRef = null;
     }
     const ground = resolveThermalsGround(rt, world, ring);
-    const water = waterEnabled(world) ? activeWater(world) : null;
     const repairedMask = getArtificialRepairedMask(world);
     const validDt = Number.isFinite(dtS) && dtS > 0;
 
@@ -374,12 +375,39 @@ export const system: System = {
       scratchSamplePos.u = Number.isFinite(view.pos.u) ? view.pos.u : 0;
       const rawH = Number.isFinite(view.pos.h) ? view.pos.h : 0;
       scratchSamplePos.h = view.mode === 'walk' ? rawH - EYE_HEIGHT_M : rawH;
-      wrapPos(scratchSamplePos, C);
+      if (
+        scratchSamplePos.ts0 < 0 ||
+        scratchSamplePos.ts0 >= C / 64 ||
+        scratchSamplePos.s < 0 ||
+        scratchSamplePos.s >= 64
+      ) {
+        wrapPos(scratchSamplePos, C);
+      }
     }
 
     const physRing = activeSpinRing(world) ?? ring;
     maybeRefreshColumns(rt, world, scratchSamplePos, ringChanged);
-    const groundH = safeGroundHeight(ground, scratchSamplePos);
+    let groundH: number;
+    if (
+      rt.customGround === null &&
+      rt.hasCachedGround &&
+      rt.cachedGroundRef === ground &&
+      rt.cachedGroundTs0 === scratchSamplePos.ts0 &&
+      rt.cachedGroundS === scratchSamplePos.s &&
+      rt.cachedGroundU === scratchSamplePos.u
+    ) {
+      groundH = rt.cachedGroundH;
+    } else {
+      groundH = safeGroundHeight(ground, scratchSamplePos);
+      if (rt.customGround === null) {
+        rt.hasCachedGround = true;
+        rt.cachedGroundRef = ground;
+        rt.cachedGroundTs0 = scratchSamplePos.ts0;
+        rt.cachedGroundS = scratchSamplePos.s;
+        rt.cachedGroundU = scratchSamplePos.u;
+        rt.cachedGroundH = groundH;
+      }
+    }
     const rawAgl = scratchSamplePos.h - groundH;
     const aglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
 
@@ -416,6 +444,7 @@ export const system: System = {
 
     // Active MV2 gliding: step from `rt.glider` (immune to intermediate `player/system.ts` gravity).
     if (rt.glider.active) {
+      const water = waterEnabled(world) ? activeWater(world) : null;
       scratchControls.forward = cur.moveY;
       scratchControls.strafe = cur.moveX;
       scratchControls.flare = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
@@ -480,6 +509,7 @@ export const system: System = {
       effectiveAglM >= minDeployAglM &&
       rt.sample.airDensity > 0
     ) {
+      const water = waterEnabled(world) ? activeWater(world) : null;
       if (waterState) dryWaterState(waterState);
       copyPos(scratchSamplePos, rt.glider.pos);
       const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;

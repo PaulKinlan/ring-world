@@ -112,13 +112,19 @@
     (local.get $r)
   )
 
-  ;; Bit-exact @arcward/core deltaPosS
+  ;; Bit-exact @arcward/core deltaPosS (skips Veltkamp split when |arg| < modulus)
   (func $delta_pos_s
     (param $aTs0 f64) (param $aS f64) (param $bTs0 f64) (param $bS f64)
     (param $C f64) (param $tiles f64) (param $halfTiles f64) (param $halfC f64)
     (result f64)
-    (local $dt f64) (local $d f64)
-    (local.set $dt (call $fmod_pos (f64.sub (local.get $bTs0) (local.get $aTs0)) (local.get $tiles)))
+    (local $dt f64) (local $d f64) (local $raw f64)
+    (local.set $raw (f64.sub (local.get $bTs0) (local.get $aTs0)))
+    (local.set $dt
+      (if (result f64) (f64.lt (f64.abs (local.get $raw)) (local.get $tiles))
+        (then (local.get $raw))
+        (else (call $fmod_pos (local.get $raw) (local.get $tiles)))
+      )
+    )
     (if (f64.gt (local.get $dt) (local.get $halfTiles))
       (then (local.set $dt (f64.sub (local.get $dt) (local.get $tiles))))
       (else
@@ -127,7 +133,13 @@
         )
       )
     )
-    (local.set $d (call $fmod_pos (f64.add (f64.mul (local.get $dt) (f64.const 64.0)) (f64.sub (local.get $bS) (local.get $aS))) (local.get $C)))
+    (local.set $raw (f64.add (f64.mul (local.get $dt) (f64.const 64.0)) (f64.sub (local.get $bS) (local.get $aS))))
+    (local.set $d
+      (if (result f64) (f64.lt (f64.abs (local.get $raw)) (local.get $C))
+        (then (local.get $raw))
+        (else (call $fmod_pos (local.get $raw) (local.get $C)))
+      )
+    )
     (if (f64.gt (local.get $d) (local.get $halfC))
       (then (local.set $d (f64.sub (local.get $d) (local.get $C))))
       (else
@@ -142,17 +154,19 @@
     )
   )
 
-  ;; 60 Hz player arrival scan over count <= 512 nearby cached features.
+  ;; 60 Hz player arrival scan over count <= 512 nearby cached features (v128 f64x2 SIMD + tail).
   ;; Writes matching slot indices into outIndex[0..hits-1] at byte offset 28672.
   (func (export "scan_arrivals")
     (param $count i32)
     (param $posTs0 f64) (param $posS f64) (param $posU f64) (param $footH f64)
     (param $C f64) (param $maxArrivalAltM f64)
     (result i32)
-    (local $n i32) (local $i i32) (local $off8 i32) (local $hits i32)
+    (local $n i32) (local $n2 i32) (local $i i32) (local $off8 i32) (local $hits i32)
     (local $tiles f64) (local $halfTiles f64) (local $halfC f64)
     (local $fh f64) (local $sizeM f64) (local $safeSize f64) (local $maxVertM f64)
     (local $du f64) (local $ds f64)
+    (local $zero2 v128) (local $eight2 v128) (local $maxAlt2 v128) (local $footH2 v128) (local $posU2 v128)
+    (local $sizeM2 v128) (local $safeSize2 v128) (local $validMask2 v128) (local $pass2 v128)
 
     (if (i32.or (i32.le_s (local.get $count) (i32.const 0)) (f64.ne (f64.sub (local.get $footH) (local.get $footH)) (f64.const 0.0)))
       (then (return (i32.const 0)))
@@ -161,6 +175,78 @@
     (local.set $tiles (f64.div (local.get $C) (f64.const 64.0)))
     (local.set $halfTiles (f64.mul (local.get $tiles) (f64.const 0.5)))
     (local.set $halfC (f64.mul (local.get $C) (f64.const 0.5)))
+
+    (local.set $n2 (i32.and (local.get $n) (i32.const -2)))
+    (local.set $zero2 (f64x2.splat (f64.const 0.0)))
+    (local.set $eight2 (f64x2.splat (f64.const 8.0)))
+    (local.set $maxAlt2 (f64x2.splat (local.get $maxArrivalAltM)))
+    (local.set $footH2 (f64x2.splat (local.get $footH)))
+    (local.set $posU2 (f64x2.splat (local.get $posU)))
+
+    (loop $simd_loop
+      (if (i32.lt_s (local.get $i) (local.get $n2))
+        (then
+          (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+          (local.set $sizeM2 (v128.load offset=16384 (local.get $off8)))
+          (local.set $validMask2
+            (v128.and
+              (f64x2.eq (f64x2.sub (local.get $sizeM2) (local.get $sizeM2)) (local.get $zero2))
+              (f64x2.gt (local.get $sizeM2) (local.get $zero2))
+            )
+          )
+          (local.set $safeSize2 (v128.bitselect (local.get $sizeM2) (local.get $zero2) (local.get $validMask2)))
+          (local.set $pass2
+            (v128.and
+              (f64x2.le
+                (f64x2.abs (f64x2.sub (local.get $footH2) (v128.load offset=12288 (local.get $off8))))
+                (f64x2.min (local.get $maxAlt2) (f64x2.max (local.get $eight2) (local.get $safeSize2)))
+              )
+              (f64x2.le
+                (f64x2.abs (f64x2.sub (v128.load offset=8192 (local.get $off8)) (local.get $posU2)))
+                (local.get $safeSize2)
+              )
+            )
+          )
+          (if (v128.any_true (local.get $pass2))
+            (then
+              ;; Lane 0
+              (if (i64.ne (i64x2.extract_lane 0 (local.get $pass2)) (i64.const 0))
+                (then
+                  (local.set $sizeM (f64.load offset=16384 (local.get $off8)))
+                  (local.set $safeSize (f64x2.extract_lane 0 (local.get $safeSize2)))
+                  (local.set $du (f64.sub (f64.load offset=8192 (local.get $off8)) (local.get $posU)))
+                  (local.set $ds (call $delta_pos_s (local.get $posTs0) (local.get $posS) (f64.load offset=0 (local.get $off8)) (f64.load offset=4096 (local.get $off8)) (local.get $C) (local.get $tiles) (local.get $halfTiles) (local.get $halfC)))
+                  (if (i32.and (f64.le (f64.abs (local.get $ds)) (local.get $safeSize)) (f64.le (call $hypot2 (local.get $ds) (local.get $du)) (local.get $sizeM)))
+                    (then
+                      (i32.store offset=28672 (i32.shl (local.get $hits) (i32.const 2)) (local.get $i))
+                      (local.set $hits (i32.add (local.get $hits) (i32.const 1)))
+                    )
+                  )
+                )
+              )
+              ;; Lane 1
+              (if (i64.ne (i64x2.extract_lane 1 (local.get $pass2)) (i64.const 0))
+                (then
+                  (local.set $off8 (i32.add (local.get $off8) (i32.const 8)))
+                  (local.set $sizeM (f64.load offset=16384 (local.get $off8)))
+                  (local.set $safeSize (f64x2.extract_lane 1 (local.get $safeSize2)))
+                  (local.set $du (f64.sub (f64.load offset=8192 (local.get $off8)) (local.get $posU)))
+                  (local.set $ds (call $delta_pos_s (local.get $posTs0) (local.get $posS) (f64.load offset=0 (local.get $off8)) (f64.load offset=4096 (local.get $off8)) (local.get $C) (local.get $tiles) (local.get $halfTiles) (local.get $halfC)))
+                  (if (i32.and (f64.le (f64.abs (local.get $ds)) (local.get $safeSize)) (f64.le (call $hypot2 (local.get $ds) (local.get $du)) (local.get $sizeM)))
+                    (then
+                      (i32.store offset=28672 (i32.shl (local.get $hits) (i32.const 2)) (i32.add (local.get $i) (i32.const 1)))
+                      (local.set $hits (i32.add (local.get $hits) (i32.const 1)))
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $i (i32.add (local.get $i) (i32.const 2)))
+          (br $simd_loop)
+        )
+      )
+    )
 
     (loop $loop
       (if (i32.lt_s (local.get $i) (local.get $n))
