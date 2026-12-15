@@ -21,6 +21,8 @@ export const EXPLORER_AVATARS_MAX_BRIDGE_COUNT = 64;
 export type AvatarActorKind = 'human' | 'agent';
 export type AvatarForm = 'explorer' | 'flycycle' | 'ship';
 
+// This feed is remote presence only (including packed/SAB transport). Never
+// forward an ownership claim from a peer or derive one from its display id.
 export interface AvatarBridgeItem {
   readonly id: string;
   readonly actorKind: AvatarActorKind;
