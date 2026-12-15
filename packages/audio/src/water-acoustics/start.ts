@@ -1,5 +1,7 @@
 // AudioDirector-compatible host controller for `WaterAcousticsProcessor` (`arcward-water-acoustics`).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeWaterAcousticsTargets,
   emptyWaterAcousticsSample,
@@ -80,7 +82,7 @@ export function startWaterAcoustics(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;
