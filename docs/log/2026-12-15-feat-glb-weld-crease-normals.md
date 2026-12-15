@@ -41,4 +41,5 @@ Per-kind totals after re-bake:
 ## Checks
 
 - `pnpm models check`: passed (`151` models).
-- Stage 1 (no Chromium): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — recorded on PR #6600.
+- Stage 1 (no Chromium, `248de48be` on `origin/main@6a24cfd14`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — passed in `40 s` (recorded on PR #6600).
+- Stage 2 (merged `origin/main@8b5361dd9`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` and `env -u CI pnpm --filter @arcward/tool-bench test:browser` — recorded on PR #6600.
