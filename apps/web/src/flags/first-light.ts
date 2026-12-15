@@ -23,7 +23,10 @@ const flag: FeatureFlag = {
     let controller: FirstLightController | undefined;
 
     mountLazyFlag(
-      () => import('../first-light/boot.ts'),
+      async () => {
+        const [mod] = await Promise.all([import('../first-light/boot.ts'), app.ringReady]);
+        return mod;
+      },
       ({ attachFirstLight }) => {
         if (stopped) return;
         controller = attachFirstLight(app);

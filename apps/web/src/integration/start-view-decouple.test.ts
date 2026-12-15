@@ -13,10 +13,13 @@ import { type App, startApp, type WorkerFactory } from '../app.ts';
 import { runBench } from '../bench/harness.ts';
 import type { BenchSceneConfig } from '../bench/types.ts';
 import appAtlasStoreFlag from '../flags/app-atlas-store.ts';
+import appSectorLinkLandingFlag from '../flags/app-sector-link-landing.ts';
+import firstLightFlag from '../flags/first-light.ts';
+import webFirstLapFlag from '../flags/web-first-lap.ts';
 import { seedWorkerIfReady } from '../skeleton/lazy-detmath-seed.ts';
 import { startBareRingView } from '../skeleton/worldgen-pool-spawn.ts';
 import { withStartViewSidebandScope } from '../workers/start-view-sideband.ts';
-import { buildRing, timeForT } from '../world.ts';
+import { buildRing, sectorOf, timeForT } from '../world.ts';
 import { canStandExactly } from './start-view-placement.ts';
 import { openStartForRing } from './start-view-search.ts';
 import type {
@@ -815,5 +818,81 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
       expect(sent.some((m) => (m as { type?: string })?.type === 'followPath')).toBe(true);
     });
     detachAtlas?.();
+  });
+
+  it('defers first-light, web-first-lap, and sector-link-landing until app.ringReady settles and reads placed lastView', async () => {
+    const { spec } = buildRing('amber-hollow', presets.small ?? {});
+    const placeholderPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const placedPos: RingPos = { ts0: 7, s: 18, u: 14, h: 22 };
+    let currentPos: RingPos = placeholderPos;
+    let readCount = 0;
+    const sent: unknown[] = [];
+    let resolveRingReady!: () => void;
+    const ringReady = new Promise<void>((r) => {
+      resolveRingReady = r;
+    });
+
+    const stubApp = {
+      spec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      flags: ['first-light', 'first-lap'],
+      started: Promise.resolve(true),
+      ringReady,
+      readCurrentView: () => {
+        readCount++;
+        return { pos: currentPos, look: [0.3, 0.05] as const, timeS: 1000, mode: 'walk' as const };
+      },
+      readLiveView: () => null,
+      sim: {
+        on: () => () => {},
+        send(msg: unknown) {
+          sent.push(msg);
+        },
+      },
+    } as unknown as App;
+
+    const firstLapBoot = await import('../first-lap/boot.ts');
+    const firstLapSpy = vi.spyOn(firstLapBoot, 'attachFirstLap').mockReturnValue({
+      stop() {},
+      setVisible() {},
+    } as unknown as ReturnType<typeof firstLapBoot.attachFirstLap>);
+
+    // Bare ring link: app-sector-link-landing stays a no-op (#6356).
+    expect(appSectorLinkLandingFlag.apply?.(stubApp)).toBeUndefined();
+    // Sector link: app-sector-link-landing waits for ringReady before running.
+    const validSector = sectorOf(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).sector;
+    const sectorStub = {
+      ...stubApp,
+      address: { ring: 'amber-hollow', sector: validSector, overrides: {}, flags: [] },
+    } as unknown as App;
+    const detachSectorLanding = appSectorLinkLandingFlag.apply?.(sectorStub);
+    expect(typeof detachSectorLanding).toBe('function');
+
+    const detachFirstLight = firstLightFlag.apply?.(stubApp);
+    const detachFirstLap = webFirstLapFlag.apply?.(stubApp);
+
+    // None of these flags may read the stale s=0 placeholder or send sim messages while ringReady is pending.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(readCount).toBe(0);
+    expect(firstLapSpy).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    detachSectorLanding?.();
+
+    // Once startBareRingView -> sendRing updates lastView and resolves ringReady, both mount with placedPos.
+    currentPos = placedPos;
+    resolveRingReady();
+
+    await vi.waitFor(() => {
+      expect(readCount).toBeGreaterThanOrEqual(1);
+      expect(firstLapSpy).toHaveBeenCalledTimes(1);
+      expect(sent.some((m) => (m as { type?: string })?.type === 'teleport')).toBe(true);
+    });
+    const teleport = sent.find((m) => (m as { type?: string })?.type === 'teleport') as {
+      pos: RingPos;
+    };
+    expect(teleport.pos).toEqual(placedPos);
+
+    detachFirstLight?.();
+    detachFirstLap?.();
   });
 });
