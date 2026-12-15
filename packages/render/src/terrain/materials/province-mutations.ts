@@ -102,6 +102,44 @@ function addRgbDelta(base: Rgb, delta: Rgb | undefined): Rgb {
   ];
 }
 
+/**
+ * Normalizes a province `fogHueShiftRgb` input into a safe signed linear RGB aerial-perspective
+ * shift in `[-0.18, 0.18]`. Accepts both signed deltas (`[-0.18, 0.18]`) and `@arcward/worldgen`'s
+ * `0.5`-centered fog tint (`[0..1]` with `max > 0.25`), returning `[0, 0, 0]` when absent (#6620).
+ */
+export function normalizeFogHueShiftRgb(raw: Rgb | undefined): Rgb {
+  if (!raw || !Array.isArray(raw)) return [0, 0, 0];
+  const r = raw[0];
+  const g = raw[1];
+  const b = raw[2];
+  const finiteR = Number.isFinite(r);
+  const finiteG = Number.isFinite(g);
+  const finiteB = Number.isFinite(b);
+  if (
+    finiteR &&
+    finiteG &&
+    finiteB &&
+    r >= 0 &&
+    g >= 0 &&
+    b >= 0 &&
+    r <= 1 &&
+    g <= 1 &&
+    b <= 1 &&
+    Math.max(r, g, b) > 0.25
+  ) {
+    return [
+      clamp((r - 0.5) * 0.5, -0.18, 0.18),
+      clamp((g - 0.5) * 0.5, -0.18, 0.18),
+      clamp((b - 0.5) * 0.5, -0.18, 0.18),
+    ];
+  }
+  return [
+    finiteR ? clamp(r, -0.18, 0.18) : 0,
+    finiteG ? clamp(g, -0.18, 0.18) : 0,
+    finiteB ? clamp(b, -0.18, 0.18) : 0,
+  ];
+}
+
 /** Resolves a `0..18` surface layer index against `availableSurfaceCount` (`13` or `19`). */
 export function resolveMutatedSurfaceIndex(rawIndex: number, availableSurfaceCount = 19): number {
   const maxIdx =
@@ -183,11 +221,7 @@ export function applyRingProvinceMutation(
     0.45,
     2.5,
   );
-  const fogHueShiftRgb: Rgb = [
-    clamp(mutation.fogHueShiftRgb?.[0] ?? 0, -0.18, 0.18),
-    clamp(mutation.fogHueShiftRgb?.[1] ?? 0, -0.18, 0.18),
-    clamp(mutation.fogHueShiftRgb?.[2] ?? 0, -0.18, 0.18),
-  ];
+  const fogHueShiftRgb: Rgb = normalizeFogHueShiftRgb(mutation.fogHueShiftRgb);
 
   const snowIdx =
     mutation.snowLayerIndex !== undefined

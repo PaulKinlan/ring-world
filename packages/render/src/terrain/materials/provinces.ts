@@ -19,22 +19,19 @@ import {
   type SurfaceStats,
   surfaceMaxLayersForQuality,
 } from './manifest.ts';
-import { applyRingProvinceMutation, type RingProvinceMutation } from './province-mutations.ts';
+import {
+  applyRingProvinceMutation,
+  normalizeFogHueShiftRgb,
+  type RingProvinceMutation,
+} from './province-mutations.ts';
 
-/** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (45 x vec4 = 720 bytes). */
-export const SURFACE_UNIFORMS_BYTES = 45 * 16;
-
-/** Float/uint32 lane count of `SurfaceMaterialUniforms`. */
-export const SURFACE_UNIFORMS_WORDS = 45 * 4;
-
-/** Byte offset of the 32-entry `surfaceMeta` table inside `SurfaceMaterialUniforms`. */
+/** Layout constants for `SurfaceMaterialUniforms` in `terrain-material.wgsl` (46 x vec4 = 736 bytes). */
+export const SURFACE_UNIFORMS_BYTES = 46 * 16;
+export const SURFACE_UNIFORMS_WORDS = 46 * 4;
 export const SURFACE_META_BYTE_OFFSET = 11 * 16;
-
-/** Float32 word offset of `canopyColorA` (vec4 43) inside `SurfaceMaterialUniforms`. */
 export const SURFACE_CANOPY_A_WORD = (11 + SURFACE_META_SLOTS) * 4;
-
-/** Float32 word offset of `canopyColorB` (vec4 44) inside `SurfaceMaterialUniforms`. */
 export const SURFACE_CANOPY_B_WORD = SURFACE_CANOPY_A_WORD + 4;
+export const SURFACE_FOG_HUE_SHIFT_WORD = SURFACE_CANOPY_B_WORD + 4;
 
 export interface BuildProvinceSurfaceOptions {
   /** Use the ring-native Nano Banana 3 alien surface slots (default `true`; `false` for `?flags=no-alien-surfaces` A/B fallback). */
@@ -77,6 +74,8 @@ export interface ProvinceSurfaceSet {
   readonly canopyStrength?: number;
   /** Upper treeline elevation (m) above which far-forest canopy tapers smoothly out. */
   readonly canopyMaxAltM?: number;
+  /** Subtle signed aerial-perspective hue shift in `[-0.18, 0.18]` (`[0,0,0]` canonical, #6620). */
+  readonly fogHueShiftRgb?: Rgb;
 }
 
 const BASE_MAT_BY_KEY = new Map(contentMaterials.map((m) => [m.key, m]));
@@ -480,7 +479,7 @@ export interface PackSurfaceUniformsOptions {
   readonly macroFadeEndM?: number;
 }
 
-/** Packs `SurfaceMaterialUniforms` (720 bytes) into `out` (matching `terrain-material.wgsl`). */
+/** Packs `SurfaceMaterialUniforms` (736 bytes) into `out` (matching `terrain-material.wgsl`). */
 export function packSurfaceUniforms(
   opts: PackSurfaceUniformsOptions,
   out: ArrayBuffer = new ArrayBuffer(SURFACE_UNIFORMS_BYTES),
@@ -586,5 +585,11 @@ export function packSurfaceUniforms(
   f32[SURFACE_CANOPY_B_WORD + 1] = canopyB[1];
   f32[SURFACE_CANOPY_B_WORD + 2] = canopyB[2];
   f32[SURFACE_CANOPY_B_WORD + 3] = canopyMaxAltM;
+  // vec4 45: fogHueShift (signed aerial-perspective RGB tint in [-0.18, 0.18], 0 on canonical)
+  const fog = normalizeFogHueShiftRgb(p.fogHueShiftRgb);
+  f32[SURFACE_FOG_HUE_SHIFT_WORD] = fog[0];
+  f32[SURFACE_FOG_HUE_SHIFT_WORD + 1] = fog[1];
+  f32[SURFACE_FOG_HUE_SHIFT_WORD + 2] = fog[2];
+  f32[SURFACE_FOG_HUE_SHIFT_WORD + 3] = 0;
   return out;
 }
