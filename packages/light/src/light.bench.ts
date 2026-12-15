@@ -270,13 +270,28 @@ test('light: scalar (5k sampled, 50k projected) pure-TS vs light-kernel.wasm acr
     }
   };
 
+  const runCached = (spec: typeof SPEC_SQUARES): void => {
+    const s0 = S_SCALAR[0] as number;
+    const u0 = U_SCALAR[0] as number;
+    let acc = 0;
+    for (let i = 0; i < SCALAR_N; i++) {
+      _lightAtInto(spec, s0, u0, TIME_S, sampleTs, 0);
+      acc += sampleTs.sunVisible + sampleTs.skyLight;
+    }
+    sink += acc;
+  };
+
+  // Note: scalar `squares` and `orbital` (including faulted scalar) route directly to pure TS
+  // per Design 70 (#6586), so their `(TS)` and `(WASM)` rows both execute the pure-TS path.
   const r = await bench.compare(
     bench('squares 5k (TS)', () => runScalar(SPEC_SQUARES, true)),
     bench('squares 5k (WASM)', () => runScalar(SPEC_SQUARES, false)),
+    bench('squares 5k (cached)', () => runCached(SPEC_SQUARES)),
     bench('orbital 5k (TS)', () => runScalar(SPEC_ORBITAL, true)),
     bench('orbital 5k (WASM)', () => runScalar(SPEC_ORBITAL, false)),
     bench('artificial 5k (TS)', () => runScalar(SPEC_ARTIFICIAL, true)),
     bench('artificial 5k (WASM)', () => runScalar(SPEC_ARTIFICIAL, false)),
+    bench('artificial 5k (cached)', () => runCached(SPEC_ARTIFICIAL)),
     bench('squares+8faults 5k (TS)', () => runScalar(SPEC_SQUARES, true, COMPILED_SQUARES_FAULTS)),
     bench('squares+8faults 5k (WASM)', () =>
       runScalar(SPEC_SQUARES, false, COMPILED_SQUARES_FAULTS),
