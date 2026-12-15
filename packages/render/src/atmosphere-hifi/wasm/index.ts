@@ -2,7 +2,14 @@
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers / CSP) or lacking Wasm SIMD
 // fall back cleanly to the pure TypeScript reference implementations.
 import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
-import type { HifiAtmosParams } from '../model.ts';
+import {
+  clamp,
+  HIFI_PI,
+  HIFI_TWO_PI,
+  type HifiAtmosParams,
+  lutSlabDistanceM,
+  smoothstep,
+} from '../model.ts';
 import { LUTS_KERNEL_WASM_B64 } from './bytes.ts';
 
 const DESCRIPTORS_BYTE_OFFSET = 256;
@@ -11,6 +18,15 @@ const V128_F32_OFFSET = 128 >>> 2;
 const COL1D_START_OFFSET = 512;
 const WASM_PAGE_BYTES = 65536;
 const MAX_WASM_MEMORY_BYTES = 256 * WASM_PAGE_BYTES;
+const TRANS_COS_MIN = -0.15;
+const INV_FOUR_PI = 1 / (4 * Math.PI);
+const INV_PI = 1 / Math.PI;
+
+function transCosToUInline(cosZ: number): number {
+  const c = clamp(cosZ, TRANS_COS_MIN, 1);
+  if (c >= 0) return 0.5 + 0.5 * Math.sqrt(c);
+  return 0.5 - 0.5 * Math.sqrt(-c / -TRANS_COS_MIN);
+}
 
 export interface Lut2DDescriptor {
   readonly width: number;
@@ -21,7 +37,7 @@ export interface Lut2DDescriptor {
 interface AtmosHifiLutsExports {
   readonly mem: WebAssembly.Memory;
   buildTransmittanceLut(w: number, h: number, steps: number): void;
-  buildMultiScatterLut(size: number, raySteps: number): void;
+  buildMultiScatterLut(size: number, raySteps: number, firstActive: number, firstPos: number): void;
   buildSkyViewLut(w: number, h: number, steps: number): void;
 }
 
@@ -182,6 +198,12 @@ function packParams(rt: AtmosHifiLutsWasmRuntime, p: HifiAtmosParams): void {
   f64[5] = p.mieScattering;
   f64[6] = p.mieExtinction;
   f64[7] = p.mieG;
+  f64[13] = 1 / p.airThicknessM;
+  const g2 = p.mieG * p.mieG;
+  f64[14] = (1 - g2) / (2 + g2);
+  f64[28] = -1 / p.rayScaleHeightM;
+  f64[29] = -1 / p.mieScaleHeightM;
+  f64[30] = 1 / p.ozoneHalfWidthM;
 
   const f32 = rt.f32;
   const v = V128_F32_OFFSET;
@@ -210,6 +232,11 @@ function packParams(rt: AtmosHifiLutsWasmRuntime, p: HifiAtmosParams): void {
   f32[v + 17] = p.tintRGB[1] * 0.0055;
   f32[v + 18] = p.tintRGB[2] * 0.008;
   f32[v + 19] = 0;
+  // 208: [invRayH, invMieH, ozC, invOzW]
+  f32[v + 20] = -1 / p.rayScaleHeightM;
+  f32[v + 21] = -1 / p.mieScaleHeightM;
+  f32[v + 22] = p.ozoneCenterM;
+  f32[v + 23] = 1 / p.ozoneHalfWidthM;
 }
 
 function isValidLut2D(lut: Lut2DDescriptor): boolean {
@@ -274,21 +301,41 @@ export function buildMultiScatterLutWasm(
   }
   const rt = getAtmosHifiLutsWasmRuntime();
   if (rt === null) return null;
-  const trans1DPtr = COL1D_START_OFFSET;
-  const transPtr = aligned16(trans1DPtr + transLut.height * 16);
+  const transPtr = COL1D_START_OFFSET;
   const transFloats = transLut.width * transLut.height * 4;
   const outPtr = transPtr + transFloats * 4;
   const outFloats = size * size * 4;
-  if (!ensureMemory(rt, outPtr + outFloats * 4)) return null;
+  const scratchPtr = aligned16(outPtr + outFloats * 4);
+  const scratchBytes = (transLut.height + 2) * size * 16 + size * 16;
+  if (!ensureMemory(rt, scratchPtr + scratchBytes)) return null;
   new Float32Array(rt.buf, transPtr, transFloats).set(transLut.data.subarray(0, transFloats));
   packParams(rt, params);
+
+  const sunVisBaseF32 = (scratchPtr + (transLut.height + 2) * size * 16) >>> 2;
+  const gScaleBaseF32 = sunVisBaseF32 + size;
+  const transUBaseF64 = (scratchPtr + (transLut.height + 2) * size * 16 + size * 8) >>> 3;
+  const f32 = rt.f32;
+  const f64 = rt.f64;
+  let firstActive = size;
+  let firstPos = size;
+  for (let i = 0; i < size; i++) {
+    const u = size > 1 ? i / (size - 1) : 0;
+    const sunCos = u * 2 - 1;
+    const sunHVis = smoothstep(-0.12, 0.06, sunCos);
+    if (firstActive === size && sunHVis > 0) firstActive = i;
+    if (firstPos === size && sunCos >= 0) firstPos = i;
+    f32[sunVisBaseF32 + i] = INV_FOUR_PI * sunHVis;
+    f32[gScaleBaseF32 + i] = INV_PI * Math.max(0, sunCos) * sunHVis;
+    f64[transUBaseF64 + i] = transCosToUInline(sunCos);
+  }
+
   const d = rt.i32;
   d[DESCRIPTORS_I32_OFFSET + 0] = transPtr;
   d[DESCRIPTORS_I32_OFFSET + 1] = transLut.width;
   d[DESCRIPTORS_I32_OFFSET + 2] = transLut.height;
   d[DESCRIPTORS_I32_OFFSET + 6] = outPtr;
-  d[DESCRIPTORS_I32_OFFSET + 7] = trans1DPtr;
-  rt.exports.buildMultiScatterLut(size, raySteps);
+  d[DESCRIPTORS_I32_OFFSET + 7] = scratchPtr;
+  rt.exports.buildMultiScatterLut(size, raySteps, firstActive, firstPos);
   const out = new Float32Array(outFloats);
   out.set(new Float32Array(rt.buf, outPtr, outFloats));
   return out;
@@ -327,7 +374,9 @@ export function buildSkyViewLutWasm(
   if (rt === null) return null;
   const trans1DPtr = COL1D_START_OFFSET;
   const ms1DPtr = trans1DPtr + transLut.height * 16;
-  const transPtr = aligned16(ms1DPtr + msLut.height * 16);
+  const azPtr = aligned16(ms1DPtr + msLut.height * 16);
+  const rowPtr = aligned16(azPtr + width * 16);
+  const transPtr = aligned16(rowPtr + height * 24);
   const transFloats = transLut.width * transLut.height * 4;
   const msPtr = transPtr + transFloats * 4;
   const msFloats = msLut.width * msLut.height * 4;
@@ -342,7 +391,26 @@ export function buildSkyViewLutWasm(
   f64[9] = sunDir[1];
   f64[10] = sunDir[2];
   f64[11] = camHMetres;
-  f64[12] = sunVis;
+  f64[12] = smoothstep(-0.12, 0.06, sunDir[2]) * clamp(sunVis, 0, 1);
+  f64[15] = transCosToUInline(sunDir[2]);
+  const azBaseF64 = azPtr >>> 3;
+  for (let i = 0; i < width; i++) {
+    const az = width > 1 ? (i / (width - 1)) * HIFI_TWO_PI : 0;
+    f64[azBaseF64 + i * 2] = Math.cos(az);
+    f64[azBaseF64 + i * 2 + 1] = Math.sin(az);
+  }
+  const rowBaseF64 = rowPtr >>> 3;
+  const halfPi = HIFI_PI * 0.5;
+  for (let j = 0; j < height; j++) {
+    const v = height > 1 ? j / (height - 1) : 0.5;
+    const dv = v - 0.5;
+    const t = 2 * Math.abs(dv);
+    const el = (dv < 0 ? -1 : 1) * halfPi * t * t;
+    const dz = Math.sin(el);
+    f64[rowBaseF64 + j * 3] = Math.cos(el);
+    f64[rowBaseF64 + j * 3 + 1] = dz;
+    f64[rowBaseF64 + j * 3 + 2] = lutSlabDistanceM(camHMetres, dz, params.airThicknessM);
+  }
   const d = rt.i32;
   d[DESCRIPTORS_I32_OFFSET + 0] = transPtr;
   d[DESCRIPTORS_I32_OFFSET + 1] = transLut.width;
@@ -353,6 +421,8 @@ export function buildSkyViewLutWasm(
   d[DESCRIPTORS_I32_OFFSET + 6] = outPtr;
   d[DESCRIPTORS_I32_OFFSET + 7] = trans1DPtr;
   d[DESCRIPTORS_I32_OFFSET + 8] = ms1DPtr;
+  d[DESCRIPTORS_I32_OFFSET + 9] = azPtr;
+  d[DESCRIPTORS_I32_OFFSET + 10] = rowPtr;
   rt.exports.buildSkyViewLut(width, height, steps);
   const out = new Float32Array(outFloats);
   out.set(new Float32Array(rt.buf, outPtr, outFloats));
