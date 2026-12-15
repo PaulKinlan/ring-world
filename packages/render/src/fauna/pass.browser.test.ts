@@ -372,6 +372,13 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
         },
         {
           // Live sim capacity, all in front and within the two expensive LODs.
+          label: 'laptop-dense',
+          width: adapterTier.laptop.width,
+          height: adapterTier.laptop.height,
+          frames: adapterTier.software ? 1 : 24,
+          count: 192,
+        },
+        {
           label: 'hero-dense',
           width: adapterTier.hero.width,
           height: adapterTier.hero.height,
@@ -393,16 +400,21 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
         const depthView = depthTex.createView();
 
         try {
-          const dense = tier.label === 'hero-dense';
-          pass.setFaunaBatch(
-            generateProceduralFaunaBatch(
-              ring,
-              'debug-ring',
-              { ts0: 0, s: dense ? 130 : 100, u: 0, h: 2.5 },
-              tier.count,
-              dense ? 14 : 320,
-            ),
+          const dense = tier.label.endsWith('-dense');
+          const batch = generateProceduralFaunaBatch(
+            ring,
+            'debug-ring',
+            { ts0: 0, s: dense ? 130 : 100, u: 0, h: 2.5 },
+            tier.count,
+            dense ? 14 : 320,
           );
+          if (dense) {
+            // Exercise the same distance clock as a live herd on both tiers.
+            const { phaseOffset, ...live } = batch;
+            pass.setFaunaBatch({ ...live, gaitPhase: phaseOffset ?? new Float32Array(tier.count) });
+          } else {
+            pass.setFaunaBatch(batch);
+          }
           const samplesMs: number[] = [];
           const totalFrames = tier.frames;
 
@@ -486,7 +498,7 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
               ring,
               timeS: viewState.timeS,
               dtS: 1 / 60,
-              quality: tier.label === 'laptop' ? 'low' : 'high',
+              quality: tier.label.startsWith('laptop') ? 'low' : 'high',
               width: tier.width,
               height: tier.height,
             };
@@ -690,6 +702,30 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     expect(faunaPass.modularAtlasStats?.activeSlots).toBe(2);
     expect(faunaPass.stats.lastVisibleCount).toBe(2);
     expect(faunaPass.stats.lastDrawCalls).toBeGreaterThanOrEqual(2);
+
+    // Replay a pair from live buffers. A pause holds the exact pose and a
+    // turn changes the silhouette without swapping the mesh or adding draws.
+    const gaitPhase = new Float32Array([0, 0]);
+    const speedMps = new Float32Array(2);
+    faunaPass.setFaunaBatch({ ...modBatch, gaitPhase, speedMps });
+    const idle = (await captureFrame(r)).rgba.slice();
+    const draws = faunaPass.stats.lastDrawCalls;
+    gaitPhase.fill(0.2);
+    expect(diffPixels(idle, (await captureFrame(r)).rgba)).toBe(0);
+    speedMps.fill(1.5);
+    const walking = (await captureFrame(r)).rgba.slice();
+    expect(diffPixels(idle, walking)).toBeGreaterThan(5);
+    expect(diffPixels(walking, (await captureFrame(r)).rgba)).toBe(0);
+    modBatch.yawRad.fill(0);
+    expect(diffPixels(walking, (await captureFrame(r)).rgba)).toBeGreaterThan(25);
+    expect(faunaPass.stats.lastDrawCalls).toBe(draws);
+    faunaPass.setReducedMotion(true);
+    const frozen = (await captureFrame(r)).rgba.slice();
+    gaitPhase.fill(0.4);
+    expect(diffPixels(frozen, (await captureFrame(r)).rgba)).toBe(0);
+    faunaPass.setReducedMotion(false);
+    modBatch.yawRad.set([Math.PI * 0.45, Math.PI * 0.55]);
+    faunaPass.setFaunaBatch(modBatch);
 
     // Toggling ?flags=no-modular-fauna restores the 5 legacy plans with visibly different silhouette.
     faunaPass.setModularFaunaEnabled(false);
