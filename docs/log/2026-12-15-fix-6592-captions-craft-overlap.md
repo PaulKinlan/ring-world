@@ -27,5 +27,5 @@ At `844x390` with a fine pointer (`.aw-phone` absent):
 ## Verification
 
 - Biome check: `pnpm exec biome check --write packages/ui/src/panels/audio-captions/panel.ts packages/ui/src/panels/audio-captions/captions.test.ts packages/ui/src/panels/audio-captions/captions.browser.test.ts` -> Checked 3 files, 0 errors.
-- Node tests: `pnpm --filter @arcward/ui test:node` -> 73/73 files, 372/372 tests passed (including 7 tests in `captions.test.ts`).
-- Off-GPU Stage 1 check (`--browser=none`) and Stage 2 Chromium check (`pnpm check --strict` with `captions.browser.test.ts`) pending below.
+- Stage 1 (`0` Chromium, `8444d292d`): `env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on 8444d292d in 52 s` (`repo checks` 24/24, `@arcward/ui` `lint` 329 files / `typecheck` / `test:node` 73/73 files 372/372 tests, `@arcward/web` `typecheck` / `build` / `test:node` 472/472 files 2871/2871 tests, `bundle-budget: passed`).
+- Stage 2 (`d12243840`, merged cleanly onto `origin/main@1559ed2cd`, `0` reruns): `env -u CI pnpm check --strict` -> `pnpm check passed on d12243840 in 43 s` (`repo checks` 24/24 in `5.8 s`, `affected` 7/7 in `30.68 s` incl. `@arcward/web` 473/473 files / 2885/2885 tests, `bundle-budget: passed`, `@arcward/ui:test:browser` 57/57 files / 334/334 tests in `5.4 s` uncached with `captions.browser.test.ts` 8/8 in `168ms`).
