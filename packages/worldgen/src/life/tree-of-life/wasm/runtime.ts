@@ -14,6 +14,7 @@ import type {
 } from '@arcward/content';
 import type { Rgb, Seed } from '@arcward/core';
 import { clamp, dcosBatch, dpowBatch, dsinBatch } from '@arcward/detmath';
+import { createWasmIdleController } from '../../../wasm-idle.ts';
 import type { Biosphere } from '../biosphere.ts';
 import type { FloraBodyPlan, Gait, Habitat, Lineage, SurfaceKind, Symmetry } from '../lineages.ts';
 import { type EcologicalRole, type Species, sanitizeSlug } from '../species.ts';
@@ -121,6 +122,14 @@ let state: RuntimeState | null | undefined;
 let linMod: WebAssembly.Module | null = null;
 let spMod: WebAssembly.Module | null = null;
 let asmMod: WebAssembly.Module | null = null;
+const idleController = createWasmIdleController(() => {
+  if (state !== null) state = undefined;
+});
+
+/** Releases the 4-page tree-of-life WASM instances while keeping compiled Modules cached. */
+export function disposeTreeOfLifeWasmInstances(): void {
+  idleController.dispose();
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -191,7 +200,10 @@ export function slugCached(rt: RuntimeState | null, raw: string): string {
 
 export function getTreeOfLifeRuntime(): RuntimeState | null {
   if (!wasmEnabled) return null;
-  if (state !== undefined) return state;
+  if (state !== undefined) {
+    if (state !== null) idleController.touch();
+    return state;
+  }
   if (typeof WebAssembly === 'undefined') {
     state = null;
     return null;
@@ -248,6 +260,7 @@ export function getTreeOfLifeRuntime(): RuntimeState | null {
     rt.keyAsmLo = kAsm[0];
     rt.keyAsmHi = kAsm[1];
     state = rt;
+    idleController.touch();
     return state;
   } catch {
     state = null;

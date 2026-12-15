@@ -2,6 +2,7 @@
 // (#1388; decision 2026-12-09-wat-wasm-for-hot-algorithms).
 // Compiles synchronously on main thread, Web Workers, and Node; gracefully falls back to
 // scalar TS (`sampleWeatherBandTs`) when dynamic WebAssembly compilation is disallowed.
+import { createWasmIdleController } from '../../wasm-idle.ts';
 import { WEATHER_BAND_KERNEL_WASM_B64 } from './bytes.ts';
 
 interface WeatherBandKernelExports {
@@ -52,8 +53,17 @@ interface WeatherWasmState {
   precipPtr: number;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedState: WeatherWasmState | null | undefined;
 let disabledForTest = false;
+const idleController = createWasmIdleController(() => {
+  if (cachedState) cachedState = undefined;
+});
+
+/** Releases the growable weather-band WASM instance while keeping the compiled Module cached. */
+export function disposeWeatherBandWasmInstance(): void {
+  idleController.dispose();
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -70,11 +80,15 @@ function align8(n: number): number {
 
 function getWeatherWasmState(): WeatherWasmState | null {
   if (disabledForTest) return null;
-  if (cachedState !== undefined) return cachedState;
+  if (cachedState !== undefined) {
+    if (cachedState !== null) idleController.touch();
+    return cachedState;
+  }
   try {
-    const bytes = decodeBase64(WEATHER_BAND_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      cachedModule = new WebAssembly.Module(decodeBase64(WEATHER_BAND_KERNEL_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as WeatherBandKernelExports;
     cachedState = {
       exports,
@@ -93,6 +107,7 @@ function getWeatherWasmState(): WeatherWasmState | null {
       cloudPtr: 0,
       precipPtr: 0,
     };
+    idleController.touch();
   } catch {
     cachedState = null;
   }

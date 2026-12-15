@@ -3,6 +3,8 @@
 // Strictly <= 4,096 bytes with zero host imports so `new WebAssembly.Module` compiles
 // synchronously on browser main threads, Web Workers, and Node; returns `null` cleanly where
 // sync Wasm compilation is disallowed (falling back to retained pure-TypeScript paths).
+// Synchronous collation/fallback kernel with bounded 1,000 ms idle-instance disposal.
+import { createWasmIdleController } from '../../wasm-idle.ts';
 import { LIFE_PASS2_KERNEL_WASM_B64 } from './bytes.ts';
 
 /** Maximum Pass-1 survivors supported inside `life-pass2-kernel` static buffers. */
@@ -153,6 +155,14 @@ let wasmSupportedCache: boolean | null = null;
 let wasmEnabled = true;
 let compiledModule: WebAssembly.Module | null = null;
 let cachedKernel: LifePass2Kernel | null = null;
+const idleController = createWasmIdleController(() => {
+  cachedKernel = null;
+});
+
+/** Releases the 9-page `life-pass2-kernel` WASM instance while keeping the compiled Module cached. */
+export function disposeLifePass2WasmInstance(): void {
+  idleController.dispose();
+}
 
 /** Check whether synchronous WebAssembly compilation is available in this runtime. */
 export function isLifePass2WasmSupported(): boolean {
@@ -287,5 +297,6 @@ export function getLifePass2Kernel(): LifePass2Kernel | null {
   if (cachedKernel === null) {
     cachedKernel = buildKernel();
   }
+  if (cachedKernel !== null) idleController.touch();
   return cachedKernel;
 }

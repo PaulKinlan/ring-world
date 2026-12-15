@@ -11,6 +11,7 @@ import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../../terrain/layers.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
+import { createWasmIdleController } from '../../wasm-idle.ts';
 import { carvePoint, emptyWaterInfo, type WaterInfo } from '../../water/carve/valley.ts';
 import { resolveVolumeOptionBBandPairs } from '../profiles.ts';
 import { normaliseSU } from '../types.ts';
@@ -136,6 +137,18 @@ let baseRt: BaseKernelRuntime | null = null;
 let volRt: VolumeKernelRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+const baseIdle = createWasmIdleController(() => {
+  baseRt = null;
+});
+const volIdle = createWasmIdleController(() => {
+  volRt = null;
+});
+
+/** Releases the 10-page volume + base WASM instances while keeping compiled Modules cached. */
+export function disposeVolumeWasmInstances(): void {
+  baseIdle.dispose();
+  volIdle.dispose();
+}
 
 /** Returns raw compiled `base-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getBaseKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -239,6 +252,7 @@ function getBaseRuntime(): BaseKernelRuntime | null {
     if (baseRt.ctxF64.buffer !== baseRt.exports.mem.buffer) {
       baseRt = bindBaseViews(baseRt.exports, baseRt.lastRingKey, baseRt.lastCtxRef);
     }
+    baseIdle.touch();
     return baseRt;
   }
   const mod = getBaseKernelWasmModule();
@@ -255,6 +269,7 @@ function getBaseRuntime(): BaseKernelRuntime | null {
     populateInterleavedGradTables(new Float64Array(buffer, 0, 512));
 
     baseRt = bindBaseViews(exports);
+    baseIdle.touch();
     return baseRt;
   } catch {
     wasmUnavailable = true;
@@ -269,6 +284,7 @@ export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
     if (volRt.scanQ.buffer !== volRt.exports.mem.buffer) {
       volRt = bindVolumeViews(volRt.exports);
     }
+    volIdle.touch();
     return volRt;
   }
   const mod = getVolumeKernelWasmModule();
@@ -277,6 +293,7 @@ export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as VolumeKernelExports;
     volRt = bindVolumeViews(exports);
+    volIdle.touch();
     return volRt;
   } catch {
     wasmUnavailable = true;

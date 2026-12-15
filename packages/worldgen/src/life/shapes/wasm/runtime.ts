@@ -7,6 +7,7 @@
 import type { PlantLeaf } from '@arcward/content';
 import { dcosBatch, dsinBatch } from '@arcward/detmath';
 import type { Pcg32 } from '@arcward/rng';
+import { createWasmIdleController } from '../../../wasm-idle.ts';
 import type { LeafBounds, LeafSite } from '../foliage.ts';
 import type { TubeRing } from '../geom.ts';
 import { FROND_KERNEL_WASM_B64, SHAPES_KERNEL_WASM_B64 } from './bytes.ts';
@@ -94,8 +95,18 @@ export interface WasmMeshSink {
 }
 
 let wasmEnabled = true;
-let initialized = false;
+let wasmUnavailable = false;
+let cachedShapesMod: WebAssembly.Module | null = null;
+let cachedFrondMod: WebAssembly.Module | null = null;
 let stateCache: ShapesRuntimeState | null = null;
+const idleController = createWasmIdleController(() => {
+  stateCache = null;
+});
+
+/** Releases the 8-page shapes + frond WASM instances while keeping compiled Modules cached. */
+export function disposeShapesWasmInstances(): void {
+  idleController.dispose();
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -105,18 +116,9 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 function instantiateKernel<TExports extends { readonly mem: WebAssembly.Memory }>(
-  b64: string,
+  module: WebAssembly.Module,
 ): KernelViews<TExports> | null {
-  if (
-    typeof WebAssembly === 'undefined' ||
-    typeof WebAssembly.Module !== 'function' ||
-    typeof WebAssembly.Instance !== 'function'
-  ) {
-    return null;
-  }
   try {
-    const bytes = decodeBase64(b64);
-    const module = new WebAssembly.Module(bytes);
     const instance = new WebAssembly.Instance(module);
     const exports = instance.exports as unknown as TExports;
     const buf = exports.mem.buffer;
@@ -138,36 +140,61 @@ function instantiateKernel<TExports extends { readonly mem: WebAssembly.Memory }
   }
 }
 
-function getRuntimeState(): ShapesRuntimeState | null {
-  if (!wasmEnabled) return null;
-  if (!initialized) {
-    initialized = true;
-    try {
-      const shapes = instantiateKernel<ShapesExports>(SHAPES_KERNEL_WASM_B64);
-      if (!shapes) {
-        stateCache = null;
-        return null;
-      }
-      const frond = instantiateKernel<FrondExports>(FROND_KERNEL_WASM_B64);
-      if (!frond) {
-        stateCache = null;
-        return null;
-      }
-      const sBuf = shapes.exports.mem.buffer;
-      stateCache = {
-        shapes,
-        frond,
-        tubeCosF64: new Float64Array(sBuf, OFF_TUBE_COS, MAX_TUBE_SIDES),
-        tubeSinF64: new Float64Array(sBuf, OFF_TUBE_SIN, MAX_TUBE_SIDES),
-        cachedTubeSides: -1,
-        angleScratch: new Float64Array(MAX_CHUNK * 4),
-        tubeAngleScratch: new Float64Array(MAX_TUBE_SIDES),
-      };
-    } catch {
-      stateCache = null;
-    }
+function ensureCompiledModules(): boolean {
+  if (wasmUnavailable) return false;
+  if (cachedShapesMod !== null && cachedFrondMod !== null) return true;
+  if (
+    typeof WebAssembly === 'undefined' ||
+    typeof WebAssembly.Module !== 'function' ||
+    typeof WebAssembly.Instance !== 'function'
+  ) {
+    wasmUnavailable = true;
+    return false;
   }
-  return stateCache;
+  try {
+    if (cachedShapesMod === null) {
+      cachedShapesMod = new WebAssembly.Module(decodeBase64(SHAPES_KERNEL_WASM_B64));
+    }
+    if (cachedFrondMod === null) {
+      cachedFrondMod = new WebAssembly.Module(decodeBase64(FROND_KERNEL_WASM_B64));
+    }
+    return true;
+  } catch {
+    wasmUnavailable = true;
+    return false;
+  }
+}
+
+function getRuntimeState(): ShapesRuntimeState | null {
+  if (!wasmEnabled || wasmUnavailable) return null;
+  if (stateCache !== null) {
+    idleController.touch();
+    return stateCache;
+  }
+  if (!ensureCompiledModules() || cachedShapesMod === null || cachedFrondMod === null) {
+    return null;
+  }
+  try {
+    const shapes = instantiateKernel<ShapesExports>(cachedShapesMod);
+    if (!shapes) return null;
+    const frond = instantiateKernel<FrondExports>(cachedFrondMod);
+    if (!frond) return null;
+    const sBuf = shapes.exports.mem.buffer;
+    stateCache = {
+      shapes,
+      frond,
+      tubeCosF64: new Float64Array(sBuf, OFF_TUBE_COS, MAX_TUBE_SIDES),
+      tubeSinF64: new Float64Array(sBuf, OFF_TUBE_SIN, MAX_TUBE_SIDES),
+      cachedTubeSides: -1,
+      angleScratch: new Float64Array(MAX_CHUNK * 4),
+      tubeAngleScratch: new Float64Array(MAX_TUBE_SIDES),
+    };
+    idleController.touch();
+    return stateCache;
+  } catch {
+    stateCache = null;
+    return null;
+  }
 }
 
 /** Toggle WASM acceleration on/off (primarily for TS parity & fallback tests). */

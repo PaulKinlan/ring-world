@@ -12,6 +12,7 @@ import {
   type RingContext,
 } from '../../context/ring-context.ts';
 import { evalRimScale, snowLineForUAbs } from '../../terrain/layers.ts';
+import { createWasmIdleController } from '../../wasm-idle.ts';
 import { OVERVIEW_KERNEL_WASM_B64 } from './bytes.ts';
 
 const CHUNK_TEXELS = 2048;
@@ -111,6 +112,14 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: OverviewKernelRuntime | null = null;
 let wasmUnavailable = false;
 const rowBuilderScratch = { yB: 0, bands: 0 };
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the 2-page overview-kernel WASM instance while keeping the compiled Module cached. */
+export function disposeOverviewWasmInstance(): void {
+  idleController.dispose();
+}
 
 /** Returns the raw compiled `overview-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getOverviewKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -144,7 +153,10 @@ export function seedOverviewKernelWasmModule(mod: WebAssembly.Module): void {
 }
 
 function getRuntime(): OverviewKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getOverviewKernelWasmModule();
   if (mod === null) return null;
@@ -179,6 +191,7 @@ function getRuntime(): OverviewKernelRuntime | null {
       lastRingKey: null,
       lastCtxRef: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
