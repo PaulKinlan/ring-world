@@ -55,4 +55,12 @@ Measured against `origin/main` baseline (`surface-nets.wasm`: `4,079 B`, `0` SIM
 - `node packages/render/src/digging/wasm/build.ts --check` — passed (`4,091 B <= 4,096 B`)
 - `pnpm --filter @arcward/render exec vitest run --project node src/digging/surface-nets.test.ts src/digging/pass.test.ts src/digging/atlas-pool.test.ts src/wasm-idle.test.ts` — passed (`39/39` tests; `m2-digging-mesh` best `0.251 ms`, `0.233 ms` scaled vs `2 ms` budget)
 - `pnpm --filter @arcward/tool-check exec vitest run src/wasm-simd-fallback.test.ts` — passed (`2/2` tests)
-- `TURBO_FORCE=true pnpm check --strict --browser=none` — pending final commit
+- `TURBO_FORCE=true pnpm check --strict --browser=none` — passed on `49a6c54ba` in `39 s` (`24/24` repo checks, `7/7` Turbo tasks, `bundle-budget: passed`)
+
+## Verification (Stage-2, With Chromium WebGPU + Visual Baseline)
+
+- `env -u CI pnpm check --strict` (on code commit `63bb27dbc`, `origin/main@fa5ab55cc` merged cleanly, `MAIN_AHEAD_BY=0`):
+  - `pnpm check passed on 63bb27dbc in 84 s` (`repo checks: passed in 4.4 s`, `@arcward/render:test:browser`: `180 passed | 1 skipped (181)` files / `564 passed | 1 skipped (565)` tests in `48.31 s` under `apple · metal-3`, `bundle-budget: passed`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` (on `63bb27dbc`, `apple · metal-3`):
+  - `17/17` passed in `22.81 s` (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.93%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.02%`; intermittent `ref-high-day` settle timing flake filed separately as `#6730`).
+- `Workers Builds: arcward` — passed (`1m10s`) on code commit `63bb27dbc`.
