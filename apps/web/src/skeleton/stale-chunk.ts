@@ -3,7 +3,11 @@
 // `import(...)` failures when online, emits one deduplicated `web.stale-chunk` telemetry event
 // (instead of spamming `obs.error`), and surfaces a gentle non-blocking reload notice.
 import { obs } from '@arcward/obs';
-import { type ChunkReloadStorage, tryGuardedStaleChunkReload } from './chunk-reload.ts';
+import {
+  type ChunkReloadStorage,
+  registerActiveStaleChunkReporter,
+  tryGuardedStaleChunkReload,
+} from './chunk-reload.ts';
 
 const STYLE_ID = 'aw-stale-chunk-style';
 const NOTICE_CLASS = 'aw-stale-chunk-notice';
@@ -285,6 +289,15 @@ let activeHandler: StaleChunkRecoveryHandle | null = null;
 let bootFallbackHandler: StaleChunkRecoveryHandle | null = null;
 let styleRefCount = 0;
 
+function setActiveHandler(next: StaleChunkRecoveryHandle | null): void {
+  activeHandler = next;
+  registerActiveStaleChunkReporter(
+    next
+      ? (err, source, fromPreloadEvent) => next.handleError(err, source, fromPreloadEvent)
+      : null,
+  );
+}
+
 function acquireStyle(doc: Document): boolean {
   if (!doc.head || typeof doc.createElement !== 'function') return false;
   styleRefCount++;
@@ -512,7 +525,7 @@ export function installStaleChunkRecovery(
         bootFallbackHandler = null;
       }
       if (activeHandler === handle) {
-        activeHandler = isBootFallback ? null : bootFallbackHandler;
+        setActiveHandler(isBootFallback ? null : bootFallbackHandler);
       }
       if (win && typeof win.removeEventListener === 'function') {
         try {
@@ -542,9 +555,9 @@ export function installStaleChunkRecovery(
 
   if (isBootFallback) {
     bootFallbackHandler = handle;
-    if (!activeHandler) activeHandler = handle;
+    if (!activeHandler) setActiveHandler(handle);
   } else {
-    activeHandler = handle;
+    setActiveHandler(handle);
   }
   return handle;
 }
