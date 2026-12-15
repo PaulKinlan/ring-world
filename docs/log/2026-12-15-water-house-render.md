@@ -69,7 +69,19 @@ Playwright Chromium/SwiftShader 768×432, URLs above: both HTTP 200, the opt-in
 route posted one blocked snapshot through Worker/MessagePort; with repairs off,
 none. The same route at `21.855,-29.768` opened the 0/15 solo work prompt and
 requested the lazy water-house chunk on opt-in. The early software screenshot
-was still streaming, so this is a bridge check, not proof of hardware timing.
+was still streaming. Rechecked arrival on `ea881d49-arcward.kinlan-test.workers.dev`
+(`8d538b39b`, `&q=low`), allowing 97 s for software rendering before capture.
+The intact house, dry bed, open doorway and tower stood in the forest where the
+control showed bare terrain. Used the four site work buttons in order: 4, 8,
+12, complete. Observed exactly `[false, true]` in site snapshots. The completion
+camera looked up toward the arch, so the close film comparison is from the
+isolated test, not that final live frame. Local `/tmp/6498-live-true.png` and
+`/tmp/6498-live-after.png` outside Git. The production build reports 8.71 kB
+for the lazy chunk; the off control requested none.
+
+`pnpm install --frozen-lockfile` then `pnpm check` passed on `fbcb1624c` in
+927 s, including the full render browser suite (187 files passed, one skipped).
+See #6700 for the check receipt after subsequent main integration.
 
 No physical adapter here (`/dev/dri` absent). **needs-gpu-check**: hardware
 p95 delta on/off via `pnpm bench --gpu-check`, High/Low reference comparisons,
