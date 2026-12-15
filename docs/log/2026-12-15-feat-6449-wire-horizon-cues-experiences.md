@@ -6,9 +6,11 @@
   - `apps/web/src/options-drawer/life-density.ts` (`subscribeLifeDensity`)
   - `apps/web/src/workers/{default-render-bridges,render-bridges-lazy}.ts`
   - `apps/web/src/bench/{shot-clean-view,shot-clean-view.test}.ts` (add `'horizon-cues'` to `BENCH_DEFAULT_OPT_OUT_FLAGS` for `?benchShot=1`)
+  - `tools/check/src/ratchets/default-flags-ceiling.ts` (`72 -> 73` for `horizon-cues` graduating under `living-ring`)
+  - `README.md` (updated flags table via `pnpm --filter @arcward/web flags:doc`)
   - `docs/log/2026-12-15-feat-6449-wire-horizon-cues-experiences.md`
-- **Base commit:** `de86b20ee` (`origin/main`).
-- **Touched zero outside scope:** Left `apps/web/vite.config.ts`, `dev/rolldown-chunks.ts`, `dev/default-boot-barrel.ts`, and `packages/render/src/frame/**` untouched.
+- **Base commit:** `de86b20ee` (`origin/main`), merged `origin/main@7878a8b3d`.
+- **Touched zero outside scope:** Left `apps/web/vite.config.ts`, `dev/rolldown-chunks.ts`, `dev/default-boot-barrel.ts`, `dev/worklet-dist.test.ts`, and `packages/render/src/frame/**` untouched.
 
 ## What was missing (`origin/main@de86b20ee`)
 
@@ -28,5 +30,5 @@
 
 ## Checks
 
-- Targeted Vitest (`8/8` files, `69/69` tests in `6.35 s`): `experiences/boot-and-bridge.test.ts`, `experiences/experiences.test.ts`, `bench/shot-clean-view.test.ts`, `skeleton/default-flags.test.ts`, `skeleton/wire.test.ts`, `workers/render-bridges.test.ts`, `skeleton/bundle-diet.test.ts`, `flags/clean-view-coverage.test.ts` all passed.
-- Pending below: full Stage 1 strict check (`pnpm check --strict --browser=none`) on committed head.
+- Targeted Vitest + typecheck + ratchets passed after hook-signature & ceiling fixes (`echo-stones/render-bridge.test.ts`, `flags/builders-gate-and-rim-launch-plumes.test.ts`, `skeleton/flags-doc.test.ts`, `experiences/boot-and-bridge.test.ts`, `@arcward/tool-check:test:node` `29/29` / `225/225`).
+- Full Stage 1 strict off-GPU check (`pnpm check --strict --browser=none`) and `index.html` bare `/` preload verification executed on committed branch head after merging `origin/main@7878a8b3d` (results recorded on Draft PR).
