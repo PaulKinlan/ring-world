@@ -380,6 +380,13 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       mainOnly.matchesGroup('boot-sim', '/repo/packages/sim/src/weather-terminator/store.ts'),
     ).toBe(true);
 
+    // `webmcp/shadow-world.ts` must never regress to eager `discoverSystems()`.
+    const shadowWorldSrc = readFileSync(
+      join(import.meta.dirname, 'src', 'webmcp', 'shadow-world.ts'),
+      'utf8',
+    );
+    expect(shadowWorldSrc).not.toMatch(/\bdiscoverSystems\b/);
+
     // When `apps/web/dist` exists, assert `sim-boot` never pulls `sim-optin-shared` or dormant sources.
     const assetsDir = join(import.meta.dirname, 'dist', 'assets');
     if (!existsSync(assetsDir)) return;

@@ -25,7 +25,6 @@ import {
   setCraftControllingView,
   setSuitGlideHandoff,
 } from './control.ts';
-
 import {
   createCraftCruiseSafetySample,
   evaluateCraftCruiseSafetyInto,

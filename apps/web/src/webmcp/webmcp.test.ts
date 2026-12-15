@@ -1,8 +1,6 @@
 // Deterministic unit & integration tests for `?flags=webmcp` (WebMCP v2).
 // Verifies W3C `navigator.modelContext` registration, all 9 perception/catalog/route/navigation/render tools,
 // O'Neill cylinder habitat geometry & g(h), rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   absS,
   type MainToRender,
@@ -2236,9 +2234,6 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
   });
 
   it('uses discoverCoreSystems + thermalsSystem synchronously without eager discoverSystems (#6309)', async () => {
-    const shadowSrc = readFileSync(join(import.meta.dirname, 'shadow-world.ts'), 'utf8');
-    expect(shadowSrc).not.toMatch(/\bdiscoverSystems\b/);
-
     const { createShadowWorldCache } = await import('./shadow-world.ts');
     const cache = createShadowWorldCache();
     const { app } = makeFakeApp('amber-hollow');
