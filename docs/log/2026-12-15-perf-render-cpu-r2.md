@@ -15,13 +15,13 @@ Profiling `pnpm --filter @arcward/render bench` on `origin/main@9b29da4c9` ident
 
 ## Changes (strictly inside `packages/render/src/inscriptions/**`)
 
-- **`packages/render/src/inscriptions/atlas.ts` (`430 <= 600` LOC)**:
+- **`packages/render/src/inscriptions/atlas.ts` (`438 <= 600` LOC)**:
   - Cached module-level constants (`CELL_PX`, `ATLAS_W`, `INV_CELL_PX`) and reusable `Float64Array(16384)` cell scratch (`CELL_SDF_SCRATCH`, reset in-place over the active cell union `[ux0..ux1] x [uy0..uy1]`).
   - Precomputed per-stroke geometry once per stroke (`dot`, `line` with per-row `t`-slab `x`-narrowing, `arc` with per-row outer chord & inner hollow-disk jump and squared-distance/annular rejection before `Math.atan2`), replacing `Math.hypot` with `Math.sqrt(dx * dx + dy2)` while keeping exact float quantization (`0` LSB diff vs unoptimized scalar oracle).
 - **`packages/render/src/inscriptions/wasm/atlas-kernel.wat`, `bytes.ts`, `wasm.ts` (`268 <= 600` LOC)**:
   - Compacted stroke staging to `40 B` (`10 * f32`, eliminating `10` `f32.demote_f64` per stroke) + active row union `CELL_UY0`/`CELL_UY1` at `192..239`.
   - Zeroed rows outside `[uy0..uy1]` directly via `$zeroCellRows`, initialized `CELL_SDF` & inlined `$quantize4` only across `[uy0..uy1]`, added per-row `t`-slab narrowing on lines, per-row circle chord narrowing on arcs, and `i32x4.all_true` endpoint-skip when all 4 lanes fall inside the arc span.
-- **`packages/render/src/inscriptions/wasm.test.ts` (`290 <= 600` LOC)**:
+- **`packages/render/src/inscriptions/wasm.test.ts` (`299 <= 600` LOC)**:
   - Added oracle test comparing both `rasterizeGlyphAtlasIntoTs` (`0` LSB max diff) and `rasterizeGlyphAtlasInto` (`<= 1` LSB max diff) against the unoptimized `Math.hypot` scalar formula across styles, `(0, 0)` corner dot, axis-aligned & diagonal lines, and partial arcs.
 
 ## Design 70 WASM Budget & Residency

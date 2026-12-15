@@ -242,14 +242,17 @@ describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
     const script = buildFallbackGlyphScript(42n);
     // Include single-corner (0,0) dot, horizontal/vertical lines, diagonal, and tight partial arc.
     const cornerId = LORE_CONCEPT_IDS[0] as LoreConceptId;
-    script.glyphs[cornerId] = {
-      concept: cornerId,
-      strokes: [
-        { kind: 'dot', cx: 0.002, cy: 0.002, r: 0.035 },
-        { kind: 'line', x1: 0.16, y1: 0.5, x2: 0.84, y2: 0.5 },
-        { kind: 'line', x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 },
-        { kind: 'arc', cx: 0.5, cy: 0.5, r: 0.24, startRad: 0.3, endRad: 3.9 },
-      ],
+    const testGlyphs: Record<LoreConceptId, BuilderGlyph> = {
+      ...script.glyphs,
+      [cornerId]: {
+        concept: cornerId,
+        strokes: [
+          { kind: 'dot', cx: 0.002, cy: 0.002, r: 0.035 },
+          { kind: 'line', x1: 0.16, y1: 0.5, x2: 0.84, y2: 0.5 },
+          { kind: 'line', x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 },
+          { kind: 'arc', cx: 0.5, cy: 0.5, r: 0.24, startRad: 0.3, endRad: 3.9 },
+        ],
+      },
     };
 
     const oracle = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
@@ -258,7 +261,7 @@ describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
 
     for (let idx = 0; idx < LORE_CONCEPT_IDS.length; idx++) {
       const cid = LORE_CONCEPT_IDS[idx] as LoreConceptId;
-      const strokes = script.glyphs[cid]?.strokes ?? [];
+      const strokes = testGlyphs[cid]?.strokes ?? [];
       if (strokes.length === 0) continue;
       const ox = (idx % 6) * 128;
       const oy = Math.floor(idx / 6) * 128;
@@ -278,9 +281,9 @@ describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
       }
     }
 
-    rasterizeGlyphAtlasIntoTs(script.glyphs, tsOut);
+    rasterizeGlyphAtlasIntoTs(testGlyphs, tsOut);
     setForceAtlasWasmFallback(false);
-    rasterizeGlyphAtlasInto(script.glyphs, wasmOut);
+    rasterizeGlyphAtlasInto(testGlyphs, wasmOut);
 
     let maxTsDiff = 0;
     let maxWasmDiff = 0;
