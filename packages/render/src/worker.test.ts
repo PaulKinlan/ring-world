@@ -1146,7 +1146,7 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
     const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
     const captureSpy = vi
       .spyOn(Renderer.prototype, 'captureOneShot')
-      .mockImplementation(async ({ maxDim }) => {
+      .mockImplementation(async ({ maxDim } = {}) => {
         const w = maxDim ?? 384;
         const h = 216;
         return { width: w, height: h, rgba: new Uint8Array(new ArrayBuffer(w * h * 4)) };
