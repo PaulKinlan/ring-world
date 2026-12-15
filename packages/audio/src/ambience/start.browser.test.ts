@@ -58,9 +58,9 @@ async function pollStats(
   ready: (stats: Awaited<ReturnType<typeof handle.stats>>) => boolean,
   maxWaitMs = 2000,
 ): Promise<Awaited<ReturnType<typeof handle.stats>>> {
-  const deadline = performance.now() + maxWaitMs;
+  const deadline = Date.now() + maxWaitMs;
   let stats = await handle.stats();
-  while (!ready(stats) && performance.now() < deadline) {
+  while (!ready(stats) && Date.now() < deadline) {
     await sleep(50);
     stats = await handle.stats();
   }
