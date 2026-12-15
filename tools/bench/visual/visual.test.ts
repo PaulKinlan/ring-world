@@ -23,7 +23,6 @@ import { buildComparisonHtml } from './report.ts';
 import {
   buildShotUrl,
   CORE_REFERENCE_VIEW_IDS,
-  captureSettledShot,
   defaultBaselinesDir,
   discoverReferenceScenes,
   filterRunnableReferenceScenes,
@@ -106,31 +105,6 @@ describe('bench visual unit helpers', () => {
     // Truncated RGBA buffers still fail loudly.
     expect(() => inspectUniformFrame({ width: 4, height: 4, data: new Uint8Array(8) })).toThrow(
       /RGBA buffer truncated/,
-    );
-  });
-
-  it('requires two quiet intervals after a late high-day change without consulting a baseline (#6441)', async () => {
-    const frame = (r: number) => {
-      const image = solidImage(16, 12, 60, 120, 200);
-      for (let i = 0; i < 10; i++) image.data[i * 4] = r;
-      return encodePng(image);
-    };
-    const frames = [frame(61), frame(62), frame(100), frame(101), frame(102)] as const;
-    let reads = 0;
-    const capture = async () => frames[reads++] ?? frames[4];
-    const pause = async () => {};
-    expect(await captureSettledShot('ref-high-day', 'test', capture, pause)).toBe(frames[4]);
-    expect(reads).toBe(5);
-    reads = 0;
-    expect(await captureSettledShot('ref-first-light', 'test', capture, pause)).toBe(frames[0]);
-    expect(reads).toBe(1);
-    const changing = async () => frames[reads++ % 2 === 0 ? 0 : 2];
-    await expect(captureSettledShot('ref-high-day', 'test', changing, pause)).rejects.toThrow(
-      /ref-high-day.*did not settle/,
-    );
-    const black = async () => encodePng(solidImage(16, 12, 0, 0, 0));
-    await expect(captureSettledShot('ref-high-day', 'test', black, pause)).rejects.toThrow(
-      /solid rgb/,
     );
   });
 

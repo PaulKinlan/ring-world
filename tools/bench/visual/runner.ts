@@ -10,6 +10,9 @@ import type { BenchQuality, BenchScene } from '../src/types.ts';
 import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
+import { captureVisualPng, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
+
+export { VISUAL_SCREENSHOT_OPTIONS, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
 
 export type VisualMode = 'software' | 'hardware';
 
@@ -82,13 +85,6 @@ export const VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS = 90_000;
 export const VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS = 30_000;
 /** Single isolated retry allowed when a software visual capture hits a transient first-frame timeout (#2310). */
 export const VISUAL_SOFTWARE_FIRST_FRAME_RETRIES = 1;
-/** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
-export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
-/** Playwright screenshot options shared by every visual scene capture (#594). */
-export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
-  type: 'png',
-  timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
-};
 
 /**
  * Budget for one scene's terrain settle wait before a stall is judged: the page waits this long
@@ -514,42 +510,6 @@ interface SceneCaptureParams {
   readonly log: (line: string) => void;
 }
 
-// Shot readiness tracks terrain, not late cloud/vegetation changes (#6441). For the
-// low-res high-day view require two quiet intervals in the composited image. Never
-// consult the baseline here: even a stable regression must reach the comparison.
-export async function captureSettledShot(
-  id: string,
-  adapter: string,
-  capture: (timeout: number) => Promise<Uint8Array>,
-  pause = () => new Promise<void>((resolve) => setTimeout(resolve, 500)),
-): Promise<Uint8Array> {
-  const deadline = performance.now() + VISUAL_SCREENSHOT_TIMEOUT_MS;
-  const first = await capture(VISUAL_SCREENSHOT_TIMEOUT_MS);
-  if (id !== 'ref-high-day') return first;
-
-  let previous = decodePng(first);
-  assertNonUniformCapture(previous, id, adapter);
-  let quiet = 0;
-  let drift = 0;
-  for (let sample = 0; sample < 12; sample++) {
-    await pause();
-    const remaining = Math.floor(deadline - performance.now());
-    if (remaining <= 0) break;
-    const bytes = await capture(remaining);
-    const current = decodePng(bytes);
-    assertNonUniformCapture(current, id, adapter);
-    const diff = compareRgba(previous, current, {
-      channelThreshold: DEFAULT_CHANNEL_THRESHOLD,
-      maxDiffRatio: 0.01,
-    });
-    drift = diff.diffRatio;
-    quiet = diff.passed ? quiet + 1 : 0;
-    if (quiet === 2) return bytes;
-    previous = current;
-  }
-  throw new Error(`${id} did not settle (last frame drift ${(100 * drift).toFixed(2)}%)`);
-}
-
 async function captureSceneOnPage(
   page: Page,
   p: SceneCaptureParams,
@@ -615,18 +575,14 @@ async function captureSceneOnPage(
       );
     }
 
-    const adapterLabel = formatAdapter(ready.adapter);
-    const capture = async (timeout: number) =>
-      new Uint8Array(await page.screenshot({ ...VISUAL_SCREENSHOT_OPTIONS, timeout }));
-    const pngBytes =
-      p.mode === 'software'
-        ? await captureSettledShot(p.scene.id, adapterLabel, capture)
-        : await capture(VISUAL_SCREENSHOT_TIMEOUT_MS);
+    const lowResOnHardware = p.mode === 'software' && !resolvedSoftware;
+    const pngBytes = await captureVisualPng(page, p.scene.id, lowResOnHardware);
     if (pageErrors.length > 0) throw new Error(pageErrors.join('; '));
     const captureMs = performance.now() - startedAt;
     await writeFile(currentOutPath, pngBytes);
     wroteCurrent = true;
     const actual = decodePng(pngBytes);
+    const adapterLabel = formatAdapter(ready.adapter);
     assertNonUniformCapture(actual, p.scene.id, adapterLabel);
     if (p.updateBaselines) {
       await mkdir(dirname(baselineRepoPath), { recursive: true });
