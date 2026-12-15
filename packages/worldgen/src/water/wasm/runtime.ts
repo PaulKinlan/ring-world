@@ -16,7 +16,7 @@ import {
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
-import { resolveTerrainVersion } from '../../terrain/v2.ts';
+import { resolveTerrainVersion, v2WarpStartH0 } from '../../terrain/v2.ts';
 import { WATER_GROUND_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MAX_GRID_DIM = 256;
@@ -90,6 +90,7 @@ interface WaterGroundKernelExports {
     localPeriodS: number,
     octaveEnd: number,
     localNorm: number,
+    v2: number,
   ): void;
 }
 
@@ -98,6 +99,7 @@ interface WaterGroundKernelRuntime {
   readonly octH0Builder: Int32Array;
   readonly octH0Fbm: Int32Array;
   readonly octH0Ridged: Int32Array;
+  readonly warpH0: Int32Array;
   readonly provCdf: Float64Array;
   readonly styleAmp: Float64Array;
   readonly styleRidge: Float64Array;
@@ -179,7 +181,8 @@ function getRuntime(): WaterGroundKernelRuntime | null {
       exports,
       octH0Builder: new Int32Array(buffer, 4096, 4),
       octH0Fbm: new Int32Array(buffer, 4112, 16),
-      octH0Ridged: new Int32Array(buffer, 4176, 16),
+      octH0Ridged: new Int32Array(buffer, 4176, TERRAIN_OCTAVES),
+      warpH0: new Int32Array(buffer, 4224, 2),
       provCdf: new Float64Array(buffer, 4240, MAX_PROVINCE_STYLES),
       styleAmp: new Float64Array(buffer, 4752, MAX_PROVINCE_STYLES),
       styleRidge: new Float64Array(buffer, 5264, MAX_PROVINCE_STYLES),
@@ -193,7 +196,7 @@ function getRuntime(): WaterGroundKernelRuntime | null {
       rowRimScale: new Float64Array(buffer, 18688, MAX_GRID_DIM),
       rowYL: new Float64Array(buffer, 20736, MAX_GRID_DIM),
       outBaseH: new Float64Array(buffer, 32768, BAND_MAX_CELLS),
-      bufMask: new Uint8Array(buffer, 196608, BAND_MAX_CELLS),
+      bufMask: new Uint8Array(buffer, 22784, BAND_MAX_CELLS),
       lastRingKey: '',
     };
     return runtime;
@@ -209,7 +212,6 @@ export function isWaterWasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: WaterGroundKernelRuntime, ctx: RingContext): boolean {
-  if (resolveTerrainVersion(ctx) === 2) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
@@ -232,6 +234,9 @@ function ensureRingTables(rt: WaterGroundKernelRuntime, ctx: RingContext): boole
     rt.octH0Fbm[i] = octaveStartH0(ctx.fbmSeed, i);
     rt.octH0Ridged[i] = octaveStartH0(ctx.ridgedSeed, i);
   }
+  const { hx, hy } = v2WarpStartH0(ctx);
+  rt.warpH0[0] = hx;
+  rt.warpH0[1] = hy;
   const styles = ctx.provinceStyles;
   const cdf = ctx.provinceCdf;
   for (let i = 0; i < styleCount; i++) {
@@ -301,6 +306,9 @@ export function fillWaterBaseGridWasm(
   ) {
     return false;
   }
+  const v2 = resolveTerrainVersion(ctx) === 2;
+  // Outside the direct-warp domain the reference uses unwarped smooth ridges.
+  if (v2 && (halfW >= 1e9 || !Number.isInteger(localPeriodS) || localPeriodS <= 0)) return false;
   const builderSkew = ctx.builderSkew;
   const builderBandPhase = ctx.builderBandPhase;
   const builderBandAmp = ctx.builderBandAmp;
@@ -383,6 +391,7 @@ export function fillWaterBaseGridWasm(
       localPeriodS,
       octaves,
       LOCAL_OCTAVE_NORM,
+      v2 ? 1 : 0,
     );
 
     for (let k = 0; k < bandCells; k++) {
