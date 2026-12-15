@@ -24,16 +24,22 @@
 
 ## Verification
 
-### Stage 1 (pure-Node off-GPU checks, `0` Chromium)
+### Stage 1 (pure-Node off-GPU checks, `71157741d`, `0` Chromium)
 
 - `node packages/render/src/fauna/wasm/build.ts --check`: passed (`2451 B <= 4096 B`, `0` imports, `0` Relaxed SIMD).
-- `@arcward/sim` fauna suite (`src/fauna/`): `7/7` files, `46/46` tests passed (`ground-slope.test.ts` `3/3`, `stepCreatures(192)` wasm `0.0235 ms/tick` vs `0.40 ms` budget, `stepFauna` `0.1110 ms/tick`).
-- `@arcward/render` node fauna suite (`src/fauna/`): `7/7` files, `45/45` tests passed (`slope.test.ts` `4/4` covering yaw projection, TS/WASM/Modular parity, tightened behind/3D-slope/horizontal-frustum culling bounds, analytical sole height error `< 1%` body length across all 3 procedural & modular LODs, and contact-shadow normal clearance; `pack 2048 fauna` norm `0.0197 ms` vs `0.35 ms` budget).
+- `@arcward/sim` fauna suite (`src/fauna/`): `7/7` files, `46/46` tests passed (`ground-slope.test.ts` `3/3`, `stepCreatures(192)` wasm `0.0222 ms/tick` vs `0.40 ms` budget, `stepFauna` `0.0957 ms/tick`).
+- `@arcward/render` node fauna suite (`src/fauna/`): `7/7` files, `45/45` tests passed (`slope.test.ts` `4/4` covering yaw projection, TS/WASM/Modular parity, tightened behind/3D-slope/horizontal-frustum culling bounds, analytical sole height error `< 1%` body length across all 3 procedural & modular LODs, and contact-shadow normal clearance; `pack 2048 fauna` norm `0.0268 ms` vs `0.35 ms` budget).
 - `@arcward/web` node fauna + render-bridges suite (`src/fauna/`, `src/workers/render-bridges.test.ts`): `7/7` files, `32/32` tests passed (`render-bridge-slope.test.ts` `3/3` covering v1/v2 round-trips, tampered/truncated/unknown-version rejection, MessagePort worker transfer, and Option B glass flattening).
-- `node --experimental-strip-types tools/check/src/cli.ts`: `24/24` repo checks passed; `pnpm -r typecheck`: `29/29` workspace projects passed; Biome: `0` errors, `0` warnings across all `19` touched/added files.
-- Full `pnpm check --strict --browser=none` + `@arcward/tool-check test`: recorded on PR comment.
+- `pnpm check --strict --browser=none`: `pnpm check passed on 71157741d in 79 s` (`24/24` repo checks in `4.9 s`, `14/14` tasks incl. `@arcward/sim:test:node` `121+1s/122`, `@arcward/render:test:node` `339/339`, `@arcward/web:test:node` `475/475`, `@arcward/collector:test:node` `88/88`, `@arcward/web:build` + `bundle-budget: passed`); `pnpm --filter @arcward/tool-check test`: `31/31` files, `232/232` tests passed.
 
-### Stage 2 (WebGPU real-GPU verification)
+### Stage 2 (WebGPU real-GPU verification, `70fad5bd4` on `origin/main@5bf990c4c`, `apple · metal-3`)
 
-- Pending `@verifier` Part-1 off-GPU pass and `@coordinator` `[chromium-slot GRANTED]`:
-  - `packages/render/src/fauna/slope-grounding.browser.test.ts` (production WGSL compute sole height error `< 1%` body length across all 3 LODs & shadow clearance, fixed side & front views on `0°`/`5°`/`10°` level/uphill/downhill/traverse across walk/turn/stop/reduced motion, unchanged glider & shoaler, Low/High 192-creature dense herd GPU p50 comparison) + full exact-head `pnpm check --strict` + `@arcward/tool-bench test:browser`.
+- `packages/render/src/fauna/slope-grounding.browser.test.ts` (`3/3` tests, `363 ms`), `motion.browser.test.ts` (`1/1`, `27 ms`), `pass.browser.test.ts` (`5/5`, `380 ms`):
+  - Production WGSL compute probe (`608` cases across `LOD0/1/2` procedural & modular meshes, `0°`/`5°`/`10°` level/uphill/downhill/traverse, walk/turn/stop/reduced motion): **`maxSoleErr = 0.0000% bodyLength` (`< 1%`)**, **`maxShadowClearanceErr = 0.000000 m`**.
+  - Fixed side & front WebGPU views across `0°`/`5°`/`10°` level, uphill, downhill, and traverse (walk, turn, stop, reduced motion): terrestrial silhouettes and contact shadows track the tilted ground plane cleanly; airborne `glider` and aquatic `shoaler` frames match flat baseline with `0` pixel diff.
+  - Dense 192-creature herd flat vs sloped GPU pass timing (`drawn = 192`, `calls = 17`, `0` extra draws, `0` validation errors):
+    - Standalone: Low (`1920x1080`) flat `0.1485 ms` vs sloped `0.1168 ms`; High (`2560x1440`) flat `0.1351 ms` vs sloped `0.1175 ms`.
+    - Inside full browser suite: Low flat `0.3317 ms` vs sloped `0.3298 ms`; High flat `0.0945 ms` vs sloped `0.0952 ms`.
+- Full uncached `pnpm check --strict` (default `maxWorkersCap: 1`): **`pnpm check passed on 70fad5bd4 in 217 s`** (`repo checks` `24/24` in `4.3 s`, `14/14` Node/build tasks + `bundle-budget: passed`, `@arcward/render:test:browser` `186 passed | 1 skipped (187)`, `@arcward/sim:test:browser` `1/1`, `@arcward/web:test:browser` `145/145` + `22 passed | 1 skipped (23)`, `0` failures, `0` reruns).
+- `Workers Builds: arcward`: `completed / success` (`152912149201` on identical non-doc tree `70fad5bd4`).
+- `pnpm --filter @arcward/tool-bench test:browser` (`apple · metal-3`): **`17/17` passed in `21.83 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.61%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.20%`).
