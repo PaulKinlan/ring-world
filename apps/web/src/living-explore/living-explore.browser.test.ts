@@ -244,7 +244,6 @@ describe('living-explore v7 browser UI', () => {
       'cylinder-cityglow',
       'kelp-forest',
       'sun-glitter',
-      'fog-bow',
       'canopy-mist',
       'diamond-dust',
       'anticrepuscular-rays',
