@@ -15,8 +15,10 @@ import {
   type ShaderDebugProbe,
   type SidekickRenderState,
   type SidekickRenderUpdate,
+  type WaterHouseSite,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 
 interface RenderFlagsTarget {
   setRenderFlags(flags: ReadonlySet<string>): void;
@@ -196,6 +198,95 @@ export class SidekickStateRouter {
   }
 }
 
+// #6497: the only surveyed solo pad (sill-weir, small, terrain v2).
+// Pin the generation/override key and rounded survey coordinates, not the ring name.
+// #6658: default class atmosphere and the offline fixture have distinct saves.
+function isWaterHouseKey(key: string): boolean {
+  return (
+    key === '1-dev:d1257431e23b586d:31e89f3b6ec5d7af' ||
+    key === '1-dev:d1257431e23b586d:4905dbdbb0bf4874'
+  );
+}
+type SiteUpdate = Extract<MainToRender, { type: 'setWaterHouseSite' }>;
+interface SiteTarget {
+  setWaterHouseSite(site: WaterHouseSite | null): void;
+}
+
+function validSiteUpdate({ ringKey: key, site }: SiteUpdate): boolean {
+  if (!isWaterHouseKey(key)) return false;
+  if (site === null) return true;
+  const p = site?.pos;
+  return (
+    !!p &&
+    site.faultId === 'ls-8' &&
+    typeof site.completed === 'boolean' &&
+    p.ts0 === 272725 &&
+    Number.isFinite(p.s) &&
+    Math.abs(p.s - 21.3333) < 0.01 &&
+    Number.isFinite(p.u) &&
+    Math.abs(p.u + 214435.11) < 0.01 &&
+    Number.isFinite(p.h) &&
+    Math.abs(p.h - 681.13) < 0.01
+  );
+}
+
+/** Keep one snapshot through lazy mounting/device replacement, never across setRing. */
+export function createWaterHouseBridge() {
+  let owner: RingSpec | null = null;
+  let current: WaterHouseSite | null = null;
+  let target: SiteTarget | null = null;
+  function publish(site: WaterHouseSite | null) {
+    try {
+      target?.setWaterHouseSite(site);
+    } catch (error) {
+      obs.error(error, { kind: 'render.waterHouseSite' });
+    }
+  }
+  function clear() {
+    owner = null;
+    if (current) publish(null);
+    current = null;
+  }
+  return {
+    setRing(spec: RingSpec, flags: ReadonlySet<string>) {
+      clear();
+      if (
+        flags.has('hero-landmarks') &&
+        flags.has('ring-repairs') &&
+        !flags.has('shared-worlds') &&
+        spec?.terrainVersion === 2 &&
+        spec.ringClass === 'small' &&
+        spec.condition === 'failing' &&
+        isWaterHouseKey(ringKey(spec))
+      )
+        owner = spec;
+    },
+    mount(passes: readonly RenderPass[], ring: RingSpec, grounded: boolean) {
+      if (owner && owner !== ring) return;
+      const hero = passes.find((p) => p.name === 'hero-landmarks') as
+        | (RenderPass & Partial<SiteTarget>)
+        | undefined;
+      if (!grounded && hero === target && current) publish(null);
+      const next =
+        grounded && typeof hero?.setWaterHouseSite === 'function' ? (hero as SiteTarget) : null;
+      if (target === next) return;
+      target = next;
+      if (current) publish(current);
+    },
+    apply(message: SiteUpdate) {
+      if (!owner || !validSiteUpdate(message) || ringKey(owner) !== message.ringKey) return;
+      const { site } = message;
+      if (site?.completed === current?.completed) return;
+      current = site;
+      publish(site);
+    },
+    reset() {
+      clear();
+      target = null;
+    },
+  };
+}
+
 function isCoalescableWorkerEarly(m: MainToRender): boolean {
   return (
     m.type === 'resize' ||
@@ -203,6 +294,7 @@ function isCoalescableWorkerEarly(m: MainToRender): boolean {
     m.type === 'setQuality' ||
     m.type === 'setShaderDebug' ||
     m.type === 'setArtificialRepairs' ||
+    m.type === 'setWaterHouseSite' ||
     m.type === 'setCraftState' ||
     m.type === 'setPlantings' ||
     m.type === 'setHullView'
@@ -215,14 +307,24 @@ export function enqueueRenderWorkerEarly(
   maxEarly: number,
   isCoalescable: (m: MainToRender) => boolean = isCoalescableWorkerEarly,
 ): void {
+  // Reject malformed or foreign clears before they can evict a pending snapshot.
+  if (msg.type === 'setWaterHouseSite' && !validSiteUpdate(msg)) return;
   if (isCoalescable(msg)) {
     for (let i = early.length - 1; i >= 0; i--) {
       const prev = early[i];
       if (!prev) continue;
       if (
+        prev.type === 'setWaterHouseSite' &&
+        msg.type === 'setWaterHouseSite' &&
+        prev.ringKey !== msg.ringKey
+      )
+        continue;
+      if (
         prev.type === msg.type ||
         (msg.type === 'setRing' &&
-          (prev.type === 'setArtificialRepairs' || prev.type === 'setSidekickState'))
+          (prev.type === 'setArtificialRepairs' ||
+            prev.type === 'setWaterHouseSite' ||
+            prev.type === 'setSidekickState'))
       ) {
         early.splice(i, 1);
       }

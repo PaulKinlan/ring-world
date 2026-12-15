@@ -34,6 +34,7 @@ import {
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
 import {
+  createWaterHouseBridge,
   createWorkerSidekickCaptureDispatch,
   dispatchWorkerSidekickState,
   enqueueRenderWorkerEarly,
@@ -79,18 +80,20 @@ const MAX_EARLY_MESSAGES = 64;
  * the same renderer pass list, preserving `syntheticHeightAt` for isolated unit/workbench runs
  * that lack a `TerrainPass` (#3153).
  */
-export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
-  if (!Array.isArray(passes)) return;
-  let terrain: {
+export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): boolean {
+  if (!Array.isArray(passes)) return false;
+  type TerrainSource = {
     sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-  } | null = null;
-  let heroLandmarks: {
+  };
+  type LandmarkTarget = {
     setGroundSampler(
       sampler:
         | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
         | null,
     ): void;
-  } | null = null;
+  };
+  let terrain: TerrainSource | null = null;
+  let heroLandmarks: LandmarkTarget | null = null;
 
   for (let i = 0; i < passes.length; i++) {
     const pass = passes[i];
@@ -99,33 +102,28 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
       pass.name === 'terrain' &&
       typeof (pass as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function'
     ) {
-      terrain = pass as unknown as {
-        sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-      };
+      terrain = pass as TerrainSource;
     } else if (
       pass.name === 'hero-landmarks' &&
       typeof (pass as { setGroundSampler?: unknown }).setGroundSampler === 'function'
     ) {
-      heroLandmarks = pass as unknown as {
-        setGroundSampler(
-          sampler:
-            | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
-            | null,
-        ): void;
-      };
+      heroLandmarks = pass as LandmarkTarget;
     }
   }
 
   if (terrain && heroLandmarks) {
     const source = terrain;
     try {
-      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
-        source.sampleResidentHeight(ts0, sOffsetM, uM),
-      );
+      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) => {
+        const height = source.sampleResidentHeight(ts0, sOffsetM, uM);
+        return Number.isFinite(height) ? height : null;
+      });
+      return true;
     } catch {
       // Ignore faulty pass hooks during pass wiring.
     }
   }
+  return false;
 }
 
 /**
@@ -249,6 +247,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let pendingUsedTimeout = false;
   let lastViewTick = -1;
   // Messages that arrive while the device is still being created are applied after it.
+  const waterHouse = createWaterHouseBridge();
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
@@ -274,6 +273,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const releaseInitResources = (): void => {
+    waterHouse.reset();
     early.length = 0;
     const stopListen = stopViewListen;
     stopViewListen = null;
@@ -463,10 +463,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         }
         case 'setRing':
+          waterHouse.setRing(m.spec, activeFlags);
           r.uniforms.artificialRepairs = 0;
           pendingHullView = null;
           activeHullPass?.setHullView(null);
           r.setRing(m.spec);
+          break;
+        case 'setWaterHouseSite':
+          waterHouse.apply(m);
           break;
         case 'setArtificialRepairs':
           r.uniforms.artificialRepairs = m.repairedMask >>> 0;
@@ -604,7 +608,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
-          wireTerrainGroundSamplers(passes);
+          const grounded = wireTerrainGroundSamplers(passes);
+          // Never attach the verified site to a workbench/synthetic sampler.
+          if (flags.has('ring-repairs') && flags.has('hero-landmarks')) {
+            waterHouse.mount(passes, ring, grounded);
+          }
           wireResolveTierTelemetry(passes, () => flushObs());
           activeResolve = wireResolvePacing(passes, pacing);
           activeHullPass = null;
