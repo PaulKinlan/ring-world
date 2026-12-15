@@ -33,4 +33,8 @@ Each material band is flushed independently so smooth specular highlights weld c
 | Draw calls | `1` coalesced | `1` coalesced | `0` extra draw calls |
 
 - `pnpm --filter @arcward/render exec vitest run --project node src/rim-spires/pass.test.ts`: passed (`5/5` tests).
-- Pending Stage-1 off-GPU `pnpm check --strict --browser=none` and Stage-2 Chromium `[chromium-slot]` verification.
+- **Stage-1 off-GPU check (`0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on b02634bc4 in 53 s` (`repo checks` `24/24` in `6.6 s`, affected `@arcward/render` + `@arcward/web` `473/473` files / `2,885/2,885` tests, `bundle-budget: passed`).
+- **Stage-2 real-GPU check (`origin/main@c52c9a98c` merged, code commit `5c88acfdc`):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict`: `pnpm check passed on 5c88acfdc in 40 s` (`repo checks` `24/24` in `4.4 s`, `@arcward/render` targeted browser `2/2` files / `12/12` tests in `1.09 s` including `rim-spires/pass.browser.test.ts` `3/3` in `58 ms` at `[rim-spires] gpu.rim-spires 1920x1080 high (f16=true, sw=false, drawn=50, calls=1): p50=0.2082 ms p95=0.2103 ms`, `Workers Builds: arcward` green).
+  - Full `@arcward/render:test:browser`: `192 passed | 1 failed | 1 skipped (194)` / `590 passed | 1 failed | 1 skipped (592)` in `19.57 s`; sole parallel-load timing flake `src/hiz/pyramid.browser.test.ts` (`0.209666 < 0.2`) passed alone on `5c88acfdc` (`2/2` in `46 ms`, `median=0.1474 ms < 0.2000 ms`).
+  - `@arcward/tool-bench test:browser` (`apple · metal-3`): **`17/17` passed in `21.64 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.52%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.23%`).
