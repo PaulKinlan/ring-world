@@ -124,4 +124,22 @@ describe('pass discovery', () => {
     expect(optOutIds.has('cylinder-cityglow')).toBe(true);
     expect(optOutIds.has('habitat-lights')).toBe(true);
   });
+
+  it('aliases legacy consolidated pass flags (?flags=cloud-glory, ?flags=noctilucent) while honoring opt-outs (#6468)', () => {
+    const all = discoverPasses();
+    const aliasedIds = new Set(
+      enabledPasses(all, new Set(['cloud-glory', 'noctilucent'])).map((e) => e.id),
+    );
+    expect(aliasedIds.has('cloud-glories')).toBe(true);
+    expect(aliasedIds.has('noctilucent-clouds')).toBe(true);
+
+    const optedOut = new Set(
+      enabledPasses(
+        all,
+        new Set(['cloud-glory', 'noctilucent', 'no-cloud-glories', '-noctilucent']),
+      ).map((e) => e.id),
+    );
+    expect(optedOut.has('cloud-glories')).toBe(false);
+    expect(optedOut.has('noctilucent-clouds')).toBe(false);
+  });
 });

@@ -654,4 +654,35 @@ describe('kinematic capsule controller', () => {
     expect(getFootPos(cSt, SMALL_C).s).toBeLessThanOrEqual(2.01);
     expect(getFootPos(cSt, SMALL_C).u).toBeGreaterThan(1.9);
   });
+
+  it('transitions concave uphill walk chatter directly to terrain-conform in <= 4.5 sweeps/tick (#6473)', () => {
+    const concaveUphill = createHeightFieldGround((ts0, s) => {
+      const x = signedS(ts0, s, SMALL_C);
+      return 0.25 * x + 0.04 * x * x;
+    }, SMALL_C);
+    let sweeps = 0;
+    const counted: Ground = {
+      heightAt: (ts0, s, u) => concaveUphill.heightAt(ts0, s, u),
+      sweepCapsule(from, to, radiusM, heightM) {
+        sweeps++;
+        return concaveUphill.sweepCapsule(from, to, radiusM, heightM);
+      },
+    };
+    for (const maxStep of [0, 0.32] as const) {
+      const st = createCapsuleState(
+        { ts0: 0, s: 1.0, u: 0, h: concaveUphill.heightAt(0, 1.0, 0) },
+        SMALL_C,
+        true,
+      );
+      sweeps = 0;
+      for (let t = 0; t < 20; t++) {
+        stepCapsule(st, counted, SMALL_C, 1, RUN_SPEED_MPS, 0, false, DT, undefined, maxStep);
+        expect(st.grounded).toBe(true);
+      }
+      expect(sweeps / 20).toBeLessThanOrEqual(4.5);
+      const end = getFootPos(st, SMALL_C);
+      expect(end.s).toBeGreaterThan(2.2);
+      expect(end.h).toBeGreaterThan(concaveUphill.heightAt(0, 1.0, 0) + 0.3);
+    }
+  });
 });
