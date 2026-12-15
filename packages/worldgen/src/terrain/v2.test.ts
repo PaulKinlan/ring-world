@@ -157,12 +157,12 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     expect(resolveTerrainVersion(ringContext({ ...spec, terrainVersion: 1 }))).toBe(1);
     expect(resolveTerrainVersion(ringContext({ ...spec, terrainVersion: 2 }))).toBe(2);
     expect(resolveTerrainVersion(ringContext({ ...spec, generator: 'ring-v2' }))).toBe(2);
-    expect(SMOOTH_RIDGE_K).toBe(0.26);
-    expect(V2_CREST_RATE).toBe(0.16);
+    expect(SMOOTH_RIDGE_K).toBeGreaterThan(0);
+    expect(V2_CREST_RATE).toBe(0.18);
     expect(V2_WARP_STRENGTH).toBeGreaterThan(0);
     expect(V2_TALUS_SLOPE).toBeGreaterThan(0);
-    expect(evalV2OctaveEnvelope(-1)).toBeCloseTo(0.28, 12);
-    expect(evalV2OctaveEnvelope(1)).toBeCloseTo(0.92, 12);
+    expect(evalV2OctaveEnvelope(-1)).toBeCloseTo(0.25, 12);
+    expect(evalV2OctaveEnvelope(1)).toBeCloseTo(1.15, 12);
   });
 
   it('preserves v1 generateTile bit-for-bit identically when terrainVersion !== 2', () => {

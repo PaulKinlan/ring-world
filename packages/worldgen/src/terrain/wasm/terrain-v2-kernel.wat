@@ -131,7 +131,7 @@
         (local.get $tx) (local.get $ty) (local.get $u) (local.get $v)))
     (local.set $r
       (f64.sub (local.get $one)
-        (f64.sub (f64.sqrt (f64.add (f64.mul (local.get $rn) (local.get $rn)) (f64.const 0.06760000000000001))) (f64.const 0.26))))
+        (f64.sub (f64.sqrt (f64.add (f64.mul (local.get $rn) (local.get $rn)) (f64.const 0.0196))) (f64.const 0.14))))
     (f64.add
       (f64.mul (f64.sub (local.get $one) (local.get $ridgeW)) (local.get $nF))
       (f64.mul (local.get $ridgeW)
@@ -369,7 +369,7 @@
                   (then
                     (local.set $r
                       (f64.sub (local.get $fOne)
-                        (f64.sub (f64.sqrt (f64.add (f64.mul (local.get $n) (local.get $n)) (f64.const 0.06760000000000001))) (f64.const 0.26))))
+                        (f64.sub (f64.sqrt (f64.add (f64.mul (local.get $n) (local.get $n)) (f64.const 0.0196))) (f64.const 0.14))))
                     (local.set $n (f64.sub (f64.mul (f64.add (local.get $r) (local.get $r)) (local.get $r)) (local.get $fOne)))))
                 (f64.store (local.get $optr) (f64.add (f64.load (local.get $optr)) (f64.mul (local.get $amp) (local.get $n))))
                 (local.set $gptr (i32.add (local.get $gptr) (i32.const 64)))
@@ -437,7 +437,7 @@
             (v128.store (i32.add (local.get $bOff) (local.get $delta))
               (f32x4.sub
                 (f32x4.sub (local.get $vc) (f32x4.mul (f32x4.splat (f32.const 0.16)) (local.get $fluxSum)))
-                (f32x4.mul (f32x4.splat (f32.const 0.16)) (local.get $crest))))
+                (f32x4.mul (f32x4.splat (f32.const 0.18)) (local.get $crest))))
 
             (local.set $c (i32.add (local.get $c) (i32.const 4)))
             (br $cLp)))
@@ -561,7 +561,7 @@
 
                 (local.set $mix (call $evalMixAt (local.get $h0F0) (local.get $h0R0) (local.get $wx) (local.get $wy) (local.get $localPeriodS) (local.get $ridgeW) (i32.const 13696)))
                 (local.set $tEnv (f64.min (local.get $fOne) (f64.max (local.get $fZero) (f64.mul (f64.add (local.get $mix) (f64.const 0.35)) (f64.const 1.1111111111111112)))))
-                (local.set $env (f64.add (f64.const 0.28) (f64.mul (f64.const 0.64) (call $smooth01 (local.get $tEnv)))))
+                (local.set $env (f64.add (f64.const 0.25) (f64.mul (f64.const 0.9) (call $smooth01 (local.get $tEnv)))))
                 (f64.store offset=147456 (local.get $addr) (local.tee $ampEnv (f64.mul (local.get $amp) (local.get $env))))
 
                 (local.set $baseH (f64.add (f64.load offset=24576 (local.get $addr)) (f64.mul (local.get $amp) (f64.div (local.get $mix) (local.get $localNorm)))))

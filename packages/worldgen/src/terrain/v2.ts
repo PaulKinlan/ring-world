@@ -24,12 +24,12 @@ import {
 
 type TerrainVersion = 1 | 2;
 
-export const SMOOTH_RIDGE_K = 0.26;
+export const SMOOTH_RIDGE_K = 0.14;
 export const SMOOTH_RIDGE_K2 = SMOOTH_RIDGE_K * SMOOTH_RIDGE_K;
 export const V2_WARP_STRENGTH = 0.24;
 export const V2_TALUS_SLOPE = 0.72;
 export const V2_TALUS_RATE = 0.16;
-export const V2_CREST_RATE = 0.16;
+export const V2_CREST_RATE = 0.18;
 const V2_TALUS_PASSES = 2;
 export const V2_STENCIL_PAD = V2_TALUS_PASSES;
 export const V2_GRID_SAMPLES = 67 + 2 * V2_STENCIL_PAD; // 71x71 -> 69x69 -> 67x67
@@ -78,10 +78,10 @@ export function v2WarpStartH0(ctx: RingContext): { readonly hx: number; readonly
   };
 }
 
-/** Smooth altitude/ridge multifractal octave weight in `[0.28, 0.92]` computed from octave 0. */
+/** Smooth altitude/ridge multifractal octave weight in `[0.25, 1.15]` computed from octave 0. */
 export function evalV2OctaveEnvelope(mix0: number): number {
   const t = clamp((mix0 + 0.35) * (1 / 0.9), 0, 1);
-  return 0.28 + 0.64 * t * t * (3 - 2 * t);
+  return 0.25 + 0.9 * t * t * (3 - 2 * t);
 }
 
 /** Evaluates 1-octave periodic gradient noise at `(x, y)` using an octave start state `h0`. */
