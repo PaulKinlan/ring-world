@@ -88,6 +88,8 @@ export interface EngineInputs {
   lastObsidianShardMs: number;
   prevLagoonPresence: number;
   lastCoralShrimpMs: number;
+  prevSalarPresence: number;
+  lastSalarCrackleMs: number;
   listenerVelS: number;
   listenerVelU: number;
   listenerVelH: number;
