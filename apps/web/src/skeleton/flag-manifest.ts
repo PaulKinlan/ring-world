@@ -10,6 +10,7 @@ import {
 } from 'virtual:arcward-flag-manifest';
 import { parseFlags } from '@arcward/core';
 import { isSharedRoutePath } from '../base-path.ts';
+import { isLikelyMobileColdBoot } from '../mobile/coarse-pointer.ts';
 import type { FeatureFlag } from './flag-helpers.ts';
 
 const descriptorByName = new Map<string, BootFlagDescriptor>(
@@ -71,7 +72,10 @@ export function bootFlagPlaceholders(): readonly FeatureFlag[] {
       ...(d.replacesSkeletonHud ? { replacesSkeletonHud: true } : {}),
       ...(d.bootPorts ? { bootPorts: d.bootPorts } : {}),
       ...(d.bootWorkerFlags ? { bootWorkerFlags: d.bootWorkerFlags } : {}),
+      ...(d.bootStripWorkerFlags ? { bootStripWorkerFlags: d.bootStripWorkerFlags } : {}),
+      ...(d.bootEnableSmartQualityDefault ? { bootEnableSmartQualityDefault: true } : {}),
       ...(d.sharedRouteOnly ? { sharedRouteOnly: true } : {}),
+      ...(d.coarsePointerOnly ? { coarsePointerOnly: true } : {}),
     };
     stubFlags.add(stub);
     return stub;
@@ -107,15 +111,29 @@ function needsSharedWorldsPreload(pathname: string, search: string): boolean {
   return Boolean(descriptorByName.get('shared-worlds')?.configure);
 }
 
+function needsMobileShellPreload(search: string): boolean {
+  if (resolvedFlags.has('mobile-shell')) return false;
+  if (descriptorByName.get('mobile-shell')?.configure !== true) return false;
+  const req = parseFlags(search);
+  if (req.has('no-mobile-shell') || req.has('-mobile-shell')) return false;
+  if (req.has('mobile-shell')) return true;
+  return isLikelyMobileColdBoot(globalThis);
+}
+
 /**
  * True when `?flags=` explicitly requests any opt-in flag that defines `configure()` and is
- * not yet loaded in memory, or when a `/w/` shared route requires `shared-worlds` on tick 0.
+ * not yet loaded in memory, when a `/w/` shared route requires `shared-worlds` on tick 0,
+ * or when a touch/coarse-pointer/`?flags=mobile-shell` boot needs `mobile-shell` on tick 0.
  */
 export function needsOptInConfigurePreload(
   search: string,
   pathname = readGlobalPathname(),
 ): boolean {
-  return optInConfigureDescriptors(search).length > 0 || needsSharedWorldsPreload(pathname, search);
+  return (
+    optInConfigureDescriptors(search).length > 0 ||
+    needsSharedWorldsPreload(pathname, search) ||
+    needsMobileShellPreload(search)
+  );
 }
 
 /** Preloads requested opt-in `configure()` flag modules before `startSkeleton` runs. */
@@ -127,7 +145,7 @@ export async function preloadOptInConfigureFlags(
   if (optInConfigureDescriptors(search).length > 0) {
     tasks.push(ensureOptInLazyFlags());
   }
-  if (needsSharedWorldsPreload(pathname, search)) {
+  if (needsSharedWorldsPreload(pathname, search) || needsMobileShellPreload(search)) {
     tasks.push(ensureDefaultApplyFlags());
   }
   if (tasks.length === 0) return;

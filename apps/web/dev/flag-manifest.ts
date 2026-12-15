@@ -48,7 +48,10 @@ interface DiscoveredFlagEntry {
   readonly hasApply: boolean;
   readonly bootPorts?: readonly DiscoveredBootPortSpec[];
   readonly bootWorkerFlags?: readonly string[];
+  readonly bootStripWorkerFlags?: readonly string[];
+  readonly bootEnableSmartQualityDefault?: boolean;
   readonly sharedRouteOnly: boolean;
+  readonly coarsePointerOnly: boolean;
 }
 
 function isObjectNode(v: unknown): v is AstNode {
@@ -367,7 +370,11 @@ export async function collectFlagManifestEntries(
       if (key !== null) props.set(key, prop.value);
     }
 
-    const name = await evalNodeValue(repoRoot, absPath, props.get('name'), astCache);
+    const val = (node: unknown) => evalNodeValue(repoRoot, absPath, node, astCache);
+    const strArr = (prop: string) => evalStringArray(repoRoot, absPath, props.get(prop), astCache);
+    const boolProp = async (prop: string) => (await val(props.get(prop))) === true;
+
+    const name = await val(props.get('name'));
     if (typeof name !== 'string' || !FLAG_NAME_RE.test(name)) {
       throw new TypeError(`${file}: bad flag name "${String(name)}"`);
     }
@@ -377,15 +384,12 @@ export async function collectFlagManifestEntries(
     }
     byName.set(name, file);
 
-    const taskRaw = await evalNodeValue(repoRoot, absPath, props.get('task'), astCache);
-    const turnsOnRaw = await evalNodeValue(repoRoot, absPath, props.get('turnsOn'), astCache);
+    const taskRaw = await val(props.get('task'));
+    const turnsOnRaw = await val(props.get('turnsOn'));
     const task = typeof taskRaw === 'string' ? taskRaw : '';
     const turnsOn = typeof turnsOnRaw === 'string' ? turnsOnRaw : '';
-
-    const defaultEnabled =
-      (await evalNodeValue(repoRoot, absPath, props.get('defaultEnabled'), astCache)) === true;
-    const replacesSkeletonHud =
-      (await evalNodeValue(repoRoot, absPath, props.get('replacesSkeletonHud'), astCache)) === true;
+    const defaultEnabled = await boolProp('defaultEnabled');
+    const replacesSkeletonHud = await boolProp('replacesSkeletonHud');
 
     let hub: DiscoveredFlagHubListing | undefined;
     const rawHub = props.get('hub');
@@ -439,14 +443,12 @@ export async function collectFlagManifestEntries(
       defaults = { group, order };
     }
 
-    const bootPorts = props.has('bootPorts')
-      ? await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache)
-      : undefined;
-    const bootWorkerFlags = props.has('bootWorkerFlags')
-      ? await evalStringArray(repoRoot, absPath, props.get('bootWorkerFlags'), astCache)
-      : undefined;
-    const sharedRouteOnly =
-      (await evalNodeValue(repoRoot, absPath, props.get('sharedRouteOnly'), astCache)) === true;
+    const bootPorts = await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache);
+    const bootWorkerFlags = await strArr('bootWorkerFlags');
+    const bootStripWorkerFlags = await strArr('bootStripWorkerFlags');
+    const bootEnableSmartQualityDefault = await boolProp('bootEnableSmartQualityDefault');
+    const sharedRouteOnly = await boolProp('sharedRouteOnly');
+    const coarsePointerOnly = await boolProp('coarsePointerOnly');
 
     entries.push({
       name,
@@ -462,7 +464,10 @@ export async function collectFlagManifestEntries(
       hasApply: props.has('apply'),
       ...(bootPorts ? { bootPorts } : {}),
       ...(bootWorkerFlags && bootWorkerFlags.length > 0 ? { bootWorkerFlags } : {}),
+      ...(bootStripWorkerFlags && bootStripWorkerFlags.length > 0 ? { bootStripWorkerFlags } : {}),
+      ...(bootEnableSmartQualityDefault ? { bootEnableSmartQualityDefault: true } : {}),
       sharedRouteOnly,
+      coarsePointerOnly,
     });
   }
 
@@ -480,7 +485,12 @@ function isDefaultFlag(entry: DiscoveredFlagEntry): boolean {
  *   `keyboard-look`) so direct `startSkeleton()` callers honor them synchronously.
  */
 function isEagerBootConfigure(entry: DiscoveredFlagEntry): boolean {
-  return entry.hasConfigure && !entry.sharedRouteOnly && (isDefaultFlag(entry) || !entry.hasApply);
+  return (
+    entry.hasConfigure &&
+    !entry.sharedRouteOnly &&
+    !entry.coarsePointerOnly &&
+    (isDefaultFlag(entry) || !entry.hasApply)
+  );
 }
 
 function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportName: string): string {
@@ -505,7 +515,10 @@ function renderManifestModule(entries: readonly DiscoveredFlagEntry[]): string {
     ...(e.hasApply ? { apply: true } : {}),
     ...(e.bootPorts ? { bootPorts: e.bootPorts } : {}),
     ...(e.bootWorkerFlags ? { bootWorkerFlags: e.bootWorkerFlags } : {}),
+    ...(e.bootStripWorkerFlags ? { bootStripWorkerFlags: e.bootStripWorkerFlags } : {}),
+    ...(e.bootEnableSmartQualityDefault ? { bootEnableSmartQualityDefault: true } : {}),
     ...(e.sharedRouteOnly ? { sharedRouteOnly: true } : {}),
+    ...(e.coarsePointerOnly ? { coarsePointerOnly: true } : {}),
   }));
 
   return [
