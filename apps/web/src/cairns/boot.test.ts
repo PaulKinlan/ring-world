@@ -444,6 +444,7 @@ describe('cairns boot integration (#959)', () => {
         expect(receivedBatches.at(-1)?.[0]?.patina).toBe(0);
       });
       expect(receivedBatches.at(-1)?.[0]?.charge).toBe(1);
+      expect(receivedBatches.at(-1)?.[0]).toMatchObject({ ownedByLocal: true });
 
       // Remove cairn -> clears that cairn immediately while leaving remaining beacon intact.
       const placedId = firstCairn?.id;
