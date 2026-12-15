@@ -13,7 +13,7 @@ import {
   resolveActiveLazyFlags,
 } from './flag-manifest.ts';
 import { allFlags } from './flags.ts';
-import { seedWorkerIfReady } from './lazy-detmath-seed.ts';
+import { realGen0Host, seedWorkerIfReady } from './lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './query-extras.ts';
 import { startSkeleton, BARE_ROOT_LAZY_WORKER_FLAGS as WIRE_BARE_FLAGS } from './wire.ts';
 
@@ -200,8 +200,10 @@ describe('initial HTML preload diet (#5374)', () => {
     };
 
     expect(seedWorkerIfReady(first)).toBe(first);
+    expect(realGen0Host(first as unknown as Worker)).toBeUndefined();
     await vi.dynamicImportSettled();
-    expect(seedWorkerIfReady(second)).toBe(second);
+    expect(seedWorkerIfReady(second, true)).toBe(second);
+    expect(realGen0Host(second as unknown as Worker)).toBe(second);
     expect(secondMsgs.length).toBe(1);
     const seedMsg = secondMsgs[0] as { __arcwardDetmathSeed?: boolean; modules?: unknown };
     expect(seedMsg.__arcwardDetmathSeed).toBe(true);
