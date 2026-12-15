@@ -525,6 +525,8 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(rockWgsl).toContain('let nearDetail = 1.0 - smoothstep(14.0, 25.0, distM);');
     expect(rockWgsl).toContain('let mossMottle =');
     expect(rockWgsl).toContain('let wetPebbleMask =');
+    expect(rockWgsl).toContain('if (wetPebbleMask > gcf16(0.001))');
+    expect(rockWgsl).toContain('let fresnelWetH = gcf16(0.04) + gcf16(0.96)');
 
     // 2. Uniform packing: reducedMotion zeroes windStrength, dt, motionScale, and microTimeS.
     vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
@@ -1352,6 +1354,38 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
         ),
       ];
       const occH = q(clampNum(p.occ, 0, 2));
+      let wetSkySheen: [number, number, number] = [0, 0, 0];
+      if (wetPebbleMask > q(0.001)) {
+        const vH = p.v.map(q) as [number, number, number];
+        const ndotvH = clampNum(
+          q(q(q(n[0] * vH[0]) + q(n[1] * vH[1])) + q(n[2] * vH[2])),
+          q(0.001),
+          q(1),
+        );
+        const omvH = q(q(1) - ndotvH);
+        const omv2H = q(omvH * omvH);
+        const fresnelWetH = q(q(0.04) + q(q(0.96) * q(q(omv2H * omv2H) * omvH)));
+        const rDot = q(q(2) * q(q(q(n[0] * vH[0]) + q(n[1] * vH[1])) + q(n[2] * vH[2])));
+        const rZ = q(q(n[2] * rDot) - vH[2]);
+        const rUp = clampNum(rZ, q(0), q(1));
+        const omr = q(q(1) - rUp);
+        const omr2 = q(omr * omr);
+        const dayVis = q(q(0.14) + q(q(0.86) * sunVisH));
+        const skyT = smoothstepNum(q(0), q(0.15), sunVisH);
+        const skyReflVis = smoothstepNum(q(-0.15), q(0.15), rZ);
+        const sheenScale = q(q(q(fresnelWetH * wetPebbleMask) * skyReflVis) * q(0.85));
+        const skyBase: [number, number, number] = [
+          q(mixNum(q(0.1), q(0.36), omr2)),
+          q(mixNum(q(0.17), q(0.48), omr2)),
+          q(mixNum(q(0.3), q(0.66), omr2)),
+        ];
+        const skyNight: [number, number, number] = [q(0.008), q(0.012), q(0.022)];
+        wetSkySheen = [0, 1, 2].map((i) => {
+          const dayC = q(q(q(sunColH[i] ?? 0) * (skyBase[i] ?? 0)) * dayVis);
+          const envC = q(mixNum(skyNight[i] ?? 0, dayC, skyT));
+          return q(envC * sheenScale);
+        }) as [number, number, number];
+      }
       let direct: [number, number, number] = [0, 0, 0];
       if (p.sunVis > 1e-4 && p.sh > 0) {
         const ndotl = Math.min(q(q(q(n[0] * l[0]) + q(n[1] * l[1])) + q(n[2] * l[2])), q(1));
@@ -1387,9 +1421,9 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
         }
       }
       const lit: [number, number, number] = [
-        q(q(q(alb[0] * q(hemi[0] * occH)) + direct[0]) * baseAo),
-        q(q(q(alb[1] * q(hemi[1] * occH)) + direct[1]) * baseAo),
-        q(q(q(alb[2] * q(hemi[2] * occH)) + direct[2]) * baseAo),
+        q(q(q(q(alb[0] * hemi[0]) + wetSkySheen[0]) * occH + direct[0]) * baseAo),
+        q(q(q(q(alb[1] * hemi[1]) + wetSkySheen[1]) * occH + direct[1]) * baseAo),
+        q(q(q(q(alb[2] * hemi[2]) + wetSkySheen[2]) * occH + direct[2]) * baseAo),
       ];
       for (const c of lit) expect(Number.isFinite(c)).toBe(true);
       return hdrClamp(lit);
@@ -1431,6 +1465,22 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
         grainSeed: 0.71,
         rockCol: [0.16, 0.17, 0.16] as [number, number, number],
         dustCol: [0.12, 0.24, 0.08] as [number, number, number],
+      },
+      // Grazing shadowed coastal wet pebble with F0=0.04 Schlick sky-sheen.
+      {
+        n: norm(0.1, 0.05, 0.99),
+        v: norm(-0.85, 0.1, 0.51),
+        l: norm(0.25, 0.12, 0.96),
+        sunCol: [1.5, 1.35, 1.1] as [number, number, number],
+        sunVis: 0.25,
+        sh: 0.0,
+        occ: 0.88,
+        distM: 6,
+        localZ: 0.45,
+        dustStrength: 0.05,
+        grainSeed: 0.22,
+        rockCol: [0.16, 0.15, 0.14] as [number, number, number],
+        dustCol: [0.2, 0.19, 0.18] as [number, number, number],
       },
       // Distant alpine boulder with snow dusting.
       {
