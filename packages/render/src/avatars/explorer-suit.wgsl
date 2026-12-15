@@ -81,6 +81,11 @@ struct PosedSuit {
   normal: vec3<f32>,
 };
 
+// Monotonic distal-joint blend factor (`low < high` required by WGSL smoothstep).
+fn distalJointWeight(y: f32, pivotY: f32, halfBand: f32) -> f32 {
+  return 1.0 - smoothstep(pivotY - halfBand, pivotY + halfBand, y);
+}
+
 fn poseExplorerVertex(
   inPos: vec3<f32>,
   inNorm: vec3<f32>,
@@ -137,7 +142,7 @@ fn poseExplorerVertex(
     let shL = vec3<f32>(0.22, 1.40, 0.0);
     let elbL = vec3<f32>(0.272, 1.15, 0.014);
     let armAng = -sWalk * 0.36 * walkWeight - 0.12 * flyWeight;
-    let elbW = smoothstep(elbL.y + 0.05, elbL.y - 0.05, inPos.y);
+    let elbW = distalJointWeight(inPos.y, elbL.y, 0.05);
     if (elbW > 0.0) {
       let bend = ((0.18 + max(0.0, sWalk) * 0.32) * walkWeight + 0.24 * flyWeight) * elbW;
       p = rotAroundX(p, elbL, -bend);
@@ -149,7 +154,7 @@ fn poseExplorerVertex(
     let shR = vec3<f32>(-0.22, 1.40, 0.0);
     let elbR = vec3<f32>(-0.272, 1.15, 0.014);
     let armAng = sWalk * 0.36 * walkWeight - 0.12 * flyWeight;
-    let elbW = smoothstep(elbR.y + 0.05, elbR.y - 0.05, inPos.y);
+    let elbW = distalJointWeight(inPos.y, elbR.y, 0.05);
     if (elbW > 0.0) {
       let bend = ((0.18 + max(0.0, -sWalk) * 0.32) * walkWeight + 0.24 * flyWeight) * elbW;
       p = rotAroundX(p, elbR, -bend);
@@ -161,7 +166,7 @@ fn poseExplorerVertex(
     let hipL = vec3<f32>(0.11, 0.92, 0.0);
     let kneeL = vec3<f32>(0.115, 0.51, 0.014);
     let thighAng = sWalk * 0.44 * walkWeight - 0.24 * flyWeight;
-    let kneeW = smoothstep(kneeL.y + 0.055, kneeL.y - 0.055, inPos.y);
+    let kneeW = distalJointWeight(inPos.y, kneeL.y, 0.055);
     if (kneeW > 0.0) {
       let kneeBend = (max(0.0, -cWalk) * 0.52 * walkWeight + 0.18 * flyWeight) * kneeW;
       p = rotAroundX(p, kneeL, kneeBend);
@@ -173,7 +178,7 @@ fn poseExplorerVertex(
     let hipR = vec3<f32>(-0.11, 0.92, 0.0);
     let kneeR = vec3<f32>(-0.115, 0.51, 0.014);
     let thighAng = -sWalk * 0.44 * walkWeight - 0.24 * flyWeight;
-    let kneeW = smoothstep(kneeR.y + 0.055, kneeR.y - 0.055, inPos.y);
+    let kneeW = distalJointWeight(inPos.y, kneeR.y, 0.055);
     if (kneeW > 0.0) {
       let kneeBend = (max(0.0, cWalk) * 0.52 * walkWeight + 0.18 * flyWeight) * kneeW;
       p = rotAroundX(p, kneeR, kneeBend);

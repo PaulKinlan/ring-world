@@ -755,6 +755,14 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
       expect(wgsl).toContain('fsSuit');
       expect(wgsl).toContain('fsSuitPrepass');
       expect(wgsl).toContain('poseExplorerVertex');
+      expect(wgsl).toContain('distalJointWeight');
+      expect(wgsl).toContain('1.0 - smoothstep(pivotY - halfBand, pivotY + halfBand');
+      // Guard WGSL smoothstep(low, high, x) strictly obeys low < high for numeric args
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
       expect(wgsl).toContain('smoothstep(');
       expect(wgsl).toContain('reflect(-V, N)');
       expect(wgsl).toContain('smithVis');
