@@ -9,6 +9,7 @@ import {
   EAGER_DEFAULT_CONFIGURE_FLAGS,
 } from 'virtual:arcward-flag-manifest';
 import { parseFlags } from '@arcward/core';
+import { isSharedRoutePath } from '../base-path.ts';
 import type { FeatureFlag } from './flag-helpers.ts';
 
 const descriptorByName = new Map<string, BootFlagDescriptor>(
@@ -68,6 +69,9 @@ export function bootFlagPlaceholders(): readonly FeatureFlag[] {
       turnsOn: '',
       ...(d.defaultEnabled ? { defaultEnabled: true } : {}),
       ...(d.replacesSkeletonHud ? { replacesSkeletonHud: true } : {}),
+      ...(d.bootPorts ? { bootPorts: d.bootPorts } : {}),
+      ...(d.bootWorkerFlags ? { bootWorkerFlags: d.bootWorkerFlags } : {}),
+      ...(d.sharedRouteOnly ? { sharedRouteOnly: true } : {}),
     };
     stubFlags.add(stub);
     return stub;
@@ -88,19 +92,47 @@ function optInConfigureDescriptors(search: string): BootFlagDescriptor[] {
   return out;
 }
 
+function readGlobalPathname(): string {
+  try {
+    return typeof globalThis.location?.pathname === 'string' ? globalThis.location.pathname : '';
+  } catch {
+    return '';
+  }
+}
+
+function needsSharedWorldsPreload(pathname: string, search: string): boolean {
+  if (!isSharedRoutePath(pathname) || resolvedFlags.has('shared-worlds')) return false;
+  const req = parseFlags(search);
+  if (req.has('no-shared-worlds') || req.has('-shared-worlds')) return false;
+  return Boolean(descriptorByName.get('shared-worlds')?.configure);
+}
+
 /**
  * True when `?flags=` explicitly requests any opt-in flag that defines `configure()` and is
- * not yet loaded in memory, allowing page entries to preload opt-in flags before `startSkeleton`.
+ * not yet loaded in memory, or when a `/w/` shared route requires `shared-worlds` on tick 0.
  */
-export function needsOptInConfigurePreload(search: string): boolean {
-  return optInConfigureDescriptors(search).length > 0;
+export function needsOptInConfigurePreload(
+  search: string,
+  pathname = readGlobalPathname(),
+): boolean {
+  return optInConfigureDescriptors(search).length > 0 || needsSharedWorldsPreload(pathname, search);
 }
 
 /** Preloads requested opt-in `configure()` flag modules before `startSkeleton` runs. */
-export async function preloadOptInConfigureFlags(search: string): Promise<void> {
-  if (!needsOptInConfigurePreload(search)) return;
+export async function preloadOptInConfigureFlags(
+  search: string,
+  pathname = readGlobalPathname(),
+): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  if (optInConfigureDescriptors(search).length > 0) {
+    tasks.push(ensureOptInLazyFlags());
+  }
+  if (needsSharedWorldsPreload(pathname, search)) {
+    tasks.push(ensureDefaultApplyFlags());
+  }
+  if (tasks.length === 0) return;
   try {
-    await ensureOptInLazyFlags();
+    await Promise.all(tasks);
   } catch {
     // Allow boot to continue cleanly if the opt-in bundle fails to load.
   }

@@ -245,15 +245,32 @@ describe('DynamicResolution', () => {
     expect(d.scale).toBeCloseTo(1, 12);
   });
 
-  it('without GPU times it only ever steps down, from frame intervals', () => {
+  it('without GPU times it steps down on missed intervals and recovers cautiously on sustained headroom (#6297)', () => {
     const slow = new DynamicResolution(LAPTOP);
     for (let f = 0; f < 600; f++) slow.frame(33.3);
     expect(slow.usesGpuTime).toBe(false);
     expect(slow.scale).toBe(0.6);
     expect(slow.steps).toEqual([3, 0]);
-    // Then fast frames: it cannot know how much room there is, so it stays.
-    for (let f = 0; f < 600; f++) slow.frame(8);
-    expect(slow.scale).toBe(0.6);
+    // After sustained clean intervals (60 Hz 16.7 ms or faster), scale steps up cautiously
+    // instead of remaining permanently locked at the floor when timestamp-query is absent.
+    for (let f = 0; f < 600; f++) slow.frame(16.7);
+    expect(slow.scale).toBeGreaterThan(0.6);
+    expect(slow.steps[1]).toBeGreaterThan(0);
+
+    // If stepping up causes a missed frame immediately, exponential probe hold prevents oscillation.
+    const probeBackoff = new DynamicResolution(LAPTOP);
+    for (let f = 0; f < 120; f++) probeBackoff.frame(33.3);
+    expect(probeBackoff.scale).toBe(0.6);
+    // 6 clean intervals (180 frames) trigger first step up (0.6 -> 0.65).
+    for (let f = 0; f < 180; f++) probeBackoff.frame(16.7);
+    expect(probeBackoff.scale).toBeCloseTo(0.65, 9);
+    // Immediate miss reverts cleanly (0.65 -> 0.60) and doubles hold to 12 intervals (360 frames).
+    for (let f = 0; f < 30; f++) probeBackoff.frame(33.3);
+    expect(probeBackoff.scale).toBe(0.6);
+    for (let f = 0; f < 240; f++) probeBackoff.frame(16.7);
+    expect(probeBackoff.scale).toBe(0.6);
+    for (let f = 0; f < 150; f++) probeBackoff.frame(16.7);
+    expect(probeBackoff.scale).toBeCloseTo(0.65, 9);
 
     const fine = new DynamicResolution(LAPTOP);
     const r = rng(3);

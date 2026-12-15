@@ -1,5 +1,5 @@
 import type { KnownRingClass, KnownStarClass } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   formatIssues,
   loadContent,
@@ -502,5 +502,27 @@ describe('schema-check and loader hardening (#1977)', () => {
     expect(() => starClass(Symbol('x') as never)).toThrow(/no star class "symbol"/);
     expect(() => material(Symbol('x') as never)).toThrow(/no material "symbol"/);
     expect(plantSpeciesFor(Symbol('x') as never)).toEqual([]);
+  });
+
+  it('defers assertSupported schema checks until explicit validation runs (#6295)', async () => {
+    vi.resetModules();
+    const schemaMod = await import('./schema-check.ts');
+    const spy = vi.spyOn(schemaMod, 'assertSupported');
+    try {
+      const ringsMod = await import('./rings.ts');
+      expect(ringsMod.ringClasses.length).toBeGreaterThanOrEqual(5);
+      expect(ringsMod.starClasses.length).toBeGreaterThanOrEqual(5);
+      expect(spy).not.toHaveBeenCalled();
+
+      const freshIndex = await import('./index.ts');
+      expect(freshIndex.ringClasses.length).toBeGreaterThanOrEqual(5);
+      expect(spy).not.toHaveBeenCalled();
+
+      expect(freshIndex.validate()).toEqual([]);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      vi.resetModules();
+    }
   });
 });

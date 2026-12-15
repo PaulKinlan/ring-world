@@ -2,11 +2,11 @@
 // route in time order, `herdAt` agrees with the ecology functions, and every stage is on
 // standable ground.
 import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
-import { dsqrt } from '@arcward/detmath';
+import { dcos, dsin, dsqrt } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { type RingContext, ringContext } from '../context/ring-context.ts';
+import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import {
   classifySeasonQuarter,
   createEcologyMigrationFlow,
@@ -15,7 +15,11 @@ import {
 import { createSeasonForcing, deriveSeasonCycle, evalSeasonForcing } from '../ecology/season.ts';
 import { makeNormPos, probeStandableAbs } from '../features/probe.ts';
 import { registerAllWorldGenerators } from '../generators/registry.ts';
-import { groundAndWaterAt } from '../terrain/layers.ts';
+import {
+  evalBaseHeightNormalisedTs,
+  groundAndWaterAt,
+  omittedOctaveBound,
+} from '../terrain/layers.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
 import {
   herdAt,
@@ -34,7 +38,17 @@ import {
   endJourneyTerrainSession,
   evalGroundAndWaterCached,
   probeStandablePosCached,
+  snapGeomUpperBound,
 } from './terrain-cache.ts';
+import {
+  EARLY_WATER_SENTINEL,
+  evalBaseMaybeWaterWasm,
+  evalBasePairWasm,
+  getJourneyPairWasmBytes,
+  getJourneyProbeWasmBytes,
+  isJourneyWasmAvailable,
+  setForceJourneyWasmFallback,
+} from './wasm/runtime.ts';
 
 registerAllWorldGenerators();
 
@@ -403,5 +417,117 @@ describe('migrationJourneys', () => {
     expect(canSnapReachConsider(10_000, 10_400, 800, bounds, dsqrt)).toBe(true);
     // Valid forward corridor point -> must NOT prune.
     expect(canSnapReachConsider(11_000, 500, 800, bounds, dsqrt)).toBe(true);
+  });
+
+  it('matches journeys WASM probe/pair kernels 0-ULP with pure-TS reference and preserves branch-and-bound bounds', () => {
+    const probeBytes = getJourneyProbeWasmBytes();
+    const pairBytes = getJourneyPairWasmBytes();
+    expect(probeBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(pairBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(WebAssembly.validate(probeBytes)).toBe(true);
+    expect(WebAssembly.validate(pairBytes)).toBe(true);
+    expect(isJourneyWasmAvailable()).toBe(true);
+
+    const outPair = new Float64Array(2);
+    let nonNullProbeCount = 0;
+    for (const preset of ['small', 'orbital', 'bishop'] as const) {
+      const ctx = ctxFor(preset, 'amber-hollow');
+      const b4 = omittedOctaveBound(ctx, TERRAIN_OCTAVES - 4, 0);
+      const b6 = omittedOctaveBound(ctx, TERRAIN_OCTAVES - 6, 0);
+      const thresh = ctx.waterLevelM + 0.08;
+      for (let i = 0; i < 24; i++) {
+        const ts0 = (i * 977) % ctx.tilesAround0;
+        const s = (i * 13.75) % 64;
+        const u = ((i % 7) - 3) * (ctx.halfWidthM * 0.28);
+        const ref = evalBaseHeightNormalisedTs(ctx, ts0, s, u, TERRAIN_OCTAVES);
+        const fullWasm = evalBaseMaybeWaterWasm(ctx, ts0, s, u, Number.NEGATIVE_INFINITY, -1, -1);
+        if (fullWasm !== null) {
+          nonNullProbeCount++;
+          expect(Object.is(fullWasm, ref)).toBe(true);
+        }
+
+        const maybe = evalBaseMaybeWaterWasm(ctx, ts0, s, u, thresh, b4, b6);
+        if (maybe !== null) {
+          if (maybe <= EARLY_WATER_SENTINEL) {
+            expect(ref).toBeLessThanOrEqual(thresh);
+          } else {
+            expect(Object.is(maybe, ref)).toBe(true);
+          }
+        }
+
+        const nsPlus = s < 63 ? s + 0.5 : s;
+        const nsMinus = s > 1 ? s - 0.5 : s;
+        const refP = evalBaseHeightNormalisedTs(ctx, ts0, nsPlus, u, TERRAIN_OCTAVES);
+        const refM = evalBaseHeightNormalisedTs(ctx, ts0, nsMinus, u, TERRAIN_OCTAVES);
+        if (evalBasePairWasm(ctx, ts0, nsPlus, u, ts0, nsMinus, u, outPair)) {
+          expect(Object.is(outPair[0], refP)).toBe(true);
+          expect(Object.is(outPair[1], refM)).toBe(true);
+        }
+      }
+    }
+    expect(nonNullProbeCount).toBeGreaterThan(20);
+
+    // Out-of-range coordinates and terrainVersion=2 fall back cleanly to TS.
+    const smallCtx = ctxFor('small', 'amber-hollow');
+    expect(evalBaseMaybeWaterWasm(smallCtx, 1e14, 0, 0, -Infinity, -1, -1)).toBeNull();
+    expect(evalBasePairWasm(smallCtx, 1e14, 0, 0, 0, 0, 0, outPair)).toBe(false);
+    const v2Ctx = ringContext({ ...smallCtx.spec, terrainVersion: 2 });
+    expect(evalBaseMaybeWaterWasm(v2Ctx, 0, 0, 0, -Infinity, -1, -1)).toBeNull();
+    expect(migrationJourneys(v2Ctx, 1).length).toBeGreaterThanOrEqual(1);
+
+    // Toggle WASM vs forced pure-TS fallback cleanly and check identical deterministic JSON output.
+    const wasmSmall = JSON.stringify(migrationJourneys(ctxFor('small', 'tavu-mirel'), 2));
+    const wasmCyl = JSON.stringify(migrationJourneys(ctxFor('deepCylinder', 'saffron-deep'), 1));
+    try {
+      setForceJourneyWasmFallback(true);
+      expect(JSON.stringify(migrationJourneys(ctxFor('small', 'tavu-mirel'), 2))).toBe(wasmSmall);
+      expect(JSON.stringify(migrationJourneys(ctxFor('deepCylinder', 'saffron-deep'), 1))).toBe(
+        wasmCyl,
+      );
+    } finally {
+      setForceJourneyWasmFallback(false);
+    }
+
+    // Brute-force check that `snapGeomUpperBound` never underestimates any valid point in disk.
+    const legM = 12_000;
+    const b = {
+      fromS: 500,
+      fromU: -200,
+      dirS: 0.8,
+      dirU: 0.6,
+      dirNorm: 1,
+      minLen: legM * 0.35,
+      maxLen: legM * 1.35,
+      maxSafeU: 10_000,
+      minEarlierDist: legM * 0.3,
+      minAlign: 0.2,
+      earlierSpots: [{ s: 4000, u: 1200 }],
+    };
+    for (const [tx, tu, rad] of [
+      [11_500, 6_800, 800],
+      [9_000, 4_000, 150],
+      [2_000, 800, 800],
+    ] as const) {
+      const ub = snapGeomUpperBound(tx, tu, rad, legM, b, dsqrt);
+      for (const dr of [0, rad * 0.5, rad]) {
+        for (let a = 0; a < 8; a++) {
+          const ang = (a * Math.PI) / 4;
+          const sx = tx + dcos(ang) * dr;
+          const sy = tu + dsin(ang) * dr;
+          if (Math.abs(sy) > b.maxSafeU) continue;
+          const fdx = sx - b.fromS;
+          const fdy = sy - b.fromU;
+          const len = dsqrt(fdx * fdx + fdy * fdy);
+          if (len < b.minLen || len > b.maxLen) continue;
+          const align = (fdx * b.dirS + fdy * b.dirU) / len;
+          if (align < b.minAlign) continue;
+          const edx = sx - 4000;
+          const edy = sy - 1200;
+          if (dsqrt(edx * edx + edy * edy) < b.minEarlierDist) continue;
+          const exactScore = 0.6 * align + 0.3 * (1 - Math.abs(len - legM) / legM);
+          expect(ub).toBeGreaterThanOrEqual(exactScore);
+        }
+      }
+    }
   });
 });

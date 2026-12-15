@@ -1,11 +1,17 @@
 // Carving the ground to the water, and waterAt (task worldgen-water-carve, step 1).
-import { floorMod, TILE_MATERIAL_SAMPLES, TILE_QUADS, WATER_KIND_IDS } from '@arcward/core';
+import {
+  floorMod,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  TILE_QUADS,
+  WATER_KIND_IDS,
+} from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
 import { evalBaseHeightNormalised, evalHeightNormalised, heightAt } from '../../terrain/layers.ts';
-import { generateTile } from '../../terrain/tile.ts';
+import { generateTile, generateTileTs } from '../../terrain/tile.ts';
 import { createFineCarveGrid, gatherFineCarves } from '../fine/carve.ts';
 import { provinceIdAt } from '../network/province.ts';
 import { latticeCellM } from '../network/tree.ts';
@@ -586,6 +592,48 @@ describe('carving to the rivers', () => {
     );
     const afterH = carvePoint(smallCtx, at.ts0, at.s, at.u, base, true, emptyWaterInfo());
     expect(afterH).toBe(beforeH);
+  });
+
+  it('scales dampA by (1 - fade) on SEG_FADE_IN lake outflows (issue #6315, WASM/TS 0-ULP)', () => {
+    const v2SmallCtx = ringContext({
+      ...ringSpecFromName('ranlel-vospe-donpos', presets.small).spec,
+      terrainVersion: 2,
+    });
+    for (const [tu, maxAllowedJump] of [
+      [78, 40],
+      [77, 35],
+    ] as const) {
+      const key = { level: 4 as const, ts: 203, tu };
+      const tileWasm = generateTile(v2SmallCtx, key);
+      const tileTs = generateTileTs(v2SmallCtx, key);
+
+      expect(tileWasm.heights).toEqual(tileTs.heights);
+      expect(tileWasm.material).toEqual(tileTs.material);
+
+      let maxJump = 0;
+      let maxOutflow = 0;
+      for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+        const row = (vy + 1) * TILE_HEIGHT_SAMPLES;
+        const nextRow = (vy + 2) * TILE_HEIGHT_SAMPLES;
+        for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
+          const col = vx + 1;
+          const h = tileWasm.heights[row + col] as number;
+          const jx =
+            vx + 1 < TILE_MATERIAL_SAMPLES
+              ? Math.abs(h - (tileWasm.heights[row + col + 1] as number))
+              : 0;
+          const jy =
+            vy + 1 < TILE_MATERIAL_SAMPLES
+              ? Math.abs(h - (tileWasm.heights[nextRow + col] as number))
+              : 0;
+          const j = Math.max(jx, jy);
+          if (j > maxJump) maxJump = j;
+          if (tu === 78 && vx >= 43 && vx <= 51 && vy <= 8 && j > maxOutflow) maxOutflow = j;
+        }
+      }
+      expect(maxJump).toBeLessThan(maxAllowedJump);
+      if (tu === 78) expect(maxOutflow).toBeLessThan(15);
+    }
   });
 });
 

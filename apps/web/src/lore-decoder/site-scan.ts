@@ -13,7 +13,9 @@ import {
 import {
   featuresNear,
   generateSiteInscription,
+  type HeroLandmarkSite,
   heightAt,
+  heroLandmarksNear,
   MODEL_SITE_TILE_LEVEL,
   modelSitesFor,
   type RingContext,
@@ -24,6 +26,7 @@ import type { LoreInscriptionRenderItem } from './render-bridge.ts';
 
 const FEATURE_QUERY_RADIUS_M = 2000;
 const LANDMARK_INSCRIPTION_RANGE_M = 175;
+const MAX_HERO_LANDMARKS = 16;
 const MAX_RENDER_INSCRIPTIONS = 64;
 const MAX_MODEL_SITE_TILE_CACHE = 24;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
@@ -48,6 +51,7 @@ interface ScanSiteInscriptionsInput {
 export interface ScanSiteInscriptionsResult {
   readonly inscriptions: SiteInscription[];
   readonly renderItems: LoreInscriptionRenderItem[];
+  readonly heroLandmarks: readonly HeroLandmarkSite[];
   readonly scanPos: RingPos;
 }
 
@@ -66,6 +70,15 @@ function toRenderItem(ins: SiteInscription, glyphSizeM: number): LoreInscription
 function queryLandmarks(ctx: RingContext, pos: RingPos): ReturnType<typeof featuresNear> {
   try {
     const queried = featuresNear(ctx, pos, FEATURE_QUERY_RADIUS_M);
+    return Array.isArray(queried) ? queried : [];
+  } catch {
+    return [];
+  }
+}
+
+function queryHeroLandmarks(ctx: RingContext, pos: RingPos): HeroLandmarkSite[] {
+  try {
+    const queried = heroLandmarksNear(ctx, pos, FEATURE_QUERY_RADIUS_M, MAX_HERO_LANDMARKS);
     return Array.isArray(queried) ? queried : [];
   } catch {
     return [];
@@ -132,6 +145,7 @@ function finalizeInscriptions(
   baseAbsS: number,
   landmarks: ReturnType<typeof featuresNear>,
   modelCandidates: ReadonlyArray<{ site: ModelSite; distSq: number }>,
+  heroSites: readonly HeroLandmarkSite[],
 ): ScanSiteInscriptionsResult {
   const { ctx, history, spec, sanitizePos, safeDeltaS, absSFromPos, isInOptionBWindow } = input;
   const C = spec.circumferenceM;
@@ -143,8 +157,11 @@ function finalizeInscriptions(
   const next: SiteInscription[] = [];
   const renderNext: LoreInscriptionRenderItem[] = [];
   const seenSiteIds = new Set<string>();
+  const reservedTailSlots =
+    Math.min(heroSites.length, MAX_HERO_LANDMARKS) + Math.min(ANCHOR_OFFSETS_M.length, 4);
+  const modelLimit = Math.max(1, MAX_RENDER_INSCRIPTIONS - reservedTailSlots);
 
-  for (let mi = 0; mi < modelCandidates.length && next.length < MAX_RENDER_INSCRIPTIONS; mi++) {
+  for (let mi = 0; mi < modelCandidates.length && next.length < modelLimit; mi++) {
     const entry = modelCandidates[mi];
     if (!entry) continue;
     try {
@@ -170,6 +187,33 @@ function finalizeInscriptions(
       }
     } catch {
       // Skip malformed model site sample cleanly.
+    }
+  }
+
+  for (let hi = 0; hi < heroSites.length && next.length < MAX_RENDER_INSCRIPTIONS; hi++) {
+    const hero = heroSites[hi];
+    if (!hero?.pos) continue;
+    try {
+      const hRawPos = sanitizePos(hero.pos);
+      if (isInOptionBWindow(spec, hRawPos)) continue;
+      const hGroundH = heightAt(ctx, hRawPos.ts0, hRawPos.s, hRawPos.u);
+      const hPos: RingPos = {
+        ts0: hRawPos.ts0,
+        s: hRawPos.s,
+        u: hRawPos.u,
+        h: Number.isFinite(hGroundH) ? hGroundH : hRawPos.h,
+      };
+      const siteId = hero.id || `hero:${hero.kind}:${hero.cellS}:${hero.cellU}`;
+      if (seenSiteIds.has(siteId)) continue;
+      seenSiteIds.add(siteId);
+      const ins = generateSiteInscription(ctx, history, siteId, hPos, { landmarks });
+      next.push(ins);
+      if (renderNext.length < MAX_RENDER_INSCRIPTIONS) {
+        const glyphSizeM = hero.kind === 'portal' ? 1.45 : hero.kind === 'spire' ? 1.4 : 1.35;
+        renderNext.push(toRenderItem(ins, glyphSizeM));
+      }
+    } catch {
+      // Skip malformed hero landmark sample cleanly.
     }
   }
 
@@ -227,6 +271,7 @@ function finalizeInscriptions(
   return {
     inscriptions: next,
     renderItems: renderNext,
+    heroLandmarks: heroSites,
     scanPos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
   };
 }
@@ -239,6 +284,7 @@ export function scanSiteInscriptionsSync(
   const C = input.spec.circumferenceM;
   const baseAbsS = input.absSFromPos(pos, C);
   const landmarks = queryLandmarks(input.ctx, pos);
+  const heroSites = queryHeroLandmarks(input.ctx, pos);
   let modelCandidates: Array<{ site: ModelSite; distSq: number }> = [];
   try {
     modelCandidates = collectModelTileRows(
@@ -253,7 +299,7 @@ export function scanSiteInscriptionsSync(
   } catch {
     modelCandidates = [];
   }
-  return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates);
+  return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates, heroSites);
 }
 
 /**
@@ -274,6 +320,7 @@ export async function scanSiteInscriptionsSliced(
   const C = input.spec.circumferenceM;
   const baseAbsS = input.absSFromPos(pos, C);
   const landmarks = queryLandmarks(input.ctx, pos);
+  const heroSites = queryHeroLandmarks(input.ctx, pos);
 
   await opts.yieldFn();
   if (opts.isCanceled()) return null;
@@ -296,5 +343,5 @@ export async function scanSiteInscriptionsSliced(
   await opts.yieldFn();
   if (opts.isCanceled()) return null;
 
-  return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates);
+  return finalizeInscriptions(input, pos, baseAbsS, landmarks, modelCandidates, heroSites);
 }

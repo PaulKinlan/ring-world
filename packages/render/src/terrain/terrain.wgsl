@@ -883,7 +883,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let resStepM = (edgeM * invUvScale) * invQuads;
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
   var surface: vec3<f32>;
-  if ((packedParent & 0x02000000u) != 0u && !isFarCoarse) {
+  if ((packedParent & 0x02000000u) != 0u && (!isFarCoarse || uvScale < 0.999)) {
     surface = sampleFarCoarseHeight(
       atlasUv,
       layer,
@@ -1207,7 +1207,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     if (detailQuality > 0.0 && distM < detailMaxD && shoreWater < 0.98) {
       let dryWeight = tf(1.0 - shoreWater);
-      let macroFade = tf(1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
+      let macroFade = tf(1.0 - smoothstep(32.0, detailMaxD, distM)) * dryWeight;
       let nMacro = periodicNoiseGrad(in.detailCoord * 0.125, 511); // ~8 m surface rolls
       let isSand = smoothstep(tf(0.84), tf(0.90), roughness) * smoothstep(tf(0.02), tf(0.08), albedo.r - albedo.g);
       let nonSand = tf(1.0) - isSand;
@@ -1350,7 +1350,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let r2 = roughness * roughness;
         let shininess = mix(tf(96.0), tf(4.0), r2);
         let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);
-        let specWeight = mix(tf(0.32), tf(0.02), roughness) * farSpecCalm;
+        let lowSpecFade = select(tf(1.0), tf(1.0 - smoothstep(1600.0, 2500.0, distM)), TER_LOW_QUALITY);
+        let specWeight = mix(tf(0.32), tf(0.02), roughness) * farSpecCalm * lowSpecFade;
         landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
       }
     }

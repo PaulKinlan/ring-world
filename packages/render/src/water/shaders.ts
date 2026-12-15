@@ -63,17 +63,12 @@ export const PREPASS_MID_WATER_GRID_STEP = 2;
 
 const COARSE_WATER_MIN_LEVEL = 2;
 const COARSE_WATER_DIST_SQ = 96 * 96;
-const COARSE_WATER_SHORELINE_MIN_LEVEL = 5;
-const COARSE_WATER_SHORELINE_DIST_SQ = 3500 * 3500;
 const PREPASS_MID_WATER_DIST_SQ = 260 * 260;
 const LOW_OPEN_COARSE_MIN_LEVEL = 1;
 const LOW_OPEN_COARSE_DIST_SQ = 64 * 64;
 const LOW_FAR_COARSE_MIN_LEVEL = 3;
 const LOW_FAR_COARSE_DIST_SQ = 700 * 700;
 const LOW_SHORELINE_MID_DIST_SQ = 128 * 128;
-const LOW_SHORELINE_COARSE_MIN_LEVEL = 4;
-const LOW_SHORELINE_COARSE_DIST_SQ = 900 * 900;
-const LOW_SHORELINE_FAR_COARSE_DIST_SQ = 2200 * 2200;
 
 export const WaterTileLod = {
   NearFine: 0,
@@ -125,52 +120,37 @@ export function findTerrainTileSource(
   return null;
 }
 
+/** Classifies a water tile's vertex-mesh LOD, restricting coarse/far-coarse grids to 100%-wet tiles. */
 export function classifyWaterTileLod(
   isLow: boolean,
   inPrepassRange: boolean,
   tileLevel: number,
   nearDistSq: number,
   isAllWet: boolean,
-  flatSurface: boolean,
-  isShoreCoarseEligible: boolean,
   hasCoarseMesh: boolean,
   hasFarCoarseMesh: boolean,
 ): WaterTileLod {
-  if (
-    hasFarCoarseMesh &&
-    (isLow
-      ? (isAllWet &&
-          (tileLevel >= LOW_FAR_COARSE_MIN_LEVEL || nearDistSq >= LOW_FAR_COARSE_DIST_SQ)) ||
-        (flatSurface &&
-          (tileLevel >= COARSE_WATER_SHORELINE_MIN_LEVEL ||
-            nearDistSq >= LOW_SHORELINE_FAR_COARSE_DIST_SQ))
-      : !inPrepassRange && (isAllWet || flatSurface))
-  ) {
-    return WaterTileLod.FarCoarse;
+  if (isAllWet) {
+    if (
+      hasFarCoarseMesh &&
+      (isLow
+        ? tileLevel >= LOW_FAR_COARSE_MIN_LEVEL || nearDistSq >= LOW_FAR_COARSE_DIST_SQ
+        : !inPrepassRange)
+    ) {
+      return WaterTileLod.FarCoarse;
+    }
+    if (
+      hasCoarseMesh &&
+      (isLow
+        ? tileLevel >= LOW_OPEN_COARSE_MIN_LEVEL || nearDistSq >= LOW_OPEN_COARSE_DIST_SQ
+        : tileLevel >= COARSE_WATER_MIN_LEVEL || nearDistSq >= COARSE_WATER_DIST_SQ)
+    ) {
+      return WaterTileLod.Coarse;
+    }
+    return isLow ? WaterTileLod.Mid : WaterTileLod.NearFine;
   }
-  if (
-    hasCoarseMesh &&
-    (isLow
-      ? (isAllWet &&
-          (tileLevel >= LOW_OPEN_COARSE_MIN_LEVEL || nearDistSq >= LOW_OPEN_COARSE_DIST_SQ)) ||
-        ((tileLevel >= LOW_SHORELINE_COARSE_MIN_LEVEL ||
-          nearDistSq >= LOW_SHORELINE_COARSE_DIST_SQ) &&
-          isShoreCoarseEligible)
-      : (isAllWet && (tileLevel >= COARSE_WATER_MIN_LEVEL || nearDistSq >= COARSE_WATER_DIST_SQ)) ||
-        ((tileLevel >= COARSE_WATER_SHORELINE_MIN_LEVEL ||
-          nearDistSq >= COARSE_WATER_SHORELINE_DIST_SQ) &&
-          isShoreCoarseEligible))
-  ) {
-    return WaterTileLod.Coarse;
-  }
-  if (
-    isLow
-      ? isAllWet || nearDistSq >= LOW_SHORELINE_MID_DIST_SQ
-      : nearDistSq >= PREPASS_MID_WATER_DIST_SQ
-  ) {
-    return WaterTileLod.Mid;
-  }
-  return WaterTileLod.NearFine;
+  const midDistSq = isLow ? LOW_SHORELINE_MID_DIST_SQ : PREPASS_MID_WATER_DIST_SQ;
+  return nearDistSq >= midDistSq ? WaterTileLod.Mid : WaterTileLod.NearFine;
 }
 
 export function createWaterIndexBuffer(
@@ -207,48 +187,30 @@ export function drawWaterLitMesh(
   coarseIndexCount: number,
   nearCount: number,
   midCount: number,
+  nearLitCount: number,
   midLitCount: number,
   coarseCount: number,
   farCoarseIndexBuffer: GPUBuffer | null = null,
   farCoarseIndexCount = 0,
   farCoarseCount = 0,
 ): void {
-  const fineCount = nearCount + midCount + midLitCount;
-  if (prepassMidIndexBuffer && (midCount > 0 || midLitCount > 0)) {
-    if (nearCount > 0) {
+  const nearTotalCount = nearCount + nearLitCount;
+  const midTotalCount = midCount + midLitCount;
+  const fineCount = nearTotalCount + midTotalCount;
+  if (prepassMidIndexBuffer && midTotalCount > 0) {
+    if (nearTotalCount > 0) {
       pass.setIndexBuffer(indexBuffer, 'uint16');
-      pass.drawIndexed(indexCount, nearCount, 0, 0, 0);
+      pass.drawIndexed(indexCount, nearTotalCount, 0, 0, 0);
     }
-    if (midCount > 0) {
-      pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
-      pass.drawIndexed(prepassMidIndexCount, midCount, 0, 0, nearCount);
-    }
-    const totalCoarse = midLitCount + coarseCount;
-    if (midLitCount > 0) {
-      if (coarseIndexBuffer) {
-        pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
-        pass.drawIndexed(coarseIndexCount, totalCoarse, 0, 0, nearCount + midCount);
-      } else {
-        pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
-        pass.drawIndexed(prepassMidIndexCount, midLitCount, 0, 0, nearCount + midCount);
-        if (coarseCount > 0 && coarseIndexBuffer) {
-          pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
-          pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
-        }
-      }
-    } else if (coarseCount > 0 && coarseIndexBuffer) {
-      pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
-      pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
-    }
-  } else {
-    if (fineCount > 0) {
-      pass.setIndexBuffer(indexBuffer, 'uint16');
-      pass.drawIndexed(indexCount, fineCount, 0, 0, 0);
-    }
-    if (coarseCount > 0 && coarseIndexBuffer) {
-      pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
-      pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
-    }
+    pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
+    pass.drawIndexed(prepassMidIndexCount, midTotalCount, 0, 0, nearTotalCount);
+  } else if (fineCount > 0) {
+    pass.setIndexBuffer(indexBuffer, 'uint16');
+    pass.drawIndexed(indexCount, fineCount, 0, 0, 0);
+  }
+  if (coarseCount > 0 && coarseIndexBuffer) {
+    pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
+    pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
   }
   if (farCoarseCount > 0 && farCoarseIndexBuffer) {
     pass.setIndexBuffer(farCoarseIndexBuffer, 'uint16');

@@ -15,7 +15,11 @@ import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '../audio/a11y-bridge.ts';
-import { FOOTSTEP_BASE_VOLUME, SOUNDSCAPE_BASE_VOLUME } from '../audio/soundscape-boot.ts';
+import {
+  FOOTSTEP_BASE_VOLUME,
+  SOUNDSCAPE_BASE_VOLUME,
+  SOUNDSCAPE_WITH_DIRECTOR_DUCK,
+} from '../audio/soundscape-boot.ts';
 import { computeSoundscapeSnapshotParams } from '../audio/soundscape-params.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
@@ -952,5 +956,68 @@ describe('audio-soundscape flag math and lifecycle', () => {
     expect(docEvents.at(-1)?.detail).toMatchObject({ active: true, showControls: true });
     disposeExplicit?.();
     expect(docAttrs.has('data-arcward-audio-controls')).toBe(false);
+  });
+
+  it('cross-ducks ambient soundscape bed by 40% when audio-director is active without muting footsteps (#6305)', async () => {
+    expect(SOUNDSCAPE_WITH_DIRECTOR_DUCK).toBeCloseTo(0.6, 5);
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('../audio/soundscape-audio-shim.ts'),
+      import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
+    ]);
+    vi.useFakeTimers();
+    const { win, doc, docListeners, gains } = fakeEnv(undefined, 'on');
+    const spec = fakeSpec({ widthM: 40_000 });
+    const appWithDirector = {
+      ...fakeApp(spec, () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] })),
+      flags: ['audio-soundscape', 'audio-director'],
+    } as unknown as App;
+
+    const dispose = applyTracked(appWithDirector);
+    await vi.advanceTimersByTimeAsync(100);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    expect(gains).toHaveLength(2);
+    expect(gains[0]?.gain.value).toBeCloseTo(
+      SOUNDSCAPE_BASE_VOLUME * SOUNDSCAPE_WITH_DIRECTOR_DUCK,
+      5,
+    );
+    expect(gains[1]?.gain.value).toBeCloseTo(FOOTSTEP_BASE_VOLUME, 5);
+    dispose?.();
+    expect(docListeners.get('arcward:audio-director-status')?.size ?? 0).toBe(0);
+
+    // Live director activation/deactivation ducks and restores smoothly without app.flags.
+    gains.length = 0;
+    const standalone = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+    }));
+    const disposeLive = applyTracked(standalone);
+    await vi.advanceTimersByTimeAsync(100);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    expect(gains[0]?.gain.value).toBeCloseTo(SOUNDSCAPE_BASE_VOLUME, 5);
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: true } }),
+    );
+    expect(gains[0]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      expect.closeTo(SOUNDSCAPE_BASE_VOLUME * SOUNDSCAPE_WITH_DIRECTOR_DUCK, 5),
+      expect.any(Number),
+      expect.any(Number),
+    );
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: false } }),
+    );
+    expect(gains[0]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      expect.closeTo(SOUNDSCAPE_BASE_VOLUME, 5),
+      expect.any(Number),
+      expect.any(Number),
+    );
+    disposeLive?.();
   });
 });

@@ -1701,12 +1701,17 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
     expect(packed[fb + 14]).toBeCloseTo(DEFAULT_AUTUMN_COLOUR[2], 5);
 
     // 2. Composed WGSL (both f32 and f16) carries seasonal turn, thinning hash, canopy snow,
+    //    winter root-collar snow blend, solid trunk prepass flag (4/255 vs 3/255 leaves),
     //    impostor parity, and bare-branch shadow collapse.
     for (const wgsl of [TREE_MESH_SHADER_WGSL, TREE_MESH_SHADER_F16_WGSL]) {
       expect(wgsl).toContain('fn seasonLeaf(');
       expect(wgsl).toContain('fn seasonTurnTint(');
       expect(wgsl).toContain('fn seasonSnowOnFlat(');
       expect(wgsl).toContain('fn treeLeafThinKeep(');
+      expect(wgsl).toContain('let rootSnowCollar =');
+      expect(wgsl).toContain('smoothstep(-0.04, 0.35, g.lh)');
+      const prepassBody = wgsl.slice(wgsl.indexOf('fn buildTreeMeshPrepass('));
+      expect(prepassBody).toContain('select(4.0 / 255.0, 3.0 / 255.0, in.prepassMeta.y >= 0.5)');
       for (const entry of ['vs', 'vsPrepass']) {
         const vertex = wgsl.slice(wgsl.indexOf(`fn ${entry}(`));
         expect(vertex).toMatch(

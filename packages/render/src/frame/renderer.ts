@@ -357,7 +357,7 @@ export class Renderer {
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
-    this.#ecology = new LazyEcology(opts.flags);
+    this.#ecology = new LazyEcology(opts.flags, undefined, !opts.passes);
     this.#quality = opts.quality;
     this.#preset = resolveQualityPreset(opts.quality, opts.preset);
     this.#wantedRange = resolveOutputRange(opts.outputRange);
@@ -553,14 +553,14 @@ export class Renderer {
     this.#applyShaderDebugState();
   }
 
-  /**
-   * Updates the active `?flags=craft` pass telemetry snapshot in place without rebuilding passes
-   * and preserves it across async pass initialization and GPU device recovery (#331).
-   */
+  /** Updates active craft telemetry in place and preserves it across async init/recovery (#331, #6321). */
   setCraftState(state: CraftTelemetry): void {
     if (this.#destroyed) return;
     copyCraftTelemetry(this.#craftState, state);
     this.#hasCraftState = true;
+    if (this.#ecology.activateCraft(state, !this.#initPassesInFlight) && this.#ring && this.#gpu) {
+      this.#reconcilePassesForRing(this.#ring, false);
+    }
     this.#applyCraftState();
   }
 
@@ -1633,9 +1633,9 @@ export class Renderer {
     if (this.#hasCraftState) this.#applyCraftState();
     this.#sidekick.syncPasses(this.#passes);
     const activeRing = this.#ring;
-    if (activeRing && activeRing !== ring) {
-      this.#reconcilePassesForRing(activeRing, true);
-      return;
+    if (activeRing && (activeRing !== ring || this.#ecology.consumeCraftPending())) {
+      this.#reconcilePassesForRing(activeRing, activeRing !== ring);
+      if (activeRing !== ring) return;
     }
     this.#syncSegments();
     this.#notifyOnPasses(ring);

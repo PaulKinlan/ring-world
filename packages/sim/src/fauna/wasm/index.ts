@@ -1,78 +1,29 @@
 // Zero-import synchronous WASM kernel wrapper for `sim/fauna` flocking, steering,
 // staggered ground-cache compaction, vertical conformance, yaw, and gait phase
-// (`packages/sim/src/fauna/steering.ts`). Falls back cleanly to pure TS on runtimes
-// without synchronous `WebAssembly.Module` compilation (`workerd`).
+// (`packages/sim/src/fauna/steering.ts`). Keeps creature & ground-cache SoA resident
+// across steady ticks while isolating per-world state cleanly (`wasm-residency.ts`).
 import type { Ground } from '@arcward/core';
-import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
+import type { FaunaCatalog } from '@arcward/worldgen';
 import type { FaunaGroundCache } from '../steering.ts';
+import type { ActiveHerdBuffer, FaunaCreatureBuffer } from '../types.ts';
 import {
-  type ActiveHerdBuffer,
-  FAUNA_MAX_ACTIVE_HERDS,
-  FAUNA_MAX_CREATURES,
-  type FaunaCreatureBuffer,
-} from '../types.ts';
+  evictAllFaunaWasmResidency,
+  type FaunaWasmResidency,
+  flushFaunaGroundCacheIfResident,
+  registerFaunaWasmEvictor,
+} from '../wasm-residency.ts';
 import { FAUNA_KERNEL_WASM_B64 } from './bytes.ts';
-
-const MAX_CREATURES = FAUNA_MAX_CREATURES; // 192
-const MAX_HERDS = FAUNA_MAX_ACTIVE_HERDS; // 72
-const MAX_SPECIES = 64;
-
-const OFF_REL_S = 1024;
-const OFF_REL_U = 1792;
-const OFF_BUF_TS0 = 2560;
-const OFF_BUF_S = 4096;
-const OFF_BUF_U = 4864;
-const OFF_BUF_VEL_S = 6400;
-const OFF_BUF_VEL_U = 7168;
-const OFF_BUF_SPECIES_ID = 7936;
-const OFF_BUF_HERD_IDX = 8320;
-const OFF_BUF_SEED = 8704;
-const OFF_HERD_ANCHOR_TS0 = 9472;
-const OFF_HERD_ANCHOR_S = 10048;
-const OFF_HERD_ANCHOR_U = 10368;
-const OFF_HERD_FLEE_TIMER = 10944;
-const OFF_SP_CRUISE = 11264;
-const OFF_SP_BODY_LEN = 11776;
-const OFF_SP_BODY_PLAN = 12288;
-const OFF_SP_ACTIVITY = 12352;
-const OFF_OUT_BEHAVIOR = 17024;
-const OFF_BUF_H = 17216;
-const OFF_BUF_VEL_H = 17984;
-const OFF_BUF_YAW_RAD = 18752;
-const OFF_BUF_GAIT_PHASE = 19520;
-const OFF_CACHE_GROUND_H = 20288;
-const OFF_CACHE_LAST_S = 21056;
-const OFF_CACHE_LAST_U = 21824;
-const OFF_CACHE_HAS = 22592;
-const OFF_DIRTY_GROUND_IDX = 22784;
-const OFF_HERD_BASE_H = 23168;
-const OFF_SP_SHOULDER_H = 23456;
-
-const B64_LUT = new Int8Array(128).fill(-1);
-{
-  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < alpha.length; i++) {
-    B64_LUT[alpha.charCodeAt(i)] = i;
-  }
-}
-
-/** Pure-TS `atob`/`Buffer`-free Base64 decoder safe in browsers, Workers, Node, and workerd. */
-function decodeBase64(b64: string): Uint8Array {
-  let end = b64.length;
-  while (end > 0 && b64.charCodeAt(end - 1) === 61 /* '=' */) end--;
-  const out = new Uint8Array((end * 3) >> 2);
-  let p = 0;
-  for (let i = 0; i < end; i += 4) {
-    const a = B64_LUT[b64.charCodeAt(i) & 127] ?? 0;
-    const b = i + 1 < end ? (B64_LUT[b64.charCodeAt(i + 1) & 127] ?? 0) : 0;
-    const c = i + 2 < end ? (B64_LUT[b64.charCodeAt(i + 2) & 127] ?? 0) : 0;
-    const d = i + 3 < end ? (B64_LUT[b64.charCodeAt(i + 3) & 127] ?? 0) : 0;
-    out[p++] = (a << 2) | (b >> 4);
-    if (i + 2 < end) out[p++] = ((b & 15) << 4) | (c >> 2);
-    if (i + 3 < end) out[p++] = ((c & 3) << 6) | d;
-  }
-  return out;
-}
+import {
+  copyNonStandardIn,
+  copyNonStandardOut,
+  createFaunaKernelMemViews,
+  decodeBase64,
+  encodeActivityCycle,
+  encodeBodyPlan,
+  MAX_CREATURES,
+  MAX_HERDS,
+  MAX_SPECIES,
+} from './layout.ts';
 
 export interface FaunaSteeringWasmKernel {
   readonly speciesCountLimit: number;
@@ -100,28 +51,8 @@ export interface FaunaSteeringWasmKernel {
     tickSeq: number,
     ground: Ground | null,
     groundCache: FaunaGroundCache,
+    residency?: FaunaWasmResidency | null,
   ): boolean;
-}
-
-function encodeBodyPlan(plan: FaunaSpecies['bodyPlan']): number {
-  switch (plan) {
-    case 'grazer':
-      return 0;
-    case 'burrower':
-      return 1;
-    case 'shoaler':
-      return 2;
-    case 'glider':
-      return 3;
-    case 'construct':
-      return 4;
-  }
-}
-
-function encodeActivityCycle(cycle: FaunaSpecies['activityCycle']): number {
-  if (cycle === 'diurnal') return 0;
-  if (cycle === 'nocturnal') return 1;
-  return 2;
 }
 
 function initFaunaKernel(): FaunaSteeringWasmKernel | null {
@@ -159,41 +90,39 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       ) => void;
     };
 
-    const mem = exports.mem.buffer;
-    const relS = new Float32Array(mem, OFF_REL_S, MAX_CREATURES);
-    const relU = new Float32Array(mem, OFF_REL_U, MAX_CREATURES);
-    const bufTs0 = new Float64Array(mem, OFF_BUF_TS0, MAX_CREATURES);
-    const bufS = new Float32Array(mem, OFF_BUF_S, MAX_CREATURES);
-    const bufU = new Float64Array(mem, OFF_BUF_U, MAX_CREATURES);
-    const bufVelS = new Float32Array(mem, OFF_BUF_VEL_S, MAX_CREATURES);
-    const bufVelU = new Float32Array(mem, OFF_BUF_VEL_U, MAX_CREATURES);
-    const bufSpeciesId = new Uint16Array(mem, OFF_BUF_SPECIES_ID, MAX_CREATURES);
-    const bufHerdIdx = new Uint16Array(mem, OFF_BUF_HERD_IDX, MAX_CREATURES);
-    const bufSeed = new Uint32Array(mem, OFF_BUF_SEED, MAX_CREATURES);
-
-    const herdAnchorTs0 = new Float64Array(mem, OFF_HERD_ANCHOR_TS0, MAX_HERDS);
-    const herdAnchorS = new Float32Array(mem, OFF_HERD_ANCHOR_S, MAX_HERDS);
-    const herdAnchorU = new Float64Array(mem, OFF_HERD_ANCHOR_U, MAX_HERDS);
-    const herdFleeTimer = new Float32Array(mem, OFF_HERD_FLEE_TIMER, MAX_HERDS);
-    const herdBaseH = new Float32Array(mem, OFF_HERD_BASE_H, MAX_HERDS);
-
-    const spCruise = new Float64Array(mem, OFF_SP_CRUISE, MAX_SPECIES);
-    const spBodyLen = new Float64Array(mem, OFF_SP_BODY_LEN, MAX_SPECIES);
-    const spShoulderH = new Float64Array(mem, OFF_SP_SHOULDER_H, MAX_SPECIES);
-    const spBodyPlan = new Uint8Array(mem, OFF_SP_BODY_PLAN, MAX_SPECIES);
-    const spActivity = new Uint8Array(mem, OFF_SP_ACTIVITY, MAX_SPECIES);
-
-    const outBehavior = new Uint8Array(mem, OFF_OUT_BEHAVIOR, MAX_CREATURES);
-
-    const bufH = new Float32Array(mem, OFF_BUF_H, MAX_CREATURES);
-    const bufVelH = new Float32Array(mem, OFF_BUF_VEL_H, MAX_CREATURES);
-    const bufYawRad = new Float32Array(mem, OFF_BUF_YAW_RAD, MAX_CREATURES);
-    const bufGaitPhase = new Float32Array(mem, OFF_BUF_GAIT_PHASE, MAX_CREATURES);
-    const cacheGroundH = new Float32Array(mem, OFF_CACHE_GROUND_H, MAX_CREATURES);
-    const cacheLastS = new Float32Array(mem, OFF_CACHE_LAST_S, MAX_CREATURES);
-    const cacheLastU = new Float32Array(mem, OFF_CACHE_LAST_U, MAX_CREATURES);
-    const cacheHas = new Uint8Array(mem, OFF_CACHE_HAS, MAX_CREATURES);
-    const dirtyGroundIdx = new Uint16Array(mem, OFF_DIRTY_GROUND_IDX, MAX_CREATURES);
+    const memViews = createFaunaKernelMemViews(exports.mem.buffer);
+    const {
+      relS,
+      relU,
+      bufTs0,
+      bufS,
+      bufU,
+      bufH,
+      bufVelS,
+      bufVelU,
+      bufVelH,
+      bufYawRad,
+      bufGaitPhase,
+      bufSpeciesId,
+      bufHerdIdx,
+      bufSeed,
+      outBehavior,
+      cacheGroundH,
+      cacheLastS,
+      cacheLastU,
+      cacheHas,
+      dirtyGroundIdx,
+      herdAnchorTs0,
+      herdAnchorS,
+      herdAnchorU,
+      herdFleeTimer,
+      herdBaseH,
+      spCruise,
+      spBodyLen,
+      spShoulderH,
+      spBodyPlan,
+      spActivity,
+    } = memViews;
 
     let lastCatalog: FaunaCatalog | null = null;
     let lastSpeciesCount = 0;
@@ -349,6 +278,42 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       }
     }
 
+    let residentOwner: FaunaWasmResidency | null = null;
+    let residentBuf: FaunaCreatureBuffer | null = null;
+    let residentCache: FaunaGroundCache | null = null;
+    let residentHerds: ActiveHerdBuffer | null = null;
+    let residentN = 0;
+    let residentHCount = 0;
+    let residentBufGen = -1;
+    let residentCacheGen = -1;
+    let residentHerdGen = -1;
+
+    const flushResidentCache = (): void => {
+      if (!residentCache || residentN <= 0) return;
+      ensureSliceViews(residentN);
+      residentCache.groundH.set(slGroundH);
+      residentCache.lastSampleS.set(slLastS);
+      residentCache.lastSampleU.set(slLastU);
+      residentCache.hasGround.set(slHas);
+    };
+
+    function evictResident(): void {
+      if (residentOwner) {
+        flushFaunaGroundCacheIfResident(residentOwner);
+      }
+      residentOwner = null;
+      residentBuf = null;
+      residentCache = null;
+      residentHerds = null;
+      residentN = 0;
+      residentHCount = 0;
+      residentBufGen = -1;
+      residentCacheGen = -1;
+      residentHerdGen = -1;
+    }
+
+    registerFaunaWasmEvictor(evictResident);
+
     return {
       speciesCountLimit: MAX_SPECIES,
       relS,
@@ -375,6 +340,7 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         tickSeq,
         ground,
         groundCache,
+        residency,
       ) {
         const n = buf.count;
         const hCount = herds.count;
@@ -426,47 +392,56 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
 
         const standardBuf =
           buf.ts0.length === MAX_CREATURES && groundCache.groundH.length === MAX_CREATURES;
-        if (standardBuf) {
+        const resOwner = residency ?? null;
+        const canResident = resOwner !== null && standardBuf;
+        if (residentOwner !== null && residentOwner !== resOwner) {
+          evictResident();
+        } else if (!canResident && residentOwner !== null) {
+          evictResident();
+        }
+
+        const sameSlot =
+          resOwner !== null &&
+          standardBuf &&
+          residentOwner === resOwner &&
+          residentBuf === buf &&
+          residentCache === groundCache &&
+          residentN === n;
+        const reuseBufIn = sameSlot && resOwner.bufGen === residentBufGen;
+        const reuseCacheIn = sameSlot && resOwner.cacheGen === residentCacheGen;
+
+        if (!standardBuf) {
+          copyNonStandardIn(memViews, buf, herds, groundCache, n, hCount);
+        } else if (!reuseBufIn || !reuseCacheIn) {
           ensureInputViews(buf, groundCache, n);
-          bufTs0.set(inTs0);
-          bufS.set(inS);
-          bufU.set(inU);
-          bufH.set(inH);
-          bufVelS.set(inVelS);
-          bufVelU.set(inVelU);
-          bufVelH.set(inVelH);
-          bufYawRad.set(inYaw);
-          bufGaitPhase.set(inGait);
-          bufSpeciesId.set(inSpId);
-          bufHerdIdx.set(inHerdIdx);
-          bufSeed.set(inSeed);
-          outBehavior.set(inBeh);
-          cacheGroundH.set(inGroundH);
-          cacheLastS.set(inLastS);
-          cacheLastU.set(inLastU);
-          cacheHas.set(inHas);
-        } else {
-          for (let i = 0; i < n; i++) {
-            const hi = buf.herdIndex[i] ?? 0;
-            bufTs0[i] = buf.ts0[i] ?? 0;
-            bufS[i] = buf.s[i] ?? 0;
-            bufU[i] = buf.u[i] ?? 0;
-            bufH[i] = buf.h[i] ?? 0;
-            bufVelS[i] = buf.velS[i] ?? 0;
-            bufVelU[i] = buf.velU[i] ?? 0;
-            bufVelH[i] = buf.velH[i] ?? 0;
-            bufYawRad[i] = buf.yawRad[i] ?? 0;
-            bufGaitPhase[i] = buf.gaitPhase[i] ?? 0;
-            bufSpeciesId[i] = buf.speciesId[i] ?? 0;
-            bufHerdIdx[i] = hi >= 0 && hi < hCount ? hi : 0;
-            bufSeed[i] = buf.seed[i] ?? 0;
-            outBehavior[i] = buf.behaviorId[i] ?? 0;
-            cacheGroundH[i] = groundCache.groundH[i] ?? 0;
-            cacheLastS[i] = groundCache.lastSampleS[i] ?? 0;
-            cacheLastU[i] = groundCache.lastSampleU[i] ?? 0;
-            cacheHas[i] = groundCache.hasGround[i] ?? 0;
+          if (!reuseBufIn) {
+            bufTs0.set(inTs0);
+            bufS.set(inS);
+            bufU.set(inU);
+            bufH.set(inH);
+            bufVelS.set(inVelS);
+            bufVelU.set(inVelU);
+            bufVelH.set(inVelH);
+            bufYawRad.set(inYaw);
+            bufGaitPhase.set(inGait);
+            bufSpeciesId.set(inSpId);
+            bufHerdIdx.set(inHerdIdx);
+            bufSeed.set(inSeed);
+            outBehavior.set(inBeh);
+          }
+          if (!reuseCacheIn) {
+            cacheGroundH.set(inGroundH);
+            cacheLastS.set(inLastS);
+            cacheLastU.set(inLastU);
+            cacheHas.set(inHas);
           }
         }
+
+        const reuseHerdBase =
+          sameSlot &&
+          residentHerds === herds &&
+          residentHCount === hCount &&
+          resOwner.herdGen === residentHerdGen;
 
         if (herds.anchorTs0.length === MAX_HERDS) {
           ensureHerdInputViews(herds, hCount);
@@ -474,7 +449,9 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
           herdAnchorS.set(inHerdS);
           herdAnchorU.set(inHerdU);
           herdFleeTimer.set(inHerdFlee);
-          herdBaseH.set(inHerdBaseH);
+          if (!reuseHerdBase) {
+            herdBaseH.set(inHerdBaseH);
+          }
         } else {
           for (let h = 0; h < hCount; h++) {
             herdAnchorTs0[h] = herds.anchorTs0[h] ?? 0;
@@ -519,6 +496,7 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
 
           exports.post(n, spLen, waterLevelM, dtS, tickSeq | 0);
         } catch {
+          evictResident();
           return false;
         }
 
@@ -534,27 +512,26 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
           buf.yawRad.set(slYaw);
           buf.gaitPhase.set(slGait);
           buf.behaviorId.set(slBeh);
-          groundCache.groundH.set(slGroundH);
-          groundCache.lastSampleS.set(slLastS);
-          groundCache.lastSampleU.set(slLastU);
-          groundCache.hasGround.set(slHas);
-        } else {
-          for (let i = 0; i < n; i++) {
-            buf.ts0[i] = bufTs0[i] as number;
-            buf.s[i] = bufS[i] as number;
-            buf.u[i] = bufU[i] as number;
-            buf.h[i] = bufH[i] as number;
-            buf.velS[i] = bufVelS[i] as number;
-            buf.velU[i] = bufVelU[i] as number;
-            buf.velH[i] = bufVelH[i] as number;
-            buf.yawRad[i] = bufYawRad[i] as number;
-            buf.gaitPhase[i] = bufGaitPhase[i] as number;
-            buf.behaviorId[i] = outBehavior[i] as number;
-            groundCache.groundH[i] = cacheGroundH[i] as number;
-            groundCache.lastSampleS[i] = cacheLastS[i] as number;
-            groundCache.lastSampleU[i] = cacheLastU[i] as number;
-            groundCache.hasGround[i] = cacheHas[i] as number;
+          if (resOwner !== null && standardBuf) {
+            residentOwner = resOwner;
+            residentBuf = buf;
+            residentCache = groundCache;
+            residentHerds = herds;
+            residentN = n;
+            residentHCount = hCount;
+            residentBufGen = resOwner.bufGen;
+            residentCacheGen = resOwner.cacheGen;
+            residentHerdGen = resOwner.herdGen;
+            resOwner.cacheInWasm = true;
+            resOwner.flushCacheFromWasm = flushResidentCache;
+          } else {
+            groundCache.groundH.set(slGroundH);
+            groundCache.lastSampleS.set(slLastS);
+            groundCache.lastSampleU.set(slLastU);
+            groundCache.hasGround.set(slHas);
           }
+        } else {
+          copyNonStandardOut(memViews, buf, groundCache, n);
         }
         return true;
       },
@@ -569,6 +546,9 @@ let wasmDisabledForTest = false;
 
 /** Test hook to force pure-TS fallback without modifying module state. */
 export function setFaunaWasmDisabledForTest(disabled: boolean): void {
+  if (disabled) {
+    evictAllFaunaWasmResidency();
+  }
   wasmDisabledForTest = disabled;
 }
 

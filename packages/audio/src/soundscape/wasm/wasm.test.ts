@@ -9,12 +9,16 @@ import { DEFAULT_SOUNDSCAPE_PARAMS } from '../params.ts';
 import { CAVE_REVERB_MAX_BYTES, CaveReverb } from '../reverb.ts';
 import { SoundscapeVoice } from '../voice.ts';
 import {
+  createSoundscapeVoiceWasm,
   fdnSimdLoader,
   getCaveReverbWasmByteLength,
   getSoundscapeVoiceWasmByteLength,
   isCaveReverbWasmActive,
   isSoundscapeVoiceWasmActive,
   REVERB_WASM_MAX_BYTES,
+  SS_FLAG_HAS_RIGHT,
+  SS_FLAG_RIM,
+  SS_I32_FLAGS,
   setCaveReverbWasmDisabledForTest,
   setSoundscapeVoiceWasmDisabledForTest,
   soundscapeKernelLoader,
@@ -521,5 +525,71 @@ describe('audio/soundscape SoundscapeVoice Fixed-Width v128 SIMD WAT/WASM kernel
     expect(Number.isFinite(mTs128.normalisedMs)).toBe(true);
     // Real 48 kHz 1-second 375x128f budget <= 9.375 ms (0.025 ms/quantum); Rule-9 10x CI cap = 93.75 ms.
     expect(mWasm128.normalisedMs).toBeLessThan(93.75);
+  });
+
+  it('supports startFrame offsets, SVF cutoff caching across reactivation, and 4096f/6000f multi-chunk parity (#6282)', () => {
+    // 1. Direct renderDryBlock(frames, startFrame) preserves prefix frames in WASM buffer.
+    const inst = createSoundscapeVoiceWasm(77, RATE);
+    expect(inst).not.toBeNull();
+    if (!inst) return;
+    inst.i32[SS_I32_FLAGS] = SS_FLAG_HAS_RIGHT | SS_FLAG_RIM;
+    inst.bufL.fill(0.125);
+    inst.bufR.fill(-0.125);
+    inst.bufL[0] = 0.42;
+    inst.bufR[0] = -0.42;
+    inst.renderDryBlock(64, 64);
+    expect(inst.bufL[0]).toBeCloseTo(0.42, 6);
+    expect(inst.bufR[0]).toBeCloseTo(-0.42, 6);
+
+    // 2. Multi-chunk 4096f + 6000f renders + SVF deactivation/reactivation parity & determinism.
+    const full = {
+      ...DEFAULT_SOUNDSCAPE_PARAMS,
+      rimProximity: 0.75,
+      rimPan: 0.35,
+      highAltitude: 0.65,
+      enclosure: 0.75,
+      caveDepth: 0.7,
+      dripActivity: 0.8,
+      foliageRustle: 0.85,
+      biomeChorus: 0.8,
+      waterfallProximity: 0.7,
+      craftAirspeed: 0.65,
+    };
+    const silent = { ...DEFAULT_SOUNDSCAPE_PARAMS };
+
+    setSoundscapeVoiceWasmDisabledForTest(false);
+    setCaveReverbWasmDisabledForTest(false);
+    const vW1 = new SoundscapeVoice(RATE, 313, full, 1200, 50);
+    const vW2 = new SoundscapeVoice(RATE, 313, full, 1200, 50);
+    setSoundscapeVoiceWasmDisabledForTest(true);
+    setCaveReverbWasmDisabledForTest(true);
+    const vT = new SoundscapeVoice(RATE, 313, full, 1200, 50);
+
+    for (const frames of [4096, 4096, 6000, 4096]) {
+      const p = frames === 6000 ? silent : full;
+      const lW1 = new Float32Array(frames);
+      const rW1 = new Float32Array(frames);
+      const lW2 = new Float32Array(frames);
+      const rW2 = new Float32Array(frames);
+      const lT = new Float32Array(frames);
+      const rT = new Float32Array(frames);
+
+      setSoundscapeVoiceWasmDisabledForTest(false);
+      setCaveReverbWasmDisabledForTest(false);
+      vW1.render(lW1, rW1, frames, 1200, 50, p);
+      vW2.render(lW2, rW2, frames, 1200, 50, p);
+
+      setSoundscapeVoiceWasmDisabledForTest(true);
+      setCaveReverbWasmDisabledForTest(true);
+      vT.render(lT, rT, frames, 1200, 50, p);
+
+      expect(lW1).toEqual(lW2);
+      expect(rW1).toEqual(rW2);
+      const rmsW = rmsOf(lW1);
+      const rmsT = rmsOf(lT);
+      expect(rmsW).toBeGreaterThan(0.005);
+      expect(rmsW / Math.max(1e-6, rmsT)).toBeGreaterThan(0.8);
+      expect(rmsW / Math.max(1e-6, rmsT)).toBeLessThan(1.25);
+    }
   });
 });

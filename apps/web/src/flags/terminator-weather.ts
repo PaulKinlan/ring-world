@@ -3,32 +3,20 @@
 // grazing specular ground dew glint, dusk cooling-front gusts, WCAG 2.2 AA directional
 // phase captions, and a dedicated MessagePort bridge driving `TerminatorWeatherPass.setRepairedMask`.
 // Heavy modules stay behind a dynamic import so default pages add zero bytes and zero CPU.
-import { defaultWorkers } from '../app.ts';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import {
+  claimBootPort,
+  closeBootPortQuietly,
+  configureDeclarativeBoot,
+  type FeatureFlag,
+} from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { TerminatorWeatherController } from '../weather-terminator/boot.ts';
 
 export const TERMINATOR_WEATHER_FLAG = 'terminator-weather';
-
 const TERMINATOR_WEATHER_PORT_FLAG = '__arcwardTerminatorWeatherPort';
-
-interface PendingRenderPort {
-  readonly port1: MessagePort;
-  readonly port2: MessagePort;
-  port2Transferred: boolean;
-  claimed: boolean;
-}
-
-const pendingPorts: PendingRenderPort[] = [];
-
-function closePortQuietly(port: MessagePort | null | undefined): void {
-  if (!port) return;
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
-}
+const TERMINATOR_WEATHER_BOOT = {
+  bootPorts: [{ worker: 'render', token: TERMINATOR_WEATHER_PORT_FLAG }],
+} as const;
 
 const flag: FeatureFlag = {
   name: TERMINATOR_WEATHER_FLAG,
@@ -40,58 +28,12 @@ const flag: FeatureFlag = {
   },
   turnsOn:
     'Ringworld shadow-square terminator microclimates: dawn mist, dew glint, dusk cooling gusts, and directional captions',
-  configure(boot) {
-    if (typeof MessageChannel !== 'function') return undefined;
-    const baseWorkers = boot.workers ?? defaultWorkers;
-    const channel = new MessageChannel();
-    const entry: PendingRenderPort = {
-      port1: channel.port1,
-      port2: channel.port2,
-      port2Transferred: false,
-      claimed: false,
-    };
-    pendingPorts.push(entry);
-
-    boot.workers = (kind, index) => {
-      const worker = baseWorkers(kind, index);
-      if (kind === 'render' && !entry.port2Transferred) {
-        entry.port2Transferred = true;
-        try {
-          worker.postMessage({ [TERMINATOR_WEATHER_PORT_FLAG]: true, port: entry.port2 }, [
-            entry.port2,
-          ]);
-        } catch {
-          // Fallback cleanly if a test double worker does not support transferables.
-          closePortQuietly(entry.port2);
-        }
-      }
-      return worker;
-    };
-
-    return () => {
-      const idx = pendingPorts.indexOf(entry);
-      if (idx >= 0) pendingPorts.splice(idx, 1);
-      if (!entry.claimed) {
-        closePortQuietly(entry.port1);
-      }
-      if (!entry.port2Transferred) {
-        closePortQuietly(entry.port2);
-      }
-    };
-  },
+  configure: (boot) => configureDeclarativeBoot(TERMINATOR_WEATHER_BOOT, boot),
   apply(app) {
-    const pending = pendingPorts.shift();
-    let renderPort: MessagePort | null = null;
-    if (pending) {
-      pending.claimed = true;
-      renderPort = pending.port1;
-    }
+    const renderPort = claimBootPort(app, TERMINATOR_WEATHER_PORT_FLAG);
 
     if (!app.spec) {
-      closePortQuietly(renderPort);
-      if (pending && !pending.port2Transferred) {
-        closePortQuietly(pending.port2);
-      }
+      closeBootPortQuietly(renderPort);
       return undefined;
     }
 
@@ -102,7 +44,7 @@ const flag: FeatureFlag = {
       () => import('../weather-terminator/boot.ts'),
       ({ attachTerminatorWeather }) => {
         if (stopped) {
-          closePortQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
           return;
         }
         controller = attachTerminatorWeather(app, { renderPort });
@@ -110,7 +52,7 @@ const flag: FeatureFlag = {
       {
         isStopped: () => stopped,
         onError: () => {
-          closePortQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
           // Optional feature flag: dynamic load failure never blocks the game.
         },
       },
@@ -122,7 +64,7 @@ const flag: FeatureFlag = {
       controller?.stop();
       controller = undefined;
       if (!hadController) {
-        closePortQuietly(renderPort);
+        closeBootPortQuietly(renderPort);
       }
     };
   },

@@ -1,6 +1,6 @@
 // Batched region CarveSet caching and allocation-free standable/leg ground probes for
-// `migrationJourneys` (#6092). Shares pre-gathered `CarveSet` blocks (`512-4096 m`) across
-// snap rings and leg samples instead of thrashing `carvePoint`'s 64 m `pointBlockCache`, while
+// `migrationJourneys` (#6092, #6170). Shares pre-gathered `CarveSet` blocks (`512-4096 m`),
+// block-level water/gully pruning, Option B span rejection, and per-session memoization while
 // matching `probeStandableAbs` and `groundAndWaterAt` 0-ULP bit-for-bit.
 import { floorMod, type RingPos, TILE_BASE_M, WATER_KIND_IDS } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
@@ -12,15 +12,33 @@ import {
 } from '../features/profiles.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import type { WorldGenerator } from '../generators/types.ts';
-import { classifyMaterial, evalBaseHeightNormalised, heightAt } from '../terrain/layers.ts';
 import {
-  type CarveSet,
-  carveInSet,
-  createCarveSet,
-  emptyWaterInfo,
-  gatherRegion,
-  type WaterInfo,
-} from '../water/carve/valley.ts';
+  classifyMaterial,
+  evalBaseHeightNormalised,
+  omittedOctaveBound,
+} from '../terrain/layers.ts';
+import { resolveTerrainVersion } from '../terrain/v2.ts';
+import { carveInSet, emptyWaterInfo, type WaterInfo } from '../water/carve/valley.ts';
+import {
+  allocateCarveSessionGen,
+  CARVE_NONE,
+  CARVE_WATER,
+  type CarveCacheSlot,
+  lookupOrGatherCarveSlot,
+  probeMemoGetPos,
+  probeMemoRead,
+  probeMemoSlotIndex,
+  recordMemoHit,
+  recordMemoNull,
+  releaseCarveSessionSlots,
+  resetProbeMemo,
+} from './carve-blocks.ts';
+import {
+  EARLY_WATER_SENTINEL,
+  evalBaseMaybeWaterWasm,
+  evalBasePairWasm,
+  isJourneyWasmAvailable,
+} from './wasm/runtime.ts';
 
 const INV_TILE_BASE = 1 / TILE_BASE_M; // 2^-6, exact
 const SLOPE_EPS_M = 0.5;
@@ -29,59 +47,71 @@ const DRY_CLEARANCE_M = 0.08;
 const MAX_STANDABLE_SLOPE_SQ = MAX_STANDABLE_SLOPE * MAX_STANDABLE_SLOPE;
 const MAX_U_MARGIN_M = 2.0;
 
-const BLOCK_PAD_M = 1.0;
-const BLOCK_COVER_SLACK_M = 0.5;
-const CACHE_SETS = 16;
-const CACHE_WAYS = 4;
-const CACHE_SLOTS = CACHE_SETS * CACHE_WAYS;
-
-interface CarveCacheSlot {
-  gen: number;
-  bi: number;
-  bj: number;
-  sMinCov: number;
-  sMaxCov: number;
-  uMinCov: number;
-  uMaxCov: number;
-  readonly set: CarveSet;
-}
+// Exact closed-form omitted-octave error ratio for `oneill-banded-v1` at `octaves = 4`:
+// 2 * (sum_{i=4..11} 0.54^i / sum_{i=0..11} 0.54^i) * 0.52.
+const BANDED_OCT4_BOUND_FACTOR = (() => {
+  let s4 = 0;
+  let s12 = 0;
+  let g = 1;
+  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
+    if (i < 4) s4 += g;
+    s12 += g;
+    g *= 0.54;
+  }
+  return ((2 * (s12 - s4)) / s12) * 0.52 + 1e-6;
+})();
 
 export interface JourneyTerrainSession {
   readonly ctx: RingContext;
   readonly C: number;
   readonly tilesAround0: number;
   readonly customGen: WorldGenerator | null;
+  readonly bandedCoarseBound4M: number;
+  readonly optionBBandPairs: number;
   readonly hasOptionBWindows: boolean;
+  readonly useJourneyWasm: boolean;
+  readonly oct4BoundM: number;
+  readonly oct6BoundM: number;
   readonly blockM: number;
   readonly gen: number;
   lastSlot: CarveCacheSlot | null;
 }
 
-const slots: Array<CarveCacheSlot | undefined> = new Array(CACHE_SLOTS);
-const wayCursor = new Uint8Array(CACHE_SETS);
-let nextGen = 1;
-
 const scratchWater: WaterInfo = emptyWaterInfo();
+const pairScratch = new Float64Array(2);
 const normOut = { ts0: 0, s: 0 };
 
 /** Begin a generation-scoped terrain/water `CarveSet` block session for one `migrationJourneys` run. */
 export function beginJourneyTerrainSession(ctx: RingContext): JourneyTerrainSession {
   const C = ctx.spec.circumferenceM;
   const blockM = C >= 524_288 ? 4096 : C >= 131_072 ? 2048 : C >= 16_384 ? 1024 : 512;
-  const gen = nextGen++;
-  if (nextGen >= 0x7fff_fff0) {
-    for (let i = 0; i < CACHE_SLOTS; i++) {
-      const slot = slots[i];
-      if (slot) slot.gen = 0;
-    }
-    nextGen = 1;
+  const gen = allocateCarveSessionGen();
+  if (gen === 1) resetProbeMemo();
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const optionBBandPairs = resolveFeatureOptionBBandPairs(ctx.spec);
+  let bandedCoarseBound4M = 0;
+  if (customGen !== null && customGen.id === 'oneill-banded-v1') {
+    const r =
+      Number.isFinite(ctx.spec.radiusM) && ctx.spec.radiusM > 0 ? ctx.spec.radiusM : 3_259.5;
+    const rawAmp = r * 0.026;
+    const amp = rawAmp < 42 ? 42 : Math.min(rawAmp, 220);
+    bandedCoarseBound4M = amp * BANDED_OCT4_BOUND_FACTOR;
   }
+  const useJourneyWasm =
+    customGen === null && resolveTerrainVersion(ctx) === 1 && isJourneyWasmAvailable();
+  const oct4BoundM = useJourneyWasm ? omittedOctaveBound(ctx, TERRAIN_OCTAVES - 4, 0) : -1;
+  const oct6BoundM = useJourneyWasm ? omittedOctaveBound(ctx, TERRAIN_OCTAVES - 6, 0) : -1;
   return {
     ctx,
     C,
     tilesAround0: ctx.tilesAround0,
-    customGen: resolveNonDefaultGenerator(ctx.spec),
-    hasOptionBWindows: resolveFeatureOptionBBandPairs(ctx.spec) > 0,
+    customGen,
+    bandedCoarseBound4M,
+    optionBBandPairs,
+    hasOptionBWindows: optionBBandPairs > 0,
+    useJourneyWasm,
+    oct4BoundM,
+    oct6BoundM,
     blockM,
     gen,
     lastSlot: null,
@@ -91,17 +121,7 @@ export function beginJourneyTerrainSession(ctx: RingContext): JourneyTerrainSess
 /** Release `RingContext` / `ProvinceCarve` references held by active slots while keeping pool capacity. */
 export function endJourneyTerrainSession(session: JourneyTerrainSession): void {
   session.lastSlot = null;
-  const gen = session.gen;
-  for (let i = 0; i < CACHE_SLOTS; i++) {
-    const slot = slots[i];
-    if (slot && slot.gen === gen) {
-      slot.gen = 0;
-      slot.set.ctx = null;
-      slot.set.provinces.length = 0;
-      slot.set.fineGrid = null;
-      slot.set.fineGridBuf.blocks.length = 0;
-    }
-  }
+  releaseCarveSessionSlots(session.gen);
 }
 
 /** Normalise wrapped absolute `wrappedAbsS` in `[0, C)` into `(normOut.ts0, normOut.s)` without allocation. */
@@ -166,83 +186,35 @@ function normaliseTsSInto(tilesAround0: number, ts0: number, s: number): void {
   normOut.s = nS;
 }
 
-function getCarveSetFor(session: JourneyTerrainSession, absNormS: number, u: number): CarveSet {
-  const last = session.lastSlot;
-  if (
-    last !== null &&
-    absNormS >= last.sMinCov &&
-    absNormS <= last.sMaxCov &&
-    u >= last.uMinCov &&
-    u <= last.uMaxCov
-  ) {
-    return last.set;
-  }
-  const blockM = session.blockM;
-  const bi = Math.floor(absNormS / blockM);
-  const bj = Math.floor(u / blockM);
-  const setIdx = ((Math.imul(bi, 73_856_093) ^ Math.imul(bj, 19_349_663)) >>> 0) & (CACHE_SETS - 1);
-  const baseIdx = setIdx * CACHE_WAYS;
-  const gen = session.gen;
-
-  let freeSlotIdx = -1;
-  for (let w = 0; w < CACHE_WAYS; w++) {
-    const slot = slots[baseIdx + w];
-    if (!slot) {
-      freeSlotIdx = baseIdx + w;
-      break;
-    }
-    if (slot.gen === gen && slot.bi === bi && slot.bj === bj) {
-      session.lastSlot = slot;
-      return slot.set;
-    }
-    if (slot.gen !== gen && freeSlotIdx < 0) {
-      freeSlotIdx = baseIdx + w;
-    }
-  }
-
-  let pickIdx = freeSlotIdx;
-  if (pickIdx < 0) {
-    const nextWay = ((wayCursor[setIdx] as number) + 1) & (CACHE_WAYS - 1);
-    wayCursor[setIdx] = nextWay;
-    pickIdx = baseIdx + nextWay;
-  }
-  let slot = slots[pickIdx];
-  if (!slot) {
-    slot = {
-      gen: 0,
-      bi: 0,
-      bj: 0,
-      sMinCov: 0,
-      sMaxCov: 0,
-      uMinCov: 0,
-      uMaxCov: 0,
-      set: createCarveSet(),
-    };
-    slots[pickIdx] = slot;
-  }
-
-  const s0 = bi * blockM;
-  const s1 = s0 + blockM;
-  const u0 = bj * blockM;
-  const u1 = u0 + blockM;
-  slot.gen = 0;
-  gatherRegion(
+function getCarveSlotFor(
+  session: JourneyTerrainSession,
+  absNormS: number,
+  u: number,
+): CarveCacheSlot {
+  const slot = lookupOrGatherCarveSlot(
     session.ctx,
-    s0 + blockM * 0.5,
-    blockM * 0.5 + BLOCK_PAD_M,
-    u0 - BLOCK_PAD_M,
-    u1 + BLOCK_PAD_M,
-    slot.set,
+    session.C,
+    session.blockM,
+    session.gen,
+    session.lastSlot,
+    absNormS,
+    u,
   );
-  slot.gen = gen;
-  slot.bi = bi;
-  slot.bj = bj;
-  slot.sMinCov = s0 - BLOCK_COVER_SLACK_M;
-  slot.sMaxCov = s1 + BLOCK_COVER_SLACK_M;
-  slot.uMinCov = u0 - BLOCK_COVER_SLACK_M;
-  slot.uMaxCov = u1 + BLOCK_COVER_SLACK_M;
   session.lastSlot = slot;
-  return slot.set;
+  return slot;
+}
+
+function evalBaseUnchecked(
+  session: JourneyTerrainSession,
+  ts0: number,
+  ns: number,
+  u: number,
+): number {
+  if (session.useJourneyWasm) {
+    const h = evalBaseMaybeWaterWasm(session.ctx, ts0, ns, u, Number.NEGATIVE_INFINITY, -1, -1);
+    if (h !== null) return h;
+  }
+  return evalBaseHeightNormalised(session.ctx, ts0, ns, u, TERRAIN_OCTAVES);
 }
 
 function evalCarvedNormalised(
@@ -252,10 +224,11 @@ function evalCarvedNormalised(
   uSafe: number,
   info: WaterInfo | null,
 ): number {
-  const base = evalBaseHeightNormalised(session.ctx, nTs0, nS, uSafe, TERRAIN_OCTAVES);
+  const base = evalBaseUnchecked(session, nTs0, nS, uSafe);
   const absNormS = nTs0 * TILE_BASE_M + nS;
-  const set = getCarveSetFor(session, absNormS, uSafe);
-  if (set.provinces.length === 0 && !set.fineGrid) {
+  const slot = getCarveSlotFor(session, absNormS, uSafe);
+  const set = slot.set;
+  if (slot.waterMask === CARVE_NONE || (set.provinces.length === 0 && !set.fineGrid)) {
     if (info) {
       if (base < session.ctx.waterLevelM) {
         info.kind = WATER_KIND_IDS.sea;
@@ -345,70 +318,147 @@ export function probeStandablePosCached(
 
   const safeWrapped =
     wrappedAbsS >= 0 && wrappedAbsS < session.C ? wrappedAbsS : floorMod(wrappedAbsS, session.C);
+  const mKeyS = safeWrapped === 0 ? 0 : safeWrapped;
+  const mKeyU = u === 0 ? 0 : u;
+  const mSlot = probeMemoSlotIndex(mKeyS, mKeyU);
+  const gen = session.gen;
+  const mState = probeMemoRead(mSlot, gen, mKeyS, mKeyU);
+  if (mState === 1) return null;
+  if (mState === 2) return probeMemoGetPos(mSlot, mKeyU);
+
   normWrappedAbsSInto(session.tilesAround0, safeWrapped);
   const ts0 = normOut.ts0;
   const ns = normOut.s;
+  const dryFloor = ctx.waterLevelM + DRY_CLEARANCE_M;
 
   const customGen = session.customGen;
   if (customGen !== null) {
-    const h = customGen.heightAt(ctx, ts0, ns, u);
-    if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
-    const hPS = heightAt(ctx, ts0, ns + SLOPE_EPS_M, u);
-    const hMS = heightAt(ctx, ts0, ns - SLOPE_EPS_M, u);
-    const dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
-    if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
-      return null;
+    const coarseBound = session.bandedCoarseBound4M;
+    if (coarseBound > 0) {
+      const h4 = customGen.heightAt(ctx, ts0, ns, u, 4);
+      if (!Number.isFinite(h4) || h4 + coarseBound <= dryFloor) {
+        return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+      }
     }
-    const hPU = heightAt(ctx, ts0, ns, u + SLOPE_EPS_M);
-    const hMU = heightAt(ctx, ts0, ns, u - SLOPE_EPS_M);
-    const dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
-    const slopeSq = dhds * dhds + dhdu * dhdu;
-    if (!Number.isFinite(slopeSq) || slopeSq > MAX_STANDABLE_SLOPE_SQ) return null;
+    const h = customGen.heightAt(ctx, ts0, ns, u);
+    if (!Number.isFinite(h) || h <= dryFloor) {
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+    }
+    // Material classification is independent of surface slope on custom generators; reject
+    // window mullions and water before evaluating four 12-octave neighbor heights.
     const matId = customGen.materialAt(ctx, ts0, ns, u, h);
-    if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) return null;
-    return { ts0, s: ns, u, h };
+    if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) {
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+    }
+    const dhds =
+      (customGen.heightAt(ctx, ts0, ns + SLOPE_EPS_M, u) -
+        customGen.heightAt(ctx, ts0, ns - SLOPE_EPS_M, u)) *
+      INV_TWO_SLOPE_EPS;
+    if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+    }
+    const dhdu =
+      (customGen.heightAt(ctx, ts0, ns, u + SLOPE_EPS_M) -
+        customGen.heightAt(ctx, ts0, ns, u - SLOPE_EPS_M)) *
+      INV_TWO_SLOPE_EPS;
+    const slopeSq = dhds * dhds + dhdu * dhdu;
+    if (!Number.isFinite(slopeSq) || slopeSq > MAX_STANDABLE_SLOPE_SQ) {
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+    }
+    return recordMemoHit(mSlot, gen, mKeyS, mKeyU, ts0, ns, u, h);
   }
 
   const absNormS = ts0 * TILE_BASE_M + ns;
-  const set = getCarveSetFor(session, absNormS, u);
-  const slot = session.lastSlot;
-  const noCarve = set.provinces.length === 0 && !set.fineGrid;
+  const slot = getCarveSlotFor(session, absNormS, u);
+  const set = slot.set;
+  const emptySet = set.provinces.length === 0 && !set.fineGrid;
+  const waterMask = emptySet ? CARVE_NONE : slot.waterMask;
+  const noWaterInBlock = waterMask !== CARVE_WATER;
   const fastNeighbors =
-    slot !== null &&
     ns >= SLOPE_EPS_M &&
     ns < TILE_BASE_M - SLOPE_EPS_M &&
     absNormS >= slot.sMinCov + SLOPE_EPS_M &&
     absNormS <= slot.sMaxCov - SLOPE_EPS_M &&
     u >= slot.uMinCov + SLOPE_EPS_M &&
     u <= slot.uMaxCov - SLOPE_EPS_M;
+  const noCarve = waterMask === CARVE_NONE && (fastNeighbors || emptySet);
 
-  const base = evalBaseHeightNormalised(ctx, ts0, ns, u, TERRAIN_OCTAVES);
+  let base: number;
+  if (session.useJourneyWasm) {
+    const wh = evalBaseMaybeWaterWasm(
+      ctx,
+      ts0,
+      ns,
+      u,
+      noWaterInBlock ? dryFloor : Number.NEGATIVE_INFINITY,
+      noWaterInBlock ? session.oct4BoundM : -1,
+      noWaterInBlock ? session.oct6BoundM : -1,
+    );
+    if (wh !== null) {
+      if (wh <= EARLY_WATER_SENTINEL) {
+        return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+      }
+      base = wh;
+    } else {
+      base = evalBaseHeightNormalised(ctx, ts0, ns, u, TERRAIN_OCTAVES);
+    }
+  } else {
+    base = evalBaseHeightNormalised(ctx, ts0, ns, u, TERRAIN_OCTAVES);
+  }
   let h: number;
   let surfaceM: number;
-  if (noCarve) {
-    if (!Number.isFinite(base) || base <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
+  if (noCarve || (noWaterInBlock && (!Number.isFinite(base) || base <= dryFloor))) {
+    // Gullies (`CARVE_GULLY_ONLY`) only lower `base` (`g >= 0`), so any `base <= dryFloor` fails.
+    if (!Number.isFinite(base) || base <= dryFloor) {
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+    }
     h = base;
     surfaceM = Number.NaN;
   } else {
     h = carveInSet(set, absNormS, u, base, true, scratchWater);
-    if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
-    if (scratchWater.kind !== 0 && scratchWater.surfaceM > h + 0.01) return null;
+    if (
+      !Number.isFinite(h) ||
+      h <= dryFloor ||
+      (scratchWater.kind !== 0 && scratchWater.surfaceM > h + 0.01)
+    ) {
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+    }
     surfaceM = scratchWater.kind !== 0 ? scratchWater.surfaceM : Number.NaN;
   }
 
   let dhds: number;
   let dhdu: number;
   if (fastNeighbors) {
-    const bPS = evalBaseHeightNormalised(ctx, ts0, ns + SLOPE_EPS_M, u, TERRAIN_OCTAVES);
-    const bMS = evalBaseHeightNormalised(ctx, ts0, ns - SLOPE_EPS_M, u, TERRAIN_OCTAVES);
+    let bPS: number;
+    let bMS: number;
+    if (
+      session.useJourneyWasm &&
+      evalBasePairWasm(ctx, ts0, ns + SLOPE_EPS_M, u, ts0, ns - SLOPE_EPS_M, u, pairScratch)
+    ) {
+      bPS = pairScratch[0] as number;
+      bMS = pairScratch[1] as number;
+    } else {
+      bPS = evalBaseUnchecked(session, ts0, ns + SLOPE_EPS_M, u);
+      bMS = evalBaseUnchecked(session, ts0, ns - SLOPE_EPS_M, u);
+    }
     const hPS = noCarve ? bPS : carveInSet(set, absNormS + SLOPE_EPS_M, u, bPS, true, null);
     const hMS = noCarve ? bMS : carveInSet(set, absNormS - SLOPE_EPS_M, u, bMS, true, null);
     dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
     if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
-      return null;
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
     }
-    const bPU = evalBaseHeightNormalised(ctx, ts0, ns, u + SLOPE_EPS_M, TERRAIN_OCTAVES);
-    const bMU = evalBaseHeightNormalised(ctx, ts0, ns, u - SLOPE_EPS_M, TERRAIN_OCTAVES);
+    let bPU: number;
+    let bMU: number;
+    if (
+      session.useJourneyWasm &&
+      evalBasePairWasm(ctx, ts0, ns, u + SLOPE_EPS_M, ts0, ns, u - SLOPE_EPS_M, pairScratch)
+    ) {
+      bPU = pairScratch[0] as number;
+      bMU = pairScratch[1] as number;
+    } else {
+      bPU = evalBaseUnchecked(session, ts0, ns, u + SLOPE_EPS_M);
+      bMU = evalBaseUnchecked(session, ts0, ns, u - SLOPE_EPS_M);
+    }
     const hPU = noCarve ? bPU : carveInSet(set, absNormS, u + SLOPE_EPS_M, bPU, true, null);
     const hMU = noCarve ? bMU : carveInSet(set, absNormS, u - SLOPE_EPS_M, bMU, true, null);
     dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
@@ -417,7 +467,7 @@ export function probeStandablePosCached(
     const hMS = evalCarvedPoint(session, ts0, ns - SLOPE_EPS_M, u, null);
     dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
     if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
-      return null;
+      return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
     }
     const hPU = evalCarvedPoint(session, ts0, ns, u + SLOPE_EPS_M, null);
     const hMU = evalCarvedPoint(session, ts0, ns, u - SLOPE_EPS_M, null);
@@ -425,14 +475,18 @@ export function probeStandablePosCached(
   }
 
   const slopeSq = dhds * dhds + dhdu * dhdu;
-  if (!Number.isFinite(slopeSq) || slopeSq > MAX_STANDABLE_SLOPE_SQ) return null;
+  if (!Number.isFinite(slopeSq) || slopeSq > MAX_STANDABLE_SLOPE_SQ) {
+    return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+  }
 
   const slope = Math.sqrt(slopeSq);
   const uAbs = (u < 0 ? -u : u) * ctx.invHalfWidthM;
   const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
-  if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) return null;
+  if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) {
+    return recordMemoNull(mSlot, gen, mKeyS, mKeyU);
+  }
 
-  return { ts0, s: ns, u, h };
+  return recordMemoHit(mSlot, gen, mKeyS, mKeyU, ts0, ns, u, h);
 }
 
 export interface SnapPruneBounds {
@@ -467,21 +521,54 @@ export function canSnapReachConsider(
   const dTarget = distFn(ds * ds + du * du);
   if (dTarget + rSlack < bounds.minLen || dTarget - rSlack > bounds.maxLen) return false;
   const minPossibleLen = dTarget > rSlack ? dTarget - rSlack : 0;
-  if (
-    ds * bounds.dirS + du * bounds.dirU + rSlack * bounds.dirNorm <
-    bounds.minAlign * minPossibleLen
-  ) {
+  const dot = ds * bounds.dirS + du * bounds.dirU;
+  if (dot + rSlack * bounds.dirNorm < bounds.minAlign * minPossibleLen) {
     return false;
   }
   if (bounds.minEarlierDist > rSlack) {
     const thresh = bounds.minEarlierDist - rSlack;
     const threshSq = thresh * thresh;
-    for (let i = 0; i < bounds.earlierSpots.length; i++) {
-      const stop = bounds.earlierSpots[i] as { readonly s: number; readonly u: number };
+    const stops = bounds.earlierSpots;
+    for (let i = 0; i < stops.length; i++) {
+      const stop = stops[i] as { readonly s: number; readonly u: number };
       const es = tx - stop.s;
       const eu = tu - stop.u;
       if (es * es + eu * eu < threshSq) return false;
     }
   }
   return true;
+}
+
+/**
+ * Computes the geometric score upper bound (`0.6 * maxAlign + 0.3 * maxLenTerm + 1e-9`) for any
+ * reachable point inside `maxRadiusM` of `(tx, tu)`, or `-1` when the disk is prunable.
+ */
+export function snapGeomUpperBound(
+  tx: number,
+  tu: number,
+  maxRadiusM: number,
+  legM: number,
+  bounds: SnapPruneBounds,
+  distFn: (x: number) => number,
+): number {
+  if (!canSnapReachConsider(tx, tu, maxRadiusM, bounds, distFn)) return -1;
+  const rSlack = maxRadiusM + 1e-3;
+  const ds = tx - bounds.fromS;
+  const du = tu - bounds.fromU;
+  const dTarget = distFn(ds * ds + du * du);
+  const minPossibleLen = dTarget > rSlack ? dTarget - rSlack : 0;
+  const dot = ds * bounds.dirS + du * bounds.dirU;
+  const lenLo = Math.max(minPossibleLen, bounds.minLen);
+  const maxPossibleLen = dTarget + rSlack;
+  const lenHi = Math.min(maxPossibleLen, bounds.maxLen);
+  let maxAlign = bounds.dirNorm;
+  if (bounds.dirNorm > 0 && lenLo > 0) {
+    const rawAlign = (dot + rSlack * bounds.dirNorm) / lenLo;
+    maxAlign = rawAlign < 0 ? 0 : Math.min(rawAlign, bounds.dirNorm);
+  }
+  let minDistToLeg = 0;
+  if (legM < lenLo) minDistToLeg = lenLo - legM;
+  else if (legM > lenHi) minDistToLeg = legM - lenHi;
+  const maxLenTerm = legM > 0 ? 1 - minDistToLeg / legM : 1;
+  return 0.6 * maxAlign + 0.3 * maxLenTerm + 1e-9;
 }

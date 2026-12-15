@@ -29,6 +29,14 @@ import {
 import workletUrl from './worklet.ts?worker&url';
 
 const MAX_PENDING_MESSAGES = 16;
+const IDLE_FAUNA_FRAME: FaunaAudioFrame = {
+  activeVoices: 0,
+  birdMix: 0,
+  insectMix: 0,
+  gliderMix: 0,
+  herdMix: 0,
+  envScale: 0,
+};
 
 /** Calmed default linear master volume for standalone wildlife audio (`#5273`, `Refs #5231`). */
 export const DEFAULT_FAUNA_VOLUME = 0.24;
@@ -64,7 +72,8 @@ export interface FaunaAudioController {
   readonly disposed: boolean;
   readonly unlocked: boolean;
   readonly underruns: number | null;
-  unlock(): void;
+  unlock(opts?: { readonly deferStart?: boolean }): void;
+  startUnlocked?(): void;
   update(patch: Readonly<Partial<FaunaAudioParams>>, nowMs?: number): FaunaAudioFrame;
   updateWorldState(input: FaunaWorldAudioInput, nowMs?: number): FaunaAudioFrame;
   triggerCall(kind: FaunaCallKind, pan?: number, intensity?: number): void;
@@ -238,16 +247,7 @@ export function createFaunaAudioController(
   const estimateFrame = (): FaunaAudioFrame => {
     computeFaunaActivityWeights(current, weights);
     const active = !disposed && isFaunaAudioActive(current) && canAudioRun();
-    if (!active) {
-      return {
-        activeVoices: 0,
-        birdMix: 0,
-        insectMix: 0,
-        gliderMix: 0,
-        herdMix: 0,
-        envScale: 0,
-      };
-    }
+    if (!active) return IDLE_FAUNA_FRAME;
     let count = 0;
     if (weights.birdMix > 0.02) count++;
     if (weights.insectMix > 0.02) count++;
@@ -538,21 +538,24 @@ export function createFaunaAudioController(
       return underruns;
     },
 
-    unlock(): void {
+    unlock(unlockOpts?: { readonly deferStart?: boolean }): void {
       if (disposed) return;
       unlocked = true;
       tryCreateContext();
-      if (audioCtx) {
-        resumeIfSuspended(audioCtx);
-      }
+      if (audioCtx) resumeIfSuspended(audioCtx);
+      if (unlockOpts?.deferStart) return;
+      maybeStartIfActive(false);
+      pushIfChanged();
+    },
+
+    startUnlocked(): void {
+      if (disposed || !unlocked) return;
       maybeStartIfActive(false);
       pushIfChanged();
     },
 
     update(patch: Readonly<Partial<FaunaAudioParams>>, nowMs?: number): FaunaAudioFrame {
-      if (disposed) {
-        return { activeVoices: 0, birdMix: 0, insectMix: 0, gliderMix: 0, herdMix: 0, envScale: 0 };
-      }
+      if (disposed) return IDLE_FAUNA_FRAME;
       mergeFaunaAudioParams(current, patch);
       emitCues(nowMs);
       maybeStartIfActive(true);
@@ -561,9 +564,7 @@ export function createFaunaAudioController(
     },
 
     updateWorldState(input: FaunaWorldAudioInput, nowMs?: number): FaunaAudioFrame {
-      if (disposed) {
-        return { activeVoices: 0, birdMix: 0, insectMix: 0, gliderMix: 0, herdMix: 0, envScale: 0 };
-      }
+      if (disposed) return IDLE_FAUNA_FRAME;
       faunaParamsFromWorldState(input, current);
       emitCues(nowMs);
       maybeStartIfActive(true);
@@ -611,15 +612,12 @@ export function createFaunaAudioController(
       if (disposed) return;
       disposed = true;
       teardownWorklet(node !== null);
-
       // Strictly close only an AudioContext created internally; never close caller contexts.
       if (ownsContext && audioCtx) {
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void Promise.resolve(closable.close()).catch(() => {
-              // Ignore close errors.
-            });
+            void Promise.resolve(closable.close()).catch(() => {});
           } catch {
             // Ignore synchronous close errors.
           }
@@ -627,7 +625,6 @@ export function createFaunaAudioController(
       }
       audioCtx = null;
       ownsContext = false;
-
       if (startedAudio) {
         try {
           obs.event('audio.fauna.stop', {});

@@ -9,15 +9,6 @@ import { apply, preloadOnboardingUi } from './ui-onboarding-and-privacy/mount.ts
 import { configureArrival } from './ui-onboarding-and-privacy/navigation.ts';
 
 export { buildNavigationUrl, FRESH_NAV_KEY } from './ui-onboarding-and-privacy/navigation.ts';
-export {
-  FOUR_TIER_QUALITY_FLAG,
-  fourTierQualityUiBridge,
-} from './ui-onboarding-and-privacy/quality.ts';
-export {
-  UI_MAX_SPEED_LOG10,
-  UI_MIN_SPEED_LOG10,
-  UI_NOTCHES_PER_DECADE,
-} from './ui-onboarding-and-privacy/speed.ts';
 
 function configure(opts: AppOptions): (() => void) | undefined {
   configureArrival(opts);

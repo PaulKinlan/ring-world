@@ -21,7 +21,13 @@ import {
   LIVING_RING_UMBRELLA,
   SCENERY_UMBRELLA,
 } from './default-flags.ts';
-import { applyFlagsStaggered, type FeatureFlag, flagsOn } from './flag-helpers.ts';
+import {
+  applyFlagsStaggered,
+  configureDeclarativeBoot,
+  type FeatureFlag,
+  flagsOn,
+  linkBootPortsToApp,
+} from './flag-helpers.ts';
 import { bootFlagPlaceholders, resolveActiveLazyFlags } from './flag-manifest.ts';
 import { enqueueFlagMount } from './frame-yield.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
@@ -258,14 +264,14 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
     extraWorkerFlags: opts.workerFlags,
     hud: opts.hud,
   });
-  const boot: AppOptions = { ...opts, workerFlags };
+  const boot: AppOptions = { ...opts, workerFlags, workers: opts.workers ?? defaultWorkers };
   const stops: Array<() => void> = [];
   const staleChunk = installStaleChunkRecovery();
   stops.push(() => staleChunk.stop());
   let stopped = false;
   for (const f of on) {
     try {
-      const off = f.configure?.(boot);
+      const off = f.configure ? f.configure(boot) : configureDeclarativeBoot(f, boot);
       if (typeof off === 'function') stops.push(off);
     } catch (e) {
       obs.error(e, { kind: 'flag.configure', flag: f.name });
@@ -330,6 +336,7 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
     stopBindings();
     throw err;
   }
+  linkBootPortsToApp(boot, app);
   if (names.length) obs.event('skeleton.flags', { on: names.join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);

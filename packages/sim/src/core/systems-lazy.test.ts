@@ -109,7 +109,15 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
       expect(Object.hasOwn(LAZY_SYSTEM_METADATA, id), `default lazy system "${id}"`).toBe(true);
       expect(CORE_SYSTEM_IDS).not.toContain(id);
     }
-    for (const optIn of ['cairns', 'sidekick', 'survival', 'transit', 'thermals', 'artifacts']) {
+    for (const optIn of [
+      'cairns',
+      'sidekick',
+      'survival',
+      'survival-death',
+      'transit',
+      'thermals',
+      'artifacts',
+    ]) {
       expect(defaultSet.has(optIn), `${optIn} must stay outside default lazy systems bundle`).toBe(
         false,
       );
@@ -145,6 +153,26 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/core\/systems\.ts['"]/);
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/replay\/index\.ts['"]/);
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/sidekick(?:|-refs)\//);
+    expect(workerSrc).not.toMatch(/from\s+['"]\.\/survival(?:|-camps|-death|-ladder)\//);
+
+    // Verify worker.ts static local TS import closure pulls zero dormant thermals or
+    // weather-terminator modules via craft or upcoming (#6309).
+    const simSrcRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const seen = new Set<string>();
+    const queue = [join(simSrcRoot, 'worker.ts')];
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (!file || seen.has(file) || !existsSync(file)) continue;
+      seen.add(file);
+      const src = readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/(?:from|import)\s+['"](\.[^'"]+\.ts)['"]/g)) {
+        const dep = m[1];
+        if (dep) queue.push(join(dirname(file), dep));
+      }
+    }
+    const rels = [...seen].map((p) => p.slice(simSrcRoot.length + 1).replace(/\\/g, '/'));
+    expect(rels.filter((r) => r.startsWith('thermals/'))).toEqual([]);
+    expect(rels.filter((r) => r.startsWith('weather-terminator/'))).toEqual([]);
   });
 });
 

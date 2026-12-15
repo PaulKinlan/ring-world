@@ -79,6 +79,13 @@ import {
   type NearbyFaunaHerd,
   SIM_FAUNA_FLAG,
 } from './types.ts';
+import {
+  createFaunaWasmResidency,
+  type FaunaWasmResidency,
+  markFaunaCreaturesMutated,
+  markFaunaHerdsMutated,
+  resetFaunaWasmResidency,
+} from './wasm-residency.ts';
 
 export { FAUNA_ACTIVE_RADIUS_M, FAUNA_BEHAVIOR_ID, FAUNA_MAX_CREATURES, SIM_FAUNA_FLAG };
 
@@ -157,6 +164,7 @@ interface FaunaRuntime {
   seedAngleCatalog: FaunaCatalog | null;
   seedAngleRingSeedU32: number;
   window: FaunaWindowState;
+  residency: FaunaWasmResidency;
   groundCache: FaunaGroundCache;
   herds: ActiveHerdBuffer;
   creatures: FaunaCreatureBuffer;
@@ -287,6 +295,7 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       seedAngleCatalog: null,
       seedAngleRingSeedU32: Number.NaN,
       window: createFaunaWindowState(),
+      residency: createFaunaWasmResidency(),
       groundCache: createFaunaGroundCache(),
       herds: createHerdBuffer(),
       creatures: createCreatureBuffer(),
@@ -360,7 +369,7 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   rt.cachedCellsAround = 1;
   rt.cachedOptBPairs = 0;
   invalidateFaunaTileCache(rt);
-  resetSteeringGroundCache(rt.groundCache);
+  resetSteeringGroundCache(rt.groundCache, rt.residency);
 }
 
 function seasonPhaseAt(rt: FaunaRuntime, ring: RingSpec, timeS: number): number {
@@ -404,6 +413,7 @@ function reloadLocalHerds(
     centerCellU,
     seasonBucket,
     cellsAround,
+    rt.residency,
   );
 }
 
@@ -420,6 +430,7 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
     playerPos,
     rt.ctx?.tilesAround0,
     rt.cachedOptBPairs,
+    rt.residency,
   );
 }
 
@@ -460,7 +471,7 @@ export function setFaunaGroundProvider(world: World, ground: Ground | null): voi
   const rt = getOrCreateRuntime(world);
   rt.customGround = ground;
   resetFaunaWindowState(rt.window);
-  resetSteeringGroundCache(rt.groundCache);
+  resetSteeringGroundCache(rt.groundCache, rt.residency);
 }
 
 /** Attaches a live `EcologyGrid` so regional fauna placement reflects current ecological abundance. */
@@ -511,6 +522,7 @@ export function triggerFaunaScatter(
   }
   if (startled > 0) {
     rt.scatterCount += startled;
+    markFaunaHerdsMutated(rt.residency);
     obs.event('sim.fauna.scatter', { herds: startled });
   }
   return startled;
@@ -609,6 +621,8 @@ export function triggerFaunaCall(
       }
     }
     obs.event('sim.fauna.call', { kind, herds: affected });
+    markFaunaHerdsMutated(rt.residency);
+    markFaunaCreaturesMutated(rt.residency, false);
   }
   return affected;
 }
@@ -1260,6 +1274,7 @@ function steerResidentHerdsSeasonalAndBeckon(
         rt.beckonOrigin.u,
         alsoAdvanceDtS,
         ctx.halfWidthM,
+        rt.residency,
       )
     ) {
       return alsoAdvanceDtS !== undefined;
@@ -1367,7 +1382,7 @@ export function stepFauna(world: World, dtS: number): void {
       ? Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL))
       : 1;
     invalidateFaunaTileCache(rt);
-    resetSteeringGroundCache(rt.groundCache);
+    resetSteeringGroundCache(rt.groundCache, rt.residency);
     obs.event('sim.fauna.init', exportCatalogSummary(rt.catalog));
   }
   if (!rt.ctx) return;
@@ -1378,6 +1393,7 @@ export function stepFauna(world: World, dtS: number): void {
     if (liveEcology !== rt.ecology) {
       rt.ecology = liveEcology;
       rt.ecoSlotGrid = null;
+      resetFaunaWasmResidency(rt.residency);
       resetFaunaWindowState(rt.window);
     }
   }
@@ -1505,5 +1521,6 @@ export function stepFauna(world: World, dtS: number): void {
     rt.customGround ?? rt.defaultGround,
     rt.groundCache,
     herdsAdvanced,
+    rt.residency,
   );
 }

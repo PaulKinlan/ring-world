@@ -57,6 +57,7 @@ import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import {
+  type DroppedPackViewAttachHook,
   discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
@@ -111,7 +112,6 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
-import { attachDroppedPackViewMarker, stepSurvivalDeath } from './survival-death/public.ts';
 import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -181,6 +181,7 @@ interface Running {
   replayMod: ReplayModule | null;
   hullWalkMod: HullWalkModule | null;
   sidekickBridge: ReturnType<SidekickWorkerModule['createSidekickWorkerBridge']> | null;
+  attachDroppedPack: DroppedPackViewAttachHook | null;
   hullWalkLastPhase: HullWalkWirePhase;
   hullWalkLastActive: boolean;
   hullWalkTicksSinceEmit: number;
@@ -441,7 +442,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       msg.ringNowS = ringNowS(world.clock);
       msg.previewing = isPreviewing(world.clock);
     }
-    attachDroppedPackViewMarker(world, msg);
+    run?.attachDroppedPack?.(world, msg);
     channel.send(msg);
   }
 
@@ -634,7 +635,6 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       } else {
         stepWorld(world, r.systems, inputState, consumed, TICK_S);
       }
-      stepSurvivalDeath(world);
     } finally {
       obs.end(span);
     }
@@ -710,6 +710,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       replayMod: null,
       hullWalkMod: null,
       sidekickBridge: null,
+      attachDroppedPack: null,
       hullWalkLastPhase: 'inside',
       hullWalkLastActive: false,
       hullWalkTicksSinceEmit: 0,
@@ -781,6 +782,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
             );
             continue;
           }
+          if (typeof res.mod?.attachDroppedPackViewMarker === 'function')
+            currentRun.attachDroppedPack = res.mod.attachDroppedPackViewMarker;
           if (seenNames.has(sys.name)) continue;
           seenNames.add(sys.name);
           extras.push(sys);
@@ -797,9 +800,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           currentRun.sidekickBridge = bridge;
           if (pendingSidekickSession) bridge.setSession(currentRun.world, pendingSidekickSession);
         }
-        if (extras.length > 0) {
-          currentRun.systems = sortSystems([...coreSystems, ...extras]);
-        }
+        if (extras.length > 0) currentRun.systems = sortSystems([...coreSystems, ...extras]);
         if (replayMod) {
           currentRun.replayMod = replayMod;
           currentRun.replay = new replayMod.InputRingBuffer();
