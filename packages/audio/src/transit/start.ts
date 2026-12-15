@@ -1,9 +1,11 @@
 // Main-thread loader & lazy AudioWorklet handle for `'arcward-transit'` (#1598).
 // When `active !== true`, zero AudioWorkletNodes are created until activated or triggered.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   TRANSIT_PROCESSOR,
   type TransitAudioIn,
@@ -201,7 +203,7 @@ export function startTransitAudio(
 
     const outNode = output;
     bootPromise = (async () => {
-      await ctx.audioWorklet.addModule(transitWorkletUrl);
+      await addTrustedAudioWorkletModule(ctx, transitWorkletUrl);
       if (stopped || failed) return;
       if (isClosed()) {
         failed = true;

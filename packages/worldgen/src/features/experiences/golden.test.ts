@@ -7,16 +7,17 @@ const GOLDEN_DECKS = [
   {
     label: 'amber-arch',
     spec: () => ringSpecFromName('amber-arch', presets.bishop).spec,
-    expectedDigest: '96203de447a67ed6',
+    // Updated for #6607 first-flight horizon pull (2.0-4.5 km from cell anchor).
+    expectedDigest: '6ce12f8ed948ab8c',
     expectedCount: 3,
-    expectedKinds: ['tidal-mirror-basin', 'biolum-bloom-valley', 'geothermal-updraft-spire'],
+    expectedKinds: ['tidal-mirror-basin', 'geothermal-updraft-spire', 'biolum-bloom-valley'],
   },
   {
     label: 'cobalt-basin',
     spec: () => ringSpecFromName('cobalt-basin', presets.orbital).spec,
-    expectedDigest: '3f6dddfa021c8f76',
+    expectedDigest: '5a0ab5625aee03ee',
     expectedCount: 3,
-    expectedKinds: ['biolum-bloom-valley', 'geothermal-updraft-spire', 'tidal-mirror-basin'],
+    expectedKinds: ['biolum-bloom-valley', 'tidal-mirror-basin', 'geothermal-updraft-spire'],
   },
   {
     label: 'solstice-drum-optb',
@@ -28,10 +29,10 @@ const GOLDEN_DECKS = [
         radiusM: 4_000,
         widthM: 32_000,
       }).spec,
-    // Updated for #5944 capped-link artificial light + sun-through-windows lightSources defaults.
-    expectedDigest: 'e1bda4ee97a75927',
+    // Updated for #6607 first-flight horizon pull (and #5944 capped-link defaults).
+    expectedDigest: '2c071aa54aeed1c0',
     expectedCount: 3,
-    expectedKinds: ['tidal-mirror-basin', 'monolith-sanctuary', 'geothermal-updraft-spire'],
+    expectedKinds: ['monolith-sanctuary', 'tidal-mirror-basin', 'geothermal-updraft-spire'],
   },
 ] as const;
 

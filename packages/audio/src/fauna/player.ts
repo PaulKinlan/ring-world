@@ -1,10 +1,12 @@
 // Lazy gesture-gated Web Audio controller for procedural wildlife soundscapes (`#1309`).
 // Allocates zero Web Audio nodes when idle (`!isFaunaAudioActive`) or before user unlock,
 // computes directional accessibility caption cues cleanly, and never closes caller contexts.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import { createFaunaCueTracker, evaluateFaunaCues, type FaunaCueEvent } from './cues.ts';
 import {
   FAUNA_PROCESSOR,
@@ -340,7 +342,7 @@ export function createFaunaAudioController(
     underrunTracker.reset(c);
 
     const startup = (async () => {
-      await c.audioWorklet.addModule(workletUrl);
+      await addTrustedAudioWorkletModule(c, workletUrl);
       if (disposed || workletFailed || gen !== startGen || isContextClosed(c)) {
         if (!disposed && !workletFailed && gen === startGen) {
           workletFailed = true;

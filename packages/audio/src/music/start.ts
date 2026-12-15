@@ -1,6 +1,7 @@
 // Host controller for the Generative Ring-Seeded Ambient Music Layer (`packages/audio/src/music`).
 // Supports both caller-supplied shared `AudioContext` (ready for a unified audio bus) and lazy
 // gesture-unlocked creation, with AudioWorklet synthesis and offline-rendered AudioBuffer fallback.
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   type AmbientMusicParams,
   emptyAmbientMusicParams,
@@ -248,7 +249,7 @@ export function createAmbientMusicController(
         ? safeOpts.workletUrl
         : musicWorkletUrl;
 
-    Promise.resolve(c.audioWorklet.addModule(url))
+    addTrustedAudioWorkletModule(c, url)
       .then(() => {
         loadedWorkletContexts.add(c);
         attach();

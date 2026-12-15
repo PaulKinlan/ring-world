@@ -15,7 +15,9 @@ const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 describe('checkUiHygiene (#5106 / #6208)', () => {
   it('passes cleanly on the current repository (apps/web/src) and full runAll', () => {
     expect(checkUiHygiene(REPO_ROOT)).toEqual([]);
-    expect(runAll(REPO_ROOT)).toEqual([]);
+    // Skip bundle-budget on the live repo (#6606) so concurrent `@arcward/web:build`
+    // wiping `apps/web/dist` cannot race this test; post-build `pnpm check` enforces it (#5477).
+    expect(runAll(REPO_ROOT, { skipBundleBudget: true })).toEqual([]);
   }, 30_000);
 
   it('allows compliant #5106/#6208 panels, TS !important negation, comments, and test files', () => {

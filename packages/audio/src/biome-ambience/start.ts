@@ -1,5 +1,7 @@
 // AudioDirector-compatible host controller for `BiomeAmbienceProcessor` (`arcward-biome-ambience`).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   BIOME_AMBIENCE_PROCESSOR_NAME,
   type BiomeAmbienceSample,
@@ -81,7 +83,7 @@ export function startBiomeAmbience(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;
