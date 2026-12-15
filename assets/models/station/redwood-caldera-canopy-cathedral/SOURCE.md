@@ -5,5 +5,5 @@
 - Source: tools/models/generate/redwood-caldera-canopy-cathedral.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: redwood-caldera-canopy-cathedral.90370b4b.glb
+- File: redwood-caldera-canopy-cathedral.ff0b10ff.glb
 - Command: pnpm models import tools/models/generate/redwood-caldera-canopy-cathedral.ts --id station/redwood-caldera-canopy-cathedral --kind station --licence Arcward procedural --export buildRedwoodCalderaCanopyCathedralModel
