@@ -536,7 +536,6 @@ export async function handleObs(
   });
   if (!rl.allowed) return json({ error: 'rate limited' }, 429);
 
-  const ua = request.headers.get('User-Agent') ?? '';
   let hasStackError = false;
   let automated =
     automatedSessions.has(sessionKey) ||

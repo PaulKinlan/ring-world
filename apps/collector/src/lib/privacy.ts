@@ -326,7 +326,7 @@ export function scrubJsonValueSync(value: unknown, key = '', depth = 0, maxStrin
   if (value === null || typeof value !== 'object') return value;
   if (safeDepth >= 8) return '<nested>';
   if (Array.isArray(value)) {
-    const len = value.length > MAX_JSON_ITEMS ? MAX_JSON_ITEMS : value.length;
+    const len = Math.min(value.length, MAX_JSON_ITEMS);
     const out = new Array<unknown>(len);
     for (let i = 0; i < len; i++) {
       out[i] = scrubJsonValueSync(value[i], safeKey, safeDepth + 1, safeMaxString);
