@@ -255,6 +255,7 @@ const safePassInvoke = (fn: () => void, kind: string): void => {
 };
 const takesPool = (p: RenderPass): p is RenderPass & JobPoolTaker =>
   typeof (p as Partial<JobPoolTaker>).setJobPool === 'function';
+const EARLY_OVERVIEW_FLAGS = new Set(['atmo-hifi', 'render-sky', 'render-hifi', 'overview-skirt']);
 const takesOverview = (p: RenderPass): p is RenderPass & OverviewTaker =>
   typeof (p as Partial<OverviewTaker>).uploadOverview === 'function';
 const takesWaterTiles = (p: RenderPass): p is RenderPass & WaterTileTaker =>
@@ -584,6 +585,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const overviewCache = new Map<RingKey, CachedOverview>();
   const ringBiosphere = createRingBiosphereSync();
   let overviewTakers: OverviewTaker[] = [];
+  let wantsOverviewEarly = false;
+  let passesObserved = false;
   let waterTakers: WaterTileTaker[] = [];
   let waterfallsTakers: WaterfallsFeatureTaker[] = [];
   const heightSampler = createWorldgenHeightSampler();
@@ -1329,6 +1332,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     bands = [];
     stopInland();
   };
+  const stopOverview = (): void => {
+    cancelOverview();
+    requested = null;
+  };
 
   const requestOverview = (s: RingSpec, k: RingKey): void => {
     if (!pool || requested === k) return;
@@ -1476,12 +1483,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
     if (waterfallsTakers.length > 0) syncWaterfallsFocus();
-    if (overviewTakers.length > 0) requestOverview(s, key);
-    else if (requested !== key) {
-      // Not wanted yet: drop the old ring's active jobs; cached bands stay available for onPasses.
-      cancelOverview();
-      requested = null;
-    }
+    if (overviewTakers.length > 0 || (!passesObserved && wantsOverviewEarly)) {
+      requestOverview(s, key);
+    } else if (requested !== key) stopOverview();
   };
 
   return {
@@ -1554,6 +1558,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     onInit(init: RenderInit) {
       sceneryGate.onInit(init);
       const flags = Array.isArray(init.flags) ? init.flags : [];
+      wantsOverviewEarly = flags.some((f) => EARLY_OVERVIEW_FLAGS.has(f));
+      passesObserved = false;
       ringBiosphere.setFlags(flags);
       craftEnabled = Boolean(opts.craftLookahead) || flags.includes(CRAFT_FLAG);
       if (!craftEnabled) {
@@ -1565,9 +1571,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         return;
       }
       craftPrefetch?.reset(pool);
-      cancelOverview();
+      stopOverview();
       stopWaterfalls(false);
-      requested = null;
       workers = init.worldgen.length;
       bootInitMs = performance.now();
       detachTileHooks();
@@ -1579,6 +1584,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       setRing(s);
     },
     onPasses(passes: readonly RenderPass[]) {
+      passesObserved = true;
       sceneryGate.onPasses(passes);
       overviewTakers = [];
       waterTakers = [];
@@ -1624,15 +1630,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
           safePassInvoke(() => wf.connectWaterPass?.(rt), 'render.waterfalls.connect');
       }
       if (waterfallsTakers.length > 0 && spec) {
-        for (const entry of waterfallsLoaded.values()) {
+        for (const entry of waterfallsLoaded.values())
           pushWaterfallProvinceToTakers(spec, entry, waterfallsTakers);
-        }
         waterfallsFocusCol = -1;
         syncWaterfallsFocus();
       }
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give every overview consumer every band that has already arrived.
-      if (overviewTakers.length === 0) return;
+      if (overviewTakers.length === 0) {
+        if (requested !== null) stopOverview();
+        return;
+      }
       for (const b of bands) uploadOverviewBand(b);
       if (spec && key) requestOverview(spec, key);
     },
