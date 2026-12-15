@@ -634,4 +634,204 @@ describe('world-screens host (`ui-world-screen-surface`, #4897)', () => {
     expect(WORLD_SCREEN_PANEL_CSS).not.toMatch(/!\s*important/i);
     expect(WORLD_SCREEN_PANEL_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
   });
+
+  it('selects worker-capable 2d-bitmap-bridge when Chrome exposes copyElementImageToTexture + 2D drawElementImage without captureElementImage, prevents overlapping captures, and cleans up bitmaps & host DOM on dispose (#6604)', async () => {
+    const drawCalls: Array<{ el: MockNode; w: number; h: number }> = [];
+    const createdHostCanvases: Array<
+      MockNode & {
+        width: number;
+        height: number;
+        requestPaint: ReturnType<typeof vi.fn>;
+        getContext: (kind: string) => unknown;
+      }
+    > = [];
+    const drawElementImage = vi.fn((el: Element, _x: number, _y: number, dw = 0, dh = 0) => {
+      drawCalls.push({ el: el as unknown as MockNode, w: dw, h: dh });
+    });
+    const clearRect = vi.fn();
+
+    class CapableMockDoc extends MockDoc {
+      override createElement(tag: string): HTMLElement {
+        const node = new MockNode(tag, this) as MockNode & {
+          width?: number;
+          height?: number;
+          layoutSubtree?: boolean;
+          requestPaint?: ReturnType<typeof vi.fn>;
+          getContext?: (kind: string) => unknown;
+        };
+        if (tag.toLowerCase() === 'canvas') {
+          node.width = 300;
+          node.height = 150;
+          node.layoutSubtree = true;
+          node.requestPaint = vi.fn();
+          node.getContext = (kind: string) =>
+            kind === '2d' ? { clearRect, drawElementImage } : null;
+          createdHostCanvases.push(
+            node as MockNode & {
+              width: number;
+              height: number;
+              requestPaint: ReturnType<typeof vi.fn>;
+              getContext: (kind: string) => unknown;
+            },
+          );
+        }
+        return node as unknown as HTMLElement;
+      }
+    }
+
+    const doc = new CapableMockDoc();
+    // Simulate main WebGPU canvas that already transferred control to OffscreenCanvas (`getContext('2d')` throws).
+    const mainGameCanvas = new MockNode('canvas', doc) as MockNode & {
+      layoutSubtree?: boolean;
+      requestPaint?: () => void;
+      getContext?: () => never;
+    };
+    mainGameCanvas.layoutSubtree = true;
+    mainGameCanvas.requestPaint = vi.fn();
+    mainGameCanvas.getContext = () => {
+      throw new Error('InvalidStateError: transferred to offscreen');
+    };
+
+    const resolvers: Array<(bmp: ImageBitmap) => void> = [];
+    const closedIds: number[] = [];
+    let nextBmpId = 0;
+    const fakeCreateImageBitmap = vi.fn(
+      () =>
+        new Promise<ImageBitmap>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const makeFakeBitmap = () => {
+      const id = ++nextBmpId;
+      return {
+        width: 512,
+        height: 384,
+        close: () => closedIds.push(id),
+      } as unknown as ImageBitmap;
+    };
+
+    const origGpuQueue = (globalThis as { GPUQueue?: unknown }).GPUQueue;
+    const origCtx2d = (globalThis as { CanvasRenderingContext2D?: unknown })
+      .CanvasRenderingContext2D;
+    const origCreateImageBitmap = (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+    (globalThis as { GPUQueue?: unknown }).GPUQueue = {
+      prototype: { copyElementImageToTexture: vi.fn() },
+    };
+    (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D = {
+      prototype: { drawElementImage },
+    };
+    (globalThis as { createImageBitmap?: unknown }).createImageBitmap = fakeCreateImageBitmap;
+
+    try {
+      const support = probeWorldScreenSupport(mainGameCanvas as unknown as HTMLCanvasElement);
+      expect(support.supported).toBe(true);
+      expect(support.route).toBe('2d-bitmap-bridge');
+      expect(support.apiVariant).toBe('2d-draw-element-image');
+      expect(support.workerCapable).toBe(true);
+
+      const { card } = makeButtonAndInputCard(doc);
+      const transferred: Array<{ version: number; kind: string }> = [];
+      const copyExternal = vi.fn();
+      const fakeQueue = { copyExternalImageToTexture: copyExternal } as unknown as GPUQueue;
+      const screen = createWorldScreen({
+        element: card,
+        widthPx: 512,
+        heightPx: 384,
+        canvas: mainGameCanvas as unknown as HTMLCanvasElement,
+        panelHost: doc.body as unknown as HTMLElement,
+      });
+
+      expect(screen.supported).toBe(true);
+      expect(screen.route).toBe('2d-bitmap-bridge');
+      expect(screen.textureSource?.workerCapable).toBe(true);
+      expect(createdHostCanvases).toHaveLength(1);
+      const hostCanvas = createdHostCanvases[0];
+      if (!hostCanvas) throw new Error('expected dedicated 2D host canvas');
+      expect(hostCanvas.getAttribute('content')).toBe('drawable');
+      expect(hostCanvas.hasAttribute('layoutsubtree')).toBe(true);
+      expect(hostCanvas.parentNode).toBe(doc.body);
+      expect(hostCanvas.children).toHaveLength(1);
+      expect(hostCanvas.children[0]?.hasAttribute('drawable')).toBe(true);
+      expect(hostCanvas.requestPaint).toHaveBeenCalledTimes(1);
+
+      screen.textureSource?.onUpdate(() => {
+        const frame = screen.textureSource?.captureFrame();
+        if (frame) {
+          transferred.push({ version: frame.version, kind: frame.payload.kind });
+          expect(frame.transferables).toHaveLength(1);
+          expect(uploadWorldScreenFrame(fakeQueue, {} as GPUTexture, frame)).toBe(true);
+        }
+      });
+
+      // Fire two overlapping paint events -> only ONE createImageBitmap runs while in-flight.
+      hostCanvas.dispatchEvent({ type: 'paint', bubbles: false });
+      hostCanvas.dispatchEvent({ type: 'paint', bubbles: false });
+      expect(fakeCreateImageBitmap).toHaveBeenCalledTimes(1);
+      expect(drawCalls).toHaveLength(1);
+      expect(drawCalls[0]?.el).toBe(hostCanvas.children[0]);
+
+      // Resolving the first capture uploads frame 1 AND triggers the coalesced second capture.
+      resolvers.shift()?.(makeFakeBitmap());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(transferred).toEqual([{ version: 1, kind: 'bitmap' }]);
+      expect(copyExternal).toHaveBeenCalledTimes(1);
+      expect(fakeCreateImageBitmap).toHaveBeenCalledTimes(2);
+
+      // Dispose while the second capture is still in-flight -> resolved bitmap must close cleanly
+      // with zero extra updates and zero host canvases left in document.body.
+      screen.dispose();
+      expect(hostCanvas.parentNode).toBeNull();
+      resolvers.shift()?.(makeFakeBitmap());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(closedIds).toContain(2);
+      expect(transferred).toHaveLength(1);
+
+      // Runtime failure (createImageBitmap rejection) drops cleanly to fallback panel and removes host canvas.
+      fakeCreateImageBitmap.mockImplementationOnce(() =>
+        Promise.reject(new Error('bitmap failed')),
+      );
+      const { card: card2 } = makeButtonAndInputCard(doc);
+      const screen2 = createWorldScreen({
+        element: card2,
+        widthPx: 320,
+        heightPx: 240,
+        canvas: mainGameCanvas as unknown as HTMLCanvasElement,
+        panelHost: doc.body as unknown as HTMLElement,
+      });
+      const hostCanvas2 = createdHostCanvases[1];
+      if (!hostCanvas2) throw new Error('expected second dedicated 2D host canvas');
+      expect(hostCanvas2.parentNode).toBe(doc.body);
+      hostCanvas2.dispatchEvent({ type: 'paint', bubbles: false });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(screen2.route).toBe('panel-fallback');
+      expect(screen2.panelOpen).toBe(true);
+      expect(hostCanvas2.parentNode).toBeNull();
+      screen2.dispose();
+
+      // Safari / Firefox check: removing requestPaint & drawElementImage falls back cleanly with 0 errors.
+      delete (globalThis as { GPUQueue?: unknown }).GPUQueue;
+      delete (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D;
+      const safariCanvas = new MockNode('canvas', doc);
+      const safariSupport = probeWorldScreenSupport(safariCanvas as unknown as HTMLCanvasElement);
+      expect(safariSupport.supported).toBe(false);
+      expect(safariSupport.route).toBe('panel-fallback');
+      expect(safariSupport.workerCapable).toBe(false);
+    } finally {
+      if (origGpuQueue === undefined) delete (globalThis as { GPUQueue?: unknown }).GPUQueue;
+      else (globalThis as { GPUQueue?: unknown }).GPUQueue = origGpuQueue;
+      if (origCtx2d === undefined) {
+        delete (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D;
+      } else {
+        (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D = origCtx2d;
+      }
+      if (origCreateImageBitmap === undefined) {
+        delete (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+      } else {
+        (globalThis as { createImageBitmap?: unknown }).createImageBitmap = origCreateImageBitmap;
+      }
+    }
+  });
 });
