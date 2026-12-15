@@ -17,25 +17,31 @@ describe('post-terrain cloud settle (#6373)', () => {
   it.each([
     ['ref-under-the-plate', 2175, 1, 3],
     ['ref-high-day', 8750, 3, 4],
-  ] as const)('waits past a late transition on %s (#6680)', async (id, pixels, early, stable) => {
-    const data = new Uint8Array(320 * 180 * 4).fill(255);
-    const png = () => encodePng({ width: 320, height: 180, data });
-    const before = png();
-    for (let i = 0; i < pixels; i++) data[i * 4] = 175;
-    const after = png();
-    let calls = 0;
-    const shot = async () => (++calls <= early ? before : after);
-    expect(await captureSettledShot(id, true, shot, pause)).toBe(after);
-    expect(calls).toBe(early + stable);
-  });
+    // A quiet plateau can span the entire four-shot window (#6730).
+    ['ref-high-day', 5541, 4, 4],
+    ['ref-high-day', 7367, 6, 4],
+  ] as const)(
+    'waits past a late transition on %s (%i pixels)',
+    async (id, pixels, early, stable) => {
+      const data = new Uint8Array(320 * 180 * 4).fill(255);
+      const png = () => encodePng({ width: 320, height: 180, data });
+      const before = png();
+      for (let i = 0; i < pixels; i++) data[i * 4] = 175;
+      const after = png();
+      let calls = 0;
+      const shot = async () => (++calls <= early ? before : after);
+      expect(await captureSettledShot(id, true, shot, pause)).toBe(after);
+      expect(calls).toBe(early + stable);
+    },
+  );
 
   it('resets the steady streak after late pass changes and returns the last real screenshot', async () => {
     const last = frame(95);
     // A broad shift of 10/channel is below the per-pixel threshold of 16.
-    const frames = [frame(82), frame(83), frame(93), frame(94), frame(94), last];
+    const frames = [...[82, 82, 82, 83, 93, 94, 94].map(frame), last];
     const shot = vi.fn(async () => frames.shift() ?? frame(0));
     expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
-    expect(shot).toHaveBeenCalledTimes(6);
+    expect(shot).toHaveBeenCalledTimes(8);
   });
 
   it('also detects local changes with a small frame-wide mean', async () => {
@@ -44,10 +50,10 @@ describe('post-terrain cloud settle (#6373)', () => {
       data[0] = value;
       return encodePng({ width: 10, height: 1, data });
     };
-    const frames = [local(0), local(30), local(30), local(30), local(30)];
+    const frames = [0, 0, 0, 0, 30, 30, 30, 30].map(local);
     const shot = vi.fn(async () => frames.shift() ?? local(0));
     await captureSettledShot('ref-high-day', true, shot, pause);
-    expect(shot).toHaveBeenCalledTimes(5);
+    expect(shot).toHaveBeenCalledTimes(8);
   });
 
   it('rejects cumulative 5.36% drift across two individually quiet intervals (#6441)', async () => {
@@ -59,10 +65,10 @@ describe('post-terrain cloud settle (#6373)', () => {
       return encodePng({ width: 320, height: 180, data });
     };
     const last = sample(136);
-    const frames = [sample(100), sample(112), sample(124), sample(136), sample(136), last];
+    const frames = [...[100, 100, 100, 112, 124, 136, 136].map(sample), last];
     const shot = vi.fn(async () => frames.shift() ?? last);
     expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
-    expect(shot).toHaveBeenCalledTimes(6);
+    expect(shot).toHaveBeenCalledTimes(8);
   });
 
   it('bounds sampling even if the image never settles', async () => {

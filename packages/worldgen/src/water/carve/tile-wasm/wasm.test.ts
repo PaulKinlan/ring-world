@@ -14,7 +14,7 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../../context/ring-context.ts';
 import { generateTile } from '../../../terrain/tile.ts';
 import { provinceIdAt } from '../../network/province.ts';
@@ -22,6 +22,8 @@ import { type ProvinceCarve, provinceCarve, SEG_RIVER } from '../prepare.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo } from '../valley.ts';
 import {
   carveTileGridWasm,
+  disposeTileCarveWasmInstances,
+  getTileCarveWasmMemoryBytesForTest,
   getTileGullyLakeKernelWasmBytes,
   getTileSegKernelWasmBytes,
   hasTileCarveWasmRuntime,
@@ -93,6 +95,7 @@ function assertTileBitExact(label: string, actual: TileData, expected: TileData)
 describe('worldgen tile water-carve WAT/WASM kernels', () => {
   afterEach(() => {
     setForceTileCarveTsFallback(false);
+    vi.useRealTimers();
   });
 
   it('ships valid <= 4,096 B zero-import wasm binaries matching bytes.ts on disk', () => {
@@ -111,9 +114,43 @@ describe('worldgen tile water-carve WAT/WASM kernels', () => {
       const mod = new WebAssembly.Module(embedded);
       expect(WebAssembly.Module.imports(mod), `${filename} zero imports`).toEqual([]);
     }
+    const glWat = readFileSync(join(wasmDir, 'tile-gully-lake-kernel.wat'), 'utf8');
+    expect(glWat).toContain('(memory (export "mem") 4 4)');
+    expect(glWat).toContain('f64x2.');
+    expect(glWat).toContain('f32x4.');
+    expect(glWat).toContain('i64x2.');
+    expect(glWat).toContain('v128.');
+    expect(glWat).not.toContain('.relaxed_');
     const segWat = readFileSync(join(wasmDir, 'tile-seg-kernel.wat'), 'utf8');
     expect(segWat).toContain('f64x2.');
     expect(segWat).toContain('v128.');
+  });
+
+  it('disposes WASM linear memory on idle and re-instantiates with 0-ULP parity', () => {
+    vi.useFakeTimers();
+    disposeTileCarveWasmInstances();
+    expect(getTileCarveWasmMemoryBytesForTest()).toBe(0);
+
+    expect(hasTileCarveWasmRuntime()).toBe(true);
+    // 4 static pages (gully-lake) + 9 static pages (seg) = 13 pages = 851,968 B.
+    expect(getTileCarveWasmMemoryBytesForTest()).toBe(13 * 65_536);
+
+    vi.advanceTimersByTime(1000);
+    expect(getTileCarveWasmMemoryBytesForTest()).toBe(0);
+
+    const { spec } = ringSpecFromName('tile-carve-idle-small', presets.small);
+    const ctx = ringContext(spec);
+    const key: TileKey = { level: 0, ts: 0, tu: 0 };
+    const wasmTile = generateTile(ctx, key);
+    expect(getTileCarveWasmMemoryBytesForTest()).toBe(13 * 65_536);
+
+    setForceTileCarveTsFallback(true);
+    const refTile = generateTile(ctx, key);
+    setForceTileCarveTsFallback(false);
+    assertTileBitExact('idle-rehydrate', wasmTile, refTile);
+
+    vi.advanceTimersByTime(1000);
+    expect(getTileCarveWasmMemoryBytesForTest()).toBe(0);
   });
 
   it('matches JS carveInSet bit-for-bit across all 5 ring classes, rivers, lakes, wraps, rims, and LODs', () => {
