@@ -201,20 +201,48 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-// Culture-derived weathered stone palettes (linear RGB, low-to-mid albedo for PBR realism).
+// Ring-coherent weathered Builder stone cultures (linear RGB, low-to-mid albedo for PBR realism).
 const STONE_PALETTES: readonly (readonly [number, number, number])[] = [
   [0.24, 0.22, 0.2], // warm builder limestone
-  [0.16, 0.17, 0.19], // dark slate basalt
-  [0.28, 0.21, 0.16], // ochre desert sandstone
-  [0.21, 0.23, 0.21], // mossy highland granite
+  [0.15, 0.16, 0.19], // dark slate basalt
+  [0.29, 0.21, 0.15], // ochre desert sandstone
+  [0.19, 0.23, 0.2], // mossy highland granite
+  [0.27, 0.17, 0.15], // iron-oxide redstone
+  [0.3, 0.29, 0.27], // pale travertine alabaster
 ];
 
-// Restrained dusk/night waypoint beacon palettes (linear RGB: warm amber-gold & cyan-jade).
+// Restrained ring-wide dusk/night Builder beacon cultures (linear RGB).
 const BEACON_PALETTES: readonly (readonly [number, number, number])[] = [
   [1.0, 0.72, 0.26], // warm builder gold
   [0.28, 0.88, 0.94], // portal aperture cyan
-  [0.96, 0.56, 0.22], // trailhead ember amber
+  [0.96, 0.5, 0.2], // trailhead ember copper
+  [0.3, 0.92, 0.62], // verdigris jade
+  [0.86, 0.44, 0.96], // twilight rose-violet
+  [0.66, 0.84, 1.0], // pale starlight ice
 ];
+
+// Subtle per-archetype beacon harmonic multipliers so monolith/portal/spire stay distinguishable
+// while sharing the ring's Builder civilization colour signature (#6609).
+const ARCHETYPE_BEACON_MUL: readonly (readonly [number, number, number])[] = [
+  [1.0, 1.0, 1.0],
+  [0.86, 1.04, 1.08],
+  [1.08, 0.92, 0.82],
+];
+
+/** Deterministic ring-wide Builder architectural palette indices for `seed` (#6609). */
+export function resolveRingBuilderPaletteIndices(seed: bigint | number | undefined): {
+  readonly primaryStoneIdx: number;
+  readonly secondaryStoneIdx: number;
+  readonly beaconIdx: number;
+} {
+  const seedU32 = ringSeedToU32(seed ?? 0n);
+  const stoneCount = STONE_PALETTES.length;
+  const primaryStoneIdx = hashU32(seedU32 ^ 0x243f6a88) % stoneCount;
+  const secondaryStoneIdx =
+    (primaryStoneIdx + 1 + (hashU32(seedU32 ^ 0x85a308d3) % (stoneCount - 1))) % stoneCount;
+  const beaconIdx = hashU32(seedU32 ^ 0x13198a2e) % BEACON_PALETTES.length;
+  return { primaryStoneIdx, secondaryStoneIdx, beaconIdx };
+}
 
 /**
  * Deterministically evaluates and packs up to `HERO_LANDMARK_MAX_VISIBLE` monumental landmarks
@@ -260,6 +288,13 @@ export function packHeroLandmarksInto(
   const cellsAround = Math.max(1, Math.round(C / HERO_LANDMARK_CELL_M));
   const actualCellS = C / cellsAround;
   const seedU32 = ringSeedToU32(ring.seed);
+  const stoneCount = STONE_PALETTES.length;
+  const ringPrimaryStoneIdx = hashU32(seedU32 ^ 0x243f6a88) % stoneCount;
+  const ringSecondaryStoneIdx =
+    (ringPrimaryStoneIdx + 1 + (hashU32(seedU32 ^ 0x85a308d3) % (stoneCount - 1))) % stoneCount;
+  const ringBeaconRgb = BEACON_PALETTES[
+    hashU32(seedU32 ^ 0x13198a2e) % BEACON_PALETTES.length
+  ] as readonly [number, number, number];
   const isCylinder = ring.ends === 'caps';
   const maxAllowedH = isCylinder ? Math.max(40, ring.radiusM * 0.42) : Number.POSITIVE_INFINITY;
   const halfSafeW = W * 0.44;
@@ -368,12 +403,10 @@ export function packHeroLandmarksInto(
       const scaleM = (0.85 + scaleU * 0.55) * cylScale;
       const heightScale = (0.88 + heightU * 0.44) * cylScale;
 
-      const stoneRgb = STONE_PALETTES[colorHash % STONE_PALETTES.length] as readonly [
-        number,
-        number,
-        number,
-      ];
-      const beaconRgb = BEACON_PALETTES[archetype] as readonly [number, number, number];
+      // Coherent ring-wide Builder architecture: 75% primary stone culture + 25% weathered secondary.
+      const stoneIdx = (colorHash & 3) === 0 ? ringSecondaryStoneIdx : ringPrimaryStoneIdx;
+      const stoneRgb = STONE_PALETTES[stoneIdx] as readonly [number, number, number];
+      const archBeaconMul = ARCHETYPE_BEACON_MUL[archetype] as readonly [number, number, number];
       const toneShift = 0.9 + 0.2 * hashToUnit(hashU32(colorHash ^ 0x517cc1b7));
 
       const o = totalCount * HERO_LANDMARK_INSTANCE_FLOATS;
@@ -394,9 +427,9 @@ export function packHeroLandmarksInto(
       tmp[o + 10] = stoneRgb[2] * toneShift;
       tmp[o + 11] = 0.78;
       // beaconCol: linear RGB + heightScale
-      tmp[o + 12] = beaconRgb[0];
-      tmp[o + 13] = beaconRgb[1];
-      tmp[o + 14] = beaconRgb[2];
+      tmp[o + 12] = Math.min(1.0, ringBeaconRgb[0] * archBeaconMul[0]);
+      tmp[o + 13] = Math.min(1.0, ringBeaconRgb[1] * archBeaconMul[1]);
+      tmp[o + 14] = Math.min(1.0, ringBeaconRgb[2] * archBeaconMul[2]);
       tmp[o + 15] = heightScale;
 
       const isFade = distFade < HERO_LANDMARK_SOLID_FADE_THRESHOLD ? 1 : 0;

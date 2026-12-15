@@ -46,14 +46,14 @@ import {
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { DynamicResolution, type DynResFloorInfo, type DynResStepInfo } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
+import { MOTION_UNWRITTEN } from './reproject.ts';
 import {
   buildResolveComputeWgsl,
   buildResolveSeedWgsl,
   buildResolveWgsl,
   RESOLVE_COMPUTE_MOTION_BODY,
   selectSeedModuleCode,
-} from './reactive.ts';
-import { MOTION_UNWRITTEN } from './reproject.ts';
+} from './shaders.ts';
 
 export { buildResolveComputeWgsl, buildResolveSeedWgsl, buildResolveWgsl };
 
@@ -630,11 +630,9 @@ export class ResolvePass implements RenderPass {
           ? device.createRenderPipelineAsync(desc)
           : Promise.resolve(device.createRenderPipeline(desc));
       };
-      const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
-      if (gen !== this.#initGen) return null;
       let csModule: GPUShaderModule | null = null;
-      let csResolve: GPUComputePipeline | null = null;
-      let csUpscale: GPUComputePipeline | null = null;
+      let csPromises: readonly [Promise<GPUComputePipeline>, Promise<GPUComputePipeline>] | null =
+        null;
       if (csPipelineLayout) {
         csModule = device.createShaderModule({
           label: 'resolve compute',
@@ -650,8 +648,14 @@ export class ResolvePass implements RenderPass {
             ? device.createComputePipelineAsync(desc)
             : Promise.resolve(device.createComputePipeline(desc));
         };
-        [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
+        csPromises = [makeCs('csResolve'), makeCs('csUpscale')];
       }
+      const [resolve, upscale, csResolve, csUpscale] = await Promise.all([
+        make('fsResolve'),
+        make('fsUpscale'),
+        csPromises ? csPromises[0] : Promise.resolve(null),
+        csPromises ? csPromises[1] : Promise.resolve(null),
+      ]);
       if (gen !== this.#initGen) return null;
       return { resolve, upscale, csModule, csResolve, csUpscale };
     };

@@ -236,7 +236,6 @@ describe('living-explore v7 browser UI', () => {
       'cloud-virga',
       'reef-shoals',
       'airglow-limb',
-      'wingtip-trails',
       'water-caustics',
       'sand-devils',
       'nacreous-clouds',
@@ -245,7 +244,6 @@ describe('living-explore v7 browser UI', () => {
       'cylinder-cityglow',
       'kelp-forest',
       'sun-glitter',
-      'fog-bow',
       'canopy-mist',
       'diamond-dust',
       'anticrepuscular-rays',
@@ -254,7 +252,6 @@ describe('living-explore v7 browser UI', () => {
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
-      'circumzenithal-arc',
       'cliff-spray',
       'noctilucent-clouds',
       'cloud-lightning',
@@ -357,7 +354,7 @@ describe('living-explore v7 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 13/13 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 12/12 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(

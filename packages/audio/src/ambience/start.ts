@@ -1,7 +1,9 @@
 // Main-thread loader and handle for the procedural ambience AudioWorklet
 // (docs/tasks/audio-ambience.md, gated behind `?flags=audio-ambience`).
+
 import { obs } from '@arcward/obs';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import { FIXED_STRENGTH } from '../wind-params.ts';
 import {
   type AmbienceParams,
@@ -220,7 +222,7 @@ export function startAmbienceAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(ambienceUrl);
+    await addTrustedAudioWorkletModule(ctx, ambienceUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (!stopped && !failed) {
         failed = true;

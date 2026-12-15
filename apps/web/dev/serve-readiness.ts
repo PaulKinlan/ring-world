@@ -22,7 +22,8 @@ const TRANSIENT_LOOPBACK_CODES = new Set([
 const TRANSIENT_LOOPBACK_RE =
   /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT)\b/;
 
-const TRANSIENT_COLLECTOR_STATUSES = new Set([502, 503, 504]);
+// Wrangler's ProxyWorker can return 500 while workerd is still starting (#6547).
+const TRANSIENT_COLLECTOR_STATUSES = new Set([500, 502, 503, 504]);
 
 /** True when `err` (or its `.cause` chain) is a transient loopback socket error or `TimeoutError`. */
 function isTransientLoopbackError(err: unknown): boolean {
@@ -141,7 +142,7 @@ interface CollectorReadyOptions {
 
 /**
  * Waits until `healthUrl` (`/_/health`) responds with HTTP 200 JSON `{ ok: true }`, retrying only
- * transient loopback socket failures and startup `502`/`503`/`504` gateway statuses inside
+ * transient loopback socket failures and startup proxy errors inside
  * `totalTimeoutMs` without overshooting caller/hook deadlines.
  */
 export async function waitForCollectorReady(

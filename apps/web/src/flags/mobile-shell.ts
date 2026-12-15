@@ -13,6 +13,7 @@ import {
 } from '../skeleton/flag-helpers.ts';
 
 export const MOBILE_SHELL_FLAG = 'mobile-shell';
+const SHARED_AUDIO_PEEK_SYMBOL = Symbol.for('arcward.audio.peekSharedAudioGestureContext');
 
 /** Whether the shell goes on: forced by the link, or a coarse primary pointer. */
 export function wantsMobileShell(
@@ -29,6 +30,16 @@ let shell: MobileShell | undefined;
 function disposeShell(mine: MobileShell): void {
   mine.dispose();
   if (shell === mine) shell = undefined;
+}
+
+/** Resumes an already-created suspended shared AudioContext inside the tap gesture without allocating one, importing audio/boot-shared, or blocking `shell.start()`. */
+function startSharedAudio(): void {
+  const peek = (globalThis as unknown as Record<symbol, (() => AudioContext | null) | undefined>)[
+    SHARED_AUDIO_PEEK_SYMBOL
+  ];
+  const ctx = typeof peek === 'function' ? peek() : null;
+  if (ctx?.state !== 'suspended' || typeof ctx.resume !== 'function') return;
+  void Promise.resolve(ctx.resume()).catch(() => {});
 }
 
 const flag: FeatureFlag = {
@@ -51,7 +62,10 @@ const flag: FeatureFlag = {
     if (!hasWebGPU) return undefined;
     const search = (opts.location ?? globalThis.location).search;
     if (!wantsMobileShell(search)) return undefined;
-    const mine = installMobileShell(document, { canvas: opts.canvas });
+    const mine = installMobileShell(document, {
+      canvas: opts.canvas,
+      startAudio: startSharedAudio,
+    });
     shell = mine;
     return () => disposeShell(mine);
   },
@@ -69,7 +83,7 @@ const flag: FeatureFlag = {
         : null);
     const search = getBootInitialSearch(app);
     if (!hasWebGPU || !canvas || !wantsMobileShell(search)) return undefined;
-    const mine = installMobileShell(document, { canvas });
+    const mine = installMobileShell(document, { canvas, startAudio: startSharedAudio });
     shell = mine;
     return () => disposeShell(mine);
   },

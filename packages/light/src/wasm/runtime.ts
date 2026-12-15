@@ -176,6 +176,16 @@ export function setForceLightTsFallback(force: boolean): void {
   forceTsFallback = force;
 }
 
+/** Returns true when `setForceLightTsFallback(true)` is active (used to key `lightAtInto`'s cache). */
+export function isLightTsFallbackForced(): boolean {
+  return forceTsFallback;
+}
+
+/** Test-only helper reporting whether `light-kernel.wasm` has been compiled/instantiated yet. */
+export function isLightWasmInstantiatedForTest(): boolean {
+  return cachedRuntime !== undefined;
+}
+
 const _scratchSquaresParams = makeSquaresBatchParams();
 const _scratchArtParams = makeArtificialBatchParams();
 

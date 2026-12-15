@@ -6,7 +6,7 @@ export const NACREOUS_CLOUDS_FLAG = 'nacreous-clouds';
 
 /**
  * Unused pass order in `[PASS_ORDER.water .. PASS_ORDER.resolve)`:
- * strictly after `WingtipTrailsPass` (353) and before `StarwellBeamsPass` (356),
+ * strictly after slot 353 and before `StarwellBeamsPass` (356),
  * coalescing cleanly into `ctx.sharedColorPass` (both depthless and read-only-depth).
  */
 export const NACREOUS_CLOUDS_PASS_ORDER = PASS_ORDER.clouds + 44; // 354

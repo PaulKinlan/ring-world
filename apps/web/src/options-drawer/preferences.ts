@@ -579,17 +579,6 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         applyMode: 'live',
       },
       {
-        id: 'ambient-mixer',
-        flag: 'ambient-mixer',
-        label: 'Ambient Layer Mixer',
-        description:
-          'Live gain sliders and solo/mute controls for wind, water, fauna, chimes & glider.',
-        category: 'audio-captions',
-        defaultOn: false,
-        applyMode: 'live',
-        shortcut: 'Alt+Shift+]',
-      },
-      {
         id: 'sound-mixer',
         flag: 'sound-mixer',
         label: 'Soundscape Stem Mixer',

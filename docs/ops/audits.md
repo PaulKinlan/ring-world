@@ -49,19 +49,27 @@ it filed (label `audit`) and the report comment it left last time.
 | Build output | `pnpm --filter @arcward/web build`, then sizes in `apps/web/dist` | Gzip and Brotli sizes per chunk. |
 
 Container notes: set `ARCWARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome`
-(or whatever `ls /opt/pw-browsers` shows) for bench and browser tests. Chromium args that
-give WebGPU in the container: `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan`.
-The adapter is a software one, so absolute frame times are pessimistic; real-device
-numbers come from production telemetry.
+(or whatever `ls /opt/pw-browsers` shows) for bench and browser tests. For Playwright
+preview checks, use `headlessGpuArgs()` from `tools/bench/src/headless-gpu.ts`.
+On Linux without a hardware GPU or Vulkan driver override, this gives:
+
+```text
+--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan --use-vulkan=swiftshader
+```
+
+The last flag keeps the compositor and WebGPU on the same software driver for
+screenshots. Don't force it on hardware. Software frame times are pessimistic;
+real-device numbers come from production telemetry.
 
 **Linux preview stops after four device losses?** In Playwright, set `DEBUG=pw:browser`
 and check Chromium stderr before the first loss. If `Could not find SharedImageBackingFactory`
 mentions `WebGPUSwapBufferProvider`, Chromium could not back the canvas. Relaunch with
-**all three** flags above instead of `--use-angle=swiftshader --enable-unsafe-swiftshader`.
-The adapter may still say SwiftShader; the difference is the presentation path. A HUD or
-successful `requestDevice()` alone doesn't prove presentation works. See the
-[preview comparison](../log/2026-12-14-gh-6118.md); don't assume every `destroyed`
-loss has this cause.
+the bench args instead of `--enable-unsafe-webgpu` alone or explicit
+`--use-angle=swiftshader`. The adapter may still say SwiftShader; the difference is
+the presentation path. Check for actual scenery in the screenshot, not just a HUD
+or successful `requestDevice()`. See the [bare launch](../log/2026-12-15-gh-6659.md)
+and [explicit ANGLE comparison](../log/2026-12-14-gh-6118.md); don't assume every
+`destroyed` loss has this cause.
 
 ## Performance audit
 

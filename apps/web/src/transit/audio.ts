@@ -24,7 +24,11 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
+  type AudioGestureRetryHandle,
+  type AudioGestureUnlock,
+  createAudioGestureUnlock,
   isAudioContextSettled,
+  releaseUnlockedAudioContext,
   runAudioPostUnlock,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
@@ -185,6 +189,9 @@ export function createTransitAudioBridge(
   const nowFn = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
   const enabled =
     safeOpts.enableAudio ?? (typeof window !== 'undefined' && typeof AudioContext === 'function');
+  const useSharedHub =
+    typeof safeOpts.createAudioContext !== 'function' &&
+    typeof safeOpts.createAudioHandle !== 'function';
   const createCtxFn =
     typeof safeOpts.createAudioContext === 'function'
       ? safeOpts.createAudioContext
@@ -253,6 +260,7 @@ export function createTransitAudioBridge(
         ? safeOpts.createAudioHandle
         : startTransitAudio;
     if (!ownedCtx) {
+      if (useSharedHub) return null;
       try {
         ownedCtx = createCtxFn();
       } catch {
@@ -323,44 +331,60 @@ export function createTransitAudioBridge(
     { doc, storage: safeOpts.storage },
   );
 
-  const gestureUnlock = unlockAudioContextOnGesture(
-    (ev) => {
-      if (stopped) return true;
+  let sharedGesture: AudioGestureUnlock | null = null;
+  let gestureUnlock: AudioGestureRetryHandle | null = null;
+  if (useSharedHub) {
+    const shared = createAudioGestureUnlock('feature.transit', enabled, { target: win });
+    sharedGesture = shared;
+    shared.onUnlock(() => {
+      if (stopped) return;
       unlocked = true;
-      // Resume or initialize AudioContext synchronously inside user activation while yielding
-      // AudioWorklet node creation cleanly onto the post-unlock queue in live browsers.
-      if (enabled && !ownedCtx) {
-        try {
-          ownedCtx = createCtxFn();
-        } catch {
-          ownedCtx = null;
+      if (enabled && !ownedCtx) ownedCtx = shared.takeContext();
+      if (enabled && !handle) ensureHandle();
+    });
+  } else {
+    gestureUnlock = unlockAudioContextOnGesture(
+      (ev) => {
+        if (stopped) return true;
+        unlocked = true;
+        if (enabled && !ownedCtx) {
+          try {
+            ownedCtx = createCtxFn();
+          } catch {
+            ownedCtx = null;
+          }
         }
-      }
-      if (ownedCtx) resumeContextQuietly(ownedCtx);
-      if (enabled && !handle) {
-        runAudioPostUnlock(
-          ev,
-          () => {
-            if (!stopped && enabled && !handle) ensureHandle();
-          },
-          {
-            forceSync: Boolean(safeOpts.createAudioHandle),
-            isDisposed: () => stopped,
-          },
-        );
-      }
-    },
-    {
-      target: win,
-      getContext: () => ownedCtx,
-    },
-  );
+        if (ownedCtx) resumeContextQuietly(ownedCtx);
+        if (enabled && !handle) {
+          runAudioPostUnlock(
+            ev,
+            () => {
+              if (!stopped && enabled && !handle) ensureHandle();
+            },
+            {
+              forceSync: Boolean(safeOpts.createAudioHandle),
+              isDisposed: () => stopped,
+            },
+          );
+        }
+      },
+      {
+        target: win,
+        getContext: () => ownedCtx,
+      },
+    );
+  }
 
   return {
     unlocked: () => unlocked,
     hasHandle: () => handle !== null,
     unlock(): void {
-      gestureUnlock.trigger();
+      if (sharedGesture) {
+        sharedGesture.trigger?.();
+        unlocked = true;
+      } else {
+        gestureUnlock?.trigger();
+      }
     },
     onDeparture(
       from: TransitStation,
@@ -485,7 +509,7 @@ export function createTransitAudioBridge(
       if (stopped) return;
       stopped = true;
       lastRiding = false;
-      gestureUnlock.dispose();
+      gestureUnlock?.dispose();
       try {
         a11ySub.stop();
         muteSub.stop();
@@ -501,7 +525,11 @@ export function createTransitAudioBridge(
       }
       const ctxToClose = ownedCtx;
       ownedCtx = null;
-      if (ctxToClose) closeContextQuietly(ctxToClose);
+      if (ctxToClose) {
+        if (sharedGesture) releaseUnlockedAudioContext(ctxToClose as AudioContext, sharedGesture);
+        else closeContextQuietly(ctxToClose);
+      }
+      sharedGesture?.dispose();
     },
   };
 }

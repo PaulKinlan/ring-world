@@ -5,5 +5,5 @@
 - Source: tools/models/generate/equatorial-ring-sky-dock.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: equatorial-ring-sky-dock.13619794.glb
+- File: equatorial-ring-sky-dock.f3cae974.glb
 - Command: pnpm models import tools/models/generate/equatorial-ring-sky-dock.ts --id station/equatorial-ring-sky-dock --kind station --licence Arcward procedural --export buildEquatorialRingSkyDockModel

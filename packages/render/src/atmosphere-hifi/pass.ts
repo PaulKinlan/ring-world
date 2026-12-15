@@ -502,62 +502,51 @@ export class AtmosphereHifiPass implements RenderPass {
           label: 'atmo-hifi trans',
           code: buildHifiTransShaderWgsl(f16),
         });
-        const transPipe = await compileCompute({
-          label: 'atmo-hifi trans',
-          layout: transPipeLayout,
-          compute: { module: transMod, entryPoint: 'buildTransmittance' },
-        });
-        if (this.#initToken !== token) return null;
-
         const msMod = device.createShaderModule({
           label: 'atmo-hifi ms',
           code: buildHifiMsShaderWgsl(f16),
         });
-        const msPipe = await compileCompute({
-          label: 'atmo-hifi ms',
-          layout: msPipeLayout,
-          compute: { module: msMod, entryPoint: 'buildMultiScatter' },
-        });
-        if (this.#initToken !== token) return null;
-
         const svMod = device.createShaderModule({
           label: 'atmo-hifi skyview',
           code: buildHifiSkyViewShaderWgsl(f16),
         });
-        const skyViewPipe = await compileCompute({
-          label: 'atmo-hifi skyview',
-          layout: svPipeLayout,
-          compute: { module: svMod, entryPoint: 'buildSkyView' },
-        });
-        if (this.#initToken !== token) return null;
-
         const slMod = device.createShaderModule({
           label: 'atmo-hifi skylight',
           code: buildHifiSkyLightShaderWgsl(f16),
         });
-        const skyLightPipe = await compileCompute({
-          label: 'atmo-hifi skylight',
-          layout: slPipeLayout,
-          compute: { module: slMod, entryPoint: 'integrateSkyLight' },
-        });
-        if (this.#initToken !== token) return null;
-
         const froxMod = device.createShaderModule({
           label: 'atmo-hifi froxel',
           code: buildHifiFroxelShaderWgsl(f16),
         });
-        const froxelPipe = await compileCompute({
-          label: 'atmo-hifi froxel',
-          layout: froxPipeLayout,
-          compute: { module: froxMod, entryPoint: 'buildFroxel' },
-        });
-        if (this.#initToken !== token) return null;
-
-        const volFroxelPipe = await this.#froxel.initVolumetricPipeline(
-          device,
-          froxMod,
-          compileCompute,
-        );
+        const [transPipe, msPipe, skyViewPipe, skyLightPipe, froxelPipe, volFroxelPipe] =
+          await Promise.all([
+            compileCompute({
+              label: 'atmo-hifi trans',
+              layout: transPipeLayout,
+              compute: { module: transMod, entryPoint: 'buildTransmittance' },
+            }),
+            compileCompute({
+              label: 'atmo-hifi ms',
+              layout: msPipeLayout,
+              compute: { module: msMod, entryPoint: 'buildMultiScatter' },
+            }),
+            compileCompute({
+              label: 'atmo-hifi skyview',
+              layout: svPipeLayout,
+              compute: { module: svMod, entryPoint: 'buildSkyView' },
+            }),
+            compileCompute({
+              label: 'atmo-hifi skylight',
+              layout: slPipeLayout,
+              compute: { module: slMod, entryPoint: 'integrateSkyLight' },
+            }),
+            compileCompute({
+              label: 'atmo-hifi froxel',
+              layout: froxPipeLayout,
+              compute: { module: froxMod, entryPoint: 'buildFroxel' },
+            }),
+            this.#froxel.initVolumetricPipeline(device, froxMod, compileCompute),
+          ]);
         if (this.#initToken !== token) return null;
 
         return { transPipe, msPipe, skyViewPipe, skyLightPipe, froxelPipe, froxMod, volFroxelPipe };

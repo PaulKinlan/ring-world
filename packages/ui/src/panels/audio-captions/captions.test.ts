@@ -327,4 +327,11 @@ describe('audio-captions state and direction formatting', () => {
     }
     expect(tracker.lastRelayStations.size).toBe(MAX_TRACKED_RELAY_STATIONS);
   });
+
+  it('docks audio-captions inside bottom-left at 641..1139px to stay clear of craft in bottom-right (#6592)', () => {
+    expect(AUDIO_CAPTIONS_CSS).not.toContain('max(188px, calc(100dvw - 676px))');
+    expect(AUDIO_CAPTIONS_CSS).toContain('@media (min-width: 641px) and (max-width: 1139px)');
+    expect(AUDIO_CAPTIONS_CSS).toContain('@media (min-width: 1140px)');
+    expect(AUDIO_CAPTIONS_CSS).toContain('width: min(28em, calc(100dvw - 818px));');
+  });
 });

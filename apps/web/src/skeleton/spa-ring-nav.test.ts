@@ -4,7 +4,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppRingUpdate } from '../app.ts';
 import { addressPath } from '../base-path.ts';
-import { buildRing } from '../world.ts';
+import { buildRing, CLASS_ATMOSPHERE_FLAG } from '../world.ts';
 import {
   canSpaNavigateRing,
   installSpaPopstateSync,
@@ -388,5 +388,121 @@ describe('spa-ring-nav (#5377 Phase A.3)', () => {
     expect(h.assign).toHaveBeenLastCalledWith('/ring-world/w/dawn-arc');
 
     vi.unstubAllEnvs();
+  });
+
+  it('forwards terrainVersion=2 into buildRing on SPA New World hops and bare / matching cold load (#6612)', () => {
+    const h = createHarness(`/r/amber-hollow?flags=${CLASS_ATMOSPHERE_FLAG}`);
+    (h.app as { flags: readonly string[] }).flags = [CLASS_ATMOSPHERE_FLAG];
+
+    // 1. Explicit `?terrainVersion=2` SPA hop (e.g. "New world" via spa.ts) builds v2 spec directly.
+    expect(
+      navigateRingUrl(`/r/velvet-ridge?flags=${CLASS_ATMOSPHERE_FLAG}&terrainVersion=2`, {
+        app: h.app,
+        win: h.win,
+      }),
+    ).toBe('spa');
+    expect(h.updates[0]?.spec).toEqual(
+      buildRing('velvet-ridge', {}, { classAtmosphere: true, terrainVersion: 2 }).spec,
+    );
+    expect(h.updates[0]?.spec.terrainVersion).toBe(2);
+
+    // 2. Bare `/` SPA hop defaults to `terrainVersion: 2` (matching cold-load `/` in app.ts)
+    // and preserves `?terrainVersion=2` plus any hash fragment in pushed canonicalUrl.
+    const fixedRand = () => 0.1234;
+    expect(
+      navigateRingUrl(`/?flags=${CLASS_ATMOSPHERE_FLAG}#overlook`, {
+        app: h.app,
+        win: h.win,
+        random: fixedRand,
+      }),
+    ).toBe('spa');
+    const bareUpdate = h.updates[1];
+    expect(bareUpdate?.spec.terrainVersion).toBe(2);
+    expect(bareUpdate?.spec).toEqual(
+      buildRing(
+        bareUpdate?.address.ring ?? '',
+        { ringClass: 'small' },
+        { classAtmosphere: true, terrainVersion: 2 },
+      ).spec,
+    );
+    const barePush = h.hist.calls.filter((c) => c.op === 'push').at(-1)?.url;
+    expect(barePush).toContain('terrainVersion=2');
+    expect(barePush).toMatch(/#overlook$/);
+
+    // 3. Explicit `?terrainVersion=1` overrides both bare `/` and `/r/<ring>` back to bit-exact v1.
+    expect(
+      navigateRingUrl(`/?flags=${CLASS_ATMOSPHERE_FLAG}&terrainVersion=1`, {
+        app: h.app,
+        win: h.win,
+        random: fixedRand,
+      }),
+    ).toBe('spa');
+    const bareV1Update = h.updates[2];
+    expect(bareV1Update?.spec.terrainVersion).toBeUndefined();
+    expect(bareV1Update?.spec).toEqual(
+      buildRing(bareV1Update?.address.ring ?? '', { ringClass: 'small' }, { classAtmosphere: true })
+        .spec,
+    );
+    const bareV1Push = h.hist.calls.filter((c) => c.op === 'push').at(-1)?.url;
+    expect(bareV1Push).toContain('terrainVersion=1');
+
+    expect(
+      navigateRingUrl(`/r/dawn-arc?flags=${CLASS_ATMOSPHERE_FLAG}&terrainVersion=1`, {
+        app: h.app,
+        win: h.win,
+      }),
+    ).toBe('spa');
+    expect(h.updates[3]?.spec.terrainVersion).toBeUndefined();
+    expect(h.updates[3]?.spec).toEqual(buildRing('dawn-arc', {}, { classAtmosphere: true }).spec);
+
+    // 4. Direct `/r/<ring>` without `terrainVersion` or invalid `?terrainVersion=9` stays v1,
+    // while `/?terrainVersion=9` falls back to bare `/` v2 default.
+    expect(
+      navigateRingUrl(`/r/dawn-arc?flags=${CLASS_ATMOSPHERE_FLAG}`, {
+        app: h.app,
+        win: h.win,
+      }),
+    ).toBe('spa');
+    expect(h.updates[4]?.spec.terrainVersion).toBeUndefined();
+
+    expect(
+      navigateRingUrl(`/r/dawn-arc?flags=${CLASS_ATMOSPHERE_FLAG}&terrainVersion=9`, {
+        app: h.app,
+        win: h.win,
+      }),
+    ).toBe('spa');
+    expect(h.updates[5]?.spec.terrainVersion).toBeUndefined();
+
+    expect(
+      navigateRingUrl(`/?flags=${CLASS_ATMOSPHERE_FLAG}&terrainVersion=9`, {
+        app: h.app,
+        win: h.win,
+        random: fixedRand,
+      }),
+    ).toBe('spa');
+    expect(h.updates[6]?.spec.terrainVersion).toBe(2);
+  });
+
+  it('restores terrainVersion accurately across Back/Forward popstate hops (#6612)', () => {
+    const h = createHarness('/r/amber-hollow?t=0.42');
+    const detach = installSpaPopstateSync(h.app, h.win);
+
+    expect(navigateRingUrl('/r/velvet-ridge?terrainVersion=2', { app: h.app, win: h.win })).toBe(
+      'spa',
+    );
+    expect(h.updates[0]?.spec).toEqual(buildRing('velvet-ridge', {}, { terrainVersion: 2 }).spec);
+    expect(h.updates[0]?.spec.terrainVersion).toBe(2);
+
+    // Browser Back to v1 `/r/amber-hollow?t=0.42`.
+    h.win.dispatchPopstate('/r/amber-hollow?t=0.42');
+    expect(h.updates[1]?.spec).toEqual(buildRing('amber-hollow', {}).spec);
+    expect(h.updates[1]?.spec.terrainVersion).toBeUndefined();
+
+    // Browser Forward back to v2 `/r/velvet-ridge?terrainVersion=2`.
+    h.win.dispatchPopstate('/r/velvet-ridge?terrainVersion=2');
+    expect(h.updates[2]?.spec).toEqual(buildRing('velvet-ridge', {}, { terrainVersion: 2 }).spec);
+    expect(h.updates[2]?.spec.terrainVersion).toBe(2);
+
+    detach();
   });
 });

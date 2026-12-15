@@ -22,6 +22,11 @@ const GPU_TEX_STORAGE =
   typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
 
 import { luminanceRec709 } from './exposure.ts';
+import {
+  type BloomPipelines,
+  buildBloomPipelinesAsync,
+  buildBloomPipelinesSync,
+} from './pipeline-init.ts';
 
 export const BLOOM_LEVELS = 6;
 export const QUARTER_BLOOM_MIN_DIM = 512;
@@ -292,25 +297,26 @@ interface MipSlot {
 export class BloomPyramid {
   readonly #device: GPUDevice;
   readonly #levels: number;
-  readonly #storageFormat: HdrRgbStorageFormat;
-  readonly #downLayout: GPUBindGroupLayout;
-  readonly #upLayout: GPUBindGroupLayout;
-  readonly #downPipeLayout: GPUPipelineLayout;
-  readonly #module: GPUShaderModule;
+  #storageFormat: HdrRgbStorageFormat;
+  #downLayout!: GPUBindGroupLayout;
+  #upLayout!: GPUBindGroupLayout;
+  #downPipeLayout!: GPUPipelineLayout;
+  #module!: GPUShaderModule;
   readonly #sampler: GPUSampler;
-  readonly #downFirstPipeline: GPUComputePipeline;
+  #downFirstPipeline!: GPUComputePipeline;
   readonly #downFirstSpec: Array<GPUComputePipeline | null> = [null, null, null, null];
   readonly #downFirstSpecPending: boolean[] = [false, false, false, false];
-  readonly #downFusedPipeline: GPUComputePipeline;
+  #downFusedPipeline!: GPUComputePipeline;
   readonly #downFusedSpec: Array<GPUComputePipeline | null> = [null, null];
   readonly #downFusedSpecPending: boolean[] = [false, false];
   readonly #pendingSpecialized = new Set<Promise<void>>();
   #usingF16 = false;
   #usingSubgroupFused = false;
-  readonly #downPipeline: GPUComputePipeline;
-  readonly #upPipeline: GPUComputePipeline;
+  #downPipeline!: GPUComputePipeline;
+  #upPipeline!: GPUComputePipeline;
   readonly #gateLayout: GPUBindGroupLayout;
-  readonly #gatePipeline: GPUComputePipeline;
+  #gatePipeline!: GPUComputePipeline;
+  #pipelinesReady = false;
   readonly #gateBaseBuf: GPUBuffer;
   readonly #indirectBuf: GPUBuffer;
   readonly #gateBaseScratch = new Uint32Array(BLOOM_LEVELS * 4);
@@ -346,7 +352,7 @@ export class BloomPyramid {
   #lastRadius = -1;
   #destroyed = false;
 
-  constructor(device: GPUDevice, levels: number = BLOOM_LEVELS) {
+  constructor(device: GPUDevice, levels: number = BLOOM_LEVELS, deferPipelines = false) {
     this.#device = device;
     this.#levels = Number.isFinite(levels)
       ? Math.min(Math.max(1, Math.floor(levels)), BLOOM_LEVELS)
@@ -361,126 +367,9 @@ export class BloomPyramid {
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
-      const hasF16 =
+      this.#usingF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const wantsSubgroups = deviceSupportsSubgroup32(device);
-      const preferredFormat = selectHdrRgbStorageFormat(device);
-
-      const buildForFormat = (storageFormat: HdrRgbStorageFormat) => {
-        const sharedEntries: GPUBindGroupLayoutEntry[] = [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
-          {
-            binding: 2,
-            visibility: GPU_STAGE_COMPUTE,
-            storageTexture: { access: 'write-only', format: storageFormat },
-          },
-          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-        ];
-        const downLayout = device.createBindGroupLayout({
-          label: 'post.bloom.down',
-          entries: sharedEntries,
-        });
-        const upLayout = device.createBindGroupLayout({
-          label: 'post.bloom.up',
-          entries: [
-            ...sharedEntries,
-            { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-          ],
-        });
-        const downPipeLayout = device.createPipelineLayout({
-          label: 'post.bloom.down',
-          bindGroupLayouts: [downLayout],
-        });
-        const upPipeLayout = device.createPipelineLayout({
-          label: 'post.bloom.up',
-          bindGroupLayouts: [upLayout],
-        });
-        const buildBloomPipelines = (useSubgroups: boolean) => {
-          const code =
-            storageFormat === BLOOM_FALLBACK_FORMAT
-              ? useSubgroups
-                ? hasF16
-                  ? BLOOM_F16_SUBGROUP_WGSL
-                  : BLOOM_SUBGROUP_WGSL
-                : hasF16
-                  ? BLOOM_F16_WGSL
-                  : BLOOM_WGSL
-              : buildBloomWgsl(hasF16, useSubgroups, storageFormat);
-          const mod = device.createShaderModule({
-            label: useSubgroups ? 'post.bloom.subgroups' : 'post.bloom',
-            code,
-          });
-          return {
-            module: mod,
-            downFirst: device.createComputePipeline({
-              label: 'post.bloom.downFirst',
-              layout: downPipeLayout,
-              compute: { module: mod, entryPoint: 'csDownFirst' },
-            }),
-            downFused: device.createComputePipeline({
-              label: useSubgroups ? 'post.bloom.downFused.subgroups' : 'post.bloom.downFused',
-              layout: downPipeLayout,
-              compute: { module: mod, entryPoint: 'csDownFused' },
-            }),
-            down: device.createComputePipeline({
-              label: 'post.bloom.down',
-              layout: downPipeLayout,
-              compute: { module: mod, entryPoint: 'csDown' },
-            }),
-            up: device.createComputePipeline({
-              label: 'post.bloom.up',
-              layout: upPipeLayout,
-              compute: { module: mod, entryPoint: 'csUp' },
-            }),
-          };
-        };
-        let usingSubgroups = false;
-        let pipes: ReturnType<typeof buildBloomPipelines>;
-        if (wantsSubgroups) {
-          try {
-            pipes = buildBloomPipelines(true);
-            usingSubgroups = true;
-          } catch {
-            pipes = buildBloomPipelines(false);
-            usingSubgroups = false;
-          }
-        } else {
-          pipes = buildBloomPipelines(false);
-          usingSubgroups = false;
-        }
-        return {
-          storageFormat,
-          downLayout,
-          upLayout,
-          downPipeLayout,
-          usingSubgroups,
-          ...pipes,
-        };
-      };
-
-      let builtBloom: ReturnType<typeof buildForFormat>;
-      if (preferredFormat !== BLOOM_FALLBACK_FORMAT) {
-        try {
-          builtBloom = buildForFormat(preferredFormat);
-        } catch {
-          builtBloom = buildForFormat(BLOOM_FALLBACK_FORMAT);
-        }
-      } else {
-        builtBloom = buildForFormat(BLOOM_FALLBACK_FORMAT);
-      }
-
-      this.#storageFormat = builtBloom.storageFormat;
-      this.#downLayout = builtBloom.downLayout;
-      this.#upLayout = builtBloom.upLayout;
-      this.#downPipeLayout = builtBloom.downPipeLayout;
-      this.#usingSubgroupFused = builtBloom.usingSubgroups;
-      this.#usingF16 = hasF16;
-      this.#module = builtBloom.module;
-      this.#downFirstPipeline = builtBloom.downFirst;
-      this.#downFusedPipeline = builtBloom.downFused;
-      this.#downPipeline = builtBloom.down;
-      this.#upPipeline = builtBloom.up;
+      this.#storageFormat = selectHdrRgbStorageFormat(device);
       gateBaseBuf = device.createBuffer({
         label: 'post.bloom.gate.base',
         size: GATE_BASE_BYTES,
@@ -501,20 +390,56 @@ export class BloomPyramid {
           { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
-      const gateModule = device.createShaderModule({
-        label: 'post.bloom.gate',
-        code: BLOOM_GATE_WGSL,
-      });
-      this.#gatePipeline = device.createComputePipeline({
-        label: 'post.bloom.gate',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#gateLayout] }),
-        compute: { module: gateModule, entryPoint: 'csGateBloom' },
-      });
+      if (!deferPipelines) this.#applyPipelines(buildBloomPipelinesSync(this.#pipelineInputs()));
     } catch (err) {
       safeDestroy(gateBaseBuf);
       safeDestroy(indirectBuf);
       throw err;
     }
+  }
+
+  #pipelineInputs() {
+    const hasF16 = this.#usingF16;
+    return {
+      device: this.#device,
+      gateLayout: this.#gateLayout,
+      gateWgsl: BLOOM_GATE_WGSL,
+      preferredFormat: this.#storageFormat,
+      fallbackFormat: BLOOM_FALLBACK_FORMAT,
+      wantsSubgroups: deviceSupportsSubgroup32(this.#device),
+      selectCode: (storageFormat: HdrRgbStorageFormat, useSubgroups: boolean) =>
+        storageFormat === BLOOM_FALLBACK_FORMAT
+          ? useSubgroups
+            ? hasF16
+              ? BLOOM_F16_SUBGROUP_WGSL
+              : BLOOM_SUBGROUP_WGSL
+            : hasF16
+              ? BLOOM_F16_WGSL
+              : BLOOM_WGSL
+          : buildBloomWgsl(hasF16, useSubgroups, storageFormat),
+    };
+  }
+
+  #applyPipelines(built: BloomPipelines): void {
+    this.#storageFormat = built.storageFormat;
+    this.#downLayout = built.downLayout;
+    this.#upLayout = built.upLayout;
+    this.#downPipeLayout = built.downPipeLayout;
+    this.#usingSubgroupFused = built.usingSubgroups;
+    this.#module = built.module;
+    this.#downFirstPipeline = built.downFirst;
+    this.#downFusedPipeline = built.downFused;
+    this.#downPipeline = built.down;
+    this.#upPipeline = built.up;
+    this.#gatePipeline = built.gatePipeline;
+    this.#pipelinesReady = true;
+  }
+
+  /** Compiles bloom pyramid + gate compute pipelines asynchronously (when `deferPipelines: true`). */
+  async initPipelines(): Promise<void> {
+    if (this.#destroyed || this.#pipelinesReady) return;
+    const built = await buildBloomPipelinesAsync(this.#pipelineInputs());
+    if (!this.#destroyed) this.#applyPipelines(built);
   }
 
   #resolvedOutputView(): GPUTextureView | null {
@@ -548,7 +473,7 @@ export class BloomPyramid {
 
   /** Reallocates the pyramid only when the source HDR resolution or mip cap changes. */
   ensure(width: number, height: number, maxQuarterLevels?: number): boolean {
-    if (this.#destroyed) return false;
+    if (this.#destroyed || !this.#pipelinesReady) return false;
     const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
     const h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
     const reqMax =
@@ -825,7 +750,7 @@ export class BloomPyramid {
     maxQuarterLevels?: number,
   ): GPUTextureView {
     this.#seedDownActive = false;
-    if (this.#destroyed) {
+    if (this.#destroyed || !this.#pipelinesReady) {
       this.#level0DownBindGroup = null;
       this.#activeGateBindGroup = null;
       return sourceView;
@@ -1106,7 +1031,7 @@ export class BloomPyramid {
    * satisfies both `indirectBuf` and `histogram` before `encodeDispatchesIntoPass`.
    */
   encodeGateIntoPass(pass: GPUComputePassEncoder): void {
-    if (this.#destroyed) return;
+    if (this.#destroyed || !this.#pipelinesReady) return;
     if (this.#seedDownActive) {
       if (!this.#seedDownBindGroup || !this.#activeGateBindGroup) return;
       pass.setPipeline(this.#gatePipeline);
@@ -1123,7 +1048,7 @@ export class BloomPyramid {
 
   /** Dispatches the bloom downsample/upsample pyramid after `encodeGateIntoPass` (if gated). */
   encodeDispatchesIntoPass(pass: GPUComputePassEncoder): void {
-    if (this.#destroyed) return;
+    if (this.#destroyed || !this.#pipelinesReady) return;
     if (this.#seedDownActive) {
       const bg = this.#seedDownBindGroup;
       if (!bg) return;

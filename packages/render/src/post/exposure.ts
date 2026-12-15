@@ -6,8 +6,13 @@ import { FRAME_UNIFORMS_WGSL, type Quality, type RingSpec } from '@arcward/core'
 import { deviceSupportsSubgroup32 } from '../device/subgroups.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import exposureHistogramBodyWgsl from './exposure.wgsl?raw';
+import {
+  buildExposurePipelinesAsync,
+  buildExposurePipelinesSync,
+  createExposureLayouts,
+  type ExposurePipelines,
+} from './pipeline-init.ts';
 
-const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
 const GPU_BUF_COPY_SRC = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
 const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
 const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
@@ -637,8 +642,11 @@ export class ExposureStage {
   readonly #paramsBuffer: GPUBuffer;
   readonly #paramsData = new Float32Array(EXPOSURE_PARAMS_FLOATS);
   readonly #histLayout: GPUBindGroupLayout;
-  readonly #histPipeline: GPUComputePipeline;
-  readonly #reducePipeline: GPUComputePipeline;
+  readonly #histPipeLayout: GPUPipelineLayout;
+  readonly #reducePipeLayout: GPUPipelineLayout;
+  #histPipeline!: GPUComputePipeline;
+  #reducePipeline!: GPUComputePipeline;
+  #pipelinesReady = false;
   readonly #reduceBindGroup: GPUBindGroup;
   #usingSubgroupReduce = false;
   readonly #histPassDesc: GPUComputePassDescriptor = { label: 'post.exposure' };
@@ -649,7 +657,7 @@ export class ExposureStage {
   #needsReset = true;
   #destroyed = false;
 
-  constructor(device: GPUDevice) {
+  constructor(device: GPUDevice, deferPipelines = false) {
     this.#device = device;
     let paramsBuffer: GPUBuffer | null = null;
     let histogramBuffer: GPUBuffer | null = null;
@@ -692,57 +700,23 @@ export class ExposureStage {
         ]),
       );
 
-      this.#histLayout = device.createBindGroupLayout({
-        label: 'post.exposure.histogram',
-        entries: [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-        ],
-      });
-      const reduceLayout = device.createBindGroupLayout({
-        label: 'post.exposure.reduce',
-        entries: [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-        ],
-      });
-
-      const histModule = device.createShaderModule({
-        label: 'post.exposure.histogram',
-        code: EXPOSURE_HISTOGRAM_WGSL,
-      });
-      this.#histPipeline = device.createComputePipeline({
-        label: 'post.exposure.histogram',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#histLayout] }),
-        compute: { module: histModule, entryPoint: 'csHistogram' },
-      });
-      const reducePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [reduceLayout] });
-      const buildReducePipeline = (useSubgroups: boolean): GPUComputePipeline => {
-        const mod = device.createShaderModule({
-          label: useSubgroups ? 'post.exposure.reduce.subgroups' : 'post.exposure.reduce',
-          code: useSubgroups ? EXPOSURE_REDUCE_SUBGROUP_WGSL : EXPOSURE_REDUCE_WGSL,
-        });
-        return device.createComputePipeline({
-          label: useSubgroups ? 'post.exposure.reduce.subgroups' : 'post.exposure.reduce',
-          layout: reducePipeLayout,
-          compute: { module: mod, entryPoint: 'csReduce' },
-        });
-      };
-      if (deviceSupportsSubgroup32(device)) {
-        try {
-          this.#reducePipeline = buildReducePipeline(true);
-          this.#usingSubgroupReduce = true;
-        } catch {
-          this.#reducePipeline = buildReducePipeline(false);
-          this.#usingSubgroupReduce = false;
-        }
-      } else {
-        this.#reducePipeline = buildReducePipeline(false);
-        this.#usingSubgroupReduce = false;
+      const { histLayout, reduceLayout, histPipeLayout, reducePipeLayout } =
+        createExposureLayouts(device);
+      this.#histLayout = histLayout;
+      this.#histPipeLayout = histPipeLayout;
+      this.#reducePipeLayout = reducePipeLayout;
+      if (!deferPipelines) {
+        this.#applyPipelines(
+          buildExposurePipelinesSync(
+            device,
+            this.#histPipeLayout,
+            this.#reducePipeLayout,
+            EXPOSURE_HISTOGRAM_WGSL,
+            EXPOSURE_REDUCE_WGSL,
+            EXPOSURE_REDUCE_SUBGROUP_WGSL,
+            deviceSupportsSubgroup32(device),
+          ),
+        );
       }
       this.#reduceBindGroup = device.createBindGroup({
         label: 'post.exposure.reduce',
@@ -761,6 +735,28 @@ export class ExposureStage {
       safeDestroy(stateBuffer);
       throw err;
     }
+  }
+
+  #applyPipelines(pipes: ExposurePipelines): void {
+    this.#histPipeline = pipes.histPipeline;
+    this.#reducePipeline = pipes.reducePipeline;
+    this.#usingSubgroupReduce = pipes.usingSubgroupReduce;
+    this.#pipelinesReady = true;
+  }
+
+  /** Compiles histogram + reduction compute pipelines asynchronously (when `deferPipelines: true`). */
+  async initPipelines(): Promise<void> {
+    if (this.#destroyed || this.#pipelinesReady) return;
+    const pipes = await buildExposurePipelinesAsync(
+      this.#device,
+      this.#histPipeLayout,
+      this.#reducePipeLayout,
+      EXPOSURE_HISTOGRAM_WGSL,
+      EXPOSURE_REDUCE_WGSL,
+      EXPOSURE_REDUCE_SUBGROUP_WGSL,
+      deviceSupportsSubgroup32(this.#device),
+    );
+    if (!this.#destroyed) this.#applyPipelines(pipes);
   }
 
   /** True when `csReduce` uses the parallel SIMD32+ subgroup histogram reduction pipeline (#4798). */
@@ -883,7 +879,7 @@ export class ExposureStage {
 
   /** Dispatches only histogram accumulation (`csHistogram`) inside an open `GPUComputePassEncoder`. */
   encodeHistogramIntoPass(pass: GPUComputePassEncoder): void {
-    if (this.#destroyed || !this.#histBindGroup) return;
+    if (this.#destroyed || !this.#pipelinesReady || !this.#histBindGroup) return;
     pass.setPipeline(this.#histPipeline);
     pass.setBindGroup(0, this.#histBindGroup);
     pass.dispatchWorkgroups(this.#wgX, this.#wgY, 1);
@@ -891,7 +887,7 @@ export class ExposureStage {
 
   /** Dispatches only 64-bin percentile reduction & adaptation (`csReduce`) inside an open compute pass. */
   encodeReduceIntoPass(pass: GPUComputePassEncoder): void {
-    if (this.#destroyed || !this.#histBindGroup) return;
+    if (this.#destroyed || !this.#pipelinesReady || !this.#histBindGroup) return;
     pass.setPipeline(this.#reducePipeline);
     pass.setBindGroup(0, this.#reduceBindGroup);
     pass.dispatchWorkgroups(1, 1, 1);

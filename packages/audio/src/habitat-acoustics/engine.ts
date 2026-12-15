@@ -1,7 +1,7 @@
 // Zero-allocation Habitat & Biome Micro-Soundscape DSP (`HabitatAcousticsEngine`),
 // consolidated onto shared Fixed-Width v128 SIMD kernels (`noise-svf-simd` + `fdn-simd`).
 import { airDensityScale } from '../ambience/params.ts';
-import { clamp01, flushDenormal, nextXorshift32, softLimitKnee } from '../dsp-wasm/dsp-shared.ts';
+import { clamp01, nextXorshift32 } from '../dsp-wasm/dsp-shared.ts';
 import {
   emptyHabitatAcousticsParams,
   type HabitatAcousticProfile,
@@ -436,8 +436,8 @@ export class HabitatAcousticsEngine {
       }
 
       if (useFdn) {
-        fdn.i32[FDN_I32_MODE] = 1;
-        fdn.i32[FDN_I32_MONO] = 0;
+        fdn.i32[FDN_I32_MODE] = 2;
+        fdn.i32[FDN_I32_MONO] = this.#params.mono ? 1 : 0;
         fdn.i32[FDN_I32_HAS_RIGHT] = 1;
         fdn.f32[FDN_F32_WET] = wet;
         fdn.f32[FDN_F32_WET_TGT] = wet;
@@ -449,10 +449,8 @@ export class HabitatAcousticsEngine {
           fdn.inL128.set(nsvf.outL128);
           fdn.inR128.set(nsvf.outR128);
         } else {
-          for (let k = 0; k < chunk; k++) {
-            fdn.inL[k] = nsvf.outL[k] ?? 0;
-            fdn.inR[k] = nsvf.outR[k] ?? 0;
-          }
+          fdn.inL.set(nsvf.outL.subarray(0, chunk));
+          fdn.inR.set(nsvf.outR.subarray(0, chunk));
         }
         if (forceTs || !fdn.usingWasm) {
           runFdnSimdTs(fdn.i32, fdn.f32, fdn.inL, fdn.inR, fdn.outL, fdn.outR, chunk);
@@ -460,23 +458,20 @@ export class HabitatAcousticsEngine {
           fdn.processBlock(chunk, false);
         }
 
-        const mono = this.#params.mono;
-        let peak = this.#peakAbs;
-        for (let k = 0; k < chunk; k++) {
-          let l = softLimitKnee((nsvf.outL[k] ?? 0) + (fdn.outL[k] ?? 0), SOFT_KNEE, PEAK_CEILING);
-          let r = softLimitKnee((nsvf.outR[k] ?? 0) + (fdn.outR[k] ?? 0), SOFT_KNEE, PEAK_CEILING);
-          if (mono) {
-            const m = 0.5 * (l + r);
-            l = m;
-            r = m;
-          }
-          l = flushDenormal(l);
-          r = flushDenormal(r);
-          outL[off + k] = l;
-          outR[off + k] = r;
-          peak = Math.max(peak, Math.abs(l), Math.abs(r));
+        const peak = fdn.f32[FDN_F32_PEAK] ?? 0;
+        if (peak > this.#peakAbs) this.#peakAbs = peak;
+        if (
+          off === 0 &&
+          chunk === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+          outL.length === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+          outR.length === HABITAT_ACOUSTICS_WORKLET_FRAMES
+        ) {
+          outL.set(fdn.outL128);
+          outR.set(fdn.outR128);
+        } else {
+          outL.set(fdn.outL.subarray(0, chunk), off);
+          outR.set(fdn.outR.subarray(0, chunk), off);
         }
-        this.#peakAbs = peak;
       } else {
         const peak = nsvf.f32[NSVF_F32_PEAK] ?? 0;
         if (peak > this.#peakAbs) this.#peakAbs = peak;

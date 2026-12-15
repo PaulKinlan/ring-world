@@ -31,9 +31,9 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
-  isAudioContextSettled,
-  runAudioPostUnlock,
-  unlockAudioContextOnGesture,
+  type AudioGestureUnlock,
+  createAudioGestureUnlock,
+  releaseUnlockedAudioContext,
 } from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
@@ -392,7 +392,7 @@ export function attachWeatherHud(
     return false;
   }
 
-  function stopAudio(): void {
+  function stopAudio(releaseContext = true): void {
     if (audioHandle) {
       try {
         audioHandle.stop();
@@ -401,10 +401,10 @@ export function attachWeatherHud(
       }
       audioHandle = null;
     }
-    if (ownedAudioCtx) {
+    if (releaseContext && ownedAudioCtx) {
       const toClose = ownedAudioCtx;
       ownedAudioCtx = null;
-      void toClose.close().catch(() => {});
+      releaseUnlockedAudioContext(toClose, sharedGesture);
     }
     audioStarted = false;
   }
@@ -432,7 +432,7 @@ export function attachWeatherHud(
     }
   }
 
-  function ensureAudio(ev?: Event): void {
+  function ensureAudio(): void {
     if (stopped || !enableAudio || audioStarted || !activeSpec || directorSub.get()) return;
     audioStarted = true;
     const a11y = a11ySub.get();
@@ -455,35 +455,19 @@ export function attachWeatherHud(
       audioHandle = opts.createAudio(activeSpec, startOpts);
       return;
     }
-    const AudioCtxCtor =
-      typeof AudioContext !== 'undefined'
-        ? AudioContext
-        : (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtxCtor) return;
+    const ac = ownedAudioCtx;
+    if (!ac || ac.state === 'closed') {
+      audioStarted = false;
+      return;
+    }
     try {
-      const ac = new AudioCtxCtor();
-      ownedAudioCtx = ac;
-      if (ac.state === 'suspended') {
-        void ac.resume().catch(() => {});
-      }
-      runAudioPostUnlock(
-        ev,
-        () => {
-          if (stopped || ownedAudioCtx !== ac || audioHandle) return;
-          try {
-            const handle = startWeatherAudio(ac, startOpts);
-            audioHandle = handle;
-            void handle.ready.catch(() => {
-              if (audioHandle === handle) stopAudio();
-            });
-          } catch {
-            if (ownedAudioCtx === ac) stopAudio();
-          }
-        },
-        { isDisposed: () => stopped || ownedAudioCtx !== ac },
-      );
+      const handle = startWeatherAudio(ac, startOpts);
+      audioHandle = handle;
+      void handle.ready.catch(() => {
+        if (audioHandle === handle) stopAudio(false);
+      });
     } catch {
-      stopAudio();
+      stopAudio(false);
     }
   }
 
@@ -502,7 +486,7 @@ export function attachWeatherHud(
     lastCaption = null;
     if (captionEl) captionEl.textContent = '';
     if (audioStarted) {
-      stopAudio();
+      stopAudio(false);
       ensureAudio();
     }
   }
@@ -850,22 +834,19 @@ export function attachWeatherHud(
   initRingFor(app.spec);
 
   // If caller injected a custom audio hook (tests/integrations), start immediately; in browsers
-  // wait for first user gesture to satisfy autoplay policy.
+  // wait for first user gesture via the shared audio hub to avoid duplicate AudioContexts.
+  let sharedGesture: AudioGestureUnlock | null = null;
   if (enableAudio && opts.createAudio) {
     ensureAudio();
+  } else if (enableAudio) {
+    const shared = createAudioGestureUnlock('feature.weather', true, { target: win });
+    sharedGesture = shared;
+    shared.onUnlock(() => {
+      if (stopped || directorSub.get()) return;
+      if (!ownedAudioCtx) ownedAudioCtx = shared.takeContext();
+      ensureAudio();
+    });
   }
-
-  const onUserGesture = (ev?: Event): void => {
-    ensureAudio(ev);
-    if (ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)) {
-      void ownedAudioCtx.resume().catch(() => {});
-    }
-  };
-  const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
-    target: win,
-    getContext: () => ownedAudioCtx,
-    isSettled: () => audioStarted && isAudioContextSettled(ownedAudioCtx),
-  });
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (!doc || shouldIgnoreWeatherHotkey(e, doc)) return;
@@ -926,11 +907,11 @@ export function attachWeatherHud(
       a11ySub.stop();
       muteSub.stop();
       directorSub.stop();
-      gestureUnlock.dispose();
       win?.removeEventListener('keydown', onKeyDown);
       win?.removeEventListener('keydown', onCaptureEscape, true);
       unsubRing?.();
-      stopAudio();
+      stopAudio(true);
+      sharedGesture?.dispose();
       try {
         renderSender?.clear(ctx?.ringKey);
       } catch {

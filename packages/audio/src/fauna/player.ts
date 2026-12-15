@@ -1,10 +1,12 @@
 // Lazy gesture-gated Web Audio controller for procedural wildlife soundscapes (`#1309`).
 // Allocates zero Web Audio nodes when idle (`!isFaunaAudioActive`) or before user unlock,
 // computes directional accessibility caption cues cleanly, and never closes caller contexts.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import { createFaunaCueTracker, evaluateFaunaCues, type FaunaCueEvent } from './cues.ts';
 import {
   FAUNA_PROCESSOR,
@@ -47,6 +49,8 @@ export interface CreateFaunaAudioControllerOptions {
   readonly seed?: bigint | number;
   /** Lazy AudioContext factory invoked strictly on `unlock()` when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
+  /** Whether `dispose()` should close a context created by `createContext` (default `true`). */
+  readonly ownsContext?: boolean;
   /** Optional accessibility callback invoked when directional fauna cues trigger. */
   readonly onCue?: (cue: FaunaCueEvent) => void;
   /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
@@ -174,6 +178,7 @@ export function createFaunaAudioController(
   const safeOpts: CreateFaunaAudioControllerOptions =
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const optCreateContext = ownOpt(safeOpts, 'createContext');
+  const optOwnsContext = ownOpt(safeOpts, 'ownsContext');
   const optSeed = ownOpt(safeOpts, 'seed');
   const optVolume = ownOpt(safeOpts, 'volume');
   const optOnCue = ownOpt(safeOpts, 'onCue');
@@ -340,7 +345,7 @@ export function createFaunaAudioController(
     underrunTracker.reset(c);
 
     const startup = (async () => {
-      await c.audioWorklet.addModule(workletUrl);
+      await addTrustedAudioWorkletModule(c, workletUrl);
       if (disposed || workletFailed || gen !== startGen || isContextClosed(c)) {
         if (!disposed && !workletFailed && gen === startGen) {
           workletFailed = true;
@@ -449,7 +454,7 @@ export function createFaunaAudioController(
       const created = createCtxFn();
       if (created) {
         audioCtx = created;
-        ownsContext = true;
+        ownsContext = optOwnsContext !== false;
       }
     } catch {
       // Isolate throwing AudioContext factories.

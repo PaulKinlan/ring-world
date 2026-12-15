@@ -177,6 +177,23 @@ it('defers pins until first view, admits once, and silences mounted passes on gl
   }
 });
 
+it('defers micro-life from worker boot flags while keeping standalone flags intact (#6553)', () => {
+  const target = new EventTarget();
+  vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
+  vi.stubGlobal('removeEventListener', target.removeEventListener.bind(target));
+  const workerGate = new LazyEcology(new Set(['micro-life', 'render-clouds']), true);
+  const workbenchGate = new LazyEcology(new Set(['micro-life', 'render-clouds']), false);
+  try {
+    expect(workerGate.flags.has('micro-life')).toBe(false);
+    expect(workerGate.flags.has('render-clouds')).toBe(true);
+    expect(workbenchGate.flags.has('micro-life')).toBe(true);
+  } finally {
+    workerGate.destroy();
+    workbenchGate.destroy();
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
   it('maintains strict 1:1 parity between PASS_METADATA, discoverLazyPasses(), and every on-disk src/*/pass.ts', () => {
     const srcRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -240,7 +257,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
       expect(lazyIds, sc.label).toEqual(expectedIds);
     }
 
-    // Bare `/` selects only the ~25 active passes (leaving >130 dormant passes unloaded) and
+    // Bare `/` selects only the ~25 active passes (leaving >121 dormant passes unloaded) and
     // keeps superseded legacy M1 `sky` & `atmosphere` unloaded when `atmo-hifi` is active.
     const bareIds = enabledLazyPasses(lazy, BARE_ROOT_RENDER_FLAGS, openRing).map((e) => e.id);
     expect(bareIds).toContain('terrain');
@@ -251,7 +268,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     expect(bareIds).not.toContain('debug');
     expect(bareIds).not.toContain('shader-debug');
     expect(bareIds).not.toContain('sidekick');
-    expect(lazy.length - bareIds.length).toBeGreaterThan(130);
+    expect(lazy.length - bareIds.length).toBeGreaterThan(121);
   });
 
   it('loads ONLY enabled pass chunks and handles unlisted fallback entries cleanly', async () => {
