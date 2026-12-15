@@ -38,6 +38,13 @@ const flag: FeatureFlag = {
     if (typeof window === 'undefined' || typeof getAudioContextCtor() !== 'function') {
       return undefined;
     }
+    if (
+      Array.isArray(app?.flags) &&
+      app.flags.includes('audio-soundscape') &&
+      app.flags.includes('audio-director')
+    ) {
+      return undefined;
+    }
 
     let stopped = false;
     let teardown: (() => void) | undefined;

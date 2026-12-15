@@ -12,6 +12,8 @@ export interface MeasuredSubsystemMetrics {
   readonly wasmUs: number | null;
 }
 
+const SCALAR_BENCH_RE = /\bscalar\b/i;
+
 /**
  * Extracts validated per-subsystem steady-state timings from a normalized `LogicLedgerReport`
  * payload (`v: 1`), rejecting forbidden prototype keys or non-finite values.
@@ -24,6 +26,26 @@ function extractMeasuredSubsystemsFromLogicLedger(
   for (const [pkgId, entry] of Object.entries(report.subsystems) as Array<
     [string, LogicSubsystemSummary]
   >) {
+    // If an older ledger captured an unbatched `scalar` loop as a pure-TS package summary,
+    // prefer the representative non-scalar batched/tile task from `report.tasks` (#6304).
+    if (entry.wasmUs === null && SCALAR_BENCH_RE.test(entry.benchmarkLabel)) {
+      const replacement = report.tasks
+        .filter(
+          (t) =>
+            t.packageId === pkgId &&
+            (t.variant === 'pure-ts' || t.variant === 'ts') &&
+            !SCALAR_BENCH_RE.test(t.benchmark),
+        )
+        .sort((a, b) => b.p50Us - a.p50Us)[0];
+      if (replacement) {
+        out.set(pkgId, {
+          benchmarkLabel: replacement.benchmark,
+          pureTsUs: replacement.p50Us,
+          wasmUs: null,
+        });
+        continue;
+      }
+    }
     out.set(pkgId, {
       benchmarkLabel: entry.benchmarkLabel,
       pureTsUs: entry.pureTsUs,

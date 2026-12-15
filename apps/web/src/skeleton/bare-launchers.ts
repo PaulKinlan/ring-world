@@ -21,8 +21,8 @@ import {
   type BareLauncherId,
   type BareRenderPortToken,
   type BareSimPortToken,
-  shouldIgnoreDiggingHotkey,
 } from './bare-launcher-flags.ts';
+import { shouldIgnoreDiggingHotkey } from './digging-hotkey.ts';
 import { reportLazyImportError } from './stale-chunk.ts';
 
 const NO_ACTIVE_DOC = {} as Document;

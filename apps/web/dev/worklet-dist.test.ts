@@ -260,7 +260,9 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         );
 
         expect(bootClosure.size).toBeLessThanOrEqual(80);
-        expect(jsAssets.length).toBeLessThanOrEqual(800);
+        // Dormant CraftPass lazy chunk split (#6321) + Wave 62 bare `/` cold-boot lazy splits
+        // (`hub-lazy` in #6406 + `world-boot-barrel` in #6443 + headroom for follow-up lazy chunks).
+        expect(jsAssets.length).toBeLessThanOrEqual(830);
 
         // Tree-shaking `@arcward/audio` keeps all 34 AudioWorklets imported by `apps/web` self-contained
         // while omitting the 3 unreferenced package worklets (`salar-saltflats`, `unified-worklet`, `wind`).

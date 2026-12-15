@@ -1,5 +1,11 @@
-import type { MainToSim, SimToMain } from '@arcward/core';
+import { absS, fromAbsS, type MainToSim, type SimToMain } from '@arcward/core';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
 import { obs } from '@arcward/obs';
+import { buildOneillCylinderRingSpec } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
@@ -984,5 +990,117 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onBefore);
     doc.removeEventListener(PHOTO_SAVED_EVENT, onSaved);
     ctrl.stop();
+  });
+
+  it('tracks and scrubs physical light-source clock on glasshouse deep and banded cylinders (#6271)', () => {
+    const baseSpec = ringSpecFromName('glasshouse', {}).spec;
+    for (const [sel, sFrac] of [
+      ['deep-cylinder', 0],
+      ['banded-cylinder', 1 / 12],
+    ] as const) {
+      const spec = buildOneillCylinderRingSpec(baseSpec, sel);
+      const pos = fromAbsS(spec.circumferenceM * sFrac, spec.circumferenceM, 0, 20);
+      const sAbs = absS(pos);
+      const flags = ['oneill-cylinder', CYLINDER_LIGHT_SOURCES_FLAG, PHOTO_MODE_FLAG];
+      const sourceNoonS = frameTimeForDayFraction(spec, sAbs, 0.5, true);
+      const schemeNoonS = frameTimeForDayFraction(spec, sAbs, 0.5, false);
+      expect(Math.abs(frameDayFractionAt(spec, sAbs, sourceNoonS, false) - 0.5)).toBeGreaterThan(
+        0.05,
+      );
+
+      const sentSim: MainToSim[] = [];
+      const viewListeners = new Set<(m: SimToMain) => void>();
+      const ringListeners = new Set<(next: AppRingUpdate) => void>();
+      let curTimeS = sourceNoonS;
+
+      const app = {
+        spec,
+        flags,
+        address: { ring: 'glasshouse', overrides: {}, flags: [PHOTO_MODE_FLAG], t: 0.5 },
+        sim: {
+          send: (m: MainToSim) => {
+            sentSim.push(m);
+            if (m.type === 'setTime') curTimeS = m.timeS;
+          },
+          on: (kind: string, cb: (m: SimToMain) => void) => {
+            if (kind === 'view') {
+              viewListeners.add(cb);
+              return () => viewListeners.delete(cb);
+            }
+            return () => {};
+          },
+        },
+        readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+        readCurrentView: () => ({
+          pos,
+          look: [0, 0] as const,
+          timeS: curTimeS,
+          mode: 'fly' as const,
+        }),
+        onRingChange: (cb: (next: AppRingUpdate) => void) => {
+          ringListeners.add(cb);
+          return () => ringListeners.delete(cb);
+        },
+      } as unknown as App;
+
+      const ctrl = attachPhotoMode(app, {
+        doc: new StubDoc() as unknown as Document,
+        win: new EventTarget() as unknown as Window,
+        mountUi: false,
+      });
+
+      // Boot & toggle read source noon (0.5) instead of orbital scheme fraction.
+      expect(ctrl.state.dayFraction).toBeCloseTo(0.5, 10);
+      ctrl.setActive(true);
+      expect(ctrl.state.dayFraction).toBeCloseTo(0.5, 10);
+
+      // Scrubbing to dusk (0.75) then back to noon (0.5) targets physical source timeS (not schemeNoonS).
+      ctrl.setDayFraction(0.75);
+      const duskMsg = sentSim.at(-1);
+      expect(duskMsg?.type).toBe('setTime');
+      if (duskMsg?.type === 'setTime') {
+        expect(frameDayFractionAt(spec, sAbs, duskMsg.timeS, true)).toBeCloseTo(0.75, 10);
+      }
+
+      ctrl.setDayFraction(0.5);
+      const noonMsg = sentSim.at(-1);
+      expect(noonMsg).toEqual({ v: 1, type: 'setTime', timeS: sourceNoonS });
+      expect(Math.abs(sourceNoonS - schemeNoonS)).toBeGreaterThan(100);
+
+      // Postcard caption builder forwards resolved flags cleanly even when address.flags omits it.
+      const caption = buildPhotoPostcardCaption({
+        spec,
+        baseAddress: app.address,
+        flags,
+        pos,
+        look: [0, 0],
+        timeS: sourceNoonS,
+      });
+      expect(caption.clock).toBe('12:00');
+      expect(caption.fullUrl).toContain('t=0.5');
+
+      // Live view & ring-change listeners keep source dayFraction synced.
+      for (const fn of viewListeners) {
+        fn({ v: 1, type: 'view', pos, look: [0, 0], timeS: sourceNoonS, mode: 'fly' });
+      }
+      expect(ctrl.state.dayFraction).toBeCloseTo(0.5, 10);
+
+      for (const fn of ringListeners) {
+        fn({
+          spec,
+          address: app.address,
+          spawn: pos,
+          look: [0, 0],
+          timeS: sourceNoonS,
+          mode: 'fly',
+          fromClass: spec.ringClass,
+          toClass: spec.ringClass,
+          keepView: false,
+        });
+      }
+      expect(ctrl.state.dayFraction).toBeCloseTo(0.5, 10);
+
+      ctrl.stop();
+    }
   });
 });

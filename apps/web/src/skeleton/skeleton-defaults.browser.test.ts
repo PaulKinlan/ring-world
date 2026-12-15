@@ -8,13 +8,12 @@ import {
   RING,
   until,
 } from './skeleton-test-helpers.ts';
+import { statusText, viewSpeedMps } from './status-line.ts';
 import {
   M15_HIFI_VISUAL_FLAGS,
   SKELETON_DEFAULT_FLAGS,
   SKELETON_HINT,
   startSkeleton,
-  statusText,
-  viewSpeedMps,
 } from './wire.ts';
 
 const state = installSkeletonTestLifecycle();
@@ -184,7 +183,9 @@ describe('defaults', () => {
       task: f.task,
       turnsOn: f.turnsOn,
       ...(f.replacesSkeletonHud ? { replacesSkeletonHud: f.replacesSkeletonHud } : {}),
-      ...(f.name === 'atmo-hifi' && f.configure ? { configure: f.configure } : {}),
+      ...(f.name === 'atmo-hifi' && f.bootStripWorkerFlags
+        ? { bootStripWorkerFlags: f.bootStripWorkerFlags }
+        : {}),
     }));
     const bootOptOut = (search: string) => {
       state.sk?.stop();

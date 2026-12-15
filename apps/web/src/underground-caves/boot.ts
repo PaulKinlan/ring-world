@@ -9,7 +9,11 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { type AudioGestureUnlock, enqueueAudioPostUnlock } from '../audio/gesture-unlock.ts';
+import {
+  type AudioGestureUnlock,
+  enqueueAudioPostUnlock,
+  releaseUnlockedAudioContext,
+} from '../audio/gesture-unlock.ts';
 import { computeSlabThicknessM } from '../audio/slab.ts';
 import {
   type CaveEnclosureProbeResult,
@@ -80,13 +84,7 @@ export function attachUndergroundCaves(
     }
     const closing = ctx;
     ctx = null;
-    if (closing) {
-      try {
-        void closing.close().catch(() => {});
-      } catch {
-        // Ignore already-closed AudioContext errors.
-      }
-    }
+    releaseUnlockedAudioContext(closing, gesture);
   };
 
   const syncFromPose = () => {

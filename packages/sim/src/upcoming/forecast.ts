@@ -12,8 +12,13 @@ import {
 import type { World } from '../core/types.ts';
 import { getEcologyGrid, getEcologyGridTimeS } from '../ecology/state.ts';
 import { sharedRingContext } from '../water/state.ts';
-import type { UpcomingContext } from './types.ts';
-import { upcomingEvents } from './upcoming.ts';
+import { migrationProvider } from './migration-events.ts';
+import { runUpcomingProviders } from './query.ts';
+import type { UpcomingContext, UpcomingKind, UpcomingProvider } from './types.ts';
+
+const MIGRATION_PROVIDERS: Readonly<Partial<Record<UpcomingKind, UpcomingProvider>>> = {
+  migration: migrationProvider,
+};
 
 /** Passings per place when the request does not say. */
 export const FORECAST_DEFAULT_PER_PLACE = 2;
@@ -55,9 +60,15 @@ export function forecastMigrations(
     if (!place || typeof place.id !== 'string') continue;
     const passings: MigrationPassing[] = [];
     if (place.pos) {
-      const events = upcomingEvents(ctx, place.pos, req.fromS, req.toS, ['migration'], {
-        maxPerKind,
-      });
+      const events = runUpcomingProviders(
+        ctx,
+        place.pos,
+        req.fromS,
+        req.toS,
+        ['migration'],
+        MIGRATION_PROVIDERS,
+        { maxPerKind },
+      );
       for (const e of events) {
         passings.push({
           startS: e.startS,

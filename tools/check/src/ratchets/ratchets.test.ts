@@ -48,23 +48,33 @@ describe('anti-bloat ratchets (#5445)', () => {
           'apps/web/dist/assets/main-abc.js': compressibleChunk,
           'apps/web/dist/assets/boot-xyz.js': compressibleChunk,
           'apps/web/dist/assets/onboarding-boot-123.js': compressibleChunk,
+          'apps/web/dist/assets/default-passes-123.js': compressibleChunk,
         },
         (root) => {
           expect(
             checkBundleBudget(root, {
               requireDist: true,
-              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 5000 },
+              budgets: {
+                initialHtmlAndPreloadGz: 5000,
+                onboardingBootGz: 5000,
+                frame1DefaultPassesGz: 5000,
+              },
             }),
           ).toEqual([]);
 
           const overErrs = checkBundleBudget(root, {
             requireDist: true,
-            budgets: { initialHtmlAndPreloadGz: 10, onboardingBootGz: 10 },
+            budgets: {
+              initialHtmlAndPreloadGz: 10,
+              onboardingBootGz: 10,
+              frame1DefaultPassesGz: 10,
+            },
           });
-          expect(overErrs.length).toBe(2);
+          expect(overErrs.length).toBe(3);
           expect(overErrs[0]).toContain('bundle-budget:');
           expect(overErrs[0]).toContain('index.html');
           expect(overErrs[1]).toContain('onboarding-boot-123.js');
+          expect(overErrs[2]).toContain('default-passes-123.js');
         },
       );
     });
@@ -79,8 +89,11 @@ describe('anti-bloat ratchets (#5445)', () => {
     });
 
     it('exports positive explicit COLD_BOOT_BUDGET_BYTES ceilings', () => {
-      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(100_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(60_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(75_000);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(50_000);
+      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeGreaterThan(250_000);
+      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeLessThanOrEqual(310_000);
     });
 
     it('detects whether Phase 2a Turbo output ran @arcward/web:build cleanly (#5477)', () => {

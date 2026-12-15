@@ -74,6 +74,8 @@ struct SurfaceMaterialResult {
   // Perturbed local tangent-frame unit normal (+z up).
   localNormal: vec3<f32>,
   roughness: f32,
+  // Zero-mean micro-height cavity occlusion factor separated from base albedo.
+  cavityAo: f32,
   // Packed (octEncode(normal).xy, roughness, flagByte) ready for prepass `normalRoughness`.
   normalRoughness: vec4<f32>,
 };
@@ -1071,6 +1073,7 @@ fn evaluateTerrainSurfaceGrad(
     passOut.normal = worldN;
     passOut.localNormal = macroN;
     passOut.roughness = rClamp;
+    passOut.cavityAo = 1.0;
     passOut.normalRoughness = select(
       vec4<f32>(0.0),
       vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte),
@@ -1126,6 +1129,7 @@ fn evaluateTerrainSurfaceGrad(
   var albedo = sm_v3(safeBase);
   var roughness = sm_f(clamp(baseRoughness, 0.04, 1.0));
   var localN = sm_v3(macroN);
+  var cavityAo = sm_f(1.0);
   let macroH = sm_v3(macroN);
 
   if (!snowFull) {
@@ -1341,9 +1345,10 @@ fn evaluateTerrainSurfaceGrad(
         );
         let blendA = select(select(tintBlend, cliffTintBlend, iA == 2u), flatTintBlend, iA == 0u);
         let blendB = select(select(tintBlend, cliffTintBlend, iB == 2u), flatTintBlend, iB == 0u);
-        let colA = mix(safeBaseH, sm_v3(tintA.rgb), sm_f(blendA)) * cA;
-        let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(blendB)) * cB;
+        let colA = mix(safeBaseH, sm_v3(tintA.rgb), sm_f(blendA));
+        let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(blendB));
         albedo = colA * wAH + colB * wBH;
+        cavityAo = clamp(cA * wAH + cB * wBH, sm_f(0.42), sm_f(1.15));
         let roughBoostH = sm_f(2.2 * detailVis);
         let baseRA = select(select(tintA.a, 0.90, sandOverride && iA == 0u), 0.35, foundationOverride && (iA == 0u || iA == 2u));
         let baseRB = select(select(tintB.a, 0.90, sandOverride && iB == 0u), 0.35, foundationOverride && (iB == 0u || iB == 2u));
@@ -1471,12 +1476,13 @@ fn evaluateTerrainSurfaceGrad(
       let c3 = clamp(sm_f(1.0) + (s3.height - sm_f(st3.y)) * cavFlatH, sm_f(0.56), sm_f(1.30));
 
       let safeBaseH = sm_v3(safeBase);
-      let col0 = mix(safeBaseH, sm_v3(surfaceMat.layerTint0.rgb), sm_f(flatTintBlend)) * c0;
-      let col1 = mix(safeBaseH, sm_v3(surfaceMat.layerTint1.rgb), sm_f(tintBlend)) * c1;
-      let col2 = mix(safeBaseH, sm_v3(surfaceMat.layerTint2.rgb), sm_f(cliffTintBlend)) * c2;
-      let col3 = mix(safeBaseH, sm_v3(surfaceMat.layerTint3.rgb), sm_f(tintBlend)) * c3;
+      let col0 = mix(safeBaseH, sm_v3(surfaceMat.layerTint0.rgb), sm_f(flatTintBlend));
+      let col1 = mix(safeBaseH, sm_v3(surfaceMat.layerTint1.rgb), sm_f(tintBlend));
+      let col2 = mix(safeBaseH, sm_v3(surfaceMat.layerTint2.rgb), sm_f(cliffTintBlend));
+      let col3 = mix(safeBaseH, sm_v3(surfaceMat.layerTint3.rgb), sm_f(tintBlend));
 
       albedo = col0 * wH.x + col1 * wH.y + col2 * wH.z + col3 * wH.w;
+      cavityAo = clamp(c0 * wH.x + c1 * wH.y + c2 * wH.z + c3 * wH.w, sm_f(0.42), sm_f(1.15));
       // Calibrate each colour-free scanned roughness map around the province slot's target roughness.
       let roughBoostH = sm_f(2.2 * detailVis);
       let baseR0 = select(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.35, foundationOverride);
@@ -1555,11 +1561,17 @@ fn evaluateTerrainSurfaceGrad(
           hasMassifVal = true;
           let tonalDelta = (gMidX - sm_f(0.5)) * sm_f(0.28) + (gFar.x - sm_f(0.5)) * sm_f(0.36) + (gMassif.x - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
+          let ridgeRestraint = mix(1.0, 0.76, smoothstep(0.24, 0.58, slope));
           let cragSlope =
             (gMidGrad * sm_f(0.10 * midGradFade) +
               gFar.yz * sm_f(0.09) +
               gMassif.yz * sm_f(0.06)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
+            sm_f(
+              mix(0.38, 1.0, rockness) *
+                geoVis *
+                ridgeRestraint *
+                (1.0 - smoothstep(3500.0, 16000.0, d)),
+            );
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
@@ -1672,7 +1684,7 @@ fn evaluateTerrainSurfaceGrad(
       );
     }
     let snowCav = clamp(sm_f(1.0) + (sSnow.height - sm_f(snowSt.y)) * sm_f(0.35 * detailVis), sm_f(0.85), sm_f(1.15));
-    let rawSnowAlb = mix(sm_v3(safeBase), sm_v3(surfaceMat.snowColor.rgb), sm_f(tintBlend)) * snowCav;
+    let rawSnowAlb = mix(sm_v3(safeBase), sm_v3(surfaceMat.snowColor.rgb), sm_f(tintBlend));
     let rawSnowR = clamp(sm_f(surfaceMat.strataColorA.a) + (sSnow.roughness - sm_f(snowSt.z)) * sm_f(detailVis), sm_f(0.08), sm_f(0.96));
     var snowAlb = rawSnowAlb;
     var snowR = rawSnowR;
@@ -1696,16 +1708,19 @@ fn evaluateTerrainSurfaceGrad(
       albedo = snowAlb;
       roughness = snowR;
       localN = snowN;
+      cavityAo = snowCav;
     } else {
       albedo = mix(albedo, snowAlb, snowMaskH);
       roughness = mix(roughness, snowR, snowMaskH);
       localN = surfaceSafeNormalizeH(mix(localN, snowN, snowMaskH), macroH);
+      cavityAo = mix(cavityAo, snowCav, snowMaskH);
     }
   }
 
   let enabledMixH = sm_f(enabledMix);
   let finalAlbedo = vec3<f32>(mix(sm_v3(safeBase), albedo, enabledMixH));
   let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
+  let finalCavityAo = clamp(mix(1.0, f32(cavityAo), enabledMix), 0.35, 1.25);
   let finalLocalN = vec3<f32>(surfaceSafeNormalizeH(mix(macroH, localN, enabledMixH), macroH));
   // finalLocalN is already normalized above; inline cylinder rotation avoids a redundant normalize.
   let worldN = vec3<f32>(
@@ -1719,6 +1734,7 @@ fn evaluateTerrainSurfaceGrad(
   out.normal = worldN;
   out.localNormal = finalLocalN;
   out.roughness = finalRough;
+  out.cavityAo = finalCavityAo;
   out.normalRoughness = select(
     vec4<f32>(0.0),
     vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte),

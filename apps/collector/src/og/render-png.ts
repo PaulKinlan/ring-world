@@ -389,25 +389,34 @@ export async function renderOgCardPng(rawParams: OgRenderParams): Promise<Uint8A
     const starX = Math.round(CARD_WIDTH * (0.28 + 0.44 * params.t));
     const starY = Math.round(horizonY * (0.78 - 0.36 * dayFactor));
     const radius = 148;
-    const y0 = Math.max(0, starY - radius);
-    const y1 = Math.min(horizonY - 1, starY + radius);
-    const x0 = Math.max(0, starX - radius);
-    const x1 = Math.min(CARD_WIDTH - 1, starX + radius);
     const r2 = radius * radius;
     const invR2 = 1 / r2;
-    for (let y = y0; y <= y1; y += 1) {
-      const dy = y - starY;
-      const dy2 = dy * dy;
-      const rowBase = y * rowStride + 1;
-      for (let x = x0; x <= x1; x += 1) {
-        const dx = x - starX;
-        const d2 = dx * dx + dy2;
-        if (d2 >= r2) continue;
-        const norm = 1 - d2 * invR2;
-        const strength = norm * norm * norm * dayFactor;
-        const glowIdx = 144 + Math.min(31, (strength * 31) | 0);
-        if (strength > 0.04 && glowIdx > (raw[rowBase + x] ?? 0)) {
-          raw[rowBase + x] = glowIdx;
+    const minNorm = Math.cbrt(0.04 / dayFactor);
+    const maxGlowD2 = r2 * (1 - minNorm);
+    if (maxGlowD2 > 0) {
+      const dyMax = Math.min(radius, Math.floor(Math.sqrt(maxGlowD2)));
+      const y0 = Math.max(0, starY - dyMax);
+      const y1 = Math.min(horizonY - 1, starY + dyMax);
+      for (let y = y0; y <= y1; y += 1) {
+        const dy = y - starY;
+        const dy2 = dy * dy;
+        const dxBound = Math.floor(Math.sqrt(maxGlowD2 - dy2));
+        const rowBase = y * rowStride + 1;
+        const cNorm = 1 - dy2 * invR2;
+        const cStrength = cNorm * cNorm * cNorm * dayFactor;
+        if (cStrength > 0.04 && starX >= 0 && starX < CARD_WIDTH) {
+          raw[rowBase + starX] = 144 + Math.min(31, (cStrength * 31) | 0);
+        }
+        for (let dx = 1; dx <= dxBound; dx += 1) {
+          const d2 = dx * dx + dy2;
+          const norm = 1 - d2 * invR2;
+          const strength = norm * norm * norm * dayFactor;
+          if (strength <= 0.04) break;
+          const glowIdx = 144 + Math.min(31, (strength * 31) | 0);
+          const xr = starX + dx;
+          const xl = starX - dx;
+          if (xr < CARD_WIDTH) raw[rowBase + xr] = glowIdx;
+          if (xl >= 0) raw[rowBase + xl] = glowIdx;
         }
       }
     }
@@ -437,6 +446,7 @@ export async function renderOgCardPng(rawParams: OgRenderParams): Promise<Uint8A
   const cx = CARD_WIDTH * 0.5;
   const archX0 = Math.max(0, Math.floor(cx - spanX));
   const archX1 = Math.min(CARD_WIDTH - 1, Math.ceil(cx + spanX));
+  const hasOceanBand = params.oceanFraction > 0.25;
   for (let x = archX0; x <= archX1; x += 1) {
     const dx = (x - cx) / spanX;
     const dx2 = dx * dx;
@@ -448,17 +458,30 @@ export async function renderOgCardPng(rawParams: OgRenderParams): Promise<Uint8A
     if (y1 <= y0) continue;
     const rim = Math.max(2, (ht * 0.16) | 0);
     const bandTone = 64 + Math.min(47, Math.floor((1 - dx2 * 0.55) * 42));
-    for (let y = y0; y <= y1; y += 1) {
-      const distEdge = Math.min(y - y0, y1 - y);
-      let idx = bandTone;
-      if (distEdge < rim) idx = 66;
-      else if (
-        params.oceanFraction > 0.25 &&
-        Math.abs(y - centerY) < ht * params.oceanFraction * 0.42
-      ) {
-        idx = Math.min(111, bandTone + 6);
+    const topRimEnd = Math.min(y1, y0 + rim - 1);
+    const botRimStart = Math.max(topRimEnd + 1, y1 - rim + 1);
+    const bodyStart = topRimEnd + 1;
+    const bodyEnd = botRimStart - 1;
+    const colOff = 1 + x;
+    for (let y = y0; y <= topRimEnd; y += 1) {
+      raw[y * rowStride + colOff] = 66;
+    }
+    if (bodyStart <= bodyEnd) {
+      for (let y = bodyStart; y <= bodyEnd; y += 1) {
+        raw[y * rowStride + colOff] = bandTone;
       }
-      raw[y * rowStride + 1 + x] = idx;
+      if (hasOceanBand) {
+        const halfOcean = ht * params.oceanFraction * 0.42;
+        const oceanTone = Math.min(111, bandTone + 6);
+        const oStart = Math.max(bodyStart, Math.floor(centerY - halfOcean) + 1);
+        const oEnd = Math.min(bodyEnd, Math.ceil(centerY + halfOcean) - 1);
+        for (let y = oStart; y <= oEnd; y += 1) {
+          raw[y * rowStride + colOff] = oceanTone;
+        }
+      }
+    }
+    for (let y = botRimStart; y <= y1; y += 1) {
+      raw[y * rowStride + colOff] = 66;
     }
   }
 

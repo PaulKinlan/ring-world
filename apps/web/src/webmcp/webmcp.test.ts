@@ -3,6 +3,7 @@
 // O'Neill cylinder habitat geometry & g(h), rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
 import {
   absS,
+  fromAbsS,
   type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
@@ -10,6 +11,12 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
+import { buildOneillCylinderRingSpec } from '@arcward/render';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import type { AgentLocalGrid } from '@arcward/sim';
 import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
@@ -46,6 +53,7 @@ import {
   planWebMcpHabitatNavigation,
 } from './navigation-v4.ts';
 import {
+  buildWebMcpEnvironmentTelemetry,
   createWebMcpLiveActivityTracker,
   parseWebMcpWeatherSnapshot,
   previewWebMcpWorldGenerator,
@@ -2231,5 +2239,50 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
         expect(url.searchParams.get('bands')).toBeNull();
       }
     }
+  });
+
+  it('uses discoverCoreSystems + thermalsSystem synchronously without eager discoverSystems (#6309)', async () => {
+    const { createShadowWorldCache } = await import('./shadow-world.ts');
+    const cache = createShadowWorldCache();
+    const { app } = makeFakeApp('amber-hollow');
+
+    const synced = cache.sync(app);
+    expect(synced).not.toBeNull();
+    expect(synced?.systems.map((s) => s.name)).toEqual([
+      'clock',
+      'water',
+      'fly',
+      'player',
+      'craft',
+      'thermals',
+    ]);
+  });
+
+  it('uses active cylinder-light-sources clock in buildWebMcpEnvironmentTelemetry (#6271)', () => {
+    const bandedSpec = buildOneillCylinderRingSpec(
+      ringSpecFromName('glasshouse', {}).spec,
+      'banded-cylinder',
+    );
+    const pos = fromAbsS(bandedSpec.circumferenceM / 12, bandedSpec.circumferenceM, 0, 10);
+    const sAbs = absS(pos);
+    const sourceNoonS = frameTimeForDayFraction(bandedSpec, sAbs, 0.5, true);
+    expect(
+      Math.abs(frameDayFractionAt(bandedSpec, sAbs, sourceNoonS, false) - 0.5),
+    ).toBeGreaterThan(0.05);
+
+    const flags = ['oneill-cylinder', CYLINDER_LIGHT_SOURCES_FLAG, WEBMCP_FLAG];
+    const telemetry = buildWebMcpEnvironmentTelemetry(
+      {
+        spec: bandedSpec,
+        flags,
+        address: { ring: 'glasshouse', overrides: {}, flags, t: 0.5 },
+        readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+        readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: sourceNoonS, mode: 'fly' }),
+      } as unknown as App,
+      null,
+    );
+    expect(telemetry?.solar.dayFraction).toBeCloseTo(0.5, 3);
+    expect(telemetry?.solar.phase).toBe('day');
+    expect(telemetry?.solar.daylight).toBeCloseTo(1, 3);
   });
 });

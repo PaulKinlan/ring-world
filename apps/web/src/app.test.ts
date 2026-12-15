@@ -10,6 +10,7 @@ import {
   startApp,
   type WorkerFactory,
 } from './app.ts';
+import { sharedWorldRing } from './shared-world/ring-spec-header.ts';
 import { buildRing, tAt, timeForT } from './world.ts';
 
 class FakeWorker {
@@ -822,6 +823,42 @@ describe('startApp lifecycle and guards (#693)', () => {
     expect(appExplicitReopen.spec?.generator).toBeUndefined();
     expect(ringKey(appExplicitReopen.spec as RingSpec)).toBe(explicitKey);
     appExplicitReopen.stop();
+  });
+
+  it('keeps the shared key and write proof stable when class atmosphere is off (#6176)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const boot = async (route: 'w' | 'r', enabled: boolean) => {
+      const app = startApp({
+        canvas: makeFakeCanvas(),
+        message: makeFakeMessage(),
+        location: {
+          pathname: `/${route}/amber-hollow/ba-bil`,
+          search: enabled ? '?class=small' : '?class=small&flags=no-class-atmosphere',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers: (kind, index) => new FakeWorker(kind, index) as unknown as Worker,
+        workerFlags: enabled ? ['class-atmosphere'] : [],
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+      });
+      try {
+        expect(await app.started).toBe(true);
+        return sharedWorldRing(app.spec);
+      } finally {
+        app.stop();
+      }
+    };
+    const canonical = sharedWorldRing(
+      buildRing('amber-hollow', { ringClass: 'small' }, { classAtmosphere: true }).spec,
+    );
+    expect(canonical).not.toBeNull();
+    expect(await boot('w', true)).toEqual(canonical);
+    expect(await boot('w', false)).toEqual(canonical);
+    expect(await boot('r', false)).not.toEqual(canonical);
   });
 
   it('defaults bare / and fallback rolls to terrainVersion: 2 while preserving /w/ and ref-* v1 and honouring ?terrainVersion=1|2 (#5950)', async () => {

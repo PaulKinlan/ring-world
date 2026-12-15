@@ -7,7 +7,9 @@ import type { AppOptions } from '../app.ts';
 import { RENDER_PASS_FLAGS } from '../flag-hub/render-pass-flags.ts';
 import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
+import { configureDeclarativeBoot } from './flag-helpers.ts';
 import { allFlags, flagsOn } from './flags.ts';
+import { statusText, viewSpeedMps } from './status-line.ts';
 import {
   DOCKED_TOOLS_DEFAULT_FLAGS,
   isFlagDisabled,
@@ -20,8 +22,6 @@ import {
   SCENERY_DEFAULT_FLAGS,
   SCENERY_EXTRAS_FLAGS,
   SKELETON_DEFAULT_FLAGS,
-  statusText,
-  viewSpeedMps,
   WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
@@ -44,7 +44,7 @@ describe('default M1.5 visual stack & render-hifi umbrella', () => {
     expect(defaults).toContain('ui-onboarding-and-privacy');
     // atmo-hifi strips legacy M1 sky & atmosphere when active so they never double-render.
     const opts = { workerFlags: [...defaults] } as unknown as AppOptions;
-    atmoHifiFlag.configure?.(opts);
+    configureDeclarativeBoot(atmoHifiFlag, opts);
     expect(opts.workerFlags).toContain('atmo-hifi');
     expect(opts.workerFlags).not.toContain('render-sky');
     expect(opts.workerFlags).not.toContain('render-atmosphere');

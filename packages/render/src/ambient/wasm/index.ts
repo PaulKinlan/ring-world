@@ -1,9 +1,10 @@
 // Lazy synchronous WebAssembly bridge and `atob`-free decoder for `bakeHorizonOcclusionCpu`
 // (`packages/render/src/ambient/wasm/horizon-kernel.wat`, #736).
 //
-// `horizon-kernel.wasm` is 697 bytes (<= 4,096 B) with zero external imports so
+// `horizon-kernel.wasm` is 1,185 bytes (<= 4,096 B) with zero external imports so
 // `new WebAssembly.Module` compiles synchronously on main threads, Workers, and Node.
 // Restricted runtimes (`workerd`, missing `WebAssembly`, or forced test fallback) fall back to TS.
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
 import { HORIZON_KERNEL_WASM_B64 } from './bytes.ts';
 
 interface HorizonKernelExports {
@@ -75,8 +76,18 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: HorizonWasmRuntime | null | undefined;
 let forceFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedRuntime = undefined;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the horizon WASM instance while keeping the compiled Module cached. */
+export function disposeHorizonWasmInstance(): void {
+  idleCtrl.dispose();
+}
 
 /** Forces pure-TypeScript fallback (parity testing). */
 export function setHorizonWasmFallbackForTest(fallback: boolean): void {
@@ -85,6 +96,8 @@ export function setHorizonWasmFallbackForTest(fallback: boolean): void {
 
 /** Clears cached WASM instance (for `WebAssembly = undefined` / `Module`-throw tests). */
 export function resetHorizonWasmForTest(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedRuntime = undefined;
 }
 
@@ -95,15 +108,19 @@ export function isHorizonWasmActive(): boolean {
 
 function getRuntime(): HorizonWasmRuntime | null {
   if (forceFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) idleCtrl.touch();
+    return cachedRuntime;
+  }
   if (typeof WebAssembly !== 'object' || typeof WebAssembly?.Module !== 'function') {
     cachedRuntime = null;
     return null;
   }
   try {
-    const bytes = decodeBase64(HORIZON_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(decodeBase64(HORIZON_KERNEL_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as HorizonKernelExports;
     if (!exports?.mem || typeof exports.bakeHorizon !== 'function') {
       cachedRuntime = null;
@@ -120,6 +137,7 @@ function getRuntime(): HorizonWasmRuntime | null {
       lastSteps: -1,
       lastTexel: Number.NaN,
     };
+    idleCtrl.touch();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;
@@ -191,6 +209,7 @@ export function bakeHorizonOcclusionWasm(
     return false;
   }
   if (outLen === 0 || srcW <= 0 || srcH <= 0 || steps <= 0) return true;
+  if (steps > 32) return false;
 
   const heightsBytes = gridLen * 8;
   const outPtr = align8(HEIGHTS_PTR + heightsBytes);
@@ -204,18 +223,13 @@ export function bakeHorizonOcclusionWasm(
     const i32 = rt.i32;
     const f64 = rt.f64;
     let p = offBaseI32;
-    for (let k = 0; k < HORIZON_DIRECTIONS; k++) {
-      const dx = dirCos[k] ?? 1;
-      const dy = dirSin[k] ?? 0;
-      let r = 1;
-      for (let s = 0; s < steps; s++) {
-        i32[p++] = Math.round(dx * r);
-        i32[p++] = Math.round(dy * r);
-        r *= 2;
-      }
-    }
     let r = 1;
     for (let s = 0; s < steps; s++) {
+      for (let k = 0; k < HORIZON_DIRECTIONS; k++) {
+        i32[p + k] = Math.round((dirCos[k] ?? 1) * r);
+        i32[p + HORIZON_DIRECTIONS + k] = Math.round((dirSin[k] ?? 0) * r);
+      }
+      p += HORIZON_DIRECTIONS * 2;
       f64[rDistBaseF64 + s] = r * safeTexel;
       r *= 2;
     }

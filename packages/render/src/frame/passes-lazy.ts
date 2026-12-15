@@ -4,7 +4,13 @@
 // `import()` loaders so dormant optional passes stay in split on-demand chunks off bare `/`.
 //
 // Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
-import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
+import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  type FrameContext,
+  type RenderPass,
+  type RingSpec,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type {
   LifeDensityMode,
@@ -35,17 +41,42 @@ export class LazyEcology {
   #mode: LifeDensityMode = 'minimal';
   #loading = false;
   #destroyed = false;
+  #craftPendingReconcile = false;
   readonly #requested: ReadonlySet<string>;
 
   constructor(
     requested: ReadonlySet<string>,
     listen = typeof document === 'undefined' && typeof globalThis.addEventListener === 'function',
+    deferCraft = false,
   ) {
     this.#requested = requested;
     this.flags = new Set(requested);
+    if (listen && deferCraft) this.flags.delete(CRAFT_FLAG);
     if (!listen) return;
     for (const id of ids) this.flags.delete(id);
     globalThis.addEventListener('message', this.#receive);
+  }
+
+  /** Restores `CRAFT_FLAG` on active craft telemetry so `CraftPass` stays off bare `/` until needed (#6321). */
+  activateCraft(
+    state: Pick<CraftTelemetry, 'tier' | 'mounted'>,
+    canReconcileNow: boolean,
+  ): boolean {
+    if (state.tier === 'none' && !state.mounted) return false;
+    if (!this.#requested.has(CRAFT_FLAG) || this.flags.has(CRAFT_FLAG)) return false;
+    this.flags.add(CRAFT_FLAG);
+    if (!canReconcileNow) {
+      this.#craftPendingReconcile = true;
+      return false;
+    }
+    return true;
+  }
+
+  /** Returns and clears whether craft activated mid-pass-init and still needs reconciliation. */
+  consumeCraftPending(): boolean {
+    const pending = this.#craftPendingReconcile;
+    this.#craftPendingReconcile = false;
+    return pending;
   }
 
   readonly #receive = (ev: MessageEvent): void => {
@@ -284,59 +315,113 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
 };
 
 /**
- * Default-on bare `/` pass ids bundled into a single lazy chunk (`./default-passes.ts`) so cold
- * boot fetches 1 chunk instead of 36 staggered per-pass chunks (`#5607`), while keeping all ~126
- * opt-in and demoted scenery passes split on demand.
+ * Stage-1 Frame-1 core pass ids bundled into `./default-passes.ts` (`#6420`).
  */
-export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
-  'ambient',
-  'arch-optics',
+export const STAGE1_DEFAULT_PASS_IDS: readonly string[] = [
   'atmo-hifi-apply',
   'atmosphere-hifi',
-  'building',
-  'caves-lighting',
-  'clouds',
-  'contact-shadows',
-  'craft',
-  'digging',
-  'echo-stones',
-  'ecology',
-  'fauna',
-  'groundcover',
-  'habitat-lights',
-  'hero-landmarks',
   'hifi-sky',
   'horizon-skirt',
-  'micro-life',
-  'models',
   'post',
+  'resolve',
+  'terrain',
+  'water',
+];
+
+/**
+ * Stage-2 `m15-hifi` pass ids bundled into `./stage2-hifi-passes.ts` (`#6420`), loaded
+ * asynchronously after Frame 1 across both desktop and low-start.
+ */
+export const STAGE2_HIFI_PASS_IDS: readonly string[] = [
+  'ambient',
+  'clouds',
+  'contact-shadows',
+  'groundcover',
+  'micro-life',
   'prepass',
   'reflections',
-  'resolve',
   'scene-copy',
   'shadows',
   'sky-delighters',
   'surfaces',
-  'terrain',
   'trees',
-  'underground-caves',
-  'water',
   'waterfalls',
+];
+
+/**
+ * Stage-2 world/living-ring/scenery/bare-launcher pass ids bundled into
+ * `./stage2-world-passes.ts` (`#6420`), deferred after Frame 1 on desktop and never fetched on
+ * mobile/low-start (`dropOnLowStart: true` or `bare-root-lazy`).
+ */
+export const STAGE2_WORLD_PASS_IDS: readonly string[] = [
+  'arch-optics',
+  'building',
+  'caves-lighting',
+  'digging',
+  'echo-stones',
+  'ecology',
+  'fauna',
+  'habitat-lights',
+  'hero-landmarks',
+  'models',
+  'underground-caves',
   'weather',
   'world-markings',
   'world-screens',
 ];
 
+/**
+ * Default-on bare `/` pass ids split across Stage-1 (`./default-passes.ts`) and async Stage-2
+ * (`./stage2-hifi-passes.ts`, `./stage2-world-passes.ts`) chunks so Frame-1 boot fetches only
+ * Stage-1 passes instead of all 35 (`#5607`, `#6420`), while keeping all ~127 opt-in and
+ * dormant/demoted passes (`craft`, scenery extras, etc.) split on demand (#6321).
+ */
+export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
+  ...STAGE1_DEFAULT_PASS_IDS,
+  ...STAGE2_HIFI_PASS_IDS,
+  ...STAGE2_WORLD_PASS_IDS,
+].sort();
+
 let defaultPassesBundlePromise: Promise<typeof import('./default-passes.ts')> | null = null;
+let stage2HifiPassesBundlePromise: Promise<typeof import('./stage2-hifi-passes.ts')> | null = null;
+let stage2WorldPassesBundlePromise: Promise<typeof import('./stage2-world-passes.ts')> | null =
+  null;
 
 function loadDefaultPassesBundle(): Promise<typeof import('./default-passes.ts')> {
   defaultPassesBundlePromise ??= import('./default-passes.ts');
   return defaultPassesBundlePromise;
 }
 
-// Negative globs exclude the 36 bundled default-on passes so Vite emits zero
+function loadStage2HifiPassesBundle(): Promise<typeof import('./stage2-hifi-passes.ts')> {
+  stage2HifiPassesBundlePromise ??= import('./stage2-hifi-passes.ts');
+  return stage2HifiPassesBundlePromise;
+}
+
+function loadStage2WorldPassesBundle(): Promise<typeof import('./stage2-world-passes.ts')> {
+  stage2WorldPassesBundlePromise ??= import('./stage2-world-passes.ts');
+  return stage2WorldPassesBundlePromise;
+}
+
+function makeBundledPassLoaders(
+  ids: readonly string[],
+  loadModules: () => Promise<Readonly<Record<string, PassModule>>>,
+): Readonly<Record<string, () => Promise<PassModule>>> {
+  return Object.fromEntries(
+    ids.map((id) => [
+      `../${id}/pass.ts`,
+      async (): Promise<PassModule> => {
+        const modules = await loadModules();
+        const mod = modules[id];
+        if (!mod) throw new Error(`missing default pass module "${id}"`);
+        return mod;
+      },
+    ]),
+  );
+}
+
+// Negative globs exclude the 35 bundled default-on passes so Vite emits zero
 // `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings and zero 100-byte facade chunks while still
-// auto-discovering every opt-in and future `src/*/pass.ts` folder.
+// auto-discovering every opt-in, dormant, and future `src/*/pass.ts` folder.
 const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
   import.meta.glob<PassModule>([
     '../*/pass.ts',
@@ -348,7 +433,6 @@ const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
     '!../caves-lighting/pass.ts',
     '!../clouds/pass.ts',
     '!../contact-shadows/pass.ts',
-    '!../craft/pass.ts',
     '!../digging/pass.ts',
     '!../echo-stones/pass.ts',
     '!../ecology/pass.ts',
@@ -380,16 +464,17 @@ const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
 
 const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> = {
   ...OPT_IN_PASS_LOADERS,
-  ...Object.fromEntries(
-    DEFAULT_BOOT_PASS_IDS.map((id) => [
-      `../${id}/pass.ts`,
-      async (): Promise<PassModule> => {
-        const { DEFAULT_PASS_MODULES } = await loadDefaultPassesBundle();
-        const mod = DEFAULT_PASS_MODULES[id];
-        if (!mod) throw new Error(`missing default pass module "${id}"`);
-        return mod;
-      },
-    ]),
+  ...makeBundledPassLoaders(
+    STAGE1_DEFAULT_PASS_IDS,
+    async () => (await loadDefaultPassesBundle()).DEFAULT_PASS_MODULES,
+  ),
+  ...makeBundledPassLoaders(
+    STAGE2_HIFI_PASS_IDS,
+    async () => (await loadStage2HifiPassesBundle()).STAGE2_HIFI_PASS_MODULES,
+  ),
+  ...makeBundledPassLoaders(
+    STAGE2_WORLD_PASS_IDS,
+    async () => (await loadStage2WorldPassesBundle()).STAGE2_WORLD_PASS_MODULES,
   ),
 };
 

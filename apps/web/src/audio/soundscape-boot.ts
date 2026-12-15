@@ -20,7 +20,11 @@ import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
 import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
-import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
+import {
+  type AudioGestureUnlock,
+  enqueueAudioPostUnlock,
+  releaseUnlockedAudioContext,
+} from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
 import { computeSoundscapeSnapshotParams } from './soundscape-params.ts';
 import { createAudioWorldProbeClient } from './world-probe-client.ts';
@@ -28,8 +32,13 @@ import { createAudioWorldProbeClient } from './world-probe-client.ts';
 const POLL_MS = 100;
 /** Subtle macro-space ambient soundscape bed (`#5231`). */
 export const SOUNDSCAPE_BASE_VOLUME = 0.18;
+/** Coordinated `-40%` cross-duck factor applied to the ambient soundscape bed when `audio-director` is active (#6305). */
+export const SOUNDSCAPE_WITH_DIRECTOR_DUCK = 0.6;
 /** Footstep transient bed kept clear above the subtle ambient floor (`#5231`). */
 export const FOOTSTEP_BASE_VOLUME = 0.3;
+const AUDIO_DIRECTOR_ACTIVE_ATTR = 'data-arcward-audio-director';
+const AUDIO_DIRECTOR_STATUS_EVENT = 'arcward:audio-director-status';
+const AUDIO_DIRECTOR_GLOBAL_KEY = '__arcwardAudioDirector';
 /** Distances larger than this in one 100 ms poll are treated as teleports/ring jumps, not speed. */
 const TELEPORT_POLL_M = 50_000;
 /** Maximum height above terrain (eye height + step clearance) still considered grounded. */
@@ -105,11 +114,38 @@ export function attachAudioSoundscape(
   let footstepCadence: FootstepCadenceState | undefined;
   const probeClient = createAudioWorldProbeClient();
 
+  const readDirectorActive = (): boolean => {
+    if (Array.isArray(app?.flags) && app.flags.includes('audio-director')) return true;
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        document.documentElement?.getAttribute?.(AUDIO_DIRECTOR_ACTIVE_ATTR) === 'on'
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore restricted document attribute access.
+    }
+    try {
+      const globalCtrl = (
+        globalThis as unknown as {
+          __arcwardAudioDirector?: { getStatus?: () => { readonly active?: boolean } };
+        }
+      )[AUDIO_DIRECTOR_GLOBAL_KEY];
+      return globalCtrl?.getStatus?.()?.active === true;
+    } catch {
+      return false;
+    }
+  };
+  let directorActive = readDirectorActive();
+  const effectiveSoundscapeVolume = () =>
+    SOUNDSCAPE_BASE_VOLUME * (directorActive ? SOUNDSCAPE_WITH_DIRECTOR_DUCK : 1);
+
   const applyOutputGains = () => {
     const prefs = a11ySub.get();
     const muteFactor = muteSub.get() ? 0 : 1;
     try {
-      handle?.setVolume(SOUNDSCAPE_BASE_VOLUME * prefs.ambienceGain * muteFactor);
+      handle?.setVolume(effectiveSoundscapeVolume() * prefs.ambienceGain * muteFactor);
     } catch {
       // Ignore handle volume update errors.
     }
@@ -119,6 +155,25 @@ export function attachAudioSoundscape(
       // Ignore footstep volume update errors.
     }
   };
+
+  const onDirectorStatus = (ev: Event) => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<{ active?: unknown }> | undefined)?.detail;
+    const next =
+      detail && typeof detail === 'object' && Object.hasOwn(detail, 'active')
+        ? detail.active === true
+        : readDirectorActive();
+    if (next === directorActive) return;
+    directorActive = next;
+    applyOutputGains();
+  };
+  try {
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT, onDirectorStatus);
+    }
+  } catch {
+    // Ignore restricted document listener environments cleanly.
+  }
 
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed) return;
@@ -157,15 +212,7 @@ export function attachAudioSoundscape(
     }
     const closing = ctx;
     ctx = null;
-    if (closing) {
-      // Close in the same tick as dispose so the device is released at once;
-      // a throwing or non-promise close() must not break teardown.
-      try {
-        void Promise.resolve(closing.close()).catch(() => {});
-      } catch {
-        // Ignore synchronous close() errors on teardown.
-      }
-    }
+    releaseUnlockedAudioContext(closing, gesture);
   };
 
   const onViewTime = (timeS: number) => {
@@ -402,7 +449,7 @@ export function attachAudioSoundscape(
             return;
           }
           const active = audioMod.startSoundscapeAudio(audioCtx, null, {
-            volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
+            volume: effectiveSoundscapeVolume() * a11y.ambienceGain * muteFactor,
             seed: spec.seed ?? 0x9e37_79b9,
             initialHeightM: initialH,
             initialSpeedMps: 0,
@@ -474,6 +521,13 @@ export function attachAudioSoundscape(
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;
+      }
+      try {
+        if (typeof document !== 'undefined') {
+          document.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT, onDirectorStatus);
+        }
+      } catch {
+        // Ignore director listener cleanup errors.
       }
       probeClient.dispose();
       a11ySub.stop();

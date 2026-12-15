@@ -24,7 +24,11 @@ export interface BenchFlagLocation {
  * `app-sector-link-landing` fire an async `setRing` mid-`followPath` and wipe `world.path` without
  * emitting `pathDone`).
  */
-export const BENCH_DEFAULT_OPT_OUT_FLAGS = ['app-sector-link-landing', 'first-light'] as const;
+export const BENCH_DEFAULT_OPT_OUT_FLAGS = [
+  'app-sector-link-landing',
+  'first-light',
+  'horizon-cues',
+] as const;
 
 /**
  * Appends `no-<flag>` opt-outs for scripted `?bench=` runs and `?benchShot=1` captures without

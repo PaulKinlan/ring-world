@@ -57,6 +57,12 @@ import {
 } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import {
+  loadPassSlot,
+  type PassSlot,
+  partitionBootSlots,
+  Stage2BootScheduler,
+} from './boot-stages.ts';
+import {
   alignedBytesPerRow,
   computeCaptureDimensions,
   DEFAULT_CAPTURE_MAX_DIM,
@@ -94,7 +100,6 @@ import {
   isPassEnabled,
   type LazyPassEntry,
   type PassEntry,
-  type PassMeta,
   type PassModule,
 } from './pass-filter.ts';
 import {
@@ -102,6 +107,7 @@ import {
   applyRenderFlagsToPasses,
   applyShaderDebugToPasses,
   probeShaderDebugInPasses,
+  publishSceneWorkloadGauges,
   SidekickStateRouter,
 } from './pass-targets.ts';
 import { discoverLazyPasses, LazyEcology, lazySlot } from './passes-lazy.ts';
@@ -155,6 +161,8 @@ export interface RendererOptions extends NextGenRendererOptions {
   passes?: readonly PassEntry[];
   /** Optional lazy pass descriptors (overrides package glob discovery when `passes` is omitted). */
   lazyPasses?: readonly LazyPassEntry[];
+  /** Split initial pass init into Frame-1 core vs async Stage 2 (defaults to `!passes`). */
+  twoStageBoot?: boolean;
   /** Let the canvas texture be copied (screenshots in tests and benches). Default false. */
   readable?: boolean;
   /**
@@ -217,14 +225,6 @@ interface FramePassGate {
 interface FrameGatePass extends RenderPass {
   readonly outside: boolean;
   readonly gate: FramePassGate;
-}
-
-interface PassSlot {
-  readonly id: string;
-  meta: PassMeta | undefined;
-  module: PassModule | null;
-  readonly load: (() => Promise<PassModule>) | null;
-  loadPromise: Promise<PassModule> | null;
 }
 
 const isFrameGatePass = (p: RenderPass | undefined): p is FrameGatePass => {
@@ -348,6 +348,9 @@ export class Renderer {
   #cancelRecoveryWait: (() => void) | null = null;
   #reconcileGen = 0;
   #initPassesInFlight = false;
+  #initPassesPromise: Promise<void> | null = null;
+  readonly #twoStageBoot: boolean;
+  readonly #bootStages = new Stage2BootScheduler();
   #encoding = false;
   #shaderDebugMode: ShaderDebugMode | null = null;
   #shaderDebugSplitX: number | undefined;
@@ -357,7 +360,8 @@ export class Renderer {
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
-    this.#ecology = new LazyEcology(opts.flags);
+    this.#twoStageBoot = opts.twoStageBoot ?? !opts.passes;
+    this.#ecology = new LazyEcology(opts.flags, undefined, !opts.passes);
     this.#quality = opts.quality;
     this.#preset = resolveQualityPreset(opts.quality, opts.preset);
     this.#wantedRange = resolveOutputRange(opts.outputRange);
@@ -410,6 +414,11 @@ export class Renderer {
   }
   setFroxelVolumetrics(enabled: boolean): void {
     this.#nextGen.setFroxelVolumetrics(enabled, this.#passes);
+  }
+
+  /** Waits until any in-flight Stage-1/Stage-2 pass mounting settles cleanly (#6353). */
+  whenPassesSettled(): Promise<void> {
+    return this.#bootStages.waitUntilSettled(() => this.#initPassesPromise);
   }
 
   /** Creates the device and everything on it. Rejects with NoWebGpuError when there is no WebGPU. */
@@ -469,7 +478,7 @@ export class Renderer {
     this.#ring = ring;
     if (!this.#gpu) return;
     if (first) {
-      void this.#initPasses(this.#setupGen);
+      void this.#startInitPasses(this.#setupGen);
       return;
     }
     if (this.#initPassesInFlight) {
@@ -553,14 +562,14 @@ export class Renderer {
     this.#applyShaderDebugState();
   }
 
-  /**
-   * Updates the active `?flags=craft` pass telemetry snapshot in place without rebuilding passes
-   * and preserves it across async pass initialization and GPU device recovery (#331).
-   */
+  /** Updates active craft telemetry in place and preserves it across async init/recovery (#331, #6321). */
   setCraftState(state: CraftTelemetry): void {
     if (this.#destroyed) return;
     copyCraftTelemetry(this.#craftState, state);
     this.#hasCraftState = true;
+    if (this.#ecology.activateCraft(state, !this.#initPassesInFlight) && this.#ring && this.#gpu) {
+      this.#reconcilePassesForRing(this.#ring, false);
+    }
     this.#applyCraftState();
   }
 
@@ -619,45 +628,62 @@ export class Renderer {
     rgba: Uint8Array<ArrayBuffer>;
   }> {
     const gpu = this.#gpu;
-    const prevOut = this.#out;
-    if (this.#destroyed || !gpu || !prevOut) throw new Error('renderer is not ready');
+    const initialOut = this.#out;
+    if (this.#destroyed || !gpu || !initialOut) throw new Error('renderer is not ready');
     if (this.#capturing) throw new Error('frame capture already in progress');
-    if (prevOut.width <= 0 || prevOut.height <= 0) throw new Error('renderer output has zero size');
+    if (initialOut.width <= 0 || initialOut.height <= 0)
+      throw new Error('renderer output has zero size');
     const device = gpu.device;
-    const baseW = prevOut.width;
-    const baseH = prevOut.height;
-    const target = computeCaptureDimensions(
-      baseW,
-      baseH,
-      opts.scale ?? 1,
-      opts.maxDim ?? DEFAULT_CAPTURE_MAX_DIM,
-      device.limits.maxTextureDimension2D,
-    );
-    const resized = target.width !== baseW || target.height !== baseH;
-    // Captures are always the standard picture (42, choice H3), whatever the canvas is.
-    const captureFormat = prevOut instanceof CanvasOutput ? prevOut.standardFormat : prevOut.format;
-    const tempOut = new TextureOutput(device, target.width, target.height, captureFormat);
-    let width = 0;
-    let height = 0;
-    let bytesPerRow = 0;
+    this.#capturing = true;
+    let tempOut: TextureOutput | null = null;
     let staging: GPUBuffer | null = null;
     let mapped = false;
-    this.#capturing = true;
-    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
-    const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
-    const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
-    const remove = this.addPostToneMapHook((encoder, _view, texture) => {
-      width = texture.width;
-      height = texture.height;
-      bytesPerRow = alignedBytesPerRow(width);
-      staging = device.createBuffer({
-        label: 'postcard-readback',
-        size: bytesPerRow * height,
-        usage: bufCopyDst | bufMapRead,
-      });
-      encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow }, { width, height });
-    });
     try {
+      if (this.#initPassesPromise || this.#bootStages.hasPending) {
+        await this.whenPassesSettled();
+      }
+      const prevOut = this.#out;
+      if (this.#destroyed || this.#gpu?.device !== device || !prevOut) {
+        throw new Error('renderer destroyed during frame capture');
+      }
+      if (prevOut.width <= 0 || prevOut.height <= 0) {
+        throw new Error('renderer output has zero size');
+      }
+      const baseW = prevOut.width;
+      const baseH = prevOut.height;
+      const target = computeCaptureDimensions(
+        baseW,
+        baseH,
+        opts.scale ?? 1,
+        opts.maxDim ?? DEFAULT_CAPTURE_MAX_DIM,
+        device.limits.maxTextureDimension2D,
+      );
+      const resized = target.width !== baseW || target.height !== baseH;
+      // Captures are always the standard picture (42, choice H3), whatever the canvas is.
+      const captureFormat =
+        prevOut instanceof CanvasOutput ? prevOut.standardFormat : prevOut.format;
+      tempOut = new TextureOutput(device, target.width, target.height, captureFormat);
+      let width = 0;
+      let height = 0;
+      let bytesPerRow = 0;
+      const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+      const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+      const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
+      const remove = this.addPostToneMapHook((encoder, _view, texture) => {
+        width = texture.width;
+        height = texture.height;
+        bytesPerRow = alignedBytesPerRow(width);
+        staging = device.createBuffer({
+          label: 'postcard-readback',
+          size: bytesPerRow * height,
+          usage: bufCopyDst | bufMapRead,
+        });
+        encoder.copyTextureToBuffer(
+          { texture },
+          { buffer: staging, bytesPerRow },
+          { width, height },
+        );
+      });
       try {
         this.#out = tempOut;
         if (resized) this.#pendingHistoryReset = true;
@@ -700,7 +726,7 @@ export class Renderer {
         }
       }
       try {
-        tempOut.destroy();
+        tempOut?.destroy();
       } catch {
         // Ignore cleanup errors on lost device.
       }
@@ -962,7 +988,7 @@ export class Renderer {
         if (this.#firstFrameMs >= 0 && !this.#initPassesInFlight) {
           const pending = this.#ecology.frame(ctx, passes, this.#ensureSlots());
           if (pending)
-            void this.#mountAdditionalPasses(pending, ring, this.#setupGen, this.#reconcileGen);
+            this.#mountAdditionalPassesTracked(pending, ring, this.#setupGen, this.#reconcileGen);
         }
         if (shouldResetHistory || sideChanged) this.#nextGen.resetHiZ(passes);
         this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
@@ -1125,64 +1151,10 @@ export class Renderer {
     this.stats.outputHeight = outputHeight;
     this.stats.frames++;
     if (this.stats.frames === 1 || this.stats.frames % 60 === 0) {
-      this.#publishSceneWorkloadGauges();
+      publishSceneWorkloadGauges(this.#passes);
     }
     if (this.#firstFrameMs < 0) this.#firstFrameMs = t4 - this.#startMs;
-  }
-
-  /**
-   * Publishes low-frequency zero-alloc scene workload gauges (`render.terrain.drawn`,
-   * `render.draws`, `render.triangles`) from mounted passes that expose read-only stats.
-   */
-  #publishSceneWorkloadGauges(): void {
-    const passes = this.#passes;
-    let drawnTiles = -1;
-    let drawCalls = 0;
-    let hasDrawCalls = false;
-    let triangles = 0;
-    let hasTriangles = false;
-    for (let i = 0; i < passes.length; i++) {
-      const p = passes[i] as RenderPass & {
-        readonly stats?: {
-          readonly drawnTiles?: number;
-          readonly drawCalls?: number;
-          readonly triangles?: number;
-        };
-        getStats?: () => {
-          readonly drawnTiles?: number;
-          readonly drawCalls?: number;
-          readonly triangles?: number;
-        };
-      };
-      if (!p) continue;
-      let s:
-        | { readonly drawnTiles?: number; readonly drawCalls?: number; readonly triangles?: number }
-        | undefined;
-      try {
-        s = typeof p.getStats === 'function' ? p.getStats() : p.stats;
-      } catch {
-        continue;
-      }
-      if (!s || typeof s !== 'object') continue;
-      if (
-        p.name === 'terrain' &&
-        typeof s.drawnTiles === 'number' &&
-        Number.isFinite(s.drawnTiles)
-      ) {
-        drawnTiles = Math.max(0, Math.round(s.drawnTiles));
-      }
-      if (typeof s.drawCalls === 'number' && Number.isFinite(s.drawCalls) && s.drawCalls >= 0) {
-        drawCalls += Math.round(s.drawCalls);
-        hasDrawCalls = true;
-      }
-      if (typeof s.triangles === 'number' && Number.isFinite(s.triangles) && s.triangles >= 0) {
-        triangles += Math.round(s.triangles);
-        hasTriangles = true;
-      }
-    }
-    if (drawnTiles >= 0) obs.gauge('render.terrain.drawn', drawnTiles);
-    if (hasDrawCalls) obs.gauge('render.draws', drawCalls);
-    if (hasTriangles) obs.gauge('render.triangles', triangles);
+    if (ring) this.#bootStages.scheduleAfterFrame1();
   }
 
   #destroyGpuDevice(device: GPUDevice | null | undefined): void {
@@ -1254,29 +1226,6 @@ export class Renderer {
     return all.filter((s) => s.meta === undefined || isPassEnabled(s.meta, flags, ring));
   }
 
-  #loadSlot(slot: PassSlot): Promise<PassModule> {
-    if (slot.module !== null) return Promise.resolve(slot.module);
-    if (slot.loadPromise !== null) return slot.loadPromise;
-    const loader = slot.load;
-    if (!loader) {
-      return Promise.reject(new Error(`pass "${slot.id}" has no module or loader`));
-    }
-    const promise = Promise.resolve()
-      .then(() => loader())
-      .then((mod) => {
-        slot.module = mod;
-        slot.meta = mod;
-        slot.loadPromise = null;
-        return mod;
-      });
-    // Retain a rejected promise until `#teardown()` so `#setup()` pre-warm and `#initPasses()`
-    // share the single load attempt instead of double-fetching a broken chunk; attach a no-op
-    // rejection handler so a pre-warm rejection never triggers `unhandledrejection`.
-    promise.catch(() => {});
-    slot.loadPromise = promise;
-    return promise;
-  }
-
   #setup(): Promise<Gpu> {
     const p = this.#runSetup().finally(() => {
       if (this.#setupPromise === p) this.#setupPromise = null;
@@ -1287,11 +1236,12 @@ export class Renderer {
 
   async #runSetup(): Promise<Gpu> {
     const gen = ++this.#setupGen;
-    // Pre-warm only the active pass chunks in parallel with WebGPU device creation so
-    // lazy splitting adds zero serial waterfall latency to first frame (#4765).
-    for (const slot of this.#candidateSlots(this.#ring)) {
+    // Pre-warm only Stage-1 active pass chunks in parallel with WebGPU device creation so
+    // lazy splitting adds zero serial waterfall latency to first frame (#4765, #6353).
+    const { stage1 } = partitionBootSlots(this.#candidateSlots(this.#ring), this.#twoStageBoot);
+    for (const slot of stage1) {
       if (slot.module === null && slot.load !== null) {
-        void this.#loadSlot(slot).catch(() => {});
+        void loadPassSlot(slot).catch(() => {});
       }
     }
     const gpu = await createGpu(this.#opts.gpu ?? globalThis.navigator?.gpu);
@@ -1361,7 +1311,7 @@ export class Renderer {
       }
       this.uniforms.resetHistory();
       this.#opts.onDevice?.(gpu);
-      if (this.#ring) await this.#initPasses(gen);
+      if (this.#ring) await this.#startInitPasses(gen);
       if (this.#destroyed) {
         throw new Error('renderer destroyed during start');
       }
@@ -1418,7 +1368,7 @@ export class Renderer {
   ): Promise<RenderPass | null> {
     let p: RenderPass | undefined;
     try {
-      const mod = slot.module ?? (await (preloaded ?? this.#loadSlot(slot)));
+      const mod = slot.module ?? (await (preloaded ?? loadPassSlot(slot)));
       if (this.#destroyed || isStale?.() || this.#lostDevice === device) return null;
       if (!isPassEnabled(mod, this.#ecology.flags, ring)) return null;
       p = mod.default();
@@ -1464,6 +1414,7 @@ export class Renderer {
   }
 
   #reconcilePassesForRing(ring: RingSpec, forceSync: boolean): void {
+    this.#bootStages.cancelPending();
     const nextSlots = this.#candidateSlots(ring);
     const nextSet = new Set(nextSlots);
     let changed = false;
@@ -1490,8 +1441,18 @@ export class Renderer {
       this.#notifyOnPasses(ring);
     }
     if (missing.length > 0) {
-      void this.#mountAdditionalPasses(missing, ring, this.#setupGen, reconcileGen);
+      this.#mountAdditionalPassesTracked(missing, ring, this.#setupGen, reconcileGen);
     }
+  }
+
+  #mountAdditionalPassesTracked(
+    slots: readonly PassSlot[],
+    ring: RingSpec,
+    setupGen: number,
+    reconcileGen: number,
+  ): void {
+    const p = this.#mountAdditionalPasses(slots, ring, setupGen, reconcileGen);
+    this.#bootStages.trackMount(p);
   }
 
   async #initPassBatch(
@@ -1506,7 +1467,7 @@ export class Renderer {
     const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
     for (const s of slots) {
       if (s.module === null) {
-        const loadPromise = this.#loadSlot(s);
+        const loadPromise = loadPassSlot(s);
         loadPromise.catch(() => {});
         pendingLoads.set(s, loadPromise);
       }
@@ -1600,17 +1561,27 @@ export class Renderer {
     this.#notifyOnPasses(activeRing);
   }
 
+  #startInitPasses(gen: number): Promise<void> {
+    const p = this.#initPasses(gen).finally(() => {
+      if (this.#initPassesPromise === p) this.#initPassesPromise = null;
+    });
+    this.#initPassesPromise = p;
+    return p;
+  }
+
   async #initPasses(gen: number): Promise<void> {
     const gpu = this.#gpu;
     const ring = this.#ring;
     if (!gpu || !ring) return;
     this.#initPassesInFlight = true;
     let made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    let stage2: PassSlot[] = [];
     const isStale = (): boolean =>
       gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0;
     try {
-      const candidates = this.#candidateSlots(ring);
-      made = await this.#initPassBatch(candidates, gpu.device, ring, isStale);
+      const partitioned = partitionBootSlots(this.#candidateSlots(ring), this.#twoStageBoot);
+      stage2 = partitioned.stage2;
+      made = await this.#initPassBatch(partitioned.stage1, gpu.device, ring, isStale);
     } finally {
       if (gen === this.#setupGen) {
         this.#initPassesInFlight = false;
@@ -1634,12 +1605,33 @@ export class Renderer {
     if (this.#hasCraftState) this.#applyCraftState();
     this.#sidekick.syncPasses(this.#passes);
     const activeRing = this.#ring;
-    if (activeRing && activeRing !== ring) {
-      this.#reconcilePassesForRing(activeRing, true);
-      return;
+    const craftPending = this.#ecology.consumeCraftPending();
+    if (activeRing && (activeRing !== ring || craftPending)) {
+      this.#reconcilePassesForRing(activeRing, activeRing !== ring);
+      if (activeRing !== ring || craftPending) return;
     }
     this.#syncSegments();
     this.#notifyOnPasses(ring);
+    if (
+      stage2.length > 0 &&
+      !this.#destroyed &&
+      gen === this.#setupGen &&
+      this.#lostDevice !== gpu.device
+    ) {
+      this.#bootStages.queue({
+        slots: stage2,
+        ring,
+        setupGen: gen,
+        reconcileGen: this.#reconcileGen,
+        onKick: (entry) =>
+          this.#mountAdditionalPassesTracked(
+            entry.slots,
+            entry.ring,
+            entry.setupGen,
+            entry.reconcileGen,
+          ),
+      });
+    }
   }
 
   #syncSegments(): void {
@@ -1719,6 +1711,8 @@ export class Renderer {
     this.#ctx.postToneMapHooks = undefined;
     this.#reconcileGen++;
     this.#initPassesInFlight = false;
+    this.#initPassesPromise = null;
+    this.#bootStages.cancelPending();
     for (const p of this.#passes) this.#guard(p, () => p.destroy(), 'destroy');
     this.#passes = [];
     this.#mountedSlots.clear();

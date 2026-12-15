@@ -57,6 +57,8 @@ struct VOut {
   @location(4) @interpolate(flat) fadeCode: f32,
   // xyz: object-space leaf tuft cell coord, w: leaf retention threshold (1.0 = keep all)
   @location(5) leafCellAndKeep: vec4<f32>,
+  // xyz: unit vector toward camera, w: distance in metres
+  @location(6) viewDirDist: vec4<f32>,
 };
 
 struct TreeMeshGeom {
@@ -201,9 +203,14 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   if (frame.season.z > 0.0) {
     let normalUp = clamp(in.normal.y, 0.0, 1.0);
     let snowCover = seasonSnowOnFlat(normalUp, 1.0 - normalUp);
-    if (snowCover > 0.0) {
-      let canopySnowW = snowCover * (0.85 * isLeaf + 0.35 * (1.0 - isLeaf));
-      albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), canopySnowW);
+    let rootSnowCollar =
+      (1.0 - smoothstep(-0.04, 0.35, g.lh)) *
+      clamp(frame.season.z, 0.0, 1.0) *
+      (1.0 - isLeaf) *
+      0.75;
+    let totalSnowW = max(snowCover * (0.85 * isLeaf + 0.35 * (1.0 - isLeaf)), rootSnowCollar);
+    if (totalSnowW > 0.0) {
+      albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), totalSnowW);
     }
   }
   let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -213,9 +220,9 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
   let shadedAlbedo = calmedAlbedo * brightTrim;
 
+  let viewDir = -camRelPos / max(distM, 1e-4);
   var backScatter = 0.0;
   if (isLeaf > 0.0) {
-    let viewDir = -camRelPos / max(distM, 1e-4);
     let sunLen = length(frame.sunDir.xyz);
     let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
     let bs = clamp(dot(viewDir, -L), 0.0, 1.0);
@@ -231,6 +238,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     in.position * 2.2 + vec3<f32>(inst.yawTintFadePhase.w * 7.13),
     leafKeepThresh,
   );
+  out.viewDirDist = vec4<f32>(viewDir, distM);
   return out;
 }
 
@@ -239,8 +247,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
   var frondN = in.worldNormal;
   var frondBack = in.shadeData.y;
+  var frondTrans = 0.0;
   var duskBoost = vec3<f32>(0.0);
-  if ((bucket.ids.x & 64u) == 0u) {
+  let isLod0 = (bucket.ids.x & 64u) == 0u;
+  if (isLod0) {
     let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
     let fr = sampleFrondCardLod0(
       in.leafCellAndKeep.xy * 0.45,
@@ -252,8 +262,10 @@ fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
     );
     frondN = fr.normalPerturbed;
     frondBack += fr.transmission * 0.25;
+    frondTrans = fr.transmission;
     duskBoost = in.shadedAlbedo * (fm.w * in.shadeData.x * mix(0.95, 0.22, clamp(frame.sunDir.w, 0.0, 1.0)));
   }
+  duskBoost += shadeTreeCrownDetail(frondN, in.viewDirDist, in.shadeData.x, isLod0, frondTrans);
   return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);
 }
 
@@ -262,9 +274,11 @@ fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   var frondN = in.worldNormal;
   var frondBack = in.shadeData.y;
+  var frondTrans = 0.0;
   var frondKeep = true;
   var duskBoost = vec3<f32>(0.0);
-  if ((bucket.ids.x & 64u) == 0u) {
+  let isLod0 = (bucket.ids.x & 64u) == 0u;
+  if (isLod0) {
     let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
     let fr = sampleFrondCardLod0(
       in.leafCellAndKeep.xy * 0.45,
@@ -276,6 +290,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     );
     frondN = fr.normalPerturbed;
     frondBack += fr.transmission * 0.25;
+    frondTrans = fr.transmission;
     frondKeep = fr.keep;
     duskBoost = in.shadedAlbedo * (fm.w * in.shadeData.x * mix(0.95, 0.22, clamp(frame.sunDir.w, 0.0, 1.0)));
   }
@@ -285,5 +300,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (!treeLeafThinKeep(in.leafCellAndKeep.xyz, in.leafCellAndKeep.w)) {
     discard;
   }
+  duskBoost += shadeTreeCrownDetail(frondN, in.viewDirDist, in.shadeData.x, isLod0, frondTrans);
   return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);
 }

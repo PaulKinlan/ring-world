@@ -11,8 +11,16 @@ import {
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
+  COMPASS_READY_EVENT,
+  COMPASS_TARGET_EVENT,
+  type CompassTargetDetail,
+  ECHO_STONES_EVENT,
+  ECHO_STONES_READY_EVENT,
+} from '@arcward/ui';
+import {
   decodeInscription,
   generateRingHistory,
+  type HeroLandmarkSite,
   LORE_CONCEPT_IDS,
   type LoreConceptId,
   type RingContext,
@@ -24,6 +32,11 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { yieldToMain } from '../skeleton/frame-yield.ts';
 import { createLoreWhisperPill } from './clue-ui.ts';
+import {
+  type CompassEchoStoneTarget,
+  resolveCompassPipTarget,
+  sanitizeEchoStoneTargets,
+} from './compass-pip.ts';
 import { createLoreJourneyBridge } from './journey-bridge.ts';
 import {
   createLoreInscriptionsSender,
@@ -32,6 +45,7 @@ import {
   type LoreRingHistoryRenderSpec,
 } from './render-bridge.ts';
 import {
+  mergeAncientEchoStoneInscriptions,
   type ScanSiteInscriptionsResult,
   scanSiteInscriptionsSliced,
   scanSiteInscriptionsSync,
@@ -80,6 +94,9 @@ export const LORE_OPTION_B_SEAM_MARGIN = 0.04;
 
 /** Maximum 3D approach distance (metres) from an unstudied carved site to trigger a quiet whisper. */
 export const LORE_WHISPER_RANGE_M = 45;
+
+/** Minimum horizontal movement (metres) from boot/ring origin before proximity auto-study whispers fire. */
+export const LORE_WHISPER_MIN_DISPLACEMENT_M = 8;
 
 /** Minimum cooldown (ms) between consecutive approach whispers. */
 export const LORE_WHISPER_COOLDOWN_MS = 8_000;
@@ -358,8 +375,14 @@ export function attachLoreDecoder(
   let decodedSet = new Set<LoreConceptId>();
   let localInscriptions: SiteInscription[] = [];
   let localRenderItems: LoreInscriptionRenderItem[] = [];
+  let localHeroLandmarks: readonly HeroLandmarkSite[] = [];
+  let localEchoStones: CompassEchoStoneTarget[] = [];
+  let lastCompassSig = '';
+  let lastCompassDetail: CompassTargetDetail = { bearingDeg: null };
   let hasLastScan = false;
   let lastScanPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let bootOriginPos: RingPos | null = null;
+  let hasMovedSinceBoot = false;
   let scanGen = 0;
   let lastPayload: ScriptDecoderPanelDetail | null = null;
   const modelSiteTileCache = new Map<string, readonly ModelSite[]>();
@@ -406,6 +429,13 @@ export function attachLoreDecoder(
       for (const c of concepts) decodedSet.add(c);
     },
     showWhisper: (text) => whisperPill.show(text),
+    onCompassClueRegistered: (clue) => {
+      syncCompassTarget(false);
+      if (!stopped && !isCleanViewActive(doc)) {
+        whisperPill.show(`Compass: ${clue.targetLabel} (${clue.bearing}) · Shift+L`);
+      }
+    },
+    onCompassStateChange: () => syncCompassTarget(false),
   });
 
   function hydrateRing(spec: RingSpec | undefined, label: string): void {
@@ -415,6 +445,8 @@ export function attachLoreDecoder(
     currentLabel = typeof label === 'string' && label.length > 0 ? label : 'ring';
     sentHistoryKey = null;
     localRenderItems = [];
+    localHeroLandmarks = [];
+    localEchoStones = [];
     modelSiteTileCache.clear();
     lastWhisperAtMs = Number.NEGATIVE_INFINITY;
     journeyBridge.onHydrateBegin();
@@ -428,6 +460,7 @@ export function attachLoreDecoder(
       selectedConcept = null;
       safeCall(() => sender?.clear(prevKey || undefined));
       journeyBridge.onHydrateReady(null);
+      syncCompassTarget(false);
       return;
     }
     try {
@@ -447,8 +480,11 @@ export function attachLoreDecoder(
       progress = loaded;
       decodedSet = new Set<LoreConceptId>(progress.decoded);
       hasLastScan = false;
+      bootOriginPos = currentViewPos();
+      hasMovedSinceBoot = false;
       selectedConcept = null;
       journeyBridge.onHydrateReady(progress.journeyClue ?? null);
+      syncCompassTarget(false);
     } catch {
       currentSpec = undefined;
       currentKey = '';
@@ -459,6 +495,7 @@ export function attachLoreDecoder(
       selectedConcept = null;
       safeCall(() => sender?.clear(prevKey || undefined));
       journeyBridge.onHydrateReady(null);
+      syncCompassTarget(false);
     }
   }
 
@@ -470,6 +507,7 @@ export function attachLoreDecoder(
       spec: currentSpec,
       rawPos,
       modelSiteTileCache,
+      echoStones: localEchoStones,
       sanitizePos: sanitizeRingPos,
       safeDeltaS: safeLoreDeltaS,
       absSFromPos,
@@ -477,9 +515,35 @@ export function attachLoreDecoder(
     };
   }
 
+  function syncCompassTarget(force = false): void {
+    if (stopped || !doc) return;
+    let nextDetail: CompassTargetDetail = { bearingDeg: null };
+    if (isValidRingSpec(currentSpec)) {
+      const target = resolveCompassPipTarget({
+        spec: currentSpec,
+        viewerPos: currentViewPos(),
+        journeyClue: journeyBridge.getJourneyClue(),
+        heroLandmarks: localHeroLandmarks,
+        echoStones: localEchoStones,
+        studiedSiteIds: new Set(progress.studiedSites),
+        sanitizePos: sanitizeRingPos,
+        safeDeltaS: safeLoreDeltaS,
+      });
+      if (target) {
+        nextDetail = { bearingDeg: target.bearingDeg, label: target.label };
+      }
+    }
+    const sig = `${nextDetail.bearingDeg ?? 'none'}|${nextDetail.label ?? ''}|${currentKey}`;
+    if (!force && sig === lastCompassSig) return;
+    lastCompassSig = sig;
+    lastCompassDetail = nextDetail;
+    emitEvent(doc, COMPASS_TARGET_EVENT, nextDetail);
+  }
+
   function applyScanResult(res: ScanSiteInscriptionsResult): void {
     localInscriptions = res.inscriptions;
     localRenderItems = res.renderItems;
+    localHeroLandmarks = res.heroLandmarks;
     lastScanPos = res.scanPos;
     hasLastScan = true;
   }
@@ -490,6 +554,7 @@ export function attachLoreDecoder(
     if (!input) {
       localInscriptions = [];
       localRenderItems = [];
+      localHeroLandmarks = [];
       return;
     }
     applyScanResult(scanSiteInscriptionsSync(input));
@@ -512,6 +577,7 @@ export function attachLoreDecoder(
         applyScanResult(res);
         pushRenderState();
         publish(true);
+        syncCompassTarget(false);
       })
       .catch(() => {
         // Isolate unexpected async scan failures without crashing boot.
@@ -671,6 +737,7 @@ export function attachLoreDecoder(
     );
     pushRenderState();
     publish(false);
+    syncCompassTarget(false);
     return { studied: true, site, newlyDecodedCount: newlyDecoded };
   }
 
@@ -689,6 +756,18 @@ export function attachLoreDecoder(
     if (isCleanViewActive(doc)) {
       whisperPill.hide();
       journeyBridge.hideCard();
+    }
+    if (!hasMovedSinceBoot && bootOriginPos) {
+      const movedS = safeLoreDeltaS(bootOriginPos, pos, currentSpec.circumferenceM);
+      const movedU = pos.u - bootOriginPos.u;
+      if (
+        !Number.isFinite(movedS) ||
+        !Number.isFinite(movedU) ||
+        Math.hypot(movedS, movedU) < LORE_WHISPER_MIN_DISPLACEMENT_M
+      ) {
+        return;
+      }
+      hasMovedSinceBoot = true;
     }
     const now = Date.now();
     if (
@@ -766,6 +845,7 @@ export function attachLoreDecoder(
       checkProximityWhisper(pos);
       result = lastPayload ?? result;
     }
+    syncCompassTarget(false);
     return result;
   }
 
@@ -833,10 +913,41 @@ export function attachLoreDecoder(
 
   const onFirstLightNext = (ev: Event): void => journeyBridge.onFirstLightNext(ev);
   const onOpenJourneyClue = (): void => journeyBridge.onOpenJourneyClue();
+  const onCompassReady = (): void => {
+    if (stopped || !doc) return;
+    emitEvent(doc, COMPASS_TARGET_EVENT, lastCompassDetail);
+  };
+  const onEchoStones = (ev: Event): void => {
+    if (stopped || !ev) return;
+    localEchoStones = sanitizeEchoStoneTargets((ev as CustomEvent<unknown>).detail);
+    if (hasLastScan && ctx && history && isValidRingSpec(currentSpec)) {
+      const added = mergeAncientEchoStoneInscriptions(
+        {
+          ctx,
+          history,
+          spec: currentSpec,
+          echoStones: localEchoStones,
+          sanitizePos: sanitizeRingPos,
+          safeDeltaS: safeLoreDeltaS,
+          isInOptionBWindow: isLorePosInOptionBWindow,
+          inscriptions: localInscriptions,
+          renderItems: localRenderItems,
+        },
+        currentViewPos(),
+      );
+      if (added > 0) {
+        pushRenderState();
+        publish(true);
+      }
+    }
+    syncCompassTarget(false);
+  };
 
   doc?.addEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
   doc?.addEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener);
+  doc?.addEventListener(COMPASS_READY_EVENT, onCompassReady as EventListener);
+  doc?.addEventListener(ECHO_STONES_EVENT, onEchoStones as EventListener);
   win?.addEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener);
   win?.addEventListener('first-light:next', onFirstLightNext as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
@@ -874,6 +985,7 @@ export function attachLoreDecoder(
   } else {
     refreshNowInternal(true, false);
   }
+  if (doc) emitEvent(doc, ECHO_STONES_READY_EVENT, undefined);
 
   return {
     get dialogOpen() {
@@ -903,6 +1015,10 @@ export function attachLoreDecoder(
         doc?.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener),
       );
       safeCall(() =>
+        doc?.removeEventListener(COMPASS_READY_EVENT, onCompassReady as EventListener),
+      );
+      safeCall(() => doc?.removeEventListener(ECHO_STONES_EVENT, onEchoStones as EventListener));
+      safeCall(() =>
         win?.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener),
       );
       safeCall(() =>
@@ -916,11 +1032,16 @@ export function attachLoreDecoder(
       }
       localInscriptions = [];
       localRenderItems = [];
+      localHeroLandmarks = [];
+      localEchoStones = [];
+      lastCompassSig = '';
+      lastCompassDetail = { bearingDeg: null };
       lastPayload = null;
       ctx = null;
       history = null;
       journeyBridge.stop(currentKey);
       if (doc) {
+        emitEvent(doc, COMPASS_TARGET_EVENT, { bearingDeg: null });
         emitEvent(doc, SCRIPT_DECODER_EVENT, { active: false });
         emitEvent(doc, LORE_INSCRIPTIONS_EVENT, {
           active: false,

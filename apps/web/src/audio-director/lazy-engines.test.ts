@@ -21,6 +21,7 @@ import {
   computeExcavationBedTargets,
   computeObsidianSteppeTargets,
   computeRedwoodCanopyTargets,
+  computeSalarSaltflatsTargets,
   computeShelterHearthTargets,
   computeSoaringWindTargets,
   computeTidalEstuaryTargets,
@@ -42,6 +43,7 @@ import {
   emptyExcavationBedSample,
   emptyObsidianSteppeSample,
   emptyRedwoodCanopySample,
+  emptySalarSaltflatsSample,
   emptyShelterHearthSample,
   emptySoaringWindSample,
   emptyTidalEstuarySample,
@@ -53,6 +55,7 @@ import {
   habitatProfileFromRing,
   OBSIDIAN_STEPPE_VACUUM_DENSITY,
   REDWOOD_CANOPY_VACUUM_DENSITY,
+  SALAR_SALTFLATS_VACUUM_DENSITY,
   SHELTER_HEARTH_VACUUM_DENSITY,
   SOARING_WIND_VACUUM_DENSITY,
   TIDAL_ESTUARY_VACUUM_DENSITY,
@@ -508,6 +511,21 @@ function makeSpyLoaders(): {
           triggerReefBubble() {},
         }) as unknown as ReturnType<Awaited<ReturnType<AudioDirectorEngineLoaders['coralLagoon']>>>;
     },
+    salarSaltflats: async () => {
+      loadCounts.salarSaltflats++;
+      return () =>
+        makeSampleHandle(
+          'salarSaltflats',
+          emptySalarSaltflatsSample,
+          computeSalarSaltflatsTargets,
+          {
+            triggerCrustCrackle() {},
+            triggerBrineChime() {},
+          },
+        ) as unknown as ReturnType<
+          Awaited<ReturnType<AudioDirectorEngineLoaders['salarSaltflats']>>
+        >;
+    },
   };
 
   return {
@@ -556,7 +574,7 @@ describe('audio-director lazy per-biome engines & narrow shims (#4765)', () => {
         expect(match[1], file).not.toMatch(/(?:^|,)\s*start[A-Z]/);
       }
     }
-    expect(Object.keys(DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS)).toHaveLength(21);
+    expect(Object.keys(DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS)).toHaveLength(22);
   });
 
   it('keeps inlined scalar threshold mirrors strictly equal to canonical @arcward/audio exports', () => {
@@ -574,6 +592,7 @@ describe('audio-director lazy per-biome engines & narrow shims (#4765)', () => {
       EXCAVATION_BED_VACUUM_DENSITY,
       OBSIDIAN_STEPPE_VACUUM_DENSITY,
       REDWOOD_CANOPY_VACUUM_DENSITY,
+      SALAR_SALTFLATS_VACUUM_DENSITY,
       SHELTER_HEARTH_VACUUM_DENSITY,
       SOARING_WIND_VACUUM_DENSITY,
       TIDAL_ESTUARY_VACUUM_DENSITY,
@@ -584,7 +603,7 @@ describe('audio-director lazy per-biome engines & narrow shims (#4765)', () => {
     });
   });
 
-  it('keeps 16 dormant situational/biome engines unloaded on bare / unlock and wakes each on demand', async () => {
+  it('keeps 17 dormant situational/biome engines unloaded on bare / unlock and wakes each on demand', async () => {
     vi.stubGlobal('AudioWorkletNode', class FakeAudioWorkletNode {});
     const winTarget = new FakeEventTarget();
     const docTarget = new FakeEventTarget();
@@ -622,7 +641,7 @@ describe('audio-director lazy per-biome engines & narrow shims (#4765)', () => {
     expect(ctrl.getStatus().water.active).toBe(true);
     expect(ctrl.getStatus().redwoodCanopy.active).toBe(true);
 
-    // Bare `/` midday inland walk loads ONLY the 5 active engines — all 16 dormant engines stay unloaded!
+    // Bare `/` midday inland walk loads ONLY the 5 active engines — all 17 dormant engines stay unloaded!
     expect(spies.loadedKeys()).toEqual(['biome', 'habitat', 'redwoodCanopy', 'traversal', 'water']);
     expect(ctrl.getStatus().cylinder.active).toBe(false);
     expect(ctrl.getStatus().volcanic.active).toBe(false);
@@ -725,6 +744,10 @@ describe('audio-director lazy per-biome engines & narrow shims (#4765)', () => {
     harness.swapRing(makeSpec({ generator: 'coral-atoll-v1' }));
     await flushMicrotasks();
     expect(ctrl.getStatus().coralLagoon.active).toBe(true);
+
+    harness.swapRing(makeSpec({ generator: 'salt-flats-v1' }));
+    await flushMicrotasks();
+    expect(ctrl.getStatus().salarSaltflats.active).toBe(true);
 
     // Every engine loaded at most once.
     for (const [k, count] of Object.entries(spies.loadCounts)) {

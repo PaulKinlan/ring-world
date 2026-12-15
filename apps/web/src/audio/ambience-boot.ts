@@ -10,7 +10,11 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from './a11y-bridge.ts';
-import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
+import {
+  type AudioGestureUnlock,
+  enqueueAudioPostUnlock,
+  releaseUnlockedAudioContext,
+} from './gesture-unlock.ts';
 import { computeSlabThicknessM } from './slab.ts';
 
 const POLL_MS = 100;
@@ -21,6 +25,9 @@ export const AMBIENCE_WITH_SOUNDSCAPE_VOLUME = 0.08;
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
 const TELEPORT_POLL_M = 50_000;
+const AUDIO_DIRECTOR_ACTIVE_ATTR = 'data-arcward-audio-director';
+const AUDIO_DIRECTOR_STATUS_EVENT = 'arcward:audio-director-status';
+const AUDIO_DIRECTOR_GLOBAL_KEY = '__arcwardAudioDirector';
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
@@ -46,6 +53,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
   let hasPrev = false;
   let prevTimeMs = 0;
   const hasSoundscapeFlag = Array.isArray(app?.flags) && app.flags.includes('audio-soundscape');
+  const hasDirectorFlag = Array.isArray(app?.flags) && app.flags.includes('audio-director');
   const readSoundscapeActive = (): boolean => {
     if (hasSoundscapeFlag) return true;
     try {
@@ -57,9 +65,38 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
       return false;
     }
   };
+  const readDirectorActive = (): boolean => {
+    if (hasDirectorFlag) return true;
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        document.documentElement?.getAttribute?.(AUDIO_DIRECTOR_ACTIVE_ATTR) === 'on'
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore restricted document attribute reads.
+    }
+    try {
+      const globalCtrl = (
+        globalThis as unknown as {
+          __arcwardAudioDirector?: { getStatus?: () => { readonly active?: boolean } };
+        }
+      )[AUDIO_DIRECTOR_GLOBAL_KEY];
+      return globalCtrl?.getStatus?.()?.active === true;
+    } catch {
+      return false;
+    }
+  };
   let soundscapeActive = readSoundscapeActive();
+  let directorActive = readDirectorActive();
+  const isSuppressedBySoundscapeAndDirector = () => soundscapeActive && directorActive;
   const effectiveBaseVolume = () =>
-    soundscapeActive ? AMBIENCE_WITH_SOUNDSCAPE_VOLUME : AMBIENCE_BASE_VOLUME;
+    isSuppressedBySoundscapeAndDirector()
+      ? 0
+      : soundscapeActive
+        ? AMBIENCE_WITH_SOUNDSCAPE_VOLUME
+        : AMBIENCE_BASE_VOLUME;
 
   const applyOutputVolume = () => {
     if (disposed || !handle) return;
@@ -84,9 +121,22 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     soundscapeActive = next;
     applyOutputVolume();
   };
+  const onDirectorStatus = (ev: Event) => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<{ active?: unknown }> | undefined)?.detail;
+    const next =
+      hasDirectorFlag ||
+      (detail && typeof detail === 'object' && Object.hasOwn(detail, 'active')
+        ? detail.active === true
+        : readDirectorActive());
+    if (next === directorActive) return;
+    directorActive = next;
+    applyOutputVolume();
+  };
   try {
     if (typeof document !== 'undefined') {
       document.addEventListener?.(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+      document.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT, onDirectorStatus);
     }
   } catch {
     // Ignore restricted document environments cleanly.
@@ -121,15 +171,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     }
     const closing = ctx;
     ctx = null;
-    if (closing) {
-      // Close in the same tick as dispose so the device is released at once;
-      // a throwing or non-promise close() must not break teardown.
-      try {
-        void Promise.resolve(closing.close()).catch(() => {});
-      } catch {
-        // Ignore synchronous close() errors on teardown.
-      }
-    }
+    releaseUnlockedAudioContext(closing, gesture);
   };
 
   const updateFromPose = (
@@ -244,7 +286,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
           const a11y = a11ySub.get();
           const muteFactor = muteSub.get() ? 0 : 1;
           const startWorklet = async () => {
-            if (disposed) {
+            if (disposed || isSuppressedBySoundscapeAndDirector()) {
               releaseAudio();
               return;
             }
@@ -305,6 +347,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     try {
       if (typeof document !== 'undefined') {
         document.removeEventListener?.(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+        document.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT, onDirectorStatus);
       }
     } catch {
       // Ignore soundscape state cleanup errors.

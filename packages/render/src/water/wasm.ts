@@ -9,6 +9,7 @@ import {
   tileEdgeM,
   tileKeyString,
 } from '@arcward/core';
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../wasm-idle.ts';
 import type { PackedWaterTile, PackWaterTileOptions } from './tiles.ts';
 import { WATER_TILES_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 
@@ -45,8 +46,18 @@ interface WaterTilesWasmRuntime {
 }
 
 let wasmDisabledForTesting = false;
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: WaterTilesWasmRuntime | null | undefined;
 let cachedBytes: Uint8Array | null = null;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedRuntime = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 8-page water-tiles WASM instance while keeping the compiled Module cached. */
+export function disposeWaterTilesWasmInstance(): void {
+  idleCtrl.dispose();
+}
 
 function decodeBase64(b64: string): Uint8Array {
   const globalBuf = (globalThis as { Buffer?: { from(s: string, enc: string): Uint8Array } })
@@ -74,14 +85,19 @@ export function getWaterTilesWasmBytes(): Uint8Array {
 
 function getRuntime(): WaterTilesWasmRuntime | null {
   if (wasmDisabledForTesting) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) idleCtrl.touch();
+    return cachedRuntime;
+  }
   if (typeof WebAssembly === 'undefined') {
     cachedRuntime = null;
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(getWaterTilesWasmBytes() as BufferSource);
-    const inst = new WebAssembly.Instance(mod, {});
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getWaterTilesWasmBytes() as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exports = inst.exports as unknown as WaterTilesKernelExports;
     const buf = exports.mem.buffer;
     cachedRuntime = {
@@ -91,6 +107,7 @@ function getRuntime(): WaterTilesWasmRuntime | null {
       u8: new Uint8Array(buf),
       f32: new Float32Array(buf),
     };
+    idleCtrl.touch();
   } catch {
     cachedRuntime = null;
   }

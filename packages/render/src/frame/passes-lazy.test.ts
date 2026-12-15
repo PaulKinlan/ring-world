@@ -11,6 +11,8 @@ import {
 import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { type PassSlot, partitionBootSlots, STAGE1_BOOT_PASS_IDS } from './boot-stages.ts';
+import { DEFAULT_PASS_MODULES } from './default-passes.ts';
 import {
   CLOSED_CYLINDER_AUTO_FLAGS,
   discoverPasses,
@@ -25,8 +27,13 @@ import {
   LazyEcology,
   loadEnabledPasses,
   PASS_METADATA,
+  STAGE1_DEFAULT_PASS_IDS,
+  STAGE2_HIFI_PASS_IDS,
+  STAGE2_WORLD_PASS_IDS,
 } from './passes-lazy.ts';
 import { Renderer } from './renderer.ts';
+import { STAGE2_HIFI_PASS_MODULES } from './stage2-hifi-passes.ts';
+import { STAGE2_WORLD_PASS_MODULES } from './stage2-world-passes.ts';
 
 const BARE_ROOT_RENDER_FLAGS = new Set<string>([
   'render-sky',
@@ -309,6 +316,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
       );
     }
     for (const excluded of [
+      'craft',
       'sky',
       'atmosphere',
       'debug',
@@ -330,6 +338,151 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     expect(loaded.map((e) => e.id)).toContain('terrain');
     expect(loaded.map((e) => e.id)).toContain('prepass');
     expect(loaded.map((e) => e.id)).toContain('hifi-sky');
+  });
+
+  it('splits Stage-1, Stage-2 HiFi, and mobile-dropped Stage-2 world bundles cleanly (#6420)', async () => {
+    const s1 = new Set(STAGE1_DEFAULT_PASS_IDS);
+    const s2Hifi = new Set(STAGE2_HIFI_PASS_IDS);
+    const s2World = new Set(STAGE2_WORLD_PASS_IDS);
+
+    expect(s1.size).toBe(STAGE1_DEFAULT_PASS_IDS.length);
+    expect(s2Hifi.size).toBe(STAGE2_HIFI_PASS_IDS.length);
+    expect(s2World.size).toBe(STAGE2_WORLD_PASS_IDS.length);
+
+    for (const id of s1) {
+      expect(STAGE1_BOOT_PASS_IDS.has(id), `${id} in Stage-1 default bundle`).toBe(true);
+      expect(s2Hifi.has(id)).toBe(false);
+      expect(s2World.has(id)).toBe(false);
+    }
+    for (const id of [...s2Hifi, ...s2World]) {
+      expect(STAGE1_BOOT_PASS_IDS.has(id), `${id} must not be Stage-1`).toBe(false);
+    }
+    for (const id of s2Hifi) {
+      expect(s2World.has(id)).toBe(false);
+    }
+
+    expect([...s1, ...s2Hifi, ...s2World].sort()).toEqual([...DEFAULT_BOOT_PASS_IDS].sort());
+    expect(Object.keys(DEFAULT_PASS_MODULES).sort()).toEqual([...s1].sort());
+    expect(Object.keys(STAGE2_HIFI_PASS_MODULES).sort()).toEqual([...s2Hifi].sort());
+    expect(Object.keys(STAGE2_WORLD_PASS_MODULES).sort()).toEqual([...s2World].sort());
+
+    // Mobile / low-start bare-root flags omit living-ring, world-objects, scenery, and
+    // bare-root-lazy passes, so enabledLazyPasses must never schedule STAGE2_WORLD_PASS_IDS.
+    const entries = discoverLazyPasses();
+    const lowStartFlags = new Set(
+      [...BARE_ROOT_RENDER_FLAGS].filter(
+        (f) => f !== 'digging' && f !== 'world-markings' && f !== 'building',
+      ),
+    );
+    const lowStartIds = new Set(
+      enabledLazyPasses(entries, lowStartFlags, { ends: 'rim', bands: 1 }).map((e) => e.id),
+    );
+    for (const worldId of s2World) {
+      expect(lowStartIds.has(worldId), `mobile/low-start must skip ${worldId}`).toBe(false);
+    }
+
+    // Partitioning into Stage-1 vs Stage-2 never puts any Stage-2 pass in Stage-1 slots.
+    const desktopFlags = new Set([...BARE_ROOT_RENDER_FLAGS, 'fauna', 'models', 'arch-optics']);
+    const desktopCandidates: PassSlot[] = enabledLazyPasses(entries, desktopFlags, {
+      ends: 'rim',
+      bands: 1,
+    }).map((e) => ({
+      id: e.id,
+      meta: e.meta,
+      module: null,
+      load: e.load,
+      loadPromise: null,
+    }));
+    const partitioned = partitionBootSlots(desktopCandidates, true);
+    for (const slot of partitioned.stage1) {
+      expect(s2Hifi.has(slot.id), `Stage-1 must exclude ${slot.id}`).toBe(false);
+      expect(s2World.has(slot.id), `Stage-1 must exclude ${slot.id}`).toBe(false);
+    }
+    expect(partitioned.stage2.some((slot) => s2Hifi.has(slot.id))).toBe(true);
+    expect(partitioned.stage2.some((slot) => s2World.has(slot.id))).toBe(true);
+  });
+
+  it('loads Stage-1 passes without dynamically importing Stage-2 chunks, and skips stage2-world on low-start (#6420)', async () => {
+    vi.resetModules();
+    let stage1Loads = 0;
+    let stage2HifiLoads = 0;
+    let stage2WorldLoads = 0;
+    const stubModule = (flagName: string): PassModule => ({
+      flag: flagName,
+      default: () =>
+        ({ name: flagName, order: 100, init() {}, encode() {} }) as unknown as ReturnType<
+          PassModule['default']
+        >,
+    });
+
+    vi.doMock('./default-passes.ts', () => {
+      stage1Loads++;
+      return {
+        DEFAULT_PASS_MODULES: {
+          terrain: stubModule('render-terrain'),
+          'hifi-sky': stubModule('atmo-hifi'),
+          'atmosphere-hifi': stubModule('atmo-hifi'),
+          'atmo-hifi-apply': stubModule('atmo-hifi'),
+        },
+      };
+    });
+    vi.doMock('./stage2-hifi-passes.ts', () => {
+      stage2HifiLoads++;
+      return {
+        STAGE2_HIFI_PASS_MODULES: {
+          ambient: stubModule('render-ambient'),
+        },
+      };
+    });
+    vi.doMock('./stage2-world-passes.ts', () => {
+      stage2WorldLoads++;
+      return {
+        STAGE2_WORLD_PASS_MODULES: {
+          models: stubModule('models'),
+        },
+      };
+    });
+
+    try {
+      const freshLazy = await import('./passes-lazy.ts');
+
+      // Stage-1 Frame-1 flags import only default-passes.ts.
+      const stage1Loaded = await freshLazy.loadEnabledPasses(
+        new Set(['render-terrain', 'atmo-hifi']),
+        { ends: 'rim', bands: 1 },
+      );
+      expect(stage1Loaded.map((e) => e.id).sort()).toEqual([
+        'atmo-hifi-apply',
+        'atmosphere-hifi',
+        'hifi-sky',
+        'terrain',
+      ]);
+      expect(stage1Loads).toBe(1);
+      expect(stage2HifiLoads).toBe(0);
+      expect(stage2WorldLoads).toBe(0);
+
+      // Mobile / low-start Stage-2 loads stage2-hifi-passes.ts but NEVER stage2-world-passes.ts.
+      const lowStartStage2 = await freshLazy.loadEnabledPasses(
+        new Set(['render-terrain', 'render-ambient']),
+        { ends: 'rim', bands: 1 },
+      );
+      expect(lowStartStage2.map((e) => e.id).sort()).toEqual(['ambient', 'terrain']);
+      expect(stage2HifiLoads).toBe(1);
+      expect(stage2WorldLoads).toBe(0);
+
+      // Desktop Stage-2 loads stage2-world-passes.ts cleanly when requested.
+      const desktopStage2 = await freshLazy.loadEnabledPasses(
+        new Set(['render-terrain', 'models']),
+        { ends: 'rim', bands: 1 },
+      );
+      expect(desktopStage2.map((e) => e.id).sort()).toEqual(['models', 'terrain']);
+      expect(stage2WorldLoads).toBe(1);
+    } finally {
+      vi.doUnmock('./default-passes.ts');
+      vi.doUnmock('./stage2-hifi-passes.ts');
+      vi.doUnmock('./stage2-world-passes.ts');
+      vi.resetModules();
+    }
   });
 });
 
@@ -589,6 +742,95 @@ describe('Renderer lazy pass lifecycle & structural pass hooks (#4765 Slice #1)'
       expect(slipstreamCalls).toBe(0);
     } finally {
       r.destroy();
+    }
+  });
+
+  it('defers dormant CraftPass in worker lazy mode until active craft telemetry arrives (#6321)', async () => {
+    const target = new EventTarget();
+    vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
+    vi.stubGlobal('removeEventListener', target.removeEventListener.bind(target));
+    let craftLoadCalls = 0;
+    let craftStates = 0;
+    const craftPass: RenderPass & { setCraftState(s: CraftTelemetry): void } = {
+      ...makeStubPass('craft', 330),
+      setCraftState() {
+        craftStates++;
+      },
+    };
+    const terrainPass = makeStubPass('terrain', 200);
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(['render-terrain', CRAFT_FLAG]),
+      quality: 'low',
+      lazyPasses: [
+        {
+          id: 'terrain',
+          meta: { flag: 'render-terrain' },
+          load: async () => ({ flag: 'render-terrain', default: () => terrainPass }),
+        },
+        {
+          id: 'craft',
+          meta: { flag: CRAFT_FLAG },
+          load: async () => {
+            craftLoadCalls++;
+            return { flag: CRAFT_FLAG, default: () => craftPass };
+          },
+        },
+      ],
+      gpu: makeFakeGpu(),
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['terrain']));
+      expect(craftLoadCalls).toBe(0);
+
+      // Inactive 'none' craft telemetry keeps CraftPass unloaded.
+      r.setCraftState({
+        tier: 'none',
+        mounted: false,
+        speedMps: 0,
+        velS: 0,
+        velU: 0,
+        velH: 0,
+        altAglM: 0,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: true,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+      await Promise.resolve();
+      expect(craftLoadCalls).toBe(0);
+      expect(r.stats.passes).toEqual(['terrain']);
+
+      // Activating craft dynamically loads CraftPass, mounts it, and forwards the telemetry snapshot.
+      r.setCraftState({
+        tier: 'flycycle',
+        mounted: true,
+        speedMps: 42,
+        velS: 42,
+        velU: 0,
+        velH: 0,
+        altAglM: 3,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: false,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['terrain', 'craft']));
+      expect(craftLoadCalls).toBe(1);
+      expect(craftStates).toBe(1);
+    } finally {
+      r.destroy();
+      vi.unstubAllGlobals();
     }
   });
 });

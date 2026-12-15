@@ -30,7 +30,7 @@ describe('AudioWorklet loader ?worker&url invariant (#4780)', () => {
     const addModuleLoaders = Object.entries(loaderSources).filter(([, src]) =>
       src.includes('audioWorklet.addModule'),
     );
-    expect(addModuleLoaders.length).toBe(37);
+    expect(addModuleLoaders.length).toBe(36);
 
     const violations: string[] = [];
     for (const [file, src] of addModuleLoaders) {

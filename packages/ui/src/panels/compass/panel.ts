@@ -2,13 +2,17 @@
 // azimuth ruler (`0° Spinward · +90° Rim · 180° Anti-spin · 270° -Rim`) updated smoothly in
 // the existing 4 Hz `ui.update` loop with zero DOM layout reads, hidden cleanly under `H`
 // clean view (`.aw-ui.aw-clean .aw-area { display: none }`) and compact/phone viewports.
-import { h, setText } from '../../dom.ts';
+import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import {
   buildCompassTicks,
   COMPASS_PX_PER_DEG,
+  COMPASS_READY_EVENT,
+  COMPASS_TARGET_EVENT,
   COMPASS_VIEW_WIDTH_PX,
+  type CompassTargetDetail,
   compassTapeOffsetPx,
+  compassTargetPipLayout,
   formatCompassReadout,
   normaliseHeadingDeg,
 } from './format.ts';
@@ -93,6 +97,24 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
   border-radius: 1px;
   background: var(--aw-accent);
 }
+.aw-p-compass .aw-compass-pip {
+  position: absolute;
+  top: 1px;
+  left: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--aw-accent);
+  opacity: 0.72;
+  transform: translate3d(-50%, 0, 0) rotate(45deg);
+  pointer-events: none;
+  transition: opacity 150ms ease-out;
+}
+.aw-p-compass .aw-compass-pip[hidden] { display: none; }
+.aw-p-compass .aw-compass-pip[data-clamped='left'],
+.aw-p-compass .aw-compass-pip[data-clamped='right'] {
+  opacity: 0.42;
+}
 .aw-p-compass .aw-compass-readout {
   text-align: center;
   font-size: 0.76em;
@@ -120,15 +142,29 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
     color: CanvasText;
   }
   .aw-p-compass .aw-compass-caret,
+  .aw-p-compass .aw-compass-pip,
   .aw-p-compass .aw-compass-tick.aw-major .aw-compass-mark {
     background: Highlight;
   }
 }
 `;
 
+const MAX_TARGET_LABEL_LEN = 80;
+
 function own(obj: unknown, key: string): unknown {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
   return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function sanitizeTargetLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < MAX_TARGET_LABEL_LEN; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out.trim();
 }
 
 const styleUsersByDoc = new WeakMap<Document, number>();
@@ -161,6 +197,7 @@ const panel: Panel = {
   order: 45,
   mount({ state, el }) {
     const doc = el.ownerDocument;
+    const win = (doc as unknown as { defaultView?: EventTarget | null }).defaultView ?? null;
     let styleAcquired = true;
     let destroyed = false;
     acquireStyle(doc);
@@ -181,12 +218,29 @@ const panel: Panel = {
       track.append(tickEl);
     }
 
+    const pip = h('span', { class: 'aw-compass-pip', hidden: true });
     const caret = h('span', { class: 'aw-compass-caret' });
-    const windowEl = h('div', { class: 'aw-compass-window' }, track, caret);
+    const windowEl = h('div', { class: 'aw-compass-window' }, track, pip, caret);
     const readout = h('div', { class: 'aw-compass-readout' });
     el.append(windowEl, readout);
 
     let lastHeadingHalfDeg = Number.NaN;
+    let lastTargetSig = '';
+    let eventTarget: { readonly bearingDeg: number | null; readonly label: string } | null = null;
+
+    const resolveActiveTarget = (): {
+      readonly bearingDeg: number | null;
+      readonly label: string;
+    } => {
+      const stateBearing = own(state, 'targetBearingDeg');
+      if (stateBearing === null) {
+        return { bearingDeg: null, label: '' };
+      }
+      if (typeof stateBearing === 'number' && Number.isFinite(stateBearing)) {
+        return { bearingDeg: stateBearing, label: sanitizeTargetLabel(own(state, 'targetLabel')) };
+      }
+      return eventTarget ?? { bearingDeg: null, label: '' };
+    };
 
     const syncHeading = () => {
       if (destroyed) return;
@@ -194,25 +248,110 @@ const panel: Panel = {
       const rawYaw = Array.isArray(rawLook) && Object.hasOwn(rawLook, 0) ? rawLook[0] : 0;
       const heading = normaliseHeadingDeg(typeof rawYaw === 'number' ? rawYaw : 0);
       const halfDeg = Math.round(heading * 2);
-      if (halfDeg === lastHeadingHalfDeg) return;
-      lastHeadingHalfDeg = halfDeg;
-      const rawOffsetPx = compassTapeOffsetPx(heading);
-      const offsetPx = rawOffsetPx === 0 ? 0 : rawOffsetPx;
-      track.style.transform = `translate3d(${offsetPx.toFixed(2)}px, 0, 0)`;
-      setText(readout, formatCompassReadout(heading));
+      if (halfDeg !== lastHeadingHalfDeg) {
+        lastHeadingHalfDeg = halfDeg;
+        const rawOffsetPx = compassTapeOffsetPx(heading);
+        const offsetPx = rawOffsetPx === 0 ? 0 : rawOffsetPx;
+        track.style.transform = `translate3d(${offsetPx.toFixed(2)}px, 0, 0)`;
+        setText(readout, formatCompassReadout(heading));
+      }
+
+      const activeTarget = resolveActiveTarget();
+      const layout = compassTargetPipLayout(heading, activeTarget.bearingDeg);
+      const targetSig = layout.visible
+        ? `1:${layout.leftPx.toFixed(2)}:${layout.clamped}:${activeTarget.label}`
+        : '0';
+      if (targetSig !== lastTargetSig) {
+        lastTargetSig = targetSig;
+        pip.hidden = !layout.visible;
+        if (layout.visible) {
+          pip.removeAttribute?.('hidden');
+          pip.style.left = `${layout.leftPx.toFixed(2)}px`;
+          setAttr(pip, 'data-clamped', layout.clamped);
+          if (activeTarget.label) {
+            setAttr(pip, 'data-target-label', activeTarget.label);
+            setAttr(pip, 'title', activeTarget.label);
+          } else {
+            pip.removeAttribute?.('data-target-label');
+            pip.removeAttribute?.('title');
+          }
+        } else {
+          setAttr(pip, 'hidden', '');
+          pip.removeAttribute?.('data-clamped');
+          pip.removeAttribute?.('data-target-label');
+          pip.removeAttribute?.('title');
+        }
+      }
     };
+
+    const onTargetEvent = (ev: Event): void => {
+      if (destroyed || !ev) return;
+      const raw = (ev as CustomEvent<CompassTargetDetail>).detail as unknown;
+      if (raw === null || raw === undefined) {
+        eventTarget = null;
+        syncHeading();
+        return;
+      }
+      if (typeof raw !== 'object' || Array.isArray(raw)) return;
+      if (!Object.hasOwn(raw, 'bearingDeg')) return;
+      const bearing = own(raw, 'bearingDeg');
+      if (bearing === null || bearing === undefined) {
+        eventTarget = { bearingDeg: null, label: '' };
+        syncHeading();
+        return;
+      }
+      if (typeof bearing === 'number' && Number.isFinite(bearing)) {
+        eventTarget = {
+          bearingDeg: bearing,
+          label: sanitizeTargetLabel(own(raw, 'label')),
+        };
+        syncHeading();
+      }
+    };
+
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener(COMPASS_TARGET_EVENT, onTargetEvent as EventListener);
+    }
+    if (win && win !== (doc as unknown) && typeof win.addEventListener === 'function') {
+      win.addEventListener(COMPASS_TARGET_EVENT, onTargetEvent as EventListener);
+    }
+    if (typeof doc.dispatchEvent === 'function') {
+      try {
+        const readyEv =
+          typeof CustomEvent === 'function'
+            ? new CustomEvent(COMPASS_READY_EVENT, { detail: undefined })
+            : ({ type: COMPASS_READY_EVENT } as unknown as Event);
+        doc.dispatchEvent(readyEv);
+      } catch {
+        // Isolate listener failures on compass mount.
+      }
+    }
 
     syncHeading();
 
     return {
       render(changed) {
         if (destroyed) return;
-        if (changed && changed.size > 0 && !changed.has('address')) return;
+        if (
+          changed &&
+          changed.size > 0 &&
+          !changed.has('address') &&
+          !changed.has('targetBearingDeg') &&
+          !changed.has('targetLabel')
+        ) {
+          return;
+        }
         syncHeading();
       },
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        if (typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener(COMPASS_TARGET_EVENT, onTargetEvent as EventListener);
+        }
+        if (win && win !== (doc as unknown) && typeof win.removeEventListener === 'function') {
+          win.removeEventListener(COMPASS_TARGET_EVENT, onTargetEvent as EventListener);
+        }
         if (styleAcquired) {
           styleAcquired = false;
           releaseStyle(doc);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MOBILE_SHELL_CSS } from '../shell.ts';
-import { createResolutionGovernor, type ScaleChange } from './governor.ts';
+import { createResolutionGovernor, GOVERNOR_DEFAULTS, type ScaleChange } from './governor.ts';
 import { showUnsupported, unsupportedText } from './unsupported.ts';
 
 /** The p95 of a list of intervals. */
@@ -464,5 +464,47 @@ describe('createResolutionGovernor', () => {
     expect(MOBILE_SHELL_CSS).toContain('.aw-mobile-full:focus-visible');
     expect(MOBILE_SHELL_CSS).toContain('@media (forced-colors: active)');
     expect(MOBILE_SHELL_CSS).toContain('forced-color-adjust: auto;');
+  });
+
+  it('caps maxProbeHoldMs at 60 s, supports dynamic setMinScale lifting, and unblocks recovery on 120 -> 60 Hz refresh shift (#6424)', () => {
+    expect(GOVERNOR_DEFAULTS.maxProbeHoldMs).toBe(60_000);
+
+    let t = 0;
+    const changes: ScaleChange[] = [];
+    const g = createResolutionGovernor({
+      maxScale: 1.5,
+      refreshMs: 8.333, // 120 Hz at startup -> upBelowMs = 14 ms
+      now: () => t,
+      onScale: (c) => changes.push(c),
+    });
+
+    // Drop to 0.5, probe 0.6 at 14 ms, then fail probe at 22 ms and observe bounded 30s -> 60s hold cap.
+    t = 5000;
+    expect(g.observe(150, 5000)).toBe(0.8);
+    t = 10_000;
+    expect(g.observe(150, 5000)).toBe(0.5);
+
+    // Raise dynamic minScale floor (e.g. DynamicResolution active): lifts 0.5 -> 0.8 cleanly.
+    g.setMinScale(0.8);
+    expect(g.minScale).toBe(0.8);
+    expect(g.scale).toBe(0.8);
+    expect(changes.at(-1)).toEqual({ from: 0.5, to: 0.8, reason: 'max', p95: 0 });
+    t = 15_000;
+    expect(g.observe(150, 5000)).toBeUndefined();
+    expect(g.scale).toBe(0.8);
+
+    // Under 120 Hz (upBelowMs = 14), steady 60 Hz (16.7 ms) frames cannot recover and a failed probe holds.
+    t = 20_000;
+    expect(g.observe(8.333, 5000)).toBe(0.9);
+    t = 25_000;
+    expect(g.observe(25, 5000)).toBe(0.8); // failed probe -> 30s hold until t = 55_000
+    t = 30_000;
+    expect(g.observe(16.7, 5000)).toBeUndefined();
+
+    // Display transitions to 60 Hz (16.7 ms): upThreshold clears stale 120 Hz lockout and recovers cleanly.
+    g.setRefreshMs(16.7);
+    t = 35_000;
+    expect(g.observe(16.7, 5000)).toBe(0.9);
+    expect(g.scale).toBe(0.9);
   });
 });

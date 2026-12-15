@@ -5,7 +5,7 @@ import {
   buildBuildersGateSample,
   formatAudioDirectorBuildersGateStatus,
 } from '../model/builders-gate.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createBuildersGateEngine({
   app,
@@ -57,6 +57,10 @@ export function createBuildersGateEngine({
     sample.orbitalHush > 0 ||
     inputs.craftMounted;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncBuildersGateParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -69,6 +73,7 @@ export function createBuildersGateEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isBuildersGateSampleActive(sample));
   };
 
   const ensureBuildersGateStarted = (): void => {
@@ -101,6 +106,7 @@ export function createBuildersGateEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('buildersGate');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -118,15 +124,6 @@ export function createBuildersGateEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorBuildersGateStatus(
       state.active && !inputs.disposed,

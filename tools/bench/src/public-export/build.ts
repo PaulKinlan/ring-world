@@ -60,7 +60,7 @@ const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
 
 // Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
 const COLD_BOOT_BUDGETS = {
-  initialHtmlAndPreloadGz: 115_000,
+  initialHtmlAndPreloadGz: 75_000,
   onboardingBootGz: 90_000,
   firstViewMs: 5_000,
 } as const;
@@ -104,12 +104,30 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
   },
   {
     date: '2026-12-14',
-    commit: '4fa1001d1',
-    label: 'Round-3 Cold-Boot & Gesture LoAF Diet (#6239/#6241/#6249/#6281)',
-    initialHtmlAndPreloadGz: 111_051,
-    onboardingBootGz: 45_975,
+    commit: '979a5be32',
+    label: 'Round-3 Cold-Boot Diet & 102 kB Ratchet (#6295/#6296/#6301/#6302)',
+    initialHtmlAndPreloadGz: 95_800,
+    onboardingBootGz: 46_239,
     firstFrameP50Ms: null,
-    note: 'Deferred telemetry queue, WebGL-probe bypass, batched style reads, and first-gesture AudioContext LoAF elimination (maxForcedStyle 57-64 ms -> 6 ms); stays 3.9 kB under 115 kB gz budget.',
+    note: 'Dropped Zod schema & /w/ shared-worlds preload off bare / (-15.3 kB gz) plus gesture LoAF fixes (#6239/#6241/#6249/#6281); tightened budget cap 115 -> 102 kB gz (#6304).',
+  },
+  {
+    date: '2026-12-15',
+    commit: '3b615ce4b',
+    label: 'Sub-90 kB Bare / & 92 kB Ratchet (#6318/#6321/#6328/#6362)',
+    initialHtmlAndPreloadGz: 87_070,
+    onboardingBootGz: 46_622,
+    firstFrameP50Ms: null,
+    note: 'Lazy CraftPass, sim-boot 6.75 ms (#6318/#6351/#6362), and declarative boot cut bare / to 87,070 B gz (-45.4% from baseline); tightened budget cap 102 -> 92 kB gz (#6339).',
+  },
+  {
+    date: '2026-12-15',
+    commit: 'bdeb94507',
+    label: 'Wave 62-63 Bare / 75 kB & Frame-1 Pass Split (#6403/#6406/#6412/#6422)',
+    initialHtmlAndPreloadGz: 70_587,
+    onboardingBootGz: 46_598,
+    firstFrameP50Ms: null,
+    note: 'Lazy obs/input + boot-deferred cut bare / to 70,587 B gz (-55.8%); Stage-2 split cut Frame-1 default-passes -62% to 285 kB gz; budgets 75 kB / 310 kB (#6434).',
   },
 ];
 

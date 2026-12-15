@@ -8,7 +8,10 @@ declare module 'virtual:arcward-flag-manifest' {
     readonly apply?: boolean;
     readonly bootPorts?: readonly import('./flag-helpers.ts').BootWorkerPortSpec[];
     readonly bootWorkerFlags?: readonly string[];
+    readonly bootStripWorkerFlags?: readonly string[];
+    readonly bootEnableSmartQualityDefault?: boolean;
     readonly sharedRouteOnly?: boolean;
+    readonly coarsePointerOnly?: boolean;
   }
 
   export interface DefaultFlagManifestEntry {

@@ -147,6 +147,12 @@ describe('public-export deterministic snapshot builder & checked-in artifact', (
     expect(snapshot.wasmFleetSummary.simdModules).toBeLessThan(
       snapshot.wasmFleetSummary.totalModules,
     );
+    const noise = snapshot.subsystems.find((s) => s.id === 'packages/noise');
+    expect(noise?.runtimeMode).toBe('pure-ts');
+    expect(noise?.wasmModules).toBe(0);
+    expect(noise?.residency.wasmLinearPages).toBe(0);
+    expect(noise?.steadyState.wasmUs).toBeNull();
+    expect(snapshot.coldBootTimeline.budgets.initialHtmlAndPreloadGz).toBe(75_000);
     expect(
       snapshot.coverage.suites.some((s) => s.files.some((f) => f.includes('vitest.bench.config'))),
     ).toBe(false);
@@ -201,6 +207,45 @@ describe('public-export live logic-ledger ingestion', () => {
       parityOk: true,
     };
 
+    const scalarNoiseTask = {
+      id: 'packages/noise/src/lifecycle.bench.ts::ridged2 scalar 1024::pure-ts',
+      suiteId: 'packages/noise/src/lifecycle.bench.ts',
+      packageId: 'packages/noise',
+      packageName: '@arcward/noise',
+      group: 'noise',
+      benchmark: 'ridged2 scalar 1024',
+      rawName: 'ridged2 scalar 1024 (TS)',
+      variant: 'pure-ts',
+      sourceFormat: 'vitest-json' as const,
+      p50Us: 3018,
+      p95Us: 3200,
+      meanUs: 3050,
+      iqrLoUs: 2950,
+      iqrHiUs: 3100,
+      opsPerSec: 331,
+      samplesCount: 25,
+      parityOk: true,
+    };
+    const tileNoiseTask = {
+      id: 'packages/noise/src/lifecycle.bench.ts::warp2Tile 65x65::pure-ts',
+      suiteId: 'packages/noise/src/lifecycle.bench.ts',
+      packageId: 'packages/noise',
+      packageName: '@arcward/noise',
+      group: 'noise',
+      benchmark: 'warp2Tile 65x65',
+      rawName: 'warp2Tile 65x65 (TS)',
+      variant: 'pure-ts',
+      sourceFormat: 'vitest-json' as const,
+      p50Us: 626,
+      p95Us: 699,
+      meanUs: 640,
+      iqrLoUs: 617,
+      iqrHiUs: 638,
+      opsPerSec: 1597,
+      samplesCount: 40,
+      parityOk: true,
+    };
+
     const ledger: LogicLedgerReport = {
       v: LOGIC_LEDGER_VERSION,
       generatedAt: '2026-12-13T21:00:00.000Z',
@@ -208,9 +253,9 @@ describe('public-export live logic-ledger ingestion', () => {
       filter: null,
       variants: ['pure-ts', 'wasm-batch'],
       suites: [],
-      tasks: [detmathTask],
+      tasks: [detmathTask, scalarNoiseTask, tileNoiseTask],
       comparisons: [],
-      bottlenecks: buildRankedBottlenecks([detmathTask]),
+      bottlenecks: buildRankedBottlenecks([detmathTask, scalarNoiseTask, tileNoiseTask]),
       subsystems: {
         'packages/detmath': {
           packageId: 'packages/detmath',
@@ -229,6 +274,15 @@ describe('public-export live logic-ledger ingestion', () => {
           speedupX: null,
           p95Us: 36,
           taskCount: 4,
+        },
+        'packages/noise': {
+          packageId: 'packages/noise',
+          benchmarkLabel: 'ridged2 scalar 1024',
+          pureTsUs: 3018,
+          wasmUs: null,
+          speedupX: null,
+          p95Us: 3200,
+          taskCount: 2,
         },
       },
     };
@@ -256,6 +310,12 @@ describe('public-export live logic-ledger ingestion', () => {
     expect(ringspec?.steadyState.benchmarkLabel).toBe('ringSpecFromName live (8 names)');
     expect(ringspec?.steadyState.pureTsUs).toBe(31.5);
     expect(ringspec?.steadyState.wasmUs).toBeNull();
+
+    const noiseLive = liveSnap.subsystems.find((s) => s.id === 'packages/noise');
+    expect(noiseLive?.runtimeMode).toBe('pure-ts');
+    expect(noiseLive?.steadyState.benchmarkLabel).toBe('warp2Tile 65x65');
+    expect(noiseLive?.steadyState.pureTsUs).toBe(626);
+    expect(noiseLive?.steadyState.wasmUs).toBeNull();
 
     // Subsystems omitted from a partial ledger fall back cleanly to static SUBSYSTEM_CATALOG.
     const staticAudio = staticSnap.subsystems.find((s) => s.id === 'packages/audio');

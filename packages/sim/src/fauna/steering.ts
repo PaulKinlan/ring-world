@@ -9,7 +9,9 @@ import { type ActiveHerdBuffer, FAUNA_MAX_CREATURES, type FaunaCreatureBuffer } 
 import { getFaunaSteeringWasmKernel } from './wasm/index.ts';
 import {
   type FaunaWasmResidency,
+  flushFaunaCreaturesIfResident,
   flushFaunaGroundCacheIfResident,
+  flushFaunaHerdsIfResident,
   markFaunaCreaturesMutated,
   resetFaunaWasmResidency,
 } from './wasm-residency.ts';
@@ -227,6 +229,8 @@ function stepCreaturesInternal(
     return;
   }
 
+  flushFaunaCreaturesIfResident(residency);
+  flushFaunaHerdsIfResident(residency);
   flushFaunaGroundCacheIfResident(residency);
   stepCreaturesTsFast(
     buf,

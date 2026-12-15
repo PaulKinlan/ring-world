@@ -4,28 +4,19 @@
 // switches on the `arch-telescope` render pass in the render worker; this file hands that
 // worker a private MessagePort for the aim and the far-ground picture. Heavy code stays
 // behind a dynamic import.
-import { defaultWorkers } from '../app.ts';
 import type { ArchTelescopeController } from '../arch-telescope/boot.ts';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import {
+  claimBootPort,
+  closeBootPortQuietly,
+  configureDeclarativeBoot,
+  type FeatureFlag,
+} from '../skeleton/flag-helpers.ts';
 
 export const ARCH_TELESCOPE_FLAG = 'arch-telescope';
 
-interface PendingBoot {
-  readonly port1: MessagePort | null;
-  readonly port2: MessagePort | null;
-  transferred: boolean;
-  claimed: boolean;
-}
-
-const pending: PendingBoot[] = [];
-
-function closeQuietly(port: MessagePort | null | undefined): void {
-  try {
-    port?.close();
-  } catch {
-    // Already closed or transferred.
-  }
-}
+const RENDER_PORT_BOOT = {
+  bootPorts: [{ worker: 'render', token: '__arcwardArchTelescopePort' }],
+} as const;
 
 const flag: FeatureFlag = {
   name: ARCH_TELESCOPE_FLAG,
@@ -39,63 +30,28 @@ const flag: FeatureFlag = {
   },
   turnsOn:
     'Arch telescope: press . to raise it, zoom on the arch with the wheel or a pinch, read the place, pin it as a waypoint (travel needs quick-jump)',
-  configure(opts) {
-    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
-    const entry: PendingBoot = {
-      port1: channel?.port1 ?? null,
-      port2: channel?.port2 ?? null,
-      transferred: false,
-      claimed: false,
-    };
-    pending.push(entry);
-    if (entry.port2) {
-      const base = opts.workers ?? defaultWorkers;
-      opts.workers = (kind, index) => {
-        const worker = base(kind, index);
-        if (kind === 'render' && !entry.transferred && entry.port2) {
-          entry.transferred = true;
-          try {
-            worker.postMessage({ __arcwardArchTelescopePort: true, port: entry.port2 }, [
-              entry.port2,
-            ]);
-          } catch {
-            // A test double that cannot take a port: the readout still works, nothing is drawn.
-            closeQuietly(entry.port2);
-          }
-        }
-        return worker;
-      };
-    }
-    return () => {
-      const i = pending.indexOf(entry);
-      if (i >= 0) pending.splice(i, 1);
-      if (!entry.claimed) closeQuietly(entry.port1);
-      if (!entry.transferred) closeQuietly(entry.port2);
-    };
-  },
+  configure: (boot) => configureDeclarativeBoot(RENDER_PORT_BOOT, boot),
   apply(app) {
-    const entry = pending.shift();
-    if (entry) entry.claimed = true;
-    const renderPort = entry?.port1 ?? null;
+    const renderPort = claimBootPort(app, '__arcwardArchTelescopePort');
     let stopped = false;
     let controller: ArchTelescopeController | undefined;
     void import('../arch-telescope/boot.ts').then(
       ({ attachArchTelescope }) => {
         if (stopped) {
-          closeQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
           return;
         }
         controller = attachArchTelescope(app, { renderPort });
       },
       () => {
         // An optional feature: a failed load never stops the game.
-        closeQuietly(renderPort);
+        closeBootPortQuietly(renderPort);
       },
     );
     return () => {
       stopped = true;
       if (controller) controller.stop();
-      else closeQuietly(renderPort);
+      else closeBootPortQuietly(renderPort);
       controller = undefined;
     };
   },

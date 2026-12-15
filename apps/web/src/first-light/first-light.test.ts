@@ -1,6 +1,6 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { cylinderPresets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, placeFromAddress, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -28,6 +28,7 @@ import {
   resolveFirstLightOptionBPairs,
   wrapFirstLightAbsS,
 } from './sequence.ts';
+import { FIRST_LIGHT_WALK_REACH_M } from './targets.ts';
 
 function makeFakeApp(
   opts: {
@@ -761,5 +762,52 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('prefers walking-reach features (60-350 m) over distant ~1.6 km monuments while preserving <= 550 m hero priority (#6354)', async () => {
+    expect(FIRST_LIGHT_WALK_REACH_M).toBe(550);
+    registerAllWorldGenerators();
+    const { spec } = ringSpecFromName(
+      'amber-hollow',
+      {},
+      { classAtmosphere: true, terrainVersion: 2 },
+    );
+    const ctx = ringContext(spec);
+    const { fromAbsS } = await import('@arcward/core');
+    const { openStartForRing } = await import('../integration/start-view-search.ts');
+
+    // Curated bare `/` arrival on amber-hollow preserves the ~260 m Hero Portal within walking reach.
+    const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0));
+    const nearTarget = pickFirstLightTarget(spec, ctx, arrival.pos);
+    expect(nearTarget).not.toBeNull();
+    expect(nearTarget?.source).toBe('hero-landmark');
+    expect(nearTarget?.distanceM).toBeLessThanOrEqual(FIRST_LIGHT_WALK_REACH_M);
+
+    // Even when dropped far from any hero landmark (e.g. a sector link with nearest spire at ~1.6 km
+    // and a scenic shore at ~120 m), First Light prefers the walking-reach feature over a 7-minute trek.
+    const sectorDrop = { ts0: 34_096_245, s: 2.18, u: 429_465.6, h: 0 };
+    const dropTarget = pickFirstLightTarget(spec, ctx, sectorDrop);
+    expect(dropTarget).not.toBeNull();
+    expect(dropTarget?.source).toBe('feature');
+    expect(dropTarget?.distanceM).toBeLessThanOrEqual(450);
+  });
+
+  it('falls back to deterministic Ancient Echo-Stone monoliths within walking reach when no nearby hero landmark or feature exists (#6415, #5375)', () => {
+    registerAllWorldGenerators();
+    const { spec } = ringSpecFromName('dawn-quay', { ringClass: 'small' });
+    const ctx = ringContext(spec);
+    const arrival = placeFromAddress(spec, { ring: 'dawn-quay', overrides: {}, flags: [] });
+    expect(arrival).not.toBeNull();
+    if (!arrival) throw new Error('Expected placeFromAddress result');
+
+    const target = pickFirstLightTarget(spec, ctx, arrival.pos);
+    expect(target).not.toBeNull();
+    expect(target?.source).toBe('echo-stone');
+    expect(target?.kind).toBe('monolith');
+    expect(target?.distanceM).toBeLessThanOrEqual(FIRST_LIGHT_WALK_REACH_M);
+    const prompt = formatFirstLightPrompt(
+      createFirstLightState({ spectacleLabel: 'Dawn', spectacleLeadS: 24, target }),
+    );
+    expect(prompt).toMatch(/^Look up at the arch · Approach the monolith ahead/);
   });
 });
