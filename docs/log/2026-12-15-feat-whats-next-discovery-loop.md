@@ -40,5 +40,5 @@ Implements Proposal #2 from the Bare-`/` "What's Next" audit so arrival discover
 - Targeted unit suites:
   - `@arcward/worldgen`: `deck.test.ts` + `golden.test.ts` (`2/2` files, `7/7` tests passed).
   - `@arcward/web`: `first-light.test.ts` (`16/16`), `lore-decoder/` (`4/4` files), `experiences/` (`2/2` files) -> `7/7` files, `55/55` tests passed.
-- Stage 1 (`--browser=none`, `0` Chromium): pending on committed head.
-- Stage 2 (`pnpm check --strict` + `17/17` `@arcward/tool-bench test:browser`): queued for `[chromium-slot]`.
+- Stage 1 (`--browser=none`, `0` Chromium) on `bd9ee6b8c`: `pnpm check passed on bd9ee6b8c in 54 s` (`repo checks` `24/24`, `affected` `17/17`, `bundle-budget: passed`).
+- Stage 2 (`pnpm check --strict` + `17/17` `@arcward/tool-bench test:browser`): executed on merged `origin/main@7827f3b7b` (`CODE_DIFF_IDENTICAL` to `bd9ee6b8c`), receipts recorded in PR `#6613`.
