@@ -247,7 +247,15 @@ export function resolveSkeletonWorkerFlags(opts: {
   return { lazyWorkerFlags, sceneryGateFlags, craftNeedsModelsPass, workerFlags: [...combined] };
 }
 
-export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFlag[]): Skeleton {
+export interface SkeletonDeps {
+  readonly startApp?: typeof startApp;
+}
+
+export function startSkeleton(
+  opts: SkeletonOptions,
+  flags?: readonly FeatureFlag[],
+  deps: SkeletonDeps = {},
+): Skeleton {
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
@@ -343,9 +351,10 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
       }
     }
   };
+  const launchApp = typeof deps.startApp === 'function' ? deps.startApp : startApp;
   let app: App;
   try {
-    app = startApp(boot);
+    app = launchApp(boot);
   } catch (err) {
     stopBindings();
     throw err;

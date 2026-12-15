@@ -1,28 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import type { FeatureFlag } from './flag-helpers.ts';
+import { type SkeletonDeps, startSkeleton } from './wire.ts';
 
-const appStopMock = vi.fn();
-
-vi.mock('../app.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../app.ts')>();
-  return {
-    ...actual,
-    startApp: () => ({
+function fakeStartApp(
+  appStopMock: ReturnType<typeof vi.fn>,
+): NonNullable<SkeletonDeps['startApp']> {
+  return () =>
+    ({
       started: Promise.resolve(true),
+      firstFrame: Promise.resolve(),
       stop: appStopMock,
       on: () => () => {},
       flags: [],
       address: { raw: '0-amber-hollow-a', flags: [] },
-    }),
-  };
-});
-
-import type { FeatureFlag } from './flag-helpers.ts';
-import { startSkeleton } from './wire.ts';
+    }) as unknown as App;
+}
 
 describe('wire.ts Worker.onmessage LoAF yield (#6460)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    appStopMock.mockReset();
   });
 
   it('yields via yieldToMain before running applyFlagsStaggered after app.started settles', async () => {
@@ -35,6 +32,7 @@ describe('wire.ts Worker.onmessage LoAF yield (#6460)', () => {
     );
     vi.stubGlobal('scheduler', { yield: yieldMock });
 
+    const appStopMock = vi.fn();
     let applyCalls = 0;
     const testFlag: FeatureFlag = {
       name: 'test-immediate-flag',
@@ -49,10 +47,12 @@ describe('wire.ts Worker.onmessage LoAF yield (#6460)', () => {
     const sk = startSkeleton(
       {
         canvas: {} as HTMLCanvasElement,
+        message: {} as HTMLElement,
         hud: false,
         location: { search: '?flags=test-immediate-flag' } as Location,
       },
       [testFlag],
+      { startApp: fakeStartApp(appStopMock) },
     );
 
     // Flushing app.started microtasks must hit yieldToMain() before applying any immediate flags.
@@ -75,6 +75,7 @@ describe('wire.ts Worker.onmessage LoAF yield (#6460)', () => {
         }),
     });
 
+    const appStopMock = vi.fn();
     let applyCalls = 0;
     const testFlag: FeatureFlag = {
       name: 'test-canceled-flag',
@@ -89,10 +90,12 @@ describe('wire.ts Worker.onmessage LoAF yield (#6460)', () => {
     const sk = startSkeleton(
       {
         canvas: {} as HTMLCanvasElement,
+        message: {} as HTMLElement,
         hud: false,
         location: { search: '?flags=test-canceled-flag' } as Location,
       },
       [testFlag],
+      { startApp: fakeStartApp(appStopMock) },
     );
 
     for (let i = 0; i < 4; i++) await Promise.resolve();
