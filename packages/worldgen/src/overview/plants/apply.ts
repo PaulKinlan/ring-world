@@ -3,7 +3,8 @@
 // zero per-texel heap allocations in the inner loop.
 import { floorMod, type OverviewData, type RingSpec } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
-import { ECOLOGY_Q_MAX, type EcologyGrid, sampleEcologyInto } from '../../ecology/index.ts';
+import { type EcologyGrid, sampleEcologyInto } from '../../ecology/index.ts';
+import { applyOverviewPlantsBandTs, fillEcologyRowStrip } from './apply-ts.ts';
 import {
   OVERVIEW_PLANT_ALT_END_M,
   OVERVIEW_PLANT_ALT_START_M,
@@ -15,20 +16,16 @@ import {
 } from './palette.ts';
 import { applyOverviewPlantsWasm } from './wasm/runtime.ts';
 
-const INV_255 = 1 / 255;
-const INV_Q_MAX = 1 / ECOLOGY_Q_MAX;
+// Reusable module-level scratch buffers for active species compaction (synchronous, single-threaded).
+let scratchActiveCap = 0;
+let scratchActiveSlots = new Uint16Array(0);
+let scratchActiveGain = new Float64Array(0);
+let scratchActiveWR = new Float64Array(0);
+let scratchActiveWG = new Float64Array(0);
+let scratchActiveWB = new Float64Array(0);
 
 function clampUnit(v: number): number {
   return Number.isFinite(v) ? clamp(v, 0, 1) : 0;
-}
-
-/** Exact file-local mirror of `@arcward/detmath`'s `clamp(lerp(b / 255, c, cov), 0, 1)` for hot-loop inlining. */
-function blendChannelByte(baseByte: number, canopyUnit: number, cov: number): number {
-  const a = baseByte * INV_255;
-  const d = canopyUnit - a;
-  const v = cov < 0.5 ? a + d * cov : canopyUnit - d * (1 - cov);
-  const clamped = v < 0 ? 0 : Math.min(v, 1);
-  return Math.round(clamped * 255);
 }
 
 export interface OverviewPlantSample {
@@ -315,48 +312,6 @@ export function sampleOverviewPlantColorInto(
 }
 
 /**
- * Pre-accumulates `[totalWeight, sumR, sumG, sumB]` for every column in one ecology row `r`
- * across active terrestrial/wall producer slots so bilinear interpolation across a wide
- * overview row needs only 4 scalar FMAs per texel instead of looping over all species.
- */
-function fillEcologyRowStrip(
-  cur: Uint16Array,
-  cols: number,
-  rows: number,
-  speciesCount: number,
-  r: number,
-  activeSlots: Uint16Array,
-  activeGain: Float64Array,
-  activeWR: Float64Array,
-  activeWG: Float64Array,
-  activeWB: Float64Array,
-  activeCount: number,
-  dst: Float64Array,
-): void {
-  for (let c = 0; c < cols; c++) {
-    const cellBase = (c * rows + r) * speciesCount;
-    let wSum = 0;
-    let rSum = 0;
-    let gSum = 0;
-    let bSum = 0;
-    for (let a = 0; a < activeCount; a++) {
-      const q = cur[cellBase + (activeSlots[a] as number)] as number;
-      if (q === 0) continue;
-      const d = q * INV_Q_MAX;
-      wSum += d * (activeGain[a] as number);
-      rSum += d * (activeWR[a] as number);
-      gSum += d * (activeWG[a] as number);
-      bSum += d * (activeWB[a] as number);
-    }
-    const o = c * 4;
-    dst[o] = wSum;
-    dst[o + 1] = rSum;
-    dst[o + 2] = gSum;
-    dst[o + 3] = bSum;
-  }
-}
-
-/**
  * Non-destructively blends plant-cover canopy colours from `grid` and `palette` over `base.albedo`
  * and writes the tinted RGBA8 linear albedo bytes into `target.albedo`.
  *
@@ -508,23 +463,36 @@ function applyOverviewPlantsCore(
   const baseHeights = base.heights;
   const speciesCount = grid.layout.speciesCount;
 
-  // Compact active terrestrial/wall producer slots once per call.
-  const activeSlots = new Uint16Array(speciesCount);
-  const activeGain = new Float64Array(speciesCount);
-  const activeWR = new Float64Array(speciesCount);
-  const activeWG = new Float64Array(speciesCount);
-  const activeWB = new Float64Array(speciesCount);
+  // Compact active terrestrial/wall producer slots into reusable scratch once per call.
+  if (scratchActiveCap < speciesCount) {
+    scratchActiveCap = speciesCount;
+    scratchActiveSlots = new Uint16Array(speciesCount);
+    scratchActiveGain = new Float64Array(speciesCount);
+    scratchActiveWR = new Float64Array(speciesCount);
+    scratchActiveWG = new Float64Array(speciesCount);
+    scratchActiveWB = new Float64Array(speciesCount);
+  }
+  const activeSlots = scratchActiveSlots;
+  const activeGain = scratchActiveGain;
+  const activeWR = scratchActiveWR;
+  const activeWG = scratchActiveWG;
+  const activeWB = scratchActiveWB;
   let activeCount = 0;
   if (maxBlend > 0) {
+    const pMask = palette.mask;
+    const pGain = palette.canopyGain;
+    const pR = palette.r;
+    const pG = palette.g;
+    const pB = palette.b;
     for (let i = 0; i < speciesCount; i++) {
-      if (palette.mask[i] === 0) continue;
-      const g = palette.canopyGain[i] as number;
+      if (pMask[i] === 0) continue;
+      const g = pGain[i] as number;
       if (!Number.isFinite(g) || g <= 0) continue;
       activeSlots[activeCount] = i;
       activeGain[activeCount] = g;
-      activeWR[activeCount] = g * clampUnit(palette.r[i] as number);
-      activeWG[activeCount] = g * clampUnit(palette.g[i] as number);
-      activeWB[activeCount] = g * clampUnit(palette.b[i] as number);
+      activeWR[activeCount] = g * clampUnit(pR[i] as number);
+      activeWG[activeCount] = g * clampUnit(pG[i] as number);
+      activeWB[activeCount] = g * clampUnit(pB[i] as number);
       activeCount++;
     }
   }
@@ -578,189 +546,31 @@ function applyOverviewPlantsCore(
       halfSat,
       fillEcologyRowStrip,
     );
-    if (wasmStatus >= 0) {
-      return wasmStatus === 1;
-    }
+    if (wasmStatus >= 0) return wasmStatus === 1;
   }
 
-  // Monotonic sliding 2-row strip cache: exploits linearity of bilinear interpolation to reduce
-  // per-texel ecology work from O(speciesCount) to O(1) with zero per-texel allocations and
-  // one unified path across every band size and `dirtyRows` range.
-  let bufA = new Float64Array(cols * 4);
-  let bufB = new Float64Array(cols * 4);
-  const rowBlend = new Float64Array(cols * 4);
-  let cachedRowA = -1;
-  let cachedRowB = -1;
-
-  for (let y = yStart; y < yEnd; y++) {
-    const uNorm = ((y + 0.5) / height) * 2 - 1;
-    const uClamp = uNorm < -1 ? -1 : Math.min(uNorm, 1);
-    const fy = (uClamp + 1) * 0.5 * rows - 0.5;
-    let er0: number;
-    let er1: number;
-    let ty: number;
-    if (fy <= 0) {
-      er0 = 0;
-      er1 = 0;
-      ty = 0;
-    } else if (fy >= rows - 1) {
-      er0 = rows - 1;
-      er1 = rows - 1;
-      ty = 0;
-    } else {
-      er0 = Math.floor(fy);
-      er1 = er0 + 1;
-      ty = fy - er0;
-    }
-
-    if (er0 !== cachedRowA) {
-      if (er0 === cachedRowB) {
-        const tmp = bufA;
-        bufA = bufB;
-        bufB = tmp;
-        cachedRowB = cachedRowA;
-        cachedRowA = er0;
-      } else {
-        fillEcologyRowStrip(
-          cur,
-          cols,
-          rows,
-          speciesCount,
-          er0,
-          activeSlots,
-          activeGain,
-          activeWR,
-          activeWG,
-          activeWB,
-          activeCount,
-          bufA,
-        );
-        cachedRowA = er0;
-      }
-    }
-    if (er1 !== er0 && er1 !== cachedRowB) {
-      fillEcologyRowStrip(
-        cur,
-        cols,
-        rows,
-        speciesCount,
-        er1,
-        activeSlots,
-        activeGain,
-        activeWR,
-        activeWG,
-        activeWB,
-        activeCount,
-        bufB,
-      );
-      cachedRowB = er1;
-    }
-
-    // Vertically blend the two ecology rows once per column for this overview row `y`.
-    let strip: Float64Array;
-    if (er1 === er0 || ty === 0) {
-      strip = bufA;
-    } else {
-      const oneMinusTy = 1 - ty;
-      const len4 = cols * 4;
-      for (let k = 0; k < len4; k++) {
-        rowBlend[k] = (bufA[k] as number) * oneMinusTy + (bufB[k] as number) * ty;
-      }
-      strip = rowBlend;
-    }
-
-    const rowBaseIdx = (y - r0) * width;
-    const invWidth = 1 / width;
-
-    for (let x = 0; x < width; x++) {
-      const idx = rowBaseIdx + x;
-      const o = idx * 4;
-      const bR = baseAlbedo[o] as number;
-      const bG = baseAlbedo[o + 1] as number;
-      const bB = baseAlbedo[o + 2] as number;
-      const bA = baseAlbedo[o + 3] as number;
-
-      let nR = bR;
-      let nG = bG;
-      let nB = bB;
-
-      const inOptionBWindow =
-        optionBBandPairs > 0 && floorMod((x + 0.5) * invWidth * optionBBandPairs, 1) >= 0.5;
-      if (bA !== 255 && !inOptionBWindow) {
-        const h = baseHeights[idx] as number;
-        if (h > waterLevelM) {
-          const heightAboveWaterM = h - waterLevelM;
-          let altFactor = 1;
-          if (heightAboveWaterM > OVERVIEW_PLANT_ALT_START_M) {
-            if (heightAboveWaterM >= OVERVIEW_PLANT_ALT_END_M) {
-              altFactor = 0;
-            } else {
-              altFactor =
-                1 -
-                smoothstep(OVERVIEW_PLANT_ALT_START_M, OVERVIEW_PLANT_ALT_END_M, heightAboveWaterM);
-            }
-          }
-          if (altFactor > 0) {
-            const fx = ((x + 0.5) / width) * cols - 0.5;
-            const c0Raw = fx < 0 ? -1 : fx | 0;
-            const tx = fx - c0Raw;
-            const oneMinusTx = 1 - tx;
-            const c0 = c0Raw < 0 ? cols - 1 : c0Raw;
-            const c1 = c0 + 1 === cols ? 0 : c0 + 1;
-            const o0 = c0 * 4;
-            const o1 = c1 * 4;
-
-            const totalWeight = (strip[o0] as number) * oneMinusTx + (strip[o1] as number) * tx;
-
-            if (Number.isFinite(totalWeight) && totalWeight > 0) {
-              const shoreFactor =
-                heightAboveWaterM >= OVERVIEW_PLANT_SHORE_HEIGHT_M
-                  ? 1
-                  : OVERVIEW_PLANT_SHORE_MIN +
-                    (1 - OVERVIEW_PLANT_SHORE_MIN) *
-                      smoothstep(0, OVERVIEW_PLANT_SHORE_HEIGHT_M, heightAboveWaterM);
-              const effectiveBiomass = totalWeight * altFactor * shoreFactor;
-              const rawCov = !Number.isFinite(effectiveBiomass)
-                ? maxBlend
-                : maxBlend * (effectiveBiomass / (effectiveBiomass + halfSat));
-              const cov = rawCov < 0 ? 0 : Math.min(rawCov, maxBlend);
-              if (Number.isFinite(cov) && cov > 0) {
-                const invWeight = 1 / totalWeight;
-                const srRaw =
-                  ((strip[o0 + 1] as number) * oneMinusTx + (strip[o1 + 1] as number) * tx) *
-                  invWeight;
-                const sgRaw =
-                  ((strip[o0 + 2] as number) * oneMinusTx + (strip[o1 + 2] as number) * tx) *
-                  invWeight;
-                const sbRaw =
-                  ((strip[o0 + 3] as number) * oneMinusTx + (strip[o1 + 3] as number) * tx) *
-                  invWeight;
-                const sr = !Number.isFinite(srRaw) || srRaw < 0 ? 0 : Math.min(srRaw, 1);
-                const sg = !Number.isFinite(sgRaw) || sgRaw < 0 ? 0 : Math.min(sgRaw, 1);
-                const sb = !Number.isFinite(sbRaw) || sbRaw < 0 ? 0 : Math.min(sbRaw, 1);
-                nR = blendChannelByte(bR, sr, cov);
-                nG = blendChannelByte(bG, sg, cov);
-                nB = blendChannelByte(bB, sb, cov);
-              }
-            }
-          }
-        }
-      }
-
-      if (
-        targetAlbedo[o] !== nR ||
-        targetAlbedo[o + 1] !== nG ||
-        targetAlbedo[o + 2] !== nB ||
-        targetAlbedo[o + 3] !== bA
-      ) {
-        targetAlbedo[o] = nR;
-        targetAlbedo[o + 1] = nG;
-        targetAlbedo[o + 2] = nB;
-        targetAlbedo[o + 3] = bA;
-        changed = true;
-      }
-    }
-  }
-
-  return changed;
+  return applyOverviewPlantsBandTs(
+    cur,
+    cols,
+    rows,
+    speciesCount,
+    activeSlots,
+    activeGain,
+    activeWR,
+    activeWG,
+    activeWB,
+    activeCount,
+    baseHeights,
+    baseAlbedo,
+    targetAlbedo,
+    width,
+    height,
+    r0,
+    yStart,
+    yEnd,
+    waterLevelM,
+    maxBlend,
+    halfSat,
+    optionBBandPairs,
+  );
 }
