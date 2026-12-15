@@ -596,7 +596,7 @@ export function attachHabitatTelemetry(
       try {
         const timeS = app.readCurrentView?.()?.timeS;
         if (typeof timeS === 'number' && Number.isFinite(timeS)) {
-          return floorMod(tAt(app.spec, pos, timeS), 1);
+          return floorMod(tAt(app.spec, pos, timeS, app.flags), 1);
         }
       } catch {
         // Fallback handled inside computeSolarClock.
