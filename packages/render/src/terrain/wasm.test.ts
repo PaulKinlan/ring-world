@@ -263,7 +263,7 @@ describe('terrain CDLOD WAT/WASM selector kernel (#1903)', () => {
       fovRad: 1.15,
       aspect: 16 / 9,
       viewportHeight: 1440,
-      quality: 'ultra',
+      quality: 'high',
       refH: 20,
       frustumCull: false,
       maxDrawDistM: 6_000_000,

@@ -21,7 +21,7 @@
      - `bc` bounds cache resized cleanly `2048 -> 1024` entries (`0x1000..0xA7FF`, `38 KiB`).
      - `outTiles` packed at `0xB000..0x2EFFF` (`MAX_TILES = 2048`, `144 KiB`), falling back cleanly (`status = 2`) to `selectTilesIntoTs` when selection exceeds `2048` tiles.
    - Vectorized `$tile_intersects_frustum` in `f64x2`: parallel `[rMin, rMax]` / `[zMin, zMax]` curve sample bounds (`f64x2.mul`/`add`/`min`/`max`), skipped `sin(0.5*theta)` + `zVec` when `hasBounds === 0`, and unified `f64x2` 2-planes-at-a-time SoA frustum dot-product culling (`v128.bitselect`, `f64x2.ge`, `f64x2.lt`, `v128.any_true`).
-   - Added fixed `3`-page (`grow(1)` throws `RangeError`) and `> 2048` overflow fallback parity (`2,672` tiles) tests to `packages/render/src/terrain/wasm.test.ts`.
+   - Added fixed `3`-page (`grow(1)` throws `RangeError`) and `> 2048` overflow fallback parity (`2,513` tiles) tests to `packages/render/src/terrain/wasm.test.ts`.
 
 ## Stage 1 Measurements & Verification (`0` Chromium)
 
