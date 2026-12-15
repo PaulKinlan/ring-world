@@ -47,6 +47,7 @@ registerAllWorldGenerators();
 
 const BENCH_OPTS = { time: 40, warmupTime: 10 } as const;
 const SMALL_SPEC: RingSpec = ringSpecFromSeed(0x2026_5637n, 'small', presets.small).spec;
+const SMALL_V2_SPEC: RingSpec = { ...SMALL_SPEC, terrainVersion: 2 };
 const ORBITAL_SPEC: RingSpec = ringSpecFromSeed(0x2026_5639n, 'orbital', presets.orbital).spec;
 const ONEILL_SPEC: RingSpec = ringSpecFromSeed(
   0x2026_5638n,
@@ -81,6 +82,7 @@ test('life/placement, shapes, groves, ecology & journeys (pure-ts FIRST vs wasm)
   bench,
 }) => {
   const ctx = ringContext(SMALL_SPEC);
+  const ctxV2 = ringContext(SMALL_V2_SPEC);
   const tree = generateTreeOfLife(SMALL_SPEC);
   const plantKey = {
     level: PLANT_TILE_LEVEL,
@@ -116,6 +118,20 @@ test('life/placement, shapes, groves, ecology & journeys (pure-ts FIRST vs wasm)
         setPass2BatchWasmDisabledForTest(false);
         setLifePass2WasmEnabled(true);
         const tile = placePlants(ctx, plantKey);
+        sink += tile.count;
+      }),
+      bench('placePlants-L2-v2 pure-ts', () => {
+        setPlacementWasmDisabledForTest(true);
+        setPass2BatchWasmDisabledForTest(true);
+        setLifePass2WasmEnabled(false);
+        const tile = placePlants(ctxV2, plantKey);
+        sink += tile.count;
+      }),
+      bench('placePlants-L2-v2 wasm', () => {
+        setPlacementWasmDisabledForTest(false);
+        setPass2BatchWasmDisabledForTest(false);
+        setLifePass2WasmEnabled(true);
+        const tile = placePlants(ctxV2, plantKey);
         sink += tile.count;
       }),
       bench('growTree pure-ts', () => {
@@ -169,6 +185,13 @@ test('life/placement, shapes, groves, ecology & journeys (pure-ts FIRST vs wasm)
       r.get('placePlants-L2 wasm').latency.mean * 1000,
       'pass2-batch+pass2',
       'L2-256m-tile',
+    );
+    printLifeRow(
+      'life/placePlants-L2-v2',
+      r.get('placePlants-L2-v2 pure-ts').latency.mean * 1000,
+      r.get('placePlants-L2-v2 wasm').latency.mean * 1000,
+      'pass2-batch-v2',
+      'L2-256m-v2',
     );
     printLifeRow(
       'life/growTree',
