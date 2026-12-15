@@ -3,6 +3,184 @@
 (module
   (memory (export "memory") 4 512)
 
+  ;; Deterministic f64 sin (isCos=0) / cos (isCos=1) matching Math.sin/cos to ~1e-10 (0-1 ULP in f32).
+  (func $det_trig (param $xIn f64) (param $isCos i32) (result f64)
+    (local $x f64)
+    (local $q f64)
+    (local $r f64)
+    (local $r2 f64)
+    (local $quad i32)
+    (local $v f64)
+    (local.set $x (local.get $xIn))
+    (if (f64.gt (f64.abs (local.get $x)) (f64.const 10000000.0))
+      (then
+        (local.set $x
+          (f64.sub
+            (local.get $x)
+            (f64.mul
+              (f64.trunc (f64.div (local.get $x) (f64.const 6.283185307179586)))
+              (f64.const 6.283185307179586)
+            )
+          )
+        )
+      )
+    )
+    (local.set $q (f64.floor (f64.add (f64.mul (local.get $x) (f64.const 0.6366197723675814)) (f64.const 0.5))))
+    (local.set $r
+      (f64.sub
+        (f64.sub (local.get $x) (f64.mul (local.get $q) (f64.const 1.5707963267341256)))
+        (f64.mul (local.get $q) (f64.const 6.077100506506192e-11))
+      )
+    )
+    (local.set $quad (i32.and (i32.add (i32.trunc_f64_s (local.get $q)) (local.get $isCos)) (i32.const 3)))
+    (local.set $r2 (f64.mul (local.get $r) (local.get $r)))
+    (if (i32.eqz (i32.and (local.get $quad) (i32.const 1)))
+      (then
+        (local.set $v
+          (f64.mul
+            (local.get $r)
+            (f64.add
+              (f64.const 1.0)
+              (f64.mul
+                (local.get $r2)
+                (f64.add
+                  (f64.const -0.16666666666666666)
+                  (f64.mul
+                    (local.get $r2)
+                    (f64.add
+                      (f64.const 0.008333333333333333)
+                      (f64.mul
+                        (local.get $r2)
+                        (f64.add
+                          (f64.const -0.0001984126984126984)
+                          (f64.mul
+                            (local.get $r2)
+                            (f64.add
+                              (f64.const 2.7557319223985893e-6)
+                              (f64.mul (local.get $r2) (f64.const -2.505210838544172e-8))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+      (else
+        (local.set $v
+          (f64.add
+            (f64.const 1.0)
+            (f64.mul
+              (local.get $r2)
+              (f64.add
+                (f64.const -0.5)
+                (f64.mul
+                  (local.get $r2)
+                  (f64.add
+                    (f64.const 0.041666666666666664)
+                    (f64.mul
+                      (local.get $r2)
+                      (f64.add
+                        (f64.const -0.001388888888888889)
+                        (f64.mul
+                          (local.get $r2)
+                          (f64.add
+                            (f64.const 2.48015873015873e-5)
+                            (f64.mul (local.get $r2) (f64.const -2.755731922398589e-7))
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+    (select (f64.neg (local.get $v)) (local.get $v) (i32.and (local.get $quad) (i32.const 2)))
+  )
+
+  ;; Deterministic f64 atan(x) for bounded slopes |x| <= 1.0 (2-region pi/6 split, max error ~1e-11).
+  (func $det_atan_unit (param $x f64) (result f64)
+    (local $ax f64)
+    (local $u f64)
+    (local $u2 f64)
+    (local $base f64)
+    (local $res f64)
+    (local.set $ax (f64.abs (local.get $x)))
+    (if (f64.gt (local.get $ax) (f64.const 0.2679491924311227))
+      (then
+        (local.set $u
+          (f64.div
+            (f64.sub (f64.mul (local.get $ax) (f64.const 1.7320508075688772)) (f64.const 1.0))
+            (f64.add (f64.const 1.7320508075688772) (local.get $ax))
+          )
+        )
+        (local.set $base (f64.const 0.5235987755982988))
+      )
+      (else
+        (local.set $u (local.get $ax))
+        (local.set $base (f64.const 0.0))
+      )
+    )
+    (local.set $u2 (f64.mul (local.get $u) (local.get $u)))
+    (local.set $res
+      (f64.add
+        (local.get $base)
+        (f64.mul
+          (local.get $u)
+          (f64.add
+            (f64.const 1.0)
+            (f64.mul
+              (local.get $u2)
+              (f64.add
+                (f64.const -0.3333333333333333)
+                (f64.mul
+                  (local.get $u2)
+                  (f64.add
+                    (f64.const 0.2)
+                    (f64.mul
+                      (local.get $u2)
+                      (f64.add
+                        (f64.const -0.14285714285714285)
+                        (f64.mul
+                          (local.get $u2)
+                          (f64.add
+                            (f64.const 0.1111111111111111)
+                            (f64.mul
+                              (local.get $u2)
+                              (f64.add
+                                (f64.const -0.09090909090909091)
+                                (f64.mul
+                                  (local.get $u2)
+                                  (f64.add
+                                    (f64.const 0.07692307692307693)
+                                    (f64.mul (local.get $u2) (f64.const -0.06666666666666667))
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+    (select (f64.neg (local.get $res)) (local.get $res) (f64.lt (local.get $x) (f64.const 0.0)))
+  )
+
   ;; Executes Pass 1 (cull + record survivors into candPtr + count buckets[0..4]),
   ;; prefix sums bucketOffsets[0..4], and Pass 2 (scatter 64-byte GPU instances).
   ;; Returns total packed visible fauna count (`<= cap`).
@@ -47,6 +225,9 @@
     (local $lensPtr i32)
     (local $offsPtr i32)
     (local $cursPtr i32)
+    (local $slopeLen i32)
+    (local $slopeSPtr i32)
+    (local $slopeUPtr i32)
 
     (local $i i32)
     (local $off4 i32)
@@ -77,6 +258,17 @@
     (local $oBase i32)
     (local $yaw f32)
     (local $pitch f32)
+    (local $roll f32)
+    (local $gs32 f32)
+    (local $gu32 f32)
+    (local $gs f64)
+    (local $gu f64)
+    (local $magSq f64)
+    (local $scale f64)
+    (local $cosY f64)
+    (local $sinY f64)
+    (local $gAlong f64)
+    (local $gCross f64)
     (local $speed f64)
     (local $vs f64)
     (local $vu f64)
@@ -129,6 +321,9 @@
     (local.set $lensPtr (i32.load offset=176 (local.get $cfg)))
     (local.set $offsPtr (i32.load offset=180 (local.get $cfg)))
     (local.set $cursPtr (i32.load offset=184 (local.get $cfg)))
+    (local.set $slopeLen (i32.load offset=188 (local.get $cfg)))
+    (local.set $slopeSPtr (i32.load offset=192 (local.get $cfg)))
+    (local.set $slopeUPtr (i32.load offset=196 (local.get $cfg)))
 
     ;; Zero bucketLens[0..4] and bucketOffsets[0..4] (20 bytes each)
     (memory.fill (local.get $lensPtr) (i32.const 0) (i32.const 20))
@@ -359,6 +554,87 @@
           )
         )
 
+        ;; Optional bounded terrestrial local ground slope projection onto heading (pitch) and cross-slope (roll).
+        (local.set $roll (f32.const 0.0))
+        (if
+          (i32.and
+            (i32.lt_s (local.get $i) (local.get $slopeLen))
+            (i32.and
+              (i32.ne (local.get $planId) (i32.const 1))
+              (i32.ne (local.get $planId) (i32.const 2))
+            )
+          )
+          (then
+            (local.set $gs32 (f32.load (i32.add (local.get $slopeSPtr) (local.get $off4))))
+            (local.set $gu32 (f32.load (i32.add (local.get $slopeUPtr) (local.get $off4))))
+            (if
+              (i32.and
+                (f32.lt (f32.abs (local.get $gs32)) (f32.const inf))
+                (f32.lt (f32.abs (local.get $gu32)) (f32.const inf))
+              )
+              (then
+                (local.set $gs (f64.promote_f32 (local.get $gs32)))
+                (local.set $gu (f64.promote_f32 (local.get $gu32)))
+                (if
+                  (i32.or
+                    (f64.ne (local.get $gs) (f64.const 0.0))
+                    (f64.ne (local.get $gu) (f64.const 0.0))
+                  )
+                  (then
+                    (local.set $magSq
+                      (f64.add
+                        (f64.mul (local.get $gs) (local.get $gs))
+                        (f64.mul (local.get $gu) (local.get $gu))
+                      )
+                    )
+                    (if (f64.gt (local.get $magSq) (f64.const 1.0))
+                      (then
+                        (local.set $scale (f64.div (f64.const 1.0) (f64.sqrt (local.get $magSq))))
+                        (local.set $gs (f64.mul (local.get $gs) (local.get $scale)))
+                        (local.set $gu (f64.mul (local.get $gu) (local.get $scale)))
+                      )
+                    )
+                    (local.set $cosY (call $det_trig (f64.promote_f32 (local.get $yaw)) (i32.const 1)))
+                    (local.set $sinY (call $det_trig (f64.promote_f32 (local.get $yaw)) (i32.const 0)))
+                    (local.set $gAlong
+                      (f64.add
+                        (f64.mul (local.get $gs) (local.get $cosY))
+                        (f64.mul (local.get $gu) (local.get $sinY))
+                      )
+                    )
+                    (local.set $gCross
+                      (f64.add
+                        (f64.mul (f64.neg (local.get $gs)) (local.get $sinY))
+                        (f64.mul (local.get $gu) (local.get $cosY))
+                      )
+                    )
+                    (local.set $pitch
+                      (f32.demote_f64
+                        (f64.add
+                          (f64.promote_f32 (local.get $pitch))
+                          (call $det_atan_unit (local.get $gAlong))
+                        )
+                      )
+                    )
+                    (local.set $roll
+                      (f32.demote_f64
+                        (call $det_atan_unit
+                          (f64.div
+                            (local.get $gCross)
+                            (f64.sqrt
+                              (f64.add (f64.const 1.0) (f64.mul (local.get $gAlong) (local.get $gAlong)))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+
         ;; speedMps or hypot(velS, velU)
         (local.set $speed (f64.const 0.0))
         (if (i32.lt_s (local.get $i) (local.get $speedLen))
@@ -453,7 +729,12 @@
         (f32.store offset=44 (local.get $oBase) (f32.load offset=12 (local.get $spBase)))
         (i64.store offset=48 (local.get $oBase) (i64.load offset=32 align=8 (local.get $spBase)))
         (f32.store offset=56 (local.get $oBase) (f32.load offset=40 (local.get $spBase)))
-        (f32.store offset=60 (local.get $oBase) (f32.convert_i32_s (local.get $planId)))
+        (f32.store offset=60 (local.get $oBase)
+          (f32.add
+            (f32.convert_i32_s (local.get $planId))
+            (f32.mul (local.get $roll) (f32.const 0.25))
+          )
+        )
 
         (local.set $p (i32.add (local.get $p) (i32.const 1)))
         (br $loop_p2)

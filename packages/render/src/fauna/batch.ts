@@ -2,6 +2,7 @@
 // for `FaunaPass` (`#1304`, `?flags=fauna`).
 import { floorMod, type RingKey, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { FaunaLodBudget } from './lod-budget.ts';
+import { writeFaunaInstanceRecord } from './slope.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_DRAW_DISTANCE_M,
@@ -199,11 +200,6 @@ export function partitionFaunaInstancesByLod(
   return writeCursor;
 }
 
-function clampPbrChannel(v: number): number {
-  if (!Number.isFinite(v)) return 0.18;
-  return Math.min(0.65, Math.max(0.02, v));
-}
-
 function clampPositive(v: number, fallback: number): number {
   return Number.isFinite(v) && v > 0 ? v : fallback;
 }
@@ -311,10 +307,6 @@ function packFaunaBatchIntoValidatedTs(
   scratch: FaunaPackScratch,
 ): number {
   const maxDistSq = safeMaxDist * safeMaxDist;
-  const speedArr = batch.speedMps;
-  const velSArr = batch.velS;
-  const velUArr = batch.velU;
-  const phaseArr = batch.phaseOffset ?? batch.gaitPhase;
 
   // Forward direction in ring tangent space (+s when yaw=0, +u when yaw=+pi/2).
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
@@ -386,6 +378,12 @@ function packFaunaBatchIntoValidatedTs(
   // Pass 2: compact contiguous 64-byte GPU instance records ordered by bodyPlan (0..4).
   const out = scratch.outInstances;
   const hasPitch = batch.pitchRad !== undefined && batch.pitchRad.length >= limit;
+  const slopeSArr = batch.groundSlopeS;
+  const slopeUArr = batch.groundSlopeU;
+  const slopeLen =
+    slopeSArr !== undefined && slopeUArr !== undefined
+      ? Math.min(limit, slopeSArr.length, slopeUArr.length)
+      : 0;
   let writeCursor = 0;
 
   for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
@@ -399,51 +397,18 @@ function packFaunaBatchIntoValidatedTs(
     for (let j = 0; j < bLen; j++) {
       const i = bucket[j] as number;
       const spec = batch.species[batch.speciesId[i] ?? 0] as FaunaSpeciesRenderSpec;
-      const absH = batch.h[i] as number;
-      const ds = bDs[j] as number;
-      const du = bDu[j] as number;
-      const scaleM = clampPositive(spec.bodyLengthM, 1.4);
-      const heightRatio = clampPositive(spec.shoulderHeightM, scaleM * 0.7) / scaleM;
-      const iYaw = Number.isFinite(batch.yawRad[i]) ? (batch.yawRad[i] as number) : 0;
-      const iPitch =
-        hasPitch && Number.isFinite(batch.pitchRad?.[i]) ? (batch.pitchRad?.[i] as number) : 0;
-      let iSpeed = 0;
-      if (speedArr && i < speedArr.length) {
-        iSpeed = Number.isFinite(speedArr[i]) ? Math.max(0, speedArr[i] as number) : 0;
-      } else if (velSArr && velUArr && i < velSArr.length && i < velUArr.length) {
-        const vs = velSArr[i] ?? 0;
-        const vu = velUArr[i] ?? 0;
-        iSpeed = Number.isFinite(vs) && Number.isFinite(vu) ? Math.hypot(vs, vu) : 0;
-      }
-      const iPhase =
-        phaseArr && i < phaseArr.length && Number.isFinite(phaseArr[i])
-          ? (phaseArr[i] as number)
-          : (i * 0.73) % (Math.PI * 2);
-      const cruise = clampPositive(spec.cruiseSpeedMps, 4.0);
-      const speedNorm = Math.min(2.5, iSpeed / cruise);
-
-      const base = writeCursor * FAUNA_INSTANCE_FLOATS;
-      // posScale: (ds, du, absH, scaleM)
-      out[base + 0] = ds;
-      out[base + 1] = du;
-      out[base + 2] = absH;
-      out[base + 3] = scaleM;
-      // orientMotion: (yawRad, pitchRad, speedNorm, phaseOffset)
-      out[base + 4] = iYaw;
-      out[base + 5] = iPitch;
-      out[base + 6] = speedNorm;
-      out[base + 7] = iPhase;
-      // baseAlbedoRough: (r, g, b, heightAspect)
-      out[base + 8] = clampPbrChannel(spec.baseRgb[0]);
-      out[base + 9] = clampPbrChannel(spec.baseRgb[1]);
-      out[base + 10] = clampPbrChannel(spec.baseRgb[2]);
-      out[base + 11] = Math.min(1.6, Math.max(0.5, heightRatio));
-      // accentPlan: (accentR, accentG, accentB, planId)
-      out[base + 12] = clampPbrChannel(spec.accentRgb[0]);
-      out[base + 13] = clampPbrChannel(spec.accentRgb[1]);
-      out[base + 14] = clampPbrChannel(spec.accentRgb[2]);
-      out[base + 15] = planId;
-
+      writeFaunaInstanceRecord(
+        out,
+        writeCursor,
+        bDs[j] as number,
+        bDu[j] as number,
+        i,
+        planId,
+        spec,
+        batch,
+        hasPitch,
+        slopeLen,
+      );
       writeCursor++;
     }
   }
@@ -480,6 +445,11 @@ export function buildFaunaBatchFromItems(
   const h = new Float32Array(count);
   const yawRad = new Float32Array(count);
   const pitchRad = new Float32Array(count);
+  const hasSlopes = items.some(
+    (it) => it.groundSlopeS !== undefined || it.groundSlopeU !== undefined,
+  );
+  const groundSlopeS = hasSlopes ? new Float32Array(count) : undefined;
+  const groundSlopeU = hasSlopes ? new Float32Array(count) : undefined;
   const speedMps = new Float32Array(count);
   const phaseOffset = new Float32Array(count);
   const speciesId = new Uint16Array(count);
@@ -494,6 +464,10 @@ export function buildFaunaBatchFromItems(
     h[i] = it.h;
     yawRad[i] = it.yawRad;
     pitchRad[i] = it.pitchRad ?? 0;
+    if (groundSlopeS && groundSlopeU) {
+      groundSlopeS[i] = it.groundSlopeS ?? 0;
+      groundSlopeU[i] = it.groundSlopeU ?? 0;
+    }
     speedMps[i] = it.speedMps;
     phaseOffset[i] = it.phaseOffset ?? (i * 0.73) % (Math.PI * 2);
 
@@ -528,6 +502,7 @@ export function buildFaunaBatchFromItems(
     h,
     yawRad,
     pitchRad,
+    ...(groundSlopeS && groundSlopeU ? { groundSlopeS, groundSlopeU } : {}),
     speedMps,
     phaseOffset,
     speciesId,

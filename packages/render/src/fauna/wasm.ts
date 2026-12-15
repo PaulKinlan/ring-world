@@ -292,6 +292,10 @@ function createRunner(): FaunaWasmRunner | null {
         const velLen = velSArr && velUArr ? Math.min(limit, velSArr.length, velUArr.length) : 0;
         const phaseArr = batch.phaseOffset ?? batch.gaitPhase;
         const phaseLen = phaseArr ? Math.min(limit, phaseArr.length) : 0;
+        const slopeSArr = batch.groundSlopeS;
+        const slopeUArr = batch.groundSlopeU;
+        const slopeLen =
+          slopeSArr && slopeUArr ? Math.min(limit, slopeSArr.length, slopeUArr.length) : 0;
 
         let cursor = CFG_HEADER_BYTES;
         const lensPtr = cursor;
@@ -323,6 +327,10 @@ function createRunner(): FaunaWasmRunner | null {
         cursor = align8(cursor + velLen * 4);
         const phasePtr = cursor;
         cursor = align8(cursor + phaseLen * 4);
+        const slopeSPtr = cursor;
+        cursor = align8(cursor + slopeLen * 4);
+        const slopeUPtr = cursor;
+        cursor = align8(cursor + slopeLen * 4);
         const spIdPtr = cursor;
         cursor = align8(cursor + limit * 2);
         const candPtr = cursor;
@@ -376,6 +384,9 @@ function createRunner(): FaunaWasmRunner | null {
         memI32[44] = lensPtr;
         memI32[45] = offsPtr;
         memI32[46] = cursPtr;
+        memI32[47] = slopeLen;
+        memI32[48] = slopeSPtr;
+        memI32[49] = slopeUPtr;
 
         // Marshal species palette cleanly (direct for small rings, cached memcpy for large catalogs).
         encodeSpeciesPaletteInto(batch.species, memF32, speciesPtr >>> 2);
@@ -393,6 +404,10 @@ function createRunner(): FaunaWasmRunner | null {
           copyF32(velUArr, velLen, velUPtr);
         }
         if (phaseLen > 0 && phaseArr) copyF32(phaseArr, phaseLen, phasePtr);
+        if (slopeLen > 0 && slopeSArr && slopeUArr) {
+          copyF32(slopeSArr, slopeLen, slopeSPtr);
+          copyF32(slopeUArr, slopeLen, slopeUPtr);
+        }
         copyU16(batch.speciesId, limit, spIdPtr);
 
         const packed = packFn(0);

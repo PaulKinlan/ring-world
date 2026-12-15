@@ -28,6 +28,12 @@ export const FAUNA_DEFAULT_BECKON_RADIUS_M = 120;
 /** Default calm soothe radius (m) for quieting startled herds. */
 export const FAUNA_DEFAULT_SOOTHE_RADIUS_M = 140;
 
+/** Radial bound on local terrain slope magnitude `hypot(dh/ds, dh/du)` (`1.0` = `45°`, matching walkable slope). */
+export const FAUNA_MAX_GROUND_SLOPE = 1.0;
+
+/** Finite-difference stencil spacing (metres) used to sample terrestrial local ground gradients. */
+export const FAUNA_SLOPE_PROBE_M = 0.5;
+
 /** Non-combat wildlife interaction call kinds supported by `triggerFaunaCall`. */
 export type FaunaCallKind = 'beckon' | 'soothe' | 'scatter';
 
@@ -91,6 +97,10 @@ export interface FaunaCreatureBuffer {
   readonly herdIndex: Uint16Array;
   /** Deterministic uint32 per-creature seed. */
   readonly seed: Uint32Array;
+  /** Optional bounded local terrain gradient `dh/ds` (terrestrial plans only; `0` for airborne/aquatic or flat fallback). */
+  readonly groundSlopeS?: Float32Array;
+  /** Optional bounded local terrain gradient `dh/du` (terrestrial plans only; `0` for airborne/aquatic or flat fallback). */
+  readonly groundSlopeU?: Float32Array;
 }
 
 /** Resident baseline herd slot tracked inside the local 3×3 cell window. */

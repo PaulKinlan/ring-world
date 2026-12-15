@@ -9,6 +9,7 @@ import {
 } from '@arcward/core';
 import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
 import { faunaHypot2 } from './det-trig.ts';
+import { isTerrestrialFaunaPlan, sampleTerrestrialGroundSlopeInto } from './ground-slope.ts';
 import { isFaunaWindowStripS, resolveFaunaOptionBBandPairs } from './option-b.ts';
 import { type FaunaGroundCache, writeNormalizedTileS } from './steering.ts';
 import { deltaPosSFast } from './steering-ts.ts';
@@ -103,6 +104,8 @@ export function createCreatureBuffer(): FaunaCreatureBuffer {
     behaviorId: new Uint8Array(FAUNA_MAX_CREATURES),
     herdIndex: new Uint16Array(FAUNA_MAX_CREATURES),
     seed: new Uint32Array(FAUNA_MAX_CREATURES),
+    groundSlopeS: new Float32Array(FAUNA_MAX_CREATURES),
+    groundSlopeU: new Float32Array(FAUNA_MAX_CREATURES),
   };
 }
 
@@ -195,10 +198,18 @@ export function swapWithLastCreature(
     buf.behaviorId[dst] = buf.behaviorId[last] as number;
     buf.herdIndex[dst] = buf.herdIndex[last] as number;
     buf.seed[dst] = buf.seed[last] as number;
+    if (buf.groundSlopeS && buf.groundSlopeU) {
+      buf.groundSlopeS[dst] = buf.groundSlopeS[last] as number;
+      buf.groundSlopeU[dst] = buf.groundSlopeU[last] as number;
+    }
     cache.groundH[dst] = cache.groundH[last] as number;
     cache.lastSampleS[dst] = cache.lastSampleS[last] as number;
     cache.lastSampleU[dst] = cache.lastSampleU[last] as number;
     cache.hasGround[dst] = cache.hasGround[last] as number;
+  }
+  if (buf.groundSlopeS && buf.groundSlopeU) {
+    buf.groundSlopeS[last] = 0;
+    buf.groundSlopeU[last] = 0;
   }
   cache.hasGround[last] = 0;
 }
@@ -384,6 +395,12 @@ export function materializeAndCullWindow(
     const anchorS = herds.anchorS[hIdx] as number;
     const anchorU = herds.anchorU[hIdx] as number;
     const isGlider = sp.bodyPlan === 'glider';
+    const isTerrestrial = isTerrestrialFaunaPlan(sp.bodyPlan);
+    const waterRefM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
+    const maxU = Math.max(
+      8,
+      (Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 1e6) - 4,
+    );
     const initBehavior =
       sp.bodyPlan === 'shoaler'
         ? FAUNA_BEHAVIOR_ID.swim
@@ -418,6 +435,10 @@ export function materializeAndCullWindow(
       const cU = anchorU + Math.sin(ang) * rad;
       let spawnH = baseH;
       let cachedGround = 0;
+      if (buf.groundSlopeS && buf.groundSlopeU) {
+        buf.groundSlopeS[slot] = 0;
+        buf.groundSlopeU[slot] = 0;
+      }
       if (isGlider) {
         if (hasGliderAnchorGh) {
           spawnH = Math.max(gliderAnchorGh, waterLevelM) + 22;
@@ -435,6 +456,21 @@ export function materializeAndCullWindow(
           groundCache.lastSampleS[slot] = normS;
           groundCache.lastSampleU[slot] = cU;
           cachedGround = 1;
+          if (isTerrestrial) {
+            sampleTerrestrialGroundSlopeInto(
+              activeGround,
+              ts0,
+              normS,
+              cU,
+              gh,
+              waterRefM,
+              totalTs0,
+              maxU,
+              buf.groundSlopeS,
+              buf.groundSlopeU,
+              slot,
+            );
+          }
         }
       }
       buf.u[slot] = cU;
