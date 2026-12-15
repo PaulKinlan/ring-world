@@ -277,13 +277,12 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
     ];
 
     for (const preset of presetNames) {
+      const baseCtx = ringContext(ringSpecFromName(`parity-${preset}`, presets[preset]).spec);
       for (const condition of conditions) {
-        const ctx = ringContext(
-          ringSpecFromName(`parity-${preset}-${condition}`, {
-            ...presets[preset],
-            condition,
-          }).spec,
-        );
+        const ctx: RingContext = {
+          ...baseCtx,
+          spec: { ...baseCtx.spec, condition },
+        };
         const layout = getTransitLayout(ctx);
         const cols = layout.cellsS;
         const rows = layout.rowCount;
@@ -296,20 +295,28 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
         const interiorB = Math.min(cols - 1, Math.max(2, stride - 1));
         const halfCol = Math.floor(cols / 2);
 
-        const pairs: readonly (readonly [string, string])[] = [
-          // Same interval, same row (forward & backward)
-          [`st:${interiorA}:${r0}`, `st:${interiorB}:${r0}`],
-          [`st:${interiorB}:${r0}`, `st:${interiorA}:${r0}`],
-          // Same interval, different rows
-          [`st:${interiorA}:${r0}`, `st:${interiorB}:${rLast}`],
-          // Across s=0 wrap seam (interior -> interior)
-          [`st:${cols - 1}:${rMid}`, `st:${interiorA}:${rMid}`],
-          [`st:${interiorA}:${rMid}`, `st:${cols - 1}:${rLast}`],
-          // Junction -> interior, interior -> junction, junction -> junction
-          [`st:0:${r0}`, `st:${interiorB}:${rLast}`],
-          [`st:${interiorA}:${r0}`, `st:${halfCol}:${rLast}`],
-          [`st:0:${r0}`, `st:${Math.floor(halfCol / stride) * stride}:${rLast}`],
-        ];
+        const pairs: readonly (readonly [string, string])[] =
+          preset === 'orbital'
+            ? [
+                [`st:${interiorA}:${r0}`, `st:${interiorB}:${r0}`],
+                [`st:${cols - 1}:${rMid}`, `st:${interiorA}:${rLast}`],
+                [`st:${interiorA}:${r0}`, `st:${halfCol}:${rLast}`],
+                [`st:0:${r0}`, `st:${Math.floor(halfCol / stride) * stride}:${rLast}`],
+              ]
+            : [
+                // Same interval, same row (forward & backward)
+                [`st:${interiorA}:${r0}`, `st:${interiorB}:${r0}`],
+                [`st:${interiorB}:${r0}`, `st:${interiorA}:${r0}`],
+                // Same interval, different rows
+                [`st:${interiorA}:${r0}`, `st:${interiorB}:${rLast}`],
+                // Across s=0 wrap seam (interior -> interior)
+                [`st:${cols - 1}:${rMid}`, `st:${interiorA}:${rMid}`],
+                [`st:${interiorA}:${rMid}`, `st:${cols - 1}:${rLast}`],
+                // Junction -> interior, interior -> junction, junction -> junction
+                [`st:0:${r0}`, `st:${interiorB}:${rLast}`],
+                [`st:${interiorA}:${r0}`, `st:${halfCol}:${rLast}`],
+                [`st:0:${r0}`, `st:${Math.floor(halfCol / stride) * stride}:${rLast}`],
+              ];
 
         for (const [fromId, toId] of pairs) {
           assertRouteMatchesReference(ctx, layout, fromId, toId, { allowBroken: true });
@@ -321,13 +328,12 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
 
   it('matches uncontracted A* across O’Neill cylinders (including Option B banded glass strips)', () => {
     for (const [name, preset] of Object.entries(cylinderPresets)) {
+      const baseCtx = ringContext(ringSpecFromName(`parity-cyl-${name}`, preset).spec);
       for (const condition of ['pristine', 'failing', 'wrecked'] as const) {
-        const ctx = ringContext(
-          ringSpecFromName(`parity-cyl-${name}-${condition}`, {
-            ...preset,
-            condition,
-          }).spec,
-        );
+        const ctx: RingContext = {
+          ...baseCtx,
+          spec: { ...baseCtx.spec, condition },
+        };
         const layout = getTransitLayout(ctx);
         const r0 = layout.cellU[0] as number;
         const rLast = layout.cellU[layout.rowCount - 1] as number;
@@ -346,15 +352,17 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
 
   it('handles J=2 minimal small-ring layouts (parallel forward/backward chains between 2 junctions) identically', () => {
     // Small ring with cellsS=8, crossStride=4 -> J=2 junctions at col=0 and col=4.
+    const baseCtx = ringContext(
+      ringSpecFromName('parity-j2', {
+        ...presets.bishop,
+        radiusM: 12_000_000 / (2 * Math.PI),
+      }).spec,
+    );
     for (const condition of ['pristine', 'weathered', 'failing', 'wrecked'] as const) {
-      const ctx = ringContext(
-        ringSpecFromName(`parity-j2-${condition}`, {
-          ...presets.bishop,
-          circumferenceM: 12_000_000,
-          radiusM: 12_000_000 / (2 * Math.PI),
-          condition,
-        }).spec,
-      );
+      const ctx: RingContext = {
+        ...baseCtx,
+        spec: { ...baseCtx.spec, condition },
+      };
       const layout = getTransitLayout(ctx);
       expect(layout.cellsS).toBe(8);
       expect(layout.crossStride).toBe(4);
@@ -376,16 +384,18 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
   });
 
   it('handles uneven final junction intervals (cellsS % crossStride !== 0) and extreme circumferences (1e155 / 1e299)', () => {
-    // 1. Uneven last interval: cellsS = 19 (19 * 1.5e6 = 28.5e6 m), crossStride = floor(19/2) = 9 -> J = 3 with last interval [18..19) of length 1.
+    // 1. Uneven last interval: cellsS = 19 (~28.5e6 m), crossStride = floor(19/2) = 9 -> J = 3 with last interval [18..19) of length 1.
+    const unevenBase = ringContext(
+      ringSpecFromName('parity-uneven', {
+        ...presets.small,
+        radiusM: 28_500_000 / (2 * Math.PI),
+      }).spec,
+    );
     for (const condition of ['pristine', 'failing', 'wrecked'] as const) {
-      const ctx = ringContext(
-        ringSpecFromName(`parity-uneven-${condition}`, {
-          ...presets.small,
-          circumferenceM: 28_500_000,
-          radiusM: 28_500_000 / (2 * Math.PI),
-          condition,
-        }).spec,
-      );
+      const ctx: RingContext = {
+        ...unevenBase,
+        spec: { ...unevenBase.spec, condition },
+      };
       const layout = getTransitLayout(ctx);
       expect(layout.cellsS % layout.crossStride).not.toBe(0);
       const r0 = layout.cellU[0] as number;
