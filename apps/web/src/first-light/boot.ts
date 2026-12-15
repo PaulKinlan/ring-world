@@ -32,6 +32,9 @@ export const FIRST_LIGHT_EVENT = 'arcward:first-light';
 /** Quiet follow-on continuation signal dispatched once First Light hides after completion. */
 export const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
 
+/** Quiet clue seed emitted when First Light is dismissed early so compass pip still guides (#6607). */
+export const FIRST_LIGHT_CLUE_SEED_EVENT = 'first-light:clue-seed';
+
 export const FIRST_LIGHT_NEXT_SUGGESTIONS = ['vista-hunts', 'first-lap', 'lore-decoder'] as const;
 
 export interface FirstLightNextDetail {
@@ -261,9 +264,7 @@ export function attachFirstLight(
     }
   }
 
-  function emitNextSignal(): void {
-    if (stopped || emittedNextForCycle) return;
-    emittedNextForCycle = true;
+  function dispatchWindowSignal(eventType: string): void {
     const livePos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos ?? state.originPos;
     const pos = isFinitePos(livePos) ? livePos : FALLBACK_POS;
     const ringName = activeSpec?.name ?? app.address?.ring ?? '';
@@ -275,14 +276,10 @@ export function attachFirstLight(
         activeRingKey = undefined;
       }
     }
-    safeObs('onboarding.first_light.next', {
-      ringName,
-      discoveredName: state.discoveredName ?? '',
-    });
     if (win && typeof CustomEvent !== 'undefined') {
       try {
         win.dispatchEvent(
-          new CustomEvent<FirstLightNextDetail>(FIRST_LIGHT_NEXT_EVENT, {
+          new CustomEvent<FirstLightNextDetail>(eventType, {
             detail: {
               ringName,
               ...(activeRingKey ? { ringKey: activeRingKey } : {}),
@@ -298,6 +295,17 @@ export function attachFirstLight(
         // Isolate custom listener exceptions.
       }
     }
+  }
+
+  function emitNextSignal(): void {
+    if (stopped || emittedNextForCycle) return;
+    emittedNextForCycle = true;
+    const ringName = activeSpec?.name ?? app.address?.ring ?? '';
+    safeObs('onboarding.first_light.next', {
+      ringName,
+      discoveredName: state.discoveredName ?? '',
+    });
+    dispatchWindowSignal(FIRST_LIGHT_NEXT_EVENT);
   }
 
   function scheduleCompletionHide(): void {
@@ -415,8 +423,12 @@ export function attachFirstLight(
     clearMobileStartWatch();
     const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
     safeObs('onboarding.first_light.dismiss', { step: state.step, elapsedMs });
+    const wasComplete = state.step === 'complete';
     state = dismissFirstLight(state);
     emitState();
+    if (!wasComplete && !emittedNextForCycle) {
+      dispatchWindowSignal(FIRST_LIGHT_CLUE_SEED_EVENT);
+    }
   }
 
   let styleAcquired = false;
