@@ -5,19 +5,23 @@
 import { PROTOCOL_VERSION, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import type { PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import {
+  createGuardedCapture,
   createSidekickCaptureHandler,
   isValidWebpBytes,
   SIDEKICK_HIDDEN_CATEGORIES,
   type SidekickAuthoredCategory,
-  type SidekickVisibilityGuard,
 } from './index.ts';
 
-interface AuthoredQuadState {
-  hideOthers: boolean;
-}
+const names = {
+  builds: 'building',
+  markings: 'world-markings',
+  cairns: 'signal-cairns',
+  avatars: 'explorer-avatars',
+};
 
 const RECT_WGSL = /* wgsl */ `
 struct RectUniform {
@@ -46,7 +50,7 @@ fn fs() -> @location(0) vec4f {
 function authoredCategoryPass(
   category: SidekickAuthoredCategory,
   rowIndex: number,
-  state: AuthoredQuadState,
+  authoredVisibility = new AuthoredVisibility(),
 ): PassEntry {
   let pipeline: GPURenderPipeline | null = null;
   let ownBuf: GPUBuffer | null = null;
@@ -58,8 +62,9 @@ function authoredCategoryPass(
   const y0 = 1 - (rowIndex + 1) * 0.5;
   const y1 = 1 - rowIndex * 0.5;
 
-  const pass: RenderPass = {
-    name: `test-authored-${category}`,
+  const pass: RenderPass & { authoredVisibility: AuthoredVisibility } = {
+    name: names[category],
+    authoredVisibility,
     order: 200 + rowIndex,
     async init(device) {
       const mod = device.createShaderModule({ code: RECT_WGSL });
@@ -104,7 +109,7 @@ function authoredCategoryPass(
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, ownBg);
       rp.draw(6);
-      if (!state.hideOthers) {
+      if (!authoredVisibility.onlyLocal) {
         rp.setBindGroup(0, otherBg);
         rp.draw(6);
       }
@@ -186,10 +191,10 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
   });
 
   it('hides all four other-player authored categories before draw, preserves own content, and restores normal frames', async () => {
-    const state: AuthoredQuadState = { hideOthers: false };
+    const filters = SIDEKICK_HIDDEN_CATEGORIES.map(() => new AuthoredVisibility());
     const passes: PassEntry[] = [
       darkBackdropPass(),
-      ...SIDEKICK_HIDDEN_CATEGORIES.map((cat, idx) => authoredCategoryPass(cat, idx, state)),
+      ...SIDEKICK_HIDDEN_CATEGORIES.map((cat, idx) => authoredCategoryPass(cat, idx, filters[idx])),
     ];
     const r = new Renderer({
       size: { width: 640, height: 360 },
@@ -201,22 +206,11 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
     r.setRing(debugRing());
     await r.start();
 
-    const guard: SidekickVisibilityGuard = {
-      coveredCategories: SIDEKICK_HIDDEN_CATEGORIES,
-      hideOthers() {
-        const prev = state.hideOthers;
-        state.hideOthers = true;
-        return () => {
-          state.hideOthers = prev;
-        };
-      },
-    };
     const handler = createSidekickCaptureHandler({
       flags: new Set(['sidekick']),
       quality: 'high',
       preset: 'high',
-      captureOneShot: (opts) => r.captureOneShot(opts),
-      visibilityGuard: guard,
+      ...createGuardedCapture(r),
     });
 
     // 1. Unfiltered capture (`hideAuthoredBy: 'none'`) shows BOTH own (left, green) and others (right, red) in all 4 rows.
@@ -262,7 +256,7 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
     }
 
     // 3. Normal state restored: subsequent unfiltered captureOneShot() still renders other-player red quads.
-    expect(state.hideOthers).toBe(false);
+    expect(filters.every((filter) => !filter.onlyLocal)).toBe(true);
     const liveCheck = await r.captureOneShot({ scale: 1, maxDim: 512 });
     const liveOtherPx = samplePixel(
       new Uint8ClampedArray(liveCheck.rgba.buffer),
@@ -275,26 +269,15 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
   });
 
   it('steps WebP dimensions by quality tier (256 / 384 / 512) and logs real per-tier cost', async () => {
-    const state: AuthoredQuadState = { hideOthers: false };
     const r = new Renderer({
       size: { width: 640, height: 360 },
-      passes: [darkBackdropPass(), authoredCategoryPass('builds', 0, state)],
+      passes: [darkBackdropPass(), authoredCategoryPass('builds', 0)],
       flags: new Set(['sidekick']),
       quality: 'high',
     });
     renderers.push(r);
     r.setRing(debugRing());
     await r.start();
-
-    const guard: SidekickVisibilityGuard = {
-      coveredCategories: SIDEKICK_HIDDEN_CATEGORIES,
-      hideOthers() {
-        state.hideOthers = true;
-        return () => {
-          state.hideOthers = false;
-        };
-      },
-    };
 
     const tiers = [
       { quality: 'low' as const, preset: 'low' as const, expectedW: 256, expectedH: 144 },
@@ -307,8 +290,7 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
         flags: new Set(['sidekick']),
         quality: tier.quality,
         preset: tier.preset,
-        captureOneShot: (opts) => r.captureOneShot(opts),
-        visibilityGuard: guard,
+        ...createGuardedCapture(r),
       });
       const res = await handler.handle({
         v: PROTOCOL_VERSION,

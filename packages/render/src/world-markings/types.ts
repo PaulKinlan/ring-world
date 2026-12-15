@@ -128,6 +128,7 @@ export const MARKING_PIGMENT_RENDER_SPECS: Readonly<
 
 /** One surface marking delivered from sim/web to `WorldMarkingsPass.setMarkings(...)`. */
 export interface WorldMarkingRenderItem {
+  readonly ownedByLocal?: boolean;
   readonly id: string;
   readonly pos: RingPos;
   readonly normal: readonly [number, number, number];
