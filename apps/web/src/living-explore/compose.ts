@@ -43,7 +43,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 62 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 61 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -122,7 +122,6 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'cloud-glories',
       'sky-rainbow',
       'sun-glitter',
-      'fog-bow',
       'lenticular-caps',
       'alpine-spindrift',
       'canopy-mist',
@@ -192,7 +191,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 62 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 61 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
@@ -213,7 +212,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'twilight-arch',
       'cloud-glories',
       'sky-rainbow',
-      'fog-bow',
       'oneill-mirror-glint',
       'axial-beams',
       'endcap-veil',
@@ -479,13 +477,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'lenticular-caps',
         label: 'Orographic Lenticular Caps',
         summary: 'Layered wave-cloud lens caps hovering above alpine peaks & ridges.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'fog-bow',
-        label: 'Pearlescent White Fogbow',
-        summary: 'Broad ghostly high-altitude anti-solar cloudbow & supernumerary ring.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },
