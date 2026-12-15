@@ -6,13 +6,13 @@ import {
   needsOptInConfigurePreload,
   preloadOptInConfigureFlags,
 } from './skeleton/flag-manifest.ts';
-import { yieldToMain } from './skeleton/frame-yield.ts';
+import { yieldAnimationFrame, yieldToMain } from './skeleton/frame-yield.ts';
 import { startSkeleton } from './skeleton/wire.ts';
 
 installBootChunkReloadHandler();
 
 function scheduleBootHousekeeping(): void {
-  void yieldToMain()
+  void yieldAnimationFrame()
     .then(() => import('./skeleton/boot-deferred.ts'))
     .then(
       ({ runBootHousekeeping }) => runBootHousekeeping(),
