@@ -236,13 +236,6 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
       'Shadow-square eclipse solar corona helmet streamers and luminous diamond-ring flare.',
   },
   {
-    id: 'circumzenithal-arc',
-    label: 'Circumzenithal Arc',
-    milestone: 'm3-living-ring',
-    description:
-      'High-altitude prismatic overhead ice-crystal circumzenithal rainbow arc in crisp skies.',
-  },
-  {
     id: 'noctilucent-clouds',
     label: 'Noctilucent Clouds',
     milestone: 'm3-living-ring',

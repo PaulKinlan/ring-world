@@ -43,7 +43,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 61 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 60 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -191,7 +191,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 61 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 60 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
@@ -203,7 +203,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'arch-optics',
       'sun-shafts',
       'halo-sundogs',
-      'circumzenithal-arc',
       'solar-corona',
       'subsun-glitter',
       'green-flash',
@@ -505,13 +504,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'halo-sundogs',
         label: 'Parhelia Sundogs',
         summary: 'Luminous twin prismatic mock-suns flanking the 22° solar ice halo.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'circumzenithal-arc',
-        label: 'Circumzenithal Arc',
-        summary: 'Vivid inverted prismatic rainbow curving near the zenith above cirrus ice.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },
