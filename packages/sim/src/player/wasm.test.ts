@@ -7,7 +7,6 @@ import { CIRC_QUANTUM_M, deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/c
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  CAPSULE_RADIUS_M,
   type CapsuleState,
   createCapsuleState,
   createFlatGround,
@@ -21,15 +20,7 @@ import {
   WALK_SPEED_MPS,
 } from './capsule.ts';
 import { CAPSULE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
-import {
-  evalHemisphereBatch,
-  evalRimClearanceSample,
-  evalWalkableNormalsBatch,
-  getCapsuleWasmRuntime,
-  isCapsuleWasmActive,
-  setForceCapsuleTsFallback,
-  stepFlatCapsuleBatch,
-} from './wasm.ts';
+import { getCapsuleWasmRuntime, isCapsuleWasmActive, setForceCapsuleTsFallback } from './wasm.ts';
 
 const playerDir = dirname(fileURLToPath(import.meta.url));
 const wasmDir = join(playerDir, 'wasm');
@@ -86,6 +77,68 @@ function expectStateClose(actual: CapsuleState, expected: CapsuleState, tol = 1e
   expect(Math.abs(actual.groundNormal[2] - expected.groundNormal[2])).toBeLessThanOrEqual(tol);
 }
 
+function runFlatBatchWasm(
+  state: CapsuleState,
+  ticks: number,
+  heightM: number,
+  circumferenceM: number,
+  gravityG: number,
+  moveS: number,
+  moveU: number,
+  jumpPeriod: number,
+  dtS: number,
+): boolean {
+  const rt = getCapsuleWasmRuntime();
+  if (!rt) return false;
+  const f = rt.stF64;
+  const i32 = rt.stI32;
+  f[0] = state.origin.ts0;
+  f[1] = state.origin.s;
+  f[2] = state.origin.u;
+  f[3] = state.origin.h;
+  f[4] = state.localS;
+  f[5] = state.localU;
+  f[6] = state.localH;
+  f[7] = state.velS;
+  f[8] = state.velU;
+  f[9] = state.velH;
+  f[10] = state.groundNormal[0];
+  f[11] = state.groundNormal[1];
+  f[12] = state.groundNormal[2];
+  i32[0] = state.grounded ? 1 : 0;
+  i32[1] = state.onSteepSlope ? 1 : 0;
+  i32[2] = state.rebaseCount | 0;
+  const ok =
+    rt.exports.stepCapsuleFlatBatch(
+      ticks,
+      heightM,
+      circumferenceM,
+      gravityG,
+      moveS,
+      moveU,
+      jumpPeriod,
+      dtS,
+    ) !== 0;
+  if (!ok) return false;
+  state.origin.ts0 = f[0] ?? state.origin.ts0;
+  state.origin.s = f[1] ?? state.origin.s;
+  state.origin.u = f[2] ?? state.origin.u;
+  state.origin.h = f[3] ?? state.origin.h;
+  state.localS = f[4] ?? state.localS;
+  state.localU = f[5] ?? state.localU;
+  state.localH = f[6] ?? state.localH;
+  state.velS = f[7] ?? 0;
+  state.velU = f[8] ?? 0;
+  state.velH = f[9] ?? 0;
+  state.groundNormal[0] = f[10] ?? 0;
+  state.groundNormal[1] = f[11] ?? 0;
+  state.groundNormal[2] = f[12] ?? 1;
+  state.grounded = i32[0] !== 0;
+  state.onSteepSlope = i32[1] !== 0;
+  state.rebaseCount = i32[2] ?? state.rebaseCount;
+  return true;
+}
+
 describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
   afterEach(() => {
     setForceCapsuleTsFallback(false);
@@ -102,6 +155,17 @@ describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
 
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    expect(
+      WebAssembly.Module.exports(mod)
+        .map((e) => e.name)
+        .sort(),
+    ).toEqual([
+      'beginCapsuleStep',
+      'isWalkableNormal',
+      'mem',
+      'resolveSlideHit',
+      'stepCapsuleFlatBatch',
+    ]);
 
     expect(isCapsuleWasmActive()).toBe(true);
     const rt = getCapsuleWasmRuntime();
@@ -134,17 +198,7 @@ describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
 
         // 15,000 ticks at 5 m/s guarantees >1,250 m traversal, seam wraps, and REBASE_DISTANCE_M rebases.
         setForceCapsuleTsFallback(false);
-        const ok = stepFlatCapsuleBatch(
-          wState,
-          15_000,
-          2.5,
-          C,
-          1,
-          dir * RUN_SPEED_MPS,
-          0.25,
-          45,
-          DT,
-        );
+        const ok = runFlatBatchWasm(wState, 15_000, 2.5, C, 1, dir * RUN_SPEED_MPS, 0.25, 45, DT);
         expect(ok).toBe(true);
 
         setForceCapsuleTsFallback(true);
@@ -279,220 +333,60 @@ describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
     expectStateClose(wReb, tReb, 1e-12);
   });
 
-  it('matches pure-TS evalRimClearanceSample, evalHemisphereBatch (>512), and evalWalkableNormalsBatch (>512)', () => {
-    const inner = new Float64Array([0.1, 0.25, -0.05, 0.0, 0.42, 0.15, -0.1, 0.02]);
-    const outer = new Float64Array([0.12, 0.55, -0.02, 0.0, 0.48, 0.22, -0.08, 0.11]);
-    for (const hasOuter of [false, true]) {
-      for (const gradSq of [0, 0.3]) {
-        setForceCapsuleTsFallback(false);
-        const w = evalRimClearanceSample(
-          inner,
-          hasOuter ? outer : null,
-          0,
-          CAPSULE_RADIUS_M,
-          CAPSULE_RADIUS_M,
-          gradSq,
-          0.1,
-          0,
-          0,
-          1,
-        );
-        setForceCapsuleTsFallback(true);
-        const t = evalRimClearanceSample(
-          inner,
-          hasOuter ? outer : null,
-          0,
-          CAPSULE_RADIUS_M,
-          CAPSULE_RADIUS_M,
-          gradSq,
-          0.1,
-          0,
-          0,
-          1,
-        );
-        expect(Math.abs(w.clearance - t.clearance)).toBeLessThan(1e-12);
-        expect(Math.abs(w.ns - t.ns)).toBeLessThan(1e-12);
-        expect(Math.abs(w.nu - t.nu)).toBeLessThan(1e-12);
-        expect(Math.abs(w.nh - t.nh)).toBeLessThan(1e-12);
-        expect(w.hasUphillRim).toBe(t.hasUphillRim);
-        expect(w.bestUphillOx).toBeCloseTo(t.bestUphillOx, 12);
-        expect(w.bestUphillOy).toBeCloseTo(t.bestUphillOy, 12);
-        expect(w.outerTriggered).toBe(t.outerTriggered);
-        expect(w.outerDirS).toBeCloseTo(t.outerDirS, 12);
-        expect(w.outerDirU).toBeCloseTo(t.outerDirU, 12);
-      }
-    }
-
-    // Multi-chunk > 512 batch parity for hemisphere clearance.
-    const count = 1100;
-    const dx = new Float64Array(count);
-    const dy = new Float64Array(count);
-    const z = new Float64Array(count);
-    for (let i = 0; i < count; i++) {
-      const a = i * 0.37;
-      const r = (i % 25) * 0.018;
-      dx[i] = Math.cos(a) * r;
-      dy[i] = Math.sin(a) * r;
-      z[i] = ((i % 19) - 9) * 0.08;
-    }
-    dx[0] = 0;
-    dy[0] = 0;
-    z[0] = CAPSULE_RADIUS_M + 0.5; // exercises d2 <= 1e-12 when z >= cH
-
-    setForceCapsuleTsFallback(false);
-    const hw = evalHemisphereBatch(dx, dy, z, count, CAPSULE_RADIUS_M, CAPSULE_RADIUS_M, 1);
-    setForceCapsuleTsFallback(true);
-    const ht = evalHemisphereBatch(dx, dy, z, count, CAPSULE_RADIUS_M, CAPSULE_RADIUS_M, 1);
-    expect(Math.abs(hw.clearance - ht.clearance)).toBeLessThan(1e-12);
-    expect(Math.abs(hw.ns - ht.ns)).toBeLessThan(1e-12);
-    expect(Math.abs(hw.nu - ht.nu)).toBeLessThan(1e-12);
-    expect(Math.abs(hw.nh - ht.nh)).toBeLessThan(1e-12);
-
-    // Multi-chunk > 512 batch parity + overflow/non-finite guards for walkable normals.
-    const nx = new Float64Array(count);
-    const ny = new Float64Array(count);
-    const nz = new Float64Array(count);
-    const outW = new Uint8Array(count);
-    const outT = new Uint8Array(count);
-    for (let i = 0; i < count; i++) {
-      nx[i] = ((i % 17) - 8) * 0.5;
-      ny[i] = (((i * 3) % 13) - 6) * 0.5;
-      nz[i] = (i % 11) - 1;
-    }
-    nx[1] = 1e308;
-    ny[1] = 0;
-    nz[1] = 1e308; // steep ~45 deg overflow-safe test
-    nx[2] = 0;
-    ny[2] = 0;
-    nz[2] = 0;
-    nx[3] = Number.NaN;
-    nz[3] = 1;
-    nx[4] = Number.POSITIVE_INFINITY;
-    nz[4] = Number.POSITIVE_INFINITY;
-
-    setForceCapsuleTsFallback(false);
-    evalWalkableNormalsBatch(nx, ny, nz, count, outW);
-    setForceCapsuleTsFallback(true);
-    evalWalkableNormalsBatch(nx, ny, nz, count, outT);
-    expect(Buffer.compare(outW, outT)).toBe(0);
-
+  it('matches pure-TS isWalkableNormal across overflow/non-finite inputs and guards invalid stepCapsuleFlatBatch inputs', () => {
+    const samples: readonly (readonly [number, number, number])[] = [
+      [0, 0, 1],
+      [1e308, 0, 1e308],
+      [0, 0, 0],
+      [Number.NaN, 0, 1],
+      [Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY],
+      [0.7, 0.1, 0.72],
+      [0.8, 0.1, 0.5],
+      [0, 0, -1],
+      [-0.5, 0.5, 0.9],
+      [1, 1, 1],
+    ];
     const rt = getCapsuleWasmRuntime();
+    expect(rt).not.toBeNull();
     if (rt) {
-      for (let i = 0; i < 20; i++) {
-        const wNorm = rt.exports.isWalkableNormal(nx[i] ?? 0, ny[i] ?? 0, nz[i] ?? 0) !== 0;
-        expect(wNorm).toBe(isWalkableNormal([nx[i] ?? 0, ny[i] ?? 0, nz[i] ?? 0]));
+      for (const [nx, ny, nz] of samples) {
+        const wNorm = rt.exports.isWalkableNormal(nx, ny, nz) !== 0;
+        expect(wNorm).toBe(isWalkableNormal([nx, ny, nz]));
       }
     }
 
-    // Invalid argument guards on stepFlatCapsuleBatch.
+    // Invalid argument guards on stepCapsuleFlatBatch WAT export.
     const guardState = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
-    expect(stepFlatCapsuleBatch(guardState, 0, 0, SMALL_C, 1, 0, 0, 0, DT)).toBe(false);
-    expect(stepFlatCapsuleBatch(guardState, 10, 0, -1, 1, 0, 0, 0, DT)).toBe(false);
-    expect(stepFlatCapsuleBatch(guardState, 10, 0, SMALL_C, 1, 0, 0, 0, 0)).toBe(false);
+    expect(runFlatBatchWasm(guardState, 0, 0, SMALL_C, 1, 0, 0, 0, DT)).toBe(false);
+    expect(runFlatBatchWasm(guardState, 10, 0, -1, 1, 0, 0, 0, DT)).toBe(false);
+    expect(runFlatBatchWasm(guardState, 10, 0, SMALL_C, 1, 0, 0, 0, 0)).toBe(false);
     guardState.localS = Number.NaN;
-    expect(stepFlatCapsuleBatch(guardState, 10, 0, SMALL_C, 1, 0, 0, 0, DT)).toBe(false);
+    expect(runFlatBatchWasm(guardState, 10, 0, SMALL_C, 1, 0, 0, 0, DT)).toBe(false);
+
+    // Non-finite velocity/gravity/move inputs are sanitized by stepCapsuleFlatBatch without poisoning state.
+    const st = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
+    st.velS = Number.NaN;
+    st.velH = Number.POSITIVE_INFINITY;
+    expect(
+      runFlatBatchWasm(st, 2, 0, SMALL_C, Number.NaN, Number.POSITIVE_INFINITY, 0, 0, DT),
+    ).toBe(true);
+    expect(Number.isFinite(st.localS)).toBe(true);
+    expect(Number.isFinite(st.velS)).toBe(true);
+    expect(Number.isFinite(st.velH)).toBe(true);
   });
 
-  it('meets Rule-9 10x constant CPU budgets for flat batch, hemisphere batch, and walkable normal batch', async () => {
+  it('meets Rule-9 10x constant CPU budget for flat batch stepping', async () => {
     setForceCapsuleTsFallback(false);
     const st = createCapsuleState({ ts0: 100, s: 10, u: 0, h: 0 }, GREAT_C, true);
     const flatBatchRes = await measureBudget(
       () => {
         for (let r = 0; r < 10; r++) {
-          stepFlatCapsuleBatch(st, 1000, 0, GREAT_C, 1, RUN_SPEED_MPS, 0, 0, DT);
+          runFlatBatchWasm(st, 1000, 0, GREAT_C, 1, RUN_SPEED_MPS, 0, 0, DT);
         }
       },
       { rounds: 5, warmups: 2, pauseMs: 10 },
     );
     // Real budget <= 0.30 ms for 10 x 1,000 flat ticks; Rule-9 CI ceiling 10x = 3.0 ms.
     expect(flatBatchRes.normalisedMs).toBeLessThan(3.0);
-
-    const dx = new Float64Array(512);
-    const dy = new Float64Array(512);
-    const z = new Float64Array(512);
-    const out = new Uint8Array(512);
-    for (let i = 0; i < 512; i++) {
-      dx[i] = Math.cos(i) * 0.25;
-      dy[i] = Math.sin(i) * 0.25;
-      z[i] = 0.05 * (i % 7);
-    }
-
-    const hemiRes = await measureBudget(
-      () => {
-        for (let r = 0; r < 20; r++) {
-          evalHemisphereBatch(dx, dy, z, 512, CAPSULE_RADIUS_M, CAPSULE_RADIUS_M, 1);
-        }
-      },
-      { rounds: 5, warmups: 2, pauseMs: 10 },
-    );
-    // Real budget <= 0.06 ms for 20 x 512 samples; Rule-9 CI ceiling 10x = 0.6 ms.
-    expect(hemiRes.normalisedMs).toBeLessThan(0.6);
-
-    const normRes = await measureBudget(
-      () => {
-        for (let r = 0; r < 20; r++) {
-          evalWalkableNormalsBatch(dx, dy, z, 512, out);
-        }
-      },
-      { rounds: 5, warmups: 2, pauseMs: 10 },
-    );
-    // Real budget <= 0.08 ms for 20 x 512 normals; Rule-9 CI ceiling 10x = 0.8 ms.
-    expect(normRes.normalisedMs).toBeLessThan(0.8);
-  });
-
-  it('guards nullish/non-finite/overflowing WASM wrapper inputs without poisoning state', () => {
-    // evalHemisphereBatch & evalWalkableNormalsBatch reject nullish arrays and NaN/negative counts cleanly.
-    const emptyHemi = evalHemisphereBatch(
-      null as unknown as Float64Array,
-      new Float64Array(4),
-      new Float64Array(4),
-      Number.NaN,
-      0.5,
-      0.35,
-      Number.NaN,
-    );
-    expect(Number.isFinite(emptyHemi.clearance)).toBe(true);
-    expect(emptyHemi.nh).toBe(1);
-
-    const out = new Uint8Array(4).fill(7);
-    evalWalkableNormalsBatch(
-      null as unknown as Float64Array,
-      new Float64Array(4),
-      new Float64Array(4),
-      Number.NaN,
-      out,
-    );
-    expect(Array.from(out)).toEqual([7, 7, 7, 7]);
-
-    // stepFlatCapsuleBatch rejects NaN / out-of-i32 ticks (2**32 + 1) and sanitizes NaN velocity/gravity.
-    const st = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
-    expect(stepFlatCapsuleBatch(st, Number.NaN, 0, SMALL_C, 1, 1, 0, 0, DT)).toBe(false);
-    expect(stepFlatCapsuleBatch(st, 2 ** 32 + 1, 0, SMALL_C, 1, 1, 0, 0, DT)).toBe(false);
-    expect(stepFlatCapsuleBatch(st, 1, Number.NaN, SMALL_C, 1, 1, 0, 0, DT)).toBe(false);
-    expect(
-      stepFlatCapsuleBatch(null as unknown as CapsuleState, 1, 0, SMALL_C, 1, 1, 0, 0, DT),
-    ).toBe(false);
-
-    st.velS = Number.NaN;
-    st.velH = Number.POSITIVE_INFINITY;
-    expect(
-      stepFlatCapsuleBatch(st, 2, 0, SMALL_C, Number.NaN, Number.POSITIVE_INFINITY, 0, 0, DT),
-    ).toBe(true);
-    expect(Number.isFinite(st.localS)).toBe(true);
-    expect(Number.isFinite(st.velS)).toBe(true);
-    expect(Number.isFinite(st.velH)).toBe(true);
-
-    // evalRimClearanceSample handles nullish innerHeights and non-finite inputs cleanly.
-    const badRim = evalRimClearanceSample(
-      null as unknown as Float64Array,
-      null,
-      Number.NaN,
-      0.5,
-      0.35,
-      Number.NaN,
-      Number.NaN,
-    );
-    expect(Number.isFinite(badRim.clearance)).toBe(true);
-    expect(badRim.hasUphillRim).toBe(false);
   });
 });

@@ -458,38 +458,38 @@
     {
       "id": "explorer/explorer-suit",
       "kind": "prop",
-      "file": "explorer/explorer-suit.cebcaf65.glb",
-      "bytes": 50444,
-      "vertexCount": 1745,
+      "file": "explorer/explorer-suit.52edb44e.glb",
+      "bytes": 57572,
+      "vertexCount": 2185,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 9447,
+          "indexCount": 11961,
           "maxDistanceM": 40
         },
         {
-          "firstIndex": 9447,
-          "indexCount": 2622,
+          "firstIndex": 11961,
+          "indexCount": 2964,
           "maxDistanceM": 120
         },
         {
-          "firstIndex": 12069,
-          "indexCount": 549,
+          "firstIndex": 14925,
+          "indexCount": 738,
           "maxDistanceM": 300
         }
       ],
       "boundsM": {
         "min": [
-          -0.3166760206222534,
-          0.00010413076961413026,
-          -0.2046862095594406
+          -0.32166028022766113,
+          0.0004853509599342942,
+          -0.21033523976802826
         ],
         "max": [
-          0.3219393491744995,
-          1.8117064237594604,
+          0.32166028022766113,
+          1.8140928745269775,
           0.21099115908145905
         ],
-        "radius": 1.8117600679397583
+        "radius": 1.8148393630981445
       },
       "materials": [
         "primary",

@@ -252,6 +252,9 @@ describe('floating-origin rebase temporal safety (#189)', () => {
         preloadFrameTiles(terrain, ring, rk, step, width, height, flatTileCache, uploadedKeys, 25);
         view.set(step, true);
         r.frame();
+        // Wait after the warmup frame so lazy async `terrain.prepass` / `terrain.equal` pipelines
+        // settle before measuring steady-state motion vectors without adding an extra frame (#6555).
+        if (i === 0) await terrain.waitForPendingPipelines();
       }
       rebasesBeforeStep = r.stats.rebases;
       const rebaseStep = seq[seq.length - 1];

@@ -861,7 +861,6 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       'arch-lens': 'Alt+Shift+X',
       'ring-codex': 'Alt+Shift+[',
       'flythrough-tours': 'Shift+Z',
-      'ambient-mixer': 'Alt+Shift+]',
       'sound-mixer': 'Alt+Shift+4',
       'perf-profiler': 'Alt+Shift+O',
       'photo-mode': 'Shift+P',
@@ -903,8 +902,13 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(gradBoot).toContain('a11y-settings');
     expect(gradBoot).toContain('waypoints');
 
+    // Legacy ambient-mixer is retired onto sound-mixer (#6568).
+    expect(byFlag.has('ambient-mixer')).toBe(false);
+    expect(FIELD_EXPLORATION_PACK_FLAGS).toContain('sound-mixer');
+    expect(FIELD_EXPLORATION_PACK_FLAGS).not.toContain('ambient-mixer');
+
     // Search/filter matches label, description, flag, and shortcut accurately.
-    expect(filterOptionCatalog('Alt+Shift+]').map((i) => i.flag)).toEqual(['ambient-mixer']);
+    expect(filterOptionCatalog('Alt+Shift+4').map((i) => i.flag)).toEqual(['sound-mixer']);
     expect(filterOptionCatalog('Shift+Z').map((i) => i.flag)).toEqual(['flythrough-tours']);
     expect(filterOptionCatalog('polar sweep').map((i) => i.flag)).toEqual(['thermal-radar']);
     expect(filterOptionCatalog('perf-profiler').map((i) => i.flag)).toEqual(['perf-profiler']);
@@ -1055,7 +1059,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       : undefined;
     expect(searchBox).toBeDefined();
     if (searchBox && dialog) {
-      searchBox.value = 'Alt+Shift+]';
+      searchBox.value = 'Alt+Shift+4';
       searchBox.dispatch('input');
       expect(allBadge?.textContent).toBe('1');
       expect(audioBadge?.textContent).toBe('1');
@@ -1197,7 +1201,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     const queries = [
       '',
       'minimap',
-      'Alt+Shift+]',
+      'Alt+Shift+4',
       'thermal',
       'compass',
       'eclipse',

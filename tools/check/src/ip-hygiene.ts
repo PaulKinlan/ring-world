@@ -53,7 +53,6 @@ export const LEGACY_IP_HYGIENE_ALLOWLIST: Readonly<Record<string, number>> = {
   'apps/web/src/fauna/habitat-flavor.ts': 4,
   'apps/web/src/field-guide/entries.ts': 1,
   'apps/web/src/flag-hub/presets.ts': 1,
-  'apps/web/src/flags/ambient-mixer.ts': 2,
   'apps/web/src/flags/arch-lens.ts': 1,
   'apps/web/src/flags/arch-sunbeams.ts': 2,
   'apps/web/src/flags/chord-arc.ts': 1,
