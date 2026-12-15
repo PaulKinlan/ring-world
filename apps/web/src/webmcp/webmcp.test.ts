@@ -2232,4 +2232,21 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       }
     }
   });
+
+  it('uses discoverCoreSystems + thermalsSystem synchronously without eager discoverSystems (#6309)', async () => {
+    const { createShadowWorldCache } = await import('./shadow-world.ts');
+    const cache = createShadowWorldCache();
+    const { app } = makeFakeApp('amber-hollow');
+
+    const synced = cache.sync(app);
+    expect(synced).not.toBeNull();
+    expect(synced?.systems.map((s) => s.name)).toEqual([
+      'clock',
+      'water',
+      'fly',
+      'player',
+      'craft',
+      'thermals',
+    ]);
+  });
 });

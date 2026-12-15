@@ -42,6 +42,49 @@ describe('startsOnLowQuality', () => {
     expect(startsOnLowQuality('', new Set(['no-mobile-quality-tier']), phone)).toBe(false);
   });
 
+  it('detects mobile UAs, iPadOS desktop-mode touch, software fallback adapters, and saved low preset (#6297)', () => {
+    const ipadDesktop: LowStartEnv = {
+      coarsePointer: false,
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+      maxTouchPoints: 5,
+      storage: null,
+      nowMs: 1_000,
+    };
+    const androidDesktopMode: LowStartEnv = {
+      coarsePointer: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36',
+      storage: null,
+      nowMs: 1_000,
+    };
+    const fallbackGpu: LowStartEnv = {
+      coarsePointer: false,
+      isFallbackAdapter: true,
+      storage: null,
+      nowMs: 1_000,
+    };
+    const savedLow: LowStartEnv = {
+      coarsePointer: false,
+      nowMs: 1_000,
+      storage: {
+        getItem: (k) => (k === 'arcward.quality-preset.v1' ? 'low' : null),
+      },
+    };
+    const savedMedium: LowStartEnv = {
+      coarsePointer: true,
+      nowMs: 1_000,
+      storage: {
+        getItem: (k) => (k === 'arcward.quality-preset.v1' ? 'medium' : null),
+      },
+    };
+    expect(startsOnLowQuality('', none, ipadDesktop)).toBe(true);
+    expect(startsOnLowQuality('', none, androidDesktopMode)).toBe(true);
+    expect(startsOnLowQuality('', none, fallbackGpu)).toBe(true);
+    expect(startsOnLowQuality('', none, savedLow)).toBe(true);
+    expect(startsOnLowQuality('', none, savedMedium)).toBe(false);
+    expect(startsOnLowQuality('', new Set(['no-mobile-quality-tier']), ipadDesktop)).toBe(false);
+  });
+
   it('survives a bad search string and throwing storage', () => {
     const throwing: LowStartEnv = {
       coarsePointer: false,

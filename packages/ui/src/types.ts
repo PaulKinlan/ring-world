@@ -93,6 +93,10 @@ export interface UiState {
   craft?: CraftTelemetry | null;
   /** Active four-tier quality preset when `?flags=four-tier-quality` is active (#4603). */
   qualityPreset?: QualityPreset;
+  /** Optional azimuth bearing (degrees, `0 = +s` Spinward, `90 = +u` Rim) for the compass pip (#6306). */
+  targetBearingDeg?: number | null;
+  /** Optional short label describing the active compass bearing pip target (#6306). */
+  targetLabel?: string;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */

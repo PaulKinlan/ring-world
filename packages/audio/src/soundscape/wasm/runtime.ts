@@ -1,6 +1,6 @@
 // Fixed-Width v128 SIMD WASM runtime for `SoundscapeVoice` (#6089).
 import { createCachedWasmKernel, type WasmMemoryViews } from '../../dsp-wasm/runtime.ts';
-import { clampFinite, safeSampleRate } from '../dsp.ts';
+import { clamp01, clampFinite, flushDenormal, safeSampleRate, TWO_PI } from '../dsp.ts';
 import { SOUNDSCAPE_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const SOUNDSCAPE_WASM_MAX_FRAMES = 4096;
@@ -68,6 +68,16 @@ export const SS_F32_DR_DECAY = 228;
 export const SS_F32_DR_GAIN_L = 232;
 export const SS_F32_DR_GAIN_R = 236;
 
+export interface SoundscapeSvfCache {
+  rimFcA: number;
+  rimFcB: number;
+  hissHz: number;
+  foliageHz: number;
+  craftHz: number;
+  dayCutoffHz: number;
+  dayAlpha: number;
+}
+
 export interface SoundscapeWasmInstance {
   readonly views: WasmMemoryViews;
   readonly i32: Int32Array;
@@ -77,7 +87,10 @@ export interface SoundscapeWasmInstance {
   readonly bufR: Float32Array;
   readonly bufL128: Float32Array;
   readonly bufR128: Float32Array;
-  readonly renderDryBlock: (frames: number) => void;
+  readonly bufLChunks: readonly Float32Array[];
+  readonly bufRChunks: readonly Float32Array[];
+  readonly svfCache: SoundscapeSvfCache;
+  readonly renderDryBlock: (frames: number, startFrame?: number) => void;
 }
 
 export const soundscapeKernelLoader = createCachedWasmKernel(SOUNDSCAPE_KERNEL_WASM_B64);
@@ -107,6 +120,18 @@ export function createSoundscapeVoiceWasm(
 
   const bufL = new Float32Array(buffer, 4096, SOUNDSCAPE_WASM_MAX_FRAMES);
   const bufR = new Float32Array(buffer, 20480, SOUNDSCAPE_WASM_MAX_FRAMES);
+  const bufLChunks = [
+    bufL.subarray(0, 1024),
+    bufL.subarray(1024, 2048),
+    bufL.subarray(2048, 3072),
+    bufL.subarray(3072, 4096),
+  ];
+  const bufRChunks = [
+    bufR.subarray(0, 1024),
+    bufR.subarray(1024, 2048),
+    bufR.subarray(2048, 3072),
+    bufR.subarray(3072, 4096),
+  ];
   return {
     views,
     i32,
@@ -116,7 +141,18 @@ export function createSoundscapeVoiceWasm(
     bufR,
     bufL128: bufL.subarray(0, 128),
     bufR128: bufR.subarray(0, 128),
-    renderDryBlock: renderDryBlock as (frames: number) => void,
+    bufLChunks,
+    bufRChunks,
+    svfCache: {
+      rimFcA: Number.NaN,
+      rimFcB: Number.NaN,
+      hissHz: Number.NaN,
+      foliageHz: Number.NaN,
+      craftHz: Number.NaN,
+      dayCutoffHz: Number.NaN,
+      dayAlpha: 0,
+    },
+    renderDryBlock: renderDryBlock as (frames: number, startFrame?: number) => void,
   };
 }
 
@@ -149,6 +185,131 @@ export function resetWasmSvfState(f32: Float32Array, quad: number, lane: number)
   const base = SS_SVF_BASE_F32 + quad * SS_SVF_STRIDE_F32 + lane;
   f32[base] = 0;
   f32[base + 4] = 0;
+}
+
+/** Updates a stereo pair of SVF lanes only when `hz` changes; resets integrators on deactivation. */
+export function syncWasmSvfStereo(
+  f: Float32Array,
+  active: boolean,
+  wasActive: boolean,
+  hz: number,
+  cachedHz: number,
+  quad: number,
+  laneA: number,
+  laneB: number,
+  ratioB: number,
+  q: number,
+  sr: number,
+): number {
+  if (active) {
+    if (hz !== cachedHz) {
+      setWasmSvfCoeff(f, quad, laneA, hz, q, sr);
+      setWasmSvfCoeff(f, quad, laneB, hz * ratioB, q, sr);
+      return hz;
+    }
+    return cachedHz;
+  }
+  if (wasActive) {
+    resetWasmSvfState(f, quad, laneA);
+    resetWasmSvfState(f, quad, laneB);
+  }
+  return Number.NaN;
+}
+
+/** Syncs all soundscape SVF cutoffs & `dayAlpha`, skipping redundant `Math.tan`/`Math.exp` calls. */
+export function syncSoundscapeWasmSvf(
+  w: SoundscapeWasmInstance,
+  sr: number,
+  rimActive: boolean,
+  rimWasActive: boolean,
+  rimHz: number,
+  rimLobe: number,
+  hissActive: boolean,
+  hissWasActive: boolean,
+  hissHz: number,
+  foliageActive: boolean,
+  foliageWasActive: boolean,
+  foliageHz: number,
+  wfActive: boolean,
+  wfWasActive: boolean,
+  craftActive: boolean,
+  craftWasActive: boolean,
+  craftHz: number,
+  dayCutoffHz: number,
+): number {
+  const f = w.f32;
+  const c = w.svfCache;
+  if (rimActive) {
+    const fcA = Math.min(180, Math.max(55, rimHz));
+    const fcB = Math.min(180, Math.max(60, fcA * 1.45 * (0.94 + 0.06 * rimLobe)));
+    if (fcA !== c.rimFcA) {
+      setWasmSvfCoeff(f, 0, 0, fcA, 2.2, sr);
+      setWasmSvfCoeff(f, 0, 2, fcA * 1.25, 1.4, sr);
+      c.rimFcA = fcA;
+    }
+    if (fcB !== c.rimFcB) {
+      setWasmSvfCoeff(f, 0, 1, fcB, 1.8, sr);
+      c.rimFcB = fcB;
+    }
+  } else if (rimWasActive) {
+    resetWasmSvfState(f, 0, 0);
+    resetWasmSvfState(f, 0, 1);
+    resetWasmSvfState(f, 0, 2);
+    c.rimFcA = Number.NaN;
+    c.rimFcB = Number.NaN;
+  }
+
+  c.hissHz = syncWasmSvfStereo(
+    f,
+    hissActive,
+    hissWasActive,
+    hissHz,
+    c.hissHz,
+    1,
+    0,
+    1,
+    1.07,
+    2.8,
+    sr,
+  );
+  c.foliageHz = syncWasmSvfStereo(
+    f,
+    foliageActive,
+    foliageWasActive,
+    foliageHz,
+    c.foliageHz,
+    1,
+    2,
+    3,
+    1.08,
+    1.6,
+    sr,
+  );
+  if (!wfActive && wfWasActive) {
+    resetWasmSvfState(f, 0, 3);
+    resetWasmSvfState(f, 2, 0);
+    resetWasmSvfState(f, 2, 1);
+  }
+  c.craftHz = syncWasmSvfStereo(
+    f,
+    craftActive,
+    craftWasActive,
+    craftHz,
+    c.craftHz,
+    2,
+    2,
+    3,
+    1.06,
+    1.9,
+    sr,
+  );
+  if (!craftActive && craftWasActive) resetWasmSvfState(f, 3, 0);
+
+  if (dayCutoffHz !== c.dayCutoffHz) {
+    c.dayAlpha = clamp01(1 - Math.exp((-TWO_PI * dayCutoffHz) / sr));
+    c.dayCutoffHz = dayCutoffHz;
+  }
+  return c.dayAlpha;
 }
 
 /** Packs per-block LFO, smooth-gain, and target vectors into WASM linear memory. */
@@ -229,4 +390,74 @@ export function writeSoundscapeBlockParams(
   f[SS_F32_TGT2 + 3] = tCaveW;
   f[SS_F32_GAIN3] = wfTot;
   f[SS_F32_TGT3] = tWfTot;
+}
+
+/** Bulk-copies a `[base .. base + chunk)` stereo/mono block into `w.bufL` / `w.bufR`. */
+export function copyBlockToSoundscapeWasm(
+  w: SoundscapeWasmInstance,
+  left: Float32Array,
+  right: Float32Array | null,
+  base: number,
+  chunk: number,
+  is128: boolean,
+  is4096: boolean,
+): void {
+  if (is128) {
+    w.bufL128.set(left);
+    if (right) w.bufR128.set(right);
+  } else if (is4096) {
+    w.bufL.set(left);
+    if (right) w.bufR.set(right);
+  } else {
+    w.bufL.set(left.subarray(base, base + chunk));
+    if (right) w.bufR.set(right.subarray(base, base + chunk));
+  }
+}
+
+/** Bulk-copies `[0 .. chunk)` from `w.bufL` / `w.bufR` back to `left` / `right` at `base`. */
+export function copyBlockFromSoundscapeWasm(
+  w: SoundscapeWasmInstance,
+  left: Float32Array,
+  right: Float32Array | null,
+  base: number,
+  chunk: number,
+  is128: boolean,
+  is4096: boolean,
+): void {
+  if (is128) {
+    left.set(w.bufL128);
+    if (right) right.set(w.bufR128);
+  } else if (is4096) {
+    left.set(w.bufL);
+    if (right) right.set(w.bufR);
+  } else {
+    left.set(w.bufL.subarray(0, chunk), base);
+    if (right) right.set(w.bufR.subarray(0, chunk), base);
+  }
+}
+
+/** Soft-limits dry WASM scratch channels directly into `left` / `right` when reverb wet is zero. */
+export function applyDryLimiterOut(
+  bufL: Float32Array,
+  bufR: Float32Array,
+  left: Float32Array,
+  right: Float32Array | null,
+  base: number,
+  chunk: number,
+  mono: boolean,
+): void {
+  if (mono) {
+    for (let i = 0; i < chunk; i++) {
+      const m = flushDenormal(
+        Math.tanh(right ? 0.5 * ((bufL[i] ?? 0) + (bufR[i] ?? 0)) : (bufL[i] ?? 0)),
+      );
+      left[base + i] = m;
+      if (right) right[base + i] = m;
+    }
+  } else {
+    for (let i = 0; i < chunk; i++) {
+      left[base + i] = flushDenormal(Math.tanh(bufL[i] ?? 0));
+      if (right) right[base + i] = flushDenormal(Math.tanh(bufR[i] ?? 0));
+    }
+  }
 }

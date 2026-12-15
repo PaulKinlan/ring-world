@@ -161,10 +161,11 @@ export function buildSubsystemSummaries(
       continue;
     }
 
-    const tsTop =
-      list
-        .filter((t) => t.variant === 'pure-ts' || t.variant === 'ts')
-        .sort((a, b) => b.p50Us - a.p50Us)[0] ?? list.slice().sort((a, b) => b.p50Us - a.p50Us)[0];
+    const pureTs = list.filter((t) => t.variant === 'pure-ts' || t.variant === 'ts');
+    // Prefer batched/tile benchmarks over unbatched `scalar` comparison loops when both exist (#6304).
+    const nonScalar = pureTs.filter((t) => !/\bscalar\b/i.test(t.benchmark));
+    const tsPool = nonScalar.length > 0 ? nonScalar : pureTs.length > 0 ? pureTs : list;
+    const tsTop = tsPool.slice().sort((a, b) => b.p50Us - a.p50Us)[0];
     if (tsTop) {
       out[packageId] = {
         packageId,

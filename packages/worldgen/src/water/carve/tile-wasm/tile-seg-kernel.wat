@@ -287,6 +287,8 @@
                           (if (result f64) (f64.lt (local.get $d) (local.get $hw))
                             (then (f64.const 1))
                             (else (f64.sub (f64.const 1) (call $smoothstep (local.get $hw) (f64.add (local.get $hw) (local.get $bw)) (local.get $d))))))
+                        (if (f64.gt (local.get $fade) (f64.const 0))
+                          (then (local.set $damp (f64.mul (local.get $damp) (f64.sub (f64.const 1) (local.get $fade))))))
                         (call $addContrib (local.get $idx) (local.get $cut) (local.get $raise) (local.get $damp))
 
                         (local.set $interior

@@ -1,8 +1,5 @@
 // Level-2 (256 m) plant tile selection, nearest-first streaming over JobPool<GenJob, GenResult>,
 // fixed-capacity LRU slot pool, uploadBytesPerFrame budgeting, and compact 16-byte GPU packing.
-//
-// Pure CPU logic so ordering, wrap-seam accuracy, LRU eviction, and upload caps are tested in Node
-// without WebGPU. Mirrors render-terrain's level-2 tile coordinates (`PLANT_TILE_LEVEL = 2`).
 import {
   floorMod,
   PLANT_FIELD,
@@ -32,21 +29,16 @@ import { packPlantTileWasm, selectPlantTilesWasm } from './wasm.ts';
 
 /** Edge length of a level-2 plant tile, metres (256 m). */
 export const PLANT_TILE_EDGE_M = tileEdgeM(PLANT_TILE_LEVEL);
-/** Level-0 tiles along one edge of a level-2 plant tile (4). */
 const LEVEL0_PER_PLANT_TILE = 1 << PLANT_TILE_LEVEL;
 /** Hard cap matching worldgen-plants (4,096 instances per 256 m tile). */
 export const MAX_INSTANCES_PER_TILE = 4096;
-/** Compact GPU encoding per tree instance: 4 x u32 = 16 bytes. */
 export const PACKED_TREE_INSTANCE_U32S = 4;
 export const PACKED_TREE_INSTANCE_BYTES = PACKED_TREE_INSTANCE_U32S * 4;
-/** Maximum uniform scale representable in the u16 packed field (precision ~0.00024). */
 export const MAX_PACKED_TREE_SCALE = 16;
 
 const INV_TWO_PI = 1 / (Math.PI * 2);
 const TWO_PI = Math.PI * 2;
-/** Keep a full 360-degree safety ring near the camera resident so fast turns never expose empty tiles. */
 const NEAR_KEEP_RADIUS_M = 512;
-/** Delay (ms) before retrying a failed genPlants job. */
 const FAILURE_RETRY_MS = 2000;
 
 const _f32 = new Float32Array(1);
@@ -731,6 +723,8 @@ export interface PlantTileSlot {
   variantMaskLo: number;
   variantMaskHi: number;
   lastUsedFrame: number;
+  /** Timestamp (ms) when newly streamed into this slot (`0` = already settled or preloaded). */
+  uploadedAtMs: number;
   prev: number;
   next: number;
 }
@@ -768,6 +762,7 @@ export class PlantTilePool {
         variantMaskLo: 0,
         variantMaskHi: 0,
         lastUsedFrame: -1,
+        uploadedAtMs: 0,
         prev: -1,
         next: -1,
       };
@@ -857,6 +852,7 @@ export class PlantTilePool {
     slot.variantMaskLo = variantMaskLo >>> 0;
     slot.variantMaskHi = variantMaskHi >>> 0;
     slot.lastUsedFrame = frame;
+    if (existing === undefined) slot.uploadedAtMs = 0;
     this.#byKey.set(keyStr, slot.slot);
     return slot;
   }
@@ -876,6 +872,7 @@ export class PlantTilePool {
       s.variantMaskLo = 0;
       s.variantMaskHi = 0;
       s.lastUsedFrame = -1;
+      s.uploadedAtMs = 0;
       s.prev = -1;
       s.next = -1;
       this.#free.push(this.capacity - 1 - i);
@@ -1142,6 +1139,7 @@ export class PlantResidency {
           // Ensure a single oversized tile larger than the frame cap can still land on an empty frame.
           if (this.#uploadBudget.usedBytes > 0) break;
         }
+        const wasResident = this.#tilePool.getByString(item.keyStr, ringKey) !== null;
         const slot = this.#tilePool.allocate(
           item.data.key,
           item.data.ringKey,
@@ -1154,6 +1152,7 @@ export class PlantResidency {
           item.keyStr,
         );
         if (!slot) break;
+        if (!wasResident && nowMs > 0) slot.uploadedAtMs = nowMs;
         const meta = onUpload(slot.slot, item.data);
         if (meta) {
           slot.count = meta.count;

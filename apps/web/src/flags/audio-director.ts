@@ -11,6 +11,30 @@ import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 /** Canonical query flag matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
 export const AUDIO_DIRECTOR_FLAG = 'audio-director';
 
+/** Attribute published on `document.documentElement` while `audio-director` is active (#6305). */
+export const AUDIO_DIRECTOR_ACTIVE_ATTR = 'data-arcward-audio-director';
+
+const AUDIO_DIRECTOR_STATUS_EVENT_NAME = 'arcward:audio-director-status';
+let activeDirectorCount = 0;
+
+function publishDirectorState(active: boolean): void {
+  if (typeof document === 'undefined') return;
+  try {
+    if (active) {
+      document.documentElement?.setAttribute?.(AUDIO_DIRECTOR_ACTIVE_ATTR, 'on');
+    } else {
+      document.documentElement?.removeAttribute?.(AUDIO_DIRECTOR_ACTIVE_ATTR);
+      if (typeof CustomEvent === 'function') {
+        document.dispatchEvent?.(
+          new CustomEvent(AUDIO_DIRECTOR_STATUS_EVENT_NAME, { detail: { active: false } }),
+        );
+      }
+    }
+  } catch {
+    // Ignore restricted/partial document environments cleanly.
+  }
+}
+
 function safeObsError(err: unknown, source: string): void {
   reportLazyImportError(err, source);
 }
@@ -31,6 +55,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let earlyGesture = false;
     let ctrl: AudioDirectorController | null = null;
+    activeDirectorCount += 1;
+    publishDirectorState(true);
 
     const win = typeof window !== 'undefined' ? window : null;
     const onEarlyGesture = () => {
@@ -76,6 +102,7 @@ const flag: FeatureFlag = {
     return () => {
       if (stopped) return;
       stopped = true;
+      activeDirectorCount = Math.max(0, activeDirectorCount - 1);
       removeEarlyListeners();
       const active = ctrl;
       ctrl = null;
@@ -83,6 +110,9 @@ const flag: FeatureFlag = {
         active?.stop();
       } catch {
         // Isolate teardown errors.
+      }
+      if (activeDirectorCount === 0) {
+        publishDirectorState(false);
       }
     };
   },

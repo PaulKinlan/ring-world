@@ -34,7 +34,7 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import { attachDeferredAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
@@ -384,15 +384,13 @@ export function attachFaunaExperience(
     obs.event('web.fauna.ring', { ring: spec.name });
   };
 
-  const gestureUnlock = unlockAudioContextOnGesture(
-    () => {
-      if (!stopped) audio.unlock();
-    },
-    { target: doc, capture: true },
+  const gestureUnlock = attachDeferredAudioGestureUnlock(
+    win ?? doc,
+    (deferStart) => audio.unlock(deferStart ? { deferStart: true } : undefined),
+    () => (audio.startUnlocked ? audio.startUnlocked() : audio.update({}, safeNowMs())),
+    () => stopped,
   );
-  const removeUnlockListeners = (): void => {
-    gestureUnlock.dispose();
-  };
+  const removeUnlockListeners = () => gestureUnlock.dispose();
 
   if (app.spec) {
     initRing(app.spec);

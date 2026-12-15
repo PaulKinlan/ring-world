@@ -2,6 +2,7 @@
 // `packages/worldgen/src/telescope/wasm/` (#5268, #6129).
 import { dcos, dsin } from '@arcward/detmath';
 import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { TELESCOPE_BASE_KERNEL_WASM_B64, TELESCOPE_COMPOSE_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const TWO_PI = 2 * Math.PI;
@@ -320,6 +321,7 @@ function initGradientTable(bb: ArrayBuffer): void {
 }
 
 export function ensureBaseTables(rt: TelescopeWasmRuntime, ctx: RingContext): boolean {
+  if (resolveTerrainVersion(ctx) === 2) return false;
   if (rt.lastBaseCtx === ctx) return true;
   if (
     !ctx ||

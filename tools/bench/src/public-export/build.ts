@@ -60,7 +60,7 @@ const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
 
 // Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
 const COLD_BOOT_BUDGETS = {
-  initialHtmlAndPreloadGz: 115_000,
+  initialHtmlAndPreloadGz: 102_000,
   onboardingBootGz: 90_000,
   firstViewMs: 5_000,
 } as const;
@@ -101,6 +101,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     onboardingBootGz: 45_500,
     firstFrameP50Ms: 1_448.2,
     note: 'Virtual Flag Hub catalog + Rolldown boot-shared split; zero dormant WASM leaks on bare `/`.',
+  },
+  {
+    date: '2026-12-14',
+    commit: '979a5be32',
+    label: 'Round-3 Cold-Boot Diet & 102 kB Ratchet (#6295/#6296/#6301/#6302)',
+    initialHtmlAndPreloadGz: 95_800,
+    onboardingBootGz: 46_239,
+    firstFrameP50Ms: null,
+    note: 'Dropped Zod schema & /w/ shared-worlds preload off bare / (-15.3 kB gz) plus gesture LoAF fixes (#6239/#6241/#6249/#6281); tightened budget cap 115 -> 102 kB gz (#6304).',
   },
 ];
 

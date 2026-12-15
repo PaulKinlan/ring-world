@@ -72,11 +72,16 @@ import {
   BLADE_VERTEX_STRIDE_BYTES,
   buildClumpMesh,
   buildRockMesh,
+  buildRockPipelines,
   type ClumpMeshData,
   clumpSliceForQuality,
+  MAX_LOW_BOULDERS,
+  MAX_LOW_PEBBLES,
+  MAX_ROCK_INSTANCES,
+  packRockIndirectResetArgs,
   ROCK_VERTEX_STRIDE_BYTES,
   type RockMeshData,
-  rockSliceForQuality,
+  type RockPipelineBundle,
 } from './mesh.ts';
 import {
   packMaterialClassifiers,
@@ -129,8 +134,6 @@ export {
 /** Max surviving clump instances compacted per frame (`65,536 * 48 B = 3.0 MB`). */
 const MAX_CLUMP_INSTANCES = 65_536;
 const CLUMP_INSTANCE_BYTES = 48;
-/** Max surviving rock/boulder instances compacted per frame (`8,192 * 48 B = 384 KB`). */
-const MAX_ROCK_INSTANCES = 8_192;
 const ROCK_INSTANCE_BYTES = 48;
 const INDIRECT_ARGS_BYTES = 20;
 
@@ -737,8 +740,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #lastParamsUploadedBytes = 0;
   readonly #resetLowArgs = new Uint32Array(5);
   readonly #resetHighArgs = new Uint32Array(5);
-  readonly #resetRockLowArgs = new Uint32Array(5);
-  readonly #resetRockHighArgs = new Uint32Array(5);
+  readonly #resetRockLowArgs = new Uint32Array(10);
+  readonly #resetRockHighArgs = new Uint32Array(10);
   readonly #grid = createGridFrame();
   readonly #windowHeightBounds = new Float32Array(2);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -780,9 +783,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #renderPipeline: GPURenderPipeline | null = null;
   #renderPipelineEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
-  #rockRenderPipeline: GPURenderPipeline | null = null;
-  #rockRenderPipelineEqual: GPURenderPipeline | null = null;
-  #rockPrepassPipeline: GPURenderPipeline | null = null;
+  #rockPipelines: RockPipelineBundle | null = null;
   #preparedFrameSeq = -1;
   #preparedHasDraw = false;
   #preparedCells = 0;
@@ -793,6 +794,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #renderBindGroup: GPUBindGroup | null = null;
   #rockRenderLayout: GPUBindGroupLayout | null = null;
   #rockRenderBindGroup: GPUBindGroup | null = null;
+  #rockPebbleRenderBindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
   #ambient: AmbientResources | null = null;
 
@@ -884,13 +886,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#resetHighArgs[0] = highSlice.indexCount;
     this.#resetHighArgs[2] = highSlice.indexOffset;
 
-    const rockLowSlice = rockSliceForQuality(this.#rockMeshData, 'low');
-    this.#resetRockLowArgs[0] = rockLowSlice.indexCount;
-    this.#resetRockLowArgs[2] = rockLowSlice.indexOffset;
-
-    const rockHighSlice = rockSliceForQuality(this.#rockMeshData, 'high');
-    this.#resetRockHighArgs[0] = rockHighSlice.indexCount;
-    this.#resetRockHighArgs[2] = rockHighSlice.indexOffset;
+    packRockIndirectResetArgs(this.#resetRockLowArgs, this.#rockMeshData, 'low');
+    packRockIndirectResetArgs(this.#resetRockHighArgs, this.#rockMeshData, 'high');
 
     this.#packStaticUniforms();
   }
@@ -1030,25 +1027,35 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     return this.#readIndirectInstanceCount(
       this.#rockIndirectBuffer,
       'groundcover rock count readback',
+      2,
     );
   }
 
-  async #readIndirectInstanceCount(indirect: GPUBuffer | null, label: string): Promise<number> {
+  async #readIndirectInstanceCount(
+    indirect: GPUBuffer | null,
+    label: string,
+    slotCount = 1,
+  ): Promise<number> {
     const device = this.#device;
     if (!device || !indirect) return 0;
     const staging = device.createBuffer({
       label,
-      size: 4,
+      size: 4 * slotCount,
       usage: GPU_BUF_MAP_READ | GPU_BUF_COPY_DST,
     });
     let mapped = false;
     try {
       const encoder = device.createCommandEncoder();
-      encoder.copyBufferToBuffer(indirect, 4, staging, 0, 4);
+      for (let slot = 0; slot < slotCount; slot++) {
+        encoder.copyBufferToBuffer(indirect, 4 + slot * INDIRECT_ARGS_BYTES, staging, slot * 4, 4);
+      }
       device.queue.submit([encoder.finish()]);
       await staging.mapAsync(GPU_MAP_READ);
       mapped = true;
-      return new Uint32Array(staging.getMappedRange())[0] ?? 0;
+      const counts = new Uint32Array(staging.getMappedRange());
+      let total = 0;
+      for (let slot = 0; slot < slotCount; slot++) total += counts[slot] ?? 0;
+      return total;
     } finally {
       if (mapped) {
         try {
@@ -1164,7 +1171,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
       this.#rockIndirectBuffer = device.createBuffer({
         label: 'groundcover rock indirect args',
-        size: INDIRECT_ARGS_BYTES,
+        size: INDIRECT_ARGS_BYTES * 2,
         usage: GPU_BUF_INDIRECT | GPU_BUF_STORAGE | GPU_BUF_COPY_DST | GPU_BUF_COPY_SRC,
       });
       const fallbackHiZ = createFallbackHiZTexture(device);
@@ -1366,11 +1373,6 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           entryPoint: 'vs',
           buffers: bladeVertexBuffers,
         };
-        const rockVertexState: GPUVertexState = {
-          module: rockRenderModule,
-          entryPoint: 'vsRock',
-          buffers: rockVertexBuffers,
-        };
         return Promise.all([
           device.createRenderPipelineAsync({
             label: 'groundcover render',
@@ -1405,38 +1407,6 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
             },
           }),
           device.createRenderPipelineAsync({
-            label: 'groundcover rock render',
-            layout: rockRenderLayout,
-            vertex: rockVertexState,
-            fragment: {
-              module: rockRenderModule,
-              entryPoint: 'fsRock',
-              targets: [{ format: 'rgba16float' }],
-            },
-            primitive: rockPrimitiveState,
-            depthStencil: {
-              format: 'depth32float',
-              depthWriteEnabled: true,
-              depthCompare: 'greater',
-            },
-          }),
-          device.createRenderPipelineAsync({
-            label: 'groundcover rock.equal',
-            layout: rockRenderLayout,
-            vertex: rockVertexState,
-            fragment: {
-              module: rockRenderModule,
-              entryPoint: 'fsRock',
-              targets: [{ format: 'rgba16float' }],
-            },
-            primitive: rockPrimitiveState,
-            depthStencil: {
-              format: 'depth32float',
-              depthWriteEnabled: false,
-              depthCompare: 'equal',
-            },
-          }),
-          device.createRenderPipelineAsync({
             label: 'groundcover.prepass',
             layout: prepassLayout,
             vertex: { module: prepassModule, entryPoint: 'vsPrepass', buffers: bladeVertexBuffers },
@@ -1455,29 +1425,18 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
               depthCompare: 'greater',
             },
           }),
-          device.createRenderPipelineAsync({
-            label: 'groundcover rock.prepass',
-            layout: rockPrepassLayout,
-            vertex: {
-              module: rockPrepassModule,
-              entryPoint: 'vsRockPrepass',
-              buffers: rockVertexBuffers,
-            },
-            fragment: {
-              module: rockPrepassModule,
-              entryPoint: 'fsRockPrepass',
-              targets: [
-                { format: RENDER_TARGETS.normalRoughness.format },
-                { format: RENDER_TARGETS.motion.format },
-              ],
-            },
-            primitive: rockPrimitiveState,
-            depthStencil: {
-              format: 'depth32float',
-              depthWriteEnabled: true,
-              depthCompare: 'greater',
-            },
-          }),
+          buildRockPipelines(
+            device,
+            rockRenderLayout,
+            rockPrepassLayout,
+            rockRenderModule,
+            rockPrepassModule,
+            rockVertexBuffers,
+            rockPrimitiveState,
+            'depth32float',
+            RENDER_TARGETS.normalRoughness.format,
+            RENDER_TARGETS.motion.format,
+          ),
         ]);
       };
 
@@ -1502,21 +1461,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       ]);
 
       if (gen !== this.#initGen) return;
-      const [
-        renderPipeline,
-        renderPipelineEqual,
-        rockRenderPipeline,
-        rockRenderPipelineEqual,
-        prepassPipeline,
-        rockPrepassPipeline,
-      ] = drawRes.pipelines;
+      const [renderPipeline, renderPipelineEqual, prepassPipeline, rockPipelines] =
+        drawRes.pipelines;
       this.#computePipeline = computeRes.pipeline;
       this.#renderPipeline = renderPipeline;
       this.#renderPipelineEqual = renderPipelineEqual;
       this.#prepassPipeline = prepassPipeline;
-      this.#rockRenderPipeline = rockRenderPipeline;
-      this.#rockRenderPipelineEqual = rockRenderPipelineEqual;
-      this.#rockPrepassPipeline = rockPrepassPipeline;
+      this.#rockPipelines = rockPipelines;
       this.#usingF16 = computeRes.usedF16 && drawRes.usedF16;
       this.#usingSubgroupScatter = computeRes.usedSubgroups;
     } catch (err) {
@@ -1585,17 +1536,22 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     pass.drawIndexedIndirect(indirectBuffer, 0);
 
     if (
-      this.#rockPrepassPipeline &&
+      this.#rockPipelines &&
       this.#rockRenderBindGroup &&
       this.#rockVertexBuffer &&
       this.#rockIndexBuffer &&
       this.#rockIndirectBuffer
     ) {
-      pass.setPipeline(this.#rockPrepassPipeline);
-      pass.setBindGroup(0, this.#rockRenderBindGroup);
       pass.setVertexBuffer(0, this.#rockVertexBuffer);
       pass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
+      pass.setPipeline(this.#rockPipelines.prepass);
+      pass.setBindGroup(0, this.#rockRenderBindGroup);
       pass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);
+      if (this.#quality !== 'high' && this.#rockPebbleRenderBindGroup) {
+        pass.setPipeline(this.#rockPipelines.pebblePrepass);
+        pass.setBindGroup(0, this.#rockPebbleRenderBindGroup);
+        pass.drawIndexedIndirect(this.#rockIndirectBuffer, INDIRECT_ARGS_BYTES);
+      }
     }
   }
 
@@ -1626,7 +1582,16 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     if (!shadows || !ambient) return;
     shadows.flush();
     const grassPipe = useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline;
-    const rockPipe = useEqual ? this.#rockRenderPipelineEqual : this.#rockRenderPipeline;
+    const rockPipe = this.#rockPipelines
+      ? useEqual
+        ? this.#rockPipelines.equal
+        : this.#rockPipelines.render
+      : null;
+    const pebblePipe = this.#rockPipelines
+      ? useEqual
+        ? this.#rockPipelines.pebbleEqual
+        : this.#rockPipelines.pebbleRender
+      : null;
 
     // When prepass already ran `#dispatchScatter` (`reused === true`, so no compute pass flushed
     // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1202).
@@ -1643,6 +1608,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         shared.encoder,
         grassPipe,
         rockPipe,
+        pebblePipe,
         shadows.bindGroup,
         ambient.bindGroup,
         vertexBuffer,
@@ -1671,6 +1637,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           rpass,
           grassPipe,
           rockPipe,
+          pebblePipe,
           shadows.bindGroup,
           ambient.bindGroup,
           vertexBuffer,
@@ -1698,6 +1665,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     rpass: GPURenderPassEncoder,
     grassPipe: GPURenderPipeline,
     rockPipe: GPURenderPipeline | null,
+    pebblePipe: GPURenderPipeline | null,
     shadowBg: GPUBindGroup,
     ambientBg: GPUBindGroup,
     vertexBuffer: GPUBuffer,
@@ -1720,13 +1688,18 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#rockIndexBuffer &&
       this.#rockIndirectBuffer
     ) {
-      rpass.setPipeline(rockPipe);
-      rpass.setBindGroup(0, this.#rockRenderBindGroup);
       rpass.setBindGroup(1, shadowBg);
       rpass.setBindGroup(AMBIENT_BIND_GROUP, ambientBg);
       rpass.setVertexBuffer(0, this.#rockVertexBuffer);
       rpass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
+      rpass.setPipeline(rockPipe);
+      rpass.setBindGroup(0, this.#rockRenderBindGroup);
       rpass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);
+      if (this.#quality !== 'high' && pebblePipe && this.#rockPebbleRenderBindGroup) {
+        rpass.setPipeline(pebblePipe);
+        rpass.setBindGroup(0, this.#rockPebbleRenderBindGroup);
+        rpass.drawIndexedIndirect(this.#rockIndirectBuffer, INDIRECT_ARGS_BYTES);
+      }
     }
   }
 
@@ -1899,7 +1872,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     f32[PARAMS_OFF_ONEILL_WINDOW + 2] = validOneillWindow
       ? floorMod(ringFraction(cam.ts0, cam.s, circM) * oneillBandPairs, 1)
       : 0;
-    f32[PARAMS_OFF_ONEILL_WINDOW + 3] = 0;
+    f32[PARAMS_OFF_ONEILL_WINDOW + 3] = ctx.quality === 'high' ? 1 : 0;
 
     const ctxHiZ = ctx.targets as
       | {
@@ -2019,9 +1992,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#renderPipeline = null;
     this.#renderPipelineEqual = null;
     this.#prepassPipeline = null;
-    this.#rockRenderPipeline = null;
-    this.#rockRenderPipelineEqual = null;
-    this.#rockPrepassPipeline = null;
+    this.#rockPipelines = null;
     this.#usingF16 = false;
     this.#usingSubgroupScatter = false;
     this.#hasUploadedParams = false;
@@ -2036,6 +2007,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#computeBindGroup = null;
     this.#renderBindGroup = null;
     this.#rockRenderBindGroup = null;
+    this.#rockPebbleRenderBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
     this.#ambient?.release();
@@ -2090,6 +2062,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     if (
       !this.#renderBindGroup ||
       !this.#rockRenderBindGroup ||
+      !this.#rockPebbleRenderBindGroup ||
       this.#boundUniforms !== frameUniforms
     ) {
       this.#renderBindGroup = device.createBindGroup({
@@ -2107,6 +2080,21 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         entries: [
           { binding: 0, resource: { buffer: frameUniforms } },
           { binding: 1, resource: { buffer: this.#rockBuffer } },
+        ],
+      });
+      this.#rockPebbleRenderBindGroup = device.createBindGroup({
+        label: 'groundcover rock pebble render',
+        layout: this.#rockRenderLayout,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          {
+            binding: 1,
+            resource: {
+              buffer: this.#rockBuffer,
+              offset: MAX_LOW_BOULDERS * ROCK_INSTANCE_BYTES,
+              size: MAX_LOW_PEBBLES * ROCK_INSTANCE_BYTES,
+            },
+          },
         ],
       });
     }

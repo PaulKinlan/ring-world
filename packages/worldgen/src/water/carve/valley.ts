@@ -549,7 +549,8 @@ function evalSegmentsInBlock(
     const bw = Math.max(0.5 * hw, DAMP_MIN_M);
     cutA[m] = h < b ? b - h : 0;
     raiseA[m] = h > b ? h - b : 0;
-    dampA[m] = d < hw ? 1 : 1 - smoothstep(hw, hw + bw, d);
+    const baseDamp = d < hw ? 1 : 1 - smoothstep(hw, hw + bw, d);
+    dampA[m] = fade > 0 ? baseDamp * (1 - fade) : baseDamp;
     m++;
 
     // A reach running into (or out of) a sea or lake gives way to it where that water

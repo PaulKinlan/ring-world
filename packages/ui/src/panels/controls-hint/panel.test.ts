@@ -319,4 +319,70 @@ describe('controls-hint/panel (#1955)', () => {
     expect(() => inst.destroy?.()).not.toThrow();
     expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
   });
+
+  it('suppresses competing look-up card while first-light is active and resumes with move once dismissed (#6305)', () => {
+    const doc = new FakeDocument();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const win = {
+      ...doc.defaultView,
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, detail: unknown) {
+        for (const fn of [...(winListeners.get(type) ?? [])]) fn({ type, detail });
+      },
+    };
+    (doc as unknown as { defaultView: typeof win }).defaultView = win;
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const store = new Map<string, string>();
+    const el = doc.createElement('section');
+    doc.body.append(el);
+
+    const stateWithFirstLight: UiState = {
+      ...BASE_STATE,
+      address: { ...BASE_STATE.address, flags: ['first-light'] },
+    };
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: stateWithFirstLight,
+        dev: false,
+        storage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+        },
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+      },
+      state: stateWithFirstLight,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    // Hidden with zero style injection while first-light is active.
+    expect(el.hidden).toBe(true);
+    expect(el.children).toHaveLength(0);
+    expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
+
+    // When first-light completes/dismisses, controls-hint skips duplicate look-up and shows move hint.
+    win.dispatch('arcward:first-light', { step: 'complete', dismissed: true });
+    expect(el.hidden).toBe(false);
+    expect(el.findAll((n) => n.tagName === 'P')[0]?.textContent).toContain('W A S D');
+    expect(el.findAll((n) => n.tagName === 'P')[0]?.textContent).not.toContain('Look up');
+
+    inst.destroy?.();
+    expect(winListeners.get('arcward:first-light')?.size ?? 0).toBe(0);
+  });
 });

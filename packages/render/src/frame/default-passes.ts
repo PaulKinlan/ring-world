@@ -1,6 +1,6 @@
 // Bundled default-on bare `/` render passes loaded via ONE dynamic import by `passes-lazy.ts`
-// (`#5607`), collapsing 36 staggered per-pass HTTP fetches (and their ~30 helper chunks) into a
-// single chunk while keeping all ~126 opt-in and demoted scenery passes split on demand.
+// (`#5607`), collapsing 35 staggered per-pass HTTP fetches (and their ~30 helper chunks) into a
+// single chunk while keeping all ~127 opt-in and demoted scenery passes split on demand.
 import * as ambient from '../ambient/pass.ts';
 import * as archOptics from '../arch-optics/pass.ts';
 import * as atmoHifiApply from '../atmo-hifi-apply/pass.ts';
@@ -9,7 +9,6 @@ import * as building from '../building/pass.ts';
 import * as cavesLighting from '../caves-lighting/pass.ts';
 import * as clouds from '../clouds/pass.ts';
 import * as contactShadows from '../contact-shadows/pass.ts';
-import * as craft from '../craft/pass.ts';
 import * as digging from '../digging/pass.ts';
 import * as echoStones from '../echo-stones/pass.ts';
 import * as ecology from '../ecology/pass.ts';
@@ -48,7 +47,6 @@ export const DEFAULT_PASS_MODULES: Readonly<Record<string, PassModule>> = {
   'caves-lighting': cavesLighting,
   clouds,
   'contact-shadows': contactShadows,
-  craft,
   digging,
   'echo-stones': echoStones,
   ecology,

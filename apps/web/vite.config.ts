@@ -280,6 +280,23 @@ const RENDER_SHARED_GROUP = {
   includeDependenciesRecursively: false,
 } as const;
 
+/**
+ * Dormant / opt-in `@arcward/sim` subsystems (`#6309`): keeps lazy system chunks,
+ * `sidekick-worker`, `hull-walk`, `webmcp`, and flag-gated tools from pooling shared helpers
+ * (`transit`, `survival`, `inventory`, `pump-basin`, `thermals`, `weather-terminator`,
+ * `agent-api`, `sidekick-terraform`, etc.) into `sim-shared` (`sim-boot` cold-boot closure).
+ * Priority 17 sits strictly below `boot-sim` (18) and above `sim-shared` (15).
+ */
+const SIM_OPTIN_SHARED_GROUP = {
+  name: 'sim-optin-shared',
+  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|autopilot|cairns|coriolis-hops|cylinder-physics|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?boot\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 1_200_000,
+  priority: 17,
+  includeDependenciesRecursively: false,
+} as const;
+
 const SIM_SHARED_GROUP = {
   name: 'sim-shared',
   test: /packages[\\/]sim[\\/]src[\\/](?!(?:.*[\\/])?boot\.ts$)/,
@@ -336,6 +353,7 @@ export function createRolldownChunkConfig(
           WORKER_CORE_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
           RENDER_SHARED_GROUP,
+          SIM_OPTIN_SHARED_GROUP,
           SIM_SHARED_GROUP,
           WORLDGEN_SHARED_GROUP,
           WORKER_AUDIO_LIGHT_SHARED_GROUP,

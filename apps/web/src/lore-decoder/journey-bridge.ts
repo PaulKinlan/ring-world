@@ -60,6 +60,8 @@ interface LoreJourneyBridgeDeps {
   /** Adds glyphs to the player's decoded set (the expedition's reward, #5985). */
   readonly learnConcepts: (concepts: readonly LoreConceptId[]) => void;
   readonly showWhisper: (text: string) => void;
+  readonly onCompassClueRegistered?: (clue: LoreJourneyClueSummary) => void;
+  readonly onCompassStateChange?: () => void;
 }
 
 interface LoreJourneyBridge {
@@ -219,6 +221,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
     }
     emitClueState('discovered');
+    deps.onCompassStateChange?.();
     if (!deps.isCleanView()) {
       deps.hideWhisperPill();
       renderClue(discovered, false);
@@ -294,6 +297,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     if (!resolved) {
       offeredClue = null;
       emitClueState('offered');
+      deps.onCompassStateChange?.();
       return null;
     }
 
@@ -318,6 +322,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     offeredGlyph = resolved.journalGlyph;
     offeredTags = resolved.journalTags;
     emitClueState('offered');
+    deps.onCompassStateChange?.();
     if (showCard && !deps.isCleanView()) {
       renderClue(nextSummary, canSetWaypoint());
     }
@@ -404,7 +409,10 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       const anchorPos =
         detail.target?.pos ?? (detail.pos ? deps.sanitizePos(detail.pos) : deps.currentViewPos());
       firstLightTargetPos = detail.target?.pos ? deps.sanitizePos(detail.target.pos) : null;
-      maybeResolveAndOfferClue('first-light:arrival', anchorPos, false);
+      const clue = maybeResolveAndOfferClue('first-light:arrival', anchorPos, false);
+      if (clue && clue.status === 'active') {
+        deps.onCompassClueRegistered?.(clue);
+      }
     },
     onOpenJourneyClue() {
       if (stopped || !deps.getSpec() || deps.isCleanView()) return;

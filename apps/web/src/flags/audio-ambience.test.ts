@@ -28,6 +28,7 @@ import {
 } from '../audio/a11y-bridge.ts';
 import { AMBIENCE_BASE_VOLUME, AMBIENCE_WITH_SOUNDSCAPE_VOLUME } from '../audio/ambience-boot.ts';
 import flag, { computeSlabThicknessM } from './audio-ambience.ts';
+import { AUDIO_DIRECTOR_ACTIVE_ATTR } from './audio-director.ts';
 
 function fakeEnv(storedA11y?: Record<string, unknown>) {
   const listeners = new Map<string, Set<() => void>>();
@@ -408,7 +409,32 @@ describe('audio-ambience flag', () => {
     doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active: false } }));
     expect(setVolume).toHaveBeenLastCalledWith(AMBIENCE_BASE_VOLUME);
 
+    // Suppress redundant ambience completely when BOTH audio-soundscape and audio-director are active (#6305).
+    doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active: true } }));
+    expect(setVolume).toHaveBeenLastCalledWith(AMBIENCE_WITH_SOUNDSCAPE_VOLUME);
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: true } }),
+    );
+    expect(setVolume).toHaveBeenLastCalledWith(0);
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: false } }),
+    );
+    expect(setVolume).toHaveBeenLastCalledWith(AMBIENCE_WITH_SOUNDSCAPE_VOLUME);
+
     disposeLive?.();
     expect(docListeners.get(AUDIO_SOUNDSCAPE_STATE_EVENT)?.size ?? 0).toBe(0);
+    expect(docListeners.get('arcward:audio-director-status')?.size ?? 0).toBe(0);
+
+    // Static bare `/` default flags containing both soundscape & director never even allocate worklets.
+    startAmbienceMock.mockClear();
+    const appAllThree = {
+      ...fakeApp({}, () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] })),
+      flags: ['audio-ambience', 'audio-soundscape', 'audio-director'],
+    } as unknown as App;
+    expect(flag.apply?.(appAllThree)).toBeUndefined();
+    win.dispatch('pointerdown');
+    await vi.dynamicImportSettled();
+    expect(startAmbienceMock).not.toHaveBeenCalled();
+    expect(AUDIO_DIRECTOR_ACTIVE_ATTR).toBe('data-arcward-audio-director');
   });
 });

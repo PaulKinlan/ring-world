@@ -26,10 +26,10 @@
     "@arcward/worldgen": "workspace:*",
     "@arcward/light": "workspace:*",
     "@arcward/address": "workspace:*",
-    "@arcward/ringspec": "workspace:*",
-    "@arcward/testkit": "workspace:*"
+    "@arcward/ringspec": "workspace:*"
   },
   "devDependencies": {
-    "@arcward/perfkit": "workspace:*"
+    "@arcward/perfkit": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }

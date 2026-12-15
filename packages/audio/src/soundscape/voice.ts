@@ -25,9 +25,11 @@ import {
 } from './params.ts';
 import { CaveReverb } from './reverb.ts';
 import {
+  applyDryLimiterOut,
+  copyBlockFromSoundscapeWasm,
+  copyBlockToSoundscapeWasm,
   createSoundscapeVoiceWasm,
   isSoundscapeVoiceWasmDisabledForTest,
-  resetWasmSvfState,
   SOUNDSCAPE_WASM_MAX_FRAMES,
   type SoundscapeWasmInstance,
   SS_F32_CH_DECAY,
@@ -71,6 +73,7 @@ import {
   SS_I32_DR_ACTIVE,
   SS_I32_FLAGS,
   setWasmSvfCoeff,
+  syncSoundscapeWasmSvf,
   writeSoundscapeBlockParams,
 } from './wasm/index.ts';
 
@@ -374,6 +377,7 @@ export class SoundscapeVoice {
     this.#dripGainR[slot] = gR;
     if (w) {
       w.i32[SS_I32_DR_ACTIVE + slot] = -1;
+      w.i32[SS_I32_ACTIVE_DRIPS] = Math.max(1, w.i32[SS_I32_ACTIVE_DRIPS] ?? 0);
       w.f32[SS_F32_DR_PHASE + slot] = 0;
       w.f32[SS_F32_DR_FREQ + slot] = baseHz;
       w.f32[SS_F32_DR_END + slot] = endHz;
@@ -445,6 +449,7 @@ export class SoundscapeVoice {
     this.#chGainR[slot] = gR;
     if (w) {
       w.i32[SS_I32_CH_ACTIVE + slot] = -1;
+      w.i32[SS_I32_ACTIVE_CHORUS] = Math.max(1, w.i32[SS_I32_ACTIVE_CHORUS] ?? 0);
       w.i32[SS_I32_CH_AGE + slot] = 0;
       w.i32[SS_I32_CH_ATK_LEN + slot] = atkLen;
       w.f32[SS_F32_CH_PHASE + slot] = 0;
@@ -992,55 +997,31 @@ export class SoundscapeVoice {
     const i32 = w.i32;
     const t = this.#targets;
 
-    if (rimActive) {
-      const fcA = Math.min(180, Math.max(55, this.#rimHz));
-      const fcB = Math.min(180, Math.max(60, fcA * 1.45 * (0.94 + 0.06 * rimLobe)));
-      setWasmSvfCoeff(f, 0, 0, fcA, 2.2, sr);
-      setWasmSvfCoeff(f, 0, 1, fcB, 1.8, sr);
-      setWasmSvfCoeff(f, 0, 2, fcA * 1.25, 1.4, sr);
-    } else if (this.#rimWasActive) {
-      resetWasmSvfState(f, 0, 0);
-      resetWasmSvfState(f, 0, 1);
-      resetWasmSvfState(f, 0, 2);
-    }
+    const dayAlpha = syncSoundscapeWasmSvf(
+      w,
+      sr,
+      rimActive,
+      this.#rimWasActive,
+      this.#rimHz,
+      rimLobe,
+      hissActive,
+      this.#hissWasActive,
+      this.#hissHz,
+      foliageActive,
+      this.#foliageWasActive,
+      this.#foliageHz,
+      wfActive,
+      this.#wfWasActive,
+      craftActive,
+      this.#craftWasActive,
+      this.#craftHz,
+      this.#dayCutoffHz,
+    );
     this.#rimWasActive = rimActive;
-
-    if (hissActive) {
-      setWasmSvfCoeff(f, 1, 0, this.#hissHz, 2.8, sr);
-      setWasmSvfCoeff(f, 1, 1, this.#hissHz * 1.07, 2.8, sr);
-    } else if (this.#hissWasActive) {
-      resetWasmSvfState(f, 1, 0);
-      resetWasmSvfState(f, 1, 1);
-    }
     this.#hissWasActive = hissActive;
-
-    if (foliageActive) {
-      setWasmSvfCoeff(f, 1, 2, this.#foliageHz, 1.6, sr);
-      setWasmSvfCoeff(f, 1, 3, this.#foliageHz * 1.08, 1.6, sr);
-    } else if (this.#foliageWasActive) {
-      resetWasmSvfState(f, 1, 2);
-      resetWasmSvfState(f, 1, 3);
-    }
     this.#foliageWasActive = foliageActive;
-
-    if (!wfActive && this.#wfWasActive) {
-      resetWasmSvfState(f, 0, 3);
-      resetWasmSvfState(f, 2, 0);
-      resetWasmSvfState(f, 2, 1);
-    }
     this.#wfWasActive = wfActive;
-
-    if (craftActive) {
-      setWasmSvfCoeff(f, 2, 2, this.#craftHz, 1.9, sr);
-      setWasmSvfCoeff(f, 2, 3, this.#craftHz * 1.06, 1.9, sr);
-    } else if (this.#craftWasActive) {
-      resetWasmSvfState(f, 2, 2);
-      resetWasmSvfState(f, 2, 3);
-      resetWasmSvfState(f, 3, 0);
-    }
     this.#craftWasActive = craftActive;
-
-    const dayAlpha = clamp01(1 - Math.exp((-TWO_PI * this.#dayCutoffHz) / sr));
     const dripRate = t.dripRateFactor;
     if (dripRate > 0 && this.#nextDripSamples < 0) {
       this.#scheduleNextDrip(dripRate);
@@ -1113,94 +1094,84 @@ export class SoundscapeVoice {
       (craftActive ? SS_FLAG_CRAFT : 0) |
       (reverbActive ? SS_FLAG_REVERB : 0);
 
-    const maxStep =
+    const outerMax =
       reverbActive && Math.abs(tCaveW - caveW) > 1e-4 ? 128 : SOUNDSCAPE_WASM_MAX_FRAMES;
     const bufL = w.bufL;
     const bufR = w.bufR;
+    const dstR = hasRight ? right : null;
 
-    let off = 0;
-    while (off < count) {
-      if (chorusRate > 0 && this.#nextChorusSamples >= 0 && this.#nextChorusSamples <= 1) {
-        this.#spawnChorusGrain(mono);
-        this.#scheduleNextChorus(chorusRate);
-      }
-      if (dripRate > 0 && this.#nextDripSamples >= 0 && this.#nextDripSamples <= 1) {
-        this.#spawnDrip(mono);
-        this.#scheduleNextDrip(dripRate);
-      }
+    let base = 0;
+    while (base < count) {
+      const blockChunk = Math.min(outerMax, count - base);
+      const is128 =
+        base === 0 && blockChunk === 128 && left.length === 128 && (!dstR || dstR.length === 128);
+      const is4096 =
+        base === 0 &&
+        blockChunk === SOUNDSCAPE_WASM_MAX_FRAMES &&
+        left.length === SOUNDSCAPE_WASM_MAX_FRAMES &&
+        (!dstR || dstR.length === SOUNDSCAPE_WASM_MAX_FRAMES);
 
-      const activeCh = i32[SS_I32_ACTIVE_CHORUS] ?? 0;
-      const activeDr = i32[SS_I32_ACTIVE_DRIPS] ?? 0;
-      const chCur = f[SS_F32_GAIN2] ?? 0;
-      const chNeed =
-        chorusRate > 0 || activeCh > 0 || this.#activeChorus > 0 || chCur > 1e-6 || tChG > 1e-6;
-      const drNeed = dripRate > 0 || activeDr > 0 || this.#activeDrips > 0;
-      i32[SS_I32_FLAGS] = baseFlags | (chNeed ? SS_FLAG_CHORUS : 0) | (drNeed ? SS_FLAG_DRIP : 0);
-
-      let step = Math.min(maxStep, count - off);
-      if (chorusRate > 0 && this.#nextChorusSamples > 1) {
-        step = Math.min(step, this.#nextChorusSamples - 1);
-      }
-      if (dripRate > 0 && this.#nextDripSamples > 1) {
-        step = Math.min(step, this.#nextDripSamples - 1);
-      }
-
-      const useFast128 =
-        off === 0 &&
-        step === 128 &&
-        left.length === 128 &&
-        (!hasRight || (right !== null && right.length === 128));
-      if (useFast128) {
-        w.bufL128.set(left);
-        if (hasRight && right) w.bufR128.set(right);
-      } else {
-        for (let i = 0; i < step; i++) bufL[i] = left[off + i] ?? 0;
-        if (hasRight && right) for (let i = 0; i < step; i++) bufR[i] = right[off + i] ?? 0;
-      }
+      copyBlockToSoundscapeWasm(w, left, dstR, base, blockChunk, is128, is4096);
 
       const caveStart = f[SS_F32_GAIN2 + 3] ?? 0;
-      w.renderDryBlock(step);
-      const caveEnd = f[SS_F32_GAIN2 + 3] ?? 0;
+      let localOff = 0;
+      while (localOff < blockChunk) {
+        if (chorusRate > 0 && this.#nextChorusSamples >= 0 && this.#nextChorusSamples <= 1) {
+          this.#spawnChorusGrain(mono);
+          this.#scheduleNextChorus(chorusRate);
+        }
+        if (dripRate > 0 && this.#nextDripSamples >= 0 && this.#nextDripSamples <= 1) {
+          this.#spawnDrip(mono);
+          this.#scheduleNextDrip(dripRate);
+        }
 
-      if (chorusRate > 0 && this.#nextChorusSamples > 1) this.#nextChorusSamples -= step;
-      if (dripRate > 0 && this.#nextDripSamples > 1) this.#nextDripSamples -= step;
+        const activeCh = i32[SS_I32_ACTIVE_CHORUS] ?? 0;
+        const activeDr = i32[SS_I32_ACTIVE_DRIPS] ?? 0;
+        i32[SS_I32_FLAGS] =
+          baseFlags | (activeCh > 0 ? SS_FLAG_CHORUS : 0) | (activeDr > 0 ? SS_FLAG_DRIP : 0);
+
+        let step = blockChunk - localOff;
+        if (chorusRate > 0 && this.#nextChorusSamples > 1) {
+          step = Math.min(step, this.#nextChorusSamples - 1);
+        }
+        if (dripRate > 0 && this.#nextDripSamples > 1) {
+          step = Math.min(step, this.#nextDripSamples - 1);
+        }
+
+        w.renderDryBlock(step, localOff);
+
+        if (chorusRate > 0 && this.#nextChorusSamples > 1) this.#nextChorusSamples -= step;
+        if (dripRate > 0 && this.#nextDripSamples > 1) this.#nextDripSamples -= step;
+        localOff += step;
+      }
 
       if (reverbActive) {
+        const caveEnd = f[SS_F32_GAIN2 + 3] ?? 0;
         const caveMid = 0.5 * (caveStart + caveEnd);
         if (this.#reverb.willProcess(caveMid)) {
-          this.#reverb.processBlock(
-            step === 128 ? w.bufL128 : bufL,
-            step === 128 ? w.bufR128 : bufR,
-            step,
+          this.#reverb.processBlockOut(
+            is128 ? w.bufL128 : bufL,
+            dstR ? (is128 ? w.bufR128 : bufR) : null,
+            blockChunk,
+            left,
+            dstR,
+            base,
             caveMid,
             this.#caveDepth,
             mono,
             this.#cliffSlapback,
             this.#hallMetallic,
+            is128 ? undefined : w.bufLChunks,
+            dstR && !is128 ? w.bufRChunks : undefined,
           );
-        } else if (mono) {
-          for (let i = 0; i < step; i++) {
-            const m = flushDenormal(Math.tanh(0.5 * ((bufL[i] ?? 0) + (bufR[i] ?? 0))));
-            bufL[i] = m;
-            bufR[i] = m;
-          }
         } else {
-          for (let i = 0; i < step; i++) {
-            bufL[i] = flushDenormal(Math.tanh(bufL[i] ?? 0));
-            bufR[i] = flushDenormal(Math.tanh(bufR[i] ?? 0));
-          }
+          applyDryLimiterOut(bufL, bufR, left, dstR, base, blockChunk, mono);
         }
-      }
-
-      if (useFast128) {
-        left.set(w.bufL128);
-        if (hasRight && right) right.set(w.bufR128);
       } else {
-        for (let i = 0; i < step; i++) left[off + i] = bufL[i] ?? 0;
-        if (hasRight && right) for (let i = 0; i < step; i++) right[off + i] = bufR[i] ?? 0;
+        copyBlockFromSoundscapeWasm(w, left, dstR, base, blockChunk, is128, is4096);
       }
 
-      off += step;
+      base += blockChunk;
     }
 
     this.#activeChorus = i32[SS_I32_ACTIVE_CHORUS] ?? 0;
