@@ -16,6 +16,7 @@ import type {
   HabitatAcousticsHandle,
   ObsidianSteppeHandle,
   RedwoodCanopyHandle,
+  SalarSaltflatsHandle,
   ShelterHearthHandle,
   SoaringWindHandle,
   StartAlpineGlacierOptions,
@@ -31,6 +32,7 @@ import type {
   StartHabitatAcousticsOptions,
   StartObsidianSteppeOptions,
   StartRedwoodCanopyOptions,
+  StartSalarSaltflatsOptions,
   StartShelterHearthOptions,
   StartSoaringWindOptions,
   StartStormFrontAudioOptions,
@@ -109,6 +111,9 @@ export interface AudioDirectorEngineLoaders {
   readonly coralLagoon: () => Promise<
     AudioEngineFactory<StartCoralLagoonOptions, CoralLagoonHandle>
   >;
+  readonly salarSaltflats: () => Promise<
+    AudioEngineFactory<StartSalarSaltflatsOptions, SalarSaltflatsHandle>
+  >;
 }
 
 export const DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS: AudioDirectorEngineLoaders = {
@@ -133,4 +138,5 @@ export const DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS: AudioDirectorEngineLoaders =
   redwoodCanopy: () => import('./redwood-canopy.ts').then((m) => m.startRedwoodCanopy),
   obsidianSteppe: () => import('./obsidian-steppe.ts').then((m) => m.startObsidianSteppe),
   coralLagoon: () => import('./coral-lagoon.ts').then((m) => m.startCoralLagoon),
+  salarSaltflats: () => import('./salar-saltflats.ts').then((m) => m.startSalarSaltflats),
 };
