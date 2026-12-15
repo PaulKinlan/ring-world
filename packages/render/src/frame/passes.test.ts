@@ -125,7 +125,7 @@ describe('pass discovery', () => {
     expect(optOutIds.has('habitat-lights')).toBe(true);
   });
 
-  it('aliases legacy consolidated pass flags while honoring opt-outs (#6468, #6486, #6535)', () => {
+  it('aliases legacy consolidated pass flags while honoring opt-outs (#6468, #6486, #6535, #6584)', () => {
     const all = discoverPasses();
     const aliasedIds = new Set(
       enabledPasses(
@@ -138,6 +138,9 @@ describe('pass discovery', () => {
           'subsun-glint',
           'galactic-rift',
           'valley-inversion',
+          'shore-glow',
+          'rim-meteors',
+          'wingtip-trails',
         ]),
       ).map((e) => e.id),
     );
@@ -148,8 +151,19 @@ describe('pass discovery', () => {
     expect(aliasedIds.has('subsun-glitter')).toBe(true);
     expect(aliasedIds.has('galactic-band')).toBe(true);
     expect(aliasedIds.has('valley-mist')).toBe(true);
-    expect(aliasedIds.has('galactic-rift')).toBe(false);
-    expect(aliasedIds.has('valley-inversion')).toBe(false);
+    expect(aliasedIds.has('sea-phosphor')).toBe(true);
+    expect(aliasedIds.has('meteor-shower')).toBe(true);
+    expect(aliasedIds.has('sky-trails')).toBe(true);
+    for (const removed of [
+      'galactic-rift',
+      'valley-inversion',
+      'shore-glow',
+      'rim-meteors',
+      'wingtip-trails',
+    ]) {
+      expect(aliasedIds.has(removed)).toBe(false);
+      expect(all.some((e) => e.id === removed)).toBe(false);
+    }
 
     const optedOut = new Set(
       enabledPasses(
@@ -162,6 +176,9 @@ describe('pass discovery', () => {
           'subsun-glint',
           'galactic-rift',
           'valley-inversion',
+          'shore-glow',
+          'rim-meteors',
+          'wingtip-trails',
           'no-cloud-glories',
           '-noctilucent',
           'no-halo-sundogs',
@@ -169,6 +186,9 @@ describe('pass discovery', () => {
           'no-subsun-glitter',
           '-galactic-rift',
           'no-valley-mist',
+          'no-sea-phosphor',
+          '-rim-meteors',
+          '-wingtip-trails',
         ]),
       ).map((e) => e.id),
     );
@@ -179,5 +199,8 @@ describe('pass discovery', () => {
     expect(optedOut.has('subsun-glitter')).toBe(false);
     expect(optedOut.has('galactic-band')).toBe(false);
     expect(optedOut.has('valley-mist')).toBe(false);
+    expect(optedOut.has('sea-phosphor')).toBe(false);
+    expect(optedOut.has('meteor-shower')).toBe(false);
+    expect(optedOut.has('sky-trails')).toBe(false);
   });
 });

@@ -216,7 +216,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(filterWorldLabShowcaseCards('arid-volcanic', 'caldera-glow').map((c) => c.id)).toEqual([
       'obsidian-basalt-steppes',
     ]);
-    expect(filterWorldLabShowcaseCards('oceans-ice', 'shore-glow').map((c) => c.id)).toEqual([
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'sea-phosphor').map((c) => c.id)).toEqual([
       'bioluminescent-fjords',
     ]);
     expect(filterWorldLabShowcaseCards('lush-wetlands', 'redwood').map((c) => c.id)).toEqual([
@@ -266,7 +266,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         includePairings: true,
       }),
     ).toBe(
-      '/r/amber?gen=bioluminescent-fjords-v1&flags=world-lab%2Cliving-explore%2Csea-phosphor%2Cshore-glow%2Cvalley-mist',
+      '/r/amber?gen=bioluminescent-fjords-v1&flags=world-lab%2Cliving-explore%2Csea-phosphor%2Cvalley-mist',
     );
     const redwoodCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'redwood-mist-calderas');
     if (!redwoodCard) throw new Error('expected redwood-mist-calderas showcase card');

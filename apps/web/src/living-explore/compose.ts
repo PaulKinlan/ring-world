@@ -43,7 +43,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 64 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 62 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -116,7 +116,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'green-flash',
       'halo-sundogs',
       'subsun-glitter',
-      'shore-glow',
+      'sea-phosphor',
       'hero-landmarks',
       'valley-mist',
       'cloud-glories',
@@ -192,7 +192,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 64 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 62 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
@@ -237,7 +237,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'nacreous-clouds',
       'twilight-arch',
       'cloud-lightning',
-      'shore-glow',
       'sea-phosphor',
       'meadow-fireflies',
       'canopy-spores',
@@ -252,7 +251,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
     summary:
       'Coral reefs, kelp forests, lagoon light shafts, bioluminescent shores, coastal surf, water caustics, sea icebergs & coastal craft.',
     spectacles: [
-      'shore-glow',
       'sea-phosphor',
       'sea-traffic',
       'coastal-surf',
@@ -305,7 +303,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'water-caustics',
       'kelp-forest',
       'sun-glitter',
-      'shore-glow',
+      'sea-phosphor',
       'canopy-spores',
       'canopy-mist',
       'blossom-drift',
@@ -471,13 +469,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'sky-optics',
       },
       {
-        flag: 'wingtip-trails',
-        label: 'Soaring Wingtip Trails',
-        summary: 'Delicate high-altitude aerodynamic condensation ribbons in brisk flight.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
         flag: 'nacreous-clouds',
         label: 'Nacreous Mother-of-Pearl Clouds',
         summary: 'Iridescent stratospheric twilight clouds shimmering above cold latitudes.',
@@ -588,13 +579,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         summary: 'Faint oval deep-sky antisolar interplanetary dust counterglow at midnight.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'shore-glow',
-        label: 'Bioluminescent Shore Glow',
-        summary: 'Nocturnal cyan-teal shoreline surf & lagoon glow.',
-        defaultInBundle: true,
-        spectacleGroup: 'ocean-coast',
       },
       {
         flag: 'sea-traffic',

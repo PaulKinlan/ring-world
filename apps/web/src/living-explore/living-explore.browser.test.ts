@@ -236,7 +236,6 @@ describe('living-explore v7 browser UI', () => {
       'cloud-virga',
       'reef-shoals',
       'airglow-limb',
-      'wingtip-trails',
       'water-caustics',
       'sand-devils',
       'nacreous-clouds',
