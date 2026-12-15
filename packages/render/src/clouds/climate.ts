@@ -35,9 +35,9 @@ export type CloudClimateMode =
   | 'plate-crossing'
   | 'source-cylinder';
 
-export type CloudClimateRegime = Exclude<CloudClimateMode, 'off' | 'auto'> | 'balanced';
+type CloudClimateRegime = Exclude<CloudClimateMode, 'off' | 'auto'> | 'balanced';
 
-export type CloudsCameraPreset = 'default' | 'valley' | 'ridge' | 'crossing';
+type CloudsCameraPreset = 'default' | 'valley' | 'ridge' | 'crossing';
 
 export interface CloudClimateInput {
   readonly ring: RingSpec;
@@ -52,7 +52,7 @@ export interface CloudClimateInput {
   readonly quality?: Quality;
 }
 
-export interface CloudClimateState {
+interface CloudClimateState {
   regime: CloudClimateRegime;
   readonly layer: CloudLayer;
   typeModStrength: number;
@@ -65,13 +65,13 @@ export interface CloudClimateState {
   plateBand01: number;
 }
 
-export interface TerrainReliefSample {
+interface TerrainReliefSample {
   readonly groundHeightM: number;
   readonly ridgeProminence01: number;
   readonly valleyBasin01: number;
 }
 
-export interface CloudsWorkbenchQuery {
+interface CloudsWorkbenchQuery {
   readonly climate: CloudClimateMode;
   readonly cameraPreset: CloudsCameraPreset;
   readonly sM: number;
@@ -353,24 +353,24 @@ export function formatWrappedPositionLabel(absSM: number, circumferenceM: number
 
 /** Builds the coarse matched overview height + albedo strip for the clouds workbench (#6495). */
 export function buildCloudsWorkbenchOverview(
-  ring: RingSpec,
+  spec: RingSpec,
   width = 512,
   height = 24,
 ): OverviewData {
   const albedo = new Uint8Array(width * height * 4);
   const heights = new Float32Array(width * height);
-  const halfW = 0.5 * ring.widthM;
-  const ringKey = `${ring.gen}:${ring.seed.toString(16)}`;
-  const stepM = Math.max(1000, ring.circumferenceM / width);
+  const halfW = 0.5 * spec.widthM;
+  const ringKey = `${spec.gen}:${spec.seed.toString(16)}`;
+  const stepM = Math.max(1000, spec.circumferenceM / width);
   for (let y = 0; y < height; y++) {
     const uM = (((y + 0.5) / height) * 2 - 1) * halfW;
     for (let x = 0; x < width; x++) {
-      const absSM = ((x + 0.5) / width) * ring.circumferenceM;
+      const absSM = ((x + 0.5) / width) * spec.circumferenceM;
       const ts0 = Math.floor(absSM / TILE_BASE_M);
       const localS = absSM - ts0 * TILE_BASE_M;
-      const h = syntheticHeightAt(ring, ts0, localS, uM, stepM);
-      const hS = syntheticHeightAt(ring, ts0, localS + 200, uM, stepM);
-      const hU = syntheticHeightAt(ring, ts0, localS, uM + 200, stepM);
+      const h = syntheticHeightAt(spec, ts0, localS, uM, stepM);
+      const hS = syntheticHeightAt(spec, ts0, localS + 200, uM, stepM);
+      const hU = syntheticHeightAt(spec, ts0, localS, uM + 200, stepM);
       const matId = syntheticMaterial(h, Math.hypot(hS - h, hU - h) / 200);
       const rgb = (DEFAULT_TERRAIN_MATERIALS[matId] ?? DEFAULT_TERRAIN_MATERIALS[2])
         ?.baseColorRGB ?? [0.1, 0.28, 0.06];

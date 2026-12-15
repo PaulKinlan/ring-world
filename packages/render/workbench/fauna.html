@@ -34,7 +34,8 @@
         border: 1px solid rgb(160 190 230 / 0.24);
         border-radius: 8px;
         pointer-events: none;
-        white-space: pre;
+        white-space: pre-wrap;
+        max-width: min(380px, 90vw);
       }
       #hud {
         position: fixed;
@@ -45,6 +46,8 @@
         gap: 8px 10px;
         align-items: center;
         max-width: 620px;
+        max-height: 42vh;
+        overflow: auto;
         padding: 8px 11px;
         border: 1px solid rgb(160 190 230 / 0.28);
         border-radius: 8px;
@@ -65,6 +68,11 @@
         min-width: 38px;
         color: #b7d2f2;
       }
+
+      #specimen-info { flex-basis: 100%; color: #9de6d9; font-variant-numeric: tabular-nums; }
+      @media (max-width: 1060px) {
+        #stats { top: auto; bottom: 10px; font-size: 10px; max-height: 22vh; overflow: auto; pointer-events: auto; }
+      }
     </style>
   </head>
   <body>
@@ -72,21 +80,33 @@
     <pre id="stats">starting…</pre>
     <div id="hud">
       <label>
-        Species
+        Specimen
         <select id="sel-plan">
-          <option value="all" selected>All 5 lineup</option>
-          <option value="grazer">Grazer</option>
-          <option value="glider">Glider</option>
-          <option value="shoaler">Shoaler</option>
-          <option value="burrower">Burrower</option>
-          <option value="construct">Construct</option>
-          <option value="herd">Herd (128)</option>
+          <optgroup id="catalog" label="Field guide"></optgroup>
+          <optgroup label="Showcase">
+            <option value="all" selected>All 5 lineup</option>
+            <option value="grazer">Grazer</option>
+            <option value="glider">Glider</option>
+            <option value="shoaler">Shoaler</option>
+            <option value="burrower">Burrower</option>
+            <option value="construct">Construct</option>
+            <option value="herd">Herd (128)</option>
+          </optgroup>
+        </select>
+      </label>
+      <label>
+        Mesh
+        <select id="sel-mesh">
+          <option value="auto">Automatic</option>
+          <option value="missing">Omit genome</option>
+          <option value="disabled">Disable modular</option>
         </select>
       </label>
       <label>
         Angle
         <select id="sel-angle">
           <option value="front34" selected>Front 3/4</option>
+          <option value="front">Front</option>
           <option value="side">Side</option>
           <option value="rear34">Rear 3/4</option>
           <option value="top">Top</option>
@@ -95,6 +115,7 @@
       <label>
         Light
         <select id="sel-light">
+          <option value="custom" disabled>Custom</option>
           <option value="morning" selected>Morning</option>
           <option value="noon">Noon</option>
           <option value="golden">Golden hour</option>
@@ -117,12 +138,12 @@
       </label>
       <label>
         Zoom
-        <input id="rng-dist" type="range" min="1.4" max="18" step="0.1" value="11.2" />
+        <input id="rng-dist" type="range" min="1.2" max="25" step="0.1" value="11.2" />
         <output id="out-dist">11.2 m</output>
       </label>
       <label>
         Sun
-        <input id="rng-time" type="range" min="0.18" max="0.55" step="0.01" value="0.42" />
+        <input id="rng-time" type="range" min="0" max="1" step="0.01" value="0.42" />
         <output id="out-time">0.42</output>
       </label>
       <label>
@@ -131,8 +152,10 @@
         <output id="out-gait">1.00x</output>
       </label>
       <label><input id="chk-spin" type="checkbox" checked /> Turntable</label>
+      <output id="specimen-info" aria-live="polite"></output>
     </div>
     <script type="module">
+      // Catalog replay: ?ring=amber-hollow&species=0&mesh=auto&angle=side&lod=0&spin=0&gait=0
       // Query params: ?plan=all|grazer|glider|shoaler|burrower|construct&angle=front34|side|rear34|top
       //               &light=morning|noon|golden|twilight&t=0.42&orbit=35&elev=16&dist=3.4
       //               &gait=0..2.5&lod=auto|0|1|2&spin=0|1&quality=high&hud=0
@@ -146,6 +169,9 @@
       });
       try {
         handle = await mountFaunaWorkbench({
+          catalog: document.getElementById('catalog'),
+          meshSel: document.getElementById('sel-mesh'),
+          info: document.getElementById('specimen-info'),
           planSel: document.getElementById('sel-plan'),
           angleSel: document.getElementById('sel-angle'),
           lightSel: document.getElementById('sel-light'),
