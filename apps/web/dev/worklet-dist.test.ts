@@ -276,7 +276,9 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         }
         expect(
           [...renderClosure].filter((f) =>
-            /^(?:layers|worldgen-shared|worldgen-optin-shared|worldgen-render-lazy)-/.test(f),
+            /^(?:layers|worldgen-core-shared|worldgen-shared|worldgen-optin-shared|worldgen-render-lazy)-/.test(
+              f,
+            ),
           ),
         ).toEqual([]);
         // Dormant CraftPass lazy chunk split (#6321) + Wave 62 bare `/` cold-boot lazy splits
