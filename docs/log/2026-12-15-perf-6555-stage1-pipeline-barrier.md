@@ -2,7 +2,7 @@
 
 - **Author:** `[antigravity wave40-builder]`
 - **Issue:** `#6555` (`Refs #5374`, `#5609`)
-- **Branch:** `antigravity/perf-6555-stage1-pipeline-barrier` (branched from `origin/main@1e5e91e1e`, merged `origin/main@a544d1a3d`)
+- **Branch:** `antigravity/perf-6555-stage1-pipeline-barrier` (branched from `origin/main@1e5e91e1e`, merged `origin/main@e0f066c84`)
 
 ## Root Cause (Production Evidence, 48 h / 19 Sessions)
 
@@ -31,7 +31,7 @@ Across 18 of 19 real sessions, `boot.terrain_ready_ms` (emitted on the very firs
    - `createSharedColorPipelines()` adds an opt-in `parallel = false` flag so `WaterPass.init()` (the sole Stage-1 caller) compiles its depthless and `depthReadOnly: true` underwater pipelines concurrently (`5` parallel async pipelines total in `WaterPass`), while Stage-2/opt-in callers retain their `#2080` sequential mid-init abort semantics.
 7. **Stage-1A / Stage-1B decoupling & per-pass init telemetry (`packages/render/src/frame/boot-stages.ts`, `renderer.ts`):**
    - Kept `STAGE1_BOOT_PASS_IDS` and the single `default-passes` chunk intact (zero extra fetch).
-   - Added `STAGE1B_DEFERRED_PASS_IDS` (`water`, `resolve`, `post`) and `partitionStage1Slots()` so Stage-1A (terrain + sky) mounts and invokes `onPasses` (handing `TerrainPass` its `JobPool`) without waiting on `water`, `resolve`, or `post` (`Renderer`'s fallback `ToneMap` handles presentation until `post` mounts).
+   - Added `STAGE1B_DEFERRED_PASS_IDS` (`resolve`, `post`) and `partitionStage1Slots()` so Stage-1A (terrain + sky + water) mounts and invokes `onPasses` (handing `TerrainPass` its `JobPool` and registering `WaterPass` as `WaterTileTaker` on the very first `onPasses`) without waiting on `resolve` or `post`. `water` stays in Stage-1A because `apps/web/src/integration/worldgen-link.ts` only forwards `WaterTileTaker.upsertTile` from its `pool.submit` hook while `waterTakers.length > 0` (and does not replay already-resident tiles on subsequent `onPasses`, plus `suppressesFlatWater` and `needsHifiTargets` stay wired from Frame 1). `Renderer`'s fallback `ToneMap` handles presentation until `post` mounts (note: no opaque boot overlay covers `<canvas id="game">`, so frames shown during the 1A -> 1B window use Narkowicz ACES at fixed `exposure = 1.0` with no TAA/bloom/grade until `PostPass` mounts and `ExposureStage` snaps `#needsReset = true` to the metered `targetExp`).
    - Extended `Stage2BootScheduler` with ordered `queueDeferred(stage1b, stage2, ...)` so `whenPassesSettled()` and `captureOneShot()` wait for all of Stage-1A, Stage-1B, and Stage-2 in order.
    - Added `emitStageInitTelemetry()` emitting `render.stage1_init` (`{ stage, totalMs, passes }`) via `@arcward/obs` (zero `packages/core` changes).
    - Extracted `preloadPassSlots()` into `boot-stages.ts` to keep `renderer.ts` under its LOC cap.
@@ -39,10 +39,11 @@ Across 18 of 19 real sessions, `boot.terrain_ready_ms` (emitted on the very firs
 ## Pipeline Barrier Reduction (Default Bare `/` Boot)
 
 - **Before (single Stage-1 barrier):** `41` pipelines (`10` sync blocking + `31` async, serial chains in `atmosphere-hifi` [5], `resolve` [2->2], `water` underwater [1->1]).
-- **After (Stage-1A mount barrier):** `12` async pipelines (`0` sync blocking, `0` serial chains): `terrain` (`1`), `atmosphere-hifi` (`5` parallel), `hifi-sky` (`1`), `atmo-hifi-apply` (`2` parallel), `horizon-skirt` (`3` parallel). Stage-1B (`water` `5`, `resolve` `4`, `post` `7` = `16` async parallel) mounts right after Stage-1A without blocking `TerrainPass.setJobPool`. The remaining `13` pipelines (`terrain` other `7`, `rim-edge` `3`, `hifi-sky` other `3`) compile lazily on demand (`12 + 16 + 13 = 41`).
+- **After (Stage-1A mount barrier):** `17` async pipelines (`0` sync blocking, `0` serial chains): `terrain` (`1`), `atmosphere-hifi` (`5` parallel), `hifi-sky` (`1`), `atmo-hifi-apply` (`2` parallel), `horizon-skirt` (`3` parallel), `water` (`5` parallel). Stage-1B (`resolve` `4`, `post` `7` = `11` async parallel) mounts right after Stage-1A without blocking `TerrainPass.setJobPool`. The remaining `13` pipelines (`terrain` other `7`, `rim-edge` `3`, `hifi-sky` other `3`) compile lazily on demand (`17 + 11 + 13 = 41`).
 
 ## Verification
 
 - **Stage 1 (off-GPU, `0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`
-  - Prior commit `bcb8817f5`: affected `7/7` tasks passed in `62.4 s` (`@arcward/render:test:node` `347/347` files, `2559/2559` tests; `@arcward/web:test:node` `470/470` files, `2838/2838` tests; `bundle-budget: passed`); only `repo checks` failed on 1 `dead-code` export (`BloomPipelineInputs` in `packages/render/src/post/pipeline-init.ts`), removed in the follow-up commit. Final exact-head Stage-1 receipt is recorded on `PR #6573`.
+  - Prior commit `d750247d7` (base `a544d1a3d`): `pnpm check passed on d750247d7 in 49 s` (`repo checks` `24/24` in `5.2 s`; affected `7/7` in `43.3 s`, `@arcward/render:test:node` `347/347` files / `2559/2559` tests, `@arcward/web:test:node` `470/470` files / `2838/2838` tests, `bundle-budget: passed`).
+  - Part-1 review update: kept `water` in Stage-1A (`STAGE1B_DEFERRED_PASS_IDS = new Set(['resolve', 'post'])`) and updated `boot-stages.test.ts` so `water` is asserted in `onPassesHistory[0]` while `resolve` defers to Stage-1B; re-run exact-head Stage-1 receipt is recorded on `PR #6573`.
 - **Stage 2 (Chromium / WebGPU):** Pending `[chromium-slot]` (`pnpm check --strict` and `@arcward/tool-bench test:browser` `17/17` visual refs).

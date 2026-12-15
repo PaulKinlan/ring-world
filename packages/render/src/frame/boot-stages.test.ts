@@ -237,7 +237,7 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
     expect(partitionBootSlots(candidates, false).stage2).toEqual([]);
     expect(partitionBootSlots([{ id: 'custom-a' }, { id: 'custom-b' }], true).stage2).toEqual([]);
     expect(STAGE1_BOOT_PASS_IDS.has('terrain')).toBe(true);
-    expect([...STAGE1B_DEFERRED_PASS_IDS].sort()).toEqual(['post', 'resolve', 'water']);
+    expect([...STAGE1B_DEFERRED_PASS_IDS].sort()).toEqual(['post', 'resolve']);
 
     const s1Split = partitionStage1Slots(stage1, true);
     expect(s1Split.stage1a.map((s) => s.id).sort()).toEqual([
@@ -246,10 +246,11 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       'hifi-sky',
       'horizon-skirt',
       'terrain',
+      'water',
     ]);
-    expect(s1Split.stage1b.map((s) => s.id).sort()).toEqual(['post', 'resolve', 'water']);
+    expect(s1Split.stage1b.map((s) => s.id).sort()).toEqual(['post', 'resolve']);
     expect(partitionStage1Slots(stage1, false).stage1b).toEqual([]);
-    expect(partitionStage1Slots([{ id: 'water' }, { id: 'post' }], true).stage1b).toEqual([]);
+    expect(partitionStage1Slots([{ id: 'resolve' }, { id: 'post' }], true).stage1b).toEqual([]);
   });
 
   it('mounts Stage 1, fires onPasses, draws Frame 1 before Stage 2 resolves, then mounts Stage 2 in order with hooks', async () => {
@@ -310,6 +311,22 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
               },
               encode: () => {
                 events.push('encode:water');
+              },
+            }),
+        }),
+      },
+      {
+        id: 'resolve',
+        meta: { flag: 'taa' },
+        load: async () => ({
+          flag: 'taa',
+          default: () =>
+            makePass('resolve', PASS_ORDER.resolve, {
+              init: async () => {
+                events.push('init:resolve');
+              },
+              encode: () => {
+                events.push('encode:resolve');
               },
             }),
         }),
@@ -388,6 +405,7 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
         'render-terrain',
         'atmo-hifi',
         'render-water',
+        'taa',
         'render-trees',
         'shader-debug',
         'sidekick',
@@ -423,10 +441,11 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       for (let i = 0; i < 10 && onPassesHistory.length === 0; i++) await Promise.resolve();
       expect(onPassesHistory.length).toBe(1);
 
-      // Stage-1A only (terrain + sky) mounts and fires onPasses immediately; Stage-1B (`water`)
-      // and Stage-2 (`trees`/`shader-debug`/`sidekick`) do not block terrain's jobPool handoff (#6555).
-      expect(r.stats.passes).toEqual(['hifi-sky', 'terrain']);
-      expect(onPassesHistory[0]).toEqual(['hifi-sky', 'terrain']);
+      // Stage-1A (terrain + sky + water) mounts and fires onPasses immediately so WaterTileTaker
+      // is registered on the very first onPasses alongside terrain's jobPool handoff; Stage-1B
+      // (`resolve`) and Stage-2 (`trees`/`shader-debug`/`sidekick`) stay deferred (#6555).
+      expect(r.stats.passes).toEqual(['hifi-sky', 'terrain', 'water']);
+      expect(onPassesHistory[0]).toEqual(['hifi-sky', 'terrain', 'water']);
       expect(stage2LoadCount).toBe(0);
 
       // Frame 1 executes immediately with Stage-1A passes before Stage-1B / Stage-2 resolve!
@@ -434,14 +453,15 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       expect(r.firstFrameMs).toBeGreaterThanOrEqual(0);
       expect(events).toContain('encode:terrain');
       expect(events).toContain('encode:hifi-sky');
-      expect(events).not.toContain('encode:water');
+      expect(events).toContain('encode:water');
+      expect(events).not.toContain('encode:resolve');
       expect(events).not.toContain('encode:trees');
 
       // Kick / await Stage-1B + Stage-2 settlement in order.
       releaseStage2();
       await r.whenPassesSettled();
 
-      // Stage-1B (`water`) and Stage-2 passes mounted in canonical PASS_ORDER with pre-buffered hooks.
+      // Stage-1B (`resolve`) and Stage-2 passes mounted in canonical PASS_ORDER with pre-buffered hooks.
       expect(r.stats.passes).toEqual([
         'hifi-sky',
         'terrain',
@@ -449,9 +469,10 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
         'water',
         'shader-debug',
         'sidekick',
+        'resolve',
       ]);
       expect(onPassesHistory).toHaveLength(3);
-      expect(onPassesHistory[1]).toEqual(['hifi-sky', 'terrain', 'water']);
+      expect(onPassesHistory[1]).toEqual(['hifi-sky', 'terrain', 'water', 'resolve']);
       expect(onPassesHistory[2]).toEqual(r.stats.passes);
       expect(shaderDebugMode).toBe('normals');
       expect(sidekickUpdates.length).toBeGreaterThanOrEqual(1);
@@ -463,8 +484,12 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
           ([, data]) => data as { stage: string; totalMs: number; passes: Record<string, number> },
         );
       expect(stageInitEvents.map((e) => e.stage)).toEqual(['stage1a', 'stage1b']);
-      expect(Object.keys(stageInitEvents[0]?.passes ?? {}).sort()).toEqual(['hifi-sky', 'terrain']);
-      expect(Object.keys(stageInitEvents[1]?.passes ?? {}).sort()).toEqual(['water']);
+      expect(Object.keys(stageInitEvents[0]?.passes ?? {}).sort()).toEqual([
+        'hifi-sky',
+        'terrain',
+        'water',
+      ]);
+      expect(Object.keys(stageInitEvents[1]?.passes ?? {}).sort()).toEqual(['resolve']);
       expect(stageInitEvents[0]?.totalMs).toBeGreaterThanOrEqual(0);
       eventSpy.mockRestore();
 

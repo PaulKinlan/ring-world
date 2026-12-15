@@ -1,7 +1,8 @@
 // Two-stage Renderer pass initialization helpers (#6353, #6555):
 // Partitions active default passes into Frame-1 core (`<= 8` simultaneously active passes)
-// and further splits Stage 1 into Stage-1A (terrain + sky, unblocking `TerrainPass.setJobPool`
-// immediately) vs Stage-1B (`water`, `resolve`, `post`), while deferring secondary passes to Stage 2.
+// and further splits Stage 1 into Stage-1A (terrain + sky + water, unblocking `TerrainPass.setJobPool`
+// and `WaterTileTaker` registration immediately) vs Stage-1B (`resolve`, `post`), while deferring
+// secondary passes to Stage 2.
 import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { PassMeta, PassModule } from './pass-filter.ts';
@@ -32,8 +33,10 @@ export const STAGE1_BOOT_PASS_IDS: ReadonlySet<string> = new Set([
  * Stage-1 pass IDs decoupled from blocking `TerrainPass` mount and `JobPool` handoff (#6555).
  * They remain bundled in `default-passes` (zero extra fetch) and mount in Stage-1B immediately
  * after Stage-1A; `Renderer`'s built-in fallback `ToneMap` handles presentation until `post` lands.
+ * `water` stays in Stage-1A so `worldgen-link` collects `WaterTileTaker` on the very first
+ * `onPasses` and near-spawn wet tiles finished before Stage-1B are never missed.
  */
-export const STAGE1B_DEFERRED_PASS_IDS: ReadonlySet<string> = new Set(['water', 'resolve', 'post']);
+export const STAGE1B_DEFERRED_PASS_IDS: ReadonlySet<string> = new Set(['resolve', 'post']);
 
 /** Stage identifier recorded on `render.stage1_init` telemetry events. */
 export type StageInitLabel = 'stage1' | 'stage1a' | 'stage1b';
@@ -130,9 +133,10 @@ export function partitionBootSlots<T extends { readonly id: string }>(
 }
 
 /**
- * Splits Stage-1 slots into Stage-1A (terrain + sky, mounted first so `TerrainPass` gets its
- * job pool without waiting on `water`/`resolve`/`post`) and Stage-1B (`#6555`). When two-stage
- * boot is disabled or either side is empty, returns all slots in `stage1a` so nothing stalls.
+ * Splits Stage-1 slots into Stage-1A (terrain + sky + water, mounted first so `TerrainPass` gets
+ * its job pool and `WaterPass` receives the initial `onPasses` tile-taker wiring without waiting
+ * on `resolve`/`post`) and Stage-1B (`#6555`). When two-stage boot is disabled or either side is
+ * empty, returns all slots in `stage1a` so nothing stalls.
  */
 export function partitionStage1Slots<T extends { readonly id: string }>(
   stage1: readonly T[],
