@@ -92,7 +92,7 @@ interface Page {
 }
 
 /** The page as main.ts starts it, at /r/<ring> with `search` (no flags unless given). */
-function boot(search = ''): Page {
+function boot(search = '', dpr?: number): Page {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block';
   canvas.tabIndex = 0;
@@ -109,6 +109,7 @@ function boot(search = ''): Page {
     random: () => 0.5,
     genWorkers: 1,
     quality: 'low',
+    dpr,
   });
   const views: View[] = [];
   sk.app.sim?.on('view', (m) => views.push(m));
@@ -541,7 +542,10 @@ async function canPresent(): Promise<boolean> {
     } catch {
       // Ignore unconfigure errors if context creation or configure failed.
     }
+    // Queue completion covers the clear, not teardown. Don't start the first laptop
+    // worker while Chromium still has the probe device pending destruction (#6374).
     device.destroy();
+    await device.lost;
   }
 }
 
@@ -559,7 +563,10 @@ const LAZY_FLAG_TO_PANEL: readonly (readonly [flagName: string, panelId: string]
 ];
 
 async function laptopPage(search: string) {
-  const p = boot(search);
+  // Parity checks the CSS layout and first frame, not pixel fidelity. Keep the 1280x720
+  // viewport and real worker, but submit a quarter of the pixels on each boot so the
+  // software GPU can keep up while the overlay settles under suite load (#6374).
+  const p = boot(search, 0.5);
   expect(await p.sk.app.started).toBe(true);
   expect(await p.sk.applied).toBe(true);
   await until(
