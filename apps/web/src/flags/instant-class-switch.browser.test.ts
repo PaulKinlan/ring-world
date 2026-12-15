@@ -252,6 +252,7 @@ describe('instant-class-switch integration (#179)', () => {
       });
 
       expect(await sk.app.started).toBe(true);
+      await sk.app.ringReady;
       expect(await sk.applied).toBe(true);
       await sk.app.firstFrame;
 

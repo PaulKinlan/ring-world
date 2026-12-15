@@ -38,6 +38,8 @@ import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import { type Vec2Tuple, wrapWindOriginSU } from '../vegetation-look/wind.ts';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import type { GroundCoverBiospherePalette as GcPal } from './biosphere-palette.ts';
+import { resolveBiosphereGroundCoverSpecies as gcSpecies } from './biosphere-palette.ts';
 import {
   CELLS_PER_HA,
   clumpAmplitude,
@@ -728,6 +730,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
   readonly #materials: readonly TerrainMaterialColor[];
   readonly #overrideSpecies: readonly GroundcoverSpecies[] | undefined;
+  #biospherePalette: GcPal | null = null;
   #speciesList: readonly GroundcoverSpecies[];
   readonly #meshData: ClumpMeshData;
   readonly #rockMeshData: RockMeshData;
@@ -896,9 +899,15 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#enabled = enabled;
   }
 
-  setProvinceStyle(provinceStyleId?: string): void {
-    this.#speciesList = resolveGroundCoverSpecies(provinceStyleId, this.#overrideSpecies);
+  setProvinceStyle(id?: string): void {
+    this.#speciesList = gcSpecies(id, this.#overrideSpecies, this.#biospherePalette);
     this.#packStaticUniforms();
+  }
+
+  /** Harmonizes groundcover foliage pigments with the ring biosphere (#6609). */
+  setBiospherePalette(g: GcPal['grammars'], m: GcPal['mutation'] = null, id?: string): void {
+    this.#biospherePalette = g || m ? { grammars: g, mutation: m, provinceStyleId: id } : null;
+    this.setProvinceStyle(id);
   }
 
   setWindStrength(windStrength: number): void {

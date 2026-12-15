@@ -1,10 +1,12 @@
 // Deterministic unit tests for `?flags=sound-mixer` (persistence, AudioDirector bus sync,
 // acoustic environment badge classification, a11y mono sync, and Alt+Shift+4 hotkey guards).
+import { DEFAULT_CATEGORY_GAINS, DEFAULT_MASTER_VOLUME } from '@arcward/audio';
 import type { RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
 import flag, { SOUND_MIXER_FLAG } from '../flags/sound-mixer.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
@@ -125,13 +127,13 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       mountHud: false,
     });
 
-    expect(applied.master).toBe(0.6);
-    expect(applied.categories.get('ambience')).toBe(0.4);
+    expect(applied.master).toBe(0.6 * DEFAULT_MASTER_VOLUME);
+    expect(applied.categories.get('ambience')).toBe(0.4 * DEFAULT_CATEGORY_GAINS.ambience);
     expect(applied.mono).toBe(true);
     expect(ctrl.getEnvironment().kind).toBe('open-ring');
 
     ctrl.setChannel('weather', 0.25);
-    expect(applied.categories.get('weather')).toBe(0.25);
+    expect(applied.categories.get('weather')).toBe(0.25 * DEFAULT_CATEGORY_GAINS.weather);
     expect(loadSoundMixerState(storage).weather).toBe(0.25);
 
     ctrl.setMuted(true);
@@ -140,7 +142,7 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
 
     ctrl.resetDefaults();
     expect(ctrl.getState()).toEqual(DEFAULT_SOUND_MIXER_STATE);
-    expect(applied.master).toBe(DEFAULT_SOUND_MIXER_STATE.master);
+    expect(applied.master).toBe(DEFAULT_SOUND_MIXER_STATE.master * DEFAULT_MASTER_VOLUME);
     expect(applied.muted).toBe(false);
 
     // Hot-swap into O'Neill Cylinder updates acoustic environment badge
@@ -148,6 +150,50 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     for (const fn of ringListeners) fn({ spec: currentSpec } as unknown as AppRingUpdate);
     expect(ctrl.getEnvironment().kind).toBe('oneill-hall');
 
+    ctrl.stop();
+  });
+
+  it('composes stored and live accessibility gains with each balanced bus, even across status sync', () => {
+    const storage = makeMemoryStorage();
+    storage.setItem(
+      AUDIO_A11Y_STORAGE_KEY,
+      JSON.stringify({ ambienceGain: 0.5, effectsGain: 0.2 }),
+    );
+    const doc = new EventTarget();
+    const gains = new Map<string, number>();
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const ctrl = attachSoundMixer({ spec } as unknown as App, {
+      doc: doc as Document,
+      win: null,
+      storage,
+      mountHud: false,
+      resolveDirector: () => ({ director: { setCategoryGain: (c, g) => gains.set(c, g) } }),
+    });
+    const mix = DEFAULT_SOUND_MIXER_STATE;
+    const base = DEFAULT_CATEGORY_GAINS;
+    expect(Object.fromEntries(gains)).toEqual({
+      ambience: mix.music * base.ambience * 0.5,
+      echoStones: mix.music * base.echoStones * 0.2,
+      stings: mix.music * base.stings * 0.2,
+      soundscape: mix.habitat * base.soundscape * 0.5,
+      fauna: mix.habitat * base.fauna * 0.2,
+      footsteps: mix.movement * base.footsteps * 0.2,
+      craft: mix.movement * base.craft * 0.2,
+      weather: mix.weather * base.weather * 0.5,
+    });
+    doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT_NAME, { detail: { effectsGain: 0 } }),
+    );
+    expect(gains.get('fauna')).toBe(0);
+    doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_EVENT_NAME, {
+        detail: { active: true, preferences: { ambienceGain: 0.25 } },
+      }),
+    );
+    ctrl.setChannel('habitat', 1);
+    doc.dispatchEvent(new Event(AUDIO_DIRECTOR_STATUS_EVENT_NAME));
+    expect(gains.get('soundscape')).toBe(base.soundscape * 0.25);
+    expect(gains.get('fauna')).toBe(0);
     ctrl.stop();
   });
 
@@ -724,8 +770,8 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(natureState.preset).toBe('nature');
     expect(natureState.habitat).toBe(1);
     expect(natureState.weather).toBe(0.95);
-    expect(masterVol).toBe(0.9);
-    expect(categories.get('soundscape')).toBe(1);
+    expect(masterVol).toBe(0.9 * DEFAULT_MASTER_VOLUME);
+    expect(categories.get('soundscape')).toBe(DEFAULT_CATEGORY_GAINS.soundscape);
     expect(loadSoundMixerState(storage).preset).toBe('nature');
 
     // Apply Silent preset -> zeroes gains and mutes; applying Cinematic Flight restores audio cleanly
