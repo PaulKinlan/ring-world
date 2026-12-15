@@ -16,6 +16,7 @@ import {
   PASS2_GULLY_WASM_B64,
   PASS2_NOISE_DUAL_WASM_B64,
   PASS2_NOISE_SINGLE_WASM_B64,
+  PASS2_NOISE_V2_WASM_B64,
   PASS2_PREP_PROV_WASM_B64,
 } from './bytes.ts';
 import {
@@ -32,6 +33,7 @@ const MODULES = [
   { name: 'pass2-prep-prov', b64: PASS2_PREP_PROV_WASM_B64 },
   { name: 'pass2-noise-single', b64: PASS2_NOISE_SINGLE_WASM_B64 },
   { name: 'pass2-noise-dual', b64: PASS2_NOISE_DUAL_WASM_B64 },
+  { name: 'pass2-noise-v2', b64: PASS2_NOISE_V2_WASM_B64 },
   { name: 'pass2-gully', b64: PASS2_GULLY_WASM_B64 },
   { name: 'pass2-filter-emit', b64: PASS2_FILTER_EMIT_WASM_B64 },
 ] as const;
@@ -282,5 +284,171 @@ describe('worldgen-plants Pass-2 batch WAT/WASM kernels (#1203)', () => {
     const res2 = placePlants(ctx, key);
     expect(res2.count).toBe(res1.count);
     expect(res2.instances).toEqual(res1.instances);
+  });
+
+  it('matches scalar V2 terrain fallback 0-ULP bit-for-bit across all 5 presets, named V2 worlds, Option B, multi-chunk cap, and lazy V1/V2 isolation (#6666)', () => {
+    disposePass2BatchWasmInstances();
+    const kV1 = getPass2BatchKernel();
+    expect(kV1).not.toBeNull();
+    // V1 run must not instantiate pass2-noise-v2
+    const v1Spec = ringSpecFromName('p2b-v1-isolation', presets.small).spec;
+    const v1Ctx = ringContext(v1Spec);
+    placePlants(v1Ctx, { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 });
+    expect(kV1?.v2).toBeNull();
+
+    // Fresh dispose -> V2 run must instantiate v2 but never V1 dual
+    disposePass2BatchWasmInstances();
+    const kV2 = getPass2BatchKernel();
+    expect(kV2).not.toBeNull();
+    let totalTrees = 0;
+    let terracedTiles = 0;
+
+    for (const name of ['amber-hollow', 'verdant-arch', 'gudu-lilro'] as const) {
+      const { spec } = ringSpecFromName(name, presets.small, { terrainVersion: 2 });
+      const ctx = ringContext(spec);
+      for (const [ts, tu] of [
+        [0, 0],
+        [1, 0],
+        [4, 1],
+        [12, -1],
+        [28, 2],
+      ] as const) {
+        totalTrees += expectBitExactTile(
+          ctx,
+          { level: PLANT_TILE_LEVEL, ts, tu },
+          `v2/${name}/(${ts},${tu})`,
+        );
+        if (kV2 && (kV2.prepI32[968 >> 2] as number) !== 0) terracedTiles++;
+      }
+    }
+    expect(kV2?.v2).not.toBeNull();
+    expect(kV2?.dual).toBeNull();
+
+    for (const presetName of ['small', 'bishop', 'orbital', 'tuned', 'great'] as const) {
+      const override = presets[presetName];
+      if (!override) throw new Error(`missing preset ${presetName}`);
+      const { spec } = ringSpecFromName(`p2b-v2-${presetName}`, override, { terrainVersion: 2 });
+      const ctx = ringContext(spec);
+      const nS = tilesAround(PLANT_TILE_LEVEL, spec.circumferenceM);
+      const maxTu = Math.floor(ctx.halfWidthM / 256);
+      for (let i = 0; i < 8; i++) {
+        const ts =
+          i === 0
+            ? 0
+            : i === 1
+              ? nS - 1
+              : Math.floor((((i * 2654435761) % 1000000) / 1000000) * nS);
+        const tu = Math.round(((((i * 73) % 100) / 100) * 1.9 - 0.95) * Math.max(1, maxTu >> 1));
+        totalTrees += expectBitExactTile(
+          ctx,
+          { level: PLANT_TILE_LEVEL, ts, tu },
+          `v2/${presetName}/(${ts},${tu})`,
+        );
+        if (kV2 && (kV2.prepI32[968 >> 2] as number) !== 0) terracedTiles++;
+      }
+    }
+
+    // Option B V2 cylinder
+    const { spec: obSpec } = ringSpecFromName(
+      'p2b-v2-option-b',
+      { ...presets.small, ends: 'caps', bands: 6 },
+      { terrainVersion: 2 },
+    );
+    const obCtx = ringContext(obSpec);
+    const obNs = tilesAround(PLANT_TILE_LEVEL, obSpec.circumferenceM);
+    for (let i = 0; i < 6; i++) {
+      const ts = Math.floor((i / 6) * obNs);
+      totalTrees += expectBitExactTile(
+        obCtx,
+        { level: PLANT_TILE_LEVEL, ts, tu: 0 },
+        `v2/option-b/(${ts},0)`,
+      );
+    }
+
+    // Multi-chunk (> 2,048) & capped (4,096 trees) on V2
+    const { spec: capSpec } = ringSpecFromName('p2b-v2-multichunk', presets.small, {
+      terrainVersion: 2,
+    });
+    const capCtx = ringContext(capSpec);
+    const capPctx = getPlantContext(capCtx);
+    for (const si of capPctx.treeIndices) {
+      const sp = capPctx.species[si] as {
+        densityPerM2: number;
+        maxCellProb: number;
+        altMinM: number;
+        altMaxM: number;
+        slopeMaxRise: number;
+        allowedMat: Uint8Array;
+        allowedMatMask: number;
+        maxMatCover: number;
+        allowedProv: Uint8Array;
+      };
+      sp.densityPerM2 = 0.4;
+      sp.maxCellProb = 8.0;
+      sp.altMinM = -1000;
+      sp.altMaxM = 10000;
+      sp.slopeMaxRise = 10;
+      sp.allowedMat.fill(1);
+      sp.allowedMatMask = 0xf;
+      sp.maxMatCover = 1.0;
+      sp.allowedProv.fill(1);
+    }
+    const capCount = expectBitExactTile(
+      capCtx,
+      { level: PLANT_TILE_LEVEL, ts: 1, tu: 0 },
+      'v2/multichunk-capped',
+    );
+    expect(capCount).toBe(PLANT_TILE_CAP);
+    expect(totalTrees).toBeGreaterThan(2000);
+    expect(terracedTiles).toBeGreaterThan(0);
+
+    // Dispose + re-instantiation preserves 0-ULP V2 output
+    const v2CheckCtx = ringContext(
+      ringSpecFromName('verdant-arch', presets.small, { terrainVersion: 2 }).spec,
+    );
+    const v2Key = { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 };
+    const beforeDispose = placePlants(v2CheckCtx, v2Key);
+    disposePass2BatchWasmInstances();
+    const afterDispose = placePlants(v2CheckCtx, v2Key);
+    expect(afterDispose.count).toBe(beforeDispose.count);
+    expect(afterDispose.instances).toEqual(beforeDispose.instances);
+  });
+
+  it('places V2 forested tiles well within the Rule-9 10x budget (#6666)', async () => {
+    const budgetMs = 2;
+    const workloads = [
+      {
+        ctx: ringContext(
+          ringSpecFromName('verdant-arch', presets.small, { terrainVersion: 2 }).spec,
+        ),
+        key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+      },
+      {
+        ctx: ringContext(
+          ringSpecFromName('verdant-arch', presets.small, { terrainVersion: 2 }).spec,
+        ),
+        key: { level: PLANT_TILE_LEVEL, ts: 1, tu: 0 },
+      },
+      {
+        ctx: ringContext(ringSpecFromName('gudu-lilro', presets.small, { terrainVersion: 2 }).spec),
+        key: { level: PLANT_TILE_LEVEL, ts: 12, tu: -1 },
+      },
+    ];
+    let sink = 0;
+    for (let w = 0; w < 2; w++) {
+      for (const item of workloads) sink += placePlants(item.ctx, item.key).count;
+    }
+    const m = await measureBudget(
+      () => {
+        for (const item of workloads) sink += placePlants(item.ctx, item.key).count;
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const perTileMs = m.normalisedMs / workloads.length;
+    console.log(
+      `[pass2-batch-wasm-v2] V2 dense forests: best ${(m.ms / workloads.length).toFixed(3)} ms/tile, ${perTileMs.toFixed(3)} ms normalized (factor=${m.runnerFactor.toFixed(2)}, budget=${budgetMs} ms)`,
+    );
+    expect(Number.isFinite(sink)).toBe(true);
+    expect(perTileMs).toBeLessThan(budgetMs * 10);
   });
 });
