@@ -55,6 +55,7 @@ import {
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
+import { isSameRingSpec } from './core/ring-spec-eq.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import {
   type DroppedPackViewAttachHook,
@@ -859,9 +860,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const targetRun = run;
     const prevRepairs = getArtificialRepairedMask(targetRun.world);
     const prevRing = targetRun.world.ring;
-    setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
-    // A new ring (including a same-seed class swap or geometry/light change) gets its own ring
-    // time; only an identical ring re-sent keeps its clock and preview (#5322).
+    const sameRingSpec = prevRing !== null && isSameRingSpec(prevRing, m.spec);
+    const targetRing = sameRingSpec ? prevRing : m.spec;
+    setRing(targetRun.world, targetRing, m.spawn, m.look, m.altM);
+    // Re-anchor clock only when ring timing/geometry differs (#5322, #6336).
     const reanchoredRealClock =
       wantedClockMode === 'real' &&
       (clockMode(targetRun.world.clock) !== 'real' ||
@@ -873,7 +875,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
     }
-    const deferGround = needsWorldGeneratorLoad(m.spec);
+    const deferGround = needsWorldGeneratorLoad(targetRing);
     if (!deferGround) {
       placePlayerOnRing(targetRun, m);
       if (reanchoredRealClock) {
@@ -881,16 +883,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         sendView(targetRun.world);
       }
     }
-    const nextDigKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    const nextDigKey = isFullRingSpec(targetRing) ? safeRingKeyForDig(targetRing) : null;
     if (nextDigKey !== activeDigRingKey) digRelay = null;
     activeDigRingKey = nextDigKey;
     targetRun.sidekickBridge?.onRingChanged(targetRun.world);
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
+    if (pendingDigMessages.length > 0 && isFullRingSpec(targetRing)) {
+      for (const item of pendingDigMessages.splice(0)) if (item) handleDigSimPayload(item);
     }
     resetReplayAnchor(targetRun);
 
