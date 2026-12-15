@@ -6,7 +6,6 @@ import {
   type FeatureRef,
   featureRefKey,
   floorMod,
-  type RingKey,
   type RingPos,
   type RingSpec,
   type SimToMain,
@@ -16,7 +15,7 @@ import {
   type Waypoint,
 } from '@arcward/core';
 import { nowEpoch } from '@arcward/obs';
-import { ringKey, sectorCounts, sectorOffsetAt, sectorSizeM } from '@arcward/ringspec';
+import { sectorCounts, sectorOffsetAt, sectorSizeM } from '@arcward/ringspec';
 import { featuresNear } from '@arcward/worldgen';
 import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
@@ -41,7 +40,9 @@ import {
   wrapAtlasAbsS,
   wrapAtlasPosInto,
 } from './option-b.ts';
+import { ringKeyForSpec } from './ring-key.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
+import { registerAtlasSurveyHook } from './survey-hook.ts';
 import {
   type AtlasFeatureBuffer,
   createAtlasFeatureBuffer,
@@ -54,6 +55,7 @@ export {
   isAtlasPosOnOptionBWindow,
   normaliseAtlasPosSafe,
   resolveAtlasOptionBBandPairs,
+  ringKeyForSpec,
   snapAtlasPosToLandStripInto,
   wrapAtlasAbsS,
   wrapAtlasPosInto,
@@ -167,19 +169,6 @@ function runtime(world: World): AtlasRuntime {
     runtimes.set(world, rt);
   }
   return rt;
-}
-
-/** Derives canonical `RingKey` for full specs, falling back deterministically for partial fixtures. */
-export function ringKeyForSpec(spec: RingSpec): RingKey {
-  if (!spec) return 'fixture:unknown:0:0';
-  if (typeof spec.seed === 'bigint' && typeof spec.gen === 'string') {
-    try {
-      return ringKey(spec);
-    } catch {
-      // Fall through to deterministic fixture key on malformed spec.
-    }
-  }
-  return `fixture:${spec.name}:${spec.circumferenceM}:${spec.widthM}`;
 }
 
 /** Canonical `(i, j, id)` ref for a notable feature on `spec`. */
@@ -459,6 +448,8 @@ export function attachSurveyFeature(
   };
   return outcome.isNew ? { v: 1, type: 'discovery', entry: outcome.entry } : null;
 }
+
+registerAtlasSurveyHook(attachSurveyFeature);
 
 /** Advances arrival detection, visited-sector tracking and throttled `atlas` sync by one tick. */
 export function stepAtlas(world: World): void {

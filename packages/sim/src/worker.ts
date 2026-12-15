@@ -38,7 +38,6 @@ import {
   needsWorldGeneratorLoad,
   type VolumeBrushOp,
 } from '@arcward/worldgen';
-import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
 import {
   type ClockMode,
   clockMode,
@@ -66,6 +65,12 @@ import {
   sortSystems,
 } from './core/systems-lazy.ts';
 import type { System, World } from './core/types.ts';
+import {
+  handleLazyAtlasLoad,
+  handleLazyClearWaypoint,
+  handleLazyForecastMigrations,
+  handleLazyWaypoint,
+} from './core/worker-lazy.ts';
 import {
   type CameraFovSimMessage,
   createChannelPortSkippingSideband,
@@ -113,7 +118,6 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
-import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
@@ -1050,17 +1054,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     startPath(run.world, m.keyframes);
     resetReplayAnchor(run);
   });
-  channel.on('loadAtlas', (m) => {
-    if (!run) return;
-    const snapshot = handleLoadAtlas(run.world, m.snapshot);
-    if (snapshot) channel.send({ v: 1, type: 'atlas', snapshot });
-  });
-  channel.on('setWaypoint', (m) => {
-    if (run) handleSetWaypoint(run.world, m.pos, m.label, m.feature);
-  });
-  channel.on('clearWaypoint', (m) => {
-    if (run) handleClearWaypoint(run.world, m.id);
-  });
+  channel.on('loadAtlas', (m) => handleLazyAtlasLoad(run, m, () => run, channel));
+  channel.on('setWaypoint', (m) => handleLazyWaypoint(run, m, () => run));
+  channel.on('clearWaypoint', (m) => handleLazyClearWaypoint(run, m.id, () => run));
   channel.on('repairArtificialSegment', (m) => {
     if (run?.world.ring?.light?.kind !== 'artificial' || !Number.isSafeInteger(m.segmentIndex)) {
       return;
@@ -1085,12 +1081,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     if (rt) emitCraftTelemetry(run, rt);
     resetReplayAnchor(run);
   });
-  channel.on('forecastMigrations', (m) => {
-    // #5053: the Upcoming panel asks when migrations pass its watched places. Always answer,
-    // with `available: false` before init or while ecology is off, so the page never waits.
-    const ctx = run ? migrationForecastContext(run.world) : null;
-    channel.send({ v: 1, type: 'migrationForecast', ...forecastMigrations(ctx, m) });
-  });
+  // #5053: Upcoming panel asks when migrations pass watched places (`available: false` when ecology is off).
+  channel.on('forecastMigrations', (m) => handleLazyForecastMigrations(run, m, () => run, channel));
   channel.on('hullWalk', (m) => {
     // #4954: route hull-walk hatch cycling, tether recall, and comfort settings lazily.
     if (!run?.world.flags.has(HULL_WALK_FLAG_NAME) || !run.hullWalkMod) return;

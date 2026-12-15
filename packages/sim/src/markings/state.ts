@@ -3,7 +3,8 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
-import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import { ringKeyForSpec } from '../atlas/ring-key.ts';
+import type { FeatureSource } from '../atlas/state.ts';
 import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
