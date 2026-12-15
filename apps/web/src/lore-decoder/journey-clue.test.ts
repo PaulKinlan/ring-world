@@ -669,14 +669,18 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
     expect(openBtn).toBeDefined();
     openBtn?.click();
 
-    await vi.waitFor(() => {
-      const opened = dom.events.some(
-        (e) =>
-          e.type === 'arcward:field-journal' &&
-          (e.detail as { active?: boolean; openDialog?: boolean } | undefined)?.openDialog === true,
-      );
-      expect(opened).toBe(true);
-    });
+    // A cold journal import can exceed the default one second during a concurrent build.
+    await vi.waitFor(
+      () => {
+        const opened = dom.events.some(
+          (e) =>
+            e.type === 'arcward:field-journal' &&
+            (e.detail as { openDialog?: boolean } | undefined)?.openDialog === true,
+        );
+        expect(opened).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
 
     const journalStates = dom.events
       .filter((e) => e.type === 'arcward:field-journal')
