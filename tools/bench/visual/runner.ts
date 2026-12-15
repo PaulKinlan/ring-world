@@ -10,6 +10,7 @@ import type { BenchQuality, BenchScene } from '../src/types.ts';
 import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
+import { captureSettledShot } from './settled-shot.ts';
 
 export type VisualMode = 'software' | 'hardware';
 
@@ -579,7 +580,18 @@ async function captureSceneOnPage(
       );
     }
 
-    const pngBytes = new Uint8Array(await page.screenshot(VISUAL_SCREENSHOT_OPTIONS));
+    // All settle samples share the original single screenshot budget.
+    const deadline = performance.now() + VISUAL_SCREENSHOT_TIMEOUT_MS;
+    const pngBytes = await captureSettledShot(
+      p.scene.id,
+      p.mode === 'software' && !resolvedSoftware,
+      async () => {
+        const timeout = Math.ceil(deadline - performance.now());
+        if (timeout <= 0) throw new Error(`screenshot timed out for ${p.scene.id}`);
+        return new Uint8Array(await page.screenshot({ ...VISUAL_SCREENSHOT_OPTIONS, timeout }));
+      },
+    );
+    if (pageErrors.length > 0) throw new Error(pageErrors.join('; '));
     const captureMs = performance.now() - startedAt;
     await writeFile(currentOutPath, pngBytes);
     wroteCurrent = true;
