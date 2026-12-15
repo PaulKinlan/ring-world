@@ -911,7 +911,7 @@ export function attachRingMinimap(
     if (!spec) return null;
     pins = pruneExpiredMinimapPins(pins, getNowMs());
     const { pos, timeS, yawRad } = readPoseAndTime(app);
-    const snap = computeMinimapSnapshot(spec, pos, timeS, yawRad);
+    const snap = computeMinimapSnapshot(spec, pos, timeS, yawRad, app.flags);
     lastSnapshot = snap;
     if (open) {
       applySnapshotToDom(snap);
