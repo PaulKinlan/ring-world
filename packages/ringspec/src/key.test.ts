@@ -43,7 +43,7 @@ describe('canonicalSpec / specFingerprint / ringKey direct serializer parity (#6
     for (const preset of Object.values(cylinderPresets)) {
       allSpecs.push(ringSpecFromName('rama-glass', preset).spec);
     }
-    allSpecs.push(ringSpecFromName('amber-hollow', { gen: '2' }).spec);
+    allSpecs.push({ ...ringSpecFromName('amber-hollow').spec, gen: '2' });
     for (const spec of allSpecs) {
       expect(canonicalSpec(spec)).toBe(canonicalSpecRef(spec));
       expect(specFingerprint(spec)).toBe(fingerprint64(utf8.encode(canonicalSpecRef(spec))));
