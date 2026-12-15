@@ -12,7 +12,13 @@ import {
 import { compactOversizedLoafEvent } from '../lib/crash-loaf.ts';
 import { telemetryDb } from '../lib/d1.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
-import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
+import {
+  isCleanScrubbedJson,
+  scrubAddress,
+  scrubFreeTextSync,
+  scrubJsonValueSync,
+  shortHash,
+} from '../lib/privacy.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -21,6 +27,9 @@ import {
 } from '../lib/rate-limit.ts';
 import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
 import { createAssetsMapStore, resolveStack, type SourceMapStore } from '../sourcemaps/index.ts';
+import { insertStatement, type ObsSqlRow } from './obs-sql.ts';
+
+export { insertStatement };
 
 /** The hub flushes every 10 s plus a beacon on pagehide: 20 at once, then one per 5 s. */
 const limiter = new RateLimiter(20, 0.2);
@@ -48,7 +57,6 @@ export const D1_SPAN_SESSION_SAMPLE_RATE = 20;
 /** Hard cap on D1 `spans` rows inserted by any single `/_/obs` batch. */
 export const MAX_D1_SPANS_PER_BATCH = 200;
 const UTF8_ENCODER = new TextEncoder();
-const FORBIDDEN_COL_NAMES = new Set<string>(['__proto__', 'constructor', 'prototype']);
 const SOFTWARE_GPU_RE =
   /\b(?:swiftshader|llvmpipe|lavapipe|software)\b|microsoft basic render driver/i;
 const AUTOMATED_UA_RE = /\b(?:HeadlessChrome|Playwright|PhantomJS)\b/i;
@@ -79,26 +87,28 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isAutomatedEventRecord(r: Extract<ObsBatch['records'][number], { k: 'event' }>): boolean {
+  if (!isObjectRecord(r.d)) return false;
+  if (r.n === 'obs.start' && (r.d.automated === true || r.d.automated === 1)) return true;
+  if (
+    r.n === 'perf.device' &&
+    typeof r.d.arch === 'string' &&
+    /^(?:swiftshader|llvmpipe)$/i.test(r.d.arch.trim())
+  ) {
+    return true;
+  }
+  return (
+    r.n === 'render.adapter' && (r.d.isFallbackAdapter === true || r.d.isFallbackAdapter === 1)
+  );
+}
+
 /** True when batch context or `#5921` marker events identify an automated or software-GPU session. */
 export function isAutomatedOrSoftwareGpuBatch(batch: ObsBatch, userAgent = ''): boolean {
   if (SOFTWARE_GPU_RE.test(batch.ctx.gpu)) return true;
   if (userAgent && AUTOMATED_UA_RE.test(userAgent)) return true;
-  for (const r of batch.records) {
-    if (r.k !== 'event' || !isObjectRecord(r.d)) continue;
-    if (r.n === 'obs.start' && (r.d.automated === true || r.d.automated === 1)) return true;
-    if (
-      r.n === 'perf.device' &&
-      typeof r.d.arch === 'string' &&
-      /^(?:swiftshader|llvmpipe)$/i.test(r.d.arch.trim())
-    ) {
-      return true;
-    }
-    if (
-      r.n === 'render.adapter' &&
-      (r.d.isFallbackAdapter === true || r.d.isFallbackAdapter === 1)
-    ) {
-      return true;
-    }
+  for (let i = 0; i < batch.records.length; i++) {
+    const r = batch.records[i];
+    if (r && r.k === 'event' && isAutomatedEventRecord(r)) return true;
   }
   return false;
 }
@@ -132,11 +142,7 @@ function getMapStore(assets: Fetcher, origin: string): SourceMapStore {
   return created;
 }
 
-type Value = string | number | null;
-export interface Row {
-  table: 'errors' | 'events' | 'spans' | 'hists' | 'counts';
-  values: Record<string, Value>;
-}
+export type Row = ObsSqlRow;
 export interface AnalyticsPoint {
   blobs: string[];
   doubles: number[];
@@ -179,14 +185,18 @@ function extractSlowWindow(record: ObsBatch['records'][number]): [number, number
 function makeSpanRow(
   r: SpanRecord,
   now: number,
-  base: { session: string; build: string; address: string },
+  session: string,
+  build: string,
+  address: string,
 ): Row {
   return {
     table: 'spans',
     values: {
       id: crypto.randomUUID(),
       received_at: now,
-      ...base,
+      session,
+      build,
+      address,
       thread: r.th,
       name: r.n,
       t0: r.t0,
@@ -220,41 +230,51 @@ export async function planBatch(
   const { ctx } = batch;
   const address = await scrubAddress(ctx.address);
   const ring = ringClass(ctx.address);
-  const base = { session: ctx.session, build: ctx.build, address };
+  const gpuBucket = gpuClass(ctx.gpu);
+  const session = ctx.session;
+  const build = ctx.build;
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
-  const toAnalytics = () => env === 'prod' && analytics.length < MAX_ANALYTICS_RECORDS;
-  const isAutomated = Boolean(opts.automated) || isAutomatedOrSoftwareGpuBatch(batch);
+  const isProd = env === 'prod';
+  const automatedKnown = opts.automated !== undefined;
+  let isAutomated = automatedKnown
+    ? Boolean(opts.automated)
+    : isProd
+      ? SOFTWARE_GPU_RE.test(ctx.gpu)
+      : env === 'preview' && isAutomatedOrSoftwareGpuBatch(batch);
   const deferredSpans: SpanRecord[] = [];
   const slowWindows: [number, number][] = [];
 
-  for (const r of batch.records) {
-    const id = crypto.randomUUID();
+  for (let i = 0; i < batch.records.length; i++) {
+    const r = batch.records[i];
+    if (!r) continue;
     switch (r.k) {
       case 'span': {
-        if (env === 'prod') {
+        if (isProd) {
           deferredSpans.push(r);
           const win = extractSlowWindow(r);
           if (win) slowWindows.push(win);
         } else if (!(env === 'preview' && isAutomated)) {
-          rows.push(makeSpanRow(r, now, base));
+          rows.push(makeSpanRow(r, now, session, build, address));
         }
         break;
       }
       case 'hist':
-        if (toAnalytics()) {
+        if (isProd && analytics.length < MAX_ANALYTICS_RECORDS) {
           analytics.push({
-            blobs: ['hist', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ring],
+            blobs: ['hist', r.n, r.th, build, gpuBucket, ring],
             doubles: [r.p50, r.p95, r.p99, r.max, r.count],
-            indexes: [await analyticsIndex(r.n)],
+            indexes: [isShortAsciiIndex(r.n) ? r.n : await analyticsIndex(r.n)],
           });
         } else {
           rows.push({
             table: 'hists',
             values: {
-              id,
+              id: crypto.randomUUID(),
               received_at: now,
-              ...base,
+              session,
+              build,
+              address,
               gpu: ctx.gpu,
               thread: r.th,
               name: r.n,
@@ -269,47 +289,62 @@ export async function planBatch(
         }
         break;
       case 'count':
-        if (toAnalytics()) {
+        if (isProd && analytics.length < MAX_ANALYTICS_RECORDS) {
           analytics.push({
-            blobs: ['count', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ring],
+            blobs: ['count', r.n, r.th, build, gpuBucket, ring],
             doubles: [r.v],
-            indexes: [await analyticsIndex(r.n)],
+            indexes: [isShortAsciiIndex(r.n) ? r.n : await analyticsIndex(r.n)],
           });
         } else {
           rows.push({
             table: 'counts',
-            values: { id, received_at: now, ...base, thread: r.th, name: r.n, t: r.t, value: r.v },
+            values: {
+              id: crypto.randomUUID(),
+              received_at: now,
+              session,
+              build,
+              address,
+              thread: r.th,
+              name: r.n,
+              t: r.t,
+              value: r.v,
+            },
           });
         }
         break;
       case 'event': {
+        if (!automatedKnown && isProd && !isAutomated && isAutomatedEventRecord(r)) {
+          isAutomated = true;
+        }
         const win = extractSlowWindow(r);
         if (win) slowWindows.push(win);
         rows.push({
           table: 'events',
           values: {
-            id,
+            id: crypto.randomUUID(),
             received_at: now,
-            ...base,
+            session,
+            build,
+            address,
             thread: r.th,
             name: r.n,
             t: r.t,
-            data_json: await scrubBoundedDataJson(r.d, MAX_DATA, r.n === 'loaf'),
+            data_json: scrubBoundedDataJsonSync(r.d, MAX_DATA, r.n === 'loaf'),
           },
         });
         break;
       }
       case 'error': {
-        const message = await scrubFreeText(r.msg, MAX_MESSAGE);
-        const stack = r.stack === undefined ? null : await scrubFreeText(r.stack, MAX_STACK);
-        const dataJson = await scrubBoundedDataJson(r.d, MAX_DATA);
+        const message = scrubFreeTextSync(r.msg, MAX_MESSAGE);
+        const stack = r.stack === undefined ? null : scrubFreeTextSync(r.stack, MAX_STACK);
+        const dataJson = scrubBoundedDataJsonSync(r.d, MAX_DATA);
         let resolvedStack: string | null = null;
         let fingerprintStack = r.stack;
         if (r.stack !== undefined && mapStore) {
           try {
             const resolved = await resolveStack(r.stack, mapStore);
             if (resolved.resolvedCount > 0) {
-              resolvedStack = await scrubFreeText(resolved.resolved, MAX_STACK);
+              resolvedStack = scrubFreeTextSync(resolved.resolved, MAX_STACK);
               fingerprintStack = resolved.fingerprintStack;
             }
           } catch {
@@ -319,7 +354,7 @@ export async function planBatch(
         rows.push({
           table: 'errors',
           values: {
-            id,
+            id: crypto.randomUUID(),
             fingerprint: await fingerprint(r.msg, fingerprintStack),
             first_seen: now,
             last_seen: now,
@@ -328,12 +363,12 @@ export async function planBatch(
             stack,
             resolved_stack: resolvedStack,
             data_json: dataJson,
-            build: ctx.build,
+            build,
             gen: ctx.gen,
             address,
             gpu: ctx.gpu,
             thread: r.th,
-            session: ctx.session,
+            session,
           },
         });
         break;
@@ -341,39 +376,38 @@ export async function planBatch(
     }
   }
 
-  if (deferredSpans.length > 0) {
-    const gpuBucket = gpuClass(ctx.gpu);
-    if (env === 'prod') {
-      for (const r of deferredSpans) {
-        if (!toAnalytics()) break;
-        analytics.push({
-          blobs: ['span', r.n, r.th, ctx.build, gpuBucket, ring],
-          doubles: [r.d, r.t0],
-          indexes: [await analyticsIndex(r.n)],
-        });
+  if (deferredSpans.length > 0 && isProd) {
+    for (let i = 0; i < deferredSpans.length; i++) {
+      if (analytics.length >= MAX_ANALYTICS_RECORDS) break;
+      const r = deferredSpans[i] as SpanRecord;
+      analytics.push({
+        blobs: ['span', r.n, r.th, build, gpuBucket, ring],
+        doubles: [r.d, r.t0],
+        indexes: [isShortAsciiIndex(r.n) ? r.n : await analyticsIndex(r.n)],
+      });
+    }
+    if (!isAutomated) {
+      const sampledSession = isSampledD1SpanSession(session);
+      let d1SpanCount = 0;
+      const slowOrWindow: SpanRecord[] = [];
+      const sampledExtras: SpanRecord[] = [];
+      for (let i = 0; i < deferredSpans.length; i++) {
+        const r = deferredSpans[i] as SpanRecord;
+        if (r.d >= SLOW_SPAN_D1_MS || overlapsSlowWindow(r.t0, r.t0 + r.d, slowWindows)) {
+          slowOrWindow.push(r);
+        } else if (sampledSession) {
+          sampledExtras.push(r);
+        }
       }
-      if (!isAutomated) {
-        const sampledSession = isSampledD1SpanSession(ctx.session);
-        let d1SpanCount = 0;
-        const slowOrWindow: SpanRecord[] = [];
-        const sampledExtras: SpanRecord[] = [];
-        for (const r of deferredSpans) {
-          if (r.d >= SLOW_SPAN_D1_MS || overlapsSlowWindow(r.t0, r.t0 + r.d, slowWindows)) {
-            slowOrWindow.push(r);
-          } else if (sampledSession) {
-            sampledExtras.push(r);
-          }
-        }
-        for (const r of slowOrWindow) {
-          if (d1SpanCount >= MAX_D1_SPANS_PER_BATCH) break;
-          d1SpanCount++;
-          rows.push(makeSpanRow(r, now, base));
-        }
-        for (const r of sampledExtras) {
-          if (d1SpanCount >= MAX_D1_SPANS_PER_BATCH) break;
-          d1SpanCount++;
-          rows.push(makeSpanRow(r, now, base));
-        }
+      for (const r of slowOrWindow) {
+        if (d1SpanCount >= MAX_D1_SPANS_PER_BATCH) break;
+        d1SpanCount++;
+        rows.push(makeSpanRow(r, now, session, build, address));
+      }
+      for (const r of sampledExtras) {
+        if (d1SpanCount >= MAX_D1_SPANS_PER_BATCH) break;
+        d1SpanCount++;
+        rows.push(makeSpanRow(r, now, session, build, address));
       }
     }
   }
@@ -389,6 +423,8 @@ function tryBoundedJson(value: unknown, max: number): { json: string; overflow: 
     return { json: JSON.stringify({ truncated: true, unserializable: true }), overflow: true };
   }
   if (text === undefined) return { json: 'null', overflow: false };
+  // Every UTF-16 code unit encodes to at most 3 UTF-8 bytes (surrogate pairs: 2 units -> 4 bytes).
+  if (text.length * 3 <= max) return { json: text, overflow: false };
   const byteLength = UTF8_ENCODER.encode(text).byteLength;
   if (byteLength > max) {
     return { json: JSON.stringify({ truncated: true, length: byteLength }), overflow: true };
@@ -402,8 +438,18 @@ function boundedJson(value: unknown, max: number): string {
 
 /** Analytics Engine indexes are at most 96 bytes: long names are replaced by a hash. */
 const MAX_INDEX_BYTES = 96;
+function isShortAsciiIndex(safe: string): boolean {
+  if (safe.length <= 32) return true;
+  if (safe.length > MAX_INDEX_BYTES) return false;
+  for (let i = 0; i < safe.length; i++) {
+    if (safe.charCodeAt(i) >= 0x80) return false;
+  }
+  return true;
+}
+
 export async function analyticsIndex(name: string): Promise<string> {
   const safe = typeof name === 'string' ? name : '';
+  if (isShortAsciiIndex(safe)) return safe;
   if (UTF8_ENCODER.encode(safe).byteLength <= MAX_INDEX_BYTES) return safe;
   return `#${await shortHash(safe, 32)}`;
 }
@@ -430,53 +476,17 @@ export function ringClass(address: string): string {
   return m?.[1] ?? '';
 }
 
-const ALLOWED_TABLES = new Set<string>(['errors', 'events', 'spans', 'hists', 'counts']);
 const ACCEPTED_OBS_TYPES = new Set<string>(['', 'application/json', 'text/plain']);
-const IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/;
 
-async function scrubBoundedDataJson(
-  data: unknown,
-  maxBytes: number,
-  isLoaf = false,
-): Promise<string | null> {
+function scrubBoundedDataJsonSync(data: unknown, maxBytes: number, isLoaf = false): string | null {
   if (data === undefined) return null;
-  const scrubbed = await scrubJsonValue(data, '', 0, maxBytes);
+  const scrubbed = isCleanScrubbedJson(data, '', 0, maxBytes)
+    ? data
+    : scrubJsonValueSync(data, '', 0, maxBytes);
   const candidate = tryBoundedJson(scrubbed, maxBytes);
   return candidate.overflow && isLoaf
     ? boundedJson(compactOversizedLoafEvent(scrubbed, maxBytes), maxBytes)
     : candidate.json;
-}
-
-export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
-  if (!row || typeof row !== 'object' || !ALLOWED_TABLES.has(row.table)) {
-    throw new RangeError(`insertStatement: unknown table "${String(row?.table)}"`);
-  }
-  const cols =
-    row.values && typeof row.values === 'object' && !Array.isArray(row.values)
-      ? Object.keys(row.values)
-      : [];
-  if (cols.length === 0) {
-    throw new RangeError(`insertStatement: row for "${row.table}" has no columns`);
-  }
-  for (const col of cols) {
-    if (!IDENTIFIER_RE.test(col) || FORBIDDEN_COL_NAMES.has(col)) {
-      throw new RangeError(`insertStatement: invalid column "${col}"`);
-    }
-  }
-  const marks = cols.map(() => '?').join(', ');
-  let sql = `INSERT INTO ${row.table} (${cols.join(', ')}) VALUES (${marks})`;
-  if (row.table === 'errors') {
-    sql +=
-      ' ON CONFLICT(fingerprint) DO UPDATE SET last_seen = excluded.last_seen,' +
-      ' count = errors.count + 1, build = excluded.build, gen = excluded.gen,' +
-      ' address = excluded.address, gpu = excluded.gpu, stack = excluded.stack,' +
-      ' resolved_stack = COALESCE(excluded.resolved_stack, errors.resolved_stack),' +
-      ' data_json = COALESCE(excluded.data_json, errors.data_json),' +
-      ' session = excluded.session, thread = excluded.thread';
-  }
-  return db
-    .prepare(sql)
-    .bind(...cols.map((c) => (Object.hasOwn(row.values, c) ? (row.values[c] ?? null) : null)));
 }
 
 /** Rows that agents watch in `wrangler dev` output, printed as one JSON line each. */
@@ -526,22 +536,33 @@ export async function handleObs(
   });
   if (!rl.allowed) return json({ error: 'rate limited' }, 429);
 
-  const hasStackError = batch.records.some((r) => r.k === 'error' && r.stack !== undefined);
-  const reqOrigin = parseRequestUrl(request)?.origin;
-  const mapStore =
-    hasStackError && env.ASSETS && reqOrigin ? getMapStore(env.ASSETS, reqOrigin) : undefined;
   const ua = request.headers.get('User-Agent') ?? '';
-  const automated =
+  let hasStackError = false;
+  let automated =
     automatedSessions.has(sessionKey) ||
     isAutomatedRequest(request) ||
-    isAutomatedOrSoftwareGpuBatch(batch, ua);
+    SOFTWARE_GPU_RE.test(batch.ctx.gpu);
+  for (let i = 0; i < batch.records.length; i++) {
+    const r = batch.records[i];
+    if (!r) continue;
+    if (!hasStackError && r.k === 'error' && r.stack !== undefined) hasStackError = true;
+    if (!automated && r.k === 'event' && isAutomatedEventRecord(r)) automated = true;
+    if (hasStackError && automated) break;
+  }
+  const reqOrigin = hasStackError && env.ASSETS ? parseRequestUrl(request)?.origin : undefined;
+  const mapStore =
+    hasStackError && env.ASSETS && reqOrigin ? getMapStore(env.ASSETS, reqOrigin) : undefined;
   if (automated) {
     rememberAutomatedSession(sessionKey);
   }
   const plan = await planBatch(batch, env.ENV, now, mapStore, { automated });
   if (plan.rows.length > 0) {
     const db = telemetryDb(env);
-    await db.batch(plan.rows.map((row) => insertStatement(db, row)));
+    const stmts = new Array<D1PreparedStatement>(plan.rows.length);
+    for (let i = 0; i < plan.rows.length; i++) {
+      stmts[i] = insertStatement(db, plan.rows[i] as Row);
+    }
+    await db.batch(stmts);
   }
   for (const point of plan.analytics) {
     try {
