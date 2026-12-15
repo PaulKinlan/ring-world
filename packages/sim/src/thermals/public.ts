@@ -26,6 +26,8 @@ export {
   setThermalsGround,
   setThermalsReducedMotion,
 } from './state.ts';
+/** Opt-in `thermals` sim system for main-thread shadow worlds without `discoverSystems` (#6309). */
+export { system as thermalsSystem } from './system.ts';
 export { DEFAULT_THERMAL_TUNING } from './tuning.ts';
 export {
   type GliderControls,
