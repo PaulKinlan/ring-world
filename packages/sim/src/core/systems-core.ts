@@ -2,10 +2,9 @@
 // Kept free of lazy/default-lazy globs so main-thread callers like `webmcp/shadow-world`
 // can construct deterministic core `System[]` arrays without emitting a duplicate
 // `default-lazy-systems` bundle in the client build.
-import { system as atlasSystem } from '../atlas/system.ts';
 import { system as clockSystem } from '../clock/system.ts';
 import { system as craftSystem } from '../craft/system.ts';
-import { system as diggingSystem } from '../digging/system.ts';
+import { system as diggingSystem } from '../digging/system-core.ts';
 import { system as flySystem } from '../fly/system.ts';
 import { system as playerSystem } from '../player/system.ts';
 import { system as surveySystem } from '../survey/system.ts';
@@ -14,7 +13,6 @@ import type { System } from './types.ts';
 
 /** Always-wired core sim systems kept synchronous inside `startSimWorker`. */
 export const CORE_SYSTEM_IDS: readonly string[] = [
-  'atlas',
   'clock',
   'craft',
   'digging',
@@ -25,7 +23,6 @@ export const CORE_SYSTEM_IDS: readonly string[] = [
 ];
 
 const CORE_SYSTEMS_RAW: readonly System[] = [
-  atlasSystem,
   clockSystem,
   craftSystem,
   diggingSystem,

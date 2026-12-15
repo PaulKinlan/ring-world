@@ -3,7 +3,7 @@
 // when `?flags=field-journal` is absent.
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringKeyForSpec } from '../atlas/state.ts';
+import { ringKeyForSpec } from '../atlas/ring-key.ts';
 import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
