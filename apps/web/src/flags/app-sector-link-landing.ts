@@ -19,12 +19,13 @@ const flag: FeatureFlag = {
   hub: {
     label: 'Sector Link Landing',
     milestone: 'm6-beyond-ring',
-    description: 'Land sector links 50-300 m facing the best notable feature.',
+    description: 'Land bare ring & sector links 50-300 m facing the best notable feature.',
   },
   // Links land in front of something worth seeing; on by default since 2026-12-11 (decision
   // 2026-12-11-flags-on-as-much-as-possible). `?flags=no-app-sector-link-landing` switches it off.
   defaultEnabled: true,
-  turnsOn: 'Land sector links 50-300 m in front of the sector best notable feature, facing it',
+  turnsOn:
+    'Land sector links and bare ring links 50-300 m in front of the sector best notable feature, facing it',
   apply(app: App) {
     const spec = app.spec;
     const sim = app.sim;

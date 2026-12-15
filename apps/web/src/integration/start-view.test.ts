@@ -27,6 +27,7 @@ import {
   sectorFeatures,
 } from '@arcward/worldgen';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
 import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
 import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
 import { isDetmathSeedMessage } from './detmath-seed.ts';
@@ -760,9 +761,9 @@ describe('app-sector-link-landing (#472)', () => {
         timeS: 0,
         mode: 'walk' as const,
       }),
-    } as unknown as Parameters<typeof sectorLandingFlag.apply>[0];
+    } as unknown as App;
 
-    expect(sectorLandingFlag.apply(bareApp)).toBeUndefined();
+    expect(sectorLandingFlag.apply?.(bareApp)).toBeUndefined();
     expect(sent).toHaveLength(0);
 
     const sec = sectorOf(spec, fromAbsS(260, spec.circumferenceM, 0, 20));
@@ -774,8 +775,8 @@ describe('app-sector-link-landing (#472)', () => {
         overrides: {},
         flags: [SECTOR_LINK_LANDING_FLAG],
       },
-    } as unknown as Parameters<typeof sectorLandingFlag.apply>[0];
-    const stopSector = sectorLandingFlag.apply(sectorApp);
+    } as unknown as App;
+    const stopSector = sectorLandingFlag.apply?.(sectorApp);
     expect(typeof stopSector).toBe('function');
     if (typeof stopSector === 'function') stopSector();
     await vi.dynamicImportSettled();
