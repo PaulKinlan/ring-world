@@ -571,6 +571,25 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
     plumbing.prepareFrame(device, enc, idleCtx, 640, 360, [motionPass]);
     plumbing.encodePostColorMotion(idleCtx, [motionPass]);
     expect(motionCalls).toBe(1);
+
+    // flushColor always flushes, but only writes deferred motion once the frame reaches resolve,
+    // and always after the flush so the shared colour pass is closed first.
+    const order: string[] = [];
+    const coalescer = { flush: () => order.push('flush') } as unknown as Parameters<
+      NextGenFramePlumbing['flushColor']
+    >[0];
+    const orderedPass = {
+      ...motionPass,
+      encodeMotionReactive() {
+        order.push('motion');
+      },
+    };
+    plumbing.prepareFrame(device, enc, ctx, 640, 360, [orderedPass]);
+    plumbing.flushColor(coalescer, ctx, [orderedPass], PASS_ORDER.sceneCopy);
+    expect(order).toEqual(['flush']);
+    plumbing.flushColor(coalescer, ctx, [orderedPass], PASS_ORDER.resolve);
+    plumbing.flushColor(coalescer, ctx, [orderedPass], PASS_ORDER.post);
+    expect(order).toEqual(['flush', 'flush', 'motion', 'flush']);
     plumbing.teardown();
   });
 });

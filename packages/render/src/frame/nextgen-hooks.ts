@@ -446,6 +446,20 @@ export class NextGenFramePlumbing {
     }
   }
 
+  /**
+   * Flushes the open shared colour pass, then (once the frame reaches `PASS_ORDER.resolve`, the
+   * only consumer of post-colour `motion` / `reactiveView`) runs deferred motion/reactive writes (#6280).
+   */
+  flushColor(
+    coalescer: ColorPassCoalescer,
+    ctx: NextGenFrameContext,
+    passes: readonly RenderPass[],
+    order: number,
+  ): void {
+    coalescer.flush();
+    if (order >= PASS_ORDER.resolve) this.encodePostColorMotion(ctx, passes);
+  }
+
   /** Encodes deferred post-color `motion` / `reactiveView` updates once `sharedColorPass` has flushed (#6280). */
   encodePostColorMotion(ctx: NextGenFrameContext, passes: readonly RenderPass[]): void {
     if (this.#postColorMotionRan) return;
