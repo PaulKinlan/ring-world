@@ -44,7 +44,7 @@ export function runUpcomingProviders(
   const query = { ctx, place, fromS, toS, maxPerKind, shared: new Map<string, unknown>() };
   const events: UpcomingEvent[] = [];
   const seen = new Set<UpcomingKind>();
-  for (const kind of kinds) {
+  for (const kind of kinds as readonly UpcomingKind[]) {
     if (seen.has(kind) || !Object.hasOwn(providers, kind)) continue;
     const provider = providers[kind];
     if (!provider) continue;
