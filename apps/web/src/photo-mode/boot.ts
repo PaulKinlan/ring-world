@@ -104,14 +104,14 @@ function readViewPose(
       return {
         pos: live.pos,
         look: live.look ?? [0, 0],
-        timeS: timeForT(spec, live.pos, app.address?.t ?? 0.38),
+        timeS: timeForT(spec, live.pos, app.address?.t ?? 0.38, app.flags),
       };
     }
   } catch {
     // Fall back to canonical initial pose if view helpers fail during teardown.
   }
   const pos = { ts0: 0, s: 0, u: 0, h: 2 };
-  return { pos, look: [0, 0], timeS: timeForT(spec, pos, app.address?.t ?? 0.38) };
+  return { pos, look: [0, 0], timeS: timeForT(spec, pos, app.address?.t ?? 0.38, app.flags) };
 }
 
 /** Attaches Photo Mode hotkey, solar scrubber, timelapse controls, and postcard exporter cleanly to `app`. */
@@ -125,7 +125,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   const initialPose = currentSpec ? readViewPose(app, currentSpec) : null;
   const initialT =
     currentSpec && initialPose
-      ? wrapDayFraction(tAt(currentSpec, initialPose.pos, initialPose.timeS))
+      ? wrapDayFraction(tAt(currentSpec, initialPose.pos, initialPose.timeS, app?.flags))
       : wrapDayFraction(app?.address?.t ?? 0.38);
   const initialGuide = resolvePhotoModeSceneGuide(currentSpec, initialPose?.pos);
 
@@ -234,7 +234,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     updateState({ dayFraction: wrapped });
     if (!currentSpec || !app?.sim || typeof app.sim.send !== 'function') return;
     const v = readViewPose(app, currentSpec);
-    const timeS = timeForT(currentSpec, v.pos, wrapped);
+    const timeS = timeForT(currentSpec, v.pos, wrapped, app?.flags);
     if (!Number.isFinite(timeS)) return;
     try {
       app.sim.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
@@ -286,7 +286,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     if (state.active === next) return;
     if (next && currentSpec) {
       const v = readViewPose(app, currentSpec);
-      const tNow = wrapDayFraction(tAt(currentSpec, v.pos, v.timeS));
+      const tNow = wrapDayFraction(tAt(currentSpec, v.pos, v.timeS, app?.flags));
       updateState({ active: true, dayFraction: tNow, ...scenePatchFor(currentSpec, v.pos) });
     } else {
       updateState({ active: next });
@@ -365,6 +365,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
         meta: {
           spec: currentSpec,
           baseAddress: app.address,
+          flags: app?.flags,
           pos: v.pos,
           look: v.look,
           timeS: v.timeS,
@@ -493,7 +494,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       if (stopped || !m || typeof m !== 'object' || !currentSpec || !Number.isFinite(m.timeS)) {
         return;
       }
-      const nextT = wrapDayFraction(tAt(currentSpec, m.pos, m.timeS));
+      const nextT = wrapDayFraction(tAt(currentSpec, m.pos, m.timeS, app?.flags));
       const scene = scenePatchFor(currentSpec, m.pos);
       const sceneChanged =
         scene.sceneLabel !== state.sceneLabel || scene.sceneTip !== state.sceneTip;
@@ -511,7 +512,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       if (stopped || !next || !next.spec) return;
       currentSpec = next.spec;
       workflow.syncForRing();
-      const tNow = wrapDayFraction(tAt(next.spec, next.spawn, next.timeS));
+      const tNow = wrapDayFraction(tAt(next.spec, next.spawn, next.timeS, app?.flags));
       updateState({ dayFraction: tNow, ...scenePatchFor(next.spec, next.spawn) });
     });
   } catch {
