@@ -81,6 +81,11 @@ struct PosedSuit {
   normal: vec3<f32>,
 };
 
+// Monotonic distal-joint blend factor (`low < high` required by WGSL smoothstep).
+fn distalJointWeight(y: f32, pivotY: f32, halfBand: f32) -> f32 {
+  return 1.0 - smoothstep(pivotY - halfBand, pivotY + halfBand, y);
+}
+
 fn poseExplorerVertex(
   inPos: vec3<f32>,
   inNorm: vec3<f32>,
@@ -117,24 +122,29 @@ fn poseExplorerVertex(
   let hipPivot = vec3<f32>(0.0, 0.92, 0.0);
   let waistPivot = vec3<f32>(0.0, 0.95, 0.0);
   let isUpper = boneId >= 1 && boneId <= 7;
+  // Continuous smoothstep joint-pivot blend weights avoid rigid seam creases
+  // across waist, elbows, and knees without extra vertex attributes.
+  let waistWeight = smoothstep(waistPivot.y - 0.055, waistPivot.y + 0.055, inPos.y);
+  let breatheWeight = select(0.0, waistWeight, boneId == 0 || isUpper);
 
-  if (isUpper) {
+  if (breatheWeight > 0.0) {
     // Subtle chest breathing rise + slight shoulder settle.
-    p.y = p.y + breathe * 0.008;
+    p.y = p.y + breathe * 0.008 * breatheWeight;
     if (boneId == 1 || boneId == 3) {
-      let puff = 1.0 + breathe * 0.012;
+      let puff = 1.0 + breathe * 0.012 * breatheWeight;
       p.z = p.z * puff;
-      p.x = p.x * (1.0 + breathe * 0.006);
+      p.x = p.x * (1.0 + breathe * 0.006 * breatheWeight);
     }
   }
 
-  // Limb articulations prior to upper-body twist/lean.
+  // Limb articulations with smooth distal-joint blending prior to upper-body twist/lean.
   if (boneId == 4 || boneId == 5) {
     let shL = vec3<f32>(0.22, 1.40, 0.0);
+    let elbL = vec3<f32>(0.272, 1.15, 0.014);
     let armAng = -sWalk * 0.36 * walkWeight - 0.12 * flyWeight;
-    if (boneId == 5) {
-      let elbL = vec3<f32>(0.272, 1.15, 0.014);
-      let bend = (0.18 + max(0.0, sWalk) * 0.32) * walkWeight + 0.24 * flyWeight;
+    let elbW = distalJointWeight(inPos.y, elbL.y, 0.05);
+    if (elbW > 0.0) {
+      let bend = ((0.18 + max(0.0, sWalk) * 0.32) * walkWeight + 0.24 * flyWeight) * elbW;
       p = rotAroundX(p, elbL, -bend);
       n = rotVecX(n, -bend);
     }
@@ -142,10 +152,11 @@ fn poseExplorerVertex(
     n = rotVecX(n, armAng);
   } else if (boneId == 6 || boneId == 7) {
     let shR = vec3<f32>(-0.22, 1.40, 0.0);
+    let elbR = vec3<f32>(-0.272, 1.15, 0.014);
     let armAng = sWalk * 0.36 * walkWeight - 0.12 * flyWeight;
-    if (boneId == 7) {
-      let elbR = vec3<f32>(-0.272, 1.15, 0.014);
-      let bend = (0.18 + max(0.0, -sWalk) * 0.32) * walkWeight + 0.24 * flyWeight;
+    let elbW = distalJointWeight(inPos.y, elbR.y, 0.05);
+    if (elbW > 0.0) {
+      let bend = ((0.18 + max(0.0, -sWalk) * 0.32) * walkWeight + 0.24 * flyWeight) * elbW;
       p = rotAroundX(p, elbR, -bend);
       n = rotVecX(n, -bend);
     }
@@ -153,10 +164,11 @@ fn poseExplorerVertex(
     n = rotVecX(n, armAng);
   } else if (boneId == 8 || boneId == 9) {
     let hipL = vec3<f32>(0.11, 0.92, 0.0);
+    let kneeL = vec3<f32>(0.115, 0.51, 0.014);
     let thighAng = sWalk * 0.44 * walkWeight - 0.24 * flyWeight;
-    if (boneId == 9) {
-      let kneeL = vec3<f32>(0.115, 0.51, 0.014);
-      let kneeBend = max(0.0, -cWalk) * 0.52 * walkWeight + 0.18 * flyWeight;
+    let kneeW = distalJointWeight(inPos.y, kneeL.y, 0.055);
+    if (kneeW > 0.0) {
+      let kneeBend = (max(0.0, -cWalk) * 0.52 * walkWeight + 0.18 * flyWeight) * kneeW;
       p = rotAroundX(p, kneeL, kneeBend);
       n = rotVecX(n, kneeBend);
     }
@@ -164,10 +176,11 @@ fn poseExplorerVertex(
     n = rotVecX(n, thighAng);
   } else if (boneId == 10 || boneId == 11) {
     let hipR = vec3<f32>(-0.11, 0.92, 0.0);
+    let kneeR = vec3<f32>(-0.115, 0.51, 0.014);
     let thighAng = -sWalk * 0.44 * walkWeight - 0.24 * flyWeight;
-    if (boneId == 11) {
-      let kneeR = vec3<f32>(-0.115, 0.51, 0.014);
-      let kneeBend = max(0.0, cWalk) * 0.52 * walkWeight + 0.18 * flyWeight;
+    let kneeW = distalJointWeight(inPos.y, kneeR.y, 0.055);
+    if (kneeW > 0.0) {
+      let kneeBend = (max(0.0, cWalk) * 0.52 * walkWeight + 0.18 * flyWeight) * kneeW;
       p = rotAroundX(p, kneeR, kneeBend);
       n = rotVecX(n, kneeBend);
     }
@@ -175,11 +188,11 @@ fn poseExplorerVertex(
     n = rotVecX(n, thighAng);
   }
 
-  if (isUpper) {
-    let yawTwist = cWalk * 0.055 * walkWeight;
+  if (breatheWeight > 0.0) {
+    let yawTwist = cWalk * 0.055 * walkWeight * breatheWeight;
     p = rotAroundY(p, waistPivot, yawTwist);
     n = rotVecY(n, yawTwist);
-    let flyLean = clamp(0.32 * flyWeight - pitch * 0.35 + walkWeight * 0.06, -0.25, 0.52);
+    let flyLean = clamp(0.32 * flyWeight - pitch * 0.35 + walkWeight * 0.06, -0.25, 0.52) * breatheWeight;
     p = rotAroundX(p, waistPivot, flyLean);
     n = rotVecX(n, flyLean);
   }
@@ -394,22 +407,49 @@ fn fsSuit(in: SuitVOut, @builtin(front_facing) frontFacing: bool) -> @location(0
   let L = select(vec3<f32>(0.4, 0.3, 0.85), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
   let sunVis = select(1.0, clamp(frame.sunDir.w, 0.0, 1.0), sunLen2 > 1e-8);
   let rawSun = select(vec3<f32>(0.0), min(frame.sunColor.rgb, vec3<f32>(24.0)), (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)));
-  let sunCol = max(rawSun * sunVis, vec3<f32>(0.55, 0.52, 0.48));
+  // Couple direct sunlight cleanly to sunVis without an artificial night floor so suits
+  // darken naturally at night / under ring plate shadows while retaining starlight fill.
+  let directSun = select(rawSun, vec3<f32>(1.15, 1.08, 0.98), sunLen2 <= 1e-8) * sunVis;
+  let dayFactor = 0.06 + 0.94 * sunVis;
 
   let H = normalize(L + V);
   let ndotl = max(dot(N, L), 0.0);
   let ndoth = max(dot(N, H), 0.0);
+  let vdoth = clamp(dot(V, H), 0.0, 1.0);
   let alphaR = max(rough * rough, 0.02);
-  let dDen = (ndoth * ndoth) * (alphaR * alphaR - 1.0) + 1.0;
-  let ggx = (alphaR * alphaR) / max(3.14159265 * dDen * dDen, 1e-4);
+  let a2 = alphaR * alphaR;
+  let dDen = (ndoth * ndoth) * (a2 - 1.0) + 1.0;
+  let ggx = a2 / max(3.14159265 * dDen * dDen, 1e-4);
+
+  // Height-correlated Smith-GGX visibility + Schlick V*H Fresnel (no pow()).
+  let ggxV = ndotl * sqrt(ndotv * ndotv * (1.0 - a2) + a2);
+  let ggxL = ndotv * sqrt(ndotl * ndotl * (1.0 - a2) + a2);
+  let smithVis = 0.5 / max(ggxV + ggxL, 1e-4);
   let f0 = mix(vec3<f32>(0.04), baseCol, metallic);
-  let spec = f0 * min(ggx * 0.28, 6.0);
-  let diff = baseCol * (1.0 - metallic * 0.75);
+  let omvh = 1.0 - vdoth;
+  let omvh2 = omvh * omvh;
+  let fSchlick = f0 + (vec3<f32>(1.0) - f0) * (omvh2 * omvh2 * omvh);
 
-  let hemi = mix(vec3<f32>(0.18, 0.19, 0.22), vec3<f32>(0.46, 0.54, 0.66), clamp(N.z * 0.5 + 0.5, 0.0, 1.0));
-  let rimTint = select(vec3<f32>(0.98, 0.78, 0.42), agentGlow, isAgent);
-  let rim = rimTint * fresnel * (0.28 + 0.32 * smoothstep(75.0, 120.0, distCam));
+  let directSpec = min(fSchlick * (ggx * smithVis), vec3<f32>(8.0)) * ndotl * directSun;
+  let kd = (vec3<f32>(1.0) - fSchlick) * (1.0 - metallic);
+  let directDiff = baseCol * kd * (ndotl * 0.76) * directSun;
 
-  let lit = (diff * ndotl + spec * ndotl) * sunCol + diff * hemi * ao + emissive + rim;
+  // Sun-coupled analytical sky-horizon reflection IBL + ground-bounce hemisphere.
+  let R = reflect(-V, N);
+  let skyUp = clamp(R.z, -1.0, 1.0);
+  let skyTint = mix(vec3<f32>(0.42, 0.48, 0.56), clamp(rawSun, vec3<f32>(0.18), vec3<f32>(1.4)), 0.35);
+  let skyZenith = vec3<f32>(0.18, 0.32, 0.58) * skyTint;
+  let skyHorizon = vec3<f32>(0.54, 0.58, 0.64) * skyTint;
+  let envGround = vec3<f32>(0.09, 0.085, 0.08);
+  let envUp = mix(skyHorizon, skyZenith, smoothstep(0.0, 0.85, max(skyUp, 0.0)));
+  let envCol = mix(envGround, envUp, smoothstep(-0.22, 0.25, skyUp)) * dayFactor * (1.0 - rough * 0.52);
+  let envF = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * fresnel;
+  let envIbl = envCol * envF * (0.28 + 0.72 * ao);
+
+  let hemi = mix(vec3<f32>(0.09, 0.085, 0.08), skyTint * 0.72, clamp(N.z * 0.5 + 0.5, 0.0, 1.0)) * dayFactor;
+  let rimTint = select(vec3<f32>(0.98, 0.78, 0.42) * dayFactor, agentGlow * (0.35 + 0.65 * dayFactor), isAgent);
+  let rim = rimTint * fresnel * (0.22 + 0.26 * smoothstep(75.0, 120.0, distCam));
+
+  let lit = directDiff + directSpec + baseCol * (1.0 - metallic * 0.75) * hemi * ao + envIbl + emissive + rim;
   return vec4<f32>(clampSuitHdr(lit * alpha), alpha);
 }
