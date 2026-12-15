@@ -15,13 +15,13 @@ import {
   isTraversalFeelReducedMotion,
   stepDynamicFov,
 } from '../player/traversal-feel.ts';
-import { getGliderState } from '../thermals/state.ts';
-import { RING_THERMALS_FLAG } from '../thermals/types.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
 import {
   clearSuitGlideHandoff,
   isGliderControllingView,
+  peekGliderControllingTelemetry,
+  RING_THERMALS_HANDOFF_FLAG,
   setCraftControllingView,
   setSuitGlideHandoff,
 } from './control.ts';
@@ -330,7 +330,7 @@ export const system: System = {
         // Space once capacitor is below chain-dash threshold (preserving full horizontal speed).
         const wantsGlideHandoff =
           feelEnabled &&
-          world.flags.has(RING_THERMALS_FLAG) &&
+          world.flags.has(RING_THERMALS_HANDOFF_FLAG) &&
           state.airDensity > 0 &&
           state.altAglM >= SUIT_GLIDE_HANDOFF_MIN_AGL_M &&
           ((scratchControls.ascend && state.velH <= SUIT_GLIDE_APEX_VEL_H_MPS) ||
@@ -354,7 +354,7 @@ export const system: System = {
       const waterState = waterEnabled(world) ? getWaterState(world) : null;
       const inSwimWater = waterState?.mode === 'swim';
       const gliderActive = isGliderControllingView(world);
-      const gliderState = gliderActive ? getGliderState(world) : null;
+      const gliderState = gliderActive ? peekGliderControllingTelemetry(world) : null;
       const grounded = gliderActive ? false : playerState ? playerState.grounded : true;
       const validDt = Number.isFinite(dtS) && dtS > 0;
       // Recharge capacitor during ordinary walking, falling, or passive MV2 gliding. A non-finite

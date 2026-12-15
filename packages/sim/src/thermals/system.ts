@@ -444,13 +444,15 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
+      const gliderSpeedMps = rt.glider.active
+        ? Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH)
+        : 0;
       if (feelEnabled && rt.glider.active) {
-        const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
-        stepDynamicFov(view, speedMps, dtS, feelReducedMotion, getBaseFovRad(world));
+        stepDynamicFov(view, gliderSpeedMps, dtS, feelReducedMotion, getBaseFovRad(world));
       }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
-      setGliderControllingView(world, rt.glider.active);
+      setGliderControllingView(world, rt.glider.active, rt.glider);
       rt.lastRing = ring;
       return;
     }
@@ -526,13 +528,15 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
+      const gliderSpeedMps = rt.glider.active
+        ? Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH)
+        : 0;
       if (feelEnabled && rt.glider.active) {
-        const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
-        stepDynamicFov(view, speedMps, dtS, feelReducedMotion, getBaseFovRad(world));
+        stepDynamicFov(view, gliderSpeedMps, dtS, feelReducedMotion, getBaseFovRad(world));
       }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
-      setGliderControllingView(world, rt.glider.active);
+      setGliderControllingView(world, rt.glider.active, rt.glider);
       rt.lastRing = ring;
 
       safeObsEvent('thermals.glide.start', {
