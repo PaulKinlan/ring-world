@@ -83,7 +83,7 @@ function resolveBaseOrigin(explicitOrigin?: string | null): { origin: string; sy
 
 /**
  * Validates that `input` is a same-origin Arcward script URL under `/assets/` or `/sw.js`
- * (plus `/src/` in Vite dev/Vitest mode when `isDev` is true). Rejects external origins,
+ * (plus `/src/` and `/@fs/` in Vite dev/Vitest mode when `isDev` is true). Rejects external origins,
  * protocol-relative URLs, `javascript:`, `data:`, `blob:`, `file:`, credentials, and traversal.
  */
 function validateArcwardScriptUrl(
@@ -128,7 +128,10 @@ function validateArcwardScriptUrl(
   const isProdAllowed =
     (p === '/sw.js' && parsed.search === '') ||
     (p.startsWith('/assets/') && p.length > '/assets/'.length && (isDev || parsed.search === ''));
-  const isDevAllowed = isDev && p.startsWith('/src/') && p.length > '/src/'.length;
+  const isDevAllowed =
+    isDev &&
+    ((p.startsWith('/src/') && p.length > '/src/'.length) ||
+      (p.startsWith('/@fs/') && p.length > '/@fs/'.length));
 
   if (!isProdAllowed && !isDevAllowed) {
     throw new TypeError(`Trusted Types: script URL "${p}" is outside /assets/ and /sw.js`);

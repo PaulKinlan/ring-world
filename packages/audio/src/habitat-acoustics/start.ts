@@ -1,5 +1,7 @@
 // Host controller for the Habitat & Biome Micro-Soundscape AudioWorklet (`AudioDirector`-compatible).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   emptyHabitatAcousticsParams,
   HABITAT_ACOUSTICS_PROCESSOR_NAME,
@@ -79,7 +81,7 @@ export function startHabitatAcoustics(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;

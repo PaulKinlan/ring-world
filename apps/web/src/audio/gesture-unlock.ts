@@ -380,17 +380,31 @@ function maybeRetireSharedHub(hub: SharedAudioGestureHub): void {
   if (closing) closeContextSafely(closing);
 }
 
-function notifyHubListeners(hub: SharedAudioGestureHub, unlocked: UnlockedAudioGesture): void {
+/**
+ * Fans out unlock callbacks asynchronously across budgeted yields when triggered from a DOM user
+ * gesture (`asyncFanout = true`) so multiple audio subsystems never pile synchronous setup onto
+ * `pointerdown`/`keydown`, while programmatic adoption can still notify synchronously.
+ */
+function notifyHubListeners(
+  hub: SharedAudioGestureHub,
+  unlocked: UnlockedAudioGesture,
+  asyncFanout = true,
+): void {
   for (const h of [...hub.handles]) {
-    if (h.disposed) continue;
-    const cb = h.listener;
-    if (!cb) continue;
-    h.listener = null;
-    try {
-      cb(unlocked);
-    } catch {
-      // Isolate subscriber callback errors from the browser gesture handler.
-    }
+    if (h.disposed || !h.listener) continue;
+    const invoke = () => {
+      if (h.disposed) return;
+      const cb = h.listener;
+      if (!cb) return;
+      h.listener = null;
+      try {
+        cb(unlocked);
+      } catch {
+        // Isolate subscriber callback errors from the gesture handler / yielded unlock task.
+      }
+    };
+    if (asyncFanout) enqueueAudioPostUnlock(invoke, { isDisposed: () => h.disposed });
+    else invoke();
   }
 }
 
@@ -474,6 +488,8 @@ function getOrCreateSharedAudioHub(
   return hub;
 }
 
+const SHARED_AUDIO_PEEK_SYMBOL = Symbol.for('arcward.audio.peekSharedAudioGestureContext');
+
 /** Returns the shared gesture/adopted `AudioContext` if currently open (`#6334`). */
 export function peekSharedAudioGestureContext(): AudioContext | null {
   const hub = activeSharedAudioHub;
@@ -481,6 +497,9 @@ export function peekSharedAudioGestureContext(): AudioContext | null {
   const ctx = hub.unlocked?.ctx ?? hub.adoptedCtx;
   return isContextOpen(ctx) ? ctx : null;
 }
+
+(globalThis as unknown as Record<symbol, unknown>)[SHARED_AUDIO_PEEK_SYMBOL] =
+  peekSharedAudioGestureContext;
 
 /** Acquires an idempotent ref-counted borrow on the active shared gesture `AudioContext` (`#6334`). */
 export function borrowSharedAudioGestureContext(): (() => void) | null {
@@ -506,7 +525,7 @@ export function adoptSharedAudioGestureContext(
     };
     hub.unlocked = unlocked;
     hub.adoptedCtx = null;
-    notifyHubListeners(hub, unlocked);
+    notifyHubListeners(hub, unlocked, false);
   }
   return makeBorrowReleaser(hub);
 }
