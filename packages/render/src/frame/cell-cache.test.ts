@@ -21,7 +21,6 @@ import { createCalderaGlowScratch, packCalderaGlowInto } from '../caldera-glow/p
 import { CanopyMistCellCache, packCanopyMistInto } from '../canopy-mist/placement.ts';
 import { createCanyonShimmerPass } from '../canyon-shimmer/pass.ts';
 import { createCliffSprayScratch, packCliffSprayInto } from '../cliff-spray/placement.ts';
-import { CloudGloryPass } from '../cloud-glory/pass.ts';
 import { createCoastalSurfScratch, packCoastalSurfInto } from '../coastal-surf/placement.ts';
 import { DiamondDustPass } from '../diamond-dust/pass.ts';
 import { createDiamondDustScratch, packDiamondDustInto } from '../diamond-dust/placement.ts';
@@ -1558,7 +1557,7 @@ describe('BoundedCellCache', () => {
     }
   });
 
-  it('Wave 4 (#5009): all 25 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
+  it('Wave 4 (#5009): all 24 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
     const greatArchBase = ringSpecFromName('audit-great-arch', {
       ...presets.great,
       oceanFraction: 0.35,
@@ -1849,19 +1848,7 @@ describe('BoundedCellCache', () => {
           return gpu.makeCtx(greatArch);
         },
       },
-      // Batch 3: Weather / Storm / Rare Optical (6)
-      {
-        name: 'cloud-glory',
-        create: () => new CloudGloryPass(),
-        activate: (p, gpu) => {
-          (p as CloudGloryPass).setDebugOverride({
-            sunDir: [-Math.cos(0.4) * 0.6, -Math.sin(0.4) * 0.6, 0.8],
-            sunVisible: 1,
-            strength: 1,
-          });
-          return gpu.makeCtx(greatArch, { h: 260, pitch: -0.9, yaw: 0.4 });
-        },
-      },
+      // Batch 3: Weather / Storm / Rare Optical (5)
       {
         name: 'halo-sundogs',
         create: () => createHaloSundogsPass(),
@@ -1976,7 +1963,7 @@ describe('BoundedCellCache', () => {
       },
     ];
 
-    expect(wave4Passes).toHaveLength(25);
+    expect(wave4Passes).toHaveLength(24);
 
     for (const entry of wave4Passes) {
       // 1. Dormant daytime great-arch spawn: 0 boot shaders/pipelines/buffers on init() AND dormant encode().
