@@ -26,7 +26,7 @@ describe('world-markings WASM stamp atlas kernel', () => {
   });
 
   it('matches pure TypeScript atlas output across all 16 motifs within <= 1 LSB', () => {
-    for (const size of [MARKING_ATLAS_SIZE, 256, 128]) {
+    for (const size of [MARKING_ATLAS_SIZE, 1024, 256, 128, 100, 64]) {
       const wasmData = tryBakeStampAtlasWasm(size);
       expect(wasmData).not.toBeNull();
       if (!wasmData) continue;
@@ -113,13 +113,13 @@ describe('world-markings WASM stamp atlas kernel', () => {
     expect(m.normalisedMs).toBeLessThan(40);
   });
 
-  it('bounds WASM memory to 22 pages and matches bit-for-bit after dispose/re-instantiation', () => {
+  it('bounds WASM memory to 6 pages and matches bit-for-bit after dispose/re-instantiation', () => {
     const bytes = getWorldMarkingsWasmBytes();
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
     const inst = new WebAssembly.Instance(new WebAssembly.Module(copy));
     const mem = inst.exports.mem as WebAssembly.Memory;
-    expect(mem.buffer.byteLength).toBe(22 * 65536);
+    expect(mem.buffer.byteLength).toBe(6 * 65536);
     expect(() => mem.grow(1)).toThrow(RangeError);
 
     const a = tryBakeStampAtlasWasm(256);
