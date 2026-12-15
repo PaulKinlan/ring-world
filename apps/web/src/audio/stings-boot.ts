@@ -11,7 +11,11 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from './a11y-bridge.ts';
-import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
+import {
+  type AudioGestureUnlock,
+  enqueueAudioPostUnlock,
+  releaseUnlockedAudioContext,
+} from './gesture-unlock.ts';
 import {
   claimBeaconDeployMoment,
   claimBuilderAlloyDiscoveryMoment,
@@ -193,15 +197,7 @@ export function attachAudioStings(
     }
     const closing = ctx;
     ctx = null;
-    if (closing) {
-      // Close in the same tick as dispose so the device is released at once;
-      // a throwing or non-promise close() must not break teardown.
-      try {
-        void Promise.resolve(closing.close()).catch(() => {});
-      } catch {
-        // Ignore synchronous close() errors on teardown.
-      }
-    }
+    releaseUnlockedAudioContext(closing, gesture);
   };
 
   const onViewTime = (timeS: number) => {
