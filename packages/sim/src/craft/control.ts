@@ -5,6 +5,7 @@ import { CRAFT_FLAG } from './types.ts';
 
 const craftControllingWorlds = new WeakSet<World>();
 const gliderControllingWorlds = new WeakSet<World>();
+const gliderControllingSpeeds = new WeakMap<World, number>();
 
 /** Live velocity snapshot passed from a Suit boost-hop (`order: 120`) to MV2 Glider (`order: 125`). */
 export interface SuitGlideHandoff {
@@ -30,16 +31,27 @@ export function isCraftControllingView(world: World): boolean {
 }
 
 /** Records whether active MV2 gliding (`thermals`, order 125) owns `world.view.pos`. */
-export function setGliderControllingView(world: World, active: boolean): void {
+export function setGliderControllingView(world: World, active: boolean, speedMps = 0): void {
   if (!world || typeof world !== 'object') return;
-  if (active) gliderControllingWorlds.add(world);
-  else gliderControllingWorlds.delete(world);
+  if (active) {
+    gliderControllingWorlds.add(world);
+    gliderControllingSpeeds.set(world, Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0);
+  } else {
+    gliderControllingWorlds.delete(world);
+    gliderControllingSpeeds.delete(world);
+  }
 }
 
 /** True when active MV2 gliding owns `world.view.pos` (so `player` does not clobber capsule/FOV). */
 export function isGliderControllingView(world: World): boolean {
   if (!world || typeof world !== 'object') return false;
   return gliderControllingWorlds.has(world);
+}
+
+/** Latest MV2 glider speed (m/s) recorded by `thermals`, avoiding static coupling into `craft`. */
+export function getGliderControllingSpeedMps(world: World): number {
+  if (!world || typeof world !== 'object') return 0;
+  return gliderControllingSpeeds.get(world) ?? 0;
 }
 
 /** Queues a same-tick Suit boost-hop -> Glider handoff under `?flags=traversal-feel`. */

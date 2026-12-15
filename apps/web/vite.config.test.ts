@@ -330,4 +330,102 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       expect(buildNames, `${devPlugin} must stay out of prod build`).not.toContain(devPlugin);
     }
   });
+
+  it('isolates dormant opt-in sim modules from sim-shared and sim-boot cold closure (#6309)', () => {
+    const workerOnly = collectGroupTests('worker');
+    const mainOnly = collectGroupTests('main');
+
+    const dormantOptInModules = [
+      '/repo/packages/sim/src/transit/kinematics.ts',
+      '/repo/packages/sim/src/survival/model.ts',
+      '/repo/packages/sim/src/inventory/pack.ts',
+      '/repo/packages/sim/src/pump-basin/basin.ts',
+      '/repo/packages/sim/src/thermals/field.ts',
+      '/repo/packages/sim/src/weather-terminator/field.ts',
+      '/repo/packages/sim/src/sidekick-terraform/session.ts',
+      '/repo/packages/sim/src/agent-api/autopilot.ts',
+      '/repo/packages/sim/src/craft/chord/control.ts',
+    ];
+    for (const mod of dormantOptInModules) {
+      expect(
+        workerOnly.matchesGroup('sim-optin-shared', mod),
+        `worker sim-optin-shared -> ${mod}`,
+      ).toBe(true);
+    }
+
+    const coreWorkerModules = [
+      '/repo/packages/sim/src/core/world.ts',
+      '/repo/packages/sim/src/player/capsule.ts',
+      '/repo/packages/sim/src/craft/step.ts',
+      '/repo/packages/sim/src/digging/excavation.ts',
+      '/repo/packages/sim/src/water/controller.ts',
+      '/repo/packages/sim/src/atlas/atlas.ts',
+      '/repo/packages/sim/src/clock/clock.ts',
+      '/repo/packages/sim/src/fly/fly.ts',
+      '/repo/packages/sim/src/survey/survey.ts',
+    ];
+    for (const mod of coreWorkerModules) {
+      expect(
+        workerOnly.matchesGroup('sim-optin-shared', mod),
+        `worker sim-optin-shared excludes core ${mod}`,
+      ).toBe(false);
+      expect(workerOnly.matchesGroup('sim-shared', mod), `worker sim-shared -> ${mod}`).toBe(true);
+    }
+
+    // Active bare `/` helpers keep higher-priority `boot-sim` (18) over `sim-optin-shared` (17).
+    expect(mainOnly.matchesGroup('boot-sim', '/repo/packages/sim/src/transit/physics.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('boot-sim', '/repo/packages/sim/src/weather-terminator/store.ts'),
+    ).toBe(true);
+
+    // When `apps/web/dist` exists, assert `sim-boot` never pulls `sim-optin-shared` or dormant sources.
+    const assetsDir = join(import.meta.dirname, 'dist', 'assets');
+    if (!existsSync(assetsDir)) return;
+    const simBoot = readdirSync(assetsDir).find(
+      (f) => f.startsWith('sim-boot-') && f.endsWith('.js'),
+    );
+    if (!simBoot) return;
+
+    const seen = new Set<string>();
+    const queue = [simBoot];
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      const full = join(assetsDir, file);
+      if (!existsSync(full)) continue;
+      const code = readFileSync(full, 'utf8');
+      for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+        const dep = match[1];
+        if (dep && !seen.has(dep)) queue.push(dep);
+      }
+    }
+
+    const forbiddenSimBootSources = [
+      'thermals/wasm',
+      'transit/wasm',
+      'weather-terminator/wasm',
+      'survival/system.ts',
+      'inventory/system.ts',
+      'pump-basin/system.ts',
+      'sidekick-terraform/',
+    ];
+    for (const chunk of seen) {
+      expect(
+        chunk.startsWith('sim-optin-shared-'),
+        `sim-boot closure must not statically import ${chunk}`,
+      ).toBe(false);
+      const mapPath = join(assetsDir, `${chunk}.map`);
+      if (!existsSync(mapPath)) continue;
+      const map = JSON.parse(readFileSync(mapPath, 'utf8')) as { readonly sources?: string[] };
+      for (const needle of forbiddenSimBootSources) {
+        const hits = (map.sources ?? []).filter((s) => s.includes(needle));
+        expect(hits, `sim-boot chunk ${chunk} must not contain dormant source ${needle}`).toEqual(
+          [],
+        );
+      }
+    }
+  });
 });

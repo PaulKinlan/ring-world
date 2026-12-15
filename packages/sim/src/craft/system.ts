@@ -15,16 +15,18 @@ import {
   isTraversalFeelReducedMotion,
   stepDynamicFov,
 } from '../player/traversal-feel.ts';
-import { getGliderState } from '../thermals/state.ts';
-import { RING_THERMALS_FLAG } from '../thermals/types.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
 import {
   clearSuitGlideHandoff,
+  getGliderControllingSpeedMps,
   isGliderControllingView,
   setCraftControllingView,
   setSuitGlideHandoff,
 } from './control.ts';
+
+const RING_THERMALS_FLAG = 'ring-thermals';
+
 import {
   createCraftCruiseSafetySample,
   evaluateCraftCruiseSafetyInto,
@@ -354,7 +356,7 @@ export const system: System = {
       const waterState = waterEnabled(world) ? getWaterState(world) : null;
       const inSwimWater = waterState?.mode === 'swim';
       const gliderActive = isGliderControllingView(world);
-      const gliderState = gliderActive ? getGliderState(world) : null;
+      const gliderSpeedMps = gliderActive ? getGliderControllingSpeedMps(world) : 0;
       const grounded = gliderActive ? false : playerState ? playerState.grounded : true;
       const validDt = Number.isFinite(dtS) && dtS > 0;
       // Recharge capacitor during ordinary walking, falling, or passive MV2 gliding. A non-finite
@@ -371,8 +373,8 @@ export const system: System = {
           const rate = grounded
             ? suitParams.rechargeRateGroundedPerS
             : suitParams.rechargeRateAirbornePerS;
-          const curSpd = gliderState
-            ? Math.hypot(gliderState.velS, gliderState.velU, gliderState.velH)
+          const curSpd = gliderActive
+            ? gliderSpeedMps
             : Math.hypot(state.velS, state.velU, state.velH);
           const mult = evaluateCraftBoostRegenMultiplier(
             state.energy,
