@@ -23,11 +23,11 @@
 
 | | `20b60d74a` (before) | this branch |
 | --- | --- | --- |
-| `render-boot` closure | 8 chunks, 438,031 B (427.8 KiB) gz | 5 chunks, 282,509 B (275.9 KiB) gz |
-| `render-boot` chunk itself | 89.2 KiB gz | 46.4 KiB gz |
+| `render-boot` closure | 8 chunks, 438,031 B (427.8 KiB) gz | 5 chunks, 282,896 B (276.3 KiB) gz |
+| `render-boot` chunk itself | 89.2 KiB gz | 46.8 KiB gz |
 | `layers` / `worldgen-shared` / `worldgen-optin-shared` in closure | 68.6 / 25.2 / 15.3 KiB gz | none |
 
-- Saving: **-155,522 B gz (-151.9 KiB, -35.5%)** off the render worker's Frame-1 static closure.
+- Saving: **-155,135 B gz (-151.5 KiB, -35.4%)** off the render worker's Frame-1 static closure ("this branch" measured on the PR head with the latest `main` merged).
 - The deferred lazy chunk closure (`worldgen-render-lazy` 44.1 + `layers` 68.6 + `worldgen-shared` 24.9 + `worldgen-optin-shared` 15.3 KiB gz; `core-shared` is already loaded) is fetched after the first pass list or on first need.
 - `render-boot` sourcemap sources: `0` files under `packages/worldgen`.
 - `dev/worklet-dist.test.ts`: `jsAssets=825` (`<= 830`), `bootClosure=68` (`<= 80`).
