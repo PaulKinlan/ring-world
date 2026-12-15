@@ -545,7 +545,8 @@ describe('gen0 start-view sideband pre-warm (#6618)', () => {
 describe('non-blocking boot.started & app.ringReady synchronization (#6618)', () => {
   let cleanupDom: (() => void) | undefined;
 
-  afterEach(() => {
+  afterEach(async () => {
+    await vi.dynamicImportSettled();
     cleanupDom?.();
     cleanupDom = undefined;
     vi.restoreAllMocks();
