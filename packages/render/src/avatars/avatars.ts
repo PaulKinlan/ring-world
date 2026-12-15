@@ -77,6 +77,7 @@ export type AvatarActorKind = 'human' | 'agent';
 export type AvatarForm = 'explorer' | 'flycycle' | 'ship';
 
 export interface AvatarRenderInput {
+  readonly ownedByLocal?: boolean;
   readonly id: string;
   readonly actorKind: AvatarActorKind;
   readonly form: AvatarForm;

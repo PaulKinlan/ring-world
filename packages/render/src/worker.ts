@@ -440,10 +440,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
             lastResizeW = m.width;
             lastResizeH = m.height;
             lastResizeDpr = m.dpr;
-            if (hadResize) {
-              pacing.resetRefresh();
-              syncPacingBudget();
-            }
+            if (hadResize) pacing.onResize();
           }
           break;
         }

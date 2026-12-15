@@ -5,5 +5,5 @@
 - Source: tools/models/generate/basalt-archipelago-wave-organ.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: basalt-archipelago-wave-organ.4c6cef24.glb
+- File: basalt-archipelago-wave-organ.9d7f7faf.glb
 - Command: pnpm models import tools/models/generate/basalt-archipelago-wave-organ.ts --id station/basalt-archipelago-wave-organ --kind station --licence Arcward procedural --export buildBasaltArchipelagoWaveOrganModel

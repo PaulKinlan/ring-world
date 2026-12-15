@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Rgb } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { luminanceRec709 } from './exposure.ts';
@@ -800,9 +802,10 @@ describe('star-class white balance and art dials', () => {
     }
   });
 
-  it('uses half-SFU sqrt minimax linearToSrgb, f32-radial vignette & vec4<tf16> output with <= 1 LSB parity across all 15,361 f16 values (#5297)', () => {
+  it('uses half-SFU sqrt minimax linearToSrgb, f32-radial vignette & vec4<f32> output with <= 1 LSB parity across all 15,361 f16 values (#5297, #6523)', () => {
     for (const wgsl of [POST_TONEMAP_WGSL, buildTonemapWgsl(true)]) {
-      expect(wgsl).toContain('fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {');
+      expect(wgsl).toContain('fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {');
+      expect(wgsl).not.toContain('-> @location(0) vec4<tf16>');
       expect(wgsl).toContain('let q = in.uv - vec2<f32>(0.5);');
       expect(wgsl).toContain('co *= tf16(clamp(1.0 - dot(q, q) * vigRaw, 0.0, 1.0));');
       const srgbBody = wgsl.slice(wgsl.indexOf('fn linearToSrgb('), wgsl.indexOf('fn fsTonemap('));
@@ -894,6 +897,136 @@ describe('star-class white balance and art dials', () => {
           Math.max(0, roundF16(1 - roundF16(roundF16(qx16 * qx16 + qy16 * qy16) * vig))),
         );
         expect(collapsed).toBe(0);
+      }
+    }
+  });
+
+  it('falls back cleanly from POST_TONEMAP_F16_WGSL to f32 POST_TONEMAP_WGSL on shader/pipeline failure (#6523)', async () => {
+    const hadBuf = 'GPUBufferUsage' in globalThis;
+    const hadStage = 'GPUShaderStage' in globalThis;
+    if (!hadBuf) vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    if (!hadStage) vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    try {
+      const f32Base = { id: 'f32-base' } as unknown as GPURenderPipeline;
+      const f16Base = { id: 'f16-base' } as unknown as GPURenderPipeline;
+      const f32Spec = { id: 'f32-spec' } as unknown as GPURenderPipeline;
+      const params = new Float32Array(TONEMAP_PARAMS_FLOATS);
+      packTonemapParams(params, {
+        dials: DEFAULT_POST_DIALS,
+        whiteBalance: [1, 1, 1],
+        grainSeed: 1,
+      });
+      const mkEncoder = (used: GPURenderPipeline[]) =>
+        ({
+          beginRenderPass: () => ({
+            setPipeline: (p: GPURenderPipeline) => used.push(p),
+            setBindGroup() {},
+            draw() {},
+            end() {},
+          }),
+        }) as unknown as GPUCommandEncoder;
+      const baseOpts = {
+        frameUniforms: {} as GPUBuffer,
+        sceneView: {} as GPUTextureView,
+        bloomView: {} as GPUTextureView,
+        exposureStateBuffer: {} as GPUBuffer,
+        outputView: {} as GPUTextureView,
+        outputFormat: 'bgra8unorm' as GPUTextureFormat,
+        params,
+      };
+      const mkBaseDevice = (overrides: Record<string, unknown>) =>
+        ({
+          features: new Set(['shader-f16']),
+          createSampler: () => ({}),
+          createBuffer: () => ({ destroy() {} }),
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createBindGroup: () => ({}),
+          queue: { writeBuffer() {} },
+          ...overrides,
+        }) as unknown as GPUDevice;
+
+      // 1. Constructor shader module throw falls back to f32.
+      const modCodes1: string[] = [];
+      const stageModFallback = new PostToneMapStage(
+        mkBaseDevice({
+          createShaderModule: (d: { code: string }) => {
+            modCodes1.push(d.code);
+            if (d.code.startsWith('enable f16;\n')) throw new Error('f16 module fail');
+            return { isF16: false };
+          },
+          createRenderPipeline: () => f32Base,
+        }),
+      );
+      expect(stageModFallback.usingF16).toBe(false);
+      expect(modCodes1).toHaveLength(2);
+      stageModFallback.destroy();
+
+      // 2. Sync createRenderPipeline throw on f16 falls back and retries with f32.
+      const usedSync: GPURenderPipeline[] = [];
+      const stageSyncFallback = new PostToneMapStage(
+        mkBaseDevice({
+          createShaderModule: (d: { code: string }) => ({
+            isF16: d.code.startsWith('enable f16;\n'),
+          }),
+          createRenderPipeline: (d: GPURenderPipelineDescriptor) => {
+            const mod = d.vertex.module as unknown as { isF16: boolean };
+            if (mod.isF16) throw new Error('f16 pipeline rejected');
+            return f32Base;
+          },
+        }),
+      );
+      stageSyncFallback.encode(mkEncoder(usedSync), baseOpts);
+      expect(stageSyncFallback.usingF16).toBe(false);
+      expect(usedSync).toEqual([f32Base]);
+      stageSyncFallback.destroy();
+
+      // 3. Async createRenderPipelineAsync rejection on f16 clears f16 cache and rebuilds in f32.
+      const usedAsync: GPURenderPipeline[] = [];
+      const stageAsyncFallback = new PostToneMapStage(
+        mkBaseDevice({
+          createShaderModule: (d: { code: string }) => ({
+            isF16: d.code.startsWith('enable f16;\n'),
+          }),
+          createRenderPipeline: (d: GPURenderPipelineDescriptor) =>
+            (d.vertex.module as unknown as { isF16: boolean }).isF16 ? f16Base : f32Base,
+          createRenderPipelineAsync: (d: GPURenderPipelineDescriptor) =>
+            (d.vertex.module as unknown as { isF16: boolean }).isF16
+              ? Promise.reject(new Error('f16 spec incompatible'))
+              : Promise.resolve(f32Spec),
+        }),
+      );
+      stageAsyncFallback.encode(mkEncoder(usedAsync), baseOpts);
+      expect(usedAsync[0]).toBe(f16Base);
+      await stageAsyncFallback.waitForPendingPipelines();
+      expect(stageAsyncFallback.usingF16).toBe(false);
+      stageAsyncFallback.encode(mkEncoder(usedAsync), baseOpts);
+      await stageAsyncFallback.waitForPendingPipelines();
+      stageAsyncFallback.encode(mkEncoder(usedAsync), baseOpts);
+      expect(usedAsync).toEqual([f16Base, f32Base, f32Spec]);
+      stageAsyncFallback.destroy();
+    } finally {
+      if (!hadBuf || !hadStage) vi.unstubAllGlobals();
+    }
+  });
+
+  it('guards all packages/render/src/**/*.wgsl @fragment shaders against f16 @location outputs (#6523)', () => {
+    const renderSrc = join(import.meta.dirname, '..');
+    const wgslFiles: string[] = [];
+    const walk = (dir: string): void => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, ent.name);
+        if (ent.isDirectory()) walk(p);
+        else if (ent.name.endsWith('.wgsl')) wgslFiles.push(p);
+      }
+    };
+    walk(renderSrc);
+    expect(wgslFiles.length).toBeGreaterThan(10);
+    for (const file of wgslFiles) {
+      const src = readFileSync(file, 'utf8');
+      const fragSigs = src.match(/@fragment[\s\S]{0,160}?->[\s\S]{0,80}?\{/g) ?? [];
+      for (const sig of fragSigs) {
+        expect(sig, file).not.toMatch(/@location\(\d+\)\s*(?:vec[234]<\s*t?f16\s*>|t?f16\b)/);
       }
     }
   });

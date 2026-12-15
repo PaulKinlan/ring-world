@@ -5,5 +5,5 @@
 - Source: tools/models/generate/transit-portal.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, glass
-- File: transit-portal.b12813fa.glb
+- File: transit-portal.2667a956.glb
 - Command: pnpm models import tools/models/generate/transit-portal.ts --id station/transit-portal --kind station --licence Arcward procedural --export buildTransitPortalModel

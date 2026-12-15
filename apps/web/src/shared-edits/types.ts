@@ -184,6 +184,8 @@ export interface CanonicalSharedEditOp {
 }
 
 export interface SharedEditOverlayEntry extends CanonicalSharedEditOp {
+  /** Original same-origin attribution, never rewritten on placeholder reconciliation. */
+  readonly verifiedAuthorId?: string;
   readonly state: 'pending' | 'confirmed';
   readonly seq: number | null;
   readonly createdAt: number;
@@ -208,6 +210,8 @@ export interface SharedEditDeltaEventDetail {
 }
 
 export interface SharedEditsStatus {
+  /** True only after a same-origin viewer lookup or authenticated write ack. */
+  readonly authorVerified?: boolean;
   readonly active: boolean;
   readonly sharedMode: boolean;
   readonly ringKey: string;

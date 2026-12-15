@@ -1,7 +1,5 @@
 // Stacked stone Trail Cairns & subtle warm Signal Beacons pass (`?flags=signal-cairns`).
-// Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Coalesces cleanly
-// into depthless `ctx.sharedColorPass`, fast-skips at 0 GPU work when empty/dormant, and reads
-// reversed-Z `depthTex` in both vertex and fragment shaders with zero per-frame allocations.
+// Coalesces into depthless `ctx.sharedColorPass` and reads reversed-Z `depthTex`.
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -12,6 +10,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -109,6 +108,7 @@ export class SignalCairnsPass implements RenderPass {
   }
 
   readonly name = 'signal-cairns';
+  readonly authoredVisibility = new AuthoredVisibility();
   readonly order = SIGNAL_CAIRNS_PASS_ORDER;
 
   #initToken = 0;
@@ -400,7 +400,7 @@ export class SignalCairnsPass implements RenderPass {
       ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
       light.skyLight,
       this.#reducedMotion,
-      this.#cairns,
+      this.authoredVisibility.visible(this.#cairns),
       this.#packResult,
     );
 

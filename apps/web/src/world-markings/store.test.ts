@@ -332,7 +332,12 @@ describe('apps/web/world-markings/store', () => {
     const specB = ringSpecFromName('pale-span', { ringClass: 'great' }).spec;
     const keyA = ringKey(specA);
     const keyB = ringKey(specB);
-    const persistedSnap = makeSnapshot(keyA, specA.circumferenceM);
+    const snapshot = makeSnapshot(keyA, specA.circumferenceM);
+    const persistedSnap = {
+      ...snapshot,
+      markings: snapshot.markings.map((m) => ({ ...m, pos: { ts0: 5, s: 14, u: 0, h: 10 } })),
+    };
+    let visibleOwnership: boolean[] = [];
 
     let resolveLoad!: (snap: WorldMarkingSnapshot | null) => void;
     const savedSnaps: WorldMarkingSnapshot[] = [];
@@ -380,7 +385,9 @@ describe('apps/web/world-markings/store', () => {
       featureSource: null,
       initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 10 },
       renderSender: {
-        send: () => {},
+        send: (_, items) => {
+          visibleOwnership = items.map((item) => item.ownedByLocal === true);
+        },
         clear: (rk) => clearedKeys.push(rk),
         close: () => {},
       },
@@ -415,6 +422,8 @@ describe('apps/web/world-markings/store', () => {
     await ctrl.ready;
     expect(events.at(-1)?.counts?.ringCount).toBe(2);
     expect(savedSnaps.at(-1)?.markings).toHaveLength(2);
+    // Both authors say 'local', but only the live stamp has known provenance.
+    expect(visibleOwnership).toEqual([true, false]);
 
     // Ring switch must clear departing keyA BEFORE keyB.
     clearedKeys.length = 0;

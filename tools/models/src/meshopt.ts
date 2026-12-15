@@ -3,6 +3,7 @@
 // byte-transposed LZ4) and index streams (mode 0x01 TRIANGLES FIFO + sequential run + delta).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { decodeIndexBufferMeshopt, decodeVertexBufferMeshopt } from './meshopt-decode.ts';
 
 export const EXT_MESHOPT_COMPRESSION = 'EXT_meshopt_compression';
 
@@ -116,43 +117,6 @@ function lzEncodeBlock(src: Uint8Array): Uint8Array {
   if (lit >= 15) pushExtLen(lit - 15);
   for (let k = anchor; k < n; k++) out.push(src[k] as number);
   return new Uint8Array(out);
-}
-
-function lzDecodeVerify(src: Uint8Array, expectedBytes: number): Uint8Array {
-  const dst = new Uint8Array(expectedBytes);
-  let pos = 0;
-  let dstPos = 0;
-  while (pos < src.byteLength) {
-    const token = src[pos++] as number;
-    let lit = token >>> 4;
-    if (lit === 15) {
-      let ext = 255;
-      while (ext === 255) {
-        ext = src[pos++] as number;
-        lit += ext;
-      }
-    }
-    for (let k = 0; k < lit; k++) dst[dstPos++] = src[pos++] as number;
-    if (pos === src.byteLength) break;
-    const off = (src[pos] as number) | ((src[pos + 1] as number) << 8);
-    pos += 2;
-    let ml = (token & 0x0f) + 4;
-    if ((token & 0x0f) === 15) {
-      let ext = 255;
-      while (ext === 255) {
-        ext = src[pos++] as number;
-        ml += ext;
-      }
-    }
-    for (let k = 0; k < ml; k++) {
-      dst[dstPos] = dst[dstPos - off] as number;
-      dstPos++;
-    }
-  }
-  if (dstPos !== expectedBytes) {
-    throw new Error(`meshopt verify: decoded ${dstPos} !== ${expectedBytes}`);
-  }
-  return dst;
 }
 
 /**
@@ -344,27 +308,7 @@ function verifyVertexRoundTripError(
   count: number,
   stride: number,
 ): number {
-  const mode = encoded[1] as number;
-  let decoded: Uint8Array;
-  if (mode === 0x00) {
-    decoded = encoded.subarray(2);
-  } else {
-    const transposed = lzDecodeVerify(encoded.subarray(2), count * stride);
-    decoded = new Uint8Array(count * stride);
-    for (let c = 0; c < stride; c++) {
-      const colBase = c * count;
-      let acc = 0;
-      for (let i = 0; i < count; i++) {
-        const b = transposed[colBase + i] as number;
-        if (mode === 0x02) {
-          acc = (acc + b) & 0xff;
-          decoded[i * stride + c] = acc;
-        } else {
-          decoded[i * stride + c] = b;
-        }
-      }
-    }
-  }
+  const decoded = decodeVertexBufferMeshopt(encoded, count, stride);
   for (let i = 0; i < origVertices.byteLength; i++) {
     if (decoded[i] !== origVertices[i]) {
       throw new Error(`meshopt round-trip vertex mismatch at byte ${i}`);
@@ -408,6 +352,19 @@ export function compressGlbWithMeshopt(
   const accessors = doc.accessors as Record<string, unknown>[];
   if (!Array.isArray(bvs) || !Array.isArray(accessors)) {
     throw new Error('compressGlbWithMeshopt: missing bufferViews or accessors');
+  }
+  const alreadyCompressed =
+    (Array.isArray(doc.extensionsUsed) && doc.extensionsUsed.includes(EXT_MESHOPT_COMPRESSION)) ||
+    (Array.isArray(doc.extensionsRequired) &&
+      doc.extensionsRequired.includes(EXT_MESHOPT_COMPRESSION)) ||
+    bvs.some(
+      (bv) =>
+        typeof bv?.extensions === 'object' &&
+        bv.extensions !== null &&
+        Object.hasOwn(bv.extensions, EXT_MESHOPT_COMPRESSION),
+    );
+  if (alreadyCompressed) {
+    throw new Error('compressGlbWithMeshopt: input GLB is already EXT_meshopt_compression encoded');
   }
 
   const indexCompByBv = new Map<number, number>();
@@ -458,6 +415,12 @@ export function compressGlbWithMeshopt(
       const typed =
         elemSize === 4 ? new Uint32Array(aligned.buffer) : new Uint16Array(aligned.buffer);
       encoded = encodeIndexBufferMeshopt(typed);
+      const roundTripIdx = decodeIndexBufferMeshopt(encoded, count, elemSize);
+      for (let j = 0; j < aligned.byteLength; j++) {
+        if (roundTripIdx[j] !== aligned[j]) {
+          throw new Error(`compressGlbWithMeshopt: index round-trip mismatch at byte ${j}`);
+        }
+      }
       extSpec = {
         buffer: 0,
         byteOffset: compressedBinLen,

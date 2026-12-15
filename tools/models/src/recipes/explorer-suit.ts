@@ -295,10 +295,10 @@ export function publishExplorerSuitAssets(
   }
 
   const suit = buildExplorerSuitRecipe();
-  const glbSha256 = createHash('sha256').update(suit.glb).digest('hex');
+  const glbSha256 = createHash('sha256').update(suit.meshoptGlb).digest('hex');
   const glbFile = `explorer-suit.${glbSha256.slice(0, 8)}.glb`;
   const glbPath = join(outDir, glbFile);
-  writeFileSync(glbPath, suit.glb);
+  writeFileSync(glbPath, suit.meshoptGlb);
 
   const plate =
     opts.plateRgb24 && opts.plateSize
@@ -382,7 +382,8 @@ export function publishExplorerSuitAssets(
     'utf8',
   );
 
-  const totalBytes = suit.glb.byteLength + skinFiles.reduce((s, [, b]) => s + b.byteLength, 0);
+  const totalBytes =
+    suit.meshoptGlb.byteLength + skinFiles.reduce((s, [, b]) => s + b.byteLength, 0);
   writeFileSync(
     join(outDir, 'README.md'),
     [
@@ -393,7 +394,7 @@ export function publishExplorerSuitAssets(
       '',
       '| Asset | Purpose | Size |',
       '| --- | --- | --- |',
-      `| \`${glbFile}\` | 3-LOD runtime GLB (${suit.triangleCounts.join(' / ')} tris, ${suit.vertexCount} verts) | ${(suit.glb.byteLength / 1024).toFixed(1)} KB |`,
+      `| \`${glbFile}\` | 3-LOD runtime GLB (${suit.triangleCounts.join(' / ')} tris, ${suit.vertexCount} verts) | ${(suit.meshoptGlb.byteLength / 1024).toFixed(1)} KB |`,
       `| \`explorer-suit.normal.ktx2\` | ${relief.size}px BC5 tangent normal relief | ${(relief.normalKtx2.byteLength / 1024).toFixed(1)} KB |`,
       `| \`explorer-suit.mr.ktx2\` | ${relief.size}px BC5 metallic/roughness relief | ${(relief.mrKtx2.byteLength / 1024).toFixed(1)} KB |`,
       `| \`explorer-suit.normal.png\` | ${relief.fallbackSize}px RGB8 PNG normal fallback | ${(relief.normalPng.byteLength / 1024).toFixed(1)} KB |`,

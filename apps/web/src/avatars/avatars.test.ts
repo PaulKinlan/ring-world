@@ -60,6 +60,10 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
     expect(clean.length).toBe(2);
     expect(clean[0]?.actorKind).toBe('human');
     expect(clean[1]?.actorKind).toBe('agent');
+    // Presence is remote only. A peer cannot claim capture eligibility.
+    expect(
+      sanitizeAvatarBridgeItem({ ...clean[0], id: 'local', ownedByLocal: true }),
+    ).not.toHaveProperty('ownedByLocal');
 
     const specA = makeSpec('amber-hollow');
     const specB = makeSpec('velvet-ridge');
