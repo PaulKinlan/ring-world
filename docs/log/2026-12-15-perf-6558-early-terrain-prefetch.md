@@ -27,8 +27,12 @@
   - Added `apps/web/src/integration/worldgen-prefetch.test.ts` (14 tests covering `planSpawnPrefetchKeys`, `startInland` defer/unblock/timeout/sky-only/cleanup, early prefetch kickoff/priority/dedup/preload-before-`setJobPool`/water-tile forwarding/error isolation/ring-switch/sky-only/`onStop`, and `composeLazyRenderWorkerBridges` forwarding).
   - Updated `packages/render/src/worker.test.ts` (prototype-hook guard for `onView`/`onStop` plus tick-dedup, error-isolation, and once-only `onStop` test).
 
-## Measurements & Checks (Stage 1, off-GPU)
-- `render-boot` static closure (`apps/web/dist/assets`): `5` chunks, `843,320 B` raw, `271,932 B` gz (`265.6 KiB gz`), **`0` worldgen chunks** (`#6538` preserved).
+## Review Note (Part-1)
+- A prefetched tile that completes before `onPasses` runs through `opts.onTile` (`handleTileResult`) once on arrival (to emit the one-shot `boot.terrain_ready_ms` and unblock deferred `startInland` immediately) and again on `flushToPasses` inside `onPasses` (so wet tiles reach `WaterPass` once `waterTakers` is populated). `bootReady.emitTerrain` is strictly one-shot and no water/craft/waterfall takers are attached before `onPasses`, so the arrival call is harmless and avoids dropping wet spawn tiles.
+
+## Measurements & Checks (Stage 1, off-GPU, exact head `ffe7fb3f1`)
+- `CI=true pnpm install --offline --frozen-lockfile && pnpm --filter @arcward/web build && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: `pnpm check passed on ffe7fb3f1 in 41 s` (`24/24` repo checks in `4.3 s`; affected `7/7` fresh / `0` cached in `36.7 s`: `@arcward/render` lint `1361` clean, `test:node` `347/347` files / `2559/2559` tests; `@arcward/web` lint `1810` clean, `test:node` `471/471` files / `2852/2852` tests; `bundle-budget: passed`).
+- `render-boot` static closure (`apps/web/dist/assets`, `ffe7fb3f1`): `5` chunks, `843,324 B` raw, `271,935 B` gz, **`0` worldgen chunks** (`#6538` preserved).
 - `dev/worklet-dist.test.ts`: passed (`worklets=35`, `jsAssets=668`, `preloads=8`, `bootClosure=72`).
 - Targeted Node tests: `worldgen-prefetch.test.ts` (`14/14`), `worldgen-link.test.ts` (`37/37`), `worldgen-lazy.test.ts` (`9/9`), `flag-registry-single-source.test.ts` (passed), `packages/render/src/worker.test.ts` (`16/16`).
-- Full Stage-1 strict off-GPU check: pending below.
+- Independent Part-1 off-GPU audit passed on `ffe7fb3f1`. Stage 2 (`pnpm check --strict` + `17/17` `@arcward/tool-bench test:browser`) runs on the merged head (non-doc diff identical to `ffe7fb3f1`); exact receipt is posted on PR #6559.
