@@ -32,11 +32,13 @@ import {
   scanCachedAtlasArrivals,
   setAtlasWasmEnabled,
 } from './atlas/wasm/runtime.ts';
-import {
-  createShelterEnclosureSample,
-  evaluateShelterEnclosureInto,
-} from './building/enclosure.ts';
-import { createBuildingInstanceBuffer } from './building/log.ts';
+import { BUILDING_PART_SPECS } from './building/catalog.ts';
+import { createBuildingInstanceBuffer, evaluateEnclosedShelterInto } from './building/log.ts';
+import type {
+  BuildingPartKind,
+  BuildingPartRecord,
+  BuildingShelterEvaluation,
+} from './building/types.ts';
 import { setForceBuildingTsFallback } from './building/wasm/index.ts';
 import { TICK_S } from './core/sim.ts';
 import { solveCoriolisHop } from './coriolis-hops/model.ts';
@@ -60,12 +62,13 @@ import {
 } from './echo-stones/wasm/runtime.ts';
 import { solveRiverSkimRun } from './hydro-skimmer/model.ts';
 import { setHydroSkimmerWasmEnabled } from './hydro-skimmer/wasm/runtime.ts';
-import { createCapsuleState, createFlatGround, stepCapsule } from './player/capsule.ts';
 import {
-  evalHemisphereBatch,
-  setForceCapsuleTsFallback,
-  stepFlatCapsuleBatch,
-} from './player/wasm.ts';
+  type CapsuleState,
+  createCapsuleState,
+  createFlatGround,
+  stepCapsule,
+} from './player/capsule.ts';
+import { getCapsuleWasmRuntime, setForceCapsuleTsFallback } from './player/wasm.ts';
 import {
   batchOffsetsAndChordsTs,
   batchOffsetsAndChordsWasm,
@@ -373,19 +376,70 @@ test(`sim-wasm inventory: ${EXPECTED_SIM_WASM_COUNT}/${EXPECTED_SIM_WASM_COUNT} 
 // Test 2: Player Capsule Sweep & Hemisphere Evaluation (capsule-kernel.wasm)
 // ---------------------------------------------------------------------------
 
-test('movement/player: capsule batch (60 ticks) & hemisphere eval (pure-ts FIRST vs wasm)', async ({
-  bench,
-}) => {
-  const N = 64;
-  const dx = new Float64Array(N);
-  const dy = new Float64Array(N);
-  const z = new Float64Array(N);
-  for (let i = 0; i < N; i++) {
-    dx[i] = ((i % 9) - 4) * 0.08;
-    dy[i] = ((i % 7) - 3) * 0.08;
-    z[i] = 18 + (i % 5) * 0.12;
+function stepCapsuleFlatBatchWasm(
+  state: CapsuleState,
+  ticks: number,
+  heightM: number,
+  circumferenceM: number,
+  gravityG: number,
+  moveS: number,
+  moveU: number,
+  jumpPeriod: number,
+  dtS: number,
+): void {
+  const rt = getCapsuleWasmRuntime();
+  if (!rt) return;
+  const f = rt.stF64;
+  const i32 = rt.stI32;
+  f[0] = state.origin.ts0;
+  f[1] = state.origin.s;
+  f[2] = state.origin.u;
+  f[3] = state.origin.h;
+  f[4] = state.localS;
+  f[5] = state.localU;
+  f[6] = state.localH;
+  f[7] = state.velS;
+  f[8] = state.velU;
+  f[9] = state.velH;
+  f[10] = state.groundNormal[0];
+  f[11] = state.groundNormal[1];
+  f[12] = state.groundNormal[2];
+  i32[0] = state.grounded ? 1 : 0;
+  i32[1] = state.onSteepSlope ? 1 : 0;
+  i32[2] = state.rebaseCount | 0;
+  if (
+    rt.exports.stepCapsuleFlatBatch(
+      ticks,
+      heightM,
+      circumferenceM,
+      gravityG,
+      moveS,
+      moveU,
+      jumpPeriod,
+      dtS,
+    ) !== 0
+  ) {
+    state.origin.ts0 = f[0] ?? state.origin.ts0;
+    state.origin.s = f[1] ?? state.origin.s;
+    state.origin.u = f[2] ?? state.origin.u;
+    state.origin.h = f[3] ?? state.origin.h;
+    state.localS = f[4] ?? state.localS;
+    state.localU = f[5] ?? state.localU;
+    state.localH = f[6] ?? state.localH;
+    state.velS = f[7] ?? 0;
+    state.velU = f[8] ?? 0;
+    state.velH = f[9] ?? 0;
+    state.groundNormal[0] = f[10] ?? 0;
+    state.groundNormal[1] = f[11] ?? 0;
+    state.groundNormal[2] = f[12] ?? 1;
+    state.grounded = i32[0] !== 0;
+    state.onSteepSlope = i32[1] !== 0;
+    state.rebaseCount = i32[2] ?? state.rebaseCount;
   }
-  const flatGround = createFlatGround(20);
+}
+
+test('movement/player: capsule batch (60 ticks, pure-ts FIRST vs wasm)', async ({ bench }) => {
+  const flatGround = createFlatGround(GREAT_RING.circumferenceM, 20);
   const tsCapsule = createCapsuleState(
     { ts0: 100, s: 12, u: 0, h: 20 },
     GREAT_RING.circumferenceM,
@@ -396,31 +450,28 @@ test('movement/player: capsule batch (60 ticks) & hemisphere eval (pure-ts FIRST
     GREAT_RING.circumferenceM,
     true,
   );
-  const tsCapsuleStep = (jumpPressed: boolean): void => {
-    stepCapsule(tsCapsule, flatGround, GREAT_RING.circumferenceM, 1.0, 1, 0, jumpPressed, TICK_S);
-  };
 
   try {
     const r = await bench.compare(
       bench('capsule-60t pure-ts', () => {
         setForceCapsuleTsFallback(true);
-        stepFlatCapsuleBatch(
-          tsCapsule,
-          60,
-          20,
-          GREAT_RING.circumferenceM,
-          1.0,
-          1,
-          0,
-          20,
-          TICK_S,
-          tsCapsuleStep,
-        );
+        for (let i = 0; i < 60; i++) {
+          stepCapsule(
+            tsCapsule,
+            flatGround,
+            GREAT_RING.circumferenceM,
+            1.0,
+            1,
+            0,
+            i % 20 === 0,
+            TICK_S,
+          );
+        }
         sink += tsCapsule.localS + tsCapsule.localH;
       }),
       bench('capsule-60t wasm', () => {
         setForceCapsuleTsFallback(false);
-        stepFlatCapsuleBatch(
+        stepCapsuleFlatBatchWasm(
           wasmCapsule,
           60,
           20,
@@ -430,19 +481,8 @@ test('movement/player: capsule batch (60 ticks) & hemisphere eval (pure-ts FIRST
           0,
           20,
           TICK_S,
-          tsCapsuleStep,
         );
         sink += wasmCapsule.localS + wasmCapsule.localH;
-      }),
-      bench('hemisphere-64 pure-ts', () => {
-        setForceCapsuleTsFallback(true);
-        const res = evalHemisphereBatch(dx, dy, z, N, 18.4, 0.4, 1.0);
-        sink += res.clearance;
-      }),
-      bench('hemisphere-64 wasm', () => {
-        setForceCapsuleTsFallback(false);
-        const res = evalHemisphereBatch(dx, dy, z, N, 18.4, 0.4, 1.0);
-        sink += res.clearance;
       }),
       BENCH_OPTS,
     );
@@ -452,14 +492,6 @@ test('movement/player: capsule batch (60 ticks) & hemisphere eval (pure-ts FIRST
         'player/wasm/capsule-kernel.wasm',
         r.get('capsule-60t pure-ts').latency.mean * 1000,
         r.get('capsule-60t wasm').latency.mean * 1000,
-      ),
-    );
-    console.log(
-      formatAmortSummary(
-        'player/hemisphere-64',
-        'player/wasm/capsule-kernel.wasm',
-        r.get('hemisphere-64 pure-ts').latency.mean * 1000,
-        r.get('hemisphere-64 wasm').latency.mean * 1000,
       ),
     );
     expect(Number.isFinite(sink)).toBe(true);
@@ -700,19 +732,34 @@ test('world/spatial: atlas-512, artifacts-256, echo-stones-256 & building-128 (p
     echoBuf.createdSimS[i] = 50 + i;
   }
 
-  // 128-part building enclosure evaluation
+  // 128-part building enclosed-shelter evaluation (WASM-backed `evaluateEnclosedShelterInto`, #6593)
   const bldgBuf = createBuildingInstanceBuffer(128);
-  bldgBuf.count = 128;
+  const bldgParts: BuildingPartRecord[] = [];
   for (let i = 0; i < 128; i++) {
-    bldgBuf.ts0[i] = 100;
-    bldgBuf.s[i] = 12 + ((i % 8) - 4) * 2.5;
-    bldgBuf.u[i] = ((i % 8) - 4) * 2.5;
-    bldgBuf.h[i] = 20 + (i % 4) * 2.5;
-    bldgBuf.partKindId[i] = i % 5;
-    bldgBuf.patina[i] = 0.25;
+    const kind: BuildingPartKind =
+      i % 32 === 0 ? 'shelter-beacon' : i % 8 === 0 ? 'roof-slate' : 'stone-wall';
+    bldgParts.push({
+      id: i + 1,
+      kind,
+      kindId: BUILDING_PART_SPECS[kind].kindId,
+      pos: { ts0: 100 + i * 2, s: (i % 7) * 4, u: (i % 5) * 3, h: 20 + (i % 3) * 1.5 },
+      yawRad: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      enclosed: false,
+      patina: 0.25,
+      seed: i + 1,
+      createdTick: 0,
+    });
   }
-  const shelterOut = createShelterEnclosureSample();
-  const probePos: RingPos = { ts0: 100, s: 12, u: 0, h: 21 };
+  const shelterEval: BuildingShelterEvaluation = {
+    sheltered: false,
+    shelterCenter: null,
+    radiusM: 8,
+    wallCount: 0,
+    roofCount: 0,
+  };
 
   try {
     const r = await bench.compare(
@@ -806,13 +853,13 @@ test('world/spatial: atlas-512, artifacts-256, echo-stones-256 & building-128 (p
       }),
       bench('building-128 pure-ts', () => {
         setForceBuildingTsFallback(true);
-        evaluateShelterEnclosureInto(bldgBuf, GREAT_RING, probePos, undefined, shelterOut);
-        sink += shelterOut.enclosureFactor;
+        evaluateEnclosedShelterInto(bldgParts, GREAT_RING.circumferenceM, bldgBuf, shelterEval);
+        sink += shelterEval.wallCount + shelterEval.roofCount;
       }),
       bench('building-128 wasm', () => {
         setForceBuildingTsFallback(false);
-        evaluateShelterEnclosureInto(bldgBuf, GREAT_RING, probePos, undefined, shelterOut);
-        sink += shelterOut.enclosureFactor;
+        evaluateEnclosedShelterInto(bldgParts, GREAT_RING.circumferenceM, bldgBuf, shelterEval);
+        sink += shelterEval.wallCount + shelterEval.roofCount;
       }),
       BENCH_OPTS,
     );
