@@ -7,7 +7,7 @@
 
 ## What changed
 
-Kept all edits strictly inside `packages/obs/src/**` (plus this log) with zero edits to `apps/web/**`, preserving the public API (`packages/obs/src/index.ts`) and 100% of synchronous/async unit test behavior:
+Kept implementation edits inside `packages/obs/src/**` (plus this log and the coordinator-authorized `jsAssets.length` guard bump `810 -> 825` in `apps/web/dev/worklet-dist.test.ts` for Wave 62 lazy splits), preserving the public API (`packages/obs/src/index.ts`) and 100% of synchronous/async unit test behavior:
 
 1. **Separated `packages/obs/src/runtime/` lazy modules out of `apps/web`'s `boot-shell` matchers (`#5374`):**
    - Moved heavy browser observers (`observeReports`, `reportData`, `observePerformance`, `observePageErrors`, `observeMemory`) into `packages/obs/src/runtime/browser-observers.ts`, decoupled from `initCrashReport`/`setCrashReportTag` in `packages/obs/src/browser-sources.ts` (so importing crash-report tag helpers no longer pulls PerformanceObserver/ReportingObserver/LoAF/resource-error hooks into `boot-shell`).
