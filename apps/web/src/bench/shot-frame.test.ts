@@ -1,0 +1,51 @@
+import { PROTOCOL_VERSION, type WorkerScope } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { shotFrameScope } from './shot-frame.ts';
+
+function fixture() {
+  const sent = vi.fn();
+  const scope: WorkerScope = {
+    postMessage: sent,
+    addEventListener: vi.fn(),
+    crossOriginIsolated: true,
+  };
+  const work = Promise.withResolvers<void>();
+  const loss = Promise.withResolvers<{ message: string }>();
+  const device = { queue: { onSubmittedWorkDone: () => work.promise }, lost: loss.promise };
+  const frame = { v: PROTOCOL_VERSION, type: 'firstFrame', ms: 6148 };
+  const shot = shotFrameScope(scope, () => device);
+  shot.postMessage(frame);
+  return { sent, work, loss, frame, shot };
+}
+
+describe('bench shot first submission', () => {
+  it('forwards telemetry immediately but waits for GPU completion before firstFrame', async () => {
+    const { sent, work, frame, shot } = fixture();
+    expect(sent).not.toHaveBeenCalled();
+    const telemetry = { type: 'obs' };
+    const transfer = [new ArrayBuffer(4)];
+    shot.postMessage(telemetry, transfer);
+    expect(sent).toHaveBeenCalledWith(telemetry, transfer);
+    work.resolve();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith(frame));
+  });
+
+  it('fails instead of reporting a blank shot when the device dies during submission', async () => {
+    const { sent, work, loss } = fixture();
+    const message = 'A valid external Instance reference no longer exists';
+    loss.resolve({ message });
+    work.resolve();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith({
+      v: PROTOCOL_VERSION, type: 'fatal', reason: expect.stringContaining(message),
+    }));
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces queue rejection even without a loss notification', async () => {
+    const { sent, work } = fixture();
+    work.reject(new Error('queue failed'));
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith({
+      v: PROTOCOL_VERSION, type: 'fatal', reason: expect.stringContaining('queue failed'),
+    }));
+  });
+});
