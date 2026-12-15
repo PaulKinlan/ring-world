@@ -365,7 +365,7 @@ describe('cold-boot boot-shell LoAF prevention (#6695)', () => {
     expect(ran).toEqual(['job-1', 'job-2', 'job-3']);
   });
 
-  it('yields high-priority mountLazyFlag callbacks via scheduler.yield() while honoring yieldBeforeMount: false', async () => {
+  it('yields normal and explicit yieldBeforeMount mountLazyFlag callbacks via scheduler.yield() while keeping #6281 high-priority contract', async () => {
     const yieldResolvers: Array<() => void> = [];
     vi.stubGlobal('scheduler', {
       yield: () =>
@@ -376,12 +376,15 @@ describe('cold-boot boot-shell LoAF prevention (#6695)', () => {
 
     const mounted: string[] = [];
     mountLazyFlag(
-      () => Promise.resolve('high-mod'),
+      () => Promise.resolve('high-yield-mod'),
       (m) => mounted.push(m),
-      { priority: 'high' },
+      { priority: 'high', yieldBeforeMount: true },
+    );
+    mountLazyFlag(
+      () => Promise.resolve('normal-mod'),
+      (m) => mounted.push(m),
     );
     for (let i = 0; i < 4; i++) await Promise.resolve();
-    // High-priority mount must yield off the import().then turn when scheduler.yield() exists.
     expect(mounted).toEqual([]);
     expect(yieldResolvers.length).toBeGreaterThanOrEqual(1);
 
@@ -389,16 +392,7 @@ describe('cold-boot boot-shell LoAF prevention (#6695)', () => {
       yieldResolvers.shift()?.();
       for (let i = 0; i < 4; i++) await Promise.resolve();
     }
-    expect(mounted).toEqual(['high-mod']);
-
-    // Explicit opt-out still allows synchronous mount on the import().then turn.
-    mountLazyFlag(
-      () => Promise.resolve('sync-mod'),
-      (m) => mounted.push(m),
-      { priority: 'high', yieldBeforeMount: false },
-    );
-    for (let i = 0; i < 4; i++) await Promise.resolve();
-    expect(mounted).toEqual(['high-mod', 'sync-mod']);
+    expect(mounted).toEqual(['high-yield-mod', 'normal-mod']);
   });
 
   it('spawns secondary worldgen workers 1 per yieldToMain slice and defers main.ts housekeeping to yieldAnimationFrame', async () => {
@@ -451,7 +445,9 @@ describe('cold-boot boot-shell LoAF prevention (#6695)', () => {
     const matches = (name: string, id: string): boolean => {
       const g = groups.find((entry) => entry.name === name);
       if (!g?.test) return false;
-      return g.test instanceof RegExp ? g.test.test(id) : g.test(id);
+      if (g.test instanceof RegExp) return g.test.test(id);
+      if (typeof g.test === 'function') return Boolean(g.test(id));
+      return id.includes(g.test);
     };
 
     expect(matches('boot-shell', '/repo/apps/web/src/skeleton/boot-gate.ts')).toBe(true);

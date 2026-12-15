@@ -29,7 +29,7 @@
 - `apps/web/src/skeleton/frame-yield.ts`:
   - Raised `yieldAnimationFrame()` stalled-`rAF` safety cap from `32 ms` to `YIELD_ANIMATION_FRAME_FALLBACK_MS = 250` ms so slow cold-boot frames (`> 32 ms`) never cancel `rAF` and preempt into mid-frame `setTimeout` callbacks (hidden tabs and Node still fast-path immediately).
   - Removed the `>= 16 ms` wall-clock budget reset (`resetFrameBudgetIfElapsed`) in `createBudgetedYieldQueue` when a separate `frameYieldFn` is configured, ensuring cumulative work resets only across actual `frameYieldFn` paint boundaries instead of stacking mid-frame during cold-boot stalls.
-  - Updated `mountLazyFlag()` to yield via `scheduler.yield()` by default even for `priority: 'high'` mounts (`ui-onboarding-and-privacy`) while preserving high-before-normal queue priority and `yieldBeforeMount: false` opt-out.
+  - Preserved `#6281`'s `mountLazyFlag` `priority: 'high'` contract while keeping `yieldBeforeMount` explicit override and `scheduler.yield()` for normal mounts.
 - `apps/web/src/skeleton/secondary-boot.ts`: passed `yieldBeforeJob: true` to `enqueue(...)` for secondary attachments, `bare-launchers`, and `craft-models`.
 - `apps/web/src/skeleton/worldgen-pool-spawn.ts`: lowered `SECONDARY_WORLDGEN_SPAWN_BATCH` from `2` to `1` worker per `yieldToMain()` slice.
 - `apps/web/src/main.ts`: deferred `scheduleBootHousekeeping()` via `yieldAnimationFrame()` instead of immediate `yieldToMain()`.

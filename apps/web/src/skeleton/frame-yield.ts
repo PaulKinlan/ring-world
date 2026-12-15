@@ -374,8 +374,8 @@ export interface MountLazyFlagOptions {
 /**
  * Loads a flag's runtime module and schedules its attachment through the shared frame-budget
  * queue (`enqueueFlagMount`) so concurrent `import().then(...)` resolutions never pile into a LoAF.
- * In `scheduler.yield()`-capable browsers, mounts yield cleanly off the `import().then` turn
- * (including `'high'` priority mounts while preserving queue priority, `#6281`, `#6695`).
+ * In `scheduler.yield()`-capable browsers, non-`'high'` priority mounts yield cleanly off the
+ * `import().then` turn (`#6281`).
  */
 export function mountLazyFlag<TMod>(
   loader: () => Promise<TMod>,
@@ -392,7 +392,8 @@ export function mountLazyFlag<TMod>(
   void loader()
     .then((mod) => {
       if (isStopped()) return;
-      const yieldBeforeJob = opts.yieldBeforeMount ?? getSchedulerYield() !== null;
+      const yieldBeforeJob =
+        opts.yieldBeforeMount ?? (opts.priority !== 'high' && getSchedulerYield() !== null);
       enqueueFlagMount(
         () => {
           if (isStopped()) return;
