@@ -6,6 +6,7 @@
 import { obs } from '@arcward/obs';
 import type { FourTierQualityHandle } from '../four-tier-quality/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const FOUR_TIER_QUALITY_FLAG = 'four-tier-quality';
 
@@ -20,8 +21,9 @@ const flag: FeatureFlag = {
     let stopped = false;
     let handle: FourTierQualityHandle | undefined;
 
-    void import('../four-tier-quality/boot.ts')
-      .then(({ attachFourTierQuality }) => {
+    mountLazyFlag(
+      () => import('../four-tier-quality/boot.ts'),
+      ({ attachFourTierQuality }) => {
         if (stopped) return;
         const mounted = attachFourTierQuality(app);
         if (stopped) {
@@ -29,10 +31,14 @@ const flag: FeatureFlag = {
           return;
         }
         handle = mounted;
-      })
-      .catch((err: unknown) => {
-        obs.error(err, { kind: 'flags.four-tier-quality.boot' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { kind: 'flags.four-tier-quality.boot' });
+        },
+      },
+    );
 
     return () => {
       stopped = true;

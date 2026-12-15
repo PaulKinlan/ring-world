@@ -21,7 +21,6 @@ export const DEFAULT_MAIN_BOOT_DIRS = [
   'first-lap',
   'first-light',
   'flag-hub',
-  'four-tier-quality',
   'tool-dock',
   'vista-hunts',
 ] as const;
