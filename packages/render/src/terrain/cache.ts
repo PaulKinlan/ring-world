@@ -1644,36 +1644,16 @@ export class GpuTileCache {
       hasW,
       this.#slopeScratch,
     );
-    const writeLayerTex = (
-      texture: GPUTexture,
-      dataBuf: ArrayBufferLike,
-      offset: number,
-      dim: number,
-    ): void =>
+    const put = (tex: GPUTexture, view: ArrayBufferView, dim: number): void =>
       queue.writeTexture(
-        { texture, origin: { x: 0, y: 0, z: layer } },
-        dataBuf as ArrayBuffer,
-        { offset, bytesPerRow: dim * 4, rowsPerImage: dim },
+        { texture: tex, origin: { x: 0, y: 0, z: layer } },
+        view.buffer as ArrayBuffer,
+        { offset: view.byteOffset, bytesPerRow: dim * 4, rowsPerImage: dim },
         { width: dim, height: dim, depthOrArrayLayers: 1 },
       );
-    writeLayerTex(
-      this.#heightTex,
-      uploadHeights.buffer,
-      uploadHeights.byteOffset,
-      TILE_HEIGHT_SAMPLES,
-    );
-    writeLayerTex(
-      this.#slopeTex,
-      this.#slopeScratch.buffer,
-      this.#slopeScratch.byteOffset,
-      TILE_MATERIAL_SAMPLES,
-    );
-    writeLayerTex(
-      this.#materialTex,
-      this.#materialScratch.buffer,
-      this.#materialScratch.byteOffset,
-      TILE_MATERIAL_SAMPLES,
-    );
+    put(this.#heightTex, uploadHeights, TILE_HEIGHT_SAMPLES);
+    put(this.#slopeTex, this.#slopeScratch, TILE_MATERIAL_SAMPLES);
+    put(this.#materialTex, this.#materialScratch, TILE_MATERIAL_SAMPLES);
   }
 
   /**
