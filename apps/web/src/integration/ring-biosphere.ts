@@ -2,14 +2,14 @@
 // the render worker (`apps/web/src/integration/worldgen-link.ts`, #6342).
 import type { RingKey, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+// Type-only: tree-of-life runtime comes from the lazy render-worker worldgen surface (#6538).
+import type { FloraGrammar, RingProvinceMutation } from '@arcward/worldgen';
 import {
-  deriveFloraGrammar,
-  deriveRingProvinceMutations,
-  type FloraGrammar,
-  generateTreeOfLife,
-  type RingProvinceMutation,
-  TREE_OF_LIFE_FLAG,
-} from '@arcward/worldgen';
+  lazyRenderWorldgen,
+  RENDER_TREE_OF_LIFE_FLAG,
+  type RenderWorldgen,
+  type WorldgenSource,
+} from './worldgen-lazy.ts';
 
 interface SurfaceProvinceTarget {
   setSurfaceProvince(
@@ -65,7 +65,9 @@ function safeApply(fn: () => void, kind: string): void {
  * surface settings, pushing updates to `TreesPass` and `TerrainPass` on ring switch or pass
  * re-attachment while keeping canonical `amber-hollow` defaults untouched unless `?flags=tree-of-life`.
  */
-export function createRingBiosphereSync(): RingBiosphereSync {
+export function createRingBiosphereSync(
+  source: WorldgenSource = lazyRenderWorldgen,
+): RingBiosphereSync {
   const cache = new Map<RingKey, RingBiosphereProfile>();
   let biosphereFlag = false;
   let noBiosphereFlag = false;
@@ -75,14 +77,15 @@ export function createRingBiosphereSync(): RingBiosphereSync {
   let surfaceTargets: readonly SurfaceProvinceTarget[] = [];
   let floraTargets: readonly FloraGrammarTarget[] = [];
 
-  const resolveProfile = (s: RingSpec, k: RingKey): RingBiosphereProfile => {
+  let loading = false;
+  const resolveProfile = (wg: RenderWorldgen, s: RingSpec, k: RingKey): RingBiosphereProfile => {
     const hit = cache.get(k);
     if (hit) {
       cache.delete(k);
       cache.set(k, hit);
       return hit;
     }
-    const tree = generateTreeOfLife(s);
+    const tree = wg.generateTreeOfLife(s);
     const floraLineages = tree.lineages.filter(
       (l) => l.kingdom === 'flora' && (l.habitat === 'land' || l.habitat === 'wall'),
     );
@@ -90,9 +93,9 @@ export function createRingBiosphereSync(): RingBiosphereSync {
     const grammars: FloraGrammar[] = [];
     for (let i = 0; i < poolL.length; i++) {
       const lineage = poolL[i];
-      if (lineage) grammars.push(deriveFloraGrammar(tree.biosphere, lineage, s));
+      if (lineage) grammars.push(wg.deriveFloraGrammar(tree.biosphere, lineage, s));
     }
-    const mutMap = deriveRingProvinceMutations(s, tree.biosphere);
+    const mutMap = wg.deriveRingProvinceMutations(s, tree.biosphere);
     const styleIds = Object.keys(mutMap).sort();
     const rawSeed = typeof s.seed === 'bigint' ? (s.seed < 0n ? -s.seed : s.seed) : 0n;
     const fallbackIdx = Number(rawSeed % BigInt(Math.max(1, styleIds.length)));
@@ -122,7 +125,25 @@ export function createRingBiosphereSync(): RingBiosphereSync {
       }
       return;
     }
-    const prof = resolveProfile(spec, key);
+    const wg = source.now();
+    if (!wg) {
+      // Non-default rings wait for worldgen; the canonical look stays until it lands (#6538).
+      if (!loading) {
+        loading = true;
+        source.load().then(
+          () => {
+            loading = false;
+            sync();
+          },
+          (err: unknown) => {
+            loading = false;
+            obs.error(err, { kind: 'worldgen.lazy-load' });
+          },
+        );
+      }
+      return;
+    }
+    const prof = resolveProfile(wg, spec, key);
     const pOpts = noProvinceMutationsFlag
       ? { mutation: null, provinceMutations: false }
       : { mutation: prof.mutation, provinceMutations: true };
@@ -137,7 +158,7 @@ export function createRingBiosphereSync(): RingBiosphereSync {
   return {
     setFlags(flags) {
       const list = Array.isArray(flags) ? flags : [];
-      biosphereFlag = list.includes(TREE_OF_LIFE_FLAG);
+      biosphereFlag = list.includes(RENDER_TREE_OF_LIFE_FLAG);
       noBiosphereFlag = list.includes('no-tree-of-life');
       noProvinceMutationsFlag = list.includes('no-province-mutations');
     },
