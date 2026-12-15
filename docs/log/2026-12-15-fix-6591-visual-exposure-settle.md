@@ -23,4 +23,8 @@ Closes #6591 · Refs #6373, #6441
 
 ## Verification
 
-- Stage 1 (`--strict --browser=none`, 0 Chromium): pending commit check.
+- **Stage 1 (`--strict --browser=none`, 0 Chromium) on `10a0cba7f`:** `pnpm check passed on 10a0cba7f in 16 s` (`repo checks` 24/24 in `4.8 s`, `@arcward/tool-bench` lint `183` clean / typecheck / `test:node` `29/29` files / `177/177` tests).
+- **Stage 2 (`apple · metal-3`, `origin/main@96eb60a4f` merged) on `9a7b92c35`:**
+  - Run 1 (`pnpm check --strict`): `17/17` passed in `20.70 s` (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.41%`, `ref-into-the-ground` `0.07%` [`180ms+2117ms`], `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.29%` [`187ms+2112ms`]).
+  - Run 2 (`@arcward/tool-bench test:browser`): `17/17` passed in `20.43 s` (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.27%`, `ref-into-the-ground` `0.07%` [`193ms+2120ms`], `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.30%` [`186ms+2108ms`]).
+- **Final exact-head Stage 2 refresh:** verified after this log commit (`pnpm check --strict`).
