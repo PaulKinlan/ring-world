@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildResolveComputeWgsl,
@@ -15,6 +17,11 @@ import {
   DEFAULT_REACTIVE_ALPHA_BOOST,
   DEFAULT_REACTIVE_CLAMP_SHRINK,
 } from './reactive.ts';
+import {
+  buildResolveComputeWgsl as buildResolveComputeWgslDirect,
+  buildResolveSeedWgsl as buildResolveSeedWgslDirect,
+  buildResolveWgsl as buildResolveWgslDirect,
+} from './shaders.ts';
 
 describe('TAAU reactive mask math & WGSL integration (#5376)', () => {
   it('leaves zero-reactivity blend parameters strictly unchanged and attenuates history when reactive > 0', () => {
@@ -84,5 +91,13 @@ describe('TAAU reactive mask math & WGSL integration (#5376)', () => {
     target.destroy();
     expect(destroyed).toBe(2);
     expect(() => target.ensureSize(10, 10)).toThrow();
+  });
+
+  it('keeps reactive.ts free of WGSL shader imports while pass.ts re-exports shaders.ts builders (#6633)', () => {
+    const reactiveSource = readFileSync(resolve(import.meta.dirname, 'reactive.ts'), 'utf8');
+    expect(reactiveSource).not.toMatch(/\b(?:from|import)\s+['"][^'"]+\.wgsl/);
+    expect(buildResolveWgsl).toBe(buildResolveWgslDirect);
+    expect(buildResolveComputeWgsl).toBe(buildResolveComputeWgslDirect);
+    expect(buildResolveSeedWgsl).toBe(buildResolveSeedWgslDirect);
   });
 });

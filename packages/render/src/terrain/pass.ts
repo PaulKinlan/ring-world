@@ -51,7 +51,7 @@ import {
   copyCraftTelemetry,
   defaultCraftTelemetry,
   type MutableCraftTelemetry,
-} from '../craft/pass.ts';
+} from '../craft/telemetry.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { deltaAlong } from '../frame/view.ts';
