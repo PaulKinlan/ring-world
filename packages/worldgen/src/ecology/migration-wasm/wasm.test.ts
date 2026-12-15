@@ -21,7 +21,9 @@ import { resolveWat2Wasm } from './build.ts';
 import { WORLDGEN_MIGRATION_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeMigrationWasmB64,
+  disposeMigrationWasmInstance,
   getMigrationWasmBytes,
+  getMigrationWasmRuntime,
   isMigrationWasmActive,
   MIGRATION_WASM_MAX_BYTES,
   MIGRATION_WASM_MAX_PAGES,
@@ -69,6 +71,8 @@ describe('worldgen/ecology/migration WASM kernel', () => {
       '',
     );
     expect(watSrc).not.toContain('memory.grow');
+    expect(bytes).toContain(0xfd);
+    expect(watSrc).not.toMatch(/\brelaxed_/);
 
     const rtSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8').replace(/\/\/.*$/gm, '');
     expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
@@ -262,5 +266,15 @@ describe('worldgen/ecology/migration WASM kernel', () => {
     );
     expect(wSample.normalisedMs / N_SAMPLE).toBeLessThan(0.5);
     expect(wScan.normalisedMs / N_SCAN).toBeLessThan(5.0);
+  });
+
+  it('releases the 6-page WASM instance on idle dispose and re-instantiates cleanly from cached module', () => {
+    const rtA = getMigrationWasmRuntime();
+    expect(rtA).not.toBeNull();
+    disposeMigrationWasmInstance();
+    const rtB = getMigrationWasmRuntime();
+    expect(rtB).not.toBeNull();
+    expect(rtB).not.toBe(rtA);
+    expect(isMigrationWasmActive()).toBe(true);
   });
 });
