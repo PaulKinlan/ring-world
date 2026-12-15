@@ -10,7 +10,7 @@
 //   node tools/surfaces/pack.ts --cache <dir> --out assets/surfaces [--download] [--verify]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   BC4_HR_RDO,

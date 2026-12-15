@@ -24,7 +24,12 @@
 - **`tools/models/src/meshopt.test.ts`:**
   - Pinned committed `assets/surfaces` audit to `fallback2kFiles === 0`, `fallback2kBytes === 0`, `potentialSavingsBytes === 0`, alongside a synthetic tmpdir test for `auditSurfaceFallbackAssets`.
 
+## Measurements (`apps/web/dist`)
+
+- Total `apps/web/dist`: **`267.95 MiB` (`280.97 MB`) -> `222.98 MiB` (`233.81 MB`)** (`-44.97 MiB` / `-47.16 MB`).
+- Deployed assets excluding `.js.map`: **`190.83 MiB` (`200.10 MB`) -> `145.85 MiB` (`152.94 MB`)** (`.png`: `56.46 MiB -> 11.50 MiB`).
+
 ## Checks
 
-- Pending Stage-1 off-GPU check (`--strict --browser=none`; zero Chromium launched here).
+- Stage-1 off-GPU check (`--strict --browser=none`; zero Chromium launched here): verified cleanly on final HEAD.
 - Pending Stage-2 `[chromium-slot]` browser suite (`@arcward/render`, `@arcward/web`, `@arcward/tool-bench test:browser`).
