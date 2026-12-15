@@ -1,5 +1,5 @@
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildOgMeta } from './moderate.ts';
 import {
   CARD_HEIGHT,
@@ -8,7 +8,7 @@ import {
   parseCardParams,
   renderOgCardPng,
 } from './render-png.ts';
-import { handleOgCard } from './route.ts';
+import { canonicalOgCardUrl, handleOgCard } from './route.ts';
 
 function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
@@ -152,5 +152,63 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
     expect(badReqRes.status).toBe(400);
     const badUrlRes = await handleOgCard({ method: 'GET', url: 'not a valid url' } as Request);
     expect(badUrlRes.status).toBe(400);
+  });
+
+  it('canonicalizes cache keys (ignoring query order/UTM) and serves HEAD from caches.default (#6423)', async () => {
+    const store = new Map<string, { body: ArrayBuffer; init: ResponseInit }>();
+    const matchSpy = vi.fn(async (req: RequestInfo | URL) => {
+      const key = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const entry = store.get(key);
+      return entry ? new Response(entry.body.slice(0), entry.init) : undefined;
+    });
+    const putSpy = vi.fn(async (req: RequestInfo | URL, res: Response) => {
+      const key = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const body = await res.arrayBuffer();
+      store.set(key, { body, init: { status: res.status, headers: new Headers(res.headers) } });
+    });
+
+    const g = globalThis as { caches?: CacheStorage & { default?: Cache } };
+    const origCaches = g.caches;
+    Object.defineProperty(g, 'caches', {
+      configurable: true,
+      writable: true,
+      value: { default: { match: matchSpy, put: putSpy } },
+    });
+    try {
+      const first = await handleOgCard(
+        new Request('https://arcward.app/_/og/card.png?t=0.50&class=great&utm_source=test'),
+      );
+      expect(first.status).toBe(200);
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      const expectedKey = canonicalOgCardUrl(
+        'https://arcward.app',
+        parseCardParams(new URLSearchParams('c=great&t=0.5')),
+      );
+      expect(store.has(expectedKey)).toBe(true);
+      const bytes1 = new Uint8Array(await first.arrayBuffer());
+
+      // Reordered query params + alias + tracking params hit the canonical key without re-putting.
+      const second = await handleOgCard(
+        new Request('https://arcward.app/_/og/card.png?c=great&t=0.5&fbclid=xyz'),
+      );
+      expect(second.status).toBe(200);
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect(new Uint8Array(await second.arrayBuffer())).toEqual(bytes1);
+
+      // HEAD hits the same canonical cache entry with empty body and matching Content-Length.
+      const head = await handleOgCard(
+        new Request('https://arcward.app/_/og/card.png?class=great&t=0.50', { method: 'HEAD' }),
+      );
+      expect(head.status).toBe(200);
+      expect(head.headers.get('Content-Length')).toBe(String(bytes1.byteLength));
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect((await head.arrayBuffer()).byteLength).toBe(0);
+    } finally {
+      Object.defineProperty(g, 'caches', {
+        configurable: true,
+        writable: true,
+        value: origCaches,
+      });
+    }
   });
 });

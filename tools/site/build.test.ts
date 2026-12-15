@@ -32,7 +32,6 @@ test('buildSiteFiles is deterministic and emits all expected pages', () => {
   const runA = buildSiteFiles(REPO_ROOT);
   const runB = buildSiteFiles(REPO_ROOT);
   const expectedFiles = [
-    'docs/.nojekyll',
     'docs/site.css',
     'docs/index.html',
     'docs/architecture/index.html',
@@ -128,7 +127,12 @@ test('docs/site-assets images exist, stay under 450 kB, and are documented in RE
   }
 });
 
-test('retired /decisions/ static page is absent while markdown ADRs and valid CSS remain intact', () => {
+test('retired /decisions/ static page and .nojekyll are absent while markdown ADRs and valid CSS remain intact', () => {
+  assert.equal(
+    existsSync(join(REPO_ROOT, 'docs', '.nojekyll')),
+    false,
+    'docs/.nojekyll must remain absent (#6223, #6431)',
+  );
   assert.equal(
     existsSync(join(REPO_ROOT, 'docs', 'decisions', 'index.html')),
     false,
