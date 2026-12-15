@@ -6,11 +6,11 @@
 import { WATER_GRID_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const WATER_FLOOD_WASM_MAX_BYTES = 4096;
-export const HEADER_SUMMARY_BYTES = 16;
 export const WORKSPACE_BASE = 128;
+const HEADER_SUMMARY_BYTES = 16;
 const MAX_WASM_BYTES = 0x4000_0000;
 
-export interface GridWasmExports {
+interface GridWasmExports {
   readonly mem: WebAssembly.Memory;
   fillProvinceMask(
     nx: number,
