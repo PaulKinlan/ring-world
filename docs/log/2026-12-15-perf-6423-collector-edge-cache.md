@@ -22,5 +22,6 @@
    - Added canonical cache key + `HEAD` POP cache hit tests in `apps/collector/src/og/render-png.test.ts`.
    - Added static `/og/*.jpg` probe memoization and single-fetch `/benchmarks/` tests in `apps/collector/src/router.test.ts`.
 
-## Stage 1 Checks
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: pending completion below.
+## Checks
+- Stage 1 off-GPU (`9e8c19725`, merged `origin/main@576a41bdf`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 9e8c19725 in 39 s` (`repo checks` `4.4 s`, `5/5` tasks `30.4 s`, `@arcward/collector:test:node` `86/86` files / `621/621` tests, `bundle-budget: passed`).
+- Stage 2 full browser check (`pnpm check --strict`) executed on final merged `origin/main@ebd6e0ec3` head (see PR comment).
