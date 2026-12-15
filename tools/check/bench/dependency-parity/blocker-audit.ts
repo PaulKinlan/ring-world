@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
-export interface ParityBlockerAudit {
+interface ParityBlockerAudit {
   readonly counts: {
     readonly totalTestFiles: number;
     readonly nodeTestFiles: number;
