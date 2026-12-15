@@ -27,7 +27,7 @@ export const GOVERNOR_DEFAULTS = {
    * one getting hotter) settles instead of hunting.
    */
   failedProbeHoldMs: 30_000,
-  maxProbeHoldMs: 300_000,
+  maxProbeHoldMs: 60_000,
 } as const;
 
 export interface ScaleChange {
@@ -69,12 +69,15 @@ export interface GovernorOptions {
 export interface ResolutionGovernor {
   /** The current scale: backing pixels per CSS pixel. */
   readonly scale: number;
+  readonly minScale: number;
   readonly maxScale: number;
   /**
    * One window of frame intervals: their p95 (ms) and how long the window lasted (ms).
    * Returns the new scale when this window caused a step, otherwise undefined.
    */
   observe(p95Ms: number, spanMs: number): number | undefined;
+  /** Updates the minimum scale floor and lifts the active scale cleanly if below it. */
+  setMinScale(minScale: number): void;
   /** A new ceiling (quality or DPR changed). Clamps the scale down at once if needed. */
   setMaxScale(maxScale: number): void;
   /** The display's refresh interval changed or became known (ms). */
@@ -99,7 +102,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
   const safeOpts: Partial<GovernorOptions> =
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const d = GOVERNOR_DEFAULTS;
-  const minScale = finitePos(safeOpts.minScale, d.minScale);
+  let minScale = finitePos(safeOpts.minScale, d.minScale);
   const step = finitePos(safeOpts.step, d.step);
   const downAboveMs = finitePos(safeOpts.downAboveMs, d.downAboveMs);
   const downWindowMs = finitePos(safeOpts.downWindowMs, d.downWindowMs);
@@ -201,6 +204,9 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
     get scale() {
       return scale;
     },
+    get minScale() {
+      return minScale;
+    },
     get maxScale() {
       return maxScale;
     },
@@ -269,6 +275,19 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       }
       return undefined;
     },
+    setMinScale(next) {
+      if (!Number.isFinite(next) || next <= 0) return;
+      const clampedMin = Math.min(maxScale, Math.max(0.1, round1(next)));
+      if (clampedMin === minScale && scale >= clampedMin) return;
+      minScale = clampedMin;
+      if (scale < minScale) {
+        const from = scale;
+        scale = minScale;
+        lastStepAt = safeNow();
+        forget();
+        notifyScale(from, scale, 'max', 0);
+      }
+    },
     setMaxScale(next) {
       if (!Number.isFinite(next) || next <= 0) return;
       maxScale = Math.max(minScale, next);
@@ -281,7 +300,15 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       }
     },
     setRefreshMs(refreshMs) {
+      const prevUpBelowMs = upBelowMs;
       upBelowMs = upThreshold(refreshMs);
+      if (upBelowMs > prevUpBelowMs) {
+        // Refresh cadence slowed (e.g. 120 Hz -> 60 Hz ProMotion shift): clear stale probe hold
+        // created under the tighter high-refresh threshold so recovery can resume immediately.
+        upBlockedUntil = Number.NEGATIVE_INFINITY;
+        probeHoldMs = 0;
+        probing = false;
+      }
     },
     reset: forget,
   };

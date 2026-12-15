@@ -1,0 +1,290 @@
+import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
+import { obs, type Sink } from '@arcward/obs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App, AppOptions } from '../../app.ts';
+import {
+  applyTier,
+  DYNRES_BACKING_MIN_SCALE,
+  REFRESH_PROBE_FRAMES,
+  REFRESH_REPROBE_MS,
+} from './apply-tier.ts';
+import { configureTier, type TierEnv } from './configure.ts';
+
+function makeDoc(): {
+  doc: Document;
+  visibilityState: 'visible' | 'hidden';
+  setVisibility(next: 'visible' | 'hidden'): void;
+} {
+  const target = new EventTarget();
+  let visibilityState: 'visible' | 'hidden' = 'visible';
+  const doc = {
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+    dispatchEvent: target.dispatchEvent.bind(target),
+    get visibilityState() {
+      return visibilityState;
+    },
+  } as unknown as Document;
+  return {
+    doc,
+    get visibilityState() {
+      return visibilityState;
+    },
+    setVisibility(next) {
+      visibilityState = next;
+      target.dispatchEvent(new Event('visibilitychange'));
+    },
+  };
+}
+
+function makeFakeEnv(doc: Document, nowRef: { now: number }): TierEnv {
+  return {
+    coarsePointer: true,
+    forced: false,
+    fixedScale: false,
+    hasWebGPU: true,
+    search: '',
+    href: 'https://arcward.app/r/amber-hollow',
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',
+    doc,
+    dpr: () => 3,
+    now: () => nowRef.now,
+    later: (fn) => fn(),
+  };
+}
+
+function makeFakeApp(flags?: readonly string[]): {
+  app: App;
+  sinks: Sink[];
+  sent: MainToRender[];
+} {
+  const sinks: Sink[] = [];
+  const sent: MainToRender[] = [];
+  const app = {
+    quality: 'low',
+    ...(flags ? { flags } : {}),
+    hub: {
+      addSink: (s: Sink) => sinks.push(s),
+      removeSink: (s: Sink) => {
+        const idx = sinks.indexOf(s);
+        if (idx >= 0) sinks.splice(idx, 1);
+      },
+    },
+    render: {
+      send: (m: MainToRender) => sent.push(m),
+    },
+  } as unknown as App;
+  return { app, sinks, sent };
+}
+
+function histRecord(t: number, p95: number, count = 120): ObsRecord {
+  return {
+    k: 'hist',
+    n: FRAME_INTERVAL_METRIC,
+    th: 'render',
+    t,
+    count,
+    p50: p95,
+    p95,
+    p99: p95,
+    max: p95,
+  };
+}
+
+describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('prevents compounding 0.30x double-downscaling by flooring DPR at 0.8 when DynamicResolution is active', () => {
+    const nowRef = { now: 0 };
+    const { doc } = makeDoc();
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, makeFakeEnv(doc, nowRef));
+    const { app, sinks, sent } = makeFakeApp(['render-hifi', 'taa']);
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+
+    sink.write([histRecord(0, 16.7)], {} as never);
+    for (let i = 1; i <= 5; i++) {
+      nowRef.now = i * 5000;
+      sink.write([histRecord(nowRef.now, 150)], {} as never);
+    }
+
+    const resizes = sent
+      .filter((m): m is Extract<MainToRender, { type: 'resize' }> => m.type === 'resize')
+      .map((m) => m.dpr);
+    expect(resizes).toEqual([DYNRES_BACKING_MIN_SCALE]);
+    expect(boot.dpr).toBe(DYNRES_BACKING_MIN_SCALE);
+
+    off?.();
+    state?.dispose();
+  });
+
+  it('lifts an already-floored DPR to 0.8 as soon as render.dynres confirms internal scaling is active', () => {
+    const nowRef = { now: 0 };
+    const { doc } = makeDoc();
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, makeFakeEnv(doc, nowRef));
+    // App flags omitted (simulates harness without flag array): starts at legacy 0.5 floor.
+    const { app, sinks, sent } = makeFakeApp();
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+
+    sink.write([histRecord(0, 250)], {} as never);
+    for (let i = 1; i <= 4; i++) {
+      nowRef.now = i * 5000;
+      sink.write([histRecord(nowRef.now, 33.3)], {} as never);
+    }
+    expect(boot.dpr).toBe(0.5);
+
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.dynres',
+          th: 'render',
+          t: 21_000,
+          d: { tier: 'low', from: 0.75, to: 0.68, gpuMs: 9, statMs: 9, budgetMs: 8 },
+        },
+      ],
+      {} as never,
+    );
+    expect(boot.dpr).toBe(DYNRES_BACKING_MIN_SCALE);
+    expect((sent.at(-1) as Extract<MainToRender, { type: 'resize' }>).dpr).toBe(
+      DYNRES_BACKING_MIN_SCALE,
+    );
+
+    off?.();
+    state?.dispose();
+  });
+
+  it('re-probes display refresh on visibility resume and periodic cadence so 120 -> 60 Hz ProMotion phones recover cleanly', () => {
+    const nowRef = { now: 0 };
+    const { doc, setVisibility } = makeDoc();
+    const pending = new Map<number, FrameRequestCallback>();
+    const cancelled: number[] = [];
+    let nextId = 1;
+    let framePeriodMs = 8.333; // 120 Hz ProMotion at startup
+    let rAfClock = 0;
+
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      cancelled.push(id);
+      pending.delete(id);
+    });
+
+    const driveProbe = () => {
+      for (let i = 0; i <= REFRESH_PROBE_FRAMES; i++) {
+        const entry = pending.entries().next();
+        if (entry.done) break;
+        const [id, cb] = entry.value;
+        pending.delete(id);
+        rAfClock += framePeriodMs;
+        cb(rAfClock);
+      }
+    };
+
+    const refreshEvents: number[] = [];
+    const spy = vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      if (name === 'quality.refresh') {
+        refreshEvents.push((data as { ms: number }).ms);
+      }
+    });
+
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, makeFakeEnv(doc, nowRef));
+    const { app, sinks, sent } = makeFakeApp(['render-hifi']);
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    try {
+      const sink = sinks[0] as Sink;
+
+      // Boot probe sees 120 Hz (8.33 ms): upBelowMs stays at 14 ms.
+      driveProbe();
+      expect(refreshEvents).toEqual([8.33]);
+      expect(pending.size).toBe(0);
+
+      // Slow spike drops DPR from 1.5 -> 0.8.
+      sink.write([histRecord(0, 16.7)], {} as never);
+      nowRef.now = 5000;
+      sink.write([histRecord(nowRef.now, 150)], {} as never);
+      expect(boot.dpr).toBe(0.8);
+
+      // Device switches to 60 Hz cadence (16.7 ms); while 120 Hz threshold is stale, 16.7 ms cannot climb.
+      framePeriodMs = 16.67;
+      nowRef.now = 10_000;
+      sink.write([histRecord(nowRef.now, 16.7)], {} as never);
+      expect(boot.dpr).toBe(0.8);
+
+      // Periodic re-probe kicks in at REFRESH_REPROBE_MS (15_000 ms), sees 16.67 ms, and updates upBelowMs.
+      nowRef.now = REFRESH_REPROBE_MS;
+      sink.write([histRecord(nowRef.now, 16.7)], {} as never);
+      expect(pending.size).toBe(1);
+      driveProbe();
+      expect(refreshEvents).toEqual([8.33, 16.67]);
+
+      // Next 60 Hz window climbs +0.1 cleanly (0.8 -> 0.9)!
+      nowRef.now = 20_000;
+      sink.write([histRecord(nowRef.now, 16.7)], {} as never);
+      expect(boot.dpr).toBe(0.9);
+      expect(
+        sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr),
+      ).toEqual([0.8, 0.9]);
+
+      // Visibility resume starts a new probe cleanly; unchanged 60 Hz (< 0.5 ms diff) skips obs spam.
+      setVisibility('hidden');
+      setVisibility('visible');
+      expect(pending.size).toBe(1);
+      driveProbe();
+      expect(refreshEvents).toEqual([8.33, 16.67]);
+
+      // Hiding or disposing cancels an in-flight probe cleanly.
+      nowRef.now = 40_000;
+      sink.write([histRecord(nowRef.now, 16.7)], {} as never);
+      expect(pending.size).toBe(1);
+      setVisibility('hidden');
+      expect(pending.size).toBe(0);
+      expect(cancelled.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      off?.();
+      state?.dispose();
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps legacy 0.5 floor when ?flags=no-render-hifi disables DynamicResolution', () => {
+    const nowRef = { now: 0 };
+    const { doc } = makeDoc();
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, makeFakeEnv(doc, nowRef));
+    const { app, sinks } = makeFakeApp(['no-render-hifi']);
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+
+    sink.write([histRecord(0, 250)], {} as never);
+    for (let i = 1; i <= 4; i++) {
+      nowRef.now = i * 5000;
+      sink.write([histRecord(nowRef.now, 33.3)], {} as never);
+    }
+    expect(boot.dpr).toBe(0.5);
+
+    off?.();
+    state?.dispose();
+  });
+});
