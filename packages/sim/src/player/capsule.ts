@@ -86,12 +86,13 @@ function recordSlideChatter(
   ns: number,
   nu: number,
   nh: number,
-  groundedWalkableChatter = false,
+  remHorizSq = 0,
+  checkWalkableChatter = false,
 ): boolean {
   const isSmallMoved =
     movedSq <= 4e-8 ||
     (nh < MIN_WALKABLE_NORMAL_H && movedSq <= 1e-5) ||
-    (groundedWalkableChatter && nh >= MIN_WALKABLE_NORMAL_H && movedSq <= 1e-4);
+    (checkWalkableChatter && nh >= MIN_WALKABLE_NORMAL_H && movedSq <= 1e-4 && remHorizSq > 4e-4);
   const duplicate =
     scratchSlideTrack.hasHit &&
     scratchSlideTrack.prevSmallMoved &&
@@ -532,16 +533,11 @@ export function stepCapsule(
   let landNs = 0;
   let landNu = 0;
   let landNh = 1;
-  if (state.grounded && !jumpPressed) {
-    scratchSlideTrack.hasHit = true;
-    scratchSlideTrack.prevSmallMoved = true;
-    scratchSlideTrack.ns = state.groundNormal[0];
-    scratchSlideTrack.nu = state.groundNormal[1];
-    scratchSlideTrack.nh = state.groundNormal[2];
-  } else {
-    scratchSlideTrack.hasHit = false;
-    scratchSlideTrack.prevSmallMoved = false;
-  }
+  scratchSlideTrack.hasHit = state.grounded && !jumpPressed;
+  scratchSlideTrack.prevSmallMoved = scratchSlideTrack.hasHit;
+  scratchSlideTrack.ns = state.groundNormal[0];
+  scratchSlideTrack.nu = state.groundNormal[1];
+  scratchSlideTrack.nh = state.groundNormal[2];
 
   const useWasmSlide = rt !== null && !(safeMaxStepM > 0 && state.grounded && !jumpPressed);
 
@@ -604,6 +600,7 @@ export function stepCapsule(
       if (nh < MIN_WALKABLE_NORMAL_H) {
         hitUnwalkable = true;
       }
+      const remHorizSq = (sl[0] ?? 0) * (sl[0] ?? 0) + (sl[1] ?? 0) * (sl[1] ?? 0);
       if (
         recordSlideChatter(
           hitS,
@@ -613,14 +610,11 @@ export function stepCapsule(
           ns,
           nu,
           nh,
-          i32[3] !== 0 &&
-            i32[4] === 0 &&
-            !hitUnwalkable &&
-            (sl[0] ?? 0) * (sl[0] ?? 0) + (sl[1] ?? 0) * (sl[1] ?? 0) > 4e-4,
+          remHorizSq,
+          i32[3] !== 0 && i32[4] === 0 && !hitUnwalkable,
         )
-      ) {
+      )
         break;
-      }
     }
 
     state.velS = f[7] ?? 0;
@@ -773,8 +767,10 @@ export function stepCapsule(
       const movedU = hitU - curU;
       const movedH = hitH - curH;
       const movedSq = movedS * movedS + movedU * movedU + movedH * movedH;
-      const remAfterS = remS - movedS;
-      const remAfterU = remU - movedU;
+      remS -= movedS;
+      remU -= movedU;
+      remH -= movedH;
+      if (startedGrounded && remH < 0) remH = 0;
       const duplicateZeroHit = recordSlideChatter(
         hitS,
         hitU,
@@ -783,15 +779,9 @@ export function stepCapsule(
         ns,
         nu,
         nh,
-        startedGrounded &&
-          !jumped &&
-          !hitUnwalkable &&
-          remAfterS * remAfterS + remAfterU * remAfterU > 4e-4,
+        remS * remS + remU * remU,
+        startedGrounded && !jumped && !hitUnwalkable,
       );
-      remS -= movedS;
-      remU -= movedU;
-      remH -= movedH;
-      if (startedGrounded && remH < 0) remH = 0;
 
       // Step slightly off the hit plane along its outward normal so the next sweep does not re-hit at t=0.
       // Never allow a ceiling/overhang normal (`nh < WALL_NORMAL_MIN_H`) to push a grounded capsule
