@@ -230,6 +230,9 @@ export class HifiSkyPass implements RenderPass {
     const initKind: 0 | 1 | 2 =
       ring.light.kind === 'squares' ? 0 : ring.light.kind === 'orbital' ? 1 : 2;
     const initCapped = ring.ends === 'caps';
+    // Compile only the active/initial inside-air variant eagerly (#6555); `#getPipeline` lazily
+    // creates the remaining star-mode / exosphere variants on demand.
+    const initStarMode: 0 | 1 | 2 = windowBandPairCount(ring) > 0 ? 2 : 0;
     const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
       typeof device.createRenderPipelineAsync === 'function'
         ? device.createRenderPipelineAsync(desc)
@@ -239,13 +242,10 @@ export class HifiSkyPass implements RenderPass {
         label: 'hifi-sky',
         code: buildHifiSkyShaderWgsl(f16),
       });
-      const [gen, s0, s1, s2] = await Promise.all([
-        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 2, false, initCapped)),
-        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 0, true, initCapped)),
-        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 1, true, initCapped)),
-        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 2, true, initCapped)),
-      ]);
-      return { mod, gen, s0, s1, s2 };
+      const initial = await compile(
+        buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, initStarMode, true, initCapped),
+      );
+      return { mod, initial };
     };
     let compiled: Awaited<ReturnType<typeof compileVariant>>;
     try {
@@ -278,10 +278,8 @@ export class HifiSkyPass implements RenderPass {
         minFilter: 'linear',
         mipmapFilter: 'linear',
       });
-      this.#pipelines[hifiSkyPipelineSlot(initKind, 2, false, initCapped)] = compiled.gen;
-      this.#pipelines[hifiSkyPipelineSlot(initKind, 0, true, initCapped)] = compiled.s0;
-      this.#pipelines[hifiSkyPipelineSlot(initKind, 1, true, initCapped)] = compiled.s1;
-      this.#pipelines[hifiSkyPipelineSlot(initKind, 2, true, initCapped)] = compiled.s2;
+      this.#pipelines[hifiSkyPipelineSlot(initKind, initStarMode, true, initCapped)] =
+        compiled.initial;
 
       this.#uploadOverviewData(generateStandInOverview(ring));
     } catch (err) {

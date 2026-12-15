@@ -10,24 +10,15 @@
 ;;                                    10:gnS, 11:gnU, 12:gnH)
 ;;   104   ..   127 : ST_I32[6]      (0@104:grounded, 1@108:onSteepSlope, 2@112:rebaseCount,
 ;;                                    3@116:startedGrounded, 4@120:jumped, 5@124:landedWalkable)
-;;   128   ..   255 : CLR_OUT[16]    (0:clearance, 1:ns, 2:nu, 3:nh,
-;;                                    4:bestUphillOx, 5:bestUphillOy, 6:hasUphillRim,
-;;                                    7:outerDirS, 8:outerDirU, 9:outerTriggered)
 ;;   256   ..   383 : SLIDE_F64[16]  (0:remS, 1:remU, 2:remH, 3:curS, 4:curU, 5:curH,
 ;;                                    6:landNs, 7:landNu, 8:landNh, 9:startS, 10:startU,
 ;;                                    11:hitSteepFlag, 12:normOut0, 13:normOut1, 14:normOut2)
-;;   512   ..   639 : RIM_Z[16]      (0..7 inner rim z, 8..15 outer rim z)
-;;   1024  ..  5119 : PT_DX[512]     (f64 SoA for considerHemisphereBatch / NORM_X)
-;;   5120  ..  9215 : PT_DY[512]     (f64 SoA / NORM_Y)
-;;   9216  .. 13311 : PT_Z[512]      (f64 SoA / NORM_Z)
-;;   13312 .. 13823 : NORM_OUT[512]  (u8 walkable flags 0/1)
 (module
   (memory (export "mem") 1 1)
 
   (global $F0 f64 (f64.const 0))
   (global $F1 f64 (f64.const 1))
   (global $MIN_WALK_NH f64 (f64.const 0.7071057811865476))
-  (global $SQRT1_2 f64 (f64.const 0.7071067811865476))
   (global $SKIN f64 (f64.const 1e-4))
   (global $EPS6 f64 (f64.const 1e-6))
   (global $EPS12 f64 (f64.const 1e-12))
@@ -106,25 +97,6 @@
     (call $is_walkable_3 (local.get $nx) (local.get $ny) (local.get $nz))
   )
 
-  (func (export "evalWalkableNormalsBatch") (param $count i32)
-    (local $i i32) (local $off i32)
-    (local.set $count (select (i32.const 512) (local.get $count) (i32.gt_s (local.get $count) (i32.const 512))))
-    (local.set $i (i32.const 0))
-    (block $done
-      (loop $loop
-        (br_if $done (i32.ge_s (local.get $i) (local.get $count)))
-        (local.set $off (i32.shl (local.get $i) (i32.const 3)))
-        (i32.store8 offset=13312 (local.get $i)
-          (call $is_walkable_3
-            (f64.load offset=1024 (local.get $off))
-            (f64.load offset=5120 (local.get $off))
-            (f64.load offset=9216 (local.get $off))))
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $loop)
-      )
-    )
-  )
-
   (func $wrap_origin_s (param $c f64)
     (local $ts0 f64) (local $s f64) (local $tiles f64) (local $whole f64) (local $carry f64) (local $rem f64)
     (local.set $ts0 (f64.load (i32.const 0)))
@@ -142,120 +114,6 @@
     )
     (f64.store (i32.const 0) (call $floor_mod (f64.add (local.get $ts0) (local.get $carry)) (local.get $tiles)))
     (f64.store (i32.const 8) (select (global.get $F0) (local.get $rem) (f64.eq (local.get $rem) (global.get $F0))))
-  )
-
-  (func $consider_hemi
-    (param $dx f64) (param $dy f64) (param $z f64) (param $cH f64) (param $radiusM f64) (param $rSq f64)
-    (local $d2 f64) (local $d f64) (local $clr f64) (local $dz f64) (local $inv f64) (local $cp i32)
-    (local.set $d2 (f64.add (f64.mul (local.get $dx) (local.get $dx)) (f64.mul (local.get $dy) (local.get $dy))))
-    (if (f64.gt (local.get $d2) (f64.add (local.get $rSq) (global.get $EPS12))) (then (return)))
-    (if (f64.ge (local.get $z) (local.get $cH))
-      (then
-        (if (f64.le (local.get $d2) (global.get $EPS12)) (then (return)))
-        (local.set $d (f64.sqrt (local.get $d2)))
-        (local.set $dz (global.get $F0))
-      )
-      (else
-        (local.set $dz (f64.sub (local.get $cH) (local.get $z)))
-        (local.set $d (f64.sqrt (f64.add (local.get $d2) (f64.mul (local.get $dz) (local.get $dz)))))
-      )
-    )
-    (local.set $cp (i32.const 128))
-    (local.set $clr (f64.sub (local.get $d) (local.get $radiusM)))
-    (if (f64.lt (local.get $clr) (f64.load offset=0 (local.get $cp)))
-      (then
-        (local.set $inv (select (f64.div (global.get $F1) (local.get $d)) (global.get $F1) (f64.gt (local.get $d) (global.get $EPS12))))
-        (f64.store offset=0 (local.get $cp) (local.get $clr))
-        (f64.store offset=8 (local.get $cp) (f64.mul (f64.neg (local.get $dx)) (local.get $inv)))
-        (f64.store offset=16 (local.get $cp) (f64.mul (f64.neg (local.get $dy)) (local.get $inv)))
-        (f64.store offset=24 (local.get $cp) (f64.mul (local.get $dz) (local.get $inv)))
-      )
-    )
-  )
-
-  (func (export "evalRimClearance")
-    (param $h0 f64) (param $cH f64) (param $radiusM f64) (param $gradSq f64) (param $hasOuter i32)
-    (local $r f64) (local $rOuter f64) (local $rSq f64) (local $i i32) (local $zOff i32) (local $sgn f64)
-    (local $dx f64) (local $dy f64) (local $ox f64) (local $oy f64) (local $hr f64) (local $ohr f64)
-    (local $prevClr f64) (local $prevOuter f64) (local $hThresh f64) (local $outerMaxZ f64)
-    (local $hasUphill i32) (local $outerTrig i32)
-    (local $bestOx f64) (local $bestOy f64) (local $oDirS f64) (local $oDirU f64) (local $cp i32)
-
-    (local.set $cp (i32.const 128))
-    (local.set $r (f64.mul (local.get $radiusM) (f64.const 0.7)))
-    (local.set $rOuter (f64.sub (local.get $radiusM) (global.get $SKIN)))
-    (local.set $rSq (f64.mul (local.get $radiusM) (local.get $radiusM)))
-    (local.set $hThresh (f64.add (local.get $h0) (global.get $SKIN)))
-    (local.set $outerMaxZ (local.get $h0))
-
-    (local.set $i (i32.const 0))
-    (block $done
-      (loop $loop
-        (br_if $done (i32.ge_s (local.get $i) (i32.const 8)))
-        (local.set $zOff (i32.shl (local.get $i) (i32.const 3)))
-        (if (i32.lt_s (local.get $i) (i32.const 4))
-          (then
-            (local.set $sgn (select (f64.const -1) (global.get $F1) (i32.and (local.get $i) (i32.const 1))))
-            (local.set $dx (select (local.get $sgn) (global.get $F0) (i32.lt_s (local.get $i) (i32.const 2))))
-            (local.set $dy (select (global.get $F0) (local.get $sgn) (i32.lt_s (local.get $i) (i32.const 2))))
-          )
-          (else
-            (local.set $dx (select (f64.neg (global.get $SQRT1_2)) (global.get $SQRT1_2) (i32.and (local.get $i) (i32.const 2))))
-            (local.set $dy (select (f64.neg (global.get $SQRT1_2)) (global.get $SQRT1_2) (i32.and (local.get $i) (i32.const 1))))
-          )
-        )
-        (local.set $ox (f64.mul (local.get $dx) (local.get $r)))
-        (local.set $oy (f64.mul (local.get $dy) (local.get $r)))
-        (local.set $hr (f64.load offset=512 (local.get $zOff)))
-        (local.set $prevClr (f64.load offset=0 (local.get $cp)))
-        (call $consider_hemi (local.get $ox) (local.get $oy) (local.get $hr) (local.get $cH) (local.get $radiusM) (local.get $rSq))
-        (if (i32.and (f64.gt (local.get $hr) (local.get $hThresh)) (f64.le (f64.load offset=0 (local.get $cp)) (local.get $prevClr)))
-          (then (local.set $bestOx (local.get $ox)) (local.set $bestOy (local.get $oy)) (local.set $hasUphill (i32.const 1)))
-        )
-        (if (local.get $hasOuter)
-          (then
-            (local.set $ohr (f64.load offset=576 (local.get $zOff)))
-            (local.set $prevOuter (f64.load offset=0 (local.get $cp)))
-            (call $consider_hemi (f64.mul (local.get $dx) (local.get $rOuter)) (f64.mul (local.get $dy) (local.get $rOuter)) (local.get $ohr) (local.get $cH) (local.get $radiusM) (local.get $rSq))
-            (if (i32.and
-                  (i32.or (f64.lt (f64.load offset=0 (local.get $cp)) (local.get $prevOuter))
-                          (i32.and (f64.le (local.get $gradSq) (global.get $SKIN)) (f64.gt (local.get $ohr) (local.get $hThresh))))
-                  (f64.gt (local.get $ohr) (local.get $outerMaxZ)))
-              (then (local.set $outerMaxZ (local.get $ohr)) (local.set $oDirS (local.get $dx)) (local.set $oDirU (local.get $dy)) (local.set $outerTrig (i32.const 1)))
-            )
-          )
-        )
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $loop)
-      )
-    )
-    (f64.store offset=32 (local.get $cp) (local.get $bestOx))
-    (f64.store offset=40 (local.get $cp) (local.get $bestOy))
-    (f64.store offset=48 (local.get $cp) (f64.convert_i32_s (local.get $hasUphill)))
-    (f64.store offset=56 (local.get $cp) (local.get $oDirS))
-    (f64.store offset=64 (local.get $cp) (local.get $oDirU))
-    (f64.store offset=72 (local.get $cp) (f64.convert_i32_s (local.get $outerTrig)))
-  )
-
-  (func (export "considerHemisphereBatch") (param $count i32) (param $cH f64) (param $radiusM f64)
-    (local $i i32) (local $off i32) (local $rSq f64)
-    (local.set $count (select (i32.const 512) (local.get $count) (i32.gt_s (local.get $count) (i32.const 512))))
-    (local.set $rSq (f64.mul (local.get $radiusM) (local.get $radiusM)))
-    (local.set $i (i32.const 0))
-    (block $done
-      (loop $loop
-        (br_if $done (i32.ge_s (local.get $i) (local.get $count)))
-        (local.set $off (i32.shl (local.get $i) (i32.const 3)))
-        (call $consider_hemi
-          (f64.load offset=1024 (local.get $off))
-          (f64.load offset=5120 (local.get $off))
-          (f64.load offset=9216 (local.get $off))
-          (local.get $cH) (local.get $radiusM) (local.get $rSq)
-        )
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $loop)
-      )
-    )
   )
 
   (func $begin_step_inner
