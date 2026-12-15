@@ -8,10 +8,12 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { createWaterHouseBridge } from '../frame/pass-targets.ts';
 import { buildAllHeroLandmarkMeshes } from './meshes.ts';
 import * as localPassModule from './pass.ts';
 import defaultCreateHeroLandmarksPass, {
@@ -168,6 +170,121 @@ function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
 }
 
 describe('HeroLandmarksPass (Node)', () => {
+  it('draws only a resident solo pad, replaying across device replacement but not ring changes', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', { COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 });
+    const ring = ringSpecFromName(
+      'sill-weir',
+      { ringClass: 'small' },
+      { terrainVersion: 2, classAtmosphere: true },
+    ).spec;
+    const other = { ...ring, condition: 'pristine' as const };
+    const pos = { ts0: 272725, s: 21.3333, u: -214435.11, h: 681.13 };
+    const site = { faultId: 'ls-8', pos, completed: false };
+    const update = { v: 1, type: 'setWaterHouseSite', ringKey: ringKey(ring), site } as const;
+    const bridge = createWaterHouseBridge();
+    const flags = new Set([flag, 'ring-repairs']);
+    const fake = makeFakeDevice();
+    const buffers = vi.spyOn(fake.device, 'createBuffer');
+    const view = { ...emptyViewState(), ...pos, s: pos.s + 900, yaw: Math.PI };
+    const ctx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 0,
+      dtS: 1 / 60,
+      quality: 'low',
+      width: 768,
+      height: 432,
+    };
+    let resident = false;
+    const ground = (_: RingSpec, t: number, s: number, u: number) =>
+      resident && t === pos.ts0 && Math.abs(pos.s - s) < 12 && Math.abs(pos.u - u) < 12
+        ? pos.h
+        : null;
+    let pass = new HeroLandmarksPass();
+    try {
+      await pass.init(fake.device, ring);
+      pass.setGroundSampler(ground);
+      bridge.mount([pass], ring, true);
+      resident = true;
+      for (const [spec, enabled] of [
+        [ring, new Set([flag])],
+        [other, flags],
+      ] as const) {
+        bridge.setRing(spec, enabled);
+        bridge.apply(update);
+        await vi.dynamicImportSettled();
+        pass.encode(ctx);
+        expect(pass.stats.lastDrawCalls).toBe(0);
+      }
+      bridge.setRing(ring, flags);
+      bridge.apply({ ...update, ringKey: 'stale' });
+      await vi.dynamicImportSettled();
+      pass.encode(ctx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      resident = false;
+      bridge.apply(update);
+      await vi.dynamicImportSettled();
+      pass.encode(ctx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      resident = true;
+      view.s += 8000;
+      pass.encode(ctx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      view.s -= 8000;
+      const pre = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      pass.preparePrepass(ctx);
+      pass.prepassOpaque(ctx, pre);
+      pass.prepass(ctx, pre);
+      pass.encode({ ...ctx, prepassRan: true });
+      expect(pass.stats.lastPrepassDrawCalls).toBe(2);
+      expect(pass.stats.lastDrawCalls).toBe(2);
+      expect(fake.drawCalls.at(-1)?.pipeline).toMatch(/equal/i);
+      const dry = fake.drawCalls.at(-2)?.indexCount;
+      const count = buffers.mock.calls.length;
+      pass.encode(ctx);
+      expect(buffers.mock.calls.length).toBe(count);
+      bridge.apply({ ...update, site: { ...site, completed: true } });
+      await vi.dynamicImportSettled();
+      pass.encode(ctx);
+      const wet = fake.drawCalls.at(-2)?.indexCount;
+      expect(wet).toBeGreaterThan(dry ?? 0);
+      pass.destroy();
+      pass = new HeroLandmarksPass();
+      await pass.init(fake.device, ring);
+      pass.setGroundSampler(ground);
+      bridge.mount([pass], ring, true);
+      await vi.dynamicImportSettled();
+      pass.encode(ctx);
+      expect(fake.drawCalls.at(-2)?.indexCount).toBe(wet);
+      resident = false;
+      pass.encode(ctx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      resident = true;
+      pass.setRing(other);
+      bridge.setRing(other, flags);
+      bridge.apply(update);
+      await vi.dynamicImportSettled();
+      pass.encode({ ...ctx, ring: other });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+    } finally {
+      pass.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
   it('auto-discovers strictly behind ?flags=hero-landmarks at order 234 (between models and groundcover)', () => {
     expect(flag).toBe(HERO_LANDMARKS_FLAG);
     expect(HERO_LANDMARKS_PASS_ORDER).toBe(PASS_ORDER.trees + 14);
