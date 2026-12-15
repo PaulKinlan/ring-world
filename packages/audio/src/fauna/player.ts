@@ -49,6 +49,8 @@ export interface CreateFaunaAudioControllerOptions {
   readonly seed?: bigint | number;
   /** Lazy AudioContext factory invoked strictly on `unlock()` when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
+  /** Whether `dispose()` should close a context created by `createContext` (default `true`). */
+  readonly ownsContext?: boolean;
   /** Optional accessibility callback invoked when directional fauna cues trigger. */
   readonly onCue?: (cue: FaunaCueEvent) => void;
   /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
@@ -176,6 +178,7 @@ export function createFaunaAudioController(
   const safeOpts: CreateFaunaAudioControllerOptions =
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const optCreateContext = ownOpt(safeOpts, 'createContext');
+  const optOwnsContext = ownOpt(safeOpts, 'ownsContext');
   const optSeed = ownOpt(safeOpts, 'seed');
   const optVolume = ownOpt(safeOpts, 'volume');
   const optOnCue = ownOpt(safeOpts, 'onCue');
@@ -451,7 +454,7 @@ export function createFaunaAudioController(
       const created = createCtxFn();
       if (created) {
         audioCtx = created;
-        ownsContext = true;
+        ownsContext = optOwnsContext !== false;
       }
     } catch {
       // Isolate throwing AudioContext factories.
