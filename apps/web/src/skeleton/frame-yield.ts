@@ -56,10 +56,18 @@ export function yieldToMain(): Promise<void> {
 }
 
 /**
+ * Safety fallback cap (ms) for `yieldAnimationFrame` when a visible window's `requestAnimationFrame`
+ * is stalled or occluded (#6695). Kept well above cold-boot frame times (> 32 ms) so a `setTimeout`
+ * never preempts `rAF` mid-frame and stacks work onto an unpainted frame. Hidden tabs already
+ * fast-path without `rAF`.
+ */
+export const YIELD_ANIMATION_FRAME_FALLBACK_MS = 250;
+
+/**
  * Yields to a fresh prioritized task after the current animation frame renders so heavy staggered
  * setup work never stacks onto the same animation frame (`long-animation-frame` >= 50 ms).
  * Prefers `globalThis.scheduler.yield()` after `requestAnimationFrame` (and when `rAF` is absent),
- * falling back cleanly in Node tests or background tabs (`<= 32 ms` cap).
+ * falling back cleanly in Node tests or background tabs (`<= 250 ms` stalled-rAF safety cap).
  */
 export function yieldAnimationFrame(): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -112,7 +120,7 @@ export function yieldAnimationFrame(): Promise<void> {
 
     const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     if (!isHidden && typeof requestAnimationFrame === 'function') {
-      fallbackTimer = scheduleTimeout(finish, 32);
+      fallbackTimer = scheduleTimeout(finish, YIELD_ANIMATION_FRAME_FALLBACK_MS);
       try {
         rafId = requestAnimationFrame(() => {
           rafId = undefined;
@@ -190,7 +198,6 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
   let draining = false;
   let sliceExhausted = false;
   let frameWorkMs = 0;
-  let frameStartWallMs = 0;
   let microtaskResetScheduled = false;
   let yieldResetPromise: Promise<void> | null = null;
 
@@ -226,13 +233,6 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
     }
   };
 
-  const resetFrameBudgetIfElapsed = (now: number): void => {
-    if (hasSeparateFrameYield && frameStartWallMs > 0 && now - frameStartWallMs >= 16) {
-      frameWorkMs = 0;
-      frameStartWallMs = 0;
-    }
-  };
-
   const scheduleMicrotaskReset = (): void => {
     if (hasSeparateFrameYield || microtaskResetScheduled) return;
     microtaskResetScheduled = true;
@@ -240,7 +240,6 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
       microtaskResetScheduled = false;
       if (!draining && !sliceExhausted && queue.length === 0) {
         frameWorkMs = 0;
-        frameStartWallMs = 0;
       }
     });
   };
@@ -253,7 +252,6 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
       }
       sliceExhausted = false;
       frameWorkMs = 0;
-      frameStartWallMs = 0;
       if (queue.length > 0 && !draining) {
         void drain();
       }
@@ -278,17 +276,13 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
           await safeYieldWith(frameYieldFn);
           sliceExhausted = false;
           frameWorkMs = 0;
-          frameStartWallMs = 0;
         } else if (nextJob?.yieldBeforeJob === true) {
           await safeYieldWith(yieldFn);
-          resetFrameBudgetIfElapsed(nowFn());
           if (sliceExhausted) continue;
         }
         const job = queue.shift();
         if (!job) continue;
         const jobStartMs = nowFn();
-        resetFrameBudgetIfElapsed(jobStartMs);
-        if (frameWorkMs === 0) frameStartWallMs = jobStartMs;
         execJob(job);
         frameWorkMs += Math.max(0, nowFn() - jobStartMs);
         if (alwaysYield || frameWorkMs >= budgetMs) {
@@ -324,8 +318,6 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
 
       if (!alwaysYield && !yieldBeforeJob && !draining && !sliceExhausted && queue.length === 0) {
         const jobStartMs = nowFn();
-        resetFrameBudgetIfElapsed(jobStartMs);
-        if (frameWorkMs === 0) frameStartWallMs = jobStartMs;
         execJob(job);
         frameWorkMs += Math.max(0, nowFn() - jobStartMs);
         if (frameWorkMs >= budgetMs) {
@@ -382,8 +374,8 @@ export interface MountLazyFlagOptions {
 /**
  * Loads a flag's runtime module and schedules its attachment through the shared frame-budget
  * queue (`enqueueFlagMount`) so concurrent `import().then(...)` resolutions never pile into a LoAF.
- * In `scheduler.yield()`-capable browsers, non-`'high'` priority mounts yield cleanly off the
- * `import().then` turn (`#6281`).
+ * In `scheduler.yield()`-capable browsers, mounts yield cleanly off the `import().then` turn
+ * (including `'high'` priority mounts while preserving queue priority, `#6281`, `#6695`).
  */
 export function mountLazyFlag<TMod>(
   loader: () => Promise<TMod>,
@@ -400,8 +392,7 @@ export function mountLazyFlag<TMod>(
   void loader()
     .then((mod) => {
       if (isStopped()) return;
-      const yieldBeforeJob =
-        opts.yieldBeforeMount ?? (opts.priority !== 'high' && getSchedulerYield() !== null);
+      const yieldBeforeJob = opts.yieldBeforeMount ?? getSchedulerYield() !== null;
       enqueueFlagMount(
         () => {
           if (isStopped()) return;
