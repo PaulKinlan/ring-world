@@ -2414,176 +2414,303 @@ describe('device-loss recovery retries (#5315)', () => {
     stopObs();
   });
 
-  it('skips encoding when swap texture is unavailable across 0x0, unconfigured, resize, or teardown (#6193)', async () => {
-    let w = 1280;
-    let h = 720;
-    let widthWrites = 0;
-    let configured: Record<string, unknown> | null = null;
-    let failConfigure = false;
-    let throwOnGetTexture = false;
-    let swapTexture: { width?: number; height?: number; createView?: () => unknown } = {
-      width: 0,
-      height: 0,
-      createView: () => ({}),
-    };
-    let commandEncoderCalls = 0;
-    let submitCalls = 0;
+  describe('swapchain safety (#6193, #6516)', () => {
+    function makeSwapchainHarness(initialWidth: number, initialHeight: number) {
+      let w = initialWidth;
+      let h = initialHeight;
+      let widthWrites = 0;
+      let configured: Record<string, unknown> | null = null;
+      let configureCalls = 0;
+      let failConfigure = false;
+      let throwOnGetTexture = false;
+      let swapTexture: { width?: number; height?: number; createView?: () => unknown } = {
+        width: 0,
+        height: 0,
+        createView: () => ({}),
+      };
+      let commandEncoderCalls = 0;
+      let submitCalls = 0;
+      const scopeStack: Array<GPUError | null> = [];
+      let uncapturedErrors = 0;
+      let nextValidationError: string | null = null;
 
-    const fakeDevice = {
-      features: new Set<string>(),
-      limits: { maxTextureDimension2D: 4096 },
-      lost: new Promise<GPUDeviceLostInfo>(() => {}),
-      addEventListener() {},
-      removeEventListener() {},
-      createBuffer: () => ({ destroy() {} }),
-      createShaderModule: () => ({}),
-      createBindGroupLayout: () => ({}),
-      createBindGroup: () => ({}),
-      createPipelineLayout: () => ({}),
-      createRenderPipeline: () => ({}),
-      createSampler: () => ({}),
-      createTexture: () => ({ createView: () => ({}), destroy() {} }),
-      createCommandEncoder() {
-        commandEncoderCalls++;
-        return {
-          beginRenderPass: () => ({
-            setPipeline() {},
-            setBindGroup() {},
-            setViewport() {},
-            setScissorRect() {},
-            draw() {},
-            end() {},
-          }),
-          finish: () => ({}),
-        };
-      },
-      queue: {
-        writeBuffer() {},
-        submit() {
-          submitCalls++;
+      const recordValidationError = (message: string) => {
+        if (scopeStack.length > 0) {
+          if (scopeStack[scopeStack.length - 1] === null) {
+            scopeStack[scopeStack.length - 1] = { message } as GPUError;
+          }
+        } else {
+          uncapturedErrors++;
+        }
+      };
+
+      const fakeDevice = {
+        features: new Set<string>(),
+        limits: { maxTextureDimension2D: 4096 },
+        lost: new Promise<GPUDeviceLostInfo>(() => {}),
+        addEventListener() {},
+        removeEventListener() {},
+        createBuffer: () => ({ destroy() {} }),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipeline: () => ({}),
+        createSampler: () => ({}),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createCommandEncoder() {
+          commandEncoderCalls++;
+          return {
+            beginRenderPass: () => ({
+              setPipeline() {},
+              setBindGroup() {},
+              setViewport() {},
+              setScissorRect() {},
+              draw() {},
+              end() {},
+            }),
+            finish: () => {
+              if (nextValidationError) recordValidationError('[Invalid CommandBuffer]');
+              return {};
+            },
+          };
         },
-      },
-      pushErrorScope() {},
-      popErrorScope: async () => null,
-      destroy() {},
-    } as unknown as GPUDevice;
+        queue: {
+          writeBuffer() {},
+          submit() {
+            if (nextValidationError) {
+              recordValidationError('[Queue].Submit([[Invalid CommandBuffer]])');
+              nextValidationError = null;
+            }
+            submitCalls++;
+          },
+        },
+        pushErrorScope() {
+          scopeStack.push(null);
+        },
+        popErrorScope: async () => scopeStack.pop() ?? null,
+        destroy() {},
+      } as unknown as GPUDevice;
 
-    const gpu = {
-      getPreferredCanvasFormat: () => 'bgra8unorm' as GPUTextureFormat,
-      async requestAdapter(): Promise<GPUAdapter> {
-        return {
-          features: new Set(),
-          info: { vendor: 'test', architecture: 'test', device: '', description: '' },
-          requestDevice: async () => fakeDevice,
-        } as unknown as GPUAdapter;
-      },
-    } as unknown as GPU;
+      const gpu = {
+        getPreferredCanvasFormat: () => 'bgra8unorm' as GPUTextureFormat,
+        async requestAdapter(): Promise<GPUAdapter> {
+          return {
+            features: new Set(),
+            info: { vendor: 'test', architecture: 'test', device: '', description: '' },
+            requestDevice: async () => fakeDevice,
+          } as unknown as GPUAdapter;
+        },
+      } as unknown as GPU;
 
-    const context = {
-      configure(c: Record<string, unknown>) {
-        if (failConfigure) throw new Error('context unconfigurable');
-        configured = c;
-      },
-      unconfigure() {
-        configured = null;
-      },
-      getConfiguration: () => configured,
-      getCurrentTexture() {
-        if (throwOnGetTexture) throw new DOMException('invalid swapchain', 'InvalidStateError');
-        return swapTexture;
-      },
-    };
-    const canvas = {
-      get width() {
-        return w;
-      },
-      set width(v: number) {
-        widthWrites++;
-        w = v;
-      },
-      get height() {
-        return h;
-      },
-      set height(v: number) {
-        h = v;
-      },
-      getContext: () => context,
-    } as unknown as OffscreenCanvas;
+      const context = {
+        configure(c: Record<string, unknown>) {
+          if (failConfigure) throw new Error('context unconfigurable');
+          configureCalls++;
+          configured = c;
+        },
+        unconfigure() {
+          configured = null;
+        },
+        getConfiguration: () => configured,
+        getCurrentTexture() {
+          if (throwOnGetTexture) throw new DOMException('invalid swapchain', 'InvalidStateError');
+          return swapTexture;
+        },
+      };
+      const canvas = {
+        get width() {
+          return w;
+        },
+        set width(v: number) {
+          widthWrites++;
+          w = v;
+        },
+        get height() {
+          return h;
+        },
+        set height(v: number) {
+          h = v;
+        },
+        getContext: () => context,
+      } as unknown as OffscreenCanvas;
 
-    const prevStage = globalThis.GPUShaderStage;
-    const prevBufUsage = globalThis.GPUBufferUsage;
-    const prevTexUsage = globalThis.GPUTextureUsage;
-    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
-    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
-      MAP_READ: 0x0001,
-      COPY_SRC: 0x0004,
-      COPY_DST: 0x0008,
-      UNIFORM: 0x0040,
-      QUERY_RESOLVE: 0x0200,
-    };
-    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = {
-      COPY_SRC: 0x01,
-      RENDER_ATTACHMENT: 0x10,
-      TEXTURE_BINDING: 0x04,
-    };
-
-    try {
-      const r = new Renderer({
+      return {
         canvas,
-        size: { width: 1280, height: 720 },
-        flags: new Set(),
-        quality: 'low',
-        passes: [],
         gpu,
-      });
-      await r.start();
-      // Matching canvas extent avoids redundant OffscreenCanvas width writes at boot.
-      expect(widthWrites).toBe(0);
-
-      // 0x0 canvas must not encode or submit.
-      w = 0;
-      h = 0;
-      r.frame(10);
-      expect(commandEncoderCalls).toBe(0);
-      expect(submitCalls).toBe(0);
-
-      // Restored canvas dimensions with an invalid 0x0 texture or throwing context still skips safely.
-      w = 1280;
-      h = 720;
-      r.frame(20);
-      expect(commandEncoderCalls).toBe(0);
-
-      throwOnGetTexture = true;
-      swapTexture = { width: 1280, height: 720, createView: () => ({}) };
-      r.frame(30);
-      expect(commandEncoderCalls).toBe(0);
-
-      // Dropped configuration where reconfigure throws skips safely.
-      throwOnGetTexture = false;
-      configured = null;
-      failConfigure = true;
-      r.frame(40);
-      expect(commandEncoderCalls).toBe(0);
-
-      // Recovering configuration + valid texture submits normally; redundant resize is a no-op.
-      failConfigure = false;
-      r.resize(1280, 720, 1);
-      expect(widthWrites).toBe(0);
-      r.frame(50);
-      expect(commandEncoderCalls).toBe(1);
-      expect(submitCalls).toBe(1);
-
-      // Teardown prevents subsequent frame() or resize() calls from encoding or mutating canvas.
-      r.destroy();
-      r.resize(800, 600, 1);
-      expect(w).toBe(1280);
-      r.frame(60);
-      expect(commandEncoderCalls).toBe(1);
-      expect(submitCalls).toBe(1);
-    } finally {
-      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
-      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
-      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
+        recordValidationError,
+        setDimensions(nextW: number, nextH: number) {
+          w = nextW;
+          h = nextH;
+        },
+        get width() {
+          return w;
+        },
+        get widthWrites() {
+          return widthWrites;
+        },
+        get configureCalls() {
+          return configureCalls;
+        },
+        setConfigured(v: Record<string, unknown> | null) {
+          configured = v;
+        },
+        setFailConfigure(v: boolean) {
+          failConfigure = v;
+        },
+        setThrowOnGetTexture(v: boolean) {
+          throwOnGetTexture = v;
+        },
+        setSwapTexture(tex: { width?: number; height?: number; createView?: () => unknown }) {
+          swapTexture = tex;
+        },
+        setNextValidationError(msg: string | null) {
+          nextValidationError = msg;
+        },
+        get commandEncoderCalls() {
+          return commandEncoderCalls;
+        },
+        get submitCalls() {
+          return submitCalls;
+        },
+        get uncapturedErrors() {
+          return uncapturedErrors;
+        },
+      };
     }
+
+    function withWebGpuGlobals<T>(fn: () => Promise<T>): Promise<T> {
+      const prevStage = globalThis.GPUShaderStage;
+      const prevBufUsage = globalThis.GPUBufferUsage;
+      const prevTexUsage = globalThis.GPUTextureUsage;
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+        MAP_READ: 0x0001,
+        COPY_SRC: 0x0004,
+        COPY_DST: 0x0008,
+        UNIFORM: 0x0040,
+        QUERY_RESOLVE: 0x0200,
+      };
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = {
+        COPY_SRC: 0x01,
+        RENDER_ATTACHMENT: 0x10,
+        TEXTURE_BINDING: 0x04,
+      };
+      return fn().finally(() => {
+        (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+        (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
+        (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
+      });
+    }
+
+    it('skips encoding when swap texture is unavailable across 0x0, unconfigured, resize, or teardown (#6193)', async () => {
+      const h = makeSwapchainHarness(1280, 720);
+      await withWebGpuGlobals(async () => {
+        const r = new Renderer({
+          canvas: h.canvas,
+          size: { width: 1280, height: 720 },
+          flags: new Set(),
+          quality: 'low',
+          passes: [],
+          gpu: h.gpu,
+        });
+        await r.start();
+        // Matching canvas extent avoids redundant OffscreenCanvas width writes at boot.
+        expect(h.widthWrites).toBe(0);
+
+        // 0x0 canvas must not encode or submit.
+        h.setDimensions(0, 0);
+        r.frame(10);
+        expect(h.commandEncoderCalls).toBe(0);
+        expect(h.submitCalls).toBe(0);
+
+        // Restored canvas dimensions with an invalid 0x0 texture or throwing context still skips safely.
+        h.setDimensions(1280, 720);
+        r.frame(20);
+        expect(h.commandEncoderCalls).toBe(0);
+
+        h.setThrowOnGetTexture(true);
+        h.setSwapTexture({ width: 1280, height: 720, createView: () => ({}) });
+        r.frame(30);
+        expect(h.commandEncoderCalls).toBe(0);
+
+        // Dropped configuration where reconfigure throws skips safely.
+        h.setThrowOnGetTexture(false);
+        h.setConfigured(null);
+        h.setFailConfigure(true);
+        r.frame(40);
+        expect(h.commandEncoderCalls).toBe(0);
+
+        // Recovering configuration + valid texture submits normally; redundant resize is a no-op.
+        h.setFailConfigure(false);
+        r.resize(1280, 720, 1);
+        expect(h.widthWrites).toBe(0);
+        r.frame(50);
+        expect(h.commandEncoderCalls).toBe(1);
+        expect(h.submitCalls).toBe(1);
+
+        // Teardown prevents subsequent frame() or resize() calls from encoding or mutating canvas.
+        r.destroy();
+        r.resize(800, 600, 1);
+        expect(h.width).toBe(1280);
+        r.frame(60);
+        expect(h.commandEncoderCalls).toBe(1);
+        expect(h.submitCalls).toBe(1);
+      });
+    });
+
+    it('skips stale swapchain dimensions and recovers from transient Invalid Texture across DPR resize (#6516)', async () => {
+      const h = makeSwapchainHarness(1297, 582);
+      h.setSwapTexture({ width: 1297, height: 582, createView: () => ({}) });
+      await withWebGpuGlobals(async () => {
+        const r = new Renderer({
+          canvas: h.canvas,
+          size: { width: 1297, height: 582 },
+          flags: new Set(),
+          quality: 'low',
+          passes: [],
+          gpu: h.gpu,
+        });
+        await r.start();
+        const bootConfigures = h.configureCalls;
+        r.frame(10);
+        expect(h.commandEncoderCalls).toBe(1);
+        expect(h.submitCalls).toBe(1);
+        expect(h.uncapturedErrors).toBe(0);
+
+        // Step DPR down: 997.5x447.5 @ 0.8 -> 798x358.
+        r.resize(997.5, 447.5, 0.8);
+        expect(h.configureCalls).toBe(bootConfigures + 1);
+
+        // Frame 1: stale 1297x582 swapchain texture must be skipped before encoder/submit.
+        r.frame(20);
+        expect(h.commandEncoderCalls).toBe(1);
+        expect(h.submitCalls).toBe(1);
+        expect(h.configureCalls).toBe(bootConfigures + 2);
+
+        // Frame 2: driver returns 798x358 Invalid Texture during transition -> caught by error scope, 0 uncaptured errors, triggers reconfigure.
+        const invalidMsg =
+          '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).';
+        h.setNextValidationError(invalidMsg);
+        h.setSwapTexture({
+          width: 798,
+          height: 358,
+          createView: () => {
+            h.recordValidationError(invalidMsg);
+            return {};
+          },
+        });
+        r.frame(30);
+        await Promise.resolve();
+        expect(h.uncapturedErrors).toBe(0);
+        expect(h.configureCalls).toBe(bootConfigures + 3);
+
+        // Frame 3: recovered valid 798x358 texture renders cleanly with 0 uncaptured errors.
+        h.setSwapTexture({ width: 798, height: 358, createView: () => ({}) });
+        r.frame(40);
+        expect(h.uncapturedErrors).toBe(0);
+        expect(h.submitCalls).toBe(3);
+      });
+    });
   });
 });
