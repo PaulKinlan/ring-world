@@ -13,7 +13,8 @@ function deferred<T>() {
 }
 
 function fixture() {
-  const sent = vi.fn();
+  const result = deferred<unknown>();
+  const sent = vi.fn((message: unknown) => result.resolve(message));
   const scope: WorkerScope = {
     postMessage: sent,
     addEventListener: vi.fn(),
@@ -25,45 +26,42 @@ function fixture() {
   const frame = { v: PROTOCOL_VERSION, type: 'firstFrame', ms: 6148 };
   const shot = shotFrameScope(scope, () => device);
   shot.postMessage(frame);
-  return { sent, work, loss, frame, shot };
+  return { sent, work, loss, frame, shot, result: result.promise };
 }
 
 describe('bench shot first submission', () => {
   it('forwards telemetry immediately but waits for GPU completion before firstFrame', async () => {
-    const { sent, work, frame, shot } = fixture();
+    const { sent, work, frame, shot, result } = fixture();
     expect(sent).not.toHaveBeenCalled();
     const telemetry = { type: 'obs' };
     const transfer = [new ArrayBuffer(4)];
+    sent.mockImplementationOnce(() => {});
     shot.postMessage(telemetry, transfer);
     expect(sent).toHaveBeenCalledWith(telemetry, transfer);
     work.resolve();
-    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith(frame));
+    expect(await result).toBe(frame);
   });
 
   it('fails instead of reporting a blank shot when the device dies during submission', async () => {
-    const { sent, work, loss } = fixture();
+    const { sent, work, loss, result } = fixture();
     const message = 'A valid external Instance reference no longer exists';
     loss.resolve({ message });
     work.resolve();
-    await vi.waitFor(() =>
-      expect(sent).toHaveBeenCalledWith({
-        v: PROTOCOL_VERSION,
-        type: 'fatal',
-        reason: expect.stringContaining(message),
-      }),
-    );
+    expect(await result).toEqual({
+      v: PROTOCOL_VERSION,
+      type: 'fatal',
+      reason: expect.stringContaining(message),
+    });
     expect(sent).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces queue rejection even without a loss notification', async () => {
-    const { sent, work } = fixture();
+    const { result, work } = fixture();
     work.reject(new Error('queue failed'));
-    await vi.waitFor(() =>
-      expect(sent).toHaveBeenCalledWith({
-        v: PROTOCOL_VERSION,
-        type: 'fatal',
-        reason: expect.stringContaining('queue failed'),
-      }),
-    );
+    expect(await result).toEqual({
+      v: PROTOCOL_VERSION,
+      type: 'fatal',
+      reason: expect.stringContaining('queue failed'),
+    });
   });
 });
