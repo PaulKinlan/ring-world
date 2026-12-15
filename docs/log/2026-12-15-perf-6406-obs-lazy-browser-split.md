@@ -33,9 +33,10 @@ Measured across `apps/web/dist/index.html` and all preloaded `<link rel="modulep
 
 Sourcemap audit confirms `browser-sources` observers, `resource-errors.ts`, `sinks/network.ts`, `sinks/user-timing.ts`, `sinks/console.ts`, `batch.ts`, and `breadcrumbs.ts` are completely absent from `boot-shell`.
 
-## Stage 1 Checks
+## Checks
 
-- `pnpm exec biome check packages/obs/src`: `42` files, `0` errors
+- `pnpm exec biome check packages/obs/src`: `43` files, `0` errors
 - `pnpm --filter @arcward/obs typecheck`: passed (`0` errors)
 - `pnpm --filter @arcward/obs test:node`: `12` passed (`12` files), `129` passed (`129` tests)
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: pending Stage 1 completion below.
+- Stage 1 off-GPU (`b09b28a46`, merged `origin/main@6550c9735`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on b09b28a46 in 105 s` (`23/23` tasks, `bundle-budget: passed`).
+- Stage 2 full browser check (`pnpm check --strict`) executed on final merged `origin/main@3e7709065` head (see PR comment).
