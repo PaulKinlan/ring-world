@@ -2,6 +2,7 @@
 // `packages/worldgen/src/telescope/wasm/` (#5268, #6129).
 import { dcos, dsin } from '@arcward/detmath';
 import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { TELESCOPE_BASE_KERNEL_WASM_B64, TELESCOPE_COMPOSE_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -200,6 +201,14 @@ let cachedComposeMod: WebAssembly.Module | null = null;
 let cachedRuntime: TelescopeWasmRuntime | null | undefined;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  if (cachedRuntime) cachedRuntime = undefined;
+});
+
+/** Releases the 19-page telescope WASM instances while keeping compiled Modules cached. */
+export function disposeTelescopeWasmInstances(): void {
+  idleController.dispose();
+}
 
 /** Returns the raw compiled `telescope-base-kernel.wasm` bytes (`<= 4,096 B`, 0 imports). */
 export function getTelescopeBaseKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -227,7 +236,10 @@ export function isTelescopeWasmAvailable(): boolean {
 
 export function getRuntime(): TelescopeWasmRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) idleController.touch();
+    return cachedRuntime;
+  }
   if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
     wasmUnavailable = true;
     cachedRuntime = null;
@@ -301,6 +313,7 @@ export function getRuntime(): TelescopeWasmRuntime | null {
       lastComposeCtx: null,
     };
     initGradientTable(bb);
+    idleController.touch();
     return cachedRuntime;
   } catch {
     wasmUnavailable = true;

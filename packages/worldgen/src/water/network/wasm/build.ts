@@ -18,6 +18,7 @@ const MAX_SYNC_WASM_BYTES = 4096;
 const MODULES = [
   { name: 'network-kernel', constName: 'WATER_NETWORK_KERNEL_WASM_B64' },
   { name: 'flood-kernel', constName: 'WATER_FLOOD_KERNEL_WASM_B64' },
+  { name: 'grid-kernel', constName: 'WATER_GRID_KERNEL_WASM_B64' },
 ] as const;
 const checkOnly = process.argv.includes('--check');
 
