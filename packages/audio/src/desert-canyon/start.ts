@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `DesertCanyonProcessor`
 // (`arcward-desert-canyon`, 22nd registered procedural AudioWorklet).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeDesertCanyonTargets,
   DESERT_CANYON_PROCESSOR_NAME,
@@ -85,7 +87,7 @@ export function startDesertCanyon(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;
