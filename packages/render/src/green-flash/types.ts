@@ -5,7 +5,7 @@ import { PASS_ORDER } from '@arcward/core';
 /** Feature flag enabling the sunset & sunrise atmospheric dispersion emerald Green Flash pass. */
 export const GREEN_FLASH_FLAG = 'green-flash';
 
-/** Pass execution order: unused slot `PASS_ORDER.clouds + 69` (379), strictly after `valley-inversion` (378) and before `post` (400). */
+/** Pass execution order: unused slot `PASS_ORDER.clouds + 69` (379), strictly after slot 378 and before `post` (400). */
 export const GREEN_FLASH_PASS_ORDER = PASS_ORDER.clouds + 69;
 
 /** Uniform buffer size: 24 floats = 6 x vec4<f32> = 96 bytes. */

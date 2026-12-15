@@ -284,13 +284,20 @@ const SIM_OPTIN_SHARED_GROUP = {
   includeDependenciesRecursively: false,
 } as const;
 
-const WORLDGEN_OPTIN_SHARED_GROUP = {
-  name: 'worldgen-optin-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/](?:placement|shapes|tree-of-life|wasm)|volume|transit|faults|groves|hull|journeys|telescope|weather)[\\/]/,
+/**
+ * Core `@arcward/worldgen` modules shared across the ES worker graph (`#6545`).
+ * Replaces the broad `worldgen-shared` and `worldgen-optin-shared` catch-alls in the worker
+ * target so `sim-boot` and `worldgen-boot` share a single core worldgen chunk (below `layers`
+ * at priority 20) without pooling opt-in `ecology`/`features`/`life`/`volume`/`transit`/`weather`
+ * modules into their cold closures; Rolldown splits any remaining opt-in overlap by exact importer.
+ */
+const WORKER_WORLDGEN_CORE_SHARED_GROUP = {
+  name: 'worldgen-core-shared',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/]))/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
-  priority: 8,
+  priority: 10,
   includeDependenciesRecursively: false,
 } as const;
 
@@ -353,8 +360,7 @@ export function createRolldownChunkConfig(
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,
           SIM_SHARED_GROUP,
-          WORLDGEN_OPTIN_SHARED_GROUP,
-          WORLDGEN_SHARED_GROUP,
+          WORKER_WORLDGEN_CORE_SHARED_GROUP,
           WORKER_AUDIO_LIGHT_SHARED_GROUP,
         ]
       : [
