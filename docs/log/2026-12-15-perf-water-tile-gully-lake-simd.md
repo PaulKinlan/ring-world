@@ -39,3 +39,5 @@ Vectorize `packages/worldgen/src/water/carve/tile-wasm/tile-gully-lake-kernel.wa
   - `biome check` on `packages/worldgen/src/water/carve/tile-wasm/`: pass
   - `@arcward/worldgen` full vitest run (`180 passed | 1 skipped (181)`, `1023 passed | 1 skipped (1024)`) and `@arcward/tool-check` (`31 passed (31)`, `233 passed (233)`)
   - Stage 1 (`--strict --browser=none`, `0` Chromium) on non-doc head `a81a1cc16`: `pnpm check passed on a81a1cc16 in 88 s` (`repo checks: 4.6 s`, `Tasks: 17/17`, `bundle-budget: passed`).
+  - `Workers Builds: arcward`: `completed` / `success` on `91a1314d6` (identical non-doc tree).
+  - Stage 2 (`pnpm check --strict` with browser tests) on `91a1314d6`: `pnpm check passed on 91a1314d6 in 11 s` (`@arcward/worldgen:test:browser`: `23/23` files, `34/34` tests passed in `3.30s`; `[chromium-perf] generateTile (great): L0 = 0.354 ms, L6 = 0.298 ms`; `(orbital): L0 = 0.393 ms, L6 = 0.270 ms`).
