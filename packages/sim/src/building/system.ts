@@ -2,7 +2,7 @@
 // unless `?flags=building` or `setBuildingEnabled(world, true)`).
 import type { Ground, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringKeyForSpec } from '../atlas/state.ts';
+import { ringKeyForSpec } from '../atlas/ring-key.ts';
 import type { System, World } from '../core/types.ts';
 import { getPlayerGround } from '../player/system.ts';
 import { createBuildingInstanceBuffer, RingBuildingLog } from './log.ts';
