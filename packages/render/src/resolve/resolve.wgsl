@@ -339,7 +339,8 @@ fn resolvePrepare(
     sampleW,
     wMax,
     wStore,
-    alpha - fromSample > hf(0.03) && max(spread.x, max(spread.y, spread.z)) >= hf(0.02),
+    alpha - fromSample > hf(0.03) && max(spread.x, max(spread.y, spread.z)) >= hf(0.02) &&
+      !(resetHistory && (R_SCALE_ONE || R_LOW_QUALITY)),
   );
 }
 

@@ -26,7 +26,7 @@ import type { UniformInputs } from './uniforms.ts';
 export const HIFI_FLAG = 'render-hifi';
 
 /** Single-frame camera jump (metres) that triggers `resetHistory()` instead of reprojection. */
-export const TELEPORT_RESET_M = 100;
+export const TELEPORT_RESET_M = 1000;
 
 /**
  * Hooks supplied by a temporal resolve / dynamic-resolution pass (typically PASS_ORDER.resolve)
