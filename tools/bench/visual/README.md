@@ -13,7 +13,9 @@ ring renderer for before/after comparison across render changes (`docs/design/33
 
 At 320×180 on a hardware adapter (including Apple Metal), the runner samples after terrain
 readiness at 300 ms intervals for `ref-under-the-plate` (three consecutive frames) and
-`ref-high-day` (four, to catch later transitions). Every pair within the window must
+`ref-high-day` (four consecutive frames). High day keeps sampling through at least
+sample seven, the last point at which a transition can still be followed by three
+quiet intervals within the ten-sample limit (#6730). Every pair within the window must
 change at most 2% of pixels by more than 16/channel and have mean
 RGB change ≤2. Comparing the first and last frames catches cumulative drift (#6441).
 It compares or saves the last unmodified screenshot, never choosing by baseline similarity.

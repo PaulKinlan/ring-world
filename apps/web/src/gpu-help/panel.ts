@@ -357,9 +357,17 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
   };
   root.addEventListener('keydown', onKeyDown);
 
-  focusElement(root);
-
   let removed = false;
+  // Keep focus out of the import task that just styled and inerted the page.
+  const view = doc.defaultView;
+  if (view?.requestAnimationFrame) {
+    view.requestAnimationFrame(() => {
+      if (!removed && root.isConnected && !root.contains(doc.activeElement)) focusElement(root);
+    });
+  } else {
+    focusElement(root);
+  }
+
   const remove = (): void => {
     if (removed) return;
     removed = true;
