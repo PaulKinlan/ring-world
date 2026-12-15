@@ -16,7 +16,7 @@ import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const SEA_TRAFFIC_FLAG = 'sea-traffic';
-/** Runs after water (280), strictly before shore-glow (290), habitat-lights (292) & atmosphere (300). */
+/** Runs after water (280), strictly before slot 290, habitat-lights (292) & atmosphere (300). */
 export const SEA_TRAFFIC_PASS_ORDER = PASS_ORDER.water + 6; // 286
 /** Hue-preserving linear HDR cap for sunlit sails and dusk mast-head lanterns. */
 export const SEA_TRAFFIC_HDR_CAP = 2.6;
