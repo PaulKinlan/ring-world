@@ -4,8 +4,9 @@
 // downshift on sustained `render.tier-heavy` signals when neither `?q=` nor an Options pick pins
 // the tier. `?flags=no-four-tier-quality` restores legacy 2-tier behavior. Heavy boot stays lazy.
 import { obs } from '@arcward/obs';
-import type { FourTierQualityHandle } from '../four-tier-quality/boot.ts';
+import { attachFourTierQuality, type FourTierQualityHandle } from '../four-tier-quality/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const FOUR_TIER_QUALITY_FLAG = 'four-tier-quality';
 
@@ -20,19 +21,24 @@ const flag: FeatureFlag = {
     let stopped = false;
     let handle: FourTierQualityHandle | undefined;
 
-    void import('../four-tier-quality/boot.ts')
-      .then(({ attachFourTierQuality }) => {
+    mountLazyFlag(
+      () => Promise.resolve({ attachFourTierQuality }),
+      ({ attachFourTierQuality: attach }) => {
         if (stopped) return;
-        const mounted = attachFourTierQuality(app);
+        const mounted = attach(app);
         if (stopped) {
           mounted.stop();
           return;
         }
         handle = mounted;
-      })
-      .catch((err: unknown) => {
-        obs.error(err, { kind: 'flags.four-tier-quality.boot' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { kind: 'flags.four-tier-quality.boot' });
+        },
+      },
+    );
 
     return () => {
       stopped = true;
