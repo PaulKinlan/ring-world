@@ -233,7 +233,7 @@ export function samplePipTelemetry(
       sectorWord = '--';
     }
     try {
-      const clock = formatLocalSolarClock(tAt(spec, pos, timeS));
+      const clock = formatLocalSolarClock(tAt(spec, pos, timeS, app?.flags));
       localTimeLabel = clock.localTimeLabel;
       solarPhase = clock.solarPhase;
     } catch {
