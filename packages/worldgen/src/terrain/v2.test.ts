@@ -5,6 +5,7 @@
 // - Bounded WASM module size (<= 4,096 B) and bounded linear memory (maxPages = 14)
 // - Organic smoothness metrics & incremental tile cost vs v1
 import {
+  childKeys,
   TILE_HEIGHT_SAMPLES,
   TILE_LEVELS,
   TILE_MATERIAL_SAMPLES,
@@ -12,6 +13,7 @@ import {
   type TileData,
   type TileKey,
   tilesAround,
+  WATER_KIND_IDS,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
@@ -351,5 +353,88 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     const measured = `delta norm=${deltaNormMs.toFixed(4)}ms (raw=${deltaRawMs.toFixed(4)}ms, factor=${sharedFactor.toFixed(2)}, v1=${(m1.ms / batch).toFixed(4)}ms, v2=${(m2.ms / batch).toFixed(4)}ms, realBudget=${realBudgetMs}ms, rule9Ceiling=${rule9CeilingMs}ms)`;
     console.info(`[terrain-v2] ${measured}`);
     expect(deltaNormMs, measured).toBeLessThan(rule9CeilingMs);
+  });
+
+  it('skips sub-texel gatherRegion on v2 L12 while preserving sea water, seams, L0..L11 carving, and v1 L12 parity (#6561)', () => {
+    const l12 = TILE_LEVELS - 1;
+    const step12 = 1 << l12;
+    for (const preset of ['small', 'bishop', 'orbital', 'tuned', 'great'] as const) {
+      const ctxV2 = makeV2Ctx(`amber-hollow`, preset);
+      const count12 = tilesAround(l12, ctxV2.spec.circumferenceM);
+      const key: TileKey = { level: l12, ts: 0, tu: 0 };
+      const tile = generateTile(ctxV2, key);
+      const tsTile = generateTileTs(ctxV2, key);
+      assertTilesBitExact(tile, tsTile, `${preset} v2 L12 wasm vs ts`);
+
+      // Heights match uncarved v2 base heights (no province/fine gatherRegion ran) and sea water stays exact.
+      const baseH = fillTileBaseHeightsV2Wasm(ctxV2, 0, 0, step12, 0);
+      expect(baseH).not.toBeNull();
+      if (baseH) {
+        let seaCount = 0;
+        for (let i = 0; i < tile.heights.length; i++) {
+          expect(Object.is(tile.heights[i], Math.fround(baseH[i] as number))).toBe(true);
+        }
+        for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+          for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
+            const b = baseH[hIndex(vx + 1, vy + 1)] as number;
+            const m = mIndex(vx, vy);
+            const wk = tile.waterKind?.[m] ?? WATER_KIND_IDS.none;
+            if (b < ctxV2.waterLevelM) {
+              seaCount++;
+              expect(wk).toBe(WATER_KIND_IDS.sea);
+              expect(tile.waterSurface?.[m]).toBe(ctxV2.waterLevelM);
+            } else {
+              expect(wk).toBe(WATER_KIND_IDS.none);
+            }
+          }
+        }
+        if (seaCount === 0) expect(tile.waterKind).toBeUndefined();
+      }
+
+      // Same-level E/W, S/N, and ts=0 wrap seams remain exact Object.is.
+      const east = generateTile(ctxV2, { level: l12, ts: 1 % count12, tu: 0 });
+      const north = generateTile(ctxV2, { level: l12, ts: 0, tu: 1 });
+      const wrapWest = generateTile(ctxV2, { level: l12, ts: count12 - 1, tu: 0 });
+      assertEastWestSeamExact(tile, east, `${preset} v2 L12 E/W`);
+      assertSouthNorthSeamExact(tile, north, `${preset} v2 L12 S/N`);
+      assertEastWestSeamExact(wrapWest, tile, `${preset} v2 L12 wrap`);
+
+      // Coincident vertices stay within omittedOctaveBound(L12 -> L11).
+      const bound = omittedOctaveBound(ctxV2, l12, l12 - 1);
+      const children = childKeys(key).map((ck) => generateTile(ctxV2, ck));
+      for (let vy = 0; vy <= TILE_QUADS; vy++) {
+        const cr = vy < TILE_QUADS / 2 ? 0 : 1;
+        const cy = vy < TILE_QUADS / 2 ? vy * 2 : (vy - TILE_QUADS / 2) * 2;
+        for (let vx = 0; vx <= TILE_QUADS; vx++) {
+          const cc = vx < TILE_QUADS / 2 ? 0 : 1;
+          const cx = vx < TILE_QUADS / 2 ? vx * 2 : (vx - TILE_QUADS / 2) * 2;
+          const child = children[cr * 2 + cc] as TileData;
+          const diff = Math.abs(
+            (child.heights[hIndex(cx + 1, cy + 1)] as number) -
+              (tile.heights[hIndex(vx + 1, vy + 1)] as number),
+          );
+          expect(diff, `${preset} v2 L12->L11 (${vx},${vy})`).toBeLessThanOrEqual(bound + 2e-3);
+        }
+      }
+    }
+
+    // L11 on v2 and L12 on v1 still perform full water carving (unchanged).
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const smallV2 = ringContext({ ...smallSpec, terrainVersion: 2 });
+    const l11V2 = generateTile(smallV2, { level: 11, ts: 0, tu: 0 });
+    const l11HasInland =
+      l11V2.waterKind?.some(
+        (k) =>
+          k === WATER_KIND_IDS.lake || k === WATER_KIND_IDS.river || k === WATER_KIND_IDS.stream,
+      ) ?? false;
+    expect(l11HasInland).toBe(true);
+
+    const smallV1 = ringContext(smallSpec);
+    const l12V1 = generateTile(smallV1, { level: l12, ts: 0, tu: 0 });
+    assertTilesBitExact(l12V1, generateRingV1Tile(smallV1, { level: l12, ts: 0, tu: 0 }), 'v1 L12');
+    const l12V1HasInland =
+      l12V1.waterKind?.some((k) => k === WATER_KIND_IDS.lake || k === WATER_KIND_IDS.river) ??
+      false;
+    expect(l12V1HasInland).toBe(true);
   });
 });

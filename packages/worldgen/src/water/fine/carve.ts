@@ -643,7 +643,9 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
 
 // ---- fine carve block cache & region gather ----------------------------------------------
 
-const MAX_FINE_CARVE_BLOCKS = 16;
+// Sized to match MAX_SUB_LATTICES (128) in sublattice.ts so a single L11 (36 blocks) or
+// L12 (up to 100 blocks on great/orbital) tile does not self-evict its prepared blocks (#6561).
+const MAX_FINE_CARVE_BLOCKS = 128;
 const BLOCK_J_BIAS = 65536;
 const BLOCK_J_STRIDE = 131072; // 2^17; fast numeric key when |bj| < 65536 and bi * stride + bjOffset <= MAX_SAFE_INTEGER
 const fineCarveCache = new WeakMap<RingContext, Map<number | string, ProvinceCarve>>();
