@@ -1,9 +1,11 @@
+import type { RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   DEFAULT_LIFE_DENSITY_MODE,
   MANAGED_MICRO_ECOLOGY_IDS as ids,
   MicroEcologySerenityDirector,
+  VistaEcology,
 } from './micro-ecology-director.ts';
 
 const meadow = {
@@ -104,4 +106,72 @@ it('reuses buffers and stays within the 0.03 ms evaluate budget (10x Rule 9)', a
   console.log('Serenity ms/evaluate', ms, 'raw', timing.ms / 100000);
   expect(ms).toBeLessThan(0.3);
   expect(d.gains).toBe(gains);
+});
+
+it('manages micro-life without pinning the default flag, honors opt-outs, and suppresses fireflies beside meadow-fireflies (#6553)', () => {
+  const microIdx = ids.indexOf('micro-life');
+  const fireflyIdx = ids.indexOf('meadow-fireflies');
+  expect(microIdx).toBeGreaterThanOrEqual(0);
+
+  // Default-on `micro-life` flag does not pin it to 1.0 over underwater or daytime serene slots.
+  const bare = new VistaEcology('serene', new Set(['micro-life']));
+  bare.evaluate(sea, 2);
+  expect(bare.gains[microIdx]).toBe(0);
+  bare.reset();
+  bare.evaluate({ ...meadow, ground: 30 }, 2);
+  expect(bare.gains[microIdx]).toBe(0);
+
+  // At night in a vegetated meadow, both meadow-fireflies and micro-life run, with firefly suppression on.
+  const nightMeadow = { ...meadow, sunDirZ: -1 };
+  const microPass = {
+    name: 'micro-life',
+    order: 320,
+    init: async () => {},
+    setRing: () => {},
+    encode: () => {},
+    destroy: () => {},
+    setSerenityGain: vi.fn(),
+    setFireflySuppressed: vi.fn(),
+  } as RenderPass & {
+    setSerenityGain: ReturnType<typeof vi.fn>;
+    setFireflySuppressed: ReturnType<typeof vi.fn>;
+  };
+  bare.reset();
+  bare.evaluate(nightMeadow, 2);
+  expect(bare.gains[fireflyIdx]).toBeGreaterThan(0.9);
+  expect(bare.gains[microIdx]).toBeGreaterThan(0.9);
+  expect(bare.allow(microPass)).toBe(true);
+  expect(microPass.setSerenityGain).toHaveBeenLastCalledWith(bare.gains[microIdx], 0.75);
+  expect(microPass.setFireflySuppressed).toHaveBeenLastCalledWith(true);
+
+  // On barren night terrain (no meadow-fireflies), micro-life keeps its own fireflies.
+  bare.reset();
+  bare.evaluate({ ...nightMeadow, cover: 0 }, 2);
+  expect(bare.gains[fireflyIdx]).toBe(0);
+  expect(bare.gains[microIdx]).toBeGreaterThan(0.9);
+  expect(bare.allow(microPass)).toBe(true);
+  expect(microPass.setFireflySuppressed).toHaveBeenLastCalledWith(false);
+
+  // Minimal mode silences micro-life and clears density scale.
+  bare.mode = 'minimal';
+  bare.evaluate(nightMeadow, 1);
+  expect(bare.allow(microPass)).toBe(false);
+  expect(microPass.setSerenityGain).toHaveBeenLastCalledWith(0, 0);
+
+  // Explicit opt-outs and `no-render-hifi` (without explicit `micro-life`) mute micro-life.
+  for (const flags of [
+    new Set(['no-micro-life']),
+    new Set(['-micro-life']),
+    new Set(['no-render-hifi']),
+  ]) {
+    const muted = new MicroEcologySerenityDirector('rich', flags);
+    muted.evaluate(nightMeadow, 2);
+    expect(muted.gains[microIdx]).toBe(0);
+  }
+  const overrideHifi = new MicroEcologySerenityDirector(
+    'rich',
+    new Set(['no-render-hifi', 'micro-life']),
+  );
+  overrideHifi.evaluate(nightMeadow, 2);
+  expect(overrideHifi.gains[microIdx]).toBeGreaterThan(0.9);
 });
