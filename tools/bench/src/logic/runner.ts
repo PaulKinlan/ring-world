@@ -164,7 +164,8 @@ async function executeLogicSuite(
     const stdoutTasks = parseSuiteStdout(res.stdout, ctx).filter((t) =>
       matchesVariantFilter(t.variant, variants),
     );
-    const ok = res.exitCode === 0 && !res.timedOut;
+    const parityFailures = stdoutTasks.filter((t) => !t.parityOk).length;
+    const ok = res.exitCode === 0 && !res.timedOut && parityFailures === 0;
     return {
       outcome: {
         suiteId: suite.suiteId,
@@ -174,13 +175,15 @@ async function executeLogicSuite(
         ok,
         durationMs: Math.max(0, Date.now() - startedAt),
         taskCount: stdoutTasks.length,
-        parityFailures: 0,
+        parityFailures,
         ...(ok
           ? {}
           : {
               error: res.timedOut
                 ? `timed out after ${timeoutMs}ms`
-                : res.stderr.trim() || `exited with code ${res.exitCode}`,
+                : parityFailures > 0
+                  ? `${parityFailures} parity failure(s)`
+                  : res.stderr.trim() || `exited with code ${res.exitCode}`,
             }),
       },
       tasks: stdoutTasks,
@@ -250,7 +253,7 @@ async function executeLogicSuite(
 
 /**
  * Discovers, executes, aggregates, and ranks all matching logic benchmark suites across
- * `packages/*` and `apps/*`.
+ * `packages/*`, `apps/*`, and `tools/*`.
  */
 export async function runLogicBenchmarks(
   options: RunLogicBenchmarksOptions = {},

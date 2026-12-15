@@ -219,12 +219,24 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     );
   });
 
-  it('builds a valid outward CW-wound monolith mesh within Float32/Uint16 bounds', () => {
+  it('builds a valid welded smooth outward CW-wound monolith mesh within Float32/Uint16 and VRAM bounds (#6577)', () => {
     const mesh = buildEchoStoneMesh();
     const vertexCount = mesh.vertices.length / ECHO_STONE_VERTEX_FLOATS;
-    expect(vertexCount).toBeGreaterThan(24);
+    const triCount = mesh.indexCount / 3;
+    expect(Number.isInteger(vertexCount)).toBe(true);
+    expect(vertexCount).toBeGreaterThan(400);
+    expect(vertexCount).toBeLessThan(65_535);
     expect(mesh.indexCount).toBe(mesh.indices.length);
     expect(mesh.indexCount % 3).toBe(0);
+    // WebGPU queue.writeBuffer requires a 4-byte-aligned byteLength for Uint16Array indices.
+    expect(mesh.indices.byteLength % 4).toBe(0);
+    expect(triCount).toBeGreaterThanOrEqual(800);
+    expect(triCount).toBeLessThanOrEqual(1_600);
+    // Welded smooth vertices stay well below v/t = 0.9 (old flat hex prism was 1.91).
+    expect(vertexCount / triCount).toBeLessThanOrEqual(0.9);
+    // Static vertex + index VRAM stays strictly under 64 KiB.
+    expect(mesh.vertices.byteLength + mesh.indices.byteLength).toBeLessThan(65_536);
+
     for (let i = 0; i < mesh.vertices.length; i++) {
       expect(Number.isFinite(mesh.vertices[i])).toBe(true);
     }
@@ -232,12 +244,59 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
       expect(mesh.indices[i]).toBeGreaterThanOrEqual(0);
       expect(mesh.indices[i]).toBeLessThan(vertexCount);
     }
+
+    let minZ = Number.POSITIVE_INFINITY;
+    let maxZ = Number.NEGATIVE_INFINITY;
+    let maxR = 0;
+    const accents = new Set<number>();
     for (let v = 0; v < vertexCount; v++) {
       const b = v * ECHO_STONE_VERTEX_FLOATS;
+      const x = mesh.vertices[b] ?? 0;
+      const y = mesh.vertices[b + 1] ?? 0;
+      const z = mesh.vertices[b + 2] ?? 0;
+      const accent = Math.round((mesh.vertices[b + 3] ?? -1) * 100) / 100;
       const nx = mesh.vertices[b + 4] ?? 0;
       const ny = mesh.vertices[b + 5] ?? 0;
       const nz = mesh.vertices[b + 6] ?? 0;
+      minZ = Math.min(minZ, z);
+      maxZ = Math.max(maxZ, z);
+      maxR = Math.max(maxR, Math.hypot(x, y));
+      accents.add(accent);
       expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 5);
+    }
+    expect(minZ).toBeCloseTo(0.0, 5);
+    expect(maxZ).toBeCloseTo(1.88, 5);
+    expect(maxR).toBeLessThanOrEqual(0.36);
+    expect([...accents].sort((a, b) => a - b)).toEqual([0, 0.2, 0.55, 1]);
+
+    // Zero degenerate triangles, uniform @interpolate(flat) accent per triangle, and outward-CW winding
+    // aligned with vertex normals (`dot(cross(B - A, C - A), n) > 0` for frontFace: 'cw').
+    for (let i = 0; i < mesh.indexCount; i += 3) {
+      const o0 = (mesh.indices[i] ?? 0) * ECHO_STONE_VERTEX_FLOATS;
+      const o1 = (mesh.indices[i + 1] ?? 0) * ECHO_STONE_VERTEX_FLOATS;
+      const o2 = (mesh.indices[i + 2] ?? 0) * ECHO_STONE_VERTEX_FLOATS;
+      const ax = mesh.vertices[o0] ?? 0;
+      const ay = mesh.vertices[o0 + 1] ?? 0;
+      const az = mesh.vertices[o0 + 2] ?? 0;
+      const abx = (mesh.vertices[o1] ?? 0) - ax;
+      const aby = (mesh.vertices[o1 + 1] ?? 0) - ay;
+      const abz = (mesh.vertices[o1 + 2] ?? 0) - az;
+      const acx = (mesh.vertices[o2] ?? 0) - ax;
+      const acy = (mesh.vertices[o2 + 1] ?? 0) - ay;
+      const acz = (mesh.vertices[o2 + 2] ?? 0) - az;
+      const fnx = aby * acz - abz * acy;
+      const fny = abz * acx - abx * acz;
+      const fnz = abx * acy - aby * acx;
+      const fLen = Math.hypot(fnx, fny, fnz);
+      expect(fLen).toBeGreaterThan(1e-7);
+      expect(mesh.vertices[o1 + 3]).toBe(mesh.vertices[o0 + 3]);
+      expect(mesh.vertices[o2 + 3]).toBe(mesh.vertices[o0 + 3]);
+      for (const off of [o0, o1, o2]) {
+        const nx = mesh.vertices[off + 4] ?? 0;
+        const ny = mesh.vertices[off + 5] ?? 0;
+        const nz = mesh.vertices[off + 6] ?? 0;
+        expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.65);
+      }
     }
   });
 
