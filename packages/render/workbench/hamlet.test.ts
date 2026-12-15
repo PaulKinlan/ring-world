@@ -42,6 +42,7 @@ for (const grade of [0, 0.22, -0.22]) {
     }
     assert.equal(previous, floor);
     const plinth = [];
+    const rearBays = [];
     const eaves = [];
     const bed = [];
     for (const i of items) {
@@ -63,6 +64,10 @@ for (const grade of [0, 0.22, -0.22]) {
         // Top of the tapered coping is narrower than its base.
         const half = 0.26 * 0.88 * sy;
         plinth.push({ left: x - half, right: x + half });
+      } else if (i.kind === 'stone-wall' && i.h === floor && Math.abs(x - 2) < 0.01) {
+        // buildStoneWall: the battered block is narrowest just below the coping.
+        const half = 0.98 * 0.98 * sx;
+        rearBays.push({ left: y - half, right: y + half });
       } else if (i.kind === 'timber-beam' && Math.abs(y + 3.64) < 0.01) {
         bed.push(i);
         assert.ok(Math.abs(y) - dy > 3.1);
@@ -96,6 +101,12 @@ for (const grade of [0, 0.22, -0.22]) {
       edge = slab.right;
     }
     assert.ok(edge >= 2.2);
+    assert.equal(rearBays.length, 3);
+    rearBays.sort((a, b) => a.left - b.left);
+    for (const [j, bay] of rearBays.entries()) {
+      const next = rearBays[j + 1];
+      if (next) assert.ok(bay.right > next.left, `rear joint ${j} admits daylight`);
+    }
     assert.equal(bed.length, 4);
     for (const [j, segment] of bed.entries()) {
       const next = bed[j + 1];
