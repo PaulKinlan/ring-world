@@ -199,7 +199,8 @@ export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): bo
   return false;
 }
 
-const ECHO_STONE_BASE_VOLUME = 0.85;
+/** Calmed linear master volume for standalone Echo-Stone audio (aligned with `#5273`, Refs `#5374`). */
+export const ECHO_STONE_BASE_VOLUME = 0.35;
 
 const REJECT_MESSAGES: Readonly<Record<EchoStoneRejectReason, string>> = {
   disabled: 'Echo-Stones are not enabled on this ring.',
@@ -299,7 +300,7 @@ export function attachEchoStones(
   const ownsStore = opts.store === undefined;
   const store = opts.store ?? createEchoStoneStore(opts);
   const ownsPlayer = opts.player === undefined;
-  const player = opts.player ?? createEchoStonePlayer();
+  const player = opts.player ?? createEchoStonePlayer(null, { volume: ECHO_STONE_BASE_VOLUME });
   const ownsRemote = opts.remote === undefined;
   const forcedMono = Boolean(opts.mono);
   const showTrigger = opts.showTrigger !== false;
@@ -330,9 +331,7 @@ export function attachEchoStones(
   );
   const initialA11y = a11ySub.get();
   let mono = forcedMono || initialA11y.monoAudio;
-  if (initialA11y.effectsGain !== 1 || muteSub.get()) {
-    applyEchoVolume();
-  }
+  applyEchoVolume();
   if (mono) {
     player.updateSpatial({ mono: true });
   }
