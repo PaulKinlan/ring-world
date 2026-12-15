@@ -56,11 +56,18 @@ test('features & waterfalls: featuresNear (cold/warm), sectorFeatures & collectB
     h: 35,
   };
 
-  // Cold vs warm featuresNear measurement
+  // Cold vs warm featuresNear measurement (exact repeat hits query LRU; 16 shifted positions bypass it)
   const t0 = Number(process.hrtime.bigint());
   const coldList = featuresNear(ctx, pos, 8000);
   const coldMs = (Number(process.hrtime.bigint()) - t0) / 1e6;
   sink += coldList.length;
+  const shiftedPositions: RingPos[] = [];
+  for (let i = 0; i < 16; i++) {
+    const sp: RingPos = { ts0: pos.ts0, s: pos.s + i * 48, u: pos.u, h: pos.h };
+    shiftedPositions.push(sp);
+    sink += featuresNear(ctx, sp, 8000).length;
+  }
+  let shiftIdx = 0;
   const provCarve = provinceCarve(ctx, 1);
   const wfOut: WaterfallCandidate[] = [];
 
@@ -81,6 +88,11 @@ test('features & waterfalls: featuresNear (cold/warm), sectorFeatures & collectB
     bench('featuresNear(warm) pure-ts', () => {
       sink += featuresNear(ctx, pos, 8000).length;
     }),
+    bench('featuresNear(warm-shifted) pure-ts', () => {
+      const sp = shiftedPositions[shiftIdx & 15] as RingPos;
+      shiftIdx++;
+      sink += featuresNear(ctx, sp, 8000).length;
+    }),
     bench('sectorFeatures(new) grid-wasm', () => {
       sink += sectorFeatures(ringContext(SMALL_SPEC), 4, 0).features.length;
     }),
@@ -92,6 +104,7 @@ test('features & waterfalls: featuresNear (cold/warm), sectorFeatures & collectB
   );
   const wfUs = r.get('probeWaterfall(prov) pure-ts').latency.mean * 1000;
   const fnUs = r.get('featuresNear(warm) pure-ts').latency.mean * 1000;
+  const fnShiftUs = r.get('featuresNear(warm-shifted) pure-ts').latency.mean * 1000;
   const sfUs = r.get('sectorFeatures(new) grid-wasm').latency.mean * 1000;
   console.log(
     `worldgen-feat\t${'features/probeWaterfall'.padEnd(26)}\tts ${wfUs.toFixed(1).padStart(8)} us\tprov-waterfalls\t-> TS_ONLY`,
@@ -100,7 +113,40 @@ test('features & waterfalls: featuresNear (cold/warm), sectorFeatures & collectB
     `worldgen-feat\t${'features/featuresNear-warm'.padEnd(26)}\tts ${fnUs.toFixed(1).padStart(8)} us\tbudget=${BUDGETS.featureLookupUs}us\t-> TS_ONLY`,
   );
   console.log(
+    `worldgen-feat\t${'features/featuresNear-shft'.padEnd(26)}\tts ${fnShiftUs.toFixed(1).padStart(8)} us\t16-pos WalkBlock\t-> TS_ONLY`,
+  );
+  console.log(
     `worldgen-feat\t${'features/sectorFeatures'.padEnd(26)}\twasm ${sfUs.toFixed(1).padStart(8)} us\tbudget=${BUDGETS.sectorFeaturesMs * 1000}us\t-> grid+probe-wasm`,
+  );
+
+  // Tracked cold featuresNear benchmark: unique seeds (sector + carve + walk) vs fresh WalkCache only.
+  let coldSeedIdx = 0;
+  const coldRes = await bench.compare(
+    bench('featuresNear(cold) r=8000', () => {
+      const spec = ringSpecFromSeed(
+        0x2026_7000n + BigInt(coldSeedIdx++),
+        'small',
+        presets.small,
+      ).spec;
+      const c = ringContext(spec);
+      sink += featuresNear(
+        c,
+        { ts0: Math.floor(c.tilesAround0 * 0.25), s: 12.5, u: 450, h: 35 },
+        8000,
+      ).length;
+    }),
+    bench('featuresNear(walk-cold) r=8000', () => {
+      sink += featuresNear(ringContext(SMALL_SPEC), pos, 8000).length;
+    }),
+    { time: 200, warmupIterations: 1, iterations: 4 },
+  );
+  const coldMeanMs = coldRes.get('featuresNear(cold) r=8000').latency.mean;
+  const walkColdMs = coldRes.get('featuresNear(walk-cold) r=8000').latency.mean;
+  console.log(
+    `worldgen-feat\t${'features/featuresNear-cold'.padEnd(26)}\twasm ${coldMeanMs.toFixed(2).padStart(7)} ms\tunique-seed r=8km`,
+  );
+  console.log(
+    `worldgen-feat\t${'features/featuresNear-wcld'.padEnd(26)}\twasm ${walkColdMs.toFixed(2).padStart(7)} ms\tfresh-ctx r=8km`,
   );
   expect(Number.isFinite(sink)).toBe(true);
 });
