@@ -22,4 +22,19 @@
   - `@arcward/render` `biome check .` (`1367` files): `0` errors
   - `@arcward/render` `tsc --noEmit`: passed
   - `@arcward/render` `test:node`: `348/348` files, `2542/2542` tests passed (`18.20 s`)
-- **Stage 2 (`[chromium-slot]` pending):** paired BAAB Metal 3 benchmark (`<= 0.04 ms`), `17/17` visual reference views (`env -u CI pnpm --filter @arcward/tool-bench test:browser`), and `pnpm check --strict`.
+  - `pnpm check --strict --browser=none` (`0d5a86ab2`): passed in `91 s`
+- **Stage 2 (`[chromium-slot]`):**
+  - **Visual reference suite (`env -u CI pnpm --filter @arcward/tool-bench test:browser`, `apple · metal-3`):** `17/17` passed (`15.93 s`), all 7 views `<= 1.52%` (`< 2.5%`):
+    - `ref-first-light`: `0.02%` (`13/57600 px`, `mean Δ=0.18`)
+    - `ref-from-the-ridge`: `1.24%` (`717/57600 px`, `mean Δ=0.67`)
+    - `ref-high-day`: `1.52%` (`877/57600 px`, `mean Δ=1.84`)
+    - `ref-into-the-ground`: `1.39%` (`799/57600 px`, `mean Δ=1.66`)
+    - `ref-into-the-star`: `0.17%` (`98/57600 px`, `mean Δ=0.26`)
+    - `ref-long-dusk`: `0.04%` (`23/57600 px`, `mean Δ=0.18`)
+    - `ref-under-the-plate`: `1.34%` (`770/57600 px`, `mean Δ=1.83`)
+  - **Paired BAAB Apple Metal 3 hardware benchmarks (`--headless --duration 6`, `A = origin/main@8ab1ebe18`, `B = 6247af023`):**
+    - `great-forest-walk` (`low`, 868 live trees/tile): `gpu.trees` `0.089 -> 0.089 ms` (`+0.001 ms`), `gpu.groundcover` `0.043 -> 0.029 ms` (`-0.013 ms`), `gpu.frame` `4.372 -> 4.452 ms` (`+0.080 ms`)
+    - `macbook-coastal-high` (`high`, `2880x1800`, coastal trees + wet pebbles): `gpu.trees` `0.030 -> 0.032 ms` (`+0.002 ms`), `gpu.groundcover` `0.028 -> 0.028 ms` (`+0.001 ms`), `gpu.frame` `11.614 -> 11.040 ms` (`-0.574 ms`)
+    - `ref-high-day` (`high`): `gpu.trees` `0.090 -> 0.089 ms` (`-0.001 ms`), `gpu.groundcover` `0.027 -> 0.027 ms` (`+0.000 ms`), `gpu.frame` `9.024 -> 9.274 ms` (`+0.250 ms`)
+    - Both `gpu.trees` and `gpu.groundcover` are within `<= +0.002 ms` (`<= 0.04 ms` Metal 3 budget).
+  - **Full `pnpm check --strict`:** executed on final commit.
