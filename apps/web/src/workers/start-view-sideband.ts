@@ -1,13 +1,16 @@
-// Sideband `findStartPlace` handler hosted on `worldgen` `gen0` (#6371).
-// Intercepts `{ __arcwardStartView: true, id, spec, from }` before the `@arcward/worldgen` worker
-// protocol sees it, and dynamically loads `start-view-search.ts` only when invoked on `gen0` so
-// `gen1..gen3` and non-bare-ring boots never evaluate `@arcward/sim`.
+// Sideband `findStartPlace` handler hosted on `worldgen` `gen0` (#6371, #6618).
+// Intercepts `{ __arcwardStartViewWarm: true, spec? }` and `{ __arcwardStartView: true, id, spec, from }`
+// before the `@arcward/worldgen` worker protocol sees them, and dynamically loads `start-view-search.ts`
+// only when pre-warmed or invoked on `gen0` so `worldgen-boot` stays compact and `gen1..gen3` stay idle.
 import type { WorkerScope } from '@arcward/core';
 import { ensureGeneratorForSpec, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import type {
   StartViewSidebandRequest,
   StartViewSidebandResponse,
+  StartViewSidebandWarmRequest,
 } from '../integration/start-view-worker.ts';
+
+type StartViewSearchModule = typeof import('../integration/start-view-search.ts');
 
 interface SidebandMessageEvent {
   readonly data: unknown;
@@ -19,6 +22,12 @@ function isStartViewSidebandRequest(data: unknown): data is StartViewSidebandReq
   if (!data || typeof data !== 'object') return false;
   const candidate = data as Partial<StartViewSidebandRequest>;
   return candidate.__arcwardStartView === true && typeof candidate.id === 'number';
+}
+
+/** True when `data` is a frame-0 pre-warm hint for `gen0`'s start-view search module (#6618). */
+function isStartViewSidebandWarmRequest(data: unknown): data is StartViewSidebandWarmRequest {
+  if (!data || typeof data !== 'object') return false;
+  return (data as Partial<StartViewSidebandWarmRequest>).__arcwardStartViewWarm === true;
 }
 
 function dispatchInner(
@@ -42,6 +51,17 @@ export function withStartViewSidebandScope<T extends { stop(): void }>(
 ): T {
   const innerListeners = new Set<EventListenerOrEventListenerObject>();
   let stopped = false;
+  let searchModPromise: Promise<StartViewSearchModule> | null = null;
+
+  const loadSearchMod = (): Promise<StartViewSearchModule> => {
+    if (!searchModPromise) {
+      searchModPromise = import('../integration/start-view-search.ts').catch((err) => {
+        searchModPromise = null;
+        throw err;
+      });
+    }
+    return searchModPromise;
+  };
 
   const postSideband = (msg: StartViewSidebandResponse): void => {
     if (stopped) return;
@@ -63,12 +83,11 @@ export function withStartViewSidebandScope<T extends { stop(): void }>(
       return;
     }
     try {
-      const { openStartForRing } = await import('../integration/start-view-search.ts');
+      const genPromise = needsWorldGeneratorLoad(req.spec)
+        ? ensureGeneratorForSpec(req.spec)
+        : undefined;
+      const [{ openStartForRing }] = await Promise.all([loadSearchMod(), genPromise]);
       if (stopped) return;
-      if (needsWorldGeneratorLoad(req.spec)) {
-        await ensureGeneratorForSpec(req.spec);
-        if (stopped) return;
-      }
       const view = openStartForRing(req.spec, req.from);
       postSideband({
         __arcwardStartViewResult: true,
@@ -89,6 +108,14 @@ export function withStartViewSidebandScope<T extends { stop(): void }>(
   const onScopeMessage = (rawEv: Event): void => {
     const ev = rawEv as unknown as SidebandMessageEvent;
     if (stopped || !ev) return;
+    if (isStartViewSidebandWarmRequest(ev.data)) {
+      ev.stopImmediatePropagation?.();
+      void loadSearchMod().catch(() => {});
+      if (ev.data.spec && needsWorldGeneratorLoad(ev.data.spec)) {
+        void ensureGeneratorForSpec(ev.data.spec).catch(() => {});
+      }
+      return;
+    }
     if (isStartViewSidebandRequest(ev.data)) {
       ev.stopImmediatePropagation?.();
       void runSidebandSearch(ev.data);
@@ -134,6 +161,7 @@ export function withStartViewSidebandScope<T extends { stop(): void }>(
     stop() {
       if (!stopped) {
         stopped = true;
+        searchModPromise = null;
         try {
           scopeExt.removeEventListener?.('message', onScopeMessage);
         } catch {

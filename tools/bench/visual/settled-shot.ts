@@ -19,11 +19,19 @@ export function captureVisualPng(page: Page, sceneId: string, lowResOnHardware: 
   });
 }
 
+/** Flushes prior WebGPU workers and OffscreenCanvas state on reused pages between scenes (#6591). */
+export async function resetVisualPage(page: Page): Promise<void> {
+  await page
+    .goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 10_000 })
+    .catch(() => {});
+}
+
 /**
  * Shot readiness includes terrain uploads, not the cloud/shadow history built AFTER
  * those uploads. On a real GPU the low-res run can reach this point mid-transition
  * (#6373). Space samples by roughly one cloud history (16 frames at 60 Hz) and
- * require two quiet intervals. Never consult a baseline or synthesize a frame.
+ * require two quiet intervals. Keep single-shot capture for scenes like `ref-into-the-ground`
+ * whose low-res baseline reflects the fixed 1200 ms settle under ExposureStage (#6591).
  */
 export async function captureSettledShot(
   sceneId: string,

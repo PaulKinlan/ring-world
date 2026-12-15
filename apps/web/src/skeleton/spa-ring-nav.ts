@@ -5,6 +5,7 @@
 import { parseAddress, randomRingName } from '@arcward/address';
 import { absS, floorMod, fromAbsS, parseFlags, type WorldAddress } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { parseTerrainVersionParam } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { addressPath, stripBase } from '../base-path.ts';
 import { buildRing, placeFromAddress, tAt, timeForT, usesClassAtmosphere } from '../world.ts';
@@ -123,6 +124,15 @@ const canHotSwap = (
       canSpaNavigateRing(destHref, fromLoc),
   );
 
+function appendTerrainVersion(url: string, terrainVersion: 1 | 2 | undefined): string {
+  if (terrainVersion === undefined) return url;
+  const hashIdx = url.indexOf('#');
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  if (/[?&]terrainVersion=/.test(base)) return url;
+  return `${base}${base.includes('?') ? '&' : '?'}terrainVersion=${terrainVersion}${hash}`;
+}
+
 function buildUpdate(
   dest: URL,
   app: SpaNavAppLike,
@@ -149,11 +159,18 @@ function buildUpdate(
       ? parsed.gen.toLowerCase()
       : undefined;
   const overrides = urlGen ? { ...parsed.overrides, generator: urlGen } : parsed.overrides;
-  const { spec, corrected } = buildRing(
-    parsed.ring,
-    overrides,
-    usesClassAtmosphere(parsed, activeFlags) ? { classAtmosphere: true } : undefined,
-  );
+  const explicitTerrainVersion = parseTerrainVersionParam(dest.searchParams.get('terrainVersion'));
+  const resolvedTerrainVersion: 1 | 2 | undefined =
+    explicitTerrainVersion ?? (destPath === '/' ? 2 : undefined);
+  const classAtmosphere = usesClassAtmosphere(parsed, activeFlags);
+  const buildOpts =
+    classAtmosphere || resolvedTerrainVersion === 2
+      ? {
+          ...(classAtmosphere && { classAtmosphere: true }),
+          ...(resolvedTerrainVersion === 2 && { terrainVersion: 2 as const }),
+        }
+      : undefined;
+  const { spec, corrected } = buildRing(parsed.ring, overrides, buildOpts);
   let address: WorldAddress = { ...parsed, overrides: corrected };
   if (address.gen === spec.gen || address.gen === 'ring-v1') delete address.gen;
 
@@ -208,7 +225,7 @@ function buildUpdate(
     },
     canonicalUrl:
       destPath === '/'
-        ? `${addressPath(address)}${dest.hash}`
+        ? appendTerrainVersion(`${addressPath(address)}${dest.hash}`, resolvedTerrainVersion)
         : `${dest.pathname}${dest.search}${dest.hash}`,
   };
 }
