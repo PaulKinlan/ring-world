@@ -2,7 +2,7 @@
 // Emits `app.stale_chunk_reload` via `@arcward/obs`, stores a bounded `sessionStorage` cooldown
 // timestamp (`arcward:chunk-reload-ts`), and installs early `main.ts` chunk recovery safely.
 import { obs } from '@arcward/obs';
-import { installStaleChunkRecovery, type StaleChunkRecoveryHandle } from './stale-chunk.ts';
+import type { StaleChunkRecoveryHandle } from './stale-chunk.ts';
 
 export const CHUNK_RELOAD_STORAGE_KEY = 'arcward:chunk-reload-ts';
 export const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
@@ -98,19 +98,152 @@ export function tryGuardedStaleChunkReload(
   return 'reloaded';
 }
 
+export type ActiveStaleChunkReporter = (
+  err: unknown,
+  source?: string,
+  fromPreloadEvent?: boolean,
+) => boolean;
+
+let activeReporter: ActiveStaleChunkReporter | null = null;
 let bootHandle: StaleChunkRecoveryHandle | null = null;
+
+const BOOT_DYNAMIC_IMPORT_RE =
+  /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload css for|failed to load module script/i;
+const BOOT_CHUNK_FILE_RE = /\/assets\/([A-Za-z0-9._-]+\.(?:m?js|css))\b/i;
+
+/** Registers or clears the active `stale-chunk.ts` error reporter without eager bundling. */
+export function registerActiveStaleChunkReporter(reporter: ActiveStaleChunkReporter | null): void {
+  activeReporter = reporter;
+}
+
+/** Dispatches a lazy-import error to the active `stale-chunk.ts` reporter when mounted. */
+export function dispatchRegisteredStaleChunk(
+  err: unknown,
+  source?: string,
+  fromPreloadEvent = false,
+): boolean {
+  return activeReporter ? activeReporter(err, source, fromPreloadEvent) : false;
+}
+
+/** True when an active `stale-chunk.ts` reporter is currently installed. */
+export function hasActiveStaleChunkReporter(): boolean {
+  return activeReporter !== null;
+}
+
+function bootErrorText(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (!err || typeof err !== 'object') return '';
+  const r = err as { error?: { message?: unknown }; message?: unknown; filename?: unknown };
+  return (
+    (typeof r.message === 'string' && r.message) ||
+    (typeof r.error?.message === 'string' && r.error.message) ||
+    (typeof r.filename === 'string' ? r.filename : '')
+  );
+}
 
 /**
  * Installs early `vite:preloadError`, `unhandledrejection`, and `error` (`ErrorEvent`) chunk
- * recovery at entry (`main.ts`) with once-per-60s guarded auto-reload enabled. Safe to call
- * repeatedly or alongside `wire.ts`.
+ * recovery at entry (`main.ts`) with once-per-60s guarded auto-reload enabled while keeping
+ * `stale-chunk.ts` DOM/UI recovery off the tick-0 bundle (`#6403`).
  */
 export function installBootChunkReloadHandler(): StaleChunkRecoveryHandle | null {
   if (typeof window === 'undefined') return null;
   if (bootHandle) return bootHandle;
-  bootHandle = installStaleChunkRecovery({
-    autoReload: true,
-    isBootFallback: true,
-  });
+
+  let stopped = false;
+  let interceptedCount = 0;
+  let hydrated: StaleChunkRecoveryHandle | null = null;
+  let hydrateP: Promise<StaleChunkRecoveryHandle | null> | null = null;
+
+  const hydrate = (): Promise<StaleChunkRecoveryHandle | null> => {
+    if (!hydrateP) {
+      hydrateP = import('./boot-deferred.ts').then(
+        (m) => {
+          if (stopped) return null;
+          if (!hydrated) {
+            hydrated = m.installStaleChunkRecovery({ autoReload: true, isBootFallback: true });
+          }
+          return hydrated;
+        },
+        () => null,
+      );
+    }
+    return hydrateP;
+  };
+
+  const handleError = (err: unknown, source = 'dynamic-import', fromPreload = false): boolean => {
+    if (stopped) return false;
+    if (hydrated) return hydrated.handleError(err, source, fromPreload);
+    if (activeReporter) return activeReporter(err, source, fromPreload);
+    if (!defaultOnlineCheck()) return false;
+    const msg = bootErrorText(err);
+    if (!fromPreload && !BOOT_DYNAMIC_IMPORT_RE.test(msg)) return false;
+
+    interceptedCount++;
+    const chunk = BOOT_CHUNK_FILE_RE.exec(msg)?.[1];
+    if (tryGuardedStaleChunkReload({ source, ...(chunk ? { chunk } : {}) }) === 'reloaded')
+      return true;
+    void hydrate().then((h) => h?.handleError(err, source, fromPreload));
+    return true;
+  };
+
+  const onPreload = (ev: Event): void => {
+    if (activeReporter) return;
+    const e = ev as Event & { payload?: unknown; detail?: unknown };
+    handleError(
+      'payload' in e ? e.payload : 'detail' in e ? e.detail : undefined,
+      'vite-preload',
+      true,
+    );
+  };
+  const onRej = (ev: Event): void => {
+    if (
+      !activeReporter &&
+      handleError((ev as PromiseRejectionEvent).reason, 'unhandledrejection', false)
+    ) {
+      ev.preventDefault();
+    }
+  };
+  const onErr = (ev: Event): void => {
+    if (activeReporter) return;
+    const e = ev as Event & { error?: unknown; message?: unknown };
+    if (
+      (e.error !== undefined || (typeof e.message === 'string' && e.message.length > 0)) &&
+      handleError(e, 'window-error', false)
+    ) {
+      ev.preventDefault?.();
+    }
+  };
+
+  const listeners: readonly [string, (ev: Event) => void][] = [
+    ['vite:preloadError', onPreload],
+    ['unhandledrejection', onRej],
+    ['error', onErr],
+  ];
+  for (const [ev, fn] of listeners) window.addEventListener?.(ev, fn);
+
+  bootHandle = {
+    handleError,
+    get interceptedCount() {
+      return hydrated ? hydrated.interceptedCount : interceptedCount;
+    },
+    get reported() {
+      return hydrated ? hydrated.reported : false;
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      for (const [ev, fn] of listeners) {
+        try {
+          window.removeEventListener?.(ev, fn);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      hydrated?.stop();
+      hydrated = null;
+      if (bootHandle === this) bootHandle = null;
+    },
+  };
   return bootHandle;
 }

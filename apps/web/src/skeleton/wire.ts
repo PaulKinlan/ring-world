@@ -4,16 +4,14 @@
 // copied, @arcward/input. This adds the feature flags around it: each flag in
 // `?flags=` that has a file in src/flags/ changes the boot options first, then switches
 // its work on once the workers have started.
-import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
-import type { addressFromView } from '../world.ts';
 import {
   BARE_ROOT_LAZY_WORKER_FLAGS,
   type BareRenderPortToken,
   type BareSimPortToken,
 } from './bare-launcher-flags.ts';
-import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import {
   DEFAULT_FLAGS_BY_GROUP,
   DEFAULT_GROUP_POLICY,
@@ -36,8 +34,7 @@ import {
   SCENERY_DEFAULT_FLAGS,
   SCENERY_EXTRAS_FLAGS,
 } from './scenery-defaults.ts';
-import { scheduleSecondaryBootAttachments } from './secondary-boot.ts';
-import { installStaleChunkRecovery } from './stale-chunk.ts';
+import type { StaleChunkRecoveryHandle } from './stale-chunk.ts';
 
 export {
   BARE_ROOT_LAZY_WORKER_FLAGS,
@@ -266,9 +263,26 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   });
   const boot: AppOptions = { ...opts, workerFlags, workers: opts.workers ?? defaultWorkers };
   const stops: Array<() => void> = [];
-  const staleChunk = installStaleChunkRecovery();
-  stops.push(() => staleChunk.stop());
   let stopped = false;
+  let staleChunk: StaleChunkRecoveryHandle | null = null;
+  let staleChunkPromise: Promise<StaleChunkRecoveryHandle | null> | null = null;
+  const ensureStaleChunk = (): Promise<StaleChunkRecoveryHandle | null> => {
+    if (stopped) return Promise.resolve(null);
+    if (staleChunk) return Promise.resolve(staleChunk);
+    staleChunkPromise ??= import('./boot-deferred.ts').then(
+      ({ installStaleChunkRecovery }) => {
+        if (stopped) return null;
+        staleChunk = installStaleChunkRecovery();
+        return staleChunk;
+      },
+      () => null,
+    );
+    return staleChunkPromise;
+  };
+  stops.push(() => {
+    staleChunk?.stop();
+    staleChunk = null;
+  });
   for (const f of on) {
     try {
       const off = f.configure ? f.configure(boot) : configureDeclarativeBoot(f, boot);
@@ -344,7 +358,16 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
     opts.hud !== false && activeFlagNames.has('ui-onboarding-and-privacy');
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
   const reportLazy = (err: unknown, kind: string): void => {
-    if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
+    if (staleChunk) {
+      if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
+      return;
+    }
+    void ensureStaleChunk().then(
+      (handle) => {
+        if (!handle?.handleError(err, kind)) obs.error(err, { kind });
+      },
+      () => obs.error(err, { kind }),
+    );
   };
   const lazyFlagsPromise = flags
     ? null
@@ -352,13 +375,26 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   const applied = app.started.then(
     async (ok) => {
       if (!ok || stopped) return false;
-      stops.push(attachSkeletonCrashReportTags(app, on.length));
+      void ensureStaleChunk();
+      void import('./boot-deferred.ts').then(
+        ({ attachSkeletonCrashReportTags }) => {
+          if (!stopped) stops.push(attachSkeletonCrashReportTags(app, on.length));
+        },
+        () => {},
+      );
       stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
-      if (!hideSkeletonHud) {
-        stops.push(
-          statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
-        );
-      }
+      const statusLinePromise = !hideSkeletonHud
+        ? import('./boot-deferred.ts').then(
+            ({ statusLine }) => {
+              if (!stopped) {
+                stops.push(
+                  statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
+                );
+              }
+            },
+            () => {},
+          )
+        : null;
       const attachOption = <T>(load: Promise<T>, bind: (m: T) => () => void, kind: string) => {
         void load
           .then((m) => {
@@ -397,24 +433,31 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
       // `ui-onboarding-and-privacy` (and phone Menu/touch controls) never queue behind them (#5620).
       // Schedule secondary HUD/options/launcher enhancements across separate animation frames
       // and budgeted mount slices so `boot-*.js` attachments never stack onto one LoAF (#6249).
-      void scheduleSecondaryBootAttachments({
-        app,
-        isStopped: () => stopped,
-        attachOptions: opts.hud !== false,
-        enableBareLaunchers,
-        enableToolDock:
-          !isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock'),
-        craftNeedsModelsPass,
-        modelsFlagActive,
-        activeFlagNames,
-        bareLauncherOpts: { activeFlagNames: explicitFlagNames, injectDomUi: false },
-        explicitFlagNames,
-        openRenderPort,
-        openSimPort,
-        closePort,
-        pushStop: (stopFn) => stops.push(stopFn),
-        reportLazy,
-      });
+      void import('./boot-deferred.ts')
+        .then(({ scheduleSecondaryBootAttachments }) => {
+          if (stopped) return;
+          void scheduleSecondaryBootAttachments({
+            app,
+            isStopped: () => stopped,
+            attachOptions: opts.hud !== false,
+            enableBareLaunchers,
+            enableToolDock:
+              !isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock'),
+            craftNeedsModelsPass,
+            modelsFlagActive,
+            activeFlagNames,
+            bareLauncherOpts: { activeFlagNames: explicitFlagNames, injectDomUi: false },
+            explicitFlagNames,
+            openRenderPort,
+            openSimPort,
+            closePort,
+            pushStop: (stopFn) => stops.push(stopFn),
+            reportLazy,
+          });
+        })
+        .catch((err: unknown) => reportLazy(err, 'secondary-boot.load'));
+      if (statusLinePromise) await statusLinePromise;
+      if (stopped) return false;
       return appliedResult;
     },
     () => false,
@@ -489,135 +532,6 @@ function statusMessages(app: App, el: HTMLElement, showHint = true): () => void 
     clearTimeout(timer);
     if (showHint && typeof removeEventListener === 'function') {
       removeEventListener('keydown', hideHint);
-    }
-  };
-}
-
-/** The mode line's text for one `view` message and the speed measured since the last. */
-export function statusText(
-  mode: 'walk' | 'fly',
-  speedMps: number,
-  heightM: number,
-  place: string,
-): string {
-  const safePlace = typeof place === 'string' ? place : '';
-  if (mode === 'walk') return `Walking · ${safePlace} · F flies`;
-  const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
-  const safeHeight = Number.isFinite(heightM) ? heightM : 0;
-  const speed =
-    safeSpeed >= 1000
-      ? `${(safeSpeed / 1000).toFixed(safeSpeed >= 1e4 ? 0 : 1)} km/s`
-      : `${safeSpeed.toFixed(0)} m/s`;
-  return `Flying ${speed} · height ${safeHeight.toFixed(1)} m · ${safePlace} · scroll changes speed, F walks`;
-}
-
-function finitePosition(p: RingPos): boolean {
-  return (
-    Number.isFinite(p.ts0) && Number.isFinite(p.s) && Number.isFinite(p.u) && Number.isFinite(p.h)
-  );
-}
-
-function safeWrappedDeltaS(prev: RingPos, next: RingPos, circumferenceM: number): number {
-  try {
-    const direct = deltaPosS(prev, next, circumferenceM);
-    if (Number.isFinite(direct)) return direct;
-  } catch {
-    // Non-quantised circumferences throw RangeError in deltaPosS; fall through to modular wrap.
-  }
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const prevS = floorMod(
-    floorMod(prev.ts0, tiles) * TILE_BASE_M + floorMod(prev.s, circumferenceM),
-    circumferenceM,
-  );
-  const nextS = floorMod(
-    floorMod(next.ts0, tiles) * TILE_BASE_M + floorMod(next.s, circumferenceM),
-    circumferenceM,
-  );
-  const half = circumferenceM * 0.5;
-  let d = nextS - prevS;
-  if (d > half) d -= circumferenceM;
-  else if (d < -half) d += circumferenceM;
-  return Number.isFinite(d) ? d : 0;
-}
-
-/** Speed (m/s) between two `view` samples, wrapping shortest distance across the `s = 0` seam. */
-export function viewSpeedMps(
-  prev: { readonly pos: RingPos; readonly t: number },
-  next: { readonly pos: RingPos; readonly t: number },
-  circumferenceM?: number,
-): number {
-  if (!prev?.pos || !next?.pos || !Number.isFinite(prev.t) || !Number.isFinite(next.t)) return 0;
-  const dtMs = next.t - prev.t;
-  if (!(dtMs > 0) || !Number.isFinite(dtMs)) return 0;
-  if (!finitePosition(prev.pos) || !finitePosition(next.pos)) return 0;
-  const ds =
-    circumferenceM !== undefined && circumferenceM > 0 && Number.isFinite(circumferenceM)
-      ? safeWrappedDeltaS(prev.pos, next.pos, circumferenceM)
-      : (next.pos.ts0 - prev.pos.ts0) * TILE_BASE_M + (next.pos.s - prev.pos.s);
-  const d = Math.hypot(ds, next.pos.u - prev.pos.u, next.pos.h - prev.pos.h);
-  if (!Number.isFinite(d)) return 0;
-  const speed = (d / dtMs) * 1000;
-  return Number.isFinite(speed) ? speed : 0;
-}
-
-/**
- * A line at the bottom of the page with the mode, speed and place, from sim's `view`
- * messages (twice a second), so pressing F or scrolling visibly does something even on
- * an endless grid that looks the same everywhere.
- */
-function statusLine(app: App, parent: HTMLElement): () => void {
-  const el = document.createElement('div');
-  el.id = 'skeleton-status';
-  el.setAttribute('role', 'status');
-  el.style.cssText =
-    'position:fixed;left:0.75rem;bottom:0.75rem;padding:0.35rem 0.6rem;border-radius:5px;' +
-    'font:13px/1.3 system-ui,sans-serif;color:#fff;background:#000a;pointer-events:none;z-index:2';
-  parent.append(el);
-  let last: { pos: RingPos; t: number } | undefined;
-  let speed = 0;
-  let addrFromView: typeof addressFromView | undefined;
-  void import('../world.ts').then(
-    (m) => {
-      addrFromView = m.addressFromView;
-    },
-    () => {},
-  );
-  const off = app.sim?.on('view', (m) => {
-    if (!m?.pos) return;
-    const t = performance.now();
-    const finitePos = finitePosition(m.pos);
-    if (finitePos) {
-      const cur = { pos: m.pos, t };
-      if (last && t > last.t) {
-        speed = viewSpeedMps(last, cur, app.spec?.circumferenceM);
-      }
-      last = cur;
-    }
-    let a = app.address;
-    if (app.spec && finitePos && addrFromView) {
-      try {
-        a = addrFromView(app.spec, app.address, m);
-      } catch {
-        a = app.address;
-      }
-    }
-    const place = a.sector
-      ? `${a.sector} ${(a.x ?? 0).toFixed(3)}, ${(a.y ?? 0).toFixed(3)} km`
-      : '';
-    el.textContent = statusText(m.mode, speed, m.pos.h, place);
-    el.dataset.mode = m.mode;
-  });
-  return () => {
-    try {
-      off?.();
-    } catch {
-      // Ignore sim listener teardown errors so status DOM still cleans up.
-    }
-    try {
-      el.remove();
-    } catch {
-      // Ignore DOM removal errors.
     }
   };
 }

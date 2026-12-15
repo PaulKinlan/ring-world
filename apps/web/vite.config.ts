@@ -126,7 +126,7 @@ const DEFAULT_MAIN_BOOT_RE = new RegExp(
  * graph (`#5607`, preserving `#5560` lazy flag splitting).
  */
 const MAIN_BOOT_SHELL_RE =
-  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|cpu-performance|crash-report|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|secondary-boot|speculation-rules|stale-chunk|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|build-info|keyboard-guards|sw-register|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$|perf-profiler[\\/]device\.ts$)|packages[\\/](?:content[\\/](?:src[\\/](?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|capture|gamepad|wheel)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
+  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/](?:src[\\/](?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
@@ -170,7 +170,7 @@ const MAIN_DETMATH_SEED_GROUP = {
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/]diagnosis\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|noise|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|(?:build-info|keyboard-guards)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis)\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|stale-chunk)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|noise|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -287,6 +287,22 @@ const LAYERS_CHUNK_GROUP = {
   includeDependenciesRecursively: false,
 } as const;
 
+/**
+ * Stage-2 / opt-in `@arcward/render` subsystems (`#6420`): prevents Stage-2 and opt-in
+ * shared modules (`models`, `sky-delighters`, `micro-ecology`, `shader-debug`, non-Stage-1
+ * `shadows/*`, Stage-2 pass dirs, etc.) from pooling into `render-shared` while keeping
+ * `render-boot` and `default-passes` completely free of `render-stage2-shared` imports.
+ */
+const RENDER_STAGE2_SHARED_GROUP = {
+  name: 'render-stage2-shared',
+  test: /packages[\\/]render[\\/]src[\\/](?:(?:arch-optics|building|caves-lighting|clouds|contact-shadows|digging|echo-stones|ecology|fauna|groundcover|habitat-lights|hero-landmarks|micro-ecology|micro-life|models|prepass|scene-copy|shader-debug|sky-delighters|surfaces|trees|underground-caves|waterfalls|weather|world-markings|world-screens)[\\/]|shadows[\\/](?!(?:resources|layout|shadow-at)\.ts$|shadow-sample\.wgsl)|ambient[\\/](?!resources\.ts$|ambient-at\.wgsl)|terrain[\\/]synthetic[\\/])(?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 1_200_000,
+  priority: 17,
+  includeDependenciesRecursively: false,
+} as const;
+
 const RENDER_SHARED_GROUP = {
   name: 'render-shared',
   test: /packages[\\/]render[\\/]src[\\/](?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
@@ -316,7 +332,7 @@ const SIM_OPTIN_SHARED_GROUP = {
 
 const WORLDGEN_OPTIN_SHARED_GROUP = {
   name: 'worldgen-optin-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life|volume|transit|faults|groves|hull|journeys|telescope)[\\/]/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/](?:placement|shapes|tree-of-life|wasm)|volume|transit|faults|groves|hull|journeys|telescope|weather)[\\/]/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -379,6 +395,7 @@ export function createRolldownChunkConfig(
       ? [
           WORKER_CORE_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
+          RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,
           SIM_SHARED_GROUP,
@@ -398,6 +415,7 @@ export function createRolldownChunkConfig(
           MAIN_LIGHT_LAZY_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
           MAIN_BOOT_SIM_GROUP,
+          RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_SHARED_GROUP,
           MAIN_BOOT_WORLDGEN_GROUP,

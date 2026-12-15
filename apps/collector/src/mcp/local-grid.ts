@@ -9,7 +9,7 @@ import {
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
-  type Water,
+  WATER_KIND_IDS,
 } from '@arcward/core';
 import {
   AGENT_API_VERSION,
@@ -28,13 +28,16 @@ import {
   wrapAgentDeltaS,
 } from '@arcward/sim';
 import {
-  classifyMaterial,
-  createWater,
+  classifyMaterialAtSnowLine,
+  emptyWaterInfo,
   featuresNear,
+  groundAndWaterAt,
   heightAt,
   materialAt,
   type RingContext,
   resolveGeneratorIdForSpec,
+  snowLineForUAbs,
+  type WaterInfo,
 } from '@arcward/worldgen';
 
 const RAD_TO_DEG = 180 / Math.PI;
@@ -44,7 +47,6 @@ const MIN_STEP_M = 0.5;
 const MAX_STEP_M = 2_000;
 const MAX_OVERLAYS = 24;
 const MAX_CELLS = MAX_LOCAL_GRID_SIZE * MAX_LOCAL_GRID_SIZE;
-const MIN_SNOWLINE_M = 650;
 const SLOPE_ROCK_CUTOFF = 0.55;
 const SLOPE_SNOW_MAX = 1.15;
 const INV_POINT_BLOCK_M = 1 / 64;
@@ -53,10 +55,12 @@ const BLOCK_HASH_MASK = BLOCK_HASH_SIZE - 1;
 
 // Transient per-call scratch typed arrays (never exposed directly to callers).
 const heightsBuf = new Float64Array(MAX_CELLS);
+const snowLineBuf = new Float64Array(MAX_CELLS);
 const ts0Buf = new Float64Array(MAX_CELLS);
 const sBuf = new Float64Array(MAX_CELLS);
 const uBuf = new Float64Array(MAX_CELLS);
 const inBoundsBuf = new Uint8Array(MAX_CELLS);
+const deferredSlopeBuf = new Uint8Array(MAX_CELLS);
 const surfaceCharBuf: string[] = new Array<string>(MAX_CELLS);
 const blockHashSlots = new Int16Array(BLOCK_HASH_SIZE).fill(-1);
 const usedHashSlots = new Uint16Array(MAX_CELLS);
@@ -65,8 +69,9 @@ const groupUbBuf = new Float64Array(MAX_CELLS);
 const groupHeadBuf = new Int16Array(MAX_CELLS);
 const cellNextBuf = new Int16Array(MAX_CELLS);
 const optionBProbePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const originWaterInfo: WaterInfo = emptyWaterInfo();
+const cellWaterInfo: WaterInfo = emptyWaterInfo();
 
-const cachedWaterByCtx = new WeakMap<RingContext, Water>();
 const defaultRingV1ByCtx = new WeakMap<RingContext, boolean>();
 
 function isFiniteRingPos(pos: RingPos | null | undefined): boolean {
@@ -106,15 +111,6 @@ function isDefaultRingV1Context(ctx: RingContext): boolean {
   const isDefault = resolveGeneratorIdForSpec(ctx.spec) === null;
   defaultRingV1ByCtx.set(ctx, isDefault);
   return isDefault;
-}
-
-function getCachedWater(ctx: RingContext): Water {
-  let water = cachedWaterByCtx.get(ctx);
-  if (!water) {
-    water = createWater(ctx);
-    cachedWaterByCtx.set(ctx, water);
-  }
-  return water;
 }
 
 function wrapCoords(
@@ -197,48 +193,50 @@ function mapMaterialCode(ctx: RingContext, matId: number): string {
   return '?';
 }
 
-function surfaceCodeFast(
+function surfaceCodeRingV1Land(
   ctx: RingContext,
-  isDefaultRingV1: boolean,
-  water: Water | null,
   ts0: number,
   s: number,
   u: number,
   h: number,
+  idx: number,
+  approximateSlopeFromGrid: boolean,
 ): string {
-  try {
-    if (isDefaultRingV1) {
-      if (!Number.isFinite(h) || h <= ctx.waterLevelM) {
-        return 'W';
-      }
-      if (water) {
-        const w = water.waterAt(ts0, s, u);
-        if (w.kind !== 'none' && w.depthM > 0) {
-          return 'W';
-        }
-      }
-      const uAbs = Math.abs(u * ctx.invHalfWidthM);
-      const hasFoundationCheck = ctx.foundationBandM > 0 && h <= ctx.foundationBandM;
-      if (!hasFoundationCheck && h >= 700) {
-        // Above 700 m below snowline is rock regardless of slope; check m(0) vs m(2).
-        const m0 = classifyMaterial(ctx, h, 0, uAbs);
-        const m2 = classifyMaterial(ctx, h, 2, uAbs);
-        if (m0 === m2) return mapMaterialCode(ctx, m0);
-      }
-      const dhds =
-        (safeEvalHeightAt(ctx, ts0, s + 1, u) - safeEvalHeightAt(ctx, ts0, s - 1, u)) * 0.5;
-      const absDhds = Math.abs(dhds);
-      if (!hasFoundationCheck && absDhds < 1e100) {
-        if (absDhds >= SLOPE_SNOW_MAX || (h < MIN_SNOWLINE_M && absDhds >= SLOPE_ROCK_CUTOFF)) {
-          return 'R';
-        }
-      }
-      const dhdu =
-        (safeEvalHeightAt(ctx, ts0, s, u + 1) - safeEvalHeightAt(ctx, ts0, s, u - 1)) * 0.5;
-      const sq = dhds * dhds + dhdu * dhdu;
-      const slope = Number.isFinite(sq) ? Math.sqrt(sq) : Math.hypot(dhds, dhdu);
-      return mapMaterialCode(ctx, classifyMaterial(ctx, h, slope, uAbs));
+  const snowLineM = snowLineForUAbs(Math.abs(u * ctx.invHalfWidthM));
+  const hasFoundationCheck = ctx.foundationBandM > 0 && h <= ctx.foundationBandM;
+  if (!hasFoundationCheck) {
+    const m0 = classifyMaterialAtSnowLine(ctx, h, 0, snowLineM);
+    const mMax = classifyMaterialAtSnowLine(ctx, h, SLOPE_SNOW_MAX, snowLineM);
+    if (m0 === mMax) {
+      return mapMaterialCode(ctx, m0);
     }
+  }
+  if (approximateSlopeFromGrid) {
+    snowLineBuf[idx] = snowLineM;
+    deferredSlopeBuf[idx] = 1;
+    return '';
+  }
+  try {
+    const dhds =
+      (safeEvalHeightAt(ctx, ts0, s + 1, u) - safeEvalHeightAt(ctx, ts0, s - 1, u)) * 0.5;
+    const absDhds = Math.abs(dhds);
+    if (!hasFoundationCheck && absDhds < 1e100) {
+      if (absDhds >= SLOPE_SNOW_MAX || (h < snowLineM && absDhds >= SLOPE_ROCK_CUTOFF)) {
+        return mapMaterialCode(ctx, ctx.materialIds.rock);
+      }
+    }
+    const dhdu =
+      (safeEvalHeightAt(ctx, ts0, s, u + 1) - safeEvalHeightAt(ctx, ts0, s, u - 1)) * 0.5;
+    const sq = dhds * dhds + dhdu * dhdu;
+    const slope = Number.isFinite(sq) ? Math.sqrt(sq) : Math.hypot(dhds, dhdu);
+    return mapMaterialCode(ctx, classifyMaterialAtSnowLine(ctx, h, slope, snowLineM));
+  } catch {
+    return '';
+  }
+}
+
+function safeMaterialCodeAt(ctx: RingContext, ts0: number, s: number, u: number): string {
+  try {
     return mapMaterialCode(ctx, materialAt(ctx, ts0, s, u));
   } catch {
     return '';
@@ -264,12 +262,32 @@ function projectToCell(
 }
 
 /**
- * Pure-TS fast path for MCP `sample_local_grid` and `render_topo_card`, matching
+ * Pure-TS fast path for MCP `sample_local_grid`, matching
  * `@arcward/sim`'s `sampleLocalGrid(..., { water: null })` bit for bit.
  */
 export function sampleLocalGridFast(
   world: World,
   opts: AgentLocalGridOptions = {},
+): AgentLocalGrid {
+  return sampleLocalGridFastImpl(world, opts, false);
+}
+
+/**
+ * Pure-TS fast path for `render_topo_card` (`topdown`), using single-pass
+ * `groundAndWaterAt` and grid-neighbor central-difference slopes instead of per-cell
+ * 1 m material slope probes while keeping `sampleLocalGridFast` bit-exact.
+ */
+export function sampleLocalGridForTopoCard(
+  world: World,
+  opts: AgentLocalGridOptions = {},
+): AgentLocalGrid {
+  return sampleLocalGridFastImpl(world, opts, true);
+}
+
+function sampleLocalGridFastImpl(
+  world: World,
+  opts: AgentLocalGridOptions,
+  approximateSlopeFromGrid: boolean,
 ): AgentLocalGrid {
   const safeOpts: AgentLocalGridOptions = opts && typeof opts === 'object' ? opts : {};
   // Delegate degenerate/invalid inputs or non-null Water inputs directly to `@arcward/sim`.
@@ -321,7 +339,6 @@ export function sampleLocalGridFast(
   const ctx = safeOpts.ctx;
   const ground = safeOpts.ground;
   const isDefaultRingV1 = isDefaultRingV1Context(ctx);
-  const water = isDefaultRingV1 ? getCachedWater(ctx) : null;
   const bandPairs = resolveAgentOptionBBandPairs(ring);
   const stripCount = bandPairs * 2;
   const checkOptionB = stripCount > 0;
@@ -336,6 +353,21 @@ export function sampleLocalGridFast(
   const maxSlopeTan = Math.tan((maxSlopeDeg * Math.PI) / 180);
 
   const originHeightM = safeEvalGroundHeight(ground, ctx, originPos.ts0, originPos.s, originPos.u);
+  let canUseSinglePass = false;
+  if (isDefaultRingV1) {
+    try {
+      const directH = groundAndWaterAt(
+        ctx,
+        originPos.ts0,
+        originPos.s,
+        originPos.u,
+        originWaterInfo,
+      );
+      canUseSinglePass = Number.isFinite(directH) && Object.is(originHeightM, directH);
+    } catch {
+      canUseSinglePass = false;
+    }
+  }
   const centerIdx = half * size + half;
   let groupCount = 0;
 
@@ -403,12 +435,53 @@ export function sampleLocalGridFast(
       const cellTs0 = ts0Buf[idx] as number;
       const cellS = sBuf[idx] as number;
       const cellU = uBuf[idx] as number;
-      const h =
-        idx === centerIdx
-          ? originHeightM
-          : safeEvalGroundHeight(ground, ctx, cellTs0, cellS, cellU);
-      heightsBuf[idx] = h;
-      surfaceCharBuf[idx] = surfaceCodeFast(ctx, isDefaultRingV1, water, cellTs0, cellS, cellU, h);
+      deferredSlopeBuf[idx] = 0;
+      if (canUseSinglePass) {
+        let h: number;
+        let info: WaterInfo;
+        if (idx === centerIdx) {
+          h = originHeightM;
+          info = originWaterInfo;
+        } else {
+          try {
+            const hRaw = groundAndWaterAt(ctx, cellTs0, cellS, cellU, cellWaterInfo);
+            h = Number.isFinite(hRaw)
+              ? hRaw
+              : safeEvalGroundHeight(ground, ctx, cellTs0, cellS, cellU);
+            info = cellWaterInfo;
+          } catch {
+            h = safeEvalGroundHeight(ground, ctx, cellTs0, cellS, cellU);
+            cellWaterInfo.kind = WATER_KIND_IDS.none;
+            cellWaterInfo.surfaceM = Number.NaN;
+            info = cellWaterInfo;
+          }
+        }
+        heightsBuf[idx] = h;
+        if (
+          !Number.isFinite(h) ||
+          h <= ctx.waterLevelM ||
+          (info.kind !== WATER_KIND_IDS.none && Number.isFinite(info.surfaceM) && info.surfaceM > h)
+        ) {
+          surfaceCharBuf[idx] = 'W';
+        } else {
+          surfaceCharBuf[idx] = surfaceCodeRingV1Land(
+            ctx,
+            cellTs0,
+            cellS,
+            cellU,
+            h,
+            idx,
+            approximateSlopeFromGrid,
+          );
+        }
+      } else {
+        const h =
+          idx === centerIdx
+            ? originHeightM
+            : safeEvalGroundHeight(ground, ctx, cellTs0, cellS, cellU);
+        heightsBuf[idx] = h;
+        surfaceCharBuf[idx] = safeMaterialCodeAt(ctx, cellTs0, cellS, cellU);
+      }
       idx = cellNextBuf[idx] as number;
     }
   }
@@ -446,7 +519,12 @@ export function sampleLocalGridFast(
       const slopeSq = gx * gx + gy * gy;
       const slopeTan = Number.isFinite(slopeSq) ? Math.sqrt(slopeSq) : Number.POSITIVE_INFINITY;
 
-      const surf = surfaceCharBuf[idx];
+      const surf = deferredSlopeBuf[idx]
+        ? mapMaterialCode(
+            ctx,
+            classifyMaterialAtSnowLine(ctx, h, slopeTan, snowLineBuf[idx] as number),
+          )
+        : surfaceCharBuf[idx];
       surfaceStr += surf || (slopeTan > 0.75 ? 'R' : 'G');
       walkableStr += slopeTan <= maxSlopeTan ? '1' : '0';
     }

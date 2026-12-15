@@ -1,6 +1,6 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { cylinderPresets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, placeFromAddress, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -790,5 +790,24 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     expect(dropTarget).not.toBeNull();
     expect(dropTarget?.source).toBe('feature');
     expect(dropTarget?.distanceM).toBeLessThanOrEqual(450);
+  });
+
+  it('falls back to deterministic Ancient Echo-Stone monoliths within walking reach when no nearby hero landmark or feature exists (#6415, #5375)', () => {
+    registerAllWorldGenerators();
+    const { spec } = ringSpecFromName('dawn-quay', { ringClass: 'small' });
+    const ctx = ringContext(spec);
+    const arrival = placeFromAddress(spec, { ring: 'dawn-quay', overrides: {}, flags: [] });
+    expect(arrival).not.toBeNull();
+    if (!arrival) throw new Error('Expected placeFromAddress result');
+
+    const target = pickFirstLightTarget(spec, ctx, arrival.pos);
+    expect(target).not.toBeNull();
+    expect(target?.source).toBe('echo-stone');
+    expect(target?.kind).toBe('monolith');
+    expect(target?.distanceM).toBeLessThanOrEqual(FIRST_LIGHT_WALK_REACH_M);
+    const prompt = formatFirstLightPrompt(
+      createFirstLightState({ spectacleLabel: 'Dawn', spectacleLeadS: 24, target }),
+    );
+    expect(prompt).toMatch(/^Look up at the arch · Approach the monolith ahead/);
   });
 });

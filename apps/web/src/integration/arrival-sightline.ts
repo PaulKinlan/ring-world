@@ -19,7 +19,7 @@ const ARRIVAL_LANDMARK_IDEAL_M = 280;
 const ARRIVAL_MAX_PITCH_RAD = 18 * DEG;
 const ARRIVAL_OPTION_B_FRAC = 0.012;
 const ARRIVAL_OPTION_B_MARGIN_M = 64;
-const ARRIVAL_SIGHTLINE_RADII_M = [260, 380, 180, 520] as const;
+const ARRIVAL_SIGHTLINE_RADII_M = [260, 380, 180, 480, 560] as const;
 const ARRIVAL_VIEWER_OFFSETS_RAD = [
   Math.PI,
   0,
@@ -31,10 +31,22 @@ const ARRIVAL_VIEWER_OFFSETS_RAD = [
   Math.PI + 55 * DEG,
   -55 * DEG,
   55 * DEG,
+  Math.PI - 90 * DEG,
+  Math.PI + 90 * DEG,
+  -90 * DEG,
+  90 * DEG,
+  Math.PI - 125 * DEG,
+  Math.PI + 125 * DEG,
 ] as const;
 const ARRIVAL_LOS_FRACTIONS = [0.2, 0.4, 0.6, 0.8] as const;
-const MAX_ARRIVAL_TARGETS = 6;
-const MAX_ARRIVAL_SIGHTLINE_VERIFY = 8;
+const ARRIVAL_HERO_CROWN_LIFT_M = 12;
+const ARRIVAL_MODEL_CROWN_LIFT_M = 6;
+export const ARRIVAL_RIDGE_OPEN_RAD = 8 * DEG;
+const MAX_ARRIVAL_TARGETS = 12;
+const MAX_ARRIVAL_PROBE_CANDIDATES = 16;
+const MAX_ARRIVAL_STRICT_CANDIDATES = 6;
+const MAX_PER_TARGET_PROBE_CANDIDATES = 4;
+const MAX_ARRIVAL_SIGHTLINE_VERIFY = 12;
 
 /** Terrain, horizon, and placement callbacks shared between `start-view-search` and sightline search. */
 export interface ArrivalSightlineEnv {
@@ -134,10 +146,14 @@ function evaluateSightlineVantage(
   const h = at(vS, vU);
   if (h <= env.safeWaterM + 1 || env.exceedsSlope(at, vS, vU, h)) return null;
   const eye = h + env.eyeM;
-  if (!isSightlineClear(at, vS, vU, eye, dsToT, duToT, targetH + env.eyeM)) return null;
+  const crownLiftM = target.priority === 0 ? ARRIVAL_HERO_CROWN_LIFT_M : ARRIVAL_MODEL_CROWN_LIFT_M;
+  if (!isSightlineClear(at, vS, vU, eye, dsToT, duToT, targetH + env.eyeM + crownLiftM)) {
+    return null;
+  }
   const yaw = floorMod(Math.atan2(duToT, dsToT), TWO_PI);
   const horizon = env.scanHorizonYaw(at, vS, vU, eye, yaw, env.openScoreLimit);
-  return horizon <= env.openRad ? { h, yaw, distM, horizon } : null;
+  const maxHorizon = Math.max(env.openRad, ARRIVAL_RIDGE_OPEN_RAD);
+  return horizon <= maxHorizon ? { h, yaw, distM, horizon } : null;
 }
 
 function collectModelTargets(
@@ -199,7 +215,8 @@ function gatherArrivalTargets(
   let heroSites: HeroLandmarkSite[];
   try {
     heroSites = heroLandmarksNear(ctx, anchorPos, 2_400, 12);
-    if (heroSites.length < 2) heroSites = heroLandmarksNear(ctx, anchorPos, 6_000, 16);
+    if (heroSites.length < 3) heroSites = heroLandmarksNear(ctx, anchorPos, 6_000, 16);
+    if (heroSites.length < 2) heroSites = heroLandmarksNear(ctx, anchorPos, 12_000, 16);
   } catch {
     heroSites = [];
   }
@@ -216,8 +233,8 @@ function gatherArrivalTargets(
       anchorDistM: hl.distanceM,
     });
   }
-  if (out.length < 2) collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 0, 2, seen, out);
-  if (out.length < 1) collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 3, 4, seen, out);
+  if (out.length < 4) collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 0, 4, seen, out);
+  if (out.length < 2) collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 5, 8, seen, out);
   out.sort((a, b) => a.priority - b.priority || a.anchorDistM - b.anchorDistM);
   if (out.length > MAX_ARRIVAL_TARGETS) out.length = MAX_ARRIVAL_TARGETS;
   return out;
@@ -252,9 +269,11 @@ export function* findArrivalSightlineSteps(
   if (targets.length === 0) return null;
 
   const candidates: ArrivalSightlineCandidate[] = [];
+  let strictOpenCount = 0;
   let order = 0;
   for (const target of targets) {
     const tProbeH = Number.isFinite(target.h) ? target.h : env.probeAt(target.absS, target.u);
+    let targetHits = 0;
     for (const r of ARRIVAL_SIGHTLINE_RADII_M) {
       for (const theta of ARRIVAL_VIEWER_OFFSETS_RAD) {
         yield;
@@ -262,7 +281,9 @@ export function* findArrivalSightlineSteps(
         const vU = target.u + Math.sin(theta) * r;
         const v = evaluateSightlineVantage(env, env.probeAt, vS, vU, target, tProbeH);
         if (!v) continue;
+        const ridgePenalty = v.horizon > env.openRad ? 2.0 + v.horizon * 2.0 : 0;
         const score =
+          ridgePenalty +
           target.priority * 0.5 +
           target.anchorDistM / 10_000 +
           Math.abs(v.distM - ARRIVAL_LANDMARK_IDEAL_M) / 2_000 +
@@ -278,11 +299,30 @@ export function* findArrivalSightlineSteps(
           score,
           order: order++,
         });
-        if (candidates.length >= 3) break;
+        if (v.horizon <= env.openRad) strictOpenCount++;
+        targetHits++;
+        if (
+          strictOpenCount >= MAX_ARRIVAL_STRICT_CANDIDATES ||
+          candidates.length >= MAX_ARRIVAL_PROBE_CANDIDATES ||
+          targetHits >= MAX_PER_TARGET_PROBE_CANDIDATES
+        ) {
+          break;
+        }
       }
-      if (candidates.length >= 3) break;
+      if (
+        strictOpenCount >= MAX_ARRIVAL_STRICT_CANDIDATES ||
+        candidates.length >= MAX_ARRIVAL_PROBE_CANDIDATES ||
+        targetHits >= MAX_PER_TARGET_PROBE_CANDIDATES
+      ) {
+        break;
+      }
     }
-    if (candidates.length >= 3) break;
+    if (
+      strictOpenCount >= MAX_ARRIVAL_STRICT_CANDIDATES ||
+      candidates.length >= MAX_ARRIVAL_PROBE_CANDIDATES
+    ) {
+      break;
+    }
   }
 
   candidates.sort((a, b) => a.score - b.score || a.order - b.order);

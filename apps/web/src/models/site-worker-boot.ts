@@ -3,6 +3,7 @@
 // tree-shake unused `@arcward/worldgen` modules (and all 26 non-default world generators).
 export {
   ensureGeneratorForSpec,
+  loneOutpostSitesFor,
   modelSitesFor,
   needsWorldGeneratorLoad,
   ringContext,

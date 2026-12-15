@@ -4,9 +4,15 @@ import {
   type ModelSites,
   type RingSpec,
   type TileKey,
+  tilesAround,
 } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { modelSitesFor, ringContext } from '@arcward/worldgen';
+import {
+  loneOutpostSitesFor,
+  modelSitesFor,
+  type RingContext,
+  ringContext,
+} from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachModels } from './boot.ts';
@@ -39,6 +45,7 @@ function makeInProcessSiteWorker() {
   attachModelSiteWorker(workerScope, {
     ringContext,
     modelSitesFor: modelSitesFor as (ctx: never, key: TileKey) => ModelSites,
+    loneOutpostSitesFor: loneOutpostSitesFor as (ctx: never, key: TileKey) => ModelSites,
   });
 
   const worker = {
@@ -134,5 +141,56 @@ describe('models/site-worker off-main-thread modelSitesFor', () => {
 
     ctrl.stop();
     expect(fakeWorker.isTerminated()).toBe(true);
+  });
+
+  it('merges loneOutpostSitesFor with modelSitesFor inside attachModelSiteWorker queries', async () => {
+    const { spec } = ringSpecFromName('amber-hollow', presets.tuned);
+    const rk = ringKey(spec);
+    const ctx = ringContext(spec);
+
+    // Find a level-2 (256 m) tile that has 0 cluster sites and 1 lone outpost.
+    const n2 = tilesAround(2, spec.circumferenceM);
+    let loneKey: TileKey | null = null;
+    for (let i = 0; i < 400 && !loneKey; i++) {
+      const ts = Math.floor(((i * 0.6180339887) % 1) * n2);
+      const tu = (i % 7) - 3;
+      const k: TileKey = { level: 2, ts, tu };
+      if (
+        modelSitesFor(ctx, k).sites.length === 0 &&
+        loneOutpostSitesFor(ctx, k).sites.length > 0
+      ) {
+        loneKey = k;
+      }
+    }
+    expect(loneKey).not.toBeNull();
+    if (!loneKey) return;
+
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const posted: ModelSiteWorkerResponse[] = [];
+    const scope: ModelSiteWorkerScope = {
+      addEventListener(_type, listener) {
+        listeners.push(listener);
+      },
+      postMessage(msg) {
+        posted.push(msg);
+      },
+    };
+    attachModelSiteWorker(scope, {
+      ringContext: (s) => ringContext(s) as RingContext,
+      modelSitesFor: modelSitesFor as (ctx: never, key: TileKey) => ModelSites,
+      loneOutpostSitesFor: loneOutpostSitesFor as (ctx: never, key: TileKey) => ModelSites,
+    });
+    const emit = (data: ModelSiteWorkerRequest) => {
+      for (const l of listeners) l(new MessageEvent('message', { data }));
+    };
+
+    emit({ type: 'setRing', spec });
+    emit({ type: 'queryTiles', reqId: 7, ringKey: rk, keys: [loneKey] });
+
+    expect(posted).toHaveLength(1);
+    const tile = posted[0]?.tiles[0]?.tile;
+    expect(tile?.sites.length).toBe(1);
+    const kind = tile?.sites[0]?.modelKind;
+    expect(kind === 'ruin' || kind === 'station').toBe(true);
   });
 });
