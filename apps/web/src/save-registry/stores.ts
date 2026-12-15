@@ -195,7 +195,7 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'progress',
     'world-experiences',
     `${WEB}/experiences`,
-    'Discovered Signature World Experiences, specimens, and shareable coordinates, per ring',
+    'Discovered Signature World Experiences and shareable coordinates, per ring',
     [local('arcward.experiences.v1'), local('arcward.specimens.v1')],
     { perRing: true, maxRecordBytes: 16 * KIB },
   ),
