@@ -109,7 +109,7 @@ export function attachArchSightlines(app: App, preferredCanvas?: HTMLCanvasEleme
     lastYaw = initialPlace && isFiniteLook(initialPlace.look) ? initialPlace.look[0] : 0;
     lastPitch = initialPlace && isFiniteLook(initialPlace.look) ? initialPlace.look[1] : 0;
     try {
-      const t = lastPos !== null ? timeForT(spec, lastPos, app.address?.t ?? 0.45) : 0;
+      const t = lastPos !== null ? timeForT(spec, lastPos, app.address?.t ?? 0.45, app.flags) : 0;
       lastTimeS = Number.isFinite(t) ? t : 0;
     } catch {
       lastTimeS = 0;
@@ -165,7 +165,7 @@ export function attachArchSightlines(app: App, preferredCanvas?: HTMLCanvasEleme
           lastPitch = 0;
         }
         try {
-          const t = nextPos ? timeForT(nextSpec, nextPos, addrT) : 0;
+          const t = nextPos ? timeForT(nextSpec, nextPos, addrT, app.flags) : 0;
           lastTimeS = Number.isFinite(t) ? t : 0;
         } catch {
           lastTimeS = 0;
