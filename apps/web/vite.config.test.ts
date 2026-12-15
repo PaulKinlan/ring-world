@@ -214,7 +214,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       );
     }
 
-    // Dormant opt-in helpers and Worker-less fallbacks must stay out of `boot-features` & `boot-shared`.
+    // Dormant opt-in helpers, Worker-less fallbacks, and unlinked boot utilities must stay out of
+    // `boot-features`, `boot-shared`, and `lazy-shared` (#5751, #6371).
     for (const mod of [
       '/repo/apps/web/src/ringworld-flight/compose.ts',
       '/repo/apps/web/src/integration/start-view-search.ts',
@@ -225,6 +226,25 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       );
       expect(mainOnly.matchesGroup('boot-shared', mod), `boot-shared excludes ${mod}`).toBe(false);
     }
+    for (const mod of [
+      '/repo/apps/web/src/integration/start-view-client.ts',
+      '/repo/apps/web/src/integration/detmath-seed.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-features', mod), `boot-features excludes ${mod}`).toBe(
+        false,
+      );
+      expect(mainOnly.matchesGroup('boot-shared', mod), `boot-shared excludes ${mod}`).toBe(false);
+      expect(mainOnly.matchesGroup('lazy-shared', mod), `lazy-shared excludes ${mod}`).toBe(false);
+    }
+    expect(
+      mainOnly.matchesGroup('detmath-seed', '/repo/apps/web/src/integration/detmath-seed.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('detmath-seed', '/repo/packages/detmath/src/wasm/runtime.ts'),
+    ).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/detmath/src/wasm/elem.ts')).toBe(
+      true,
+    );
 
     // When a built `apps/web/dist` exists, assert the emitted bare `/` static closure pulls zero
     // dormant shared chunks (`sim-shared`, `worldgen-shared`, `lazy-shared`, `ringworld-flight`)
@@ -287,6 +307,26 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         expect(hits, `bare / chunk ${chunk} must not contain dormant source ${needle}`).toEqual([]);
       }
     }
+
+    // `start-view-client` and `detmath-seed` must remain unlinked from `boot-features` and
+    // `boot-shared` in built assets so bare / does not pull the 684 KiB gz waterfall ahead
+    // of start-view or detmath seeding (#6371).
+    for (const prefix of ['start-view-client-', 'detmath-seed-']) {
+      const chunks = readdirSync(assetsDir).filter(
+        (f) => f.startsWith(prefix) && f.endsWith('.js'),
+      );
+      expect(chunks.length, `expected emitted ${prefix} chunk(s)`).toBeGreaterThan(0);
+      for (const file of chunks) {
+        const code = readFileSync(join(assetsDir, file), 'utf8');
+        for (const match of code.matchAll(/\bfrom\s*["']\.\/([^"']+\.js)["']/g)) {
+          const dep = match[1] ?? '';
+          expect(
+            /^(?:boot-features|boot-shared|lazy-shared|sim-shared|worldgen-shared)-/.test(dep),
+            `${file} must not statically import ${dep}`,
+          ).toBe(false);
+        }
+      }
+    }
   });
 
   it('wires standalone benchmarks HTML entry and Wave 37 public-page plugins for serve and build (#5630)', () => {
@@ -338,6 +378,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     const dormantOptInModules = [
       '/repo/packages/sim/src/atlas/atlas.ts',
       '/repo/packages/sim/src/atlas/state.ts',
+      '/repo/packages/sim/src/digging/state.ts',
+      '/repo/packages/sim/src/digging/system.ts',
       '/repo/packages/sim/src/ecology/state.ts',
       '/repo/packages/sim/src/transit/kinematics.ts',
       '/repo/packages/sim/src/survival/model.ts',
@@ -361,12 +403,15 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       '/repo/packages/sim/src/player/capsule.ts',
       '/repo/packages/sim/src/craft/step.ts',
       '/repo/packages/sim/src/digging/excavation.ts',
+      '/repo/packages/sim/src/digging/runtime-core.ts',
+      '/repo/packages/sim/src/digging/system-core.ts',
       '/repo/packages/sim/src/water/controller.ts',
       '/repo/packages/sim/src/atlas/ring-key.ts',
       '/repo/packages/sim/src/atlas/survey-hook.ts',
       '/repo/packages/sim/src/clock/clock.ts',
       '/repo/packages/sim/src/fly/fly.ts',
       '/repo/packages/sim/src/survey/survey.ts',
+      '/repo/packages/sim/src/survey/volume-raycast-hook.ts',
     ];
     for (const mod of coreWorkerModules) {
       expect(
@@ -417,10 +462,15 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     const forbiddenSimBootSources = [
       'atlas/state.ts',
       'atlas/wasm',
+      'digging/state.ts',
+      'digging/edit-log.ts',
+      'digging/raycast.ts',
       'upcoming/forecast.ts',
       'worldgen/src/ecology/',
       'worldgen/src/features/',
       'worldgen/src/life/tree-of-life/',
+      'worldgen/src/volume/',
+      'worldgen/src/transit/',
       'thermals/wasm',
       'transit/wasm',
       'weather-terminator/wasm',

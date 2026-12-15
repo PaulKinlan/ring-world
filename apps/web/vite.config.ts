@@ -116,7 +116,7 @@ export const DEFAULT_MAIN_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/](?:arrival-sightline|detmath-seed|start-view-client)\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide|flag-hub)[\\\\/]panel\\.ts$)`,
+  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/]arrival-sightline\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide|flag-hub)[\\\\/]panel\\.ts$)`,
 );
 
 /**
@@ -147,13 +147,30 @@ const MAIN_BOOT_FEATURES_GROUP = {
 } as const;
 
 /**
+ * Isolated `detmath-seed` + remaining `@arcward/detmath/wasm` seeding helpers (`#6371`).
+ * Keeping this out of `boot-features` and `boot-shared` lets `lazy-detmath-seed` preload
+ * pre-compiled detmath modules during cold boot without dragging the 684 KiB gz
+ * `boot-features` waterfall ahead of first frame or `start-view`, while `priority: 28`
+ * preserves `boot-shell`'s `priority: 40` subset so bare `/` preloads grow by 0 B.
+ */
+const MAIN_DETMATH_SEED_GROUP = {
+  name: 'detmath-seed',
+  test: /(?:apps[\\/]web[\\/]src[\\/]integration[\\/]detmath-seed\.ts$|packages[\\/]detmath[\\/]src[\\/])/,
+  minShareCount: 1,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 28,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
  * Small cross-feature helpers statically imported by bare `/` default-on features (`#5751`).
  * Keeping them in `boot-shared` prevents `boot-features` from pulling `lazy-shared` (and with
  * it dormant opt-in flight-bundle chunks and all 128 opt-in flag modules).
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/]diagnosis\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:detmath|rng|noise|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/]diagnosis\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|noise|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -253,7 +270,7 @@ const MAIN_LIGHT_LAZY_SHARED_GROUP = {
 
 const MAIN_LAZY_SHARED_GROUP = {
   name: 'lazy-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|integration[\\/]start-view\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -289,7 +306,7 @@ const RENDER_SHARED_GROUP = {
  */
 const SIM_OPTIN_SHARED_GROUP = {
   name: 'sim-optin-shared',
-  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|cairns|coriolis-hops|cylinder-physics|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook)\.ts$)/,
+  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|cairns|coriolis-hops|cylinder-physics|digging|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook|runtime-core|system-core|worker-port-lazy|excavation)\.ts$)/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -299,7 +316,7 @@ const SIM_OPTIN_SHARED_GROUP = {
 
 const WORLDGEN_OPTIN_SHARED_GROUP = {
   name: 'worldgen-optin-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life)[\\/]/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life|volume|transit|faults|groves|hull|journeys|telescope)[\\/]/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -372,6 +389,7 @@ export function createRolldownChunkConfig(
       : [
           MAIN_BOOT_SHELL_GROUP,
           MAIN_BOOT_FEATURES_GROUP,
+          MAIN_DETMATH_SEED_GROUP,
           MAIN_BOOT_SHARED_GROUP,
           MAIN_BOOT_UI_GROUP,
           MAIN_BOOT_AUDIO_GROUP,
