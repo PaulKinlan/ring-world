@@ -30,7 +30,7 @@ const MAX_HERO_LANDMARKS = 16;
 const MAX_RENDER_INSCRIPTIONS = 64;
 const MAX_MODEL_SITE_TILE_CACHE = 24;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
-  [12, 0],
+  [72, 18],
   [48, 22],
   [-42, -18],
   [8, -64],
