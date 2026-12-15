@@ -9,8 +9,8 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { dcos, dhypot, dsin } from '@arcward/detmath';
-import { cylinderPresets, ringSpecFromName, sectorOffsetAt } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { cylinderPresets, ringKey, ringSpecFromName, sectorOffsetAt } from '@arcward/ringspec';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   sampleWaterHouseWorkbench,
   type WaterHouseProfileSample,
@@ -59,6 +59,12 @@ function dot3(a: readonly [number, number, number], b: readonly [number, number,
 }
 
 describe('water-house-site fixture selection (#6497)', () => {
+  // Share the read-only site survey; the reload test still builds two fresh fixtures.
+  let fixture: WaterHouseFixtureEntry;
+  beforeAll(() => {
+    fixture = buildPrimaryWaterHouseFixture();
+  });
+
   it('scans the bounded fixed seed set and deterministically selects sill-weir ls-8', () => {
     const seeds: readonly WaterHouseSeedInput[] = WATER_HOUSE_FIXED_SEED_SET;
     const scan: WaterHouseScanResult = scanWaterHouseCandidates(seeds);
@@ -96,7 +102,6 @@ describe('water-house-site fixture selection (#6497)', () => {
   });
 
   it('publishes complete primary fixture table, orthonormal footprint basis, 3 approaches, and /r/ URL', () => {
-    const fixture: WaterHouseFixtureEntry = buildPrimaryWaterHouseFixture();
     const spec = buildWaterHouseSpec({
       label: 'verify',
       ring: fixture.ring,
@@ -123,6 +128,20 @@ describe('water-house-site fixture selection (#6497)', () => {
     expect(fixture.sectorYKm).toBeCloseTo(-29.768, 2);
     expect(fixture.dayFractionT).toBe(WATER_HOUSE_DAY_FRACTION_T);
     expect(fixture.replayPath).toBe(WATER_HOUSE_PRIMARY_REPLAY_PATH);
+
+    // The default web replay reaches the same solo site, but has its own repair history.
+    const live = ringSpecFromName(
+      fixture.ring,
+      { ringClass: fixture.ringClass },
+      { terrainVersion: fixture.terrainVersion, classAtmosphere: true },
+    ).spec;
+    expect(ringKey(spec)).toBe('1-dev:d1257431e23b586d:4905dbdbb0bf4874');
+    expect(ringKey(live)).toBe('1-dev:d1257431e23b586d:31e89f3b6ec5d7af');
+    const liveFault = describeRingFaults(ringContext(live)).find(
+      (d) => d.fault.id === fixture.faultId,
+    );
+    expect(liveFault?.scale).toBe('solo');
+    expect(liveFault?.fault.site.pos).toEqual(fixture.sitePos);
 
     // Orthonormal surface basis with upward normal.
     const footprint: FootprintBasis = fixture.footprint;
@@ -168,7 +187,6 @@ describe('water-house-site fixture selection (#6497)', () => {
   });
 
   it('walks the primary approach from ridge to interaction range and back on dry walkable terrain', () => {
-    const fixture = buildPrimaryWaterHouseFixture();
     const spec = buildWaterHouseSpec({
       label: 'walk',
       ring: fixture.ring,
@@ -301,21 +319,20 @@ describe('water-house-site fixture selection (#6497)', () => {
     expect(steepEval.reasons).toContain('buried-or-elevated');
 
     // 2. Real steep route bearing (202.5 deg) on sill-weir ls-8 exceeds WATER_HOUSE_MAX_ROUTE_SLOPE.
-    const primaryFixture = buildPrimaryWaterHouseFixture();
     const sillCtx = ringContext(
       buildWaterHouseSpec({
         label: 'sill',
-        ring: primaryFixture.ring,
-        ringClass: primaryFixture.ringClass,
-        terrainVersion: primaryFixture.terrainVersion,
+        ring: fixture.ring,
+        ringClass: fixture.ringClass,
+        terrainVersion: fixture.terrainVersion,
       }),
     );
     const water = createWater(sillCtx);
     const steepRoute = evaluateWaterHouseApproach(
       sillCtx,
       water,
-      primaryFixture.sitePos,
-      primaryFixture.footprint.centerH,
+      fixture.sitePos,
+      fixture.footprint.centerH,
       [],
       202.5,
       900,
@@ -378,7 +395,6 @@ describe('water-house-site fixture selection (#6497)', () => {
   });
 
   it('remains invariant across ring seam wrap and normalisePos coordinates', () => {
-    const fixture = buildPrimaryWaterHouseFixture();
     const spec = buildWaterHouseSpec({
       label: 'seam-wrap',
       ring: fixture.ring,
