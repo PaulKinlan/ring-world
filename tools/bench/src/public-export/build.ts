@@ -156,6 +156,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     firstFrameP50Ms: null,
     note: 'render-boot -53% to 128.3 kB gz (#6634), boot-features -26% to 67.7 kB (#6649), start-view decoupled (#6619); transit 24 us (#6632), building-128 6.2 us pure-TS (#6656, 23 sim WASMs), DO fan-out 10.8 us (#6648), /_/obs 2.1x (#6657).',
   },
+  {
+    date: '2026-12-15',
+    commit: '2593323d3',
+    label: 'V2 Terrain/Flora SIMD, Atmos LUTs, Glyph Atlas & Fauna Grounding (#6668-#6684)',
+    initialHtmlAndPreloadGz: 71_789,
+    onboardingBootGz: 47_026,
+    firstFrameP50Ms: null,
+    note: 'Bare / 71,789 B gz; V2 terrain SIMD 242-265 us (-71% RAM, #6679), placePlants-L2-v2 49.4x (#6668), atmosHifi LUTs 129/11.4 us (#6676), glyphAtlas 291 us (#6684), keydown LoAF (#6671), optics merge (#6674), fauna grounding (#6682).',
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
