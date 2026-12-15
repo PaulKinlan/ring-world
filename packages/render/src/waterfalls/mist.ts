@@ -344,6 +344,7 @@ export function fillMistBillboardsInto(
   maxBillboards: number,
   out: Float32Array,
 ): number {
+  if (visible.length === 0 || maxBillboards <= 0) return 0;
   const wasmCount = tryFillMistBillboardsWasm(
     visible,
     camH,

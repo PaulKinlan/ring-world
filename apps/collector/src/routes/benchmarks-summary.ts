@@ -10,6 +10,12 @@ import {
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { telemetryDb } from '../lib/d1.ts';
+import {
+  fnv1a64Hex,
+  getEdgeCache,
+  matchEdgeCacheResponse,
+  respondJsonWithEdgeCache,
+} from '../lib/edge-cache.ts';
 import { hasControlChars } from '../lib/privacy.ts';
 import {
   checkDualRateLimit,
@@ -17,6 +23,21 @@ import {
   RateLimiter,
   tokenBucketQuota,
 } from '../lib/rate-limit.ts';
+
+import {
+  type BenchmarksSummaryWindowDays,
+  type CanonicalDeviceClass,
+  type CanonicalQuality,
+  canonicalizeDeviceClass,
+  canonicalizeQuality,
+  finiteNonNeg,
+  fpsFromFrameMs,
+  median,
+  parseWindowDays,
+  round1,
+  round3,
+  safeAll,
+} from './benchmarks-summary-helpers.ts';
 
 export const BENCHMARKS_SUMMARY_ENDPOINT = '/_/benchmarks/summary';
 export const MIN_ANONYMITY_K = 5;
@@ -36,9 +57,6 @@ export const CANONICAL_GPU_VENDORS = [
 ] as const;
 
 export type CanonicalGpuVendor = (typeof CANONICAL_GPU_VENDORS)[number];
-type CanonicalDeviceClass = 'phone' | 'tablet' | 'desktop' | 'unknown';
-type CanonicalQuality = 'low' | 'medium' | 'high' | 'ultra' | 'unknown';
-type BenchmarksSummaryWindowDays = 7 | 30 | 90;
 type BenchmarksSummarySource = 'd1' | 'd1+ae' | 'empty';
 
 interface CommunityTierSummary {
@@ -78,6 +96,7 @@ export interface BenchmarksSummaryOptions {
   readonly now?: () => number;
   readonly fetchFn?: typeof fetch;
   readonly aeTimeoutMs?: number;
+  readonly cache?: Cache | null;
 }
 
 const MIN_HISTS_SAMPLES = 100;
@@ -86,20 +105,6 @@ const MAX_PERF_RUN_SCAN = 10_000;
 const DEFAULT_AE_SUMMARY_TIMEOUT_MS = 4_000;
 const MAX_GPU_RAW_LEN = 128;
 const PUBLIC_CACHE_CONTROL = 'public, max-age=300, stale-while-revalidate=60';
-
-const WINDOW_MAP: Readonly<Record<string, BenchmarksSummaryWindowDays>> = {
-  '7d': 7,
-  '30d': 30,
-  '90d': 90,
-};
-
-const ALLOWED_DEVICE_CLASSES = new Set<CanonicalDeviceClass>([
-  'phone',
-  'tablet',
-  'desktop',
-  'unknown',
-]);
-const ALLOWED_QUALITIES = new Set<CanonicalQuality>(['low', 'medium', 'high', 'ultra', 'unknown']);
 
 const UNSAFE_GPU_CHARS_RE = /[<>;@]|(?:javascript|data|https?):/i;
 
@@ -133,90 +138,6 @@ export function canonicalizeGpuVendor(raw: unknown): CanonicalGpuVendor {
     if (pattern.test(lower)) return vendor;
   }
   return 'other';
-}
-
-function canonicalizeDeviceClass(raw: unknown): CanonicalDeviceClass {
-  if (typeof raw !== 'string') return 'unknown';
-  const norm = raw.trim().toLowerCase() as CanonicalDeviceClass;
-  return ALLOWED_DEVICE_CLASSES.has(norm) ? norm : 'unknown';
-}
-
-function canonicalizeQuality(raw: unknown): CanonicalQuality {
-  if (typeof raw !== 'string') return 'unknown';
-  const norm = raw.trim().toLowerCase() as CanonicalQuality;
-  return ALLOWED_QUALITIES.has(norm) ? norm : 'unknown';
-}
-
-function parseWindowDays(url: URL): BenchmarksSummaryWindowDays | null {
-  let seenWindow = 0;
-  let windowRaw: string | null = null;
-  for (const [key, value] of url.searchParams.entries()) {
-    if (key !== 'window') return null;
-    seenWindow += 1;
-    if (seenWindow > 1) return null;
-    windowRaw = value;
-  }
-  if (seenWindow === 0) return 30;
-  return windowRaw !== null && Object.hasOwn(WINDOW_MAP, windowRaw)
-    ? (WINDOW_MAP[windowRaw] ?? null)
-    : null;
-}
-
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
-function round3(value: number): number {
-  return Math.round(value * 1000) / 1000;
-}
-
-function finiteNonNeg(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const n = Number(value);
-    return Number.isFinite(n) && n >= 0 ? n : null;
-  }
-  return null;
-}
-
-function median(values: readonly number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) return sorted[mid] ?? 0;
-  return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
-}
-
-function fpsFromFrameMs(frameMs: number): number {
-  if (!Number.isFinite(frameMs) || frameMs <= 0) return 0;
-  return round1(Math.min(240, 1000 / frameMs));
-}
-
-function isMissingTableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  if (/no such table/i.test(msg)) return true;
-  const cause =
-    err instanceof Error && 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
-  if (cause !== undefined) {
-    const causeMsg = cause instanceof Error ? cause.message : String(cause ?? '');
-    if (/no such table/i.test(causeMsg)) return true;
-  }
-  return false;
-}
-
-async function safeAll<T>(
-  db: D1Database,
-  sql: string,
-  params: readonly (string | number)[] = [],
-): Promise<T[]> {
-  try {
-    const stmt = params.length > 0 ? db.prepare(sql).bind(...params) : db.prepare(sql);
-    const res = await stmt.all<T>();
-    return Array.isArray(res.results) ? res.results : [];
-  } catch (err) {
-    if (isMissingTableError(err)) return [];
-    throw err;
-  }
 }
 
 interface PerfRunAggRow {
@@ -540,6 +461,18 @@ export async function handleBenchmarksSummary(
   });
   if (!rl.allowed) return json({ error: 'rate limited' }, 429);
 
+  const cache = opts.cache === undefined ? getEdgeCache() : opts.cache;
+  const cacheUrl = new URL(BENCHMARKS_SUMMARY_ENDPOINT, url.origin);
+  cacheUrl.searchParams.set('window', `${windowDays}d`);
+  const cacheKey = cache ? new Request(cacheUrl.href, { method: 'GET' }) : null;
+  const cached = await matchEdgeCacheResponse(cache, cacheKey, request, (hitEtag, hit) => ({
+    'Cache-Control': hit.headers.get('Cache-Control') ?? PUBLIC_CACHE_CONTROL,
+    ETag: hitEtag,
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  }));
+  if (cached) return cached;
+
   const sinceMs = Math.max(0, nowMs - windowDays * DAY_MS);
   const db = telemetryDb(env);
   const communityPromise = db
@@ -576,13 +509,23 @@ export async function handleBenchmarksSummary(
     suppressedBuckets: community.suppressed + rum.suppressed,
   };
 
-  return new Response(request.method === 'HEAD' ? null : JSON.stringify(payload), {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': PUBLIC_CACHE_CONTROL,
-      'X-Content-Type-Options': 'nosniff',
-      'Cross-Origin-Resource-Policy': 'same-origin',
-    },
+  const etagSeed = `bs-${fnv1a64Hex(
+    JSON.stringify({
+      v: payload.v,
+      windowDays: payload.windowDays,
+      minK: payload.minK,
+      source: payload.source,
+      communityTiers: payload.communityTiers,
+      rumGpuTiers: payload.rumGpuTiers,
+      suppressedBuckets: payload.suppressedBuckets,
+    }),
+  )}`;
+  return respondJsonWithEdgeCache(request, {
+    cache,
+    cacheKey,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+    etagSeed,
+    bodyJson: JSON.stringify(payload),
+    headers: { 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' },
   });
 }

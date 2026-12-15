@@ -5,12 +5,14 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-/** Explicit gzip ceilings ratcheted cleanly above the post-#6318/#6321/#6328/#6362 bare `/` baseline (`87,070 B` gz). */
+/** Explicit gzip ceilings ratcheted cleanly above the post-Wave 62-63 baseline (`70,587 B` bare `/`, `284,832 B` Frame-1 `default-passes`). */
 export const COLD_BOOT_BUDGET_BYTES = {
-  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 87,070 B` gz). */
-  initialHtmlAndPreloadGz: 92_000,
-  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (baseline: 46,622 B). */
+  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 70,587 B` gz). */
+  initialHtmlAndPreloadGz: 75_000,
+  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (baseline: 46,598 B). */
   onboardingBootGz: 90_000,
+  /** Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`747,431 B gz9 -> 284,832 B` gz). */
+  frame1DefaultPassesGz: 310_000,
 } as const;
 
 export interface BundleBudgetOptions {
@@ -20,6 +22,7 @@ export interface BundleBudgetOptions {
   readonly budgets?: {
     readonly initialHtmlAndPreloadGz: number;
     readonly onboardingBootGz: number;
+    readonly frame1DefaultPassesGz?: number;
   };
 }
 
@@ -32,26 +35,29 @@ const ASSET_ATTR_RE =
   /<(?:script|link)\b[^>]*(?:src|href)="\/?(?:\.\/)?(assets\/[^"?#]+\.(?:js|mjs|css|wasm))"/gi;
 const JS_CHUNK_REF_RE = /["'`](?:\.?\/|\/?assets\/)([A-Za-z0-9._-]+\.(?:m?js))["'`]/g;
 const ONBOARDING_BOOT_CHUNK_RE = /^onboarding-boot-.*\.(?:m?js)$/;
+const RENDER_BOOT_CHUNK_RE = /^render-boot-.*\.(?:m?js)$/;
+const DEFAULT_PASSES_CHUNK_RE = /^default-passes-.*\.(?:m?js)$/;
 
-function collectActiveOnboardingBootChunks(
+function collectChunksByRefOrSingleDisk(
   assetsDir: string,
-  initialJsChunks: readonly string[],
+  seedChunks: readonly string[],
+  targetRe: RegExp,
 ): string[] {
   const visited = new Set<string>();
   let frontier: string[] = [];
-  const activeOb = new Set<string>();
+  const active = new Set<string>();
 
-  for (const name of initialJsChunks) {
-    if (ONBOARDING_BOOT_CHUNK_RE.test(name)) activeOb.add(name);
+  for (const name of seedChunks) {
+    if (targetRe.test(name)) active.add(name);
     if (!visited.has(name)) {
       visited.add(name);
       frontier.push(name);
     }
   }
 
-  // Breadth-first by hop depth from index.html so active onboarding-boot-*.js is resolved
-  // without scanning leaf worldgen/pass chunks or picking up stale leftover dist/assets (#5527).
-  while (frontier.length > 0 && activeOb.size === 0) {
+  // Breadth-first by hop depth from the active seed chunks so stale leftover dist/assets
+  // fragments from prior local builds are ignored (#5527).
+  while (frontier.length > 0 && active.size === 0) {
     const nextFrontier: string[] = [];
     for (const chunkName of frontier) {
       const fullPath = join(assetsDir, chunkName);
@@ -59,9 +65,8 @@ function collectActiveOnboardingBootChunks(
       const src = readFileSync(fullPath, 'utf8');
       for (const match of src.matchAll(JS_CHUNK_REF_RE)) {
         const dep = match[1];
-        if (!dep) continue;
-        if (!existsSync(join(assetsDir, dep))) continue;
-        if (ONBOARDING_BOOT_CHUNK_RE.test(dep)) activeOb.add(dep);
+        if (!dep || !existsSync(join(assetsDir, dep))) continue;
+        if (targetRe.test(dep)) active.add(dep);
         if (!visited.has(dep)) {
           visited.add(dep);
           nextFrontier.push(dep);
@@ -71,10 +76,10 @@ function collectActiveOnboardingBootChunks(
     frontier = nextFrontier;
   }
 
-  if (activeOb.size > 0) return [...activeOb].sort();
+  if (active.size > 0) return [...active].sort();
 
   const onDisk = readdirSync(assetsDir)
-    .filter((f) => ONBOARDING_BOOT_CHUNK_RE.test(f))
+    .filter((f) => targetRe.test(f))
     .sort();
   return onDisk.length === 1 ? onDisk : [];
 }
@@ -132,18 +137,37 @@ export function checkBundleBudget(root: string, options: BundleBudgetOptions = {
 
   const assetsDir = join(distDir, 'assets');
   if (existsSync(assetsDir)) {
+    const measureChunks = (names: readonly string[]): ChunkSize[] =>
+      names.map((f) => ({
+        name: f,
+        gz: gzipSync(readFileSync(join(assetsDir, f))).length,
+      }));
     const initialJsChunks = [...seenAssets]
       .filter((rel) => rel.endsWith('.js') || rel.endsWith('.mjs'))
       .map((rel) => rel.replace(/^assets\//, ''));
-    const obChunks = collectActiveOnboardingBootChunks(assetsDir, initialJsChunks).map((f) => ({
-      name: f,
-      gz: gzipSync(readFileSync(join(assetsDir, f))).length,
-    }));
+    const obChunks = measureChunks(
+      collectChunksByRefOrSingleDisk(assetsDir, initialJsChunks, ONBOARDING_BOOT_CHUNK_RE),
+    );
 
     const obTotalGz = obChunks.reduce((sum, c) => sum + c.gz, 0);
     if (obTotalGz > budgets.onboardingBootGz) {
       errors.push(
         `bundle-budget: onboarding-boot chunk is ${obTotalGz} B gz (budget ${budgets.onboardingBootGz} B gz; chunks: ${formatTopChunks(obChunks)})`,
+      );
+    }
+
+    const renderBootSeeds = readdirSync(assetsDir)
+      .filter((f) => RENDER_BOOT_CHUNK_RE.test(f))
+      .sort();
+    const defaultPassesChunks = measureChunks(
+      collectChunksByRefOrSingleDisk(assetsDir, renderBootSeeds, DEFAULT_PASSES_CHUNK_RE),
+    );
+    const frame1Budget =
+      budgets.frame1DefaultPassesGz ?? COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz;
+    const defaultPassesTotalGz = defaultPassesChunks.reduce((sum, c) => sum + c.gz, 0);
+    if (defaultPassesTotalGz > frame1Budget) {
+      errors.push(
+        `bundle-budget: Frame-1 default-passes chunk is ${defaultPassesTotalGz} B gz (budget ${frame1Budget} B gz; chunks: ${formatTopChunks(defaultPassesChunks)})`,
       );
     }
   }

@@ -26,7 +26,7 @@ export type ModelSiteQueryFn = (ctx: RingContext, key: TileKey) => ModelSites;
 export interface ModelSiteTileCacheOptions {
   /** Tile LOD level for site queries (default `2` = 256 m tiles). */
   readonly tileLevel?: number;
-  /** Maximum resident tiles in the LRU cache (default `128`). */
+  /** Maximum resident tiles in the LRU cache (default `320`). */
   readonly maxTiles?: number;
   /** Radius in metres around the camera whose overlapping tiles are queried. */
   readonly radiusM?: number;
@@ -34,7 +34,7 @@ export interface ModelSiteTileCacheOptions {
   readonly nowMs?: () => number;
 }
 
-const DEFAULT_MAX_TILES = 128;
+const DEFAULT_MAX_TILES = 320;
 export const MAX_MODEL_SITE_TILES = 1024;
 export const MAX_MODEL_SITE_RADIUS_M = 8192;
 const MAX_TILE_LEVEL = 8;

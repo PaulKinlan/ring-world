@@ -30,6 +30,21 @@ export const MIN_WINDOW_FRAMES = 10;
 export const REFRESH_PROBE_FRAMES = 30;
 /** Severe mobile frame interval (ms) that triggers DPR downshift even before dynres reaches its floor. */
 const SEVERE_MOBILE_FRAME_MS = 26;
+/**
+ * Minimum backing DPR when `DynamicResolution` already scales internal targets down to 0.60
+ * (`0.8 * 0.60 = 0.48x` CSS instead of collapsing to `0.5 * 0.60 = 0.30x`, #5374).
+ */
+export const DYNRES_BACKING_MIN_SCALE = 0.8;
+/** Interval (ms) between periodic display refresh re-probes so 120 -> 60 Hz shifts recalibrate cleanly. */
+export const REFRESH_REPROBE_MS = 15_000;
+
+function hasDynresActive(app: Pick<App, 'flags'>, seenDynres: boolean): boolean {
+  if (seenDynres) return true;
+  const flags = app.flags;
+  if (!Array.isArray(flags)) return false;
+  if (flags.includes('no-render-hifi')) return false;
+  return flags.includes('render-hifi') || flags.includes('taa');
+}
 
 /**
  * After the workers started: the resolution governor, fed by the render worker's
@@ -107,9 +122,15 @@ function runResolutionGovernor(
     }
   };
 
+  const minScaleFloor = (): number =>
+    hasDynresActive(app, seenDynres)
+      ? Math.min(ceiling(), DYNRES_BACKING_MIN_SCALE)
+      : GOVERNOR_DEFAULTS.minScale;
+
   const makeGovernor = (): ResolutionGovernor => {
     const gov = createResolutionGovernor({
       maxScale: ceiling(),
+      minScale: minScaleFloor(),
       now: env.now,
       onScale: (c) => {
         // startApp reads `dpr` from its options on every resize, so later resizes (rotation,
@@ -169,6 +190,7 @@ function runResolutionGovernor(
           tierOwnProp(r, 'th') === 'render'
         ) {
           seenDynres = true;
+          governor?.setMinScale(minScaleFloor());
           const d = tierOwnProp(r, 'd');
           const from = tierOwnProp<number>(d, 'from');
           const to = tierOwnProp<number>(d, 'to');
@@ -181,6 +203,7 @@ function runResolutionGovernor(
         if (heavy && shouldEngageLowTierGovernor(app.quality, heavy)) {
           seenDynres = true;
           dynresAtFloor = true;
+          governor?.setMinScale(minScaleFloor());
         }
         if (waitForLowFloor) {
           if (app.quality !== 'low') {
@@ -211,7 +234,22 @@ function runResolutionGovernor(
         }
         // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
         const max = ceiling();
-        if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
+        const targetMin = minScaleFloor();
+        if (max < activeGovernor.maxScale) {
+          if (targetMin !== activeGovernor.minScale) activeGovernor.setMinScale(targetMin);
+          if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
+        } else {
+          if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
+          if (targetMin !== activeGovernor.minScale) activeGovernor.setMinScale(targetMin);
+        }
+        const probeNow = safeEnvNow();
+        if (rafId === undefined && Number.isFinite(probeNow)) {
+          if (probeNow < lastProbeStartedAt) {
+            lastProbeStartedAt = probeNow;
+          } else if (probeNow - lastProbeStartedAt >= REFRESH_REPROBE_MS) {
+            startRefreshProbe();
+          }
+        }
         const t = tierOwnProp<number>(r, 't');
         const count = tierOwnProp<number>(r, 'count');
         const p95 = tierOwnProp<number>(r, 'p95');
@@ -252,47 +290,25 @@ function runResolutionGovernor(
     // Isolate sink registration errors.
   }
 
-  const onVisibility = (): void => {
-    if (env.doc.visibilityState === 'hidden') {
-      governor?.reset();
-      lastT = undefined;
+  const safeEnvNow = (): number => {
+    try {
+      const v = env.now();
+      return Number.isFinite(v) ? v : Number.NaN;
+    } catch {
+      return Number.NaN;
     }
   };
-  try {
-    env.doc?.addEventListener?.('visibilitychange', onVisibility);
-  } catch {
-    // Isolate non-standard document mocks.
-  }
 
   // The display's refresh interval, from main-thread frames: on a 60 Hz screen 16.7 ms is
   // as fast as frames come, so the governor needs it to tell "on time" from "slow".
+  // Re-probed on visibility resume and periodically so 120 -> 60 Hz cadence shifts recalibrate.
   const raf = globalThis.requestAnimationFrame;
   let rafId: number | undefined;
-  if (typeof raf === 'function') {
-    const times: number[] = [];
-    const tick = (t: number): void => {
-      rafId = undefined;
-      if (stopped || state.unsupported) return;
-      if (Number.isFinite(t)) times.push(t);
-      if (times.length <= REFRESH_PROBE_FRAMES) {
-        rafId = raf(tick);
-        return;
-      }
-      const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
-      const refreshMs = refreshFromIntervals(intervals);
-      lastRefreshMs = refreshMs;
-      governor?.setRefreshMs(refreshMs);
-      safeTierObsEvent('quality.refresh', {
-        ms: refreshMs === undefined ? -1 : Math.round(refreshMs * 100) / 100,
-      });
-    };
-    rafId = raf(tick);
-  }
+  let probeGeneration = 0;
+  let lastProbeStartedAt = Number.NEGATIVE_INFINITY;
 
-  return () => {
-    if (stopped) return;
-    stopped = true;
-    restoreDesktopBootDpr(false);
+  const cancelRefreshProbe = (): void => {
+    probeGeneration++;
     if (rafId !== undefined) {
       const id = rafId;
       rafId = undefined;
@@ -302,6 +318,62 @@ function runResolutionGovernor(
         // Isolate rAF cancel failures on teardown.
       }
     }
+  };
+
+  const startRefreshProbe = (): void => {
+    if (stopped || state.unsupported || typeof raf !== 'function') return;
+    if (env.doc?.visibilityState === 'hidden') return;
+    cancelRefreshProbe();
+    const gen = probeGeneration;
+    const nowMs = safeEnvNow();
+    if (Number.isFinite(nowMs)) lastProbeStartedAt = nowMs;
+    const times: number[] = [];
+    const tick = (t: number): void => {
+      rafId = undefined;
+      if (stopped || state.unsupported || gen !== probeGeneration) return;
+      if (env.doc?.visibilityState === 'hidden') return;
+      if (Number.isFinite(t)) times.push(t);
+      if (times.length <= REFRESH_PROBE_FRAMES) {
+        rafId = raf(tick);
+        return;
+      }
+      const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
+      const refreshMs = refreshFromIntervals(intervals);
+      if (refreshMs === undefined) return;
+      const changed = lastRefreshMs === undefined || Math.abs(refreshMs - lastRefreshMs) >= 0.5;
+      lastRefreshMs = refreshMs;
+      governor?.setRefreshMs(refreshMs);
+      if (changed) {
+        safeTierObsEvent('quality.refresh', {
+          ms: Math.round(refreshMs * 100) / 100,
+        });
+      }
+    };
+    rafId = raf(tick);
+  };
+
+  const onVisibility = (): void => {
+    if (env.doc.visibilityState === 'hidden') {
+      cancelRefreshProbe();
+      governor?.reset();
+      lastT = undefined;
+    } else if (env.doc.visibilityState === 'visible') {
+      startRefreshProbe();
+    }
+  };
+  try {
+    env.doc?.addEventListener?.('visibilitychange', onVisibility);
+  } catch {
+    // Isolate non-standard document mocks.
+  }
+
+  startRefreshProbe();
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    restoreDesktopBootDpr(false);
+    cancelRefreshProbe();
     try {
       app.hub.removeSink(sink);
     } catch {

@@ -17,7 +17,7 @@ import {
   type HabitatGeometryInfo,
 } from './habitat.ts';
 import { aliasRingKey } from './id-alias.ts';
-import { sampleLocalGridFast } from './local-grid.ts';
+import { sampleLocalGridForTopoCard } from './local-grid.ts';
 import { MCP_TOPO_DEFAULT_SIZE_PX, MCP_TOPO_MAX_SIZE_PX, MCP_TOPO_MIN_SIZE_PX } from './types.ts';
 
 export type TopoCardView = 'topdown' | 'horizon';
@@ -514,7 +514,7 @@ export function renderTopoCard(world: World, opts: TopoCardOptions): TopoCardRes
 
   const gridSize = 17;
   const stepM = Math.max(2, Math.round((radiusM * 2) / (gridSize - 1)));
-  const grid = sampleLocalGridFast(world, {
+  const grid = sampleLocalGridForTopoCard(world, {
     size: gridSize,
     stepM,
     ctx: opts.ctx,

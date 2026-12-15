@@ -11,6 +11,7 @@ import {
 } from '@arcward/ui';
 import type { LoreConceptId, RingContext, RingHistory, SiteInscription } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import type { FieldJournalController } from '../journal/boot.ts';
 import {
   LORE_CLUE_DISCOVERED_EVENT,
   LORE_CLUE_RECORDED_EVENT,
@@ -98,6 +99,58 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
   let offeredGlyph: UiJournalBuilderGlyph | null = null;
   let offeredTags: readonly UiJournalFieldTag[] = [];
   let firstLightTargetPos: RingPos | null = null;
+  let lazyJournalHandle: FieldJournalController | null = null;
+  let lazyJournalLoading = false;
+  const pendingJournalActions: FieldJournalActionDetail[] = [];
+  const MAX_PENDING_JOURNAL_ACTIONS = 16;
+
+  function emitJournalAction(detail: FieldJournalActionDetail): void {
+    if (!doc) return;
+    if (!lazyJournalHandle && pendingJournalActions.length < MAX_PENDING_JOURNAL_ACTIONS) {
+      pendingJournalActions.push(detail);
+    }
+    deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+  }
+
+  function dispatchOpenJournalEvent(): boolean {
+    if (!doc) return false;
+    try {
+      if (typeof CustomEvent === 'function') {
+        const ev = new CustomEvent('arcward:open-field-journal', { cancelable: true });
+        const result = doc.dispatchEvent(ev);
+        return ev.defaultPrevented === true || result === false;
+      }
+      doc.dispatchEvent({ type: 'arcward:open-field-journal' } as unknown as Event);
+    } catch {
+      // Isolate DOM listener failures.
+    }
+    return false;
+  }
+
+  function openJournalWithLazyFallback(): void {
+    if (stopped || !doc) return;
+    if (dispatchOpenJournalEvent()) {
+      pendingJournalActions.length = 0;
+      return;
+    }
+    if (lazyJournalHandle || lazyJournalLoading || !app?.spec) return;
+    lazyJournalLoading = true;
+    void import('../journal/boot.ts')
+      .then(({ attachFieldJournal }) => {
+        lazyJournalLoading = false;
+        if (stopped || lazyJournalHandle || !app?.spec) return;
+        lazyJournalHandle = attachFieldJournal(app, { showTrigger: false, doc, win });
+        if (pendingJournalActions.length > 0) {
+          for (const detail of pendingJournalActions.splice(0)) {
+            deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+          }
+        }
+        dispatchOpenJournalEvent();
+      })
+      .catch(() => {
+        lazyJournalLoading = false;
+      });
+  }
 
   function canSetWaypoint(): boolean {
     return (
@@ -136,7 +189,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       recordCurrentClue();
     },
     onOpenJournal: () => {
-      if (doc) deps.dispatchDocEvent('arcward:open-field-journal', undefined);
+      openJournalWithLazyFallback();
     },
     onSetWaypoint: () => {
       const recorded = recordCurrentClue();
@@ -158,6 +211,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
 
   const expedition = createLoreExpeditionBridge({
     ...deps,
+    onOpenJournal: () => openJournalWithLazyFallback(),
     hideOtherCards: () => clueUi.hide(),
   });
 
@@ -218,7 +272,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         glyph: offeredGlyph ?? 'foundation',
         pinned: true,
       };
-      deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+      emitJournalAction(detail);
     }
     emitClueState('discovered');
     deps.onCompassStateChange?.();
@@ -354,7 +408,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         glyph: offeredGlyph ?? 'foundation',
         pinned: true,
       };
-      deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, journalAction);
+      emitJournalAction(journalAction);
     }
     emitBusEvent(LORE_CLUE_RECORDED_EVENT, {
       clueId: saved.clueId,
@@ -436,6 +490,9 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       ringGeneration += 1;
       clueUi.remove();
       expedition.stop();
+      safeCall(() => lazyJournalHandle?.stop());
+      lazyJournalHandle = null;
+      pendingJournalActions.length = 0;
       offeredClue = null;
       firstLightTargetPos = null;
       emitBusEvent(LORE_JOURNEY_CLUE_EVENT, {

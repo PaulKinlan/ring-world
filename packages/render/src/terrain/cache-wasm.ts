@@ -1,6 +1,7 @@
 // Synchronous <= 4,096 B zero-import WAT/WASM runtime for `bakeTerrainLayer` with workerd-safe
 // pure-TS fallback (issue #1910). No `node:*` imports so WebWorker & edge workers load directly.
 import { TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES, type TileData } from '@arcward/core';
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../wasm-idle.ts';
 import { CACHE_KERNEL_WASM_B64 } from './cache-wasm/bytes.ts';
 import { linearToSrgbByte, MAX_TERRAIN_MATERIALS } from './materials.ts';
 
@@ -73,6 +74,15 @@ let moduleLoadFailed = false;
 let runtimeInitFailed = false;
 let forceTsFallback = false;
 
+const idleCtrl = createWasmIdleController(() => {
+  cachedRuntime = null;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 5-page terrain-cache WASM instance while keeping the compiled Module cached. */
+export function disposeTerrainCacheWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
 export function getTerrainCacheWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) {
     cachedBytes = decodeBase64(CACHE_KERNEL_WASM_B64);
@@ -102,7 +112,10 @@ export function setForceTerrainCacheTsFallback(enabled: boolean): void {
 
 export function getTerrainCacheWasmRuntime(): TerrainCacheWasmRuntime | null {
   if (forceTsFallback || runtimeInitFailed || !IS_LITTLE_ENDIAN) return null;
-  if (cachedRuntime) return cachedRuntime;
+  if (cachedRuntime) {
+    idleCtrl.touch();
+    return cachedRuntime;
+  }
   const mod = getTerrainCacheWasmModule();
   if (!mod) return null;
   try {
@@ -126,6 +139,7 @@ export function getTerrainCacheWasmRuntime(): TerrainCacheWasmRuntime | null {
       outSlopes: new Uint16Array(buf, OFF_OUT_SLOPES, S_LEN),
       outMatBytes: new Uint8Array(buf, OFF_OUT_MAT, RGBA_LEN),
     };
+    idleCtrl.touch();
     return cachedRuntime;
   } catch {
     runtimeInitFailed = true;

@@ -1,6 +1,7 @@
 // ?flags=field-guide — Live Naturalist & Astrophysics Field Guide.
-// #4765: Explicit `?flags=field-guide` loads eagerly; bare `/` mounts a lightweight resting pill
-// stub (0 polling timers) until clicked, Alt+Shift+3 pressed, discovery event, or movement.
+// Keeps `0 B` off bare `/` preload and post-boot: explicit `?flags=field-guide` mounts with its
+// HUD pill (`mountTrigger: true`), while bare `/` lazy-loads it in-place from Tools (`tool-dock`,
+// `mountTrigger: false, startOpen: true`, #6445) without a page reload.
 import type { FieldGuideController } from '../field-guide/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { reportLazyImportError } from '../skeleton/stale-chunk.ts';

@@ -60,7 +60,7 @@ const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
 
 // Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
 const COLD_BOOT_BUDGETS = {
-  initialHtmlAndPreloadGz: 92_000,
+  initialHtmlAndPreloadGz: 75_000,
   onboardingBootGz: 90_000,
   firstViewMs: 5_000,
 } as const;
@@ -119,6 +119,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     onboardingBootGz: 46_622,
     firstFrameP50Ms: null,
     note: 'Lazy CraftPass, sim-boot 6.75 ms (#6318/#6351/#6362), and declarative boot cut bare / to 87,070 B gz (-45.4% from baseline); tightened budget cap 102 -> 92 kB gz (#6339).',
+  },
+  {
+    date: '2026-12-15',
+    commit: 'bdeb94507',
+    label: 'Wave 62-63 Bare / 75 kB & Frame-1 Pass Split (#6403/#6406/#6412/#6422)',
+    initialHtmlAndPreloadGz: 70_587,
+    onboardingBootGz: 46_598,
+    firstFrameP50Ms: null,
+    note: 'Lazy obs/input + boot-deferred cut bare / to 70,587 B gz (-55.8%); Stage-2 split cut Frame-1 default-passes -62% to 285 kB gz; budgets 75 kB / 310 kB (#6434).',
   },
 ];
 

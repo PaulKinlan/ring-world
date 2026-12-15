@@ -1,5 +1,12 @@
 // Public exports for packages/worldgen/src/models (#1495, #2049).
 export {
+  LONE_OUTPOST_CELL_M,
+  LONE_OUTPOST_MARGIN_M,
+  LONE_OUTPOST_MAX_ATTEMPTS,
+  LONE_OUTPOST_ROLL_CHANCE,
+  loneOutpostSitesFor,
+} from './lone-outpost.ts';
+export {
   type GeneratorModelSiteProfile,
   isModelSitePosInOneillWindow,
   isOneillOptionBModelWindow,

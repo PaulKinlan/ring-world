@@ -2,6 +2,8 @@
 // `surface-nets.wasm` is strictly <= 4,096 bytes so `new WebAssembly.Module(bytes)` compiles
 // synchronously on browser main threads, Web Workers, and Node, with graceful fallback to TS
 // if WebAssembly instantiation is restricted (e.g. Cloudflare workerd / CSP without wasm-eval).
+
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
 import type { DensityChunkView, DigChunkBounds } from '../types.ts';
 import { SURFACE_NETS_WASM_B64 } from './bytes.ts';
 
@@ -78,24 +80,40 @@ interface CachedViews {
   f64: Float64Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: SurfaceNetsWasmExports | null = null;
 let wasmUnavailable = false;
 let views: CachedViews | null = null;
 const countsResult: { vertexCount: number; indexCount: number } = { vertexCount: 0, indexCount: 0 };
 
+const idleCtrl = createWasmIdleController(() => {
+  cachedExports = null;
+  views = null;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the surface-nets WASM instance while keeping the compiled Module cached. */
+export function disposeSurfaceNetsWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
 function getExports(): SurfaceNetsWasmExports | null {
-  if (cachedExports !== null) return cachedExports;
+  if (cachedExports !== null) {
+    idleCtrl.touch();
+    return cachedExports;
+  }
   if (wasmUnavailable) return null;
   try {
-    const bytes = decodeBase64(SURFACE_NETS_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(decodeBase64(SURFACE_NETS_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as SurfaceNetsWasmExports;
     if (!exp.memory || typeof exp.pass1 !== 'function' || typeof exp.pass2 !== 'function') {
       wasmUnavailable = true;
       return null;
     }
     cachedExports = exp;
+    idleCtrl.touch();
     return exp;
   } catch {
     wasmUnavailable = true;

@@ -2,6 +2,7 @@
 // (`?flags=models`, Rank #7b). Keeps `ringContext` construction and 81-tile site sweeps
 // completely off the browser UI thread.
 import {
+  type ModelSite,
   type ModelSites,
   type RingKey,
   type RingSpec,
@@ -41,6 +42,7 @@ export interface ModelSiteWorkerScope {
 export interface ModelSiteWorldgenDeps {
   readonly ringContext: (spec: RingSpec) => unknown;
   readonly modelSitesFor: (ctx: never, key: TileKey) => ModelSites;
+  readonly loneOutpostSitesFor?: (ctx: never, key: TileKey) => ModelSites;
   readonly needsWorldGeneratorLoad?: (spec: RingSpec) => boolean;
   readonly ensureGeneratorForSpec?: (spec: RingSpec) => Promise<unknown>;
 }
@@ -77,7 +79,19 @@ export function attachModelSiteWorker(
       if (!key) continue;
       const t0 = nowMs();
       try {
-        const tile = deps.modelSitesFor(activeCtx as never, key);
+        const clusterTile = deps.modelSitesFor(activeCtx as never, key);
+        const loneTile =
+          typeof deps.loneOutpostSitesFor === 'function'
+            ? deps.loneOutpostSitesFor(activeCtx as never, key)
+            : null;
+        let tile: ModelSites = clusterTile;
+        if (loneTile && loneTile.sites.length > 0) {
+          const merged: ModelSite[] =
+            clusterTile.sites.length > 0
+              ? [...clusterTile.sites, ...loneTile.sites]
+              : [...loneTile.sites];
+          tile = { key: clusterTile.key, sites: merged };
+        }
         const elapsedMs = Math.max(0, nowMs() - t0);
         tiles.push({ id: tileKeyString(key), tile, elapsedMs });
       } catch {
@@ -149,11 +163,17 @@ const isWorkerGlobal =
 
 if (isWorkerGlobal) {
   bootstrapSeededWorker(async () => {
-    const { ensureGeneratorForSpec, modelSitesFor, needsWorldGeneratorLoad, ringContext } =
-      await import('./site-worker-boot.ts');
+    const {
+      ensureGeneratorForSpec,
+      loneOutpostSitesFor,
+      modelSitesFor,
+      needsWorldGeneratorLoad,
+      ringContext,
+    } = await import('./site-worker-boot.ts');
     attachModelSiteWorker(self as unknown as ModelSiteWorkerScope, {
       ringContext,
       modelSitesFor: modelSitesFor as (ctx: never, key: TileKey) => ModelSites,
+      loneOutpostSitesFor: loneOutpostSitesFor as (ctx: never, key: TileKey) => ModelSites,
       needsWorldGeneratorLoad,
       ensureGeneratorForSpec,
     });

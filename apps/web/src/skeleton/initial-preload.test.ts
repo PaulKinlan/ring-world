@@ -19,7 +19,18 @@ import { startSkeleton, BARE_ROOT_LAZY_WORKER_FLAGS as WIRE_BARE_FLAGS } from '.
 
 const RAW_SOURCES = {
   ...import.meta.glob(
-    ['../app.ts', './wire.ts', './bare-launchers.ts', './default-flags.ts', './flag-manifest.ts'],
+    [
+      '../main.ts',
+      '../app.ts',
+      './wire.ts',
+      './bare-launchers.ts',
+      './bare-launcher-flags.ts',
+      './chunk-reload.ts',
+      './frame-yield.ts',
+      './default-flags.ts',
+      './flag-manifest.ts',
+      '../flags/ui-onboarding-and-privacy/mount.ts',
+    ],
     {
       eager: true,
       query: '?raw',
@@ -81,6 +92,8 @@ describe('initial HTML preload diet (#5374)', () => {
       './integration/detmath-seed.ts',
       './instant-class-switch/transform.ts',
       './gpu-help/text.ts',
+      './perf-profiler/device.ts',
+      './skeleton/boot-deferred.ts',
       '@arcward/detmath',
       '@arcward/light',
       '@arcward/render',
@@ -91,9 +104,28 @@ describe('initial HTML preload diet (#5374)', () => {
       expect(appImports, `app.ts must not statically import ${forbidden}`).not.toContain(forbidden);
     }
 
+    const mainImports = extractStaticValueImports(readSource('../main.ts'));
+    for (const forbidden of [
+      './build-info.ts',
+      './sw-register.ts',
+      './skeleton/boot-deferred.ts',
+      './skeleton/cpu-performance.ts',
+      './skeleton/speculation-rules.ts',
+      './skeleton/stale-chunk.ts',
+    ]) {
+      expect(mainImports, `main.ts must not statically import ${forbidden}`).not.toContain(
+        forbidden,
+      );
+    }
+
     const wireImports = extractStaticValueImports(readSource('./wire.ts'));
     for (const forbidden of [
       './bare-launchers.ts',
+      './boot-deferred.ts',
+      './crash-report.ts',
+      './secondary-boot.ts',
+      './stale-chunk.ts',
+      './status-line.ts',
       '../world.ts',
       '../craft/bridge.ts',
       './flags.ts',
@@ -102,6 +134,19 @@ describe('initial HTML preload diet (#5374)', () => {
         forbidden,
       );
     }
+
+    expect(extractStaticValueImports(readSource('./chunk-reload.ts'))).not.toContain(
+      './stale-chunk.ts',
+    );
+    expect(extractStaticValueImports(readSource('./frame-yield.ts'))).not.toContain(
+      './stale-chunk.ts',
+    );
+    expect(extractStaticValueImports(readSource('./bare-launcher-flags.ts'))).not.toContain(
+      '../keyboard-guards.ts',
+    );
+    expect(
+      extractStaticValueImports(readSource('../flags/ui-onboarding-and-privacy/mount.ts')),
+    ).not.toContain('../../skeleton/stale-chunk.ts');
 
     for (const rel of ['./default-flags.ts', './flag-manifest.ts']) {
       const imports = extractStaticValueImports(readSource(rel));
