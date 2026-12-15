@@ -18,5 +18,8 @@
 
 - **Stage 1 (off-GPU, ZERO Chromium):**
   - `packages/render/src/artifacts/pass.test.ts`: `8/8` passed (`732 ms`)
-  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: verified on final Stage 1 commit.
-- **Stage 2 (`[chromium-slot]` pending):** Metal 3 paired BAAB (`<= 0.015 ms`), `17/17` visual reference views (`env -u CI pnpm --filter @arcward/tool-bench test:browser`), and full `pnpm check --strict`.
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` (`4b4ef6719`): passed in `54 s` (`7/7` tasks, `@arcward/web:test:node` `457/457` / `2750/2750`, `bundle-budget`).
+- **Stage 2 (`[chromium-slot]`):**
+  - `packages/render/src/artifacts/pass.browser.test.ts` (`apple · metal-3`, `f16=true`, `sw=false`): `3/3` passed (`1.58 s`), `showcaseRgb=214598`, `frozenDiff=0`, `optionBFiltered=2`, `occRgb=0`, **64-instance worst-case GPU frame `best=0.085 ms`** (`norm=0.085 ms`, cap `3.0 ms`).
+  - Visual reference comparison (`env -u CI pnpm --filter @arcward/tool-bench test:browser`, `?flags=physical-artifacts` inactive): `ref-first-light 0.02%`, `ref-from-the-ridge 1.24%`, `ref-high-day 1.54%` (noted pre-existing Stage-2 async boot variance `1.54–4.72%` on `origin/main@ea305eb8d` in `#6373`), `ref-into-the-ground 1.43%`, `ref-into-the-star 0.17%`, `ref-long-dusk 0.04%`, `ref-under-the-plate 1.53–1.85%`.
+  - Full `pnpm check --strict`: executed on final commit.
