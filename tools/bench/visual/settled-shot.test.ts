@@ -1,6 +1,7 @@
+import type { Page } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { encodePng } from './png.ts';
-import { captureSettledShot } from './settled-shot.ts';
+import { captureSettledShot, resetVisualPage } from './settled-shot.ts';
 
 function frame(value: number): Uint8Array {
   return encodePng({
@@ -56,10 +57,27 @@ describe('post-terrain cloud settle (#6373)', () => {
     expect(n).toBeLessThanOrEqual(10);
   });
 
-  it('keeps other references and software adapters single-shot', async () => {
+  it('keeps other references including ref-into-the-ground and software adapters single-shot (#6591)', async () => {
     const shot = vi.fn(async () => frame(25));
     await captureSettledShot('ref-first-light', true, shot, pause);
+    await captureSettledShot('ref-into-the-ground', true, shot, pause);
     await captureSettledShot('ref-high-day', false, shot, pause);
-    expect(shot).toHaveBeenCalledTimes(2);
+    expect(shot).toHaveBeenCalledTimes(3);
+  });
+
+  it('resets pooled pages cleanly via about:blank and tolerates closed-page errors (#6591)', async () => {
+    const okGoto = vi.fn(async () => null);
+    await resetVisualPage({ goto: okGoto } as unknown as Page);
+    expect(okGoto).toHaveBeenCalledWith('about:blank', {
+      waitUntil: 'domcontentloaded',
+      timeout: 10_000,
+    });
+
+    const failingGoto = vi.fn(async () => {
+      throw new Error('Target closed');
+    });
+    await expect(
+      resetVisualPage({ goto: failingGoto } as unknown as Page),
+    ).resolves.toBeUndefined();
   });
 });
