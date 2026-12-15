@@ -284,8 +284,11 @@
 
           (local.set $gradS (f64x2.extract_lane 0 (local.get $grad)))
           (local.set $gradU (f64x2.extract_lane 1 (local.get $grad)))
-          (if (i32.eqz (local.get $row)) (then (local.set $gradU (f64.max (f64.const 0.0) (local.get $gradU)))))
-          (if (i32.eq (local.get $row) (i32.sub (local.get $rows) (i32.const 1))) (then (local.set $gradU (f64.min (f64.const 0.0) (local.get $gradU)))))
+          (if (i32.eqz (local.get $row))
+            (then (local.set $gradU (f64.max (f64.const 0.0) (local.get $gradU))))
+            (else
+              (if (i32.eq (local.get $row) (i32.sub (local.get $rows) (i32.const 1)))
+                (then (local.set $gradU (f64.min (f64.const 0.0) (local.get $gradU)))))))
           (local.set $grad (f64x2.replace_lane 1 (local.get $grad) (local.get $gradU)))
 
           (local.set $flux (f64.mul (local.get $weight) (call $dhypot (local.get $gradS) (local.get $gradU))))
