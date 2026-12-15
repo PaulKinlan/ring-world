@@ -32,4 +32,8 @@ Each material band is flushed independently so specular glints and emissive mask
 | Draw calls | `1` coalesced | `1` coalesced | `0` extra draw calls |
 
 - `pnpm --filter @arcward/render exec vitest run --project node src/starship-docks/pass.test.ts`: passed (`6/6` tests).
-- Pending Stage-1 off-GPU `pnpm check --strict --browser=none` and Stage-2 Chromium `[chromium-slot]` verification.
+- **Stage-1 off-GPU check (`0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on 81da878b4 in 44 s` (`repo checks` `24/24` in `4.6 s`, affected `@arcward/render` + `@arcward/web` `474/474` files / `2,893/2,893` tests, `bundle-budget: passed`).
+- **Stage-2 real-GPU check (`origin/main@b69878b8e` merged, identical code commit `7b299f5e6`):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict`: `pnpm check passed on 7b299f5e6 in 52 s` (`repo checks` `24/24` in `6.5 s`, `@arcward/render:test:node` `343/343`, `@arcward/web:test:node` `474/474`, `starship-docks/pass.browser.test.ts` `3/3` in `45 ms` at `p50=0.0831 ms p95=0.0884 ms` `1080p high f16=true drawn=6 approaching=1 calls=1`).
+  - Full `@arcward/render:test:browser`: `190 passed | 1 skipped (191)` files / `585 passed | 1 skipped (586)` tests in `18.10 s` (`0` reruns; `starship-docks/pass.browser.test.ts` `3/3` in `53 ms`, `p50=0.0836 ms p95=0.0856 ms`).
+  - `@arcward/tool-bench test:browser` (`apple · metal-3`): **`17/17` passed in `22.72 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.82%`, `ref-into-the-ground` `0.06%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.28%`).
