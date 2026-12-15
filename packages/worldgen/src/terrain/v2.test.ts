@@ -359,7 +359,10 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     const l12 = TILE_LEVELS - 1;
     const step12 = 1 << l12;
     for (const preset of ['small', 'bishop', 'orbital', 'tuned', 'great'] as const) {
-      const ctxV2 = makeV2Ctx(`amber-hollow`, preset);
+      const ctxV2 = ringContext({
+        ...ringSpecFromName('amber-hollow', presets[preset]).spec,
+        terrainVersion: 2,
+      });
       const count12 = tilesAround(l12, ctxV2.spec.circumferenceM);
       const key: TileKey = { level: l12, ts: 0, tu: 0 };
       const tile = generateTile(ctxV2, key);
