@@ -13,7 +13,7 @@ export const ICEBERG_DRIFT_FLAG = 'iceberg-drift';
 
 /**
  * Pass order: unused slot `PASS_ORDER.water + 7 = 287` (cleanly between `sea-traffic` `286`
- * and `shore-glow` `290`, strictly before `PASS_ORDER.resolve` `800`).
+ * and slot `290`, strictly before `PASS_ORDER.resolve` `800`).
  */
 export const ICEBERG_DRIFT_PASS_ORDER = PASS_ORDER.water + 7; // 287
 

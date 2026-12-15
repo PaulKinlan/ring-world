@@ -7,8 +7,10 @@ import { runAll } from './cli.ts';
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
 describe('cli.ts runAll integration (#5445)', () => {
-  it('passes cleanly on the live repository with all ratchets active', () => {
-    expect(runAll(REPO_ROOT)).toEqual([]);
+  it('passes cleanly on the live repository with all static ratchets active', () => {
+    // Skip bundle-budget on the live repo (#6606) so concurrent `@arcward/web:build`
+    // wiping `apps/web/dist` cannot race this test; post-build `pnpm check` enforces it (#5477).
+    expect(runAll(REPO_ROOT, { skipBundleBudget: true })).toEqual([]);
   }, 30_000);
 
   it('wires anti-bloat ratchets into runAll for synthetic workspaces without false positives', () => {

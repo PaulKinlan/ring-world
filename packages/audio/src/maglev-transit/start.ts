@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `TransitMaglevProcessor`
 // (`arcward-transit-maglev`, M4 Under-Floor Tube & Rim-Wall Maglev Transit AudioWorklet).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeTransitMaglevTargets,
   emptyTransitMaglevSample,
@@ -85,7 +87,7 @@ export function startTransitMaglev(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;

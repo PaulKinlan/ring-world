@@ -19,11 +19,20 @@ export function captureVisualPng(page: Page, sceneId: string, lowResOnHardware: 
   });
 }
 
+/** Flushes prior WebGPU workers and OffscreenCanvas state on reused pages between scenes (#6591). */
+export async function resetVisualPage(page: Page): Promise<void> {
+  await page
+    .goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 10_000 })
+    .catch(() => {});
+}
+
 /**
  * Shot readiness includes terrain uploads, not the cloud/shadow history built AFTER
  * those uploads. On a real GPU the low-res run can reach this point mid-transition
  * (#6373). Space samples by roughly one cloud history (16 frames at 60 Hz) and
- * require two quiet intervals. Never consult a baseline or synthesize a frame.
+ * require two quiet intervals for the plate, three for high day where a transition
+ * can outlast the old three-shot window (#6680). Keep single-shot capture for `ref-into-the-ground`
+ * whose low-res baseline reflects the fixed 1200 ms settle under ExposureStage (#6591).
  */
 export async function captureSettledShot(
   sceneId: string,
@@ -31,10 +40,12 @@ export async function captureSettledShot(
   screenshot: () => Promise<Uint8Array>,
   pause: (ms: number) => Promise<void> = delay,
 ): Promise<Uint8Array> {
-  if (!lowResOnHardware || sceneId !== 'ref-high-day') return screenshot();
+  if (!lowResOnHardware || (sceneId !== 'ref-high-day' && sceneId !== 'ref-under-the-plate')) {
+    return screenshot();
+  }
 
-  let previous: RgbaImage | undefined;
-  let quietStart: RgbaImage | undefined;
+  const requiredFrames = sceneId === 'ref-high-day' ? 4 : 3;
+  const quietFrames: RgbaImage[] = [];
   const maxSamples = 10;
   let lastChange = '';
   const isQuiet = (current: RgbaImage, earlier: RgbaImage) => {
@@ -47,15 +58,12 @@ export async function captureSettledShot(
     await pause(300);
     const bytes = await screenshot();
     const current = decodePng(bytes);
-    if (previous && isQuiet(current, previous)) {
-      // Small steps can add up (#6441). Check the endpoints too, then slide
-      // by one frame if only the most recent pair is quiet.
-      if (quietStart && isQuiet(current, quietStart)) return bytes;
-      quietStart = previous;
-    } else {
-      quietStart = undefined;
-    }
-    previous = current;
+    // Small steps can add up (#6441). Keep the longest consecutive suffix
+    // in which every pair is quiet, not just neighbouring frames.
+    const lastNoisy = quietFrames.findLastIndex((earlier) => !isQuiet(current, earlier));
+    if (lastNoisy >= 0) quietFrames.splice(0, lastNoisy + 1);
+    quietFrames.push(current);
+    if (quietFrames.length === requiredFrames) return bytes;
   }
   throw new Error(`${sceneId} did not settle after ${maxSamples} samples (${lastChange})`);
 }

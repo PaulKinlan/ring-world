@@ -11,6 +11,13 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { skipArrivalTime } from '../ring-real-time/arrival.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
+  acquireFirstLightStyle,
+  hasMovedHorizontally,
+  isFinitePos,
+  releaseFirstLightStyle,
+  safeSend,
+} from './helpers.ts';
+import {
   advanceFirstLightOnDiscovery,
   advanceFirstLightOnSurvey,
   advanceFirstLightOnView,
@@ -31,6 +38,9 @@ export const FIRST_LIGHT_EVENT = 'arcward:first-light';
 
 /** Quiet follow-on continuation signal dispatched once First Light hides after completion. */
 export const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
+
+/** Quiet clue seed emitted when First Light is dismissed early so compass pip still guides (#6607). */
+export const FIRST_LIGHT_CLUE_SEED_EVENT = 'first-light:clue-seed';
 
 export const FIRST_LIGHT_NEXT_SUGGESTIONS = ['vista-hunts', 'first-lap', 'lore-decoder'] as const;
 
@@ -67,24 +77,10 @@ export interface AttachFirstLightOptions {
   readonly nowMs?: () => number;
   /** Optional RingContext factory override for unit tests. */
   readonly getRingContext?: (spec: RingSpec) => RingContext | null;
-}
-
-function safeSend(app: App, msg: Parameters<NonNullable<App['sim']>['send']>[0]): void {
-  try {
-    app.sim?.send(msg);
-  } catch {
-    // Ignore if sim channel is closed.
-  }
-}
-
-function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    pos != null &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
+  /** Skip initial arrival teleport/time framing when user input already occurred before mount (#6618). */
+  readonly skipArrivalFraming?: boolean;
+  /** Live check queried right before sending an arrival teleport so late user input never snaps back (#6641). */
+  readonly shouldSkipArrivalFraming?: () => boolean;
 }
 
 /** Style tag ID for the ref-counted `?flags=first-light` stylesheet. */
@@ -133,36 +129,6 @@ export const FIRST_LIGHT_CSS = [
   '  .aw-fl-dismiss:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }',
   '}',
 ].join('\n');
-
-const firstLightStyleRefs = new WeakMap<Document, number>();
-
-function acquireFirstLightStyle(doc: Document): boolean {
-  if (!doc.head || typeof doc.head.append !== 'function') return false;
-  const prev = firstLightStyleRefs.get(doc) ?? 0;
-  firstLightStyleRefs.set(doc, prev + 1);
-  if (!doc.getElementById(FIRST_LIGHT_STYLE_ID)) {
-    const style = doc.createElement('style');
-    style.id = FIRST_LIGHT_STYLE_ID;
-    style.textContent = FIRST_LIGHT_CSS;
-    doc.head.append(style);
-  }
-  return true;
-}
-
-function releaseFirstLightStyle(doc: Document | undefined): void {
-  if (!doc) return;
-  const prev = firstLightStyleRefs.get(doc) ?? 0;
-  if (prev <= 1) {
-    firstLightStyleRefs.delete(doc);
-    try {
-      doc.getElementById?.(FIRST_LIGHT_STYLE_ID)?.remove();
-    } catch {
-      // Ignore teardown errors on minimal stub documents.
-    }
-  } else {
-    firstLightStyleRefs.set(doc, prev - 1);
-  }
-}
 
 /**
  * Attaches the `?flags=first-light` reactive arrival experience to `app`.
@@ -261,9 +227,7 @@ export function attachFirstLight(
     }
   }
 
-  function emitNextSignal(): void {
-    if (stopped || emittedNextForCycle) return;
-    emittedNextForCycle = true;
+  function dispatchWindowSignal(eventType: string): void {
     const livePos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos ?? state.originPos;
     const pos = isFinitePos(livePos) ? livePos : FALLBACK_POS;
     const ringName = activeSpec?.name ?? app.address?.ring ?? '';
@@ -275,14 +239,10 @@ export function attachFirstLight(
         activeRingKey = undefined;
       }
     }
-    safeObs('onboarding.first_light.next', {
-      ringName,
-      discoveredName: state.discoveredName ?? '',
-    });
     if (win && typeof CustomEvent !== 'undefined') {
       try {
         win.dispatchEvent(
-          new CustomEvent<FirstLightNextDetail>(FIRST_LIGHT_NEXT_EVENT, {
+          new CustomEvent<FirstLightNextDetail>(eventType, {
             detail: {
               ringName,
               ...(activeRingKey ? { ringKey: activeRingKey } : {}),
@@ -298,6 +258,17 @@ export function attachFirstLight(
         // Isolate custom listener exceptions.
       }
     }
+  }
+
+  function emitNextSignal(): void {
+    if (stopped || emittedNextForCycle) return;
+    emittedNextForCycle = true;
+    const ringName = activeSpec?.name ?? app.address?.ring ?? '';
+    safeObs('onboarding.first_light.next', {
+      ringName,
+      discoveredName: state.discoveredName ?? '',
+    });
+    dispatchWindowSignal(FIRST_LIGHT_NEXT_EVENT);
   }
 
   function scheduleCompletionHide(): void {
@@ -335,9 +306,31 @@ export function attachFirstLight(
     emitState();
   }
 
+  const arrivalFramingBlocked = (): boolean =>
+    safeOpts.skipArrivalFraming === true || safeOpts.shouldSkipArrivalFraming?.() === true;
+  let pendingArrivalSpec: RingSpec | null = null;
+
+  function sendArrivalTeleport(
+    spec: RingSpec,
+    pos: RingPos,
+    initialYaw: number,
+    target: FirstLightTarget | null,
+  ): number {
+    if (!app.sim || arrivalFramingBlocked()) return initialYaw;
+    const liveAfter = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+    if (liveAfter && hasMovedHorizontally(pos, liveAfter.pos, spec.circumferenceM)) {
+      return initialYaw;
+    }
+    const framedYaw = target ? target.yawRad : initialYaw;
+    const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
+    safeSend(app, { v: PROTOCOL_VERSION, type: 'teleport', pos, look: [framedYaw, framedPitch] });
+    return framedYaw;
+  }
+
   function configureForRing(spec: RingSpec | undefined, applyArrivalFraming: boolean): void {
     clearHideTimer();
     emittedNextForCycle = false;
+    pendingArrivalSpec = null;
     activeSpec = spec;
     if (!spec) {
       state = dismissFirstLight(createFirstLightState({ startedAtMs: nowMs() }));
@@ -345,11 +338,12 @@ export function attachFirstLight(
       return;
     }
 
-    const curView = app.readCurrentView?.() ?? null;
-    const liveView = curView ? null : (app.readLiveView?.() ?? null);
-    const rawPos = curView?.pos ?? liveView?.pos ?? null;
+    const hasLiveReader = typeof app.readLiveView === 'function';
+    const liveView = hasLiveReader ? app.readLiveView() : null;
+    const curView = liveView ? null : (app.readCurrentView?.() ?? null);
+    const rawPos = liveView?.pos ?? curView?.pos ?? null;
     const pos = isFinitePos(rawPos) ? rawPos : FALLBACK_POS;
-    const look = curView?.look ?? liveView?.look ?? null;
+    const look = liveView?.look ?? curView?.look ?? null;
     const initialYaw = Array.isArray(look) && Number.isFinite(look[0]) ? look[0] : 0;
 
     const spectacleChoice = pickFirstLightSpectacle(spec, pos, leadS);
@@ -364,31 +358,24 @@ export function attachFirstLight(
       Number.isFinite(app.address.look[0]) &&
       Number.isFinite(app.address.look[1]);
     explicitArrivalView = hasExplicitPlace || hasExplicitLook;
-    const willFrameArrival =
-      applyArrivalFraming &&
-      !hasExplicitPlace &&
-      !hasExplicitLook &&
-      Boolean(app.sim) &&
-      isFinitePos(rawPos);
-    const target = willFrameArrival ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;
+    const allowArrival = applyArrivalFraming && !arrivalFramingBlocked();
+    const wantsArrivalFrame =
+      allowArrival && !hasExplicitPlace && !hasExplicitLook && Boolean(app.sim);
+    const awaitingGroundedView = wantsArrivalFrame && hasLiveReader && liveView === null;
+    const willFrameNow = wantsArrivalFrame && !awaitingGroundedView && isFinitePos(rawPos);
+    const target = willFrameNow ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;
 
     // Ring time (design 61): only the first arrival ever opens on the box-art moment (as a
     // preview that eases to now); after that a ring opens at its real time.
-    if (
-      applyArrivalFraming &&
-      !hasExplicitTime &&
-      spectacleChoice &&
-      app.sim &&
-      !skipArrivalTime(app)
-    ) {
+    if (allowArrival && !hasExplicitTime && spectacleChoice && app.sim && !skipArrivalTime(app)) {
       safeSend(app, { v: PROTOCOL_VERSION, type: 'setTime', timeS: spectacleChoice.timeS });
     }
 
     let framedYaw = initialYaw;
-    if (willFrameArrival && app.sim) {
-      framedYaw = target ? target.yawRad : initialYaw;
-      const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
-      safeSend(app, { v: PROTOCOL_VERSION, type: 'teleport', pos, look: [framedYaw, framedPitch] });
+    if (awaitingGroundedView) {
+      pendingArrivalSpec = spec;
+    } else if (willFrameNow) {
+      framedYaw = sendArrivalTeleport(spec, pos, initialYaw, target);
     }
 
     state = createFirstLightState({
@@ -411,18 +398,23 @@ export function attachFirstLight(
 
   function dismiss(): void {
     if (stopped || state.dismissed) return;
+    pendingArrivalSpec = null;
     clearHideTimer();
     clearMobileStartWatch();
     const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
     safeObs('onboarding.first_light.dismiss', { step: state.step, elapsedMs });
+    const wasComplete = state.step === 'complete';
     state = dismissFirstLight(state);
     emitState();
+    if (!wasComplete && !emittedNextForCycle) {
+      dispatchWindowSignal(FIRST_LIGHT_CLUE_SEED_EVENT);
+    }
   }
 
   let styleAcquired = false;
   // Mount sleek 1-line reactive arrival pill centered below the top compass (zero innerHTML).
   if (doc?.body) {
-    styleAcquired = acquireFirstLightStyle(doc);
+    styleAcquired = acquireFirstLightStyle(doc, FIRST_LIGHT_STYLE_ID, FIRST_LIGHT_CSS);
     const pill = doc.createElement('aside');
     pill.className = 'aw-first-light';
     pill.hidden = true;
@@ -467,6 +459,17 @@ export function attachFirstLight(
     simAttached = true;
     offView = app.sim.on('view', (m) => {
       if (stopped || !activeSpec || !m) return;
+      if (pendingArrivalSpec === activeSpec) {
+        pendingArrivalSpec = null;
+        if (!arrivalFramingBlocked() && isFinitePos(m.pos)) {
+          const target = pickFirstLightTarget(activeSpec, getCtx(activeSpec), m.pos);
+          const viewYaw = Array.isArray(m.look) && Number.isFinite(m.look[0]) ? m.look[0] : 0;
+          const framedYaw = sendArrivalTeleport(activeSpec, m.pos, viewYaw, target);
+          state = { ...state, target, originPos: m.pos, initialYawRad: framedYaw };
+          emitState();
+          return;
+        }
+      }
       const tr = advanceFirstLightOnView(
         state,
         { pos: m.pos, look: m.look, mode: m.mode },
@@ -539,7 +542,7 @@ export function attachFirstLight(
     clearMobileStartWatch();
     startedSequence = true;
     attachSimListeners();
-    configureForRing(app.spec, true);
+    configureForRing(app.spec, safeOpts.skipArrivalFraming !== true);
   }
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
@@ -560,6 +563,7 @@ export function attachFirstLight(
     stop() {
       if (stopped) return;
       stopped = true;
+      pendingArrivalSpec = null;
       clearHideTimer();
       clearMobileStartWatch();
       for (const off of [offView, offSurvey, offDiscovery, offRing]) {
@@ -575,7 +579,7 @@ export function attachFirstLight(
       dotEls.length = 0;
       if (styleAcquired) {
         styleAcquired = false;
-        releaseFirstLightStyle(doc);
+        releaseFirstLightStyle(doc, FIRST_LIGHT_STYLE_ID);
       }
       activeSpec = undefined;
     },

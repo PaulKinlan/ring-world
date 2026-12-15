@@ -20,6 +20,7 @@ import {
   type RingSpec,
   type TransferItem,
   VIEW_SNAPSHOT_BYTES,
+  type ViewState,
   type WorkerScope,
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
@@ -33,6 +34,7 @@ import {
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
 import {
+  createWaterHouseBridge,
   createWorkerSidekickCaptureDispatch,
   dispatchWorkerSidekickState,
   enqueueRenderWorkerEarly,
@@ -65,6 +67,10 @@ export interface RenderWorkerHooks {
    * frame uniforms (62). The web bridge for `?flags=season-look` and the year dial use it.
    */
   onSeasonLook?: (target: SeasonLookTarget) => void;
+  /** Called after `frame()` when a newer view snapshot tick (`tick > 0`) arrives (#6558). */
+  onView?: (view: ViewState) => void;
+  /** Called once when the render worker stops and releases its resources (#6558). */
+  onStop?: () => void;
 }
 
 const MAX_EARLY_MESSAGES = 64;
@@ -74,18 +80,20 @@ const MAX_EARLY_MESSAGES = 64;
  * the same renderer pass list, preserving `syntheticHeightAt` for isolated unit/workbench runs
  * that lack a `TerrainPass` (#3153).
  */
-export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
-  if (!Array.isArray(passes)) return;
-  let terrain: {
+export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): boolean {
+  if (!Array.isArray(passes)) return false;
+  type TerrainSource = {
     sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-  } | null = null;
-  let heroLandmarks: {
+  };
+  type LandmarkTarget = {
     setGroundSampler(
       sampler:
         | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
         | null,
     ): void;
-  } | null = null;
+  };
+  let terrain: TerrainSource | null = null;
+  let heroLandmarks: LandmarkTarget | null = null;
 
   for (let i = 0; i < passes.length; i++) {
     const pass = passes[i];
@@ -94,33 +102,28 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
       pass.name === 'terrain' &&
       typeof (pass as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function'
     ) {
-      terrain = pass as unknown as {
-        sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-      };
+      terrain = pass as TerrainSource;
     } else if (
       pass.name === 'hero-landmarks' &&
       typeof (pass as { setGroundSampler?: unknown }).setGroundSampler === 'function'
     ) {
-      heroLandmarks = pass as unknown as {
-        setGroundSampler(
-          sampler:
-            | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
-            | null,
-        ): void;
-      };
+      heroLandmarks = pass as LandmarkTarget;
     }
   }
 
   if (terrain && heroLandmarks) {
     const source = terrain;
     try {
-      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
-        source.sampleResidentHeight(ts0, sOffsetM, uM),
-      );
+      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) => {
+        const height = source.sampleResidentHeight(ts0, sOffsetM, uM);
+        return Number.isFinite(height) ? height : null;
+      });
+      return true;
     } catch {
       // Ignore faulty pass hooks during pass wiring.
     }
   }
+  return false;
 }
 
 /**
@@ -210,25 +213,21 @@ export function wireResolvePacing(
   return wired;
 }
 
-function ownHook<T extends (...args: never[]) => unknown>(
-  hooks: unknown,
-  key: 'onInit' | 'onRing' | 'onPasses' | 'onSeasonLook',
-): T | undefined {
+function ownHook<K extends keyof RenderWorkerHooks>(hooks: unknown, key: K): RenderWorkerHooks[K] {
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return undefined;
   if (!Object.hasOwn(hooks, key)) return undefined;
   const candidate = (hooks as Record<string, unknown>)[key];
-  return typeof candidate === 'function' ? (candidate as T) : undefined;
+  return typeof candidate === 'function' ? (candidate as RenderWorkerHooks[K]) : undefined;
 }
 
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
-  const onInitHook = ownHook<NonNullable<RenderWorkerHooks['onInit']>>(hooks, 'onInit');
-  const onRingHook = ownHook<NonNullable<RenderWorkerHooks['onRing']>>(hooks, 'onRing');
-  const onPassesHook = ownHook<NonNullable<RenderWorkerHooks['onPasses']>>(hooks, 'onPasses');
-  const onSeasonLookHook = ownHook<NonNullable<RenderWorkerHooks['onSeasonLook']>>(
-    hooks,
-    'onSeasonLook',
-  );
+  const onInitHook = ownHook(hooks, 'onInit');
+  const onRingHook = ownHook(hooks, 'onRing');
+  const onPassesHook = ownHook(hooks, 'onPasses');
+  const onSeasonLookHook = ownHook(hooks, 'onSeasonLook');
+  const onViewHook = ownHook(hooks, 'onView');
+  const onStopHook = ownHook(hooks, 'onStop');
 
   let renderer: Renderer | null = null;
   let pendingRenderer: Renderer | null = null;
@@ -246,11 +245,20 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let failed = false;
   let pendingFrameId: number | null = null;
   let pendingUsedTimeout = false;
+  let lastViewTick = -1;
   // Messages that arrive while the device is still being created are applied after it.
+  const waterHouse = createWaterHouseBridge();
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
     enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES);
+  };
+  const callHook = (fn: (() => void) | undefined, kind: string): void => {
+    try {
+      fn?.();
+    } catch (e) {
+      safeObsError(e, { kind });
+    }
   };
 
   const detachMessageListener = (): void => {
@@ -265,6 +273,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const releaseInitResources = (): void => {
+    waterHouse.reset();
     early.length = 0;
     const stopListen = stopViewListen;
     stopViewListen = null;
@@ -410,6 +419,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       safeObsError(e, { kind: 'render.frame' });
     }
     if (stopped || renderer !== r) return;
+    if (onViewHook && r.view.tick > 0 && r.view.tick !== lastViewTick) {
+      lastViewTick = r.view.tick;
+      try {
+        onViewHook(r.view);
+      } catch (e) {
+        safeObsError(e, { kind: 'render.onView' });
+      }
+      if (stopped || renderer !== r) return;
+    }
     pacing.recordCpuSample(r.stats.lastCpuMs, now);
     if (!firstSent && Number.isFinite(r.firstFrameMs) && r.firstFrameMs >= 0) {
       firstSent = true;
@@ -445,10 +463,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         }
         case 'setRing':
+          waterHouse.setRing(m.spec, activeFlags);
           r.uniforms.artificialRepairs = 0;
           pendingHullView = null;
           activeHullPass?.setHullView(null);
           r.setRing(m.spec);
+          break;
+        case 'setWaterHouseSite':
+          waterHouse.apply(m);
           break;
         case 'setArtificialRepairs':
           r.uniforms.artificialRepairs = m.repairedMask >>> 0;
@@ -557,11 +579,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       activePreset = initPreset;
       pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, initPreset));
       installWorkerErrorHooks(scope);
-      try {
-        onInitHook?.(m);
-      } catch (e) {
-        safeObsError(e, { kind: 'render.onInit' });
-      }
+      callHook(() => onInitHook?.(m), 'render.onInit');
       if (stopped) {
         releaseInitResources();
         return;
@@ -590,7 +608,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
-          wireTerrainGroundSamplers(passes);
+          const grounded = wireTerrainGroundSamplers(passes);
+          // Never attach the verified site to a workbench/synthetic sampler.
+          if (flags.has('ring-repairs') && flags.has('hero-landmarks')) {
+            waterHouse.mount(passes, ring, grounded);
+          }
           wireResolveTierTelemetry(passes, () => flushObs());
           activeResolve = wireResolvePacing(passes, pacing);
           activeHullPass = null;
@@ -604,11 +626,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
               break;
             }
           }
-          try {
-            onPassesHook?.(passes, ring);
-          } catch (e) {
-            safeObsError(e, { kind: 'render.onPasses' });
-          }
+          callHook(() => onPassesHook?.(passes, ring), 'render.onPasses');
         },
       });
       // Use @arcward/light skyLightFill for non-cylinder rings; ?flags=cylinder-light-sources uses local emitters.
@@ -679,11 +697,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
     if (msg.type === 'setRing') {
-      try {
-        onRingHook?.(msg.spec);
-      } catch (e) {
-        safeObsError(e, { kind: 'render.onRing' });
-      }
+      callHook(() => onRingHook?.(msg.spec), 'render.onRing');
       if (stopped || failed) return;
     }
     if (msg.type === 'init') {
@@ -699,9 +713,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const stopResources = (): Renderer | null => {
     if (stopped) return null;
     stopped = true;
+    lastViewTick = -1;
     const target = renderer ?? pendingRenderer;
     renderer = null;
     pendingRenderer = null;
+    callHook(onStopHook, 'render.onStop');
     const resolveTarget = activeResolve;
     activeResolve = null;
     try {

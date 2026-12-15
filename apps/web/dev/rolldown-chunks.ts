@@ -12,15 +12,13 @@ export type RolldownCodeSplittingConfig = Exclude<
 /** Minimum target byte size for grouped shared chunks (`#5442`). */
 export const MIN_SHARED_CHUNK_BYTES = 4096;
 
-/** Core bare `/` main-thread feature directories active on both desktop and low-start (`#5607`, `#6443`). */
+/** Core bare `/` main-thread feature directories active on both desktop and low-start (`#5607`, `#6443`, `#6564`). */
 export const DEFAULT_MAIN_BOOT_DIRS = [
   'atlas-store',
-  'audio-director',
   'contextual-hud',
   'crash-replay',
   'first-lap',
   'first-light',
-  'flag-hub',
   'tool-dock',
   'vista-hunts',
 ] as const;
@@ -41,7 +39,7 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/]arrival-sightline\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/]flag-hub[\\\\/]panel\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|soundscape-boot|stings-boot|world-probe-math)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|gpu-help[\\\\/]text\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
@@ -108,7 +106,7 @@ const MAIN_DETMATH_SEED_GROUP = {
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|(?:build-info|keyboard-guards)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis)\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|stale-chunk)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|noise|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|(?:build-info|keyboard-guards)\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$|shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|stale-chunk)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|noise|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -117,12 +115,29 @@ const MAIN_BOOT_SHARED_GROUP = {
 } as const;
 
 /**
- * Active bare `/` UI primitives and panel types (`#5751`), isolated from dormant opt-in panel
- * types/styles (`ring-picker/tour`, `survey-*`, `building`, `artifacts`, etc.) in `ui-shared`.
+ * Desktop-only `dropOnLowStart` helpers shared between `world-features` and opt-in lazy features
+ * (`#6645`): keeps `boot-features` (mobile / `?q=low`) free of these helpers, keeps `world-features`
+ * free of `lazy-shared`/`ui-shared`, and prevents `lazy-shared` from pulling `world-features` into
+ * `onboarding-boot`.
+ */
+const MAIN_WORLD_SHARED_GROUP = {
+  name: 'world-shared',
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:flight-deck[\\/]telemetry\.ts$|save-registry[\\/]persistence\.ts$|shared[\\/](?:generator-lineage|raf-loop)\.ts$)|packages[\\/]ui[\\/]src[\\/]world-screens[\\/])/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 25,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Active bare `/` UI primitives and panel types (`#5751`, `#6645`), isolated from dormant opt-in
+ * panel types/styles (`ring-picker/tour`, `survey-*`, `building`, `artifacts`, `world-screens`,
+ * etc.) in `ui-shared`.
  */
 const MAIN_BOOT_UI_GROUP = {
   name: 'boot-ui',
-  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|world-screens[\\/]|panels[\\/](?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$))/,
+  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -224,7 +239,7 @@ const MAIN_LIGHT_LAZY_SHARED_GROUP = {
 
 const MAIN_LAZY_SHARED_GROUP = {
   name: 'lazy-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|four-tier-quality[\\/]boot\.ts$|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|four-tier-quality[\\/]boot\.ts$|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|mobile[\\/]shell\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -242,14 +257,32 @@ const LAYERS_CHUNK_GROUP = {
 } as const;
 
 /**
- * Stage-2 / opt-in `@arcward/render` subsystems (`#6420`): prevents Stage-2 and opt-in
- * shared modules (`models`, `sky-delighters`, `micro-ecology`, `shader-debug`, non-Stage-1
- * `shadows/*`, Stage-2 pass dirs, etc.) from pooling into `render-shared` while keeping
- * `render-boot` and `default-passes` completely free of `render-stage2-shared` imports.
+ * Stage-0 `render-boot` core helpers (`#6633`): keeps `render-boot` decoupled from Stage-1
+ * `render-shared` (`sky/*`, `terrain/*`, `atmosphere/*`, `atmosphere-hifi/*`, `shadows/*`,
+ * `ambient/*`, `wgsl/*`) and Stage-2 `render-stage2-shared` so WebGPU device init and the
+ * sky-first-frame bootstrap never download or parse Stage-1/Stage-2 pass code up front.
+ */
+const RENDER_CORE_SHARED_GROUP = {
+  name: 'render-core-shared',
+  test: /packages[\\/]render[\\/]src[\\/](?:device[\\/]|frame[\\/](?:camera|view|targets|hifi-hooks|pass-filter|authored-visibility)\.ts$|hiz[\\/]cull-math\.ts$|resolve[\\/](?:dynres|reactive)\.ts$|post[\\/]rcas\.ts$|sky[\\/](?:cylinder-sources|light-compat)\.ts$|groves[\\/]store\.ts$|craft[\\/]telemetry\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 1_200_000,
+  priority: 18,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Stage-2 / opt-in `@arcward/render` subsystems (`#6420`, `#6633`): prevents Stage-2 and opt-in
+ * shared modules (`reflections`, `craft` particles/wasm, `meadow-butterflies`, `artifacts`,
+ * `signal-cairns`, `shelter-hearth`, `horizon-cues`, `terrain/synthetic*`, `models`,
+ * `sky-delighters`, `micro-ecology`, `shader-debug`, non-Stage-1 `shadows/*`, Stage-2 pass dirs,
+ * etc.) from pooling into `render-shared` while keeping `render-boot` and `default-passes`
+ * completely free of `render-stage2-shared` imports.
  */
 const RENDER_STAGE2_SHARED_GROUP = {
   name: 'render-stage2-shared',
-  test: /packages[\\/]render[\\/]src[\\/](?:(?:arch-optics|building|caves-lighting|clouds|contact-shadows|digging|echo-stones|ecology|fauna|groundcover|habitat-lights|hero-landmarks|micro-ecology|micro-life|models|prepass|scene-copy|shader-debug|sky-delighters|surfaces|trees|underground-caves|waterfalls|weather|world-markings|world-screens)[\\/]|shadows[\\/](?!(?:resources|layout|shadow-at)\.ts$|shadow-sample\.wgsl)|ambient[\\/](?!resources\.ts$|ambient-at\.wgsl)|terrain[\\/]synthetic[\\/])(?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
+  test: /packages[\\/]render[\\/]src[\\/](?:(?:arch-optics|artifacts|building|caves-lighting|clouds|contact-shadows|digging|echo-stones|ecology|fauna|groundcover|habitat-lights|hero-landmarks|horizon-cues|meadow-butterflies|micro-ecology|micro-life|models|prepass|scene-copy|shader-debug|shelter-hearth|signal-cairns|sky-delighters|surfaces|trees|underground-caves|waterfalls|weather|world-markings|world-screens)[\\/]|craft[\\/](?!(?:telemetry|lookahead)\.ts$)|frame[\\/]cell-cache\.ts$|reflections[\\/](?!reflection-sample\.wgsl)|shadows[\\/](?!(?:resources|layout|shadow-at)\.ts$|shadow-sample\.wgsl)|ambient[\\/](?!resources\.ts$|ambient-at\.wgsl)|terrain[\\/]synthetic(?:\.ts$|[\\/]|-wasm[\\/]))(?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -356,6 +389,7 @@ export function createRolldownChunkConfig(
       ? [
           WORKER_CORE_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
+          RENDER_CORE_SHARED_GROUP,
           RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,
@@ -369,6 +403,7 @@ export function createRolldownChunkConfig(
           MAIN_WORLD_BOOT_FEATURES_GROUP,
           MAIN_DETMATH_SEED_GROUP,
           MAIN_BOOT_SHARED_GROUP,
+          MAIN_WORLD_SHARED_GROUP,
           MAIN_BOOT_UI_GROUP,
           MAIN_BOOT_AUDIO_GROUP,
           MAIN_UI_SHARED_GROUP,

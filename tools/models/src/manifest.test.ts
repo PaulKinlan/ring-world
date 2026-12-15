@@ -139,6 +139,13 @@ describe('tools-model-import-cli (#1112)', () => {
       const glbBytes = new Uint8Array(readFileSync(join(modelsDir, manifest.models[0].file)));
       const decoded = decodeModelGlb(glbBytes);
       expect(decoded.lods).toHaveLength(MODEL_LOD_COUNT);
+      const jsonLen = new DataView(
+        glbBytes.buffer,
+        glbBytes.byteOffset,
+        glbBytes.byteLength,
+      ).getUint32(12, true);
+      const gltfJson = new TextDecoder().decode(glbBytes.subarray(20, 20 + jsonLen));
+      expect(gltfJson).toContain('EXT_meshopt_compression');
 
       // `pnpm models check` passes cleanly.
       const chk = await runModelsCli(['check', '--dir', modelsDir], root);

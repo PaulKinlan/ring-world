@@ -18,9 +18,11 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
-  getAudioContextCtor,
+  type AudioGestureRetryHandle,
+  type AudioGestureUnlock,
+  createAudioGestureUnlock,
   isAudioContextSettled,
-  runAudioPostUnlock,
+  releaseUnlockedAudioContext,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
 import {
@@ -321,7 +323,7 @@ export function createBuildingAudioBridge(
     dispatchDocEvent(doc, AUDIO_CAPTIONS_CUE_EVENT, toAudioCaptionCue(cue));
   }
 
-  function teardownAudio(): void {
+  function teardownAudio(releaseContext = true): void {
     if (handle) {
       try {
         handle.stop();
@@ -330,15 +332,15 @@ export function createBuildingAudioBridge(
       }
       handle = null;
     }
-    if (ownedCtx) {
+    if (releaseContext && ownedCtx) {
       const ctx = ownedCtx;
       ownedCtx = null;
-      void ctx.close().catch(() => {});
+      releaseUnlockedAudioContext(ctx, sharedGesture);
     }
     audioStarted = false;
   }
 
-  function ensureStarted(ev?: Event): BuildingAudioHandle | null {
+  function ensureStarted(): BuildingAudioHandle | null {
     if (stopped || !enableAudio || !gestureUnlocked || !activeSpec) return null;
     if (audioStarted) {
       if (ownedCtx && !isAudioContextSettled(ownedCtx)) {
@@ -365,66 +367,70 @@ export function createBuildingAudioBridge(
       return handle;
     }
 
-    const AudioCtxCtor = getAudioContextCtor();
-    if (!AudioCtxCtor) {
+    const ac = ownedCtx;
+    if (!ac || ac.state === 'closed') {
       audioStarted = false;
       return null;
     }
     try {
-      const ac = new AudioCtxCtor();
-      ownedCtx = ac;
-      if (ac.state === 'suspended') {
-        void ac.resume().catch(() => {});
-      }
-      runAudioPostUnlock(
-        ev,
-        () => {
-          if (stopped || ownedCtx !== ac || handle) return;
-          try {
-            const created = startBuildingAudio(ac, startOpts);
-            handle = created;
-            void created.ready.catch(() => {
-              if (handle === created) teardownAudio();
-            });
-          } catch {
-            if (ownedCtx === ac) teardownAudio();
-          }
-        },
-        { isDisposed: () => stopped || ownedCtx !== ac },
-      );
+      const created = startBuildingAudio(ac, startOpts);
+      handle = created;
+      void created.ready.catch(() => {
+        if (handle === created) teardownAudio(false);
+      });
       return handle;
     } catch {
-      teardownAudio();
+      teardownAudio(false);
       return null;
     }
   }
 
-  const onUserGesture = (ev?: Event): void => {
-    if (stopped) return;
-    gestureUnlocked = true;
-    ensureStarted(ev);
-  };
-
   const gestureTarget = win ?? doc;
-  // Keep retry listeners active while ctx is suspended or pending ring swap, detaching cleanly once settled.
-  const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
-    target: gestureTarget,
-    capture: true,
-    getContext: () => ownedCtx,
-    isSettled: () => !resumeAfterSwap && audioStarted && isAudioContextSettled(ownedCtx),
-  });
+  let sharedGesture: AudioGestureUnlock | null = null;
+  let gestureUnlock: AudioGestureRetryHandle | null = null;
+  if (opts.createAudio) {
+    gestureUnlock = unlockAudioContextOnGesture(
+      () => {
+        if (stopped) return;
+        gestureUnlocked = true;
+        ensureStarted();
+      },
+      {
+        target: gestureTarget,
+        capture: true,
+        getContext: () => ownedCtx,
+        isSettled: () => !resumeAfterSwap && audioStarted && isAudioContextSettled(ownedCtx),
+      },
+    );
+  } else {
+    const shared = createAudioGestureUnlock('feature.building', enableAudio, {
+      target: gestureTarget,
+    });
+    sharedGesture = shared;
+    shared.onUnlock(() => {
+      if (stopped) return;
+      gestureUnlocked = true;
+      if (!ownedCtx) ownedCtx = shared.takeContext();
+      ensureStarted();
+    });
+  }
 
   return {
     isStarted: () => audioStarted && handle !== null,
     unlock() {
-      gestureUnlock.trigger();
+      if (sharedGesture) {
+        sharedGesture.trigger?.();
+        gestureUnlocked = true;
+      } else {
+        gestureUnlock?.trigger();
+      }
     },
     onRingSwap(spec) {
       if (stopped) return;
       activeSpec = spec;
       if (audioStarted) {
         resumeAfterSwap = true;
-        teardownAudio();
+        teardownAudio(false);
       } else {
         resumeAfterSwap = false;
       }
@@ -483,10 +489,11 @@ export function createBuildingAudioBridge(
       stopped = true;
       resumeAfterSwap = false;
       hasParts = false;
-      gestureUnlock.dispose();
       a11ySub.stop();
       muteSub.stop();
-      teardownAudio();
+      teardownAudio(true);
+      gestureUnlock?.dispose();
+      sharedGesture?.dispose();
     },
   };
 }

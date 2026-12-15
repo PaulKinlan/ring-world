@@ -402,7 +402,7 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const modelsDir = resolve(here, '../../../../assets/models');
     const manifest = JSON.parse(readFileSync(join(modelsDir, 'manifest.json'), 'utf8')) as {
-      models: Array<{ id: string; file: string }>;
+      models: Array<{ id: string; file: string; vertexCount: number }>;
     };
     const plinthEntry = manifest.models.find((m) => m.id === 'ruin/plinth-1');
     if (!plinthEntry) throw new Error('missing ruin/plinth-1 in assets/models/manifest.json');
@@ -412,7 +412,7 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
 
     const m = await measureBudget(() => {
       const { model } = decodeRuntimeGlb(bytes);
-      expect(model.positions.length / 3).toBe(9882);
+      expect(model.positions.length / 3).toBe(plinthEntry.vertexCount);
     });
     console.info(
       `[render-models-glb-wasm] plinth-1 decode: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner=${m.runnerFactor.toFixed(2)}x, 10xLimit=${(BUDGETS.modelLoadMs * 10).toFixed(1)} ms)`,

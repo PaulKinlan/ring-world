@@ -90,6 +90,38 @@ describe('FNV-1a 64', () => {
       expect(join64(...fnv1a64(bytes))).toBe(fnvRef(bytes));
     }
   });
+
+  it('has 0-bit diff against BigInt reference on boundary, UTF-8, 755 B, 4 KiB, subarray, and 1,024 random buffers (#6588)', () => {
+    const check = (bytes: Uint8Array) => {
+      const [hi, lo] = fnv1a64(bytes);
+      expect(hi >>> 0).toBe(hi);
+      expect(lo >>> 0).toBe(lo);
+      expect(join64(hi, lo)).toBe(fnvRef(bytes));
+    };
+    const next = lcg(0x6588);
+    const fill = (len: number, fn: (i: number) => number) => {
+      const b = new Uint8Array(len);
+      for (let i = 0; i < len; i++) b[i] = fn(i) & 0xff;
+      return b;
+    };
+    for (const s of ['', 'a', 'ascii-0123456789', 'café', '日本語の環世界', '🌍🚀✨']) {
+      check(utf8Bytes(s));
+    }
+    for (const len of [0, 1, 2, 3, 7, 8, 15, 16, 63, 64, 755, 1024, 4096]) {
+      check(fill(len, () => 0x00));
+      check(fill(len, () => 0xff));
+      check(fill(len, (i) => (i & 1 ? 0xff : 0x00)));
+      check(fill(len, (i) => i));
+    }
+    const backing = fill(128, () => next() >>> 24);
+    for (const offset of [0, 1, 3, 7, 16, 63]) {
+      check(backing.subarray(offset, offset + 41));
+    }
+    for (let k = 0; k < 1024; k++) {
+      const len = next() % 257;
+      check(fill(len, () => next() >>> 24));
+    }
+  });
 });
 
 describe('splitmix64 finaliser', () => {

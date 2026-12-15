@@ -96,7 +96,7 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       const deferred = makeMockDevice({ deferPipelines: true });
       const pass1 = createWaterPass({ cacheCapacity: Number.NaN, windWaveGain: Number.NaN });
       const initPromise = pass1.init(deferred.device, ring);
-      expect(deferred.resolveGates).toHaveLength(4);
+      expect(deferred.resolveGates).toHaveLength(5);
       pass1.destroy();
       for (const resolve of deferred.resolveGates) resolve();
       await initPromise;

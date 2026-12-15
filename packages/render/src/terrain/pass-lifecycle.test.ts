@@ -425,6 +425,10 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       prepassRan: true,
     } as unknown as FrameContext;
 
+    // First prepass triggers lazy baseline compilation; wait for settlement before asserting draws (#6555).
+    pass.prepass(frameCtx, prepassEncoder);
+    await pass.waitForPendingPipelines();
+    drawLog.length = 0;
     pass.prepass(frameCtx, prepassEncoder);
     const prepassDraws = [...drawLog];
     expect(prepassDraws.some((d) => d.pipeline === 'terrain.prepass')).toBe(true);
@@ -528,16 +532,19 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     pass.encode(makeCtx(false, 1));
     expect(drawLog.at(-1)).toBe('terrain');
     pass.encode(makeCtx(true, 2));
+    await pass.waitForPendingPipelines();
+    pass.encode(makeCtx(true, 3));
     expect(drawLog.at(-1)).toBe('terrain.equal');
 
     pass.setSurfacesEnabled(true);
-    pass.encode(makeCtx(false, 3));
+    await pass.waitForPendingPipelines();
+    pass.encode(makeCtx(false, 4));
     expect(drawLog.at(-1)).toBe('terrain.surfaces');
-    pass.encode(makeCtx(true, 4));
+    pass.encode(makeCtx(true, 5));
     expect(drawLog.at(-1)).toBe('terrain.surfaces.equal');
 
     pass.setSurfacesEnabled(false);
-    pass.encode(makeCtx(true, 5));
+    pass.encode(makeCtx(true, 6));
     expect(drawLog.at(-1)).toBe('terrain.equal');
 
     const wgsl = buildTerrainShaderWgsl();
@@ -621,6 +628,9 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       prepassRan: true,
     } as unknown as FrameContext;
 
+    pass.prepass(frameCtx, enc);
+    await pass.waitForPendingPipelines();
+    drawLog.length = 0;
     pass.prepass(frameCtx, enc);
     expect(drawLog.some((d) => d.pipeline === 'terrain.prepass')).toBe(true);
     expect(drawLog.some((d) => d.pipeline === 'terrain.prepass.far')).toBe(true);
@@ -812,6 +822,12 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
         frameSeq: seq,
         prepassRan: true,
       }) as unknown as FrameContext;
+
+    // Warm up lazy baseline prepass/equal/surface pipelines first so Frame 1 tests the specialized color compile (#6555).
+    pass.prepass(frameCtx(0), enc);
+    await pass.waitForPendingPipelines();
+    specCalls.length = 0;
+    usedSpecs.length = 0;
 
     // Frame 1 triggers lazy specialized compilation for the active bucket (gtaoStrength = 0 -> TER_HAS_AO: 0, TER_HAS_SUPPRESS: 0).
     pass.encode(frameCtx(1));
@@ -1621,6 +1637,8 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     // Dry open ring tiles specialize all prepass & color vertex stages with WATER=0, SUPPRESS=0, WINDOW=0.
     pass.prepass(baseCtx, passEnc);
+    await pass.waitForPendingPipelines();
+    pass.prepass(baseCtx, passEnc);
     pass.encode(baseCtx);
     // Dry open ring tiles without cutouts or rim-edge tiles take the lean prepass entry points (#5834).
     const vsPre = specCalls.find((c) => c.vertexEntry === 'vsPrepassLean');
@@ -2178,6 +2196,9 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(pass.digCutoutCount).toBe(3);
 
     pass.prepass(mkCtx(2), passEnc);
+    await pass.waitForPendingPipelines();
+    specCalls.length = 0;
+    pass.prepass(mkCtx(2), passEnc);
     pass.encode(mkCtx(2));
     expect(specCalls.length).toBeGreaterThan(0);
     for (const call of specCalls) {
@@ -2469,6 +2490,11 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
         frameSeq: seq,
         prepassRan: true,
       }) as unknown as FrameContext;
+
+    // Warm lazy prepass/equal baseline so Flying encode exercises terrain.surfaces.ring.equal (#6555).
+    pass.encode(mkCtx(210, 0));
+    await pass.waitForPendingPipelines();
+    fragSpecs.length = 0;
 
     // Flying at h = 210 m (190 m above h = 20 m tile) lands in RING_NEAR ([164, 228) m): TER_HAS_FINE=0, TER_HAS_WATER=0.
     pass.encode(mkCtx(210, 1));
@@ -3283,5 +3309,103 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     const sum26k = (d: Array<{ indexCount: number; instanceCount: number }>) =>
       d.filter((x) => x.indexCount === 26_112).reduce((acc, x) => acc + x.instanceCount, 0);
     expect(sum26k(openHigh.draws)).toBeGreaterThan(sum26k(capsHigh.draws));
+  });
+
+  it('compiles only fsM1 during init(), defers rim-edge until near rim, and keeps greater depth when prepass skips (#6555)', async () => {
+    const ring = debugRing();
+    const compiledLabels: string[] = [];
+    const usedPipelines: string[] = [];
+    const gates = new Map<string, () => void>();
+    const device = {
+      features: new Set<string>(),
+      limits: { maxTextureArrayLayers: 256 },
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroup: () => ({}),
+      createRenderPipelineAsync: (desc: { label?: string }) => {
+        const label = desc.label ?? '';
+        compiledLabels.push(label);
+        if (label === 'terrain') return Promise.resolve({ label } as unknown as GPURenderPipeline);
+        return new Promise<GPURenderPipeline>((resolve) => {
+          gates.set(label, () => resolve({ label } as unknown as GPURenderPipeline));
+        });
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      ringKey: 'lazy-init',
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+    // Only the single fsM1 baseline pipeline compiles eagerly (no .equal, surfaces, prepass, or rim-edge).
+    expect(compiledLabels).toEqual(['terrain']);
+
+    pass.preloadTile(generateSyntheticTile(ring, 'lazy-init', { level: 0, ts: 0, tu: 0 }));
+    const rpEnc = {
+      setPipeline: (p: { label?: string }) => usedPipelines.push(p.label ?? ''),
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const mkCtx = (seq: number, u: number, prepassRan: boolean): FrameContext =>
+      ({
+        device,
+        encoder: { beginRenderPass: () => rpEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: { ...emptyViewState(), ts0: 0, s: 16, u, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2 },
+        origin: { absS: 16, u, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        frameSeq: seq,
+        prepassRan,
+      }) as unknown as FrameContext;
+
+    // Frame 1: prepass() skips while lazy prepass compiles; even if terrain.equal resolves early
+    // on the same frame, encode() MUST stay on greater-depth `terrain` because prepass did not draw.
+    pass.prepass(mkCtx(1, 0, false), rpEnc);
+    expect(compiledLabels).toContain('terrain.prepass');
+    expect(compiledLabels).toContain('terrain.equal');
+    expect(compiledLabels.some((l) => l.startsWith('terrain.rim-edge'))).toBe(false);
+    gates.get('terrain.equal')?.();
+    gates.delete('terrain.equal');
+    await Promise.resolve();
+    pass.encode(mkCtx(1, 0, true));
+    expect(usedPipelines).toEqual(['terrain']);
+
+    // Flush remaining lazy prepass baselines -> Frame 2 draws with prepass + equal depth.
+    for (const release of gates.values()) release();
+    gates.clear();
+    await pass.waitForPendingPipelines();
+    usedPipelines.length = 0;
+    pass.prepass(mkCtx(2, 0, false), rpEnc);
+    pass.encode(mkCtx(2, 0, true));
+    expect(usedPipelines).toContain('terrain.prepass');
+    expect(usedPipelines).toContain('terrain.equal');
+    // Moving near the rim wall triggers lazy rim-edge initialization.
+    pass.encode(mkCtx(3, ring.widthM * 0.5 - 500, false));
+    expect(compiledLabels.some((l) => l.startsWith('terrain.rim-edge'))).toBe(true);
+
+    // Enabling surfaces kicks lazy surfaces baselines once without blocking.
+    pass.setSurfacesEnabled(true);
+    expect(compiledLabels).toContain('terrain.surfaces');
+    expect(compiledLabels).toContain('terrain.surfaces.far');
+    expect(compiledLabels).toContain('terrain.surfaces.equal');
+    expect(compiledLabels).toContain('terrain.surfaces.far.equal');
+
+    pass.destroy();
+    for (const release of gates.values()) release();
   });
 });

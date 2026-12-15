@@ -2,7 +2,7 @@
 // - Removes bottom-center `#aw-hud-dock` and bare-launcher DOM strips
 // - Suppresses duplicate triggers and resting secondary pills on bare `/`
 // - Preserves standalone triggers under explicit `?flags=<name>` deep links
-// - Verifies zero overlaps at 1440x900 desktop & 390x844 phone viewports
+// - Verifies zero overlaps at desktop, narrow landscape and portrait viewport sizes
 // - Opens tucked secondary tools in-page from Tools & Options (`arcward:open-tool`) without reload
 import { PROTOCOL_VERSION } from '@arcward/core';
 import {
@@ -11,7 +11,7 @@ import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   OPTIONS_OPEN_TOOL_EVENT,
 } from '@arcward/ui';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { cdp, page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { attachFirstLight } from '../first-light/boot.ts';
@@ -176,7 +176,7 @@ async function bootRoute(search: string, { settle = true } = {}): Promise<Skelet
 }
 
 describe('minimal default HUD on bare / (#5224)', () => {
-  it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at 1440x900 and 390x844', async () => {
+  it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at desktop, landscape and portrait sizes', async () => {
     await page.viewport(1440, 900);
     sk = await bootRoute('?telemetry=off');
 
@@ -250,7 +250,39 @@ describe('minimal default HUD on bare / (#5224)', () => {
       ),
     ).toHaveLength(0);
 
-    // Check zero pairwise collisions among visible HUD cards at 1440x900 and 390x844.
+    // Fine pointer, no ui-mobile-layout: both panels must stay visible. Check the
+    // compass against every panel; lower HUD collisions are tracked in #6592.
+    const compass = document.querySelector('[data-panel="compass"]');
+    const picker = document.querySelector('[data-panel="ring-picker"]');
+    const toggle = picker?.querySelector<HTMLButtonElement>('button.aw-collapse');
+    for (const width of [721, 730, 745, 761, 844]) {
+      await page.viewport(width, 390);
+      const tape = visibleRect(compass);
+      const share = visibleRect(document.querySelector('[data-panel="share"]'));
+      assert(tape && share && picker && toggle);
+      expect.soft(share.left - tape.right, `Share gap at ${width}`).toBeGreaterThanOrEqual(4);
+      expect(visibleRect(picker)).not.toBeNull();
+      for (const panel of document.querySelectorAll('#arcward-ui .aw-panel')) {
+        const rect = visibleRect(panel);
+        if (panel === compass || !rect) continue;
+        expect(
+          rectsOverlap(tape, rect),
+          `compass overlapped ${panel.getAttribute('data-panel')} at ${width}x390`,
+        ).toBe(false);
+      }
+      toggle.click();
+      expect(visibleRect(picker.querySelector('.aw-body'))).not.toBeNull();
+      const classSelect = visibleRect(picker.querySelector('select'));
+      assert(classSelect);
+      expect(classSelect.width).toBeGreaterThanOrEqual(80);
+      const gap = tape.left - picker.getBoundingClientRect().right;
+      expect.soft(gap, `expanded picker gap at ${width}`).toBeGreaterThanOrEqual(4);
+      expect
+        .soft(picker.scrollWidth, `picker overflow at ${width}`)
+        .toBeLessThanOrEqual(picker.clientWidth);
+      toggle.click();
+    }
+
     for (const [w, h] of [
       [1440, 900],
       [390, 844],

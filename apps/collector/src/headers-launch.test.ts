@@ -1,5 +1,5 @@
-// Launch security headers (task launch-security-headers, #5897): pins the full
-// Permissions-Policy and the report-only Trusted Types policy. docs/ops/security-headers.md
+// Launch security headers (task launch-security-headers, #5897, #6628): pins the full
+// Permissions-Policy and enforced Trusted Types directives. docs/ops/security-headers.md
 // explains every entry; change both together.
 import { describe, expect, it } from 'vitest';
 import type { Env } from './env.ts';
@@ -7,7 +7,7 @@ import {
   DENIED_FEATURES,
   GRANTED_FEATURES,
   PERMISSIONS_POLICY,
-  TRUSTED_TYPES_REPORT_ONLY,
+  TRUSTED_TYPES_DIRECTIVES,
   withHeaders,
 } from './headers.ts';
 
@@ -131,40 +131,47 @@ describe('Permissions-Policy (launch)', () => {
   });
 });
 
-describe('Trusted Types (report-only)', () => {
-  it('requires Trusted Types for script sinks, allows the arcward and default policies, and reports', () => {
-    expect(TRUSTED_TYPES_REPORT_ONLY).toBe(
-      "require-trusted-types-for 'script'; trusted-types arcward default; report-to default",
+describe('Trusted Types (enforced in prod/preview, report-only in dev)', () => {
+  it('requires Trusted Types for script sinks and allows only the arcward policy', () => {
+    expect(TRUSTED_TYPES_DIRECTIVES).toBe(
+      "require-trusted-types-for 'script'; trusted-types arcward",
     );
   });
 
-  it('is report-only in production next to the enforced CSP, never enforced', () => {
-    const h = documentHeaders(prod);
-    expect(h.get('Content-Security-Policy-Report-Only')).toBe(TRUSTED_TYPES_REPORT_ONLY);
-    const csp = h.get('Content-Security-Policy') ?? '';
-    expect(csp).toContain("default-src 'self'");
-    expect(csp).not.toContain('trusted-types');
-    expect(csp).not.toContain('require-trusted-types-for');
+  it('is enforced directly inside Content-Security-Policy in prod and preview without a report-only copy', () => {
+    for (const env of [prod, { ISOLATION_MODE: 'enforce', ENV: 'preview' } as Env]) {
+      const h = documentHeaders(env);
+      const directives = (h.get('Content-Security-Policy') ?? '').split('; ');
+      expect(directives).toContain("default-src 'self'");
+      expect(directives).toContain("require-trusted-types-for 'script'");
+      expect(directives).toContain('trusted-types arcward');
+      expect(directives).not.toContain('trusted-types arcward default');
+      expect(directives).toContain('report-to default');
+      expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
+    }
   });
 
-  it('rides alongside the report-only document CSP in dev as a separate policy', () => {
+  it('stays report-only inside the dev document CSP so Vite HMR and workbenches keep working', () => {
     const h = documentHeaders(dev);
     expect(h.has('Content-Security-Policy')).toBe(false);
-    const policies = (h.get('Content-Security-Policy-Report-Only') ?? '').split(', ');
-    expect(policies).toHaveLength(2);
-    expect(policies[0]).toContain("default-src 'self'");
-    expect(policies[1]).toBe(TRUSTED_TYPES_REPORT_ONLY);
+    const cspRo = h.get('Content-Security-Policy-Report-Only') ?? '';
+    expect(cspRo).toContain("default-src 'self'");
+    expect(cspRo).toContain(TRUSTED_TYPES_DIRECTIVES);
+    expect(cspRo).toContain('report-to default');
   });
 
-  it('is left out when telemetry is off, since it would only add console noise', () => {
+  it('remains enforced in production when telemetry is opted out, omitting only report-to', () => {
     const optOuts: Record<string, string>[] = [
       { 'Sec-GPC': '1' },
       { Cookie: 'arcward_telemetry=off' },
     ];
     for (const optOut of optOuts) {
       const h = documentHeaders(prod, optOut);
+      const csp = h.get('Content-Security-Policy') ?? '';
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain(TRUSTED_TYPES_DIRECTIVES);
+      expect(csp).not.toContain('report-to');
       expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
-      expect(h.get('Content-Security-Policy')).toContain("default-src 'self'");
     }
   });
 
@@ -174,6 +181,7 @@ describe('Trusted Types (report-only)', () => {
       new Request('https://arcward.test/assets/main-abcdef123.js'),
       prod,
     ).headers;
+    expect(asset.has('Content-Security-Policy')).toBe(false);
     expect(asset.has('Content-Security-Policy-Report-Only')).toBe(false);
     expect(asset.has('Permissions-Policy')).toBe(false);
     const api = withHeaders(
@@ -181,6 +189,7 @@ describe('Trusted Types (report-only)', () => {
       new Request('https://arcward.test/_/health'),
       prod,
     ).headers;
+    expect(api.has('Content-Security-Policy')).toBe(false);
     expect(api.has('Content-Security-Policy-Report-Only')).toBe(false);
   });
 });

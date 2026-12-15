@@ -142,9 +142,13 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     expect(() => {
       for (const fn of [...(listeners.get('keydown') ?? [])]) fn();
     }).not.toThrow();
-    expect(callbackCalls).toBe(1);
+    // Listener detachment & AudioContext allocation happen synchronously; subscriber callbacks fan out asynchronously.
+    expect(callbackCalls).toBe(0);
     expect(listeners.get('pointerdown')?.size ?? 0).toBe(0);
     expect(listeners.get('keydown')?.size ?? 0).toBe(0);
+    await vi.waitFor(() => {
+      expect(callbackCalls).toBe(1);
+    });
 
     // Immediate callback on already-unlocked gesture is also isolated.
     expect(() => {
@@ -389,13 +393,15 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
       expect(listeners.get(type)?.size).toBe(1);
     }
 
-    // 1. pointerdown creates the single AudioContext and notifies consumer once, but stays armed
-    // because iOS WebKit left state === 'suspended'.
+    // 1. pointerdown creates & resumes the single AudioContext synchronously, stays armed because
+    // iOS WebKit left state === 'suspended', and notifies consumers asynchronously off pointerdown.
     emit('pointerdown');
-    await Promise.resolve();
     expect(ctorCalls).toBe(1);
     expect(resumeCalls).toBe(1);
-    expect(unlockCallbacks).toBe(1);
+    expect(unlockCallbacks).toBe(0);
+    await vi.waitFor(() => {
+      expect(unlockCallbacks).toBe(1);
+    });
     for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
       expect(listeners.get(type)?.size).toBe(1);
     }
@@ -559,7 +565,7 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     handle.dispose();
   });
 
-  it('shares one AudioContext and one window listener across concurrent flags until the last borrower releases (#6334)', () => {
+  it('shares one AudioContext and one window listener across concurrent flags until the last borrower releases (#6334)', async () => {
     const listeners = new Map<string, Set<EventListener>>();
     vi.stubGlobal('window', {
       addEventListener(type: string, fn: EventListener) {
@@ -617,10 +623,14 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
       fn({ type: 'pointerdown' } as Event);
     }
 
-    // Single new AudioContext() and single resume() across all 4 flags.
+    // Single new AudioContext() and single resume() run synchronously inside pointerdown;
+    // subscriber unlock callbacks fan out asynchronously across yielded turns.
     expect(ctorCalls).toBe(1);
     expect(resumeCalls).toBe(1);
-    expect(received).toHaveLength(4);
+    expect(received).toHaveLength(0);
+    await vi.waitFor(() => {
+      expect(received).toHaveLength(4);
+    });
     expect(new Set(received).size).toBe(1);
     expect(received[0]).toBeInstanceOf(SharedFakeCtx);
 
@@ -637,5 +647,29 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     gSoundscape.dispose();
     gAmbience.dispose();
     expect(closeCalls).toBe(1);
+
+    // Disposing a subscriber after pointerdown but before its async fanout turn cancels delivery.
+    let keptCalls = 0;
+    let canceledCalls = 0;
+    const gKeep = createAudioGestureUnlock('flag.keep');
+    const gCancel = createAudioGestureUnlock('flag.cancel');
+    gKeep.onUnlock(() => {
+      keptCalls += 1;
+    });
+    gCancel.onUnlock(() => {
+      canceledCalls += 1;
+    });
+    for (const fn of [...(listeners.get('pointerdown') ?? [])]) {
+      fn({ type: 'pointerdown' } as Event);
+    }
+    expect(ctorCalls).toBe(2);
+    expect(resumeCalls).toBe(2);
+    expect(keptCalls).toBe(0);
+    gCancel.dispose();
+    await vi.waitFor(() => {
+      expect(keptCalls).toBe(1);
+    });
+    expect(canceledCalls).toBe(0);
+    gKeep.dispose();
   });
 });

@@ -11,7 +11,7 @@ export const FDN_SIMD_MAX_POOL_FLOATS = (131_072 - FDN_SIMD_POOL_START_BYTES) >>
 const FDN_I32_LEN = 0; // [0..3]
 const FDN_I32_IDX = 4; // [4..7]
 const FDN_I32_OFF = 8; // [8..11] byte offsets >= 32768
-export const FDN_I32_MODE = 12; // 0 = CaveReverb (tanh), 1 = CylinderTail (softLimit)
+export const FDN_I32_MODE = 12; // 0 = CaveReverb (tanh), 1 = CylinderTail wet-only (softLimit), 2 = CylinderTail dry+wet (softLimit)
 export const FDN_I32_MONO = 13;
 export const FDN_I32_HAS_RIGHT = 14;
 export const FDN_I32_TAIL_ACTIVE = 15;
@@ -144,13 +144,23 @@ export function runFdnSimdTs(
     if (mode !== 0) {
       oL = Math.fround((lp0 + lp2) * 0.5 * wet);
       oR = Math.fround((lp1 + lp3) * 0.5 * wet);
-      if (mono) {
-        const m = Math.fround(0.5 * (oL + oR));
-        oL = m;
-        oR = m;
+      if (mode === 2) {
+        oL = flushDenormal(softLimitKnee(Math.fround(xL + oL), knee, ceil));
+        oR = flushDenormal(softLimitKnee(Math.fround(xR + oR), knee, ceil));
+        if (mono) {
+          const m = flushDenormal(Math.fround(0.5 * (oL + oR)));
+          oL = m;
+          oR = m;
+        }
+      } else {
+        if (mono) {
+          const m = Math.fround(0.5 * (oL + oR));
+          oL = m;
+          oR = m;
+        }
+        oL = flushDenormal(softLimitKnee(oL, knee, ceil));
+        oR = flushDenormal(softLimitKnee(oR, knee, ceil));
       }
-      oL = flushDenormal(softLimitKnee(oL, knee, ceil));
-      oR = flushDenormal(softLimitKnee(oR, knee, ceil));
     } else {
       const dryG = Math.fround(1 - dryScale * wet);
       const shim = metal > 0 ? Math.fround(0.14 * metal * (r0 - r1 + r2 - r3)) : 0;

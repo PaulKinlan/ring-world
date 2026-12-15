@@ -619,7 +619,7 @@ export function attachOptionsDrawer(
           ? [Math.PI / 2, 0.14]
           : [Math.PI / 2, 0.06];
     const dayFrac = app.address?.t ?? 0.42;
-    const timeS = timeForT(nextSpec, spawn, dayFrac);
+    const timeS = timeForT(nextSpec, spawn, dayFrac, app.flags);
     const mode = presetId === 'open' ? (curView?.mode ?? 'fly') : 'fly';
 
     app.updateRing({

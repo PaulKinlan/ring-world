@@ -226,11 +226,11 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(mock.buffers.every((b) => b.destroyed)).toBe(true);
     expect(mock.textures.every((t) => t.destroyed)).toBe(true);
 
-    // Destroy mid-init must cancel pending async pipeline writes.
+    // Destroy mid-init must cancel pending async pipeline writes (all 5 LUT pipelines launch in parallel).
     const deferred = makeMockDevice(true);
     const pass2 = createAtmosphereHifiPass();
     const initP = pass2.init(deferred.device, ring);
-    expect(deferred.pendingPipelines.length).toBe(1);
+    expect(deferred.pendingPipelines.length).toBe(5);
     pass2.destroy();
     deferred.flushPipelines();
     await initP;

@@ -1,7 +1,10 @@
-// Sculpted coastal sailing vessel + triangular sail + trailing V-shaped Kelvin foam wake mesh
-// for `SeaTrafficPass` (`?flags=sea-traffic`, order 286).
+// Sculpted coastal sailing vessel + cambered sails + turned mast/boom + ovoid masthead lantern
+// + trailing V-shaped Kelvin foam wake mesh for `SeaTrafficPass` (`?flags=sea-traffic`, order 286).
 // Local Z-up metres: +x bow (forward), +y starboard, +z up from water datum (z = 0).
-// Outward CW winding matching `FaunaPass` (`dot(cross(AB, AC), outward) > 0`).
+// Uses shared `SmoothMeshBuilder` / `addLatheSurface` / `sampleBezierProfile` (`../artifacts/lathe.ts`,
+// read-only import) with crease-angle normal welding and strict outward CW winding
+// (`dot(cross(B - A, C - A), outward) > 0`, matching `frontFace: 'cw', cullMode: 'back'`).
+import { addLatheSurface, SmoothMeshBuilder, sampleBezierProfile } from '../artifacts/lathe.ts';
 import { SEA_VESSEL_VERTEX_FLOATS } from './placement.ts';
 
 export interface SeaVesselMesh {
@@ -9,754 +12,363 @@ export interface SeaVesselMesh {
   readonly indices: Uint32Array;
 }
 
-interface Builder {
-  readonly verts: number[];
-  readonly inds: number[];
+// Material codes packed in vertex location(0).w (`tagA`):
+//   0.00 = hull, teak deck, cabin house & tapered mast/boom
+//   0.45 = crisp billowed triangular sail canvas (`auxMask` = wind breath belly [0..1])
+//   0.72 = V-shaped Kelvin foam wake ribbons (`auxMask` = longitudinal trail u in [0..1])
+//   0.95 = warm mast-head dusk/night navigation lantern dome
+
+interface HullStation {
+  readonly x: number;
+  readonly beamHalf: number;
+  readonly bilgeHalf: number;
+  readonly sheerZ: number;
+  readonly bilgeZ: number;
+  readonly keelZ: number;
 }
 
-// Material codes packed in vertex location(0).w:
-//   0.00 = painted timber/composite hull & deck
-//   0.45 = crisp billowed triangular sail canvas
-//   0.72 = V-shaped Kelvin foam wake ribbons (auxMask = wake longitudinal u in [0..1])
-//   0.95 = warm mast-head dusk/night navigation lantern
-function pushTri(
-  b: Builder,
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  cx: number,
-  cy: number,
-  cz: number,
-  matCode: number,
-  auxA: number,
-  auxB: number,
-  auxC: number,
-  outX: number,
-  outY: number,
-  outZ: number,
-): void {
-  const abx = bx - ax;
-  const aby = by - ay;
-  const abz = bz - az;
-  const acx = cx - ax;
-  const acy = cy - ay;
-  const acz = cz - az;
-  let nx = aby * acz - abz * acy;
-  let ny = abz * acx - abx * acz;
-  let nz = abx * acy - aby * acx;
-  const len = Math.hypot(nx, ny, nz);
-  if (len < 1e-8) return;
-  nx /= len;
-  ny /= len;
-  nz /= len;
+const HULL_STATIONS: readonly HullStation[] = [
+  { x: 5.5, beamHalf: 0.78, bilgeHalf: 0.4, sheerZ: 1.56, bilgeZ: 0.25, keelZ: -0.35 },
+  { x: 2.6, beamHalf: 1.75, bilgeHalf: 1.24, sheerZ: 1.38, bilgeZ: 0.08, keelZ: -0.35 },
+  { x: -0.4, beamHalf: 1.9, bilgeHalf: 1.42, sheerZ: 1.32, bilgeZ: 0.04, keelZ: -0.35 },
+  { x: -3.5, beamHalf: 1.76, bilgeHalf: 1.28, sheerZ: 1.38, bilgeZ: 0.08, keelZ: -0.35 },
+  { x: -6.6, beamHalf: 1.15, bilgeHalf: 0.82, sheerZ: 1.48, bilgeZ: 0.2, keelZ: -0.35 },
+];
 
-  const base = b.verts.length / SEA_VESSEL_VERTEX_FLOATS;
-  const dot = nx * outX + ny * outY + nz * outZ;
-  if (dot >= 0) {
-    b.verts.push(
-      ax,
-      ay,
-      az,
-      matCode,
-      nx,
-      ny,
-      nz,
-      auxA,
-      bx,
-      by,
-      bz,
-      matCode,
-      nx,
-      ny,
-      nz,
-      auxB,
-      cx,
-      cy,
-      cz,
-      matCode,
-      nx,
-      ny,
-      nz,
-      auxC,
-    );
-    b.inds.push(base, base + 1, base + 2);
-  } else {
-    b.verts.push(
-      ax,
-      ay,
-      az,
-      matCode,
-      -nx,
-      -ny,
-      -nz,
-      auxA,
-      cx,
-      cy,
-      cz,
-      matCode,
-      -nx,
-      -ny,
-      -nz,
-      auxC,
-      bx,
-      by,
-      bz,
-      matCode,
-      -nx,
-      -ny,
-      -nz,
-      auxB,
-    );
-    b.inds.push(base, base + 1, base + 2);
+/** Sculpted curved flared coastal hull (`matCode = 0.0, aux = 0.0`). */
+function addSculptedHull(mb: SmoothMeshBuilder, verts: number[], inds: number[]): void {
+  // Cross section order per station (port -> keel -> starboard): [y, z]
+  const rings = HULL_STATIONS.map((s) => {
+    const pts: readonly (readonly [number, number])[] = [
+      [-s.beamHalf, s.sheerZ],
+      [-s.bilgeHalf, s.bilgeZ],
+      [0, s.keelZ],
+      [s.bilgeHalf, s.bilgeZ],
+      [s.beamHalf, s.sheerZ],
+    ];
+    return pts.map(([y, z]) => mb.addVertex(s.x, y, z, 0, 0));
+  });
+
+  // Bow stem converge edge (`+7.2 m` upper stem, `+6.4 m` forefoot)
+  const bowTop = mb.addVertex(7.2, 0, 1.76, 0, 0);
+  const bowMid = mb.addVertex(6.85, 0, 0.55, 0, 0);
+  const bowFoot = mb.addVertex(6.25, 0, -0.35, 0, 0);
+
+  const first = rings[0];
+  if (first) {
+    mb.addQuad(bowTop, first[0] ?? 0, first[1] ?? 0, bowMid, 0.55, -0.82, 0.1);
+    mb.addQuad(bowMid, first[1] ?? 0, first[2] ?? 0, bowFoot, 0.55, -0.78, -0.25);
+    mb.addQuad(bowTop, bowMid, first[3] ?? 0, first[4] ?? 0, 0.55, 0.82, 0.1);
+    mb.addQuad(bowMid, bowFoot, first[2] ?? 0, first[3] ?? 0, 0.55, 0.78, -0.25);
+  }
+
+  const colHints: readonly (readonly [number, number])[] = [
+    [-0.95, -0.1],
+    [-0.65, -0.75],
+    [0.65, -0.75],
+    [0.95, -0.1],
+  ];
+  for (let r = 0; r < rings.length - 1; r++) {
+    const r0 = rings[r];
+    const r1 = rings[r + 1];
+    if (!r0 || !r1) continue;
+    for (let c = 0; c < 4; c++) {
+      const [hy, hz] = colHints[c] ?? [0, -1];
+      mb.addQuad(r0[c] ?? 0, r1[c] ?? 0, r1[c + 1] ?? 0, r0[c + 1] ?? 0, 0, hy, hz);
+    }
+  }
+  mb.flush(verts, inds, 60);
+
+  // Curved closed stern transom (`matCode = 0.0, aux = 0.0`).
+  const aft = HULL_STATIONS[HULL_STATIONS.length - 1];
+  if (aft) {
+    const tCenter = mb.addVertex(aft.x - 0.1, 0, (aft.sheerZ + aft.keelZ) * 0.45, 0, 0);
+    const tRing = [
+      mb.addVertex(aft.x, -aft.beamHalf, aft.sheerZ, 0, 0),
+      mb.addVertex(aft.x, -aft.bilgeHalf, aft.bilgeZ, 0, 0),
+      mb.addVertex(aft.x, 0, aft.keelZ, 0, 0),
+      mb.addVertex(aft.x, aft.bilgeHalf, aft.bilgeZ, 0, 0),
+      mb.addVertex(aft.x, aft.beamHalf, aft.sheerZ, 0, 0),
+    ];
+    for (let c = 0; c < tRing.length - 1; c++) {
+      mb.addTri(tCenter, tRing[c] ?? 0, tRing[c + 1] ?? 0, -1, 0, 0);
+    }
+    mb.flush(verts, inds, 50);
   }
 }
 
-function pushQuad(
-  b: Builder,
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  cx: number,
-  cy: number,
-  cz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  matCode: number,
-  auxA: number,
-  auxB: number,
-  auxC: number,
-  auxD: number,
-  outX: number,
-  outY: number,
-  outZ: number,
-): void {
-  pushTri(b, ax, ay, az, bx, by, bz, cx, cy, cz, matCode, auxA, auxB, auxC, outX, outY, outZ);
-  pushTri(b, ax, ay, az, cx, cy, cz, dx, dy, dz, matCode, auxA, auxC, auxD, outX, outY, outZ);
+/** Cambered teak deck (`aux = 0.35`) + beveled coachroof cabin house (`aux = 0.50`). */
+function addDeckAndCabin(mb: SmoothMeshBuilder, verts: number[], inds: number[]): void {
+  // Cambered teak deck following curved gunwales.
+  const deckRings = HULL_STATIONS.map((s) => [
+    mb.addVertex(s.x, -s.beamHalf, s.sheerZ, 0, 0.35),
+    mb.addVertex(s.x, 0, s.sheerZ + 0.06, 0, 0.35),
+    mb.addVertex(s.x, s.beamHalf, s.sheerZ, 0, 0.35),
+  ]);
+  const bowTip = mb.addVertex(7.2, 0, 1.76, 0, 0.35);
+  const first = deckRings[0];
+  if (first) {
+    mb.addTri(bowTip, first[0] ?? 0, first[1] ?? 0, 0, -0.1, 1);
+    mb.addTri(bowTip, first[1] ?? 0, first[2] ?? 0, 0, 0.1, 1);
+  }
+  for (let r = 0; r < deckRings.length - 1; r++) {
+    const r0 = deckRings[r];
+    const r1 = deckRings[r + 1];
+    if (!r0 || !r1) continue;
+    mb.addQuad(r0[0] ?? 0, r1[0] ?? 0, r1[1] ?? 0, r0[1] ?? 0, 0, -0.1, 1);
+    mb.addQuad(r0[1] ?? 0, r1[1] ?? 0, r1[2] ?? 0, r0[2] ?? 0, 0, 0.1, 1);
+  }
+  mb.flush(verts, inds, 50);
+
+  // Chamfered coachroof cabin house (`x in [-2.2, +1.4], y in [-0.95, +0.95], aux = 0.50`).
+  const basePts: readonly (readonly [number, number])[] = [
+    [1.45, -0.95],
+    [1.45, 0.95],
+    [-2.2, 0.95],
+    [-2.2, -0.95],
+  ];
+  const roofPts: readonly (readonly [number, number])[] = [
+    [1.25, -0.78],
+    [1.25, 0.78],
+    [-2.02, 0.78],
+    [-2.02, -0.78],
+  ];
+  const zDeck = 1.32;
+  const zRoof = 2.18;
+  const bot = basePts.map(([x, y]) => mb.addVertex(x, y, zDeck, 0, 0.5));
+  const top = roofPts.map(([x, y]) => mb.addVertex(x, y, zRoof, 0, 0.5));
+  const flankHints: readonly (readonly [number, number])[] = [
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+  ];
+  for (let i = 0; i < 4; i++) {
+    const n = (i + 1) % 4;
+    const [hx, hy] = flankHints[i] ?? [0, 0];
+    mb.addQuad(bot[i] ?? 0, bot[n] ?? 0, top[n] ?? 0, top[i] ?? 0, hx, hy, 0.25);
+  }
+  mb.addQuad(top[0] ?? 0, top[1] ?? 0, top[2] ?? 0, top[3] ?? 0, 0, 0, 1);
+  mb.flush(verts, inds, 48);
+}
+
+/** Turned cylindrical tapered mast (`z = 1.32..12.6`) + boom spar + ovoid lantern dome. */
+function addMastBoomAndLantern(mb: SmoothMeshBuilder, verts: number[], inds: number[]): void {
+  const mastX = 0.8;
+  addLatheSurface(mb, {
+    cx: mastX,
+    cy: 0,
+    sides: 8,
+    stations: sampleBezierProfile([
+      { r0: 0.16, z0: 1.32, r1: 0.145, z1: 4.5, r2: 0.11, z2: 9.0, r3: 0.082, z3: 12.2, steps: 3 },
+      {
+        r0: 0.082,
+        z0: 12.2,
+        r1: 0.13,
+        z1: 12.3,
+        r2: 0.13,
+        z2: 12.46,
+        r3: 0.09,
+        z3: 12.56,
+        steps: 2,
+      },
+    ]),
+    tagA: 0.0,
+    tagB: 0.25,
+    capBottom: false,
+    capTop: false,
+  });
+  mb.flush(verts, inds, 60);
+
+  // Tapered main boom spar along -x (`x = 0.7..-5.8, z = 2.38`).
+  const boomXs = [0.7, -2.6, -5.8];
+  const boomRs = [0.095, 0.085, 0.065];
+  const boomRings = boomXs.map((x, idx) => {
+    const r = boomRs[idx] ?? 0.075;
+    const ring: number[] = [];
+    for (let j = 0; j < 6; j++) {
+      const a = (j / 6) * Math.PI * 2;
+      ring.push(mb.addVertex(x, Math.cos(a) * r, 2.38 + Math.sin(a) * r, 0.0, 0.25));
+    }
+    return ring;
+  });
+  for (let s = 0; s < boomRings.length - 1; s++) {
+    const r0 = boomRings[s];
+    const r1 = boomRings[s + 1];
+    if (!r0 || !r1) continue;
+    for (let j = 0; j < 6; j++) {
+      const n = (j + 1) % 6;
+      const midA = ((j + 0.5) / 6) * Math.PI * 2;
+      mb.addQuad(r0[j] ?? 0, r0[n] ?? 0, r1[n] ?? 0, r1[j] ?? 0, 0, Math.cos(midA), Math.sin(midA));
+    }
+  }
+  const boomEnd = mb.addVertex(-5.95, 0, 2.38, 0.0, 0.25);
+  const lastBoom = boomRings[boomRings.length - 1];
+  if (lastBoom) {
+    for (let j = 0; j < 6; j++) {
+      const n = (j + 1) % 6;
+      const midA = ((j + 0.5) / 6) * Math.PI * 2;
+      mb.addTri(lastBoom[j] ?? 0, lastBoom[n] ?? 0, boomEnd, -0.7, Math.cos(midA), Math.sin(midA));
+    }
+  }
+  mb.flush(verts, inds, 60);
+
+  // Smooth ovoid mast-head navigation lantern dome (`matCode = 0.95, aux = 1.0`).
+  addLatheSurface(mb, {
+    cx: mastX,
+    cy: 0,
+    sides: 10,
+    stations: sampleBezierProfile([
+      {
+        r0: 0.0,
+        z0: 12.48,
+        r1: 0.34,
+        z1: 12.54,
+        r2: 0.38,
+        z2: 12.84,
+        r3: 0.31,
+        z3: 13.06,
+        steps: 2,
+      },
+      {
+        r0: 0.31,
+        z0: 13.06,
+        r1: 0.24,
+        z1: 13.22,
+        r2: 0.12,
+        z2: 13.3,
+        r3: 0.0,
+        z3: 13.32,
+        steps: 2,
+      },
+    ]),
+    tagA: 0.95,
+    tagB: 1.0,
+    capBottom: false,
+    capTop: false,
+  });
+  mb.flush(verts, inds, 70);
+}
+
+/** Curved multi-station billowed triangular mainsail & foresail jib (`matCode = 0.45`). */
+function addCurvedSails(mb: SmoothMeshBuilder, verts: number[], inds: number[]): void {
+  const mLuffX = 0.6;
+  const mClewX = -5.6;
+  const mFootZ = 2.42;
+  const mHeadZ = 12.1;
+  const rows = 4;
+  const cols = 4;
+
+  // Flush each face separately so smooth curved sail normals never cancel across opposite sides.
+  for (const side of [-1, 1] as const) {
+    const oY = side * 0.035;
+
+    // Curved triangular mainsail grid parameterized by height t in [0..1] and span u in [0..1].
+    const mainRows: number[][] = [];
+    for (let r = 0; r < rows; r++) {
+      const t = r / rows;
+      const z = mFootZ + (mHeadZ - mFootZ) * t;
+      const maxX = mLuffX + (mClewX - mLuffX) * (1 - t);
+      const rowVerts: number[] = [];
+      for (let c = 0; c <= cols - r; c++) {
+        const u = c / Math.max(1, cols - r);
+        const x = mLuffX + (maxX - mLuffX) * u;
+        const belly = Math.sin(u * Math.PI) * Math.sin(t * Math.PI * 0.85 + 0.22);
+        const y = oY + 0.72 * belly;
+        const aux = 0.1 + 0.9 * belly;
+        rowVerts.push(mb.addVertex(x, y, z, 0.45, aux));
+      }
+      mainRows.push(rowVerts);
+    }
+    const mainHead = mb.addVertex(mLuffX - 0.06, oY, mHeadZ, 0.45, 0.2);
+
+    for (let r = 0; r < rows - 1; r++) {
+      const r0 = mainRows[r];
+      const r1 = mainRows[r + 1];
+      if (!r0 || !r1) continue;
+      for (let c = 0; c < r1.length - 1; c++) {
+        mb.addQuad(r0[c] ?? 0, r0[c + 1] ?? 0, r1[c + 1] ?? 0, r1[c] ?? 0, 0, side, 0.1);
+      }
+      mb.addTri(r0[r1.length - 1] ?? 0, r0[r1.length] ?? 0, r1[r1.length - 1] ?? 0, 0, side, 0.1);
+    }
+    const topMain = mainRows[mainRows.length - 1];
+    if (topMain) {
+      mb.addTri(topMain[0] ?? 0, topMain[1] ?? 0, mainHead, 0, side, 0.1);
+    }
+
+    // Curved 2-row foresail jib (bow stay x=6.8 -> sheet x=1.2 -> head x=1.0, z=10.6).
+    const j0 = [
+      mb.addVertex(6.8, oY, 1.9, 0.45, 0.15),
+      mb.addVertex(3.9, oY + 0.34, 2.2, 0.45, 0.65),
+      mb.addVertex(1.2, oY + 0.42, 2.5, 0.45, 0.9),
+    ];
+    const j1 = [
+      mb.addVertex(3.9, oY + 0.18, 6.25, 0.45, 0.25),
+      mb.addVertex(1.1, oY + 0.4, 6.45, 0.45, 0.6),
+    ];
+    const jHead = mb.addVertex(1.0, oY, 10.6, 0.45, 0.12);
+    mb.addQuad(j0[0] ?? 0, j0[1] ?? 0, j1[1] ?? 0, j1[0] ?? 0, 0, side, 0.1);
+    mb.addTri(j0[1] ?? 0, j0[2] ?? 0, j1[1] ?? 0, 0, side, 0.1);
+    mb.addTri(j1[0] ?? 0, j1[1] ?? 0, jHead, 0, side, 0.1);
+
+    mb.flush(verts, inds, 65);
+  }
+}
+
+/** Curved 8-station trailing V-shaped Kelvin foam wake ribbons (`matCode = 0.72`). */
+function addKelvinWake(mb: SmoothMeshBuilder, verts: number[], inds: number[]): void {
+  const wakeSegs = 8;
+  const wakeStartX = -5.5;
+  const wakeLen = 28.0;
+  const kelvinTan = 0.354;
+
+  for (const side of [-1, 1] as const) {
+    const rows: number[][] = [];
+    for (let i = 0; i <= wakeSegs; i++) {
+      const t = i / wakeSegs;
+      const dist = t * wakeLen;
+      const x = wakeStartX - dist;
+      const wArm = 0.52 + t * 1.2;
+      const yIn = side * Math.max(0.15, 1.05 + dist * kelvinTan - wArm * 0.55);
+      const yOut = side * (1.05 + dist * kelvinTan + wArm);
+      const yMid = (yIn + yOut) * 0.5;
+      rows.push([
+        mb.addVertex(x, yIn, 0.175, 0.72, t),
+        mb.addVertex(x, yMid, 0.195, 0.72, t),
+        mb.addVertex(x, yOut, 0.175, 0.72, t),
+      ]);
+    }
+    for (let i = 0; i < wakeSegs; i++) {
+      const r0 = rows[i];
+      const r1 = rows[i + 1];
+      if (!r0 || !r1) continue;
+      mb.addQuad(r0[0] ?? 0, r1[0] ?? 0, r1[1] ?? 0, r0[1] ?? 0, 0, 0, 1);
+      mb.addQuad(r0[1] ?? 0, r1[1] ?? 0, r1[2] ?? 0, r0[2] ?? 0, 0, 0, 1);
+    }
+  }
+  mb.flush(verts, inds, 65);
 }
 
 /**
- * Builds one compact sculpted coastal sailing craft (~14 m LOA, 12.5 m mast) + billowing
- * triangular main/jib sails + warm mast-head dusk lantern + 28 m trailing V-shaped Kelvin wake.
+ * Builds one sculpted coastal sailing craft (~14 m LOA, 12.6 m turned mast) + curved billowed
+ * triangular sails + smooth ovoid mast-head dusk lantern + 28 m trailing V-shaped Kelvin wake
+ * using shared `SmoothMeshBuilder` (`< 32 KiB` total VRAM incl. `SEA_TRAFFIC_MAX_VESSELS` instances).
  */
 export function buildSeaVesselMesh(): SeaVesselMesh {
-  const b: Builder = { verts: [], inds: [] };
+  const mb = new SmoothMeshBuilder();
+  const verts: number[] = [];
+  const inds: number[] = [];
 
-  // 1. Sleek coastal sailing hull (bow at +7.2 m, stern at -6.6 m, beam 3.6 m, deck z = 1.35 m).
-  const bowX = 7.2;
-  const midFwdX = 2.4;
-  const midAftX = -3.4;
-  const sternX = -6.6;
-  const halfBeam = 1.85;
-  const sternHalf = 1.15;
-  const deckZ = 1.35;
-  const bowZ = 1.75;
-  const keelZ = -0.35;
+  addSculptedHull(mb, verts, inds);
+  addDeckAndCabin(mb, verts, inds);
+  addMastBoomAndLantern(mb, verts, inds);
+  addCurvedSails(mb, verts, inds);
+  addKelvinWake(mb, verts, inds);
 
-  // Starboard & port hull sheer sides + bow/stern facets.
-  for (const s of [-1, 1] as const) {
-    // Bow wedge side
-    pushTri(
-      b,
-      bowX,
-      0,
-      bowZ,
-      midFwdX,
-      s * halfBeam,
-      deckZ,
-      midFwdX,
-      s * halfBeam * 0.72,
-      keelZ,
-      0.0,
-      0,
-      0,
-      0,
-      0.5,
-      s * 0.85,
-      0.1,
-    );
-    pushTri(
-      b,
-      bowX,
-      0,
-      bowZ,
-      midFwdX,
-      s * halfBeam * 0.72,
-      keelZ,
-      bowX - 0.9,
-      0,
-      keelZ,
-      0.0,
-      0,
-      0,
-      0,
-      0.5,
-      s * 0.85,
-      -0.2,
-    );
-    // Midship hull side
-    pushQuad(
-      b,
-      midFwdX,
-      s * halfBeam,
-      deckZ,
-      midAftX,
-      s * halfBeam,
-      deckZ,
-      midAftX,
-      s * halfBeam * 0.75,
-      keelZ,
-      midFwdX,
-      s * halfBeam * 0.72,
-      keelZ,
-      0.0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      s,
-      0.1,
-    );
-    // Stern quarter side
-    pushQuad(
-      b,
-      midAftX,
-      s * halfBeam,
-      deckZ,
-      sternX,
-      s * sternHalf,
-      deckZ + 0.12,
-      sternX,
-      s * sternHalf * 0.72,
-      keelZ,
-      midAftX,
-      s * halfBeam * 0.75,
-      keelZ,
-      0.0,
-      0,
-      0,
-      0,
-      0,
-      -0.35,
-      s * 0.9,
-      0.1,
-    );
-  }
-  // Transom stern
-  pushQuad(
-    b,
-    sternX,
-    -sternHalf,
-    deckZ + 0.12,
-    sternX,
-    sternHalf,
-    deckZ + 0.12,
-    sternX,
-    sternHalf * 0.72,
-    keelZ,
-    sternX,
-    -sternHalf * 0.72,
-    keelZ,
-    0.0,
-    0,
-    0,
-    0,
-    0,
-    -1,
-    0,
-    0,
-  );
-  // Deck planks (aux = 0.35 for warm teak contrast)
-  pushTri(
-    b,
-    bowX,
-    0,
-    bowZ,
-    midFwdX,
-    -halfBeam,
-    deckZ,
-    midFwdX,
-    halfBeam,
-    deckZ,
-    0.0,
-    0.35,
-    0.35,
-    0.35,
-    0,
-    0,
-    1,
-  );
-  pushQuad(
-    b,
-    midFwdX,
-    -halfBeam,
-    deckZ,
-    midAftX,
-    -halfBeam,
-    deckZ,
-    midAftX,
-    halfBeam,
-    deckZ,
-    midFwdX,
-    halfBeam,
-    deckZ,
-    0.0,
-    0.35,
-    0.35,
-    0.35,
-    0.35,
-    0,
-    0,
-    1,
-  );
-  pushQuad(
-    b,
-    midAftX,
-    -halfBeam,
-    deckZ,
-    sternX,
-    -sternHalf,
-    deckZ + 0.12,
-    sternX,
-    sternHalf,
-    deckZ + 0.12,
-    midAftX,
-    halfBeam,
-    deckZ,
-    0.0,
-    0.35,
-    0.35,
-    0.35,
-    0.35,
-    0,
-    0,
-    1,
-  );
-
-  // Low deck cabin house
-  const cabX0 = -2.2;
-  const cabX1 = 1.4;
-  const cabY = 0.95;
-  const cabZ = deckZ + 0.85;
-  pushQuad(
-    b,
-    cabX1,
-    -cabY,
-    deckZ,
-    cabX1,
-    cabY,
-    deckZ,
-    cabX1,
-    cabY,
-    cabZ,
-    cabX1,
-    -cabY,
-    cabZ,
-    0.0,
-    0.5,
-    0.5,
-    0.5,
-    0.5,
-    1,
-    0,
-    0,
-  );
-  pushQuad(
-    b,
-    cabX0,
-    cabY,
-    deckZ,
-    cabX0,
-    -cabY,
-    deckZ,
-    cabX0,
-    -cabY,
-    cabZ,
-    cabX0,
-    cabY,
-    cabZ,
-    0.0,
-    0.5,
-    0.5,
-    0.5,
-    0.5,
-    -1,
-    0,
-    0,
-  );
-  pushQuad(
-    b,
-    cabX0,
-    cabY,
-    deckZ,
-    cabX1,
-    cabY,
-    deckZ,
-    cabX1,
-    cabY,
-    cabZ,
-    cabX0,
-    cabY,
-    cabZ,
-    0.0,
-    0.5,
-    0.5,
-    0.5,
-    0.5,
-    0,
-    1,
-    0,
-  );
-  pushQuad(
-    b,
-    cabX1,
-    -cabY,
-    deckZ,
-    cabX0,
-    -cabY,
-    deckZ,
-    cabX0,
-    -cabY,
-    cabZ,
-    cabX1,
-    -cabY,
-    cabZ,
-    0.0,
-    0.5,
-    0.5,
-    0.5,
-    0.5,
-    0,
-    -1,
-    0,
-  );
-  pushQuad(
-    b,
-    cabX0,
-    -cabY,
-    cabZ,
-    cabX1,
-    -cabY,
-    cabZ,
-    cabX1,
-    cabY,
-    cabZ,
-    cabX0,
-    cabY,
-    cabZ,
-    0.0,
-    0.5,
-    0.5,
-    0.5,
-    0.5,
-    0,
-    0,
-    1,
-  );
-
-  // 2. Tall tapered mast + crisp double-sided billowed triangular mainsail & foresail jib (matCode = 0.45).
-  const mastX = 0.8;
-  const mastTopZ = 12.6;
-  const mastR = 0.14;
-  pushQuad(
-    b,
-    mastX + mastR,
-    -mastR,
-    deckZ,
-    mastX + mastR,
-    mastR,
-    deckZ,
-    mastX + mastR * 0.5,
-    mastR * 0.5,
-    mastTopZ,
-    mastX + mastR * 0.5,
-    -mastR * 0.5,
-    mastTopZ,
-    0.0,
-    0.25,
-    0.25,
-    0.25,
-    0.25,
-    1,
-    0,
-    0,
-  );
-  pushQuad(
-    b,
-    mastX - mastR,
-    mastR,
-    deckZ,
-    mastX - mastR,
-    -mastR,
-    deckZ,
-    mastX - mastR * 0.5,
-    -mastR * 0.5,
-    mastTopZ,
-    mastX - mastR * 0.5,
-    mastR * 0.5,
-    mastTopZ,
-    0.0,
-    0.25,
-    0.25,
-    0.25,
-    0.25,
-    -1,
-    0,
-    0,
-  );
-
-  // Mainsail (mast luff at x=0.6 -> clew at x=-5.6, z=2.4 -> head at x=0.5, z=12.1; gentle billow y=+0.55)
-  const mLuffX = 0.6;
-  const mClewX = -5.6;
-  const mFootZ = 2.4;
-  const mMidX = -2.2;
-  const mMidZ = 6.2;
-  const billowY = 0.65;
-  // Both faces of curved mainsail (2 triangles per side so wind belly reads cleanly from all bearings)
-  for (const side of [-1, 1] as const) {
-    const oY = side * 0.04;
-    pushTri(
-      b,
-      mLuffX,
-      oY,
-      mFootZ,
-      mClewX,
-      oY,
-      mFootZ,
-      mMidX,
-      billowY + oY,
-      mMidZ,
-      0.45,
-      0.1,
-      0.6,
-      1.0,
-      0,
-      side,
-      0.1,
-    );
-    pushTri(
-      b,
-      mLuffX,
-      oY,
-      mFootZ,
-      mMidX,
-      billowY + oY,
-      mMidZ,
-      mLuffX,
-      oY,
-      12.1,
-      0.45,
-      0.1,
-      1.0,
-      0.2,
-      0,
-      side,
-      0.1,
-    );
-    pushTri(
-      b,
-      mClewX,
-      oY,
-      mFootZ,
-      mLuffX,
-      oY,
-      12.1,
-      mMidX,
-      billowY + oY,
-      mMidZ,
-      0.45,
-      0.6,
-      0.2,
-      1.0,
-      0,
-      side,
-      0.1,
-    );
-    // Foresail jib (bow stay x=6.8 -> mast x=1.0, z=10.6 -> sheet x=1.2, z=2.5)
-    pushTri(b, 6.8, oY, 1.9, 1.2, 0.42 + oY, 2.5, 1.0, oY, 10.6, 0.45, 0.2, 0.9, 0.1, 0, side, 0.1);
-  }
-
-  // 3. Warm mast-head dusk/night navigation lantern cube (matCode = 0.95, aux = 1.0).
-  const lx = mastX;
-  const lz0 = mastTopZ - 0.1;
-  const lz1 = mastTopZ + 0.72;
-  const lr = 0.36;
-  pushQuad(
-    b,
-    lx + lr,
-    -lr,
-    lz0,
-    lx + lr,
-    lr,
-    lz0,
-    lx + lr,
-    lr,
-    lz1,
-    lx + lr,
-    -lr,
-    lz1,
-    0.95,
-    1,
-    1,
-    1,
-    1,
-    1,
-    0,
-    0,
-  );
-  pushQuad(
-    b,
-    lx - lr,
-    lr,
-    lz0,
-    lx - lr,
-    -lr,
-    lz0,
-    lx - lr,
-    -lr,
-    lz1,
-    lx - lr,
-    lr,
-    lz1,
-    0.95,
-    1,
-    1,
-    1,
-    1,
-    -1,
-    0,
-    0,
-  );
-  pushQuad(
-    b,
-    lx - lr,
-    lr,
-    lz0,
-    lx + lr,
-    lr,
-    lz0,
-    lx + lr,
-    lr,
-    lz1,
-    lx - lr,
-    lr,
-    lz1,
-    0.95,
-    1,
-    1,
-    1,
-    1,
-    0,
-    1,
-    0,
-  );
-  pushQuad(
-    b,
-    lx + lr,
-    -lr,
-    lz0,
-    lx - lr,
-    -lr,
-    lz0,
-    lx - lr,
-    -lr,
-    lz1,
-    lx + lr,
-    -lr,
-    lz1,
-    0.95,
-    1,
-    1,
-    1,
-    1,
-    0,
-    -1,
-    0,
-  );
-  pushQuad(
-    b,
-    lx - lr,
-    -lr,
-    lz1,
-    lx + lr,
-    -lr,
-    lz1,
-    lx + lr,
-    lr,
-    lz1,
-    lx - lr,
-    lr,
-    lz1,
-    0.95,
-    1,
-    1,
-    1,
-    1,
-    0,
-    0,
-    1,
-  );
-
-  // 4. Trailing V-shaped Kelvin foam wake (exact ~19.5 deg Kelvin wedge half-angle, matCode = 0.72).
-  // Sits cleanly at z = 0.18 m above datum so it never Z-fights the water surface; aux carries
-  // longitudinal trail progress t in [0..1] for animated foam ripple breakup & tail fade.
-  const wakeZ = 0.18;
-  const wakeSegs = 4;
-  const wakeStartX = -5.5;
-  const wakeLen = 28.0;
-  const kelvinTan = 0.354; // tan(19.5 deg)
-
-  for (let i = 0; i < wakeSegs; i++) {
-    const t0 = i / wakeSegs;
-    const t1 = (i + 1) / wakeSegs;
-    const x0 = wakeStartX - t0 * wakeLen;
-    const x1 = wakeStartX - t1 * wakeLen;
-    const dist0 = t0 * wakeLen;
-    const dist1 = t1 * wakeLen;
-    const wArm0 = 0.55 + t0 * 1.15;
-    const wArm1 = 0.55 + t1 * 1.15;
-
-    for (const side of [-1, 1] as const) {
-      const yOut0 = side * (1.1 + dist0 * kelvinTan + wArm0);
-      const yIn0 = side * Math.max(0.15, 1.1 + dist0 * kelvinTan - wArm0 * 0.55);
-      const yOut1 = side * (1.1 + dist1 * kelvinTan + wArm1);
-      const yIn1 = side * Math.max(0.15, 1.1 + dist1 * kelvinTan - wArm1 * 0.55);
-
-      pushQuad(
-        b,
-        x0,
-        yIn0,
-        wakeZ,
-        x1,
-        yIn1,
-        wakeZ,
-        x1,
-        yOut1,
-        wakeZ,
-        x0,
-        yOut0,
-        wakeZ,
-        0.72,
-        t0,
-        t1,
-        t1,
-        t0,
-        0,
-        0,
-        1,
-      );
-    }
-  }
-
-  return {
-    vertices: new Float32Array(b.verts),
-    indices: new Uint32Array(b.inds),
-  };
+  const vertices = new Float32Array(new ArrayBuffer(verts.length * 4));
+  vertices.set(verts);
+  const indices = new Uint32Array(new ArrayBuffer(inds.length * 4));
+  indices.set(inds);
+  void SEA_VESSEL_VERTEX_FLOATS;
+  return { vertices, indices };
 }

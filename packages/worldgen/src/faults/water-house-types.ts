@@ -26,7 +26,13 @@ export const WATER_HOUSE_DAY_FRACTION_T = 0.35;
 
 /** Pronounceable sector name for `sill-weir` (`i=66, j=-1`) verified against `@arcward/address`. */
 export const WATER_HOUSE_PRIMARY_SECTOR_NAME = 'fon-bol';
-/** Playable `/r/` replay URL placing the player on the primary 900 m ridge looking at `ls-8`. */
+/**
+ * Replay from the 900 m ridge looking at `ls-8`. The default web route enables
+ * `classAtmosphere` (ring key `1-dev:d1257431e23b586d:31e89f3b6ec5d7af`).
+ * The offline scan uses `buildWaterHouseSpec` without class atmosphere
+ * (`1-dev:d1257431e23b586d:4905dbdbb0bf4874`). The site is identical, but
+ * saved repairs are scoped to each ring key.
+ */
 export const WATER_HOUSE_PRIMARY_REPLAY_PATH =
   '/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2';
 
