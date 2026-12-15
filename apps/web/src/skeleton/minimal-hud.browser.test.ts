@@ -255,7 +255,7 @@ describe('minimal default HUD on bare / (#5224)', () => {
     const compass = document.querySelector('[data-panel="compass"]');
     const picker = document.querySelector('[data-panel="ring-picker"]');
     const toggle = picker?.querySelector<HTMLButtonElement>('button.aw-collapse');
-    for (const width of [721, 730, 745, 844]) {
+    for (const width of [721, 730, 745, 761, 844]) {
       await page.viewport(width, 390);
       const tape = visibleRect(compass);
       const share = visibleRect(document.querySelector('[data-panel="share"]'));
@@ -265,13 +265,16 @@ describe('minimal default HUD on bare / (#5224)', () => {
       for (const panel of document.querySelectorAll('#arcward-ui .aw-panel')) {
         const rect = visibleRect(panel);
         if (panel === compass || !rect) continue;
-        expect.soft(
+        expect(
           rectsOverlap(tape, rect),
           `compass overlapped ${panel.getAttribute('data-panel')} at ${width}x390`,
         ).toBe(false);
       }
       toggle.click();
       expect(visibleRect(picker.querySelector('.aw-body'))).not.toBeNull();
+      const classSelect = visibleRect(picker.querySelector('select'));
+      assert(classSelect);
+      expect(classSelect.width).toBeGreaterThanOrEqual(80);
       const gap = tape.left - picker.getBoundingClientRect().right;
       expect.soft(gap, `expanded picker gap at ${width}`).toBeGreaterThanOrEqual(4);
       expect

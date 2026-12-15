@@ -52,6 +52,10 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
   }
 }
 @media (720px < width <= 940px) {
+  /* Let the action buttons wrap before the class selection becomes unreadable. */
+  .aw-ui:not(.aw-phone) .aw-top-left:has(> .aw-p-compass:not([hidden])) .aw-p-ring-picker select {
+    min-width: 6.2em;
+  }
   .aw-ui:not(.aw-phone):has(.aw-p-compass:not([hidden])) .aw-p-share .aw-share-compact-label {
     display: none;
   }
