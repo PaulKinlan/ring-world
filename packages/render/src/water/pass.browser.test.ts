@@ -26,7 +26,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { invert, mat4, viewProjection } from '../frame/camera.ts';
+import { buildPrevViewProj, invert, mat4, viewProjection } from '../frame/camera.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
@@ -1153,6 +1153,233 @@ describe('WaterPass (WebGPU)', () => {
     expect(maxRiverDiff).toBe(0);
 
     await water.waitForPendingPipelines();
+    await device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
+  });
+
+  it('writes water surface motion and reactive mask during flight while skipping stationary motion passes (#6280)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const device = await adapter.requestDevice();
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => {
+      errors.push((e as GPUUncapturedErrorEvent).error.message);
+    });
+
+    const W = 64;
+    const H = 48;
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const color = device.createTexture({
+      size: [W, H],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depth = device.createTexture({
+      size: [W, H],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const motionTex = device.createTexture({
+      size: [W, H],
+      format: RENDER_TARGETS.motion.format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const reactiveTex = device.createTexture({
+      size: [W, H],
+      format: 'r8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const motionBpr = Math.ceil((W * 4) / 256) * 256;
+    const motionReadBuf = device.createBuffer({
+      size: motionBpr * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const reactBpr = Math.ceil(W / 256) * 256;
+    const reactReadBuf = device.createBuffer({
+      size: reactBpr * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const halfToFloat = (h: number): number => {
+      const s = h & 0x8000 ? -1 : 1;
+      const e = (h >> 10) & 0x1f;
+      const f = h & 0x3ff;
+      if (e === 0) return s * 2 ** -14 * (f / 1024);
+      if (e === 31) return f ? Number.NaN : s * Number.POSITIVE_INFINITY;
+      return s * 2 ** (e - 15) * (1 + f / 1024);
+    };
+
+    const water = createWaterPass({ look: waterLooks()[0], cacheCapacity: 12 });
+    cleanups.push(() => {
+      water.destroy();
+      reactReadBuf.destroy();
+      motionReadBuf.destroy();
+      frameUniforms.destroy();
+      reactiveTex.destroy();
+      motionTex.destroy();
+      depth.destroy();
+      color.destroy();
+      device.destroy();
+    });
+    await water.init(device, ring);
+    for (let ts = 0; ts <= 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(generateSyntheticWaterTile(ring, rk, { level: 0, ts, tu }, 'stormy-sea'));
+      }
+    }
+
+    const view = emptyViewState();
+    view.s = 22;
+    view.u = 0;
+    view.h = 30;
+    view.yaw = 0;
+    view.pitch = -0.55;
+    view.fovRad = 1.15;
+    const vp = mat4();
+    const prevVp = mat4();
+    const ivp = mat4();
+    viewProjection(view.yaw, view.pitch, view.fovRad, W / H, vp);
+    invert(vp, ivp);
+    const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+
+    const runStep = async (stepS: number, seq: number, deltaS: number, withReactive: boolean) => {
+      view.s = stepS;
+      buildPrevViewProj(vp, deltaS, 0, 0, prevVp, ring.radiusM, view.h);
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          prevViewProj: prevVp,
+          originToCamera: [view.s, view.u, 0, view.h],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, view.u, view.h, 0],
+          sunDir: [0.55, 0.2, 0.81, 1],
+          sunColor: [2.2, 2.1, 2.0, 0.0047],
+          light: new Float32Array(16),
+          viewport: [W, H, 1 / W, 1 / H],
+          internalSize: [W, H, 1 / W, 1 / H],
+          time: [1 + seq * 0.016, 0.5, seq, 1],
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const enc = device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: color.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
+            {
+              view: motionTex.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 2, g: 2, b: 0, a: 0 },
+            },
+            {
+              view: reactiveTex.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      water.encode({
+        device,
+        encoder: enc,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 1 + seq * 0.016,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq: seq,
+        targets: {
+          internalWidth: W,
+          internalHeight: H,
+          outputWidth: W,
+          outputHeight: H,
+          views: { motion: motionTex.createView() },
+        },
+        ...(withReactive ? { reactiveView: reactiveTex.createView() } : {}),
+      } as unknown as Parameters<WaterPass['encode']>[0]);
+      enc.copyTextureToBuffer(
+        { texture: motionTex },
+        { buffer: motionReadBuf, bytesPerRow: motionBpr },
+        { width: W, height: H },
+      );
+      enc.copyTextureToBuffer(
+        { texture: reactiveTex },
+        { buffer: reactReadBuf, bytesPerRow: reactBpr },
+        { width: W, height: H },
+      );
+      device.queue.submit([enc.finish()]);
+      await motionReadBuf.mapAsync(GPUMapMode.READ);
+      const mSrc = new Uint8Array(motionReadBuf.getMappedRange());
+      const motionOut = new Float32Array(W * H * 2);
+      for (let y = 0; y < H; y++) {
+        const u16 = new Uint16Array(mSrc.buffer, mSrc.byteOffset + y * motionBpr, W * 2);
+        for (let x = 0; x < W * 2; x++) motionOut[y * W * 2 + x] = halfToFloat(u16[x] ?? 0);
+      }
+      motionReadBuf.unmap();
+
+      await reactReadBuf.mapAsync(GPUMapMode.READ);
+      const rSrc = new Uint8Array(reactReadBuf.getMappedRange());
+      const reactOut = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) {
+        reactOut.set(rSrc.subarray(y * reactBpr, y * reactBpr + W), y * W);
+      }
+      reactReadBuf.unmap();
+      return { motionOut, reactOut };
+    };
+
+    // Warm lazy pipelines once, then run moving flight frame + stationary frame.
+    await runStep(22, 1, 8, true);
+    await water.waitForPendingPipelines();
+    const moving = await runStep(46, 2, 24, true);
+
+    let wetMotionCount = 0;
+    let nonZeroReactCount = 0;
+    for (let i = 0; i < W * H; i++) {
+      const mx = moving.motionOut[i * 2] ?? 2;
+      const my = moving.motionOut[i * 2 + 1] ?? 2;
+      expect(Number.isFinite(mx) && Number.isFinite(my)).toBe(true);
+      if (Math.abs(mx) < 1.5 && Math.hypot(mx, my) > 1e-3) wetMotionCount++;
+      if ((moving.reactOut[i] ?? 0) > 20) nonZeroReactCount++;
+    }
+    expect(wetMotionCount).toBeGreaterThan(200);
+    expect(nonZeroReactCount).toBeGreaterThan(200);
+
+    // Stationary frame without reactiveView leaves motionTex untouched at clear sentinel (2, 2).
+    const stationary = await runStep(46, 3, 0, false);
+    let untouchedSentinels = 0;
+    for (let i = 0; i < W * H; i++) {
+      const mx = stationary.motionOut[i * 2] ?? 0;
+      const my = stationary.motionOut[i * 2 + 1] ?? 0;
+      if (Math.abs(mx - 2) < 0.01 && Math.abs(my - 2) < 0.01) untouchedSentinels++;
+    }
+    expect(untouchedSentinels).toBe(W * H);
+
     await device.queue.onSubmittedWorkDone();
     expect(errors).toEqual([]);
   });

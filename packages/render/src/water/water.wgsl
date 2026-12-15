@@ -434,6 +434,105 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   return out;
 }
 
+struct MotionVOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) camRelAndAct: vec4<f32>,
+  @location(1) flowDepthCov: vec4<f32>,
+  @location(2) oneillBandPhase: f32,
+  @location(3) prevUvClip: vec3<f32>,
+};
+
+struct WaterMotionReactiveOut {
+  @location(0) motion: vec2<f32>,
+  @location(1) reactive: f32,
+};
+
+@vertex
+fn vsMotion(in: VIn, @builtin(instance_index) instIdx: u32) -> MotionVOut {
+  let full = computeWaterVert(in, instIdx, false);
+  let camRelPos = full.camRelAndAct.xyz;
+  let pc = frame.prevViewProj * vec4<f32>(camRelPos, 1.0);
+  let halfW = pc.w * 0.5;
+  var out: MotionVOut;
+  out.pos = full.pos;
+  out.camRelAndAct = full.camRelAndAct;
+  out.flowDepthCov = full.flowDepthCov;
+  out.oneillBandPhase = full.oneillBandPhase;
+  out.prevUvClip = vec3<f32>(pc.x * 0.5 + halfW, halfW - pc.y * 0.5, pc.w);
+  return out;
+}
+
+fn waterMotionDiscardAndFade(in: MotionVOut) -> f32 {
+  let cov = in.flowDepthCov.w;
+  let depthM = in.flowDepthCov.z;
+  if (cov <= 0.05 || depthM <= 0.08) {
+    discard;
+  }
+  if (W_HAS_ONEILL_PREPASS && water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
+    discard;
+  }
+  var farFade = 1.0;
+  if (W_HAS_FAR_PREPASS) {
+    let camRelPos = in.camRelAndAct.xyz;
+    let farDistSq = dot(camRelPos.xy, camRelPos.xy);
+    let farStart = max(water.tuning.x, 0.0);
+    let farEnd = max(water.tuning.y, farStart + 1.0);
+    if (farDistSq >= farEnd * farEnd) {
+      discard;
+    }
+    if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
+      farFade = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
+      if (farFade <= 0.02) {
+        discard;
+      }
+    }
+  }
+  return farFade;
+}
+
+fn computeWaterScreenMotion(in: MotionVOut) -> vec2<f32> {
+  let invInternal = select(
+    frame.viewport.zw,
+    frame.internalSize.zw,
+    frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+  );
+  let curUv = in.pos.xy * invInternal - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  if (in.prevUvClip.z > 1e-6) {
+    return curUv - in.prevUvClip.xy / in.prevUvClip.z;
+  }
+  return vec2<f32>(2.0, 2.0);
+}
+
+fn computeWaterReactive(in: MotionVOut, farFade: f32) -> f32 {
+  let depthReact = smoothstep(0.08, 0.65, in.flowDepthCov.z);
+  let covReact = smoothstep(0.05, 0.45, in.flowDepthCov.w);
+  let act = clamp(in.camRelAndAct.w, 0.0, 1.0);
+  return clamp((0.35 + 0.50 * act) * depthReact * covReact * farFade, 0.0, 0.9);
+}
+
+@fragment
+fn fsMotion(in: MotionVOut) -> @location(0) vec2<f32> {
+  if (waterMotionDiscardAndFade(in) <= 0.0) {
+    discard;
+  }
+  return computeWaterScreenMotion(in);
+}
+
+@fragment
+fn fsReactive(in: MotionVOut) -> @location(0) f32 {
+  let farFade = waterMotionDiscardAndFade(in);
+  return computeWaterReactive(in, farFade);
+}
+
+@fragment
+fn fsMotionReactive(in: MotionVOut) -> WaterMotionReactiveOut {
+  let farFade = waterMotionDiscardAndFade(in);
+  var out: WaterMotionReactiveOut;
+  out.motion = computeWaterScreenMotion(in);
+  out.reactive = computeWaterReactive(in, farFade);
+  return out;
+}
+
 // Two-octave mipmapped distant ocean-swell gradient & foam noise (#1049), plus a 3rd
 // non-orthogonal `(3, -2) / 4096` octave when flying (`flyFactor > 0.001`) so lakes, bays,
 // and oceans viewed from 300–1,500 m AGL stay crisp and organic without grid tiling.

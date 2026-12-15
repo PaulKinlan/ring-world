@@ -1,11 +1,13 @@
 import type { FrameContext, RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
+import { TELEPORT_RESET_M } from '../frame/hifi-hooks.ts';
 import {
   computeFroxelCamDeltaM,
   computeFroxelTemporalStep,
   DEFAULT_VOLUMETRIC_FROXEL_H,
   DEFAULT_VOLUMETRIC_FROXEL_W,
   evalCloudShadowCpu,
+  FROXEL_TELEPORT_RESET_M,
   type FroxelCamPose,
   FroxelVolumeManager,
   haltonFroxelJitter,
@@ -160,12 +162,28 @@ describe('froxel-temporal volumetric math & resource lifecycle (#5376)', () => {
     expect(steady.historyReset).toBe(0);
     expect(steady.effectiveBlend).toBeGreaterThan(0.6);
 
-    const teleport = computeFroxelTemporalStep({
+    expect(FROXEL_TELEPORT_RESET_M).toBe(TELEPORT_RESET_M);
+    expect(FROXEL_TELEPORT_RESET_M).toBe(1000);
+
+    // High-speed continuous flight (120 m/frame) must reproject smoothly instead of wiping history (#6280).
+    const fastFlight = computeFroxelTemporalStep({
       temporalEnabled: true,
       baseBlend: 0.88,
       frameIndex: 4,
       prevPose: { ts0: 0, s: 100, u: 0, h: 100, yaw: 0, pitch: 0 },
       curPose: { ts0: 0, s: 220, u: 0, h: 100, yaw: 0, pitch: 0 },
+      ringCircumferenceM: c,
+      forceReset: false,
+    });
+    expect(fastFlight.historyReset).toBe(0);
+    expect(fastFlight.effectiveBlend).toBeGreaterThan(0.2);
+
+    const teleport = computeFroxelTemporalStep({
+      temporalEnabled: true,
+      baseBlend: 0.88,
+      frameIndex: 4,
+      prevPose: { ts0: 0, s: 100, u: 0, h: 100, yaw: 0, pitch: 0 },
+      curPose: { ts0: 0, s: 1200, u: 0, h: 100, yaw: 0, pitch: 0 },
       ringCircumferenceM: c,
       forceReset: false,
     });
@@ -274,7 +292,7 @@ describe('froxel-temporal volumetric math & resource lifecycle (#5376)', () => {
     expect(seenOutputs.size).toBe(2);
     expect(gpu.getBindGroupCount() - bgsBefore).toBe(2);
 
-    // Jump > 80m triggers clean history reset.
+    // High-speed flight step (250 m) preserves temporal reprojection without resetting history (#6280).
     const resetsBefore = volMgr.historyResets;
     volMgr.prepareBindGroupAndUniforms({
       device: gpu.device,
@@ -284,6 +302,20 @@ describe('froxel-temporal volumetric math & resource lifecycle (#5376)', () => {
       transView,
       msView,
       ctx: makeCtx({ s: 350 }),
+      ring: TEST_RING,
+      cfg,
+    });
+    expect(volMgr.historyResets).toBe(resetsBefore);
+
+    // Jump >= 1000 m triggers clean history reset.
+    volMgr.prepareBindGroupAndUniforms({
+      device: gpu.device,
+      frameUniforms: frameBuf,
+      paramsBuffer: paramsBuf,
+      sampler,
+      transView,
+      msView,
+      ctx: makeCtx({ s: 1500 }),
       ring: TEST_RING,
       cfg,
     });
