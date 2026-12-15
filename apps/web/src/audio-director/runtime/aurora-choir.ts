@@ -6,7 +6,7 @@ import {
   buildAuroraChoirSample,
   formatAudioDirectorAuroraChoirStatus,
 } from '../model/aurora-choir.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createAuroraChoirEngine({
   app,
@@ -51,6 +51,9 @@ export function createAuroraChoirEngine({
     !sample.wrecked &&
     (sample.auroraIntensity > 0 || sample.eclipseDepth > 0);
 
+    const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+      s.targets = null;
+    });
   const syncAuroraChoirParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -86,6 +89,7 @@ export function createAuroraChoirEngine({
         }
       }
     }
+    idleStop.syncActive(isAuroraChoirSampleActive(sample));
   };
 
   const ensureAuroraChoirStarted = (): void => {
@@ -122,6 +126,7 @@ export function createAuroraChoirEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('auroraChoir');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -139,15 +144,6 @@ export function createAuroraChoirEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorAuroraChoirStatus(
       state.active && !inputs.disposed,

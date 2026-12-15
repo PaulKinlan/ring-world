@@ -6,7 +6,7 @@ import {
   buildCoralLagoonSample,
   formatAudioDirectorCoralLagoonStatus,
 } from '../model/coral-lagoon.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createCoralLagoonEngine({
   app,
@@ -53,6 +53,10 @@ export function createCoralLagoonEngine({
     !sample.wrecked &&
     !sample.inOptionBWindow;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncCoralLagoonParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -88,6 +92,7 @@ export function createCoralLagoonEngine({
         }
       }
     }
+    idleStop.syncActive(isCoralLagoonSampleActive(sample));
   };
 
   const ensureCoralLagoonStarted = (): void => {
@@ -121,6 +126,7 @@ export function createCoralLagoonEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('coralLagoon');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -138,15 +144,6 @@ export function createCoralLagoonEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorCoralLagoonStatus(
       state.active && !inputs.disposed,

@@ -9,7 +9,7 @@ import {
   buildVolcanicGeothermalSample,
   formatAudioDirectorVolcanicStatus,
 } from '../model/volcanic.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createVolcanicEngine({
   app,
@@ -53,6 +53,10 @@ export function createVolcanicEngine({
     !sample.submerged &&
     (sample.ventProximity > 0 || sample.springProximity > 0 || sample.calderaActivity > 0);
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncVolcanicParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -65,6 +69,7 @@ export function createVolcanicEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isVolcanicSampleActive(sample));
   };
 
   const ensureVolcanicStarted = (): void => {
@@ -97,6 +102,7 @@ export function createVolcanicEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('volcanic');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -114,15 +120,6 @@ export function createVolcanicEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorVolcanicStatus(
       state.active && !inputs.disposed,

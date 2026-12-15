@@ -5,7 +5,7 @@ import {
   buildSoaringWindSample,
   formatAudioDirectorSoaringWindStatus,
 } from '../model/soaring-wind.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createSoaringWindEngine({
   app,
@@ -60,6 +60,10 @@ export function createSoaringWindEngine({
     sample.airDensity > 0 &&
     (sample.airspeedMps > 0 || sample.thermalLift > 0 || sample.cloudMoisture > 0);
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncSoaringWindParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -72,6 +76,7 @@ export function createSoaringWindEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(isSoaringWindSampleActive(sample));
   };
 
   const ensureSoaringWindStarted = (): void => {
@@ -104,6 +109,7 @@ export function createSoaringWindEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('soaringWind');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -121,15 +127,6 @@ export function createSoaringWindEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorSoaringWindStatus(
       state.active && !inputs.disposed,

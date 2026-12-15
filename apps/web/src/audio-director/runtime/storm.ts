@@ -1,7 +1,7 @@
 import type { StormFrontAudioHandle, WeatherAudioParams } from '@arcward/audio';
 import type { AudioA11yPreferences } from '../../audio/a11y-bridge.ts';
 import { AUDIO_DIRECTOR_STORM_BASE_GAIN } from '../model/storm.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createStormEngine({
   app,
@@ -34,6 +34,8 @@ export function createStormEngine({
     );
   };
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus);
+
   const syncStormParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -61,9 +63,11 @@ export function createStormEngine({
     } catch {
       // Isolate worklet param port errors.
     }
+    idleStop.syncActive(shouldActivateStorm());
   };
 
   const ensureStormStarted = (force = false): void => {
+    if (force && state.handle) idleStop.defer();
     launchEngine(
       'storm',
       opts.startStorm,
@@ -108,6 +112,7 @@ export function createStormEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('storm');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 emitStatus();
@@ -123,14 +128,6 @@ export function createStormEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () => ({
     active: state.active && !inputs.disposed,
     precipitation: inputs.stormPrecipitation,
