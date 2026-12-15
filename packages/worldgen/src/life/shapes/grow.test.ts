@@ -9,6 +9,7 @@ import { emitFoliageSites, mergeLeafSitesForLod1 } from './foliage.ts';
 import { MeshBuilder, norm3, v3 } from './geom.ts';
 import { fingerprintTreeMesh } from './golden-cases.ts';
 import { growTree } from './grow.ts';
+import { floraGrammarForTreeSpecies, getRingFloraGrammars } from './job.ts';
 
 const MAX_LOD0_TRIS = 6000;
 const MAX_LOD1_TRIS = 800;
@@ -240,12 +241,10 @@ describe('growTree (worldgen-tree-shapes)', () => {
     expect(() => growTree(tree.species, tree.index, ringSeed, TREE_VARIANTS)).toThrow(/variant/i);
   });
 
-  it('auto-discovers life/shapes/job.ts and serves genTreeMesh with transferred buffers', () => {
+  it('auto-discovers life/shapes/job.ts and serves genTreeMesh (canonical terrestrial amber-hollow + cached alien FloraGrammar on procedural rings)', () => {
     const handlers = discoverJobHandlers();
     expect(handlers.has('genTreeMesh')).toBe(true);
 
-    const { spec } = ringSpecFromName('tree-job-test', presets.great);
-    const ctx = ringContext(spec);
     const handler = handlers.get('genTreeMesh') as unknown as WorldgenJobHandler<
       Extract<GenJob, { kind: 'genTreeMesh' }>,
       Extract<GenResult, { kind: 'treeMesh' }>
@@ -253,23 +252,106 @@ describe('growTree (worldgen-tree-shapes)', () => {
 
     const tree = treeEntries[0];
     if (!tree) throw new Error('missing tree fixture');
-    const out = handler.handle(ctx, {
+
+    // Canonical amber-hollow remains bit-identical to terrestrial defaults.
+    const amberCtx = ringContext(ringSpecFromName('amber-hollow', presets.great).spec);
+    expect(getRingFloraGrammars(amberCtx)).toBeUndefined();
+    const amberOut = handler.handle(amberCtx, {
       kind: 'genTreeMesh',
-      ringKey: ctx.ringKey,
+      ringKey: amberCtx.ringKey,
+      species: tree.index,
+      variant: 2,
+    });
+    if (amberOut instanceof Promise) throw new Error('expected synchronous genTreeMesh handler');
+    expect(amberOut.result.kind).toBe('treeMesh');
+    const amberDirect = growTree(tree.species, tree.index, amberCtx.spec.seed, 2);
+    expect(amberOut.result.data.positions).toEqual(amberDirect.positions);
+    expect(amberOut.result.data.indices).toEqual(amberDirect.indices);
+    expect(amberOut.transfer).toEqual([
+      amberOut.result.data.positions.buffer,
+      amberOut.result.data.normals.buffer,
+      amberOut.result.data.attrs.buffer,
+      amberOut.result.data.indices.buffer,
+    ]);
+
+    // Non-canonical procedural rings deterministically wire cached ring-seeded FloraGrammar.
+    const procCtx = ringContext(ringSpecFromName('tree-job-test', presets.great).spec);
+    const cachedA = getRingFloraGrammars(procCtx);
+    const cachedB = getRingFloraGrammars(procCtx);
+    expect(cachedA).toBeDefined();
+    expect(cachedB).toBe(cachedA);
+    expect(cachedA?.grammars.length).toBeGreaterThanOrEqual(1);
+
+    const procCtxClone = ringContext(ringSpecFromName('tree-job-test', presets.great).spec);
+    expect(getRingFloraGrammars(procCtxClone)).toBe(cachedA);
+
+    const out = handler.handle(procCtx, {
+      kind: 'genTreeMesh',
+      ringKey: procCtx.ringKey,
       species: tree.index,
       variant: 2,
     });
     if (out instanceof Promise) throw new Error('expected synchronous genTreeMesh handler');
-    expect(out.result.kind).toBe('treeMesh');
-    const direct = growTree(tree.species, tree.index, ctx.spec.seed, 2);
-    expect(out.result.data.positions).toEqual(direct.positions);
-    expect(out.result.data.indices).toEqual(direct.indices);
-    expect(out.transfer).toEqual([
-      out.result.data.positions.buffer,
-      out.result.data.normals.buffer,
-      out.result.data.attrs.buffer,
-      out.result.data.indices.buffer,
-    ]);
+    const expectedGrammar = floraGrammarForTreeSpecies(procCtx, tree.index);
+    expect(expectedGrammar).toBeDefined();
+    const alienDirect = growTree(tree.species, tree.index, procCtx.spec.seed, 2, expectedGrammar);
+    const terrestrialDirect = growTree(tree.species, tree.index, procCtx.spec.seed, 2);
+    expect(out.result.data.positions).toEqual(alienDirect.positions);
+    expect(out.result.data.indices).toEqual(alienDirect.indices);
+    expect(fingerprintTreeMesh(out.result.data)).not.toBe(fingerprintTreeMesh(terrestrialDirect));
+
+    // Different procedural ring seeds produce distinct FloraGrammar meshes across species/variants.
+    const otherCtx = ringContext(ringSpecFromName('crimson-drift', presets.small).spec);
+    const otherTree = treeEntries[1] ?? tree;
+    const otherOut = handler.handle(otherCtx, {
+      kind: 'genTreeMesh',
+      ringKey: otherCtx.ringKey,
+      species: otherTree.index,
+      variant: 1,
+    });
+    if (otherOut instanceof Promise) throw new Error('expected synchronous genTreeMesh handler');
+    const otherGrammar = floraGrammarForTreeSpecies(otherCtx, otherTree.index);
+    const otherDirect = growTree(
+      otherTree.species,
+      otherTree.index,
+      otherCtx.spec.seed,
+      1,
+      otherGrammar,
+    );
+    expect(fingerprintTreeMesh(otherOut.result.data)).toBe(fingerprintTreeMesh(otherDirect));
+    expect(getRingFloraGrammars(otherCtx)).not.toBe(cachedA);
+
+    // Every shipped tree species maps cleanly without hitting terrestrial defaults on non-canonical rings,
+    // while canonical amber-hollow skips FloraGrammar for every species.
+    const proceduralCtx = ringContext(ringSpecFromName('ranlel-vospe-donpos', presets.small).spec);
+    const proceduralEntry = getRingFloraGrammars(proceduralCtx);
+    expect(proceduralEntry).toBeDefined();
+    for (const entry of treeEntries) {
+      expect(floraGrammarForTreeSpecies(amberCtx, entry.index)).toBeUndefined();
+      const gr = floraGrammarForTreeSpecies(proceduralCtx, entry.index);
+      expect(gr).toBeDefined();
+      const jobRes = handler.handle(proceduralCtx, {
+        kind: 'genTreeMesh',
+        ringKey: proceduralCtx.ringKey,
+        species: entry.index,
+        variant: 0,
+      });
+      if (jobRes instanceof Promise) throw new Error('expected synchronous genTreeMesh handler');
+      expect(jobRes.result.data.positions.length).toBeGreaterThan(0);
+    }
+    expect(getRingFloraGrammars(proceduralCtx)).toBe(proceduralEntry);
+
+    // Cache invalidates cleanly if ring stellar/gravity metadata changes on a context wrapper.
+    const redStarCtx = {
+      ...proceduralCtx,
+      spec: {
+        ...proceduralCtx.spec,
+        star: { ...proceduralCtx.spec.star, starClass: 'red' as const },
+      },
+    };
+    const redEntry = getRingFloraGrammars(redStarCtx);
+    expect(redEntry).toBeDefined();
+    expect(redEntry).not.toBe(proceduralEntry);
   });
 
   it('folds single-site remainders in mergeLeafSitesForLod1 instead of dropping them', () => {
