@@ -56,4 +56,11 @@ Profiling `@arcward/render` CPU benchmarks (`pnpm --filter @arcward/render bench
 ## Checks
 
 - `node packages/render/src/atmosphere-hifi/wasm/build.ts --check`: PASS (`4086 bytes <= 4096`).
-- Biome check / repo checks / Stage 1 (`pnpm check --strict --browser=none`) and Stage 2 (`pnpm check --strict` after Chromium slot grant): recorded in commit/PR check comments below once run on the committed SHA.
+- `npx biome check packages/render/src/atmosphere-hifi`: PASS (`33` files, `0` warnings, `0` errors).
+- `pnpm --filter @arcward/tool-check test` (`787ff00d1`): PASS (`31/31` files, `232/232` tests, including `wasm-simd-fallback.test.ts` `2/2`).
+- Stage 1 (`pnpm check --strict --browser=none` on `787ff00d1`): **`pnpm check passed on 787ff00d1 in 40 s`** (`repo checks: passed in 3.8 s`, `7/7` tasks, `@arcward/render:test:node` `340/340` / `2,523/2,523`, `@arcward/web:test:node` `474/474` / `2,898/2,898`, `bundle-budget: passed`).
+- Stage 2 (`bf21fe222`, merged `origin/main@a965f4cbe`):
+  - `Workers Builds: arcward`: `completed / success`.
+  - `pnpm check --strict`: **`pnpm check passed on bf21fe222 in 94 s`** (`repo checks: passed in 4.8 s`, `@arcward/render:test:node` `341/341` / `2,528/2,528`, `@arcward/web:test:node` `474/474` / `2,898/2,898`, `bundle-budget: passed`, `@arcward/render:test:browser` `187 passed | 1 skipped (188)` files / `578 passed | 1 skipped (579)` tests in `52.0 s`, `0` failures, `0` reruns).
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser` (`apple · metal-3`): **`17/17` passed in `22.08 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.22%`, `ref-into-the-ground` `0.03%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.30%`; intermittent visual settle variance on intermediate runs filed in `#6680`).
+- Final merged exact-head (`origin/main@a1b645dcc`) `pnpm check --strict` receipt posted as comment on `PR #6676`.
