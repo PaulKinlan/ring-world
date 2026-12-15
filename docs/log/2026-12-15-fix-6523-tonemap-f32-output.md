@@ -26,5 +26,6 @@ Across all `943` files in `packages/render/src/` (plus `apps/web/src/` and sibli
 
 ## Verification
 
-- Stage 1 off-GPU check: pending.
+- `pnpm --filter @arcward/render exec vitest run src/post/tonemap.test.ts`: `1/1` file (`18/18` tests) passed (`packages/render/src/post/tonemap.ts` `921` LOC `<= 926` `god-files` ratchet).
+- Stage 1 off-GPU `pnpm check --strict --browser=none`: pending on current head.
 - Stage 2 full check (including browser tests on `[chromium-slot]`): pending.

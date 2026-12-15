@@ -11,6 +11,7 @@ import {
   clampRcasSharpness,
   grainHashCpu,
   linearToSrgbChannel,
+  safeDestroyResource as safeDestroy,
   srgbToLinearChannel,
 } from './rcas.ts';
 import tonemapBodyWgsl from './tonemap.wgsl?raw';
@@ -205,12 +206,27 @@ function sanitize(v: number | undefined): number {
   return Math.min(v, MAX_FP16);
 }
 
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
-  if (!resource) return;
-  try {
-    resource.destroy();
-  } catch {
-    // Ignore lost-device destroy errors during teardown.
+function finiteRgb(
+  src: Rgb | readonly [number, number, number] | undefined,
+  fallback: Rgb,
+  minVal = -Infinity,
+): [number, number, number] {
+  return [
+    Math.max(finiteOr(src?.[0], fallback[0]), minVal),
+    Math.max(finiteOr(src?.[1], fallback[1]), minVal),
+    Math.max(finiteOr(src?.[2], fallback[2]), minVal),
+  ];
+}
+
+function writeRgb(
+  out: Float32Array,
+  offset: number,
+  src: Rgb | readonly [number, number, number] | undefined,
+  fallback: Rgb,
+  minVal = -Infinity,
+): void {
+  for (let i = 0; i < 3; i++) {
+    out[offset + i] = Math.max(finiteOr(src?.[i], fallback[i]), minVal);
   }
 }
 
@@ -375,18 +391,14 @@ export function evaluateTonemapCpu(opts: {
   const sunVis = finiteClamp(opts?.sunVisible ?? 1, 0, 1, 1);
   const penumbra =
     clamp(4 * sunVis * (1 - sunVis), 0, 1) * finiteClamp(d.eclipsePenumbraTint ?? 1, 0, 2, 1);
-  const st0 = Math.max(0, finiteOr(d.shadowTint?.[0], DEMO_SHADOW_TINT[0]));
-  const st1 = Math.max(0, finiteOr(d.shadowTint?.[1], DEMO_SHADOW_TINT[1]));
-  const st2 = Math.max(0, finiteOr(d.shadowTint?.[2], DEMO_SHADOW_TINT[2]));
-  const ht0 = Math.max(0, finiteOr(d.highlightTint?.[0], DEMO_HIGHLIGHT_TINT[0]));
-  const ht1 = Math.max(0, finiteOr(d.highlightTint?.[1], DEMO_HIGHLIGHT_TINT[1]));
-  const ht2 = Math.max(0, finiteOr(d.highlightTint?.[2], DEMO_HIGHLIGHT_TINT[2]));
-  const sTintR = st0 + (0.8 - st0) * 0.65 * penumbra;
-  const sTintG = st1 + (0.88 - st1) * 0.65 * penumbra;
-  const sTintB = st2 + (1.24 - st2) * 0.65 * penumbra;
-  const hTintR = ht0 + (1.18 - ht0) * 0.65 * penumbra;
-  const hTintG = ht1 + (0.96 - ht1) * 0.65 * penumbra;
-  const hTintB = ht2 + (0.78 - ht2) * 0.65 * penumbra;
+  const st = finiteRgb(d.shadowTint, DEMO_SHADOW_TINT, 0);
+  const ht = finiteRgb(d.highlightTint, DEMO_HIGHLIGHT_TINT, 0);
+  const sTintR = st[0] + (0.8 - st[0]) * 0.65 * penumbra;
+  const sTintG = st[1] + (0.88 - st[1]) * 0.65 * penumbra;
+  const sTintB = st[2] + (1.24 - st[2]) * 0.65 * penumbra;
+  const hTintR = ht[0] + (1.18 - ht[0]) * 0.65 * penumbra;
+  const hTintG = ht[1] + (0.96 - ht[1]) * 0.65 * penumbra;
+  const hTintB = ht[2] + (0.78 - ht[2]) * 0.65 * penumbra;
 
   const lumaIn = luminanceRec709(r, g, b);
   const splitT = smoothstep(0.05, 0.6, lumaIn);
@@ -406,18 +418,12 @@ export function evaluateTonemapCpu(opts: {
     : 1;
   [r, g, b] = acesFitted([r * preScale, g * preScale, b * preScale]);
 
-  const gain0 = Math.max(finiteOr(d.gain?.[0], 1), 0);
-  const gain1 = Math.max(finiteOr(d.gain?.[1], 1), 0);
-  const gain2 = Math.max(finiteOr(d.gain?.[2], 1), 0);
-  const lift0 = finiteOr(d.lift?.[0], 0);
-  const lift1 = finiteOr(d.lift?.[1], 0);
-  const lift2 = finiteOr(d.lift?.[2], 0);
-  const gamma0 = Math.max(finiteOr(d.gamma?.[0], 1), 0.05);
-  const gamma1 = Math.max(finiteOr(d.gamma?.[1], 1), 0.05);
-  const gamma2 = Math.max(finiteOr(d.gamma?.[2], 1), 0.05);
-  r = clamp(r * gain0 + lift0 * (1 - r), 0, 1) ** (1 / gamma0);
-  g = clamp(g * gain1 + lift1 * (1 - g), 0, 1) ** (1 / gamma1);
-  b = clamp(b * gain2 + lift2 * (1 - b), 0, 1) ** (1 / gamma2);
+  const gain = finiteRgb(d.gain, [1, 1, 1], 0);
+  const lift = finiteRgb(d.lift, [0, 0, 0]);
+  const gamma = finiteRgb(d.gamma, [1, 1, 1], 0.05);
+  r = clamp(r * gain[0] + lift[0] * (1 - r), 0, 1) ** (1 / gamma[0]);
+  g = clamp(g * gain[1] + lift[1] * (1 - g), 0, 1) ** (1 / gamma[1]);
+  b = clamp(b * gain[2] + lift[2] * (1 - b), 0, 1) ** (1 / gamma[2]);
 
   const sat = Math.max(0, finiteOr(d.saturation, DEMO_SATURATION));
   const lumaOut = luminanceRec709(r, g, b);
@@ -519,38 +525,21 @@ export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): 
   );
   out[3] = d.autoExposure ? 1 : 0;
 
-  out[4] = Math.max(0, finiteOr(wb?.[0], 1));
-  out[5] = Math.max(0, finiteOr(wb?.[1], 1));
-  out[6] = Math.max(0, finiteOr(wb?.[2], 1));
+  writeRgb(out, 4, wb, [1, 1, 1], 0);
   out[7] = Math.max(0, finiteOr(d.vignette, DEMO_VIGNETTE));
-
-  out[8] = Math.max(0, finiteOr(d.shadowTint?.[0], DEMO_SHADOW_TINT[0]));
-  out[9] = Math.max(0, finiteOr(d.shadowTint?.[1], DEMO_SHADOW_TINT[1]));
-  out[10] = Math.max(0, finiteOr(d.shadowTint?.[2], DEMO_SHADOW_TINT[2]));
+  writeRgb(out, 8, d.shadowTint, DEMO_SHADOW_TINT, 0);
   out[11] = Math.max(0, finiteOr(d.preExposureScale, DEMO_PRE_EXPOSURE_SCALE));
-
-  out[12] = Math.max(0, finiteOr(d.highlightTint?.[0], DEMO_HIGHLIGHT_TINT[0]));
-  out[13] = Math.max(0, finiteOr(d.highlightTint?.[1], DEMO_HIGHLIGHT_TINT[1]));
-  out[14] = Math.max(0, finiteOr(d.highlightTint?.[2], DEMO_HIGHLIGHT_TINT[2]));
+  writeRgb(out, 12, d.highlightTint, DEMO_HIGHLIGHT_TINT, 0);
   out[15] = Math.max(0, finiteOr(d.saturation, DEMO_SATURATION));
-
-  out[16] = finiteOr(d.lift?.[0], 0);
-  out[17] = finiteOr(d.lift?.[1], 0);
-  out[18] = finiteOr(d.lift?.[2], 0);
+  writeRgb(out, 16, d.lift, [0, 0, 0]);
   out[19] =
     Math.max(
       0,
       DEMO_GRAIN_STRENGTH * finiteOr(d.grain, 0) * finiteOr(input?.artDialGrain ?? 1, 1),
     ) / 255;
-
-  out[20] = Math.max(finiteOr(d.gamma?.[0], 1), 0.05);
-  out[21] = Math.max(finiteOr(d.gamma?.[1], 1), 0.05);
-  out[22] = Math.max(finiteOr(d.gamma?.[2], 1), 0.05);
+  writeRgb(out, 20, d.gamma, [1, 1, 1], 0.05);
   out[23] = finiteOr(input?.grainSeed, 0);
-
-  out[24] = Math.max(finiteOr(d.gain?.[0], 1), 0);
-  out[25] = Math.max(finiteOr(d.gain?.[1], 1), 0);
-  out[26] = Math.max(finiteOr(d.gain?.[2], 1), 0);
+  writeRgb(out, 24, d.gain, [1, 1, 1], 0);
   out[27] = input?.useFrameArtDials ? 1 : 0;
 
   out[28] = input?.useFrameExposureComp ? 1 : 0;
@@ -592,7 +581,7 @@ interface TonemapFormatCache {
 /** GPU render stage applying bloom mix, exposure, ACES tone map, grade, vignette and grain. */
 export class PostToneMapStage {
   readonly #device: GPUDevice;
-  readonly #module: GPUShaderModule;
+  #module: GPUShaderModule;
   readonly #layout: GPUBindGroupLayout;
   readonly #pipelineLayout: GPUPipelineLayout;
   readonly #sampler: GPUSampler;
@@ -630,35 +619,16 @@ export class PostToneMapStage {
         usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#paramsBuffer = paramsBuffer;
+      const vf = GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT;
       this.#layout = device.createBindGroupLayout({
         label: 'post.tonemap',
         entries: [
-          {
-            binding: 0,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 2,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'float' },
-          },
-          {
-            binding: 3,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'float' },
-          },
+          { binding: 0, visibility: vf, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: vf, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: vf, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: vf, texture: { sampleType: 'float' } },
           { binding: 4, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
-          {
-            binding: 5,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'read-only-storage' },
-          },
+          { binding: 5, visibility: vf, buffer: { type: 'read-only-storage' } },
         ],
       });
       this.#pipelineLayout = device.createPipelineLayout({
@@ -667,11 +637,14 @@ export class PostToneMapStage {
       });
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      this.#module = device.createShaderModule({
-        label: 'post.tonemap',
-        code: hasF16 ? POST_TONEMAP_F16_WGSL : POST_TONEMAP_WGSL,
-      });
       this.#usingF16 = hasF16;
+      try {
+        this.#module = this.#createModule(hasF16);
+      } catch (err) {
+        if (!hasF16) throw err;
+        this.#usingF16 = false;
+        this.#module = this.#createModule(false);
+      }
       this.#attachment = {
         view: undefined as unknown as GPUTextureView,
         loadOp: 'clear',
@@ -707,6 +680,36 @@ export class PostToneMapStage {
     }
   }
 
+  #createModule(useF16: boolean): GPUShaderModule {
+    return this.#device.createShaderModule({
+      label: 'post.tonemap',
+      code: useF16 ? POST_TONEMAP_F16_WGSL : POST_TONEMAP_WGSL,
+    });
+  }
+
+  #fallbackToF32(): boolean {
+    if (!this.#usingF16 || this.#destroyed) return false;
+    this.#usingF16 = false;
+    this.#generation++;
+    this.#pipelines.clear();
+    this.#module = this.#createModule(false);
+    return true;
+  }
+
+  #pipelineDesc(
+    label: string,
+    format: GPUTextureFormat,
+    constants: Record<string, number>,
+  ): GPURenderPipelineDescriptor {
+    return {
+      label,
+      layout: this.#pipelineLayout,
+      vertex: { module: this.#module, entryPoint: 'vsFull' },
+      fragment: { module: this.#module, entryPoint: 'fsTonemap', targets: [{ format }], constants },
+      primitive: { topology: 'triangle-list' },
+    };
+  }
+
   #pipelineFor(
     format: GPUTextureFormat,
     params: Float32Array,
@@ -718,22 +721,22 @@ export class PostToneMapStage {
     const key = extended ? `${format}|extended` : forceHdrGain ? `${format}|gain` : format;
     let cache = this.#pipelines.get(key);
     if (!cache) {
-      const base = this.#device.createRenderPipeline({
-        label: `post.tonemap.${key}`,
-        layout: this.#pipelineLayout,
-        vertex: { module: this.#module, entryPoint: 'vsFull' },
-        fragment: {
-          module: this.#module,
-          entryPoint: 'fsTonemap',
-          targets: [{ format }],
-          constants: {
-            GAMMA_ENCODE: gammaEncode ? 1 : 0,
-            TM_HDR: hdr ? 1 : 0,
-            TM_EXTENDED: extended ? 1 : 0,
-          },
-        },
-        primitive: { topology: 'triangle-list' },
-      });
+      const baseConsts = {
+        GAMMA_ENCODE: gammaEncode ? 1 : 0,
+        TM_HDR: hdr ? 1 : 0,
+        TM_EXTENDED: extended ? 1 : 0,
+      };
+      let base: GPURenderPipeline;
+      try {
+        base = this.#device.createRenderPipeline(
+          this.#pipelineDesc(`post.tonemap.${key}`, format, baseConsts),
+        );
+      } catch (err) {
+        if (!this.#fallbackToF32()) throw err;
+        base = this.#device.createRenderPipeline(
+          this.#pipelineDesc(`post.tonemap.${key}`, format, baseConsts),
+        );
+      }
       cache = {
         base,
         spec: new Array<GPURenderPipeline | null>(SPEC_SLOT_COUNT).fill(null),
@@ -748,13 +751,10 @@ export class PostToneMapStage {
     const g1 = Math.max(params[21] ?? 1, 0.05);
     const g2 = Math.max(params[22] ?? 1, 0.05);
     const hasGamma = Math.abs(g0 - 1) > 1e-4 || Math.abs(g1 - 1) > 1e-4 || Math.abs(g2 - 1) > 1e-4;
-    const gain0 = Math.max(params[24] ?? 1, 0);
-    const gain1 = Math.max(params[25] ?? 1, 0);
-    const gain2 = Math.max(params[26] ?? 1, 0);
     const hasLiftGain =
-      Math.abs(gain0 - 1) > 1e-5 ||
-      Math.abs(gain1 - 1) > 1e-5 ||
-      Math.abs(gain2 - 1) > 1e-5 ||
+      Math.abs(Math.max(params[24] ?? 1, 0) - 1) > 1e-5 ||
+      Math.abs(Math.max(params[25] ?? 1, 0) - 1) > 1e-5 ||
+      Math.abs(Math.max(params[26] ?? 1, 0) - 1) > 1e-5 ||
       Math.abs(params[16] ?? 0) > 1e-5 ||
       Math.abs(params[17] ?? 0) > 1e-5 ||
       Math.abs(params[18] ?? 0) > 1e-5;
@@ -780,39 +780,38 @@ export class PostToneMapStage {
       const gen = this.#generation;
       const formatCache = cache;
       const p = createAsync
-        .call(this.#device, {
-          label: `post.tonemap.${key}.spec-${slot}`,
-          layout: this.#pipelineLayout,
-          vertex: { module: this.#module, entryPoint: 'vsFull' },
-          fragment: {
-            module: this.#module,
-            entryPoint: 'fsTonemap',
-            targets: [{ format }],
-            constants: {
-              GAMMA_ENCODE: gammaEncode ? 1 : 0,
-              TM_USE_SPEC: 1,
-              TM_HAS_BLOOM: hasBloom ? 1 : 0,
-              TM_HAS_GRAIN: hasGrain ? 1 : 0,
-              TM_HAS_GAMMA: hasGamma ? 1 : 0,
-              TM_HAS_LIFT_GAIN: hasLiftGain ? 1 : 0,
-              TM_HAS_VIGNETTE: hasVignette ? 1 : 0,
-              TM_CHECK_ART_DIAL: checkArtDial ? 1 : 0,
-              TM_HAS_RCAS: hasRcas ? 1 : 0,
-              TM_HDR: hdr ? 1 : 0,
-              TM_EXTENDED: extended ? 1 : 0,
-            },
-          },
-          primitive: { topology: 'triangle-list' },
-        })
+        .call(
+          this.#device,
+          this.#pipelineDesc(`post.tonemap.${key}.spec-${slot}`, format, {
+            GAMMA_ENCODE: gammaEncode ? 1 : 0,
+            TM_USE_SPEC: 1,
+            TM_HAS_BLOOM: hasBloom ? 1 : 0,
+            TM_HAS_GRAIN: hasGrain ? 1 : 0,
+            TM_HAS_GAMMA: hasGamma ? 1 : 0,
+            TM_HAS_LIFT_GAIN: hasLiftGain ? 1 : 0,
+            TM_HAS_VIGNETTE: hasVignette ? 1 : 0,
+            TM_CHECK_ART_DIAL: checkArtDial ? 1 : 0,
+            TM_HAS_RCAS: hasRcas ? 1 : 0,
+            TM_HDR: hdr ? 1 : 0,
+            TM_EXTENDED: extended ? 1 : 0,
+          }),
+        )
         .then(
           (pipe) => {
             formatCache.pending[slot] = 0;
-            if (!this.#destroyed && gen === this.#generation) {
+            if (
+              !this.#destroyed &&
+              gen === this.#generation &&
+              this.#pipelines.get(key) === formatCache
+            ) {
               formatCache.spec[slot] = pipe;
             }
           },
           () => {
             formatCache.pending[slot] = 0;
+            if (!this.#destroyed && gen === this.#generation) {
+              this.#fallbackToF32();
+            }
           },
         )
         .finally(() => {
