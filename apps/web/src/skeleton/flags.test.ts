@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 
@@ -345,5 +345,53 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
     ]);
     expect(await promise).toBe(true);
     expect(applied).toContain('audio-soundscape');
+  });
+
+  it('time-slices immediate flag.apply() hooks across yieldFrame once sliceBudgetMs is reached', async () => {
+    let now = 100;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const events: string[] = [];
+      let yields = 0;
+      const flags: FeatureFlag[] = ['f1', 'f2', 'f3', 'f4'].map((name) => ({
+        name,
+        task: 't',
+        turnsOn: name,
+        apply() {
+          events.push(`apply:${name}`);
+          // f1 and f3 exceed the 10 ms slice budget; f2 and f4 stay inside their slice.
+          if (name === 'f1' || name === 'f3') now += 12;
+          else now += 2;
+          return undefined;
+        },
+      }));
+
+      const promise = applyFlagsStaggered(flags, fakeApp(), {
+        immediateNames: new Set(['f1', 'f2', 'f3', 'f4']),
+        sliceBudgetMs: 10,
+        yieldFrame: () =>
+          new Promise<void>((resolve) => {
+            queueMicrotask(() => {
+              yields += 1;
+              events.push(`yield:${yields}`);
+              resolve();
+            });
+          }),
+      });
+
+      expect(events).toEqual(['apply:f1']);
+      expect(await promise).toBe(true);
+      expect(yields).toBe(2);
+      expect(events).toEqual([
+        'apply:f1',
+        'yield:1',
+        'apply:f2',
+        'apply:f3',
+        'yield:2',
+        'apply:f4',
+      ]);
+    } finally {
+      perfSpy.mockRestore();
+    }
   });
 });

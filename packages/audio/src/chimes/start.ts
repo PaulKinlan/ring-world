@@ -1,7 +1,9 @@
 // Main-thread loader and handle for the procedural modal wind-chime AudioWorklet (`#194`).
+
 import { obs } from '@arcward/obs';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   type ChimeParams,
   emptyChimeParams,
@@ -135,7 +137,7 @@ export function startChimeAudio(
     if (isClosed()) {
       throw new Error('chimes audio context closed');
     }
-    await ctx.audioWorklet.addModule(chimesUrl);
+    await addTrustedAudioWorkletModule(ctx, chimesUrl);
     if (stopped || failed) return;
     if (isClosed()) {
       throw new Error('chimes audio context closed');

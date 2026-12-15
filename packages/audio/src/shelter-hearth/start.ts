@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `ShelterHearthProcessor`
 // (`arcward-shelter-hearth`, 23rd registered procedural AudioWorklet, M5).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeShelterHearthTargets,
   emptyShelterHearthSample,
@@ -86,7 +88,7 @@ export function startShelterHearth(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;
