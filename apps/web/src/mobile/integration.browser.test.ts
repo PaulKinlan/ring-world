@@ -644,7 +644,8 @@ async function laptopPage(search: string) {
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;
-  const result = { layout, audioCaptionsAnchor, phone, startStep, drew: frame > 0, size };
+  const backing = p.sk.app.backingSize;
+  const result = { layout, audioCaptionsAnchor, phone, startStep, drew: frame > 0, size, backing };
   await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
@@ -665,7 +666,12 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
     expect(now.result.startStep).toBe(false);
     expect(now.result.layout['touch-controls'] ?? 'hidden').toBe('hidden');
     if (present) {
-      expect(now.result.drew).toBe(true);
+      for (const run of [now, main]) {
+        expect(run.errorsText).not.toMatch(/GPU device lost|Invalid Texture/i);
+        expect(run.result.drew).toBe(true);
+        expect(run.result.size).toBe('1280x720');
+        expect(run.result.backing).toMatchObject({ width: 640, height: 360 });
+      }
     } else {
       console.warn('laptop first frame not checked: this browser cannot present WebGPU frames');
     }
