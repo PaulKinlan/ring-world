@@ -17,7 +17,11 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT } from '../audio/a11y-bridge.ts';
-import { attachEchoStones, shouldIgnoreEchoStoneHotkey } from '../echo-stones/boot.ts';
+import {
+  attachEchoStones,
+  ECHO_STONE_BASE_VOLUME,
+  shouldIgnoreEchoStoneHotkey,
+} from '../echo-stones/boot.ts';
 import { createEchoStoneStore } from '../echo-stones/store.ts';
 import echoStonesFlag, { ECHO_STONES_FLAG } from './echo-stones.ts';
 
@@ -263,6 +267,10 @@ describe('flags/echo-stones', () => {
       harness.moveTo({ ts0: 2, s: 20, u: 0, h: 2 }, 40);
       expect(calls.filter((c) => c === 'play:brass:wonder').length).toBe(2);
 
+      // Initial calmed volume is applied on attach even when effectsGain defaults to 1 (#6552)
+      expect(ECHO_STONE_BASE_VOLUME).toBe(0.35);
+      expect(calls[0]).toBe('vol:0.35');
+
       // Live ?flags=a11y-settings monoAudio + effectsGain updates player volume & mono spatial state (#1824)
       doc.dispatchEvent(
         new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
@@ -270,7 +278,7 @@ describe('flags/echo-stones', () => {
         }),
       );
       expect(spatialUpdates.at(-1)?.mono).toBe(true);
-      expect(calls).toContain('vol:0.34');
+      expect(calls).toContain(`vol:${(ECHO_STONE_BASE_VOLUME * 0.4).toFixed(2)}`);
     } finally {
       ctrl.stop();
       store.dispose();

@@ -20,6 +20,7 @@ import {
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import type { MicroEcologyPassControl } from '../frame/micro-ecology-director.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -44,6 +45,7 @@ const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_BUF_COPY_DST = 0x8;
 const GPU_BUF_UNIFORM = 0x40;
+const MICRO_LIFE_SERENITY_SKIP_GAIN = 0.005;
 
 function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
   try {
@@ -97,7 +99,7 @@ export interface MicroLifeDebugOverride {
   readonly altitudeM?: number;
 }
 
-export class MicroLifePass implements RenderPass {
+export class MicroLifePass implements RenderPass, MicroEcologyPassControl {
   /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
   #cylinderSources = false;
 
@@ -123,6 +125,9 @@ export class MicroLifePass implements RenderPass {
   #override: MicroLifeDebugOverride | null = null;
   #reducedMotion = false;
   #usingF16 = false;
+  #serenityGain = 1;
+  #densityScale = 1;
+  #fireflySuppressed = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
@@ -171,6 +176,17 @@ export class MicroLifePass implements RenderPass {
   /** Sets optional test/workbench overrides (`null` clears). */
   setDebugOverride(override: MicroLifeDebugOverride | null): void {
     this.#override = override ?? null;
+  }
+
+  /** Wires `MicroEcologySerenityDirector` fade gain and density scalar (`0`-draw skip at `<= 0.005`). */
+  setSerenityGain(gain: number, densityScale = 1): void {
+    this.#serenityGain = Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0;
+    this.#densityScale = Number.isFinite(densityScale) ? Math.max(0, Math.min(1, densityScale)) : 0;
+  }
+
+  /** Suppresses `micro-life` fireflies while `meadow-fireflies` is active under the director. */
+  setFireflySuppressed(suppressed: boolean): void {
+    this.#fireflySuppressed = Boolean(suppressed);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -272,6 +288,11 @@ export class MicroLifePass implements RenderPass {
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
     if (!device || !pipeline || !paramsBuffer || !ring) return;
+    const serenityGain = this.#serenityGain;
+    const densityScale = this.#densityScale;
+    if (serenityGain <= MICRO_LIFE_SERENITY_SKIP_GAIN || densityScale <= 0) {
+      return;
+    }
 
     if (isMicroLifeOnOneillWindow(ring, ctx.view)) {
       return;
@@ -304,6 +325,9 @@ export class MicroLifePass implements RenderPass {
     const altitudeM = ov?.altitudeM !== undefined ? ov.altitudeM : camH;
 
     computeMicroLifeBlendInto(ring, skyLight, sunVisible, gustStrength, this.#blend, altitudeM);
+    this.#blend.pollenGain *= serenityGain;
+    this.#blend.fireflyGain = this.#fireflySuppressed ? 0 : this.#blend.fireflyGain * serenityGain;
+    this.#blend.debrisGain *= serenityGain;
     if (
       this.#blend.pollenGain <= 0.002 &&
       this.#blend.fireflyGain <= 0.002 &&
@@ -347,7 +371,11 @@ export class MicroLifePass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const instances = particleCountForQuality(ctx.quality);
+    const baseInstances = particleCountForQuality(ctx.quality);
+    const instances = Math.max(
+      1,
+      Math.min(baseInstances, Math.round(baseInstances * densityScale)),
+    );
     const targets = (ctx as HifiFrameContext).targets;
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
