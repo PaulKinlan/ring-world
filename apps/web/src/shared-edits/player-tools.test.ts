@@ -321,6 +321,12 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     });
 
     const renderBuildsB: number[] = [];
+    const masks: number[][] = [];
+    const renderPort = {
+      postMessage(message: { batch?: { ownedByLocal?: Uint8Array } }) {
+        if (message.batch) masks.push(Array.from(message.batch.ownedByLocal ?? []));
+      },
+    } as unknown as MessagePort;
     const renderDigsB: Array<{ upserts: number; removals: number }> = [];
     const simB = makeMockSimSender();
 
@@ -357,6 +363,7 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     });
     const bldB = attachBuildingBridge(makeFakeApp(spec, poseB, true), {
       doc: docB,
+      renderPort,
       store: createMemoryBuildingStore(),
       pathname: '/w/delvor-furraszen',
       enableAudio: false,
@@ -388,6 +395,7 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     await settleAsync();
     expect(bldB.getState().count).toBe(1);
     expect(renderBuildsB.at(-1)).toBe(1);
+    expect(masks.at(-1)).toEqual([0]);
     expect(collector.posts.filter((p) => p.authorId === 'p_bob')).toHaveLength(0);
 
     // 2. Client A carves terrain -> POST /edits -> Client B applies chunk + sim update without re-exporting.
@@ -430,6 +438,7 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     await settleAsync();
     const bldA2 = attachBuildingBridge(makeFakeApp(spec, poseA, true), {
       doc: docA2,
+      renderPort,
       store: soloBuildStoreA,
       pathname: '/w/delvor-furraszen',
       enableAudio: false,
@@ -443,6 +452,8 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     await digA2.ready;
     await settleAsync();
     expect(bldA2.getState().count).toBe(1);
+    // Same shared row after reload, now viewed by its verified author.
+    expect(masks.at(-1)).toEqual([1]);
     expect(digA2.getStats().editCount).toBe(1);
     expect(digA2.getStats().editedChunkCount).toBeGreaterThan(0);
 
