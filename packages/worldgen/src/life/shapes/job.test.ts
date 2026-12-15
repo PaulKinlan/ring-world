@@ -11,7 +11,12 @@ import { growTree } from './grow.ts';
 import { jobHandler } from './job.ts';
 
 function meshHash(ctx: RingContext, species: number, variant: number): string {
-  const out = jobHandler.handle(ctx, { kind: 'genTreeMesh', ringKey: ctx.ringKey, species, variant });
+  const out = jobHandler.handle(ctx, {
+    kind: 'genTreeMesh',
+    ringKey: ctx.ringKey,
+    species,
+    variant,
+  });
   if (out instanceof Promise) throw new Error('expected synchronous genTreeMesh handler');
   return fingerprintTreeMesh(out.result.data);
 }
@@ -36,8 +41,8 @@ it('reuses native flora lineages across species and variants, isolated by ring c
   const rings = ['tree-job-test', 'verdant-arch'].map((name) => {
     const { spec } = ringSpecFromName(name);
     const bio = biospheres.generateBiosphere(spec);
-    const grammars = deriveAllLineages(bio).lineages
-      .filter((lineage) => lineage.kingdom === 'flora')
+    const grammars = deriveAllLineages(bio)
+      .lineages.filter((lineage) => lineage.kingdom === 'flora')
       .map((lineage) => flora.deriveFloraGrammar(bio, lineage, spec));
     return { ctx: ringContext(spec), grammars };
   });
