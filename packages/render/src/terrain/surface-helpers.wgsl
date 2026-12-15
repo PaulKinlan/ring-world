@@ -72,6 +72,7 @@ fn evaluateTerrainSurfaceFar(
     passOut.normal = worldN;
     passOut.localNormal = macroN;
     passOut.roughness = rClamp;
+    passOut.cavityAo = 1.0;
     passOut.normalRoughness = select(
       vec4<f32>(0.0),
       vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte),
@@ -322,6 +323,7 @@ fn evaluateTerrainSurfaceFar(
   out.normal = worldN;
   out.localNormal = finalLocalN;
   out.roughness = finalRough;
+  out.cavityAo = 1.0;
   out.normalRoughness = select(
     vec4<f32>(0.0),
     vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte),
