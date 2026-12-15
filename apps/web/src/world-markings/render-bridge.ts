@@ -9,11 +9,11 @@ import type {
   MarkingPigmentId,
   MarkingStampId,
   RenderWorkerHooks,
-  WorldMarkingRenderItem,
+  WorldMarkingRenderItem as RenderItem,
 } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
-export type { WorldMarkingRenderItem };
+export type WorldMarkingRenderItem = RenderItem & { readonly ownedByLocal?: boolean };
 
 export const MAX_WORLD_MARKING_RENDER_ITEMS = 64;
 
@@ -136,6 +136,7 @@ export function sanitizeWorldMarkingRenderItems(
     const sheltered = typeof rawSheltered === 'boolean' ? rawSheltered : false;
 
     out.push({
+      ...(Object.hasOwn(rec, 'ownedByLocal') && rec.ownedByLocal === true ? { ownedByLocal: true } : {}),
       id,
       pos,
       normal,

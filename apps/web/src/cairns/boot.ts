@@ -210,6 +210,17 @@ export function attachSignalCairns(
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
   let log: RingCairnLog | null = activeSpec ? new RingCairnLog(activeRingKey) : null;
+  // Snapshot imports can default missing authors to 'local'. Trust only placements
+  // made here. applyPlace returns a clone, so record the actual log object.
+  const localPlacements = new WeakSet<object>();
+  function rememberPlacement(target: RingCairnLog, placed: { readonly id: string }): void {
+    for (const record of target.valuesUnsafe()) {
+      if (record.id === placed.id) {
+        localPlacements.add(record);
+        return;
+      }
+    }
+  }
   let cachedCtxSpec: RingSpec | undefined;
   let cachedCtx: RingContext | null = null;
   const groundCache = new Map<string, number>();
@@ -298,6 +309,7 @@ export function attachSignalCairns(
           : 'cairn';
       items.push({
         id: rec.id,
+        ...(localPlacements.has(rec) ? { ownedByLocal: true } : {}),
         kind,
         pos: {
           ts0: rec.pos.ts0,
@@ -486,7 +498,7 @@ export function attachSignalCairns(
         const merged = new RingCairnLog(activeRingKey);
         if (merged.importSnapshot(snap, spec.circumferenceM)) {
           for (const c of log.valuesUnsafe()) {
-            merged.applyPlace(
+            const { cairn } = merged.applyPlace(
               c.pos,
               c.kind,
               c.phrase,
@@ -494,6 +506,7 @@ export function attachSignalCairns(
               spec.circumferenceM,
               c.author,
             );
+            if (localPlacements.has(c)) rememberPlacement(merged, cairn);
           }
           log = merged;
           store.save(log.exportSnapshot());
@@ -642,6 +655,7 @@ export function attachSignalCairns(
           CAIRN_AUTHOR_LOCAL,
         );
         ringDirty = true;
+        rememberPlacement(log, cairn);
         if (cairn.kind === 'beacon') lastBeaconTick = tick;
         else lastTrailTick = tick;
         store.save(log.exportSnapshot());
