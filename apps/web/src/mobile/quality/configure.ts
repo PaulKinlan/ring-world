@@ -3,13 +3,19 @@
 import { obs } from '@arcward/obs';
 import type { AppOptions, WorkerFactory } from '../../app.ts';
 import { defaultWorkers } from '../../app.ts';
-import { normaliseDpr, startQuality } from '../../quality.ts';
+import { normaliseDpr, parseQualityPresetParam, startQuality } from '../../quality.ts';
 import {
   browserInfo,
   classifyFatal,
   showUnsupported,
   type UnsupportedReason,
 } from './unsupported.ts';
+
+const MOBILE_PHONE_GEN_WORKERS = 1;
+const MOBILE_TABLET_GEN_WORKERS = 2;
+const TABLET_MIN_SCREEN_PX = 768;
+const TABLET_MIN_MEMORY_GB = 6;
+const TABLET_MIN_CORES = 6;
 
 export interface TierEnv {
   /** `matchMedia('(pointer: coarse)')`. */
@@ -24,6 +30,12 @@ export interface TierEnv {
   readonly href: string;
   readonly userAgent: string;
   readonly doc: Document;
+  /** Optional `navigator.deviceMemory` in GiB (absent on Safari / restricted contexts). */
+  readonly deviceMemoryGb?: number;
+  /** Optional `navigator.hardwareConcurrency`. */
+  readonly cores?: number;
+  /** Optional `Math.min(screen.width, screen.height)` in CSS px to separate phones from tablets. */
+  readonly screenMinPx?: number;
   /** The real `devicePixelRatio`. */
   dpr(): number;
   now(): number;
@@ -70,6 +82,32 @@ export function browserTierEnv(
   } catch {
     coarsePointer = false;
   }
+  const navExt = nav as (Navigator & { deviceMemory?: unknown }) | undefined;
+  const rawMem = navExt?.deviceMemory;
+  const deviceMemoryGb =
+    typeof rawMem === 'number' && Number.isFinite(rawMem) && rawMem > 0 ? rawMem : undefined;
+  const rawCores = nav?.hardwareConcurrency;
+  const cores =
+    typeof rawCores === 'number' && Number.isFinite(rawCores) && rawCores > 0
+      ? Math.floor(rawCores)
+      : undefined;
+  let screenMinPx: number | undefined;
+  try {
+    const scr = globalThis.screen;
+    if (
+      scr &&
+      typeof scr.width === 'number' &&
+      typeof scr.height === 'number' &&
+      Number.isFinite(scr.width) &&
+      Number.isFinite(scr.height) &&
+      scr.width > 0 &&
+      scr.height > 0
+    ) {
+      screenMinPx = Math.min(scr.width, scr.height);
+    }
+  } catch {
+    screenMinPx = undefined;
+  }
   return {
     coarsePointer,
     forced: flags instanceof Set ? flags.has('mobile-quality-tier') : false,
@@ -79,9 +117,38 @@ export function browserTierEnv(
     href: globalThis.location?.href ?? '',
     userAgent: nav?.userAgent ?? '',
     doc: document,
+    ...(deviceMemoryGb !== undefined ? { deviceMemoryGb } : {}),
+    ...(cores !== undefined ? { cores } : {}),
+    ...(screenMinPx !== undefined ? { screenMinPx } : {}),
     dpr: () => normaliseDpr(globalThis.devicePixelRatio),
     now: () => performance.now(),
   };
+}
+
+/**
+ * Returns the default worldgen worker cap for coarse-pointer mobile devices (`1` on phones,
+ * `<= 4 GiB` devices, or unknown `deviceMemory`; `2` on high-RAM `>= 768 px` tablets), or
+ * `undefined` on fine-pointer desktops or when `?q=high|ultra` / `quality='high'` was requested.
+ */
+export function mobileGenWorkerCap(
+  env: Pick<TierEnv, 'coarsePointer' | 'search' | 'deviceMemoryGb' | 'cores' | 'screenMinPx'>,
+  overrideQuality?: AppOptions['quality'],
+): number | undefined {
+  if (!env.coarsePointer) return undefined;
+  if (overrideQuality === 'high') return undefined;
+  const urlPreset = parseQualityPresetParam(env.search);
+  if (urlPreset === 'high' || urlPreset === 'ultra') return undefined;
+  const isHighRamTablet =
+    typeof env.screenMinPx === 'number' &&
+    Number.isFinite(env.screenMinPx) &&
+    env.screenMinPx >= TABLET_MIN_SCREEN_PX &&
+    typeof env.deviceMemoryGb === 'number' &&
+    Number.isFinite(env.deviceMemoryGb) &&
+    env.deviceMemoryGb >= TABLET_MIN_MEMORY_GB &&
+    typeof env.cores === 'number' &&
+    Number.isFinite(env.cores) &&
+    env.cores >= TABLET_MIN_CORES;
+  return isHighRamTablet ? MOBILE_TABLET_GEN_WORKERS : MOBILE_PHONE_GEN_WORKERS;
 }
 
 /**
@@ -147,6 +214,8 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
   };
   const start = startQuality(env.search, env, boot.quality);
   if (start.reason === 'coarse-pointer') boot.quality = start.quality;
+  const workerCap = mobileGenWorkerCap(env, boot.quality);
+  if (workerCap !== undefined) boot.genWorkers ??= workerCap;
 
   const unsupported = (reason: UnsupportedReason, detail?: string): void => {
     if (disposed || state.unsupported) return;
