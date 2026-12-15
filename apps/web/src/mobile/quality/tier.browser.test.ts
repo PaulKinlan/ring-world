@@ -64,12 +64,15 @@ describe('configureTier', () => {
     const a = bootOpts();
     configureTier(a, env());
     expect(a.quality).toBe('low');
+    expect(a.genWorkers).toBe(1);
     const b = bootOpts();
     configureTier(b, env({ search: '?q=high' }));
     expect(b.quality).toBeUndefined();
+    expect(b.genWorkers).toBeUndefined();
     const c = bootOpts();
     configureTier(c, env({ coarsePointer: false, forced: true }));
     expect(c.quality).toBeUndefined();
+    expect(c.genWorkers).toBeUndefined();
   });
 
   it('shows the unsupported screen, naming Chrome on Android and the link, when navigator.gpu is absent', () => {
