@@ -7,7 +7,7 @@
 // message to the Render Worker, only that single bridge module is dynamically imported, attached to
 // an isolated sub-scope, replayed with the latest `(onInit, onRing, onPasses)` lifecycle state, and
 // handed the queued handoff event(s) so `MessagePort` delivery is lossless.
-import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
+import type { RenderPass, RingSpec, ViewState, WorkerScope } from '@arcward/core';
 import type { RenderWorkerHooks } from '@arcward/render';
 
 export type RenderWorkerBridgeAttach = (
@@ -441,6 +441,35 @@ export function composeLazyRenderWorkerBridges(
           entry.hooks.onSeasonLook?.(target);
         } catch {
           // Isolate bridge onSeasonLook errors.
+        }
+      }
+    },
+    onView(view: ViewState) {
+      try {
+        safeBase.onView?.(view);
+      } catch {
+        // Isolate base hook errors.
+      }
+      if (activated.size === 0) return;
+      for (const entry of activated.values()) {
+        try {
+          entry.hooks.onView?.(view);
+        } catch {
+          // Isolate bridge onView errors.
+        }
+      }
+    },
+    onStop() {
+      try {
+        safeBase.onStop?.();
+      } catch {
+        // Isolate base hook errors.
+      }
+      for (const entry of activated.values()) {
+        try {
+          entry.hooks.onStop?.();
+        } catch {
+          // Isolate bridge onStop errors.
         }
       }
     },

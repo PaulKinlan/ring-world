@@ -30,6 +30,7 @@ import {
   type RingKey,
   type RingSpec,
   type TileData,
+  type ViewState,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type RenderWorkerHooks, renderGroves } from '@arcward/render';
@@ -63,12 +64,23 @@ import {
   renderOverviewSize,
   type WorldgenSource,
 } from './worldgen-lazy.ts';
+import {
+  createBootTileCoordinator,
+  EARLY_OVERVIEW_FLAGS,
+  type TilePreloadTaker,
+  takesPreloadTile,
+} from './worldgen-prefetch.ts';
 
 export {
   createWorldgenHeightSampler,
   type WorldgenHeightSampler,
   type WorldgenHeightSamplerHandle,
 } from './worldgen-height-sampler.ts';
+export {
+  INLAND_WATER_DEFER_TIMEOUT_MS,
+  planSpawnPrefetchKeys,
+  SPAWN_PREFETCH_PRIORITY,
+} from './worldgen-prefetch.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
@@ -238,7 +250,6 @@ const safePassInvoke = (fn: () => void, kind: string): void => {
 };
 const takesPool = (p: RenderPass): p is RenderPass & JobPoolTaker =>
   typeof (p as Partial<JobPoolTaker>).setJobPool === 'function';
-const EARLY_OVERVIEW_FLAGS = new Set(['atmo-hifi', 'render-sky', 'render-hifi', 'overview-skirt']);
 const takesOverview = (p: RenderPass): p is RenderPass & OverviewTaker =>
   typeof (p as Partial<OverviewTaker>).uploadOverview === 'function';
 const takesWaterTiles = (p: RenderPass): p is RenderPass & WaterTileTaker =>
@@ -410,6 +421,8 @@ export interface WorldgenLinkOptions {
   opfsCache?: OpfsWorldgenCache | null;
   /** For tests: where worldgen comes from (default: the shared lazy import, #6538). */
   worldgen?: WorldgenSource;
+  /** Override the bounded safety timeout (ms) before deferred inland water starts (#6558). */
+  inlandDeferTimeoutMs?: number;
 }
 
 function defaultOpfsCache(): OpfsWorldgenCache | null {
@@ -463,6 +476,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const wgWaiting = new Set<(wg: RenderWorldgen) => void>();
   let wgLoading = false;
   let wgKickScheduled = false;
+  let wgKickTimer: ReturnType<typeof setTimeout> | null = null;
   const startWorldgenLoad = (): void => {
     if (wgLoading || wgSource.now()) return;
     wgLoading = true;
@@ -490,15 +504,12 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const ringBiosphere = createRingBiosphereSync(wgSource);
   let overviewTakers: OverviewTaker[] = [];
   let wantsOverviewEarly = false;
-  let passesObserved = false;
   let waterTakers: WaterTileTaker[] = [];
   let waterfallsTakers: WaterfallsFeatureTaker[] = [];
   const heightSampler = createWorldgenHeightSampler(wgSource);
   const waterCovered = new Map<string, number>();
   const waterResident = new Set<string>();
   let wetUploadSeq = 0;
-  let hookedPool: GenPool | null = null;
-  let restorePoolSubmit: (() => void) | null = null;
 
   const waterfallsLoaded = new Map<number, CachedWaterfallProvince>();
   const waterfallsPending = new Map<number, number>();
@@ -778,131 +789,52 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   /** Bumped on every start and stop, so answers for an older run are dropped. */
   let inlandGen = 0;
   const dirtyWindow: [number, number] = [0, 0];
-  let bootInitMs = 0;
-  let bootOverviewEmitted = false;
-  let bootTerrainEmitted = false;
-
-  const emitBootOverviewReady = (
-    overviewMs: number,
-    width: number,
-    height: number,
-    bandCount: number,
-    cached: boolean,
-  ): void => {
-    if (bootOverviewEmitted) return;
-    bootOverviewEmitted = true;
-    obs.event('boot.overview_ready_ms', {
-      ms: Math.round(performance.now()),
-      overviewMs: Math.round(overviewMs),
-      width,
-      height,
-      bands: bandCount,
-      cached,
-    });
-  };
-
-  const detachTileHooks = (): void => {
-    restorePoolSubmit?.();
-    restorePoolSubmit = null;
-    hookedPool = null;
-  };
-
-  const syncTileHooks = (): void => {
-    const target = pool;
-    const needed =
-      !bootTerrainEmitted ||
-      waterTakers.length > 0 ||
-      waterfallsTakers.length > 0 ||
-      (craftEnabled && craftPrefetch !== null);
-    if (!target || !needed) {
-      detachTileHooks();
+  const handleTileResult = (tile: TileData): void => {
+    if (craftEnabled) craftPrefetch?.markResident(tile.ringKey, tile.key);
+    if (waterfallsTakers.length > 0) syncWaterfallsFocus();
+    if (
+      waterTakers.length === 0 ||
+      tile.key.level < 0 ||
+      tile.key.level > WATER_MAX_TILE_LEVEL ||
+      (key !== null && tile.ringKey !== key)
+    ) {
       return;
     }
-    if (hookedPool === target) return;
-    detachTileHooks();
-    const hasOwnSubmit = Object.hasOwn(target, 'submit');
-    const origSubmit = target.submit;
-    const restore = (): void => {
-      if (hasOwnSubmit) {
-        target.submit = origSubmit;
-      } else {
-        delete (target as Partial<GenPool>).submit;
+    const { level: tl, ts, tu } = tile.key;
+    const kStr = waterKeyStr(tl, ts, tu);
+    if (!tile.waterSurface) {
+      markWaterCovered(kStr, DRY_WATER_SEQ);
+      pruneCoveredWaterAncestors(tl, ts, tu);
+    } else if (!hasAllChildrenCovered(tl, ts, tu)) {
+      let anyUploaded = false;
+      for (const wt of waterTakers) {
+        try {
+          if (wt.upsertTile(tile)) anyUploaded = true;
+        } catch (err) {
+          obs.error(err, { kind: 'render.water.upsert' });
+        }
       }
-    };
-    hookedPool = target;
-    restorePoolSubmit = restore;
-    target.submit = (job, priority) => {
-      const handle = origSubmit.call(target, job, priority);
-      if (
-        job.kind === 'genTile' &&
-        (!bootTerrainEmitted ||
-          waterTakers.length > 0 ||
-          waterfallsTakers.length > 0 ||
-          (craftEnabled && craftPrefetch !== null))
-      ) {
-        const level = job.key.level;
-        handle.result.then(
-          (res) => {
-            if (res.kind !== 'tile') return;
-            if (!bootTerrainEmitted) {
-              bootTerrainEmitted = true;
-              if (
-                waterTakers.length === 0 &&
-                waterfallsTakers.length === 0 &&
-                (!craftEnabled || craftPrefetch === null)
-              ) {
-                detachTileHooks();
-              }
-              const nowMs = performance.now();
-              obs.event('boot.terrain_ready_ms', {
-                ms: Math.round(nowMs),
-                sinceInitMs: Math.round(nowMs - bootInitMs),
-                level,
-              });
-            }
-            if (craftEnabled && res.data) {
-              craftPrefetch?.markResident(res.data.ringKey, res.data.key);
-            }
-            if (waterfallsTakers.length > 0) syncWaterfallsFocus();
-            const tile = res.data;
-            if (
-              waterTakers.length > 0 &&
-              tile &&
-              tile.key.level >= 0 &&
-              tile.key.level <= WATER_MAX_TILE_LEVEL &&
-              (key === null || tile.ringKey === key)
-            ) {
-              const { level: tl, ts, tu } = tile.key;
-              const kStr = waterKeyStr(tl, ts, tu);
-              if (!tile.waterSurface) {
-                markWaterCovered(kStr, DRY_WATER_SEQ);
-                pruneCoveredWaterAncestors(tl, ts, tu);
-              } else if (!hasAllChildrenCovered(tl, ts, tu)) {
-                let anyUploaded = false;
-                for (const wt of waterTakers) {
-                  try {
-                    if (wt.upsertTile(tile)) anyUploaded = true;
-                  } catch (err) {
-                    obs.error(err, { kind: 'render.water.upsert' });
-                  }
-                }
-                if (anyUploaded) {
-                  wetUploadSeq++;
-                  markWaterCovered(kStr, wetUploadSeq);
-                  markWaterResident(kStr);
-                  pruneCoveredWaterAncestors(tl, ts, tu);
-                }
-              }
-            }
-          },
-          () => {
-            // Caller handles tile job rejection; do not report a duplicate unhandled rejection.
-          },
-        );
+      if (anyUploaded) {
+        wetUploadSeq++;
+        markWaterCovered(kStr, wetUploadSeq);
+        markWaterResident(kStr);
+        pruneCoveredWaterAncestors(tl, ts, tu);
       }
-      return handle;
-    };
+    }
   };
+  const bootTile = createBootTileCoordinator<GenPool>({
+    ...(opts.inlandDeferTimeoutMs !== undefined
+      ? { inlandDeferTimeoutMs: opts.inlandDeferTimeoutMs }
+      : {}),
+    getPool: () => pool,
+    hasExtraTileConsumers: () =>
+      waterTakers.length > 0 ||
+      waterfallsTakers.length > 0 ||
+      (craftEnabled && craftPrefetch !== null),
+    onTile: handleTileResult,
+    emit: (name, fields) => obs.event(name, fields),
+    onPreloadError: (err) => obs.error(err, { kind: 'render.terrain.preload' }),
+  });
 
   const touchCache = (k: RingKey, entry: CachedOverview): void => {
     overviewCache.delete(k);
@@ -1121,6 +1053,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
 
   const stopInland = (): void => {
     inlandGen++;
+    bootTile.clearInlandDefer();
     if (pool) for (const id of inlandPending) pool.cancel(id);
     inlandPending = [];
     inlandQueue = [];
@@ -1232,6 +1165,14 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     cached?: CachedOverview,
   ): void => {
     stopInland();
+    const gen = inlandGen;
+    if (
+      bootTile.deferInlandIfNeeded(() => {
+        if (gen === inlandGen && requested === k) startInland(s, k, width, height, cached);
+      })
+    ) {
+      return;
+    }
     const wg = wgSource.now();
     if (!wg) {
       // Inland water waits for worldgen (#6538); a newer ring or overview run supersedes it.
@@ -1285,7 +1226,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       bands = cached.bands.slice();
       for (const b of bands) uploadOverviewBand(b);
       startInland(s, k, width, height, cached);
-      emitBootOverviewReady(0, width, height, bands.length, true);
+      bootTile.emitOverview(0, width, height, bands.length, true);
       obs.event('worldgen.overview', {
         ms: 0,
         width,
@@ -1322,7 +1263,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       const allFromOpfs = opfsHits === rows.length && failed === 0;
       if (bands.length > 0) {
         startInland(s, k, width, height, entry);
-        emitBootOverviewReady(elapsedMs, width, height, bands.length, allFromOpfs);
+        bootTile.emitOverview(elapsedMs, width, height, bands.length, allFromOpfs);
       }
       obs.event('worldgen.overview', {
         ms: Math.round(elapsedMs),
@@ -1431,8 +1372,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   };
 
   const setRing = (s: RingSpec): void => {
+    const prevKey = key;
     spec = s;
     key = ringKey(s);
+    bootTile.onRing(prevKey, key);
     groveCtx = null;
     groveCtxKey = null;
     heightSampler.reset();
@@ -1448,9 +1391,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
     if (waterfallsTakers.length > 0) syncWaterfallsFocus();
-    if (overviewTakers.length > 0 || (!passesObserved && wantsOverviewEarly)) {
+    if (overviewTakers.length > 0 || (!bootTile.passesObserved && wantsOverviewEarly)) {
       requestOverview(s, key);
     } else if (requested !== key) stopOverview();
+    bootTile.kick(spec, key);
   };
 
   return {
@@ -1494,7 +1438,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         return 0;
       }
       craftPrefetch ??= new CraftPrefetchController();
-      syncTileHooks();
+      bootTile.syncHooks();
       return craftPrefetch.sync(pool, key, requests, true);
     },
     patchOverview(patches: readonly OverviewTexelPatch[]): boolean {
@@ -1524,7 +1468,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       sceneryGate.onInit(init);
       const flags = Array.isArray(init.flags) ? init.flags : [];
       wantsOverviewEarly = flags.some((f) => EARLY_OVERVIEW_FLAGS.has(f));
-      passesObserved = false;
+      bootTile.onInit(flags);
       ringBiosphere.setFlags(flags);
       craftEnabled = Boolean(opts.craftLookahead) || flags.includes(CRAFT_FLAG);
       if (!craftEnabled) {
@@ -1539,22 +1483,33 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       stopOverview();
       stopWaterfalls(false);
       workers = init.worldgen.length;
-      bootInitMs = performance.now();
-      detachTileHooks();
       pool = makePool(init.worldgen);
-      syncTileHooks();
+      bootTile.onPoolReady();
       if (spec) setRing(spec);
     },
     onRing(s: RingSpec) {
       setRing(s);
     },
+    onView(view: ViewState) {
+      bootTile.onView(view, spec, key);
+    },
+    onStop() {
+      if (wgKickTimer !== null) clearTimeout(wgKickTimer);
+      wgKickTimer = null;
+      wgWaiting.clear();
+      craftPrefetch?.reset(pool);
+      stopOverview();
+      stopWaterfalls(false);
+      bootTile.onStop();
+    },
     onPasses(passes: readonly RenderPass[]) {
-      passesObserved = true;
       sceneryGate.onPasses(passes);
       overviewTakers = [];
       waterTakers = [];
       waterfallsTakers = [];
       const rapidsTargets: RapidsTuningTarget[] = [];
+      const preloadTakers: TilePreloadTaker[] = [];
+      let nextHasTerrain = false;
       let sharedTerrainSource: TerrainTileSourceLike | null = null;
       clearWaterTracking();
       for (const p of passes) {
@@ -1562,10 +1517,12 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         if (takesOverview(p)) overviewTakers.push(p);
         if (takesWaterfalls(p)) waterfallsTakers.push(p);
         if (takesRapidsTuning(p)) rapidsTargets.push(p);
+        if (takesPool(p)) nextHasTerrain = true;
+        if (takesPreloadTile(p)) preloadTakers.push(p);
         if (sharedTerrainSource === null) sharedTerrainSource = resolveTerrainTileSource(p);
       }
       if (waterfallsTakers.length === 0) cancelWaterfallsJobs();
-      syncTileHooks();
+      bootTile.onPasses(nextHasTerrain, preloadTakers);
       ringBiosphere.setPasses(passes);
       ringBiosphere.sync();
       for (const wt of waterTakers)
@@ -1600,7 +1557,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       else if (!wgKickScheduled) {
         // Nothing needs worldgen yet: fetch it a tick after the first pass list, off Frame 1.
         wgKickScheduled = true;
-        setTimeout(startWorldgenLoad, 0);
+        wgKickTimer = setTimeout(() => {
+          wgKickTimer = null;
+          startWorldgenLoad();
+        }, 0);
       }
       for (const wf of waterfallsTakers) {
         for (const rt of rapidsTargets)
@@ -1620,6 +1580,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       }
       for (const b of bands) uploadOverviewBand(b);
       if (spec && key) requestOverview(spec, key);
+      bootTile.flushInlandIfNoTerrain();
     },
   };
 }

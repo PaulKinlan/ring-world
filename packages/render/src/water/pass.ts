@@ -726,7 +726,7 @@ export class WaterPass implements RenderPass {
             device.createRenderPipelineAsync(litDesc),
             device.createRenderPipelineAsync(litReadOnlyDepthDesc),
             device.createRenderPipelineAsync(prepassDesc),
-            createSharedColorPipelines(device, uwDesc, () => gen !== this.#initGen),
+            createSharedColorPipelines(device, uwDesc, () => gen !== this.#initGen, true),
           ])
         : [
             device.createRenderPipeline(litDesc),

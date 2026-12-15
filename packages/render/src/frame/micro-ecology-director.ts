@@ -8,6 +8,7 @@ export type LifeDensityMode = 'minimal' | 'serene' | 'rich';
 export const DEFAULT_LIFE_DENSITY_MODE = 'serene';
 export interface MicroEcologyPassControl {
   setSerenityGain?(gain: number, densityScale: number): void;
+  setFireflySuppressed?(suppressed: boolean): void;
 }
 interface Vista {
   agl: number;
@@ -32,6 +33,8 @@ const BARREN = new Set([
 const SILENT = 0.005;
 const ENTER = 0.15;
 const MARGIN = 0.08;
+const MEADOW_FIREFLIES_INDEX = ids.indexOf('meadow-fireflies');
+const MICRO_LIFE_INDEX = ids.indexOf('micro-life');
 
 export class MicroEcologySerenityDirector {
   readonly gains = new Float64Array(ids.length);
@@ -47,8 +50,12 @@ export class MicroEcologySerenityDirector {
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i];
       if (!id) continue;
-      this.#override[i] =
-        flags?.has(`no-${id}`) || flags?.has(`-${id}`) ? -1 : flags?.has(id) ? 1 : 0;
+      const muted =
+        flags?.has(`no-${id}`) ||
+        flags?.has(`-${id}`) ||
+        (id === 'micro-life' && flags?.has('no-render-hifi') && !flags.has(id));
+      // `micro-life` ships in `m15-hifi` defaults, so its presence in `flags` does not pin it to 1.0.
+      this.#override[i] = muted ? -1 : id !== 'micro-life' && flags?.has(id) ? 1 : 0;
     }
   }
 
@@ -76,6 +83,7 @@ export class MicroEcologySerenityDirector {
     s[5] = v.relief * sky * day;
     s[6] = sky * (0.3 + 0.35 * day);
     s[7] = below === 0 ? sky * day * (0.32 + 0.55 * v.relief) : 0;
+    s[MICRO_LIFE_INDEX] = below === 0 ? near * (0.28 + 0.14 * day * v.cover) : 0;
   }
 
   /** Returns a bitset of first-time chunk requests. No sorting, temporary
@@ -220,6 +228,9 @@ export class VistaEcology extends MicroEcologySerenityDirector {
     if (index < 0) return true;
     const gain = this.gains[index] ?? 0;
     pass.setSerenityGain?.(gain, this.mode === 'minimal' ? 0 : this.mode === 'rich' ? 1 : 0.75);
+    if (index === MICRO_LIFE_INDEX) {
+      pass.setFireflySuppressed?.((this.gains[MEADOW_FIREFLIES_INDEX] ?? 0) > SILENT);
+    }
     return gain > SILENT;
   }
 }
