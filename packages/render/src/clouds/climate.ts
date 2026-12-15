@@ -97,6 +97,9 @@ const VALID_CAMERA_PRESETS: ReadonlySet<string> = new Set<CloudsCameraPreset>([
 
 const lightScratch = createLightSample();
 
+/** Height sample spacing requested from relief callers: removes sub-9 km terrain octaves. */
+const RELIEF_SAMPLE_STEP_M = 3_000;
+
 function finiteOr(v: number | undefined, fallback: number): number {
   return v !== undefined && Number.isFinite(v) ? v : fallback;
 }
@@ -117,39 +120,50 @@ export function scratchCloudClimateState(): CloudClimateState {
 }
 
 /**
- * Computes continuous, seam-safe terrain relief metrics around `(absSM, uM)` using caller-supplied
- * tile heights so wet valley banks and dry ridge crests react deterministically without worldgen imports.
+ * Computes continuous, seam-safe regional terrain relief around `(absSM, uM)` using caller-supplied
+ * tile heights. Metrics come from two 8-probe rings (2.5 km and 6 km) and exclude the local
+ * sample, and ask the caller for heights low-passed at `RELIEF_SAMPLE_STEP_M` (synthetic terrain
+ * drops octaves shorter than ~3x the step), so the deck responds to regional valleys and ridges
+ * rather than bobbing with every hillock under the camera during flight (Metal 3 capture, #6495).
  */
 export function sampleTerrainReliefForClimate(
   ring: RingSpec,
   absSM: number,
   uM: number,
-  heightAtTile: (ts0: number, localS: number, uM: number) => number,
+  heightAtTile: (ts0: number, localS: number, uM: number, sampleStepM: number) => number,
 ): TerrainReliefSample {
   const circ =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
       ? ring.circumferenceM
       : TILE_BASE_M;
-  const probeStepM = 900;
-  const evalAt = (sVal: number, uVal: number): number => {
+  const evalAt = (sVal: number, uVal: number, stepM = RELIEF_SAMPLE_STEP_M): number => {
     const wrappedS = wrapPeriod(sVal, circ);
     const ts0 = Math.floor(wrappedS / TILE_BASE_M);
     const localS = wrappedS - ts0 * TILE_BASE_M;
-    const h = heightAtTile(ts0, localS, uVal);
+    const h = heightAtTile(ts0, localS, uVal, stepM);
     return Number.isFinite(h) ? h : 0;
   };
-  const hC = evalAt(absSM, uM);
-  const hN = evalAt(absSM + probeStepM, uM);
-  const hS = evalAt(absSM - probeStepM, uM);
-  const hE = evalAt(absSM, uM + probeStepM);
-  const hW = evalAt(absSM, uM - probeStepM);
-  const ringAvg = 0.25 * (hN + hS + hE + hW);
-  const laplacianSlope = hC - ringAvg;
-  const elevTerm = smoothstep(75, 420, hC);
-  const crestTerm = smoothstep(-5, 55, laplacianSlope);
+  const s0 = finiteOr(absSM, 0);
+  const u0 = finiteOr(uM, 0);
+  const ringMean = (radiusM: number): number => {
+    let sum = 0;
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4 + Math.PI / 8;
+      sum += evalAt(s0 + Math.cos(a) * radiusM, u0 + Math.sin(a) * radiusM);
+    }
+    return sum / 8;
+  };
+  // Local ground (fine detail) only feeds the clearance floor, never the regime weights.
+  const hC = evalAt(s0, u0, 64);
+  const hInner = ringMean(2_500);
+  const hOuter = ringMean(6_000);
+  const regionalH = 0.5 * (hInner + hOuter);
+  const convexity = hInner - hOuter;
+  const elevTerm = smoothstep(75, 420, regionalH);
+  const crestTerm = smoothstep(-5, 55, convexity);
   const ridgeProminence01 = clamp01(elevTerm * 0.65 + crestTerm * 0.35);
-  const lowElev = 1 - smoothstep(-20, 140, hC);
-  const concavity = smoothstep(-45, 5, -laplacianSlope);
+  const lowElev = 1 - smoothstep(-20, 140, regionalH);
+  const concavity = smoothstep(-45, 5, -convexity);
   const valleyBasin01 = clamp01(lowElev * 0.72 + concavity * 0.28);
   return {
     groundHeightM: hC,
@@ -407,8 +421,8 @@ export function applyWorkbenchClimateSettings(
     return;
   }
   const timeS = timeForDayFraction(ring, 0, timeFrac);
-  const relief = sampleTerrainReliefForClimate(ring, absSM, uM, (ts0, ls, u) =>
-    syntheticHeightAt(ring, ts0, ls, u, 64),
+  const relief = sampleTerrainReliefForClimate(ring, absSM, uM, (ts0, ls, u, stepM) =>
+    syntheticHeightAt(ring, ts0, ls, u, stepM),
   );
   deriveCloudClimateInto({ ring, absSM, uM, timeS, ...relief, mode, baseLayer, quality }, outState);
   applyCloudClimateToPass(target, outState);

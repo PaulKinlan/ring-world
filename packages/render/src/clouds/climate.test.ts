@@ -284,6 +284,22 @@ describe('sky-valley cloud climate derivation (#6495)', () => {
     expect(Number.isFinite(bad.layer.density)).toBe(true);
   });
 
+  it('keeps the deck from bobbing with local hillocks: <= 12 m base change per 50 m of flight across the seam', () => {
+    const ring = tunedSpec();
+    const C = ring.circumferenceM;
+    let prevBase: number | null = null;
+    let worst = 0;
+    for (let s = C - 3_000; s <= C + 3_000; s += 50) {
+      const relief = sampleTerrainReliefForClimate(ring, s, 0, (ts0, ls, u, stepM) =>
+        syntheticHeightAt(ring, ts0, ls, u, stepM),
+      );
+      const c = deriveCloudClimate({ ring, absSM: s, uM: 0, timeS: 0, ...relief, mode: 'auto' });
+      if (prevBase !== null) worst = Math.max(worst, Math.abs(c.layer.baseM - prevBase));
+      prevBase = c.layer.baseM;
+    }
+    expect(worst).toBeLessThanOrEqual(12);
+  });
+
   it('samples synthetic terrain relief continuously across tiled hills and valleys', () => {
     const ring = ringSpecFromSeed(0x4152_4357n, 'small').spec;
     const valleyLike = sampleTerrainReliefForClimate(ring, 100, 0, (ts0, localS, uM) =>

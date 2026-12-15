@@ -34,5 +34,32 @@
 - **Off-GPU unit suites (Stage 1):**
   - `pnpm --filter @arcward/render exec vitest run --project node src/clouds/climate.test.ts src/clouds/model.test.ts src/clouds/model-guards.test.ts src/clouds/noise.test.ts`
   - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`
-- **Hardware GPU (`Needs a real GPU`) status:**
-  - Pending `[chromium-slot]` Stage 2 grant for Apple Metal 3 hardware capture matrix (`3` seeds × dawn/noon/dusk × `low`/`high` + source-lit cylinder + seam crossing) and `pnpm check --strict` + `17/17` `@arcward/tool-bench test:browser`.
+
+## Hardware GPU results (Stage 2, 2026-12-15)
+
+- **Environment:** Chromium `159.0.8154.6` headless via the repo's standalone launcher (`tools/bench/src/runner.ts`), adapter `apple metal-3`, `darwin arm64`. Scene: `packages/render/workbench/clouds.html` (hifi atmosphere + synthetic terrain + `CloudsPass`), base layer `1,500–4,000 m`, coverage `0.52`, density `1.0`, camera `alt 180 m`, `yaw 0.209`, `pitch 0.192`, `fov 62°`, `s = 100 m`, `u = 0`. Flags: workbench defaults (`atmo-hifi`, `render-terrain`, `render-clouds`). Captures were 1280×720 JPEGs after 40 converged frames, kept outside Git per `#5306` (driven by a scratch Playwright harness calling `window.__wb.setScene({ climate, sM, uM, ... })`).
+- **Defect found and fixed on hardware:** the first capture run moved the `auto` cloud base by up to `238.6 m` between camera positions `100 m` apart, because relief was read from a `900 m` probe around the local hillock under the camera. `sampleTerrainReliefForClimate` now reads two 8-probe rings (`2.5 km`, `6 km`) of heights low-passed at a `3,000 m` sample step (sub-`9 km` octaves dropped) and keeps the local sample only for the ground-clearance floor. New regression test: `<= 12 m` base change per `50 m` across a `6 km` walk over the seam. Re-measured on hardware: max adjacent base change across the seam samples `4.89 m` (was `238.56 m`).
+- **`climate=off` parity:** default vs explicit `off` both report layer `1,500–4,000 m`, coverage `0.52`, density `1`, `typeModStrength 1`; pixel diff `0.143%` changed, mean abs diff `0.034` (frame-to-frame temporal noise between two captures, same layer inputs).
+- **Composition matrix (3 seeds: `tuned`, `small`, `great` presets × dawn `0.27` / noon `0.5` / dusk `0.73` × Low/High, `off` vs `auto`):** all 36 captures rendered with `0` workbench errors and `0` console errors. `auto` resolved to `balanced` everywhere at `s = 100 m` (layer `1,586–4,008 m`, coverage `0.506`, density `0.884` Low / `0.940` High, `typeModStrength 0.776`); mean-luma change vs `off` from `+0.06` to `-7.84` (largest on `small` at dawn). Forced regimes on `tuned` noon High: `wet-valley` layer `1,290–3,838 m`, coverage `0.540`, density `1.000`, `typeModStrength 0.871`; `dry-ridge` layer `2,137–4,240 m`, coverage `0.434`, density `0.743`, `typeModStrength 0.445`.
+- **Seam crossing (`tuned`, High, `s = C-300 … +300 m`):** mean-luma max adjacent change `13.78` with `auto` vs `20.08` with `off` over the same camera path, so the luma steps come from camera/terrain motion, not the climate layer. **Clock reset:** `t = 0.9999` vs `t = 0` luma `4.083` vs `4.084`, base `1,585.53 m` both (no flash).
+- **`gpu.clouds` timing (1920×1080, `tuned` noon, moving weather, ~75 samples each):**
+
+  | Tier | Climate | p50 ms | p95 ms |
+  | --- | --- | ---: | ---: |
+  | Low | off | 0.663 | 0.715 |
+  | Low | auto | 0.670 | 0.712 |
+  | Low | wet-valley | 0.695 | 0.747 |
+  | Low | dry-ridge | 0.532 | 0.698 |
+  | High | off | 0.512 | 1.094 |
+  | High | auto | 1.055 | 1.103 |
+  | High | wet-valley | 1.068 | 1.178 |
+  | High | dry-ridge | 0.668 | 0.708 |
+
+  No extra pass, no new assets; p95 stays within `+0.084 ms` of `off` on every row (High `off` p50 `0.512` is a bimodal sample; its p95 `1.094` matches `auto`).
+
+## Limitations / still needs a real GPU (`needs-gpu-check` stays on the PR)
+
+- **Source-lit cylinder capture:** the clouds workbench has no closed-cylinder preset, so the `source-cylinder` regime was verified by unit test only (`island-three` cylinder: `isCylinderSource`, layer top `<= 0.5 * R`). A hardware capture needs a cylinder preset in the workbench (follow-up).
+- **Plate-crossing umbra capture:** on the `great` (star-centred, shadow-plate) preset the workbench dawn/noon/dusk fractions all stayed lit (`sunVisible 1.000`, identical luma with climate `off` too), so penumbra/umbra synchronisation is verified by unit test only (`great` preset, 240-sample cycle, `t = 0 == periodS`).
+- **Motion over the seam** was checked with stills at `150 m` steps, not a video capture.
+- These are opt-in workbench controls; the deployed skeleton is unchanged (no flag, default `off`).
