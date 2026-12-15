@@ -1,16 +1,9 @@
-import {
-  absS,
-  type DebugHop,
-  deltaPosS,
-  fromAbsS,
-  PROTOCOL_VERSION,
-  type RingSpec,
-} from '@arcward/core';
-import { dayFractionAt, dayLengthS, ringSpectacles, timeForDayFraction } from '@arcward/light';
+import { type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import { dayLengthS, ringSpectacles } from '@arcward/light';
 import type { DebugHopKind, UiApi, UiHandle, UiRing } from '@arcward/ui';
 import type { App } from '../../app.ts';
 import { totalRingSectors } from '../../integration/explore-api.ts';
-import { addressFromView, placeFromAddress } from '../../world.ts';
+import { addressFromView, placeFromAddress, tAt, timeForT } from '../../world.ts';
 import { UI_MAX_SPEED_LOG10, UI_MIN_SPEED_LOG10, UI_NOTCHES_PER_DECADE } from './speed.ts';
 
 function toDebugHop(kind: DebugHopKind): DebugHop {
@@ -71,7 +64,7 @@ export function createViewBinding(
     },
     setTimeOfDay(fraction) {
       if (!Number.isFinite(fraction)) return;
-      const timeS = timeForDayFraction(curSpec(), absS(lastPos), fraction);
+      const timeS = timeForT(curSpec(), lastPos, fraction, app.flags);
       app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
     },
     setMode(mode) {
@@ -138,14 +131,14 @@ export function createViewBinding(
         }
         lastViewPos = m.pos;
         lastPos = m.pos;
-        const address = addressFromView(activeSpec, app.address, m);
+        const address = addressFromView(activeSpec, app.address, m, app.flags);
         // Ring time (design 61): "Return to now" ends a preview in the sim, which also puts
         // the speed back to 1. Show that in the Time panel.
         const previewEnded = wasPreviewing && m.previewing !== true;
         wasPreviewing = m.previewing === true;
         ui.update({
           address,
-          dayFraction: dayFractionAt(activeSpec, absS(m.pos), m.timeS),
+          dayFraction: tAt(activeSpec, m.pos, m.timeS, app.flags),
           mode: m.mode,
           altitudeM: m.pos.h,
           ...(speedMps !== undefined ? { speedMps } : {}),
@@ -163,7 +156,7 @@ export function createViewBinding(
         ui.update({
           ring: ringInfo(u.address.ring, u.spec, explore),
           address: u.address,
-          dayFraction: dayFractionAt(u.spec, absS(u.spawn), u.timeS),
+          dayFraction: tAt(u.spec, u.spawn, u.timeS, app.flags),
         });
       });
       if (offRing) cleanups.push(offRing);

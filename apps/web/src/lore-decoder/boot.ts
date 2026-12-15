@@ -94,6 +94,9 @@ export const LORE_OPTION_B_SEAM_MARGIN = 0.04;
 /** Maximum 3D approach distance (metres) from an unstudied carved site to trigger a quiet whisper. */
 export const LORE_WHISPER_RANGE_M = 45;
 
+/** Minimum horizontal movement (metres) from boot/ring origin before proximity auto-study whispers fire. */
+export const LORE_WHISPER_MIN_DISPLACEMENT_M = 8;
+
 /** Minimum cooldown (ms) between consecutive approach whispers. */
 export const LORE_WHISPER_COOLDOWN_MS = 8_000;
 
@@ -377,6 +380,8 @@ export function attachLoreDecoder(
   let lastCompassDetail: CompassTargetDetail = { bearingDeg: null };
   let hasLastScan = false;
   let lastScanPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let bootOriginPos: RingPos | null = null;
+  let hasMovedSinceBoot = false;
   let scanGen = 0;
   let lastPayload: ScriptDecoderPanelDetail | null = null;
   const modelSiteTileCache = new Map<string, readonly ModelSite[]>();
@@ -474,6 +479,8 @@ export function attachLoreDecoder(
       progress = loaded;
       decodedSet = new Set<LoreConceptId>(progress.decoded);
       hasLastScan = false;
+      bootOriginPos = currentViewPos();
+      hasMovedSinceBoot = false;
       selectedConcept = null;
       journeyBridge.onHydrateReady(progress.journeyClue ?? null);
       syncCompassTarget(false);
@@ -747,6 +754,18 @@ export function attachLoreDecoder(
     if (isCleanViewActive(doc)) {
       whisperPill.hide();
       journeyBridge.hideCard();
+    }
+    if (!hasMovedSinceBoot && bootOriginPos) {
+      const movedS = safeLoreDeltaS(bootOriginPos, pos, currentSpec.circumferenceM);
+      const movedU = pos.u - bootOriginPos.u;
+      if (
+        !Number.isFinite(movedS) ||
+        !Number.isFinite(movedU) ||
+        Math.hypot(movedS, movedU) < LORE_WHISPER_MIN_DISPLACEMENT_M
+      ) {
+        return;
+      }
+      hasMovedSinceBoot = true;
     }
     const now = Date.now();
     if (
