@@ -28,6 +28,7 @@ const MAX_PREMOUNT_OPS = 64;
 interface SharedEditsHostAdapter {
   readonly ringKey: () => string;
   readonly authorId: () => string;
+  readonly verifiedAuthorId: () => string | null;
   readonly activeOps: () => readonly SharedEditOverlayEntry[];
   readonly submitEdit: (input: SharedEditOpInput) => void;
 }
@@ -149,6 +150,7 @@ export function registerSharedEditsHost(
   return () => {
     if (hub.host === host) {
       hub.host = null;
+      dispatchDeltaSyncHint(doc, host.ringKey(), 0);
     }
   };
 }
@@ -191,6 +193,13 @@ export function isLocalSharedAuthor(
   } catch {
     return false;
   }
+}
+
+/** Capture ownership never trusts a configured or optimistic author placeholder. */
+export function verifiedSharedAuthor(doc: object | null | undefined, ringKey: string): string | null {
+  const host = doc && docHubs.get(doc)?.host;
+  if (!host || !ringKey || host.ringKey() !== ringKey) return null;
+  return host.verifiedAuthorId();
 }
 
 /** Returns the current shared-edits active ops snapshot for `ringKey` when a host is registered on `doc`. */

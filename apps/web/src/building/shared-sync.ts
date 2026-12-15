@@ -11,6 +11,7 @@ import {
   readActiveSharedEdits,
   reconcileActiveBuildOps,
   sharedOpToBuildingPlace,
+  verifiedSharedAuthor,
 } from '../shared-edits/player-tools.ts';
 import type { SharedEditDeltaEventDetail, SharedEditOverlayEntry } from '../shared-edits/types.ts';
 import {
@@ -69,6 +70,37 @@ export class BuildingSharedSync {
 
   get active(): boolean {
     return this.#active;
+  }
+
+  /** Match the live session's winning edits, not the undo map (which defaults
+   * missing ownership to local). Called on data changes, never on aim frames. */
+  packOwnership(mask: Uint8Array): void {
+    mask.fill(0);
+    if (!this.#active) return;
+    const viewer = verifiedSharedAuthor(this.#host.doc, this.#ringKey);
+    const snapshot = readActiveSharedEdits(this.#host.doc, this.#ringKey);
+    if (!snapshot.available) return;
+    const local = new Map<string, SharedEditOverlayEntry>();
+    for (const op of reconcileActiveBuildOps(snapshot.ops)) {
+      const pending = this.#pendingPlace.get(op.clientOpId);
+      const ours = op.state === 'pending'
+        ? pending?.prevPart === null && pending.entityId === op.entityId
+        : viewer && op.verifiedAuthorId === viewer;
+      if (ours) {
+        local.set(op.entityId, op);
+      }
+    }
+    const parts = this.#host.getParts();
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      const entity = this.#entityIdByPartId.get(part.id);
+      const op = entity && local.get(entity);
+      const row = op && sharedOpToBuildingPlace(op);
+      if (row && row.kind === part.kind && row.yawDeg * DEG_TO_RAD === part.yawRad &&
+        row.pos.ts0 === part.pos.ts0 && row.pos.s === part.pos.s &&
+        row.pos.u === part.pos.u && row.pos.h === part.pos.h) mask[i] = 1;
+    }
   }
 
   resetRing(active: boolean, ringKey: string): void {

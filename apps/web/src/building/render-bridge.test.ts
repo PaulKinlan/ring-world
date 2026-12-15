@@ -100,13 +100,16 @@ describe('building render-bridge (#1717)', () => {
     // Buffer batch sent BEFORE onPasses arrives, then replay on registration.
     const sender = createBuildingRenderSender(channel.port1);
     const snap = makeSnapshot(rkA, 3);
+    const ownership = new Uint8Array([1, 0, 1, 1]);
     await sendAndWaitPortMessage(channel.port2, () => {
-      sender.send(snap, true);
+      sender.send(snap, true, ownership);
+      ownership.fill(0);
     });
 
     hooks.onPasses?.([mockPass], specA);
     expect(reducedStates.at(-1)).toBe(true);
     expect(received.at(-1)?.count).toBe(3);
+    expect(received.at(-1)?.ownedByLocal).toEqual(new Uint8Array([1, 0, 1]));
     expect(received.at(-1)?.s.length).toBe(3);
     expect(received.at(-1)?.s[2]).toBe(14);
     expect(received.at(-1)?.enclosed[0]).toBe(1);

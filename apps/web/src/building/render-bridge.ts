@@ -10,6 +10,7 @@ import type { BuildingStateSnapshot } from './types.ts';
 
 /** Compact structured-cloned/transferred SoA batch matching `@arcward/render` `BuildingPartInstanceBufferLike`. */
 export interface BuildingRenderBatchPayload {
+  readonly ownedByLocal?: Uint8Array;
   readonly count: number;
   readonly ringKey: RingKey;
   readonly ts0: Int32Array | Float64Array;
@@ -50,7 +51,7 @@ export interface BuildingPassTaker {
 }
 
 export interface BuildingRenderSender {
-  send(snapshot: BuildingStateSnapshot | null, reducedMotion?: boolean): void;
+  send(snapshot: BuildingStateSnapshot | null, reducedMotion?: boolean, ownership?: Uint8Array): void;
   clear(ringKey?: RingKey): void;
   close(): void;
 }
@@ -139,6 +140,7 @@ function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
     isSizedTypedArray(b.patina, n) &&
     Object.hasOwn(b, 'seed') &&
     isSizedTypedArray(b.seed, n) &&
+    (!Object.hasOwn(b, 'ownedByLocal') || (b.ownedByLocal instanceof Uint8Array && b.ownedByLocal.length === n)) &&
     (!Object.hasOwn(b, 'preview') || b.preview === undefined || isSizedTypedArray(b.preview, n))
   );
 }
@@ -162,7 +164,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
   };
 
   return {
-    send(snapshot: BuildingStateSnapshot | null, reducedMotion = false): void {
+    send(snapshot: BuildingStateSnapshot | null, reducedMotion = false, ownership?: Uint8Array): void {
       const rk = isValidRingKey(snapshot?.ringKey) ? snapshot.ringKey : undefined;
       if (
         !snapshot ||
@@ -244,7 +246,10 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
               ? srcPreview.subarray(0, count).slice()
               : undefined;
 
+      const ownedByLocal = ownership instanceof Uint8Array && ownership.length >= count
+        ? ownership.slice(0, count) : undefined;
       const batch: BuildingRenderBatchPayload = {
+        ...(ownedByLocal ? { ownedByLocal } : {}),
         count,
         ringKey: rk,
         ts0,
@@ -275,6 +280,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         patina.buffer,
         seed.buffer,
         ...(preview ? [preview.buffer] : []),
+        ...(ownedByLocal ? [ownedByLocal.buffer] : []),
       ];
       post(
         { type: 'setBatch', ringKey: rk, reducedMotion: Boolean(reducedMotion), batch },

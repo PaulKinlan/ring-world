@@ -6,8 +6,8 @@ import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
-import { isSharedEditsBridgeActive } from '../shared-edits/player-tools.ts';
-import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
+import { isSharedEditsBridgeActive, verifiedSharedAuthor } from '../shared-edits/player-tools.ts';
+import { SHARED_EDITS_DELTA_EVENT, SHARED_EDITS_STATUS_EVENT, type SharedEditDeltaEventDetail } from '../shared-edits/types.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   type BuildAim,
@@ -684,6 +684,8 @@ export function attachBuildingBridge(
   let statusMessage = '';
   const buffer = createBuildingInstanceBuffer(BUILDING_MAX_PARTS);
   const previewBuffer = new Uint8Array(BUILDING_MAX_PARTS);
+  const ownership = new Uint8Array(BUILDING_MAX_PARTS);
+  let packedViewer: string | null = null;
   let lastHud: BuildingHudDetail | null = null;
   let lastEnclosure: BuildingEnclosureDetail = evaluateBuildingEnclosure(
     parts,
@@ -872,6 +874,10 @@ export function attachBuildingBridge(
   function packNow(): BuildingPartInstanceBuffer {
     const count = Math.min(BUILDING_MAX_PARTS, parts.length);
     buffer.count = count;
+    if (renderSender) {
+      packedViewer = verifiedSharedAuthor(doc, currentKey);
+      sharedSync.packOwnership(ownership);
+    }
     const encFlag = shelter.sheltered ? 1 : 0;
     for (let i = 0; i < count; i++) {
       const rec = parts[i];
@@ -962,6 +968,8 @@ export function attachBuildingBridge(
     buffer.patina[n] = 0;
     buffer.seed[n] = 1;
     previewBuffer[n] = buildPreviewMode(lastAim);
+    // A held part can belong to somebody else. Only fresh previews are ours.
+    ownership[n] = held ? 0 : 1;
     return {
       ...state,
       count: n + 1,
@@ -992,7 +1000,7 @@ export function attachBuildingBridge(
 
   function sendRender(): void {
     if (!renderSender) return;
-    renderSender.send(currentSpec ? buildRenderSnapshot() : null, isReducedMotionPreferred(win));
+    renderSender.send(currentSpec ? buildRenderSnapshot() : null, isReducedMotionPreferred(win), ownership);
   }
 
   function ensureReticle(): void {
@@ -1698,11 +1706,26 @@ export function attachBuildingBridge(
   };
 
   const onSharedDelta = (ev: Event): void => {
-    if (!stopped) sharedSync.handleDeltaEvent(ev);
+    if (stopped) return;
+    sharedSync.handleDeltaEvent(ev);
+    const detail = (ev as CustomEvent<SharedEditDeltaEventDetail>).detail;
+    // These can change attribution without changing geometry (including host teardown).
+    refreshOwnership(detail?.reason === 'filter' || detail?.reason === 'reset' ||
+      (detail?.reason === 'confirmed' && detail.op?.kind === 'build'));
+  };
+  function refreshOwnership(force: boolean): void {
+    if (stopped || !renderSender || !sharedSync.active || !parts.length) return;
+    if (!force && packedViewer === verifiedSharedAuthor(doc, currentKey)) return;
+    packNow();
+    sendRender();
+  }
+  const onSharedStatus = (): void => {
+    refreshOwnership(false);
   };
   doc?.addEventListener(BUILDING_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
   doc?.addEventListener(SHARED_EDITS_DELTA_EVENT, onSharedDelta as EventListener);
+  doc?.addEventListener(SHARED_EDITS_STATUS_EVENT, onSharedStatus);
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
@@ -1762,6 +1785,7 @@ export function attachBuildingBridge(
       doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
       doc?.removeEventListener(SHARED_EDITS_DELTA_EVENT, onSharedDelta as EventListener);
+      doc?.removeEventListener(SHARED_EDITS_STATUS_EVENT, onSharedStatus);
       win?.removeEventListener('keydown', onKeyDown as EventListener, true);
       lastHud = null;
       lastEnclosure = evaluateBuildingEnclosure(
