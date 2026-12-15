@@ -38,4 +38,10 @@ Profiling `pnpm --filter @arcward/render bench` across `encode-and-cull.bench.ts
 ## Checks
 
 - `npx biome check packages/render/src/models`: PASS (`47` files, `0` warnings, `0` errors).
-- Stage 1 (`pnpm --filter @arcward/tool-check test` + `pnpm check --strict --browser=none`) and Stage 2 (`pnpm check --strict` after Chromium slot grant): recorded in commit/PR check comments below once run on the committed SHA.
+- `pnpm --filter @arcward/tool-check test` (`370be20b6`): PASS (`31/31` files, `232/232` tests, incl. `dead-code`, `max-loc`, `no-model-names`).
+- Stage 1 (`pnpm check --strict --browser=none` on `370be20b6`): **`pnpm check passed on 370be20b6 in 38 s`** (`repo checks: passed in 3.9 s`, `7/7` tasks, `@arcward/render:test:node` `340/340` / `2,512/2,512`, `@arcward/web:test:node` `475/475` / `2,901/2,901`, `bundle-budget: passed`).
+- Stage 2 (`14db5c8e8`, merged `origin/main@7acc68213`):
+  - `Workers Builds: arcward`: `completed / success` (`152947121627`).
+  - `pnpm check --strict`: **`pnpm check passed on 14db5c8e8 in 60 s`** (`repo checks: passed in 4.7 s`, `@arcward/web:build` + `bundle-budget: passed`, full `@arcward/render:test:browser` **`186 passed | 1 skipped (187)`** files / **`576 passed | 1 skipped (577)`** tests in `50.1 s`, `0` failures, `0` reruns).
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser` (`apple · metal-3`, `14db5c8e8`): **`17/17` passed in `25.99 s`** (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.57%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `1.13%`).
+- Exact-head `pnpm check --strict` receipt on the final docs-log commit posted on `PR #6687`.
