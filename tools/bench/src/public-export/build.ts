@@ -60,7 +60,7 @@ const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
 
 // Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
 const COLD_BOOT_BUDGETS = {
-  initialHtmlAndPreloadGz: 102_000,
+  initialHtmlAndPreloadGz: 92_000,
   onboardingBootGz: 90_000,
   firstViewMs: 5_000,
 } as const;
@@ -110,6 +110,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     onboardingBootGz: 46_239,
     firstFrameP50Ms: null,
     note: 'Dropped Zod schema & /w/ shared-worlds preload off bare / (-15.3 kB gz) plus gesture LoAF fixes (#6239/#6241/#6249/#6281); tightened budget cap 115 -> 102 kB gz (#6304).',
+  },
+  {
+    date: '2026-12-15',
+    commit: '7932abd15',
+    label: 'Sub-90 kB Bare / & 92 kB Ratchet (#6318/#6321/#6328)',
+    initialHtmlAndPreloadGz: 86_923,
+    onboardingBootGz: 46_578,
+    firstFrameP50Ms: null,
+    note: 'Lazy CraftPass, sim-boot -173.6 KiB, and declarative boot ports cut bare / to 86,923 B gz (-8.9 kB vs prior, -45.5% from baseline); tightened budget cap 102 -> 92 kB gz (#6339).',
   },
 ];
 

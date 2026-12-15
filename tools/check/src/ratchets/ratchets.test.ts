@@ -79,8 +79,8 @@ describe('anti-bloat ratchets (#5445)', () => {
     });
 
     it('exports positive explicit COLD_BOOT_BUDGET_BYTES ceilings', () => {
-      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(90_000);
-      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(102_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(80_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(92_000);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(50_000);
     });
 
