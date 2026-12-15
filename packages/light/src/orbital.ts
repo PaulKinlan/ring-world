@@ -14,7 +14,6 @@ import {
   TWO_PI,
 } from './constants.ts';
 import { safeAlphaRad, safeDayFrac, safeFinite, safeHalfWidthOverR } from './sanitize.ts';
-import { evalOrbitalLightWasmInto } from './wasm/runtime.ts';
 
 export { orbitalDayFractionAt, orbitalDayLengthS, orbitalTimeForDayFraction };
 
@@ -64,7 +63,12 @@ export function orbitalLightIntoTs(
   return out;
 }
 
-/** Evaluates orbital light into `out` without allocating. */
+/**
+ * Evaluates orbital light into `out` without allocating.
+ * Runs pure TS directly per Design 70 (#6586): scalar `light-kernel.wasm` marshaling is slower
+ * than V8 TurboFan pure TS (`0.87×`), so bypassing it avoids compiling the 2-page WASM module
+ * (`128 KiB/thread`) on orbital rings. Batch paths keep `light-kernel.wasm` lazy.
+ */
 export function orbitalLightInto(
   spec: RingSpec,
   orbit: OrbitalLight,
@@ -72,9 +76,6 @@ export function orbitalLightInto(
   timeS: number,
   out: LightSample,
 ): LightSample {
-  if (evalOrbitalLightWasmInto(spec, sNorm, timeS, out.sunDirLocal, out)) {
-    return out;
-  }
   return orbitalLightIntoTs(spec, orbit, sNorm, timeS, out);
 }
 
