@@ -1,6 +1,7 @@
 // Pure CPU/WGSL math, temporal jitter/reprojection/cut-reset helpers, and cloud-shadow
 // reference evaluation for volumetric froxels (`froxel-temporal.ts` & `froxel.wgsl`, #5376).
 import { absS } from '@arcward/core';
+import { TELEPORT_RESET_M } from '../frame/hifi-hooks.ts';
 import { clamp, smoothstep } from './model.ts';
 
 export const DEFAULT_VOLUMETRIC_FROXEL_W = 64;
@@ -10,7 +11,8 @@ export const DEFAULT_CLOUD_EDGE_FADE = 0.08;
 export const DEFAULT_CLOUD_SHAFT_STRENGTH = 0.85;
 export const DEFAULT_VALLEY_MIST_DENSITY = 0.35;
 export const DEFAULT_VALLEY_MIST_SCALE_HEIGHT_M = 240;
-const FROXEL_TELEPORT_RESET_M = 80;
+/** Single-frame displacement limit (m) aligned with `TELEPORT_RESET_M` so continuous fast flight reprojects smoothly (#6280). */
+export const FROXEL_TELEPORT_RESET_M = TELEPORT_RESET_M;
 const FROXEL_RAPID_TURN_RESET_RAD = 0.55;
 
 export const FROXEL_VOLUMETRIC_UNIFORM_FLOATS = 32; // mat4x4 + 4 vec4 = 128 B

@@ -37,6 +37,7 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
+import { CameraPoseTracker } from '../frame/camera-motion.ts';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -57,17 +58,20 @@ import {
   isWaterSpanStrictlyInOneillWindow,
   packWaterLook,
 } from './math.ts';
+import { WaterMotionReactiveHelper } from './motion-reactive.ts';
 import {
   appendWaterInstanceSlice,
   COARSE_WATER_GRID_STEP,
   classifyWaterTileLod,
   createWaterIndexBuffer,
+  createWaterLayouts,
   drawWaterLitMesh,
   emptyBindGroupSlot,
   FAR_COARSE_WATER_GRID_STEP,
   findReflectionsPass,
   findTerrainTileSource,
   PREPASS_MID_WATER_GRID_STEP,
+  packUnderwaterUniforms,
   safeDestroy,
   type TerrainTileSourceProvider,
   UNDERWATER_FOG_WGSL,
@@ -130,8 +134,6 @@ export const WATER_HDR_CAP = 6.0;
 
 const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
 
-const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
-const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
 const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
 const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
 const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
@@ -218,6 +220,10 @@ export class WaterPass implements RenderPass {
   #paramsUploaded = false;
   #lastUploadedBytes = 0;
   readonly #pendingSpecialized = new Set<Promise<void>>();
+  readonly #poseTracker = new CameraPoseTracker();
+  readonly #motionReactive = new WaterMotionReactiveHelper(this.#pendingSpecialized);
+  #pendingMotionSeq = -1;
+  #pendingMotionMoved = false;
   #farFadeStartM: number;
   #farFadeEndM: number;
   #flowCycleS: number;
@@ -546,68 +552,7 @@ export class WaterPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const gen = ++this.#initGen;
-
-    const layout = device.createBindGroupLayout({
-      label: 'water',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-        {
-          binding: 3,
-          visibility: GPU_STAGE_VERTEX,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 4,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 5,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'float' },
-        },
-        {
-          binding: 6,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'float' },
-        },
-        { binding: 7, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 8, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 9, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 10, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
-      ],
-    });
-    const depthLayout = device.createBindGroupLayout({
-      label: 'water.depth',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
-      ],
-    });
-    const underwaterLayout = device.createBindGroupLayout({
-      label: 'water.underwater',
-      entries: [
-        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
-      ],
-    });
+    const { layout, depthLayout, underwaterLayout } = createWaterLayouts(device);
 
     const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const waterCode = hasF16 ? WATER_SHADER_F16_WGSL : WATER_SHADER_WGSL;
@@ -917,6 +862,7 @@ export class WaterPass implements RenderPass {
       this.#underwaterReadOnlyDepthPipeline = underwaterReadOnlyDepthPipeline;
       this.#usingF16 = hasF16;
       this.#lastUsedF16 = hasF16;
+      this.#motionReactive.bindResources(prepassPipelineLayout, waterMod, vertexState, primitive);
     } catch (err) {
       this.destroy();
       throw err;
@@ -926,8 +872,63 @@ export class WaterPass implements RenderPass {
   setRing(ring: RingSpec): void {
     if (this.#ring !== ring) {
       this.#ring = ring;
+      this.#poseTracker.reset();
       this.clearTiles();
     }
+  }
+
+  encodeMotionReactive(baseCtx: FrameContext): void {
+    const ctx = baseCtx as WaterFrameContext & { reactiveView?: GPUTextureView };
+    const seq = ctx.frameSeq;
+    const match =
+      (seq !== undefined && this.#pendingMotionSeq === seq) ||
+      (seq === undefined && this.#pendingMotionSeq === -2);
+    if (!match) return;
+    this.#pendingMotionSeq = -1;
+    this.#encodeMotionReactive(ctx, this.#pendingMotionMoved);
+  }
+
+  #encodeMotionReactive(
+    ctx: WaterFrameContext & { reactiveView?: GPUTextureView },
+    camMoved: boolean,
+  ): void {
+    const device = this.#device;
+    const bindGroup = this.#bindGroup;
+    const vertexBuffer = this.#vertexBuffer;
+    const indexBuffer = this.#indexBuffer;
+    if (!device || !bindGroup || !vertexBuffer || !indexBuffer || !ctx.encoder) return;
+    const motionView = camMoved ? ctx.targets?.views?.motion : undefined;
+    const reactiveView = ctx.reactiveView;
+    if (!motionView && !reactiveView) return;
+    const d = this.#motionReactive.drawState;
+    d.bindGroup = bindGroup;
+    d.vertexBuffer = vertexBuffer;
+    d.indexBuffer = indexBuffer;
+    d.prepassMidIndexBuffer = this.#prepassMidIndexBuffer;
+    d.coarseIndexBuffer = this.#coarseIndexBuffer;
+    d.farCoarseIndexBuffer = this.#farCoarseIndexBuffer;
+    d.indexCount = this.#indexCount;
+    d.prepassMidIndexCount = this.#prepassMidIndexCount;
+    d.coarseIndexCount = this.#coarseIndexCount;
+    d.farCoarseIndexCount = this.#farCoarseIndexCount;
+    d.nearFineCount = this.#preparedNearFineCount;
+    d.midFineCount = this.#preparedMidFineCount;
+    d.nearLitOnlyCount = this.#preparedNearLitOnlyCount;
+    d.midLitOnlyCount = this.#preparedMidLitOnlyCount;
+    d.coarseCount = this.#preparedCoarseCount;
+    d.farCoarseCount = this.#preparedFarCoarseCount;
+    this.#motionReactive.encode(
+      device,
+      ctx.encoder,
+      d,
+      motionView,
+      reactiveView,
+      ctx.depthView,
+      ctx.targets?.internalWidth,
+      ctx.targets?.internalHeight,
+      ctx.width,
+      ctx.height,
+    );
   }
 
   #drawBatches(
@@ -1153,7 +1154,21 @@ export class WaterPass implements RenderPass {
     }
     const sharedObj = ctx.sharedColorPass;
     this.#lastDrawn = drawCount;
+    this.#pendingMotionSeq = -1;
+    const camMoved = this.#poseTracker.shouldUpdateMotion(ctx);
     if (drawCount > 0 && this.#bindGroup) {
+      const mCtx = ctx as WaterFrameContext & { reactiveView?: GPUTextureView };
+      const wantsMotionOrReactive = Boolean(
+        (camMoved && mCtx.targets?.views?.motion) || mCtx.reactiveView,
+      );
+      if (wantsMotionOrReactive) {
+        if (sharedObj) {
+          this.#pendingMotionSeq = seq !== undefined ? seq : -2;
+          this.#pendingMotionMoved = camMoved;
+        } else {
+          this.#encodeMotionReactive(mCtx, camMoved);
+        }
+      }
       this.#ensureDepthBindGroup(device, ctx.depthView);
       if (this.#depthBindGroup) {
         const p = this.#paramsData;
@@ -1275,38 +1290,8 @@ export class WaterPass implements RenderPass {
     if (subDepth > 0 && this.#underwaterPipeline && this.#underwaterBuffer) {
       this.#ensureUnderwaterBindGroup(device, ctx.depthView);
       if (this.#uwBindGroup) {
-        const uw = this.#uwData;
-        uw[0] = Number.isFinite(this.#look.absorptionPerM[0])
-          ? Math.max(0, this.#look.absorptionPerM[0])
-          : 0;
-        uw[1] = Number.isFinite(this.#look.absorptionPerM[1])
-          ? Math.max(0, this.#look.absorptionPerM[1])
-          : 0;
-        uw[2] = Number.isFinite(this.#look.absorptionPerM[2])
-          ? Math.max(0, this.#look.absorptionPerM[2])
-          : 0;
-        uw[3] = subDepth;
-        uw[4] = Number.isFinite(this.#look.scatterRGB[0])
-          ? Math.max(0, this.#look.scatterRGB[0]) * 2.4
-          : 0;
-        uw[5] = Number.isFinite(this.#look.scatterRGB[1])
-          ? Math.max(0, this.#look.scatterRGB[1]) * 2.4
-          : 0;
-        uw[6] = Number.isFinite(this.#look.scatterRGB[2])
-          ? Math.max(0, this.#look.scatterRGB[2]) * 2.4
-          : 0;
-        uw[7] = NEAR_M;
-        uw[8] = Number.isFinite(this.#look.emissiveRGB[0])
-          ? Math.max(0, this.#look.emissiveRGB[0])
-          : 0;
-        uw[9] = Number.isFinite(this.#look.emissiveRGB[1])
-          ? Math.max(0, this.#look.emissiveRGB[1])
-          : 0;
-        uw[10] = Number.isFinite(this.#look.emissiveRGB[2])
-          ? Math.max(0, this.#look.emissiveRGB[2])
-          : 0;
-        uw[11] = 1.0;
-        device.queue.writeBuffer(this.#underwaterBuffer, 0, uw);
+        packUnderwaterUniforms(this.#uwData, this.#look, subDepth, NEAR_M);
+        device.queue.writeBuffer(this.#underwaterBuffer, 0, this.#uwData);
         const sharedUwPipe = resolveSharedColorPipeline(
           sharedObj,
           this.#underwaterPipeline,
@@ -2375,6 +2360,10 @@ export class WaterPass implements RenderPass {
     this.#paramsUploaded = false;
     this.#lastUploadedBytes = 0;
     this.#pendingSpecialized.clear();
+    this.#poseTracker.reset();
+    this.#motionReactive.destroy();
+    this.#pendingMotionSeq = -1;
+    this.#pendingMotionMoved = false;
     this.#ring = null;
     this.#device = null;
   }
