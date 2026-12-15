@@ -51,6 +51,7 @@ interface GridWasmExports {
 interface GridWasmState {
   readonly exports: GridWasmExports;
   lastBuffer: ArrayBuffer | null;
+  i32: Int32Array;
   u8: Uint8Array;
   f64: Float64Array;
 }
@@ -133,6 +134,7 @@ function ensureGridBytes(s: GridWasmState, neededBytes: number): boolean {
   const buf = s.exports.mem.buffer;
   if (s.lastBuffer !== buf) {
     s.lastBuffer = buf;
+    s.i32 = new Int32Array(buf);
     s.u8 = new Uint8Array(buf);
     s.f64 = new Float64Array(buf);
   }
@@ -171,6 +173,7 @@ export function getGridState(): GridWasmState | null {
     cachedGridState = {
       exports,
       lastBuffer: buf,
+      i32: new Int32Array(buf),
       u8: new Uint8Array(buf),
       f64: new Float64Array(buf),
     };
