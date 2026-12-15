@@ -1,4 +1,5 @@
 import {
+  type AmbientMusicController,
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
   computeBiomeAmbienceTargets,
   createAudioDirector,
@@ -815,7 +816,7 @@ describe('apps/web/src/audio-director', () => {
       }
     }
 
-    const stubMusic = () =>
+    const stubMusic = (): AmbientMusicController =>
       ({
         profile: {
           ringKey: 'k',
@@ -840,10 +841,7 @@ describe('apps/web/src/audio-director', () => {
         triggerBloom() {},
         stats: () => ({ activeVoices: 0, blooms: 0 }),
         stop() {},
-      }) as unknown as ReturnType<
-        NonNullable<Parameters<typeof attachAudioDirector>[1]>['createMusic'] &
-          ((...args: never[]) => unknown)
-      >;
+      }) as unknown as AmbientMusicController;
 
     const winTarget = new FakeEventTarget();
     let ctrlA: ReturnType<typeof attachAudioDirector> | null = null;
