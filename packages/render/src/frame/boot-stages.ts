@@ -1,11 +1,12 @@
-// Two-stage Renderer pass initialization helpers (#6353):
+// Two-stage Renderer pass initialization helpers (#6353, #6555):
 // Partitions active default passes into Frame-1 core (`<= 8` simultaneously active passes)
-// so sky + terrain + water + resolve draw Frame 1 and wire `TerrainPass.setJobPool` immediately,
-// while deferring secondary passes asynchronously to Stage 2.
+// and further splits Stage 1 into Stage-1A (terrain + sky, unblocking `TerrainPass.setJobPool`
+// immediately) vs Stage-1B (`water`, `resolve`, `post`), while deferring secondary passes to Stage 2.
 import type { RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import type { PassMeta, PassModule } from './pass-filter.ts';
 
-/** Fallback delay before kicking Stage 2 if no `frame()` call arrives first (ms). */
+/** Fallback delay before kicking the next deferred boot stage if no `frame()` arrives first (ms). */
 const STAGE2_FALLBACK_DELAY_MS = 32;
 
 /**
@@ -27,12 +28,48 @@ export const STAGE1_BOOT_PASS_IDS: ReadonlySet<string> = new Set([
   'debug',
 ]);
 
+/**
+ * Stage-1 pass IDs decoupled from blocking `TerrainPass` mount and `JobPool` handoff (#6555).
+ * They remain bundled in `default-passes` (zero extra fetch) and mount in Stage-1B immediately
+ * after Stage-1A; `Renderer`'s built-in fallback `ToneMap` handles presentation until `post` lands.
+ */
+export const STAGE1B_DEFERRED_PASS_IDS: ReadonlySet<string> = new Set(['water', 'resolve', 'post']);
+
+/** Stage identifier recorded on `render.stage1_init` telemetry events. */
+export type StageInitLabel = 'stage1' | 'stage1a' | 'stage1b';
+
+/** Emits a single per-stage `render.stage1_init` event with per-pass compile/init durations (ms). */
+export function emitStageInitTelemetry(
+  stage: StageInitLabel,
+  totalMs: number,
+  passes: Record<string, number>,
+): void {
+  if (Object.keys(passes).length === 0) return;
+  obs.event('render.stage1_init', {
+    stage,
+    totalMs: Math.round(totalMs * 10) / 10,
+    passes,
+  });
+}
+
 export interface PassSlot {
   readonly id: string;
   meta: PassMeta | undefined;
   module: PassModule | null;
   readonly load: (() => Promise<PassModule>) | null;
   loadPromise: Promise<PassModule> | null;
+}
+
+/** Starts loading every unloaded `PassSlot` concurrently and attaches rejection suppression. */
+export function preloadPassSlots(slots: readonly PassSlot[]): Map<PassSlot, Promise<PassModule>> {
+  const pending = new Map<PassSlot, Promise<PassModule>>();
+  for (const s of slots) {
+    if (s.module !== null) continue;
+    const p = loadPassSlot(s);
+    p.catch(() => {});
+    pending.set(s, p);
+  }
+  return pending;
 }
 
 /** Deduplicates dynamic `PassModule` loads for a lazy `PassSlot` across pre-warm and batch init. */
@@ -63,6 +100,7 @@ interface PendingStage2Boot {
   readonly ring: RingSpec;
   readonly setupGen: number;
   readonly reconcileGen: number;
+  readonly stageLabel?: StageInitLabel;
   readonly onKick: (entry: PendingStage2Boot) => void;
 }
 
@@ -91,65 +129,108 @@ export function partitionBootSlots<T extends { readonly id: string }>(
   return { stage1, stage2 };
 }
 
-/** Coordinates deferred Stage-2 secondary pass mounting and active mount tracking (#6353). */
+/**
+ * Splits Stage-1 slots into Stage-1A (terrain + sky, mounted first so `TerrainPass` gets its
+ * job pool without waiting on `water`/`resolve`/`post`) and Stage-1B (`#6555`). When two-stage
+ * boot is disabled or either side is empty, returns all slots in `stage1a` so nothing stalls.
+ */
+export function partitionStage1Slots<T extends { readonly id: string }>(
+  stage1: readonly T[],
+  twoStageBoot: boolean,
+): { stage1a: T[]; stage1b: T[] } {
+  if (!twoStageBoot || stage1.length <= 1) {
+    return { stage1a: [...stage1], stage1b: [] };
+  }
+  const stage1a: T[] = [];
+  const stage1b: T[] = [];
+  for (let i = 0; i < stage1.length; i++) {
+    const slot = stage1[i] as T;
+    if (STAGE1B_DEFERRED_PASS_IDS.has(slot.id)) stage1b.push(slot);
+    else stage1a.push(slot);
+  }
+  if (stage1a.length === 0 || stage1b.length === 0) {
+    return { stage1a: [...stage1], stage1b: [] };
+  }
+  return { stage1a, stage1b };
+}
+
+/** Coordinates deferred Stage-1B / Stage-2 pass mounting and active mount tracking (#6353, #6555). */
 export class Stage2BootScheduler {
-  #pending: PendingStage2Boot | null = null;
+  #queue: PendingStage2Boot[] = [];
   #timer: ReturnType<typeof setTimeout> | null = null;
-  #scheduledAfterFrame = false;
+  #scheduledImmediate = false;
   readonly #activeMounts = new Set<Promise<void>>();
 
-  /** True when Stage-2 passes remain queued or are currently mounting. */
+  /** True when deferred passes remain queued or are currently mounting. */
   get hasPending(): boolean {
-    return this.#pending !== null || this.#activeMounts.size > 0;
+    return this.#queue.length > 0 || this.#activeMounts.size > 0;
   }
 
-  /** Queues Stage-2 passes with a bounded fallback timer in case no `frame()` loop runs. */
-  queue(entry: PendingStage2Boot): void {
+  /** Queues non-empty Stage-1B and Stage-2 batches in order with a bounded fallback timer. */
+  queueDeferred(
+    stage1b: PassSlot[],
+    stage2: PassSlot[],
+    ring: RingSpec,
+    setupGen: number,
+    reconcileGen: number,
+    onKick: (entry: PendingStage2Boot) => void,
+  ): void {
     this.cancelPending();
-    this.#pending = entry;
+    if (stage1b.length > 0) {
+      this.#queue.push({
+        slots: stage1b,
+        ring,
+        setupGen,
+        reconcileGen,
+        stageLabel: 'stage1b',
+        onKick,
+      });
+    }
+    if (stage2.length > 0) {
+      this.#queue.push({ slots: stage2, ring, setupGen, reconcileGen, onKick });
+    }
+    if (this.#queue.length === 0) return;
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      this.#scheduledImmediate = false;
       this.kick();
     }, STAGE2_FALLBACK_DELAY_MS);
   }
 
-  /** Schedules any queued Stage-2 batch immediately after Frame 1 finishes without blocking it. */
+  /** Schedules the next queued deferred batch immediately after Frame 1 without blocking it. */
   scheduleAfterFrame1(): void {
-    if (!this.#pending || this.#scheduledAfterFrame) return;
-    this.#scheduledAfterFrame = true;
-    this.#clearTimer();
-    this.#timer = setTimeout(() => {
-      this.#timer = null;
-      this.kick();
-    }, 0);
+    if (this.#queue.length === 0 || this.#scheduledImmediate || this.#activeMounts.size > 0) return;
+    this.#scheduleSoon();
   }
 
-  /** Synchronously starts any pending Stage-2 mount and clears pending timers. */
+  /** Synchronously starts the next queued deferred mount and clears pending timers. */
   kick(): void {
     this.#clearTimer();
-    const entry = this.#pending;
+    this.#scheduledImmediate = false;
+    const entry = this.#queue.shift();
     if (!entry) return;
-    this.#pending = null;
-    this.#scheduledAfterFrame = false;
     entry.onKick(entry);
   }
 
-  /** Tracks an in-flight `#mountAdditionalPasses` promise until settlement. */
+  /** Tracks an in-flight `#mountAdditionalPasses` promise and advances the queue on settlement. */
   trackMount(promise: Promise<void>): void {
     this.#activeMounts.add(promise);
     void promise.finally(() => {
       this.#activeMounts.delete(promise);
+      if (this.#queue.length > 0 && this.#activeMounts.size === 0 && !this.#scheduledImmediate) {
+        this.#scheduleSoon();
+      }
     });
   }
 
-  /** Cancels unstarted Stage-2 work and timers on teardown or ring reconciliation. */
+  /** Cancels unstarted deferred work and timers on teardown or ring reconciliation. */
   cancelPending(): void {
     this.#clearTimer();
-    this.#pending = null;
-    this.#scheduledAfterFrame = false;
+    this.#queue.length = 0;
+    this.#scheduledImmediate = false;
   }
 
-  /** Kicks any queued Stage-2 passes and waits until all active pass mounts settle. */
+  /** Kicks every queued deferred batch in order and waits until all active pass mounts settle. */
   async waitUntilSettled(getInFlightInit?: () => Promise<void> | null): Promise<void> {
     while (true) {
       const initPromise = getInFlightInit?.();
@@ -157,12 +238,26 @@ export class Stage2BootScheduler {
         await initPromise;
         continue;
       }
-      if (this.#pending) {
-        this.kick();
+      if (this.#activeMounts.size > 0) {
+        await Promise.all([...this.#activeMounts]);
+        continue;
       }
-      if (this.#activeMounts.size === 0) break;
-      await Promise.all([...this.#activeMounts]);
+      if (this.#queue.length === 0) break;
+      this.kick();
+      if (this.#activeMounts.size > 0) {
+        await Promise.all([...this.#activeMounts]);
+      }
     }
+  }
+
+  #scheduleSoon(): void {
+    this.#clearTimer();
+    this.#scheduledImmediate = true;
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      this.#scheduledImmediate = false;
+      this.kick();
+    }, 0);
   }
 
   #clearTimer(): void {

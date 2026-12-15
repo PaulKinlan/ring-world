@@ -396,7 +396,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
-    this.#initToken++;
+    const token = ++this.#initToken;
     this.#destroyed = false;
     try {
       this.#layout = device.createBindGroupLayout({
@@ -440,17 +440,19 @@ export class OverviewSkirtPass implements FrameHookPass {
           useF16,
         );
       let usedF16 = hasF16;
-      let compiled: ReturnType<typeof buildBasePipelines>;
+      let compiled: Awaited<ReturnType<typeof buildBasePipelines>>;
       if (!hasF16) {
-        compiled = buildBasePipelines(false);
+        compiled = await buildBasePipelines(false);
       } else {
         try {
-          compiled = buildBasePipelines(true);
+          compiled = await buildBasePipelines(true);
         } catch {
+          if (token !== this.#initToken) return;
           usedF16 = false;
-          compiled = buildBasePipelines(false);
+          compiled = await buildBasePipelines(false);
         }
       }
+      if (token !== this.#initToken) return;
       this.#pipelineLayout = pipelineLayout;
       this.#module = compiled.module;
       this.#pipeline = compiled.pipeline;

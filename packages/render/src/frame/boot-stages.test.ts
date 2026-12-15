@@ -4,10 +4,15 @@ import {
   type ShaderDebugMode,
   type SidekickRenderUpdate,
 } from '@arcward/core';
-import { stopObs } from '@arcward/obs';
+import { obs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { partitionBootSlots, STAGE1_BOOT_PASS_IDS } from './boot-stages.ts';
+import {
+  partitionBootSlots,
+  partitionStage1Slots,
+  STAGE1_BOOT_PASS_IDS,
+  STAGE1B_DEFERRED_PASS_IDS,
+} from './boot-stages.ts';
 import type { LazyPassEntry } from './pass-filter.ts';
 import { discoverLazyPasses, enabledLazyPasses } from './passes-lazy.ts';
 import { Renderer } from './renderer.ts';
@@ -232,6 +237,19 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
     expect(partitionBootSlots(candidates, false).stage2).toEqual([]);
     expect(partitionBootSlots([{ id: 'custom-a' }, { id: 'custom-b' }], true).stage2).toEqual([]);
     expect(STAGE1_BOOT_PASS_IDS.has('terrain')).toBe(true);
+    expect([...STAGE1B_DEFERRED_PASS_IDS].sort()).toEqual(['post', 'resolve', 'water']);
+
+    const s1Split = partitionStage1Slots(stage1, true);
+    expect(s1Split.stage1a.map((s) => s.id).sort()).toEqual([
+      'atmo-hifi-apply',
+      'atmosphere-hifi',
+      'hifi-sky',
+      'horizon-skirt',
+      'terrain',
+    ]);
+    expect(s1Split.stage1b.map((s) => s.id).sort()).toEqual(['post', 'resolve', 'water']);
+    expect(partitionStage1Slots(stage1, false).stage1b).toEqual([]);
+    expect(partitionStage1Slots([{ id: 'water' }, { id: 'post' }], true).stage1b).toEqual([]);
   });
 
   it('mounts Stage 1, fires onPasses, draws Frame 1 before Stage 2 resolves, then mounts Stage 2 in order with hooks', async () => {
@@ -399,29 +417,31 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
         },
       });
 
+      const eventSpy = vi.spyOn(obs, 'event');
       const ring = debugRing();
       r.setRing(ring);
       for (let i = 0; i < 10 && onPassesHistory.length === 0; i++) await Promise.resolve();
       expect(onPassesHistory.length).toBe(1);
 
-      // Stage 1 only is mounted and wired immediately; trees/shader-debug/sidekick are not loaded yet.
-      expect(r.stats.passes).toEqual(['hifi-sky', 'terrain', 'water']);
-      expect(onPassesHistory[0]).toEqual(['hifi-sky', 'terrain', 'water']);
+      // Stage-1A only (terrain + sky) mounts and fires onPasses immediately; Stage-1B (`water`)
+      // and Stage-2 (`trees`/`shader-debug`/`sidekick`) do not block terrain's jobPool handoff (#6555).
+      expect(r.stats.passes).toEqual(['hifi-sky', 'terrain']);
+      expect(onPassesHistory[0]).toEqual(['hifi-sky', 'terrain']);
       expect(stage2LoadCount).toBe(0);
 
-      // Frame 1 executes immediately with Stage-1 passes before Stage 2 resolves!
+      // Frame 1 executes immediately with Stage-1A passes before Stage-1B / Stage-2 resolve!
       r.frame(16);
       expect(r.firstFrameMs).toBeGreaterThanOrEqual(0);
       expect(events).toContain('encode:terrain');
       expect(events).toContain('encode:hifi-sky');
-      expect(events).toContain('encode:water');
+      expect(events).not.toContain('encode:water');
       expect(events).not.toContain('encode:trees');
 
-      // Kick / await Stage 2 settlement.
+      // Kick / await Stage-1B + Stage-2 settlement in order.
       releaseStage2();
       await r.whenPassesSettled();
 
-      // Stage-2 passes mounted in canonical PASS_ORDER and received pre-buffered hooks.
+      // Stage-1B (`water`) and Stage-2 passes mounted in canonical PASS_ORDER with pre-buffered hooks.
       expect(r.stats.passes).toEqual([
         'hifi-sky',
         'terrain',
@@ -430,10 +450,23 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
         'shader-debug',
         'sidekick',
       ]);
-      expect(onPassesHistory).toHaveLength(2);
-      expect(onPassesHistory[1]).toEqual(r.stats.passes);
+      expect(onPassesHistory).toHaveLength(3);
+      expect(onPassesHistory[1]).toEqual(['hifi-sky', 'terrain', 'water']);
+      expect(onPassesHistory[2]).toEqual(r.stats.passes);
       expect(shaderDebugMode).toBe('normals');
       expect(sidekickUpdates.length).toBeGreaterThanOrEqual(1);
+
+      // Per-pass Stage-1A and Stage-1B init telemetry emitted without core contract changes.
+      const stageInitEvents = eventSpy.mock.calls
+        .filter(([name]) => name === 'render.stage1_init')
+        .map(
+          ([, data]) => data as { stage: string; totalMs: number; passes: Record<string, number> },
+        );
+      expect(stageInitEvents.map((e) => e.stage)).toEqual(['stage1a', 'stage1b']);
+      expect(Object.keys(stageInitEvents[0]?.passes ?? {}).sort()).toEqual(['hifi-sky', 'terrain']);
+      expect(Object.keys(stageInitEvents[1]?.passes ?? {}).sort()).toEqual(['water']);
+      expect(stageInitEvents[0]?.totalMs).toBeGreaterThanOrEqual(0);
+      eventSpy.mockRestore();
 
       // Frame 2 draws Stage 1 + Stage 2 together.
       r.frame(32);
