@@ -15,6 +15,7 @@ import {
 import { buildAllBuildingMeshes } from './meshes.ts';
 import {
   BUILDING_INSTANCE_FLOATS,
+  BUILDING_VERTEX_FLOATS,
   type BuildingRenderBatch,
   MAX_VISIBLE_BUILDINGS,
 } from './types.ts';
@@ -62,6 +63,30 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
 
     if (hasWat2Wasm()) {
       execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+  });
+
+  it.each(['WASM', 'TS'])('%s normals point away from each prism interior', (backend) => {
+    setBuildingWasmDisabled(backend === 'TS');
+    expect(isBuildingWasmActive()).toBe(backend === 'WASM');
+    const { vertices: v } = buildAllBuildingMeshes();
+    const stride = BUILDING_VERTEX_FLOATS;
+    const prism = 6 * 4 * stride;
+    expect(v.length % prism).toBe(0);
+    for (let base = 0; base < v.length; base += prism) {
+      // The mean of the eight corners on the two caps lies inside even tapered prisms.
+      const center = [0, 1, 2].map((axis) => {
+        let sum = 0;
+        for (let i = 0; i < 8; i++) sum += v[base + i * stride + axis] ?? NaN;
+        return sum / 8;
+      });
+      for (let i = base; i < base + prism; i += stride) {
+        const dot = center.reduce(
+          (sum, c, axis) => sum + ((v[i + axis] ?? NaN) - c) * (v[i + 4 + axis] ?? NaN),
+          0,
+        );
+        expect(dot).toBeGreaterThan(0);
+      }
     }
   });
 
