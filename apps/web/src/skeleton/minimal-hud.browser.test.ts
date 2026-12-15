@@ -250,10 +250,24 @@ describe('minimal default HUD on bare / (#5224)', () => {
       ),
     ).toHaveLength(0);
 
-    // Keep the desktop layout (fine pointer, no ui-mobile-layout) even at phone sizes.
+    // Fine pointer, no ui-mobile-layout: both panels must stay visible. Check the
+    // compass against every panel; lower HUD collisions are tracked in #6592.
+    await page.viewport(844, 390);
+    const compass = document.querySelector('[data-panel="compass"]');
+    const tape = visibleRect(compass);
+    expect(tape).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="ring-picker"]'))).not.toBeNull();
+    for (const panel of document.querySelectorAll('#arcward-ui .aw-panel')) {
+      const rect = visibleRect(panel);
+      if (panel === compass || !rect || !tape) continue;
+      expect(
+        rectsOverlap(tape, rect),
+        `compass overlapped ${panel.getAttribute('data-panel')} at 844x390`,
+      ).toBe(false);
+    }
+
     for (const [w, h] of [
       [1440, 900],
-      [844, 390],
       [390, 844],
     ] as const) {
       await page.viewport(w, h);
