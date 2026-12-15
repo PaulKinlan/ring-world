@@ -104,4 +104,58 @@ describe('per-class stellar and atmospheric scattering signatures (#287)', () =>
     expect(spinFor(Number.NaN, 1)).toBe(0);
     expect(spinFor(5e6, Number.POSITIVE_INFINITY)).toBe(0);
   });
+
+  it('unlocks all 5 star classes and star-coupled sky tints across v2 bare-/ procedural rings (#6609)', () => {
+    const counts: Record<string, number> = {};
+    const skyKeys = new Set<string>();
+    for (let i = 0; i < 100; i++) {
+      const name = `procedural-ring-${i}`;
+      const { spec, corrected } = ringSpecFromName(
+        name,
+        { ringClass: 'small' },
+        { classAtmosphere: true, terrainVersion: 2 },
+      );
+      expect(specProblems(spec), name).toEqual([]);
+      expect(Math.max(...spec.star.colorRGB)).toBe(1);
+      expect(Math.max(...spec.atmosphere.tintRGB)).toBe(1);
+      counts[spec.star.starClass] = (counts[spec.star.starClass] ?? 0) + 1;
+      skyKeys.add(spec.atmosphere.tintRGB.map((v) => v.toFixed(2)).join(':'));
+
+      // Exact round-trip determinism on seed + corrected overrides.
+      const again = ringSpecFromSeed(spec.seed, spec.name, corrected, {
+        classAtmosphere: true,
+        terrainVersion: 2,
+      });
+      expect(ringKey(again.spec)).toBe(ringKey(spec));
+      expect(again.corrected).toEqual(corrected);
+    }
+
+    for (const id of ['yellow', 'orange', 'red', 'binary', 'white']) {
+      expect(counts[id] ?? 0, `expected star class ${id} across 100 v2 rings`).toBeGreaterThan(0);
+    }
+    expect(skyKeys.size).toBeGreaterThan(40);
+
+    // Red-dwarf v2 rings carry warmer rose-violet sky scatter than white-star sapphire skies.
+    const redRing = ringSpecFromName(
+      'cinder-basin',
+      { ringClass: 'small', starClass: 'red' },
+      { classAtmosphere: true, terrainVersion: 2 },
+    ).spec;
+    const whiteRing = ringSpecFromName(
+      'cinder-basin',
+      { ringClass: 'small', starClass: 'white' },
+      { classAtmosphere: true, terrainVersion: 2 },
+    ).spec;
+    expect(redRing.atmosphere.tintRGB[0]).toBeGreaterThan(whiteRing.atmosphere.tintRGB[0] * 2);
+    expect(redRing.star.colorRGB).toEqual(starClass('red').colorRGB);
+
+    // starInside luminosity constraint still holds on v2 great rings.
+    const hugeGreatV2 = ringSpecFromName(
+      'cinder-basin',
+      { ringClass: 'great', radiusM: 5.0e11 },
+      { classAtmosphere: true, terrainVersion: 2 },
+    ).spec;
+    expect(specProblems(hugeGreatV2)).toEqual([]);
+    expect(hugeGreatV2.star.starClass).toBe('white');
+  });
 });

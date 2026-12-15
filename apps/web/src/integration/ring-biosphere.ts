@@ -22,6 +22,14 @@ interface FloraGrammarTarget {
   ): void;
 }
 
+interface GroundCoverBiosphereTarget {
+  setBiospherePalette(
+    grammars: readonly FloraGrammar[] | null,
+    mutation?: RingProvinceMutation | null,
+    provinceStyleId?: string,
+  ): void;
+}
+
 interface RingBiosphereProfile {
   readonly styleId: string;
   readonly mutation: RingProvinceMutation | null;
@@ -47,6 +55,11 @@ const takesFloraGrammars = (p: unknown): p is FloraGrammarTarget =>
   typeof p === 'object' &&
   typeof (p as Partial<FloraGrammarTarget>).setFloraGrammars === 'function';
 
+const takesGroundCoverBiosphere = (p: unknown): p is GroundCoverBiosphereTarget =>
+  p !== null &&
+  typeof p === 'object' &&
+  typeof (p as Partial<GroundCoverBiosphereTarget>).setBiospherePalette === 'function';
+
 function safeApply(fn: () => void, kind: string): void {
   try {
     fn();
@@ -57,8 +70,9 @@ function safeApply(fn: () => void, kind: string): void {
 
 /**
  * Derives and caches per-ring `FloraGrammar` palettes and `RingProvinceMutation` 19-layer PBR
- * surface settings, pushing updates to `TreesPass` and `TerrainPass` on ring switch or pass
- * re-attachment while keeping canonical `amber-hollow` defaults untouched unless `?flags=tree-of-life`.
+ * surface settings, pushing updates to `TreesPass`, `GroundCoverPass`, and `TerrainPass` on ring
+ * switch or pass re-attachment while keeping canonical `amber-hollow` defaults untouched unless
+ * `?flags=tree-of-life`.
  */
 export function createRingBiosphereSync(
   source: WorldgenSource = lazyRenderWorldgen,
@@ -71,6 +85,7 @@ export function createRingBiosphereSync(
   let key: RingKey | null = null;
   let surfaceTargets: readonly SurfaceProvinceTarget[] = [];
   let floraTargets: readonly FloraGrammarTarget[] = [];
+  let groundCoverTargets: readonly GroundCoverBiosphereTarget[] = [];
 
   let loading = false;
   const resolveProfile = (wg: RenderWorldgen, s: RingSpec, k: RingKey): RingBiosphereProfile => {
@@ -108,6 +123,9 @@ export function createRingBiosphereSync(
 
   const applyCanonical = (): void => {
     for (const t of floraTargets) safeApply(() => t.setFloraGrammars(null), 'render.floraGrammars');
+    for (const t of groundCoverTargets) {
+      safeApply(() => t.setBiospherePalette(null, null, undefined), 'render.groundCoverBiosphere');
+    }
     for (const t of surfaceTargets) {
       safeApply(
         () => t.setSurfaceProvince(undefined, { mutation: null }),
@@ -117,7 +135,13 @@ export function createRingBiosphereSync(
   };
 
   const sync = (): void => {
-    if (!spec || !key || (surfaceTargets.length === 0 && floraTargets.length === 0)) return;
+    if (
+      !spec ||
+      !key ||
+      (surfaceTargets.length === 0 && floraTargets.length === 0 && groundCoverTargets.length === 0)
+    ) {
+      return;
+    }
     if (noBiosphereFlag) {
       applyCanonical();
       return;
@@ -155,6 +179,17 @@ export function createRingBiosphereSync(
     for (const t of floraTargets) {
       safeApply(() => t.setFloraGrammars(prof.grammars), 'render.floraGrammars');
     }
+    for (const t of groundCoverTargets) {
+      safeApply(
+        () =>
+          t.setBiospherePalette(
+            prof.grammars,
+            noProvinceMutationsFlag ? null : prof.mutation,
+            prof.styleId,
+          ),
+        'render.groundCoverBiosphere',
+      );
+    }
     for (const t of surfaceTargets) {
       safeApply(() => t.setSurfaceProvince(prof.styleId, pOpts), 'render.surfaceProvince');
     }
@@ -174,12 +209,15 @@ export function createRingBiosphereSync(
     setPasses(passes) {
       const nextSurface: SurfaceProvinceTarget[] = [];
       const nextFlora: FloraGrammarTarget[] = [];
+      const nextGroundCover: GroundCoverBiosphereTarget[] = [];
       for (const p of passes) {
         if (takesSurfaceProvince(p)) nextSurface.push(p);
         if (takesFloraGrammars(p)) nextFlora.push(p);
+        if (takesGroundCoverBiosphere(p)) nextGroundCover.push(p);
       }
       surfaceTargets = nextSurface;
       floraTargets = nextFlora;
+      groundCoverTargets = nextGroundCover;
     },
     sync,
   };
