@@ -4,7 +4,6 @@
 // shell installs only where the primary pointer is coarse, unless `mobile-shell` is in the
 // link (desktop testing). `?flags=no-mobile-shell` turns it off everywhere.
 import { parseFlags } from '@arcward/core';
-import { peekSharedAudioGestureContext } from '../audio/gesture-unlock.ts';
 import { isCoarsePointer } from '../mobile/coarse-pointer.ts';
 import { installMobileShell, type MobileShell } from '../mobile/shell.ts';
 import {
@@ -14,6 +13,7 @@ import {
 } from '../skeleton/flag-helpers.ts';
 
 export const MOBILE_SHELL_FLAG = 'mobile-shell';
+const SHARED_AUDIO_PEEK_SYMBOL = Symbol.for('arcward.audio.peekSharedAudioGestureContext');
 
 /** Whether the shell goes on: forced by the link, or a coarse primary pointer. */
 export function wantsMobileShell(
@@ -32,9 +32,12 @@ function disposeShell(mine: MobileShell): void {
   if (shell === mine) shell = undefined;
 }
 
-/** Resumes an already-created suspended shared AudioContext inside the tap gesture without allocating one or blocking `shell.start()` on a suspended/headless promise. */
+/** Resumes an already-created suspended shared AudioContext inside the tap gesture without allocating one, importing audio/boot-shared, or blocking `shell.start()`. */
 function startSharedAudio(): void {
-  const ctx = peekSharedAudioGestureContext();
+  const peek = (globalThis as unknown as Record<symbol, (() => AudioContext | null) | undefined>)[
+    SHARED_AUDIO_PEEK_SYMBOL
+  ];
+  const ctx = typeof peek === 'function' ? peek() : null;
   if (ctx?.state !== 'suspended' || typeof ctx.resume !== 'function') return;
   void Promise.resolve(ctx.resume()).catch(() => {});
 }

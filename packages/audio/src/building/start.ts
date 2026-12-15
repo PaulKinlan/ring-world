@@ -1,9 +1,11 @@
 // Main-thread loader & lazy AudioWorklet handle for `'arcward-building'` (#1453).
 // When `active !== true`, zero AudioWorkletNodes are created until activated or triggered.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   BUILDING_PROCESSOR,
   type BuildingAudioIn,
@@ -190,7 +192,7 @@ export function startBuildingAudio(
 
     const outNode = output;
     bootPromise = (async () => {
-      await ctx.audioWorklet.addModule(buildingWorkletUrl);
+      await addTrustedAudioWorkletModule(ctx, buildingWorkletUrl);
       if (stopped || failed || ctx.state === 'closed') return;
       const processorOptions: BuildingWorkletOptions = {
         initialParams: { ...currentParams },
