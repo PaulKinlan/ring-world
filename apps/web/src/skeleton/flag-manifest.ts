@@ -9,7 +9,7 @@ import {
   EAGER_DEFAULT_CONFIGURE_FLAGS,
 } from 'virtual:arcward-flag-manifest';
 import { parseFlags } from '@arcward/core';
-import { isSharedRoutePath } from '../base-path.ts';
+import { hasDayHashMarker, isDayRoutePath, isSharedRoutePath } from '../base-path.ts';
 import { isLikelyMobileColdBoot } from '../mobile/coarse-pointer.ts';
 import type { FeatureFlag } from './flag-helpers.ts';
 
@@ -104,6 +104,26 @@ function readGlobalPathname(): string {
   }
 }
 
+function readGlobalHash(): string {
+  try {
+    return typeof globalThis.location?.hash === 'string' ? globalThis.location.hash : '';
+  } catch {
+    return '';
+  }
+}
+
+function needsDayRoutePreload(pathname: string, search: string, hash: string): boolean {
+  if (
+    (!isDayRoutePath(pathname) && !hasDayHashMarker(hash)) ||
+    resolvedFlags.has('ring-of-the-day')
+  ) {
+    return false;
+  }
+  const req = parseFlags(search);
+  if (req.has('no-ring-of-the-day') || req.has('-ring-of-the-day')) return false;
+  return Boolean(descriptorByName.get('ring-of-the-day')?.configure);
+}
+
 function needsSharedWorldsPreload(pathname: string, search: string): boolean {
   if (!isSharedRoutePath(pathname) || resolvedFlags.has('shared-worlds')) return false;
   const req = parseFlags(search);
@@ -123,14 +143,17 @@ function needsMobileShellPreload(search: string): boolean {
 /**
  * True when `?flags=` explicitly requests any opt-in flag that defines `configure()` and is
  * not yet loaded in memory, when a `/w/` shared route requires `shared-worlds` on tick 0,
- * or when a touch/coarse-pointer/`?flags=mobile-shell` boot needs `mobile-shell` on tick 0.
+ * when a `/day/` or `#day=` arrival requires `ring-of-the-day` on tick 0, or when a
+ * touch/coarse-pointer/`?flags=mobile-shell` boot needs `mobile-shell` on tick 0.
  */
 export function needsOptInConfigurePreload(
   search: string,
   pathname = readGlobalPathname(),
+  hash = readGlobalHash(),
 ): boolean {
   return (
     optInConfigureDescriptors(search).length > 0 ||
+    needsDayRoutePreload(pathname, search, hash) ||
     needsSharedWorldsPreload(pathname, search) ||
     needsMobileShellPreload(search)
   );
@@ -140,9 +163,13 @@ export function needsOptInConfigurePreload(
 export async function preloadOptInConfigureFlags(
   search: string,
   pathname = readGlobalPathname(),
+  hash = readGlobalHash(),
 ): Promise<void> {
   const tasks: Promise<void>[] = [];
-  if (optInConfigureDescriptors(search).length > 0) {
+  if (
+    optInConfigureDescriptors(search).length > 0 ||
+    needsDayRoutePreload(pathname, search, hash)
+  ) {
     tasks.push(ensureOptInLazyFlags());
   }
   if (needsSharedWorldsPreload(pathname, search) || needsMobileShellPreload(search)) {

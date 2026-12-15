@@ -12,6 +12,14 @@ const mockState = vi.hoisted(() => ({
   lastOpts: undefined as { mountTrigger?: boolean; startOpen?: boolean } | undefined,
   setOpenCalls: [] as boolean[],
   stopCalls: 0,
+  seedAttachCalls: 0,
+  seedSetOpenCalls: [] as boolean[],
+  seedStopCalls: 0,
+  rotdAttachCalls: 0,
+  rotdCollapsedCalls: [] as boolean[],
+  rotdCalendarCalls: 0,
+  rotdStopCalls: 0,
+  dayGalleryStopCalls: 0,
 }));
 
 vi.mock('../field-guide/boot.ts', () => ({
@@ -33,6 +41,52 @@ vi.mock('../field-guide/boot.ts', () => ({
   },
 }));
 
+vi.mock('../seed-carrying/boot.ts', () => ({
+  attachSeedCarrying: (_app: App, opts?: { readonly startOpen?: boolean }) => {
+    mockState.seedAttachCalls++;
+    if (opts?.startOpen) mockState.seedSetOpenCalls.push(true);
+    return {
+      refresh() {},
+      setOpen(next = true) {
+        mockState.seedSetOpenCalls.push(next);
+      },
+      stop() {
+        mockState.seedStopCalls++;
+      },
+    };
+  },
+}));
+
+vi.mock('../ring-of-the-day/boot.ts', () => ({
+  attachRingOfTheDay: () => {
+    mockState.rotdAttachCalls++;
+    return {
+      element: {} as HTMLElement,
+      refresh() {},
+      setCollapsed(next: boolean) {
+        mockState.rotdCollapsedCalls.push(next);
+      },
+      openCalendar() {
+        mockState.rotdCalendarCalls++;
+        return undefined;
+      },
+      stop() {
+        mockState.rotdStopCalls++;
+      },
+    };
+  },
+}));
+
+vi.mock('../day-gallery/boot.ts', () => ({
+  attachDayGallery: () => ({
+    refresh: async () => null,
+    openGallery: async () => undefined,
+    stop() {
+      mockState.dayGalleryStopCalls++;
+    },
+  }),
+}));
+
 import { attachToolDock } from './boot.ts';
 
 describe('tool-dock field-guide in-page lazy launcher (#6445)', () => {
@@ -44,6 +98,14 @@ describe('tool-dock field-guide in-page lazy launcher (#6445)', () => {
     mockState.lastOpts = undefined;
     mockState.setOpenCalls.length = 0;
     mockState.stopCalls = 0;
+    mockState.seedAttachCalls = 0;
+    mockState.seedSetOpenCalls.length = 0;
+    mockState.seedStopCalls = 0;
+    mockState.rotdAttachCalls = 0;
+    mockState.rotdCollapsedCalls.length = 0;
+    mockState.rotdCalendarCalls = 0;
+    mockState.rotdStopCalls = 0;
+    mockState.dayGalleryStopCalls = 0;
     if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
     else globalThis.document = origDoc;
     if (origWin === undefined) delete (globalThis as { window?: unknown }).window;
@@ -110,5 +172,76 @@ describe('tool-dock field-guide in-page lazy launcher (#6445)', () => {
 
     detach();
     expect(mockState.stopCalls).toBe(1);
+  });
+
+  it('lazy-loads seed-carrying and ring-of-the-day in-place without reload (#6504)', async () => {
+    const docTarget = new EventTarget();
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => null,
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = {
+      location: { href: 'https://arcward.app/' },
+    } as unknown as Window & typeof globalThis;
+
+    const published: ToolDockDetail[] = [];
+    docTarget.addEventListener(TOOL_DOCK_EVENT, (ev) => {
+      const detail = (ev as CustomEvent<ToolDockDetail>).detail;
+      if (detail.active) published.push(detail);
+    });
+
+    const navigate = vi.fn();
+    const app = { flags: [], started: Promise.resolve(true) } as unknown as App;
+    const detach = attachToolDock(app, { navigate });
+    await app.started;
+    await Promise.resolve();
+
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'seed-carrying', flag: 'seed-carrying', active: false },
+      }),
+    );
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'ring-of-the-day', flag: 'ring-of-the-day', active: false },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(navigate).not.toHaveBeenCalled();
+    expect(mockState.seedAttachCalls).toBe(1);
+    expect(mockState.rotdAttachCalls).toBe(1);
+    expect(mockState.rotdCollapsedCalls).toEqual([false]);
+    expect(mockState.rotdCalendarCalls).toBe(0);
+    expect(published.at(-1)?.items.find((i) => i.id === 'seed-carrying')).toMatchObject({
+      active: true,
+      badge: 'Open',
+    });
+    expect(published.at(-1)?.items.find((i) => i.id === 'ring-of-the-day')).toMatchObject({
+      active: true,
+      badge: 'Open',
+    });
+
+    // Repeat triggers reopen seed panel and open calendar without duplicate mounts.
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'seed-carrying', flag: 'seed-carrying', active: true },
+      }),
+    );
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'ring-of-the-day', flag: 'ring-of-the-day', active: true },
+      }),
+    );
+    await Promise.resolve();
+    expect(mockState.seedAttachCalls).toBe(1);
+    expect(mockState.rotdAttachCalls).toBe(1);
+    expect(mockState.rotdCalendarCalls).toBe(1);
+
+    detach();
+    expect(mockState.seedStopCalls).toBe(1);
+    expect(mockState.rotdStopCalls).toBe(1);
+    expect(mockState.dayGalleryStopCalls).toBe(1);
   });
 });
