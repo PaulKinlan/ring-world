@@ -10,7 +10,7 @@
 ;;   128..175 : output bounds[6] (f64: minS, minU, minH, maxS, maxU, maxH)
 ;;   256+     : caller-managed buffers (sdf, material, cellVertex, positions, normals, outMat, indices)
 (module
-  (memory (export "memory") 1 4096)
+  (memory (export "memory") 1 128)
 
   ;; 12 cube edges (EDGE_A followed by EDGE_B)
   (data (i32.const 0)
@@ -52,19 +52,6 @@
     )
   )
 
-  (func $load_f32 (param $sdfPtr i32) (param $row i32) (param $gs i32) (param $signF32 f32) (result f32)
-    (f32.mul (f32.load (i32.add (local.get $sdfPtr) (i32.shl (i32.add (local.get $row) (local.get $gs)) (i32.const 2)))) (local.get $signF32))
-  )
-
-  (func $update_bound (param $off i32) (param $v f64)
-    (if (f64.lt (local.get $v) (f64.load (local.get $off)))
-      (then (f64.store (local.get $off) (local.get $v)))
-    )
-    (if (f64.gt (local.get $v) (f64.load offset=24 (local.get $off)))
-      (then (f64.store offset=24 (local.get $off) (local.get $v)))
-    )
-  )
-
   ;; Dominant solid corner material from scratch cornerMat[96..103] and bitmask `mask`.
   (func $pick_cell_material (param $mask i32) (param $foundationId i32) (result i32)
     (local $bestMat i32) (local $bestCount i32)
@@ -75,7 +62,7 @@
         (br_if $done_i (i32.ge_u (local.get $i) (i32.const 8)))
         (if (i32.and (i32.shr_u (local.get $mask) (local.get $i)) (i32.const 1))
           (then
-            (local.set $mat (i32.and (i32.load8_u (i32.add (i32.const 96) (local.get $i))) (i32.const 0x7f)))
+            (local.set $mat (i32.and (i32.load8_u offset=96 (local.get $i)) (i32.const 0x7f)))
             (if (i32.eq (local.get $mat) (local.get $foundationId))
               (then (return (i32.or (local.get $foundationId) (i32.const 0x80))))
             )
@@ -86,7 +73,7 @@
                 (br_if $done_j (i32.ge_u (local.get $j) (i32.const 8)))
                 (if (i32.and
                       (i32.and (i32.shr_u (local.get $mask) (local.get $j)) (i32.const 1))
-                      (i32.eq (i32.and (i32.load8_u (i32.add (i32.const 96) (local.get $j))) (i32.const 0x7f)) (local.get $mat)))
+                      (i32.eq (i32.and (i32.load8_u offset=96 (local.get $j)) (i32.const 0x7f)) (local.get $mat)))
                   (then (local.set $count (i32.add (local.get $count) (i32.const 1))))
                 )
                 (local.set $j (i32.add (local.get $j) (i32.const 1)))
@@ -119,7 +106,6 @@
     (param $posPtr i32) (param $normPtr i32) (param $outMatPtr i32) (param $vid i32)
     (local $e i32) (local $ea i32) (local $eb i32)
     (local $va f64) (local $vb f64) (local $denom f64) (local $rawT f64) (local $t f64)
-    (local $ax f64) (local $ay f64) (local $az f64)
     (local $sumX f64) (local $sumY f64) (local $sumZ f64)
     (local $crossings i32)
     (local $invCross f64)
@@ -131,6 +117,7 @@
     (local $m f64) (local $rx f64) (local $ry f64) (local $rz f64) (local $len f64) (local $inv f64)
     (local $px f64) (local $py f64) (local $pz f64) (local $zero f64) (local $one f64)
     (local $posOut i32) (local $normOut i32) (local $m0 i32) (local $m1 i32)
+    (local $pxy v128)
 
     (local.set $zero (f64.const 0.0))
     (local.set $one (f64.const 1.0))
@@ -152,13 +139,13 @@
       (loop $loop_e
         (br_if $done_e (i32.ge_u (local.get $e) (i32.const 12)))
         (local.set $ea (i32.load8_u (local.get $e)))
-        (local.set $eb (i32.load8_u (i32.add (i32.const 12) (local.get $e))))
+        (local.set $eb (i32.load8_u offset=12 (local.get $e)))
         (if (i32.ne
               (i32.and (i32.shr_u (local.get $mask) (local.get $ea)) (i32.const 1))
               (i32.and (i32.shr_u (local.get $mask) (local.get $eb)) (i32.const 1)))
           (then
-            (local.set $va (f64.load (i32.add (i32.const 32) (i32.shl (local.get $ea) (i32.const 3)))))
-            (local.set $vb (f64.load (i32.add (i32.const 32) (i32.shl (local.get $eb) (i32.const 3)))))
+            (local.set $va (f64.load offset=32 (i32.shl (local.get $ea) (i32.const 3))))
+            (local.set $vb (f64.load offset=32 (i32.shl (local.get $eb) (i32.const 3))))
             (local.set $denom (f64.sub (local.get $va) (local.get $vb)))
             (local.set $t (f64.const 0.5))
             (if (f64.ne (local.get $denom) (local.get $zero))
@@ -169,21 +156,15 @@
                 )
               )
             )
-            (local.set $ax (f64.convert_i32_u (i32.and (local.get $ea) (i32.const 1))))
-            (local.set $ay (f64.convert_i32_u (i32.and (i32.shr_u (local.get $ea) (i32.const 1)) (i32.const 1))))
-            (local.set $az (f64.convert_i32_u (i32.and (i32.shr_u (local.get $ea) (i32.const 2)) (i32.const 1))))
             (local.set $sumX
               (f64.add (local.get $sumX)
-                (f64.add (local.get $ax)
-                  (f64.mul (f64.sub (f64.convert_i32_u (i32.and (local.get $eb) (i32.const 1))) (local.get $ax)) (local.get $t)))))
+                (select (local.get $t) (f64.convert_i32_u (i32.and (local.get $ea) (i32.const 1))) (i32.lt_u (local.get $e) (i32.const 4)))))
             (local.set $sumY
               (f64.add (local.get $sumY)
-                (f64.add (local.get $ay)
-                  (f64.mul (f64.sub (f64.convert_i32_u (i32.and (i32.shr_u (local.get $eb) (i32.const 1)) (i32.const 1))) (local.get $ay)) (local.get $t)))))
+                (select (local.get $t) (f64.convert_i32_u (i32.and (i32.shr_u (local.get $ea) (i32.const 1)) (i32.const 1))) (i32.lt_u (i32.sub (local.get $e) (i32.const 4)) (i32.const 4)))))
             (local.set $sumZ
               (f64.add (local.get $sumZ)
-                (f64.add (local.get $az)
-                  (f64.mul (f64.sub (f64.convert_i32_u (i32.and (i32.shr_u (local.get $eb) (i32.const 2)) (i32.const 1))) (local.get $az)) (local.get $t)))))
+                (select (local.get $t) (f64.convert_i32_u (i32.and (i32.shr_u (local.get $ea) (i32.const 2)) (i32.const 1))) (i32.ge_u (local.get $e) (i32.const 8)))))
             (local.set $crossings (i32.add (local.get $crossings) (i32.const 1)))
           )
         )
@@ -206,10 +187,12 @@
     (f32.store offset=4 (local.get $posOut) (f32.demote_f64 (local.get $py)))
     (f32.store offset=8 (local.get $posOut) (f32.demote_f64 (local.get $pz)))
 
-    ;; Update f64 bounds [128..175]
-    (call $update_bound (i32.const 128) (local.get $px))
-    (call $update_bound (i32.const 136) (local.get $py))
-    (call $update_bound (i32.const 144) (local.get $pz))
+    ;; Update f64 bounds [128..175] with f64x2 SIMD for (minS, minU) and (maxS, maxU)
+    (local.set $pxy (f64x2.replace_lane 1 (f64x2.splat (local.get $px)) (local.get $py)))
+    (v128.store (i32.const 128) (f64x2.min (v128.load (i32.const 128)) (local.get $pxy)))
+    (v128.store align=8 (i32.const 152) (f64x2.max (v128.load align=8 (i32.const 152)) (local.get $pxy)))
+    (if (f64.lt (local.get $pz) (f64.load (i32.const 144))) (then (f64.store (i32.const 144) (local.get $pz))))
+    (if (f64.gt (local.get $pz) (f64.load (i32.const 168))) (then (f64.store (i32.const 168) (local.get $pz))))
 
     ;; Trilinear negative gradient normal
     (local.set $c0 (f64.load (i32.const 32)))
@@ -290,6 +273,22 @@
     (i32.store8 (i32.add (local.get $outMatPtr) (local.get $vid)) (call $pick_cell_material (local.get $mask) (local.get $foundationId)))
   )
 
+  (func $pack_i8 (param $a i32) (param $b i32) (param $c i32) (param $d i32) (result i32)
+    (i32.or
+      (i32.or (i32.shl (i32.ge_s (local.get $a) (i32.const 0)) (i32.const 1))
+              (i32.shl (i32.ge_s (local.get $b) (i32.const 0)) (i32.const 3)))
+      (i32.or (i32.shl (i32.ge_s (local.get $c) (i32.const 0)) (i32.const 5))
+              (i32.shl (i32.ge_s (local.get $d) (i32.const 0)) (i32.const 7))))
+  )
+
+  (func $pack_f32 (param $a f32) (param $b f32) (param $c f32) (param $d f32) (result i32)
+    (i32.or
+      (i32.or (i32.shl (f32.ge (local.get $a) (f32.const 0.0)) (i32.const 1))
+              (i32.shl (f32.ge (local.get $b) (f32.const 0.0)) (i32.const 3)))
+      (i32.or (i32.shl (f32.ge (local.get $c) (f32.const 0.0)) (i32.const 5))
+              (i32.shl (f32.ge (local.get $d) (f32.const 0.0)) (i32.const 7))))
+  )
+
   ;; Pass 1: emit dual vertices for all sign-changing cells, returning vertexCount.
   (func $pass1 (export "pass1")
     (param $sdfPtr i32) (param $matPtr i32) (param $cellPtr i32)
@@ -306,16 +305,22 @@
     (local $cellBaseH i32) (local $cellBaseHU i32)
     (local $originH f64) (local $originU f64)
     (local $vertexCount i32) (local $mask i32) (local $rightMask i32) (local $canSwar i32)
-    (local $p00 i32) (local $p01 i32) (local $p10 i32) (local $p11 i32)
-    (local $w00 i64) (local $w01 i64) (local $w10 i64) (local $w11 i64) (local $orSign i64)
+    (local $p i32) (local $d01 i32) (local $d10 i32) (local $d11 i32)
     (local $i0 i32) (local $i1 i32) (local $i2 i32) (local $i3 i32)
     (local $i4 i32) (local $i5 i32) (local $i6 i32) (local $i7 i32)
     (local $f0 f32) (local $f1 f32) (local $f2 f32) (local $f3 f32)
-    (local $f4 f32) (local $f5 f32) (local $f6 f32) (local $f7 f32) (local $inf f64) (local $ninf f64) (local $one64 i64) (local $msb64 i64) (local $orW i64)
-    (local $s0 i32) (local $s1 i32) (local $s2 i32) (local $s3 i32)
-    (local $s4 i32) (local $s5 i32) (local $s6 i32) (local $s7 i32)
+    (local $f4 f32) (local $f5 f32) (local $f6 f32) (local $f7 f32) (local $inf f64) (local $ninf f64)
+    (local $s0 i32) (local $s1 i32) (local $sShift i32) (local $stepB i32)
+    (local $zeroVec v128) (local $signVec v128)
+    (local $w00 v128) (local $w01 v128) (local $w10 v128) (local $w11 v128) (local $vTmp v128) (local $vTmp2 v128)
 
     (local.set $sliceStride (i32.mul (local.get $size) (local.get $size)))
+    (local.set $sShift (i32.shl (i32.eqz (local.get $isInt8)) (i32.const 1)))
+    (local.set $stepB (i32.shl (local.get $step) (local.get $sShift)))
+    (local.set $zeroVec (i32x4.splat (i32.const 0)))
+    (local.set $signF32 (f32.convert_i32_s (local.get $signI32)))
+    (local.set $signVec (f32x4.splat (local.get $signF32)))
+
     (local.set $cellDim (i32.add (i32.div_s (local.get $span) (local.get $step)) (i32.const 1)))
     (local.set $cellSlice (i32.mul (local.get $cellDim) (local.get $cellDim)))
     (memory.fill
@@ -326,18 +331,13 @@
 
     (local.set $inf (f64.const inf))
     (local.set $ninf (f64.neg (local.get $inf)))
-    (f64.store (i32.const 128) (local.get $inf))
-    (f64.store (i32.const 136) (local.get $inf))
+    (v128.store (i32.const 128) (f64x2.splat (local.get $inf)))
     (f64.store (i32.const 144) (local.get $inf))
-    (f64.store (i32.const 152) (local.get $ninf))
-    (f64.store (i32.const 160) (local.get $ninf))
+    (v128.store align=8 (i32.const 152) (f64x2.splat (local.get $ninf)))
     (f64.store (i32.const 168) (local.get $ninf))
-    (local.set $one64 (i64.const 0x0101010101010101))
-    (local.set $msb64 (i64.const 0x8080808080808080))
 
     (local.set $baseG (i32.sub (local.get $pad) (local.get $step)))
     (local.set $cellWorldM (f64.mul (local.get $voxelSizeM) (f64.convert_i32_s (local.get $step))))
-    (local.set $signF32 (f32.convert_i32_s (local.get $signI32)))
     (local.set $canSwar (i32.eq (local.get $step) (i32.const 1)))
 
     (block $done_h
@@ -365,93 +365,98 @@
 
             (local.set $gs0 (local.get $baseG))
             (local.set $cs (i32.const 0))
+            (local.set $p (i32.add (local.get $sdfPtr) (i32.shl (i32.add (local.get $row00) (local.get $gs0)) (local.get $sShift))))
+            (local.set $d01 (i32.shl (i32.sub (local.get $row01) (local.get $row00)) (local.get $sShift)))
+            (local.set $d10 (i32.shl (i32.sub (local.get $row10) (local.get $row00)) (local.get $sShift)))
+            (local.set $d11 (i32.shl (i32.sub (local.get $row11) (local.get $row00)) (local.get $sShift)))
 
             (if (local.get $isInt8)
               (then
-                (local.set $p00 (i32.add (local.get $sdfPtr) (i32.add (local.get $row00) (local.get $gs0))))
-                (local.set $p01 (i32.add (local.get $sdfPtr) (i32.add (local.get $row01) (local.get $gs0))))
-                (local.set $p10 (i32.add (local.get $sdfPtr) (i32.add (local.get $row10) (local.get $gs0))))
-                (local.set $p11 (i32.add (local.get $sdfPtr) (i32.add (local.get $row11) (local.get $gs0))))
-                (local.set $i1 (i32.mul (i32.load8_s (local.get $p00)) (local.get $signI32)))
-                (local.set $i3 (i32.mul (i32.load8_s (local.get $p01)) (local.get $signI32)))
-                (local.set $i5 (i32.mul (i32.load8_s (local.get $p10)) (local.get $signI32)))
-                (local.set $i7 (i32.mul (i32.load8_s (local.get $p11)) (local.get $signI32)))
+                (local.set $i1 (i32.mul (i32.load8_s (local.get $p)) (local.get $signI32)))
+                (local.set $i3 (i32.mul (i32.load8_s (i32.add (local.get $p) (local.get $d01))) (local.get $signI32)))
+                (local.set $i5 (i32.mul (i32.load8_s (i32.add (local.get $p) (local.get $d10))) (local.get $signI32)))
+                (local.set $i7 (i32.mul (i32.load8_s (i32.add (local.get $p) (local.get $d11))) (local.get $signI32)))
                 (local.set $rightMask
-                  (i32.or
-                    (i32.or (i32.shl (i32.ge_s (local.get $i1) (i32.const 0)) (i32.const 1))
-                            (i32.shl (i32.ge_s (local.get $i3) (i32.const 0)) (i32.const 3)))
-                    (i32.or (i32.shl (i32.ge_s (local.get $i5) (i32.const 0)) (i32.const 5))
-                            (i32.shl (i32.ge_s (local.get $i7) (i32.const 0)) (i32.const 7)))))
+                  (call $pack_i8 (local.get $i1) (local.get $i3) (local.get $i5) (local.get $i7))))
+              (else
+                (local.set $f1 (f32.mul (f32.load (local.get $p)) (local.get $signF32)))
+                (local.set $f3 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d01))) (local.get $signF32)))
+                (local.set $f5 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d10))) (local.get $signF32)))
+                (local.set $f7 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d11))) (local.get $signF32)))
+                (local.set $rightMask
+                  (call $pack_f32 (local.get $f1) (local.get $f3) (local.get $f5) (local.get $f7)))))
 
-                (block $done_s_i8
-                  (loop $loop_s_i8
-                    (br_if $done_s_i8 (i32.ge_u (local.get $cs) (local.get $cellDim)))
-                    ;; SWAR 7-cell fast-skip when 8 consecutive bytes on all 4 rows share the same sign.
-                    (if (i32.and (local.get $canSwar) (i32.le_u (i32.add (local.get $cs) (i32.const 7)) (local.get $cellDim)))
+            (block $done_s
+              (loop $loop_s
+                (br_if $done_s (i32.ge_u (local.get $cs) (local.get $cellDim)))
+                (if (local.get $isInt8)
+                  (then
+                    (if (i32.and (i32.and (local.get $canSwar) (i32.gt_s (local.get $signI32) (i32.const 0))) (i32.le_u (i32.add (local.get $cs) (i32.const 15)) (local.get $cellDim)))
                       (then
-                        (local.set $w00 (i64.load align=1 (local.get $p00)))
-                        (local.set $w01 (i64.load align=1 (local.get $p01)))
-                        (local.set $w10 (i64.load align=1 (local.get $p10)))
-                        (local.set $w11 (i64.load align=1 (local.get $p11)))
-                        (local.set $orW (i64.or (i64.or (local.get $w00) (local.get $w01)) (i64.or (local.get $w10) (local.get $w11))))
-                        (local.set $orSign
-                          (i64.and
-                            (if (result i64) (i32.gt_s (local.get $signI32) (i32.const 0))
-                              (then (local.get $orW))
-                              (else
-                                (i64.or (local.get $orW)
-                                  (i64.or
-                                    (i64.or (i64.sub (local.get $w00) (local.get $one64)) (i64.sub (local.get $w01) (local.get $one64)))
-                                    (i64.or (i64.sub (local.get $w10) (local.get $one64)) (i64.sub (local.get $w11) (local.get $one64)))))))
-                            (local.get $msb64)))
-                        (if (i32.or
-                              (i64.eqz (local.get $orSign))
-                              (i64.eq
-                                (i64.and
-                                  (i64.and (i64.and (local.get $w00) (local.get $w01)) (i64.and (local.get $w10) (local.get $w11)))
-                                  (local.get $msb64))
-                                (local.get $msb64)))
+                        (local.set $w00 (v128.load align=1 (local.get $p)))
+                        (local.set $w01 (v128.load align=1 (i32.add (local.get $p) (local.get $d01))))
+                        (local.set $w10 (v128.load align=1 (i32.add (local.get $p) (local.get $d10))))
+                        (local.set $w11 (v128.load align=1 (i32.add (local.get $p) (local.get $d11))))
+                        (local.set $vTmp (v128.or (v128.or (local.get $w00) (local.get $w01)) (v128.or (local.get $w10) (local.get $w11))))
+                        (local.set $vTmp2 (v128.and (v128.and (local.get $w00) (local.get $w01)) (v128.and (local.get $w10) (local.get $w11))))
+                        (local.set $s0 (i32.eqz (i8x16.bitmask (local.get $vTmp))))
+                        (local.set $s1 (i32.eq (i8x16.bitmask (local.get $vTmp2)) (i32.const 0xffff)))
+                        (if (i32.or (local.get $s0) (local.get $s1))
                           (then
-                            (local.set $p00 (i32.add (local.get $p00) (i32.const 7)))
-                            (local.set $p01 (i32.add (local.get $p01) (i32.const 7)))
-                            (local.set $p10 (i32.add (local.get $p10) (i32.const 7)))
-                            (local.set $p11 (i32.add (local.get $p11) (i32.const 7)))
-                            (local.set $gs0 (i32.add (local.get $gs0) (i32.const 7)))
-                            (local.set $cs (i32.add (local.get $cs) (i32.const 7)))
-                            (local.set $i1 (i32.mul (i32.wrap_i64 (i64.shr_s (local.get $w00) (i64.const 56))) (local.get $signI32)))
-                            (local.set $i3 (i32.mul (i32.wrap_i64 (i64.shr_s (local.get $w01) (i64.const 56))) (local.get $signI32)))
-                            (local.set $i5 (i32.mul (i32.wrap_i64 (i64.shr_s (local.get $w10) (i64.const 56))) (local.get $signI32)))
-                            (local.set $i7 (i32.mul (i32.wrap_i64 (i64.shr_s (local.get $w11) (i64.const 56))) (local.get $signI32)))
-                            (local.set $rightMask
-                              (select (i32.const 0xaa) (i32.const 0)
-                                (i32.xor (i64.eqz (local.get $orSign)) (i32.lt_s (local.get $signI32) (i32.const 0)))))
-                            (br $loop_s_i8)
-                          )
-                        )
-                      )
-                    )
-                    (local.set $gs1 (i32.add (local.get $gs0) (local.get $step)))
-                    (local.set $p00 (i32.add (local.get $p00) (local.get $step)))
-                    (local.set $p01 (i32.add (local.get $p01) (local.get $step)))
-                    (local.set $p10 (i32.add (local.get $p10) (local.get $step)))
-                    (local.set $p11 (i32.add (local.get $p11) (local.get $step)))
+                            (local.set $p (i32.add (local.get $p) (i32.const 15)))
+                            (local.set $gs0 (i32.add (local.get $gs0) (i32.const 15)))
+                            (local.set $cs (i32.add (local.get $cs) (i32.const 15)))
+                            (local.set $i1 (i32.load8_s (local.get $p)))
+                            (local.set $i3 (i32.load8_s (i32.add (local.get $p) (local.get $d01))))
+                            (local.set $i5 (i32.load8_s (i32.add (local.get $p) (local.get $d10))))
+                            (local.set $i7 (i32.load8_s (i32.add (local.get $p) (local.get $d11))))
+                            (local.set $rightMask (select (i32.const 0xaa) (i32.const 0) (local.get $s0)))
+                            (br $loop_s)))))
+                    (local.set $p (i32.add (local.get $p) (local.get $stepB)))
                     (local.set $i0 (local.get $i1)) (local.set $i2 (local.get $i3))
                     (local.set $i4 (local.get $i5)) (local.set $i6 (local.get $i7))
                     (local.set $mask (i32.shr_u (local.get $rightMask) (i32.const 1)))
-
-                    (local.set $i1 (i32.mul (i32.load8_s (local.get $p00)) (local.get $signI32)))
-                    (local.set $i3 (i32.mul (i32.load8_s (local.get $p01)) (local.get $signI32)))
-                    (local.set $i5 (i32.mul (i32.load8_s (local.get $p10)) (local.get $signI32)))
-                    (local.set $i7 (i32.mul (i32.load8_s (local.get $p11)) (local.get $signI32)))
+                    (local.set $i1 (i32.mul (i32.load8_s (local.get $p)) (local.get $signI32)))
+                    (local.set $i3 (i32.mul (i32.load8_s (i32.add (local.get $p) (local.get $d01))) (local.get $signI32)))
+                    (local.set $i5 (i32.mul (i32.load8_s (i32.add (local.get $p) (local.get $d10))) (local.get $signI32)))
+                    (local.set $i7 (i32.mul (i32.load8_s (i32.add (local.get $p) (local.get $d11))) (local.get $signI32)))
                     (local.set $rightMask
-                      (i32.or
-                        (i32.or (i32.shl (i32.ge_s (local.get $i1) (i32.const 0)) (i32.const 1))
-                                (i32.shl (i32.ge_s (local.get $i3) (i32.const 0)) (i32.const 3)))
-                        (i32.or (i32.shl (i32.ge_s (local.get $i5) (i32.const 0)) (i32.const 5))
-                                (i32.shl (i32.ge_s (local.get $i7) (i32.const 0)) (i32.const 7)))))
-                    (local.set $mask (i32.or (local.get $mask) (local.get $rightMask)))
-
-                    (if (i32.and (i32.ne (local.get $mask) (i32.const 0)) (i32.ne (local.get $mask) (i32.const 255)))
+                      (call $pack_i8 (local.get $i1) (local.get $i3) (local.get $i5) (local.get $i7))))
+                  (else
+                    (if (i32.and (local.get $canSwar) (i32.le_u (i32.add (local.get $cs) (i32.const 3)) (local.get $cellDim)))
+                      (then
+                        (local.set $w00 (f32x4.ge (f32x4.mul (v128.load align=4 (local.get $p)) (local.get $signVec)) (local.get $zeroVec)))
+                        (local.set $w01 (f32x4.ge (f32x4.mul (v128.load align=4 (i32.add (local.get $p) (local.get $d01))) (local.get $signVec)) (local.get $zeroVec)))
+                        (local.set $w10 (f32x4.ge (f32x4.mul (v128.load align=4 (i32.add (local.get $p) (local.get $d10))) (local.get $signVec)) (local.get $zeroVec)))
+                        (local.set $w11 (f32x4.ge (f32x4.mul (v128.load align=4 (i32.add (local.get $p) (local.get $d11))) (local.get $signVec)) (local.get $zeroVec)))
+                        (local.set $s0 (i32x4.all_true (v128.and (v128.and (local.get $w00) (local.get $w01)) (v128.and (local.get $w10) (local.get $w11)))))
+                        (local.set $s1 (i32.eqz (v128.any_true (v128.or (v128.or (local.get $w00) (local.get $w01)) (v128.or (local.get $w10) (local.get $w11))))))
+                        (if (i32.or (local.get $s0) (local.get $s1))
+                          (then
+                            (local.set $p (i32.add (local.get $p) (i32.const 12)))
+                            (local.set $gs0 (i32.add (local.get $gs0) (i32.const 3)))
+                            (local.set $cs (i32.add (local.get $cs) (i32.const 3)))
+                            (local.set $f1 (f32.mul (f32.load (local.get $p)) (local.get $signF32)))
+                            (local.set $f3 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d01))) (local.get $signF32)))
+                            (local.set $f5 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d10))) (local.get $signF32)))
+                            (local.set $f7 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d11))) (local.get $signF32)))
+                            (local.set $rightMask (select (i32.const 0xaa) (i32.const 0) (local.get $s0)))
+                            (br $loop_s)))))
+                    (local.set $p (i32.add (local.get $p) (local.get $stepB)))
+                    (local.set $f0 (local.get $f1)) (local.set $f2 (local.get $f3))
+                    (local.set $f4 (local.get $f5)) (local.set $f6 (local.get $f7))
+                    (local.set $mask (i32.shr_u (local.get $rightMask) (i32.const 1)))
+                    (local.set $f1 (f32.mul (f32.load (local.get $p)) (local.get $signF32)))
+                    (local.set $f3 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d01))) (local.get $signF32)))
+                    (local.set $f5 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d10))) (local.get $signF32)))
+                    (local.set $f7 (f32.mul (f32.load (i32.add (local.get $p) (local.get $d11))) (local.get $signF32)))
+                    (local.set $rightMask
+                      (call $pack_f32 (local.get $f1) (local.get $f3) (local.get $f5) (local.get $f7)))))
+                (local.set $gs1 (i32.add (local.get $gs0) (local.get $step)))
+                (local.set $mask (i32.or (local.get $mask) (local.get $rightMask)))
+                (if (i32.and (i32.ne (local.get $mask) (i32.const 0)) (i32.ne (local.get $mask) (i32.const 255)))
+                  (then
+                    (if (local.get $isInt8)
                       (then
                         (f64.store (i32.const 32) (f64.convert_i32_s (local.get $i0)))
                         (f64.store (i32.const 40) (f64.convert_i32_s (local.get $i1)))
@@ -460,62 +465,8 @@
                         (f64.store (i32.const 64) (f64.convert_i32_s (local.get $i4)))
                         (f64.store (i32.const 72) (f64.convert_i32_s (local.get $i5)))
                         (f64.store (i32.const 80) (f64.convert_i32_s (local.get $i6)))
-                        (f64.store (i32.const 88) (f64.convert_i32_s (local.get $i7)))
-                        (call $emit_cell_vertex
-                          (local.get $mask) (local.get $foundationId)
-                          (local.get $matPtr) (local.get $row00) (local.get $row01) (local.get $row10) (local.get $row11)
-                          (local.get $gs0) (local.get $gs1)
-                          (f64.mul (f64.convert_i32_s (i32.sub (local.get $gs0) (local.get $pad))) (local.get $voxelSizeM))
-                          (local.get $originU) (local.get $originH) (local.get $cellWorldM)
-                          (local.get $posPtr) (local.get $normPtr) (local.get $outMatPtr) (local.get $vertexCount)
-                        )
-                        (i32.store (i32.add (local.get $cellPtr) (i32.shl (i32.add (local.get $cellBaseHU) (local.get $cs)) (i32.const 2))) (local.get $vertexCount))
-                        (local.set $vertexCount (i32.add (local.get $vertexCount) (i32.const 1)))
-                      )
-                    )
-                    (local.set $gs0 (local.get $gs1))
-                    (local.set $cs (i32.add (local.get $cs) (i32.const 1)))
-                    (br $loop_s_i8)
-                  )
-                )
-              )
-              (else
-                (local.set $f1 (call $load_f32 (local.get $sdfPtr) (local.get $row00) (local.get $gs0) (local.get $signF32)))
-                (local.set $f3 (call $load_f32 (local.get $sdfPtr) (local.get $row01) (local.get $gs0) (local.get $signF32)))
-                (local.set $f5 (call $load_f32 (local.get $sdfPtr) (local.get $row10) (local.get $gs0) (local.get $signF32)))
-                (local.set $f7 (call $load_f32 (local.get $sdfPtr) (local.get $row11) (local.get $gs0) (local.get $signF32)))
-                (local.set $s1 (f32.ge (local.get $f1) (f32.const 0.0)))
-                (local.set $s3 (f32.ge (local.get $f3) (f32.const 0.0)))
-                (local.set $s5 (f32.ge (local.get $f5) (f32.const 0.0)))
-                (local.set $s7 (f32.ge (local.get $f7) (f32.const 0.0)))
-
-                (block $done_s_f32
-                  (loop $loop_s_f32
-                    (br_if $done_s_f32 (i32.ge_u (local.get $cs) (local.get $cellDim)))
-                    (local.set $gs1 (i32.add (local.get $gs0) (local.get $step)))
-                    (local.set $f0 (local.get $f1)) (local.set $f2 (local.get $f3))
-                    (local.set $f4 (local.get $f5)) (local.set $f6 (local.get $f7))
-                    (local.set $s0 (local.get $s1)) (local.set $s2 (local.get $s3))
-                    (local.set $s4 (local.get $s5)) (local.set $s6 (local.get $s7))
-
-                    (local.set $f1 (call $load_f32 (local.get $sdfPtr) (local.get $row00) (local.get $gs1) (local.get $signF32)))
-                    (local.set $f3 (call $load_f32 (local.get $sdfPtr) (local.get $row01) (local.get $gs1) (local.get $signF32)))
-                    (local.set $f5 (call $load_f32 (local.get $sdfPtr) (local.get $row10) (local.get $gs1) (local.get $signF32)))
-                    (local.set $f7 (call $load_f32 (local.get $sdfPtr) (local.get $row11) (local.get $gs1) (local.get $signF32)))
-                    (local.set $s1 (f32.ge (local.get $f1) (f32.const 0.0)))
-                    (local.set $s3 (f32.ge (local.get $f3) (f32.const 0.0)))
-                    (local.set $s5 (f32.ge (local.get $f5) (f32.const 0.0)))
-                    (local.set $s7 (f32.ge (local.get $f7) (f32.const 0.0)))
-
-                    (local.set $mask
-                      (i32.or
-                        (i32.or (i32.or (local.get $s0) (i32.shl (local.get $s1) (i32.const 1)))
-                                (i32.or (i32.shl (local.get $s2) (i32.const 2)) (i32.shl (local.get $s3) (i32.const 3))))
-                        (i32.or (i32.or (i32.shl (local.get $s4) (i32.const 4)) (i32.shl (local.get $s5) (i32.const 5)))
-                                (i32.or (i32.shl (local.get $s6) (i32.const 6)) (i32.shl (local.get $s7) (i32.const 7))))))
-
-                    (if (i32.and (i32.ne (local.get $mask) (i32.const 0)) (i32.ne (local.get $mask) (i32.const 255)))
-                      (then
+                        (f64.store (i32.const 88) (f64.convert_i32_s (local.get $i7))))
+                      (else
                         (f64.store (i32.const 32) (f64.promote_f32 (local.get $f0)))
                         (f64.store (i32.const 40) (f64.promote_f32 (local.get $f1)))
                         (f64.store (i32.const 48) (f64.promote_f32 (local.get $f2)))
@@ -523,26 +474,20 @@
                         (f64.store (i32.const 64) (f64.promote_f32 (local.get $f4)))
                         (f64.store (i32.const 72) (f64.promote_f32 (local.get $f5)))
                         (f64.store (i32.const 80) (f64.promote_f32 (local.get $f6)))
-                        (f64.store (i32.const 88) (f64.promote_f32 (local.get $f7)))
-                        (call $emit_cell_vertex
-                          (local.get $mask) (local.get $foundationId)
-                          (local.get $matPtr) (local.get $row00) (local.get $row01) (local.get $row10) (local.get $row11)
-                          (local.get $gs0) (local.get $gs1)
-                          (f64.mul (f64.convert_i32_s (i32.sub (local.get $gs0) (local.get $pad))) (local.get $voxelSizeM))
-                          (local.get $originU) (local.get $originH) (local.get $cellWorldM)
-                          (local.get $posPtr) (local.get $normPtr) (local.get $outMatPtr) (local.get $vertexCount)
-                        )
-                        (i32.store (i32.add (local.get $cellPtr) (i32.shl (i32.add (local.get $cellBaseHU) (local.get $cs)) (i32.const 2))) (local.get $vertexCount))
-                        (local.set $vertexCount (i32.add (local.get $vertexCount) (i32.const 1)))
-                      )
+                        (f64.store (i32.const 88) (f64.promote_f32 (local.get $f7)))))
+                    (call $emit_cell_vertex
+                      (local.get $mask) (local.get $foundationId)
+                      (local.get $matPtr) (local.get $row00) (local.get $row01) (local.get $row10) (local.get $row11)
+                      (local.get $gs0) (local.get $gs1)
+                      (f64.mul (f64.convert_i32_s (i32.sub (local.get $gs0) (local.get $pad))) (local.get $voxelSizeM))
+                      (local.get $originU) (local.get $originH) (local.get $cellWorldM)
+                      (local.get $posPtr) (local.get $normPtr) (local.get $outMatPtr) (local.get $vertexCount)
                     )
-                    (local.set $gs0 (local.get $gs1))
-                    (local.set $cs (i32.add (local.get $cs) (i32.const 1)))
-                    (br $loop_s_f32)
-                  )
-                )
-              )
-            )
+                    (i32.store (i32.add (local.get $cellPtr) (i32.shl (i32.add (local.get $cellBaseHU) (local.get $cs)) (i32.const 2))) (local.get $vertexCount))
+                    (local.set $vertexCount (i32.add (local.get $vertexCount) (i32.const 1)))))
+                (local.set $gs0 (local.get $gs1))
+                (local.set $cs (i32.add (local.get $cs) (i32.const 1)))
+                (br $loop_s)))
             (local.set $cu (i32.add (local.get $cu) (i32.const 1)))
             (br $loop_u)
           )
@@ -614,6 +559,7 @@
     (result i32)
     (local $q1 i32) (local $q3 i32) (local $out i32)
 
+    (if (i32.lt_s (local.get $indexCount) (i32.const 0)) (then (return (i32.const -1))))
     (if (i32.lt_s (i32.or (i32.or (local.get $a) (local.get $b)) (i32.or (local.get $c) (local.get $d))) (i32.const 0))
       (then (return (local.get $indexCount)))
     )
@@ -698,6 +644,14 @@
             (block $done_s
               (loop $loop_s
                 (br_if $done_s (i32.gt_s (local.get $cs) (local.get $spanCells)))
+                (if (i32.le_s (i32.add (local.get $cs) (i32.const 3)) (local.get $spanCells))
+                  (then
+                    (if (i32.eq (i32x4.bitmask (v128.load align=4 (local.get $cPtr))) (i32.const 15))
+                      (then
+                        (local.set $cPtr (i32.add (local.get $cPtr) (i32.const 16)))
+                        (local.set $gs (i32.add (local.get $gs) (i32.shl (local.get $step) (i32.const 2))))
+                        (local.set $cs (i32.add (local.get $cs) (i32.const 4)))
+                        (br $loop_s)))))
                 (local.set $vC (i32.load (local.get $cPtr)))
                 (local.set $cPtr (i32.add (local.get $cPtr) (i32.const 4)))
                 ;; All three edges (+s, +u, +h) belong to cell (cs, cu, ch); skip immediately if empty.
@@ -725,7 +679,6 @@
                             (local.get $flip)
                           )
                         )
-                        (if (i32.lt_s (local.get $indexCount) (i32.const 0)) (then (return (i32.const -1))))
                       )
                     )
 
@@ -743,7 +696,6 @@
                             (local.get $flip)
                           )
                         )
-                        (if (i32.lt_s (local.get $indexCount) (i32.const 0)) (then (return (i32.const -1))))
                       )
                     )
 
@@ -761,9 +713,9 @@
                             (local.get $flip)
                           )
                         )
-                        (if (i32.lt_s (local.get $indexCount) (i32.const 0)) (then (return (i32.const -1))))
                       )
                     )
+                    (if (i32.lt_s (local.get $indexCount) (i32.const 0)) (then (return (i32.const -1))))
                   )
                 )
 
