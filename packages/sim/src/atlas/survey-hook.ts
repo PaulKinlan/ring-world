@@ -5,7 +5,7 @@ import type { View, World } from '../core/types.ts';
 /** Feature flag enabling the sim atlas system (`?flags=sim-atlas`). */
 export const SIM_ATLAS_FLAG = 'sim-atlas';
 
-export type AtlasSurveyHook = (
+type AtlasSurveyHook = (
   world: World,
   ring: RingSpec,
   result: SurveyResult,

@@ -10,11 +10,11 @@ type ForecastRequest = Extract<MainToSim, { type: 'forecastMigrations' }>;
 type LoadAtlasRequest = Extract<MainToSim, { type: 'loadAtlas' }>;
 type SetWaypointRequest = Extract<MainToSim, { type: 'setWaypoint' }>;
 
-export interface LazyRunHost {
+interface LazyRunHost {
   readonly world: World;
 }
 
-export interface LazyChannelSink {
+interface LazyChannelSink {
   send(msg: SimToMain): void;
 }
 
