@@ -691,6 +691,30 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     expect(faunaPass.stats.lastVisibleCount).toBe(2);
     expect(faunaPass.stats.lastDrawCalls).toBeGreaterThanOrEqual(2);
 
+    // Replay a pair from live buffers. A pause holds the exact pose and a
+    // turn changes the silhouette without swapping the mesh or adding draws.
+    const gaitPhase = new Float32Array([0, 0]);
+    const speedMps = new Float32Array(2);
+    faunaPass.setFaunaBatch({ ...modBatch, gaitPhase, speedMps });
+    const idle = (await captureFrame(r)).rgba.slice();
+    const draws = faunaPass.stats.lastDrawCalls;
+    gaitPhase.fill(0.2);
+    expect(diffPixels(idle, (await captureFrame(r)).rgba)).toBe(0);
+    speedMps.fill(1.5);
+    const walking = (await captureFrame(r)).rgba.slice();
+    expect(diffPixels(idle, walking)).toBeGreaterThan(5);
+    expect(diffPixels(walking, (await captureFrame(r)).rgba)).toBe(0);
+    modBatch.yawRad.fill(0);
+    expect(diffPixels(walking, (await captureFrame(r)).rgba)).toBeGreaterThan(25);
+    expect(faunaPass.stats.lastDrawCalls).toBe(draws);
+    faunaPass.setReducedMotion(true);
+    const frozen = (await captureFrame(r)).rgba.slice();
+    gaitPhase.fill(0.4);
+    expect(diffPixels(frozen, (await captureFrame(r)).rgba)).toBe(0);
+    faunaPass.setReducedMotion(false);
+    modBatch.yawRad.set([Math.PI * 0.45, Math.PI * 0.55]);
+    faunaPass.setFaunaBatch(modBatch);
+
     // Toggling ?flags=no-modular-fauna restores the 5 legacy plans with visibly different silhouette.
     faunaPass.setModularFaunaEnabled(false);
     const legacyFrame = (await captureFrame(r)).rgba.slice();
