@@ -4,7 +4,13 @@
 // `import()` loaders so dormant optional passes stay in split on-demand chunks off bare `/`.
 //
 // Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
-import { CRAFT_FLAG, type FrameContext, type RenderPass, type RingSpec } from '@arcward/core';
+import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  type FrameContext,
+  type RenderPass,
+  type RingSpec,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type {
   LifeDensityMode,
@@ -35,6 +41,7 @@ export class LazyEcology {
   #mode: LifeDensityMode = 'minimal';
   #loading = false;
   #destroyed = false;
+  #craftPendingReconcile = false;
   readonly #requested: ReadonlySet<string>;
 
   constructor(
@@ -44,17 +51,32 @@ export class LazyEcology {
   ) {
     this.#requested = requested;
     this.flags = new Set(requested);
-    if (deferCraft) this.flags.delete(CRAFT_FLAG);
+    if (listen && deferCraft) this.flags.delete(CRAFT_FLAG);
     if (!listen) return;
     for (const id of ids) this.flags.delete(id);
     globalThis.addEventListener('message', this.#receive);
   }
 
   /** Restores `CRAFT_FLAG` on active craft telemetry so `CraftPass` stays off bare `/` until needed (#6321). */
-  activateCraft(): boolean {
+  activateCraft(
+    state: Pick<CraftTelemetry, 'tier' | 'mounted'>,
+    canReconcileNow: boolean,
+  ): boolean {
+    if (state.tier === 'none' && !state.mounted) return false;
     if (!this.#requested.has(CRAFT_FLAG) || this.flags.has(CRAFT_FLAG)) return false;
     this.flags.add(CRAFT_FLAG);
+    if (!canReconcileNow) {
+      this.#craftPendingReconcile = true;
+      return false;
+    }
     return true;
+  }
+
+  /** Returns and clears whether craft activated mid-pass-init and still needs reconciliation. */
+  consumeCraftPending(): boolean {
+    const pending = this.#craftPendingReconcile;
+    this.#craftPendingReconcile = false;
+    return pending;
   }
 
   readonly #receive = (ev: MessageEvent): void => {
