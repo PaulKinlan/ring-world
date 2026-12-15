@@ -1,3 +1,4 @@
+import type { RingPos } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -242,5 +243,52 @@ describe('WorldExperienceDeck (Wave 40 Pillar 4A, #5674)', () => {
     expect(
       nearestWorldExperience(deck, { ts0: 1e305, s: 0, u: 0 }, spec.circumferenceM),
     ).not.toBeNull();
+  });
+
+  it('places the nearest regional World Experience inside the 2.0-4.5 km first-flight horizon (#6607)', () => {
+    for (const [name, overrides] of [
+      ['amber-reach', presets.small],
+      ['velvet-spire', presets.small],
+      ['cinder-basin', presets.small],
+      ['frost-arch', presets.small],
+      ['lapis-reef', presets.small],
+      ['amber-orbital', presets.orbital],
+      ['amber-bishop', presets.bishop],
+    ] as const) {
+      const { spec } = ringSpecFromName(name, overrides);
+      const ctx = ringContext(spec);
+      const C = spec.circumferenceM;
+
+      // Also probe anchors right across the s = 0 / C wrap seam where remainder cells previously jumped.
+      for (const anchorOffsetS of [0, -4_116, -255]) {
+        const entryAbsS = ((anchorOffsetS % C) + C) % C;
+        const entryPos: RingPos = {
+          ts0: Math.floor(entryAbsS / 1000),
+          s: entryAbsS % 1000,
+          u: 0,
+          h: 10,
+        };
+        const deck = generateWorldExperienceDeck(ctx, entryPos);
+        const anchorS = wrapFeatureAbsS(deck.anchorPos.ts0, deck.anchorPos.s, C);
+        const minAnchorDist = Math.min(
+          ...deck.sites.map((site) =>
+            wrappedDistance2D(
+              anchorS,
+              deck.anchorPos.u,
+              wrapFeatureAbsS(site.pos.ts0, site.pos.s, C),
+              site.pos.u,
+              C,
+            ),
+          ),
+        );
+        expect(minAnchorDist).toBeGreaterThanOrEqual(WORLD_EXPERIENCE_MIN_RANGE_M - 1e-3);
+        expect(minAnchorDist).toBeLessThanOrEqual(4_500 + 1e-3);
+
+        const nearestFromEntry = nearestWorldExperience(deck, entryPos, C);
+        expect(nearestFromEntry).not.toBeNull();
+        expect(nearestFromEntry?.distanceM ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(5_500);
+        expect(nearestFromEntry?.insideCueRange).toBe(true);
+      }
+    }
   });
 });

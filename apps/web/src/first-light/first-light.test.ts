@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachFirstLight,
+  FIRST_LIGHT_CLUE_SEED_EVENT,
   FIRST_LIGHT_CSS,
   FIRST_LIGHT_EVENT,
   FIRST_LIGHT_NEXT_EVENT,
@@ -916,6 +917,44 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
 
     expect(ctrl.getState().dismissed).toBe(false);
     expect(pill?.hidden).toBe(false);
+    ctrl.stop();
+  });
+
+  it('emits quiet first-light:clue-seed on early manual dismiss without emitting first-light:next (#6607)', () => {
+    const dom = makeFakeDom();
+    const nextEvents: FirstLightNextDetail[] = [];
+    const seedEvents: FirstLightNextDetail[] = [];
+    const win = {
+      dispatchEvent: (ev: CustomEvent<unknown>) => {
+        if (ev.type === FIRST_LIGHT_NEXT_EVENT) {
+          nextEvents.push(ev.detail as FirstLightNextDetail);
+        } else if (ev.type === FIRST_LIGHT_CLUE_SEED_EVENT) {
+          seedEvents.push(ev.detail as FirstLightNextDetail);
+        }
+        return true;
+      },
+    } as unknown as Window;
+
+    const { app } = makeFakeApp({ name: 'amber-reach' });
+    const ctrl = attachFirstLight(app, {
+      doc: dom.doc,
+      win,
+      completeHideMs: 2_000,
+      getRingContext: () => null,
+    });
+
+    ctrl.dismiss();
+    expect(ctrl.getState().dismissed).toBe(true);
+    expect(nextEvents).toHaveLength(0);
+    expect(seedEvents).toHaveLength(1);
+    expect(seedEvents[0]?.ringName).toBe('amber-reach');
+    expect(app.spec).toBeDefined();
+    if (app.spec) expect(seedEvents[0]?.ringKey).toBe(ringKey(app.spec));
+    expect(seedEvents[0]?.pos).toEqual({ ts0: 0, s: 120, u: 40, h: 18 });
+
+    // Second dismiss is idempotent and does not double-emit.
+    ctrl.dismiss();
+    expect(seedEvents).toHaveLength(1);
     ctrl.stop();
   });
 });
