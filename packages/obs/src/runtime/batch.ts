@@ -1,25 +1,8 @@
 // Batches for the collector: at most OBS_MAX_BATCH_BYTES of JSON each (plan section 10).
 import { OBS_MAX_BATCH_BYTES, type ObsBatch, type ObsContext, type ObsRecord } from '@arcward/core';
+import { safeJson, utf8Length } from '../json.ts';
 
-/** UTF-8 length of a string without allocating a buffer. */
-export function utf8Length(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      const lo = s.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) {
-        n += 4;
-        i++;
-      } else {
-        n += 3;
-      }
-    } else n += 3;
-  }
-  return n;
-}
+export { safeJson, utf8Length };
 
 /** Slices `s` to at most `max` UTF-16 code units without splitting a surrogate pair. */
 function sliceSafe(s: string, max: number): string {
@@ -44,15 +27,6 @@ function shrink(r: ObsRecord): ObsRecord {
     return { k: 'event', n, th: r.th, t: r.t, d: { truncated: true } };
   }
   return r;
-}
-
-/** JSON that never throws: bigints become strings, cycles and other failures give undefined. */
-export function safeJson(v: unknown): string | undefined {
-  try {
-    return JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x));
-  } catch {
-    return undefined;
-  }
 }
 
 export interface SplitResult {

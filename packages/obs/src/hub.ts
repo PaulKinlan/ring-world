@@ -3,36 +3,12 @@
 import { isMessage, type ObsContext, type ObsRecord } from '@arcward/core';
 import { telemetryEnabled } from './consent.ts';
 import type { BufferedBatch, HubLazyRuntime } from './hub-lazy.ts';
+import { safeJson, utf8Length } from './json.ts';
 import { attachLocal, currentThread, flushAll, nowEpoch, obs } from './recorder.ts';
 import type { BufferedPageErrorEvent } from './runtime/browser-observers.ts';
 import type { NetworkSinkOptions } from './runtime/network.ts';
 import { scrubContextAddress } from './scrub.ts';
 import type { Sink } from './sink.ts';
-
-function utf8Length(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      const lo = s.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) {
-        n += 4;
-        i++;
-      } else n += 3;
-    } else n += 3;
-  }
-  return n;
-}
-
-function safeJson(v: unknown): string | undefined {
-  try {
-    return JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x));
-  } catch {
-    return undefined;
-  }
-}
 
 export interface HubOptions {
   /** The collector route, normally OBS_ENDPOINT. */
