@@ -1,9 +1,8 @@
 // Wires the lazy postcard overlay to the running Arcward app instance (`?flags=postcard`, #251).
 import type { RingPos } from '@arcward/core';
-import { dayFractionAt } from '@arcward/light';
 import type { App } from '../app.ts';
-import { addressFromView } from '../world.ts';
-import { resolvePostcardOptionBStripLabel, wrapPostcardAbsS } from './compose.ts';
+import { addressFromView, tAt } from '../world.ts';
+import { resolvePostcardOptionBStripLabel } from './compose.ts';
 import { mountPostcardOverlay } from './overlay.ts';
 import { createWorkerFrameCapture } from './worker-capture.ts';
 
@@ -105,30 +104,22 @@ export function attachPostcardCapture(app: App): () => void {
         };
         const optionBStrip = resolvePostcardOptionBStripLabel(spec, view.pos);
         return {
-          address: addressFromView(spec, app.address, view),
+          address: addressFromView(spec, app.address, view, app.flags),
           ringClass: spec.ringClass,
           ...(specGen ? { generator: specGen } : {}),
           ...(optionBStrip ? { optionBStrip } : {}),
-          dayFraction: dayFractionAt(
-            spec,
-            wrapPostcardAbsS(view.pos, spec.circumferenceM),
-            view.timeS,
-          ),
+          dayFraction: tAt(spec, view.pos, view.timeS, app.flags),
           origin,
         };
       }
       if (lastView) {
         const optionBStrip = resolvePostcardOptionBStripLabel(spec, lastView.pos);
         return {
-          address: addressFromView(spec, app.address, lastView),
+          address: addressFromView(spec, app.address, lastView, app.flags),
           ringClass: spec.ringClass,
           ...(specGen ? { generator: specGen } : {}),
           ...(optionBStrip ? { optionBStrip } : {}),
-          dayFraction: dayFractionAt(
-            spec,
-            wrapPostcardAbsS(lastView.pos, spec.circumferenceM),
-            lastView.timeS,
-          ),
+          dayFraction: tAt(spec, lastView.pos, lastView.timeS, app.flags),
           origin,
         };
       }

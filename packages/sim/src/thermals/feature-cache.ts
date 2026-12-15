@@ -10,7 +10,7 @@ import { isWithinDist2D, wrapThermalAbsS } from './field.ts';
  * `featureRadiusM = 490 m` across `860 - 490 = 370 m` of travel (`6` consecutive 64 m steps)
  * so both mean `thermals` cost and per-refresh spikes stay bounded.
  */
-const THERMAL_FEATURE_WINDOW_RADIUS_M = 860;
+const THERMAL_FEATURE_WINDOW_RADIUS_M = 1024;
 const MAX_THERMAL_FEATURE_WINDOWS = 16;
 
 interface CachedFeatureWindow {

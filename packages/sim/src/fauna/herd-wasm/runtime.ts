@@ -2,19 +2,26 @@
 // and herd drift kernel wrapper (`packages/sim/src/fauna/herd-wasm/`).
 // Strictly <= 4,096 B, 0 imports, 0 steady-state allocations, 0-ULP parity vs pure TS.
 import { floorMod } from '@arcward/core';
-import { ECOLOGY_Q_MAX, type EcologyGrid, type FaunaCatalog } from '@arcward/worldgen';
+import type { EcologyGrid, FaunaCatalog } from '@arcward/worldgen';
 import { faunaHypot2 } from '../det-trig.ts';
 import { type ActiveHerdBuffer, FAUNA_BECKON_STANDOFF_M } from '../types.ts';
-import { type FaunaWasmResidency, registerFaunaWasmEvictor } from '../wasm-residency.ts';
+import {
+  type FaunaWasmResidency,
+  flushFaunaHerdsIfResident,
+  registerFaunaWasmEvictor,
+} from '../wasm-residency.ts';
 import { HERD_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  createHerdEcoCellCache,
+  createHerdSpeciesSyncState,
+  syncHerdEcoInputs,
+  syncHerdSpeciesTable,
+} from './eco-cache.ts';
+import {
   decodeHerdWasmBase64,
-  encodeHerdActivityCycle,
-  encodeHerdBodyPlan,
   MAX_HERDS,
   MAX_SPECIES,
   MAX_UNIQUE_CELLS,
-  mixHerdSeedU32,
   OFF_ECO_CELL_DMG_Q16,
   OFF_ECO_CELL_TOTAL_BIO,
   OFF_HERD_ANCHOR_S,
@@ -129,11 +136,7 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
     const ecoCellDmgQ16 = new Uint16Array(mem, OFF_ECO_CELL_DMG_Q16, MAX_UNIQUE_CELLS);
     const params = new Float64Array(mem, OFF_PARAMS, 34);
 
-    let lastCatalog: FaunaCatalog | null = null;
-    let lastSpeciesCount = 0;
-    let lastCatalogValid = false;
-    let lastSteerCatalogValid = false;
-    let lastRingSeedU32 = Number.NaN;
+    const speciesSyncState = createHerdSpeciesSyncState();
 
     let cachedSliceH = MAX_HERDS;
     let slTs0 = herdAnchorTs0;
@@ -169,48 +172,20 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
       ringSeedU32: number,
       needSteerFields: boolean,
     ): boolean {
-      if (catalog !== lastCatalog || spLen !== lastSpeciesCount) {
-        lastCatalog = catalog;
-        lastSpeciesCount = spLen;
-        lastCatalogValid = true;
-        lastSteerCatalogValid = true;
-        lastRingSeedU32 = Number.NaN;
-        for (let s = 0; s < spLen; s++) {
-          const sp = catalog.species[s];
-          if (!sp) {
-            lastCatalogValid = false;
-            lastSteerCatalogValid = false;
-            break;
-          }
-          spCruise[s] = sp.cruiseSpeedMps;
-          spSeasonPeak[s] = sp.seasonPeak;
-          spPrefTemp[s] = sp.preferredTemp;
-          spPrefMoist[s] = sp.preferredMoisture;
-          spBodyPlan[s] = encodeHerdBodyPlan(sp.bodyPlan);
-          spActivity[s] = encodeHerdActivityCycle(sp.activityCycle);
-          if (
-            !Number.isFinite(sp.cruiseSpeedMps) ||
-            !Number.isFinite(sp.seasonPeak) ||
-            !Number.isFinite(sp.preferredTemp) ||
-            !Number.isFinite(sp.preferredMoisture)
-          ) {
-            lastSteerCatalogValid = false;
-          }
-        }
-      }
-      if (!lastCatalogValid) return false;
-      if (!needSteerFields) return true;
-      if (!lastSteerCatalogValid) return false;
-      if (ringSeedU32 !== lastRingSeedU32) {
-        lastRingSeedU32 = ringSeedU32;
-        for (let s = 0; s < spLen; s++) {
-          const sp = catalog.species[s];
-          if (!sp) return false;
-          const spSeedHash = mixHerdSeedU32(ringSeedU32, sp.nameSeed ^ (sp.id + 1));
-          spSeedAngle[s] = (((spSeedHash & 0xffff) / 65_535) * 2 - 1) * 0.52;
-        }
-      }
-      return true;
+      return syncHerdSpeciesTable(
+        speciesSyncState,
+        catalog,
+        spLen,
+        ringSeedU32,
+        needSteerFields,
+        spCruise,
+        spSeasonPeak,
+        spPrefTemp,
+        spPrefMoist,
+        spBodyPlan,
+        spActivity,
+        spSeedAngle,
+      );
     }
 
     function syncHerdsIn(herds: ActiveHerdBuffer, hCount: number, copyBeckon: boolean): boolean {
@@ -257,13 +232,36 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
     let residentHCount = 0;
     let residentHerdGen = -1;
     let residentHasBeckon = false;
+    let residentDidAdvance = false;
+    const ecoCache = createHerdEcoCellCache();
+
+    const flushResidentHerds = (): void => {
+      const hBuf = residentHerdsBuf;
+      const hc = residentHCount;
+      if (!hBuf || hc <= 0) return;
+      ensureSliceViews(hc);
+      hBuf.anchorTs0.set(slTs0);
+      hBuf.anchorS.set(slS);
+      hBuf.anchorU.set(slU);
+      hBuf.headingRad.set(slHeading);
+      if (residentDidAdvance) {
+        hBuf.fleeTimerS.set(slFlee);
+      }
+      if (hBuf.beckonTimerS) {
+        hBuf.beckonTimerS.set(slBeckon);
+      }
+    };
 
     const evictHerdResident = (): void => {
+      if (residentHerdOwner) {
+        flushFaunaHerdsIfResident(residentHerdOwner);
+      }
       residentHerdOwner = null;
       residentHerdsBuf = null;
       residentHCount = 0;
       residentHerdGen = -1;
       residentHasBeckon = false;
+      residentDidAdvance = false;
     };
     activeHerdEvictor = evictHerdResident;
     registerFaunaWasmEvictor(evictHerdResident);
@@ -393,6 +391,11 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
           (!hasBeckonArr ||
             (herds.beckonTimerS !== undefined && herds.beckonTimerS.length === MAX_HERDS));
         const resOwner = residency ?? null;
+        if (residentHerdOwner !== null && residentHerdOwner !== resOwner) {
+          evictHerdResident();
+        } else if (!stdBuffer && residentHerdOwner !== null) {
+          evictHerdResident();
+        }
         const reuseHerdsIn =
           stdBuffer &&
           resOwner !== null &&
@@ -464,55 +467,30 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
         params[31] = inTerminator ? 1.45 : isNight ? 0.55 : 0.45;
         params[32] = wetActive ? Math.max(0.65, 1 - 0.3 * lastMistDensity) : 1.0;
 
-        if (hasEco) {
-          for (let s = 0; s < spLen; s++) {
-            spEcoSlot[s] = speciesEcoSlot[s] ?? -1;
-          }
-          const uCount = exports.mapEcoCells(hCount);
-          if (uCount < 0 || uCount > MAX_UNIQUE_CELLS) return false;
-          const current = ecology.current;
-          const damageQ16 = ecology.damageQ16;
-          const ecoCells = ecoCols * ecoRows;
-          if (current.length < ecoCells * ecoSpCount || damageQ16.length < ecoCells) {
-            return false;
-          }
-          for (let u = 0; u < uCount; u++) {
-            const cell = uniqueCellId[u] as number;
-            const base = cell * ecoSpCount;
-            let totalBioQ16 = 0;
-            let s = 0;
-            for (; s + 3 < ecoSpCount; s += 4) {
-              totalBioQ16 +=
-                (current[base + s] as number) +
-                (current[base + s + 1] as number) +
-                (current[base + s + 2] as number) +
-                (current[base + s + 3] as number);
-            }
-            for (; s < ecoSpCount; s++) {
-              totalBioQ16 += current[base + s] as number;
-            }
-            ecoCellTotalBio[u] = totalBioQ16 / ECOLOGY_Q_MAX;
-            ecoCellDmgQ16[u] = damageQ16[cell] as number;
-          }
-          for (let h = 0; h < hCount; h++) {
-            const spId = herdSpeciesId[h] as number;
-            if (spId >= spLen) continue;
-            const ecoSlot = spEcoSlot[spId] as number;
-            if (ecoSlot < 0 || ecoSlot >= ecoSpCount) continue;
-            const hBase = h << 2;
-            herdGuildQ16[hBase] = current[
-              (uniqueCellId[herdNbrUIdx[hBase] as number] as number) * ecoSpCount + ecoSlot
-            ] as number;
-            herdGuildQ16[hBase + 1] = current[
-              (uniqueCellId[herdNbrUIdx[hBase + 1] as number] as number) * ecoSpCount + ecoSlot
-            ] as number;
-            herdGuildQ16[hBase + 2] = current[
-              (uniqueCellId[herdNbrUIdx[hBase + 2] as number] as number) * ecoSpCount + ecoSlot
-            ] as number;
-            herdGuildQ16[hBase + 3] = current[
-              (uniqueCellId[herdNbrUIdx[hBase + 3] as number] as number) * ecoSpCount + ecoSlot
-            ] as number;
-          }
+        if (
+          hasEco &&
+          ecology &&
+          !syncHerdEcoInputs(
+            ecoCache,
+            ecology,
+            ecoCols,
+            ecoRows,
+            ecoSpCount,
+            spLen,
+            hCount,
+            Boolean(resOwner?.deferFlush && !ecology.inStep),
+            speciesEcoSlot,
+            spEcoSlot,
+            uniqueCellId,
+            herdNbrUIdx,
+            herdSpeciesId,
+            ecoCellTotalBio,
+            ecoCellDmgQ16,
+            herdGuildQ16,
+            exports.mapEcoCells,
+          )
+        ) {
+          return false;
         }
 
         if (doAdvance) {
@@ -527,25 +505,43 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
         }
 
         if (std) {
-          ensureSliceViews(hCount);
-          herds.anchorTs0.set(slTs0);
-          herds.anchorS.set(slS);
-          herds.anchorU.set(slU);
-          herds.headingRad.set(slHeading);
-          if (doAdvance) {
-            herds.fleeTimerS.set(slFlee);
-          }
-          if (herds.beckonTimerS) {
-            herds.beckonTimerS.set(slBeckon);
-          }
-          if (residency) {
-            residentHerdOwner = residency;
+          if (resOwner?.deferFlush && doAdvance) {
+            residentHerdOwner = resOwner;
             residentHerdsBuf = herds;
             residentHCount = hCount;
-            residentHerdGen = residency.herdGen;
+            residentHerdGen = resOwner.herdGen;
             residentHasBeckon = hasBeckonArr;
+            residentDidAdvance = true;
+            resOwner.herdsInWasm = true;
+            resOwner.flushHerdsFromWasm = flushResidentHerds;
+            resOwner.residentHerdTs0 = herdAnchorTs0;
+            resOwner.residentHerdS = herdAnchorS;
+            resOwner.residentHerdU = herdAnchorU;
+            resOwner.residentHerdFlee = herdFleeTimer;
           } else {
-            residentHerdOwner = null;
+            ensureSliceViews(hCount);
+            herds.anchorTs0.set(slTs0);
+            herds.anchorS.set(slS);
+            herds.anchorU.set(slU);
+            herds.headingRad.set(slHeading);
+            if (doAdvance) {
+              herds.fleeTimerS.set(slFlee);
+            }
+            if (herds.beckonTimerS) {
+              herds.beckonTimerS.set(slBeckon);
+            }
+            if (resOwner) {
+              resOwner.herdsInWasm = false;
+              resOwner.flushHerdsFromWasm = null;
+              residentHerdOwner = resOwner;
+              residentHerdsBuf = herds;
+              residentHCount = hCount;
+              residentHerdGen = resOwner.herdGen;
+              residentHasBeckon = hasBeckonArr;
+              residentDidAdvance = false;
+            } else {
+              residentHerdOwner = null;
+            }
           }
         } else {
           residentHerdOwner = null;

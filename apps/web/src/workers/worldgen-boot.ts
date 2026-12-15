@@ -7,6 +7,7 @@ import {
   type WorldgenJobHandler,
   type WorldgenWorkerHandle,
 } from '@arcward/worldgen';
+import { withStartViewSidebandScope } from './start-view-sideband.ts';
 import {
   type WorldgenOpfsHandle,
   type WorldgenOpfsOptions,
@@ -18,9 +19,11 @@ export function startWorldgenWorker(
   handlers?: Map<string, WorldgenJobHandler<GenJob, GenResult>>,
   opfsOpts?: WorldgenOpfsOptions,
 ): WorldgenWorkerHandle & { readonly opfs: WorldgenOpfsHandle } {
-  return withWorldgenOpfsScope(
-    scope,
-    (wrappedScope) => startBaseWorldgenWorker(wrappedScope, handlers),
-    opfsOpts,
+  return withStartViewSidebandScope(scope, (sidebandScope) =>
+    withWorldgenOpfsScope(
+      sidebandScope,
+      (wrappedScope) => startBaseWorldgenWorker(wrappedScope, handlers),
+      opfsOpts,
+    ),
   );
 }
