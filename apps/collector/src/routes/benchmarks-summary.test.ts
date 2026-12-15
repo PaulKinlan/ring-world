@@ -609,4 +609,112 @@ describe('GET /_/benchmarks/summary', () => {
       h.close();
     }
   });
+
+  it('uses canonical POP caches.default for GET/HEAD, returns 304 on ETag match, and skips D1 on cache hits', async () => {
+    const h = makeSqliteD1();
+    try {
+      for (let i = 0; i < MIN_ANONYMITY_K; i++) {
+        insertPerfRun(h.sqlite, {
+          device_class: 'desktop',
+          gpu_vendor: 'nvidia',
+          quality: 'high',
+          frame_p50_ms: 8.5,
+          frame_p95_ms: 10.2,
+          fps_p50: 117.6,
+        });
+      }
+
+      const store = new Map<string, { body: ArrayBuffer; init: ResponseInit }>();
+      const matchSpy = vi.fn(async (req: RequestInfo | URL) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+        const entry = store.get(key);
+        return entry ? new Response(entry.body.slice(0), entry.init) : undefined;
+      });
+      const putSpy = vi.fn(async (req: RequestInfo | URL, res: Response) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+        const body = await res.arrayBuffer();
+        store.set(key, { body, init: { status: res.status, headers: new Headers(res.headers) } });
+      });
+      const mockCache = { match: matchSpy, put: putSpy } as unknown as Cache;
+      const env = makeEnv(h.db);
+
+      const first = await handleBenchmarksSummary(
+        new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}`),
+        env,
+        { now: () => FIXED_NOW, ipLimiter: new RateLimiter(60, 1), cache: mockCache },
+      );
+      expect(first.status).toBe(200);
+      const etag = first.headers.get('ETag');
+      expect(etag).toMatch(/^W\/"bs-[0-9a-f]{16}"$/);
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect(store.has(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}?window=30d`)).toBe(true);
+      expect(h.prepareSpy).toHaveBeenCalled();
+      const firstBody = await first.text();
+
+      h.prepareSpy.mockClear();
+
+      // Second GET (`?window=30d` canonical alias) serves from cache with 0 D1 queries.
+      const hitGet = await handleBenchmarksSummary(
+        new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}?window=30d`),
+        env,
+        { now: () => FIXED_NOW + 60_000, ipLimiter: new RateLimiter(60, 1), cache: mockCache },
+      );
+      expect(hitGet.status).toBe(200);
+      expect(hitGet.headers.get('ETag')).toBe(etag);
+      expect(h.prepareSpy).not.toHaveBeenCalled();
+      expect(await hitGet.text()).toBe(firstBody);
+
+      // HEAD hits cache with 0 D1 queries and empty body.
+      const hitHead = await handleBenchmarksSummary(
+        new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}?window=30d`, {
+          method: 'HEAD',
+        }),
+        env,
+        { now: () => FIXED_NOW + 60_000, ipLimiter: new RateLimiter(60, 1), cache: mockCache },
+      );
+      expect(hitHead.status).toBe(200);
+      expect(hitHead.headers.get('ETag')).toBe(etag);
+      expect(h.prepareSpy).not.toHaveBeenCalled();
+      expect((await hitHead.arrayBuffer()).byteLength).toBe(0);
+
+      // Conditional GET matching ETag returns 304 Not Modified without querying D1.
+      const cond304 = await handleBenchmarksSummary(
+        new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}?window=30d`, {
+          headers: { 'If-None-Match': etag as string },
+        }),
+        env,
+        { now: () => FIXED_NOW + 60_000, ipLimiter: new RateLimiter(60, 1), cache: mockCache },
+      );
+      expect(cond304.status).toBe(304);
+      expect(cond304.headers.get('ETag')).toBe(etag);
+      expect(h.prepareSpy).not.toHaveBeenCalled();
+      expect((await cond304.arrayBuffer()).byteLength).toBe(0);
+
+      // Revalidation after cache eviction with unchanged D1 data preserves deterministic weak ETag -> 304.
+      store.clear();
+      const miss304 = await handleBenchmarksSummary(
+        new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}`, {
+          headers: { 'If-None-Match': etag as string },
+        }),
+        env,
+        { now: () => FIXED_NOW + 600_000, ipLimiter: new RateLimiter(60, 1), cache: mockCache },
+      );
+      expect(miss304.status).toBe(304);
+      expect(miss304.headers.get('ETag')).toBe(etag);
+
+      // Rate limit exhaustion denies BEFORE consulting POP cache.
+      matchSpy.mockClear();
+      const limited = await handleBenchmarksSummary(
+        new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}`, {
+          headers: { 'CF-Connecting-IP': '198.51.100.99' },
+        }),
+        env,
+        { now: () => FIXED_NOW, ipLimiter: new RateLimiter(0, 0), cache: mockCache },
+      );
+      expect(limited.status).toBe(429);
+      expect(matchSpy).not.toHaveBeenCalled();
+    } finally {
+      h.close();
+    }
+  });
 });

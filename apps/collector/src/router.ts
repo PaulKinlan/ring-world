@@ -67,12 +67,17 @@ const SW_PATH = '/sw.js';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const PUBLIC_FEED_CACHE_CONTROL = 'public, max-age=300';
 // Each page answers with and without a trailing slash; /legal/* is #5899.
-const PUBLIC_HTML_PAGES = new Map<string, string>(
-  ['/changelog', '/benchmarks', '/legal/privacy', '/legal/terms'].flatMap((p) => [
-    [p, `${p}/index.html`],
-    [`${p}/`, `${p}/index.html`],
-  ]),
+// Fetch `${p}/` first to hit Wrangler Static Assets directly in 1 round-trip without 307 redirects.
+const PUBLIC_HTML_PAGES = new Map<string, readonly [primary: string, fallback: string]>(
+  ['/changelog', '/benchmarks', '/legal/privacy', '/legal/terms'].flatMap((p) => {
+    const pair = [`${p}/`, `${p}/index.html`] as const;
+    return [
+      [p, pair],
+      [`${p}/`, pair],
+    ];
+  }),
 );
+const ogStaticExistsCache = new WeakMap<Fetcher, Map<string, boolean>>();
 const PUBLIC_STATIC_DATA = new Map<string, string>([
   ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
   ['/changelog.json', 'application/json; charset=utf-8'],
@@ -119,21 +124,39 @@ async function handlePublicSocialAsset(
   return out;
 }
 
+async function probeStaticOgAsset(imagePath: string, origin: string, env: Env): Promise<boolean> {
+  const assets = env.ASSETS;
+  const cachedMap = assets ? ogStaticExistsCache.get(assets) : undefined;
+  const cached = cachedMap?.get(imagePath);
+  if (cached !== undefined) return cached;
+  try {
+    const probe = await assets.fetch(new Request(new URL(imagePath, origin), { method: 'HEAD' }));
+    await probe.body?.cancel().catch(() => {});
+    const probeCt = (probe.headers.get('content-type') ?? '').toLowerCase();
+    const ok = probe.ok && !probeCt.startsWith('text/html');
+    if (assets) {
+      let map = cachedMap;
+      if (!map) {
+        map = new Map<string, boolean>();
+        ogStaticExistsCache.set(assets, map);
+      }
+      map.set(imagePath, ok);
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 async function resolveLiveOgMeta(meta: OgCardMeta, origin: string, env: Env): Promise<OgCardMeta> {
   let effectiveMeta = meta;
   if (meta.verifiedName && (await isHiddenRingName(moderationDb(env), meta.verifiedName))) {
     effectiveMeta = maskHiddenOgMeta(meta);
   }
-  try {
-    const probe = await env.ASSETS.fetch(
-      new Request(new URL(effectiveMeta.imagePath, origin), { method: 'HEAD' }),
-    );
-    await probe.body?.cancel().catch(() => {});
-    const probeCt = (probe.headers.get('content-type') ?? '').toLowerCase();
-    if (probe.ok && !probeCt.startsWith('text/html')) return effectiveMeta;
-  } catch {
-    // Fall back to deterministic /_/og/card.png if static /og/*.jpg is not in ASSETS yet.
+  if (await probeStaticOgAsset(effectiveMeta.imagePath, origin, env)) {
+    return effectiveMeta;
   }
+  // Fall back to deterministic /_/og/card.png if static /og/*.jpg is not in ASSETS yet.
   return {
     ...effectiveMeta,
     imageUrl: effectiveMeta.fallbackImageUrl,
@@ -359,18 +382,19 @@ function withNoCacheHtml(res: Response, cacheControl = 'no-cache'): Response {
 
 async function handlePublicHtmlPage(
   request: Request,
-  targetPath: string,
+  targets: readonly [primary: string, fallback: string],
   env: Env,
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return methodNotAllowed();
   }
-  let res = await env.ASSETS.fetch(new Request(new URL(targetPath, request.url), request));
-  // Wrangler Static Assets auto-trailing-slash redirects `/foo/index.html` -> `/foo/`.
-  if (res.status >= 300 && res.status < 400 && targetPath.endsWith('/index.html')) {
+  const [primary, fallback] = targets;
+  let res = await env.ASSETS.fetch(new Request(new URL(primary, request.url), request));
+  let ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (res.status !== 304 && (!res.ok || !ct.startsWith('text/html'))) {
     await res.body?.cancel().catch(() => {});
-    const dirPath = targetPath.slice(0, -'index.html'.length);
-    res = await env.ASSETS.fetch(new Request(new URL(dirPath, request.url), request));
+    res = await env.ASSETS.fetch(new Request(new URL(fallback, request.url), request));
+    ct = (res.headers.get('content-type') ?? '').toLowerCase();
   }
   if (res.status === 304) {
     await res.body?.cancel().catch(() => {});
@@ -378,7 +402,6 @@ async function handlePublicHtmlPage(
     out.headers.set('Cache-Control', 'no-cache');
     return out;
   }
-  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok || !ct.startsWith('text/html')) {
     await res.body?.cancel().catch(() => {});
     return json({ error: 'not found' }, 404);

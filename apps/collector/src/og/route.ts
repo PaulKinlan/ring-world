@@ -1,22 +1,33 @@
 // Worker route handler for deterministic public Open Graph preview cards (`/_/og/card.png`, #175).
 import type { Env } from '../env.ts';
+import { getEdgeCache } from '../lib/edge-cache.ts';
 import { isHiddenRingName, moderationDb } from '../lib/hidden-names.ts';
-import { parseCardParams, renderOgCardPng } from './render-png.ts';
+import { type OgRenderParams, parseCardParams, renderOgCardPng } from './render-png.ts';
 
 export const OG_CARD_ENDPOINT = '/_/og/card.png';
 
 const CARD_CACHE_CONTROL = 'public, max-age=86400, immutable';
 
-function getEdgeCache(): Cache | null {
-  try {
-    const cacheStorage = (globalThis as { caches?: CacheStorage & { default?: Cache } }).caches;
-    return cacheStorage?.default ?? null;
-  } catch {
-    return null;
+/** Canonical cache-key URL built strictly from sanitized `OgRenderParams` (ignores tracking params & query order). */
+export function canonicalOgCardUrl(origin: string, params: OgRenderParams): string {
+  const starHex = params.starRgb.map((c) => c.toString(16).padStart(2, '0')).join('');
+  const sp = new URLSearchParams({
+    c: params.ringClass,
+    t: String(params.t),
+    rad: String(params.radiusKm),
+    w: String(params.widthKm),
+    star: starHex,
+    atmo: String(params.atmosphereDensity),
+    ocean: String(params.oceanFraction),
+    seed: (params.seed >>> 0).toString(16).padStart(8, '0'),
+  });
+  if (params.verifiedTitle) {
+    sp.set('v', params.verifiedTitle);
   }
+  return new URL(`${OG_CARD_ENDPOINT}?${sp.toString()}`, origin).href;
 }
 
-/** Handles `GET` and `HEAD` requests to `/_/og/card.png` with edge caching and strict 405 checks. */
+/** Handles `GET` and `HEAD` requests to `/_/og/card.png` with canonical edge caching and strict 405 checks. */
 export async function handleOgCard(
   request: Request,
   env?: Partial<Pick<Env, 'WORLD_DB' | 'OBS_DB'>> | null,
@@ -56,11 +67,23 @@ export async function handleOgCard(
   }
 
   const cache = nameMasked ? null : getEdgeCache();
-  const cacheKey = request.method === 'GET' ? new Request(url.href, { method: 'GET' }) : null;
+  const cacheKey = cache
+    ? new Request(canonicalOgCardUrl(url.origin, params), { method: 'GET' })
+    : null;
   if (cache && cacheKey) {
     try {
       const hit = await cache.match(cacheKey);
-      if (hit) return hit;
+      if (hit) {
+        if (request.method === 'HEAD') {
+          void hit.body?.cancel().catch(() => {});
+          return new Response(null, {
+            status: hit.status,
+            statusText: hit.statusText,
+            headers: hit.headers,
+          });
+        }
+        return hit;
+      }
     } catch {
       // Cache lookup failures must never break card generation.
     }
@@ -76,6 +99,16 @@ export async function handleOgCard(
   };
 
   if (request.method === 'HEAD') {
+    if (cache && cacheKey) {
+      try {
+        await cache.put(
+          cacheKey,
+          new Response(png as Uint8Array<ArrayBuffer>, { status: 200, headers }),
+        );
+      } catch {
+        // Ignore cache write errors in tests or quota-constrained environments.
+      }
+    }
     return new Response(null, { status: 200, headers });
   }
 
