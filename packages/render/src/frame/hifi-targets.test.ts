@@ -423,6 +423,29 @@ describe('M1.5 pass order and frame hooks', () => {
     expect([...out]).toEqual([192, 108]);
   });
 
+  it('clears jitter on explicit renderer resets and resumes without stale offsets', () => {
+    const writer = new FrameUniformWriter();
+    const input = {
+      view: emptyViewState(),
+      ring: makeRing(),
+      toCamera: Float64Array.of(0, 0, 0),
+      width: 1280,
+      height: 720,
+      jitterX: 0.001,
+      jitterY: -0.002,
+      frameIndex: 0,
+      exposure: 1,
+    };
+    writer.write(input);
+    writer.resetHistory();
+    const reset = writer.write({ ...input, frameIndex: 1, resetHistory: true });
+    expect([...reset.subarray(O.jitter, O.jitter + 4)]).toEqual([0, 0, 0, 0]);
+    expect(writer.viewProj).toEqual(writer.unjitteredViewProj);
+    const next = writer.write({ ...input, frameIndex: 2 });
+    expect(next[O.jitter]).toBeCloseTo(input.jitterX, 7);
+    expect([...next.subarray(O.jitter + 2, O.jitter + 4)]).toEqual([0, 0]);
+  });
+
   it('applies jitter to viewProj while keeping prevViewProj unjittered with folded float64 motion', () => {
     const base = viewProjection(0.25, -0.1, 1.2, 16 / 9, mat4());
     const jittered = applyJitter(base, 0.002, -0.003, mat4());
@@ -511,18 +534,22 @@ describe('M1.5 pass order and frame hooks', () => {
     );
     expect(reproj[3]).toBeCloseTo(expected[3] as number, 9);
 
-    // Jump further than TELEPORT_RESET_M resets history and zeros relative motion.
-    writer.write({
+    // Jump further than TELEPORT_RESET_M resets history, zeros relative motion, and strips Halton jitter.
+    const f2 = writer.write({
       view: { ...view1, s: 1 + TELEPORT_RESET_M + 10 },
       ring,
       toCamera: to,
       width: 1280,
       height: 720,
+      jitterX: 0.0015,
+      jitterY: -0.0015,
       frameIndex: 2,
       exposure: 1.8,
     });
     expect(writer.teleported).toBe(true);
+    expect([...f2.subarray(O.jitter, O.jitter + 4)]).toEqual([0, 0, 0, 0]);
     for (let i = 0; i < 16; i++) {
+      expect(writer.viewProj[i]).toBeCloseTo(writer.unjitteredViewProj[i] as number, 9);
       expect(writer.prevViewProj[i]).toBeCloseTo(writer.unjitteredViewProj[i] as number, 9);
     }
   });
