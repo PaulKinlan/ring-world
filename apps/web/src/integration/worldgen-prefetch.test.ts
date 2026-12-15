@@ -181,7 +181,7 @@ const specB = ringSpecFromName('cedar-glass', presets.small).spec;
 
 describe('planSpawnPrefetchKeys (#6558)', () => {
   it('plans fine tiles L2, L1, L0 ahead of rootLevel with tileKeyAt parity on open rings', () => {
-    const pos = { ts0: 987_654_321, s: 42.25, u: -12_500 };
+    const pos = { ts0: 987_654_321, s: 42.25, u: -12_500, h: 0 };
     const keys = planSpawnPrefetchKeys(specA, pos);
     expect(keys.map((k) => k.level)).toEqual([2, 1, 0, 12]);
     for (const k of keys) {
@@ -190,7 +190,7 @@ describe('planSpawnPrefetchKeys (#6558)', () => {
   });
 
   it('clamps rootLevel for cylinder circumferences and deduplicates tiny rings', () => {
-    const pos = { ts0: 10, s: 5, u: 100 };
+    const pos = { ts0: 10, s: 5, u: 100, h: 0 };
     const rama = { ...specA, circumferenceM: 49_152 };
     const islandThree = { ...specA, circumferenceM: 20_480 };
     const tiny128 = { ...specA, circumferenceM: 128 };
@@ -202,15 +202,19 @@ describe('planSpawnPrefetchKeys (#6558)', () => {
   });
 
   it('returns empty for non-finite coordinates or sub-tile circumferences', () => {
-    expect(planSpawnPrefetchKeys(specA, { ts0: Number.NaN, s: 0, u: 0 })).toEqual([]);
-    expect(planSpawnPrefetchKeys(specA, { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0 })).toEqual([]);
-    expect(planSpawnPrefetchKeys(specA, { ts0: 0, s: 0, u: Number.NEGATIVE_INFINITY })).toEqual([]);
-    expect(planSpawnPrefetchKeys({ ...specA, circumferenceM: 32 }, { ts0: 0, s: 0, u: 0 })).toEqual(
-      [],
-    );
-    expect(planSpawnPrefetchKeys({ ...specA, circumferenceM: 0 }, { ts0: 0, s: 0, u: 0 })).toEqual(
-      [],
-    );
+    expect(planSpawnPrefetchKeys(specA, { ts0: Number.NaN, s: 0, u: 0, h: 0 })).toEqual([]);
+    expect(
+      planSpawnPrefetchKeys(specA, { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 0 }),
+    ).toEqual([]);
+    expect(
+      planSpawnPrefetchKeys(specA, { ts0: 0, s: 0, u: Number.NEGATIVE_INFINITY, h: 0 }),
+    ).toEqual([]);
+    expect(
+      planSpawnPrefetchKeys({ ...specA, circumferenceM: 32 }, { ts0: 0, s: 0, u: 0, h: 0 }),
+    ).toEqual([]);
+    expect(
+      planSpawnPrefetchKeys({ ...specA, circumferenceM: 0 }, { ts0: 0, s: 0, u: 0, h: 0 }),
+    ).toEqual([]);
   });
 });
 

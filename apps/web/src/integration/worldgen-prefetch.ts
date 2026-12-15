@@ -130,7 +130,7 @@ function createSpawnTilePrefetcher(opts: {
   let kickedRingKey: RingKey | null = null;
   let terrainMounted = false;
   let hasLastView = false;
-  const lastView = { ts0: 0, s: 0, u: 0 };
+  const lastView: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const inFlight = new Map<string, InFlightPrefetch>();
   const completed = new Map<string, TileData>();
   let preloadTakers: readonly TilePreloadTaker[] = [];
