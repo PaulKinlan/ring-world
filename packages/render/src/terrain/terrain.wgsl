@@ -1033,7 +1033,7 @@ fn sampleSlopeSmoothC1(uv: vec2<f32>, layer: u32, distM: f32, shoreWater: f32) -
   }
   let smoothW =
     clamp((distM - 18.0) * (1.0 / 48.0), 0.0, 1.0) *
-    (1.0 - smoothstep(1000.0, 1800.0, distM)) *
+    (1.0 - smoothstep(1400.0, 2600.0, distM)) *
     (1.0 - shoreWater);
   if (smoothW <= 0.01) {
     return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;

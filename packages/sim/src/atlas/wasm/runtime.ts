@@ -85,8 +85,8 @@ export interface AtlasFeatureBuffer {
 }
 
 export interface AtlasArrivalScanResult {
-  readonly count: number;
-  readonly indices: Int32Array;
+  count: number;
+  indices: Int32Array;
 }
 
 let wasmEnabled = true;
@@ -285,9 +285,15 @@ export function scanCachedAtlasArrivals(
   footH: number,
   circumferenceM: number,
   maxArrivalAltM: number,
+  outResult?: AtlasArrivalScanResult,
 ): AtlasArrivalScanResult {
   const n = buffer.count;
   if (n <= 0 || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
+    if (outResult) {
+      outResult.count = 0;
+      outResult.indices = fallbackOutIndex;
+      return outResult;
+    }
     return { count: 0, indices: fallbackOutIndex };
   }
   const inst = ensureWasmInstance();
@@ -302,6 +308,11 @@ export function scanCachedAtlasArrivals(
       circumferenceM,
       maxArrivalAltM,
     );
+    if (outResult) {
+      outResult.count = hits;
+      outResult.indices = inst.outIndex;
+      return outResult;
+    }
     return { count: hits, indices: inst.outIndex };
   }
 
@@ -330,6 +341,11 @@ export function scanCachedAtlasArrivals(
         out[totalHits++] = off + (inst.outIndex[k] as number);
       }
     }
+    if (outResult) {
+      outResult.count = totalHits;
+      outResult.indices = out;
+      return outResult;
+    }
     return { count: totalHits, indices: out };
   }
 
@@ -348,6 +364,11 @@ export function scanCachedAtlasArrivals(
     maxArrivalAltM,
     out,
   );
+  if (outResult) {
+    outResult.count = hits;
+    outResult.indices = out;
+    return outResult;
+  }
   return { count: hits, indices: out };
 }
 
