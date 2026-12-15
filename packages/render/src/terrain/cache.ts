@@ -195,6 +195,14 @@ function floatToHalf(val: number): number {
   return sign | (exp << 10) | (rounded >> 13);
 }
 
+function halfToFloat(h: number): number {
+  const s = h & 0x8000 ? -1 : 1;
+  const e = (h >>> 10) & 0x1f;
+  const m = h & 0x03ff;
+  if (e === 0) return s * (m / 1024) * 2 ** -14;
+  return e === 0x1f ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
+}
+
 const COAST_DILATION_RADIUS = 5;
 const DRY_BLEND_PASSES = 4;
 const TEXEL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
@@ -688,42 +696,43 @@ function applyBoundaryCoastalFallback(
   }
 }
 
-/** Bakes 65x65 rg16float central-difference slopes from a 67x67 height grid into `out`. */
-function bakeSlopesFromHeights(
+/** Bakes 65x65 rg16float slopes directly from `src`, or adds `(src - base)` delta slopes when `base` is set. */
+function updateSlopesFromHeights(
   src: Float32Array,
+  base: Float32Array | null,
   mats: Uint8Array,
   wId: number,
   skipW: boolean,
-  floorM: number,
   inv2: number,
   out: Uint16Array,
 ): void {
-  const clampOn = Number.isFinite(floorM);
   const f16 = getSlopeF16View(out);
+  const hs = TILE_HEIGHT_SAMPLES;
   for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-    const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+    const hRow = (iy + 1) * hs + 1;
     const mRow = iy * TILE_MATERIAL_SAMPLES;
     const outBase = mRow * 2;
     for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
       const o = outBase + ix * 2;
       if (skipW && (mats[mRow + ix] as number) === wId) {
-        out[o] = 0;
-        out[o + 1] = 0;
+        if (!base) {
+          out[o] = 0;
+          out[o + 1] = 0;
+        }
         continue;
       }
       const idx = hRow + ix;
-      let hW = src[idx - 1] as number;
-      let hE = src[idx + 1] as number;
-      let hS = src[idx - TILE_HEIGHT_SAMPLES] as number;
-      let hN = src[idx + TILE_HEIGHT_SAMPLES] as number;
-      if (clampOn) {
-        if (hW < floorM) hW = floorM;
-        if (hE < floorM) hE = floorM;
-        if (hS < floorM) hS = floorM;
-        if (hN < floorM) hN = floorM;
+      let dS = (src[idx + 1] as number) - (src[idx - 1] as number);
+      let dU = (src[idx + hs] as number) - (src[idx - hs] as number);
+      if (base) {
+        dS -= (base[idx + 1] as number) - (base[idx - 1] as number);
+        dU -= (base[idx + hs] as number) - (base[idx - hs] as number);
+        if (dS === 0 && dU === 0) continue;
       }
-      const dhds = clampHalfFinite((hE - hW) * inv2);
-      const dhdu = clampHalfFinite((hN - hS) * inv2);
+      const pS = base ? (f16 ? (f16[o] as number) : halfToFloat(out[o] as number)) : 0;
+      const pU = base ? (f16 ? (f16[o + 1] as number) : halfToFloat(out[o + 1] as number)) : 0;
+      const dhds = clampHalfFinite(pS + dS * inv2);
+      const dhdu = clampHalfFinite(pU + dU * inv2);
       if (f16) {
         f16[o] = dhds;
         f16[o + 1] = dhdu;
@@ -735,22 +744,27 @@ function bakeSlopesFromHeights(
   }
 }
 
-/** Re-bakes `slopeScratch` from `uploadHeights` when crest softening modified `heightTex` (#6383). */
+/** Adds softened height deltas into `slopeScratch`, preserving coastal & elevated river slopes (#6383). */
 export function syncSoftenedLayerSlopes(
   uploadHeights: Float32Array,
   bakedHeights: Float32Array,
   data: TileData,
   waterId: number,
-  waterLevelM: number,
   preserveSeabed: boolean,
   hasWater: boolean,
   slopeScratch: Uint16Array,
 ): boolean {
   if (uploadHeights === bakedHeights) return false;
   const inv2 = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
-  const skipW = !preserveSeabed && hasWater;
-  const floorM = !preserveSeabed && (hasWater || data.minH < waterLevelM) ? waterLevelM : -Infinity;
-  bakeSlopesFromHeights(uploadHeights, data.material, waterId, skipW, floorM, inv2, slopeScratch);
+  updateSlopesFromHeights(
+    uploadHeights,
+    bakedHeights,
+    data.material,
+    waterId,
+    !preserveSeabed && hasWater,
+    inv2,
+    slopeScratch,
+  );
   return true;
 }
 
@@ -835,7 +849,7 @@ export function bakeTerrainLayer(
       }
       uploadHeights = heightScratch;
     }
-    bakeSlopesFromHeights(heights, matIds, waterId, false, -Infinity, invTwoStep, slopeScratch);
+    updateSlopesFromHeights(heights, null, matIds, waterId, false, invTwoStep, slopeScratch);
   } else if (hasWater && !hasLand) {
     heightScratch.fill(sentinelM);
     slopeScratch.fill(0);
@@ -854,7 +868,7 @@ export function bakeTerrainLayer(
       uploadHeights = heightScratch;
     }
 
-    bakeSlopesFromHeights(slopeSrc, matIds, waterId, hasWater, -Infinity, invTwoStep, slopeScratch);
+    updateSlopesFromHeights(slopeSrc, null, matIds, waterId, hasWater, invTwoStep, slopeScratch);
 
     if (hasWater) {
       for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
@@ -1626,40 +1640,39 @@ export class GpuTileCache {
       bakedHeights,
       data,
       this.#waterMatId,
-      WATER_LEVEL_M,
       this.#preserveSeabed,
       hasW,
       this.#slopeScratch,
     );
-    queue.writeTexture(
-      { texture: this.#heightTex, origin: { x: 0, y: 0, z: layer } },
-      uploadHeights.buffer as ArrayBuffer,
-      {
-        offset: uploadHeights.byteOffset,
-        bytesPerRow: TILE_HEIGHT_SAMPLES * 4,
-        rowsPerImage: TILE_HEIGHT_SAMPLES,
-      },
-      { width: TILE_HEIGHT_SAMPLES, height: TILE_HEIGHT_SAMPLES, depthOrArrayLayers: 1 },
+    const writeLayerTex = (
+      texture: GPUTexture,
+      dataBuf: ArrayBufferLike,
+      offset: number,
+      dim: number,
+    ): void =>
+      queue.writeTexture(
+        { texture, origin: { x: 0, y: 0, z: layer } },
+        dataBuf as ArrayBuffer,
+        { offset, bytesPerRow: dim * 4, rowsPerImage: dim },
+        { width: dim, height: dim, depthOrArrayLayers: 1 },
+      );
+    writeLayerTex(
+      this.#heightTex,
+      uploadHeights.buffer,
+      uploadHeights.byteOffset,
+      TILE_HEIGHT_SAMPLES,
     );
-    queue.writeTexture(
-      { texture: this.#slopeTex, origin: { x: 0, y: 0, z: layer } },
+    writeLayerTex(
+      this.#slopeTex,
       this.#slopeScratch.buffer,
-      {
-        offset: this.#slopeScratch.byteOffset,
-        bytesPerRow: TILE_MATERIAL_SAMPLES * 4,
-        rowsPerImage: TILE_MATERIAL_SAMPLES,
-      },
-      { width: TILE_MATERIAL_SAMPLES, height: TILE_MATERIAL_SAMPLES, depthOrArrayLayers: 1 },
+      this.#slopeScratch.byteOffset,
+      TILE_MATERIAL_SAMPLES,
     );
-    queue.writeTexture(
-      { texture: this.#materialTex, origin: { x: 0, y: 0, z: layer } },
+    writeLayerTex(
+      this.#materialTex,
       this.#materialScratch.buffer,
-      {
-        offset: this.#materialScratch.byteOffset,
-        bytesPerRow: TILE_MATERIAL_SAMPLES * 4,
-        rowsPerImage: TILE_MATERIAL_SAMPLES,
-      },
-      { width: TILE_MATERIAL_SAMPLES, height: TILE_MATERIAL_SAMPLES, depthOrArrayLayers: 1 },
+      this.#materialScratch.byteOffset,
+      TILE_MATERIAL_SAMPLES,
     );
   }
 

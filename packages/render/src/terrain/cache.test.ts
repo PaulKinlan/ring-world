@@ -1257,19 +1257,27 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       expect(uploadedSlopeCopy[waterTexelIdx]).toBe(0);
       expect(uploadedSlopeCopy[waterTexelIdx + 1]).toBe(0);
 
+      // Elevated waterfall river texels (h=+300 m tagged waterId=0) preserve original bank slopes without cliff artifacts.
+      const riverBankTile = fakeTile({ level: 0, ts: 1, tu: 0 }, 'ring-sync-river', 300);
+      riverBankTile.material.fill(3);
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        for (let ix = 0; ix < 10; ix++) {
+          riverBankTile.material[iy * TILE_MATERIAL_SAMPLES + ix] = 0;
+        }
+      }
+      riverBankTile.heights[33 * TILE_HEIGHT_SAMPLES + 33] = 340;
+      riverBankTile.minH = 300;
+      riverBankTile.maxH = 340;
+      uploadedSlopeCopy = null;
+      cache.uploadLayer(1, riverBankTile);
+      if (!uploadedSlopeCopy) throw new Error('missing riverBank upload');
+      const bankNextToRiverIdx = (32 * TILE_MATERIAL_SAMPLES + 10) * 2;
+      expect(decodeHalf(uploadedSlopeCopy[bankNextToRiverIdx] as number)).toBeCloseTo(0, 4);
+
       // Unchanged planar height buffer short-circuits syncSoftenedLayerSlopes without touching slopeScratch.
       const slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
       expect(
-        syncSoftenedLayerSlopes(
-          tile.heights,
-          tile.heights,
-          tile,
-          0,
-          WATER_LEVEL_M,
-          false,
-          true,
-          slopeScratch,
-        ),
+        syncSoftenedLayerSlopes(tile.heights, tile.heights, tile, 0, false, true, slopeScratch),
       ).toBe(false);
     } finally {
       (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = origTexUsage;
