@@ -19,7 +19,7 @@ export interface BufferedBatch {
   readonly records: ObsRecord[];
 }
 
-export interface LazyRuntimeArgs {
+interface LazyRuntimeArgs {
   readonly endpoint: string;
   readonly network?: Partial<NetworkSinkOptions>;
   readonly telemetry: boolean;
