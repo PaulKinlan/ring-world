@@ -110,7 +110,8 @@ export function yieldAnimationFrame(): Promise<void> {
       postRafTimer = scheduleTimeout(finish, 0);
     };
 
-    if (typeof requestAnimationFrame === 'function') {
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!isHidden && typeof requestAnimationFrame === 'function') {
       fallbackTimer = scheduleTimeout(finish, 32);
       try {
         rafId = requestAnimationFrame(() => {
@@ -128,12 +129,14 @@ export function yieldAnimationFrame(): Promise<void> {
 }
 
 export interface BudgetedYieldQueueOptions {
-  /** Maximum synchronous budget per turn before yielding (ms, default `8`; ignored when `alwaysYieldBeforeJob` is true). */
+  /** Maximum synchronous budget per animation frame before yielding (ms, default `8`; ignored when `alwaysYieldBeforeJob` is true). */
   readonly budgetMs?: number;
-  /** When true, always awaits `yieldFn()` before every queued task (keeps DOM event handlers minimal). */
+  /** When true, always awaits `frameYieldFn()` before every queued task (keeps DOM event handlers minimal). */
   readonly alwaysYieldBeforeJob?: boolean;
-  /** Async yield primitive (defaults to `yieldToMain`). */
+  /** Async intra-frame yield primitive for `yieldBeforeJob` while frame budget remains (defaults to `yieldToMain`). */
   readonly yieldFn?: () => Promise<void>;
+  /** Async frame-boundary yield primitive used once `budgetMs` is exhausted (defaults to `yieldFn`). */
+  readonly frameYieldFn?: () => Promise<void>;
   /** Monotonic clock for frame budget measurement (defaults to `performance.now()` / `Date.now()`). */
   readonly now?: () => number;
 }
@@ -179,12 +182,15 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
       : 8;
   const alwaysYield = opts.alwaysYieldBeforeJob === true;
   const yieldFn = typeof opts.yieldFn === 'function' ? opts.yieldFn : yieldToMain;
+  const hasSeparateFrameYield = typeof opts.frameYieldFn === 'function';
+  const frameYieldFn = hasSeparateFrameYield ? (opts.frameYieldFn as () => Promise<void>) : yieldFn;
   const nowFn = typeof opts.now === 'function' ? opts.now : defaultNowMs;
 
   const queue: QueuedYieldJob[] = [];
   let draining = false;
   let sliceExhausted = false;
-  let sliceStartMs = 0;
+  let frameWorkMs = 0;
+  let frameStartWallMs = 0;
   let microtaskResetScheduled = false;
   let yieldResetPromise: Promise<void> | null = null;
 
@@ -212,33 +218,42 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
     }
   };
 
-  const safeYield = (): Promise<void> => {
+  const safeYieldWith = (fn: () => Promise<void>): Promise<void> => {
     try {
-      return Promise.resolve(yieldFn()).catch(() => {});
+      return Promise.resolve(fn()).catch(() => {});
     } catch {
       return Promise.resolve();
     }
   };
 
+  const resetFrameBudgetIfElapsed = (now: number): void => {
+    if (hasSeparateFrameYield && frameStartWallMs > 0 && now - frameStartWallMs >= 16) {
+      frameWorkMs = 0;
+      frameStartWallMs = 0;
+    }
+  };
+
   const scheduleMicrotaskReset = (): void => {
-    if (microtaskResetScheduled) return;
+    if (hasSeparateFrameYield || microtaskResetScheduled) return;
     microtaskResetScheduled = true;
     void Promise.resolve().then(() => {
       microtaskResetScheduled = false;
       if (!draining && !sliceExhausted && queue.length === 0) {
-        sliceStartMs = 0;
+        frameWorkMs = 0;
+        frameStartWallMs = 0;
       }
     });
   };
 
   const scheduleSliceReset = (): Promise<void> => {
     if (yieldResetPromise) return yieldResetPromise;
-    const pending = safeYield().then(() => {
+    const pending = safeYieldWith(frameYieldFn).then(() => {
       if (yieldResetPromise === pending) {
         yieldResetPromise = null;
       }
       sliceExhausted = false;
-      sliceStartMs = 0;
+      frameWorkMs = 0;
+      frameStartWallMs = 0;
       if (queue.length > 0 && !draining) {
         void drain();
       }
@@ -253,21 +268,30 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
     try {
       while (queue.length > 0) {
         const nextJob = queue[0];
+        if (nextJob && isJobCanceled(nextJob)) {
+          queue.shift();
+          continue;
+        }
         if (yieldResetPromise) {
           await yieldResetPromise;
-          sliceStartMs = nowFn();
-        } else if (alwaysYield || sliceExhausted || nextJob?.yieldBeforeJob === true) {
-          await safeYield();
+        } else if (alwaysYield || sliceExhausted) {
+          await safeYieldWith(frameYieldFn);
           sliceExhausted = false;
-          sliceStartMs = nowFn();
+          frameWorkMs = 0;
+          frameStartWallMs = 0;
+        } else if (nextJob?.yieldBeforeJob === true) {
+          await safeYieldWith(yieldFn);
+          resetFrameBudgetIfElapsed(nowFn());
+          if (sliceExhausted) continue;
         }
         const job = queue.shift();
         if (!job) continue;
-        if (sliceStartMs === 0) sliceStartMs = nowFn();
+        const jobStartMs = nowFn();
+        resetFrameBudgetIfElapsed(jobStartMs);
+        if (frameWorkMs === 0) frameStartWallMs = jobStartMs;
         execJob(job);
-        if (alwaysYield) {
-          sliceExhausted = true;
-        } else if (nowFn() - sliceStartMs >= budgetMs) {
+        frameWorkMs += Math.max(0, nowFn() - jobStartMs);
+        if (alwaysYield || frameWorkMs >= budgetMs) {
           sliceExhausted = true;
         }
       }
@@ -299,13 +323,16 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
       if (isJobCanceled(job)) return;
 
       if (!alwaysYield && !yieldBeforeJob && !draining && !sliceExhausted && queue.length === 0) {
-        if (sliceStartMs === 0) sliceStartMs = nowFn();
+        const jobStartMs = nowFn();
+        resetFrameBudgetIfElapsed(jobStartMs);
+        if (frameWorkMs === 0) frameStartWallMs = jobStartMs;
         execJob(job);
-        if (nowFn() - sliceStartMs >= budgetMs) {
+        frameWorkMs += Math.max(0, nowFn() - jobStartMs);
+        if (frameWorkMs >= budgetMs) {
           sliceExhausted = true;
           void scheduleSliceReset();
         } else {
-          // Reset the slice baseline after the current microtask turn without calling scheduler.yield().
+          // Reset the slice baseline after the current microtask turn when no frameYieldFn is set.
           scheduleMicrotaskReset();
         }
         return;
@@ -331,6 +358,8 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
 const flagMountQueue = createBudgetedYieldQueue({
   budgetMs: 4,
   alwaysYieldBeforeJob: false,
+  yieldFn: yieldToMain,
+  frameYieldFn: yieldAnimationFrame,
 });
 
 /**
@@ -469,8 +498,8 @@ export function scheduleIdleTask(
           arm();
           return;
         }
-        // Timed-out or exhausted idle callbacks must yield off the current frame before running.
-        void yieldToMain().then(() => {
+        // Timed-out or exhausted idle callbacks must yield to the next animation frame before running.
+        void yieldAnimationFrame().then(() => {
           if (!canceled) work();
         });
         return;

@@ -27,7 +27,7 @@ import {
   linkBootPortsToApp,
 } from './flag-helpers.ts';
 import { bootFlagPlaceholders, resolveActiveLazyFlags } from './flag-manifest.ts';
-import { enqueueFlagMount } from './frame-yield.ts';
+import { enqueueFlagMount, yieldToMain } from './frame-yield.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import {
   resolveSceneryLowQualityGateFlags,
@@ -421,6 +421,9 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
         () => {},
       );
       const loadedFlags = lazyFlagsPromise ? await lazyFlagsPromise : on;
+      if (stopped) return false;
+      // Exit `start-view-client`'s Worker.onmessage microtask chain before mounting immediate flags (#6460).
+      await yieldToMain();
       if (stopped) return false;
       const appliedResult = applyFlagsStaggered(loadedFlags, app, {
         immediateNames: new Set(defaults),
