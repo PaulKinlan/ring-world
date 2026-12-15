@@ -15,4 +15,8 @@
 ## Checks
 
 - `pnpm --filter @arcward/render exec vitest run --project node src/sky-riders/pass.test.ts`: passed (`5/5` tests; `verts=621, tris=666, v/t=0.932, meshBytes=27864, totalVram=44248 (43.21 KiB), minDot=0.8187, minArea=6.977e-5`, `CPU pack: ms=0.0342`).
-- Pending Stage-1 off-GPU `pnpm check --strict --browser=none` and Stage-2 Chromium `[chromium-slot]` verification.
+- Stage-1 off-GPU (`1d0761a15`): `pnpm check passed on 1d0761a15 in 44 s` (`repo checks` `24/24` in `4.4 s`, `10/10` workspace tasks including `@arcward/tool-check`, `@arcward/render`, `@arcward/web:test:node` `474/474` / `2895/2895`, `bundle-budget: passed`).
+- Stage-2 Chromium (`f0ffba3d5`, merged `origin/main@029b9ec20`):
+  - `pnpm check passed on f0ffba3d5 in 11 s` (targeted `@arcward/render` browser `2/2` files / `12/12` tests in `866ms` — `src/sky-riders/pass.browser.test.ts` `3/3` in `45ms`, `gpu.sky-riders 1080p high (f16=true, sw=false, drawn=8, patrols=2, calls=1): p50=0.0318 ms p95=0.0342 ms (n=16)`).
+  - `pnpm --filter @arcward/tool-bench test:browser` (`apple · metal-3`): `17/17` passed in `20.90 s` (`ref-first-light`: `0.02%`, `ref-from-the-ridge`: `1.24%`, `ref-high-day`: `0.47%`, `ref-into-the-ground`: `0.03%`, `ref-into-the-star`: `0.17%`, `ref-long-dusk`: `0.04%`, `ref-under-the-plate`: `0.29%`).
+  - Full `pnpm --filter @arcward/render test:browser`: `187 passed | 1 skipped (188)` / `578 passed | 1 skipped (579)` in `16.66 s` (`0` failures, `0` reruns; `src/models/material/screenshots.browser.test.ts` skipped unless screenshots flag set).
