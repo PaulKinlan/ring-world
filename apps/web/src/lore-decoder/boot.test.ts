@@ -1,6 +1,6 @@
 // Deterministic unit and measureBudget tests for `?flags=lore-decoder` runtime bridge
 // (docs/tasks/web-lore-decoder-flag.md, #1353, #1801).
-import type { RenderPass, WorkerScope } from '@arcward/core';
+import { deltaPosS, type RenderPass, type RingPos, type WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -26,6 +26,7 @@ import {
   LORE_OPTION_B_SEAM_MARGIN,
   LORE_WHISPER_COOLDOWN_MS,
   LORE_WHISPER_EVENT,
+  LORE_WHISPER_MIN_DISPLACEMENT_M,
   LORE_WHISPER_RANGE_M,
   type LoreWhisperDetail,
   resolveLoreOptionBBandPairs,
@@ -1390,5 +1391,92 @@ describe('lore-decoder/boot (#1353)', () => {
       safeDeltaS,
     });
     expect(none).toBeNull();
+  });
+
+  it('keeps synthetic anchor sites outside 45 m whisper range and gates proximity auto-study on >= 8 m player displacement (#6354)', () => {
+    expect(LORE_WHISPER_MIN_DISPLACEMENT_M).toBe(8);
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rCtx = ringContext(spec);
+    const heroes = heroLandmarksNear(rCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 8_000, 16);
+    expect(heroes.length).toBeGreaterThan(0);
+    const targetHero = heroes[0];
+    if (!targetHero) return;
+
+    // 1. Stationary boot near arbitrary origin places all synthetic `site:*` anchors > 45 m away (inside 180 m draw distance).
+    const anchorOrigin: RingPos = { ts0: 0, s: 12, u: 0, h: 10 };
+    const anchorEnv = makeStubEnv(false);
+    const anchorStore = createMemoryLoreStore();
+    const anchorCtrl = attachLoreDecoder(makeFakeApp('verdant-halo').app, {
+      doc: anchorEnv.doc as unknown as Document,
+      win: anchorEnv.win as unknown as Window,
+      store: anchorStore,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+    const anchorRenderEv = anchorEnv.events.find((e) => e.type === LORE_INSCRIPTIONS_EVENT)
+      ?.detail as { inscriptions?: Array<{ siteId: string; pos: RingPos }> } | undefined;
+    const synthSites = (anchorRenderEv?.inscriptions ?? []).filter((ins) =>
+      ins.siteId.startsWith('site:'),
+    );
+    expect(synthSites.length).toBeGreaterThanOrEqual(4);
+    for (const ins of synthSites) {
+      const ds = deltaPosS(anchorOrigin, ins.pos, spec.circumferenceM);
+      const du = ins.pos.u - anchorOrigin.u;
+      const dist = Math.hypot(ds, du);
+      expect(dist).toBeGreaterThan(LORE_WHISPER_RANGE_M);
+      expect(dist).toBeLessThan(180);
+    }
+    anchorCtrl.refreshNow(false);
+    expect(anchorEnv.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+    anchorCtrl.stop();
+
+    // 2. Even if spawned within 45 m of a physical hero monument, proximity auto-study stays silent until >= 8 m movement; manual study works at 0 m.
+    let currentPos = {
+      ts0: targetHero.pos.ts0,
+      s: targetHero.pos.s + 2,
+      u: targetHero.pos.u,
+      h: targetHero.pos.h,
+    };
+    const env = makeStubEnv(false);
+    const store = createMemoryLoreStore();
+    const app = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+    // Small jitter (< 8 m) must still stay silent.
+    currentPos = { ...currentPos, s: targetHero.pos.s + 6 };
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+    // Real movement (>= 8 m) unlocks proximity whisper cleanly.
+    currentPos = { ...currentPos, s: targetHero.pos.s + 12 };
+    ctrl.refreshNow(false);
+    const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
+    expect(whispers).toHaveLength(1);
+    expect((whispers[0]?.detail as LoreWhisperDetail | undefined)?.siteId).toBe(targetHero.id);
+    ctrl.stop();
   });
 });
