@@ -60,4 +60,7 @@
   - `apps/web` pure-Node skeleton + `vite.config.test.ts` + `dev/worklet-dist.test.ts`: `24/24` files passed (`[worklet-dist] worklets=35 jsAssets=668 preloads=8 bootClosure=53 renderClosureGz=128810 defaultPassesClosureGz=348071 bootFeaturesGz=63561 bootFeaturesClosureGz=437406`).
   - `@arcward/tool-check`: `31/31` files, `232/232` tests passed (all static ratchets incl. `max-loc`, `dead-code`, `no-model-names`, `ui-hygiene`).
   - Full Stage-1 `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` run recorded on Draft PR #6696.
-- Stage 2 (browser tests on `[chromium-slot]`): pending `#6691` (`main-red`) closure and Part-1 off-GPU audit.
+- Stage 2 (browser tests on `[chromium-slot]`, default `maxWorkersCap: 1`, `origin/main@ab23636ea` merged in):
+  - Full uncached `env -u CI pnpm check --strict` on `338c610ac`: **`pnpm check passed on 338c610ac in 127 s`** (`repo checks` `24/24` in `4.9 s`, `typecheck, lint, Node tests, and build` in `28.4 s` incl. `@arcward/web:test:node` `476/476` files / `2,909/2,909` tests, post-build `bundle-budget: passed`, full `@arcward/web:test:browser` isolated **`145/145` files / `508/508` tests** + copy fallback **`22 passed | 1 skipped (23)` files / `75 passed | 2 skipped (77)` tests** in `93.6 s`, `0` failures, `0` reruns).
+  - `Workers Builds: arcward`: `completed / success` (`id=152961039728` on `338c610ac`; identical non-doc tree).
+  - Final docs-only commit re-checked cleanly with `env -u CI pnpm check --strict` and recorded on PR #6696.
