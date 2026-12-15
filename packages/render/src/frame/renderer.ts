@@ -1053,7 +1053,7 @@ export class Renderer {
           const coalesceHere =
             (p.order >= OPAQUE_SKY_COALESCE_START_ORDER && p.order < PASS_ORDER.sceneCopy) ||
             (p.order >= PASS_ORDER.water && p.order < PASS_ORDER.resolve);
-          if (!coalesceHere) coalescer.flush();
+          if (!coalesceHere) this.#nextGen.flushColor(coalescer, ctx, passes, p.order);
           coalescer.setEligible(coalesceHere);
           ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
           if (i === postIdx) {

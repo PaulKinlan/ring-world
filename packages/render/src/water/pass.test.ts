@@ -2659,4 +2659,107 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('skips stationary motion passes and encodes water motion / reactive MRT cleanly during flight (#6280)', async () => {
+    expect(WATER_SHADER_WGSL).toContain('fn vsMotion(');
+    expect(WATER_SHADER_WGSL).toContain('fn fsMotion(');
+    expect(WATER_SHADER_WGSL).toContain('fn fsReactive(');
+    expect(WATER_SHADER_WGSL).toContain('fn fsMotionReactive(');
+    expect(WATER_SHADER_F16_WGSL).toContain('fn fsMotionReactive(');
+
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUTextureUsage', { COPY_DST: 2, TEXTURE_BINDING: 4 });
+    try {
+      const labels: string[] = [];
+      const rp = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        draw: vi.fn(),
+        end: vi.fn(),
+      };
+      const encoder = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          labels.push(desc.label ?? '');
+          return rp;
+        }),
+      } as unknown as GPUCommandEncoder;
+      const device = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: vi.fn(() => ({}) as GPUTextureView),
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 4 });
+      await pass.init(device, ring);
+      pass.setUnderwaterDepth(0);
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+
+      const motionView = { id: 'motion' } as unknown as GPUTextureView;
+      const reactiveView = { id: 'reactive' } as unknown as GPUTextureView;
+      const mkWaterCtx = (s: number, seq: number, includeReactive = false) =>
+        ({
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 1,
+          frameSeq: seq,
+          ring,
+          origin: { absS: 0, u: 0, h: 20 },
+          view: { ts0: 0, s, u: 0, h: 20, yaw: 0, pitch: -0.2, fovRad: 1.0 },
+          targets: { internalWidth: 1280, internalHeight: 720, views: { motion: motionView } },
+          ...(includeReactive ? { reactiveView } : {}),
+        }) as unknown as WaterFrameContext;
+
+      // Frame 1 (initial): writes motion + lit water.
+      pass.encode(mkWaterCtx(0, 1, false));
+      expect(labels).toEqual(['water.motion.depth', 'water']);
+
+      // Frame 2 (stationary, no reactive): skips water.motion completely -> 0 extra pass bandwidth!
+      labels.length = 0;
+      pass.encode(mkWaterCtx(0, 2, false));
+      expect(labels).toEqual(['water']);
+
+      // Frame 3 (stationary + reactive): writes ONLY water.reactive.depth.
+      labels.length = 0;
+      pass.encode(mkWaterCtx(0, 3, true));
+      expect(labels).toEqual(['water.reactive.depth', 'water']);
+
+      // Frame 4 (moving + reactive): fuses motion + reactive in single MRT pass!
+      labels.length = 0;
+      pass.encode(mkWaterCtx(45, 4, true));
+      expect(labels).toEqual(['water.motionReactive.depth', 'water']);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
