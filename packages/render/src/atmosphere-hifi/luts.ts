@@ -5,6 +5,11 @@
 //   4. Aerial-Perspective Froxel Volume (32x16xN rgba16float)
 
 import {
+  buildMultiScatterLutCpuTsCore,
+  buildSkyViewLutCpuTsCore,
+  buildTransmittanceLutCpuTsCore,
+} from './luts-cpu.ts';
+import {
   clamp,
   HIFI_INV_FOUR_PI,
   HIFI_PI,
@@ -144,22 +149,11 @@ export function buildTransmittanceLutCpuTs(
   height = 32,
   steps = 40,
 ): AtmosLut2D {
-  const data = new Float32Array(width * height * 4);
-  for (let j = 0; j < height; j++) {
-    const v = height > 1 ? j / (height - 1) : 0;
-    const h = v * params.airThicknessM;
-    for (let i = 0; i < width; i++) {
-      const u = width > 1 ? i / (width - 1) : 0;
-      const cosZ = uToTransCos(u);
-      const t = integrateSlabTransmittanceCpu(params, h, cosZ, steps);
-      const idx = (j * width + i) * 4;
-      data[idx] = t[0];
-      data[idx + 1] = t[1];
-      data[idx + 2] = t[2];
-      data[idx + 3] = 1;
-    }
-  }
-  return { width, height, data };
+  return {
+    width,
+    height,
+    data: buildTransmittanceLutCpuTsCore(params, width, height, steps),
+  };
 }
 
 export function buildTransmittanceLutCpu(
@@ -346,22 +340,18 @@ export function buildMultiScatterLutCpuTs(
   size = 32,
   raySteps = 20,
 ): AtmosLut2D {
-  const data = new Float32Array(size * size * 4);
-  for (let j = 0; j < size; j++) {
-    const v = size > 1 ? j / (size - 1) : 0;
-    const h = v * params.airThicknessM;
-    for (let i = 0; i < size; i++) {
-      const u = size > 1 ? i / (size - 1) : 0;
-      const sunCos = u * 2 - 1;
-      const res = evalMultiScatterPointCpu(params, transLut, h, sunCos, raySteps);
-      const idx = (j * size + i) * 4;
-      data[idx] = res.psiMs[0];
-      data[idx + 1] = res.psiMs[1];
-      data[idx + 2] = res.psiMs[2];
-      data[idx + 3] = (res.fMs[0] + res.fMs[1] + res.fMs[2]) / 3;
-    }
-  }
-  return { width: size, height: size, data };
+  return {
+    width: size,
+    height: size,
+    data: buildMultiScatterLutCpuTsCore(
+      params,
+      transLut.data,
+      transLut.width,
+      transLut.height,
+      size,
+      raySteps,
+    ),
+  };
 }
 
 export function buildMultiScatterLutCpu(
@@ -482,37 +472,25 @@ export function buildSkyViewLutCpuTs(
   height = 96,
   steps = 24,
 ): AtmosLut2D {
-  const data = new Float32Array(width * height * 4);
-  for (let j = 0; j < height; j++) {
-    const v = height > 1 ? j / (height - 1) : 0.5;
-    const el = vToSkyViewEl(v);
-    const cosEl = Math.cos(el);
-    const dz = Math.sin(el);
-    const dist = lutSlabDistanceM(camHMetres, dz, params.airThicknessM);
-    for (let i = 0; i < width; i++) {
-      const u = width > 1 ? i / (width - 1) : 0;
-      const az = u * HIFI_TWO_PI;
-      const dx = Math.cos(az) * cosEl;
-      const dy = Math.sin(az) * cosEl;
-      const res = integrateSkyRayCpu(
-        params,
-        transLut,
-        msLut,
-        camHMetres,
-        [dx, dy, dz],
-        sunDir,
-        sunVis,
-        dist,
-        steps,
-      );
-      const idx = (j * width + i) * 4;
-      data[idx] = res.inScatter[0];
-      data[idx + 1] = res.inScatter[1];
-      data[idx + 2] = res.inScatter[2];
-      data[idx + 3] = (res.transmittance[0] + res.transmittance[1] + res.transmittance[2]) / 3;
-    }
-  }
-  return { width, height, data };
+  return {
+    width,
+    height,
+    data: buildSkyViewLutCpuTsCore(
+      params,
+      transLut.data,
+      transLut.width,
+      transLut.height,
+      msLut.data,
+      msLut.width,
+      msLut.height,
+      camHMetres,
+      sunDir,
+      sunVis,
+      width,
+      height,
+      steps,
+    ),
+  };
 }
 
 export function buildSkyViewLutCpu(
