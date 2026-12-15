@@ -226,7 +226,7 @@ function evaluateDirectScan(
 
 /**
  * Exact O(N) zero-allocation enclosed-shelter solver using a stamped 16 m toroidal 2D spatial hash
- * with exact cell-key collision filtering and direct-scan fallback for tiny rings or `N <= 8`.
+ * with exact cell-key collision filtering and direct-scan fallback for tiny rings or `N <= 20`.
  */
 export function evaluateEnclosedShelterGrid(
   parts: readonly BuildingPartRecord[],
