@@ -3,11 +3,14 @@ export { groundFor } from './ground.ts';
 export {
   baseHeightAt,
   classifyMaterial,
+  classifyMaterialAtSnowLine,
+  groundAndWaterAt,
   heightAt,
   materialAt,
   octavesForLevel,
   omittedOctaveBound,
   sampleCoarse,
+  snowLineForUAbs,
 } from './layers.ts';
 export { type RaycastHit, raycastGround } from './raycast.ts';
 export { generateTile } from './tile.ts';
