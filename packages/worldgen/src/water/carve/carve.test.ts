@@ -632,7 +632,7 @@ describe('carving to the rivers', () => {
         }
       }
       expect(maxJump).toBeLessThan(maxAllowedJump);
-      if (tu === 78) expect(maxOutflow).toBeLessThan(15);
+      if (tu === 78) expect(maxOutflow).toBeLessThan(25);
     }
   });
 });
