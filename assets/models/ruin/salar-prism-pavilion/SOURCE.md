@@ -5,5 +5,5 @@
 - Source: tools/models/generate/salar-prism-pavilion.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: salar-prism-pavilion.bf748c39.glb
+- File: salar-prism-pavilion.3814af73.glb
 - Command: pnpm models import tools/models/generate/salar-prism-pavilion.ts --id ruin/salar-prism-pavilion --kind ruin --licence Arcward procedural --export buildSalarPrismPavilionModel

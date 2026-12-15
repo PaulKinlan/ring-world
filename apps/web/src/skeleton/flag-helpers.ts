@@ -311,7 +311,12 @@ export function applyFlagsStaggered(
       }
       return true;
     };
-    if (!(await drainSliced(remainingImmediate, remainingImmediate.length))) return false;
+    if (
+      remainingImmediate.length > 0 &&
+      !(await drainSliced(remainingImmediate, remainingImmediate.length))
+    ) {
+      return false;
+    }
     return drainSliced(deferred, sliceSize);
   })();
 }
