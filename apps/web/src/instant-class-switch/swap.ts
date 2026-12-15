@@ -2,7 +2,7 @@
 // only on the first class switch so initial boot bundle size stays unchanged.
 import type { RingClass, RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
-import { buildRing, CLASS_ATMOSPHERE_FLAG } from '../world.ts';
+import { buildRing, usesClassAtmosphere } from '../world.ts';
 import { buildHotSwapAddress, computeHotSwapTransform, projectRingSpawn } from './transform.ts';
 
 export interface GroundSampler {
@@ -108,7 +108,7 @@ export function createSwapController(
     if (!oldSpec || !currentView || !currentAddress || !app.updateRing) return;
     if (oldSpec.ringClass === ringClass) return;
 
-    const classAtmosphere = Array.isArray(app.flags) && app.flags.includes(CLASS_ATMOSPHERE_FLAG);
+    const classAtmosphere = usesClassAtmosphere(currentAddress, app.flags);
     const { spec: newSpec, corrected } = buildRing(
       currentAddress.ring,
       { ...(currentAddress.overrides ?? {}), ringClass },

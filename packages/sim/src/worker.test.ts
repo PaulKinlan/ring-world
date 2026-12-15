@@ -1543,7 +1543,7 @@ describe('sim worker telemetry metrics', () => {
     }
   });
 
-  it('answers forecastMigrations with the same id: unavailable without ecology, places with it (#5053)', () => {
+  it('answers forecastMigrations with the same id: unavailable without ecology, places with it (#5053)', async () => {
     const { scope, posted, deliver } = fakeScope();
     const obsCh = new MessageChannel();
     const snapCh = new MessageChannel();
@@ -1571,6 +1571,30 @@ describe('sim worker telemetry metrics', () => {
       { v: 1, type: 'migrationForecast', id: 1, available: false, places: [] },
     ]);
 
+    // After init without `ecology`: also answered synchronously with `available: false`.
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['craft'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    ask(3);
+    expect(replies().at(-1)).toEqual({
+      v: 1,
+      type: 'migrationForecast',
+      id: 3,
+      available: false,
+      places: [],
+    });
+    handle.stop();
+    handle = startSimWorker(scope);
+    posted.length = 0;
+
     deliver({
       v: 1,
       type: 'init',
@@ -1590,6 +1614,9 @@ describe('sim worker telemetry metrics', () => {
     stepEcologySim(world);
     posted.length = 0;
     ask(2);
+    await vi.waitFor(() => {
+      expect(replies()).toHaveLength(1);
+    });
     const [reply] = replies();
     expect(reply?.id).toBe(2);
     expect(reply?.available).toBe(true);
