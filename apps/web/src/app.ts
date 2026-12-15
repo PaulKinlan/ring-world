@@ -937,17 +937,12 @@ export function startApp(opts: AppOptions): App {
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
       render.send({ v: 1, type: 'setRing', spec });
-      type PerfDeviceMod = typeof import('./skeleton/boot-deferred.ts');
-      let perfDevicePromise: Promise<PerfDeviceMod> | undefined;
-      let perfDeviceChain: Promise<void> = Promise.resolve();
-      const enqueuePerfDevice = (fn: (m: PerfDeviceMod) => void): void => {
-        perfDevicePromise ??= import('./skeleton/boot-deferred.ts');
-        perfDeviceChain = perfDeviceChain
-          .then(() => perfDevicePromise)
+      let perfChain: Promise<void> = Promise.resolve();
+      const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
+        perfChain = perfChain
+          .then(() => import('./skeleton/boot-deferred.ts'))
           .then(
-            (m) => {
-              if (!stopped && m) fn(m);
-            },
+            (m) => (!stopped ? fn(m) : undefined),
             () => {},
           );
       };
@@ -957,11 +952,9 @@ export function startApp(opts: AppOptions): App {
           if (stopped || !Array.isArray(records)) return;
           for (const rec of records) {
             if (rec?.k === 'event' && rec.n === 'render.size') {
-              const data = rec.d;
-              enqueuePerfDevice((m) => m.recordAppRenderSize(app, data));
+              qPerf((m) => m.recordAppRenderSize(app, rec.d));
             } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
-              const data = rec.d;
-              enqueuePerfDevice((m) => m.recordAppRenderAdapterFlags(app, data));
+              qPerf((m) => m.recordAppRenderAdapterFlags(app, rec.d));
             }
           }
         },
@@ -972,16 +965,14 @@ export function startApp(opts: AppOptions): App {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
-        enqueuePerfDevice((m) =>
+        qPerf((m) =>
           obs.event(m.PERF_DEVICE_EVENT, m.formatPerfDeviceEventFields(m.buildPerfDeviceInfo(app))),
         );
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
-        const adapter = m.adapter;
-        const features = m.features;
-        enqueuePerfDevice((mod) => mod.recordAppRenderReady(app, adapter, features));
+        qPerf((mod) => mod.recordAppRenderReady(app, m.adapter, m.features));
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {
