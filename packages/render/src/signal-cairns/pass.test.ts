@@ -854,6 +854,19 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     pass.encode(ctx);
     expect(pass.lastUploadedBytes).toBe(0);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.authoredVisibility.onlyLocal = true;
+    pass.encode(ctx);
+    expect(pass.lastInstanceCount).toBe(0);
+    pass.setCairns([
+      { kind: 'beacon', pos: { ts0: 0, s: 80, u: 0, h: 0 }, ownedByLocal: true },
+      { kind: 'beacon', pos: { ts0: 0, s: 90, u: 0, h: 0 }, ownedByLocal: false },
+    ]);
+    pass.encode(ctx);
+    expect(pass.lastInstanceCount).toBe(1);
+    pass.authoredVisibility.onlyLocal = false;
+    pass.encode(ctx);
+    expect(pass.lastInstanceCount).toBe(2);
     pass.destroy();
   });
 

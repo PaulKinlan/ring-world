@@ -1,5 +1,4 @@
-// Auto-discovered instanced modular structures render pass (`?flags=building`, order 212, #1366).
-// Coalesces directly into `ctx.sharedColorPass`, receives shadows & GTAO, and allocates zero objects in encode().
+// Instanced modular structures (`?flags=building`, order 212, #1366).
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -9,6 +8,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -89,10 +89,8 @@ export interface BuildingPassOptions {
 
 const BUILDING_PARAMS_BYTES = 16;
 const SPEC_SLOT_COUNT = 64;
-// WGSL defaults: hasAmbient=1, hasWeathering=2, hasBeacon=4, hasPitch=8, uniformScale=0, largeRing=0.
 const DEFAULT_SPEC_KEY = 15;
 
-// Numeric WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
@@ -161,6 +159,7 @@ const GHOST_DEPTH_STENCIL_STATE: GPUDepthStencilState = {
 
 export class BuildingPass implements RenderPass {
   readonly name = 'building';
+  readonly authoredVisibility = new AuthoredVisibility();
   readonly order = BUILDING_PASS_ORDER;
 
   readonly stats: BuildingPassStats = {
@@ -557,6 +556,7 @@ export class BuildingPass implements RenderPass {
       this.#scratch,
       this.#drawDistanceM,
       this.#ring,
+      this.authoredVisibility.onlyLocal,
     );
     if (visible <= 0) return;
 

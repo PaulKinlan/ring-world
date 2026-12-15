@@ -1,8 +1,7 @@
-// ?flags=ring-of-the-day (task web-ring-of-the-day, design 51, idea G1):
-// a "Today's ring" card on arrival, `/day/<yyyy-mm-dd>` and `/day/today` links, and a
-// calendar of past days with the player's own atlas progress. Single-player: nothing is
-// sent anywhere. The card and calendar load on demand; only the small `/day/` route check
-// is part of the main bundle.
+// Ring of the Day (task web-ring-of-the-day, design 51, idea G1):
+// active automatically on `/day/today`, `/day/<yyyy-mm-dd>`, and `#day=<date>` links (opt out
+// with `?flags=no-ring-of-the-day`), via Tools -> Ring of the Day, or via `?flags=ring-of-the-day`.
+// Single-player card & calendar load on demand; only the small `/day/` route check stays light.
 import { obs } from '@arcward/obs';
 import type { DayGalleryController } from '../day-gallery/boot.ts';
 import type { RingOfTheDayController } from '../ring-of-the-day/boot.ts';

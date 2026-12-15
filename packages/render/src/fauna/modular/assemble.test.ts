@@ -2,6 +2,7 @@
 // parametric spline-kit fauna assembler (`#5675`, Wave 40 Pillar 1B).
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
+import specimens from '../../../workbench/species-catalog.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_LOD_COUNT,
@@ -175,6 +176,79 @@ function makeCustomGenome(
 }
 
 describe('modular parametric spline-kit fauna assembler (#5675)', () => {
+  it('keeps a continuous neck, planted pairs and steering surfaces at every distance', () => {
+    const animals: MorphologyGenome[] = [
+      specimens[0].spec.morphology,
+      specimens[1].spec.morphology,
+      createSampleMorphologyGenome('burrower', 404),
+      createSampleMorphologyGenome('glider', 303),
+    ];
+    expect(animals.slice(0, 2).map((g) => g.genomeHash)).toEqual([1230359982, 1529003594]);
+    for (const g of animals) {
+      const mesh = assembleModularFaunaMesh(g);
+      verifyMeshInvariants(mesh, String(g.genomeHash));
+      const v = mesh.vertices;
+      const repeat = assembleModularFaunaMesh(g);
+      expect(Buffer.from(v.buffer).equals(Buffer.from(repeat.vertices.buffer))).toBe(true);
+      expect(Buffer.from(mesh.indices.buffer).equals(Buffer.from(repeat.indices.buffer))).toBe(
+        true,
+      );
+      for (const range of mesh.lodRanges) {
+        const offsets = Array.from(
+          new Set(mesh.indices.subarray(range.firstIndex, range.firstIndex + range.indexCount)),
+          (i) => i * FAUNA_VERTEX_FLOATS,
+        );
+        const part = (i: number) => Number(v[i + 7]);
+        // No empty transverse slice between chest and skull.
+        const spans: [number, number][] = [];
+        const offset = (j: number) => Number(mesh.indices[j]) * FAUNA_VERTEX_FLOATS;
+        for (let j = range.firstIndex; j < range.firstIndex + range.indexCount; j += 3) {
+          if (part(offset(j)) !== 0) continue;
+          const a = Number(v[offset(j)]),
+            b = Number(v[offset(j + 1)]),
+            c = Number(v[offset(j + 2)]);
+          spans.push([Math.min(a, b, c), Math.max(a, b, c)]);
+        }
+        let front = 0,
+          gap = 0;
+        for (const [lo, hi] of spans.sort(([a], [b]) => a - b)) {
+          gap = Math.max(gap, lo - front);
+          front = Math.max(front, hi);
+        }
+        expect(gap, `${g.genomeHash} LOD${range.lod} neck gap`).toBe(0);
+        if (g.bodyPlan === 'glider') {
+          const tail = offsets.filter((i) => part(i) === 5);
+          const end = Math.min(...tail.map((i) => Number(v[i])));
+          expect(
+            Math.max(
+              ...tail
+                .filter((i) => Number(v[i]) < end + 0.045)
+                .map((i) => Math.abs(Number(v[i + 1]))),
+            ),
+          ).toBeGreaterThan(0.03);
+          for (const wing of [1, 2])
+            expect(
+              new Set(offsets.filter((i) => part(i) === wing).map((i) => v[i + 1])).size,
+            ).toBeGreaterThanOrEqual(3);
+        } else {
+          for (const side of [-1, 1]) {
+            const feet = offsets.filter(
+              (i) =>
+                part(i) > 0 &&
+                part(i) < 5 &&
+                Number(v[i + 1]) * side > 0 &&
+                Number(v[i + 2]) < 0.00001,
+            );
+            const xs = feet.map((i) => Number(v[i])).sort((a, b) => a - b);
+            expect(xs.filter((x, i) => i === 0 || x - Number(xs[i - 1]) > 0.06)).toHaveLength(
+              g.limbTopology.limbPairs,
+            );
+          }
+        }
+      }
+    }
+  });
+
   it('verifies outward CW winding, unit normals, 48 B stride, UVs, AO, grounding, and LOD tri budgets across 6 contrasting gallery species', () => {
     const gallery: readonly [string, MorphologyGenome][] = [
       [

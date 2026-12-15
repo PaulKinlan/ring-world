@@ -22,6 +22,7 @@ import {
   type ModelLodRange,
   type SourceMesh,
 } from '@arcward/core';
+import { inflateMeshoptGlb } from '../meshopt-decode.ts';
 import { octEncode } from './octahedral.ts';
 
 /** Thrown for any input outside the runtime subset, with what was wrong in the message. */
@@ -349,8 +350,9 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   if (!(input instanceof Uint8Array) && !(input instanceof ArrayBuffer)) {
     fail('input must be a Uint8Array or ArrayBuffer');
   }
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  if (bytes.byteLength < 28) fail(`too short (${bytes.byteLength} bytes)`);
+  const raw = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (raw.byteLength < 28) fail(`too short (${raw.byteLength} bytes)`);
+  const bytes = inflateMeshoptGlb(raw, fail);
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (dv.getUint32(0, true) !== GLB_MAGIC) fail('bad magic, expected "glTF"');
   if (dv.getUint32(4, true) !== 2) fail(`container version ${dv.getUint32(4, true)}, expected 2`);
@@ -583,9 +585,8 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
     for (let k = 0; k < MODEL_MASK_BYTES; k++)
       masks[i * MODEL_MASK_BYTES + k] = bin.getUint8(b + oMask + k);
   }
-  for (let i = 0; i < positions.length; i++) {
+  for (let i = 0; i < positions.length; i++)
     if (!Number.isFinite(positions[i])) fail(`position ${Math.floor(i / 3)} is not finite`);
-  }
   const indices = wide ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
   for (let i = 0; i < indexCount; i++) {
     const v = wide ? bin.getUint32(iBase + i * 4, true) : bin.getUint16(iBase + i * 2, true);

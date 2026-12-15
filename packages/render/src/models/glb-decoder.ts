@@ -438,6 +438,7 @@ function unapplyFilter(bytes: Uint8Array, count: number, stride: number, filter:
 }
 
 function inflateMeshoptGlb(bytes: ArrayBuffer): ArrayBuffer {
+  if (!isMeshoptCompressedGlb(bytes)) return bytes;
   const dv = new DataView(bytes);
   const total = dv.getUint32(8, true);
   const jsonLen = dv.getUint32(12, true);

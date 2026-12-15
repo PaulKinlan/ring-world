@@ -67,10 +67,16 @@
     <pre id="stats">starting…</pre>
     <div id="hud">
       <select id="sel-preset" title="Settlement layout & part count">
-        <option value="160" selected>Hamlet (160 parts)</option>
+        <option value="hamlet" selected>Hamlet · synthetic water house</option>
+        <option value="160">Hamlet scatter (160 parts)</option>
         <option value="48">Outpost (48 parts)</option>
         <option value="512">Town (512 parts)</option>
         <option value="1024">Density Stress (1024)</option>
+      </select>
+      <select id="sel-camera" aria-label="Camera mark">
+        <option value="approach">Approach · 20 m</option>
+        <option value="doorway">Doorway</option>
+        <option value="roof">Roof</option>
       </select>
       <select id="sel-time" title="Time of day">
         <option value="0.28">First Light (0.28)</option>
@@ -78,7 +84,7 @@
         <option value="0.73" selected>Long Dusk (0.73)</option>
         <option value="0.05">Night Beacons (0.05)</option>
       </select>
-      <select id="sel-dist" title="Draw distance">
+      <select id="sel-dist" title="Culling distance (not camera range)">
         <option value="160">160 m</option>
         <option value="320">320 m</option>
         <option value="480" selected>480 m</option>

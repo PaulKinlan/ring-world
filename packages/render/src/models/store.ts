@@ -14,7 +14,7 @@ import {
   type ModelManifest,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { readModelGlbWithLayout } from './glb.ts';
+import { decodeRuntimeGlb } from './glb-decoder.ts';
 
 const GPU_BUF_COPY_DST =
   typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.COPY_DST === 'number'
@@ -285,7 +285,7 @@ export function createModelStore(
         const raw = await fetchBytes(entry.file, entry);
         if (destroyed || myGen !== gen) return undefined;
         const t0 = performance.now();
-        const { model, interleavedVertexBytes } = readModelGlbWithLayout(raw);
+        const { model, interleavedVertexBytes } = decodeRuntimeGlb(raw);
         if (destroyed || myGen !== gen) return undefined;
         const rec = uploadDecoded(entry.id, model, interleavedVertexBytes);
         loadHist.add(performance.now() - t0);

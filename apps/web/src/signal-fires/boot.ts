@@ -42,11 +42,14 @@ export interface AttachSignalFiresOptions {
   readonly fetchImpl?: FetchLike | null;
   readonly collectorOrigin?: string;
   readonly pollIntervalMs?: number;
+  /** Opens the panel disclosure immediately on attach. */
+  readonly startOpen?: boolean;
 }
 
 export interface SignalFiresController {
   /** Runs the once-a-second update now. */
   refresh(): void;
+  setOpen(open?: boolean): void;
   /** Polls shared fires from the collector immediately when on a shared world. */
   pollShared(): Promise<boolean>;
   stop(): void;
@@ -290,6 +293,17 @@ export function attachSignalFires(
 
   useRing(app.spec);
   refresh();
+  const setOpen = (open = true): void => {
+    if (stopped) return;
+    panel.setOpen(open);
+  };
+  if (opts.startOpen) setOpen(true);
+  const onOpenTool = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    setOpen(true);
+  };
+  doc.addEventListener?.('arcward:open-signal-fires', onOpenTool);
   const timer = setInterval(refresh, TICK_MS);
   const offRing = app.onRingChange?.((next) => {
     sender?.clear();
@@ -299,6 +313,7 @@ export function attachSignalFires(
 
   return {
     refresh,
+    setOpen,
     pollShared() {
       return shared.pollNow();
     },
@@ -306,6 +321,7 @@ export function attachSignalFires(
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      doc.removeEventListener?.('arcward:open-signal-fires', onOpenTool);
       offRing?.();
       shared.stop();
       panel.remove();
