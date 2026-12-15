@@ -1135,6 +1135,7 @@ export class Renderer {
     try {
       this.#commands[0] = encoder.finish();
       device.queue.submit(this.#commands);
+      out.endFrameGuard?.();
     } catch (e) {
       timer.abort();
       throw e;
