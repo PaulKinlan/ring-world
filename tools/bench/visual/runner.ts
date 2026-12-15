@@ -10,7 +10,7 @@ import type { BenchQuality, BenchScene } from '../src/types.ts';
 import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
-import { captureVisualPng, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
+import { captureVisualPng, resetVisualPage, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
 
 export { VISUAL_SCREENSHOT_OPTIONS, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
 
@@ -172,20 +172,18 @@ export function resolveVisualSettleMs(
   return modeSettings(mode).settleMs;
 }
 
-/**
- * Resolves bounded scene capture concurrency: hardware runs serialize (`1`) to avoid GPU
- * contention, while software CI captures run up to `2` pooled pages on 4-core runners.
- */
+/** Serializes hardware/hardware-backed GPU runs (`1`) to prevent cross-page contention (#6591). */
 export function resolveVisualConcurrency(
   mode: VisualMode,
   sceneCount: number,
   requested?: number,
+  probeIsSoftware?: boolean,
 ): number {
   const safeCount = Number.isFinite(sceneCount) && sceneCount > 0 ? Math.floor(sceneCount) : 1;
   if (requested !== undefined && Number.isFinite(requested) && requested >= 1) {
     return Math.max(1, Math.min(safeCount, Math.floor(requested)));
   }
-  if (mode === 'hardware') return 1;
+  if (mode === 'hardware' || probeIsSoftware === false) return 1;
   return Math.max(1, Math.min(safeCount, 2));
 }
 
@@ -642,7 +640,7 @@ async function captureSceneOnPage(
     await writeFile(join(p.outDir, diffName), encodePng(cmp.diffImage));
 
     p.log(
-      `  ${cmp.passed ? 'PASS' : 'FAIL'} ${p.scene.id}: ${(cmp.diffRatio * 100).toFixed(2)}% changed (${cmp.diffPixels}/${cmp.totalPixels} px, mean Δ=${cmp.meanAbsDiff.toFixed(2)}, ${adapterLabel})`,
+      `  ${cmp.passed ? 'PASS' : 'FAIL'} ${p.scene.id}: ${(cmp.diffRatio * 100).toFixed(2)}% changed (${cmp.diffPixels}/${cmp.totalPixels} px, mean Δ=${cmp.meanAbsDiff.toFixed(2)}, ${ready.firstFrameMs.toFixed(0)}ms+${captureMs.toFixed(0)}ms, ${adapterLabel})`,
     );
 
     return {
@@ -708,9 +706,7 @@ async function captureSceneWithRetry(
       p.log(
         `  RETRY ${p.scene.id}: transient software first-frame timeout; resetting page for attempt ${attempt + 1}/${VISUAL_SOFTWARE_FIRST_FRAME_RETRIES + 1}`,
       );
-      await page
-        .goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 10_000 })
-        .catch(() => {});
+      await resetVisualPage(page);
       continue;
     }
     return result;
@@ -826,6 +822,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           mode,
           scenes.length,
           options.concurrency ?? launch.concurrency,
+          probe?.isSoftware,
         );
         const extraNeeded = Math.max(0, workerCount - pooledPages.length);
         if (extraNeeded > 0) {
@@ -858,10 +855,13 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           Array.from({ length: workerCount }, async (_unused, workerIdx) => {
             const page = pooledPages[workerIdx];
             if (!page) return;
+            let pageUsed = false;
             while (nextSceneIndex < scenes.length) {
               const idx = nextSceneIndex++;
               const scene = scenes[idx];
               if (!scene) continue;
+              if (pageUsed) await resetVisualPage(page);
+              pageUsed = true;
               const result = await captureSceneWithRetry(page, { ...sharedParams, scene });
               orderedViews[idx] = result.view;
               if (result.updatedIsSoftware !== undefined) {

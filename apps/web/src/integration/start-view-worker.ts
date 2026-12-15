@@ -17,6 +17,12 @@ export interface StartViewSidebandRequest extends StartViewRequest {
   readonly id: number;
 }
 
+/** Sideband pre-warm hint sent to `gen0` on frame 0 before `start-view-client.ts` loads (#6618). */
+export interface StartViewSidebandWarmRequest {
+  readonly __arcwardStartViewWarm: true;
+  readonly spec?: RingSpec;
+}
+
 export type StartViewSidebandResponse =
   | {
       readonly __arcwardStartViewResult: true;
