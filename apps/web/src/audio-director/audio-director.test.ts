@@ -815,6 +815,36 @@ describe('apps/web/src/audio-director', () => {
       }
     }
 
+    const stubMusic = () =>
+      ({
+        profile: {
+          ringKey: 'k',
+          scale: [220],
+          tempoBpm: 60,
+          filterHz: 800,
+          shimmer: 0.2,
+        },
+        params: {
+          gain: 0,
+          mono: false,
+          windIntensity: 0,
+          enclosure: 0,
+          daylight: 1,
+          eclipse: 0,
+          duck: 1,
+        },
+        unlocked: false,
+        setRing() {},
+        setParams() {},
+        unlock() {},
+        triggerBloom() {},
+        stats: () => ({ activeVoices: 0, blooms: 0 }),
+        stop() {},
+      }) as unknown as ReturnType<
+        NonNullable<Parameters<typeof attachAudioDirector>[1]>['createMusic'] &
+          ((...args: never[]) => unknown)
+      >;
+
     const winTarget = new FakeEventTarget();
     let ctrlA: ReturnType<typeof attachAudioDirector> | null = null;
     let ctrlB: ReturnType<typeof attachAudioDirector> | null = null;
@@ -841,19 +871,7 @@ describe('apps/web/src/audio-director', () => {
         pollMs: 0,
         lightMod: null,
         worldgenMod: null,
-        createMusic: () => ({
-          profile: {
-            ringKey: 'k',
-            scale: [220],
-            tempoBpm: 60,
-            filterHz: 800,
-            shimmer: 0.2,
-          } as never,
-          setRing() {},
-          setParams() {},
-          unlock() {},
-          stop() {},
-        }),
+        createMusic: stubMusic,
       });
       // audio-director reuses the already-unlocked gesture AudioContext (0 extra ctors).
       expect(ctorCalls).toBe(1);
@@ -878,19 +896,7 @@ describe('apps/web/src/audio-director', () => {
         pollMs: 0,
         lightMod: null,
         worldgenMod: null,
-        createMusic: () => ({
-          profile: {
-            ringKey: 'k',
-            scale: [220],
-            tempoBpm: 60,
-            filterHz: 800,
-            shimmer: 0.2,
-          } as never,
-          setRing() {},
-          setParams() {},
-          unlock() {},
-          stop() {},
-        }),
+        createMusic: stubMusic,
       });
       expect(ctorCalls).toBe(1);
 

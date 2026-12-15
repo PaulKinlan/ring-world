@@ -451,9 +451,11 @@ export function attachAudioDirector(
       ? Math.floor(opts.pollMs)
       : AUDIO_DIRECTOR_POLL_MS;
 
-  let director = opts.director;
+  let director: AudioDirector;
   let releaseSharedContextBorrow: (() => void) | null = null;
-  if (!director) {
+  if (opts.director) {
+    director = opts.director;
+  } else {
     const existingGestureCtx = peekSharedAudioGestureContext();
     if (existingGestureCtx && existingGestureCtx.state !== 'closed') {
       acquireSharedAudioContext(() => existingGestureCtx);
