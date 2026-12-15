@@ -43,17 +43,23 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
 @media (max-width: 720px) {
   .aw-panel.aw-p-compass { display: none; }
 }
-/* Keep the resting corner cards out of the centred tape (#6576). Allow for
-   the 12px corner inset and an 8px gutter; leave expanded controls alone. */
+/* Reserve the centred tape plus a 12px corner inset and an 8px gutter
+   even when the ring picker opens (#6576, #6638). */
 @media (width > 720px) {
   .aw-ui:not(.aw-phone) .aw-top-left:has(> .aw-p-compass:not([hidden]))
-    > :is(.aw-p-ring-picker:has(> .aw-body[hidden]), .aw-p-controls-hint) {
+    > :is(.aw-p-ring-picker, .aw-p-controls-hint) {
     max-width: min(27.5em, calc(50dvw - ${COMPASS_VIEW_WIDTH_PX / 2}px - 20px));
   }
 }
 @media (720px < width <= 940px) {
   .aw-ui:not(.aw-phone):has(.aw-p-compass:not([hidden])) .aw-p-share .aw-share-compact-label {
     display: none;
+  }
+}
+/* Below 760px even the icon bar needs less inline padding (#6638). */
+@media (720px < width <= 760px) {
+  .aw-ui:not(.aw-phone):has(.aw-p-compass:not([hidden])) .aw-p-share .aw-share-btn {
+    padding-inline: 0.65em;
   }
 }
 .aw-p-compass .aw-compass-window {
