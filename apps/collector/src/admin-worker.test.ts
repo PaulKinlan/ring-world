@@ -250,10 +250,10 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
           n: 'obs.start',
           th: 'main',
           t: 1000,
-          d: { telemetry: true, automated: true },
+          d: { telemetry: true, automated: true, webdriver: true, browser: 'Chrome/144', platform: 'Linux', hardwareConcurrency: 16 },
         },
         { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 900, start: 1900 } },
-        { ...hist, p50: 300, p95: 400, p99: 450, max: 500 },
+        { ...hist, n: 'frame', p50: 300, p95: 400, p99: 450, max: 500 },
         { k: 'error', t: 2500, msg: 'agent boom', th: 'render' },
       ],
       'sess-agent',
@@ -277,6 +277,20 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     const { body } = await get(w, '/admin/api/summary?since=1h');
     expect(body.totals.sessions).toBe(3);
     expect(body.totals.errors).toBe(3);
+  });
+
+  it('filters before limiting and attributes errors, events, slow frames and histograms', async () => {
+    const agent = { session: 'sess-agent', automation: 'agent', browser: 'Chrome/144', platform: 'Linux', webdriver: 1, hardwareConcurrency: 16 };
+    for (const path of ['errors', 'events']) {
+      const result = await get(w, `/admin/api/${path}?automation=agent&limit=1`);
+      expect(result.body.rows).toMatchObject([agent]);
+    }
+    const slow = (await get(w, '/admin/api/slow?automation=agent')).body;
+    expect(slow.frames).toMatchObject([agent]);
+    expect(slow.hists).toMatchObject([agent]);
+    expect((await get(w, '/admin/api/errors?automation=human')).body.rows).toMatchObject([{session:'sess-player'}]);
+    expect((await get(w, '/admin/api/errors?automation=all')).body.rows).toHaveLength(3);
+    expect((await get(w, '/admin/api/errors?automation=maybe')).res.status).toBe(400);
   });
 
   it('drops automated and software-GPU sessions from lists, sessions, frames and summary', async () => {

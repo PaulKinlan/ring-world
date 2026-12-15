@@ -652,8 +652,10 @@ describe('obs.start automation flag (#5921)', () => {
   }
 
   it('marks sessions driven by WebDriver/Playwright as automated', async () => {
-    vi.stubGlobal('navigator', { webdriver: true });
-    expect((await startData())?.automated).toBe(true);
+    vi.stubGlobal('navigator', { webdriver: true, hardwareConcurrency: 8, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/145.1.2.3 Safari/537.36' });
+    const start = await startData();
+    expect(start).toMatchObject({ automated: true, webdriver: true, browser: 'Chrome/145', platform: 'Linux', hardwareConcurrency: 8 });
+    expect(JSON.stringify(start)).not.toContain('145.1.2.3');
   });
 
   it('leaves ordinary browsers unmarked', async () => {
