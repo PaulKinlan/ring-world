@@ -417,6 +417,8 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       win: env.win as unknown as Window,
       storage: env.storage,
       availableFlags: [],
+      // Keep this clock test independent of the lazy renderer import.
+      applyHabitatSpec: (base) => ({ ...base, ends: 'caps', bands: 6 }),
     });
     try {
       await ctrl.selectHabitat('banded-habitat');

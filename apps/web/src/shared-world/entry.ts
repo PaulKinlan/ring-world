@@ -67,7 +67,7 @@ export const SHARED_WORLD_ENTRY_CSS = [
 ].join('\n');
 
 interface SharedWorldSwitchInput {
-  readonly app: Pick<App, 'spec' | 'address' | 'readCurrentView' | 'readLiveView'>;
+  readonly app: Pick<App, 'spec' | 'address' | 'flags' | 'readCurrentView' | 'readLiveView'>;
   readonly targetMode: 'shared' | 'solo';
   readonly search?: string | null;
 }
@@ -132,7 +132,7 @@ function resolveSearch(win: Window | undefined): string {
 }
 
 function readViewForAddress(
-  app: Pick<App, 'spec' | 'address' | 'readCurrentView' | 'readLiveView'>,
+  app: SharedWorldSwitchInput['app'],
   base: WorldAddress,
   spec: RingSpec,
 ): WorldAddress {
@@ -145,11 +145,12 @@ function readViewForAddress(
       typeof cur.timeS === 'number' &&
       Number.isFinite(cur.timeS)
     ) {
-      return addressFromView(spec, base, {
-        pos: cur.pos,
-        look: [cur.look[0], cur.look[1]],
-        timeS: cur.timeS,
-      });
+      return addressFromView(
+        spec,
+        base,
+        { pos: cur.pos, look: [cur.look[0], cur.look[1]], timeS: cur.timeS },
+        app.flags,
+      );
     }
   } catch {
     // Fall back to readLiveView or base address.
@@ -158,11 +159,16 @@ function readViewForAddress(
     const live = app.readLiveView?.();
     if (live?.pos && Array.isArray(live.look) && live.look.length >= 2) {
       const tFallback = typeof base.t === 'number' && Number.isFinite(base.t) ? base.t : 0.38;
-      return addressFromView(spec, base, {
-        pos: live.pos,
-        look: [live.look[0], live.look[1]],
-        timeS: timeForT(spec, live.pos, tFallback),
-      });
+      return addressFromView(
+        spec,
+        base,
+        {
+          pos: live.pos,
+          look: [live.look[0], live.look[1]],
+          timeS: timeForT(spec, live.pos, tFallback, app.flags),
+        },
+        app.flags,
+      );
     }
   } catch {
     // Fall back to base address.

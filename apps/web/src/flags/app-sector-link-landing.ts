@@ -112,7 +112,11 @@ const flag: FeatureFlag = {
               };
               sim.send(setRing);
               if (address.t !== undefined) {
-                sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, address.t) });
+                sim.send({
+                  v: 1,
+                  type: 'setTime',
+                  timeS: timeForT(spec, place.pos, address.t, app.flags),
+                });
               }
             },
             (err: unknown) => {

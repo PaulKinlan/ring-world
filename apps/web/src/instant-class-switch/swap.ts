@@ -134,6 +134,7 @@ export function createSwapController(
     if (stopped || app.spec !== oldSpec) return;
 
     const transformed = computeHotSwapTransform({
+      flags: app.flags,
       oldSpec,
       newSpec,
       pos,
@@ -145,6 +146,7 @@ export function createSwapController(
     });
 
     const nextAddress = buildHotSwapAddress({
+      flags: app.flags,
       spec: newSpec,
       correctedOverrides: corrected,
       currentAddress,
