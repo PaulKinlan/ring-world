@@ -357,7 +357,9 @@ export class Renderer {
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
-    this.#ecology = new LazyEcology(opts.flags);
+    const isWorker =
+      typeof document === 'undefined' && typeof globalThis.addEventListener === 'function';
+    this.#ecology = new LazyEcology(opts.flags, isWorker, isWorker && !opts.passes);
     this.#quality = opts.quality;
     this.#preset = resolveQualityPreset(opts.quality, opts.preset);
     this.#wantedRange = resolveOutputRange(opts.outputRange);
@@ -561,6 +563,15 @@ export class Renderer {
     if (this.#destroyed) return;
     copyCraftTelemetry(this.#craftState, state);
     this.#hasCraftState = true;
+    if (
+      (state.tier !== 'none' || state.mounted) &&
+      this.#ecology.activateCraft() &&
+      this.#ring &&
+      this.#gpu &&
+      !this.#initPassesInFlight
+    ) {
+      this.#reconcilePassesForRing(this.#ring, false);
+    }
     this.#applyCraftState();
   }
 
@@ -1636,6 +1647,13 @@ export class Renderer {
     if (activeRing && activeRing !== ring) {
       this.#reconcilePassesForRing(activeRing, true);
       return;
+    }
+    const mountedSet = new Set(this.#mountedSlots.values());
+    if (
+      activeRing &&
+      this.#candidateSlots(activeRing).some((s) => !mountedSet.has(s) && !this.#droppedSlots.has(s))
+    ) {
+      this.#reconcilePassesForRing(activeRing, false);
     }
     this.#syncSegments();
     this.#notifyOnPasses(ring);
