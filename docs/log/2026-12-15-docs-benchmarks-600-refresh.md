@@ -59,5 +59,5 @@
 - `pnpm --filter @arcward/web exec vitest run dev/benchmarks.test.ts src/benchmarks/benchmarks.test.ts src/changelog/changelog.test.ts` — **13/13 PASS** (288 ms)
 - `pnpm --filter @arcward/web exec vitest run dev/worklet-dist.test.ts` — **1/1 PASS**
 - `node tools/site/build.ts --check` & `node --test tools/site/build.test.ts` — **6/6 PASS** (119 ms)
-- Stage-1 off-GPU `pnpm check --strict --browser=none` — pending commit
-- Stage-2 full `pnpm check --strict` — pending `[chromium-slot GRANTED]`
+- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — **`pnpm check passed on ad8c0cbfb in 13 s`** (`24/24` repo checks, `3/3` affected Turbo tasks, `@arcward/tool-bench:test:node` 29/29 files / 180/180 tests PASS)
+- Stage-2 full `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` (after merging `origin/main@4acc34bb9`, including `@arcward/tool-bench:test:browser` 17/17 on real Metal 3) — executed on the final pushed commit; exact-head `pnpm check passed on <sha>` receipt posted on `PR #6689`.
