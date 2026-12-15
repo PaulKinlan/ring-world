@@ -1,8 +1,14 @@
+import { TILE_BASE_M } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import {
+  createProvinceBlend,
+  ringContext,
+  sampleProvinceInto,
+  TERRAIN_OCTAVES,
+} from '../context/ring-context.ts';
 import { evalBaseHeightNormalised } from '../terrain/layers.ts';
 import {
   baseHeightAtAbs,
@@ -370,6 +376,55 @@ describe('worldgen features WAT/WASM kernels (#1446)', () => {
     } finally {
       setFeaturesWasmDisabledForTest(false);
       clearSectorFeatureCacheForTest();
+    }
+  });
+
+  it('matches TS probe metrics 0-ULP in snapFindBaseCandidateWasm 7-lane output and radiusM=0 across presets (#6566)', () => {
+    const out7 = new Float64Array(7);
+    const out2 = new Float64Array(2);
+    for (const presetName of PRESET_NAMES) {
+      const { spec } = ringSpecFromName(`snap-out7-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const b = sectorBoundsFor(spec, 0, 0);
+      for (let i = 0; i < 64; i++) {
+        const s = b.sStart + 500 + i * 317;
+        const u = ((i % 9) - 4) * Math.min(260, ctx.halfWidthM * 0.2);
+        const sLo = s - 40;
+        const sHi = s + 40;
+        const uLo = b.uStart + 2;
+        const uHi = b.uEnd - 2;
+        const k7 = snapFindBaseCandidateWasm(ctx, 0, s, u, sLo, sHi, uLo, uHi, 18, out7);
+        const k2 = snapFindBaseCandidateWasm(ctx, 0, s, u, sLo, sHi, uLo, uHi, 18, out2);
+        expect(k7).toBe(k2);
+        if (k7 !== null && k7 >= 0) {
+          const cs = out7[0] as number;
+          const cu = out7[1] as number;
+          expect(Object.is(out7[2], baseHeightAtAbsTs(ctx, cs, cu, TERRAIN_OCTAVES))).toBe(true);
+          const expectedDhds =
+            baseHeightAtAbsTs(ctx, cs + 0.5, cu, TERRAIN_OCTAVES) -
+            baseHeightAtAbsTs(ctx, cs - 0.5, cu, TERRAIN_OCTAVES);
+          const expectedDhdu =
+            baseHeightAtAbsTs(ctx, cs, cu + 0.5, TERRAIN_OCTAVES) -
+            baseHeightAtAbsTs(ctx, cs, cu - 0.5, TERRAIN_OCTAVES);
+          expect(Object.is(out7[3], expectedDhds)).toBe(true);
+          expect(Object.is(out7[4], expectedDhdu)).toBe(true);
+          const np = makeNormPos(ctx, cs, cu, 0);
+          let sNorm = (np.ts0 + np.s / TILE_BASE_M) * ctx.invTilesAround0;
+          if (sNorm >= 1) sNorm = 0;
+          const blend = createProvinceBlend();
+          sampleProvinceInto(ctx, sNorm, cu * ctx.invHalfWidthM, blend);
+          expect(Object.is(out7[5], blend.heightAmplitudeM)).toBe(true);
+          expect(Object.is(out7[6], blend.ridgeWeight)).toBe(true);
+        }
+        // radiusM = 0 exits after k = 0 and matches TS parity.
+        expect(snapToStandableNear(ctx, s, u, sLo, sHi, uLo, uHi, 0)).toEqual(
+          snapToStandableNearTs(ctx, s, u, sLo, sHi, uLo, uHi, 0),
+        );
+        // radiusM = 18 matches TS parity (exercises octave-5 early-reject near shallow sea/terraces).
+        expect(snapToStandableNear(ctx, s, u, sLo, sHi, uLo, uHi, 18)).toEqual(
+          snapToStandableNearTs(ctx, s, u, sLo, sHi, uLo, uHi, 18),
+        );
+      }
     }
   });
 });

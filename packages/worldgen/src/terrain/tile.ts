@@ -171,16 +171,26 @@ function generateTileImpl(
   }
 
   try {
-    // The provinces whose water reaches this tile (border samples included), then each sample
-    // carved exactly as a single-place query would carve it.
-    gatherRegion(
-      ctx,
-      baseTs0 * TILE_BASE_M + (TILE_QUADS / 2) * step,
-      (TILE_QUADS / 2 + 1) * step,
-      (baseTuVert - 1) * step,
-      (baseTuVert + TILE_QUADS + 1) * step,
-      tileSet,
-    );
+    if (coarseOnly && isV2) {
+      // L12 fallback root tiles (step = 4096 m, 262 km edge) are coarser than province
+      // river/valley reaches (<= 0.45 * cellM). Skip building province/fine drainage networks
+      // on v2 while keeping tileSet.ctx set so sea classification (base < waterLevelM) runs
+      // identically in WASM and TS (#6561). L0..L11 and all v1 tiles stay bit-identical.
+      tileSet.ctx = ctx;
+      tileSet.provinces.length = 0;
+      tileSet.fineGrid = null;
+    } else {
+      // The provinces whose water reaches this tile (border samples included), then each sample
+      // carved exactly as a single-place query would carve it.
+      gatherRegion(
+        ctx,
+        baseTs0 * TILE_BASE_M + (TILE_QUADS / 2) * step,
+        (TILE_QUADS / 2 + 1) * step,
+        (baseTuVert - 1) * step,
+        (baseTuVert + TILE_QUADS + 1) * step,
+        tileSet,
+      );
+    }
     const gullies = octaveEnd >= GULLY_MIN_OCTAVES;
     let anyWater = false;
 

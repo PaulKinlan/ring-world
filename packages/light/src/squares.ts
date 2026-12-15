@@ -26,7 +26,6 @@ import {
   safeRatio,
   writeLocalSunDir,
 } from './sanitize.ts';
-import { evalSquaresLightWasmInto } from './wasm/runtime.ts';
 
 export { squaresDayFractionAt, squaresDayLengthS, squaresTimeForDayFraction };
 
@@ -103,7 +102,12 @@ export function squaresLightIntoTs(
   return out;
 }
 
-/** Evaluates shadow-squares light into `out` without allocating. */
+/**
+ * Evaluates shadow-squares light into `out` without allocating.
+ * Runs pure TS directly per Design 70 (#6586): scalar `light-kernel.wasm` marshaling is slower
+ * than V8 TurboFan pure TS (`0.92×`), so bypassing it avoids compiling the 2-page WASM module
+ * (`128 KiB/thread`) on default shadow-square rings. Batch paths keep `light-kernel.wasm` lazy.
+ */
 export function squaresLightInto(
   spec: RingSpec,
   plates: ShadowPlates,
@@ -112,9 +116,6 @@ export function squaresLightInto(
   timeS: number,
   out: LightSample,
 ): LightSample {
-  if (evalSquaresLightWasmInto(spec, sNorm, u, timeS, out.sunDirLocal, out)) {
-    return out;
-  }
   return squaresLightIntoTs(spec, plates, sNorm, u, timeS, out);
 }
 
