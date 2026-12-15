@@ -3,6 +3,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildHamletFixture, pathHeight } from './hamlet.ts';
 
+test('only recognised family URLs opt into the regional camera marks and scenery', () => {
+  const ground = () => 12;
+  const original = buildHamletFixture(ground, new URLSearchParams());
+  assert.deepEqual(
+    buildHamletFixture(ground, new URLSearchParams('family=unknown&range=200&state=repaired')),
+    original,
+  );
+  for (const family of ['water-house', 'ridge-relay', 'flood-court']) {
+    const options = new URLSearchParams({ family, range: '200', seed: '42' });
+    const { items, cameras } = buildHamletFixture(ground, options);
+    assert.notDeepEqual(items, original.items);
+    for (const [camera, distance] of [
+      [cameras.approach, 20],
+      [cameras.doorway, 2],
+      [cameras.roof, 200],
+    ] as const) {
+      assert.ok(
+        Math.abs(
+          Math.hypot(camera.s - original.cameras.doorway.s, camera.u - original.cameras.doorway.u) -
+            distance,
+        ) < 1e-6,
+      );
+    }
+    options.set('state', 'abandoned');
+    const ruin = buildHamletFixture(ground, options);
+    assert.deepEqual(ruin.cameras, cameras);
+    assert.notDeepEqual(ruin.items, items);
+  }
+});
+
 // Conservative local mesh envelopes from building/meshes.ts, including collars.
 const extents = {
   'stone-wall': [1.04, 0.28, 2.4],
