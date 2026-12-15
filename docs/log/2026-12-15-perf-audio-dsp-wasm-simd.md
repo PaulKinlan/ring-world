@@ -68,5 +68,5 @@ Profiled `@arcward/sim` and `@arcward/audio` pure-Node benchmark suites on `orig
 - `node packages/audio/src/dsp-wasm/fdn-simd/build.ts --check`: passed (`1,784 B`).
 - `node packages/audio/src/dsp-wasm/modal-simd/build.ts --check`: passed (`4,000 B`).
 - `pnpm --filter @arcward/audio exec vitest run --project node src/dsp-wasm/ src/music/ src/chimes/ src/stings/ src/beacon-chimes/ src/builders-gate/ src/aurora-choir/ src/habitat-acoustics/ src/soundscape/`: `25/25` files, `143/143` tests passed.
-- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`): run on pushed Draft PR head before Part-1 review.
-- Stage-2 browser check (`pnpm check --strict`): pending `[chromium-slot]`.
+- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): passed on `9f54e34d6` in `44 s` (`24/24` repo checks, `@arcward/audio:test:node` `101/101` / `601/601`, `@arcward/web:test:node` `473/473` / `2,885/2,885`, `bundle-budget` passed, `0` Chromium).
+- Stage-2 full browser check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict`): passed uncached on `22294b274` in `42 s` (`24/24` repo checks in `4.7 s`, `7/7` affected tasks incl. `@arcward/audio:test:node` `101/101` / `601/601` and `@arcward/web:test:node` `473/473` / `2,885/2,885`, `bundle-budget: passed`, `@arcward/audio:test:browser` `15/15` files / `35/35` tests in `5.51 s`, `0` reruns).
