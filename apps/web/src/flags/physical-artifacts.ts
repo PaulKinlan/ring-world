@@ -1,34 +1,26 @@
 import { obs } from '@arcward/obs';
-import { type App, defaultWorkers } from '../app.ts';
+import type { App } from '../app.ts';
 import type { PhysicalArtifactsRenderController } from '../artifacts/render-sync.ts';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import {
+  claimBootPort,
+  closeBootPortQuietly,
+  configureDeclarativeBoot,
+  type FeatureFlag,
+} from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Query flag activating river bottles and procedural wind chimes (`?flags=physical-artifacts`, #194). */
 export const PHYSICAL_ARTIFACTS_FLAG = 'physical-artifacts';
+const PHYSICAL_ARTIFACTS_PORT_TOKEN = '__arcwardPhysicalArtifactsPort';
+const PHYSICAL_ARTIFACTS_BOOT = {
+  bootPorts: [{ worker: 'render', token: PHYSICAL_ARTIFACTS_PORT_TOKEN }],
+} as const;
 
 export interface PhysicalArtifactsController {
   stop(): void;
 }
 
-interface PendingPhysicalArtifactsRenderBoot {
-  readonly port1: MessagePort | null;
-  readonly port2: MessagePort | null;
-  port2Transferred: boolean;
-  claimed: boolean;
-}
-
 let initialSearch: string | undefined;
-const pendingRenderBoots: PendingPhysicalArtifactsRenderBoot[] = [];
-
-function closePortQuietly(port: MessagePort | null): void {
-  if (!port) return;
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
-}
 
 const flag: FeatureFlag = {
   name: PHYSICAL_ARTIFACTS_FLAG,
@@ -44,51 +36,14 @@ const flag: FeatureFlag = {
   configure(opts) {
     // Capture query string before startApp() URL-sync replaceState strips ?artifact= tokens.
     initialSearch = (opts.location ?? globalThis.location)?.search;
-    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
-    const entry: PendingPhysicalArtifactsRenderBoot = {
-      port1: channel ? channel.port1 : null,
-      port2: channel ? channel.port2 : null,
-      port2Transferred: false,
-      claimed: false,
-    };
-    pendingRenderBoots.push(entry);
-
-    if (channel) {
-      const baseWorkers = opts.workers ?? defaultWorkers;
-      opts.workers = (kind, index) => {
-        const worker = baseWorkers(kind, index);
-        if (kind === 'render' && !entry.port2Transferred && entry.port2) {
-          entry.port2Transferred = true;
-          try {
-            worker.postMessage({ __arcwardPhysicalArtifactsPort: true, port: entry.port2 }, [
-              entry.port2,
-            ]);
-          } catch {
-            closePortQuietly(entry.port2);
-          }
-        }
-        return worker;
-      };
-    }
-
-    return () => {
-      const idx = pendingRenderBoots.indexOf(entry);
-      if (idx >= 0) pendingRenderBoots.splice(idx, 1);
-      if (!entry.claimed) closePortQuietly(entry.port1);
-      if (!entry.port2Transferred) closePortQuietly(entry.port2);
-    };
+    return configureDeclarativeBoot(PHYSICAL_ARTIFACTS_BOOT, opts);
   },
   apply(app: App) {
     const capturedSearch = initialSearch;
     initialSearch = undefined;
-    const pending = pendingRenderBoots.shift();
-    let renderPort: MessagePort | null = null;
-    if (pending) {
-      pending.claimed = true;
-      renderPort = pending.port1;
-    }
+    const renderPort = claimBootPort(app, PHYSICAL_ARTIFACTS_PORT_TOKEN);
     if (!app.spec) {
-      closePortQuietly(renderPort);
+      closeBootPortQuietly(renderPort);
       return;
     }
     let stopped = false;
@@ -114,7 +69,7 @@ const flag: FeatureFlag = {
       () => import('../artifacts/render-sync.ts'),
       ({ attachPhysicalArtifactsRenderSync }) => {
         if (stopped) {
-          closePortQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
           return;
         }
         renderController = attachPhysicalArtifactsRenderSync(
@@ -126,7 +81,7 @@ const flag: FeatureFlag = {
         isStopped: () => stopped,
         onError: (err) => {
           obs.error(err, { kind: 'flags.physical-artifacts.render-sync' });
-          closePortQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
         },
       },
     );
@@ -139,7 +94,7 @@ const flag: FeatureFlag = {
         renderController.stop();
         renderController = undefined;
       } else {
-        closePortQuietly(renderPort);
+        closeBootPortQuietly(renderPort);
       }
     };
   },
