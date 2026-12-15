@@ -4,7 +4,7 @@
 // `default-lazy-systems` bundle in the client build.
 import { system as clockSystem } from '../clock/system.ts';
 import { system as craftSystem } from '../craft/system.ts';
-import { system as diggingSystem } from '../digging/system.ts';
+import { system as diggingSystem } from '../digging/system-core.ts';
 import { system as flySystem } from '../fly/system.ts';
 import { system as playerSystem } from '../player/system.ts';
 import { system as surveySystem } from '../survey/system.ts';
