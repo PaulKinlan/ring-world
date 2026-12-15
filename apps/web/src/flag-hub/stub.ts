@@ -23,7 +23,7 @@ function isCleanView(doc: Document): boolean {
   if (doc.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null) {
+      if (doc.querySelector('.aw-clean') != null) {
         return true;
       }
     } catch {
