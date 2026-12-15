@@ -233,4 +233,51 @@ describe('router public /changelog, /benchmarks, feeds, and /_/benchmarks/summar
     expect(ringRes.headers.get('Content-Type')).toContain('text/html');
     expect(await ringRes.text()).toContain('amber-hollow');
   });
+
+  it('memoizes static /og/*.jpg HEAD probes per ASSETS binding and fetches PUBLIC_HTML_PAGES once via trailing slash', async () => {
+    const assetRequests: string[] = [];
+    const env = {
+      ENV: 'prod',
+      ISOLATION_MODE: 'enforce',
+      ASSETS: {
+        fetch: async (input: Request | string) => {
+          const req = typeof input === 'string' ? new Request(input) : input;
+          const url = new URL(req.url);
+          assetRequests.push(`${req.method} ${url.pathname}`);
+          if (url.pathname === '/') {
+            return new Response('<!doctype html><head><title>Arcward</title></head><body></body>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            });
+          }
+          if (url.pathname === '/og/world-great.jpg') {
+            return new Response(null, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+          }
+          if (url.pathname === '/benchmarks/') {
+            return new Response('<!doctype html><h1>Arcward Benchmarks</h1>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            });
+          }
+          return new Response('not found', { status: 404 });
+        },
+      },
+    } as unknown as Env;
+
+    // Two /r/ routes sharing /og/world-great.jpg probe HEAD /og/world-great.jpg only once.
+    const r1 = await route(new Request('https://arcward.app/r/amber-hollow?class=great'), env);
+    expect(r1.status).toBe(200);
+    expect(await r1.text()).toContain('https://arcward.app/og/world-great.jpg');
+    const r2 = await route(new Request('https://arcward.app/r/kalo-vema?class=great'), env);
+    expect(r2.status).toBe(200);
+    expect(await r2.text()).toContain('https://arcward.app/og/world-great.jpg');
+    expect(assetRequests.filter((x) => x === 'HEAD /og/world-great.jpg')).toHaveLength(1);
+
+    // /benchmarks fetches /benchmarks/ once without triggering /benchmarks/index.html -> 307 redirect.
+    assetRequests.length = 0;
+    const benchRes = await route(new Request('https://arcward.app/benchmarks'), env);
+    expect(benchRes.status).toBe(200);
+    expect(await benchRes.text()).toContain('Arcward Benchmarks');
+    expect(assetRequests).toEqual(['GET /benchmarks/']);
+  });
 });
