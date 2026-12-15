@@ -14,7 +14,8 @@ const ring = skyPresetById('tuned').spec;
 const terrain = (s: number, u: number) => syntheticHeightAt(ring, 0, s, u, 1);
 const s = 35,
   u = url.searchParams.get('site') === 'slope' ? -20 : 40;
-const site = surveyRidge(ring, s, u, terrain);
+const compact = url.searchParams.get('size') === 'pad';
+const site = surveyRidge(ring, s, u, terrain, compact ? 'pad' : 'monument');
 if (!site) throw new Error('Ridge survey rejected this site');
 // Rotate the entire existing water house by half a turn to face the ridge.
 const house = buildHamletFixture((x, y) => terrain(s + 100 - x, u - y));
@@ -44,16 +45,29 @@ function mark(distance: number, h: number, y: number, target: number, fovRad: nu
 }
 // Sight over the terrain crest nearest the channel. A fixed eye height at
 // the far end can leave the entire house below the intervening ridge.
-let channelEye = Math.max(site.approach, house.floor + 32);
+// Offset the eye along the facade to expose the length of the race.
+const along = Math.sqrt(200 ** 2 - 80 ** 2);
+let channelEye = Math.max(terrain(s + along, u + 80) + 9, house.floor + 54);
 for (let d = 4; d <= 200; d += 2) {
-  channelEye = Math.max(
-    channelEye,
-    house.floor + ((terrain(s + d, u) - house.floor) * 200) / d + 14,
-  );
+  const h = terrain(s + (along * d) / 200, u + (80 * d) / 200);
+  channelEye = Math.max(channelEye, house.floor + ((h - house.floor) * 200) / d + 14);
 }
 const marks = {
-  ridge: mark(1000, site.overlook, 16, site.crown - 32, 0.23),
-  channel: mark(200, channelEye, 5, house.floor + 2, 0.105),
+  ridge: mark(
+    1000,
+    site.overlook,
+    site.u - u,
+    site.crown - 32 * site.verticalScale,
+    compact ? 0.055 : 0.23,
+  ),
+  channel: {
+    s: s + along,
+    u: u + 80,
+    h: channelEye,
+    yaw: Math.atan2(-77, -along),
+    pitch: Math.atan2(house.floor + (compact ? 5 : 2) - channelEye, 200),
+    fovRad: compact ? 0.096 : 0.09,
+  },
   door: mark(6.5, Math.max(house.floor, terrain(s + 6.5, u)) + 1.65, 0, house.floor + 1.65, 1.08),
 };
 const host = await startWorkbenchHost({
@@ -85,7 +99,7 @@ for (const el of document.querySelectorAll('select')) {
   if (v && Array.from(el.options).some((o) => o.value === v)) el.value = v;
   el.onchange = () => {
     url.searchParams.set(el.id, el.value);
-    if (el.id === 'site') {
+    if (el.id === 'site' || el.id === 'size') {
       location.assign(url);
       return;
     }
