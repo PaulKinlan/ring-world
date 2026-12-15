@@ -21,7 +21,6 @@ import { expect, test } from 'vitest';
 import { setArtifactsWasmEnabled } from './artifacts/wasm/runtime.ts';
 import { setAtlasWasmEnabled } from './atlas/wasm/runtime.ts';
 import { setForceAutopilotTsFallback } from './autopilot/wasm/runtime.ts';
-import { setForceBuildingTsFallback } from './building/wasm/index.ts';
 import { stepWorld, TICK_S } from './core/sim.ts';
 import { discoverSystems } from './core/systems.ts';
 import { LAZY_SYSTEM_METADATA } from './core/systems-lazy.ts';
@@ -59,7 +58,6 @@ function setAllSimWasmFallback(forceTs: boolean): void {
   setArtifactsWasmEnabled(!forceTs);
   setAtlasWasmEnabled(!forceTs);
   setForceAutopilotTsFallback(forceTs);
-  setForceBuildingTsFallback(forceTs);
   setForceCoreTsFallback(forceTs);
   setCoriolisHopsWasmEnabled(!forceTs);
   setChordWasmDisabledForTest(forceTs);
