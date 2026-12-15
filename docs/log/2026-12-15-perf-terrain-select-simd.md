@@ -43,4 +43,11 @@
   - `pnpm --filter @arcward/render exec biome check src/terrain`: `60` files clean
   - `pnpm --filter @arcward/render exec vitest run --project node src/terrain/select.test.ts src/terrain/wasm.test.ts src/terrain/curvature-cdlod.test.ts`: `3/3` files, `24/24` tests pass (`norm=0.1089ms` vs `0.1446ms` baseline)
   - `pnpm --filter @arcward/tool-check test`: `31/31` files, `233/233` tests pass (incl. `wasm-bounds`, `wasm-simd-fallback`, `god-files`)
-  - Stage 1 full off-GPU gate (`env -u CI pnpm check --strict --browser=none`): recorded below after commit & push.
+  - Stage 1 full off-GPU gate (`env -u CI pnpm check --strict --browser=none`): `pnpm check passed on 25cdbfeb0 in 41 s` (`repo checks: 4.3 s`, `Tasks: 7/7`, `@arcward/web:test:node` `476/476` / `2,909/2,909`, `bundle-budget: passed`, `0` Chromium).
+
+## Stage 2 Measurements & Verification (GPU / Browser & Visual Refs)
+
+- Merged `origin/main@b971d1c51` cleanly into `antigravity/perf-terrain-select-simd` (`2cd3423cc`, `MAIN_AHEAD_BY=0`).
+- `env -u CI pnpm check --strict` on `2cd3423cc`: `pnpm check passed on 2cd3423cc in 95 s` (`@arcward/render:test:browser`: `180 passed | 1 skipped (181)` files / `564 passed | 1 skipped (565)` tests in `48.08 s` under `apple · metal-3`, `browser tests (full: @arcward/render): passed in 49.3 s`).
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` on `2cd3423cc`: `17/17` tests pass in `24.31 s` (`ref-first-light: 0.02%`, `ref-from-the-ridge: 1.24%`, `ref-high-day: 0.54%`, `ref-into-the-ground: 1.11%`, `ref-into-the-star: 0.17%`, `ref-long-dusk: 0.04%`, `ref-under-the-plate: 0.24%`).
+- `Workers Builds: arcward`: `completed/success` (`id=153022324753`) on `2cd3423cc`.
