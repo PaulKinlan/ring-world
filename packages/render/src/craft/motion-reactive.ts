@@ -10,7 +10,7 @@ import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
 const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
 
-export const CRAFT_TARGETS: GPUColorTargetState[] = [
+const CRAFT_TARGETS: GPUColorTargetState[] = [
   {
     format: SCENE_COLOR_FORMAT,
     blend: {

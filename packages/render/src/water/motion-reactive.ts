@@ -8,7 +8,7 @@ import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { drawWaterLitMesh } from './shaders.ts';
 
-export interface WaterMeshDrawState {
+interface WaterMeshDrawState {
   bindGroup: GPUBindGroup;
   vertexBuffer: GPUBuffer;
   indexBuffer: GPUBuffer;
