@@ -164,11 +164,12 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
       archetype: 'lantern-bough',
       frondCardId: 'orchid-spire-petal',
     };
-    const sample = plantSpecies()[0];
-    if (sample) {
+    const ground = plantSpecies().find((s) => s.kind === 'groundcover');
+    const tree = plantSpecies().find((s) => s.kind === 'tree');
+    if (ground && tree) {
       pass.setSpecies([
-        { ...sample, id: 'herb-before-tree', kind: 'grass' },
-        { ...sample, id: 'tree-zero', kind: 'tree' },
+        { ...ground, id: 'ground-before-tree' },
+        { ...tree, id: 'tree-zero' },
       ]);
     }
     pass.setFloraGrammars([g0, g1]);
