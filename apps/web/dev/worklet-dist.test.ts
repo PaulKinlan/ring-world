@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { type Manifest, type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 import webViteConfig from '../vite.config.ts';
@@ -255,15 +256,9 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           for (const dep of staticDeps.get(cur) ?? []) queue.push(dep);
         }
 
-        console.info(
-          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size}`,
-        );
-
-        expect(bootClosure.size).toBeLessThanOrEqual(80);
-
         // The render worker loads `@arcward/worldgen` lazily (#6538): its Frame-1 static
         // closure must not pull the worldgen `layers` / `worldgen-shared` / `worldgen-optin-shared`
-        // chunks back in.
+        // chunks back in, and stays under the post-#6538 gzip ceiling (#6602: 272,990 B gz measured).
         const renderBoot = jsAssets.filter((f) => f.startsWith('render-boot-'));
         expect(renderBoot).toHaveLength(1);
         const renderClosure = new Set<string>();
@@ -274,6 +269,16 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           renderClosure.add(cur);
           for (const dep of staticDeps.get(cur) ?? []) renderQueue.push(dep);
         }
+        let renderClosureGz = 0;
+        for (const chunk of renderClosure) {
+          renderClosureGz += gzipSync(readFileSync(join(assetsDir, chunk))).length;
+        }
+
+        console.info(
+          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size} renderClosureGz=${renderClosureGz}`,
+        );
+
+        expect(bootClosure.size).toBeLessThanOrEqual(75);
         expect(
           [...renderClosure].filter((f) =>
             /^(?:layers|worldgen-core-shared|worldgen-shared|worldgen-optin-shared|worldgen-render-lazy)-/.test(
@@ -281,9 +286,9 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
             ),
           ),
         ).toEqual([]);
-        // Dormant CraftPass lazy chunk split (#6321) + Wave 62 bare `/` cold-boot lazy splits
-        // (`hub-lazy` in #6406 + `world-boot-barrel` in #6443 + headroom for follow-up lazy chunks).
-        expect(jsAssets.length).toBeLessThanOrEqual(830);
+        expect(renderClosureGz).toBeLessThanOrEqual(290_000);
+        // Tightened post-#6546 shared 8-worker chunk graph & lazy-pass consolidations (#6602: 668 measured).
+        expect(jsAssets.length).toBeLessThanOrEqual(700);
 
         // Tree-shaking `@arcward/audio` keeps all 34 AudioWorklets imported by `apps/web` self-contained
         // while omitting the 3 unreferenced package worklets (`salar-saltflats`, `unified-worklet`, `wind`).

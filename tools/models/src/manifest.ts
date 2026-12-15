@@ -28,8 +28,10 @@ import {
 } from '@arcward/core';
 import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
 import { bakeMasks } from './glb/masks.ts';
+import { weldMeshIfNeeded } from './glb/weld-normals.ts';
 import { buildLods } from './lod/index.ts';
 import { materialNameErrors } from './material-names.ts';
+import { compressGlbWithMeshopt } from './meshopt.ts';
 
 /** Default per-kind LOD switch distances (metres), finest first. */
 export const DEFAULT_LOD_DISTANCES_M: Readonly<
@@ -53,14 +55,18 @@ export interface ModelPipelineOps {
   decodeModelGlb: (bytes: Uint8Array) => DecodedModel;
   bakeMasks: (mesh: SourceMesh) => Uint8Array;
   buildLods: (mesh: SourceMesh, kind: ModelKind) => [SourceMesh, SourceMesh, SourceMesh];
+  weldMesh?: (mesh: SourceMesh) => SourceMesh;
+  compressGlb?: (bytes: Uint8Array) => Uint8Array;
 }
 
-/** Real runtime model pipeline wired to `tools-model-glb` and `tools-model-lod`. */
+/** Real runtime model pipeline wired to `tools-model-glb`, `tools-model-lod`, and meshopt. */
 export const DEFAULT_MODEL_PIPELINE_OPS: ModelPipelineOps = {
   encodeModelGlb,
   decodeModelGlb,
   bakeMasks,
   buildLods,
+  weldMesh: weldMeshIfNeeded,
+  compressGlb: (glbBytes) => compressGlbWithMeshopt(glbBytes).bytes,
 };
 
 export interface ImportModelOptions {
@@ -125,25 +131,19 @@ function sanitizeSourceMdField(raw: string): string {
 }
 
 export function formatSourceMd(meta: ParsedSourceMd & { file: string }): string {
-  const id = sanitizeSourceMdField(meta.id);
-  const kind = sanitizeSourceMdField(meta.kind);
-  const source = sanitizeSourceMdField(meta.source);
-  const licence = sanitizeSourceMdField(meta.licence);
-  const materials = Array.isArray(meta.materials)
-    ? meta.materials.map((m) => sanitizeSourceMdField(m)).filter(Boolean)
-    : [];
-  const file = sanitizeSourceMdField(meta.file);
-  const command = sanitizeSourceMdField(meta.command);
+  const s = sanitizeSourceMdField;
+  const id = s(meta.id);
+  const materials = Array.isArray(meta.materials) ? meta.materials.map(s).filter(Boolean) : [];
   return [
     `# ${id}`,
     '',
     `- Id: ${id}`,
-    `- Kind: ${kind}`,
-    `- Source: ${source}`,
-    `- Licence: ${licence}`,
+    `- Kind: ${s(meta.kind)}`,
+    `- Source: ${s(meta.source)}`,
+    `- Licence: ${s(meta.licence)}`,
     `- Materials: ${materials.join(', ')}`,
-    `- File: ${file}`,
-    `- Command: ${command}`,
+    `- File: ${s(meta.file)}`,
+    `- Command: ${s(meta.command)}`,
     '',
   ].join('\n');
 }
@@ -393,12 +393,10 @@ function validateDecodedAgainstLimits(
 
 /** Imports a generator or runtime .glb into `modelsDir`, enforcing MODEL_LIMITS and updating manifest.json. */
 export async function importModel(opts: ImportModelOptions): Promise<ImportModelResult> {
-  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts))
     throw new Error('importModel: options must be an object');
-  }
-  if (typeof opts.sourcePath !== 'string' || !opts.sourcePath.trim()) {
+  if (typeof opts.sourcePath !== 'string' || !opts.sourcePath.trim())
     throw new Error('importModel: sourcePath must be a non-empty string');
-  }
   if (typeof opts.id !== 'string' || !MODEL_ID_RE.test(opts.id)) {
     throw new Error(
       `invalid model id '${String(opts.id)}': expected lowercase slug or '<kind>/<slug>'`,
@@ -409,21 +407,16 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
       `invalid model kind '${String(opts.kind)}': expected prop, ruin, station, or craft`,
     );
   }
-  if (typeof opts.licence !== 'string' || !opts.licence.trim()) {
+  if (typeof opts.licence !== 'string' || !opts.licence.trim())
     throw new Error(`missing --licence for '${opts.id}' (AGENTS.md Rule 5)`);
-  }
-  if (/[\r\n\0]/.test(opts.licence)) {
+  if (/[\r\n\0]/.test(opts.licence))
     throw new Error(`invalid --licence for '${opts.id}': must be a single line`);
-  }
-  if (typeof opts.modelsDir !== 'string' || !opts.modelsDir.trim()) {
+  if (typeof opts.modelsDir !== 'string' || !opts.modelsDir.trim())
     throw new Error('importModel: modelsDir must be a non-empty string');
-  }
-  if (typeof opts.command !== 'string' || !opts.command.trim()) {
+  if (typeof opts.command !== 'string' || !opts.command.trim())
     throw new Error(`missing command for '${opts.id}' (AGENTS.md Rule 5)`);
-  }
-  if (opts.materials !== undefined && !Array.isArray(opts.materials)) {
+  if (opts.materials !== undefined && !Array.isArray(opts.materials))
     throw new Error(`invalid materials for '${opts.id}': expected an array of names`);
-  }
 
   const ops = opts.ops ?? DEFAULT_MODEL_PIPELINE_OPS;
   if (
@@ -465,11 +458,13 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
           ? [...loaded.materials]
           : ['default'];
     validateMaterialCount(loaded.mesh.materialIds, materials, opts.kind, opts.id);
-    const lods = ops.buildLods(loaded.mesh, opts.kind);
+    const prepared = ops.weldMesh ? ops.weldMesh(loaded.mesh) : loaded.mesh;
+    const lods = ops.buildLods(prepared, opts.kind);
     const { combined, ranges } = packSharedLods(lods);
     // Bake AO & edge wear on LOD 0's manifold topology before concatenating LOD 1/2 indices.
     const masks = ops.bakeMasks(lods[0]);
-    bytes = ops.encodeModelGlb(combined, masks, { lods: ranges });
+    const rawGlb = ops.encodeModelGlb(combined, masks, { lods: ranges });
+    bytes = ops.compressGlb ? ops.compressGlb(rawGlb) : rawGlb;
     const decoded = ops.decodeModelGlb(bytes);
     const errs = validateDecodedAgainstLimits(
       decoded,
