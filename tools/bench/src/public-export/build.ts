@@ -147,6 +147,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     firstFrameP50Ms: null,
     note: 'default-passes -37% to 179.3 kB gz (#6536), render-boot -35% to 273.0 kB (#6539), worldgen-boot -83% to 7.3 kB (#6546), boot-features -32% to 90.9 kB (#6570); caps 198/12/102 kB (#6602).',
   },
+  {
+    date: '2026-12-15',
+    commit: 'f43a9092b',
+    label: 'Render-Boot -53%, Boot-Features -26% & Sim/Audio/DO Wins (#6634/#6649)',
+    initialHtmlAndPreloadGz: 71_820,
+    onboardingBootGz: 46_875,
+    firstFrameP50Ms: null,
+    note: 'render-boot -53% to 128.3 kB gz (#6634), boot-features -26% to 67.7 kB (#6649), start-view decoupled (#6619); transit 24 us (#6632), building-128 6.2 us pure-TS (#6656, 23 sim WASMs), DO fan-out 10.8 us (#6648), /_/obs 2.1x (#6657).',
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
