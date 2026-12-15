@@ -40,3 +40,9 @@ In addition, `unlockAudioContextOnGesture` did not skip non-activating `Escape` 
 - **Targeted Node tests:**
   - `@arcward/audio` (`fauna.test.ts`, `craft.test.ts`): `2/2` files (`24/24` tests) passed.
   - `@arcward/web` (`gesture-loaf.test.ts`, `runtime-boot.test.ts`, `audio-director.test.ts`, `building/boot.test.ts`, `transit/audio.test.ts`, `transit/transit.test.ts`, `fauna/boot.test.ts`, `craft/audio.test.ts`, `craft/craft.test.ts`, `weather/boot.test.ts`, `artifacts/boot.test.ts`, `survival/audio.test.ts`, `survival/boot.test.ts`, `bundle-diet.test.ts`, `worklet-dist.test.ts`): `15/15` files passed.
+
+## Verification
+
+- **Stage 1 (`--strict --browser=none`, 0 Chromium) on `ad44ea267` (`origin/main@93213a761`):** `pnpm check passed on ad44ea267 in 36 s` (`24/24` repo checks, `7/7` affected tasks incl. `@arcward/audio` `101/101` / `603/603` & `@arcward/web` `474/474` / `2,897/2,897` Node tests, `bundle-budget: passed`).
+- **Stage 2 (`pnpm check --strict` full browser suites) on `ad44ea267`:** `pnpm check passed on ad44ea267 in 110 s` (`@arcward/audio:test:browser` `15/15` files / `35/35` tests; `@arcward/web:test:browser` `chromium-isolated` `145/145` files / `506/506` tests + `copy` `22/23` files / `75/77` tests (`1` file / `2` tests skipped in copy mode); `0` failures, `0` reruns; `Workers Builds: arcward` `completed / success`).
+
