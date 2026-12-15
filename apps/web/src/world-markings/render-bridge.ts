@@ -12,8 +12,27 @@ import type {
   RenderWorkerHooks,
 } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
+import type { VisibleWorldMarking } from '@arcward/sim';
 
 export type WorldMarkingRenderItem = RenderItem & { readonly ownedByLocal?: boolean };
+
+export function toRenderItem(
+  v: VisibleWorldMarking,
+  ownedByLocal: boolean,
+): WorldMarkingRenderItem {
+  return {
+    ...(ownedByLocal ? { ownedByLocal: true } : {}),
+    id: v.record.id,
+    pos: v.record.pos,
+    normal: v.record.normal,
+    tangent: v.record.tangent,
+    radiusM: v.record.radiusM,
+    stampId: v.record.stampId,
+    pigment: v.record.pigment,
+    weathering: v.weathering,
+    sheltered: v.record.sheltered,
+  };
+}
 
 export const MAX_WORLD_MARKING_RENDER_ITEMS = 64;
 

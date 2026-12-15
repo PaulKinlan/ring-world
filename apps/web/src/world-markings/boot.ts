@@ -13,7 +13,6 @@ import {
   RingMarkingLog,
   sampleMarkingSurface,
   TICK_HZ,
-  type VisibleWorldMarking,
   validateMarkingPlacement,
 } from '@arcward/sim';
 import {
@@ -35,7 +34,7 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   createWorldMarkingsSender,
-  type WorldMarkingRenderItem,
+  toRenderItem,
   type WorldMarkingsSender,
 } from './render-bridge.ts';
 import {
@@ -194,21 +193,6 @@ const REJECT_MESSAGES: Readonly<Record<MarkingRejectReason, string>> = {
   'ring-cap': 'Maximum 256 markings reached on this ring; erase one first.',
   cooldown: 'Pigment settling — wait a second before stamping again.',
 };
-
-function toRenderItem(v: VisibleWorldMarking, ownedByLocal: boolean): WorldMarkingRenderItem {
-  return {
-    ...(ownedByLocal ? { ownedByLocal: true } : {}),
-    id: v.record.id,
-    pos: v.record.pos,
-    normal: v.record.normal,
-    tangent: v.record.tangent,
-    radiusM: v.record.radiusM,
-    stampId: v.record.stampId,
-    pigment: v.record.pigment,
-    weathering: v.weathering,
-    sheltered: v.record.sheltered,
-  };
-}
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
