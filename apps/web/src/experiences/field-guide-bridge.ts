@@ -1,6 +1,6 @@
 // Pure persistence, shareable `/r/` link formatter, and zero-HUD-spam CustomEvent bridge
 // connecting discovered Signature World Experiences & ring-unique specimens to the Field Guide (#5678).
-import { absS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { absS, type RingKey, type RingPos, TILE_BASE_M } from '@arcward/core';
 import {
   type EventTargetLike,
   EXPERIENCES_STORAGE_KEY,

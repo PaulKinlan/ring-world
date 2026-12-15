@@ -948,7 +948,8 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     expect(nextEvents).toHaveLength(0);
     expect(seedEvents).toHaveLength(1);
     expect(seedEvents[0]?.ringName).toBe('amber-reach');
-    expect(seedEvents[0]?.ringKey).toBe(ringKey(app.spec));
+    expect(app.spec).toBeDefined();
+    if (app.spec) expect(seedEvents[0]?.ringKey).toBe(ringKey(app.spec));
     expect(seedEvents[0]?.pos).toEqual({ ts0: 0, s: 120, u: 40, h: 18 });
 
     // Second dismiss is idempotent and does not double-emit.
