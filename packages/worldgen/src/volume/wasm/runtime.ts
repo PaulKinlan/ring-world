@@ -8,10 +8,10 @@
 import type { MaterialId } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../../terrain/layers.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
-import { createWasmIdleController } from '../../wasm-idle.ts';
 import { carvePoint, emptyWaterInfo, type WaterInfo } from '../../water/carve/valley.ts';
 import { resolveVolumeOptionBBandPairs } from '../profiles.ts';
 import { normaliseSU } from '../types.ts';

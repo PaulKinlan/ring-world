@@ -20,7 +20,7 @@ Running all 8 `@arcward/worldgen` worker job handlers plus overview/ecology/weat
 
 ## Changes
 
-- Added shared internal idle controller helper [`packages/worldgen/src/wasm-idle.ts`](file:///packages/worldgen/src/wasm-idle.ts) (`DEFAULT_WASM_IDLE_RELEASE_MS = 1000`, `.unref?.()` timer hygiene).
+- Added shared internal idle controller helper [`packages/worldgen/src/context/wasm-idle.ts`](file:///packages/worldgen/src/context/wasm-idle.ts) (`DEFAULT_WASM_IDLE_RELEASE_MS = 1000`, `.unref?.()` timer hygiene).
 - Updated [`packages/worldgen/src/life/placement/place.ts`](file:///packages/worldgen/src/life/placement/place.ts) so `getLifePass2Kernel()` is only instantiated lazily when `!canUsePass2Batch` or `preCount > PASS2_BATCH_CHUNK_CAP`.
 - Added bounded `1,000 ms` idle-instance disposal (retaining compiled `WebAssembly.Module` instances in module cache for fast re-instantiation and resetting JS resident flags cleanly on `inland-water`) across all Tier-1 runtimes:
   - `life/wasm/runtime.ts` (`disposeLifePass2WasmInstance`, `9` pages)

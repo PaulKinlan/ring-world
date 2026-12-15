@@ -14,8 +14,8 @@ import {
   type RingContext,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
-import { createWasmIdleController } from '../../wasm-idle.ts';
 import { FEATURES_GRID_KERNEL_WASM_B64, FEATURES_PROBE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeBase64,

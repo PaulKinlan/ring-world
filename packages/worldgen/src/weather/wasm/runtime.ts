@@ -2,7 +2,7 @@
 // (#1388; decision 2026-12-09-wat-wasm-for-hot-algorithms).
 // Compiles synchronously on main thread, Web Workers, and Node; gracefully falls back to
 // scalar TS (`sampleWeatherBandTs`) when dynamic WebAssembly compilation is disallowed.
-import { createWasmIdleController } from '../../wasm-idle.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { WEATHER_BAND_KERNEL_WASM_B64 } from './bytes.ts';
 
 interface WeatherBandKernelExports {

@@ -11,8 +11,8 @@ import {
   PROVINCE_U_CELLS,
   type RingContext,
 } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { evalRimScale, snowLineForUAbs } from '../../terrain/layers.ts';
-import { createWasmIdleController } from '../../wasm-idle.ts';
 import { OVERVIEW_KERNEL_WASM_B64 } from './bytes.ts';
 
 const CHUNK_TEXELS = 2048;

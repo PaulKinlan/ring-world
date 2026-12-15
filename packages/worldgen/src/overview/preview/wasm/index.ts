@@ -6,7 +6,7 @@
 // `new WebAssembly.Module` compiles synchronously on main threads, Workers, and Node.
 // Environments that disallow runtime Wasm compilation (e.g. `workerd`) fall back cleanly to TS.
 import type { OverviewData } from '@arcward/core';
-import { createWasmIdleController } from '../../../wasm-idle.ts';
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { PACKED_LAKE_BYTES, packedNetworkLayout } from '../../../water/network/pack.ts';
 import type { OverviewInlandWater } from '../../inland-water.ts';
 import { OVERVIEW_INLAND_WATER_KERNEL_WASM_B64 } from './bytes.ts';

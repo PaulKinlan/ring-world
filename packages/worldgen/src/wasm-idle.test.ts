@@ -4,6 +4,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { seedFromName } from '@arcward/rng';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from './context/ring-context.ts';
+import { createWasmIdleController } from './context/wasm-idle.ts';
 import { createEcologyGrid } from './ecology/grid.ts';
 import { createEcologyMigrationFlow, sampleMigrationFlowInto } from './ecology/migration.ts';
 import { disposeMigrationWasmInstance } from './ecology/migration-wasm/runtime.ts';
@@ -26,7 +27,6 @@ import { disposeTelescopeWasmInstances } from './telescope/wasm/runtime.ts';
 import { sampleVolumeInto } from './volume/field.ts';
 import { createVolumeStore } from './volume/store.ts';
 import { disposeVolumeWasmInstances } from './volume/wasm/runtime.ts';
-import { createWasmIdleController } from './wasm-idle.ts';
 import { sampleWeatherBand } from './weather/field.ts';
 import { disposeWeatherBandWasmInstance } from './weather/wasm/runtime.ts';
 

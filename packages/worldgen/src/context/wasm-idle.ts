@@ -1,14 +1,10 @@
 // Shared bounded idle-instance disposal helper for @arcward/worldgen WASM runtimes (#5374, #6410).
 
-/** Default idle window before releasing linear WASM memory while retaining the compiled Module. */
-export const DEFAULT_WASM_IDLE_RELEASE_MS = 1000;
+const DEFAULT_WASM_IDLE_RELEASE_MS = 1000;
 
-export interface WasmIdleController {
-  /** Resets the idle-release countdown after an instance is accessed. */
+interface WasmIdleController {
   touch(): void;
-  /** Immediately cancels the timer and runs the disposal callback. */
   dispose(): void;
-  /** Cancels any pending timer without disposing. */
   clear(): void;
 }
 

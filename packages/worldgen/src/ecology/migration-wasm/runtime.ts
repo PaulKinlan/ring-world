@@ -1,7 +1,7 @@
 // Zero-import synchronous WASM runtime for `packages/worldgen/src/ecology/migration.ts`.
 // Pure-JS LUT base64 decoder, static 6-page linear memory (0 memory.grow), zero per-call
 // heap allocations on `evalFlowStencilWasm`, and batch `scanCorridorsWasm` for grids <= 2,048 cells.
-import { createWasmIdleController } from '../../wasm-idle.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { WORLDGEN_MIGRATION_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const MIGRATION_WASM_MAX_BYTES = 4096;

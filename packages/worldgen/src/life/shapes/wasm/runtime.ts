@@ -7,7 +7,7 @@
 import type { PlantLeaf } from '@arcward/content';
 import { dcosBatch, dsinBatch } from '@arcward/detmath';
 import type { Pcg32 } from '@arcward/rng';
-import { createWasmIdleController } from '../../../wasm-idle.ts';
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import type { LeafBounds, LeafSite } from '../foliage.ts';
 import type { TubeRing } from '../geom.ts';
 import { FROND_KERNEL_WASM_B64, SHAPES_KERNEL_WASM_B64 } from './bytes.ts';
@@ -176,9 +176,15 @@ function getRuntimeState(): ShapesRuntimeState | null {
   }
   try {
     const shapes = instantiateKernel<ShapesExports>(cachedShapesMod);
-    if (!shapes) return null;
+    if (!shapes) {
+      wasmUnavailable = true;
+      return null;
+    }
     const frond = instantiateKernel<FrondExports>(cachedFrondMod);
-    if (!frond) return null;
+    if (!frond) {
+      wasmUnavailable = true;
+      return null;
+    }
     const sBuf = shapes.exports.mem.buffer;
     stateCache = {
       shapes,
@@ -192,6 +198,7 @@ function getRuntimeState(): ShapesRuntimeState | null {
     idleController.touch();
     return stateCache;
   } catch {
+    wasmUnavailable = true;
     stateCache = null;
     return null;
   }

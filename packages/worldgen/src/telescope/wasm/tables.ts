@@ -2,8 +2,8 @@
 // `packages/worldgen/src/telescope/wasm/` (#5268, #6129).
 import { dcos, dsin } from '@arcward/detmath';
 import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
-import { createWasmIdleController } from '../../wasm-idle.ts';
 import { TELESCOPE_BASE_KERNEL_WASM_B64, TELESCOPE_COMPOSE_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const TWO_PI = 2 * Math.PI;

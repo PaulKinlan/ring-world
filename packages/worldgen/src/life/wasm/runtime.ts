@@ -4,7 +4,7 @@
 // synchronously on browser main threads, Web Workers, and Node; returns `null` cleanly where
 // sync Wasm compilation is disallowed (falling back to retained pure-TypeScript paths).
 // Synchronous collation/fallback kernel with bounded 1,000 ms idle-instance disposal.
-import { createWasmIdleController } from '../../wasm-idle.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { LIFE_PASS2_KERNEL_WASM_B64 } from './bytes.ts';
 
 /** Maximum Pass-1 survivors supported inside `life-pass2-kernel` static buffers. */
