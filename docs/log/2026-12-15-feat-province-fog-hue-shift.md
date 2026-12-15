@@ -32,4 +32,7 @@
 
 - **Stage 1 (`0` Chromium, `origin/main@1b640967`):**
   - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> **`pnpm check passed on 163684b24 in 50 s`** (`24/24` repo checks `5.5 s`, `7/7` affected lint/typecheck/Node tests/build `43.6 s` incl. `@arcward/render` lint `1353` clean / `test:node` + `materials.test.ts` `18/18` + `province-mutations.test.ts` `3/3` + `pass-lifecycle.test.ts` `29/29`, `@arcward/web` `472/472` / `2873/2873` + `vite build`, `bundle-budget: passed`).
-- **Stage 2 (with `[chromium-slot]`):** pending full `pnpm check --strict` + `@arcward/tool-bench test:browser` (`17/17` metal-3 visual refs).
+- **Stage 2 (full `[chromium-slot]` on merged `origin/main@7ebc39a3d`, code commit `cee6aba6d`):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` -> **`pnpm check passed on cee6aba6d in 93 s`** (`24/24` repo checks `4.4 s`, `7/7` affected tasks `33.5 s` incl. `@arcward/render` lint `1354` clean / `test:node` `346/346` (`2564/2564`), `@arcward/web` `test:node` `473/473` (`2885/2885`) + `vite build`, `bundle-budget: passed`, `@arcward/render:test:browser` `193 passed | 1 skipped (194)` / `591 passed | 1 skipped (592)` in `54.9 s`, `0` retries).
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser` -> **`17/17` passed in `20.26 s`** (`apple · metal-3`; `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.83%`, `ref-into-the-ground` `0.03%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.29%` — all `7/7` canonical `amber-hollow` views unchanged within metal-3 jitter).
+  - `Workers Builds: arcward`: `completed / success` on `cee6aba6d`.
