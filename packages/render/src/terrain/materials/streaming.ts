@@ -105,7 +105,11 @@ export function computeSurfaceTransferBytes(
     seen.add(id);
     const entry = byId.get(id);
     if (!entry) continue;
-    const pair = entry.tiers[tier][format];
+    const pair =
+      format === 'bc'
+        ? entry.tiers[tier].bc
+        : (entry.tiers[tier].fallback ?? entry.tiers['1k'].fallback);
+    if (!pair) continue;
     total += pair.normal.bytes + pair.hr.bytes;
   }
   return total;

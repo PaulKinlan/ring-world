@@ -327,8 +327,8 @@ export function createSurfaceLibrary(
   options: SurfaceLibraryOptions,
 ): SurfaceLibrary {
   let quality: Quality = options.quality;
-  let tier: SurfaceTier = surfaceTierForQuality(quality);
   const format: SurfaceFormat = options.formatOverride ?? selectSurfaceFormat(device.features);
+  let tier: SurfaceTier = surfaceTierForQuality(quality, format);
   let enabled = options.enabled ?? false;
   const streamScope: SurfaceStreamScope = options.streamScope ?? 'province';
   const alienSurfaces = options.alienSurfaces ?? true;
@@ -530,7 +530,13 @@ export function createSurfaceLibrary(
     gen: number,
     signal: AbortSignal,
   ): Promise<void> {
-    const pair = entry.tiers[targetTier][format];
+    const pair =
+      format === 'bc'
+        ? entry.tiers[targetTier].bc
+        : (entry.tiers[targetTier].fallback ?? entry.tiers['1k'].fallback);
+    if (!pair) {
+      throw new Error(`surface manifest missing ${targetTier}/${format} for "${entry.id}"`);
+    }
     const [normalBytes, hrBytes] = await Promise.all([
       fetchBytes(resolveSurfaceUrl(baseUrl, pair.normal.path), signal),
       fetchBytes(resolveSurfaceUrl(baseUrl, pair.hr.path), signal),
@@ -557,7 +563,11 @@ export function createSurfaceLibrary(
   }
 
   function allocateTierArrays(manifest: SurfaceManifest, targetTier: SurfaceTier): void {
-    const sample = manifest.surfaces[0]?.tiers[targetTier][format];
+    const first = manifest.surfaces[0];
+    const sample =
+      format === 'bc'
+        ? first?.tiers[targetTier].bc
+        : (first?.tiers[targetTier].fallback ?? first?.tiers['1k'].fallback);
     if (!sample) throw new Error(`surface manifest missing tier ${targetTier}/${format}`);
     const gpuFormat: GPUTextureFormat = format === 'bc' ? 'bc5-rg-unorm' : 'rgba8unorm';
     const nMips =
@@ -759,7 +769,7 @@ export function createSurfaceLibrary(
     },
     setQuality(next: Quality): void {
       if (destroyed || quality === next) return;
-      const nextTier = surfaceTierForQuality(next);
+      const nextTier = surfaceTierForQuality(next, format);
       const nextSampler = getOrCreateSampler(next);
       const nextBindGroup = buildBindGroup(normalTex, hrTex, nextSampler, nextTier);
       quality = next;

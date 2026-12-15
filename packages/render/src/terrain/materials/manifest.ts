@@ -122,7 +122,7 @@ export interface SurfaceFormatPair {
 
 export interface SurfaceTierEntry {
   readonly bc: SurfaceFormatPair;
-  readonly fallback: SurfaceFormatPair;
+  readonly fallback?: SurfaceFormatPair;
 }
 
 export interface SurfaceManifestEntry {
@@ -146,8 +146,12 @@ export interface SurfaceManifest {
   readonly surfaces: readonly SurfaceManifestEntry[];
 }
 
-/** Selects the detail texture resolution tier from `@arcward/core`'s quality table. */
-export function surfaceTierForQuality(quality: Quality): SurfaceTier {
+/**
+ * Selects the detail texture resolution tier from `@arcward/core`'s quality table.
+ * Non-BC PNG fallback is capped cleanly at `'1k'` (`#6476`) so redundant `2k/fallback` PNGs are omitted.
+ */
+export function surfaceTierForQuality(quality: Quality, format: SurfaceFormat = 'bc'): SurfaceTier {
+  if (format === 'fallback') return '1k';
   const level = QUALITY_LEVEL_OF[quality];
   return QUALITY_TIERS[level].surfaceDetailMapSize <= 1024 ? '1k' : '2k';
 }
@@ -216,10 +220,14 @@ function parseFormatPair(raw: unknown, label: string): SurfaceFormatPair {
   };
 }
 
-function parseTierEntry(raw: unknown, label: string): SurfaceTierEntry {
+function parseTierEntry(raw: unknown, label: string, requireFallback: boolean): SurfaceTierEntry {
   const obj = asRecord(raw, label);
+  const bc = parseFormatPair(obj.bc, `${label}.bc`);
+  if (obj.fallback === undefined && !requireFallback) {
+    return { bc };
+  }
   return {
-    bc: parseFormatPair(obj.bc, `${label}.bc`),
+    bc,
     fallback: parseFormatPair(obj.fallback, `${label}.fallback`),
   };
 }
@@ -256,8 +264,8 @@ export function parseSurfaceManifest(raw: unknown): SurfaceManifest {
         stdRoughness: asUnitNumber(stats.stdRoughness, `${label}.stats.stdRoughness`),
       },
       tiers: {
-        '1k': parseTierEntry(tiers['1k'], `${label}.tiers.1k`),
-        '2k': parseTierEntry(tiers['2k'], `${label}.tiers.2k`),
+        '1k': parseTierEntry(tiers['1k'], `${label}.tiers.1k`, true),
+        '2k': parseTierEntry(tiers['2k'], `${label}.tiers.2k`, false),
       },
     });
   }
