@@ -50,5 +50,5 @@ Baseline measured on clean `origin/main@b4c59d946` (`worldgen-boot` and `start-v
   - `startBareRingView` synchronous frame-0 warm dispatch and error tolerance
   - `startApp` non-blocking `app.started` / `boot.started`, `app.ringReady` synchronization, zero warm hints on sector links, `updateRing` cancellation of late `gen0` replies, `stop()` cleanup, and `app-atlas-store` / `first-light` / `web-first-lap` / `app-sector-link-landing` / `bench/harness` `ringReady` ordering
 - Ran targeted Node tests (`start-view-decouple.test.ts`, `start-view.test.ts`, `app.test.ts`, `app-atlas-store.test.ts`, `shot-clock.test.ts`, `dev/worklet-dist.test.ts`): all passed.
-- Stage 1 off-GPU `pnpm check --strict --browser=none` (`0` Chromium): recorded on PR #6619.
-- Stage 2 full `pnpm check --strict` under `[chromium-slot]`: pending slot grant.
+- Stage 1 off-GPU `pnpm check --strict --browser=none` (`0` Chromium): passed on `30d3a3756` in `30 s` (`24/24` repo checks, `4/4` uncached affected tasks, `@arcward/web:test:node` `473/473` files / `2877/2877` tests, `bundle-budget` passed).
+- Stage 2 full `pnpm check --strict` (default `maxWorkersCap: 1`, merged onto `origin/main@1b6409670`): exact-head receipt recorded on PR #6619.
