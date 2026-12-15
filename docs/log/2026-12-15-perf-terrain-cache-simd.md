@@ -49,5 +49,6 @@ Optimize pure-TS `bakeTerrainLayer` (`ALGO_TS_FIRST`, staying within `god-files-
 - `node packages/render/src/terrain/cache-wasm/build.ts --check`: passed (`cache-kernel.wasm: 4051 bytes (<= 4096)`).
 - `pnpm --filter @arcward/render exec vitest run --project node src/terrain/cache-wasm.test.ts src/terrain/cache.test.ts`: passed (`25/25`, zero failures).
 - `pnpm --filter @arcward/tool-check exec vitest run src/wasm-simd-fallback.test.ts`: passed (`2/2`, zero failures).
-- Stage-1 off-GPU gate (`pnpm check --strict --browser=none`, 0 Chromium): pending execution on commit.
-- Stage-2 Chromium/WebGPU check: pending `[chromium-slot GRANTED]`.
+- Stage-1 off-GPU check on `4df6cc747` (`TURBO_FORCE=true pnpm check --strict --browser=none`, `0` Chromium): passed in `40 s` (`repo checks: 4.3 s` / 24/24, `Tasks: 7/7`, `bundle-budget: passed`).
+- Stage-2 full Chromium/WebGPU check on `0bf4a57de` (`env -u CI pnpm check --strict`, uncached, `0` behind `origin/main@080f0467d`): `pnpm check passed on 0bf4a57de in 89 s` (`repo checks: 4.4 s`, `@arcward/render:test:browser` `183 passed | 1 skipped (184)` files / `570 passed | 1 skipped (571)` tests in `48.82 s`, `0` failures, `0` reruns).
+- Stage-2 visual metal-3 refs on `0bf4a57de` (`env -u CI pnpm --filter @arcward/tool-bench test:browser`): `17/17` passed in `22.42 s` (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.97%`, `ref-into-the-ground` `0.52%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.14%`).
