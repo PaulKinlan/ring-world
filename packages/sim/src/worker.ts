@@ -101,7 +101,7 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { createLazyDiggingPortHost } from './digging/worker-port-lazy.ts';
+import { createLazyDiggingPortHost, loadWorkerPortModule } from './digging/worker-port-lazy.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -634,11 +634,15 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           return null;
         })
       : Promise.resolve(null);
+    // Sidekick ticks write directly to the dig log. Make port commands synchronous
+    // before the first tick, or a deferred player edit can drain both edits as local.
     const sidekickLoad: Promise<SidekickWorkerModule | null> = needSidekick
-      ? import('./sidekick-worker.ts').catch((err: unknown) => {
-          obs.error(err, { kind: 'sim.sidekick.load' });
-          return null;
-        })
+      ? Promise.all([import('./sidekick-worker.ts'), loadWorkerPortModule()])
+          .then(([bridge]) => bridge)
+          .catch((err: unknown) => {
+            obs.error(err, { kind: 'sim.sidekick.load' });
+            return null;
+          })
       : Promise.resolve(null);
 
     void Promise.all([Promise.all(systemLoads), replayLoad, hullWalkLoad, sidekickLoad]).then(
