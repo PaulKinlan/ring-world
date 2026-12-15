@@ -13,7 +13,7 @@ import {
   registerAllWorldGenerators,
   ringContext,
 } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { openStartForRing } from '../integration/start-view-search.ts';
 import { attachLoreDecoder } from './boot.ts';
@@ -635,5 +635,68 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
       `.${LORE_CLUE_HOST_CLASS} {\n  position: fixed;\n  bottom: 64px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: var(--aw-z-hud-popover, 50);`,
     );
     ctrl.stop();
+  });
+
+  it('lazy-mounts Field Journal and replays the recorded clue when Open journal is clicked on default / without ?flags=field-journal (#6415, #5375)', async () => {
+    registerAllWorldGenerators();
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctx = ringContext(spec);
+    const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const firstLandmark = heroLandmarksNear(ctx, arrival, 4_500, 1)[0];
+    if (!firstLandmark) throw new Error('Expected hero landmark on amber-hollow');
+
+    const dom = makeJourneyDom();
+    const store = createMemoryLoreStore();
+    const { app, setPos } = makeTestApp(spec, arrival, ['first-light', 'lore-decoder']);
+    const ctrl = attachLoreDecoder(app, {
+      doc: dom.doc,
+      win: dom.win,
+      store,
+      intervalMs: 0,
+      getRingContext: () => ctx,
+    });
+
+    // Move near the first landmark so whisper + clue card appear.
+    setPos({ ...firstLandmark.pos, s: firstLandmark.pos.s + 3 });
+    ctrl.refreshNow(false);
+
+    const card = dom.body.findAll((el) => el.className.includes(LORE_CLUE_HOST_CLASS))[0];
+    const recordBtn = card?.findAll((el) => el.attrs['data-action'] === 'record-clue')[0];
+    expect(recordBtn).toBeDefined();
+    recordBtn?.click();
+
+    const openBtn = card?.findAll((el) => el.attrs['data-action'] === 'open-journal')[0];
+    expect(openBtn).toBeDefined();
+    openBtn?.click();
+
+    await vi.waitFor(() => {
+      const opened = dom.events.some(
+        (e) =>
+          e.type === 'arcward:field-journal' &&
+          (e.detail as { active?: boolean; openDialog?: boolean } | undefined)?.openDialog === true,
+      );
+      expect(opened).toBe(true);
+    });
+
+    const journalStates = dom.events
+      .filter((e) => e.type === 'arcward:field-journal')
+      .map(
+        (e) =>
+          e.detail as {
+            active?: boolean;
+            showTrigger?: boolean;
+            openDialog?: boolean;
+            entries?: Array<{ kind?: string }>;
+          },
+      );
+    expect(journalStates.some((s) => s.showTrigger === false && s.openDialog === true)).toBe(true);
+    expect(journalStates.some((s) => (s.entries?.length ?? 0) >= 1)).toBe(true);
+
+    ctrl.stop();
+    const lastState = dom.events
+      .filter((e) => e.type === 'arcward:field-journal')
+      .map((e) => e.detail as { active?: boolean })
+      .pop();
+    expect(lastState?.active).toBe(false);
   });
 });

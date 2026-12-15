@@ -11,6 +11,7 @@ import {
   ECHO_STONES_READY_EVENT,
 } from '@arcward/ui';
 import {
+  heightAt,
   heroLandmarksNear,
   LORE_CONCEPT_IDS,
   MODEL_SITE_TILE_LEVEL,
@@ -1477,6 +1478,65 @@ describe('lore-decoder/boot (#1353)', () => {
     const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
     expect(whispers).toHaveLength(1);
     expect((whispers[0]?.detail as LoreWhisperDetail | undefined)?.siteId).toBe(targetHero.id);
+    ctrl.stop();
+  });
+
+  it('anchors carved inscriptions onto ancient Echo-Stone monoliths while preserving the >= 8 m movement whisper gate (#6415, #5375)', () => {
+    const { spec } = ringSpecFromName('verdant-halo');
+    const rCtx = ringContext(spec);
+    const groundH = heightAt(rCtx, 12, 80, 0);
+    const ancientPos: RingPos = { ts0: 12, s: 80, u: 0, h: groundH };
+    const ancientId = 'ancient:clearing:12:0';
+    let currentPos: RingPos = { ts0: 12, s: 82, u: 0, h: groundH };
+    const env = makeStubEnv(false);
+    const store = createMemoryLoreStore();
+    const app = {
+      spec,
+      address: { ring: 'verdant-halo', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      intervalMs: 0,
+      getRingContext: () => rCtx,
+      renderSender: { send() {}, clear() {}, close() {} },
+    });
+
+    env.doc.dispatchEvent({
+      type: ECHO_STONES_EVENT,
+      detail: {
+        active: true,
+        stones: [{ id: ancientId, pos: ancientPos, label: 'Ancient clearing monolith' }],
+      },
+    });
+    const lastInscEv = [...env.events].reverse().find((e) => e.type === LORE_INSCRIPTIONS_EVENT)
+      ?.detail as { inscriptions?: Array<{ siteId: string }> } | undefined;
+    expect(lastInscEv?.inscriptions?.some((ins) => ins.siteId === ancientId)).toBe(true);
+
+    // Standing still or moving < 8 m inside 45 m must NOT auto-whisper.
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+    currentPos = { ts0: 12, s: 87, u: 0, h: groundH };
+    ctrl.refreshNow(false);
+    expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+    // Moving >= 8 m from bootOriginPos while still <= 45 m triggers the ancient monolith whisper.
+    currentPos = { ts0: 12, s: 94, u: 0, h: groundH };
+    ctrl.refreshNow(false);
+    const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
+    expect(whispers).toHaveLength(1);
+    expect((whispers[0]?.detail as LoreWhisperDetail | undefined)?.siteId).toBe(ancientId);
     ctrl.stop();
   });
 });

@@ -6,7 +6,7 @@ import {
   buildTidalEstuarySample,
   formatAudioDirectorTidalEstuaryStatus,
 } from '../model/tidal-estuary.ts';
-import { type EngineContext, safeCall } from './context.ts';
+import { attachEngineIdleStop, type EngineContext, safeCall } from './context.ts';
 
 export function createTidalEstuaryEngine({
   app,
@@ -53,6 +53,10 @@ export function createTidalEstuaryEngine({
     !sample.wrecked &&
     !sample.inOptionBWindow;
 
+  const { idleStop, stop } = attachEngineIdleStop(inputs, state, emitStatus, (s) => {
+    s.targets = null;
+  });
+
   const syncTidalEstuaryParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (inputs.disposed) return;
     if (!state.handle) {
@@ -88,6 +92,7 @@ export function createTidalEstuaryEngine({
         }
       }
     }
+    idleStop.syncActive(isTidalEstuarySampleActive(sample));
   };
 
   const ensureTidalEstuaryStarted = (): void => {
@@ -121,6 +126,7 @@ export function createTidalEstuaryEngine({
               // Graceful fallback when AudioWorklet fails to load.
               if (!isCustom) failedEngines.add('tidalEstuary');
               if (state.handle === created) {
+                idleStop.cancel();
                 state.handle = null;
                 state.active = false;
                 state.targets = null;
@@ -138,15 +144,6 @@ export function createTidalEstuaryEngine({
     );
   };
 
-  const stop = () => {
-    if (state.handle) {
-      const toStop = state.handle;
-      state.handle = null;
-      state.active = false;
-      state.targets = null;
-      safeCall(() => toStop.stop());
-    }
-  };
   const status = () =>
     formatAudioDirectorTidalEstuaryStatus(
       state.active && !inputs.disposed,

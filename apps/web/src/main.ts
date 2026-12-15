@@ -1,27 +1,23 @@
 // The page entry (index.html). The walking skeleton starts the real page with the
 // feature flags in ?flags= (src/skeleton/wire.ts); startApp does the boot.
 import { stripBase, withBase } from './base-path.ts';
-import { publishBuildInfoToDocument } from './build-info.ts';
 import { installBootChunkReloadHandler } from './skeleton/chunk-reload.ts';
-import { reportCpuPerformance } from './skeleton/cpu-performance.ts';
 import {
   needsOptInConfigurePreload,
   preloadOptInConfigureFlags,
 } from './skeleton/flag-manifest.ts';
 import { yieldToMain } from './skeleton/frame-yield.ts';
-import { injectSpeculationRules } from './skeleton/speculation-rules.ts';
 import { startSkeleton } from './skeleton/wire.ts';
-import { registerServiceWorker } from './sw-register.ts';
 
 installBootChunkReloadHandler();
 
 function scheduleBootHousekeeping(): void {
-  void yieldToMain().then(() => {
-    publishBuildInfoToDocument(document);
-    reportCpuPerformance();
-    injectSpeculationRules();
-    void registerServiceWorker();
-  });
+  void yieldToMain()
+    .then(() => import('./skeleton/boot-deferred.ts'))
+    .then(
+      ({ runBootHousekeeping }) => runBootHousekeeping(),
+      () => {},
+    );
 }
 
 function bootPage(): void {

@@ -78,6 +78,30 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
         size: 25,
         stepM: 16,
       },
+      // Inland grassland (`18 < h < snowline`, slope-dependent grass/rock)
+      {
+        ringKey: 'amber-hollow',
+        pos: { ts0: 119, s: 32, u: 2_250, h: 33.8 },
+        yaw: 0.42,
+        size: 17,
+        stepM: 32,
+      },
+      // Inland river valley (`groundAndWaterAt` river/lake depth > 0 + bank slopes)
+      {
+        ringKey: 'amber-hollow',
+        pos: { ts0: 176_103, s: 32, u: 1_250, h: 20.6 },
+        yaw: 1.92,
+        size: 17,
+        stepM: 75,
+      },
+      // High-altitude ridge spanning >= 700 m rock band and snowline transitions
+      {
+        ringKey: 'amber-hollow',
+        pos: { ts0: 398_344, s: 32, u: 1_250, h: 739.3 },
+        yaw: 2.85,
+        size: 17,
+        stepM: 75,
+      },
     ];
 
     for (const c of cases) {
@@ -98,6 +122,31 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
       });
       expect(fast).toEqual(ref);
     }
+  });
+
+  it('falls back cleanly to custom Ground heightAt overrides on ring-v1 while preserving parity', () => {
+    const { world, runtime } = makeWorld('amber-hollow', { ts0: 119, s: 32, u: 2_250, h: 40 });
+    const shiftedGround = {
+      ...runtime.ground,
+      heightAt(ts0: number, s: number, u: number) {
+        return runtime.ground.heightAt(ts0, s, u) + 5;
+      },
+    };
+    const ref = sampleLocalGrid(world, {
+      size: 7,
+      stepM: 32,
+      ctx: runtime.ctx,
+      ground: shiftedGround,
+      water: null,
+    });
+    const fast = sampleLocalGridFast(world, {
+      size: 7,
+      stepM: 32,
+      ctx: runtime.ctx,
+      ground: shiftedGround,
+      water: null,
+    });
+    expect(fast).toEqual(ref);
   });
 
   it('delegates cleanly to sampleLocalGrid for degenerate worlds or explicit non-null Water', () => {
@@ -171,5 +220,19 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
     expect(horizon.svg).toContain('HORIZON');
     expect(horizon.svg).toContain('<polygon ');
     expect(horizon.svg).toContain('</svg>');
+
+    // Inland river & high-rock topdown cards preserve river water & rock/snow palette cleanly.
+    const riverWorld = makeWorld('amber-hollow', { ts0: 176_103, s: 32, u: 1_250, h: 20.6 }, 0.4);
+    const riverCard = renderTopoCard(riverWorld.world, {
+      view: 'topdown',
+      radiusM: 600,
+      widthPx: 240,
+      ctx: riverWorld.runtime.ctx,
+      ground: riverWorld.runtime.ground,
+      water: null,
+    });
+    expect(riverCard.svg).toContain('TOPDOWN');
+    expect(riverCard.svg).toContain('<path fill="#');
+    expect(riverCard.svg.length).toBeLessThan(16_000);
   });
 });

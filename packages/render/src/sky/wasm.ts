@@ -6,6 +6,7 @@
 // `new WebAssembly.Module(bytes)` compiles synchronously on browser main threads, Web Workers,
 // and Node, falling back transparently to the pure-TS reference if Wasm compilation fails or
 // linear memory cannot grow.
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
 import { SKY_OVERVIEW_WASM_B64 } from './wasm/bytes.ts';
 
 interface SkyOverviewWasmExports {
@@ -55,10 +56,21 @@ const WASM_PAGE_BYTES = 65_536;
 const MAX_CHUNK_TEXELS = 262_144;
 const MAX_SINGLE_BAND_BYTES = 32 * 1024 * 1024;
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: SkyOverviewWasmExports | null = null;
 let wasmUnavailable = false;
 let forceFallback = false;
 let views: CachedViews | null = null;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedExports = null;
+  views = null;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the grown overview WASM linear memory while keeping the compiled Module cached. */
+export function disposeSkyOverviewWasmInstance(): void {
+  idleCtrl.dispose();
+}
 
 function align8(n: number): number {
   return (n + 7) & ~7;
@@ -73,11 +85,15 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function getExports(): SkyOverviewWasmExports | null {
   if (forceFallback || wasmUnavailable) return null;
-  if (cachedExports !== null) return cachedExports;
+  if (cachedExports !== null) {
+    idleCtrl.touch();
+    return cachedExports;
+  }
   try {
-    const bytes = decodeBase64(SKY_OVERVIEW_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(decodeBase64(SKY_OVERVIEW_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as SkyOverviewWasmExports;
     if (
       !exp.mem ||
@@ -89,6 +105,7 @@ function getExports(): SkyOverviewWasmExports | null {
       return null;
     }
     cachedExports = exp;
+    idleCtrl.touch();
     return exp;
   } catch {
     wasmUnavailable = true;
@@ -142,6 +159,8 @@ export function setSkyOverviewWasmFallbackForTests(disabled: boolean): void {
 
 /** Test-only helper to reset the compiled module cache. */
 export function resetSkyOverviewWasmForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedExports = null;
   wasmUnavailable = false;
   forceFallback = false;
