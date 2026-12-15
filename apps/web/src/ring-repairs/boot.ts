@@ -58,6 +58,59 @@ export function attachRingRepairs(
   const storage = options.storage === undefined ? defaultStorageOrNull() : options.storage;
   let stopped = false;
   let controller: RingRepairsController | null = null;
+  let clearSite: (() => void) | undefined;
+
+  // #6497 primary solo fixture only. Never infer a repair from the combined sky mask.
+  const bindSite = (ctrl: RingRepairsController) => {
+    if (
+      !app.flags.includes('water-house') ||
+      !app.flags.includes('hero-landmarks') ||
+      !app.flags.includes('ring-repairs') ||
+      app.address.shared ||
+      app.flags.includes('shared-worlds') ||
+      ctrl.key !== '1-dev:d1257431e23b586d:4905dbdbb0bf4874' ||
+      ctrl.spec.terrainVersion !== 2 ||
+      ctrl.spec.ringClass !== 'small' ||
+      ctrl.spec.condition !== 'failing'
+    )
+      return;
+    const matches = ctrl.details.filter((d) => d.fault.id === 'ls-8');
+    const detail = matches[0];
+    if (
+      matches.length !== 1 ||
+      !detail ||
+      detail.scale !== 'solo' ||
+      detail.fault.kind !== 'light-segment' ||
+      detail.fault.span.segmentIndex !== 8
+    )
+      return;
+    const {
+      id: faultId,
+      site: { pos },
+    } = detail.fault;
+    if (
+      !(
+        pos.ts0 === 272725 &&
+        Math.abs(pos.s - 21.3333) < 0.01 &&
+        Math.abs(pos.u + 214435.11) < 0.01 &&
+        Math.abs(pos.h - 681.13) < 0.01
+      )
+    )
+      return;
+    const base = { v: PROTOCOL_VERSION, type: 'setWaterHouseSite', ringKey: ctrl.key } as const;
+    let sent: boolean | undefined;
+    const sync = () => {
+      const row = ctrl.snapshot().rows.find((r) => r.fault.id === faultId);
+      if (!row || row.completed === sent) return;
+      sent = row.completed;
+      app.render?.send({ ...base, site: { faultId, pos, completed: sent } });
+    };
+    clearSite = () => {
+      if (sent !== undefined) app.render?.send({ ...base, site: null });
+    };
+    sync();
+    return sync;
+  };
   let offComplete: (() => void) | undefined;
   let simArtificialMask = 0;
 
@@ -153,6 +206,8 @@ export function attachRingRepairs(
   };
 
   const useRing = (nextSpec: RingSpec | undefined): void => {
+    clearSite?.();
+    clearSite = undefined;
     offComplete?.();
     offComplete = undefined;
     controller?.destroy();
@@ -165,6 +220,7 @@ export function attachRingRepairs(
       ...(options.contextFor ? { contextFor: options.contextFor } : {}),
     });
     controller = nextCtrl;
+    const syncSite = bindSite(nextCtrl);
 
     offComplete = nextCtrl.onComplete((notice) => {
       if (stopped) return;
@@ -175,6 +231,7 @@ export function attachRingRepairs(
           segmentIndex,
         });
       }
+      if (notice.fault.id === 'ls-8') syncSite?.();
       emitArtificialMask(notice.artificialMask);
       const title = formatFaultTitle(notice.fault);
       ui.showCompletion(notice.fault.id, title);
@@ -240,6 +297,8 @@ export function attachRingRepairs(
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      clearSite?.();
+      clearSite = undefined;
       offView?.();
       offSimArtificial?.();
       offRing?.();
