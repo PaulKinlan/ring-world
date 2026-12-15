@@ -357,4 +357,22 @@ describe('initial HTML preload diet (#5374)', () => {
     const flightFlag = bootFlagPlaceholders().find((f) => f.name === 'ringworld-flight');
     expect(typeof flightFlag?.configure).toBe('function');
   });
+
+  it('preloads only mobile-shell on coarse-pointer cold boot without downloading default-flags-lazy', async () => {
+    vi.resetModules();
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(pointer: coarse)' }));
+    const manifest = await import('./flag-manifest.ts');
+    expect(manifest.needsOptInConfigurePreload('')).toBe(true);
+
+    await manifest.preloadOptInConfigureFlags('');
+    expect(manifest.needsOptInConfigurePreload('')).toBe(false);
+
+    const after = manifest.bootFlagPlaceholders();
+    const mobileShell = after.find((f) => f.name === 'mobile-shell');
+    expect(typeof mobileShell?.configure).toBe('function');
+
+    // Other default apply-only flags (e.g. audio-soundscape / world-screens) remain unresolved stubs.
+    const worldScreens = after.find((f) => f.name === 'world-screens');
+    expect(worldScreens?.apply).toBeUndefined();
+  });
 });
