@@ -5,5 +5,5 @@
 - Source: tools/models/generate/caldera-canopy-tower.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: caldera-canopy-tower.e3b7e5b9.glb
+- File: caldera-canopy-tower.ff6c69ae.glb
 - Command: pnpm models import tools/models/generate/caldera-canopy-tower.ts --id ruin/caldera-canopy-tower --kind ruin --licence Arcward procedural --export buildCalderaCanopyTowerModel

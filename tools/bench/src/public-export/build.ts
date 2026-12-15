@@ -138,6 +138,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     firstFrameP50Ms: null,
     note: 'worldgen-boot -72.5% to 43,151 B gz and boot-features -36.2% to 134,671 B gz now ratcheted (46 kB / 144 kB); onboarding 50 kB and Frame-1 300 kB caps; -83 MB deployed assets (#6529).',
   },
+  {
+    date: '2026-12-15',
+    commit: '8b5361dd9',
+    label: 'WGSL Strip, Shared Workers & Boot-Features Defer (#6536/#6539/#6546/#6570)',
+    initialHtmlAndPreloadGz: 71_235,
+    onboardingBootGz: 46_660,
+    firstFrameP50Ms: null,
+    note: 'default-passes -37% to 179.3 kB gz (#6536), render-boot -35% to 273.0 kB (#6539), worldgen-boot -83% to 7.3 kB (#6546), boot-features -32% to 90.9 kB (#6570); caps 198/12/102 kB (#6602).',
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
