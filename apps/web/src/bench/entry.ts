@@ -34,7 +34,12 @@ const BENCH_WORKER_URLS: Record<'render' | 'sim' | 'worldgen', string> = {
 };
 
 const benchWorkers: WorkerFactory = (kind, index) => {
-  const name = kind === 'worldgen' ? `gen${index}` : kind;
+  const name =
+    kind === 'worldgen'
+      ? `gen${index}`
+      : kind === 'render' && shotOnly && !isBench
+        ? 'bench-shot-render'
+        : kind;
   return seedWorkerDetmath(createTrustedModuleWorker(BENCH_WORKER_URLS[kind], name));
 };
 
@@ -109,11 +114,16 @@ if (isBench) {
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   const tracker = createShotSettleTracker({ fullSettle, baseTimeoutMs: baseTileSettleMs });
   let wakeTileWait: (() => void) | null = null;
+  let failFrame!: (value: null) => void;
+  const frameFailed = new Promise<null>((resolve) => {
+    failFrame = resolve;
+  });
 
   const tileSink: Sink = {
     name: 'bench-shot-tiles',
     write(records: readonly ObsRecord[]) {
       if (tracker.ingest(records, performance.now())) {
+        if (tracker.snapshot().errors.length) failFrame(null);
         wakeTileWait?.();
         wakeTileWait = null;
       }
@@ -132,6 +142,7 @@ if (isBench) {
   });
   app.render?.on('fatal', (m) => {
     tracker.recordFatal(m.reason);
+    failFrame(null);
     wakeTileWait?.();
     wakeTileWait = null;
   });
@@ -151,6 +162,7 @@ if (isBench) {
       let firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
       const firstFrameMs = await Promise.race([
         app.firstFrame,
+        frameFailed,
         new Promise<null>((r) => {
           firstFrameTimer = setTimeout(() => {
             firstFrameTimer = null;
@@ -205,11 +217,12 @@ if (isBench) {
           arm(baseTileSettleMs);
         });
       }
+      const errors = [...tracker.snapshot().errors];
       return {
         adapter,
         isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
-        firstFrameMs,
-        errors: [...tracker.snapshot().errors],
+        firstFrameMs: errors.length ? null : firstFrameMs,
+        errors,
       };
     } finally {
       wakeTileWait = null;
