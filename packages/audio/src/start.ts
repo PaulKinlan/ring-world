@@ -1,11 +1,13 @@
 // startAudio: the main-thread side of the sound path (docs/design/14). Called by the app
 // shell on the first user gesture, behind `?flags=audio` until Paul has heard it.
+
 import { obs } from '@arcward/obs';
 import {
   createContextUnderrunTracker,
   safeTeardownWorklet,
   UNDERRUN_POLL_MS,
 } from './lifecycle.ts';
+import { addTrustedAudioWorkletModule } from './trusted-worklet.ts';
 import { FIXED_STRENGTH } from './wind-params.ts';
 import {
   WIND_PROCESSOR,
@@ -162,7 +164,7 @@ export function startAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(windUrl);
+    await addTrustedAudioWorkletModule(ctx, windUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (isContextClosed(ctx) && !stopped && !failed) {
         throw new Error('AudioContext is closed');

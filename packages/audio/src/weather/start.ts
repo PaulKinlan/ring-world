@@ -1,9 +1,11 @@
 // Main-thread loader & handle for `'arcward-weather'` procedural rainfall and speed-of-sound
 // delayed thunder AudioWorklet (`#1189`, `docs/design/25-audio.md`).
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   WEATHER_PROCESSOR,
   type WeatherIn,
@@ -220,7 +222,7 @@ export function startWeatherAudio(
     if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       throw new Error('AudioWorklet is unavailable on this AudioContext');
     }
-    await ctx.audioWorklet.addModule(weatherUrl);
+    await addTrustedAudioWorkletModule(ctx, weatherUrl);
     if (stopped || failed || isContextClosed(ctx)) {
       if (!stopped && !failed) {
         failed = true;

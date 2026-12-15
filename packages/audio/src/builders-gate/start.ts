@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `BuildersGateProcessor`
 // (`arcward-builders-gate`, 24th registered procedural AudioWorklet, M6 Beyond the Ring).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   BUILDERS_GATE_PROCESSOR_NAME,
   type BuildersGateSample,
@@ -85,7 +87,7 @@ export function startBuildersGate(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;
