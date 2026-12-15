@@ -2,6 +2,7 @@
 // Loaded via dynamic `import()` only when `/w/` opens (never on bare `/` or `/r/`).
 import { parseFlags } from '@arcward/core';
 import type { App } from '../../app.ts';
+import { closeBootPortQuietly } from '../../skeleton/flag-helpers.ts';
 
 function resolveWindowSearch(): string {
   try {
@@ -29,15 +30,6 @@ function collectRequestedFlags(app: Pick<App, 'address'> | null | undefined): Se
     }
   }
   return combined;
-}
-
-function closePortQuietly(port: MessagePort | null): void {
-  if (!port) return;
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
 }
 
 function runChildLoader(
@@ -75,7 +67,7 @@ export function activateSharedWorldsChildren(
 
   const requested = collectRequestedFlags(app);
   if (isFlagOptedOut(requested, 'shared-worlds')) {
-    closePortQuietly(renderPort);
+    closeBootPortQuietly(renderPort);
     renderPort = null;
     return () => {
       stopped = true;
@@ -109,7 +101,7 @@ export function activateSharedWorldsChildren(
       childStops,
     );
   } else {
-    closePortQuietly(renderPort);
+    closeBootPortQuietly(renderPort);
     renderPort = null;
   }
   if (shouldEnable('shared-directory')) {
@@ -123,7 +115,7 @@ export function activateSharedWorldsChildren(
   return () => {
     if (stopped) return;
     stopped = true;
-    closePortQuietly(renderPort);
+    closeBootPortQuietly(renderPort);
     renderPort = null;
     for (const stopChild of childStops.splice(0).reverse()) {
       try {

@@ -2,20 +2,11 @@
 // Lazy-loads the opt-in survival vitals, camps, blackout & HUD bridge only when `?flags=survival`
 // is enabled so Explore mode pays zero startup bytes and zero runtime ticks.
 import type { MainToRender } from '@arcward/core';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import { closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import type { SurvivalBridgeController } from '../survival/boot.ts';
 
 /** Canonical flag name matching `SIM_SURVIVAL_FLAG` / `INVENTORY_FLAG`. */
 export const SURVIVAL_FLAG = 'survival';
-
-function closePortQuietly(port: MessagePort | null): void {
-  if (!port) return;
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
-}
 
 function openSurvivalRenderPort(
   app: Parameters<NonNullable<FeatureFlag['apply']>>[0],
@@ -31,8 +22,8 @@ function openSurvivalRenderPort(
     );
     return channel.port1;
   } catch {
-    closePortQuietly(channel.port1);
-    closePortQuietly(channel.port2);
+    closeBootPortQuietly(channel.port1);
+    closeBootPortQuietly(channel.port2);
     return null;
   }
 }
@@ -58,13 +49,13 @@ const flag: FeatureFlag = {
     void import('../survival/boot.ts').then(
       ({ attachSurvivalBridge }) => {
         if (stopped) {
-          closePortQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
           return;
         }
         controller = attachSurvivalBridge(app, ...(renderPort ? [{ renderPort }] : []));
       },
       () => {
-        closePortQuietly(renderPort);
+        closeBootPortQuietly(renderPort);
       },
     );
 
@@ -74,7 +65,7 @@ const flag: FeatureFlag = {
         controller.stop();
         controller = undefined;
       } else {
-        closePortQuietly(renderPort);
+        closeBootPortQuietly(renderPort);
       }
     };
   },
