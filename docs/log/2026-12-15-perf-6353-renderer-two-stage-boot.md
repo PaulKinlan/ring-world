@@ -11,7 +11,7 @@
 ## Changes
 
 - **`packages/render/src/frame/boot-stages.ts`:**
-  - Added `STAGE1_BOOT_PASS_IDS` (`atmosphere-hifi`, `sky`, `hifi-sky`, `atmo-hifi-apply`, `atmosphere`, `terrain`, `horizon-skirt`, `water`, `resolve`, `debug` — `<= 8` simultaneously active passes on any ring).
+  - Added `STAGE1_BOOT_PASS_IDS` (`atmosphere-hifi`, `sky`, `hifi-sky`, `atmo-hifi-apply`, `atmosphere`, `terrain`, `horizon-skirt`, `water`, `resolve`, `post`, `debug` — `<= 8` active on bare `/`, including `post` so Frame 1 uses ACES tonemap + starts auto-exposure adaptation on Frame 1 rather than flipping tonemappers mid-boot, keeping `ref-into-the-ground` at `1.36%` instead of `84.01%`).
   - Added `partitionBootSlots(candidates, twoStageBoot)` to split lazy-boot candidates into Stage-1 Frame-1 core vs deferred Stage-2 secondary passes while keeping curated/explicit `opts.passes` tests atomic.
   - Added `Stage2BootScheduler` (queues Stage-2 slots with `STAGE2_FALLBACK_DELAY_MS = 32` ms fallback, upgrades immediately to `setTimeout(..., 0)` after Frame 1 finishes via `scheduleAfterFrame1()`, tracks active `#mountAdditionalPasses` promises across ring reconciliations/micro-ecology mounts, and provides `waitUntilSettled()` + `cancelPending()`).
   - Extracted `loadPassSlot` into `boot-stages.ts`.
@@ -26,5 +26,8 @@
 ## Verification
 
 - Stage 1 (`0` Chromium):
-  - `pnpm --filter @arcward/render exec vitest run --project node src/frame/`: 19 files, 135 tests passed (4.08 s), including 4 new tests in `boot-stages.test.ts`.
-  - Pending Stage 1 `pnpm check --strict --browser=none` and Stage 2 Chromium / `tool-bench` `17/17` visual refs once `[chromium-slot]` is granted.
+  - `pnpm --filter @arcward/render exec vitest run --project node src/frame/`: 19 files, 135 tests passed.
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: passed in 44 s (`9ad33b7d9`).
+- Stage 2 (merged `origin/main@9b0adf750`):
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser`: `17/17` passed (`13.74s`; `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `2.36%`, `ref-into-the-ground` `1.41%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `1.53%`).
+  - Final `pnpm check --strict` run recorded on PR head.

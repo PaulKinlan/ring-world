@@ -23,6 +23,7 @@ export const STAGE1_BOOT_PASS_IDS: ReadonlySet<string> = new Set([
   'horizon-skirt',
   'water',
   'resolve',
+  'post',
   'debug',
 ]);
 

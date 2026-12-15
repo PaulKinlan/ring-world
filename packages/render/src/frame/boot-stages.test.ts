@@ -195,6 +195,7 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       'atmosphere-hifi',
       'hifi-sky',
       'horizon-skirt',
+      'post',
       'resolve',
       'terrain',
       'water',
@@ -206,7 +207,6 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
         'fauna',
         'groundcover',
         'hero-landmarks',
-        'post',
         'prepass',
         'shadows',
         'trees',
@@ -221,6 +221,7 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
     expect(m1Split.stage1.map((s) => s.id).sort()).toEqual([
       'atmosphere',
       'horizon-skirt',
+      'post',
       'resolve',
       'sky',
       'terrain',
