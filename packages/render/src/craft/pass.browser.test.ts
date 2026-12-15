@@ -8,6 +8,7 @@ import {
   emptyViewState,
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORMS_BYTES,
+  PASS_ORDER,
   RENDER_TARGETS,
   type RenderPass,
   writeFrameUniforms,
@@ -798,6 +799,17 @@ describe('CraftPass (WebGPU, #331)', () => {
       },
     };
 
+    // Deferred post-colour motion/reactive writes run when the frame reaches PASS_ORDER.resolve
+    // (their only consumer), so the harness needs a pass at that order; a no-op stand-in suffices.
+    const resolveStandIn: RenderPass = {
+      name: 'resolve-stand-in',
+      order: PASS_ORDER.resolve,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+
     const pass = createCraftPass() as CraftPass;
     const r = new Renderer({
       size: { width, height },
@@ -808,6 +820,7 @@ describe('CraftPass (WebGPU, #331)', () => {
         { id: 'prepass', module: { default: () => prepassMock, flag: HIFI_FLAG } },
         { id: 'backdrop', module: { default: () => depthlessBackdropPass() } },
         { id: 'craft', module: { default: () => pass, flag } },
+        { id: 'resolve', module: { default: () => resolveStandIn } },
       ],
       quality: 'high',
     });
