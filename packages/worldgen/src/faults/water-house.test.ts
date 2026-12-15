@@ -27,13 +27,25 @@ import {
   computeFootprintBasis,
   evaluateWaterHouseApproach,
   evaluateWaterHouseFault,
+  type FootprintBasis,
   scanWaterHouseCandidates,
+  WATER_HOUSE_APPROACH_DIST_M,
   WATER_HOUSE_DAY_FRACTION_T,
+  WATER_HOUSE_FIXED_SEED_SET,
   WATER_HOUSE_MAX_PAD_SLOPE,
   WATER_HOUSE_MAX_ROUTE_SLOPE,
   WATER_HOUSE_MIN_CAVE_CLEARANCE_M,
+  WATER_HOUSE_MIN_WATER_CLEARANCE_M,
   WATER_HOUSE_PRIMARY_REPLAY_PATH,
   WATER_HOUSE_PRIMARY_SECTOR_NAME,
+  type WaterHouseApproach,
+  type WaterHouseBearingRejection,
+  type WaterHouseCandidateEvaluation,
+  type WaterHouseFixtureEntry,
+  type WaterHouseRejectReason,
+  type WaterHouseRingScan,
+  type WaterHouseScanResult,
+  type WaterHouseSeedInput,
 } from './water-house.ts';
 
 function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
@@ -42,11 +54,13 @@ function dot3(a: readonly [number, number, number], b: readonly [number, number,
 
 describe('water-house-site fixture selection (#6497)', () => {
   it('scans the bounded fixed seed set and deterministically selects sill-weir ls-8', () => {
-    const scan = scanWaterHouseCandidates();
-    expect(scan.rings.length).toBeGreaterThanOrEqual(8);
+    const seeds: readonly WaterHouseSeedInput[] = WATER_HOUSE_FIXED_SEED_SET;
+    const scan: WaterHouseScanResult = scanWaterHouseCandidates(seeds);
+    const rings: readonly WaterHouseRingScan[] = scan.rings;
+    expect(rings.length).toBe(seeds.length);
     expect(scan.selected).not.toBeNull();
 
-    const winner = scan.selected;
+    const winner: WaterHouseCandidateEvaluation | null = scan.selected;
     if (!winner) throw new Error('expected selected water-house candidate');
     expect(winner.ring).toBe('sill-weir');
     expect(winner.ringClass).toBe('small');
@@ -59,17 +73,24 @@ describe('water-house-site fixture selection (#6497)', () => {
     expect(classifyFaultScale(winner.faultDetail.fault.workNeeded)).toBe('solo');
 
     // Verify rejected bearings on sill-weir ls-8 explain why unsuitable bearings failed.
-    const dir6 = winner.rejectedBearings.find((b) => b.bearingDeg === 135);
-    const dir9 = winner.rejectedBearings.find((b) => b.bearingDeg === 202.5);
-    const dir12 = winner.rejectedBearings.find((b) => b.bearingDeg === 270);
-    expect(dir6?.reasons).toContain('submerged-or-wet');
+    const dir6: WaterHouseBearingRejection | undefined = winner.rejectedBearings.find(
+      (b) => b.bearingDeg === 135,
+    );
+    const dir9: WaterHouseBearingRejection | undefined = winner.rejectedBearings.find(
+      (b) => b.bearingDeg === 202.5,
+    );
+    const dir12: WaterHouseBearingRejection | undefined = winner.rejectedBearings.find(
+      (b) => b.bearingDeg === 270,
+    );
+    const wetReason: WaterHouseRejectReason = 'submerged-or-wet';
+    expect(dir6?.reasons).toContain(wetReason);
     expect(dir6?.reasons).toContain('steep-route-slope');
     expect(dir9?.reasons).toContain('steep-route-slope');
     expect(dir12?.reasons).toContain('cave-collision-hazard');
   });
 
   it('publishes complete primary fixture table, orthonormal footprint basis, 3 approaches, and /r/ URL', () => {
-    const fixture = buildPrimaryWaterHouseFixture();
+    const fixture: WaterHouseFixtureEntry = buildPrimaryWaterHouseFixture();
     const spec = buildWaterHouseSpec({
       label: 'verify',
       ring: fixture.ring,
@@ -98,8 +119,10 @@ describe('water-house-site fixture selection (#6497)', () => {
     expect(fixture.replayPath).toBe(WATER_HOUSE_PRIMARY_REPLAY_PATH);
 
     // Orthonormal surface basis with upward normal.
-    const { tangentS, tangentU, normal, maxPadSlope, wetSampleCount, padReliefM } =
-      fixture.footprint;
+    const footprint: FootprintBasis = fixture.footprint;
+    const { tangentS, tangentU, normal, maxPadSlope, wetSampleCount, padReliefM, minGroundH } =
+      footprint;
+    expect(minGroundH).toBeGreaterThanOrEqual(WATER_HOUSE_MIN_WATER_CLEARANCE_M);
     expect(dot3(tangentS, tangentS)).toBeCloseTo(1, 10);
     expect(dot3(tangentU, tangentU)).toBeCloseTo(1, 10);
     expect(dot3(normal, normal)).toBeCloseTo(1, 10);
@@ -112,9 +135,9 @@ describe('water-house-site fixture selection (#6497)', () => {
     expect(padReliefM).toBeLessThan(5);
 
     // Primary approach descends from ridge into valley channel, then climbs uphill to the tower.
-    const primary = fixture.primaryApproach;
+    const primary: WaterHouseApproach = fixture.primaryApproach;
     expect(primary.bearingDeg).toBe(0);
-    expect(primary.startOffsetM).toBe(900);
+    expect(primary.startOffsetM).toBe(WATER_HOUSE_APPROACH_DIST_M);
     expect(primary.lookYawDeg).toBeCloseTo(180, 6);
     expect(primary.lookPitchDeg).toBeCloseTo(-0.57, 1);
     expect(primary.startH).toBeGreaterThan(primary.minRouteH + 10);

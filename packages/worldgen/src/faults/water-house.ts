@@ -41,17 +41,17 @@ export const WATER_HOUSE_MIN_WATER_CLEARANCE_M = 2.0;
 /** Minimum horizontal clearance (metres) outside any sinkhole/cave collar along pad or route. */
 export const WATER_HOUSE_MIN_CAVE_CLEARANCE_M = 36.0;
 /** Radial sample distances (metres) around site centre for foundation slope and water checks. */
-export const WATER_HOUSE_PAD_RADII_M = [6, 12] as const;
+const WATER_HOUSE_PAD_RADII_M = [6, 12] as const;
 /** Default overlook approach distance (metres) from ridge start to repair site centre. */
 export const WATER_HOUSE_APPROACH_DIST_M = 900;
 /** Step interval (metres) along an approach path for slope, water, window, and cave checks. */
-export const WATER_HOUSE_STEP_M = 10;
+const WATER_HOUSE_STEP_M = 10;
 /** Explorer eye height (metres) used for ridge-to-tower sightline raycasts. */
-export const WATER_HOUSE_EYE_HEIGHT_M = 1.7;
+const WATER_HOUSE_EYE_HEIGHT_M = 1.7;
 /** Target height (metres above pad) of the split tower crown for sightline verification. */
-export const WATER_HOUSE_TOWER_CROWN_M = 12.0;
+const WATER_HOUSE_TOWER_CROWN_M = 12.0;
 /** Visual aim target height (metres above pad) for initial camera pitch at 900 m. */
-export const WATER_HOUSE_TOWER_AIM_M = 8.0;
+const WATER_HOUSE_TOWER_AIM_M = 8.0;
 /** Default ring time fraction (`?t=`) for crisp daylight/silhouette contrast on the primary site. */
 export const WATER_HOUSE_DAY_FRACTION_T = 0.35;
 
