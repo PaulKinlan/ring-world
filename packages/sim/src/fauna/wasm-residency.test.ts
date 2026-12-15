@@ -296,4 +296,55 @@ describe('fauna WASM SoA residency & expanded v128 SIMD (#6152)', () => {
     const v128Matches = wat.match(/\b(?:f64x2|i64x2|v128)\./g) ?? [];
     expect(v128Matches.length).toBeGreaterThanOrEqual(20);
   });
+
+  it('preserves deferFlush residency parity when triggerFaunaScatter & triggerFaunaCall mutate >0 herds', () => {
+    const ring = ringSpecFromSeed(0x2026_6152n, 'great', presets.great).spec;
+    const runWithHerdTarget = (disableWasm: boolean) => {
+      setFaunaWasmDisabledForTest(disableWasm);
+      setFaunaHerdWasmDisabledForTest(disableWasm);
+      const w = setupWorld(ring, 100);
+      for (let t = 0; t < 16; t++) stepFauna(w, 1 / 60);
+      const herds = must(getFaunaHerdsBufferForTest(w), 'herdsBeforeCall');
+      expect(herds.count).toBeGreaterThan(0);
+      const targetPos = {
+        ts0: herds.anchorTs0[0] as number,
+        s: herds.anchorS[0] as number,
+        u: herds.anchorU[0] as number,
+        h: herds.baseH[0] as number,
+      };
+
+      const startled = triggerFaunaScatter(w, targetPos, 240);
+      expect(startled).toBeGreaterThan(0);
+      for (let t = 0; t < 6; t++) stepFauna(w, 1 / 60);
+      const afterScatter = must(getFaunaHerdsBufferForTest(w), 'herdsAfterScatter');
+      expect(afterScatter.fleeTimerS[0]).toBeGreaterThan(5.0);
+
+      const beckoned = triggerFaunaCall(w, targetPos, 'beckon', 240);
+      expect(beckoned).toBeGreaterThan(0);
+      for (let t = 0; t < 6; t++) stepFauna(w, 1 / 60);
+      const afterBeckon = must(getFaunaHerdsBufferForTest(w), 'herdsAfterBeckon');
+      expect(afterBeckon.fleeTimerS[0]).toBe(0);
+      expect(afterBeckon.beckonTimerS?.[0]).toBeGreaterThan(9.0);
+
+      expect(triggerFaunaScatter(w, targetPos, 240)).toBeGreaterThan(0);
+      stepFauna(w, 1 / 60);
+      const soothed = triggerFaunaCall(w, targetPos, 'soothe', 240);
+      expect(soothed).toBeGreaterThan(0);
+      for (let t = 0; t < 6; t++) stepFauna(w, 1 / 60);
+      const afterSoothe = must(getFaunaHerdsBufferForTest(w), 'herdsAfterSoothe');
+      expect(afterSoothe.fleeTimerS[0]).toBe(0);
+
+      return must(getFaunaState(w), 'finalSnap');
+    };
+
+    try {
+      const wasmSnap = runWithHerdTarget(false);
+      const tsSnap = runWithHerdTarget(true);
+      expect(wasmSnap.creatures.count).toBeGreaterThan(0);
+      expectCreatureStateBitExact(wasmSnap.creatures, tsSnap.creatures, 'active-calls-deferFlush');
+    } finally {
+      setFaunaWasmDisabledForTest(false);
+      setFaunaHerdWasmDisabledForTest(false);
+    }
+  });
 });

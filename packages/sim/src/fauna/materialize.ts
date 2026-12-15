@@ -1,14 +1,26 @@
 // Incremental creature despawn & herd-materialization helpers for `packages/sim/src/fauna/local-window.ts`.
-import { type Ground, type RingPos, type RingSpec, TILE_BASE_M, tilesAround } from '@arcward/core';
+import {
+  floorMod,
+  type Ground,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  tilesAround,
+} from '@arcward/core';
 import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
+import { faunaHypot2 } from './det-trig.ts';
 import { isFaunaWindowStripS, resolveFaunaOptionBBandPairs } from './option-b.ts';
 import { type FaunaGroundCache, writeNormalizedTileS } from './steering.ts';
+import { deltaPosSFast } from './steering-ts.ts';
 import {
   type ActiveHerdBuffer,
   FAUNA_ACTIVE_RADIUS_M,
   FAUNA_BEHAVIOR_ID,
   FAUNA_DESPAWN_RADIUS_M,
+  FAUNA_MAX_ACTIVE_HERDS,
+  FAUNA_MAX_CREATURES,
   type FaunaCreatureBuffer,
+  type FaunaSeasonQuarter,
 } from './types.ts';
 import {
   type FaunaWasmResidency,
@@ -21,10 +33,131 @@ const TILE_M = TILE_BASE_M;
 const ACTIVE_RADIUS_SQ = FAUNA_ACTIVE_RADIUS_M * FAUNA_ACTIVE_RADIUS_M;
 const DESPAWN_RADIUS_SQ = FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M;
 
-function mixSeedLocal(seed: number, salt: number): number {
+export function mixSeed(seed: number, salt: number): number {
   let h = (Math.imul(seed ^ salt, 1_597_334_677) + 1) >>> 0;
   h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
   return (h ^ (h >>> 13)) >>> 0 || 1;
+}
+
+export function hashSeedU32(seed: unknown): number {
+  if (typeof seed === 'bigint') {
+    const lo = Number(seed & 0xffff_ffffn);
+    const hi = Number((seed >> 32n) & 0xffff_ffffn);
+    let h = (Math.imul(lo ^ hi ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0 || 1;
+  }
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    let h = (Math.imul((seed >>> 0) ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0 || 1;
+  }
+  return 1;
+}
+
+export function classifyFaunaSeasonQuarter(phase: number): FaunaSeasonQuarter {
+  const p = Number.isFinite(phase) ? floorMod(phase, 1) : 0;
+  if (p < 0.25) return 'spring-bloom';
+  if (p < 0.5) return 'summer-peak';
+  if (p < 0.75) return 'autumn-drift';
+  return 'winter-refuge';
+}
+
+export function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
+  if (!light) return false;
+  if (light.kind === 'squares') return light.plates != null;
+  if (light.kind === 'orbital') return light.orbit != null;
+  if (light.kind === 'artificial') return light.artificial != null;
+  return false;
+}
+
+export function wrapPosModRing(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): void {
+  const tiles = tilesAround(0, circumferenceM);
+  let ts0 = Number.isFinite(pos.ts0) && tiles > 0 ? floorMod(pos.ts0, tiles) : 0;
+  let s = Number.isFinite(pos.s) ? pos.s : 0;
+  if (s < 0 || s >= TILE_BASE_M) {
+    const carry = Math.floor(s / TILE_BASE_M);
+    s = floorMod(s, TILE_BASE_M);
+    if (Number.isFinite(carry) && tiles > 0) ts0 = floorMod(ts0 + carry, tiles);
+  }
+  out.ts0 = Number.isFinite(ts0) ? ts0 : 0;
+  out.s = Number.isFinite(s) ? s : 0;
+  out.u = Number.isFinite(pos.u) ? pos.u : 0;
+  out.h = Number.isFinite(pos.h) ? pos.h : 0;
+}
+
+export function createCreatureBuffer(): FaunaCreatureBuffer {
+  return {
+    capacity: FAUNA_MAX_CREATURES,
+    count: 0,
+    ts0: new Float64Array(FAUNA_MAX_CREATURES),
+    s: new Float32Array(FAUNA_MAX_CREATURES),
+    u: new Float64Array(FAUNA_MAX_CREATURES),
+    h: new Float32Array(FAUNA_MAX_CREATURES),
+    velS: new Float32Array(FAUNA_MAX_CREATURES),
+    velU: new Float32Array(FAUNA_MAX_CREATURES),
+    velH: new Float32Array(FAUNA_MAX_CREATURES),
+    yawRad: new Float32Array(FAUNA_MAX_CREATURES),
+    gaitPhase: new Float32Array(FAUNA_MAX_CREATURES),
+    speciesId: new Uint16Array(FAUNA_MAX_CREATURES),
+    behaviorId: new Uint8Array(FAUNA_MAX_CREATURES),
+    herdIndex: new Uint16Array(FAUNA_MAX_CREATURES),
+    seed: new Uint32Array(FAUNA_MAX_CREATURES),
+  };
+}
+
+export function createHerdBuffer(): ActiveHerdBuffer {
+  return {
+    count: 0,
+    anchorTs0: new Float64Array(FAUNA_MAX_ACTIVE_HERDS),
+    anchorS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+    anchorU: new Float64Array(FAUNA_MAX_ACTIVE_HERDS),
+    baseH: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+    headingRad: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+    targetCount: new Uint8Array(FAUNA_MAX_ACTIVE_HERDS),
+    speciesId: new Uint16Array(FAUNA_MAX_ACTIVE_HERDS),
+    seed: new Uint32Array(FAUNA_MAX_ACTIVE_HERDS),
+    materialized: new Uint8Array(FAUNA_MAX_ACTIVE_HERDS),
+    fleeTimerS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+    beckonTimerS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+  };
+}
+
+export function createFaunaMaterializeGuard(): FaunaMaterializeGuard {
+  return {
+    valid: false,
+    anchorTs0: 0,
+    anchorS: 0,
+    anchorU: 0,
+    minMarginM: 0,
+    accEntityDispM: 0,
+    maxEntitySpeedMps: 45,
+  };
+}
+
+export function canSkipMaterializeGuard(
+  guard: FaunaMaterializeGuard,
+  ring: RingSpec,
+  playerPos: Readonly<RingPos>,
+  totalTs0: number,
+  movedCells: boolean,
+  dtS: number,
+): boolean {
+  if (movedCells || !guard.valid) return false;
+  guard.accEntityDispM += guard.maxEntitySpeedMps * dtS;
+  const pDs = deltaPosSFast(
+    guard.anchorTs0,
+    guard.anchorS,
+    playerPos.ts0,
+    playerPos.s,
+    ring.circumferenceM,
+    ring.circumferenceM * 0.5,
+    totalTs0,
+    totalTs0 * 0.5,
+  );
+  const pDu = playerPos.u - guard.anchorU;
+  const pDisp = pDs === 0 && pDu === 0 ? 0 : faunaHypot2(pDs, pDu);
+  return pDisp + guard.accEntityDispM < guard.minMarginM;
 }
 
 /** Fast toroidal `s` delta assuming normalized `ts0 in [0, totalTs0)` and finite `s`. */
@@ -70,6 +203,16 @@ export function swapWithLastCreature(
   cache.hasGround[last] = 0;
 }
 
+export interface FaunaMaterializeGuard {
+  valid: boolean;
+  anchorTs0: number;
+  anchorS: number;
+  anchorU: number;
+  minMarginM: number;
+  accEntityDispM: number;
+  maxEntitySpeedMps: number;
+}
+
 export function materializeAndCullWindow(
   catalog: FaunaCatalog,
   herds: ActiveHerdBuffer,
@@ -82,6 +225,7 @@ export function materializeAndCullWindow(
   cachedTotalTs0?: number,
   cachedOptBPairs?: number,
   residency?: FaunaWasmResidency | null,
+  guard?: FaunaMaterializeGuard | null,
 ): void {
   const totalTs0 =
     cachedTotalTs0 !== undefined && cachedTotalTs0 > 0
@@ -94,6 +238,7 @@ export function materializeAndCullWindow(
 
   let flushedCache = false;
   let mutated = false;
+  let minMarginM = guard ? FAUNA_DESPAWN_RADIUS_M : 0;
   let i = 0;
   const bufTs0 = buf.ts0;
   const bufS = buf.s;
@@ -109,7 +254,15 @@ export function materializeAndCullWindow(
         halfTiles,
         totalTs0,
       );
-      if (ds * ds + du * du <= DESPAWN_RADIUS_SQ) {
+      const dSq = ds * ds + du * du;
+      if (dSq <= DESPAWN_RADIUS_SQ) {
+        if (guard && minMarginM > 0) {
+          const thresh = FAUNA_DESPAWN_RADIUS_M - minMarginM;
+          if (thresh <= 0 || dSq > thresh * thresh) {
+            const margin = FAUNA_DESPAWN_RADIUS_M - Math.hypot(ds, du);
+            if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+          }
+        }
         i++;
         continue;
       }
@@ -145,12 +298,48 @@ export function materializeAndCullWindow(
         halfTiles,
         totalTs0,
       );
-      if (ds * ds + du * du > DESPAWN_RADIUS_SQ) {
+      const dSq = ds * ds + du * du;
+      if (dSq > DESPAWN_RADIUS_SQ) {
         hMat[hIdx] = 0;
+      } else if (guard && minMarginM > 0) {
+        const thresh = FAUNA_DESPAWN_RADIUS_M - minMarginM;
+        if (thresh <= 0 || dSq > thresh * thresh) {
+          const margin = FAUNA_DESPAWN_RADIUS_M - Math.hypot(ds, du);
+          if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+        }
       }
       continue;
     }
-    if (buf.count >= buf.capacity || du < -FAUNA_ACTIVE_RADIUS_M || du > FAUNA_ACTIVE_RADIUS_M) {
+    const duAbs = du < 0 ? -du : du;
+    if (buf.count >= buf.capacity) {
+      if (guard && minMarginM > 0) {
+        const ds = fastDeltaPosS(
+          pTs0,
+          pS,
+          hAnchorTs0[hIdx] as number,
+          hAnchorS[hIdx] as number,
+          halfTiles,
+          totalTs0,
+        );
+        if (ds * ds + du * du <= ACTIVE_RADIUS_SQ) {
+          minMarginM = 0;
+        }
+      }
+      continue;
+    }
+    if (duAbs > FAUNA_ACTIVE_RADIUS_M) {
+      if (guard && minMarginM > 0 && duAbs - FAUNA_ACTIVE_RADIUS_M < minMarginM) {
+        const ds = fastDeltaPosS(
+          pTs0,
+          pS,
+          hAnchorTs0[hIdx] as number,
+          hAnchorS[hIdx] as number,
+          halfTiles,
+          totalTs0,
+        );
+        const margin = Math.hypot(ds, du) - FAUNA_ACTIVE_RADIUS_M;
+        if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+      }
       continue;
     }
     const ds = fastDeltaPosS(
@@ -161,9 +350,20 @@ export function materializeAndCullWindow(
       halfTiles,
       totalTs0,
     );
-    if (ds * ds + du * du > ACTIVE_RADIUS_SQ) continue;
+    const dSq = ds * ds + du * du;
+    if (dSq > ACTIVE_RADIUS_SQ) {
+      if (guard && minMarginM > 0) {
+        const thresh = FAUNA_ACTIVE_RADIUS_M + minMarginM;
+        if (dSq < thresh * thresh) {
+          const margin = Math.hypot(ds, du) - FAUNA_ACTIVE_RADIUS_M;
+          if (margin < minMarginM) minMarginM = Math.max(margin, 0);
+        }
+      }
+      continue;
+    }
 
     hMat[hIdx] = 1;
+    minMarginM = 0;
     const spId = herds.speciesId[hIdx] as number;
     const sp = catalog.species[spId] as FaunaSpecies | undefined;
     if (!sp) continue;
@@ -205,7 +405,7 @@ export function materializeAndCullWindow(
 
     for (let m = 0; m < targetN && buf.count < buf.capacity; m++) {
       const slot = buf.count++;
-      const cSeed = mixSeedLocal(baseSeed, m + 1);
+      const cSeed = mixSeed(baseSeed, m + 1);
       const ang = ((cSeed & 0xffff) / 65536) * TWO_PI;
       const rad = (((cSeed >>> 16) & 0xffff) / 65536) * spreadM;
       let rawS = anchorS + Math.cos(ang) * rad;
@@ -254,5 +454,13 @@ export function materializeAndCullWindow(
 
   if (mutated) {
     markFaunaCreaturesMutated(residency, true);
+  }
+  if (guard) {
+    guard.anchorTs0 = pTs0;
+    guard.anchorS = pS;
+    guard.anchorU = pU;
+    guard.minMarginM = mutated ? 0 : minMarginM;
+    guard.accEntityDispM = 0;
+    guard.valid = !mutated && minMarginM > 0;
   }
 }
