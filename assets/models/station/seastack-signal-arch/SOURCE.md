@@ -5,5 +5,5 @@
 - Source: tools/models/generate/seastack-signal-arch.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: seastack-signal-arch.fd0d810e.glb
+- File: seastack-signal-arch.7acaf3b4.glb
 - Command: pnpm models import tools/models/generate/seastack-signal-arch.ts --id station/seastack-signal-arch --kind station --licence Arcward procedural --export buildSeastackSignalArchModel
