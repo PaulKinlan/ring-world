@@ -216,6 +216,7 @@ describe('pass discovery', () => {
           '-eclipse-corona',
           'no-subsun-glitter',
           '-galactic-rift',
+          '-zodiacal-band',
           'no-sun-shafts',
           'no-valley-mist',
           'no-sea-phosphor',
