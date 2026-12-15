@@ -115,7 +115,28 @@ export function patchVitestBrowserClientConnectTimeout(
 ): string | null {
   if (typeof code !== 'string' || !VITEST_CLIENT_CONNECT_TIMEOUT_RE.test(code)) return null;
   const safeMs = positiveFloor(timeoutMs) ?? BROWSER_CONNECT_TIMEOUT_MS;
-  return code.replace(VITEST_CLIENT_CONNECT_TIMEOUT_RE, `const connectTimeout = ${safeMs};`);
+  const timed = code.replace(VITEST_CLIENT_CONNECT_TIMEOUT_RE, `const connectTimeout = ${safeMs};`);
+
+  // Vitest 5.1.1 replaces openPromise on every reconnect. If a socket closes before
+  // opening, the tester still awaits the abandoned promise and fails at 90 s even
+  // when the next socket opens (#6417). Reuse its open handler (and original timer)
+  // until connected. A disconnect after open still starts a fresh handshake.
+  const register = 'function registerWS() {\n\t\topenPromise = new Promise';
+  const listen = 'ctx.ws.addEventListener("open", () => {';
+  if (!timed.includes(register) || !timed.includes(listen)) return timed;
+  return timed
+    .replace(
+      register,
+      `let pendingOpen;
+  function registerWS() {
+    if (pendingOpen) {
+      ctx.ws.addEventListener("open", pendingOpen);
+    } else openPromise = new Promise`,
+    )
+    .replace(
+      listen,
+      'ctx.ws.addEventListener("open", pendingOpen = () => { pendingOpen = undefined;',
+    );
 }
 
 function browserConnectTimeoutPlugin(timeoutMs: number) {

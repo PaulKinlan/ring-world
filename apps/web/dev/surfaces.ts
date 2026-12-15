@@ -10,7 +10,8 @@ export const SURFACES_URL_PREFIX = '/assets/surfaces/';
 export const SURFACES_MANIFEST_CACHE = 'public, max-age=300';
 export const SURFACES_TEXTURE_CACHE = 'public, max-age=31536000, immutable';
 
-const TEXTURE_REL_RE = /^(?:1k|2k)\/(?:bc|fallback)\/[a-zA-Z0-9._-]+\.(ktx2|png)$/;
+const TEXTURE_REL_RE =
+  /^(?:1k\/(?:bc\/[a-zA-Z0-9._-]+\.ktx2|fallback\/[a-zA-Z0-9._-]+\.png)|2k\/bc\/[a-zA-Z0-9._-]+\.ktx2)$/;
 
 export interface ResolvedSurfaceAsset {
   filePath: string;
@@ -50,7 +51,7 @@ export function resolveSurfaceAsset(
   } else {
     const m = TEXTURE_REL_RE.exec(relPath);
     if (!m) return null;
-    contentType = m[1] === 'ktx2' ? 'image/ktx2' : 'image/png';
+    contentType = relPath.endsWith('.ktx2') ? 'image/ktx2' : 'image/png';
     cacheControl = SURFACES_TEXTURE_CACHE;
   }
 
@@ -81,7 +82,10 @@ export function copySurfaceAssets(surfacesRoot: string, outDir: string): number 
     const tierSrc = join(surfacesRoot, tier);
     if (!existsSync(tierSrc)) continue;
     const tierDest = join(destRoot, tier);
-    cpSync(tierSrc, tierDest, { recursive: true });
+    cpSync(tierSrc, tierDest, {
+      recursive: true,
+      filter: (src) => !(tier === '2k' && src.endsWith(`${sep}fallback`)),
+    });
     copied += countFiles(tierDest);
   }
   return copied;

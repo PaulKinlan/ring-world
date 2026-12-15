@@ -21,7 +21,7 @@ interface LazyDiggingPortHost {
 let portModPromise: Promise<WorkerPortModule> | null = null;
 let cachedPortMod: WorkerPortModule | null = null;
 
-function loadWorkerPortModule(): Promise<WorkerPortModule> {
+export function loadWorkerPortModule(): Promise<WorkerPortModule> {
   if (cachedPortMod) return Promise.resolve(cachedPortMod);
   portModPromise ??= import('./worker-port.ts').then((mod) => {
     cachedPortMod = mod;
