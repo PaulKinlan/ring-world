@@ -37,6 +37,7 @@ import {
 import { isOptionBPhaseInWindow, isPlantTileEntirelyInOptionBWindow } from './profiles.ts';
 import { sortPlantRankOrder } from './rank-sort.ts';
 import {
+  canUsePass2BatchV2,
   getPass2BatchKernel,
   PASS2_BATCH_CHUNK_CAP,
   PASS2_BATCH_MAX_SITES,
@@ -330,7 +331,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   const isV2 = resolveTerrainVersion(ctx) === 2;
   const canUsePass2Batch =
     customGen === null &&
-    !isV2 &&
+    (!isV2 || canUsePass2BatchV2(ctx, uTileMin - 1, uTileMax + 1)) &&
     getPass2BatchKernel() !== null &&
     pctx.species.length <= PASS2_BATCH_MAX_SPECIES &&
     (singleStyle >= 0 || (activeExact && bounds.activeCount <= PASS2_BATCH_MAX_SITES));
