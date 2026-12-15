@@ -2,27 +2,32 @@
 // Renders all 5 body plans (`grazer`, `glider`, `shoaler`, `burrower`, `construct`) on a flat
 // `h = 0` metric turntable stage with orbit, zoom, sun/twilight angle, gait speed, and LOD0/1/2
 // selector, plus deterministic URL query presets for repeatable Metal 3 close-up captures.
-import {
-  FRAME_UNIFORMS_WGSL,
-  type FrameContext,
-  PASS_ORDER,
-  type RenderPass,
-  type RingSpec,
-} from '@arcward/core';
+import type { RingSpec } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { buildFaunaBatchFromItems, generateProceduralFaunaBatch } from '../src/fauna/batch.ts';
 import createFaunaPass, { type FaunaPass, flag as faunaFlag } from '../src/fauna/pass.ts';
 import { FAUNA_BODY_PLANS, type FaunaBodyPlan, type FaunaRenderItem } from '../src/fauna/types.ts';
-import { applySharedColorViewport, type HifiFrameContext } from '../src/frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../src/frame/targets.ts';
 import { captureFrame } from '../src/frame/testing.ts';
 import { skyPresetById } from '../src/sky/presets.ts';
 import { startWorkbenchHost } from './_shared.ts';
+import { createTurntableStagePass } from './fauna-stage.ts';
+
+import {
+  meshStatus,
+  parseSpecimen,
+  type Specimen,
+  specimenBatch,
+  specimenQuery,
+  specimens,
+} from './species-turntable.ts';
 
 export type FaunaWorkbenchPlan = FaunaBodyPlan | 'all' | 'herd';
 export type FaunaWorkbenchLod = 'auto' | '0' | '1' | '2';
 
 export interface FaunaWorkbenchControls {
+  readonly catalog: HTMLOptGroupElement;
+  readonly meshSel: HTMLSelectElement;
+  readonly info: HTMLOutputElement;
   readonly planSel: HTMLSelectElement;
   readonly angleSel: HTMLSelectElement;
   readonly lightSel: HTMLSelectElement;
@@ -112,6 +117,7 @@ const PLAN_SHOWCASE: Record<FaunaBodyPlan, PlanShowcaseSpec> = {
 };
 
 const ANGLE_PRESETS: Record<string, { readonly orbitDeg: number; readonly elevDeg: number }> = {
+  front: { orbitDeg: 0, elevDeg: 10 },
   front34: { orbitDeg: 35, elevDeg: 16 },
   side: { orbitDeg: 90, elevDeg: 10 },
   rear34: { orbitDeg: 145, elevDeg: 18 },
@@ -130,230 +136,6 @@ const LOD_PROBE_DIST_M: Record<'0' | '1' | '2', number> = {
   '1': 55,
   '2': 110,
 };
-
-const TURNTABLE_STAGE_WGSL = /* wgsl */ `
-${FRAME_UNIFORMS_WGSL}
-
-struct StageUniforms {
-  originDelta: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
-@group(0) @binding(1) var<uniform> stage: StageUniforms;
-
-struct VIn {
-  @location(0) pos: vec3<f32>,
-};
-
-struct VOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) worldSU: vec2<f32>,
-};
-
-@vertex
-fn vs(in: VIn) -> VOut {
-  var out: VOut;
-  let relPos = in.pos + stage.originDelta.xyz - frame.originToCamera.xyz;
-  out.pos = frame.viewProj * vec4<f32>(relPos, 1.0);
-  out.worldSU = in.pos.xy;
-  return out;
-}
-
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let p = in.worldSU;
-  let r = length(p);
-  // Subtle metric 1 m grid + 0.5 m subgrid + turntable plinth ring so grounded z = 0 feet read clearly.
-  let g1 = abs(fract(p + 0.5) - 0.5);
-  let line1 = 1.0 - smoothstep(0.014, 0.032, min(g1.x, g1.y));
-  let g5 = abs(fract(p * 0.2 + 0.5) - 0.5);
-  let line5 = 1.0 - smoothstep(0.008, 0.02, min(g5.x, g5.y));
-  let discMask = 1.0 - smoothstep(10.2, 10.6, r);
-  let ringRim = (1.0 - smoothstep(0.06, 0.14, abs(r - 2.4))) * discMask;
-  let plinth = mix(vec3<f32>(0.11, 0.135, 0.11), vec3<f32>(0.19, 0.205, 0.22), discMask);
-  var albedo = mix(plinth, vec3<f32>(0.34, 0.37, 0.41), line1 * 0.45 * discMask);
-  albedo = mix(albedo, vec3<f32>(0.48, 0.52, 0.56), max(line5 * 0.5, ringRim * 0.7));
-
-  let sunDir = normalize(frame.sunDir.xyz);
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let ndl = max(sunDir.z, 0.0);
-  let sunLit = frame.sunColor.rgb * ndl * sunVis * 0.85;
-  let skyLit = mix(vec3<f32>(0.04, 0.055, 0.09), vec3<f32>(0.24, 0.30, 0.38), sunVis) + vec3<f32>(0.025, 0.03, 0.04);
-  let fade = 1.0 - smoothstep(26.0, 44.0, r);
-  let horizonCol = mix(vec3<f32>(0.02, 0.03, 0.055), vec3<f32>(0.28, 0.36, 0.46), sunVis);
-  let col = mix(horizonCol, albedo * (sunLit + skyLit), fade);
-  return vec4<f32>(col, 1.0);
-}
-`;
-
-function createTurntableStagePass(): RenderPass {
-  let device: GPUDevice | null = null;
-  let pipeline: GPURenderPipeline | null = null;
-  let layout: GPUBindGroupLayout | null = null;
-  let vertexBuf: GPUBuffer | null = null;
-  let indexBuf: GPUBuffer | null = null;
-  let uniformBuf: GPUBuffer | null = null;
-  let bindGroup: GPUBindGroup | null = null;
-  let boundFrameUniforms: GPUBuffer | null = null;
-  const deltaData = new Float32Array(4);
-  const colorAtt: GPURenderPassColorAttachment = {
-    view: undefined as unknown as GPUTextureView,
-    loadOp: 'load',
-    storeOp: 'store',
-  };
-  const depthAtt: GPURenderPassDepthStencilAttachment = {
-    view: undefined as unknown as GPUTextureView,
-    depthLoadOp: 'load',
-    depthStoreOp: 'store',
-  };
-  const passDesc: GPURenderPassDescriptor = {
-    label: 'fauna-turntable-stage',
-    colorAttachments: [colorAtt],
-    depthStencilAttachment: depthAtt,
-  };
-
-  return {
-    name: 'fauna-turntable-stage',
-    order: PASS_ORDER.terrain,
-    async init(dev: GPUDevice) {
-      const extent = 48;
-      const verts = new Float32Array([
-        -extent,
-        -extent,
-        0,
-        extent,
-        -extent,
-        0,
-        extent,
-        extent,
-        0,
-        -extent,
-        extent,
-        0,
-      ]);
-      const idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
-      vertexBuf = dev.createBuffer({
-        label: 'fauna-stage-vb',
-        size: verts.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      });
-      dev.queue.writeBuffer(vertexBuf, 0, verts);
-      indexBuf = dev.createBuffer({
-        label: 'fauna-stage-ib',
-        size: idx.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-      });
-      dev.queue.writeBuffer(indexBuf, 0, idx);
-      uniformBuf = dev.createBuffer({
-        label: 'fauna-stage-ub',
-        size: 16,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      layout = dev.createBindGroupLayout({
-        label: 'fauna-stage',
-        entries: [
-          {
-            binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        ],
-      });
-      const mod = dev.createShaderModule({ label: 'fauna-stage', code: TURNTABLE_STAGE_WGSL });
-      pipeline = await dev.createRenderPipelineAsync({
-        label: 'fauna-stage',
-        layout: dev.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: {
-          module: mod,
-          entryPoint: 'vs',
-          buffers: [
-            {
-              arrayStride: 12,
-              attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
-            },
-          ],
-        },
-        fragment: {
-          module: mod,
-          entryPoint: 'fs',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater-equal',
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      });
-      device = dev;
-    },
-    setRing() {},
-    encode(ctx: FrameContext) {
-      if (!device || !pipeline || !vertexBuf || !indexBuf || !uniformBuf || !layout) return;
-      deltaData[0] = -ctx.origin.absS;
-      deltaData[1] = -ctx.origin.u;
-      deltaData[2] = -ctx.origin.h;
-      deltaData[3] = 0;
-      device.queue.writeBuffer(uniformBuf, 0, deltaData);
-
-      if (!bindGroup || boundFrameUniforms !== ctx.frameUniforms) {
-        bindGroup = device.createBindGroup({
-          label: 'fauna-stage',
-          layout,
-          entries: [
-            { binding: 0, resource: { buffer: ctx.frameUniforms } },
-            { binding: 1, resource: { buffer: uniformBuf } },
-          ],
-        });
-        boundFrameUniforms = ctx.frameUniforms;
-      }
-
-      const hifi = ctx as HifiFrameContext;
-      const width = Math.floor(hifi.targets?.internalWidth ?? ctx.width);
-      const height = Math.floor(hifi.targets?.internalHeight ?? ctx.height);
-      const shared = hifi.sharedColorPass;
-      if (shared) {
-        const rp = shared.encoder;
-        applySharedColorViewport(rp, width, height, ctx.width, ctx.height);
-        rp.setPipeline(pipeline);
-        rp.setBindGroup(0, bindGroup);
-        rp.setVertexBuffer(0, vertexBuf);
-        rp.setIndexBuffer(indexBuf, 'uint16');
-        rp.drawIndexed(6);
-      } else {
-        colorAtt.view = ctx.colorView;
-        depthAtt.view = ctx.depthView;
-        const rp = ctx.encoder.beginRenderPass(passDesc);
-        try {
-          applySharedColorViewport(rp, width, height, ctx.width, ctx.height);
-          rp.setPipeline(pipeline);
-          rp.setBindGroup(0, bindGroup);
-          rp.setVertexBuffer(0, vertexBuf);
-          rp.setIndexBuffer(indexBuf, 'uint16');
-          rp.drawIndexed(6);
-        } finally {
-          rp.end();
-          colorAtt.view = undefined as unknown as GPUTextureView;
-          depthAtt.view = undefined as unknown as GPUTextureView;
-        }
-      }
-    },
-    destroy() {
-      vertexBuf?.destroy();
-      indexBuf?.destroy();
-      uniformBuf?.destroy();
-      vertexBuf = null;
-      indexBuf = null;
-      uniformBuf = null;
-      bindGroup = null;
-      boundFrameUniforms = null;
-      pipeline = null;
-      layout = null;
-      device = null;
-    },
-  };
-}
 
 function parsePlan(raw: string | null): FaunaWorkbenchPlan {
   if (raw === 'all' || raw === 'herd') return raw;
@@ -402,8 +184,23 @@ export async function mountFaunaWorkbench(
   };
   const stagePass = createTurntableStagePass();
 
-  let activePlan: FaunaWorkbenchPlan = parsePlan(params.get('plan'));
-  const anglePreset = ANGLE_PRESETS[params.get('angle') ?? ''] ?? ANGLE_PRESETS.front34;
+  let specimen = parseSpecimen(params);
+  let activePlan: FaunaWorkbenchPlan = specimen?.spec.bodyPlan ?? parsePlan(params.get('plan'));
+  let invalid = !specimen && (params.has('species') || params.has('ring'));
+  for (const animal of specimens) {
+    controls.catalog.append(
+      new Option(
+        `${animal.name} · ${animal.ring} #${animal.spec.id}`,
+        `${animal.key}/${animal.spec.id}`,
+      ),
+    );
+  }
+  const mode = params.get('mesh');
+  controls.meshSel.value = mode === 'missing' || mode === 'disabled' ? mode : 'auto';
+  controls.angleSel.value = Object.hasOwn(ANGLE_PRESETS, params.get('angle') ?? '')
+    ? String(params.get('angle'))
+    : 'front34';
+  const anglePreset = ANGLE_PRESETS[controls.angleSel.value];
   let orbitDeg =
     params.has('orbit') && Number.isFinite(Number(params.get('orbit')))
       ? Number(params.get('orbit'))
@@ -413,7 +210,13 @@ export async function mountFaunaWorkbench(
       ? Number(params.get('elev'))
       : (anglePreset?.elevDeg ?? 16);
   const defaultDistFor = (p: FaunaWorkbenchPlan): number =>
-    p === 'all' ? 12.6 : p === 'herd' ? 18.0 : PLAN_SHOWCASE[p].closeDistM;
+    specimen
+      ? Math.max(1.5, specimen.spec.bodyLengthM * 1.85)
+      : p === 'all'
+        ? 12.6
+        : p === 'herd'
+          ? 18.0
+          : PLAN_SHOWCASE[p].closeDistM;
   let distM =
     params.has('dist') && Number.isFinite(Number(params.get('dist')))
       ? Math.max(1.2, Math.min(25, Number(params.get('dist'))))
@@ -422,7 +225,9 @@ export async function mountFaunaWorkbench(
   const initialTimeFrac =
     params.has('t') && Number.isFinite(Number(params.get('t')))
       ? Number(params.get('t'))
-      : ((lightParam && lightParam in LIGHT_PRESETS ? LIGHT_PRESETS[lightParam] : 0.42) ?? 0.42);
+      : ((lightParam && Object.hasOwn(LIGHT_PRESETS, lightParam)
+          ? LIGHT_PRESETS[lightParam]
+          : 0.42) ?? 0.42);
   let gaitScale =
     params.has('gait') && Number.isFinite(Number(params.get('gait')))
       ? Math.max(0, Math.min(2.5, Number(params.get('gait'))))
@@ -435,7 +240,13 @@ export async function mountFaunaWorkbench(
 
   const syncBatch = (): void => {
     faunaPass.setReducedMotion(gaitScale <= 0.001);
-    if (activePlan === 'herd') {
+    controls.meshSel.disabled = !specimen;
+    faunaPass.setModularFaunaEnabled(!specimen || controls.meshSel.value !== 'disabled');
+    if (specimen) {
+      faunaPass.setFaunaBatch(
+        specimenBatch(specimen, gaitScale, controls.meshSel.value === 'missing'),
+      );
+    } else if (activePlan === 'herd') {
       const batch = generateProceduralFaunaBatch(ring, rk, { ts0: 0, s: 0, u: 0, h: 0 }, 128, 28);
       for (let i = 0; i < batch.count; i++) {
         const sp = batch.species[batch.speciesId[i] ?? 0];
@@ -468,8 +279,11 @@ export async function mountFaunaWorkbench(
     pitch: number;
     fovRad: number;
   }): void => {
-    const targetH =
-      activePlan === 'all' || activePlan === 'herd' ? 0.95 : PLAN_SHOWCASE[activePlan].targetH;
+    const targetH = specimen
+      ? specimen.spec.shoulderHeightM * 0.63
+      : activePlan === 'all' || activePlan === 'herd'
+        ? 0.95
+        : PLAN_SHOWCASE[activePlan].targetH;
     const hasNativeLod = typeof faunaPass.setLodOverride === 'function';
     // When inspecting LOD0/1/2 on a distance-driven FaunaPass, pull the camera to the target LOD
     // band while tightening FOV proportionally so the creature stays the same size on screen.
@@ -494,6 +308,23 @@ export async function mountFaunaWorkbench(
   applyCamera(initialCamera);
   syncBatch();
 
+  // A single catalog animal is always inside the first automatic LOD band
+  // (zoom is capped at 25 m, LOD 1 begins at 35 m).
+  const status = () => meshStatus(faunaPass.getFaunaBatch(), faunaPass.modularAtlasStats);
+  const refreshInfo = () => {
+    const animal = specimen;
+    const text = animal
+      ? [
+          status(),
+          `LOD ${activeLod === 'auto' ? '0 (auto)' : activeLod}`,
+          `seed ${animal.seed}`,
+          `genome ${faunaPass.getFaunaBatch()?.species[0]?.morphology?.genomeHash ?? 'omitted'}`,
+        ].join('  /  ')
+      : invalid
+        ? 'Unknown specimen. Showing the selected showcase instead.'
+        : 'Showcase · legacy body plans';
+    if (controls.info.value !== text) controls.info.value = text;
+  };
   const host = await startWorkbenchHost({
     id: 'fauna',
     ring,
@@ -515,6 +346,7 @@ export async function mountFaunaWorkbench(
       applyCamera(camera);
     },
     formatExtraStats() {
+      refreshInfo();
       const s = faunaPass.stats;
       return [
         `plan: ${activePlan}  lod: ${activeLod}  gait: ${gaitScale.toFixed(2)}x`,
@@ -524,13 +356,17 @@ export async function mountFaunaWorkbench(
     },
   });
 
+  refreshInfo();
   const syncControlReadouts = (): void => {
-    controls.planSel.value = activePlan;
+    controls.planSel.value = specimen ? `${specimen.key}/${specimen.spec.id}` : activePlan;
     controls.lodSel.value = activeLod;
     controls.orbitEl.value = String(Math.round(((orbitDeg % 360) + 360) % 360));
     controls.orbitOut.textContent = `${Math.round(orbitDeg)}°`;
     controls.distEl.value = distM.toFixed(1);
     controls.distOut.textContent = `${distM.toFixed(1)} m`;
+    controls.lightSel.value =
+      Object.keys(LIGHT_PRESETS).find((name) => LIGHT_PRESETS[name] === initialTimeFrac) ??
+      'custom';
     controls.timeEl.value = initialTimeFrac.toFixed(2);
     controls.timeOut.textContent = initialTimeFrac.toFixed(2);
     controls.gaitEl.value = gaitScale.toFixed(2);
@@ -539,13 +375,16 @@ export async function mountFaunaWorkbench(
   };
   syncControlReadouts();
 
-  const setPlan = (plan: FaunaWorkbenchPlan): void => {
+  const setPlan = (plan: FaunaWorkbenchPlan, animal?: Specimen): void => {
+    specimen = animal;
+    invalid = false;
     activePlan = plan;
     distM = defaultDistFor(plan);
-    controls.planSel.value = plan;
+    controls.planSel.value = animal ? `${animal.key}/${animal.spec.id}` : plan;
     controls.distEl.value = distM.toFixed(1);
     controls.distOut.textContent = `${distM.toFixed(1)} m`;
     syncBatch();
+    refreshInfo();
     applyCamera(host.camera);
   };
   const setOrbitDeg = (deg: number): void => {
@@ -571,6 +410,8 @@ export async function mountFaunaWorkbench(
     if (!Number.isFinite(t)) return;
     const clamped = Math.max(0, Math.min(1, t));
     host.handle.setTimeFrac(clamped);
+    controls.lightSel.value =
+      Object.keys(LIGHT_PRESETS).find((name) => LIGHT_PRESETS[name] === clamped) ?? 'custom';
     controls.timeEl.value = clamped.toFixed(2);
     controls.timeOut.textContent = clamped.toFixed(2);
   };
@@ -585,6 +426,7 @@ export async function mountFaunaWorkbench(
     activeLod = lod;
     controls.lodSel.value = lod;
     syncBatch();
+    refreshInfo();
     applyCamera(host.camera);
   };
   const setSpin = (enabled: boolean): void => {
@@ -592,7 +434,30 @@ export async function mountFaunaWorkbench(
     controls.spinEl.checked = spinEnabled;
   };
 
-  controls.planSel.addEventListener('change', () => setPlan(parsePlan(controls.planSel.value)));
+  // Persist the full inspection pose so reviewers can share the address bar URL.
+  const updateLink = () => {
+    refreshInfo();
+    const url = new URL(location.href);
+    const q = url.searchParams;
+    specimenQuery(q, specimen);
+    q.set('plan', activePlan);
+    q.set('mesh', controls.meshSel.value);
+    q.set('angle', controls.angleSel.value);
+    q.set('orbit', String(orbitDeg));
+    q.set('elev', String(elevDeg));
+    q.set('dist', String(distM));
+    q.set('gait', String(gaitScale));
+    q.set('lod', activeLod);
+    q.set('spin', spinEnabled ? '1' : '0');
+    q.set('t', controls.timeOut.textContent ?? String(initialTimeFrac));
+    history.replaceState(history.state, '', url);
+  };
+  controls.planSel.addEventListener('change', () => {
+    const value = controls.planSel.value;
+    const selected = specimens.find((a) => `${a.key}/${a.spec.id}` === value);
+    setPlan(selected?.spec.bodyPlan ?? parsePlan(value), selected);
+  });
+  controls.meshSel.addEventListener('change', syncBatch);
   controls.angleSel.addEventListener('change', () => {
     const preset = ANGLE_PRESETS[controls.angleSel.value];
     if (preset) {
@@ -614,6 +479,21 @@ export async function mountFaunaWorkbench(
   controls.timeEl.addEventListener('input', () => setTimeFrac(Number(controls.timeEl.value)));
   controls.gaitEl.addEventListener('input', () => setGait(Number(controls.gaitEl.value)));
   controls.spinEl.addEventListener('change', () => setSpin(controls.spinEl.checked));
+
+  for (const el of [
+    controls.planSel,
+    controls.meshSel,
+    controls.angleSel,
+    controls.lightSel,
+    controls.lodSel,
+    controls.orbitEl,
+    controls.distEl,
+    controls.timeEl,
+    controls.gaitEl,
+    controls.spinEl,
+  ]) {
+    el.addEventListener('change', updateLink);
+  }
 
   return {
     get ready() {
@@ -637,6 +517,12 @@ export async function mountFaunaWorkbench(
       elevDeg,
       distM,
       fauna: { ...faunaPass.stats },
+      specimen: specimen?.name,
+      seed: specimen?.seed,
+      speciesId: specimen?.spec.id,
+      genomeHash: faunaPass.getFaunaBatch()?.species[0]?.morphology?.genomeHash,
+      mesh: status(),
+      atlas: faunaPass.modularAtlasStats,
     }),
     destroy: () => host.handle.destroy(),
   };
