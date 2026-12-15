@@ -151,7 +151,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'airglow-limb': { flag: 'airglow-limb' },
   'alpine-spindrift': { flag: 'alpine-spindrift' },
   ambient: { flag: 'render-ambient' },
-  'anticrepuscular-rays': { flag: 'anticrepuscular-rays' },
   'arch-earthshine': { flag: 'arch-earthshine' },
   'arch-optics': { flag: 'arch-optics' },
   'arch-sunbeams': { flag: 'arch-sunbeams' },
@@ -223,7 +222,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'micro-life': { flag: 'micro-life' },
   'migration-flocks': { flag: 'migration-flocks' },
   models: { flag: 'models' },
-  'nacreous-clouds': { flag: 'nacreous-clouds' },
   'noctilucent-clouds': { flag: 'noctilucent-clouds' },
   'oneill-mirror-glint': { flag: 'oneill-mirror-glint' },
   'orbital-relays': { flag: 'orbital-relays' },
@@ -295,7 +293,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'wind-ribbons': { flag: 'wind-ribbons' },
   'world-markings': { flag: 'world-markings' },
   'world-screens': { flag: 'world-screens' },
-  'zodiacal-band': { flag: 'zodiacal-band' },
 };
 
 /**

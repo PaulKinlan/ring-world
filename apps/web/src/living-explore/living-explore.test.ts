@@ -280,10 +280,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(78);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(75);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
-    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(60);
-    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(60);
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(57);
+    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(57);
     expect(listWorldGenerators().length).toBeGreaterThanOrEqual(24);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
@@ -324,9 +324,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
 
     for (const v6Flag of [
       'diamond-dust',
-      'anticrepuscular-rays',
       'volcanic-embers',
-      'zodiacal-band',
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
@@ -417,7 +415,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     // Live catalog activates all 80 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(78);
+    expect(livePlan.activeNames.length).toBe(75);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -461,7 +459,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
         'scenic-tour',
         'arch-optics',
         'sun-shafts',
-        'anticrepuscular-rays',
         'twilight-arch',
         'green-flash',
         'halo-sundogs',
@@ -700,7 +697,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(opts.workerFlags).toContain('airglow-limb');
     expect(opts.workerFlags).toContain('water-caustics');
     expect(opts.workerFlags).toContain('sand-devils');
-    expect(opts.workerFlags).toContain('nacreous-clouds');
     expect(opts.workerFlags).toContain('iceberg-drift');
     expect(opts.workerFlags).toContain('lenticular-caps');
     expect(opts.workerFlags).toContain('cylinder-cityglow');
