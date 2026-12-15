@@ -96,8 +96,14 @@ export interface FeatureFlag {
   readonly bootPorts?: readonly BootWorkerPortSpec[];
   /** Static worker flags added to `boot.workerFlags` unless opted out (`no-<f>` / `-<f>`) (#6296). */
   readonly bootWorkerFlags?: readonly string[];
+  /** Static worker flags stripped from `boot.workerFlags` when this flag is active (#6328). */
+  readonly bootStripWorkerFlags?: readonly string[];
+  /** Declarative `opts.enableSmartQualityDefault = true` before boot (#6328). */
+  readonly bootEnableSmartQualityDefault?: boolean;
   /** True when this flag activates only on `/w/` shared-world routes (#6296). */
   readonly sharedRouteOnly?: boolean;
+  /** True when eager pre-boot `configure()` is needed only on mobile/coarse-pointer or `?flags=` (#6328). */
+  readonly coarsePointerOnly?: boolean;
   /**
    * Before boot: change the options the page starts with. Runs synchronously.
    * May return a teardown callback that runs on `skeleton.stop()` even if boot fails
@@ -282,9 +288,15 @@ interface PendingBootPortEntry {
   claimed: boolean;
 }
 
+export interface BootHostMeta {
+  readonly canvas?: HTMLElement;
+  readonly hasWebGPU?: boolean;
+}
+
 const portsByHost = new WeakMap<object, Map<string, PendingBootPortEntry>>();
 const pendingPortsByToken = new Map<string, PendingBootPortEntry[]>();
 const initialSearchByHost = new WeakMap<object, string>();
+const hostMetaByApp = new WeakMap<object, BootHostMeta>();
 let lastConfiguredSearch: string | undefined;
 
 function readGlobalLoc(key: 'pathname' | 'search'): string {
@@ -326,12 +338,22 @@ export function closeBootPortQuietly(port: MessagePort | null | undefined): void
  * before `startApp(boot)` runs, returning a teardown function for untransferred/unclaimed ports.
  */
 export function configureDeclarativeBoot(
-  spec: Pick<FeatureFlag, 'bootPorts' | 'bootWorkerFlags' | 'sharedRouteOnly'>,
+  spec: Pick<
+    FeatureFlag,
+    | 'bootPorts'
+    | 'bootWorkerFlags'
+    | 'bootStripWorkerFlags'
+    | 'bootEnableSmartQualityDefault'
+    | 'sharedRouteOnly'
+  >,
   boot: AppOptions,
 ): (() => void) | undefined {
   const hasPorts = Array.isArray(spec.bootPorts) && spec.bootPorts.length > 0;
   const hasWorkerFlags = Array.isArray(spec.bootWorkerFlags) && spec.bootWorkerFlags.length > 0;
-  if (!hasPorts && !hasWorkerFlags) return undefined;
+  const hasStripWorkerFlags =
+    Array.isArray(spec.bootStripWorkerFlags) && spec.bootStripWorkerFlags.length > 0;
+  const setSmartDefault = spec.bootEnableSmartQualityDefault === true;
+  if (!hasPorts && !hasWorkerFlags && !hasStripWorkerFlags && !setSmartDefault) return undefined;
 
   if (spec.sharedRouteOnly) {
     const pathname = boot.location?.pathname ?? readGlobalLoc('pathname');
@@ -349,6 +371,20 @@ export function configureDeclarativeBoot(
     return undefined;
   }
 
+  let smartUndo: (() => void) | undefined;
+  if (setSmartDefault) {
+    const hadField = Object.hasOwn(boot, 'enableSmartQualityDefault');
+    const prev = boot.enableSmartQualityDefault;
+    boot.enableSmartQualityDefault = true;
+    smartUndo = () => {
+      if (hadField) {
+        boot.enableSmartQualityDefault = prev;
+      } else {
+        delete boot.enableSmartQualityDefault;
+      }
+    };
+  }
+
   if (hasWorkerFlags && spec.bootWorkerFlags) {
     const existing = boot.workerFlags ?? [];
     const next = [...existing];
@@ -360,8 +396,13 @@ export function configureDeclarativeBoot(
     boot.workerFlags = next;
   }
 
+  if (hasStripWorkerFlags && spec.bootStripWorkerFlags && Array.isArray(boot.workerFlags)) {
+    const strip = new Set(spec.bootStripWorkerFlags);
+    boot.workerFlags = boot.workerFlags.filter((f) => !strip.has(f));
+  }
+
   if (!hasPorts || !spec.bootPorts || typeof MessageChannel !== 'function') {
-    return undefined;
+    return smartUndo;
   }
 
   const created: Array<{
@@ -400,7 +441,7 @@ export function configureDeclarativeBoot(
     list.push(entry);
   }
 
-  if (created.length === 0) return undefined;
+  if (created.length === 0) return smartUndo;
 
   const baseWorkers = boot.workers;
   if (typeof baseWorkers === 'function') {
@@ -421,6 +462,7 @@ export function configureDeclarativeBoot(
   }
 
   return () => {
+    smartUndo?.();
     for (const item of created) {
       if (hostMap?.get(item.token) === item.entry) hostMap.delete(item.token);
       const list = pendingPortsByToken.get(item.token);
@@ -435,12 +477,25 @@ export function configureDeclarativeBoot(
   };
 }
 
-/** Links boot-configured declarative ports and initial query search onto the started `App`. */
-export function linkBootPortsToApp(boot: AppOptions, app: App): void {
+/** Links boot-configured declarative ports, host metadata, and initial query search onto the started `App`. */
+export function linkBootPortsToApp(boot: AppOptions, app: App, resolvedSearch?: string): void {
   const hostMap = portsByHost.get(boot);
   if (hostMap) portsByHost.set(app, hostMap);
-  const search = initialSearchByHost.get(boot);
+  const search = resolvedSearch ?? initialSearchByHost.get(boot) ?? boot.location?.search;
   if (search !== undefined) initialSearchByHost.set(app, search);
+  if (typeof app === 'object' && app !== null) {
+    const canvas = (boot as { readonly canvas?: HTMLElement }).canvas;
+    const hasWebGPU = (boot as { readonly hasWebGPU?: boolean }).hasWebGPU;
+    hostMetaByApp.set(app, {
+      ...(canvas ? { canvas } : {}),
+      ...(hasWebGPU !== undefined ? { hasWebGPU } : {}),
+    });
+  }
+}
+
+/** Returns host `canvas` / `hasWebGPU` captured from `startSkeleton(opts)` for `app`. */
+export function getBootHostMeta(app: App | null | undefined): BootHostMeta | undefined {
+  return app && typeof app === 'object' ? hostMetaByApp.get(app) : undefined;
 }
 
 /** Claims the `MessagePort` (`port1`) opened at boot for `token`, or `null` when unavailable. */
@@ -479,12 +534,24 @@ export function getBootInitialSearch(app: App | null | undefined): string {
 
 /** Whether `flag` performs boot-time configure work (imperative `configure()` or declarative boot ports/flags). */
 export function hasBootConfigure(
-  flag: Pick<FeatureFlag, 'configure' | 'bootPorts' | 'bootWorkerFlags'> | null | undefined,
+  flag:
+    | Pick<
+        FeatureFlag,
+        | 'configure'
+        | 'bootPorts'
+        | 'bootWorkerFlags'
+        | 'bootStripWorkerFlags'
+        | 'bootEnableSmartQualityDefault'
+      >
+    | null
+    | undefined,
 ): boolean {
   return Boolean(
     flag &&
       (typeof flag.configure === 'function' ||
         (flag.bootPorts?.length ?? 0) > 0 ||
-        (flag.bootWorkerFlags?.length ?? 0) > 0),
+        (flag.bootWorkerFlags?.length ?? 0) > 0 ||
+        (flag.bootStripWorkerFlags?.length ?? 0) > 0 ||
+        flag.bootEnableSmartQualityDefault === true),
   );
 }

@@ -15,18 +15,7 @@ const flag: FeatureFlag = {
   task: 'feat-4603-four-tier-quality-engine-and-smart-default',
   turnsOn:
     'Smart integrated-GPU default (`medium` on Apple Silicon / laptops) and automatic `ultra -> high -> medium -> low` downshift on sustained GPU contention',
-  configure(opts) {
-    const hadField = Object.hasOwn(opts, 'enableSmartQualityDefault');
-    const prev = opts.enableSmartQualityDefault;
-    opts.enableSmartQualityDefault = true;
-    return () => {
-      if (hadField) {
-        opts.enableSmartQualityDefault = prev;
-      } else {
-        delete opts.enableSmartQualityDefault;
-      }
-    };
-  },
+  bootEnableSmartQualityDefault: true,
   apply(app) {
     let stopped = false;
     let handle: FourTierQualityHandle | undefined;
