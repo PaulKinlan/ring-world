@@ -53,6 +53,20 @@ async function liveContext(): Promise<AudioContext> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+async function pollStats(
+  handle: ReturnType<typeof startAmbienceAudio>,
+  ready: (stats: Awaited<ReturnType<typeof handle.stats>>) => boolean,
+  maxWaitMs = 2000,
+): Promise<Awaited<ReturnType<typeof handle.stats>>> {
+  const deadline = performance.now() + maxWaitMs;
+  let stats = await handle.stats();
+  while (!ready(stats) && performance.now() < deadline) {
+    await sleep(50);
+    stats = await handle.stats();
+  }
+  return stats;
+}
+
 describe('startAmbienceAudio', () => {
   it('renders finite wind, attenuates under shelter, and goes silent in vacuum (shared & copy paths)', async () => {
     const exposed = await renderTailRms(viewBuffer({ h: 500, prevH: 500, s: 10.4, prevS: 10 }), {
@@ -87,8 +101,7 @@ describe('startAmbienceAudio', () => {
       });
       await handle.ready;
       handle.setParams({ waterProximity: 1, waterFlow: 0.8 });
-      await sleep(350);
-      const s = await handle.stats();
+      const s = await pollStats(handle, (stats) => stats.blocks > 0 && stats.waterLevel > 0.15);
       handle.stop();
       await ctx.close();
       expect(s.blocks).toBeGreaterThan(0);
@@ -132,8 +145,13 @@ describe('startAmbienceAudio', () => {
     const calm = (await handle.stats()).windLevel;
     // >1 override clamps to 1 (gale) rather than exploding gain.
     handle.setWindOverride(5);
-    await sleep(450);
-    const gale = (await handle.stats()).windLevel;
+    await sleep(250);
+    const gale = (
+      await pollStats(
+        handle,
+        (stats) => Number.isFinite(stats.windLevel) && stats.windLevel > calm * 2,
+      )
+    ).windLevel;
     // NaN resets override cleanly without poisoning DSP state.
     handle.setWindOverride(Number.NaN);
     await sleep(250);

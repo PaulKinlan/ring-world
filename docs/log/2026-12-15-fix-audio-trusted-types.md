@@ -20,6 +20,7 @@
    - Added `packages/audio/src/trusted-worklet.test.ts` (unit coverage for valid prod/dev URLs, negative cases, shared `GLOBAL_POLICY_SYM` reuse, passthrough without `trustedTypes`, sync-throw rejection, and a source scan asserting `0` raw `audioWorklet.addModule(` outside `trusted-worklet.ts` and `36` `addTrustedAudioWorkletModule(` call sites).
    - Updated `apps/web/src/audio/worklet-dist.test.ts` to assert all `36` loaders use `addTrustedAudioWorkletModule(` alongside `?worker&url` and `0` raw `audioWorklet.addModule(`.
    - Updated `apps/web/src/skeleton/trusted-types.test.ts` to verify `/@fs/` is allowed only when `isDev: true` and rejected when `isDev: false`.
+   - Replaced fixed wall-clock `sleep(350)` / `sleep(450)` waits in `packages/audio/src/ambience/start.browser.test.ts` with bounded `pollStats` polling (up to `2000 ms`, keeping all assertions intact) to eliminate a CPU-contention race where `waterLevel` reached `0.127` at `350 ms` under parallel browser check load.
 
 ## Notes
 - `@arcward/audio` has `15` `*.browser.test.ts` files (including `all-worklets.browser.test.ts` exercising 23 worklets in real Chromium where native `window.trustedTypes` is active), so Stage 2 will run full `pnpm check --strict` under `[chromium-slot]`.
