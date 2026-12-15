@@ -853,7 +853,7 @@ export function startApp(opts: AppOptions): App {
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
       look: [p.look[0], p.look[1]],
-      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION),
+      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION, resolvedFlags),
       mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
     };
     safeReplaceState(hist, link(a));
@@ -1040,7 +1040,8 @@ export function startApp(opts: AppOptions): App {
       const sendRing = (p: Place, expectedRingGen = ringGen) => {
         if (stopped || ringGen !== expectedRingGen) return;
         const activeSpec = app.spec ?? spec;
-        const timeS = timeForT(activeSpec, p.pos, app.address.t ?? DEFAULT_START_DAY_FRACTION);
+        const t = app.address.t ?? DEFAULT_START_DAY_FRACTION;
+        const timeS = timeForT(activeSpec, p.pos, t, app.flags);
         lastView = {
           pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
           look: [p.look[0], p.look[1]],
@@ -1207,7 +1208,7 @@ export function startApp(opts: AppOptions): App {
           timeS: m.timeS,
           mode: m.mode,
         };
-        const a = addressFromView(activeSpec, app.address, m);
+        const a = addressFromView(activeSpec, app.address, m, app.flags);
         sync.push(a);
         const now = performance.now();
         if (now - lastObsAddress < obsAddressMs) return;

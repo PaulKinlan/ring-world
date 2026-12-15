@@ -70,6 +70,12 @@ import {
   SPECIES_FROND_META_FLOATS,
   syncTreeSpeciesPalettes,
 } from './canopy-archetypes.ts';
+
+type FloraGrammarSet =
+  | ReadonlyMap<string, FloraGrammarInput>
+  | Readonly<Record<string, FloraGrammarInput>>
+  | readonly FloraGrammarInput[];
+
 import cullWgsl from './cull.wgsl?raw';
 import {
   createFrondCardLibrary,
@@ -644,10 +650,7 @@ export interface TreePassOptions {
   /** Initial `prefers-reduced-motion` state freezing foliage wind sway & leaf flutter cleanly. */
   reducedMotion?: boolean;
   /** Optional ring-seeded `FloraGrammar` overrides for pigments, frond card layers, and dusk glow. */
-  floraGrammars?:
-    | ReadonlyMap<string, FloraGrammarInput>
-    | Readonly<Record<string, FloraGrammarInput>>
-    | null;
+  floraGrammars?: FloraGrammarSet | null;
   /** Lazily stream colour-free frond relief cards post-first-view (default `true`). */
   frondStreaming?: boolean;
 }
@@ -679,10 +682,7 @@ export class TreePass implements RenderPass {
   readonly #packScratch = new Uint32Array(MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_U32S);
   readonly #speciesPaletteData = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
   readonly #speciesFrondMetaData = new Float32Array(MAX_TREE_SPECIES * SPECIES_FROND_META_FLOATS);
-  #floraGrammars:
-    | ReadonlyMap<string, FloraGrammarInput>
-    | Readonly<Record<string, FloraGrammarInput>>
-    | null = null;
+  #floraGrammars: FloraGrammarSet | null = null;
   readonly #cullConfigBuf = new ArrayBuffer(CULL_CONFIG_BYTES);
   readonly #cullConfigF32 = new Float32Array(this.#cullConfigBuf);
   readonly #cullConfigU32 = new Uint32Array(this.#cullConfigBuf);
@@ -925,13 +925,7 @@ export class TreePass implements RenderPass {
   constructor(opts: TreePassOptions = {}) {
     this.#opts = opts;
     this.#species = opts.species ?? defaultPlantSpecies();
-    this.#floraGrammars = opts.floraGrammars ?? null;
-    syncTreeSpeciesPalettes(
-      this.#species,
-      this.#floraGrammars,
-      this.#speciesPaletteData,
-      this.#speciesFrondMetaData,
-    );
+    this.#applyFloraGrammars(opts.floraGrammars ?? null);
     this.#poolClient = opts.pool ?? null;
     this.#explicitRingKey = opts.ringKey;
     this.#quality = opts.initialQuality ?? 'low';
@@ -985,20 +979,44 @@ export class TreePass implements RenderPass {
   /** Replaces the linear bark/leaf colour table (e.g. for custom biome presets in tests). */
   setSpecies(species: readonly PlantSpecies[]): void {
     this.#species = species;
-    this.setFloraGrammars(this.#floraGrammars);
+    this.#applyFloraGrammars(this.#floraGrammars);
   }
 
   /** Applies per-ring star-spectrum `FloraGrammar` overrides & frond card assignments (#5677). */
-  setFloraGrammars(
-    grammars:
+  setFloraGrammars(grammars: FloraGrammarSet | null): void {
+    if (grammars === this.#floraGrammars) return;
+    this.#applyFloraGrammars(grammars);
+  }
+
+  #applyFloraGrammars(grammars: FloraGrammarSet | null): void {
+    let resolved:
       | ReadonlyMap<string, FloraGrammarInput>
       | Readonly<Record<string, FloraGrammarInput>>
-      | null,
-  ): void {
-    this.#floraGrammars = grammars;
+      | null = null;
+    if (Array.isArray(grammars)) {
+      if (grammars.length > 0) {
+        const rec: Record<string, FloraGrammarInput> = {};
+        let treeSlot = 0;
+        for (let i = 0; i < this.#species.length; i++) {
+          const sp = this.#species[i];
+          if (sp?.kind === 'tree') {
+            rec[sp.id] = grammars[treeSlot % grammars.length] as FloraGrammarInput;
+            treeSlot++;
+          }
+        }
+        resolved = rec;
+      }
+      this.#floraGrammars = grammars.length > 0 ? grammars : null;
+    } else {
+      this.#floraGrammars = grammars;
+      resolved = grammars as
+        | ReadonlyMap<string, FloraGrammarInput>
+        | Readonly<Record<string, FloraGrammarInput>>
+        | null;
+    }
     syncTreeSpeciesPalettes(
       this.#species,
-      grammars,
+      resolved,
       this.#speciesPaletteData,
       this.#speciesFrondMetaData,
     );

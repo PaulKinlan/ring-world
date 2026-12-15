@@ -773,7 +773,7 @@ export function attachOneillCylinder(
           };
     const look = next === 'open' && currentView !== null ? currentView.look : pose.look;
     const dayFrac = app.address.t ?? 0.42;
-    const timeS = timeForT(spec, spawn, dayFrac);
+    const timeS = timeForT(spec, spawn, dayFrac, app.flags);
     const mode = next === 'open' ? (currentView?.mode ?? 'fly') : 'fly';
 
     app.updateRing({
