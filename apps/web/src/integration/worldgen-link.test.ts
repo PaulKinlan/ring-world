@@ -23,9 +23,9 @@ import {
   overviewStartColumn,
   ringContext,
 } from '@arcward/worldgen';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { attachCraftLookaheadRenderBridge } from '../craft/lookahead.ts';
-
+import { lazyRenderWorldgen } from './worldgen-lazy.ts';
 import {
   createWorldgenHeightSampler,
   type GenPool,
@@ -48,6 +48,12 @@ import {
   WATERFALLS_PROVINCE_WINDOW,
   type WorldgenHeightSampler,
 } from './worldgen-link.ts';
+
+// The existing suites exercise the loaded path synchronously; the lazy (not yet loaded) path
+// has its own suite in `worldgen-lazy.test.ts` (#6538).
+beforeAll(async () => {
+  await lazyRenderWorldgen.load();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
