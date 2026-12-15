@@ -11,7 +11,7 @@ import { ringContext } from '../../../context/ring-context.ts';
 import { generateWaterNetwork, generateWaterNetworkForCarve } from '../network.ts';
 import { provinceIdOf } from '../province.ts';
 import { buildTree, buildTreeTs } from '../tree.ts';
-import { WATER_FLOOD_KERNEL_WASM_B64 } from './bytes.ts';
+import { WATER_FLOOD_KERNEL_WASM_B64, WATER_GRID_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   accumulateDischargeWasm,
   applyRouteNoiseWasm,
@@ -46,26 +46,41 @@ describe('water/network/wasm flood-kernel (#736)', () => {
     resetWaterFloodWasmForTest();
   });
 
-  it('compiles synchronously under <= 4,096 B with zero imports, atob-free decode, and build.ts --check parity', () => {
+  it('compiles flood-kernel and grid-kernel synchronously under <= 4,096 B with zero imports, atob-free decode, v128 SIMD, and build.ts --check parity', () => {
     const wasmDir = dirname(fileURLToPath(import.meta.url));
-    const bytes = new Uint8Array(readFileSync(join(wasmDir, 'flood-kernel.wasm')));
-    expect(bytes.byteLength).toBeGreaterThan(0);
-    expect(bytes.byteLength).toBeLessThanOrEqual(WATER_FLOOD_WASM_MAX_BYTES);
-    expect(WebAssembly.validate(bytes)).toBe(true);
+    const floodBytes = new Uint8Array(readFileSync(join(wasmDir, 'flood-kernel.wasm')));
+    const gridBytes = new Uint8Array(readFileSync(join(wasmDir, 'grid-kernel.wasm')));
+    expect(floodBytes.byteLength).toBeGreaterThan(0);
+    expect(floodBytes.byteLength).toBeLessThanOrEqual(WATER_FLOOD_WASM_MAX_BYTES);
+    expect(gridBytes.byteLength).toBeGreaterThan(0);
+    expect(gridBytes.byteLength).toBeLessThanOrEqual(WATER_FLOOD_WASM_MAX_BYTES);
+    expect(WebAssembly.validate(floodBytes)).toBe(true);
+    expect(WebAssembly.validate(gridBytes)).toBe(true);
 
     const origAtob = globalThis.atob;
     try {
       (globalThis as { atob?: unknown }).atob = undefined;
-      const decoded = decodeWaterFloodWasmBase64(WATER_FLOOD_KERNEL_WASM_B64);
-      expect(Buffer.compare(bytes, decoded)).toBe(0);
+      expect(
+        Buffer.compare(floodBytes, decodeWaterFloodWasmBase64(WATER_FLOOD_KERNEL_WASM_B64)),
+      ).toBe(0);
+      expect(
+        Buffer.compare(gridBytes, decodeWaterFloodWasmBase64(WATER_GRID_KERNEL_WASM_B64)),
+      ).toBe(0);
     } finally {
       (globalThis as { atob?: unknown }).atob = origAtob;
     }
 
-    const mod = new WebAssembly.Module(bytes);
-    expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    expect(WebAssembly.Module.imports(new WebAssembly.Module(floodBytes))).toEqual([]);
+    expect(WebAssembly.Module.imports(new WebAssembly.Module(gridBytes))).toEqual([]);
     expect(isWaterFloodWasmReady()).toBe(true);
-    expect(getWaterFloodWasmByteLength()).toBe(bytes.byteLength);
+    expect(getWaterFloodWasmByteLength()).toBe(floodBytes.byteLength);
+
+    const floodWat = readFileSync(join(wasmDir, 'flood-kernel.wat'), 'utf8');
+    const gridWat = readFileSync(join(wasmDir, 'grid-kernel.wat'), 'utf8');
+    expect(floodWat).toContain('i32x4.');
+    expect(floodWat).toContain('f64x2.');
+    expect(gridWat).toContain('i32x4.');
+    expect(gridWat).toContain('f64x2.');
 
     if (hasWat2Wasm()) {
       execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
@@ -180,6 +195,7 @@ describe('water/network/wasm flood-kernel (#736)', () => {
     const u8 = new Uint8Array(4);
     const i32 = new Int32Array(4);
     expect(fillProvinceMaskWasm(0, 4, 0, 0, 1, 1, 1, 1, 0, f64, f64, u8)).toBe(false);
+    expect(fillProvinceMaskWasm(2, 2, 0, 0, 1, 1, 1, 1, 25, f64, f64, u8)).toBe(false);
     expect(fillProvinceMaskWasm(100_000, 100_000, 0, 0, 1, 1, 1, 1, 0, f64, f64, u8)).toBe(false);
     expect(applyRouteNoiseWasm(2, 2, 0, 1, 1, 1, 2, 0, 1, 1, f64, i32, u8, f64)).toBe(false);
     expect(applyRouteNoiseWasm(2, 2, 0, 1, 1, 1, 2, 4, Number.NaN, 1, f64, i32, u8, f64)).toBe(

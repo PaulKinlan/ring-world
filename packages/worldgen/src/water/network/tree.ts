@@ -742,12 +742,22 @@ function buildTreeImpl(
   for (const c of crossings) if (c.dir === 0 && c.cell >= 0) cap(c.cell, c.heightM);
 
   // Discharge: runoff from every cell plus the sources, summed downstream.
+  // `b.order[0..orderLength)` enumerates every CELL_IN cell in one dense branchless slice.
   const dry = node.rainMm < DRY_RAIN_MM;
   const runoff = (node.rainMm * 0.001 * cellM * cellM * RUNOFF_FRACTION) / SECONDS_PER_YEAR;
-  for (let idx = 0; idx < n; idx++) {
-    if (((b.flags[idx] as number) & CELL_IN) !== 0) {
+  const orderLen = b.orderLength;
+  const orderArr = b.order;
+  if (dry) {
+    for (let k = 0; k < orderLen; k++) {
+      const idx = orderArr[k] as number;
       b.q[idx] = runoff;
-      if (!dry) b.qPerennial[idx] = runoff;
+      b.area[idx] = 1;
+    }
+  } else {
+    for (let k = 0; k < orderLen; k++) {
+      const idx = orderArr[k] as number;
+      b.q[idx] = runoff;
+      b.qPerennial[idx] = runoff;
       b.area[idx] = 1;
     }
   }
@@ -834,9 +844,11 @@ export function finishTree(
   const speedMps = new Float32Array(b.n);
   const wet = b.node.rainMm >= WET_RAIN_MM;
   let chanCount = 0;
-  for (let idx = 0; idx < b.n; idx++) {
+  const orderLen = b.orderLength;
+  const orderArr = b.order;
+  for (let k = 0; k < orderLen; k++) {
+    const idx = orderArr[k] as number;
     const f = b.flags[idx] as number;
-    if ((f & CELL_IN) === 0) continue;
     if ((f & (CELL_SEA | CELL_LAKE)) !== 0) {
       const d = (b.level[idx] as number) - (b.ground[idx] as number);
       depthM[idx] = Math.max(d, 0);

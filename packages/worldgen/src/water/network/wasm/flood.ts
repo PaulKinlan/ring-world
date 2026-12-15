@@ -4,7 +4,7 @@
 // `flood-kernel.wasm` is strictly <= 4,096 bytes with zero imports and an `atob`-free
 // `B64_LUT` base64 decoder so `new WebAssembly.Module(bytes)` compiles synchronously in
 // Workers, AudioWorklet, browsers, and Node, while falling back cleanly to pure TS.
-import { WATER_FLOOD_KERNEL_WASM_B64 } from './bytes.ts';
+import { WATER_FLOOD_KERNEL_WASM_B64, WATER_GRID_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const WATER_FLOOD_WASM_MAX_BYTES = 4096;
 const MAX_WASM_BYTES = 0x4000_0000;
@@ -14,36 +14,6 @@ const WORKSPACE_BASE = 128;
 
 export interface FloodWasmExports {
   readonly mem: WebAssembly.Memory;
-  fillProvinceMask(
-    nx: number,
-    ny: number,
-    originS: number,
-    originU: number,
-    cellM: number,
-    half: number,
-    Ls: number,
-    Lu: number,
-    selfIdx: number,
-    sxPtr: number,
-    syPtr: number,
-    flagsPtr: number,
-  ): void;
-  applyRouteNoise(
-    nx: number,
-    ny: number,
-    originU: number,
-    cellM: number,
-    half: number,
-    netSeed: number,
-    routeSeed: number,
-    period: number,
-    step: number,
-    amp: number,
-    colSwPtr: number,
-    colGiPtr: number,
-    flagsPtr: number,
-    groundPtr: number,
-  ): void;
   solvePriorityFlood(
     nx: number,
     ny: number,
@@ -81,11 +51,58 @@ export interface FloodWasmExports {
   ): void;
 }
 
+export interface GridWasmExports {
+  readonly mem: WebAssembly.Memory;
+  fillProvinceMask(
+    nx: number,
+    ny: number,
+    originS: number,
+    originU: number,
+    cellM: number,
+    half: number,
+    Ls: number,
+    Lu: number,
+    selfIdx: number,
+    sxPtr: number,
+    syPtr: number,
+    flagsPtr: number,
+    colXPtr: number,
+  ): void;
+  applyRouteNoise(
+    nx: number,
+    ny: number,
+    originU: number,
+    cellM: number,
+    half: number,
+    netSeed: number,
+    routeSeed: number,
+    period: number,
+    step: number,
+    amp: number,
+    colSwPtr: number,
+    colGiPtr: number,
+    flagsPtr: number,
+    groundPtr: number,
+    colIx0Ptr: number,
+    colIx1Ptr: number,
+    colSxPtr: number,
+  ): void;
+}
+
 interface FloodWasmState {
   readonly exports: FloodWasmExports;
   lastBuffer: ArrayBuffer | null;
   i32: Int32Array;
   u8: Uint8Array;
+  f64: Float64Array;
+}
+
+interface GridWasmState {
+  readonly exports: GridWasmExports;
+  lastBuffer: ArrayBuffer | null;
+  i32: Int32Array;
+  u8: Uint8Array;
+  f32: Float32Array;
   f64: Float64Array;
 }
 
@@ -118,6 +135,7 @@ export function decodeWaterFloodWasmBase64(b64: string): Uint8Array<ArrayBuffer>
 }
 
 let cachedState: FloodWasmState | null | undefined;
+let cachedGridState: GridWasmState | null | undefined;
 let cachedByteLength = 0;
 let forceDisabledForTest = false;
 
@@ -129,6 +147,7 @@ export function setWaterFloodWasmDisabledForTest(disabled: boolean): void {
 /** Clears cached WASM module/instance state for fallback/init tests. */
 export function resetWaterFloodWasmForTest(): void {
   cachedState = undefined;
+  cachedGridState = undefined;
   cachedByteLength = 0;
   forceDisabledForTest = false;
 }
@@ -174,7 +193,23 @@ function refreshViews(s: FloodWasmState): void {
   }
 }
 
-function ensureBytes(s: FloodWasmState, neededBytes: number): boolean {
+function refreshGridViews(s: GridWasmState): void {
+  const buf = s.exports.mem.buffer;
+  if (s.lastBuffer !== buf) {
+    s.lastBuffer = buf;
+    s.i32 = new Int32Array(buf);
+    s.u8 = new Uint8Array(buf);
+    s.f32 = new Float32Array(buf);
+    s.f64 = new Float64Array(buf);
+    writeDirs(s.i32);
+  }
+}
+
+function ensureBytes(
+  s: { exports: { mem: WebAssembly.Memory } },
+  neededBytes: number,
+  isGrid = false,
+): boolean {
   if (
     !Number.isFinite(neededBytes) ||
     neededBytes < HEADER_SUMMARY_BYTES ||
@@ -191,7 +226,8 @@ function ensureBytes(s: FloodWasmState, neededBytes: number): boolean {
       return false;
     }
   }
-  refreshViews(s);
+  if (isGrid) refreshGridViews(s as GridWasmState);
+  else refreshViews(s as FloodWasmState);
   return s.exports.mem.buffer.byteLength >= neededBytes;
 }
 
@@ -214,8 +250,6 @@ function getState(): FloodWasmState | null {
     const exports = inst.exports as unknown as FloodWasmExports;
     if (
       !exports.mem ||
-      typeof exports.fillProvinceMask !== 'function' ||
-      typeof exports.applyRouteNoise !== 'function' ||
       typeof exports.solvePriorityFlood !== 'function' ||
       typeof exports.accumulateDischarge !== 'function'
     ) {
@@ -242,17 +276,65 @@ function getState(): FloodWasmState | null {
   return cachedState;
 }
 
-/** True when synchronous `flood-kernel.wasm` compiled successfully in this runtime. */
+function getGridState(): GridWasmState | null {
+  if (forceDisabledForTest) return null;
+  if (cachedGridState !== undefined) return cachedGridState;
+  if (typeof WebAssembly !== 'object' || WebAssembly === null) {
+    cachedGridState = null;
+    return null;
+  }
+  try {
+    const bytes = decodeWaterFloodWasmBase64(WATER_GRID_KERNEL_WASM_B64);
+    if (bytes.byteLength === 0 || bytes.byteLength > WATER_FLOOD_WASM_MAX_BYTES) {
+      cachedGridState = null;
+      return null;
+    }
+    const mod = new WebAssembly.Module(bytes);
+    const inst = new WebAssembly.Instance(mod);
+    const exports = inst.exports as unknown as GridWasmExports;
+    if (
+      !exports.mem ||
+      typeof exports.fillProvinceMask !== 'function' ||
+      typeof exports.applyRouteNoise !== 'function'
+    ) {
+      cachedGridState = null;
+      return null;
+    }
+    const buf = exports.mem.buffer;
+    if (buf.byteLength < WORKSPACE_BASE) {
+      cachedGridState = null;
+      return null;
+    }
+    const i32 = new Int32Array(buf);
+    cachedGridState = {
+      exports,
+      lastBuffer: buf,
+      i32,
+      u8: new Uint8Array(buf),
+      f32: new Float32Array(buf),
+      f64: new Float64Array(buf),
+    };
+  } catch {
+    cachedGridState = null;
+  }
+  return cachedGridState;
+}
+
+/** True when synchronous `flood-kernel.wasm` & `grid-kernel.wasm` compiled successfully. */
 export function isWaterFloodWasmReady(): boolean {
-  return getState() !== null;
+  return getState() !== null && getGridState() !== null;
 }
 
 function align8(x: number): number {
   return (x + 7) & ~7;
 }
 
+function align16(x: number): number {
+  return (x + 15) & ~15;
+}
+
 /**
- * Wasm-accelerated 5x5 Voronoi province membership mask matching `tree.ts` lines 431-455 bit-for-bit.
+ * Wasm-accelerated 5x5 Voronoi province membership mask matching `tree.ts` bit-for-bit.
  */
 export function fillProvinceMaskWasm(
   nx: number,
@@ -268,21 +350,30 @@ export function fillProvinceMaskWasm(
   sy: Float64Array,
   flags: Uint8Array,
 ): boolean {
-  const s = getState();
-  if (!s || nx <= 0 || ny <= 0 || flags.length < nx * ny || sx.length < 25 || sy.length < 25) {
+  const s = getGridState();
+  if (
+    !s ||
+    nx <= 0 ||
+    ny <= 0 ||
+    selfIdx < 0 ||
+    selfIdx >= 25 ||
+    flags.length < nx * ny ||
+    sx.length < 25 ||
+    sy.length < 25
+  ) {
     return false;
   }
   const n = nx * ny;
   const sxPtr = WORKSPACE_BASE;
   const syPtr = sxPtr + 25 * 8;
-  // flood-kernel.wat reserves 200 bytes at syPtr + 200 for row-hoisted ddy^2[0..24].
-  const flagsPtr = syPtr + 25 * 8 + 25 * 8;
+  // grid-kernel.wat reserves 960 bytes at syPtr + 200 for sorted Voronoi sites & row ddy^2 scratch.
+  const colXPtr = align16(syPtr + 25 * 8 + 960);
+  const flagsPtr = align8(colXPtr + nx * 8);
   const totalBytes = align8(flagsPtr + n);
-  if (!ensureBytes(s, totalBytes)) return false;
+  if (!ensureBytes(s, totalBytes, true)) return false;
 
   s.f64.set(sx.subarray(0, 25), sxPtr >> 3);
   s.f64.set(sy.subarray(0, 25), syPtr >> 3);
-  s.u8.fill(0, flagsPtr, flagsPtr + n);
 
   s.exports.fillProvinceMask(
     nx | 0,
@@ -297,6 +388,7 @@ export function fillProvinceMaskWasm(
     sxPtr,
     syPtr,
     flagsPtr,
+    colXPtr,
   );
   flags.set(s.u8.subarray(flagsPtr, flagsPtr + n));
   return true;
@@ -304,7 +396,7 @@ export function fillProvinceMaskWasm(
 
 /**
  * Wasm-accelerated sub-metre jitter, smooth routing noise, and `CELL_SEA` marking matching
- * `tree.ts` lines 460-487 bit-for-bit.
+ * `tree.ts` bit-for-bit.
  */
 export function applyRouteNoiseWasm(
   nx: number,
@@ -322,7 +414,7 @@ export function applyRouteNoiseWasm(
   flags: Uint8Array,
   ground: Float64Array,
 ): boolean {
-  const s = getState();
+  const s = getGridState();
   if (
     !s ||
     nx <= 0 ||
@@ -345,10 +437,13 @@ export function applyRouteNoiseWasm(
   const n = nx * ny;
   const colSwPtr = WORKSPACE_BASE;
   const colGiPtr = align8(colSwPtr + nx * 8);
-  const flagsPtr = align8(colGiPtr + nx * 4);
+  const colIx0Ptr = align8(colGiPtr + nx * 4);
+  const colIx1Ptr = align8(colIx0Ptr + nx * 4);
+  const colSxPtr = align8(colIx1Ptr + nx * 4);
+  const flagsPtr = align8(colSxPtr + nx * 8);
   const groundPtr = align8(flagsPtr + n);
   const totalBytes = align8(groundPtr + n * 8);
-  if (!ensureBytes(s, totalBytes)) return false;
+  if (!ensureBytes(s, totalBytes, true)) return false;
 
   s.f64.set(colSw.subarray(0, nx), colSwPtr >> 3);
   s.i32.set(colGi.subarray(0, nx), colGiPtr >> 2);
@@ -370,6 +465,9 @@ export function applyRouteNoiseWasm(
     colGiPtr,
     flagsPtr,
     groundPtr,
+    colIx0Ptr,
+    colIx1Ptr,
+    colSxPtr,
   );
 
   flags.set(s.u8.subarray(flagsPtr, flagsPtr + n));
