@@ -11,6 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -172,6 +173,7 @@ export {
 
 export class WorldMarkingsPass implements RenderPass {
   readonly name = 'world-markings';
+  readonly authoredVisibility = new AuthoredVisibility();
   readonly order = WORLD_MARKINGS_PASS_ORDER;
 
   #initToken = 0;
@@ -573,7 +575,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.#camPos.h = ctx.view.h;
 
     const visible = packVisibleMarkingsInto(
-      this.#items,
+      this.authoredVisibility.visible(this.#items),
       this.#camPos,
       ring.circumferenceM,
       this.#instanceData,

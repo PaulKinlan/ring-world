@@ -4,6 +4,7 @@
 // `hideAgents` filtering, allocates zero objects in `encode()`, and emits zero GPU draws when
 // dormant or when 0 visible avatars remain.
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
+import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
@@ -78,6 +79,7 @@ export type ExplorerAvatarsPassSkipReason =
 
 export class ExplorerAvatarsPass implements RenderPass {
   readonly name = 'explorer-avatars';
+  readonly authoredVisibility = new AuthoredVisibility();
   readonly order = EXPLORER_AVATARS_PASS_ORDER;
 
   #initToken = 0;
@@ -259,10 +261,11 @@ export class ExplorerAvatarsPass implements RenderPass {
       this.#preparedSeq = seq;
       return;
     }
+    const avatars = this.authoredVisibility.visible(this.#avatars);
     const packed = packExplorerAvatarsInto(
       this.#uniforms,
       this.#storage,
-      this.#avatars,
+      avatars,
       ring,
       ctx.view,
       ctx.timeS,
@@ -277,7 +280,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     const part = partitionExplorerInstances(
       this.#storage,
       packed.instances,
-      this.#avatars,
+      avatars,
       ctx.view.h,
       ring.radiusM,
       ctx.timeS,
@@ -356,10 +359,11 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
+    const avatars = this.authoredVisibility.visible(this.#avatars);
     const packed = packExplorerAvatarsInto(
       this.#uniforms,
       this.#storage,
-      this.#avatars,
+      avatars,
       ring,
       ctx.view,
       ctx.timeS,
@@ -386,7 +390,7 @@ export class ExplorerAvatarsPass implements RenderPass {
         ? partitionExplorerInstances(
             this.#storage,
             packed.instances,
-            this.#avatars,
+            avatars,
             ctx.view.h,
             ring.radiusM,
             ctx.timeS,
