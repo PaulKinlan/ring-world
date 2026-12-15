@@ -111,6 +111,9 @@ describe('worldgen tile water-carve WAT/WASM kernels', () => {
       const mod = new WebAssembly.Module(embedded);
       expect(WebAssembly.Module.imports(mod), `${filename} zero imports`).toEqual([]);
     }
+    const segWat = readFileSync(join(wasmDir, 'tile-seg-kernel.wat'), 'utf8');
+    expect(segWat).toContain('f64x2.');
+    expect(segWat).toContain('v128.');
   });
 
   it('matches JS carveInSet bit-for-bit across all 5 ring classes, rivers, lakes, wraps, rims, and LODs', () => {
@@ -329,6 +332,40 @@ describe('worldgen tile water-carve WAT/WASM kernels', () => {
     expect(
       carveTileGridWasm(ctx, set, colSAbs, 0, Number.NaN, baseH, false, wasmHeights),
     ).toBeNull();
+
+    // Boundary odd-tail test: single-column segment right at c0 = c1 = 66, r0 = r1 = 66 (idx = 4488).
+    const tailProv: ProvinceCarve = {
+      ...synth,
+      count: 1,
+      ax: new Float64Array([66]),
+      ay: new Float64Array([129]),
+      bx: new Float64Array([66]),
+      by: new Float64Array([130]),
+      sa: new Float64Array([2]),
+      sb: new Float64Array([2]),
+      ha: new Float64Array([6]),
+      hb: new Float64Array([6]),
+      da: new Float64Array([4]),
+      db: new Float64Array([4]),
+      va: new Float64Array([2]),
+      vb: new Float64Array([2]),
+      valley: new Float64Array([16]),
+      m1: new Float64Array([0]),
+      m2: new Float64Array([0]),
+      reach: new Float64Array([0.5]),
+      flags: new Uint8Array([SEG_RIVER]),
+      bucketStart: new Int32Array([0, 1]),
+      bucketItems: new Int32Array([0]),
+    };
+    const tailSet = createCarveSet();
+    tailSet.ctx = ctx;
+    tailSet.provinces.push(tailProv);
+    baseH.fill(20);
+    const tailRes = carveTileGridWasm(ctx, tailSet, colSAbs, 0, 1, baseH, false, wasmHeights);
+    expect(tailRes).not.toBeNull();
+    const tailInfo = emptyWaterInfo();
+    const tailRef = carveInSet(tailSet, colSAbs[66] as number, 65, 20, false, tailInfo);
+    expect(wasmHeights[4488]).toBe(Math.fround(tailRef));
   });
 
   it('accelerates generateTile across small and great rings well within Rule-9 budget via measureBudget', async () => {

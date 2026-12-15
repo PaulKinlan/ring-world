@@ -16,7 +16,8 @@ import {
   type TelescopeView,
   telescopeView,
 } from './index.ts';
-import { carveFineTelescopeBorder } from './view-carve.ts';
+import { carveFineTelescopeBorder, carveFineTelescopeBorderWasm } from './view-carve.ts';
+import { scrWasmBorder, scrWasmWater } from './view-carve-mask.ts';
 
 const amber = ringContext(ringSpecFromName('amber-hollow', {}).spec);
 const small = ringContext(ringSpecFromName('telescope-test', presets.small ?? {}).spec);
@@ -208,6 +209,42 @@ describe('telescopeView', () => {
       for (let i = 0; i < W * W; i++) {
         expect(fastBits[i], `${preset} width=${widthM} idx=${i} height bits`).toBe(refBits[i]);
         expect(fastWater[i], `${preset} width=${widthM} idx=${i} water kind`).toBe(refWater[i]);
+      }
+
+      const wasmBorderCopy = new Float64Array(baseBorder);
+      const wasmWaterCopy = new Uint8Array(W * W).fill(99);
+      const usedWasm = carveFineTelescopeBorderWasm(
+        ctx,
+        set,
+        W,
+        s0,
+        u0,
+        step,
+        colSAbs,
+        rowU,
+        rowValid,
+        wasmBorderCopy,
+        wasmWaterCopy,
+      );
+      if (usedWasm) {
+        for (let i = 0; i < W * W; i++) {
+          expect(
+            Math.fround(scrWasmBorder[i] as number),
+            `${preset} width=${widthM} idx=${i} wasm f32 height`,
+          ).toBe(Math.fround(refBorder[i] as number));
+          expect(scrWasmWater[i], `${preset} width=${widthM} idx=${i} wasm water kind`).toBe(
+            refWater[i],
+          );
+        }
+      } else {
+        for (let i = 0; i < W * W; i++) {
+          expect(wasmBorderCopy[i], `${preset} width=${widthM} idx=${i} fallback height`).toBe(
+            refBorder[i],
+          );
+          expect(wasmWaterCopy[i], `${preset} width=${widthM} idx=${i} fallback water kind`).toBe(
+            refWater[i],
+          );
+        }
       }
     }
   });

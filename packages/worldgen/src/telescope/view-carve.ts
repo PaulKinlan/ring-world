@@ -6,9 +6,15 @@
 // completely and evaluate pre-hoisted cell `gullyDepth` + `waterLevelM` sea checks directly,
 // preserving strict 0-ULP bit-identical heights and water kinds across coarse provinces, fine
 // sublattices, `s = 0` wrap seams, and rim boundaries.
-import { floorMod, WATER_KIND_IDS } from '@arcward/core';
+import {
+  floorMod,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  WATER_KIND_IDS,
+} from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
 import type { ProvinceCarve } from '../water/carve/prepare.ts';
+import { carveTileGridWasm, hasTileCarveWasmRuntime } from '../water/carve/tile-wasm/runtime.ts';
 import { type CarveSet, carveInSet } from '../water/carve/valley.ts';
 import { interiorRimU } from '../water/fine/sublattice.ts';
 import {
@@ -47,8 +53,14 @@ import {
   scrRowRu,
   scrRowUIn,
   scrRowVal,
+  scrSubBaseH,
+  scrSubColSAbs,
+  scrSubOutH,
+  scrWasmBorder,
+  scrWasmWater,
   scrWaterInfo,
 } from './view-carve-mask.ts';
+import { isTelescopeWasmAvailable } from './wasm/runtime.ts';
 
 /**
  * Populates `border` & `borderWater` across the `W x W` fine view grid with strict 0-ULP parity
@@ -420,4 +432,132 @@ export function carveFineTelescopeBorder(
       borderWater[idx] = scrWaterInfo.kind;
     }
   }
+}
+
+const WASM_FINE_W = 2 * TILE_MATERIAL_SAMPLES; // 130
+
+function fillDefaultBorderWater(
+  W: number,
+  waterLevelM: number,
+  rowValid: Uint8Array,
+  border: Float64Array,
+  borderWater: Uint8Array,
+): void {
+  for (let r = 0; r < W; r++) {
+    const row = r * W;
+    if ((rowValid[r] as number) === 0) {
+      borderWater.fill(0, row, row + W);
+      continue;
+    }
+    for (let c = 0; c < W; c++) {
+      const idx = row + c;
+      borderWater[idx] = (border[idx] as number) < waterLevelM ? WATER_KIND_IDS.sea : 0;
+    }
+  }
+}
+
+/**
+ * Batch-carves the `130 x 130` fine telescope border (`W = 130`) across a `2 x 2` grid of
+ * `67 x 67` sub-tiles via `carveTileGridWasm` (`0` new WASM bytes) when WASM is enabled and all
+ * rows lie inside `[-halfWidthM, +halfWidthM]` without rim clamping.
+ *
+ * When the WASM path runs, writes `f32`-precision carved heights into `scrWasmBorder` and water
+ * kinds into `scrWasmWater` while leaving `border` untouched (preserving uncarved `f64` base
+ * heights) and returns `true`; otherwise runs `carveFineTelescopeBorder` in-place on `border` /
+ * `borderWater` and returns `false`.
+ */
+export function carveFineTelescopeBorderWasm(
+  ctx: RingContext,
+  set: CarveSet,
+  W: number,
+  s0: number,
+  u0: number,
+  step: number,
+  colSAbs: Float64Array,
+  rowU: Float64Array,
+  rowValid: Uint8Array,
+  border: Float64Array,
+  borderWater: Uint8Array,
+): boolean {
+  const fg = set.fineGrid;
+  if (set.provinces.length === 0 && !fg) {
+    fillDefaultBorderWater(W, ctx.waterLevelM, rowValid, border, borderWater);
+    return false;
+  }
+
+  if (
+    W !== WASM_FINE_W ||
+    !isTelescopeWasmAvailable() ||
+    !hasTileCarveWasmRuntime() ||
+    (fg !== null && fg.blocksAround < 3) ||
+    u0 - step < -ctx.halfWidthM ||
+    u0 + (W - 2) * step > ctx.halfWidthM
+  ) {
+    carveFineTelescopeBorder(ctx, set, W, colSAbs, rowU, rowValid, border, borderWater);
+    return false;
+  }
+
+  const C = ctx.spec.circumferenceM;
+  const subColSAbs = scrSubColSAbs;
+  const subBaseH = scrSubBaseH;
+  const subOutH = scrSubOutH;
+  const outBorder = scrWasmBorder;
+  const outWater = scrWasmWater;
+
+  for (let qy = 0; qy < 2; qy++) {
+    const rInt0 = qy * TILE_MATERIAL_SAMPLES;
+    const baseTuVert = u0 / step + (rInt0 - 1);
+    for (let qx = 0; qx < 2; qx++) {
+      const cInt0 = qx * TILE_MATERIAL_SAMPLES;
+      for (let tc = 0; tc < TILE_HEIGHT_SAMPLES; tc++) {
+        const srcC = cInt0 + tc - 1;
+        subColSAbs[tc] =
+          srcC >= 0 && srcC < W ? (colSAbs[srcC] as number) : floorMod(s0 + (srcC - 1) * step, C);
+      }
+
+      subBaseH.fill(0);
+      const cFrom = cInt0 === 0 ? 0 : cInt0 - 1;
+      const cTo = cInt0 === 0 ? TILE_HEIGHT_SAMPLES - 1 : WASM_FINE_W;
+      const dstCol0 = cInt0 === 0 ? 1 : 0;
+      for (let tr = 0; tr < TILE_HEIGHT_SAMPLES; tr++) {
+        const srcR = rInt0 + tr - 1;
+        if (srcR >= 0 && srcR < W) {
+          subBaseH.set(
+            border.subarray(srcR * W + cFrom, srcR * W + cTo),
+            tr * TILE_HEIGHT_SAMPLES + dstCol0,
+          );
+        }
+      }
+
+      const res = carveTileGridWasm(
+        ctx,
+        set,
+        subColSAbs,
+        baseTuVert,
+        step,
+        subBaseH,
+        true,
+        subOutH,
+      );
+      if (res === null) {
+        carveFineTelescopeBorder(ctx, set, W, colSAbs, rowU, rowValid, border, borderWater);
+        return false;
+      }
+
+      const kinds = res.waterKind;
+      for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+        const dstOff = (rInt0 + vy) * W + cInt0;
+        const hOff = (vy + 1) * TILE_HEIGHT_SAMPLES + 1;
+        outBorder.set(subOutH.subarray(hOff, hOff + TILE_MATERIAL_SAMPLES), dstOff);
+        if (kinds) {
+          const mOff = vy * TILE_MATERIAL_SAMPLES;
+          outWater.set(kinds.subarray(mOff, mOff + TILE_MATERIAL_SAMPLES), dstOff);
+        } else {
+          outWater.fill(0, dstOff, dstOff + TILE_MATERIAL_SAMPLES);
+        }
+      }
+    }
+  }
+
+  return true;
 }
