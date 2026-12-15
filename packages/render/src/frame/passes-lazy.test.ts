@@ -309,6 +309,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
       );
     }
     for (const excluded of [
+      'craft',
       'sky',
       'atmosphere',
       'debug',
@@ -589,6 +590,95 @@ describe('Renderer lazy pass lifecycle & structural pass hooks (#4765 Slice #1)'
       expect(slipstreamCalls).toBe(0);
     } finally {
       r.destroy();
+    }
+  });
+
+  it('defers dormant CraftPass in worker lazy mode until active craft telemetry arrives (#6321)', async () => {
+    const target = new EventTarget();
+    vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
+    vi.stubGlobal('removeEventListener', target.removeEventListener.bind(target));
+    let craftLoadCalls = 0;
+    let craftStates = 0;
+    const craftPass: RenderPass & { setCraftState(s: CraftTelemetry): void } = {
+      ...makeStubPass('craft', 330),
+      setCraftState() {
+        craftStates++;
+      },
+    };
+    const terrainPass = makeStubPass('terrain', 200);
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(['render-terrain', CRAFT_FLAG]),
+      quality: 'low',
+      lazyPasses: [
+        {
+          id: 'terrain',
+          meta: { flag: 'render-terrain' },
+          load: async () => ({ flag: 'render-terrain', default: () => terrainPass }),
+        },
+        {
+          id: 'craft',
+          meta: { flag: CRAFT_FLAG },
+          load: async () => {
+            craftLoadCalls++;
+            return { flag: CRAFT_FLAG, default: () => craftPass };
+          },
+        },
+      ],
+      gpu: makeFakeGpu(),
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['terrain']));
+      expect(craftLoadCalls).toBe(0);
+
+      // Inactive 'none' craft telemetry keeps CraftPass unloaded.
+      r.setCraftState({
+        tier: 'none',
+        mounted: false,
+        speedMps: 0,
+        velS: 0,
+        velU: 0,
+        velH: 0,
+        altAglM: 0,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: true,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+      await Promise.resolve();
+      expect(craftLoadCalls).toBe(0);
+      expect(r.stats.passes).toEqual(['terrain']);
+
+      // Activating craft dynamically loads CraftPass, mounts it, and forwards the telemetry snapshot.
+      r.setCraftState({
+        tier: 'flycycle',
+        mounted: true,
+        speedMps: 42,
+        velS: 42,
+        velU: 0,
+        velH: 0,
+        altAglM: 3,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: false,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['terrain', 'craft']));
+      expect(craftLoadCalls).toBe(1);
+      expect(craftStates).toBe(1);
+    } finally {
+      r.destroy();
+      vi.unstubAllGlobals();
     }
   });
 });

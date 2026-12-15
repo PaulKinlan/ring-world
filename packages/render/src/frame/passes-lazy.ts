@@ -4,7 +4,13 @@
 // `import()` loaders so dormant optional passes stay in split on-demand chunks off bare `/`.
 //
 // Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
-import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
+import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  type FrameContext,
+  type RenderPass,
+  type RingSpec,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type {
   LifeDensityMode,
@@ -35,17 +41,42 @@ export class LazyEcology {
   #mode: LifeDensityMode = 'minimal';
   #loading = false;
   #destroyed = false;
+  #craftPendingReconcile = false;
   readonly #requested: ReadonlySet<string>;
 
   constructor(
     requested: ReadonlySet<string>,
     listen = typeof document === 'undefined' && typeof globalThis.addEventListener === 'function',
+    deferCraft = false,
   ) {
     this.#requested = requested;
     this.flags = new Set(requested);
+    if (listen && deferCraft) this.flags.delete(CRAFT_FLAG);
     if (!listen) return;
     for (const id of ids) this.flags.delete(id);
     globalThis.addEventListener('message', this.#receive);
+  }
+
+  /** Restores `CRAFT_FLAG` on active craft telemetry so `CraftPass` stays off bare `/` until needed (#6321). */
+  activateCraft(
+    state: Pick<CraftTelemetry, 'tier' | 'mounted'>,
+    canReconcileNow: boolean,
+  ): boolean {
+    if (state.tier === 'none' && !state.mounted) return false;
+    if (!this.#requested.has(CRAFT_FLAG) || this.flags.has(CRAFT_FLAG)) return false;
+    this.flags.add(CRAFT_FLAG);
+    if (!canReconcileNow) {
+      this.#craftPendingReconcile = true;
+      return false;
+    }
+    return true;
+  }
+
+  /** Returns and clears whether craft activated mid-pass-init and still needs reconciliation. */
+  consumeCraftPending(): boolean {
+    const pending = this.#craftPendingReconcile;
+    this.#craftPendingReconcile = false;
+    return pending;
   }
 
   readonly #receive = (ev: MessageEvent): void => {
@@ -285,8 +316,8 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
 
 /**
  * Default-on bare `/` pass ids bundled into a single lazy chunk (`./default-passes.ts`) so cold
- * boot fetches 1 chunk instead of 36 staggered per-pass chunks (`#5607`), while keeping all ~126
- * opt-in and demoted scenery passes split on demand.
+ * boot fetches 1 chunk instead of 35 staggered per-pass chunks (`#5607`), while keeping all ~127
+ * opt-in and dormant/demoted passes (`craft`, scenery extras, etc.) split on demand (#6321).
  */
 export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
   'ambient',
@@ -297,7 +328,6 @@ export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
   'caves-lighting',
   'clouds',
   'contact-shadows',
-  'craft',
   'digging',
   'echo-stones',
   'ecology',
@@ -334,9 +364,9 @@ function loadDefaultPassesBundle(): Promise<typeof import('./default-passes.ts')
   return defaultPassesBundlePromise;
 }
 
-// Negative globs exclude the 36 bundled default-on passes so Vite emits zero
+// Negative globs exclude the 35 bundled default-on passes so Vite emits zero
 // `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings and zero 100-byte facade chunks while still
-// auto-discovering every opt-in and future `src/*/pass.ts` folder.
+// auto-discovering every opt-in, dormant, and future `src/*/pass.ts` folder.
 const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
   import.meta.glob<PassModule>([
     '../*/pass.ts',
@@ -348,7 +378,6 @@ const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
     '!../caves-lighting/pass.ts',
     '!../clouds/pass.ts',
     '!../contact-shadows/pass.ts',
-    '!../craft/pass.ts',
     '!../digging/pass.ts',
     '!../echo-stones/pass.ts',
     '!../ecology/pass.ts',
