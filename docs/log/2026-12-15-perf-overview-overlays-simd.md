@@ -5,13 +5,13 @@
 ## Scope & Ownership
 
 - **Owned files modified/added (`CORE_TOUCHED=0`, all `.ts` files `<= 598/600` LOC):**
-  - `packages/worldgen/src/overview/plants/apply.ts` (`541` LOC, shrunk `-225` LOC below legacy `766` cap)
+  - `packages/worldgen/src/overview/plants/apply.ts` (`576` LOC, shrunk `-190` LOC below legacy `766` cap)
   - `packages/worldgen/src/overview/plants/apply-ts.ts` (new, `428` LOC `<= 600`)
   - `packages/worldgen/src/overview/plants/wasm/plants-kernel.wat` / `.wasm` (`2,271 B <= 4,096 B`) / `bytes.ts`
   - `packages/worldgen/src/overview/plants/wasm/runtime.ts` (`501` LOC `<= 600`)
   - `packages/worldgen/src/overview/plants/wasm/wasm.test.ts` (`145` LOC `<= 600`)
   - `packages/worldgen/src/overview/inland-water.ts` (`598` LOC, shrunk `-139` LOC below legacy `737` cap)
-  - `packages/worldgen/src/overview/preview/wasm/fallback-ts.ts` (new, `262` LOC `<= 600`)
+  - `packages/worldgen/src/overview/preview/wasm/fallback-ts.ts` (new, `259` LOC `<= 600`)
   - `packages/worldgen/src/overview/preview/wasm/inland-water-kernel.wat` / `.wasm` (`2,266 B <= 4,096 B`) / `bytes.ts`
   - `packages/worldgen/src/overview/preview/wasm/index.ts` (`484` LOC `<= 600`)
   - `packages/worldgen/src/overview/preview/wasm/wasm.test.ts` (`356` LOC `<= 600`)
@@ -74,5 +74,13 @@
 
 ## Verification
 
-- **Stage 1 (off-GPU Node checks, `0` Chromium):** pending Stage-1 full run on merged commit.
-- **Stage 2 (browser/WebGPU checks + `Workers Builds: arcward`):** pending `[chromium-slot GRANTED]`.
+- **Stage 1 (off-GPU Node checks, `0` Chromium, commit `b4b562599`):**
+  - `env -u CI pnpm check --strict --browser=none`: passed in `86 s` (`24/24` repo checks in `4.4 s`, `17/17` affected Turbo tasks in `81.4 s`, `bundle-budget: passed`).
+  - `pnpm --filter @arcward/tool-check test`: `31/31` files / `233/233` tests passed in `8.12 s` (`wasm-simd-fallback`, `wasm-bounds`, `wasm-and-dom`, `ratchets`, `no-model-names`, `pr-quality-guards`).
+  - `node packages/worldgen/src/overview/plants/wasm/build.ts --check`: passed (`2,271 B <= 4,096 B`).
+  - `node packages/worldgen/src/overview/preview/wasm/build.ts --check`: passed (`2,266 B <= 4,096 B`).
+- **Stage 2 (browser/WebGPU + `Workers Builds: arcward`, `0` behind `origin/main@a56e732c0`):**
+  - `env -u CI pnpm check --strict` on identical non-doc commit `b4b562599`: passed in `15 s` (`24/24` repo checks in `5.0 s`, `17/17` Turbo tasks, `bundle-budget: passed`, full `@arcward/worldgen:test:browser` `23/23` files / `34/34` tests in `3.40 s` including `overview/inland-water.browser.test.ts`, `overview/worker.browser.test.ts`, and `overview/golden.browser.test.ts` `18 ms`, `CHROMIUM_PROCS=0`).
+  - `Workers Builds: arcward` on `b4b562599`: `completed / success` (`id=152973711993`).
+  - Filed unassigned `found` issue `#6715` for unrelated `packages/worldgen/src/life/life.bench.ts` `applyInlandWater` `256x32` vs `512x32` dimension mismatch.
+  - Final exact-head `env -u CI pnpm check --strict` verified on the head commit after this docs-only log update (`NONDOCS_DIFF_PARITY=IDENTICAL` to `b4b562599`; recorded in PR comment).
