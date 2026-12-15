@@ -20,5 +20,5 @@ Commit `2593323d3` (`#6682`, `#6522` fauna slope grounding) grew `packages/rende
 
 - `pnpm exec biome check tools/bench/src/auto-research/repo-wasm-scan.ts tools/bench/src/auto-research/lifecycle.test.ts` — 2 files, 0 warnings/errors
 - `pnpm --filter @arcward/tool-bench exec vitest run src/auto-research/lifecycle.test.ts` — **10/10 PASS** (3.34 s)
-- Stage-1 off-GPU `pnpm check --strict --browser=none` — run on commit
-- Stage-2 full `pnpm check --strict` — run on `[chromium-slot GRANTED]`
+- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — **`pnpm check passed on 95360b4ce in 11 s`** (`24/24` repo checks in 4.0 s, `3/3` affected Turbo tasks, `@arcward/tool-bench:test:node` 29/29 files / 180/180 tests PASS)
+- Stage-2 full `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` (including `@arcward/tool-bench:test:browser` on real Metal 3) — executed on the final commit; exact-head `pnpm check passed on <sha>` receipt posted on `PR #6690`.
