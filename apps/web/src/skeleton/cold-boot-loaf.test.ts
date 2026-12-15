@@ -92,7 +92,7 @@ describe('cold-boot LoAF slicing (#6249)', () => {
     expect(gens[0]?.port2.close).not.toHaveBeenCalled();
   });
 
-  it('staggers bare launchers/tool-dock and options observers across separate yielded frames', async () => {
+  it('staggers secondary attachments across yielded frames and defers options observers until Options opens or customBindings exist (#6645)', async () => {
     const frameResolvers: Array<() => void> = [];
     const yieldFrame = () =>
       new Promise<void>((resolve) => {
@@ -105,46 +105,144 @@ describe('cold-boot LoAF slicing (#6249)', () => {
 
     const stops: Array<() => void> = [];
     const lazyErrors: string[] = [];
-    const done = scheduleSecondaryBootAttachments(
-      {
-        app: { flags: [], input: undefined } as unknown as App,
-        isStopped: () => false,
-        attachOptions: true,
-        enableBareLaunchers: false,
-        enableToolDock: false,
-        craftNeedsModelsPass: false,
-        modelsFlagActive: false,
-        activeFlagNames: new Set(),
-        explicitFlagNames: new Set(),
-        openRenderPort: () => null,
-        openSimPort: () => null,
-        closePort: () => {},
-        pushStop: (fn) => stops.push(fn),
-        reportLazy: (_err, kind) => lazyErrors.push(kind),
+    let hasDialog = false;
+    let observerCallback: (() => void) | null = null;
+    let observerDisconnected = false;
+    const prevMutationObserver = globalThis.MutationObserver;
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    const fakeDoc = {
+      body: {},
+      querySelector: (sel: string) => (sel === 'dialog.aw-opt-dialog' && hasDialog ? {} : null),
+    } as unknown as Document;
+    const fakeWin = {
+      localStorage: { getItem: () => null },
+      addEventListener: (ev: string, fn: (e: Event) => void) => {
+        let s = winListeners.get(ev);
+        if (!s) {
+          s = new Set();
+          winListeners.set(ev, s);
+        }
+        s.add(fn);
       },
-      { yieldFrame, enqueue },
-    );
-
-    // Frame 0: nothing queued before first yieldAnimationFrame().
-    expect(frameResolvers).toHaveLength(1);
-    expect(enqueue).not.toHaveBeenCalled();
-
-    // First frame resolves: triggers next yieldAnimationFrame() for options observers rather than stacking.
-    frameResolvers.shift()?.();
-    await Promise.resolve();
-    expect(frameResolvers).toHaveLength(1);
-    expect(enqueue).not.toHaveBeenCalled();
-
-    // Second frame resolves: options observers load and enqueue via enqueueFlagMount.
-    frameResolvers.shift()?.();
-    await done;
-    await vi.waitFor(
-      () => {
-        expect(enqueue).toHaveBeenCalledTimes(4);
+      removeEventListener: (ev: string, fn: (e: Event) => void) => {
+        winListeners.get(ev)?.delete(fn);
       },
-      { timeout: 5_000 },
-    );
-    expect(lazyErrors).toEqual([]);
+    } as unknown as Window;
+
+    globalThis.MutationObserver = class {
+      constructor(cb: () => void) {
+        observerCallback = cb;
+      }
+      observe(): void {}
+      disconnect(): void {
+        observerDisconnected = true;
+      }
+    } as unknown as typeof MutationObserver;
+
+    try {
+      const done = scheduleSecondaryBootAttachments(
+        {
+          app: { flags: [], input: undefined } as unknown as App,
+          isStopped: () => false,
+          attachOptions: true,
+          enableBareLaunchers: false,
+          enableToolDock: false,
+          craftNeedsModelsPass: false,
+          modelsFlagActive: false,
+          activeFlagNames: new Set(),
+          explicitFlagNames: new Set(),
+          openRenderPort: () => null,
+          openSimPort: () => null,
+          closePort: () => {},
+          pushStop: (fn) => stops.push(fn),
+          reportLazy: (_err, kind) => lazyErrors.push(kind),
+          doc: fakeDoc,
+          win: fakeWin,
+        },
+        { yieldFrame, enqueue },
+      );
+
+      // Frame 0: nothing queued before first yieldAnimationFrame().
+      expect(frameResolvers).toHaveLength(1);
+      expect(enqueue).not.toHaveBeenCalled();
+
+      // First frame resolves: triggers next yieldAnimationFrame() for options watcher rather than stacking.
+      frameResolvers.shift()?.();
+      await Promise.resolve();
+      expect(frameResolvers).toHaveLength(1);
+      expect(enqueue).not.toHaveBeenCalled();
+
+      // Second frame resolves: registers 1 lightweight watcher without loading any options chunks yet.
+      frameResolvers.shift()?.();
+      await done;
+      await new Promise((r) => setTimeout(r, 15));
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(observerCallback).not.toBeNull();
+      expect(winListeners.get('arcward:postcard')?.size ?? 0).toBe(1);
+
+      // Opening `dialog.aw-opt-dialog` disconnects the watcher and loads all 4 options extensions.
+      hasDialog = true;
+      (observerCallback as (() => void) | null)?.();
+      expect(observerDisconnected).toBe(true);
+      await vi.waitFor(
+        () => {
+          expect(enqueue).toHaveBeenCalledTimes(4);
+        },
+        { timeout: 5_000 },
+      );
+      expect(lazyErrors).toEqual([]);
+      for (const s of stops) s();
+
+      // Saved customBindings in localStorage hydrates bindings-editor immediately without loading the other 3 dialog sections.
+      const customEnqueue = vi.fn();
+      const customFrames: Array<() => void> = [];
+      const customStops: Array<() => void> = [];
+      hasDialog = false;
+      const customWin = {
+        ...fakeWin,
+        localStorage: { getItem: () => '{"customBindings":{"forward":["KeyI"]}}' },
+      } as unknown as Window;
+      const customDone = scheduleSecondaryBootAttachments(
+        {
+          app: { flags: [], input: undefined } as unknown as App,
+          isStopped: () => false,
+          attachOptions: true,
+          enableBareLaunchers: false,
+          enableToolDock: false,
+          craftNeedsModelsPass: false,
+          modelsFlagActive: false,
+          activeFlagNames: new Set(),
+          explicitFlagNames: new Set(),
+          openRenderPort: () => null,
+          openSimPort: () => null,
+          closePort: () => {},
+          pushStop: (fn) => customStops.push(fn),
+          reportLazy: (_err, kind) => lazyErrors.push(kind),
+          doc: fakeDoc,
+          win: customWin,
+        },
+        {
+          yieldFrame: () =>
+            new Promise<void>((resolve) => {
+              customFrames.push(resolve);
+            }),
+          enqueue: customEnqueue,
+        },
+      );
+      customFrames.shift()?.();
+      await Promise.resolve();
+      customFrames.shift()?.();
+      await customDone;
+      await vi.waitFor(
+        () => {
+          expect(customEnqueue).toHaveBeenCalledTimes(1);
+        },
+        { timeout: 5_000 },
+      );
+      for (const s of customStops) s();
+    } finally {
+      globalThis.MutationObserver = prevMutationObserver;
+    }
   });
 
   it('defers non-critical main.ts DOM metadata and housekeeping off synchronous top-level evaluation', () => {

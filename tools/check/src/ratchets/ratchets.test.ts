@@ -93,8 +93,8 @@ describe('anti-bloat ratchets (#5445)', () => {
       expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(75_000);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(40_000);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeLessThanOrEqual(50_000);
-      expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeGreaterThan(80_000);
-      expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeLessThanOrEqual(102_000);
+      expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeGreaterThan(60_000);
+      expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeLessThanOrEqual(78_000);
       expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeGreaterThan(5_000);
       expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeLessThanOrEqual(12_000);
       expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeGreaterThan(150_000);
