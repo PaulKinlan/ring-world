@@ -289,7 +289,7 @@ const RENDER_SHARED_GROUP = {
  */
 const SIM_OPTIN_SHARED_GROUP = {
   name: 'sim-optin-shared',
-  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|cairns|coriolis-hops|cylinder-physics|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook)\.ts$)/,
+  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|cairns|coriolis-hops|cylinder-physics|digging|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook|runtime-core|system-core|worker-port-lazy|excavation)\.ts$)/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -299,7 +299,7 @@ const SIM_OPTIN_SHARED_GROUP = {
 
 const WORLDGEN_OPTIN_SHARED_GROUP = {
   name: 'worldgen-optin-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life)[\\/]/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:ecology|features|life[\\/]tree-of-life|volume|transit|faults|groves|hull|journeys|telescope)[\\/]/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
