@@ -434,7 +434,7 @@ describe('fetchLoopback (#5812)', () => {
 });
 
 describe('waitForCollectorReady (#6144)', () => {
-  it('retries slow 503 startup and transient socket errors until /_/health returns ok: true', async () => {
+  it.each([500, 503])('retries startup HTTP %i and socket errors', async (status) => {
     let nowMs = 0;
     const sleeps: number[] = [];
     let calls = 0;
@@ -452,7 +452,7 @@ describe('waitForCollectorReady (#6144)', () => {
         calls += 1;
         if (calls === 1) {
           return new Response(JSON.stringify({ error: 'collector unavailable' }), {
-            status: 503,
+            status,
             headers: { 'content-type': 'application/json' },
           });
         }
@@ -572,7 +572,7 @@ describe('waitForCollectorReady (#6144)', () => {
     expect(socketResetCalls).toBe(2);
   });
 
-  it('bounds total wait to totalTimeoutMs and reports elapsed attempts clearly', async () => {
+  it.each([500, 503])('bounds and reports persistent HTTP %i retries', async (status) => {
     let nowMs = 0;
     let calls = 0;
     await expect(
@@ -587,10 +587,10 @@ describe('waitForCollectorReady (#6144)', () => {
         fetchFn: async () => {
           calls += 1;
           nowMs += 400;
-          return new Response(JSON.stringify({ error: 'collector unavailable' }), { status: 503 });
+          return new Response(JSON.stringify({ error: 'collector unavailable' }), { status });
         },
       }),
-    ).rejects.toThrow('did not become ready within 1000 ms (2 attempts, last=HTTP 503)');
+    ).rejects.toThrow(`did not become ready within 1000 ms (2 attempts, last=HTTP ${status})`);
     expect(calls).toBe(2);
   });
 });
