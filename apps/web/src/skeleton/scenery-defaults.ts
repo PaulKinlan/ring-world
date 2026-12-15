@@ -6,7 +6,7 @@ import type { FrameContext, RenderInit, RenderPass } from '@arcward/core';
 /**
  * Default High-only scenery pass list kept on bare `/` under the Deep Sweep Serene Core
  * baseline (`2026-12-12-deep-sweep-serene-core-and-pruning`, `#5374`). `arch-optics` stays ON
- * by default for the overhead orbital ring arch silhouette; the remaining 45 spectacle passes sit in
+ * by default for the overhead orbital ring arch silhouette; the remaining 43 spectacle passes sit in
  * `SCENERY_EXTRAS_FLAGS` and are reachable via `?flags=<name>` or `?flags=scenery`.
  *
  * Left out on a low-quality start (never phones or Low), gated off at runtime whenever
@@ -17,13 +17,12 @@ import type { FrameContext, RenderInit, RenderPass } from '@arcward/core';
 export const SCENERY_DEFAULT_FLAGS: readonly string[] = ['arch-optics'];
 
 /**
- * The 45 High-only scenery spectacle passes demoted off bare `/` defaults to opt-in (`#5374`).
+ * The 43 High-only scenery spectacle passes demoted off bare `/` defaults to opt-in (`#5374`).
  * Request any pass individually with `?flags=<name>` or enable the full set with `?flags=scenery`.
  */
 export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
   'airglow-limb',
   'alpine-spindrift',
-  'anticrepuscular-rays',
   'arch-earthshine',
   'axial-beams',
   'banner-clouds',
@@ -49,7 +48,6 @@ export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
   'lagoon-shafts',
   'langmuir-foam',
   'lenticular-caps',
-  'nacreous-clouds',
   'noctilucent-clouds',
   'oneill-mirror-glint',
   'river-rapids',

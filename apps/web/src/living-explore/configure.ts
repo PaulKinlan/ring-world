@@ -66,7 +66,7 @@ export function flagByName(
 
 /**
  * Lightweight, always-safe zero-HUD world-life & atmospheric spectacles included directly in
- * default `?flags=living-explore` (Living Explore v7 — 60 passes). Every flag maps to a live
+ * default `?flags=living-explore` (Living Explore v7 — 57 passes). Every flag maps to a live
  * auto-discovered `packages/render/src/<name>/pass.ts` pass activated directly via
  * `opts.workerFlags -> app.ts -> render.send({ type: 'init', flags }) -> enabledPasses()`
  * (zero extra HUD widgets, zero layout overlap, coalesced Metal 3 render passes with strict
@@ -90,7 +90,6 @@ export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
   'airglow-limb',
   'water-caustics',
   'sand-devils',
-  'nacreous-clouds',
   'iceberg-drift',
   'lenticular-caps',
   'cylinder-cityglow',
@@ -99,9 +98,7 @@ export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
   'canopy-mist',
   // v6 Wave 600–700 verified zero-HUD spectacles
   'diamond-dust',
-  'anticrepuscular-rays',
   'volcanic-embers',
-  'zodiacal-band',
   'blossom-drift',
   'sea-phosphor',
   'halo-sundogs',

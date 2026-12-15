@@ -6,7 +6,6 @@ import {
   createAlpineSpindriftScratch,
   packAlpineSpindriftInto,
 } from '../alpine-spindrift/placement.ts';
-import { createAnticrepuscularRaysPass } from '../anticrepuscular-rays/pass.ts';
 import { createArchEarthshinePass } from '../arch-earthshine/pass.ts';
 import { createAxialBeamsPass } from '../axial-beams/pass.ts';
 import {
@@ -43,7 +42,6 @@ import {
   createLenticularCapsScratch,
   packLenticularCapsInto,
 } from '../lenticular-caps/placement.ts';
-import { createNacreousCloudsPass } from '../nacreous-clouds/pass.ts';
 import { createNoctilucentCloudsPass } from '../noctilucent-clouds/pass.ts';
 import { createOneillMirrorGlintPass } from '../oneill-mirror-glint/pass.ts';
 import { packRiverRapidsInto, RiverRapidsCellCache } from '../river-rapids/placement.ts';
@@ -1505,7 +1503,7 @@ describe('BoundedCellCache', () => {
     }
   });
 
-  it('Wave 4 (#5009): all 22 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
+  it('Wave 4 (#5009): all 20 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
     const greatArchBase = ringSpecFromName('audit-great-arch', {
       ...presets.great,
       oceanFraction: 0.35,
@@ -1700,19 +1698,7 @@ describe('BoundedCellCache', () => {
           return gpu.makeCtx(greatArch, { h: 25 });
         },
       },
-      // Batch 2: Twilight / Dawn / Dusk (7)
-      {
-        name: 'anticrepuscular-rays',
-        create: () => createAnticrepuscularRaysPass(),
-        activate: (p, gpu) => {
-          (p as ReturnType<typeof createAnticrepuscularRaysPass>).setDebugOverride({
-            sunElevRad: 0.05,
-            sunAzRad: 0.4 + Math.PI,
-            strength: 1,
-          });
-          return gpu.makeCtx(greatArch, { pitch: 0.1, yaw: 0.4 });
-        },
-      },
+      // Batch 2: Twilight / Dawn / Dusk (5)
       {
         name: 'green-flash',
         create: () => createGreenFlashPass(),
@@ -1724,18 +1710,6 @@ describe('BoundedCellCache', () => {
             strength: 1,
           });
           return gpu.makeCtx(greatArch, { pitch: 0.0, yaw: 0.4 });
-        },
-      },
-      {
-        name: 'nacreous-clouds',
-        create: () => createNacreousCloudsPass(),
-        activate: (p, gpu) => {
-          (p as ReturnType<typeof createNacreousCloudsPass>).setDebugOverride({
-            sunElevRad: 0.04,
-            sunAzRad: 0.4,
-            strength: 1,
-          });
-          return gpu.makeCtx(greatArch, { pitch: 0.15, yaw: 0.4 });
         },
       },
       {
@@ -1886,7 +1860,7 @@ describe('BoundedCellCache', () => {
       },
     ];
 
-    expect(wave4Passes).toHaveLength(22);
+    expect(wave4Passes).toHaveLength(20);
 
     for (const entry of wave4Passes) {
       // 1. Dormant daytime great-arch spawn: 0 boot shaders/pipelines/buffers on init() AND dormant encode().
