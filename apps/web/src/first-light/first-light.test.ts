@@ -957,4 +957,50 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     expect(seedEvents).toHaveLength(1);
     ctrl.stop();
   });
+
+  it('defers arrival teleport until sim publishes a grounded live view and cancels on late user input or movement (#6641)', () => {
+    // 1. Ungrounded boot (readLiveView() === null, readCurrentView() returns h=0 lastView):
+    // must NOT teleport to h=0; instead waits for the first grounded sim 'view' and frames there.
+    const ungrounded = makeFakeApp({ name: 'amber-reach', pos: { ts0: 0, s: 120, u: 40, h: 0 } });
+    let livePose: { tick: number; pos: RingPos; look: readonly [number, number] } | null = null;
+    (ungrounded.app as { readLiveView: () => typeof livePose }).readLiveView = () => livePose;
+
+    const ctrl1 = attachFirstLight(ungrounded.app, { getRingContext: () => null });
+    expect(ungrounded.sent.some((m) => m.type === 'teleport')).toBe(false);
+
+    const groundedPos: RingPos = { ts0: 0, s: 120, u: 40, h: 42.5 };
+    livePose = { tick: 1, pos: groundedPos, look: [0.1, 0] };
+    ungrounded.emitSim('view', { pos: groundedPos, look: [0.1, 0], mode: 'walk' });
+    const teleports1 = ungrounded.sent.filter((m) => m.type === 'teleport');
+    expect(teleports1).toHaveLength(1);
+    expect(teleports1[0]?.pos).toEqual(groundedPos);
+    ctrl1.stop();
+
+    // 2. Late user input before grounded view arrives cancels deferred arrival teleport completely.
+    const acted = makeFakeApp({ name: 'amber-reach', pos: { ts0: 0, s: 120, u: 40, h: 0 } });
+    let userActed = false;
+    (acted.app as { readLiveView: () => typeof livePose }).readLiveView = () => null;
+    const ctrl2 = attachFirstLight(acted.app, {
+      getRingContext: () => null,
+      shouldSkipArrivalFraming: () => userActed,
+    });
+    expect(acted.sent.some((m) => m.type === 'teleport')).toBe(false);
+    userActed = true;
+    acted.emitSim('view', { pos: groundedPos, look: [0.1, 0], mode: 'walk' });
+    expect(acted.sent.some((m) => m.type === 'teleport')).toBe(false);
+    ctrl2.stop();
+
+    // 3. Horizontal movement during target selection aborts arrival teleport so walking never snaps back.
+    const moving = makeFakeApp({ name: 'amber-reach', pos: groundedPos });
+    let reads = 0;
+    (moving.app as { readLiveView: () => typeof livePose }).readLiveView = () => {
+      reads += 1;
+      return reads === 1
+        ? { tick: 2, pos: groundedPos, look: [0, 0] }
+        : { tick: 5, pos: { ts0: 0, s: 120.8, u: 40, h: 42.5 }, look: [0, 0] };
+    };
+    const ctrl3 = attachFirstLight(moving.app, { getRingContext: () => null });
+    expect(moving.sent.some((m) => m.type === 'teleport')).toBe(false);
+    ctrl3.stop();
+  });
 });

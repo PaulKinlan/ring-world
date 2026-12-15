@@ -28,13 +28,16 @@ import {
   validateHeadlessAgentPoseInput,
 } from './agent-bridge.ts';
 import {
+  type BroadcastScratch,
+  broadcastPoseToShard,
+  createBroadcastScratch,
+} from './broadcast-rank.ts';
+import {
   clampPoseVelocityEnvelope,
   decodePosePacket,
   encodePosePacket,
-  type InterestPeerCandidate,
   POSE_PACKET_VERSION,
   type PosePacket,
-  selectInterestTiers,
 } from './codec.ts';
 import {
   isValidAttachment,
@@ -67,8 +70,9 @@ export { regionShardDoId, type ShardSocketAttachment };
 interface ActorRuntimeState {
   pose: PosePacket | null;
   lastPoseAtMs: number;
-  /** Sliding 1-second message timestamps for exact `20/s` warn & `>40/s` kick enforcement. */
+  /** Sliding 1-second message timestamps + O(1) head cursor for `20/s` warn & `>40/s` kick enforcement. */
   msgTimestampsMs: number[];
+  msgTimestampsHead: number;
   /** Per-target-entity last broadcast timestamp for MP3 interest cadence gating. */
   lastSentBySender: Map<number, number>;
 }
@@ -116,6 +120,11 @@ export class RegionShardDO {
   #nextEntityId = 1;
   readonly #actors = new Map<number, ActorRuntimeState>();
   readonly #virtualAgents = new Map<string, VirtualAgentSession>();
+  readonly #attachmentCache = new WeakMap<DoWebSocketLike, ShardSocketAttachment>();
+  readonly #broadcastScratch: BroadcastScratch = createBroadcastScratch();
+  readonly #readAttachmentBound = (ws: DoWebSocketLike): ShardSocketAttachment | null =>
+    this.#readAttachment(ws);
+  readonly #actorStateBound = (entityId: number): ActorRuntimeState => this.#actorState(entityId);
   #hydrated = false;
   #hydratingPromise: Promise<void> | null = null;
   #dirtyWhileUnhydrated = false;
@@ -178,9 +187,13 @@ export class RegionShardDO {
   }
 
   #readAttachment(ws: DoWebSocketLike): ShardSocketAttachment | null {
+    const cached = this.#attachmentCache.get(ws);
+    if (cached !== undefined) return cached;
     try {
       const raw = ws.deserializeAttachment();
-      return isValidAttachment(raw) ? raw : null;
+      if (!isValidAttachment(raw)) return null;
+      this.#attachmentCache.set(ws, raw);
+      return raw;
     } catch {
       return null;
     }
@@ -189,7 +202,13 @@ export class RegionShardDO {
   #actorState(entityId: number): ActorRuntimeState {
     let st = this.#actors.get(entityId);
     if (!st) {
-      st = { pose: null, lastPoseAtMs: 0, msgTimestampsMs: [], lastSentBySender: new Map() };
+      st = {
+        pose: null,
+        lastPoseAtMs: 0,
+        msgTimestampsMs: [],
+        msgTimestampsHead: 0,
+        lastSentBySender: new Map(),
+      };
       this.#actors.set(entityId, st);
     }
     return st;
@@ -384,6 +403,7 @@ export class RegionShardDO {
     };
     this.#state.acceptWebSocket(ws, [opts.actorKind]);
     ws.serializeAttachment(attachment);
+    this.#attachmentCache.set(ws, { ...attachment });
     this.#actorState(entityId);
     this.#schedulePersistVirtualAgents();
     safeSend(
@@ -559,6 +579,7 @@ export class RegionShardDO {
    * `peer_left` cleanly to connected viewers so ghost avatars never linger.
    */
   sweepExpiredAgents(nowMs = this.#now()): number[] {
+    if (this.#virtualAgents.size === 0) return [];
     const expiredEntityIds: number[] = [];
     for (const [authorId, session] of this.#virtualAgents.entries()) {
       if (nowMs >= session.expiresAtMs) {
@@ -689,7 +710,7 @@ export class RegionShardDO {
     }
 
     const nowMs = this.#now();
-    this.sweepExpiredAgents(nowMs);
+    if (this.#virtualAgents.size > 0) this.sweepExpiredAgents(nowMs);
     const senderState = this.#actorState(att.entityId);
     const rateDecision = this.#recordAndCheckRate(senderState, nowMs);
     if (rateDecision === 'kick') {
@@ -780,6 +801,7 @@ export class RegionShardDO {
   /** Cloudflare Hibernation API close handler (echoes RFC 6455 close frame so clients close immediately). */
   webSocketClose(ws: DoWebSocketLike, code = 1000, reason = ''): void {
     const att = this.#readAttachment(ws);
+    this.#attachmentCache.delete(ws);
     const echoCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
     safeClose(ws, echoCode, reason);
     if (!att) return;
@@ -794,12 +816,19 @@ export class RegionShardDO {
   #recordAndCheckRate(state: ActorRuntimeState, nowMs: number): 'ok' | 'warn' | 'kick' {
     const cutoff = nowMs - 1_000;
     const list = state.msgTimestampsMs;
-    while (list.length > 0 && (list[0] ?? 0) <= cutoff) {
-      list.shift();
+    let head = state.msgTimestampsHead;
+    while (head < list.length && (list[head] ?? 0) <= cutoff) {
+      head += 1;
     }
     list.push(nowMs);
-    if (list.length > SHARD_RATE_KICK_PER_SEC) return 'kick';
-    if (list.length > SHARD_RATE_WARN_PER_SEC) return 'warn';
+    if (head >= 64) {
+      list.splice(0, head);
+      head = 0;
+    }
+    state.msgTimestampsHead = head;
+    const count = list.length - head;
+    if (count > SHARD_RATE_KICK_PER_SEC) return 'kick';
+    if (count > SHARD_RATE_WARN_PER_SEC) return 'warn';
     return 'ok';
   }
 
@@ -846,24 +875,28 @@ export class RegionShardDO {
         return;
       }
       const wasHidden = att.hideAgents;
-      if (typeof rawRo === 'boolean') att.readOnly = rawRo;
-      if (typeof rawHide === 'boolean') att.hideAgents = rawHide;
+      const nextAtt: ShardSocketAttachment = {
+        ...att,
+        readOnly: typeof rawRo === 'boolean' ? rawRo : att.readOnly,
+        hideAgents: typeof rawHide === 'boolean' ? rawHide : att.hideAgents,
+      };
       try {
-        ws.serializeAttachment(att);
+        ws.serializeAttachment(nextAtt);
       } catch {
         return;
       }
+      this.#attachmentCache.set(ws, nextAtt);
       safeSend(
         ws,
         JSON.stringify({
           type: 'subscribe_ack',
-          entityId: att.entityId,
-          readOnly: att.readOnly,
-          hideAgents: att.hideAgents,
+          entityId: nextAtt.entityId,
+          readOnly: nextAtt.readOnly,
+          hideAgents: nextAtt.hideAgents,
         }),
       );
       if (typeof rawHide === 'boolean') {
-        this.#syncHideAgentsTransition(ws, att, wasHidden);
+        this.#syncHideAgentsTransition(ws, nextAtt, wasHidden);
       }
       return;
     }
@@ -892,14 +925,15 @@ export class RegionShardDO {
       typeof msg.hideAgents === 'boolean'
     ) {
       const wasHidden = att.hideAgents;
-      att.hideAgents = msg.hideAgents;
+      const nextAtt: ShardSocketAttachment = { ...att, hideAgents: msg.hideAgents };
       try {
-        ws.serializeAttachment(att);
+        ws.serializeAttachment(nextAtt);
       } catch {
         return;
       }
-      safeSend(ws, JSON.stringify({ type: 'hide_agents_ack', hideAgents: att.hideAgents }));
-      this.#syncHideAgentsTransition(ws, att, wasHidden);
+      this.#attachmentCache.set(ws, nextAtt);
+      safeSend(ws, JSON.stringify({ type: 'hide_agents_ack', hideAgents: nextAtt.hideAgents }));
+      this.#syncHideAgentsTransition(ws, nextAtt, wasHidden);
       return;
     }
 
@@ -948,78 +982,21 @@ export class RegionShardDO {
     encoded: Uint8Array,
     nowMs: number,
   ): number {
-    const sockets = this.#state.getWebSockets();
-    const activePeers: {
-      ws: DoWebSocketLike;
-      att: ShardSocketAttachment;
-      pose: PosePacket | null;
-    }[] = [];
-    for (const peerWs of sockets) {
-      const peerAtt = this.#readAttachment(peerWs);
-      if (!peerAtt) continue;
-      activePeers.push({
-        ws: peerWs,
-        att: peerAtt,
-        pose: this.#actors.get(peerAtt.entityId)?.pose ?? null,
-      });
-    }
-
-    let delivered = 0;
-    for (const recipient of activePeers) {
-      if (recipient.att.entityId === senderAtt.entityId) continue;
-      // Human sovereignty: hideAgents clients receive zero 'agent' pose packets.
-      if (recipient.att.hideAgents && senderAtt.actorKind === 'agent') continue;
-
-      // Compute MP3 interest tier for sender relative to this recipient (sockets + virtual agents).
-      const candidates: InterestPeerCandidate[] = [];
-      for (const other of activePeers) {
-        if (other.att.entityId === recipient.att.entityId) continue;
-        if (!other.pose) continue;
-        const distM = recipient.pose
-          ? Math.hypot(
-              other.pose.sRegionM - recipient.pose.sRegionM,
-              other.pose.uRegionM - recipient.pose.uRegionM,
-              other.pose.h - recipient.pose.h,
-            )
-          : 0;
-        candidates.push({
-          entityId: other.att.entityId,
-          actorKind: other.att.actorKind,
-          distM,
-        });
-      }
-      for (const virtualAgent of this.#virtualAgents.values()) {
-        const distM = recipient.pose
-          ? Math.hypot(
-              virtualAgent.pose.sRegionM - recipient.pose.sRegionM,
-              virtualAgent.pose.uRegionM - recipient.pose.uRegionM,
-              virtualAgent.pose.h - recipient.pose.h,
-            )
-          : 0;
-        candidates.push({
-          entityId: virtualAgent.entityId,
-          actorKind: 'agent',
-          distM,
-        });
-      }
-      const tiers = selectInterestTiers(candidates, recipient.att.hideAgents);
-      const selection = tiers.get(senderAtt.entityId);
-      if (!selection) continue;
-
-      const recipState = this.#actorState(recipient.att.entityId);
-      const lastSent = recipState.lastSentBySender.get(senderAtt.entityId);
-      if (lastSent !== undefined && nowMs - lastSent < selection.minIntervalMs) {
-        continue;
-      }
-      if (safeSend(recipient.ws, encoded)) {
-        recipState.lastSentBySender.set(senderAtt.entityId, nowMs);
-        delivered += 1;
-      }
-    }
-    return delivered;
+    return broadcastPoseToShard(
+      this.#broadcastScratch,
+      this.#state.getWebSockets(),
+      this.#readAttachmentBound,
+      this.#actors,
+      this.#actorStateBound,
+      this.#virtualAgents,
+      senderAtt,
+      encoded,
+      nowMs,
+    );
   }
 
   #cleanupActor(entityId: number, closingWs: DoWebSocketLike): void {
+    this.#attachmentCache.delete(closingWs);
     this.#actors.delete(entityId);
     for (const st of this.#actors.values()) {
       st.lastSentBySender.delete(entityId);

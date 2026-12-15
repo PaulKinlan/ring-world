@@ -32,11 +32,11 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
-/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468, #6486, #6535, #6584). */
-export const PASS_FLAG_ALIASES: Readonly<Record<string, string>> = {
-  'cloud-glories': 'cloud-glory',
+/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468, #6486, #6535, #6584, #6626). */
+export const PASS_FLAG_ALIASES: Readonly<Record<string, string | readonly string[]>> = {
+  'cloud-glories': ['cloud-glory', 'fog-bow'],
   'galactic-band': 'galactic-rift',
-  'halo-sundogs': 'ice-halo',
+  'halo-sundogs': ['ice-halo', 'parhelic-circle', 'tangent-halo'],
   'meteor-shower': 'rim-meteors',
   'noctilucent-clouds': 'noctilucent',
   'sea-phosphor': 'shore-glow',
@@ -95,14 +95,15 @@ export function isPassEnabled(
   if (meta.supersededBy?.some((f) => flags.has(f))) return false;
   const flagName = meta.flag;
   if (flagName === undefined || flags.has(flagName)) return true;
-  const legacyAlias = Object.hasOwn(PASS_FLAG_ALIASES, flagName)
+  const legacyEntry = Object.hasOwn(PASS_FLAG_ALIASES, flagName)
     ? PASS_FLAG_ALIASES[flagName]
     : undefined;
+  const legacyAliases: readonly string[] =
+    legacyEntry === undefined ? [] : typeof legacyEntry === 'string' ? [legacyEntry] : legacyEntry;
   if (
-    legacyAlias !== undefined &&
-    flags.has(legacyAlias) &&
+    legacyAliases.length > 0 &&
     !isFlagDisabled(flags, flagName) &&
-    !isFlagDisabled(flags, legacyAlias)
+    legacyAliases.some((alias) => flags.has(alias) && !isFlagDisabled(flags, alias))
   ) {
     return true;
   }

@@ -46,6 +46,7 @@ export {
   surfaceMaxLayersForQuality,
   surfaceTierForQuality,
 } from './manifest.ts';
+export { normalizeFogHueShiftRgb } from './province-mutations.ts';
 export {
   type BuildProvinceSurfaceOptions,
   buildProvinceSurfaceSet,
@@ -56,6 +57,7 @@ export {
   resolveProvinceSurfaceSet,
   SURFACE_CANOPY_A_WORD,
   SURFACE_CANOPY_B_WORD,
+  SURFACE_FOG_HUE_SHIFT_WORD,
   SURFACE_META_BYTE_OFFSET,
   SURFACE_UNIFORMS_BYTES,
   SURFACE_UNIFORMS_WORDS,

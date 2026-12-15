@@ -158,10 +158,17 @@ describe('StarshipDocksPass (Node)', () => {
     expect(pass.order).toBe(STARSHIP_DOCKS_PASS_ORDER);
   });
 
-  it('builds a valid outward-CW octagonal landing pad with skirt, pylons, inlays & 4 holographic funnel rings within VRAM budget', () => {
+  it('builds a valid sculpted SmoothMeshBuilder landing pad with skirt, pylons, inlays & 4 holographic toroidal rings within VRAM budget', () => {
     const mesh = buildStarshipDockMesh();
-    expect(mesh.indices.length).toBeGreaterThanOrEqual(600);
+    const mesh2 = buildStarshipDockMesh();
+    expect(mesh.vertices).toEqual(mesh2.vertices);
+    expect(mesh.indices).toEqual(mesh2.indices);
     expect(mesh.indices.length % 3).toBe(0);
+    const triCount = mesh.indices.length / 3;
+    const vertCount = mesh.vertices.length / STARSHIP_DOCK_VERTEX_FLOATS;
+    expect(triCount).toBeGreaterThanOrEqual(400);
+    expect(triCount).toBeLessThanOrEqual(1_600);
+    expect(vertCount / triCount).toBeLessThan(1.2);
 
     const totalVram =
       mesh.vertices.byteLength +
@@ -174,6 +181,31 @@ describe('StarshipDocksPass (Node)', () => {
     let hasDeckInlay = false;
     let hasPylonBeacons = false;
     let hasHoloFunnel = false;
+    let minDot = 1;
+    let minArea = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < vertCount; i++) {
+      const off = i * STARSHIP_DOCK_VERTEX_FLOATS;
+      const vx = mesh.vertices[off] ?? 0;
+      const vy = mesh.vertices[off + 1] ?? 0;
+      const vz = mesh.vertices[off + 2] ?? 0;
+      const zone = mesh.vertices[off + 3] ?? 0;
+      const nx = mesh.vertices[off + 4] ?? 0;
+      const ny = mesh.vertices[off + 5] ?? 0;
+      const nz = mesh.vertices[off + 6] ?? 0;
+      const band = mesh.vertices[off + 7] ?? 0;
+      expect(Number.isFinite(vx)).toBe(true);
+      expect(Number.isFinite(vy)).toBe(true);
+      expect(Number.isFinite(vz)).toBe(true);
+      expect(Number.isFinite(zone)).toBe(true);
+      expect(Number.isFinite(band)).toBe(true);
+      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 3);
+      if (vz < minZ) minZ = vz;
+      if (vz > maxZ) maxZ = vz;
+      if (Math.abs(band - 0.35) < 0.02) hasDeckInlay = true;
+      if (Math.abs(band - 0.55) < 0.02) hasPylonBeacons = true;
+      if (zone >= 0.5 && band > 0.85) hasHoloFunnel = true;
+    }
 
     for (let i = 0; i < mesh.indices.length; i += 3) {
       const i0 = mesh.indices[i] ?? 0;
@@ -193,22 +225,6 @@ describe('StarshipDocksPass (Node)', () => {
       const cy = mesh.vertices[o2 + 1] ?? 0;
       const cz = mesh.vertices[o2 + 2] ?? 0;
 
-      for (const off of [o0, o1, o2]) {
-        const pz = mesh.vertices[off + 2] ?? 0;
-        const zone = mesh.vertices[off + 3] ?? 0;
-        const band = mesh.vertices[off + 7] ?? 0;
-        if (pz < minZ) minZ = pz;
-        if (pz > maxZ) maxZ = pz;
-        if (Math.abs(band - 0.35) < 0.02) hasDeckInlay = true;
-        if (Math.abs(band - 0.55) < 0.02) hasPylonBeacons = true;
-        if (zone >= 0.5 && band > 0.85) hasHoloFunnel = true;
-      }
-
-      const nx = mesh.vertices[o0 + 4] ?? 0;
-      const ny = mesh.vertices[o0 + 5] ?? 0;
-      const nz = mesh.vertices[o0 + 6] ?? 0;
-      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
-
       const abx = bx - ax;
       const aby = by - ay;
       const abz = bz - az;
@@ -220,8 +236,20 @@ describe('StarshipDocksPass (Node)', () => {
       const fnz = abx * acy - aby * acx;
       const fLen = Math.hypot(fnx, fny, fnz);
       expect(fLen).toBeGreaterThan(1e-6);
-      expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+      if (fLen * 0.5 < minArea) minArea = fLen * 0.5;
+      for (const cornerOff of [o0, o1, o2]) {
+        const nx = mesh.vertices[cornerOff + 4] ?? 0;
+        const ny = mesh.vertices[cornerOff + 5] ?? 0;
+        const nz = mesh.vertices[cornerOff + 6] ?? 0;
+        const dot = (fnx * nx + fny * ny + fnz * nz) / fLen;
+        if (dot < minDot) minDot = dot;
+        expect(dot).toBeGreaterThan(0.5);
+      }
     }
+
+    console.log(
+      `[starship-docks] mesh: verts=${vertCount}, tris=${triCount}, v/t=${(vertCount / triCount).toFixed(3)}, meshBytes=${mesh.vertices.byteLength + mesh.indices.byteLength}, totalVram=${totalVram} (${(totalVram / 1024).toFixed(2)} KiB), minDot=${minDot.toFixed(4)}, minArea=${minArea.toExponential(3)}`,
+    );
 
     expect(minZ).toBeLessThanOrEqual(-0.44);
     expect(maxZ).toBeGreaterThan(2.6);
