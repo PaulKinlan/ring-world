@@ -1,16 +1,13 @@
-// Lazy synchronous WebAssembly runtime for terrain v2 (`terrain-v2-kernel.wat`, #5876).
-// Strictly <= 4,096 B with 14 bounded linear-memory pages (maxPages = 14) and 0 WASM imports.
-import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES } from '@arcward/core';
-import { dsinBatch } from '@arcward/detmath';
+// Lazy synchronous WebAssembly runtime for terrain v2 (`terrain-v2-kernel.wat`, #5876, #6678).
+// Strictly <= 4,096 B with 4 bounded linear-memory pages (maxPages = 4) and 0 WASM imports.
+import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
+import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { fillTileProvinceV2 } from '../tile-base-v2-province.ts';
 import {
-  evalBuilderRowTerms,
-  LOCAL_CELL0_M,
-  LOCAL_TILES_PER_CELL0,
-  type RingContext,
-  TERRACE_STRENGTH,
-  TERRAIN_OCTAVES,
-} from '../../context/ring-context.ts';
-import { evalRimScale } from '../layers.ts';
+  applyTerraceBatchV2,
+  prepareTileAxesV2Ts,
+  type TileProvinceV2Info,
+} from '../tile-base-v2-talus-ts.ts';
 import { V2_GRID_SAMPLES, V2_TALUS_SLOPE, v2WarpStartH0 } from '../v2.ts';
 import { TERRAIN_V2_KERNEL_WASM_B64 } from './bytes.ts';
 import {
@@ -23,26 +20,23 @@ import {
 } from './shared.ts';
 
 const G = V2_GRID_SAMPLES; // 71
-const INV_TILE_BASE = 1 / TILE_BASE_M;
-const INV_LOCAL_TILES = 1 / LOCAL_TILES_PER_CELL0;
-const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
-const MAX_COORD_U = 1e9;
-
-const TWO_PI = Math.PI * 2;
-const TERRACE_FACTOR = -(TERRACE_STRENGTH / TWO_PI);
+const G_STRIDE = 72; // 16B-aligned row stride for f64x2 SIMD (col 71 mirrors col 70)
+const G_FULL = G * G_STRIDE; // 5112
 
 interface TerrainV2KernelExports {
   mem: WebAssembly.Memory;
   fillTileBaseHeightsV2(
     builderPeriodS: number,
     builderSeaOffset: number,
-    provincePeriodS: number,
-    pSeedH0: number,
-    styleCount: number,
     localPeriodS: number,
     octaveEnd: number,
     localNorm: number,
     thresh: number,
+    uniformFlag: number,
+    uniformAmp: number,
+    uniformRidgeW: number,
+    anyRidge: number,
+    hasTerrace: number,
     phase: number,
   ): number;
 }
@@ -52,25 +46,24 @@ interface TerrainV2Runtime {
   readonly octH0Builder: Int32Array;
   readonly octH0Fbm: Int32Array;
   readonly octH0Ridged: Int32Array;
-  readonly provCdf: Float64Array;
-  readonly styleAmp: Float64Array;
-  readonly styleRidge: Float64Array;
-  readonly styleTerrace: Float64Array;
-  readonly colSNorm: Float64Array;
   readonly colXB: Float64Array;
   readonly colXL: Float64Array;
   readonly rowYB: Float64Array;
   readonly rowBands: Float64Array;
   readonly rowRimScale: Float64Array;
   readonly rowYL: Float64Array;
-  readonly rowYP: Float64Array;
   readonly outBaseHFull: Float64Array;
   readonly bufFbm: Float64Array;
-  readonly terrPacked: Int32Array;
-  readonly terrW: Float64Array;
-  readonly terrSinIn: Float64Array;
-  readonly terrSinOut: Float64Array;
+  readonly bufAmpEnv: Float64Array;
+  readonly bufRidgeW: Float64Array;
   readonly outBaseH: Float64Array;
+  readonly provCdf: Float64Array;
+  readonly styleAmp: Float64Array;
+  readonly styleRidge: Float64Array;
+  readonly styleTerrace: Float64Array;
+  readonly colSNorm: Float64Array;
+  readonly rowYP: Float64Array;
+  styleCount: number;
   lastCtxRef: WeakRef<RingContext> | null;
 }
 
@@ -78,7 +71,6 @@ let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let runtime: TerrainV2Runtime | null = null;
 let wasmUnavailable = false;
-const rowBuilderScratch = { yB: 0, bands: 0 };
 
 /** Returns compiled `terrain-v2-kernel.wasm` bytes (<= 4,096 B). */
 export function getTerrainV2KernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -107,25 +99,24 @@ function getRuntime(): TerrainV2Runtime | null {
       octH0Builder: new Int32Array(buffer, 4096, 4),
       octH0Fbm: new Int32Array(buffer, 4112, 16),
       octH0Ridged: new Int32Array(buffer, 4176, 16),
-      provCdf: new Float64Array(buffer, 4240, MAX_PROVINCE_STYLES),
-      styleAmp: new Float64Array(buffer, 4752, MAX_PROVINCE_STYLES),
-      styleRidge: new Float64Array(buffer, 5264, MAX_PROVINCE_STYLES),
-      styleTerrace: new Float64Array(buffer, 5776, MAX_PROVINCE_STYLES),
-      colSNorm: new Float64Array(buffer, 6400, G),
-      colXB: new Float64Array(buffer, 6976, G),
-      colXL: new Float64Array(buffer, 7552, G),
-      rowYB: new Float64Array(buffer, 8128, G),
-      rowBands: new Float64Array(buffer, 8704, G),
-      rowRimScale: new Float64Array(buffer, 9280, G),
-      rowYL: new Float64Array(buffer, 9856, G),
-      rowYP: new Float64Array(buffer, 13104, G),
-      outBaseHFull: new Float64Array(buffer, 24576, G * G),
-      bufFbm: new Float64Array(buffer, 65536, G * G),
-      terrPacked: new Int32Array(buffer, 327680, 45369),
-      terrW: new Float64Array(buffer, 509160, 45369),
-      terrSinIn: new Float64Array(45369),
-      terrSinOut: new Float64Array(45369),
-      outBaseH: new Float64Array(buffer, 24576, TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
+      colXB: new Float64Array(buffer, 4240, G_STRIDE),
+      colXL: new Float64Array(buffer, 4816, G_STRIDE),
+      rowYB: new Float64Array(buffer, 5392, G_STRIDE),
+      rowBands: new Float64Array(buffer, 5968, G_STRIDE),
+      rowRimScale: new Float64Array(buffer, 6544, G_STRIDE),
+      rowYL: new Float64Array(buffer, 7120, G_STRIDE),
+      outBaseHFull: new Float64Array(buffer, 16384, G_FULL),
+      bufFbm: new Float64Array(buffer, 57280, G_FULL),
+      bufAmpEnv: new Float64Array(buffer, 139072, G_FULL),
+      bufRidgeW: new Float64Array(buffer, 179968, G_FULL),
+      outBaseH: new Float64Array(buffer, 16384, TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
+      provCdf: new Float64Array(MAX_PROVINCE_STYLES),
+      styleAmp: new Float64Array(MAX_PROVINCE_STYLES),
+      styleRidge: new Float64Array(MAX_PROVINCE_STYLES),
+      styleTerrace: new Float64Array(MAX_PROVINCE_STYLES),
+      colSNorm: new Float64Array(G),
+      rowYP: new Float64Array(G),
+      styleCount: 0,
       lastCtxRef: null,
     };
     return runtime;
@@ -157,14 +148,16 @@ function ensureRingTables(rt: TerrainV2Runtime, ctx: RingContext): boolean {
   const { hx, hy } = v2WarpStartH0(ctx);
   rt.octH0Fbm[14] = hx;
   rt.octH0Fbm[15] = hy;
+  rt.styleCount = styleCount;
   rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 
 /**
- * Evaluates padded 71x71 v2 base heights and runs 2 v128 f32x4 SIMD thermal talus + crest
- * rounding passes (71x71 -> 69x69 -> 67x67) in one JS->WASM call, returning the 67x67
- * `Float64Array` base heights bit-exact with `fillTileBaseHeightsV2Ts`, or `null` if unavailable.
+ * Evaluates padded 71x71 v2 base heights with Fixed-Width v128 f64x2/i32x4 SIMD noise and
+ * runs 2 v128 f32x4 SIMD thermal talus + crest rounding passes (71x71 -> 69x69 -> 67x67),
+ * returning the 67x67 `Float64Array` base heights bit-exact with `fillTileBaseHeightsV2Ts`,
+ * or `null` if unavailable.
  */
 export function fillTileBaseHeightsV2Wasm(
   ctx: RingContext,
@@ -188,10 +181,8 @@ export function fillTileBaseHeightsV2Wasm(
   if (rt === null || !ensureRingTables(rt, ctx)) return null;
 
   const tilesAround0 = ctx.tilesAround0;
-  const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
   const localPeriodS = ctx.localPeriodS;
-  const invHalfW = ctx.invHalfWidthM;
   if (
     !Number.isFinite(tilesAround0) ||
     tilesAround0 <= 0 ||
@@ -204,97 +195,87 @@ export function fillTileBaseHeightsV2Wasm(
     return null;
   }
 
-  const colSNorm = rt.colSNorm;
-  const colXB = rt.colXB;
-  const colXL = rt.colXL;
-  const rowYB = rt.rowYB;
-  const rowBands = rt.rowBands;
-  const rowRimScale = rt.rowRimScale;
-  const rowYL = rt.rowYL;
-  const rowYP = rt.rowYP;
-
-  for (let col = 0; col < G; col++) {
-    const offsetM = (col - 3) * step;
-    const carry = Math.floor(offsetM / TILE_BASE_M);
-    const rawTs = baseTs0 + carry;
-    const ts0c = rawTs >= 0 && rawTs < tilesAround0 ? rawTs : floorMod(rawTs, tilesAround0);
-    const sc = offsetM - carry * TILE_BASE_M;
-    const tilePosS = ts0c + sc * INV_TILE_BASE;
-    let sNorm = tilePosS * invTilesAround0;
-    if (!Number.isFinite(sNorm)) return null;
-    if (sNorm >= 1) sNorm = 0;
-    colSNorm[col] = sNorm;
-    colXB[col] = sNorm * builderPeriodS;
-    let xL = tilePosS * INV_LOCAL_TILES;
-    if (xL >= localPeriodS) xL = 0;
-    colXL[col] = xL;
+  if (
+    !prepareTileAxesV2Ts(
+      ctx,
+      baseTs0,
+      baseTuVert,
+      step,
+      rt.colSNorm,
+      rt.colXB,
+      rt.colXL,
+      rt.rowYB,
+      rt.rowBands,
+      rt.rowRimScale,
+      rt.rowYL,
+      rt.rowYP,
+    )
+  ) {
+    return null;
   }
+  rt.colXB[G] = rt.colXB[G - 1] as number;
+  rt.colXL[G] = rt.colXL[G - 1] as number;
 
-  const builderSkew = ctx.builderSkew;
-  const builderBandPhase = ctx.builderBandPhase;
-  const builderBandAmp = ctx.builderBandAmp;
-  for (let row = 0; row < G; row++) {
-    const u = (baseTuVert + (row - 3)) * step;
-    if (!Number.isFinite(u) || Math.abs(u) >= MAX_COORD_U) return null;
-    const uNorm = u * invHalfW;
-    rowYP[row] = uNorm * 2;
-    evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, uNorm, rowBuilderScratch);
-    rowYB[row] = rowBuilderScratch.yB;
-    rowBands[row] = rowBuilderScratch.bands;
-    rowRimScale[row] = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
-    rowYL[row] = u * INV_LOCAL_CELL0;
-  }
+  let prov: TileProvinceV2Info | null = null;
+  let uniformFlag = 1;
+  let uniformAmp = 0;
+  let uniformRidgeW = 0;
+  let anyRidge = 0;
+  let hasTerrace = 0;
 
-  const pSeedH0 = ((ctx.provinceSeed | 0) + 374761401) | 0;
-  const styleLim8 = ctx.provinceStyles.length > 0 ? (ctx.provinceStyles.length - 1) << 3 : 0;
-  const thresh = Math.fround(V2_TALUS_SLOPE * step);
-  try {
-    const tCount = rt.exports.fillTileBaseHeightsV2(
-      builderPeriodS,
-      ctx.builderSeaOffset,
+  if (octaveEnd > 0) {
+    const pSeedH0 = ((ctx.provinceSeed | 0) + 374761401) | 0;
+    prov = fillTileProvinceV2(
+      rt.colSNorm,
+      rt.rowYP,
       ctx.provincePeriodS,
       pSeedH0,
-      styleLim8,
+      rt.styleCount,
+      rt.provCdf,
+      rt.styleAmp,
+      rt.styleRidge,
+      rt.styleTerrace,
+      rt.bufAmpEnv,
+      rt.bufRidgeW,
+      G_STRIDE,
+    );
+    uniformFlag = prov.uniform ? 1 : 0;
+    uniformAmp = prov.uniformAmp;
+    uniformRidgeW = prov.uniformRidgeW;
+    anyRidge = prov.anyRidge ? 1 : 0;
+    hasTerrace = prov.hasTerrace ? 1 : 0;
+  }
+
+  const thresh = Math.fround(V2_TALUS_SLOPE * step);
+  try {
+    const needsTerrace = rt.exports.fillTileBaseHeightsV2(
+      builderPeriodS,
+      ctx.builderSeaOffset,
       localPeriodS,
       octaveEnd,
       LOCAL_OCTAVE_NORM,
       thresh,
+      uniformFlag,
+      uniformAmp,
+      uniformRidgeW,
+      anyRidge,
+      hasTerrace,
       0,
     );
-    if (tCount > 0) {
-      const { terrPacked, terrW, styleTerrace, outBaseHFull, bufFbm, terrSinIn, terrSinOut } = rt;
-      for (let i = 0; i < tCount; i++) {
-        const packed = terrPacked[i] ?? 0;
-        const baseH = outBaseHFull[(packed & 0xffff) >> 3] ?? 0;
-        const tStep = styleTerrace[(packed >>> 16) >> 3] ?? 0;
-        terrSinIn[i] = (TWO_PI * baseH) / tStep;
-      }
-      dsinBatch(terrSinIn.subarray(0, tCount), terrSinOut.subarray(0, tCount));
-      let i = 0;
-      while (i < tCount) {
-        const packed0 = terrPacked[i] ?? 0;
-        const addrIdx = (packed0 & 0xffff) >> 3;
-        const baseH = outBaseHFull[addrIdx] ?? 0;
-        let td = 0;
-        do {
-          const packed = terrPacked[i] ?? 0;
-          const tStep = styleTerrace[(packed >>> 16) >> 3] ?? 0;
-          const w = terrW[i] ?? 0;
-          td += w * (TERRACE_FACTOR * tStep * (terrSinOut[i] ?? 0));
-          i++;
-        } while (i < tCount && ((terrPacked[i] ?? 0) & 0xffff) >> 3 === addrIdx);
-        outBaseHFull[addrIdx] = baseH + td + (bufFbm[addrIdx] ?? 0);
-      }
+    if (needsTerrace !== 0 && prov !== null) {
+      applyTerraceBatchV2(prov, rt.outBaseHFull, octaveEnd > 1 ? rt.bufFbm : null, G_STRIDE);
       rt.exports.fillTileBaseHeightsV2(
         builderPeriodS,
         ctx.builderSeaOffset,
-        ctx.provincePeriodS,
-        pSeedH0,
-        styleLim8,
         localPeriodS,
         octaveEnd,
         LOCAL_OCTAVE_NORM,
         thresh,
+        uniformFlag,
+        uniformAmp,
+        uniformRidgeW,
+        anyRidge,
+        hasTerrace,
         1,
       );
     }

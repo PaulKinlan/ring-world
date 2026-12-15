@@ -34,12 +34,18 @@ import { resolveTerrainVersion } from './v2.ts';
 import { classifyTileMaterialsWasm, fillTileBaseHeightsWasm } from './wasm/runtime.ts';
 import { fillTileBaseHeightsV2Wasm } from './wasm/v2-runtime.ts';
 
+// Local copies of core layout constants so tight per-sample loops avoid module-getter overhead.
+const TILE_BASE = TILE_BASE_M;
+const H_SAMPLES = TILE_HEIGHT_SAMPLES;
+const M_SAMPLES = TILE_MATERIAL_SAMPLES;
+const QUADS = TILE_QUADS;
+
 // Reusable 67-element column coordinate scratch (overwritten per tile; Float64Array keeps
 // exact integer ts0 even at great-ring scale where ts0 ~ 7e10 < 2^53).
-const colTs0 = new Float64Array(TILE_HEIGHT_SAMPLES);
-const colS = new Float64Array(TILE_HEIGHT_SAMPLES);
-const colSAbs = new Float64Array(TILE_HEIGHT_SAMPLES);
-const colXB = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colTs0 = new Float64Array(H_SAMPLES);
+const colS = new Float64Array(H_SAMPLES);
+const colSAbs = new Float64Array(H_SAMPLES);
+const colXB = new Float64Array(H_SAMPLES);
 const rowBuilder = { yB: 0, bands: 0 };
 const tileSet = createCarveSet();
 const info = emptyWaterInfo();
@@ -127,27 +133,27 @@ function generateTileImpl(
 
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
-  for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+  for (let col = 0; col < H_SAMPLES; col++) {
     const offsetM = (col - 1) * step;
-    const carry = Math.floor(offsetM / TILE_BASE_M);
+    const carry = Math.floor(offsetM / TILE_BASE);
     const rawTs = baseTs0 + carry;
     const ts0c = rawTs >= 0 && rawTs < tilesAround0 ? rawTs : floorMod(rawTs, tilesAround0);
-    const sc = offsetM - carry * TILE_BASE_M;
+    const sc = offsetM - carry * TILE_BASE;
     colTs0[col] = ts0c;
     colS[col] = sc;
-    colSAbs[col] = ts0c * TILE_BASE_M + sc;
+    colSAbs[col] = ts0c * TILE_BASE + sc;
   }
 
-  const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
-  const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
-  const nMat = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+  const heights = new Float32Array(H_SAMPLES * H_SAMPLES);
+  const material = new Uint8Array(M_SAMPLES * M_SAMPLES);
+  const nMat = M_SAMPLES * M_SAMPLES;
   let waterSurface: Float32Array | undefined;
   let waterFlow: Int8Array | undefined;
   let waterKind: Uint8Array | undefined;
 
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
-  const baseTuVert = tu * TILE_QUADS;
+  const baseTuVert = tu * QUADS;
   const isV2 = allowV2 && resolveTerrainVersion(ctx) === 2;
 
   const wasmBaseH = useWasm
@@ -162,8 +168,8 @@ function generateTileImpl(
       : fillTileBaseHeightsTs(ctx, colTs0, colS, baseTuVert, step, octaveEnd));
   if (baseHeights === null && coarseOnly) {
     // Rare boundary fallback when fast path rejects out-of-range coords.
-    const invTileBase = 1 / TILE_BASE_M;
-    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+    const invTileBase = 1 / TILE_BASE;
+    for (let col = 0; col < H_SAMPLES; col++) {
       let sNorm = ((colTs0[col] as number) + (colS[col] as number) * invTileBase) * invTilesAround0;
       if (sNorm >= 1) sNorm = 0;
       colXB[col] = sNorm * builderPeriodS;
@@ -184,10 +190,10 @@ function generateTileImpl(
       // carved exactly as a single-place query would carve it.
       gatherRegion(
         ctx,
-        baseTs0 * TILE_BASE_M + (TILE_QUADS / 2) * step,
-        (TILE_QUADS / 2 + 1) * step,
+        baseTs0 * TILE_BASE + (QUADS / 2) * step,
+        (QUADS / 2 + 1) * step,
         (baseTuVert - 1) * step,
-        (baseTuVert + TILE_QUADS + 1) * step,
+        (baseTuVert + QUADS + 1) * step,
         tileSet,
       );
     }
@@ -208,10 +214,10 @@ function generateTileImpl(
       waterFlow = wasmCarved.waterFlow;
       waterKind = wasmCarved.waterKind;
     } else {
-      for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
+      for (let row = 0; row < H_SAMPLES; row++) {
         const u = (baseTuVert + (row - 1)) * step;
-        const rowOff = row * TILE_HEIGHT_SAMPLES;
-        const interiorRow = row >= 1 && row <= TILE_MATERIAL_SAMPLES;
+        const rowOff = row * H_SAMPLES;
+        const interiorRow = row >= 1 && row <= M_SAMPLES;
         let rowYB = 0;
         let rowBands = 0;
         let rowRimScale = 0;
@@ -228,7 +234,7 @@ function generateTileImpl(
           rowBands = rowBuilder.bands;
           rowRimScale = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
         }
-        for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+        for (let col = 0; col < H_SAMPLES; col++) {
           const base =
             baseHeights !== null
               ? (baseHeights[rowOff + col] as number)
@@ -241,7 +247,7 @@ function generateTileImpl(
                     u,
                     octaveEnd,
                   );
-          const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
+          const interior = interiorRow && col >= 1 && col <= M_SAMPLES;
           const h = carveInSet(
             tileSet,
             colSAbs[col] as number,
@@ -262,7 +268,7 @@ function generateTileImpl(
               waterKind = new Uint8Array(nMat);
               anyWater = true;
             }
-            const m = (row - 1) * TILE_MATERIAL_SAMPLES + (col - 1);
+            const m = (row - 1) * M_SAMPLES + (col - 1);
             (waterKind as Uint8Array)[m] = info.kind;
             (waterSurface as Float32Array)[m] = info.surfaceM;
             if (info.flowS !== 0) (waterFlow as Int8Array)[2 * m] = quantiseWaterFlow(info.flowS);
@@ -288,16 +294,16 @@ function generateTileImpl(
       )
     ) {
       const invTwoStep = 0.5 / step;
-      for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+      for (let vy = 0; vy < M_SAMPLES; vy++) {
         const row = vy + 1;
         const u = (baseTuVert + vy) * step;
         const uAbs = Math.abs(u * invHalfW);
         const snowLineM = snowLineForUAbs(uAbs);
-        const hRow = row * TILE_HEIGHT_SAMPLES;
-        const hPrev = (row - 1) * TILE_HEIGHT_SAMPLES;
-        const hNext = (row + 1) * TILE_HEIGHT_SAMPLES;
-        const mRow = vy * TILE_MATERIAL_SAMPLES;
-        for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
+        const hRow = row * H_SAMPLES;
+        const hPrev = (row - 1) * H_SAMPLES;
+        const hNext = (row + 1) * H_SAMPLES;
+        const mRow = vy * M_SAMPLES;
+        for (let vx = 0; vx < M_SAMPLES; vx++) {
           const col = vx + 1;
           const hCenter = heights[hRow + col] as number;
           const dhds =
