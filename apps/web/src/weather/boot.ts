@@ -44,6 +44,7 @@ import {
   NO_ACTIVE_DOC,
   resolveWeatherHabitatContext,
   shouldDismissWeatherHudOnEscape,
+  subscribeAudioDirectorActive,
   WEATHER_HUD_CSS,
 } from './profiles.ts';
 import {
@@ -299,26 +300,22 @@ export function attachWeatherHud(
   const applyWeatherAudioGains = (): void => {
     if (stopped || !audioHandle) return;
     const prefs = a11ySub.get();
-    const muteFactor = muteSub.get() ? 0 : 1;
+    const factor = muteSub.get() || directorSub.get() ? 0 : 1;
+    audioHandle.setVolume(WEATHER_AUDIO_BASE_VOLUME * factor);
     audioHandle.setParams({
-      rainGain: prefs.ambienceGain * muteFactor,
-      thunderGain: prefs.effectsGain * muteFactor,
+      rainGain: prefs.ambienceGain * factor,
+      thunderGain: prefs.effectsGain * factor,
       mono: prefs.monoAudio,
     });
   };
 
-  const a11ySub = subscribeAudioA11yPreferences(
-    () => {
-      applyWeatherAudioGains();
-    },
-    { doc: doc ?? null },
-  );
-  const muteSub = subscribeAudioMutePreference(
-    () => {
-      applyWeatherAudioGains();
-    },
-    { doc: doc ?? null },
-  );
+  const a11ySub = subscribeAudioA11yPreferences(applyWeatherAudioGains, { doc: doc ?? null });
+  const muteSub = subscribeAudioMutePreference(applyWeatherAudioGains, { doc: doc ?? null });
+  const directorSub = subscribeAudioDirectorActive(app.flags, doc, win, (active) => {
+    if (active && ownedAudioCtx && !audioHandle) stopAudio();
+    applyWeatherAudioGains();
+    if (!active && !audioHandle && opts.createAudio) ensureAudio();
+  });
 
   let rootEl: HTMLElement | null = null;
   let flashEl: HTMLElement | null = null;
@@ -436,7 +433,7 @@ export function attachWeatherHud(
   }
 
   function ensureAudio(ev?: Event): void {
-    if (stopped || !enableAudio || audioStarted || !activeSpec) return;
+    if (stopped || !enableAudio || audioStarted || !activeSpec || directorSub.get()) return;
     audioStarted = true;
     const a11y = a11ySub.get();
     const muteFactor = muteSub.get() ? 0 : 1;
@@ -593,6 +590,7 @@ export function attachWeatherHud(
 
       // Deterministic convective storm thunder triggers with physical 343 m/s arrival delay.
       if (
+        !directorSub.get() &&
         sampleScratch.precipKind === 'rain' &&
         sampleScratch.precipRate >= 0.35 &&
         Number.isFinite(sampleScratch.stormCellDistM) &&
@@ -683,7 +681,7 @@ export function attachWeatherHud(
     }
 
     if (!audioHandle) ensureAudio();
-    if (audioHandle) {
+    if (audioHandle && !directorSub.get()) {
       audioHandle.scheduleThunder(safeDist, safePan, safeIntensity);
     } else if (captionEl) {
       // Fallback visual caption arrival when audio output is disabled or unavailable.
@@ -927,6 +925,7 @@ export function attachWeatherHud(
       if (timer !== null) clearInterval(timer);
       a11ySub.stop();
       muteSub.stop();
+      directorSub.stop();
       gestureUnlock.dispose();
       win?.removeEventListener('keydown', onKeyDown);
       win?.removeEventListener('keydown', onCaptureEscape, true);

@@ -16,6 +16,7 @@ import {
   type CoralLagoonHandle,
   type CylinderResonanceHandle,
   createAmbientMusicController,
+  DEFAULT_CATEGORY_GAINS,
   type DesertCanyonHandle,
   type ExcavationBedHandle,
   getSharedAudioDirector,
@@ -427,15 +428,15 @@ function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): 
 
 function syncA11yToDirector(director: AudioDirector, prefs: AudioA11yPreferences): void {
   director.setMono(prefs.monoAudio);
-  director.setCategoryGain('ambience', prefs.ambienceGain);
-  director.setCategoryGain('soundscape', prefs.ambienceGain);
-  director.setCategoryGain('weather', prefs.ambienceGain);
-  director.setCategoryGain('stings', prefs.effectsGain);
-  director.setCategoryGain('fauna', prefs.effectsGain);
-  director.setCategoryGain('craft', prefs.effectsGain);
-  director.setCategoryGain('footsteps', prefs.effectsGain);
-  director.setCategoryGain('echoStones', prefs.effectsGain);
-  director.setCategoryGain('ui', prefs.uiGain);
+  director.setCategoryGain('ambience', prefs.ambienceGain * DEFAULT_CATEGORY_GAINS.ambience);
+  director.setCategoryGain('soundscape', prefs.ambienceGain * DEFAULT_CATEGORY_GAINS.soundscape);
+  director.setCategoryGain('weather', prefs.ambienceGain * DEFAULT_CATEGORY_GAINS.weather);
+  director.setCategoryGain('stings', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.stings);
+  director.setCategoryGain('fauna', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.fauna);
+  director.setCategoryGain('craft', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.craft);
+  director.setCategoryGain('footsteps', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.footsteps);
+  director.setCategoryGain('echoStones', prefs.effectsGain * DEFAULT_CATEGORY_GAINS.echoStones);
+  director.setCategoryGain('ui', prefs.uiGain * DEFAULT_CATEGORY_GAINS.ui);
 }
 
 /**

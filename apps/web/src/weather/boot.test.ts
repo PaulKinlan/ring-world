@@ -13,6 +13,7 @@ import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y
 import {
   attachWeatherHud,
   shouldIgnoreWeatherHotkey,
+  WEATHER_AUDIO_BASE_VOLUME,
   WEATHER_FLASH_EVENT,
   WEATHER_HUD_EVENT,
   type WeatherFlashDetail,
@@ -578,5 +579,152 @@ describe('weather/boot (#1369)', () => {
     const nanCtrl = attachWeatherHud(vacApp, { intervalMs: 0, enableAudio: false });
     expect(nanCtrl.triggerThunder(1_400, 0.25, 0.85)).toBe(false);
     nanCtrl.stop();
+  });
+
+  it('suppresses standalone weather audio while audio-director is active without blocking flash events (#6552)', () => {
+    const makeDoc = (directorAttr: string | null) => {
+      const listeners = new Map<string, Set<EventListener>>();
+      let attr = directorAttr;
+      const doc = {
+        documentElement: {
+          getAttribute: (name: string) => (name === 'data-arcward-audio-director' ? attr : null),
+          classList: { contains: () => false },
+        },
+        addEventListener(type: string, fn: EventListener) {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(type: string, fn: EventListener) {
+          listeners.get(type)?.delete(fn);
+        },
+        dispatchEvent(ev: Event) {
+          for (const fn of [...(listeners.get(ev.type) ?? [])]) fn(ev);
+          return true;
+        },
+      } as unknown as Document;
+      return {
+        doc,
+        listeners,
+        setAttr: (next: string | null) => {
+          attr = next;
+        },
+      };
+    };
+
+    const makeWin = () => {
+      const listeners = new Map<string, Set<EventListener>>();
+      const dispatched: Event[] = [];
+      const win = {
+        addEventListener(type: string, fn: EventListener) {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(type: string, fn: EventListener) {
+          listeners.get(type)?.delete(fn);
+        },
+        dispatchEvent(ev: Event) {
+          dispatched.push(ev);
+          for (const fn of [...(listeners.get(ev.type) ?? [])]) fn(ev);
+          return true;
+        },
+      } as unknown as Window;
+      return { win, dispatched };
+    };
+
+    // 1. Active data-arcward-audio-director on boot skips createAudio but still dispatches flash events.
+    const { app } = makeFakeApp('verdant-halo');
+    const { doc, listeners, setAttr } = makeDoc('on');
+    const { win, dispatched } = makeWin();
+    let createCount = 0;
+    const volumes: number[] = [];
+    const paramUpdates: Record<string, unknown>[] = [];
+    let thunderCount = 0;
+    const createAudio = (): WeatherAudioHandle => {
+      createCount++;
+      return {
+        ready: Promise.resolve(),
+        output: {} as GainNode,
+        underruns: null,
+        setVolume: (v) => volumes.push(v),
+        setParams: (p) => paramUpdates.push({ ...p }),
+        scheduleThunder: () => {
+          thunderCount++;
+          return true;
+        },
+        stats: async () => ({
+          blocks: 0,
+          activeDrops: 0,
+          pendingThunder: 0,
+          activeThunder: 0,
+          totalThunderArrived: 0,
+          underruns: null,
+        }),
+        stop: () => {},
+      } as WeatherAudioHandle;
+    };
+
+    const ctrl = attachWeatherHud(app, { doc, win, intervalMs: 0, createAudio });
+    expect(createCount).toBe(0);
+    expect(ctrl.triggerThunder(1_200, 0.2, 0.8)).toBe(true);
+    expect(createCount).toBe(0);
+    expect(thunderCount).toBe(0);
+    expect(dispatched.some((e) => e.type === WEATHER_FLASH_EVENT)).toBe(true);
+
+    // Turning audio-director off starts standalone weather audio; toggling back on mutes & suppresses thunder.
+    setAttr(null);
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: false } }),
+    );
+    expect(createCount).toBe(1);
+    ctrl.triggerThunder(1_200, 0.2, 0.8);
+    expect(thunderCount).toBe(1);
+
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: false, ambienceGain: 0.5, effectsGain: 0.8, uiGain: 1 },
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: true } }),
+    );
+    expect(volumes.at(-1)).toBe(0);
+    expect(paramUpdates.at(-1)).toMatchObject({ rainGain: 0, thunderGain: 0 });
+    ctrl.triggerThunder(1_200, 0.2, 0.8);
+    expect(thunderCount).toBe(1);
+
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-director-status', { detail: { active: false } }),
+    );
+    expect(volumes.at(-1)).toBe(WEATHER_AUDIO_BASE_VOLUME);
+    expect(paramUpdates.at(-1)).toMatchObject({ rainGain: 0.5, thunderGain: 0.8 });
+
+    ctrl.stop();
+    expect(listeners.get('arcward:audio-director-status')?.size ?? 0).toBe(0);
+
+    // 2. app.flags containing 'audio-director' also suppresses standalone audio on attach.
+    let flagCreateCount = 0;
+    const { app: flagApp } = makeFakeApp('verdant-halo');
+    Object.defineProperty(flagApp, 'flags', { value: ['weather', 'audio-director'] });
+    const { doc: doc2 } = makeDoc(null);
+    const { win: win2 } = makeWin();
+    const ctrl2 = attachWeatherHud(flagApp, {
+      doc: doc2,
+      win: win2,
+      intervalMs: 0,
+      createAudio: () => {
+        flagCreateCount++;
+        return createAudio();
+      },
+    });
+    expect(flagCreateCount).toBe(0);
+    ctrl2.stop();
   });
 });
