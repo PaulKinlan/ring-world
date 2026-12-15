@@ -465,6 +465,7 @@ export function computeMinimapSnapshot(
   pos: RingPos,
   timeS: number,
   yawRad?: number,
+  flags?: readonly string[],
 ): MinimapSnapshot {
   const isCylinder = spec.ends === 'caps';
   const mode: MinimapMode = isCylinder ? 'cylinder' : 'orbital';
@@ -551,10 +552,9 @@ export function computeMinimapSnapshot(
   } else if (!isCylinder) {
     stripLabel = `Az ${azimuthDeg.toFixed(1)}°`;
   }
-
   let lightingZone: TerminatorZone = 'day';
   try {
-    lightingZone = classifyDayZone(tAt(spec, safePos, safeTimeS));
+    lightingZone = classifyDayZone(tAt(spec, safePos, safeTimeS, flags));
   } catch {
     lightingZone = 'day';
   }
