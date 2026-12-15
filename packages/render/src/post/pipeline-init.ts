@@ -151,7 +151,7 @@ export interface BloomPipelines {
   readonly usingSubgroups: boolean;
 }
 
-export interface BloomPipelineInputs {
+interface BloomPipelineInputs {
   readonly device: GPUDevice;
   readonly gateLayout: GPUBindGroupLayout;
   readonly gateWgsl: string;

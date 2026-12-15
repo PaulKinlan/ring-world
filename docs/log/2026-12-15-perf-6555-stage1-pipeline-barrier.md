@@ -2,7 +2,7 @@
 
 - **Author:** `[antigravity wave40-builder]`
 - **Issue:** `#6555` (`Refs #5374`, `#5609`)
-- **Branch:** `antigravity/perf-6555-stage1-pipeline-barrier` (branched from `origin/main@1e5e91e1e`)
+- **Branch:** `antigravity/perf-6555-stage1-pipeline-barrier` (branched from `origin/main@1e5e91e1e`, merged `origin/main@a544d1a3d`)
 
 ## Root Cause (Production Evidence, 48 h / 19 Sessions)
 
@@ -39,8 +39,10 @@ Across 18 of 19 real sessions, `boot.terrain_ready_ms` (emitted on the very firs
 ## Pipeline Barrier Reduction (Default Bare `/` Boot)
 
 - **Before (single Stage-1 barrier):** `41` pipelines (`10` sync blocking + `31` async, serial chains in `atmosphere-hifi` [5], `resolve` [2->2], `water` underwater [1->1]).
-- **After (Stage-1A mount barrier):** `12` async pipelines (`0` sync blocking, `0` serial chains): `terrain` (`1`), `atmosphere-hifi` (`5` parallel), `hifi-sky` (`1`), `atmo-hifi-apply` (`2` parallel), `horizon-skirt` (`3` parallel). Stage-1B (`water` `5`, `resolve` `4`, `post` `7` = `16` async parallel) mounts right after Stage-1A without blocking `TerrainPass.setJobPool`.
+- **After (Stage-1A mount barrier):** `12` async pipelines (`0` sync blocking, `0` serial chains): `terrain` (`1`), `atmosphere-hifi` (`5` parallel), `hifi-sky` (`1`), `atmo-hifi-apply` (`2` parallel), `horizon-skirt` (`3` parallel). Stage-1B (`water` `5`, `resolve` `4`, `post` `7` = `16` async parallel) mounts right after Stage-1A without blocking `TerrainPass.setJobPool`. The remaining `13` pipelines (`terrain` other `7`, `rim-edge` `3`, `hifi-sky` other `3`) compile lazily on demand (`12 + 16 + 13 = 41`).
 
 ## Verification
 
-- Pending Stage-1 off-GPU `pnpm check --strict --browser=none` run after test updates.
+- **Stage 1 (off-GPU, `0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`
+  - Prior commit `bcb8817f5`: affected `7/7` tasks passed in `62.4 s` (`@arcward/render:test:node` `347/347` files, `2559/2559` tests; `@arcward/web:test:node` `470/470` files, `2838/2838` tests; `bundle-budget: passed`); only `repo checks` failed on 1 `dead-code` export (`BloomPipelineInputs` in `packages/render/src/post/pipeline-init.ts`), removed in the follow-up commit. Final exact-head Stage-1 receipt is recorded on `PR #6573`.
+- **Stage 2 (Chromium / WebGPU):** Pending `[chromium-slot]` (`pnpm check --strict` and `@arcward/tool-bench test:browser` `17/17` visual refs).
