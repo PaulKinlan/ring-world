@@ -10,6 +10,7 @@ import {
   bakeTerrainLayer,
   GpuTileCache,
   qualityTerrainConfig,
+  syncSoftenedLayerSlopes,
   TILE_UPLOAD_BYTES,
   TileLayerPool,
   UploadBudget,
@@ -1170,5 +1171,108 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     // Bit-exact seam match across tile edge (left ix=65 === right ix=1) without mutating caller src.
     expect(leftOut[20 * TILE_HEIGHT_SAMPLES + 65]).toBe(rightOut[20 * TILE_HEIGHT_SAMPLES + 1]);
     expect(src[33 * TILE_HEIGHT_SAMPLES + 33]).toBe(60);
+  });
+
+  it('re-syncs slopeTex with softened render heights on crest-modified tiles (#6383)', () => {
+    const decodeHalf = (h: number): number => {
+      const sign = (h & 0x8000) !== 0 ? -1 : 1;
+      const exp = (h >>> 10) & 0x1f;
+      const mant = h & 0x03ff;
+      if (exp === 0) return sign * (mant / 1024) * 2 ** -14;
+      if (exp === 0x1f) return mant === 0 ? sign * Number.POSITIVE_INFINITY : Number.NaN;
+      return sign * (1 + mant / 1024) * 2 ** (exp - 15);
+    };
+
+    const origTexUsage = (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage;
+    (
+      globalThis as { GPUTextureUsage: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage = {
+      TEXTURE_BINDING: 4,
+      COPY_DST: 2,
+    };
+    try {
+      let uploadedSlopeCopy: Uint16Array | null = null;
+      let uploadedHeightCopy: Float32Array | null = null;
+
+      const mockDevice = {
+        limits: { maxTextureArrayLayers: 16 },
+        queue: {
+          writeTexture: (
+            dest: { texture: { format?: string } },
+            data: ArrayBuffer,
+            layout: { offset?: number },
+          ) => {
+            const off = layout.offset ?? 0;
+            if (dest.texture.format === 'rg16float') {
+              uploadedSlopeCopy = new Uint16Array(
+                data.slice(off, off + TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4),
+              );
+            } else if (dest.texture.format === 'r32float') {
+              uploadedHeightCopy = new Float32Array(
+                data.slice(off, off + TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES * 4),
+              );
+            }
+          },
+        },
+        createTexture: (desc: { format?: string }) => ({
+          format: desc.format,
+          createView: () => ({}),
+          destroy: () => {},
+        }),
+      } as unknown as GPUDevice;
+
+      // Mixed coastal tile with a sharp +40 m 1-texel spike at (ix=33, iy=33) surrounded by flat 20 m
+      // dry rock and submerged water texels along the west edge (ix=0..10).
+      const tile = fakeTile({ level: 0, ts: 0, tu: 0 }, 'ring-sync', 20);
+      tile.material.fill(3);
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        for (let ix = 0; ix < 10; ix++) {
+          tile.material[iy * TILE_MATERIAL_SAMPLES + ix] = 0;
+          tile.heights[(iy + 1) * TILE_HEIGHT_SAMPLES + (ix + 1)] = -6;
+        }
+      }
+      tile.heights[33 * TILE_HEIGHT_SAMPLES + 33] = 60;
+      tile.minH = -6;
+      tile.maxH = 60;
+
+      const cache = new GpuTileCache(mockDevice, { capacity: 4, uploadBytesPerFrame: 1024 });
+      cache.uploadLayer(0, tile);
+
+      expect(uploadedHeightCopy).not.toBeNull();
+      expect(uploadedSlopeCopy).not.toBeNull();
+      if (!uploadedHeightCopy || !uploadedSlopeCopy) throw new Error('missing uploads');
+
+      const softenedPeakH = uploadedHeightCopy[33 * TILE_HEIGHT_SAMPLES + 33] as number;
+      expect(softenedPeakH).toBeLessThan(30);
+
+      // Neighbor slope texel directly west of the softened peak (`slopeTex` ix=31, iy=32 -> `heights` ix=32, iy=33)
+      // must reflect the softened peak height `(softenedPeakH - 20) / (2 * stepM)` rather than raw `(60 - 20) / 2 = 20`.
+      const westNeighborSlopeIdx = (32 * TILE_MATERIAL_SAMPLES + 31) * 2;
+      const uploadedDhDs = decodeHalf(uploadedSlopeCopy[westNeighborSlopeIdx] as number);
+      expect(uploadedDhDs).toBeCloseTo((softenedPeakH - 20) * 0.5, 2);
+      expect(uploadedDhDs).toBeLessThan(5);
+
+      // Submerged water texels stay at (0, 0) slope in default !preserveSeabed mode.
+      const waterTexelIdx = (32 * TILE_MATERIAL_SAMPLES + 2) * 2;
+      expect(uploadedSlopeCopy[waterTexelIdx]).toBe(0);
+      expect(uploadedSlopeCopy[waterTexelIdx + 1]).toBe(0);
+
+      // Unchanged planar height buffer short-circuits syncSoftenedLayerSlopes without touching slopeScratch.
+      const slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
+      expect(
+        syncSoftenedLayerSlopes(
+          tile.heights,
+          tile.heights,
+          tile,
+          0,
+          WATER_LEVEL_M,
+          false,
+          true,
+          slopeScratch,
+        ),
+      ).toBe(false);
+    } finally {
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = origTexUsage;
+    }
   });
 });
