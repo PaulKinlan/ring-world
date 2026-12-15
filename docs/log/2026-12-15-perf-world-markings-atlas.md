@@ -33,10 +33,14 @@
 | `atlas.test.ts` `512x512` `measureBudget` | — | — | `0.78 ms` | **`0.30 ms`** (budget `4 ms`) | **`2.60x` faster** |
 | Linear memory | `0` pg | `0` pg | `22` pg (`1.41 MiB`) | **`6` pg (`384 KiB`, `250 ms` idle release -> `0`)** | **`-72.7%` (`-1.00 MiB`)** |
 
-## Stage 1 Checks (`0` Chromium)
+## Verification Receipts
 
 - `node packages/render/src/world-markings/wasm/build.ts --check`: `atlas-kernel.wasm: 4064 bytes (<= 4096)`, passed.
 - `pnpm --filter @arcward/render exec biome check src/world-markings`: `13` files, `0` warnings/errors.
 - `pnpm --filter @arcward/render exec vitest run --project node src/world-markings/`: `3/3` files, `21/21` tests passed.
 - `pnpm --filter @arcward/tool-check test`: `31/31` files, `233/233` tests passed (incl. `wasm-bounds`, `wasm-simd-fallback`, `ratchets`, `no-model-names`, `ip-hygiene`).
-- Stage 1 `env -u CI pnpm check --strict --browser=none`: pending run below.
+- Stage 1 off-GPU (`be4a1a51f`, `0` Chromium): `pnpm check passed on be4a1a51f in 46 s` (`24/24` repo checks in `5.0 s`, `7/7` Turbo tasks incl. `@arcward/web:test:node` `476/476` files / `2,909/2,909` tests, `bundle-budget: passed`).
+- Stage 2 code head (`026100768`, `MAIN_AHEAD_BY=0` on `d44b6f8c6`):
+  - `pnpm check passed on 026100768 in 90 s` (`24/24` repo checks in `5.2 s`, `@arcward/render:test:browser` `183+1s/184` files / `570+1s/571` tests in `48.84 s`, `0` failures, `0` reruns).
+  - `@arcward/tool-bench:test:browser`: `17/17` tests passed in `22.23 s` (`apple · metal-3`: `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.22%`, `ref-into-the-ground` `0.06%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.14%`; 1st run hit known intermittent `#6680` `ref-under-the-plate` `6.44%` settle flake before passing clean).
+  - `Workers Builds: arcward`: `completed / success` (`id=152979977856` on identical non-doc tree `026100768`).
