@@ -14,6 +14,7 @@ const MODULES = [
   { name: 'pass2-prep-prov', exportName: 'PASS2_PREP_PROV_WASM_B64' },
   { name: 'pass2-noise-single', exportName: 'PASS2_NOISE_SINGLE_WASM_B64' },
   { name: 'pass2-noise-dual', exportName: 'PASS2_NOISE_DUAL_WASM_B64' },
+  { name: 'pass2-noise-v2', exportName: 'PASS2_NOISE_V2_WASM_B64' },
   { name: 'pass2-gully', exportName: 'PASS2_GULLY_WASM_B64' },
   { name: 'pass2-filter-emit', exportName: 'PASS2_FILTER_EMIT_WASM_B64' },
 ] as const;

@@ -34,7 +34,13 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { attachDeferredAudioGestureUnlock } from '../audio/gesture-unlock.ts';
+import {
+  type AudioGestureRetryHandle,
+  type AudioGestureUnlock,
+  attachDeferredAudioGestureUnlock,
+  createAudioGestureUnlock,
+  releaseUnlockedAudioContext,
+} from '../audio/gesture-unlock.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
@@ -298,12 +304,15 @@ export function attachFaunaExperience(
     }
   };
 
-  const audio: FaunaAudioController = (
-    opts.createAudioController ?? ((audioOpts) => createFaunaAudioController(null, audioOpts))
-  )({
-    seed: app.spec?.seed,
-    onCue: emitCue,
-  });
+  let sharedCtx: AudioContext | null = null;
+  const audio: FaunaAudioController = opts.createAudioController
+    ? opts.createAudioController({ seed: app.spec?.seed, onCue: emitCue })
+    : createFaunaAudioController(null, {
+        seed: app.spec?.seed,
+        onCue: emitCue,
+        createContext: () => sharedCtx,
+        ownsContext: false,
+      });
 
   const applyFaunaAudioGain = () => {
     if (stopped) return;
@@ -314,18 +323,8 @@ export function attachFaunaExperience(
     audio.update({ faunaGain: gain, mono: prefs.monoAudio }, safeNowMs());
   };
 
-  const a11ySub = subscribeAudioA11yPreferences(
-    () => {
-      applyFaunaAudioGain();
-    },
-    { doc: doc ?? null },
-  );
-  const muteSub = subscribeAudioMutePreference(
-    () => {
-      applyFaunaAudioGain();
-    },
-    { doc: doc ?? null },
-  );
+  const a11ySub = subscribeAudioA11yPreferences(applyFaunaAudioGain, { doc: doc ?? null });
+  const muteSub = subscribeAudioMutePreference(applyFaunaAudioGain, { doc: doc ?? null });
   const initialA11y = a11ySub.get();
 
   // Reusable zero-allocation scratch state for steady-state 20 Hz stepping.
@@ -366,12 +365,7 @@ export function attachFaunaExperience(
     } catch {
       return;
     }
-    const prevRingKey = currentRingKey;
-    if (prevRingKey !== null) {
-      sender?.clear(prevRingKey);
-    } else {
-      sender?.clear(nextKey);
-    }
+    sender?.clear(currentRingKey ?? nextKey);
     ctx = nextCtx;
     currentRingKey = nextKey;
     lastCatalog = null;
@@ -384,13 +378,22 @@ export function attachFaunaExperience(
     obs.event('web.fauna.ring', { ring: spec.name });
   };
 
-  const gestureUnlock = attachDeferredAudioGestureUnlock(
-    win ?? doc,
-    (deferStart) => audio.unlock(deferStart ? { deferStart: true } : undefined),
-    () => (audio.startUnlocked ? audio.startUnlocked() : audio.update({}, safeNowMs())),
-    () => stopped,
-  );
-  const removeUnlockListeners = () => gestureUnlock.dispose();
+  const sharedGesture: AudioGestureUnlock | null = opts.createAudioController
+    ? null
+    : createAudioGestureUnlock('feature.fauna', true, { target: win ?? doc });
+  const gestureUnlock: AudioGestureRetryHandle | null = sharedGesture
+    ? null
+    : attachDeferredAudioGestureUnlock(
+        win ?? doc,
+        (deferStart) => audio.unlock(deferStart ? { deferStart: true } : undefined),
+        () => (audio.startUnlocked ? audio.startUnlocked() : audio.update({}, safeNowMs())),
+        () => stopped,
+      );
+  sharedGesture?.onUnlock(() => {
+    if (stopped) return;
+    if (!sharedCtx) sharedCtx = sharedGesture.takeContext();
+    audio.unlock();
+  });
 
   if (app.spec) {
     initRing(app.spec);
@@ -789,35 +792,30 @@ export function attachFaunaExperience(
       return startled;
     },
     unlockAudio(): void {
-      if (!stopped) gestureUnlock.trigger();
+      if (stopped) return;
+      if (sharedGesture) {
+        sharedGesture.trigger?.();
+        if (!audio.unlocked) audio.unlock();
+      } else {
+        gestureUnlock?.trigger();
+      }
     },
     stop(): void {
       if (stopped) return;
       stopped = true;
       safeCall(() => rafHandle?.dispose());
       if (timerId !== undefined) {
-        safeCall(() => {
-          if (win) win.clearInterval(timerId as number);
-          else clearInterval(timerId);
-        });
+        safeCall(() => (win ? win.clearInterval(timerId as number) : clearInterval(timerId)));
       }
       safeCall(() => a11ySub.stop());
       safeCall(() => muteSub.stop());
-      safeCall(removeUnlockListeners);
-      safeCall(() =>
-        win?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),
-      );
-      if (doc && (doc as unknown) !== (win as unknown)) {
+      safeCall(() => gestureUnlock?.dispose());
+      for (const t of [win, (doc as unknown) !== (win as unknown) ? doc : null]) {
         safeCall(() =>
-          doc.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),
+          t?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),
         );
-      }
-      safeCall(() =>
-        win?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts),
-      );
-      if (doc && (doc as unknown) !== (win as unknown)) {
         safeCall(() =>
-          doc.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts),
+          t?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts),
         );
       }
       safeCall(unsubRing);
@@ -830,6 +828,10 @@ export function attachFaunaExperience(
       safeCall(() => sender?.clear());
       safeCall(() => sender?.close());
       safeCall(() => audio.dispose());
+      const ctxToRelease = sharedCtx;
+      sharedCtx = null;
+      safeCall(() => releaseUnlockedAudioContext(ctxToRelease, sharedGesture));
+      safeCall(() => sharedGesture?.dispose());
       lastSnapshot = null;
       safeCall(() => obs.event('web.fauna.stop', { ring: currentRingKey ?? 'none' }));
     },
