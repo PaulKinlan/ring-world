@@ -43,6 +43,7 @@ export {
   cylinderSourcesUniforms,
   frameDayFractionAt,
   frameLightAtInto,
+  frameTimeForDayFraction,
   hasCylinderLightSources,
   MAX_CYLINDER_LAMP_SOURCES,
   MAX_CYLINDER_WINDOW_SOURCES,
