@@ -65,8 +65,16 @@ Scanned `WATER_HOUSE_FIXED_SEED_SET` (8 seeds, `terrainVersion: 2`):
   `pnpm --filter @arcward/worldgen exec vitest run --project node src/faults/water-house.test.ts` -> 9/9 passed.
 - Biome & TypeScript (`packages/worldgen`):
   `pnpm --filter @arcward/worldgen exec biome check src/faults/water-house-types.ts src/faults/water-house.ts src/faults/water-house.test.ts workbench/water-house.ts && pnpm --filter @arcward/worldgen exec tsc --noEmit -p tsconfig.json` -> clean.
-- Stage 1 off-GPU check (recorded after this log write; see PR comments for exact SHA check result).
+- Stage 1 off-GPU check (`d9e2ade7d`): `pnpm check --strict --browser=none` passed in `85 s` (`repo checks` `3.0 s`, `17/17` tasks, `bundle-budget: passed`).
+- Stage 2 full check (with Chromium browser tests): run on the commit below after merging `origin/main` (`6c551dbb2`).
 
-## Limitations & Pending Stage 2 Verification
+## Stage 2 Explore Walk & Deployed Skeleton Verification
 
-- Live Explore walk (without flight or debug movement) and deployed-skeleton replay URL check (`/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2`) require `[chromium-slot]` during Stage 2 and are not yet run in Stage 1 (`0` Chromium policy).
+- **Full `@arcward/sim` 60 Hz Capsule Walk (`stepCapsule` + `groundFor` + `createWater`, `RUN_SPEED_MPS = 5.0 m/s`, `gravityG = 0.5037`, zero flight/debug movement):**
+  - Outbound (`900 m` ridge `h = 696.25 m` -> dry valley channel `minRouteH = 666.09 m` -> `ls-8` interaction zone `h = 680.65 m`): `10,807` ticks (`180.1 s`), `checkSiteProximity` = `{ inside: true, distanceM: 5.0 }` inside `radiusM = 18`.
+  - Return (`5 m` from site -> ridge start): `10,778` ticks (`179.6 s`), `minDistBackToRidge = 2.44 m`, `endH = 696.10 m`.
+  - Hazards across all `21,585` ticks (`359.7 s` round-trip): `wetTicks = 0`, `unwalkableTicks = 0`, `steepTicks = 0`.
+- **Deployed Skeleton Replay Verification (`https://arcward.app/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2`, headless Chromium WebGPU `960x540`):**
+  - HTTP `200`, `0` `console.error` / `0` `pageerror`, `<canvas>` mounted `960x540`, title `Small Ring · Arcward`, HUD `RING: sill-weir`, `180° Anti-spin`, `Walk`, `fon-bol · 698 m`, `TIME: 08:24 · ×1`.
+  - Live keyboard `ShiftLeft+KeyW` (`5 s`, zero flight/debug movement) advanced URL coordinates smoothly along the ridge (`22.745,-29.768 -> 22.737,-29.768`); `ShiftLeft+KeyS` (`5 s`) walked cleanly back (`22.744,-29.768`).
+- **Limitation:** Full `1.8 km` round-trip physics continuity was validated via deterministic `60 Hz` `@arcward/sim` capsule stepping, while live browser Explore input verified boot, framing, mode (`Walk`), altitude (`698 m`), and bidirectional on-foot movement on the deployed skeleton (`https://arcward.app`).
