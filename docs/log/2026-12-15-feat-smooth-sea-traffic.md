@@ -33,4 +33,8 @@ Each material/attribute region is flushed independently so normals weld cleanly 
 | Draw calls | `1` coalesced | `1` coalesced | `0` extra draw calls |
 
 - `pnpm --filter @arcward/render exec vitest run --project node src/sea-traffic/pass.test.ts`: passed (`8/8` tests).
-- Pending Stage-1 off-GPU `pnpm check --strict --browser=none` and Stage-2 Chromium `[chromium-slot]` verification.
+- Stage-1 off-GPU (`10f3a1fbe`): `pnpm check passed on 10f3a1fbe in 37 s` (`repo checks` `24/24` in `4.5 s`, `@arcward/render` lint `1,326` clean / typecheck / node, `@arcward/web:test:node` `474/474` / `2,893/2,893`, `bundle-budget: passed`).
+- Stage-2 Chromium (`27cb33605`, merged `origin/main@f43a9092b`):
+  - `pnpm check passed on 27cb33605 in 36 s` (`repo checks` `24/24` in `5.6 s`, `@arcward/web:test:node` `474/474`, targeted `@arcward/render` browser `2/2` files including `src/sea-traffic/pass.browser.test.ts` `3/3` in `45 ms`, `gpu.sea-traffic 1920x1080 high (f16=true, sw=false, drawn=16, calls=1): p50=0.0473 ms p95=0.0545 ms (n=16)`).
+  - `pnpm --filter @arcward/tool-bench test:browser` (`apple · metal-3`): `17/17` passed in `21.70 s` (`ref-first-light`: `0.02%`, `ref-from-the-ridge`: `1.24%`, `ref-high-day`: `0.75%`, `ref-into-the-ground`: `0.07%`, `ref-into-the-star`: `0.17%`, `ref-long-dusk`: `0.04%`, `ref-under-the-plate`: `0.30%`).
+  - Full `pnpm --filter @arcward/render test:browser`: `186 passed | 1 failed | 1 skipped (188)` / `577 passed | 1 skipped | 1 failed (579)` in `17.20 s` (`sea-traffic/pass.browser.test.ts` `3/3` in `49 ms` at `p50=0.0173 ms p95=0.0178 ms`); sole parallel-load failure `src/system-space/pass.browser.test.ts:165` (`expected 5 to be +0`) re-run alone on `27cb33605`: `1/1` file / `3/3` tests passed in `113 ms`.
