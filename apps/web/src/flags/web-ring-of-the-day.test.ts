@@ -4,7 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import { lastDayArrival } from '../ring-of-the-day/route.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
-import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import {
+  resolveSkeletonDefaultFlags,
+  SKELETON_DEFAULT_FLAGS,
+  startSkeleton,
+} from '../skeleton/wire.ts';
 import flag, { RING_OF_THE_DAY_FLAG } from './web-ring-of-the-day.ts';
 
 afterEach(async () => {
@@ -121,5 +125,46 @@ describe('?flags=ring-of-the-day', () => {
     stopNow?.();
     stopNow?.();
     await vi.dynamicImportSettled();
+  });
+
+  it('auto-enables ring-of-the-day for /day/today, /day/<date>, and #day= links without ?flags=ring-of-the-day (#6504)', async () => {
+    vi.resetModules();
+    const { needsOptInConfigurePreload } = await import('../skeleton/flag-manifest.ts');
+    expect(needsOptInConfigurePreload('', '/day/today', '')).toBe(true);
+    expect(needsOptInConfigurePreload('', '/day/2026-12-15', '')).toBe(true);
+    expect(needsOptInConfigurePreload('', '/r/starlight', '#day=2026-12-15')).toBe(true);
+    expect(needsOptInConfigurePreload('', '/', '')).toBe(false);
+    expect(needsOptInConfigurePreload('?flags=no-ring-of-the-day', '/day/today', '')).toBe(false);
+    expect(
+      needsOptInConfigurePreload('?flags=-ring-of-the-day', '/r/starlight', '#day=2026-12-15'),
+    ).toBe(false);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-11T10:00:00Z'));
+    const daily = ringOfTheDay('2026-12-11');
+    const capturedOpts: AppOptions[] = [];
+    const sk = startSkeleton(
+      {
+        ...bootOptions('/day/today', '').opts,
+        canvas: {} as HTMLCanvasElement,
+        message: {} as HTMLElement,
+      },
+      [flag],
+      {
+        startApp: (opts) => {
+          capturedOpts.push(opts);
+          return {
+            address: { ring: daily.ring, overrides: {}, flags: [] },
+            flags: [],
+            started: Promise.resolve(false),
+            stop() {},
+          } as unknown as App;
+        },
+      },
+    );
+    expect(sk.flags.some((f) => f.name === RING_OF_THE_DAY_FLAG)).toBe(true);
+    expect(capturedOpts[0]?.location?.pathname).toBe(`/r/${daily.ring}`);
+    expect(capturedOpts[0]?.location?.hash).toBe('#day=2026-12-11');
+    sk.stop();
   });
 });

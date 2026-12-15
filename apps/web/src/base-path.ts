@@ -38,3 +38,21 @@ export function isSharedRoutePath(
   const stripped = stripBase(clean, prefix);
   return stripped === '/w' || stripped.startsWith('/w/');
 }
+
+const DAY_HASH_MARKER_RE = /(?:^#|&)day=\d{4}-\d{2}-\d{2}(?:&|$)/;
+
+/** True iff `pathname` addresses a Ring of the Day `/day` or `/day/<date>` route under `prefix`. */
+export function isDayRoutePath(
+  pathname: string | null | undefined,
+  prefix: string = basePrefix(),
+): boolean {
+  if (typeof pathname !== 'string') return false;
+  const clean = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const stripped = stripBase(clean, prefix);
+  return stripped === '/day' || stripped.startsWith('/day/');
+}
+
+/** True iff a URL fragment carries a collector-resolved `#day=YYYY-MM-DD` marker. */
+export function hasDayHashMarker(hash: string | null | undefined): boolean {
+  return typeof hash === 'string' && DAY_HASH_MARKER_RE.test(hash.trim());
+}
