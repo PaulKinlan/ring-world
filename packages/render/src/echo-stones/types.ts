@@ -9,6 +9,12 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import {
+  addChamferedPrismZ,
+  addLatheSurface,
+  SmoothMeshBuilder,
+  sampleBezierProfile,
+} from '../artifacts/lathe.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating Resonance Echo-Stones rendering (`?flags=echo-stones`). */
@@ -380,105 +386,200 @@ export interface EchoStoneMeshData {
   readonly indexCount: number;
 }
 
-function pushFaceQuad(
-  verts: number[],
-  indices: number[],
-  p0: readonly [number, number, number],
-  p1: readonly [number, number, number],
-  p2: readonly [number, number, number],
-  p3: readonly [number, number, number],
-  accent: number,
-  rough: number,
-): void {
-  // Compute flat outward normal via cross(p2 - p0, p1 - p0) pointing away from local origin-XY.
-  const ax = p1[0] - p0[0];
-  const ay = p1[1] - p0[1];
-  const az = p1[2] - p0[2];
-  const bx = p2[0] - p0[0];
-  const by = p2[1] - p0[1];
-  const bz = p2[2] - p0[2];
-  let nx = by * az - bz * ay;
-  let ny = bz * ax - bx * az;
-  let nz = bx * ay - by * ax;
-  const mx = (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25;
-  const my = (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25;
-  const mz = (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25 - 0.85;
-  let swapped = false;
-  if (nx * mx + ny * my + nz * mz < 0) {
-    nx = -nx;
-    ny = -ny;
-    nz = -nz;
-    swapped = true;
-  }
-  const len = Math.hypot(nx, ny, nz) || 1;
-  nx /= len;
-  ny /= len;
-  nz /= len;
-
-  const baseIdx = verts.length / ECHO_STONE_VERTEX_FLOATS;
-  const corners = [p0, p1, p2, p3];
-  for (let c = 0; c < corners.length; c++) {
-    const p = corners[c] as readonly [number, number, number];
-    verts.push(p[0], p[1], p[2], accent, nx, ny, nz, rough);
-  }
-  if (!swapped) {
-    indices.push(baseIdx, baseIdx + 1, baseIdx + 2, baseIdx, baseIdx + 2, baseIdx + 3);
-  } else {
-    indices.push(baseIdx, baseIdx + 3, baseIdx + 2, baseIdx, baseIdx + 2, baseIdx + 1);
-  }
-}
+const RADIAL_SIDES = 24;
+const FLUTE_SIDES = 12;
 
 /**
- * Generates a faceted 6-sided resonance monolith with outward CW winding (`frontFace: 'cw'`):
- * - stone plinth shaft (`z = 0.00..0.92 m`, `accent = 0.0`)
- * - brass tuning collar (`z = 0.92..1.08 m`, `accent = 0.55`)
- * - crystalline resonator crown (`z = 1.08..1.72 m`, `accent = 1.0`)
- * - bevelled cap pyramid (`z = 1.72..1.88 m`, `accent = 0.2`)
+ * Generates a sculpted, seam-welded resonance monolith with outward CW winding
+ * (`frontFace: 'cw'`, `dot(cross(B - A, C - A), outward) > 0`) and exact 8-float vertices
+ * `(x, y, z, accent, nx, ny, nz, rough)` across the four shader material bands:
+ * - grounded flared stone plinth (`z = 0.00..0.17 m`, `accent = 0.0`)
+ * - 12-flute chamfered monolith shaft (`z = 0.15..0.93 m`, `accent = 0.0`)
+ * - turned brass tuning collar + upper ferrule bezel (`z = 0.90..1.09 m` & `1.68..1.72 m`, `accent = 0.55`)
+ * - 12-flute beveled crystalline resonator crown (`z = 1.07..1.72 m`, `accent = 1.0`)
+ * - sculpted lathed cap finial (`z = 1.705..1.88 m`, `accent = 0.2`)
+ *
+ * Each material part is flushed independently so `@interpolate(flat)` albedo/emissive attributes
+ * stay uniform per triangle and smooth normals never bleed across material boundaries.
  */
 export function buildEchoStoneMesh(): EchoStoneMeshData {
+  const mb = new SmoothMeshBuilder();
   const verts: number[] = [];
   const indices: number[] = [];
-  const sides = 6;
 
-  const rings: ReadonlyArray<
-    readonly [zBot: number, rBot: number, zTop: number, rTop: number, accent: number, rough: number]
-  > = [
-    [0.0, 0.34, 0.92, 0.27, 0.0, 0.86],
-    [0.92, 0.29, 1.08, 0.29, 0.55, 0.28],
-    [1.08, 0.25, 1.7, 0.19, 1.0, 0.22],
-    [1.7, 0.19, 1.88, 0.04, 0.2, 0.55],
-  ];
+  // 1. Grounded flared ogee base plinth (stone, accent = 0.0, rough = 0.86).
+  addLatheSurface(mb, {
+    sides: RADIAL_SIDES,
+    stations: sampleBezierProfile([
+      {
+        r0: 0.355,
+        z0: 0.0,
+        r1: 0.355,
+        z1: 0.03,
+        r2: 0.35,
+        z2: 0.045,
+        r3: 0.335,
+        z3: 0.065,
+        steps: 2,
+      },
+      {
+        r0: 0.335,
+        z0: 0.065,
+        r1: 0.31,
+        z1: 0.095,
+        r2: 0.298,
+        z2: 0.135,
+        r3: 0.295,
+        z3: 0.17,
+        steps: 3,
+      },
+    ]),
+    tagA: 0.0,
+    tagB: 0.86,
+    capBottom: true,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 55);
 
-  for (let b = 0; b < rings.length; b++) {
-    const band = rings[b];
-    if (!band) continue;
-    const [z0, r0, z1, r1, accent, rough] = band;
-    for (let s = 0; s < sides; s++) {
-      const a0 = (s / sides) * Math.PI * 2;
-      const a1 = ((s + 1) / sides) * Math.PI * 2;
-      const p0: [number, number, number] = [Math.cos(a0) * r0, Math.sin(a0) * r0, z0];
-      const p1: [number, number, number] = [Math.cos(a1) * r0, Math.sin(a1) * r0, z0];
-      const p2: [number, number, number] = [Math.cos(a1) * r1, Math.sin(a1) * r1, z1];
-      const p3: [number, number, number] = [Math.cos(a0) * r1, Math.sin(a0) * r1, z1];
-      pushFaceQuad(verts, indices, p0, p1, p2, p3, accent, rough);
-    }
-  }
+  // 2. Fluted, chamfered stone monolith shaft tucked into the plinth seat.
+  addChamferedPrismZ(mb, {
+    z0: 0.15,
+    z1: 0.93,
+    rx0: 0.295,
+    ry0: 0.295,
+    rx1: 0.255,
+    ry1: 0.255,
+    sides: FLUTE_SIDES,
+    fluteDepth: 0.055,
+    bevelZ: 0.04,
+    bevelFrac: 0.06,
+    tagA: 0.0,
+    tagB: 0.86,
+    capBottom: false,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 50);
 
-  // Top cap polygon.
-  const capZ = 1.88;
-  const capR = 0.04;
-  const capCenterIdx = verts.length / ECHO_STONE_VERTEX_FLOATS;
-  verts.push(0, 0, capZ, 0.2, 0, 0, 1, 0.55);
-  for (let s = 0; s < sides; s++) {
-    const a = (s / sides) * Math.PI * 2;
-    verts.push(Math.cos(a) * capR, Math.sin(a) * capR, capZ, 0.2, 0, 0, 1, 0.55);
-  }
-  for (let s = 0; s < sides; s++) {
-    const v1 = capCenterIdx + 1 + s;
-    const v2 = capCenterIdx + 1 + ((s + 1) % sides);
-    // Outward +Z normal for frontFace='cw': cross(p2 - p0, p1 - p0) has +Z.
-    indices.push(capCenterIdx, v2, v1);
-  }
+  // 3. Turned brass tuning collar with twin beads and a concave central waist.
+  addLatheSurface(mb, {
+    sides: RADIAL_SIDES,
+    stations: sampleBezierProfile([
+      {
+        r0: 0.24,
+        z0: 0.9,
+        r1: 0.295,
+        z1: 0.905,
+        r2: 0.305,
+        z2: 0.925,
+        r3: 0.305,
+        z3: 0.945,
+        steps: 2,
+      },
+      {
+        r0: 0.305,
+        z0: 0.945,
+        r1: 0.272,
+        z1: 0.97,
+        r2: 0.272,
+        z2: 1.02,
+        r3: 0.305,
+        z3: 1.045,
+        steps: 4,
+      },
+      {
+        r0: 0.305,
+        z0: 1.045,
+        r1: 0.305,
+        z1: 1.065,
+        r2: 0.29,
+        z2: 1.085,
+        r3: 0.235,
+        z3: 1.09,
+        steps: 2,
+      },
+    ]),
+    tagA: 0.55,
+    tagB: 0.28,
+    capBottom: true,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 60);
+
+  // 4. Beveled 12-flute crystalline resonator crown (accent = 1.0, rough = 0.22).
+  addChamferedPrismZ(mb, {
+    z0: 1.07,
+    z1: 1.72,
+    rx0: 0.245,
+    ry0: 0.245,
+    rx1: 0.185,
+    ry1: 0.185,
+    sides: FLUTE_SIDES,
+    fluteDepth: 0.04,
+    bevelZ: 0.045,
+    bevelFrac: 0.08,
+    tagA: 1.0,
+    tagB: 0.22,
+    capBottom: false,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 48);
+
+  // 5. Slender turned brass bezel seating the cap finial above the resonator.
+  addLatheSurface(mb, {
+    sides: RADIAL_SIDES,
+    stations: sampleBezierProfile([
+      {
+        r0: 0.175,
+        z0: 1.68,
+        r1: 0.2,
+        z1: 1.685,
+        r2: 0.2,
+        z2: 1.715,
+        r3: 0.175,
+        z3: 1.72,
+        steps: 3,
+      },
+    ]),
+    tagA: 0.55,
+    tagB: 0.28,
+    capBottom: true,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 60);
+
+  // 6. Sculpted lathed cap finial (accent = 0.2, rough = 0.55, crowned at z = 1.88 m).
+  addLatheSurface(mb, {
+    sides: RADIAL_SIDES,
+    stations: sampleBezierProfile([
+      {
+        r0: 0.19,
+        z0: 1.705,
+        r1: 0.19,
+        z1: 1.73,
+        r2: 0.172,
+        z2: 1.75,
+        r3: 0.15,
+        z3: 1.768,
+        steps: 2,
+      },
+      {
+        r0: 0.15,
+        z0: 1.768,
+        r1: 0.115,
+        z1: 1.798,
+        r2: 0.068,
+        z2: 1.848,
+        r3: 0.02,
+        z3: 1.88,
+        steps: 3,
+      },
+    ]),
+    tagA: 0.2,
+    tagB: 0.55,
+    capBottom: true,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 55);
 
   return {
     vertices: new Float32Array(verts),
