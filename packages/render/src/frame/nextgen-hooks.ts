@@ -327,6 +327,21 @@ export class NextGenFramePlumbing {
   }
 
   /** Allocates/clears the `r8unorm` reactive target at internal extent before passes encode. */
+  /**
+   * Unbinds previous-frame Hi-Z ahead of `preparePrepass()` on temporal-reset frames so passes
+   * never test current-frame projection (reset `prevViewProj`) against last frame's depth pyramid.
+   */
+  resetHiZ(passes: readonly RenderPass[]): void {
+    if (!this.#hizBoundToPass) return;
+    for (let i = 0; i < passes.length; i++) {
+      const target = passes[i];
+      if (isHiZTargetPass(target)) {
+        applyHiZToTarget(target, null);
+      }
+    }
+    this.#hizBoundToPass = false;
+  }
+
   prepareFrame(
     device: GPUDevice,
     encoder: GPUCommandEncoder,

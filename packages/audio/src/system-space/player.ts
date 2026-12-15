@@ -3,9 +3,8 @@
 // vacuum, evaluates directional WCAG captions cleanly, and never closes caller contexts.
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
-import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
-import { UNDERRUN_POLL_MS } from '../start.ts';
 import {
   createSystemSpaceCueTracker,
   evaluateSystemSpaceCues,
@@ -88,14 +87,6 @@ function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
   }
 }
 
-function safeObsCount(name: string, delta: number): void {
-  try {
-    obs.count(name, delta);
-  } catch {
-    // Isolate telemetry errors from audio lifecycle.
-  }
-}
-
 function safeObsError(err: unknown, context?: Record<string, unknown>): void {
   try {
     obs.error(err, context);
@@ -141,15 +132,6 @@ function paramsDiffer(
   );
 }
 
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
-}
-
 /**
  * Creates a zero-overhead lazy-unlocked AudioWorklet controller for M6 system-space acoustics.
  */
@@ -178,9 +160,7 @@ export function createSystemSpaceAudioController(
   let startedAudio = false;
   let readyPromise: Promise<void> = Promise.resolve();
   let disposed = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let underruns: number | null = null;
-  let baseUnderruns = 0;
+  const underrunTracker = createContextUnderrunTracker(ctx);
   let nextId = 1;
 
   const waiting = new Map<
@@ -251,10 +231,7 @@ export function createSystemSpaceAudioController(
 
   const teardownWorklet = (sendStop: boolean): void => {
     startGen++;
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     pending.length = 0;
     const cur = node;
     node = null;
@@ -331,11 +308,7 @@ export function createSystemSpaceAudioController(
     startedAudio = true;
     const gen = ++startGen;
 
-    const pStats = playbackStats(c);
-    if (pStats) {
-      underruns = 0;
-      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
-    }
+    underrunTracker.reset(c);
 
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
@@ -389,25 +362,11 @@ export function createSystemSpaceAudioController(
       pending.length = 0;
       workletNode.connect(out);
 
-      if (pStats) {
-        timer = setInterval(() => {
-          const { total, delta } = nextUnderrunDelta(
-            pStats.underrunEvents,
-            baseUnderruns,
-            underruns ?? 0,
-          );
-          if (delta > 0) {
-            safeObsCount('audio.underruns', delta);
-            safeObsEvent('audio.underrun', { events: delta, total, source: 'system-space' });
-          }
-          underruns = total;
-        }, UNDERRUN_POLL_MS);
-        (timer as { unref?: () => void }).unref?.();
-      }
+      underrunTracker.start();
 
       safeObsEvent('audio.systemSpace.start', {
         sampleRate: c.sampleRate,
-        underrunsMeasured: pStats !== null,
+        underrunsMeasured: underrunTracker.measured,
       });
     })();
 
@@ -492,7 +451,7 @@ export function createSystemSpaceAudioController(
       return unlocked;
     },
     get underruns(): number | null {
-      return underruns;
+      return underrunTracker.underruns;
     },
 
     unlock(): void {
@@ -598,7 +557,8 @@ export function createSystemSpaceAudioController(
           reject(err instanceof Error ? err : new Error('stats postMessage failed'));
         }
       });
-      return { ...s, underruns };
+      underrunTracker.sync();
+      return { ...s, underruns: underrunTracker.underruns };
     },
 
     dispose(): void {
