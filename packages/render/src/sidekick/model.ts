@@ -188,7 +188,7 @@ class Sk4MeshBuilder {
       const da = st[1] - prev[1];
       const dr = st[0] - prev[0];
       const absDa = Math.abs(da);
-      const axialHint = absDa < 1e-6 ? (zForward ? 1 : dr <= 0 ? -1 : 1) : da > 0 ? -dr : dr;
+      const axialHint = absDa < 1e-6 ? (dr > 0 ? -1 : 1) : da > 0 ? -dr : dr;
 
       for (let i = 0; i < nSides; i++) {
         const next = (i + 1) % nSides;

@@ -15,5 +15,6 @@
 
 ## Checks
 
+- Fixed flat-step axial normal hint (`dr > 0 ? -1 : 1`) in `Sk4MeshBuilder.addLathe` and added explicit overhang-step orientation assertions (`y = -0.1 -> -Y` on gimbal collar underside, `z = 0.258 -> +Z` on lens bezel step) in `packages/render/src/sidekick/sidekick.test.ts`.
 - `pnpm --filter @arcward/render exec vitest run --project node src/sidekick/sidekick.test.ts src/sidekick/wiring.test.ts`: passed (`2/2` files, `10/10` tests).
 - Pending Stage-1 off-GPU `pnpm check --strict --browser=none` and Stage-2 Chromium `[chromium-slot]` verification.

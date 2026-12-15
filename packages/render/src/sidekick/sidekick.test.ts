@@ -208,6 +208,8 @@ describe('SK4 Survey Drone model geometry (#4870)', () => {
       }
 
       let minDot = 1;
+      let lensBezelSteps = 0;
+      let gimbalOverhangSteps = 0;
       for (let i = 0; i < model.indices.length; i += 3) {
         const i0 = model.indices[i] ?? 0;
         const i1 = model.indices[i + 1] ?? 0;
@@ -232,6 +234,26 @@ describe('SK4 Survey Drone model geometry (#4870)', () => {
         const fnz = abx * acy - aby * acx;
         const fLen = Math.hypot(fnx, fny, fnz);
         expect(fLen).toBeGreaterThan(1e-7);
+
+        if (
+          subIdx === 0 &&
+          Math.abs(az - 0.258) < 1e-4 &&
+          Math.abs(bz - 0.258) < 1e-4 &&
+          Math.abs(cz - 0.258) < 1e-4
+        ) {
+          lensBezelSteps++;
+          expect(fnz / fLen, `lens bezel step tri ${i / 3} +Z`).toBeGreaterThan(0.5);
+        }
+        if (
+          subIdx === 2 &&
+          Math.abs(ay + 0.1) < 1e-4 &&
+          Math.abs(by + 0.1) < 1e-4 &&
+          Math.abs(cy + 0.1) < 1e-4
+        ) {
+          gimbalOverhangSteps++;
+          expect(fny / fLen, `gimbal overhang step tri ${i / 3} -Y`).toBeLessThan(-0.5);
+        }
+
         for (const vi of [i0, i1, i2]) {
           const [nx, ny, nz] = octDecodeInt16(
             model.normalsOct[vi * 2] ?? 0,
@@ -240,8 +262,26 @@ describe('SK4 Survey Drone model geometry (#4870)', () => {
           const dot = (fnx * nx + fny * ny + fnz * nz) / fLen;
           minDot = Math.min(minDot, dot);
           expect(dot, `submodel ${subIdx} tri ${i / 3} v=${vi}`).toBeGreaterThan(0.5);
+          if (
+            subIdx === 0 &&
+            Math.abs(az - 0.258) < 1e-4 &&
+            Math.abs(bz - 0.258) < 1e-4 &&
+            Math.abs(cz - 0.258) < 1e-4
+          ) {
+            expect(nz).toBeGreaterThan(0.5);
+          }
+          if (
+            subIdx === 2 &&
+            Math.abs(ay + 0.1) < 1e-4 &&
+            Math.abs(by + 0.1) < 1e-4 &&
+            Math.abs(cy + 0.1) < 1e-4
+          ) {
+            expect(ny).toBeLessThan(-0.5);
+          }
         }
       }
+      if (subIdx === 0) expect(lensBezelSteps).toBeGreaterThan(0);
+      if (subIdx === 2) expect(gimbalOverhangSteps).toBeGreaterThan(0);
 
       for (let l = 0; l < model.lods.length; l++) {
         const lod = model.lods[l];
