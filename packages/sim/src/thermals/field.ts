@@ -9,29 +9,14 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import {
-  createLightSample,
-  dayFractionAt,
-  dayLengthS,
-  duskDurationS,
-  lightAtInto,
-} from '@arcward/light';
 import { featuresNear, type RingContext } from '@arcward/worldgen';
-import {
-  airDensityAt,
-  craftAirThicknessM,
-  ringOmegaRadS,
-  rotatingFrameAccel,
-  safeGravityG,
-} from '../craft/physics.ts';
-import { EARTH_SCALE_HEIGHT_M } from '../craft/tuning.ts';
+import { airDensityAt, craftAirThicknessM, rotatingFrameAccel } from '../craft/physics.ts';
 import { isFiniteRingPos, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import {
   beginThermalColumnPool,
   evaluateThermalColumnsFallback,
   filterPooledThermalColumns,
   pushPooledThermalColumn,
-  smoothstep,
   THERMAL_ID_TAG_CASCADE_NEG,
   THERMAL_ID_TAG_CASCADE_POS,
   THERMAL_ID_TAG_SPIRE_PEAK,
@@ -41,6 +26,18 @@ import {
   THERMAL_KIND_SPIRE,
   THERMAL_KIND_WATERFALL,
 } from './pool.ts';
+import {
+  clamp,
+  clamp01,
+  createThermalSample,
+  evaluateTerminatorThermal,
+  evaluateTerminatorThermalCore,
+  finiteOr,
+  isValidRingGeom,
+  MAX_THERMAL_OPTION_B_PAIRS,
+  resolveThermalOptionBBandPairs,
+  syncSpecFieldCache,
+} from './terminator.ts';
 import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
 import type {
   TerminatorPhase,
@@ -55,9 +52,13 @@ import {
   markThermalColumnsUpdated,
 } from './wasm/index.ts';
 
-const lightNow = createLightSample();
-const lightPrev = createLightSample();
-const lightNext = createLightSample();
+export {
+  createThermalSample,
+  evaluateTerminatorThermal,
+  MAX_THERMAL_OPTION_B_PAIRS,
+  resolveThermalOptionBBandPairs,
+};
+
 const scratchSoaColPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function isColumnOutsideOneillWindow(col: ThermalColumn, spec: RingSpec): boolean {
@@ -93,18 +94,19 @@ export function isWithinDist2D(ds: number, du: number, limit: number): boolean {
   return m * Math.sqrt(rx * rx + ry * ry) <= limit;
 }
 
-function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
-  if (!light) return false;
-  if (light.kind === 'squares') return light.plates != null;
-  if (light.kind === 'orbital') return light.orbit != null;
-  if (light.kind === 'artificial') return light.artificial != null;
-  return false;
-}
-
 function writeWrappedPos(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): RingPos {
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  let ts0 = Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  let s = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawTs0 = pos.ts0;
+  const rawS = pos.s;
+  if (tilesPerRing > 0 && rawTs0 >= 0 && rawTs0 < tilesPerRing && rawS >= 0 && rawS < TILE_BASE_M) {
+    out.ts0 = rawTs0 === 0 ? 0 : rawTs0;
+    out.s = rawS === 0 ? 0 : rawS;
+    out.u = Number.isFinite(pos.u) ? pos.u : 0;
+    out.h = Number.isFinite(pos.h) ? pos.h : 0;
+    return out;
+  }
+  let ts0 = Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(rawTs0, tilesPerRing) : 0;
+  let s = Number.isFinite(rawS) ? rawS : 0;
   if (s < 0 || s >= TILE_BASE_M) {
     const carry = Math.floor(s / TILE_BASE_M);
     s = floorMod(s, TILE_BASE_M);
@@ -120,19 +122,10 @@ function writeWrappedPos(pos: Readonly<RingPos>, circumferenceM: number, out: Ri
 }
 
 const SOURCE_ACTIVE_THRESHOLD_MPS = 0.15;
-const TERMINATOR_PENUMBRA_EPS = 1e-4;
-const TERMINATOR_RATE_EPS = 1e-4;
 const MAX_CASCADE_SCAN_SPAN_CELLS = 16_384;
-const DEFAULT_OPTION_B_PAIR_COUNT = 3;
-/** Maximum O'Neill Option B land/window band pairs allowed (caps pathological `bands` inputs). */
-export const MAX_THERMAL_OPTION_B_PAIRS = 12;
 
 /** Seam margin fraction around O'Neill Option B alternating glass strips (`1.5%`). */
 export const THERMAL_OPTION_B_WINDOW_MARGIN_FRAC = 0.015;
-
-function isOneillBandedGenerator(generator: unknown): boolean {
-  return typeof generator === 'string' && generator.trim().toLowerCase() === 'oneill-banded-v1';
-}
 
 function isPlainPos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
   return pos != null && typeof pos === 'object' && !Array.isArray(pos);
@@ -196,30 +189,6 @@ export function wrapThermalDeltaS(
   return floorMod(b - a + halfC, circumferenceM) - halfC;
 }
 
-/**
- * Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W` on explicit `bands: 6`,
- * odd `bands: 3`, or omitted/non-finite `bands` on `generator === 'oneill-banded-v1'`, capped
- * at `MAX_THERMAL_OPTION_B_PAIRS = 12`; `0` on solid Option A cylinders `bands < 2` and open rings).
- */
-export function resolveThermalOptionBBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
-): number {
-  if (spec?.ends !== 'caps') return 0;
-  if (spec.bands === undefined || spec.bands === null) {
-    return isOneillBandedGenerator(spec.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
-  }
-  if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) {
-    return isOneillBandedGenerator(spec.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
-  }
-  const raw = Math.floor(spec.bands);
-  if (raw < 2) return 0;
-  return Math.min(MAX_THERMAL_OPTION_B_PAIRS, raw % 2 === 0 ? Math.floor(raw / 2) : raw);
-}
-
-/**
- * Zero-alloc multi-tile wrap-safe check returning `true` when `pos` sits over (or within
- * `THERMAL_OPTION_B_WINDOW_MARGIN_FRAC` of) an O'Neill Option B transparent glass skylight bay.
- */
 export function isThermalPosInOneillWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: Readonly<RingPos> | null | undefined,
@@ -269,36 +238,11 @@ export function resolveThermalOptionBLandNudgeDir(
   return 0;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  if (!Number.isFinite(v)) return lo;
-  return Math.min(Math.max(v, lo), hi);
-}
-
-function clamp01(v: number): number {
-  return clamp(v, 0, 1);
-}
-
-function isValidRingGeom(spec: RingSpec | null | undefined): boolean {
-  return (
-    spec != null &&
-    typeof spec === 'object' &&
-    Number.isFinite(spec.circumferenceM) &&
-    spec.circumferenceM > 0 &&
-    Number.isFinite(spec.radiusM) &&
-    spec.radiusM > 0 &&
-    Number.isFinite(spec.widthM) &&
-    spec.widthM > 0
-  );
-}
-
 function wrapTileAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
   const wrapped = wrapThermalAbsS(pos, circumferenceM);
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
-function finiteOr(v: number, fallback: number): number {
-  return Number.isFinite(v) ? v : fallback;
-}
 function fnv1a32(seed: number, value: number): number {
   let h = (seed ^ (value & 0xff)) >>> 0;
   h = Math.imul(h, 0x01000193) >>> 0;
@@ -330,36 +274,6 @@ function seedToU32(seed: RingSpec['seed']): number {
   return 0x811c9dc5;
 }
 
-function lightPeriodS(spec: RingSpec): number {
-  if (spec.light?.kind === 'squares' && spec.light.plates) {
-    const p = spec.light.plates.periodS;
-    if (Number.isFinite(p) && p > 0) return p;
-  }
-  try {
-    const dayS = dayLengthS(spec);
-    return Number.isFinite(dayS) && dayS > 0 ? dayS : 0;
-  } catch {
-    return 0;
-  }
-}
-
-/** Allocates a fresh mutable `ThermalSample` scratch struct for allocation-free sampling. */
-export function createThermalSample(): ThermalSample {
-  return {
-    liftMps: 0,
-    surgeS: 0,
-    surgeU: 0,
-    terminatorLiftMps: 0,
-    spireLiftMps: 0,
-    cascadeLiftMps: 0,
-    dominantSource: 'none',
-    intensity: 0,
-    terminatorPhase: 'none',
-    airDensity: 0,
-    effectiveG: 1,
-  };
-}
-
 /** Ring-condition attenuation multiplier for builder spires and rim cascades (`02-star-and-day-night.md`). */
 export function conditionStrengthFactor(condition: RingSpec['condition']): number {
   switch (condition) {
@@ -374,185 +288,6 @@ export function conditionStrengthFactor(condition: RingSpec['condition']): numbe
     default:
       return 1.0;
   }
-}
-
-/**
- * Evaluates the dawn/dusk terminator thermal updraft/sink and spinward surge at `(absS, u, heightM, timeS)`
- * directly into `out` without heap allocation.
- */
-export function evaluateTerminatorThermal(
-  spec: RingSpec,
-  absS: number,
-  u: number,
-  heightM: number,
-  aglM: number,
-  timeS: number,
-  repairedMask = 0,
-  out: ThermalSample = createThermalSample(),
-  tuning: Readonly<ThermalTuning> = DEFAULT_THERMAL_TUNING,
-): ThermalSample {
-  const target = out ?? createThermalSample();
-  const cfg = tuning ?? DEFAULT_THERMAL_TUNING;
-  target.terminatorLiftMps = 0;
-  target.surgeS = 0;
-  target.surgeU = 0;
-  target.terminatorPhase = 'none';
-
-  if (!isValidRingGeom(spec) || !spec.light || typeof spec.light !== 'object') {
-    target.airDensity = 0;
-    return target;
-  }
-
-  const safeH = Number.isFinite(heightM) ? heightM : 0;
-  const rho = airDensityAt(spec, safeH);
-  const topM = craftAirThicknessM(spec);
-  target.airDensity = rho;
-
-  if (
-    !(rho > 0) ||
-    !(topM > 0) ||
-    safeH >= topM ||
-    !hasValidLightConfig(spec.light) ||
-    !Number.isFinite(absS) ||
-    !Number.isFinite(u) ||
-    !Number.isFinite(timeS)
-  ) {
-    return target;
-  }
-
-  const mask = Number.isFinite(repairedMask) ? repairedMask >>> 0 : 0;
-  let schemeScale = 1.0;
-  let isDegradedArtificial = false;
-  if (spec.light.kind === 'artificial' && spec.light.artificial) {
-    const rawCond = spec.light.artificial.condition;
-    const cond = typeof rawCond === 'number' && Number.isFinite(rawCond) ? clamp01(rawCond) : 0;
-    schemeScale = mask !== 0 ? Math.max(cond, 1.0) : cond;
-    if (schemeScale <= 0) return target;
-    isDegradedArtificial = cond < 0.999;
-  }
-
-  let rawDuskS = Number.NaN;
-  try {
-    rawDuskS = duskDurationS(spec);
-  } catch {
-    return target;
-  }
-  const validDusk = Number.isFinite(rawDuskS) && rawDuskS > 0;
-  const dtProbe = validDusk ? clamp(rawDuskS * 0.05, 1, 60) : 5;
-  const safeDuskS = validDusk ? rawDuskS : 100;
-
-  // Reduce time modulo the lighting period so huge timestamps (e.g. 1e15 s) stay accurate across +/-dtProbe.
-  const periodS = lightPeriodS(spec);
-  const tWrapped = periodS > 0 ? floorMod(timeS, periodS) : timeS;
-  const wrappedAbsS = floorMod(absS, spec.circumferenceM);
-
-  const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.1, safeGravityG(spec));
-  const ceilingScale = finiteOr(
-    cfg.terminatorCeilingScaleH,
-    DEFAULT_THERMAL_TUNING.terminatorCeilingScaleH,
-  );
-  const minCeiling = finiteOr(
-    cfg.terminatorMinCeilingM,
-    DEFAULT_THERMAL_TUNING.terminatorMinCeilingM,
-  );
-  const maxCeiling = Math.max(
-    minCeiling,
-    finiteOr(cfg.terminatorMaxCeilingM, DEFAULT_THERMAL_TUNING.terminatorMaxCeilingM),
-  );
-  const ceilingM = Math.min(topM, clamp(scaleH * ceilingScale, minCeiling, maxCeiling));
-  if (safeH >= ceilingM) return target;
-
-  const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
-  const lowRamp = 0.35 + 0.65 * smoothstep(0, 60, safeAgl);
-  const topTaper = 1 - smoothstep(ceilingM * 0.75, ceilingM, safeH);
-  const altFactor = lowRamp * topTaper;
-  if (!(altFactor > 0)) return target;
-
-  // Degraded artificial rings flicker at noon/midnight on brownout segments; gate cleanly to dawn/dusk windows.
-  if (spec.light.kind === 'artificial' && spec.light.artificial) {
-    let frac = Number.NaN;
-    try {
-      frac = dayFractionAt(spec, wrappedAbsS, tWrapped);
-    } catch {
-      return target;
-    }
-    const inDawnOrDusk = (frac > 0.15 && frac < 0.4) || (frac > 0.6 && frac < 0.85);
-    if (!inDawnOrDusk) return target;
-  }
-
-  try {
-    lightAtInto(spec, wrappedAbsS, u, tWrapped, lightNow, mask);
-  } catch {
-    return target;
-  }
-
-  const sunNow = clamp01(lightNow.sunVisible);
-  const penumbra = 4 * sunNow * (1 - sunNow);
-  if (penumbra <= TERMINATOR_PENUMBRA_EPS) {
-    return target;
-  }
-
-  try {
-    lightAtInto(spec, wrappedAbsS, u, tWrapped - dtProbe, lightPrev, mask);
-    lightAtInto(spec, wrappedAbsS, u, tWrapped + dtProbe, lightNext, mask);
-  } catch {
-    return target;
-  }
-
-  const sunPrev = clamp01(lightPrev.sunVisible);
-  const sunNext = clamp01(lightNext.sunVisible);
-  const dsunDt = (sunNext - sunPrev) / (2 * dtProbe);
-  let rate = dsunDt * safeDuskS;
-
-  if (isDegradedArtificial) {
-    // Reject dead-rail ember glow (<= 0.08) and 1.25 Hz flicker reversals across +/-0.45*duskDurationS.
-    const dtMacro = periodS > 0 ? Math.min(safeDuskS * 0.45, periodS * 0.2) : safeDuskS * 0.45;
-    try {
-      lightAtInto(spec, wrappedAbsS, u, tWrapped - dtMacro, lightPrev, mask);
-      lightAtInto(spec, wrappedAbsS, u, tWrapped + dtMacro, lightNext, mask);
-    } catch {
-      return target;
-    }
-    const macroDelta = clamp01(lightNext.sunVisible) - clamp01(lightPrev.sunVisible);
-    if (Math.abs(macroDelta) <= 0.15) return target;
-    rate = macroDelta;
-  }
-
-  if (Math.abs(rate) <= TERMINATOR_RATE_EPS) {
-    return target;
-  }
-
-  const rhoFactor = Math.min(1.5, rho);
-  const strength = penumbra * rhoFactor * altFactor * schemeScale;
-  if (!(strength > 0)) return target;
-
-  if (rate > 0) {
-    target.terminatorPhase = 'dawn';
-    const dawnMax = finiteOr(
-      cfg.terminatorMaxDawnLiftMps,
-      DEFAULT_THERMAL_TUNING.terminatorMaxDawnLiftMps,
-    );
-    const maxSurge = finiteOr(
-      cfg.terminatorMaxSurgeMps,
-      DEFAULT_THERMAL_TUNING.terminatorMaxSurgeMps,
-    );
-    const lift = dawnMax * strength;
-    const surge = Math.min(maxSurge, maxSurge * strength);
-    target.terminatorLiftMps = Number.isFinite(lift) ? lift : 0;
-    target.surgeS = Number.isFinite(surge) ? surge : 0;
-    target.surgeU = 0;
-  } else {
-    target.terminatorPhase = 'dusk';
-    const duskMax = finiteOr(
-      cfg.terminatorMaxDuskSinkMps,
-      DEFAULT_THERMAL_TUNING.terminatorMaxDuskSinkMps,
-    );
-    const sink = duskMax * strength;
-    target.terminatorLiftMps = Number.isFinite(sink) ? sink : 0;
-    target.surgeS = 0;
-    target.surgeU = 0;
-  }
-  return target;
 }
 
 /**
@@ -866,22 +601,21 @@ export function evaluateThermalField(
   target.intensity = 0;
   target.terminatorPhase = 'none';
   target.airDensity = 0;
-  target.effectiveG = isValidRingGeom(spec) ? safeGravityG(spec) : 1;
 
-  if (!isValidRingGeom(spec) || !isFiniteRingPos(pos)) {
+  const sc = syncSpecFieldCache(spec);
+  target.effectiveG = sc?.validGeom ? sc.gravG : 1;
+
+  if (!sc?.validGeom || !isFiniteRingPos(pos)) {
     return target;
   }
 
   const C = spec.circumferenceM;
-  const omega = ringOmegaRadS(spec);
-  rotatingFrameAccel(spec.radiusM, omega, pos.h, 0, 0, rotScratch);
-  const safeAH = Number.isFinite(rotScratch.aH)
-    ? rotScratch.aH
-    : -safeGravityG(spec) * STANDARD_GRAVITY_MPS2;
+  rotatingFrameAccel(spec.radiusM, sc.omega, pos.h, 0, 0, rotScratch);
+  const safeAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -sc.gravG * STANDARD_GRAVITY_MPS2;
   target.effectiveG = -safeAH / STANDARD_GRAVITY_MPS2;
 
   const rho = airDensityAt(spec, pos.h);
-  const topM = craftAirThicknessM(spec);
+  const topM = sc.topM;
   target.airDensity = rho;
   if (!(rho > 0) || !(topM > 0) || pos.h >= topM) {
     return target;
@@ -889,13 +623,25 @@ export function evaluateThermalField(
 
   // O'Neill Option B transparent glass skylight bays have no sunlit soil/rock boundary layer,
   // so surface thermal plumes & terminator heating stay calm (preserving exact airDensity & effectiveG).
-  if (isThermalPosInOneillWindow(spec, pos)) {
+  if (sc.optBPairs > 0 && isThermalPosInOneillWindow(spec, pos)) {
     return target;
   }
 
   // 1. Terminator thermal contribution (wrap tile index modulo ring tiles ahead of float64 product).
   const absSM = wrapTileAbsS(pos, C);
-  evaluateTerminatorThermal(spec, absSM, pos.u, pos.h, aglM, timeS, repairedMask, target, cfg);
+  evaluateTerminatorThermalCore(
+    spec,
+    sc,
+    absSM,
+    pos.u,
+    pos.h,
+    aglM,
+    timeS,
+    rho,
+    repairedMask,
+    target,
+    cfg,
+  );
 
   // 2. Columnar thermal contributions (exact float64 deltaPosS across s = 0).
   const cols = Array.isArray(columns) ? columns : [];
