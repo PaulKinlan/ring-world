@@ -20,12 +20,14 @@ export interface MobileShellOptions {
   canvas: HTMLElement;
   /** Where the start button and hints go. Default `doc.body`. */
   parent?: HTMLElement;
-  /** Starts sound inside the start tap's user activation. Optional: no sound is wired yet. */
+  /** Starts or resumes sound inside the start tap's user activation. */
   startAudio?: () => unknown;
   /** Reports one event; default `obs.event`. */
   report?: (name: string, data: Record<string, string | number | boolean>) => void;
   /** The window to read viewport, screen and navigator from (tests pass a fake). Default `doc.defaultView`. */
   win?: MobileWindow;
+  /** Delay before the portrait hint fades after Start is dismissed (`0` disables auto-hide). */
+  portraitHintHideMs?: number;
 }
 
 /** The parts of `window` the shell uses, so tests can supply each. */
@@ -68,6 +70,11 @@ export type StartResult = 'ok' | 'refused' | 'unsupported' | 'skipped';
 export const START_LABEL = 'Tap to start';
 /** Shown, small, while the phone is held upright. Not a wall: the game runs behind it. */
 export const PORTRAIT_HINT = 'Turn your phone sideways for the full view';
+/** Delay (ms) before the portrait hint fades out after the start button is dismissed. */
+export const PORTRAIT_HINT_AUTO_HIDE_MS = 8_000;
+/** Event dispatched on `document` when `.aw-mobile-start` is clicked and removed. */
+export const MOBILE_START_DISMISSED_EVENT = 'arcward:mobile-start-dismissed';
+const PORTRAIT_HINT_FADE_MS = 200;
 /** The viewport meta the shell sets: edge to edge, no zoom. */
 export const MOBILE_VIEWPORT =
   'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
@@ -113,35 +120,38 @@ html, body {
   padding: 0.9rem 1.6rem; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.28);
   background: rgb(10 13 20 / 0.78);
 }
-.aw-mobile-start:focus-visible span,
-.aw-mobile-full:focus-visible {
-  outline: 2px solid #38bdf8;
-  outline-offset: 2px;
+.aw-mobile-start:focus-visible span, .aw-mobile-full:focus-visible, .aw-mobile-hint-dismiss:focus-visible {
+  outline: 2px solid #38bdf8; outline-offset: 2px;
 }
 .aw-mobile-hint {
   position: fixed; left: 50%; top: max(0.75rem, env(safe-area-inset-top)); z-index: 999;
-  transform: translateX(-50%); padding: 0.4rem 0.8rem; border-radius: 999px;
+  transform: translateX(-50%); display: flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 2px 2px 2px 12px; border-radius: 999px;
   font: 13px/1.3 system-ui, sans-serif; color: #f3f6fb; background: rgb(10 13 20 / 0.78);
-  pointer-events: none; white-space: nowrap;
+  pointer-events: none; white-space: nowrap; transition: opacity 200ms ease-out;
 }
+.aw-mobile-hint[hidden] { display: none; }
+.aw-mobile-hint-fading { opacity: 0; }
+.aw-mobile-hint-text { min-width: 0; flex: 1 1 auto; }
+.aw-mobile-hint-dismiss {
+  flex: 0 0 auto; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: inherit; font: 600 16px/1 system-ui, sans-serif;
+  pointer-events: auto; touch-action: manipulation; cursor: pointer;
+}
+.aw-mobile-hint-dismiss:hover { background: rgb(255 255 255 / 0.14); }
 .aw-mobile-full {
   position: fixed; z-index: 998; width: 44px; height: 44px; border-radius: 10px;
   right: max(0.6rem, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%);
   border: 1px solid rgb(255 255 255 / 0.28); background: rgb(10 13 20 / 0.6); color: #f3f6fb;
   font: 20px/1 system-ui, sans-serif; touch-action: manipulation;
 }
-html.aw-clean .aw-mobile-hint,
-body.aw-clean .aw-mobile-hint,
-.aw-clean .aw-mobile-hint,
-.aw-ui.aw-clean .aw-mobile-hint,
-body:has(.aw-ui.aw-clean) .aw-mobile-hint,
-html.aw-clean .aw-mobile-full,
-body.aw-clean .aw-mobile-full,
-.aw-clean .aw-mobile-full,
-.aw-ui.aw-clean .aw-mobile-full,
-body:has(.aw-ui.aw-clean) .aw-mobile-full {
-  display: none;
-}
+html.aw-clean .aw-mobile-start, body.aw-clean .aw-mobile-start, .aw-clean .aw-mobile-start,
+.aw-ui.aw-clean .aw-mobile-start, body:has(.aw-ui.aw-clean) .aw-mobile-start,
+html.aw-clean .aw-mobile-hint, body.aw-clean .aw-mobile-hint, .aw-clean .aw-mobile-hint,
+.aw-ui.aw-clean .aw-mobile-hint, body:has(.aw-ui.aw-clean) .aw-mobile-hint,
+html.aw-clean .aw-mobile-full, body.aw-clean .aw-mobile-full, .aw-clean .aw-mobile-full,
+.aw-ui.aw-clean .aw-mobile-full, body:has(.aw-ui.aw-clean) .aw-mobile-full { display: none; }
 /* With the phone layout (@arcward/ui adds .aw-phone) the right edge is a thumb zone and
    the top left is free; without it (tablets, ?flags=no-ui-mobile-layout) the Ring panel
    sits at the top left, so the button keeps the middle of the right edge. */
@@ -155,35 +165,18 @@ body:has(.aw-ui.aw-phone) .aw-mobile-hint {
   left: calc(max(0.6rem, env(safe-area-inset-left, 0px)) + 50px);
   right: calc(max(8px, env(safe-area-inset-right, 0px)) + 98px);
   top: max(8px, env(safe-area-inset-top, 0px));
-  transform: none;
-  white-space: normal;
-  text-align: center;
-  font-size: 12px;
-  line-height: 1.25;
-  padding: 0.3rem 0.55rem;
-  border-radius: 12px;
-  box-sizing: border-box;
-  max-height: 60px;
-  overflow: hidden;
+  transform: none; white-space: normal; text-align: center; gap: 2px;
+  font-size: 11px; line-height: 1.2; padding: 2px 2px 2px 8px;
+  border-radius: 12px; box-sizing: border-box; max-height: 60px; overflow: hidden;
 }
+@media (prefers-reduced-motion: reduce) { .aw-mobile-hint { transition: none; } }
 @media (forced-colors: active) {
-  .aw-mobile-hint {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
+  .aw-mobile-hint { forced-color-adjust: auto; background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
+  .aw-mobile-start span, .aw-mobile-full, .aw-mobile-full:hover, .aw-mobile-full:focus-visible,
+  .aw-mobile-hint-dismiss, .aw-mobile-hint-dismiss:hover, .aw-mobile-hint-dismiss:focus-visible {
+    forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border: 1px solid ButtonText;
   }
-  .aw-mobile-start span,
-  .aw-mobile-full,
-  .aw-mobile-full:hover,
-  .aw-mobile-full:focus-visible {
-    forced-color-adjust: auto;
-    background: ButtonFace;
-    color: ButtonText;
-    border: 1px solid ButtonText;
-  }
-  .aw-mobile-start:focus-visible span,
-  .aw-mobile-full:focus-visible {
+  .aw-mobile-start:focus-visible span, .aw-mobile-full:focus-visible, .aw-mobile-hint-dismiss:focus-visible {
     outline: 2px solid Highlight;
   }
 }
@@ -317,16 +310,73 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   on(win, 'resize', fit);
   on(win.screen?.orientation, 'change', fit);
 
-  // Portrait: a small hint, never a wall.
+  // Portrait: a small dismissible hint that auto-fades after Start is dismissed, never a wall.
   const hint = doc.createElement('div');
   hint.className = 'aw-mobile-hint';
   hint.setAttribute('role', 'status');
-  hint.textContent = PORTRAIT_HINT;
+  const hintText = doc.createElement('span');
+  hintText.className = 'aw-mobile-hint-text';
+  hintText.textContent = PORTRAIT_HINT;
+  const hintDismiss = doc.createElement('button');
+  hintDismiss.type = 'button';
+  hintDismiss.className = 'aw-mobile-hint-dismiss';
+  hintDismiss.setAttribute('aria-label', 'Dismiss rotate hint');
+  hintDismiss.textContent = '×';
+  hint.append(hintText, hintDismiss);
   hint.hidden = true;
   parent.append(hint);
-  undo.push(() => hint.remove());
+  const rawHideMs = safeOpts.portraitHintHideMs;
+  const hintHideMs =
+    typeof rawHideMs === 'number' && Number.isFinite(rawHideMs) && rawHideMs >= 0
+      ? Math.min(60_000, rawHideMs)
+      : PORTRAIT_HINT_AUTO_HIDE_MS;
+  let hintDismissed = false;
+  let hintTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearHintTimer = (): void => {
+    if (hintTimer !== null) clearTimeout(hintTimer);
+    hintTimer = null;
+    hint.classList.remove('aw-mobile-hint-fading');
+  };
+  const dismissHint = (): void => {
+    hintDismissed = true;
+    clearHintTimer();
+    hint.hidden = true;
+  };
+  const schedulePortraitHintHide = (): void => {
+    if (
+      disposed ||
+      hintDismissed ||
+      hint.hidden ||
+      hintHideMs <= 0 ||
+      button.isConnected ||
+      hintTimer !== null
+    ) {
+      return;
+    }
+    hintTimer = setTimeout(() => {
+      hintTimer = null;
+      if (disposed || hintDismissed || hint.hidden) return;
+      if (win.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        dismissHint();
+        return;
+      }
+      hint.classList.add('aw-mobile-hint-fading');
+      hintTimer = setTimeout(dismissHint, PORTRAIT_HINT_FADE_MS);
+    }, hintHideMs);
+  };
+  on(hintDismiss, 'click', (e) => {
+    e.stopPropagation();
+    dismissHint();
+  });
+  undo.push(() => {
+    clearHintTimer();
+    hint.remove();
+  });
   function updatePortraitHint(w: number, h: number): void {
-    hint.hidden = !(h > w);
+    const show = !hintDismissed && h > w;
+    if (!show) clearHintTimer();
+    hint.hidden = !show;
+    if (show) schedulePortraitHintHide();
   }
 
   // Full screen again after the player leaves it (Android's back gesture does). With the
@@ -440,6 +490,8 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     starting = (async () => {
       try {
         const fullscreen = await fsCall;
+        // A refused request fires no fullscreenchange: offer the button right away instead of waiting on wakeLock/audio.
+        refreshFullButton();
         // The orientation lock needs full screen first.
         let orientation: StartResult = 'unsupported';
         const lock = win.screen?.orientation?.lock;
@@ -474,8 +526,6 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
           }
         }
         report('mobile.started', { ...results });
-        // A refused request fires no fullscreenchange: offer the button again from here too.
-        refreshFullButton();
         return results;
       } finally {
         starting = undefined;
@@ -495,6 +545,12 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   undo.push(() => button.remove());
   on(button, 'click', () => {
     button.remove();
+    schedulePortraitHintHide();
+    try {
+      doc.dispatchEvent?.(new Event(MOBILE_START_DISMISSED_EVENT));
+    } catch {
+      // Isolate listener throws on minimal stub documents.
+    }
     void start();
   });
   on(full, 'click', () => {
