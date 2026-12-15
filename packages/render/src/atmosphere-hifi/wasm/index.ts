@@ -2,14 +2,7 @@
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers / CSP) or lacking Wasm SIMD
 // fall back cleanly to the pure TypeScript reference implementations.
 import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
-import {
-  clamp,
-  HIFI_PI,
-  HIFI_TWO_PI,
-  type HifiAtmosParams,
-  lutSlabDistanceM,
-  smoothstep,
-} from '../model.ts';
+import type { HifiAtmosParams } from '../model.ts';
 import { LUTS_KERNEL_WASM_B64 } from './bytes.ts';
 
 const DESCRIPTORS_BYTE_OFFSET = 256;
@@ -21,6 +14,30 @@ const MAX_WASM_MEMORY_BYTES = 256 * WASM_PAGE_BYTES;
 const TRANS_COS_MIN = -0.15;
 const INV_FOUR_PI = 1 / (4 * Math.PI);
 const INV_PI = 1 / Math.PI;
+const TWO_PI = Math.PI * 2;
+const HALF_PI = Math.PI * 0.5;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : Math.min(v, hi);
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function lutSlabDistanceM(hMetres: number, cosZ: number, airThicknessM: number): number {
+  const h = clamp(hMetres, 0, airThicknessM);
+  const horizonCapM = 450_000;
+  if (cosZ >= 0) {
+    const dh = Math.max(0, airThicknessM - h);
+    if (cosZ * horizonCapM > dh) return dh / cosZ;
+    return horizonCapM;
+  }
+  const negCos = -cosZ;
+  if (negCos * horizonCapM > h) return h / negCos;
+  return horizonCapM;
+}
 
 function transCosToUInline(cosZ: number): number {
   const c = clamp(cosZ, TRANS_COS_MIN, 1);
@@ -395,17 +412,16 @@ export function buildSkyViewLutWasm(
   f64[15] = transCosToUInline(sunDir[2]);
   const azBaseF64 = azPtr >>> 3;
   for (let i = 0; i < width; i++) {
-    const az = width > 1 ? (i / (width - 1)) * HIFI_TWO_PI : 0;
+    const az = width > 1 ? (i / (width - 1)) * TWO_PI : 0;
     f64[azBaseF64 + i * 2] = Math.cos(az);
     f64[azBaseF64 + i * 2 + 1] = Math.sin(az);
   }
   const rowBaseF64 = rowPtr >>> 3;
-  const halfPi = HIFI_PI * 0.5;
   for (let j = 0; j < height; j++) {
     const v = height > 1 ? j / (height - 1) : 0.5;
     const dv = v - 0.5;
     const t = 2 * Math.abs(dv);
-    const el = (dv < 0 ? -1 : 1) * halfPi * t * t;
+    const el = (dv < 0 ? -1 : 1) * HALF_PI * t * t;
     const dz = Math.sin(el);
     f64[rowBaseF64 + j * 3] = Math.cos(el);
     f64[rowBaseF64 + j * 3 + 1] = dz;
