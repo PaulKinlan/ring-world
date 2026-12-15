@@ -798,4 +798,97 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     }
     expect(maxRawRgb[0]).toBeGreaterThan((maxRawRgb[2] ?? 0) * 4);
   });
+
+  it('scales gains and instances via setSerenityGain, skips draws at <= 0.005, and suppresses fireflies (#6553)', async () => {
+    const ring = debugRing();
+    const pass = new MicroLifePass();
+    const writes: Float32Array[] = [];
+    const drawCounts: number[] = [];
+    const mock = makeMockDevice();
+    mock.device.queue.writeBuffer = (_buf, _off, data) => {
+      const view = data as Float32Array;
+      writes.push(
+        new Float32Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)),
+      );
+    };
+    await pass.init(mock.device, ring);
+    pass.setDebugOverride({ skyLight: 0.22, sunVisible: 0.2, gustStrength: 0.4, altitudeM: 5 });
+
+    const makeCtx = (quality: 'high' | 'low') =>
+      ({
+        frameUniforms: {} as GPUBuffer,
+        colorView: {},
+        depthView: {} as GPUTextureView,
+        quality,
+        timeS: 12,
+        view: { ts0: 0, s: 0, u: 0, h: 5, yaw: 0, pitch: 0 },
+        encoder: {
+          beginRenderPass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            draw(_v: number, instances: number) {
+              drawCounts.push(instances);
+            },
+            end() {},
+          }),
+        },
+      }) as unknown as FrameContext;
+
+    // Default (standalone / rich): full 384 instances and unscaled gains.
+    pass.encode(makeCtx('high'));
+    expect(drawCounts).toEqual([384]);
+    expect(pass.lastInstanceCount).toBe(384);
+    const base = writes[0];
+    expect(base).toBeDefined();
+    expect(base?.[21]).toBeGreaterThan(0.1); // fireflyGain
+    expect(base?.[22]).toBeGreaterThan(0.1); // debrisGain
+
+    // Serene scaling (0.5 gain, 0.75 density): 288 high / 144 low instances and scaled gains.
+    pass.setSerenityGain(0.5, 0.75);
+    pass.encode(makeCtx('high'));
+    pass.encode(makeCtx('low'));
+    expect(drawCounts.slice(1)).toEqual([288, 144]);
+    const serene = writes[1];
+    expect(serene?.[20]).toBeCloseTo((base?.[20] ?? 0) * 0.5, 5);
+    expect(serene?.[21]).toBeCloseTo((base?.[21] ?? 0) * 0.5, 5);
+    expect(serene?.[22]).toBeCloseTo((base?.[22] ?? 0) * 0.5, 5);
+
+    // Firefly suppression zeros fireflyGain while preserving debris/pollen.
+    pass.setFireflySuppressed(true);
+    pass.encode(makeCtx('high'));
+    const suppressed = writes[3];
+    expect(suppressed?.[21]).toBe(0);
+    expect(suppressed?.[22]).toBeCloseTo((base?.[22] ?? 0) * 0.5, 5);
+
+    // Clearing suppression restores fireflyGain.
+    pass.setFireflySuppressed(false);
+    pass.encode(makeCtx('high'));
+    expect(writes[4]?.[21]).toBeCloseTo((base?.[21] ?? 0) * 0.5, 5);
+
+    // Minimal / silent / non-finite: strict 0 draws and 0 buffer writes.
+    const writesBefore = writes.length;
+    const drawsBefore = drawCounts.length;
+    for (const [g, d] of [
+      [0, 0],
+      [0.005, 1],
+      [1, 0],
+      [Number.NaN, 1],
+      [1, Number.NaN],
+    ] as const) {
+      pass.setSerenityGain(g, d);
+      pass.encode(makeCtx('high'));
+      expect(pass.lastInstanceCount).toBe(0);
+    }
+    expect(writes.length).toBe(writesBefore);
+    expect(drawCounts.length).toBe(drawsBefore);
+
+    // Very small gain (> 0.005) that pushes all scaled blend channels <= 0.002 also skips draw.
+    pass.setSerenityGain(0.006, 1);
+    pass.setDebugOverride({ skyLight: 0.0, sunVisible: 0, gustStrength: 0, altitudeM: 5 });
+    pass.setFireflySuppressed(true);
+    pass.encode(makeCtx('high'));
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(writes.length).toBe(writesBefore);
+    expect(drawCounts.length).toBe(drawsBefore);
+  });
 });
