@@ -223,13 +223,15 @@ describe('RimSpiresPass (Node)', () => {
     pass.destroy();
   });
 
-  it('builds a deterministic outward-CW composite rim-wall buttress, jagged spill-mountain spire & cloud-shelf mesh within VRAM budget', () => {
+  it('builds a deterministic sculpted SmoothMeshBuilder rim-wall buttress, spill-mountain spire & cloud-shelf mesh within VRAM budget', () => {
     const a = buildRimSpireMesh();
     const b = buildRimSpireMesh();
     expect(a.vertices).toEqual(b.vertices);
     expect(a.indices).toEqual(b.indices);
-    expect(a.vertexCount).toBeGreaterThan(150);
-    expect(a.triangleCount).toBeGreaterThan(80);
+    expect(a.vertexCount).toBeGreaterThan(300);
+    expect(a.triangleCount).toBeGreaterThan(400);
+    expect(a.triangleCount).toBeLessThanOrEqual(1_600);
+    expect(a.vertexCount / a.triangleCount).toBeLessThan(1.2);
     expect(a.vertices.byteLength + a.indices.byteLength).toBeLessThan(48 * 1024);
 
     let hasWall = false;
@@ -256,6 +258,8 @@ describe('RimSpiresPass (Node)', () => {
       expect(Number.isFinite(x)).toBe(true);
       expect(Number.isFinite(y)).toBe(true);
       expect(Number.isFinite(z)).toBe(true);
+      expect(Number.isFinite(zone)).toBe(true);
+      expect(Number.isFinite(band)).toBe(true);
       expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 3);
 
       minX = Math.min(minX, x);
@@ -270,7 +274,7 @@ describe('RimSpiresPass (Node)', () => {
       if (zone >= 0.75 && band > 0.8) hasCloudShelf = true;
     }
 
-    // Verify every triangle's geometric winding aligns with its stored outward CW normal.
+    // Verify every triangle's geometric winding aligns with ALL three smooth corner normals (`dot > 0`).
     for (let t = 0; t < a.triangleCount; t++) {
       const i0 = (a.indices[t * 3] ?? 0) * RIM_SPIRE_VERTEX_FLOATS;
       const i1 = (a.indices[t * 3 + 1] ?? 0) * RIM_SPIRE_VERTEX_FLOATS;
@@ -287,10 +291,14 @@ describe('RimSpiresPass (Node)', () => {
       const gx = by * cz - bz * cy;
       const gy = bz * cx - bx * cz;
       const gz = bx * cy - by * cx;
-      const nx = a.vertices[i0 + 4] ?? 0;
-      const ny = a.vertices[i0 + 5] ?? 0;
-      const nz = a.vertices[i0 + 6] ?? 0;
-      expect(gx * nx + gy * ny + gz * nz).toBeGreaterThan(0);
+      const crossLen = Math.hypot(gx, gy, gz);
+      expect(crossLen).toBeGreaterThan(1e-6);
+      for (const cornerOffset of [i0, i1, i2]) {
+        const nx = a.vertices[cornerOffset + 4] ?? 0;
+        const ny = a.vertices[cornerOffset + 5] ?? 0;
+        const nz = a.vertices[cornerOffset + 6] ?? 0;
+        expect((gx * nx + gy * ny + gz * nz) / crossLen).toBeGreaterThan(0.5);
+      }
     }
 
     expect(minX).toBeLessThanOrEqual(-0.55);
