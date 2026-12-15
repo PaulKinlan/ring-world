@@ -1,6 +1,8 @@
 // AudioDirector-compatible host controller for `SoaringWindProcessor`
 // (`arcward-soaring-wind`, 26th procedural AudioWorklet, M2/M6 High-Altitude Soaring).
+
 import { obs } from '@arcward/obs';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   computeSoaringWindTargets,
   emptySoaringWindSample,
@@ -85,7 +87,7 @@ export function startSoaringWind(
     let promise = byUrl.get(url);
     if (!promise) {
       promise = Promise.resolve()
-        .then(() => ctx.audioWorklet.addModule(url))
+        .then(() => addTrustedAudioWorkletModule(ctx, url))
         .catch((err: unknown) => {
           byUrl?.delete(url);
           throw err;

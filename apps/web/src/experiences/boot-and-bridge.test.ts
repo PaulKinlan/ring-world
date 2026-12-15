@@ -1,6 +1,6 @@
 import { absS, parseFlags, type RenderPass, type RingPos, type WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { generateWorldExperienceDeck, ringContext } from '@arcward/worldgen';
+import { generateFaunaCatalog, generateWorldExperienceDeck, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import horizonCuesFlag, { HORIZON_CUES_FLAG } from '../flags/horizon-cues.ts';
@@ -330,5 +330,162 @@ describe('experiences render bridge & lazy boot (#5375)', () => {
 
     whisper.remove();
     cleanWhisper.remove();
+  });
+
+  it('broadcasts experience targets, preserves active deck within 13.5 km, and emits Clean-View-safe specimen whisper on fauna sighting (#6607)', () => {
+    const { spec } = ringSpecFromName('amber-hollow');
+    const rk = ringKey(spec);
+    const catalog = generateFaunaCatalog(spec);
+    const firstSpecies = catalog.species[0];
+    expect(firstSpecies).toBeDefined();
+    if (!firstSpecies) throw new Error('expected fauna species');
+
+    const ctx = ringContext(spec);
+    const deck = generateWorldExperienceDeck(ctx, { ts0: 0, s: 100, u: 0, h: 10 });
+    const buildDeckSpy = vi.fn(() => deck);
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    const created: Array<{
+      className: string;
+      textContent: string;
+      hidden: boolean;
+      attrs: Record<string, string>;
+    }> = [];
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+
+    const makeEl = (tag: string) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        hidden: false,
+        type: '',
+        attrs: {} as Record<string, string>,
+        setAttribute(k: string, v: string) {
+          el.attrs[k] = v;
+        },
+        addEventListener() {},
+        append() {},
+        appendChild: (c: unknown) => c,
+        remove() {
+          el.hidden = true;
+        },
+      };
+      created.push(el);
+      return el;
+    };
+
+    let cleanActive = false;
+    const fakeDoc = {
+      documentElement: { classList: { contains: (c: string) => cleanActive && c === 'aw-clean' } },
+      body: { classList: { contains: () => false }, appendChild: (x: unknown) => x },
+      head: { appendChild: (x: unknown) => x },
+      querySelector: () => null,
+      createElement: (tag: string) => makeEl(tag),
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        const set = docListeners.get(type) ?? new Set();
+        set.add(fn);
+        docListeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        dispatched.push({ type: ev.type, detail: (ev as CustomEvent).detail });
+        for (const fn of docListeners.get(ev.type) ?? []) fn(ev);
+        return true;
+      },
+    } as unknown as Document;
+
+    const viewListeners = new Set<(msg: { pos: RingPos }) => void>();
+    const storageMap = new Map<string, string>();
+    const mockApp = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      spec,
+      quality: 'high',
+      sim: {
+        on(ev: string, fn: (msg: { pos: RingPos }) => void) {
+          if (ev === 'view') viewListeners.add(fn);
+          return () => viewListeners.delete(fn);
+        },
+      },
+      readLiveView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+      }),
+      readCurrentView: () => undefined,
+      onRingChange: () => () => {},
+    } as unknown as Pick<
+      App,
+      'address' | 'spec' | 'sim' | 'quality' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    >;
+
+    let nowMs = 5_000;
+    const ctrl = attachExperiences(mockApp, {
+      doc: fakeDoc,
+      win: null,
+      target: fakeDoc as unknown as { dispatchEvent(ev: Event): boolean },
+      storage: {
+        getItem: (k) => storageMap.get(k) ?? null,
+        setItem: (k, v) => storageMap.set(k, v),
+      },
+      nowMs: () => nowMs,
+      whisperFadeMs: 0,
+      getRingContext: () => ctx,
+      generateDeck: buildDeckSpy,
+    });
+
+    // Broadcasted initial experience targets and replays on arcward:experience-targets-ready.
+    expect(dispatched.filter((d) => d.type === 'arcward:experience-targets')).toHaveLength(1);
+    fakeDoc.dispatchEvent(new CustomEvent('arcward:experience-targets-ready'));
+    const broadcasts = dispatched.filter((d) => d.type === 'arcward:experience-targets');
+    expect(broadcasts).toHaveLength(2);
+    const secondDetail = broadcasts[1]?.detail as { sites: unknown[] } | undefined;
+    expect(secondDetail?.sites.length).toBe(deck.sites.length);
+
+    // Moving 4 km does not needlessly re-roll the active deck under the player's feet.
+    for (const fn of viewListeners) fn({ pos: { ts0: 4, s: 0, u: 0, h: 10 } });
+    expect(buildDeckSpy).toHaveBeenCalledTimes(1);
+
+    // First fauna sighting records into storage and shows 1-line .aw-exp-whisper.
+    fakeDoc.dispatchEvent(
+      new CustomEvent('arcward:fauna-guide', {
+        detail: {
+          active: true,
+          species: [
+            { id: firstSpecies.id, name: 'Dawn Strider', creatureCount: 3, discovered: true },
+          ],
+        },
+      }),
+    );
+    const labelEl = created.find((el) => el.className === `${EXPERIENCE_WHISPER_HOST_CLASS}-text`);
+    const hostEl = created.find((el) => el.className === EXPERIENCE_WHISPER_HOST_CLASS);
+    expect(hostEl?.hidden).toBe(false);
+    expect(labelEl?.textContent).toContain('Discovered Dawn Strider');
+    expect(storageMap.get(SPECIMENS_STORAGE_KEY)).toContain(rk);
+
+    // Clean View (.aw-clean) suppresses subsequent specimen whispers cleanly.
+    const secondSpecies = catalog.species[1];
+    if (secondSpecies) {
+      nowMs = 20_000;
+      cleanActive = true;
+      if (hostEl) hostEl.hidden = true;
+      fakeDoc.dispatchEvent(
+        new CustomEvent('arcward:fauna-guide', {
+          detail: {
+            active: true,
+            species: [
+              { id: secondSpecies.id, name: 'Quiet Grazer', creatureCount: 2, discovered: true },
+            ],
+          },
+        }),
+      );
+      expect(hostEl?.hidden).toBe(true);
+    }
+
+    ctrl.stop();
+    const clearBroadcast = dispatched.filter((d) => d.type === 'arcward:experience-targets').pop();
+    expect((clearBroadcast?.detail as { active?: boolean } | undefined)?.active).toBe(false);
   });
 });

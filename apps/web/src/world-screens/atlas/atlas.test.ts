@@ -377,4 +377,196 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
     expect(boot.getController()).not.toBeNull();
     boot.stop();
   });
+
+  it('uses a non-transferred 2D host canvas for Chrome 2d-bitmap-bridge in attachWorldScreens and cleans up on stop (#6604)', async () => {
+    const origGpuQueue = (globalThis as { GPUQueue?: unknown }).GPUQueue;
+    const origCtx2d = (globalThis as { CanvasRenderingContext2D?: unknown })
+      .CanvasRenderingContext2D;
+    const origCreateImageBitmap = (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+
+    const drawElementImage = vi.fn();
+    const clearRect = vi.fn();
+    const transferControlToOffscreen = vi.fn(() => {
+      throw new Error('must not transfer 2d-bitmap-bridge host to offscreen');
+    });
+    const fakeBitmapClose = vi.fn();
+    const fakeCreateImageBitmap = vi.fn(async () => ({
+      width: 512,
+      height: 384,
+      close: fakeBitmapClose,
+    }));
+
+    (globalThis as { GPUQueue?: unknown }).GPUQueue = {
+      prototype: { copyElementImageToTexture: vi.fn() },
+    };
+    (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D = {
+      prototype: { drawElementImage },
+    };
+    (globalThis as { createImageBitmap?: unknown }).createImageBitmap = fakeCreateImageBitmap;
+
+    try {
+      const bodyChildren: Array<{ remove?: () => void; tagName?: string }> = [];
+      const createdCanvases: Array<{
+        attrs: Map<string, string>;
+        listeners: Map<string, Set<(ev: unknown) => void>>;
+        removed: boolean;
+      }> = [];
+
+      const makeNode = (tag: string) => {
+        const attrs = new Map<string, string>();
+        const listeners = new Map<string, Set<(ev: unknown) => void>>();
+        const children: unknown[] = [];
+        const node = {
+          tagName: tag.toUpperCase(),
+          style: {} as Record<string, string>,
+          width: 300,
+          height: 150,
+          tabIndex: -1,
+          className: '',
+          parentNode: null as unknown,
+          nextSibling: null,
+          ownerDocument: null as unknown,
+          layoutSubtree: tag.toLowerCase() === 'canvas',
+          requestPaint: vi.fn(),
+          transferControlToOffscreen,
+          getContext: (kind: string) =>
+            tag.toLowerCase() === 'canvas' && kind === '2d'
+              ? { clearRect, drawElementImage }
+              : null,
+          setAttribute: (k: string, v: string) => attrs.set(k, String(v)),
+          getAttribute: (k: string) => attrs.get(k) ?? null,
+          hasAttribute: (k: string) => attrs.has(k),
+          removeAttribute: (k: string) => attrs.delete(k),
+          append: (...els: unknown[]) => {
+            for (const el of els) {
+              if (el && typeof el === 'object') (el as { parentNode: unknown }).parentNode = node;
+              children.push(el);
+            }
+          },
+          appendChild: (el: unknown) => {
+            if (el && typeof el === 'object') (el as { parentNode: unknown }).parentNode = node;
+            children.push(el);
+            return el;
+          },
+          addEventListener: (type: string, fn: (ev: unknown) => void) => {
+            let set = listeners.get(type);
+            if (!set) {
+              set = new Set();
+              listeners.set(type, set);
+            }
+            set.add(fn);
+          },
+          removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+            listeners.get(type)?.delete(fn);
+          },
+          dispatchEvent: (ev: { type: string }) => {
+            for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+          },
+          remove: () => {
+            const idx = bodyChildren.indexOf(node);
+            if (idx >= 0) bodyChildren.splice(idx, 1);
+            const rec = createdCanvases.find((c) => c.attrs === attrs);
+            if (rec) rec.removed = true;
+          },
+          contains: () => false,
+          querySelector: () => null,
+        };
+        if (tag.toLowerCase() === 'canvas') {
+          createdCanvases.push({ attrs, listeners, removed: false });
+        }
+        return node;
+      };
+
+      const fakeDoc = {
+        head: { appendChild: (n: unknown) => n },
+        body: {
+          append: (...ns: Array<{ remove?: () => void; tagName?: string }>) =>
+            bodyChildren.push(...ns),
+          appendChild: (n: { remove?: () => void; tagName?: string }) => {
+            bodyChildren.push(n);
+            return n;
+          },
+        },
+        documentElement: { classList: { contains: () => false } },
+        defaultView: null,
+        querySelector: () => null,
+        createElement: (tag: string) => {
+          const n = makeNode(tag);
+          n.ownerDocument = fakeDoc;
+          return n;
+        },
+      } as unknown as Document;
+
+      const atlasEl = makeNode('dialog');
+      atlasEl.ownerDocument = fakeDoc;
+
+      const posted: Array<{ data: WorldScreensPortPayload; transfer?: Transferable[] }> = [];
+      const renderPort = {
+        postMessage(data: WorldScreensPortPayload, transfer?: Transferable[]) {
+          posted.push({ data, transfer });
+        },
+      } as unknown as MessagePort;
+
+      const fakeApp = {
+        spec,
+        fovDeg: 80,
+        flags: ['world-screens'],
+        readLiveView: () => ({ pos: { ts0: 0, s: 10, u: 0, h: 12 }, look: [0, 0] as const }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 10, u: 0, h: 12 },
+          look: [0, 0] as const,
+          timeS: 0,
+        }),
+        onRingChange: () => () => {},
+        exitPointerLock: () => {},
+      } as unknown as Pick<
+        App,
+        'spec' | 'fovDeg' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'exitPointerLock'
+      > & { readonly flags?: readonly string[] };
+
+      const boot = attachWorldScreens(fakeApp, {
+        doc: fakeDoc,
+        canvas: null,
+        renderPort,
+        atlasElement: atlasEl as unknown as HTMLElement,
+      });
+
+      // Must NOT transfer control to offscreen or post initHostCanvas under 2d-bitmap-bridge.
+      expect(transferControlToOffscreen).not.toHaveBeenCalled();
+      expect(posted.some((m) => m.data.type === 'initHostCanvas')).toBe(false);
+      expect(createdCanvases.length).toBeGreaterThanOrEqual(2);
+      expect(createdCanvases[0]?.attrs.get('content')).toBe('drawable');
+      expect(createdCanvases[0]?.attrs.has('layoutsubtree')).toBe(true);
+
+      // Fire paint on the screen's dedicated 2D host canvas -> uploads transferable ImageBitmap.
+      const screenHost = createdCanvases.find((c) => c.attrs.get('data-aw-ws-2d-host') === 'true');
+      expect(screenHost).toBeDefined();
+      for (const fn of screenHost?.listeners.get('paint') ?? []) fn({ type: 'paint' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const uploadMsg = posted.find((m) => m.data.type === 'uploadFrame');
+      expect(uploadMsg).toBeDefined();
+      if (uploadMsg?.data.type === 'uploadFrame') {
+        expect(uploadMsg.data.frame.payload.kind).toBe('bitmap');
+      }
+      expect(uploadMsg?.transfer).toHaveLength(1);
+
+      boot.stop();
+      expect(bodyChildren).toHaveLength(0);
+    } finally {
+      if (origGpuQueue === undefined) delete (globalThis as { GPUQueue?: unknown }).GPUQueue;
+      else (globalThis as { GPUQueue?: unknown }).GPUQueue = origGpuQueue;
+      if (origCtx2d === undefined) {
+        delete (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D;
+      } else {
+        (globalThis as { CanvasRenderingContext2D?: unknown }).CanvasRenderingContext2D = origCtx2d;
+      }
+      if (origCreateImageBitmap === undefined) {
+        delete (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+      } else {
+        (globalThis as { createImageBitmap?: unknown }).createImageBitmap = origCreateImageBitmap;
+      }
+    }
+  });
 });
