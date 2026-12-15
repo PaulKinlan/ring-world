@@ -12,7 +12,7 @@
 //   - `coriolis-hops` (eager top-level decode `coriolis-hops-kernel.wasm`)
 //   - `artifacts` (eager top-level decode `artifacts-kernel.wasm`)
 //   - `atlas` (512-feature scan — sub-4 us pure TS, verifying real `N_amortize`!)
-//   - `building` (`building-kernel.wasm`)
+//   - `building` (pure-TS O(N) spatial-hash shelter grid; Design 70 JS_WINS_REVERT pruned `building-kernel.wasm`)
 //   - `echo-stones` (eager top-level decode `echo-stones-kernel.wasm`)
 //   - `presence` (44-byte pose + `batchOffsetsAndChords` — `presence-kernel.wasm`)
 //   - `hydro-skimmer`, `transit`, `replay/codec`, `water`
@@ -39,7 +39,6 @@ import type {
   BuildingPartRecord,
   BuildingShelterEvaluation,
 } from './building/types.ts';
-import { setForceBuildingTsFallback } from './building/wasm/index.ts';
 import { TICK_S } from './core/sim.ts';
 import { solveCoriolisHop } from './coriolis-hops/model.ts';
 import { setCoriolisHopsWasmEnabled } from './coriolis-hops/wasm/runtime.ts';
@@ -331,7 +330,7 @@ const EXPECTED_SIM_WASM_COUNT = discoverAllSimWasmFiles(SRC_DIR).length;
 test(`sim-wasm inventory: ${EXPECTED_SIM_WASM_COUNT}/${EXPECTED_SIM_WASM_COUNT} kernels binary section, cold compile & residency audit`, async () => {
   const discovered = discoverAllSimWasmFiles(SRC_DIR);
   expect(discovered).toHaveLength(EXPECTED_SIM_WASM_COUNT);
-  expect(discovered.length).toBeGreaterThanOrEqual(24);
+  expect(discovered.length).toBeGreaterThanOrEqual(23);
 
   // One-time V8 WASM engine init warmup (Design 70 §4).
   const emptyWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -732,7 +731,7 @@ test('world/spatial: atlas-512, artifacts-256, echo-stones-256 & building-128 (p
     echoBuf.createdSimS[i] = 50 + i;
   }
 
-  // 128-part building enclosed-shelter evaluation (WASM-backed `evaluateEnclosedShelterInto`, #6593)
+  // 128-part building enclosed-shelter evaluation (pure-TS O(N) spatial hash, Design 70 JS_WINS_REVERT)
   const bldgBuf = createBuildingInstanceBuffer(128);
   const bldgParts: BuildingPartRecord[] = [];
   for (let i = 0; i < 128; i++) {
@@ -852,12 +851,6 @@ test('world/spatial: atlas-512, artifacts-256, echo-stones-256 & building-128 (p
         sink += res.count;
       }),
       bench('building-128 pure-ts', () => {
-        setForceBuildingTsFallback(true);
-        evaluateEnclosedShelterInto(bldgParts, GREAT_RING.circumferenceM, bldgBuf, shelterEval);
-        sink += shelterEval.wallCount + shelterEval.roofCount;
-      }),
-      bench('building-128 wasm', () => {
-        setForceBuildingTsFallback(false);
         evaluateEnclosedShelterInto(bldgParts, GREAT_RING.circumferenceM, bldgBuf, shelterEval);
         sink += shelterEval.wallCount + shelterEval.roofCount;
       }),
@@ -888,20 +881,15 @@ test('world/spatial: atlas-512, artifacts-256, echo-stones-256 & building-128 (p
         r.get('echo-stones-256 wasm').latency.mean * 1000,
       ),
     );
+    const bldgUs = r.get('building-128 pure-ts').latency.mean * 1000;
     console.log(
-      formatAmortSummary(
-        'building/enclosure-128',
-        'building/wasm/building-kernel.wasm',
-        r.get('building-128 pure-ts').latency.mean * 1000,
-        r.get('building-128 wasm').latency.mean * 1000,
-      ),
+      `sim-wasm\tbuilding/enclosure-128    \tts ${bldgUs.toFixed(2).padStart(7)} us\t(pure-TS O(N) spatial hash)`,
     );
     expect(Number.isFinite(sink)).toBe(true);
   } finally {
     setAtlasWasmEnabled(true);
     setArtifactsWasmEnabled(true);
     setEchoStonesWasmEnabled(true);
-    setForceBuildingTsFallback(false);
   }
 });
 

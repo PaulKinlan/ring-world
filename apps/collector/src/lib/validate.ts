@@ -31,7 +31,18 @@ function str(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.length <= max && !v.includes('\0');
 }
 function cleanToken(v: unknown, max: number): v is string {
-  return str(v, max) && !hasControlChars(v);
+  // `hasControlChars` rejects all bytes `< 0x20` (including `\0`) and `0x7f` in a single scan.
+  return typeof v === 'string' && v.length <= max && !hasControlChars(v);
+}
+function isNonBlank(s: string): boolean {
+  if (s.length === 0) return false;
+  const c = s.charCodeAt(0);
+  // Restrict fast path to printable ASCII so non-ASCII Unicode whitespace (\u00a0, \u3000, \ufeff) falls through to trim().
+  return (c > 0x20 && c < 0x7f) || s.trim().length > 0;
+}
+function isValidThread(th: unknown): th is string {
+  if (th === 'main' || th === 'render' || th === 'sim' || th === 'audio') return true;
+  return typeof th === 'string' && th.length <= 16 && THREAD.test(th);
 }
 function num(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -46,18 +57,20 @@ export function checkBatch(data: unknown): Check<ObsBatch> {
   if (own(data, 'v') !== 1) return { ok: false, error: 'unsupported batch version' };
   const ctx = own(data, 'ctx');
   if (!isObj(ctx)) return { ok: false, error: 'ctx missing' };
-  for (const key of ['build', 'gen', 'gpu', 'session'] as const) {
-    if (!cleanToken(own(ctx, key), MAX_CTX)) return { ok: false, error: `ctx.${key} invalid` };
-  }
+  if (!cleanToken(own(ctx, 'build'), MAX_CTX)) return { ok: false, error: 'ctx.build invalid' };
+  if (!cleanToken(own(ctx, 'gen'), MAX_CTX)) return { ok: false, error: 'ctx.gen invalid' };
+  if (!cleanToken(own(ctx, 'gpu'), MAX_CTX)) return { ok: false, error: 'ctx.gpu invalid' };
+  const session = own(ctx, 'session');
+  if (!cleanToken(session, MAX_CTX)) return { ok: false, error: 'ctx.session invalid' };
   const address = own(ctx, 'address');
-  if (!str(address, MAX_ADDRESS_LEN) || hasControlChars(address)) {
+  if (!cleanToken(address, MAX_ADDRESS_LEN)) {
     return { ok: false, error: 'ctx.address invalid' };
   }
   const quality = own(ctx, 'quality');
   if (quality !== 'low' && quality !== 'high') {
     return { ok: false, error: 'ctx.quality invalid' };
   }
-  if ((own(ctx, 'session') as string).trim().length === 0) {
+  if (!isNonBlank(session)) {
     return { ok: false, error: 'ctx.session empty' };
   }
   const records = own(data, 'records');
@@ -72,34 +85,34 @@ export function checkBatch(data: unknown): Check<ObsBatch> {
 
 function checkRecord(r: unknown): string | null {
   if (!isObj(r)) return 'not an object';
-  const th = own(r, 'th');
-  if (!str(th, 16) || !THREAD.test(th)) return 'th invalid';
+  if (!isValidThread(own(r, 'th'))) return 'th invalid';
   const kind = own(r, 'k');
   switch (kind) {
     case 'span': {
       const name = own(r, 'n');
-      if (!cleanToken(name, MAX_NAME) || name.trim().length === 0) return 'n invalid';
+      if (!cleanToken(name, MAX_NAME) || !isNonBlank(name)) return 'n invalid';
       return num(own(r, 't0')) && nonNegNum(own(r, 'd')) ? null : 't0 or d invalid';
     }
     case 'hist': {
       const name = own(r, 'n');
-      if (!cleanToken(name, MAX_NAME) || name.trim().length === 0) return 'n invalid';
+      if (!cleanToken(name, MAX_NAME) || !isNonBlank(name)) return 'n invalid';
       if (!num(own(r, 't'))) return 't invalid';
       const count = own(r, 'count');
       if (!nonNegNum(count) || !Number.isSafeInteger(count)) return 'count invalid';
-      for (const f of ['p50', 'p95', 'p99', 'max'] as const) {
-        if (!nonNegNum(own(r, f))) return `${f} invalid`;
-      }
+      if (!nonNegNum(own(r, 'p50'))) return 'p50 invalid';
+      if (!nonNegNum(own(r, 'p95'))) return 'p95 invalid';
+      if (!nonNegNum(own(r, 'p99'))) return 'p99 invalid';
+      if (!nonNegNum(own(r, 'max'))) return 'max invalid';
       return null;
     }
     case 'count': {
       const name = own(r, 'n');
-      if (!cleanToken(name, MAX_NAME) || name.trim().length === 0) return 'n invalid';
+      if (!cleanToken(name, MAX_NAME) || !isNonBlank(name)) return 'n invalid';
       return num(own(r, 't')) && num(own(r, 'v')) ? null : 't or v invalid';
     }
     case 'event': {
       const name = own(r, 'n');
-      if (!cleanToken(name, MAX_NAME) || name.trim().length === 0) return 'n invalid';
+      if (!cleanToken(name, MAX_NAME) || !isNonBlank(name)) return 'n invalid';
       if (!num(own(r, 't'))) return 't invalid';
       const d = own(r, 'd');
       return d === undefined || isObj(d) ? null : 'd invalid';
