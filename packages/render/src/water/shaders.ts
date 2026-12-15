@@ -1,7 +1,7 @@
 // Composed WGSL shader strings for WaterPass (lit/prepass surface + underwater overlay).
 import type { WaterLook } from '@arcward/content';
 import { FRAME_UNIFORMS_WGSL, type RenderPass, type TileKey } from '@arcward/core';
-import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
+import reflectionSampleWgsl from '../reflections/reflection-sample.wgsl?raw';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import waterBodyWgsl from './water.wgsl?raw';
@@ -10,7 +10,7 @@ export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
   SEASON_LOOK_WGSL,
   OCTAHEDRAL_WGSL,
-  REFLECTION_AT_WGSL,
+  reflectionSampleWgsl,
   waterBodyWgsl,
 );
 
