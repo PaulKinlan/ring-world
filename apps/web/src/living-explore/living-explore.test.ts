@@ -280,10 +280,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(80);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(79);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
-    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(62);
-    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(62);
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(61);
+    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(61);
     expect(listWorldGenerators().length).toBeGreaterThanOrEqual(24);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
@@ -418,7 +418,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     // Live catalog activates all 80 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(80);
+    expect(livePlan.activeNames.length).toBe(79);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -473,7 +473,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
         'cloud-glories',
         'sky-rainbow',
         'sun-glitter',
-        'fog-bow',
         'lenticular-caps',
         'alpine-spindrift',
         'canopy-mist',
@@ -708,7 +707,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(opts.workerFlags).toContain('cylinder-cityglow');
     expect(opts.workerFlags).toContain('kelp-forest');
     expect(opts.workerFlags).toContain('sun-glitter');
-    expect(opts.workerFlags).toContain('fog-bow');
     expect(opts.workerFlags).toContain('canopy-mist');
     expect(opts.workerFlags).toContain('lagoon-shafts');
     expect(opts.workerFlags).toContain('canopy-spores');
