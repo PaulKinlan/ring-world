@@ -68,7 +68,7 @@ const MAIN_BOOT_SHELL_GROUP = {
 const EARLY_FLAG_GROUPS = [
   {
     name: 'compat-request',
-    test: /apps[\\/]web[\\/]src[\\/](?:compat-request[\\/](?:probe|watch)|gpu-help[\\/]text)\.ts$/,
+    test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:probe|watch)\.ts$/,
   },
   {
     name: 'mobile-quality',
@@ -135,7 +135,7 @@ const MAIN_DETMATH_SEED_GROUP = {
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|build-info\.ts$|craft[\\/]bridge\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|oneill-cylinder[\\/]registry\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis|model|toggle)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|spa-ring-nav|stale-chunk)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|build-info\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]text\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|oneill-cylinder[\\/]registry\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis|model|toggle)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|spa-ring-nav|stale-chunk)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
