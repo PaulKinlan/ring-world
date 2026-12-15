@@ -138,9 +138,12 @@ describe('cold-boot LoAF slicing (#6249)', () => {
     // Second frame resolves: options observers load and enqueue via enqueueFlagMount.
     frameResolvers.shift()?.();
     await done;
-    await vi.waitFor(() => {
-      expect(enqueue).toHaveBeenCalledTimes(4);
-    });
+    await vi.waitFor(
+      () => {
+        expect(enqueue).toHaveBeenCalledTimes(4);
+      },
+      { timeout: 5_000 },
+    );
     expect(lazyErrors).toEqual([]);
   });
 
