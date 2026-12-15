@@ -98,6 +98,16 @@ describe('instant-class-switch controller & flag (#179)', () => {
     expect(matches[0]?.task).toBe('instant-class-switch');
   });
 
+  it('uses the canonical shared profile on a class switch without the atmosphere flag', async () => {
+    const { app, updates } = fakeAppHarness('great');
+    const ctrl = createSwapController({ ...app, address: { ...app.address, shared: true } });
+    await ctrl.swap('small', { preserveView: false });
+    expect(updates[0]?.spec).toEqual(
+      buildRing('amber-hollow', { ringClass: 'small' }, { classAtmosphere: true }).spec,
+    );
+    ctrl.stop();
+  });
+
   it('serializes rapid consecutive 1 -> 5 -> 3 swaps while preserving AGL, look, and dayFraction', async () => {
     const { app, updates } = fakeAppHarness('great');
     const heights = new Map<string, number>([
