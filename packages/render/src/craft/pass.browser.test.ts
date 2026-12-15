@@ -8,6 +8,8 @@ import {
   emptyViewState,
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORMS_BYTES,
+  PASS_ORDER,
+  RENDER_TARGETS,
   type RenderPass,
   writeFrameUniforms,
 } from '@arcward/core';
@@ -15,7 +17,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { NEXTGEN_TAAU_REACTIVE_FLAG } from '../frame/nextgen-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
@@ -733,5 +736,175 @@ describe('CraftPass (WebGPU, #331)', () => {
       color.destroy();
       device.destroy();
     }
+  });
+
+  it('zeroes cockpit cowl motion over fast terrain while keeping sharedColorPass coalesced and populating reactive mask (#6280)', async (t) => {
+    if (!(await navigator.gpu?.requestAdapter())) return t.skip();
+    const width = 160;
+    const height = 90;
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 120, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 1.0 }, true);
+
+    let bgMotionPipe: GPURenderPipeline | null = null;
+    const prepassMock: RenderPass = {
+      name: 'prepass',
+      order: 150,
+      async init(device) {
+        const mod = device.createShaderModule({
+          code: /* wgsl */ `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
+  let y = f32(i & 2u) * 2.0 - 1.0;
+  return vec4<f32>(x, y, 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec2<f32> {
+  return vec2<f32>(-0.18, 0.06);
+}`,
+        });
+        bgMotionPipe = device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs',
+            targets: [{ format: RENDER_TARGETS.motion.format }],
+          },
+          primitive: { topology: 'triangle-list' },
+        });
+      },
+      setRing() {},
+      encode(baseCtx) {
+        const ctx = baseCtx as HifiFrameContext;
+        const motionView = ctx.targets?.views?.motion;
+        if (!motionView || !bgMotionPipe) return;
+        ctx.prepassRan = true;
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'mock.terrain.motion',
+          colorAttachments: [
+            {
+              view: motionView,
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 2, g: 2, b: 0, a: 0 },
+            },
+          ],
+        });
+        rp.setPipeline(bgMotionPipe);
+        rp.draw(3);
+        rp.end();
+      },
+      destroy() {
+        bgMotionPipe = null;
+      },
+    };
+
+    // Deferred post-colour motion/reactive writes run when the frame reaches PASS_ORDER.resolve
+    // (their only consumer), so the harness needs a pass at that order; a no-op stand-in suffices.
+    const resolveStandIn: RenderPass = {
+      name: 'resolve-stand-in',
+      order: PASS_ORDER.resolve,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+
+    const pass = createCraftPass() as CraftPass;
+    const r = new Renderer({
+      size: { width, height },
+      view,
+      flags: new Set([HIFI_FLAG, flag, NEXTGEN_TAAU_REACTIVE_FLAG]),
+      reactiveMask: true,
+      passes: [
+        { id: 'prepass', module: { default: () => prepassMock, flag: HIFI_FLAG } },
+        { id: 'backdrop', module: { default: () => depthlessBackdropPass() } },
+        { id: 'craft', module: { default: () => pass, flag } },
+        { id: 'resolve', module: { default: () => resolveStandIn } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('craft'));
+
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 720,
+        altAglM: 120,
+        boostActive: true,
+        energy: 0.85,
+      }),
+    );
+
+    // Warm lazy pipelines and render moving flight frames.
+    for (let i = 1; i <= 5; i++) {
+      view.set(
+        {
+          ts0: 0,
+          s: 100 + i * 120,
+          u: 0,
+          h: 120,
+          yaw: 0,
+          pitch: 0,
+          fovRad: 1.1,
+          timeS: 1.0 + i / 60,
+        },
+        true,
+      );
+      r.frame();
+      await pass.waitForPendingPipelines();
+    }
+    expect(pass.stats.coalesced).toBe(true);
+    expect(pass.stats.drawnFrameVerts).toBe(24);
+
+    const motionTex = r.hifiTargets.frame.textures.motion as GPUTexture;
+    const device = r.device as GPUDevice;
+    const iw = r.hifiTargets.frame.internalWidth;
+    const ih = r.hifiTargets.frame.internalHeight;
+    const bpr = Math.ceil((iw * 4) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bpr * ih,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    try {
+      const enc = device.createCommandEncoder();
+      enc.copyTextureToBuffer(
+        { texture: motionTex },
+        { buffer: readBuf, bytesPerRow: bpr },
+        { width: iw, height: ih },
+      );
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const src = new Uint8Array(readBuf.getMappedRange());
+      const halfToFloat = (h: number): number => {
+        const s = h & 0x8000 ? -1 : 1;
+        const e = (h >> 10) & 0x1f;
+        const f = h & 0x3ff;
+        if (e === 0) return s * 2 ** -14 * (f / 1024);
+        if (e === 31) return f ? Number.NaN : s * Number.POSITIVE_INFINITY;
+        return s * 2 ** (e - 15) * (1 + f / 1024);
+      };
+      const readPx = (px: number, py: number): [number, number] => {
+        const off = py * bpr + px * 4;
+        const u16 = new Uint16Array(src.buffer, src.byteOffset + off, 2);
+        return [halfToFloat(u16[0] ?? 0), halfToFloat(u16[1] ?? 0)];
+      };
+      // Center of screen (clear canopy glass): retains background terrain motion (-0.18, 0.06).
+      const [bgX, bgY] = readPx(Math.floor(iw * 0.5), Math.floor(ih * 0.5));
+      expect(bgX).toBeCloseTo(-0.18, 2);
+      expect(bgY).toBeCloseTo(0.06, 2);
+      // Lower center nose bow (solid cockpit hull, bottom ~4% of screen): zeroed to (0, 0).
+      const [cowlX, cowlY] = readPx(Math.floor(iw * 0.5), Math.max(0, ih - 2));
+      expect(Math.abs(cowlX)).toBeLessThan(1e-3);
+      expect(Math.abs(cowlY)).toBeLessThan(1e-3);
+      readBuf.unmap();
+    } finally {
+      readBuf.destroy();
+    }
+    expect(r.nextGen.reactiveView).not.toBeNull();
   });
 });
