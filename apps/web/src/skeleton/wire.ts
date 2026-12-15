@@ -383,18 +383,18 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
         () => {},
       );
       stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
-      if (!hideSkeletonHud) {
-        void import('./boot-deferred.ts').then(
-          ({ statusLine }) => {
-            if (!stopped) {
-              stops.push(
-                statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
-              );
-            }
-          },
-          () => {},
-        );
-      }
+      const statusLinePromise = !hideSkeletonHud
+        ? import('./boot-deferred.ts').then(
+            ({ statusLine }) => {
+              if (!stopped) {
+                stops.push(
+                  statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
+                );
+              }
+            },
+            () => {},
+          )
+        : null;
       const attachOption = <T>(load: Promise<T>, bind: (m: T) => () => void, kind: string) => {
         void load
           .then((m) => {
@@ -456,6 +456,8 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
           });
         })
         .catch((err: unknown) => reportLazy(err, 'secondary-boot.load'));
+      if (statusLinePromise) await statusLinePromise;
+      if (stopped) return false;
       return appliedResult;
     },
     () => false,
