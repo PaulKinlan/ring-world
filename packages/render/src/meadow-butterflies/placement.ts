@@ -15,7 +15,7 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 /** Feature flag gating daytime lowland meadow & cloud-forest fluttering butterfly swarms. */
 export const MEADOW_BUTTERFLIES_FLAG = 'meadow-butterflies';
 
-/** Pass order (383): strictly after galactic-rift (382), well before post (400). */
+/** Pass order (383): strictly after slot 382, well before post (400). */
 export const MEADOW_BUTTERFLIES_PASS_ORDER = PASS_ORDER.clouds + 73;
 
 /** Maximum concurrent instanced meadow butterflies drawn in 1 single instanced draw call. */
