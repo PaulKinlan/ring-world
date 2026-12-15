@@ -40,5 +40,5 @@ Measured from `pnpm --filter @arcward/web build` (`4.57 s`, `3,375` modules) + `
 - Verified `node tools/site/build.ts --check`, `node --test tools/site/build.test.ts` (`6/6`), and `apps/web/src/changelog/changelog.test.ts` (`6/6`).
 
 ## Verification
-- Stage 1 (`0` Chromium): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — pending on committed head.
-- Stage 2 (full browser `pnpm check --strict`): pending `[chromium-slot]`.
+- Stage 1 (`0` Chromium, `aa84e8a53`, merged onto `origin/main@64e808d53`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — **`pnpm check passed on aa84e8a53 in 13 s`** (`repo checks` `24/24` in `4.0 s`, `@arcward/tool-bench` `3/3` in `8.6 s`: `lint` `183` clean, `typecheck`, `test:node` `29/29` / `177/177` incl. `public-export.test.ts` `9/9`); plus `export:public --check`, `node tools/site/build.ts --check`, `tools/site/build.test.ts` (`6/6`), `apps/web` `dev/benchmarks.test.ts` (`4/4`), `src/benchmarks/benchmarks.test.ts` (`3/3`), and `src/changelog/changelog.test.ts` (`6/6`).
+- Stage 2 (full `pnpm check --strict` incl. `@arcward/tool-bench:test:browser` `17/17` Apple Metal-3 visual refs): recorded in the exact-head PR receipt comment on `PR #6665`.
