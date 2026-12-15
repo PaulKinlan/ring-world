@@ -996,9 +996,13 @@ export class TreePass implements RenderPass {
     if (Array.isArray(grammars)) {
       if (grammars.length > 0) {
         const rec: Record<string, FloraGrammarInput> = {};
+        let treeSlot = 0;
         for (let i = 0; i < this.#species.length; i++) {
           const sp = this.#species[i];
-          if (sp?.kind === 'tree') rec[sp.id] = grammars[i % grammars.length] as FloraGrammarInput;
+          if (sp?.kind === 'tree') {
+            rec[sp.id] = grammars[treeSlot % grammars.length] as FloraGrammarInput;
+            treeSlot++;
+          }
         }
         resolved = rec;
       }

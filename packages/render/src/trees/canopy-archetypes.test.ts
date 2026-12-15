@@ -147,9 +147,9 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
     expect(directPal[8]).toBeCloseTo(0.91, 4);
   });
 
-  it('TreePass.setFloraGrammars accepts ordered FloraGrammar arrays cleanly (#6342)', () => {
+  it('TreePass.setFloraGrammars accepts ordered FloraGrammar arrays indexed by tree-only slot (#6342)', () => {
     const pass = new TreePass();
-    const g: FloraGrammarInput = {
+    const g0: FloraGrammarInput = {
       archetype: 'crystal-reed-cluster',
       frondCardId: 'turquoise-frond-fan',
       barkColour: [0.15, 0.22, 0.28],
@@ -159,8 +159,20 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
       ],
       duskGlowStrength: 0.75,
     };
-    pass.setFloraGrammars([g]);
-    pass.setFloraGrammars([g]);
+    const g1: FloraGrammarInput = {
+      ...g0,
+      archetype: 'lantern-bough',
+      frondCardId: 'orchid-spire-petal',
+    };
+    const sample = plantSpecies()[0];
+    if (sample) {
+      pass.setSpecies([
+        { ...sample, id: 'herb-before-tree', kind: 'grass' },
+        { ...sample, id: 'tree-zero', kind: 'tree' },
+      ]);
+    }
+    pass.setFloraGrammars([g0, g1]);
+    pass.setFloraGrammars([g0, g1]);
     pass.setFloraGrammars(null);
     pass.destroy();
   });
