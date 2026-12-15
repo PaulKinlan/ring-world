@@ -59,16 +59,24 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
         if (!mask[i]) continue;
         const ts = (i % nx) - 48;
         const u = (Math.floor(i / nx) - 16) * 64 + 32;
-        expected[i] = evalBaseHeightNormalisedTs(ctx, ts < 0 ? ts + ctx.tilesAround0 : ts, 32, u, end);
+        expected[i] = evalBaseHeightNormalisedTs(
+          ctx,
+          ts < 0 ? ts + ctx.tilesAround0 : ts,
+          32,
+          u,
+          end,
+        );
       }
       assertF64BitExact(actual, expected, `v2 end=${end}`);
     }
   });
 
-  it('matches buildTreeTs and buildSubLatticeTs bit-for-bit across all 5 presets, seams, rims, and wrecked rings', () => {
+  it.each([1, 2] as const)('matches TS trees and sub-lattices (v%i)', (terrainVersion) => {
     const presetNames = ['great', 'orbital', 'small', 'tuned', 'bishop'] as const;
     for (const presetName of presetNames) {
-      const { spec } = ringSpecFromName(`water-wasm-${presetName}`, presets[presetName]);
+      const { spec } = ringSpecFromName(`water-wasm-${presetName}`, presets[presetName], {
+        terrainVersion,
+      });
       const ctx = ringContext(spec);
       const sampleProvinces = [
         provinceIdAt(ctx, 0, 0, 0),
@@ -141,7 +149,9 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
     }
 
     // Exercise terraced province ground & wrecked condition across sub-lattices as well.
-    const { spec: wreckedSpec } = ringSpecFromName('water-wasm-wrecked', presets.tuned);
+    const { spec: wreckedSpec } = ringSpecFromName('water-wasm-wrecked', presets.tuned, {
+      terrainVersion,
+    });
     const wreckedCtx = ringContext({ ...wreckedSpec, condition: 'wrecked' });
     const pid = provinceIdAt(wreckedCtx, 128, 0, wreckedCtx.halfWidthM * 0.25);
     const w = buildTree(wreckedCtx, pid);
@@ -150,9 +160,14 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
   });
 
   it('achieves measurable speedup for buildTree, buildSubLattice, and prepareProvince via measureBudget', async () => {
-    for (const presetName of ['tuned', 'small', 'great'] as const) {
+    for (const [presetName, terrainVersion] of [
+      ['tuned', 1],
+      ['small', 1],
+      ['great', 1],
+      ['small', 2],
+    ] as const) {
       const { spec } = ringSpecFromName(`water-bench-${presetName}`, presets[presetName], {
-        terrainVersion: presetName === 'small' ? 2 : 1,
+        terrainVersion,
       });
       const ctx = ringContext(spec);
       const pid = provinceIdAt(ctx, Math.floor(ctx.tilesAround0 * 0.42), 0, ctx.halfWidthM * 0.1);
@@ -189,7 +204,7 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
 
       const treeSpeedup = tsTree.ms / wasmTree.ms;
       console.log(
-        `[node-water-wasm] buildTree (${presetName} v${spec.terrainVersion}): TS = ${tsTree.ms.toFixed(2)} ms, WASM = ${wasmTree.ms.toFixed(2)} ms (${wasmTree.normalisedMs.toFixed(2)} ms norm, ${treeSpeedup.toFixed(2)}x speedup, budget ${BUDGETS.waterNetworkMs} ms); prepareProvince = ${prepRes.ms.toFixed(2)} ms`,
+        `[node-water-wasm] buildTree (${presetName} v${terrainVersion}): TS = ${tsTree.ms.toFixed(2)} ms, WASM = ${wasmTree.ms.toFixed(2)} ms (${wasmTree.normalisedMs.toFixed(2)} ms norm, ${treeSpeedup.toFixed(2)}x speedup, budget ${BUDGETS.waterNetworkMs} ms); prepareProvince = ${prepRes.ms.toFixed(2)} ms`,
       );
 
       expect(Number.isFinite(sink)).toBe(true);
