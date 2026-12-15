@@ -2,6 +2,7 @@
 // screen, wake lock and full screen faked so each can be refused. Real touch gestures on an
 // emulated 844x390 phone are checked by tools in the log (docs/log/2026-12-08-mobile-shell.md).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { adoptSharedAudioGestureContext } from '../audio/gesture-unlock.ts';
 import mobileFlag, { wantsMobileShell } from '../flags/mobile-shell.ts';
 import {
   installMobileShell,
@@ -172,8 +173,61 @@ describe('mobile shell', () => {
     expect(hint?.hidden).toBe(true);
     phone.vv.set(390, 844);
     expect(hint?.hidden).toBe(false);
-    expect(hint?.textContent).toBe(PORTRAIT_HINT);
+    expect(hint?.textContent).toContain(PORTRAIT_HINT);
     expect(getComputedStyle(hint as HTMLElement).pointerEvents).toBe('none');
+    const dismiss = hint?.querySelector<HTMLButtonElement>('.aw-mobile-hint-dismiss');
+    expect(dismiss).not.toBeNull();
+    expect(getComputedStyle(dismiss as HTMLButtonElement).pointerEvents).toBe('auto');
+    dismiss?.click();
+    expect(hint?.hidden).toBe(true);
+    expect(getComputedStyle(hint as HTMLElement).display).toBe('none');
+  });
+
+  it('auto-fades the portrait hint only after Start is dismissed and hides .aw-mobile-start in Clean View (#6551)', async () => {
+    vi.useFakeTimers();
+    try {
+      const phone = fakePhone();
+      shell = installMobileShell(document, {
+        canvas,
+        win: phone.win,
+        report,
+        portraitHintHideMs: 200,
+      });
+      const start = startButton() as HTMLButtonElement;
+      const hint = document.querySelector<HTMLElement>('.aw-mobile-hint') as HTMLElement;
+      phone.vv.set(390, 844);
+
+      // Clean View hides .aw-mobile-start across html.aw-clean and body.aw-clean.
+      document.documentElement.classList.add('aw-clean');
+      expect(getComputedStyle(start).display).toBe('none');
+      document.documentElement.classList.remove('aw-clean');
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(start).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+
+      // While .aw-mobile-start is still visible, the portrait hint does not auto-hide.
+      vi.advanceTimersByTime(1_000);
+      expect(hint.hidden).toBe(false);
+
+      // Dismissing Start begins the auto-fade timer and dispatches arcward:mobile-start-dismissed.
+      let dismissedEvents = 0;
+      const onDismissed = () => {
+        dismissedEvents += 1;
+      };
+      document.addEventListener('arcward:mobile-start-dismissed', onDismissed);
+      try {
+        start.click();
+        expect(dismissedEvents).toBe(1);
+        vi.advanceTimersByTime(150);
+        expect(hint.hidden).toBe(false);
+        vi.advanceTimersByTime(300);
+        expect(hint.hidden).toBe(true);
+      } finally {
+        document.removeEventListener('arcward:mobile-start-dismissed', onDismissed);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the portrait hint clear of the top-left fullscreen button, top-right Menu button, and .aw-phone-top (#1154)', async () => {
@@ -536,5 +590,29 @@ describe('mobile-shell flag', () => {
     const off = mobileFlag.apply?.({} as never);
     off?.();
     expect(document.getElementById('aw-mobile-shell')).toBeNull();
+  });
+
+  it('resumes an existing suspended shared AudioContext on Start without creating one eagerly or blocking (#6551)', () => {
+    const resume = vi.fn(() => new Promise<void>(() => {}));
+    const fakeCtx = {
+      state: 'suspended',
+      resume,
+      close: vi.fn(async () => {}),
+    } as unknown as AudioContext;
+    const release = adoptSharedAudioGestureContext(fakeCtx);
+    const off = mobileFlag.configure?.({
+      canvas,
+      message: document.createElement('div'),
+      hasWebGPU: true,
+      location: { pathname: '/r/test', search: '?flags=mobile-shell', hash: '' },
+    });
+    try {
+      // Non-bubbling click isolates mobile-shell's own startAudio callback from the window gesture hub.
+      startButton()?.dispatchEvent(new MouseEvent('click', { bubbles: false }));
+      expect(resume).toHaveBeenCalledOnce();
+    } finally {
+      off?.();
+      release?.();
+    }
   });
 });
