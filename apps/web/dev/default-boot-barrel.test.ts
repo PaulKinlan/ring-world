@@ -5,16 +5,20 @@ import {
   buildDefaultBootBarrelSource,
   DEFAULT_BOOT_BARREL_ID,
   DEFAULT_BOOT_BARREL_MODULES,
+  rewriteBootBarrelImports,
   rewriteDefaultBootImports,
+  WORLD_BOOT_BARREL_ID,
+  WORLD_BOOT_BARREL_MODULES,
 } from './default-boot-barrel.ts';
 
 const WEB_ROOT = resolve(import.meta.dirname, '..');
 
-describe('apps/web/dev/default-boot-barrel (#5607)', () => {
-  it('references only existing default-on files and excludes opt-in/onboarding/worker modules', () => {
-    const unique = new Set(DEFAULT_BOOT_BARREL_MODULES);
-    expect(unique.size).toBe(DEFAULT_BOOT_BARREL_MODULES.length);
-    for (const rel of DEFAULT_BOOT_BARREL_MODULES) {
+describe('apps/web/dev/default-boot-barrel (#5607, #6443)', () => {
+  it('references only existing default-on files, splits core vs world, and excludes opt-in/onboarding/worker modules', () => {
+    const allModules = [...DEFAULT_BOOT_BARREL_MODULES, ...WORLD_BOOT_BARREL_MODULES];
+    const unique = new Set(allModules);
+    expect(unique.size).toBe(allModules.length);
+    for (const rel of allModules) {
       expect(existsSync(resolve(WEB_ROOT, rel)), `missing module ${rel}`).toBe(true);
       expect(rel).not.toMatch(/\.worker\.ts$/);
       expect(rel).not.toMatch(/^src\/workers\//);
@@ -34,31 +38,44 @@ describe('apps/web/dev/default-boot-barrel (#5607)', () => {
     }
   });
 
-  it('generates a static namespace map and rewrites only matching relative dynamic imports', () => {
+  it('generates a static namespace map and rewrites core vs world dynamic imports to separate barrels', () => {
     const src = buildDefaultBootBarrelSource(WEB_ROOT, ['src/tool-dock/boot.ts']);
     expect(src).toContain('import * as m0 from');
     expect(src).toContain('"src/tool-dock/boot.ts": m0');
 
     const barrelSet = new Set(DEFAULT_BOOT_BARREL_MODULES);
+    const targetToBarrel = new Map<string, string>();
+    for (const key of DEFAULT_BOOT_BARREL_MODULES) targetToBarrel.set(key, DEFAULT_BOOT_BARREL_ID);
+    for (const key of WORLD_BOOT_BARREL_MODULES) targetToBarrel.set(key, WORLD_BOOT_BARREL_ID);
+
     const flagImporter = resolve(WEB_ROOT, 'src/flags/tool-dock.ts');
     const code = [
       "const a = () => import('../tool-dock/boot.ts');",
+      "const w = () => import('../ecology/boot.ts');",
       "const b = () => import('../world-lab/boot.ts');",
       "const c = () => import('@arcward/ui');",
     ].join('\n');
 
-    const rewritten = rewriteDefaultBootImports(code, flagImporter, WEB_ROOT, barrelSet);
-    expect(rewritten).not.toBeNull();
-    expect(rewritten).toContain(
+    const rewrittenDefaultOnly = rewriteDefaultBootImports(code, flagImporter, WEB_ROOT, barrelSet);
+    expect(rewrittenDefaultOnly).toContain(
       `(import("${DEFAULT_BOOT_BARREL_ID}").then((__b) => __b.default["src/tool-dock/boot.ts"]))`,
     );
-    expect(rewritten).toContain("import('../world-lab/boot.ts')");
-    expect(rewritten).toContain("import('@arcward/ui')");
+    expect(rewrittenDefaultOnly).toContain("import('../ecology/boot.ts')");
+
+    const rewrittenBoth = rewriteBootBarrelImports(code, flagImporter, WEB_ROOT, targetToBarrel);
+    expect(rewrittenBoth).toContain(
+      `(import("${DEFAULT_BOOT_BARREL_ID}").then((__b) => __b.default["src/tool-dock/boot.ts"]))`,
+    );
+    expect(rewrittenBoth).toContain(
+      `(import("${WORLD_BOOT_BARREL_ID}").then((__b) => __b.default["src/ecology/boot.ts"]))`,
+    );
+    expect(rewrittenBoth).toContain("import('../world-lab/boot.ts')");
+    expect(rewrittenBoth).toContain("import('@arcward/ui')");
 
     // Worker entries and test files must never be rewritten.
     const workerImporter = resolve(WEB_ROOT, 'src/workers/render.ts');
-    expect(rewriteDefaultBootImports(code, workerImporter, WEB_ROOT, barrelSet)).toBeNull();
+    expect(rewriteBootBarrelImports(code, workerImporter, WEB_ROOT, targetToBarrel)).toBeNull();
     const testImporter = resolve(WEB_ROOT, 'src/flags/tool-dock.test.ts');
-    expect(rewriteDefaultBootImports(code, testImporter, WEB_ROOT, barrelSet)).toBeNull();
+    expect(rewriteBootBarrelImports(code, testImporter, WEB_ROOT, targetToBarrel)).toBeNull();
   });
 });
