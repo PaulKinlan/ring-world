@@ -92,6 +92,51 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     expect(wrapAudioAbsS({ ts0: 1e307, s: 0 }, 0)).toBe(0);
   });
 
+  it('shares a gesture across borrowers and isolates replacement constructors and closed contexts', () => {
+    const win = new EventTarget();
+    vi.stubGlobal('window', win);
+    const constructed = vi.fn();
+    class Context {
+      state = 'running';
+      resume = vi.fn();
+      close = vi.fn();
+      constructor() {
+        constructed();
+      }
+    }
+    vi.stubGlobal('AudioContext', Context);
+    const a = createAudioGestureUnlock('a');
+    const b = createAudioGestureUnlock('b');
+    const notified = vi.fn();
+    a.onUnlock(() => { throw new Error('bad subscriber'); });
+    b.onUnlock(notified);
+    win.dispatchEvent(new Event('pointerdown'));
+    const ctx = a.takeContext();
+    expect(constructed).toHaveBeenCalledOnce();
+    expect(notified).toHaveBeenCalledOnce();
+    expect(ctx?.resume).toHaveBeenCalledOnce();
+    expect(b.takeContext()).toBe(ctx);
+    a.dispose();
+    a.dispose();
+    expect(ctx?.close).not.toHaveBeenCalled();
+    vi.stubGlobal('AudioContext', class Replacement extends Context {});
+    const c = createAudioGestureUnlock('c');
+    win.dispatchEvent(new Event('click'));
+    const replaced = c.takeContext();
+    expect(replaced).not.toBe(ctx);
+    Object.assign(replaced!, { state: 'closed' });
+    const d = createAudioGestureUnlock('d');
+    win.dispatchEvent(new Event('click'));
+    const fresh = d.takeContext();
+    expect(constructed).toHaveBeenCalledTimes(3);
+    b.dispose();
+    c.dispose();
+    expect(ctx?.close).toHaveBeenCalledOnce();
+    expect(fresh?.close).not.toHaveBeenCalled();
+    d.dispose();
+    expect(fresh?.close).toHaveBeenCalledOnce();
+  });
+
   it('hardens createAudioGestureUnlock against throwing AudioContext/obs/resume/close/callbacks and cleans up unclaimed contexts', async () => {
     const listeners = new Map<string, Set<() => void>>();
     const fakeWin = {
@@ -380,6 +425,7 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     vi.stubGlobal('AudioContext', WebKitFakeCtx);
 
     const gesture = createAudioGestureUnlock('test.webkit');
+    const sibling = createAudioGestureUnlock('test.webkit.sibling');
     let unlockCallbacks = 0;
     gesture.onUnlock(() => {
       unlockCallbacks += 1;
@@ -412,6 +458,7 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     }
     gesture.dispose();
 
+    sibling.dispose();
     // 3. Also falls back to webkitAudioContext and retries from 'interrupted' -> 'running' via click.
     ctorCalls = 0;
     resumeCalls = 0;

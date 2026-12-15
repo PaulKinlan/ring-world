@@ -457,9 +457,13 @@ describe('cold-boot bundle diet guards', () => {
     });
     expect(receivedCtx).toBe(contexts[0]);
     expect(g1.takeContext()).toBeNull();
-    // Claimed context is owned by the consumer, so g1.dispose() must not close it.
+    // A late flag borrows immediately, even after the gesture listeners detached.
+    const late = createAudioGestureUnlock('test.late');
+    expect(late.takeContext()).toBe(receivedCtx);
     g1.dispose();
     expect(contexts[0]?.close).not.toHaveBeenCalled();
+    late.dispose();
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
 
     // Case 2: gesture arrives, then flag disposes before lazy boot ever claims the context.
     const g2 = createAudioGestureUnlock('test.gesture.2');

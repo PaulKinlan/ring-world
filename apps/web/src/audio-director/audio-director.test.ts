@@ -3,6 +3,7 @@ import {
   computeBiomeAmbienceTargets,
   createAudioDirector,
   emptyBiomeAmbienceSample,
+  resetSharedAudioDirector,
 } from '@arcward/audio';
 import type { LightSample } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,7 @@ import {
   AUDIO_CAPTIONS_CUE_EVENT,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '../audio/a11y-bridge.ts';
+import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import flag, { AUDIO_DIRECTOR_ACTIVE_ATTR, AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
 import {
   AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK,
@@ -57,6 +59,45 @@ import {
 } from './types.ts';
 
 describe('apps/web/src/audio-director', () => {
+  it.each([true, false])('shares the gesture stream (director mounted before gesture: %s)', (early) => {
+    const win = new FakeEventTarget();
+    const constructed = vi.fn();
+    class Context {
+      state = 'suspended';
+      constructor() { constructed(); }
+      resume = vi.fn(async () => { this.state = 'running'; });
+      close = vi.fn(async () => { this.state = 'closed'; });
+    }
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('AudioContext', Context);
+    resetSharedAudioDirector(true);
+    const gesture = createAudioGestureUnlock('test.flag');
+    try {
+      if (!early) win.emit('pointerdown');
+      const ctrl = attachAudioDirector(createFakeApp().app, {
+        win: win as unknown as Window & Record<string, unknown>,
+        doc: null, storage: null, pollMs: 0, lightMod: null, initialGestureUnlocked: !early,
+      });
+      try {
+        if (early) win.emit('pointerdown');
+        const ctx = gesture.takeContext();
+        expect(constructed).toHaveBeenCalledOnce();
+        expect(ctrl.director.context).toBe(ctx);
+        expect(ctx?.resume).toHaveBeenCalledOnce();
+        if (early) gesture.dispose();
+        else ctrl.stop();
+        expect(ctx?.close).not.toHaveBeenCalled();
+        ctrl.stop();
+        gesture.dispose();
+        expect(ctx?.close).toHaveBeenCalledOnce();
+      } finally { ctrl.stop(); }
+    } finally {
+      gesture.dispose();
+      resetSharedAudioDirector(true);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('connects ring-seeded music to RingSpec, updates on onRingChange, and syncs a11y + weather + caves', () => {
     const now = 10_000;
     const winTarget = new FakeEventTarget() as unknown as Window & Record<string, unknown>;
