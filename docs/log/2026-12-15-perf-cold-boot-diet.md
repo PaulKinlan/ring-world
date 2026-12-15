@@ -45,5 +45,13 @@ Profiling the bare `/` production chunk graph (`apps/web/dist/assets`) on `origi
 
 ## Verification
 
-- Targeted Node tests: `dev/worklet-dist.test.ts` (`1/1`), `dev/shared-workers.test.ts` (`7/7`, including all 8-worker TDZ probes), and `@arcward/render` Node tests (`resolve/reactive.test.ts`, `resolve/resolve-shader.test.ts`, `resolve/pass.test.ts`, `resolve/seed.test.ts`, `water/pass.test.ts`, `reflections/pass.test.ts`, `terrain/pass.test.ts`, `craft/pass.test.ts`).
-- Stage 1 off-GPU `pnpm check --strict --browser=none` (`0` Chromium) run on committed head prior to requesting `[chromium-slot]` for Stage 2 browser verification.
+- **Stage 1 off-GPU (`aef8c0b4e`, `0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` -> `pnpm check passed on aef8c0b4e in 44 s` (`repo checks` `24/24` in `4.8 s`, `@arcward/render:test:node` `346/346` / `2,563/2,563`, `@arcward/web:test:node` `473/473` / `2,885/2,885`, `bundle-budget: passed`).
+- **Stage 2 full browser + real GPU (`c5dda6cc2`, merged onto `origin/main@ee8298b02`, default `maxWorkersCap: 1`, `0` reruns):**
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict` -> **`pnpm check passed on c5dda6cc2 in 180 s`**:
+    - `repo checks` (`24/24`, `layers..ratchets`): passed in `4.5 s`
+    - `typecheck, lint, Node tests, and build (affected)`: `7/7` in `31.9 s` (`@arcward/render:test:node` `346/346` / `2,563/2,563`; `@arcward/web:test:node` `473/473` / `2,885/2,885`, `[worklet-dist] jsAssets=670 preloads=8 bootClosure=71 renderClosureGz=128354 defaultPassesClosureGz=345820`)
+    - `bundle-budget ratchet (post-build)`: `passed`
+    - `@arcward/render:test:browser` (`0` cached, `0` reruns): `193 passed | 1 skipped (194)` files / `591 passed | 1 skipped (592)` tests in `50.3 s`
+    - `@arcward/collector` + `@arcward/web:test:browser` (`0` cached, `0` reruns): `3/3` in `92.8 s` (`chromium-isolated` `144/144` / `504/504`; `chromium` `22 passed | 1 skipped (23)` / `75 passed | 2 skipped (77)`)
+  - **`@arcward/tool-bench test:browser` (`apple · metal-3`, `0` reruns):** **`17/17` passed in `20.16 s`** (`ref-first-light` `0.02%` 14/57600 px, `ref-from-the-ridge` `1.24%` 717/57600 px, `ref-high-day` `0.65%` 377/57600 px, `ref-into-the-ground` `0.05%` 31/57600 px, `ref-into-the-star` `0.17%` 100/57600 px, `ref-long-dusk` `0.04%` 23/57600 px, `ref-under-the-plate` `0.30%` 173/57600 px).
+  - **`Workers Builds: arcward`**: `completed / success` on `c5dda6cc2`.
