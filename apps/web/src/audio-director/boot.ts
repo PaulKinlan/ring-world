@@ -8,6 +8,7 @@ import {
   type AmbientMusicController,
   type AudioDirector,
   type AuroraChoirHandle,
+  acquireSharedAudioContext,
   type BeaconChimesHandle,
   type BiomeAmbienceHandle,
   type BuildersGateHandle,
@@ -72,8 +73,11 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
+  adoptSharedAudioGestureContext,
+  borrowSharedAudioGestureContext,
   enqueueAudioPostUnlock,
   isAudioContextSettled,
+  peekSharedAudioGestureContext,
   runAudioPostUnlock,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
@@ -447,7 +451,22 @@ export function attachAudioDirector(
       ? Math.floor(opts.pollMs)
       : AUDIO_DIRECTOR_POLL_MS;
 
-  const director = opts.director ?? getSharedAudioDirector({ nowMs });
+  let director = opts.director;
+  let releaseSharedContextBorrow: (() => void) | null = null;
+  if (!director) {
+    const existingGestureCtx = peekSharedAudioGestureContext();
+    if (existingGestureCtx && existingGestureCtx.state !== 'closed') {
+      acquireSharedAudioContext(() => existingGestureCtx);
+    }
+    director = getSharedAudioDirector({ nowMs });
+    const dirCtx = director.context as AudioContext | null;
+    if (dirCtx && dirCtx.state !== 'closed') {
+      releaseSharedContextBorrow =
+        existingGestureCtx && dirCtx === existingGestureCtx
+          ? borrowSharedAudioGestureContext()
+          : adoptSharedAudioGestureContext(dirCtx, Boolean(opts.initialGestureUnlocked));
+    }
+  }
   const inputs: EngineInputs = {
     disposed: false,
     unlocked: false,
@@ -2398,6 +2417,10 @@ export function attachAudioDirector(
       if (opts.disposeDirectorOnStop) {
         director.dispose();
       }
+      safeCall(() => {
+        releaseSharedContextBorrow?.();
+        releaseSharedContextBorrow = null;
+      });
       if (win && win[AUDIO_DIRECTOR_GLOBAL_KEY] === controller) {
         try {
           delete win[AUDIO_DIRECTOR_GLOBAL_KEY];

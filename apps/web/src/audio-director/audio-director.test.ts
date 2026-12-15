@@ -3,6 +3,7 @@ import {
   computeBiomeAmbienceTargets,
   createAudioDirector,
   emptyBiomeAmbienceSample,
+  resetSharedAudioDirector,
 } from '@arcward/audio';
 import type { LightSample } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,7 @@ import {
   AUDIO_CAPTIONS_CUE_EVENT,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '../audio/a11y-bridge.ts';
+import { createAudioGestureUnlock, releaseUnlockedAudioContext } from '../audio/gesture-unlock.ts';
 import flag, { AUDIO_DIRECTOR_ACTIVE_ATTR, AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
 import {
   AUDIO_DIRECTOR_WITH_SOUNDSCAPE_DUCK,
@@ -787,5 +789,135 @@ describe('apps/web/src/audio-director', () => {
     ctrl.stop();
     expect(docTarget.listeners.get(AUDIO_SOUNDSCAPE_STATE_EVENT)?.size ?? 0).toBe(0);
     director.dispose();
+  });
+
+  it('shares one AudioContext across attachAudioDirector and createAudioGestureUnlock in both mount orders (#6334)', () => {
+    const fake = createFakeApp();
+    let ctorCalls = 0;
+    let closeCalls = 0;
+    class SharedDirectorFakeCtx {
+      state = 'suspended';
+      destination = {};
+      createGain() {
+        return { gain: { value: 1 }, connect() {}, disconnect() {} };
+      }
+      resume(): Promise<void> {
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      close(): Promise<void> {
+        closeCalls += 1;
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      constructor() {
+        ctorCalls += 1;
+      }
+    }
+
+    const winTarget = new FakeEventTarget();
+    let ctrlA: ReturnType<typeof attachAudioDirector> | null = null;
+    let ctrlB: ReturnType<typeof attachAudioDirector> | null = null;
+
+    try {
+      vi.stubGlobal('window', winTarget);
+      vi.stubGlobal('AudioContext', SharedDirectorFakeCtx);
+      resetSharedAudioDirector(true);
+
+      // Order A: user clicks before attachAudioDirector mounts (production LoAF scenario).
+      const gA = createAudioGestureUnlock('flag.audio-soundscape');
+      let borrowedA: AudioContext | null = null;
+      gA.onUnlock(() => {
+        borrowedA = gA.takeContext();
+      });
+      winTarget.emit('pointerdown');
+      expect(ctorCalls).toBe(1);
+      expect(borrowedA).toBeInstanceOf(SharedDirectorFakeCtx);
+
+      ctrlA = attachAudioDirector(fake.app, {
+        win: winTarget as unknown as Window & Record<string, unknown>,
+        doc: null,
+        storage: null,
+        pollMs: 0,
+        lightMod: null,
+        worldgenMod: null,
+        createMusic: () => ({
+          profile: {
+            ringKey: 'k',
+            scale: [220],
+            tempoBpm: 60,
+            filterHz: 800,
+            shimmer: 0.2,
+          } as never,
+          setRing() {},
+          setParams() {},
+          unlock() {},
+          stop() {},
+        }),
+      });
+      // audio-director reuses the already-unlocked gesture AudioContext (0 extra ctors).
+      expect(ctorCalls).toBe(1);
+
+      releaseUnlockedAudioContext(borrowedA, gA);
+      gA.dispose();
+      expect(closeCalls).toBe(0);
+
+      ctrlA.stop();
+      ctrlA = null;
+      expect(closeCalls).toBe(1);
+
+      // Order B: attachAudioDirector mounts before user clicks, then gesture unlock reuses director's context.
+      resetSharedAudioDirector(true);
+      ctorCalls = 0;
+      closeCalls = 0;
+
+      ctrlB = attachAudioDirector(fake.app, {
+        win: winTarget as unknown as Window & Record<string, unknown>,
+        doc: null,
+        storage: null,
+        pollMs: 0,
+        lightMod: null,
+        worldgenMod: null,
+        createMusic: () => ({
+          profile: {
+            ringKey: 'k',
+            scale: [220],
+            tempoBpm: 60,
+            filterHz: 800,
+            shimmer: 0.2,
+          } as never,
+          setRing() {},
+          setParams() {},
+          unlock() {},
+          stop() {},
+        }),
+      });
+      expect(ctorCalls).toBe(1);
+
+      const gB = createAudioGestureUnlock('flag.audio-stings');
+      let borrowedB: AudioContext | null = null;
+      gB.onUnlock(() => {
+        borrowedB = gB.takeContext();
+      });
+      // Still pre-gesture: soundscape/stings callback must wait for user activation.
+      expect(borrowedB).toBeNull();
+
+      winTarget.emit('pointerdown');
+      expect(ctorCalls).toBe(1);
+      expect(borrowedB).toBeInstanceOf(SharedDirectorFakeCtx);
+
+      ctrlB.stop();
+      ctrlB = null;
+      expect(closeCalls).toBe(0);
+
+      releaseUnlockedAudioContext(borrowedB, gB);
+      gB.dispose();
+      expect(closeCalls).toBe(1);
+    } finally {
+      ctrlA?.stop();
+      ctrlB?.stop();
+      resetSharedAudioDirector(true);
+      vi.unstubAllGlobals();
+    }
   });
 });
