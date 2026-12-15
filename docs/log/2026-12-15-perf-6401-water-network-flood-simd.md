@@ -8,14 +8,15 @@ Issue: `#6401` (follow-up to `#5376`, `#736`, `#6131`)
 Profiled `generateWaterNetworkForCarve` stage-by-stage on `small#1052` (`nx=173, ny=173, n=29,929, order=6,983`) and accelerated the water-network kernels within `packages/worldgen/src/water/network/**` while keeping `0-ULP` bit-exact parity:
 
 1. **Split `grid-kernel.wat` (`2,233 B <= 4,096 B`, 0 imports) out of `flood-kernel.wat`:**
-   - `fillProvinceMask`: pre-sorts the 24 non-self `5x5` Voronoi neighbor sites closest-first from `selfIdx`, hoists `colX` (`nx` divides instead of `nx * ny`), clears `flags` via `memory.fill`, and checks `selfD2` in 2-lane `f64x2` SIMD with `i64x2.all_true` early reject (`0.276 ms -> 0.096 ms`, `2.88x`). Added `selfIdx` bounds guard in `flood.ts`.
+   - Added `packages/worldgen/src/water/network/wasm/grid.ts` (`<= 600 LOC`) holding shared WASM loader/memory/base64 helpers and `grid-kernel.wasm` wrappers, re-exported cleanly from `flood.ts`.
+   - `fillProvinceMask`: pre-sorts the 24 non-self `5x5` Voronoi neighbor sites closest-first from `selfIdx`, hoists `colX` (`nx` divides instead of `nx * ny`), clears `flags` via `memory.fill`, and checks `selfD2` in 2-lane `f64x2` SIMD with `i64x2.all_true` early reject (`0.276 ms -> 0.096 ms`, `2.88x`). Added `selfIdx` bounds guard in `grid.ts`.
    - `applyRouteNoise`: column-hoists `colIx0`, `colIx1`, and `colSx`, hashes all four interpolation corners in parallel via `i32x4` `$hash2Vec4`, and evaluates `toUnit` and X interpolation in `f64x2` SIMD (`0.205 ms -> 0.093 ms`, `2.20x`).
 2. **Upgraded `flood-kernel.wat` (`2,979 B <= 4,096 B`, 0 imports):**
    - Inverted `visited` sentinel (`memory.fill 1` globally, `0` only on unvisited non-outlet non-sea `CELL_IN` cells) so both neighbor expansion and basin seed scans check `visited[k] === 0` in one byte load.
    - Precomputed signed neighbor offsets (`mem[16..48)`) and added a bounds-check-free interior loop in `$floodFromHeap`, sharing `$pushNbr` with the border path.
    - Switched heap operations to a `4`-ary (`d = 4`) hole-sifting min-heap with inline `ka != kb` fast paths (`$tieLess` only on exact elevation ties), fused 4-byte flags zero-skip + `i32x4` tie hashing + sea seeding, `inCount` early exit of closed-basin scans, monotonic `minInIdx..maxInIdx` cursor, and `pi = p - pj * nx` (`0.848 ms -> 0.516 ms` single-call cold, `1.64x`).
-3. **Dense `b.order[0..orderLength)` iteration in `packages/worldgen/src/water/network/tree.ts`:**
-   - Switched runoff initialization (`buildTreeImpl`) and channel classification (`finishTree`) to iterate `b.order[0..b.orderLength)` directly instead of scanning all `n` cells with `CELL_IN` branches.
+3. **Dense `b.order[0..orderLength)` iteration in `packages/worldgen/src/water/network/tree.ts` & `scratch.ts`:**
+   - Moved `initBuildDischarge` into `scratch.ts` and switched both runoff initialization (`buildTreeImpl`) and channel classification (`finishTree`) to iterate `b.order[0..b.orderLength)` directly instead of scanning all `n` cells with `CELL_IN` branches.
 
 Note: `fillWaterBaseGridWasm` (`baseGrid = 0.885 ms` on `small#1052`) lives in `packages/worldgen/src/water/wasm/` outside `#6401`'s file ownership and now accounts for ~45% of remaining cold `generateWaterNetworkForCarve` time.
 

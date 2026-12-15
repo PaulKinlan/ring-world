@@ -34,6 +34,7 @@ import {
   acquireTreeColScratch,
   fillChannelShapesBatch,
   fillProvinceMaskFallback,
+  initBuildDischarge,
   recordFinishChannel,
   saturateDischargeFallback,
   TREE_TEMP_SCRATCH,
@@ -741,26 +742,17 @@ function buildTreeImpl(
   };
   for (const c of crossings) if (c.dir === 0 && c.cell >= 0) cap(c.cell, c.heightM);
 
-  // Discharge: runoff from every cell plus the sources, summed downstream.
-  // `b.order[0..orderLength)` enumerates every CELL_IN cell in one dense branchless slice.
-  const dry = node.rainMm < DRY_RAIN_MM;
+  // Discharge: runoff from every cell plus the sources, summed downstream via dense b.order.
   const runoff = (node.rainMm * 0.001 * cellM * cellM * RUNOFF_FRACTION) / SECONDS_PER_YEAR;
-  const orderLen = b.orderLength;
-  const orderArr = b.order;
-  if (dry) {
-    for (let k = 0; k < orderLen; k++) {
-      const idx = orderArr[k] as number;
-      b.q[idx] = runoff;
-      b.area[idx] = 1;
-    }
-  } else {
-    for (let k = 0; k < orderLen; k++) {
-      const idx = orderArr[k] as number;
-      b.q[idx] = runoff;
-      b.qPerennial[idx] = runoff;
-      b.area[idx] = 1;
-    }
-  }
+  initBuildDischarge(
+    b.orderLength,
+    b.order,
+    node.rainMm < DRY_RAIN_MM,
+    runoff,
+    b.q,
+    b.qPerennial,
+    b.area,
+  );
   for (const c of crossings) {
     if (c.dir === 0 && c.cell >= 0) {
       b.q[c.cell] = (b.q[c.cell] as number) + c.dischargeM3s;
