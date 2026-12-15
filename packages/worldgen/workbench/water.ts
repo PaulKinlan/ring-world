@@ -17,6 +17,8 @@ import {
   ringContext,
 } from '../src/index.ts';
 
+export { WATER_KIND_IDS };
+
 export const WATER_WORKBENCH_CLASSES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
 export type WaterWorkbenchClass = (typeof WATER_WORKBENCH_CLASSES)[number];
 
