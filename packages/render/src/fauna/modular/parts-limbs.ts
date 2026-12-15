@@ -1,6 +1,11 @@
 // Parametric limb (0..4 pairs, 5 stances) and aerodynamic wing/fin/ring-thruster builders (`#5675`).
 // Preserves `fauna.wgsl` `partId` (`1..4`) locomotion, wing-flap, pectoral-fin, and collar-spin zones.
-import { FAUNA_MATERIAL_ID, type FaunaMaterialId, type MorphologyGenome } from '../types.ts';
+import {
+  FAUNA_MATERIAL_ID,
+  FAUNA_VERTEX_FLOATS,
+  type FaunaMaterialId,
+  type MorphologyGenome,
+} from '../types.ts';
 import type { BodyMountPoints, LimbSocket, LodBudget } from './parts-body.ts';
 import {
   type AirfoilStation,
@@ -92,6 +97,7 @@ function emitTerrestrialLeg(
     footPos = [hx + (isFront ? 0.035 : 0.01), outY * 1.02, footZ + rFoot * 0.35];
   }
 
+  const start = b.vertFloatCount;
   const grazer = bodyPlan === 'grazer';
   const shovel = bodyPlan === 'burrower' && socket.pairIndex === 0;
   if (isGround) {
@@ -100,7 +106,7 @@ function emitTerrestrialLeg(
     if (shovel) {
       kneePos = [hx - 0.025, hy + s * spreadOut * 0.8, hz * 0.82];
       anklePos = [hx + 0.04, hy + s * spreadOut, hz * 0.43];
-      footPos = [hx + 0.07, anklePos[1], 0];
+      footPos = [hx + 0.07 + (lod.lod === 0 ? 0 : rTop * 0.7), anklePos[1], 0];
     }
     // The last ring is perpendicular to the shin. Keep it horizontal where it
     // doubles as a sole; only the close model stands on separate toes/blades.
@@ -133,7 +139,7 @@ function emitTerrestrialLeg(
   const heel: TubeStation = {
     pos: footPos,
     rx: rTop * (shovel ? 1.55 : 0.76),
-    ry: rTop * (shovel ? 1.1 : 0.88),
+    ry: rTop * (shovel ? (lod.lod === 0 ? 1.1 : 1.38) : 0.88),
     tone: 0.54,
     mat: footMat,
     u: uBase + 0.08,
@@ -237,6 +243,15 @@ function emitTerrestrialLeg(
       );
     }
   }
+  if (isGround) {
+    // A sloped shin tilts its terminal ring. Seat each complete leg (including
+    // split toes) independently, without shearing the baked normals or UVs.
+    let sole = Infinity;
+    for (let i = start + 2; i < b.vertFloatCount; i += FAUNA_VERTEX_FLOATS)
+      sole = Math.min(sole, b.verts[i] as number);
+    for (let i = start + 2; i < b.vertFloatCount; i += FAUNA_VERTEX_FLOATS)
+      b.verts[i] = (b.verts[i] as number) - sole;
+  }
   b.addAoAnchor(socket.pos, rTop * 2.2, 0.44);
   if (legStance === 'hover-strut' && lod.lod === 0) {
     addEllipsoid(b, [footPos[0], footPos[1], footPos[2] - 0.012], [rFoot, rFoot, rFoot * 0.6], {
@@ -329,7 +344,8 @@ function emitWingPair(
 
     const stations: AirfoilStation[] = [];
     for (let k = 0; k < nSt; k++) {
-      const f = k / (nSt - 1);
+      // Pin the fold at half span at every detail; the fourth sample resolves the tip.
+      const f = bodyPlan === 'glider' && nSt === 4 && k === 1 ? 0.5 : k / (nSt - 1);
       const y = ry + s * span * f;
       // A raised carpal fold breaks the resting outline even at three span samples.
       const fold = bodyPlan === 'glider' ? 1 - Math.abs(2 * f - 1) : 0;

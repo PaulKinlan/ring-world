@@ -289,13 +289,14 @@ export function buildBodySpine(
         ];
   // Loft the steering fan into the shaft so it cannot detach during tail pitch.
   const fan = bodyPlan === 'glider' && spineProfile.tailTipKind === 'plume';
+  const club = digger && !lod.includeTailTip && spineProfile.tailTipKind === 'club';
   if (fan) {
     tailControl.push({
       ...mkTail([tailTip[0] - 0.115, 0, tailTip[2] + 0.03], 0.011, 0.76, 1),
       rx: 0.065 + tailBaseR * 0.6,
       mat: MAT.membrane,
     });
-  } else if (digger && !lod.includeTailTip && spineProfile.tailTipKind === 'club') {
+  } else if (club) {
     const r = clamp(tailBaseR * 1.45, 0.032, 0.085);
     tailControl.push(mkTail([tailTip[0] - r, 0, tailTip[2]], r, 0.65, 1));
   }
@@ -304,7 +305,7 @@ export function buildBodySpine(
     sides: lod.tailSides,
     subdiv: lod.tailSubdiv,
     capStart: 'flat',
-    capEnd: lod.lod === 0 ? 'dome' : 'flat',
+    capEnd: lod.lod === 0 || (club && limbTopology.limbPairs < 4) ? 'dome' : 'flat',
     domeRings: 1,
     mat: bodyMat,
     topMat,
@@ -400,8 +401,16 @@ export function buildBodySpine(
       [chestPos[0], chestW * (bodyPlan === 'glider' ? 0.52 : 0.85), chestPos[2] + chestD * 0.25],
     ],
     secondaryWingRoots: [
-      [waistPos[0] - 0.04, -waistW * 0.85, waistPos[2] + waistD * 0.18],
-      [waistPos[0] - 0.04, waistW * 0.85, waistPos[2] + waistD * 0.18],
+      [
+        waistPos[0] - 0.04,
+        -waistW * (bodyPlan === 'glider' ? 0.5 : 0.85),
+        waistPos[2] + waistD * 0.18,
+      ],
+      [
+        waistPos[0] - 0.04,
+        waistW * (bodyPlan === 'glider' ? 0.5 : 0.85),
+        waistPos[2] + waistD * 0.18,
+      ],
     ],
     tailRoot,
     tailTip,

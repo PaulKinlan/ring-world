@@ -188,6 +188,11 @@ describe('modular parametric spline-kit fauna assembler (#5675)', () => {
       const mesh = assembleModularFaunaMesh(g);
       verifyMeshInvariants(mesh, String(g.genomeHash));
       const v = mesh.vertices;
+      const repeat = assembleModularFaunaMesh(g);
+      expect(Buffer.from(v.buffer).equals(Buffer.from(repeat.vertices.buffer))).toBe(true);
+      expect(Buffer.from(mesh.indices.buffer).equals(Buffer.from(repeat.indices.buffer))).toBe(
+        true,
+      );
       for (const range of mesh.lodRanges) {
         const offsets = Array.from(
           new Set(mesh.indices.subarray(range.firstIndex, range.firstIndex + range.indexCount)),
@@ -195,23 +200,22 @@ describe('modular parametric spline-kit fauna assembler (#5675)', () => {
         );
         const part = (i: number) => Number(v[i + 7]);
         // No empty transverse slice between chest and skull.
-        const body = offsets.filter((i) => part(i) === 0);
-        const front = Math.max(...body.map((i) => Number(v[i])));
-        for (let x = 0; x < front; x += 0.01) {
-          let covered = false;
-          for (let j = range.firstIndex; j < range.firstIndex + range.indexCount; j += 3) {
-            const a = Number(mesh.indices[j]) * FAUNA_VERTEX_FLOATS;
-            if (part(a) !== 0) continue;
-            const xa = Number(v[a]),
-              xb = Number(v[Number(mesh.indices[j + 1]) * FAUNA_VERTEX_FLOATS]),
-              xc = Number(v[Number(mesh.indices[j + 2]) * FAUNA_VERTEX_FLOATS]);
-            if (Math.min(xa, xb, xc) <= x && Math.max(xa, xb, xc) >= x) {
-              covered = true;
-              break;
-            }
-          }
-          expect(covered, `${g.genomeHash} LOD${range.lod} gap at ${x}`).toBe(true);
+        const spans: [number, number][] = [];
+        const offset = (j: number) => Number(mesh.indices[j]) * FAUNA_VERTEX_FLOATS;
+        for (let j = range.firstIndex; j < range.firstIndex + range.indexCount; j += 3) {
+          if (part(offset(j)) !== 0) continue;
+          const a = Number(v[offset(j)]),
+            b = Number(v[offset(j + 1)]),
+            c = Number(v[offset(j + 2)]);
+          spans.push([Math.min(a, b, c), Math.max(a, b, c)]);
         }
+        let front = 0,
+          gap = 0;
+        for (const [lo, hi] of spans.sort(([a], [b]) => a - b)) {
+          gap = Math.max(gap, lo - front);
+          front = Math.max(front, hi);
+        }
+        expect(gap, `${g.genomeHash} LOD${range.lod} neck gap`).toBe(0);
         if (g.bodyPlan === 'glider') {
           const tail = offsets.filter((i) => part(i) === 5);
           const end = Math.min(...tail.map((i) => Number(v[i])));
@@ -233,7 +237,7 @@ describe('modular parametric spline-kit fauna assembler (#5675)', () => {
                 part(i) > 0 &&
                 part(i) < 5 &&
                 Number(v[i + 1]) * side > 0 &&
-                Number(v[i + 2]) < 0.015,
+                Number(v[i + 2]) < 0.00001,
             );
             const xs = feet.map((i) => Number(v[i])).sort((a, b) => a - b);
             expect(xs.filter((x, i) => i === 0 || x - Number(xs[i - 1]) > 0.06)).toHaveLength(

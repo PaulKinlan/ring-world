@@ -79,12 +79,11 @@ function estimateAppendageTris(
   // Tail loft + tail tip.
   const rich = spec.lod === 0 && spec.tailSubdiv >= 3;
   const tailCtrl = spec.lod === 2 ? 2 : 4;
-  const tailDome = spec.lod === 0 ? 1 : 0;
+  const club =
+    bodyPlan === 'burrower' && spineProfile.tailTipKind === 'club' && !spec.includeTailTip;
+  const tailDome = spec.lod === 0 || (club && limbTopology.limbPairs < 4) ? 1 : 0;
   tris += 2 * spec.tailSides * ((tailCtrl - 1) * spec.tailSubdiv + 1 + tailDome);
-  if (
-    (bodyPlan === 'glider' && spineProfile.tailTipKind === 'plume') ||
-    (bodyPlan === 'burrower' && spineProfile.tailTipKind === 'club' && !spec.includeTailTip)
-  ) {
+  if ((bodyPlan === 'glider' && spineProfile.tailTipKind === 'plume') || club) {
     tris += 2 * spec.tailSides * spec.tailSubdiv;
   } else if (spec.includeTailTip) {
     const cSegs = spec.lod === 0 ? 4 : 2;
@@ -355,7 +354,7 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
     limbSubdiv: 1,
     maxLimbPairs:
       wingOrFin.kind !== 'none'
-        ? Math.min(1, limbTopology.limbPairs)
+        ? Math.min(genome.bodyPlan === 'glider' ? 2 : 1, limbTopology.limbPairs)
         : ground
           ? limbTopology.limbPairs
           : Math.min(2, limbTopology.limbPairs),
