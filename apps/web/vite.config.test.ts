@@ -313,9 +313,9 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       }
     }
 
-    // `start-view-client` and `detmath-seed` must remain unlinked from `boot-features` and
-    // `boot-shared` in built assets so bare / does not pull the 684 KiB gz waterfall ahead
-    // of start-view or detmath seeding (#6371).
+    // `start-view-client`, `detmath-seed`, and `four-tier-quality` must remain unlinked from
+    // `boot-features` and `default-boot-barrel` so bare / never blocks start-view or piles a
+    // 20-chunk barrel evaluation onto `four-tier-quality` `import.then` (#6371, #6459).
     for (const prefix of ['start-view-client-', 'detmath-seed-']) {
       const chunks = readdirSync(assetsDir).filter(
         (f) => f.startsWith(prefix) && f.endsWith('.js'),
@@ -330,6 +330,22 @@ describe('apps/web/vite.config.ts (#5442)', () => {
             `${file} must not statically import ${dep}`,
           ).toBe(false);
         }
+      }
+    }
+    const fourTierChunks = readdirSync(assetsDir).filter(
+      (f) => f.startsWith('four-tier-quality-') && f.endsWith('.js'),
+    );
+    expect(fourTierChunks.length, 'expected emitted four-tier-quality chunk(s)').toBeGreaterThan(0);
+    for (const file of fourTierChunks) {
+      const code = readFileSync(join(assetsDir, file), 'utf8');
+      for (const match of code.matchAll(/(?:assets\/|\.\/)([^"'?#]+\.js)/g)) {
+        const dep = match[1] ?? '';
+        expect(
+          /^(?:boot-features|boot-shared|boot-worldgen|layers|lazy-shared|sim-shared|worldgen-shared|_virtual_arcward-default-boot-barrel)-/.test(
+            dep,
+          ),
+          `${file} must not depend on ${dep}`,
+        ).toBe(false);
       }
     }
   });
@@ -350,6 +366,9 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ring-guards.ts'),
     ).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/four-tier-quality/boot.ts'),
+    ).toBe(false);
     expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/ecology/boot.ts')).toBe(
       false,
     );
