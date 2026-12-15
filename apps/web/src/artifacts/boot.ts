@@ -51,9 +51,12 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import {
+  type AudioGestureRetryHandle,
+  type AudioGestureUnlock,
+  createAudioGestureUnlock,
   getAudioContextCtor,
   isAudioContextSettled,
-  runAudioPostUnlock,
+  releaseUnlockedAudioContext,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -536,73 +539,68 @@ export function attachPhysicalArtifacts(
     publish();
   };
 
-  const startOrResumeAudio = (ev?: Event): Promise<void> | boolean => {
-    if (stopped) return true;
-    if (audioStarted) {
-      if (ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)) {
-        return ownedAudioCtx
-          .resume()
-          .then(() => {
-            if (!stopped && ownedAudioCtx) publish();
-          })
-          .catch(() => {});
-      }
-      return true;
-    }
-    const AudioCtxCtor = getAudioContextCtor();
-    if (typeof AudioCtxCtor !== 'function') return false;
-    audioStarted = true;
-    let ctx: AudioContext | null = null;
+  let sharedGesture: AudioGestureUnlock | null = null;
+  let gestureUnlock: AudioGestureRetryHandle | null = null;
+  const startChimeOnContext = (targetCtx: AudioContext): void => {
+    if (stopped || ownedAudioCtx !== targetCtx || chimeAudio) return;
     try {
-      ctx = new AudioCtxCtor();
-      ownedAudioCtx = ctx;
-      const resumePromise = Promise.resolve(ctx.resume())
-        .then(() => {
-          if (!stopped && ownedAudioCtx === ctx) publish();
-        })
-        .catch(() => {});
-      const targetCtx = ctx;
-      runAudioPostUnlock(
-        ev,
-        () => {
-          if (stopped || ownedAudioCtx !== targetCtx || chimeAudio) return;
-          try {
-            chimeAudio = opts.startChimeAudioFn
-              ? opts.startChimeAudioFn(targetCtx)
-              : startChimeAudio(targetCtx);
-            applyAudioA11y(a11y.get());
-            publish();
-          } catch (err) {
-            if (ownedAudioCtx === targetCtx) {
-              void targetCtx.close().catch(() => {});
-              ownedAudioCtx = null;
-            }
-            obs.error(err, { where: 'artifacts.audio.start' });
-          }
-        },
-        {
-          forceSync: Boolean(opts.startChimeAudioFn),
-          isDisposed: () => stopped || ownedAudioCtx !== targetCtx,
-        },
-      );
-      return resumePromise;
+      chimeAudio = opts.startChimeAudioFn
+        ? opts.startChimeAudioFn(targetCtx)
+        : startChimeAudio(targetCtx);
+      applyAudioA11y(a11y.get());
+      publish();
     } catch (err) {
-      if (ctx) {
-        void ctx.close().catch(() => {});
-        if (ownedAudioCtx === ctx) ownedAudioCtx = null;
+      if (ownedAudioCtx === targetCtx) {
+        releaseUnlockedAudioContext(targetCtx, sharedGesture);
+        ownedAudioCtx = null;
       }
       obs.error(err, { where: 'artifacts.audio.start' });
-      return true;
     }
   };
-
-  const gestureUnlock = unlockAudioContextOnGesture((ev) => startOrResumeAudio(ev), {
-    target: win,
-    getContext: () => ownedAudioCtx,
-  });
-  const removeGestureListeners = (): void => {
-    gestureUnlock.dispose();
-  };
+  const publishOnResume = (ctx: AudioContext, p: Promise<void>): Promise<void> =>
+    p
+      .then(() => {
+        if (!stopped && ownedAudioCtx === ctx) publish();
+      })
+      .catch(() => {});
+  if (opts.startChimeAudioFn) {
+    gestureUnlock = unlockAudioContextOnGesture(
+      () => {
+        if (stopped) return true;
+        if (audioStarted) {
+          return ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)
+            ? publishOnResume(ownedAudioCtx, ownedAudioCtx.resume())
+            : true;
+        }
+        const AudioCtxCtor = getAudioContextCtor();
+        if (typeof AudioCtxCtor !== 'function') return false;
+        audioStarted = true;
+        try {
+          const ctx = new AudioCtxCtor();
+          ownedAudioCtx = ctx;
+          const resumePromise = publishOnResume(ctx, Promise.resolve(ctx.resume()));
+          startChimeOnContext(ctx);
+          return resumePromise;
+        } catch (err) {
+          obs.error(err, { where: 'artifacts.audio.start' });
+          return true;
+        }
+      },
+      { target: win, getContext: () => ownedAudioCtx },
+    );
+  } else {
+    const shared = createAudioGestureUnlock('feature.artifacts', true, { target: win });
+    sharedGesture = shared;
+    shared.onUnlock((unlocked) => {
+      if (stopped || audioStarted) return;
+      const ctx = shared.takeContext();
+      if (!ctx) return;
+      audioStarted = true;
+      ownedAudioCtx = ctx;
+      startChimeOnContext(ctx);
+      void publishOnResume(ctx, unlocked.resumePromise);
+    });
+  }
 
   const offView = app.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
@@ -911,7 +909,7 @@ export function attachPhysicalArtifacts(
       loadGen++;
       a11y.stop();
       muteSub.stop();
-      removeGestureListeners();
+      gestureUnlock?.dispose();
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_ACTION_EVENT, onAction);
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_READY_EVENT, onReady);
       doc?.removeEventListener('arcward:open-artifacts', onOpenArtifacts);
@@ -925,9 +923,10 @@ export function attachPhysicalArtifacts(
       }
       chimeAudio = null;
       if (ownedAudioCtx) {
-        void ownedAudioCtx.close().catch(() => {});
+        releaseUnlockedAudioContext(ownedAudioCtx, sharedGesture);
         ownedAudioCtx = null;
       }
+      sharedGesture?.dispose();
       if (ownsStore) {
         void store
           .flush()

@@ -1,12 +1,20 @@
 import { createFaunaAudioController } from '@arcward/audio';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachAudioDirector } from '../audio-director/boot.ts';
+import { createBuildingAudioBridge } from '../building/audio.ts';
+import { attachCraftAudio } from '../craft/audio.ts';
 import { attachFaunaExperience } from '../fauna/boot.ts';
 import { hasAudioSoundscapeActive } from '../flags/underground-caves.ts';
 import { createBudgetedYieldQueue, mountLazyFlag } from '../skeleton/frame-yield.ts';
+import { createTransitAudioBridge } from '../transit/audio.ts';
 import { attachWorldScreens } from '../world-screens/boot.ts';
-import { createAudioGestureUnlock } from './gesture-unlock.ts';
+import {
+  createAudioGestureUnlock,
+  releaseUnlockedAudioContext,
+  unlockAudioContextOnGesture,
+} from './gesture-unlock.ts';
 import { attachAudioSoundscape } from './soundscape-boot.ts';
 import { attachAudioStings } from './stings-boot.ts';
 
@@ -437,5 +445,224 @@ describe('#6281 gesture audio unlock & lazy-flag LoAF fixes', () => {
     expect(querySelector).not.toHaveBeenCalled();
     ws.stop();
     releaseWorldScreens?.();
+  });
+
+  it('consolidation #6669: shares one keydown listener and one AudioContext across fauna, building, transit, craft & soundscape with zero sync subscriber work', async () => {
+    const winListeners = new Map<string, Set<EventListener>>();
+    const passiveKeydownListeners = new Set<EventListener>();
+    const pendingYields: Array<() => void> = [];
+    let ctorCalls = 0;
+    let resumeCalls = 0;
+    let closeCalls = 0;
+    let createGainCalls = 0;
+    let addModuleCalls = 0;
+
+    class SharedKeydownCtx {
+      state: 'suspended' | 'running' | 'closed' = 'suspended';
+      sampleRate = 48_000;
+      currentTime = 0;
+      destination = {};
+      audioWorklet = {
+        addModule: vi.fn(async () => {
+          addModuleCalls += 1;
+        }),
+      };
+      createGain = vi.fn(() => {
+        createGainCalls += 1;
+        return {
+          gain: { value: 0.25, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      });
+      resume = vi.fn(async () => {
+        resumeCalls += 1;
+        this.state = 'running';
+      });
+      close = vi.fn(async () => {
+        closeCalls += 1;
+        this.state = 'closed';
+      });
+      constructor() {
+        ctorCalls += 1;
+      }
+    }
+
+    vi.stubGlobal('AudioContext', SharedKeydownCtx);
+    vi.stubGlobal('AudioWorkletNode', function FakeAudioWorkletNode(this: Record<string, unknown>) {
+      this.port = { postMessage() {}, onmessage: null, close() {} };
+      this.connect = () => {};
+      this.disconnect = () => {};
+    });
+    vi.stubGlobal('scheduler', {
+      yield: () =>
+        new Promise<void>((resolve) => {
+          pendingYields.push(resolve);
+        }),
+    });
+
+    const win = {
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+      addEventListener(type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+        if (type === 'keydown' && typeof opts === 'object' && opts?.passive === true) {
+          passiveKeydownListeners.add(fn);
+        }
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+        if (type === 'keydown') passiveKeydownListeners.delete(fn);
+      },
+      dispatchEvent() {
+        return true;
+      },
+    } as unknown as Window;
+    const doc = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return true;
+      },
+    } as unknown as Document;
+    const spec = ringSpecFromName('amber-reach').spec;
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 12 }, look: [0, 0] }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const soundscapeGesture = createAudioGestureUnlock('flag.audio-soundscape', true, {
+      target: win,
+    });
+    let soundscapeCtx: AudioContext | null = null;
+    soundscapeGesture.onUnlock(() => {
+      soundscapeCtx = soundscapeGesture.takeContext();
+    });
+    const fauna = attachFaunaExperience(app, { win, doc, intervalMs: 0 });
+    const building = createBuildingAudioBridge({
+      win,
+      doc,
+      enableAudio: true,
+      storage: null,
+      spec,
+    });
+    const transit = createTransitAudioBridge({
+      win,
+      doc,
+      enableAudio: true,
+      storage: null,
+      spec,
+    });
+    const craft = attachCraftAudio(app, { win, doc, storage: null });
+
+    try {
+      // All 5 audio subsystems share ONE gesture-unlock listener set in boot-shared (not 5!).
+      expect(passiveKeydownListeners.size).toBe(1);
+      expect(winListeners.get('pointerdown')?.size).toBe(1);
+      expect(winListeners.get('touchend')?.size).toBe(1);
+      expect(winListeners.get('click')?.size).toBe(1);
+      expect(ctorCalls).toBe(0);
+
+      // Escape and held repeat keydown events must do zero AudioContext work.
+      for (const fn of [...passiveKeydownListeners]) {
+        fn({ type: 'keydown', key: 'Escape', repeat: false } as unknown as Event);
+        fn({ type: 'keydown', key: 'w', code: 'KeyW', repeat: true } as unknown as Event);
+      }
+      expect(ctorCalls).toBe(0);
+      expect(resumeCalls).toBe(0);
+
+      // First genuine keydown allocates & resumes ONE AudioContext synchronously (WebKit-safe)
+      // and defers all 5 subscriber startups off the keydown frame via scheduler.yield().
+      for (const fn of [...passiveKeydownListeners]) {
+        fn({ type: 'keydown', key: 'w', code: 'KeyW', repeat: false } as unknown as Event);
+      }
+      expect(ctorCalls).toBe(1);
+      expect(resumeCalls).toBe(1);
+      expect(soundscapeCtx).toBeNull();
+      expect(transit.unlocked()).toBe(false);
+      expect(createGainCalls).toBe(0);
+      expect(addModuleCalls).toBe(0);
+      expect(pendingYields.length).toBeGreaterThanOrEqual(1);
+
+      // Draining yielded slices unlocks every subsystem on the SINGLE shared AudioContext.
+      for (let step = 0; step < 30 && pendingYields.length > 0; step += 1) {
+        pendingYields.shift()?.();
+        for (let m = 0; m < 6; m += 1) await Promise.resolve();
+      }
+      expect(ctorCalls).toBe(1);
+      expect(soundscapeCtx).toBeInstanceOf(SharedKeydownCtx);
+      expect(transit.unlocked()).toBe(true);
+      expect(fauna.stepNow()?.unlockedAudio).toBe(true);
+
+      // Partial teardown of feature bridges must never close the shared AudioContext.
+      fauna.stop();
+      building.stop();
+      transit.stop();
+      craft.stop();
+      expect(closeCalls).toBe(0);
+
+      // Final borrower releasing closes the shared AudioContext once cleanly.
+      releaseUnlockedAudioContext(soundscapeCtx, soundscapeGesture);
+      soundscapeGesture.dispose();
+      expect(closeCalls).toBe(1);
+    } finally {
+      fauna.stop();
+      building.stop();
+      transit.stop();
+      craft.stop();
+      releaseUnlockedAudioContext(soundscapeCtx, soundscapeGesture);
+      soundscapeGesture.dispose();
+      while (pendingYields.length > 0) pendingYields.shift()?.();
+      await Promise.resolve();
+    }
+  });
+
+  it('ignores Escape and repeat keydown events in unlockAudioContextOnGesture while unlocking genuine keys (#6669)', () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    const target = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    const attempts: string[] = [];
+    const handle = unlockAudioContextOnGesture(
+      (ev) => {
+        attempts.push((ev as KeyboardEvent | undefined)?.key ?? ev?.type ?? 'trigger');
+        return true;
+      },
+      { target },
+    );
+
+    try {
+      for (const fn of [...(listeners.get('keydown') ?? [])]) {
+        fn({ type: 'keydown', key: 'Escape', repeat: false } as unknown as Event);
+        fn({ type: 'keydown', key: 'w', repeat: true } as unknown as Event);
+      }
+      expect(attempts).toEqual([]);
+      expect(listeners.get('keydown')?.size).toBe(1);
+
+      for (const fn of [...(listeners.get('keydown') ?? [])]) {
+        fn({ type: 'keydown', key: 'w', repeat: false } as unknown as Event);
+      }
+      expect(attempts).toEqual(['w']);
+      expect(listeners.get('keydown')?.size ?? 0).toBe(0);
+    } finally {
+      handle.dispose();
+    }
   });
 });
