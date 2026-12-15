@@ -5,5 +5,5 @@
 - Source: tools/models/generate/marsh-fen-peat-lantern.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: marsh-fen-peat-lantern.5f62d2ea.glb
+- File: marsh-fen-peat-lantern.a0a231c4.glb
 - Command: pnpm models import tools/models/generate/marsh-fen-peat-lantern.ts --id ruin/marsh-fen-peat-lantern --kind ruin --licence Arcward procedural --export buildMarshFenPeatLanternModel
