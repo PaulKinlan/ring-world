@@ -310,4 +310,128 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
     expect(w).toBe(1280);
     expect(h).toBe(720);
   });
+
+  it('reconfigures and rejects stale-extent swapchain textures across DPR resize (#6516)', () => {
+    let w = 1297;
+    let h = 582;
+    let configured: Config | null = null;
+    let configureCalls = 0;
+    let tex: { width: number; height: number } = { width: 1297, height: 582 };
+    const context = {
+      configure(c: Config) {
+        configureCalls++;
+        configured = c;
+      },
+      unconfigure() {
+        configured = null;
+      },
+      getConfiguration: () => configured,
+      getCurrentTexture: () => tex,
+    };
+    const canvas = {
+      get width() {
+        return w;
+      },
+      set width(v: number) {
+        w = v;
+      },
+      get height() {
+        return h;
+      },
+      set height(v: number) {
+        h = v;
+      },
+      getContext: () => context,
+    } as unknown as OffscreenCanvas;
+
+    const out = new CanvasOutput(canvas, device, 'bgra8unorm', false);
+    expect(configureCalls).toBe(1);
+
+    // Step DPR down (e.g. quality.scale 1.5 -> 0.8): canvas shrinks 1297x582 -> 798x358.
+    out.resize(798, 358);
+    expect(w).toBe(798);
+    expect(h).toBe(358);
+    expect(configureCalls).toBe(2);
+
+    // Driver still hands back previous 1297x582 texture for one frame -> skip and resync.
+    expect(out.acquireCurrent()).toBeNull();
+    expect(configureCalls).toBe(3);
+
+    // Next frame acquires a matching 798x358 swapchain texture.
+    tex = { width: 798, height: 358 };
+    expect(out.acquireCurrent()).toBe(tex);
+  });
+
+  it('guards post-resize frames, recovers on Invalid Texture, and drops overhead once settled (#6516)', async () => {
+    let w = 1297;
+    let h = 582;
+    let configured: Config | null = null;
+    let configureCalls = 0;
+    const scopeErrors: Array<GPUError | null> = [];
+    const context = {
+      configure(c: Config) {
+        configureCalls++;
+        configured = c;
+      },
+      unconfigure() {
+        configured = null;
+      },
+      getConfiguration: () => configured,
+      getCurrentTexture: () => ({ width: w, height: h }),
+    };
+    const canvas = {
+      get width() {
+        return w;
+      },
+      set width(v: number) {
+        w = v;
+      },
+      get height() {
+        return h;
+      },
+      set height(v: number) {
+        h = v;
+      },
+      getContext: () => context,
+    } as unknown as OffscreenCanvas;
+    const scopedDevice = {
+      label: 'scoped-fake',
+      pushErrorScope() {
+        scopeErrors.push(null);
+      },
+      async popErrorScope() {
+        return scopeErrors.pop() ?? null;
+      },
+    } as unknown as GPUDevice;
+
+    const out = new CanvasOutput(canvas, scopedDevice, 'bgra8unorm', false);
+    // Drain the 2 initial post-configure guard frames cleanly.
+    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
+    out.endFrameGuard(scopedDevice, true, () => false);
+    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
+    out.endFrameGuard(scopedDevice, true, () => false);
+    await Promise.resolve();
+    expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+
+    // DPR resize arms the 3-frame transition guard.
+    out.resize(798, 358);
+    const beforeRecoverConfigure = configureCalls;
+    const guarded = out.beginFrameGuard(scopedDevice);
+    expect(guarded).toBe(true);
+    scopeErrors[scopeErrors.length - 1] = {
+      message:
+        '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).',
+    } as GPUError;
+    out.endFrameGuard(scopedDevice, guarded, () => false);
+    await Promise.resolve();
+    expect(configureCalls).toBe(beforeRecoverConfigure + 1);
+
+    // After recovery frames pass cleanly, guard returns to zero overhead.
+    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
+    out.endFrameGuard(scopedDevice, true, () => false);
+    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
+    out.endFrameGuard(scopedDevice, true, () => false);
+    await Promise.resolve();
+    expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+  });
 });

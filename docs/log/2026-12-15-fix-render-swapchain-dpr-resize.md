@@ -1,6 +1,7 @@
 # 2026-12-15 — Fix 1-frame `post.tonemap` `[Invalid Texture]` GPUValidationError on DPR/resize transitions (`#6516`)
 
 **Issue:** `#6516` (Refs `#6193`, `#5609`)
+**PR:** `#6517`
 **Role:** `[antigravity worker]`
 **Branch:** `antigravity/fix-render-swapchain-dpr-resize`
 
@@ -14,16 +15,23 @@ Live production telemetry on build `611a73b3e91f` (08:08 UTC, mobile `img-tec` s
 
 ## Root Cause
 
-1. When `CanvasOutput.resize(w, h)` updates `canvas.width` / `canvas.height` on an already-configured `OffscreenCanvas`, `#ensureConfigured()` checked `context.getConfiguration()` and returned without reconfiguring if the stale configuration remained truthy.
-2. `CanvasOutput.acquireCurrent()` checked `tw <= 0 || th <= 0`, allowing stale-dimension swapchain textures (`tw !== canvas.width || th !== canvas.height`) to pass into `Renderer.frame()`.
-3. On mobile drivers (`img-tec`) where `getCurrentTexture()` returns an invalid swapchain `GPUTexture` during the resize transition frame, `beginPostPassContext` / `encodeFallbackToneMap` called `texture.createView()` outside a validation error scope, cascading through `post.tonemap` and `queue.submit()`.
+1. When `CanvasOutput.resize(w, h)` mutated `canvas.width` / `canvas.height` on an already-configured `OffscreenCanvas`, `#ensureConfigured()` checked `context.getConfiguration()` and returned without reconfiguring while the stale configuration object remained truthy.
+2. `CanvasOutput.acquireCurrent()` only rejected `tw <= 0 || th <= 0`, allowing stale-extent swapchain textures (`tw !== canvas.width || th !== canvas.height`) to pass into `Renderer.frame()`.
+3. On mobile drivers (`img-tec`) where `getCurrentTexture()` returns an invalid swapchain `GPUTexture` during the resize transition frame, `beginPostPassContext` / `encodeFallbackToneMap` called `texture.createView()` outside a validation error scope, cascading into `post.tonemap` and `queue.submit()`.
 
-## Changes (in progress)
+## Changes
 
-- `packages/render/src/frame/output.ts`: reconfigure on dimension change, reject stale swapchain extents (`tw !== w || th !== h`) in `acquireCurrent()`, and expose `beginSwapchainGuard` / `endSwapchainGuard` for transient resize/reconfigure error recovery.
-- `packages/render/src/frame/renderer.ts`: wrap frame encode/submit in `beginSwapchainGuard` / `endSwapchainGuard`.
-- `packages/render/src/hdr/output.test.ts` & `packages/render/src/frame/renderer.test.ts`: regression tests for DPR resize dimension mismatch and `[Invalid Texture]` error recovery.
+- `packages/render/src/frame/output.ts`:
+  - Arm `#resizeGuardFrames` (`2` on configure / range switch, `3` on dimension-changing `resize()` or stale swapchain texture) and clear on `destroy()`.
+  - Proactively call `#applyConfiguredRange()` when `CanvasOutput.resize()` actually changes canvas width or height.
+  - Reject mismatched swapchain texture dimensions (`tw !== w || th !== h`) in `CanvasOutput.acquireCurrent()`, resync via `#applyConfiguredRange()`, and skip that frame cleanly.
+  - Add `beginFrameGuard(device)` / `endFrameGuard(device, guarded, isDeviceLost)` on `Output` / `CanvasOutput` to wrap frame encode+submit in a `validation` error scope strictly during post-resize/reconfigure transition frames (`0` per-frame allocation/scope overhead once settled), calling `recoverFromSwapchainError()` and counting `render.swapchain.recover` on swapchain/texture validation errors while forwarding unrelated validation errors to `obs.error`.
+- `packages/render/src/frame/renderer.ts`:
+  - Wrap encode + `queue.submit` in `out.beginFrameGuard?.(device)` / `out.endFrameGuard?.(...)` (`1866` LOC <= `1867` allowlist cap).
+- `packages/render/src/hdr/output.test.ts` & `packages/render/src/frame/renderer.test.ts`:
+  - Add deterministic regression tests reproducing the `1297x582 -> 798x358` DPR resize step, stale-dimension rejection, `[Invalid Texture]` error-scope recovery (`0` uncaptured errors), and zero-overhead return once settled.
 
 ## Checks
 
-- Pending Stage 1 (`pnpm check --strict --browser=none`).
+- Stage 1 (`env -u CI pnpm check --strict --browser=none`): pending run on latest commit.
+- Stage 2 (browser WebGPU + `17/17` `tool-bench`): queued for `[chromium-slot]`.

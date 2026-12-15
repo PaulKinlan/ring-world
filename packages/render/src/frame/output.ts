@@ -21,6 +21,10 @@ export interface Output {
    * drawable texture is available (destroyed, unconfigured, zero extent, or invalid).
    */
   acquireCurrent?(): GPUTexture | null;
+  /** Pushes a transient post-resize validation guard if this output is in a swapchain transition. */
+  beginFrameGuard?(device: GPUDevice): boolean;
+  /** Pops the validation guard pushed by `beginFrameGuard` and recovers on swapchain errors. */
+  endFrameGuard?(device: GPUDevice, guarded: boolean, isDeviceLost: () => boolean): void;
   /** Sets the size in device pixels. */
   resize(width: number, height: number): void;
   destroy(): void;
@@ -39,6 +43,8 @@ export class CanvasOutput implements Output {
   #destroyed = false;
   /** Extended was tried on this context and not kept: do not reconfigure for it again. */
   #extendedRefused = false;
+  /** Frames after init/range-switch/resize where transient invalid swapchain handles are guarded. */
+  #resizeGuardFrames = 0;
 
   constructor(
     canvas: OffscreenCanvas | HTMLCanvasElement,
@@ -113,6 +119,7 @@ export class CanvasOutput implements Output {
     this.#configured = true;
     this.#format = this.#standardFormat;
     this.#effective = 'standard';
+    this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 2);
     reportRange('standard');
   }
 
@@ -132,6 +139,7 @@ export class CanvasOutput implements Output {
     this.#configured = true;
     this.#format = config.format;
     this.#effective = 'extended';
+    this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 2);
     reportRange('extended');
     return true;
   }
@@ -196,25 +204,107 @@ export class CanvasOutput implements Output {
     if (!tex) return null;
     const tw = (tex as { width?: number }).width;
     const th = (tex as { height?: number }).height;
-    if ((typeof tw === 'number' && tw <= 0) || (typeof th === 'number' && th <= 0)) {
+    if (
+      (typeof tw === 'number' && (tw <= 0 || tw !== w)) ||
+      (typeof th === 'number' && (th <= 0 || th !== h))
+    ) {
+      // Stale or zero-sized swapchain texture across a DPR/viewport resize: resync and skip frame.
+      this.#applyConfiguredRange();
+      this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 3);
       return null;
     }
     return tex;
+  }
+
+  /**
+   * Returns true while in a post-resize/reconfigure transition window where transient invalid
+   * swapchain textures may surface, decrementing the remaining guarded frame count.
+   */
+  consumeErrorGuard(): boolean {
+    if (this.#destroyed || this.#resizeGuardFrames <= 0) return false;
+    this.#resizeGuardFrames--;
+    return true;
+  }
+
+  /** Re-synchronizes the swapchain after a guarded validation error. */
+  recoverFromSwapchainError(): void {
+    if (this.#destroyed) return;
+    this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 2);
+    this.#applyConfiguredRange();
+  }
+
+  beginFrameGuard(device: GPUDevice): boolean {
+    if (!this.consumeErrorGuard()) return false;
+    if (typeof device.pushErrorScope !== 'function' || typeof device.popErrorScope !== 'function') {
+      return false;
+    }
+    try {
+      device.pushErrorScope('validation');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  endFrameGuard(device: GPUDevice, guarded: boolean, isDeviceLost: () => boolean): void {
+    if (!guarded || typeof device.popErrorScope !== 'function') return;
+    try {
+      void device
+        .popErrorScope()
+        .then((err) => {
+          if (!err || this.#destroyed || isDeviceLost()) return;
+          if (SWAPCHAIN_VALIDATION_RE.test(err.message)) {
+            this.recoverFromSwapchainError();
+            try {
+              obs.count('render.swapchain.recover', 1);
+            } catch {
+              // obs may be uninitialized in headless tests
+            }
+            return;
+          }
+          try {
+            obs.error(new Error(err.message), {
+              kind: 'gpu.validation',
+              source: 'swapchain-guard',
+            });
+          } catch {
+            // obs may be uninitialized in headless tests
+          }
+        })
+        .catch(() => {
+          // Device already destroyed or lost while popping error scope.
+        });
+    } catch {
+      // Device already destroyed.
+    }
   }
 
   resize(width: number, height: number): void {
     if (this.#destroyed) return;
     const w = sanitizeExtent(width);
     const h = sanitizeExtent(height);
-    if (this.#canvas.width !== w) this.#canvas.width = w;
-    if (this.#canvas.height !== h) this.#canvas.height = h;
-    this.#ensureConfigured();
+    let changed = false;
+    if (this.#canvas.width !== w) {
+      this.#canvas.width = w;
+      changed = true;
+    }
+    if (this.#canvas.height !== h) {
+      this.#canvas.height = h;
+      changed = true;
+    }
+    if (changed) {
+      this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 3);
+      this.#applyConfiguredRange();
+    } else {
+      this.#ensureConfigured();
+    }
   }
 
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#configured = false;
+    this.#resizeGuardFrames = 0;
     try {
       this.#context.unconfigure();
     } catch {
@@ -222,6 +312,9 @@ export class CanvasOutput implements Output {
     }
   }
 }
+
+const SWAPCHAIN_VALIDATION_RE =
+  /invalid texture|createview|post\.tonemap|invalid commandbuffer|swap\s*chain|canvas/i;
 
 function reportRange(range: OutputRange): void {
   try {
