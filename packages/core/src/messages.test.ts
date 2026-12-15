@@ -17,6 +17,25 @@ import {
 } from './messages.ts';
 
 describe('messages', () => {
+  it('carries one ring-scoped solo repair or an explicit clear without a sky mask', () => {
+    type Update = Extract<MainToRender, { type: 'setWaterHouseSite' }>;
+    const pos = { ts0: 272725, s: 21.3333, u: -214435.11, h: 681.13 };
+    const site = { faultId: 'ls-8', pos, completed: false };
+    const update: Update = { v: 1, type: 'setWaterHouseSite', ringKey: 'ring-a', site };
+    const clear: Update = { ...update, site: null };
+    for (const message of [update, { ...update, site: { ...site, completed: true } }, clear]) {
+      expect(isMessage(message)).toBe(true);
+      expect(isMessage({ ...message, v: 2 })).toBe(false);
+    }
+    // @ts-expect-error Missing completion cannot mean either blocked or repaired.
+    const incomplete: Update = { ...update, site: { faultId: 'ls-8', pos } };
+    // @ts-expect-error The worker never receives a fault list.
+    const list: Update = { ...update, site: [site] };
+    // @ts-expect-error Even a clear must identify its owner ring.
+    const unscoped: Update = { v: 1, type: 'setWaterHouseSite', site: null };
+    void [incomplete, list, unscoped];
+  });
+
   it('recognises current-version messages only', () => {
     const m: SimToMain = { v: 1, type: 'survey', kind: 'arch', distanceM: 1.5e11 };
     expect(isMessage(m)).toBe(true);
@@ -39,6 +58,7 @@ describe('messages', () => {
       'resize',
       'setRing',
       'setQuality',
+      'setWaterHouseSite',
       'setShaderDebug',
       'probeShaderDebug',
       'shaderDebugProbe',
