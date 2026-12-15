@@ -1,3 +1,52 @@
+export interface Pass2NoiseDualKernel {
+  readonly inX: Float64Array;
+  readonly inY: Float64Array;
+  readonly inBuilder: Float64Array;
+  readonly ptTer: Uint8Array;
+  readonly inBands: Float64Array;
+  readonly inRim: Float64Array;
+  readonly inAmp: Float64Array;
+  readonly inRidgeW: Float64Array;
+  readonly outBaseH: Float64Array;
+  readonly inTerDelta: Float64Array;
+  readonly setSeeds: (sFbm: number, sRidged: number) => void;
+  readonly beginTile: (x0: number, y0: number) => void;
+  readonly evalAndCombine: (
+    n: number,
+    pxLocal: number,
+    builderSeaOffset: number,
+    anyTerrace: number,
+    noWrap: number,
+  ) => void;
+  readonly finishTerrace: (n: number) => void;
+  seedsReady: boolean;
+  fbmSeed: number;
+  ridgedSeed: number;
+}
+
+export interface Pass2NoiseV2Kernel {
+  readonly inX: Float64Array;
+  readonly inY: Float64Array;
+  readonly inBuilder: Float64Array;
+  readonly inBands: Float64Array;
+  readonly inRim: Float64Array;
+  readonly inAmp: Float64Array;
+  readonly inRidgeW: Float64Array;
+  readonly outBaseH: Float64Array;
+  readonly setSeeds: (sFbm: number, sRidged: number) => void;
+  readonly beginTile: (x0: number, y0: number) => void;
+  readonly evalPreTerrace: (
+    n: number,
+    pxLocal: number,
+    builderSeaOffset: number,
+    noWrap: number,
+  ) => void;
+  readonly evalFineAndFinish: (n: number, pxLocal: number, noWrap: number) => void;
+  seedsReady: boolean;
+  fbmSeed: number;
+  ridgedSeed: number;
+}
+
 // Shared kernel interface and lazy pure-TS base64 decoder for Pass-2 batch WAT/WASM placement.
 export interface Pass2BatchKernel {
   readonly prepF64: Float64Array;
@@ -60,27 +109,8 @@ export interface Pass2BatchKernel {
   ) => void;
   readonly singleFinishTerrace: (n: number) => void;
 
-  readonly dualF64: Float64Array;
-  readonly dualInX: Float64Array;
-  readonly dualInY: Float64Array;
-  readonly dualInBuilder: Float64Array;
-  readonly dualPtTer: Uint8Array;
-  readonly dualInBands: Float64Array;
-  readonly dualInRim: Float64Array;
-  readonly dualInAmp: Float64Array;
-  readonly dualInRidgeW: Float64Array;
-  readonly dualOutBaseH: Float64Array;
-  readonly dualInTerDelta: Float64Array;
-  readonly dualSetSeeds: (sFbm: number, sRidged: number) => void;
-  readonly dualBeginTile: (x0: number, y0: number) => void;
-  readonly dualEvalAndCombine: (
-    n: number,
-    pxLocal: number,
-    builderSeaOffset: number,
-    anyTerrace: number,
-    noWrap: number,
-  ) => void;
-  readonly dualFinishTerrace: (n: number) => void;
+  dual: Pass2NoiseDualKernel | null;
+  v2: Pass2NoiseV2Kernel | null;
 
   readonly gullyF64: Float64Array;
   readonly gullyI32: Int32Array;
@@ -127,7 +157,6 @@ export interface Pass2BatchKernel {
 export interface Pass2BatchModules {
   readonly prep: WebAssembly.Module;
   readonly single: WebAssembly.Module;
-  readonly dual: WebAssembly.Module;
   readonly gully: WebAssembly.Module;
   readonly filt: WebAssembly.Module;
 }
