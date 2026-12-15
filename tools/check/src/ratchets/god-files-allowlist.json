@@ -221,7 +221,6 @@
   "packages/render/src/groundcover/pass.ts": 2284,
   "packages/render/src/halo-sundogs/pass.ts": 658,
   "packages/render/src/horizon-skirt/pass.ts": 1261,
-  "packages/render/src/ice-halo/pass.ts": 614,
   "packages/render/src/iceberg-drift/pass.ts": 799,
   "packages/render/src/inscriptions/pass.ts": 804,
   "packages/render/src/inscriptions/workbench.ts": 1089,

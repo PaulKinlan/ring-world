@@ -246,7 +246,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         livingExplore: false,
         includePairings: true,
       }),
-    ).toContain('subsun-glint');
+    ).toContain('subsun-glitter');
 
     const mangroveCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'tidal-mangrove-deltas');
     if (!mangroveCard) throw new Error('expected tidal-mangrove-deltas showcase card');
