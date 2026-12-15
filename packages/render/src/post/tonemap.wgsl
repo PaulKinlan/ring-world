@@ -165,7 +165,7 @@ fn applyRcasHdr(uv: vec2<f32>, centerHdr: tvec3, sharpness: f32) -> tvec3 {
 }
 
 @fragment
-fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
+fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   // Screen-constant uniform math hoisted into Metal 3 hardware preamble constant registers.
   let useFrameArt = params.gainPad.w > 0.5;
   let frameBloomDial = select(1.0, max(frame.artDials.z, 0.0), useFrameArt);
@@ -291,7 +291,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
     if (select(grainAmp > 0.0, TM_HAS_GRAIN && (!TM_CHECK_ART_DIAL || grainAmp > 0.0), TM_USE_SPEC)) {
       e += vec3<f32>((grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp);
     }
-    return vec4<tf16>(tvec3(min(max(e, vec3<f32>(0.0)), MAX_FP16)), tf16(1.0));
+    return vec4<f32>(min(max(e, vec3<f32>(0.0)), MAX_FP16), 1.0);
   }
 
   if (GAMMA_ENCODE) {
@@ -312,5 +312,5 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
     }
   }
 
-  return vec4<tf16>(clamp(co, tvec3(tf16(0.0)), tvec3(tf16(1.0))), tf16(1.0));
+  return vec4<f32>(vec3<f32>(clamp(co, tvec3(tf16(0.0)), tvec3(tf16(1.0)))), 1.0);
 }
