@@ -1,0 +1,160 @@
+// Per-ring biosphere, FloraGrammar palette, and RingProvinceMutation PBR surface bridge for
+// the render worker (`apps/web/src/integration/worldgen-link.ts`, #6342).
+import type { RingKey, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import {
+  deriveFloraGrammar,
+  deriveRingProvinceMutations,
+  type FloraGrammar,
+  generateTreeOfLife,
+  type RingProvinceMutation,
+  TREE_OF_LIFE_FLAG,
+} from '@arcward/worldgen';
+
+export interface SurfaceProvinceTarget {
+  setSurfaceProvince(
+    styleOrId?: string,
+    opts?: {
+      readonly mutation?: RingProvinceMutation | null;
+      readonly provinceMutations?: boolean;
+    },
+  ): void;
+}
+
+export interface FloraGrammarTarget {
+  setFloraGrammars(
+    grammars: readonly FloraGrammar[] | Readonly<Record<string, FloraGrammar>> | null,
+  ): void;
+}
+
+export interface RingBiosphereProfile {
+  readonly styleId: string;
+  readonly mutation: RingProvinceMutation | null;
+  readonly grammars: readonly FloraGrammar[];
+}
+
+const CACHE_MAX_RINGS = 2;
+
+export interface RingBiosphereSync {
+  setFlags(flags: readonly string[] | undefined): void;
+  setRing(spec: RingSpec, key: RingKey): void;
+  setPasses(passes: readonly unknown[]): void;
+  sync(): void;
+}
+
+const takesSurfaceProvince = (p: unknown): p is SurfaceProvinceTarget =>
+  p !== null &&
+  typeof p === 'object' &&
+  typeof (p as Partial<SurfaceProvinceTarget>).setSurfaceProvince === 'function';
+
+const takesFloraGrammars = (p: unknown): p is FloraGrammarTarget =>
+  p !== null &&
+  typeof p === 'object' &&
+  typeof (p as Partial<FloraGrammarTarget>).setFloraGrammars === 'function';
+
+function safeApply(fn: () => void, kind: string): void {
+  try {
+    fn();
+  } catch (err) {
+    obs.error(err, { kind });
+  }
+}
+
+/**
+ * Derives and caches per-ring `FloraGrammar` palettes and `RingProvinceMutation` 19-layer PBR
+ * surface settings, pushing updates to `TreesPass` and `TerrainPass` on ring switch or pass
+ * re-attachment while keeping canonical `amber-hollow` defaults untouched unless `?flags=tree-of-life`.
+ */
+export function createRingBiosphereSync(): RingBiosphereSync {
+  const cache = new Map<RingKey, RingBiosphereProfile>();
+  let biosphereFlag = false;
+  let noBiosphereFlag = false;
+  let noProvinceMutationsFlag = false;
+  let spec: RingSpec | null = null;
+  let key: RingKey | null = null;
+  let surfaceTargets: readonly SurfaceProvinceTarget[] = [];
+  let floraTargets: readonly FloraGrammarTarget[] = [];
+
+  const resolveProfile = (s: RingSpec, k: RingKey): RingBiosphereProfile => {
+    const hit = cache.get(k);
+    if (hit) {
+      cache.delete(k);
+      cache.set(k, hit);
+      return hit;
+    }
+    const tree = generateTreeOfLife(s);
+    const floraLineages = tree.lineages.filter(
+      (l) => l.kingdom === 'flora' && (l.habitat === 'land' || l.habitat === 'wall'),
+    );
+    const poolL = floraLineages.length > 0 ? floraLineages : tree.lineages;
+    const grammars: FloraGrammar[] = [];
+    for (let i = 0; i < poolL.length; i++) {
+      const lineage = poolL[i];
+      if (lineage) grammars.push(deriveFloraGrammar(tree.biosphere, lineage, s));
+    }
+    const mutMap = deriveRingProvinceMutations(s, tree.biosphere);
+    const styleIds = Object.keys(mutMap).sort();
+    const rawSeed = typeof s.seed === 'bigint' ? (s.seed < 0n ? -s.seed : s.seed) : 0n;
+    const fallbackIdx = Number(rawSeed % BigInt(Math.max(1, styleIds.length)));
+    const styleId = styleIds.includes(s.name) ? s.name : (styleIds[fallbackIdx] ?? 'bloom-downs');
+    const mutation = mutMap[styleId] ?? null;
+    const entry: RingBiosphereProfile = { styleId, mutation, grammars };
+    cache.set(k, entry);
+    while (cache.size > CACHE_MAX_RINGS) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    return entry;
+  };
+
+  const sync = (): void => {
+    if (!spec || !key || (surfaceTargets.length === 0 && floraTargets.length === 0)) return;
+    const active = !noBiosphereFlag && (biosphereFlag || spec.name !== 'amber-hollow');
+    if (!active) {
+      for (const t of floraTargets)
+        safeApply(() => t.setFloraGrammars(null), 'render.floraGrammars');
+      for (const t of surfaceTargets) {
+        safeApply(
+          () => t.setSurfaceProvince(undefined, { mutation: null }),
+          'render.surfaceProvince',
+        );
+      }
+      return;
+    }
+    const prof = resolveProfile(spec, key);
+    const pOpts = noProvinceMutationsFlag
+      ? { mutation: null, provinceMutations: false }
+      : { mutation: prof.mutation, provinceMutations: true };
+    for (const t of floraTargets) {
+      safeApply(() => t.setFloraGrammars(prof.grammars), 'render.floraGrammars');
+    }
+    for (const t of surfaceTargets) {
+      safeApply(() => t.setSurfaceProvince(prof.styleId, pOpts), 'render.surfaceProvince');
+    }
+  };
+
+  return {
+    setFlags(flags) {
+      const list = Array.isArray(flags) ? flags : [];
+      biosphereFlag = list.includes(TREE_OF_LIFE_FLAG);
+      noBiosphereFlag = list.includes('no-tree-of-life');
+      noProvinceMutationsFlag = list.includes('no-province-mutations');
+    },
+    setRing(nextSpec, nextKey) {
+      spec = nextSpec;
+      key = nextKey;
+    },
+    setPasses(passes) {
+      const nextSurface: SurfaceProvinceTarget[] = [];
+      const nextFlora: FloraGrammarTarget[] = [];
+      for (const p of passes) {
+        if (takesSurfaceProvince(p)) nextSurface.push(p);
+        if (takesFloraGrammars(p)) nextFlora.push(p);
+      }
+      surfaceTargets = nextSurface;
+      floraTargets = nextFlora;
+    },
+    sync,
+  };
+}
