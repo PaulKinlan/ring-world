@@ -60,6 +60,8 @@ struct SurfaceMaterialUniforms {
   canopyColorA: vec4<f32>,
   // rgb: secondary province grove/crown accent linear RGB, a: treeline ceiling (m)
   canopyColorB: vec4<f32>,
+  // rgb: signed province aerial-perspective hue shift in [-0.18, 0.18] (0 = canonical passthrough), a: reserved
+  fogHueShift: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> surfaceMat: SurfaceMaterialUniforms;
@@ -85,6 +87,23 @@ struct SurfaceTap {
   height: sm_f,
   roughness: sm_f,
 };
+
+// Subtle province aerial-perspective hue tint (#6620): exact zero-op when fogHueShift == (0,0,0).
+fn surfaceApplyFogHueShift(albedo: sm_v3, distM: f32) -> sm_v3 {
+  let shift = sm_v3(surfaceMat.fogHueShift.rgb);
+  let mag = abs(shift.r) + abs(shift.g) + abs(shift.b);
+  if (mag <= sm_f(1e-5)) {
+    return albedo;
+  }
+  let aerialT = sm_f(smoothstep(350.0, 5500.0, distM) * 0.42);
+  let luma = dot(albedo, sm_v3(0.2126, 0.7152, 0.0722));
+  let mist = clamp(
+    sm_v3(max(luma * sm_f(0.88), sm_f(0.10))) + shift * sm_f(0.65),
+    sm_v3(0.015),
+    sm_v3(0.95),
+  );
+  return mix(albedo, mist, aerialT);
+}
 
 fn surfaceSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
@@ -1717,6 +1736,7 @@ fn evaluateTerrainSurfaceGrad(
     }
   }
 
+  albedo = surfaceApplyFogHueShift(albedo, d);
   let enabledMixH = sm_f(enabledMix);
   let finalAlbedo = vec3<f32>(mix(sm_v3(safeBase), albedo, enabledMixH));
   let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);

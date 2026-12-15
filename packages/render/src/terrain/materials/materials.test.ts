@@ -41,6 +41,7 @@ import {
   SURFACE_CANOPY_B_WORD,
   SURFACE_COUNT,
   SURFACE_DEFAULTS,
+  SURFACE_FOG_HUE_SHIFT_WORD,
   SURFACE_IDS,
   SURFACE_INDEX,
   SURFACE_META_SLOTS,
@@ -878,7 +879,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
   it('maps 6 colour-free Nano Banana 3 alien surfaces, keeps active-province downloads <= 4.5 MB 1K / <= 16 MB 2K, and streams lazily on setProvince (#5647)', async () => {
     expect(SURFACE_COUNT).toBe(19);
     expect(SURFACE_META_SLOTS).toBe(32);
-    expect(SURFACE_UNIFORMS_BYTES).toBe(720);
+    expect(SURFACE_UNIFORMS_BYTES).toBe(736);
     expect(SURFACE_INDEX[FOUNDATION_SURFACE_ID]).toBe(13);
 
     // WGSL layout & clamps match 32-slot surface metadata and foundation alloy override with zero extra taps.
@@ -1074,5 +1075,75 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       g.GPUBufferUsage = origBuf;
       g.GPUTextureUsage = origTex;
     }
+  });
+
+  it('packs RingProvinceMutation.fogHueShiftRgb into SurfaceMaterialUniforms with exact zero passthrough on canonical provinces (#6620)', () => {
+    expect(TERRAIN_MATERIAL_WGSL).toContain('fogHueShift: vec4<f32>');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('fn surfaceApplyFogHueShift(');
+
+    // Canonical unmutated province packs exact [0, 0, 0, 0] for bit-exact zero-op on ref-* / amber-hollow.
+    const canonical = resolveProvinceSurfaceSet('bloom-downs');
+    const canonicalF32 = new Float32Array(
+      packSurfaceUniforms({ enabled: true, quality: 'high', province: canonical }),
+    );
+    expect(canonicalF32[SURFACE_FOG_HUE_SHIFT_WORD]).toBe(0);
+    expect(canonicalF32[SURFACE_FOG_HUE_SHIFT_WORD + 1]).toBe(0);
+    expect(canonicalF32[SURFACE_FOG_HUE_SHIFT_WORD + 2]).toBe(0);
+    expect(canonicalF32[SURFACE_FOG_HUE_SHIFT_WORD + 3]).toBe(0);
+
+    // Mutated alien provinces (both signed delta and worldgen 0.5-centered tint formats) pack distinct bounded shifts.
+    const redDwarf = resolveProvinceSurfaceSet('redwold', {
+      mutation: {
+        styleId: 'redwold',
+        layerIndices: [14, 15, 16, 13],
+        strataStepMul: 1.1,
+        strataStrengthDelta: 0.1,
+        wetnessBias: 0,
+        roughnessOffset: 0,
+        tileScaleMul: 1,
+        fogHueShiftRgb: [0.68, 0.32, 0.44], // worldgen 0.5-centered warm crimson-rose tint
+      },
+    });
+    const whiteStar = resolveProvinceSurfaceSet('redwold', {
+      mutation: {
+        styleId: 'redwold',
+        layerIndices: [14, 15, 16, 13],
+        strataStepMul: 1.1,
+        strataStrengthDelta: 0.1,
+        wetnessBias: 0,
+        roughnessOffset: 0,
+        tileScaleMul: 1,
+        fogHueShiftRgb: [0.3, 0.48, 0.72], // worldgen 0.5-centered cool sapphire-teal tint
+      },
+    });
+    const redF32 = new Float32Array(
+      packSurfaceUniforms({ enabled: true, quality: 'high', province: redDwarf }),
+    );
+    const whiteF32 = new Float32Array(
+      packSurfaceUniforms({ enabled: true, quality: 'high', province: whiteStar }),
+    );
+    expect(redF32[SURFACE_FOG_HUE_SHIFT_WORD]).toBeCloseTo(0.09, 5);
+    expect(redF32[SURFACE_FOG_HUE_SHIFT_WORD + 1]).toBeCloseTo(-0.09, 5);
+    expect(redF32[SURFACE_FOG_HUE_SHIFT_WORD + 2]).toBeCloseTo(-0.03, 5);
+    expect(whiteF32[SURFACE_FOG_HUE_SHIFT_WORD]).toBeCloseTo(-0.1, 5);
+    expect(whiteF32[SURFACE_FOG_HUE_SHIFT_WORD + 2]).toBeCloseTo(0.11, 5);
+    expect(redF32[SURFACE_FOG_HUE_SHIFT_WORD]).toBeGreaterThan(
+      whiteF32[SURFACE_FOG_HUE_SHIFT_WORD] ?? 1,
+    );
+    expect(whiteF32[SURFACE_FOG_HUE_SHIFT_WORD + 2]).toBeGreaterThan(
+      redF32[SURFACE_FOG_HUE_SHIFT_WORD + 2] ?? 1,
+    );
+
+    // Extreme / non-finite shifts clamp strictly into [-0.18, 0.18].
+    const clampedF32 = new Float32Array(
+      packSurfaceUniforms({
+        enabled: true,
+        quality: 'high',
+        province: { ...canonical, fogHueShiftRgb: [9, -9, Number.NaN] },
+      }),
+    );
+    expect(clampedF32[SURFACE_FOG_HUE_SHIFT_WORD]).toBeCloseTo(0.18, 5);
+    expect(clampedF32[SURFACE_FOG_HUE_SHIFT_WORD + 1]).toBeCloseTo(-0.18, 5);
+    expect(clampedF32[SURFACE_FOG_HUE_SHIFT_WORD + 2]).toBe(0);
   });
 });
