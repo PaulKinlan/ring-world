@@ -151,6 +151,7 @@ if (isBench) {
     try {
       const ok = await app.started;
       if (!ok) throw new Error('app failed to start');
+      if (app.ringReady) await app.ringReady;
       // Freeze sim's clock at the requested `?t=` before firstFrame / settleMs so wind sway
       // and wave phase stay deterministic across cold and warm captures (#5410).
       freezeBenchShotClock(app, { initialDayFraction });
