@@ -14,6 +14,7 @@ export type SignalCairnRenderKind = 'cairn' | 'beacon' | 'lap';
 
 /** Structural mirror of `@arcward/render`'s `SignalCairnRenderInput`. */
 export interface SignalCairnRenderInput {
+  readonly ownedByLocal?: boolean;
   readonly id?: string;
   readonly kind: SignalCairnRenderKind;
   readonly pos: RingPos;
@@ -141,6 +142,9 @@ export function sanitizeSignalCairnItem(raw: unknown): SignalCairnRenderInput | 
   const rawId = Object.hasOwn(rec, 'id') ? rec.id : undefined;
   const id = typeof rawId === 'string' && rawId.length > 0 ? rawId.slice(0, 64) : undefined;
   return {
+    ...(Object.hasOwn(rec, 'ownedByLocal') && rec.ownedByLocal === true
+      ? { ownedByLocal: true }
+      : {}),
     ...(id !== undefined ? { id } : {}),
     kind,
     pos: {

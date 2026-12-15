@@ -61,13 +61,17 @@ function estimateAppendageTris(
   } = genome;
   let tris = 0;
 
-  // Neck loft (omitted at LOD2 or very short necks).
+  const ground = bodyPlan === 'grazer' || bodyPlan === 'burrower';
+  const native = ground || bodyPlan === 'glider';
+  const compact = native && spec.lod === 2;
+  // Keep a two-ring neck even in the distant silhouette.
   const neckLen = clamp(
     headProfile.neckRatio * 0.52 + clamp(spineProfile.stationLengths[0], 0.08, 0.3) * 0.18,
     0.05,
     0.28,
   );
-  if (neckLen >= 0.08 && spec.lod < 2) {
+  if (compact) tris += 12;
+  else if (native || (neckLen >= 0.08 && spec.lod < 2)) {
     const neckStations = spec.lod === 0 ? 5 : 3;
     tris += 2 * Math.max(6, Math.floor((spec.lod === 0 ? 14 : 8) * 0.7)) * neckStations;
   }
@@ -75,9 +79,13 @@ function estimateAppendageTris(
   // Tail loft + tail tip.
   const rich = spec.lod === 0 && spec.tailSubdiv >= 3;
   const tailCtrl = spec.lod === 2 ? 2 : 4;
-  const tailDome = spec.lod === 0 ? 1 : 0;
+  const club =
+    bodyPlan === 'burrower' && spineProfile.tailTipKind === 'club' && !spec.includeTailTip;
+  const tailDome = spec.lod === 0 || (club && limbTopology.limbPairs < 4) ? 1 : 0;
   tris += 2 * spec.tailSides * ((tailCtrl - 1) * spec.tailSubdiv + 1 + tailDome);
-  if (spec.includeTailTip) {
+  if ((bodyPlan === 'glider' && spineProfile.tailTipKind === 'plume') || club) {
+    tris += 2 * spec.tailSides * spec.tailSubdiv;
+  } else if (spec.includeTailTip) {
     const cSegs = spec.lod === 0 ? 4 : 2;
     const flukeSt = spec.lod === 0 ? 3 : 2;
     if (spineProfile.tailTipKind === 'fluke') tris += 2 * (4 * cSegs * flukeSt);
@@ -116,6 +124,10 @@ function estimateAppendageTris(
     if (limbTopology.legStance === 'fin') {
       const fSt = spec.lod === 0 ? 3 : 2;
       tris += pairs * 2 * (4 * Math.max(2, spec.wingChordSegs - 1) * fSt);
+    } else if (ground) {
+      const rings = spec.lod === 2 ? (pairs <= 2 ? 3 : 2) : 4;
+      tris += pairs * 4 * spec.limbSides * ((rings - 1) * spec.limbSubdiv + 1);
+      if (spec.lod === 0) tris += bodyPlan === 'grazer' ? pairs * 2 * 40 : 2 * 80;
     } else {
       const legCtrl = spec.lod === 2 ? 2 : spec.lod === 1 ? 3 : 4;
       const legDome = spec.lod === 0 ? 1 : 0;
@@ -132,25 +144,27 @@ function estimateAppendageTris(
     const wingPairs = wingOrFin.kind === 'double-vane' && spec.includeSecondaryWings ? 2 : 1;
     const stCount = (spec.wingStations - 1) * spec.wingSpanSubdiv + 1;
     const isSail = wingOrFin.kind === 'membrane-sail' || wingOrFin.kind === 'double-vane';
-    const sparTris = isSail && spec.lod === 0 ? (wingOrFin.kind === 'double-vane' ? 50 : 84) : 0;
+    const sparTris =
+      isSail && spec.lod === 0 ? 2 * (wingOrFin.kind === 'double-vane' ? 5 : 6) * (stCount + 2) : 0;
     tris += wingPairs * 2 * (4 * spec.wingChordSegs * stCount + sparTris);
   }
 
   // Head + facial feature + eyes + crest.
+  if (bodyPlan === 'grazer' && !compact) tris += spec.lod === 0 ? 72 : 36;
   tris += 2 * spec.headSegU * (spec.headSegV - 1);
   if (headProfile.skullShape === 'beaked') {
-    const bSides = Math.max(5, Math.floor(spec.headSegU * 0.6));
-    const bRings = 2 * (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
+    const bSides = compact ? 3 : Math.max(5, Math.floor(spec.headSegU * 0.6));
+    const bRings = compact ? 2 : 2 * (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
     tris += 2 * bSides * bRings;
   } else if (headProfile.skullShape === 'snouted') {
-    const sSides = Math.max(6, Math.floor(spec.headSegU * 0.7));
+    const sSides = compact ? 3 : Math.max(6, Math.floor(spec.headSegU * 0.7));
     const sRings = (spec.lod === 0 ? 2 : 1) + 1 + (spec.lod === 0 ? 1 : 0);
     tris += 2 * sSides * sRings;
   } else if (headProfile.skullShape === 'crested' && spec.lod < 2) {
     tris += spec.lod === 0 ? 36 : 16;
   } else if (headProfile.skullShape === 'sensor-pod') {
     tris +=
-      2 * Math.max(5, spec.eyeSegU) * (Math.max(3, spec.eyeSegV) - 1) +
+      2 * (compact ? 4 : Math.max(5, spec.eyeSegU)) * (Math.max(3, spec.eyeSegV) - 1) +
       (spec.lod < 2 ? (spec.lod === 0 ? 48 : 20) : 0);
   }
   if (spec.includeEyes && headProfile.skullShape !== 'sensor-pod') {
@@ -158,7 +172,9 @@ function estimateAppendageTris(
     tris += eyePairs * 2 * (2 * spec.eyeSegU * (spec.eyeSegV - 1));
   }
   if (spec.includeCrest && headProfile.crestKind !== 'none') {
-    if (headProfile.crestKind === 'frill')
+    if (compact)
+      tris += 24; // two tapered three-sided stalks
+    else if (headProfile.crestKind === 'frill')
       tris += (spec.lod === 0 ? 5 : 3) * (spec.lod === 0 ? (rich ? 36 : 24) : 16);
     else if (headProfile.crestKind === 'fin-ridge') tris += spec.lod === 0 ? 64 : 16;
     else if (headProfile.crestKind === 'horn-pair' || headProfile.crestKind === 'antler') {
@@ -181,7 +197,6 @@ function estimateAppendageTris(
   ) {
     tris += 48;
   }
-  void bodyPlan;
   return tris;
 }
 
@@ -191,6 +206,8 @@ function estimateAppendageTris(
  */
 export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): LodBudget {
   const { limbTopology, wingOrFin, dorsalOrnament } = genome;
+  const ground = genome.bodyPlan === 'grazer' || genome.bodyPlan === 'burrower';
+  const native = ground || genome.bodyPlan === 'glider';
   const heavyAppendages =
     limbTopology.limbPairs >= 3 ||
     wingOrFin.kind === 'double-vane' ||
@@ -284,7 +301,7 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
       maxLimbPairs: limbTopology.limbPairs >= 4 && wingOrFin.kind !== 'none' ? 3 : 4,
       wingChordSegs: 2,
       wingSpanSubdiv: 1,
-      wingStations: (wingOrFin.kind === 'double-vane' ? 2 : 3) as 2 | 3,
+      wingStations: (wingOrFin.kind === 'double-vane' && !native ? 2 : 3) as 2 | 3,
       includeSecondaryWings: limbTopology.limbPairs <= 2,
       ringMajorSegs: 10,
       ringMinorSegs: 4,
@@ -305,7 +322,8 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
         includeEyes: false,
         includeTailTip: false,
         maxOrnaments: Math.min(1, base.maxOrnaments),
-        maxLimbPairs: Math.min(3, base.maxLimbPairs),
+        maxLimbPairs: ground && wingOrFin.kind === 'none' ? 4 : Math.min(3, base.maxLimbPairs),
+        maxBiolumNodes: 0,
       };
       appTris = estimateAppendageTris(genome, base);
     }
@@ -324,7 +342,10 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
     };
   }
 
-  // LOD2 (> 90 m): crisp silhouette target ~148 tris (strictly inside [110..190]).
+  // LOD2: trade radial samples for a connected neck, all walking pairs and
+  // the long paired head silhouettes. Reserve 32 faces for the torso.
+  const crest = genome.headProfile.crestKind;
+  const paired = crest === 'antler' || crest === 'horn-pair' || crest === 'antenna-array';
   const base = {
     lod,
     tailSides: 3,
@@ -333,26 +354,33 @@ export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): 
     limbSubdiv: 1,
     maxLimbPairs:
       wingOrFin.kind !== 'none'
-        ? Math.min(1, limbTopology.limbPairs)
-        : Math.min(2, limbTopology.limbPairs),
+        ? Math.min(genome.bodyPlan === 'glider' ? 2 : 1, limbTopology.limbPairs)
+        : ground
+          ? limbTopology.limbPairs
+          : Math.min(2, limbTopology.limbPairs),
     wingChordSegs: 2,
     wingSpanSubdiv: 1,
-    wingStations: 2 as const,
+    wingStations: (genome.bodyPlan === 'glider' ? 3 : 2) as 2 | 3,
     includeSecondaryWings: false,
     ringMajorSegs: 6,
     ringMinorSegs: 4,
-    headSegU: 5,
+    headSegU: native ? 4 : 5,
     headSegV: 3,
     eyeSegU: 4,
     eyeSegV: 3,
     includeEyes: false,
-    includeCrest: limbTopology.limbPairs <= 1 && wingOrFin.kind === 'none',
+    includeCrest: native
+      ? genome.bodyPlan === 'grazer' &&
+        wingOrFin.kind === 'none' &&
+        paired &&
+        limbTopology.limbPairs <= 3
+      : limbTopology.limbPairs <= 1 && wingOrFin.kind === 'none',
     maxOrnaments: limbTopology.limbPairs <= 1 && wingOrFin.kind === 'none' ? 1 : 0,
     maxBiolumNodes: 0,
     includeTailTip: false,
   };
   const appTris = estimateAppendageTris(genome, base);
-  const wantTorso = clamp(148 - appTris, 32, 128);
+  const wantTorso = clamp((native ? 178 : 148) - appTris, 32, 128);
   const torsoStationCount: 4 | 5 = wantTorso < 50 ? 4 : 5;
   const torsoSubdiv = wantTorso > 96 ? 2 : 1;
   const stations = (torsoStationCount - 1) * torsoSubdiv + 1;

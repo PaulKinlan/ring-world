@@ -31,10 +31,13 @@ export function emitDorsalOrnament(
   const biolumMat: FaunaMaterialId =
     genome.surfaceMaterial.biolumIntensity > 0.35 ? MAT.emissive : MAT.crest;
 
+  const native = genome.bodyPlan !== 'construct' && genome.bodyPlan !== 'shoaler';
   if (kind === 'sail-fin') {
-    const baseZ1 = sFront.pos[2] + sFront.ry * 0.82;
+    // Sink the entire chord below the waist, not only the two end stations.
     const baseZ2 = sMid.pos[2] + sMid.ry * 0.85;
-    const baseZ3 = sRear.pos[2] + sRear.ry * 0.78;
+    const ceiling = native ? baseZ2 : Infinity;
+    const baseZ1 = Math.min(ceiling, sFront.pos[2] + sFront.ry * 0.82);
+    const baseZ3 = Math.min(ceiling, sRear.pos[2] + sRear.ry * 0.78);
     addAirfoil(
       b,
       [
@@ -100,10 +103,13 @@ export function emitDorsalOrnament(
 
   for (let i = 0; i < count; i++) {
     const t = count === 1 ? 0.5 : i / (count - 1);
-    const x = lerp(sFront.pos[0], sRear.pos[0], t);
-    const ry = lerp(sFront.ry, sRear.ry, t);
-    const rx = lerp(sFront.rx, sRear.rx, t);
-    const z = lerp(sFront.pos[2], sRear.pos[2], t) + ry * 0.86;
+    const a = native && t >= 0.5 ? sMid : sFront;
+    const bEnd = native && t < 0.5 ? sMid : sRear;
+    const f = native ? (t < 0.5 ? 2 * t : 2 * t - 1) : t;
+    const x = lerp(a.pos[0], bEnd.pos[0], f);
+    const ry = lerp(a.ry, bEnd.ry, f);
+    const rx = lerp(a.rx, bEnd.rx, f);
+    const z = lerp(a.pos[2], bEnd.pos[2], f) + ry * (native ? 0.78 : 0.86);
     const scale = 0.72 + 0.28 * Math.sin(t * Math.PI);
     const h = ridgeHeight * scale;
     const uC = lerp(0.32, 0.74, t);

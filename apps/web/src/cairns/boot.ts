@@ -37,6 +37,7 @@ import {
   type SignalCairnRenderInput,
   type SignalCairnsSender,
 } from './render-bridge.ts';
+import { SessionPlacements } from './session-placements.ts';
 import { type CairnStore, type CairnStoreOptions, createCairnStore } from './store.ts';
 
 export interface SignalCairnsController {
@@ -210,6 +211,7 @@ export function attachSignalCairns(
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
   let log: RingCairnLog | null = activeSpec ? new RingCairnLog(activeRingKey) : null;
+  const localPlacements = new SessionPlacements();
   let cachedCtxSpec: RingSpec | undefined;
   let cachedCtx: RingContext | null = null;
   const groundCache = new Map<string, number>();
@@ -298,6 +300,7 @@ export function attachSignalCairns(
           : 'cairn';
       items.push({
         id: rec.id,
+        ...(localPlacements.has(rec) ? { ownedByLocal: true } : {}),
         kind,
         pos: {
           ts0: rec.pos.ts0,
@@ -485,16 +488,7 @@ export function attachSignalCairns(
       if (ringDirty) {
         const merged = new RingCairnLog(activeRingKey);
         if (merged.importSnapshot(snap, spec.circumferenceM)) {
-          for (const c of log.valuesUnsafe()) {
-            merged.applyPlace(
-              c.pos,
-              c.kind,
-              c.phrase,
-              c.createdSimS,
-              spec.circumferenceM,
-              c.author,
-            );
-          }
+          localPlacements.replay(log, merged, spec.circumferenceM);
           log = merged;
           store.save(log.exportSnapshot());
         }
@@ -642,6 +636,7 @@ export function attachSignalCairns(
           CAIRN_AUTHOR_LOCAL,
         );
         ringDirty = true;
+        localPlacements.remember(log, cairn);
         if (cairn.kind === 'beacon') lastBeaconTick = tick;
         else lastTrailTick = tick;
         store.save(log.exportSnapshot());
