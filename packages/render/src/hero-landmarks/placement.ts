@@ -235,7 +235,7 @@ export function resolveRingBuilderPaletteIndices(seed: bigint | number | undefin
   readonly secondaryStoneIdx: number;
   readonly beaconIdx: number;
 } {
-  const seedU32 = ringSeedToU32(seed);
+  const seedU32 = ringSeedToU32(seed ?? 0n);
   const stoneCount = STONE_PALETTES.length;
   const primaryStoneIdx = hashU32(seedU32 ^ 0x243f6a88) % stoneCount;
   const secondaryStoneIdx =
