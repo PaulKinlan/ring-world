@@ -1,10 +1,12 @@
 // Lazy gesture-gated Web Audio controller for Wave M6-A/B system-space acoustics (`#1441`).
 // Allocates zero Web Audio nodes when dormant (`!active`) or idle in depressurized exterior
 // vacuum, evaluates directional WCAG captions cleanly, and never closes caller contexts.
+
 import { obs } from '@arcward/obs';
 import { ringSeedToAudioSeed } from '../ambience/params.ts';
 import { createContextUnderrunTracker, safeTeardownWorklet } from '../lifecycle.ts';
 import { clampFinite } from '../soundscape/dsp.ts';
+import { addTrustedAudioWorkletModule } from '../trusted-worklet.ts';
 import {
   createSystemSpaceCueTracker,
   evaluateSystemSpaceCues,
@@ -311,7 +313,7 @@ export function createSystemSpaceAudioController(
     underrunTracker.reset(c);
 
     const startup = (async () => {
-      await c.audioWorklet.addModule(workletUrl);
+      await addTrustedAudioWorkletModule(c, workletUrl);
       if (disposed || workletFailed || gen !== startGen) return;
       if (c.state === 'closed') {
         teardownWorklet(false);

@@ -7,6 +7,7 @@ import type { RingKey, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import type { WorldScreenSupportInfo } from '@arcward/ui';
+import { createGlassHud2dBitmapBridge, type GlassHud2dBitmapBridge } from './bitmap-bridge.ts';
 import {
   createGlassHudPanelTracker,
   type GlassHudAccessibilityPrefs,
@@ -23,13 +24,13 @@ import {
   acquireGlassHudStyle,
   capturePanelToPort,
   createDomSuppressionSync,
+  createIdleNoDocState,
   type DirectTextureEntry,
   destroyDirectTextures,
   type ExperimentalHudCanvas,
   observePanelContent,
   pushGlassHudDescriptors,
   resolveSurfaceSupport,
-  toUnsupportedSupportInfo,
   uploadPanelDirectGpu,
 } from './surface-host.ts';
 
@@ -138,43 +139,18 @@ export function createGlassHudController(
   let activeRingKey: RingKey = options.ringKey ?? ringKey(options.spec ?? FALLBACK_SPEC);
 
   if (!doc) {
-    const idlePrefs: GlassHudAccessibilityPrefs = {
-      reducedMotion: false,
-      highContrast: false,
-      forcedColors: false,
-    };
-    const idleSnapshot: PanelTrackerSnapshot = {
-      panels: [],
-      cleanView: false,
-      prefs: idlePrefs,
-      viewportCssWidth: 0,
-      viewportCssHeight: 0,
-      dpr: 1,
-      changed: false,
-    };
-    const idleState: GlassHudControllerState = {
-      mode: 'dom-fallback',
-      fallbackReason: 'no-canvas',
-      compositingActive: false,
-      support: toUnsupportedSupportInfo('no-canvas'),
-      trackedPanelCount: 0,
-      uploadedPanelCount: 0,
-      cleanView: false,
-      prefs: idlePrefs,
-      paintRequests: 0,
-      paintEvents: 0,
-      uploadsCompleted: 0,
-    };
+    const { state: idleState, snapshot: idleSnapshot } = createIdleNoDocState();
+    const noop = () => {};
     return {
       getState: () => idleState,
       getSnapshot: () => idleSnapshot,
       tick: () => idleState,
-      markPanelDirty() {},
-      notifyRuntimeFailure() {},
-      setRingKey(rk) {
+      markPanelDirty: noop,
+      notifyRuntimeFailure: noop,
+      setRingKey: (rk) => {
         activeRingKey = rk;
       },
-      dispose() {},
+      dispose: noop,
     };
   }
 
@@ -303,16 +279,7 @@ export function createGlassHudController(
     return lastState;
   };
 
-  const enterRuntimeFallback = (reason: string): void => {
-    if (disposed || runtimeFailed) return;
-    runtimeFailed = true;
-    runtimeFailureReason = 'runtime-error';
-    paintQueued = false;
-    clearDeferredPaintTimer();
-    dirtyPanelIds.clear();
-    uploadedIds.clear();
-    lastDescsSentKey = '';
-    obs.event('glass-hud.fallback', { reason });
+  const clearRenderOutputs = (): void => {
     if (options.renderPort) {
       try {
         options.renderPort.postMessage({ type: 'clear' } satisfies GlassHudPortPayload);
@@ -325,8 +292,49 @@ export function createGlassHudController(
       options.directPass.setPanels([]);
     }
     destroyDirectTextures(directTextures);
+  };
+
+  let bitmapBridge: GlassHud2dBitmapBridge | null = null;
+
+  const enterRuntimeFallback = (reason: string): void => {
+    if (disposed || runtimeFailed) return;
+    runtimeFailed = true;
+    runtimeFailureReason = 'runtime-error';
+    paintQueued = false;
+    clearDeferredPaintTimer();
+    bitmapBridge?.cancelPending();
+    dirtyPanelIds.clear();
+    uploadedIds.clear();
+    lastDescsSentKey = '';
+    obs.event('glass-hud.fallback', { reason });
+    clearRenderOutputs();
     publishState(tracker.getSnapshot());
   };
+
+  if (
+    support.supported &&
+    support.route === '2d-bitmap-bridge' &&
+    expCanvas &&
+    options.renderPort
+  ) {
+    bitmapBridge = createGlassHud2dBitmapBridge({
+      doc,
+      hostCanvas: expCanvas,
+      renderPort: options.renderPort,
+      onUploaded(panelId, version) {
+        if (disposed || runtimeFailed) return;
+        const snap = tracker.getSnapshot();
+        if (snap.cleanView || snap.prefs.forcedColors) return;
+        panelVersions.set(panelId, version);
+        uploadedIds.add(panelId);
+        uploadsCompleted++;
+        lastDescsSentKey = '';
+        pushPassDescriptors(snap.panels, snap.prefs, true);
+        publishState(snap);
+      },
+      onError: enterRuntimeFallback,
+    });
+  }
 
   const requestPaintIfNeeded = (nowMs: number): void => {
     if (disposed || runtimeFailed || !support.supported) return;
@@ -351,6 +359,7 @@ export function createGlassHudController(
       return;
     }
     try {
+      bitmapBridge?.syncMirrors(snap.panels, dirtyPanelIds);
       paintQueued = true;
       lastPaintRequestMs = nowMs;
       paintRequests++;
@@ -365,6 +374,17 @@ export function createGlassHudController(
     const snap = tracker.sync(false);
     if (snap.cleanView || snap.prefs.forcedColors || snap.panels.length === 0) {
       dirtyPanelIds.clear();
+      return;
+    }
+
+    if (options.renderPort && bitmapBridge) {
+      bitmapBridge.enqueuePanels({
+        panels: snap.panels,
+        dirtyIds: dirtyPanelIds,
+        uploadedIds,
+        ringKey: activeRingKey,
+        nextVersionFor: (id) => (panelVersions.get(id) ?? 0) + 1,
+      });
       return;
     }
 
@@ -464,6 +484,7 @@ export function createGlassHudController(
     }
 
     if (snap.cleanView || snap.prefs.forcedColors) {
+      bitmapBridge?.cancelPending();
       dirtyPanelIds.clear();
       uploadedIds.clear();
       panelSignatures.clear();
@@ -507,6 +528,13 @@ export function createGlassHudController(
 
   tick(defaultNowMs());
 
+  const markAllPanelsDirty = (panels: readonly TrackedHudPanel[]): void => {
+    for (let i = 0; i < panels.length; i++) {
+      const p = panels[i];
+      if (p) dirtyPanelIds.add(p.id);
+    }
+  };
+
   return {
     getState: () => lastState,
     getSnapshot: () => tracker.getSnapshot(),
@@ -519,15 +547,10 @@ export function createGlassHudController(
       } else if (panelIdOrEl) {
         for (let i = 0; i < snap.panels.length; i++) {
           const p = snap.panels[i];
-          if (p && p.element === panelIdOrEl) {
-            dirtyPanelIds.add(p.id);
-          }
+          if (p && p.element === panelIdOrEl) dirtyPanelIds.add(p.id);
         }
       } else {
-        for (let i = 0; i < snap.panels.length; i++) {
-          const p = snap.panels[i];
-          if (p) dirtyPanelIds.add(p.id);
-        }
+        markAllPanelsDirty(snap.panels);
       }
       requestPaintIfNeeded(defaultNowMs());
       publishState(snap);
@@ -538,13 +561,10 @@ export function createGlassHudController(
     setRingKey(rk) {
       if (rk === activeRingKey) return;
       activeRingKey = rk;
+      bitmapBridge?.cancelPending();
       uploadedIds.clear();
       stateSynced = false;
-      const snap = tracker.getSnapshot();
-      for (let i = 0; i < snap.panels.length; i++) {
-        const p = snap.panels[i];
-        if (p) dirtyPanelIds.add(p.id);
-      }
+      markAllPanelsDirty(tracker.getSnapshot().panels);
       lastDescsSentKey = '';
       if (!disposed) tick(defaultNowMs());
     },
@@ -553,6 +573,8 @@ export function createGlassHudController(
       disposed = true;
       clearDeferredPaintTimer();
       paintQueued = false;
+      bitmapBridge?.dispose();
+      bitmapBridge = null;
       contentMutationObs?.disconnect();
       contentMutationObs = null;
       if (expCanvas && typeof expCanvas.removeEventListener === 'function') {
@@ -561,18 +583,7 @@ export function createGlassHudController(
       if (options.renderPort && typeof options.renderPort.removeEventListener === 'function') {
         options.renderPort.removeEventListener('message', onPortMessage as EventListener);
       }
-      if (options.renderPort) {
-        try {
-          options.renderPort.postMessage({ type: 'clear' } satisfies GlassHudPortPayload);
-        } catch {
-          // Ignore closed MessagePort errors.
-        }
-      }
-      if (options.directPass) {
-        options.directPass.setActive?.(false);
-        options.directPass.setPanels([]);
-      }
-      destroyDirectTextures(directTextures);
+      clearRenderOutputs();
       uploadedIds.clear();
       dirtyPanelIds.clear();
       panelSignatures.clear();

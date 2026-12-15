@@ -185,9 +185,9 @@
     {
       "id": "craft/maglev-transit-car",
       "kind": "craft",
-      "file": "craft/maglev-transit-car/maglev-transit-car.e8533aeb.glb",
-      "bytes": 89604,
-      "vertexCount": 15876,
+      "file": "craft/maglev-transit-car/maglev-transit-car.291354bb.glb",
+      "bytes": 66636,
+      "vertexCount": 6422,
       "lods": [
         {
           "firstIndex": 0,
@@ -231,9 +231,9 @@
     {
       "id": "craft/orbital-jump-ship",
       "kind": "craft",
-      "file": "craft/orbital-jump-ship/orbital-jump-ship.cfc7e1b3.glb",
-      "bytes": 96704,
-      "vertexCount": 16680,
+      "file": "craft/orbital-jump-ship/orbital-jump-ship.bd812d27.glb",
+      "bytes": 65400,
+      "vertexCount": 5753,
       "lods": [
         {
           "firstIndex": 0,
@@ -505,9 +505,9 @@
     {
       "id": "prop/shared-wayfinder-cairn",
       "kind": "prop",
-      "file": "prop/shared-wayfinder-cairn/shared-wayfinder-cairn.601997f4.glb",
-      "bytes": 64220,
-      "vertexCount": 8520,
+      "file": "prop/shared-wayfinder-cairn/shared-wayfinder-cairn.762a0ed3.glb",
+      "bytes": 32100,
+      "vertexCount": 2672,
       "lods": [
         {
           "firstIndex": 0,
@@ -551,9 +551,9 @@
     {
       "id": "prop/shelter-hearth-beacon",
       "kind": "prop",
-      "file": "prop/shelter-hearth-beacon/shelter-hearth-beacon.2f6f759e.glb",
-      "bytes": 35120,
-      "vertexCount": 4944,
+      "file": "prop/shelter-hearth-beacon/shelter-hearth-beacon.c8cba30f.glb",
+      "bytes": 23608,
+      "vertexCount": 2060,
       "lods": [
         {
           "firstIndex": 0,
@@ -597,9 +597,9 @@
     {
       "id": "prop/shelter-roof-canopy",
       "kind": "prop",
-      "file": "prop/shelter-roof-canopy/shelter-roof-canopy.72ace0ef.glb",
-      "bytes": 22964,
-      "vertexCount": 3828,
+      "file": "prop/shelter-roof-canopy/shelter-roof-canopy.80c95c30.glb",
+      "bytes": 18500,
+      "vertexCount": 1812,
       "lods": [
         {
           "firstIndex": 0,
@@ -643,9 +643,9 @@
     {
       "id": "prop/shelter-wall-module",
       "kind": "prop",
-      "file": "prop/shelter-wall-module/shelter-wall-module.28cb5d4d.glb",
-      "bytes": 28780,
-      "vertexCount": 5268,
+      "file": "prop/shelter-wall-module/shelter-wall-module.6d52cb57.glb",
+      "bytes": 22048,
+      "vertexCount": 2146,
       "lods": [
         {
           "firstIndex": 0,
@@ -689,9 +689,9 @@
     {
       "id": "prop/survival-supply-cache",
       "kind": "prop",
-      "file": "prop/survival-supply-cache/survival-supply-cache.da02ef02.glb",
-      "bytes": 36732,
-      "vertexCount": 5976,
+      "file": "prop/survival-supply-cache/survival-supply-cache.39045dc0.glb",
+      "bytes": 27400,
+      "vertexCount": 2822,
       "lods": [
         {
           "firstIndex": 0,
@@ -735,9 +735,9 @@
     {
       "id": "prop/survival-workbench",
       "kind": "prop",
-      "file": "prop/survival-workbench/survival-workbench.d8e28620.glb",
-      "bytes": 56312,
-      "vertexCount": 7836,
+      "file": "prop/survival-workbench/survival-workbench.2f208c6c.glb",
+      "bytes": 37076,
+      "vertexCount": 3236,
       "lods": [
         {
           "firstIndex": 0,
@@ -781,9 +781,9 @@
     {
       "id": "ruin/alpine-glacier-weather-cairn",
       "kind": "ruin",
-      "file": "ruin/alpine-glacier-weather-cairn/alpine-glacier-weather-cairn.ee2ce670.glb",
-      "bytes": 92328,
-      "vertexCount": 12072,
+      "file": "ruin/alpine-glacier-weather-cairn/alpine-glacier-weather-cairn.1c947a17.glb",
+      "bytes": 60760,
+      "vertexCount": 5212,
       "lods": [
         {
           "firstIndex": 0,
@@ -827,9 +827,9 @@
     {
       "id": "ruin/arch-1",
       "kind": "ruin",
-      "file": "ruin/arch-1/arch-1.602e9d06.glb",
-      "bytes": 108440,
-      "vertexCount": 5194,
+      "file": "ruin/arch-1/arch-1.04456882.glb",
+      "bytes": 110544,
+      "vertexCount": 5201,
       "lods": [
         {
           "firstIndex": 0,
@@ -874,9 +874,9 @@
     {
       "id": "ruin/arch-9",
       "kind": "ruin",
-      "file": "ruin/arch-9/arch-9.ee57dc7c.glb",
-      "bytes": 84540,
-      "vertexCount": 4770,
+      "file": "ruin/arch-9/arch-9.f5fb25ca.glb",
+      "bytes": 85472,
+      "vertexCount": 4762,
       "lods": [
         {
           "firstIndex": 0,
@@ -967,9 +967,9 @@
     {
       "id": "ruin/archlight-sundial-obelisk",
       "kind": "ruin",
-      "file": "ruin/archlight-sundial-obelisk/archlight-sundial-obelisk.655e0128.glb",
-      "bytes": 104724,
-      "vertexCount": 11748,
+      "file": "ruin/archlight-sundial-obelisk/archlight-sundial-obelisk.2c4f12ca.glb",
+      "bytes": 50516,
+      "vertexCount": 3705,
       "lods": [
         {
           "firstIndex": 0,
@@ -1013,9 +1013,9 @@
     {
       "id": "ruin/badlands-hoodoo-shrine",
       "kind": "ruin",
-      "file": "ruin/badlands-hoodoo-shrine/badlands-hoodoo-shrine.bb3c7df4.glb",
-      "bytes": 89544,
-      "vertexCount": 12276,
+      "file": "ruin/badlands-hoodoo-shrine/badlands-hoodoo-shrine.60dcdc4f.glb",
+      "bytes": 49504,
+      "vertexCount": 4302,
       "lods": [
         {
           "firstIndex": 0,
@@ -1059,9 +1059,9 @@
     {
       "id": "ruin/builders-astrolabe-shrine",
       "kind": "ruin",
-      "file": "ruin/builders-astrolabe-shrine/builders-astrolabe-shrine.b58f640d.glb",
-      "bytes": 121920,
-      "vertexCount": 11436,
+      "file": "ruin/builders-astrolabe-shrine/builders-astrolabe-shrine.67496736.glb",
+      "bytes": 53560,
+      "vertexCount": 3643,
       "lods": [
         {
           "firstIndex": 0,
@@ -1151,9 +1151,9 @@
     {
       "id": "ruin/caldera-canopy-tower",
       "kind": "ruin",
-      "file": "ruin/caldera-canopy-tower/caldera-canopy-tower.e3b7e5b9.glb",
-      "bytes": 110512,
-      "vertexCount": 14028,
+      "file": "ruin/caldera-canopy-tower/caldera-canopy-tower.ff6c69ae.glb",
+      "bytes": 65600,
+      "vertexCount": 5709,
       "lods": [
         {
           "firstIndex": 0,
@@ -1197,9 +1197,9 @@
     {
       "id": "ruin/caldera-obsidian-seismograph",
       "kind": "ruin",
-      "file": "ruin/caldera-obsidian-seismograph/caldera-obsidian-seismograph.f0d6d354.glb",
-      "bytes": 91416,
-      "vertexCount": 11976,
+      "file": "ruin/caldera-obsidian-seismograph/caldera-obsidian-seismograph.28a89328.glb",
+      "bytes": 60732,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -1243,9 +1243,9 @@
     {
       "id": "ruin/canyon-cliffside-wind-aqueduct",
       "kind": "ruin",
-      "file": "ruin/canyon-cliffside-wind-aqueduct/canyon-cliffside-wind-aqueduct.659bb522.glb",
-      "bytes": 93576,
-      "vertexCount": 9564,
+      "file": "ruin/canyon-cliffside-wind-aqueduct/canyon-cliffside-wind-aqueduct.4a7903d2.glb",
+      "bytes": 44372,
+      "vertexCount": 2901,
       "lods": [
         {
           "firstIndex": 0,
@@ -1289,9 +1289,9 @@
     {
       "id": "ruin/canyon-wind-harp",
       "kind": "ruin",
-      "file": "ruin/canyon-wind-harp/canyon-wind-harp.79b22e62.glb",
-      "bytes": 83072,
-      "vertexCount": 11400,
+      "file": "ruin/canyon-wind-harp/canyon-wind-harp.4520e10e.glb",
+      "bytes": 45344,
+      "vertexCount": 3855,
       "lods": [
         {
           "firstIndex": 0,
@@ -1335,9 +1335,9 @@
     {
       "id": "ruin/cenote-water-sanctuary",
       "kind": "ruin",
-      "file": "ruin/cenote-water-sanctuary/cenote-water-sanctuary.e52b76c4.glb",
-      "bytes": 88104,
-      "vertexCount": 11352,
+      "file": "ruin/cenote-water-sanctuary/cenote-water-sanctuary.670336a4.glb",
+      "bytes": 60124,
+      "vertexCount": 4982,
       "lods": [
         {
           "firstIndex": 0,
@@ -1381,9 +1381,9 @@
     {
       "id": "ruin/cloud-botanical-dome",
       "kind": "ruin",
-      "file": "ruin/cloud-botanical-dome/cloud-botanical-dome.0e3cf6fc.glb",
-      "bytes": 82624,
-      "vertexCount": 12492,
+      "file": "ruin/cloud-botanical-dome/cloud-botanical-dome.8981b6bb.glb",
+      "bytes": 50788,
+      "vertexCount": 4691,
       "lods": [
         {
           "firstIndex": 0,
@@ -1427,9 +1427,9 @@
     {
       "id": "ruin/delta-reed-pavilion",
       "kind": "ruin",
-      "file": "ruin/delta-reed-pavilion/delta-reed-pavilion.312b0891.glb",
-      "bytes": 112872,
-      "vertexCount": 18228,
+      "file": "ruin/delta-reed-pavilion/delta-reed-pavilion.428e9518.glb",
+      "bytes": 76220,
+      "vertexCount": 7268,
       "lods": [
         {
           "firstIndex": 0,
@@ -1473,9 +1473,9 @@
     {
       "id": "ruin/desert-oasis-qanat-wellhouse",
       "kind": "ruin",
-      "file": "ruin/desert-oasis-qanat-wellhouse/desert-oasis-qanat-wellhouse.42fff799.glb",
-      "bytes": 92440,
-      "vertexCount": 11976,
+      "file": "ruin/desert-oasis-qanat-wellhouse/desert-oasis-qanat-wellhouse.c5065a28.glb",
+      "bytes": 61072,
+      "vertexCount": 5194,
       "lods": [
         {
           "firstIndex": 0,
@@ -1519,9 +1519,9 @@
     {
       "id": "ruin/fungal-hollow-spore-lantern",
       "kind": "ruin",
-      "file": "ruin/fungal-hollow-spore-lantern/fungal-hollow-spore-lantern.60bc4a85.glb",
-      "bytes": 99696,
-      "vertexCount": 10368,
+      "file": "ruin/fungal-hollow-spore-lantern/fungal-hollow-spore-lantern.03b41462.glb",
+      "bytes": 49368,
+      "vertexCount": 3549,
       "lods": [
         {
           "firstIndex": 0,
@@ -1611,9 +1611,9 @@
     {
       "id": "ruin/geyser-basin-steam-condenser",
       "kind": "ruin",
-      "file": "ruin/geyser-basin-steam-condenser/geyser-basin-steam-condenser.9944cbf6.glb",
-      "bytes": 90736,
-      "vertexCount": 11976,
+      "file": "ruin/geyser-basin-steam-condenser/geyser-basin-steam-condenser.f4935544.glb",
+      "bytes": 60608,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -1657,9 +1657,9 @@
     {
       "id": "ruin/iceberg-fjord-sonar-buoy",
       "kind": "ruin",
-      "file": "ruin/iceberg-fjord-sonar-buoy/iceberg-fjord-sonar-buoy.ecb1655d.glb",
-      "bytes": 91416,
-      "vertexCount": 11976,
+      "file": "ruin/iceberg-fjord-sonar-buoy/iceberg-fjord-sonar-buoy.41697732.glb",
+      "bytes": 60732,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -1703,9 +1703,9 @@
     {
       "id": "ruin/karst-cenote-sanctuary",
       "kind": "ruin",
-      "file": "ruin/karst-cenote-sanctuary/karst-cenote-sanctuary.c1eb974b.glb",
-      "bytes": 115864,
-      "vertexCount": 14064,
+      "file": "ruin/karst-cenote-sanctuary/karst-cenote-sanctuary.be1ad4c5.glb",
+      "bytes": 57956,
+      "vertexCount": 4888,
       "lods": [
         {
           "firstIndex": 0,
@@ -1795,9 +1795,9 @@
     {
       "id": "ruin/karst-limestone-echo-spire",
       "kind": "ruin",
-      "file": "ruin/karst-limestone-echo-spire/karst-limestone-echo-spire.f0d6d354.glb",
-      "bytes": 91416,
-      "vertexCount": 11976,
+      "file": "ruin/karst-limestone-echo-spire/karst-limestone-echo-spire.28a89328.glb",
+      "bytes": 60732,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -1841,9 +1841,9 @@
     {
       "id": "ruin/kelp-atoll-tide-mill",
       "kind": "ruin",
-      "file": "ruin/kelp-atoll-tide-mill/kelp-atoll-tide-mill.9944cbf6.glb",
-      "bytes": 90736,
-      "vertexCount": 11976,
+      "file": "ruin/kelp-atoll-tide-mill/kelp-atoll-tide-mill.f4935544.glb",
+      "bytes": 60608,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -1932,9 +1932,9 @@
     {
       "id": "ruin/marsh-fen-peat-lantern",
       "kind": "ruin",
-      "file": "ruin/marsh-fen-peat-lantern/marsh-fen-peat-lantern.5f62d2ea.glb",
-      "bytes": 90740,
-      "vertexCount": 11976,
+      "file": "ruin/marsh-fen-peat-lantern/marsh-fen-peat-lantern.a0a231c4.glb",
+      "bytes": 60612,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -1978,9 +1978,9 @@
     {
       "id": "ruin/mesa-canyon-wind-spire",
       "kind": "ruin",
-      "file": "ruin/mesa-canyon-wind-spire/mesa-canyon-wind-spire.4d6d8fc9.glb",
-      "bytes": 98664,
-      "vertexCount": 9960,
+      "file": "ruin/mesa-canyon-wind-spire/mesa-canyon-wind-spire.54648b6d.glb",
+      "bytes": 48968,
+      "vertexCount": 3251,
       "lods": [
         {
           "firstIndex": 0,
@@ -2070,9 +2070,9 @@
     {
       "id": "ruin/obsidian-fissure-prism-altar",
       "kind": "ruin",
-      "file": "ruin/obsidian-fissure-prism-altar/obsidian-fissure-prism-altar.2163c412.glb",
-      "bytes": 90392,
-      "vertexCount": 11976,
+      "file": "ruin/obsidian-fissure-prism-altar/obsidian-fissure-prism-altar.e3a6a2d3.glb",
+      "bytes": 60388,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -2116,9 +2116,9 @@
     {
       "id": "ruin/obsidian-monolith-beacon",
       "kind": "ruin",
-      "file": "ruin/obsidian-monolith-beacon/obsidian-monolith-beacon.f58ab51d.glb",
-      "bytes": 111476,
-      "vertexCount": 10452,
+      "file": "ruin/obsidian-monolith-beacon/obsidian-monolith-beacon.22b4d470.glb",
+      "bytes": 63176,
+      "vertexCount": 4551,
       "lods": [
         {
           "firstIndex": 0,
@@ -2162,9 +2162,9 @@
     {
       "id": "ruin/obsidian-rift-monolith",
       "kind": "ruin",
-      "file": "ruin/obsidian-rift-monolith/obsidian-rift-monolith.63d8ac59.glb",
-      "bytes": 84900,
-      "vertexCount": 10512,
+      "file": "ruin/obsidian-rift-monolith/obsidian-rift-monolith.5af54116.glb",
+      "bytes": 51512,
+      "vertexCount": 4266,
       "lods": [
         {
           "firstIndex": 0,
@@ -2208,9 +2208,9 @@
     {
       "id": "ruin/obsidian-steppe-monastery",
       "kind": "ruin",
-      "file": "ruin/obsidian-steppe-monastery/obsidian-steppe-monastery.0cafe583.glb",
-      "bytes": 109104,
-      "vertexCount": 11328,
+      "file": "ruin/obsidian-steppe-monastery/obsidian-steppe-monastery.4d7361d3.glb",
+      "bytes": 51736,
+      "vertexCount": 3388,
       "lods": [
         {
           "firstIndex": 0,
@@ -2254,9 +2254,9 @@
     {
       "id": "ruin/oneill-strip-sky-pier",
       "kind": "ruin",
-      "file": "ruin/oneill-strip-sky-pier/oneill-strip-sky-pier.673f2199.glb",
-      "bytes": 118996,
-      "vertexCount": 11280,
+      "file": "ruin/oneill-strip-sky-pier/oneill-strip-sky-pier.26995a38.glb",
+      "bytes": 49596,
+      "vertexCount": 3127,
       "lods": [
         {
           "firstIndex": 0,
@@ -2300,9 +2300,9 @@
     {
       "id": "ruin/orbital-jump-pylon",
       "kind": "ruin",
-      "file": "ruin/orbital-jump-pylon/orbital-jump-pylon.e192618f.glb",
-      "bytes": 112052,
-      "vertexCount": 12708,
+      "file": "ruin/orbital-jump-pylon/orbital-jump-pylon.bf341311.glb",
+      "bytes": 61068,
+      "vertexCount": 4668,
       "lods": [
         {
           "firstIndex": 0,
@@ -2392,9 +2392,9 @@
     {
       "id": "ruin/plinth-1",
       "kind": "ruin",
-      "file": "ruin/plinth-1/plinth-1.416d31fd.glb",
-      "bytes": 168100,
-      "vertexCount": 9882,
+      "file": "ruin/plinth-1/plinth-1.da69f6b7.glb",
+      "bytes": 172052,
+      "vertexCount": 9862,
       "lods": [
         {
           "firstIndex": 0,
@@ -2439,9 +2439,9 @@
     {
       "id": "ruin/plinth-9",
       "kind": "ruin",
-      "file": "ruin/plinth-9/plinth-9.ea4995e7.glb",
-      "bytes": 90232,
-      "vertexCount": 4954,
+      "file": "ruin/plinth-9/plinth-9.c07d1f09.glb",
+      "bytes": 93092,
+      "vertexCount": 4977,
       "lods": [
         {
           "firstIndex": 0,
@@ -2486,9 +2486,9 @@
     {
       "id": "ruin/red-dune-solar-still",
       "kind": "ruin",
-      "file": "ruin/red-dune-solar-still/red-dune-solar-still.09bba43c.glb",
-      "bytes": 91260,
-      "vertexCount": 11976,
+      "file": "ruin/red-dune-solar-still/red-dune-solar-still.972b0b2e.glb",
+      "bytes": 60440,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -2532,9 +2532,9 @@
     {
       "id": "ruin/salar-brine-evaporator-shrine",
       "kind": "ruin",
-      "file": "ruin/salar-brine-evaporator-shrine/salar-brine-evaporator-shrine.904d5569.glb",
-      "bytes": 91484,
-      "vertexCount": 11976,
+      "file": "ruin/salar-brine-evaporator-shrine/salar-brine-evaporator-shrine.c956cbd2.glb",
+      "bytes": 60636,
+      "vertexCount": 5180,
       "lods": [
         {
           "firstIndex": 0,
@@ -2578,9 +2578,9 @@
     {
       "id": "ruin/salar-prism-pavilion",
       "kind": "ruin",
-      "file": "ruin/salar-prism-pavilion/salar-prism-pavilion.bf748c39.glb",
-      "bytes": 113532,
-      "vertexCount": 14688,
+      "file": "ruin/salar-prism-pavilion/salar-prism-pavilion.3814af73.glb",
+      "bytes": 75344,
+      "vertexCount": 6200,
       "lods": [
         {
           "firstIndex": 0,
@@ -2624,9 +2624,9 @@
     {
       "id": "ruin/salt-flat-mirror-array",
       "kind": "ruin",
-      "file": "ruin/salt-flat-mirror-array/salt-flat-mirror-array.38831228.glb",
-      "bytes": 96336,
-      "vertexCount": 10380,
+      "file": "ruin/salt-flat-mirror-array/salt-flat-mirror-array.ef83603c.glb",
+      "bytes": 47680,
+      "vertexCount": 3324,
       "lods": [
         {
           "firstIndex": 0,
@@ -2670,9 +2670,9 @@
     {
       "id": "ruin/salt-flat-solar-heliostat",
       "kind": "ruin",
-      "file": "ruin/salt-flat-solar-heliostat/salt-flat-solar-heliostat.06c2226a.glb",
-      "bytes": 88108,
-      "vertexCount": 10716,
+      "file": "ruin/salt-flat-solar-heliostat/salt-flat-solar-heliostat.f7a4f82c.glb",
+      "bytes": 43028,
+      "vertexCount": 3121,
       "lods": [
         {
           "firstIndex": 0,
@@ -2716,9 +2716,9 @@
     {
       "id": "ruin/savanna-acacia-lookout-mast",
       "kind": "ruin",
-      "file": "ruin/savanna-acacia-lookout-mast/savanna-acacia-lookout-mast.2a4e3326.glb",
-      "bytes": 91084,
-      "vertexCount": 11976,
+      "file": "ruin/savanna-acacia-lookout-mast/savanna-acacia-lookout-mast.c83c575d.glb",
+      "bytes": 60728,
+      "vertexCount": 5180,
       "lods": [
         {
           "firstIndex": 0,
@@ -2762,9 +2762,9 @@
     {
       "id": "ruin/sea-cliff-fog-bell-tower",
       "kind": "ruin",
-      "file": "ruin/sea-cliff-fog-bell-tower/sea-cliff-fog-bell-tower.ecb1655d.glb",
-      "bytes": 91416,
-      "vertexCount": 11976,
+      "file": "ruin/sea-cliff-fog-bell-tower/sea-cliff-fog-bell-tower.41697732.glb",
+      "bytes": 60732,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -2808,9 +2808,9 @@
     {
       "id": "ruin/starwell-observation-spire",
       "kind": "ruin",
-      "file": "ruin/starwell-observation-spire/starwell-observation-spire.ee84163f.glb",
-      "bytes": 98568,
-      "vertexCount": 13260,
+      "file": "ruin/starwell-observation-spire/starwell-observation-spire.31fdee9a.glb",
+      "bytes": 62984,
+      "vertexCount": 5490,
       "lods": [
         {
           "firstIndex": 0,
@@ -2854,9 +2854,9 @@
     {
       "id": "ruin/sulfur-caldera-thermal-vent",
       "kind": "ruin",
-      "file": "ruin/sulfur-caldera-thermal-vent/sulfur-caldera-thermal-vent.9b8d1738.glb",
-      "bytes": 95336,
-      "vertexCount": 9528,
+      "file": "ruin/sulfur-caldera-thermal-vent/sulfur-caldera-thermal-vent.d0a4eb26.glb",
+      "bytes": 45020,
+      "vertexCount": 2847,
       "lods": [
         {
           "firstIndex": 0,
@@ -2946,9 +2946,9 @@
     {
       "id": "ruin/sunken-arch-cistern-well",
       "kind": "ruin",
-      "file": "ruin/sunken-arch-cistern-well/sunken-arch-cistern-well.7c29b910.glb",
-      "bytes": 90960,
-      "vertexCount": 11976,
+      "file": "ruin/sunken-arch-cistern-well/sunken-arch-cistern-well.82ad88b0.glb",
+      "bytes": 60740,
+      "vertexCount": 5180,
       "lods": [
         {
           "firstIndex": 0,
@@ -2992,9 +2992,9 @@
     {
       "id": "ruin/tidal-basalt-tide-clock",
       "kind": "ruin",
-      "file": "ruin/tidal-basalt-tide-clock/tidal-basalt-tide-clock.b6c2b331.glb",
-      "bytes": 92004,
-      "vertexCount": 11976,
+      "file": "ruin/tidal-basalt-tide-clock/tidal-basalt-tide-clock.35906f94.glb",
+      "bytes": 60944,
+      "vertexCount": 5166,
       "lods": [
         {
           "firstIndex": 0,
@@ -3038,9 +3038,9 @@
     {
       "id": "ruin/tower-1",
       "kind": "ruin",
-      "file": "ruin/tower-1/tower-1.4e9835ba.glb",
-      "bytes": 163024,
-      "vertexCount": 7974,
+      "file": "ruin/tower-1/tower-1.f212cb99.glb",
+      "bytes": 168184,
+      "vertexCount": 7985,
       "lods": [
         {
           "firstIndex": 0,
@@ -3085,9 +3085,9 @@
     {
       "id": "ruin/tower-9",
       "kind": "ruin",
-      "file": "ruin/tower-9/tower-9.10dcb0e6.glb",
-      "bytes": 161260,
-      "vertexCount": 8194,
+      "file": "ruin/tower-9/tower-9.f0059f1f.glb",
+      "bytes": 165212,
+      "vertexCount": 8505,
       "lods": [
         {
           "firstIndex": 0,
@@ -3132,9 +3132,9 @@
     {
       "id": "ruin/tundra-aurora-relay",
       "kind": "ruin",
-      "file": "ruin/tundra-aurora-relay/tundra-aurora-relay.601ce92a.glb",
-      "bytes": 104284,
-      "vertexCount": 11448,
+      "file": "ruin/tundra-aurora-relay/tundra-aurora-relay.6cacb8a9.glb",
+      "bytes": 50060,
+      "vertexCount": 3419,
       "lods": [
         {
           "firstIndex": 0,
@@ -3178,9 +3178,9 @@
     {
       "id": "ruin/volcanic-forge-monolith",
       "kind": "ruin",
-      "file": "ruin/volcanic-forge-monolith/volcanic-forge-monolith.68c00cbc.glb",
-      "bytes": 89528,
-      "vertexCount": 9408,
+      "file": "ruin/volcanic-forge-monolith/volcanic-forge-monolith.af551319.glb",
+      "bytes": 41512,
+      "vertexCount": 2798,
       "lods": [
         {
           "firstIndex": 0,
@@ -3224,9 +3224,9 @@
     {
       "id": "ruin/volcanic-fumarole-geothermal-forge",
       "kind": "ruin",
-      "file": "ruin/volcanic-fumarole-geothermal-forge/volcanic-fumarole-geothermal-forge.32c9ad0a.glb",
-      "bytes": 96724,
-      "vertexCount": 9744,
+      "file": "ruin/volcanic-fumarole-geothermal-forge/volcanic-fumarole-geothermal-forge.27b17d35.glb",
+      "bytes": 46240,
+      "vertexCount": 2913,
       "lods": [
         {
           "firstIndex": 0,
@@ -3270,9 +3270,9 @@
     {
       "id": "ruin/wall-1",
       "kind": "ruin",
-      "file": "ruin/wall-1/wall-1.dae8834c.glb",
-      "bytes": 92976,
-      "vertexCount": 6699,
+      "file": "ruin/wall-1/wall-1.21110829.glb",
+      "bytes": 94024,
+      "vertexCount": 6694,
       "lods": [
         {
           "firstIndex": 0,
@@ -3317,9 +3317,9 @@
     {
       "id": "ruin/wall-9",
       "kind": "ruin",
-      "file": "ruin/wall-9/wall-9.415c2f63.glb",
-      "bytes": 103364,
-      "vertexCount": 8877,
+      "file": "ruin/wall-9/wall-9.08898bd3.glb",
+      "bytes": 103104,
+      "vertexCount": 8822,
       "lods": [
         {
           "firstIndex": 0,
@@ -3364,9 +3364,9 @@
     {
       "id": "station/alpine-fjord-cable-terminal",
       "kind": "station",
-      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.6d8206e7.glb",
-      "bytes": 127100,
-      "vertexCount": 16548,
+      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.2bc8ca13.glb",
+      "bytes": 59480,
+      "vertexCount": 4054,
       "lods": [
         {
           "firstIndex": 0,
@@ -3410,9 +3410,9 @@
     {
       "id": "station/alpine-glacier-shelter",
       "kind": "station",
-      "file": "station/alpine-glacier-shelter/alpine-glacier-shelter.52ced407.glb",
-      "bytes": 133928,
-      "vertexCount": 17796,
+      "file": "station/alpine-glacier-shelter/alpine-glacier-shelter.b9d68b36.glb",
+      "bytes": 84968,
+      "vertexCount": 7165,
       "lods": [
         {
           "firstIndex": 0,
@@ -3456,9 +3456,9 @@
     {
       "id": "station/alpine-thermal-gondola-hub",
       "kind": "station",
-      "file": "station/alpine-thermal-gondola-hub/alpine-thermal-gondola-hub.b78f7b0c.glb",
-      "bytes": 112936,
-      "vertexCount": 15576,
+      "file": "station/alpine-thermal-gondola-hub/alpine-thermal-gondola-hub.92d715cf.glb",
+      "bytes": 77244,
+      "vertexCount": 6416,
       "lods": [
         {
           "firstIndex": 0,
@@ -3594,9 +3594,9 @@
     {
       "id": "station/arch-transit-gate",
       "kind": "station",
-      "file": "station/arch-transit-gate/arch-transit-gate.45b64bd7.glb",
-      "bytes": 123520,
-      "vertexCount": 16572,
+      "file": "station/arch-transit-gate/arch-transit-gate.041d0370.glb",
+      "bytes": 71736,
+      "vertexCount": 5462,
       "lods": [
         {
           "firstIndex": 0,
@@ -3640,9 +3640,9 @@
     {
       "id": "station/arctic-ice-shelf-resonance-dome",
       "kind": "station",
-      "file": "station/arctic-ice-shelf-resonance-dome/arctic-ice-shelf-resonance-dome.d0ca0478.glb",
-      "bytes": 133100,
-      "vertexCount": 15708,
+      "file": "station/arctic-ice-shelf-resonance-dome/arctic-ice-shelf-resonance-dome.b4da214b.glb",
+      "bytes": 73716,
+      "vertexCount": 5754,
       "lods": [
         {
           "firstIndex": 0,
@@ -3686,9 +3686,9 @@
     {
       "id": "station/aurora-sensor-array",
       "kind": "station",
-      "file": "station/aurora-sensor-array/aurora-sensor-array.cadb4660.glb",
-      "bytes": 170532,
-      "vertexCount": 19248,
+      "file": "station/aurora-sensor-array/aurora-sensor-array.1a3edb20.glb",
+      "bytes": 105520,
+      "vertexCount": 8106,
       "lods": [
         {
           "firstIndex": 0,
@@ -3778,9 +3778,9 @@
     {
       "id": "station/axial-docking-ring",
       "kind": "station",
-      "file": "station/axial-docking-ring/axial-docking-ring.96e9ce88.glb",
-      "bytes": 158136,
-      "vertexCount": 18588,
+      "file": "station/axial-docking-ring/axial-docking-ring.70544c6d.glb",
+      "bytes": 76368,
+      "vertexCount": 6192,
       "lods": [
         {
           "firstIndex": 0,
@@ -3824,9 +3824,9 @@
     {
       "id": "station/badlands-canyon-sky-tram",
       "kind": "station",
-      "file": "station/badlands-canyon-sky-tram/badlands-canyon-sky-tram.d857975b.glb",
-      "bytes": 118156,
-      "vertexCount": 16272,
+      "file": "station/badlands-canyon-sky-tram/badlands-canyon-sky-tram.e0a69d17.glb",
+      "bytes": 79688,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,
@@ -3870,9 +3870,9 @@
     {
       "id": "station/basalt-archipelago-wave-organ",
       "kind": "station",
-      "file": "station/basalt-archipelago-wave-organ/basalt-archipelago-wave-organ.9d7f7faf.glb",
-      "bytes": 118336,
-      "vertexCount": 16512,
+      "file": "station/basalt-archipelago-wave-organ/basalt-archipelago-wave-organ.f62181c4.glb",
+      "bytes": 79868,
+      "vertexCount": 7100,
       "lods": [
         {
           "firstIndex": 0,
@@ -3916,9 +3916,9 @@
     {
       "id": "station/basalt-geyser-bathhouse",
       "kind": "station",
-      "file": "station/basalt-geyser-bathhouse/basalt-geyser-bathhouse.a0b0a7a9.glb",
-      "bytes": 152260,
-      "vertexCount": 17292,
+      "file": "station/basalt-geyser-bathhouse/basalt-geyser-bathhouse.044881fc.glb",
+      "bytes": 72212,
+      "vertexCount": 5350,
       "lods": [
         {
           "firstIndex": 0,
@@ -4008,9 +4008,9 @@
     {
       "id": "station/biolum-fjord-tidal-observatory",
       "kind": "station",
-      "file": "station/biolum-fjord-tidal-observatory/biolum-fjord-tidal-observatory.b1ba8cc7.glb",
-      "bytes": 130068,
-      "vertexCount": 15132,
+      "file": "station/biolum-fjord-tidal-observatory/biolum-fjord-tidal-observatory.1e88b354.glb",
+      "bytes": 69992,
+      "vertexCount": 5324,
       "lods": [
         {
           "firstIndex": 0,
@@ -4054,9 +4054,9 @@
     {
       "id": "station/bioluminescent-fjord-beacon",
       "kind": "station",
-      "file": "station/bioluminescent-fjord-beacon/bioluminescent-fjord-beacon.5f7d5ae7.glb",
-      "bytes": 150536,
-      "vertexCount": 16920,
+      "file": "station/bioluminescent-fjord-beacon/bioluminescent-fjord-beacon.fa6dbd4b.glb",
+      "bytes": 68828,
+      "vertexCount": 4640,
       "lods": [
         {
           "firstIndex": 0,
@@ -4100,9 +4100,9 @@
     {
       "id": "station/builders-jump-gate",
       "kind": "station",
-      "file": "station/builders-jump-gate/builders-jump-gate.95787766.glb",
-      "bytes": 132460,
-      "vertexCount": 19212,
+      "file": "station/builders-jump-gate/builders-jump-gate.b5762df2.glb",
+      "bytes": 77672,
+      "vertexCount": 6827,
       "lods": [
         {
           "firstIndex": 0,
@@ -4146,9 +4146,9 @@
     {
       "id": "station/canyon-wind-spire",
       "kind": "station",
-      "file": "station/canyon-wind-spire/canyon-wind-spire.9ee75c25.glb",
-      "bytes": 139040,
-      "vertexCount": 18876,
+      "file": "station/canyon-wind-spire/canyon-wind-spire.0e28805a.glb",
+      "bytes": 76484,
+      "vertexCount": 6258,
       "lods": [
         {
           "firstIndex": 0,
@@ -4192,9 +4192,9 @@
     {
       "id": "station/cloud-canopy-aerostat-mooring",
       "kind": "station",
-      "file": "station/cloud-canopy-aerostat-mooring/cloud-canopy-aerostat-mooring.3896f551.glb",
-      "bytes": 117112,
-      "vertexCount": 16272,
+      "file": "station/cloud-canopy-aerostat-mooring/cloud-canopy-aerostat-mooring.2b638ea0.glb",
+      "bytes": 79932,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,
@@ -4238,9 +4238,9 @@
     {
       "id": "station/cloud-forest-skybridge",
       "kind": "station",
-      "file": "station/cloud-forest-skybridge/cloud-forest-skybridge.e7b9311a.glb",
-      "bytes": 120744,
-      "vertexCount": 15708,
+      "file": "station/cloud-forest-skybridge/cloud-forest-skybridge.961220cf.glb",
+      "bytes": 69308,
+      "vertexCount": 5833,
       "lods": [
         {
           "firstIndex": 0,
@@ -4284,9 +4284,9 @@
     {
       "id": "station/coral-atoll-tide-pavilion",
       "kind": "station",
-      "file": "station/coral-atoll-tide-pavilion/coral-atoll-tide-pavilion.adb86863.glb",
-      "bytes": 139688,
-      "vertexCount": 17136,
+      "file": "station/coral-atoll-tide-pavilion/coral-atoll-tide-pavilion.12f198c4.glb",
+      "bytes": 79844,
+      "vertexCount": 6612,
       "lods": [
         {
           "firstIndex": 0,
@@ -4330,9 +4330,9 @@
     {
       "id": "station/coral-lagoon-kelp-harvester",
       "kind": "station",
-      "file": "station/coral-lagoon-kelp-harvester/coral-lagoon-kelp-harvester.eb0ab57b.glb",
-      "bytes": 118892,
-      "vertexCount": 16752,
+      "file": "station/coral-lagoon-kelp-harvester/coral-lagoon-kelp-harvester.bfa84906.glb",
+      "bytes": 81016,
+      "vertexCount": 7060,
       "lods": [
         {
           "firstIndex": 0,
@@ -4422,9 +4422,9 @@
     {
       "id": "station/coral-reef-sonar-observatory",
       "kind": "station",
-      "file": "station/coral-reef-sonar-observatory/coral-reef-sonar-observatory.fd2d1a82.glb",
-      "bytes": 113968,
-      "vertexCount": 15576,
+      "file": "station/coral-reef-sonar-observatory/coral-reef-sonar-observatory.e86d2323.glb",
+      "bytes": 76692,
+      "vertexCount": 6402,
       "lods": [
         {
           "firstIndex": 0,
@@ -4468,9 +4468,9 @@
     {
       "id": "station/coral-tide-observatory",
       "kind": "station",
-      "file": "station/coral-tide-observatory/coral-tide-observatory.7753cd04.glb",
-      "bytes": 144932,
-      "vertexCount": 19320,
+      "file": "station/coral-tide-observatory/coral-tide-observatory.c2704d7c.glb",
+      "bytes": 98196,
+      "vertexCount": 8777,
       "lods": [
         {
           "firstIndex": 0,
@@ -4606,9 +4606,9 @@
     {
       "id": "station/desert-wind-cistern",
       "kind": "station",
-      "file": "station/desert-wind-cistern/desert-wind-cistern.6de27706.glb",
-      "bytes": 138344,
-      "vertexCount": 17616,
+      "file": "station/desert-wind-cistern/desert-wind-cistern.db397139.glb",
+      "bytes": 71184,
+      "vertexCount": 5790,
       "lods": [
         {
           "firstIndex": 0,
@@ -4652,9 +4652,9 @@
     {
       "id": "station/equatorial-ring-sky-dock",
       "kind": "station",
-      "file": "station/equatorial-ring-sky-dock/equatorial-ring-sky-dock.13619794.glb",
-      "bytes": 113604,
-      "vertexCount": 15576,
+      "file": "station/equatorial-ring-sky-dock/equatorial-ring-sky-dock.f3cae974.glb",
+      "bytes": 77304,
+      "vertexCount": 6416,
       "lods": [
         {
           "firstIndex": 0,
@@ -4698,9 +4698,9 @@
     {
       "id": "station/equatorial-space-elevator-anchor",
       "kind": "station",
-      "file": "station/equatorial-space-elevator-anchor/equatorial-space-elevator-anchor.9ee0eee3.glb",
-      "bytes": 142100,
-      "vertexCount": 16188,
+      "file": "station/equatorial-space-elevator-anchor/equatorial-space-elevator-anchor.2327f49d.glb",
+      "bytes": 71772,
+      "vertexCount": 5178,
       "lods": [
         {
           "firstIndex": 0,
@@ -4790,9 +4790,9 @@
     {
       "id": "station/fjord-cable-station",
       "kind": "station",
-      "file": "station/fjord-cable-station/fjord-cable-station.295862fb.glb",
-      "bytes": 108924,
-      "vertexCount": 18612,
+      "file": "station/fjord-cable-station/fjord-cable-station.62b48ddb.glb",
+      "bytes": 68976,
+      "vertexCount": 6890,
       "lods": [
         {
           "firstIndex": 0,
@@ -4836,9 +4836,9 @@
     {
       "id": "station/fjord-tide-beacon",
       "kind": "station",
-      "file": "station/fjord-tide-beacon/fjord-tide-beacon.e706f2a5.glb",
-      "bytes": 154676,
-      "vertexCount": 18624,
+      "file": "station/fjord-tide-beacon/fjord-tide-beacon.6e17a478.glb",
+      "bytes": 82688,
+      "vertexCount": 7041,
       "lods": [
         {
           "firstIndex": 0,
@@ -4882,9 +4882,9 @@
     {
       "id": "station/glacial-lagoon-icebreaker-pier",
       "kind": "station",
-      "file": "station/glacial-lagoon-icebreaker-pier/glacial-lagoon-icebreaker-pier.028f66ec.glb",
-      "bytes": 135064,
-      "vertexCount": 15660,
+      "file": "station/glacial-lagoon-icebreaker-pier/glacial-lagoon-icebreaker-pier.2f940e82.glb",
+      "bytes": 74024,
+      "vertexCount": 5642,
       "lods": [
         {
           "firstIndex": 0,
@@ -4928,9 +4928,9 @@
     {
       "id": "station/glacial-lagoon-pier",
       "kind": "station",
-      "file": "station/glacial-lagoon-pier/glacial-lagoon-pier.e89e0f80.glb",
-      "bytes": 102428,
-      "vertexCount": 17760,
+      "file": "station/glacial-lagoon-pier/glacial-lagoon-pier.6581a765.glb",
+      "bytes": 72068,
+      "vertexCount": 7385,
       "lods": [
         {
           "firstIndex": 0,
@@ -4974,9 +4974,9 @@
     {
       "id": "station/glacier-ice-observatory",
       "kind": "station",
-      "file": "station/glacier-ice-observatory/glacier-ice-observatory.ebfd6fb2.glb",
-      "bytes": 153044,
-      "vertexCount": 17184,
+      "file": "station/glacier-ice-observatory/glacier-ice-observatory.b96e6cc3.glb",
+      "bytes": 73596,
+      "vertexCount": 5322,
       "lods": [
         {
           "firstIndex": 0,
@@ -5158,9 +5158,9 @@
     {
       "id": "station/maglev-portal-arch",
       "kind": "station",
-      "file": "station/maglev-portal-arch/maglev-portal-arch.6b7cea60.glb",
-      "bytes": 104596,
-      "vertexCount": 17940,
+      "file": "station/maglev-portal-arch/maglev-portal-arch.14cebff8.glb",
+      "bytes": 67252,
+      "vertexCount": 6931,
       "lods": [
         {
           "firstIndex": 0,
@@ -5204,9 +5204,9 @@
     {
       "id": "station/mangrove-canopy-skybridge-pylon",
       "kind": "station",
-      "file": "station/mangrove-canopy-skybridge-pylon/mangrove-canopy-skybridge-pylon.95a623e1.glb",
-      "bytes": 133956,
-      "vertexCount": 15612,
+      "file": "station/mangrove-canopy-skybridge-pylon/mangrove-canopy-skybridge-pylon.9930dbeb.glb",
+      "bytes": 71660,
+      "vertexCount": 5065,
       "lods": [
         {
           "firstIndex": 0,
@@ -5250,9 +5250,9 @@
     {
       "id": "station/mangrove-delta-stilt-sanctuary",
       "kind": "station",
-      "file": "station/mangrove-delta-stilt-sanctuary/mangrove-delta-stilt-sanctuary.5a8895ac.glb",
-      "bytes": 137808,
-      "vertexCount": 16080,
+      "file": "station/mangrove-delta-stilt-sanctuary/mangrove-delta-stilt-sanctuary.e75ed929.glb",
+      "bytes": 83888,
+      "vertexCount": 6554,
       "lods": [
         {
           "firstIndex": 0,
@@ -5296,9 +5296,9 @@
     {
       "id": "station/mangrove-estuary-hydro-tower",
       "kind": "station",
-      "file": "station/mangrove-estuary-hydro-tower/mangrove-estuary-hydro-tower.561b3127.glb",
-      "bytes": 112624,
-      "vertexCount": 15576,
+      "file": "station/mangrove-estuary-hydro-tower/mangrove-estuary-hydro-tower.588c80f9.glb",
+      "bytes": 77356,
+      "vertexCount": 6416,
       "lods": [
         {
           "firstIndex": 0,
@@ -5342,9 +5342,9 @@
     {
       "id": "station/mangrove-stilt-outpost",
       "kind": "station",
-      "file": "station/mangrove-stilt-outpost/mangrove-stilt-outpost.b582aff7.glb",
-      "bytes": 99420,
-      "vertexCount": 18204,
+      "file": "station/mangrove-stilt-outpost/mangrove-stilt-outpost.ee6be676.glb",
+      "bytes": 73272,
+      "vertexCount": 8364,
       "lods": [
         {
           "firstIndex": 0,
@@ -5388,9 +5388,9 @@
     {
       "id": "station/mangrove-stilt-sanctuary",
       "kind": "station",
-      "file": "station/mangrove-stilt-sanctuary/mangrove-stilt-sanctuary.6075728e.glb",
-      "bytes": 115604,
-      "vertexCount": 15816,
+      "file": "station/mangrove-stilt-sanctuary/mangrove-stilt-sanctuary.57319062.glb",
+      "bytes": 79200,
+      "vertexCount": 7182,
       "lods": [
         {
           "firstIndex": 0,
@@ -5526,9 +5526,9 @@
     {
       "id": "station/oasis-palm-caravanserai",
       "kind": "station",
-      "file": "station/oasis-palm-caravanserai/oasis-palm-caravanserai.84fba24b.glb",
-      "bytes": 137716,
-      "vertexCount": 18816,
+      "file": "station/oasis-palm-caravanserai/oasis-palm-caravanserai.471c45c2.glb",
+      "bytes": 70768,
+      "vertexCount": 6428,
       "lods": [
         {
           "firstIndex": 0,
@@ -5572,9 +5572,9 @@
     {
       "id": "station/oneill-mirror-array-pylon",
       "kind": "station",
-      "file": "station/oneill-mirror-array-pylon/oneill-mirror-array-pylon.c50e574c.glb",
-      "bytes": 152256,
-      "vertexCount": 18216,
+      "file": "station/oneill-mirror-array-pylon/oneill-mirror-array-pylon.e8f26e8b.glb",
+      "bytes": 90612,
+      "vertexCount": 7898,
       "lods": [
         {
           "firstIndex": 0,
@@ -5618,9 +5618,9 @@
     {
       "id": "station/oneill-mirror-pylon",
       "kind": "station",
-      "file": "station/oneill-mirror-pylon/oneill-mirror-pylon.b4c12668.glb",
-      "bytes": 119616,
-      "vertexCount": 16320,
+      "file": "station/oneill-mirror-pylon/oneill-mirror-pylon.9acaa1d2.glb",
+      "bytes": 73368,
+      "vertexCount": 6223,
       "lods": [
         {
           "firstIndex": 0,
@@ -5710,9 +5710,9 @@
     {
       "id": "station/orbital-ring-arch-gate",
       "kind": "station",
-      "file": "station/orbital-ring-arch-gate/orbital-ring-arch-gate.2c60b29d.glb",
-      "bytes": 124420,
-      "vertexCount": 15696,
+      "file": "station/orbital-ring-arch-gate/orbital-ring-arch-gate.aec9bc56.glb",
+      "bytes": 74728,
+      "vertexCount": 6423,
       "lods": [
         {
           "firstIndex": 0,
@@ -5756,9 +5756,9 @@
     {
       "id": "station/orbital-tether-cargo-cradle",
       "kind": "station",
-      "file": "station/orbital-tether-cargo-cradle/orbital-tether-cargo-cradle.79116213.glb",
-      "bytes": 118096,
-      "vertexCount": 16272,
+      "file": "station/orbital-tether-cargo-cradle/orbital-tether-cargo-cradle.e90d291d.glb",
+      "bytes": 80180,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,
@@ -5802,9 +5802,9 @@
     {
       "id": "station/polar-aurora-ion-observatory",
       "kind": "station",
-      "file": "station/polar-aurora-ion-observatory/polar-aurora-ion-observatory.79116213.glb",
-      "bytes": 118096,
-      "vertexCount": 16272,
+      "file": "station/polar-aurora-ion-observatory/polar-aurora-ion-observatory.e90d291d.glb",
+      "bytes": 80180,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,
@@ -5848,9 +5848,9 @@
     {
       "id": "station/redwood-caldera-canopy-cathedral",
       "kind": "station",
-      "file": "station/redwood-caldera-canopy-cathedral/redwood-caldera-canopy-cathedral.90370b4b.glb",
-      "bytes": 135428,
-      "vertexCount": 15780,
+      "file": "station/redwood-caldera-canopy-cathedral/redwood-caldera-canopy-cathedral.ff0b10ff.glb",
+      "bytes": 72140,
+      "vertexCount": 5124,
       "lods": [
         {
           "firstIndex": 0,
@@ -5894,9 +5894,9 @@
     {
       "id": "station/redwood-caldera-observatory",
       "kind": "station",
-      "file": "station/redwood-caldera-observatory/redwood-caldera-observatory.7b985587.glb",
-      "bytes": 150004,
-      "vertexCount": 16416,
+      "file": "station/redwood-caldera-observatory/redwood-caldera-observatory.feec5326.glb",
+      "bytes": 69500,
+      "vertexCount": 4912,
       "lods": [
         {
           "firstIndex": 0,
@@ -5940,9 +5940,9 @@
     {
       "id": "station/repairable-transit-hub",
       "kind": "station",
-      "file": "station/repairable-transit-hub/repairable-transit-hub.59bd786a.glb",
-      "bytes": 133740,
-      "vertexCount": 16140,
+      "file": "station/repairable-transit-hub/repairable-transit-hub.f5fd0b78.glb",
+      "bytes": 87332,
+      "vertexCount": 6337,
       "lods": [
         {
           "firstIndex": 0,
@@ -5986,9 +5986,9 @@
     {
       "id": "station/rim-launch-gantry",
       "kind": "station",
-      "file": "station/rim-launch-gantry/rim-launch-gantry.a8b6973e.glb",
-      "bytes": 112896,
-      "vertexCount": 15912,
+      "file": "station/rim-launch-gantry/rim-launch-gantry.8d62d315.glb",
+      "bytes": 82832,
+      "vertexCount": 7213,
       "lods": [
         {
           "firstIndex": 0,
@@ -6078,9 +6078,9 @@
     {
       "id": "station/rimwall-sky-rail-terminus",
       "kind": "station",
-      "file": "station/rimwall-sky-rail-terminus/rimwall-sky-rail-terminus.8afd1e0a.glb",
-      "bytes": 117088,
-      "vertexCount": 16272,
+      "file": "station/rimwall-sky-rail-terminus/rimwall-sky-rail-terminus.c82c798f.glb",
+      "bytes": 79928,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,
@@ -6170,9 +6170,9 @@
     {
       "id": "station/savanna-baobab-water-tower",
       "kind": "station",
-      "file": "station/savanna-baobab-water-tower/savanna-baobab-water-tower.9e4ac0bf.glb",
-      "bytes": 136052,
-      "vertexCount": 15756,
+      "file": "station/savanna-baobab-water-tower/savanna-baobab-water-tower.088a17a3.glb",
+      "bytes": 73376,
+      "vertexCount": 5633,
       "lods": [
         {
           "firstIndex": 0,
@@ -6216,9 +6216,9 @@
     {
       "id": "station/sea-stack-lighthouse",
       "kind": "station",
-      "file": "station/sea-stack-lighthouse/sea-stack-lighthouse.34c010fe.glb",
-      "bytes": 120776,
-      "vertexCount": 17976,
+      "file": "station/sea-stack-lighthouse/sea-stack-lighthouse.6f95e94a.glb",
+      "bytes": 66196,
+      "vertexCount": 5473,
       "lods": [
         {
           "firstIndex": 0,
@@ -6262,9 +6262,9 @@
     {
       "id": "station/seastack-signal-arch",
       "kind": "station",
-      "file": "station/seastack-signal-arch/seastack-signal-arch.7acaf3b4.glb",
-      "bytes": 139912,
-      "vertexCount": 18276,
+      "file": "station/seastack-signal-arch/seastack-signal-arch.c3948a60.glb",
+      "bytes": 92904,
+      "vertexCount": 7518,
       "lods": [
         {
           "firstIndex": 0,
@@ -6308,9 +6308,9 @@
     {
       "id": "station/starlight-rimwall-signal-beacon",
       "kind": "station",
-      "file": "station/starlight-rimwall-signal-beacon/starlight-rimwall-signal-beacon.e5a9aa3d.glb",
-      "bytes": 118492,
-      "vertexCount": 16512,
+      "file": "station/starlight-rimwall-signal-beacon/starlight-rimwall-signal-beacon.12aaf0ac.glb",
+      "bytes": 80616,
+      "vertexCount": 6950,
       "lods": [
         {
           "firstIndex": 0,
@@ -6354,9 +6354,9 @@
     {
       "id": "station/starship-docking-cradle",
       "kind": "station",
-      "file": "station/starship-docking-cradle/starship-docking-cradle.7d03070e.glb",
-      "bytes": 90728,
-      "vertexCount": 18984,
+      "file": "station/starship-docking-cradle/starship-docking-cradle.ad866c78.glb",
+      "bytes": 78504,
+      "vertexCount": 9168,
       "lods": [
         {
           "firstIndex": 0,
@@ -6400,9 +6400,9 @@
     {
       "id": "station/steppe-windbreak-caravan-beacon",
       "kind": "station",
-      "file": "station/steppe-windbreak-caravan-beacon/steppe-windbreak-caravan-beacon.e7753981.glb",
-      "bytes": 117776,
-      "vertexCount": 16272,
+      "file": "station/steppe-windbreak-caravan-beacon/steppe-windbreak-caravan-beacon.237d30a8.glb",
+      "bytes": 79784,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,
@@ -6446,9 +6446,9 @@
     {
       "id": "station/stratosphere-cloud-harvester",
       "kind": "station",
-      "file": "station/stratosphere-cloud-harvester/stratosphere-cloud-harvester.ad5c7700.glb",
-      "bytes": 114772,
-      "vertexCount": 15576,
+      "file": "station/stratosphere-cloud-harvester/stratosphere-cloud-harvester.4d0ec65a.glb",
+      "bytes": 77172,
+      "vertexCount": 6402,
       "lods": [
         {
           "firstIndex": 0,
@@ -6492,9 +6492,9 @@
     {
       "id": "station/subglacial-core-drill-rig",
       "kind": "station",
-      "file": "station/subglacial-core-drill-rig/subglacial-core-drill-rig.143e7999.glb",
-      "bytes": 113300,
-      "vertexCount": 15576,
+      "file": "station/subglacial-core-drill-rig/subglacial-core-drill-rig.97ffa67e.glb",
+      "bytes": 77192,
+      "vertexCount": 6416,
       "lods": [
         {
           "firstIndex": 0,
@@ -6538,9 +6538,9 @@
     {
       "id": "station/tepui-sky-bridge",
       "kind": "station",
-      "file": "station/tepui-sky-bridge/tepui-sky-bridge.405a189f.glb",
-      "bytes": 131524,
-      "vertexCount": 17412,
+      "file": "station/tepui-sky-bridge/tepui-sky-bridge.06f529c6.glb",
+      "bytes": 98016,
+      "vertexCount": 8648,
       "lods": [
         {
           "firstIndex": 0,
@@ -6721,9 +6721,9 @@
     {
       "id": "station/tundra-permafrost-seed-vault",
       "kind": "station",
-      "file": "station/tundra-permafrost-seed-vault/tundra-permafrost-seed-vault.bb771579.glb",
-      "bytes": 117500,
-      "vertexCount": 16080,
+      "file": "station/tundra-permafrost-seed-vault/tundra-permafrost-seed-vault.e002608c.glb",
+      "bytes": 79384,
+      "vertexCount": 6674,
       "lods": [
         {
           "firstIndex": 0,
@@ -6767,9 +6767,9 @@
     {
       "id": "station/volcanic-forge-vent",
       "kind": "station",
-      "file": "station/volcanic-forge-vent/volcanic-forge-vent.fe82718d.glb",
-      "bytes": 130708,
-      "vertexCount": 18396,
+      "file": "station/volcanic-forge-vent/volcanic-forge-vent.b9285af6.glb",
+      "bytes": 81628,
+      "vertexCount": 7286,
       "lods": [
         {
           "firstIndex": 0,
@@ -6905,9 +6905,9 @@
     {
       "id": "station/zenith-arch-chronometer-dome",
       "kind": "station",
-      "file": "station/zenith-arch-chronometer-dome/zenith-arch-chronometer-dome.e95d8011.glb",
-      "bytes": 118492,
-      "vertexCount": 16272,
+      "file": "station/zenith-arch-chronometer-dome/zenith-arch-chronometer-dome.e710c2ab.glb",
+      "bytes": 79728,
+      "vertexCount": 6744,
       "lods": [
         {
           "firstIndex": 0,

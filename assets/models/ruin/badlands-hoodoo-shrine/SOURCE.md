@@ -5,5 +5,5 @@
 - Source: tools/models/generate/badlands-hoodoo-shrine.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: badlands-hoodoo-shrine.bb3c7df4.glb
+- File: badlands-hoodoo-shrine.60dcdc4f.glb
 - Command: pnpm models import tools/models/generate/badlands-hoodoo-shrine.ts --id ruin/badlands-hoodoo-shrine --kind ruin --licence Arcward procedural --export buildBadlandsHoodooShrineModel
