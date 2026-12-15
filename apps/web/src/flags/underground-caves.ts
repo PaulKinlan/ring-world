@@ -23,11 +23,28 @@ export const UNDERGROUND_CAVES_FLAG = 'underground-caves';
 export const UNDERGROUND_CAVE_ACOUSTICS_EVENT = 'arcward:underground-cave-acoustics';
 const UNDERGROUND_CAVES_PORT_TOKEN = '__arcwardUndergroundCavesPort';
 
+const SOUNDSCAPE_FLAG = 'audio-soundscape';
+
+function isSoundscapeOptedOut(
+  flags: readonly string[] | ReadonlySet<string> | null | undefined,
+): boolean {
+  if (!flags) return false;
+  const no = `no-${SOUNDSCAPE_FLAG}`;
+  const minus = `-${SOUNDSCAPE_FLAG}`;
+  return Array.isArray(flags)
+    ? flags.includes(no) || flags.includes(minus)
+    : (flags as ReadonlySet<string>).has(no) || (flags as ReadonlySet<string>).has(minus);
+}
+
+/**
+ * True when `audio-soundscape` (`defaultEnabled: true`) is active for `app`, avoiding a duplicate
+ * `AudioContext` on bare `/` where `audio-soundscape` is absent from `?flags=` (`#6281`).
+ */
 export function hasAudioSoundscapeActive(
   app: Pick<App, 'flags' | 'address'> | null | undefined,
   opts?: { readonly search?: string; readonly docAttr?: string | null },
 ): boolean {
-  if (app?.flags?.includes('audio-soundscape') || isExplicitFlag(app ?? {}, 'audio-soundscape')) {
+  if (app?.flags?.includes(SOUNDSCAPE_FLAG) || isExplicitFlag(app ?? {}, SOUNDSCAPE_FLAG)) {
     return true;
   }
   const docAttr =
@@ -45,15 +62,15 @@ export function hasAudioSoundscapeActive(
         ? window.location.search
         : '';
   const searchFlags = search ? parseFlags(search) : null;
-  if (searchFlags?.has('audio-soundscape')) return true;
+  if (searchFlags?.has(SOUNDSCAPE_FLAG)) return true;
 
-  const disabled =
-    app?.flags?.includes('no-audio-soundscape') ||
-    app?.flags?.includes('-audio-soundscape') ||
-    isExplicitFlag(app ?? {}, 'no-audio-soundscape') ||
-    isExplicitFlag(app ?? {}, '-audio-soundscape') ||
-    Boolean(searchFlags?.has('no-audio-soundscape') || searchFlags?.has('-audio-soundscape'));
-  if (disabled) return false;
+  if (
+    isSoundscapeOptedOut(app?.flags) ||
+    isSoundscapeOptedOut(app?.address?.flags) ||
+    isSoundscapeOptedOut(searchFlags)
+  ) {
+    return false;
+  }
 
   // Full game boots populate `app.flags` with default core flags (e.g. `ui-onboarding-and-privacy`)
   // and activate `defaultEnabled: true` flags like `audio-soundscape` unless opted out.
