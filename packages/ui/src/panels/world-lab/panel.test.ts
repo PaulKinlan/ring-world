@@ -217,6 +217,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'obsidian-basalt-steppes',
     ]);
     expect(filterWorldLabShowcaseCards('oceans-ice', 'sea-phosphor').map((c) => c.id)).toEqual([
+      'volcanic-archipelago',
       'bioluminescent-fjords',
     ]);
     expect(filterWorldLabShowcaseCards('lush-wetlands', 'redwood').map((c) => c.id)).toEqual([
