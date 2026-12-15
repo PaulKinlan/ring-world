@@ -6,7 +6,10 @@ import {
   type CraftTelemetry,
   MAX_RENDER_SIDEKICKS,
   type MainToRender,
+  type Quality,
+  type QualityPreset,
   type RenderPass,
+  type RenderToMain,
   type RingSpec,
   type ShaderDebugMode,
   type ShaderDebugProbe,
@@ -193,11 +196,24 @@ export class SidekickStateRouter {
   }
 }
 
+function isCoalescableWorkerEarly(m: MainToRender): boolean {
+  return (
+    m.type === 'resize' ||
+    m.type === 'setRing' ||
+    m.type === 'setQuality' ||
+    m.type === 'setShaderDebug' ||
+    m.type === 'setArtificialRepairs' ||
+    m.type === 'setCraftState' ||
+    m.type === 'setPlantings' ||
+    m.type === 'setHullView'
+  );
+}
+
 export function enqueueRenderWorkerEarly(
   early: MainToRender[],
   msg: MainToRender,
   maxEarly: number,
-  isCoalescable: (m: MainToRender) => boolean,
+  isCoalescable: (m: MainToRender) => boolean = isCoalescableWorkerEarly,
 ): void {
   if (isCoalescable(msg)) {
     for (let i = early.length - 1; i >= 0; i--) {
@@ -242,6 +258,106 @@ export function dispatchWorkerSidekickState(
   } else if (msg.state) {
     sink.setSidekickState({ state: msg.state });
   }
+}
+
+export interface WorkerSidekickCaptureRenderer {
+  captureOneShot(opts: { scale?: 1 | 2; maxDim?: number }): Promise<{
+    width: number;
+    height: number;
+    rgba: Uint8Array<ArrayBuffer>;
+  }>;
+}
+
+export interface WorkerSidekickCaptureOptions {
+  readonly getRenderer: () => WorkerSidekickCaptureRenderer | null;
+  readonly getFlags: () => ReadonlySet<string>;
+  readonly getQuality: () => Quality;
+  readonly getPreset: () => QualityPreset | undefined;
+  readonly isStopped: () => boolean;
+  readonly post: (
+    msg: Extract<RenderToMain, { type: 'sidekickCapture' }>,
+    transfer: [ArrayBuffer],
+  ) => void;
+  readonly onError: (err: unknown) => void;
+}
+
+type SidekickCaptureMod = typeof import('../sidekick-capture/index.ts');
+type SidekickCaptureHandler = ReturnType<SidekickCaptureMod['createSidekickCaptureHandler']>;
+
+let sidekickCaptureModPromise: Promise<SidekickCaptureMod> | null = null;
+
+function loadSidekickCaptureModule(): Promise<SidekickCaptureMod> {
+  sidekickCaptureModPromise ??= import('../sidekick-capture/index.ts');
+  return sidekickCaptureModPromise;
+}
+
+/**
+ * Lazily loads `src/sidekick-capture/` on first `captureForSidekick` request so bare `/` stays
+ * free of eager sidekick-capture imports, enforcing single-flight capture & clean teardown.
+ */
+export function createWorkerSidekickCaptureDispatch(opts: WorkerSidekickCaptureOptions): {
+  handle(msg: Extract<MainToRender, { type: 'captureForSidekick' }>): void;
+  reset(): void;
+} {
+  let activeHandler: SidekickCaptureHandler | null = null;
+  let handlerRenderer: WorkerSidekickCaptureRenderer | null = null;
+  let inFlight = false;
+
+  const getOrCreateHandler = (
+    mod: SidekickCaptureMod,
+    r: WorkerSidekickCaptureRenderer,
+  ): SidekickCaptureHandler => {
+    if (!activeHandler || handlerRenderer !== r) {
+      handlerRenderer = r;
+      activeHandler = mod.createSidekickCaptureHandler({
+        get flags() {
+          return opts.getFlags();
+        },
+        get quality() {
+          return opts.getQuality();
+        },
+        get preset() {
+          return opts.getPreset();
+        },
+        captureOneShot: (capOpts) => r.captureOneShot(capOpts),
+      });
+    }
+    return activeHandler;
+  };
+
+  return {
+    handle(msg) {
+      const r = opts.getRenderer();
+      if (!r || opts.isStopped()) return;
+      if (inFlight || activeHandler?.busy) {
+        opts.onError(new Error('sidekick capture already in progress'));
+        return;
+      }
+      if (!opts.getFlags().has('sidekick')) {
+        opts.onError(new Error('sidekick capture rejected: sidekick flag is disabled'));
+        return;
+      }
+      inFlight = true;
+      void (async () => {
+        try {
+          const mod = await loadSidekickCaptureModule();
+          if (opts.isStopped() || opts.getRenderer() !== r) return;
+          const result = await getOrCreateHandler(mod, r).handle(msg);
+          if (opts.isStopped() || opts.getRenderer() !== r) return;
+          opts.post(result.reply, result.transfer);
+        } catch (err) {
+          if (!opts.isStopped()) opts.onError(err);
+        } finally {
+          inFlight = false;
+        }
+      })();
+    },
+    reset() {
+      activeHandler = null;
+      handlerRenderer = null;
+      inFlight = false;
+    },
+  };
 }
 
 /**

@@ -4,6 +4,7 @@
 import * as cavesLighting from '../caves-lighting/render-bridge.ts';
 import * as echoStones from '../echo-stones/render-bridge.ts';
 import * as ecology from '../ecology/render-bridge.ts';
+import * as experiences from '../experiences/render-bridge.ts';
 import * as fauna from '../fauna/render-bridge.ts';
 import * as models from '../models/render-bridge.ts';
 import * as seasonLook from '../season-look/render-bridge.ts';
@@ -18,6 +19,7 @@ export const DEFAULT_RENDER_BRIDGE_MODULES: Readonly<
   '../caves-lighting/render-bridge.ts': cavesLighting,
   '../echo-stones/render-bridge.ts': echoStones,
   '../ecology/render-bridge.ts': ecology,
+  '../experiences/render-bridge.ts': experiences,
   '../fauna/render-bridge.ts': fauna,
   '../models/render-bridge.ts': models,
   '../season-look/render-bridge.ts': seasonLook,
