@@ -256,7 +256,22 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
     albedo: new Uint8Array(baseOv.albedo.length),
     heights: new Float32Array(baseOv.heights.length),
   };
-  const inland = createOverviewInlandWater(ctx, 256, 32);
+  const inland = createOverviewInlandWater(ctx, baseOv.width, baseOv.height);
+  // Sparse patches with a lake interior and a fringe below the half-texel cutoff.
+  const texelArea = inland.texelS * inland.texelU;
+  for (let i = 0; i + 1 < inland.coverM2.length; i += 17) {
+    inland.coverM2[i] = texelArea * 0.75;
+    inland.coverM2[i + 1] = texelArea * 0.25;
+    inland.levelM.fill((baseOv.heights[i] as number) - 1, i, i + 2);
+  }
+  const waterBand = { ...baseOv, albedo: baseOv.albedo.slice(), heights: baseOv.heights.slice() };
+  function applyWater(forceTs: boolean): boolean {
+    setInlandWaterWasmFallbackForTest(forceTs);
+    waterBand.albedo.set(baseOv.albedo);
+    waterBand.heights.set(baseOv.heights);
+    inland.stamped.fill(0);
+    return applyInlandWater(inland, waterBand);
+  }
   const hullSample = createHullSurfaceSample();
   const hullPos = { ts0: Math.floor(ctx.tilesAround0 * 0.25), s: 12, u: 120 };
   const telPlace = { ts0: Math.floor(ctx.tilesAround0 * 0.25), s: 12, u: 0 };
@@ -267,6 +282,11 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
   findTransitRoute(orbitalCtx, st0, st1);
 
   try {
+    // Reject empty or mismatched fixtures before timing either implementation.
+    for (const forceTs of [true, false]) {
+      expect(applyWater(forceTs)).toBe(true);
+      expect(inland.stamped.includes(1)).toBe(true);
+    }
     const r = await bench.compare(
       bench('overview(512x32) pure-ts', () => {
         sink += generateOverviewTs(ctx, 512, 32).heights[0] ?? 0;
@@ -289,14 +309,10 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
         sink += applyOverviewPlants(baseOv, targetOv, grid, palette, ctx.waterLevelM) ? 1 : 0;
       }),
       bench('applyInlandWater pure-ts', () => {
-        setInlandWaterWasmFallbackForTest(true);
-        const ov2 = { ...baseOv, albedo: new Uint8Array(baseOv.albedo) };
-        sink += applyInlandWater(inland, ov2) ? 1 : 0;
+        sink += applyWater(true) ? 1 : 0;
       }),
       bench('applyInlandWater wasm', () => {
-        setInlandWaterWasmFallbackForTest(false);
-        const ov2 = { ...baseOv, albedo: new Uint8Array(baseOv.albedo) };
-        sink += applyInlandWater(inland, ov2) ? 1 : 0;
+        sink += applyWater(false) ? 1 : 0;
       }),
       bench('hullSurfaceInto pure-ts', () => {
         hullSurfaceIntoTs(ctx, hullPos, 'fine', hullSample);
