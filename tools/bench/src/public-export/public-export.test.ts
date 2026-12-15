@@ -152,7 +152,7 @@ describe('public-export deterministic snapshot builder & checked-in artifact', (
     expect(noise?.wasmModules).toBe(0);
     expect(noise?.residency.wasmLinearPages).toBe(0);
     expect(noise?.steadyState.wasmUs).toBeNull();
-    expect(snapshot.coldBootTimeline.budgets.initialHtmlAndPreloadGz).toBe(92_000);
+    expect(snapshot.coldBootTimeline.budgets.initialHtmlAndPreloadGz).toBe(75_000);
     expect(
       snapshot.coverage.suites.some((s) => s.files.some((f) => f.includes('vitest.bench.config'))),
     ).toBe(false);
