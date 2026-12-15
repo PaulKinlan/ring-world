@@ -1,6 +1,6 @@
 // 120 Hz display refresh learning & steady cadence pacing controller (issue #4574).
-// Learns display refresh from the median of the first 30 rAF deltas (resettable on
-// resize / visibility changes), holds a steady 60 fps half-rate (every 2nd rAF) on
+// Learns display refresh from 30 rAF deltas and tracks sustained cadence changes,
+// holds a steady 60 fps half-rate (every 2nd rAF) on
 // >= 120 Hz screens when GPU+CPU time exceeds 85% of the refresh interval, promotes
 // back to full rate only after sustained headroom hysteresis with failed-probe backoff,
 // tightens dynamic resolution's GPU budget to 6.5 ms while running full 120 Hz, and
@@ -164,6 +164,7 @@ export class FramePacingController {
 
   #tierGpuBudgetMs: number;
   #probeCount = 0;
+  #driftCount = 0;
   #prevRafMs = Number.NaN;
   #refreshMs: number | undefined = undefined;
   #isHighRefresh = false;
@@ -325,24 +326,11 @@ export class FramePacingController {
         if (dt >= this.#maxDeltaMs) {
           // Pause (hidden tab / stall): reset half-rate beat so resume draws immediately.
           this.#prevRafMs = t;
+          this.#driftCount = 0;
           this.#rafPhase = 0;
         } else if (dt > this.#minDeltaMs) {
           this.#prevRafMs = t;
-          if (this.#refreshMs === undefined) {
-            this.#probeBuf[this.#probeCount++] = dt;
-            if (this.#probeCount >= this.#probeTarget) {
-              insertionSort(this.#probeSorted, this.#probeBuf, this.#probeCount);
-              this.#refreshMs = medianSorted(this.#probeSorted, this.#probeCount);
-              this.#isHighRefresh = this.#refreshMs < this.#highRefreshMs;
-              this.#divider = 1;
-              this.#rafPhase = 0;
-              this.#clearSamples();
-              change = this.#emit(
-                this.#isHighRefresh ? 'learned-refresh' : 'low-refresh',
-                this.#refreshMs,
-              );
-            }
-          }
+          change = this.#observeRefresh(dt);
         }
       } else {
         this.#prevRafMs = t;
@@ -365,6 +353,39 @@ export class FramePacingController {
       gpuBudgetMs: this.gpuBudgetMs(),
       change,
     };
+  }
+
+  #observeRefresh(dt: number): FramePacingChange | null {
+    const refresh = this.#refreshMs;
+    if (refresh === undefined) {
+      this.#probeBuf[this.#probeCount++] = dt;
+      if (this.#probeCount < this.#probeTarget) return null;
+    } else {
+      // Observe every callback (including skipped draws). Require a full window
+      // at a consistent new cadence, not a burst of irregular missed vsyncs.
+      if (Math.abs(dt - refresh) <= refresh * 0.2) {
+        this.#driftCount = 0;
+        return null;
+      }
+      const first = this.#probeBuf[0] ?? dt;
+      if (Math.abs(dt - first) > first * 0.1) this.#driftCount = 0;
+      this.#probeBuf[this.#driftCount++] = dt;
+      if (this.#driftCount < this.#probeTarget) return null;
+      this.#driftCount = 0;
+    }
+    insertionSort(this.#probeSorted, this.#probeBuf, this.#probeTarget);
+    this.#refreshMs = medianSorted(this.#probeSorted, this.#probeTarget);
+    this.#isHighRefresh = this.#refreshMs < this.#highRefreshMs;
+    if (!this.#isHighRefresh) {
+      this.#divider = 1;
+      this.#rafPhase = 0;
+      this.#probeActive = false;
+      this.#probeFailures = 0;
+      this.#probeBlockedMs = 0;
+    }
+    this.#clearSamples();
+    this.#upHoldElapsedMs = 0;
+    return this.#emit(this.#isHighRefresh ? 'learned-refresh' : 'low-refresh', this.#refreshMs);
   }
 
   /** Records the latest resolved GPU pass duration sample, ms (may arrive 1-2 frames late). */
@@ -482,13 +503,19 @@ export class FramePacingController {
     return null;
   }
 
-  /**
-   * Resets learned display refresh and pacing state (call on canvas resize or tab visibility
-   * changes so the next 30 rAF deltas re-measure the current display's refresh interval).
-   */
+  /** Size and DPR change frame cost, not the display clock or failed-probe backoff. */
+  onResize(): void {
+    this.#clearSamples();
+    this.#lastGpuMs = 0;
+    this.#lastEvalMs = null;
+    this.#upHoldElapsedMs = 0;
+  }
+
+  /** Forget the display and pacing state for an explicit refresh reset. */
   resetRefresh(): FramePacingChange | null {
     const wasHalved = this.#divider === 2;
     this.#probeCount = 0;
+    this.#driftCount = 0;
     this.#prevRafMs = Number.NaN;
     this.#refreshMs = undefined;
     this.#isHighRefresh = false;

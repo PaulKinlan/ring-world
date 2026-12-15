@@ -211,7 +211,11 @@ describe('FramePacingController (120 Hz pacing, #4574)', () => {
   it('discards pre-resize costs and only changes refresh after sustained cadence drift', () => {
     const pacer = new FramePacingController({ minSamples: 3, settleFrames: 0 });
     let t = 0;
-    for (let i = 0; i <= 30; i++) pacer.beginRaf((t += 8));
+    const step = (dt: number) => {
+      t += dt;
+      return pacer.beginRaf(t);
+    };
+    for (let i = 0; i <= 30; i++) step(8);
     pacer.recordGpuSample(12);
     pacer.recordCpuSample(1);
     pacer.recordCpuSample(1);
@@ -219,11 +223,13 @@ describe('FramePacingController (120 Hz pacing, #4574)', () => {
     for (let i = 0; i < 3; i++) pacer.recordCpuSample(1);
     expect(pacer.divider).toBe(1);
 
-    for (let i = 0; i < 29; i++) pacer.beginRaf((t += 16));
-    pacer.beginRaf((t += 8));
-    for (let i = 0; i < 29; i++) pacer.beginRaf((t += 16));
+    for (let i = 0; i < 29; i++) step(16);
+    step(8);
+    for (let i = 0; i < 29; i++) step(16);
     expect(pacer.refreshMs).toBe(8);
-    expect(pacer.beginRaf(t + 16).refreshMs).toBe(16);
+    expect(step(16).refreshMs).toBe(16);
+    for (let i = 0; i < 30; i++) step(8);
+    expect(pacer.refreshMs).toBe(8);
   });
 
   it('keeps 60 Hz displays at full rate even when GPU+CPU frame time is 12 ms and tracks split GPU/CPU samples', () => {
