@@ -85,7 +85,8 @@ fn csPalette(tierId: f32, isBoostRing: bool, axialFrac: cs_f) -> cs_vec3 {
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  // Strictly outside NDC clip volume so culled quads never stretch to viewport center (0, 0).
+  out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
   out.uv = cs_vec2(cs_f(0.0));
   out.color = cs_vec3(cs_f(0.0));
   out.mode = cs_f(0.0);
@@ -161,10 +162,21 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
       frame.ring.x,
     );
     let worldPos = ringCenter + wingRight * (uCoord * ringRadius) + wingUp * ((vCoord * 2.0 - 1.0) * ringRadius);
-    let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
-    if (clip.w <= 1e-4) {
+    let clipRowW = vec4<f32>(
+      frame.viewProj[0].w,
+      frame.viewProj[1].w,
+      frame.viewProj[2].w,
+      frame.viewProj[3].w,
+    );
+    let centerW = dot(clipRowW, vec4<f32>(ringCenter, 1.0));
+    let minCornerW =
+      centerW -
+      abs(dot(clipRowW.xyz, wingRight)) * ringRadius -
+      abs(dot(clipRowW.xyz, wingUp)) * ringRadius;
+    if (centerW <= 0.15 || minCornerW <= 0.05) {
       return out;
     }
+    let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
     let fadeH = cs_f((1.0 - smoothstep(0.45, 1.0, ringPhase)) * intensity * pulse * 0.95);
     let starH = csSafeF16Vec3(cs.tint.rgb, 64.0);
     out.pos = clip;
@@ -175,13 +187,55 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   // Twin wingtip ionized ribbons trailing behind the craft along -fwdDir.
+  // Clip the ribbon segment uniformly against w = 0.15 so trailing vertices behind the camera
+  // never collapse a single triangle vertex toward screen center.
   let tipSign = select(-1.0, 1.0, subIdx == 1u);
   let tipOffset = wingRight * (tipSign * wingSpan);
-  let tailDs = n.base.x + tipOffset.x - fwdDir.x * (vCoord * trailLen);
-  let tailDu = n.base.y + tipOffset.y - fwdDir.y * (vCoord * trailLen);
-  let tailH = n.base.z + tipOffset.z - fwdDir.z * (vCoord * trailLen);
+  let startRel = cylinderCamRelPos(
+    n.base.x + tipOffset.x,
+    n.base.y + tipOffset.y,
+    n.base.z + tipOffset.z,
+    frame.cameraRing.z,
+    frame.ring.x,
+  );
+  let endRel = cylinderCamRelPos(
+    n.base.x + tipOffset.x - fwdDir.x * trailLen,
+    n.base.y + tipOffset.y - fwdDir.y * trailLen,
+    n.base.z + tipOffset.z - fwdDir.z * trailLen,
+    frame.cameraRing.z,
+    frame.ring.x,
+  );
+  let clipRowW = vec4<f32>(
+    frame.viewProj[0].w,
+    frame.viewProj[1].w,
+    frame.viewProj[2].w,
+    frame.viewProj[3].w,
+  );
+  let startW = dot(clipRowW, vec4<f32>(startRel, 1.0));
+  let endW = dot(clipRowW, vec4<f32>(endRel, 1.0));
+  let nearClipW = 0.15;
+  if (max(startW, endW) <= nearClipW) {
+    return out;
+  }
+  var v0 = 0.0;
+  var v1 = 1.0;
+  var p0 = startRel;
+  var p1 = endRel;
+  if (startW < nearClipW) {
+    let t = clamp((nearClipW - startW) / max(endW - startW, 1e-5), 0.0, 1.0);
+    p0 = mix(startRel, endRel, t);
+    v0 = t;
+  } else if (endW < nearClipW) {
+    let t = clamp((startW - nearClipW) / max(startW - endW, 1e-5), 0.0, 1.0);
+    p1 = mix(startRel, endRel, t);
+    v1 = t;
+  }
+  if (v1 - v0 <= 1e-4) {
+    return out;
+  }
 
-  let axialRel = cylinderCamRelPos(tailDs, tailDu, tailH, frame.cameraRing.z, frame.ring.x);
+  let axialRel = select(p0, p1, vCoord > 0.5);
+  let effV = select(v0, v1, vCoord > 0.5);
   let axialLen2 = dot(axialRel, axialRel);
   if (axialLen2 <= 1e-8) {
     return out;
@@ -195,17 +249,17 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     side = wingRight;
   }
 
-  let ribbonHalfW = clamp(wingSpan * 0.14, 0.18, 2.4) * (1.0 - 0.55 * vCoord);
-  let worldPos = axialRel + side * (uCoord * ribbonHalfW);
+  let ribbonHalfW = clamp(wingSpan * 0.14, 0.18, 2.4) * (1.0 - 0.55 * effV);
+  let axialW = dot(clipRowW, vec4<f32>(axialRel, 1.0));
+  let edgeSpanW = abs(dot(clipRowW.xyz, side)) * ribbonHalfW;
+  let safeHalfW = select(ribbonHalfW, min(ribbonHalfW, max(0.0, (axialW - 0.05) / max(abs(dot(clipRowW.xyz, side)), 1e-5))), axialW - edgeSpanW <= 0.05);
+  let worldPos = axialRel + side * (uCoord * safeHalfW);
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  if (clip.w <= 1e-4) {
-    return out;
-  }
 
   let starH = csSafeF16Vec3(cs.tint.rgb, 64.0);
-  let colH = csPalette(cs.craftMeta.x, false, cs_f(vCoord)) * starH;
+  let colH = csPalette(cs.craftMeta.x, false, cs_f(effV)) * starH;
   out.pos = clip;
-  out.uv = cs_vec2(cs_f(uCoord), cs_f(vCoord));
+  out.uv = cs_vec2(cs_f(uCoord), cs_f(effV));
   out.color = colH * cs_f(intensity * pulse * 0.92);
   out.mode = cs_f(0.0);
   return out;
