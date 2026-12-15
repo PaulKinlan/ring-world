@@ -308,6 +308,7 @@ fn evaluateTerrainSurfaceFar(
     }
   }
 
+  albedo = surfaceApplyFogHueShift(albedo, d);
   let enabledH = sm_f(enabledMix);
   let finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
   let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);

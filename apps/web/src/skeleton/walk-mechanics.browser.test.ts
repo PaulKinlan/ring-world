@@ -36,11 +36,11 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     const msg = document.createElement('div');
     document.body.append(canvas, msg);
 
-    // Walk the original amber-hollow hills (#4785). The optional sector search races
-    // the first keydown and can send a second setRing with a different spawn and
-    // heading (#6274). Also avoid writing walkDistanceM to shared storage (#4818).
+    // Walk the original amber-hollow hills (#4785). Opt out of arrival-mutating flags
+    // (sector search #6274, first-light arrival framing #6641) so walk physics is tested
+    // deterministically, and avoid writing walkDistanceM to shared storage (#4818).
     const loc = new URL(
-      'http://localhost/r/amber-hollow?flags=no-app-sector-link-landing,no-expedition-journal',
+      'http://localhost/r/amber-hollow?flags=no-app-sector-link-landing,no-expedition-journal,no-first-light',
     );
     active = startSkeleton({
       canvas,
@@ -51,6 +51,7 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     });
     await active.app.started;
     await active.applied;
+    await active.app.ringReady;
 
     // The first live view can take a while when the full check runs other skeleton boots next to
     // this one (#5131); fail with a clear message instead of a bare `spec missing`.

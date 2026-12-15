@@ -10,6 +10,7 @@ import {
   FDN_F32_IN_RW4,
   FDN_F32_KNEE,
   FDN_F32_METALLIC,
+  FDN_F32_PEAK,
   FDN_F32_WET_ALPHA,
   FDN_F32_WET_TGT,
   FDN_I32_HAS_RIGHT,
@@ -21,12 +22,17 @@ import {
   createModalSimdInstance,
   MODAL_F32_CEIL,
   MODAL_F32_KNEE,
+  MODAL_F32_MASTER_ALPHA,
+  MODAL_F32_MASTER_ENV,
+  MODAL_F32_MASTER_TGT,
   MODAL_F32_NOISE_GAIN_L,
   MODAL_F32_NOISE_GAIN_R,
+  MODAL_F32_POST_LP_ALPHA,
   MODAL_F32_SVF_A1,
   MODAL_F32_SVF_A2,
   MODAL_F32_SVF_A3,
   MODAL_F32_SVF_BP_W,
+  MODAL_I32_LIM_MODE,
   MODAL_I32_MONO,
   MODAL_I32_QUAD_COUNT,
   MODAL_I32_SVF_ENABLE,
@@ -218,8 +224,116 @@ describe('dsp-wasm shared v128 SIMD kernels', () => {
     expect(maxAbsDiff(wasm.outL, ts.outL, 128)).toBeLessThanOrEqual(2e-5);
   });
 
-  it('maintains <= 2e-5 float32 parity between fdn-simd WASM and TS fallback in both reverb and tail modes', () => {
-    for (const mode of [0, 1]) {
+  it('maintains <= 2e-5 float32 parity for modal-simd steady-state phasors (ovR=2, integer, non-integer wrap), fused post-LP, and tanh limiter', () => {
+    const wasm = createModalSimdInstance(false);
+    const ts = createModalSimdInstance(true);
+    expect(wasm.usingWasm).toBe(true);
+
+    for (const k of [wasm, ts]) {
+      k.i32[MODAL_I32_QUAD_COUNT] = 3;
+      k.f32[MODAL_F32_POST_LP_ALPHA] = 0.22;
+      k.i32[MODAL_I32_LIM_MODE] = 1;
+      k.f32[MODAL_F32_KNEE] = 0.65;
+      k.f32[MODAL_F32_CEIL] = 0.9;
+      k.f32[MODAL_F32_MASTER_ENV] = 2.4;
+      k.f32[MODAL_F32_MASTER_TGT] = 2.4;
+      k.f32[MODAL_F32_MASTER_ALPHA] = 1;
+
+      // Quad 0: allOv2 steady-state continuous voices (music voice pattern)
+      k.setSlot(0, {
+        active: true,
+        elapsedSamples: 4,
+        attackSamples: 1,
+        phaseIncTurns: 261.63 / 48_000,
+        env: 0.65,
+        targetAmp: 0.65,
+        decayMul: 0.002,
+        panL: 0.8,
+        panR: 0.5,
+        overtoneRatio: 2.0,
+        overtoneAmp: 0.3,
+      });
+      k.setSlot(1, {
+        active: true,
+        elapsedSamples: 4,
+        attackSamples: 1,
+        phaseIncTurns: 392.0 / 48_000,
+        env: 0.55,
+        targetAmp: 0.55,
+        decayMul: 0.002,
+        panL: 0.45,
+        panR: 0.85,
+        overtoneRatio: 2.0,
+        overtoneAmp: 0.25,
+      });
+      // Quad 1: integer non-2 overtone + shimmer steady-state one-shot retirement
+      k.setSlot(4, {
+        active: true,
+        elapsedSamples: 8,
+        attackSamples: 1,
+        phaseIncTurns: 740 / 48_000,
+        env: 0.5,
+        decayMul: 0.992,
+        targetAmp: -1,
+        panL: 0.7,
+        panR: 0.7,
+        overtoneRatio: 3.0,
+        overtoneAmp: 0.25,
+        shimmerIncTurns: 6.2 / 48_000,
+        shimmerDepth: 0.2,
+      });
+      // Quad 2: non-integer overtone ratios (1.5 & 2.756) across frequent ph4 wraps
+      k.setSlot(8, {
+        active: true,
+        elapsedSamples: 8,
+        attackSamples: 1,
+        phaseIncTurns: 1850 / 48_000,
+        env: 0.95,
+        decayMul: 0.999,
+        targetAmp: -1,
+        panL: 0.9,
+        panR: 0.3,
+        overtoneRatio: 2.756,
+        overtoneAmp: 0.35,
+      });
+      k.setSlot(9, {
+        active: true,
+        elapsedSamples: 8,
+        attackSamples: 1,
+        phaseIncTurns: 1320 / 48_000,
+        env: 0.85,
+        decayMul: 0.999,
+        targetAmp: -1,
+        panL: 0.3,
+        panR: 0.9,
+        overtoneRatio: 1.5,
+        overtoneAmp: 0.4,
+      });
+    }
+
+    for (const blockFrames of [128, 128, 131, 512, 1024]) {
+      const wAct = wasm.renderBlock(blockFrames);
+      const tAct = ts.renderBlock(blockFrames);
+      expect(wAct).toBe(tAct);
+      expect(maxAbsDiff(wasm.outL, ts.outL, blockFrames)).toBeLessThanOrEqual(2e-5);
+      expect(maxAbsDiff(wasm.outR, ts.outR, blockFrames)).toBeLessThanOrEqual(2e-5);
+    }
+
+    // Overdrive tanh limiter past |x| > 9 saturation + mono fold + master ramp
+    for (const k of [wasm, ts]) {
+      k.f32[MODAL_F32_MASTER_ENV] = 8.0;
+      k.f32[MODAL_F32_MASTER_TGT] = 12.0;
+      k.f32[MODAL_F32_MASTER_ALPHA] = 0.05;
+      k.i32[MODAL_I32_MONO] = 1;
+    }
+    wasm.renderBlock(128);
+    ts.renderBlock(128);
+    expect(maxAbsDiff(wasm.outL, wasm.outR, 128)).toBe(0);
+    expect(maxAbsDiff(wasm.outL, ts.outL, 128)).toBeLessThanOrEqual(2e-5);
+  });
+
+  it('maintains <= 2e-5 float32 parity between fdn-simd WASM and TS fallback in reverb, tail, and dry+wet tail modes', () => {
+    for (const mode of [0, 1, 2]) {
       const wasm = createFdnSimdInstance([547, 739, 983, 1307], false);
       const ts = createFdnSimdInstance([547, 739, 983, 1307], true);
       expect(wasm.usingWasm).toBe(true);
@@ -231,8 +345,8 @@ describe('dsp-wasm shared v128 SIMD kernels', () => {
         k.f32[FDN_F32_DAMP] = 0.35;
         k.f32[FDN_F32_METALLIC] = 0.6;
         k.f32[FDN_F32_WET_TGT] = 0.8;
-        k.f32[FDN_F32_WET_ALPHA] = mode === 1 ? 1.0 : 0.05;
-        k.f32[FDN_F32_DRY_SCALE] = 0.35;
+        k.f32[FDN_F32_WET_ALPHA] = mode >= 1 ? 1.0 : 0.05;
+        k.f32[FDN_F32_DRY_SCALE] = mode === 2 ? 0.85 : 0.35;
         k.f32[FDN_F32_KNEE] = 0.72;
         k.f32[FDN_F32_CEIL] = 0.94;
         for (let ch = 0; ch < 4; ch++) k.f32[FDN_F32_FB4 + ch] = 0.78 - ch * 0.02;
@@ -253,12 +367,19 @@ describe('dsp-wasm shared v128 SIMD kernels', () => {
           if (b === 0) {
             k.inL[0] = 0.9;
             k.inR[1] = -0.8;
+          } else if (b === 4) {
+            // Exercise high-amplitude Padé tanh doubling (|x| > 2.5) and saturation (|x| > 9)
+            k.inL[0] = 6.0;
+            k.inR[0] = -10.5;
           }
           k.i32[FDN_I32_MONO] = b >= 8 ? 1 : 0;
           k.processBlock(128);
         }
         expect(maxAbsDiff(wasm.outL, ts.outL, 128)).toBeLessThanOrEqual(2e-5);
         expect(maxAbsDiff(wasm.outR, ts.outR, 128)).toBeLessThanOrEqual(2e-5);
+        expect(
+          Math.abs((wasm.f32[FDN_F32_PEAK] ?? 0) - (ts.f32[FDN_F32_PEAK] ?? 0)),
+        ).toBeLessThanOrEqual(2e-5);
         if (b >= 8) {
           expect(maxAbsDiff(wasm.outL, wasm.outR, 128)).toBe(0);
         }

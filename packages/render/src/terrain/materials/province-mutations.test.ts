@@ -154,5 +154,20 @@ describe('ring-seeded province surface mutations across 19 PBR surfaces (#5677)'
       expect(r).toBeGreaterThanOrEqual(0.08);
       expect(r).toBeLessThanOrEqual(0.99);
     }
+
+    // Worldgen 0.5-centered fog tints recenter cleanly into [-0.18, 0.18] preserving hue instead of saturating to gray (#6620).
+    const wgCentered = applyRingProvinceMutation(base, {
+      styleId: base.id,
+      layerIndices: [14, 15, 16, 13],
+      strataStepMul: 1,
+      strataStrengthDelta: 0,
+      wetnessBias: 0,
+      roughnessOffset: 0,
+      tileScaleMul: 1,
+      fogHueShiftRgb: [0.32, 0.47, 0.62],
+    });
+    expect(wgCentered.fogHueShiftRgb[0]).toBeCloseTo(-0.09, 5);
+    expect(wgCentered.fogHueShiftRgb[1]).toBeCloseTo(-0.015, 5);
+    expect(wgCentered.fogHueShiftRgb[2]).toBeCloseTo(0.06, 5);
   });
 });
