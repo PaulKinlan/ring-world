@@ -287,6 +287,22 @@ const LAYERS_CHUNK_GROUP = {
   includeDependenciesRecursively: false,
 } as const;
 
+/**
+ * Stage-2 / opt-in `@arcward/render` subsystems (`#6420`): prevents Stage-2 and opt-in
+ * shared modules (`models`, `sky-delighters`, `micro-ecology`, `shader-debug`, non-Stage-1
+ * `shadows/*`, Stage-2 pass dirs, etc.) from pooling into `render-shared` while keeping
+ * `render-boot` and `default-passes` completely free of `render-stage2-shared` imports.
+ */
+const RENDER_STAGE2_SHARED_GROUP = {
+  name: 'render-stage2-shared',
+  test: /packages[\\/]render[\\/]src[\\/](?:(?:arch-optics|building|caves-lighting|clouds|contact-shadows|digging|echo-stones|ecology|fauna|groundcover|habitat-lights|hero-landmarks|micro-ecology|micro-life|models|prepass|scene-copy|shader-debug|sky-delighters|surfaces|trees|underground-caves|waterfalls|weather|world-markings|world-screens)[\\/]|shadows[\\/](?!(?:resources|layout|shadow-at)\.ts$|shadow-sample\.wgsl)|ambient[\\/](?!resources\.ts$|ambient-at\.wgsl)|terrain[\\/]synthetic[\\/])(?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 1_200_000,
+  priority: 17,
+  includeDependenciesRecursively: false,
+} as const;
+
 const RENDER_SHARED_GROUP = {
   name: 'render-shared',
   test: /packages[\\/]render[\\/]src[\\/](?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
@@ -379,6 +395,7 @@ export function createRolldownChunkConfig(
       ? [
           WORKER_CORE_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
+          RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,
           SIM_SHARED_GROUP,
@@ -398,6 +415,7 @@ export function createRolldownChunkConfig(
           MAIN_LIGHT_LAZY_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
           MAIN_BOOT_SIM_GROUP,
+          RENDER_STAGE2_SHARED_GROUP,
           RENDER_SHARED_GROUP,
           SIM_SHARED_GROUP,
           MAIN_BOOT_WORLDGEN_GROUP,
