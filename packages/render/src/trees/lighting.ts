@@ -279,4 +279,125 @@ fn shadeTreeSurface(
   let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
   return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);
 }
+
+fn treeSafeSunVis() -> f32 {
+  let rawSunVis = frame.sunDir.w;
+  return select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
+  );
+}
+
+fn treeSafeSunCol() -> vec3<f32> {
+  let rawSun = frame.sunColor.rgb;
+  return select(
+    select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
+    rawSun,
+    (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
+  );
+}
+
+// View-dependent Schlick grazing waxy-cuticle sky sheen (F0 = 0.035) active even on shadowed
+// and dusk/night foliage crowns, matching terrain.wgsl horizon sky-reflection tint at zero extra fetches.
+fn shadeTreeCuticleSkySheen(
+  worldN: vec3<f32>,
+  viewDir: vec3<f32>,
+  distM: f32,
+  isLeaf: f32,
+) -> vec3<f32> {
+  if (isLeaf <= 0.02 || distM >= 420.0) {
+    return vec3<f32>(0.0);
+  }
+  let rawN = safeNormalizeTree(worldN, vec3<f32>(0.0, 0.0, 1.0));
+  let V = safeNormalizeTree(viewDir, vec3<f32>(0.0, 0.0, 1.0));
+  var nSide = rawN;
+  if (dot(nSide, V) < 0.0) {
+    nSide = -nSide;
+  }
+  let Nh = tvec3(nSide);
+  let Vh = tvec3(V);
+  let ndotv = clamp(dot(Nh, Vh), tf16(0.001), tf16(1.0));
+  let omv = tf16(1.0) - ndotv;
+  let omv2 = omv * omv;
+  let fresnel = tf16(0.035) + tf16(0.615) * (omv2 * omv2 * omv);
+  let R = reflect(-Vh, Nh);
+  let rUp = clamp(R.z, tf16(0.0), tf16(1.0));
+  let omr = tf16(1.0) - rUp;
+  let sunVisH = tf16(treeSafeSunVis());
+  let sunColH = tvec3(min(treeSafeSunCol(), vec3<f32>(16.0)));
+  let skyEnvDay =
+    sunColH *
+    mix(tvec3(tf16(0.10), tf16(0.17), tf16(0.30)), tvec3(tf16(0.36), tf16(0.48), tf16(0.66)), omr * omr) *
+    (tf16(0.14) + tf16(0.86) * sunVisH);
+  let skyEnvCol = mix(
+    tvec3(tf16(0.008), tf16(0.012), tf16(0.022)),
+    skyEnvDay,
+    smoothstep(tf16(0.0), tf16(0.15), sunVisH),
+  );
+  let skyReflVis = smoothstep(tf16(-0.18), tf16(0.22), R.z);
+  let distFade = tf16(1.0 - smoothstep(120.0, 420.0, distM));
+  return treeHdrClamp(vec3<f32>(skyEnvCol * (fresnel * skyReflVis * distFade * tf16(isLeaf) * tf16(0.42))));
+}
+
+// Close-range (< 90 m) LOD0 sunlit GGX micro-specular highlight over frond-vein perturbed normals.
+fn shadeTreeFrondVeinGgx(
+  worldN: vec3<f32>,
+  viewDir: vec3<f32>,
+  distM: f32,
+  isLeaf: f32,
+  frondTrans: f32,
+) -> vec3<f32> {
+  let sunVis = treeSafeSunVis();
+  if (isLeaf <= 0.5 || distM >= 90.0 || sunVis <= 1e-4) {
+    return vec3<f32>(0.0);
+  }
+  let rawN = safeNormalizeTree(worldN, vec3<f32>(0.0, 0.0, 1.0));
+  let V = safeNormalizeTree(viewDir, vec3<f32>(0.0, 0.0, 1.0));
+  let L = safeNormalizeTree(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+  var nSide = rawN;
+  if (dot(nSide, V) < 0.0) {
+    nSide = -nSide;
+  }
+  let ndotl = max(dot(nSide, L), 0.0);
+  if (ndotl <= 1e-4) {
+    return vec3<f32>(0.0);
+  }
+  let ndotv = clamp(dot(nSide, V), 0.001, 1.0);
+  let H = safeNormalizeTree(L + V, nSide);
+  let ndoth = clamp(dot(nSide, H), 0.0, 1.0);
+  if (ndoth <= 1e-4) {
+    return vec3<f32>(0.0);
+  }
+  let vdoth = clamp(dot(V, H), 0.0, 1.0);
+  let tClamped = clamp(frondTrans, 0.0, 1.0);
+  let a = mix(0.28, 0.16, tClamped);
+  let a2 = a * a;
+  let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+  let omvh = 1.0 - vdoth;
+  let omvh2 = omvh * omvh;
+  let fresnel = 0.035 + 0.58 * (omvh2 * omvh2 * omvh);
+  let kG = mix(0.26, 0.18, tClamped);
+  let visDenom = max((ndotl * (1.0 - kG) + kG) * (ndotv * (1.0 - kG) + kG), 0.08);
+  let ct = min((a2 * 0.318309886) / (denom * denom * 4.0 * visDenom) * fresnel * ndotl, 3.0);
+  let distFade = 1.0 - smoothstep(45.0, 90.0, distM);
+  let sunCol = min(treeSafeSunCol(), vec3<f32>(16.0));
+  return treeHdrClamp(sunCol * (ct * distFade * sunVis * smoothstep(0.05, 0.35, ndotl) * 0.55));
+}
+
+fn shadeTreeCrownDetail(
+  frondN: vec3<f32>,
+  viewDirDist: vec4<f32>,
+  isLeaf: f32,
+  isLod0: bool,
+  frondTrans: f32,
+) -> vec3<f32> {
+  let sheen = shadeTreeCuticleSkySheen(frondN, viewDirDist.xyz, viewDirDist.w, isLeaf);
+  if (!isLod0) {
+    return sheen;
+  }
+  return treeHdrClamp(
+    sheen + shadeTreeFrondVeinGgx(frondN, viewDirDist.xyz, viewDirDist.w, isLeaf, frondTrans),
+  );
+}
 `;
