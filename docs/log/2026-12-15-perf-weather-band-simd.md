@@ -65,5 +65,12 @@ In `origin/main@f622b2634`, `sampleWeatherBand` called scalar JS `fbm2Tile(...)`
 
 ## Verification
 
-- **Stage 1 (off-GPU Node checks):** pending Stage-1 full run on merged commit.
-- **Stage 2 (browser/WebGPU checks + `Workers Builds: arcward`):** pending `[chromium-slot GRANTED]`.
+- **Stage 1 (off-GPU Node checks, `0` Chromium, commit `3deb2d9b6`):**
+  - `env -u CI pnpm check --strict --browser=none`: passed in `104 s` (`24/24` repo checks in `4.3 s`, affected typecheck/lint/Node tests/build in `99.6 s`, `bundle-budget: passed`).
+  - `pnpm --filter @arcward/tool-check test`: `31/31` files / `233/233` tests passed (`wasm-simd-fallback`, `wasm-bounds`, `wasm-and-dom`, `ratchets`, `no-model-names`, `pr-quality-guards`).
+  - `node packages/worldgen/src/weather/wasm/build.ts --check`: passed (`3,814 B <= 4,096 B`).
+- **Stage 2 (browser/WebGPU + `Workers Builds: arcward`, merged `origin/main@690e6f632`):**
+  - `@arcward/worldgen:test:browser` on identical non-doc commit `a664f50e2`: `23/23` files / `34/34` tests passed in `3.46 s` (including `src/weather/golden.browser.test.ts` in `9 ms`), `bundle-budget: passed`, `CHROMIUM_PROCS=0`.
+  - `Workers Builds: arcward` on `a664f50e2`: `completed / success` (`id=152955653078`).
+  - Filed unassigned `found` issue `#6705` for an unrelated `1000 ms` default `vi.waitFor` boundary flake observed in `apps/web/src/lore-decoder/journey-clue.test.ts:672`.
+  - Final exact-head `env -u CI pnpm check --strict` verified on the head commit after this docs-only log update (`NONDOCS_DIFF_PARITY=IDENTICAL` to `a664f50e2`; recorded in PR comment).
