@@ -671,7 +671,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'cloud-forest-v1',
-    pairingFlags: ['canopy-mist', 'valley-mist', 'cloud-glory'],
+    pairingFlags: ['canopy-mist', 'valley-mist', 'cloud-glories'],
   },
   {
     id: 'turquoise-cenotes',

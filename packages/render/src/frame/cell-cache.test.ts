@@ -21,7 +21,7 @@ import { createCalderaGlowScratch, packCalderaGlowInto } from '../caldera-glow/p
 import { CanopyMistCellCache, packCanopyMistInto } from '../canopy-mist/placement.ts';
 import { createCanyonShimmerPass } from '../canyon-shimmer/pass.ts';
 import { createCliffSprayScratch, packCliffSprayInto } from '../cliff-spray/placement.ts';
-import { CloudGloryPass } from '../cloud-glory/pass.ts';
+import { type CloudGloriesPass, createCloudGloriesPass } from '../cloud-glories/pass.ts';
 import { createCoastalSurfScratch, packCoastalSurfInto } from '../coastal-surf/placement.ts';
 import { DiamondDustPass } from '../diamond-dust/pass.ts';
 import { createDiamondDustScratch, packDiamondDustInto } from '../diamond-dust/placement.ts';
@@ -1851,10 +1851,10 @@ describe('BoundedCellCache', () => {
       },
       // Batch 3: Weather / Storm / Rare Optical (6)
       {
-        name: 'cloud-glory',
-        create: () => new CloudGloryPass(),
+        name: 'cloud-glories',
+        create: () => createCloudGloriesPass(),
         activate: (p, gpu) => {
-          (p as CloudGloryPass).setDebugOverride({
+          (p as CloudGloriesPass).setDebugOverride({
             sunDir: [-Math.cos(0.4) * 0.6, -Math.sin(0.4) * 0.6, 0.8],
             sunVisible: 1,
             strength: 1,
