@@ -26,5 +26,11 @@ During the Chrome Capabilities & Modern Web Platform audit on `origin/main@8b536
 
 ## Verification
 
-- Stage 1 (`--browser=none`, `0` Chromium): pending run.
-- Stage 2 (full `pnpm check --strict` with browser suites): pending `[chromium-slot]`.
+- **Stage 1 (`0` Chromium, `pnpm check --strict --browser=none`):**
+  - `repo checks`: `24/24` passed (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, ratchets`).
+  - Affected packages (`7/7` Turbo tasks):
+    - `@arcward/ui`: `lint` (`329` files clean), `typecheck`, `test:node` `73/73` files / `371/371` tests passed.
+    - `@arcward/web`: `lint` (`1809` files clean), `typecheck`, `build`, `test:node` `471/471` files / `2861/2861` tests passed (`[worklet-dist] worklets=35 jsAssets=668 preloads=8 bootClosure=70`).
+  - `bundle-budget`: passed (`0` cold-boot bloat — `glass-hud` stays behind opt-in dynamic `import()`).
+  - Source LOC caps: `packages/ui/src/world-screens/html-in-canvas.ts` `599 <= 600`, `apps/web/src/world-screens/boot.ts` `592 <= 600`, `apps/web/src/glass-hud/bitmap-bridge.ts` `367 <= 600`, `apps/web/src/glass-hud/surface-host.ts` `526 <= 600`, `apps/web/src/glass-hud/controller.ts` `598 <= 600`.
+- **Stage 2 (full `pnpm check --strict` with Chromium browser suites):** pending `[chromium-slot]`.
