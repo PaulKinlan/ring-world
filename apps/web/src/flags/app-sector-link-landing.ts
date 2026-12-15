@@ -9,7 +9,7 @@ import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
-import { type Place, placeFromAddress, timeForT } from '../world.ts';
+import { placeFromAddress, timeForT } from '../world.ts';
 
 export const SECTOR_LINK_LANDING_FLAG = 'app-sector-link-landing';
 
@@ -31,35 +31,17 @@ const flag: FeatureFlag = {
     const sim = app.sim;
     if (!spec || !sim) return undefined;
     const address = app.address;
+    // Bare ring links (no sector) already resolved `findStartPlace` -> `arrival-sightline` before
+    // `app.started`; keep sector-wide landing strictly for `/r/<ring>/<sector>` without coords.
+    if (address.sector === undefined) return undefined;
     // Links with explicit coordinates or altitude stay untouched.
     if (address.alt !== undefined) return undefined;
-    if (address.sector !== undefined && (address.x !== undefined || address.y !== undefined)) {
+    if (address.x !== undefined || address.y !== undefined) {
       return undefined;
     }
 
     const basePlace = placeFromAddress(spec, address);
     if (!basePlace) return undefined;
-
-    // `startApp()` already ran `findStartPlace` before `app.started` resolved for bare ring
-    // links and recorded that spawn in `readCurrentView()`; reuse it to avoid spawning a
-    // duplicate `start-view` worker right after boot (#5620).
-    let resolvedStartPlace: Place | undefined;
-    if (address.sector === undefined) {
-      const current = app.readCurrentView?.();
-      if (
-        current &&
-        Number.isFinite(current.pos.ts0) &&
-        Number.isFinite(current.pos.s) &&
-        Number.isFinite(current.pos.u) &&
-        Number.isFinite(current.look[0]) &&
-        Number.isFinite(current.look[1])
-      ) {
-        resolvedStartPlace = {
-          pos: { ts0: current.pos.ts0, s: current.pos.s, u: current.pos.u, h: 0 },
-          look: address.look !== undefined ? basePlace.look : [current.look[0], current.look[1]],
-        };
-      }
-    }
 
     let disposeWorkerPool: (() => void) | null = null;
     const disposePool = () => {
@@ -94,7 +76,6 @@ const flag: FeatureFlag = {
         if (workerPool) disposeWorkerPool = workerPool.dispose;
         void findSectorLandingPlace(spec, address, basePlace, {
           signal: ac.signal,
-          ...(resolvedStartPlace ? { resolvedStartPlace } : {}),
           ...(workerPool ? { jobPool: workerPool.pool } : {}),
         })
           .then(

@@ -1981,4 +1981,109 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
     expect(floraCalls.at(-1)).not.toBeNull();
     expect(surfaceCalls.at(-1)?.opts).toEqual({ mutation: null, provinceMutations: false });
   });
+
+  it('dispatches genOverview immediately on setRing before onPasses when sky flags are present and uploads completed bands on Frame 1 without duplicate jobs (#6358)', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    const uploads: OverviewData[] = [];
+    const skirtUploads: OverviewData[] = [];
+    const pools: unknown[] = [];
+    const skyPass = (out: OverviewData[]) =>
+      ({ name: 'sky', uploadOverview: (d: OverviewData) => out.push(d) }) as unknown as RenderPass;
+
+    link.onInit?.({ ...init(2), flags: ['atmo-hifi'] } as unknown as RenderInit);
+    link.onRing?.(spec);
+
+    // Overview generation begins immediately during GPU/shader setup before onPasses fires.
+    expect(f.log).toEqual(['broadcast:setRing', 'submit:genOverview', 'submit:genOverview']);
+    const earlyJobs = f.sent.filter((s) => s.job.kind === 'genOverview');
+    expect(earlyJobs).toHaveLength(2);
+
+    // First band completes before onPasses arrives; second band finishes afterwards.
+    earlyJobs[0]?.resolve(band(earlyJobs[0].job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads).toHaveLength(0);
+    expect(link.overviewBands).toBe(1);
+
+    const terrain = {
+      name: 'terrain',
+      setJobPool: (p: unknown) => pools.push(p),
+    } as unknown as RenderPass;
+    link.onPasses?.([skyPass(uploads), terrain], spec);
+    expect(pools).toEqual([f.pool]);
+    // Completed band uploads immediately on Frame 1 with zero duplicate genOverview submissions.
+    expect(uploads).toHaveLength(1);
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview')).toHaveLength(2);
+
+    earlyJobs[1]?.resolve(band(earlyJobs[1].job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads).toHaveLength(2);
+    expect(link.overviewBands).toBe(2);
+
+    // Subsequent onPasses (e.g. Stage-2 skirt mount or device recovery) replays all bands with 0 duplicates.
+    link.onPasses?.([skyPass(uploads), skyPass(skirtUploads), terrain], spec);
+    expect(skirtUploads).toHaveLength(2);
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview')).toHaveLength(2);
+  });
+
+  it('starts early genOverview when onRing arrives before onInit with sky flags (#6358)', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    link.onRing?.(spec);
+    expect(f.sent).toEqual([]);
+
+    link.onInit?.({ ...init(2), flags: ['render-sky'] } as unknown as RenderInit);
+    expect(f.log).toEqual(['broadcast:setRing', 'submit:genOverview', 'submit:genOverview']);
+    expect(f.sent.every((s) => s.job.kind === 'genOverview')).toBe(true);
+  });
+
+  it('cancels stale early genOverview jobs on ring switch before onPasses (#6358)', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    const ringA = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const ringB = ringSpecFromName('crimson-orbit', presets.small).spec;
+    const uploads: OverviewData[] = [];
+    const skyPass = {
+      name: 'sky',
+      uploadOverview: (d: OverviewData) => uploads.push(d),
+    } as unknown as RenderPass;
+
+    link.onInit?.({ ...init(2), flags: ['atmo-hifi'] } as unknown as RenderInit);
+    link.onRing?.(ringA);
+    const jobsA = f.sent.slice();
+    expect(jobsA).toHaveLength(2);
+
+    link.onRing?.(ringB);
+    expect(f.cancelled).toEqual([0, 1]);
+    const jobsB = f.sent.slice(2);
+    expect(jobsB).toHaveLength(2);
+
+    // Late answer from ringA is ignored; ringB bands upload on onPasses.
+    jobsA[0]?.resolve(band(jobsA[0].job));
+    for (const j of jobsB) j.resolve(band(j.job));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    link.onPasses?.([skyPass], ringB);
+    expect(uploads).toHaveLength(2);
+    for (const u of uploads) expect(u.ringKey).toBe(ringKey(ringB));
+  });
+
+  it('suppresses early overview without sky flags and cancels early jobs if onPasses has zero overview takers (#6358)', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool, opfsCache: null });
+    link.onInit?.({ ...init(2), flags: ['terrain'] } as unknown as RenderInit);
+    link.onRing?.(spec);
+    expect(f.sent).toEqual([]);
+
+    link.onInit?.({ ...init(2), flags: ['atmo-hifi'] } as unknown as RenderInit);
+    link.onRing?.(spec);
+    expect(f.sent).toHaveLength(2);
+
+    link.onPasses?.([{ name: 'terrain', setJobPool() {} } as unknown as RenderPass], spec);
+    expect(f.cancelled).toEqual([0, 1]);
+    expect(link.overviewBands).toBe(0);
+  });
 });

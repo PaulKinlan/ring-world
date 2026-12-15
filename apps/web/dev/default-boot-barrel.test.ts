@@ -22,7 +22,9 @@ describe('apps/web/dev/default-boot-barrel (#5607)', () => {
       expect(rel).not.toMatch(/audio-director\/engines\//);
     }
     for (const excluded of [
+      'src/integration/detmath-seed.ts',
       'src/integration/start-view.ts',
+      'src/integration/start-view-client.ts',
       'src/world-lab/boot.ts',
       'src/ring-minimap/boot.ts',
       'src/onboarding/onboarding-boot.ts',
