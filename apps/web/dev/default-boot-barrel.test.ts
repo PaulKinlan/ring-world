@@ -33,10 +33,15 @@ describe('apps/web/dev/default-boot-barrel (#5607, #6443)', () => {
       'src/world-lab/boot.ts',
       'src/ring-minimap/boot.ts',
       'src/onboarding/onboarding-boot.ts',
+      'src/audio-director/boot.ts',
       'src/audio-director/engines/volcanic.ts',
+      'src/audio/ambience-boot.ts',
+      'src/flag-hub/boot.ts',
+      '../../packages/ui/src/panels/flag-hub/panel.ts',
     ]) {
       expect(unique.has(excluded)).toBe(false);
     }
+    expect(unique.has('src/flag-hub/stub.ts')).toBe(true);
   });
 
   it('generates a static namespace map and rewrites core vs world dynamic imports to separate barrels', () => {

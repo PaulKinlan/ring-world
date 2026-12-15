@@ -153,9 +153,21 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
       true,
     );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/flag-hub/stub.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/flag-hub/boot.ts')).toBe(
+      false,
+    );
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/packages/ui/src/panels/flag-hub/panel.ts'),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/audio-director/boot.ts'),
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/audio/ambience-boot.ts'),
+    ).toBe(false);
     expect(
       mainOnly.matchesGroup(
         'boot-features',
@@ -299,6 +311,10 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'sim/src/transit/wasm',
       'terraced-garden-wasm',
       'volcanic-caldera-wasm',
+      'src/audio-director/boot.ts',
+      'src/audio/ambience-boot.ts',
+      'src/flag-hub/boot.ts',
+      'panels/flag-hub/panel.ts',
     ];
     for (const chunk of seen) {
       for (const re of forbiddenChunks) {
