@@ -1,27 +1,17 @@
 // Lazy feature flag `?flags=gear` for Wave M5-C Gear Progression, Survey Lens Visor & Station Repair (#1472, #1808).
 // Dynamic import inside `apply(app)` ensures zero extra bytes on bare `/` when off.
-import { defaultWorkers } from '../app.ts';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import {
+  claimBootPort,
+  closeBootPortQuietly,
+  configureDeclarativeBoot,
+  type FeatureFlag,
+} from '../skeleton/flag-helpers.ts';
 
 export const GEAR_WEB_FLAG = 'gear';
 const GEAR_PORT_FLAG = '__arcwardGearPort';
-
-interface PendingRenderPort {
-  readonly port1: MessagePort;
-  readonly port2: MessagePort;
-  port2Transferred: boolean;
-  claimed: boolean;
-}
-
-const pendingPorts: PendingRenderPort[] = [];
-
-function closePortQuietly(port: MessagePort): void {
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
-}
+const GEAR_BOOT = {
+  bootPorts: [{ worker: 'render', token: GEAR_PORT_FLAG }],
+} as const;
 
 const gearFlag: FeatureFlag = {
   name: GEAR_WEB_FLAG,
@@ -34,45 +24,9 @@ const gearFlag: FeatureFlag = {
   },
   turnsOn:
     'Survey lenses (Shift+V), pressurized rim suits, shelter beacons & relay repairs (Wave M5-C gear HUD)',
-  configure(boot) {
-    if (typeof MessageChannel !== 'function') return undefined;
-    const baseWorkers = boot.workers ?? defaultWorkers;
-    const channel = new MessageChannel();
-    const entry: PendingRenderPort = {
-      port1: channel.port1,
-      port2: channel.port2,
-      port2Transferred: false,
-      claimed: false,
-    };
-    pendingPorts.push(entry);
-
-    boot.workers = (kind, index) => {
-      const worker = baseWorkers(kind, index);
-      if (kind === 'render' && !entry.port2Transferred) {
-        entry.port2Transferred = true;
-        try {
-          worker.postMessage({ [GEAR_PORT_FLAG]: true, port: entry.port2 }, [entry.port2]);
-        } catch {
-          closePortQuietly(entry.port2);
-        }
-      }
-      return worker;
-    };
-
-    return () => {
-      const idx = pendingPorts.indexOf(entry);
-      if (idx >= 0) pendingPorts.splice(idx, 1);
-      if (!entry.claimed) closePortQuietly(entry.port1);
-      if (!entry.port2Transferred) closePortQuietly(entry.port2);
-    };
-  },
+  configure: (boot) => configureDeclarativeBoot(GEAR_BOOT, boot),
   apply(app) {
-    const pending = pendingPorts.shift();
-    let renderPort: MessagePort | null = null;
-    if (pending) {
-      pending.claimed = true;
-      renderPort = pending.port1;
-    }
+    const renderPort = claimBootPort(app, GEAR_PORT_FLAG);
 
     let stopped = false;
     let stopBridge: (() => void) | undefined;
@@ -80,21 +34,21 @@ const gearFlag: FeatureFlag = {
     void import('../gear/index.ts').then(
       ({ startGearBridge }) => {
         if (stopped) {
-          if (renderPort) closePortQuietly(renderPort);
+          closeBootPortQuietly(renderPort);
           return;
         }
         const handle = startGearBridge(app, { renderPort });
         stopBridge = () => handle.stop();
       },
       () => {
-        if (renderPort) closePortQuietly(renderPort);
+        closeBootPortQuietly(renderPort);
         // Non-fatal fallback if dynamic chunk fails to load.
       },
     );
 
     return () => {
       stopped = true;
-      if (!stopBridge && renderPort) closePortQuietly(renderPort);
+      if (!stopBridge) closeBootPortQuietly(renderPort);
       stopBridge?.();
       stopBridge = undefined;
     };

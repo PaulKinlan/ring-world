@@ -2,9 +2,11 @@
 // Couples dug tunnels & subterranean caverns with the auto-discovered bioluminescent mineral/fungal
 // render pass (`packages/render/src/underground-caves/pass.ts`) and dynamic `CaveReverb` acoustic
 // impulse depth scaling. Strictly OFF by default with minimal bundle cost when inactive.
+import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
+import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
@@ -21,29 +23,11 @@ export const UNDERGROUND_CAVES_FLAG = 'underground-caves';
 export const UNDERGROUND_CAVE_ACOUSTICS_EVENT = 'arcward:underground-cave-acoustics';
 const UNDERGROUND_CAVES_PORT_TOKEN = '__arcwardUndergroundCavesPort';
 
-function hasFlagToken(flags: readonly string[] | undefined, token: string): boolean {
-  return Array.isArray(flags) && flags.includes(token);
-}
-
-function searchHasFlagToken(search: string, token: string): boolean {
-  if (!search) return false;
-  return new URLSearchParams(search)
-    .getAll('flags')
-    .some((v) => v.split(',').some((t) => t.trim() === token));
-}
-
-/**
- * True when `audio-soundscape` (`defaultEnabled: true`) is active for `app`, avoiding a duplicate
- * `AudioContext` on bare `/` where `audio-soundscape` is absent from `?flags=` (`#6281`).
- */
 export function hasAudioSoundscapeActive(
   app: Pick<App, 'flags' | 'address'> | null | undefined,
   opts?: { readonly search?: string; readonly docAttr?: string | null },
 ): boolean {
-  if (
-    hasFlagToken(app?.flags, 'audio-soundscape') ||
-    hasFlagToken(app?.address?.flags, 'audio-soundscape')
-  ) {
+  if (app?.flags?.includes('audio-soundscape') || isExplicitFlag(app ?? {}, 'audio-soundscape')) {
     return true;
   }
   const docAttr =
@@ -60,20 +44,20 @@ export function hasAudioSoundscapeActive(
       : typeof window !== 'undefined' && typeof window.location?.search === 'string'
         ? window.location.search
         : '';
-  if (searchHasFlagToken(search, 'audio-soundscape')) return true;
+  const searchFlags = search ? parseFlags(search) : null;
+  if (searchFlags?.has('audio-soundscape')) return true;
 
   const disabled =
-    hasFlagToken(app?.flags, 'no-audio-soundscape') ||
-    hasFlagToken(app?.flags, '-audio-soundscape') ||
-    hasFlagToken(app?.address?.flags, 'no-audio-soundscape') ||
-    hasFlagToken(app?.address?.flags, '-audio-soundscape') ||
-    searchHasFlagToken(search, 'no-audio-soundscape') ||
-    searchHasFlagToken(search, '-audio-soundscape');
+    app?.flags?.includes('no-audio-soundscape') ||
+    app?.flags?.includes('-audio-soundscape') ||
+    isExplicitFlag(app ?? {}, 'no-audio-soundscape') ||
+    isExplicitFlag(app ?? {}, '-audio-soundscape') ||
+    Boolean(searchFlags?.has('no-audio-soundscape') || searchFlags?.has('-audio-soundscape'));
   if (disabled) return false;
 
   // Full game boots populate `app.flags` with default core flags (e.g. `ui-onboarding-and-privacy`)
   // and activate `defaultEnabled: true` flags like `audio-soundscape` unless opted out.
-  return hasFlagToken(app?.flags, 'ui-onboarding-and-privacy');
+  return Boolean(app?.flags?.includes('ui-onboarding-and-privacy'));
 }
 
 const flag: FeatureFlag = {
