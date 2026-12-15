@@ -1,7 +1,11 @@
 // startAudio: the main-thread side of the sound path (docs/design/14). Called by the app
 // shell on the first user gesture, behind `?flags=audio` until Paul has heard it.
 import { obs } from '@arcward/obs';
-import { nextUnderrunDelta, safeTeardownWorklet } from './lifecycle.ts';
+import {
+  createContextUnderrunTracker,
+  safeTeardownWorklet,
+  UNDERRUN_POLL_MS,
+} from './lifecycle.ts';
 import { FIXED_STRENGTH } from './wind-params.ts';
 import {
   WIND_PROCESSOR,
@@ -14,8 +18,8 @@ import windUrl from './worklet/wind.ts?worker&url';
 
 /** The flag that switches sound on: `?flags=audio`. */
 export const AUDIO_FLAG = 'audio';
-/** How often the underrun counter is read, ms (the browser updates it about once a second). */
-export const UNDERRUN_POLL_MS = 1000;
+export { UNDERRUN_POLL_MS };
+
 const STATS_TIMEOUT_MS = 500;
 
 export interface StartAudioOptions {
@@ -44,20 +48,10 @@ export interface AudioHandle {
   stop(): void;
 }
 
-/** The parts of Chrome's `AudioContext.playbackStats` read here. */
-interface PlaybackStats {
-  underrunEvents: number;
-}
-
 interface WaitingStatsEntry {
   readonly resolve: (s: WindStats) => void;
   readonly reject: (e: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
-}
-
-function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
 function sanitizeVolume(v: number | undefined, fallback: number): number {
@@ -87,14 +81,6 @@ function safeObsEvent(name: string, data: Record<string, string | number | boole
     obs.event(name, data);
   } catch {
     // Isolate telemetry failures from audio lifecycle.
-  }
-}
-
-function safeObsCount(name: string, n: number): void {
-  try {
-    obs.count(name, n);
-  } catch {
-    // Isolate telemetry failures.
   }
 }
 
@@ -156,26 +142,11 @@ export function startAudio(
     return true;
   };
 
-  // Underruns: Chrome counts them for the whole context; report the change each second.
-  const stats = playbackStats(ctx);
-  let underruns: number | null = stats ? 0 : null;
-  let base = stats && Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const pollUnderruns = () => {
-    if (!stats) return;
-    const { total, delta } = nextUnderrunDelta(stats.underrunEvents, base, underruns ?? 0);
-    if (delta > 0) {
-      safeObsCount('audio.underruns', delta);
-      safeObsEvent('audio.underrun', { events: delta, total });
-    }
-    underruns = total;
-  };
+  // Underruns: shared context-wide playbackStats tracker (one interval per BaseAudioContext).
+  const underrunTracker = createContextUnderrunTracker(ctx);
 
   const teardown = (sendStop: boolean) => {
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    underrunTracker.stop();
     resetPending();
     const current = node;
     node = null;
@@ -256,15 +227,11 @@ export function startAudio(
       }
     }
     workletNode.connect(output);
-    if (stats) {
-      base = Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
-      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
-      (timer as unknown as { unref?: () => void }).unref?.();
-    }
+    underrunTracker.start();
     safeObsEvent('audio.start', {
       shared: view !== null,
       sampleRate: ctx.sampleRate,
-      underrunsMeasured: stats !== null,
+      underrunsMeasured: underrunTracker.measured,
     });
   })();
   ready.catch((err: unknown) => {
@@ -280,7 +247,7 @@ export function startAudio(
     ready,
     output,
     get underruns() {
-      return underruns;
+      return underrunTracker.underruns;
     },
     setVolume(v: number) {
       if (stopped || failed) return;
@@ -329,8 +296,8 @@ export function startAudio(
         (statsTimer as unknown as { unref?: () => void }).unref?.();
         waiting.set(id, {
           resolve: (s) => {
-            pollUnderruns();
-            resolve({ ...s, underruns });
+            underrunTracker.sync();
+            resolve({ ...s, underruns: underrunTracker.underruns });
           },
           reject,
           timer: statsTimer,
@@ -348,10 +315,9 @@ export function startAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      safeObsEvent('audio.stop', { underruns });
+      safeObsEvent('audio.stop', { underruns: underrunTracker.underruns });
     },
   };
 }

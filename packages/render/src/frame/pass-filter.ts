@@ -32,6 +32,12 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
+/** Legacy consolidated pass flags mapped cleanly to their canonical Flag Hub pass flag (#6468). */
+export const PASS_FLAG_ALIASES: Readonly<Record<string, string>> = {
+  'cloud-glories': 'cloud-glory',
+  'noctilucent-clouds': 'noctilucent',
+};
+
 // URL pins influence scoring, not the eager boot set. The renderer admits these
 // flags only as the post-first-view director requests their chunks.
 export const MANAGED_MICRO_ECOLOGY_IDS = [
@@ -80,6 +86,17 @@ export function isPassEnabled(
   if (meta.supersededBy?.some((f) => flags.has(f))) return false;
   const flagName = meta.flag;
   if (flagName === undefined || flags.has(flagName)) return true;
+  const legacyAlias = Object.hasOwn(PASS_FLAG_ALIASES, flagName)
+    ? PASS_FLAG_ALIASES[flagName]
+    : undefined;
+  if (
+    legacyAlias !== undefined &&
+    flags.has(legacyAlias) &&
+    !isFlagDisabled(flags, flagName) &&
+    !isFlagDisabled(flags, legacyAlias)
+  ) {
+    return true;
+  }
   return (
     isClosedCylinderRing(ring) &&
     CLOSED_CYLINDER_AUTO_FLAG_SET.has(flagName) &&
