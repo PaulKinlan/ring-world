@@ -266,6 +266,96 @@ fn evalEnergyBar(
   return vec4<f32>(finalCol, housing);
 }
 
+struct FlycycleShape {
+  cowlHeight: f32,
+  cowlMask: f32,
+  vaneMask: f32,
+  bodyMask: f32,
+  visorH: f32,
+  visorBand: f32,
+};
+
+fn evalFlycycleShape(
+  uvY: f32,
+  rx: f32,
+  ry: f32,
+  ax: f32,
+  mounted: f32,
+  aa: f32,
+) -> FlycycleShape {
+  var s: FlycycleShape;
+  if (ax < 0.445 + aa && mounted > 0.0) {
+    let bandCap = 1.0 - smoothstep(0.128, 0.138, uvY);
+    let dorsalCrest = 0.0085 * exp(-ax * ax * 95.0);
+    s.cowlHeight = 0.084 + dorsalCrest - ax * ax * 0.245;
+    let cowlSpan = 1.0 - smoothstep(0.415 - aa, 0.445 + aa, ax);
+    s.cowlMask = (1.0 - smoothstep(s.cowlHeight - aa, s.cowlHeight + aa, ry)) * cowlSpan;
+
+    if (ax > 0.255 && ax < 0.415) {
+      let vaneProgress = clamp((ax - 0.265) / 0.145, 0.0, 1.0);
+      let vaneTop = 0.068 + vaneProgress * 0.030 - vaneProgress * vaneProgress * 0.012;
+      let vaneBot = 0.046 + vaneProgress * 0.036;
+      let vaneHoriz = smoothstep(0.255, 0.282, ax) * (1.0 - smoothstep(0.395, 0.415, ax));
+      s.vaneMask =
+        (1.0 - smoothstep(vaneTop - aa, vaneTop + aa, ry)) *
+        smoothstep(vaneBot - aa, vaneBot + aa, ry) *
+        vaneHoriz;
+    }
+
+    s.bodyMask = clamp(max(s.cowlMask, s.vaneMask), 0.0, 1.0) * bandCap * mounted;
+
+    if (ax < 0.235) {
+      s.visorH = s.cowlHeight + 0.017 * (1.0 - smoothstep(0.08, 0.23, ax));
+      s.visorBand =
+        smoothstep(s.cowlHeight - aa, s.cowlHeight + aa * 1.5, ry) *
+        (1.0 - smoothstep(s.visorH - aa, s.visorH + aa, ry)) *
+        (1.0 - smoothstep(0.19, 0.235, ax)) *
+        bandCap *
+        mounted;
+    }
+  }
+  return s;
+}
+
+struct ShipShape {
+  noseH: f32,
+  pillarInner: f32,
+  dNose: f32,
+  dHeader: f32,
+  dPillar: f32,
+  openDist: f32,
+  frameMask: f32,
+  sideDist: f32,
+};
+
+fn evalShipShape(
+  uv: vec2<f32>,
+  ry: f32,
+  ax: f32,
+  mounted: f32,
+  aa: f32,
+) -> ShipShape {
+  var s: ShipShape;
+  s.sideDist = min(uv.x, 1.0 - uv.x);
+  s.noseH = 0.080 - ax * ax * 0.105;
+  if (uv.y < 0.17) {
+    s.noseH += 0.007 * exp(-ax * ax * 65.0);
+  }
+  let headerY = 0.972 - (uv.x - 0.5) * (uv.x - 0.5) * 0.055;
+  let yNorm = clamp(uv.y, 0.0, 1.0);
+  let pillarBotT = 1.0 - min(yNorm / 0.24, 1.0);
+  let pillarTopT = max((yNorm - 0.80) / 0.20, 0.0);
+  s.pillarInner = mix(0.036, 0.015, smoothstep(0.08, 0.96, yNorm)) +
+    0.016 * (pillarBotT * pillarBotT) +
+    0.014 * (pillarTopT * pillarTopT);
+  s.dNose = ry - s.noseH;
+  s.dHeader = headerY - uv.y;
+  s.dPillar = s.sideDist - s.pillarInner;
+  s.openDist = min(min(s.dNose, s.dHeader), s.dPillar);
+  s.frameMask = (1.0 - smoothstep(-aa, aa, s.openDist)) * mounted;
+  return s;
+}
+
 @fragment
 fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   let tierId = select(i32(round(craft.tierAndMotion.x)), i32(C_TIER), C_USE_SPEC && C_TIER > 0u);
@@ -339,45 +429,13 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     }
     // 'flycycle': Arcward sculpted anodized fairing cowl, anchored swept stabilizer winglets,
     // subtle Fresnel windscreen rim, and recessed segmented capacitor/horizon gauge (<= 14% bottom).
-    var cowlHeight: f32 = 0.0;
-    var cowlMask: f32 = 0.0;
-    var vaneMask: f32 = 0.0;
-    var visorH: f32 = 0.0;
-    var visorBand: f32 = 0.0;
-    var bodyMask: f32 = 0.0;
-    if (ax < 0.445 + aa && mounted > 0.0) {
-      let bandCap = 1.0 - smoothstep(0.128, 0.138, in.uv.y);
-      let dorsalCrest = 0.0085 * exp(-ax * ax * 95.0);
-      cowlHeight = 0.084 + dorsalCrest - ax * ax * 0.245;
-      let cowlSpan = 1.0 - smoothstep(0.415 - aa, 0.445 + aa, ax);
-      cowlMask = (1.0 - smoothstep(cowlHeight - aa, cowlHeight + aa, ry)) * cowlSpan;
-
-      // Anchored twin swept aerodynamic winglets rising cleanly from the cowl shoulders (ax = 0.27..0.41).
-      if (ax > 0.255 && ax < 0.415) {
-        let vaneProgress = clamp((ax - 0.265) / 0.145, 0.0, 1.0);
-        let vaneTop = 0.068 + vaneProgress * 0.030 - vaneProgress * vaneProgress * 0.012;
-        let vaneBot = 0.046 + vaneProgress * 0.036;
-        let vaneHoriz = smoothstep(0.255, 0.282, ax) * (1.0 - smoothstep(0.395, 0.415, ax));
-        vaneMask =
-          (1.0 - smoothstep(vaneTop - aa, vaneTop + aa, ry)) *
-          smoothstep(vaneBot - aa, vaneBot + aa, ry) *
-          vaneHoriz;
-      }
-
-      // Smooth upper-band safety feather strictly below y = 0.138 so no hard quad boundary can appear.
-      bodyMask = clamp(max(cowlMask, vaneMask), 0.0, 1.0) * bandCap * mounted;
-
-      // Ultra-subtle diegetic curved windscreen glass edge just above the central cowl crest.
-      if (ax < 0.235) {
-        visorH = cowlHeight + 0.017 * (1.0 - smoothstep(0.08, 0.23, ax));
-        visorBand =
-          smoothstep(cowlHeight - aa, cowlHeight + aa * 1.5, ry) *
-          (1.0 - smoothstep(visorH - aa, visorH + aa, ry)) *
-          (1.0 - smoothstep(0.19, 0.235, ax)) *
-          bandCap *
-          mounted;
-      }
-    }
+    let fs2 = evalFlycycleShape(in.uv.y, rx, ry, ax, mounted, aa);
+    let cowlHeight = fs2.cowlHeight;
+    let cowlMask = fs2.cowlMask;
+    let vaneMask = fs2.vaneMask;
+    let bodyMask = fs2.bodyMask;
+    let visorH = fs2.visorH;
+    let visorBand = fs2.visorBand;
     if (visorBand > 0.002) {
       let visorLip = 1.0 - smoothstep(0.0, aa * 2.2, abs(ry - visorH));
       let starLipGlint = sunKey * (0.28 + 0.52 * backRimWrap);
@@ -567,34 +625,15 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     }
 
     // 2. Cohesive chamfered cockpit canopy framing: nose bow + mitered A-pillar struts + slim header.
-    let sideDist = min(in.uv.x, 1.0 - in.uv.x);
-    let nearBot = in.uv.y < 0.17;
-
-    // Sculpted lower instrument bow with subtle center console crest (<= 11% bottom height).
-    var noseH: f32 = 0.080 - ax * ax * 0.105;
-    if (nearBot) {
-      noseH += 0.007 * exp(-ax * ax * 65.0);
-    }
-
-    // Sleek upper canopy header curving slightly down at the outer corners to join the A-pillars cleanly.
-    let headerY = 0.972 - (in.uv.x - 0.5) * (in.uv.x - 0.5) * 0.055;
-
-    // Continuous tapered A-pillar corner struts inside sideDist <= 0.055 (strictly within the 8% side strip).
-    let yNorm = clamp(in.uv.y, 0.0, 1.0);
-    let pillarBotT = 1.0 - min(yNorm / 0.24, 1.0);
-    let pillarTopT = max((yNorm - 0.80) / 0.20, 0.0);
-    let pillarInner = mix(0.036, 0.015, smoothstep(0.08, 0.96, yNorm)) +
-      0.016 * (pillarBotT * pillarBotT) +
-      0.014 * (pillarTopT * pillarTopT);
-
-    // Unified signed distance to the cockpit window opening (>0 inside clear glass, <0 inside opaque frame).
-    // Driving both the glass rim and metallic bevel from this single SDF gives seamless mitered corners
-    // with zero "+" cross-over lines.
-    let dNose = ry - noseH;
-    let dHeader = headerY - in.uv.y;
-    let dPillar = sideDist - pillarInner;
-    let openDist = min(min(dNose, dHeader), dPillar);
-    let frameMask = (1.0 - smoothstep(-aa, aa, openDist)) * mounted;
+    let ss = evalShipShape(in.uv, ry, ax, mounted, aa);
+    let sideDist = ss.sideDist;
+    let noseH = ss.noseH;
+    let pillarInner = ss.pillarInner;
+    let dNose = ss.dNose;
+    let dHeader = ss.dHeader;
+    let dPillar = ss.dPillar;
+    let openDist = ss.openDist;
+    let frameMask = ss.frameMask;
 
     // Ultra-subtle inner canopy glass bevel catchlight hugging the inside of the mitered window opening.
     if (openDist > 0.0 && openDist < aa * 3.8 && mounted > 0.0) {
@@ -694,6 +733,42 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   return vec4<f32>(hdrClampCraft(col), alpha);
 }
 
+fn evalCraftTrailAlphaAndCore(
+  localUv: vec2<f32>,
+  rawAlpha: f32,
+  phaseS: f32,
+  reducedMotion: bool,
+  isSlip: bool,
+) -> vec2<f32> {
+  if (isSlip) {
+    let peak = -rawAlpha;
+    let v = localUv.y;
+    let v2 = v * v;
+    if (v2 >= 1.0) {
+      return vec2<f32>(0.0);
+    }
+    let u = localUv.x;
+    let longTaper = smoothstep(-1.0, -0.32, u) * (1.0 - smoothstep(0.12, 1.0, u));
+    if (peak * longTaper <= 0.002) {
+      return vec2<f32>(0.0);
+    }
+    let sheath = (1.0 - v2) * (1.0 - v2);
+    let core = exp(-v2 * 11.0);
+    let density = (sheath * 0.52 + core * 0.48) * longTaper;
+    return vec2<f32>(clamp(peak * density, 0.0, 0.85), core * 0.55);
+  }
+  let d2 = dot(localUv, localUv);
+  if (d2 >= 1.0) {
+    return vec2<f32>(0.0);
+  }
+  var curl: f32 = 1.0;
+  if (!reducedMotion) {
+    curl = 0.86 + 0.14 * sin(localUv.x * 3.14159 + localUv.y * 2.0 + phaseS * 1.4);
+  }
+  let falloff = (1.0 - d2) * (1.0 - d2) * curl;
+  return vec2<f32>(clamp(rawAlpha * falloff, 0.0, 0.85), 0.0);
+}
+
 struct TrailVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) localUv: vec2<f32>,
@@ -747,50 +822,136 @@ fn vsTrail(
 }
 
 @fragment
+fn fsFrameMotion(in: FrameVOut) -> @location(0) vec2<f32> {
+  let tierId = i32(round(craft.tierAndMotion.x));
+  let mounted = craft.tierAndMotion.y;
+  if (mounted <= 0.0 || (tierId != 2 && tierId != 3)) {
+    discard;
+  }
+  let cx = in.uv.x - 0.5;
+  let sr = in.rollSrWash.x;
+  let cr = in.groundBounceCr.w;
+  let hasRoll = abs(sr) > 1e-4;
+  let rollShift = select(0.0, 0.026 * tanh((cx * sr * 0.62) / 0.026), hasRoll);
+  let rx = select(cx, cx * cr - (in.uv.y - 0.045) * sr * 0.48, hasRoll);
+  let ry = in.uv.y + rollShift;
+  let ax = abs(rx);
+  let aa = in.sunLAa.w;
+  var hullMask: f32 = 0.0;
+  if (tierId == 2) {
+    if (in.uv.y >= 0.138) {
+      discard;
+    }
+    hullMask = evalFlycycleShape(in.uv.y, rx, ry, ax, mounted, aa).bodyMask;
+  } else {
+    hullMask = evalShipShape(in.uv, ry, ax, mounted, aa).frameMask;
+  }
+  if (hullMask < 0.5) {
+    discard;
+  }
+  return vec2<f32>(0.0, 0.0);
+}
+
+@fragment
+fn fsFrameReactive(in: FrameVOut) -> @location(0) f32 {
+  let tierId = i32(round(craft.tierAndMotion.x));
+  let boost = craft.tierAndMotion.z;
+  let cx = in.uv.x - 0.5;
+  let cy = in.uv.y;
+  if (tierId == 1) {
+    if (boost <= 0.002 || cy >= 0.115 || abs(cx) <= 0.24) {
+      discard;
+    }
+    let edgeX = smoothstep(0.24, 0.50, abs(cx));
+    let edgeY = 1.0 - smoothstep(0.0, 0.115, cy);
+    let a = clamp(edgeX * edgeY * edgeY * boost * 0.44, 0.0, 0.46);
+    if (a <= 0.002) {
+      discard;
+    }
+    return clamp(a * 1.6, 0.0, 0.9);
+  }
+  let mounted = craft.tierAndMotion.y;
+  let aa = in.sunLAa.w;
+  let sr = in.rollSrWash.x;
+  let cr = in.groundBounceCr.w;
+  let hasRoll = abs(sr) > 1e-4;
+  let rollShift = select(0.0, 0.026 * tanh((cx * sr * 0.62) / 0.026), hasRoll);
+  let rx = select(cx, cx * cr - (cy - 0.045) * sr * 0.48, hasRoll);
+  let ry = cy + rollShift;
+  let ax = abs(rx);
+  var react: f32 = 0.0;
+  if (tierId == 2) {
+    if (in.uv.y >= 0.138) {
+      discard;
+    }
+    let fs2 = evalFlycycleShape(in.uv.y, rx, ry, ax, mounted, aa);
+    let edgeReact = select(0.0, 0.85, fs2.bodyMask > 0.02 && fs2.bodyMask < 0.98);
+    let hullReact = select(edgeReact, 0.25, fs2.bodyMask >= 0.98);
+    let visorReact = clamp(fs2.visorBand * 0.45, 0.0, 0.85);
+    let washMix = max(craft.aero.w, craft.washAndSlip.x) * craft.washTint.w;
+    let slip = craft.washAndSlip.y;
+    var mistReact: f32 = 0.0;
+    if (cy < 0.122 && abs(cx) > 0.16 && (washMix > 0.0 || slip > 0.0)) {
+      let underY = 1.0 - smoothstep(0.0, 0.122, cy);
+      let underX = smoothstep(0.16, 0.48, abs(cx));
+      mistReact = clamp(underY * underY * underX * clamp(washMix * 0.26 + slip * 0.22, 0.0, 0.36) * 1.6, 0.0, 0.85);
+    }
+    react = max(hullReact, max(visorReact, mistReact));
+  } else if (tierId == 3) {
+    let ss = evalShipShape(in.uv, ry, ax, mounted, aa);
+    let edgeReact = select(0.0, 0.85, ss.frameMask > 0.02 && ss.frameMask < 0.98);
+    let rimReact = select(0.0, 0.80, ss.openDist > 0.0 && ss.openDist < aa * 3.8 && mounted > 0.0);
+    let hullReact = select(max(edgeReact, rimReact), 0.25, ss.frameMask >= 0.98);
+    let rimDrive = max(craft.aero.z, max(craft.washAndSlip.z, boost * (1.0 - clamp(craft.aero.y, 0.0, 1.0))));
+    var glowReact: f32 = 0.0;
+    if (rimDrive > 0.002) {
+      let fx = 1.0 - smoothstep(0.0, 1.0, min(in.uv.x, 1.0 - in.uv.x) / 0.066);
+      let fy = 1.0 - smoothstep(0.0, 1.0, min(in.uv.y / 0.112, (1.0 - in.uv.y) / 0.060));
+      glowReact = clamp((1.0 - (1.0 - fx * fx) * (1.0 - fy * fy)) * rimDrive * 0.65, 0.0, 0.95);
+    }
+    if (craft.washAndSlip.x > 0.002 && in.uv.y < 0.12) {
+      let lowY = 1.0 - smoothstep(0.0, 0.118, cy);
+      let lowX = smoothstep(0.14, 0.48, abs(cx));
+      glowReact = max(glowReact, clamp(lowY * lowY * lowX * craft.washAndSlip.x * craft.washTint.w * 0.45, 0.0, 0.85));
+    }
+    react = max(hullReact, glowReact);
+  }
+  if (react <= 0.002) {
+    discard;
+  }
+  return react;
+}
+
+@fragment
 fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
   let rawAlpha = in.colorAlpha.a;
   let reducedMotion = select(craft.state.z > 0.5, C_REDUCED_MOTION, C_USE_SPEC);
   let isSlip = select(rawAlpha < 0.0, C_TRAIL_KIND == 1u, C_USE_SPEC && C_TRAIL_KIND != 0u);
-
-  // Negative alpha selects volumetric boost slipstream ribbon (crisp core filament + tapered wake);
-  // positive alpha selects billowy ground-wash dust / skim spray puff.
   if (isSlip) {
-    let peak = -rawAlpha;
-    let v = in.localUv.y;
-    let v2 = v * v;
+    let v2 = in.localUv.y * in.localUv.y;
     if (v2 >= 1.0) {
       discard;
     }
-    let u = in.localUv.x;
-    let longTaper = smoothstep(-1.0, -0.32, u) * (1.0 - smoothstep(0.12, 1.0, u));
-    if (peak * longTaper <= 0.002) {
-      discard;
-    }
-    let sheath = (1.0 - v2) * (1.0 - v2);
-    let core = exp(-v2 * 11.0);
-    let density = (sheath * 0.52 + core * 0.48) * longTaper;
-    let a = clamp(peak * density, 0.0, 0.85);
-    if (a <= 0.002) {
-      discard;
-    }
-    let coreMix = core * 0.55;
-    let ribbonCol = in.colorAlpha.rgb * (1.0 + 0.4 * coreMix) + vec3<f32>(0.12 * coreMix);
-    return vec4<f32>(hdrClampCraft(ribbonCol), a);
   }
-
-  // Smooth volumetric dust/spray puff falloff with gentle non-strobing curl (frozen in reducedMotion).
-  let d2 = dot(in.localUv, in.localUv);
-  if (d2 >= 1.0) {
-    discard;
-  }
-  var curl: f32 = 1.0;
-  if (!reducedMotion) {
-    curl = 0.86 + 0.14 * sin(in.localUv.x * 3.14159 + in.localUv.y * 2.0 + craft.state.w * 1.4);
-  }
-  let falloff = (1.0 - d2) * (1.0 - d2) * curl;
-  let a = clamp(rawAlpha * falloff, 0.0, 0.85);
+  let res = evalCraftTrailAlphaAndCore(in.localUv, rawAlpha, craft.state.w, reducedMotion, isSlip);
+  let a = res.x;
   if (a <= 0.002) {
     discard;
   }
+  if (isSlip) {
+    let coreMix = res.y;
+    let ribbonCol = in.colorAlpha.rgb * (1.0 + 0.4 * coreMix) + vec3<f32>(0.12 * coreMix);
+    return vec4<f32>(hdrClampCraft(ribbonCol), a);
+  }
   return vec4<f32>(hdrClampCraft(in.colorAlpha.rgb), a);
+}
+
+@fragment
+fn fsTrailReactive(in: TrailVOut) -> @location(0) f32 {
+  let rawAlpha = in.colorAlpha.a;
+  let a = evalCraftTrailAlphaAndCore(in.localUv, rawAlpha, craft.state.w, craft.state.z > 0.5, rawAlpha < 0.0).x;
+  if (a <= 0.002) {
+    discard;
+  }
+  return clamp(a * 1.6, 0.0, 0.95);
 }

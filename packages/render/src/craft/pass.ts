@@ -16,11 +16,18 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
+import { CameraPoseTracker } from '../frame/camera-motion.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import craftBodyWgsl from './craft.wgsl?raw';
+import {
+  buildCraftFramePipelineDesc,
+  buildCraftTrailPipelineDesc,
+  CraftMotionReactiveHelper,
+  craftTierMaskBit,
+  createCraftBindGroupLayout,
+} from './motion-reactive.ts';
 import {
   CRAFT_PASS_ORDER,
   CRAFT_UNIFORM_BYTES,
@@ -54,8 +61,6 @@ export const CRAFT_ONEILL_SEAM_MARGIN = 0.015;
 
 const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
 
-const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
-const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
 const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
 const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
 const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
@@ -124,13 +129,6 @@ export interface CraftPassOptions {
   readonly reducedMotion?: boolean;
 }
 
-const CRAFT_BLEND: GPUBlendState = {
-  color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-  alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-};
-
-const CRAFT_TARGETS: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT, blend: CRAFT_BLEND }];
-
 const FRAME_SPEC_SLOTS = 192;
 const TRAIL_SPEC_SLOTS = 32;
 
@@ -148,19 +146,6 @@ export interface CraftPassStats {
   readonly groundWashIntensity: number;
   readonly slipstreamIntensity: number;
   readonly orbitalWakeIntensity: number;
-}
-
-function craftTierMaskBit(tier: CraftTier): number {
-  switch (tier) {
-    case 'suit':
-      return 1;
-    case 'flycycle':
-      return 2;
-    case 'ship':
-      return 4;
-    default:
-      return 0;
-  }
 }
 
 export class CraftPass implements RenderPass {
@@ -197,6 +182,12 @@ export class CraftPass implements RenderPass {
   readonly #trailSpecPending: boolean[] = new Array(TRAIL_SPEC_SLOTS).fill(false);
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   readonly #pendingSpecWaiters: Array<() => void> = [];
+  readonly #poseTracker = new CameraPoseTracker();
+  readonly #motionReactive = new CraftMotionReactiveHelper(this.#pendingSpecPromises);
+  #pendingMotionSeq = -1;
+  #pendingMotionFrameVerts = 0;
+  #pendingMotionTrailCount = 0;
+  #pendingMotionMoved = false;
 
   readonly #telemetry: MutableCraftTelemetry = defaultCraftTelemetry();
   readonly #effectiveTelemetry: MutableCraftTelemetry = defaultCraftTelemetry();
@@ -341,6 +332,8 @@ export class CraftPass implements RenderPass {
   /** Resets smoothed visual state (useful on ring switches or deterministic bench scenes). */
   resetVisualState(): void {
     resetCraftVisualState(this.#state);
+    this.#poseTracker.reset();
+    this.#pendingMotionSeq = -1;
     this.#lastTimeS = Number.NaN;
     this.#lastDrawnFrameVerts = 0;
     this.#lastDrawnTrails = 0;
@@ -355,31 +348,56 @@ export class CraftPass implements RenderPass {
     }
   }
 
+  encodeMotionReactive(baseCtx: FrameContext): void {
+    const hifiCtx = baseCtx as HifiFrameContext;
+    const seq = hifiCtx.frameSeq;
+    const match =
+      (seq !== undefined && this.#pendingMotionSeq === seq) ||
+      (seq === undefined && this.#pendingMotionSeq === -2);
+    const verts = this.#pendingMotionFrameVerts;
+    const trails = this.#pendingMotionTrailCount;
+    const moved = this.#pendingMotionMoved;
+    this.#pendingMotionSeq = -1;
+    this.#pendingMotionFrameVerts = 0;
+    this.#pendingMotionTrailCount = 0;
+    if (!match) return;
+    this.#encodeMotionReactive(baseCtx, verts, trails, moved);
+  }
+
+  #encodeMotionReactive(
+    baseCtx: FrameContext,
+    frameVertCount: number,
+    trailCount: number,
+    camMoved: boolean,
+  ): void {
+    const device = this.#device;
+    const bindGroup = this.#bindGroup;
+    if (!device || !bindGroup || !baseCtx.encoder) return;
+    const mCtx = baseCtx as HifiFrameContext & { reactiveView?: GPUTextureView };
+    const motionView = camMoved && frameVertCount > 0 ? mCtx.targets?.views?.motion : undefined;
+    const reactiveView = mCtx.reactiveView;
+    if (!motionView && !reactiveView) return;
+    this.#motionReactive.encode(
+      device,
+      baseCtx.encoder,
+      bindGroup,
+      frameVertCount,
+      trailCount,
+      motionView,
+      reactiveView,
+      mCtx.targets?.internalWidth,
+      mCtx.targets?.internalHeight,
+      mCtx.width,
+      mCtx.height,
+    );
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const gen = ++this.#initGen;
     this.#ring = ring;
 
-    const layout = device.createBindGroupLayout({
-      label: 'craft',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
+    const layout = createCraftBindGroupLayout(device);
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const shader = device.createShaderModule({
@@ -387,28 +405,8 @@ export class CraftPass implements RenderPass {
       code: hasF16 ? CRAFT_SHADER_F16_WGSL : CRAFT_SHADER_WGSL,
     });
 
-    const frameDesc: GPURenderPipelineDescriptor = {
-      label: 'craft.frame',
-      layout: pipelineLayout,
-      vertex: { module: shader, entryPoint: 'vsFrame' },
-      fragment: {
-        module: shader,
-        entryPoint: 'fsFrame',
-        targets: CRAFT_TARGETS,
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
-    const trailDesc: GPURenderPipelineDescriptor = {
-      label: 'craft.trails',
-      layout: pipelineLayout,
-      vertex: { module: shader, entryPoint: 'vsTrail' },
-      fragment: {
-        module: shader,
-        entryPoint: 'fsTrail',
-        targets: CRAFT_TARGETS,
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
+    const frameDesc = buildCraftFramePipelineDesc(pipelineLayout, shader);
+    const trailDesc = buildCraftTrailPipelineDesc(pipelineLayout, shader);
 
     const [framePipeline, trailPipeline] =
       typeof device.createRenderPipelineAsync === 'function'
@@ -428,6 +426,7 @@ export class CraftPass implements RenderPass {
     this.#shaderModule = shader;
     this.#framePipeline = framePipeline;
     this.#trailPipeline = trailPipeline;
+    this.#motionReactive.bindResources(pipelineLayout, shader);
 
     try {
       this.#paramsBuffer = device.createBuffer({
@@ -562,6 +561,8 @@ export class CraftPass implements RenderPass {
     const frameVertCount = externalModelReplaced ? 0 : res.frameVertCount;
 
     if (!res.shouldDraw || (frameVertCount === 0 && trailCount === 0)) {
+      this.#poseTracker.reset();
+      this.#pendingMotionSeq = -1;
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;
@@ -632,6 +633,7 @@ export class CraftPass implements RenderPass {
     const activeTrailPipeline =
       trailCount > 0 ? this.#trailPipelineFor(device, trailCount, trailPipeline) : trailPipeline;
 
+    const camMoved = this.#poseTracker.shouldUpdateMotion(ctx, this.#uniforms[3] ?? 0);
     if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
@@ -651,9 +653,14 @@ export class CraftPass implements RenderPass {
       this.#lastDrawnTrails = trailCount;
       this.#lastCoalesced = true;
       this.#lastExternalModelReplaced = externalModelReplaced;
+      this.#pendingMotionSeq = hifiCtx.frameSeq !== undefined ? hifiCtx.frameSeq : -2;
+      this.#pendingMotionFrameVerts = frameVertCount;
+      this.#pendingMotionTrailCount = trailCount;
+      this.#pendingMotionMoved = camMoved;
       return;
     }
 
+    this.#pendingMotionSeq = -1;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
@@ -677,6 +684,7 @@ export class CraftPass implements RenderPass {
     this.#lastDrawnTrails = trailCount;
     this.#lastCoalesced = false;
     this.#lastExternalModelReplaced = externalModelReplaced;
+    this.#encodeMotionReactive(ctx, frameVertCount, trailCount, camMoved);
   }
 
   #framePipelineFor(device: GPUDevice, fallback: GPURenderPipeline): GPURenderPipeline {
@@ -730,36 +738,18 @@ export class CraftPass implements RenderPass {
       const w = hasWash ? 1 : 0;
       const red = rm ? 1 : 0;
       const compilePromise: Promise<void> = device
-        .createRenderPipelineAsync({
-          label: 'craft.frame',
-          layout: pipelineLayout,
-          vertex: {
-            module: shader,
-            entryPoint: 'vsFrame',
-            constants: {
-              C_USE_SPEC: 1,
-              C_TIER: tierId,
-              C_HAS_ROLL: r,
-              C_HAS_WASH: w,
-            },
-          },
-          fragment: {
-            module: shader,
-            entryPoint: 'fsFrame',
-            constants: {
-              C_USE_SPEC: 1,
-              C_TIER: tierId,
-              C_HAS_ROLL: r,
-              C_HAS_MACH: m,
-              C_HAS_PULSE: p,
-              C_HAS_WAKE: k,
-              C_HAS_WASH: w,
-              C_REDUCED_MOTION: red,
-            },
-            targets: CRAFT_TARGETS,
-          },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-        })
+        .createRenderPipelineAsync(
+          buildCraftFramePipelineDesc(pipelineLayout, shader, {
+            C_USE_SPEC: 1,
+            C_TIER: tierId,
+            C_HAS_ROLL: r,
+            C_HAS_MACH: m,
+            C_HAS_PULSE: p,
+            C_HAS_WAKE: k,
+            C_HAS_WASH: w,
+            C_REDUCED_MOTION: red,
+          }),
+        )
         .then(
           (pipe) => {
             this.#pendingSpecPromises.delete(compilePromise);
@@ -806,30 +796,9 @@ export class CraftPass implements RenderPass {
       this.#trailSpecPending[key] = true;
       const token = this.#initGen;
       const compilePromise: Promise<void> = device
-        .createRenderPipelineAsync({
-          label: 'craft.trails',
-          layout: pipelineLayout,
-          vertex: {
-            module: shader,
-            entryPoint: 'vsTrail',
-            constants: {
-              C_USE_SPEC: 1,
-              C_TIER: tierId,
-              C_TRAIL_KIND: trailKind,
-            },
-          },
-          fragment: {
-            module: shader,
-            entryPoint: 'fsTrail',
-            constants: {
-              C_USE_SPEC: 1,
-              C_REDUCED_MOTION: rm,
-              C_TRAIL_KIND: trailKind,
-            },
-            targets: CRAFT_TARGETS,
-          },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-        })
+        .createRenderPipelineAsync(
+          buildCraftTrailPipelineDesc(pipelineLayout, shader, { tierId, rm, trailKind }),
+        )
         .then(
           (pipe) => {
             this.#pendingSpecPromises.delete(compilePromise);
@@ -874,6 +843,12 @@ export class CraftPass implements RenderPass {
     this.#lastUploadedTrailCount = -1;
     this.#lastUploadedBytes = 0;
     this.#pendingSpecPromises.clear();
+    this.#poseTracker.reset();
+    this.#motionReactive.destroy();
+    this.#pendingMotionSeq = -1;
+    this.#pendingMotionFrameVerts = 0;
+    this.#pendingMotionTrailCount = 0;
+    this.#pendingMotionMoved = false;
     while (this.#pendingSpecWaiters.length > 0) {
       this.#pendingSpecWaiters.pop()?.();
     }
