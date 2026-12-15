@@ -80,8 +80,7 @@ export const PERMISSIONS_POLICY = [
   ...DENIED_FEATURES.map((f) => `${f}=()`),
 ].join(', ');
 
-export const TRUSTED_TYPES_REPORT_ONLY =
-  "require-trusted-types-for 'script'; trusted-types arcward default; report-to default";
+export const TRUSTED_TYPES_DIRECTIVES = "require-trusted-types-for 'script'; trusted-types arcward";
 const STATIC_EXACT_PATHS = new Set(['/icon.svg', '/manifest.webmanifest', '/sw.js']);
 const PUBLIC_PNG_ICONS = new Set([
   '/apple-touch-icon.png',
@@ -228,6 +227,7 @@ function buildDevCsp(optedOut: boolean): string {
     "object-src 'none'",
     "base-uri 'none'",
     "frame-ancestors 'none'",
+    TRUSTED_TYPES_DIRECTIVES,
   ];
   if (!optedOut) directives.push('report-to default');
   return directives.join('; ');
@@ -279,10 +279,7 @@ export function applyDevSecurityHeaders(
   }
   if (isHtml) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader(
-      'Content-Security-Policy-Report-Only',
-      optedOut ? buildDevCsp(true) : [buildDevCsp(false), TRUSTED_TYPES_REPORT_ONLY],
-    );
+    res.setHeader('Content-Security-Policy-Report-Only', buildDevCsp(optedOut));
     if (isOk && !res.getHeader('cache-control')) res.setHeader('Cache-Control', 'no-cache');
   }
 }

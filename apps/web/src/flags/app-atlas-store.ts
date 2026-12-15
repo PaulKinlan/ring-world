@@ -30,7 +30,10 @@ const flag: FeatureFlag = {
       pending.clear();
     };
     mountLazyFlag(
-      () => import('../atlas-store/boot.ts'),
+      async () => {
+        const [mod] = await Promise.all([import('../atlas-store/boot.ts'), app.ringReady]);
+        return mod;
+      },
       ({ attachAtlasStore }) => {
         if (stopped) {
           releaseEarly();

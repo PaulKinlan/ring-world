@@ -67,8 +67,16 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     if (response.status() >= 500) t.diagnostic(`${response.status()} ${response.url()}`);
   });
   const violations = [];
-  page.on('pageerror', (error) => t.diagnostic(error.message));
+  const trustedPageErrors = [];
+  let ignoreExpectedProbeViolations = false;
+  page.on('pageerror', (error) => {
+    t.diagnostic(error.message);
+    if (!ignoreExpectedProbeViolations && /trusted|csp/i.test(error.message)) {
+      trustedPageErrors.push(error.message);
+    }
+  });
   page.on('console', (msg) => {
+    if (ignoreExpectedProbeViolations) return;
     if (/content security policy|content-security-policy|CSP violation/i.test(msg.text())) {
       violations.push(msg.text());
     } else if (msg.type() === 'error') {
@@ -76,11 +84,14 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     }
   });
   await page.addInitScript(() => {
+    window.__arcwardCspEvents = [];
     document.addEventListener('securitypolicyviolation', (event) => {
-      // Report-only Trusted Types (docs/ops/security-headers.md) reports sinks without
-      // blocking them; this test guards the enforced policy.
-      if (event.disposition === 'report') return;
-      console.error('CSP violation', event.effectiveDirective, event.blockedURI);
+      window.__arcwardCspEvents.push({
+        disposition: event.disposition,
+        effectiveDirective: event.effectiveDirective,
+        blockedURI: event.blockedURI,
+      });
+      console.error('CSP violation', event.disposition, event.effectiveDirective, event.blockedURI);
     });
     // The production bundle does not expose the development skeleton probe.
     window.Worker = class extends Worker {
@@ -92,11 +103,54 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       }
     };
   });
+  // Standalone public pages (/changelog, /benchmarks, /help/webgpu.html) must serve 200 OK under
+  // enforced CSP (`script-src 'self'`, zero `'unsafe-inline'`, enforced Trusted Types), visible
+  // content, and zero CSP violations (#5630, #6628).
+  for (const publicPath of ['/changelog', '/benchmarks', '/help/webgpu.html']) {
+    const response = await page.goto(new URL(publicPath, await worker.url).href, {
+      waitUntil: 'load',
+    });
+    assert.equal(response?.status(), 200, `Expected 200 OK for ${publicPath}`);
+    const headers = response.headers();
+    assert.match(headers['content-type'] ?? '', /^text\/html/i, `${publicPath} Content-Type`);
+    assert.equal(headers['x-content-type-options'], 'nosniff', `${publicPath} nosniff`);
+    assert.equal(headers['cache-control'], 'no-cache, no-transform', `${publicPath} Cache-Control`);
+    const policy = headers['content-security-policy'] ?? '';
+    const scriptSrc = policy.split(/;\s*/).find((directive) => directive.startsWith('script-src '));
+    assert.ok(scriptSrc, `Expected script-src in CSP for ${publicPath}: ${policy}`);
+    assert.match(scriptSrc, /^script-src 'self'(?:\s|$)/, `${publicPath} script-src 'self'`);
+    assert.ok(
+      !scriptSrc.includes("'unsafe-inline'"),
+      `${publicPath} script-src must forbid 'unsafe-inline': ${scriptSrc}`,
+    );
+    assert.match(policy, /require-trusted-types-for 'script'/, `${publicPath} Trusted Types`);
+    assert.match(
+      policy,
+      /(?:^|;\s*)trusted-types arcward(?:;|$)/,
+      `${publicPath} trusted-types arcward`,
+    );
+    assert.equal(
+      headers['content-security-policy-report-only'],
+      undefined,
+      `${publicPath} no report-only CSP`,
+    );
+    const bodyText = ((await page.locator('body').textContent()) ?? '').trim();
+    assert.ok(bodyText.length > 0, `Expected visible content on ${publicPath}`);
+    assert.deepEqual(violations, [], `Expected 0 CSP violations on ${publicPath}`);
+    assert.deepEqual(trustedPageErrors, [], `Expected 0 Trusted Types pageerrors on ${publicPath}`);
+    const events = await page.evaluate(() => window.__arcwardCspEvents ?? []);
+    assert.deepEqual(events, [], `Expected 0 securitypolicyviolation events on ${publicPath}`);
+  }
+
   // A nonce on the day rewrite changes how Chromium authorizes speculation rules.
   for (const path of ['/', '/day/today']) {
     const response = await page.goto(new URL(`${path}?telemetry=off`, await worker.url).href);
-    const policy = response.headers()['content-security-policy'];
+    const headers = response.headers();
+    const policy = headers['content-security-policy'] ?? '';
     assert.match(policy, /script-src 'self'/);
+    assert.match(policy, /require-trusted-types-for 'script'/);
+    assert.match(policy, /(?:^|;\s*)trusted-types arcward(?:;|$)/);
+    assert.equal(headers['content-security-policy-report-only'], undefined);
     try {
       await page.waitForFunction(() => window.firstFrameSeen, null, { timeout: 60_000 });
       // Hash the exact buildSpeculationRulesJson() bytes inserted by the bundled app.
@@ -116,31 +170,63 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       throw error;
     }
     assert.deepEqual(violations, []);
+    assert.deepEqual(trustedPageErrors, []);
+    const events = await page.evaluate(() => window.__arcwardCspEvents ?? []);
+    assert.deepEqual(events, [], `Expected 0 securitypolicyviolation events on ${path}`);
   }
 
-  // Standalone public pages (/changelog, /benchmarks) must serve 200 OK under enforced CSP
-  // (`script-src 'self'`, zero `'unsafe-inline'`), visible content, and zero CSP violations (#5630).
-  for (const publicPath of ['/changelog', '/benchmarks']) {
-    const response = await page.goto(new URL(publicPath, await worker.url).href, {
-      waitUntil: 'domcontentloaded',
+  // Positive enforcement proof on the booted production page (run last so deliberate violations
+  // cannot race with subsequent clean-page console assertions): unguarded sinks and unauthorized
+  // or duplicate policies MUST throw TypeError and emit enforced securitypolicyviolation events.
+  ignoreExpectedProbeViolations = true;
+  const enforcementProbe = await page.evaluate(async () => {
+    window.__arcwardCspEvents = [];
+    const results = {};
+    const checkThrowsTypeError = (name, fn) => {
+      try {
+        fn();
+        results[name] = 'did-not-throw';
+      } catch (err) {
+        results[name] = err instanceof TypeError ? 'TypeError' : String(err);
+      }
+    };
+    checkThrowsTypeError('innerHTML', () => {
+      document.createElement('div').innerHTML = '<b>blocked</b>';
     });
-    assert.equal(response?.status(), 200, `Expected 200 OK for ${publicPath}`);
-    const headers = response.headers();
-    assert.match(headers['content-type'] ?? '', /^text\/html/i, `${publicPath} Content-Type`);
-    assert.equal(headers['x-content-type-options'], 'nosniff', `${publicPath} nosniff`);
-    assert.equal(headers['cache-control'], 'no-cache, no-transform', `${publicPath} Cache-Control`);
-    const policy = headers['content-security-policy'] ?? '';
-    const scriptSrc = policy.split(/;\s*/).find((directive) => directive.startsWith('script-src '));
-    assert.ok(scriptSrc, `Expected script-src in CSP for ${publicPath}: ${policy}`);
-    assert.match(scriptSrc, /^script-src 'self'(?:\s|$)/, `${publicPath} script-src 'self'`);
-    assert.ok(
-      !scriptSrc.includes("'unsafe-inline'"),
-      `${publicPath} script-src must forbid 'unsafe-inline': ${scriptSrc}`,
-    );
-    const bodyText = ((await page.locator('body').textContent()) ?? '').trim();
-    assert.ok(bodyText.length > 0, `Expected visible content on ${publicPath}`);
-    assert.deepEqual(violations, [], `Expected 0 CSP violations on ${publicPath}`);
-  }
+    checkThrowsTypeError('rawWorker', () => {
+      new Worker('/assets/untrusted-probe.js', { type: 'module' });
+    });
+    checkThrowsTypeError('evilPolicy', () => {
+      window.trustedTypes.createPolicy('evil', { createHTML: (s) => s });
+    });
+    checkThrowsTypeError('defaultPolicy', () => {
+      window.trustedTypes.createPolicy('default', { createHTML: (s) => s });
+    });
+    checkThrowsTypeError('duplicateArcward', () => {
+      window.trustedTypes.createPolicy('arcward', { createScriptURL: (s) => s });
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    return { results, events: window.__arcwardCspEvents };
+  });
+  assert.deepEqual(enforcementProbe.results, {
+    innerHTML: 'TypeError',
+    rawWorker: 'TypeError',
+    evilPolicy: 'TypeError',
+    defaultPolicy: 'TypeError',
+    duplicateArcward: 'TypeError',
+  });
+  assert.ok(
+    enforcementProbe.events.some(
+      (e) => e.disposition === 'enforce' && e.effectiveDirective === 'require-trusted-types-for',
+    ),
+    `Expected enforced require-trusted-types-for violation event, got: ${JSON.stringify(enforcementProbe.events)}`,
+  );
+  assert.ok(
+    enforcementProbe.events.some(
+      (e) => e.disposition === 'enforce' && e.effectiveDirective === 'trusted-types',
+    ),
+    `Expected enforced trusted-types violation event, got: ${JSON.stringify(enforcementProbe.events)}`,
+  );
 
   // Verify compiled /changelog.xml, /changelog.json, /benchmarks/data.json, and live /_/benchmarks/summary headers.
   const baseUrl = await worker.url;

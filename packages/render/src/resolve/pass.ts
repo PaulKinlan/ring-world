@@ -46,14 +46,14 @@ import {
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { DynamicResolution, type DynResFloorInfo, type DynResStepInfo } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
+import { MOTION_UNWRITTEN } from './reproject.ts';
 import {
   buildResolveComputeWgsl,
   buildResolveSeedWgsl,
   buildResolveWgsl,
   RESOLVE_COMPUTE_MOTION_BODY,
   selectSeedModuleCode,
-} from './reactive.ts';
-import { MOTION_UNWRITTEN } from './reproject.ts';
+} from './shaders.ts';
 
 export { buildResolveComputeWgsl, buildResolveSeedWgsl, buildResolveWgsl };
 

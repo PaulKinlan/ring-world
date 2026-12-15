@@ -15,6 +15,9 @@ for (const path of ['/', '/?telemetry=off']) {
   assert.match(response.headers.get('Content-Type') ?? '', /^text\/html/i, path);
   const policy = response.headers.get('Content-Security-Policy') ?? '';
   assert.match(policy, /script-src 'self'/, path);
+  assert.match(policy, /require-trusted-types-for 'script'/, path);
+  assert.match(policy, /(?:^|;\s*)trusted-types arcward(?:;|$)/, path);
+  assert.equal(response.headers.get('Content-Security-Policy-Report-Only'), null, path);
   assert.doesNotMatch(policy, /cloudflareinsights\.com/i, path);
   const injected = /cloudflareinsights\.com\/beacon|data-cf-beacon/i.test(await response.text());
   assert.ok(!injected, `${path}: Cloudflare Web Analytics injected into production HTML`);
