@@ -13,7 +13,9 @@ import {
   type ToolDockItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import type { FieldGuideController } from '../field-guide/boot.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
+import { isFlagOptedOut } from './discovery-catalog.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
@@ -418,12 +420,50 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     return Array.isArray(addrFlags) && addrFlags.includes(flag);
   };
   const discoveryGoals = attachDiscoveryGoals({ app, hasActiveFlag: hasFlagName });
+  let disposed = false;
+  let fieldGuideHandle: FieldGuideController | null = null;
+  let fieldGuidePromise: Promise<boolean> | null = null;
+  const launchFieldGuide = (): Promise<boolean> => {
+    if (disposed) return Promise.resolve(false);
+    if (fieldGuideHandle) {
+      fieldGuideHandle.setOpen(true);
+      return Promise.resolve(true);
+    }
+    if (!fieldGuidePromise) {
+      fieldGuidePromise = import('../field-guide/boot.ts')
+        .then(({ attachFieldGuide }) => {
+          if (disposed) return false;
+          fieldGuideHandle = attachFieldGuide(app, { mountTrigger: false, startOpen: true });
+          return true;
+        })
+        .catch(() => {
+          fieldGuidePromise = null;
+          return false;
+        });
+    }
+    return fieldGuidePromise.then((ok) => {
+      if (!ok || disposed || !fieldGuideHandle) return false;
+      fieldGuideHandle.setOpen(true);
+      return true;
+    });
+  };
+  const canLaunchWaypoints = Boolean(
+    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints,
+  );
+  const canLaunchFieldGuide =
+    !hasFlagName('field-guide') &&
+    !isFlagOptedOut(app?.address?.flags, 'field-guide') &&
+    !isFlagOptedOut(app?.flags, 'field-guide') &&
+    !baseLazyLaunchers?.['field-guide'];
   const lazyLaunchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined =
-    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints
-      ? { ...(baseLazyLaunchers ?? {}), waypoints: () => discoveryGoals.launchWaypoints() }
+    canLaunchWaypoints || canLaunchFieldGuide
+      ? {
+          ...(baseLazyLaunchers ?? {}),
+          ...(canLaunchWaypoints ? { waypoints: () => discoveryGoals.launchWaypoints() } : {}),
+          ...(canLaunchFieldGuide ? { 'field-guide': launchFieldGuide } : {}),
+        }
       : baseLazyLaunchers;
   const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
-  let disposed = false;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
     if (!lazyIds) return undefined;
@@ -432,7 +472,8 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       try {
         if (
           safeOpts.isLazyLoaded?.(id) ||
-          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded())
+          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded()) ||
+          (id === 'field-guide' && fieldGuideHandle !== null)
         ) {
           set.add(id);
         }
@@ -650,6 +691,13 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (disposed) return;
     disposed = true;
     discoveryGoals.stop();
+    try {
+      fieldGuideHandle?.stop();
+    } catch {
+      // Isolate lazy field-guide teardown errors.
+    }
+    fieldGuideHandle = null;
+    fieldGuidePromise = null;
     if (typeof document !== 'undefined') {
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);
