@@ -159,9 +159,7 @@ export function unlockAudioContextOnGesture(
   onAttempt: (ev?: Event) => unknown,
   opts: UnlockAudioContextOnGestureOptions = {},
 ): AudioGestureRetryHandle {
-  const target: AudioUnlockEventTarget | null =
-    opts.target !== undefined ? opts.target : typeof window !== 'undefined' ? window : null;
-  const capture = opts.capture === true;
+  const { target = globalThis.window, capture = false } = opts;
   const hasExplicitCheck = opts.isSettled || opts.getContext;
 
   let disposed = false;
@@ -260,7 +258,7 @@ export function unlockAudioContextOnGesture(
     }
   };
 
-  const runAttempt = (ev?: Event): void => {
+  const onGesture = (ev?: Event): void => {
     if (disposed) return;
     let result: unknown;
     try {
@@ -271,14 +269,8 @@ export function unlockAudioContextOnGesture(
     settleAfterAttempt(result, ev?.type);
   };
 
-  const onGesture: EventListener = (ev) => {
-    runAttempt(ev);
-  };
-
-  if (target && typeof target.addEventListener === 'function') {
-    const addOpts: AddEventListenerOptions = capture
-      ? { capture: true, passive: true }
-      : { passive: true };
+  if (target?.addEventListener) {
+    const addOpts = { capture, passive: true };
     for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
       try {
         target.addEventListener(type, onGesture, addOpts);
@@ -290,9 +282,7 @@ export function unlockAudioContextOnGesture(
   }
 
   return {
-    trigger() {
-      runAttempt(undefined);
-    },
+    trigger: onGesture,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -304,7 +294,7 @@ export function unlockAudioContextOnGesture(
 /**
  * Attaches passive gesture unlock listeners that run `onSyncUnlock` inside the user gesture
  * (passing `deferWorklet = true` when `AudioWorkletNode` is supported on a DOM event) and
- * schedules `onDeferredWorklet` through `runAudioPostUnlock` (`#6281`).
+ * schedules `onDeferredWorklet` through `enqueueAudioPostUnlock` (`#6281`).
  */
 export function attachDeferredAudioGestureUnlock(
   target: AudioUnlockEventTarget | null | undefined,
@@ -318,13 +308,7 @@ export function attachDeferredAudioGestureUnlock(
       const deferWorklet = Boolean(ev && typeof AudioWorkletNode === 'function');
       onSyncUnlock(deferWorklet);
       if (deferWorklet) {
-        runAudioPostUnlock(
-          ev,
-          () => {
-            if (!isDisposed()) onDeferredWorklet();
-          },
-          { isDisposed },
-        );
+        enqueueAudioPostUnlock(onDeferredWorklet, { isDisposed });
       }
     },
     { target: target ?? null },
@@ -332,6 +316,15 @@ export function attachDeferredAudioGestureUnlock(
 }
 
 type Subscriber = (unlocked: UnlockedAudioGesture, event?: Event) => void;
+
+// Invoke inside user activation, isolating both synchronous throws and rejections.
+async function tryAudioOperation(run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch {
+    // Policy failures are retried on the next gesture. Close errors are terminal.
+  }
+}
 
 function createHub(where: string, target: AudioUnlockEventTarget | null) {
   let ctor: ReturnType<typeof getAudioContextCtor>;
@@ -358,12 +351,7 @@ function createHub(where: string, target: AudioUnlockEventTarget | null) {
       const audio = prepare();
       if (!audio) return Boolean(ctor);
       if (unlocked && isAudioContextSettled(audio)) return true;
-      let resumePromise: Promise<void>;
-      try {
-        resumePromise = Promise.resolve(audio.resume()).catch(() => {});
-      } catch {
-        resumePromise = Promise.resolve();
-      }
+      const resumePromise = tryAudioOperation(() => audio.resume());
       const first = !unlocked;
       unlocked = { ctx: audio, resumePromise };
       if (first) for (const notify of borrowers) notify(ev);
@@ -392,11 +380,8 @@ function createHub(where: string, target: AudioUnlockEventTarget | null) {
       if (!borrowers.delete(notify) || borrowers.size) return;
       retry.dispose();
       if (currentHub === hub) currentHub = undefined;
-      try {
-        if (ctx && ctx.state !== 'closed') void Promise.resolve(ctx.close()).catch(() => {});
-      } catch {
-        // Synthetic hosts may throw synchronously on close.
-      }
+      const closing = ctx;
+      if (closing && closing.state !== 'closed') void tryAudioOperation(() => closing.close());
     };
     return {
       prepare,
@@ -416,7 +401,7 @@ function createHub(where: string, target: AudioUnlockEventTarget | null) {
   }
   const hub = {
     borrow,
-    matches: () => !ctor || (ctor === getAudioContextCtor() && ctx?.state !== 'closed'),
+    matches: () => !ctor || (ctx && ctor === getAudioContextCtor() && ctx.state !== 'closed'),
   };
   return hub;
 }
@@ -426,7 +411,7 @@ let currentHub: ReturnType<typeof createHub> | undefined;
 export function createAudioGestureUnlock(
   where: string,
   enabled = true,
-  target: AudioUnlockEventTarget | null = typeof window === 'undefined' ? null : window,
+  target: AudioUnlockEventTarget | null = globalThis.window,
 ) {
   if (!enabled) return createHub(where, null).borrow();
   if (!currentHub?.matches()) currentHub = createHub(where, target);
