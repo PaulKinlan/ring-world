@@ -24,6 +24,7 @@ import {
 function makeFakeScope() {
   const listeners = new Map<string, Set<(ev: unknown) => void>>();
   const posted: unknown[] = [];
+  const transfers: unknown[][] = [];
   const scope = {
     addEventListener(type: string, fn: (ev: unknown) => void) {
       let set = listeners.get(type);
@@ -36,8 +37,9 @@ function makeFakeScope() {
     removeEventListener(type: string, fn: (ev: unknown) => void) {
       listeners.get(type)?.delete(fn);
     },
-    postMessage(msg: unknown) {
+    postMessage(msg: unknown, transfer?: unknown[]) {
       posted.push(msg);
+      if (transfer) transfers.push(transfer);
     },
     dispatch(type: string, ev: unknown) {
       for (const fn of [...(listeners.get(type) ?? [])]) {
@@ -48,6 +50,7 @@ function makeFakeScope() {
       return listeners.get(type)?.size ?? 0;
     },
     posted,
+    transfers,
   };
   return scope;
 }
@@ -1082,6 +1085,340 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
     } finally {
       startSpy.mockRestore();
       destroyAsyncSpy.mockRestore();
+      stopObs();
+      obsCh.port1.close();
+      obsCh.port2.close();
+      snapCh.port1.close();
+      snapCh.port2.close();
+    }
+  });
+});
+
+describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
+  function fakeWebpBlob(): Blob {
+    const bytes = new Uint8Array(24);
+    bytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    bytes.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    return new Blob([bytes], { type: 'image/webp' });
+  }
+
+  function stubOffscreenWebp(): void {
+    vi.stubGlobal(
+      'ImageData',
+      class FakeImageData {
+        readonly data: Uint8ClampedArray;
+        readonly width: number;
+        readonly height: number;
+        constructor(data: Uint8ClampedArray, width: number, height: number) {
+          this.data = data;
+          this.width = width;
+          this.height = height;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class FakeOffscreenCanvas {
+        getContext() {
+          return { putImageData() {} };
+        }
+        async convertToBlob() {
+          return fakeWebpBlob();
+        }
+      },
+    );
+  }
+
+  function mockRendererStart() {
+    return vi.spyOn(Renderer.prototype, 'start').mockResolvedValueOnce({
+      adapter: { info: {} },
+      device: { destroy() {} },
+      info: {},
+      features: [],
+      timestamps: false,
+    } as unknown as Awaited<ReturnType<Renderer['start']>>);
+  }
+
+  it('answers captureForSidekick with WebP sidekickCapture reply + transfer and tracks setQuality tier', async () => {
+    stubOffscreenWebp();
+    const scope = makeFakeScope();
+    const startSpy = mockRendererStart();
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    const captureSpy = vi
+      .spyOn(Renderer.prototype, 'captureOneShot')
+      .mockImplementation(async ({ maxDim }) => {
+        const w = maxDim ?? 384;
+        const h = 216;
+        return { width: w, height: h, rgba: new Uint8Array(new ArrayBuffer(w * h * 4)) };
+      });
+    const setQualitySpy = vi.spyOn(Renderer.prototype, 'setQuality').mockImplementation(() => {});
+    const setOutputRangeSpy = vi
+      .spyOn(Renderer.prototype, 'setOutputRange')
+      .mockImplementation(() => {});
+    const snapCh = new MessageChannel();
+    const obsCh = new MessageChannel();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'high',
+          preset: 'medium',
+          flags: ['sidekick'],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 42,
+          maxDim: 512,
+          hideAuthoredBy: 'none',
+        },
+      });
+      await vi.waitFor(() =>
+        expect(scope.posted.some((m) => (m as { type?: string }).type === 'sidekickCapture')).toBe(
+          true,
+        ),
+      );
+
+      expect(captureSpy).toHaveBeenNthCalledWith(1, { scale: 1, maxDim: 384 });
+      const firstReply = scope.posted.find(
+        (m): m is { v: number; type: 'sidekickCapture'; id: number; webp: ArrayBuffer } =>
+          (m as { type?: string }).type === 'sidekickCapture',
+      );
+      expect(firstReply?.id).toBe(42);
+      expect(firstReply?.webp).toBeInstanceOf(ArrayBuffer);
+      expect(scope.transfers).toContainEqual([firstReply?.webp]);
+
+      // Updating quality/preset dynamically clamps subsequent captureForSidekick requests to low (256 px).
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'setQuality', quality: 'low', preset: 'low' },
+      });
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 43,
+          maxDim: 512,
+          hideAuthoredBy: 'none',
+        },
+      });
+      await vi.waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() =>
+        expect(
+          scope.posted.filter((m) => (m as { type?: string }).type === 'sidekickCapture'),
+        ).toHaveLength(2),
+      );
+      expect(captureSpy).toHaveBeenNthCalledWith(2, { scale: 1, maxDim: 256 });
+    } finally {
+      handle.stop();
+      vi.unstubAllGlobals();
+      startSpy.mockRestore();
+      destroySpy.mockRestore();
+      captureSpy.mockRestore();
+      setQualitySpy.mockRestore();
+      setOutputRangeSpy.mockRestore();
+      stopObs();
+      obsCh.port1.close();
+      obsCh.port2.close();
+      snapCh.port1.close();
+      snapCh.port2.close();
+    }
+  });
+
+  it('fails closed when sidekick flag is off or hideAuthoredBy is others without crashing', async () => {
+    const scope = makeFakeScope();
+    const startSpy = mockRendererStart();
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    const captureSpy = vi.spyOn(Renderer.prototype, 'captureOneShot');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const snapCh = new MessageChannel();
+    const obsCh = new MessageChannel();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 10,
+          maxDim: 384,
+          hideAuthoredBy: 'none',
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(captureSpy).not.toHaveBeenCalled();
+      expect(scope.posted.some((m) => (m as { type?: string }).type === 'sidekickCapture')).toBe(
+        false,
+      );
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      handle.stop();
+      startSpy.mockRestore();
+      destroySpy.mockRestore();
+      captureSpy.mockRestore();
+      stopObs();
+      obsCh.port1.close();
+      obsCh.port2.close();
+      snapCh.port1.close();
+      snapCh.port2.close();
+    }
+
+    // Even with sidekick flag enabled, hideAuthoredBy: 'others' fails closed until authored passes expose guards.
+    stubOffscreenWebp();
+    const scope2 = makeFakeScope();
+    const startSpy2 = mockRendererStart();
+    const destroySpy2 = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    const captureSpy2 = vi.spyOn(Renderer.prototype, 'captureOneShot');
+    const snapCh2 = new MessageChannel();
+    const obsCh2 = new MessageChannel();
+    const handle2 = startRenderWorker(scope2 as unknown as WorkerScope);
+    try {
+      scope2.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'high',
+          flags: ['sidekick'],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh2.port2,
+          obs: obsCh2.port2,
+        },
+      });
+      await vi.waitFor(() => expect(handle2.renderer).not.toBeNull());
+
+      scope2.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 11,
+          maxDim: 384,
+          hideAuthoredBy: 'others',
+        },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(captureSpy2).not.toHaveBeenCalled();
+      expect(scope2.posted.some((m) => (m as { type?: string }).type === 'sidekickCapture')).toBe(
+        false,
+      );
+    } finally {
+      handle2.stop();
+      vi.unstubAllGlobals();
+      startSpy2.mockRestore();
+      destroySpy2.mockRestore();
+      captureSpy2.mockRestore();
+      stopObs();
+      obsCh2.port1.close();
+      obsCh2.port2.close();
+      snapCh2.port1.close();
+      snapCh2.port2.close();
+    }
+  });
+
+  it('enforces single-flight captureForSidekick and suppresses replies after stop()', async () => {
+    stubOffscreenWebp();
+    const scope = makeFakeScope();
+    const startSpy = mockRendererStart();
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    let resolveCap!: (val: {
+      width: number;
+      height: number;
+      rgba: Uint8Array<ArrayBuffer>;
+    }) => void;
+    const captureSpy = vi.spyOn(Renderer.prototype, 'captureOneShot').mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveCap = res;
+        }),
+    );
+    const snapCh = new MessageChannel();
+    const obsCh = new MessageChannel();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'high',
+          flags: ['sidekick'],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 21,
+          maxDim: 384,
+          hideAuthoredBy: 'none',
+        },
+      });
+      // Concurrent request while #21 is in flight is rejected without invoking captureOneShot twice.
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 22,
+          maxDim: 384,
+          hideAuthoredBy: 'none',
+        },
+      });
+      await vi.waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(1));
+
+      // Stop worker before captureOneShot resolves: late resolution must NOT post sidekickCapture.
+      handle.stop();
+      resolveCap({ width: 256, height: 144, rgba: new Uint8Array(new ArrayBuffer(256 * 144 * 4)) });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(scope.posted.some((m) => (m as { type?: string }).type === 'sidekickCapture')).toBe(
+        false,
+      );
+    } finally {
+      handle.stop();
+      vi.unstubAllGlobals();
+      startSpy.mockRestore();
+      destroySpy.mockRestore();
+      captureSpy.mockRestore();
       stopObs();
       obsCh.port1.close();
       obsCh.port2.close();
