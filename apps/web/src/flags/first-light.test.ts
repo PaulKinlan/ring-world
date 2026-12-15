@@ -132,12 +132,16 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
       expect(sent.some((m) => m.type === 'teleport')).toBe(false);
       stop?.();
       expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+      // Let any budgeted mountLazyFlag slice-reset timer settle before exiting shared Node worker.
+      await new Promise((r) => setTimeout(r, 10));
     } finally {
-      Object.defineProperty(globalThis, 'window', {
-        configurable: true,
-        writable: true,
-        value: prevWindow,
-      });
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          writable: true,
+          value: prevWindow,
+        });
     }
   });
 });

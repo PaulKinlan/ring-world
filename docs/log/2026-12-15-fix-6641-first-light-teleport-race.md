@@ -13,7 +13,7 @@ After `PR #6619` (`96eb60a4f`) decoupled `app.started` from `boot.start-view` vi
 
 ## Changes
 
-- **`apps/web/src/first-light/boot.ts`** & **`apps/web/src/first-light/style.ts`** (extracted ref-counted stylesheet so `boot.ts` stays well under the 600 LOC cap while re-exporting `FIRST_LIGHT_CSS` / `FIRST_LIGHT_STYLE_ID`):
+- **`apps/web/src/first-light/boot.ts`** & **`apps/web/src/first-light/helpers.ts`** (extracted stylesheet ref-counting & pose/send helpers while keeping `FIRST_LIGHT_CSS` / `FIRST_LIGHT_STYLE_ID` in `boot.ts` under the 600 LOC cap):
   - Prefer grounded `app.readLiveView()` over `app.readCurrentView()` when choosing arrival pose.
   - When `readLiveView()` returns `null` (`sim` has not yet grounded the player), never emit a premature `h = 0` `teleport`; instead defer one-shot arrival framing to the first grounded `sim` `'view'` message (cancelled cleanly on dismiss, stop, ring swap, user input, or movement).
   - Add `shouldSkipArrivalFraming?: () => boolean` and re-check both live user input and horizontal movement (`> 0.05 m`) right before emitting `teleport`.
