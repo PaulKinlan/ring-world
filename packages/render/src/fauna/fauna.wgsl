@@ -17,11 +17,11 @@ struct FaunaParams {
 struct FaunaInstance {
   // xyz: camera-relative tangent ds, du, absolute h (m); w: bodyLengthM
   posScale: vec4<f32>,
-  // x: yawRad, y: pitchRad, z: speedNorm (0..2.5), w: phaseOffset
+  // x: yawRad, y: pitchRad (explicit + terrestrial slope pitch), z: speedNorm (0..2.5), w: phaseOffset
   orientMotion: vec4<f32>,
   // rgb: base linear albedo [0.02, 0.65], w: heightAspect
   baseAspect: vec4<f32>,
-  // rgb: accent linear albedo [0.02, 0.65], w: planId (0..4)
+  // rgb: accent linear albedo [0.02, 0.65], w: planId (0..4) + clamped terrestrial rollRad * 0.25
   accentPlan: vec4<f32>,
 };
 
@@ -257,6 +257,28 @@ fn animateLocalPos(
   return p;
 }
 
+// Rigid slope-conforming transform shared by body vertices, normals, prepass, and contact shadows:
+// roll around local +x (cross-slope), pitch around local +y (heading slope), then yaw around +z.
+fn faunaOrientVec(
+  v: vec3<f32>,
+  cy: f32,
+  syaw: f32,
+  cp: f32,
+  sp: f32,
+  cr: f32,
+  sr: f32,
+) -> vec3<f32> {
+  let ry = v.y * cr - v.z * sr;
+  let rz = v.y * sr + v.z * cr;
+  let px = v.x * cp - rz * sp;
+  let pz = v.x * sp + rz * cp;
+  return vec3<f32>(px * cy - ry * syaw, px * syaw + ry * cy, pz);
+}
+
+fn faunaOrientLocal(localPos: vec3<f32>, yaw: f32, pitch: f32, roll: f32) -> vec3<f32> {
+  return faunaOrientVec(localPos, cos(yaw), sin(yaw), cos(pitch), sin(pitch), cos(roll), sin(roll));
+}
+
 @vertex
 fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let inst = faunaInstances[instIdx];
@@ -289,12 +311,17 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
 
   let scaleM = inst.posScale.w;
-  let yaw = inst.orientMotion.x;
-  let pitch = inst.orientMotion.y;
+  let rawYaw = inst.orientMotion.x;
+  let yaw = select(0.0, rawYaw, (rawYaw >= -1e20) && (rawYaw <= 1e20));
+  let rawPitch = inst.orientMotion.y;
+  let pitch = select(0.0, rawPitch, (rawPitch >= -1e20) && (rawPitch <= 1e20));
   let speedNorm = inst.orientMotion.z;
   let phaseOffset = inst.orientMotion.w;
 
-  let planId = i32(inst.accentPlan.w + 0.5);
+  let rawPlanRoll = inst.accentPlan.w;
+  let safePlanRoll = select(0.0, rawPlanRoll, (rawPlanRoll >= -0.5) && (rawPlanRoll <= 4.5));
+  let planId = clamp(i32(floor(safePlanRoll + 0.5)), 0, 4);
+  let roll = select(clamp((safePlanRoll - f32(planId)) * 4.0, -1.0, 1.0), 0.0, planId == 1 || planId == 2);
   let partId = i32(in.normPart.w + 0.5);
   let motionScale = saturate(faunaParams.config.y);
   var animPos: vec3f;
@@ -315,20 +342,18 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let sy = animPos.y * scaleM * distFade;
   let sz = animPos.z * scaleM * heightRatio * distFade;
 
-  // Apply gentle pitch around local +y, then yaw in tangent (ds, du, dh) plane.
+  // Apply cross-slope roll (+x), heading pitch (+y), and yaw (+z) in tangent (ds, du, dh) space.
+  let cr = cos(roll);
+  let sr = sin(roll);
   let cp = cos(pitch);
   let sp = sin(pitch);
-  let px = sx * cp - sz * sp;
-  let pz = sx * sp + sz * cp;
-
   let cy = cos(yaw);
   let syaw = sin(yaw);
-  let ls = px * cy - sy * syaw;
-  let lu = px * syaw + sy * cy;
+  let oriented = faunaOrientVec(vec3<f32>(sx, sy, sz), cy, syaw, cp, sp, cr, sr);
 
-  let worldDs = ds0 + ls;
-  let worldDu = du0 + lu;
-  let worldH = absH + pz;
+  let worldDs = ds0 + oriented.x;
+  let worldDu = du0 + oriented.y;
+  let worldH = absH + oriented.z;
 
   // Combine camera-relative cylinder transform and normal tangent rotation into one trig evaluation.
   let invR = 1.0 / max(1000.0, frame.ring.x);
@@ -355,9 +380,7 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
   // Account for non-uniform vertical aspect scaling on normals cleanly.
   nIn = vec3<f32>(nIn.x, nIn.y, nIn.z / max(heightRatio, 0.35));
-  let npX = nIn.x * cp - nIn.z * sp;
-  let npZ = nIn.x * sp + nIn.z * cp;
-  let nRot = vec3<f32>(npX * cy - nIn.y * syaw, npX * syaw + nIn.y * cy, npZ);
+  let nRot = faunaOrientVec(nIn, cy, syaw, cp, sp, cr, sr);
   let rotNorm = vec3<f32>(
     nRot.x * cosTheta - nRot.z * sinTheta,
     nRot.y,
@@ -840,7 +863,9 @@ fn vsFaunaShadow(
   out.uvAlpha = fvec4(ff16(0.0));
 
   let inst = faunaInstances[instIdx];
-  let planId = i32(inst.accentPlan.w + 0.5);
+  let rawPlanRoll = inst.accentPlan.w;
+  let safePlanRoll = select(0.0, rawPlanRoll, (rawPlanRoll >= -0.5) && (rawPlanRoll <= 4.5));
+  let planId = clamp(i32(floor(safePlanRoll + 0.5)), 0, 4);
   // Only grounded (`grazer`, `burrower`) and low-hovering (`construct`) fauna cast ground contact AO.
   if (planId == 1 || planId == 2) {
     return out;
@@ -875,7 +900,11 @@ fn vsFaunaShadow(
   let q = corners[vIdx % 6u];
 
   let scaleM = inst.posScale.w;
-  let yaw = inst.orientMotion.x;
+  let rawYaw = inst.orientMotion.x;
+  let yaw = select(0.0, rawYaw, (rawYaw >= -1e20) && (rawYaw <= 1e20));
+  let rawPitch = inst.orientMotion.y;
+  let pitch = select(0.0, clamp(rawPitch, -1.2, 1.2), (rawPitch >= -1e20) && (rawPitch <= 1e20));
+  let roll = clamp((safePlanRoll - f32(planId)) * 4.0, -1.0, 1.0);
   let speedNorm = inst.orientMotion.z;
   let phaseOffset = inst.orientMotion.w;
   let motionScale = saturate(faunaParams.config.y);
@@ -911,12 +940,12 @@ fn vsFaunaShadow(
 
   let lx = q.x * rx;
   let ly = q.y * ry;
-  let cy = cos(yaw);
-  let syaw = sin(yaw);
-  let worldDs = ds0 + (lx * cy - ly * syaw);
-  let worldDu = du0 + (lx * syaw + ly * cy);
-  // Slight +0.06 m lift prevents z-fighting on sloped grass while opaque fauna bodies draw after & overwrite cleanly.
-  let worldH = absH + 0.06;
+  // Slight +0.06 m lift along the local ground normal prevents z-fighting while keeping the
+  // contact shadow strictly parallel to the terrain slope beneath the animal.
+  let shadowLocal = faunaOrientLocal(vec3<f32>(lx, ly, 0.06), yaw, pitch, roll);
+  let worldDs = ds0 + shadowLocal.x;
+  let worldDu = du0 + shadowLocal.y;
+  let worldH = absH + shadowLocal.z;
 
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;

@@ -57,6 +57,8 @@ describe('packages/render/fauna WASM kernel', () => {
     const committed = readFileSync(join(dir, 'wasm', 'batch-kernel.wasm'));
     expect(Buffer.compare(decoded, committed)).toBe(0);
     expect(WebAssembly.validate(decoded)).toBe(true);
+    const watText = readFileSync(join(dir, 'wasm', 'batch-kernel.wat'), 'utf8');
+    expect(watText).not.toMatch(/\brelaxed_/i);
 
     const mod = getFaunaBatchWasmModule();
     expect(mod).not.toBeNull();
@@ -203,5 +205,20 @@ describe('packages/render/fauna WASM kernel', () => {
     expect(scratch.totalPacked).toBeGreaterThan(500);
     // AGENTS.md Rule 9: CI asserts 10x real 0.35 ms budget only.
     expect(m.normalisedMs).toBeLessThan(3.5);
+
+    // Sloped 2,048-fauna parity & budget verification (#6522).
+    const slopeS = new Float32Array(2048);
+    const slopeU = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) {
+      slopeS[i] = i % 17 === 0 ? Number.NaN : Math.sin(i * 0.31) * 0.4;
+      slopeU[i] = i % 23 === 0 ? Number.POSITIVE_INFINITY : Math.cos(i * 0.19) * 0.4;
+    }
+    const slopedBatch: FaunaRenderBatch = { ...batch, groundSlopeS: slopeS, groundSlopeU: slopeU };
+    const sw = createFaunaPackScratch(2048);
+    const st = createFaunaPackScratch(2048);
+    expect(packFaunaBatchInto(slopedBatch, cam, 0.3, tuned, sw, 420, 2048)).toBe(
+      packFaunaBatchIntoTs(slopedBatch, cam, 0.3, tuned, st, 420, 2048),
+    );
+    assertScratchParity(sw, st);
   });
 });

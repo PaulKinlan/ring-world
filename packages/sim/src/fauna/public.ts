@@ -27,6 +27,8 @@ export {
   FAUNA_DESPAWN_RADIUS_M,
   FAUNA_MAX_ACTIVE_HERDS,
   FAUNA_MAX_CREATURES,
+  FAUNA_MAX_GROUND_SLOPE,
+  FAUNA_SLOPE_PROBE_M,
   type FaunaBehaviorState,
   type FaunaCallKind,
   type FaunaCreatureBuffer,
