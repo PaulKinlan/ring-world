@@ -237,7 +237,7 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
     expect(partitionBootSlots(candidates, false).stage2).toEqual([]);
     expect(partitionBootSlots([{ id: 'custom-a' }, { id: 'custom-b' }], true).stage2).toEqual([]);
     expect(STAGE1_BOOT_PASS_IDS.has('terrain')).toBe(true);
-    expect([...STAGE1B_DEFERRED_PASS_IDS].sort()).toEqual(['post', 'resolve']);
+    expect([...STAGE1B_DEFERRED_PASS_IDS].sort()).toEqual(['resolve']);
 
     const s1Split = partitionStage1Slots(stage1, true);
     expect(s1Split.stage1a.map((s) => s.id).sort()).toEqual([
@@ -245,12 +245,13 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       'atmosphere-hifi',
       'hifi-sky',
       'horizon-skirt',
+      'post',
       'terrain',
       'water',
     ]);
-    expect(s1Split.stage1b.map((s) => s.id).sort()).toEqual(['post', 'resolve']);
+    expect(s1Split.stage1b.map((s) => s.id).sort()).toEqual(['resolve']);
     expect(partitionStage1Slots(stage1, false).stage1b).toEqual([]);
-    expect(partitionStage1Slots([{ id: 'resolve' }, { id: 'post' }], true).stage1b).toEqual([]);
+    expect(partitionStage1Slots([{ id: 'resolve' }], true).stage1b).toEqual([]);
   });
 
   it('mounts Stage 1, fires onPasses, draws Frame 1 before Stage 2 resolves, then mounts Stage 2 in order with hooks', async () => {
