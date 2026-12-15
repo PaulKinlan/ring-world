@@ -5,6 +5,11 @@
     <title>unclean-exit test child</title>
   </head>
   <body>
+    <script>
+      // Vitest's browser dev server wraps dynamic import() in __vitest_browser_runner__.wrapDynamicImport;
+      // standalone HTML iframe fixtures lack the tester bootstrap shim (same pattern as vitest:browser:worker).
+      globalThis.__vitest_browser_runner__ ??= { wrapDynamicImport: (f) => f() };
+    </script>
     <script type="module">
       import { initObs, startHub } from '../../index.ts';
       import { watchUncleanExit } from '../index.ts';

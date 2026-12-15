@@ -9,6 +9,7 @@ import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
 import { configureDeclarativeBoot } from './flag-helpers.ts';
 import { allFlags, flagsOn } from './flags.ts';
+import { statusText, viewSpeedMps } from './status-line.ts';
 import {
   DOCKED_TOOLS_DEFAULT_FLAGS,
   isFlagDisabled,
@@ -21,8 +22,6 @@ import {
   SCENERY_DEFAULT_FLAGS,
   SCENERY_EXTRAS_FLAGS,
   SKELETON_DEFAULT_FLAGS,
-  statusText,
-  viewSpeedMps,
   WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
