@@ -34,6 +34,21 @@ describe('post-terrain cloud settle (#6373)', () => {
     expect(shot).toHaveBeenCalledTimes(4);
   });
 
+  it('rejects cumulative 5.36% drift across two individually quiet intervals (#6441)', async () => {
+    // 3,088 of 57,600 pixels change by 12 per sample: below the 16-channel
+    // cutoff each time, but 24 across a three-frame window.
+    const sample = (value: number) => {
+      const data = new Uint8Array(320 * 180 * 4).fill(255);
+      for (let i = 0; i < 3088; i++) data[i * 4] = value;
+      return encodePng({ width: 320, height: 180, data });
+    };
+    const last = sample(136);
+    const frames = [sample(100), sample(112), sample(124), sample(136), last];
+    const shot = vi.fn(async () => frames.shift() ?? last);
+    expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
+    expect(shot).toHaveBeenCalledTimes(5);
+  });
+
   it('bounds sampling even if the image never settles', async () => {
     let n = 0;
     const shot = async () => frame(++n % 2 ? 25 : 100);

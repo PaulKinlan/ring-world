@@ -450,6 +450,8 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       releaseStage2 = res;
     });
     let treesEncoded = 0;
+    let protectedFrame = false;
+    let guardedDraws = 0;
 
     const r = new Renderer({
       size: { width: 64, height: 36 },
@@ -476,6 +478,7 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
                 },
                 encode: () => {
                   treesEncoded++;
+                  if (protectedFrame) guardedDraws++;
                 },
               }),
           }),
@@ -490,10 +493,18 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       expect(r.stats.passes).toEqual(['terrain']);
 
       let resolved = false;
-      const capturePromise = r.captureOneShot({ scale: 1 }).then((res) => {
-        resolved = true;
-        return res;
-      });
+      const capturePromise = r
+        .captureOneShot({ scale: 1 }, (passes) => {
+          expect(passes.map((p) => p.name)).toEqual(['terrain', 'trees']);
+          protectedFrame = true;
+          return () => {
+            protectedFrame = false;
+          };
+        })
+        .then((res) => {
+          resolved = true;
+          return res;
+        });
 
       // Capture must wait while Stage-2 `trees` pass is still initializing.
       for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -504,6 +515,8 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       const shot = await capturePromise;
       expect(shot.width).toBe(64);
       expect(shot.height).toBe(36);
+      expect(guardedDraws).toBe(1);
+      expect(protectedFrame).toBe(false);
       expect(treesEncoded).toBe(1);
       expect(r.stats.passes).toEqual(['terrain', 'trees']);
     } finally {

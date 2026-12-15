@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { BUDGETS, MODEL_VERTEX_LAYOUT } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
-import { readModelGlb, readModelGlbWithLayout } from './glb.ts';
+import { readModelGlb } from './glb.ts';
 import { decodeRuntimeGlb } from './glb-decoder.ts';
 import { GLB_WASM_BASE64 } from './glb-wasm/bytes.ts';
 import {
@@ -400,15 +400,18 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
 
   it('stays comfortably within Rule-9 10x modelLoadMs budget on real production .glb assets', async () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const plinthPath = resolve(
-      here,
-      '../../../../assets/models/ruin/plinth-1/plinth-1.dd1ddf4e.glb',
-    );
+    const modelsDir = resolve(here, '../../../../assets/models');
+    const manifest = JSON.parse(readFileSync(join(modelsDir, 'manifest.json'), 'utf8')) as {
+      models: Array<{ id: string; file: string }>;
+    };
+    const plinthEntry = manifest.models.find((m) => m.id === 'ruin/plinth-1');
+    if (!plinthEntry) throw new Error('missing ruin/plinth-1 in assets/models/manifest.json');
+    const plinthPath = resolve(modelsDir, plinthEntry.file);
     const nodeBuf = readFileSync(plinthPath);
     const bytes = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
 
     const m = await measureBudget(() => {
-      const { model } = readModelGlbWithLayout(bytes);
+      const { model } = decodeRuntimeGlb(bytes);
       expect(model.positions.length / 3).toBe(9882);
     });
     console.info(
@@ -420,18 +423,21 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
 
   it('disposes 16-page linear memory without losing support and matches bit-for-bit after re-instantiation', () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const plinthPath = resolve(
-      here,
-      '../../../../assets/models/ruin/plinth-1/plinth-1.dd1ddf4e.glb',
-    );
+    const modelsDir = resolve(here, '../../../../assets/models');
+    const manifest = JSON.parse(readFileSync(join(modelsDir, 'manifest.json'), 'utf8')) as {
+      models: Array<{ id: string; file: string }>;
+    };
+    const plinthEntry = manifest.models.find((m) => m.id === 'ruin/plinth-1');
+    if (!plinthEntry) throw new Error('missing ruin/plinth-1 in assets/models/manifest.json');
+    const plinthPath = resolve(modelsDir, plinthEntry.file);
     const nodeBuf = readFileSync(plinthPath);
     const bytes = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
 
-    const first = readModelGlbWithLayout(bytes);
+    const first = decodeRuntimeGlb(bytes);
     disposeGlbWasmInstance();
     expect(isGlbWasmSupported()).toBe(true);
 
-    const second = readModelGlbWithLayout(bytes);
+    const second = decodeRuntimeGlb(bytes);
     expect(second.model.positions).toEqual(first.model.positions);
     expect(second.model.normalsOct).toEqual(first.model.normalsOct);
     expect(second.model.uvs).toEqual(first.model.uvs);

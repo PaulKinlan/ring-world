@@ -622,7 +622,10 @@ export class Renderer {
    * `maxTextureDimension2D`), reads tightly packed RGBA8 bytes back, and immediately restores the
    * live output target so steady-state frames carry zero `COPY_SRC` overhead (#251).
    */
-  async captureOneShot(opts: { scale?: 1 | 2; maxDim?: number } = {}): Promise<{
+  async captureOneShot(
+    opts: { scale?: 1 | 2; maxDim?: number } = {},
+    guard?: (passes: readonly RenderPass[]) => () => void,
+  ): Promise<{
     width: number;
     height: number;
     rgba: Uint8Array<ArrayBuffer>;
@@ -658,7 +661,7 @@ export class Renderer {
         opts.maxDim ?? DEFAULT_CAPTURE_MAX_DIM,
         device.limits.maxTextureDimension2D,
       );
-      const resized = target.width !== baseW || target.height !== baseH;
+      const resetHistory = guard || target.width !== baseW || target.height !== baseH;
       // Captures are always the standard picture (42, choice H3), whatever the canvas is.
       const captureFormat =
         prevOut instanceof CanvasOutput ? prevOut.standardFormat : prevOut.format;
@@ -684,14 +687,17 @@ export class Renderer {
           { width, height },
         );
       });
+      let restore: (() => void) | undefined;
       try {
+        restore = guard?.(this.#passes);
         this.#out = tempOut;
-        if (resized) this.#pendingHistoryReset = true;
+        if (resetHistory) this.#pendingHistoryReset = true;
         this.frame(performance.now());
       } finally {
         remove();
         if (this.#out === tempOut) this.#out = prevOut;
-        if (resized) this.#pendingHistoryReset = true;
+        if (resetHistory) this.#pendingHistoryReset = true;
+        restore?.();
       }
       const buf = staging as GPUBuffer | null;
       if (!buf || width <= 0 || height <= 0) throw new Error('capture frame did not execute');
@@ -990,6 +996,7 @@ export class Renderer {
           if (pending)
             this.#mountAdditionalPassesTracked(pending, ring, this.#setupGen, this.#reconcileGen);
         }
+        if (shouldResetHistory || sideChanged) this.#nextGen.resetHiZ(passes);
         this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as FrameHookPass;

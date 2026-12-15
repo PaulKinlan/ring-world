@@ -122,9 +122,9 @@ describe('Wave 44-B Explorer Suit sculpt & PBR relief recipe (#5874)', () => {
     expect(sourceMd).toContain(`Materials: ${EXPLORER_SUIT_MATERIALS.join(', ')}`);
 
     const suit = buildExplorerSuitRecipe();
-    const expectedHash8 = createHash('sha256').update(suit.glb).digest('hex').slice(0, 8);
+    const expectedHash8 = createHash('sha256').update(suit.meshoptGlb).digest('hex').slice(0, 8);
     const glbPath = join(dir, `explorer-suit.${expectedHash8}.glb`);
     expect(existsSync(glbPath)).toBe(true);
-    expect(readFileSync(glbPath)).toEqual(Buffer.from(suit.glb));
+    expect(readFileSync(glbPath)).toEqual(Buffer.from(suit.meshoptGlb));
   });
 });

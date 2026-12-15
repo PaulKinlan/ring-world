@@ -73,7 +73,10 @@ export async function handlePublicHtmlPage(
   if (res.status === 304) {
     await res.body?.cancel().catch(() => {});
     const out = new Response(null, res);
-    out.headers.set('Cache-Control', 'no-cache');
+    if (!out.headers.has('Content-Type')) {
+      out.headers.set('Content-Type', 'text/html; charset=utf-8');
+    }
+    out.headers.set('Cache-Control', 'no-cache, no-transform');
     return out;
   }
   if (!res.ok || !ct.startsWith('text/html')) {

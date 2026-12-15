@@ -873,6 +873,13 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
         stepRaf(t);
         t += 8.333;
       }
+      // Dynamic resolution and rotation both change cost, not display cadence.
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 800, height: 600, dpr: 0.8 },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 600, height: 800, dpr: 0.8 },
+      });
       const beforeHalf = drawCalls;
       for (let i = 0; i < 20; i++) {
         stepRaf(t);
@@ -894,7 +901,7 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       }
       expect(drawCalls - beforeFull).toBe(10);
 
-      // Phase 4: resize to a 60 Hz display resets pacing and learns 16.67 ms (low-refresh).
+      // Phase 4: moving to a 60 Hz display yields sustained 16.67 ms deltas (low-refresh).
       scope.dispatch('message', {
         data: { v: PROTOCOL_VERSION, type: 'resize', width: 1280, height: 720, dpr: 2 },
       });
@@ -1237,7 +1244,7 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
     }
   });
 
-  it('fails closed when sidekick flag is off or hideAuthoredBy is others without crashing', async () => {
+  it('requires the flag and a guarded draw before returning shared-world captures', async () => {
     const scope = makeFakeScope();
     const startSpy = mockRendererStart();
     const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
@@ -1294,12 +1301,13 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       snapCh.port2.close();
     }
 
-    // Even with sidekick flag enabled, hideAuthoredBy: 'others' fails closed until authored passes expose guards.
+    // A renderer ignoring the pre-draw guard must not release pixels.
     stubOffscreenWebp();
     const scope2 = makeFakeScope();
     const startSpy2 = mockRendererStart();
     const destroySpy2 = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
-    const captureSpy2 = vi.spyOn(Renderer.prototype, 'captureOneShot');
+    const frame = { width: 2, height: 2, rgba: new Uint8Array(16) };
+    const captureSpy2 = vi.spyOn(Renderer.prototype, 'captureOneShot').mockResolvedValueOnce(frame);
     const snapCh2 = new MessageChannel();
     const obsCh2 = new MessageChannel();
     const handle2 = startRenderWorker(scope2 as unknown as WorkerScope);
@@ -1329,11 +1337,35 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
           hideAuthoredBy: 'others',
         },
       });
-      await new Promise((r) => setTimeout(r, 25));
-      expect(captureSpy2).not.toHaveBeenCalled();
-      expect(scope2.posted.some((m) => (m as { type?: string }).type === 'sidekickCapture')).toBe(
-        false,
+      await vi.waitFor(() => expect(captureSpy2).toHaveBeenCalledOnce());
+      const { BuildingPass } = await import('./building/pass.ts');
+      const pass = new BuildingPass();
+      let filtered = false;
+      captureSpy2.mockImplementationOnce(async (_, guard) => {
+        const restore = guard?.([pass]);
+        filtered = pass.authoredVisibility.onlyLocal;
+        restore?.();
+        return frame;
+      });
+      scope2.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'captureForSidekick',
+          id: 12,
+          maxDim: 384,
+          hideAuthoredBy: 'others',
+        },
+      });
+      await vi.waitFor(() =>
+        expect(scope2.posted).toContainEqual(
+          expect.objectContaining({ type: 'sidekickCapture', id: 12 }),
+        ),
       );
+      expect(scope2.posted).not.toContainEqual(
+        expect.objectContaining({ type: 'sidekickCapture', id: 11 }),
+      );
+      expect(filtered).toBe(true);
+      expect(pass.authoredVisibility.onlyLocal).toBe(false);
     } finally {
       handle2.stop();
       vi.unstubAllGlobals();
