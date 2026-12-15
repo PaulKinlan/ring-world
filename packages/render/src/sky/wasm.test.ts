@@ -98,6 +98,11 @@ describe('render/sky overview WAT/WASM kernel (Node)', () => {
       execFileSync(process.execPath, [buildScriptPath, '--check'], { stdio: 'pipe' });
     }
 
+    const watSrc = readFileSync(join(skyDir, 'wasm', 'overview-kernel.wat'), 'utf8');
+    expect(watSrc).toContain('f64x2.');
+    expect(watSrc).toContain('i16x8.');
+    expect(watSrc).toContain('v128.');
+
     expect(isSkyOverviewWasmAvailable()).toBe(true);
   });
 
@@ -114,6 +119,23 @@ describe('render/sky overview WAT/WASM kernel (Node)', () => {
         generateStandInOverview(spec, 256, 32),
         generateStandInOverviewTs(spec, 256, 32),
         `${presetId}@256x32`,
+      );
+    }
+
+    // Odd / tiny / boundary widths exercise SIMD pair loop, odd-width tail, and mixed coastline pairs.
+    const tuned = skyPresetById('tuned').spec;
+    for (const w of [1, 2, 3, 5, 7, 17, 65, 257]) {
+      assertOverviewExact(
+        generateStandInOverview(tuned, w, 9),
+        generateStandInOverviewTs(tuned, w, 9),
+        `tuned@${w}x9-odd-boundary`,
+      );
+    }
+    const mipBoundaryHeights = [1, 2, 3, 4, 5, 6, 7, 137];
+    for (const w of mipBoundaryHeights) {
+      const ov = generateStandInOverviewTs(tuned, w, 5);
+      expect(buildAlbedoMipLevels(ov.albedo, w, 5)).toEqual(
+        buildAlbedoMipLevelsTs(ov.albedo, w, 5),
       );
     }
 
