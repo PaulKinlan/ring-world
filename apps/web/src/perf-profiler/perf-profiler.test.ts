@@ -635,6 +635,33 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     const navSpecs = readNavigatorDeviceSpecs({ hardwareConcurrency: 16, deviceMemory: 8 });
     expect(navSpecs).toEqual({ hardwareConcurrency: 16, deviceMemory: 8 });
 
+    // Real browser `Navigator` attributes are prototype getters on `Navigator.prototype`, not own props.
+    const navProto = {
+      get hardwareConcurrency() {
+        return 8;
+      },
+      get deviceMemory() {
+        return 4;
+      },
+    };
+    const protoNav = Object.create(navProto);
+    expect(readNavigatorDeviceSpecs(protoNav)).toEqual({
+      hardwareConcurrency: 8,
+      deviceMemory: 4,
+    });
+    const throwingNav = Object.create({
+      get hardwareConcurrency() {
+        throw new Error('restricted');
+      },
+      get deviceMemory() {
+        return 8;
+      },
+    });
+    expect(readNavigatorDeviceSpecs(throwingNav)).toEqual({
+      hardwareConcurrency: null,
+      deviceMemory: 8,
+    });
+
     const info = buildPerfDeviceInfo(fakeApp, undefined, {
       hardwareConcurrency: 16,
       deviceMemory: 8,

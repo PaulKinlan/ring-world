@@ -43,7 +43,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 73 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 66 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -119,8 +119,6 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'shore-glow',
       'hero-landmarks',
       'valley-mist',
-      'noctilucent',
-      'cloud-glory',
       'cloud-glories',
       'sky-rainbow',
       'sun-glitter',
@@ -194,7 +192,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 73 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 66 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
@@ -215,7 +213,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'sun-pillars',
       'anticrepuscular-rays',
       'twilight-arch',
-      'cloud-glory',
       'cloud-glories',
       'sky-rainbow',
       'fog-bow',
@@ -238,7 +235,6 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'zodiacal-band',
       'airglow-limb',
       'arch-earthshine',
-      'noctilucent',
       'noctilucent-clouds',
       'nacreous-clouds',
       'twilight-arch',
@@ -452,20 +448,6 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'galactic-band',
         label: 'Galactic Star Band',
         summary: 'Luminous Milky Way nebula ribbon arcing across night skies.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'noctilucent',
-        label: 'Noctilucent Twilight Clouds',
-        summary: 'Electric-blue polar mesospheric ice ripples glowing at deep twilight.',
-        defaultInBundle: true,
-        spectacleGroup: 'sky-optics',
-      },
-      {
-        flag: 'cloud-glory',
-        label: 'Aviation Cloud Glory',
-        summary: 'Anti-solar concentric diffraction corona ring over cloud decks.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },
