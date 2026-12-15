@@ -127,10 +127,17 @@ describe('SeaTrafficPass (Node)', () => {
     expect(pass.order).toBe(SEA_TRAFFIC_PASS_ORDER);
   });
 
-  it('builds a compact outward-CW sailboat + triangular sail + Kelvin wake + mast lantern within tight VRAM', () => {
+  it('builds a sculpted SmoothMeshBuilder sailboat + curved sails + Kelvin wake + lantern dome within tight VRAM', () => {
     const mesh = buildSeaVesselMesh();
-    expect(mesh.indices.length).toBeGreaterThan(100);
+    const mesh2 = buildSeaVesselMesh();
+    expect(mesh.vertices).toEqual(mesh2.vertices);
+    expect(mesh.indices).toEqual(mesh2.indices);
     expect(mesh.indices.length % 3).toBe(0);
+    const triCount = mesh.indices.length / 3;
+    const vertCount = mesh.vertices.length / SEA_VESSEL_VERTEX_FLOATS;
+    expect(triCount).toBeGreaterThan(200);
+    expect(triCount).toBeLessThanOrEqual(800);
+    expect(vertCount / triCount).toBeLessThan(1.2);
 
     const totalVram =
       mesh.vertices.byteLength +
@@ -142,6 +149,20 @@ describe('SeaTrafficPass (Node)', () => {
     let hasSail = false;
     let hasWake = false;
     let hasLantern = false;
+    let minDot = 1;
+    let minArea = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < vertCount; i++) {
+      const o = i * SEA_VESSEL_VERTEX_FLOATS;
+      expect(Number.isFinite(mesh.vertices[o])).toBe(true);
+      expect(Number.isFinite(mesh.vertices[o + 1])).toBe(true);
+      expect(Number.isFinite(mesh.vertices[o + 2])).toBe(true);
+      expect(Number.isFinite(mesh.vertices[o + 3])).toBe(true);
+      expect(Number.isFinite(mesh.vertices[o + 7])).toBe(true);
+      expect(
+        Math.hypot(mesh.vertices[o + 4] ?? 0, mesh.vertices[o + 5] ?? 0, mesh.vertices[o + 6] ?? 0),
+      ).toBeCloseTo(1, 3);
+    }
 
     for (let i = 0; i < mesh.indices.length; i += 3) {
       const i0 = mesh.indices[i] ?? 0;
@@ -167,11 +188,6 @@ describe('SeaTrafficPass (Node)', () => {
       else if (mat > 0.65 && mat < 0.85) hasWake = true;
       else if (mat > 0.85) hasLantern = true;
 
-      const nx = mesh.vertices[o0 + 4] ?? 0;
-      const ny = mesh.vertices[o0 + 5] ?? 0;
-      const nz = mesh.vertices[o0 + 6] ?? 0;
-      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
-
       const abx = bx - ax;
       const aby = by - ay;
       const abz = bz - az;
@@ -183,8 +199,20 @@ describe('SeaTrafficPass (Node)', () => {
       const fnz = abx * acy - aby * acx;
       const fLen = Math.hypot(fnx, fny, fnz);
       expect(fLen).toBeGreaterThan(1e-6);
-      expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+      if (fLen * 0.5 < minArea) minArea = fLen * 0.5;
+      for (const cornerOff of [o0, o1, o2]) {
+        const nx = mesh.vertices[cornerOff + 4] ?? 0;
+        const ny = mesh.vertices[cornerOff + 5] ?? 0;
+        const nz = mesh.vertices[cornerOff + 6] ?? 0;
+        const dot = (fnx * nx + fny * ny + fnz * nz) / fLen;
+        if (dot < minDot) minDot = dot;
+        expect(dot).toBeGreaterThan(0.5);
+      }
     }
+
+    console.log(
+      `[sea-traffic] mesh: verts=${vertCount}, tris=${triCount}, v/t=${(vertCount / triCount).toFixed(3)}, meshBytes=${mesh.vertices.byteLength + mesh.indices.byteLength}, totalVram=${totalVram} (${(totalVram / 1024).toFixed(2)} KiB), minDot=${minDot.toFixed(4)}, minArea=${minArea.toExponential(3)}`,
+    );
 
     expect(hasHull).toBe(true);
     expect(hasSail).toBe(true);
