@@ -137,3 +137,86 @@ describe('declarative boot ports & /w/ route gating (#6296)', () => {
     expect(Object.keys(mod).sort()).toEqual(['FRESH_NAV_KEY', 'buildNavigationUrl', 'default']);
   });
 });
+
+describe('declarative atmo-hifi, four-tier-quality & mobile-shell cold-boot gating (#6328)', () => {
+  it('excludes atmo-hifi, four-tier-quality, and mobile-shell from EAGER_DEFAULT_CONFIGURE_FLAGS', () => {
+    const eager = new Set(EAGER_DEFAULT_CONFIGURE_FLAGS.map((f) => f.name));
+    expect(eager.has('atmo-hifi')).toBe(false);
+    expect(eager.has('four-tier-quality')).toBe(false);
+    expect(eager.has('mobile-shell')).toBe(false);
+
+    const byName = new Map(BOOT_FLAG_DESCRIPTORS.map((d) => [d.name, d]));
+    expect(byName.get('atmo-hifi')?.bootStripWorkerFlags).toEqual([
+      'render-sky',
+      'render-atmosphere',
+    ]);
+    expect(byName.get('four-tier-quality')?.bootEnableSmartQualityDefault).toBe(true);
+    expect(byName.get('mobile-shell')?.coarsePointerOnly).toBe(true);
+  });
+
+  it('strips atmo-hifi fallback worker flags and toggles enableSmartQualityDefault declaratively', () => {
+    const placeholders = new Map(bootFlagPlaceholders().map((f) => [f.name, f]));
+    const atmo = placeholders.get('atmo-hifi');
+    const fourTier = placeholders.get('four-tier-quality');
+    expect(hasBootConfigure(atmo)).toBe(true);
+    expect(hasBootConfigure(fourTier)).toBe(true);
+    if (!atmo || !fourTier) return;
+
+    const boot = {
+      workerFlags: ['atmo-hifi', 'render-sky', 'render-atmosphere', 'craft'],
+    } as unknown as AppOptions;
+    configureDeclarativeBoot(atmo, boot);
+    expect(boot.workerFlags).toEqual(['atmo-hifi', 'craft']);
+
+    const undoSmart = configureDeclarativeBoot(fourTier, boot);
+    expect(boot.enableSmartQualityDefault).toBe(true);
+    undoSmart?.();
+    expect(Object.hasOwn(boot, 'enableSmartQualityDefault')).toBe(false);
+  });
+
+  it('gates mobile-shell configure preload to coarse-pointer, narrow touch screens, or ?flags=mobile-shell', async () => {
+    const { isLikelyMobileColdBoot } = await import('../mobile/coarse-pointer.ts');
+    expect(
+      isLikelyMobileColdBoot({
+        matchMedia: () => ({ matches: false }) as MediaQueryList,
+        navigator: { maxTouchPoints: 0 } as Navigator,
+        innerWidth: 1440,
+        innerHeight: 900,
+      }),
+    ).toBe(false);
+    expect(
+      isLikelyMobileColdBoot({
+        matchMedia: (q) => ({ matches: q === '(pointer: coarse)' }) as MediaQueryList,
+        navigator: { maxTouchPoints: 0 } as Navigator,
+        innerWidth: 1440,
+        innerHeight: 900,
+      }),
+    ).toBe(true);
+    expect(
+      isLikelyMobileColdBoot({
+        matchMedia: () => ({ matches: false }) as MediaQueryList,
+        navigator: { maxTouchPoints: 5 } as Navigator,
+        innerWidth: 390,
+        innerHeight: 844,
+      }),
+    ).toBe(true);
+
+    vi.resetModules();
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('navigator', { maxTouchPoints: 0 });
+    vi.stubGlobal('innerWidth', 1440);
+    vi.stubGlobal('innerHeight', 900);
+    try {
+      const { needsOptInConfigurePreload } = await import('./flag-manifest.ts');
+      expect(needsOptInConfigurePreload('', '/')).toBe(false);
+      expect(needsOptInConfigurePreload('?flags=mobile-shell', '/')).toBe(true);
+      expect(needsOptInConfigurePreload('?flags=no-mobile-shell', '/')).toBe(false);
+
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(pointer: coarse)' }));
+      expect(needsOptInConfigurePreload('', '/')).toBe(true);
+      expect(needsOptInConfigurePreload('?flags=no-mobile-shell', '/')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

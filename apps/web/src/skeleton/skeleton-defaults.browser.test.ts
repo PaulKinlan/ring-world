@@ -184,7 +184,9 @@ describe('defaults', () => {
       task: f.task,
       turnsOn: f.turnsOn,
       ...(f.replacesSkeletonHud ? { replacesSkeletonHud: f.replacesSkeletonHud } : {}),
-      ...(f.name === 'atmo-hifi' && f.configure ? { configure: f.configure } : {}),
+      ...(f.name === 'atmo-hifi' && f.bootStripWorkerFlags
+        ? { bootStripWorkerFlags: f.bootStripWorkerFlags }
+        : {}),
     }));
     const bootOptOut = (search: string) => {
       state.sk?.stop();

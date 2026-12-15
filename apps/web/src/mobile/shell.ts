@@ -8,6 +8,9 @@
 // Switched on by `flags/mobile-shell.ts`: on devices whose primary pointer is coarse, or
 // everywhere with `?flags=mobile-shell`; `?flags=no-mobile-shell` turns it off.
 import { obs } from '@arcward/obs';
+import { isCoarsePointer } from './coarse-pointer.ts';
+
+export { isCoarsePointer };
 
 /** What can be refused on the start tap. */
 export type MobileFeature = 'fullscreen' | 'orientation' | 'wakeLock' | 'audio';
@@ -84,16 +87,6 @@ function safeReleaseSentinel(s: SentinelLike | undefined): void {
     if (isThenable(r)) void Promise.resolve(r).catch(() => {});
   } catch {
     // Isolate synchronous release errors during teardown.
-  }
-}
-
-/** True on a device whose primary pointer is coarse (a phone or tablet). */
-export function isCoarsePointer(win: Pick<MobileWindow, 'matchMedia'> | null | undefined): boolean {
-  if (!win || typeof win.matchMedia !== 'function') return false;
-  try {
-    return Boolean(win.matchMedia('(pointer: coarse)')?.matches);
-  } catch {
-    return false;
   }
 }
 
