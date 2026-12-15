@@ -7,7 +7,11 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { isSharedEditsBridgeActive, verifiedSharedAuthor } from '../shared-edits/player-tools.ts';
-import { SHARED_EDITS_DELTA_EVENT, SHARED_EDITS_STATUS_EVENT, type SharedEditDeltaEventDetail } from '../shared-edits/types.ts';
+import {
+  SHARED_EDITS_DELTA_EVENT,
+  SHARED_EDITS_STATUS_EVENT,
+  type SharedEditDeltaEventDetail,
+} from '../shared-edits/types.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   type BuildAim,
@@ -876,7 +880,7 @@ export function attachBuildingBridge(
     buffer.count = count;
     if (renderSender) {
       packedViewer = verifiedSharedAuthor(doc, currentKey);
-      sharedSync.packOwnership(ownership);
+      sharedSync.packOwnership(ownership, packedViewer);
     }
     const encFlag = shelter.sheltered ? 1 : 0;
     for (let i = 0; i < count; i++) {
@@ -1000,7 +1004,11 @@ export function attachBuildingBridge(
 
   function sendRender(): void {
     if (!renderSender) return;
-    renderSender.send(currentSpec ? buildRenderSnapshot() : null, isReducedMotionPreferred(win), ownership);
+    renderSender.send(
+      currentSpec ? buildRenderSnapshot() : null,
+      isReducedMotionPreferred(win),
+      ownership,
+    );
   }
 
   function ensureReticle(): void {
@@ -1710,8 +1718,11 @@ export function attachBuildingBridge(
     sharedSync.handleDeltaEvent(ev);
     const detail = (ev as CustomEvent<SharedEditDeltaEventDetail>).detail;
     // These can change attribution without changing geometry (including host teardown).
-    refreshOwnership(detail?.reason === 'filter' || detail?.reason === 'reset' ||
-      (detail?.reason === 'confirmed' && detail.op?.kind === 'build'));
+    refreshOwnership(
+      detail?.reason === 'filter' ||
+        detail?.reason === 'reset' ||
+        (detail?.reason === 'confirmed' && detail.op?.kind === 'build'),
+    );
   };
   function refreshOwnership(force: boolean): void {
     if (stopped || !renderSender || !sharedSync.active || !parts.length) return;

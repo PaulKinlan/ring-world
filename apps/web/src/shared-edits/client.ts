@@ -344,8 +344,8 @@ export class SharedEditsClient {
       if (msg.type === 'se:status' && msg.id === this.#netClientId) {
         this.#syncOverlayFromWorker(msg.activeOps);
         syncAuthorOwnershipFromWorker(this.#ownership, msg.status.authorId);
-        this.#ownership.serverAuthorReconciled = msg.status.authorVerified === true &&
-          this.#ownership.authorId === msg.status.authorId;
+        this.#ownership.serverAuthorReconciled =
+          msg.status.authorVerified === true && this.#ownership.authorId === msg.status.authorId;
         this.#rolledBackCount = msg.status.rolledBackCount;
         this.#lastNotice = msg.status.lastNotice;
         this.#emitStatus();
@@ -355,7 +355,8 @@ export class SharedEditsClient {
         this.#syncOverlayFromWorker(msg.activeOps);
         if (msg.detail.reason === 'confirmed' && msg.detail.op) {
           // A delta alone does not prove the worker verified the author.
-          const verified = this.#ownership.serverAuthorReconciled &&
+          const verified =
+            this.#ownership.serverAuthorReconciled &&
             this.#ownership.authorId === msg.detail.op.authorId;
           syncAuthorOwnershipFromWorker(this.#ownership, msg.detail.op.authorId);
           this.#ownership.serverAuthorReconciled = verified;
@@ -963,7 +964,8 @@ export class SharedEditsClient {
       const entry: SharedEditOverlayEntry = {
         ...validated.value,
         ...(trusted && rawAuthorId === validated.value.authorId
-          ? { verifiedAuthorId: validated.value.authorId } : {}),
+          ? { verifiedAuthorId: validated.value.authorId }
+          : {}),
         state: 'confirmed',
         seq,
         createdAt:

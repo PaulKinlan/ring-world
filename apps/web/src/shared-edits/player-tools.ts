@@ -196,7 +196,10 @@ export function isLocalSharedAuthor(
 }
 
 /** Capture ownership never trusts a configured or optimistic author placeholder. */
-export function verifiedSharedAuthor(doc: object | null | undefined, ringKey: string): string | null {
+export function verifiedSharedAuthor(
+  doc: object | null | undefined,
+  ringKey: string,
+): string | null {
   const host = doc && docHubs.get(doc)?.host;
   if (!host || !ringKey || host.ringKey() !== ringKey) return null;
   return host.verifiedAuthorId();

@@ -8,8 +8,8 @@ import { obs } from '@arcward/obs';
 import type {
   MarkingPigmentId,
   MarkingStampId,
-  RenderWorkerHooks,
   WorldMarkingRenderItem as RenderItem,
+  RenderWorkerHooks,
 } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
@@ -136,7 +136,9 @@ export function sanitizeWorldMarkingRenderItems(
     const sheltered = typeof rawSheltered === 'boolean' ? rawSheltered : false;
 
     out.push({
-      ...(Object.hasOwn(rec, 'ownedByLocal') && rec.ownedByLocal === true ? { ownedByLocal: true } : {}),
+      ...(Object.hasOwn(rec, 'ownedByLocal') && rec.ownedByLocal === true
+        ? { ownedByLocal: true }
+        : {}),
       id,
       pos,
       normal,

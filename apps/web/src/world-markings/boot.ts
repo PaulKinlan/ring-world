@@ -499,7 +499,10 @@ export function attachWorldMarkings(
         lastSimTimeS,
       )
       .filter((v) => !isMarkingsOnOptionBGlassBay(activeSpec, v.record.pos));
-    renderSender.send(activeRingKey, nearby.map((v) => toRenderItem(v, localStamps.has(v.record))));
+    renderSender.send(
+      activeRingKey,
+      nearby.map((v) => toRenderItem(v, localStamps.has(v.record))),
+    );
   };
 
   const dispatchPanelEvent = (detail: WorldMarkingsPanelDetail): void => {

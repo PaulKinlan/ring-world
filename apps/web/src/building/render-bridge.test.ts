@@ -150,13 +150,14 @@ describe('building render-bridge (#1717)', () => {
   it('keeps sender slice + postMessage serialization within Rule-9 CPU budget', async () => {
     const spec = ringSpecFromName('amber-reach').spec;
     const snap = makeSnapshot(ringKey(spec), 64);
+    const ownership = new Uint8Array(64).fill(1);
     const channel = new MessageChannel();
     const sender = createBuildingRenderSender(channel.port1);
 
     // Real budget <= 0.15 ms/post; Rule-9 10x CI limit = 1.5 ms.
     const m = await measureBudget(
       () => {
-        for (let i = 0; i < 20; i++) sender.send(snap, false);
+        for (let i = 0; i < 20; i++) sender.send(snap, false, ownership);
       },
       { rounds: 4, warmups: 1, pauseMs: 5 },
     );
