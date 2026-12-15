@@ -158,6 +158,7 @@ describe('build-for-deploy _headers, Early Hints, and selective run_worker_first
       '/',
       '/bench/phone/',
       '/bench/phone/index.html',
+      '/help/webgpu.html',
       '/changelog',
       '/changelog/',
       '/changelog.xml',

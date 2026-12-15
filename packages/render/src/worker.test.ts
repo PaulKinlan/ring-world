@@ -873,6 +873,13 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
         stepRaf(t);
         t += 8.333;
       }
+      // Dynamic resolution and rotation both change cost, not display cadence.
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 800, height: 600, dpr: 0.8 },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 600, height: 800, dpr: 0.8 },
+      });
       const beforeHalf = drawCalls;
       for (let i = 0; i < 20; i++) {
         stepRaf(t);
@@ -894,7 +901,7 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       }
       expect(drawCalls - beforeFull).toBe(10);
 
-      // Phase 4: resize to a 60 Hz display resets pacing and learns 16.67 ms (low-refresh).
+      // Phase 4: moving to a 60 Hz display yields sustained 16.67 ms deltas (low-refresh).
       scope.dispatch('message', {
         data: { v: PROTOCOL_VERSION, type: 'resize', width: 1280, height: 720, dpr: 2 },
       });
