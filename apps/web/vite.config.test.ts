@@ -336,6 +336,11 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     const mainOnly = collectGroupTests('main');
 
     const dormantOptInModules = [
+      '/repo/packages/sim/src/atlas/atlas.ts',
+      '/repo/packages/sim/src/atlas/state.ts',
+      '/repo/packages/sim/src/digging/state.ts',
+      '/repo/packages/sim/src/digging/system.ts',
+      '/repo/packages/sim/src/ecology/state.ts',
       '/repo/packages/sim/src/transit/kinematics.ts',
       '/repo/packages/sim/src/survival/model.ts',
       '/repo/packages/sim/src/inventory/pack.ts',
@@ -358,11 +363,15 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       '/repo/packages/sim/src/player/capsule.ts',
       '/repo/packages/sim/src/craft/step.ts',
       '/repo/packages/sim/src/digging/excavation.ts',
+      '/repo/packages/sim/src/digging/runtime-core.ts',
+      '/repo/packages/sim/src/digging/system-core.ts',
       '/repo/packages/sim/src/water/controller.ts',
-      '/repo/packages/sim/src/atlas/atlas.ts',
+      '/repo/packages/sim/src/atlas/ring-key.ts',
+      '/repo/packages/sim/src/atlas/survey-hook.ts',
       '/repo/packages/sim/src/clock/clock.ts',
       '/repo/packages/sim/src/fly/fly.ts',
       '/repo/packages/sim/src/survey/survey.ts',
+      '/repo/packages/sim/src/survey/volume-raycast-hook.ts',
     ];
     for (const mod of coreWorkerModules) {
       expect(
@@ -411,6 +420,17 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     }
 
     const forbiddenSimBootSources = [
+      'atlas/state.ts',
+      'atlas/wasm',
+      'digging/state.ts',
+      'digging/edit-log.ts',
+      'digging/raycast.ts',
+      'upcoming/forecast.ts',
+      'worldgen/src/ecology/',
+      'worldgen/src/features/',
+      'worldgen/src/life/tree-of-life/',
+      'worldgen/src/volume/',
+      'worldgen/src/transit/',
       'thermals/wasm',
       'transit/wasm',
       'weather-terminator/wasm',
@@ -421,7 +441,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     ];
     for (const chunk of seen) {
       expect(
-        chunk.startsWith('sim-optin-shared-'),
+        chunk.startsWith('sim-optin-shared-') || chunk.startsWith('worldgen-optin-shared-'),
         `sim-boot closure must not statically import ${chunk}`,
       ).toBe(false);
       const mapPath = join(assetsDir, `${chunk}.map`);

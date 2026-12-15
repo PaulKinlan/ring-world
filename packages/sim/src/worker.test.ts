@@ -27,6 +27,7 @@ import {
   unregisterWorldGenerator,
 } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isSameRingSpec } from './core/ring-spec-eq.ts';
 import { DEFAULT_FOV_RAD, getBaseFovRad, horizontalFovDegToVerticalRad } from './core/world.ts';
 import {
   getCraftReducedMotion,
@@ -1542,7 +1543,7 @@ describe('sim worker telemetry metrics', () => {
     }
   });
 
-  it('answers forecastMigrations with the same id: unavailable without ecology, places with it (#5053)', () => {
+  it('answers forecastMigrations with the same id: unavailable without ecology, places with it (#5053)', async () => {
     const { scope, posted, deliver } = fakeScope();
     const obsCh = new MessageChannel();
     const snapCh = new MessageChannel();
@@ -1570,6 +1571,30 @@ describe('sim worker telemetry metrics', () => {
       { v: 1, type: 'migrationForecast', id: 1, available: false, places: [] },
     ]);
 
+    // After init without `ecology`: also answered synchronously with `available: false`.
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['craft'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    ask(3);
+    expect(replies().at(-1)).toEqual({
+      v: 1,
+      type: 'migrationForecast',
+      id: 3,
+      available: false,
+      places: [],
+    });
+    handle.stop();
+    handle = startSimWorker(scope);
+    posted.length = 0;
+
     deliver({
       v: 1,
       type: 'init',
@@ -1589,6 +1614,9 @@ describe('sim worker telemetry metrics', () => {
     stepEcologySim(world);
     posted.length = 0;
     ask(2);
+    await vi.waitFor(() => {
+      expect(replies()).toHaveLength(1);
+    });
     const [reply] = replies();
     expect(reply?.id).toBe(2);
     expect(reply?.available).toBe(true);
@@ -1682,5 +1710,185 @@ describe('sim worker telemetry metrics', () => {
       { timeout: 3_000, interval: 10 },
     );
     expect(viewMsgs().at(-1)?.droppedPack).toBeUndefined();
+  });
+
+  it('preserves world.ring identity and avoids redundant sim.fauna.init on structurally identical setRing re-anchors (#6336)', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    const records: ObsRecord[] = [];
+    obsCh.port1.onmessage = (ev: MessageEvent<ObsPortMessage>) => {
+      if (ev.data?.type === 'obs') records.push(...ev.data.records);
+    };
+    obsCh.port1.start();
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['fly', 'fauna'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const spec = ringSpecFromName('worker-6336-reanchor', presets.small).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec,
+      spawn: { ts0: 0, s: 10, u: 0, h: 120 },
+      look: [0.1, 0],
+    });
+    const firstRingRef = world.ring;
+    expect(firstRingRef).toBe(spec);
+
+    const faunaInitCount = () =>
+      records.filter((r) => r.k === 'event' && r.n === 'sim.fauna.init').length;
+    await vi.waitFor(
+      () => {
+        flushAll();
+        expect(faunaInitCount()).toBe(1);
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+
+    // Send a structured clone of the identical RingSpec with refined landing pose (as boot sector landing does).
+    const clonedSpec = structuredClone(spec);
+    expect(clonedSpec).not.toBe(spec);
+    const ticksBefore = records.length;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: clonedSpec,
+      spawn: { ts0: 2, s: 25, u: -30, h: 240 },
+      look: [0.85, -0.25],
+    });
+    expect(world.ring).toBe(firstRingRef);
+    expect(world.view.pos).toEqual({ ts0: 2, s: 25, u: -30, h: 240 });
+    expect(world.view.yaw).toBeCloseTo(0.85, 6);
+    expect(world.view.pitch).toBeCloseTo(-0.25, 6);
+
+    await vi.waitFor(
+      () => {
+        flushAll();
+        expect(records.length).toBeGreaterThan(ticksBefore + 1);
+      },
+      { timeout: 2_000, interval: 10 },
+    );
+    expect(faunaInitCount()).toBe(1);
+    expect(world.ring).toBe(firstRingRef);
+
+    // Changing any field (seed, light, terrainVersion, class, atmosphere, spinMps, geometry) MUST swap world.ring and reset sim systems.
+    const variants: Array<{ label: string; spec: typeof spec }> = [
+      { label: 'seed', spec: { ...structuredClone(spec), seed: spec.seed + 1n } },
+      { label: 'terrainVersion', spec: { ...structuredClone(spec), terrainVersion: 2 } },
+      { label: 'ringClass', spec: { ...structuredClone(spec), ringClass: 'orbital' } },
+      { label: 'spinMps', spec: { ...structuredClone(spec), spinMps: spec.spinMps + 10 } },
+      { label: 'widthM', spec: { ...structuredClone(spec), widthM: spec.widthM + 1000 } },
+      {
+        label: 'atmosphere',
+        spec: {
+          ...structuredClone(spec),
+          atmosphere: { ...spec.atmosphere, haze: spec.atmosphere.haze + 0.15 },
+        },
+      },
+      {
+        label: 'light',
+        spec: {
+          ...structuredClone(spec),
+          light: {
+            kind: 'artificial',
+            artificial: { kind: 'axis-line', dayLengthS: 600, phase: 0, condition: 0.5 },
+          },
+        },
+      },
+    ];
+    let expectedInits = 1;
+    let prevRef = world.ring;
+    for (const v of variants) {
+      deliver({
+        v: 1,
+        type: 'setRing',
+        spec: v.spec,
+        spawn: { ts0: 0, s: 10, u: 0, h: 120 },
+        look: [0, 0],
+      });
+      expect(world.ring, `expected reset for ${v.label}`).not.toBe(prevRef);
+      expect(world.ring).toBe(v.spec);
+      prevRef = world.ring;
+      expectedInits += 1;
+      await vi.waitFor(
+        () => {
+          flushAll();
+          expect(faunaInitCount()).toBe(expectedInits);
+        },
+        { timeout: 3_000, interval: 10 },
+      );
+    }
+
+    // Artificial light segment repairs stay preserved on identical clone re-send and still reset on change (#264).
+    posted.length = 0;
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: 2 });
+    expect(posted).toEqual([{ v: 1, type: 'artificialRepairs', repairedMask: 1 << 2 }]);
+    posted.length = 0;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: structuredClone(variants[variants.length - 1]?.spec ?? spec),
+      spawn: { ts0: 1, s: 15, u: 0, h: 120 },
+      look: [0.2, 0],
+    });
+    expect(posted.some((m) => (m as { type?: string }).type === 'artificialRepairs')).toBe(false);
+  });
+
+  it('isSameRingSpec handles partial specs, optional undefined keys, lightSources, and invalid inputs (#6336)', () => {
+    const base = ringSpecFromName('spec-eq-test', presets.small).spec;
+    const cyl = ringSpecFromName('spec-eq-cyl', cylinderPresets.islandThree).spec;
+
+    expect(isSameRingSpec(base, base)).toBe(true);
+    expect(isSameRingSpec(base, structuredClone(base))).toBe(true);
+    expect(isSameRingSpec(base, { ...structuredClone(base), ends: undefined })).toBe(true);
+    expect(
+      isSameRingSpec(base, {
+        ...structuredClone(base),
+        star: {
+          ...base.star,
+          colorRGB: [base.star.colorRGB[0] + 0.01, base.star.colorRGB[1], base.star.colorRGB[2]],
+        },
+      }),
+    ).toBe(false);
+
+    expect(isSameRingSpec(cyl, structuredClone(cyl))).toBe(true);
+    if (cyl.lightSources && cyl.lightSources.length > 0) {
+      const alteredSources = cyl.lightSources.map((src, i) =>
+        i === 0 ? { ...src, dayLengthS: src.dayLengthS + 60 } : { ...src },
+      );
+      expect(isSameRingSpec(cyl, { ...structuredClone(cyl), lightSources: alteredSources })).toBe(
+        false,
+      );
+    }
+
+    const partial = {
+      circumferenceM: 64_000,
+      widthM: 10_000,
+      radiusM: 10_000,
+      gravityG: 1,
+    } as never;
+    expect(isSameRingSpec(partial, { ...(partial as object) } as never)).toBe(true);
+    expect(isSameRingSpec(partial, { ...(partial as object), seaLevelM: 4 } as never)).toBe(false);
+    expect(
+      isSameRingSpec(partial, { ...(partial as object), circumferenceM: Number.NaN } as never),
+    ).toBe(false);
+    expect(isSameRingSpec(null, base)).toBe(false);
+    expect(isSameRingSpec(base, [] as never)).toBe(false);
   });
 });

@@ -1005,6 +1005,37 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
         { url: `/assets/surfaces/manifest.json?s=${SURFACE_COUNT}`, cache: 'reload' },
       ]);
       libHeal.destroy();
+
+      // SurfaceLibrary constructor provinceOptions + setProvince(id, opts) apply and clear RingProvinceMutation (#6342).
+      const mut = {
+        styleId: 'redwold',
+        layerIndices: [13, 14, 15, 16] as const,
+        strataStepMul: 1.5,
+        strataStrengthDelta: 0.2,
+        wetnessBias: 0.2,
+        roughnessOffset: -0.05,
+        tileScaleMul: 1.1,
+        fogHueShiftRgb: [0.05, 0, -0.04] as const,
+      };
+      const libMut = createSurfaceLibrary(mockDevice, {
+        quality: 'low',
+        province: 'redwold',
+        provinceOptions: { mutation: mut },
+        formatOverride: 'fallback',
+      });
+      expect(libMut.province.layers).toEqual([
+        'builder-alloy-plate',
+        'xenomoss-lattice',
+        'columnar-basalt',
+        'monolith-relief',
+      ]);
+      libMut.setProvince('redwold', { mutation: mut, provinceMutations: false });
+      expect(libMut.province.layers[0]).not.toBe('builder-alloy-plate');
+      libMut.setProvince('redwold', { mutation: mut, provinceMutations: true });
+      expect(libMut.province.layers[0]).toBe('builder-alloy-plate');
+      libMut.setProvince(undefined, { mutation: null });
+      expect(libMut.province.id).toBe('bloom-downs');
+      libMut.destroy();
     } finally {
       g.GPUShaderStage = origStage;
       g.GPUBufferUsage = origBuf;

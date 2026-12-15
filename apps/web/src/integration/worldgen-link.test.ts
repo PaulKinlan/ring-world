@@ -1902,4 +1902,83 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
     }
     renderGroves.clear();
   });
+
+  it('pushes ring FloraGrammar palettes and RingProvinceMutation to passes on non-canonical rings while preserving canonical amber-hollow (#6342)', async () => {
+    const amber = ringSpecFromName('amber-hollow', presets.small).spec;
+    const alien = ringSpecFromName('crimson-orbit', presets.small).spec;
+    const floraCalls: Array<readonly unknown[] | Record<string, unknown> | null> = [];
+    const surfaceCalls: Array<{
+      styleOrId: string | undefined;
+      opts: { mutation?: unknown; provinceMutations?: boolean } | undefined;
+    }> = [];
+    const treesPass = {
+      name: 'trees',
+      setFloraGrammars(g: readonly unknown[] | Record<string, unknown> | null) {
+        floraCalls.push(g);
+      },
+    } as unknown as RenderPass;
+    const terrainPass = {
+      name: 'terrain',
+      setSurfaceProvince(
+        styleOrId?: string,
+        opts?: { mutation?: unknown; provinceMutations?: boolean },
+      ) {
+        surfaceCalls.push({ styleOrId, opts });
+      },
+    } as unknown as RenderPass;
+
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onPasses?.([treesPass, terrainPass], amber);
+    link.onRing?.(amber);
+
+    expect(floraCalls.at(-1)).toBeNull();
+    expect(surfaceCalls.at(-1)).toEqual({
+      styleOrId: undefined,
+      opts: { mutation: null },
+    });
+
+    // Non-canonical ring activates ring-seeded FloraGrammar palettes + mutated 19-layer PBR province.
+    floraCalls.length = 0;
+    surfaceCalls.length = 0;
+    link.onRing?.(alien);
+    expect(floraCalls).toHaveLength(1);
+    const grammars = floraCalls[0] as ReadonlyArray<{ archetype: string; frondCardId: string }>;
+    expect(grammars.length).toBeGreaterThan(0);
+    expect(surfaceCalls).toHaveLength(1);
+    expect(typeof surfaceCalls[0]?.styleOrId).toBe('string');
+    expect(surfaceCalls[0]?.opts?.provinceMutations).toBe(true);
+    expect(surfaceCalls[0]?.opts?.mutation).not.toBeNull();
+
+    // Device recovery / onPasses re-attachment pushes the same cached alien profile immediately.
+    floraCalls.length = 0;
+    surfaceCalls.length = 0;
+    link.onPasses?.([treesPass, terrainPass], alien);
+    expect(floraCalls[0]).toBe(grammars);
+    expect(surfaceCalls[0]?.opts?.provinceMutations).toBe(true);
+
+    // Switching back to canonical amber-hollow resets cleanly to defaults.
+    floraCalls.length = 0;
+    surfaceCalls.length = 0;
+    link.onRing?.(amber);
+    expect(floraCalls.at(-1)).toBeNull();
+    expect(surfaceCalls.at(-1)).toEqual({ styleOrId: undefined, opts: { mutation: null } });
+
+    // ?flags=tree-of-life enables biosphere + province mutations on amber-hollow; ?flags=no-province-mutations suppresses mutations.
+    floraCalls.length = 0;
+    surfaceCalls.length = 0;
+    link.onInit?.({ ...init(1), flags: ['tree-of-life'] } as unknown as RenderInit);
+    expect(floraCalls.at(-1)).not.toBeNull();
+    expect(surfaceCalls.at(-1)?.opts?.provinceMutations).toBe(true);
+
+    floraCalls.length = 0;
+    surfaceCalls.length = 0;
+    link.onInit?.({
+      ...init(1),
+      flags: ['tree-of-life', 'no-province-mutations'],
+    } as unknown as RenderInit);
+    expect(floraCalls.at(-1)).not.toBeNull();
+    expect(surfaceCalls.at(-1)?.opts).toEqual({ mutation: null, provinceMutations: false });
+  });
 });

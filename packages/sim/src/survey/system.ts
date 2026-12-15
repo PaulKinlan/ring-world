@@ -3,10 +3,10 @@
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { INPUT_BUTTONS } from '@arcward/core';
-import { atlasEnabled, attachSurveyFeature } from '../atlas/state.ts';
+import { invokeAtlasSurveyHook } from '../atlas/survey-hook.ts';
 import { discretePressCount } from '../core/input.ts';
 import type { System } from '../core/types.ts';
-import { getActiveDigVolume } from '../digging/state.ts';
+import { getActiveDigVolume } from '../digging/runtime-core.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
 import {
@@ -42,8 +42,8 @@ export const system: System = {
       }
     }
     const discovery =
-      atlasEnabled(world) && hitPos !== undefined && hitDistM !== undefined
-        ? attachSurveyFeature(world, world.ring, result, hitPos, hitDistM, world.view)
+      hitPos !== undefined && hitDistM !== undefined
+        ? invokeAtlasSurveyHook(world, world.ring, result, hitPos, hitDistM, world.view)
         : null;
     world.outbox.push({ v: 1, type: 'survey', ...result });
     if (discovery) {

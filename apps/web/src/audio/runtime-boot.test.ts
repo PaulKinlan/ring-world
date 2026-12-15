@@ -15,6 +15,7 @@ import {
   AUDIO_UNLOCK_GESTURE_EVENTS,
   createAudioGestureUnlock,
   enqueueAudioPostUnlock,
+  releaseUnlockedAudioContext,
   runAudioPostUnlock,
   unlockAudioContextOnGesture,
 } from './gesture-unlock.ts';
@@ -556,5 +557,85 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
 
     disposed = true;
     handle.dispose();
+  });
+
+  it('shares one AudioContext and one window listener across concurrent flags until the last borrower releases (#6334)', () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    vi.stubGlobal('window', {
+      addEventListener(type: string, fn: EventListener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    let ctorCalls = 0;
+    let resumeCalls = 0;
+    let closeCalls = 0;
+    class SharedFakeCtx {
+      state = 'suspended';
+      resume(): Promise<void> {
+        resumeCalls += 1;
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      close(): Promise<void> {
+        closeCalls += 1;
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      constructor() {
+        ctorCalls += 1;
+      }
+    }
+    vi.stubGlobal('AudioContext', SharedFakeCtx);
+
+    const gSoundscape = createAudioGestureUnlock('flag.audio-soundscape');
+    const gStings = createAudioGestureUnlock('flag.audio-stings');
+    const gAmbience = createAudioGestureUnlock('flag.audio-ambience');
+    const gCaves = createAudioGestureUnlock('flag.underground-caves');
+
+    // Only ONE listener per gesture event is registered on window across all 4 handles.
+    for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+      expect(listeners.get(type)?.size).toBe(1);
+    }
+
+    const received: Array<AudioContext | null> = [];
+    for (const g of [gSoundscape, gStings, gAmbience, gCaves]) {
+      g.onUnlock(() => {
+        received.push(g.takeContext());
+      });
+    }
+
+    for (const fn of [...(listeners.get('pointerdown') ?? [])]) {
+      fn({ type: 'pointerdown' } as Event);
+    }
+
+    // Single new AudioContext() and single resume() across all 4 flags.
+    expect(ctorCalls).toBe(1);
+    expect(resumeCalls).toBe(1);
+    expect(received).toHaveLength(4);
+    expect(new Set(received).size).toBe(1);
+    expect(received[0]).toBeInstanceOf(SharedFakeCtx);
+
+    // Ambience suppression & partial flag shutdown keep the shared context open.
+    releaseUnlockedAudioContext(received[2], gAmbience);
+    releaseUnlockedAudioContext(received[1], gStings);
+    gStings.dispose();
+    gCaves.releaseContext?.();
+    gCaves.dispose();
+    expect(closeCalls).toBe(0);
+
+    // Final active borrower releasing closes the shared AudioContext once.
+    releaseUnlockedAudioContext(received[0], gSoundscape);
+    gSoundscape.dispose();
+    gAmbience.dispose();
+    expect(closeCalls).toBe(1);
   });
 });

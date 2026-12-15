@@ -69,11 +69,11 @@ import worldgenWorkerUrl from './workers/worldgen.ts?worker&url';
 import {
   addressFromView,
   buildRing,
-  CLASS_ATMOSPHERE_FLAG,
   type Place,
   placeFromAddress,
   sectorOf,
   timeForT,
+  usesClassAtmosphere,
 } from './world.ts';
 
 export type WorkerKind = 'render' | 'sim' | 'worldgen';
@@ -811,7 +811,7 @@ export function startApp(opts: AppOptions): App {
     }
     const linkFlags = address.flags.length > 0 ? address.flags : [...parseFlags(search)];
     const resolvedFlags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
-    const classAtmosphere = resolvedFlags.includes(CLASS_ATMOSPHERE_FLAG);
+    const classAtmosphere = usesClassAtmosphere(address, resolvedFlags);
     // Forward pluggable `?gen=` world generator IDs (`archipelago-v1`, etc.) vs numeric schema versions (`2`).
     const urlGen =
       address.overrides.generator === undefined &&
@@ -853,7 +853,7 @@ export function startApp(opts: AppOptions): App {
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
       look: [p.look[0], p.look[1]],
-      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION),
+      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION, resolvedFlags),
       mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
     };
     safeReplaceState(hist, link(a));
@@ -1040,7 +1040,8 @@ export function startApp(opts: AppOptions): App {
       const sendRing = (p: Place, expectedRingGen = ringGen) => {
         if (stopped || ringGen !== expectedRingGen) return;
         const activeSpec = app.spec ?? spec;
-        const timeS = timeForT(activeSpec, p.pos, app.address.t ?? DEFAULT_START_DAY_FRACTION);
+        const t = app.address.t ?? DEFAULT_START_DAY_FRACTION;
+        const timeS = timeForT(activeSpec, p.pos, t, app.flags);
         lastView = {
           pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
           look: [p.look[0], p.look[1]],
@@ -1207,7 +1208,7 @@ export function startApp(opts: AppOptions): App {
           timeS: m.timeS,
           mode: m.mode,
         };
-        const a = addressFromView(activeSpec, app.address, m);
+        const a = addressFromView(activeSpec, app.address, m, app.flags);
         sync.push(a);
         const now = performance.now();
         if (now - lastObsAddress < obsAddressMs) return;

@@ -6,8 +6,8 @@
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from '@arcward/worldgen';
-import type { System, World } from '../core/types.ts';
-import { defaultGroundForRing, isFullRingSpec, setPlayerGround } from '../player/system.ts';
+import type { World } from '../core/types.ts';
+import { isFullRingSpec, setPlayerGround } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import {
   commitStagedDigSnapshot,
@@ -21,13 +21,10 @@ import {
 } from './edit-log.ts';
 import { isDigPosOnOptionBWindow, wrapDigDeltaS } from './excavation.ts';
 import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
-import { createDigWalkRecovery } from './recovery.ts';
 import {
   diggingEnabled,
   ensureDigStore,
-  getActiveDigVolume,
   getDiggingState,
-  getOrCreateVolumeGround,
   MAX_DIG_RADIUS_M,
   MAX_DIG_STRENGTH,
   MIN_DIG_CADENCE_TICKS,
@@ -37,7 +34,10 @@ import {
   recordDirtyChunks,
   resetDiggingVolume,
   sanitizeFillMaterial,
+  syncPlayerGround,
 } from './state.ts';
+
+export { system } from './system-core.ts';
 
 const applyHist = obs.hist('dig.applyMs');
 
@@ -67,30 +67,6 @@ export interface ApplyDigOutcome {
   readonly entry: DigEditEntry | null;
   readonly result: VolumeEditResult | null;
   readonly dirtyChunks: readonly VolumeChunkKey[];
-}
-
-function syncPlayerGround(world: World): void {
-  const rt = peekDiggingState(world);
-  if (!rt) return;
-
-  const active = getActiveDigVolume(world);
-  if (active) {
-    const base = world.ring ? defaultGroundForRing(world.ring) : undefined;
-    const targetGround = getOrCreateVolumeGround(rt, active.ctx, active.store, base);
-    if (!rt.walkRecovery) {
-      rt.walkRecovery = createDigWalkRecovery(active.ctx, active.store, targetGround);
-    }
-    if (rt.attachedGround !== targetGround) {
-      setPlayerGround(world, targetGround, rt.walkRecovery);
-      rt.attachedGround = targetGround;
-    }
-    return;
-  }
-
-  if (rt.attachedGround !== null) {
-    setPlayerGround(world, null);
-    rt.attachedGround = null;
-  }
 }
 
 /**
@@ -484,45 +460,3 @@ export function importWorldDigSnapshot(world: World, snapshot: unknown): VolumeC
   syncPlayerGround(world);
   return dirtyChunks;
 }
-
-/**
- * Digging simulation system (order 105, strictly before `player` at 110).
- * Untouched `/r/...` worlds and disabled worlds pay O(1) zero-allocation steady-state cost (< 1 µs).
- */
-export const system: System = {
-  name: 'digging',
-  order: 105,
-  tick(world) {
-    const rt = peekDiggingState(world);
-    if (!rt) return;
-
-    if (!diggingEnabled(world)) {
-      if (
-        rt.store ||
-        rt.dirty.size > 0 ||
-        rt.attachedGround !== null ||
-        rt.log.length > 0 ||
-        rt.ring !== world.ring ||
-        rt.lastEditTick !== Number.NEGATIVE_INFINITY
-      ) {
-        resetDiggingVolume(rt, world.ring);
-        if (rt.attachedGround !== null) {
-          setPlayerGround(world, null);
-          rt.attachedGround = null;
-        }
-      }
-      return;
-    }
-
-    if (rt.ring !== world.ring) {
-      resetDiggingVolume(rt, world.ring);
-      if (rt.attachedGround !== null) {
-        setPlayerGround(world, null);
-        rt.attachedGround = null;
-      }
-      return;
-    }
-
-    syncPlayerGround(world);
-  },
-};

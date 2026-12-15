@@ -9,7 +9,11 @@ import {
   type RingSpec,
   type WorldAddress,
 } from '@arcward/core';
-import { dayFractionAt, timeForDayFraction } from '@arcward/light';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  frameDayFractionAt,
+  frameTimeForDayFraction,
+} from '@arcward/light';
 import {
   CLASS_ATMOSPHERE_FLAG,
   type Place,
@@ -31,6 +35,12 @@ export {
   sectorCounts,
   sectorSizeM,
 };
+
+/** The profile changes the hashed star and air. All /w/ clients, including MCP, must
+ * build the same spec for logs, render messages and verified writes (#6176). */
+export function usesClassAtmosphere(address: WorldAddress, flags: readonly string[]): boolean {
+  return address.shared === true || (Array.isArray(flags) && flags.includes(CLASS_ATMOSPHERE_FLAG));
+}
 
 export function buildRing(
   name: string,
@@ -67,23 +77,37 @@ export function sectorOf(spec: RingSpec, pos: RingPos): SectorLocation {
   return ringspecSectorOf(spec, pos, encodeSector);
 }
 
-/** Game time for `?t=` at a place. */
-export function timeForT(spec: RingSpec, pos: RingPos, t: number): number {
+function sourceClock(flags?: readonly string[]): boolean {
+  return Array.isArray(flags) && flags.includes(CYLINDER_LIGHT_SOURCES_FLAG);
+}
+
+/** Game time for `?t=` at a place, using the resolved worker flags. */
+export function timeForT(
+  spec: RingSpec,
+  pos: RingPos,
+  t: number,
+  flags?: readonly string[],
+): number {
   if (!isPlainRecord(spec)) return 0;
   const raw = isPlainRecord(pos) ? absS(pos) : 0;
   const s = Number.isFinite(raw) ? raw : wrapRingAbsS(pos, spec.circumferenceM ?? 0);
   const safeT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
-  const res = timeForDayFraction(spec, s, safeT);
+  const res = frameTimeForDayFraction(spec, s, safeT, sourceClock(flags));
   return Number.isFinite(res) ? normalizeZero(res) : 0;
 }
 
 /** The `t` of an address for a game time at a place: the inverse of timeForT. */
-export function tAt(spec: RingSpec, pos: RingPos, timeS: number): number {
+export function tAt(
+  spec: RingSpec,
+  pos: RingPos,
+  timeS: number,
+  flags?: readonly string[],
+): number {
   if (!isPlainRecord(spec)) return 0;
   const raw = isPlainRecord(pos) ? absS(pos) : 0;
   const s = Number.isFinite(raw) ? raw : wrapRingAbsS(pos, spec.circumferenceM ?? 0);
   const safeTimeS = typeof timeS === 'number' && Number.isFinite(timeS) ? timeS : 0;
-  const res = dayFractionAt(spec, s, safeTimeS);
+  const res = frameDayFractionAt(spec, s, safeTimeS, sourceClock(flags));
   return Number.isFinite(res) ? normalizeZero(res) : 0;
 }
 
@@ -103,6 +127,7 @@ export function addressFromView(
     ringNowS?: number;
     previewing?: boolean;
   },
+  flags: readonly string[] | undefined = base?.flags,
 ): WorldAddress {
   const safeBase = isPlainRecord(base) ? base : null;
   const safeView = isPlainRecord(view) ? view : null;
@@ -130,7 +155,7 @@ export function addressFromView(
     : 0;
   const safeTimeS =
     typeof safeView?.timeS === 'number' && Number.isFinite(safeView.timeS) ? safeView.timeS : 0;
-  const rawT = tAt(spec, safeView?.pos as RingPos, safeTimeS);
+  const rawT = tAt(spec, safeView?.pos as RingPos, safeTimeS, flags);
   const a: WorldAddress = {
     ring: typeof safeBase?.ring === 'string' ? safeBase.ring : '',
     sector: s.sector,
