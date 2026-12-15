@@ -8,7 +8,7 @@ import {
   type AgentNavMode,
   createAutopilotState,
   createWorld,
-  discoverSystems,
+  discoverCoreSystems,
   EYE_HEIGHT_M,
   observeSurroundings,
   type System,
@@ -17,9 +17,11 @@ import {
   setMode,
   setPlayerGround,
   setRing,
+  sortSystems,
   stepAutopilot,
   stepWorld,
   TICK_S,
+  thermalsSystem,
   type World,
 } from '@arcward/sim';
 import { createWater, groundFor, type RingContext, ringContext } from '@arcward/worldgen';
@@ -30,6 +32,8 @@ import { WEBMCP_MOVE_MAX_DURATION_S } from './types.ts';
 const PATH_SAMPLE_STEP_S = 0.25;
 /** Maximum keyframes emitted per `move_to` call to keep MessagePort payloads compact. */
 const MAX_PATH_KEYFRAMES = 240;
+/** Core synchronous autopilot systems already bundled in bare `/` (`#6309`). */
+const CORE_AUTOPILOT_SYSTEM_NAMES = new Set(['player', 'fly', 'craft', 'water', 'clock']);
 
 export interface SyncedShadowWorld {
   readonly spec: RingSpec;
@@ -45,9 +49,15 @@ export interface ShadowWorldCache {
   invalidate(): void;
 }
 
-function defaultAutopilotSystems(): readonly System[] {
-  const wanted = new Set(['player', 'fly', 'craft', 'water', 'thermals', 'clock']);
-  return discoverSystems().filter((s) => wanted.has(s.name));
+function defaultAutopilotSystems(): System[] {
+  const core = discoverCoreSystems().filter((s) => CORE_AUTOPILOT_SYSTEM_NAMES.has(s.name));
+  return sortSystems([...core, thermalsSystem]);
+}
+
+function collectFlags(app: App, extraFlags: readonly string[] = []): Set<string> {
+  const flags = new Set<string>(Array.isArray(app?.flags) ? app.flags : []);
+  for (const f of extraFlags) flags.add(f);
+  return flags;
 }
 
 function clampDurationS(raw: number | undefined): number {
@@ -82,7 +92,7 @@ export function createShadowWorldCache(
   let cachedCtx: RingContext | null = null;
   let cachedGround: Ground | null = null;
   let cachedWater: Water | null = null;
-  const systems = opts.systems ?? defaultAutopilotSystems();
+  const systems = opts.systems ? sortSystems(opts.systems) : defaultAutopilotSystems();
 
   const buildContext = opts.buildContext ?? ((spec: RingSpec) => ringContext(spec));
   const buildGround = opts.buildGround ?? ((ctx: RingContext) => groundFor(ctx));
@@ -120,8 +130,7 @@ export function createShadowWorldCache(
       const timeS =
         cur && typeof cur.timeS === 'number' && Number.isFinite(cur.timeS) ? cur.timeS : 0;
 
-      const flags = new Set<string>(Array.isArray(app.flags) ? app.flags : []);
-      for (const f of extraFlags) flags.add(f);
+      const flags = collectFlags(app, extraFlags);
       const world = createWorld(flags);
       setRing(world, spec, pos, [look[0], look[1]]);
       world.view.pos = clonePos(pos);

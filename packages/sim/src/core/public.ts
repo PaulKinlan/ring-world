@@ -30,16 +30,14 @@ export {
   stepWorld,
 } from './sim.ts';
 export { discoverSystems, orderSystems } from './systems.ts';
+export { CORE_SYSTEM_IDS, discoverCoreSystems, sortSystems } from './systems-core.ts';
 export {
-  CORE_SYSTEM_IDS,
-  discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
   LAZY_SYSTEM_METADATA,
   type LazySystemEntry,
   loadEnabledSystems,
   type SystemMeta,
-  sortSystems,
 } from './systems-lazy.ts';
 export { TICK_HZ, TICK_S } from './tick-hz.ts';
 export type {
