@@ -19,13 +19,12 @@ import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
 import {
   clearSuitGlideHandoff,
-  getGliderControllingSpeedMps,
   isGliderControllingView,
+  peekGliderControllingTelemetry,
+  RING_THERMALS_HANDOFF_FLAG,
   setCraftControllingView,
   setSuitGlideHandoff,
 } from './control.ts';
-
-const RING_THERMALS_FLAG = 'ring-thermals';
 
 import {
   createCraftCruiseSafetySample,
@@ -332,7 +331,7 @@ export const system: System = {
         // Space once capacitor is below chain-dash threshold (preserving full horizontal speed).
         const wantsGlideHandoff =
           feelEnabled &&
-          world.flags.has(RING_THERMALS_FLAG) &&
+          world.flags.has(RING_THERMALS_HANDOFF_FLAG) &&
           state.airDensity > 0 &&
           state.altAglM >= SUIT_GLIDE_HANDOFF_MIN_AGL_M &&
           ((scratchControls.ascend && state.velH <= SUIT_GLIDE_APEX_VEL_H_MPS) ||
@@ -356,7 +355,7 @@ export const system: System = {
       const waterState = waterEnabled(world) ? getWaterState(world) : null;
       const inSwimWater = waterState?.mode === 'swim';
       const gliderActive = isGliderControllingView(world);
-      const gliderSpeedMps = gliderActive ? getGliderControllingSpeedMps(world) : 0;
+      const gliderState = gliderActive ? peekGliderControllingTelemetry(world) : null;
       const grounded = gliderActive ? false : playerState ? playerState.grounded : true;
       const validDt = Number.isFinite(dtS) && dtS > 0;
       // Recharge capacitor during ordinary walking, falling, or passive MV2 gliding. A non-finite
@@ -373,8 +372,8 @@ export const system: System = {
           const rate = grounded
             ? suitParams.rechargeRateGroundedPerS
             : suitParams.rechargeRateAirbornePerS;
-          const curSpd = gliderActive
-            ? gliderSpeedMps
+          const curSpd = gliderState
+            ? Math.hypot(gliderState.velS, gliderState.velU, gliderState.velH)
             : Math.hypot(state.velS, state.velU, state.velH);
           const mult = evaluateCraftBoostRegenMultiplier(
             state.energy,

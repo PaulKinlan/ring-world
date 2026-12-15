@@ -452,7 +452,7 @@ export const system: System = {
       }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
-      setGliderControllingView(world, rt.glider.active, gliderSpeedMps);
+      setGliderControllingView(world, rt.glider.active, rt.glider);
       rt.lastRing = ring;
       return;
     }
@@ -536,7 +536,7 @@ export const system: System = {
       }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
-      setGliderControllingView(world, rt.glider.active, gliderSpeedMps);
+      setGliderControllingView(world, rt.glider.active, rt.glider);
       rt.lastRing = ring;
 
       safeObsEvent('thermals.glide.start', {
