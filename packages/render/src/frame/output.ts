@@ -21,10 +21,11 @@ export interface Output {
    * drawable texture is available (destroyed, unconfigured, zero extent, or invalid).
    */
   acquireCurrent?(): GPUTexture | null;
-  /** Pushes a transient post-resize validation guard if this output is in a swapchain transition. */
-  beginFrameGuard?(device: GPUDevice): boolean;
-  /** Pops the validation guard pushed by `beginFrameGuard` and recovers on swapchain errors. */
-  endFrameGuard?(device: GPUDevice, guarded: boolean, isDeviceLost: () => boolean): void;
+  /**
+   * Closes the transient swapchain validation guard that `acquireCurrent()` may open for
+   * post-resize/reconfigure transition frames. Call right after the frame's queue submit.
+   */
+  endFrameGuard?(): void;
   /** Sets the size in device pixels. */
   resize(width: number, height: number): void;
   destroy(): void;
@@ -47,6 +48,8 @@ export class CanvasOutput implements Output {
   #resizeGuardFrames = 0;
   /** Consecutive swapchain recoveries without a clean guarded frame; bounded to prevent suppression. */
   #consecutiveRecoveries = 0;
+  /** A `validation` error scope pushed by `acquireCurrent()` is waiting for `endFrameGuard()`. */
+  #guardOpen = false;
 
   constructor(
     canvas: OffscreenCanvas | HTMLCanvasElement,
@@ -190,6 +193,8 @@ export class CanvasOutput implements Output {
   }
 
   acquireCurrent(): GPUTexture | null {
+    // A guard left open by a frame that bailed out before submit is closed here first.
+    this.endFrameGuard();
     if (this.#destroyed) return null;
     const w = this.#canvas.width;
     const h = this.#canvas.height;
@@ -215,25 +220,35 @@ export class CanvasOutput implements Output {
       this.#resizeGuardFrames = Math.max(this.#resizeGuardFrames, 3);
       return null;
     }
+    this.#openFrameGuard();
     return tex;
   }
 
   /**
-   * Returns true while in a post-resize/reconfigure transition window where transient invalid
-   * swapchain textures may surface, decrementing the remaining guarded frame count.
+   * During a post-resize/reconfigure transition window, pushes a `validation` error scope so a
+   * transient invalid swapchain texture is captured instead of reaching `uncapturederror`
+   * (#6193, #6516). Outside the window this costs nothing.
    */
-  consumeErrorGuard(): boolean {
-    if (this.#destroyed || this.#resizeGuardFrames <= 0) return false;
+  #openFrameGuard(): void {
+    if (this.#guardOpen || this.#resizeGuardFrames <= 0) return;
     this.#resizeGuardFrames--;
-    return true;
+    const device = this.#device;
+    if (typeof device.pushErrorScope !== 'function' || typeof device.popErrorScope !== 'function') {
+      return;
+    }
+    try {
+      device.pushErrorScope('validation');
+      this.#guardOpen = true;
+    } catch {
+      // Device already destroyed.
+    }
   }
 
   /**
    * Re-synchronizes the swapchain after a guarded validation error while consecutive recoveries
    * remain within `MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES`. Returns false once exhausted.
    */
-  recoverFromSwapchainError(): boolean {
-    if (this.#destroyed) return false;
+  #recoverFromSwapchainError(): boolean {
     if (this.#consecutiveRecoveries >= MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES) {
       this.#resizeGuardFrames = 0;
       return false;
@@ -244,31 +259,19 @@ export class CanvasOutput implements Output {
     return true;
   }
 
-  beginFrameGuard(device: GPUDevice): boolean {
-    if (!this.consumeErrorGuard()) return false;
-    if (typeof device.pushErrorScope !== 'function' || typeof device.popErrorScope !== 'function') {
-      return false;
-    }
+  endFrameGuard(): void {
+    if (!this.#guardOpen) return;
+    this.#guardOpen = false;
     try {
-      device.pushErrorScope('validation');
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  endFrameGuard(device: GPUDevice, guarded: boolean, isDeviceLost: () => boolean): void {
-    if (!guarded || typeof device.popErrorScope !== 'function') return;
-    try {
-      void device
+      void this.#device
         .popErrorScope()
         .then((err) => {
-          if (this.#destroyed || isDeviceLost()) return;
+          if (this.#destroyed) return;
           if (!err) {
             this.#consecutiveRecoveries = 0;
             return;
           }
-          if (SWAPCHAIN_VALIDATION_RE.test(err.message) && this.recoverFromSwapchainError()) {
+          if (SWAPCHAIN_VALIDATION_RE.test(err.message) && this.#recoverFromSwapchainError()) {
             try {
               obs.count('render.swapchain.recover', 1);
             } catch {
@@ -317,6 +320,7 @@ export class CanvasOutput implements Output {
 
   destroy(): void {
     if (this.#destroyed) return;
+    this.endFrameGuard();
     this.#destroyed = true;
     this.#configured = false;
     this.#resizeGuardFrames = 0;

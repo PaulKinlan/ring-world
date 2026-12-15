@@ -25,12 +25,12 @@ Live production telemetry on build `611a73b3e91f` (08:08 UTC, mobile `img-tec` s
   - Arm `#resizeGuardFrames` (`2` on configure / range switch, `3` on dimension-changing `resize()` or stale swapchain texture) and clear on `destroy()`.
   - Proactively call `#applyConfiguredRange()` when `CanvasOutput.resize()` actually changes canvas width or height.
   - Reject mismatched swapchain texture dimensions (`tw !== w || th !== h`) in `CanvasOutput.acquireCurrent()`, resync via `#applyConfiguredRange()`, and skip that frame cleanly.
-  - Add `beginFrameGuard(device)` / `endFrameGuard(device, guarded, isDeviceLost)` on `Output` / `CanvasOutput` to wrap frame encode+submit in a `validation` error scope strictly during post-resize/reconfigure transition frames (`0` per-frame allocation/scope overhead once settled).
+  - `acquireCurrent()` pushes a `validation` error scope (via the output's own device) only during post-resize/reconfigure transition frames, and the new `endFrameGuard()` pops it right after the frame's `queue.submit` (`0` scope overhead once settled). A guard left open by a frame that bailed out before submit is popped at the start of the next `acquireCurrent()` and on `destroy()`, so the scope stack never grows.
   - Bound consecutive swapchain error recoveries via `#consecutiveRecoveries` (`MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES = 2`), resetting to `0` on a clean guarded frame (`popErrorScope() === null`) or dimension-changing `resize()`. Once exhausted (or for any non-swapchain error), stop re-arming and route the error through `obs.error` (`kind: 'gpu.validation'`) so persistent/non-swapchain bugs are never suppressed.
 - `packages/render/src/frame/renderer.ts`:
-  - Wrap encode + `queue.submit` in `out.beginFrameGuard?.(device)` / `out.endFrameGuard?.(...)` (`1866` LOC <= `1867` allowlist cap).
-- `packages/render/src/hdr/output.test.ts` (`16` tests) & `packages/render/src/frame/renderer.test.ts` (`27` tests):
-  - Deterministic regression coverage for `1297x582 -> 798x358` DPR resize stale-dimension skipping, `[Invalid Texture]` recovery (`0` uncaptured errors), zero-overhead steady state, non-swapchain error routing to `obs.error` without reconfiguring, and bounded recovery exhaustion.
+  - One line: `out.endFrameGuard?.()` right after `device.queue.submit(...)` (`1867` LOC = `1867` allowlist cap after `origin/main` grew the file to `1866`; the first version nested the encode block in a `try/finally` and no longer fit).
+- `packages/render/src/hdr/output.test.ts` (`17` tests) & `packages/render/src/frame/renderer.test.ts` (`27` tests):
+  - Deterministic regression coverage for `1297x582 -> 798x358` DPR resize stale-dimension skipping, `[Invalid Texture]` recovery (`0` uncaptured errors), zero-overhead steady state, non-swapchain error routing to `obs.error` without reconfiguring, bounded recovery exhaustion, and closing a guard left open by a frame that never submitted.
 
 ## Checks
 

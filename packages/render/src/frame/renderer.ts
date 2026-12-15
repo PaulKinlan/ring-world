@@ -969,181 +969,176 @@ export class Renderer {
     let encoder: GPUCommandEncoder;
     let postEncoded = false;
     let timerResolved = false;
-    let t3 = t2;
-    const swapGuarded = out.beginFrameGuard?.(device) ?? false;
     try {
-      try {
-        encoder = device.createCommandEncoder();
-        const passEncoder = timer.begin(encoder);
-        const coalescer = this.#coalescer;
-        ctx.encoder = coalescer.begin(passEncoder, ctx.colorView, ctx.depthView);
-        ctx.sharedColorPass = undefined;
-        encoder.beginRenderPass(targets.clear).end();
-        const runFallback = (runHooks: boolean): void => {
-          encodeFallbackToneMap(
-            toneMap,
-            passEncoder,
-            ctx,
-            frameTexture,
-            out.format === this.#format,
-            this.#hooks,
-            runHooks,
-          );
-          postEncoded = true;
-        };
-        if (ring) {
-          ctx.ring = ring;
-          const passes = this.#passes;
-          if (this.#firstFrameMs >= 0 && !this.#initPassesInFlight) {
-            const pending = this.#ecology.frame(ctx, passes, this.#ensureSlots());
-            if (pending)
-              this.#mountAdditionalPassesTracked(pending, ring, this.#setupGen, this.#reconcileGen);
-          }
-          if (shouldResetHistory || sideChanged) this.#nextGen.resetHiZ(passes);
-          this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
-          for (let i = 0; i < passes.length; i++) {
-            const p = passes[i] as FrameHookPass;
-            if (!p.prepareShadows) continue;
-            if (activeGate && !activeGate.shouldEncode(p)) continue;
-            timer.beginSegment(i);
-            try {
-              p.prepareShadows(ctx);
-            } catch (e) {
-              coalescer.abandon();
-              timer.abort();
-              this.#dropPass(p, e, 'prepareShadows');
-              return;
-            }
-          }
-          this.#nextGen.afterPrepareShadows(ctx, passes);
-          const postIdx = this.#postPassIndex;
-          const hasPostOverlay = hasPostOverlayPass(passes);
-          let hidUnpopulatedMotion = false;
-          let ranPreComposite = false;
-          for (let i = 0; i < passes.length; i++) {
-            const p = passes[i] as RenderPass;
-            if (activeGate && !activeGate.shouldEncode(p)) continue;
-            if (!ranPreComposite && p.order >= PASS_ORDER.water) {
-              ranPreComposite = true;
-              coalescer.flush();
-              coalescer.setEligible(false);
-              ctx.sharedColorPass = undefined;
-              for (let j = i; j < passes.length; j++) {
-                const cp = passes[j] as FrameHookPass;
-                if (!cp.preparePreComposite) continue;
-                if (activeGate && !activeGate.shouldEncode(cp)) continue;
-                timer.beginSegment(j);
-                try {
-                  cp.preparePreComposite(ctx);
-                } catch (e) {
-                  coalescer.abandon();
-                  timer.abort();
-                  this.#dropPass(cp, e, 'preparePreComposite');
-                  return;
-                }
-              }
-            }
-            if (
-              !hidUnpopulatedMotion &&
-              this.#hifiActive &&
-              !ctx.prepassRan &&
-              ctx.targets &&
-              p.order > PASS_ORDER.prepass
-            ) {
-              ctx.targets.views.motion = undefined;
-              hidUnpopulatedMotion = true;
-            }
-            const coalesceHere =
-              (p.order >= OPAQUE_SKY_COALESCE_START_ORDER && p.order < PASS_ORDER.sceneCopy) ||
-              (p.order >= PASS_ORDER.water && p.order < PASS_ORDER.resolve);
-            if (!coalesceHere) coalescer.flush();
-            coalescer.setEligible(coalesceHere);
-            ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
-            if (i === postIdx) {
-              beginPostPassContext(ctx, frameTexture, hasPostOverlay, this.#hooks);
-            } else {
-              if (!postEncoded && postIdx < 0 && p.order > PASS_ORDER.post) {
-                timer.beginSegment(passes.length);
-                runFallback(p.order >= PASS_ORDER.debug);
-              }
-              syncPostOverlayContextForPass(ctx, p.order, postEncoded, this.#hooks, passEncoder);
-            }
-            if (p.order === PASS_ORDER.prepass && prepassCanEncode(ctx)) {
-              for (let j = 0; j < passes.length; j++) {
-                const pp = passes[j] as FrameHookPass & MicroEcologyPassControl;
-                const ecologyDepth = pp.prepass && pp.setSerenityGain;
-                if (pp === p || (!pp.preparePrepass && !ecologyDepth)) continue;
-                if (activeGate && !activeGate.shouldEncode(pp)) continue;
-                timer.beginSegment(j);
-                try {
-                  // Apply this frame's gain before flocks write depth, not only at colour
-                  // time: a newly silent flock must not occlude the sky (#5837).
-                  if (ecologyDepth) this.#ecology.allow(pp);
-                  pp.preparePrepass?.(ctx);
-                } catch (e) {
-                  coalescer.abandon();
-                  timer.abort();
-                  this.#dropPass(pp, e, 'preparePrepass');
-                  return;
-                }
-              }
-              ctx.prepassPreparedSeq = ctx.frameSeq;
-            }
-            timer.beginSegment(i);
-            coalescer.setActivePassName(p.name);
-            try {
-              if (this.#ecology.allow(p)) p.encode(ctx);
-            } catch (e) {
-              coalescer.abandon();
-              timer.abort();
-              this.#dropPass(p, e, 'encode');
-              return;
-            }
-            if (p.order === PASS_ORDER.resolve && this.#hifiActive) {
-              ctx.resolvedHistory = true;
-            }
-            this.#nextGen.afterPass(device, passEncoder, p, ctx, coalescer, passes);
-            if (i === postIdx && ctx.outputTexture && ctx.outputView) {
-              coalescer.flush();
-              endPostPassContext(ctx, hasPostOverlay, this.#hooks, passEncoder);
-              postEncoded = true;
-            }
-          }
-          finishPostOverlayFrame(this.#hooks, ctx, passEncoder, postEncoded);
-          coalescer.setActivePassName('');
-          coalescer.flush();
-          this.#coalesceTelemetry.update(coalescer, this.stats.frames, this.stats);
-          coalescer.setEligible(false);
-          ctx.sharedColorPass = undefined;
-          if (!postEncoded) timer.beginSegment(passes.length);
-        } else {
-          timer.beginSegment(0);
+      encoder = device.createCommandEncoder();
+      const passEncoder = timer.begin(encoder);
+      const coalescer = this.#coalescer;
+      ctx.encoder = coalescer.begin(passEncoder, ctx.colorView, ctx.depthView);
+      ctx.sharedColorPass = undefined;
+      encoder.beginRenderPass(targets.clear).end();
+      const runFallback = (runHooks: boolean): void => {
+        encodeFallbackToneMap(
+          toneMap,
+          passEncoder,
+          ctx,
+          frameTexture,
+          out.format === this.#format,
+          this.#hooks,
+          runHooks,
+        );
+        postEncoded = true;
+      };
+      if (ring) {
+        ctx.ring = ring;
+        const passes = this.#passes;
+        if (this.#firstFrameMs >= 0 && !this.#initPassesInFlight) {
+          const pending = this.#ecology.frame(ctx, passes, this.#ensureSlots());
+          if (pending)
+            this.#mountAdditionalPassesTracked(pending, ring, this.#setupGen, this.#reconcileGen);
         }
-        if (!postEncoded) runFallback(true);
-        timer.endSegment();
-        timer.resolve(encoder);
-        timerResolved = true;
-      } finally {
-        if (!timerResolved) timer.abort();
-        this.#coalescer.abandon();
+        if (shouldResetHistory || sideChanged) this.#nextGen.resetHiZ(passes);
+        this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
+        for (let i = 0; i < passes.length; i++) {
+          const p = passes[i] as FrameHookPass;
+          if (!p.prepareShadows) continue;
+          if (activeGate && !activeGate.shouldEncode(p)) continue;
+          timer.beginSegment(i);
+          try {
+            p.prepareShadows(ctx);
+          } catch (e) {
+            coalescer.abandon();
+            timer.abort();
+            this.#dropPass(p, e, 'prepareShadows');
+            return;
+          }
+        }
+        this.#nextGen.afterPrepareShadows(ctx, passes);
+        const postIdx = this.#postPassIndex;
+        const hasPostOverlay = hasPostOverlayPass(passes);
+        let hidUnpopulatedMotion = false;
+        let ranPreComposite = false;
+        for (let i = 0; i < passes.length; i++) {
+          const p = passes[i] as RenderPass;
+          if (activeGate && !activeGate.shouldEncode(p)) continue;
+          if (!ranPreComposite && p.order >= PASS_ORDER.water) {
+            ranPreComposite = true;
+            coalescer.flush();
+            coalescer.setEligible(false);
+            ctx.sharedColorPass = undefined;
+            for (let j = i; j < passes.length; j++) {
+              const cp = passes[j] as FrameHookPass;
+              if (!cp.preparePreComposite) continue;
+              if (activeGate && !activeGate.shouldEncode(cp)) continue;
+              timer.beginSegment(j);
+              try {
+                cp.preparePreComposite(ctx);
+              } catch (e) {
+                coalescer.abandon();
+                timer.abort();
+                this.#dropPass(cp, e, 'preparePreComposite');
+                return;
+              }
+            }
+          }
+          if (
+            !hidUnpopulatedMotion &&
+            this.#hifiActive &&
+            !ctx.prepassRan &&
+            ctx.targets &&
+            p.order > PASS_ORDER.prepass
+          ) {
+            ctx.targets.views.motion = undefined;
+            hidUnpopulatedMotion = true;
+          }
+          const coalesceHere =
+            (p.order >= OPAQUE_SKY_COALESCE_START_ORDER && p.order < PASS_ORDER.sceneCopy) ||
+            (p.order >= PASS_ORDER.water && p.order < PASS_ORDER.resolve);
+          if (!coalesceHere) coalescer.flush();
+          coalescer.setEligible(coalesceHere);
+          ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
+          if (i === postIdx) {
+            beginPostPassContext(ctx, frameTexture, hasPostOverlay, this.#hooks);
+          } else {
+            if (!postEncoded && postIdx < 0 && p.order > PASS_ORDER.post) {
+              timer.beginSegment(passes.length);
+              runFallback(p.order >= PASS_ORDER.debug);
+            }
+            syncPostOverlayContextForPass(ctx, p.order, postEncoded, this.#hooks, passEncoder);
+          }
+          if (p.order === PASS_ORDER.prepass && prepassCanEncode(ctx)) {
+            for (let j = 0; j < passes.length; j++) {
+              const pp = passes[j] as FrameHookPass & MicroEcologyPassControl;
+              const ecologyDepth = pp.prepass && pp.setSerenityGain;
+              if (pp === p || (!pp.preparePrepass && !ecologyDepth)) continue;
+              if (activeGate && !activeGate.shouldEncode(pp)) continue;
+              timer.beginSegment(j);
+              try {
+                // Apply this frame's gain before flocks write depth, not only at colour
+                // time: a newly silent flock must not occlude the sky (#5837).
+                if (ecologyDepth) this.#ecology.allow(pp);
+                pp.preparePrepass?.(ctx);
+              } catch (e) {
+                coalescer.abandon();
+                timer.abort();
+                this.#dropPass(pp, e, 'preparePrepass');
+                return;
+              }
+            }
+            ctx.prepassPreparedSeq = ctx.frameSeq;
+          }
+          timer.beginSegment(i);
+          coalescer.setActivePassName(p.name);
+          try {
+            if (this.#ecology.allow(p)) p.encode(ctx);
+          } catch (e) {
+            coalescer.abandon();
+            timer.abort();
+            this.#dropPass(p, e, 'encode');
+            return;
+          }
+          if (p.order === PASS_ORDER.resolve && this.#hifiActive) {
+            ctx.resolvedHistory = true;
+          }
+          this.#nextGen.afterPass(device, passEncoder, p, ctx, coalescer, passes);
+          if (i === postIdx && ctx.outputTexture && ctx.outputView) {
+            coalescer.flush();
+            endPostPassContext(ctx, hasPostOverlay, this.#hooks, passEncoder);
+            postEncoded = true;
+          }
+        }
+        finishPostOverlayFrame(this.#hooks, ctx, passEncoder, postEncoded);
+        coalescer.setActivePassName('');
+        coalescer.flush();
+        this.#coalesceTelemetry.update(coalescer, this.stats.frames, this.stats);
+        coalescer.setEligible(false);
         ctx.sharedColorPass = undefined;
-        clearPostOverlayContext(ctx);
-        this.#nextGen.finishFrame(ctx);
-        ctx.postToneMapHooks = undefined;
-        this.#encoding = false;
+        if (!postEncoded) timer.beginSegment(passes.length);
+      } else {
+        timer.beginSegment(0);
       }
-      t3 = performance.now();
-
-      // 4. Submit.
-      try {
-        this.#commands[0] = encoder.finish();
-        device.queue.submit(this.#commands);
-      } catch (e) {
-        timer.abort();
-        throw e;
-      }
+      if (!postEncoded) runFallback(true);
+      timer.endSegment();
+      timer.resolve(encoder);
+      timerResolved = true;
     } finally {
-      out.endFrameGuard?.(device, swapGuarded, () => this.#lostDevice === device);
+      if (!timerResolved) timer.abort();
+      this.#coalescer.abandon();
+      ctx.sharedColorPass = undefined;
+      clearPostOverlayContext(ctx);
+      this.#nextGen.finishFrame(ctx);
+      ctx.postToneMapHooks = undefined;
+      this.#encoding = false;
+    }
+    const t3 = performance.now();
+
+    // 4. Submit.
+    try {
+      this.#commands[0] = encoder.finish();
+      device.queue.submit(this.#commands);
+      out.endFrameGuard?.();
+    } catch (e) {
+      timer.abort();
+      throw e;
     }
     timer.afterSubmit();
     if (ctx.resolvedHistory && this.#hifiActive) {

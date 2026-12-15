@@ -364,76 +364,39 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
   });
 
   it('guards post-resize frames, recovers on Invalid Texture, and drops overhead once settled (#6516)', async () => {
-    let w = 1297;
-    let h = 582;
-    let configured: Config | null = null;
-    let configureCalls = 0;
-    const scopeErrors: Array<GPUError | null> = [];
-    const context = {
-      configure(c: Config) {
-        configureCalls++;
-        configured = c;
-      },
-      unconfigure() {
-        configured = null;
-      },
-      getConfiguration: () => configured,
-      getCurrentTexture: () => ({ width: w, height: h }),
-    };
-    const canvas = {
-      get width() {
-        return w;
-      },
-      set width(v: number) {
-        w = v;
-      },
-      get height() {
-        return h;
-      },
-      set height(v: number) {
-        h = v;
-      },
-      getContext: () => context,
-    } as unknown as OffscreenCanvas;
-    const scopedDevice = {
-      label: 'scoped-fake',
-      pushErrorScope() {
-        scopeErrors.push(null);
-      },
-      async popErrorScope() {
-        return scopeErrors.pop() ?? null;
-      },
-    } as unknown as GPUDevice;
+    const s = scopedCanvas(1297, 582);
+    const out = new CanvasOutput(s.canvas, s.device, 'bgra8unorm', false);
+    // The 2 post-configure frames after boot are guarded, then the guard costs nothing.
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(false);
+    expect(s.depth).toBe(0);
 
-    const out = new CanvasOutput(canvas, scopedDevice, 'bgra8unorm', false);
-    // Drain the 2 initial post-configure guard frames cleanly.
-    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
-    out.endFrameGuard(scopedDevice, true, () => false);
-    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
-    out.endFrameGuard(scopedDevice, true, () => false);
-    await Promise.resolve();
-    expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+    // DPR resize arms the 3-frame transition guard; an Invalid Texture in it reconfigures once.
+    s.resize(out, 798, 358);
+    const beforeRecover = s.configureCalls;
+    expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+    expect(s.configureCalls).toBe(beforeRecover + 1);
 
-    // DPR resize arms the 3-frame transition guard.
-    out.resize(798, 358);
-    const beforeRecoverConfigure = configureCalls;
-    const guarded = out.beginFrameGuard(scopedDevice);
-    expect(guarded).toBe(true);
-    scopeErrors[scopeErrors.length - 1] = {
-      message:
-        '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).',
-    } as GPUError;
-    out.endFrameGuard(scopedDevice, guarded, () => false);
-    await Promise.resolve();
-    expect(configureCalls).toBe(beforeRecoverConfigure + 1);
+    // After the recovery frames pass cleanly, the guard returns to zero overhead.
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(true);
+    expect(await s.frame(out, null)).toBe(false);
+    expect(s.depth).toBe(0);
+  });
 
-    // After recovery frames pass cleanly, guard returns to zero overhead.
-    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
-    out.endFrameGuard(scopedDevice, true, () => false);
-    expect(out.beginFrameGuard(scopedDevice)).toBe(true);
-    out.endFrameGuard(scopedDevice, true, () => false);
-    await Promise.resolve();
-    expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+  it('closes a guard left open by a frame that never submitted, and on destroy (#6516)', async () => {
+    const s = scopedCanvas(1297, 582);
+    const out = new CanvasOutput(s.canvas, s.device, 'bgra8unorm', false);
+    // A frame acquires (guard pushed) then bails out before submit: no endFrameGuard call.
+    expect(out.acquireCurrent()).not.toBeNull();
+    expect(s.depth).toBe(1);
+    // The next acquire pops the stale scope before pushing its own: the stack never grows.
+    expect(out.acquireCurrent()).not.toBeNull();
+    expect(s.depth).toBe(1);
+    out.destroy();
+    expect(s.depth).toBe(0);
+    expect(s.pushes).toBe(s.pops);
   });
 
   it('routes non-swapchain errors to obs.error without reconfiguring and bounds consecutive swapchain recoveries (#6516)', async () => {
@@ -450,65 +413,15 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
     });
 
     try {
-      let w = 1297;
-      let h = 582;
-      let configured: Config | null = null;
-      let configureCalls = 0;
-      const scopeErrors: Array<GPUError | null> = [];
-      const context = {
-        configure(c: Config) {
-          configureCalls++;
-          configured = c;
-        },
-        unconfigure() {
-          configured = null;
-        },
-        getConfiguration: () => configured,
-        getCurrentTexture: () => ({ width: w, height: h }),
-      };
-      const canvas = {
-        get width() {
-          return w;
-        },
-        set width(v: number) {
-          w = v;
-        },
-        get height() {
-          return h;
-        },
-        set height(v: number) {
-          h = v;
-        },
-        getContext: () => context,
-      } as unknown as OffscreenCanvas;
-      const scopedDevice = {
-        label: 'scoped-fake',
-        pushErrorScope() {
-          scopeErrors.push(null);
-        },
-        async popErrorScope() {
-          return scopeErrors.pop() ?? null;
-        },
-      } as unknown as GPUDevice;
-
-      const out = new CanvasOutput(canvas, scopedDevice, 'bgra8unorm', false);
-      const runGuardedFrame = async (errorMessage: string | null): Promise<boolean> => {
-        const guarded = out.beginFrameGuard(scopedDevice);
-        if (!guarded) return false;
-        if (errorMessage) {
-          scopeErrors[scopeErrors.length - 1] = { message: errorMessage } as GPUError;
-        }
-        out.endFrameGuard(scopedDevice, guarded, () => false);
-        await Promise.resolve();
-        return true;
-      };
+      const s = scopedCanvas(1297, 582);
+      const out = new CanvasOutput(s.canvas, s.device, 'bgra8unorm', false);
 
       // Non-swapchain validation error must surface through obs.error without reconfiguring.
-      const beforeNonSwap = configureCalls;
+      const beforeNonSwap = s.configureCalls;
       expect(
-        await runGuardedFrame('Shader validation failed: binding 0 size mismatch in terrain pass'),
+        await s.frame(out, 'Shader validation failed: binding 0 size mismatch in terrain pass'),
       ).toBe(true);
-      expect(configureCalls).toBe(beforeNonSwap);
+      expect(s.configureCalls).toBe(beforeNonSwap);
       flushObs();
       expect(
         records.some(
@@ -516,35 +429,118 @@ describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
         ),
       ).toBe(true);
 
-      // Repeated Invalid Texture stops recovering after MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES (2),
-      // clears the guard window, and reports the persistent error via obs.error.
-      const beforeCapTest = configureCalls;
-      const invalidMsg =
-        '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).';
-      expect(await runGuardedFrame(invalidMsg)).toBe(true);
-      expect(await runGuardedFrame(invalidMsg)).toBe(true);
-      expect(configureCalls).toBe(beforeCapTest + 2);
+      // Repeated Invalid Texture recovers at most MAX_CONSECUTIVE_SWAPCHAIN_RECOVERIES (2) times.
+      const beforeCap = s.configureCalls;
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(beforeCap + 2);
 
-      // 3rd consecutive failure exhausts the cap: no reconfigure, routes to obs.error, and stops re-arming.
-      expect(await runGuardedFrame(invalidMsg)).toBe(true);
-      expect(configureCalls).toBe(beforeCapTest + 2);
-      expect(out.beginFrameGuard(scopedDevice)).toBe(false);
+      // The 3rd consecutive failure exhausts the cap: no reconfigure, obs.error, guard disarmed.
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(beforeCap + 2);
+      expect(await s.frame(out, null)).toBe(false);
       flushObs();
       expect(
         records.filter((r) => r.k === 'error' && r.msg?.includes('[Invalid Texture]')),
       ).toHaveLength(1);
 
-      // Dimension-changing resize resets the recovery budget and re-arms the guard cleanly.
-      out.resize(798, 358);
-      expect(await runGuardedFrame(invalidMsg)).toBe(true);
-      expect(configureCalls).toBe(beforeCapTest + 4);
-      // Clean guarded frame resets consecutive recoveries back to 0.
-      expect(await runGuardedFrame(null)).toBe(true);
-      expect(await runGuardedFrame(invalidMsg)).toBe(true);
-      expect(await runGuardedFrame(invalidMsg)).toBe(true);
-      expect(configureCalls).toBe(beforeCapTest + 6);
+      // A dimension-changing resize resets the recovery budget and re-arms the guard.
+      s.resize(out, 798, 358);
+      const afterResize = s.configureCalls;
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(afterResize + 1);
+      // A clean guarded frame resets consecutive recoveries back to 0.
+      expect(await s.frame(out, null)).toBe(true);
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(await s.frame(out, INVALID_TEXTURE)).toBe(true);
+      expect(s.configureCalls).toBe(afterResize + 3);
+      expect(s.depth).toBe(0);
     } finally {
       stopObs();
     }
   });
 });
+
+const INVALID_TEXTURE =
+  '[Invalid Texture] is invalid due to a previous error. - While calling [Invalid Texture].CreateView([TextureViewDescriptor]).';
+
+/** A resizable fake canvas whose device keeps a real error-scope stack (#6516). */
+function scopedCanvas(width: number, height: number) {
+  let w = width;
+  let h = height;
+  let configured: Config | null = null;
+  let configureCalls = 0;
+  let pushes = 0;
+  let pops = 0;
+  const scopes: Array<GPUError | null> = [];
+  const context = {
+    configure(c: Config) {
+      configureCalls++;
+      configured = c;
+    },
+    unconfigure() {
+      configured = null;
+    },
+    getConfiguration: () => configured,
+    getCurrentTexture: () => ({ width: w, height: h }),
+  };
+  const canvas = {
+    get width() {
+      return w;
+    },
+    set width(v: number) {
+      w = v;
+    },
+    get height() {
+      return h;
+    },
+    set height(v: number) {
+      h = v;
+    },
+    getContext: () => context,
+  } as unknown as OffscreenCanvas;
+  const device = {
+    label: 'scoped-fake',
+    pushErrorScope() {
+      pushes++;
+      scopes.push(null);
+    },
+    async popErrorScope() {
+      pops++;
+      return scopes.pop() ?? null;
+    },
+  } as unknown as GPUDevice;
+  return {
+    canvas,
+    device,
+    get configureCalls() {
+      return configureCalls;
+    },
+    get depth() {
+      return scopes.length;
+    },
+    get pushes() {
+      return pushes;
+    },
+    get pops() {
+      return pops;
+    },
+    resize(out: CanvasOutput, nextW: number, nextH: number) {
+      out.resize(nextW, nextH);
+    },
+    /**
+     * One frame: acquire, optionally raise a validation error while encoding, submit (close the
+     * guard) and let the pop settle. Returns whether the frame ran inside a guard.
+     */
+    async frame(out: CanvasOutput, error: string | null): Promise<boolean> {
+      const before = pushes;
+      if (!out.acquireCurrent()) throw new Error('expected a drawable texture');
+      const guarded = pushes > before;
+      if (error && guarded) scopes[scopes.length - 1] = { message: error } as GPUError;
+      out.endFrameGuard();
+      await Promise.resolve();
+      await Promise.resolve();
+      return guarded;
+    },
+  };
+}
