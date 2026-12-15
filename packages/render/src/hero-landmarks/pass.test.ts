@@ -235,6 +235,13 @@ describe('HeroLandmarksPass (Node)', () => {
       await vi.dynamicImportSettled();
       pass.encode(ctx);
       expect(pass.stats.lastDrawCalls).toBe(0);
+      // A clear can race the lazy chunk before it has even constructed the site.
+      bridge.apply(update);
+      bridge.apply({ ...update, site: null });
+      await vi.dynamicImportSettled();
+      pass.encode(ctx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      const beforeSite = buffers.mock.calls.length;
       resident = false;
       bridge.apply(update);
       await vi.dynamicImportSettled();
@@ -244,8 +251,17 @@ describe('HeroLandmarksPass (Node)', () => {
       view.s += 8000;
       pass.encode(ctx);
       expect(pass.stats.lastDrawCalls).toBe(0);
-      view.s -= 8000;
+      expect(buffers.mock.calls.length).toBe(beforeSite);
+      view.s = pos.s + 1450;
       const pre = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      pass.preparePrepass(ctx);
+      pass.prepassOpaque(ctx, pre);
+      expect(pass.stats.lastPrepassDrawCalls).toBe(0);
+      pass.prepass(ctx, pre);
+      expect(pass.stats.lastPrepassDrawCalls).toBe(2);
+      pass.encode(ctx);
+      expect(fake.drawCalls.at(-1)?.pipeline).toMatch(/fade/i);
+      view.s = pos.s + 900;
       pass.preparePrepass(ctx);
       pass.prepassOpaque(ctx, pre);
       pass.prepass(ctx, pre);
@@ -271,6 +287,7 @@ describe('HeroLandmarksPass (Node)', () => {
       bridge.mount([pass], ring, true);
       await vi.dynamicImportSettled();
       pass.encode(ctx);
+      expect(pass.stats.lastDrawCalls).toBe(2);
       expect(fake.drawCalls.at(-2)?.indexCount).toBe(wet);
       resident = false;
       pass.encode(ctx);
