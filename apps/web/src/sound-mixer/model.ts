@@ -1,7 +1,16 @@
 // Pure state, persistence, acoustic environment classification, AudioDirector bridge syncing,
-// and hotkey guards for `?flags=sound-mixer`. Zero eager heavy-package runtime imports.
+// and hotkey guards for the lazy `?flags=sound-mixer` feature.
+import { DEFAULT_MASTER_VOLUME } from '@arcward/audio';
 import type { RingSpec } from '@arcward/core';
 import { inheritEntry } from '@arcward/worldgen';
+import type { AudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { mixerBusGain, SOUND_MIXER_CHANNELS, type SoundMixerChannelId } from './channels.ts';
+
+export {
+  SOUND_MIXER_CHANNELS,
+  type SoundMixerChannelDef,
+  type SoundMixerChannelId,
+} from './channels.ts';
 
 /** LocalStorage key persisting user sound mixer settings. */
 export const SOUND_MIXER_STORAGE_KEY = 'arcward.soundmixer.v1';
@@ -16,22 +25,6 @@ export const A11Y_SETTINGS_CHANGE_EVENT_NAME = 'arcward:a11y-settings-change';
 export const AUDIO_DIRECTOR_STATUS_EVENT_NAME = 'arcward:audio-director-status';
 /** Global window hook key exposing the live AudioDirector controller when mounted. */
 export const AUDIO_DIRECTOR_GLOBAL_KEY = '__arcwardAudioDirector';
-
-export type SoundMixerChannelId = 'master' | 'music' | 'habitat' | 'movement' | 'weather';
-
-export interface SoundMixerChannelDef {
-  readonly id: SoundMixerChannelId;
-  readonly label: string;
-  readonly categories: readonly string[];
-}
-
-export const SOUND_MIXER_CHANNELS: readonly SoundMixerChannelDef[] = Object.freeze([
-  { id: 'master', label: 'Master', categories: [] },
-  { id: 'music', label: 'Ambient Music', categories: ['ambience', 'echoStones', 'stings'] },
-  { id: 'habitat', label: 'Habitat & Birds', categories: ['soundscape', 'fauna'] },
-  { id: 'movement', label: 'Footsteps & Craft', categories: ['footsteps', 'craft'] },
-  { id: 'weather', label: 'Storms & Wind', categories: ['weather'] },
-]);
 
 export type SoundMixerPresetId =
   | 'balanced'
@@ -248,7 +241,7 @@ export interface AcousticEnvironmentBadge {
   readonly detail: string;
 }
 
-/** Structural bridge to `window.__arcwardAudioDirector` (avoids eager `@arcward/audio` import). */
+/** Structural bridge to `window.__arcwardAudioDirector`. */
 export interface AudioDirectorBridgeLike {
   readonly muted?: boolean;
   setMuted?(muted: boolean): void;
@@ -1220,7 +1213,7 @@ export function classifyAcousticEnvironment(
 export function applyMixerToDirector(
   state: SoundMixerState,
   bridge: AudioDirectorBridgeLike | null | undefined,
-  opts: { readonly syncMuted?: boolean } = {},
+  opts: { readonly syncMuted?: boolean; readonly a11y?: AudioA11yPreferences } = {},
 ): boolean {
   if (!bridge || typeof bridge !== 'object') return false;
   let applied = false;
@@ -1228,15 +1221,14 @@ export function applyMixerToDirector(
     const dir = bridge.director;
     if (dir && typeof dir === 'object') {
       if (typeof dir.setMasterVolume === 'function') {
-        dir.setMasterVolume(state.master);
+        dir.setMasterVolume(state.master * DEFAULT_MASTER_VOLUME);
         applied = true;
       }
       if (typeof dir.setCategoryGain === 'function') {
         for (const ch of SOUND_MIXER_CHANNELS) {
           if (ch.id === 'master') continue;
-          const gain = state[ch.id];
           for (const cat of ch.categories) {
-            dir.setCategoryGain(cat, gain);
+            dir.setCategoryGain(cat, mixerBusGain(cat, state[ch.id], opts.a11y));
           }
         }
         applied = true;
