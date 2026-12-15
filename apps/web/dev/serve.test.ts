@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
-import { PERMISSIONS_POLICY, TRUSTED_TYPES_REPORT_ONLY } from './collector-proxy.ts';
+import { PERMISSIONS_POLICY, TRUSTED_TYPES_DIRECTIVES } from './collector-proxy.ts';
 import {
   DEFAULT_ROUTE_ATTEMPT_TIMEOUT_MS,
   fetchLoopback,
@@ -146,9 +146,10 @@ describe('pnpm dev', () => {
         expect(r.headers['reporting-endpoints'], path).toBe(`default="${base}/_/reports"`);
         expect(r.headers['permissions-policy'], path).toBe(PERMISSIONS_POLICY);
         if (path !== '/src/workers/render.ts') {
-          const policies = (r.headers['content-security-policy-report-only'] ?? '').split(', ');
-          expect(policies, path).toHaveLength(2);
-          expect(policies[1], path).toBe(TRUSTED_TYPES_REPORT_ONLY);
+          const cspRo = r.headers['content-security-policy-report-only'] ?? '';
+          expect(cspRo, path).toContain("default-src 'self'");
+          expect(cspRo, path).toContain(TRUSTED_TYPES_DIRECTIVES);
+          expect(cspRo, path).toContain('report-to default');
         }
       }
       expect(ringPage.body).toContain('id="game"');
