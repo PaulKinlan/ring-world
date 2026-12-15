@@ -40,5 +40,5 @@ Profiled `apps/collector/src/mcp-worldgen.bench.ts` and `apps/collector/src/edge
 ## Verification
 
 - `pnpm --filter @arcward/collector exec vitest run src/routes/obs.test.ts src/routes/obs-perf.test.ts src/routes/reports.test.ts src/lib/lib.test.ts src/lib/validate.test.ts src/sourcemaps/sourcemaps.test.ts`: `6/6` files passed.
-- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): run on pushed Draft PR head before Part-1 review.
-- Stage-2 browser check (`pnpm check --strict`, `@arcward/collector:test:browser`): pending `[chromium-slot]`.
+- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): passed uncached on `7f4100f0c` in `39 s` (`24/24` repo checks, `@arcward/collector` lint `245` clean `0` warnings / typecheck / build / `test:node` `88/88` files / `633/633` tests, `bundle-budget: passed`, `0` Chromium).
+- Stage-2 full browser check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict`): passed uncached on `f94d3e16a` in `38 s` (`24/24` repo checks, `5/5` affected tasks incl. `@arcward/collector:test:node` `88/88` / `633/633`, `bundle-budget: passed`, `@arcward/collector:test:browser` `1/1` in `3.2 s` / `2/2` tasks in `7.1 s`, `0` reruns).
