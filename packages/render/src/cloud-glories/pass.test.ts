@@ -317,6 +317,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       const pass = createCloudGloriesPass();
       pass.setDebugOverride({ sunDir: [-0.72, 0.0, 0.69], sunVisible: 1.0, skyLight: 1.0 });
       await pass.init(device, ring);
+      await pass.warmupGpu();
       expect(pass.usingF16).toBe(hasF16);
       expect(pass.getStats().usingF16).toBe(hasF16);
       expect(createdShaders[0]?.includes('enable f16;')).toBe(hasF16);
@@ -431,6 +432,8 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
     const ring = debugRing();
     const pass = createCloudGloriesPass();
     await pass.init(syncDevice, ring);
+    expect(pipelineDescs).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pipelineDescs).toHaveLength(2);
     expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
     expect(pipelineDescs[1]?.depthStencil).toMatchObject({
@@ -456,10 +459,11 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       queue: { writeBuffer: () => {} },
     } as unknown as GPUDevice;
     const abortedPass = createCloudGloriesPass();
-    const initPromise = abortedPass.init(pendingDevice, ring);
+    await abortedPass.init(pendingDevice, ring);
+    const warmupPromise = abortedPass.warmupGpu();
     abortedPass.destroy();
     resolvePipe({});
-    await initPromise;
+    await warmupPromise;
     expect(abortedPass.getStats().lastSkipReason).toBe('uninitialized');
 
     // shader-f16 compile failure falls back cleanly to f32, and async pipeline rejection falls back to sync
@@ -481,9 +485,85 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
     } as unknown as GPUDevice;
     const fbPass = createCloudGloriesPass();
     await fbPass.init(fbDevice, ring);
+    await fbPass.warmupGpu();
     expect(fbPass.usingF16).toBe(false);
     expect(fbLabels).toContain('cloud-glories-f16');
     expect(fbLabels).toContain('cloud-glories-f32');
     fbPass.destroy();
+  });
+
+  it('defers GPU pipeline compilation out of init() and compiles lazily on encode() (#5009)', async () => {
+    const ring = debugRing();
+    const { device: asyncDevice, createdShaders: asyncShaders } = makeMockDevice(false);
+    const createdSyncShaders: string[] = [];
+    const destroyed: string[] = [];
+    const device = {
+      ...asyncDevice,
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        createdSyncShaders.push(desc.code);
+        return { label: 'sm' };
+      }),
+      createRenderPipeline: vi.fn((desc: { label?: string }) => ({ label: desc.label ?? 'rp' })),
+      createBuffer: vi.fn((desc: { label?: string; size: number }) => ({
+        label: desc.label ?? 'buf',
+        size: desc.size,
+        destroy: () => destroyed.push(desc.label ?? 'buf'),
+      })),
+    } as unknown as GPUDevice;
+    const pass = createCloudGloriesPass();
+    await pass.init(device, ring);
+    expect(createdSyncShaders).toHaveLength(0);
+    expect(asyncShaders).toHaveLength(0);
+
+    // Night skip compiles 0 shaders/pipelines.
+    pass.setDebugOverride({ sunDir: [-0.7, 0, -0.3], sunVisible: 0 });
+    pass.encode({
+      device,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      colorView: {} as unknown as GPUTextureView,
+      depthView: {} as unknown as GPUTextureView,
+      frameUniforms: {} as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      dtS: 0.016,
+      quality: 'high',
+      ring,
+      view: makeView({ yaw: 0, pitch: -0.75, h: 1200 }),
+    } as unknown as HifiFrameContext);
+    expect(createdSyncShaders).toHaveLength(0);
+    expect(pass.getStats().lastSkipReason).toBe('night');
+
+    // First active frame lazily compiles once and frees cleanly in destroy().
+    pass.setDebugOverride({ sunDir: [-0.72, 0.0, 0.69], sunVisible: 1.0, skyLight: 1.0 });
+    pass.encode({
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: {} as unknown as GPUTextureView,
+      depthView: {} as unknown as GPUTextureView,
+      frameUniforms: {} as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      dtS: 0.016,
+      quality: 'high',
+      ring,
+      view: makeView({ yaw: 0, pitch: -0.75, h: 1200 }),
+      sharedColorPass: {
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext);
+    expect(createdSyncShaders).toHaveLength(1);
+    expect(pass.getStats().drawCalls).toBe(1);
+    pass.destroy();
+    expect(destroyed).toContain('cloud-glories.uniforms');
   });
 });
