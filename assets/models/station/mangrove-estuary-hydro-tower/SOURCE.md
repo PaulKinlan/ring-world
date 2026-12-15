@@ -5,5 +5,5 @@
 - Source: tools/models/generate/mangrove-estuary-hydro-tower.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: mangrove-estuary-hydro-tower.561b3127.glb
+- File: mangrove-estuary-hydro-tower.588c80f9.glb
 - Command: pnpm models import tools/models/generate/mangrove-estuary-hydro-tower.ts --id station/mangrove-estuary-hydro-tower --kind station --licence Arcward procedural --export buildMangroveEstuaryHydroTowerModel
