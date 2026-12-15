@@ -34,6 +34,7 @@ import {
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
 import {
+  createWaterHouseBridge,
   createWorkerSidekickCaptureDispatch,
   dispatchWorkerSidekickState,
   enqueueRenderWorkerEarly,
@@ -249,6 +250,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let pendingUsedTimeout = false;
   let lastViewTick = -1;
   // Messages that arrive while the device is still being created are applied after it.
+  const waterHouse = createWaterHouseBridge();
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
@@ -274,6 +276,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const releaseInitResources = (): void => {
+    waterHouse.reset();
     early.length = 0;
     const stopListen = stopViewListen;
     stopViewListen = null;
@@ -463,10 +466,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         }
         case 'setRing':
+          waterHouse.setRing(m.spec, activeFlags);
           r.uniforms.artificialRepairs = 0;
           pendingHullView = null;
           activeHullPass?.setHullView(null);
           r.setRing(m.spec);
+          break;
+        case 'setWaterHouseSite':
+          waterHouse.apply(m);
           break;
         case 'setArtificialRepairs':
           r.uniforms.artificialRepairs = m.repairedMask >>> 0;
@@ -605,6 +612,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
           wireTerrainGroundSamplers(passes);
+          if (flags.has('water-house')) waterHouse.mount(passes, ring);
           wireResolveTierTelemetry(passes, () => flushObs());
           activeResolve = wireResolvePacing(passes, pacing);
           activeHullPass = null;
