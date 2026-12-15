@@ -36,6 +36,12 @@ export {
   sectorSizeM,
 };
 
+/** The profile changes the hashed star and air. All /w/ clients, including MCP, must
+ * build the same spec for logs, render messages and verified writes (#6176). */
+export function usesClassAtmosphere(address: WorldAddress, flags: readonly string[]): boolean {
+  return address.shared === true || (Array.isArray(flags) && flags.includes(CLASS_ATMOSPHERE_FLAG));
+}
+
 export function buildRing(
   name: string,
   overrides: RingOverrides,
