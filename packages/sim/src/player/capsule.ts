@@ -86,8 +86,12 @@ function recordSlideChatter(
   ns: number,
   nu: number,
   nh: number,
+  groundedWalkableChatter = false,
 ): boolean {
-  const isSmallMoved = movedSq <= 4e-8 || (nh < MIN_WALKABLE_NORMAL_H && movedSq <= 1e-5);
+  const isSmallMoved =
+    movedSq <= 4e-8 ||
+    (nh < MIN_WALKABLE_NORMAL_H && movedSq <= 1e-5) ||
+    (groundedWalkableChatter && nh >= MIN_WALKABLE_NORMAL_H && movedSq <= 1e-4);
   const duplicate =
     scratchSlideTrack.hasHit &&
     scratchSlideTrack.prevSmallMoved &&
@@ -528,8 +532,16 @@ export function stepCapsule(
   let landNs = 0;
   let landNu = 0;
   let landNh = 1;
-  scratchSlideTrack.hasHit = false;
-  scratchSlideTrack.prevSmallMoved = false;
+  if (state.grounded && !jumpPressed) {
+    scratchSlideTrack.hasHit = true;
+    scratchSlideTrack.prevSmallMoved = true;
+    scratchSlideTrack.ns = state.groundNormal[0];
+    scratchSlideTrack.nu = state.groundNormal[1];
+    scratchSlideTrack.nh = state.groundNormal[2];
+  } else {
+    scratchSlideTrack.hasHit = false;
+    scratchSlideTrack.prevSmallMoved = false;
+  }
 
   const useWasmSlide = rt !== null && !(safeMaxStepM > 0 && state.grounded && !jumpPressed);
 
@@ -592,7 +604,21 @@ export function stepCapsule(
       if (nh < MIN_WALKABLE_NORMAL_H) {
         hitUnwalkable = true;
       }
-      if (recordSlideChatter(hitS, hitU, hitH, movedSq, ns, nu, nh)) {
+      if (
+        recordSlideChatter(
+          hitS,
+          hitU,
+          hitH,
+          movedSq,
+          ns,
+          nu,
+          nh,
+          i32[3] !== 0 &&
+            i32[4] === 0 &&
+            !hitUnwalkable &&
+            (sl[0] ?? 0) * (sl[0] ?? 0) + (sl[1] ?? 0) * (sl[1] ?? 0) > 4e-4,
+        )
+      ) {
         break;
       }
     }
@@ -747,7 +773,21 @@ export function stepCapsule(
       const movedU = hitU - curU;
       const movedH = hitH - curH;
       const movedSq = movedS * movedS + movedU * movedU + movedH * movedH;
-      const duplicateZeroHit = recordSlideChatter(hitS, hitU, hitH, movedSq, ns, nu, nh);
+      const remAfterS = remS - movedS;
+      const remAfterU = remU - movedU;
+      const duplicateZeroHit = recordSlideChatter(
+        hitS,
+        hitU,
+        hitH,
+        movedSq,
+        ns,
+        nu,
+        nh,
+        startedGrounded &&
+          !jumped &&
+          !hitUnwalkable &&
+          remAfterS * remAfterS + remAfterU * remAfterU > 4e-4,
+      );
       remS -= movedS;
       remU -= movedU;
       remH -= movedH;
