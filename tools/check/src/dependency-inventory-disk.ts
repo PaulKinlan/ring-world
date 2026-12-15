@@ -1,6 +1,6 @@
 // Host-specific disk, hardlink/symlink, and bundled-dependency measurement (#6501).
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import type { LockGraphAnalysis } from './dependency-inventory-lock.ts';
 import { splitSnapshotKey } from './dependency-inventory-lock.ts';
 
@@ -63,14 +63,26 @@ interface ScannedDir {
 
 const nullMap = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 
+function globalLinksRoot(modules: string): string | undefined {
+  const manifest = join(modules, '.modules.yaml');
+  if (!existsSync(manifest)) return;
+  const yaml = readFileSync(manifest, 'utf8');
+  const store = /^storeDir: (.+)$/m.exec(yaml)?.[1];
+  const virtual = /^virtualStoreDir: (.+)$/m.exec(yaml)?.[1];
+  if (!store || !virtual) return;
+  const links = resolve(modules, virtual);
+  return links === resolve(modules, store, 'links') ? links : undefined;
+}
+
 function resolvePnpmDirName(linkPath: string, pnpmRootReal: string): string | null {
   try {
     const resolved = realpathSync(linkPath);
-    const prefix = `${pnpmRootReal}/`;
+    const prefix = pnpmRootReal + sep;
     if (!resolved.startsWith(prefix)) return null;
+    // Local snapshots are flat; global snapshots include scope/name/version/hash.
     const rest = resolved.slice(prefix.length);
-    const slash = rest.indexOf('/');
-    return slash >= 0 ? rest.slice(0, slash) : rest;
+    const boundary = rest.lastIndexOf(`${sep}node_modules${sep}`);
+    return boundary > 0 ? rest.slice(0, boundary) : null;
   } catch {
     return null;
   }
@@ -83,14 +95,10 @@ function escapePkgDirPrefix(name: string, version: string): string {
 function mapSnapshotsToPnpmDirs(
   root: string,
   graph: LockGraphAnalysis,
+  pnpmRoot: string,
+  availableDirs: ReadonlySet<string> | undefined,
 ): Readonly<Record<string, string>> {
-  const pnpmRoot = join(root, 'node_modules', '.pnpm');
   const pnpmRootReal = realpathSync(pnpmRoot);
-  const availableDirs = new Set(
-    readdirSync(pnpmRoot, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && e.name !== 'node_modules')
-      .map((e) => e.name),
-  );
 
   const mapped = nullMap<string>();
   const queue: string[] = [];
@@ -99,7 +107,11 @@ function mapSnapshotsToPnpmDirs(
     const baseDir = r.importer === '.' ? root : join(root, r.importer);
     const linkPath = join(baseDir, 'node_modules', r.name);
     const pdir = resolvePnpmDirName(linkPath, pnpmRootReal);
-    if (pdir && availableDirs.has(pdir) && !Object.hasOwn(mapped, r.snapshotKey)) {
+    if (
+      pdir &&
+      (!availableDirs || availableDirs.has(pdir)) &&
+      !Object.hasOwn(mapped, r.snapshotKey)
+    ) {
       mapped[r.snapshotKey] = pdir;
       queue.push(r.snapshotKey);
     }
@@ -126,11 +138,11 @@ function mapSnapshotsToPnpmDirs(
       if (!childDir) {
         const parsed = splitSnapshotKey(target);
         const exact = escapePkgDirPrefix(parsed.name, parsed.version);
-        if (!parsed.peerSuffix && availableDirs.has(exact)) {
+        if (!parsed.peerSuffix && availableDirs?.has(exact)) {
           childDir = exact;
         }
       }
-      if (childDir && availableDirs.has(childDir)) {
+      if (childDir && (!availableDirs || availableDirs.has(childDir))) {
         mapped[target] = childDir;
         queue.push(target);
       }
@@ -310,14 +322,23 @@ export function measureInstallDisk(
   readonly dirScansByPnpmDir: Readonly<Record<string, ScannedDir>>;
 } {
   const nmRoot = join(root, 'node_modules');
-  const pnpmRoot = join(nmRoot, '.pnpm');
+  const globalRoot = globalLinksRoot(nmRoot);
+  const pnpmRoot = globalRoot ?? join(nmRoot, '.pnpm');
   if (!existsSync(nmRoot) || !existsSync(pnpmRoot)) {
     throw new Error(
-      `Missing node_modules/.pnpm at ${root}. Run pnpm install --frozen-lockfile before running dependency-inventory.`,
+      `Missing pnpm virtual store at ${pnpmRoot}. Run pnpm install --frozen-lockfile before running dependency-inventory.`,
     );
   }
 
-  const snapshotToPnpmDir = mapSnapshotsToPnpmDirs(root, graph);
+  // Never enumerate the shared store: unlinked entries may belong to other projects.
+  const availableDirs = globalRoot
+    ? undefined
+    : new Set(
+        readdirSync(pnpmRoot, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && e.name !== 'node_modules')
+          .map((e) => e.name),
+      );
+  const snapshotToPnpmDir = mapSnapshotsToPnpmDirs(root, graph, pnpmRoot, availableDirs);
   const dirScansByPnpmDir = nullMap<ScannedDir>();
   const snapshotStats = nullMap<SnapshotDiskStats>();
   const activeDirs = new Set<string>();
@@ -343,11 +364,7 @@ export function measureInstallDisk(
     };
   }
 
-  const allPnpmDirs = readdirSync(pnpmRoot, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && e.name !== 'node_modules')
-    .map((e) => e.name)
-    .sort();
-  const staleStoreDirs = allPnpmDirs.filter((d) => !activeDirs.has(d));
+  const staleStoreDirs = [...(availableDirs ?? [])].filter((d) => !activeDirs.has(d)).sort();
   const staleScans = staleStoreDirs.map((d) => scanPnpmPackageDir(pnpmRoot, d));
   const staleTotals = summarizeScannedDirs(staleScans);
 
