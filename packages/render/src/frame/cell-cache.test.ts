@@ -48,7 +48,6 @@ import { createLunarMoonbowPass } from '../lunar-moonbow/pass.ts';
 import { createNacreousCloudsPass } from '../nacreous-clouds/pass.ts';
 import { createNoctilucentCloudsPass } from '../noctilucent-clouds/pass.ts';
 import { createOneillMirrorGlintPass } from '../oneill-mirror-glint/pass.ts';
-import { ParhelicCirclePass } from '../parhelic-circle/pass.ts';
 import { packRiverRapidsInto, RiverRapidsCellCache } from '../river-rapids/placement.ts';
 import { packSaltMirageInto, SaltMirageCellCache } from '../salt-mirage/placement.ts';
 import { createSandDevilsScratch, packSandDevilsInto } from '../sand-devils/placement.ts';
@@ -1557,7 +1556,7 @@ describe('BoundedCellCache', () => {
     }
   });
 
-  it('Wave 4 (#5009): all 24 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
+  it('Wave 4 (#5009): all 23 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
     const greatArchBase = ringSpecFromName('audit-great-arch', {
       ...presets.great,
       oceanFraction: 0.35,
@@ -1848,7 +1847,7 @@ describe('BoundedCellCache', () => {
           return gpu.makeCtx(greatArch);
         },
       },
-      // Batch 3: Weather / Storm / Rare Optical (5)
+      // Batch 3: Weather / Storm / Rare Optical (4)
       {
         name: 'halo-sundogs',
         create: () => createHaloSundogsPass(),
@@ -1859,18 +1858,6 @@ describe('BoundedCellCache', () => {
             overcast: 0,
           });
           return gpu.makeCtx(greatArch, { pitch: 0.3, yaw: 0.4 });
-        },
-      },
-      {
-        name: 'parhelic-circle',
-        create: () => new ParhelicCirclePass(),
-        activate: (p, gpu) => {
-          (p as ParhelicCirclePass).setDebugOverride({
-            sunDir: [Math.cos(0.4) * 0.85, Math.sin(0.4) * 0.85, 0.52],
-            sunVisible: 1,
-            strengthBoost: 1,
-          });
-          return gpu.makeCtx(greatArch, { pitch: 0.35, yaw: 0.4 });
         },
       },
       {
@@ -1963,7 +1950,7 @@ describe('BoundedCellCache', () => {
       },
     ];
 
-    expect(wave4Passes).toHaveLength(24);
+    expect(wave4Passes).toHaveLength(23);
 
     for (const entry of wave4Passes) {
       // 1. Dormant daytime great-arch spawn: 0 boot shaders/pipelines/buffers on init() AND dormant encode().

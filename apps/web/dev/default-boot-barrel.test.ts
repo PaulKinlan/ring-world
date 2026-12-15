@@ -38,6 +38,9 @@ describe('apps/web/dev/default-boot-barrel (#5607, #6443)', () => {
       'src/audio/ambience-boot.ts',
       'src/flag-hub/boot.ts',
       '../../packages/ui/src/panels/flag-hub/panel.ts',
+      'src/glass-hud/options-toggle.ts',
+      'src/options-drawer/bindings-editor.ts',
+      'src/save-registry/persistence-ui.ts',
     ]) {
       expect(unique.has(excluded)).toBe(false);
     }
