@@ -7,10 +7,20 @@
 
 ## Problem (`#5374` Cold-Boot Critical Path Audit)
 
-On bare `/` cold boots, `app.ts` sends `setRing` to the render worker right after `init` (`~853 ms`), while `Renderer.#runSetup()` compiles WebGPU device + pass shaders (`~830 ms` until `first-frame: 1683 ms`). Because `apps/web/src/integration/worldgen-link.ts` suppresses `requestOverview()` whenever `overviewTakers.length === 0` (`onPasses` has not fired yet), all `gen0..3` worldgen workers sit idle for `~830 ms`, then `genOverview` (`OVERVIEW_PRIORITY = -1e9`) runs after first frame right ahead of L12 spawn terrain tiles.
+On live bare `/` cold boots, `app.ts` sends `setRing` to the render worker immediately after `init` (`~853 ms`), while `Renderer.#runSetup()` awaits GPU device + pass shader compilation (`~830 ms` until `first-frame: 1683 ms`). Because `apps/web/src/integration/worldgen-link.ts` skipped `requestOverview()` whenever `overviewTakers.length === 0` (prior to `onPasses`), all `gen0..3` worldgen workers sat idle for `~830 ms` and then ran `genOverview` (`OVERVIEW_PRIORITY = -1e9`) after first frame ahead of L12 spawn terrain tiles.
 
-## Plan
+## Changes
 
-- Track sky overview opt-in flags on `onInit` (`atmo-hifi`, `render-hifi`, `render-sky`, `horizon-skirt`, `hifi-sky`) and dispatch `requestOverview(spec, key)` immediately in `setRing` / `onInit` when both `pool` and `spec` exist.
-- Cache completed/in-flight overview bands cleanly so `onPasses` immediately uploads arrived bands on Frame 1 with zero duplicate `genOverview` jobs, and cancel cleanly on ring switches or when `onPasses` confirms zero overview takers.
-- Add unit tests in `apps/web/src/integration/worldgen-link.test.ts` and keep `worldgen-link.ts` within its LOC budget.
+- **`apps/web/src/integration/worldgen-link.ts`:**
+  - Added `EARLY_OVERVIEW_FLAGS` (`atmo-hifi`, `render-sky`, `render-hifi`, `overview-skirt`), `wantsOverviewEarly`, and `passesObserved` tracking.
+  - On `onInit(init)`, records `wantsOverviewEarly` from `init.flags` and resets `passesObserved = false`.
+  - In `setRing(s)`, calls `requestOverview(s, key)` immediately when `overviewTakers.length > 0 || (!passesObserved && wantsOverviewEarly)` instead of waiting for `onPasses`.
+  - In `onPasses(passes)`, sets `passesObserved = true`:
+    - When `overviewTakers.length > 0`, uploads all already-arrived `bands` on Frame 1 (`for (const b of bands) uploadOverviewBand(b)`) and relies on `requested === key` guard in `requestOverview` so zero duplicate `genOverview` jobs are submitted.
+    - When `overviewTakers.length === 0`, cancels any early overview/inland-water work via `stopOverview()`.
+- **`apps/web/src/integration/worldgen-link.test.ts`:**
+  - Added 4 focused unit tests covering immediate `genOverview` dispatch on `setRing` + synchronous Frame-1 upload with zero duplicate jobs, `onRing`-before-`onInit` ordering, rapid ring-switch cancellation prior to `onPasses`, and suppression/cleanup when sky flags or overview takers are absent (`37/37` tests pass).
+
+## Verification Log
+
+- Stage 1 (`0` Chromium): pending below.
