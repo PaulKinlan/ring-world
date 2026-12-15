@@ -154,7 +154,6 @@
   "packages/audio/src/storm-audio/engine.ts": 633,
   "packages/audio/src/system-space/player.ts": 630,
   "packages/audio/src/traversal-audio/engine.ts": 740,
-  "packages/audio/src/unified-worklet/voice.ts": 740,
   "packages/audio/src/water-acoustics/engine.ts": 635,
   "packages/audio/src/weather/voice.ts": 712,
   "packages/audio/workbench/main.ts": 1412,

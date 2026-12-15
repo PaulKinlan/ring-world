@@ -32,7 +32,11 @@ import {
   FramePacingController,
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
-import { dispatchWorkerSidekickState, enqueueRenderWorkerEarly } from './frame/pass-targets.ts';
+import {
+  createWorkerSidekickCaptureDispatch,
+  dispatchWorkerSidekickState,
+  enqueueRenderWorkerEarly,
+} from './frame/pass-targets.ts';
 import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
@@ -216,19 +220,6 @@ function ownHook<T extends (...args: never[]) => unknown>(
   return typeof candidate === 'function' ? (candidate as T) : undefined;
 }
 
-function isCoalescableEarly(m: MainToRender): boolean {
-  return (
-    m.type === 'resize' ||
-    m.type === 'setRing' ||
-    m.type === 'setQuality' ||
-    m.type === 'setShaderDebug' ||
-    m.type === 'setArtificialRepairs' ||
-    m.type === 'setCraftState' ||
-    m.type === 'setPlantings' ||
-    m.type === 'setHullView'
-  );
-}
-
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
   const onInitHook = ownHook<NonNullable<RenderWorkerHooks['onInit']>>(hooks, 'onInit');
@@ -259,7 +250,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
-    enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES, isCoalescableEarly);
+    enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES);
   };
 
   const detachMessageListener = (): void => {
@@ -305,6 +296,18 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       // Scope may already be closing or detached.
     }
   };
+  const postCapturedFrameError = (id: number, err: unknown): void => {
+    const error = err instanceof Error ? err.message : String(err);
+    post({
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id,
+      width: 0,
+      height: 0,
+      rgba: null,
+      error,
+    });
+  };
   const scheduleFrame = (cb: (t: number) => void): void => {
     if (stopped) return;
     if (typeof scope.requestAnimationFrame === 'function') {
@@ -347,9 +350,19 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   // the `gpu.*` passes cannot show (#267). Created lazily, after `initObs`.
   let interval: FrameIntervalMeter | null = null;
   let obsReady = false;
+  let activeFlags: ReadonlySet<string> = new Set();
   let activeQuality: Quality = 'high';
   let activePreset: QualityPreset | undefined;
   let activeResolve: ResolvePacingTarget | null = null;
+  const sidekickCapture = createWorkerSidekickCaptureDispatch({
+    getRenderer: () => renderer,
+    getFlags: () => activeFlags,
+    getQuality: () => activeQuality,
+    getPreset: () => activePreset,
+    isStopped: () => stopped,
+    post: (msg, transfer) => post(msg, transfer),
+    onError: (err) => safeObsError(err, { kind: 'render.message', type: 'captureForSidekick' }),
+  });
   let lastResizeW = Number.NaN;
   let lastResizeH = Number.NaN;
   let lastResizeDpr = Number.NaN;
@@ -490,17 +503,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
               );
             },
             (err: unknown) => {
-              if (stopped) return;
-              const error = err instanceof Error ? err.message : String(err);
-              post({
-                v: PROTOCOL_VERSION,
-                type: 'capturedFrame',
-                id: m.id,
-                width: 0,
-                height: 0,
-                rgba: null,
-                error,
-              });
+              if (!stopped) postCapturedFrameError(m.id, err);
             },
           );
           break;
@@ -512,6 +515,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setSidekickState':
           dispatchWorkerSidekickState(r, m);
+          break;
+        case 'captureForSidekick':
+          sidekickCapture.handle(m);
           break;
         case 'setPlantings':
           renderGroves.set(m);
@@ -539,18 +545,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
     } catch (e) {
       safeObsError(e, { kind: 'render.message', type: m.type });
-      if (m.type === 'captureFrame' && !stopped) {
-        const error = e instanceof Error ? e.message : String(e);
-        post({
-          v: PROTOCOL_VERSION,
-          type: 'capturedFrame',
-          id: m.id,
-          width: 0,
-          height: 0,
-          rgba: null,
-          error,
-        });
-      }
+      if (m.type === 'captureFrame' && !stopped) postCapturedFrameError(m.id, e);
     }
   };
 
@@ -577,6 +572,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       const flags = new Set(
         Array.isArray(m.flags) ? m.flags.filter((f): f is string => typeof f === 'string') : [],
       );
+      activeFlags = flags;
       const view = new SnapshotReader(asShared(m.snapshots?.view ?? null), {
         name: 'view',
         bytes: VIEW_SNAPSHOT_BYTES,
@@ -666,17 +662,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       );
       releaseInitResources();
       safeObsError(e, { kind: 'render.fatal' });
-      for (const cap of pendingCaptures) {
-        post({
-          v: PROTOCOL_VERSION,
-          type: 'capturedFrame',
-          id: cap.id,
-          width: 0,
-          height: 0,
-          rgba: null,
-          error: reason,
-        });
-      }
+      for (const cap of pendingCaptures) postCapturedFrameError(cap.id, reason);
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
     }
@@ -729,6 +715,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     cancelScheduledFrame();
     detachMessageListener();
     releaseInitResources();
+    sidekickCapture.reset();
     return target;
   };
   return {

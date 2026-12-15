@@ -1,4 +1,4 @@
-// Real Chromium AudioWorklet registration & rendering coverage across all 24 modules
+// Real Chromium AudioWorklet registration & rendering coverage across all 23 modules
 // converted from raw `new URL('./worklet.ts', import.meta.url)` to Vite `?worker&url` (#4780).
 import { describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
@@ -24,7 +24,6 @@ import {
   startTidalEstuary,
   startTransitMaglev,
   startTraversalAudio,
-  startUnifiedAudioWorklet,
   startVolcanicGeothermal,
   startWaterAcoustics,
 } from './index.ts';
@@ -56,7 +55,6 @@ const OFFLINE_WORKLETS: ReadonlyArray<
   ['storm-audio', (ctx) => startStormFrontAudio(ctx)],
   ['tidal-estuary', (ctx) => startTidalEstuary(ctx)],
   ['traversal-audio', (ctx) => startTraversalAudio(ctx)],
-  ['unified-worklet', (ctx) => startUnifiedAudioWorklet(ctx)],
   ['volcanic-geothermal', (ctx) => startVolcanicGeothermal(ctx)],
   ['water-acoustics', (ctx) => startWaterAcoustics(ctx)],
 ];
@@ -75,9 +73,9 @@ async function liveContext(): Promise<AudioContext> {
   return ctx;
 }
 
-describe('all 24 ?worker&url AudioWorklets (#4780)', () => {
-  it('registers all 23 start* worklet processors in OfflineAudioContext and renders finite audio', async () => {
-    expect(OFFLINE_WORKLETS).toHaveLength(23);
+describe('all 23 ?worker&url AudioWorklets (#4780)', () => {
+  it('registers all 22 start* worklet processors in OfflineAudioContext and renders finite audio', async () => {
+    expect(OFFLINE_WORKLETS).toHaveLength(22);
     for (const [name, startFn] of OFFLINE_WORKLETS) {
       const ctx = new OfflineAudioContext(2, 2048, RATE);
       const handle = startFn(ctx);

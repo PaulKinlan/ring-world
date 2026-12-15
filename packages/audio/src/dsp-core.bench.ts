@@ -48,8 +48,6 @@ import {
 import type { StingParams } from './stings/types.ts';
 import { StingVoice } from './stings/voice.ts';
 import { setStingWasmDisabledForTest } from './stings/wasm/index.ts';
-import { UnifiedMixerDSP } from './unified-worklet/voice.ts';
-import { setUnifiedWorkletWasmFallbackForTest } from './unified-worklet/wasm/index.ts';
 import { WaterAcousticsEngine } from './water-acoustics/engine.ts';
 import type { WaterAcousticsSample } from './water-acoustics/types.ts';
 import { setForceWaterAcousticsTsFallback } from './water-acoustics/wasm/index.ts';
@@ -631,48 +629,6 @@ const CORE_VOICES: readonly CoreVoiceSpec[] = [
       return {
         step: (outL, outR) => {
           voice.render(outL, outR, outL.length, params);
-        },
-      };
-    },
-  },
-  {
-    id: 'unified-worklet',
-    setTsFallback: (forceTs) => setUnifiedWorkletWasmFallbackForTest(forceTs),
-    createRunner: (_frames, forceTs) => {
-      const mixer = new UnifiedMixerDSP({
-        sampleRate: SAMPLE_RATE,
-        seed: 0xb00b,
-        tier: 'high',
-        forceTs,
-        initialParams: {
-          masterGain: 0.9,
-          windStrength: 0.75,
-          windGain: 0.8,
-          ambientGain: 0.65,
-          waterProximity: 0.8,
-          waterFlow: 0.6,
-          waterPan: 0.25,
-          waterGain: 0.8,
-          airDensity: 1.0,
-          airThicknessM: 10_000,
-          shelter: 0.2,
-          submerged: 0,
-        },
-      });
-      mixer.triggerVoice({ kind: 'chime', gain: 0.7, pan: -0.3, freqHz: 440, priority: 0.8 });
-      mixer.triggerVoice({ kind: 'footstep', gain: 0.65, pan: 0.2, freqHz: 180, priority: 0.6 });
-      return {
-        step: (outL, outR, iter) => {
-          if ((iter & 15) === 0) {
-            mixer.triggerVoice({
-              kind: 'chime',
-              gain: 0.7,
-              pan: -0.3,
-              freqHz: 440 + (iter & 3) * 55,
-              priority: 0.8,
-            });
-          }
-          mixer.processBlock(outL, outR, outL.length);
         },
       };
     },
