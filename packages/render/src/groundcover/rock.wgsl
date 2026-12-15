@@ -338,6 +338,32 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   );
   let screenUv = in.pos.xy * invScreen;
   let occH = gcf16(clamp(ambientAt(screenUv, 1.0, distM), 0.0, 2.0));
+  var wetSkySheenH = gcvec3(gcf16(0.0));
+  if (wetPebbleMask > gcf16(0.001)) {
+    let vH = gcvec3(V);
+    let ndotvH = clamp(dot(nH, vH), gcf16(0.001), gcf16(1.0));
+    let omvH = gcf16(1.0) - ndotvH;
+    let omv2H = omvH * omvH;
+    let fresnelWetH = gcf16(0.04) + gcf16(0.96) * (omv2H * omv2H * omvH);
+    let rWetH = reflect(-vH, nH);
+    let rUpH = clamp(rWetH.z, gcf16(0.0), gcf16(1.0));
+    let omrH = gcf16(1.0) - rUpH;
+    let skyEnvDayH =
+      sunColH *
+      mix(
+        gcvec3(gcf16(0.10), gcf16(0.17), gcf16(0.30)),
+        gcvec3(gcf16(0.36), gcf16(0.48), gcf16(0.66)),
+        omrH * omrH,
+      ) *
+      (gcf16(0.14) + gcf16(0.86) * sunVisH);
+    let skyEnvColH = mix(
+      gcvec3(gcf16(0.008), gcf16(0.012), gcf16(0.022)),
+      skyEnvDayH,
+      smoothstep(gcf16(0.0), gcf16(0.15), sunVisH),
+    );
+    let skyReflVisH = smoothstep(gcf16(-0.15), gcf16(0.15), rWetH.z);
+    wetSkySheenH = skyEnvColH * (fresnelWetH * wetPebbleMask * skyReflVisH * gcf16(0.85));
+  }
   var directH = gcvec3(gcf16(0.0));
   if (sunVis > 1e-4) {
     let sh = shadowAt(in.camRelPos, N);
@@ -373,7 +399,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let litH = (albH * (hemiH * occH) + directH) * baseAoH;
+  let litH = ((albH * hemiH + wetSkySheenH) * occH + directH) * baseAoH;
   let color = rockHdrClamp(vec3<f32>(litH));
   return vec4<f32>(color, 1.0);
 }

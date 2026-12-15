@@ -445,27 +445,41 @@ describe('cold-boot bundle diet guards', () => {
       },
     );
 
-    // Case 1: gesture arrives before lazy boot attaches, then boot claims the unlocked context.
+    // Case 1: multiple concurrent handles share ONE AudioContext, partial teardown keeps it open,
+    // and close() runs only once the final borrower/handle releases (#6334).
     const g1 = createAudioGestureUnlock('test.gesture.1');
+    const g2 = createAudioGestureUnlock('test.gesture.2');
     for (const fn of [...(listeners.get('pointerdown') ?? [])]) fn();
     expect(contexts).toHaveLength(1);
     expect(contexts[0]?.resume).toHaveBeenCalledOnce();
 
-    let receivedCtx: AudioContext | null = null;
+    let ctx1: AudioContext | null = null;
+    let ctx2: AudioContext | null = null;
     g1.onUnlock(() => {
-      receivedCtx = g1.takeContext();
+      ctx1 = g1.takeContext();
     });
-    expect(receivedCtx).toBe(contexts[0]);
+    g2.onUnlock(() => {
+      ctx2 = g2.takeContext();
+    });
+    expect(ctx1).toBe(contexts[0]);
+    expect(ctx2).toBe(contexts[0]);
     expect(g1.takeContext()).toBeNull();
-    // Claimed context is owned by the consumer, so g1.dispose() must not close it.
+    // Claimed contexts remain owned by consumers, so partial dispose/release must not close early.
     g1.dispose();
+    g1.releaseContext?.();
     expect(contexts[0]?.close).not.toHaveBeenCalled();
 
-    // Case 2: gesture arrives, then flag disposes before lazy boot ever claims the context.
-    const g2 = createAudioGestureUnlock('test.gesture.2');
+    g2.dispose();
+    expect(contexts[0]?.close).not.toHaveBeenCalled();
+    g2.releaseContext?.();
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
+
+    // Case 2: once all prior borrowers release, a subsequent gesture opens a fresh AudioContext
+    // and disposes/closes synchronously if unclaimed.
+    const g3 = createAudioGestureUnlock('test.gesture.3');
     for (const fn of [...(listeners.get('keydown') ?? [])]) fn();
     expect(contexts).toHaveLength(2);
-    g2.dispose();
+    g3.dispose();
     expect(contexts[1]?.close).toHaveBeenCalledOnce();
   });
 
