@@ -201,9 +201,14 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   if (frame.season.z > 0.0) {
     let normalUp = clamp(in.normal.y, 0.0, 1.0);
     let snowCover = seasonSnowOnFlat(normalUp, 1.0 - normalUp);
-    if (snowCover > 0.0) {
-      let canopySnowW = snowCover * (0.85 * isLeaf + 0.35 * (1.0 - isLeaf));
-      albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), canopySnowW);
+    let rootSnowCollar =
+      (1.0 - smoothstep(-0.04, 0.35, g.lh)) *
+      clamp(frame.season.z, 0.0, 1.0) *
+      (1.0 - isLeaf) *
+      0.75;
+    let totalSnowW = max(snowCover * (0.85 * isLeaf + 0.35 * (1.0 - isLeaf)), rootSnowCollar);
+    if (totalSnowW > 0.0) {
+      albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), totalSnowW);
     }
   }
   let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
