@@ -1,7 +1,7 @@
 // Run with node --test packages/render/workbench/hamlet.test.ts (Vitest scans src only).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildHamletFixture } from './hamlet.ts';
+import { buildHamletFixture, pathHeight } from './hamlet.ts';
 
 // Conservative local mesh envelopes from building/meshes.ts, including collars.
 const extents = {
@@ -21,42 +21,68 @@ for (const grade of [0, 0.22, -0.22]) {
     const { yaw } = cameras.approach;
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
-    assert.ok(Math.abs(Math.hypot(cameras.approach.s - cameras.doorway.s, cameras.approach.u - cameras.doorway.u) - 20) < 1e-6);
+    assert.ok(
+      Math.abs(
+        Math.hypot(cameras.approach.s - cameras.doorway.s, cameras.approach.u - cameras.doorway.u) -
+          20,
+      ) < 1e-6,
+    );
     assert.equal(cameras.doorway.h, floor + 1.65);
-    assert.equal(new Set(items.map(i => i.kind)).size, 5);
+    assert.equal(new Set(items.map((i) => i.kind)).size, 5);
+    let previous = cameras.approach.h - 1.65;
+    for (let j = 0; j <= 200; j++) {
+      const pos = {
+        ...cameras.approach,
+        s: cameras.approach.s + (j * c) / 10,
+        u: cameras.approach.u + (j * s) / 10,
+      };
+      const feet = pathHeight(fixture, pos, ground(pos.s, pos.u));
+      assert.ok(Math.abs(feet - previous) <= 0.6);
+      previous = feet;
+    }
+    assert.equal(previous, floor);
     const plinth = [];
     const eaves = [];
     for (const i of items) {
-      const [a,b,h] = extents[i.kind];
-      const [sx,sy,sz] = i.size;
-      assert.ok([i.s,i.u,i.h,i.pitchRad,i.yawRad,sx,sy,sz].every(Number.isFinite));
-      assert.ok(i.size.every(v => v >= 0.2 && v <= 6));
-      const x = (i.s-100)*c+i.u*s;
-      const y = i.u*c-(i.s-100)*s;
+      const [a, b, h] = extents[i.kind];
+      const [sx, sy, sz] = i.size;
+      assert.ok([i.s, i.u, i.h, i.pitchRad, i.yawRad, sx, sy, sz].every(Number.isFinite));
+      assert.ok(i.size.every((v) => v >= 0.2 && v <= 6));
+      const x = (i.s - 100) * c + i.u * s;
+      const y = i.u * c - (i.s - 100) * s;
       const pitch = Math.abs(i.pitchRad);
-      const angle = i.yawRad-yaw;
-      const span = a*sx*Math.cos(pitch)+h*sz*Math.sin(pitch);
-      const dx = Math.abs(Math.cos(angle))*span+Math.abs(Math.sin(angle))*b*sy;
-      const dy = Math.abs(Math.sin(angle))*span+Math.abs(Math.cos(angle))*b*sy;
-      const bottom = i.h-a*sx*Math.sin(pitch)-(i.kind==='timber-beam'?0.02*sz:0);
-      if (i.kind==='stone-wall' && i.h<floor-0.01) {
-        assert.ok(i.h <= ground(i.s,i.u));
-        assert.ok(Math.abs(i.h+h*sz-floor)<1e-6);
+      const angle = i.yawRad - yaw;
+      const span = a * sx * Math.cos(pitch) + h * sz * Math.sin(pitch);
+      const dx = Math.abs(Math.cos(angle)) * span + Math.abs(Math.sin(angle)) * b * sy;
+      const dy = Math.abs(Math.sin(angle)) * span + Math.abs(Math.cos(angle)) * b * sy;
+      const bottom = i.h - a * sx * Math.sin(pitch) - (i.kind === 'timber-beam' ? 0.02 * sz : 0);
+      if (i.kind === 'stone-wall' && i.h < floor - 0.01 && x > -2.3) {
+        assert.ok(i.h <= ground(i.s, i.u));
+        assert.ok(Math.abs(i.h + h * sz - floor) < 1e-6);
         plinth.push(x);
-      } else if (i.kind==='roof-slate') {
+      } else if (i.kind === 'roof-slate') {
         // At the bearing line, not the cantilevered drip edge.
-        const bearing = items.find(w=>w.kind==='stone-wall' && w.h===floor && Math.hypot(w.s-i.s,w.u-i.u)<1.3);
+        const bearing = items.find(
+          (w) =>
+            w.kind === 'stone-wall' &&
+            w.h === floor &&
+            w.yawRad === yaw &&
+            Math.hypot(w.s - i.s, w.u - i.u) < 1.3,
+        );
         assert.ok(bearing);
-        const offset = Math.abs((bearing.u-i.u)*c-(bearing.s-i.s)*s);
-        assert.ok(Math.abs(i.h-offset*Math.tan(pitch)-(floor+2.4*bearing.size[2]))<0.05);
-        eaves.push([Math.sign(x),Math.sign(y)]);
+        const offset = Math.abs((bearing.u - i.u) * c - (bearing.s - i.s) * s);
+        assert.ok(
+          Math.abs(i.h - offset * Math.tan(pitch) - (floor + 2.4 * bearing.size[2])) < 0.05,
+        );
+        eaves.push([Math.sign(x), Math.sign(y)]);
       }
       // Sweep the sim/player/capsule.ts envelope (r=.35, height=1.8) into the room.
-      if (x-dx<0.35 && Math.abs(y)-dy<0.35 && i.h+h*sz>floor+1e-6) assert.ok(bottom>floor+1.8, i.kind);
+      if (x - dx < 0.35 && Math.abs(y) - dy < 0.35 && i.h + h * sz > floor + 1e-6)
+        assert.ok(bottom > floor + 1.8, i.kind);
     }
-    assert.equal(new Set(eaves.map(String)).size,4);
-    plinth.sort((a,b)=>a-b);
-    assert.ok(plinth.length>=4);
-    for(let j=1;j<plinth.length;j++) assert.ok(plinth[j]!-plinth[j-1]!<=1.2);
+    assert.equal(new Set(eaves.map(String)).size, 4);
+    plinth.sort((a, b) => a - b);
+    assert.ok(plinth.length >= 4);
+    for (const [j, x] of plinth.entries()) assert.ok(x - (plinth[j - 1] ?? x) <= 1.14);
   });
 }
