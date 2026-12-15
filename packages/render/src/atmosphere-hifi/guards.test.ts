@@ -179,7 +179,7 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     await apply.init(syncDevice, ring);
     await sky.init(syncDevice, ring);
     expect(syncComputePipes).toBe(5);
-    expect(syncRenderPipes).toBe(6);
+    expect(syncRenderPipes).toBe(3);
 
     // 1. copyBufferToBuffer throw must NOT latch #readbackPending = true forever.
     let failCopy = true;
@@ -493,7 +493,7 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(withF16.shaderCodes['atmo-hifi skylight']).toContain('enable f16;');
     expect(withF16.shaderCodes['atmo-hifi apply']).toContain('enable f16;');
     expect(withF16.shaderCodes['hifi-sky']).toContain('enable f16;');
-    expect(withF16.skyConsts).toHaveLength(4);
+    expect(withF16.skyConsts).toHaveLength(1);
     expect(withF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 1)).toBe(true);
 
     const withoutF16 = await runInitCheck(false, false);
@@ -506,7 +506,7 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(withoutF16.shaderCodes['atmo-hifi apply']).not.toContain('enable f16;');
     expect(withoutF16.shaderCodes['hifi-sky']).toContain('alias ff16 = f32;');
     expect(withoutF16.shaderCodes['hifi-sky']).not.toContain('enable f16;');
-    expect(withoutF16.skyConsts).toHaveLength(4);
+    expect(withoutF16.skyConsts).toHaveLength(1);
     expect(withoutF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 0)).toBe(true);
   });
 

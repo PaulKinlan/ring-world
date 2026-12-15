@@ -573,7 +573,10 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         });
 
       const pass = new OverviewSkirtPass();
-      await pass.init(gpu.device, spec);
+      const initP = pass.init(gpu.device, spec);
+      expect(asyncCalls).toHaveLength(3);
+      for (const call of asyncCalls.splice(0)) call.resolve({ label: call.label ?? '' });
+      await initP;
       // Land-only overview (alpha === 0 everywhere -> SKIRT_HAS_WATER = 0)
       pass.uploadOverview(makeFullOverview(key1, 32, 8));
 
@@ -847,7 +850,12 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(pass.reducedMotion).toBe(true);
     expect(pass.usingF16).toBe(false);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
-    await pass.init(device, spec);
+    const initP = pass.init(device, spec);
+    expect(pendingCount).toBe(3);
+    releaseSpec();
+    releaseSpec = () => {};
+    pendingCount = 0;
+    await initP;
     expect(pass.usingF16).toBe(true);
     expect(
       modules.some(
@@ -1206,17 +1214,22 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         bands: 6,
       };
       const pass = new OverviewSkirtPass();
-      await pass.init(gpu.device, openSpec);
+      const initP = pass.init(gpu.device, openSpec);
+      const baseCalls = asyncCalls.splice(0);
+      expect(syncCalls).toHaveLength(0);
+      expect(baseCalls).toHaveLength(3);
+      for (const call of baseCalls) call.resolve({ label: call.label ?? '' });
+      await initP;
 
-      expect(syncCalls.find((c) => c.label === 'horizon-skirt pipeline')?.constants).toEqual({
+      expect(baseCalls.find((c) => c.label === 'horizon-skirt pipeline')?.constants).toEqual({
         SKIRT_USE_SPEC: 0,
       });
-      expect(syncCalls.find((c) => c.label === 'horizon-skirt pipeline.equal')?.constants).toEqual({
+      expect(baseCalls.find((c) => c.label === 'horizon-skirt pipeline.equal')?.constants).toEqual({
         SKIRT_USE_SPEC: 0,
         SKIRT_ALLOW_DISCARD: 0,
       });
       expect(
-        syncCalls.find((c) => c.label === 'horizon-skirt pipeline.prepass')?.constants,
+        baseCalls.find((c) => c.label === 'horizon-skirt pipeline.prepass')?.constants,
       ).toEqual({ SKIRT_USE_SPEC: 0 });
 
       const usedPipelines: string[] = [];

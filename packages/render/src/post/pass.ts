@@ -132,6 +132,7 @@ export class PostPass implements FrameHookPass {
   readonly order = PASS_ORDER.post;
 
   #reducedMotion: boolean;
+  #initToken = 0;
   #exposure: ExposureStage | null = null;
   #bloom: BloomPyramid | null = null;
   #tonemap: PostToneMapStage | null = null;
@@ -330,11 +331,16 @@ export class PostPass implements FrameHookPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
+    const token = ++this.#initToken;
     try {
       this.#device = device;
-      this.#exposure = new ExposureStage(device);
-      this.#bloom = new BloomPyramid(device);
+      const exposure = new ExposureStage(device, true);
+      const bloom = new BloomPyramid(device, undefined, true);
+      this.#exposure = exposure;
+      this.#bloom = bloom;
       this.#tonemap = new PostToneMapStage(device);
+      await Promise.all([exposure.initPipelines(), bloom.initPipelines()]);
+      if (token !== this.#initToken) return;
       const ch = bloomSeedChannel(device);
       ch.consumers++;
       ch.fireflyStrength = this.#fireflyStrength;
@@ -342,7 +348,7 @@ export class PostPass implements FrameHookPass {
       this.#bloomSeedFrames = 0;
       this.setRing(ring);
     } catch (err) {
-      this.destroy();
+      if (token === this.#initToken) this.destroy();
       throw err;
     }
   }
@@ -680,6 +686,7 @@ export class PostPass implements FrameHookPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     const ch = this.#seedChannel;
     this.#seedChannel = null;
     this.#bloomSeedFrames = 0;
