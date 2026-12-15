@@ -1,6 +1,6 @@
 // Procedural 3D CW-wound geometry for M4 Physical Artifacts (`buildArtifactMesh`, `buildArtifactLodBuffers`).
-// High tier uses 36 radial lathe sides (`24`-side chime rods, `5,208` tris);
-// Low tier uses 16 radial lathe sides (`8`-side chime rods, `~1.1k` tris) for mobile/low GPU budgets (#6298).
+// High tier uses 56 radial lathe sides (`32`-side chime rods) for smooth silhouette curves;
+// Low tier uses 24 radial lathe sides (`14`-side chime rods) for mobile/low GPU budgets (#6366).
 import type { Quality } from '@arcward/core';
 import { addLatheSurface, SmoothMeshBuilder, sampleBezierProfile } from './lathe.ts';
 import { ARTIFACT_VERTEX_FLOATS } from './types.ts';
@@ -29,17 +29,17 @@ export interface ArtifactLodBuffers {
  * - `0`: smooth Bezier-lathed curved body / bottle hull / relic plinth (`z in [0, 1.18]`)
  * - `1`: 4 turned cylindrical resonant chime tubes / astrolabe crown spires (`z in [0.64, 1.98]`)
  * - `2`: turned alloy waist ring + curved collar lip & domed finial (`z in [0.90, 1.48]`)
- * High tier preserves `36` radial body/collar sides (`24`-side chimes, `5,208` tris);
- * Low tier uses `16` radial sides (`8`-side chimes, `~1.1k` tris) for mobile/low GPU budgets (#6298).
+ * High tier uses `56` radial body/collar sides (`32`-side chimes);
+ * Low tier uses `24` radial sides (`14`-side chimes) for mobile/low GPU budgets (#6366).
  * Vertex shader morphs proportions cleanly per `kindIdx` (`0=bottle`, `1=chime`, `2=relic`).
  */
 export function buildArtifactMesh(quality: Quality = 'high'): ArtifactMeshData {
   const isHigh = quality === 'high';
-  const radialSides = isHigh ? 36 : 16;
-  const tubeSides = isHigh ? 24 : 8;
-  const bodySteps: readonly [number, number, number, number] = isHigh ? [4, 6, 6, 5] : [2, 4, 4, 3];
-  const ringSteps = isHigh ? 5 : 3;
-  const tubeSteps = isHigh ? 4 : 2;
+  const radialSides = isHigh ? 56 : 24;
+  const tubeSides = isHigh ? 32 : 14;
+  const bodySteps: readonly [number, number, number, number] = isHigh ? [6, 9, 8, 6] : [4, 6, 5, 4];
+  const ringSteps = isHigh ? 7 : 4;
+  const tubeSteps = isHigh ? 6 : 3;
 
   const mb = new SmoothMeshBuilder();
   const verts: number[] = [];
@@ -238,7 +238,7 @@ export function buildArtifactMesh(quality: Quality = 'high'): ArtifactMeshData {
   };
 }
 
-/** Packs both `low` (16-side) and `high` (36-side) artifact LODs into one shared GPU buffer pair. */
+/** Packs both `low` (24-side) and `high` (56-side) artifact LODs into one shared GPU buffer pair. */
 export function buildArtifactLodBuffers(): ArtifactLodBuffers {
   const low = buildArtifactMesh('low');
   const high = buildArtifactMesh('high');

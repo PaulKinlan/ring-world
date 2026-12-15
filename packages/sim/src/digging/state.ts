@@ -5,88 +5,57 @@ import {
   createVolumeStore,
   groundWithVolume,
   type RingContext,
+  raycastVolume,
   VOLUME_CHUNK_VOXELS,
   VOLUME_VOXEL_M,
   type VolumeChunkKey,
   type VolumeStore,
 } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
-import {
-  isFullRingSpec,
-  setPlayerGround,
-  type WalkUnderTerrainRecovery,
-} from '../player/system.ts';
+import { defaultGroundForRing, isFullRingSpec, setPlayerGround } from '../player/system.ts';
+import { registerSurveyVolumeRaycast } from '../survey/volume-raycast-hook.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog } from './edit-log.ts';
+import { createDigWalkRecovery } from './recovery.ts';
+import {
+  DEFAULT_DIG_RADIUS_M,
+  DEFAULT_DIG_STRENGTH,
+  DIGGING_FLAG,
+  type DigBrushKind,
+  type DigBrushPatch,
+  type DigBrushTool,
+  type DiggingState,
+  diggingEnabled,
+  digRuntimes,
+  getActiveDigVolume,
+  MAX_DIG_RADIUS_M,
+  MAX_DIG_STRENGTH,
+  MIN_DIG_CADENCE_TICKS,
+  MIN_DIG_RADIUS_M,
+  MIN_DIG_STRENGTH,
+  peekDiggingState,
+  registerDigTickHook,
+} from './runtime-core.ts';
 
-/** Feature flag guarding all digging runtime integration (`?flags=digging`). */
-export const DIGGING_FLAG = 'digging';
-
-export const MIN_DIG_RADIUS_M = 0.5;
-export const MAX_DIG_RADIUS_M = 8;
-export const DEFAULT_DIG_RADIUS_M = 2;
-
-export const MIN_DIG_STRENGTH = 0.05;
-export const MAX_DIG_STRENGTH = 1;
-export const DEFAULT_DIG_STRENGTH = 0.75;
-
-/** Minimum ticks between consecutive player brush edits at 60 Hz (max 15 edits/s). */
-export const MIN_DIG_CADENCE_TICKS = 4;
+export {
+  DEFAULT_DIG_RADIUS_M,
+  DEFAULT_DIG_STRENGTH,
+  DIGGING_FLAG,
+  type DigBrushKind,
+  type DigBrushPatch,
+  type DigBrushTool,
+  type DiggingState,
+  diggingEnabled,
+  getActiveDigVolume,
+  MAX_DIG_RADIUS_M,
+  MAX_DIG_STRENGTH,
+  MIN_DIG_CADENCE_TICKS,
+  MIN_DIG_RADIUS_M,
+  MIN_DIG_STRENGTH,
+  peekDiggingState,
+};
 
 const CHUNKS_PER_TILE0 = 64 / (VOLUME_CHUNK_VOXELS * VOLUME_VOXEL_M);
-
-export type DigBrushKind = 'dig' | 'fill' | 'flatten' | 'smooth';
-
-export interface DigBrushTool {
-  kind: DigBrushKind;
-  radiusM: number;
-  strength: number;
-  fillMaterial: MaterialId;
-}
-
-export interface DigBrushPatch {
-  readonly kind?: DigBrushKind;
-  readonly radiusM?: number;
-  readonly strength?: number;
-  readonly fillMaterial?: MaterialId;
-}
-
-export interface DiggingState {
-  /** Active brush configuration. */
-  readonly tool: DigBrushTool;
-  /** Lazily allocated sparse volume store (null until first edit or snapshot load). */
-  store: VolumeStore | null;
-  /** RingSpec the current store belongs to. */
-  ring: RingSpec | null;
-  /** Cached Ground adapter wrapping `store` (created lazily once edits exist). */
-  volumeGround: Ground | null;
-  /** Cached Walk-mode under-terrain recovery callback paired with `volumeGround`. */
-  walkRecovery: WalkUnderTerrainRecovery | null;
-  /** Ground instance currently attached via `setPlayerGround` (null when detached). */
-  attachedGround: Ground | null;
-  /** Explicit runtime enable override (undefined defers to `world.flags.has('digging')`). */
-  enabledOverride: boolean | undefined;
-  /** Bounded edit log for undo/replay. */
-  readonly log: DigEditLog;
-  /** Deduplicated dirty chunk keys pending downstream remeshing. */
-  readonly dirty: Map<string, VolumeChunkKey>;
-  /** Last simulation tick when a brush edit executed (-Infinity before first edit). */
-  lastEditTick: number;
-  /** Cumulative stats for diagnostics/tests. */
-  totalEdits: number;
-  totalFoundationHits: number;
-  totalUndos: number;
-}
-
-const runtimes = new WeakMap<World, DiggingState>();
-
-/** True when `?flags=digging` (or an explicit `setWorldDigging(world, true)`) is active. */
-export function diggingEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  if (!world || typeof world !== 'object') return false;
-  const rt = runtimes.get(world as World);
-  if (rt?.enabledOverride !== undefined) return rt.enabledOverride;
-  return typeof world.flags?.has === 'function' ? world.flags.has(DIGGING_FLAG) : false;
-}
 
 function defaultFillMaterial(ring: RingSpec | null): MaterialId {
   if (ring && isFullRingSpec(ring)) {
@@ -97,7 +66,7 @@ function defaultFillMaterial(ring: RingSpec | null): MaterialId {
 
 /** Returns or lazily creates the per-`World` digging runtime (without allocating a `VolumeStore`). */
 export function getDiggingState(world: World): DiggingState {
-  let rt = runtimes.get(world);
+  let rt = digRuntimes.get(world);
   if (!rt) {
     rt = {
       tool: {
@@ -119,15 +88,9 @@ export function getDiggingState(world: World): DiggingState {
       totalFoundationHits: 0,
       totalUndos: 0,
     };
-    runtimes.set(world, rt);
+    digRuntimes.set(world, rt);
   }
   return rt;
-}
-
-/** Peek existing per-world digging runtime without allocating (for zero-alloc idle ticks). */
-export function peekDiggingState(world: World): DiggingState | undefined {
-  if (!world || typeof world !== 'object') return undefined;
-  return runtimes.get(world);
 }
 
 /** Clears dirty chunk state, edit log, and store when switching rings or disabling digging. */
@@ -229,19 +192,6 @@ export function ensureDigStore(world: World): { ctx: RingContext; store: VolumeS
   return { ctx, store: rt.store };
 }
 
-/**
- * O(1) zero-allocation lookup for an active edited volume on `world`.
- * Returns `null` when digging is off or no chunks have been edited.
- */
-export function getActiveDigVolume(
-  world: World,
-): { readonly ctx: RingContext; readonly store: VolumeStore } | null {
-  if (!diggingEnabled(world) || !world.ring || !isFullRingSpec(world.ring)) return null;
-  const rt = runtimes.get(world);
-  if (!rt?.store || rt.ring !== world.ring || rt.store.editedChunkCount === 0) return null;
-  return { ctx: sharedRingContext(world.ring), store: rt.store };
-}
-
 /** Returns the cached `groundWithVolume` adapter for `world`'s active store. */
 export function getOrCreateVolumeGround(
   rt: DiggingState,
@@ -297,10 +247,72 @@ export function recordDirtyChunks(
 /** Drains and returns the sorted list of dirty chunk keys queued since the last drain. */
 export function drainDirtyChunks(world: World): VolumeChunkKey[] {
   if (!diggingEnabled(world) || !world.ring) return [];
-  const rt = runtimes.get(world);
+  const rt = digRuntimes.get(world);
   if (!rt || rt.ring !== world.ring || rt.dirty.size === 0) return [];
   const out = [...rt.dirty.values()];
   rt.dirty.clear();
   out.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
   return out;
 }
+
+/** Synchronizes `groundWithVolume` and walk recovery onto `world` when edits are active. */
+export function syncPlayerGround(world: World): void {
+  const rt = peekDiggingState(world);
+  if (!rt) return;
+
+  const active = getActiveDigVolume(world);
+  if (active) {
+    const base = world.ring ? defaultGroundForRing(world.ring) : undefined;
+    const targetGround = getOrCreateVolumeGround(rt, active.ctx, active.store, base);
+    if (!rt.walkRecovery) {
+      rt.walkRecovery = createDigWalkRecovery(active.ctx, active.store, targetGround);
+    }
+    if (rt.attachedGround !== targetGround) {
+      setPlayerGround(world, targetGround, rt.walkRecovery);
+      rt.attachedGround = targetGround;
+    }
+    return;
+  }
+
+  if (rt.attachedGround !== null) {
+    setPlayerGround(world, null);
+    rt.attachedGround = null;
+  }
+}
+
+function syncDiggingWorldTick(world: World): void {
+  const rt = peekDiggingState(world);
+  if (!rt) return;
+
+  if (!diggingEnabled(world)) {
+    if (
+      rt.store ||
+      rt.dirty.size > 0 ||
+      rt.attachedGround !== null ||
+      rt.log.length > 0 ||
+      rt.ring !== world.ring ||
+      rt.lastEditTick !== Number.NEGATIVE_INFINITY
+    ) {
+      resetDiggingVolume(rt, world.ring);
+      if (rt.attachedGround !== null) {
+        setPlayerGround(world, null);
+        rt.attachedGround = null;
+      }
+    }
+    return;
+  }
+
+  if (rt.ring !== world.ring) {
+    resetDiggingVolume(rt, world.ring);
+    if (rt.attachedGround !== null) {
+      setPlayerGround(world, null);
+      rt.attachedGround = null;
+    }
+    return;
+  }
+
+  syncPlayerGround(world);
+}
+
+registerDigTickHook(syncDiggingWorldTick);
+registerSurveyVolumeRaycast(raycastVolume);
