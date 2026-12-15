@@ -17,6 +17,7 @@ import type {
   ObsidianSteppeHandle,
   RedwoodCanopyHandle,
   RingMusicProfile,
+  SalarSaltflatsHandle,
   ShelterHearthHandle,
   SoaringWindHandle,
   StormFrontAudioHandle,
@@ -40,6 +41,7 @@ import type { AudioDirectorHabitatStatus } from './habitat.ts';
 import type { AudioDirectorMaglevStatus } from './maglev.ts';
 import type { AudioDirectorObsidianSteppeStatus } from './obsidian-steppe.ts';
 import type { AudioDirectorRedwoodCanopyStatus } from './redwood-canopy.ts';
+import type { AudioDirectorSalarSaltflatsStatus } from './salar-saltflats.ts';
 import type { AudioDirectorShelterStatus } from './shelter.ts';
 import type { AudioDirectorSoaringWindStatus } from './soaring-wind.ts';
 import type { AudioDirectorStormStatus } from './storm.ts';
@@ -82,6 +84,7 @@ export interface AudioDirectorStatus {
   readonly redwoodCanopy: AudioDirectorRedwoodCanopyStatus;
   readonly obsidianSteppe: AudioDirectorObsidianSteppeStatus;
   readonly coralLagoon: AudioDirectorCoralLagoonStatus;
+  readonly salarSaltflats: AudioDirectorSalarSaltflatsStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -109,6 +112,7 @@ export interface AudioDirectorController {
   readonly redwoodCanopy: RedwoodCanopyHandle | null;
   readonly obsidianSteppe: ObsidianSteppeHandle | null;
   readonly coralLagoon: CoralLagoonHandle | null;
+  readonly salarSaltflats: SalarSaltflatsHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;

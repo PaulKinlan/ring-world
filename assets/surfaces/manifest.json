@@ -31,7 +31,7 @@
     "bc1kBytes": 13650815,
     "bc2kBytes": 51420105,
     "fallback1kBytes": 12036267,
-    "fallback2kBytes": 47145857
+    "fallback2kBytes": 0
   },
   "surfaces": [
     {
@@ -126,24 +126,6 @@
               "mipCount": 11,
               "bytes": 203902,
               "sha256": "90321e3c1907893cbc86ec0ed320b55950137e79cb794595999cb92decd3c2bb"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/rock-layered.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2004735,
-              "sha256": "476d5ec62a5ffbc3fcdb892571531815a6908a77c220eab2cce831eae21222ff"
-            },
-            "hr": {
-              "path": "2k/fallback/rock-layered.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 226212,
-              "sha256": "267928bcb0b01a78e509b0ea7ae4aa1b35f19ab9afa04dea8cbac13c7c35e234"
             }
           }
         }
@@ -241,24 +223,6 @@
               "bytes": 156444,
               "sha256": "83bbed7fe58e1dfb0fa9eaa2482e1f0ed5dcb454e1d0b0fd121a9cbadf9f4c84"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/rock-broken.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2150206,
-              "sha256": "897eb1131bf8bdcd2e4127f7aaec9037754c9d147c51ea51c45e196c1f602d59"
-            },
-            "hr": {
-              "path": "2k/fallback/rock-broken.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 213810,
-              "sha256": "783e9d28607cf36f4d089a1779b5ce30ebb006cd2467ef17aa19654f0ec56703"
-            }
           }
         }
       }
@@ -353,24 +317,6 @@
               "mipCount": 11,
               "bytes": 412663,
               "sha256": "a54f937af250422a95a5642ff325276527a211ab08b8958b63ac01397052b36d"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/rock-smooth.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 1903786,
-              "sha256": "4a346c2c6092f2abaae3c55a619b1a491f60a20132b5ab4189fbee5edfc8c4f3"
-            },
-            "hr": {
-              "path": "2k/fallback/rock-smooth.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 357939,
-              "sha256": "fc9fb598112374da52a712f4d68167d7ec54d36cc4663974985635fbeda8effb"
             }
           }
         }
@@ -467,24 +413,6 @@
               "bytes": 614596,
               "sha256": "9a59c0d67b59febc512d9e420cee540a96422fd1d8820f817572ff7133344c77"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/scree.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2655031,
-              "sha256": "823121db2c5b20e34b7762b30b3b09e789ec9215a8a3831931a66026a5eb441a"
-            },
-            "hr": {
-              "path": "2k/fallback/scree.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 419208,
-              "sha256": "761817841361ff23f66e25a337cbe278ec1a7370aa2969f3d9a5d4622e9af760"
-            }
           }
         }
       }
@@ -579,24 +507,6 @@
               "mipCount": 11,
               "bytes": 193379,
               "sha256": "124d83be0ce7b0e13a4d2a8bd90f503e596b989262ee8987d53ee49eb2d06570"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/sand.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2254753,
-              "sha256": "3ea9a055b71115d212d69d1baafafdc259606dd73aa6aa9bd66d12379b740464"
-            },
-            "hr": {
-              "path": "2k/fallback/sand.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 252666,
-              "sha256": "17c8c4a01549b17c0d3e24a80e57bd7e1eb28c3e836cc27f9498d9e2b9bb4557"
             }
           }
         }
@@ -693,24 +603,6 @@
               "bytes": 195557,
               "sha256": "87ea5dfd25bdcc8880baaa65bda2efc01454cd56db1bdb5b757e7917988cff43"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/dry-soil.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2366308,
-              "sha256": "470d898e5f4e681845f4829a9292f70540d3b5e721acd22e00efcb10b83a2cc5"
-            },
-            "hr": {
-              "path": "2k/fallback/dry-soil.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 229271,
-              "sha256": "5aff9161021a311c53de24ca2be2d147c1fc5c792f0004bea341b7eb56d91f82"
-            }
           }
         }
       }
@@ -805,24 +697,6 @@
               "mipCount": 11,
               "bytes": 444225,
               "sha256": "9c203a16a4eeff1c8a44407248451c4d4ccede965be4d7286f0817b584440ca6"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/wet-mud.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 1368533,
-              "sha256": "c1a4171e8527b80df0b82f4a2e9543c60974c98edadd1e31bbef841d39db6e1d"
-            },
-            "hr": {
-              "path": "2k/fallback/wet-mud.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 343410,
-              "sha256": "9411aa37d2614d0a23589e112fbfd859de2fe8e22c587db8c14374f7aa44478f"
             }
           }
         }
@@ -919,24 +793,6 @@
               "bytes": 551502,
               "sha256": "44b6591e7182a309eb1303d91a0f5e0fc5a2a6abe2f2a5d15451e69ab5c8e73f"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/moss.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2679083,
-              "sha256": "5e662c19841043beb9c42bda82d4a4969a848dfbfd67942d9b78afcca233357d"
-            },
-            "hr": {
-              "path": "2k/fallback/moss.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 388655,
-              "sha256": "b67a3ef0f634ed0db0e9083aecd6444597c088170fbef31f6431330e0902a72e"
-            }
           }
         }
       }
@@ -1030,24 +886,6 @@
               "mipCount": 11,
               "bytes": 287101,
               "sha256": "e581b9b2a6f0f103be3f35deb8f6b4e03ec7a6942ec62083f689fa3c05f4ee4d"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/bark-furrowed.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2317927,
-              "sha256": "7877fe0337b80f77551854f0398aaebd86b2658b5ba9ed4d51947938bd1209be"
-            },
-            "hr": {
-              "path": "2k/fallback/bark-furrowed.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 282306,
-              "sha256": "a8756be1652914d22244449d1496901223dc26ecd5d680af227760e0e02e4e22"
             }
           }
         }
@@ -1144,24 +982,6 @@
               "bytes": 99958,
               "sha256": "5556aa770dda528b0fe73bdc6fbe48767b62779aa7cc3a51408cb8d79637f860"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/bark-smooth.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2456425,
-              "sha256": "b6d76c77d524f708a05c9e4a5269451a38ea087caceff59675cbeebf48050bd2"
-            },
-            "hr": {
-              "path": "2k/fallback/bark-smooth.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 194105,
-              "sha256": "e24f0700be83b0ca3eb48993933ca792569eb85a1e1a474865cbafa2a8309625"
-            }
           }
         }
       }
@@ -1255,24 +1075,6 @@
               "mipCount": 11,
               "bytes": 302421,
               "sha256": "c7aa6719074f7d97b8d7b2931c105589825e8ffb75b117fa7de344a84bec29c8"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/ice.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 937954,
-              "sha256": "6882e9a2752efcd1a81713fa6b8025cbe78429240e52226478b1c31cb5df573f"
-            },
-            "hr": {
-              "path": "2k/fallback/ice.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 292204,
-              "sha256": "7891654c6281ceda10c8a537c31ac05f0875a0f8ac065fb3d215e82b8c264f49"
             }
           }
         }
@@ -1368,24 +1170,6 @@
               "mipCount": 11,
               "bytes": 257561,
               "sha256": "7b477892029b363406ffb1d859c2223b3354aa7e7ce01e21c524e8b507c4cce3"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/salt-crust.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2556821,
-              "sha256": "3ad1839a4e41295c08bac6343ed8caf043ce86728c23fb203a57c2a630f57e4b"
-            },
-            "hr": {
-              "path": "2k/fallback/salt-crust.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 286903,
-              "sha256": "fe318fda124b220c44e233a7bd79904751414176c1bc1776f849a970a48fcdc8"
             }
           }
         }
@@ -1483,24 +1267,6 @@
               "bytes": 502945,
               "sha256": "db5ac4f789b471dd3c615caf61b40b0a9eda1f8f1faba02460fd6560e0784d18"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/pebbles.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2510714,
-              "sha256": "9cc9b8ce0c5edb6a6d37252fca52482dbdbc96115b560bb695795f46eddb7bf9"
-            },
-            "hr": {
-              "path": "2k/fallback/pebbles.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 410177,
-              "sha256": "80921f2cf982cda0a097b2036702fc976f12e6d304eb2abd8212aac248331507"
-            }
           }
         }
       }
@@ -1595,24 +1361,6 @@
               "mipCount": 11,
               "bytes": 536982,
               "sha256": "632724e1b6a5676e5a9c4eea72dd185f1ce75208c1668eee73b2fa927e3d34a9"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/builder-alloy-plate.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 1665383,
-              "sha256": "c4caeeba14a9f64b6c261ce55fed304d6d4df3e6b621f3e8ff396b4934ba3565"
-            },
-            "hr": {
-              "path": "2k/fallback/builder-alloy-plate.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 413590,
-              "sha256": "9921bcdecb72d7d570c5091b3c4acf91964cf7ce282073494b2e1320b8e0c919"
             }
           }
         }
@@ -1709,24 +1457,6 @@
               "bytes": 1060062,
               "sha256": "34e0fab73062b17533385d48bdccc272877d8463904b1170a4d3f6a55135f469"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/xenomoss-lattice.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2252714,
-              "sha256": "8785f6cf0e2c5e49e73141f0c7a54f36cd8815d57860e0d7a127e77b563eb093"
-            },
-            "hr": {
-              "path": "2k/fallback/xenomoss-lattice.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 532839,
-              "sha256": "304492ed7403c9b768ce5facfa1281e7472a07c8379055671e8adb90cbcea058"
-            }
           }
         }
       }
@@ -1820,24 +1550,6 @@
               "mipCount": 11,
               "bytes": 704087,
               "sha256": "80c34f5eb8ddbe8ee6596422a3cf1cf3de588db897da5ec228d87d407d048de6"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/columnar-basalt.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2125050,
-              "sha256": "3ea70152f7b04c06afcea539fc98eed9b1e4763bfaf3182726e0a4faf4fdc644"
-            },
-            "hr": {
-              "path": "2k/fallback/columnar-basalt.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 466794,
-              "sha256": "32442b3561b44f2b6ef9741e7550421e90fb1aeed4ffd72e8591f983f5becf2d"
             }
           }
         }
@@ -1934,24 +1646,6 @@
               "bytes": 896970,
               "sha256": "3f46773724aea13d9d55093314cfd895266bdc936b7e6bef134a592c15053b62"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/monolith-relief.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2206556,
-              "sha256": "a1a5a86e12d45c431a6e3319fcdcefc32bb48a4308a40eeab2aa6a579cededd9"
-            },
-            "hr": {
-              "path": "2k/fallback/monolith-relief.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 504873,
-              "sha256": "0a90dad76df36f12e3794e56dd241fff1cf84122387852bf1683ccaaad6d3bb6"
-            }
           }
         }
       }
@@ -2046,24 +1740,6 @@
               "bytes": 594842,
               "sha256": "63a13e8bd659cc7ac1203a180cd6c41b738a040b10ba36a316643cf7a0a2574a"
             }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/chitin-strata.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 1810535,
-              "sha256": "4404fbfa7c7b8af6e3762fc4c346fa60faad36c8e939717cbeeb1706a989a492"
-            },
-            "hr": {
-              "path": "2k/fallback/chitin-strata.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 419749,
-              "sha256": "269d2cbdfc59645c624a8ef7c9279ac706f344dce7913429f166e744baadfc4c"
-            }
           }
         }
       }
@@ -2157,24 +1833,6 @@
               "mipCount": 11,
               "bytes": 807600,
               "sha256": "7d1822520751747d0aee2c930877e2103daa6709bf82e4a61407adeeb22cb4d6"
-            }
-          },
-          "fallback": {
-            "normal": {
-              "path": "2k/fallback/alien-bark-plated.normal.png",
-              "width": 1024,
-              "height": 1024,
-              "mipCount": 1,
-              "bytes": 2209968,
-              "sha256": "f5ac1d063507339ed732ec4be757ec4a54fede7852f8880a1fcc9df9234afc17"
-            },
-            "hr": {
-              "path": "2k/fallback/alien-bark-plated.hr.png",
-              "width": 512,
-              "height": 512,
-              "mipCount": 1,
-              "bytes": 478664,
-              "sha256": "d038aa9d3735ae23e32b16ca93a9797a86e43457941e01563a515dcb8934f71c"
             }
           }
         }

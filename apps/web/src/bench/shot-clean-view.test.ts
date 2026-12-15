@@ -56,14 +56,22 @@ describe('applyBenchDefaultOptOuts (#4969)', () => {
   const baseLoc = { pathname: '/r/great', search: '?t=0.5&q=high', hash: '' };
 
   it('opts out of async arrival flags in ?bench= runs without touching non-flag params', () => {
-    expect(BENCH_DEFAULT_OPT_OUT_FLAGS).toEqual(['app-sector-link-landing', 'first-light']);
+    expect(BENCH_DEFAULT_OPT_OUT_FLAGS).toEqual([
+      'app-sector-link-landing',
+      'first-light',
+      'horizon-cues',
+    ]);
     const out = applyBenchDefaultOptOuts(baseLoc, { bench: true });
     expect(out.pathname).toBe('/r/great');
     expect(out.hash).toBe('');
     const q = new URLSearchParams(out.search);
     expect(q.get('t')).toBe('0.5');
     expect(q.get('q')).toBe('high');
-    expect(q.get('flags')?.split(',')).toEqual(['no-app-sector-link-landing', 'no-first-light']);
+    expect(q.get('flags')?.split(',')).toEqual([
+      'no-app-sector-link-landing',
+      'no-first-light',
+      'no-horizon-cues',
+    ]);
   });
 
   it('opts out of arrival flags and onboarding overlay in ?benchShot=1 captures', () => {
@@ -72,6 +80,7 @@ describe('applyBenchDefaultOptOuts (#4969)', () => {
     expect(q.get('flags')?.split(',')).toEqual([
       'no-app-sector-link-landing',
       'no-first-light',
+      'no-horizon-cues',
       'no-ui-onboarding-and-privacy',
     ]);
   });
@@ -79,7 +88,8 @@ describe('applyBenchDefaultOptOuts (#4969)', () => {
   it('preserves explicit caller opt-ins and existing opt-outs without duplicating', () => {
     const loc = {
       pathname: '/r/great',
-      search: '?flags=app-sector-link-landing,-first-light,no-ui-onboarding-and-privacy',
+      search:
+        '?flags=app-sector-link-landing,-first-light,horizon-cues,no-ui-onboarding-and-privacy',
       hash: '',
     };
     const out = applyBenchDefaultOptOuts(loc, { bench: true, shotOnly: true });

@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Env } from './env.ts';
 import {
   compressionDictionaryHeader,
+  HELP_WEBGPU_COPY_SCRIPT,
   hasOptedOut,
   isPublicFeedPath,
   isPublicSameOriginJsonPath,
@@ -697,5 +701,102 @@ describe('public /changelog and /benchmarks headers (#5630)', () => {
       expect(out.headers.get('Cache-Control'), path).toBe('no-cache, no-transform');
       expect(out.headers.get('Vary'), path).toBe('Cookie, Sec-GPC');
     }
+  });
+
+  it('keeps HTML CSP, COOP/COEP, nosniff, and no-cache, no-transform on 304 Not Modified HTML omitting Content-Type (#6478)', () => {
+    for (const path of [
+      '/',
+      '/r/kansu-fadar/ba-bil/-130.97,1.522',
+      '/w/kestrel',
+      '/day/today',
+      '/changelog',
+      '/benchmarks',
+      '/legal/privacy',
+      '/help/webgpu.html',
+    ]) {
+      const out = withHeaders(
+        new Response(null, { status: 304 }),
+        new Request(`https://a.test${path}`),
+        { ...env, ENV: 'prod' },
+      );
+      expect(out.status, path).toBe(304);
+      const csp = out.headers.get('Content-Security-Policy') ?? '';
+      const scriptSrc = csp.split('; ').find((d) => d.startsWith('script-src ')) ?? '';
+      expect(scriptSrc, path).toMatch(/^script-src 'self'(?:\s|$)/);
+      expect(scriptSrc, path).not.toContain("'unsafe-inline'");
+      expect(out.headers.get('Content-Security-Policy-Report-Only'), path).toBe(
+        TRUSTED_TYPES_REPORT_ONLY,
+      );
+      expect(out.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
+      expect(out.headers.get('Cross-Origin-Opener-Policy'), path).toContain('same-origin');
+      expect(out.headers.get('Cross-Origin-Embedder-Policy'), path).toContain('require-corp');
+      expect(out.headers.get('Cache-Control'), path).toBe('no-cache, no-transform');
+    }
+
+    // Preserves explicit no-store on 304 dynamic HTML while ensuring no-transform.
+    const dynamic304 = withHeaders(
+      new Response(null, { status: 304, headers: { 'Cache-Control': 'no-store' } }),
+      new Request('https://a.test/day/today'),
+      { ...env, ENV: 'prod' },
+    );
+    expect(dynamic304.headers.get('Cache-Control')).toBe('no-store, no-transform');
+
+    // Non-HTML API/atlas/feed 304 responses omitting Content-Type must not receive HTML CSP or no-transform.
+    for (const nonHtmlPath of [
+      '/_/obs',
+      '/_/health',
+      '/day/2026-12-12/atlas',
+      '/r/amber/fires',
+      '/r/amber/repairs',
+      '/benchmarks/data.json',
+      '/changelog.xml',
+      '/assets/main-Ab12Cd34.js',
+    ]) {
+      const out = withHeaders(
+        new Response(null, { status: 304 }),
+        new Request(`https://a.test${nonHtmlPath}`),
+        { ...env, ENV: 'prod' },
+      );
+      expect(out.headers.get('Content-Security-Policy'), nonHtmlPath).toBeNull();
+      expect(out.headers.get('Cache-Control') ?? '', nonHtmlPath).not.toContain('no-transform');
+    }
+  });
+
+  it('serves /help/webgpu.html with full CSP authorizing only the verified copy-button script hash (#6478)', () => {
+    const helpHtml = readFileSync(
+      fileURLToPath(new URL('../../web/public/help/webgpu.html', import.meta.url)),
+      'utf8',
+    );
+    const scripts = [...helpHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    expect(scripts).toHaveLength(1);
+    const digest = createHash('sha256')
+      .update(scripts[0]?.[1] ?? '')
+      .digest('base64');
+    expect(HELP_WEBGPU_COPY_SCRIPT).toBe(`'sha256-${digest}'`);
+
+    const helpOut = withHeaders(
+      new Response(helpHtml, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+      new Request('https://a.test/help/webgpu.html'),
+      { ...env, ENV: 'prod' },
+    );
+    const helpCsp = helpOut.headers.get('Content-Security-Policy') ?? '';
+    const helpScriptSrc = helpCsp.split('; ').find((d) => d.startsWith('script-src ')) ?? '';
+    expect(helpScriptSrc).toContain(HELP_WEBGPU_COPY_SCRIPT);
+    expect(helpScriptSrc).not.toContain("'unsafe-inline'");
+    expect(helpOut.headers.get('Cache-Control')).toBe('no-cache, no-transform');
+
+    // Non-/help HTML pages must not inherit the /help script hash.
+    const rootOut = withHeaders(
+      new Response('<!doctype html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+      new Request('https://a.test/'),
+      { ...env, ENV: 'prod' },
+    );
+    expect(rootOut.headers.get('Content-Security-Policy')).not.toContain(HELP_WEBGPU_COPY_SCRIPT);
   });
 });

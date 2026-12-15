@@ -92,6 +92,52 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     stopObs();
   });
 
+  it('relays the first sidekick stroke even if it ticks immediately after a cold player edit', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+    deliver(makeInit(['sidekick', 'digging']));
+    await waitForReady(posted);
+    const { port1, port2 } = new MessageChannel();
+    const patches: unknown[] = [];
+    port1.onmessage = ({ data }) => patches.push(data);
+    try {
+      deliver({ __arcwardDiggingSimPort: true, port: port2 });
+      const { spec } = ringSpecFromName('terraform-test-ring', presets.small);
+      const pos = { ts0: 1, s: 20, u: -2000, h: heightAt(ringContextForSpec(spec), 1, 20, -2000) };
+      deliver({ v: 1, type: 'setRing', spec, spawn: { ...pos, s: 120 }, look: [0, 0] });
+      const world = handle.world;
+      if (!world) throw new Error('worker did not initialise');
+      teleport(world, pos, [0, 0]);
+      const address = { ownerId: 'alice', sidekick: 'alice:1' };
+      deliver({ __arcwardSidekickSession: true, ...address });
+      deliver({ v: 1, type: 'sidekickSpawn', ...address });
+      // Dispatch without yielding: no dynamic import can settle between the edit and tick.
+      const op = { kind: 'dig', centre: { ...pos, s: 22 }, radiusM: 1, strength: 1 };
+      port2.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'applyOp', op, command: 1, revision: 0 },
+        }),
+      );
+      const behaviour = { kind: 'terraform', area: '@player', radiusM: 1, shape: 'dig' };
+      deliver({
+        v: 1,
+        type: 'sidekickTask',
+        task: { ...address, id: 'terrain', commandId: 'cmd', behaviour },
+      });
+      system.tick(world, TICK_S);
+      await vi.waitFor(() => expect(getDiggingState(world).log.entries).toHaveLength(2));
+      await vi.waitFor(() =>
+        expect(patches).toMatchObject([
+          { type: 'digPatch', command: 1, revision: 1, keep: 1, ops: [{ kind: 'dig' }] },
+        ]),
+      );
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  });
+
   it.each([
     { kind: 'terraform', area: '@player', radiusM: 1, shape: 'dig' },
     { kind: 'dig_down', at: '@player', depthM: 4 },

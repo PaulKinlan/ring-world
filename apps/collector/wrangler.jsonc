@@ -25,6 +25,7 @@
     "run_worker_first": [
       "/",
       "/bench/phone/*",
+      "/help/*",
       "/changelog",
       "/changelog/",
       "/changelog.xml",

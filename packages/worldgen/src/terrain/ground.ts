@@ -191,12 +191,14 @@ function groundFromHeightImpl(
   sampleWrappedHeight: HeightSampler,
   sampleNormalisedHeight: HeightSampler = sampleWrappedHeight,
   sweepSampler?: RingSweepSampler,
+  immutable = false,
 ): Ground {
   const resolvedWrapped: HeightSampler =
     typeof sampleWrappedHeight === 'function' ? sampleWrappedHeight : () => 0;
   const resolvedNormalised: HeightSampler =
     typeof sampleNormalisedHeight === 'function' ? sampleNormalisedHeight : resolvedWrapped;
   const probeCache = createSweepProbeCache(resolvedNormalised, resolvedWrapped);
+  if (immutable) probeCache.beginSweep();
   const cachedNorm = probeCache.cachedNormalised;
   const cachedWrap = probeCache.cachedWrapped;
   const validDims =
@@ -275,7 +277,7 @@ function groundFromHeightImpl(
           fwdU = hu / hUnit;
         }
       }
-      probeCache.beginSweep();
+      if (!immutable) probeCache.beginSweep();
       sweepSampler?.beginSweep(scrFrom, ds, du, r);
       const sampleAt = (p: RingPos, skipAirRefinement: boolean): void => {
         sampleSurface(
@@ -479,6 +481,7 @@ export function ringV1GroundFor(ctx: RingContext): Ground {
     sampler.sampleWrapped,
     sampler.sampleNormalised,
     sampler,
+    true,
   );
 }
 

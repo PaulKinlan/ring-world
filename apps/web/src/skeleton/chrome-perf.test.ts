@@ -384,6 +384,75 @@ describe('Chrome performance capabilities Slice 1 (#4797)', () => {
       }
       expect(order).toEqual(['high-1', 'high-2', 'normal-1', 'normal-2', 'normal-3']);
     });
+
+    it('accumulates intra-frame yieldBeforeJob work across yieldFn and yields via frameYieldFn when budgetMs is hit (#6460)', async () => {
+      let nowMs = 100;
+      let intraYields = 0;
+      let frameYields = 0;
+      const frameResolvers: Array<() => void> = [];
+      const order: string[] = [];
+
+      const q = createBudgetedYieldQueue({
+        budgetMs: 4,
+        now: () => nowMs,
+        yieldFn: () => {
+          intraYields += 1;
+          return Promise.resolve();
+        },
+        frameYieldFn: () => {
+          frameYields += 1;
+          return new Promise<void>((resolve) => {
+            frameResolvers.push(resolve);
+          });
+        },
+      });
+
+      // Two 2.5 ms intra-frame jobs exceed the 4 ms budget cumulatively across yieldFn, forcing a real frame yield before job 3.
+      q.enqueue(
+        () => {
+          nowMs += 2.5;
+          order.push('job-1');
+        },
+        { yieldBeforeJob: true },
+      );
+      q.enqueue(
+        () => {
+          nowMs += 2.5;
+          order.push('job-2');
+        },
+        { yieldBeforeJob: true },
+      );
+      q.enqueue(
+        () => {
+          nowMs += 1;
+          order.push('job-3');
+        },
+        { yieldBeforeJob: true },
+      );
+
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(order).toEqual(['job-1', 'job-2']);
+      expect(intraYields).toBe(2);
+      expect(frameYields).toBe(1);
+      expect(q.pendingCount()).toBe(1);
+
+      frameResolvers.shift()?.();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(order).toEqual(['job-1', 'job-2', 'job-3']);
+      expect(q.pendingCount()).toBe(0);
+    });
+
+    it('fast-paths yieldAnimationFrame when document.visibilityState is hidden (#6460)', async () => {
+      const yieldMock = vi.fn(() => Promise.resolve());
+      const rafMock = vi.fn(() => 99);
+      vi.stubGlobal('scheduler', { yield: yieldMock });
+      vi.stubGlobal('requestAnimationFrame', rafMock);
+      vi.stubGlobal('document', { visibilityState: 'hidden' });
+
+      await expect(yieldAnimationFrame()).resolves.toBeUndefined();
+      expect(rafMock).not.toHaveBeenCalled();
+      expect(yieldMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('deadline-aware scheduleIdleTask (#6239)', () => {
@@ -457,10 +526,49 @@ describe('Chrome performance capabilities Slice 1 (#4797)', () => {
       );
 
       queued.shift()?.({ didTimeout: true, timeRemaining: () => 0 } as IdleDeadline);
-      // Timed-out callback exits IdleRequestCallback immediately and hands off to yieldToMain().
+      // Timed-out callback exits IdleRequestCallback immediately and hands off to yieldAnimationFrame().
       expect(ran).toBe(0);
       expect(yieldMock).toHaveBeenCalledTimes(1);
       for (let i = 0; i < 3; i++) await Promise.resolve();
+      expect(ran).toBe(1);
+    });
+
+    it('routes timed-out IdleDeadline across requestAnimationFrame when visible (#6460)', async () => {
+      let rafCb: FrameRequestCallback | undefined;
+      vi.stubGlobal('document', { visibilityState: 'visible' });
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        rafCb = cb;
+        return 1;
+      });
+      const yieldMock = vi.fn(() => Promise.resolve());
+      vi.stubGlobal('scheduler', { yield: yieldMock });
+
+      const queued: IdleRequestCallback[] = [];
+      const win = {
+        requestIdleCallback(cb: IdleRequestCallback) {
+          queued.push(cb);
+          return queued.length;
+        },
+        cancelIdleCallback() {},
+      };
+
+      let ran = 0;
+      scheduleIdleTask(
+        win,
+        () => {
+          ran++;
+        },
+        { minRemainingMs: 12, timeoutMs: 2000 },
+      );
+
+      queued.shift()?.({ didTimeout: true, timeRemaining: () => 0 } as IdleDeadline);
+      expect(ran).toBe(0);
+      expect(rafCb).toBeTypeOf('function');
+      expect(yieldMock).not.toHaveBeenCalled();
+
+      rafCb?.(16);
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(yieldMock).toHaveBeenCalledTimes(1);
       expect(ran).toBe(1);
     });
 

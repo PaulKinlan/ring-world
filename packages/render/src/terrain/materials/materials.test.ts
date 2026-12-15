@@ -279,6 +279,8 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(surfaceTierForQuality('high')).toBe(
       QUALITY_TIERS.hero.surfaceDetailMapSize <= 1024 ? '1k' : '2k',
     );
+    // Fallback PNG format caps cleanly at '1k' even on high quality (#6476).
+    expect(surfaceTierForQuality('high', 'fallback')).toBe('1k');
     expect(surfaceMaxLayersForQuality('low')).toBe(2);
     expect(surfaceMaxLayersForQuality('high')).toBe(4);
     expect(selectSurfaceFormat(new Set(['texture-compression-bc']))).toBe('bc');
@@ -714,17 +716,19 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       expect(mockQualityOom.liveBuffers.size).toBe(0);
 
       // 5. Tier texture-array swaps defer previous normal/hr destruction across 2 frames and drain on destroy (#1469).
+      const realBcNormal = readFileSync(resolve(surfacesDir, '1k/bc/rock-layered.normal.ktx2'));
+      const realBcHr = readFileSync(resolve(surfacesDir, '1k/bc/rock-layered.hr.ktx2'));
       const mockRetire = makeMockDevice();
       const libRetire = createSurfaceLibrary(mockRetire.device, {
         quality: 'low',
-        formatOverride: 'fallback',
+        formatOverride: 'bc',
         fetchFn: async (url) => {
           if (url.endsWith('manifest.json')) {
             return new Response(JSON.stringify(manifestJson), { status: 200 });
           }
-          return new Response(new Uint8Array(4), { status: 200 });
+          const body = url.endsWith('.hr.ktx2') ? realBcHr : realBcNormal;
+          return new Response(body, { status: 200 });
         },
-        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
       });
       // Placeholder pair: textures #1, #2.
       expect(mockRetire.liveTextures).toEqual(new Set([1, 2]));
@@ -751,6 +755,35 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       libRetire.destroy();
       expect(mockRetire.liveTextures.size).toBe(0);
       expect(mockRetire.liveBuffers.size).toBe(0);
+
+      // Even at high quality, fallback PNG format stays capped at 1K and never fetches 2k/fallback (#6476).
+      const mockFbCap = makeMockDevice();
+      const fetchedFbUrls: string[] = [];
+      const libFbCap = createSurfaceLibrary(mockFbCap.device, {
+        quality: 'high',
+        formatOverride: 'fallback',
+        fetchFn: async (url) => {
+          fetchedFbUrls.push(url);
+          if (url.endsWith('manifest.json')) {
+            return new Response(JSON.stringify(manifestJson), { status: 200 });
+          }
+          return new Response(new Uint8Array(4), { status: 200 });
+        },
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+      expect(libFbCap.tier).toBe('1k');
+      libFbCap.setQuality('low');
+      expect(libFbCap.tier).toBe('1k');
+      libFbCap.setQuality('high');
+      expect(libFbCap.tier).toBe('1k');
+      const fbReport = await libFbCap.startStreaming();
+      expect(fbReport.tier).toBe('1k');
+      expect(fbReport.failed).toEqual([]);
+      expect(fetchedFbUrls.some((u) => u.includes('/1k/fallback/'))).toBe(true);
+      expect(fetchedFbUrls.some((u) => u.includes('/2k/fallback/'))).toBe(false);
+      libFbCap.destroy();
+      expect(mockFbCap.liveTextures.size).toBe(0);
+      expect(mockFbCap.liveBuffers.size).toBe(0);
     });
   });
 
