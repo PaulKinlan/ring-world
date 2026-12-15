@@ -3,11 +3,11 @@ import { buildBuildingBatchFromItems } from '../src/building/batch.ts';
 import { BuildingPass } from '../src/building/pass.ts';
 import { BUILDING_FLAG } from '../src/building/types.ts';
 import { surveyRidge } from '../src/hero-landmarks/ridge.ts';
+import { ridgePass } from '../src/hero-landmarks/ridge-pass.ts';
 import { skyPresetById } from '../src/sky/presets.ts';
 import { syntheticHeightAt } from '../src/terrain/synthetic.ts';
 import { startWorkbenchHost } from './_shared.ts';
 import { buildHamletFixture } from './hamlet.ts';
-import { ridgePass } from './ridge-pass.ts';
 
 const url = new URL(location.href);
 const ring = skyPresetById('tuned').spec;

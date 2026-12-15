@@ -1,17 +1,17 @@
 import type { RenderPass, RingSpec } from '@arcward/core';
-import { applySharedColorViewport, type HifiFrameContext } from '../src/frame/hifi-hooks.ts';
-import { deltaAlong } from '../src/frame/view.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { deltaAlong } from '../frame/view.ts';
 import {
   destroyHeroLandmarksGpu,
   type HeroLandmarksGpuResources,
   initHeroLandmarksGpu,
-} from '../src/hero-landmarks/pipelines.ts';
+} from './pipelines.ts';
 import {
   HERO_LANDMARK_FADE_FRAC,
   HERO_LANDMARKS_PASS_ORDER,
   HERO_LANDMARK_DEFAULT_DRAW_DIST_M as range,
-} from '../src/hero-landmarks/placement.ts';
-import { buildCondenser, type RidgeSite } from '../src/hero-landmarks/ridge.ts';
+} from './placement.ts';
+import { buildCondenser, type RidgeSite } from './ridge.ts';
 
 // Private workbench buffers. Reuse the landmark shader, lighting and depth
 // conventions without adding a fourth archetype to the live placer.

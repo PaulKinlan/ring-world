@@ -46,3 +46,9 @@ is one 64-byte instance. The existing BuildingPass fades the house before
 
 The captures establish composition only. Hardware timings, frame spikes,
 continuous traversal and full resolution still require needs-gpu-check.
+
+The gallery integration in #6582 adds this page to the M3–M4 group. The
+gallery parity checks and all six survey tests passed. The focused Chromium
+test in ridge.browser.test.ts passed at 320×180 Low. It compares a 1 km view
+with the same view behind opaque depth, checks both fins and verifies the
+upper gap stays clear. The pass remains exclusive to the workbench.
