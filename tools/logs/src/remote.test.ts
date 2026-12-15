@@ -17,12 +17,14 @@ function fake(status: number, body: unknown) {
 
 describe('remoteUrl', () => {
   it('defaults production digests to human and supports explicit cohorts', () => {
-    for (const command of ['errors','events','slow']) {
-      expect(remoteUrl(args(command,'--remote'))).toContain('automation=human');
-      expect(remoteUrl(args(command,'--remote','--automation','agent'))).toContain('automation=agent');
-      expect(remoteUrl(args(command,'--remote','--automation=all'))).toContain('automation=all');
+    for (const command of ['errors', 'events', 'slow']) {
+      expect(remoteUrl(args(command, '--remote'))).toContain('automation=human');
+      expect(remoteUrl(args(command, '--remote', '--automation', 'agent'))).toContain(
+        'automation=agent',
+      );
+      expect(remoteUrl(args(command, '--remote', '--automation=all'))).toContain('automation=all');
     }
-    expect(() => args('errors','--automation','bot')).toThrow(/automation/);
+    expect(() => args('errors', '--automation', 'bot')).toThrow(/automation/);
   });
   it('maps the arguments onto the admin API', () => {
     expect(remoteUrl(args('errors', '--remote', '--since', '10m', '--session', 's1'))).toBe(
