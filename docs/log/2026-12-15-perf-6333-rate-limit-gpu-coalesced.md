@@ -8,6 +8,18 @@
 
 Live production telemetry (`arcward.app/admin/api/summary?since=2h`) recorded `render.gpu_coalesced` emitting 99 out of 154 total `events` rows in a single 2-minute player session whenever camera panning oscillated optional passes (`inscriptions`, `groundcover`) across frustum culling boundaries, plus a 300-frame (~5 s) periodic refresh.
 
-## Progress
+## Changes
 
-- Claimed `#6333`, opened draft PR, implementing trailing-edge cooldown (`MIN_OBS_EMIT_INTERVAL_FRAMES = 600`) and `PERIODIC_REFRESH_FRAMES = 3600` in `packages/render/src/frame/coalesce-telemetry.ts`.
+- **`packages/render/src/frame/coalesce-telemetry.ts`:**
+  - Exported `MIN_OBS_EMIT_INTERVAL_FRAMES = 600` (~10 s at 60 fps) and raised `PERIODIC_REFRESH_FRAMES` from `300` to `3600` (~60 s at 60 fps).
+  - Kept `statsTarget.coalescedGpuPasses = groups` updated immediately on every topology signature transition so `RendererStats` and the perf HUD remain frame-accurate.
+  - Emits `obs.event(COALESCED_GPU_PASSES_EVENT, { groups })` immediately on first non-empty boot (`prevSig === ''`) and on transitions to empty `{}` (`sig === ''`) so startup captures (`BenchCollector`) and teardown/disable assertions (`renderer.test.ts`) stay instantaneous.
+  - Suppresses non-empty frustum-cull oscillation bursts inside `MIN_OBS_EMIT_INTERVAL_FRAMES`, tracking `#dirtyObs = sig !== #lastObsSignature` and flushing the latest settled topology once the cooldown elapses (or skipping the flush cleanly if topology reverted to `#lastObsSignature`).
+  - `reset()` clears `#lastObsSignature`, `#lastObsFrame`, and `#dirtyObs` alongside `#lastSignature` and `#lastGroups`.
+- **`packages/render/src/frame/coalesce-telemetry.test.ts`:** Added 5 unit tests covering immediate boot/empty `{}` emits and HUD stats updates, 600-frame cooldown suppression + trailing-edge flush, no-op reversion inside cooldown, immediate transition after cooldown, and `3600`-frame periodic refresh + `reset()`.
+
+## Verification
+
+- Stage 1 (`0` Chromium):
+  - `pnpm --filter @arcward/render exec vitest run --project node src/frame/coalesce-telemetry.test.ts src/frame/coalesce.test.ts src/frame/renderer.test.ts`: 3 files, 38 tests passed (539 ms).
+  - Pending Stage 1 `pnpm check --strict --browser=none` and Stage 2 Chromium / `tool-bench` visual checks once `[chromium-slot]` is granted.

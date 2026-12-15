@@ -9,7 +9,11 @@ export const COALESCED_GPU_PASSES_EVENT = 'render.gpu_coalesced';
 /** Map from host pass name (whose `gpu.<host>` timer ran) -> downstream joined pass names. */
 export type CoalescedGpuGroups = Record<string, string[]>;
 
-const PERIODIC_REFRESH_FRAMES = 300;
+/** Minimum frame interval between non-empty coalesced topology obs emissions (~10 s at 60 fps). */
+export const MIN_OBS_EMIT_INTERVAL_FRAMES = 600;
+
+/** Steady-state periodic refresh interval for coalesced topology obs emissions (~60 s at 60 fps). */
+export const PERIODIC_REFRESH_FRAMES = 3600;
 
 function buildCoalescedSignature(coalescer: ColorPassCoalescer): string {
   const count = coalescer.activeGroupCount;
@@ -45,15 +49,19 @@ function snapshotCoalescedGroups(coalescer: ColorPassCoalescer): CoalescedGpuGro
 }
 
 /**
- * Change-gated publisher for coalesced GPU render-pass membership.
- * Steady-state frames with unchanged topology perform zero object or event allocations.
+ * Change-gated, cooldown-throttled publisher for coalesced GPU render-pass membership.
+ * Updates `statsTarget.coalescedGpuPasses` immediately on every topology change while
+ * rate-limiting non-empty `render.gpu_coalesced` obs events to avoid D1 event spam under
+ * frustum-culling oscillations. Steady-state frames perform zero object allocations.
  */
 export class CoalescedGpuTelemetry {
   #lastSignature = '';
-  #lastPeriodicFrame = -1;
+  #lastObsSignature = '';
+  #lastObsFrame = -1;
+  #dirtyObs = false;
   #lastGroups: CoalescedGpuGroups = {};
 
-  /** Updates `statsTarget.coalescedGpuPasses` and emits `render.gpu_coalesced` on changes or periodic refresh. */
+  /** Updates `statsTarget.coalescedGpuPasses` and emits `render.gpu_coalesced` with trailing-edge rate limiting. */
   update(
     coalescer: ColorPassCoalescer,
     frameIndex: number,
@@ -62,19 +70,39 @@ export class CoalescedGpuTelemetry {
     const count = coalescer.activeGroupCount;
     if (count === 0 && this.#lastSignature === '') return;
 
+    const prevSig = this.#lastSignature;
     const sig = buildCoalescedSignature(coalescer);
-    if (sig !== this.#lastSignature) {
+    if (sig !== prevSig) {
       const groups = sig.length > 0 ? snapshotCoalescedGroups(coalescer) : {};
       this.#lastSignature = sig;
       this.#lastGroups = groups;
-      this.#lastPeriodicFrame = frameIndex;
       statsTarget.coalescedGpuPasses = groups;
-      obs.event(COALESCED_GPU_PASSES_EVENT, { groups });
+
+      const shouldEmitNow =
+        prevSig === '' ||
+        sig === '' ||
+        this.#lastObsFrame < 0 ||
+        frameIndex - this.#lastObsFrame >= MIN_OBS_EMIT_INTERVAL_FRAMES;
+
+      if (shouldEmitNow) {
+        this.#lastObsFrame = frameIndex;
+        this.#lastObsSignature = sig;
+        this.#dirtyObs = false;
+        obs.event(COALESCED_GPU_PASSES_EVENT, { groups });
+      } else {
+        this.#dirtyObs = sig !== this.#lastObsSignature;
+      }
       return;
     }
 
-    if (sig.length > 0 && frameIndex - this.#lastPeriodicFrame >= PERIODIC_REFRESH_FRAMES) {
-      this.#lastPeriodicFrame = frameIndex;
+    if (
+      sig.length > 0 &&
+      ((this.#dirtyObs && frameIndex - this.#lastObsFrame >= MIN_OBS_EMIT_INTERVAL_FRAMES) ||
+        frameIndex - this.#lastObsFrame >= PERIODIC_REFRESH_FRAMES)
+    ) {
+      this.#lastObsFrame = frameIndex;
+      this.#lastObsSignature = sig;
+      this.#dirtyObs = false;
       obs.event(COALESCED_GPU_PASSES_EVENT, { groups: this.#lastGroups });
     }
   }
@@ -82,7 +110,9 @@ export class CoalescedGpuTelemetry {
   /** Clears cached topology state on renderer teardown or device loss. */
   reset(statsTarget?: { coalescedGpuPasses?: CoalescedGpuGroups }): void {
     this.#lastSignature = '';
-    this.#lastPeriodicFrame = -1;
+    this.#lastObsSignature = '';
+    this.#lastObsFrame = -1;
+    this.#dirtyObs = false;
     this.#lastGroups = {};
     if (statsTarget) statsTarget.coalescedGpuPasses = {};
   }
