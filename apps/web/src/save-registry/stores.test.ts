@@ -25,7 +25,9 @@ const SOURCES: Record<string, string> = import.meta.glob<string>(
 /** Storage-looking names in the source that are not stores, each with the reason. */
 const NOT_STORAGE = new Map<string, string>([
   ['arcward.app', 'the site address'],
+  ['arcward.audio.peekSharedAudioGestureContext', 'a Symbol.for key, in memory only'],
   ['arcward.detmathSeed.bootstrappedScopes', 'a Symbol.for key, in memory only'],
+  ['arcward.renderWorker.prewarmedScopes', 'a Symbol.for key, in memory only'],
   ['arcward-testkit-browser-slots', 'a Web Locks name in the test kit'],
 ]);
 
