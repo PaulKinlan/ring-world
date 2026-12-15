@@ -2,6 +2,16 @@ import { PROTOCOL_VERSION, type WorkerScope } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { shotFrameScope } from './shot-frame.ts';
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function fixture() {
   const sent = vi.fn();
   const scope: WorkerScope = {
@@ -9,8 +19,8 @@ function fixture() {
     addEventListener: vi.fn(),
     crossOriginIsolated: true,
   };
-  const work = Promise.withResolvers<void>();
-  const loss = Promise.withResolvers<{ message: string }>();
+  const work = deferred<void>();
+  const loss = deferred<{ message: string }>();
   const device = { queue: { onSubmittedWorkDone: () => work.promise }, lost: loss.promise };
   const frame = { v: PROTOCOL_VERSION, type: 'firstFrame', ms: 6148 };
   const shot = shotFrameScope(scope, () => device);
@@ -35,17 +45,25 @@ describe('bench shot first submission', () => {
     const message = 'A valid external Instance reference no longer exists';
     loss.resolve({ message });
     work.resolve();
-    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith({
-      v: PROTOCOL_VERSION, type: 'fatal', reason: expect.stringContaining(message),
-    }));
+    await vi.waitFor(() =>
+      expect(sent).toHaveBeenCalledWith({
+        v: PROTOCOL_VERSION,
+        type: 'fatal',
+        reason: expect.stringContaining(message),
+      }),
+    );
     expect(sent).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces queue rejection even without a loss notification', async () => {
     const { sent, work } = fixture();
     work.reject(new Error('queue failed'));
-    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith({
-      v: PROTOCOL_VERSION, type: 'fatal', reason: expect.stringContaining('queue failed'),
-    }));
+    await vi.waitFor(() =>
+      expect(sent).toHaveBeenCalledWith({
+        v: PROTOCOL_VERSION,
+        type: 'fatal',
+        reason: expect.stringContaining('queue failed'),
+      }),
+    );
   });
 });
