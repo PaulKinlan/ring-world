@@ -43,6 +43,7 @@ for (const grade of [0, 0.22, -0.22]) {
     assert.equal(previous, floor);
     const plinth = [];
     const eaves = [];
+    const bed = [];
     for (const i of items) {
       const [a, b, h] = extents[i.kind];
       const [sx, sy, sz] = i.size;
@@ -59,7 +60,12 @@ for (const grade of [0, 0.22, -0.22]) {
       if (i.kind === 'stone-wall' && i.h < floor - 0.01 && x > -2.3) {
         assert.ok(i.h <= ground(i.s, i.u));
         assert.ok(Math.abs(i.h + h * sz - floor) < 1e-6);
-        plinth.push(x);
+        // Top of the tapered coping is narrower than its base.
+        const half = 0.26 * 0.88 * sy;
+        plinth.push({ left: x - half, right: x + half });
+      } else if (i.kind === 'timber-beam' && Math.abs(y + 3.64) < 0.01) {
+        bed.push(i);
+        assert.ok(Math.abs(y) - dy > 3.1);
       } else if (i.kind === 'roof-slate') {
         // At the bearing line, not the cantilevered drip edge.
         const bearing = items.find(
@@ -71,6 +77,8 @@ for (const grade of [0, 0.22, -0.22]) {
         );
         assert.ok(bearing);
         const offset = Math.abs((bearing.u - i.u) * c - (bearing.s - i.s) * s);
+        assert.ok(offset < 1.1 * sx * Math.cos(pitch));
+        assert.ok(y * i.pitchRad < 0);
         assert.ok(
           Math.abs(i.h - offset * Math.tan(pitch) - (floor + 2.4 * bearing.size[2])) < 0.05,
         );
@@ -81,8 +89,20 @@ for (const grade of [0, 0.22, -0.22]) {
         assert.ok(bottom > floor + 1.8, i.kind);
     }
     assert.equal(new Set(eaves.map(String)).size, 4);
-    plinth.sort((a, b) => a - b);
-    assert.ok(plinth.length >= 4);
-    for (const [j, x] of plinth.entries()) assert.ok(x - (plinth[j - 1] ?? x) <= 1.14);
+    plinth.sort((a, b) => a.left - b.left);
+    let edge = -2.2;
+    for (const slab of plinth) {
+      assert.ok(slab.left <= edge);
+      edge = slab.right;
+    }
+    assert.ok(edge >= 2.2);
+    assert.equal(bed.length, 4);
+    for (const [j, segment] of bed.entries()) {
+      const next = bed[j + 1];
+      if (!next) break;
+      const drop = ground(segment.s, segment.u) - ground(next.s, next.u);
+      assert.ok(Math.sign(segment.h - next.h) === (Math.sign(drop) || 1));
+      assert.ok(Math.abs(next.h - segment.h - 2 * Math.tan(segment.pitchRad)) < 1e-6);
+    }
   });
 }
