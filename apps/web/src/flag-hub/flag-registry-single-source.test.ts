@@ -96,9 +96,14 @@ describe('URL flags and the Flag Hub share one registry', () => {
     }
   });
 
-  it('resolves namespace reads without treating unrelated lists as flags', () => {
-    const source = "flagList.includes(wg.TREE_OF_LIFE_FLAG); list.includes('shader-f16')";
-    expect([...flagNames(source)]).toEqual(['tree-of-life']);
+  it('resolves named imports through aliases without treating unrelated lists as flags', () => {
+    const source = `
+      const enabled = Array.isArray(flags) ? flags : [];
+      enabled.includes(TREE_OF_LIFE_FLAG);
+      enabled.includes('new-setting');
+      list.includes('shader-f16');
+    `;
+    expect([...flagNames(source)]).toEqual(['tree-of-life', 'new-setting']);
   });
 
   it('lists every flag the code reads in the Flag Hub', () => {
