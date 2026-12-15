@@ -3,7 +3,7 @@
 import type { App } from '../app.ts';
 import type { FieldGuideController } from '../field-guide/boot.ts';
 
-export interface FieldGuideLazyLauncher {
+interface FieldGuideLazyLauncher {
   launch(): Promise<boolean>;
   isLoaded(): boolean;
   stop(): void;
