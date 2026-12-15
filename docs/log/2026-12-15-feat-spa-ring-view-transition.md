@@ -23,5 +23,5 @@
    - Preserved `apps/web/src/skeleton/spa-ring-nav.test.ts` unchanged (`8/8` passing, `0` regressions).
 
 ## Verification
-- Stage 1 (`0` Chromium): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — pending on committed head.
-- Stage 2 (full browser `pnpm check --strict`): pending `[chromium-slot]`.
+- Stage 1 (`0` Chromium, `0dcd05fd0`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — **`pnpm check passed on 0dcd05fd0 in 39 s`** (`repo checks` `24/24` in `5.0 s`, `@arcward/web` `4/4` uncached in `33.5 s`: `lint` `1813` clean, `typecheck`, `build`, `test:node` `473/473` files / `2879/2879` tests, `bundle-budget: passed`).
+- Stage 2 (full browser `pnpm check --strict` merged onto `origin/main@7ebc39a3d`, incl. real Chromium `spa-ring-nav.browser.test.ts` + full `@arcward/web` browser suite): recorded in the exact-head PR receipt comment on `PR #6629`.
