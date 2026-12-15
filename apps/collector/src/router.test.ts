@@ -21,8 +21,9 @@ function makeEnv(
             headers: { 'Content-Type': 'text/html; charset=utf-8' },
           });
         }
-        return new Response(hit.body ?? '', {
-          status: hit.status ?? 200,
+        const status = hit.status ?? 200;
+        return new Response(status === 204 || status === 304 ? null : (hit.body ?? ''), {
+          status,
           headers: hit.headers ?? {},
         });
       },
@@ -279,5 +280,38 @@ describe('router public /changelog, /benchmarks, feeds, and /_/benchmarks/summar
     expect(benchRes.status).toBe(200);
     expect(await benchRes.text()).toContain('Arcward Benchmarks');
     expect(assetRequests).toEqual(['GET /benchmarks/']);
+  });
+
+  it('preserves HTML CSP, COOP/COEP, and no-cache, no-transform across 304 static HTML & /help/webgpu.html (#6478)', async () => {
+    const env = makeEnv({
+      '/benchmarks/': {
+        status: 304,
+        body: '',
+        headers: {},
+      },
+      '/help/webgpu.html': {
+        status: 200,
+        body: '<!doctype html><main>WebGPU Help</main>',
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      },
+    });
+
+    const benchReq = new Request('https://arcward.app/benchmarks', {
+      headers: { 'If-None-Match': '"abc"' },
+    });
+    const bench304 = withHeaders(await route(benchReq, env), benchReq, env);
+    expect(bench304.status).toBe(304);
+    expect(bench304.headers.get('Cache-Control')).toBe('no-cache, no-transform');
+    expect(bench304.headers.get('Content-Security-Policy')).toContain("script-src 'self'");
+    expect(bench304.headers.get('Cross-Origin-Opener-Policy')).toContain('same-origin');
+    expect(bench304.headers.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
+
+    const helpReq = new Request('https://arcward.app/help/webgpu.html');
+    const helpRes = withHeaders(await route(helpReq, env), helpReq, env);
+    expect(helpRes.status).toBe(200);
+    expect(helpRes.headers.get('Cache-Control')).toBe('no-cache, no-transform');
+    expect(helpRes.headers.get('Content-Security-Policy')).toContain("script-src 'self'");
+    expect(helpRes.headers.get('Cross-Origin-Opener-Policy')).toContain('same-origin');
+    expect(helpRes.headers.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
   });
 });
