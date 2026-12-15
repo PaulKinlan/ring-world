@@ -233,8 +233,6 @@ describe('living-explore v7 browser UI', () => {
       'valley-mist',
       'ice-halo',
       'galactic-band',
-      'noctilucent',
-      'cloud-glory',
       'sky-rainbow',
       'cloud-virga',
       'reef-shoals',

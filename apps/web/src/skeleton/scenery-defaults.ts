@@ -34,7 +34,7 @@ export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
   'canyon-shimmer',
   'cirrus-wisps',
   'cliff-spray',
-  'cloud-glory',
+  'cloud-glories',
   'coastal-surf',
   'diamond-dust',
   'dune-saltation',
