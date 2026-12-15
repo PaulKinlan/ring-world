@@ -456,11 +456,17 @@ describe('createResolutionGovernor', () => {
     expect(() => showUnsupported(null as never, [] as never)()).not.toThrow();
 
     expect(MOBILE_SHELL_CSS).not.toContain('!important');
-    expect(MOBILE_SHELL_CSS).toContain('html.aw-clean .aw-mobile-hint');
-    expect(MOBILE_SHELL_CSS).toContain('body.aw-clean .aw-mobile-hint');
-    expect(MOBILE_SHELL_CSS).toContain('.aw-clean .aw-mobile-hint');
-    expect(MOBILE_SHELL_CSS).toContain('.aw-ui.aw-clean .aw-mobile-hint');
-    expect(MOBILE_SHELL_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-mobile-hint');
+    for (const cls of ['.aw-mobile-start', '.aw-mobile-hint', '.aw-mobile-full']) {
+      expect(MOBILE_SHELL_CSS).toContain(`html.aw-clean ${cls}`);
+      expect(MOBILE_SHELL_CSS).toContain(`body.aw-clean ${cls}`);
+      expect(MOBILE_SHELL_CSS).toContain(`.aw-clean ${cls}`);
+      expect(MOBILE_SHELL_CSS).toContain(`.aw-ui.aw-clean ${cls}`);
+      expect(MOBILE_SHELL_CSS).toContain(`body:has(.aw-ui.aw-clean) ${cls}`);
+    }
+    expect(MOBILE_SHELL_CSS).toContain('.aw-mobile-hint[hidden]');
+    expect(MOBILE_SHELL_CSS).toContain('.aw-mobile-hint-dismiss');
+    expect(MOBILE_SHELL_CSS).toContain('.aw-mobile-hint-dismiss:focus-visible');
+    expect(MOBILE_SHELL_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(MOBILE_SHELL_CSS).toContain('.aw-mobile-full:focus-visible');
     expect(MOBILE_SHELL_CSS).toContain('@media (forced-colors: active)');
     expect(MOBILE_SHELL_CSS).toContain('forced-color-adjust: auto;');

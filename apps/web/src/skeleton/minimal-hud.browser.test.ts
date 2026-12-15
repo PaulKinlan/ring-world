@@ -14,6 +14,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
+import { attachFirstLight } from '../first-light/boot.ts';
 import audioSoundscapeFlag from '../flags/audio-soundscape.ts';
 import controlsGuideFlag from '../flags/controls-guide.ts';
 import craftFlag from '../flags/craft.ts';
@@ -38,6 +39,7 @@ import firstLapFlag from '../flags/web-first-lap.ts';
 import seasonLookFlag from '../flags/web-season-look.ts';
 import vistaHuntsFlag from '../flags/web-vista-hunts.ts';
 import worldLabFlag from '../flags/world-lab.ts';
+import { installMobileShell } from '../mobile/shell.ts';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
 class FakeWorker extends EventTarget {
@@ -247,10 +249,11 @@ describe('minimal default HUD on bare / (#5224)', () => {
       ),
     ).toHaveLength(0);
 
-    // Check zero pairwise collisions among visible HUD cards at 1440x900 and 390x844.
+    // Check zero pairwise collisions among visible HUD cards at 1440x900, 390x844, and 844x390.
     for (const [w, h] of [
       [1440, 900],
       [390, 844],
+      [844, 390],
     ] as const) {
       await page.viewport(w, h);
       await new Promise((r) => setTimeout(r, 40));
@@ -465,5 +468,56 @@ describe('minimal default HUD on bare / (#5224)', () => {
       },
       { interval: 10, timeout: 10_000 },
     );
+  });
+
+  it('defers .aw-first-light behind .aw-mobile-start and keeps mobile-shell overlays clear at 390x844 and 844x390 (#6551)', async () => {
+    await page.viewport(390, 844);
+    sk = await bootRoute('?telemetry=off');
+    const canvas = document.querySelector<HTMLElement>('canvas') as HTMLElement;
+    const shell = installMobileShell(document, {
+      canvas,
+      portraitHintHideMs: 0,
+      report: () => {},
+    });
+    const fl = attachFirstLight(sk.app, { getRingContext: () => null });
+    try {
+      const start = document.querySelector<HTMLButtonElement>('.aw-mobile-start');
+      const flEl = document.querySelector<HTMLElement>('.aw-first-light');
+      expect(start).not.toBeNull();
+      expect(flEl?.hidden).toBe(true);
+
+      start?.click();
+      expect(flEl?.hidden).toBe(false);
+
+      for (const [w, h] of [
+        [390, 844],
+        [844, 390],
+      ] as const) {
+        await page.viewport(w, h);
+        await new Promise((r) => setTimeout(r, 40));
+        const hintEl = document.querySelector<HTMLElement>('.aw-mobile-hint');
+        if (h > w) expect(visibleRect(hintEl)).not.toBeNull();
+        else expect(visibleRect(hintEl)).toBeNull();
+
+        const flRect = visibleRect(flEl);
+        expect(flRect).not.toBeNull();
+        if (!flRect) continue;
+        for (const el of [
+          hintEl,
+          document.querySelector<HTMLElement>('.aw-mobile-full'),
+          ...document.querySelectorAll('#arcward-ui .aw-panel'),
+        ]) {
+          const r = visibleRect(el);
+          if (!r) continue;
+          const label = el?.getAttribute('data-panel') ?? el?.className ?? 'unknown';
+          expect(rectsOverlap(flRect, r), `.aw-first-light overlapped ${label} at ${w}x${h}`).toBe(
+            false,
+          );
+        }
+      }
+    } finally {
+      fl.stop();
+      shell.dispose();
+    }
   });
 });

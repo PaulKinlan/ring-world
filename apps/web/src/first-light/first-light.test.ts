@@ -810,4 +810,63 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     );
     expect(prompt).toMatch(/^Look up at the arch · Approach the monolith ahead/);
   });
+
+  it('defers visibility and timer while .aw-mobile-start is visible and updates mobile CSS offsets/tap target (#6551)', () => {
+    expect(FIRST_LIGHT_CSS).toContain('body:has(.aw-mobile-hint:not([hidden])) .aw-first-light');
+    expect(FIRST_LIGHT_CSS).toContain('.aw-fl-dismiss { min-width: 44px; min-height: 44px; }');
+
+    let mobileStartVisible = true;
+    let now = 1_000;
+    const docListeners = new Map<string, Set<() => void>>();
+    const baseDom = makeFakeDom();
+    const doc = Object.assign(baseDom.doc as unknown as Record<string, unknown>, {
+      querySelector: (sel: string) =>
+        sel === '.aw-mobile-start:not([hidden])' && mobileStartVisible ? {} : null,
+      addEventListener: (ev: string, fn: () => void) => {
+        let s = docListeners.get(ev);
+        if (!s) {
+          s = new Set();
+          docListeners.set(ev, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        docListeners.get(ev)?.delete(fn);
+      },
+    }) as unknown as Document;
+
+    const { app, listeners } = makeFakeApp();
+    const ctrl = attachFirstLight(app, {
+      doc,
+      win: baseDom.win,
+      nowMs: () => now,
+      getRingContext: () => null,
+    });
+    const pill = baseDom.body.children.find((c) => c.className === 'aw-first-light');
+    expect(pill?.hidden).toBe(true);
+    expect(listeners.get('view')?.size ?? 0).toBe(0);
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(1);
+
+    // Advance clock before dismissing start: startedAtMs resets to dismiss time once shown.
+    now = 9_500;
+    mobileStartVisible = false;
+    for (const fn of [...(docListeners.get('arcward:mobile-start-dismissed') ?? [])]) fn();
+    expect(pill?.hidden).toBe(false);
+    expect(ctrl.getState().startedAtMs).toBe(9_500);
+    expect(listeners.get('view')?.size ?? 0).toBe(1);
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(0);
+    ctrl.stop();
+
+    // Stopping while still deferred cleans up the document listener without showing the pill.
+    mobileStartVisible = true;
+    const ctrl2 = attachFirstLight(app, {
+      doc,
+      win: baseDom.win,
+      nowMs: () => now,
+      getRingContext: () => null,
+    });
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(1);
+    ctrl2.stop();
+    expect(docListeners.get('arcward:mobile-start-dismissed')?.size ?? 0).toBe(0);
+  });
 });
