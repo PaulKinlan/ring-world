@@ -155,7 +155,10 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
 
   it('composes stored and live accessibility gains with each balanced bus, even across status sync', () => {
     const storage = makeMemoryStorage();
-    storage.setItem(AUDIO_A11Y_STORAGE_KEY, JSON.stringify({ ambienceGain: 0.5, effectsGain: 0.2 }));
+    storage.setItem(
+      AUDIO_A11Y_STORAGE_KEY,
+      JSON.stringify({ ambienceGain: 0.5, effectsGain: 0.2 }),
+    );
     const doc = new EventTarget();
     const gains = new Map<string, number>();
     const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
@@ -178,11 +181,15 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       craft: mix.movement * base.craft * 0.2,
       weather: mix.weather * base.weather * 0.5,
     });
-    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT_NAME, { detail: { effectsGain: 0 } }));
+    doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT_NAME, { detail: { effectsGain: 0 } }),
+    );
     expect(gains.get('fauna')).toBe(0);
-    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_EVENT_NAME, {
-      detail: { active: true, preferences: { ambienceGain: 0.25 } },
-    }));
+    doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_EVENT_NAME, {
+        detail: { active: true, preferences: { ambienceGain: 0.25 } },
+      }),
+    );
     ctrl.setChannel('habitat', 1);
     doc.dispatchEvent(new Event(AUDIO_DIRECTOR_STATUS_EVENT_NAME));
     expect(gains.get('soundscape')).toBe(base.soundscape * 0.25);
