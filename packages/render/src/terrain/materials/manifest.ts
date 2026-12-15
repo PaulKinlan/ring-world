@@ -167,6 +167,20 @@ export function selectSurfaceFormat(features: { has(feature: string): boolean })
   return features.has('texture-compression-bc') ? 'bc' : 'fallback';
 }
 
+/** Resolves `(tier, format)` pair, falling back cleanly from `'2k'` to `'1k'` for `'fallback'` PNGs. */
+export function resolveSurfaceFormatPair(
+  entry: SurfaceManifestEntry,
+  tier: SurfaceTier,
+  format: SurfaceFormat,
+): SurfaceFormatPair {
+  const pair =
+    format === 'bc'
+      ? entry.tiers[tier].bc
+      : (entry.tiers[tier].fallback ?? entry.tiers['1k'].fallback);
+  if (!pair) throw new Error(`surface manifest missing ${tier}/${format} for "${entry.id}"`);
+  return pair;
+}
+
 /** Returns true when `id` is a recognized packed surface identifier. */
 export function isSurfaceId(id: string): id is SurfaceId {
   return Object.hasOwn(SURFACE_INDEX, id);

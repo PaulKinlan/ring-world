@@ -6,6 +6,7 @@ import { obs } from '@arcward/obs';
 import { parseKtx2Bc5 } from './ktx2.ts';
 import {
   fetchSurfaceManifest,
+  resolveSurfaceFormatPair,
   resolveSurfaceUrl,
   SURFACE_COUNT,
   SURFACE_DEFAULTS,
@@ -530,13 +531,7 @@ export function createSurfaceLibrary(
     gen: number,
     signal: AbortSignal,
   ): Promise<void> {
-    const pair =
-      format === 'bc'
-        ? entry.tiers[targetTier].bc
-        : (entry.tiers[targetTier].fallback ?? entry.tiers['1k'].fallback);
-    if (!pair) {
-      throw new Error(`surface manifest missing ${targetTier}/${format} for "${entry.id}"`);
-    }
+    const pair = resolveSurfaceFormatPair(entry, targetTier, format);
     const [normalBytes, hrBytes] = await Promise.all([
       fetchBytes(resolveSurfaceUrl(baseUrl, pair.normal.path), signal),
       fetchBytes(resolveSurfaceUrl(baseUrl, pair.hr.path), signal),
@@ -564,11 +559,8 @@ export function createSurfaceLibrary(
 
   function allocateTierArrays(manifest: SurfaceManifest, targetTier: SurfaceTier): void {
     const first = manifest.surfaces[0];
-    const sample =
-      format === 'bc'
-        ? first?.tiers[targetTier].bc
-        : (first?.tiers[targetTier].fallback ?? first?.tiers['1k'].fallback);
-    if (!sample) throw new Error(`surface manifest missing tier ${targetTier}/${format}`);
+    if (!first) throw new Error(`surface manifest missing tier ${targetTier}/${format}`);
+    const sample = resolveSurfaceFormatPair(first, targetTier, format);
     const gpuFormat: GPUTextureFormat = format === 'bc' ? 'bc5-rg-unorm' : 'rgba8unorm';
     const nMips =
       format === 'bc'
