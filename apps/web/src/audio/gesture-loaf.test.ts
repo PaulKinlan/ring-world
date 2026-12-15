@@ -551,8 +551,13 @@ describe('#6281 gesture audio unlock & lazy-flag LoAF fixes', () => {
       doc,
       enableAudio: true,
       storage: null,
-      spec,
     });
+    building.sync(
+      [],
+      { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+      spec,
+      undefined,
+    );
     const transit = createTransitAudioBridge({
       win,
       doc,
