@@ -364,7 +364,9 @@ export function attachRingOfTheDay(
     if (stopped) return;
     ev.preventDefault();
     setCollapsed(false);
-    past.focus?.();
+    const detail = (ev as CustomEvent<{ readonly openCalendar?: boolean } | undefined>).detail;
+    if (detail?.openCalendar === true) showCalendar();
+    else past.focus?.();
   };
   doc.addEventListener?.('arcward:open-ring-of-the-day', onOpenTool);
   const tickMs = options.tickMs ?? DEFAULT_TICK_MS;

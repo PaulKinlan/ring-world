@@ -2,10 +2,9 @@
 // Keeps `0 B` off bare `/` cold boot while letting users open Field Guide, Seeds & Groves,
 // and Ring of the Day without a page reload.
 import type { App } from '../app.ts';
-import type { DayGalleryController } from '../day-gallery/boot.ts';
 import type { FieldGuideController } from '../field-guide/boot.ts';
-import type { RingOfTheDayController } from '../ring-of-the-day/boot.ts';
 import type { SeedCarryingController } from '../seed-carrying/boot.ts';
+import { loadOptInFlag } from '../skeleton/flag-manifest.ts';
 import { isFlagOptedOut } from './discovery-catalog.ts';
 
 interface ToolLazyLauncher {
@@ -107,32 +106,27 @@ export function createSeedCarryingLazyLauncher(
   );
 }
 
-interface RingOfTheDayBundle {
-  readonly card: RingOfTheDayController;
-  readonly gallery: DayGalleryController;
-}
-
 export function createRingOfTheDayLazyLauncher(
   app: App,
   isDisposed: () => boolean,
 ): ToolLazyLauncher {
-  return createLazyToolLauncher<RingOfTheDayBundle>(
+  return createLazyToolLauncher<(() => void) | undefined>(
     isDisposed,
-    () =>
-      Promise.all([import('../ring-of-the-day/boot.ts'), import('../day-gallery/boot.ts')]).then(
-        ([{ attachRingOfTheDay }, { attachDayGallery }]) => ({
-          card: attachRingOfTheDay(app),
-          gallery: attachDayGallery(app),
+    async () => {
+      const flag = await loadOptInFlag('ring-of-the-day');
+      if (!flag?.apply) throw new Error('missing ring-of-the-day lazy flag');
+      return flag.apply(app);
+    },
+    (_stopFn, firstLoad) => {
+      if (firstLoad || typeof document === 'undefined') return;
+      document.dispatchEvent(
+        new CustomEvent('arcward:open-ring-of-the-day', {
+          cancelable: true,
+          detail: { openCalendar: true },
         }),
-      ),
-    (bundle, firstLoad) => {
-      bundle.card.setCollapsed(false);
-      if (!firstLoad) bundle.card.openCalendar();
+      );
     },
-    (bundle) => {
-      bundle.card.stop();
-      bundle.gallery.stop();
-    },
+    (stopFn) => stopFn?.(),
   );
 }
 

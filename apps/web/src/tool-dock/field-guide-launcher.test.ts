@@ -207,12 +207,12 @@ describe('tool-dock field-guide in-page lazy launcher (#6445)', () => {
         detail: { id: 'ring-of-the-day', flag: 'ring-of-the-day', active: false },
       }),
     );
+    await vi.dynamicImportSettled();
     await new Promise((r) => setTimeout(r, 0));
 
     expect(navigate).not.toHaveBeenCalled();
     expect(mockState.seedAttachCalls).toBe(1);
     expect(mockState.rotdAttachCalls).toBe(1);
-    expect(mockState.rotdCollapsedCalls).toEqual([false]);
     expect(mockState.rotdCalendarCalls).toBe(0);
     expect(published.at(-1)?.items.find((i) => i.id === 'seed-carrying')).toMatchObject({
       active: true,
@@ -224,6 +224,11 @@ describe('tool-dock field-guide in-page lazy launcher (#6445)', () => {
     });
 
     // Repeat triggers reopen seed panel and open calendar without duplicate mounts.
+    const calendarRequests: unknown[] = [];
+    docTarget.addEventListener('arcward:open-ring-of-the-day', (ev) => {
+      calendarRequests.push((ev as CustomEvent<unknown>).detail);
+      ev.preventDefault();
+    });
     docTarget.dispatchEvent(
       new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
         detail: { id: 'seed-carrying', flag: 'seed-carrying', active: true },
@@ -234,10 +239,10 @@ describe('tool-dock field-guide in-page lazy launcher (#6445)', () => {
         detail: { id: 'ring-of-the-day', flag: 'ring-of-the-day', active: true },
       }),
     );
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
     expect(mockState.seedAttachCalls).toBe(1);
     expect(mockState.rotdAttachCalls).toBe(1);
-    expect(mockState.rotdCalendarCalls).toBe(1);
+    expect(calendarRequests).toEqual([{ openCalendar: true }]);
 
     detach();
     expect(mockState.seedStopCalls).toBe(1);

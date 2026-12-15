@@ -225,3 +225,11 @@ export async function resolveActiveLazyFlags(
   if (tasks.length > 0) await Promise.all(tasks);
   return on.map((flag) => (stubFlags.has(flag) ? (resolvedFlags.get(flag.name) ?? flag) : flag));
 }
+
+/** Loads a single opt-in flag module from the lazy opt-in manifest bundle on demand. */
+export async function loadOptInFlag(name: string): Promise<FeatureFlag | undefined> {
+  const loaded = resolvedFlags.get(name);
+  if (loaded) return loaded;
+  await ensureOptInLazyFlags();
+  return resolvedFlags.get(name);
+}
