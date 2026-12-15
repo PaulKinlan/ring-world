@@ -92,12 +92,11 @@ export const PERMISSIONS_POLICY = [
 ].join(', ');
 
 /**
- * Trusted Types, report-only (task launch-security-headers): violations reach the reports
- * endpoint while the `innerHTML` sinks in apps/web and packages/ui are moved to policies.
- * Sent only when reporting is on; without `report-to` it would only add console noise.
+ * Enforced Trusted Types directives (#5918, #6628): every DOM script/worker/worklet sink
+ * routes through the single shared `'arcward'` policy (no `'default'` policy exists).
+ * Included directly in `documentPolicy` (enforced on prod/preview, report-only in dev).
  */
-export const TRUSTED_TYPES_REPORT_ONLY =
-  "require-trusted-types-for 'script'; trusted-types arcward default; report-to default";
+export const TRUSTED_TYPES_DIRECTIVES = "require-trusted-types-for 'script'; trusted-types arcward";
 
 function documentPolicy(request: Request, optedOut: boolean, pathname: string): string {
   const nonce = scriptNonces.get(request);
@@ -115,6 +114,7 @@ function documentPolicy(request: Request, optedOut: boolean, pathname: string): 
     "object-src 'none'",
     "base-uri 'none'",
     "frame-ancestors 'none'",
+    TRUSTED_TYPES_DIRECTIVES,
     ...(optedOut ? [] : ['report-to default']),
   ].join('; ');
 }
@@ -458,16 +458,13 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   }
   if (isHtml) {
     out.headers.set('X-Content-Type-Options', 'nosniff');
-    // Vite workbenches and the local collector fixture include inline scripts.
+    // Vite workbenches, Vite dev HMR (blob SharedWorker), and the local collector fixture run report-only.
     const reportOnly =
       (env.CSP_MODE ?? (env.ENV === 'dev' ? 'report-only' : 'enforce')) === 'report-only';
     out.headers.append(
       reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
       documentPolicy(request, opts.optedOut, url.pathname),
     );
-    if (!opts.optedOut) {
-      out.headers.append('Content-Security-Policy-Report-Only', TRUSTED_TYPES_REPORT_ONLY);
-    }
     if (isOkOrNotModified && !out.headers.has('Cache-Control')) {
       out.headers.set('Cache-Control', 'no-cache');
     }

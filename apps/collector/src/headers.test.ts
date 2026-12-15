@@ -14,7 +14,7 @@ import {
   PERMISSIONS_POLICY,
   securityHeaders,
   staticAssetHeaders,
-  TRUSTED_TYPES_REPORT_ONLY,
+  TRUSTED_TYPES_DIRECTIVES,
   withHeaders,
 } from './headers.ts';
 import worker from './worker.ts';
@@ -140,24 +140,27 @@ describe('document CSP', () => {
         "object-src 'none'",
         "base-uri 'none'",
         "frame-ancestors 'none'",
+        "require-trusted-types-for 'script'",
+        'trusted-types arcward',
         'report-to default',
       ]),
     );
-    // Only the Trusted Types staging policy is report-only in enforce mode.
-    expect(h.get('Content-Security-Policy-Report-Only')).toBe(TRUSTED_TYPES_REPORT_ONLY);
+    // Trusted Types is enforced in Content-Security-Policy; no redundant report-only header (#6628).
+    expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
     expect(h.get('Reporting-Endpoints')).toBe('default="https://a.test/_/reports"');
   });
 
   it('can stage reporting without weakening isolation and respects telemetry opt-out', () => {
     const h = documentHeaders('report-only');
     expect(h.get('Content-Security-Policy-Report-Only')).toBe(
-      `${documentHeaders('enforce').get('Content-Security-Policy')}, ${TRUSTED_TYPES_REPORT_ONLY}`,
+      documentHeaders('enforce').get('Content-Security-Policy'),
     );
     expect(h.has('Content-Security-Policy')).toBe(false);
     expect(h.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
     for (const optOut of [{ 'Sec-GPC': '1' }, { Cookie: 'arcward_telemetry=off' }]) {
       const optedOut = documentHeaders('enforce', optOut);
       expect(optedOut.get('Content-Security-Policy')).toContain("default-src 'self'");
+      expect(optedOut.get('Content-Security-Policy')).toContain(TRUSTED_TYPES_DIRECTIVES);
       expect(optedOut.get('Content-Security-Policy')).not.toContain('report-to');
       expect(optedOut.has('Reporting-Endpoints')).toBe(false);
       expect(optedOut.has('Content-Security-Policy-Report-Only')).toBe(false);
@@ -724,9 +727,8 @@ describe('public /changelog and /benchmarks headers (#5630)', () => {
       const scriptSrc = csp.split('; ').find((d) => d.startsWith('script-src ')) ?? '';
       expect(scriptSrc, path).toMatch(/^script-src 'self'(?:\s|$)/);
       expect(scriptSrc, path).not.toContain("'unsafe-inline'");
-      expect(out.headers.get('Content-Security-Policy-Report-Only'), path).toBe(
-        TRUSTED_TYPES_REPORT_ONLY,
-      );
+      expect(csp, path).toContain(TRUSTED_TYPES_DIRECTIVES);
+      expect(out.headers.has('Content-Security-Policy-Report-Only'), path).toBe(false);
       expect(out.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
       expect(out.headers.get('Cross-Origin-Opener-Policy'), path).toContain('same-origin');
       expect(out.headers.get('Cross-Origin-Embedder-Policy'), path).toContain('require-corp');

@@ -6,6 +6,7 @@ import { SKY_PRESETS, skyPresetById, withLightKind } from '../sky/presets.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import {
   applyCloudClimateToPass,
+  applyWorkbenchClimateSettings,
   type CloudClimateInput,
   type CloudClimateMode,
   deriveCloudClimate,
@@ -56,6 +57,22 @@ describe('sky-valley cloud climate derivation (#6495)', () => {
     expect(out.ridgeBreak01).toBe(0);
     expect(out.wispStretch01).toBe(0);
     expect(out.plateBand01).toBe(0);
+  });
+
+  it('clears reused workbench diagnostics when switching from cylinder dusk to off', () => {
+    const state = scratchCloudClimateState();
+    const target = { layer: { ...STAND_IN_LAYER }, typeModStrength: 1 };
+    const base = { ...STAND_IN_LAYER, coverage: 0.37 };
+    const apply = (ring: RingSpec, time: number, mode: CloudClimateMode) =>
+      applyWorkbenchClimateSettings(target, ring, 0, 0, time, mode, base, 'high', state);
+
+    apply(cylinderIsland3Spec(), 0.73, 'source-cylinder');
+    expect(state.sunVisible).toBeLessThan(1);
+    expect(state.skyShadeSync).toBeGreaterThan(0);
+
+    apply(greatSquaresSpec(), 0.5, 'off');
+    expect(state).toEqual({ ...scratchCloudClimateState(), layer: base });
+    expect(target).toEqual({ layer: base, typeModStrength: 1 });
   });
 
   it('is strictly deterministic for identical inputs across repeated and *Into calls', () => {

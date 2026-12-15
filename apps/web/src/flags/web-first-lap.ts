@@ -38,17 +38,21 @@ const flag: FeatureFlag = {
     const onError = () => {
       // Optional feature flag: dynamic load failure never blocks the game.
     };
+    const loadBoot = async () => {
+      const [mod] = await Promise.all([import('../first-lap/boot.ts'), app.ringReady]);
+      return mod;
+    };
     const onEarlyOpen = (ev: Event) => {
       if (stopped || mounted) return;
       ev.preventDefault();
       pendingOpen = true;
-      void import('../first-lap/boot.ts').then(mount, onError);
+      void loadBoot().then(mount, onError);
     };
     if (!explicit) doc?.addEventListener('arcward:open-first-lap', onEarlyOpen);
     if (explicit) {
-      void import('../first-lap/boot.ts').then(mount, onError);
+      void loadBoot().then(mount, onError);
     } else {
-      mountLazyFlag(() => import('../first-lap/boot.ts'), mount, {
+      mountLazyFlag(loadBoot, mount, {
         isStopped: () => stopped || mounted,
         onError,
       });
