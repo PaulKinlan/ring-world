@@ -44,7 +44,7 @@ import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts'
 import { isSharedEditsBridgeActive } from '../shared-edits/player-tools.ts';
 import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
-import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from '../skeleton/bare-launcher-flags.ts';
+import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from '../skeleton/digging-hotkey.ts';
 import { buildToolBrushOpForHit, extractDirtyChunkSyncBatch, resolveDigAimHit } from './aim.ts';
 import {
   DIG_HOW_TO_HINT,

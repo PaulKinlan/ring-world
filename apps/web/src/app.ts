@@ -26,7 +26,7 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
-import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
+import type { InputHandle, InputOptions } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
@@ -36,14 +36,7 @@ import {
   gpuHelpPlatform,
   needsGpuHelp,
 } from './gpu-help/classify.ts';
-import {
-  buildPerfDeviceInfo,
-  formatPerfDeviceEventFields,
-  PERF_DEVICE_EVENT,
-  recordAppRenderAdapterFlags,
-  recordAppRenderReady,
-  recordAppRenderSize,
-} from './perf-profiler/device.ts';
+import { attachLazyInput } from './lazy-input.ts';
 import {
   type BackingResolution,
   backingCanvasSizeForPreset,
@@ -869,6 +862,7 @@ export function startApp(opts: AppOptions): App {
   /** Resolves once sim has been sent its ring (after the start search, #284). */
   let ringSent: Promise<void> = Promise.resolve();
   let extraGenWorkersReady: Promise<void> = Promise.resolve();
+  let inputReady: Promise<void> = Promise.resolve();
 
   // (4) snapshots and channels.
   const genCount =
@@ -945,15 +939,24 @@ export function startApp(opts: AppOptions): App {
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
       render.send({ v: 1, type: 'setRing', spec });
+      let perfChain: Promise<void> = Promise.resolve();
+      const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
+        perfChain = perfChain
+          .then(() => import('./skeleton/boot-deferred.ts'))
+          .then(
+            (m) => (!stopped ? fn(m) : undefined),
+            () => {},
+          );
+      };
       const perfSizeSink: Sink = {
         name: 'app-perf-device',
         write(records) {
           if (stopped || !Array.isArray(records)) return;
           for (const rec of records) {
             if (rec?.k === 'event' && rec.n === 'render.size') {
-              recordAppRenderSize(app, rec.d);
+              qPerf((m) => m.recordAppRenderSize(app, rec.d));
             } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
-              recordAppRenderAdapterFlags(app, rec.d);
+              qPerf((m) => m.recordAppRenderAdapterFlags(app, rec.d));
             }
           }
         },
@@ -964,12 +967,14 @@ export function startApp(opts: AppOptions): App {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
-        obs.event(PERF_DEVICE_EVENT, formatPerfDeviceEventFields(buildPerfDeviceInfo(app)));
+        qPerf((m) =>
+          obs.event(m.PERF_DEVICE_EVENT, m.formatPerfDeviceEventFields(m.buildPerfDeviceInfo(app))),
+        );
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
-        recordAppRenderReady(app, m.adapter, m.features);
+        qPerf((mod) => mod.recordAppRenderReady(app, m.adapter, m.features));
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {
@@ -1137,22 +1142,21 @@ export function startApp(opts: AppOptions): App {
         name: 'input',
         ports: [live[0] as Worker, live[1] as Worker],
       });
-      const inputOpts: InputOptions = {
-        bindings: defaultBindings,
-        touch: false,
-        ...opts.inputOptions,
-      };
-      if (!app.shared) inputOpts.onPublish = () => writer.publish();
-      const input: InputHandle = startInput(opts.canvas, activeWiring.input, inputOpts);
-      adjustInputSpeed = input.adjustSpeed;
-      app.input = input;
-      exitInputPointerLock = input.exitPointerLock;
-      stops.push(() => {
-        adjustInputSpeed = undefined;
-        exitInputPointerLock = undefined;
-        app.input = undefined;
-        input.stop();
+      const lazyInput = attachLazyInput({
+        canvas: opts.canvas,
+        buffer: activeWiring.input,
+        onPublish: app.shared ? undefined : () => writer.publish(),
+        inputOptions: opts.inputOptions,
+        isStopped: () => stopped,
+        onInput(input) {
+          adjustInputSpeed = input?.adjustSpeed;
+          app.input = input;
+          exitInputPointerLock = input?.exitPointerLock;
+        },
+        onError: (err) => obs.error(err, { kind: 'boot.input' }),
       });
+      inputReady = lazyInput.ready;
+      stops.push(() => lazyInput.stop());
 
       const sizeWatcher = watchSize(
         opts.canvas,
@@ -1238,8 +1242,8 @@ export function startApp(opts: AppOptions): App {
     throw err;
   }
 
-  // Started once sim has its ring and secondary worldgen workers finish spawning.
-  void Promise.all([ringSent, extraGenWorkersReady]).then(() => {
+  // Started once sim has its ring, secondary worldgen workers finish spawning, and lazy input attaches.
+  void Promise.all([ringSent, extraGenWorkersReady, inputReady]).then(() => {
     if (stopped) return;
     obs.event('boot.started', {
       ms: performance.now() - t0,
