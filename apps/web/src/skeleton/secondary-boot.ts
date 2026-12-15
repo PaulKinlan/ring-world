@@ -58,6 +58,7 @@ function enqueueSecondaryAttachment<T>(
         {
           isCanceled: opts.isStopped,
           onError: (err) => opts.reportLazy(err, kind),
+          yieldBeforeJob: true,
         },
       );
     })
@@ -90,6 +91,7 @@ function attachBareAndDock(opts: SecondaryBootOptions, enqueue: typeof enqueueFl
               resolve(launchersCtrl);
             },
             {
+              yieldBeforeJob: true,
               onError: (err) => {
                 opts.reportLazy(err, 'bare-launchers.load');
                 resolve(undefined);
@@ -150,6 +152,7 @@ function attachBareAndDock(opts: SecondaryBootOptions, enqueue: typeof enqueueFl
               opts.pushStop(() => ctrl.stop());
             },
             {
+              yieldBeforeJob: true,
               onError: (err) => {
                 if (!portTransferred) {
                   opts.closePort(modelsPort);
