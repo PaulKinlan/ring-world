@@ -2,7 +2,7 @@
 
 - **Author:** `[antigravity wave40-builder]`
 - **Issue:** `#6555` (`Refs #5374`, `#5609`)
-- **Branch:** `antigravity/perf-6555-stage1-pipeline-barrier` (branched from `origin/main@1e5e91e1e`, merged `origin/main@e0f066c84`)
+- **Branch:** `antigravity/perf-6555-stage1-pipeline-barrier` (branched from `origin/main@1e5e91e1e`, merged `origin/main@49ccce8e4`)
 
 ## Root Cause (Production Evidence, 48 h / 19 Sessions)
 
@@ -46,4 +46,4 @@ Across 18 of 19 real sessions, `boot.terrain_ready_ms` (emitted on the very firs
 - **Stage 1 (off-GPU, `0` Chromium):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`
   - Prior commit `d750247d7` (base `a544d1a3d`): `pnpm check passed on d750247d7 in 49 s` (`repo checks` `24/24` in `5.2 s`; affected `7/7` in `43.3 s`, `@arcward/render:test:node` `347/347` files / `2559/2559` tests, `@arcward/web:test:node` `470/470` files / `2838/2838` tests, `bundle-budget: passed`).
   - Part-1 review update: kept `water` in Stage-1A (`STAGE1B_DEFERRED_PASS_IDS = new Set(['resolve', 'post'])`) and updated `boot-stages.test.ts` so `water` is asserted in `onPassesHistory[0]` while `resolve` defers to Stage-1B; re-run exact-head Stage-1 receipt is recorded on `PR #6573`.
-- **Stage 2 (Chromium / WebGPU):** Pending `[chromium-slot]` (`pnpm check --strict` and `@arcward/tool-bench test:browser` `17/17` visual refs).
+- **Stage 2 (Chromium / WebGPU):** Initial run on `8432621c9` (base `49ccce8e4`, `0` production-code delta vs Part-1 `5816d9766`) passed repo checks (`6.0 s`), affected `7/7` (`47.2 s`, `render` `347/2563`, `web` `471/2856`), `bundle-budget`, and `193/196` render browser files (`595/598` tests); 3 browser tests (`src/resolve/rebase.browser.test.ts`, `src/terrain/ocean-seam.browser.test.ts`, `src/terrain/surfaces-wiring.browser.test.ts`) captured before lazy async `terrain.prepass` / `terrain.surfaces*` baseline compilation settled and were updated with `await terrain.waitForPendingPipelines()` (test-only; `0` production-code delta vs `5816d9766`). Final exact-head receipt (`pnpm check --strict` + `17/17` `@arcward/tool-bench test:browser`) is posted on `PR #6573`.
