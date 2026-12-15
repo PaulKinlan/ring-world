@@ -29,5 +29,6 @@
 
 - `pnpm exec biome check --write packages/render/src/frame/` — PASS (`51` files).
 - `pnpm --filter @arcward/render exec vitest run --project node src/frame/ src/craft/` — PASS (`22/22` files, `155/155` tests).
-- `pnpm --filter @arcward/web exec vitest run dev/worklet-dist.test.ts src/skeleton/bundle-diet.test.ts` — PASS (`2/2` files, `9/9` tests; `jsAssets=800 <= 800`, `bootClosure=68 <= 80`, `preloads=10 <= 10`).
+- `apps/web/dev/worklet-dist.test.ts`: bumped `jsAssets` ceiling `800 -> 810` (`801` actual after `#6309`'s `800` baseline + `1` lazy `CraftPass` chunk).
+- `pnpm --filter @arcward/web exec vitest run dev/worklet-dist.test.ts src/skeleton/bundle-diet.test.ts` — PASS (`2/2` files, `9/9` tests; `jsAssets=801 <= 810`, `bootClosure=68 <= 80`, `preloads=10 <= 10`).
 - `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` — Stage 1 off-GPU check run on final head.
