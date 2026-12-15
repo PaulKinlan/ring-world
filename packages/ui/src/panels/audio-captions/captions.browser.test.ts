@@ -408,41 +408,45 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
         });
         root.style.width = `${w}px`;
         root.style.height = `${h}px`;
-        document.dispatchEvent(
-          new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
-            detail: {
-              kind: 'rim-shear',
-              label: 'Shadow-edge stillness (ahead or ambient)',
-              direction: 'ahead',
-              tsMs: 12_000,
-            },
-          }),
-        );
-        ui.flush();
-        await new Promise((r) => setTimeout(r, 40));
+        try {
+          document.dispatchEvent(
+            new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+              detail: {
+                kind: 'rim-shear',
+                label: 'Shadow-edge stillness (ahead or ambient)',
+                direction: 'ahead',
+                tsMs: 12_000,
+              },
+            }),
+          );
+          ui.flush();
+          await new Promise((r) => setTimeout(r, 40));
 
-        const capRect = panel('audio-captions').getBoundingClientRect();
-        expect(capRect.width).toBeGreaterThan(100);
-        expect(capRect.height).toBeGreaterThan(20);
-        expect(capRect.right).toBeLessThanOrEqual(w);
-        expect(capRect.bottom).toBeLessThanOrEqual(h);
+          const capRect = panel('audio-captions').getBoundingClientRect();
+          expect(capRect.width).toBeGreaterThan(100);
+          expect(capRect.height).toBeGreaterThan(20);
+          expect(capRect.right).toBeLessThanOrEqual(w);
+          expect(capRect.bottom).toBeLessThanOrEqual(h);
 
-        for (const otherId of [
-          'craft',
-          'time',
-          'telemetry-notice',
-          'mode',
-          'compass',
-          'ring-picker',
-        ]) {
-          const otherRect = panel(otherId).getBoundingClientRect();
-          if (otherRect.width <= 1 || otherRect.height <= 1) continue;
-          expect(
-            overlaps(capRect, otherRect),
-            `${w}x${h} audio-captions (${JSON.stringify(capRect)}) overlapped ${otherId} (${JSON.stringify(otherRect)})`,
-          ).toBe(false);
+          for (const otherId of [
+            'craft',
+            'time',
+            'telemetry-notice',
+            'mode',
+            'compass',
+            'ring-picker',
+          ]) {
+            const otherRect = panel(otherId).getBoundingClientRect();
+            if (otherRect.width <= 1 || otherRect.height <= 1) continue;
+            expect(
+              overlaps(capRect, otherRect),
+              `${w}x${h} audio-captions (${JSON.stringify(capRect)}) overlapped ${otherId} (${JSON.stringify(otherRect)})`,
+            ).toBe(false);
+          }
+        } finally {
+          ui.destroy();
+          root.remove();
         }
-        ui.destroy();
       }
     } finally {
       await page.viewport(1280, 720);
