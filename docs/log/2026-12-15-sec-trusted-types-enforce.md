@@ -47,4 +47,12 @@
     - `@arcward/collector:test:node`: `86/86` files (`625/625` tests).
     - `@arcward/web:test:node`: `472/472` files (`2873/2873` tests), including `dev/collector-proxy.test.ts` (`8/8` byte-for-byte parity) and `dev/serve.test.ts` (`12/12` live Vite + workerd).
     - `bundle-budget`: passed.
-- **Stage 2 (full `pnpm check --strict` including `apps/collector` `csp.browser.mjs` and `@arcward/web` browser tests after `[chromium-slot]` grant):** pending.
+- **Stage 2 (full `pnpm check --strict`, default `maxWorkersCap: 1`, `0` reruns, code commit `194a7b265` merged onto `origin/main@00776bdfe`):**
+  - `pnpm check passed on 194a7b265 in 134 s`:
+    - `24/24` repo checks (`layers..ratchets`) passed in `4.3 s`.
+    - `8/8` affected Turbo tasks (`@arcward/collector` `86/86` files / `625/625` tests, `@arcward/web` `473/473` files / `2884/2884` tests, `typecheck`, `lint`, `build`) passed.
+    - `bundle-budget`: passed.
+    - `browser tests (full: @arcward/collector, @arcward/web)` (`3/3` uncached, `0` reruns in `99.1 s`):
+      - `@arcward/collector:test:browser` (`apps/collector/scripts/csp.browser.mjs`): `1/1` passed in `3.93 s` (`0` violations and `0` Trusted Types `pageerror`s across `/changelog`, `/benchmarks`, `/help/webgpu.html`, `/`, `/day/today`; positive Chromium `TypeError` + enforced `securitypolicyviolation` proof on `innerHTML`, raw `new Worker`, `'evil'`/`'default'`/duplicate `'arcward'` policy creation).
+      - `@arcward/web:test:browser`: `chromium-isolated` `144/144` files / `504/504` tests; `chromium` `22 passed | 1 skipped (23)` files / `75 passed | 2 skipped (77)` tests.
+  - `Workers Builds: arcward`: `completed / success` on `194a7b265`.
