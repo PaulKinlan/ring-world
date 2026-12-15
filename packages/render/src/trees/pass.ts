@@ -347,9 +347,11 @@ fn buildTreeMeshPrepass(in: TreeMeshPrepassVOut) -> TreePrepassOut {
   if (in.prevUvNum.z > 1e-6) {
     motionUv = in.clipPos.xy * frame.internalSize.zw - (in.prevUvNum.xy / in.prevUvNum.z);
   }
-  // Flag byte 3 = opaque/foliage vegetation.
+  // Flag byte 4 = opaque solid bark/trunk (bit 1 clear -> full 1.0x contact shadow caster),
+  // flag byte 3 = translucent foliage leaves (bit 1 set -> softened foliage contact umbra).
+  let flagByte = select(4.0 / 255.0, 3.0 / 255.0, in.prepassMeta.y >= 0.5);
   var out: TreePrepassOut;
-  out.normalRoughness = vec4<f32>(vec2<f32>(octEncodeTreeMeshH(N)), f32(roughness), 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(octEncodeTreeMeshH(N)), f32(roughness), flagByte);
   out.motion = motionUv;
   return out;
 }
