@@ -190,7 +190,7 @@ export async function exportPhotoPostcard(
         for (const decorate of decorators) {
           ctx2d.save();
           try {
-            decorate(ctx2d, target.width, target.height);
+            await decorate(ctx2d, target.width, target.height);
           } catch {
             // Isolate listener decorator errors so the postcard still saves cleanly.
           } finally {
