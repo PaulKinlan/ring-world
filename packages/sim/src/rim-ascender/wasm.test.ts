@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isRimAscenderWasmAvailable,
   isRimAscenderWasmEnabled,
@@ -22,7 +22,10 @@ import { resolveWat2Wasm } from './wasm/build.ts';
 import { SIM_RIM_ASCENDER_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   decodeBase64Pure,
+  disposeRimAscenderWasmInstance,
+  getRimAscenderWasmMemoryBytes,
   RIM_ASCENDER_KERNEL_WASM_BYTE_LENGTH,
+  RIM_ASCENDER_WASM_IDLE_MS,
   resetRimAscenderWasmRuntimeForTest,
 } from './wasm/runtime.ts';
 
@@ -475,6 +478,58 @@ describe('rim-ascender WAT/WASM physics kernel (#173)', () => {
       expect(wasmNormMs).toBeLessThan(0.5);
     } finally {
       setRimAscenderWasmEnabled(true);
+    }
+  });
+
+  it('uses fixed-width v128 SIMD with zero Relaxed SIMD and releases 64 KiB via 1,000 ms .unref() idle disposal (#6808)', () => {
+    const watCode = readFileSync(join(wasmDir, 'rim-ascender-kernel.wat'), 'utf8').replace(
+      /;;[^\n]*/g,
+      '',
+    );
+    const simdOps = watCode.match(/\b(?:v128|f64x2|f32x4|i32x4)\.[a-z0-9_]+\b/g) ?? [];
+    expect(simdOps.length).toBeGreaterThan(0);
+    expect(watCode).not.toMatch(/\brelaxed\b/i);
+
+    const wasmBytes = new Uint8Array(readFileSync(join(wasmDir, 'rim-ascender-kernel.wasm')));
+    expect(wasmBytes.includes(0xfd)).toBe(true);
+
+    const runtimeSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8');
+    expect(runtimeSrc).not.toContain('Date.now');
+    expect(runtimeSrc).toContain('disposeRimAscenderWasmInstance');
+
+    const orbital = presetSpec('orbital');
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetRimAscenderWasmRuntimeForTest();
+      const first = solveRimClimbProfile(orbital, { cruiseSpeedMps: 200, recordSamples: 8 });
+      expect(first.valid).toBe(true);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getRimAscenderWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(RIM_ASCENDER_WASM_IDLE_MS - 1);
+      expect(getRimAscenderWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(1);
+      expect(getRimAscenderWasmMemoryBytes()).toBe(0);
+
+      // Re-instantiating reuses cached WebAssembly.Module without recompiling.
+      const second = solveRimClimbProfile(orbital, { cruiseSpeedMps: 200, recordSamples: 8 });
+      expect(second).toEqual(first);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getRimAscenderWasmMemoryBytes()).toBe(65_536);
+
+      // Manual disposal clears its pending idle timer.
+      const clearsBefore = clearSpy.mock.calls.length;
+      disposeRimAscenderWasmInstance();
+      expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBefore);
+      expect(getRimAscenderWasmMemoryBytes()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      clearSpy.mockRestore();
+      resetRimAscenderWasmRuntimeForTest();
+      vi.useRealTimers();
     }
   });
 });
