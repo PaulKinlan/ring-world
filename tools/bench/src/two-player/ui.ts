@@ -102,7 +102,8 @@ export async function exerciseControl(a: Page, b: Page, kind: Tool, opts: TwoPla
   const timeout = opts.timeoutMs;
   const build = kind === 'build';
   const key = build ? 'b' : 'q';
-  const panel = a.locator(build ? '.aw-bld-reticle' : '.aw-digging-hud');
+  // The reticle container is a zero-size positioning anchor; its mark is visible.
+  const panel = a.locator(build ? '.aw-bld-reticle-mark' : '.aw-digging-hud');
   const started = Date.now();
   let stage = 'tool readiness';
   try {
