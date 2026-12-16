@@ -90,7 +90,6 @@
   "apps/web/src/shared-edits/types.ts": 935,
   "apps/web/src/shared-world/client.ts": 1395,
   "apps/web/src/shared-world/store-bridge.ts": 625,
-  "apps/web/src/skeleton/bare-launchers.ts": 1427,
   "apps/web/src/sky-patrol/overlay.ts": 646,
   "apps/web/src/sky-patrol/simulation.ts": 731,
   "apps/web/src/soaring-hud/boot.ts": 1370,
