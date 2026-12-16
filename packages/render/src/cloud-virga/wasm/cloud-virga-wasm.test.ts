@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyViewState, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../../debug/ring.ts';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import {
   CLOUD_VIRGA_INSTANCE_FLOATS,
   CLOUD_VIRGA_MAX_SHAFTS,
@@ -16,6 +17,7 @@ import {
 } from '../placement.ts';
 import { resolveWat2Wasm } from './build.ts';
 import {
+  disposeCloudVirgaWasmInstance,
   getCloudVirgaWasmBytes,
   getCloudVirgaWasmKernel,
   resetCloudVirgaWasmCacheForTests,
@@ -51,12 +53,14 @@ function assertZeroUlpParity(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   setCloudVirgaWasmFallbackForTest(false);
   resetCloudVirgaWasmCacheForTests();
 });
 
 describe('cloud-virga zero-import WASM placement kernel (#3111)', () => {
-  it('enforces <= 4,096 B sync budget, zero imports, static 1-page memory, pure-JS B64 LUT, and build.ts --check', () => {
+  it('enforces <= 4,096 B sync budget, zero imports, static 1-page memory, fixed-width SIMD (0 relaxed), pure-JS B64 LUT, and build.ts --check', () => {
     const bytes = getCloudVirgaWasmBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
@@ -66,12 +70,15 @@ describe('cloud-virga zero-import WASM placement kernel (#3111)', () => {
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
 
     const dir = dirname(fileURLToPath(import.meta.url));
-    const wat = readFileSync(join(dir, 'cloud-virga-kernel.wat'), 'utf8');
+    const wat = readFileSync(join(dir, 'cloud-virga-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
     expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16)\./);
+    expect(wat).not.toMatch(/relaxed_/);
 
     const indexSrc = readFileSync(join(dir, 'index.ts'), 'utf8');
     expect(indexSrc).toContain('B64_LUT');
     expect(indexSrc).not.toContain('atob(');
+    expect(indexSrc).not.toContain('Date.now');
 
     if (resolveWat2Wasm() !== null) {
       const buildOut = execFileSync(
@@ -200,5 +207,34 @@ describe('cloud-virga zero-import WASM placement kernel (#3111)', () => {
     );
     // Real budget: 0.05 ms/frame (Rule-9 10x CI cap = 0.50 ms/frame).
     expect(mWasm.normalisedMs).toBeLessThan(0.5);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    const k1 = getCloudVirgaWasmKernel();
+    expect(k1).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+    expect(getCloudVirgaWasmKernel()).toBe(k1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS + 10);
+    const k2 = getCloudVirgaWasmKernel();
+    expect(k2).not.toBeNull();
+    expect(k2).not.toBe(k1);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeCloudVirgaWasmInstance();
+    const k3 = getCloudVirgaWasmKernel();
+    expect(k3).not.toBeNull();
+    expect(k3).not.toBe(k2);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });
