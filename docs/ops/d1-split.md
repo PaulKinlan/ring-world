@@ -17,9 +17,12 @@ Run from `apps/collector` with Cloudflare credentials:
 npx wrangler d1 create arcward_telemetry
 npx wrangler d1 create arcward_telemetry_preview
 
-# 2. Apply the telemetry-only schema (creates reports, errors, events, spans, hists, counts, perf_runs)
-npx wrangler d1 execute arcward_telemetry --remote --file=migrations-telemetry/2026-12-14-telemetry-initial.sql
-npx wrangler d1 execute arcward_telemetry_preview --remote --file=migrations-telemetry/2026-12-14-telemetry-initial.sql
+# 2. Apply all telemetry-only migrations in order on fresh databases.
+# For existing databases, execute only files not yet applied (including session-clients).
+for file in migrations-telemetry/*.sql; do
+  npx wrangler d1 execute arcward_telemetry --remote --file="$file" || exit 1
+  npx wrangler d1 execute arcward_telemetry_preview --remote --file="$file" || exit 1
+done
 ```
 
 ### Step 2: Bind `TELEMETRY_DB` and deploy

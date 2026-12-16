@@ -8,10 +8,16 @@ const MAX_FRAME_LINE_LEN = 4096;
  * numbers and quoted values blanked) and the top frames of the stack (function and
  * file, without line and column, query strings or build hashes).
  */
-export function fingerprint(message: string, stack: string | undefined): Promise<string> {
+export function fingerprint(
+  message: string,
+  stack: string | undefined,
+  automated?: boolean,
+): Promise<string> {
   const msg = normaliseMessage(message);
   const frames = topFrames(stack ?? '', TOP_FRAMES);
-  return shortHash(`${msg}\n${frames.join('\n')}`, 24);
+  // Keep legacy groups intact, but never let a robot replace a player's sample.
+  const cohort = automated === undefined ? '' : automated ? 'agent\n' : 'human\n';
+  return shortHash(`${cohort}${msg}\n${frames.join('\n')}`, 24);
 }
 
 export function normaliseMessage(message: string): string {
