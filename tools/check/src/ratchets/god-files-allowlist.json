@@ -3,7 +3,6 @@
   "apps/collector/src/echo-stones/store.ts": 754,
   "apps/collector/src/lib/chrome-caps.ts": 944,
   "apps/collector/src/mcp/resources-prompts.ts": 677,
-  "apps/collector/src/mcp/tools.ts": 1552,
   "apps/collector/src/mcp/v9-orbital-shared-transit.ts": 686,
   "apps/collector/src/mcp/vista-profile.ts": 689,
   "apps/collector/src/mcp/world-activity.ts": 622,
