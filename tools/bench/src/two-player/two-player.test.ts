@@ -1,7 +1,8 @@
 // Pure offline unit tests for `@arcward/tool-bench two-player` (#5904, Gap G7).
 // Zero Chromium / zero network calls: tests CLI parsing, fail-closed production safety,
 // and all shared-world traffic check verdicts.
-import { describe, expect, it } from 'vitest';
+import type { Page } from 'playwright';
+import { describe, expect, it, vi } from 'vitest';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
@@ -25,6 +26,8 @@ import {
   type VisibilityButtonSnapshot,
 } from './visibility.ts';
 
+import { runWriteRoundTrip } from './writes.ts';
+
 const passed = { status: 'passed', elapsedMs: 10 } as const;
 const probes = {
   reconnect: passed,
@@ -34,6 +37,35 @@ const probes = {
 
 const CANONICAL_KEY = '1-dev:06f9abcd:aeac1234';
 const ENCODED_KEY = encodeURIComponent(CANONICAL_KEY);
+
+it('sends the open ring proof on the dig POST (#7092)', async () => {
+  const page = {
+    evaluate: (fn: (args: unknown) => unknown, args: unknown) => fn(args),
+  } as Page;
+  const post = vi.fn(async (_url: string, _init: RequestInit) => new Response('', { status: 400 }));
+  vi.stubGlobal('fetch', post);
+  try {
+    await runWriteRoundTrip({
+      pageA: page,
+      pageB: page,
+      ringKey: CANONICAL_KEY,
+      specHeader: 'open-ring-proof',
+      rs: 254,
+      ru: 0,
+      pollTimeoutMs: 0,
+      keepWrites: false,
+    });
+    expect(post).toHaveBeenCalledWith(
+      `/_/w/${ENCODED_KEY}/edits`,
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-arcward-ring-spec': 'open-ring-proof' },
+      }),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 function baseUi(overrides: Partial<PlayerUiSnapshot> = {}): PlayerUiSnapshot {
   return {

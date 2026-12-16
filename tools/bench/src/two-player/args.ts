@@ -42,7 +42,7 @@ function clampInt(
   return n;
 }
 
-function mergeQueryFlags(parsed: URL, extraCsv: string | undefined): void {
+export function mergeQueryFlags(parsed: URL, extraCsv: string | undefined): void {
   if (!extraCsv) return;
   const additions = extraCsv
     .split(',')

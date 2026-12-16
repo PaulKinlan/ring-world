@@ -17,7 +17,7 @@ import {
   freshExchange,
   parseSummaryHumanCount,
 } from './analyze.ts';
-import { evaluateWritePolicy } from './args.ts';
+import { evaluateWritePolicy, mergeQueryFlags } from './args.ts';
 import { readRepairs, spectatorProbe, timedProbe } from './probes.ts';
 import type {
   CapturedHttpRequest,
@@ -90,13 +90,13 @@ function attachNetworkCollectors(
   sockets: MutableWsConnection[],
   pageErrors: string[],
   consoleErrors: string[],
-  proofs: Record<string, string | undefined>,
+  proofs: Map<string, string>,
 ): void {
   let wsSeq = 0;
   page.on('request', (req) => {
-    if (req.url().includes('/repairs')) {
+    if (req.method() === 'GET' && req.url().endsWith('/repairs')) {
       const proof = req.headers()['x-arcward-ring-spec'];
-      if (proof) proofs[player] = proof;
+      if (proof) proofs.set(req.url(), proof);
     }
     requests.push({
       player,
@@ -390,7 +390,9 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       clickedGoPublic: false,
     };
 
-    const proofs: Record<string, string | undefined> = {};
+    // Use each browser's proof only for the exact same-origin snapshot URL.
+    const proofsA = new Map<string, string>();
+    const proofsB = new Map<string, string>();
     attachNetworkCollectors(
       'a',
       pageA,
@@ -398,7 +400,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       sockets,
       playerA.pageErrors,
       playerA.consoleErrors,
-      proofs,
+      proofsA,
     );
     attachNetworkCollectors(
       'b',
@@ -407,12 +409,13 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       sockets,
       playerB.pageErrors,
       playerB.consoleErrors,
-      proofs,
+      proofsB,
     );
 
+    mergeQueryFlags(parsed, 'ring-repairs');
     await Promise.all([
-      pageA.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
-      pageB.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
+      pageA.goto(parsed.href, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
+      pageB.goto(parsed.href, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
     ]);
 
     const bootDeadline = Date.now() + opts.timeoutMs;
@@ -446,13 +449,18 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
     const sA = primaryShardFor(sockets, 'a');
     probes.repairsSnapshot = await timedProbe(async () => {
       if (!sA) throw new Error('No primary shard for repairs');
-      await pollUntil(Date.now() + opts.timeoutMs, 150, () => Boolean(proofs.a && proofs.b));
+      const snapshot = `${parsed.origin}/_/w/${encodeURIComponent(sA.ringKey)}/repairs`;
+      await pollUntil(
+        Date.now() + opts.timeoutMs,
+        150,
+        () => proofsA.has(snapshot) && proofsB.has(snapshot),
+      );
       await readRepairs(
         parsed.origin,
         sA.ringKey,
         contextA.request,
         contextB.request,
-        proofs,
+        { a: proofsA.get(snapshot), b: proofsB.get(snapshot) },
         opts.pollTimeoutMs,
       );
     });
@@ -461,15 +469,20 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       if (!sA) {
         writeResult = { status: 'failed', reason: 'Player A never joined a primary shard WS' };
       } else {
-        writeResult = await runWriteRoundTrip({
-          pageA,
-          pageB,
-          ringKey: sA.ringKey,
-          rs: sA.rs,
-          ru: sA.ru,
-          pollTimeoutMs: opts.pollTimeoutMs,
-          keepWrites: opts.keepWrites,
-        });
+        const snapshot = `${parsed.origin}/_/w/${encodeURIComponent(sA.ringKey)}/repairs`;
+        const specHeader = proofsA.get(snapshot);
+        writeResult = specHeader
+          ? await runWriteRoundTrip({
+              pageA,
+              pageB,
+              ringKey: sA.ringKey,
+              specHeader,
+              rs: sA.rs,
+              ru: sA.ru,
+              pollTimeoutMs: opts.pollTimeoutMs,
+              keepWrites: opts.keepWrites,
+            })
+          : { status: 'failed', reason: 'Missing ring spec on Player A repairs snapshot' };
       }
     }
 

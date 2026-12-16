@@ -7,33 +7,14 @@ import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
 import { type BenchServer, startBenchServer } from '../src/server.ts';
 import type { BenchQuality, BenchScene } from '../src/types.ts';
+import { type VisualMode, visualLaunchSettings } from './launch.ts';
 import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
 import { captureVisualPng, resetVisualPage, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
 
+export { type VisualMode, visualLaunchSettings } from './launch.ts';
 export { VISUAL_SCREENSHOT_OPTIONS, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
-
-export type VisualMode = 'software' | 'hardware';
-
-/** Match setup-webgpu's SwiftShader wrapper only on explicitly software Linux runs.
- * Dawn and the compositor must use the same Vulkan backend to share the rendered frame (#333).
- * A single page keeps two software rasterizers from competing for the first-frame budget.
- */
-export function visualLaunchSettings(
-  mode: VisualMode,
-  platform: string = process.platform,
-  software = process.env.ARCWARD_WEBGPU_SOFTWARE,
-) {
-  const requested = (software ?? '').trim().toLowerCase();
-  const swiftShader =
-    mode === 'software' && platform === 'linux' && !['', '0', 'false'].includes(requested);
-  return {
-    args: swiftShader ? ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [],
-    concurrency: swiftShader ? 1 : undefined,
-    requireSoftware: swiftShader,
-  };
-}
 
 export interface VisualRunOptions {
   /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) on a real GPU (headless Metal on macOS). */
@@ -60,7 +41,7 @@ export interface VisualRunOptions {
   repoRoot?: string;
   /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
   skipIfNoWebGpu?: boolean;
-  /** Concurrent pages: one for hardware or explicitly requested Linux SwiftShader, otherwise up to two. */
+  /** Concurrent pages: defaults to one on Linux or hardware, otherwise up to two. */
   concurrency?: number;
   /** Optional logger callback. */
   log?: (line: string) => void;
@@ -717,7 +698,10 @@ export function formatSceneErrorLog(sceneId: string, error: string, captureMs: n
   return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
 }
 
-export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
+export async function runVisualSuite(
+  options: VisualRunOptions = {},
+  startServer = startVisualServerWithFallback,
+): Promise<VisualSuiteResult> {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
   const cfg = modeSettings(mode);
@@ -756,7 +740,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   }
 
   const [serverRes, browserRes] = await Promise.allSettled([
-    startVisualServerWithFallback(repoRoot, log),
+    startServer(repoRoot, log),
     chromium.launch(browserLaunchOptions(cfg.headless, launch.args)),
   ]);
   const server = serverRes.status === 'fulfilled' ? serverRes.value : undefined;
