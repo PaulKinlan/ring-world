@@ -336,7 +336,7 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(document.querySelector('.aw-water-house')).toBeNull();
   });
 
-  it('clears the privacy notice and HUD at 768x432 fresh profile and tolerates denied storage', async () => {
+  it('clears first-visit privacy and HUD at 768x432 and 390x844 with denied storage', async () => {
     await page.viewport(768, 432);
 
     const spec = sillWeirSpec('failing');
@@ -439,6 +439,32 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(actionEls.length).toBeGreaterThan(0);
     for (const el of actionEls) {
       expect(el.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
+
+    await page.viewport(390, 844);
+    // Stand in for the rest of the arrival HUD (roughly 458px total top rail, #6781).
+    const arrival = document.createElement('div');
+    arrival.style.minHeight = `${458 - topLeft.getBoundingClientRect().height}px`;
+    topLeft.append(arrival);
+    // Leave space below the encounter for Time and the route caption.
+    const caption = document.createElement('div');
+    caption.style.minHeight = '60px';
+    bottomLeft?.append(caption);
+    const card = wh.getBoundingClientRect();
+    expect(card.top).toBeGreaterThanOrEqual(0);
+    expect(card.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(privacy.getBoundingClientRect().height).toBeGreaterThan(0);
+    expect(card.top).toBeGreaterThanOrEqual(privacy.getBoundingClientRect().bottom);
+    expect(privacy.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      topLeft.getBoundingClientRect().bottom,
+    );
+    const grid = wh.closest('.aw-ui');
+    expect(grid?.scrollHeight).toBe(grid?.clientHeight);
+    expect(grid?.clientHeight).toBe(window.innerHeight);
+    for (const el of actionEls) {
+      const rect = el.getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(card.top);
+      expect(rect.bottom).toBeLessThanOrEqual(card.bottom);
     }
   });
 });
