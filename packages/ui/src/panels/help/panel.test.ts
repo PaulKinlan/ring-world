@@ -239,6 +239,11 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
 
     const craft = HELP_CONTROL_SECTIONS.find((s) => s.id === 'craft');
     const tiers = craft?.items.find((item) => item.label === 'Craft Tiers');
+    expect(tiers?.keys).toEqual(['G']);
+    const speed = HELP_CONTROL_SECTIONS.find((s) => s.id === 'flight')?.items.find(
+      (i) => i.label === 'Fly Speed',
+    );
+    expect(speed?.keys).toEqual(['[', ']', '−', '=', 'Wheel']);
     expect(tiers?.detail).toContain('hold Space at Suit apex to glide');
   });
 

@@ -809,6 +809,14 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     }
   });
 
+  it('shows speed bindings by device and respects remapped speed keys', () => {
+    const bindings = { ...defaultBindings, speedUp: ['KeyY'], speedDown: ['KeyU'] };
+    const keyboard = buildControlGroups('keyboard', DEFAULT_CONTROLS_A11Y, bindings);
+    expect(keyboard[0]?.rows.find((row) => row.action === 'Fly speed')?.keys).toBe('Y / U · Wheel');
+    const pad = buildControlGroups('gamepad', DEFAULT_CONTROLS_A11Y);
+    expect(pad[0]?.rows.find((row) => row.action === 'Fly speed')?.keys).toContain('D-pad');
+  });
+
   it('reads customBindings from arcward.options.v1 safely and reflects keyboard & gamepad rebinds in Controls Guide rows', () => {
     expect(readControlsCustomBindings(null)).toBeNull();
     expect(readControlsCustomBindings({ getItem: () => '{bad' })).toBeNull();

@@ -1,0 +1,19 @@
+# Flight controls and keyboard hints (#6890, #6891, #6895)
+
+On a fresh desktop game press F, then Page Up twice to cross a region at 1 km/s.
+Page Down divides the requested speed by ten. Home returns to 10 m/s.
+On compact Apple keyboards use Fn with up, down and left. Keep moving with W.
+The speed buttons and these keys share one path, including the relative
+four-notch adjustment after scrolling. A repeated keydown never adds a decade.
+The existing brackets, minus, equals and wheel still give fine control.
+
+Hold Option or Alt for 240 ms to inspect the current mode without moving focus.
+Release before entering a command. Input capture still owns pointer release.
+Check that a quick chord, blur, focus change and key release dismiss hints.
+G cycles available craft. The number row belongs to tour presets.
+The adaptive Controls guide resolves custom speed labels. The small HUD lists
+defaults. Help retains the walk glider instructions.
+
+Local checks include the mode and Help Chromium suites, their Node tests and
+the adaptive Controls Node suite. Use Low and High, inspect at 768×432 and
+check a keyboard-only return to walking. No new assets or simulation changes.

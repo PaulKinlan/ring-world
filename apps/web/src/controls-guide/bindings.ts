@@ -337,6 +337,12 @@ export function buildControlGroups(
         devices: ['gamepad'],
       },
       {
+        action: 'Fly speed',
+        keys: `${customGroupDisplay(customBindings, 'speedUp', 'gamepad') ?? 'D-pad ↑'} / ${customGroupDisplay(customBindings, 'speedDown', 'gamepad') ?? 'D-pad ↓'}`,
+        note: 'Faster / slower. Four taps change speed tenfold.',
+        devices: ['gamepad'],
+      },
+      {
         action: 'Walk ↔ Fly & Altitude',
         keys: `${customFlyPad ?? 'Y / Triangle'} · R2 / L2`,
         note: 'Analog R2 ascend, L2 descend while flying',
@@ -434,6 +440,18 @@ export function buildControlGroups(
         devices: ['keyboard', 'gamepad'],
       },
       {
+        action: 'Fly speed',
+        keys: `${customGroupDisplay(customBindings, 'speedUp', 'pointer-key') ?? '] or ='} / ${customGroupDisplay(customBindings, 'speedDown', 'pointer-key') ?? '[ or -'} · Wheel`,
+        note: `Hold for faster / slower. Four taps change speed tenfold. ${sprintKey} boosts 10× while held.`,
+        devices: ['keyboard', 'mouse'],
+      },
+      {
+        action: 'Long-distance flight',
+        keys: 'Page Up / Page Down · Home',
+        note: 'Fly 10× faster or slower. Home sets 10 m/s. On Mac use Fn with ↑, ↓ or ←.',
+        devices: ['keyboard'],
+      },
+      {
         action: 'Auto-Walk / Cruise',
         keys: 'V',
         note: 'Press S or ↓ to brake; Shift to sprint',
@@ -447,8 +465,8 @@ export function buildControlGroups(
       },
       {
         action: 'Craft Tiers',
-        keys: '1–4 Craft · Alt+Shift+F',
-        note: 'Switch Foot, Suit, Flycycle & Ship tiers; toggle Flight Deck',
+        keys: 'G · Alt+Shift+F',
+        note: 'Cycle Foot, Suit, Flycycle and Ship when available. Alt+Shift+F opens Flight Deck.',
         devices: ['keyboard', 'gamepad'],
       },
       {

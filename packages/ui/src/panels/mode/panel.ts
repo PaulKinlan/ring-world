@@ -1,6 +1,8 @@
 // Walk or fly (sim `setMode`), inline altitude/speed/sector chip (#250), fly speed presets
 // with /10 and 10x steppers, and debug transport hops (#327).
+
 import { h, setAttr, setText } from '../../dom.ts';
+import { formatModifierKey } from '../../key-labels.ts';
 import { type RadioGroupHandle, wireRadioGroup } from '../../radiogroup.ts';
 import type { DebugHopKind, Panel, UiState } from '../../types.ts';
 import {
@@ -9,6 +11,7 @@ import {
   formatModeSpeed,
   stepFlySpeedLog10,
 } from './format.ts';
+import { attachShortcutHints } from './shortcut-hints.ts';
 
 const MODES = ['walk', 'fly'] as const;
 const LABELS = { walk: 'Walk', fly: 'Fly' } as const;
@@ -49,6 +52,25 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
 }
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
   max-height: calc(100dvh - 328px);
+}
+.aw-p-mode .aw-key-peek {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  max-width: min(26em, calc(100dvw - 48px));
+  padding-block: .4em;
+  font-size: .88em;
+  pointer-events: none;
+}
+.aw-key-peek span { white-space: nowrap }
+.aw-key-peek kbd {
+  display:inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--aw-control-line);
+  border-radius: 4px;
+  background: var(--aw-control-bg);
+  font: inherit;
+  font-weight: 650;
 }
 .aw-p-mode .aw-fly-hint {
   margin: 0.22em 0 0;
@@ -132,8 +154,7 @@ function releaseStyle(doc: Document): void {
   styleUsersByDoc.set(doc, next);
 }
 
-export const FLY_MODE_TOAST =
-  'Fly mode · WASD move · Space/C up-down · Scroll or [ / ] speed · Shift 10x';
+export const FLY_MODE_TOAST = `Fly · Hold ] faster, [ slower · Shift 10× · Hold ${formatModifierKey('Alt')} for keys`;
 
 interface SpeedPreset {
   readonly log10: number;
@@ -236,7 +257,7 @@ const panel: Panel = {
           title:
             m === 'walk'
               ? 'Walk on foot — Shift+Space then Space aloft deploys Ring Glider'
-              : 'Free flight — Space up, C down, scroll or [ / ] speed',
+              : 'Free flight (F) · Space up, C down · Hold ] faster or [ slower · Shift boosts 10×',
         },
         LABELS[m],
       );
@@ -292,6 +313,7 @@ const panel: Panel = {
       ),
     );
 
+    const flightKeys = new Map<string, HTMLButtonElement>();
     let flyTools: HTMLElement | null = null;
     let selectedSpeedLog10: number | null =
       state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
@@ -338,6 +360,9 @@ const panel: Panel = {
             },
             delta > 0 ? '10×' : '/10',
           );
+          const code = delta > 0 ? 'PageUp' : 'PageDown';
+          btn.setAttribute('aria-keyshortcuts', code);
+          flightKeys.set(code, btn);
           btn.addEventListener('click', (e) => {
             if (destroyed) return;
             if (e.detail > 0) btn.blur();
@@ -395,6 +420,10 @@ const panel: Panel = {
                 safeSet({ flySpeedLog10: preset.log10 });
                 safeToast(`Fly speed · ${preset.label}`);
               });
+              if (preset.log10 === 1) {
+                btn.setAttribute('aria-keyshortcuts', 'Home');
+                flightKeys.set('Home', btn);
+              }
               speedButtons.push({ preset, btn });
               return btn;
             })
@@ -461,8 +490,8 @@ const panel: Panel = {
       rows.push(
         h(
           'p',
-          { class: 'aw-fly-hint', 'data-role': 'fly-glider-hint' },
-          'Ring Glider (in Walk): Shift+Space jump, tap Space aloft (or hold Space at Suit apex) · Space flare · C dive.',
+          { class: 'aw-fly-hint', 'data-role': 'fly-speed-hint' },
+          'Hold ] faster or [ slower · Shift boosts 10× · Page Up / Down steps 10× · Home resets to 10 m/s.',
         ),
       );
       flyTools = h('div', { class: 'aw-fly-tools', 'data-role': 'fly-tools' }, ...rows);
@@ -544,6 +573,12 @@ const panel: Panel = {
       if (destroyed || isCleanViewActive() || hasOpenModal()) return;
       clearSelectedSpeed();
     };
+    const detachHints = attachShortcutHints(
+      el,
+      state,
+      api,
+      () => destroyed || isTyping(doc.activeElement) || isCleanViewActive() || hasOpenModal(),
+    );
     const onKeyDown = (e: KeyboardEvent): void => {
       if (
         destroyed ||
@@ -560,11 +595,25 @@ const panel: Panel = {
         return;
       }
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
+      const button = flightKeys.get(e.code);
+      if (!button || state.mode !== 'fly' || e.shiftKey || isTyping(doc.activeElement)) return;
+      // Leave native scrolling and list navigation alone outside the game surface.
+      const target = e.composedPath()[0];
+      if (
+        target !== win &&
+        target !== doc &&
+        target !== doc.body &&
+        target !== doc.documentElement &&
+        !(target instanceof HTMLCanvasElement)
+      )
+        return;
+      e.preventDefault();
+      if (!e.repeat) button.click();
     };
     if (hasSpeedControls && win) {
       try {
         win.addEventListener('wheel', onWheel, { passive: true });
-        win.addEventListener('keydown', onKeyDown, { passive: true });
+        win.addEventListener('keydown', onKeyDown);
       } catch {
         // Ignore detached or restricted window listener failures.
       }
@@ -597,6 +646,7 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        detachHints();
         modeGroup.destroy();
         speedGroup?.destroy();
         if (hasSpeedControls && win) {

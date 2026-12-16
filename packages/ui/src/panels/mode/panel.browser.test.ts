@@ -248,7 +248,7 @@ describe('mode', () => {
     expect(panel('mode').querySelector('[data-role="fly-tools"]')).toBeNull();
   });
 
-  it('surfaces MV2 Ring Glider tooltips on Walk/Fly and compact hint inside expanded fly tools without resting clutter (#5283)', () => {
+  it('keeps glider instructions in Walk and speed instructions in Fly', () => {
     const { panel, ui } = mountFake();
     const modePanel = panel('mode');
     const [walk, fly] = [...modePanel.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
@@ -258,7 +258,7 @@ describe('mode', () => {
 
     // Collapsed by default on Walk & resting Fly so minimal HUD stays clean.
     const tools = modePanel.querySelector<HTMLElement>('[data-role="fly-tools"]');
-    const hint = modePanel.querySelector<HTMLElement>('[data-role="fly-glider-hint"]');
+    const hint = modePanel.querySelector<HTMLElement>('[data-role="fly-speed-hint"]');
     expect(hint).not.toBeNull();
     expect(tools?.hidden).toBe(true);
 
@@ -268,7 +268,63 @@ describe('mode', () => {
 
     modePanel.querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
     expect(tools?.hidden).toBe(false);
-    expect(hint?.textContent).toContain('Ring Glider (in Walk)');
-    expect(hint?.textContent).toContain('Shift+Space');
+    expect(hint?.textContent).toContain('Hold ] faster');
+    expect(hint?.textContent).toContain('Page Up');
+  });
+
+  it('steps by decades in flight, resets to local speed and leaves other contexts alone', () => {
+    const { api, ui } = mountFake();
+    const key = (code: string, init: KeyboardEventInit = {}) =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { code, cancelable: true, ...init }));
+    expect(key('PageUp')).toBe(true);
+    ui.update({ mode: 'fly', flySpeedLog10: 1 });
+    ui.flush();
+    expect(key('PageUp', { ctrlKey: true })).toBe(true);
+    expect(key('Home', { shiftKey: true })).toBe(true);
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    dialog.showModal();
+    expect(key('PageUp')).toBe(true);
+    dialog.remove();
+    expect(key('PageUp')).toBe(false);
+    key('PageUp', { repeat: true });
+    key('PageUp');
+    key('PageUp');
+    key('PageUp');
+    key('PageDown');
+    key('Home');
+    expect(api.callsOf('setFlySpeedLog10')).toEqual([[2], [3], [4], [5], [4], [1]]);
+    ui.destroy();
+    expect(key('PageUp')).toBe(true);
+  });
+
+  it('observes an Option hold without taking focus or consuming a chord', async () => {
+    const { ui, panel } = mountFake();
+    const hint = () => panel('mode').querySelector('[data-role="shortcut-hints"]');
+    const alt = () =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'AltLeft', altKey: true, cancelable: true }),
+      );
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
+    const active = document.activeElement;
+    expect(alt()).toBe(true);
+    await wait();
+    expect(hint()?.textContent).toContain('Fly');
+    expect(document.activeElement).toBe(active);
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft' }));
+    expect(hint()).toBeNull();
+    alt();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'KeyF', altKey: true, shiftKey: true }),
+    );
+    await wait();
+    expect(hint()).toBeNull();
+    ui.update({ mode: 'fly' });
+    ui.flush();
+    alt();
+    await wait();
+    expect(hint()?.textContent).toContain('PgUp');
+    window.dispatchEvent(new Event('blur'));
+    expect(hint()).toBeNull();
   });
 });
