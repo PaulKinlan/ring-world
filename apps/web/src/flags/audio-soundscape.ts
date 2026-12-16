@@ -5,7 +5,11 @@
 // directional captions (`docs/design/30-accessibility.md`). Starts AudioContext strictly on first
 // user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
 import type { App, AppRingUpdate } from '../app.ts';
-import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
+import {
+  AUDIO_UNLOCK_GESTURE_EVENTS,
+  createAudioGestureUnlock,
+  getAudioContextCtor,
+} from '../audio/gesture-unlock.ts';
 import type { SoundscapeBootHandle } from '../audio/soundscape-boot.ts';
 import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -20,6 +24,8 @@ export const SOUNDSCAPE_FLAG_STATE_EVENT = 'arcward:audio-soundscape-state';
 export const SOUNDSCAPE_FLAG_ACTIVE_ATTR = 'data-arcward-audio-soundscape';
 /** Matches `AUDIO_SOUNDSCAPE_CONTROLS_ATTR` in `@arcward/ui` (inlined for cold-boot diet, #5224). */
 export const SOUNDSCAPE_FLAG_CONTROLS_ATTR = 'data-arcward-audio-controls';
+const AUDIO_CAPTIONS_STORAGE_KEY = 'arcward.ui.audioCaptions';
+const AUDIO_CAPTIONS_CHANGE_EVENT = 'arcward:audio-captions-change';
 
 let activeSoundscapeCount = 0;
 let explicitSoundscapeCount = 0;
@@ -60,6 +66,17 @@ function publishSoundscapeState(active: boolean, showControls: boolean): void {
   }
 }
 
+function readStoredAudioCaptionsEnabled(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      window.localStorage?.getItem(AUDIO_CAPTIONS_STORAGE_KEY) === 'on'
+    );
+  } catch {
+    return false;
+  }
+}
+
 const flag: FeatureFlag = {
   name: 'audio-soundscape',
   task: 'audio-soundscape',
@@ -75,16 +92,22 @@ const flag: FeatureFlag = {
     if (typeof window === 'undefined') return undefined;
 
     let stopped = false;
+    let bootRequested = false;
+    let listenersArmed = false;
     let boot: SoundscapeBootHandle | undefined;
     let bufferedTimeS: number | undefined;
     let bufferedRepairedMask: number | undefined;
     let pendingRingUpdate: AppRingUpdate | undefined;
 
     const explicit = isExplicitFlag(app, 'audio-soundscape');
+    const mountImmediately =
+      explicit || isExplicitFlag(app, 'audio-captions') || readStoredAudioCaptionsEnabled();
     activeSoundscapeCount += 1;
     if (explicit) explicitSoundscapeCount += 1;
     publishSoundscapeState(true, explicitSoundscapeCount > 0);
 
+    const win = typeof window !== 'undefined' ? window : null;
+    const doc = typeof document !== 'undefined' ? document : null;
     const gesture = createAudioGestureUnlock('flag.audio-soundscape');
 
     const offView = app.sim?.on('view', (m) => {
@@ -106,33 +129,78 @@ const flag: FeatureFlag = {
       else pendingRingUpdate = next;
     });
 
-    mountLazyFlag(
-      () => import('../audio/soundscape-boot.ts'),
-      ({ attachAudioSoundscape }) => {
-        if (stopped) return;
-        const handle = attachAudioSoundscape(app, gesture, {
-          initialTimeS: bufferedTimeS,
-          initialRepairedMask: bufferedRepairedMask,
+    const removeWakeupListeners = () => {
+      if (!listenersArmed) return;
+      listenersArmed = false;
+      for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+        safeCall(() => win?.removeEventListener?.(type, onFallbackGesture));
+      }
+      safeCall(() => doc?.removeEventListener?.(AUDIO_CAPTIONS_CHANGE_EVENT, onCaptionsChange));
+    };
+
+    const onAttach = ({ attachAudioSoundscape }: typeof import('../audio/soundscape-boot.ts')) => {
+      if (stopped) return;
+      const handle = attachAudioSoundscape(app, gesture, {
+        initialTimeS: bufferedTimeS,
+        initialRepairedMask: bufferedRepairedMask,
+      });
+      boot = handle;
+      if (pendingRingUpdate) {
+        const next = pendingRingUpdate;
+        pendingRingUpdate = undefined;
+        handle.onRingChange(next);
+      }
+    };
+
+    const onError = (err: unknown) => {
+      if (!stopped) safeObsError(err, 'flag.audio-soundscape');
+      safeCall(() => gesture.dispose());
+    };
+
+    function startBoot(viaMountLazy: boolean): void {
+      if (stopped || bootRequested) return;
+      bootRequested = true;
+      removeWakeupListeners();
+      if (viaMountLazy) {
+        mountLazyFlag(() => import('../audio/soundscape-boot.ts'), onAttach, {
+          isStopped: () => stopped,
+          onError,
         });
-        boot = handle;
-        if (pendingRingUpdate) {
-          const next = pendingRingUpdate;
-          pendingRingUpdate = undefined;
-          handle.onRingChange(next);
-        }
-      },
-      {
-        isStopped: () => stopped,
-        onError: (err) => {
-          if (!stopped) safeObsError(err, 'flag.audio-soundscape');
-          safeCall(() => gesture.dispose());
-        },
-      },
-    );
+      } else {
+        void import('../audio/soundscape-boot.ts').then(onAttach).catch(onError);
+      }
+    }
+
+    function onFallbackGesture(): void {
+      if (stopped || bootRequested) return;
+      if (typeof getAudioContextCtor() !== 'function') {
+        startBoot(false);
+      }
+    }
+
+    function onCaptionsChange(ev: Event): void {
+      if (stopped || bootRequested) return;
+      const detail = (ev as CustomEvent<{ enabled?: unknown }> | undefined)?.detail;
+      if (detail?.enabled === true) {
+        startBoot(false);
+      }
+    }
+
+    if (mountImmediately) {
+      startBoot(true);
+    } else {
+      listenersArmed = true;
+      for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+        safeCall(() => win?.addEventListener?.(type, onFallbackGesture, { passive: true }));
+      }
+      safeCall(() => doc?.addEventListener?.(AUDIO_CAPTIONS_CHANGE_EVENT, onCaptionsChange));
+      safeCall(() => gesture.onUnlock(() => startBoot(false)));
+    }
 
     return () => {
       if (stopped) return;
       stopped = true;
+      removeWakeupListeners();
       activeSoundscapeCount = Math.max(0, activeSoundscapeCount - 1);
       if (explicit) explicitSoundscapeCount = Math.max(0, explicitSoundscapeCount - 1);
       if (activeSoundscapeCount === 0) {
