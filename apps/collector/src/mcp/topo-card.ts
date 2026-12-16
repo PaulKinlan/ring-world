@@ -10,7 +10,7 @@ import {
   MAX_LOCAL_GRID_SIZE,
   type World,
 } from '@arcward/sim';
-import { heightAt, type RingContext } from '@arcward/worldgen';
+import { heightsBatchInto, type RingContext } from '@arcward/worldgen';
 import {
   describeHabitatGeometry,
   formatHabitatBadge,
@@ -153,10 +153,20 @@ function getTopDownLayout(widthPx: number, heightPx: number, size: number): TopD
   return layout;
 }
 
+const OVERLAY_FILLS: Record<string, string> = {
+  cairn: '#ffcb6b',
+  echo_stone: '#7fdbca',
+  explorer: '#ff757f',
+};
+const HORIZON_BATCH_COUNT = HORIZON_SAMPLES * 3;
 const horizonXBuf: string[] = new Array<string>(HORIZON_SAMPLES);
 let cachedHorizonWidthPx = -1;
 const horizonCosBuf = new Float64Array(HORIZON_SAMPLES);
 const horizonSinBuf = new Float64Array(HORIZON_SAMPLES);
+const horizonTs0Buf = new Float64Array(HORIZON_BATCH_COUNT);
+const horizonSBuf = new Float64Array(HORIZON_BATCH_COUNT);
+const horizonUBuf = new Float64Array(HORIZON_BATCH_COUNT);
+const horizonHeightsBuf = new Float64Array(HORIZON_BATCH_COUNT);
 const horizonWrapOut = { ts0: 0, s: 0, u: 0 };
 
 function clampInt(raw: number | undefined, fallback: number, min: number, max: number): number {
@@ -344,14 +354,7 @@ function renderTopDownSvg(
     if (!ov) continue;
     const ox = (pad + (ov.col + 0.5) * cellW).toFixed(1);
     const oy = (headerH + (ov.row + 0.5) * cellH).toFixed(1);
-    const color =
-      ov.kind === 'cairn'
-        ? '#ffcb6b'
-        : ov.kind === 'echo_stone'
-          ? '#7fdbca'
-          : ov.kind === 'explorer'
-            ? '#ff757f'
-            : '#f8f9fa';
+    const color = OVERLAY_FILLS[ov.kind] ?? '#f8f9fa';
     parts.push(
       `<circle cx="${ox}" cy="${oy}" r="3.2" fill="${color}" stroke="#0d131a" stroke-width="1"/>`,
     );
@@ -420,28 +423,20 @@ function renderHorizonSvg(
   const maxY = headerH + plotH - 2;
   const yScale = plotH * 1.1;
 
-  const parts: string[] = [];
-  parts.push(
+  const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${widthPx} ${heightPx}" role="img" aria-label="Arcward horizon card">`,
-  );
-  parts.push(`<rect width="${widthPx}" height="${heightPx}" fill="#0d131a"/>`);
-  // Sky + subtle ring-arch band in upper sky.
-  parts.push(`<rect x="${pad}" y="${headerH}" width="${plotW}" height="${plotH}" fill="#132236"/>`);
-  parts.push(
+    `<rect width="${widthPx}" height="${heightPx}" fill="#0d131a"/>`,
+    `<rect x="${pad}" y="${headerH}" width="${plotW}" height="${plotH}" fill="#132236"/>`,
     `<line x1="${pad}" y1="${skyLineY}" x2="${pad + plotW}" y2="${skyLineY}" stroke="rgba(210,228,255,0.22)" stroke-width="4"/>`,
-  );
-  parts.push(
     `<line x1="${pad}" y1="${horizonLineY}" x2="${pad + plotW}" y2="${horizonLineY}" stroke="rgba(255,255,255,0.16)" stroke-dasharray="3 3" stroke-width="1"/>`,
-  );
+  ];
 
   const poseTs0 = pose.pos.ts0;
   const poseS = pose.pos.s;
   const poseU = pose.pos.u;
-
   for (let li = 0; li < 3; li++) {
     const distM = layerDists[li] as number;
-    const pts: string[] = new Array<string>(HORIZON_SAMPLES + 2);
-    pts[0] = `${padLeftX},${baseY}`;
+    const baseIdx = li * HORIZON_SAMPLES;
     for (let i = 0; i < HORIZON_SAMPLES; i++) {
       wrapRingStepInto(
         poseTs0,
@@ -451,17 +446,36 @@ function renderHorizonSvg(
         (horizonSinBuf[i] as number) * distM,
         C,
       );
-      let h = 0;
-      try {
-        const sampled = heightAt(ctx, horizonWrapOut.ts0, horizonWrapOut.s, horizonWrapOut.u);
-        if (Number.isFinite(sampled)) h = sampled;
-      } catch {
-        h = 0;
-      }
-      const elevRad = Math.atan2(h - eyeH, distM);
-      const clampedElev = Math.max(-0.45, Math.min(0.55, elevRad));
-      const rawY = horizonY - clampedElev * yScale;
-      const y = Math.max(minY, Math.min(maxY, rawY)).toFixed(1);
+      horizonTs0Buf[baseIdx + i] = horizonWrapOut.ts0;
+      horizonSBuf[baseIdx + i] = horizonWrapOut.s;
+      horizonUBuf[baseIdx + i] = horizonWrapOut.u;
+    }
+  }
+  try {
+    heightsBatchInto(
+      ctx,
+      horizonTs0Buf,
+      horizonSBuf,
+      horizonUBuf,
+      HORIZON_BATCH_COUNT,
+      horizonHeightsBuf,
+    );
+  } catch {
+    horizonHeightsBuf.fill(0);
+  }
+
+  for (let li = 0; li < 3; li++) {
+    const distM = layerDists[li] as number;
+    const baseIdx = li * HORIZON_SAMPLES;
+    const pts: string[] = new Array<string>(HORIZON_SAMPLES + 2);
+    pts[0] = `${padLeftX},${baseY}`;
+    for (let i = 0; i < HORIZON_SAMPLES; i++) {
+      const sampled = horizonHeightsBuf[baseIdx + i] as number;
+      const clampedElev = Math.max(
+        -0.45,
+        Math.min(0.55, Math.atan2((Number.isFinite(sampled) ? sampled : 0) - eyeH, distM)),
+      );
+      const y = Math.max(minY, Math.min(maxY, horizonY - clampedElev * yScale)).toFixed(1);
       pts[i + 1] = `${horizonXBuf[i]},${y}`;
     }
     pts[HORIZON_SAMPLES + 1] = `${padRightX},${baseY}`;
@@ -475,10 +489,11 @@ function renderHorizonSvg(
   for (let i = 0; i < maxContacts; i++) {
     const item = radar[i];
     if (!item || Math.abs(item.relBearingDeg) > 55) continue;
-    const frac = (item.relBearingDeg + 55) / 110;
-    const x = (pad + frac * plotW).toFixed(1);
-    const elevRad = Math.atan2(item.elevDeltaM, Math.max(10, item.distM));
-    const clampedElev = Math.max(-0.4, Math.min(0.45, elevRad));
+    const x = (pad + ((item.relBearingDeg + 55) / 110) * plotW).toFixed(1);
+    const clampedElev = Math.max(
+      -0.4,
+      Math.min(0.45, Math.atan2(item.elevDeltaM, Math.max(10, item.distM))),
+    );
     const y = Math.max(
       headerH + 8,
       Math.min(headerH + plotH - 8, horizonY - clampedElev * plotH),
@@ -492,18 +507,10 @@ function renderHorizonSvg(
 
   parts.push(
     `<rect x="${pad}" y="${headerH}" width="${plotW}" height="${plotH}" fill="none" stroke="#3a4c5e" stroke-width="1"/>`,
+    `<text x="${pad}" y="17" fill="#d7e4f2" font-family="monospace" font-size="11">${escapeXml(`${aliasRingKey(ring.name)} · ${formatHabitatBadge(habitat)} · HORIZON · HDG ${Math.round(pose.yawDeg)}°`)}</text>`,
+    `<text x="${pad}" y="${heightPx - 7}" fill="#9bb2c9" font-family="monospace" font-size="10">${escapeXml(`ALT ${Math.round(pose.pos.h)}m · R=${Math.round(radiusM)}m · ${radar.length} contacts`)}</text>`,
+    '</svg>',
   );
-  parts.push(
-    `<text x="${pad}" y="17" fill="#d7e4f2" font-family="monospace" font-size="11">${escapeXml(
-      `${aliasRingKey(ring.name)} · ${formatHabitatBadge(habitat)} · HORIZON · HDG ${Math.round(pose.yawDeg)}°`,
-    )}</text>`,
-  );
-  parts.push(
-    `<text x="${pad}" y="${heightPx - 7}" fill="#9bb2c9" font-family="monospace" font-size="10">${escapeXml(
-      `ALT ${Math.round(pose.pos.h)}m · R=${Math.round(radiusM)}m · ${radar.length} contacts`,
-    )}</text>`,
-  );
-  parts.push('</svg>');
   return parts.join('');
 }
 
