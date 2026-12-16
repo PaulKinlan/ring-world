@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseTwoPlayerArgs } from './args.ts';
-import { allowUiWrites, judgeStep, type Observation } from './ui.ts';
+import {
+  allowUiWrites,
+  judgeStep,
+  type Observation,
+  observeTools,
+  sampleAfterApply,
+} from './ui.ts';
 
 const local = 'http://localhost:5173/w/test';
 const preview = 'https://trial-arcward.kinlan-test.workers.dev/w/test';
@@ -29,6 +35,37 @@ describe('UI trial write gate', () => {
 });
 
 describe('controls evidence', () => {
+  it('associates nested tool updates only with the remote edit being applied', () => {
+    const doc = new EventTarget();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', {});
+    try {
+      observeTools();
+      const emit = (name: string, detail: unknown) =>
+        doc.dispatchEvent(new CustomEvent(`arcward:${name}`, { detail }));
+      const delta = (clientOpId: string, reason = 'remote') =>
+        emit('shared-edits-delta', {
+          reason,
+          op: { kind: 'build', action: 'place', state: 'confirmed', clientOpId },
+        });
+      emit('building-render', { parts: { count: 2 } });
+      doc.addEventListener('arcward:shared-edits-delta', (event) => {
+        if ((event as CustomEvent).detail.op.clientOpId === 'applied')
+          emit('building-render', { parts: { count: 3 } });
+      });
+      sampleAfterApply('build');
+      delta('local', 'confirmed');
+      delta('dropped');
+      delta('applied');
+      emit('building-render', { parts: { count: 4 } });
+      const { remote } = window.twoPlayerTrial;
+      expect(remote).toHaveLength(2);
+      expect(judgeStep('build', 'dropped', remote)).toBe('no-peer-ui-change');
+      expect(judgeStep('build', 'applied', remote)).toBe('passed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   const remote: Observation = { kind: 'build', action: 'place', id: 'fresh', before: 3, after: 4 };
   it('requires both the exact remote op and a corresponding change in B’s tool', () => {
     expect(judgeStep('build', undefined, [remote])).toBe('no-input-op');
