@@ -17,6 +17,7 @@ import {
   BASALT_COLUMNS_WASM_MAX_BYTES,
   BASALT_COLUMNS_WASM_MAX_PAGES,
   decodeBasaltColumnsWasmBase64,
+  disposeBasaltColumnsWasmInstance,
   evalBasaltColumnsTileWasm,
   getBasaltColumnsTileRuntime,
   getBasaltColumnsWasmBytes,
@@ -98,13 +99,15 @@ describe('basalt-columns-kernel WAT/WASM module for basalt-columns-v1 (Refs #736
     resetBasaltColumnsWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
-    const watSrc = readFileSync(join(wasmDir, 'basalt-columns-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+  it('is valid fixed-width SIMD, 0 Relaxed SIMD, <= 4,096 B, zero-import, static 2-page bounded, idle-disposable, and passes --check', () => {
+    const watSrc = stripWatComments(readFileSync(join(wasmDir, 'basalt-columns-kernel.wat'), 'utf8'));
+    expect(watSrc).not.toContain('memory.grow');
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
+    expect(watSrc).toMatch(/\b(?:i32x4|f64x2|f32x4)\./);
+    expect(watSrc).not.toMatch(/\brelaxed_/);
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
     const genSrc = stripTsComments(readFileSync(join(wasmDir, '../basalt-columns-v1.ts'), 'utf8'));
     expect(genSrc).not.toMatch(/\batob\b|\bBuffer\b/);
 
@@ -112,6 +115,7 @@ describe('basalt-columns-kernel WAT/WASM module for basalt-columns-v1 (Refs #736
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'basalt-columns-kernel.wasm')));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(BASALT_COLUMNS_WASM_MAX_BYTES);
+    expect(bytes).toContain(0xfd);
     expect(bytes).toEqual(diskBytes);
     expect(Buffer.from(bytes).toString('base64')).toBe(BASALT_COLUMNS_KERNEL_WASM_B64);
     expect(WebAssembly.validate(bytes)).toBe(true);
@@ -125,6 +129,21 @@ describe('basalt-columns-kernel WAT/WASM module for basalt-columns-v1 (Refs #736
     const rt = getBasaltColumnsTileRuntime(ctx, 8);
     expect(rt).not.toBeNull();
     expect(rt?.exports.mem.buffer.byteLength).toBe(BASALT_COLUMNS_WASM_MAX_PAGES * 65_536);
+    expect(() => rt?.exports.mem.grow(1)).toThrow(RangeError);
+
+    vi.useFakeTimers();
+    try {
+      const first = basaltColumnsV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+      vi.advanceTimersByTime(1100);
+      const afterIdle = basaltColumnsV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+      expect(afterIdle.heights).toEqual(first.heights);
+      expect(afterIdle.material).toEqual(first.material);
+      disposeBasaltColumnsWasmInstance();
+      const afterExplicit = basaltColumnsV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+      expect(afterExplicit.heights).toEqual(first.heights);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(decodeBasaltColumnsWasmBase64('!@#').byteLength).toBe(0);
     expect(decodeBasaltColumnsWasmBase64('A').byteLength).toBe(0);
