@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web(photo-studio): modularize 1,683-LOC photo-studio/boot.ts`
 
 - **Task:** `#6994` (`Refs #5374`)
-- **Branch:** `antigravity/web-photo-studio-boot-split-6994` (`origin/main` @ `8a633b249`)
+- **Branch:** `antigravity/web-photo-studio-boot-split-6994` (`origin/main` @ `e61d387a4`)
 - **Author:** `[antigravity worker]`
 
 ## What changed
@@ -36,4 +36,5 @@ Modularized `apps/web/src/photo-studio/boot.ts` (`1,683` LOC) into cohesive, str
 - `pnpm exec biome check --write apps/web/src/photo-studio/boot.ts apps/web/src/photo-studio/boot tools/check/src/ratchets/god-files-allowlist.json`: passed (`Checked 9 files` initially, `1` after `types.ts` fix).
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed.
 - `pnpm --filter @arcward/web exec vitest run --project node src/photo-studio/ src/flags/clean-view-coverage.test.ts src/skeleton/bundle-diet.test.ts`: passed (`4` test files, `24` tests).
-- Stage-1 `env -u CI pnpm check --strict --browser=none`: executed on initial Draft PR head prior to Stage-2 full browser run.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`): `pnpm check passed on cdbac9822 in 42 s` (`24/24` repo checks in `4.3 s`, `@arcward/tool-check` + `@arcward/web` build/typecheck/lint/`490/490` test files / `2,955/2,955` tests in `37.2 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ e61d387a4` merged): full browser `env -u CI pnpm check` executed on the final PR head (`pnpm check passed on <short sha>` recorded on PR #6999).
