@@ -1,7 +1,7 @@
 // Builds the Flag Explorer trigger button and `<dialog>` skeleton (#1414).
 import { h, setText } from '../../../dom.ts';
 
-export interface FlagHubDom {
+interface FlagHubDom {
   readonly openBtn: HTMLButtonElement;
   readonly dialog: HTMLDialogElement;
   readonly subtitleEl: HTMLElement;
@@ -16,7 +16,7 @@ export interface FlagHubDom {
   readonly workbenchSection: HTMLElement;
 }
 
-export interface FlagHubDomCallbacks {
+interface FlagHubDomCallbacks {
   readonly keepHubFlag: boolean;
   readonly onTriggerClick: () => void;
   readonly onCloseClick: () => void;

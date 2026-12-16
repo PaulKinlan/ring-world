@@ -10,19 +10,19 @@ import {
   sanitizeWorkbenchHref,
 } from '../types.ts';
 
-export interface FlagHubChipRef {
+interface FlagHubChipRef {
   btn: HTMLButtonElement;
   badge: HTMLElement;
   entry: FlagHubEntry;
 }
 
-export interface FlagHubControlRef {
+interface FlagHubControlRef {
   row: HTMLElement;
   badge: HTMLElement;
   entry: FlagHubControlEntry;
 }
 
-export interface FlagHubSectionsArgs {
+interface FlagHubSectionsArgs {
   readonly doc: Document;
   readonly presetSection: HTMLElement | null;
   readonly milestonesSection: HTMLElement | null;
