@@ -17,7 +17,12 @@ let activeSnapshot: RepoSnapshot | null = null;
 function walkTsFiles(dir: string, out: string[]): void {
   if (!existsSync(dir)) return;
   for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === 'fixtures' || e.name === '.git') {
+    if (
+      e.name === 'node_modules' ||
+      e.name === 'fixtures' ||
+      e.name === '.git' ||
+      e.name === '.wrangler'
+    ) {
       continue;
     }
     const p = join(dir, e.name);
