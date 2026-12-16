@@ -496,10 +496,20 @@ describe('visual browser launch', () => {
     });
     expect(visualLaunchSettings('software', 'linux', 'true').requireSoftware).toBe(true);
     const native = { args: [], concurrency: undefined, requireSoftware: false };
-    expect(visualLaunchSettings('software', 'linux', 'false')).toEqual(native);
     expect(visualLaunchSettings('hardware', 'linux', '1')).toEqual(native);
     expect(visualLaunchSettings('software', 'darwin', '1')).toEqual(native);
-    expect(visualLaunchSettings('software', 'linux', '0')).toEqual(native);
+  });
+
+  it('serializes implicit Linux software captures without forcing SwiftShader (#7100)', () => {
+    for (const setting of ['', '0', 'false']) {
+      const launch = visualLaunchSettings('software', 'linux', setting);
+      expect(launch.args).toEqual([]);
+      expect(launch.requireSoftware).toBe(false);
+      expect(resolveVisualConcurrency('software', 7, launch.concurrency, true)).toBe(1);
+      expect(visualSuiteTimeoutMs('software', 7, launch.concurrency)).toBe(
+        7 * visualSuiteTimeoutMs('software', 1),
+      );
+    }
   });
 });
 
