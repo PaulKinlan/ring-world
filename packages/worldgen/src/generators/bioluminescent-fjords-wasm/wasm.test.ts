@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { bioluminescentFjordsV1Generator } from '../bioluminescent-fjords-v1.ts';
 import { resolveWat2Wasm } from './build.ts';
@@ -16,7 +16,10 @@ import {
   BIOLUMINESCENT_FJORDS_WASM_MAX_BYTES,
   BIOLUMINESCENT_FJORDS_WASM_MAX_PAGES,
   decodeBioluminescentFjordsWasmBase64,
+  disposeBioluminescentFjordsWasmInstance,
+  getBioluminescentFjordsTileRuntime,
   getBioluminescentFjordsWasmBytes,
+  getBioluminescentFjordsWasmMemoryBytesForTest,
   getBioluminescentFjordsWasmModule,
   resetBioluminescentFjordsWasmForTest,
   setBioluminescentFjordsWasmDisabledForTest,
@@ -168,5 +171,57 @@ describe('bioluminescent-fjords-kernel WAT/WASM module for bioluminescent-fjords
       `[bioluminescent-fjords-wasm] L0 tile: wasm=${wM.ms.toFixed(3)} ms (norm=${wM.normalisedMs.toFixed(3)} ms, factor=${wM.runnerFactor.toFixed(2)}) vs ts=${tM.ms.toFixed(3)} ms (~${(tM.ms / wM.ms).toFixed(1)}x info; real budget 2 ms, Rule-9 10x cap 20 ms)`,
     );
     expect(wM.normalisedMs).toBeLessThan(20);
+  });
+
+  it('releases linear memory to 0 B after idle timeout, rejects mem.grow past 2 pages, and meets L6 budget', async () => {
+    resetBioluminescentFjordsWasmForTest();
+    expect(getBioluminescentFjordsWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    try {
+      const { spec } = ringSpecFromName('fjords-idle', {
+        ...presets.small,
+        generator: 'bioluminescent-fjords-v1',
+      });
+      const ctx = ringContext(spec);
+      const first = bioluminescentFjordsV1Generator.generateTile(ctx, { level: 0, ts: 14, tu: 0 });
+      expect(getBioluminescentFjordsWasmMemoryBytesForTest()).toBe(
+        BIOLUMINESCENT_FJORDS_WASM_MAX_PAGES * 65_536,
+      );
+
+      const rt = getBioluminescentFjordsTileRuntime(ctx, 8);
+      expect(rt).not.toBeNull();
+      expect(() => rt?.exports.mem.grow(1)).toThrow(RangeError);
+
+      vi.advanceTimersByTime(999);
+      expect(getBioluminescentFjordsWasmMemoryBytesForTest()).toBe(
+        BIOLUMINESCENT_FJORDS_WASM_MAX_PAGES * 65_536,
+      );
+      vi.advanceTimersByTime(1);
+      expect(getBioluminescentFjordsWasmMemoryBytesForTest()).toBe(0);
+
+      const second = bioluminescentFjordsV1Generator.generateTile(ctx, { level: 0, ts: 14, tu: 0 });
+      expect(getBioluminescentFjordsWasmMemoryBytesForTest()).toBe(
+        BIOLUMINESCENT_FJORDS_WASM_MAX_PAGES * 65_536,
+      );
+      expect(second.heights).toEqual(first.heights);
+      expect(second.material).toEqual(first.material);
+
+      disposeBioluminescentFjordsWasmInstance();
+      expect(getBioluminescentFjordsWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const { spec: perfSpec } = ringSpecFromName('fjords-perf-l6', {
+      ...presets.small,
+      generator: 'bioluminescent-fjords-v1',
+    });
+    const perfCtx = ringContext(perfSpec);
+    const l6Key = { level: 6, ts: 14, tu: 0 };
+    const l6Wasm = await measureBudget(() => {
+      bioluminescentFjordsV1Generator.generateTile(perfCtx, l6Key);
+    });
+    expect(l6Wasm.normalisedMs).toBeLessThan(20);
   });
 });
