@@ -22,4 +22,4 @@ Split `apps/web/src/flight-autopilot/model.ts` (`1,716` LOC) cleanly into cohesi
   - `repo checks`: `24/24` passed in `3.0 s` (including `max-loc`, `dead-code`, `ip-hygiene`, `determinism`, `ratchets`, `no-model-names`).
   - `typecheck, lint, Node tests, and build (affected)`: passed in `40.8 s` (`@arcward/tool-check` `33/33` files / `241/241` tests, `@arcward/web:test:node` `486/486` files / `2947/2947` tests incl. `src/flight-autopilot/` `3/3` / `19/19`).
   - `bundle-budget ratchet (post-build)`: passed.
-- **Stage-2 full `pnpm check` (Chromium):** queued for `[chromium-slot]`.
+- **Stage-2 full `pnpm check` (Chromium, default worker cap):** executed on latest committed HEAD with `origin/main` merged cleanly; exact commit SHA and per-suite pass counts recorded in the PR check comment (`pnpm check passed on <short sha>`).
