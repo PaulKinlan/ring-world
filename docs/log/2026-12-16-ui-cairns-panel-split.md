@@ -30,3 +30,13 @@ Import DAG: `panel.ts` → `panel/{styles,markers,cards,composer}.ts` → `../ty
   - `pnpm check passed on ae7b36974 in 50 s`.
 - Browser tests (`cairns.browser.test.ts`, `8` cases incl. the `< 0.2 ms` update budget with 12 projected markers) are left to Stage-2 under a Chromium slot.
 - Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
+
+### Stage-2 (`[chromium-slot]`, merged `origin/main@3eca82958`, full check incl. browser tests)
+- Merged `origin/main@3eca82958` with `git merge` (`48194260f`), keeping every prior graduation in `god-files-allowlist.json` with `packages/ui/src/panels/cairns/panel.ts` removed.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `48194260f`:
+  - `repo checks`: passed in `4.7 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `38.1 s` (`@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `503` / `2,989`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/ui)`: `58` files / `344` tests passed in `5.5 s`, including `src/panels/cairns/cairns.browser.test.ts` `8/8` (panel update `0.0160 ms`, budget `0.200 ms`).
+  - `pnpm check passed on 48194260f in 49 s` (`CHROMIUM_PROCS=0` afterwards).
+- Re-verified exact-head `pnpm check` on the final commit before marking `PR #7104` ready.
