@@ -3,6 +3,7 @@
 // guards memory growth cleanly, and returns `-1` when WASM is unavailable (e.g. `workerd` CSP)
 // so callers fall back transparently to pure-TS `packFaunaBatchIntoTs`.
 import { TILE_BASE_M } from '@arcward/core';
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
 import {
   FAUNA_INSTANCE_FLOATS,
   FAUNA_PLAN_COUNT,
@@ -20,7 +21,9 @@ export interface FaunaPackScratchLike {
 }
 
 const WASM_PAGE_BYTES = 65_536;
-const MAX_WASM_MEMORY_BYTES = 512 * WASM_PAGE_BYTES;
+export const FAUNA_WASM_INITIAL_PAGES = 2;
+export const FAUNA_WASM_MAX_PAGES = 64;
+const MAX_WASM_MEMORY_BYTES = FAUNA_WASM_MAX_PAGES * WASM_PAGE_BYTES;
 const CFG_HEADER_BYTES = 256;
 const LENS_BYTES = 20;
 const SPECIES_FLOATS = 12;
@@ -30,6 +33,30 @@ let compiledModule: WebAssembly.Module | null = null;
 let cachedRunner: FaunaWasmRunner | null = null;
 let runnerAttempted = false;
 let wasmEnabled = true;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedRunner = null;
+  runnerAttempted = false;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the resident fauna WASM instance & linear memory while keeping Module cached. */
+export function disposeFaunaWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
+/** Returns resident fauna WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getFaunaWasmMemoryBytesForTest(): number {
+  return cachedRunner === null ? 0 : cachedRunner.memoryBytes();
+}
+
+/** Resets fauna WASM module/instance caches and cancels any active idle timer (tests only). */
+export function resetFaunaWasmForTests(): void {
+  idleCtrl.clear();
+  cachedRunner = null;
+  runnerAttempted = false;
+  compiledModule = null;
+  moduleAttempted = false;
+}
 
 /** Test helper verifying transparent pure-TS fallback (`workerd` / CSP without WASM). */
 export function setFaunaWasmEnabledForTests(enabled: boolean): void {
@@ -81,8 +108,8 @@ export function isFaunaWasmSupported(): boolean {
   return getRunner() !== null;
 }
 
-function align8(n: number): number {
-  return (n + 7) & ~7;
+function align16(n: number): number {
+  return (n + 15) & ~15;
 }
 
 function clampPbrChannel(v: number): number {
@@ -187,6 +214,7 @@ function encodeSpeciesPaletteInto(
 }
 
 interface FaunaWasmRunner {
+  memoryBytes(): number;
   pack(
     batch: FaunaRenderBatch,
     cam: { readonly ts0: number; readonly s: number; readonly u: number; readonly h: number },
@@ -279,6 +307,9 @@ function createRunner(): FaunaWasmRunner | null {
     };
 
     return {
+      memoryBytes(): number {
+        return memory.buffer.byteLength;
+      },
       pack(batch, cam, yawRad, circ, maxDistM, cap, limit, scratch): number {
         const speciesCount = batch.species.length;
         const ts0Arr = batch.ts0;
@@ -299,44 +330,44 @@ function createRunner(): FaunaWasmRunner | null {
 
         let cursor = CFG_HEADER_BYTES;
         const lensPtr = cursor;
-        cursor = align8(cursor + LENS_BYTES);
+        cursor = align16(cursor + LENS_BYTES);
         const offsPtr = cursor;
-        cursor = align8(cursor + LENS_BYTES);
+        cursor = align16(cursor + LENS_BYTES);
         const cursPtr = cursor;
-        cursor = align8(cursor + LENS_BYTES);
+        cursor = align16(cursor + LENS_BYTES);
 
         const speciesPtr = cursor;
-        cursor = align8(cursor + speciesCount * SPECIES_FLOATS * 4);
+        cursor = align16(cursor + speciesCount * SPECIES_FLOATS * 4);
         const ts0Ptr = cursor;
-        cursor = align8(cursor + ts0Len * 8);
+        cursor = align16(cursor + ts0Len * 8);
         const sPtr = cursor;
-        cursor = align8(cursor + limit * 8);
+        cursor = align16(cursor + limit * 8);
         const uPtr = cursor;
-        cursor = align8(cursor + limit * 8);
+        cursor = align16(cursor + limit * 8);
         const hPtr = cursor;
-        cursor = align8(cursor + limit * 4);
+        cursor = align16(cursor + limit * 4);
         const yawPtr = cursor;
-        cursor = align8(cursor + limit * 4);
+        cursor = align16(cursor + limit * 4);
         const pitchPtr = cursor;
-        cursor = align8(cursor + pitchLen * 4);
+        cursor = align16(cursor + pitchLen * 4);
         const speedPtr = cursor;
-        cursor = align8(cursor + speedLen * 4);
+        cursor = align16(cursor + speedLen * 4);
         const velSPtr = cursor;
-        cursor = align8(cursor + velLen * 4);
+        cursor = align16(cursor + velLen * 4);
         const velUPtr = cursor;
-        cursor = align8(cursor + velLen * 4);
+        cursor = align16(cursor + velLen * 4);
         const phasePtr = cursor;
-        cursor = align8(cursor + phaseLen * 4);
+        cursor = align16(cursor + phaseLen * 4);
         const slopeSPtr = cursor;
-        cursor = align8(cursor + slopeLen * 4);
+        cursor = align16(cursor + slopeLen * 4);
         const slopeUPtr = cursor;
-        cursor = align8(cursor + slopeLen * 4);
+        cursor = align16(cursor + slopeLen * 4);
         const spIdPtr = cursor;
-        cursor = align8(cursor + limit * 2);
+        cursor = align16(cursor + limit * 2);
         const candPtr = cursor;
-        cursor = align8(cursor + cap * 16);
+        cursor = align16(cursor + cap * 16);
         const outPtr = cursor;
-        cursor = align8(cursor + cap * FAUNA_INSTANCE_FLOATS * 4);
+        cursor = align16(cursor + cap * FAUNA_INSTANCE_FLOATS * 4);
 
         if (!ensureMemory(cursor) || !dv) return -1;
 
@@ -434,9 +465,13 @@ function createRunner(): FaunaWasmRunner | null {
 }
 
 function getRunner(): FaunaWasmRunner | null {
-  if (runnerAttempted) return cachedRunner;
+  if (runnerAttempted) {
+    if (cachedRunner !== null) idleCtrl.touch();
+    return cachedRunner;
+  }
   runnerAttempted = true;
   cachedRunner = createRunner();
+  if (cachedRunner !== null) idleCtrl.touch();
   return cachedRunner;
 }
 
@@ -459,7 +494,9 @@ export function packFaunaBatchIntoWasm(
   const runner = getRunner();
   if (!runner) return -1;
   try {
-    return runner.pack(batch, cam, yawRad, circ, maxDistM, cap, limit, scratch);
+    const packed = runner.pack(batch, cam, yawRad, circ, maxDistM, cap, limit, scratch);
+    idleCtrl.touch();
+    return packed;
   } catch {
     return -1;
   }

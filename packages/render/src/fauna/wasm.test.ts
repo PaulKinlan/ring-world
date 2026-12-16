@@ -1,11 +1,13 @@
 // Synchronous zero-import WAT/WASM parity, edge-case, workerd-fallback, and budget tests
 // for `packages/render/src/fauna/` (0 raw performance.now() calls).
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
 import {
   buildFaunaBatchFromItems,
   createFaunaPackScratch,
@@ -17,9 +19,14 @@ import { FAUNA_INSTANCE_FLOATS, FAUNA_PLAN_COUNT, type FaunaRenderBatch } from '
 import { resolveWat2Wasm } from './wasm/build.ts';
 import { FAUNA_BATCH_KERNEL_WASM_B64, FAUNA_BATCH_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
 import {
+  disposeFaunaWasmInstance,
+  FAUNA_WASM_INITIAL_PAGES,
+  FAUNA_WASM_MAX_PAGES,
   getFaunaBatchWasmModule,
+  getFaunaWasmMemoryBytesForTest,
   isFaunaWasmSupported,
   packFaunaBatchIntoWasm,
+  resetFaunaWasmForTests,
   setFaunaWasmEnabledForTests,
 } from './wasm.ts';
 
@@ -42,7 +49,13 @@ function assertScratchParity(
 }
 
 describe('packages/render/fauna WASM kernel', () => {
-  it('validates compiled <= 4,096 B zero-import WASM module parity with committed bytes', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    setFaunaWasmEnabledForTests(true);
+    resetFaunaWasmForTests();
+  });
+
+  it('validates compiled <= 4,096 B fixed-width SIMD (0 Relaxed), zero-import, Date.now-free WASM module parity with committed bytes', () => {
     expect(FAUNA_BATCH_KERNEL_WASM_BYTES).toBeGreaterThan(0);
     expect(FAUNA_BATCH_KERNEL_WASM_BYTES).toBeLessThanOrEqual(4096);
 
@@ -57,8 +70,20 @@ describe('packages/render/fauna WASM kernel', () => {
     const committed = readFileSync(join(dir, 'wasm', 'batch-kernel.wasm'));
     expect(Buffer.compare(decoded, committed)).toBe(0);
     expect(WebAssembly.validate(decoded)).toBe(true);
-    const watText = readFileSync(join(dir, 'wasm', 'batch-kernel.wat'), 'utf8');
-    expect(watText).not.toMatch(/\brelaxed_/i);
+    const watText = readFileSync(join(dir, 'wasm', 'batch-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(watText).toMatch(/\b(v128|f64x2|f32x4|i64x2|i32x4)\./);
+    expect(watText).not.toMatch(/\brelaxed/i);
+    expect(watText).not.toContain('memory.grow');
+    expect(watText).toContain(
+      `(memory (export "memory") ${FAUNA_WASM_INITIAL_PAGES} ${FAUNA_WASM_MAX_PAGES})`,
+    );
+
+    const rtText = readFileSync(join(dir, 'wasm.ts'), 'utf8').replace(/\/\/.*$/gm, '');
+    expect(rtText).not.toMatch(/\bDate\.now\b/);
+    expect(rtText).toContain('createWasmIdleController');
 
     const mod = getFaunaBatchWasmModule();
     expect(mod).not.toBeNull();
@@ -66,7 +91,9 @@ describe('packages/render/fauna WASM kernel', () => {
       expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     }
     expect(isFaunaWasmSupported()).toBe(true);
-    expect(typeof resolveWat2Wasm).toBe('function');
+    if (resolveWat2Wasm() !== null) {
+      execFileSync(process.execPath, [join(dir, 'wasm', 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
   });
 
   it('matches TS reference across seam wrap, arbitrary yaw, multi-scale batches, and cap limits', () => {
@@ -170,14 +197,16 @@ describe('packages/render/fauna WASM kernel', () => {
     }
   });
 
-  it('bounds linear memory at 512 pages (32 MiB) and fails closed when cap exceeds budget (#5830)', () => {
+  it('bounds linear memory at 64 pages (4 MiB) and fails closed when cap exceeds budget (#5830)', () => {
     const mod = getFaunaBatchWasmModule();
     expect(mod).not.toBeNull();
     if (mod) {
       const inst = new WebAssembly.Instance(mod);
       const mem = inst.exports.memory as WebAssembly.Memory;
-      expect(mem.buffer.byteLength).toBe(4 * 65_536);
-      expect(() => mem.grow(509)).toThrow(RangeError);
+      expect(mem.buffer.byteLength).toBe(FAUNA_WASM_INITIAL_PAGES * 65_536);
+      expect(() => mem.grow(FAUNA_WASM_MAX_PAGES - FAUNA_WASM_INITIAL_PAGES + 1)).toThrow(
+        RangeError,
+      );
     }
 
     const small = ringSpecFromName('amber-hollow', presets.small).spec;
@@ -189,9 +218,60 @@ describe('packages/render/fauna WASM kernel', () => {
     ).toBe(-1);
   });
 
-  it('meets normalized CPU packing budget for 2,048 creatures via measureBudget', async () => {
+  it('releases linear memory to 0 B after idle timeout while keeping Module cached and preserving parity', () => {
+    vi.useFakeTimers();
+    try {
+      resetFaunaWasmForTests();
+      expect(getFaunaWasmMemoryBytesForTest()).toBe(0);
+      const small = ringSpecFromName('amber-hollow', presets.small).spec;
+      const cam = { ts0: 4, s: 10, u: 0, h: 8 };
+      const batch = generateProceduralFaunaBatch(small, 'idle-test', cam, 512, 300);
+      const firstScratch = createFaunaPackScratch(512);
+      const nFirst = packFaunaBatchInto(batch, cam, 0.25, small, firstScratch, 420, 512);
+      expect(nFirst).toBeGreaterThan(0);
+      expect(getFaunaWasmMemoryBytesForTest()).toBeGreaterThanOrEqual(
+        FAUNA_WASM_INITIAL_PAGES * 65_536,
+      );
+      const modBefore = getFaunaBatchWasmModule();
+
+      vi.advanceTimersByTime(RENDER_WASM_TIER1_IDLE_MS - 1);
+      expect(getFaunaWasmMemoryBytesForTest()).toBeGreaterThan(0);
+
+      vi.advanceTimersByTime(1);
+      expect(getFaunaWasmMemoryBytesForTest()).toBe(0);
+      expect(getFaunaBatchWasmModule()).toBe(modBefore);
+
+      const secondScratch = createFaunaPackScratch(512);
+      const nSecond = packFaunaBatchInto(batch, cam, 0.25, small, secondScratch, 420, 512);
+      expect(nSecond).toBe(nFirst);
+      expect(getFaunaWasmMemoryBytesForTest()).toBeGreaterThanOrEqual(
+        FAUNA_WASM_INITIAL_PAGES * 65_536,
+      );
+      assertScratchParity(secondScratch, firstScratch, 0);
+
+      disposeFaunaWasmInstance();
+      expect(getFaunaWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('meets normalized CPU packing budget for 1,024 / 2,048 / 4,096 creatures via measureBudget', async () => {
     const tuned = ringSpecFromName('amber-hollow', presets.tuned).spec;
     const cam = { ts0: 15, s: 12, u: 0, h: 8 };
+    const batch1024 = generateProceduralFaunaBatch(tuned, 'fauna-wasm-1024', cam, 1024, 360);
+    const scratch1024 = createFaunaPackScratch(1024);
+    const tsScratch1024 = createFaunaPackScratch(1024);
+    const w1024 = await measureBudget(() => {
+      packFaunaBatchInto(batch1024, cam, 0.3, tuned, scratch1024, 420, 1024);
+    });
+    const t1024 = await measureBudget(() => {
+      packFaunaBatchIntoTs(batch1024, cam, 0.3, tuned, tsScratch1024, 420, 1024);
+    });
+    console.log(
+      `[render-fauna-wasm] pack 1024 fauna: wasm=${w1024.ms.toFixed(4)} ms (norm=${w1024.normalisedMs.toFixed(4)} ms) vs ts=${t1024.ms.toFixed(4)} ms (~${(t1024.ms / Math.max(1e-6, w1024.ms)).toFixed(2)}x, packed=${scratch1024.totalPacked})`,
+    );
+
     const batch = generateProceduralFaunaBatch(tuned, 'fauna-wasm-budget', cam, 2048, 360);
     const scratch = createFaunaPackScratch(2048);
 
@@ -205,6 +285,20 @@ describe('packages/render/fauna WASM kernel', () => {
     expect(scratch.totalPacked).toBeGreaterThan(500);
     // AGENTS.md Rule 9: CI asserts 10x real 0.35 ms budget only.
     expect(m.normalisedMs).toBeLessThan(3.5);
+
+    const batch4096 = generateProceduralFaunaBatch(tuned, 'fauna-wasm-4096', cam, 4096, 360);
+    const scratch4096 = createFaunaPackScratch(4096);
+    const tsScratch4096 = createFaunaPackScratch(4096);
+    const w4096 = await measureBudget(() => {
+      packFaunaBatchInto(batch4096, cam, 0.3, tuned, scratch4096, 420, 4096);
+    });
+    const t4096 = await measureBudget(() => {
+      packFaunaBatchIntoTs(batch4096, cam, 0.3, tuned, tsScratch4096, 420, 4096);
+    });
+    console.log(
+      `[render-fauna-wasm] pack 4096 fauna: wasm=${w4096.ms.toFixed(4)} ms (norm=${w4096.normalisedMs.toFixed(4)} ms) vs ts=${t4096.ms.toFixed(4)} ms (~${(t4096.ms / Math.max(1e-6, w4096.ms)).toFixed(2)}x, packed=${scratch4096.totalPacked})`,
+    );
+    expect(w4096.normalisedMs).toBeLessThan(7.0);
 
     // Sloped 2,048-fauna parity & budget verification (#6522).
     const slopeS = new Float32Array(2048);

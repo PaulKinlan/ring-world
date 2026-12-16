@@ -15,8 +15,9 @@ import {
   type TreeMesh,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
 import { interleaveTreeVertices, interleaveTreeVerticesTs, TREE_VERTEX_FLOATS } from './meshes.ts';
 import {
   createPlantSelectScratch,
@@ -29,11 +30,22 @@ import {
 import { resolveWat2Wasm } from './wasm/build.ts';
 import { TREES_KERNEL_WASM_B64, TREES_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
 import {
+  disposeTreesWasmInstance,
+  getTreesWasmMemoryBytesForTest,
   getTreesWasmModule,
   interleaveTreeVerticesWasm,
   isTreesWasmSupported,
+  resetTreesWasmForTests,
   setTreesWasmEnabledForTests,
 } from './wasm.ts';
+
+function stripWatComments(src: string): string {
+  return src.replace(/;;.*$/gm, '');
+}
+
+function stripTsComments(src: string): string {
+  return src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+}
 
 function makeMixedTile(count: number): PlantTile {
   const instances = new Float32Array(count * PLANT_INSTANCE_FLOATS);
@@ -80,18 +92,33 @@ function makeMesh(verts: number, normVerts = verts, attrVerts = verts): TreeMesh
 }
 
 describe('packages/render/trees WASM kernel', () => {
-  it('validates compiled <= 4,096 B zero-import WASM module parity with committed bytes', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    resetTreesWasmForTests();
+  });
+
+  it('validates compiled <= 4,096 B zero-import fixed-width SIMD WASM module parity with committed bytes', () => {
     expect(TREES_KERNEL_WASM_BYTES).toBeGreaterThan(0);
     expect(TREES_KERNEL_WASM_BYTES).toBeLessThanOrEqual(4096);
 
     const decoded = Buffer.from(TREES_KERNEL_WASM_B64, 'base64');
     expect(decoded.byteLength).toBe(TREES_KERNEL_WASM_BYTES);
+    expect(decoded.includes(0xfd)).toBe(true);
     expect(decoded[0]).toBe(0x00);
     expect(decoded[1]).toBe(0x61);
     expect(decoded[2]).toBe(0x73);
     expect(decoded[3]).toBe(0x6d);
 
     const dir = dirname(fileURLToPath(import.meta.url));
+    const watSrc = stripWatComments(readFileSync(join(dir, 'wasm', 'trees-kernel.wat'), 'utf8'));
+    expect(watSrc).not.toContain('memory.grow');
+    expect(watSrc).toContain('(memory (export "memory") 2 64)');
+    expect(watSrc).toMatch(/\b(i32x4|i64x2|f32x4|f64x2|i8x16|v128)\./);
+    expect(watSrc).not.toMatch(/\brelaxed_/);
+
+    const wasmTsSrc = stripTsComments(readFileSync(join(dir, 'wasm.ts'), 'utf8'));
+    expect(wasmTsSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
+
     const committed = readFileSync(join(dir, 'wasm', 'trees-kernel.wasm'));
     expect(Buffer.compare(decoded, committed)).toBe(0);
     expect(WebAssembly.validate(decoded)).toBe(true);
@@ -374,14 +401,14 @@ describe('packages/render/trees WASM kernel', () => {
     }
   });
 
-  it('bounds linear memory at 512 pages (32 MiB) and fails closed on oversized meshes (#5830)', () => {
+  it('bounds linear memory at 64 pages (4 MiB) and fails closed on oversized meshes (#5830)', () => {
     const mod = getTreesWasmModule();
     expect(mod).not.toBeNull();
     if (mod) {
       const inst = new WebAssembly.Instance(mod);
       const mem = inst.exports.memory as WebAssembly.Memory;
-      expect(mem.buffer.byteLength).toBe(4 * 65_536);
-      expect(() => mem.grow(509)).toThrow(RangeError);
+      expect(mem.buffer.byteLength).toBe(2 * 65_536);
+      expect(() => mem.grow(63)).toThrow(RangeError);
     }
 
     const oversizedMesh = {
@@ -391,6 +418,40 @@ describe('packages/render/trees WASM kernel', () => {
       indices: new Uint16Array(0),
     } as unknown as TreeMesh;
     expect(interleaveTreeVerticesWasm(oversizedMesh, 1_500_000, new Float32Array(0))).toBe(-1);
+  });
+
+  it('disposes WASM instance after 1,000 ms idle (retaining Module) and re-instantiates with bit-exact parity', () => {
+    vi.useFakeTimers();
+    const modBefore = getTreesWasmModule();
+    expect(modBefore).not.toBeNull();
+
+    const tile = makeMixedTile(256);
+    const outW = new Uint32Array(256 * PACKED_TREE_INSTANCE_U32S);
+    const outT = new Uint32Array(256 * PACKED_TREE_INSTANCE_U32S);
+    const lookup = (sp: number, v: number): number => (sp * 4 + v) % 64;
+
+    const metaTs = packPlantTileTs(tile, outT, lookup);
+    const metaBefore = packPlantTile(tile, outW, lookup);
+    expect(metaBefore).toEqual(metaTs);
+    expect(outW).toEqual(outT);
+    expect(getTreesWasmMemoryBytesForTest()).toBeGreaterThanOrEqual(2 * 65_536);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1_IDLE_MS - 1);
+    expect(getTreesWasmMemoryBytesForTest()).toBeGreaterThanOrEqual(2 * 65_536);
+
+    vi.advanceTimersByTime(1);
+    expect(getTreesWasmMemoryBytesForTest()).toBe(0);
+    expect(getTreesWasmModule()).toBe(modBefore);
+
+    const outAfter = new Uint32Array(256 * PACKED_TREE_INSTANCE_U32S);
+    const metaAfter = packPlantTile(tile, outAfter, lookup);
+    expect(metaAfter).toEqual(metaTs);
+    expect(outAfter).toEqual(outT);
+    expect(getTreesWasmMemoryBytesForTest()).toBeGreaterThanOrEqual(2 * 65_536);
+
+    disposeTreesWasmInstance();
+    expect(getTreesWasmMemoryBytesForTest()).toBe(0);
+    expect(getTreesWasmModule()).toBe(modBefore);
   });
 
   it('meets normalized CPU budgets for 4,096-tree pack, 4,096-vert interleave, and 3,000 m tile select via measureBudget', async () => {

@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { VOLCANIC_CALDERA_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const VOLCANIC_CALDERA_WASM_MAX_BYTES = 4096;
@@ -161,11 +162,20 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: VolcanicCalderaWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeVolcanicCalderaWasmInstance(): void {
+  idleController.dispose();
+}
+
 export function setVolcanicCalderaWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetVolcanicCalderaWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -420,6 +430,7 @@ export function evalVolcanicCalderaTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,
