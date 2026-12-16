@@ -12,7 +12,7 @@ export const GPU_TEX_BINDING =
 export const GPU_TEX_STORAGE =
   typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
 
-export interface SharedVolumeCache {
+interface SharedVolumeCache {
   shape: GPUTexture;
   detail: GPUTexture;
   shapeView: GPUTextureView;
