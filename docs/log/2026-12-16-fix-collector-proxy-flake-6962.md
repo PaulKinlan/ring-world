@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web/dev: fix transient 503 loopback/socket flake in collector-proxy`
 
 - **Task:** `#6962` (`bug`, `size-S`, `found`)
-- **Branch:** `antigravity/fix-collector-proxy-flake-6962` (`origin/main` @ `f073c8949`)
+- **Branch:** `antigravity/fix-collector-proxy-flake-6962` (`origin/main` @ `1cbdfb30d`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Eliminate transient `503` responses on valid loopback requests (e.g. `GET /_/health?probe=1`) in `apps/web/dev/collector-proxy` under full `@arcward/web` `test:node` concurrency (`nodeIsolate: false`).
 
@@ -16,5 +16,6 @@
 
 ## Checks
 
-- Biome, `tsc --noEmit`, `dev/collector-proxy.test.ts` (`9/9`), and `dev/serve.test.ts` (`14/14`): passed (`2/2` files, `23/23` tests).
-- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): pending committed PR head run; Stage-2 full browser `pnpm check` pending `[chromium-slot]`.
+- Biome (`3/3`), `tsc --noEmit`, `dev/collector-proxy.test.ts` (`9/9`), and `dev/serve.test.ts` (`14/14`): passed (`2/2` files, `23/23` tests).
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): `pnpm check passed on 838426151 in 53 s` (`24/24` repo checks in `5.2 s`, `@arcward/web` typecheck/lint/Node `494/494` files / `2,967/2,967` tests / build in `47.6 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ 1cbdfb30d` merged): full browser `env -u CI pnpm check` executed on final PR head (`pnpm check passed on <short sha>` recorded on PR #7020).
