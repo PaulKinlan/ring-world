@@ -1,28 +1,31 @@
 // Playwright hardware capture & sequence runner for `ridge-discovery-review` (#6503).
-// Invoked only by `node --experimental-strip-types tools/bench/gpu-checks/ridge-discovery-review.ts`.
+// Lives inside `tools/bench/gpu-checks/ridge-discovery/` so `discoverGpuCheckFiles` does not expose a helper as a task ID.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type Browser, chromium, type Page } from 'playwright';
-import { compareReports, formatAdapter, isSoftwareAdapter } from '../src/compare.ts';
-import { browserLaunchOptions, resolveGpuScriptHeadless, runBenchmarks } from '../src/runner.ts';
-import { startBenchServer } from '../src/server.ts';
+import { compareReports, formatAdapter, isSoftwareAdapter } from '../../src/compare.ts';
+import { browserLaunchOptions, resolveGpuScriptHeadless, runBenchmarks } from '../../src/runner.ts';
+import { startBenchServer } from '../../src/server.ts';
+import type { SceneReport } from '../../src/types.ts';
 import {
   buildApproachUrl,
   buildRidgeCaptureMatrix,
   evaluateRidgeDiscoveryEvidence,
   RIDGE_APPROACHES,
   RIDGE_BENCH_SCENES,
+  RIDGE_CONTROL_URL,
   RIDGE_GRAZER_BASIN_URL,
   SILL_WEIR_ARRIVAL_T,
-} from './ridge-discovery-review.ts';
+} from '../ridge-discovery-review.ts';
 
-const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../..');
+const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 
 interface StartupMetrics {
   readonly url: string;
   readonly requests: number;
   readonly totalBytes: number;
+  readonly waterHouseRequests: number;
   readonly hudNodes: number;
   readonly errors: number;
 }
@@ -30,9 +33,35 @@ interface StartupMetrics {
 interface SequenceResult {
   readonly passed: boolean;
   readonly steps: readonly string[];
-  readonly mobileClearanceOk: boolean;
+  readonly landscapeClearanceOk: boolean;
+  readonly mobilePortraitOk: boolean;
   readonly captionObserved: boolean;
   readonly errors: readonly string[];
+}
+
+function readSceneCount(counts: Readonly<Record<string, number>>, metric: string): number | null {
+  if (typeof counts[metric] === 'number' && Number.isFinite(counts[metric])) {
+    return counts[metric];
+  }
+  const suffix = `:${metric}`;
+  for (const [k, v] of Object.entries(counts)) {
+    if (k.endsWith(suffix) && typeof v === 'number' && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+function summarizeScene(r: SceneReport) {
+  return {
+    scene: r.scene,
+    quality: r.quality,
+    frameP50: r.threads['render.frame']?.p50 ?? null,
+    frameP95: r.threads['render.frame']?.p95 ?? null,
+    terrainP95: r.passes['gpu.terrain']?.p95 ?? null,
+    skyP95: r.passes['gpu.sky']?.p95 ?? null,
+    draws: readSceneCount(r.counts, 'render.draws'),
+    gpuMemBytes: readSceneCount(r.counts, 'mem.gpu.est'),
+    errors: r.errors,
+  };
 }
 
 async function measurePageStartup(browser: Browser, url: string): Promise<StartupMetrics> {
@@ -40,9 +69,11 @@ async function measurePageStartup(browser: Browser, url: string): Promise<Startu
   const page = await ctx.newPage();
   let requests = 0;
   let totalBytes = 0;
+  let waterHouseRequests = 0;
   let errors = 0;
-  page.on('request', () => {
+  page.on('request', (req) => {
     requests++;
+    if (/water-house|ring-repairs/i.test(req.url())) waterHouseRequests++;
   });
   page.on('response', async (res) => {
     try {
@@ -67,7 +98,7 @@ async function measurePageStartup(browser: Browser, url: string): Promise<Startu
     await page.waitForSelector('canvas', { timeout: 20_000 });
     await page.waitForTimeout(1500);
     const hudNodes = await page.locator('.aw-water-house').count();
-    return { url, requests, totalBytes, hudNodes, errors };
+    return { url, requests, totalBytes, waterHouseRequests, hudNodes, errors };
   } finally {
     await ctx.close();
   }
@@ -80,6 +111,23 @@ async function waitForCanvasAndHud(page: Page, expectHud: boolean): Promise<void
   }
 }
 
+async function checkCardViewportClearance(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const card = document.querySelector('.aw-water-house')?.getBoundingClientRect();
+    const notice = document.querySelector('.aw-p-telemetry-notice')?.getBoundingClientRect();
+    if (!card || card.width <= 0 || card.height <= 0) return false;
+    if (card.left < 0 || card.top < 0) return false;
+    if (card.right > window.innerWidth || card.bottom > window.innerHeight) return false;
+    if (!notice || notice.width <= 0 || notice.height <= 0) return true;
+    return (
+      card.right <= notice.left ||
+      card.left >= notice.right ||
+      card.bottom <= notice.top ||
+      card.top >= notice.bottom
+    );
+  });
+}
+
 async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<SequenceResult> {
   const ctx = await browser.newContext({ viewport: { width: 768, height: 432 } });
   const page = await ctx.newPage();
@@ -90,7 +138,8 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
     if (m.type() === 'error') errors.push(m.text());
   });
   let captionObserved = false;
-  let mobileClearanceOk = false;
+  let landscapeClearanceOk = false;
+  let mobilePortraitOk = false;
   try {
     await page.addInitScript(() => {
       (globalThis as Record<string, unknown>).__ridgeCaptions = 0;
@@ -102,57 +151,58 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
       globalThis.addEventListener('arcward:audio-sting-caption', bump);
     });
 
-    await page.goto(
-      `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low', cleanView: true })}`,
-      { waitUntil: 'domcontentloaded' },
-    );
-    await waitForCanvasAndHud(page, false);
-    const cleanHidden = await page
-      .locator('.aw-water-house')
-      .evaluateAll((els) => els.every((el) => getComputedStyle(el).display === 'none'));
-    steps.push(`1.tower-clean:${cleanHidden}`);
-
+    // 1. Prompts hidden via Clean View hotkey (`KeyH`) first, then guided guidance on ridge horizon
     await page.goto(
       `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`,
       { waitUntil: 'domcontentloaded' },
     );
     await waitForCanvasAndHud(page, true);
-    const horizonText = (await page.locator('.aw-water-house').textContent()) ?? '';
-    steps.push(`1b.tower-guided:${/Water House|900 m|Dry valley/i.test(horizonText)}`);
+    await page.keyboard.press('KeyH');
+    await page.waitForTimeout(150);
+    const cleanHidden = await page
+      .locator('.aw-water-house')
+      .evaluateAll((els) => els.every((el) => getComputedStyle(el).display === 'none'));
+    steps.push(`1.tower-clean:${cleanHidden}`);
 
+    await page.keyboard.press('KeyH');
+    await page.waitForTimeout(150);
+    const horizonText = (await page.locator('.aw-water-house').textContent()) ?? '';
+    const towerGuidedOk = /Water House|900 m|Dry valley/i.test(horizonText);
+    steps.push(`1b.tower-guided:${towerGuidedOk}`);
+
+    // 2. Mid-channel approach (+200 m) & 3. Grazer basin (+120 m)
     await page.goto(
       `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[1], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`,
       { waitUntil: 'domcontentloaded' },
     );
     await waitForCanvasAndHud(page, true);
     const approachText = (await page.locator('.aw-water-house').textContent()) ?? '';
-    steps.push(`2.approach:${/200 m|Water House/i.test(approachText)}`);
+    const approachOk = /200 m|Water House/i.test(approachText);
+    steps.push(`2.approach:${approachOk}`);
 
     await page.goto(`${baseUrl}${RIDGE_GRAZER_BASIN_URL}`, { waitUntil: 'domcontentloaded' });
     await waitForCanvasAndHud(page, true);
-    steps.push('3.grazer-basin:ok');
+    const grazerOk = ((await page.locator('.aw-water-house').textContent()) ?? '').length > 0;
+    steps.push(`3.grazer-basin:${grazerOk}`);
 
-    await page.goto(
-      `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[2], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`,
-      { waitUntil: 'domcontentloaded' },
-    );
+    // 4. Doorway threshold (+4.6 m) at 768x432 AND 390x844 portrait mobile viewport
+    const doorUrl = `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[2], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`;
+    await page.goto(doorUrl, { waitUntil: 'domcontentloaded' });
     await waitForCanvasAndHud(page, true);
-    mobileClearanceOk = await page.evaluate(() => {
-      const card = document.querySelector('.aw-water-house')?.getBoundingClientRect();
-      const notice = document.querySelector('.aw-p-telemetry-notice')?.getBoundingClientRect();
-      if (!card) return false;
-      if (card.right > window.innerWidth || card.bottom > window.innerHeight) return false;
-      if (!notice) return true;
-      return card.right <= notice.left || card.left >= notice.right || card.bottom <= notice.top;
-    });
-    steps.push(`4.entrance-mobile-clear:${mobileClearanceOk}`);
+    landscapeClearanceOk = await checkCardViewportClearance(page);
+    steps.push(`4a.entrance-768x432:${landscapeClearanceOk}`);
 
-    const scanBtn = page.getByRole('button', { name: /Scan inlet/i });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    mobilePortraitOk = await checkCardViewportClearance(page);
+    steps.push(`4b.entrance-390x844:${mobilePortraitOk}`);
+    await page.setViewportSize({ width: 768, height: 432 });
+
+    // 5. Scan inlet + 4 repair steps using exact `button[data-action="wh-work"]` + caption check
+    const scanBtn = page.locator('.aw-water-house button[data-action="wh-scan"]');
     if ((await scanBtn.count()) > 0) await scanBtn.click();
+    const workBtn = page.locator('.aw-water-house button[data-action="wh-work"]');
     for (let s = 0; s < 4; s++) {
-      const workBtn = page
-        .locator('.aw-water-house button[data-action="work"], .aw-water-house button')
-        .nth(1);
       await workBtn.click();
       if (s < 3) await page.waitForTimeout(1600);
     }
@@ -160,20 +210,42 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
     captionObserved = await page.evaluate(
       () => Number((globalThis as Record<string, unknown>).__ridgeCaptions ?? 0) > 0,
     );
+    const replayAfterRepair = await page
+      .locator('.aw-water-house [data-action="wh-replay"]')
+      .isVisible();
     const repairedText = (await page.locator('.aw-water-house').textContent()) ?? '';
-    steps.push(
-      `5.repair:${/open|repaired|Look at arch/i.test(repairedText)}:caption=${captionObserved}`,
-    );
+    const repairOk =
+      replayAfterRepair && /Inlet open|Look at arch|Replay approach/i.test(repairedText);
+    steps.push(`5.repair:${repairOk}:caption=${captionObserved}`);
 
+    // 6. Return after reload -> strict post-repair assertion (Replay approach + Look at arch visible)
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitForCanvasAndHud(page, true);
-    const reloadText = (await page.locator('.aw-water-house').textContent()) ?? '';
-    steps.push(`6.reload:${/Look at arch|Replay walk|Water House/i.test(reloadText)}`);
+    const replayVisible = await page
+      .locator('.aw-water-house [data-action="wh-replay"]')
+      .isVisible();
+    const lookArchVisible = await page
+      .locator('.aw-water-house button[data-action="wh-look-arch"]')
+      .isVisible();
+    const reloadOk = replayVisible && lookArchVisible;
+    steps.push(`6.reload:${reloadOk}`);
+
+    const allStepsPassed =
+      cleanHidden &&
+      towerGuidedOk &&
+      approachOk &&
+      grazerOk &&
+      landscapeClearanceOk &&
+      mobilePortraitOk &&
+      repairOk &&
+      captionObserved &&
+      reloadOk;
 
     return {
-      passed: errors.length === 0 && mobileClearanceOk && steps.length >= 6,
+      passed: errors.length === 0 && allStepsPassed,
       steps,
-      mobileClearanceOk,
+      landscapeClearanceOk,
+      mobilePortraitOk,
       captionObserved,
       errors,
     };
@@ -192,6 +264,7 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
   const headless = resolveGpuScriptHeadless(args);
   const outArg = args.get('out');
   const outDir = outArg ? resolve(outArg) : null;
+  const controlOrigin = args.get('control-url');
   const durationS = Number(args.get('seconds') ?? 3);
 
   const server = await startBenchServer(REPO_ROOT);
@@ -200,6 +273,9 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
   );
   try {
     const bareHome = await measurePageStartup(browser, `${server.url}/?telemetry=off`);
+    const bareControl = controlOrigin
+      ? await measurePageStartup(browser, `${controlOrigin.replace(/\/$/, '')}/?telemetry=off`)
+      : await measurePageStartup(browser, `${server.url}${RIDGE_CONTROL_URL}&telemetry=off`);
     const optInArrival = await measurePageStartup(
       browser,
       `${server.url}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}&telemetry=off`,
@@ -209,7 +285,6 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
       repoRoot: REPO_ROOT,
       headless,
       durationS,
-      viewport: { width: 1920, height: 1080 },
       log: (line) => console.error(`[ridge-bench] ${line}`),
     });
     const reports = benchRun.scenes;
@@ -242,13 +317,18 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
       }
       await writeFile(
         join(outDir, 'summary.json'),
-        JSON.stringify({ bareHome, optInArrival, seq, shotResults, benchRun }, null, 2),
+        JSON.stringify(
+          { bareHome, bareControl, optInArrival, seq, shotResults, benchRun },
+          null,
+          2,
+        ),
       );
     }
 
     const lowStand = reports.find((r) => r.scene === 'ridge-stand-low');
     const highFlight = reports.find((r) => r.scene === 'ridge-fast-flight-high');
     const control = reports.find((r) => r.scene === 'ridge-control-low');
+    const mobile = reports.find((r) => r.scene === 'ridge-mobile-low');
     const first = reports[0];
     const isHardware = Boolean(
       first && !first.isSoftwareAdapter && !isSoftwareAdapter(first.adapter),
@@ -256,17 +336,25 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
 
     const evaluation = evaluateRidgeDiscoveryEvidence({
       hardwareAdapter: isHardware,
-      bareControlBytes: bareHome.totalBytes,
+      bareZeroWaterHouseRequests: bareHome.hudNodes === 0 && bareHome.waterHouseRequests === 0,
+      bareControlBytes: controlOrigin ? bareControl.totalBytes : null,
       bareCandidateBytes: bareHome.totalBytes,
-      bareControlEagerRequests: bareHome.requests,
+      bareControlEagerRequests: controlOrigin ? bareControl.requests : null,
       bareCandidateEagerRequests: bareHome.requests,
       lowStandFrameP50Ms: lowStand?.threads['render.frame']?.p50 ?? 99,
       lowStandFrameP95Ms: lowStand?.threads['render.frame']?.p95 ?? 99,
       highFlightFrameP95Ms: highFlight?.threads['render.frame']?.p95 ?? 99,
       controlFrameP95Ms: control?.threads['render.frame']?.p95 ?? 99,
-      mobilePassed: seq.mobileClearanceOk,
+      mobilePassed:
+        seq.mobilePortraitOk &&
+        seq.landscapeClearanceOk &&
+        Boolean(mobile && mobile.errors.length === 0),
       sequencePassed: seq.passed,
-      zeroErrors: seq.errors.length === 0 && bareHome.errors === 0 && optInArrival.errors === 0,
+      zeroErrors:
+        seq.errors.length === 0 &&
+        bareHome.errors === 0 &&
+        bareControl.errors === 0 &&
+        optInArrival.errors === 0,
       humanTrialsTotal: 0,
       humanRecognizedWithin10s: 0,
       humanUnderstoodChange: 0,
@@ -278,17 +366,10 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
           adapter: first ? formatAdapter(first.adapter) : 'unknown',
           isHardware,
           bareHome,
+          bareControl,
           optInArrival,
           sequence: seq,
-          benchSummary: reports.map((r) => ({
-            scene: r.scene,
-            quality: r.quality,
-            frameP50: r.threads['render.frame']?.p50 ?? null,
-            frameP95: r.threads['render.frame']?.p95 ?? null,
-            terrainP95: r.passes['gpu.terrain']?.p95 ?? null,
-            skyP95: r.passes['gpu.sky']?.p95 ?? null,
-            errors: r.errors,
-          })),
+          benchSummary: reports.map(summarizeScene),
           evaluation,
           compareReady: typeof compareReports === 'function',
         },

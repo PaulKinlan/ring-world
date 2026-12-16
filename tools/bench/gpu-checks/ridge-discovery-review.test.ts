@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { loadGpuCheckSpec, readNeedsRealGpuSection } from '../src/discover.ts';
+import {
+  discoverGpuCheckFiles,
+  loadGpuCheckSpec,
+  readNeedsRealGpuSection,
+} from '../src/discover.ts';
 import gpuCheck, {
   buildApproachUrl,
   buildRidgeCaptureMatrix,
@@ -17,6 +21,7 @@ import gpuCheck, {
 function healthyEvidence(overrides: Partial<RidgeEvidenceInput> = {}): RidgeEvidenceInput {
   return {
     hardwareAdapter: true,
+    bareZeroWaterHouseRequests: true,
     bareControlBytes: 185_000,
     bareCandidateBytes: 185_000,
     bareControlEagerRequests: 12,
@@ -36,12 +41,16 @@ function healthyEvidence(overrides: Partial<RidgeEvidenceInput> = {}): RidgeEvid
 }
 
 describe('ridge-discovery-review (#6503)', () => {
-  it('discovers ridge-discovery-review cleanly without executing CLI side effects', async () => {
+  it('discovers only ridge-discovery-review cleanly without runner pollution or CLI side effects', async () => {
+    const map = discoverGpuCheckFiles();
+    expect(map.has('ridge-discovery-review')).toBe(true);
+    expect(map.has('ridge-discovery-runner')).toBe(false);
+
     const loaded = await loadGpuCheckSpec('ridge-discovery-review');
     expect(loaded.kind).toBe('spec');
     if (loaded.kind === 'spec') {
       expect(loaded.spec.taskId).toBe('ridge-discovery-review');
-      expect(loaded.spec.flags).toEqual(['hero-landmarks', 'ring-repairs']);
+      expect(loaded.spec.flags).toBeUndefined();
       expect(loaded.spec.scenes?.length).toBe(5);
     }
 
@@ -69,13 +78,11 @@ describe('ridge-discovery-review (#6503)', () => {
       expect(scene.keyframes.at(-1)?.atS).toBe(scene.durationS);
     }
 
-    const cleanUrl = buildApproachUrl(RIDGE_APPROACHES[0], {
+    const guidedUrl = buildApproachUrl(RIDGE_APPROACHES[0], {
       t: 0.35,
       quality: 'low',
-      cleanView: true,
     });
-    expect(cleanUrl).toContain('cleanView=1');
-    expect(cleanUrl).toContain('flags=hero-landmarks%2Cring-repairs');
+    expect(guidedUrl).toContain('flags=hero-landmarks%2Cring-repairs');
     expect(RIDGE_GRAZER_BASIN_URL).toContain('/r/sill-weir/fon-bol/21.97,-29.768');
   });
 
@@ -84,6 +91,12 @@ describe('ridge-discovery-review (#6503)', () => {
     expect(pendingHuman.technicalReady).toBe(true);
     expect(pendingHuman.humanTrialsPending).toBe(true);
     expect(pendingHuman.verdict).toBe('hold');
+
+    const leakBare = evaluateRidgeDiscoveryEvidence(
+      healthyEvidence({ bareZeroWaterHouseRequests: false }),
+    );
+    expect(leakBare.technicalReady).toBe(false);
+    expect(leakBare.verdict).toBe('revise');
 
     const shipped = evaluateRidgeDiscoveryEvidence(
       healthyEvidence({
@@ -120,10 +133,10 @@ describe('ridge-discovery-review (#6503)', () => {
     );
   });
 
-  it('generates a reproducible human trial replay script with prompts-hidden 10s check', () => {
+  it('generates a reproducible human trial replay script with KeyH prompts-hidden 10s check', () => {
     const script = formatHumanTrialReplayScript('https://preview.example.workers.dev');
     expect(script).toContain('10 s stopwatch');
-    expect(script).toContain('cleanView=1');
+    expect(script).toContain('press `H`');
     expect(script).toContain('/r/sill-weir/fon-bol/22.745,-29.768');
     expect(script).toContain('/r/sill-weir/fon-bol/21.855,-29.768');
     expect(script).toContain('Scan inlet');

@@ -14,13 +14,13 @@ Reproducible review route, opt-in hardware capture suite, and evidence evaluator
 | Ordinary wilderness (`+2,200 m`) | `/r/sill-weir/fon-bol/24.05,-29.768?t=0.5&look=180,-0.6&alt=1.7&class=small&terrainVersion=2&q=low&flags=hero-landmarks,ring-repairs` | Open wilderness > `1,600 m` fade horizon baseline |
 
 - Climate clocks evaluated per approach (`q=low` and `q=high` at `1920x1080`, plus portrait mobile `390x844` and landscape `768x432`): Dawn `t=0.268`, Noon `t=0.5`, Dusk `t=0.762` (plus arrival default `t=0.35`).
-- End-to-end replay sequence: `tower (cleanView=1 hidden -> guided)` -> `approach (200 m)` -> `grazer basin (120 m)` -> `entrance (+4.6 m doorway apron)` -> `repair (Scan inlet + 4 steps + audio caption cue)` -> `return after reload`.
+- End-to-end replay sequence: `tower (KeyH Clean View hidden -> guided)` -> `approach (200 m)` -> `grazer basin (120 m)` -> `entrance (+4.6 m doorway apron, 768x432 + 390x844 mobile)` -> `repair (Scan inlet + 4 wh-work steps + audio caption cue)` -> `return after reload (Replay approach + Look at arch)`.
 
 ## Files Added (`tools/bench/gpu-checks/ridge-discovery*`)
 
-- [ridge-discovery-review.ts](../../tools/bench/gpu-checks/ridge-discovery-review.ts): Declarative `GpuCheckSpec` (`taskId: 'ridge-discovery-review'`), 3 seeded approaches × 3 clocks × Low/High capture matrix builder, travel-mode `BenchScene` specs (standing, walking, fast-flight, control, mobile), `evaluateRidgeDiscoveryEvidence`, and `formatHumanTrialReplayScript`.
-- [ridge-discovery-runner.ts](../../tools/bench/gpu-checks/ridge-discovery-runner.ts): CLI Playwright runner comparing bare `/` startup bytes/eager requests vs opt-in arrival, running the 6-step replay sequence (Clean View -> guided -> reload), executing `runBenchmarks`, and emitting optional local PNGs/JSON summaries outside Git (`#5306`).
-- [ridge-discovery-review.test.ts](../../tools/bench/gpu-checks/ridge-discovery-review.test.ts): Pure-Node unit tests verifying spec discovery, 21-shot climate/control/wilderness/mobile matrix generation, `evaluateRidgeDiscoveryEvidence` gates (`ship` / `revise` / `hold`), and human replay protocol formatting.
+- [ridge-discovery-review.ts](../../tools/bench/gpu-checks/ridge-discovery-review.ts): Declarative `GpuCheckSpec` (`taskId: 'ridge-discovery-review'`), 3 seeded approaches × 3 clocks × Low/High capture matrix builder, travel-mode `BenchScene` specs (standing, walking, fast-flight, control, 390x844 mobile), `evaluateRidgeDiscoveryEvidence`, and `formatHumanTrialReplayScript`.
+- [ridge-discovery/runner.ts](../../tools/bench/gpu-checks/ridge-discovery/runner.ts): CLI Playwright runner comparing bare `/` startup bytes/eager requests (zero encounter chunk leaks; optional `--control-url`) vs opt-in arrival, verifying `KeyH` Clean View + 6-step replay + `390x844` / `768x432` clearance, capturing `render.draws` and `mem.gpu.est` via `runBenchmarks`, and emitting optional local PNGs/JSON summaries outside Git (`#5306`).
+- [ridge-discovery-review.test.ts](../../tools/bench/gpu-checks/ridge-discovery-review.test.ts): Pure-Node unit tests verifying `ridge-discovery-review` discovery (without runner exposure), 21-shot matrix generation, `evaluateRidgeDiscoveryEvidence` gates, and human replay protocol formatting.
 
 ## Needs a Real GPU & Human Trial Status
 

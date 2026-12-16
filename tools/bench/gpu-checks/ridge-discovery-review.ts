@@ -83,7 +83,6 @@ export function buildApproachUrl(
     t: number;
     quality: BenchQuality;
     flags?: readonly string[];
-    cleanView?: boolean;
   },
 ): string {
   const flags = opts.flags ?? RIDGE_OPT_IN_FLAGS;
@@ -96,7 +95,6 @@ export function buildApproachUrl(
     q: opts.quality,
     flags: flags.join(','),
   });
-  if (opts.cleanView) params.set('cleanView', '1');
   return `${approach.path}?${params.toString()}`;
 }
 
@@ -166,6 +164,7 @@ export const RIDGE_BENCH_SCENES: readonly BenchScene[] = [
     quality: 'low',
     durationS: 3,
     flags: RIDGE_OPT_IN_FLAGS,
+    viewport: { width: 1920, height: 1080 },
     keyframes: [
       { atS: 0, pos: RIDGE_APPROACHES[0].pos, look: [Math.PI, -0.01] },
       { atS: 3, pos: RIDGE_APPROACHES[0].pos, look: [Math.PI, -0.01] },
@@ -178,6 +177,7 @@ export const RIDGE_BENCH_SCENES: readonly BenchScene[] = [
     quality: 'low',
     durationS: 4,
     flags: RIDGE_OPT_IN_FLAGS,
+    viewport: { width: 1920, height: 1080 },
     keyframes: [
       { atS: 0, pos: RIDGE_APPROACHES[1].pos, look: [Math.PI, -0.01] },
       { atS: 4, pos: RIDGE_APPROACHES[2].pos, look: [Math.PI, -0.02] },
@@ -190,6 +190,7 @@ export const RIDGE_BENCH_SCENES: readonly BenchScene[] = [
     quality: 'high',
     durationS: 4,
     flags: RIDGE_OPT_IN_FLAGS,
+    viewport: { width: 1920, height: 1080 },
     keyframes: [
       {
         atS: 0,
@@ -210,6 +211,7 @@ export const RIDGE_BENCH_SCENES: readonly BenchScene[] = [
     quality: 'low',
     durationS: 3,
     flags: RIDGE_CONTROL_FLAGS,
+    viewport: { width: 1920, height: 1080 },
     keyframes: [
       { atS: 0, pos: RIDGE_APPROACHES[0].pos, look: [Math.PI, -0.01] },
       { atS: 3, pos: RIDGE_APPROACHES[0].pos, look: [Math.PI, -0.01] },
@@ -232,9 +234,10 @@ export const RIDGE_BENCH_SCENES: readonly BenchScene[] = [
 
 export interface RidgeEvidenceInput {
   readonly hardwareAdapter: boolean;
-  readonly bareControlBytes: number;
+  readonly bareZeroWaterHouseRequests: boolean;
+  readonly bareControlBytes: number | null;
   readonly bareCandidateBytes: number;
-  readonly bareControlEagerRequests: number;
+  readonly bareControlEagerRequests: number | null;
   readonly bareCandidateEagerRequests: number;
   readonly lowStandFrameP50Ms: number;
   readonly lowStandFrameP95Ms: number;
@@ -260,12 +263,19 @@ interface RidgeEvidenceEvaluation {
 
 export function evaluateRidgeDiscoveryEvidence(input: RidgeEvidenceInput): RidgeEvidenceEvaluation {
   const reasons: string[] = [];
-  if (!input.hardwareAdapter)
+  if (!input.hardwareAdapter) {
     reasons.push('non-hardware WebGPU adapter (requires real GPU for ship verdict)');
-  if (input.bareCandidateBytes > input.bareControlBytes) {
+  }
+  if (!input.bareZeroWaterHouseRequests) {
+    reasons.push('bare `/` route requested encounter assets or rendered encounter HUD');
+  }
+  if (input.bareControlBytes !== null && input.bareCandidateBytes > input.bareControlBytes) {
     reasons.push(`bare startup grew by ${input.bareCandidateBytes - input.bareControlBytes} B`);
   }
-  if (input.bareCandidateEagerRequests > input.bareControlEagerRequests) {
+  if (
+    input.bareControlEagerRequests !== null &&
+    input.bareCandidateEagerRequests > input.bareControlEagerRequests
+  ) {
     reasons.push(
       `bare startup added ${input.bareCandidateEagerRequests - input.bareControlEagerRequests} eager requests`,
     );
@@ -328,7 +338,6 @@ export function evaluateRidgeDiscoveryEvidence(input: RidgeEvidenceInput): Ridge
 }
 
 export function formatHumanTrialReplayScript(baseOrigin = 'https://arcward.app'): string {
-  const cleanHorizon = `${baseOrigin}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low', cleanView: true })}`;
   const guidedHorizon = `${baseOrigin}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`;
   const threshold = `${baseOrigin}${buildApproachUrl(RIDGE_APPROACHES[2], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`;
   return [
@@ -336,9 +345,9 @@ export function formatHumanTrialReplayScript(baseOrigin = 'https://arcward.app')
     '',
     'Target: n = 5 first-time players; bar >= 4/5 identify the destination within 10 s and explain what changed.',
     '',
-    `1. Open prompts-hidden horizon view: \`${cleanHorizon}\``,
+    `1. Open horizon view and press \`H\` immediately for Clean View (prompts hidden): \`${guidedHorizon}\``,
     '   - Start a 10 s stopwatch. Ask: "What is ahead on the ridge, and where would you walk?" Record yes/no at <= 10 s.',
-    `2. Switch to guided horizon view: \`${guidedHorizon}\``,
+    '2. Press `H` again to reveal guidance / accessibility cues (`aria-live` status + distance):',
     '   - Walk/fly from ridge (900 m) -> dry channel (200 m) -> valley basin (120 m) to exterior +s doorway.',
     `3. Doorway & Repair (\`${threshold}\`):`,
     '   - Click `Scan inlet`, complete the 4 repair steps (`Isolate bus -> Replace emitter -> Rebalance rail -> Restore power`), reload page, ask "What changed here and in the sky/ring?"',
@@ -347,7 +356,6 @@ export function formatHumanTrialReplayScript(baseOrigin = 'https://arcward.app')
 
 const gpuCheck: GpuCheckSpec = {
   taskId: 'ridge-discovery-review',
-  flags: RIDGE_OPT_IN_FLAGS,
   budgetsMs: {
     'render.frame': 16.67,
     'gpu.terrain': 4.0,
@@ -390,6 +398,6 @@ const entryScript = process.argv[1];
 const isMain =
   typeof entryScript === 'string' && resolve(entryScript) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const { runRidgeDiscoveryReviewCli } = await import('./ridge-discovery-runner.ts');
+  const { runRidgeDiscoveryReviewCli } = await import('./ridge-discovery/runner.ts');
   await runRidgeDiscoveryReviewCli(process.argv.slice(2));
 }
