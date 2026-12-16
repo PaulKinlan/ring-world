@@ -212,7 +212,6 @@
   "packages/render/src/reflections/pass.ts": 755,
   "packages/render/src/reflections/workbench.ts": 1083,
   "packages/render/src/resolve/harness.ts": 632,
-  "packages/render/src/resolve/pass.ts": 1424,
   "packages/render/src/resolve/workbench.ts": 783,
   "packages/render/src/rim-spires/pass.ts": 617,
   "packages/render/src/rim-wall-plumes/pass.ts": 744,
