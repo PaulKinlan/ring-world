@@ -27,3 +27,13 @@ Split the 1,437-LOC god file `packages/ui/src/panels/artifacts/panel.ts` into co
   - `bundle-budget ratchet (post-build)`: passed.
   - `pnpm check passed on 6a1f26dfb in 52 s`.
 - Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
+
+### Stage-2 (`[chromium-slot]`, merged `origin/main@30c73bfdd`, full check incl. browser tests)
+- Merged `origin/main@30c73bfdd` with `git merge` (`4d16c2caa`), keeping every prior graduation in `god-files-allowlist.json` with `packages/ui/src/panels/artifacts/panel.ts` removed.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `4d16c2caa`:
+  - `repo checks`: passed in `4.4 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `38.6 s` (`@arcward/ui:test:node` `76` files / `379` tests; `@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `501` / `2,985`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/ui)`: `58` files / `344` tests passed in `5.5 s`, including `src/panels/artifacts/artifacts.browser.test.ts` `5/5` (panel update budget with 12 projected markers).
+  - `pnpm check passed on 4d16c2caa in 49 s` (`CHROMIUM_PROCS=0` afterwards).
+- Re-verified exact-head `pnpm check` on the final commit before marking `PR #7079` ready.
