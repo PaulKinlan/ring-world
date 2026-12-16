@@ -57,3 +57,8 @@ No temporary local mirrors were used in this PR; all wire types stay local to `a
 - `apps/web/src/ring-repairs/shared-bridge-sse.ts`: `SharedWorkStepOutcome['code']` gains `rate_limited` and `identity_invalid` (consumers only log the code and show `message`).
 - `apps/web/src/ring-repairs/shared-bridge-auth.test.ts` (new): `401` without read-only latch; `429 rate_limited` (`Retry-After: 60`) vs `work_cap_exceeded` (`retryAfterS: 900`); spectator `403` latch with exactly one POST; DO-folded `snapshot` + `repairComplete` (`id: 7`) completing once.
 - Targeted: `vitest --project node src/ring-repairs` `5/5` files, `19/19` tests.
+
+### Stage-1 after unpark (`--strict --browser=none`, `0` Chromium)
+- Merged `origin/main` again (`b18e52218`, `MAIN_AHEAD=0`).
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `b18e52218`: `repo checks` passed in `4.6 s`; `4/4` affected tasks passed in `31.2 s` (`@arcward/web:test:node` `501` files / `2,985` tests, including `shared-bridge.test.ts`, `shared-bridge-auth.test.ts`, `shared-proof.test.ts`, `water-house.test.ts`); `bundle-budget` passed; `pnpm check passed on b18e52218 in 36 s`.
+- Stage-2 (`[chromium-slot]`) still to run `shared-bridge.browser.test.ts` and the full browser suite.
