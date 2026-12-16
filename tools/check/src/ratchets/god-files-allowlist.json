@@ -242,7 +242,6 @@
   "packages/sim/src/coriolis-hops/model.ts": 897,
   "packages/sim/src/craft/chord/solver.ts": 638,
   "packages/sim/src/craft/chord/step.ts": 809,
-  "packages/sim/src/craft/step.ts": 1031,
   "packages/sim/src/craft/system.ts": 697,
   "packages/sim/src/craft/wasm/live.ts": 806,
   "packages/sim/src/echo-stones/log.ts": 778,
