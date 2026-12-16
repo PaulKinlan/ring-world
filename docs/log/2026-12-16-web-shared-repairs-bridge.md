@@ -23,3 +23,10 @@
 3. **Unit & Browser Tests:**
    - `apps/web/src/ring-repairs/shared-bridge.test.ts` (`507` LOC): Node verification of `x-arcward-ring-spec` headers, closed 4-field `POST` body, idempotent `clientOpId` `503 -> 200` replay, `409 step_conflict` snapshot refresh, `403 read_only` latch, `422` / `429` handling, cross-region SSE reconnect (`sinceSeq`), and fail-closed offline/`ringKey` mismatch gating.
    - `apps/web/src/ring-repairs/shared-bridge.browser.test.ts` (`374` LOC): Browser integration coverage (to execute in Stage-2) for spectator `403` UX, cross-region SSE shutter/sky completion, and reload hydration with zero `localStorage` writes.
+
+## Stage-1 Verification (Off-GPU, Zero Chromium)
+
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `964228fe8` in `38 s` (`repo checks` all 24 checks passed in `5.7 s`; `@arcward/web:test:node` `480/480` files, `2,924/2,924` tests; `@arcward/web:lint` `1,837` files clean; `@arcward/web:build` + `bundle-budget: passed`).
+- `pnpm --filter @arcward/web exec vitest run --project node src/ring-repairs/shared-bridge.test.ts src/ring-repairs/water-house.test.ts src/ring-repairs/model.test.ts`: `3/3` files, `14/14` tests passed in `3.26 s`.
+- `pnpm --filter @arcward/tool-check test`: `32/32` files, `234/234` tests passed in `8.46 s`.
+- Waiting on upstream `PR #6770` (`#6766`) and `PR #6771` (`#6767`) to land on `main` before Stage-2 `[chromium-slot]` full browser `pnpm check` and preview verification (Draft PR stays draft until then).
