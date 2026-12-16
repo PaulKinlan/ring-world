@@ -152,7 +152,8 @@ export function checkBundleBudget(root: string, options: BundleBudgetOptions = {
     );
   }
 
-  const maxInitialPreloadAssets = budgets.initialPreloadAssets ?? MAX_INITIAL_PRELOAD_ASSETS;
+  const maxInitialPreloadAssets =
+    options.budgets?.initialPreloadAssets ?? MAX_INITIAL_PRELOAD_ASSETS;
   if (seenAssets.size > maxInitialPreloadAssets) {
     errors.push(
       `bundle-budget: cold-boot HTML references ${seenAssets.size} initial preload items (budget ${maxInitialPreloadAssets}; top: ${formatTopChunks(coldChunks.slice(1))})`,
