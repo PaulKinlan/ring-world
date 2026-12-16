@@ -288,7 +288,6 @@
   "packages/ui/src/panels/survival/panel.ts": 618,
   "packages/ui/src/panels/transit-ride/panel.ts": 1197,
   "packages/ui/src/panels/universe-chart/panel.ts": 835,
-  "packages/ui/src/panels/world-lab/panel.ts": 1735,
   "packages/ui/src/panels/world-lab/types.ts": 1202,
   "packages/ui/src/panels/world-markings/panel.ts": 1097,
   "packages/ui/src/style.ts": 1194,
