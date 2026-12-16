@@ -1,6 +1,6 @@
 import type { Page } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
-import { encodePng } from './png.ts';
+import { compareRgba, decodePng, encodePng } from './png.ts';
 import { captureSettledShot, resetVisualPage } from './settled-shot.ts';
 
 function frame(value: number): Uint8Array {
@@ -37,6 +37,27 @@ describe('post-terrain cloud settle (#6373)', () => {
       expect(calls).toBe(early + stable);
     },
   );
+
+  it('does not mistake slow exposure adaptation for a settled high day (#6842)', async () => {
+    // Model the slow 3 s exposure time constant over the reported 8,809 pixels.
+    // At 3 s the residual is 18 levels, but the last 900 ms change by only 7.
+    let elapsedMs = 0;
+    const image = (delta: number) => {
+      const data = new Uint8Array(320 * 180 * 4).fill(255);
+      data.fill(200 - delta, 0, 8809 * 4);
+      for (let i = 3; i < 8809 * 4; i += 4) data[i] = 255;
+      return { width: 320, height: 180, data };
+    };
+    const result = await captureSettledShot(
+      'ref-high-day',
+      true,
+      async () => encodePng(image(Math.round(50 * Math.exp(-elapsedMs / 3000)))),
+      async (ms) => {
+        elapsedMs += ms;
+      },
+    );
+    expect(compareRgba(decodePng(result), image(0)).diffRatio).toBe(0);
+  });
 
   it('resets the steady streak after late pass changes and returns the last real screenshot', async () => {
     const last = frame(95);
