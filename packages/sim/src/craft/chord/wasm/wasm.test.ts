@@ -4,13 +4,21 @@ import { fileURLToPath } from 'node:url';
 import { deltaPosS, fromAbsS, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { craftAirThicknessM } from '../../physics.ts';
 import type { CraftControls } from '../../types.ts';
 import { createChordArcSamples, createChordHopPlan, planChordHop } from '../solver.ts';
 import { createChordDriveState, engageChordDrive, stepChordDrive } from '../step.ts';
 import { CHORD_ARC_SAMPLES } from '../types.ts';
-import { getChordWasmKernel, isChordWasmActive, setChordWasmDisabledForTest } from './index.ts';
+import {
+  disposeChordWasmInstance,
+  getChordWasmKernel,
+  getChordWasmMemoryBytesForTest,
+  hasChordWasmCompiledModuleForTest,
+  isChordWasmActive,
+  resetChordWasmForTests,
+  setChordWasmDisabledForTest,
+} from './index.ts';
 
 function makePresetSpec(id: string): RingSpec {
   const overrides = presets[id];
@@ -267,5 +275,46 @@ describe('sim/craft/chord WAT/WASM kernel (#1532)', () => {
     expect(usPlanW).toBeLessThan(50);
     // Real stepCoast(0.25s) WASM budget: < 5.0 us/call; 10x CI cap 50.0 us (AGENTS.md Rule 9)
     expect(usCoastW).toBeLessThan(50);
+  });
+
+  it('uses fixed-width v128 SIMD with zero relaxed/memory.grow and releases 64 KiB after 1,000 ms idle', () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const wat = readFileSync(join(dir, 'chord-kernel.wat'), 'utf8');
+    const idx = readFileSync(join(dir, 'index.ts'), 'utf8');
+    expect((wat.match(/\b(?:v128|f64x2)\./g) ?? []).length).toBeGreaterThan(20);
+    expect(wat).not.toMatch(/relaxed_/);
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(idx).not.toMatch(/Date\.now\s*\(/);
+
+    const bishop = makePresetSpec('bishop');
+    const airTopM = craftAirThicknessM(bishop);
+    const fromPos = fromAbsS(1200, bishop.circumferenceM, -100, airTopM + 2_000);
+    const toPos = fromAbsS(90_000, bishop.circumferenceM, 300, 420);
+    try {
+      vi.useFakeTimers();
+      resetChordWasmForTests();
+      expect(getChordWasmMemoryBytesForTest()).toBe(0);
+
+      const p0 = planChordHop(bishop, fromPos, toPos);
+      expect(getChordWasmMemoryBytesForTest()).toBe(65_536);
+      expect(hasChordWasmCompiledModuleForTest()).toBe(true);
+
+      vi.advanceTimersByTime(999);
+      expect(getChordWasmMemoryBytesForTest()).toBe(65_536);
+      vi.advanceTimersByTime(1);
+      expect(getChordWasmMemoryBytesForTest()).toBe(0);
+      expect(hasChordWasmCompiledModuleForTest()).toBe(true);
+
+      const p1 = planChordHop(bishop, fromPos, toPos);
+      expect(p1.flightTimeS).toBeCloseTo(p0.flightTimeS, 12);
+      expect(p1.launchVelS).toBeCloseTo(p0.launchVelS, 12);
+      expect(getChordWasmMemoryBytesForTest()).toBe(65_536);
+
+      disposeChordWasmInstance();
+      expect(getChordWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      resetChordWasmForTests();
+    }
   });
 });

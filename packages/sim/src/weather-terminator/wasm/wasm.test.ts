@@ -20,8 +20,11 @@ import {
 } from '../types.ts';
 import { TERMINATOR_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeTerminatorWasmInstance,
   evaluateTerminatorMicroclimateBatchWasmInto,
+  getTerminatorWasmMemoryBytesForTest,
   getTerminatorWasmRuntime,
+  hasTerminatorWasmCompiledModuleForTest,
   isTerminatorWasmActive,
   resetTerminatorWasmForTests,
   setForceTerminatorTsFallback,
@@ -93,6 +96,7 @@ function expectSampleClose(
 
 describe('sim/weather-terminator WAT/WASM microclimate kernel (#736)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.resetModules();
     resetTerminatorWasmForTests();
   });
@@ -460,5 +464,39 @@ describe('sim/weather-terminator WAT/WASM microclimate kernel (#736)', () => {
     );
     // Real budget: <= 0.50 ms for 512-point batch (Rule-9 10x ceiling = 5.0 ms).
     expect(batchWasm.normalisedMs).toBeLessThan(5.0);
+  });
+
+  it('uses fixed-width v128 SIMD with zero relaxed/memory.grow and releases 128 KiB after 1,000 ms idle', () => {
+    const wat = readFileSync(join(wasmDir, 'terminator-kernel.wat'), 'utf8');
+    const wrapper = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
+    expect((wat.match(/\b(?:v128|f64x2)\./g) ?? []).length).toBeGreaterThan(20);
+    expect(wat).not.toMatch(/relaxed_/);
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wrapper).not.toMatch(/Date\.now\s*\(/);
+
+    vi.useFakeTimers();
+    resetTerminatorWasmForTests();
+    expect(getTerminatorWasmMemoryBytesForTest()).toBe(0);
+
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const dawnT = timeForDayFraction(spec, 1200, 0.25);
+    const out0 = createTerminatorMicroclimateSample();
+    evaluateTerminatorMicroclimateInto(spec, 1200, 150, 12, 2, dawnT, { wetness: 0.7 }, out0);
+    expect(getTerminatorWasmMemoryBytesForTest()).toBe(2 * 65536);
+    expect(hasTerminatorWasmCompiledModuleForTest()).toBe(true);
+
+    vi.advanceTimersByTime(999);
+    expect(getTerminatorWasmMemoryBytesForTest()).toBe(2 * 65536);
+    vi.advanceTimersByTime(1);
+    expect(getTerminatorWasmMemoryBytesForTest()).toBe(0);
+    expect(hasTerminatorWasmCompiledModuleForTest()).toBe(true);
+
+    const out1 = createTerminatorMicroclimateSample();
+    evaluateTerminatorMicroclimateInto(spec, 1200, 150, 12, 2, dawnT, { wetness: 0.7 }, out1);
+    expectSampleClose(out1, out0, 'reinstantiated-after-idle');
+    expect(getTerminatorWasmMemoryBytesForTest()).toBe(2 * 65536);
+
+    disposeTerminatorWasmInstance();
+    expect(getTerminatorWasmMemoryBytesForTest()).toBe(0);
   });
 });

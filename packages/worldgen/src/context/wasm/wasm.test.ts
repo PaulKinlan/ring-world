@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createProvinceBlend,
   type RingContext,
@@ -16,6 +16,7 @@ import {
 } from '../ring-context.ts';
 import { CONTEXT_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeContextWasmInstance,
   getContextWasmBytes,
   getContextWasmModule,
   hasContextWasmSupport,
@@ -255,5 +256,51 @@ describe('context-kernel WAT/WASM module', () => {
     // Real budget: sampleProvinceBatch(1024) <= 0.5 ms; Rule 9 10x CI cap = 5.0 ms.
     expect(mProvWasm.ms).toBeLessThan(5.0 * mProvWasm.runnerFactor);
     expect(Number.isFinite(sink)).toBe(true);
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0) and releases/re-instantiates idle instance', () => {
+    const wat = readFileSync(join(wasmDir, 'context-kernel.wat'), 'utf8');
+    const v128Ops = wat.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = wat.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+
+    const { spec } = ringSpecFromName('ctx-idle', presets.small);
+    const blendA = createProvinceBlend();
+    const blendB = createProvinceBlend();
+
+    vi.useFakeTimers();
+    try {
+      disposeContextWasmInstance();
+      const mod = getContextWasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        const ctx = ringContext(spec);
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(500);
+        sampleProvinceInto(ctx, 0.25, 0.1, blendA);
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(1000);
+        sampleProvinceInto(ctx, 0.25, 0.1, blendB);
+        expect(instCount).toBe(2);
+        expect(blendB.dominantIndex).toBe(blendA.dominantIndex);
+        expect(Object.is(blendB.heightAmplitudeM, blendA.heightAmplitudeM)).toBe(true);
+        expect(Object.is(blendB.ridgeWeight, blendA.ridgeWeight)).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      disposeContextWasmInstance();
+    }
   });
 });
