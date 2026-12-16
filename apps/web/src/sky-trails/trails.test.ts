@@ -3,7 +3,13 @@ import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import skyTrailsFlag, { SKY_TRAILS_FLAG } from '../flags/sky-trails.ts';
-import { attachSkyTrails, SKY_TRAILS_CSS, shouldIgnoreSkyTrailsKeyEvent } from './boot.ts';
+import {
+  attachSkyTrails,
+  SKY_TRAILS_CSS,
+  SKY_TRAILS_HOTKEY_CODE,
+  SKY_TRAILS_HOTKEY_LABEL,
+  shouldIgnoreSkyTrailsKeyEvent,
+} from './boot.ts';
 import {
   attachSkyTrailsRenderBridge,
   isSkyTrailsPortMessage,
@@ -247,7 +253,7 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     channel.port2.close();
   });
 
-  it('enforces #5106 hotkey guards (Alt+Shift+L, Clean View, modals, scoped host isolation) and cleans DOM + <style> on stop()', () => {
+  it('enforces #5106 hotkey guards (Alt+Shift+], Clean View, modals, scoped host isolation) and ignores Explore Modes Alt+Shift+L (#6934)', () => {
     expect(skyTrailsFlag.name).toBe(SKY_TRAILS_FLAG);
     const doc = new FakeDoc();
     const winListeners = new Map<string, Set<(e: unknown) => void>>();
@@ -294,11 +300,17 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(styleEl?.textContent).not.toContain('top: 312px;');
     expect(styleEl?.textContent).not.toContain('html.aw-clean .aw-ui');
 
-    // Plain KeyL must NOT toggle
+    // Verify dedicated collision-free Alt+Shift+] metadata and labels
+    expect(SKY_TRAILS_HOTKEY_CODE).toBe('BracketRight');
+    expect(SKY_TRAILS_HOTKEY_LABEL).toBe('Alt+Shift+]');
+    expect(skyTrailsFlag.turnsOn).toContain('Alt+Shift+]');
+    expect(skyTrailsFlag.turnsOn).not.toContain('Alt+Shift+L');
+
+    // Plain BracketRight and Explore Modes Alt+Shift+L must NOT toggle Sky Trails (#6934)
     expect(
       shouldIgnoreSkyTrailsKeyEvent(
         {
-          code: 'KeyL',
+          code: 'BracketRight',
           altKey: false,
           shiftKey: false,
           ctrlKey: false,
@@ -307,8 +319,7 @@ describe('Sky Trails (?flags=sky-trails)', () => {
         doc as unknown as Document,
       ),
     ).toBe(true);
-
-    // Alt+Shift+L toggles cleanly
+    let legacyDefaultPrevented = false;
     for (const fn of winListeners.get('keydown') ?? []) {
       fn({
         code: 'KeyL',
@@ -318,6 +329,26 @@ describe('Sky Trails (?flags=sky-trails)', () => {
         metaKey: false,
         isComposing: false,
         keyCode: 76,
+        defaultPrevented: false,
+        repeat: false,
+        preventDefault() {
+          legacyDefaultPrevented = true;
+        },
+      });
+    }
+    expect(legacyDefaultPrevented).toBe(false);
+    expect(ctrl.visible).toBe(true);
+
+    // Alt+Shift+] toggles cleanly
+    for (const fn of winListeners.get('keydown') ?? []) {
+      fn({
+        code: SKY_TRAILS_HOTKEY_CODE,
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        isComposing: false,
+        keyCode: 221,
         defaultPrevented: false,
         repeat: false,
         preventDefault() {},
@@ -331,6 +362,9 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     if (!host || !btn) {
       throw new Error('expected sky-trails HUD host and button');
     }
+    expect(btn.textContent).toBe('Sky Trails · Alt+Shift+]');
+    expect(btn.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+]');
+    expect(btn.getAttribute('aria-label')).toContain('Alt+Shift+]');
     expect(host.className.split(/\s+/)).not.toContain('aw-ui');
     expect(host.dataset.panel).toBe('sky-trails');
     let spaceStopped = false;
@@ -364,7 +398,7 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(
       shouldIgnoreSkyTrailsKeyEvent(
         {
-          code: 'KeyL',
+          code: SKY_TRAILS_HOTKEY_CODE,
           altKey: true,
           shiftKey: true,
           ctrlKey: false,
@@ -378,7 +412,7 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(
       shouldIgnoreSkyTrailsKeyEvent(
         {
-          code: 'KeyL',
+          code: SKY_TRAILS_HOTKEY_CODE,
           altKey: true,
           shiftKey: true,
           ctrlKey: false,
@@ -392,7 +426,7 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(
       shouldIgnoreSkyTrailsKeyEvent(
         {
-          code: 'KeyL',
+          code: SKY_TRAILS_HOTKEY_CODE,
           altKey: true,
           shiftKey: true,
           ctrlKey: false,
@@ -405,7 +439,7 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(
       shouldIgnoreSkyTrailsKeyEvent(
         {
-          code: 'KeyL',
+          code: SKY_TRAILS_HOTKEY_CODE,
           altKey: true,
           shiftKey: true,
           ctrlKey: false,
