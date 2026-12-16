@@ -56,7 +56,7 @@ const PHRASE_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** Focused element, descending into open shadow roots so focus restore targets the real control. */
-export function deepActiveElement(doc: Document): HTMLElement | null {
+function deepActiveElement(doc: Document): HTMLElement | null {
   let active: Element | null = doc.activeElement;
   for (let depth = 0; depth < 16 && active?.shadowRoot?.activeElement; depth++) {
     active = active.shadowRoot.activeElement;

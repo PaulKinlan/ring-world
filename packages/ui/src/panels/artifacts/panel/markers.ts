@@ -42,7 +42,7 @@ export interface ArtifactMarkerSlot {
   visibleThisFrame: boolean;
 }
 
-export function makeArtifactIconSvg(doc: Document): SVGSVGElement {
+function makeArtifactIconSvg(doc: Document): SVGSVGElement {
   const svg = doc.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 12 12');
   svg.setAttribute('class', 'aw-artifact-icon');
@@ -54,7 +54,7 @@ export function makeArtifactIconSvg(doc: Document): SVGSVGElement {
   return svg;
 }
 
-export function makeArrowSvg(doc: Document): SVGSVGElement {
+function makeArrowSvg(doc: Document): SVGSVGElement {
   const svg = doc.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 12 12');
   svg.setAttribute('class', 'aw-artifact-arrow');
