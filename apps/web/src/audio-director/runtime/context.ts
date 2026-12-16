@@ -13,11 +13,11 @@ import type {
 import type { RingPos } from '@arcward/core';
 import type { App } from '../../app.ts';
 import type { AudioA11ySubscription } from '../../audio/a11y-bridge.ts';
-import type { AttachAudioDirectorOptions } from '../boot.ts';
 import {
   type AudioDirectorEngineLoaders,
   DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS,
 } from '../engines/loaders.ts';
+import type { AttachAudioDirectorOptions } from '../options.ts';
 /** Per-attachment live inputs. Callbacks read these at use time, including after lazy loads. */
 export interface EngineInputs {
   disposed: boolean;
