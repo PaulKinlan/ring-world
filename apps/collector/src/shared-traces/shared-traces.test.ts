@@ -31,7 +31,10 @@ const A = 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const B = 'p_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const NOW = 1_800_000_000_000;
 
-function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
+function makeDb(beforeStatement?: (sql: string) => Promise<void>): {
+  db: D1Database;
+  sqlite: DatabaseSync;
+} {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migration('2026-12-09-shared-world.sql'));
   sqlite.exec(migration('2026-12-13-player-reports.sql'));
@@ -42,6 +45,7 @@ function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
     ({
       bind: (...next: unknown[]) => wrap(sql, next),
       async first<T>() {
+        await beforeStatement?.(sql);
         return (sqlite.prepare(sql).get(...(params as never[])) as T | undefined) ?? null;
       },
       async all<T>() {
@@ -52,6 +56,7 @@ function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
         };
       },
       async run() {
+        await beforeStatement?.(sql);
         const info = sqlite.prepare(sql).run(...(params as never[]));
         return { results: [], success: true, meta: { changes: Number(info.changes) } };
       },
@@ -239,6 +244,38 @@ describe('shared-world expedition traces', () => {
       status: 409,
       code: 'author_cap',
     });
+  });
+
+  it('counts a report that overtakes another just before its trace update', async () => {
+    let overtake = false;
+    const { db, sqlite } = makeDb(async (sql) => {
+      if (!overtake || !/UPDATE shared_traces SET/i.test(sql)) return;
+      overtake = false;
+      await reportTrace(db, RING, 'trace-0001', 'p_cccccccccccccccccccccccccccccccc', 'spam', NOW, {
+        networkHash: 'network2',
+      });
+    });
+    seed(sqlite);
+    await publishTrace(db, RING, input('trace-0001', ['cairn-a1', 'cairn-a2']), opts);
+    await reportTrace(db, RING, 'trace-0001', B, 'spam', NOW, { networkHash: 'network1' });
+    overtake = true;
+    const result = await reportTrace(
+      db,
+      RING,
+      'trace-0001',
+      'p_dddddddddddddddddddddddddddddddd',
+      'spam',
+      NOW,
+      {
+        networkHash: 'network3',
+      },
+    );
+    expect(sqlite.prepare('SELECT report_count, hidden, rev FROM shared_traces').get()).toEqual({
+      report_count: 3,
+      hidden: 1,
+      rev: 2, // Only the request that hid the trace advances the publication revision.
+    });
+    expect(result).toMatchObject({ hiddenGlobally: true });
   });
 
   it('serves a moderation-filtered snapshot: removal, reports, cairn moderation, expiry, rings', async () => {
