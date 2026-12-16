@@ -18,6 +18,7 @@ import {
   SCENE_LUMINANCE_DATASET_KEY,
   SCENE_LUMINANCE_EVENT,
 } from './scrim.ts';
+import { mountShortcutHints } from './shortcut-hints.ts';
 import { UI_CSS } from './style.ts';
 import type {
   Panel,
@@ -530,6 +531,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     // Sync scrim even in cleanView so the still-visible `.aw-restore` pill stays contrast-safe.
     syncScrim();
     changed.delete('sceneLuminance');
+    if (changed.has('mode')) shortcuts.render();
     if (cleanView) return;
     const t0 = last;
     const any = changed.size > 0;
@@ -567,7 +569,10 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     for (const el of areas.values()) el.hidden = cleanView;
     restoreBtn.hidden = !cleanView;
     lockHintEl.hidden = cleanView || suppressLockHint;
-    if (cleanView) hideLockHint();
+    if (cleanView) {
+      shortcuts.hide();
+      hideLockHint();
+    }
     for (const m of mounted) {
       if (m.panel.toggled) {
         try {
@@ -637,6 +642,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     host.classList.contains('aw-clean') ||
     Boolean(doc.documentElement?.classList?.contains?.('aw-clean')) ||
     Boolean(doc.body?.classList?.contains?.('aw-clean'));
+
+  const shortcuts = mountShortcutHints(
+    host,
+    state,
+    () => Boolean(api.setCraftTier),
+    () => isCleanViewRootActive() || hasOpenDialog(),
+    isTypingTarget,
+  );
 
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
@@ -779,6 +792,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      shortcuts.destroy();
       pendingConditionals.clear();
       while (areaObservers.length > 0) {
         areaObservers.pop()?.disconnect();

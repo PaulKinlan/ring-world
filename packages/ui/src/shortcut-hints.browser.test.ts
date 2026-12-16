@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, expect, it, vi } from 'vitest';
 import { mountUi } from './mount.ts';
 import { fakeApi } from './testing.ts';
 
@@ -20,7 +20,12 @@ afterEach(() => {
 });
 function key(init: KeyboardEventInit = {}, type = 'keydown') {
   const event = new KeyboardEvent(type, {
-    code: 'AltLeft', key: 'Alt', altKey: type === 'keydown', bubbles: true, cancelable: true, ...init,
+    code: 'AltLeft',
+    key: 'Alt',
+    altKey: type === 'keydown',
+    bubbles: true,
+    cancelable: true,
+    ...init,
   });
   (document.activeElement ?? document.body).dispatchEvent(event);
   expect(event.defaultPrevented).toBe(false);
@@ -31,9 +36,13 @@ function hold() {
   vi.advanceTimersByTime(400);
 }
 
-it.each([[768, 432], [390, 844]])('fits %i × %i without taking focus or handling Tab', (w,h) => {
-  const ui = setup(w,h,true);
-  const button = root.querySelector('button:not([hidden])')! as HTMLButtonElement;
+it.each([
+  [768, 432],
+  [390, 844],
+])('fits %i × %i without taking focus or handling Tab', (w, h) => {
+  const ui = setup(w, h, true);
+  const button = root.querySelector<HTMLButtonElement>('.aw-help-trigger');
+  assert(button);
   button.focus();
   key();
   vi.advanceTimersByTime(100);
@@ -43,25 +52,35 @@ it.each([[768, 432], [390, 844]])('fits %i × %i without taking focus or handlin
   expect(document.activeElement).toBe(button);
   ui.update({ mode: 'fly' });
   ui.flush();
-  const strip = peek()!;
+  const strip = peek();
+  assert(strip);
   expect(strip.textContent).toMatch(/Fly.*Speed.*Walk/);
   expect(getComputedStyle(strip).pointerEvents).toBe('none');
   const bounds = root.getBoundingClientRect();
   for (const child of [strip, ...strip.children]) {
     const rect = child.getBoundingClientRect();
     expect(rect.width).toBeGreaterThan(0);
-    expect(rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom).toBe(true);
+    expect(
+      rect.left >= bounds.left &&
+        rect.right <= bounds.right &&
+        rect.top >= bounds.top &&
+        rect.bottom <= bounds.bottom,
+    ).toBe(true);
   }
   key({ code: 'Tab', key: 'Tab' });
   expect(peek()).toBeNull();
-  key({repeat:true});
+  key({ repeat: true });
   vi.advanceTimersByTime(400);
   expect(peek()).toBeNull();
 });
 
 it('uses live resolved bindings, skips unavailable actions and dismisses on release', () => {
   setup();
-  window.dispatchEvent(new CustomEvent('arcward:custom-bindings-change', {detail: {bindings: {moveForward:['KeyZ'], survey:['Pad2'], flyToggle:['KeyY']}}}));
+  window.dispatchEvent(
+    new CustomEvent('arcward:custom-bindings-change', {
+      detail: { bindings: { moveForward: ['KeyZ'], survey: ['Pad2'], flyToggle: ['KeyY'] } },
+    }),
+  );
   hold();
   expect(peek()?.textContent).toMatch(/Z A S D.*Y.*Fly/);
   expect(peek()?.textContent).not.toMatch(/Survey|Craft/);
@@ -75,7 +94,14 @@ it('uses live resolved bindings, skips unavailable actions and dismisses on rele
 
 it('ignores modifiers, AltGraph, composition and editing', () => {
   setup();
-  for (const init of [{ctrlKey:true},{metaKey:true},{shiftKey:true},{key:'AltGraph'},{isComposing:true},{modifierAltGraph:true}]) {
+  for (const init of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { key: 'AltGraph' },
+    { isComposing: true },
+    { modifierAltGraph: true },
+  ]) {
     key(init);
     vi.advanceTimersByTime(400);
     expect(peek()).toBeNull();
@@ -105,9 +131,9 @@ it('cancels pending and visible peeks across interruptions and remount', async (
   expect(peek()).toBeNull();
   dialog.remove();
   hold();
-  ui.toggleCleanView(true);
+  ui.toggleCleanView?.(true);
   expect(peek()).toBeNull();
-  ui.toggleCleanView(false);
+  ui.toggleCleanView?.(false);
   key();
   ui.destroy();
   setup();
