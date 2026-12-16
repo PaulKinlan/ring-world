@@ -44,7 +44,6 @@
   "apps/web/src/expedition-journal/model.ts": 1013,
   "apps/web/src/expedition/boot.ts": 711,
   "apps/web/src/fallback/boot.ts": 680,
-  "apps/web/src/fast-travel/model.ts": 2532,
   "apps/web/src/fauna/boot.ts": 839,
   "apps/web/src/fauna/calls.ts": 617,
   "apps/web/src/fauna/guide.ts": 747,
