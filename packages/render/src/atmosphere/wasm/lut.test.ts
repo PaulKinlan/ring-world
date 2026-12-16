@@ -16,16 +16,20 @@ import {
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 
-function hasWat2Wasm(): boolean {
-  for (const bin of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+function resolveWasmObjdump(): string | null {
+  for (const bin of ['wasm-objdump', '/opt/homebrew/bin/wasm-objdump']) {
     try {
       execFileSync(bin, ['--version'], { stdio: 'ignore' });
-      return true;
+      return bin;
     } catch {
       // Check next candidate binary.
     }
   }
-  return false;
+  return null;
+}
+
+function stripWatComments(src: string): string {
+  return src.replace(/;;.*$/gm, '');
 }
 
 function assertCloseF32(actual: Float32Array, expected: Float32Array, label: string): void {
@@ -71,8 +75,37 @@ describe('atmosphere LUT zero-import WASM kernel', () => {
     vi.stubGlobal('atob', undefined);
     expect(Buffer.compare(Buffer.from(getAtmosLutWasmBytes()), onDisk)).toBe(0);
 
-    if (hasWat2Wasm()) {
+    const hasWat = (() => {
+      for (const bin of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+        try {
+          execFileSync(bin, ['--version'], { stdio: 'ignore' });
+          return true;
+        } catch {
+          // Check next candidate binary.
+        }
+      }
+      return false;
+    })();
+    if (hasWat) {
       execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+
+    const watSrc = stripWatComments(readFileSync(join(wasmDir, 'lut-kernel.wat'), 'utf8'));
+    const watSimdMatches = watSrc.match(/\b(?:v128|f32x4|f64x2|i32x4|i64x2|i16x8|i8x16)\./g) ?? [];
+    expect(watSimdMatches.length).toBeGreaterThan(0);
+    expect(watSrc).not.toMatch(/\b(?:relaxed_|laneselect|qfma|qfms|dot_bf16)/);
+    expect(watSrc).not.toMatch(/\bmemory\.grow\b/);
+
+    const objdump = resolveWasmObjdump();
+    if (objdump) {
+      const disasm = execFileSync(objdump, ['-d', join(wasmDir, 'lut-kernel.wasm')], {
+        encoding: 'utf8',
+      });
+      const binSimdMatches =
+        disasm.match(/\b(?:v128|f32x4|f64x2|i32x4|i64x2|i16x8|i8x16)\./g) ?? [];
+      expect(binSimdMatches.length).toBeGreaterThan(0);
+      expect(disasm).not.toMatch(/\b(?:relaxed|laneselect|qfma|qfms|dot_bf16)/);
+      expect(disasm).not.toMatch(/\bmemory\.grow\b/);
     }
   });
 
