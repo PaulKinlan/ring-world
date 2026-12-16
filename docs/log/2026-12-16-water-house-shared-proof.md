@@ -24,8 +24,9 @@
 
 ## Verification
 
-- **Stage 1 (`--browser=none`, `0` Chromium):**
-  - `biome check apps/web/src/ring-repairs/`: pending.
-  - `shared-proof.test.ts`: pending.
-  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: pending.
+- **Stage 1 (`--browser=none`, `0` Chromium, code commit `346c04135`):**
+  - `biome check apps/web/src/ring-repairs/`: `13/13` files clean.
+  - `pnpm --filter @arcward/web exec vitest run --project node src/ring-repairs/shared-proof.test.ts src/ring-repairs/water-house.test.ts src/ring-repairs/model.test.ts`: `3/3` files, `13/13` tests passed in `3.22 s`.
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: `pnpm check passed on 346c04135 in 30 s` (`repo checks: 2.9 s` all `24` checks, `typecheck/lint/Node tests/build (affected): 26.8 s`, `@arcward/web:test:node`: `479/479` files / `2,920` tests, `bundle-budget: passed`).
+  - `pnpm --filter @arcward/tool-check test`: `31/31` files, `233/233` tests passed.
 - **Stage 2 (`pnpm check` with browser suite):** pending `[chromium-slot]` grant.
