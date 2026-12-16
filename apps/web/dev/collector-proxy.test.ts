@@ -6,7 +6,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
-import { connect as netConnect } from 'node:net';
+import { createServer as createNetServer, connect as netConnect } from 'node:net';
 import { resolve } from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { describe, expect, it } from 'vitest';
@@ -432,6 +432,78 @@ describe('collectorProxy Vite plugin', () => {
     } finally {
       await vite.close();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('recovers from transient upstream socket resets on idempotent GET without retrying POST (#6962)', async () => {
+    let attempts = 0;
+    let resetNextSocket = true;
+    const rawUpstream = createNetServer((socket) => {
+      attempts += 1;
+      socket.once('data', () => {
+        if (resetNextSocket) {
+          resetNextSocket = false;
+          // Emit immediate RST / ECONNRESET before response headers.
+          socket.resetAndDestroy();
+          return;
+        }
+        const body = JSON.stringify({ ok: true, attempt: attempts });
+        socket.end(
+          [
+            'HTTP/1.1 200 OK',
+            'Content-Type: application/json; charset=utf-8',
+            `Content-Length: ${Buffer.byteLength(body)}`,
+            'Connection: close',
+            '',
+            body,
+          ].join('\r\n'),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => rawUpstream.listen(0, '127.0.0.1', resolve));
+    const rawAddr = rawUpstream.address();
+    if (!rawAddr || typeof rawAddr === 'string') throw new Error('no raw upstream port');
+
+    const vite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [collectorProxy({ targetUrl: `http://127.0.0.1:${rawAddr.port}` })],
+    });
+
+    try {
+      await vite.listen();
+      const addr = vite.httpServer?.address();
+      if (!addr || typeof addr === 'string') throw new Error('no vite port');
+
+      // Idempotent GET retries once on transient pre-header ECONNRESET -> 200.
+      const res = await fetch(`http://127.0.0.1:${addr.port}/_/health?probe=reset`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, attempt: 2 });
+      expect(attempts).toBe(2);
+
+      // Non-idempotent POST must NOT retry on socket reset -> returns 503 after 1 attempt.
+      resetNextSocket = true;
+      const postRes = await fetch(`http://127.0.0.1:${addr.port}/_/obs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(postRes.status).toBe(503);
+      expect(await postRes.json()).toEqual({ error: 'collector unavailable' });
+      expect(attempts).toBe(3);
+
+      // Concurrent loopback GET burst avoids globalAgent keep-alive collisions -> all 200.
+      const burst = await Promise.all(
+        Array.from({ length: 24 }, (_, idx) =>
+          fetch(`http://127.0.0.1:${addr.port}/_/health?burst=${idx}`).then((r) => r.status),
+        ),
+      );
+      expect(burst).toEqual(Array.from({ length: 24 }, () => 200));
+    } finally {
+      await vite.close();
+      await new Promise<void>((resolve) => rawUpstream.close(() => resolve()));
     }
   });
 });

@@ -9,6 +9,7 @@ import {
 } from '@arcward/sim';
 import type { UniverseChartPanelDetail } from '@arcward/ui';
 import type { AppRingUpdate } from '../../app.ts';
+import { resolvePreservedTerrainVersion } from '../../world.ts';
 import type { SystemSpaceAudioBridge } from '../audio.ts';
 import type { SystemSpaceSender } from '../render-bridge.ts';
 import type { DiscoveredUniverseStore } from '../store.ts';
@@ -432,9 +433,14 @@ export function createSystemSpaceFlight(fctx: SystemSpaceFlightContext): SystemS
     const entry = store.find(systemId);
     if (!entry) return false;
 
+    const terrainVersion = resolvePreservedTerrainVersion(state.activeSpec);
     let generated: ReturnType<typeof ringSpecFromName>;
     try {
-      generated = ringSpecFromName(entry.id, { ringClass: entry.ringClass });
+      generated = ringSpecFromName(
+        entry.id,
+        { ringClass: entry.ringClass },
+        terrainVersion === 2 ? { terrainVersion: 2 } : undefined,
+      );
     } catch {
       return false;
     }
