@@ -22,8 +22,10 @@ import {
 import { MAX_CASCADES, SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from '../layout.ts';
 import { CASCADES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeShadowCascadesWasmInstance,
   getShadowCascadesWasmRuntime,
   hasShadowCascadesWasmRuntime,
+  isShadowCascadesWasmInstantiatedForTest,
   resetShadowCascadesWasmForTest,
   SHADOW_WASM_BATCH_MAX,
   setShadowCascadesWasmFallbackForTest,
@@ -423,5 +425,54 @@ describe('render/shadows WAT/WASM SIMD cascades & culling kernel (#736)', () => 
     expect(casWasm.normalisedMs / casN).toBeLessThan(0.2);
     expect(sphWasm.normalisedMs / cullN).toBeLessThan(0.5);
     expect(aabbWasm.normalisedMs / cullN).toBeLessThan(0.5);
+  });
+
+  it('disposes live instance after 1000ms idle while retaining Module and preserves 0-ULP parity (#6833)', () => {
+    resetShadowCascadesWasmForTest();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+    try {
+      const input = makeInput({ yaw: 0.42, pitch: -0.18, camS: 123.4 });
+      const u1 = new Float32Array(SHADOW_UNIFORM_FLOATS);
+      const u2 = new Float32Array(SHADOW_UNIFORM_FLOATS);
+      const u3 = new Float32Array(SHADOW_UNIFORM_FLOATS);
+      const f1 = createCascadeFrame();
+      const f2 = createCascadeFrame();
+      const f3 = createCascadeFrame();
+
+      expect(isShadowCascadesWasmInstantiatedForTest()).toBe(false);
+      expect(computeCascades(input, u1, f1)).toBe(4);
+      expect(isShadowCascadesWasmInstantiatedForTest()).toBe(true);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(instSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(999);
+      expect(isShadowCascadesWasmInstantiatedForTest()).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(isShadowCascadesWasmInstantiatedForTest()).toBe(false);
+
+      // Re-instantiates from cached Module without recompiling bytecode.
+      expect(computeCascades(input, u2, f2)).toBe(4);
+      expect(isShadowCascadesWasmInstantiatedForTest()).toBe(true);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(instSpy).toHaveBeenCalledTimes(2);
+      expect(u2).toEqual(u1);
+      expect(f2.viewProj).toEqual(f1.viewProj);
+
+      // Manual disposal cancels pending timer and preserves 0-ULP parity on wake.
+      disposeShadowCascadesWasmInstance();
+      expect(isShadowCascadesWasmInstantiatedForTest()).toBe(false);
+      expect(computeCascades(input, u3, f3)).toBe(4);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(instSpy).toHaveBeenCalledTimes(3);
+      expect(u3).toEqual(u1);
+      expect(f3.viewProj).toEqual(f1.viewProj);
+    } finally {
+      modSpy.mockRestore();
+      instSpy.mockRestore();
+      resetShadowCascadesWasmForTest();
+      vi.useRealTimers();
+    }
   });
 });

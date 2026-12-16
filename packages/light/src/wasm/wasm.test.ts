@@ -13,10 +13,14 @@ import { createLightSample, lightAtInto, lightUniforms } from '../light.ts';
 import { lightAtBatchInto } from './batch.ts';
 import { LIGHT_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeLightWasmInstance,
   evalArtificialLightWasmInto,
   evalOrbitalLightWasmInto,
   evalSquaresLightWasmInto,
   hasLightWasmRuntime,
+  isLightWasmInstantiatedForTest,
+  LIGHT_WASM_IDLE_MS,
+  resetLightWasmForTest,
   setForceLightTsFallback,
 } from './runtime.ts';
 
@@ -580,5 +584,64 @@ describe('light WAT/WASM kernel (#1599)', () => {
     expectBitEqual(sampleW.sunDirLocal[1], sampleT.sunDirLocal[1], 'mutated-orb.y');
     expectBitEqual(sampleW.sunVisible, sampleT.sunVisible, 'mutated-orb.vis');
     expect(uBufW).toEqual(uBufT);
+  });
+
+  it('disposes live instance after 1000ms idle while retaining Module and preserves 0-ULP parity (#6833)', () => {
+    resetLightWasmForTest();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+    try {
+      const sq = ringSpecFromName('idle-sq', presets.great).spec;
+      const dx1 = new Float64Array(4);
+      const dy1 = new Float64Array(4);
+      const dz1 = new Float64Array(4);
+      const vis1 = new Float64Array(4);
+      const sky1 = new Float64Array(4);
+      const dx2 = new Float64Array(4);
+      const dy2 = new Float64Array(4);
+      const dz2 = new Float64Array(4);
+      const vis2 = new Float64Array(4);
+      const sky2 = new Float64Array(4);
+      const absS = new Float64Array([0, 1200, 50_000, 200_000]);
+      const uArr = new Float64Array([-1000, 0, 500, 2000]);
+
+      expect(isLightWasmInstantiatedForTest()).toBe(false);
+      lightAtBatchInto(sq, absS, uArr, 1234.5, dx1, dy1, dz1, vis1, sky1, 4);
+      expect(isLightWasmInstantiatedForTest()).toBe(true);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(instSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(LIGHT_WASM_IDLE_MS - 1);
+      expect(isLightWasmInstantiatedForTest()).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(isLightWasmInstantiatedForTest()).toBe(false);
+
+      // Re-instantiates cleanly from retained Module with zero recompilation and 0-ULP parity.
+      lightAtBatchInto(sq, absS, uArr, 1234.5, dx2, dy2, dz2, vis2, sky2, 4);
+      expect(isLightWasmInstantiatedForTest()).toBe(true);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(instSpy).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 4; i++) {
+        expectBitEqual(dx2[i] as number, dx1[i] as number, `idle-reinst[${i}].x`);
+        expectBitEqual(dy2[i] as number, dy1[i] as number, `idle-reinst[${i}].y`);
+        expectBitEqual(dz2[i] as number, dz1[i] as number, `idle-reinst[${i}].z`);
+        expectBitEqual(vis2[i] as number, vis1[i] as number, `idle-reinst[${i}].vis`);
+        expectBitEqual(sky2[i] as number, sky1[i] as number, `idle-reinst[${i}].sky`);
+      }
+
+      // Manual disposal releases instance while retaining Module cleanly.
+      disposeLightWasmInstance();
+      expect(isLightWasmInstantiatedForTest()).toBe(false);
+      lightAtBatchInto(sq, absS, uArr, 1234.5, dx2, dy2, dz2, vis2, sky2, 4);
+      expect(isLightWasmInstantiatedForTest()).toBe(true);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(instSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      modSpy.mockRestore();
+      instSpy.mockRestore();
+      resetLightWasmForTest();
+      vi.useRealTimers();
+    }
   });
 });
