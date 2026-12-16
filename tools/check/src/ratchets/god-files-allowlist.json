@@ -208,7 +208,6 @@
   "packages/render/src/migration-flocks/pass.ts": 755,
   "packages/render/src/models/glb.ts": 619,
   "packages/render/src/models/model.wgsl.ts": 772,
-  "packages/render/src/models/pass.ts": 2084,
   "packages/render/src/noctilucent-clouds/pass.ts": 666,
   "packages/render/src/post/bloom.ts": 1211,
   "packages/render/src/post/exposure.ts": 924,
