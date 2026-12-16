@@ -38,7 +38,7 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?!vista-hunts[\\\\/]stamp\\.ts$)(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
