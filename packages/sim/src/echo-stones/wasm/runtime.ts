@@ -2,11 +2,11 @@
 // Accelerates nearby stone queries (`RingEchoStoneLog.queryNearby`) and batched acoustic
 // resonance proximity scans with static 1-page (65,536 B) linear memory, zero `memory.grow`,
 // pure-JS `B64_LUT`, and clean pure-TS fallback.
-import { deltaPosS, type RingPos } from '@arcward/core';
 import { SIM_ECHO_STONES_KERNEL_WASM_B64 } from './bytes.ts';
 import { base64DecodedByteLength, decodeBase64Pure } from './decode.ts';
+import { hypot2, hypot3, scanNearbyPureTs, scanResonancePureTs } from './fallback-ts.ts';
 
-export { decodeBase64Pure };
+export { decodeBase64Pure, hypot2, hypot3 };
 
 /** Maximum echo stones processed per single WASM kernel invocation (fits in static 1-page memory). */
 export const ECHO_STONE_KERNEL_MAX_BATCH = 512;
@@ -97,22 +97,57 @@ export interface EchoStoneNearbyScanResult {
   readonly patinas: Float64Array;
 }
 
+export const ECHO_STONES_WASM_IDLE_MS = 1000;
+
 let wasmEnabled = true;
 let wasmInitAttempted = false;
+let cachedModule: WebAssembly.Module | null = null;
 let wasmInstance: EchoStonesWasmInstance | null = null;
 let cachedOwner: EchoStoneSpatialBuffer | null = null;
 let cachedVersion = -1;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    disposeEchoStonesWasmInstance();
+  }, ECHO_STONES_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeEchoStonesWasmInstance(): void {
+  clearIdleTimer();
+  if (wasmInstance) {
+    wasmInitAttempted = false;
+    wasmInstance = null;
+    cachedOwner = null;
+    cachedVersion = -1;
+  }
+}
 
 const fallbackOutIndex = new Int32Array(ECHO_STONE_KERNEL_MAX_BATCH);
 const fallbackOutDistM = new Float64Array(ECHO_STONE_KERNEL_MAX_BATCH);
 const fallbackOutPatina = new Float64Array(ECHO_STONE_KERNEL_MAX_BATCH);
 
-const scratchOrigin: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-const scratchTarget: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-
 function ensureWasmInstance(): EchoStonesWasmInstance | null {
   if (!wasmEnabled) return null;
-  if (wasmInitAttempted) return wasmInstance;
+  if (wasmInitAttempted) {
+    if (wasmInstance) touchIdleTimer();
+    return wasmInstance;
+  }
   wasmInitAttempted = true;
   if (
     typeof WebAssembly === 'undefined' ||
@@ -123,8 +158,10 @@ function ensureWasmInstance(): EchoStonesWasmInstance | null {
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as EchoStonesKernelExports;
     if (
       !(exp.memory instanceof WebAssembly.Memory) ||
@@ -148,6 +185,7 @@ function ensureWasmInstance(): EchoStonesWasmInstance | null {
       outGain: new Float64Array(buf, OFF_OUT_GAIN, ECHO_STONE_KERNEL_MAX_BATCH),
       outPan: new Float64Array(buf, OFF_OUT_PAN, ECHO_STONE_KERNEL_MAX_BATCH),
     };
+    touchIdleTimer();
   } catch {
     wasmInstance = null;
   }
@@ -177,37 +215,13 @@ export function setEchoStonesWasmEnabled(enabled: boolean): void {
 
 /** Resets lazy initialization and cached buffer ownership for deterministic unit tests. */
 export function resetEchoStonesWasmRuntimeForTest(): void {
+  clearIdleTimer();
   wasmEnabled = true;
   wasmInitAttempted = false;
+  cachedModule = null;
   wasmInstance = null;
   cachedOwner = null;
   cachedVersion = -1;
-}
-
-/** Overflow-safe 2D Euclidean norm matching `echo-stones-kernel.wat` (`0`-ULP). */
-export function hypot2(a: number, b: number): number {
-  const ax = Math.abs(a);
-  const ay = Math.abs(b);
-  const m = Math.max(ax, ay);
-  if (m === 0) return 0;
-  if (!Number.isFinite(m)) return m;
-  const sx = ax / m;
-  const sy = ay / m;
-  return m * Math.sqrt(sx * sx + sy * sy);
-}
-
-/** Overflow-safe 3D Euclidean norm matching `echo-stones-kernel.wat` (`0`-ULP). */
-export function hypot3(a: number, b: number, c: number): number {
-  const ax = Math.abs(a);
-  const ay = Math.abs(b);
-  const az = Math.abs(c);
-  const m = Math.max(ax, ay, az);
-  if (m === 0) return 0;
-  if (!Number.isFinite(m)) return m;
-  const sx = ax / m;
-  const sy = ay / m;
-  const sz = az / m;
-  return m * Math.sqrt(sx * sx + sy * sy + sz * sz);
 }
 
 /** Allocates a dense SoA spatial buffer with capacity `cap` (clamped to `512`). */
@@ -238,154 +252,6 @@ function syncBufferToWasm(inst: EchoStonesWasmInstance, buf: EchoStoneSpatialBuf
   }
   cachedOwner = buf;
   cachedVersion = buf.version;
-}
-
-function scanNearbyPureTs(
-  ts0: Float64Array,
-  s: Float64Array,
-  u: Float64Array,
-  h: Float64Array,
-  createdSimS: Float64Array,
-  count: number,
-  origTs0: number,
-  origS: number,
-  origU: number,
-  origH: number,
-  circumferenceM: number,
-  simTimeS: number,
-  maxDistM: number,
-  weatheringWindowS: number,
-  outIndices: Int32Array,
-  outDistM: Float64Array,
-  outPatina: Float64Array,
-  outOffset: number,
-): number {
-  scratchOrigin.ts0 = origTs0;
-  scratchOrigin.s = origS;
-  scratchOrigin.u = origU;
-  scratchOrigin.h = origH;
-
-  const validWindow =
-    Number.isFinite(simTimeS) && Number.isFinite(weatheringWindowS) && weatheringWindowS > 0;
-  let hits = 0;
-
-  for (let i = 0; i < count; i++) {
-    const du = (u[i] as number) - origU;
-    if (!(Math.abs(du) <= maxDistM)) continue;
-    const dh = (h[i] as number) - origH;
-    if (!(Math.abs(dh) <= maxDistM)) continue;
-    scratchTarget.ts0 = ts0[i] as number;
-    scratchTarget.s = s[i] as number;
-    scratchTarget.u = u[i] as number;
-    scratchTarget.h = h[i] as number;
-    const ds = deltaPosS(scratchOrigin, scratchTarget, circumferenceM);
-    if (!(Math.abs(ds) <= maxDistM)) continue;
-    const distM = hypot3(ds, du, dh);
-    if (!(distM <= maxDistM)) continue;
-
-    let patina = 0;
-    if (validWindow) {
-      const created = createdSimS[i] as number;
-      if (Number.isFinite(created)) {
-        const ageS = simTimeS - created;
-        if (ageS > 0) patina = Math.min(1, ageS / weatheringWindowS);
-      }
-    }
-
-    const outIdx = outOffset + hits;
-    outIndices[outIdx] = i;
-    outDistM[outIdx] = distM;
-    outPatina[outIdx] = patina;
-    hits++;
-  }
-  return hits;
-}
-
-function scanResonancePureTs(
-  ts0: Float64Array,
-  s: Float64Array,
-  u: Float64Array,
-  h: Float64Array,
-  createdSimS: Float64Array,
-  count: number,
-  origTs0: number,
-  origS: number,
-  origU: number,
-  origH: number,
-  circumferenceM: number,
-  simTimeS: number,
-  rx: number,
-  ry: number,
-  audibleRangeM: number,
-  humRangeM: number,
-  weatheringWindowS: number,
-  outIndices: Int32Array,
-  outDistM: Float64Array,
-  outPatina: Float64Array,
-  outGain: Float64Array,
-  outPan: Float64Array,
-  outOffset: number,
-): number {
-  if (audibleRangeM <= 0) return 0;
-  scratchOrigin.ts0 = origTs0;
-  scratchOrigin.s = origS;
-  scratchOrigin.u = origU;
-  scratchOrigin.h = origH;
-
-  const validWindow =
-    Number.isFinite(simTimeS) && Number.isFinite(weatheringWindowS) && weatheringWindowS > 0;
-  let hits = 0;
-
-  for (let i = 0; i < count; i++) {
-    const du = (u[i] as number) - origU;
-    if (!(Math.abs(du) <= audibleRangeM)) continue;
-    const dh = (h[i] as number) - origH;
-    if (!(Math.abs(dh) <= audibleRangeM)) continue;
-    scratchTarget.ts0 = ts0[i] as number;
-    scratchTarget.s = s[i] as number;
-    scratchTarget.u = u[i] as number;
-    scratchTarget.h = h[i] as number;
-    const ds = deltaPosS(scratchOrigin, scratchTarget, circumferenceM);
-    if (!(Math.abs(ds) <= audibleRangeM)) continue;
-    const distM = hypot3(ds, du, dh);
-    if (!(distM <= audibleRangeM)) continue;
-
-    let patina = 0;
-    if (validWindow) {
-      const created = createdSimS[i] as number;
-      if (Number.isFinite(created)) {
-        const ageS = simTimeS - created;
-        if (ageS > 0) patina = Math.min(1, ageS / weatheringWindowS);
-      }
-    }
-
-    const tBase = Math.max(0, 1 - distM / audibleRangeM);
-    let gain = tBase * tBase;
-    if (humRangeM > 0 && distM <= humRangeM) {
-      const tHum = 1 - distM / humRangeM;
-      gain = Math.min(1, gain + 0.25 * (tHum * tHum));
-    }
-    gain *= 1 - 0.15 * patina;
-
-    const horiz = hypot2(ds, du);
-    let pan = 0;
-    if (horiz > 1e-6) {
-      const raw = (ds * rx + du * ry) / horiz;
-      if (Number.isFinite(raw)) {
-        pan = Math.max(-1, Math.min(1, raw));
-        if (pan === 0) pan = 0;
-      }
-    }
-
-    const outIdx = outOffset + hits;
-    outIndices[outIdx] = i;
-    outDistM[outIdx] = distM;
-    outPatina[outIdx] = patina;
-    outGain[outIdx] = gain;
-    outPan[outIdx] = pan;
-    hits++;
-  }
-  return hits;
 }
 
 /** Zero-copy cached nearby Echo-Stone scan for `RingEchoStoneLog.queryNearby`. */

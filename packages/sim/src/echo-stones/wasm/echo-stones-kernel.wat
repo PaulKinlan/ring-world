@@ -153,6 +153,7 @@
     (local $tiles f64) (local $halfTiles f64) (local $halfC f64) (local $validWindow i32)
     (local $ds f64) (local $du f64) (local $dh f64) (local $distM f64)
     (local $created f64) (local $ageS f64) (local $patina f64)
+    (local $vOrigU v128) (local $vOrigH v128) (local $vRange v128) (local $lane i32)
 
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return (i32.const 0))))
     (local.set $n (select (i32.const 512) (local.get $count) (i32.gt_s (local.get $count) (i32.const 512))))
@@ -167,6 +168,62 @@
           (f64.eq (f64.sub (local.get $weatheringWindowS) (local.get $weatheringWindowS)) (f64.const 0.0))
           (f64.gt (local.get $weatheringWindowS) (f64.const 0.0))
         )
+      )
+    )
+
+    (local.set $vOrigU (f64x2.splat (local.get $origU)))
+    (local.set $vOrigH (f64x2.splat (local.get $origH)))
+    (local.set $vRange (f64x2.splat (local.get $maxDistM)))
+
+    (block $done_simd
+      (loop $simd
+        (br_if $done_simd (i32.gt_s (i32.add (local.get $i) (i32.const 2)) (local.get $n)))
+        (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+        (if
+          (v128.any_true
+            (v128.and
+              (f64x2.le (f64x2.abs (f64x2.sub (v128.load offset=8192 (local.get $off8)) (local.get $vOrigU))) (local.get $vRange))
+              (f64x2.le (f64x2.abs (f64x2.sub (v128.load offset=12288 (local.get $off8)) (local.get $vOrigH))) (local.get $vRange))))
+          (then
+            (local.set $lane (i32.const 0))
+            (loop $sub_l
+              (if (i32.lt_s (local.get $lane) (i32.const 2))
+                (then
+                  (block $next_l
+                    (local.set $off8 (i32.shl (i32.add (local.get $i) (local.get $lane)) (i32.const 3)))
+                    (local.set $du (f64.sub (f64.load offset=8192 (local.get $off8)) (local.get $origU)))
+                    (br_if $next_l (i32.eqz (f64.le (f64.abs (local.get $du)) (local.get $maxDistM))))
+                    (local.set $dh (f64.sub (f64.load offset=12288 (local.get $off8)) (local.get $origH)))
+                    (br_if $next_l (i32.eqz (f64.le (f64.abs (local.get $dh)) (local.get $maxDistM))))
+                    (local.set $ds (call $delta_pos_s (local.get $origTs0) (local.get $origS) (f64.load offset=0 (local.get $off8)) (f64.load offset=4096 (local.get $off8)) (local.get $C) (local.get $tiles) (local.get $halfTiles) (local.get $halfC)))
+                    (br_if $next_l (i32.eqz (f64.le (f64.abs (local.get $ds)) (local.get $maxDistM))))
+                    (local.set $distM (call $hypot3 (local.get $ds) (local.get $du) (local.get $dh)))
+                    (br_if $next_l (i32.eqz (f64.le (local.get $distM) (local.get $maxDistM))))
+                    (local.set $patina (f64.const 0.0))
+                    (if (local.get $validWindow)
+                      (then
+                        (local.set $created (f64.load offset=16384 (local.get $off8)))
+                        (if (f64.eq (f64.sub (local.get $created) (local.get $created)) (f64.const 0.0))
+                          (then
+                            (local.set $ageS (f64.sub (local.get $simTimeS) (local.get $created)))
+                            (if (f64.gt (local.get $ageS) (f64.const 0.0))
+                              (then (local.set $patina (f64.min (f64.const 1.0) (f64.div (local.get $ageS) (local.get $weatheringWindowS))))))))))
+                    (local.set $out4 (i32.shl (local.get $hits) (i32.const 2)))
+                    (local.set $out8 (i32.shl (local.get $hits) (i32.const 3)))
+                    (i32.store offset=20480 (local.get $out4) (i32.add (local.get $i) (local.get $lane)))
+                    (f64.store offset=22528 (local.get $out8) (local.get $distM))
+                    (f64.store offset=26624 (local.get $out8) (local.get $patina))
+                    (local.set $hits (i32.add (local.get $hits) (i32.const 1)))
+                  )
+                  (local.set $lane (i32.add (local.get $lane) (i32.const 1)))
+                  (br $sub_l)
+                )
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 2)))
+        (br $simd)
       )
     )
 
@@ -228,6 +285,7 @@
     (local $ds f64) (local $du f64) (local $dh f64) (local $distM f64)
     (local $t f64) (local $gain f64) (local $horiz f64) (local $raw f64) (local $pan f64)
     (local $created f64) (local $ageS f64) (local $patina f64)
+    (local $vOrigU v128) (local $vOrigH v128) (local $vRange v128) (local $lane i32)
 
     (if (i32.or (i32.le_s (local.get $count) (i32.const 0)) (f64.le (local.get $audibleRangeM) (f64.const 0.0)))
       (then (return (i32.const 0)))
@@ -244,6 +302,83 @@
           (f64.eq (f64.sub (local.get $weatheringWindowS) (local.get $weatheringWindowS)) (f64.const 0.0))
           (f64.gt (local.get $weatheringWindowS) (f64.const 0.0))
         )
+      )
+    )
+
+    (local.set $vOrigU (f64x2.splat (local.get $origU)))
+    (local.set $vOrigH (f64x2.splat (local.get $origH)))
+    (local.set $vRange (f64x2.splat (local.get $audibleRangeM)))
+
+    (block $done_simd
+      (loop $simd
+        (br_if $done_simd (i32.gt_s (i32.add (local.get $i) (i32.const 2)) (local.get $n)))
+        (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+        (if
+          (v128.any_true
+            (v128.and
+              (f64x2.le (f64x2.abs (f64x2.sub (v128.load offset=8192 (local.get $off8)) (local.get $vOrigU))) (local.get $vRange))
+              (f64x2.le (f64x2.abs (f64x2.sub (v128.load offset=12288 (local.get $off8)) (local.get $vOrigH))) (local.get $vRange))))
+          (then
+            (local.set $lane (i32.const 0))
+            (loop $sub_l
+              (if (i32.lt_s (local.get $lane) (i32.const 2))
+                (then
+                  (block $next_l
+                    (local.set $off8 (i32.shl (i32.add (local.get $i) (local.get $lane)) (i32.const 3)))
+                    (local.set $du (f64.sub (f64.load offset=8192 (local.get $off8)) (local.get $origU)))
+                    (br_if $next_l (i32.eqz (f64.le (f64.abs (local.get $du)) (local.get $audibleRangeM))))
+                    (local.set $dh (f64.sub (f64.load offset=12288 (local.get $off8)) (local.get $origH)))
+                    (br_if $next_l (i32.eqz (f64.le (f64.abs (local.get $dh)) (local.get $audibleRangeM))))
+                    (local.set $ds (call $delta_pos_s (local.get $origTs0) (local.get $origS) (f64.load offset=0 (local.get $off8)) (f64.load offset=4096 (local.get $off8)) (local.get $C) (local.get $tiles) (local.get $halfTiles) (local.get $halfC)))
+                    (br_if $next_l (i32.eqz (f64.le (f64.abs (local.get $ds)) (local.get $audibleRangeM))))
+                    (local.set $distM (call $hypot3 (local.get $ds) (local.get $du) (local.get $dh)))
+                    (br_if $next_l (i32.eqz (f64.le (local.get $distM) (local.get $audibleRangeM))))
+                    (local.set $patina (f64.const 0.0))
+                    (if (local.get $validWindow)
+                      (then
+                        (local.set $created (f64.load offset=16384 (local.get $off8)))
+                        (if (f64.eq (f64.sub (local.get $created) (local.get $created)) (f64.const 0.0))
+                          (then
+                            (local.set $ageS (f64.sub (local.get $simTimeS) (local.get $created)))
+                            (if (f64.gt (local.get $ageS) (f64.const 0.0))
+                              (then (local.set $patina (f64.min (f64.const 1.0) (f64.div (local.get $ageS) (local.get $weatheringWindowS))))))))))
+                    (local.set $t (f64.max (f64.const 0.0) (f64.sub (f64.const 1.0) (f64.div (local.get $distM) (local.get $audibleRangeM)))))
+                    (local.set $gain (f64.mul (local.get $t) (local.get $t)))
+                    (if (i32.and (f64.gt (local.get $humRangeM) (f64.const 0.0)) (f64.le (local.get $distM) (local.get $humRangeM)))
+                      (then
+                        (local.set $t (f64.sub (f64.const 1.0) (f64.div (local.get $distM) (local.get $humRangeM))))
+                        (local.set $gain (f64.min (f64.const 1.0) (f64.add (local.get $gain) (f64.mul (f64.const 0.25) (f64.mul (local.get $t) (local.get $t))))))))
+                    (local.set $gain (f64.mul (local.get $gain) (f64.sub (f64.const 1.0) (f64.mul (f64.const 0.15) (local.get $patina)))))
+                    (local.set $horiz (call $hypot2 (local.get $ds) (local.get $du)))
+                    (local.set $pan (f64.const 0.0))
+                    (if (f64.gt (local.get $horiz) (f64.const 1e-6))
+                      (then
+                        (local.set $raw
+                          (f64.div
+                            (f64.add (f64.mul (local.get $ds) (local.get $rx)) (f64.mul (local.get $du) (local.get $ry)))
+                            (local.get $horiz)))
+                        (if (f64.eq (f64.sub (local.get $raw) (local.get $raw)) (f64.const 0.0))
+                          (then
+                            (local.set $pan (f64.max (f64.const -1.0) (f64.min (f64.const 1.0) (local.get $raw))))
+                            (if (f64.eq (local.get $pan) (f64.const 0.0)) (then (local.set $pan (f64.const 0.0))))))))
+                    (local.set $out4 (i32.shl (local.get $hits) (i32.const 2)))
+                    (local.set $out8 (i32.shl (local.get $hits) (i32.const 3)))
+                    (i32.store offset=20480 (local.get $out4) (i32.add (local.get $i) (local.get $lane)))
+                    (f64.store offset=22528 (local.get $out8) (local.get $distM))
+                    (f64.store offset=26624 (local.get $out8) (local.get $patina))
+                    (f64.store offset=30720 (local.get $out8) (local.get $gain))
+                    (f64.store offset=34816 (local.get $out8) (local.get $pan))
+                    (local.set $hits (i32.add (local.get $hits) (i32.const 1)))
+                  )
+                  (local.set $lane (i32.add (local.get $lane) (i32.const 1)))
+                  (br $sub_l)
+                )
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 2)))
+        (br $simd)
       )
     )
 
