@@ -604,8 +604,17 @@ export function attachControlsGuide(
   const modeBtns = new Map<ControlsInputMode, HTMLButtonElement>();
   const deviceFilterBtns = new Map<ControlsDeviceFilter, HTMLButtonElement>();
 
+  type Layout = { get(code: string): string | undefined };
+  let layout: Layout | undefined;
+  let requestedLayout = false;
   function getFilteredResult() {
-    const allGroups = buildControlGroups(inputMode, a11y, customBindings);
+    const mode = app.readCurrentView?.()?.mode;
+    const allGroups = buildControlGroups(inputMode, a11y, customBindings, {
+      flags: app.flags,
+      ...(mode && { mode }),
+      ...(layout && { layout }),
+      building: Boolean(doc?.querySelector?.('.aw-bld-reticle:not([hidden])')),
+    });
     return filterControlGroups(allGroups, filterQuery, deviceFilter);
   }
 
@@ -954,6 +963,21 @@ export function attachControlsGuide(
       }
     }
     triggerBtn?.setAttribute('aria-expanded', 'true');
+    if (!requestedLayout) {
+      requestedLayout = true;
+      // The API is optional and may be denied by Permissions Policy.
+      const nav = win?.navigator as
+        | (Navigator & { keyboard?: { getLayoutMap?(): Promise<Layout> } })
+        | undefined;
+      void Promise.resolve()
+        .then(() => nav?.keyboard?.getLayoutMap?.())
+        .then((map) => {
+          if (!map || stopped) return;
+          layout = map;
+          if (openState) renderDialogContent();
+        })
+        .catch(() => undefined);
+    }
     try {
       obs.event('controls_guide.toggle', { open: true, mode: inputMode });
     } catch {

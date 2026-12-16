@@ -48,6 +48,49 @@ describe('controls-guide Chromium', () => {
     }
   });
 
+  it('returns focus after keyboard exit and reports disabled commands in search', () => {
+    const canvas = document.createElement('canvas');
+    canvas.tabIndex = 0;
+    extras.push(canvas);
+    document.body.append(canvas);
+    canvas.focus();
+    const app = {
+      flags: ['controls-guide'],
+      readCurrentView: () => ({ mode: 'walk' }),
+    } as unknown as App;
+    activeHandle = attachControlsGuide(app, { initialMode: 'keyboard' });
+    canvas.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Slash',
+        key: '¿',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const search = document.querySelector<HTMLInputElement>('.aw-cg-search-input');
+    expect(search).toBeTruthy();
+    search?.focus();
+    activeHandle.setFilterQuery('autopilot');
+    expect(activeHandle.getCheatSheetMarkdown()).toContain('Disabled: flight-autopilot');
+    const pressEscape = (isComposing = false) =>
+      search?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'Escape',
+          key: 'Escape',
+          isComposing,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    pressEscape(true);
+    expect(activeHandle.getFilterQuery()).toBe('autopilot');
+    pressEscape();
+    expect(activeHandle.getFilterQuery()).toBe('');
+    pressEscape();
+    expect(document.activeElement).toBe(canvas);
+  });
+
   it('opens on ? (Shift+/), ignores typing inside inputs, adapts live to one-handed presets & modes, passes WCAG AA, closes on Escape/backdrop, and cleans up on stop', async () => {
     const exitPointerLock = vi.fn();
     const copied: string[] = [];
@@ -152,7 +195,9 @@ describe('controls-guide Chromium', () => {
       }),
     );
     expect(dialog?.textContent).toContain('Preset: Left-Hand · Sprint/Survey: Toggle');
-    expect(dialog?.textContent).toContain('Q / E Turn');
+    // A preference alone does not remap input (#6933).
+    expect(dialog?.textContent).toContain('Drag Trackpad');
+    expect(dialog?.textContent).toContain('Toggle E');
     expect(dialog?.textContent).toContain('Toggle Shift');
 
     // Verify all 4 categorized sections & all Alt+Shift+0..9 + Alt+Shift+N shortcuts render cleanly.

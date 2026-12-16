@@ -195,7 +195,12 @@ describe('startInput', () => {
     for (const code of ['Equal', 'Minus']) {
       for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
         for (const repeat of [false, true]) {
-          const event = new KeyboardEvent('keydown', { code, [modifier]: true, repeat, cancelable: true });
+          const event = new KeyboardEvent('keydown', {
+            code,
+            [modifier]: true,
+            repeat,
+            cancelable: true,
+          });
           window.dispatchEvent(event);
           expect(event.defaultPrevented).toBe(false);
           expect(read().wheelAccum).toBe(0);

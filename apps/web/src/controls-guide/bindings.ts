@@ -17,6 +17,8 @@ import {
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
 
+import { type CommandState, conflicts, keyboardCatalog } from './catalog.ts';
+
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 export const CONTROLS_A11Y_STORAGE_KEY = 'arcward.a11y.v1';
 export const CONTROLS_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
@@ -63,6 +65,7 @@ export const DEFAULT_CONTROLS_A11Y: ControlsA11ySnapshot = {
 };
 
 export interface ControlBindingRow {
+  readonly owner: string;
   readonly action: string;
   readonly keys: string;
   readonly note?: string;
@@ -238,31 +241,29 @@ function customGroupDisplay(
   return cur.length > 0 ? cur.map((c) => formatBindingCode(c)).join(' · ') : 'Unbound';
 }
 
-function customMovementDisplay(customBindings: Bindings | null | undefined): string | null {
-  if (!customBindings) return null;
-  const dirs: readonly Action[] = ['moveForward', 'moveLeft', 'moveBack', 'moveRight'];
-  let changed = false;
-  const labels: string[] = [];
-  for (const action of dirs) {
-    const cur = codesInGroup(customBindings[action], 'pointer-key');
-    const def = codesInGroup(defaultBindings[action], 'pointer-key');
-    if (!sameList(cur, def)) changed = true;
-    labels.push(cur[0] ? formatBindingCode(cur[0]) : '—');
-  }
-  return changed ? labels.join(' ') : null;
-}
-
 /** Builds live-adaptive Traversal and Exploration control rows for the active mode & A11y state. */
 export function buildControlGroups(
   mode: ControlsInputMode,
   a11y: ControlsA11ySnapshot,
-  customBindings?: Bindings | null,
+  customBindings: Bindings | null = null,
+  state: CommandState = {},
 ): readonly ControlBindingGroup[] {
   const toggleMode = a11y.holdToToggleInput;
-  const holdVerb = toggleMode ? 'Toggle' : 'Hold';
-
-  let traversalRows: ControlBindingRow[];
-  let surveyKey: string;
+  const commands = keyboardCatalog({ ...state, bindings: customBindings, toggle: toggleMode });
+  const collisions = conflicts(commands);
+  const rows = (group: ControlBindingGroupId): ControlBindingRow[] =>
+    commands
+      .filter((c) => c.group === group)
+      .map((c) => {
+        const clash = collisions.find(([, a, b]) => a === c.id || b === c.id);
+        if (!clash) return c;
+        const other = commands.find(
+          (other) => other.id === (clash[1] === c.id ? clash[2] : clash[1]),
+        );
+        return { ...c, note: `Conflict with ${other?.action}: ${clash[0]}. ${c.note}` };
+      });
+  let traversalRows: Omit<ControlBindingRow, 'owner'>[] = [];
+  let surveyKey = '';
 
   if (mode === 'touch') {
     surveyKey = toggleMode ? 'Tap Surface (Toggle)' : 'Tap / Hold Surface';
@@ -355,259 +356,49 @@ export function buildControlGroups(
         devices: ['gamepad'],
       },
     ];
+  }
+  const movement = rows('movement-flight');
+  const world = rows('world-oneill');
+  if (mode === 'keyboard') {
+    const jump = commands.find((c) => c.id === 'jump');
+    const dive = commands.find((c) => c.id === 'crouch');
+    const diveKey = customGroupDisplay(customBindings, 'crouch', 'pointer-key') ?? 'C';
+    movement.push({
+      owner: 'input',
+      action: 'Ring Glider (Soar)',
+      keys: `${jump?.keys} (Aloft) · ${diveKey} Dive`,
+      note: `Tap Jump aloft after sprint-jumping; hold Jump to flare, ${dive?.keys} to dive`,
+      devices: ['keyboard', 'gamepad'],
+    });
   } else {
-    const isLeft = a11y.oneHandedPreset === 'left-hand';
-    const isRight = a11y.oneHandedPreset === 'right-hand';
-    const customMove = customMovementDisplay(customBindings);
-    const customRun = customGroupDisplay(customBindings, 'run', 'pointer-key');
-    const customJump = customGroupDisplay(customBindings, 'jump', 'pointer-key');
-    const customFly = customGroupDisplay(customBindings, 'flyToggle', 'pointer-key');
-    const customSurvey = customGroupDisplay(customBindings, 'survey', 'pointer-key');
-
-    const moveKeys = customMove ?? (isRight ? 'I J K L / Arrows' : 'W A S D');
-    const lookKeys = isLeft
-      ? 'Q / E Turn · R / F Pitch'
-      : isRight
-        ? 'U / O Turn · H / N Pitch'
-        : 'Drag Trackpad · L Lock';
-    const sprintKey = customRun ?? (isRight ? 'Right Shift' : 'Shift');
-    surveyKey = customSurvey
-      ? `${holdVerb} ${customSurvey}`
-      : isLeft
-        ? `${holdVerb} G`
-        : isRight
-          ? `${holdVerb} P / Click`
-          : `${holdVerb} Click`;
-
-    traversalRows = [
-      {
-        action: 'Walk / Strafe',
-        keys: moveKeys,
-        note: customMove
-          ? 'Custom movement bindings active'
-          : isLeft
-            ? 'Left-Hand one-handed preset active'
-            : isRight
-              ? 'Right-Hand one-handed preset active'
-              : 'Standard movement',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: 'Look / Turn',
-        keys: lookKeys,
-        note:
-          isLeft || isRight
-            ? 'Mouse / trackpad drag still supported'
-            : 'Drag-first; double-click or L to pointer-lock',
-        devices: ['keyboard', 'mouse', 'gamepad'],
-      },
-      {
-        action: 'Sprint / Strider',
-        keys: `${holdVerb} ${sprintKey}`,
-        note: toggleMode
-          ? 'Toggle mode enabled in A11y Settings'
-          : 'Hold to sprint (toggleable in A11y)',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: 'Jump / Coyote-Jump',
-        keys: customJump ?? 'Space',
-        note: 'Sprint-jump (Shift+Space) then tap Space aloft for Ring Glider',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: 'Ring Glider (Soar)',
-        keys: `${customJump ?? 'Space'} (Aloft) · C Dive`,
-        note: 'Tap Jump aloft (or hold Space at Suit apex) to open Glider; hold Jump to flare, C to dive',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: 'Walk ↔ Fly',
-        keys: customFly ?? 'Double-Tap Space · F',
-        note: 'Switch smoothly between ground and flight',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: "O'Neill Zero-G Axis Flight",
-        keys: 'Space / Ctrl (Aloft)',
-        note: 'Ascend toward 0.72 R zero-G axis (capped at 0.85 R)',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: 'Auto-Walk / Cruise',
-        keys: 'V',
-        note: 'Press S or ↓ to brake; Shift to sprint',
-        devices: ['keyboard'],
-      },
-      {
-        action: 'Flight Autopilot & Heading',
-        keys: 'Alt+Shift+=',
-        note: 'Altitude presets, cardinal snaps & Option B strip cruise',
-        devices: ['keyboard', 'mouse'],
-      },
-      {
-        action: 'Craft Tiers',
-        keys: '1–4 Craft · Alt+Shift+F',
-        note: 'Switch Foot, Suit, Flycycle & Ship tiers; toggle Flight Deck',
-        devices: ['keyboard', 'gamepad'],
-      },
-      {
-        action: 'Soaring Flight HUD',
-        keys: 'Alt+Shift+6',
-        note: 'Total-energy variometer, thermal centering & L/D',
-        devices: ['keyboard'],
-      },
-    ];
-  }
-
-  if (mode === 'touch' || mode === 'gamepad') {
-    traversalRows.push(
-      {
-        action: 'Flight Autopilot & Heading',
-        keys: 'Alt+Shift+=',
-        note: 'Altitude presets, cardinal snaps & Option B strip cruise',
-        devices: ['keyboard', 'mouse', 'gamepad'],
-      },
-      {
-        action: 'Soaring Flight HUD',
-        keys: 'Alt+Shift+6',
-        note: 'Total-energy variometer, thermal centering & O’Neill L/D',
-        devices: ['keyboard', 'gamepad'],
-      },
+    movement.splice(
+      0,
+      movement.findIndex((c) => c.owner === 'flight-autopilot'),
+      ...traversalRows.map((row) => ({ ...row, owner: 'input' })),
     );
-  }
-
-  const worldOneillRows: ControlBindingRow[] = [
-    {
+    world[0] = {
+      owner: 'input',
       action: 'Survey Surface / Landmark',
       keys: surveyKey,
-      devices: ['keyboard', 'mouse', 'gamepad'],
-    },
-    {
-      action: 'World Lab Switcher',
-      keys: 'Alt+Shift+0',
-      note: 'Open Ring · O’Neill 3+3 Banded · Deep Cylinder · 13+ Generators',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Ring & O’Neill Mini-Map',
-      keys: 'Alt+Shift+5',
-      note: 'Orbital terminator & radial 3+3 cylinder cross-section',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Naturalist Field Guide',
-      keys: 'Alt+Shift+3',
-      note: 'Biome, atmosphere, Coriolis & O’Neill g(h) field cards',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Explore Modes & Flag Hub',
-      keys: 'Alt+Shift+L · Shift+F',
-      note: 'Curated Experience Bundles, 30 spectacles & live flag search',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Shared World Edits',
-      keys: 'Alt+Shift+X',
-      note: 'Place pins/cairns, AI-agent filter & Option B window guard',
-      devices: ['keyboard', 'mouse'],
-    },
-  ];
-
-  const navigationToolsRows: ControlBindingRow[] = [
-    {
-      action: 'Fast Travel Waypoint Warp',
-      keys: 'Alt+Shift+2',
-      note: 'Arrival altitudes, Land Strip 1–3 shortcuts & warp history',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Expedition Journal',
-      keys: 'Alt+Shift+1',
-      note: 'Habitat stamps, pin/filter bar & Markdown travelogue',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Ring Atlas & Waypoints',
-      keys: 'J',
-      note: 'Tab shows the cursor without leaving the game',
-      devices: ['keyboard', 'mouse'],
-    },
-    { action: 'Hide HUD (Clean View)', keys: 'H', devices: ['keyboard'] },
-    {
-      action: 'Audio Mute / HUD Peek',
-      keys: 'Alt+Shift+D · Alt+Shift+K',
-      devices: ['keyboard'],
-    },
-    {
-      action: 'Accessibility Settings',
-      keys: 'A11y Pill',
-      note: 'Scale, contrast, motor presets',
-      devices: ['mouse'],
-    },
-    {
-      action: 'Controls Quick Guide',
-      keys: '? (Shift+/)',
-      note: 'Esc clears filter, then closes',
-      devices: ['keyboard', 'mouse'],
-    },
-  ];
-
-  const photoAudioAiRows: ControlBindingRow[] = [
-    {
-      action: 'Photo Studio & Postcard',
-      keys: 'Alt+Shift+9',
-      note: 'Composition guides, Option B stamp & PNG export',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Photo Mode',
-      keys: 'P',
-      note: 'Free camera & time-of-day scrub',
-      devices: ['keyboard', 'mouse', 'gamepad'],
-    },
-    {
-      action: 'Soundscape Mixer',
-      keys: 'Alt+Shift+4',
-      note: 'Per-channel audio faders, 5 acoustic presets & mono',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: '3D Audio Compass',
-      keys: 'Alt+Shift+8',
-      note: 'Cardinal ear-cons, landmark ping & glide variometer',
-      devices: ['keyboard'],
-    },
-    {
-      action: 'Invite AI Agent (MCP Connect)',
-      keys: 'Alt+Shift+N',
-      note: 'Remote MCP v5 (15 tools), WebMCP v4 (13 tools) & Client JSON',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'Shared Worlds Directory',
-      keys: 'Alt+Shift+7',
-      note: 'Filter Open Rings / O’Neill / Activity & Copy MCP Join CLI',
-      devices: ['keyboard', 'mouse'],
-    },
-    {
-      action: 'AI Companions & Live Presence',
-      keys: 'Alt+Shift+G · Alt+Shift+V · Alt+Shift+P',
-      note: 'Agent Explorer personas · Toggle avatars · Live presence',
-      devices: ['keyboard', 'mouse'],
-    },
-  ];
-
+      devices: ['mouse', 'gamepad'],
+    };
+  }
+  const navigation = rows('navigation-tools');
+  navigation.push({
+    owner: 'a11y-settings',
+    action: 'Accessibility Settings',
+    keys: 'A11y Pill',
+    note: 'Scale, contrast, motor presets',
+    devices: ['mouse'],
+  });
   return [
-    { id: 'movement-flight', title: 'Movement & Flight', rows: traversalRows },
-    { id: 'world-oneill', title: "World & O'Neill Habitats", rows: worldOneillRows },
-    { id: 'navigation-tools', title: 'Navigation & Tools', rows: navigationToolsRows },
-    { id: 'photo-audio-ai', title: 'Photo, Audio & AI Agents', rows: photoAudioAiRows },
+    { id: 'movement-flight', title: 'Movement & Flight', rows: movement },
+    { id: 'world-oneill', title: "World & O'Neill Habitats", rows: world },
+    { id: 'navigation-tools', title: 'Navigation & Tools', rows: navigation },
+    { id: 'photo-audio-ai', title: 'Photo, Audio & AI Agents', rows: rows('photo-audio-ai') },
   ];
 }
 
-/** Filters categorized control groups by input-device tag and case-insensitive search substring. */
 export function filterControlGroups(
   groups: readonly ControlBindingGroup[],
   rawQuery: string,

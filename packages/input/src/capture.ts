@@ -889,6 +889,12 @@ export function startInput(
       return;
     }
     if (typeof e.code !== 'string' || e.code.length === 0) return;
+    // Speed bindings include browser zoom and the autopilot chord. Yield before
+    // both press and repeat, including remapped speed keys and Option/AltGr.
+    if (e.ctrlKey || e.altKey) {
+      const actions = map.get(e.code);
+      if (actions?.includes(IDX.speedUp) || actions?.includes(IDX.speedDown)) return;
+    }
     const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
