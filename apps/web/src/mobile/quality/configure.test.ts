@@ -84,4 +84,33 @@ describe('mobileGenWorkerCap & configureTier genWorkers (#6404)', () => {
     expect(desktopForced.quality).toBeUndefined();
     expect(desktopForced.genWorkers).toBeUndefined();
   });
+
+  it('sets state.unsupported synchronously and skips DOM overlay mount when disposed mid-import (#6876)', async () => {
+    let laterFn: (() => void) | undefined;
+    let createCount = 0;
+    const doc = {
+      getElementById: () => null,
+      createElement: () => {
+        createCount++;
+        return {};
+      },
+    } as unknown as Document;
+    const state = configureTier(
+      mockBoot(),
+      mockEnv({
+        hasWebGPU: false,
+        doc,
+        later: (fn) => {
+          laterFn = fn;
+        },
+      }),
+    );
+    expect(state).toBeDefined();
+    laterFn?.();
+    expect(state?.unsupported).toBe('no-webgpu');
+    // Dispose before the lazy `import('./unsupported.ts')` settles.
+    state?.dispose();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(createCount).toBe(0);
+  });
 });

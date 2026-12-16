@@ -5,18 +5,24 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { evalBaseHeightsInto as evalBaseHeightsIntoPublic } from '../index.ts';
 import { MODEL_SITE_TILE_LEVEL, modelSitesFor } from '../models/sites.ts';
 import { groundFor } from './ground.ts';
 import {
   evalBaseHeightNormalised,
   evalBaseHeightNormalisedTs,
+  evalBaseHeightsInto as evalBaseHeightsIntoDirect,
+  evalBaseHeightsIntoTs,
   groundAndWaterAt,
   heightAt,
 } from './layers.ts';
 import { raycastGround } from './raycast.ts';
 import {
+  disposeTerrainScalarWasmInstance,
+  evalBaseHeightBatchWasm,
   evalBaseHeightScalarWasm,
   getTerrainScalarWasmBytes,
+  hasTerrainScalarWasmInstanceForTests,
   isTerrainScalarWasmAvailable,
   setForceTerrainScalarTsFallback,
 } from './wasm/scalar-runtime.ts';
@@ -311,6 +317,165 @@ describe('terrain scalar WAT/WASM kernel (Node)', () => {
       WebAssembly.Module = OrigModule;
       WebAssembly.validate = origValidate;
       vi.resetModules();
+    }
+  });
+
+  it('matches scalar evalBaseHeightNormalised 0-ULP across batch sizes (0..1500), v1/v2, seams, non-finite inputs, and idle disposal (#6878)', () => {
+    expect(evalBaseHeightsIntoPublic).toBe(evalBaseHeightsIntoDirect);
+    const greatSpec = ringSpecFromName('batch-great', presets.great).spec;
+    const v1Ctx = ringContext({ ...greatSpec, condition: 'wrecked' });
+    const v2Ctx = ringContext({ ...greatSpec, terrainVersion: 2 });
+    const orbitalCtx = ringContext(ringSpecFromName('batch-orb', presets.orbital).spec);
+    const count0 = tilesAround(0, greatSpec.circumferenceM);
+
+    const buildInputs = (ctx: ReturnType<typeof ringContext>, n: number) => {
+      const ts0s = new Float64Array(n);
+      const ss = new Float64Array(n);
+      const us = new Float64Array(n);
+      const c0 = tilesAround(0, ctx.spec.circumferenceM);
+      for (let i = 0; i < n; i++) {
+        ts0s[i] = i === 0 ? c0 - 1 : i === 1 ? 0 : floorMod(i * 73 + 5, c0);
+        ss[i] = i === 0 ? 63.999999 : i === 1 ? -4 : ((i * 13.375) % 64) - 2;
+        us[i] =
+          i === 2
+            ? -0
+            : i === 3
+              ? ctx.halfWidthM * 0.96
+              : ((i % 23) - 11) * (ctx.halfWidthM * 0.085);
+      }
+      return { ts0s, ss, us };
+    };
+
+    // Sizes 0, 1, 17, 111, 289, 1024, 1500 across v1, v2, and Float64Array / number[] outputs.
+    for (const [label, ctx] of [
+      ['v1-great', v1Ctx],
+      ['v1-orbital', orbitalCtx],
+      ['v2-great', v2Ctx],
+    ] as const) {
+      for (const n of [0, 1, 17, 111, 289, 1024, 1500]) {
+        const { ts0s, ss, us } = buildInputs(ctx, n);
+        for (const oct of [0, 1, 12]) {
+          const outF64 = evalBaseHeightsIntoPublic(ctx, ts0s, ss, us, n, oct, new Float64Array(n));
+          const outArr = evalBaseHeightsIntoTs(ctx, ts0s, ss, us, n, oct, new Array<number>(n));
+          for (let i = 0; i < n; i++) {
+            const expected = evalBaseHeightNormalised(
+              ctx,
+              ts0s[i] as number,
+              ss[i] as number,
+              us[i] as number,
+              oct,
+            );
+            assertBitExact(outF64[i] as number, expected, `${label}[${n},oct=${oct}]@f64:${i}`);
+            assertBitExact(outArr[i] as number, expected, `${label}[${n},oct=${oct}]@arr:${i}`);
+          }
+        }
+      }
+    }
+
+    // Non-finite and out-of-range coordinates inside chunk 1 & chunk 2 match scalar fallback bit-for-bit.
+    const { ts0s, ss, us } = buildInputs(v1Ctx, 1050);
+    ts0s[5] = Number.NaN;
+    ss[17] = Number.POSITIVE_INFINITY;
+    us[1040] = 1e10;
+    ts0s[1045] = count0 - 1;
+    ss[1045] = -0;
+    const mixedOut = new Float64Array(1050);
+    expect(evalBaseHeightBatchWasm(v1Ctx, ts0s, ss, us, 1050, TERRAIN_OCTAVES, mixedOut)).toBe(
+      false,
+    );
+    evalBaseHeightsIntoPublic(v1Ctx, ts0s, ss, us, 1050, TERRAIN_OCTAVES, mixedOut);
+    for (let i = 0; i < 1050; i++) {
+      assertBitExact(
+        mixedOut[i] as number,
+        evalBaseHeightNormalised(v1Ctx, ts0s[i] as number, ss[i] as number, us[i] as number, 12),
+        `non-finite@${i}`,
+      );
+    }
+
+    // Forced TS fallback matches WASM bit-for-bit and restores WASM cleanly.
+    const batch289 = buildInputs(v1Ctx, 289);
+    const wasmOut = evalBaseHeightsIntoPublic(
+      v1Ctx,
+      batch289.ts0s,
+      batch289.ss,
+      batch289.us,
+      289,
+      TERRAIN_OCTAVES,
+      new Float64Array(289),
+    );
+    setForceTerrainScalarTsFallback(true);
+    try {
+      const tsOut = evalBaseHeightsIntoPublic(
+        v1Ctx,
+        batch289.ts0s,
+        batch289.ss,
+        batch289.us,
+        289,
+        TERRAIN_OCTAVES,
+        new Float64Array(289),
+      );
+      for (let i = 0; i < 289; i++) {
+        assertBitExact(tsOut[i] as number, wasmOut[i] as number, `ts-fallback@${i}`);
+      }
+    } finally {
+      setForceTerrainScalarTsFallback(false);
+    }
+
+    // Idle disposal drops live WASM instance and transparently re-instantiates on next batch call.
+    expect(hasTerrainScalarWasmInstanceForTests()).toBe(true);
+    disposeTerrainScalarWasmInstance();
+    expect(hasTerrainScalarWasmInstanceForTests()).toBe(false);
+    const postDispose = evalBaseHeightsIntoPublic(
+      v1Ctx,
+      batch289.ts0s,
+      batch289.ss,
+      batch289.us,
+      289,
+      TERRAIN_OCTAVES,
+      new Float64Array(289),
+    );
+    expect(hasTerrainScalarWasmInstanceForTests()).toBe(true);
+    for (let i = 0; i < 289; i++) {
+      assertBitExact(postDispose[i] as number, wasmOut[i] as number, `post-dispose@${i}`);
+    }
+
+    // Infinity context validation & octaveEnd <= 0 guard with missing localOctaves.
+    expect(() =>
+      evalBaseHeightsIntoTs(
+        { ...v1Ctx, tilesAround0: Number.POSITIVE_INFINITY },
+        batch289.ts0s,
+        batch289.ss,
+        batch289.us,
+        1,
+        0,
+        new Float64Array(1),
+      ),
+    ).toThrow(RangeError);
+    const noLocalOcts = {
+      ...v1Ctx,
+      localOctaves: undefined as unknown as typeof v1Ctx.localOctaves,
+    };
+    const coarseNoLocal = evalBaseHeightsIntoTs(
+      noLocalOcts,
+      batch289.ts0s,
+      batch289.ss,
+      batch289.us,
+      4,
+      0,
+      new Float64Array(4),
+    );
+    for (let i = 0; i < 4; i++) {
+      assertBitExact(
+        coarseNoLocal[i] as number,
+        evalBaseHeightNormalisedTs(
+          noLocalOcts,
+          batch289.ts0s[i] as number,
+          batch289.ss[i] as number,
+          batch289.us[i] as number,
+          0,
+        ),
+        `coarse-no-local@${i}`,
+      );
     }
   });
 });
