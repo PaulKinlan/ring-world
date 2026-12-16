@@ -53,7 +53,6 @@
   "apps/web/src/hydro-skimmer/boot.ts": 883,
   "apps/web/src/integration/opfs-tile-cache.ts": 620,
   "apps/web/src/integration/start-view-search.ts": 995,
-  "apps/web/src/integration/worldgen-link.ts": 1586,
   "apps/web/src/interaction-v2/boot.ts": 720,
   "apps/web/src/journal/boot.ts": 1089,
   "apps/web/src/live-presence/boot.ts": 1447,
