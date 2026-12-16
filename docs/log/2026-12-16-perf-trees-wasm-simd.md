@@ -32,9 +32,11 @@ Targeted Vitest `measureBudget` (`src/trees/wasm.test.ts`):
 - `interleaveTreeVertices(4096)`: `norm=0.0171 ms` (Rule-9 ceiling `3.0 ms`)
 - `selectPlantTilesInto(3000m)`: `norm=0.0798 ms` (Rule-9 ceiling `1.0 ms`)
 
-## Checks (Stage-1 Off-GPU, Zero Chromium)
+## Checks (Stage-1 & Stage-2)
 
 - `node packages/render/src/trees/wasm/build.ts --check`: passed (`3,611 B <= 4,096 B`, `130` SIMD opcodes, `0` Relaxed SIMD).
 - `pnpm --filter @arcward/render exec biome check --write src/trees/wasm.ts src/trees/wasm.test.ts`: passed cleanly.
 - `pnpm --filter @arcward/render exec vitest run --project node src/trees/ src/wasm-idle.test.ts`: `12/12` files, `81/81` tests passed.
-- Full Stage-1 `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` run recorded on PR commit before Draft PR handoff.
+- Stage-1 off-GPU `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: passed on `dbdc8840a` in `40 s` (`repo checks: 4.6 s`, `7/7` Turbo tasks uncached, `bundle-budget: passed`, `@arcward/render:test:node` `336/336` files / `2,478` tests, `@arcward/web:test:node` `477/477` files / `2,912` tests).
+- Real-GPU visual ref gate `env -u CI pnpm --filter @arcward/tool-bench test:browser`: `17/17` passed in `24.16 s` (`apple · metal-3`, `0.02%..1.24%` changed across all 7 reference views: `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.77%`, `ref-into-the-ground` `0.03%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.23%`).
+- Stage-2 full `env -u CI pnpm check` run recorded on final merged commit.
