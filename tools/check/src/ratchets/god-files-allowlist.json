@@ -102,7 +102,6 @@
   "apps/web/src/tool-dock/boot.ts": 701,
   "apps/web/src/weather/boot.ts": 947,
   "apps/web/src/webmcp/boot.ts": 646,
-  "apps/web/src/webmcp/tools.ts": 1383,
   "apps/web/src/webmcp/types.ts": 767,
   "apps/web/src/workers/opfs-tile-cache.ts": 846,
   "apps/web/src/world-markings/boot.ts": 1122,
