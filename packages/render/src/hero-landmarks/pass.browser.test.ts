@@ -13,7 +13,8 @@ import {
   TILE_MATERIAL_SAMPLES,
   wrapTs,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
@@ -189,6 +190,84 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
 
   afterEach(() => {
     while (renderers.length > 0) renderers.pop()?.destroy();
+  });
+
+  it('keeps the surveyed fork, race and entrance in view on Low through repair and reload', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const ring = ringSpecFromName(
+      'sill-weir',
+      { ringClass: 'small' },
+      { terrainVersion: 2, classAtmosphere: true },
+    ).spec;
+    const pos = { ts0: 272725, s: 21.3333, u: -214435.11, h: 681.13 };
+    const view = new FakeView();
+    const pass = new HeroLandmarksPass({ reducedMotion: true });
+    pass.setGroundSampler((_, ts, s, u) =>
+      ts === pos.ts0 && Math.abs(s - pos.s) < 12 && Math.abs(u - pos.u) < 12 ? pos.h : null,
+    );
+    const fatal: string[] = [];
+    const renderer = new Renderer({
+      size: { width: 768, height: 432 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'backdrop', module: { default: () => backdropWithDepthPass(0) } },
+        { id: flag, module: { default: () => pass, flag } },
+      ],
+      quality: 'low',
+      onFatal: (m) => fatal.push(m),
+    });
+    renderers.push(renderer);
+    renderer.setRing(ring);
+    await renderer.start();
+    await waitForPassInit(() => renderer.stats.passes.includes(flag));
+    const along = Math.sqrt(200 ** 2 - 80 ** 2);
+    const marks = [
+      [1000, 0, 28.31, 7, 5.26, 0.055],
+      [along, 80, 54.37, -77, 5.37, 0.096],
+      [6.5, 0, 2.02, 0, 2.02, 1.08],
+    ] as const;
+    const shots = async (completed: boolean) => {
+      pass.setWaterHouseSite({ faultId: 'ls-8', pos, completed });
+      const frames: Uint8Array[] = [];
+      for (const [ds, du, h, y, target, fovRad] of marks) {
+        view.set(
+          {
+            ...pos,
+            s: pos.s + ds,
+            u: pos.u + du,
+            h: pos.h + h,
+            yaw: Math.atan2(y, -ds),
+            pitch: Math.atan2(target - h, Math.hypot(ds, du)),
+            fovRad,
+          },
+          true,
+        );
+        await vi.waitFor(async () => {
+          const frame = await captureFrame(renderer);
+          expect(pass.stats.lastDrawCalls).toBe(2);
+          frames.push(frame.rgba.slice());
+        });
+      }
+      return frames;
+    };
+    const bare = (await captureFrame(renderer)).rgba.slice();
+    const dry = await shots(false);
+    const wet = await shots(true);
+    pass.setWaterHouseSite(null);
+    expect(diffPixels(bare, (await captureFrame(renderer)).rgba)).toBe(0);
+    const replay = await shots(true);
+    for (const [i, before] of dry.entries()) {
+      const after = wet[i] as Uint8Array;
+      const changed = diffPixels(before, after);
+      console.log(
+        `[water-house] ${i}: intact ${diffPixels(bare, before)}, repaired ${diffPixels(bare, after)}, changed ${changed}`,
+      );
+      expect(diffPixels(bare, before)).toBeGreaterThan(50);
+      expect(changed).toBeGreaterThan(0);
+      expect(diffPixels(after, replay[i] as Uint8Array)).toBe(0);
+    }
+    expect(fatal).toEqual([]);
   });
 
   it('renders sculpted landmarks with coalescing, dusk beacon glow, reducedMotion 0-px freeze, O’Neill cylinder support, and 0-draw dormant skip', async (t) => {
