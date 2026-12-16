@@ -41,6 +41,7 @@
   (global $LN2L f64 (f64.const 1.9082149292705877e-10))
   (global $VAC f64 (f64.const 0.01))
   (global $PRESS f64 (f64.const 0.65))
+  (global $Z2 v128 (v128.const f64x2 0.0 0.0))
 
   ;; Climb invariant parameters
   (global $c_r (mut f64) (f64.const 0.0))
@@ -72,19 +73,20 @@
     )
   )
 
-  ;; Overflow-safe 3D Euclidean norm using native IEEE-754 f64.sqrt.
+  ;; Overflow-safe 3D Euclidean norm using f64x2 SIMD + native IEEE-754 f64.sqrt.
   (func $hypot3 (param $a f64) (param $b f64) (param $c f64) (result f64)
-    (local $ax f64) (local $bx f64) (local $cx f64) (local $m f64)
-    (local.set $ax (f64.abs (local.get $a)))
-    (local.set $bx (f64.abs (local.get $b)))
+    (local $ab v128) (local $cx f64) (local $m f64)
+    (local.set $ab (f64x2.abs (f64x2.replace_lane 1 (f64x2.splat (local.get $a)) (local.get $b))))
     (local.set $cx (f64.abs (local.get $c)))
-    (local.set $m (f64.max (local.get $ax) (f64.max (local.get $bx) (local.get $cx))))
+    (local.set $m (f64.max (f64.max (f64x2.extract_lane 0 (local.get $ab)) (f64x2.extract_lane 1 (local.get $ab))) (local.get $cx)))
     (if (f64.eq (local.get $m) (global.get $Z)) (then (return (global.get $Z))))
+    (local.set $ab (f64x2.div (local.get $ab) (f64x2.splat (local.get $m))))
+    (local.set $ab (f64x2.mul (local.get $ab) (local.get $ab)))
     (f64.mul
       (local.get $m)
       (f64.sqrt
         (f64.add
-          (f64.add (call $sq (f64.div (local.get $ax) (local.get $m))) (call $sq (f64.div (local.get $bx) (local.get $m))))
+          (f64.add (f64x2.extract_lane 0 (local.get $ab)) (f64x2.extract_lane 1 (local.get $ab)))
           (call $sq (f64.div (local.get $cx) (local.get $m)))
         )
       )
@@ -298,8 +300,8 @@
     (local $vertGain f64) (local $pressAlt f64) (local $vacAlt f64)
     (local $budgetSq f64) (local $comfCap f64) (local $rampFull f64) (local $dt f64)
     (local $i i32) (local $fi f64) (local $dStart f64) (local $dEnd f64) (local $ds f64)
-    (local $peakG f64) (local $peakCor f64) (local $peakMech f64) (local $peakElec f64) (local $peakQ f64)
-    (local $totGravJ f64) (local $totDragJ f64) (local $totElecJ f64)
+    (local $peakGC v128) (local $peakME v128) (local $peakQ f64)
+    (local $totGD v128) (local $totElecJ f64)
     (local $exactGravJ f64) (local $peErr f64) (local $pressT f64) (local $vacT f64)
     (local $endEarthRel f64) (local $ptr i32) (local $tS f64) (local $vS f64) (local $er f64)
 
@@ -374,13 +376,10 @@
           (f64.add (local.get $startAlt) (f64.mul (f64.mul (global.get $HALF) (f64.add (local.get $dStart) (local.get $dEnd))) (local.get $sinT)))
           (f64.load offset=240 (i32.const 0)) (f64.load offset=248 (i32.const 0))
         )
-        (local.set $peakG (f64.max (local.get $peakG) (f64.load offset=160 (i32.const 0))))
-        (local.set $peakCor (f64.max (local.get $peakCor) (f64.load offset=168 (i32.const 0))))
-        (local.set $peakMech (f64.max (local.get $peakMech) (f64.load offset=176 (i32.const 0))))
-        (local.set $peakElec (f64.max (local.get $peakElec) (f64.load offset=184 (i32.const 0))))
+        (local.set $peakGC (f64x2.max (local.get $peakGC) (v128.load offset=160 (i32.const 0))))
+        (local.set $peakME (f64x2.max (local.get $peakME) (v128.load offset=176 (i32.const 0))))
         (local.set $peakQ (f64.max (local.get $peakQ) (f64.load offset=192 (i32.const 0))))
-        (local.set $totGravJ (f64.add (local.get $totGravJ) (f64.mul (f64.load offset=200 (i32.const 0)) (local.get $ds))))
-        (local.set $totDragJ (f64.add (local.get $totDragJ) (f64.mul (f64.load offset=208 (i32.const 0)) (local.get $ds))))
+        (local.set $totGD (f64x2.add (local.get $totGD) (f64x2.mul (v128.load offset=200 align=8 (i32.const 0)) (f64x2.splat (local.get $ds)))))
         (local.set $totElecJ (f64.add (local.get $totElecJ) (f64.mul (f64.load offset=184 (i32.const 0)) (local.get $dt))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $seg_loop)
@@ -392,10 +391,8 @@
       (f64.add (local.get $startAlt) (f64.mul (f64.mul (f64.mul (global.get $HALF) (global.get $c_ac)) (call $sq (global.get $c_ta))) (local.get $sinT)))
       (global.get $c_vp) (global.get $c_ac)
     )
-    (local.set $peakG (f64.max (local.get $peakG) (f64.load offset=160 (i32.const 0))))
-    (local.set $peakCor (f64.max (local.get $peakCor) (f64.load offset=168 (i32.const 0))))
-    (local.set $peakMech (f64.max (local.get $peakMech) (f64.load offset=176 (i32.const 0))))
-    (local.set $peakElec (f64.max (local.get $peakElec) (f64.load offset=184 (i32.const 0))))
+    (local.set $peakGC (f64x2.max (local.get $peakGC) (v128.load offset=160 (i32.const 0))))
+    (local.set $peakME (f64x2.max (local.get $peakME) (v128.load offset=176 (i32.const 0))))
     (local.set $peakQ (f64.max (local.get $peakQ) (f64.load offset=192 (i32.const 0))))
 
     (local.set $exactGravJ
@@ -404,7 +401,7 @@
       )
     )
     (if (f64.gt (local.get $exactGravJ) (f64.const 1e-9))
-      (then (local.set $peErr (f64.div (f64.abs (f64.sub (local.get $totGravJ) (local.get $exactGravJ))) (local.get $exactGravJ))))
+      (then (local.set $peErr (f64.div (f64.abs (f64.sub (f64x2.extract_lane 0 (local.get $totGD)) (local.get $exactGravJ))) (local.get $exactGravJ))))
     )
 
     (local.set $pressT
@@ -425,13 +422,10 @@
 
     (f64.store offset=0 (i32.const 0) (global.get $c_vp))
     (f64.store offset=8 (i32.const 0) (global.get $c_tt))
-    (f64.store offset=16 (i32.const 0) (local.get $peakG))
-    (f64.store offset=24 (i32.const 0) (local.get $peakCor))
-    (f64.store offset=32 (i32.const 0) (local.get $peakMech))
-    (f64.store offset=40 (i32.const 0) (local.get $peakElec))
+    (v128.store offset=16 (i32.const 0) (local.get $peakGC))
+    (v128.store offset=32 (i32.const 0) (local.get $peakME))
     (f64.store offset=48 (i32.const 0) (local.get $peakQ))
-    (f64.store offset=56 (i32.const 0) (local.get $totGravJ))
-    (f64.store offset=64 (i32.const 0) (local.get $totDragJ))
+    (v128.store offset=56 align=8 (i32.const 0) (local.get $totGD))
     (f64.store offset=72 (i32.const 0) (local.get $totElecJ))
     (f64.store offset=80 (i32.const 0) (local.get $pressAlt))
     (f64.store offset=88 (i32.const 0) (local.get $pressT))
@@ -439,7 +433,7 @@
     (f64.store offset=104 (i32.const 0) (local.get $vacT))
     (f64.store offset=112 (i32.const 0) (select (global.get $ONE) (global.get $Z) (f64.lt (local.get $endEarthRel) (global.get $VAC))))
     (f64.store offset=120 (i32.const 0) (local.get $peErr))
-    (f64.store offset=128 (i32.const 0) (select (global.get $ONE) (global.get $Z) (f64.le (local.get $peakG) (f64.add (local.get $maxComfortG) (f64.const 1e-6)))))
+    (f64.store offset=128 (i32.const 0) (select (global.get $ONE) (global.get $Z) (f64.le (f64x2.extract_lane 0 (local.get $peakGC)) (f64.add (local.get $maxComfortG) (f64.const 1e-6)))))
 
     (if (i32.lt_s (local.get $sampleCount) (i32.const 2)) (then (return (i32.const 0))))
     (local.set $i (i32.const 0))
@@ -512,7 +506,7 @@
     (local $pass i32) (local $mode i32) (local $totalRaw i32)
     (local $active i32) (local $step i32) (local $rawCnt i32) (local $outIdx i32) (local $tgtIdx i32)
     (local $timeS f64) (local $altM f64) (local $spd f64) (local $arcM f64)
-    (local $regenJ f64) (local $aeroJ f64) (local $peakG f64) (local $peakQ f64) (local $peakH f64)
+    (local $regenJ f64) (local $aeroJ f64) (local $peakG f64) (local $peakQH v128) (local $dVec v128)
     (local $h f64) (local $v f64) (local $rEff f64) (local $gEff f64)
     (local $tanSq f64) (local $tanB f64) (local $rho f64) (local $q f64)
     (local $aeroD f64) (local $safeCap f64) (local $needD f64) (local $retroD f64) (local $totD f64)
@@ -538,8 +532,7 @@
       (local.set $regenJ (global.get $Z))
       (local.set $aeroJ (global.get $Z))
       (local.set $peakG (global.get $Z))
-      (local.set $peakQ (global.get $Z))
-      (local.set $peakH (global.get $Z))
+      (local.set $peakQH (global.get $Z2))
 
       (if (local.get $mode)
         (then
@@ -579,12 +572,12 @@
           (local.set $aeroD (f64.div (f64.mul (local.get $q) (local.get $dragArea)) (local.get $massKg)))
           (local.set $safeCap (f64.mul (local.get $tanB) (f64.const 0.94)))
           (local.set $needD (select (f64.div (f64.sub (local.get $v) (local.get $targetSpd)) (local.get $stepS)) (global.get $Z) (f64.gt (local.get $v) (local.get $targetSpd))))
-          (local.set $retroD
-            (f64.min
-              (f64.max (global.get $Z) (f64.sub (local.get $safeCap) (local.get $aeroD)))
-              (f64.max (global.get $Z) (f64.sub (local.get $needD) (local.get $aeroD)))
+          (local.set $dVec
+            (f64x2.max (global.get $Z2)
+              (f64x2.sub (f64x2.replace_lane 1 (f64x2.splat (local.get $safeCap)) (local.get $needD)) (f64x2.splat (local.get $aeroD)))
             )
           )
+          (local.set $retroD (f64.min (f64x2.extract_lane 0 (local.get $dVec)) (f64x2.extract_lane 1 (local.get $dVec))))
           (local.set $totD (f64.add (local.get $aeroD) (local.get $retroD)))
           (local.set $vNext (f64.max (local.get $targetSpd) (f64.sub (local.get $v) (f64.mul (local.get $totD) (local.get $stepS)))))
 
@@ -617,8 +610,7 @@
           (local.set $regenJ (f64.add (local.get $regenJ) (f64.mul (local.get $regenEff) (f64.add (f64.mul (f64.mul (local.get $massKg) (local.get $retroD)) (local.get $ds)) (f64.mul (f64.mul (local.get $massKg) (local.get $gEff)) (local.get $dropM))))))
           (local.set $aeroJ (f64.add (local.get $aeroJ) (f64.mul (f64.mul (local.get $massKg) (local.get $aeroD)) (local.get $ds))))
           (local.set $peakG (f64.max (local.get $peakG) (local.get $feltG)))
-          (local.set $peakQ (f64.max (local.get $peakQ) (local.get $q)))
-          (local.set $peakH (f64.max (local.get $peakH) (local.get $heat)))
+          (local.set $peakQH (f64x2.max (local.get $peakQH) (f64x2.replace_lane 1 (f64x2.splat (local.get $q)) (local.get $heat))))
 
           (if (i32.and (f64.le (local.get $hNext) (f64.add (local.get $targetAlt) (f64.const 1e-4))) (f64.le (local.get $vNext) (f64.add (local.get $targetSpd) (f64.const 1e-4))))
             (then
@@ -666,8 +658,7 @@
           (f64.store offset=24 (i32.const 0) (local.get $spd))
           (f64.store offset=32 (i32.const 0) (local.get $arcM))
           (f64.store offset=40 (i32.const 0) (local.get $peakG))
-          (f64.store offset=48 (i32.const 0) (local.get $peakQ))
-          (f64.store offset=56 (i32.const 0) (local.get $peakH))
+          (v128.store offset=48 (i32.const 0) (local.get $peakQH))
           (f64.store offset=64 (i32.const 0) (local.get $regenJ))
           (f64.store offset=72 (i32.const 0) (local.get $aeroJ))
           (f64.store offset=80 (i32.const 0) (select (global.get $ONE) (global.get $Z) (f64.le (local.get $peakG) (f64.add (local.get $maxComfortG) (f64.const 1e-4)))))

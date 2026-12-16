@@ -27,8 +27,12 @@ import type {
 import { MANEUVERS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   decodeManeuversWasmB64,
+  disposeManeuversWasmInstance,
+  getManeuversWasmMemoryBytes,
   getManeuversWasmRuntime,
   isManeuversWasmActive,
+  MANEUVERS_WASM_IDLE_MS,
+  resetManeuversWasmCacheForTest,
   setForceManeuversTsFallback,
 } from './wasm/runtime.ts';
 
@@ -417,5 +421,63 @@ describe('sim/maneuvers WAT/WASM overdrive & aerobatics kernel', () => {
       `[sim/maneuvers wasm] 126-craft batch wasm=${wasmUs.toFixed(2)} us vs ts=${tsUs.toFixed(2)} us (factor=${wasmRes.runnerFactor.toFixed(2)})`,
     );
     expect(wasmUs / 1_000).toBeLessThan(2.5);
+  });
+
+  it('uses fixed-width v128 SIMD with zero Relaxed SIMD and releases 64 KiB via 1,000 ms .unref() idle disposal (#6808)', () => {
+    const watCode = readFileSync(watPath, 'utf8')
+      .split('\n')
+      .map((line) => line.replace(/;;.*$/, ''))
+      .join('\n');
+    const simdOps = watCode.match(/\b(?:v128|f64x2|f32x4|i32x4)\.[a-z0-9_]+\b/g) ?? [];
+    expect(simdOps.length).toBeGreaterThan(0);
+    expect(watCode).not.toMatch(/\brelaxed\b/i);
+
+    const bytes = new Uint8Array(readFileSync(wasmPath));
+    expect(bytes.includes(0xfd)).toBe(true);
+
+    const runtimeSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8');
+    expect(runtimeSrc).not.toContain('Date.now');
+    expect(runtimeSrc).toContain('disposeManeuversWasmInstance');
+
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetManeuversWasmCacheForTest();
+      const st = createCraftManeuverState('ship');
+      const out = createManeuverStepOutput();
+      const inp: CraftManeuverInput = {
+        boostHeld: true,
+        speedMps: 420,
+        altitudeM: 1_200,
+        altAglM: 120,
+        airDensity: 0.9,
+      };
+      stepCraftManeuversInto(st, inp, 1 / 60, out);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getManeuversWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(MANEUVERS_WASM_IDLE_MS - 1);
+      expect(getManeuversWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(1);
+      expect(getManeuversWasmMemoryBytes()).toBe(0);
+
+      // Re-instantiating reuses cached WebAssembly.Module without recompiling.
+      stepCraftManeuversInto(st, inp, 1 / 60, out);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getManeuversWasmMemoryBytes()).toBe(65_536);
+
+      // Manual disposal clears its pending idle timer so an old timer never kills a new instance.
+      const clearsBefore = clearSpy.mock.calls.length;
+      disposeManeuversWasmInstance();
+      expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBefore);
+      expect(getManeuversWasmMemoryBytes()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      clearSpy.mockRestore();
+      resetManeuversWasmCacheForTest();
+      vi.useRealTimers();
+    }
   });
 });
