@@ -75,7 +75,6 @@
   "apps/web/src/overlooks/boot.ts": 785,
   "apps/web/src/perf-profiler/boot.ts": 822,
   "apps/web/src/perf-profiler/model.ts": 868,
-  "apps/web/src/photo-studio/boot.ts": 1683,
   "apps/web/src/photo-studio/model.ts": 771,
   "apps/web/src/pip-hud/boot.ts": 601,
   "apps/web/src/postcard/overlay.ts": 778,
