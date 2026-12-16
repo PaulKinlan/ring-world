@@ -67,6 +67,16 @@ function resolveSigningSecret(env: Env): string | null {
 }
 
 async function signPlayerId(playerId: string, secret: string): Promise<string> {
+  return hmac(`arcward-id-v1:${playerId}`, secret);
+}
+
+/** Separate domain from cookie signatures; unavailable secrets never produce a vote. */
+export async function signReportNetwork(env: Env, scopedPrefix: string): Promise<string | null> {
+  const secret = resolveSigningSecret(env);
+  return secret ? hmac(`arcward-report-network-v1:${scopedPrefix}`, secret) : null;
+}
+
+async function hmac(message: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
@@ -74,7 +84,7 @@ async function signPlayerId(playerId: string, secret: string): Promise<string> {
     false,
     ['sign'],
   );
-  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(`arcward-id-v1:${playerId}`));
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
   return toHex(sig);
 }
 
