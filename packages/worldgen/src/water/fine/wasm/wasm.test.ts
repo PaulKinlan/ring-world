@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BUDGETS, TILE_BASE_M } from '@arcward/core';
 import { dsqrt } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../../context/ring-context.ts';
 import { generateWaterNetwork } from '../../network/network.ts';
 import { provinceIdAt } from '../../network/province.ts';
@@ -19,7 +22,9 @@ import { WATER_FINE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   applySubNoiseAndSeaWasm,
   buildCarveBucketsAndLakeNearWasm,
+  disposeWaterFineWasm,
   floodSubLatticeWasm,
+  getWaterFineWasmMemoryBytesForTest,
   isWaterFineWasmActive,
   propagateLevelsAndFlowWasm,
   setWaterFineWasmFallbackForTest,
@@ -27,16 +32,49 @@ import {
 
 afterEach(() => {
   setWaterFineWasmFallbackForTest(false);
+  vi.useRealTimers();
 });
 
+const fineWasmDir = dirname(fileURLToPath(import.meta.url));
+
 describe('worldgen water/fine WAT/WASM parity & memory safety (#1517)', () => {
-  it('compiles synchronously under the 4,096-byte limit with zero imports', () => {
+  it('compiles synchronously under the 4,096-byte limit with zero imports and fixed-width SIMD', () => {
     const raw = Buffer.from(WATER_FINE_KERNEL_WASM_B64, 'base64');
     expect(raw.byteLength).toBeGreaterThan(0);
     expect(raw.byteLength).toBeLessThanOrEqual(4096);
     const mod = new WebAssembly.Module(raw);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    const wat = readFileSync(join(fineWasmDir, 'fine-kernel.wat'), 'utf8');
+    expect(wat).toContain('(memory (export "mem") 1 32)');
+    expect(wat).toContain('i32x4.');
+    expect(wat).toContain('f64x2.');
+    expect(wat).toContain('f32x4.');
+    expect(wat).toContain('v128.');
+    expect(wat).not.toContain('.relaxed_');
     expect(isWaterFineWasmActive()).toBe(true);
+  });
+
+  it('disposes linear memory on idle and enforces the 32-page (2 MiB) ceiling cleanly', () => {
+    vi.useFakeTimers();
+    disposeWaterFineWasm();
+    expect(getWaterFineWasmMemoryBytesForTest()).toBe(0);
+
+    expect(isWaterFineWasmActive()).toBe(true);
+    expect(getWaterFineWasmMemoryBytesForTest()).toBe(65_536);
+
+    vi.advanceTimersByTime(1000);
+    expect(getWaterFineWasmMemoryBytesForTest()).toBe(0);
+
+    const ctx = ringContext(ringSpecFromName('wasm-idle-tuned', presets.tuned).spec);
+    const root = networkAsGrid(generateWaterNetwork(ctx, provinceIdAt(ctx, 0, 0, 0)));
+    const wSub = buildSubLattice(ctx, root, 0);
+    const tSub = buildSubLatticeTs(ctx, root, 0);
+    expect(wSub.groundM).toEqual(tSub.groundM);
+    expect(wSub.flags).toEqual(tSub.flags);
+    expect(getWaterFineWasmMemoryBytesForTest()).toBeLessThanOrEqual(32 * 65_536);
+
+    vi.advanceTimersByTime(1000);
+    expect(getWaterFineWasmMemoryBytesForTest()).toBe(0);
   });
 
   it('produces bit-identical sub-lattices and carve blocks across orbital, tuned, great & seam cells', () => {

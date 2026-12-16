@@ -1,14 +1,6 @@
-// Nested fine drainage lattice for large rings (design 35, issue #340).
-//
-// Small and bishop rings already have 1–2 km cells in their province WaterNetwork. Orbital
-// (32 km), tuned (64 km) and great (8,388 km) rings exceed Design 35's 1–4 km cell scale so
-// province generation stays inside BUDGETS.waterNetworkMs (50 ms).
-//
-// This module refines any coarse cell (cellM > MAX_FINE_CELL_M) recursively on demand into
-// subDiv x subDiv child cells down to 1–2 km walkable-scale lattices. Adjacent cells agree
-// bit for bit on shared boundary crossings (position, monotonic height, discharge, ephemeral
-// state), and parent-level crossings (including province border crossings) are preserved down
-// to the finest leaf. Pure deterministic arithmetic only (no Math.sin/cos/pow/etc.).
+// Nested fine drainage lattice for large rings (design 35, issue #340): recursively refines
+// coarse cells (cellM > MAX_FINE_CELL_M) to 1–2 km walkable lattices with bit-exact boundary
+// crossings across adjacent cells and deterministic pure arithmetic.
 import { floorMod, TILE_BASE_M } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
@@ -65,6 +57,8 @@ import {
 
 /** Maximum cell size of a walkable-scale fine lattice, metres (design 35: 1–4 km). */
 export const MAX_FINE_CELL_M = 4096;
+let scrColSw = new Float64Array(64);
+let scrColGi = new Int32Array(64);
 /** Target cell size when refining coarse cells on orbital, tuned and great rings, metres. */
 export const TARGET_FINE_CELL_M = 2048;
 /** Maximum subdivision factor in a single nested step (16x16 = 256 cells). */
@@ -262,7 +256,7 @@ export function networkAsGrid(
   });
   let perennialM3s: Float32Array;
   if (qPerennial) {
-    perennialM3s = Float32Array.from(qPerennial.subarray(0, n));
+    perennialM3s = new Float32Array(qPerennial.subarray(0, n));
   } else {
     perennialM3s = new Float32Array(n);
     for (let i = 0; i < n; i++) {
@@ -742,8 +736,12 @@ function buildSubLatticeImpl(
     const routeStep = c / routePeriod;
     const routeAmp = Math.min(300, 0.003 * cellM);
     const routeSeed = netSeed ^ 0x5a5a;
-    const colSw = new Float64Array(nx);
-    const colGi = new Int32Array(nx);
+    if (scrColSw.length < nx) {
+      scrColSw = new Float64Array(nx);
+      scrColGi = new Int32Array(nx);
+    }
+    const colSw = scrColSw.subarray(0, nx);
+    const colGi = scrColGi.subarray(0, nx);
     for (let i = 0; i < nx; i++) {
       const sw = floorMod(originS + (i + 0.5) * cellM, c);
       colSw[i] = sw;
@@ -850,7 +848,7 @@ function buildSubLatticeImpl(
       dry: parent.dry,
       flags,
       down,
-      groundM: Float32Array.from(ground),
+      groundM: new Float32Array(ground),
       levelM: level32,
       dischargeM3s: discharge32,
       perennialM3s: perennial32,
@@ -1334,10 +1332,10 @@ function buildSubLatticeImpl(
     dry: parent.dry,
     flags,
     down,
-    groundM: Float32Array.from(ground),
+    groundM: new Float32Array(ground),
     levelM: level32,
-    dischargeM3s: Float32Array.from(q),
-    perennialM3s: Float32Array.from(qPerennial),
+    dischargeM3s: new Float32Array(q),
+    perennialM3s: new Float32Array(qPerennial),
     widthM,
     depthM,
     speedMps,
@@ -1388,9 +1386,9 @@ export function cachedRootGrid(ctx: RingContext, provinceId: number): LatticeGri
       terminal,
       flags: b.flags,
       down: b.down,
-      groundM: Float32Array.from(b.ground),
-      levelM: Float32Array.from(b.level),
-      dischargeM3s: Float32Array.from(b.q),
+      groundM: new Float32Array(b.ground),
+      levelM: new Float32Array(b.level),
+      dischargeM3s: new Float32Array(b.q),
       widthM: finished.widthM,
       depthM: finished.depthM,
       speedMps: finished.speedMps,
