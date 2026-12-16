@@ -281,7 +281,9 @@ async function handleRepairWorkPost(
     }
     return noStoreJson({ ok: false, code: 'invalid_body', error: 'unable to read body' }, 400);
   }
-  const parsedBody = parseWorkBody(rawBody);
+  // The named v2 alias must not bypass canonical step checks.
+  const stepped = parsedUrl.pathname.startsWith('/_/w/') || catalog.spec.terrainVersion === 2;
+  const parsedBody = parseWorkBody(rawBody, stepped ? { catalog, fault } : null);
   if (!parsedBody.ok) {
     return noStoreJson({ ok: false, code: parsedBody.code, error: parsedBody.error }, 400);
   }
@@ -336,6 +338,8 @@ async function handleRepairWorkPost(
     parsedBody.amount,
     nowMs,
     opts?.capPerHour ?? MAX_WORK_PER_IDENTITY_PER_HOUR,
+    parsedBody.clientOpId,
+    parsedBody.expectedWork,
   );
 
   if (!result.ok) {
@@ -354,7 +358,7 @@ async function handleRepairWorkPost(
     publishRepairNotice(result.notice);
   }
 
-  return noStoreJson(result, 201, identity.setCookie);
+  return noStoreJson(result, result.workAdded === 0 ? 200 : 201, identity.setCookie);
 }
 
 /** Main entry point lazily loaded from `router.ts` for `/r/:ring/repairs*` paths. */

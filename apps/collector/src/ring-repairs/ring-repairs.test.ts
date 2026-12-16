@@ -30,6 +30,9 @@ const BASE_TIME_MS = Date.UTC(2026, 11, 11, 15, 0, 0);
 function makeSqliteD1(): { db: D1Database; sqlite: DatabaseSync; close: () => void } {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
+  sqlite.exec(
+    readFileSync(join(here, '..', '..', 'migrations', '2026-12-16-ring_repairs_ops.sql'), 'utf8'),
+  );
 
   const wrap = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
     ({
