@@ -18,4 +18,8 @@ Split `apps/web/src/ring-atlas/boot.ts` (`1,865` LOC) cleanly into cohesive, acy
 - `tools/check/src/ratchets/god-files-allowlist.json` — Graduated `"apps/web/src/ring-atlas/boot.ts": 1865` out of the allowlist (`-1,865` cap LOC).
 
 ## Verification
-- Recorded after running Stage-1 (`env -u CI pnpm check --strict --browser=none`) and Stage-2 (`env -u CI pnpm check`).
+- **Stage-1 off-GPU (`--strict --browser=none`):** passed in `42 s`:
+  - `repo checks`: `24/24` passed in `5.3 s` (including `max-loc`, `dead-code`, `ip-hygiene`, `no-innerhtml`, `ui-hygiene`, `hud-z-ladder`, `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `36.4 s` (`@arcward/tool-check` `33/33` files / `240/240` tests, `@arcward/web:test:node` `481/481` files / `2936/2936` tests incl. `src/ring-atlas/` `3/3` files / `17/17` tests).
+  - `bundle-budget ratchet (post-build)`: passed.
+- **Stage-2 full `pnpm check` (Chromium):** queued for `[chromium-slot]`.
