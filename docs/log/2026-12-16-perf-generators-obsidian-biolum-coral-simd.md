@@ -49,4 +49,6 @@ Measured via `@arcward/perfkit` `measureBudget` (`round-trip` with warmup) and `
 - `build.ts --check` passed on all 3 kernels (`3,801 B`, `3,961 B`, `3,961 B`, `0` imports, `WebAssembly.validate` true).
 - Targetted `vitest run --project node` across all 3 `wasm.test.ts` + `wasm-memory-bounds.test.ts` + `wasm-idle.test.ts`: `5/5` files (`22/22` tests) passed (`0-ULP` parity, idle disposal `131,072 B -> 0 B`, `mem.grow(1)` `RangeError`).
 - `biome check`: `Checked 12 files in 34ms. No fixes applied.`
-- Full generator suite + Stage-1 `env -u CI pnpm check --strict --browser=none` run pending completion below.
+- Full generator suite: `vitest run --project node src/generators` (`44/44` files, `225/225` tests passed in `13.12 s`).
+- Stage-1 off-GPU check on `92344fa1d`: `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` passed in `94 s` (`repo checks: 4.8 s`, `Tasks: 17/17`, `@arcward/worldgen:test:node: 180 passed | 1 skipped`, `bundle-budget: passed`).
+- Stage-2 full browser check on `3055fe565` (after merging `origin/main@a8437401e`): `env -u CI TURBO_FORCE=true pnpm check --strict` passed in `102 s` (`repo checks: 4.7 s`, `Tasks: 17/17`, `@arcward/worldgen:test:browser: 23/23 files, 34/34 tests passed in 4.76 s`, `bundle-budget: passed`).
