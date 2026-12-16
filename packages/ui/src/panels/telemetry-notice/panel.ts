@@ -72,6 +72,25 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+@media (max-width: 640px) {
+  .aw-panel.aw-p-telemetry-notice:has(.aw-privacy-card:not([hidden])) {
+    padding: 0.54em 0.72em;
+    gap: 0.28em;
+    max-height: min(210px, 26dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .aw-p-telemetry-notice .aw-privacy-card h2 {
+    margin: 0 0 0.2em;
+  }
+  .aw-p-telemetry-notice .aw-privacy-status,
+  .aw-p-telemetry-notice .aw-privacy-copy,
+  .aw-p-telemetry-notice .aw-privacy-note {
+    margin: 0 0 0.26em;
+    line-height: 1.32;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-telemetry-notice,
   .aw-p-telemetry-notice * {
