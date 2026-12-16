@@ -150,6 +150,18 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/first-light/boot.ts')).toBe(
       true,
     );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/vista-hunts/boot.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/vista-hunts/model.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/vista-hunts/ui.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/vista-hunts/stamp.ts')).toBe(
+      false,
+    );
     expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
       true,
     );

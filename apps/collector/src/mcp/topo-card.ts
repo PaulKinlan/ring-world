@@ -85,9 +85,78 @@ const runNextBuf = new Int16Array(MAX_GRID_CELLS);
 const runRowBuf = new Uint8Array(MAX_GRID_CELLS);
 const runColBuf = new Uint8Array(MAX_GRID_CELLS);
 const runLenBuf = new Uint8Array(MAX_GRID_CELLS);
+const FOV_RAD = (110 * Math.PI) / 180;
+const FOV_COS = new Float64Array(HORIZON_SAMPLES);
+const FOV_SIN = new Float64Array(HORIZON_SAMPLES);
+for (let i = 0; i < HORIZON_SAMPLES; i++) {
+  const delta = (i / (HORIZON_SAMPLES - 1) - 0.5) * FOV_RAD;
+  FOV_COS[i] = Math.cos(delta);
+  FOV_SIN[i] = Math.sin(delta);
+}
+const HORIZON_LAYER_FILLS = ['#22364d', '#2d4b4a', '#3f5f48'] as const;
+const HORIZON_LAYER_STROKES = ['#4d6f94', '#608c84', '#7fa885'] as const;
+
+interface TopDownLayout {
+  readonly cellW: number;
+  readonly cellH: number;
+  readonly ch: string;
+  readonly xStrs: readonly string[];
+  readonly yStrs: readonly string[];
+  readonly wStrs: readonly string[];
+  readonly frameSvg: string;
+  readonly chevronSvg: string;
+}
+
+const topDownLayoutCache = new Map<string, TopDownLayout>();
+
+function getTopDownLayout(widthPx: number, heightPx: number, size: number): TopDownLayout {
+  const key = `${widthPx}:${heightPx}:${size}`;
+  const cached = topDownLayoutCache.get(key);
+  if (cached !== undefined) return cached;
+  const headerH = 26;
+  const footerH = 22;
+  const pad = 12;
+  const mapW = widthPx - pad * 2;
+  const mapH = heightPx - headerH - footerH - pad;
+  const cellW = mapW / size;
+  const cellH = mapH / size;
+  const xStrs: string[] = new Array<string>(size + 1);
+  const yStrs: string[] = new Array<string>(size + 1);
+  const wStrs: string[] = new Array<string>(size + 1);
+  for (let c = 0; c <= size; c++) {
+    xStrs[c] = (pad + c * cellW).toFixed(1);
+    wStrs[c] = c === 0 ? '0' : (c * cellW + 0.4).toFixed(1);
+  }
+  for (let r = 0; r <= size; r++) {
+    yStrs[r] = (headerH + r * cellH).toFixed(1);
+  }
+  const cx = pad + mapW * 0.5;
+  const cy = headerH + mapH * 0.5;
+  const cxStr = cx.toFixed(1);
+  const cyStr = cy.toFixed(1);
+  const frameSvg =
+    `<rect x="${pad}" y="${headerH}" width="${mapW}" height="${mapH}" fill="none" stroke="#3a4c5e" stroke-width="1"/>` +
+    `<circle cx="${cxStr}" cy="${cyStr}" r="${(Math.min(mapW, mapH) * 0.35).toFixed(1)}" fill="none" stroke="rgba(220,240,255,0.22)" stroke-dasharray="3 3" stroke-width="1"/>`;
+  const chevronSvg = `<polygon points="${cxStr},${(cy - 6).toFixed(1)} ${(cx - 4.5).toFixed(1)},${(cy + 4.5).toFixed(1)} ${cxStr},${(cy + 2).toFixed(1)} ${(cx + 4.5).toFixed(1)},${(cy + 4.5).toFixed(1)}" fill="#ffffff" stroke="#0d131a" stroke-width="1"/>`;
+  const layout: TopDownLayout = {
+    cellW,
+    cellH,
+    ch: (cellH + 0.4).toFixed(1),
+    xStrs,
+    yStrs,
+    wStrs,
+    frameSvg,
+    chevronSvg,
+  };
+  if (topDownLayoutCache.size >= 8) topDownLayoutCache.clear();
+  topDownLayoutCache.set(key, layout);
+  return layout;
+}
+
+const horizonXBuf: string[] = new Array<string>(HORIZON_SAMPLES);
+let cachedHorizonWidthPx = -1;
 const horizonCosBuf = new Float64Array(HORIZON_SAMPLES);
 const horizonSinBuf = new Float64Array(HORIZON_SAMPLES);
-const horizonXBuf: string[] = new Array<string>(HORIZON_SAMPLES);
 const horizonWrapOut = { ts0: 0, s: 0, u: 0 };
 
 function clampInt(raw: number | undefined, fallback: number, min: number, max: number): number {
@@ -104,29 +173,19 @@ function escapeXml(raw: string): string {
     .replaceAll("'", '&#39;');
 }
 
-function surfaceCodeIndex(charCode: number): number {
-  switch (charCode) {
-    case 87: // 'W'
-      return 1;
-    case 83: // 'S'
-      return 2;
-    case 82: // 'R'
-      return 3;
-    case 73: // 'I'
-      return 4;
-    case 70: // 'F'
-      return 5;
-    case 66: // 'B'
-      return 6;
-    default: // 'G' meadow / grass
-      return 0;
-  }
-}
+const SURFACE_CODE_IDX = new Uint8Array(96);
+SURFACE_CODE_IDX[87] = 1; // W
+SURFACE_CODE_IDX[83] = 2; // S
+SURFACE_CODE_IDX[82] = 3; // R
+SURFACE_CODE_IDX[73] = 4; // I
+SURFACE_CODE_IDX[70] = 5; // F
+SURFACE_CODE_IDX[66] = 6; // B
 
 function surfaceFillKey(charCode: number, elevDeltaM: number): number {
   const shade = elevDeltaM <= -80 ? -1 : elevDeltaM >= 80 ? 1 : elevDeltaM / 80;
   const bump = Math.round(shade * SHADE_BUMP_OFFSET);
-  return surfaceCodeIndex(charCode) * SHADE_BUMP_COUNT + bump + SHADE_BUMP_OFFSET;
+  const codeIdx = charCode < 96 ? (SURFACE_CODE_IDX[charCode] as number) : 0;
+  return codeIdx * SHADE_BUMP_COUNT + bump + SHADE_BUMP_OFFSET;
 }
 
 function wrapRingStepInto(
@@ -161,24 +220,12 @@ function renderTopDownSvg(
 ): string {
   const size = grid.size;
   const headerH = 26;
-  const footerH = 22;
   const pad = 12;
-  const mapW = widthPx - pad * 2;
-  const mapH = heightPx - headerH - footerH - pad;
-  const cellW = mapW / size;
-  const cellH = mapH / size;
-
-  const xStrs: string[] = new Array<string>(size + 1);
-  const yStrs: string[] = new Array<string>(size + 1);
-  const wStrs: string[] = new Array<string>(size + 1);
-  for (let c = 0; c <= size; c++) {
-    xStrs[c] = (pad + c * cellW).toFixed(1);
-    wStrs[c] = c === 0 ? '0' : (c * cellW + 0.4).toFixed(1);
-  }
-  for (let r = 0; r <= size; r++) {
-    yStrs[r] = (headerH + r * cellH).toFixed(1);
-  }
-  const ch = (cellH + 0.4).toFixed(1);
+  const { cellW, cellH, ch, xStrs, yStrs, wStrs, frameSvg, chevronSvg } = getTopDownLayout(
+    widthPx,
+    heightPx,
+    size,
+  );
 
   const elevDeltaDm = grid.elevDeltaDm;
   const surface = grid.surface;
@@ -253,15 +300,15 @@ function renderTopDownSvg(
   for (let k = 0; k < usedKeyCount; k++) {
     const fillKey = usedFillKeysBuf[k] as number;
     let runIdx = fillHeadBuf[fillKey] as number;
-    const dParts: string[] = [];
+    parts.push('<path fill="', FILL_LUT[fillKey] as string, '" d="');
     while (runIdx !== -1) {
       const w = wStrs[runLenBuf[runIdx] as number] as string;
-      dParts.push(
+      parts.push(
         `M${xStrs[runColBuf[runIdx] as number]},${yStrs[runRowBuf[runIdx] as number]}h${w}v${ch}h-${w}z`,
       );
       runIdx = runNextBuf[runIdx] as number;
     }
-    parts.push(`<path fill="${FILL_LUT[fillKey]}" d="${dParts.join('')}"/>`);
+    parts.push('"/>');
   }
 
   for (let col = 0; col + 1 < size; col++) {
@@ -289,16 +336,7 @@ function renderTopDownSvg(
   }
 
   // Map border & concentric range ring.
-  const cx = pad + mapW * 0.5;
-  const cy = headerH + mapH * 0.5;
-  const cxStr = cx.toFixed(1);
-  const cyStr = cy.toFixed(1);
-  parts.push(
-    `<rect x="${pad}" y="${headerH}" width="${mapW}" height="${mapH}" fill="none" stroke="#3a4c5e" stroke-width="1"/>`,
-  );
-  parts.push(
-    `<circle cx="${cxStr}" cy="${cyStr}" r="${(Math.min(mapW, mapH) * 0.35).toFixed(1)}" fill="none" stroke="rgba(220,240,255,0.22)" stroke-dasharray="3 3" stroke-width="1"/>`,
-  );
+  parts.push(frameSvg);
 
   // Overlays (landmarks, cairns, echo-stones, explorers).
   for (let i = 0; i < grid.overlays.length; i++) {
@@ -320,9 +358,7 @@ function renderTopDownSvg(
   }
 
   // Ego heading chevron at center (always pointing up = forward).
-  parts.push(
-    `<polygon points="${cxStr},${(cy - 6).toFixed(1)} ${(cx - 4.5).toFixed(1)},${(cy + 4.5).toFixed(1)} ${cxStr},${(cy + 2).toFixed(1)} ${(cx + 4.5).toFixed(1)},${(cy + 4.5).toFixed(1)}" fill="#ffffff" stroke="#0d131a" stroke-width="1"/>`,
-  );
+  parts.push(chevronSvg);
 
   const footY = heightPx - 7;
   parts.push(
@@ -351,22 +387,28 @@ function renderHorizonSvg(
   const plotH = heightPx - headerH - footerH - pad;
   const horizonY = headerH + plotH * 0.54;
   const yawRad = (pose.yawDeg * Math.PI) / 180;
-  const fovRad = (110 * Math.PI) / 180;
   const eyeH = pose.pos.h + 1.7;
   const C = ring.circumferenceM;
 
-  const layers = [
-    { distM: Math.max(240, Math.min(4_000, radiusM)), fill: '#22364d', stroke: '#4d6f94' },
-    { distM: Math.max(100, Math.min(1_200, radiusM * 0.38)), fill: '#2d4b4a', stroke: '#608c84' },
-    { distM: Math.max(40, Math.min(320, radiusM * 0.14)), fill: '#3f5f48', stroke: '#7fa885' },
-  ];
+  const layerDists = [
+    Math.max(240, Math.min(4_000, radiusM)),
+    Math.max(100, Math.min(1_200, radiusM * 0.38)),
+    Math.max(40, Math.min(320, radiusM * 0.14)),
+  ] as const;
 
+  const cosYaw = Math.cos(yawRad);
+  const sinYaw = Math.sin(yawRad);
   for (let i = 0; i < HORIZON_SAMPLES; i++) {
-    const frac = i / (HORIZON_SAMPLES - 1);
-    const angle = yawRad + (frac - 0.5) * fovRad;
-    horizonCosBuf[i] = Math.cos(angle);
-    horizonSinBuf[i] = Math.sin(angle);
-    horizonXBuf[i] = (pad + frac * plotW).toFixed(1);
+    const fc = FOV_COS[i] as number;
+    const fs = FOV_SIN[i] as number;
+    horizonCosBuf[i] = cosYaw * fc - sinYaw * fs;
+    horizonSinBuf[i] = sinYaw * fc + cosYaw * fs;
+  }
+  if (cachedHorizonWidthPx !== widthPx) {
+    cachedHorizonWidthPx = widthPx;
+    for (let i = 0; i < HORIZON_SAMPLES; i++) {
+      horizonXBuf[i] = (pad + (i / (HORIZON_SAMPLES - 1)) * plotW).toFixed(1);
+    }
   }
 
   const skyLineY = (headerH + plotH * 0.18).toFixed(1);
@@ -396,8 +438,8 @@ function renderHorizonSvg(
   const poseS = pose.pos.s;
   const poseU = pose.pos.u;
 
-  for (const layer of layers) {
-    const distM = layer.distM;
+  for (let li = 0; li < 3; li++) {
+    const distM = layerDists[li] as number;
     const pts: string[] = new Array<string>(HORIZON_SAMPLES + 2);
     pts[0] = `${padLeftX},${baseY}`;
     for (let i = 0; i < HORIZON_SAMPLES; i++) {
@@ -424,7 +466,7 @@ function renderHorizonSvg(
     }
     pts[HORIZON_SAMPLES + 1] = `${padRightX},${baseY}`;
     parts.push(
-      `<polygon points="${pts.join(' ')}" fill="${layer.fill}" stroke="${layer.stroke}" stroke-width="1.1"/>`,
+      `<polygon points="${pts.join(' ')}" fill="${HORIZON_LAYER_FILLS[li]}" stroke="${HORIZON_LAYER_STROKES[li]}" stroke-width="1.1"/>`,
     );
   }
 
