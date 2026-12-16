@@ -1,5 +1,5 @@
 // Instanced peripheral pulse-drive velocity speed-lines & relativistic star-streaks
-// (`?flags=warp-streaks`, order 358, Refs #736).
+// (`?flags=warp-streaks`, order 359, Refs #736).
 // Prepended with `wsf16`/`wsvec*` aliases in pass.ts.
 // Generates 96 tapered radial streak blades purely from vertex_index (0..3) & instance_index (0..95)
 // outside the hard central exclusion zone (r >= 0.47 > 0.42), with zero vertex buffers, zero

@@ -11,6 +11,7 @@ import {
   checkRingGenProperty,
   checkWorldgenNonPotWrap,
   formatReviewMatrixPrompt,
+  LEGACY_CLOUD_OFFSET_COLLISIONS,
   pillarsForPaths,
   type ReviewPillar,
 } from './pr-quality-guards.ts';
@@ -156,6 +157,10 @@ describe('6-pillar quality review matrix routing (#5447)', () => {
 });
 
 describe('checkPrQualityGuards isolated regression suite (#5447)', () => {
+  it('enforces zero legacy PASS_ORDER.clouds offset collisions (#6814)', () => {
+    expect(Object.keys(LEGACY_CLOUD_OFFSET_COLLISIONS)).toHaveLength(0);
+  });
+
   it('passes valid synthetic workspace and flags every static guard violation cleanly', () => {
     withTempWorkspace(
       {

@@ -138,7 +138,7 @@ describe('weather-terminator workbench controller (#2008)', () => {
     const recorded: { mask: number[]; ov: unknown[] } = { mask: [], ov: [] };
     const mockPass = {
       name: 'weather-terminator',
-      order: 325,
+      order: 326,
       lastDrawn: false,
       lastCoalesced: false,
       setRepairedMask(m: number) {

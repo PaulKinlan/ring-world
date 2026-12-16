@@ -1,4 +1,4 @@
-// Real WebGPU browser tests for `WarpStreaksPass` (`?flags=warp-streaks`, order 358).
+// Real WebGPU browser tests for `WarpStreaksPass` (`?flags=warp-streaks`, order 359).
 // Verifies WGSL compilation (`f32` + `shader-f16` when supported), crisp peripheral cyan-amber
 // velocity streaks & overdrive star-streaks, strict 0.0 central viewport exclusion (`r < 0.42`),
 // 0-draw fast-skips for slow/walk/underground/disabled/`prefers-reduced-motion: reduce`/`NaN`,
@@ -68,7 +68,7 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
     const all = [{ id: 'warp-streaks', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'warp-streaks')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'warp-streaks')).toBe(true);
-    expect(WARP_STREAKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 48);
+    expect(WARP_STREAKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 49);
 
     const ring = { ...debugRing(), seed: 736999n };
     const view = new FakeView();

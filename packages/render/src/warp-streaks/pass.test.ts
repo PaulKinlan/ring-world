@@ -1,4 +1,4 @@
-// Unit tests for WarpStreaksPass (`?flags=warp-streaks`, order 358, Refs #736):
+// Unit tests for WarpStreaksPass (`?flags=warp-streaks`, order 359, Refs #736):
 // auto-discovery, WGSL f32/f16 hygiene, speed/boost/underground/walk/reduced-motion/NaN
 // fast-skip gates, #initToken/OOM/coalescing/try-finally/destroy lifecycle, and Rule-9 measureBudget.
 import { PASS_ORDER } from '@arcward/core';
@@ -67,7 +67,7 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(WARP_STREAKS_FLAG);
     expect(flag).toBe('warp-streaks');
-    expect(WARP_STREAKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 48);
+    expect(WARP_STREAKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 49);
 
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'warp-streaks')).toBe(false);
     const enabled = enabledPasses(all, new Set([flag])).find((p) => p.id === 'warp-streaks');

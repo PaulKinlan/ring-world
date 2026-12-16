@@ -59,7 +59,7 @@ describe('SkyTrailsPass (WebGPU, ?flags=sky-trails)', () => {
     const all = [{ id: 'sky-trails', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sky-trails')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sky-trails')).toBe(true);
-    expect(SKY_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 38);
+    expect(SKY_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 43);
 
     const ring = { ...debugRing(), seed: 736888n };
     const view = new FakeView();
