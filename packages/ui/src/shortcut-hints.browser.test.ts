@@ -107,6 +107,13 @@ it('ignores modifiers, AltGraph, composition and editing', () => {
     expect(peek()).toBeNull();
     key({}, 'keyup');
   }
+  key({ code: 'KeyH', key: 'h', altKey: false, modifierAltGraph: true });
+  expect(root.querySelector('.aw-clean')).toBeNull();
+  key({ code: 'AltRight' });
+  key({ code: 'KeyW', key: 'w' });
+  vi.advanceTimersByTime(400);
+  expect(peek()).toBeNull();
+  key({}, 'keyup');
   const field = document.createElement('textarea');
   root.append(field);
   field.focus();

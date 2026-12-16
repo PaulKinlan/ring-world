@@ -531,7 +531,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     // Sync scrim even in cleanView so the still-visible `.aw-restore` pill stays contrast-safe.
     syncScrim();
     changed.delete('sceneLuminance');
-    if (changed.has('mode')) shortcuts.render();
+    if (changed.has('mode')) shortcuts?.render();
     if (cleanView) return;
     const t0 = last;
     const any = changed.size > 0;
@@ -570,7 +570,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     restoreBtn.hidden = !cleanView;
     lockHintEl.hidden = cleanView || suppressLockHint;
     if (cleanView) {
-      shortcuts.hide();
+      shortcuts?.hide();
       hideLockHint();
     }
     for (const m of mounted) {
@@ -643,13 +643,15 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     Boolean(doc.documentElement?.classList?.contains?.('aw-clean')) ||
     Boolean(doc.body?.classList?.contains?.('aw-clean'));
 
-  const shortcuts = mountShortcutHints(
-    host,
-    state,
-    () => Boolean(api.setCraftTier),
-    () => isCleanViewRootActive() || hasOpenDialog(),
-    isTypingTarget,
-  );
+  const shortcuts =
+    doc.defaultView &&
+    mountShortcutHints(
+      host,
+      state,
+      () => Boolean(api.setCraftTier),
+      () => isCleanViewRootActive() || hasOpenDialog(),
+      isTypingTarget,
+    );
 
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
@@ -696,7 +698,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       e.repeat ||
       e.ctrlKey ||
       e.metaKey ||
-      e.altKey
+      e.altKey ||
+      e.getModifierState('AltGraph')
     ) {
       return;
     }
@@ -792,7 +795,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      shortcuts.destroy();
+      shortcuts?.destroy();
       pendingConditionals.clear();
       while (areaObservers.length > 0) {
         areaObservers.pop()?.disconnect();
