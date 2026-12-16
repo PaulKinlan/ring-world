@@ -779,8 +779,16 @@ describe('shader-debug pure math', () => {
       await pass.init(device, {} as RingSpec);
       expect(pass.lastUploadedBytes).toBe(0);
 
+      const viewportCalls: number[][] = [];
+      const scissorCalls: number[][] = [];
       const enc = {
         beginRenderPass: () => ({
+          setViewport: (...args: number[]) => {
+            viewportCalls.push(args);
+          },
+          setScissorRect: (...args: number[]) => {
+            scissorCalls.push(args);
+          },
           setPipeline() {},
           setBindGroup() {},
           draw() {},
@@ -813,6 +821,18 @@ describe('shader-debug pure math', () => {
 
       pass.encode(ctx);
       expect(pass.lastUploadedBytes).toBe(0);
+      expect(viewportCalls).toHaveLength(0);
+      expect(scissorCalls).toHaveLength(0);
+
+      // Scaled internal target routes viewport/scissor to internalWidth/internalHeight.
+      pass.encode({
+        ...ctx,
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 800, internalHeight: 450 },
+      } as unknown as Parameters<ShaderDebugPass['encode']>[0]);
+      expect(viewportCalls).toEqual([[0, 0, 800, 450, 0, 1]]);
+      expect(scissorCalls).toEqual([[0, 0, 800, 450]]);
 
       pass.setMode('distance');
       pass.encode(ctx);
