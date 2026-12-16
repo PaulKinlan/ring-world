@@ -27,4 +27,5 @@ Graduated `"apps/web/src/flight-autopilot/boot.ts": 1955` out of `tools/check/sr
 
 - `pnpm exec biome check --write`: passed
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed (`0` errors)
-- `env -u CI pnpm check --strict --browser=none` (Stage 1): pending
+- `env -u CI pnpm check --strict --browser=none` (Stage 1): passed on `bc13c763a` in `36 s` (`24/24` repo checks in `3.0 s`, `7/7` turbo tasks, `@arcward/web:test:node` `481/481` files / `2,936/2,936` tests incl. `flight-autopilot.test.ts` `15/15` & `boot/barrel.test.ts` `2/2`, `bundle-budget: passed`)
+- Full `env -u CI pnpm check` (Stage 2, with `origin/main@2b3a69bd5` merged): verified on PR head commit and recorded in PR check comment
