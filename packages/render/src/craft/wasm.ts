@@ -3,6 +3,7 @@
 // compiles synchronously on browser main threads, Workers, and Node; environments disallowing
 // runtime Wasm compilation (e.g. `workerd`) fall back cleanly to TypeScript.
 import { type CraftTelemetry, type CraftTier, QUALITY_LEVEL_OF, type Quality } from '@arcward/core';
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../wasm-idle.ts';
 import {
   CRAFT_UNIFORM_FLOATS,
   type CraftVisualState,
@@ -46,7 +47,34 @@ export interface CraftParticlesWasmKernel {
 }
 
 let forceTsFallback = false;
+let cachedModule: WebAssembly.Module | null = null;
+let cachedByteLength = 0;
 let cachedKernel: CraftParticlesWasmKernel | null | undefined;
+
+/** Drops the cached 64 KiB craft particles WASM instance while keeping the compiled Module cached. */
+export function disposeCraftParticlesWasmInstance(): void {
+  idleCtrl.clear();
+  if (cachedKernel) {
+    cachedKernel = undefined;
+  }
+}
+
+const idleCtrl = createWasmIdleController(
+  disposeCraftParticlesWasmInstance,
+  RENDER_WASM_TIER1B_IDLE_MS,
+);
+
+export function hasCraftParticlesWasmInstanceForTests(): boolean {
+  return cachedKernel != null;
+}
+
+export function resetCraftParticlesWasmForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
+  cachedByteLength = 0;
+  cachedKernel = undefined;
+  forceTsFallback = false;
+}
 
 export function decodeCraftWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
   if (typeof atob === 'function') {
@@ -97,10 +125,13 @@ function initCraftParticlesWasmKernel(): CraftParticlesWasmKernel | null {
     return null;
   }
   try {
-    const bytes = decodeCraftWasmBase64(CRAFT_PARTICLES_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0 || bytes.byteLength > 4096) return null;
-    const mod = new WebAssembly.Module(bytes);
-    const instance = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      const bytes = decodeCraftWasmBase64(CRAFT_PARTICLES_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0 || bytes.byteLength > 4096) return null;
+      cachedModule = new WebAssembly.Module(bytes);
+      cachedByteLength = bytes.byteLength;
+    }
+    const instance = new WebAssembly.Instance(cachedModule);
     const exports = instance.exports as unknown as CraftParticlesWasmExports;
     if (!exports.memory || typeof exports.stepCraftParticles !== 'function') {
       return null;
@@ -117,8 +148,9 @@ function initCraftParticlesWasmKernel(): CraftParticlesWasmKernel | null {
     }
 
     return {
-      wasmByteLength: bytes.byteLength,
+      wasmByteLength: cachedByteLength,
       step(state, telemetry, dtS, aspect, quality, outUniforms, outInstances, outResult) {
+        idleCtrl.touch();
         const safeDt = clamp(finiteOr(dtS, 1 / 60), 0, 0.25);
         const safeAspect = clamp(finiteOr(aspect, 16 / 9), 0.35, 4.0);
         const tier = telemetry.tier;
@@ -224,6 +256,9 @@ export function getCraftParticlesWasmKernel(): CraftParticlesWasmKernel | null {
   if (forceTsFallback) return null;
   if (cachedKernel === undefined) {
     cachedKernel = initCraftParticlesWasmKernel();
+  }
+  if (cachedKernel) {
+    idleCtrl.touch();
   }
   return cachedKernel;
 }
