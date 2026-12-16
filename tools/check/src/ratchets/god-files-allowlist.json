@@ -165,7 +165,6 @@
   "packages/render/src/echo-stones/pass.ts": 811,
   "packages/render/src/echo-stones/workbench.ts": 796,
   "packages/render/src/ecology/workbench.ts": 818,
-  "packages/render/src/fauna/pass.ts": 923,
   "packages/render/src/frame/hifi-workbench.ts": 653,
   "packages/render/src/galactic-band/pass.ts": 605,
   "packages/render/src/glacier-calving/pass.ts": 789,
