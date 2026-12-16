@@ -34,10 +34,11 @@ describe('@arcward/render workbench gallery index', () => {
   const cardHrefs = extractCardHrefs(html);
 
   it('links every sibling *.html workbench file with no broken or duplicate hrefs', () => {
-    expect(htmlFiles).toHaveLength(41);
+    expect(htmlFiles).toHaveLength(42);
     for (const required of [
       'craft.html',
       'fauna.html',
+      'ridge.html',
       'world-markings.html',
       'system-space.html',
       'ecology.html',

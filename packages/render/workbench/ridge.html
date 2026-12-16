@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,"><title>Arcward · Condenser ridge</title>
+<style>
+body{margin:0;background:#172329;color:#f0f1df;font:14px system-ui}
+canvas{display:block;width:100vw;height:100dvh}
+#hud{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:92vw;padding:10px;background:#122329eb;border:1px solid #889e99;border-radius:14px;text-align:center}
+button,select{font:inherit;margin:2px;border:1px solid #ffffff40;border-radius:7px;padding:6px 10px;background:#233b40;color:inherit;cursor:pointer}
+[aria-pressed=true]{background:#efcd8c;color:#102224}
+#stats{position:fixed;top:0;left:12px;padding:8px;background:#122329de;font-size:11px;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas aria-label="Condenser ridge and water house"></canvas>
+<pre id="stats"></pre>
+<div id="hud">
+<button type="button" data-mark="ridge">Ridge · 1 km</button>
+<button type="button" data-mark="channel">Channel · 200 m</button>
+<button type="button" data-mark="door">Door · 5 m</button>
+<select id="size" aria-label="Tower"><option value="monument">Monument · 57 m</option><option value="pad">Site fit · 12 m</option></select>
+<select id="site" aria-label="Terrain"><option value="bench">Level bench</option><option value="slope">Side slope</option></select>
+<select id="light" aria-label="Sun"><option value="0.36">Morning</option><option value="0.69">Evening</option></select>
+<select id="quality" aria-label="Quality"><option value="low">Low</option><option value="high">High</option></select>
+</div>
+<script type="module" src="./ridge.ts"></script>
+</body></html>
