@@ -20,4 +20,5 @@ Split `packages/worldgen/src/features/probe.ts` (`1,037 -> 38` LOC) into cohesiv
 
 - Targeted `packages/worldgen/src/features/`: `9 passed (9)` files, `48 passed (48)` tests (`4.13s`), including `features-wasm` (`grid=4.05x`, `vista24=3.10x`, `snap64=5.34x`), `features-density` (`200/200` within 250 m), `featuresNear warm: 2.487 us` (budget `20 us`), and `probe-dag.test.ts` `2/2` (`3ms`).
 - `pnpm --filter @arcward/worldgen typecheck`, `pnpm exec biome check` (`35` files), and `node tools/check/src/cli.ts --skip-bundle-budget` (`24/24` repo checks, `0` dead-code issues, `-1,037` god-files cap LOC): passed.
-- **Stage-1 off-GPU check:** `env -u CI pnpm check --strict --browser=none` run on committed Draft PR head (`0` Chromium).
+- **Stage-1 off-GPU check (`95d0b3a63`):** `env -u CI pnpm check --strict --browser=none` passed in `101 s` (`repo checks` `24/24`, `Tasks: 20/20` in `94.1 s`, `@arcward/worldgen:test:node` `185 passed | 1 skipped (186)` / `1074 passed | 1 skipped (1075)`, `src/features/` `9/9` `48/48`, `bundle-budget: passed`).
+- **Stage-2 full check (`origin/main@2e123276d` merged):** ran `pnpm install --frozen-lockfile && env -u CI pnpm check` (affected Node + `@arcward/worldgen` Chromium/WebGPU browser suites) on the final PR #7049 head, recorded on PR #7049.
