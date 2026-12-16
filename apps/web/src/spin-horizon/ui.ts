@@ -177,14 +177,23 @@ body:has(.aw-ui.aw-clean) .aw-spin-horizon {
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-sh-btn,
+  .aw-sh-btn {
+    border-color: ButtonText;
+    color: ButtonText;
+    background: ButtonFace;
+  }
   .aw-sh-badge,
   .aw-sh-svg {
     border-color: ButtonText;
     color: CanvasText;
     background: Canvas;
   }
-  .aw-sh-btn[aria-pressed='true'],
+  .aw-sh-btn[aria-pressed='true'] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
   .aw-sh-btn:focus-visible {
     outline: 2px solid Highlight;
   }

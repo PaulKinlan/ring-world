@@ -10,6 +10,7 @@ import {
   type TileKey,
   type TreeMesh,
 } from '@arcward/core';
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
 import { TREES_KERNEL_WASM_B64, TREES_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
 
 export interface PackedTileMetaLike {
@@ -58,7 +59,7 @@ export interface SelectPlantTilesWasmInput {
 }
 
 const WASM_PAGE_BYTES = 65_536;
-const MAX_WASM_MEMORY_BYTES = 512 * WASM_PAGE_BYTES;
+const MAX_WASM_MEMORY_BYTES = 64 * WASM_PAGE_BYTES;
 const CFG_BYTES = 128;
 const SELECT_CFG_BYTES = 256;
 const SELECT_REC_BYTES = 56;
@@ -79,9 +80,32 @@ let runnerAttempted = false;
 let cachedRunner: TreesWasmRunner | null = null;
 let wasmEnabled = true;
 
+const idleController = createWasmIdleController(() => {
+  cachedRunner = null;
+  runnerAttempted = false;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
 /** Test helper verifying transparent pure-TS fallback (`workerd` / CSP without WASM). */
 export function setTreesWasmEnabledForTests(enabled: boolean): void {
   wasmEnabled = enabled;
+}
+
+/** Disposes cached WASM linear-memory instance while keeping the compiled module cached. */
+export function disposeTreesWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Returns current active linear memory byte length (`0` when no instance is alive). */
+export function getTreesWasmMemoryBytesForTest(): number {
+  return cachedRunner ? cachedRunner.getMemoryBytes() : 0;
+}
+
+/** Clears idle timers and cached runner instance for test isolation. */
+export function resetTreesWasmForTests(): void {
+  idleController.clear();
+  cachedRunner = null;
+  runnerAttempted = false;
+  wasmEnabled = true;
 }
 
 /** Pure-JS `atob`-free / `Buffer`-free base64 decoder safe in Node, browsers, and `workerd`. */
@@ -141,6 +165,7 @@ function align8(n: number): number {
 }
 
 interface TreesWasmRunner {
+  getMemoryBytes(): number;
   packPlantTile(
     tile: PlantTile,
     rawCount: number,
@@ -227,6 +252,10 @@ function createRunner(): TreesWasmRunner | null {
     };
 
     return {
+      getMemoryBytes(): number {
+        return memory.buffer.byteLength;
+      },
+
       packPlantTile(tile, rawCount, maxByOut, out, variantSlotOf): PackedTileMetaLike | null {
         const lutPtr = CFG_BYTES;
         const srcPtr = lutPtr + LUT_BYTES;
@@ -414,6 +443,7 @@ export function packPlantTileWasm(
   if (!wasmEnabled) return null;
   const runner = getRunner();
   if (!runner) return null;
+  idleController.touch();
   try {
     return runner.packPlantTile(tile, rawCount, maxByOut, out, variantSlotOf);
   } catch {
@@ -433,6 +463,7 @@ export function interleaveTreeVerticesWasm(
   if (!wasmEnabled) return -1;
   const runner = getRunner();
   if (!runner) return -1;
+  idleController.touch();
   try {
     return runner.interleaveTreeVertices(mesh, vertexCount, out);
   } catch {
@@ -451,6 +482,7 @@ export function selectPlantTilesWasm(
   if (!wasmEnabled) return -1;
   const runner = getRunner();
   if (!runner) return -1;
+  idleController.touch();
   try {
     return runner.selectPlantTiles(input, scratch);
   } catch {

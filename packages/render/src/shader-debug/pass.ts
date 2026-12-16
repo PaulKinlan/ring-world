@@ -13,6 +13,7 @@ import {
   type ShaderDebugProbe,
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import commonWgsl from './common.wgsl?raw';
 import { ShaderDebugProbeSampler } from './probe.ts';
@@ -316,8 +317,16 @@ export class ShaderDebugPass implements RenderPass {
 
     let pass: GPURenderPassEncoder | null = null;
     try {
+      const targets = (ctx as HifiFrameContext).targets;
       this.#color.view = ctx.colorView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);

@@ -112,9 +112,25 @@ function encodeSnorm8(v: number): number {
 function hasZeroCrossing(sdf: Int8Array | Float32Array, total: number, sign: number): boolean {
   let hasSolid = false;
   let hasAir = false;
-  for (let i = 0; i < total; i++) {
-    const raw = sdf[i] ?? 0;
-    const v = raw * sign;
+  let start = 0;
+  if (sdf instanceof Int8Array && sign === 1 && (sdf.byteOffset & 3) === 0 && total >= 4) {
+    const words = new Int32Array(sdf.buffer, sdf.byteOffset, total >>> 2);
+    const signMask = 0x80808080 | 0;
+    for (let i = 0; i < words.length; i++) {
+      const m = ((words[i] as number) & signMask) | 0;
+      if (m === 0) {
+        hasSolid = true;
+      } else if (m === signMask) {
+        hasAir = true;
+      } else {
+        return true;
+      }
+      if (hasSolid && hasAir) return true;
+    }
+    start = words.length << 2;
+  }
+  for (let i = start; i < total; i++) {
+    const v = (sdf[i] ?? 0) * sign;
     if (v >= 0) {
       hasSolid = true;
     } else {
@@ -360,16 +376,16 @@ function emitQuad(
   return out;
 }
 
-/**
- * Extracts a smooth, indexed triangle mesh from a padded density chunk using Naive Surface Nets.
- * Uses the synchronous WebAssembly fast path when available and no perimeter `heightAt` callbacks
- * are needed, falling back seamlessly to the bit-exact TypeScript reference `meshDensityChunkTs`.
- * Returns zero vertices and zero indices immediately when the volume is uniformly solid or air.
- */
-export function meshDensityChunk(
-  chunk: DensityChunkView,
-  scratch: DigMesherScratch = new DigMesherScratch(),
-): DigChunkMesh {
+function validateDensityChunk(chunk: DensityChunkView): {
+  size: number;
+  pad: number;
+  voxelSizeM: number;
+  step: 1 | 2;
+  sign: 1 | -1;
+  foundationId: number;
+  span: number;
+  totalSamples: number;
+} {
   const size = chunk.size;
   const pad = chunk.pad ?? 1;
   const voxelSizeM = chunk.voxelSizeM ?? 1;
@@ -403,24 +419,36 @@ export function meshDensityChunk(
       `chunk buffers shorter than size^3 (${totalSamples}): sdf=${chunk.sdf.length}, material=${chunk.material.length}`,
     );
   }
+  return { size, pad, voxelSizeM, step, sign, foundationId, span, totalSamples };
+}
 
+/**
+ * Extracts a smooth, indexed triangle mesh from a padded density chunk using Naive Surface Nets.
+ * Uses the synchronous WebAssembly fast path when available and no perimeter `heightAt` callbacks
+ * are needed, falling back seamlessly to the bit-exact TypeScript reference `meshDensityChunkTs`.
+ * Returns zero vertices and zero indices immediately when the volume is uniformly solid or air.
+ */
+export function meshDensityChunk(
+  chunk: DensityChunkView,
+  scratch: DigMesherScratch = new DigMesherScratch(),
+): DigChunkMesh {
+  const p = validateDensityChunk(chunk);
+  if (!hasZeroCrossing(chunk.sdf, p.totalSamples, p.sign)) return emptyMesh();
   const untouched = chunk.untouchedFaces ?? 0;
   if (untouched === 0 || chunk.heightAt === undefined) {
     const wasmRes = runSurfaceNetsWasm(
       chunk,
-      size,
-      pad,
-      span,
-      step,
-      sign,
-      foundationId,
-      voxelSizeM,
+      p.size,
+      p.pad,
+      p.span,
+      p.step,
+      p.sign,
+      p.foundationId,
+      p.voxelSizeM,
       scratch,
     );
     if (wasmRes !== null) {
-      if (wasmRes.vertexCount === 0 || wasmRes.indexCount === 0) {
-        return emptyMesh();
-      }
+      if (wasmRes.vertexCount === 0 || wasmRes.indexCount === 0) return emptyMesh();
       return {
         positions: scratch.positions.subarray(0, wasmRes.vertexCount * 3),
         normals: scratch.normals.subarray(0, wasmRes.vertexCount * 4),
@@ -444,39 +472,8 @@ export function meshDensityChunkTs(
   chunk: DensityChunkView,
   scratch: DigMesherScratch = new DigMesherScratch(),
 ): DigChunkMesh {
-  const size = chunk.size;
-  const pad = chunk.pad ?? 1;
-  const voxelSizeM = chunk.voxelSizeM ?? 1;
-  const step = chunk.subsample ?? 1;
-  const sign = chunk.positiveIsSolid === false ? -1 : 1;
-  const foundationId =
-    chunk.foundationMaterialId === undefined ? -1 : chunk.foundationMaterialId & DIG_MATERIAL_MASK;
-  const span = size - 2 * pad;
-
-  if (!Number.isInteger(size) || !Number.isInteger(pad) || pad < 1 || span <= 0) {
-    throw new RangeError(`invalid padded chunk geometry: size=${size}, pad=${pad}`);
-  }
-  if (step !== 1 && step !== 2) {
-    throw new RangeError(`subsample must be 1 or 2, got ${String(step)}`);
-  }
-  if (pad < step) {
-    throw new RangeError(
-      `pad (${pad}) must be >= subsample (${step}) for seamless boundaries; pass a pre-coarsened pad=1 field with subsample=1 instead`,
-    );
-  }
-  if (span % step !== 0) {
-    throw new RangeError(`chunk interior span (${span}) must be divisible by subsample (${step})`);
-  }
-  if (!(voxelSizeM > 0) || !Number.isFinite(voxelSizeM)) {
-    throw new RangeError(`voxelSizeM must be finite and positive, got ${voxelSizeM}`);
-  }
-
-  const totalSamples = size * size * size;
-  if (chunk.sdf.length < totalSamples || chunk.material.length < totalSamples) {
-    throw new RangeError(
-      `chunk buffers shorter than size^3 (${totalSamples}): sdf=${chunk.sdf.length}, material=${chunk.material.length}`,
-    );
-  }
+  const { size, pad, voxelSizeM, step, sign, foundationId, span, totalSamples } =
+    validateDensityChunk(chunk);
 
   const { sdf, material } = chunk;
   if (!hasZeroCrossing(sdf, totalSamples, sign)) {
@@ -526,43 +523,43 @@ export function meshDensityChunkTs(
       const gu1 = gu0 + step;
       const yu0 = gu0 * rowStride;
       const yu1 = gu1 * rowStride;
+      const row00 = zh0 + yu0;
+      const row01 = zh0 + yu1;
+      const row10 = zh1 + yu0;
+      const row11 = zh1 + yu1;
       const cellBaseHU = cellBaseH + cu * cellDim;
 
       const snapNegU = (untouched & UNTOUCHED_FACE.negU) !== 0 && cu === 0;
       const snapPosU = (untouched & UNTOUCHED_FACE.posU) !== 0 && cu === spanCells;
 
+      let gs0 = baseG;
+      let v1 = (sdf[row00 + gs0] ?? 0) * sign;
+      let v3 = (sdf[row01 + gs0] ?? 0) * sign;
+      let v5 = (sdf[row10 + gs0] ?? 0) * sign;
+      let v7 = (sdf[row11 + gs0] ?? 0) * sign;
+      let rightMask =
+        (v1 >= 0 ? 2 : 0) | (v3 >= 0 ? 8 : 0) | (v5 >= 0 ? 32 : 0) | (v7 >= 0 ? 128 : 0);
+
       for (let cs = 0; cs < cellDim; cs++) {
-        const gs0 = baseG + cs * step;
         const gs1 = gs0 + step;
+        const v0 = v1;
+        const v2 = v3;
+        const v4 = v5;
+        const v6 = v7;
+        const leftMask = rightMask >>> 1;
 
-        const i0 = zh0 + yu0 + gs0;
-        const i1 = zh0 + yu0 + gs1;
-        const i2 = zh0 + yu1 + gs0;
-        const i3 = zh0 + yu1 + gs1;
-        const i4 = zh1 + yu0 + gs0;
-        const i5 = zh1 + yu0 + gs1;
-        const i6 = zh1 + yu1 + gs0;
-        const i7 = zh1 + yu1 + gs1;
+        v1 = (sdf[row00 + gs1] ?? 0) * sign;
+        v3 = (sdf[row01 + gs1] ?? 0) * sign;
+        v5 = (sdf[row10 + gs1] ?? 0) * sign;
+        v7 = (sdf[row11 + gs1] ?? 0) * sign;
+        rightMask =
+          (v1 >= 0 ? 2 : 0) | (v3 >= 0 ? 8 : 0) | (v5 >= 0 ? 32 : 0) | (v7 >= 0 ? 128 : 0);
 
-        const v0 = (sdf[i0] ?? 0) * sign;
-        const v1 = (sdf[i1] ?? 0) * sign;
-        const v2 = (sdf[i2] ?? 0) * sign;
-        const v3 = (sdf[i3] ?? 0) * sign;
-        const v4 = (sdf[i4] ?? 0) * sign;
-        const v5 = (sdf[i5] ?? 0) * sign;
-        const v6 = (sdf[i6] ?? 0) * sign;
-        const v7 = (sdf[i7] ?? 0) * sign;
-
-        const mask =
-          (v0 >= 0 ? 1 : 0) |
-          (v1 >= 0 ? 2 : 0) |
-          (v2 >= 0 ? 4 : 0) |
-          (v3 >= 0 ? 8 : 0) |
-          (v4 >= 0 ? 16 : 0) |
-          (v5 >= 0 ? 32 : 0) |
-          (v6 >= 0 ? 64 : 0) |
-          (v7 >= 0 ? 128 : 0);
-        if (mask === 0 || mask === 255) continue;
+        const mask = leftMask | rightMask;
+        if (mask === 0 || mask === 255) {
+          gs0 = gs1;
+          continue;
+        }
 
         cornerVal[0] = v0;
         cornerVal[1] = v1;
@@ -573,14 +570,14 @@ export function meshDensityChunkTs(
         cornerVal[6] = v6;
         cornerVal[7] = v7;
 
-        cornerMat[0] = material[i0] ?? 0;
-        cornerMat[1] = material[i1] ?? 0;
-        cornerMat[2] = material[i2] ?? 0;
-        cornerMat[3] = material[i3] ?? 0;
-        cornerMat[4] = material[i4] ?? 0;
-        cornerMat[5] = material[i5] ?? 0;
-        cornerMat[6] = material[i6] ?? 0;
-        cornerMat[7] = material[i7] ?? 0;
+        cornerMat[0] = material[row00 + gs0] ?? 0;
+        cornerMat[1] = material[row00 + gs1] ?? 0;
+        cornerMat[2] = material[row01 + gs0] ?? 0;
+        cornerMat[3] = material[row01 + gs1] ?? 0;
+        cornerMat[4] = material[row10 + gs0] ?? 0;
+        cornerMat[5] = material[row10 + gs1] ?? 0;
+        cornerMat[6] = material[row11 + gs0] ?? 0;
+        cornerMat[7] = material[row11 + gs1] ?? 0;
 
         let sumX = 0;
         let sumY = 0;
@@ -684,6 +681,7 @@ export function meshDensityChunkTs(
         if (px > maxS) maxS = px;
         if (py > maxU) maxU = py;
         if (pz > maxH) maxH = pz;
+        gs0 = gs1;
       }
     }
   }
@@ -709,46 +707,45 @@ export function meshDensityChunkTs(
       const cUm = (cu - 1) * cellDim;
 
       for (let cs = 1; cs <= spanCells; cs++) {
+        const vC = cellVertex[cH + cU + cs] ?? -1;
+        if (vC < 0) continue;
         const gs = baseG + cs * step;
         const cOriginSolid = (sdf[zh + yu + gs] ?? 0) * sign >= 0;
 
         // +s edge: shared by the 4 cells at cs across (cu - 1..cu, ch - 1..ch).
-        const cPosSSolid = (sdf[zh + yu + (gs + step)] ?? 0) * sign >= 0;
-        if (cOriginSolid !== cPosSSolid) {
+        if (cOriginSolid !== (sdf[zh + yu + (gs + step)] ?? 0) * sign >= 0) {
           indexCount = emitQuad(
             scratch,
             indexCount,
             cellVertex[cHm + cUm + cs] ?? -1,
             cellVertex[cHm + cU + cs] ?? -1,
-            cellVertex[cH + cU + cs] ?? -1,
+            vC,
             cellVertex[cH + cUm + cs] ?? -1,
             !cOriginSolid,
           );
         }
 
         // +u edge: shared by the 4 cells at cu across (cs - 1..cs, ch - 1..ch).
-        const cPosUSolid = (sdf[zh + yup + gs] ?? 0) * sign >= 0;
-        if (cOriginSolid !== cPosUSolid) {
+        if (cOriginSolid !== (sdf[zh + yup + gs] ?? 0) * sign >= 0) {
           indexCount = emitQuad(
             scratch,
             indexCount,
             cellVertex[cHm + cU + (cs - 1)] ?? -1,
             cellVertex[cH + cU + (cs - 1)] ?? -1,
-            cellVertex[cH + cU + cs] ?? -1,
+            vC,
             cellVertex[cHm + cU + cs] ?? -1,
             !cOriginSolid,
           );
         }
 
         // +h edge: shared by the 4 cells at ch across (cs - 1..cs, cu - 1..cu).
-        const cPosHSolid = (sdf[zhp + yu + gs] ?? 0) * sign >= 0;
-        if (cOriginSolid !== cPosHSolid) {
+        if (cOriginSolid !== (sdf[zhp + yu + gs] ?? 0) * sign >= 0) {
           indexCount = emitQuad(
             scratch,
             indexCount,
             cellVertex[cH + cUm + (cs - 1)] ?? -1,
             cellVertex[cH + cUm + cs] ?? -1,
-            cellVertex[cH + cU + cs] ?? -1,
+            vC,
             cellVertex[cH + cU + (cs - 1)] ?? -1,
             !cOriginSolid,
           );

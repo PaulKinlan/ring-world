@@ -18,7 +18,7 @@ import {
   weatherAt,
   weatherInto,
 } from './index.ts';
-import { setWeatherBandWasmDisabled, tryAcquireWeatherBandSynBuffer } from './wasm/runtime.ts';
+import { setWeatherBandWasmDisabled, trySampleWeatherBandWasm } from './wasm/runtime.ts';
 
 const ctxFor = (name: string, overrides = presets.small) =>
   ringContext(ringSpecFromName(name, overrides).spec);
@@ -370,9 +370,56 @@ describe('weather fields', () => {
     for (let i = 0; i < cloudWasm.length; i++) bandSum += cloudWasm[i] as number;
     expect(bandSum).toBeGreaterThan(0);
 
-    // 3. Oversized or non-integer WASM buffer requests degrade cleanly to null without throwing.
+    // 3. Oversized or non-integer WASM band requests degrade cleanly to false without throwing.
     const rain = ringClimate(ctx).rain;
-    expect(tryAcquireWeatherBandSynBuffer(rain, 16, 4, 1_000_000, 1_000_000)).toBeNull();
-    expect(tryAcquireWeatherBandSynBuffer(rain, 16, 4, Number.NaN, 8)).toBeNull();
+    const dummy = new Uint8Array(64);
+    expect(
+      trySampleWeatherBandWasm(
+        rain,
+        16,
+        4,
+        1,
+        2,
+        16,
+        40_000,
+        68_000,
+        1200,
+        1000,
+        0,
+        1_000_000,
+        1_000_000,
+        0,
+        0,
+        0.1,
+        0.1,
+        1e-6,
+        dummy,
+        dummy,
+      ),
+    ).toBe(false);
+    expect(
+      trySampleWeatherBandWasm(
+        rain,
+        16,
+        4,
+        1,
+        2,
+        16,
+        40_000,
+        68_000,
+        1200,
+        1000,
+        0,
+        Number.NaN,
+        8,
+        0,
+        0,
+        0.1,
+        0.1,
+        0.1,
+        dummy,
+        dummy,
+      ),
+    ).toBe(false);
   });
 });

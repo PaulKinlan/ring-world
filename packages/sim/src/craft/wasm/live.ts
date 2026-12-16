@@ -57,6 +57,7 @@ interface CraftLiveWasmExports {
 const MAX_VEL = 1e7;
 const CRAFT_LIVE_SWEEP_STEP_M = 2.0;
 const MAX_CRAFT_LIVE_SWEEP_SAMPLES = 8;
+const IDLE_DISPOSE_MS = 1000;
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LUT = new Int16Array(128).fill(-1);
@@ -86,11 +87,42 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return outIdx === out.length ? out : out.subarray(0, outIdx);
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: CraftLiveWasmExports | null = null;
 let cachedBuffer: ArrayBufferLike | null = null;
 let cachedF64: Float64Array | null = null;
 let wasmUnavailable = false;
 let forceFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB craft live-step WASM instance while keeping the Module cached. */
+export function disposeCraftLiveWasmInstance(): void {
+  clearIdleTimer();
+  cachedExports = null;
+  cachedBuffer = null;
+  cachedF64 = null;
+  packInitialized = false;
+  ctrlPackValid = false;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(disposeCraftLiveWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
+
+export function hasCraftLiveWasmInstanceForTests(): boolean {
+  return cachedExports !== null;
+}
 
 // Ring/params packing cache (verified against raw primitive values so in-place mutations stay safe).
 let packInitialized = false;
@@ -146,8 +178,6 @@ const scratchSupEnd: LiveSupportSample = { groundH: 0, supportH: 0, overWater: f
  * substep swept anti-tunneling matches TypeScript bit-for-bit without changing the WASM ABI.
  */
 function hasSweptSupportCollision(
-  pos0: Readonly<RingPos>,
-  pos1: Readonly<RingPos>,
   endH: number,
   minClearanceM: number,
   C: number,
@@ -155,26 +185,26 @@ function hasSweptSupportCollision(
   water: Water | null,
   sampleSupport: SupportSampler,
 ): boolean {
-  let dS = (pos1.ts0 - pos0.ts0) * TILE_BASE_M + (pos1.s - pos0.s);
+  let dS = (scratchFinal.ts0 - scratchPos0.ts0) * TILE_BASE_M + (scratchFinal.s - scratchPos0.s);
   const halfC = C * 0.5;
   if (dS > halfC) dS -= C;
   else if (dS < -halfC) dS += C;
-  const dU = pos1.u - pos0.u;
+  const dU = scratchFinal.u - scratchPos0.u;
   const horiz = Math.hypot(dS, dU);
   if (!Number.isFinite(horiz) || horiz <= CRAFT_LIVE_SWEEP_STEP_M) return false;
   const samples = Math.min(
     MAX_CRAFT_LIVE_SWEEP_SAMPLES,
     Math.ceil(horiz / CRAFT_LIVE_SWEEP_STEP_M),
   );
-  const h0 = pos0.h;
-  const h1 = pos1.h;
+  const h0 = scratchPos0.h;
+  const h1 = scratchFinal.h;
   for (let k = 1; k < samples; k++) {
     const frac = k / samples;
-    const pS = pos0.s + dS * frac;
-    const pU = pos0.u + dU * frac;
+    const pS = scratchPos0.s + dS * frac;
+    const pU = scratchPos0.u + dU * frac;
     const lineH = h0 + (h1 - h0) * frac;
     if (!Number.isFinite(pS) || !Number.isFinite(pU) || !Number.isFinite(lineH)) continue;
-    scratchSweep.ts0 = pos0.ts0;
+    scratchSweep.ts0 = scratchPos0.ts0;
     scratchSweep.s = pS;
     scratchSweep.u = pU;
     scratchSweep.h = lineH;
@@ -190,16 +220,19 @@ function hasSweptSupportCollision(
 function ensureLiveKernel(): boolean {
   if (forceFallback || wasmUnavailable) return false;
   if (cachedExports !== null && cachedF64 !== null) {
+    touchIdleTimer();
     return true;
   }
   try {
-    const bytes = decodeBase64(CRAFT_LIVE_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0) {
-      wasmUnavailable = true;
-      return false;
+    if (cachedModule === null) {
+      const bytes = decodeBase64(CRAFT_LIVE_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0) {
+        wasmUnavailable = true;
+        return false;
+      }
+      cachedModule = new WebAssembly.Module(bytes);
     }
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod, {});
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exp = inst.exports as unknown as CraftLiveWasmExports;
     if (
       !exp.mem ||
@@ -215,6 +248,8 @@ function ensureLiveKernel(): boolean {
     cachedBuffer = exp.mem.buffer;
     cachedF64 = new Float64Array(cachedBuffer);
     packInitialized = false;
+    ctrlPackValid = false;
+    touchIdleTimer();
     return true;
   } catch {
     wasmUnavailable = true;
@@ -235,6 +270,8 @@ export function setCraftLiveWasmFallbackForTests(disabled: boolean): void {
 }
 
 export function resetCraftLiveWasmForTests(): void {
+  clearIdleTimer();
+  cachedModule = null;
   cachedExports = null;
   cachedBuffer = null;
   cachedF64 = null;
@@ -259,10 +296,7 @@ const FLYCYCLE_LOOKAHEAD_CAP_SQ =
   (FLYCYCLE_LOOKAHEAD_MAX_M / FLYCYCLE_LOOKAHEAD_S);
 
 function computeAheadPos(
-  ts0: number,
-  s: number,
-  u: number,
-  h: number,
+  pos: Readonly<RingPos>,
   vS: number,
   vU: number,
   hSpdSq: number,
@@ -273,18 +307,22 @@ function computeAheadPos(
 ): void {
   let invSpd = FLYCYCLE_LOOKAHEAD_S;
   if (hSpdSq > FLYCYCLE_LOOKAHEAD_CAP_SQ) {
-    const hSpd = Math.sqrt(hSpdSq);
-    invSpd = FLYCYCLE_LOOKAHEAD_MAX_M / hSpd;
+    invSpd = FLYCYCLE_LOOKAHEAD_MAX_M / Math.sqrt(hSpdSq);
   }
-  const rEffLocal = Math.max(axisClearanceM, R - h);
-  const sOut = s + (R / rEffLocal) * (vS * invSpd);
-  out.ts0 = ts0;
+  const rEffLocal = Math.max(axisClearanceM, R - pos.h);
+  const sOut = pos.s + (R / rEffLocal) * (vS * invSpd);
+  out.ts0 = pos.ts0;
   out.s = sOut;
-  out.u = u + vU * invSpd;
-  out.h = h;
-  if (!(sOut >= 0 && sOut < TILE_BASE_M)) {
-    wrapPos(out, C);
-  }
+  out.u = pos.u + vU * invSpd;
+  out.h = pos.h;
+  if (!(sOut >= 0 && sOut < TILE_BASE_M)) wrapPos(out, C);
+}
+
+function unpackPos(f64: Float64Array, base: number, out: RingPos): void {
+  out.ts0 = f64[base] as number;
+  out.s = f64[base + 1] as number;
+  out.u = f64[base + 2] as number;
+  out.h = f64[base + 3] as number;
 }
 
 function packStateAndAux(
@@ -635,24 +673,10 @@ export function runCraftLiveStepWasm(
       stepsEst > 1 ? sampleSupport(scratchPos0, ground, water, scratchSup0).supportH : 0;
     packStateAndAux(f64, scratchPos0, state, aux);
     exp.stepLiveConstant(sup0H);
-    scratchFinal.ts0 = f64[50] as number;
-    scratchFinal.s = f64[51] as number;
-    scratchFinal.u = f64[52] as number;
-    scratchFinal.h = f64[53] as number;
+    unpackPos(f64, 50, scratchFinal);
     const endSup = sampleSupport(scratchFinal, ground, water, scratchSupEnd);
     const endH = endSup.supportH;
-    if (
-      hasSweptSupportCollision(
-        scratchPos0,
-        scratchFinal,
-        endH,
-        params.minClearanceM,
-        C,
-        ground,
-        water,
-        sampleSupport,
-      )
-    ) {
+    if (hasSweptSupportCollision(endH, params.minClearanceM, C, ground, water, sampleSupport)) {
       return false;
     }
     if (stepsEst === 1 && endH < 0 && scratchFinal.h <= params.minClearanceM + 1e-6) {
@@ -690,19 +714,7 @@ export function runCraftLiveStepWasm(
   const hSpd0Sq = vS0 * vS0 + vU0 * vU0;
   let ahead1H = sup0H;
   if (Number.isFinite(hSpd0Sq) && hSpd0Sq > 25) {
-    computeAheadPos(
-      scratchPos0.ts0,
-      scratchPos0.s,
-      scratchPos0.u,
-      scratchPos0.h,
-      vS0,
-      vU0,
-      hSpd0Sq,
-      R,
-      C,
-      scratchAhead,
-      pkAxisClearanceM,
-    );
+    computeAheadPos(scratchPos0, vS0, vU0, hSpd0Sq, R, C, scratchAhead, pkAxisClearanceM);
     ahead1H = sampleSupport(scratchAhead, ground, water, scratchSup1).supportH;
   }
 
@@ -710,17 +722,12 @@ export function runCraftLiveStepWasm(
   if (ahead1H === sup0H) {
     packStateAndAux(f64, scratchPos0, state, aux);
     const stepsUsed = exp.stepLiveConstant(sup0H);
-    scratchFinal.ts0 = f64[50] as number;
-    scratchFinal.s = f64[51] as number;
-    scratchFinal.u = f64[52] as number;
-    scratchFinal.h = f64[53] as number;
+    unpackPos(f64, 50, scratchFinal);
     const endSup = sampleSupport(scratchFinal, ground, water, scratchSupEnd);
     let constantValid = endSup.supportH === sup0H;
     if (
       constantValid &&
       hasSweptSupportCollision(
-        scratchPos0,
-        scratchFinal,
         endSup.supportH,
         params.minClearanceM,
         C,
@@ -737,10 +744,7 @@ export function runCraftLiveStepWasm(
       const finHSpdSq = finVS * finVS + finVU * finVU;
       if (Number.isFinite(finHSpdSq) && finHSpdSq > 25) {
         computeAheadPos(
-          scratchFinal.ts0,
-          scratchFinal.s,
-          scratchFinal.u,
-          scratchFinal.h,
+          scratchFinal,
           finVS,
           finVU,
           finHSpdSq,
@@ -775,10 +779,7 @@ export function runCraftLiveStepWasm(
   // Dynamic Path 2B: sloped / stepped / wavy terrain & water (`steps === 1` at 60 Hz).
   packStateAndAux(f64, scratchPos0, state, aux);
   if (exp.stepFlycyclePhase1(sup0H, ahead1H) !== 1) return false;
-  scratchMid.ts0 = f64[87] as number;
-  scratchMid.s = f64[88] as number;
-  scratchMid.u = f64[89] as number;
-  scratchMid.h = f64[90] as number;
+  unpackPos(f64, 87, scratchMid);
   if (!(scratchMid.s >= 0 && scratchMid.s < TILE_BASE_M)) {
     wrapPos(scratchMid, C);
   }
@@ -788,38 +789,14 @@ export function runCraftLiveStepWasm(
   const midHSpdSq = midVS * midVS + midVU * midVU;
   let ahead2H = midSupH;
   if (Number.isFinite(midHSpdSq) && midHSpdSq > 25) {
-    computeAheadPos(
-      scratchMid.ts0,
-      scratchMid.s,
-      scratchMid.u,
-      scratchMid.h,
-      midVS,
-      midVU,
-      midHSpdSq,
-      R,
-      C,
-      scratchAhead,
-      pkAxisClearanceM,
-    );
+    computeAheadPos(scratchMid, midVS, midVU, midHSpdSq, R, C, scratchAhead, pkAxisClearanceM);
     ahead2H = sampleSupport(scratchAhead, ground, water, scratchSup2).supportH;
   }
   exp.stepFlycyclePhase2(midSupH, ahead2H);
-  scratchFinal.ts0 = f64[50] as number;
-  scratchFinal.s = f64[51] as number;
-  scratchFinal.u = f64[52] as number;
-  scratchFinal.h = f64[53] as number;
+  unpackPos(f64, 50, scratchFinal);
   const endSup = sampleSupport(scratchFinal, ground, water, scratchSupEnd);
   if (
-    hasSweptSupportCollision(
-      scratchPos0,
-      scratchFinal,
-      endSup.supportH,
-      params.minClearanceM,
-      C,
-      ground,
-      water,
-      sampleSupport,
-    )
+    hasSweptSupportCollision(endSup.supportH, params.minClearanceM, C, ground, water, sampleSupport)
   ) {
     return false;
   }

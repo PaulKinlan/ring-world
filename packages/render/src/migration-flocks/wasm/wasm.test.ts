@@ -6,6 +6,7 @@ import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { packMigrationFlocksInto } from '../model.ts';
 import {
   createMigrationFlocksPackResult,
@@ -17,6 +18,7 @@ import { resolveWat2Wasm } from './build.ts';
 import { RENDER_FLOCKS_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeBase64Pure,
+  disposeMigrationFlocksWasmInstance,
   FLOCKS_KERNEL_WASM_BYTE_LENGTH,
   isMigrationFlocksWasmActive,
   isMigrationFlocksWasmAvailable,
@@ -37,6 +39,8 @@ describe('render/migration-flocks WAT/WASM 60 Hz kernel', () => {
   const savedWebAssembly = globalThis.WebAssembly;
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     Object.defineProperty(globalThis, 'WebAssembly', {
       value: savedWebAssembly,
       configurable: true,
@@ -45,7 +49,7 @@ describe('render/migration-flocks WAT/WASM 60 Hz kernel', () => {
     resetMigrationFlocksWasmRuntimeForTest();
   });
 
-  it('compiles synchronously under <= 4,096 B with zero host imports and static 1-page memory', () => {
+  it('compiles synchronously under <= 4,096 B with zero host imports, fixed-width SIMD (0 relaxed), and static 1-page memory', () => {
     const wasmDir = dirname(fileURLToPath(import.meta.url));
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'flocks-kernel.wasm')));
     const b64Bytes = decodeBase64Pure(RENDER_FLOCKS_KERNEL_WASM_B64);
@@ -70,6 +74,10 @@ describe('render/migration-flocks WAT/WASM 60 Hz kernel', () => {
       .filter((line) => !line.trimStart().startsWith(';;'))
       .join('\n');
     expect(watCode).not.toContain('memory.grow');
+    expect(watCode).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16)\./);
+    expect(watCode).not.toMatch(/relaxed_/);
+    const rtSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8');
+    expect(rtSrc).not.toContain('Date.now');
 
     if (resolveWat2Wasm() !== null) {
       execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
@@ -390,5 +398,29 @@ describe('render/migration-flocks WAT/WASM 60 Hz kernel', () => {
       fillSpy.mockRestore();
       modSpy.mockRestore();
     }
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    expect(isMigrationFlocksWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+    expect(isMigrationFlocksWasmActive()).toBe(true);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS + 10);
+    expect(isMigrationFlocksWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeMigrationFlocksWasmInstance();
+    expect(isMigrationFlocksWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

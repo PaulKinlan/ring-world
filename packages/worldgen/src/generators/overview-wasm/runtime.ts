@@ -5,6 +5,7 @@
 import { floorMod, type OverviewData } from '@arcward/core';
 import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import {
   BAND_MULLION_HALF_PHASE,
   DEFAULT_BANDED_PAIRS,
@@ -38,7 +39,7 @@ const MULLION_STEEL_ALBEDO: readonly [number, number, number] = [0.36, 0.4, 0.44
 
 const MAX_BLOCK_COLS = 512;
 const MAX_BLOCK_ROWS = 64;
-const MAX_BLOCK_TEXELS = 8192;
+const MAX_BLOCK_TEXELS = 4096;
 const MAX_OCTAVES = 8;
 const MAX_MATERIALS = 16;
 
@@ -49,7 +50,7 @@ const P4 = 0x27d4_eb2f;
 const P5 = 0x1656_67b1;
 const OCTAVE_TAG = 0x6f63_7476;
 
-// Static linear memory offsets matching cylinder-overview-kernel.wat (6 pages = 393,216 B).
+// Static linear memory offsets matching cylinder-overview-kernel.wat (3 pages = 196,608 B).
 const OFF_GX = 0;
 const OFF_GY = 2048;
 const OFF_OCT_H0_BUILDER = 4096;
@@ -63,19 +64,19 @@ const OFF_COL_STREAM_B = 14496;
 const OFF_COL_WIN_BASE = 18592;
 const OFF_COL_SHOULDER_T = 22688;
 const OFF_COL_SHOULDER_SHELF = 26784;
-const OFF_COL_SNORM = 30880;
-const OFF_COL_WIN = 34976;
-const OFF_COL_EDGE_CLASS = 35488;
-const OFF_COL_WIN_RGBA = 36000;
-const OFF_ROW_UNORM = 38048;
-const OFF_ROW_MACRO_Y = 38560;
-const OFF_ROW_LY = 39072;
-const OFF_ROW_BASE_H = 39584;
-const OFF_ROW_STREAM_A = 40096;
-const OFF_ROW_WIN_SILL = 40608;
-const OFF_ROW_BARRIER_T = 41120;
-const OFF_OUT_HEIGHTS = 266240;
-const OFF_OUT_ALBEDO = 299008;
+const OFF_COL_SNORM = 26784;
+const OFF_COL_WIN = 30880;
+const OFF_COL_EDGE_CLASS = 31392;
+const OFF_COL_WIN_RGBA = 31904;
+const OFF_ROW_UNORM = 33952;
+const OFF_ROW_MACRO_Y = 34464;
+const OFF_ROW_LY = 34976;
+const OFF_ROW_BASE_H = 35488;
+const OFF_ROW_STREAM_A = 36000;
+const OFF_ROW_WIN_SILL = 36512;
+const OFF_ROW_BARRIER_T = 37024;
+const OFF_OUT_HEIGHTS = 98304;
+const OFF_OUT_ALBEDO = 131072;
 
 function hashSeed(seed32: number): number {
   return (seed32 + P5 + 8) | 0;
@@ -114,38 +115,7 @@ const MULLION_RGBA_U32 = packRgbaU32(MULLION_STEEL_ALBEDO, 0);
 
 interface CylinderOverviewKernelExports {
   readonly mem: WebAssembly.Memory;
-  evalCylinderOverviewBlock(
-    isTopopolis: number,
-    bandedMatOrder: number,
-    cw: number,
-    rh: number,
-    anyLand: number,
-    builderPeriodS: number,
-    builderOct: number,
-    builderGain: number,
-    builderNorm: number,
-    localPeriodS: number,
-    localOct: number,
-    localGain: number,
-    localNorm: number,
-    amp: number,
-    peak: number,
-    macroScale: number,
-    waterBias: number,
-    edge0: number,
-    edge1: number,
-    cutMul: number,
-    cutScale: number,
-    localScale: number,
-    rockAmpMul: number,
-    capRockAmpMul: number,
-    waterRgba: number,
-    idSand: number,
-    idGrass: number,
-    idRock: number,
-    idSnow: number,
-    idFoundation: number,
-  ): void;
+  evalCylinderOverviewBlock(...args: number[]): void;
 }
 
 interface CylinderOverviewRuntime {
@@ -187,6 +157,19 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: CylinderOverviewRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the 3-page cylinder-overview WASM instance while keeping the compiled Module cached. */
+export function disposeCylinderOverviewWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getCylinderOverviewWasmMemoryBytesForTest(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
 
 /** Returns the raw compiled `cylinder-overview-kernel.wasm` bytes (`<= 4,096 B`). */
 export function getCylinderOverviewWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -214,10 +197,23 @@ export function setCylinderOverviewWasmDisabledForTest(disabled: boolean): void 
 
 /** Resets cached WASM module/instance state for tests verifying fallback and lazy init. */
 export function resetCylinderOverviewWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
   wasmUnavailable = false;
+}
+
+function syncOctaveH0(
+  dst: Int32Array,
+  lastSeed: number | null,
+  lastOct: number,
+  seed: number,
+  octaves: number,
+): boolean {
+  if (lastSeed === seed && lastOct >= octaves) return false;
+  for (let i = 0; i < octaves; i++) dst[i] = octaveStartH0(seed, i);
+  return true;
 }
 
 function getRuntime(ctx: RingContext, safeLocalOct: number): CylinderOverviewRuntime | null {
@@ -315,27 +311,18 @@ function getRuntime(ctx: RingContext, safeLocalOct: number): CylinderOverviewRun
 
   const rt = cachedRuntime;
   const bSeed = ctx.builderSeed | 0;
-  if (rt.lastBuilderSeed !== bSeed || rt.lastBuilderOct < bOct.octaves) {
-    for (let i = 0; i < bOct.octaves; i++) {
-      rt.octH0Builder[i] = octaveStartH0(bSeed, i);
-    }
+  if (syncOctaveH0(rt.octH0Builder, rt.lastBuilderSeed, rt.lastBuilderOct, bSeed, bOct.octaves)) {
     rt.lastBuilderSeed = bSeed;
     rt.lastBuilderOct = bOct.octaves;
   }
   if (safeLocalOct > 0) {
     const fSeed = ctx.fbmSeed | 0;
-    if (rt.lastFbmSeed !== fSeed || rt.lastFbmOct < safeLocalOct) {
-      for (let i = 0; i < safeLocalOct; i++) {
-        rt.octH0Fbm[i] = octaveStartH0(fSeed, i);
-      }
+    if (syncOctaveH0(rt.octH0Fbm, rt.lastFbmSeed, rt.lastFbmOct, fSeed, safeLocalOct)) {
       rt.lastFbmSeed = fSeed;
       rt.lastFbmOct = safeLocalOct;
     }
     const rSeed = ctx.ridgedSeed | 0;
-    if (rt.lastRidgedSeed !== rSeed || rt.lastRidgedOct < safeLocalOct) {
-      for (let i = 0; i < safeLocalOct; i++) {
-        rt.octH0Ridged[i] = octaveStartH0(rSeed, i);
-      }
+    if (syncOctaveH0(rt.octH0Ridged, rt.lastRidgedSeed, rt.lastRidgedOct, rSeed, safeLocalOct)) {
       rt.lastRidgedSeed = rSeed;
       rt.lastRidgedOct = safeLocalOct;
     }
@@ -587,6 +574,7 @@ export function generateCylinderOverviewWasm(
     }
   }
 
+  idleController.touch();
   return {
     ringKey: ctx.ringKey,
     width: w,

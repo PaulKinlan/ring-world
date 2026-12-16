@@ -17,6 +17,7 @@ import {
   decodeFistOfGodWasmBase64,
   evalFistOfGodTileWasm,
   FIST_OF_GOD_WASM_MAX_PAGES,
+  getFistOfGodResidentBytes,
   getFistOfGodTileRuntime,
   getFistOfGodWasmBytes,
   getFistOfGodWasmModule,
@@ -52,8 +53,8 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
   expect(wasmTile.material.length).toBe(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
   expect(Number.isFinite(wasmTile.minH)).toBe(true);
   expect(Number.isFinite(wasmTile.maxH)).toBe(true);
-  expect(Math.abs(wasmTile.minH - tsTile.minH)).toBeLessThanOrEqual(1e-12);
-  expect(Math.abs(wasmTile.maxH - tsTile.maxH)).toBeLessThanOrEqual(1e-12);
+  expect(wasmTile.minH, `${level}/${ts}/${tu}`).toBe(tsTile.minH);
+  expect(wasmTile.maxH).toBe(tsTile.maxH);
 
   const wBits = new Uint32Array(
     wasmTile.heights.buffer,
@@ -65,9 +66,8 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
     tsTile.heights.byteOffset,
     tsTile.heights.length,
   );
-  for (let i = 0; i < wBits.length; i++) {
-    expect(wBits[i]).toBe(tBits[i]);
-  }
+  expect(wBits).toEqual(tBits);
+  expect(wasmTile.material).toEqual(tsTile.material);
 
   let hasWater = false;
   let hasSand = false;
@@ -78,7 +78,6 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
   const ids = ctx.materialIds;
   for (let i = 0; i < wasmTile.material.length; i++) {
     const m = wasmTile.material[i];
-    expect(m).toBe(tsTile.material[i]);
     if (m === ids.water) hasWater = true;
     if (m === ids.sand) hasSand = true;
     if (m === ids.grass) hasGrass = true;
@@ -108,7 +107,10 @@ describe('fist-of-god-kernel WAT/WASM module for fist-of-god-v1 (Refs #736, #221
 
   it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), LUT-decoded, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'fist-of-god-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const code = stripWatComments(watSrc);
+    expect(code).not.toContain('memory.grow');
+    expect(code.match(/\bf64x2\.(?:mul|add|sub)\b/g)?.length ?? 0).toBeGreaterThan(0);
+    expect(code.match(/\.relaxed_/g) ?? []).toHaveLength(0);
 
     const runtimeBytes = getFistOfGodWasmBytes();
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'fist-of-god-kernel.wasm')));
@@ -141,6 +143,30 @@ describe('fist-of-god-kernel WAT/WASM module for fist-of-god-v1 (Refs #736, #221
 
     if (resolveWat2Wasm() !== null) {
       execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+  });
+
+  it('renews the idle deadline and regenerates the same tile after release', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = ringContext(
+        ringSpecFromName('fist-idle', { ...presets.small, generator: 'fist-of-god-v1' }).spec,
+      );
+      expectTileParity(ctx, 0, 17, 0);
+      const first = getFistOfGodTileRuntime(ctx, 12);
+      expect(() => first?.exports.mem.grow(1)).toThrow(RangeError);
+      vi.advanceTimersByTime(900);
+      expectTileParity(ctx, 3, 2, 0);
+      vi.advanceTimersByTime(999);
+      expect(getFistOfGodResidentBytes()).toBe(131072);
+      vi.advanceTimersByTime(1);
+      expect(getFistOfGodResidentBytes()).toBe(0);
+      expectTileParity(ctx, 0, 17, 0);
+      expect(getFistOfGodResidentBytes()).toBe(131072);
+      expect(getFistOfGodTileRuntime(ctx, 12)).not.toBe(first);
+    } finally {
+      resetFistOfGodWasmForTest();
+      vi.useRealTimers();
     }
   });
 

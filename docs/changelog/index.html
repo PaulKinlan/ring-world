@@ -59,6 +59,82 @@
         <div class="container">
           <div class="release-stack">
             <div class="release-wrap">
+              <article id="2026-12-16-water-house-landmarks-100pct-biome-simd-and-trimmer-boot" class="release-card">
+                <div>
+                  <div class="card-meta">
+                    <time class="num" datetime="2026-12-16">2026-12-16</time>
+                    <div>
+                      <span class="tag tag-ts">world</span>
+                      <span class="tag tag-wasm">M4</span>
+                    </div>
+                  </div>
+                  <h2>Surveyed water house, faster 100% biome generation, and trimmer startup</h2>
+                  <p class="lead">Explore the Sill Weir water house and split condenser tower in a new guided repair encounter, while all 24 biome generators, trees, wildlife, water, sky, and cold startup run dramatically faster.</p>
+                  <ul class="release-bullets"><li>Surveyed Sill Weir water house: spot the split condenser tower from the overlook and repair the valve</li><li>100% vectorized worldgen: all 24 biome generators, plant placement, tree meshes, and weather run on SIMD</li><li>Lighter rendering &amp; RAM: wildlife, trees, buildings, water, skies, and stamps use far less worker memory</li><li>Cleaner cold boot: eliminated startup animation hitches and trimmed 18 extra chunks from initial load</li></ul>
+                </div>
+                <div>
+                  <a class="btn btn-primary" href="https://arcward.app/r/sill-weir/fon-bol/21.855,-29.768?t=0.35&amp;look=180,-0.6&amp;alt=1.7&amp;class=small&amp;terrainVersion=2&amp;q=low&amp;flags=hero-landmarks,ring-repairs" target="_blank" rel="noopener noreferrer">Visit the Sill Weir water house &rarr;</a>
+                </div>
+              </article>
+            </div>
+            <div class="release-wrap">
+              <article id="2026-12-16-slimmer-starts-faster-terrain-and-cleaner-codebase" class="release-card">
+                <div>
+                  <div class="card-meta">
+                    <time class="num" datetime="2026-12-16">2026-12-16</time>
+                    <div>
+                      <span class="tag tag-ts">performance</span>
+                      <span class="tag tag-wasm">M4</span>
+                    </div>
+                  </div>
+                  <h2>Smaller initial downloads, faster terrain lookups, and leaner frame setup</h2>
+                  <p class="lead">First-visit downloads dropped to 71.1 kB gzipped with 44% lighter lazy feature bundles, batched SIMD terrain queries speed up horizon maps and elevation lookups, and 42 large engine modules were refactored cleanly.</p>
+                  <ul class="release-bullets"><li>Initial bare-page download trimmed to 71.1 kB gzipped across just 7 preload files, tightening the cold-boot budget</li><li>Deferred soundscapes and post-boot helpers shrink lazy feature chunks by 44% alongside leaner stripped CSS and shaders</li><li>Vectorized SIMD batch terrain evaluation accelerates worldgen horizon cards and local grid queries across workers</li><li>42 oversized terrain, simulation, wildlife, audio, and render modules split cleanly with zero 2,000+ line files left</li></ul>
+                </div>
+                <div>
+                  <a class="btn btn-primary" href="https://arcward.app/r/amber-hollow?class=great&amp;terrainVersion=2&amp;t=0.42" target="_blank" rel="noopener noreferrer">Step onto Amber Hollow &rarr;</a>
+                </div>
+              </article>
+            </div>
+            <div class="release-wrap">
+              <article id="2026-12-16-100pct-simd-acceleration-and-snappier-starts" class="release-card">
+                <div>
+                  <div class="card-meta">
+                    <time class="num" datetime="2026-12-16">2026-12-16</time>
+                    <div>
+                      <span class="tag tag-ts">performance</span>
+                      <span class="tag tag-wasm">M4</span>
+                    </div>
+                  </div>
+                  <h2>Full SIMD acceleration across flight, weather, and world generation</h2>
+                  <p class="lead">Every simulation, world generation, and rendering kernel now uses vectorized SIMD math with automatic idle cleanup, while mobile layouts and startup responsiveness hold tight frame budgets.</p>
+                  <ul class="release-bullets"><li>100% vectorized runtime math across all world generation, simulation, audio, and render workers</li><li>128/128 runtime kernels automatically release dormant linear memory down to zero bytes on idle</li><li>Cold-boot responsiveness improved by 68% with zero forced style recalculations during load</li><li>High-contrast forced-colors accessibility and narrow mobile portrait HUD layout polish</li></ul>
+                </div>
+                <div>
+                  <a class="btn btn-primary" href="https://arcward.app/r/sill-weir/fon-bol/21.855,-29.768?t=0.35&amp;look=180,-0.6&amp;alt=1.7&amp;class=small&amp;terrainVersion=2&amp;q=low&amp;flags=hero-landmarks,ring-repairs" target="_blank" rel="noopener noreferrer">Explore Sill Weir at smooth frame pacing &rarr;</a>
+                </div>
+              </article>
+            </div>
+            <div class="release-wrap">
+              <article id="2026-12-15-world-wildlife-grounding-sculpted-craft-and-speed" class="release-card">
+                <div>
+                  <div class="card-meta">
+                    <time class="num" datetime="2026-12-15">2026-12-15</time>
+                    <div>
+                      <span class="tag tag-ts">world</span>
+                      <span class="tag tag-wasm">M4</span>
+                    </div>
+                  </div>
+                  <h2>Grounded wildlife on slopes, sculpted craft, and major engine speedups</h2>
+                  <p class="lead">Wild creatures stride naturally across slopes with grounded shadows, boats, sky riders, and survey drones are freshly sculpted, keyboard input stays instant, and terrain, flora, and sky engines run far faster.</p>
+                  <ul class="release-bullets"><li>Grounded wildlife: creatures stride smoothly across terrain slopes with contact-accurate feet and shadows</li><li>Freshly sculpted models: smooth curved coastal sailing vessels, sky-rider gliders, and the survey drone</li><li>Snappier keys &amp; tidy windows: instant keyboard response without frame hitches and clear narrow-screen menus</li><li>Faster world generation: accelerated terrain, water, plant placement, sky lookup, and inscription rendering</li></ul>
+                </div>
+                <div>
+                  <a class="btn btn-primary" href="https://arcward.app/" target="_blank" rel="noopener noreferrer">Explore the ring &rarr;</a>
+                </div>
+              </article>
+            </div>
+            <div class="release-wrap">
               <article id="2026-12-15-world-variety-sculpted-skies-and-faster-hops" class="release-card">
                 <div>
                   <div class="card-meta">

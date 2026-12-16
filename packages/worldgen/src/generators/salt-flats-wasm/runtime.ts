@@ -5,6 +5,7 @@
 import { floorMod, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { SALT_FLATS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const SALT_FLATS_WASM_MAX_PAGES = 2;
@@ -152,6 +153,19 @@ let cachedRuntime: SaltFlatsWasmRuntime | null = null;
 let runtimeLoadAttempted = false;
 let testDisabled = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+  runtimeLoadAttempted = false;
+});
+
+export function disposeSaltFlatsWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function getSaltFlatsWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
 export function getSaltFlatsWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) {
     cachedBytes = decodeSaltFlatsWasmBase64(SALT_FLATS_KERNEL_WASM_B64);
@@ -180,6 +194,7 @@ export function setSaltFlatsWasmDisabledForTest(disabled: boolean): void {
 }
 
 export function resetSaltFlatsWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   moduleLoadAttempted = false;
@@ -189,7 +204,10 @@ export function resetSaltFlatsWasmForTest(): void {
 
 function initRuntime(): SaltFlatsWasmRuntime | null {
   if (testDisabled || typeof WebAssembly === 'undefined') return null;
-  if (cachedRuntime) return cachedRuntime;
+  if (cachedRuntime) {
+    idleController.touch();
+    return cachedRuntime;
+  }
   if (runtimeLoadAttempted) return null;
   runtimeLoadAttempted = true;
   const mod = getSaltFlatsWasmModule();
@@ -228,6 +246,7 @@ function initRuntime(): SaltFlatsWasmRuntime | null {
       cachedLocalOct: -1,
       cachedRidgedSeed: Number.NaN,
     };
+    idleController.touch();
     return cachedRuntime;
   } catch {
     return null;
@@ -382,6 +401,7 @@ export function evalSaltFlatsTileWasm(
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
 
+  idleController.touch();
   return {
     heights,
     material,

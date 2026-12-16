@@ -61,8 +61,45 @@ export interface LightWasmRuntime {
   readonly outSkyLight: Float64Array;
 }
 
+export const LIGHT_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null | undefined;
 let cachedRuntime: LightWasmRuntime | null | undefined;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    cachedRuntime = undefined;
+  }, LIGHT_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+/** Releases the live WASM instance & typed-array views while retaining the compiled Module. */
+export function disposeLightWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+}
+
+/** Clears both cached Module and Instance and cancels any active idle timer (tests only). */
+export function resetLightWasmForTest(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+  cachedModule = undefined;
+}
 
 const B64_LUT = /* @__PURE__ */ (() => {
   const lut = new Int16Array(128).fill(-1);
@@ -145,22 +182,45 @@ function bindRuntimeViews(exports: LightKernelExports): LightWasmRuntime {
 export function getLightWasmRuntime(): LightWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime !== undefined) {
-    if (cachedRuntime !== null && cachedRuntime.f64.buffer !== cachedRuntime.exports.mem.buffer) {
-      cachedRuntime = bindRuntimeViews(cachedRuntime.exports);
+    if (cachedRuntime !== null) {
+      if (cachedRuntime.f64.buffer !== cachedRuntime.exports.mem.buffer) {
+        cachedRuntime = bindRuntimeViews(cachedRuntime.exports);
+      }
+      touchIdleTimer();
     }
     return cachedRuntime;
   }
-  if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+  if (cachedModule === undefined) {
+    if (
+      typeof WebAssembly !== 'object' ||
+      WebAssembly === null ||
+      typeof WebAssembly.Module !== 'function' ||
+      typeof WebAssembly.Instance !== 'function'
+    ) {
+      cachedModule = null;
+      cachedRuntime = null;
+      return null;
+    }
+    try {
+      cachedModule = new WebAssembly.Module(decodeBase64(LIGHT_KERNEL_WASM_B64));
+    } catch {
+      // Hosts disallowing synchronous Wasm compilation (e.g. Cloudflare Workers) fall back to TS.
+      cachedModule = null;
+      cachedRuntime = null;
+      return null;
+    }
+  }
+  if (cachedModule === null) {
     cachedRuntime = null;
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(decodeBase64(LIGHT_KERNEL_WASM_B64));
-    const inst = new WebAssembly.Instance(mod);
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as LightKernelExports;
     cachedRuntime = bindRuntimeViews(exports);
+    touchIdleTimer();
   } catch {
-    // Hosts disallowing synchronous Wasm compilation (e.g. Cloudflare Workers) fall back to TS.
+    // Hosts disallowing synchronous Wasm instantiation fall back cleanly to TS.
     cachedRuntime = null;
   }
   return cachedRuntime;
@@ -181,9 +241,9 @@ export function isLightTsFallbackForced(): boolean {
   return forceTsFallback;
 }
 
-/** Test-only helper reporting whether `light-kernel.wasm` has been compiled/instantiated yet. */
+/** Test-only helper reporting whether `light-kernel.wasm` currently has a live instance. */
 export function isLightWasmInstantiatedForTest(): boolean {
-  return cachedRuntime !== undefined;
+  return cachedRuntime !== undefined && cachedRuntime !== null;
 }
 
 const _scratchSquaresParams = makeSquaresBatchParams();
@@ -265,25 +325,6 @@ export function evalOrbitalLightWasmInto(
   outDir[2] = rt.outDirZ[0] as number;
   outSample.sunVisible = rt.outSunVis[0] as number;
   outSample.skyLight = rt.outSkyLight[0] as number;
-  return true;
-}
-
-/** Evaluates artificial masks & flicker together via cached fast path (`false` on fallback or huge `|timeS|`). */
-export function evalArtificialStateWasm(
-  seed32: number,
-  timeS: number,
-  condition: number,
-  repairedMask: number,
-  masksOut: { deadMask: number; dimMask: number } | null,
-  flickerOut: { globalFlicker: number; dimGain: number } | null,
-): boolean {
-  const rt = getLightWasmRuntime();
-  if (!rt) return false;
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
-  if (Math.abs(safeTimeS) > 1e9) return false;
-
-  const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
-  resolveArtificialParamsCached(seed32, safeTimeS, cond, repairedMask, masksOut, flickerOut);
   return true;
 }
 

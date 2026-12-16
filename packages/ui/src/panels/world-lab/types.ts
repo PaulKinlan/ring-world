@@ -616,7 +616,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'salt-flats-v1',
-    pairingFlags: ['salt-mirage', 'halo-sundogs', 'sun-pillars'],
+    pairingFlags: ['salt-mirage', 'halo-sundogs'],
   },
   {
     id: 'painted-badlands-hoodoos',

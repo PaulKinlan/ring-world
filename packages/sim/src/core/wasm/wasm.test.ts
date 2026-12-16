@@ -22,9 +22,12 @@ import { wrapPos, wrapPosBatch, wrapPosTs } from '../pos.ts';
 import { createWorld, setRing } from '../world.ts';
 import { CORE_MATH_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  CORE_MATH_WASM_IDLE_MS,
   decodeCoreKernelBase64,
+  disposeCoreMathWasmInstance,
   getCoreMathWasmRuntime,
   isCoreWasmActive,
+  resetCoreMathWasmCacheForTests,
   setForceCoreTsFallback,
 } from './runtime.ts';
 
@@ -45,10 +48,13 @@ function resolveWat2Wasm(): string | null {
 
 describe('sim/core WAT/WASM pos/path/look kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     setForceCoreTsFallback(false);
+    resetCoreMathWasmCacheForTests();
   });
 
-  it('ships a <= 4,096 B zero-import module matching core-math-kernel.wasm, bytes.ts, and build.ts --check', async () => {
+  it('ships a <= 4,096 B zero-import module matching core-math-kernel.wasm, bytes.ts, fixed-width SIMD (0 relaxed), and build.ts --check', async () => {
     const bytes = new Uint8Array(readFileSync(wasmPath));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
@@ -56,6 +62,12 @@ describe('sim/core WAT/WASM pos/path/look kernel', () => {
 
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    const wat = readFileSync(join(wasmDir, 'core-math-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16|i64x2)\./);
+    expect(wat).not.toMatch(/relaxed_/);
+    const rtSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8');
+    expect(rtSrc).not.toContain('Date.now');
 
     expect(isCoreWasmActive()).toBe(true);
     const rt = getCoreMathWasmRuntime();
@@ -417,5 +429,35 @@ describe('sim/core WAT/WASM pos/path/look kernel', () => {
     expect(mWasmAngle.normalisedMs).toBeLessThan(200);
     expect(mWasmLook.normalisedMs).toBeLessThan(200);
     expect(mWasmTraj.normalisedMs).toBeLessThan(400);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    resetCoreMathWasmCacheForTests();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    const r1 = getCoreMathWasmRuntime();
+    expect(r1).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CORE_MATH_WASM_IDLE_MS - 50);
+    expect(getCoreMathWasmRuntime()).toBe(r1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CORE_MATH_WASM_IDLE_MS + 10);
+    const r2 = getCoreMathWasmRuntime();
+    expect(r2).not.toBeNull();
+    expect(r2).not.toBe(r1);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeCoreMathWasmInstance();
+    const r3 = getCoreMathWasmRuntime();
+    expect(r3).not.toBeNull();
+    expect(r3).not.toBe(r2);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

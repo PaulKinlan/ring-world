@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { CORAL_ATOLL_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CORAL_ATOLL_WASM_MAX_BYTES = 4096;
@@ -158,11 +159,24 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: CoralAtollWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeCoralAtollWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function getCoralAtollWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
 export function setCoralAtollWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetCoralAtollWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -203,7 +217,10 @@ export function getCoralAtollWasmModule(): WebAssembly.Module | null {
 
 function getOrCreateRuntime(): CoralAtollWasmRuntime | null {
   if (disabledForTest) return null;
-  if (cachedRuntime !== null) return cachedRuntime;
+  if (cachedRuntime !== null) {
+    idleController.touch();
+    return cachedRuntime;
+  }
   const mod = getCoralAtollWasmModule();
   if (!mod) return null;
   try {
@@ -243,6 +260,7 @@ function getOrCreateRuntime(): CoralAtollWasmRuntime | null {
       cellCellsS: -1,
       cellBandPhase: Number.NaN,
     };
+    idleController.touch();
     return cachedRuntime;
   } catch {
     return null;
@@ -403,6 +421,7 @@ export function evalCoralAtollTileWasm(
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
 
+  idleController.touch();
   return {
     heights,
     material,

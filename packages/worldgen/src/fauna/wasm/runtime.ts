@@ -14,6 +14,7 @@ import {
   type RingContext,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { FAUNA_PLACE_KERNEL_WASM_B64 } from './bytes.ts';
@@ -117,14 +118,23 @@ let runtime: FaunaPlaceKernelRuntime | null = null;
 let wasmUnavailable = false;
 let disabledForTest = false;
 const rowBuilderScratch = { yB: 0, bands: 0 };
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
 
-/** Returns the raw compiled `fauna-place-kernel.wasm` bytes (3,164 bytes <= 4,096). */
+/** Releases the 1-page fauna WASM instance while keeping the compiled Module cached. */
+export function disposeFaunaWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Returns the raw compiled `fauna-place-kernel.wasm` bytes (<= 4,096 B). */
 export function getFaunaPlaceKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeBase64(FAUNA_PLACE_KERNEL_WASM_B64);
   return cachedBytes;
 }
 
-function getWasmModule(): WebAssembly.Module | null {
+/** Returns the cached compiled `fauna-place-kernel.wasm` Module, or `null` if unavailable. */
+export function getFaunaWasmModule(): WebAssembly.Module | null {
   if (wasmUnavailable || disabledForTest) return null;
   if (cachedModule !== null) return cachedModule;
   try {
@@ -142,8 +152,11 @@ function getWasmModule(): WebAssembly.Module | null {
 
 function getRuntime(): FaunaPlaceKernelRuntime | null {
   if (disabledForTest || wasmUnavailable) return null;
-  if (runtime !== null) return runtime;
-  const mod = getWasmModule();
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
+  const mod = getFaunaWasmModule();
   if (mod === null) return null;
   try {
     dsin(0);
@@ -180,6 +193,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
       outBaseH: new Float64Array(buffer, 10496, FAUNA_WASM_MAX_POINTS),
       lastCtxRef: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

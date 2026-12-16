@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { PLANT_TILE_LEVEL } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { evalSpeciesHabitatBatch, getPlantContext } from '../placement/density.ts';
 import { placePlants } from '../placement/place.ts';
 import { LIFE_PASS2_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeLifePass2WasmInstance,
   getLifePass2Kernel,
   getLifePass2WasmModule,
   isLifePass2WasmEnabled,
@@ -261,5 +262,47 @@ describe('worldgen-life-pass2-wasm (#736, #2376)', () => {
 
     // Real budget <= 0.08 ms / 4096-cell batch; Rule-9 10x CI cap <= 0.80 ms
     expect(wasmPerBatchMs).toBeLessThan(0.8);
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0, 0 memory.grow) and disposes idle instance at 1000 ms', () => {
+    const wat = readFileSync(resolve(wasmDir, 'life-pass2-kernel.wat'), 'utf8');
+    const watNoComments = wat.replace(/;;.*$/gm, '');
+    const v128Ops = watNoComments.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = watNoComments.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+    expect(watNoComments).not.toContain('memory.grow');
+    const diskBytes = new Uint8Array(readFileSync(resolve(wasmDir, 'life-pass2-kernel.wasm')));
+    expect(diskBytes.includes(0xfd)).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      disposeLifePass2WasmInstance();
+      const mod = getLifePass2WasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        expect(getLifePass2Kernel()).not.toBeNull();
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(999);
+        expect(getLifePass2Kernel()).not.toBeNull();
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(1000);
+        expect(getLifePass2Kernel()).not.toBeNull();
+        expect(instCount).toBe(2);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -21,7 +21,6 @@ import {
   PACKED_CROSSING_BYTES,
   PACKED_FEATURE_BYTES,
   PACKED_LAKE_BYTES,
-  PACKED_LAKE_FLAGS_OFFSET,
   PACKED_NETWORK_HEADER_BYTES,
   packedNetworkLayout,
   WATER_NETWORK_VERSION,
@@ -35,6 +34,12 @@ import {
   CELL_SEA,
   type WaterNetwork,
 } from '../water/network/tree.ts';
+import {
+  accumulateCellOverlap,
+  accumulatePackedNetworkTs,
+  applyInlandWaterBandTs,
+  cellRowBounds,
+} from './preview/wasm/fallback-ts.ts';
 import {
   accumulatePackedNetworkWasm,
   applyInlandWaterBandWasm,
@@ -294,75 +299,6 @@ export function createOverviewInlandWaterForSpec(
   );
 }
 
-const cellRowBounds: [number, number] = [0, -1];
-
-function accumulateCellOverlap(
-  w: OverviewInlandWater,
-  half: number,
-  invTexelS: number,
-  cellA: number,
-  ua: number,
-  ub: number,
-  ya: number,
-  yb: number,
-  sa: number,
-  sb: number,
-  areaM2: number,
-  level: number,
-): boolean {
-  if (sb <= sa) return false;
-  const xa = Math.floor(sa * invTexelS);
-  // Subtract epsilon in texel space (not metre space) so large great-ring coordinates
-  // (sb ~ 1e12 m, ulp ~ 1e-4 m) do not swallow 1e-9 and miss the single-texel fast path.
-  const xb = Math.max(xa, Math.floor(sb * invTexelS - 1e-9));
-  if (!Number.isSafeInteger(xa) || !Number.isSafeInteger(xb) || xb < xa || xb - xa > w.width) {
-    return false;
-  }
-  const texelS = w.texelS;
-  const texelU = w.texelU;
-  const width = w.width;
-  const coverM2 = w.coverM2;
-  const levelM = w.levelM;
-  if (ya === yb && xa === xb) {
-    const ty0 = ya * texelU - half;
-    const du = Math.min(ub, ty0 + texelU) - Math.max(ua, ty0);
-    if (du <= 0) return false;
-    const tx0 = xa * texelS;
-    const ds = Math.min(sb, tx0 + texelS) - Math.max(sa, tx0);
-    if (ds <= 0) return false;
-    const x = xa >= 0 && xa < width ? xa : floorMod(xa, width);
-    const t = ya * width + x;
-    coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-    if (Number.isFinite(level) && level < (levelM[t] as number)) levelM[t] = level;
-    cellRowBounds[0] = ya;
-    cellRowBounds[1] = ya + 1;
-    return true;
-  }
-  let r0 = w.height;
-  let r1 = -1;
-  for (let y = ya; y <= yb; y++) {
-    const ty0 = y * texelU - half;
-    const du = Math.min(ub, ty0 + texelU) - Math.max(ua, ty0);
-    if (du <= 0) continue;
-    const rowBase = y * width;
-    for (let xu = xa; xu <= xb; xu++) {
-      const tx0 = xu * texelS;
-      const ds = Math.min(sb, tx0 + texelS) - Math.max(sa, tx0);
-      if (ds <= 0) continue;
-      const x = xu >= 0 && xu < width ? xu : floorMod(xu, width);
-      const t = rowBase + x;
-      coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-      if (Number.isFinite(level) && level < (levelM[t] as number)) levelM[t] = level;
-      if (y < r0) r0 = y;
-      if (y + 1 > r1) r1 = y + 1;
-    }
-  }
-  if (r1 <= r0) return false;
-  cellRowBounds[0] = r0;
-  cellRowBounds[1] = r1;
-  return true;
-}
-
 /**
  * Add one province's lakes and rivers. Returns the `[start, end)` rows it touched, or null
  * when it adds nothing (dry, no lakes, or already added).
@@ -552,71 +488,25 @@ export function addPackedNetworkToOverview(
     return wasmTouched;
   }
 
-  const W = spec.widthM;
-  const half = W * 0.5;
-  const invTexelS = 1 / w.texelS;
-  const flags = new Uint8Array(buf, L.flags, n);
-  const levelOff = L.level;
-  const widthOff = L.width;
-  const lakeIndexOff = L.lakeIndex;
-
-  let r0 = w.height;
-  let r1 = -1;
-  for (let j = 0; j < ny; j++) {
-    const ua = Math.max(originU + j * cellM, -half);
-    const ub = Math.min(originU + (j + 1) * cellM, half);
-    if (ub <= ua) continue;
-    const ya = Math.max(0, Math.min(w.height - 1, Math.floor(((ua + half) / W) * w.height)));
-    const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
-    if (yb < ya) continue;
-    const rowOff = j * nx;
-    for (let i = 0; i < nx; i++) {
-      const idx = rowOff + i;
-      const f = flags[idx] as number;
-      if ((f & CELL_IN) === 0 || (f & CELL_SEA) !== 0) continue;
-      let areaM2 = 0;
-      if ((f & CELL_LAKE) !== 0) {
-        const lakeIdx = v.getUint16(lakeIndexOff + 2 * idx, true);
-        if (lakeIdx >= nl) continue;
-        const lakeFlags = v.getUint8(
-          lakeAt + lakeIdx * PACKED_LAKE_BYTES + PACKED_LAKE_FLAGS_OFFSET,
-        );
-        if ((lakeFlags & LAKE_EPHEMERAL) !== 0) continue;
-        areaM2 = cellA;
-      } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
-        const riverW = v.getFloat32(widthOff + 4 * idx, true);
-        if (!Number.isFinite(riverW) || riverW <= 0) continue;
-        areaM2 = Math.min(riverW, cellM) * cellM;
-      } else {
-        continue;
-      }
-      const sa = originS + i * cellM;
-      if (
-        accumulateCellOverlap(
-          w,
-          half,
-          invTexelS,
-          cellA,
-          ua,
-          ub,
-          ya,
-          yb,
-          sa,
-          sa + cellM,
-          areaM2,
-          v.getFloat32(levelOff + 4 * idx, true),
-        )
-      ) {
-        if (cellRowBounds[0] < r0) r0 = cellRowBounds[0];
-        if (cellRowBounds[1] > r1) r1 = cellRowBounds[1];
-      }
-    }
-  }
-  if (r1 > r0) {
+  const tsTouched = accumulatePackedNetworkTs(
+    spec.widthM,
+    w,
+    buf,
+    v,
+    L,
+    nx,
+    ny,
+    nl,
+    lakeAt,
+    originS,
+    originU,
+    cellM,
+    cellA,
+  );
+  if (tsTouched !== null) {
     markInlandWaterDirtyFromJs(w);
-    return [r0, r1];
   }
-  return null;
+  return tsTouched;
 }
 
 /**
@@ -704,34 +594,5 @@ export function applyInlandWater(
       return wasmChanged;
     }
   }
-  const invWidth = 1 / w.width;
-  let changed = false;
-  for (let y = yStart; y < yEnd; y++) {
-    for (let x = 0; x < w.width; x++) {
-      if (optionBBandPairs > 0 && floorMod((x + 0.5) * invWidth * optionBBandPairs, 1) >= 0.5) {
-        continue;
-      }
-      const t = y * w.width + x;
-      const cover = w.coverM2[t] as number;
-      if (!(cover >= need)) continue;
-      const o = ((y - r0) * w.width + x) * 4;
-      // Sea from the coarse map stays as it is; texels stamped before may still be lowered.
-      if (band.albedo[o + 3] === 255 && w.stamped[t] === 0) continue;
-      if (band.albedo[o + 3] !== 255) {
-        band.albedo[o] = w.rgb[0] as number;
-        band.albedo[o + 1] = w.rgb[1] as number;
-        band.albedo[o + 2] = w.rgb[2] as number;
-        band.albedo[o + 3] = 255;
-        w.stamped[t] = 1;
-        changed = true;
-      }
-      const h = (y - r0) * w.width + x;
-      const level = Math.fround(w.levelM[t] as number);
-      if (level < (band.heights[h] as number)) {
-        band.heights[h] = level;
-        changed = true;
-      }
-    }
-  }
-  return changed;
+  return applyInlandWaterBandTs(w, band, r0, yStart, yEnd, need, optionBBandPairs);
 }

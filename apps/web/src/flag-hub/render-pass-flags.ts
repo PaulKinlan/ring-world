@@ -3,7 +3,6 @@
 // `@arcward/render` (whose barrel pulls 160+ pass modules into Vitest and bundle chunks).
 // Exact 1:1 parity against live `PASS_METADATA` is enforced by `skeleton/wire.test.ts`.
 export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[] = Object.freeze([
-  ['airglow-limb', 'airglow-limb'],
   ['alpine-spindrift', 'alpine-spindrift'],
   ['ambient', 'render-ambient'],
   ['arch-earthshine', 'arch-earthshine'],
@@ -16,7 +15,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['atmosphere-hifi', 'atmo-hifi'],
   ['avatars', 'explorer-avatars'],
   ['axial-beams', 'axial-beams'],
-  ['banner-clouds', 'banner-clouds'],
   ['blossom-drift', 'blossom-drift'],
   ['brash-ice', 'brash-ice'],
   ['builders-gate', 'builders-gate'],
@@ -28,7 +26,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['canyon-swifts', 'canyon-swifts'],
   ['caves-lighting', 'caves-lighting'],
   ['chord-arc', 'chord-arc'],
-  ['cirrus-wisps', 'cirrus-wisps'],
   ['cliff-spray', 'cliff-spray'],
   ['cloud-glories', 'cloud-glories'],
   ['cloud-lightning', 'cloud-lightning'],
@@ -51,7 +48,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['endcap-veil', 'endcap-veil'],
   ['fauna', 'fauna'],
   ['galactic-band', 'galactic-band'],
-  ['gegenschein', 'gegenschein'],
   ['geothermal-plumes', 'geothermal-plumes'],
   ['glacier-calving', 'glacier-calving'],
   ['glass-hud', 'glass-hud'],
@@ -123,7 +119,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['subsun-glitter', 'subsun-glitter'],
   ['summit-alpenglow', 'summit-alpenglow'],
   ['sun-glitter', 'sun-glitter'],
-  ['sun-pillars', 'sun-pillars'],
   ['sun-shafts', 'sun-shafts'],
   ['surfaces', 'surfaces'],
   ['survey-lens', 'gear'],
@@ -136,7 +131,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['trees', 'render-trees'],
   ['twilight-arch', 'twilight-arch'],
   ['underground-caves', 'underground-caves'],
-  ['upper-sprites', 'upper-sprites'],
   ['valley-mist', 'valley-mist'],
   ['volcanic-embers', 'volcanic-embers'],
   ['warp-streaks', 'warp-streaks'],

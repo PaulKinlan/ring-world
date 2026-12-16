@@ -1238,4 +1238,107 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     const forcedBlock = SYSTEM_SPACE_V3_CSS.slice(forcedIdx);
     expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
   });
+
+  it('preserves terrainVersion=2 across Orrery jumpToSystem while leaving v1 omitted (#7010)', () => {
+    const v2Base = ringSpecFromName(
+      'salt-reef',
+      { ringClass: 'small' },
+      { terrainVersion: 2 },
+    ).spec;
+    const { doc } = fakeDoc();
+    const updates: Array<{ spec: RingSpec }> = [];
+    const ctrlV2 = attachSystemSpace(
+      {
+        spec: v2Base,
+        address: { ring: v2Base.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 12, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 12, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 4,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        sim: { send: () => {}, on: () => () => {} } as unknown as NonNullable<
+          Parameters<typeof attachSystemSpace>[0]['sim']
+        >,
+        updateRing: (next) => updates.push(next),
+      },
+      { doc, pollMs: 0, storage: null },
+    );
+    expect(ctrlV2.jumpToSystem('pale-span', 'gate')).toBe(true);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.spec.name).toBe('pale-span');
+    expect(updates[0]?.spec.terrainVersion).toBe(2);
+    ctrlV2.stop();
+
+    const v1Base = ringSpecFromName('salt-reef', { ringClass: 'small' }).spec;
+    const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'location');
+    try {
+      const updatesV1: Array<{ spec: RingSpec }> = [];
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        value: { search: '?terrainVersion=1' },
+      });
+      const ctrlV1 = attachSystemSpace(
+        {
+          spec: v1Base,
+          address: { ring: v1Base.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+          flags: [SYSTEM_SPACE_FLAG],
+          readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 12, u: 0, h: 10 }, look: [0, 0] }),
+          readCurrentView: () => ({
+            pos: { ts0: 0, s: 12, u: 0, h: 10 },
+            look: [0, 0],
+            timeS: 4,
+            mode: 'walk',
+          }),
+          onRingChange: () => () => {},
+          sim: { send: () => {}, on: () => () => {} } as unknown as NonNullable<
+            Parameters<typeof attachSystemSpace>[0]['sim']
+          >,
+          updateRing: (next) => updatesV1.push(next),
+        },
+        { doc, pollMs: 0, storage: null },
+      );
+      expect(ctrlV1.jumpToSystem('pale-span', 'jump-drive')).toBe(true);
+      expect(updatesV1[0]?.spec.terrainVersion).toBeUndefined();
+      ctrlV1.stop();
+
+      const updatesQueryV2: Array<{ spec: RingSpec }> = [];
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        value: { search: '?class=small&terrainVersion=2' },
+      });
+      const ctrlQueryV2 = attachSystemSpace(
+        {
+          spec: v1Base,
+          address: { ring: v1Base.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+          flags: [SYSTEM_SPACE_FLAG],
+          readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 12, u: 0, h: 10 }, look: [0, 0] }),
+          readCurrentView: () => ({
+            pos: { ts0: 0, s: 12, u: 0, h: 10 },
+            look: [0, 0],
+            timeS: 4,
+            mode: 'walk',
+          }),
+          onRingChange: () => () => {},
+          sim: { send: () => {}, on: () => () => {} } as unknown as NonNullable<
+            Parameters<typeof attachSystemSpace>[0]['sim']
+          >,
+          updateRing: (next) => updatesQueryV2.push(next),
+        },
+        { doc, pollMs: 0, storage: null },
+      );
+      expect(ctrlQueryV2.jumpToSystem('pale-span', 'gate')).toBe(true);
+      expect(updatesQueryV2[0]?.spec.terrainVersion).toBe(2);
+      ctrlQueryV2.stop();
+    } finally {
+      if (prevDesc) {
+        Object.defineProperty(globalThis, 'location', prevDesc);
+      } else {
+        delete (globalThis as { location?: unknown }).location;
+      }
+    }
+  });
 });

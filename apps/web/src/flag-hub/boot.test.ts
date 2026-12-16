@@ -358,7 +358,7 @@ describe('flag-hub/boot (#1413)', () => {
     expect(perCallMs).toBeLessThan(0.5);
   });
 
-  it('guards stub docs, .aw-ui[hidden], non-iterable applyFlags, throwing navigate, and isolated stop()', () => {
+  it('guards stub docs, .aw-ui.aw-clean, non-iterable applyFlags, throwing navigate, and isolated stop()', () => {
     const keyEv = {
       defaultPrevented: false,
       repeat: false,
@@ -378,7 +378,7 @@ describe('flag-hub/boot (#1413)', () => {
 
     const hiddenUiDoc = {
       activeElement: null,
-      querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+      querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? {} : null),
     } as unknown as Document;
     expect(shouldIgnoreFlagHubHotkey(keyEv, hiddenUiDoc)).toBe(true);
 

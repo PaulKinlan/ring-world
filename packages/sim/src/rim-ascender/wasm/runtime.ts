@@ -101,9 +101,57 @@ interface RimAscenderWasmInstance {
   readonly reentryRaw: Float64Array;
 }
 
+export const RIM_ASCENDER_WASM_IDLE_MS = 1000;
+
 let wasmEnabled = true;
-let wasmInitAttempted = false;
+let cachedModule: WebAssembly.Module | null | undefined;
 let wasmInstance: RimAscenderWasmInstance | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let idleTouched = false;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  idleTouched = false;
+}
+
+function armIdleTimer(): void {
+  if (typeof setTimeout !== 'function') return;
+  idleTouched = false;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    if (idleTouched) {
+      armIdleTimer();
+      return;
+    }
+    disposeRimAscenderWasmInstance();
+  }, RIM_ASCENDER_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+function touchIdleTimer(): void {
+  if (idleTimer !== null) {
+    idleTouched = true;
+    return;
+  }
+  armIdleTimer();
+}
+
+/** Releases the live 64 KiB WASM instance while retaining the compiled `WebAssembly.Module`. */
+export function disposeRimAscenderWasmInstance(): void {
+  clearIdleTimer();
+  wasmInstance = null;
+}
+
+/** Returns current live WASM linear memory bytes (`65,536` active, `0` idle). */
+export function getRimAscenderWasmMemoryBytes(): number {
+  return wasmInstance ? wasmInstance.exports.memory.buffer.byteLength : 0;
+}
 
 function normZero(n: number): number {
   return !Number.isFinite(n) || n === 0 ? 0 : n;
@@ -111,25 +159,31 @@ function normZero(n: number): number {
 
 function ensureWasmInstance(): RimAscenderWasmInstance | null {
   if (!wasmEnabled) return null;
-  if (wasmInitAttempted) return wasmInstance;
-  wasmInitAttempted = true;
+  if (wasmInstance !== null) {
+    touchIdleTimer();
+    return wasmInstance;
+  }
+  if (cachedModule === null) return null;
   if (
     typeof WebAssembly === 'undefined' ||
     typeof WebAssembly.Module !== 'function' ||
     typeof WebAssembly.Instance !== 'function'
   ) {
-    wasmInstance = null;
+    cachedModule = null;
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(DECODED_WASM_BYTES as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === undefined) {
+      cachedModule = new WebAssembly.Module(DECODED_WASM_BYTES as unknown as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as RimAscenderKernelExports;
     if (
       !(exp.memory instanceof WebAssembly.Memory) ||
       typeof exp.solve_climb_profile !== 'function' ||
       typeof exp.solve_reentry_profile !== 'function'
     ) {
+      cachedModule = null;
       wasmInstance = null;
       return null;
     }
@@ -144,7 +198,9 @@ function ensureWasmInstance(): RimAscenderWasmInstance | null {
         MAX_RAW_REENTRY_SAMPLES * REENTRY_SAMPLE_STRIDE_F64,
       ),
     };
+    armIdleTimer();
   } catch {
+    cachedModule = null;
     wasmInstance = null;
   }
   return wasmInstance;
@@ -172,7 +228,8 @@ export function isRimAscenderWasmEnabled(): boolean {
 /** Resets lazy WASM instantiation state for deterministic fallback & fault-injection tests. */
 export function resetRimAscenderWasmRuntimeForTest(): void {
   wasmEnabled = true;
-  wasmInitAttempted = false;
+  clearIdleTimer();
+  cachedModule = undefined;
   wasmInstance = null;
 }
 

@@ -16,6 +16,7 @@ import { CLOUD_FOREST_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   CLOUD_FOREST_WASM_MAX_PAGES,
   decodeCloudForestWasmBase64,
+  disposeCloudForestWasmInstance,
   evalCloudForestTileWasm,
   getCloudForestTileRuntime,
   getCloudForestWasmBytes,
@@ -28,6 +29,10 @@ const wasmDir = dirname(fileURLToPath(import.meta.url));
 
 function stripWatComments(src: string): string {
   return src.replace(/;;.*$/gm, '');
+}
+
+function stripTsComments(src: string): string {
+  return src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
 interface ParitySummary {
@@ -89,19 +94,28 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
 
 describe('cloud-forest-kernel WAT/WASM module for cloud-forest-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setCloudForestWasmDisabledForTest(false);
     resetCloudForestWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), LUT-decoded, and passes --check', () => {
+  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), fixed-width SIMD, LUT-decoded, Date.now-free, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'cloud-forest-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const strippedWat = stripWatComments(watSrc);
+    expect(strippedWat).not.toContain('memory.grow');
+    expect(strippedWat).toMatch(/\b(i32x4|f64x2|f32x4)\./);
+    expect(strippedWat).not.toMatch(/\brelaxed_/);
+    expect(watSrc).toContain('(memory (export "mem") 2 2)');
+
+    const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
 
     const runtimeBytes = getCloudForestWasmBytes();
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'cloud-forest-kernel.wasm')));
     expect(runtimeBytes.byteLength).toBeGreaterThan(0);
     expect(runtimeBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(runtimeBytes.includes(0xfd)).toBe(true);
     expect(Buffer.compare(runtimeBytes, diskBytes)).toBe(0);
 
     const decodedLut = decodeCloudForestWasmBase64(CLOUD_FOREST_KERNEL_WASM_B64);
@@ -125,9 +139,8 @@ describe('cloud-forest-kernel WAT/WASM module for cloud-forest-v1 (Refs #736, #2
     const rt = getCloudForestTileRuntime(ctx, 12);
     expect(rt).not.toBeNull();
     if (rt) {
-      expect(rt.exports.mem.buffer.byteLength).toBeLessThanOrEqual(
-        CLOUD_FOREST_WASM_MAX_PAGES * 65_536,
-      );
+      expect(rt.exports.mem.buffer.byteLength).toBe(CLOUD_FOREST_WASM_MAX_PAGES * 65_536);
+      expect(() => rt.exports.mem.grow(1)).toThrow(RangeError);
     }
 
     if (resolveWat2Wasm() !== null) {
@@ -361,5 +374,44 @@ describe('cloud-forest-kernel WAT/WASM module for cloud-forest-v1 (Refs #736, #2
 
     // Rule-9 absolute normalisedMs cap only (real budget 2 ms -> 10x CI cap 20 ms; zero wall-clock ratio assertions).
     expect(wasmBudget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('disposes cached WASM instance after 1,000 ms idle and re-instantiates with 0-ULP parity', () => {
+    vi.useFakeTimers();
+    const spec = ringSpecFromName('cloud-forest-idle-dispose', {
+      ...presets.small,
+      generator: 'cloud-forest-v1',
+    }).spec;
+    const ctx = ringContext(spec);
+    const key = { level: 0, ts: 6, tu: 2 };
+
+    setCloudForestWasmDisabledForTest(true);
+    const tsTile = cloudForestV1Generator.generateTile(ctx, key);
+    setCloudForestWasmDisabledForTest(false);
+
+    const beforeIdle = cloudForestV1Generator.generateTile(ctx, key);
+    expect(beforeIdle.heights).toEqual(tsTile.heights);
+    expect(beforeIdle.material).toEqual(tsTile.material);
+
+    const rt1 = getCloudForestTileRuntime(ctx, 12);
+    expect(rt1).not.toBeNull();
+    vi.advanceTimersByTime(999);
+    expect(getCloudForestTileRuntime(ctx, 12)).toBe(rt1);
+
+    vi.advanceTimersByTime(1);
+    const rt2 = getCloudForestTileRuntime(ctx, 12);
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+
+    disposeCloudForestWasmInstance();
+    const rt3 = getCloudForestTileRuntime(ctx, 12);
+    expect(rt3).not.toBeNull();
+    expect(rt3).not.toBe(rt2);
+
+    const afterIdle = cloudForestV1Generator.generateTile(ctx, key);
+    expect(afterIdle.heights).toEqual(tsTile.heights);
+    expect(afterIdle.material).toEqual(tsTile.material);
+    expect(afterIdle.minH).toBe(tsTile.minH);
+    expect(afterIdle.maxH).toBe(tsTile.maxH);
   });
 });

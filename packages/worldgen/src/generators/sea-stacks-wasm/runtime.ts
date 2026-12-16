@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { SEA_STACKS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const SEA_STACKS_WASM_MAX_BYTES = 4096;
@@ -160,6 +161,20 @@ let moduleLoadAttempted = false;
 let cachedRuntime: SeaStacksWasmRuntime | null = null;
 let runtimeLoadAttempted = false;
 let testDisabled = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+  runtimeLoadAttempted = false;
+});
+
+/** Releases the 2-page sea-stacks WASM instance while keeping the compiled Module cached. */
+export function disposeSeaStacksWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getSeaStacksWasmMemoryBytesForTest(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
 
 export function getSeaStacksWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) {
@@ -189,6 +204,7 @@ export function setSeaStacksWasmDisabledForTest(disabled: boolean): void {
 }
 
 export function resetSeaStacksWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   moduleLoadAttempted = false;
@@ -277,6 +293,7 @@ export function getSeaStacksTileRuntime(
     rt.cachedRidgedSeed = rSeed;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -396,6 +413,7 @@ export function evalSeaStacksTileWasm(
     ids.rock,
     ids.grass,
   );
+  idleController.touch();
 
   const heights = new Float32Array(HEIGHT_COUNT);
   heights.set(rt.outHeightsView);

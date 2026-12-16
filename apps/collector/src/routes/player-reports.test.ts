@@ -208,7 +208,7 @@ describe('POST /_/report', () => {
     // Reporter 1 reports via POST /_/report -> stored in both player_reports and shared_trace_reports.
     const first = await post(
       { ...build, kind: 'trace', targetId: 'trace-rep-01', reason: 'griefing', note: 'bad route' },
-      r1.human,
+      { ...r1.human, 'CF-Connecting-IP': '192.0.2.1' },
     );
     expect(first.status).toBe(201);
     expect(d1.rows('SELECT target_kind, target_id, note FROM player_reports')).toEqual([
@@ -234,18 +234,38 @@ describe('POST /_/report', () => {
       hiddenGlobally: false,
     });
 
-    // Two more distinct reporters trigger global auto-hide (3 distinct reporters) and bump rev.
-    expect(
-      (await post({ ...build, kind: 'trace', targetId: 'trace-rep-01' }, r2.human)).status,
-    ).toBe(201);
-    expect(
-      (await post({ ...build, kind: 'trace', targetId: 'trace-rep-01' }, r3.human)).status,
-    ).toBe(201);
+    // Same /24 across both routes: three identities, only one network.
+    const target = { ...build, kind: 'trace', targetId: 'trace-rep-01' };
+    expect((await post(target, { ...r2.human, 'CF-Connecting-IP': '192.0.2.2' })).status).toBe(201);
+    const direct = (ip: string) =>
+      handleSharedTraces(
+        new Request('https://arcward.app/_/w/amber-hollow/traces/trace-rep-01/report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+          body: JSON.stringify({ reason: 'spam' }),
+        }),
+        env,
+      );
+    expect(await (await direct('192.0.2.3')).json()).toMatchObject({
+      reported: true,
+      hiddenGlobally: false,
+    });
+    expect((await post(target, { ...r3.human, 'CF-Connecting-IP': '2001:db8:1::1' })).status).toBe(
+      201,
+    );
+    expect(await (await direct('2001:0db8:0001:ffff::2')).json()).toMatchObject({
+      reported: true,
+      hiddenGlobally: false,
+    });
+    expect(await (await direct('2001:db8:2::1')).json()).toMatchObject({
+      reported: true,
+      hiddenGlobally: true,
+    });
     expect(
       d1.rows<{ hidden: number; report_count: number; rev: number }>(
         'SELECT hidden, report_count, rev FROM shared_traces WHERE trace_id = ?',
         'trace-rep-01',
       ),
-    ).toEqual([{ hidden: 1, report_count: 3, rev: 2 }]);
+    ).toEqual([{ hidden: 1, report_count: 6, rev: 2 }]);
   });
 });

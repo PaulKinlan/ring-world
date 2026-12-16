@@ -24,7 +24,12 @@ import {
   safePresenceSend,
   sanitizeStoredHeartbeat,
 } from './ring-presence-ws.ts';
-import { noStoreJson, noStoreMethodNotAllowed, parseBoolParam } from './shard-helpers.ts';
+import {
+  noStoreJson,
+  noStoreMethodNotAllowed,
+  parseBoolParam,
+  socketAuthor,
+} from './shard-helpers.ts';
 import {
   type DoStateLike,
   type DoWebSocketLike,
@@ -325,7 +330,10 @@ export class RingPresenceDO {
       return noStoreJson({ error: 'heartbeat must be an object' }, 400);
     }
     const body = parsed as Record<string, unknown>;
-    const author = validatePresenceAuthor(own(body, 'authorId'), own(body, 'actorKind'));
+    const authorId = own(body, 'authorId');
+    const author = validatePresenceAuthor(authorId, own(body, 'actorKind'), {
+      allowServerMintedAgent: request.headers.get('x-arcward-author-id') === authorId,
+    });
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
@@ -391,10 +399,7 @@ export class RingPresenceDO {
   }
 
   async #handleWsUpgrade(request: Request, url: URL): Promise<Response> {
-    const author = validatePresenceAuthor(
-      request.headers.get('x-arcward-author-id') ?? url.searchParams.get('authorId'),
-      request.headers.get('x-arcward-actor-kind') ?? url.searchParams.get('actorKind') ?? 'human',
-    );
+    const author = socketAuthor(request, url);
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },

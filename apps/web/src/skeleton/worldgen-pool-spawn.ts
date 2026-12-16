@@ -5,7 +5,7 @@ import type { StartViewSidebandWarmRequest } from '../integration/start-view-wor
 import type { Place } from '../world.ts';
 import { yieldToMain } from './frame-yield.ts';
 
-const SECONDARY_WORLDGEN_SPAWN_BATCH = 2;
+const SECONDARY_WORLDGEN_SPAWN_BATCH = 1;
 
 interface SecondaryWorldgenSpawnOptions {
   readonly genCount: number;

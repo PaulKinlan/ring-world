@@ -1,4 +1,4 @@
-// High-altitude orbital cargo contrails & stratospheric glider vapor arcs (`?flags=sky-trails`, order 348).
+// High-altitude orbital cargo contrails & stratospheric glider vapor arcs (`?flags=sky-trails`, order 353).
 // Prepended with `stf16`/`stvec3` aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Uses deltaPosS-backed coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion (or HW ro-depth),
 // shared sunDir/sunColor Mie forward-scatter, hue-preserving HDR cap, polynomial math, and zero derivatives.

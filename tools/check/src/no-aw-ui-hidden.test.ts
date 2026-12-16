@@ -74,7 +74,9 @@ describe('checkNoAwUiHidden', () => {
     }
   });
 
-  it('caps allowlisted legacy .aw-ui[hidden] occurrences and never allows bare [aria-modal="true"]', () => {
+  it('ratchets LEGACY_AW_UI_HIDDEN_ALLOWLIST to 0 entries and enforces cap logic in synthetic checks', () => {
+    expect(Object.keys(LEGACY_AW_UI_HIDDEN_ALLOWLIST)).toEqual([]);
+
     const tmp = mkdtempSync(join(tmpdir(), 'no-aw-ui-allow-'));
     try {
       const targetDir = join(tmp, 'apps', 'web', 'src', 'flag-hub');
@@ -88,7 +90,9 @@ describe('checkNoAwUiHidden', () => {
         ].join('\n'),
       );
 
-      const errors = checkNoAwUiHidden(tmp, NO_AW_UI_HIDDEN_DIRS, LEGACY_AW_UI_HIDDEN_ALLOWLIST);
+      const errors = checkNoAwUiHidden(tmp, NO_AW_UI_HIDDEN_DIRS, {
+        'apps/web/src/flag-hub/boot.ts': 1,
+      });
       expect(errors).toHaveLength(2);
       expect(errors.some((e) => e.startsWith('apps/web/src/flag-hub/boot.ts:2:'))).toBe(true);
       expect(errors.some((e) => e.startsWith('apps/web/src/flag-hub/boot.ts:3:'))).toBe(true);

@@ -5,6 +5,7 @@
 import { floorMod, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dhypot, dsin, dsinBatch, smoothstep } from '@arcward/detmath';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { FIST_OF_GOD_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const FIST_OF_GOD_WASM_MAX_PAGES = 2;
@@ -83,20 +84,11 @@ function hashLane(h: number, v: number): number {
   return Math.imul((t << 17) | (t >>> 15), P4);
 }
 
-function hashY(h: number, y: number): number {
-  let x = (h + Math.imul(y, P3)) | 0;
-  x = Math.imul((x << 17) | (x >>> 15), P4);
-  x ^= x >>> 15;
-  x = Math.imul(x, P2);
-  x ^= x >>> 13;
-  x = Math.imul(x, P3);
-  x ^= x >>> 16;
-  return x >>> 0;
-}
-
 function octaveStartH0(seed32: number, octIdx: number): number {
-  const octSeed = hashY(hashLane(hashSeed(seed32), octIdx), OCTAVE_TAG) | 0;
-  return hashSeed(octSeed);
+  let x = hashLane(hashLane(hashSeed(seed32), octIdx), OCTAVE_TAG);
+  x = Math.imul(x ^ (x >>> 15), P2);
+  x = Math.imul(x ^ (x >>> 13), P3);
+  return hashSeed(x ^ (x >>> 16));
 }
 
 interface FistOfGodWasmExports {
@@ -167,6 +159,15 @@ let cachedRuntime: FistOfGodWasmRuntime | null = null;
 let runtimeLoadAttempted = false;
 let testDisabled = false;
 
+const idle = createWasmIdleController(() => {
+  cachedRuntime = null;
+  runtimeLoadAttempted = false;
+});
+
+export function getFistOfGodResidentBytes(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
+
 export function getFistOfGodWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) {
     cachedBytes = decodeFistOfGodWasmBase64(FIST_OF_GOD_KERNEL_WASM_B64);
@@ -198,8 +199,7 @@ export function resetFistOfGodWasmForTest(): void {
   cachedBytes = null;
   cachedModule = null;
   moduleLoadAttempted = false;
-  cachedRuntime = null;
-  runtimeLoadAttempted = false;
+  idle.dispose();
 }
 
 function initRuntime(): FistOfGodWasmRuntime | null {
@@ -283,6 +283,7 @@ export function getFistOfGodTileRuntime(
     rt.cachedLocalOct = safeOct;
   }
 
+  idle.touch();
   return rt;
 }
 
@@ -311,10 +312,10 @@ function evalFistFlankBlend(
     const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
     const absU = Math.abs(uNorm);
     const rowOff = row * TILE_HEIGHT_SAMPLES;
-    const rowArg = absU * 5.0 + bandPhase;
+    const rowArg = absU * 5.0;
     for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
       const sNorm = colSNormScratch[col] ?? 0;
-      spillArgsScratch[rowOff + col] = sNorm * TWO_PI * spillHarm + rowArg;
+      spillArgsScratch[rowOff + col] = sNorm * TWO_PI * spillHarm + rowArg + bandPhase;
     }
   }
   dsinBatch(spillArgsScratch, spillSinScratch);
@@ -642,14 +643,9 @@ export function evalFistOfGodTileWasm(
     );
   }
 
-  const heights = new Float32Array(HEIGHT_COUNT);
-  heights.set(rt.outHeightsView);
-  const material = new Uint8Array(MAT_COUNT);
-  material.set(rt.outMatView);
-
   return {
-    heights,
-    material,
+    heights: rt.outHeightsView.slice(),
+    material: rt.outMatView.slice(),
     minH: rt.outMinMaxView[0] ?? 0,
     maxH: rt.outMinMaxView[1] ?? 0,
   };

@@ -15,9 +15,11 @@ import { resolveWat2Wasm } from './build.ts';
 import { SALT_FLATS_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeSaltFlatsWasmBase64,
+  disposeSaltFlatsWasmInstance,
   evalSaltFlatsTileWasm,
   getSaltFlatsTileRuntime,
   getSaltFlatsWasmBytes,
+  getSaltFlatsWasmMemoryBytesForTest,
   getSaltFlatsWasmModule,
   resetSaltFlatsWasmForTest,
   SALT_FLATS_WASM_MAX_PAGES,
@@ -360,5 +362,74 @@ describe('salt-flats-kernel WAT/WASM module for salt-flats-v1 (Refs #736, #2219)
 
     // Rule-9 absolute normalisedMs cap only (real budget 2 ms -> 10x CI cap 20 ms; zero wall-clock ratio assertions).
     expect(wasmBudget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('meets L6 budget via measureBudget with zero ratio assertions', async () => {
+    const ctx = ringContext(
+      ringSpecFromName('salt-flats-l6-wasm', {
+        ...presets.small,
+        generator: 'salt-flats-v1',
+      }).spec,
+    );
+
+    setSaltFlatsWasmDisabledForTest(false);
+    const wasmBudget = await measureBudget(
+      () => saltFlatsV1Generator.generateTile(ctx, { level: 6, ts: 0, tu: 0 }),
+      { rounds: 5, warmups: 2 },
+    );
+
+    expect(wasmBudget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('disposes cached WASM memory after 1s idle and re-instantiates cleanly with 0-ULP parity', async () => {
+    resetSaltFlatsWasmForTest();
+    expect(getSaltFlatsWasmMemoryBytesForTest()).toBe(0);
+
+    const ctx = ringContext(
+      ringSpecFromName('salt-flats-idle-wasm', {
+        ...presets.small,
+        generator: 'salt-flats-v1',
+      }).spec,
+    );
+    const runtime = await getSaltFlatsTileRuntime(ctx, 8);
+    expect(runtime).not.toBeNull();
+    expect(getSaltFlatsWasmMemoryBytesForTest()).toBe(SALT_FLATS_WASM_MAX_PAGES * 65_536);
+
+    const before = saltFlatsV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 1 });
+
+    vi.useFakeTimers();
+    try {
+      saltFlatsV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 1 });
+      vi.advanceTimersByTime(999);
+      expect(getSaltFlatsWasmMemoryBytesForTest()).toBe(SALT_FLATS_WASM_MAX_PAGES * 65_536);
+
+      vi.advanceTimersByTime(1);
+      expect(getSaltFlatsWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const reinstantiated = await getSaltFlatsTileRuntime(ctx, 8);
+    expect(reinstantiated).not.toBeNull();
+    expect(getSaltFlatsWasmMemoryBytesForTest()).toBe(SALT_FLATS_WASM_MAX_PAGES * 65_536);
+
+    const after = saltFlatsV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 1 });
+    expect(after.heights).toEqual(before.heights);
+    expect(after.material).toEqual(before.material);
+
+    disposeSaltFlatsWasmInstance();
+    expect(getSaltFlatsWasmMemoryBytesForTest()).toBe(0);
+  });
+
+  it('enforces static 2-page max memory bounds', async () => {
+    const mod = await getSaltFlatsWasmModule();
+    expect(mod).not.toBeNull();
+    if (!mod) {
+      throw new Error('Expected compiled salt-flats WASM module');
+    }
+    const inst = await WebAssembly.instantiate(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(SALT_FLATS_WASM_MAX_PAGES * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
   });
 });

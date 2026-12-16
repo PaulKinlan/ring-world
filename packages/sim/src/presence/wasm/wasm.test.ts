@@ -1,6 +1,6 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   angularOffsetAndChordM,
   batchAngularOffsetsAndChords,
@@ -11,9 +11,13 @@ import type { PresenceActivity, PresenceHeartbeat } from '../types.ts';
 import { SIM_PRESENCE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   batchOffsetsAndChordsTs,
+  disposePresenceWasmInstance,
+  getPresenceWasmMemoryBytes,
   isPresenceWasmActive,
+  PRESENCE_WASM_IDLE_MS,
   projectAndPartitionGroupsTs,
   projectAndPartitionGroupsWasm,
+  resetPresenceWasmCacheForTest,
   setPresenceWasmFallbackForTest,
 } from './index.ts';
 
@@ -286,5 +290,94 @@ describe('sim/presence WAT/WASM kernel parity & memory safety (#1544)', () => {
     expect(batchWasmBench.normalisedMs).toBeLessThan(0.15 * 10);
     expect(projWasmBench.normalisedMs).toBeLessThan(0.15 * 10);
     expect(clusterWasmBench.normalisedMs).toBeLessThan(0.2 * 10 * 2);
+  });
+
+  it('disposes presence WASM instance (including grown memory) after 1000 ms idle while retaining Module', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetPresenceWasmCacheForTest();
+      expect(getPresenceWasmMemoryBytes()).toBe(0);
+
+      const n = 256;
+      const sNorms = new Float64Array(n);
+      const uNorms = new Float64Array(n);
+      const flagsW = new Uint8Array(n);
+      const phiW = new Float64Array(n);
+      const chordW = new Float64Array(n);
+      const archW = new Int32Array(n);
+      const combW = new Int32Array(n);
+      for (let i = 0; i < n; i++) {
+        sNorms[i] = i / n;
+        uNorms[i] = ((i % 7) - 3) * 0.1;
+      }
+
+      const res1 = projectAndPartitionGroupsWasm(
+        n,
+        2_000_000,
+        10_000,
+        0.25,
+        0,
+        0.18,
+        250_000,
+        false,
+        false,
+        sNorms,
+        uNorms,
+        flagsW,
+        phiW,
+        chordW,
+        archW,
+        combW,
+        false,
+      );
+      expect(res1.usedWasm).toBe(true);
+      expect(getPresenceWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(PRESENCE_WASM_IDLE_MS - 1);
+      expect(getPresenceWasmMemoryBytes()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(2);
+      expect(getPresenceWasmMemoryBytes()).toBe(0);
+
+      const flags2 = new Uint8Array(n);
+      const phi2 = new Float64Array(n);
+      const chord2 = new Float64Array(n);
+      const arch2 = new Int32Array(n);
+      const comb2 = new Int32Array(n);
+      const res2 = projectAndPartitionGroupsWasm(
+        n,
+        2_000_000,
+        10_000,
+        0.25,
+        0,
+        0.18,
+        250_000,
+        false,
+        false,
+        sNorms,
+        uNorms,
+        flags2,
+        phi2,
+        chord2,
+        arch2,
+        comb2,
+        false,
+      );
+      expect(res2.usedWasm).toBe(true);
+      expect(res2.archCount).toBe(res1.archCount);
+      expect(res2.nearCount).toBe(res1.nearCount);
+      expect(flags2).toEqual(flagsW);
+      expect(getPresenceWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      disposePresenceWasmInstance();
+      expect(getPresenceWasmMemoryBytes()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      vi.useRealTimers();
+      setPresenceWasmFallbackForTest(false);
+    }
   });
 });

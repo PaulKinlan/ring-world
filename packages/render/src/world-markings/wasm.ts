@@ -1,12 +1,12 @@
 // Zero-import synchronous WASM kernel wrapper for `render/world-markings` stamp atlas baking
 // (`packages/render/src/world-markings/atlas.ts`). Falls back cleanly to pure TS on runtimes
 // without synchronous `WebAssembly.Module` compilation (`workerd`).
-import { MARKING_STAMP_COUNT } from './types.ts';
+import { MARKING_ATLAS_COLS, MARKING_ATLAS_ROWS, MARKING_STAMP_COUNT } from './types.ts';
 import { ATLAS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 
 const OFF_TILE_RANGES = 0x00800;
 const OFF_CMD_STREAM = 0x00900;
-const OFF_ATLAS_OUT = 0x50000;
+const OFF_TILE_OUT = 0x50000;
 const CMD_STRIDE_BYTES = 24;
 
 const OP_SEGMENT = 0;
@@ -219,7 +219,7 @@ export function getWorldMarkingsWasmBytes(): Uint8Array {
 
 interface AtlasWasmExports {
   mem: WebAssembly.Memory;
-  bakeStampAtlas(safeSize: number): void;
+  bakeStampAtlas(safeSize: number, tileIdx: number): void;
 }
 
 const WORLD_MARKINGS_IDLE_RELEASE_MS = 250;
@@ -235,7 +235,7 @@ function clearWorldMarkingsIdleTimer(): void {
   }
 }
 
-/** Releases the 22-page linear WASM instance while keeping the compiled Module cached. */
+/** Releases the 6-page linear WASM instance while keeping the compiled Module cached. */
 export function disposeWorldMarkingsWasmInstance(): void {
   clearWorldMarkingsIdleTimer();
   cachedKernel = undefined;
@@ -336,8 +336,47 @@ export function tryBakeStampAtlasWasm(safeSize: number): Uint8Array | null {
   const kernel = getAtlasWasmKernel();
   if (!kernel) return null;
 
-  kernel.bakeStampAtlas(safeSize);
-  const pixelCount = safeSize * safeSize;
-  const view = new Uint8Array(kernel.mem.buffer, OFF_ATLAS_OUT, pixelCount);
-  return view.slice();
+  const cell = safeSize >> 2;
+  const out = new Uint8Array(safeSize * safeSize);
+
+  if ((cell & 3) === 0) {
+    const cell32 = cell >> 2;
+    const stride32 = safeSize >> 2;
+    const tile32 = new Uint32Array(kernel.mem.buffer, OFF_TILE_OUT, (cell * cell) >> 2);
+    const out32 = new Uint32Array(out.buffer);
+    for (let row = 0; row < MARKING_ATLAS_ROWS; row++) {
+      const baseY = row * cell;
+      for (let col = 0; col < MARKING_ATLAS_COLS; col++) {
+        const tileIdx = row * MARKING_ATLAS_COLS + col;
+        kernel.bakeStampAtlas(safeSize, tileIdx);
+        const baseX32 = (col * cell) >> 2;
+        for (let py = 0; py < cell; py++) {
+          const srcOff = py * cell32;
+          const dstOff = (baseY + py) * stride32 + baseX32;
+          for (let px32 = 0; px32 < cell32; px32++) {
+            out32[dstOff + px32] = tile32[srcOff + px32] as number;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  const tileView = new Uint8Array(kernel.mem.buffer, OFF_TILE_OUT, cell * cell);
+  for (let row = 0; row < MARKING_ATLAS_ROWS; row++) {
+    const baseY = row * cell;
+    for (let col = 0; col < MARKING_ATLAS_COLS; col++) {
+      const tileIdx = row * MARKING_ATLAS_COLS + col;
+      kernel.bakeStampAtlas(safeSize, tileIdx);
+      const baseX = col * cell;
+      for (let py = 0; py < cell; py++) {
+        const srcOff = py * cell;
+        const dstOff = (baseY + py) * safeSize + baseX;
+        for (let px = 0; px < cell; px++) {
+          out[dstOff + px] = tileView[srcOff + px] as number;
+        }
+      }
+    }
+  }
+  return out;
 }

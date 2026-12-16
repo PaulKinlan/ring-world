@@ -525,16 +525,14 @@ export function startApp(opts: AppOptions): App {
   stops.push(() => qualityListeners.clear());
   stops.push(() => ringListeners.clear());
 
-  const initialRect =
-    typeof opts.canvas?.getBoundingClientRect === 'function'
-      ? opts.canvas.getBoundingClientRect()
-      : { width: 0, height: 0 };
-  const initialScaled = scaledCanvasSizeForPreset(
-    initialRect.width,
-    initialRect.height,
-    readDpr(),
-    initialQuality.preset,
-  );
+  // index.html fixes #game at 100vw × 100vh. Seed the swapchain without
+  // flushing pending DOM changes; watchSize refines it from the device box.
+  // Embedded canvases have no such layout contract.
+  const viewport = opts.canvas?.id === 'game' && opts.canvas.ownerDocument?.defaultView;
+  const { width, height } = viewport
+    ? { width: viewport.innerWidth, height: viewport.innerHeight }
+    : (opts.canvas?.getBoundingClientRect?.() ?? { width: 0, height: 0 });
+  const initialScaled = scaledCanvasSizeForPreset(width, height, readDpr(), initialQuality.preset);
   let backingSize: BackingResolution = backingCanvasSizeForPreset(
     initialScaled.width,
     initialScaled.height,

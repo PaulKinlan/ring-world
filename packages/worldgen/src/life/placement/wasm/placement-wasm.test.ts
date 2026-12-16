@@ -1,16 +1,26 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { floorMod, PLANT_TILE_LEVEL, tilesAround } from '@arcward/core';
 import { fbm2, ridged2 } from '@arcward/noise';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext, TERRAIN_OCTAVES } from '../../../context/ring-context.ts';
 import { evalClumpCached, evalCoverCached, getPlantContext } from '../density.ts';
 import { PLANT_GOLDEN_CASES } from '../golden-cases.ts';
 import { placePlants } from '../place.ts';
 import { PLACEMENT_NOISE_WASM_B64, PLACEMENT_PASS1_WASM_B64 } from './bytes.ts';
-import { getPlacementNoiseKernel, setPlacementWasmDisabledForTest } from './runtime.ts';
+import {
+  decodePlacementWasmBase64,
+  disposePlacementWasmInstances,
+  getPlacementNoiseKernel,
+  getPlacementWasmMemoryBytesForTest,
+  PLACEMENT_NOISE_WASM_MAX_PAGES,
+  PLACEMENT_PASS1_WASM_MAX_PAGES,
+  resetPlacementWasmForTest,
+  setPlacementWasmDisabledForTest,
+} from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 const MAX_SYNC_WASM_BYTES = 4096;
@@ -494,5 +504,89 @@ describe('plant placement WAT/WASM kernels (#1087)', () => {
     expect(kernel.out[0]).toBe(0);
     kernel.evalDyPair(Number.NaN, 0, 0, 0, 1, 0);
     expect(kernel.out[0]).toBe(0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetPlacementWasmForTest();
+  });
+
+  it('uses fixed-width WASM SIMD without relaxed opcodes, imports, memory.grow, or Date.now', () => {
+    const modules = [
+      {
+        wat: 'placement-pass1.wat',
+        wasm: 'placement-pass1.wasm',
+        b64: PLACEMENT_PASS1_WASM_B64,
+        pages: PLACEMENT_PASS1_WASM_MAX_PAGES,
+      },
+      {
+        wat: 'placement-noise.wat',
+        wasm: 'placement-noise.wasm',
+        b64: PLACEMENT_NOISE_WASM_B64,
+        pages: PLACEMENT_NOISE_WASM_MAX_PAGES,
+      },
+    ];
+    for (const mod of modules) {
+      const stripped = readFileSync(resolve(wasmDir, mod.wat), 'utf8').replace(/;;.*$/gm, '');
+      expect(stripped).toMatch(/\bv128\b/);
+      expect(stripped).not.toMatch(/\brelaxed_/);
+      expect(stripped).not.toMatch(/\bmemory\.grow\b/);
+      expect(stripped).not.toMatch(/\(\s*import\b/);
+      const bytes = readFileSync(resolve(wasmDir, mod.wasm));
+      const compiled = new WebAssembly.Module(bytes);
+      expect(WebAssembly.Module.imports(compiled)).toHaveLength(0);
+      const inst = new WebAssembly.Instance(compiled);
+      const mem = inst.exports.mem as WebAssembly.Memory;
+      expect(mem.buffer.byteLength).toBe(mod.pages * 65_536);
+      expect(() => mem.grow(1)).toThrow(RangeError);
+      try {
+        const dis = execFileSync('wasm-objdump', ['-d', resolve(wasmDir, mod.wasm)], {
+          encoding: 'utf8',
+        });
+        expect(dis).toMatch(/\b(?:v128|i32x4|i64x2|f64x2|i8x16)\b/);
+        expect(dis).not.toMatch(/relaxed/);
+        expect(dis).not.toMatch(/memory\.grow/);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      const origAtob = globalThis.atob;
+      try {
+        (globalThis as { atob?: unknown }).atob = undefined;
+        expect(Buffer.compare(Buffer.from(decodePlacementWasmBase64(mod.b64)), bytes)).toBe(0);
+      } finally {
+        globalThis.atob = origAtob;
+      }
+    }
+    expect(readFileSync(resolve(wasmDir, 'runtime.ts'), 'utf8')).not.toMatch(/\bDate\.now\s*\(/);
+  });
+
+  it('disposes cached WASM instances after 1,000 ms idle and re-instantiates cleanly with 0-ULP parity', () => {
+    resetPlacementWasmForTest();
+    expect(getPlacementWasmMemoryBytesForTest()).toBe(0);
+    vi.useFakeTimers();
+
+    const expectedBytes =
+      (PLACEMENT_PASS1_WASM_MAX_PAGES + PLACEMENT_NOISE_WASM_MAX_PAGES) * 65_536;
+    const [gc] = PLANT_GOLDEN_CASES;
+    if (!gc) throw new Error('missing golden case');
+    const { spec } = ringSpecFromName(`wasm-idle-${gc.preset}`, presets[gc.preset]);
+    const ctx = ringContext(spec);
+    const key = { level: PLANT_TILE_LEVEL, ts: gc.ts, tu: gc.tu };
+
+    const first = placePlants(ctx, key);
+    expect(getPlacementWasmMemoryBytesForTest()).toBe(expectedBytes);
+    vi.advanceTimersByTime(999);
+    expect(getPlacementWasmMemoryBytesForTest()).toBe(expectedBytes);
+    vi.advanceTimersByTime(1);
+    expect(getPlacementWasmMemoryBytesForTest()).toBe(0);
+
+    const second = placePlants(ctx, key);
+    expect(getPlacementWasmMemoryBytesForTest()).toBe(expectedBytes);
+    expect(second.count).toBe(first.count);
+    const view = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+    expect(Buffer.compare(view(first.instances), view(second.instances))).toBe(0);
+
+    disposePlacementWasmInstances();
+    expect(getPlacementWasmMemoryBytesForTest()).toBe(0);
   });
 });

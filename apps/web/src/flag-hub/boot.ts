@@ -149,7 +149,7 @@ export function shouldIgnoreFlagHubHotkey(e: KeyboardEvent, doc: Document): bool
   if (isFlagHubCleanViewActive(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui[hidden]') != null) {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) {
         return true;
       }
     } catch {

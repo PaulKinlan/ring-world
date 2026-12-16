@@ -160,16 +160,9 @@ export const PREVIEW_FALLBACK_CSS = `
   .aw-preview-btn { min-height: 36px; }
 }
 @media (forced-colors: active) {
-  .aw-preview-badge,
-  .aw-preview-dock,
-  .aw-preview-btn,
-  .aw-preview-btn:hover,
-  .aw-preview-btn[aria-pressed="true"] {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-    background: Canvas;
-    color: CanvasText;
-  }
+  .aw-preview-badge, .aw-preview-dock { forced-color-adjust: auto; border: 1px solid ButtonText; background: Canvas; color: CanvasText; }
+  .aw-preview-btn, .aw-preview-btn:hover { forced-color-adjust: auto; border: 1px solid ButtonText; background: ButtonFace; color: ButtonText; }
+  .aw-preview-btn[aria-pressed="true"] { forced-color-adjust: auto; border: 1px solid Highlight; background: Highlight; color: HighlightText; }
   .aw-preview-btn:focus-visible,
   .aw-preview-range:focus-visible {
     outline: 2px solid Highlight;

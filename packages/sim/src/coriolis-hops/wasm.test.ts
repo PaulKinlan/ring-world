@@ -13,6 +13,9 @@ import { SIM_CORIOLIS_HOPS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   CORIOLIS_HOPS_KERNEL_WASM_BYTE_LENGTH,
   decodeBase64Pure,
+  disposeCoriolisHopsWasmInstance,
+  getCoriolisHopsWasmMemoryBytesForTest,
+  hasCoriolisHopsWasmCompiledModuleForTest,
   isCoriolisHopsWasmActive,
   isCoriolisHopsWasmAvailable,
   type MutableCoriolisHopWasmResult,
@@ -360,5 +363,42 @@ describe('sim/coriolis-hops WAT/WASM RK4 ballistic hop kernel (#173)', () => {
       `[sim-coriolis-hops-wasm] solveCoriolisHop: wasm raw=${wasmRawMs.toFixed(4)}ms norm=${wasmNormMs.toFixed(4)}ms vs ts norm=${tsNormMs.toFixed(4)}ms (${speedup.toFixed(2)}x, factor=${wasmRes.runnerFactor.toFixed(2)}, real <= 0.05ms, 10x cap 0.5ms)`,
     );
     expect(wasmNormMs).toBeLessThan(0.5);
+  });
+
+  it('uses fixed-width v128 SIMD with zero relaxed/memory.grow and releases 64 KiB after 1,000 ms idle', () => {
+    const wat = readFileSync(watPath, 'utf8');
+    const rt = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8');
+    expect((wat.match(/\b(?:v128|f64x2)\./g) ?? []).length).toBeGreaterThan(20);
+    expect(wat).not.toMatch(/relaxed_/);
+    expect(wat.replace(/;;[^\n]*/g, '')).not.toMatch(/\bmemory\.grow\b/);
+    expect(rt).not.toMatch(/Date\.now\s*\(/);
+
+    const bishop = presetSpec('bishop');
+    const startPos: RingPos = { ts0: 100, s: 12, u: 0, h: 4 };
+    try {
+      vi.useFakeTimers();
+      resetCoriolisHopsWasmRuntimeForTest();
+      expect(getCoriolisHopsWasmMemoryBytesForTest()).toBe(0);
+
+      const s0 = solveCoriolisHop(bishop, { startPos, velSMps: -1200, velHMps: 45, stepS: 0.05 });
+      expect(getCoriolisHopsWasmMemoryBytesForTest()).toBe(65_536);
+      expect(hasCoriolisHopsWasmCompiledModuleForTest()).toBe(true);
+
+      vi.advanceTimersByTime(999);
+      expect(getCoriolisHopsWasmMemoryBytesForTest()).toBe(65_536);
+      vi.advanceTimersByTime(1);
+      expect(getCoriolisHopsWasmMemoryBytesForTest()).toBe(0);
+      expect(hasCoriolisHopsWasmCompiledModuleForTest()).toBe(true);
+
+      const s1 = solveCoriolisHop(bishop, { startPos, velSMps: -1200, velHMps: 45, stepS: 0.05 });
+      expect(s1).toEqual(s0);
+      expect(getCoriolisHopsWasmMemoryBytesForTest()).toBe(65_536);
+
+      disposeCoriolisHopsWasmInstance();
+      expect(getCoriolisHopsWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      resetCoriolisHopsWasmRuntimeForTest();
+    }
   });
 });

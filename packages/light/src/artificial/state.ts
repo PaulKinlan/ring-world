@@ -2,13 +2,19 @@
 // Kept free of WASM runtime imports so `artificial.ts` and `wasm/runtime.ts` share one source of truth.
 
 import type { RingSpec, Seed } from '@arcward/core';
-import { clamp, smoothstep } from '@arcward/detmath';
 
 /** Number of discrete emitter / power-rail segments around the ring (fits exact in f32 mantissa). */
 export const ARTIFICIAL_SEGMENTS = 24;
 
 /** Full 24-bit bitmask with every segment marked dead. */
 export const ALL_SEGMENTS_MASK = (1 << ARTIFICIAL_SEGMENTS) - 1;
+
+const FLICKER_DIP_SPAN = 0.95 - 0.55;
+
+function clampLocal(x: number, lo: number, hi: number): number {
+  // biome-ignore lint/complexity/useMathMinMax: preserves exact NaN passthrough parity with @arcward/detmath
+  return x < lo ? lo : x > hi ? hi : x;
+}
 
 export function mix32(x: number): number {
   let h = x >>> 0;
@@ -27,6 +33,22 @@ export function seedHash32(seed: Seed): number {
   return mix32(lo ^ mix32(hi ^ 0x9e3779b9));
 }
 
+let _lastSeedValid = false;
+let _lastSeedRaw: Seed | undefined;
+let _lastSeedHash = 0;
+
+/** Zero-allocation 1-slot cached `seedHash32(seed)` for repeated scalar mask/flicker calls. */
+export function seedHash32Cached(seed: Seed): number {
+  if (_lastSeedValid && Object.is(_lastSeedRaw, seed)) {
+    return _lastSeedHash;
+  }
+  const hash = seedHash32(seed);
+  _lastSeedValid = true;
+  _lastSeedRaw = seed;
+  _lastSeedHash = hash;
+  return hash;
+}
+
 const _seedHashCache = new WeakMap<RingSpec, { rawSeed: Seed; hash: number }>();
 
 /** WeakMap-cached `seedHash32(spec.seed)` keyed by `spec` identity and validated against `spec.seed`. */
@@ -41,6 +63,10 @@ export function specSeedHash32(spec: RingSpec): number {
     _seedHashCache.set(spec, { rawSeed: seed, hash });
   }
   return hash;
+}
+
+function sameNum(a: number, b: number): boolean {
+  return a === b ? a !== 0 || 1 / a === 1 / b : Number.isNaN(a) && Number.isNaN(b);
 }
 
 function hashUnit(seed32: number, salt: number): number {
@@ -91,8 +117,8 @@ export function computeArtificialMasks(
   }
 
   // Scattered dead and flickering segments scaled by damage.
-  const deadProb = clamp(damage * 0.55, 0, 0.78);
-  const dimProb = clamp(damage * 0.45, 0, 0.5);
+  const deadProb = clampLocal(damage * 0.55, 0, 0.78);
+  const dimProb = clampLocal(damage * 0.45, 0, 0.5);
   for (let i = 0; i < ARTIFICIAL_SEGMENTS; i++) {
     if (((deadMask >>> i) & 1) !== 0) continue;
     const u = hashUnit(s32, 0x100 + i);
@@ -151,9 +177,10 @@ export function computeArtificialFlicker(
   const gWave = g0 + (g1 - g0) * blend;
 
   // Occasional gentle global brownout dip; bounded amplitude so it never flashes harshly.
-  const dipStrength = clamp(damage * 0.42, 0, 0.42);
-  const dip = smoothstep(0.55, 0.95, gWave);
-  const globalFlicker = clamp(1 - dipStrength * dip, 0.55, 1);
+  const dipStrength = clampLocal(damage * 0.42, 0, 0.42);
+  const dipT = clampLocal((gWave - 0.55) / FLICKER_DIP_SPAN, 0, 1);
+  const dip = dipT * dipT * (3 - 2 * dipT);
+  const globalFlicker = clampLocal(1 - dipStrength * dip, 0.55, 1);
 
   // Slower 0.6 Hz oscillation for brownout segments.
   const slowScaled = safeTimeS * 0.6;
@@ -163,8 +190,77 @@ export function computeArtificialFlicker(
   const d0 = hashUnit(s32, 0x4000 + (s0 & 0x7fff_ffff));
   const d1 = hashUnit(s32, 0x4000 + ((s0 + 1) & 0x7fff_ffff));
   const dWave = d0 + (d1 - d0) * sBlend;
-  const dimGain = clamp(0.22 + 0.58 * cond + 0.2 * dWave * (0.4 + 0.6 * cond), 0.15, 0.92);
+  const dimGain = clampLocal(0.22 + 0.58 * cond + 0.2 * dWave * (0.4 + 0.6 * cond), 0.15, 0.92);
 
   out.globalFlicker = globalFlicker;
   out.dimGain = dimGain;
+}
+
+// Unboxed 1-slot caches for artificial segment masks and flicker envelope (#6704).
+// Stored in Float64Arrays so misses allocate zero HeapNumbers and masks stay hot even
+// when `timeS` advances every call.
+// _maskNums: [0] cond, [1] s32, [2] rep, [3] deadMask, [4] dimMask
+const _maskNums = new Float64Array(5);
+let _maskValid = false;
+const _maskTmp: ArtificialMaskPair = { deadMask: 0, dimMask: 0 };
+
+// _flickerNums: [0] timeS, [1] cond, [2] s32, [3] rep, [4] globalFlicker, [5] dimGain
+const _flickerNums = new Float64Array(6);
+let _flickerValid = false;
+const _flickerTmp: ArtificialFlickerPair = { globalFlicker: 1, dimGain: 1 };
+
+/**
+ * Resolves deterministic 24-bit segment masks and flicker envelope through zero-allocation
+ * unboxed 1-slot caches. Shared by both pure-TS and WASM batch/scalar callers.
+ */
+export function resolveArtificialStateCached(
+  seed32: number,
+  timeS: number,
+  cond: number,
+  repairedMask: number,
+  masksOut: ArtificialMaskPair | null,
+  flickerOut: ArtificialFlickerPair | null,
+): void {
+  const s32 = seed32 >>> 0;
+  const rep = repairedMask >>> 0;
+
+  if (masksOut) {
+    if (
+      !_maskValid ||
+      _maskNums[1] !== s32 ||
+      _maskNums[2] !== rep ||
+      !sameNum(_maskNums[0] as number, cond)
+    ) {
+      computeArtificialMasks(s32, cond, rep, _maskTmp);
+      _maskNums[0] = cond;
+      _maskNums[1] = s32;
+      _maskNums[2] = rep;
+      _maskNums[3] = _maskTmp.deadMask;
+      _maskNums[4] = _maskTmp.dimMask;
+      _maskValid = true;
+    }
+    masksOut.deadMask = _maskNums[3] as number;
+    masksOut.dimMask = _maskNums[4] as number;
+  }
+
+  if (flickerOut) {
+    if (
+      !_flickerValid ||
+      !sameNum(_flickerNums[0] as number, timeS) ||
+      _flickerNums[2] !== s32 ||
+      _flickerNums[3] !== rep ||
+      !sameNum(_flickerNums[1] as number, cond)
+    ) {
+      computeArtificialFlicker(s32, timeS, cond, rep, _flickerTmp);
+      _flickerNums[0] = timeS;
+      _flickerNums[1] = cond;
+      _flickerNums[2] = s32;
+      _flickerNums[3] = rep;
+      _flickerNums[4] = _flickerTmp.globalFlicker;
+      _flickerNums[5] = _flickerTmp.dimGain;
+      _flickerValid = true;
+    }
+    flickerOut.globalFlicker = _flickerNums[4] as number;
+    flickerOut.dimGain = _flickerNums[5] as number;
+  }
 }

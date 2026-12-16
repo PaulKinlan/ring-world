@@ -27,8 +27,12 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
   display: none;
 }
 .aw-panel.aw-p-telemetry-notice:has(.aw-privacy-card:not([hidden])) {
-  padding: 0.78em 0.92em;
+  padding: 0.65em 0.85em;
   border-radius: var(--aw-radius);
+  max-height: 65dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 .aw-p-telemetry-notice .aw-privacy-trigger {
   display: inline-flex;
@@ -50,6 +54,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
   background: var(--aw-control-bg);
 }
 .aw-privacy-card { width: 100%; }
+.aw-privacy-card .aw-row { flex-wrap: wrap; }
+.aw-p-telemetry-notice .aw-privacy-card button { min-height: max(44px, 2.15em); }
+.aw-p-telemetry-notice .aw-privacy-trigger[hidden],
 .aw-privacy-card[hidden] { display: none; }
 .aw-privacy-status {
   margin: 0 0 0.35em;
@@ -71,6 +78,19 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
 .aw-p-telemetry-notice button:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .aw-panel.aw-p-telemetry-notice:has(.aw-privacy-card:not([hidden])) {
+    padding: 0.54em 0.72em;
+    gap: 0.28em;
+    max-height: min(210px, 26dvh);
+  }
+  .aw-p-telemetry-notice .aw-privacy-status,
+  .aw-p-telemetry-notice .aw-privacy-copy,
+  .aw-p-telemetry-notice .aw-privacy-note {
+    margin: 0 0 0.26em;
+    line-height: 1.32;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-p-telemetry-notice,
@@ -221,14 +241,9 @@ const panel: Panel = {
     acquireStyle(doc);
 
     const cardId = uid('privacy');
-    const heading = h('h2', {}, 'Privacy');
-    const status = h('p', { class: 'aw-privacy-status' });
+    const status = h('p', { class: 'aw-privacy-status', tabindex: '-1' });
     const copy = h('p', { class: 'aw-privacy-copy' });
-    const note = h(
-      'p',
-      { class: 'aw-privacy-note' },
-      'Changing this reloads the page so browser crash reporting updates too.',
-    );
+    const note = h('p', { class: 'aw-privacy-note' });
     const toggleBtn = gpc
       ? null
       : h('button', { type: 'button', 'data-action': 'toggle' }, 'Turn off');
@@ -241,7 +256,6 @@ const panel: Panel = {
     const card = h(
       'div',
       { id: cardId, class: 'aw-privacy-card' },
-      heading,
       status,
       copy,
       ...(gpc ? [] : [note]),
@@ -259,17 +273,29 @@ const panel: Panel = {
     );
     el.append(card, trigger);
 
-    const sync = () => {
+    // Only the automatic first opening is compact. Escape doesn't persist a
+    // dismissal, but opening Privacy explicitly always shows full settings.
+    const sync = (compact = false) => {
+      trigger.hidden = compact;
       card.hidden = !open;
+      setText(
+        note,
+        compact
+          ? 'Turning telemetry off reloads the page.'
+          : 'Changing this reloads the page so browser crash reporting updates too.',
+      );
       setAttr(trigger, 'aria-expanded', String(open));
-      if (gpc) {
+      if (compact) {
+        setText(status, 'Telemetry: On by default');
+        setText(copy, 'Sends performance, errors, device class, game events and your world link.');
+      } else if (gpc) {
         setText(status, 'Telemetry: Off (Global Privacy Control)');
         setText(copy, 'Telemetry is off because Global Privacy Control is active in your browser.');
       } else if (enabled) {
         setText(status, 'Telemetry: On');
         setText(
           copy,
-          'Performance and error telemetry is on by default so we can keep Arcward fast and stable. No accounts, personal data, or IP addresses are stored.',
+          'Telemetry is on by default to keep Arcward fast and stable. Reports include performance, errors, crashes, device class, gameplay events, a random session ID and your world link (including ring name and position). We don’t store account IDs or IP addresses in telemetry.',
         );
       } else {
         setText(status, 'Telemetry: Off');
@@ -288,11 +314,12 @@ const panel: Panel = {
       if (destroyed) return;
       open = !open;
       sync();
+      if (open) status.focus();
     });
 
     const onElKeyDown = (e: KeyboardEvent) => {
       if (destroyed || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.key !== 'Escape' || !open) return;
+      if (e.key !== 'Escape' || !open || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       open = false;
       sync();
@@ -350,7 +377,7 @@ const panel: Panel = {
       }
     });
 
-    sync();
+    sync(open);
     return {
       destroy() {
         if (destroyed) return;

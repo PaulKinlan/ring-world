@@ -57,7 +57,7 @@ export interface WasmMeshCounts {
 
 const DATA_BASE = 256;
 const WASM_PAGE_BYTES = 65_536;
-const MAX_WASM_MEMORY_BYTES = 256 * 1024 * 1024;
+const MAX_WASM_MEMORY_BYTES = 128 * WASM_PAGE_BYTES; // 8 MiB ceiling matching `(memory 1 128)`
 const BOUNDS_F64_OFFSET = 128 >>> 3; // byte offset 128
 
 function align8(n: number): number {

@@ -15,6 +15,7 @@ import { resolveWat2Wasm } from './build.ts';
 import { GLACIAL_LAGOONS_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeGlacialLagoonsWasmBase64,
+  disposeGlacialLagoonsWasmInstance,
   evalGlacialLagoonsTileWasm,
   GLACIAL_LAGOONS_WASM_MAX_BYTES,
   GLACIAL_LAGOONS_WASM_MAX_PAGES,
@@ -104,6 +105,7 @@ function expectTileParity(
 
 describe('glacial-lagoons-kernel WAT/WASM module for glacial-lagoons-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setGlacialLagoonsWasmDisabledForTest(false);
     resetGlacialLagoonsWasmForTest();
@@ -113,9 +115,12 @@ describe('glacial-lagoons-kernel WAT/WASM module for glacial-lagoons-v1 (Refs #7
     const watSrc = readFileSync(join(wasmDir, 'glacial-lagoons-kernel.wat'), 'utf8');
     expect(stripWatComments(watSrc)).not.toContain('memory.grow');
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
+    expect(watSrc).toMatch(/\b(i32x4|f64x2|f32x4)\./);
+    expect(watSrc).not.toMatch(/\brelaxed_/);
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
     expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/Date\.now/);
     const genSrc = stripTsComments(readFileSync(join(wasmDir, '../glacial-lagoons-v1.ts'), 'utf8'));
     expect(genSrc).not.toMatch(/\batob\b|\bBuffer\b/);
 
@@ -123,6 +128,7 @@ describe('glacial-lagoons-kernel WAT/WASM module for glacial-lagoons-v1 (Refs #7
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'glacial-lagoons-kernel.wasm')));
     expect(runtimeBytes.byteLength).toBeGreaterThan(0);
     expect(runtimeBytes.byteLength).toBeLessThanOrEqual(GLACIAL_LAGOONS_WASM_MAX_BYTES);
+    expect(runtimeBytes.includes(0xfd)).toBe(true);
     expect(Buffer.compare(runtimeBytes, diskBytes)).toBe(0);
 
     const decodedLut = decodeGlacialLagoonsWasmBase64(GLACIAL_LAGOONS_KERNEL_WASM_B64);
@@ -151,6 +157,7 @@ describe('glacial-lagoons-kernel WAT/WASM module for glacial-lagoons-v1 (Refs #7
       expect(rt.exports.mem.buffer.byteLength).toBeLessThanOrEqual(
         GLACIAL_LAGOONS_WASM_MAX_PAGES * 65_536,
       );
+      expect(() => rt.exports.mem.grow(1)).toThrow(RangeError);
     }
 
     if (resolveWat2Wasm() !== null) {
@@ -345,6 +352,34 @@ describe('glacial-lagoons-kernel WAT/WASM module for glacial-lagoons-v1 (Refs #7
     glacialLagoonsV1Generator.generateTile(cylCtxA, { level: 0, ts: 25, tu: 6 });
     expect(first.heights).toEqual(snapshotH);
     expect(first.material).toEqual(snapshotM);
+  });
+
+  it('disposes cached WASM runtime after idle timeout or explicit dispose and preserves 0-ULP parity on re-instantiation', () => {
+    vi.useFakeTimers();
+    const { spec } = ringSpecFromName('lagoons-idle-test', {
+      ...presets.small,
+      generator: 'glacial-lagoons-v1',
+    });
+    const ctx = ringContext(spec);
+    const baseline = glacialLagoonsV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+    const rt1 = getGlacialLagoonsTileRuntime(ctx, 4);
+    expect(rt1).not.toBeNull();
+
+    vi.advanceTimersByTime(1000);
+    const rt2 = getGlacialLagoonsTileRuntime(ctx, 4);
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+    const afterIdle = glacialLagoonsV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+    expect(afterIdle.heights).toEqual(baseline.heights);
+    expect(afterIdle.material).toEqual(baseline.material);
+
+    disposeGlacialLagoonsWasmInstance();
+    const rt3 = getGlacialLagoonsTileRuntime(ctx, 4);
+    expect(rt3).not.toBeNull();
+    expect(rt3).not.toBe(rt2);
+    const afterExplicit = glacialLagoonsV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+    expect(afterExplicit.heights).toEqual(baseline.heights);
+    expect(afterExplicit.material).toEqual(baseline.material);
   });
 
   it('meets Rule-9 10x normalisedMs L0 tile budget via @arcward/perfkit measureBudget', async () => {

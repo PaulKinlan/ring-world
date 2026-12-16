@@ -8,6 +8,7 @@ import { defineConfig, type InlineConfig, type Plugin, build as viteBuild } from
 import { benchmarksDataPlugin } from './dev/benchmarks.ts';
 import { changelogPlugin } from './dev/changelog.ts';
 import { collectorProxy } from './dev/collector-proxy.ts';
+import { cssStrip } from './dev/css-strip.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
@@ -66,10 +67,11 @@ function buildId(command: string): string {
 
 const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
-function buildCommitSha(): string {
+function buildCommitSha(command: string): string {
   const ci =
     process.env.WORKERS_CI_COMMIT_SHA ?? process.env.CF_PAGES_COMMIT_SHA ?? process.env.GITHUB_SHA;
   if (ci && COMMIT_SHA_RE.test(ci.trim())) return ci.trim().toLowerCase();
+  if (command === 'serve' && process.env.VITEST) return '';
   try {
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], {
       cwd: repo,
@@ -165,7 +167,7 @@ export default defineConfig(({ command }) => {
     'import.meta.env.ARCWARD_BUILD': JSON.stringify(currentBuildId),
     // `off` in static copy builds (`apps/web/dev/build-pages.ts`): there is no collector to send to.
     'import.meta.env.ARCWARD_TELEMETRY': JSON.stringify(process.env.ARCWARD_TELEMETRY ?? 'on'),
-    'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
+    'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha(command)),
     'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
   };
   return {
@@ -228,6 +230,7 @@ export default defineConfig(({ command }) => {
           ]
         : [
             sharedWorkers(import.meta.dirname, define),
+            cssStrip(),
             wgslStrip(),
             surfaces(repo),
             models(repo),

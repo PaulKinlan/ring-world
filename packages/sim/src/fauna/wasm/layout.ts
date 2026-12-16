@@ -1,5 +1,5 @@
 // Memory offsets and Base64/enum helpers shared by `packages/sim/src/fauna/wasm/index.ts`.
-import type { FaunaSpecies } from '@arcward/worldgen';
+import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
 import type { FaunaGroundCache } from '../steering.ts';
 import {
   type ActiveHerdBuffer,
@@ -308,4 +308,179 @@ export function encodeActivityCycle(cycle: FaunaSpecies['activityCycle']): numbe
   if (cycle === 'diurnal') return 0;
   if (cycle === 'nocturnal') return 1;
   return 2;
+}
+
+/** Idle duration (ms) before dropping live fauna steering WASM linear memory while retaining Module. */
+export const FAUNA_STEERING_WASM_IDLE_MS = 1000;
+
+interface FaunaWasmIdleController {
+  arm(): void;
+  touch(): void;
+  clear(): void;
+}
+
+/** Lightweight dirty-flag idle timer controller (`0 Date.now()`, `.unref?.()`, Node & browser safe). */
+export function createFaunaWasmIdleController(
+  onIdle: () => void,
+  idleMs: number,
+): FaunaWasmIdleController {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let touched = false;
+  const clear = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    touched = false;
+  };
+  const arm = (): void => {
+    if (typeof setTimeout !== 'function') return;
+    touched = false;
+    const next = setTimeout(() => {
+      timer = null;
+      if (touched) {
+        arm();
+        return;
+      }
+      onIdle();
+    }, idleMs);
+    if (typeof next === 'object' && next !== null && 'unref' in next) {
+      (next as { unref?: () => void }).unref?.();
+    }
+    timer = next;
+  };
+  const touch = (): void => {
+    if (timer !== null) {
+      touched = true;
+      return;
+    }
+    arm();
+  };
+  return { arm, touch, clear };
+}
+
+/** Validates step arguments before dispatching to the fauna steering WASM kernel. */
+export function hasValidFaunaStepArgs(
+  n: number,
+  hCount: number,
+  spLen: number,
+  playerTs0: number,
+  playerS: number,
+  playerU: number,
+  playerSpeedMps: number,
+  sunDotUp: number,
+  circumferenceM: number,
+  tilesAround0: number,
+  maxU: number,
+  safeDt: number,
+  dtS: number,
+): boolean {
+  return !(
+    n <= 0 ||
+    n > MAX_CREATURES ||
+    hCount <= 0 ||
+    hCount > MAX_HERDS ||
+    spLen <= 0 ||
+    spLen > MAX_SPECIES ||
+    !Number.isFinite(playerTs0) ||
+    !Number.isFinite(playerS) ||
+    !Number.isFinite(playerU) ||
+    !Number.isFinite(playerSpeedMps) ||
+    !Number.isFinite(sunDotUp) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(tilesAround0) ||
+    tilesAround0 <= 0 ||
+    !Number.isFinite(maxU) ||
+    !Number.isFinite(safeDt) ||
+    safeDt <= 0 ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0
+  );
+}
+
+/** Copies species metadata from `catalog` into WASM linear memory, returning validity. */
+export function syncFaunaSpeciesMetadata(
+  catalog: FaunaCatalog,
+  spLen: number,
+  spCruise: Float64Array,
+  spBodyLen: Float64Array,
+  spShoulderH: Float64Array,
+  spBodyPlan: Uint8Array,
+  spActivity: Uint8Array,
+): boolean {
+  for (let s = 0; s < spLen; s++) {
+    const sp = catalog.species[s];
+    if (!sp) return false;
+    spCruise[s] = Number.isFinite(sp.cruiseSpeedMps) ? sp.cruiseSpeedMps : 0;
+    spBodyLen[s] = Number.isFinite(sp.bodyLengthM) && sp.bodyLengthM > 0 ? sp.bodyLengthM : 1;
+    spShoulderH[s] = sp.shoulderHeightM;
+    spBodyPlan[s] = encodeBodyPlan(sp.bodyPlan);
+    spActivity[s] = encodeActivityCycle(sp.activityCycle);
+  }
+  return true;
+}
+
+export interface FaunaSliceViews {
+  cachedN: number;
+  ts0: Float64Array;
+  s: Float32Array;
+  u: Float64Array;
+  h: Float32Array;
+  velS: Float32Array;
+  velU: Float32Array;
+  velH: Float32Array;
+  yawRad: Float32Array;
+  gaitPhase: Float32Array;
+  behaviorId: Uint8Array;
+  groundH: Float32Array;
+  lastSampleS: Float32Array;
+  lastSampleU: Float32Array;
+  hasGround: Uint8Array;
+}
+
+/** Pre-allocated subarray slice views for zero steady-state allocations when `n < MAX_CREATURES`. */
+export function createFaunaSliceViews(v: FaunaKernelMemViews): FaunaSliceViews {
+  return {
+    cachedN: MAX_CREATURES,
+    ts0: v.bufTs0,
+    s: v.bufS,
+    u: v.bufU,
+    h: v.bufH,
+    velS: v.bufVelS,
+    velU: v.bufVelU,
+    velH: v.bufVelH,
+    yawRad: v.bufYawRad,
+    gaitPhase: v.bufGaitPhase,
+    behaviorId: v.outBehavior,
+    groundH: v.cacheGroundH,
+    lastSampleS: v.cacheLastS,
+    lastSampleU: v.cacheLastU,
+    hasGround: v.cacheHas,
+  };
+}
+
+/** Updates `sl` views in place when `n` changes. */
+export function updateFaunaSliceViews(
+  sl: FaunaSliceViews,
+  v: FaunaKernelMemViews,
+  n: number,
+): void {
+  if (n === sl.cachedN) return;
+  sl.cachedN = n;
+  const full = n === MAX_CREATURES;
+  sl.ts0 = full ? v.bufTs0 : v.bufTs0.subarray(0, n);
+  sl.s = full ? v.bufS : v.bufS.subarray(0, n);
+  sl.u = full ? v.bufU : v.bufU.subarray(0, n);
+  sl.h = full ? v.bufH : v.bufH.subarray(0, n);
+  sl.velS = full ? v.bufVelS : v.bufVelS.subarray(0, n);
+  sl.velU = full ? v.bufVelU : v.bufVelU.subarray(0, n);
+  sl.velH = full ? v.bufVelH : v.bufVelH.subarray(0, n);
+  sl.yawRad = full ? v.bufYawRad : v.bufYawRad.subarray(0, n);
+  sl.gaitPhase = full ? v.bufGaitPhase : v.bufGaitPhase.subarray(0, n);
+  sl.behaviorId = full ? v.outBehavior : v.outBehavior.subarray(0, n);
+  sl.groundH = full ? v.cacheGroundH : v.cacheGroundH.subarray(0, n);
+  sl.lastSampleS = full ? v.cacheLastS : v.cacheLastS.subarray(0, n);
+  sl.lastSampleU = full ? v.cacheLastU : v.cacheLastU.subarray(0, n);
+  sl.hasGround = full ? v.cacheHas : v.cacheHas.subarray(0, n);
 }

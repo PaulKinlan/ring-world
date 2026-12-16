@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { skyPresetById } from '../sky/presets.ts';
@@ -259,5 +263,24 @@ describe('waterfalls WASM mist packer', () => {
       fillMistBillboardsInto(visible, 60, tuned.radiusM, 12.5, 2.4, 0.6, MAX_MIST_BILLBOARDS, out),
     );
     expect(m.normalisedMs).toBeLessThan(10);
+  });
+
+  it('uses fixed-width WASM SIMD without relaxed opcodes, imports, or memory.grow', () => {
+    const wasmDir = join(dirname(fileURLToPath(import.meta.url)), 'wasm');
+    const stripped = readFileSync(join(wasmDir, 'mist-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    expect(stripped).toMatch(/\bv128\b/);
+    expect(stripped).not.toMatch(/\brelaxed_/);
+    expect(stripped).not.toMatch(/\bmemory\.grow\b/);
+    expect(stripped).not.toMatch(/\(\s*import\b/);
+    try {
+      const dis = execFileSync('wasm-objdump', ['-d', join(wasmDir, 'mist-kernel.wasm')], {
+        encoding: 'utf8',
+      });
+      expect(dis).toMatch(/\b(?:v128|i32x4|i64x2|f64x2|f32x4|i8x16)\b/);
+      expect(dis).not.toMatch(/relaxed/);
+      expect(dis).not.toMatch(/memory\.grow/);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
   });
 });

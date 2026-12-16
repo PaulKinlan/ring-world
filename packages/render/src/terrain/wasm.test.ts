@@ -18,6 +18,8 @@ import {
   decodeTerrainSelectWasmBase64,
   getTerrainSelectWasmKernel,
   setTerrainSelectWasmFallbackForTesting,
+  TERRAIN_SELECT_WASM_MAX_TILES,
+  TERRAIN_SELECT_WASM_MEMORY_PAGES,
 } from './wasm.ts';
 
 const WASM_PATH = resolve(import.meta.dirname, './wasm/select-kernel.wasm');
@@ -80,7 +82,15 @@ describe('terrain CDLOD WAT/WASM selector kernel (#1903)', () => {
     expect(exportNames).toContain('memory');
     expect(exportNames).toContain('select_begin');
     expect(exportNames).toContain('select_resume');
-    expect(getTerrainSelectWasmKernel()).not.toBeNull();
+
+    const kernel = getTerrainSelectWasmKernel();
+    expect(kernel).not.toBeNull();
+    expect(TERRAIN_SELECT_WASM_MEMORY_PAGES).toBe(3);
+    expect(TERRAIN_SELECT_WASM_MAX_TILES).toBe(2048);
+    if (kernel) {
+      expect(kernel.memory.buffer.byteLength).toBe(TERRAIN_SELECT_WASM_MEMORY_PAGES * 65_536);
+      expect(() => kernel.memory.grow(1)).toThrow(RangeError);
+    }
   });
 
   it('matches TS fallback across rings, seam wrap, pitches, frustum modes & cap searches', () => {
@@ -243,6 +253,26 @@ describe('terrain CDLOD WAT/WASM selector kernel (#1903)', () => {
     // `workerd` CSP fallback seam check
     setTerrainSelectWasmFallbackForTesting(true);
     expect(getTerrainSelectWasmKernel()).toBeNull();
+
+    // Overflow (> 2048 tiles) triggers clean WASM status=2 fallback to TS without truncation
+    const overflowParams: SelectParams = {
+      ring: greatRing,
+      cam: { ts0: 1200, s: 14.2, u: 120, h: 180 },
+      yaw: 0.32,
+      pitch: -0.08,
+      fovRad: 1.15,
+      aspect: 16 / 9,
+      viewportHeight: 1440,
+      quality: 'high',
+      refH: 20,
+      frustumCull: false,
+      maxDrawDistM: 6_000_000,
+      maxTiles: 4096,
+    };
+    const overflowWasm = snapshotTiles(overflowParams, false);
+    const overflowTs = snapshotTiles(overflowParams, true);
+    expect(overflowWasm.length).toBeGreaterThan(TERRAIN_SELECT_WASM_MAX_TILES);
+    assertTilesMatch(overflowWasm, overflowTs);
   });
 
   it('stays comfortably within Rule-9 10x selectTilesInto budget for 1440p high great-ring view', async () => {

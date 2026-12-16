@@ -148,7 +148,6 @@ export class LazyEcology {
  * Kept in strict 1:1 parity with on-disk `pass.ts` exports by `passes-lazy.test.ts`.
  */
 export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
-  'airglow-limb': { flag: 'airglow-limb' },
   'alpine-spindrift': { flag: 'alpine-spindrift' },
   ambient: { flag: 'render-ambient' },
   'arch-earthshine': { flag: 'arch-earthshine' },
@@ -161,7 +160,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'atmosphere-hifi': { flag: 'atmo-hifi' },
   avatars: { flag: 'explorer-avatars' },
   'axial-beams': { flag: 'axial-beams' },
-  'banner-clouds': { flag: 'banner-clouds' },
   'blossom-drift': { flag: 'blossom-drift' },
   'brash-ice': { flag: 'brash-ice' },
   'builders-gate': { flag: 'builders-gate' },
@@ -173,7 +171,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'canyon-swifts': { flag: 'canyon-swifts' },
   'caves-lighting': { flag: 'caves-lighting' },
   'chord-arc': { flag: 'chord-arc' },
-  'cirrus-wisps': { flag: 'cirrus-wisps' },
   'cliff-spray': { flag: 'cliff-spray' },
   'cloud-glories': { flag: 'cloud-glories' },
   'cloud-lightning': { flag: 'cloud-lightning' },
@@ -196,7 +193,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'endcap-veil': { flag: 'endcap-veil' },
   fauna: { flag: 'fauna' },
   'galactic-band': { flag: 'galactic-band' },
-  gegenschein: { flag: 'gegenschein' },
   'geothermal-plumes': { flag: 'geothermal-plumes' },
   'glacier-calving': { flag: 'glacier-calving' },
   'glass-hud': { flag: 'glass-hud' },
@@ -268,7 +264,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'subsun-glitter': { flag: 'subsun-glitter' },
   'summit-alpenglow': { flag: 'summit-alpenglow' },
   'sun-glitter': { flag: 'sun-glitter' },
-  'sun-pillars': { flag: 'sun-pillars' },
   'sun-shafts': { flag: 'sun-shafts' },
   surfaces: { flag: 'surfaces' },
   'survival-cues': { flag: 'survival' },
@@ -281,7 +276,6 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   trees: { flag: 'render-trees' },
   'twilight-arch': { flag: 'twilight-arch' },
   'underground-caves': { flag: 'underground-caves' },
-  'upper-sprites': { flag: 'upper-sprites' },
   'valley-mist': { flag: 'valley-mist' },
   'volcanic-embers': { flag: 'volcanic-embers' },
   'warp-streaks': { flag: 'warp-streaks' },

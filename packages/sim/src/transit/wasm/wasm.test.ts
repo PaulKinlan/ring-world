@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CIRC_QUANTUM_M, deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorld, setRing, setSpin } from '../../core/world.ts';
 import {
   sampleCompressedRidePose,
@@ -24,8 +24,12 @@ import {
 import { TRANSIT_FLAG, type TransitNetworkSource, type TransitStation } from '../types.ts';
 import { TRANSIT_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeTransitWasmInstance,
+  getTransitWasmMemoryBytesForTest,
   getTransitWasmRuntime,
+  hasTransitWasmCompiledModuleForTest,
   isTransitWasmActive,
+  resetTransitWasmForTests,
   setForceTransitTsFallback,
   TRANSIT_WASM_MAX_ITEMS,
   type TransitTrajectoryBuffers,
@@ -102,7 +106,8 @@ function makeStation(
 
 describe('sim/transit WAT/WASM spatial scan & kinematics kernel', () => {
   afterEach(() => {
-    setForceTransitTsFallback(false);
+    vi.useRealTimers();
+    resetTransitWasmForTests();
   });
 
   it('ships a <= 4,096 B zero-import module matching transit-kernel.wasm, bytes.ts, and build.ts --check', () => {
@@ -493,5 +498,68 @@ describe('sim/transit WAT/WASM spatial scan & kinematics kernel', () => {
     );
     // Real budget: <= 0.15 ms for 512-station discovery scan (Rule-9 10x ceiling = 1.5 ms).
     expect(scanWasm.normalisedMs).toBeLessThan(1.5);
+  });
+
+  it('uses fixed-width v128 SIMD with zero relaxed/memory.grow and releases 192 KiB after 1,000 ms idle', () => {
+    const wat = readFileSync(join(wasmDir, 'transit-kernel.wat'), 'utf8');
+    const wrapper = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
+    expect((wat.match(/\b(?:v128|f64x2)\./g) ?? []).length).toBeGreaterThan(20);
+    expect(wat).not.toMatch(/relaxed_/);
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wrapper).not.toMatch(/Date\.now\s*\(/);
+
+    vi.useFakeTimers();
+    resetTransitWasmForTests();
+    expect(getTransitWasmMemoryBytesForTest()).toBe(0);
+
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const fromPos: RingPos = { ts0: 2, s: 10, u: -40, h: 12 };
+    const toPos: RingPos = { ts0: 6, s: 44, u: 120, h: 18 };
+    const pos0: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const look0 = { yaw: 0, pitch: 0 };
+    const d0 = sampleCompressedRidePose(
+      spec,
+      fromPos,
+      toPos,
+      0.35,
+      12,
+      18,
+      -10,
+      -8,
+      true,
+      pos0,
+      look0,
+    );
+    expect(getTransitWasmMemoryBytesForTest()).toBe(3 * 65536);
+    expect(hasTransitWasmCompiledModuleForTest()).toBe(true);
+
+    vi.advanceTimersByTime(999);
+    expect(getTransitWasmMemoryBytesForTest()).toBe(3 * 65536);
+    vi.advanceTimersByTime(1);
+    expect(getTransitWasmMemoryBytesForTest()).toBe(0);
+    expect(hasTransitWasmCompiledModuleForTest()).toBe(true);
+
+    const pos1: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const look1 = { yaw: 0, pitch: 0 };
+    const d1 = sampleCompressedRidePose(
+      spec,
+      fromPos,
+      toPos,
+      0.35,
+      12,
+      18,
+      -10,
+      -8,
+      true,
+      pos1,
+      look1,
+    );
+    expect(d1).toEqual(d0);
+    expect(pos1).toEqual(pos0);
+    expect(look1).toEqual(look0);
+    expect(getTransitWasmMemoryBytesForTest()).toBe(3 * 65536);
+
+    disposeTransitWasmInstance();
+    expect(getTransitWasmMemoryBytesForTest()).toBe(0);
   });
 });

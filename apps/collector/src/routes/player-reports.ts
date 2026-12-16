@@ -18,6 +18,7 @@ import {
   HourlyQuotaLimiter,
   hourlyQuota,
 } from '../lib/rate-limit.ts';
+import { reportNetworkHash } from '../lib/report-network.ts';
 import { reportTrace } from '../shared-traces/store.ts';
 import { parseTraceId } from '../shared-traces/validate.ts';
 import { parseRingKey } from './world-validate.ts';
@@ -169,6 +170,7 @@ interface SubmitPlayerReportOptions {
   readonly limiter?: HourlyQuotaLimiter;
   readonly ipLimiter?: HourlyQuotaLimiter;
   readonly ipKey?: string;
+  readonly networkHash?: string | null;
   readonly identityBinding?: RateLimit;
   readonly ipBinding?: RateLimit;
   readonly now?: () => number;
@@ -233,6 +235,7 @@ async function submitPlayerReport(
     if (input.kind === 'trace') {
       await reportTrace(db, input.ringKey, input.targetId, reporterId, input.reason, nowMs, {
         mirrorToQueue: false,
+        networkHash: opts.networkHash ?? null,
       });
     }
     return { ok: true, reportId: Number(inserted.id), duplicate: false };
@@ -287,6 +290,16 @@ async function handleReportPost(
     ...(opts.limiter ? { limiter: opts.limiter } : {}),
     ...(opts.ipLimiter ? { ipLimiter: opts.ipLimiter } : {}),
     ipKey: clientIpRateKey(request),
+    networkHash:
+      checked.value.kind === 'trace'
+        ? await reportNetworkHash(
+            request,
+            env,
+            'trace',
+            checked.value.ringKey,
+            checked.value.targetId,
+          )
+        : null,
     ...(env.RL_WORLD_WRITE_ID ? { identityBinding: env.RL_WORLD_WRITE_ID } : {}),
     ...(env.RL_WORLD_WRITE_IP ? { ipBinding: env.RL_WORLD_WRITE_IP } : {}),
     ...(opts.now ? { now: opts.now } : {}),

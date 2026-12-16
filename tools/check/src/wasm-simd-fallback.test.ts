@@ -7,10 +7,14 @@ import { scanWasmSimdOpcodes } from './wasm-budget.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
-/** All 6 shipped Fixed-Width 128-bit `v128` SIMD kernels across the repository. */
+/** Shipped Fixed-Width 128-bit `v128` SIMD kernels covered by fallback checks (including all 6 `pass2-batch` kernels). */
 const SHIPPED_SIMD_KERNELS = [
+  'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-prep-prov.wasm',
   'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-noise-single.wasm',
   'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-noise-dual.wasm',
+  'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-noise-v2.wasm',
+  'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-gully.wasm',
+  'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-filter-emit.wasm',
   'packages/render/src/atmosphere-hifi/wasm/luts-kernel.wasm',
   'packages/render/src/shadows/wasm/cascades-kernel.wasm',
   'packages/sim/src/fauna/wasm/fauna-kernel.wasm',
@@ -19,7 +23,7 @@ const SHIPPED_SIMD_KERNELS = [
 
 const SCALAR_CONTROL_KERNELS = [
   'packages/detmath/wasm/detmath-elem.wasm',
-  'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-prep-prov.wasm',
+  'packages/detmath/wasm/detmath-pow.wasm',
 ] as const;
 
 function uleb(n: number): number[] {
@@ -217,7 +221,7 @@ function runChildProbe(mode: 'with-simd' | 'no-simd'): Record<string, unknown> {
 }
 
 describe('WASM SIMD fallback and Fixed-Width v128 edge-case parity', () => {
-  it('verifies all 8 shipped SIMD kernels degrade cleanly to pure-TS fallback without crashing when SIMD is rejected', () => {
+  it('verifies all 10 shipped SIMD kernels degrade cleanly to pure-TS fallback without crashing when SIMD is rejected', () => {
     for (const rel of SHIPPED_SIMD_KERNELS) {
       expect(scanWasmSimdOpcodes(readFileSync(resolve(REPO_ROOT, rel)))).toEqual({
         hasFixedWidthSimd: true,

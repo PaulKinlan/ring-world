@@ -4,7 +4,14 @@
 // coalesces directly into `ctx.sharedColorPass` with discard-free `depthCompare: 'equal'` (zero
 // standalone TBDR render pass splits, #5716). Keeps true physical monument scale across the full
 // 4.5 km range and allocates zero heap objects per frame in `preparePrepass()` / `prepass()` / `encode()`.
-import type { FrameContext, RenderPassFactory, RingPos, RingSpec } from '@arcward/core';
+import type {
+  FrameContext,
+  RenderPassFactory,
+  RingPos,
+  RingSpec,
+  WaterHouseSite,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
 import {
   applySharedColorViewport,
   type FrameHookPass,
@@ -33,6 +40,7 @@ import {
   type HeroLandmarksPassStats,
   packHeroLandmarksInto,
 } from './placement.ts';
+import type { WaterHouse } from './water-house.ts';
 
 /** Feature flag gating sculpted 3D hero landmarks & dusk beacons (`?flags=hero-landmarks`). */
 export const flag = HERO_LANDMARKS_FLAG;
@@ -78,6 +86,9 @@ export class HeroLandmarksPass implements FrameHookPass {
   #reducedMotion = false;
   #drawDistanceM = HERO_LANDMARK_DEFAULT_DRAW_DIST_M;
   #groundSampler: GroundHeightSampler = syntheticHeightAt;
+  #waterHouse: WaterHouse | null = null;
+  #siteGeneration = 0;
+  #preparedHouse = false;
 
   // Per-frame prepared batch shared across preparePrepass -> prepassOpaque -> prepass -> encode.
   #preparedVisible = 0;
@@ -176,12 +187,28 @@ export class HeroLandmarksPass implements FrameHookPass {
     this.#invalidatePrepared();
   }
 
+  /** The worker bridge owns flag, save-key, fault and solo-session validation. */
+  setWaterHouseSite(site: WaterHouseSite | null): void {
+    const generation = ++this.#siteGeneration;
+    this.#waterHouse?.destroy();
+    this.#waterHouse = null;
+    this.#invalidatePrepared();
+    if (!site || this.#destroyed) return;
+    void import('./water-house.ts')
+      .then(({ WaterHouse }) => {
+        if (generation === this.#siteGeneration) this.#waterHouse = new WaterHouse(site);
+      })
+      .catch((error) => obs.error(error, { kind: 'render.waterHouseSite' }));
+  }
+
   setRing(ring: RingSpec): void {
+    if (ring !== this.#ring) this.setWaterHouseSite(null);
     this.#ring = ring;
     this.#invalidatePrepared();
   }
 
   #invalidatePrepared(): void {
+    this.#preparedHouse = false;
     this.#preparedVisible = 0;
     this.#preparedSolidCount = 0;
     this.#preparedFadeCount = 0;
@@ -247,7 +274,7 @@ export class HeroLandmarksPass implements FrameHookPass {
     this.#camPos.u = ctx.view.u;
     this.#camPos.h = ctx.view.h;
 
-    const visible = packHeroLandmarksInto(
+    const procedural = packHeroLandmarksInto(
       ring,
       this.#camPos,
       ctx.view.yaw,
@@ -264,6 +291,16 @@ export class HeroLandmarksPass implements FrameHookPass {
       fadeCount += this.#scratch.fadeBuckets[a]?.instanceCount ?? 0;
     }
 
+    this.#preparedHouse =
+      this.#waterHouse !== null &&
+      ring === this.#ring &&
+      this.#groundSampler !== syntheticHeightAt &&
+      this.#waterHouse.prepare(ctx, ring, gpu, this.#groundSampler, this.#drawDistanceM);
+    if (this.#preparedHouse) {
+      if (this.#waterHouse?.fading) fadeCount++;
+      else solidCount++;
+    }
+    const visible = procedural + Number(this.#preparedHouse);
     this.#preparedVisible = visible;
     this.#preparedSolidCount = solidCount;
     this.#preparedFadeCount = fadeCount;
@@ -295,8 +332,9 @@ export class HeroLandmarksPass implements FrameHookPass {
       gpu.device.queue.writeBuffer(gpu.paramsBuffer, 0, this.#paramsData);
     }
 
-    const floatCount = visible * HERO_LANDMARK_INSTANCE_FLOATS;
-    gpu.device.queue.writeBuffer(gpu.instanceBuffer, 0, this.#scratch.instances, 0, floatCount);
+    const floatCount = procedural * HERO_LANDMARK_INSTANCE_FLOATS;
+    if (floatCount)
+      gpu.device.queue.writeBuffer(gpu.instanceBuffer, 0, this.#scratch.instances, 0, floatCount);
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = gpu.device.createBindGroup({
@@ -332,6 +370,21 @@ export class HeroLandmarksPass implements FrameHookPass {
         bucket.firstInstance,
       );
       draws++;
+    }
+    const house = this.#waterHouse;
+    if (
+      this.#preparedHouse &&
+      house &&
+      (buckets === this.#scratch.buckets ||
+        buckets === (house.fading ? this.#scratch.fadeBuckets : this.#scratch.solidBuckets))
+    ) {
+      draws += house.draw(pass);
+      // A standalone solid phase can be followed immediately by procedural fade draws.
+      if (buckets === this.#scratch.solidBuckets && this.#preparedFadeCount && this.#gpu) {
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.setVertexBuffer(0, this.#gpu.vertexBuffer);
+        pass.setIndexBuffer(this.#gpu.indexBuffer, 'uint32');
+      }
     }
     return draws;
   }
@@ -498,6 +551,7 @@ export class HeroLandmarksPass implements FrameHookPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.setWaterHouseSite(null);
     destroyHeroLandmarksGpu(this.#gpu);
     this.#gpu = null;
     this.#bindGroup = null;

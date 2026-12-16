@@ -17,8 +17,10 @@ import {
 import { SIM_ECHO_STONES_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   decodeBase64Pure,
+  disposeEchoStonesWasmInstance,
   ECHO_STONE_KERNEL_MAX_BATCH,
   ECHO_STONE_KERNEL_WASM_BYTE_LENGTH,
+  ECHO_STONES_WASM_IDLE_MS,
   hypot2,
   hypot3,
   isEchoStonesWasmActive,
@@ -42,11 +44,13 @@ function mulberry32(seed: number): () => number {
 
 describe('sim-echo-stones WASM proximity & acoustic resonance kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetEchoStonesWasmRuntimeForTest();
   });
 
-  it('satisfies <= 4,096 B sync compile cap, zero imports, static 1-page memory, and bytes.ts sync', () => {
+  it('satisfies <= 4,096 B sync compile cap, zero imports, static 1-page memory, fixed-width SIMD (0 relaxed), and bytes.ts sync', () => {
     const diskBytes = new Uint8Array(readFileSync(join(here, 'wasm/echo-stones-kernel.wasm')));
     const pureDecoded = decodeBase64Pure(SIM_ECHO_STONES_KERNEL_WASM_B64);
     const bufDecoded = new Uint8Array(Buffer.from(SIM_ECHO_STONES_KERNEL_WASM_B64, 'base64'));
@@ -60,6 +64,15 @@ describe('sim-echo-stones WASM proximity & acoustic resonance kernel', () => {
 
     const mod = new WebAssembly.Module(diskBytes);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    const wat = readFileSync(join(here, 'wasm/echo-stones-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16|i64x2)\./);
+    expect(wat).not.toMatch(/relaxed_/);
+    const rtSrc = readFileSync(join(here, 'wasm/runtime.ts'), 'utf8');
+    expect(rtSrc).not.toContain('Date.now');
     const exports = WebAssembly.Module.exports(mod).map((e) => `${e.kind}:${e.name}`);
     expect(exports).toContain('memory:memory');
     expect(exports).toContain('function:scan_nearby');
@@ -414,5 +427,30 @@ describe('sim-echo-stones WASM proximity & acoustic resonance kernel', () => {
     expect(batchWasm.normalisedMs).toBeLessThan(30);
     // Real budget: 2 ms per 200x24 queries -> Rule-9 CI guard at 10x = 20 ms
     expect(qWasm.normalisedMs).toBeLessThan(20);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    resetEchoStonesWasmRuntimeForTest();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    expect(isEchoStonesWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(ECHO_STONES_WASM_IDLE_MS - 50);
+    expect(isEchoStonesWasmActive()).toBe(true);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(ECHO_STONES_WASM_IDLE_MS + 10);
+    expect(isEchoStonesWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeEchoStonesWasmInstance();
+    expect(isEchoStonesWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

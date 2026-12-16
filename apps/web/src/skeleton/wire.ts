@@ -14,6 +14,13 @@ import {
   type BareSimPortToken,
 } from './bare-launcher-flags.ts';
 import {
+  applyBootFlagPhases,
+  attachSkeletonStatusMessages,
+  createRenderLifecycleGate,
+  type RenderLifecycleGate,
+  runStopList,
+} from './boot-gate.ts';
+import {
   DEFAULT_FLAGS_BY_GROUP,
   DEFAULT_GROUP_POLICY,
   DEFAULT_GROUPS,
@@ -21,7 +28,6 @@ import {
   SCENERY_UMBRELLA,
 } from './default-flags.ts';
 import {
-  applyFlagsStaggered,
   configureDeclarativeBoot,
   type FeatureFlag,
   flagsOn,
@@ -250,6 +256,8 @@ export function resolveSkeletonWorkerFlags(opts: {
 
 export interface SkeletonDeps {
   readonly startApp?: typeof startApp;
+  /** Optional override for deterministic tests verifying post-firstFrame world gating (#6695). */
+  readonly gateWorldOnFirstFrame?: boolean;
 }
 
 export function startSkeleton(
@@ -277,9 +285,21 @@ export function startSkeleton(
   });
   const boot: AppOptions = { ...opts, workerFlags, workers: opts.workers ?? defaultWorkers };
   const stops: Array<() => void> = [];
+  const worldStops: Array<() => void> = [];
   let stopped = false;
+  let renderGate: RenderLifecycleGate | null = null;
   let staleChunk: StaleChunkRecoveryHandle | null = null;
   let staleChunkPromise: Promise<StaleChunkRecoveryHandle | null> | null = null;
+  const onStopError = (e: unknown) => obs.error(e, { kind: 'skeleton.stop' });
+  const isWorldStopped = (): boolean => stopped || renderGate?.isRenderFatal() === true;
+  const teardownWorldBindings = (): void => runStopList(worldStops, onStopError);
+  const pushWorldStop = (fn: () => void): void => {
+    if (isWorldStopped()) {
+      runStopList([fn], onStopError);
+      return;
+    }
+    worldStops.push(fn);
+  };
   const ensureStaleChunk = (): Promise<StaleChunkRecoveryHandle | null> => {
     if (stopped) return Promise.resolve(null);
     if (staleChunk) return Promise.resolve(staleChunk);
@@ -349,13 +369,9 @@ export function startSkeleton(
     openWorkerPort(simWorker, token);
   const stopBindings = () => {
     stopped = true;
-    for (const s of stops.splice(0).reverse()) {
-      try {
-        s();
-      } catch (e) {
-        obs.error(e, { kind: 'skeleton.stop' });
-      }
-    }
+    renderGate?.stop();
+    teardownWorldBindings();
+    runStopList(stops, onStopError);
   };
   const launchApp = typeof deps.startApp === 'function' ? deps.startApp : startApp;
   let app: App;
@@ -365,6 +381,7 @@ export function startSkeleton(
     stopBindings();
     throw err;
   }
+  renderGate = createRenderLifecycleGate(app, () => stopped, teardownWorldBindings);
   linkBootPortsToApp(boot, app, search);
   if (names.length) obs.event('skeleton.flags', { on: names.join(',') });
 
@@ -372,6 +389,11 @@ export function startSkeleton(
   const enableBareLaunchers =
     opts.hud !== false && activeFlagNames.has('ui-onboarding-and-privacy');
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
+  const gateWorldOnFirstFrame =
+    deps.gateWorldOnFirstFrame ??
+    (opts.workers === undefined &&
+      flags === undefined &&
+      typeof app.firstFrame?.then === 'function');
   const reportLazy = (err: unknown, kind: string): void => {
     if (staleChunk) {
       if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
@@ -386,18 +408,52 @@ export function startSkeleton(
   };
   const lazyFlagsPromise = flags
     ? null
-    : resolveActiveLazyFlags(on, (err, f) => reportLazy(err, `flag.load:${f.name}`));
+    : yieldToMain().then(() =>
+        stopped
+          ? on
+          : resolveActiveLazyFlags(on, (err, f) => reportLazy(err, `flag.load:${f.name}`)),
+      );
+  const scheduleSecondary = (): void => {
+    if (isWorldStopped()) return;
+    void import('./boot-deferred.ts')
+      .then(({ scheduleSecondaryBootAttachments }) => {
+        if (isWorldStopped()) return;
+        void scheduleSecondaryBootAttachments({
+          app,
+          isStopped: isWorldStopped,
+          attachOptions: opts.hud !== false,
+          enableBareLaunchers,
+          enableToolDock:
+            !isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock'),
+          craftNeedsModelsPass,
+          modelsFlagActive,
+          activeFlagNames,
+          bareLauncherOpts: { activeFlagNames: explicitFlagNames, injectDomUi: false },
+          explicitFlagNames,
+          openRenderPort,
+          openSimPort,
+          closePort,
+          pushStop: pushWorldStop,
+          reportLazy,
+        });
+      })
+      .catch((err: unknown) => reportLazy(err, 'secondary-boot.load'));
+  };
   const applied = app.started.then(
     async (ok) => {
       if (!ok || stopped) return false;
-      void ensureStaleChunk();
-      void import('./boot-deferred.ts').then(
-        ({ attachSkeletonCrashReportTags }) => {
-          if (!stopped) stops.push(attachSkeletonCrashReportTags(app, on.length));
-        },
-        () => {},
+      stops.push(
+        attachSkeletonStatusMessages({
+          app,
+          el: opts.message,
+          showHint: !hideSkeletonHud,
+          renderGate,
+          hint: SKELETON_HINT,
+          noFrameMs: NO_FRAME_MS,
+          noFrameMessage: NO_FRAME_MESSAGE,
+          onNoFrame: () => obs.event('skeleton.no-frame', { ms: NO_FRAME_MS }),
+        }),
       );
-      stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
       const statusLinePromise = !hideSkeletonHud
         ? import('./boot-deferred.ts').then(
             ({ statusLine }) => {
@@ -413,12 +469,16 @@ export function startSkeleton(
       const attachOption = <T>(load: Promise<T>, bind: (m: T) => () => void, kind: string) => {
         void load
           .then((m) => {
-            if (stopped) return;
+            if (isWorldStopped()) return;
             enqueueFlagMount(
               () => {
-                if (!stopped) stops.push(bind(m));
+                if (!isWorldStopped()) pushWorldStop(bind(m));
               },
-              { isCanceled: () => stopped, onError: (err) => reportLazy(err, kind) },
+              {
+                isCanceled: isWorldStopped,
+                onError: (err) => reportLazy(err, kind),
+                yieldBeforeJob: true,
+              },
             );
           })
           .catch((err: unknown) => reportLazy(err, kind));
@@ -426,7 +486,7 @@ export function startSkeleton(
       void app.firstFrame?.then(
         () => {
           const worker = renderWorker;
-          if (!stopped && worker)
+          if (!isWorldStopped() && worker)
             attachOption(
               import('../options-drawer/life-density.ts'),
               (m) => m.connectLifeDensity(worker, search, lowStart),
@@ -440,40 +500,26 @@ export function startSkeleton(
       // Exit `start-view-client`'s Worker.onmessage microtask chain before mounting immediate flags (#6460).
       await yieldToMain();
       if (stopped) return false;
-      const appliedResult = applyFlagsStaggered(loadedFlags, app, {
-        immediateNames: new Set(defaults),
+      void ensureStaleChunk();
+      void import('./boot-deferred.ts').then(
+        ({ attachSkeletonCrashReportTags }) => {
+          if (!stopped) stops.push(attachSkeletonCrashReportTags(app, on.length));
+        },
+        () => {},
+      );
+      const appliedResult = await applyBootFlagPhases({
+        flags: loadedFlags,
+        app,
+        defaultNames: new Set(defaults),
+        gateWorldOnFirstFrame,
+        renderGate,
         isStopped: () => stopped,
-        onStop: (off) => stops.push(off),
-        // One broken flag must not take the page down with it.
-        onError: (e, f) => reportLazy(e, `flag.apply:${f.name}`),
+        isWorldStopped,
+        pushStop: (off) => stops.push(off),
+        pushWorldStop,
+        onFlagError: (e, f) => reportLazy(e, `flag.apply:${f.name}`),
+        scheduleSecondary,
       });
-      // Schedule secondary HUD/options/launcher enhancements after core immediate flags so
-      // `ui-onboarding-and-privacy` (and phone Menu/touch controls) never queue behind them (#5620).
-      // Schedule secondary HUD/options/launcher enhancements across separate animation frames
-      // and budgeted mount slices so `boot-*.js` attachments never stack onto one LoAF (#6249).
-      void import('./boot-deferred.ts')
-        .then(({ scheduleSecondaryBootAttachments }) => {
-          if (stopped) return;
-          void scheduleSecondaryBootAttachments({
-            app,
-            isStopped: () => stopped,
-            attachOptions: opts.hud !== false,
-            enableBareLaunchers,
-            enableToolDock:
-              !isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock'),
-            craftNeedsModelsPass,
-            modelsFlagActive,
-            activeFlagNames,
-            bareLauncherOpts: { activeFlagNames: explicitFlagNames, injectDomUi: false },
-            explicitFlagNames,
-            openRenderPort,
-            openSimPort,
-            closePort,
-            pushStop: (stopFn) => stops.push(stopFn),
-            reportLazy,
-          });
-        })
-        .catch((err: unknown) => reportLazy(err, 'secondary-boot.load'));
       if (statusLinePromise) await statusLinePromise;
       if (stopped) return false;
       return appliedResult;
@@ -505,51 +551,4 @@ export function startSkeleton(
     (globalThis as { __arcwardSkeleton?: Skeleton }).__arcwardSkeleton = skeleton;
   }
   return skeleton;
-}
-
-/**
- * Never a silent black screen: a hint once the first frame is drawn, a warning if none is
- * drawn in NO_FRAME_MS. Boot errors that startApp already shows are left alone.
- */
-function statusMessages(app: App, el: HTMLElement, showHint = true): () => void {
-  if (!el) return () => {};
-  const showing = () => !el.hidden && el.dataset.kind !== undefined && el.dataset.kind !== 'info';
-  const show = (text: string, kind: 'info' | 'warning') => {
-    if (showing()) return;
-    el.textContent = text;
-    el.dataset.kind = kind;
-    el.hidden = false;
-  };
-  const hideHint = () => {
-    if (el.dataset.kind === 'info') el.hidden = true;
-  };
-  let drawn = false;
-  let stopped = false;
-  const timer = setTimeout(() => {
-    if (drawn || stopped) return;
-    show(NO_FRAME_MESSAGE, 'warning');
-    obs.event('skeleton.no-frame', { ms: NO_FRAME_MS });
-  }, NO_FRAME_MS);
-  (timer as { unref?: () => void }).unref?.();
-  void app.firstFrame
-    .then(() => {
-      if (stopped) return;
-      drawn = true;
-      clearTimeout(timer);
-      if (el.dataset.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) el.hidden = true;
-      if (showHint) show(SKELETON_HINT, 'info');
-    })
-    .catch(() => {
-      // Never leak an unhandled rejection if boot aborts before the first frame.
-    });
-  if (showHint && typeof addEventListener === 'function') {
-    addEventListener('keydown', hideHint, { once: true });
-  }
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    if (showHint && typeof removeEventListener === 'function') {
-      removeEventListener('keydown', hideHint);
-    }
-  };
 }

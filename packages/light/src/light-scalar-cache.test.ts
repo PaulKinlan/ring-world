@@ -1,14 +1,26 @@
-// Tests for Design 70 scalar WASM bypass (squares/orbital) and 1-slot `lightAtInto` cache (#6586).
+// Tests for Design 70 scalar WASM bypass (squares/orbital/artificial), 1-slot `lightAtInto` cache (#6586),
+// and artificial mask/flicker/frame-invariant caches (#6704).
 import type { LightSample, RingFault, RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { artificialLightIntoTs } from './artificial/artificial.ts';
+import {
+  artificialFlickerInto,
+  artificialLightInto,
+  artificialLightIntoTs,
+  artificialSegmentMasksInto,
+} from './artificial/artificial.ts';
+import {
+  computeArtificialFlicker,
+  computeArtificialMasks,
+  seedHash32,
+  specSeedHash32,
+} from './artificial/state.ts';
 import { normS } from './clock.ts';
 import { compileRingFaults } from './faults/index.ts';
 import { createLightSample, lightAtInto } from './light.ts';
 import { orbitalLightIntoTs } from './orbital.ts';
 import { squaresLightIntoTs } from './squares.ts';
-import { setForceLightTsFallback } from './wasm/runtime.ts';
+import { evalArtificialLightWasmInto, setForceLightTsFallback } from './wasm/runtime.ts';
 
 function expectSampleBitEqual(actual: LightSample, expected: LightSample, label: string): void {
   expect(Object.is(actual.sunDirLocal[0], expected.sunDirLocal[0]), `${label}.dx`).toBe(true);
@@ -28,7 +40,7 @@ describe('lightAtInto Design 70 scalar WASM bypass & 1-slot cache (#6586)', () =
     vi.restoreAllMocks();
   });
 
-  it('does not compile or instantiate light-kernel.wasm on scalar squares/orbital calls (clean or faulted), while keeping artificial and batch lazy', async () => {
+  it('does not compile or instantiate light-kernel.wasm on scalar calls across squares/orbital/artificial (clean or faulted), while keeping batch lazy', async () => {
     const sqSpec = ringSpecFromName('lazy-sq', presets.great).spec;
     const orbSpec = ringSpecFromName('lazy-orb', presets.orbital).spec;
     const artSpec = ringSpecFromName('lazy-art', { ...presets.bishop, light: 'artificial' }).spec;
@@ -45,6 +57,7 @@ describe('lightAtInto Design 70 scalar WASM bypass & 1-slot cache (#6586)', () =
     vi.resetModules();
     const modSpy = vi.spyOn(WebAssembly, 'Module');
     const lightMod = await import('./light.ts');
+    const artMod = await import('./artificial/artificial.ts');
     const frameMod = await import('./cylinder-sources/frame-light.ts');
     const faultsMod = await import('./faults/index.ts');
     const rtMod = await import('./wasm/runtime.ts');
@@ -60,24 +73,26 @@ describe('lightAtInto Design 70 scalar WASM bypass & 1-slot cache (#6586)', () =
         return Buffer.compare(buf, lightKernelBytes) === 0;
       }).length;
     const out = lightMod.createLightSample();
+    const uniformBuf = new Float32Array(16);
+    const maskOut = { deadMask: 0, dimMask: 0 };
+    const flickOut = { globalFlicker: 1, dimGain: 1 };
     const compiled = faultsMod.compileRingFaults(sqSpec, faults);
 
     expect(rtMod.isLightWasmInstantiatedForTest()).toBe(false);
     for (let i = 0; i < 16; i++) {
       lightMod.lightAtInto(sqSpec, i * 100_000, i * 50, 1234.5 + i, out);
       lightMod.lightAt(orbSpec, i * 10_000, -i * 25, 4321.5 + i, out);
+      lightMod.lightAtInto(artSpec, 500 + i * 100, 10 - i, 99.5 + i * 0.25, out, i & 3);
+      lightMod.lightUniforms(artSpec, 99.5 + i, uniformBuf, i & 3);
+      artMod.artificialSegmentMasksInto(artSpec.seed, 0.45, maskOut, i & 3);
+      artMod.artificialFlickerInto(artSpec.seed, 99.5 + i, 0.45, flickOut, i & 3);
       frameMod.frameLightAtInto(sqSpec, i * 100_000, 0, 1234.5, out, false);
       lightMod.lightAtInto(sqSpec, i * 100_000, 0, 1234.5, out, 0, compiled);
     }
     expect(rtMod.isLightWasmInstantiatedForTest()).toBe(false);
     expect(countLightKernelCompiles()).toBe(0);
 
-    // Artificial lazily instantiates light-kernel.wasm on first call.
-    lightMod.lightAtInto(artSpec, 500, 10, 99.5, out);
-    expect(rtMod.isLightWasmInstantiatedForTest()).toBe(true);
-    expect(countLightKernelCompiles()).toBe(1);
-
-    // Second fresh graph: batch path on squares also lazily instantiates light-kernel.wasm.
+    // Batch path lazily instantiates light-kernel.wasm on first call.
     modSpy.mockClear();
     vi.resetModules();
     const batchMod = await import('./wasm/batch.ts');
@@ -257,5 +272,108 @@ describe('lightAtInto Design 70 scalar WASM bypass & 1-slot cache (#6586)', () =
     checkArt(0, 'art-force-ts');
     setForceLightTsFallback(false);
     checkArt(0, 'art-force-wasm');
+  });
+
+  it('matches WASM and uncached state 0-ULP across same-time, moving-time, and edge invalidations on artificial caches (#6704)', () => {
+    const out = createLightSample();
+    const wasmOut = createLightSample();
+    const base = makeMutable(
+      ringSpecFromName('art-cache-6704', { ...presets.bishop, light: 'artificial' }).spec,
+    );
+    if (base.light.kind !== 'artificial') throw new Error('expected artificial');
+
+    const verifyAgainstWasm = (
+      spec: RingSpec,
+      sNorm: number,
+      u: number,
+      timeS: number,
+      mask: number,
+      label: string,
+    ) => {
+      if (spec.light.kind !== 'artificial') throw new Error('expected artificial');
+      artificialLightInto(spec, spec.light.artificial, sNorm, u, timeS, out, mask);
+      const ok = evalArtificialLightWasmInto(
+        specSeedHash32(spec),
+        spec,
+        sNorm,
+        u,
+        timeS,
+        mask,
+        wasmOut.sunDirLocal,
+        wasmOut,
+      );
+      expect(ok, `${label}.wasmOk`).toBe(true);
+      expectSampleBitEqual(out, wasmOut, label);
+    };
+
+    // Sweep both kinds across same-time varying (s, u) AND moving-time varying (s, u, t).
+    for (const kind of ['axis-line', 'track-sun'] as const) {
+      for (const cond of [0, 0.35, 0.72, 0.98]) {
+        base.light.artificial.kind = kind;
+        base.light.artificial.condition = cond;
+        for (let i = 0; i < 32; i++) {
+          const sNorm = (i * 0.03125 + 0.007) % 1;
+          const u = (i - 16) * 4_500;
+          verifyAgainstWasm(base, sNorm, u, 14_321.5, i & 7, `${kind}-c${cond}-same-${i}`);
+        }
+        for (let i = 0; i < 32; i++) {
+          const sNorm = (i * 0.03125 + 0.013) % 1;
+          const u = (16 - i) * 3_200;
+          verifyAgainstWasm(
+            base,
+            sNorm,
+            u,
+            14_321.5 + i * 0.37,
+            i % 3 === 0 ? 0b10101 : 0,
+            `${kind}-c${cond}-move-${i}`,
+          );
+        }
+      }
+    }
+
+    // Edge invalidations: -0/+0 timeS, NaN inputs, in-place field mutations, and standalone masks/flicker caches.
+    base.light.artificial.kind = 'track-sun';
+    base.light.artificial.condition = 0.42;
+    verifyAgainstWasm(base, 0.25, 100, 0, 0, 'edge-pos-zero');
+    verifyAgainstWasm(base, 0.25, 100, -0, 0, 'edge-neg-zero');
+    verifyAgainstWasm(base, 0.25, 100, Number.NaN, 0, 'edge-nan-time');
+    base.radiusM *= 1.3;
+    verifyAgainstWasm(base, 0.25, 100, 500, 0, 'edge-radius');
+    base.light.artificial.dayLengthS *= 0.8;
+    verifyAgainstWasm(base, 0.25, 100, 500, 0, 'edge-dayLen');
+    base.light.artificial.phase += 0.7;
+    verifyAgainstWasm(base, 0.25, 100, 500, 0, 'edge-phase');
+    base.seed = base.seed + 7n;
+    verifyAgainstWasm(base, 0.25, 100, 500, 0, 'edge-seed');
+
+    // Huge |timeS| (> 1e9) bypasses WASM runtime; verify pure-TS frame/flicker cache stays deterministic & finite.
+    artificialLightInto(base, base.light.artificial, 0.33, 50, 2e9, out, 0);
+    const snapHuge = structuredClone(out);
+    artificialLightInto(base, base.light.artificial, 0.33, 50, 2e9, out, 0);
+    expectSampleBitEqual(out, snapHuge, 'huge-timeS-deterministic');
+    expect(Number.isFinite(out.sunVisible) && Number.isFinite(out.skyLight)).toBe(true);
+
+    // Standalone masks & flicker cached calls match uncached computeArtificial* bit-for-bit.
+    const mOut = { deadMask: 0, dimMask: 0 };
+    const mRef = { deadMask: 0, dimMask: 0 };
+    const fOut = { globalFlicker: 1, dimGain: 1 };
+    const fRef = { globalFlicker: 1, dimGain: 1 };
+    const seeds = [1n, 2n, 0xfeed_face_1234_5678n, 1n] as const;
+    for (const seed of seeds) {
+      const s32 = seedHash32(seed);
+      for (const cond of [0, 0.2, 0.6, 0.96, 1]) {
+        for (const mask of [0, 0b101010, 0xffffff]) {
+          artificialSegmentMasksInto(seed, cond, mOut, mask);
+          computeArtificialMasks(s32, cond, mask, mRef);
+          expect(mOut).toEqual(mRef);
+          for (const t of [0, -0, 12.34, 12.34, 99.9]) {
+            artificialFlickerInto(seed, t, cond, fOut, mask);
+            computeArtificialFlicker(s32, t, cond, mask, fRef);
+            expect(Object.is(fOut.globalFlicker, fRef.globalFlicker)).toBe(true);
+            expect(Object.is(fOut.dimGain, fRef.dimGain)).toBe(true);
+          }
+        }
+      }
+    }
   });
 });

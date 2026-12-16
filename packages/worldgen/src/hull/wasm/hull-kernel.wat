@@ -67,6 +67,10 @@
   (global $P044 f64 (f64.const 0.44))
   (global $P055 f64 (f64.const 0.55))
   (global $P08 f64 (f64.const 0.8))
+  (global $P032 f64 (f64.const 0.32))
+  (global $P048 f64 (f64.const 0.48))
+  (global $P086 f64 (f64.const 0.86))
+  (global $P145 f64 (f64.const 1.45))
 
   ;; Scratch globals for current probe & cell gate outputs.
   (global $qSNorm (mut f64) (f64.const 0.0))
@@ -142,7 +146,10 @@
     (f64.max (global.get $ribA) (global.get $ribB)))
 
   (func $hypot (param $a f64) (param $b f64) (result f64)
-    (f64.sqrt (f64.add (f64.mul (local.get $a) (local.get $a)) (f64.mul (local.get $b) (local.get $b)))))
+    (local $v v128)
+    (local.set $v (f64x2.replace_lane 1 (f64x2.splat (local.get $a)) (local.get $b)))
+    (local.set $v (f64x2.mul (local.get $v) (local.get $v)))
+    (f64.sqrt (f64.add (f64x2.extract_lane 0 (local.get $v)) (f64x2.extract_lane 1 (local.get $v)))))
 
   (func $u8Lerp (param $h i32) (param $shift i32) (param $base f64) (param $span f64) (result f64)
     (f64.add (local.get $base)
@@ -304,6 +311,7 @@
     (local $h0 i32)
     (local $ptr i32)
     (local $state i32)
+    (local $vf v128)
 
     (local.set $C (f64.load (i32.const 16)))
     (global.set $qC (local.get $C))
@@ -363,7 +371,10 @@
                 (call $setMat (local.get $out) (i32.const 1) (global.get $P044) (global.get $ONE)
                   (f64.load offset=56 (local.get $out))
                   (select (i32.const 6) (i32.load offset=68 (local.get $out))
-                    (i32.and (f64.gt (global.get $ribA) (f64.const 0.7)) (f64.gt (global.get $ribB) (f64.const 0.7)))))))))
+                    (i64x2.all_true
+                      (f64x2.gt
+                        (f64x2.replace_lane 1 (f64x2.splat (global.get $ribA)) (global.get $ribB))
+                        (f64x2.splat (f64.const 0.7))))))))))
 
         ;; 3. Secondary cross-ribs (64 m spacing, detail >= 1).
         (if (i32.ge_s (local.get $detail) (i32.const 1))
@@ -375,14 +386,14 @@
                 (local.set $reliefM (f64.add (local.get $reliefM) (f64.mul (local.get $f1) (f64.const 0.82))))
                 (if (i32.and (f64.gt (local.get $f1) (global.get $P055)) (i32.eqz (i32.load offset=64 (local.get $out))))
                   (then
-                    (call $setMat (local.get $out) (i32.const 1) (f64.const 0.48) (global.get $ONE)
+                    (call $setMat (local.get $out) (i32.const 1) (global.get $P048) (global.get $ONE)
                       (f64.load offset=56 (local.get $out)) (i32.load offset=68 (local.get $out)))))))))
 
         ;; 4. Bolted repair patch bays (512 m cell, detail >= 1).
         (if (i32.ge_s (local.get $detail) (i32.const 1))
           (then
             (if (call $evalCellGate (i32.const 64) (i32.const 512)
-                  (f64.const 0.84) (i32.const 0xa1) (f64.const 0.32)
+                  (f64.const 0.84) (i32.const 0xa1) (global.get $P032)
                   (global.get $P028) (global.get $P044) (f64.const 0.015))
               (then
                 (local.set $h0 (global.get $cDim))
@@ -419,7 +430,7 @@
             (local.set $f1
               (f64.min (f64.convert_i32_s (i32.const 96))
                 (call $u8Lerp (local.get $h0) (i32.const 8) (f64.convert_i32_s (i32.const 24)) (f64.convert_i32_s (i32.const 68)))))
-            (local.set $f2 (call $u8Lerp (local.get $h0) (i32.const 16) (global.get $P042) (f64.const 0.48)))
+            (local.set $f2 (call $u8Lerp (local.get $h0) (i32.const 16) (global.get $P042) (global.get $P048)))
             (local.set $f3 (f64.abs (f64.sub (local.get $u) (global.get $cU))))
             (local.set $f4
               (call $rectMask (f64.abs (call $wrappedDelta (global.get $cSNorm))) (local.get $f3)
@@ -433,7 +444,7 @@
                     (local.set $f0
                       (call $invSmooth (global.get $P018) (global.get $P042)
                         (f64.abs (f64.sub (call $fmod1 (f64.div (local.get $f3) (f64.convert_i32_s (i32.const 4)))) (global.get $HALF)))))
-                    (local.set $f5 (f64.add (local.get $f5) (f64.mul (local.get $f0) (f64.const 1.45))))
+                    (local.set $f5 (f64.add (local.get $f5) (f64.mul (local.get $f0) (global.get $P145))))
                     (local.set $f6 (f64.mul (local.get $f2) (f64.add (global.get $P035) (f64.mul (f64.const 0.65) (local.get $f0)))))))
                 (local.set $reliefM
                   (f64.add
@@ -449,7 +460,7 @@
           (then
             (if (call $evalCellGate (i32.const 88) (i32.const 1024)
                   (global.get $P08) (i32.const 0x71) (f64.const 0.45)
-                  (f64.const 0.26) (f64.const 0.48) (global.get $P002))
+                  (f64.const 0.26) (global.get $P048) (global.get $P002))
               (then
                 (local.set $f0 (f64.load (i32.const 384))) ;; wCx
                 (local.set $f1 (f64.load (i32.const 392))) ;; cu
@@ -484,9 +495,9 @@
                           (f64.add (local.get $reliefM)
                             (f64.sub
                               (f64.mul (call $invSmooth (f64.mul (local.get $f0) (global.get $P055)) (local.get $f5) (local.get $f4)) (local.get $f1))
-                              (f64.mul (call $invSmooth (f64.mul (local.get $f0) (f64.const 0.32)) (f64.mul (local.get $f0) (f64.const 0.58)) (local.get $f4))
+                              (f64.mul (call $invSmooth (f64.mul (local.get $f0) (global.get $P032)) (f64.mul (local.get $f0) (f64.const 0.58)) (local.get $f4))
                                 (f64.add (local.get $f1) (f64.const 1.4))))))
-                        (call $setMat (local.get $out) (i32.const 6) (f64.const 0.32) (f64.const 0.45) (global.get $Z) (i32.const 4))))))))))
+                        (call $setMat (local.get $out) (i32.const 6) (global.get $P032) (f64.const 0.45) (global.get $Z) (i32.const 4))))))))))
 
         ;; 7. Meteorite impact scars (2,048 m cell).
         (if (call $evalCellGate (i32.const 72) (i32.const 2048)
@@ -503,23 +514,30 @@
             (local.set $f2 (call $wrappedDelta (global.get $cSNorm)))
             (local.set $f3 (f64.sub (local.get $u) (global.get $cU)))
             (local.set $f4 (f64.div (call $hypot (local.get $f2) (local.get $f3)) (local.get $f1)))
-            (if (f64.lt (local.get $f4) (f64.const 1.45))
+            (if (f64.lt (local.get $f4) (global.get $P145))
               (then
                 (local.set $f5 (call $invSmooth (f64.const 0.15) (f64.const 0.96) (local.get $f4)))
                 (local.set $f6
                   (f64.mul (call $smooth (f64.const 0.74) (global.get $ONE) (local.get $f4))
-                    (call $invSmooth (global.get $ONE) (f64.const 1.45) (local.get $f4))))
+                    (call $invSmooth (global.get $ONE) (global.get $P145) (local.get $f4))))
                 (local.set $f2
                   (if (result f64) (i32.and (i32.ge_s (local.get $detail) (i32.const 2)) (f64.lt (local.get $f4) (f64.const 1.1)))
                     (then
+                      (local.set $vf
+                        (f64x2.floor
+                          (f64x2.mul
+                            (f64x2.add
+                              (f64x2.replace_lane 1 (f64x2.splat (local.get $f2)) (local.get $f3))
+                              (f64x2.splat (f64.add (local.get $f1) (local.get $f1))))
+                            (f64x2.splat (f64.promote_f32 (f32.const 0.25))))))
                       (f64.mul
                         (f64.mul
                           (f64.sub
                             (f64.mul
                               (f64.convert_i32_u
                                 (call $hash2 (local.get $h0)
-                                  (f64.floor (f64.mul (f64.add (local.get $f2) (f64.add (local.get $f1) (local.get $f1))) (f64.promote_f32 (f32.const 0.25))))
-                                  (f64.floor (f64.mul (f64.add (local.get $f3) (f64.add (local.get $f1) (local.get $f1))) (f64.promote_f32 (f32.const 0.25))))
+                                  (f64x2.extract_lane 0 (local.get $vf))
+                                  (f64x2.extract_lane 1 (local.get $vf))
                                   (i32.const 0xd4)))
                               (global.get $INV2_32))
                             (global.get $HALF))
@@ -539,13 +557,13 @@
                         (f64.mul (call $clamp01 (f64.add (local.get $f5) (f64.mul (local.get $f6) (f64.const 0.9)))) (global.get $P08))))
                     (local.get $f1)))
                 (if (f64.lt (local.get $f4) (f64.const 1.15))
-                  (then (call $setMat (local.get $out) (i32.const 3) (f64.const 0.86) (f64.const 0.6) (global.get $Z) (i32.const 1))))))))
+                  (then (call $setMat (local.get $out) (i32.const 3) (global.get $P086) (f64.const 0.6) (global.get $Z) (i32.const 1))))))))
 
         ;; 8. Rim-wall buttress roots along both outer edges (|u| >= 0.86 * halfWidthM).
         (local.set $f0 (f64.div (f64.abs (local.get $u)) (f64.load (i32.const 24))))
-        (if (f64.ge (local.get $f0) (f64.const 0.86))
+        (if (f64.ge (local.get $f0) (global.get $P086))
           (then
-            (local.set $f1 (call $smooth (f64.const 0.86) (f64.const 0.995) (local.get $f0)))
+            (local.set $f1 (call $smooth (global.get $P086) (f64.const 0.995) (local.get $f0)))
             (local.set $f2
               (call $invSmooth (f64.const 0.08) (global.get $P028)
                 (call $triDist (call $fmod1 (f64.mul (local.get $sNorm) (f64.load (i32.const 40)))) (global.get $ONE))))
@@ -576,8 +594,8 @@
                         (call $setMat (local.get $out) (i32.const 7) (f64.const 0.38) (global.get $ONE)
                           (call $clamp01 (f64.mul (local.get $f3) (f64.promote_f32 (f32.const 0.25)))) (i32.const 0))))))))))))
 
-    (f64.store offset=0 (local.get $out) (local.get $reliefM))
-    (f64.store offset=8 (local.get $out) (f64.sub (f64.load (i32.const 32)) (local.get $reliefM)))
+    (v128.store offset=0 (local.get $out)
+      (f64x2.replace_lane 1 (f64x2.splat (local.get $reliefM)) (f64.sub (f64.load (i32.const 32)) (local.get $reliefM))))
     (i32.const 0))
 
   ;; Fused 3-probe hull surface + outward normal evaluation (same hatch super-cell across probes).
@@ -595,8 +613,8 @@
     (local $sNormS f64)
     (local $uProbe f64)
     (local $uSign f64)
-    (local $dhds f64)
-    (local $dhdu f64)
+    (local $dsu v128)
+    (local $sq v128)
     (local $invLen f64)
     (local $out i32)
 
@@ -646,13 +664,17 @@
     (local.set $hU (f64.load (i32.const 168)))
 
     ;; Outward normal: normalize((dhds, dhdu, -1))
-    (local.set $dhds (f64.div (f64.sub (local.get $hS) (local.get $hCenter)) (local.get $stepM)))
-    (local.set $dhdu (f64.mul (f64.div (f64.sub (local.get $hU) (local.get $hCenter)) (local.get $stepM)) (local.get $uSign)))
+    (local.set $dsu
+      (f64x2.mul
+        (f64x2.div
+          (f64x2.sub (f64x2.replace_lane 1 (f64x2.splat (local.get $hS)) (local.get $hU)) (f64x2.splat (local.get $hCenter)))
+          (f64x2.splat (local.get $stepM)))
+        (f64x2.replace_lane 1 (f64x2.splat (global.get $ONE)) (local.get $uSign))))
+    (local.set $sq (f64x2.mul (local.get $dsu) (local.get $dsu)))
     (local.set $invLen
       (f64.div (global.get $ONE)
-        (f64.sqrt (f64.add (f64.add (f64.mul (local.get $dhds) (local.get $dhds)) (f64.mul (local.get $dhdu) (local.get $dhdu))) (global.get $ONE)))))
-    (f64.store offset=16 (local.get $out) (f64.mul (local.get $dhds) (local.get $invLen)))
-    (f64.store offset=24 (local.get $out) (f64.mul (local.get $dhdu) (local.get $invLen)))
+        (f64.sqrt (f64.add (f64.add (f64x2.extract_lane 0 (local.get $sq)) (f64x2.extract_lane 1 (local.get $sq))) (global.get $ONE)))))
+    (v128.store offset=16 (local.get $out) (f64x2.mul (local.get $dsu) (f64x2.splat (local.get $invLen))))
     (f64.store offset=32 (local.get $out) (f64.neg (local.get $invLen)))
     (i32.const 0))
 )

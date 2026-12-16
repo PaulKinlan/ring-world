@@ -211,7 +211,11 @@ body:has(.aw-ui.aw-clean) .aw-boost-router {
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-br-btn,
+  .aw-br-btn {
+    border-color: ButtonText;
+    color: ButtonText;
+    background: ButtonFace;
+  }
   .aw-br-regime,
   .aw-br-svg {
     border-color: ButtonText;
@@ -222,7 +226,12 @@ body:has(.aw-ui.aw-clean) .aw-boost-router {
     forced-color-adjust: none;
     background: Highlight;
   }
-  .aw-br-btn[aria-pressed='true'],
+  .aw-br-btn[aria-pressed='true'] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
   .aw-br-btn:focus-visible {
     outline: 2px solid Highlight;
   }

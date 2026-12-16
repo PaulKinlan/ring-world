@@ -94,9 +94,64 @@ function writeProfileTable(f64: Float64Array, base: number, p: CraftManeuverProf
   f64[base + 37] = p.comboDecayDurationS;
 }
 
+export const MANEUVERS_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedByteLength = 0;
 let cachedRuntime: ManeuversWasmRuntime | null = null;
-let initAttempted = false;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let idleTouched = false;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  idleTouched = false;
+}
+
+function armIdleTimer(): void {
+  if (typeof setTimeout !== 'function') return;
+  idleTouched = false;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    if (idleTouched) {
+      armIdleTimer();
+      return;
+    }
+    disposeManeuversWasmInstance();
+  }, MANEUVERS_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+function touchIdleTimer(): void {
+  if (idleTimer !== null) {
+    idleTouched = true;
+    return;
+  }
+  armIdleTimer();
+}
+
+/** Releases the live WASM instance (64 KiB -> 0 B idle) while retaining the compiled Module. */
+export function disposeManeuversWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = null;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot & fault tests). */
+export function resetManeuversWasmCacheForTest(): void {
+  disposeManeuversWasmInstance();
+  cachedModule = undefined;
+}
+
+/** Returns current live WASM linear memory bytes held by maneuvers (`65,536` active, `0` idle). */
+export function getManeuversWasmMemoryBytes(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
 
 /** Force pure-TS fallback (for deterministic parity tests and mid-stream fallback verification). */
 export function setForceManeuversTsFallback(force: boolean): void {
@@ -111,20 +166,26 @@ export function isManeuversWasmActive(): boolean {
 /** Lazily compiles and caches the <= 4,096 B maneuvers WASM kernel; returns null on fallback. */
 export function getManeuversWasmRuntime(): ManeuversWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime) return cachedRuntime;
-  if (initAttempted) return null;
-  initAttempted = true;
+  if (cachedRuntime) {
+    touchIdleTimer();
+    return cachedRuntime;
+  }
+  if (cachedModule === null) return null;
   if (
     typeof WebAssembly === 'undefined' ||
     typeof WebAssembly.Module !== 'function' ||
     typeof WebAssembly.Instance !== 'function'
   ) {
+    cachedModule = null;
     return null;
   }
   try {
-    const bytes = decodeManeuversWasmB64(MANEUVERS_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === undefined) {
+      const bytes = decodeManeuversWasmB64(MANEUVERS_KERNEL_WASM_B64);
+      cachedByteLength = bytes.byteLength;
+      cachedModule = new WebAssembly.Module(bytes as unknown as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as ManeuversWasmExports;
     if (!exports?.mem || typeof exports.stepSlot !== 'function') return null;
     const f64 = new Float64Array(exports.mem.buffer);
@@ -133,10 +194,12 @@ export function getManeuversWasmRuntime(): ManeuversWasmRuntime | null {
     cachedRuntime = {
       exports,
       f64,
-      byteLength: bytes.byteLength,
+      byteLength: cachedByteLength,
     };
+    armIdleTimer();
     return cachedRuntime;
   } catch {
+    cachedModule = null;
     return null;
   }
 }

@@ -1,15 +1,18 @@
-// Lazy synchronous WebAssembly runtime for @arcward/worldgen overview plant-cover blending
-// (issue #1415).
+// Lazy synchronous Fixed-Width SIMD WebAssembly runtime for @arcward/worldgen overview
+// plant-cover blending (issues #1415, #6707).
 //
-// `plants-kernel.wasm` is strictly <= 4,096 bytes with zero external imports so
-// `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
-// and Node. Environments that disallow dynamic Wasm compilation (e.g. Cloudflare Workers)
-// fall back transparently to pure TypeScript in `apply.ts`.
+// `plants-kernel.wasm` is strictly <= 4,096 bytes with zero external imports and zero Relaxed SIMD
+// so `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers, and Node.
+// Environments that disallow dynamic Wasm compilation fall back transparently to pure TS.
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { OVERVIEW_PLANTS_KERNEL_WASM_B64 } from './bytes.ts';
 
-const MEM_BASE_DYNAMIC = 2048;
+const MEM_BASE_DYNAMIC = 1280;
+const ACTIVE_VECS_OFFSET_F64 = 128 >>> 3; // 16
 const MAX_WASM_ACTIVE = 32;
-const MAX_WASM_BYTES = 256 * 1024 * 1024;
+const MAX_WASM_BYTES = 256 * 65_536; // Matches `(memory (export "mem") 2 256)` = 16 MiB max.
+const OVERVIEW_PLANTS_IDLE_RELEASE_MS = 250;
+const TARGET_CHUNK_TEXELS = 65_536; // ~256 KiB per row buffer -> stays L2-resident and bounds RAM.
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -30,9 +33,18 @@ interface PlantsKernelExports {
     dstPtr: number,
   ): void;
   blendRowStrip(bufAPtr: number, bufBPtr: number, outPtr: number, len4: number, ty: number): void;
+  buildColLut(
+    width: number,
+    cols: number,
+    colP0Ptr: number,
+    colP1Ptr: number,
+    colTxPtr: number,
+  ): void;
   applyPlantsRow(
     stripPtr: number,
-    cols: number,
+    colP0Ptr: number,
+    colP1Ptr: number,
+    colTxPtr: number,
     baseHeightsPtr: number,
     baseAlbedoPtr: number,
     targetAlbedoPtr: number,
@@ -48,13 +60,14 @@ interface PlantsKernelRuntime {
   buffer: ArrayBuffer;
   u8: Uint8Array;
   u16: Uint16Array;
+  u32: Uint32Array;
   f32: Float32Array;
   f64: Float64Array;
-  activeSlots: Uint16Array;
-  activeGain: Float64Array;
-  activeWR: Float64Array;
-  activeWG: Float64Array;
-  activeWB: Float64Array;
+  lutWidth: number;
+  lutCols: number;
+  lutP0Ptr: number;
+  lutP1Ptr: number;
+  lutTxPtr: number;
 }
 
 function bindViews(exports: PlantsKernelExports): PlantsKernelRuntime {
@@ -64,64 +77,47 @@ function bindViews(exports: PlantsKernelExports): PlantsKernelRuntime {
     buffer,
     u8: new Uint8Array(buffer),
     u16: new Uint16Array(buffer),
+    u32: new Uint32Array(buffer),
     f32: new Float32Array(buffer),
     f64: new Float64Array(buffer),
-    activeSlots: new Uint16Array(buffer, 0, MAX_WASM_ACTIVE),
-    activeGain: new Float64Array(buffer, 64, MAX_WASM_ACTIVE),
-    activeWR: new Float64Array(buffer, 320, MAX_WASM_ACTIVE),
-    activeWG: new Float64Array(buffer, 576, MAX_WASM_ACTIVE),
-    activeWB: new Float64Array(buffer, 832, MAX_WASM_ACTIVE),
+    lutWidth: -1,
+    lutCols: -1,
+    lutP0Ptr: -1,
+    lutP1Ptr: -1,
+    lutTxPtr: -1,
   };
 }
 
 function refreshViewsIfGrown(rt: PlantsKernelRuntime): void {
   const { buffer } = rt.exports.mem;
   if (rt.buffer === buffer) return;
-  const fresh = bindViews(rt.exports);
-  rt.buffer = fresh.buffer;
-  rt.u8 = fresh.u8;
-  rt.u16 = fresh.u16;
-  rt.f32 = fresh.f32;
-  rt.f64 = fresh.f64;
-  rt.activeSlots = fresh.activeSlots;
-  rt.activeGain = fresh.activeGain;
-  rt.activeWR = fresh.activeWR;
-  rt.activeWG = fresh.activeWG;
-  rt.activeWB = fresh.activeWB;
+  rt.buffer = buffer;
+  rt.u8 = new Uint8Array(buffer);
+  rt.u16 = new Uint16Array(buffer);
+  rt.u32 = new Uint32Array(buffer);
+  rt.f32 = new Float32Array(buffer);
+  rt.f64 = new Float64Array(buffer);
 }
-
-const OVERVIEW_PLANTS_IDLE_RELEASE_MS = 250;
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let runtime: PlantsKernelRuntime | null = null;
-let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let wasmUnavailable = false;
+let usedSinceIdleTick = false;
 
-function clearIdleReleaseTimer(): void {
-  if (idleReleaseTimer !== null) {
-    clearTimeout(idleReleaseTimer);
-    idleReleaseTimer = null;
+const idleController = createWasmIdleController(() => {
+  if (usedSinceIdleTick) {
+    usedSinceIdleTick = false;
+    idleController.touch();
+    return;
   }
-}
-
-/** Releases the 12+ page overview-plants WASM instance while keeping the compiled Module cached. */
-export function disposeOverviewPlantsWasmInstance(): void {
-  clearIdleReleaseTimer();
   runtime = null;
-}
+}, OVERVIEW_PLANTS_IDLE_RELEASE_MS);
 
-function scheduleIdleRelease(): void {
-  clearIdleReleaseTimer();
-  if (typeof setTimeout !== 'function') return;
-  const timer = setTimeout(() => {
-    idleReleaseTimer = null;
-    runtime = null;
-  }, OVERVIEW_PLANTS_IDLE_RELEASE_MS);
-  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
-    (timer as { unref?: () => void }).unref?.();
-  }
-  idleReleaseTimer = timer;
+/** Releases the overview-plants WASM instance while keeping the compiled Module cached. */
+export function disposeOverviewPlantsWasmInstance(): void {
+  usedSinceIdleTick = false;
+  idleController.dispose();
 }
 
 /** Returns the raw compiled `plants-kernel.wasm` bytes (<= 4,096 bytes). */
@@ -157,7 +153,7 @@ export function seedOverviewPlantsKernelWasmModule(mod: WebAssembly.Module): voi
 
 function getRuntime(): PlantsKernelRuntime | null {
   if (runtime !== null) {
-    scheduleIdleRelease();
+    usedSinceIdleTick = true;
     return runtime;
   }
   if (wasmUnavailable) return null;
@@ -167,7 +163,8 @@ function getRuntime(): PlantsKernelRuntime | null {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as PlantsKernelExports;
     runtime = bindViews(exports);
-    scheduleIdleRelease();
+    usedSinceIdleTick = false;
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
@@ -180,13 +177,13 @@ export function isOverviewPlantsWasmAvailable(): boolean {
   return getOverviewPlantsKernelWasmModule() !== null;
 }
 
-function align8(n: number): number {
-  return Math.ceil(n / 8) * 8;
+function align16(n: number): number {
+  return Math.ceil(n / 16) * 16;
 }
 
 /**
  * Executes `applyOverviewPlants` vertical strip blending and horizontal texel albedo
- * blending inside Wasm linear memory, matching pure TS bit-for-bit.
+ * blending inside bounded Fixed-Width SIMD Wasm linear memory, matching pure TS bit-for-bit.
  * Returns `-1` when Wasm is unavailable, `0` when handled with no changed bytes,
  * or `1` when handled and at least one byte in `targetAlbedo` changed.
  */
@@ -264,7 +261,6 @@ export function applyOverviewPlantsWasm(
   const sameTarget = baseAlbedo === targetAlbedo;
   const bandTexels = bandRows * width;
   const bandStartIdx = (yStart - r0) * width;
-  const bandU8Bytes = bandTexels * 4;
   const rowU8Bytes = width * 4;
   const curElems = cols * rows * speciesCount;
   if (
@@ -294,16 +290,30 @@ export function applyOverviewPlantsWasm(
 
   refreshViewsIfGrown(rt);
 
-  const useWasmStrip = activeCount <= MAX_WASM_ACTIVE && bandRows >= 4;
+  const chunkRows = Math.min(bandRows, Math.max(1, Math.floor(TARGET_CHUNK_TEXELS / width)));
+  const chunkU8Bytes = chunkRows * rowU8Bytes;
 
-  const bufAPtr0 = MEM_BASE_DYNAMIC;
+  const colP0Ptr = MEM_BASE_DYNAMIC;
+  const colP1Ptr = align16(colP0Ptr + width * 4);
+  const colTxPtr = align16(colP1Ptr + width * 4);
+  const bufAPtr0 = align16(colTxPtr + width * 8);
   const bufBPtr0 = bufAPtr0 + stripBytes;
   const blendPtr = bufBPtr0 + stripBytes;
-  const heightsPtr = align8(blendPtr + stripBytes);
-  const basePtr = align8(heightsPtr + bandU8Bytes);
-  const targetPtr = sameTarget ? basePtr : align8(basePtr + bandU8Bytes);
-  const curPtr = align8(targetPtr + bandU8Bytes);
-  const totalBytes = curPtr + (useWasmStrip ? curElems * 2 : 0);
+  const heightsPtr = align16(blendPtr + stripBytes);
+  const basePtr = align16(heightsPtr + chunkU8Bytes + 16);
+  const targetPtr = sameTarget ? basePtr : align16(basePtr + chunkU8Bytes + 16);
+  const curPtr = align16(targetPtr + chunkU8Bytes + 16);
+
+  if (!Number.isSafeInteger(curPtr) || curPtr > MAX_WASM_BYTES) {
+    return -1;
+  }
+  const curBytes = curElems * 2;
+  const useWasmStrip =
+    activeCount <= MAX_WASM_ACTIVE &&
+    bandRows >= 4 &&
+    Number.isSafeInteger(curPtr + curBytes) &&
+    curPtr + curBytes <= MAX_WASM_BYTES;
+  const totalBytes = useWasmStrip ? curPtr + curBytes : curPtr;
   if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_WASM_BYTES) {
     return -1;
   }
@@ -318,140 +328,173 @@ export function applyOverviewPlantsWasm(
     refreshViewsIfGrown(rt);
   }
 
+  const { fillStripRow, blendRowStrip, buildColLut, applyPlantsRow } = rt.exports;
+
+  if (
+    rt.lutWidth !== width ||
+    rt.lutCols !== cols ||
+    rt.lutP0Ptr !== colP0Ptr ||
+    rt.lutP1Ptr !== colP1Ptr ||
+    rt.lutTxPtr !== colTxPtr
+  ) {
+    buildColLut(width, cols, colP0Ptr, colP1Ptr, colTxPtr);
+    rt.lutWidth = width;
+    rt.lutCols = cols;
+    rt.lutP0Ptr = colP0Ptr;
+    rt.lutP1Ptr = colP1Ptr;
+    rt.lutTxPtr = colTxPtr;
+  }
+
   if (useWasmStrip) {
-    rt.activeSlots.set(activeSlots.subarray(0, activeCount));
-    rt.activeGain.set(activeGain.subarray(0, activeCount));
-    rt.activeWR.set(activeWR.subarray(0, activeCount));
-    rt.activeWG.set(activeWG.subarray(0, activeCount));
-    rt.activeWB.set(activeWB.subarray(0, activeCount));
+    const u32 = rt.u32;
+    const f64 = rt.f64;
+    for (let a = 0; a < activeCount; a++) {
+      u32[a] = (activeSlots[a] as number) << 1;
+      const vOff = ACTIVE_VECS_OFFSET_F64 + (a << 2);
+      f64[vOff] = activeGain[a] as number;
+      f64[vOff + 1] = activeWR[a] as number;
+      f64[vOff + 2] = activeWG[a] as number;
+      f64[vOff + 3] = activeWB[a] as number;
+    }
     rt.u16.set(cur.subarray(0, curElems), curPtr >>> 1);
   }
 
-  const bandByteStart = bandStartIdx * 4;
   const u8 = rt.u8;
-  rt.f32.set(baseHeights.subarray(bandStartIdx, bandStartIdx + bandTexels), heightsPtr >>> 2);
-  u8.set(baseAlbedo.subarray(bandByteStart, bandByteStart + bandU8Bytes), basePtr);
-  if (!sameTarget) {
-    u8.set(targetAlbedo.subarray(bandByteStart, bandByteStart + bandU8Bytes), targetPtr);
-  }
-
+  const f32 = rt.f32;
   let ptrA = bufAPtr0;
   let ptrB = bufBPtr0;
-  let viewA = rt.f64.subarray(ptrA >> 3, (ptrA >> 3) + len4);
-  let viewB = rt.f64.subarray(ptrB >> 3, (ptrB >> 3) + len4);
+  let viewA = rt.f64.subarray(ptrA >>> 3, (ptrA >>> 3) + len4);
+  let viewB = rt.f64.subarray(ptrB >>> 3, (ptrB >>> 3) + len4);
   let cachedRowA = -1;
   let cachedRowB = -1;
-
-  const { fillStripRow, blendRowStrip, applyPlantsRow } = rt.exports;
   let changed: 0 | 1 = 0;
 
   try {
-    for (let y = yStart; y < yEnd; y++) {
-      const uNorm = ((y + 0.5) / height) * 2 - 1;
-      const uClamp = uNorm < -1 ? -1 : Math.min(uNorm, 1);
-      const fy = (uClamp + 1) * 0.5 * rows - 0.5;
-      let er0: number;
-      let er1: number;
-      let ty: number;
-      if (fy <= 0) {
-        er0 = 0;
-        er1 = 0;
-        ty = 0;
-      } else if (fy >= rows - 1) {
-        er0 = rows - 1;
-        er1 = rows - 1;
-        ty = 0;
-      } else {
-        er0 = Math.floor(fy);
-        er1 = er0 + 1;
-        ty = fy - er0;
+    for (let cy = yStart; cy < yEnd; cy += chunkRows) {
+      const cyEnd = Math.min(yEnd, cy + chunkRows);
+      const cRows = cyEnd - cy;
+      const cTexels = cRows * width;
+      const cStartIdx = (cy - r0) * width;
+      const cByteStart = cStartIdx * 4;
+      const cU8Bytes = cTexels * 4;
+
+      f32.set(baseHeights.subarray(cStartIdx, cStartIdx + cTexels), heightsPtr >>> 2);
+      u8.set(baseAlbedo.subarray(cByteStart, cByteStart + cU8Bytes), basePtr);
+      if (!sameTarget) {
+        u8.set(targetAlbedo.subarray(cByteStart, cByteStart + cU8Bytes), targetPtr);
       }
 
-      if (er0 !== cachedRowA) {
-        if (er0 === cachedRowB) {
-          const tmpPtr = ptrA;
-          ptrA = ptrB;
-          ptrB = tmpPtr;
-          const tmpView = viewA;
-          viewA = viewB;
-          viewB = tmpView;
-          cachedRowB = cachedRowA;
-          cachedRowA = er0;
+      let chunkChanged: 0 | 1 = 0;
+      for (let y = cy; y < cyEnd; y++) {
+        const uNorm = ((y + 0.5) / height) * 2 - 1;
+        const uClamp = uNorm < -1 ? -1 : Math.min(uNorm, 1);
+        const fy = (uClamp + 1) * 0.5 * rows - 0.5;
+        let er0: number;
+        let er1: number;
+        let ty: number;
+        if (fy <= 0) {
+          er0 = 0;
+          er1 = 0;
+          ty = 0;
+        } else if (fy >= rows - 1) {
+          er0 = rows - 1;
+          er1 = rows - 1;
+          ty = 0;
         } else {
+          er0 = Math.floor(fy);
+          er1 = er0 + 1;
+          ty = fy - er0;
+        }
+
+        if (er0 !== cachedRowA) {
+          if (er0 === cachedRowB) {
+            const tmpPtr = ptrA;
+            ptrA = ptrB;
+            ptrB = tmpPtr;
+            const tmpView = viewA;
+            viewA = viewB;
+            viewB = tmpView;
+            cachedRowB = cachedRowA;
+            cachedRowA = er0;
+          } else {
+            if (useWasmStrip) {
+              fillStripRow(curPtr, cols, rows, speciesCount, er0, activeCount, ptrA);
+            } else {
+              fillStrip(
+                cur,
+                cols,
+                rows,
+                speciesCount,
+                er0,
+                activeSlots,
+                activeGain,
+                activeWR,
+                activeWG,
+                activeWB,
+                activeCount,
+                viewA,
+              );
+            }
+            cachedRowA = er0;
+          }
+        }
+        if (er1 !== er0 && er1 !== cachedRowB) {
           if (useWasmStrip) {
-            fillStripRow(curPtr, cols, rows, speciesCount, er0, activeCount, ptrA);
+            fillStripRow(curPtr, cols, rows, speciesCount, er1, activeCount, ptrB);
           } else {
             fillStrip(
               cur,
               cols,
               rows,
               speciesCount,
-              er0,
+              er1,
               activeSlots,
               activeGain,
               activeWR,
               activeWG,
               activeWB,
               activeCount,
-              viewA,
+              viewB,
             );
           }
-          cachedRowA = er0;
+          cachedRowB = er1;
         }
-      }
-      if (er1 !== er0 && er1 !== cachedRowB) {
-        if (useWasmStrip) {
-          fillStripRow(curPtr, cols, rows, speciesCount, er1, activeCount, ptrB);
+
+        let stripPtr: number;
+        if (er1 === er0 || ty === 0) {
+          stripPtr = ptrA;
         } else {
-          fillStrip(
-            cur,
-            cols,
-            rows,
-            speciesCount,
-            er1,
-            activeSlots,
-            activeGain,
-            activeWR,
-            activeWG,
-            activeWB,
-            activeCount,
-            viewB,
-          );
+          blendRowStrip(ptrA, ptrB, blendPtr, len4, ty);
+          stripPtr = blendPtr;
         }
-        cachedRowB = er1;
+
+        const rowRelOff = (y - cy) * rowU8Bytes;
+        if (
+          applyPlantsRow(
+            stripPtr,
+            colP0Ptr,
+            colP1Ptr,
+            colTxPtr,
+            heightsPtr + rowRelOff,
+            basePtr + rowRelOff,
+            targetPtr + rowRelOff,
+            width,
+            waterLevelM,
+            maxBlend,
+            halfSat,
+          ) !== 0
+        ) {
+          chunkChanged = 1;
+        }
       }
 
-      let stripPtr: number;
-      if (er1 === er0 || ty === 0) {
-        stripPtr = ptrA;
-      } else {
-        blendRowStrip(ptrA, ptrB, blendPtr, len4, ty);
-        stripPtr = blendPtr;
-      }
-
-      const rowRelOff = (y - yStart) * rowU8Bytes;
-      if (
-        applyPlantsRow(
-          stripPtr,
-          cols,
-          heightsPtr + rowRelOff,
-          basePtr + rowRelOff,
-          targetPtr + rowRelOff,
-          width,
-          waterLevelM,
-          maxBlend,
-          halfSat,
-        ) !== 0
-      ) {
+      if (chunkChanged !== 0) {
+        targetAlbedo.set(u8.subarray(targetPtr, targetPtr + cU8Bytes), cByteStart);
         changed = 1;
       }
     }
   } catch {
     return -1;
-  }
-
-  if (changed !== 0) {
-    targetAlbedo.set(u8.subarray(targetPtr, targetPtr + bandU8Bytes), bandByteStart);
   }
 
   return changed;

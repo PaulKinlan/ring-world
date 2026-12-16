@@ -5,6 +5,7 @@
 import { floorMod, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { CLOUD_FOREST_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CLOUD_FOREST_WASM_MAX_PAGES = 2;
@@ -153,6 +154,15 @@ let cachedRuntime: CloudForestWasmRuntime | null = null;
 let runtimeLoadAttempted = false;
 let testDisabled = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+  runtimeLoadAttempted = false;
+});
+
+export function disposeCloudForestWasmInstance(): void {
+  idleController.dispose();
+}
+
 export function getCloudForestWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) {
     cachedBytes = decodeCloudForestWasmBase64(CLOUD_FOREST_KERNEL_WASM_B64);
@@ -181,6 +191,7 @@ export function setCloudForestWasmDisabledForTest(disabled: boolean): void {
 }
 
 export function resetCloudForestWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   moduleLoadAttempted = false;
@@ -385,6 +396,7 @@ export function evalCloudForestTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,

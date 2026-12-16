@@ -331,6 +331,53 @@ snapshots:
     expect(text).toContain('Bundled ws (#5347 / GHSA-37g9-w4hg-h9qr)');
   });
 
+  it('follows only linked global store snapshots, including transitive ws', () => {
+    const root = makeFixtureRoot();
+    const modules = join(root, 'node_modules');
+    mkdirSync(join(modules, '.pnpm'), { recursive: true });
+    writeJson(join(root, 'package.json'), { devDependencies: { '@scope/client': '1.0.0' } });
+    writeLock(
+      root,
+      `
+lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      '@scope/client':
+        specifier: 1.0.0
+        version: 1.0.0
+packages:
+  '@scope/client@1.0.0': {}
+  'ws@8.23.0': {}
+snapshots:
+  '@scope/client@1.0.0':
+    dependencies:
+      ws: 8.23.0
+  'ws@8.23.0': {}
+`,
+    );
+    const store = join(root, 'store');
+    writeFileSync(
+      join(modules, '.modules.yaml'),
+      `storeDir: ${store}\nvirtualStoreDir: ../store/links\n`,
+    );
+    const client = join(store, 'links/@scope/client/1.0.0/hash/node_modules');
+    const ws = join(store, 'links/@/ws/8.23.0/hash/node_modules/ws');
+    mkdirSync(join(client, '@scope/client'), { recursive: true });
+    mkdirSync(join(modules, '@scope'));
+    symlinkSync(join(client, '@scope/client'), join(modules, '@scope/client'), 'dir');
+    mkdirSync(ws, { recursive: true });
+    symlinkSync(ws, join(client, 'ws'), 'dir');
+    writeFileSync(join(ws, 'index.js'), 'maxPendingAutoPongs');
+    writeJson(join(store, 'links/@/other/1/hash/node_modules/other/package.json'), {});
+
+    const report = buildDependencyInventory(root);
+    expect(report.bundledInBinary.standaloneWsPatched).toBe(true);
+    expect(report.hostDisk.presentSnapshotCount).toBe(2);
+    expect(report.hostDisk.totalActiveStore.files).toBe(1);
+    expect(report.hostDisk.staleStoreDirCount).toBe(0);
+  });
+
   it('throws actionable errors when lockfile or node_modules install is missing', () => {
     const empty = makeFixtureRoot();
     expect(() => buildDependencyInventory(empty)).toThrow(/pnpm install --frozen-lockfile/);

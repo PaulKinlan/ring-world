@@ -325,19 +325,13 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   }
 }
 @media (forced-colors: active) {
-  .aw-oneill-pill,
-  .aw-oneill-popover,
-  .aw-oneill-stat,
-  .aw-oneill-strip-badge,
-  .aw-oneill-strip-badge[data-strip-kind="land"],
-  .aw-oneill-strip-badge[data-strip-kind="window"],
-  .aw-oneill-strip-badge[data-strip-kind="continuous"],
-  .aw-oneill-habitat-badge {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
-    box-shadow: none;
+  .aw-oneill-popover, .aw-oneill-stat, .aw-oneill-strip-badge,
+  .aw-oneill-strip-badge[data-strip-kind="land"], .aw-oneill-strip-badge[data-strip-kind="window"],
+  .aw-oneill-strip-badge[data-strip-kind="continuous"], .aw-oneill-habitat-badge {
+    forced-color-adjust: auto; background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none;
+  }
+  .aw-oneill-pill {
+    forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; box-shadow: none;
   }
   .aw-oneill-label,
   .aw-oneill-pop-title,

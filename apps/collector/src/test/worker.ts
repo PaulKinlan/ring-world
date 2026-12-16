@@ -298,3 +298,135 @@ export function fetchWithLoopbackRetry(
     ...retryOpts,
   });
 }
+
+const TRANSIENT_WS_ERROR_RE =
+  /ETIMEDOUT|ECONNREFUSED|ECONNRESET|EPIPE|fetch failed|\bsocket\b|connection was closed|WebSocket was closed/i;
+
+export interface WebSocketOpenRetryOptions extends RetryOptions {
+  readonly attemptTimeoutMs?: number;
+  readonly createSocket?: (url: string) => WebSocket;
+  readonly onOpen?: (socket: WebSocket) => void;
+}
+
+/** True when a WebSocket handshake failed transiently before reaching `'open'`. */
+export function isTransientWebSocketHandshakeError(err: unknown): boolean {
+  if (isTransientLoopbackConnectError(err) || isAttemptTimeoutError(err)) return true;
+  let cur: unknown = err;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 6; depth++) {
+    const rec = cur as {
+      readonly code?: unknown;
+      readonly message?: unknown;
+      readonly error?: unknown;
+      readonly cause?: unknown;
+    };
+    if (rec.code === 'ECONNRESET' || rec.code === 'EPIPE') return true;
+    if (typeof rec.message === 'string' && TRANSIENT_WS_ERROR_RE.test(rec.message)) return true;
+    cur = rec.error ?? rec.cause;
+  }
+  return false;
+}
+
+/** Closes `socket` and waits up to `timeoutMs` for the close handshake to finish. */
+export async function closeWebSocketGracefully(
+  socket: WebSocket,
+  timeoutMs = 1_500,
+): Promise<void> {
+  if (socket.readyState === WebSocket.CLOSED) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      socket.removeEventListener('close', done);
+      socket.removeEventListener('error', done);
+      resolve();
+    };
+    socket.addEventListener('close', done);
+    socket.addEventListener('error', done);
+    timer = setTimeout(done, timeoutMs);
+    timer.unref?.();
+    try {
+      socket.close();
+    } catch {
+      done();
+    }
+  });
+}
+
+function openWebSocketOnce(targetUrl: string, opts: WebSocketOpenRetryOptions): Promise<WebSocket> {
+  const createSocket = opts.createSocket ?? ((url: string) => new WebSocket(url));
+  const attemptTimeoutMs = opts.attemptTimeoutMs ?? 5_000;
+  return new Promise((resolve, reject) => {
+    const socket = createSocket(targetUrl);
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      socket.removeEventListener('open', handleOpen);
+      socket.removeEventListener('error', handleError);
+      socket.removeEventListener('close', handleClose);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        socket.close();
+      } catch {
+        // Ignore errors closing an aborted pre-open socket.
+      }
+      reject(err);
+    };
+    const handleOpen = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      opts.onOpen?.(socket);
+      resolve(socket);
+    };
+    const handleError = (ev: Event) => {
+      const inner = (ev as { readonly error?: unknown }).error;
+      const msg =
+        inner instanceof Error
+          ? inner.message
+          : typeof inner === 'string'
+            ? inner
+            : 'WebSocket connection failed before open';
+      const err = new Error(msg, inner !== undefined ? { cause: inner } : undefined);
+      fail(err);
+    };
+    const handleClose = (ev: CloseEvent) => {
+      fail(new Error(`WebSocket closed before open (code=${ev.code})`));
+    };
+    socket.addEventListener('open', handleOpen);
+    socket.addEventListener('error', handleError);
+    socket.addEventListener('close', handleClose);
+    if (attemptTimeoutMs > 0) {
+      timer = setTimeout(() => {
+        const err = new Error(`connect ETIMEDOUT websocket (${attemptTimeoutMs}ms)`);
+        err.name = 'TimeoutError';
+        fail(err);
+      }, attemptTimeoutMs);
+      timer.unref?.();
+    }
+  });
+}
+
+/**
+ * Opens a loopback test WebSocket with bounded pre-open handshake retries so transient
+ * local proxy/workerd disconnects under concurrent load recover deterministically (#7057).
+ */
+export function openWebSocketWithLoopbackRetry(
+  url: URL | string,
+  opts: WebSocketOpenRetryOptions = {},
+): Promise<WebSocket> {
+  const target = typeof url === 'string' ? url : url.toString();
+  return runWithTransientRetry(() => openWebSocketOnce(target, opts), {
+    maxAttempts: 4,
+    baseDelayMs: 150,
+    shouldRetry: isTransientWebSocketHandshakeError,
+    ...opts,
+  });
+}

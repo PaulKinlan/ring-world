@@ -68,40 +68,47 @@ export function apply(app: App) {
     },
   );
 
-  mountLazyFlag(
-    () => import('../../exploration-history/shell.ts'),
-    ({ attachExplorationHistoryShell }) => {
-      if (stopped) return;
-      historyTeardown = attachExplorationHistoryShell(app);
-    },
-    {
-      isStopped: () => stopped,
-      onError: (e) => {
-        reportOnboardingLazyError(e, 'flag.apply:exploration-history', {
-          kind: 'flag.apply',
-          flag: 'exploration-history',
-        });
-      },
-    },
-  );
+  // Both controls preload lazy-shared and its worldgen graph (#6716). Gate the
+  // imports themselves, not just DOM attachment, while keeping privacy UI immediate.
+  void app.firstFrame.then(mountWorldControls, () => {});
 
-  mountLazyFlag(
-    () => import('../../shared-world/entry.ts'),
-    ({ attachSharedWorldEntry }) => {
-      if (stopped) return;
-      const ctrl = attachSharedWorldEntry(app);
-      sharedEntryTeardown = () => ctrl.stop();
-    },
-    {
-      isStopped: () => stopped,
-      onError: (e) => {
-        reportOnboardingLazyError(e, 'flag.apply:shared-world-entry', {
-          kind: 'flag.apply',
-          flag: 'shared-world-entry',
-        });
+  function mountWorldControls(): void {
+    if (stopped) return;
+    mountLazyFlag(
+      () => import('../../exploration-history/shell.ts'),
+      ({ attachExplorationHistoryShell }) => {
+        if (stopped) return;
+        historyTeardown = attachExplorationHistoryShell(app);
       },
-    },
-  );
+      {
+        isStopped: () => stopped,
+        onError: (e) => {
+          reportOnboardingLazyError(e, 'flag.apply:exploration-history', {
+            kind: 'flag.apply',
+            flag: 'exploration-history',
+          });
+        },
+      },
+    );
+
+    mountLazyFlag(
+      () => import('../../shared-world/entry.ts'),
+      ({ attachSharedWorldEntry }) => {
+        if (stopped) return;
+        const ctrl = attachSharedWorldEntry(app);
+        sharedEntryTeardown = () => ctrl.stop();
+      },
+      {
+        isStopped: () => stopped,
+        onError: (e) => {
+          reportOnboardingLazyError(e, 'flag.apply:shared-world-entry', {
+            kind: 'flag.apply',
+            flag: 'shared-world-entry',
+          });
+        },
+      },
+    );
+  }
 
   return () => {
     stopped = true;

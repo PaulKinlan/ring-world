@@ -14,6 +14,8 @@ const NEEDED = [
   '2026-12-14-echo-removals.sql',
   '2026-12-14-shared-traces.sql',
   '2026-12-14-trace-moderation.sql',
+  '2026-12-16-echo-report-networks.sql',
+  '2026-12-16-trace-report-networks.sql',
 ];
 
 export interface ReportsTestD1 {

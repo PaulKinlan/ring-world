@@ -6,8 +6,8 @@ export const WEATHER_PRECIP_FLAG = 'weather-precip' as const;
 /** Feature flag gating World-Coupled Living Storms (3D wind-slanted sheets, directional sheet lightning, storm-front horizon darkening, wet-basin sheen). */
 export const WEATHER_COUPLED_FLAG = 'weather-coupled' as const;
 
-/** Render pass order strictly after clouds (310) / weather-terminator (325) and before resolve (800). */
-export const WEATHER_PASS_ORDER = PASS_ORDER.clouds + 20;
+/** Render pass order strictly after clouds (310) / weather-terminator (326) / craft (330) and before resolve (800). */
+export const WEATHER_PASS_ORDER = PASS_ORDER.clouds + 21;
 
 /** Supported atmospheric precipitation modes matching `@arcward/worldgen` `PrecipKind`. */
 export type PrecipKind = 'none' | 'rain' | 'snow' | 'dust';

@@ -17,7 +17,9 @@ import {
 } from '../step.ts';
 import type { CraftControls, CraftState } from '../types.ts';
 import {
+  disposeCraftLiveWasmInstance,
   getCraftLiveWasmBytes,
+  hasCraftLiveWasmInstanceForTests,
   isCraftLiveWasmAvailable,
   resetCraftLiveWasmForTests,
   runCraftLiveStepWasm,
@@ -407,5 +409,50 @@ describe('sim/craft live-step WAT/WASM kernel (#736, #2329)', () => {
       assertLiveCraftClose(wasmShip, tsShip, `oneill-cyl-live-tick-${i}`, 1e-8);
     }
     expect(wasmShip.pos.h).toBeGreaterThan(cyl.radiusM - 1_000 + 250);
+  });
+
+  it('uses fixed-width SIMD only (0 relaxed) and disposes linear memory after idle timeout without recompiling', () => {
+    const watSrc = readFileSync(join(wasmDir, 'live-kernel.wat'), 'utf8');
+    const simdOps = watSrc.match(/\b(?:v128|f64x2|f32x4|i64x2|i32x4)\.[a-z0-9_]+/g) ?? [];
+    expect(simdOps.length).toBeGreaterThan(0);
+    expect(watSrc).not.toMatch(/relaxed_|laneselect/);
+
+    vi.useFakeTimers();
+    try {
+      resetCraftLiveWasmForTests();
+      const { spec } = ringSpecFromName('craft-live-idle', presets.small);
+      const flat = createFlatGround(spec.circumferenceM, 0);
+      const st = createCraftState({ ts0: 0, s: 10, u: 0, h: 1.8 }, spec.circumferenceM, 'flycycle');
+
+      stepCraft(st, spec, flat, null, controls({ forward: 1 }), DT);
+      expect(hasCraftLiveWasmInstanceForTests()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const modSpy = vi.spyOn(WebAssembly, 'Module');
+      const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+      vi.advanceTimersByTime(950);
+      expect(hasCraftLiveWasmInstanceForTests()).toBe(true);
+      stepCraft(st, spec, flat, null, controls({ forward: 1 }), DT);
+      vi.advanceTimersByTime(950);
+      expect(hasCraftLiveWasmInstanceForTests()).toBe(true);
+
+      vi.advanceTimersByTime(100);
+      expect(hasCraftLiveWasmInstanceForTests()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Re-instantiates cleanly from the cached WebAssembly.Module without recompiling.
+      stepCraft(st, spec, flat, null, controls({ forward: 1 }), DT);
+      expect(hasCraftLiveWasmInstanceForTests()).toBe(true);
+      expect(modSpy).not.toHaveBeenCalled();
+      expect(instSpy).toHaveBeenCalledTimes(1);
+
+      disposeCraftLiveWasmInstance();
+      expect(hasCraftLiveWasmInstanceForTests()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });
