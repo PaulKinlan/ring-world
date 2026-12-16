@@ -37,3 +37,5 @@
   - `gather-bounds.test.ts`: `offRing20=0.0083 ms`, `warmGenTile10=0.259 ms/tile` (`factor=1.00`).
   - `fine/fine.test.ts`: `L12` warm tile generation `0.28 ms` (orbital), `0.42 ms` (tuned), `0.11 ms` (great) vs `4 ms` budget.
 - `node tools/check/src/cli.ts --skip-bundle-budget`: all repo checks passed.
+- **Stage-1 (`f7aae81a9`):** `env -u CI pnpm check --strict --browser=none` passed (`pnpm check passed on f7aae81a9 in 95 s`, `repo checks`, `20/20` affected tasks, `@arcward/worldgen:test:node` `186 passed | 1 skipped (187)` / `1077 passed | 1 skipped (1078)`, `bundle-budget` passed).
+- **Stage-2 (`ea67e46b4` after merging `origin/main@c73a65b66`):** full `env -u CI pnpm check` passed (`pnpm check passed on ea67e46b4 in 105 s`), including `@arcward/worldgen:test:browser` `23/23` files / `34/34` tests in `3.02s` (`browser tests (full: @arcward/worldgen): passed in 3.9 s`), `repo checks` `24/24`, and post-build `bundle-budget`.
