@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { BADLANDS_HOODOOS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const BADLANDS_HOODOOS_WASM_MAX_BYTES = 4096;
@@ -159,11 +160,26 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: BadlandsHoodoosWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the resident WASM instance & linear memory when idle; preserves compiled Module. */
+export function disposeBadlandsHoodoosWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getBadlandsHoodoosWasmMemoryBytesForTest(): number {
+  return cachedRuntime === null ? 0 : cachedRuntime.exports.mem.buffer.byteLength;
+}
+
 export function setBadlandsHoodoosWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetBadlandsHoodoosWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -293,6 +309,7 @@ export function getBadlandsHoodoosTileRuntime(
     rt.ridgedSeed = rSeed;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -398,6 +415,7 @@ export function evalBadlandsHoodoosTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,

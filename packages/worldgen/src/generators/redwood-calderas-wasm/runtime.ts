@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin, smoothstep } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { BAND_MULLION_HALF_PHASE, sampleWindowBand } from '../oneill-banded-v1.ts';
 import { REDWOOD_CALDERAS_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -171,6 +172,20 @@ let cachedRuntime: RedwoodCalderasWasmRuntime | null = null;
 let wasmDisabledForTest = false;
 let wasmInitFailed = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the resident WASM instance & linear memory when idle; preserves compiled Module. */
+export function disposeRedwoodCalderasWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getRedwoodCalderasWasmMemoryBytesForTest(): number {
+  return cachedRuntime === null ? 0 : cachedRuntime.exports.mem.buffer.byteLength;
+}
+
 export function getRedwoodCalderasWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) {
     cachedBytes = decodeRedwoodCalderasWasmBase64(REDWOOD_CALDERAS_KERNEL_WASM_B64);
@@ -206,6 +221,7 @@ export function setRedwoodCalderasWasmDisabledForTest(disabled: boolean): void {
 }
 
 export function resetRedwoodCalderasWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -298,6 +314,7 @@ export function getRedwoodCalderasTileRuntime(
     rt.ridgedSeed = rSeed;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -427,6 +444,7 @@ export function evalRedwoodCalderasTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,

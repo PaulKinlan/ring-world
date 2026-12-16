@@ -7,14 +7,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { redwoodCalderasV1Generator } from '../redwood-calderas-v1.ts';
 import { resolveWat2Wasm } from './build.ts';
 import { REDWOOD_CALDERAS_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeRedwoodCalderasWasmBase64,
+  disposeRedwoodCalderasWasm,
   getRedwoodCalderasWasmBytes,
+  getRedwoodCalderasWasmMemoryBytesForTest,
   getRedwoodCalderasWasmModule,
   REDWOOD_CALDERAS_WASM_MAX_BYTES,
   REDWOOD_CALDERAS_WASM_MAX_PAGES,
@@ -40,11 +42,12 @@ function expectTilesZeroUlpEqual(
 
 describe('redwood-calderas-kernel WAT/WASM module for redwood-calderas-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     setRedwoodCalderasWasmDisabledForTest(false);
     resetRedwoodCalderasWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
+  it('is valid, <= 4,096 B, zero-import, fixed-width SIMD (0 Relaxed), static <= 2-page memory (0 memory.grow), atob/Buffer/Date.now-free, and passes --check', () => {
     const bytes = readFileSync(join(wasmDir, 'redwood-calderas-kernel.wasm'));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(REDWOOD_CALDERAS_WASM_MAX_BYTES);
@@ -65,9 +68,13 @@ describe('redwood-calderas-kernel WAT/WASM module for redwood-calderas-v1 (Refs 
       '',
     );
     expect(watSrc).not.toContain('memory.grow');
+    expect(watSrc).toContain('(memory (export "mem") 2 2)');
+    expect(watSrc).toMatch(/\b(v128|i32x4|f64x2)\./);
+    expect(watSrc).not.toContain('relaxed');
 
     const rtSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8').replace(/\/\/.*$/gm, '');
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
+    expect(rtSrc).toContain('createWasmIdleController');
     expect(decodeRedwoodCalderasWasmBase64(REDWOOD_CALDERAS_KERNEL_WASM_B64)).toEqual(
       getRedwoodCalderasWasmBytes(),
     );
@@ -144,6 +151,43 @@ describe('redwood-calderas-kernel WAT/WASM module for redwood-calderas-v1 (Refs 
     expect(t0.material).toEqual(snapM);
     expect(t0.heights).not.toBe(t1.heights);
     expect(t0.material).not.toBe(t1.material);
+  });
+
+  it('releases linear memory to 0 B after 1,000 ms idle timeout and preserves 0-ULP parity on re-instantiation', () => {
+    vi.useFakeTimers();
+    try {
+      expect(getRedwoodCalderasWasmMemoryBytesForTest()).toBe(0);
+      const ctx = ringContext(
+        ringSpecFromName('redwood-wasm-idle', {
+          ...presets.small,
+          generator: 'redwood-calderas-v1',
+        }).spec,
+      );
+      const key = { level: 0, ts: 5, tu: 2 };
+      setRedwoodCalderasWasmDisabledForTest(false);
+      const first = redwoodCalderasV1Generator.generateTile(ctx, key);
+      expect(getRedwoodCalderasWasmMemoryBytesForTest()).toBe(
+        REDWOOD_CALDERAS_WASM_MAX_PAGES * 65_536,
+      );
+
+      vi.advanceTimersByTime(999);
+      expect(getRedwoodCalderasWasmMemoryBytesForTest()).toBe(
+        REDWOOD_CALDERAS_WASM_MAX_PAGES * 65_536,
+      );
+      vi.advanceTimersByTime(1);
+      expect(getRedwoodCalderasWasmMemoryBytesForTest()).toBe(0);
+
+      const second = redwoodCalderasV1Generator.generateTile(ctx, key);
+      expect(getRedwoodCalderasWasmMemoryBytesForTest()).toBe(
+        REDWOOD_CALDERAS_WASM_MAX_PAGES * 65_536,
+      );
+      expectTilesZeroUlpEqual(second, first, 'idle re-instantiation');
+
+      disposeRedwoodCalderasWasm();
+      expect(getRedwoodCalderasWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('meets Rule-9 10x normalisedMs L0 tile budget via @arcward/perfkit measureBudget', async () => {
