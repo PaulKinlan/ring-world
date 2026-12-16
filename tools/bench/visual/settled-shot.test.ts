@@ -20,6 +20,9 @@ describe('post-terrain cloud settle (#6373)', () => {
     // A quiet plateau can span the entire four-shot window (#6730).
     ['ref-high-day', 5541, 4, 4],
     ['ref-high-day', 7367, 6, 4],
+    // The former earliest finish could still be a preliminary plateau (#6774).
+    ['ref-high-day', 9045, 7, 4],
+    ['ref-high-day', 9045, 9, 4],
   ] as const)(
     'waits past a late transition on %s (%i pixels)',
     async (id, pixels, early, stable) => {
