@@ -144,6 +144,31 @@ describe('?flags=sidekick web integration (#4881)', () => {
     expect(sharedEnv.sim.sent).toEqual([]);
   });
 
+  it('plans without requesting or forwarding pixels on authenticated shared worlds', async () => {
+    const env = makeMockApp(['sidekick'], { shared: true });
+    const plan = vi.fn<SidekickBrain['plan']>().mockResolvedValue([]);
+    const ctrl = attachSidekick(env.app, {
+      ownerId: 'alice',
+      enableCapture: true,
+      brain: { availability: async () => 'available', plan, dispose: vi.fn() },
+    });
+    const pending = ctrl.submitCommand('look around');
+    const req = env.sim.sent.find((m) => m.type === 'resolveRefs');
+    env.sim.emit({
+      v: 1,
+      type: 'refsResolved',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: req?.id ?? 0,
+      refs: [],
+    });
+    expect(env.render.sent.some((m) => m.type === 'captureForSidekick')).toBe(false);
+    await pending;
+    expect(plan.mock.calls[0]?.[2].sharedWorld).toBe(true);
+    expect(plan.mock.calls[0]?.[3]).toBeNull();
+    ctrl.stop();
+  });
+
   it('runs "flatten this area" end-to-end with mocked brain -> terraform task -> dig ops -> render work state -> exact Undo', async () => {
     const env = makeMockApp(['sidekick']);
     const simWorkerPosted: unknown[] = [];
