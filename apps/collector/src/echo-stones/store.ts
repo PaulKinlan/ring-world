@@ -1,6 +1,6 @@
 // M4 shared-world Echo-Stones D1 persistence, optional R2 audio storage with D1 blob fallback,
 // per-author hourly rate limits (`12/hr` human, `4/hr` agent), per-viewer report hiding, and
-// automatic global hiding at >= 3 distinct reports (`apps/collector/src/echo-stones/store.ts`, Refs #193).
+// automatic global hiding at >= 3 distinct reporter networks (`apps/collector/src/echo-stones/store.ts`, Refs #193).
 import type { RingPos } from '@arcward/core';
 import type { R2Bucket } from '../env.ts';
 import { checkDualRateLimit, HourlyQuotaLimiter, hourlyQuota } from '../lib/rate-limit.ts';
@@ -129,6 +129,7 @@ export interface QueryRegionEchoStonesResult {
 }
 
 export interface ReportEchoStoneOptions {
+  readonly networkHash?: string | null;
   readonly limiter?: HourlyEchoRateLimiter;
   readonly ipLimiter?: HourlyEchoRateLimiter;
   readonly identityBinding?: RateLimit;
@@ -634,7 +635,8 @@ export async function queryRegionEchoStones(
 /**
  * Records an idempotent moderation report for `(ringKey, objectId, reporterId)`.
  * Immediately hides the stone for the reporter in region queries, increments distinct
- * `report_count`, and auto-hides globally once `report_count >= 3`.
+ * `report_count`, and auto-hides globally at three distinct networks. The primary key
+ * allows only one network per reporter; unknown networks (NULL) never count.
  */
 export async function reportEchoStone(
   db: D1Database,
@@ -665,16 +667,14 @@ export async function reportEchoStone(
   }
 
   const nowMs = Math.floor((opts.now ?? Date.now)());
-  const reporterKind: WorldAuthorKind = checked.value.reporterId
-    .trim()
-    .toLowerCase()
-    .startsWith('agent:')
+  const { reporterId, reason } = checked.value;
+  const reporterKind: WorldAuthorKind = reporterId.trim().toLowerCase().startsWith('agent:')
     ? 'agent'
     : 'human';
   const rl = await checkDualRateLimit({
     ...(opts.limiter
       ? {
-          identityMemory: hourlyQuota(opts.limiter, checked.value.reporterId, reporterKind, nowMs),
+          identityMemory: hourlyQuota(opts.limiter, reporterId, reporterKind, nowMs),
         }
       : {}),
     ...(opts.ipLimiter && opts.ipKey
@@ -684,7 +684,7 @@ export async function reportEchoStone(
       ? {
           identityBinding: {
             binding: opts.identityBinding,
-            key: `echo-report:id:${checked.value.reporterId}`,
+            key: `echo-report:id:${reporterId}`,
           },
         }
       : {}),
@@ -711,10 +711,10 @@ export async function reportEchoStone(
   const insertRes = await db
     .prepare(
       `INSERT OR IGNORE INTO echo_stone_reports
-         (ring_key, object_id, reporter_id, reason, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+         (ring_key, object_id, reporter_id, reason, created_at, network_hash)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(ringKey, objectId, checked.value.reporterId, checked.value.reason, nowMs)
+    .bind(ringKey, objectId, reporterId, reason, nowMs, opts.networkHash ?? null)
     .run();
 
   const duplicate = Number(insertRes.meta?.changes ?? 0) === 0;
@@ -724,19 +724,11 @@ export async function reportEchoStone(
   const updated = await db
     .prepare(
       `UPDATE echo_stones
-          SET report_count = (
-                SELECT COUNT(*)
+          SET (report_count, hidden) = (
+                SELECT COUNT(*), CASE WHEN COUNT(DISTINCT network_hash) >= ?3 THEN 1 ELSE echo_stones.hidden END
                   FROM echo_stone_reports
                  WHERE ring_key = ?1 AND object_id = ?2
-              ),
-              hidden = CASE
-                WHEN (
-                  SELECT COUNT(*)
-                    FROM echo_stone_reports
-                   WHERE ring_key = ?1 AND object_id = ?2
-                ) >= ?3 THEN 1
-                ELSE hidden
-              END
+              )
         WHERE ring_key = ?1 AND object_id = ?2
        RETURNING hidden, report_count`,
     )

@@ -35,6 +35,7 @@ import {
 } from '../lib/body.ts';
 import { checkDualRateLimit, clientIpRateKey, hourlyQuota } from '../lib/rate-limit.ts';
 import { notifyRegionChanged } from '../lib/region-notify.ts';
+import { reportNetworkHash } from '../lib/report-network.ts';
 import { resolveRingCircumference } from '../lib/ring-circumference.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
 
@@ -419,6 +420,7 @@ async function handleReportPost(
   if (raw && typeof raw === 'object' && !Array.isArray(raw))
     raw = { ...raw, reporterId: actor.authorId };
   const result = await reportEchoStone(worldDb(env), ringKey, objectId, raw, {
+    networkHash: await reportNetworkHash(request, env, 'echo', ringKey, objectId),
     limiter: opts.reportLimiter ?? defaultReportLimiter,
     ipLimiter: opts.reportIpLimiter ?? defaultReportIpLimiter,
     identityBinding: env.RL_WORLD_WRITE_ID,

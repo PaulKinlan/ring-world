@@ -49,13 +49,46 @@ export function isRemovableWgslLine(line: string): boolean {
 }
 
 /**
- * Removes blank lines and whole-line `//` comments, keeping every other line byte-identical and
- * in order, and keeping the trailing newline if the source had one.
+ * Strips unblocked trailing inline `// ...` comments (preserving `// @...` markers and ignoring
+ * lines/spans inside block comments) and trims trailing horizontal whitespace, leaving leading
+ * indentation intact so indented runtime shader anchors stay exact.
+ */
+function stripInlineCommentAndTrailingWs(raw: string, blockDepthIn: number): [string, number] {
+  let blockDepth = blockDepthIn;
+  let cut = raw.length;
+  for (let i = 0; i < raw.length; ) {
+    if (raw.startsWith('/*', i)) {
+      blockDepth += 1;
+      i += 2;
+    } else if (raw.startsWith('*/', i) && blockDepth > 0) {
+      blockDepth -= 1;
+      i += 2;
+    } else if (blockDepth === 0 && raw.startsWith('//', i)) {
+      if (!raw.startsWith('// @', i)) cut = i;
+      break;
+    } else {
+      i += 1;
+    }
+  }
+  return [raw.slice(0, cut).trimEnd(), blockDepth];
+}
+
+/**
+ * Removes blank lines, whole-line `//` comments, unblocked trailing inline `//` comments, and
+ * trailing horizontal whitespace while keeping `// @...` markers, block comments, leading
+ * indentation, line order, and trailing newline state intact.
  */
 export function stripWgslSource(src: string): string {
   const kept: string[] = [];
+  let blockDepth = 0;
   for (const line of src.split('\n')) {
-    if (!isRemovableWgslLine(line)) kept.push(line);
+    const cr = line.endsWith('\r');
+    const raw = cr ? line.slice(0, -1) : line;
+    if (isRemovableWgslLine(raw)) continue;
+    const [clean, nextDepth] = stripInlineCommentAndTrailingWs(raw, blockDepth);
+    blockDepth = nextDepth;
+    if (clean.length === 0) continue;
+    kept.push(cr ? `${clean}\r` : clean);
   }
   if (kept.length === 0) return '';
   const body = kept.join('\n');
