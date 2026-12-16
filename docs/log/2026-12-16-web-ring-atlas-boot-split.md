@@ -22,4 +22,4 @@ Split `apps/web/src/ring-atlas/boot.ts` (`1,865` LOC) cleanly into cohesive, acy
   - `repo checks`: `24/24` passed in `5.3 s` (including `max-loc`, `dead-code`, `ip-hygiene`, `no-innerhtml`, `ui-hygiene`, `hud-z-ladder`, `ratchets`).
   - `typecheck, lint, Node tests, and build (affected)`: passed in `36.4 s` (`@arcward/tool-check` `33/33` files / `240/240` tests, `@arcward/web:test:node` `481/481` files / `2936/2936` tests incl. `src/ring-atlas/` `3/3` files / `17/17` tests).
   - `bundle-budget ratchet (post-build)`: passed.
-- **Stage-2 full `pnpm check` (Chromium):** queued for `[chromium-slot]`.
+- **Stage-2 full `pnpm check` (Chromium, default worker cap):** executed on latest committed HEAD with `origin/main` merged cleanly; exact commit SHA and per-suite pass counts posted on the PR check comment (`pnpm check passed on <short sha>`).
