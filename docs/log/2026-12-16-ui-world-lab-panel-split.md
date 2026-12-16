@@ -20,4 +20,10 @@ Split the 1,735-LOC god file `packages/ui/src/panels/world-lab/panel.ts` (previo
 ## Checks & measurements
 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
-- Pending commit + clean `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`.
+- Tested on `0c05570a1` (`origin/main@8689e69f1`):
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`:
+  - `repo checks`: `24/24` passed in `2.9 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `39.18 s` (`@arcward/ui:lint`, `@arcward/ui:typecheck`, `@arcward/ui:test:node` `74` files / `375` tests incl. `panel.test.ts` & `panel-barrel.test.ts`, `@arcward/web:test:node` `498` files / `2,975` tests, `@arcward/tool-check`, `@arcward/web:build`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `pnpm check passed on 0c05570a1 in 42 s`.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
