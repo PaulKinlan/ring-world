@@ -21,6 +21,8 @@ Vectorize `pass2-prep-prov.wat` (`3,491 B`, `0` SIMD), `pass2-gully.wat` (`3,541
    - Replaced scalar `$lane`/`$hash2` with `i32x4` `$lane_vec` and `$hash2_pair` computing `(h1, h2)` in parallel, vectorized paired `[yaw, tint]` conversion (`f64x2.convert_low_i32x4_u`), and packed `OUT_INSTANCES` writes via 2x `v128.store` (`f32x4.demote_f64x2_zero` + `i8x16.shuffle` + `f32x4.replace_lane`).
 4. `packages/worldgen/src/life/placement/wasm/pass2-batch/wasm.test.ts` & regenerated `.wasm` / `bytes.ts`:
    - Updated tests across all `6` batch modules to assert fixed-width SIMD presence (`0xfd` WASM SIMD bytecode + `v128`/`f64x2`/`f32x4`/`i32x4`/`i64x2`/`i8x16` opcodes in `.wat`) and `0` Relaxed SIMD alongside `<= 4,096 B`, `0` imports, bounded memory, and `0-ULP` bit-exact parity.
+5. `tools/check/src/wasm-simd-fallback.test.ts` (authorized atomic scope update closing `#6763`):
+   - Moved `pass2-prep-prov.wasm` from `SCALAR_CONTROL_KERNELS` to `SHIPPED_SIMD_KERNELS` alongside `pass2-noise-v2.wasm`, `pass2-gully.wasm`, and `pass2-filter-emit.wasm` (all `6/6` `pass2-batch` kernels covered), and replaced the second scalar control entry with `packages/detmath/wasm/detmath-pow.wasm` alongside `detmath-elem.wasm`.
 
 ## Results (After)
 
