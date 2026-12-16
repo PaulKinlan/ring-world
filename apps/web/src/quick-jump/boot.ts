@@ -127,7 +127,7 @@ export const QUICK_JUMP_CSS = `
 .aw-qj-veil {
   position: fixed;
   inset: 0;
-  z-index: 16;
+  z-index: var(--aw-z-hud-world, 9);
   background: #0a0d14;
   opacity: 0;
   pointer-events: none;

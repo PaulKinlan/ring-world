@@ -281,12 +281,8 @@ describe('checkHudZLadder directory scan & allowlists (#4734)', () => {
     }
   });
 
-  it('strictly caps LEGACY_HUD_Z_ALLOWLIST to the 3 inert effect overlays without allowing new additions', () => {
-    expect(Object.keys(LEGACY_HUD_Z_ALLOWLIST).sort()).toEqual([
-      'apps/web/src/photo-studio/boot.ts',
-      'apps/web/src/quick-jump/boot.ts',
-      'apps/web/src/weather/profiles.ts',
-    ]);
+  it('ratchets LEGACY_HUD_Z_ALLOWLIST to 0 entries and enforces cap logic in synthetic checks', () => {
+    expect(Object.keys(LEGACY_HUD_Z_ALLOWLIST)).toEqual([]);
 
     const tmp = mkdtempSync(join(tmpdir(), 'hud-z-ladder-legacy-'));
     try {
@@ -305,7 +301,7 @@ describe('checkHudZLadder directory scan & allowlists (#4734)', () => {
       const errors = checkHudZLadder(tmp, {
         dirs: HUD_Z_LADDER_DIRS,
         systemAllowlist: HUD_Z_SYSTEM_ALLOWLIST,
-        legacyAllowlist: LEGACY_HUD_Z_ALLOWLIST,
+        legacyAllowlist: { 'apps/web/src/weather/profiles.ts': 1 },
       });
 
       expect(errors).toHaveLength(1);

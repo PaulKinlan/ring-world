@@ -62,7 +62,7 @@ export const PHOTO_STUDIO_CSS = `
 .aw-ps-stage {
   position: fixed;
   inset: 0;
-  z-index: 38;
+  z-index: var(--aw-z-hud-world, 9);
   pointer-events: none;
   overflow: hidden;
 }
