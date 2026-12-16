@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { issueAgentToken } from '../identity/agent.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { route } from '../router.ts';
 import { decodePosePacket, encodePosePacket, POSE_PACKET_BYTES } from './codec.ts';
@@ -168,7 +169,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
       actorKind: 'human',
     });
 
-    // Named /w/ slug with explicit valid human authorId.
+    // A first writable upgrade mints its own cookie, ignoring the named id.
     const namedReq = new Request(
       'https://arcward.app/_/w/Amber-Hollow/shard/-1/2/ws?authorId=guest:ada',
       {
@@ -180,10 +181,12 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     );
     const res2 = await route(namedReq, env);
     expect(res2.status).toBe(200);
+    const id = res2.headers.get('Set-Cookie')?.split('=')[1]?.split('.')[0];
+    expect(id).toMatch(/^p_[a-f0-9]{32}$/);
     expect(calls[1]).toEqual({
       doName: 'v1:amber-hollow:-1:2',
       url: 'https://region-shard.internal/ws?readOnly=0&hideAgents=0',
-      authorId: 'guest:ada',
+      authorId: id,
       actorKind: 'human',
     });
   });
@@ -220,7 +223,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     expect(await constRes.json()).toEqual({ error: 'live_presence_unavailable' });
   });
 
-  it('rejects cross-origin WebSocket upgrades (403), spoofed agent: identities (403), bad coords (400), non-upgrades (426), and rate floods (429)', async () => {
+  it('rejects cross-origin WebSocket upgrades (403), invalid credentials (401), bad coords (400), non-upgrades (426), and rate floods (429)', async () => {
     const okNs = makeFakeNamespace(() => new Response('ok', { status: 200 }));
     const env = makeBaseEnv({ REGION_SHARD_DO: okNs, RING_PRESENCE_DO: okNs });
     const opts = { ipLimiter: new RateLimiter(50, 10) };
@@ -242,7 +245,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
       expect(r.status, badOrigin).toBe(403);
     }
 
-    // Spoofed agent: authorId or actorKind=agent on public upgrades -> 403.
+    // Invalid bearer credentials never fall back to a human.
     for (const req of [
       new Request(
         `https://arcward.app/_/w/${ENCODED_CANONICAL_RING_KEY}/shard/0/0/ws?authorId=agent:claude:spoof`,
@@ -256,8 +259,9 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
         { headers: { Upgrade: 'websocket' } },
       ),
     ]) {
+      req.headers.set('Authorization', 'Bearer invalid');
       const r = await handlePresenceDo(req, env, opts);
-      expect(r.status).toBe(403);
+      expect(r.status).toBe(401);
     }
 
     // Missing Upgrade header -> 426; bad method -> 405; bad coords / ringKey -> 400.
@@ -312,7 +316,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     expect(limited.status).toBe(429);
   });
 
-  it('blocks spoofed agent heartbeats, agent deletions, and cross-origin writes on public /presence/heartbeat while allowing valid human heartbeats', async () => {
+  it('attributes heartbeats to the signed caller and rejects cross-origin writes', async () => {
     const forwarded: { method: string; url: string; body: unknown; ringKey: string | null }[] = [];
     const presenceNs = makeFakeNamespace(async (_doName, req) => {
       const body = req.method === 'POST' ? await req.json() : null;
@@ -331,7 +335,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     const opts = { ipLimiter: new RateLimiter(50, 10) };
     const hbUrl = `https://arcward.app/_/w/${ENCODED_CANONICAL_RING_KEY}/presence/heartbeat`;
 
-    // Spoofed POST payloads -> 403 and DO is never called.
+    // Client claims never select an actor, even when naming an agent.
     for (const payload of [
       {
         authorId: 'agent:claude:spoof',
@@ -371,7 +375,11 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
         env,
         opts,
       );
-      expect(res.status, JSON.stringify(payload)).toBe(403);
+      expect(res.status, JSON.stringify(payload)).toBe(200);
+      expect(forwarded.pop()?.body).toMatchObject({
+        authorId: expect.stringMatching(/^p_[a-f0-9]{32}$/),
+        actorKind: 'human',
+      });
     }
 
     // Cross-origin POST & DELETE -> 403.
@@ -401,7 +409,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     );
     expect(crossDelete.status).toBe(403);
 
-    // Spoofed / HPP agent DELETE -> 403.
+    // Mismatched or ambiguous targets do nothing.
     for (const qs of [
       '?authorId=agent:claude:scout-1',
       '?authorId=%20AGENT%3Aevil%3Abot',
@@ -415,10 +423,10 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
         env,
         opts,
       );
-      expect(del.status, qs).toBe(403);
+      expect(await del.json(), qs).toEqual({ ok: true, removed: false });
     }
 
-    // Bad Content-Type (415), oversized body (413), malformed JSON / missing actorKind / bad DELETE query (400).
+    // Bad Content-Type (415), oversized body (413), malformed JSON / non-object (400).
     expect(
       (
         await handlePresenceDo(
@@ -471,16 +479,12 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
           new Request(hbUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ authorId: 'guest:ada', sectorKey: 'tavu-mirel' }),
+            body: '[]',
           }),
           env,
           opts,
         )
       ).status,
-    ).toBe(400);
-
-    expect(
-      (await handlePresenceDo(new Request(hbUrl, { method: 'DELETE' }), env, opts)).status,
     ).toBe(400);
 
     expect(
@@ -491,7 +495,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
           opts,
         )
       ).status,
-    ).toBe(400);
+    ).toBe(200);
 
     // None of the rejected requests reached RingPresenceDO.
     expect(forwarded).toHaveLength(0);
@@ -514,12 +518,15 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
       opts,
     );
     expect(okPost.status).toBe(200);
+    const cookie = okPost.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    const caller = cookie.split('=')[1]?.split('.')[0];
+    expect(caller).toMatch(/^p_[a-f0-9]{32}$/);
     expect(forwarded[0]).toEqual({
       method: 'POST',
       url: 'https://ring-presence.internal/heartbeat',
       ringKey: CANONICAL_RING_KEY,
       body: {
-        authorId: 'guest:ada',
+        authorId: caller,
         actorKind: 'human',
         visibility: 'public',
         sectorKey: 'tavu-mirel',
@@ -527,10 +534,17 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
       },
     });
 
+    const other = await handlePresenceDo(
+      new Request(`${hbUrl}?authorId=guest:ada`, { method: 'DELETE', headers: { Cookie: cookie } }),
+      env,
+      opts,
+    );
+    expect(await other.json()).toEqual({ ok: true, removed: false });
+    expect(forwarded).toHaveLength(1);
     const okDelete = await handlePresenceDo(
-      new Request(`${hbUrl}?authorId=guest:ada`, {
+      new Request(hbUrl, {
         method: 'DELETE',
-        headers: { Origin: 'https://arcward.app' },
+        headers: { Origin: 'https://arcward.app', Cookie: cookie },
       }),
       env,
       opts,
@@ -538,7 +552,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     expect(okDelete.status).toBe(200);
     expect(forwarded[1]).toEqual({
       method: 'DELETE',
-      url: 'https://ring-presence.internal/heartbeat?authorId=guest%3Aada',
+      url: `https://ring-presence.internal/heartbeat?authorId=${caller}`,
       ringKey: CANONICAL_RING_KEY,
       body: null,
     });
@@ -689,12 +703,16 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
     const wsA = new FakeWebSocket();
     const wsB = new FakeWebSocket();
     const attA = shard.attachSocket(wsA, {
-      authorId: 'guest:a',
+      authorId: 'p_0123456789abcdef0123456789abcdef',
       actorKind: 'human',
       readOnly: true,
     });
     shard.attachSocket(wsB, { authorId: 'guest:b', actorKind: 'human' });
     expect(attA?.readOnly).toBe(true);
+    const guest = new FakeWebSocket();
+    shard.attachSocket(guest, { authorId: 'guest:spectator', actorKind: 'human', readOnly: true });
+    shard.webSocketMessage(guest, JSON.stringify({ type: 'subscribe', readOnly: false }));
+    expect(guest.attachment).toMatchObject({ readOnly: true });
 
     // Promote wsA from read-only neighbor to active writable shard via client `subscribe` control.
     shard.webSocketMessage(
@@ -751,10 +769,113 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
     });
   });
 
-  it('rejects server-minted agent owner names on all public presence heartbeat and WebSocket routes (#5570)', async () => {
+  it('uses verified human and agent identities on both socket routes and HTTP heartbeats', async () => {
+    const calls: Request[] = [];
+    const ns = makeFakeNamespace((_, req) => {
+      calls.push(req);
+      return new Response('ok');
+    });
+    const env = makeBaseEnv({ REGION_SHARD_DO: ns, RING_PRESENCE_DO: ns });
+    const base = 'https://arcward.app/_/w/amber-hollow/';
+    const issued = await issueAgentToken(
+      new Request(base, { method: 'POST', headers: { 'Content-Type': 'application/json' } }),
+      env,
+    );
+    const { agentId, token } = (await issued.json()) as { agentId: string; token: string };
+    const cookie = issued.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    for (const kind of ['human', 'agent']) {
+      const id = kind === 'human' ? agentId.split(':')[1] : agentId;
+      const headers = new Headers({
+        'x-arcward-author-id': 'guest:other',
+        'x-arcward-actor-kind': 'agent',
+        Cookie: cookie,
+      });
+      if (kind === 'agent') headers.set('Authorization', `Bearer ${token}`);
+      for (const path of ['presence/ws', 'shard/0/0/ws']) {
+        headers.set('Upgrade', 'websocket');
+        const res = await handlePresenceDo(
+          new Request(`${base}${path}?authorId=guest:other&actorKind=agent`, { headers }),
+          env,
+        );
+        expect(res.status).toBe(200);
+        const forwarded = calls.pop()?.headers;
+        expect(forwarded?.get('x-arcward-author-id')).toBe(id);
+        expect(forwarded?.get('x-arcward-actor-kind')).toBe(kind);
+        expect(forwarded?.has('Cookie')).toBe(false);
+        expect(forwarded?.has('Authorization')).toBe(false);
+      }
+      headers.delete('Upgrade');
+      headers.set('Content-Type', 'application/json');
+      const res = await handlePresenceDo(
+        new Request(`${base}presence/heartbeat`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            authorId: 'guest:other',
+            actorKind: 'human',
+            visibility: 'public',
+            sectorKey: 'test',
+            activity: 'exploring',
+          }),
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      const req = calls.pop();
+      if (!req) throw new Error('missing heartbeat');
+      expect(await req.clone().json()).toMatchObject({ authorId: id, actorKind: kind });
+      expect(
+        (await new RingPresenceDO(createFakeDoState(), { ringKey: 'amber-hollow' }).fetch(req))
+          .status,
+      ).toBe(200);
+    }
+  });
+
+  it('keeps rally authors private across reads and limits sign-off to the caller', async () => {
+    const presence = new RingPresenceDO(createFakeDoState(), { ringKey: 'amber-hollow' });
+    const env = makeBaseEnv({
+      RING_PRESENCE_DO: makeFakeNamespace((_, req) => presence.fetch(req)),
+    });
+    const base = 'https://arcward.app/_/w/amber-hollow/presence/';
+    const send = (path: string, init?: RequestInit) =>
+      handlePresenceDo(new Request(base + path, init), env);
+    const post = await send('heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visibility: 'rally',
+        sectorKey: 'test',
+        activity: 'exploring',
+        exactPos: { ts0: 1, s: 25, u: -10, h: 140 },
+      }),
+    });
+    expect(post.status).toBe(200);
+    const cookie = post.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    const id = cookie.split('=')[1]?.split('.')[0] ?? '';
+    expect(id).toMatch(/^p_[a-f0-9]{32}$/);
+    const other = await send(`heartbeat?authorId=${id}`, { method: 'DELETE' });
+    expect(await other.json()).toEqual({ ok: true, removed: false });
+    const readAlias = async () => {
+      const snapshot = await (await send('constellations')).text();
+      expect(snapshot).not.toContain(id);
+      const alias = JSON.parse(snapshot).sectors[0].rallyPoints[0].authorId;
+      expect(alias).toMatch(/^rally:/);
+      return alias;
+    };
+    expect(await readAlias()).not.toBe(await readAlias());
+    const own = await send(`heartbeat?authorId=${id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    expect(await own.json()).toEqual({ ok: true, removed: true });
+  });
+
+  it('ignores server-minted agent owner names supplied by clients (#5570)', async () => {
     const serverMinted = 'agent:p_0123456789abcdef0123456789abcdef:1';
     let forwardedCalls = 0;
-    const spyNs = makeFakeNamespace(() => {
+    const spyNs = makeFakeNamespace(async (_, req) => {
+      expect(req.headers.get('x-arcward-author-id')).not.toBe(serverMinted);
+      expect(await req.text()).not.toContain(serverMinted);
       forwardedCalls += 1;
       return new Response('ok', { status: 200 });
     });
@@ -780,7 +901,7 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
         env,
         opts,
       );
-      expect(postHb.status, `public POST heartbeat (${actorKind})`).toBe(403);
+      expect(postHb.status, `public POST heartbeat (${actorKind})`).toBe(200);
     }
 
     const delHb = await handlePresenceDo(
@@ -794,7 +915,7 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
       env,
       opts,
     );
-    expect(delHb.status).toBe(403);
+    expect(await delHb.json()).toEqual({ ok: true, removed: false });
 
     for (const path of ['presence/ws', 'shard/0/0/ws']) {
       for (const query of [
@@ -808,10 +929,10 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
           env,
           opts,
         );
-        expect(wsRes.status, `public ${path}?${query}`).toBe(403);
+        expect(wsRes.status, `public ${path}?${query}`).toBe(200);
       }
     }
 
-    expect(forwardedCalls).toBe(0);
+    expect(forwardedCalls).toBe(6);
   });
 });

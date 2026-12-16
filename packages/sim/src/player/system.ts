@@ -14,6 +14,7 @@ import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, getBaseFovRad, setMode, teleport } from '../core/world.ts';
 import { isCraftControllingView, isGliderControllingView } from '../craft/control.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
+import { stepShoreHull } from '../water/hull.ts';
 import { dryWaterState, getWaterState } from '../water/state.ts';
 import {
   type CapsuleState,
@@ -340,14 +341,13 @@ export const system: System = {
       resetRuntimeOnRingDetach(world);
       return;
     }
-    if (!Number.isFinite(dtS) || dtS <= 0) {
-      return;
-    }
+    if (!Number.isFinite(dtS) || dtS <= 0) return;
 
     const rt = getOrCreateRuntime(world, ring);
 
-    // Pause walking while in fly mode, while craft or glider owns the view, or while a scripted path plays.
+    // Pause the capsule while another movement mode owns the view.
     if (
+      stepShoreHull(world, dtS, getPlayerGround) ||
       world.path ||
       view.mode !== 'walk' ||
       isCraftControllingView(world) ||
