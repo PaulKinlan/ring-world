@@ -21,8 +21,10 @@ import { SIM_ARTIFACTS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   ARTIFACT_KERNEL_MAX_BATCH,
   ARTIFACT_KERNEL_WASM_BYTE_LENGTH,
+  ARTIFACTS_WASM_IDLE_MS,
   advectUniformBottleBatch,
   decodeBase64Pure,
+  disposeArtifactsWasmInstance,
   hypot2,
   hypot3,
   isArtifactsWasmActive,
@@ -46,11 +48,13 @@ function mulberry32(seed: number): () => number {
 
 describe('sim-artifacts WASM advection, visibility & acoustic spatial kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetArtifactsWasmRuntimeForTest();
   });
 
-  it('satisfies <= 4,096 B sync compile cap, zero imports, static 1-page memory, and bytes.ts sync', () => {
+  it('satisfies <= 4,096 B sync compile cap, zero imports, static 1-page memory, fixed-width SIMD (0 relaxed), and bytes.ts sync', () => {
     const diskBytes = new Uint8Array(readFileSync(join(here, 'wasm/artifacts-kernel.wasm')));
     const pureDecoded = decodeBase64Pure(SIM_ARTIFACTS_KERNEL_WASM_B64);
     const bufDecoded = new Uint8Array(Buffer.from(SIM_ARTIFACTS_KERNEL_WASM_B64, 'base64'));
@@ -64,6 +68,15 @@ describe('sim-artifacts WASM advection, visibility & acoustic spatial kernel', (
 
     const mod = new WebAssembly.Module(diskBytes);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    const wat = readFileSync(join(here, 'wasm/artifacts-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16|i64x2)\./);
+    expect(wat).not.toMatch(/relaxed_/);
+    const rtSrc = readFileSync(join(here, 'wasm/runtime.ts'), 'utf8');
+    expect(rtSrc).not.toContain('Date.now');
     const exports = WebAssembly.Module.exports(mod).map((e) => `${e.kind}:${e.name}`);
     expect(exports).toContain('memory:memory');
     expect(exports).toContain('function:advect_uniform_batch');
@@ -546,5 +559,30 @@ describe('sim-artifacts WASM advection, visibility & acoustic spatial kernel', (
     expect(advWasm.normalisedMs).toBeLessThan(20);
     // Real budget: 2 ms for 100x256 chime scans -> Rule-9 CI guard at 10x = 20 ms
     expect(chWasm.normalisedMs).toBeLessThan(20);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    resetArtifactsWasmRuntimeForTest();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    expect(isArtifactsWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(ARTIFACTS_WASM_IDLE_MS - 50);
+    expect(isArtifactsWasmActive()).toBe(true);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(ARTIFACTS_WASM_IDLE_MS + 10);
+    expect(isArtifactsWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeArtifactsWasmInstance();
+    expect(isArtifactsWasmActive()).toBe(true);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });
