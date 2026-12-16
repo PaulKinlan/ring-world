@@ -301,7 +301,6 @@
   "packages/worldgen/src/water/carve/prepare.ts": 712,
   "packages/worldgen/src/water/fine/carve.ts": 870,
   "packages/worldgen/src/water/fine/wasm/index.ts": 608,
-  "packages/worldgen/src/water/network/tree.ts": 877,
   "packages/worldgen/src/weather/field.ts": 818,
   "tools/bench/gpu-checks/render-atmosphere-hifi.ts": 725,
   "tools/bench/gpu-checks/render-trees.ts": 625,
