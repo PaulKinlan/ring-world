@@ -10,6 +10,34 @@
 (module
   (memory (export "mem") 1 1)
 
+  (func $pack4_f64 (param $a f64) (param $b f64) (param $c f64) (param $d f64) (result v128)
+    (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $a)) (local.get $b)))
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $c)) (local.get $d)))
+    )
+  )
+
+  ;; 3-salt SIMD murmur hash for plume alpha, driftPhase, curlSeed (lanes 0, 1, 2)
+  (func $hash3_sim (param $seedLo i32) (param $ix i32) (param $iy i32) (result f64 f64 f64)
+    (local $h v128)
+    (local.set $h
+      (v128.xor
+        (i32x4.splat
+          (i32.xor
+            (i32.xor (local.get $seedLo) (i32.mul (local.get $ix) (i32.const 374761393)))
+            (i32.mul (local.get $iy) (i32.const 668265263))))
+        (v128.const i32x4 0x66fa 0x770b 0x881c 0)))
+    (local.set $h
+      (i32x4.mul
+        (v128.xor (local.get $h) (i32x4.shr_u (local.get $h) (i32.const 13)))
+        (i32x4.splat (i32.const 1274126177))))
+    (local.set $h (v128.xor (local.get $h) (i32x4.shr_u (local.get $h) (i32.const 16))))
+    (return
+      (f64.mul (f64.convert_i32_u (i32x4.extract_lane 0 (local.get $h))) (f64.const 0x1p-32))
+      (f64.mul (f64.convert_i32_u (i32x4.extract_lane 1 (local.get $h))) (f64.const 0x1p-32))
+      (f64.mul (f64.convert_i32_u (i32x4.extract_lane 2 (local.get $h))) (f64.const 0x1p-32)))
+  )
+
   (func $clamp (param $v f64) (param $lo f64) (param $hi f64) (result f64)
     (f64.min (local.get $hi) (f64.max (local.get $lo) (local.get $v)))
   )
@@ -121,6 +149,9 @@
     (local $candidates i32)
     (local $maxTop f64)
     (local $sideIdx i32)
+    (local $hA f64)
+    (local $hD f64)
+    (local $hC f64)
     (local $wallSign f64)
     (local $wallU f64)
     (local $crossDist f64)
@@ -238,19 +269,18 @@
                       (local.set $culled (i32.add (local.get $culled) (i32.const 1)))
                       (br $cont)))
                   (local.set $depthPos (f64.max (f64.const 0.1) (local.get $fwd)))
-                  (local.set $sideProj
-                    (f64.abs
-                      (f64.add
-                        (f64.add (f64.mul (local.get $deltaS) (local.get $rx)) (f64.mul (local.get $deltaU) (local.get $ry)))
-                        (f64.mul (local.get $midZ) (local.get $rz)))))
-                  (local.set $vertProj
-                    (f64.abs
-                      (f64.add
-                        (f64.add (f64.mul (local.get $deltaS) (local.get $ux)) (f64.mul (local.get $deltaU) (local.get $uy)))
-                        (f64.mul (local.get $midZ) (local.get $uz)))))
-                  (if (i32.or
-                        (f64.gt (local.get $sideProj) (f64.add (f64.mul (local.get $depthPos) (local.get $tanHalfX)) (local.get $boundR)))
-                        (f64.gt (local.get $vertProj) (f64.add (f64.mul (local.get $depthPos) (local.get $tanHalfY)) (local.get $boundR))))
+                  (if
+                    (v128.any_true
+                      (f64x2.gt
+                        (f64x2.abs
+                          (f64x2.add
+                            (f64x2.add
+                              (f64x2.mul (f64x2.splat (local.get $deltaS)) (f64x2.replace_lane 1 (f64x2.splat (local.get $rx)) (local.get $ux)))
+                              (f64x2.mul (f64x2.splat (local.get $deltaU)) (f64x2.replace_lane 1 (f64x2.splat (local.get $ry)) (local.get $uy))))
+                            (f64x2.mul (f64x2.splat (local.get $midZ)) (f64x2.replace_lane 1 (f64x2.splat (local.get $rz)) (local.get $uz)))))
+                        (f64x2.add
+                          (f64x2.mul (f64x2.splat (local.get $depthPos)) (f64x2.replace_lane 1 (f64x2.splat (local.get $tanHalfX)) (local.get $tanHalfY)))
+                          (f64x2.splat (local.get $boundR)))))
                     (then
                       (local.set $culled (i32.add (local.get $culled) (i32.const 1)))
                       (br $cont)))
@@ -280,22 +310,26 @@
                           (f64.mul (local.get $circM) (f64.const 0.5)))))
                     (else (local.set $safeDeltaS (local.get $deltaS))))
 
+                  (call $hash3_sim (local.get $seedLo) (local.get $cellIdx) (local.get $sideIdx))
+                  (local.set $hC)
+                  (local.set $hD)
+                  (local.set $hA)
+
                   (local.set $basePtr (i32.add (i32.const 64) (i32.mul (local.get $written) (i32.const 48))))
-                  (f32.store offset=0 (local.get $basePtr) (f32.demote_f64 (local.get $safeDeltaS)))
-                  (f32.store offset=4 (local.get $basePtr) (f32.demote_f64 (local.get $deltaU)))
-                  (f32.store offset=8 (local.get $basePtr) (f32.demote_f64 (local.get $baseH)))
-                  (f32.store offset=12 (local.get $basePtr) (f32.demote_f64 (local.get $halfSpanSM)))
-                  (f32.store offset=16 (local.get $basePtr) (f32.demote_f64 (local.get $heightM)))
-                  (f32.store offset=20 (local.get $basePtr) (f32.demote_f64 (local.get $rollDepthM)))
-                  (f32.store offset=24 (local.get $basePtr) (f32.demote_f64 (local.get $wallSign)))
-                  (f32.store offset=28 (local.get $basePtr)
-                    (f32.demote_f64 (f64.add (f64.const 0.52) (f64.mul (f64.const 0.32) (call $hash01 (local.get $seedLo) (local.get $cellIdx) (local.get $sideIdx) (i32.const 0x66fa))))))
-                  (f32.store offset=32 (local.get $basePtr)
-                    (f32.demote_f64 (call $hash01 (local.get $seedLo) (local.get $cellIdx) (local.get $sideIdx) (i32.const 0x770b))))
-                  (f32.store offset=36 (local.get $basePtr) (select (f32.const 1.0) (f32.const 0.0) (local.get $isEndCap)))
-                  (f32.store offset=40 (local.get $basePtr)
-                    (f32.demote_f64 (call $hash01 (local.get $seedLo) (local.get $cellIdx) (local.get $sideIdx) (i32.const 0x881c))))
-                  (f32.store offset=44 (local.get $basePtr) (f32.demote_f64 (local.get $distFade)))
+                  (v128.store offset=0 (local.get $basePtr)
+                    (call $pack4_f64 (local.get $safeDeltaS) (local.get $deltaU) (local.get $baseH) (local.get $halfSpanSM)))
+                  (v128.store offset=16 (local.get $basePtr)
+                    (call $pack4_f64
+                      (local.get $heightM)
+                      (local.get $rollDepthM)
+                      (local.get $wallSign)
+                      (f64.add (f64.const 0.52) (f64.mul (f64.const 0.32) (local.get $hA)))))
+                  (v128.store offset=32 (local.get $basePtr)
+                    (call $pack4_f64
+                      (local.get $hD)
+                      (select (f64.const 1.0) (f64.const 0.0) (local.get $isEndCap))
+                      (local.get $hC)
+                      (local.get $distFade)))
 
                   (if (f64.gt (local.get $topH) (local.get $maxTop))
                     (then (local.set $maxTop (local.get $topH))))

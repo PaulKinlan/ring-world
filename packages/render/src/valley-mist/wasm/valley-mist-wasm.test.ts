@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import {
   computeValleyMistStrength,
   computeValleyMistStrengthTs,
@@ -18,6 +19,7 @@ import {
 import { VALLEY_MIST_UNIFORM_FLOATS } from '../types.ts';
 import { resolveWat2Wasm } from './build.ts';
 import {
+  disposeValleyMistWasmInstance,
   getValleyMistWasmBytes,
   getValleyMistWasmKernel,
   resetValleyMistWasmCacheForTests,
@@ -42,12 +44,14 @@ function assertZeroUlpParity(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   setValleyMistWasmFallbackForTest(false);
   resetValleyMistWasmCacheForTests();
 });
 
 describe('valley-mist zero-import WASM kernel (#3111)', () => {
-  it('enforces <= 4,096 B sync budget, zero imports, static 1-page memory, pure-JS B64 LUT, and build.ts --check', () => {
+  it('enforces <= 4,096 B sync budget, zero imports, static 1-page memory, fixed-width SIMD (0 relaxed), pure-JS B64 LUT, and build.ts --check', () => {
     const bytes = getValleyMistWasmBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
@@ -57,12 +61,15 @@ describe('valley-mist zero-import WASM kernel (#3111)', () => {
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
 
     const dir = dirname(fileURLToPath(import.meta.url));
-    const wat = readFileSync(join(dir, 'valley-mist-kernel.wat'), 'utf8');
+    const wat = readFileSync(join(dir, 'valley-mist-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
     expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16)\./);
+    expect(wat).not.toMatch(/relaxed_/);
 
     const indexSrc = readFileSync(join(dir, 'index.ts'), 'utf8');
     expect(indexSrc).toContain('B64_LUT');
     expect(indexSrc).not.toContain('atob(');
+    expect(indexSrc).not.toContain('Date.now');
 
     if (resolveWat2Wasm() !== null) {
       const buildOut = execFileSync(
@@ -224,5 +231,34 @@ describe('valley-mist zero-import WASM kernel (#3111)', () => {
     );
     // Real budget: 0.05 ms/frame (Rule-9 10x CI cap = 0.50 ms/frame).
     expect(mWasm.normalisedMs).toBeLessThan(0.5);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    const k1 = getValleyMistWasmKernel();
+    expect(k1).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+    expect(getValleyMistWasmKernel()).toBe(k1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS + 10);
+    const k2 = getValleyMistWasmKernel();
+    expect(k2).not.toBeNull();
+    expect(k2).not.toBe(k1);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeValleyMistWasmInstance();
+    const k3 = getValleyMistWasmKernel();
+    expect(k3).not.toBeNull();
+    expect(k3).not.toBe(k2);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

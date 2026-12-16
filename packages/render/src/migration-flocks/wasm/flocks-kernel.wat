@@ -8,6 +8,13 @@
 (module
   (memory (export "memory") 1 1)
 
+  (func $pack4_f64 (param $a f64) (param $b f64) (param $c f64) (param $d f64) (result v128)
+    (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $a)) (local.get $b)))
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $c)) (local.get $d)))
+    )
+  )
+
   (func $to_i32 (param $x f64) (result i32)
     (local $t f64) (local $m f64)
     (local.set $t (f64.trunc (local.get $x)))
@@ -231,7 +238,7 @@
     (param $intensity f64) (param $seasonNorm f64) (param $corridorHeading f64)
     (param $maxInstances i32) (param $maxDistM f64) (param $altCeil f64)
     (result i32)
-    (local $driftS f64) (local $driftU f64) (local $sinH f64) (local $cosH f64)
+    (local $driftS f64) (local $driftU f64) (local $sinH f64) (local $cosH f64) (local $vDrift v128)
     (local $baseCellS f64) (local $baseCellU f64) (local $bandCenterH f64)
     (local $spawnThresh f64) (local $maxDistSq f64) (local $densityScale f64)
     (local $dsCell i32) (local $duCell i32) (local $cx f64) (local $cy f64) (local $cxi i32) (local $cyi i32)
@@ -251,8 +258,12 @@
     (call $sincos (local.get $corridorHeading))
     (local.set $cosH)
     (local.set $sinH)
-    (local.set $driftS (f64.mul (f64.mul (local.get $cosH) (f64.const 22.0)) (local.get $safeTime)))
-    (local.set $driftU (f64.mul (f64.mul (local.get $sinH) (f64.const 22.0)) (local.get $safeTime)))
+    (local.set $vDrift
+      (f64x2.mul
+        (f64x2.replace_lane 1 (f64x2.splat (local.get $cosH)) (local.get $sinH))
+        (f64x2.splat (f64.mul (f64.const 22.0) (local.get $safeTime)))))
+    (local.set $driftS (f64x2.extract_lane 0 (local.get $vDrift)))
+    (local.set $driftU (f64x2.extract_lane 1 (local.get $vDrift)))
     (local.set $baseCellS (f64.floor (f64.div (f64.sub (local.get $camS) (local.get $driftS)) (f64.const 360.0))))
     (local.set $baseCellU (f64.floor (f64.div (f64.sub (local.get $camU) (local.get $driftU)) (f64.const 360.0))))
     (local.set $bandCenterH
@@ -321,9 +332,18 @@
                     (then (local.set $frustumCulled (i32.add (local.get $frustumCulled) (i32.const 1))) (br $next_cell))
                   )
                   (local.set $depthPos (f64.max (f64.const 0.1) (local.get $fwd)))
-                  (local.set $side (f64.abs (f64.add (f64.add (f64.mul (local.get $deltaS) (local.get $rx)) (f64.mul (local.get $deltaU) (local.get $ry))) (f64.mul (local.get $relZ) (local.get $rz)))))
-                  (local.set $vert (f64.abs (f64.add (f64.add (f64.mul (local.get $deltaS) (local.get $ux)) (f64.mul (local.get $deltaU) (local.get $uy))) (f64.mul (local.get $relZ) (local.get $uz)))))
-                  (if (i32.or (f64.gt (local.get $side) (f64.add (f64.mul (local.get $depthPos) (local.get $tanHalfX)) (f64.const 115.0))) (f64.gt (local.get $vert) (f64.add (f64.mul (local.get $depthPos) (local.get $tanHalfY)) (f64.const 115.0))))
+                  (if
+                    (v128.any_true
+                      (f64x2.gt
+                        (f64x2.abs
+                          (f64x2.add
+                            (f64x2.add
+                              (f64x2.mul (f64x2.splat (local.get $deltaS)) (f64x2.replace_lane 1 (f64x2.splat (local.get $rx)) (local.get $ux)))
+                              (f64x2.mul (f64x2.splat (local.get $deltaU)) (f64x2.replace_lane 1 (f64x2.splat (local.get $ry)) (local.get $uy))))
+                            (f64x2.mul (f64x2.splat (local.get $relZ)) (f64x2.replace_lane 1 (f64x2.splat (local.get $rz)) (local.get $uz)))))
+                        (f64x2.add
+                          (f64x2.mul (f64x2.splat (local.get $depthPos)) (f64x2.replace_lane 1 (f64x2.splat (local.get $tanHalfX)) (local.get $tanHalfY)))
+                          (f64x2.splat (f64.const 115.0)))))
                     (then (local.set $frustumCulled (i32.add (local.get $frustumCulled) (i32.const 1))) (br $next_cell))
                   )
 
@@ -394,18 +414,24 @@
                             )
 
                             (local.set $base (i32.mul (local.get $written) (i32.const 48)))
-                            (f32.store offset=64 (local.get $base) (f32.demote_f64 (local.get $bS)))
-                            (f32.store offset=68 (local.get $base) (f32.demote_f64 (local.get $bU)))
-                            (f32.store offset=72 (local.get $base) (f32.demote_f64 (local.get $bH)))
-                            (f32.store offset=76 (local.get $base) (f32.demote_f64 (f64.add (f64.const 3.2) (f64.mul (f64.const 1.6) (local.get $bSeed)))))
-                            (f32.store offset=80 (local.get $base) (f32.demote_f64 (f64.add (local.get $theta) (f64.mul (local.get $orbitDir) (f64.const 1.5707963267948966)))))
-                            (f32.store offset=84 (local.get $base) (f32.demote_f64 (f64.mul (local.get $orbitDir) (f64.add (f64.const 0.3) (f64.mul (f64.const 0.14) (local.get $bSeed))))))
-                            (f32.store offset=88 (local.get $base) (f32.demote_f64 (f64.add (f64.const 0.55) (f64.mul (f64.const 0.4) (local.get $bSeed)))))
-                            (f32.store offset=92 (local.get $base) (f32.demote_f64 (local.get $bSeed)))
-                            (f32.store offset=96 (local.get $base) (f32.const 1.0))
-                            (f32.store offset=100 (local.get $base) (f32.demote_f64 (local.get $seasonNorm)))
-                            (f32.store offset=104 (local.get $base) (f32.demote_f64 (local.get $bSeed)))
-                            (f32.store offset=108 (local.get $base) (f32.demote_f64 (local.get $distFade)))
+                            (v128.store offset=64 (local.get $base)
+                              (call $pack4_f64
+                                (local.get $bS)
+                                (local.get $bU)
+                                (local.get $bH)
+                                (f64.add (f64.const 3.2) (f64.mul (f64.const 1.6) (local.get $bSeed)))))
+                            (v128.store offset=80 (local.get $base)
+                              (call $pack4_f64
+                                (f64.add (local.get $theta) (f64.mul (local.get $orbitDir) (f64.const 1.5707963267948966)))
+                                (f64.mul (local.get $orbitDir) (f64.add (f64.const 0.3) (f64.mul (f64.const 0.14) (local.get $bSeed))))
+                                (f64.add (f64.const 0.55) (f64.mul (f64.const 0.4) (local.get $bSeed)))
+                                (local.get $bSeed)))
+                            (v128.store offset=96 (local.get $base)
+                              (call $pack4_f64
+                                (f64.const 1.0)
+                                (local.get $seasonNorm)
+                                (local.get $bSeed)
+                                (local.get $distFade)))
 
                             (local.set $written (i32.add (local.get $written) (i32.const 1)))
                             (local.set $b (i32.add (local.get $b) (i32.const 1)))
@@ -456,18 +482,24 @@
                             )
 
                             (local.set $base (i32.mul (local.get $written) (i32.const 48)))
-                            (f32.store offset=64 (local.get $base) (f32.demote_f64 (local.get $bS)))
-                            (f32.store offset=68 (local.get $base) (f32.demote_f64 (local.get $bU)))
-                            (f32.store offset=72 (local.get $base) (f32.demote_f64 (local.get $bH)))
-                            (f32.store offset=76 (local.get $base) (f32.demote_f64 (f64.add (f64.const 3.0) (f64.mul (f64.const 1.4) (local.get $bSeed)))))
-                            (f32.store offset=80 (local.get $base) (f32.demote_f64 (local.get $skeinHeading)))
-                            (f32.store offset=84 (local.get $base) (f32.demote_f64 (f64.mul (local.get $armSign) (f64.const 0.06))))
-                            (f32.store offset=88 (local.get $base) (f32.demote_f64 (f64.add (f64.const 1.65) (f64.mul (f64.const 0.55) (local.get $bSeed)))))
-                            (f32.store offset=92 (local.get $base) (f32.demote_f64 (call $floor_mod_1 (f64.add (local.get $bSeed) (f64.mul (local.get $rank) (f64.const 0.11))))))
-                            (f32.store offset=96 (local.get $base) (f32.const 0.0))
-                            (f32.store offset=100 (local.get $base) (f32.demote_f64 (local.get $seasonNorm)))
-                            (f32.store offset=104 (local.get $base) (f32.demote_f64 (local.get $bSeed)))
-                            (f32.store offset=108 (local.get $base) (f32.demote_f64 (local.get $distFade)))
+                            (v128.store offset=64 (local.get $base)
+                              (call $pack4_f64
+                                (local.get $bS)
+                                (local.get $bU)
+                                (local.get $bH)
+                                (f64.add (f64.const 3.0) (f64.mul (f64.const 1.4) (local.get $bSeed)))))
+                            (v128.store offset=80 (local.get $base)
+                              (call $pack4_f64
+                                (local.get $skeinHeading)
+                                (f64.mul (local.get $armSign) (f64.const 0.06))
+                                (f64.add (f64.const 1.65) (f64.mul (f64.const 0.55) (local.get $bSeed)))
+                                (call $floor_mod_1 (f64.add (local.get $bSeed) (f64.mul (local.get $rank) (f64.const 0.11))))))
+                            (v128.store offset=96 (local.get $base)
+                              (call $pack4_f64
+                                (f64.const 0.0)
+                                (local.get $seasonNorm)
+                                (local.get $bSeed)
+                                (local.get $distFade)))
 
                             (local.set $written (i32.add (local.get $written) (i32.const 1)))
                             (local.set $b (i32.add (local.get $b) (i32.const 1)))

@@ -106,11 +106,40 @@ function ensureTickCapacity(kernel: ReplayWasmKernel, neededTicks: number): bool
   return true;
 }
 
+export const REPLAY_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedKernel: ReplayWasmKernel | null | undefined;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    disposeReplayCodecWasmInstance();
+  }, REPLAY_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
 function initReplayWasmKernel(): ReplayWasmKernel | null {
   try {
-    const wasmBytes = getReplayCodecWasmBytes();
-    const mod = new WebAssembly.Module(wasmBytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === undefined) {
+      const wasmBytes = getReplayCodecWasmBytes();
+      cachedModule = new WebAssembly.Module(wasmBytes);
+    }
+    if (!cachedModule) return null;
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as Partial<ReplayWasmExports>;
     if (
       !exports.mem ||
@@ -132,22 +161,38 @@ function initReplayWasmKernel(): ReplayWasmKernel | null {
       ticksF32: new Float32Array(buf, OFF_TICKS, tickBytes >> 2),
     };
   } catch {
+    cachedModule = null;
     return null;
   }
 }
 
-let cachedKernel: ReplayWasmKernel | null | undefined;
-
 function getReplayWasmKernel(): ReplayWasmKernel | null {
-  if (cachedKernel === undefined) {
+  if (cachedModule === null) return null;
+  if (cachedKernel == null) {
     cachedKernel = initReplayWasmKernel();
   }
   if (cachedKernel) refreshViews(cachedKernel);
   return cachedKernel;
 }
 
-/** Clears the cached synchronous WASM instance so runtime fallback can be exercised in tests. */
+/**
+ * Releases the live WASM replay linear memory instance while keeping the compiled
+ * `WebAssembly.Module` cached so subsequent calls re-instantiate without recompilation.
+ */
+export function disposeReplayCodecWasmInstance(): void {
+  clearIdleTimer();
+  cachedKernel = undefined;
+}
+
+/** Current live WASM replay linear memory size in bytes (`0` when idle-disposed). */
+export function getReplayCodecWasmMemoryBytes(): number {
+  return cachedKernel ? cachedKernel.exports.mem.buffer.byteLength : 0;
+}
+
+/** Clears both the cached synchronous WASM module and instance so fallback can be tested. */
 export function resetReplayCodecWasmCacheForTests(): void {
+  clearIdleTimer();
+  cachedModule = undefined;
   cachedKernel = undefined;
 }
 
@@ -190,6 +235,7 @@ export function tryEncodeCrashReplayWasm(
 ): string | null {
   const kernel = getReplayWasmKernel();
   if (!kernel) return null;
+  touchIdleTimer();
 
   const anchorLen = anchorBytes.length;
   if (anchorLen + 1 > MAX_WASM_RAW_BYTES || anchorLen + tickBudget + 16 > MAX_WASM_RAW_BYTES) {
@@ -255,5 +301,7 @@ export function tryEncodeCrashReplayWasm(
   }
 
   const strLen = kernel.exports.encodeBase64Url(totalRawLen);
-  return textDecoder.decode(kernel.strU8.subarray(0, strLen));
+  const encoded = textDecoder.decode(kernel.strU8.subarray(0, strLen));
+  touchIdleTimer();
+  return encoded;
 }
