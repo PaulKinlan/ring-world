@@ -4,6 +4,8 @@ export {
   baseHeightAt,
   classifyMaterial,
   classifyMaterialAtSnowLine,
+  evalBaseHeightsInto,
+  evalBaseHeightsIntoTs,
   groundAndWaterAt,
   heightAt,
   materialAt,

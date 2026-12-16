@@ -28,7 +28,7 @@ import { GULLY_DEPTH_M } from '../water/carve/streams.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
 import { evalLocalWeightedTs } from './local-noise-ts.ts';
 import { evalBaseHeightV2Normalised, resolveTerrainVersion } from './v2.ts';
-import { evalBaseHeightScalarWasm } from './wasm/scalar-runtime.ts';
+import { evalBaseHeightBatchWasm, evalBaseHeightScalarWasm } from './wasm/scalar-runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
@@ -59,12 +59,9 @@ function assertValidContext(ctx: RingContext): void {
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    !Number.isFinite(ctx.tilesAround0) ||
-    ctx.tilesAround0 <= 0 ||
-    !Number.isFinite(ctx.invTilesAround0) ||
-    ctx.invTilesAround0 <= 0 ||
-    !Number.isFinite(ctx.invHalfWidthM) ||
-    ctx.invHalfWidthM <= 0
+    !(ctx.tilesAround0 > 0) ||
+    !(ctx.invTilesAround0 > 0) ||
+    !(ctx.invHalfWidthM > 0)
   ) {
     throw new RangeError('terrain: invalid or degenerate RingContext');
   }
@@ -81,20 +78,12 @@ function normaliseTsS(ctx: RingContext, ts0: number, s: number): void {
     if (nS >= TILE_BASE_M) {
       nS = 0;
       carry += 1;
-    } else if (nS < 0) {
-      nS = 0;
-    }
-    if (carry < 0 || carry >= tilesAround0) {
-      carry = floorMod(carry, tilesAround0);
-    }
-    if (nTs0 < 0 || nTs0 >= tilesAround0) {
-      nTs0 = floorMod(nTs0, tilesAround0);
-    }
+    } else if (nS < 0) nS = 0;
+    if (carry < 0 || carry >= tilesAround0) carry = floorMod(carry, tilesAround0);
+    if (nTs0 < 0 || nTs0 >= tilesAround0) nTs0 = floorMod(nTs0, tilesAround0);
     nTs0 += carry;
   }
-  if (nTs0 < 0 || nTs0 >= tilesAround0) {
-    nTs0 = floorMod(nTs0, tilesAround0);
-  }
+  if (nTs0 < 0 || nTs0 >= tilesAround0) nTs0 = floorMod(nTs0, tilesAround0);
   normCoord.ts0 = nTs0;
   normCoord.s = nS;
 }
@@ -130,14 +119,8 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
     omitted += amp;
     amp *= LOCAL_GAIN;
   }
-  const maxTerrace =
-    Number.isFinite(ctx.maxTerraceDisplacementM) && ctx.maxTerraceDisplacementM > 0
-      ? ctx.maxTerraceDisplacementM
-      : 0;
-  const maxAmp =
-    Number.isFinite(ctx.maxProvinceAmplitudeM) && ctx.maxProvinceAmplitudeM > 0
-      ? ctx.maxProvinceAmplitudeM
-      : 0;
+  const maxTerrace = Math.max(0, ctx.maxTerraceDisplacementM || 0);
+  const maxAmp = Math.max(0, ctx.maxProvinceAmplitudeM || 0);
   const terraceMargin = start === 0 ? maxTerrace : 0;
   // Carving to the water changes the ground with slope at most 1 in the base height, so it
   // keeps this bound, except the gullies, which only fine levels draw.
@@ -274,6 +257,112 @@ export function evalBaseHeightNormalised(
   return evalBaseHeightNormalisedTs(ctx, ts0, s, u, octaveEnd);
 }
 
+function isFusedLocalCommon(ctx: RingContext, octaveEnd: number): boolean {
+  return (
+    octaveEnd >= 0 &&
+    octaveEnd <= TERRAIN_OCTAVES &&
+    Number.isInteger(octaveEnd) &&
+    Number.isInteger(ctx.localPeriodS) &&
+    ctx.localPeriodS > 0 &&
+    ctx.localOctaves.octaves === TERRAIN_OCTAVES &&
+    ctx.localOctaves.gain === LOCAL_GAIN &&
+    ctx.localOctaves.firstPeriodY === 0
+  );
+}
+
+function evalV1Local(
+  ctx: RingContext,
+  xL: number,
+  yL: number,
+  startOct: number,
+  endOct: number,
+  useFused: boolean,
+): number {
+  const ridgeW = scratchBlend.ridgeWeight;
+  if (useFused) {
+    return evalLocalWeightedTs(
+      ctx.fbmSeed,
+      ctx.ridgedSeed,
+      xL,
+      yL,
+      ctx.localPeriodS,
+      startOct,
+      endOct,
+      ridgeW,
+    );
+  }
+  const fbmVal = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, startOct, endOct);
+  const ridgedVal =
+    ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, startOct, endOct) : 0;
+  return (1 - ridgeW) * fbmVal + ridgeW * ridgedVal;
+}
+
+function evalMacroAndRim(ctx: RingContext, sNorm: number, uNorm: number, uAbs: number): number {
+  const builderRaw = evalBuilderRaw(
+    ctx.builderSeed,
+    ctx.builderPeriodS,
+    ctx.builderSkew,
+    ctx.builderBandPhase,
+    ctx.builderBandAmp,
+    ctx.builderOctaves,
+    sNorm,
+    uNorm,
+  );
+  return (
+    (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M + evalRimHeight(uAbs, builderRaw)
+  );
+}
+
+function evalBaseHeightV1Point(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  octaveEnd: number,
+  fusedCommon: boolean,
+): number {
+  const ts0Safe = Number.isFinite(ts0) ? ts0 : 0;
+  const sSafe = Number.isFinite(s) ? s : 0;
+  const uSafe = Number.isFinite(u) ? u : 0;
+  const tilePosS = ts0Safe + sSafe * INV_TILE_BASE;
+  let sNorm = tilePosS * ctx.invTilesAround0;
+  if (sNorm >= 1) sNorm = 0;
+  const uNorm = uSafe * ctx.invHalfWidthM;
+  const macroRimH = evalMacroAndRim(ctx, sNorm, uNorm, uNorm < 0 ? -uNorm : uNorm);
+  if (octaveEnd <= 0) return macroRimH;
+
+  sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
+  const amp = scratchBlend.heightAmplitudeM;
+  let xL = tilePosS * INV_LOCAL_TILES;
+  if (xL >= ctx.localPeriodS) xL = 0;
+  const yL = uSafe * INV_LOCAL_CELL0;
+  const { provinceStyles: styles } = ctx;
+  const { count, weights, styleIndices } = scratchBlend;
+  let hasTerrace = false;
+  for (let i = 0; i < count; i++) {
+    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+    if (style && style.terraceStepM > 0) {
+      hasTerrace = true;
+      break;
+    }
+  }
+  const useFused = fusedCommon && Math.abs(uSafe) < 1e9;
+  if (!hasTerrace) return macroRimH + amp * evalV1Local(ctx, xL, yL, 0, octaveEnd, useFused);
+  const baseH = macroRimH + amp * evalV1Local(ctx, xL, yL, 0, 1, useFused);
+  let terraceDelta = 0;
+  for (let i = 0; i < count; i++) {
+    const step = (styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined)
+      ?.terraceStepM;
+    if (step && step > 0) {
+      terraceDelta +=
+        (weights[i] as number) *
+        (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+    }
+  }
+  if (octaveEnd <= 1) return baseH + terraceDelta;
+  return baseH + terraceDelta + amp * evalV1Local(ctx, xL, yL, 1, octaveEnd, useFused);
+}
+
 /** Pure-TypeScript reference implementation of `evalBaseHeightNormalised`. */
 export function evalBaseHeightNormalisedTs(
   ctx: RingContext,
@@ -286,138 +375,55 @@ export function evalBaseHeightNormalisedTs(
   if (resolveTerrainVersion(ctx) === 2) {
     return evalBaseHeightV2Normalised(ctx, ts0, s, u, octaveEnd, evalRimHeight, sampleProvinceV2);
   }
-  const ts0Safe = Number.isFinite(ts0) ? ts0 : 0;
-  const sSafe = Number.isFinite(s) ? s : 0;
-  const uSafe = Number.isFinite(u) ? u : 0;
-  const tilePosS = ts0Safe + sSafe * INV_TILE_BASE;
-  let sNorm = tilePosS * ctx.invTilesAround0;
-  if (sNorm >= 1) sNorm = 0;
-  const uNorm = uSafe * ctx.invHalfWidthM;
-  const uAbs = uNorm < 0 ? -uNorm : uNorm;
+  return evalBaseHeightV1Point(ctx, ts0, s, u, octaveEnd, isFusedLocalCommon(ctx, octaveEnd));
+}
 
-  // Layer 1: builder layout (ocean and land bands).
-  const builderRaw = evalBuilderRaw(
-    ctx.builderSeed,
-    ctx.builderPeriodS,
-    ctx.builderSkew,
-    ctx.builderBandPhase,
-    ctx.builderBandAmp,
-    ctx.builderOctaves,
-    sNorm,
-    uNorm,
-  );
-  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
-
-  // Layer 3: rim spill mountains.
-  const rimH = evalRimHeight(uAbs, builderRaw);
-
-  // Level 12 (262 km tiles) uses 0 local octaves, matching sampleCoarse directly.
-  if (octaveEnd <= 0) return macroH + rimH;
-
-  // Layer 2: ring-wide jittered-grid provinces with smooth border weights.
-  sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
-  const amp = scratchBlend.heightAmplitudeM;
-  const ridgeW = scratchBlend.ridgeWeight;
-
-  // Layer 4: local terrain (fbm + ridged, octaves cut by tile level).
-  let xL = tilePosS * INV_LOCAL_TILES;
-  if (xL >= ctx.localPeriodS) xL = 0;
-  const yL = uSafe * INV_LOCAL_CELL0;
-
-  // Check whether any active province in the blend applies terracing.
-  const styles = ctx.provinceStyles;
-  const count = scratchBlend.count;
-  const weights = scratchBlend.weights;
-  const styleIndices = scratchBlend.styleIndices;
-  let hasTerrace = false;
-  for (let i = 0; i < count; i++) {
-    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
-    if (style && style.terraceStepM > 0) {
-      hasTerrace = true;
-      break;
-    }
+/** Pure-TypeScript batch fallback for `evalBaseHeightsInto`, hoisting context validation & invariants. */
+export function evalBaseHeightsIntoTs<T extends Float64Array | number[]>(
+  ctx: RingContext,
+  ts0s: ArrayLike<number>,
+  ss: ArrayLike<number>,
+  us: ArrayLike<number>,
+  count: number,
+  octaveEnd: number,
+  out: T,
+): T {
+  assertValidContext(ctx);
+  const n = count > 0 ? Math.min(Math.floor(count), ts0s.length, ss.length, us.length) : 0;
+  if (n <= 0) return out;
+  const isV2 = resolveTerrainVersion(ctx) === 2;
+  const fused = isV2 ? false : isFusedLocalCommon(ctx, octaveEnd);
+  for (let i = 0; i < n; i++) {
+    const t = ts0s[i] as number;
+    const s = ss[i] as number;
+    const u = us[i] as number;
+    out[i] = isV2
+      ? evalBaseHeightV2Normalised(ctx, t, s, u, octaveEnd, evalRimHeight, sampleProvinceV2)
+      : evalBaseHeightV1Point(ctx, t, s, u, octaveEnd, fused);
   }
+  return out;
+}
 
-  const useFusedLocal =
-    Math.abs(uSafe) < 1e9 &&
-    octaveEnd >= 0 &&
-    octaveEnd <= TERRAIN_OCTAVES &&
-    Number.isInteger(octaveEnd) &&
-    Number.isInteger(ctx.localPeriodS) &&
-    ctx.localPeriodS > 0 &&
-    ctx.localOctaves.octaves === TERRAIN_OCTAVES &&
-    ctx.localOctaves.gain === LOCAL_GAIN &&
-    ctx.localOctaves.firstPeriodY === 0;
-
-  if (!hasTerrace) {
-    if (useFusedLocal) {
-      return (
-        macroH +
-        rimH +
-        amp *
-          evalLocalWeightedTs(
-            ctx.fbmSeed,
-            ctx.ridgedSeed,
-            xL,
-            yL,
-            ctx.localPeriodS,
-            0,
-            octaveEnd,
-            ridgeW,
-          )
-      );
-    }
-    const fbmVal = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, octaveEnd);
-    const ridgedVal =
-      ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, octaveEnd) : 0;
-    return macroH + rimH + amp * ((1 - ridgeW) * fbmVal + ridgeW * ridgedVal);
+/**
+ * Batch `evalBaseHeightNormalised` into `out[0..count-1]` using synchronous chunked WASM
+ * when available (`v1`) and `evalBaseHeightsIntoTs` for `v2` or non-WASM runtimes.
+ */
+export function evalBaseHeightsInto<T extends Float64Array | number[]>(
+  ctx: RingContext,
+  ts0s: ArrayLike<number>,
+  ss: ArrayLike<number>,
+  us: ArrayLike<number>,
+  count: number,
+  octaveEnd: number,
+  out: T,
+): T {
+  if (
+    resolveTerrainVersion(ctx) !== 2 &&
+    evalBaseHeightBatchWasm(ctx, ts0s, ss, us, count, octaveEnd, out)
+  ) {
+    return out;
   }
-
-  // Apply terracing strictly to the coarse octave-0 base (which every tile level 0..12
-  // evaluates), then add higher octaves linearly so coarse-vs-fine octave additivity
-  // holds exact everywhere without nonlinear distortion.
-  const baseH =
-    macroH +
-    rimH +
-    amp *
-      (useFusedLocal
-        ? evalLocalWeightedTs(ctx.fbmSeed, ctx.ridgedSeed, xL, yL, ctx.localPeriodS, 0, 1, ridgeW)
-        : (1 - ridgeW) * fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1) +
-          ridgeW * (ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0));
-
-  let terraceDelta = 0;
-  for (let i = 0; i < count; i++) {
-    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
-    const step = style ? style.terraceStepM : 0;
-    if (step > 0) {
-      const w = weights[i] as number;
-      terraceDelta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
-    }
-  }
-
-  if (octaveEnd <= 1) return baseH + terraceDelta;
-
-  if (useFusedLocal) {
-    return (
-      baseH +
-      terraceDelta +
-      amp *
-        evalLocalWeightedTs(
-          ctx.fbmSeed,
-          ctx.ridgedSeed,
-          xL,
-          yL,
-          ctx.localPeriodS,
-          1,
-          octaveEnd,
-          ridgeW,
-        )
-    );
-  }
-  const fbmRest = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 1, octaveEnd);
-  const ridgedRest =
-    ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;
-  return baseH + terraceDelta + amp * ((1 - ridgeW) * fbmRest + ridgeW * ridgedRest);
+  return evalBaseHeightsIntoTs(ctx, ts0s, ss, us, count, octaveEnd, out);
 }
 
 /**
@@ -529,20 +535,7 @@ export function ringV1SampleCoarse(ctx: RingContext, sNorm: number, uNorm: numbe
   const uIn = Number.isFinite(uNorm) ? uNorm : 0;
   const sWrap = sIn >= 0 && sIn < 1 ? sIn : floorMod(sIn, 1);
   const uAbs = uIn < 0 ? -uIn : uIn;
-
-  const builderRaw = evalBuilderRaw(
-    ctx.builderSeed,
-    ctx.builderPeriodS,
-    ctx.builderSkew,
-    ctx.builderBandPhase,
-    ctx.builderBandAmp,
-    ctx.builderOctaves,
-    sWrap,
-    uIn,
-  );
-  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
-  const rimH = evalRimHeight(uAbs, builderRaw);
-  const heightM = macroH + rimH;
+  const heightM = evalMacroAndRim(ctx, sWrap, uIn, uAbs);
 
   sampleProvinceInto(ctx, sWrap, uIn, scratchBlend);
 
