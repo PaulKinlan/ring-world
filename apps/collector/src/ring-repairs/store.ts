@@ -1,7 +1,7 @@
 // D1 persistence for shared ring fault repairs (#4937, design 55 / idea G5).
 // Strictly parameterized SQL, per-ring salted SHA-256 identity hashes (zero raw player IDs,
 // zero contributor rankings/rewards), rolling hourly work caps, and atomic single-completion
-// guarantees via `WHERE completed = 0` + `UNIQUE (ring_key, fault_id)` notice constraint.
+// guarantees via conditional work log insert + ring_repair_apply trigger.
 import type { RingFault, RingFaultId, RingFaultKind, RingKey } from '@arcward/core';
 import type { RingRepairCompletionNotice } from './notices.ts';
 import type { ResolvedRingFaultCatalog } from './ring.ts';
@@ -339,7 +339,12 @@ export async function recordRingRepairWork(
         completedAt: current.completed_at,
         repaired: await readCompletedFaultIds(db, ringKey),
       };
-    if (expectedWork !== null && (current?.work_done ?? 0) !== expectedWork)
+    // Another request may have advanced the fault between the rejected INSERT
+    // and this diagnostic read. Don't advise an hour-long wait with quota left.
+    if (
+      expectedWork !== null &&
+      ((current?.work_done ?? 0) !== expectedWork || remainingInHour >= amount)
+    )
       return {
         ok: false,
         status: 409,
@@ -356,7 +361,7 @@ export async function recordRingRepairWork(
       code: 'work_cap_exceeded',
       error: `hourly repair work cap (${capPerHour}/hr) reached for this identity`,
       faultId: fault.id,
-      remainingInHour: Math.max(0, capPerHour - usedInHour),
+      remainingInHour,
       capPerHour,
       retryAfterS,
     };

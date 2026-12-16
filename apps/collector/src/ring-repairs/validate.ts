@@ -22,7 +22,7 @@ const waterHouseKeys = new Set([
 ]);
 
 // Check the claimed RingPos against generated geometry, never client distances or flags.
-function atSite(value: unknown, { catalog, fault }: StepTarget): boolean {
+function validPosition(value: unknown, circumferenceM: number): value is RingPos {
   if (
     !value ||
     typeof value !== 'object' ||
@@ -31,7 +31,6 @@ function atSite(value: unknown, { catalog, fault }: StepTarget): boolean {
   )
     return false;
   const pos = value as RingPos;
-  const { circumferenceM } = catalog.spec;
   if (
     !Number.isSafeInteger(pos.ts0) ||
     pos.ts0 < 0 ||
@@ -43,6 +42,11 @@ function atSite(value: unknown, { catalog, fault }: StepTarget): boolean {
     !Number.isFinite(pos.h)
   )
     return false;
+  return true;
+}
+
+function atSite(pos: RingPos, { catalog, fault }: StepTarget): boolean {
+  const { circumferenceM } = catalog.spec;
   const site = fault.site.pos;
   const ds = deltaPosS(site, pos, circumferenceM);
   const du = pos.u - site.u;
@@ -103,7 +107,7 @@ export function parseWorkBody(rawText: string, target: StepTarget | null): WorkB
     if (
       key !== 'amount' &&
       key !== 'clientOpId' &&
-      !(target && (key === 'position' || key === 'stepIndex'))
+      !(target && (key === 'playerPos' || key === 'stepIndex'))
     ) {
       return {
         ok: false,
@@ -140,12 +144,21 @@ export function parseWorkBody(rawText: string, target: StepTarget | null): WorkB
     typeof index !== 'number' ||
     !Number.isSafeInteger(index) ||
     index < 0 ||
-    amount !== Math.min(units, needed - index * units)
+    index * units >= needed ||
+    (amount !== units && amount !== Math.min(units, needed - index * units))
   )
     return { ok: false, code: 'invalid_step', error: 'invalid step index or work amount' };
-  if (!atSite(obj.position, target))
+  if (!validPosition(obj.playerPos, target.catalog.spec.circumferenceM))
+    return { ok: false, code: 'invalid_step', error: 'invalid playerPos' };
+  if (!atSite(obj.playerPos, target))
     return { ok: false, code: 'outside_site', error: 'position outside repair threshold' };
-  return { ok: true, amount, clientOpId: id, expectedWork: index * units };
+  // A full final action charges only the remaining work (3, not 4, for ls-8).
+  return {
+    ok: true,
+    amount: Math.min(amount, needed - index * units),
+    clientOpId: id,
+    expectedWork: index * units,
+  };
 }
 
 /** Validates a URL fault segment against `@arcward/core`'s `RingFaultId` format. */

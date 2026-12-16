@@ -285,7 +285,10 @@ async function handleRepairWorkPost(
   const stepped = parsedUrl.pathname.startsWith('/_/w/') || catalog.spec.terrainVersion === 2;
   const parsedBody = parseWorkBody(rawBody, stepped ? { catalog, fault } : null);
   if (!parsedBody.ok) {
-    return noStoreJson({ ok: false, code: parsedBody.code, error: parsedBody.error }, 400);
+    return noStoreJson(
+      { ok: false, code: parsedBody.code, error: parsedBody.error },
+      parsedBody.code === 'outside_site' ? 422 : 400,
+    );
   }
 
   // 3. Server-issued HMAC identity cookie (#4859; fails closed 503 outside dev without secret, 401 on tamper).

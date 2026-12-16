@@ -21,6 +21,8 @@ function verifiedWorld(key: string, header: string | null): RingSpec | null {
   if (!isCanonicalRingKey(key)) return null;
   const spec = verifyRingSpecHeader(key, header);
   if (!spec) return null;
+  const known = catalogCache.get(key);
+  if (known) return known.name === key ? known.spec : { ...known.spec, name: key };
   try {
     const {
       seed,
@@ -79,6 +81,12 @@ export function requestCatalog(
     const spec = verifiedWorld(rawRing, header);
     return spec ? catalogForSpec(spec) : null;
   }
+  if (
+    request.method === 'POST' &&
+    parseTerrainVersionParam(url.searchParams.get('terrainVersion')) === 2 &&
+    !header
+  )
+    return null;
   return resolveRingFaultCatalog(rawRing, url.search, header);
 }
 
@@ -138,7 +146,9 @@ function catalogForSpec(spec: RingSpec): ResolvedRingFaultCatalog {
     // Refresh LRU order.
     catalogCache.delete(key);
     catalogCache.set(key, hit);
-    return hit;
+    // A canonical header omits display name. Never let the first caller determine
+    // the name returned to subsequent named-route readers.
+    return hit.name === spec.name ? hit : { ...hit, name: spec.name, spec };
   }
 
   const ctx = ringContext(spec);

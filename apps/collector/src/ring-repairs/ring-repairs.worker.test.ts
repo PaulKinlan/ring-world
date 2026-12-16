@@ -34,7 +34,7 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
       { ringClass: 'small' },
       { terrainVersion: 2, classAtmosphere: true },
     );
-    spec.condition = 'failing';
+    expect(spec.condition).toBe('failing');
     const fault = ringFaults(ringContext(spec)).find((f) => f.id === 'ls-8');
     if (!fault) throw new Error('missing water house');
     const key = ringKey(spec);
@@ -47,13 +47,21 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
         ),
       ).toString('base64url'),
     };
+    expect(key).toBe('1-dev:d1257431e23b586d:31e89f3b6ec5d7af');
+    expect(fault.workNeeded).toBe(15);
     expect((await w.fetch(url, { headers })).status).toBe(200);
+    const named = '/r/sill-weir/repairs';
+    const query = '?class=small&terrainVersion=2';
+    expect(await (await w.fetch(named + query)).json()).toMatchObject({
+      ring: { name: 'sill-weir', ringKey: key },
+    });
+    expect((await w.fetch(`${named}?class=small`, { headers })).status).toBe(400);
     expect((await w.fetch(url)).status).toBe(400);
     expect(
       (await w.fetch(url.replace(key.slice(-16), '0000000000000000'), { headers })).status,
     ).toBe(400);
     const { pos } = fault.site;
-    const position = fromAbsS(absS(pos) + 4.6, spec.circumferenceM, pos.u, pos.h);
+    const playerPos = fromAbsS(absS(pos) + 4.6, spec.circumferenceM, pos.u, pos.h);
     let cookie = '';
     const post = (body: unknown) =>
       w.fetch(`${url}/ls-8/work`, {
@@ -61,16 +69,31 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
         headers: { ...headers, 'Content-Type': 'application/json', Cookie: cookie },
         body: JSON.stringify(body),
       });
-    const first = { clientOpId: 'first', amount: 4, stepIndex: 0, position };
+    const first = { clientOpId: 'first', amount: 4, stepIndex: 0, playerPos };
+    expect(
+      (
+        await w.fetch(`${named}/ls-8/work${query}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(first),
+        })
+      ).status,
+    ).toBe(400);
     for (const bad of [
       { amount: 15 },
       { ...first, amount: 15 },
-      { ...first, position: pos },
-      { ...first, position: { ...position, h: pos.h + 100 } },
-      { ...first, position: { ...position, u: pos.u + 19 } },
+      { ...first, playerPos: { ...playerPos, ts0: -1 } },
+      { ...first, playerPos: { ...playerPos, inside: true } },
       { ...first, clientOpId: '' },
     ]) {
       expect((await post(bad)).status).toBe(400);
+    }
+    for (const invalid of [
+      pos,
+      { ...playerPos, h: pos.h + 100 },
+      { ...playerPos, u: pos.u + 19 },
+    ]) {
+      expect((await post({ ...first, playerPos: invalid })).status).toBe(422);
     }
     expect((await post({ ...first, stepIndex: 1 })).status).toBe(409);
     const accepted = await post(first);
@@ -85,11 +108,18 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     const second = { ...first, stepIndex: 1, clientOpId: 'second' };
     const race = await Promise.all([post(second), post(second)]);
     expect(race.map((r) => r.status).sort()).toEqual([200, 201]);
-    expect((await post({ ...first, stepIndex: 2, clientOpId: 'third' })).status).toBe(201);
-    const last = { ...first, stepIndex: 3, amount: fault.workNeeded - 12, clientOpId: 'last' };
+    const originalCookie = cookie;
+    cookie = '';
+    // Two other identities racing the same ordinal cannot both advance it.
+    const third = { ...first, stepIndex: 2 };
+    const clients = await Promise.all([post(third), post(third)]);
+    expect(clients.map((r) => r.status).sort()).toEqual([201, 409]);
+    cookie = originalCookie;
+    const last = { ...first, stepIndex: 3, clientOpId: 'last' };
     expect(await (await post(last)).json()).toMatchObject({
       justCompleted: true,
-      remainingInHour: 60 - fault.workNeeded,
+      workAdded: 3,
+      remainingInHour: 49,
     });
     expect(await (await post(last)).json()).toMatchObject({
       completed: true,
