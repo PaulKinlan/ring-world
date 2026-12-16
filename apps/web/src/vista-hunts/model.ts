@@ -250,3 +250,12 @@ export function vistaListRows(
       solved: Object.hasOwn(book.solved, h.date),
     }));
 }
+
+/** File name of a stamped postcard. */
+export function vistaPostcardFilename(ringName: string, date: string): string {
+  const safe = (ringName || 'ring')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `arcward-vista-${safe || 'ring'}-${date}.png`;
+}
