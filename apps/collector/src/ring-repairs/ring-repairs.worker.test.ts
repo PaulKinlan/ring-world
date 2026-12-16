@@ -74,12 +74,17 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
       expect(denied.status).toBe(403);
       expect(denied.headers.has('set-cookie')).toBe(false);
     }
-    const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {
-      headers: { Cookie: members.spectator },
-    });
-    const reader = live.body?.getReader();
-    if (!reader) throw new Error('missing stream');
-    expect(await nextFrame(reader)).toContain('event: snapshot');
+    const readers = await Promise.all(
+      [members.spectator, members.collaborator].map(async (Cookie) => {
+        const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {
+          headers: { Cookie },
+        });
+        const reader = live.body?.getReader();
+        if (!reader) throw new Error('missing stream');
+        expect(await nextFrame(reader)).toContain('event: snapshot');
+        return reader;
+      }),
+    );
     const cookie1 = members.owner;
     const p1 = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
       method: 'POST',
@@ -87,10 +92,12 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
       body: JSON.stringify({ amount: half }),
     });
     expect(p1.status).toBe(201);
-    const progress = await nextFrame(reader);
-    expect(progress).toContain('event: repairProgress');
-    expect(progress).toContain(`"workDone":${half}`);
-    expect(progress).not.toContain('p_');
+    for (const reader of readers) {
+      const progress = await nextFrame(reader);
+      expect(progress).toContain('event: repairProgress');
+      expect(progress).toContain(`"workDone":${half}`);
+      expect(progress).not.toContain('p_');
+    }
     const replay = await w.fetch('/r/amber-hollow/repairs/events?class=small&once=1');
     expect(await replay.text()).toContain(`"workDone":${half}`);
     expect(await p1.json()).toMatchObject({
@@ -106,8 +113,10 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
       body: JSON.stringify({ amount: rest }),
     });
     expect(p2.status).toBe(201);
-    expect(await nextFrame(reader)).toContain('event: repairComplete');
-    await reader.cancel();
+    for (const reader of readers) {
+      expect(await nextFrame(reader)).toContain('event: repairComplete');
+      await reader.cancel();
+    }
     expect(await p2.json()).toMatchObject({
       ok: true,
       workDone: solo.workNeeded,

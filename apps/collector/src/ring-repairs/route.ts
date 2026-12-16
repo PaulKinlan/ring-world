@@ -56,10 +56,9 @@ function repairsDb(env: Env): D1Database {
   return env.WORLD_DB ?? env.OBS_DB;
 }
 
-function noStoreJson(body: unknown, status = 200, setCookie: string | null = null): Response {
+function noStoreJson(body: unknown, status = 200): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
-  if (setCookie) res.headers.append('Set-Cookie', setCookie);
   return res;
 }
 
@@ -258,11 +257,7 @@ async function handleRepairWorkPost(
   const result = (await reply.json()) as RecordRepairWorkResult;
 
   if (!result.ok) {
-    const res = noStoreJson(
-      result,
-      result.status,
-      result.status === 429 ? null : identity.setCookie,
-    );
+    const res = noStoreJson(result, result.status);
     if (result.retryAfterS !== undefined) {
       res.headers.set('Retry-After', String(result.retryAfterS));
     }

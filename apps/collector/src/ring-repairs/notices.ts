@@ -88,14 +88,26 @@ export class RingRepairsDO {
     let abort = stop;
     try {
       const snapshot = await readRingRepairs(this.db, catalog, since);
-      const { repaired, faults, latestSeq, notices } = snapshot;
+      const { notices } = snapshot;
+      // A completion can land between the totals and notice reads. Fold it into
+      // the snapshot too, so a reconnect with that cursor never sees stale totals.
+      const recent = new Map(notices.map((n) => [n.faultId, n]));
+      const done = new Set([...snapshot.repaired, ...recent.keys()]);
+      const repaired = [...done].sort();
+      const latestSeq = Math.max(snapshot.latestSeq, notices.at(-1)?.seq ?? 0);
+      const faults = snapshot.faults.map((f) => {
+        const notice = recent.get(f.id);
+        return notice && !f.completed
+          ? { ...f, workDone: f.workNeeded, completed: true, completedAt: notice.completedAt }
+          : f;
+      });
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(
             frame('snapshot', { ringKey: catalog.ringKey, repaired, faults, latestSeq }, latestSeq),
           );
           for (const notice of notices)
-            controller.enqueue(frame('repairComplete', notice, notice.seq));
+            controller.enqueue(frame('repairComplete', { ...notice, repaired }, notice.seq));
           if (once || request.signal.aborted) {
             stop();
             controller.close();
@@ -107,9 +119,9 @@ export class RingRepairsDO {
           };
           request.signal.addEventListener('abort', abort, { once: true });
           const totals = new Map(faults.map((f) => [f.id, f.workDone]));
-          const completed = new Set(notices.map((n) => n.faultId));
+          const delivered = new Set(recent.keys());
           deliver = (update) => {
-            if (completed.has(update.faultId)) return;
+            if (delivered.has(update.faultId)) return;
             try {
               // Force a slow reader to reconnect and get a fresh D1 snapshot.
               if ((controller.desiredSize ?? 0) < -64) {
@@ -119,9 +131,15 @@ export class RingRepairsDO {
               }
               if ('seq' in update) {
                 if (update.seq <= since && update.seq <= latestSeq) return;
-                completed.add(update.faultId);
-                controller.enqueue(frame('repairComplete', update, update.seq));
-              } else if (update.workDone > (totals.get(update.faultId) ?? 0)) {
+                delivered.add(update.faultId);
+                for (const id of update.repaired) done.add(id);
+                controller.enqueue(
+                  frame('repairComplete', { ...update, repaired: [...done].sort() }, update.seq),
+                );
+              } else if (
+                !done.has(update.faultId) &&
+                update.workDone > (totals.get(update.faultId) ?? 0)
+              ) {
                 totals.set(update.faultId, update.workDone);
                 controller.enqueue(frame('repairProgress', update));
               }
