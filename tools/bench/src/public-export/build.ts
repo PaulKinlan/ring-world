@@ -167,12 +167,12 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
   },
   {
     date: '2026-12-16',
-    commit: '8912707b1',
-    label: '24/24 Biome SIMD, Life/Render/Atmos SIMD & Waves 53-56 (#6696-#6779)',
-    initialHtmlAndPreloadGz: 71_830,
-    onboardingBootGz: 46_901,
+    commit: '9f9fe3f9e',
+    label: '24/24 Biome SIMD, Life/Render/Waterfalls SIMD & Waves 53-56 (#6696-#6788)',
+    initialHtmlAndPreloadGz: 71_825,
+    onboardingBootGz: 47_444,
     firstFrameP50Ms: null,
-    note: 'Bare / 71,830 B gz; boot-shell LoAFs & 18 chunks pruned (54), boot-features -17% (56.3kB), 103/149 WASM SIMD (-56 pgs), 24/24 biome + placement/shapes/fauna/trees/water/atmos/dig SIMD, Waves 53-56 Water House.',
+    note: 'Bare / 71,825 B gz (7 preloads); boot-shell LoAFs & chunks pruned, 105/149 WASM SIMD (-56 pgs), 24/24 biome + placement/shapes/fauna/trees/water/waterfalls/atmos/dig SIMD, Waves 53-56 Water House + mobile UI.',
   },
 ];
 
