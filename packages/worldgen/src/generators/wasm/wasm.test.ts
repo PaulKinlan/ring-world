@@ -1,5 +1,6 @@
 // Differential bit-exact parity, pure-TS fallback, and @arcward/perfkit measureBudget speedup
 // tests for `oneill-kernel.wasm` (`oneill-habitat-v1` and `oneill-banded-v1`, issue #2562, Refs #736).
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,20 +9,33 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type RingContext, ringContext } from '../../context/ring-context.ts';
+import { resolveWat2Wasm } from '../alpine-fjord-wasm/build.ts';
 import { oneillBandedV1Generator } from '../oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from '../oneill-habitat-v1.ts';
 import type { WorldGenerator } from '../types.ts';
 import { ONEILL_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeOneillWasmBase64,
+  disposeOneillWasm,
   getOneillTileRuntime,
   getOneillWasmBytes,
+  getOneillWasmMemoryBytesForTest,
   getOneillWasmModule,
+  ONEILL_WASM_MAX_BYTES,
+  ONEILL_WASM_MAX_PAGES,
   resetOneillWasmForTest,
   setOneillWasmDisabledForTest,
 } from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
+
+function stripWatComments(src: string): string {
+  return src.replace(/;;.*$/gm, '');
+}
+
+function stripTsComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+}
 
 function expectTileBitExact(
   gen: WorldGenerator,
@@ -63,16 +77,27 @@ function expectTileBitExact(
 
 describe("oneill-kernel WAT/WASM module for O'Neill generators (#2562)", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setOneillWasmDisabledForTest(false);
     resetOneillWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, atob-free decoded, and matches oneill-kernel.wasm', () => {
+  it('is valid, <= 4,096 B, fixed-width SIMD only, static <= 3-page memory, zero-import, atob-free, and matches --check', () => {
+    const watSrc = readFileSync(join(wasmDir, 'oneill-kernel.wat'), 'utf8');
+    const cleanWat = stripWatComments(watSrc);
+    expect(cleanWat).not.toContain('memory.grow');
+    expect(cleanWat).not.toContain('relaxed');
+    expect(cleanWat).toMatch(/\b(v128|i32x4|f64x2)\./);
+    expect(watSrc).toContain('(memory (export "mem") 3 3)');
+
+    const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
+
     const runtimeBytes = getOneillWasmBytes();
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'oneill-kernel.wasm')));
     expect(runtimeBytes.byteLength).toBeGreaterThan(0);
-    expect(runtimeBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(runtimeBytes.byteLength).toBeLessThanOrEqual(ONEILL_WASM_MAX_BYTES);
     expect(Buffer.compare(runtimeBytes, diskBytes)).toBe(0);
 
     const decodedLut = decodeOneillWasmBase64(ONEILL_KERNEL_WASM_B64);
@@ -85,6 +110,19 @@ describe("oneill-kernel WAT/WASM module for O'Neill generators (#2562)", () => {
     expect(mod).not.toBeNull();
     if (mod) {
       expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    }
+
+    const { spec } = ringSpecFromName('hab-mem-check', cylinderPresets.islandThree);
+    const ctx = ringContext(spec);
+    const rt = getOneillTileRuntime(ctx, 12);
+    expect(rt?.exports.mem.buffer.byteLength).toBe(ONEILL_WASM_MAX_PAGES * 65_536);
+
+    if (resolveWat2Wasm() !== null) {
+      execFileSync(
+        process.execPath,
+        ['--experimental-strip-types', join(wasmDir, 'build.ts'), '--check'],
+        { stdio: 'pipe' },
+      );
     }
   });
 
@@ -215,5 +253,28 @@ describe("oneill-kernel WAT/WASM module for O'Neill generators (#2562)", () => {
     // Real budget: BUDGETS.tileGenMs (4 ms) -> Rule-9 10x CI cap = 40 ms (speedup logged above).
     expect(habWasm.normalisedMs).toBeLessThan(40);
     expect(banWasm.normalisedMs).toBeLessThan(40);
+  });
+
+  it('releases linear memory to 0 B after idle timeout and preserves 0-ULP parity on re-instantiation', () => {
+    resetOneillWasmForTest();
+    expect(getOneillWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    const ctx = ringContext(ringSpecFromName('hab-idle', cylinderPresets.islandThree).spec);
+    const first = oneillHabitatV1Generator.generateTile(ctx, { level: 0, ts: 4, tu: 0 });
+    expect(getOneillWasmMemoryBytesForTest()).toBe(ONEILL_WASM_MAX_PAGES * 65_536);
+
+    vi.advanceTimersByTime(999);
+    expect(getOneillWasmMemoryBytesForTest()).toBe(ONEILL_WASM_MAX_PAGES * 65_536);
+    vi.advanceTimersByTime(1);
+    expect(getOneillWasmMemoryBytesForTest()).toBe(0);
+
+    const second = oneillHabitatV1Generator.generateTile(ctx, { level: 0, ts: 4, tu: 0 });
+    expect(getOneillWasmMemoryBytesForTest()).toBe(ONEILL_WASM_MAX_PAGES * 65_536);
+    expect(second.heights).toEqual(first.heights);
+    expect(second.material).toEqual(first.material);
+
+    disposeOneillWasm();
+    expect(getOneillWasmMemoryBytesForTest()).toBe(0);
   });
 });
