@@ -1,0 +1,439 @@
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  normalisePos,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
+import {
+  ARC_GROUND_CLEARANCE_M,
+  type FastTravelPose,
+  FLY_WATER_CLEARANCE_M,
+  type HeightSampler,
+  INV_TILE_BASE,
+  type ScenicDestination,
+  SPINWARD_HOP_M,
+  TWO_PI,
+  WALK_EYE_CLEARANCE_M,
+} from './types.ts';
+
+export function resolveOneillBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapFastTravelAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const wrappedTs0 = floorMod(ts0, tilesAround);
+  const wrappedS = floorMod(s, circumferenceM);
+  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return w === 0 ? 0 : w;
+}
+
+/**
+ * True when `sAbsM` lies inside an Option B transparent window strip (`p >= 0.46` conservative margin
+ * to avoid landing right on the retaining-wall glass seam). Strictly `false` on open rings & Option A.
+ */
+export function isWindowStripAt(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
+  sAbsM: number,
+  margin = 0.04,
+): boolean {
+  const pairs = resolveOneillBandPairs(spec);
+  if (
+    pairs <= 0 ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(sAbsM)
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0.04;
+  const f = floorMod(sAbsM, spec.circumferenceM) / spec.circumferenceM;
+  const p = floorMod(f * pairs, 1);
+  return p >= 0.5 - safeMargin || p < safeMargin;
+}
+
+/** Projects any `sAbsM` onto the nearest safe interior land strip when on an Option B banded cylinder. */
+export function snapToSafeLandStripS(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
+  sAbsM: number,
+): number {
+  const c =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 262_144;
+  const wrapped = floorMod(Number.isFinite(sAbsM) ? sAbsM : 0, c);
+  const pairs = resolveOneillBandPairs(spec);
+  if (pairs <= 0) return wrapped;
+  const f = wrapped / c;
+  const scaled = f * pairs;
+  const pairIdx = Math.floor(scaled);
+  const phase = scaled - pairIdx;
+  if (phase >= 0.06 && phase <= 0.44) return wrapped;
+  // Snap cleanly to the nearest land-strip center (`pairIdx + 0.25` or `(pairIdx + 1) + 0.25`).
+  const targetPair = phase > 0.75 ? (pairIdx + 1) % pairs : pairIdx;
+  return floorMod(((targetPair + 0.25) / pairs) * c, c);
+}
+
+/** Constructs a canonical normalised `RingPos` from unwrapped circumferential distance `sAbsM`. */
+export function posFromAbsS(
+  sAbsM: number,
+  uM: number,
+  hM: number,
+  circumferenceM: number,
+): RingPos {
+  const wrapped = floorMod(Number.isFinite(sAbsM) ? sAbsM : 0, circumferenceM);
+  const ts0 = Math.floor(wrapped * INV_TILE_BASE);
+  const s = wrapped - ts0 * TILE_BASE_M;
+  return normalisePos({ ts0, s, u: uM, h: hM }, circumferenceM);
+}
+
+export function clampUInsideRing(spec: Pick<RingSpec, 'widthM'>, uM: number): number {
+  const halfW = Math.max(64, (Number.isFinite(spec.widthM) ? spec.widthM : 64_000) * 0.5);
+  const margin = Math.min(halfW * 0.08, 1_200);
+  return clamp(Number.isFinite(uM) ? uM : 0, -(halfW - margin), halfW - margin);
+}
+
+export function safeSampleH(sampleHeightM: HeightSampler, pos: RingPos): number {
+  try {
+    const h = sampleHeightM(pos.ts0, pos.s, pos.u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function headingBetween(ds: number, du: number): number {
+  if (Math.abs(ds) < 1e-4 && Math.abs(du) < 1e-4) return 0;
+  // Arcward camera yaw: 0 = +s (spinward), +pi/2 = +u (axial/north).
+  const r = dhypot(ds, du);
+  const c = clamp(ds / r, -1, 1);
+  const angle = Math.acos(c);
+  return du >= 0 ? angle : -angle;
+}
+
+/** Formats metres cleanly as `450 m` or `25.0 km`. */
+export function formatDistanceM(distanceM: number): string {
+  const d = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
+  if (d >= 10_000) return `${(d / 1_000).toFixed(0)} km`;
+  if (d >= 1_000) return `${(d / 1_000).toFixed(1)} km`;
+  return `${Math.round(d)} m`;
+}
+
+/**
+ * Deterministically scans around `origin` for scenic nearby destinations (Coastline, High Alpine Peak,
+ * Deep Valley/Canyon, Spinward Express Hop, plus O'Neill Cylinder Zero-G Axial Core & Opposite Land Strip).
+ */
+export function scanScenicDestinations(
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): readonly ScenicDestination[] {
+  const C = Math.max(
+    TILE_BASE_M,
+    Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144,
+  );
+  const normOrigin = normalisePos(origin, C);
+  const originAbsS = absS(normOrigin);
+  const originU = clampUInsideRing(spec, normOrigin.u);
+  const isCylinder = spec.ends === 'caps';
+  const bandPairs = resolveOneillBandPairs(spec);
+
+  // Scan radius tailored cleanly to cylinder vs open ring scale.
+  const maxScanR = isCylinder ? Math.min(C * 0.22, spec.widthM * 0.28, 6_400) : 9_600;
+  const radii = [
+    maxScanR * 0.08,
+    maxScanR * 0.18,
+    maxScanR * 0.34,
+    maxScanR * 0.56,
+    maxScanR * 0.82,
+    maxScanR,
+  ];
+  const spokes = 12;
+
+  let bestPeak: { pos: RingPos; h: number; dist: number; ds: number; du: number } | null = null;
+  let bestValley: { pos: RingPos; h: number; dist: number; ds: number; du: number } | null = null;
+  let bestCoast: {
+    pos: RingPos;
+    h: number;
+    dist: number;
+    waterDs: number;
+    waterDu: number;
+  } | null = null;
+
+  for (let ri = 0; ri < radii.length; ri++) {
+    const rad = radii[ri] as number;
+    for (let si = 0; si < spokes; si++) {
+      const ang = (si / spokes) * TWO_PI + ri * 0.27;
+      const ds = dcos(ang) * rad;
+      const du = dsin(ang) * rad;
+      const candS = originAbsS + ds;
+      if (bandPairs > 0 && isWindowStripAt(spec, candS)) continue;
+      const candU = clampUInsideRing(spec, originU + du);
+      const candPos = posFromAbsS(candS, candU, 0, C);
+      const h = safeSampleH(sampleHeightM, candPos);
+      const dist = dhypot(deltaPosS(normOrigin, candPos, C), candU - originU);
+
+      if (h > 2.5) {
+        if (!bestPeak || h > bestPeak.h) {
+          bestPeak = { pos: candPos, h, dist, ds, du };
+        }
+        if (dist >= maxScanR * 0.07 && (!bestValley || h < bestValley.h)) {
+          bestValley = { pos: candPos, h, dist, ds, du };
+        }
+      }
+
+      if (h >= 1.5 && h <= 24 && (!bestCoast || dist < bestCoast.dist)) {
+        // Confirm adjacent water within 180 m along outward/inward step so it's a real shoreline.
+        const stepM = 180;
+        const probes: ReadonlyArray<readonly [number, number]> = [
+          [stepM, 0],
+          [-stepM, 0],
+          [0, stepM],
+          [0, -stepM],
+        ];
+        for (const [pds, pdu] of probes) {
+          const wPos = posFromAbsS(candS + pds, clampUInsideRing(spec, candU + pdu), 0, C);
+          if (safeSampleH(sampleHeightM, wPos) <= 0.25) {
+            bestCoast = { pos: candPos, h, dist, waterDs: pds, waterDu: pdu };
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const out: ScenicDestination[] = [];
+
+  if (bestCoast) {
+    out.push({
+      id: 'scenic-coastline',
+      kind: 'coastline',
+      label: 'Nearest Coastline',
+      subtitle: `${Math.round(bestCoast.h)} m shore · ${formatDistanceM(bestCoast.dist)} away`,
+      pos: { ...bestCoast.pos, h: bestCoast.h + WALK_EYE_CLEARANCE_M },
+      look: [headingBetween(bestCoast.waterDs, bestCoast.waterDu), -0.04],
+      mode: 'walk',
+      groundH: bestCoast.h,
+      distanceM: bestCoast.dist,
+    });
+  }
+
+  if (bestPeak) {
+    out.push({
+      id: 'scenic-peak',
+      kind: 'peak',
+      label: 'High Alpine Peak',
+      subtitle: `${Math.round(bestPeak.h)} m summit · ${formatDistanceM(bestPeak.dist)} away`,
+      pos: { ...bestPeak.pos, h: bestPeak.h + WALK_EYE_CLEARANCE_M + 0.4 },
+      look: [headingBetween(-bestPeak.ds, -bestPeak.du), -0.1],
+      mode: 'walk',
+      groundH: bestPeak.h,
+      distanceM: bestPeak.dist,
+    });
+  }
+
+  if (bestValley && (!bestPeak || Math.abs(bestPeak.h - bestValley.h) > 8)) {
+    out.push({
+      id: 'scenic-valley',
+      kind: 'valley',
+      label: 'Deep Valley Floor',
+      subtitle: `${Math.round(bestValley.h)} m basin · ${formatDistanceM(bestValley.dist)} away`,
+      pos: { ...bestValley.pos, h: bestValley.h + WALK_EYE_CLEARANCE_M },
+      look: [headingBetween(bestValley.ds, bestValley.du), 0.06],
+      mode: 'walk',
+      groundH: bestValley.h,
+      distanceM: bestValley.dist,
+    });
+  }
+
+  // Express Spinward Hop (+25 km on open rings, or +25% C snapped to land strip on compact cylinders).
+  const rawHopM = isCylinder
+    ? Math.min(SPINWARD_HOP_M, C * 0.25)
+    : Math.min(SPINWARD_HOP_M, C * 0.4);
+  const hopAbsS = snapToSafeLandStripS(spec, originAbsS + rawHopM);
+  const hopPosBase = posFromAbsS(hopAbsS, originU, 0, C);
+  const hopH = safeSampleH(sampleHeightM, hopPosBase);
+  const hopOverWater = hopH <= 0.5;
+  const hopDist = Math.abs(deltaPosS(normOrigin, hopPosBase, C));
+  out.push({
+    id: 'scenic-spinward-hop',
+    kind: 'spinward-hop',
+    label: `Spinward +${formatDistanceM(hopDist)} Hop`,
+    subtitle: hopOverWater
+      ? `Open-water flyover · ${FLY_WATER_CLEARANCE_M} m alt`
+      : `Express transit · ${Math.round(hopH)} m elev`,
+    pos: {
+      ...hopPosBase,
+      h: hopOverWater ? FLY_WATER_CLEARANCE_M : hopH + WALK_EYE_CLEARANCE_M,
+    },
+    look: [0, hopOverWater ? -0.08 : 0.02],
+    mode: hopOverWater ? 'fly' : 'walk',
+    groundH: hopH,
+    distanceM: hopDist,
+  });
+
+  // O'Neill Cylinder Signature Destinations (`ends === 'caps'`).
+  if (isCylinder) {
+    const r = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 3_200;
+    const axisH = Math.max(120, Math.round(r * 0.88));
+    const axisS = snapToSafeLandStripS(spec, originAbsS);
+    const axisPos = posFromAbsS(axisS, 0, axisH, C);
+    const axisDist = dhypot(
+      dhypot(deltaPosS(normOrigin, axisPos, C), -originU),
+      axisH - normOrigin.h,
+    );
+    out.push({
+      id: 'scenic-axial-core',
+      kind: 'axial-core',
+      label: 'Zero-G Axial Core',
+      subtitle: `${axisH} m alt (~0.12 g) · axial flyover`,
+      pos: axisPos,
+      look: [Math.PI / 2, 0.04],
+      mode: 'fly',
+      groundH: safeSampleH(sampleHeightM, axisPos),
+      distanceM: axisDist,
+    });
+
+    // Opposite Land Strip: on Option B (`bands >= 2`), pick the center of the next land strip
+    // (~120° around on 3+3 Island Three) so we NEVER land on window glass; on Option A, +180°.
+    let oppAbsS: number;
+    if (bandPairs > 0) {
+      const curPair = Math.floor((floorMod(originAbsS, C) / C) * bandPairs);
+      const nextPair = (curPair + Math.max(1, Math.floor(bandPairs / 2))) % bandPairs;
+      oppAbsS = ((nextPair + 0.25) / bandPairs) * C;
+    } else {
+      oppAbsS = floorMod(originAbsS + C * 0.5, C);
+    }
+    const oppBase = posFromAbsS(oppAbsS, originU, 0, C);
+    const oppH = safeSampleH(sampleHeightM, oppBase);
+    const oppWater = oppH <= 0.5;
+    const oppDist = Math.abs(deltaPosS(normOrigin, oppBase, C));
+    out.push({
+      id: 'scenic-opposite-strip',
+      kind: 'opposite-strip',
+      label: bandPairs > 0 ? 'Opposite Land Strip' : 'Opposite Cylinder Wall (+180°)',
+      subtitle: oppWater
+        ? `${formatDistanceM(oppDist)} across · water skim`
+        : `${formatDistanceM(oppDist)} across · ${Math.round(oppH)} m elev`,
+      pos: {
+        ...oppBase,
+        h: oppWater ? FLY_WATER_CLEARANCE_M : oppH + WALK_EYE_CLEARANCE_M,
+      },
+      look: [Math.PI / 2, 0.08],
+      mode: oppWater ? 'fly' : 'walk',
+      groundH: oppH,
+      distanceM: oppDist,
+    });
+  }
+
+  return out;
+}
+
+function easeInOutCubic(t: number): number {
+  const x = clamp(t, 0, 1);
+  if (x < 0.5) return 4 * x * x * x;
+  const k = -2 * x + 2;
+  return 1 - k * k * k * 0.5;
+}
+
+function shortestAngleDelta(fromRad: number, toRad: number): number {
+  return floorMod(toRad - fromRad + Math.PI, TWO_PI) - Math.PI;
+}
+
+/**
+ * Computes the intermediate cinematic swoop-warp pose at normalised progress `t01 ∈ [0, 1]`.
+ * - Wrap-safe shortest-arc circumferential interpolation around `spec.circumferenceM`.
+ * - Smooth parabolic arc rising above terrain (`>= groundAtArcM + 14 m`) while staying safely
+ *   below `0.92 * R` inside closed O'Neill cylinders.
+ * - Snaps directly to `to` when `t01 >= 1` or `reducedMotion === true`.
+ */
+export function computeSwoopPose(
+  from: FastTravelPose,
+  to: FastTravelPose,
+  t01: number,
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends'>,
+  groundAtArcM: number,
+  reducedMotion = false,
+): FastTravelPose {
+  const C = Math.max(
+    TILE_BASE_M,
+    Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144,
+  );
+  if (reducedMotion || t01 >= 1) {
+    return {
+      pos: normalisePos(to.pos, C),
+      look: [to.look[0], clamp(to.look[1], -1.45, 1.45)],
+      mode: to.mode,
+    };
+  }
+  if (t01 <= 0) {
+    return {
+      pos: normalisePos(from.pos, C),
+      look: [from.look[0], clamp(from.look[1], -1.45, 1.45)],
+      mode: 'fly',
+    };
+  }
+
+  const e = easeInOutCubic(t01);
+  const fNorm = normalisePos(from.pos, C);
+  const tNorm = normalisePos(to.pos, C);
+  const ds = deltaPosS(fNorm, tNorm, C);
+  const du = tNorm.u - fNorm.u;
+  const dist = dhypot(ds, du);
+
+  const curS = absS(fNorm) + ds * e;
+  const curU = clampUInsideRing(spec, fNorm.u + du * e);
+  const baseH = fNorm.h + (tNorm.h - fNorm.h) * e;
+  const arcLift = clamp(dist * 0.12, 30, 850) * (4 * e * (1 - e));
+  let curH = Math.max(
+    baseH + arcLift,
+    (Number.isFinite(groundAtArcM) ? groundAtArcM : 0) + ARC_GROUND_CLEARANCE_M,
+  );
+  if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    curH = Math.min(curH, spec.radiusM * 0.92);
+  }
+
+  const yaw = from.look[0] + shortestAngleDelta(from.look[0], to.look[0]) * e;
+  const pitch = clamp(from.look[1] + (to.look[1] - from.look[1]) * e, -1.45, 1.45);
+
+  return {
+    pos: posFromAbsS(curS, curU, curH, C),
+    look: [yaw, pitch],
+    mode: 'fly',
+  };
+}
+
+/** Sanitizes a user bookmark label into safe trimmed plain text. */
+
+export function resolveOptionBStripCount(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  return resolveOneillBandPairs(spec) * 2;
+}
+
+/** Looks up metadata for a Fast Travel arrival altitude profile. */
