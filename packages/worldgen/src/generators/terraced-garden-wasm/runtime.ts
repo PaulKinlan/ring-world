@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { gardenLandingRadius } from '../terraced-garden-landing.ts';
 import { TERRACED_GARDEN_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -157,11 +158,20 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: TerracedGardenWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeTerracedGardenWasmInstance(): void {
+  idleController.dispose();
+}
+
 export function setTerracedGardenWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetTerracedGardenWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -382,6 +392,7 @@ export function evalTerracedGardenTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,
