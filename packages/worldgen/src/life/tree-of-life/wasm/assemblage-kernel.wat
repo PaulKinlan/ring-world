@@ -79,25 +79,47 @@
     (i64.store (i32.const 0x0000) (local.get $s))
   )
 
+  (func $next_fit_u32 (param $asmSeed i64) (param $off4 i32) (result i32)
+    (call $pcg_seed
+      (call $derive_key (local.get $asmSeed)
+        (i64.or (i64.shl (i64.load32_u (i32.add (i32.const 0x2800) (local.get $off4))) (i64.const 32))
+                (i64.load32_u (i32.add (i32.const 0x2000) (local.get $off4))))))
+    (call $pcg_u32)
+  )
+
   (func (export "evalAssemblageFits") (param $n i32)
-    (local $asmSeed i64) (local $i i32) (local $off4 i32) (local $off8 i32) (local $k i64) (local $fit f64)
+    (local $asmSeed i64) (local $i i32) (local $off4 i32) (local $off8 i32) (local $fit f64)
+    (local $cScale v128) (local $cAmp v128) (local $cMinFit v128) (local $uvec v128) (local $fit2 v128)
     (local.set $asmSeed (i64.load (i32.const 0x0000)))
+    (local.set $cScale (f64x2.splat (f64.const 0x1p-32)))
+    (local.set $cAmp (f64x2.splat (f64.const 0.14)))
+    (local.set $cMinFit (f64x2.splat (f64.const 0.01)))
     (local.set $i (i32.const 0))
-    (loop $L
-      (if (i32.lt_s (local.get $i) (local.get $n))
+    (loop $L2
+      (if (i32.lt_s (i32.add (local.get $i) (i32.const 1)) (local.get $n))
         (then
           (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
           (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
-          (local.set $k
-            (i64.or (i64.shl (i64.load32_u (i32.add (i32.const 0x2800) (local.get $off4))) (i64.const 32))
-                    (i64.load32_u (i32.add (i32.const 0x2000) (local.get $off4)))))
-          (call $pcg_seed (call $derive_key (local.get $asmSeed) (local.get $k)))
-          (local.set $fit
-            (f64.add (f64.load (i32.add (i32.const 0x3000) (local.get $off8)))
-              (f64.mul (f64.const 0.14) (f64.mul (f64.convert_i32_u (call $pcg_u32)) (f64.const 0x1p-32)))))
-          (f64.store (i32.add (i32.const 0x4000) (local.get $off8))
-            (if (result f64) (f64.gt (local.get $fit) (f64.const 0.01)) (then (local.get $fit)) (else (f64.const 0.01))))
-          (local.set $i (i32.add (local.get $i) (i32.const 1)))
-          (br $L))))
+          (local.set $uvec
+            (i32x4.replace_lane 1
+              (i32x4.splat (call $next_fit_u32 (local.get $asmSeed) (local.get $off4)))
+              (call $next_fit_u32 (local.get $asmSeed) (i32.add (local.get $off4) (i32.const 4)))))
+          (local.set $fit2
+            (f64x2.add
+              (v128.load (i32.add (i32.const 0x3000) (local.get $off8)))
+              (f64x2.mul (local.get $cAmp) (f64x2.mul (f64x2.convert_low_i32x4_u (local.get $uvec)) (local.get $cScale)))))
+          (v128.store (i32.add (i32.const 0x4000) (local.get $off8))
+            (v128.bitselect (local.get $fit2) (local.get $cMinFit) (f64x2.gt (local.get $fit2) (local.get $cMinFit))))
+          (local.set $i (i32.add (local.get $i) (i32.const 2)))
+          (br $L2))))
+    (if (i32.lt_s (local.get $i) (local.get $n))
+      (then
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+        (local.set $fit
+          (f64.add (f64.load (i32.add (i32.const 0x3000) (local.get $off8)))
+            (f64.mul (f64.const 0.14) (f64.mul (f64.convert_i32_u (call $next_fit_u32 (local.get $asmSeed) (local.get $off4))) (f64.const 0x1p-32)))))
+        (f64.store (i32.add (i32.const 0x4000) (local.get $off8))
+          (select (local.get $fit) (f64.const 0.01) (f64.gt (local.get $fit) (f64.const 0.01))))))
   )
 )

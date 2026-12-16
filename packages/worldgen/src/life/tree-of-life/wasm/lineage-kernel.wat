@@ -88,6 +88,20 @@
     (call $clamp (local.get $x) (f64.const 0.02) (f64.const 0.96))
   )
 
+  (func $clamp2 (param $x v128) (param $lo v128) (param $hi v128) (result v128)
+    (v128.bitselect (local.get $lo)
+      (v128.bitselect (local.get $hi) (local.get $x) (f64x2.gt (local.get $x) (local.get $hi)))
+      (f64x2.lt (local.get $x) (local.get $lo)))
+  )
+
+  (func $clamp02_96_2 (param $x v128) (result v128)
+    (call $clamp2 (local.get $x) (v128.const f64x2 0.02 0.02) (v128.const f64x2 0.96 0.96))
+  )
+
+  (func $lin_ptr (param $idx i32) (result i32)
+    (i32.add (i32.const 0x0400) (i32.shl (local.get $idx) (i32.const 8)))
+  )
+
   (func $pcg_range_clamp (param $lo f64) (param $hi f64) (param $minV f64) (param $maxV f64) (result f64)
     (call $clamp (call $pcg_range (local.get $lo) (local.get $hi)) (local.get $minV) (local.get $maxV))
   )
@@ -135,28 +149,34 @@
           (br $L))))
   )
 
-  (func $rot1 (param $k f64) (param $v f64) (param $a f64) (param $b f64) (param $c f64) (param $s f64) (param $kd f64) (param $j f64) (result f64)
-    (call $clamp02_96
-      (f64.add
-        (call $clamp02_96
-          (f64.add
-            (f64.add (f64.mul (local.get $v) (local.get $c))
-                     (f64.mul (f64.mul (local.get $k) (f64.sub (local.get $a) (local.get $b))) (local.get $s)))
-            (local.get $kd)))
-        (local.get $j)))
-  )
-
   (func $rotate_hue_jitter (param $dst i32) (param $src i32) (param $jit i32) (param $c f64) (param $s f64)
-    (local $r f64) (local $g f64) (local $b f64) (local $k f64) (local $dot f64) (local $kd f64)
+    (local $r f64) (local $g f64) (local $b f64) (local $k f64) (local $kd f64)
     (local.set $r (f64.load (local.get $src)))
     (local.set $g (f64.load offset=8 (local.get $src)))
     (local.set $b (f64.load offset=16 (local.get $src)))
     (local.set $k (f64.const 0.5773502691896258))
-    (local.set $dot (f64.mul (f64.add (f64.add (local.get $r) (local.get $g)) (local.get $b)) (local.get $k)))
-    (local.set $kd (f64.mul (f64.mul (local.get $k) (local.get $dot)) (f64.sub (f64.const 1.0) (local.get $c))))
-    (f64.store (local.get $dst) (call $rot1 (local.get $k) (local.get $r) (local.get $b) (local.get $g) (local.get $c) (local.get $s) (local.get $kd) (f64.load (local.get $jit))))
-    (f64.store offset=8 (local.get $dst) (call $rot1 (local.get $k) (local.get $g) (local.get $r) (local.get $b) (local.get $c) (local.get $s) (local.get $kd) (f64.load offset=8 (local.get $jit))))
-    (f64.store offset=16 (local.get $dst) (call $rot1 (local.get $k) (local.get $b) (local.get $g) (local.get $r) (local.get $c) (local.get $s) (local.get $kd) (f64.load offset=16 (local.get $jit))))
+    (local.set $kd (f64.mul (f64.mul (local.get $k) (f64.mul (f64.add (f64.add (local.get $r) (local.get $g)) (local.get $b)) (local.get $k))) (f64.sub (f64.const 1.0) (local.get $c))))
+    (v128.store (local.get $dst)
+      (call $clamp02_96_2
+        (f64x2.add
+          (call $clamp02_96_2
+            (f64x2.add
+              (f64x2.add
+                (f64x2.mul (v128.load (local.get $src)) (f64x2.splat (local.get $c)))
+                (f64x2.mul (f64x2.mul (f64x2.splat (local.get $k))
+                  (f64x2.sub (f64x2.replace_lane 0 (f64x2.splat (local.get $r)) (local.get $b)) (v128.load offset=8 (local.get $src))))
+                  (f64x2.splat (local.get $s))))
+              (f64x2.splat (local.get $kd))))
+          (v128.load (local.get $jit)))))
+    (f64.store offset=16 (local.get $dst)
+      (call $clamp02_96
+        (f64.add
+          (call $clamp02_96
+            (f64.add
+              (f64.add (f64.mul (local.get $b) (local.get $c))
+                       (f64.mul (f64.mul (local.get $k) (f64.sub (local.get $g) (local.get $r))) (local.get $s)))
+              (local.get $kd)))
+          (f64.load offset=16 (local.get $jit)))))
   )
 
   (func $pick_habitat (param $aquatic f64) (param $kingdom i32) (result i32)
@@ -210,14 +230,14 @@
     (local.set $treeDepth (i32.load (i32.const 0x007c)))
     (local.set $hasDrifters (i32.load (i32.const 0x0080)))
     (local.set $roots (call $clamp_i (i32.div_s (local.get $lineageCount) (i32.const 3)) (i32.const 2) (i32.const 4)))
-    (local.set $kPoolLen (if (result i32) (local.get $hasDrifters) (then (i32.const 3)) (else (i32.const 2))))
+    (local.set $kPoolLen (select (i32.const 3) (i32.const 2) (local.get $hasDrifters)))
     (local.set $linRootSeed (call $derive_key (i64.load (i32.const 0x0088)) (i64.load (i32.const 0x0098))))
 
     (local.set $i (i32.const 0))
     (loop $L
       (if (i32.lt_s (local.get $i) (local.get $evalCount))
         (then
-          (local.set $p (i32.add (i32.const 0x0400) (i32.shl (local.get $i) (i32.const 8))))
+          (local.set $p (call $lin_ptr (local.get $i)))
           (local.set $angPtr (i32.add (i32.const 0x2400) (i32.shl (local.get $i) (i32.const 4))))
           (local.set $jitPtr (i32.add (i32.const 0x2A00) (i32.mul (local.get $i) (i32.const 48))))
           (local.set $seed (call $derive_int (local.get $linRootSeed) (i64.extend_i32_s (local.get $i))))
@@ -232,13 +252,13 @@
               (if (i32.eq (local.get $i) (i32.const 0))
                 (then (local.set $kingdom (i32.const 0)) (local.set $habitat (i32.const 1)))
               (else (if (i32.eq (local.get $i) (i32.const 1))
-                (then (local.set $kingdom (i32.const 1)) (local.set $habitat (if (result i32) (f64.ge (local.get $aquatic) (f64.const 0.75)) (then (i32.const 0)) (else (i32.const 1)))))
+                (then (local.set $kingdom (i32.const 1)) (local.set $habitat (select (i32.const 0) (i32.const 1) (f64.ge (local.get $aquatic) (f64.const 0.75)))))
               (else (if (i32.and (i32.eq (local.get $i) (i32.const 2)) (local.get $hasDrifters))
                 (then (local.set $kingdom (i32.const 2)) (local.set $habitat (i32.const 2)))
               (else
                 (if (i32.eq (local.get $i) (i32.const 2)) (then (local.set $kingdom (i32.const 0))) (else (local.set $kingdom (call $pcg_pick (local.get $kPoolLen)))))
                 (if (i32.eq (local.get $i) (i32.const 3))
-                  (then (local.set $habitat (if (result i32) (f64.ge (local.get $aquatic) (f64.const 0.45)) (then (i32.const 0)) (else (i32.const 3)))))
+                  (then (local.set $habitat (select (i32.const 0) (i32.const 3) (f64.ge (local.get $aquatic) (f64.const 0.45)))))
                   (else (local.set $habitat (call $pick_habitat (local.get $aquatic) (local.get $kingdom)))))))))))
               (i32.store offset=20 (local.get $p) (local.get $kingdom))
               (i32.store offset=24 (local.get $p) (local.get $habitat))
@@ -247,13 +267,14 @@
                   (f64.mul (f64.sub (f64.convert_i32_s (local.get $i)) (f64.mul (f64.convert_i32_s (i32.sub (local.get $roots) (i32.const 1))) (f64.const 0.5)))
                     (call $lerp (f64.const 0.55) (f64.const 1.35) (local.get $strangeness)))
                   (call $pcg_range (f64.const -0.22) (f64.const 0.22))))
-              (if (i32.eq (local.get $kingdom) (i32.const 0))
-                (then (local.set $lo (f64.mul (local.get $hue) (f64.const 0.48))) (f64.store (local.get $angPtr) (local.get $lo)) (f64.store offset=8 (local.get $angPtr) (local.get $lo)))
-                (else (f64.store (local.get $angPtr) (f64.add (local.get $hue) (f64.const 0.9))) (f64.store offset=8 (local.get $angPtr) (f64.add (local.get $hue) (f64.const 1.45)))))
-              (i32.store offset=28 (local.get $p) (call $pick_surface (local.get $kingdom) (if (result i32) (f64.lt (local.get $strangeness) (f64.const 0.45)) (then (i32.const 1)) (else (i32.const 3)))))
+              (v128.store (local.get $angPtr)
+                (if (result v128) (i32.eq (local.get $kingdom) (i32.const 0))
+                  (then (f64x2.splat (f64.mul (local.get $hue) (f64.const 0.48))))
+                  (else (f64x2.add (f64x2.splat (local.get $hue)) (v128.const f64x2 0.9 1.45)))))
+              (i32.store offset=28 (local.get $p) (call $pick_surface (local.get $kingdom) (select (i32.const 1) (i32.const 3) (f64.lt (local.get $strangeness) (f64.const 0.45)))))
               (i32.store offset=32 (local.get $p)
                 (if (result i32) (i32.eq (local.get $kingdom) (i32.const 0))
-                  (then (if (result i32) (call $pcg_lt (f64.const 0.65)) (then (i32.const 1)) (else (i32.const 2))))
+                  (then (select (i32.const 1) (i32.const 2) (call $pcg_lt (f64.const 0.65))))
                   (else (call $pcg_pick (i32.const 3)))))
               (call $jitter6 (local.get $jitPtr) (call $lerp (f64.const 0.05) (f64.const 0.14) (local.get $strangeness)))
               ;; sizeRangeM via $size_pair helper
@@ -267,9 +288,9 @@
                 (else (if (result i32) (i32.eq (local.get $kingdom) (i32.const 2))
                   (then (i32.trunc_f64_s (f64.floor (call $pcg_range (f64.const 0.0) (f64.add (f64.const 4.0) (f64.mul (local.get $strangeness) (f64.const 6.0)))))))
                 (else (if (result i32) (i32.eq (local.get $habitat) (i32.const 0))
-                  (then (if (result i32) (call $pcg_lt (f64.const 0.5)) (then (i32.const 2)) (else (i32.const 4))))
+                  (then (select (i32.const 2) (i32.const 4) (call $pcg_lt (f64.const 0.5))))
                 (else (if (result i32) (f64.lt (local.get $strangeness) (f64.const 0.45))
-                  (then (if (result i32) (i32.eq (local.get $habitat) (i32.const 3)) (then (i32.const 6)) (else (i32.const 4))))
+                  (then (select (i32.const 6) (i32.const 4) (i32.eq (local.get $habitat) (i32.const 3))))
                   (else (i32.add (i32.const 2) (i32.mul (i32.trunc_f64_s (f64.floor (f64.mul (call $pcg_f64) (f64.add (f64.const 1.0) (f64.mul (local.get $strangeness) (f64.const 3.0)))))) (i32.const 2))))))))))))
               (i32.store offset=40 (local.get $p) (call $gait_for (local.get $kingdom) (local.get $habitat)))
               (if (i32.eq (local.get $kingdom) (i32.const 0))
@@ -277,7 +298,7 @@
                   (i32.store offset=44 (local.get $p) (i32.const 1))
                   (local.set $angLo (call $pcg_range (f64.const 20.0) (f64.const 44.0)))
                   (local.set $angHi (call $clamp (f64.add (local.get $angLo) (call $pcg_range (f64.const 10.0) (f64.const 24.0))) (f64.add (local.get $angLo) (f64.const 4.0)) (f64.const 78.0)))
-                  (local.set $bMin (if (result i32) (call $pcg_lt (f64.const 0.7)) (then (i32.const 2)) (else (i32.const 3))))
+                  (local.set $bMin (select (i32.const 2) (i32.const 3) (call $pcg_lt (f64.const 0.7))))
                   (local.set $bMax (call $clamp_i (i32.add (local.get $bMin) (call $pcg_lt (f64.const 0.65))) (local.get $bMin) (i32.const 4)))
                   (i32.store offset=48 (local.get $p) (call $pcg_pick (i32.const 5)))
                   (i32.store offset=52 (local.get $p) (call $pcg_pick (i32.const 3)))
@@ -296,11 +317,11 @@
                 (else (i32.store offset=44 (local.get $p) (i32.const 0)))))
             (else
               (local.set $candIdx (i32.trunc_f64_s (f64.floor (f64.mul (call $pcg_f64) (f64.convert_i32_s (local.get $i))))))
-              (local.set $candPtr (i32.add (i32.const 0x0400) (i32.shl (local.get $candIdx) (i32.const 8))))
+              (local.set $candPtr (call $lin_ptr (local.get $candIdx)))
               (local.set $parIdx
-                (if (result i32) (i32.lt_s (i32.add (i32.load offset=16 (local.get $candPtr)) (i32.const 1)) (local.get $treeDepth))
-                  (then (local.get $candIdx)) (else (i32.rem_s (local.get $candIdx) (local.get $roots)))))
-              (local.set $parPtr (i32.add (i32.const 0x0400) (i32.shl (local.get $parIdx) (i32.const 8))))
+                (select (local.get $candIdx) (i32.rem_s (local.get $candIdx) (local.get $roots))
+                  (i32.lt_s (i32.add (i32.load offset=16 (local.get $candPtr)) (i32.const 1)) (local.get $treeDepth))))
+              (local.set $parPtr (call $lin_ptr (local.get $parIdx)))
               (i32.store offset=12 (local.get $p) (local.get $parIdx))
               (i32.store offset=16 (local.get $p) (i32.add (i32.load offset=16 (local.get $parPtr)) (i32.const 1)))
               (local.set $kingdom (i32.load offset=20 (local.get $parPtr)))
@@ -313,11 +334,10 @@
                   (else (i32.load offset=24 (local.get $parPtr)))))
               (i32.store offset=24 (local.get $p) (local.get $habitat))
               (local.set $hue (f64.mul (call $pcg_range (f64.const -1.0) (f64.const 1.0)) (call $lerp (f64.const 0.08) (f64.const 0.22) (local.get $strangeness))))
-              (f64.store (local.get $angPtr) (local.get $hue))
-              (f64.store offset=8 (local.get $angPtr) (local.get $hue))
+              (v128.store (local.get $angPtr) (f64x2.splat (local.get $hue)))
               (local.set $lo (call $pcg_range (f64.const 0.84) (f64.const 1.18)))
               (local.set $hi (call $clamp (f64.mul (f64.load offset=120 (local.get $parPtr)) (local.get $lo))
-                (if (result f64) (i32.eq (local.get $kingdom) (i32.const 0)) (then (f64.const 0.8)) (else (f64.const 0.1))) (f64.const 48.0)))
+                (select (f64.const 0.8) (f64.const 0.1) (i32.eq (local.get $kingdom) (i32.const 0))) (f64.const 48.0)))
               (f64.store offset=120 (local.get $p) (local.get $hi))
               (f64.store offset=128 (local.get $p)
                 (call $clamp (f64.mul (f64.load offset=128 (local.get $parPtr)) (local.get $lo)) (f64.add (local.get $hi) (f64.const 0.1)) (f64.const 90.0)))
@@ -341,7 +361,7 @@
                   (local.set $angHi (call $clamp (f64.add (local.get $angLo) (local.get $angSpan)) (f64.add (local.get $angLo) (f64.const 4.0)) (f64.const 82.0)))
                   (local.set $lvlStep
                     (if (result i32) (call $pcg_lt (f64.add (f64.const 0.2) (f64.mul (local.get $strangeness) (f64.const 0.2))))
-                      (then (if (result i32) (call $pcg_lt (f64.const 0.5)) (then (i32.const -1)) (else (i32.const 1))))
+                      (then (select (i32.const -1) (i32.const 1) (call $pcg_lt (f64.const 0.5))))
                       (else (i32.const 0))))
                   (i32.store offset=48 (local.get $p)
                     (if (result i32) (call $pcg_lt (f64.add (f64.const 0.15) (f64.mul (local.get $strangeness) (f64.const 0.25))))
@@ -369,23 +389,23 @@
   (func (export "evalLineagesPass2") (param $evalCount i32)
     (local $lineageCount i32) (local $roots i32)
     (local $i i32) (local $p i32) (local $parPtr i32)
-    (local $trigPtr i32) (local $jitPtr i32) (local $baseSrc i32) (local $accSrc i32)
+    (local $trigPtr i32) (local $jitPtr i32) (local $baseSrc i32) (local $accSrc i32) (local $isK0 i32)
     (local.set $lineageCount (i32.load (i32.const 0x0078)))
     (local.set $roots (call $clamp_i (i32.div_s (local.get $lineageCount) (i32.const 3)) (i32.const 2) (i32.const 4)))
     (local.set $i (i32.const 0))
     (loop $L
       (if (i32.lt_s (local.get $i) (local.get $evalCount))
         (then
-          (local.set $p (i32.add (i32.const 0x0400) (i32.shl (local.get $i) (i32.const 8))))
+          (local.set $p (call $lin_ptr (local.get $i)))
           (local.set $jitPtr (i32.add (i32.const 0x2A00) (i32.mul (local.get $i) (i32.const 48))))
           (local.set $trigPtr (i32.shl (local.get $i) (i32.const 4)))
           (if (i32.lt_s (local.get $i) (local.get $roots))
             (then
-              (if (i32.eq (i32.load offset=20 (local.get $p)) (i32.const 0))
-                (then (local.set $baseSrc (i32.const 0x0010)) (local.set $accSrc (i32.const 0x0028)))
-                (else (local.set $baseSrc (i32.const 0x0028)) (local.set $accSrc (i32.const 0x0010)))))
+              (local.set $isK0 (i32.eq (i32.load offset=20 (local.get $p)) (i32.const 0)))
+              (local.set $baseSrc (select (i32.const 0x0010) (i32.const 0x0028) (local.get $isK0)))
+              (local.set $accSrc (select (i32.const 0x0028) (i32.const 0x0010) (local.get $isK0))))
             (else
-              (local.set $parPtr (i32.add (i32.const 0x0400) (i32.shl (i32.load offset=12 (local.get $p)) (i32.const 8))))
+              (local.set $parPtr (call $lin_ptr (i32.load offset=12 (local.get $p))))
               (local.set $baseSrc (i32.add (local.get $parPtr) (i32.const 72)))
               (local.set $accSrc (i32.add (local.get $parPtr) (i32.const 96)))))
           (call $rotate_hue_jitter (i32.add (local.get $p) (i32.const 72)) (local.get $baseSrc) (local.get $jitPtr)
