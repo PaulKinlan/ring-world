@@ -446,6 +446,44 @@ describe('early spawn terrain prefetch (#6558)', () => {
     expect(tp.preloaded.map((t) => t.key.level)).toEqual([1]);
   });
 
+  it('routes queued and live terrain tiles to terrain and groundcover, not trees', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({
+      makePool: () => f.pool,
+      opfsCache: null,
+      worldgen: fakeWorldgen().source,
+    });
+    link.onInit?.(makeInit(1, ['render-terrain']));
+    link.onRing?.(specA);
+    link.onView?.(makeView(1));
+
+    const resolveTile = async (index: number) => {
+      const sent = f.sent[index];
+      if (sent?.job.kind !== 'genTile') throw new Error('expected terrain prefetch');
+      const data = makeTile(sent.job.ringKey, sent.job.key);
+      sent.resolve({ kind: 'tile', data });
+      await flushMicrotasks();
+      return data;
+    };
+    const queued = await resolveTile(0);
+    const terrain = terrainPass();
+    const groundcover = vi.fn(() => true);
+    const trees = vi.fn(() => true);
+    link.onPasses?.(
+      [
+        skyPass(),
+        terrain.pass,
+        { name: 'groundcover', preloadTile: groundcover } as unknown as RenderPass,
+        { name: 'trees', preloadTile: trees } as unknown as RenderPass,
+      ],
+      specA,
+    );
+    const live = await resolveTile(1);
+    expect(terrain.preloaded).toEqual([queued, live]);
+    expect(groundcover.mock.calls).toEqual([[queued], [live]]);
+    expect(trees).not.toHaveBeenCalled();
+  });
+
   it('isolates preloadTile errors via obs.error', async () => {
     const errSpy = vi.spyOn(obs, 'error');
     const f = fakePool();
