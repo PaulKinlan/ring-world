@@ -204,7 +204,12 @@ export function computeModelFade(
   return normZero(1 - t * t * (3 - 2 * t));
 }
 
+// Curated sites use an exact ID rather than the seeded kind bucket. Missing
+// manifest entries must disappear, never become another craft or station.
+export type ModelFixture = ModelSite & { readonly modelId: string };
+
 export interface PackModelInstancesOptions {
+  readonly fixtures?: readonly ModelFixture[];
   readonly fadeStartM?: number;
   readonly maxDistM?: number;
   readonly maxInstances?: number;
@@ -260,16 +265,21 @@ export function packModelInstancesInto(
       ? Math.max(0, Math.floor(safeOpts.maxInstances))
       : MODELS_MAX_INSTANCES;
   const capacity = Math.min(requestedMax, Math.floor(out.length / MODEL_INSTANCE_STRIDE));
-  if (capacity <= 0 || sites.length === 0 || manifest.models.length === 0) return 0;
+  const fixtures = safeOpts.fixtures;
+  const fixtureCount = fixtures?.length ?? 0;
+  if (capacity <= 0 || sites.length + fixtureCount === 0 || manifest.models.length === 0) return 0;
 
   const manifestIndex = indexModelManifest(manifest);
   const maxDistSq = maxDistM * maxDistM;
   let written = 0;
 
-  for (let i = 0; i < sites.length && written < capacity; i++) {
-    const site = sites[i];
+  for (let i = 0; i < sites.length + fixtureCount && written < capacity; i++) {
+    const fixture = i < fixtureCount ? fixtures?.[i] : undefined;
+    const site = fixture ?? sites[i - fixtureCount];
     if (!site || typeof site !== 'object' || !site.pos || typeof site.pos !== 'object') continue;
-    const modelIndex = selectModelIndexForSite(site, manifestIndex);
+    const modelIndex = fixture
+      ? (manifestIndex.byId.get(fixture.modelId) ?? -1)
+      : selectModelIndexForSite(site, manifestIndex);
     if (modelIndex < 0) continue;
 
     const dx = safeModelSiteDeltaS(camera, site.pos, circumferenceM);
