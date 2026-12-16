@@ -15,6 +15,7 @@ import { resolveWat2Wasm } from './build.ts';
 import { VOLCANIC_CALDERA_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeVolcanicCalderaWasmBase64,
+  disposeVolcanicCalderaWasmInstance,
   evalVolcanicCalderaTileWasm,
   getVolcanicCalderaTileRuntime,
   getVolcanicCalderaWasmBytes,
@@ -104,18 +105,22 @@ function expectTileParity(
 
 describe('volcanic-caldera-kernel WAT/WASM module for volcanic-caldera-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setVolcanicCalderaWasmDisabledForTest(false);
     resetVolcanicCalderaWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
+  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), fixed-width SIMD, atob/Buffer/Date.now-free, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'volcanic-caldera-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const strippedWat = stripWatComments(watSrc);
+    expect(strippedWat).not.toContain('memory.grow');
+    expect(strippedWat).toMatch(/\b(i32x4|f64x2|f32x4)\./);
+    expect(strippedWat).not.toMatch(/\brelaxed_/);
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
     const genSrc = stripTsComments(
       readFileSync(join(wasmDir, '../volcanic-caldera-v1.ts'), 'utf8'),
     );
@@ -125,6 +130,7 @@ describe('volcanic-caldera-kernel WAT/WASM module for volcanic-caldera-v1 (Refs 
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'volcanic-caldera-kernel.wasm')));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(VOLCANIC_CALDERA_WASM_MAX_BYTES);
+    expect(bytes.includes(0xfd)).toBe(true);
     expect(bytes).toEqual(diskBytes);
     expect(Buffer.from(bytes).toString('base64')).toBe(VOLCANIC_CALDERA_KERNEL_WASM_B64);
     expect(WebAssembly.validate(bytes)).toBe(true);
@@ -138,6 +144,7 @@ describe('volcanic-caldera-kernel WAT/WASM module for volcanic-caldera-v1 (Refs 
     const rt = getVolcanicCalderaTileRuntime(ctx, 8, 8);
     expect(rt).not.toBeNull();
     expect(rt?.exports.mem.buffer.byteLength).toBe(VOLCANIC_CALDERA_WASM_MAX_PAGES * 65_536);
+    expect(() => rt?.exports.mem.grow(1)).toThrow(RangeError);
 
     expect(decodeVolcanicCalderaWasmBase64('!@#').byteLength).toBe(0);
     expect(decodeVolcanicCalderaWasmBase64('A').byteLength).toBe(0);
@@ -263,5 +270,44 @@ describe('volcanic-caldera-kernel WAT/WASM module for volcanic-caldera-v1 (Refs 
       `[volcanic-caldera-wasm] L0 tile: wasm=${wasmM.ms.toFixed(3)} ms (norm=${wasmM.normalisedMs.toFixed(3)} ms, factor=${wasmM.runnerFactor.toFixed(2)}) vs ts=${tsM.ms.toFixed(3)} ms (~${(tsM.ms / Math.max(wasmM.ms, 1e-6)).toFixed(1)}x info; real budget 20 ms, Rule-9 10x cap 200 ms)`,
     );
     expect(wasmM.normalisedMs).toBeLessThan(200);
+  });
+
+  it('disposes cached WASM instance after 1,000 ms idle and re-instantiates with 0-ULP parity', () => {
+    vi.useFakeTimers();
+    const { spec } = ringSpecFromName('caldera-idle-dispose', {
+      ...presets.small,
+      generator: 'volcanic-caldera-v1',
+    });
+    const ctx = ringContext(spec);
+    const key = { level: 0, ts: 14, tu: 0 };
+
+    setVolcanicCalderaWasmDisabledForTest(true);
+    const tsTile = volcanicCalderaV1Generator.generateTile(ctx, key);
+    setVolcanicCalderaWasmDisabledForTest(false);
+
+    const beforeIdle = volcanicCalderaV1Generator.generateTile(ctx, key);
+    expect(beforeIdle.heights).toEqual(tsTile.heights);
+    expect(beforeIdle.material).toEqual(tsTile.material);
+
+    const rt1 = getVolcanicCalderaTileRuntime(ctx, 8, 8);
+    expect(rt1).not.toBeNull();
+    vi.advanceTimersByTime(999);
+    expect(getVolcanicCalderaTileRuntime(ctx, 8, 8)).toBe(rt1);
+
+    vi.advanceTimersByTime(1);
+    const rt2 = getVolcanicCalderaTileRuntime(ctx, 8, 8);
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+
+    disposeVolcanicCalderaWasmInstance();
+    const rt3 = getVolcanicCalderaTileRuntime(ctx, 8, 8);
+    expect(rt3).not.toBeNull();
+    expect(rt3).not.toBe(rt2);
+
+    const afterIdle = volcanicCalderaV1Generator.generateTile(ctx, key);
+    expect(afterIdle.heights).toEqual(tsTile.heights);
+    expect(afterIdle.material).toEqual(tsTile.material);
+    expect(afterIdle.minH).toBe(tsTile.minH);
+    expect(afterIdle.maxH).toBe(tsTile.maxH);
   });
 });
