@@ -5,11 +5,16 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateCultureGlyphs, generateCultureGlyphsTs } from '../glyphs.ts';
 import { BUILDER_STYLE_FAMILIES, type BuilderStyleFamily, LORE_CONCEPT_IDS } from '../types.ts';
 import { LORE_GLYPHS_KERNEL_WASM_B64 } from './bytes.ts';
-import { isLoreGlyphsWasmActive, setForceLoreGlyphsTsFallback } from './runtime.ts';
+import {
+  disposeLoreGlyphsWasmInstance,
+  getLoreGlyphsWasmModule,
+  isLoreGlyphsWasmActive,
+  setForceLoreGlyphsTsFallback,
+} from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 
@@ -98,5 +103,46 @@ describe('worldgen lore glyphs WAT/WASM kernel', () => {
     // Real budget <= 200 us/alphabet (0.20 ms); Rule-9 10x CI limit = 2.0 ms/alphabet.
     expect(wasmM.normalisedMs / ITERS).toBeLessThan(2.0);
     expect(tsUs).toBeGreaterThan(0);
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0) and releases/re-instantiates idle instance', () => {
+    const wat = readFileSync(join(wasmDir, 'glyphs-kernel.wat'), 'utf8');
+    const v128Ops = wat.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = wat.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+
+    vi.useFakeTimers();
+    try {
+      disposeLoreGlyphsWasmInstance();
+      const mod = getLoreGlyphsWasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        const a = generateCultureGlyphs(777, 'monolith');
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(500);
+        const b = generateCultureGlyphs(777, 'monolith');
+        expect(instCount).toBe(1);
+        expect(b).toEqual(a);
+        vi.advanceTimersByTime(1000);
+        const c = generateCultureGlyphs(777, 'monolith');
+        expect(instCount).toBe(2);
+        expect(c).toEqual(a);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      disposeLoreGlyphsWasmInstance();
+    }
   });
 });
