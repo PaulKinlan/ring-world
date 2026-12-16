@@ -3,7 +3,7 @@
 - **Date:** 2026-12-16
 - **Issue:** Closes `#6993` (Refs `#5374`)
 - **Author:** `[antigravity worker]`
-- **Branch:** `antigravity/web-digging-boot-split-6993` (off `origin/main@4d1f5d1a3`)
+- **Branch:** `antigravity/web-digging-boot-split-6993` (off `origin/main@4d1f5d1a3`, merged `origin/main@3d80b2b09`)
 
 ## Summary of Changes
 
