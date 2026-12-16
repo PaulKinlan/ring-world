@@ -301,7 +301,7 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
     expect(saved.lifeDensity).toBe('minimal');
   });
 
-  it('prevents #arcward-ui Options pill from intercepting pointer clicks on .aw-opt-trigger at 1280x800 and 390x844 (#6030)', async () => {
+  it('keeps the drawer trigger clear of HUD panels on desktop and narrow windows (#6030, #6823)', async () => {
     const cleanups: Array<() => void> = [];
 
     const mountProductionUi = (): (() => void) => {
@@ -351,6 +351,8 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
       for (const [w, h] of [
         [1280, 800],
         [390, 844],
+        [560, 844],
+        [640, 844],
       ] as const) {
         await page.viewport(w, h);
         const teardownUi = mountProductionUi();
@@ -377,6 +379,14 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
           const cx = rect.left + rect.width * 0.5;
           const cy = rect.top + rect.height * 0.5;
           expect(document.elementFromPoint(cx, cy)).toBe(drawerTrigger);
+          if (w <= 640) {
+            expect(document.elementFromPoint(rect.left + 4, cy)).toBe(drawerTrigger);
+            expect(document.elementFromPoint(rect.right - 4, cy)).toBe(drawerTrigger);
+            const share = document
+              .querySelector('#arcward-ui .aw-p-share')
+              ?.getBoundingClientRect();
+            expect(share?.top).toBeGreaterThanOrEqual(rect.bottom);
+          }
           drawerTrigger.click();
           const dialog = document.querySelector<HTMLDialogElement>('#aw-options-drawer-dialog');
           expect(dialog?.open).toBe(true);
