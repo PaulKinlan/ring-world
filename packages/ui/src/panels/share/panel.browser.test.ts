@@ -7,6 +7,39 @@ import { fakeApi } from '../../testing.ts';
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('share', () => {
+  it('keeps all four actions inside the narrow desktop pill before and after saving (#6787)', async () => {
+    await page.viewport(390, 844);
+    try {
+      const { panel, root } = mountFake({
+        storage: { getItem: () => null, setItem: vi.fn() },
+      });
+      root.style.cssText = 'position:fixed;inset:0';
+      const share = panel('share');
+      expect(share.closest('.aw-top-right')).not.toBeNull();
+      const buttons = share.querySelectorAll<HTMLButtonElement>('.aw-share-btn');
+      expect(buttons).toHaveLength(4);
+      const checkFit = () => {
+        const bounds = share.getBoundingClientRect();
+        expect(bounds.right).toBeLessThanOrEqual(390);
+        expect(share.scrollWidth).toBeLessThanOrEqual(share.clientWidth);
+        for (const button of buttons) {
+          const rect = button.getBoundingClientRect();
+          expect(rect.width).toBeGreaterThanOrEqual(24);
+          expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+          expect(rect.right).toBeLessThanOrEqual(bounds.right);
+        }
+      };
+      checkFit();
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true }));
+      await vi.waitFor(() =>
+        expect(share.querySelector('.aw-bm-toggle')?.textContent).toBe('Saved (1)'),
+      );
+      checkFit();
+    } finally {
+      await page.viewport(1440, 900);
+    }
+  });
+
   it('renders as a compact floating pill and copies a link with place, view and time', async () => {
     const { panel, api, root, ui } = mountFake();
     const shareEl = panel('share');
