@@ -193,6 +193,10 @@ export function mountWaterHouseUi(doc: Document, handlers: WaterHouseUiHandlers)
       visible = true;
       root.hidden = false;
       root.dataset.phase = snapshot.phase;
+      if (snapshot.sharedMode) root.dataset.shared = 'true';
+      else delete root.dataset.shared;
+      if (snapshot.readOnly) root.dataset.readOnly = 'true';
+      else delete root.dataset.readOnly;
       if (titleEl.textContent !== snapshot.heading) titleEl.textContent = snapshot.heading;
       if (subEl.textContent !== snapshot.subtitle) subEl.textContent = snapshot.subtitle;
       if (scanReadoutEl.textContent !== snapshot.scanSummary) {
