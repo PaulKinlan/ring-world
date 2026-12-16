@@ -258,7 +258,6 @@
   "packages/sim/src/field-notes/facts.ts": 964,
   "packages/sim/src/gear/system.ts": 897,
   "packages/sim/src/hull-walk/controller.ts": 785,
-  "packages/sim/src/hydro-skimmer/model.ts": 1191,
   "packages/sim/src/markings/log.ts": 779,
   "packages/sim/src/player/system.ts": 605,
   "packages/sim/src/presence/cluster.ts": 918,
