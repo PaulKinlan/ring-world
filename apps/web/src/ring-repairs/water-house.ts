@@ -327,7 +327,7 @@ export function createWaterHouseEncounter(
   let leftAfterCompletion = false;
   let completionNotified = initialCompleted;
   let pendingStatus: string | null = null;
-  let prevPhase: WaterHousePhase | null = null;
+  let lastAnnouncement: string | null = null;
 
   const persist = () => saveWaterHouseState(storage, site.ringKey, persisted);
 
@@ -410,7 +410,7 @@ export function createWaterHouseEncounter(
           : prox.insideWalls
             ? 'Step outside the east (+s) stone doorway threshold to work the water-house circuit.'
             : cooldownLeftS > 0
-              ? `Circuit resetting (${Math.ceil(cooldownLeftS)}s) before ${nextStepLabel}.`
+              ? `Circuit resetting before ${nextStepLabel}.`
               : `At Water House doorway threshold. Next: ${nextStepLabel} (${stepsDone}/${stepsTotal}).`;
         break;
       case 'repaired':
@@ -428,9 +428,12 @@ export function createWaterHouseEncounter(
         break;
     }
 
-    if (prevPhase !== phase && visible) {
-      pendingStatus = statusMessage;
-      prevPhase = phase;
+    // Doorway instructions change within the phase. Elsewhere, distance and
+    // bearing change continuously and should not retrigger the live region.
+    const announcement = phase === 'threshold' ? statusMessage : phase;
+    if (lastAnnouncement !== announcement) {
+      lastAnnouncement = announcement;
+      pendingStatus = visible ? statusMessage : null;
     }
 
     const canWork =

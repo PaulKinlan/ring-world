@@ -195,6 +195,34 @@ describe('water-house encounter browser integration (#6499)', () => {
     c2.stop();
   });
 
+  it('keeps one prompt and announces changed work conditions within the threshold', () => {
+    const spec = sillWeirSpec('failing');
+    const h = makeHarness(spec);
+    const ctrl = attachRingRepairs(h.app, { storage: h.storage });
+    cleanups.push(() => ctrl.stop());
+    const door = siteDoorPos(spec, 'ls-8');
+    h.emitView(siteDoorPos(spec, 'ls-8', 0), 0);
+    const status = document.querySelector('[data-role="wh-status"]');
+    expect(status?.textContent).toContain('Step outside');
+    h.emitView(door, 1);
+    expect.soft(status?.textContent).toContain('Isolate bus');
+    expect.soft(document.querySelector('[data-role="site-prompt"]:not([hidden])')).toBeNull();
+    h.emitView(door, 2, { previewing: true });
+    expect.soft(status?.textContent).toContain('Time preview active');
+    h.emitView(door, 3, { previewing: false });
+    expect.soft(status?.textContent).toContain('Isolate bus');
+    const message = status?.firstChild;
+    h.emitView(door, 4);
+    expect(status?.firstChild).toBe(message);
+    document.querySelector<HTMLButtonElement>('[data-action="wh-scan"]')?.click();
+    h.switchRing(otherSpec());
+    h.switchRing(spec);
+    h.emitView(door, 5);
+    expect(document.querySelector('[data-action="wh-scan"]')?.getAttribute('aria-expanded')).toBe(
+      'false',
+    );
+  });
+
   it('supports ridge discovery, doorway threshold distance rejection, leave-early/return, keyboard repair without camera hijack, audio cue once, and revisit state', async () => {
     const spec = sillWeirSpec('failing');
     const ridgePos = siteDoorPos(spec, 'ls-8', 900);
@@ -287,6 +315,10 @@ describe('water-house encounter browser integration (#6499)', () => {
 
     // Completed: NO automatic followPath camera hijack, Look at arch optional, replay link visible, audio cue emitted ONCE!
     expect(card?.dataset.phase).toBe('repaired');
+    expect(card?.querySelector('[data-role="wh-status"]')?.textContent).toContain(
+      'Water House restored',
+    );
+    expect(document.querySelector('[data-role="completion-banner"]:not([hidden])')).toBeNull();
     expect(h.simSent.filter((m) => m.type === 'followPath')).toHaveLength(0);
     expect(stingCaptions).toHaveLength(1);
     expect(stingCaptions[0]?.kind).toBe('discovery');

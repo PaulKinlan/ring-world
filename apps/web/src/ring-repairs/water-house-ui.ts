@@ -184,6 +184,11 @@ export function mountWaterHouseUi(doc: Document, handlers: WaterHouseUiHandlers)
     root,
     update(snapshot) {
       if (destroyed) return;
+      if (!snapshot) {
+        scanExpanded = false;
+        lastStatus = '';
+        statusEl.textContent = '';
+      }
       if (!snapshot?.visible) {
         visible = false;
         root.hidden = true;

@@ -162,9 +162,10 @@ export function attachRingRepairs(
   const handleWorkStep = (faultId: RingFaultId): void => {
     if (stopped || !controller) return;
     syncCurrentView();
+    const encounter = waterHouse?.site.faultId === faultId ? waterHouse : null;
     const previewBlocked = isPreviewBlocked();
-    if (waterHouse && faultId === waterHouse.site.faultId && previewBlocked) {
-      const msg = waterHouse.noteWorkOutcome(
+    if (encounter && previewBlocked) {
+      encounter.noteWorkOutcome(
         {
           faultId,
           ok: false,
@@ -176,8 +177,6 @@ export function attachRingRepairs(
         },
         true,
       );
-      ui.say(msg);
-      whUi?.say(msg);
       obs.event('ring-repairs.step', {
         faultId,
         ok: false,
@@ -186,14 +185,8 @@ export function attachRingRepairs(
       refresh();
       return;
     }
-    if (
-      waterHouse &&
-      faultId === waterHouse.site.faultId &&
-      computeWaterHouseProximity(curPos, curLook[0], waterHouse.site).insideWalls
-    ) {
-      const msg = waterHouse.noteInsideWallsBlocked();
-      ui.say(msg);
-      whUi?.say(msg);
+    if (encounter && computeWaterHouseProximity(curPos, curLook[0], encounter.site).insideWalls) {
+      encounter.noteInsideWallsBlocked();
       obs.event('ring-repairs.step', {
         faultId,
         ok: false,
@@ -203,22 +196,20 @@ export function attachRingRepairs(
       return;
     }
     const outcome = controller.performWorkStep(faultId, curPos, curTimeS);
-    if (waterHouse && faultId === waterHouse.site.faultId) {
-      const whMsg = waterHouse.noteWorkOutcome(outcome, false);
-      whUi?.say(whMsg);
-    }
+    // Refresh announces completion after the controller callback. Only one live region owns each step.
+    if (encounter && !outcome.completed) encounter.noteWorkOutcome(outcome, false);
     if (outcome.ok) {
       const label = outcome.completed
         ? 'Fault repair complete!'
         : `${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work completed.`;
-      ui.say(label);
+      if (!encounter) ui.say(label);
       obs.event('ring-repairs.step', {
         faultId,
         ok: true,
         completed: outcome.completed,
       });
     } else {
-      ui.say(repairReasonText(outcome.reason, outcome.cooldownLeftS));
+      if (!encounter) ui.say(repairReasonText(outcome.reason, outcome.cooldownLeftS));
       obs.event('ring-repairs.step', {
         faultId,
         ok: false,
@@ -288,7 +279,12 @@ export function attachRingRepairs(
     if (stopped || !controller) return;
     syncCurrentView();
     const ctrlSnap = controller.snapshot(curPos, curTimeS);
-    ui.update(ctrlSnap);
+    // Keep all Atlas rows, but let the encounter own the nearby work prompt.
+    ui.update(
+      waterHouse && ctrlSnap.sitePrompt?.faultId === waterHouse.site.faultId
+        ? { ...ctrlSnap, sitePrompt: null }
+        : ctrlSnap,
+    );
     if (waterHouse) {
       const mountedWhUi = ensureWaterHouseUi();
       mountedWhUi.update(waterHouse.snapshot(ctrlSnap, curPos, curLook[0], isPreviewBlocked()));
@@ -337,14 +333,13 @@ export function attachRingRepairs(
       }
       if (bound && notice.fault.id === bound.matched.faultId) bound.sync();
       emitArtificialMask(notice.artificialMask);
-      const title = formatFaultTitle(notice.fault);
-      ui.showCompletion(notice.fault.id, title);
-      ui.say(`Repaired ${title} — overhead sky segment lit.`);
       if (waterHouse && notice.fault.id === waterHouse.site.faultId) {
-        const { fireAudioCue, announcement } = waterHouse.handleCompletion();
-        whUi?.say(announcement);
+        const { fireAudioCue } = waterHouse.handleCompletion();
         if (fireAudioCue) whAudio?.playCompletionCue();
       } else {
+        const title = formatFaultTitle(notice.fault);
+        ui.showCompletion(notice.fault.id, title);
+        ui.say(`Repaired ${title} — overhead sky segment lit.`);
         nudgeCameraToArch(notice.fault.id);
       }
     });
