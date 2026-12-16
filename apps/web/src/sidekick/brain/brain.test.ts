@@ -733,7 +733,7 @@ describe('On-device sidekick brain (#4877)', () => {
         effect: 'world-edit',
       },
     ]);
-    expect(Array.isArray(promptsSeen[0]?.ownerInput)).toBe(true);
+    expect(typeof promptsSeen[0]?.ownerInput).toBe('string');
 
     // Switching ownerId isolates session state rather than reusing owner 1's conversation history.
     await brain.plan(

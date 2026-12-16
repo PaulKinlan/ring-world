@@ -13,6 +13,8 @@ import {
   type SidekickCaptureHost,
 } from './index.ts';
 
+import { createGuardedCapture } from './visibility.ts';
+
 function fakeWebpBuffer(payloadBytes = 16): ArrayBuffer {
   const buf = new ArrayBuffer(12 + payloadBytes);
   const u8 = new Uint8Array(buf);
@@ -57,6 +59,37 @@ function makeCaptureRequest(
 }
 
 describe('render sidekick-capture red-team isolation (#4883)', () => {
+  it.each([
+    'echo-stones',
+    'signal-fires',
+    'expedition-traces',
+    'terrain',
+    'trees',
+    'future-shared-pass',
+  ])('refuses a shot before drawing unfiltered foreign content from %s', async (name) => {
+    const draw = vi.fn(() => makeFramePixels(true));
+    const guarded = createGuardedCapture({
+      async captureOneShot(_opts, guard) {
+        const restore = guard?.([
+          { name, order: 1, init: async () => {}, setRing() {}, encode() {}, destroy() {} },
+        ]);
+        try {
+          return { width: 16, height: 16, rgba: draw() };
+        } finally {
+          restore?.();
+        }
+      },
+    });
+    const handler = createSidekickCaptureHandler({
+      ...guarded,
+      flags: new Set(['sidekick']),
+      quality: 'high',
+      encodeWebp: async () => fakeWebpBuffer(),
+    });
+    await expect(handler.handle(makeCaptureRequest())).rejects.toThrow(name);
+    expect(draw).not.toHaveBeenCalled();
+  });
+
   it('verifies positive scene difference before hiding and excludes all foreign pixels on /w/', async () => {
     const cleanBaseline = makeFramePixels(false);
     const unfilteredScene = makeFramePixels(true);
