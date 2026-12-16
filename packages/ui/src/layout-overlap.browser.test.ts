@@ -1020,4 +1020,44 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('keeps top-left and top-right rails clear of the 50dvw centerline on narrow viewports (#6823)', async () => {
+    window.localStorage.clear();
+    try {
+      for (const [w, h] of [
+        [390, 844],
+        [480, 800],
+      ] as const) {
+        await page.viewport(w, h);
+        const { root, panel, ui } = mountFake({ dev: false });
+        root.style.cssText = `position:fixed;inset:0;width:${w}px;height:${h}px`;
+        panel('ring-picker').hidden = false;
+        panel('controls-hint').hidden = false;
+        panel('share').hidden = false;
+        panel('time').hidden = false;
+        ui.flush();
+        await new Promise<void>((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r())),
+        );
+
+        const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+        const topRight = root.querySelector<HTMLElement>('.aw-top-right');
+        expect(topLeft && topRight).toBeTruthy();
+        const tlRect = (topLeft as HTMLElement).getBoundingClientRect();
+        const trRect = (topRight as HTMLElement).getBoundingClientRect();
+        expect(tlRect.right, `top-left stays left of center at ${w}x${h}`).toBeLessThanOrEqual(
+          w * 0.5 - 2,
+        );
+        expect(trRect.left, `top-right stays right of center at ${w}x${h}`).toBeGreaterThanOrEqual(
+          w * 0.5 + 2,
+        );
+
+        ui.destroy();
+        root.remove();
+      }
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
+  });
 });
