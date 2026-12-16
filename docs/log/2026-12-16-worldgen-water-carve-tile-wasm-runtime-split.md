@@ -22,4 +22,5 @@ Split `packages/worldgen/src/water/carve/tile-wasm/runtime.ts` (`1,307 -> 147` L
 - Targeted `packages/worldgen/src/water/carve/tile-wasm/`: `2 passed (2)` files, `7 passed (7)` tests (`1.54s`), including 0-ULP parity across all 5 ring classes, `1,000 ms` idle linear-memory disposal (`13 * 65,536 -> 0` bytes), adversarial 3+ overlap tie-breaker, export/LOC/DAG invariants, and Rule-9 budgets (`small`: `L0 river=0.337 ms`, `L12=0.488 ms`; `great`: `L0 river=0.546 ms`, `L12=0.427 ms`, `factor=1.00`).
 - `pnpm --filter @arcward/worldgen typecheck`: passed.
 - `pnpm exec biome check`: passed.
-- **Stage-1 off-GPU check:** `env -u CI pnpm check --strict --browser=none` run on committed Draft PR head (`0` Chromium).
+- **Stage-1 off-GPU check (`0f253d82d`):** `env -u CI pnpm check --strict --browser=none` passed in `115 s` (`repo checks: passed in 5.4 s`, `Tasks: 20/20`, `@arcward/worldgen:test:node` `183 passed | 1 skipped (184)` / `1070 passed | 1 skipped (1071)`, `bundle-budget: passed`).
+- **Stage-2 full check (`origin/main@6a79304ce` merged):** ran `pnpm install --frozen-lockfile && env -u CI pnpm check` (including affected Node + `@arcward/worldgen` Chromium/WebGPU browser suites) on the final PR #7022 head, recorded on PR #7022.
