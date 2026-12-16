@@ -191,6 +191,19 @@ describe('startInput', () => {
     expect(read().wheelAccum).toBe(SPEED_STEP);
   });
 
+  it('leaves browser zoom and Option shortcuts alone, including held repeats', () => {
+    for (const code of ['Equal', 'Minus']) {
+      for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+        for (const repeat of [false, true]) {
+          const event = new KeyboardEvent('keydown', { code, [modifier]: true, repeat, cancelable: true });
+          window.dispatchEvent(event);
+          expect(event.defaultPrevented).toBe(false);
+          expect(read().wheelAccum).toBe(0);
+        }
+      }
+    }
+  });
+
   it('steps and repeats fly speed with default keyboard bindings and exposes adjustSpeed()', () => {
     key('keydown', 'BracketRight');
     key('keydown', 'BracketRight', true);
