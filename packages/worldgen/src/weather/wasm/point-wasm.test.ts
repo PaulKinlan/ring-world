@@ -6,12 +6,14 @@ import { type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { weatherInto } from '../field.ts';
 import { createWeatherSample, type WeatherSample } from '../types.ts';
 import { WEATHER_POINT_KERNEL_WASM_B64 } from './point-bytes.ts';
 import {
+  disposeWeatherPointWasmInstance,
+  getWeatherPointWasmModule,
   isWeatherPointWasmActive,
   setWeatherPointWasmDisabled,
   tryEvalWeatherPointWasm,
@@ -232,6 +234,51 @@ describe('weather-point WAT/WASM kernel', () => {
       expect(wasmNormNs).toBeLessThan(20_000);
     } finally {
       setWeatherPointWasmDisabled(false);
+    }
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0) and releases/re-instantiates idle instance', () => {
+    const wat = readFileSync(join(wasmDir, 'point-kernel.wat'), 'utf8');
+    const v128Ops = wat.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = wat.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+
+    const ctx = ringContext(ringSpecFromName('point-idle', presets.small).spec);
+    const outA = createWeatherSample();
+    const outB = createWeatherSample();
+
+    vi.useFakeTimers();
+    try {
+      disposeWeatherPointWasmInstance();
+      const mod = getWeatherPointWasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        weatherInto(ctx, { ts0: 3, s: 12, u: 0, h: 100 }, 12_345, outA);
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(500);
+        weatherInto(ctx, { ts0: 3, s: 12, u: 0, h: 100 }, 12_345, outB);
+        expect(instCount).toBe(1);
+        expectBitExactSample(outB, outA);
+        vi.advanceTimersByTime(2000);
+        weatherInto(ctx, { ts0: 3, s: 12, u: 0, h: 100 }, 12_345, outB);
+        expect(instCount).toBe(2);
+        expectBitExactSample(outB, outA);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      disposeWeatherPointWasmInstance();
     }
   });
 });

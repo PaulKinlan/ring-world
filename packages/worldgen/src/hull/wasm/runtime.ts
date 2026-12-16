@@ -8,6 +8,7 @@
 import { floorMod, TILE_BASE_M } from '@arcward/core';
 import { optionBCaveWindowPairCount } from '../../caves/profiles.ts';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { heightAt } from '../../terrain/layers.ts';
 import { evalHatchSuperCell } from '../hatches.ts';
 import {
@@ -72,6 +73,21 @@ let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let runtime: HullKernelRuntime | null = null;
 let wasmUnavailable = false;
+let usedSinceIdleTick = false;
+const idleController = createWasmIdleController(() => {
+  if (usedSinceIdleTick) {
+    usedSinceIdleTick = false;
+    idleController.touch();
+    return;
+  }
+  runtime = null;
+});
+
+/** Releases the hull WASM instance while keeping the compiled Module cached. */
+export function disposeHullWasmInstance(): void {
+  usedSinceIdleTick = false;
+  idleController.dispose();
+}
 
 /** Returns the raw compiled `hull-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getHullKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -105,7 +121,10 @@ export function seedHullKernelWasmModule(mod: WebAssembly.Module): void {
 }
 
 function getRuntime(): HullKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    usedSinceIdleTick = true;
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getHullKernelWasmModule();
   if (mod === null) return null;
@@ -121,6 +140,8 @@ function getRuntime(): HullKernelRuntime | null {
       lastHx: Number.NaN,
       lastHu: Number.NaN,
     };
+    usedSinceIdleTick = false;
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
