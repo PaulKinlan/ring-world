@@ -54,4 +54,13 @@ Also observed in `vitest run --project node src/water/wasm.test.ts`:
   - `node --experimental-strip-types packages/render/src/water/wasm/build.ts --check` (`2,944 B <= 4,096 B`) — passed.
   - `vitest run --project node src/atmosphere/wasm/lut.test.ts src/water/wasm.test.ts src/wasm-idle.test.ts` — passed.
   - `pnpm exec biome check` on edited files — passed.
-- **Stage 2 (Chromium / hardware GPU):** pending `[chromium-slot]` for full `pnpm check` and `env -u CI pnpm --filter @arcward/tool-bench test:browser` (`17/17` visual refs).
+- **Stage 2 (Chromium + real GPU):**
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser`: `17/17` passed in `22.85 s` (`apple · metal-3`):
+    - `ref-first-light`: `0.02%` changed (`14/57600 px`, `mean Δ=0.18`)
+    - `ref-from-the-ridge`: `1.24%` changed (`717/57600 px`, `mean Δ=0.67`)
+    - `ref-high-day`: `0.80%` changed (`460/57600 px`, `mean Δ=2.95`) — note an initial run had an intermittent `15.19%` cloud-settle variance that also reproduced on unmodified `origin/main@3ee01b5b7` at `15.70%` (filed as `#6774`).
+    - `ref-into-the-ground`: `1.10%` changed (`631/57600 px`, `mean Δ=3.95`)
+    - `ref-into-the-star`: `0.17%` changed (`100/57600 px`, `mean Δ=0.26`)
+    - `ref-long-dusk`: `0.04%` changed (`23/57600 px`, `mean Δ=0.18`)
+    - `ref-under-the-plate`: `0.14%` changed (`79/57600 px`, `mean Δ=0.62`)
+  - Full `pnpm check` run on exact PR head recorded in PR comment.
