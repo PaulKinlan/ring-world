@@ -18,8 +18,9 @@ Modularized `packages/render/src/atmosphere/pass.ts` from `1,163` LOC down to `5
 
 - `pnpm exec biome check` on `packages/render/src/atmosphere/pass*.ts` and `tools/check/src/ratchets/god-files-allowlist.json`: passed (`8` files, `0` warnings/errors)
 - `pnpm --filter @arcward/render exec vitest run --project node src/atmosphere/ src/atmosphere-hifi/lifecycle.test.ts src/device/pipeline-constants.test.ts`: passed (`6` files, `42` tests)
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: run on committed HEAD
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: `pnpm check passed on 849dd08d5 in 51 s` (`repo checks: passed in 4.8 s` `24/24`, `@arcward/web:test:node` `492/492` / `2,959/2,959`, `bundle-budget: passed`)
 
-### Stage-2 (Chromium / GPU, pending `[chromium-slot]` grant)
+### Stage-2 (Chromium / GPU, merged `origin/main@81a80b96d`)
 
-- Pending `[chromium-slot]` grant for exact-head `pnpm install --frozen-lockfile && pnpm check` and `@arcward/tool-bench` `test:browser` (`17/17`).
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on code/test tree `7efc8bec8`: `pnpm check passed on 7efc8bec8 in 54 s` (`repo checks: passed in 5.5 s` `24/24`, `@arcward/render` targeted browser `9/9` files / `47/47` tests in `4.20s`, `bundle-budget: passed`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` on `7efc8bec8`: `17/17` passed in `32.86s` (`7/7` low-res `apple · metal-3` visual reference comparisons passed: `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.41%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.24%`)
