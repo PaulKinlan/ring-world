@@ -5,16 +5,20 @@ import { fileURLToPath } from 'node:url';
 import { type Feature, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectThermalColumns, createThermalSample, evaluateThermalField } from '../field.ts';
 import { DEFAULT_THERMAL_TUNING } from '../tuning.ts';
 import type { ThermalColumn } from '../types.ts';
 import {
   appendRimCascadesWasm,
+  disposeThermalsWasmInstance,
   evalThermalColumnsWasm,
+  getThermalsWasmMemoryBytes,
   hasThermalsWasmRuntime,
   markThermalColumnsUpdated,
+  resetThermalsWasmCacheForTest,
   setForceThermalsTsFallback,
+  THERMALS_WASM_IDLE_MS,
 } from './index.ts';
 
 const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'thermals-kernel.wasm');
@@ -351,5 +355,57 @@ describe('sim/thermals WAT/WASM kernel (#1475)', () => {
     ).toBe(true);
     expect(outDirect.spireLift).toBe(outRef.spireLift);
     expect(outDirect.spireLift).toBeGreaterThan(2);
+  });
+
+  it('disposes live WASM memory after 1000 ms idle, resets resident list cache, and retains Module', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetThermalsWasmCacheForTest();
+      expect(getThermalsWasmMemoryBytes()).toBe(0);
+
+      const cols: ThermalColumn[] = [
+        {
+          id: 'idle-spire-1',
+          kind: 'spire',
+          pos: { ts0: 0, s: 12, u: 0, h: 10 },
+          radiusM: 250,
+          heightM: 1200,
+          peakLiftMps: 4.5,
+          conditionScale: 1,
+        },
+      ];
+      markThermalColumnsUpdated(cols);
+      const out1 = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+      const out2 = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+
+      expect(
+        evalThermalColumnsWasm(cols, { ts0: 0, s: 12, u: 0, h: 200 }, 100_000, 1, 0.2, out1),
+      ).toBe(true);
+      expect(out1.spireLift).toBeGreaterThan(2);
+      expect(getThermalsWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(THERMALS_WASM_IDLE_MS - 1);
+      expect(getThermalsWasmMemoryBytes()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(2);
+      expect(getThermalsWasmMemoryBytes()).toBe(0);
+
+      // Same column array reference without re-marking must repack cleanly into new linear memory.
+      expect(
+        evalThermalColumnsWasm(cols, { ts0: 0, s: 12, u: 0, h: 200 }, 100_000, 1, 0.2, out2),
+      ).toBe(true);
+      expect(out2.spireLift).toBe(out1.spireLift);
+      expect(getThermalsWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      disposeThermalsWasmInstance();
+      expect(getThermalsWasmMemoryBytes()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      vi.useRealTimers();
+      setForceThermalsTsFallback(false);
+    }
   });
 });
