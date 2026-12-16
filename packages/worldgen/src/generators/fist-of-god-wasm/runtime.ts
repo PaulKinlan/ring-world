@@ -84,20 +84,11 @@ function hashLane(h: number, v: number): number {
   return Math.imul((t << 17) | (t >>> 15), P4);
 }
 
-function hashY(h: number, y: number): number {
-  let x = (h + Math.imul(y, P3)) | 0;
-  x = Math.imul((x << 17) | (x >>> 15), P4);
-  x ^= x >>> 15;
-  x = Math.imul(x, P2);
-  x ^= x >>> 13;
-  x = Math.imul(x, P3);
-  x ^= x >>> 16;
-  return x >>> 0;
-}
-
 function octaveStartH0(seed32: number, octIdx: number): number {
-  const octSeed = hashY(hashLane(hashSeed(seed32), octIdx), OCTAVE_TAG) | 0;
-  return hashSeed(octSeed);
+  let x = hashLane(hashLane(hashSeed(seed32), octIdx), OCTAVE_TAG);
+  x = Math.imul(x ^ (x >>> 15), P2);
+  x = Math.imul(x ^ (x >>> 13), P3);
+  return hashSeed(x ^ (x >>> 16));
 }
 
 interface FistOfGodWasmExports {
@@ -652,14 +643,9 @@ export function evalFistOfGodTileWasm(
     );
   }
 
-  const heights = new Float32Array(HEIGHT_COUNT);
-  heights.set(rt.outHeightsView);
-  const material = new Uint8Array(MAT_COUNT);
-  material.set(rt.outMatView);
-
   return {
-    heights,
-    material,
+    heights: rt.outHeightsView.slice(),
+    material: rt.outMatView.slice(),
     minH: rt.outMinMaxView[0] ?? 0,
     maxH: rt.outMinMaxView[1] ?? 0,
   };
