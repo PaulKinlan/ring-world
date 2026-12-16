@@ -20,12 +20,13 @@ Modularized `packages/render/src/clouds/pass.ts` from `3,445` LOC down to `437` 
 
 ## Checks
 
-### Stage-1 (offline / `--browser=none`, merged `origin/main`)
+### Stage-1 (offline / `--browser=none`, merged `origin/main@4d1f5d1a3`)
 
 - `pnpm exec biome check` on `packages/render/src/clouds/pass*.ts` and `tools/check/src/ratchets/god-files-allowlist.json`: passed (`13` files, `0` warnings/errors)
 - `pnpm --filter @arcward/render exec vitest run --project node src/clouds/ src/device/subgroups.test.ts src/device/pipeline-constants.test.ts src/trees/lifecycle.test.ts`: passed (`10` files, `93` tests)
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: run on committed HEAD
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: `pnpm check passed on 8372cb22c in 52 s` (`24/24` repo checks, `@arcward/web:test:node` `488/488` files / `2,951/2,951` tests, `bundle-budget: passed`)
 
-### Stage-2 (Chromium / GPU, pending `[chromium-slot]` grant)
+### Stage-2 (Chromium / GPU, merged `origin/main@3d80b2b09`)
 
-- Pending `[chromium-slot]` grant for exact-head `pnpm install --frozen-lockfile && pnpm check` and `@arcward/tool-bench` `test:browser` (`17/17`).
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on code/test tree `5104207cd`: `pnpm check passed on 5104207cd in 97 s` (`repo checks: passed in 5.2 s` `24/24`, `@arcward/render:test:browser` `181 passed | 1 skipped (182)` / `566 passed | 1 skipped (567)` in `51.22s`, `bundle-budget: passed`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` on `5104207cd`: `17/17` passed in `31.56s` (`7/7` low-res `apple · metal-3` visual reference comparisons passed: `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.54%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.17%`)
