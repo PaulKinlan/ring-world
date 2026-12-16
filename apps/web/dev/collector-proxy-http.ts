@@ -28,7 +28,16 @@ export function headerValue(headers: IncomingHttpHeaders, name: string): string 
   return Array.isArray(v) ? v.join('; ') : v;
 }
 
-export function sendCollectorUnavailable(res: ServerResponse): void {
+function sanitizeErrorHeader(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < 240; i++) {
+    const code = raw.charCodeAt(i);
+    out += code >= 0x20 && code <= 0x7e ? (raw[i] as string) : ' ';
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function sendCollectorUnavailable(res: ServerResponse, detail?: string): void {
   if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) {
     res.end();
@@ -36,6 +45,10 @@ export function sendCollectorUnavailable(res: ServerResponse): void {
   }
   res.statusCode = 503;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (detail) {
+    const clean = sanitizeErrorHeader(detail);
+    if (clean) res.setHeader('X-Arcward-Collector-Error', clean);
+  }
   res.end(JSON.stringify({ error: 'collector unavailable' }));
 }
 

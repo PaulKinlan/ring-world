@@ -89,6 +89,53 @@ const COLLECTOR_PREFIX_RE = /^\/(?:_|admin|mcp|api)(?:\/|$)/;
 const COLLECTOR_SUBPATH_RE =
   /^\/(?:r\/[^/]+\/(?:fires|repairs)|day\/[^/]+\/(?:atlas|survey|postcard))(?:\/|$)/;
 
+const DEFAULT_VITEST_COLLECTOR_BOOT_TIMEOUT_MS = 60_000;
+const DEFAULT_COLLECTOR_DISPOSE_TIMEOUT_MS = 5_000;
+
+export interface CollectorBootPhaseStats {
+  readonly attempt: number;
+  readonly wranglerImportMs: number;
+  readonly startWorkerMs: number;
+  readonly workerReadyMs: number;
+  readonly workerUrlMs: number;
+  readonly totalMs: number;
+  readonly timedOutPhase?: string;
+  readonly error?: string;
+}
+
+let lastCollectorBootStats: CollectorBootPhaseStats | null = null;
+
+/** Returns the most recent local collector boot attempt phase breakdown, if any. */
+export function getLastCollectorBootStats(): CollectorBootPhaseStats | null {
+  return lastCollectorBootStats;
+}
+
+/** Formats collector boot phase timings into a concise single-line diagnostic string. */
+export function formatCollectorBootStats(stats: CollectorBootPhaseStats | null): string {
+  if (!stats) return 'none';
+  const parts = [
+    `attempt=${stats.attempt}`,
+    `wranglerImport=${stats.wranglerImportMs}ms`,
+    `startWorker=${stats.startWorkerMs}ms`,
+    `workerReady=${stats.workerReadyMs}ms`,
+    `workerUrl=${stats.workerUrlMs}ms`,
+    `total=${stats.totalMs}ms`,
+  ];
+  if (stats.timedOutPhase) parts.push(`timedOut=${stats.timedOutPhase}`);
+  if (stats.error) parts.push(`error=${stats.error}`);
+  return parts.join(', ');
+}
+
+interface StartLocalCollectorWorkerOptions {
+  readonly configPath: string;
+  readonly persistState: false | { readonly path: string };
+  readonly inspectorPort?: false;
+  readonly bootTimeoutMs?: number;
+  readonly disposeTimeoutMs?: number;
+  readonly attempt?: number;
+  readonly onBootStats?: (stats: CollectorBootPhaseStats) => void;
+}
+
 interface CollectorProxyOptions {
   readonly targetUrl?: string;
   readonly configPath?: string;
@@ -96,11 +143,65 @@ interface CollectorProxyOptions {
   readonly inspectorPort?: false;
   readonly isolationMode?: 'enforce' | 'report-only';
   readonly lazyWorker?: boolean;
+  readonly bootTimeoutMs?: number;
+  readonly disposeTimeoutMs?: number;
+  readonly onBootStats?: (stats: CollectorBootPhaseStats) => void;
+  readonly startWorkerFn?: (
+    opts: StartLocalCollectorWorkerOptions,
+  ) => Promise<LocalCollectorWorkerHandle>;
 }
 
 interface LocalCollectorWorkerHandle {
   readonly url: URL;
+  readonly stats?: CollectorBootPhaseStats;
   dispose(): Promise<void>;
+}
+
+async function awaitWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number | undefined,
+  label: string,
+): Promise<T> {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) {
+    return await promise;
+  }
+  const boundedMs = Math.max(1, Math.floor(timeoutMs));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`Collector boot timed out at ${label} (${boundedMs}ms)`);
+          err.name = 'TimeoutError';
+          reject(err);
+        }, boundedMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function disposeWithTimeout(
+  target: { dispose(): Promise<void> } | null | undefined,
+  timeoutMs = DEFAULT_COLLECTOR_DISPOSE_TIMEOUT_MS,
+): Promise<void> {
+  if (!target) return;
+  const boundedMs = Math.max(1, Math.floor(timeoutMs));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      target.dispose().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, boundedMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /** True when `pathname` belongs to the collector Worker API/WS layer rather than Vite dev assets. */
@@ -267,21 +368,76 @@ export function applyDevSecurityHeaders(
 }
 
 /** Starts local `apps/collector` via wrangler `unstable_startWorker` with `ENV=dev` and temp assets. */
-export async function startLocalCollectorWorker(opts: {
-  readonly configPath: string;
-  readonly persistState: false | { readonly path: string };
-  readonly inspectorPort?: false;
-}): Promise<LocalCollectorWorkerHandle> {
+export async function startLocalCollectorWorker(
+  opts: StartLocalCollectorWorkerOptions,
+): Promise<LocalCollectorWorkerHandle> {
   // Wrangler's background metrics dispatcher ignores `res.body`, so proxy-closed HTTP responses in
   // test containers trigger `undici` `Parser3.finish` (`assert(!this.paused)`) mid-suite (#5933).
-  if ((process.env.VITEST || process.env.CI) && process.env.WRANGLER_SEND_METRICS === undefined) {
-    process.env.WRANGLER_SEND_METRICS = 'false';
+  if (process.env.VITEST || process.env.CI) {
+    if (process.env.WRANGLER_SEND_METRICS === undefined) {
+      process.env.WRANGLER_SEND_METRICS = 'false';
+    }
+    if (process.env.NO_UPDATE_NOTIFIER === undefined) {
+      process.env.NO_UPDATE_NOTIFIER = '1';
+    }
   }
-  const { unstable_startWorker } = await import('wrangler');
-  const tempAssets = mkdtempSync(join(tmpdir(), 'arcward-dev-collector-assets-'));
-  writeFileSync(join(tempAssets, 'index.html'), '<!doctype html><title>arcward-dev</title>');
+  const startedAt = Date.now();
+  const attempt = opts.attempt ?? 1;
+  const bootTimeoutMs =
+    opts.bootTimeoutMs !== undefined &&
+    Number.isFinite(opts.bootTimeoutMs) &&
+    opts.bootTimeoutMs > 0
+      ? Math.floor(opts.bootTimeoutMs)
+      : undefined;
+  const disposeTimeoutMs = opts.disposeTimeoutMs ?? DEFAULT_COLLECTOR_DISPOSE_TIMEOUT_MS;
+  const deadline = bootTimeoutMs !== undefined ? startedAt + bootTimeoutMs : undefined;
+  const remainingMs = (): number | undefined =>
+    deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
+
+  let wranglerImportMs = 0;
+  let startWorkerMs = 0;
+  let workerReadyMs = 0;
+  let workerUrlMs = 0;
+  let currentPhase = 'import(wrangler)';
+
+  const recordStats = (extra: { timedOutPhase?: string; error?: string } = {}) => {
+    const stats: CollectorBootPhaseStats = {
+      attempt,
+      wranglerImportMs,
+      startWorkerMs,
+      workerReadyMs,
+      workerUrlMs,
+      totalMs: Math.max(0, Date.now() - startedAt),
+      ...(extra.timedOutPhase ? { timedOutPhase: extra.timedOutPhase } : {}),
+      ...(extra.error ? { error: extra.error } : {}),
+    };
+    lastCollectorBootStats = stats;
+    opts.onBootStats?.(stats);
+    return stats;
+  };
+
+  let tempAssets = '';
+  let worker: Awaited<ReturnType<typeof import('wrangler').unstable_startWorker>> | undefined;
+  let workerStartPromise:
+    | Promise<Awaited<ReturnType<typeof import('wrangler').unstable_startWorker>>>
+    | undefined;
+  let timedOut = false;
+
   try {
-    const worker = await unstable_startWorker({
+    const importStartedAt = Date.now();
+    const { unstable_startWorker } = await awaitWithTimeout(
+      import('wrangler'),
+      remainingMs(),
+      'import(wrangler)',
+    );
+    wranglerImportMs = Math.max(0, Date.now() - importStartedAt);
+
+    tempAssets = mkdtempSync(join(tmpdir(), 'arcward-dev-collector-assets-'));
+    writeFileSync(join(tempAssets, 'index.html'), '<!doctype html><title>arcward-dev</title>');
+
+    currentPhase = 'unstable_startWorker';
+    const startStartedAt = Date.now();
+    workerStartPromise = unstable_startWorker({
       config: opts.configPath,
       assets: tempAssets,
       bindings: { ENV: { type: 'plain_text', value: 'dev' } },
@@ -293,23 +449,64 @@ export async function startLocalCollectorWorker(opts: {
         watch: false,
       },
     });
-    await worker.ready.catch(async (err) => {
-      await worker.dispose().catch(() => {});
-      throw err;
-    });
+    worker = await awaitWithTimeout(workerStartPromise, remainingMs(), 'unstable_startWorker');
+    startWorkerMs = Math.max(0, Date.now() - startStartedAt);
+
+    currentPhase = 'worker.ready';
+    const readyStartedAt = Date.now();
+    await awaitWithTimeout(worker.ready, remainingMs(), 'worker.ready');
+    workerReadyMs = Math.max(0, Date.now() - readyStartedAt);
+
+    currentPhase = 'worker.url';
+    const urlStartedAt = Date.now();
+    const url = await awaitWithTimeout(worker.url, remainingMs(), 'worker.url');
+    workerUrlMs = Math.max(0, Date.now() - urlStartedAt);
+
+    const stats = recordStats();
+    const activeWorker = worker;
+    const assetsDir = tempAssets;
     return {
-      url: await worker.url,
+      url,
+      stats,
       async dispose() {
         try {
-          await worker.dispose();
+          await disposeWithTimeout(activeWorker, disposeTimeoutMs);
         } finally {
-          rmSync(tempAssets, { recursive: true, force: true });
+          rmSync(assetsDir, { recursive: true, force: true });
         }
       },
     };
   } catch (err) {
-    rmSync(tempAssets, { recursive: true, force: true });
-    throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    timedOut = err instanceof Error && err.name === 'TimeoutError';
+    if (currentPhase === 'import(wrangler)' && wranglerImportMs === 0) {
+      wranglerImportMs = Math.max(0, Date.now() - startedAt);
+    } else if (currentPhase === 'unstable_startWorker' && startWorkerMs === 0) {
+      startWorkerMs = Math.max(0, Date.now() - startedAt - wranglerImportMs);
+    } else if (currentPhase === 'worker.ready' && workerReadyMs === 0) {
+      workerReadyMs = Math.max(0, Date.now() - startedAt - wranglerImportMs - startWorkerMs);
+    }
+    const stats = recordStats({
+      ...(timedOut ? { timedOutPhase: currentPhase } : {}),
+      error: message,
+    });
+    if (worker) {
+      await disposeWithTimeout(worker, disposeTimeoutMs);
+    } else if (workerStartPromise && timedOut) {
+      const staleAssets = tempAssets;
+      void workerStartPromise
+        .then((lateWorker) => disposeWithTimeout(lateWorker, disposeTimeoutMs))
+        .catch(() => {})
+        .finally(() => {
+          if (staleAssets) rmSync(staleAssets, { recursive: true, force: true });
+        });
+    }
+    if (tempAssets && !(workerStartPromise && timedOut && !worker)) {
+      rmSync(tempAssets, { recursive: true, force: true });
+    }
+    const wrapped = new Error(`${message} [${formatCollectorBootStats(stats)}]`, { cause: err });
+    if (err instanceof Error && err.name) wrapped.name = err.name;
+    throw wrapped;
   }
 }
 
@@ -319,6 +516,18 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
   let lazyBoot: Promise<URL | null> | null = null;
   let cleanupPromise: Promise<void> | null = null;
   let disposed = false;
+  let bootAttempt = 0;
+  let lastBootError: string | null = null;
+  const bootTimeoutMs =
+    options.bootTimeoutMs !== undefined
+      ? options.bootTimeoutMs > 0
+        ? options.bootTimeoutMs
+        : undefined
+      : process.env.VITEST
+        ? DEFAULT_VITEST_COLLECTOR_BOOT_TIMEOUT_MS
+        : undefined;
+  const disposeTimeoutMs = options.disposeTimeoutMs ?? DEFAULT_COLLECTOR_DISPOSE_TIMEOUT_MS;
+  const startWorkerFn = options.startWorkerFn ?? startLocalCollectorWorker;
 
   const resolveUpstream = async (): Promise<URL | null> => {
     const configured = (options.targetUrl ?? process.env.ARCWARD_COLLECTOR_URL ?? '').trim();
@@ -334,21 +543,40 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
     if (options.lazyWorker === false || !options.configPath || disposed) return null;
     if (lazyHandle) return lazyHandle.url;
     if (!lazyBoot) {
-      lazyBoot = startLocalCollectorWorker({
+      const attempt = ++bootAttempt;
+      const bootCall = startWorkerFn({
         configPath: options.configPath,
         persistState: options.persistState ?? false,
         inspectorPort: options.inspectorPort,
-      })
+        bootTimeoutMs,
+        disposeTimeoutMs,
+        attempt,
+        onBootStats: options.onBootStats,
+      });
+      // Ensure a timed-out custom `startWorkerFn` cannot leak an orphaned handle if it settles later.
+      const boundedBoot = awaitWithTimeout(bootCall, bootTimeoutMs, 'collectorBoot');
+      lazyBoot = boundedBoot
         .then((handle) => {
           if (disposed) {
-            void handle.dispose().catch(() => {});
+            void disposeWithTimeout(handle, disposeTimeoutMs);
             return null;
           }
           lazyHandle = handle;
+          lastBootError = null;
+          if (handle.stats) lastCollectorBootStats = handle.stats;
           return handle.url;
         })
         .catch((err) => {
+          void bootCall
+            .then((lateHandle) => {
+              if (lateHandle !== lazyHandle) {
+                return disposeWithTimeout(lateHandle, disposeTimeoutMs);
+              }
+              return undefined;
+            })
+            .catch(() => {});
           lazyBoot = null;
+          lastBootError = err instanceof Error ? err.message : String(err);
           throw err;
         });
     }
@@ -364,10 +592,16 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
       lazyHandle = null;
       lazyBoot = null;
       if (handle) {
-        await handle.dispose().catch(() => {});
+        await disposeWithTimeout(handle, disposeTimeoutMs);
         return;
       }
-      if (boot) await boot.catch(() => null);
+      if (boot) {
+        await awaitWithTimeout(
+          boot.catch(() => null),
+          disposeTimeoutMs,
+          'collectorCleanup',
+        ).catch(() => null);
+      }
     })();
     return cleanupPromise;
   };
@@ -394,9 +628,16 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
         if (isCollectorRoute(pathname)) {
           void resolveUpstream()
             .then((target) =>
-              target ? proxyHttpRequest(req, res, target) : sendCollectorUnavailable(res),
+              target
+                ? proxyHttpRequest(req, res, target)
+                : sendCollectorUnavailable(res, lastBootError ?? undefined),
             )
-            .catch(() => sendCollectorUnavailable(res));
+            .catch((err) =>
+              sendCollectorUnavailable(
+                res,
+                err instanceof Error ? err.message : (lastBootError ?? String(err)),
+              ),
+            );
           return;
         }
 
