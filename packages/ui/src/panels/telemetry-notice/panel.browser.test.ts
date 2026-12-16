@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
 import { mountUi } from '../../mount.ts';
 import { mountFake } from '../../test-mount.ts';
 import { fakeApi } from '../../testing.ts';
@@ -35,6 +36,57 @@ describe('telemetry-notice', () => {
     // One-click Turn off invokes the host consent callback with false.
     el.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
     expect(consentCalls).toEqual([false]);
+  });
+
+  it('keeps first-run choices hittable and opens full Privacy settings by keyboard', async () => {
+    const consent = vi.fn();
+    const storage = memoryStorage();
+    const { root, panel } = mountFake({
+      telemetry: true,
+      gpc: false,
+      storage,
+      setTelemetryConsent: consent,
+    });
+    root.style.cssText = 'position:fixed;inset:0';
+    const el = panel('telemetry-notice');
+    const [toggle, dismiss, privacy] = Array.from(el.querySelectorAll('button')) as [
+      HTMLButtonElement,
+      HTMLButtonElement,
+      HTMLButtonElement,
+    ];
+    try {
+      for (const [width, height] of [
+        [768, 432],
+        [390, 844],
+      ] as const) {
+        await page.viewport(width, height);
+        const box = el.getBoundingClientRect();
+        if (width === 768) expect(box.width * box.height).toBeLessThan((308 * 267 * 2) / 3);
+        expect(el.innerText).toMatch(/Telemetry: On.*performance.*errors.*reloads/is);
+        expect(el.innerText).not.toContain('Privacy');
+        for (const button of [toggle, dismiss]) {
+          const r = button.getBoundingClientRect();
+          expect(r.height).toBeGreaterThanOrEqual(44);
+          expect(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)).toBe(button);
+        }
+      }
+      toggle.focus();
+      await userEvent.keyboard('{Tab}');
+      expect(document.activeElement).toBe(dismiss);
+      await userEvent.keyboard('{Enter}');
+      expect(document.activeElement).toBe(privacy);
+      await userEvent.keyboard('{Enter}');
+      expect(el.innerText).toContain('browser crash reporting');
+      expect(el.innerText).toContain('IP addresses');
+      await userEvent.keyboard('{Escape}');
+      expect(document.activeElement).toBe(privacy);
+      expect(privacy.getAttribute('aria-expanded')).toBe('false');
+      expect(consent).not.toHaveBeenCalled();
+      root.classList.add('aw-clean');
+      expect(el.getClientRects()).toHaveLength(0);
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 
   it('persists Got it dismissal while keeping a Privacy control reachable across reload to opt out', () => {
