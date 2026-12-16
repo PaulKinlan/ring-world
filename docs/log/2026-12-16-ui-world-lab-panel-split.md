@@ -26,4 +26,11 @@ Split the 1,735-LOC god file `packages/ui/src/panels/world-lab/panel.ts` (previo
   - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `39.18 s` (`@arcward/ui:lint`, `@arcward/ui:typecheck`, `@arcward/ui:test:node` `74` files / `375` tests incl. `panel.test.ts` & `panel-barrel.test.ts`, `@arcward/web:test:node` `498` files / `2,975` tests, `@arcward/tool-check`, `@arcward/web:build`).
   - `bundle-budget ratchet (post-build)`: passed.
   - `pnpm check passed on 0c05570a1 in 42 s`.
-- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
+### Stage-2 (merged `origin/main@b7d851536`, incl. browser tests)
+- Merged `origin/main@b7d851536` cleanly (`bf99864b3`), keeping `tools/check/src/ratchets/god-files-allowlist.json` synced with all prior graduations removed alongside `packages/ui/src/panels/world-lab/panel.ts`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `bf99864b3`:
+  - `repo checks`: `24/24` passed in `4.7 s`.
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/ui)`: `58` files / `343` tests passed in `4.67 s` (`5.4 s` total step, including `src/panels/world-lab/panel.browser.test.ts` and `src/mount.browser.test.ts`).
+  - `pnpm check passed on bf99864b3 in 45 s` (`CHROMIUM_PROCS=0`).
+- Updated this log and re-verified `env -u CI pnpm check` passes on the final head commit.
