@@ -257,7 +257,6 @@
   "packages/testkit/src/provider.ts": 731,
   "packages/ui/src/mount.ts": 810,
   "packages/ui/src/panels/a11y-settings/panel.ts": 930,
-  "packages/ui/src/panels/artifacts/panel.ts": 1437,
   "packages/ui/src/panels/atlas/panel.ts": 1034,
   "packages/ui/src/panels/building/panel.ts": 607,
   "packages/ui/src/panels/chord-arc/panel.ts": 617,
