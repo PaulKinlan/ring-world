@@ -134,9 +134,7 @@ export function presenceId(authorId: string): string {
   return authorId.replace(/^agent:(p_[a-f0-9]{22})([a-f0-9]{10}):(\d+)$/, 'agent:$1:$2-$3');
 }
 
-function parseHabitatOverrides(
-  args: Record<string, unknown>,
-): RingHabitatOverrides | undefined {
+function parseHabitatOverrides(args: Record<string, unknown>): RingHabitatOverrides | undefined {
   const ends: RingEnds | undefined =
     args.ends === 'caps' || args.ends === 'rim' ? args.ends : undefined;
   const bands =
