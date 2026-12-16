@@ -136,7 +136,6 @@
   "packages/render/src/caldera-glow/pass.ts": 695,
   "packages/render/src/caldera-glow/placement.ts": 639,
   "packages/render/src/canopy-mist/pass.ts": 699,
-  "packages/render/src/canopy-spores/placement.ts": 943,
   "packages/render/src/canyon-shimmer/pass.ts": 704,
   "packages/render/src/canyon-shimmer/placement.ts": 896,
   "packages/render/src/canyon-swifts/pass.ts": 637,
