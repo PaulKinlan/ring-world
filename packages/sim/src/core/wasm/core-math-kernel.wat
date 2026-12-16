@@ -408,8 +408,50 @@
   (func (export "wrapAngleBatch") (param $count i32)
     (local $k i32)
     (local $off i32)
+    (local $va v128)
+    (local $vap v128)
+    (local $vPi v128)
+    (local $vTau v128)
+    (local $vZero v128)
+    (local $mNorm v128)
+    (local $mNeg v128)
+    (local $mPos v128)
+    (local $res v128)
     (local.set $count (call $clamp_count (local.get $count)))
+    (local.set $vPi (f64x2.splat (f64.const 0x1.921fb54442d18p+1)))
+    (local.set $vTau (f64x2.splat (f64.const 0x1.921fb54442d18p+2)))
+    (local.set $vZero (f64x2.splat (f64.const 0.0)))
     (local.set $k (i32.const 0))
+
+    ;; 2-wide f64x2 bit-exact SIMD path for finite angles yielding ap in (-tau, 0) u (0, tau) u (tau, 2*tau)
+    (block $done_simd
+      (loop $simd
+        (br_if $done_simd (i32.gt_s (i32.add (local.get $k) (i32.const 2)) (local.get $count)))
+        (local.set $off (i32.shl (local.get $k) (i32.const 3)))
+        (local.set $va (v128.load offset=512 (local.get $off)))
+        (local.set $vap (f64x2.add (local.get $va) (local.get $vPi)))
+        (local.set $mNorm (v128.and (f64x2.gt (local.get $vap) (local.get $vZero)) (f64x2.lt (local.get $vap) (local.get $vTau))))
+        (local.set $mNeg (v128.and (f64x2.gt (local.get $vap) (f64x2.neg (local.get $vTau))) (f64x2.lt (local.get $vap) (local.get $vZero))))
+        (local.set $mPos (v128.and (f64x2.gt (local.get $vap) (local.get $vTau)) (f64x2.lt (local.get $vap) (f64x2.add (local.get $vTau) (local.get $vTau)))))
+        (if (i64x2.all_true (v128.or (local.get $mNorm) (v128.or (local.get $mNeg) (local.get $mPos))))
+          (then
+            (local.set $res
+              (v128.bitselect
+                (local.get $vap)
+                (v128.bitselect
+                  (f64x2.add (local.get $vap) (local.get $vTau))
+                  (f64x2.sub (local.get $vap) (local.get $vTau))
+                  (local.get $mNeg))
+                (local.get $mNorm)))
+            (v128.store offset=29184 (local.get $off) (f64x2.sub (local.get $res) (local.get $vPi))))
+          (else
+            (f64.store offset=29184 (local.get $off) (call $wrapAngle_core (f64x2.extract_lane 0 (local.get $va))))
+            (f64.store offset=29192 (local.get $off) (call $wrapAngle_core (f64x2.extract_lane 1 (local.get $va))))))
+        (local.set $k (i32.add (local.get $k) (i32.const 2)))
+        (br $simd)
+      )
+    )
+
     (block $done
       (loop $lp
         (br_if $done (i32.ge_s (local.get $k) (local.get $count)))
