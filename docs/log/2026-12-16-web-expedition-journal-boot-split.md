@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web(expedition-journal): modularize 1,715-LOC expedition-journal/boot.ts`
 
 - **Task:** `#6982` (`Refs #5374`)
-- **Branch:** `antigravity/web-expedition-journal-boot-split-6982` (`origin/main` @ `cd2628377`)
+- **Branch:** `antigravity/web-expedition-journal-boot-split-6982` (`origin/main` @ `89cb37b3a`)
 - **Author:** `[antigravity worker]`
 
 ## What changed
@@ -36,4 +36,5 @@ Modularized `apps/web/src/expedition-journal/boot.ts` (`1,715` LOC) into cohesiv
 - `pnpm exec biome check --write apps/web/src/expedition-journal/boot.ts apps/web/src/expedition-journal/boot tools/check/src/ratchets/god-files-allowlist.json`: passed (`Checked 8 files`).
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed.
 - `pnpm --filter @arcward/web exec vitest run --project node src/expedition-journal/ src/flags/clean-view-coverage.test.ts`: passed (`3` test files, `16` tests).
-- Stage-1 `env -u CI pnpm check --strict --browser=none`: executed on initial Draft PR head prior to Stage-2 full browser run.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`): `pnpm check passed on 8e9f00b28 in 47 s` (`24/24` repo checks in `5.0 s`, `@arcward/tool-check` + `@arcward/web` build/typecheck/lint/`487/487` test files / `2,949/2,949` tests in `42.1 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ 89cb37b3a` merged): full browser `env -u CI pnpm check` executed on the final PR head (`pnpm check passed on <short sha>` recorded on PR #6983).
