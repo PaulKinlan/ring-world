@@ -19,4 +19,7 @@ Split the 1,372-LOC `packages/ui/src/panels/flag-hub/panel.ts` into strictly acy
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
 - `pnpm --filter @arcward/ui typecheck`: clean.
 - `vitest --project node src/panels/flag-hub src/dialog-motion.test.ts`: `3/3` files, `15/15` tests.
-- Full Stage-1 result recorded below after commit.
+- Merged `origin/main@798cbf495` (includes the landed cairns split).
+- First full run on `2f7b30efd` failed `repo checks` / `dead-code`: five helper interfaces in `dom.ts` and `sections.ts` were exported but only used locally (the same cause failed two `tool-check` tests that run the repo checks). Fixed in `1828cccc8` by making them module-private.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `1828cccc8`: `repo checks` passed in `5.0 s`; `10/10` tasks passed in `39.9 s` (`@arcward/ui:test:node` `78` files / `383` tests; `@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `503` / `2,989`); `bundle-budget` passed; `pnpm check passed on 1828cccc8 in 45 s`.
+- Re-verified on the final Draft PR commit (this log update).
