@@ -30,3 +30,30 @@
 - `pnpm --filter @arcward/web exec vitest run --project node src/ring-repairs/shared-bridge.test.ts src/ring-repairs/water-house.test.ts src/ring-repairs/model.test.ts`: `3/3` files, `14/14` tests passed in `3.26 s`.
 - `pnpm --filter @arcward/tool-check test`: `32/32` files, `234/234` tests passed in `8.46 s`.
 - Waiting on upstream `PR #6770` (`#6766`) and `PR #6771` (`#6767`) to land on `main` before Stage-2 `[chromium-slot]` full browser `pnpm check` and preview verification (Draft PR stays draft until then).
+
+## Unpark after `#6771` landed (`origin/main@0e9c409da`)
+
+Both prerequisites are on `main` (`#6766` via `PR #6770`; `#6767` via `PR #6771`, "Authorize shared repair writers and broadcast progress across isolates"). Merged `origin/main@0e9c409da` into this branch with `git merge` (no conflicts, no rebase).
+
+### Contract audit against the merged collector (`apps/collector/src/ring-repairs/`)
+
+| Collector behaviour (`route.ts`, `notices.ts`, `store.ts`, `validate.ts`) | Web bridge (`shared-bridge*.ts`) |
+| --- | --- |
+| `GET/HEAD /_/w/:ring/repairs` → `RingRepairsDocument` (`ring.ringKey`, `repaired`, `faults[]`, `latestSeq`, `notices`) | Hydrates from it, rejects `ring.ringKey` mismatch; unchanged |
+| `x-arcward-ring-spec` read by `requestCatalog` on GET, SSE, POST | Sent on all three via `ring-spec-header.ts`; unchanged |
+| `GET .../repairs/events?sinceSeq=` served by the per-ring `RingRepairsDO` (subscribe-then-read, folds racing completions into `snapshot`, `repairComplete` with `id: seq`, id-less monotone `repairProgress`, closes slow readers) | `fetch` SSE loop resumes from `latestSeq` on close; folds `snapshot` `faults[].completed`, ignores stale progress; unchanged |
+| `POST .../:fault/work` closed body `{ amount, clientOpId, stepIndex, playerPos }` on `/_/w/` | Sends exactly those four keys; unchanged |
+| `201` accepted / `200` replay (`workAdded: 0`) with `notice` | Handled; unchanged |
+| `401 invalid_identity` (tampered identity cookie) | **New:** `identity_invalid` outcome, asks for a reload, does **not** latch read-only (not a membership verdict) |
+| `403 read_only` for identities without an `owner` / `collaborator` ring grant, including freshly minted anonymous identities (no cookie returned) | Latches read-only spectator mode; SSE keeps following; no further POSTs; unchanged |
+| `409 already_repaired` / `step_conflict` / `op_conflict`, `422 outside_site`, `400`/`413`/`415` validation | Handled; unchanged |
+| `429 work_cap_exceeded` (per-fault hourly cap, body `retryAfterS`) vs **`429 rate_limited`** (edge per-identity / per-IP limiter, `Retry-After: 60`) | **New:** `rate_limited` outcome with its own "Too many shared repair requests" message; the cap keeps the hourly-limit message |
+| `503 repairs_unavailable` / `identity_unconfigured` | Bounded retry with the same `clientOpId`, then `network_error`; unchanged |
+
+No temporary local mirrors were used in this PR; all wire types stay local to `apps/web` and match the merged collector shapes. No `packages/core` edits.
+
+### Changes in this pass
+- `apps/web/src/ring-repairs/shared-bridge.ts` (`592` LOC): `401 invalid_identity` and `429 rate_limited` handling; header comment updated for the `#6771` authority model.
+- `apps/web/src/ring-repairs/shared-bridge-sse.ts`: `SharedWorkStepOutcome['code']` gains `rate_limited` and `identity_invalid` (consumers only log the code and show `message`).
+- `apps/web/src/ring-repairs/shared-bridge-auth.test.ts` (new): `401` without read-only latch; `429 rate_limited` (`Retry-After: 60`) vs `work_cap_exceeded` (`retryAfterS: 900`); spectator `403` latch with exactly one POST; DO-folded `snapshot` + `repairComplete` (`id: 7`) completing once.
+- Targeted: `vitest --project node src/ring-repairs` `5/5` files, `19/19` tests.

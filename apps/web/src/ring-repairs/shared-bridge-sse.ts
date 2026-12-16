@@ -75,6 +75,8 @@ export interface SharedWorkStepOutcome {
     | 'op_conflict'
     | 'outside_site'
     | 'work_cap_exceeded'
+    | 'rate_limited'
+    | 'identity_invalid'
     | 'invalid_request'
     | 'network_error';
   readonly message: string;

@@ -2,8 +2,9 @@
 //   - Hydrates `@arcward/sim`'s `RingRepairLog` strictly from `/_/w/:ringKey/repairs` (zero `localStorage` on `/w/`).
 //   - Sends canonical `x-arcward-ring-spec` proof header on GET snapshot, SSE stream, and POST work ops.
 //   - Submits strictly closed `{ clientOpId, stepIndex, amount, playerPos }` work ops with bounded idempotent retries.
-//   - Handles `403 read_only`, `409 step_conflict` / `already_repaired`, `422 outside_site`, `429` caps,
-//     and cross-region SSE (`snapshot`, `repairProgress`, `repairComplete`) with clean abortable teardown.
+//   - Handles `401 invalid_identity`, `403 read_only` (ring-scoped grants, `#6771`), `409 step_conflict` /
+//     `already_repaired`, `422 outside_site`, `429` work cap vs `rate_limited`, and per-ring Durable Object
+//     SSE (`snapshot`, `repairProgress`, `repairComplete`) fanned out across isolates, with abortable teardown.
 import type { RingFault, RingFaultId, RingPos, RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import {
@@ -485,6 +486,17 @@ export function createSharedRepairBridge(
           pendingOps.delete(opKey);
           const code = rawBody && 'code' in rawBody ? rawBody.code : undefined;
 
+          // `#6771`: a tampered / unverifiable identity cookie is rejected before the grant check.
+          // Not a membership verdict, so do not latch read-only; a reload re-issues the cookie.
+          if (res.status === 401 || code === 'invalid_identity') {
+            return failStep(
+              faultId,
+              401,
+              'identity_invalid',
+              'Shared identity could not be verified — reload the page to rejoin this ring.',
+            );
+          }
+
           if (res.status === 403 || code === 'read_only') {
             mode = 'read-only';
             statusText = 'Read-only shared visit — repair membership required to submit steps.';
@@ -524,15 +536,29 @@ export function createSharedRepairBridge(
             );
           }
 
-          if (res.status === 429 || code === 'work_cap_exceeded') {
+          if (res.status === 429 || code === 'work_cap_exceeded' || code === 'rate_limited') {
+            // `#6771` distinguishes the per-fault hourly work cap (`work_cap_exceeded`) from the
+            // edge per-identity / per-IP request limiter (`rate_limited`, `Retry-After: 60`).
+            const rateLimited = code === 'rate_limited';
             const retryAfterS =
               (rawBody && 'retryAfterS' in rawBody ? rawBody.retryAfterS : undefined) ??
               parseHeaderRetryAfterS(res);
-            const waitText =
-              typeof retryAfterS === 'number' && Number.isFinite(retryAfterS)
-                ? `Hourly shared repair limit reached — try again in ${Math.max(1, Math.ceil(retryAfterS))} s.`
+            const hasWait = typeof retryAfterS === 'number' && Number.isFinite(retryAfterS);
+            const waitS = hasWait ? Math.max(1, Math.ceil(retryAfterS)) : 0;
+            const waitText = rateLimited
+              ? hasWait
+                ? `Too many shared repair requests — try again in ${waitS} s.`
+                : 'Too many shared repair requests — try again shortly.'
+              : hasWait
+                ? `Hourly shared repair limit reached — try again in ${waitS} s.`
                 : 'Hourly shared repair limit reached — try again shortly.';
-            return failStep(faultId, 429, 'work_cap_exceeded', waitText, retryAfterS);
+            return failStep(
+              faultId,
+              429,
+              rateLimited ? 'rate_limited' : 'work_cap_exceeded',
+              waitText,
+              retryAfterS,
+            );
           }
 
           return failStep(
