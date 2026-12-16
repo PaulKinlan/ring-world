@@ -29,4 +29,14 @@
   - `pnpm --filter @arcward/web exec vitest run --project node src/ring-repairs/shared-proof.test.ts src/ring-repairs/water-house.test.ts src/ring-repairs/model.test.ts`: `3/3` files, `13/13` tests passed in `3.22 s`.
   - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: `pnpm check passed on 346c04135 in 30 s` (`repo checks: 2.9 s` all `24` checks, `typecheck/lint/Node tests/build (affected): 26.8 s`, `@arcward/web:test:node`: `479/479` files / `2,920` tests, `bundle-budget: passed`).
   - `pnpm --filter @arcward/tool-check test`: `31/31` files, `233/233` tests passed.
-- **Stage 2 (`pnpm check` with browser suite):** pending `[chromium-slot]` grant.
+- **Stage 2 (browser verification, deployed preview gate check, & final `pnpm check`):**
+  - **Device / browser / preview environment:** `Darwin arm64`, Chromium headless WebGPU (`vendor: apple`, `architecture: metal-3`), Cloudflare preview URL `https://5bd881fb-arcward.kinlan-test.workers.dev` (`0` production writes).
+  - **Live preview checks:**
+    - Bare `/` (flags off): `0` `.aw-water-house` DOM nodes, `0` console/page errors.
+    - Shared world `/w/sill-weir?flags=hero-landmarks,ring-repairs`: `0` `.aw-water-house` DOM nodes, `0` `/repairs` network requests, `0` console/page errors (`/w/` strictly gated per `NO-GO` verdict).
+  - **Targeted browser proof:** `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/ring-repairs/shared-proof.browser.test.ts` -> `1/1` file, `2/2` tests passed in `2.57 s` (`465 ms` test run).
+  - **Reproduction commands:**
+    - `pnpm --filter @arcward/web exec vitest run --project node src/ring-repairs/shared-proof.test.ts`
+    - `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/ring-repairs/shared-proof.browser.test.ts`
+    - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check`
+  - **Full `pnpm check` on final merged head:** pending completion on final commit.
