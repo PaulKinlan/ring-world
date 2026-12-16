@@ -4,6 +4,7 @@
 // `evalBaseHeightNormalisedTs` when WASM compilation is unavailable.
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, TERRACE_STRENGTH } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import {
   decodeWasmBase64,
@@ -75,6 +76,23 @@ let pairRt: PairRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
 
+const probeIdle = createWasmIdleController(() => {
+  probeRt = null;
+});
+const pairIdle = createWasmIdleController(() => {
+  pairRt = null;
+});
+
+/** Releases cached journeys probe & pair WASM instances while keeping compiled Modules cached. */
+export function disposeJourneysWasmInstances(): void {
+  probeIdle.dispose();
+  pairIdle.dispose();
+}
+
+export function hasJourneysWasmInstancesForTests(): { probe: boolean; pair: boolean } {
+  return { probe: probeRt !== null, pair: pairRt !== null };
+}
+
 export function getJourneyProbeWasmBytes(): Uint8Array<ArrayBuffer> {
   if (probeBytes === null) probeBytes = decodeWasmBase64(PROBE_KERNEL_WASM_B64);
   return probeBytes;
@@ -128,7 +146,10 @@ function compileAndInstantiate(
 
 function getProbeRuntime(): ProbeRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (probeRt !== null) return probeRt;
+  if (probeRt !== null) {
+    probeIdle.touch();
+    return probeRt;
+  }
   const built = compileAndInstantiate(getJourneyProbeWasmBytes(), probeModule);
   if (built === null) return null;
   probeModule = built.mod;
@@ -145,6 +166,7 @@ function getProbeRuntime(): ProbeRuntime | null {
     evalBaseMaybeWater: exp.evalBaseMaybeWater as ProbeRuntime['evalBaseMaybeWater'],
     evalTerraceFinish: exp.evalTerraceFinish as ProbeRuntime['evalTerraceFinish'],
   };
+  probeIdle.touch();
   return probeRt;
 }
 
@@ -156,7 +178,10 @@ function computeBuilderBand(ctx: RingContext, u: number): number {
 
 function getPairRuntime(): PairRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (pairRt !== null) return pairRt;
+  if (pairRt !== null) {
+    pairIdle.touch();
+    return pairRt;
+  }
   const built = compileAndInstantiate(getJourneyPairWasmBytes(), pairModule);
   if (built === null) return null;
   pairModule = built.mod;
@@ -169,6 +194,7 @@ function getPairRuntime(): PairRuntime | null {
     pairOut: new Float64Array(buffer, 6928, 2),
     evalBasePair: exp.evalBasePair as PairRuntime['evalBasePair'],
   };
+  pairIdle.touch();
   return pairRt;
 }
 

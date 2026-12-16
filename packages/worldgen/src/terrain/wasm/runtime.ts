@@ -14,6 +14,7 @@ import {
   type RingContext,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { evalRimScale, snowLineForUAbs } from '../layers.ts';
 import { TERRAIN_KERNEL_WASM_B64 } from './bytes.ts';
 import {
@@ -85,6 +86,20 @@ let runtime: TerrainKernelRuntime | null = null;
 let wasmUnavailable = false;
 const rowBuilderScratch = { yB: 0, bands: 0 };
 
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Drops the live terrain kernel WASM instance and its linear memory while keeping the compiled module. */
+export function disposeTerrainWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Test helper returning true when the terrain kernel WASM instance is currently live. */
+export function hasTerrainWasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
+
 /** Returns the raw compiled `terrain-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getTerrainKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeWasmBase64(TERRAIN_KERNEL_WASM_B64);
@@ -125,7 +140,10 @@ export function seedTerrainKernelWasmModule(mod: WebAssembly.Module): void {
 }
 
 function getRuntime(): TerrainKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getTerrainKernelWasmModule();
   if (mod === null) return null;
@@ -164,6 +182,7 @@ function getRuntime(): TerrainKernelRuntime | null {
       matOut: new Uint8Array(buffer, 235648, TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES),
       lastCtxRef: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

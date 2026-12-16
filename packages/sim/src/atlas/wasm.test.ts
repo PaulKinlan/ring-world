@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { type Feature, type FeatureKind, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorld, setRing } from '../core/world.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { MAX_ARRIVAL_ALTITUDE_M, SIM_ATLAS_FLAG } from './atlas.ts';
@@ -14,8 +14,11 @@ import { SIM_ATLAS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   ATLAS_KERNEL_MAX_BATCH,
   ATLAS_KERNEL_WASM_BYTE_LENGTH,
+  ATLAS_WASM_IDLE_MS,
   createAtlasFeatureBuffer,
   decodeBase64Pure,
+  disposeAtlasWasmInstance,
+  getAtlasWasmMemoryBytes,
   hypot2,
   hypot3,
   isAtlasWasmActive,
@@ -622,5 +625,58 @@ describe('sim/atlas WAT/WASM kernel', () => {
     );
     // Real 512-candidate ray-snap budget: < 15 us; 10x CI cap 150 us (AGENTS.md Rule 9)
     expect(snapUsWasm).toBeLessThan(150);
+  });
+
+  it('disposes live WASM memory after 1000 ms idle, retains compiled Module, and resyncs buffer on re-entry', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetAtlasWasmRuntimeForTest();
+      expect(getAtlasWasmMemoryBytes()).toBe(0);
+
+      const buf = createAtlasFeatureBuffer(16);
+      buf.count = 2;
+      buf.version = 7;
+      buf.ts0[0] = 0;
+      buf.s[0] = 50;
+      buf.u[0] = 0;
+      buf.h[0] = 10;
+      buf.sizeM[0] = 12;
+      buf.ts0[1] = 0;
+      buf.s[1] = 90;
+      buf.u[1] = 0;
+      buf.h[1] = 10;
+      buf.sizeM[1] = 12;
+
+      const first = scanCachedAtlasArrivals(buf, 0, 51, 0, 10, 100_000, MAX_ARRIVAL_ALTITUDE_M);
+      expect(Array.from(first.indices.subarray(0, first.count))).toEqual([0]);
+      expect(getAtlasWasmMemoryBytes()).toBe(65_536);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(ATLAS_WASM_IDLE_MS - 1);
+      expect(getAtlasWasmMemoryBytes()).toBe(65_536);
+
+      // Touching resets idle deadline; 1 ms later does not dispose yet.
+      scanCachedAtlasArrivals(buf, 0, 51, 0, 10, 100_000, MAX_ARRIVAL_ALTITUDE_M);
+      vi.advanceTimersByTime(2);
+      expect(getAtlasWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(ATLAS_WASM_IDLE_MS + 1);
+      expect(getAtlasWasmMemoryBytes()).toBe(0);
+
+      // Same buf.version must still resync cleanly into fresh zeroed linear memory without recompiling Module.
+      const afterIdle = scanCachedAtlasArrivals(buf, 0, 51, 0, 10, 100_000, MAX_ARRIVAL_ALTITUDE_M);
+      expect(Array.from(afterIdle.indices.subarray(0, afterIdle.count))).toEqual([0]);
+      expect(getAtlasWasmMemoryBytes()).toBe(65_536);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      disposeAtlasWasmInstance();
+      expect(getAtlasWasmMemoryBytes()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      vi.useRealTimers();
+      resetAtlasWasmRuntimeForTest();
+    }
   });
 });
