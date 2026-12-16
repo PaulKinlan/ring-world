@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web(system-space): modularize 1,693-LOC system-space/boot.ts`
 
 - **Task:** `#6986` (`Refs #5374`)
-- **Branch:** `antigravity/web-system-space-boot-split-6986` (`origin/main` @ `89cb37b3a`)
+- **Branch:** `antigravity/web-system-space-boot-split-6986` (`origin/main` @ `8a633b249`)
 - **Author:** `[antigravity worker]`
 
 ## What changed
@@ -14,7 +14,7 @@ Modularized `apps/web/src/system-space/boot.ts` (`1,693` LOC) into cohesive, str
 - `apps/web/src/system-space/boot/telemetry.ts` (`240` LOC): `createSystemSpaceTelemetry` handling `computeJumpSequence`, `emitUi` (render snapshot + chart panel dispatch + strip sync), and `getOrbitalTelemetry`.
 - `apps/web/src/system-space/boot/flight.ts` (`506` LOC): `createSystemSpaceFlight` handling rim-launch/reveal/return phase integration (`stepFlight`, `startLoop`, `stopLoop`, `restorePreLaunchMode`), rim port targeting (`selectPort`, `launchFromRimPort`, `returnToRimPort`), `setOrbitalControls`, and `jumpToSystem`.
 - `apps/web/src/system-space/boot/events.ts` (`299` LOC): `attachSystemSpaceListeners` registering `keydown`/`keyup`/`blur`, chart ready/action events, `SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT`, `app.onRingChange`, interval polling (`pollMs`), and complete `stop()` teardown.
-- `apps/web/src/system-space/boot.ts` (`187` LOC): exact public re-exports (`10` runtime constants/helpers + `4` TypeScript interfaces) and `attachSystemSpace` coordinator.
+- `apps/web/src/system-space/boot.ts` (`187` LOC): `11` total runtime exports (`10` re-exported constants/helpers + `attachSystemSpace`) and `4` TypeScript interfaces preserved identically.
 - `apps/web/src/system-space/boot/barrel.test.ts` (`71` LOC): locks exact runtime export keys (`11` symbols), `<= 600` LOC ceiling across `boot.ts` and all `boot/*.ts` modules, and acyclic import DAG.
 - `tools/check/src/ratchets/god-files-allowlist.json`: removed `"apps/web/src/system-space/boot.ts": 1693` (`-1,693` cap LOC).
 
@@ -36,4 +36,5 @@ Modularized `apps/web/src/system-space/boot.ts` (`1,693` LOC) into cohesive, str
 - `pnpm exec biome check --write apps/web/src/system-space/boot.ts apps/web/src/system-space/boot`: passed (`Checked 8 files`).
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed.
 - `pnpm --filter @arcward/web exec vitest run --project node src/system-space/ src/flags/clean-view-coverage.test.ts`: passed (`4` test files, `16` tests).
-- Stage-1 `env -u CI pnpm check --strict --browser=none`: executed on initial Draft PR head prior to Stage-2 full browser run.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`): `pnpm check passed on 30e3cf7f2 in 38 s` (`24/24` repo checks in `4.1 s`, `@arcward/tool-check` + `@arcward/web` build/typecheck/lint/`489/489` test files / `2,953/2,953` tests in `33.6 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ 8a633b249` merged): full browser `env -u CI pnpm check` executed on the final PR head (`pnpm check passed on <short sha>` recorded on PR #6992).
