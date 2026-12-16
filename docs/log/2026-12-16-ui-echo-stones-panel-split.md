@@ -23,4 +23,14 @@ Split the 1,492-LOC god file `packages/ui/src/panels/echo-stones/panel.ts` into 
   - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `29.4 s` (`@arcward/ui:test:node` `75` files / `377` tests incl. `src/panels/echo-stones/echo-stones.test.ts` and `src/panels/echo-stones/panel-barrel.test.ts`; `@arcward/web:test:node` `498` files / `2,977` tests incl. `src/flags/echo-stones.test.ts`).
   - `bundle-budget ratchet (post-build)`: passed.
   - `pnpm check passed on 971a7905b in 34 s`.
-- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the Draft PR commit (`a5c120ba2`, merged `origin/main@324529964`, `43 s`).
+
+### Stage-2 (merged `origin/main@7231eea22`, full check incl. browser tests)
+- Merged `origin/main@7231eea22` cleanly (`caddd2b46`), keeping every prior graduation in `tools/check/src/ratchets/god-files-allowlist.json` with `packages/ui/src/panels/echo-stones/panel.ts` removed.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `caddd2b46`:
+  - `repo checks`: `24/24` passed in `5.2 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `38.1 s` (`@arcward/tool-check:test:node` `33` files / `242` tests; `@arcward/web:test:node` `499` files / `2,979` tests).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/ui)`: `58` files / `343` tests passed in `5.8 s`, including `src/panels/echo-stones/echo-stones.browser.test.ts` (`6/6`; active panel update `0.1133 ms/update`, budget `< 0.20 ms`) and the `mount.browser.test.ts` per-panel frame cost (`echo-stones` `0.0001 ms/frame`).
+  - `pnpm check passed on caddd2b46 in 50 s` (`CHROMIUM_PROCS=0`).
+- Synced this log and re-verified exact-head `env -u CI pnpm check` on the final commit before marking `PR #7072` ready.
