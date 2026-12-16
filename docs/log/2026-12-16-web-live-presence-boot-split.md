@@ -23,4 +23,16 @@ Split the 1,447-LOC god file `apps/web/src/live-presence/boot.ts` into cohesive,
   - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks passed in `33.41 s` (`@arcward/web:test:node` `499` files / `2,977` tests passed including `src/flags/clean-view-coverage.test.ts`, `src/live-presence/live-presence.test.ts`, `src/live-presence/boot-barrel.test.ts`, `src/scenic-tour/routes-barrel.test.ts`, and `dev/worklet-dist.test.ts`).
   - `bundle-budget ratchet (post-build)`: passed.
   - `pnpm check passed on 6a22912e2 in 38 s`.
-- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit (`b8b19c4af` in `9 s`).
+
+### Stage-2 (merged `origin/main@51f8da5b5`, full check incl. browser tests)
+- Merged `origin/main@51f8da5b5` cleanly (`dba6a284e`).
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `dba6a284e`:
+  - `repo checks`: `24/24` passed in `4.7 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks passed in `36.6 s` (`@arcward/tool-check:test:node` `33` files / `242` tests; `@arcward/web:test:node` `499` files / `2,979` tests).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/collector)`: `2/2` tasks passed in `6.6 s` (`1/1` bundled CSP/first-frame browser test).
+  - `browser tests (targeted: @arcward/web, 9 affected + 3 smoke test(s))`: `11` files / `47` tests passed in `10.0 s`.
+  - `browser tests (targeted copy fallback: @arcward/web)`: `6` files / `31` tests passed in `6.9 s`.
+  - `pnpm check passed on dba6a284e in 66 s` (`CHROMIUM_PROCS=0`).
+- Synced this log and re-verified exact-head `env -u CI pnpm check` on the final commit before marking `PR #7060` ready.
