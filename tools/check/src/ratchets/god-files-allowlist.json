@@ -25,7 +25,6 @@
   "apps/web/src/audio-compass/boot.ts": 1268,
   "apps/web/src/audio-compass/radar.ts": 1059,
   "apps/web/src/audio-compass/synth.ts": 617,
-  "apps/web/src/building/boot.ts": 1839,
   "apps/web/src/cairns/boot.ts": 900,
   "apps/web/src/caves-lighting/boot.ts": 984,
   "apps/web/src/chord-drive/boot.ts": 1203,
