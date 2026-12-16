@@ -12,14 +12,14 @@ import {
   tilesMetric,
 } from '@arcward/core';
 import { flushAll, initObs, stopObs } from '@arcward/obs';
-import { ringKey as computeRingKey } from '@arcward/ringspec';
+import { ringKey as computeRingKey, ringSpecFromName } from '@arcward/ringspec';
 import { CancelledError } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import { computeCraftLookaheadInto, createCraftLookaheadVector } from '../craft/lookahead.ts';
 import { defaultCraftTelemetry } from '../craft/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { TILE_UPLOAD_BYTES, TileLayerPool } from './cache.ts';
-import type { SelectedTile } from './select.ts';
+import { type SelectedTile, selectTiles } from './select.ts';
 import {
   type CraftTileBiasContext,
   type TileJobClient,
@@ -672,5 +672,193 @@ describe('terrain TileStreamer', () => {
     expect(levels).toContain(0);
     expect(levels).toContain(6);
     expect(levels.every((lvl) => lvl <= 6)).toBe(true);
+  });
+
+  it('converges to zero fallbacks after high-speed flight descent on a saturated 256-slot cache with surround roots (#7009)', async () => {
+    const ring = ringSpecFromName('gosni-monbol', {
+      class: 'small',
+      terrainVersion: 2,
+    }).spec;
+    const ringKey = 'ring-flight-descent-7009';
+    const pool = new MockJobPool();
+    const cache = new TileLayerPool(256);
+    const streamer = new TileStreamer(pool);
+
+    const completeAllPending = () => {
+      for (const id of [...pool.entries.keys()]) {
+        pool.completeTile(id, 80);
+      }
+    };
+
+    // Build 25 surrounding L12 look-ahead roots like updateTerrainLookAhead emits during flight.
+    const surroundRoots: SelectedTile[] = [];
+    for (let dts = -2; dts <= 2; dts++) {
+      for (let dtu = -2; dtu <= 2; dtu++) {
+        surroundRoots.push(sel({ level: 12, ts: (dts + 64) % 2, tu: dtu }, 1 + Math.abs(dts) * 100, 1000));
+      }
+    }
+
+    // Phase 1: High-altitude flight saturates the 256-slot pool with coarse tiles + surround roots.
+    let frame = 1;
+    for (const alt of [2500, 1200, 450]) {
+      const flightSel = selectTiles({
+        ring,
+        cam: { ts0: 2040, s: 36, u: -158, h: alt },
+        yaw: (334 * Math.PI) / 180,
+        pitch: -0.15,
+        fovRad: 1.2,
+        aspect: 2880 / 1640,
+        viewportHeight: 1640,
+        quality: 'low',
+        refH: 79,
+        maxTiles: 256,
+      });
+      for (let step = 0; step < 6; step++) {
+        streamer.update(
+          flightSel,
+          cache,
+          ring,
+          ringKey,
+          frame++,
+          frame * 16,
+          TILE_UPLOAD_BYTES * 32,
+          undefined,
+          flightSel.length,
+          surroundRoots,
+          surroundRoots.length,
+        );
+        completeAllPending();
+        await flushMicrotasks();
+      }
+    }
+    expect(cache.size).toBe(256);
+
+    // Phase 2: Descend to ground level (h=79 m, looking slightly up the wooded hillside).
+    // Before #7009, pinned safety/surround roots deadlocked near L0-L2 uploads on coarse fallbacks.
+    const groundSel = selectTiles({
+      ring,
+      cam: { ts0: 2040, s: 36, u: -158, h: 79.3 },
+      yaw: (334 * Math.PI) / 180,
+      pitch: (20.1 * Math.PI) / 180,
+      fovRad: 1.2,
+      aspect: 2880 / 1640,
+      viewportHeight: 1640,
+      quality: 'low',
+      refH: 79,
+      maxTiles: 256,
+    });
+    expect(groundSel.length).toBeGreaterThan(200);
+
+    let draws: readonly ReturnType<TileStreamer['update']>[number][] = [];
+    for (let step = 0; step < 40; step++) {
+      draws = streamer.update(
+        groundSel,
+        cache,
+        ring,
+        ringKey,
+        frame++,
+        frame * 16,
+        TILE_UPLOAD_BYTES * 32,
+        undefined,
+        groundSel.length,
+        surroundRoots,
+        surroundRoots.length,
+      );
+      completeAllPending();
+      await flushMicrotasks();
+    }
+
+    expect(draws.length).toBe(groundSel.length);
+    expect(streamer.stats.missingDraws).toBe(0);
+    expect(streamer.stats.fallbackDraws).toBe(0);
+    expect(streamer.stats.readyQueue).toBe(0);
+    for (const d of draws) {
+      if (d.selected.key.level <= 2) {
+        expect(d.residentLevel).toBe(d.selected.key.level);
+      }
+    }
+  });
+
+  it('reclaims a sole-dependent L12 root fallback and prioritizes near leaves over distant exact tiles and surround roots (#7009)', async () => {
+    const ring = debugRing();
+    const ringKey = 'ring-tier-evict-7009';
+    const pool = new MockJobPool();
+    // capacity = 64 activates root protection (`cache.capacity >= 64`).
+    const cache = new TileLayerPool(64);
+    const streamer = new TileStreamer(pool);
+
+    const mkTile = (key: TileKey, h: number): TileData => ({
+      key,
+      ringKey,
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    // Seed 63 distant exact tiles + 1 L12 root backing a single near L0 leaf.
+    const selected: SelectedTile[] = [];
+    for (let i = 0; i < 63; i++) {
+      const k: TileKey = { level: 8, ts: i + 10, tu: 0 };
+      cache.allocate(mkTile(k, 10), 1);
+      selected.push(sel(k, 40_000 + i * 500, 18));
+    }
+    const rootKey: TileKey = { level: 12, ts: 0, tu: 0 };
+    cache.allocate(mkTile(rootKey, 5), 1);
+    const nearLeaf: TileKey = { level: 0, ts: 0, tu: 0 };
+    selected.push(sel(nearLeaf, 25, 320));
+
+    // Also include an extra missing near leaf so selected.length (65) > capacity (64) exercises Tier 3,
+    // plus an off-screen surround root that must never preempt near leaves or trigger requests when full.
+    const nearLeaf2: TileKey = { level: 0, ts: 1, tu: 0 };
+    selected.push(sel(nearLeaf2, 35, 280));
+    const surroundRoot = sel({ level: 12, ts: 1, tu: 1 }, 100, 1000);
+
+    // Frame 2: nearLeaf & nearLeaf2 fall back to rootKey (12/0/0); surround root is skipped when full.
+    streamer.update(
+      selected,
+      cache,
+      ring,
+      ringKey,
+      2,
+      100,
+      TILE_UPLOAD_BYTES * 8,
+      undefined,
+      selected.length,
+      [surroundRoot],
+      1,
+    );
+    expect(streamer.stats.fallbackDraws).toBe(2);
+    const submittedKeys = pool.submitted
+      .filter((e): e is MockEntry & { job: Extract<GenJob, { kind: 'genTile' }> } => e.job.kind === 'genTile')
+      .map((e) => tileKeyString(e.job.key));
+    expect(submittedKeys).toContain('0/0/0');
+    expect(submittedKeys).toContain('0/1/0');
+    expect(submittedKeys).not.toContain('12/1/1');
+
+    // Complete both near L0 leaves.
+    for (const id of [...pool.entries.keys()]) {
+      pool.completeTile(id, 90);
+    }
+    await flushMicrotasks();
+
+    // Frame 3: both urgent near L0 leaves MUST upload (Tier 3 evicts furthest L8 tile + Tier 2 replaces L12 root).
+    const draws = streamer.update(
+      selected,
+      cache,
+      ring,
+      ringKey,
+      3,
+      116,
+      TILE_UPLOAD_BYTES * 8,
+      undefined,
+      selected.length,
+      [surroundRoot],
+      1,
+    );
+    const nearDraw1 = draws.find((d) => tileKeyString(d.selected.key) === '0/0/0');
+    const nearDraw2 = draws.find((d) => tileKeyString(d.selected.key) === '0/1/0');
+    expect(nearDraw1?.residentLevel).toBe(0);
+    expect(nearDraw2?.residentLevel).toBe(0);
   });
 });
