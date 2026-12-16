@@ -20,4 +20,6 @@ Split `apps/web/src/field-guide/boot.ts` (`1,495` LOC) into cohesive, strictly a
 ## Verification
 
 - `pnpm --filter @arcward/web exec vitest run --project node src/field-guide/ src/flags/defer-slice-2c.test.ts src/flags/clean-view-coverage.test.ts src/tool-dock/field-guide-launcher.test.ts`: `7/7` test files, `34/34` tests passed (`4.11s`).
-- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: pending execution on commit.
+- `pnpm --filter @arcward/web typecheck` and `node tools/check/src/cli.ts`: passed (`24/24` repo checks).
+- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `7d9d4716f` in `51 s` (`repo checks: passed in 3.3 s`; `@arcward/web:test:node`: `493` files / `2,961` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
+- Stage-2 Chromium + full `pnpm check --strict`: pending `[chromium-slot]` grant.
