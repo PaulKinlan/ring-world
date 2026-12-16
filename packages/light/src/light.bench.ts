@@ -1,7 +1,7 @@
 // Apples-to-apples pure-TS vs. light-kernel.wasm lifecycle benchmark suite for @arcward/light (#5641).
 // Measures Design 70 metrics: cold decode/compile/instantiate, linear memory residency (2 pages,
-// unbounded max), scalar (50k) and batch (1024) speedups across squares/orbital/artificial/faults,
-// spectacle almanac timing, 0-ULP parity, and amortized break-even N_amortize.
+// bounded max 2, 1000ms idle-disposable), scalar (50k) and batch (1024) speedups across
+// squares/orbital/artificial/faults, spectacle almanac timing, 0-ULP parity, and amortized break-even N_amortize.
 import type { RingFault } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { expect, test } from 'vitest';
@@ -303,21 +303,27 @@ test('light: scalar (5k sampled, 50k projected) pure-TS vs light-kernel.wasm acr
   };
 
   // Note: scalar `squares`, `orbital`, and `artificial` (including faulted scalar) route directly
-  // to pure TS per Design 70 (#6586, #6704), so their `(TS)` and `(WASM)` rows both execute the
-  // pure-TS path while `lightAtBatchInto` keeps `light-kernel.wasm` lazy for SoA batches.
+  // to pure TS per Design 70 (#6586, #6704), so both scalar rows execute the pure-TS path while
+  // `lightAtBatchInto` exercises `light-kernel.wasm` SIMD for SoA batches.
   const r = await bench.compare(
-    bench('squares 5k (TS)', () => runScalar(SPEC_SQUARES, true)),
-    bench('squares 5k (WASM)', () => runScalar(SPEC_SQUARES, false)),
+    bench('squares 5k (scalar forced-ts)', () => runScalar(SPEC_SQUARES, true)),
+    bench('squares 5k (scalar default-route)', () => runScalar(SPEC_SQUARES, false)),
     bench('squares 5k (cached)', () => runCached(SPEC_SQUARES)),
-    bench('orbital 5k (TS)', () => runScalar(SPEC_ORBITAL, true)),
-    bench('orbital 5k (WASM)', () => runScalar(SPEC_ORBITAL, false)),
-    bench('artificial 5k (TS)', () => runScalar(SPEC_ARTIFICIAL, true)),
-    bench('artificial 5k (WASM)', () => runScalar(SPEC_ARTIFICIAL, false)),
-    bench('artificial 5k moving-t (TS)', () => runScalarMovingT(SPEC_ARTIFICIAL, true)),
-    bench('artificial 5k moving-t (WASM)', () => runScalarMovingT(SPEC_ARTIFICIAL, false)),
+    bench('orbital 5k (scalar forced-ts)', () => runScalar(SPEC_ORBITAL, true)),
+    bench('orbital 5k (scalar default-route)', () => runScalar(SPEC_ORBITAL, false)),
+    bench('artificial 5k (scalar forced-ts)', () => runScalar(SPEC_ARTIFICIAL, true)),
+    bench('artificial 5k (scalar default-route)', () => runScalar(SPEC_ARTIFICIAL, false)),
+    bench('artificial 5k moving-t (scalar forced-ts)', () =>
+      runScalarMovingT(SPEC_ARTIFICIAL, true),
+    ),
+    bench('artificial 5k moving-t (scalar default-route)', () =>
+      runScalarMovingT(SPEC_ARTIFICIAL, false),
+    ),
     bench('artificial 5k (cached)', () => runCached(SPEC_ARTIFICIAL)),
-    bench('squares+8faults 5k (TS)', () => runScalar(SPEC_SQUARES, true, COMPILED_SQUARES_FAULTS)),
-    bench('squares+8faults 5k (WASM)', () =>
+    bench('squares+8faults 5k (scalar forced-ts)', () =>
+      runScalar(SPEC_SQUARES, true, COMPILED_SQUARES_FAULTS),
+    ),
+    bench('squares+8faults 5k (scalar default-route)', () =>
       runScalar(SPEC_SQUARES, false, COMPILED_SQUARES_FAULTS),
     ),
     { time: 80, warmupTime: 25, iterations: 6 },
@@ -330,16 +336,11 @@ test('light: scalar (5k sampled, 50k projected) pure-TS vs light-kernel.wasm acr
     'artificial 5k moving-t',
     'squares+8faults 5k',
   ] as const) {
-    const tsMs = r.get(`${key} (TS)`).latency.mean * SCALAR_PROJECT_SCALE;
-    const wMs = r.get(`${key} (WASM)`).latency.mean * SCALAR_PROJECT_SCALE;
-    const speedup = tsMs / wMs;
-    const savedPerCallMs = (tsMs - wMs) / 50_000;
-    const nAmortize =
-      savedPerCallMs > 0
-        ? Math.ceil(measuredColdTotalMs / savedPerCallMs)
-        : Number.POSITIVE_INFINITY;
+    const forcedTsMs = r.get(`${key} (scalar forced-ts)`).latency.mean * SCALAR_PROJECT_SCALE;
+    const defaultMs = r.get(`${key} (scalar default-route)`).latency.mean * SCALAR_PROJECT_SCALE;
+    const ratio = forcedTsMs / defaultMs;
     console.log(
-      `[light-scalar-50k-proj] ${key.padEnd(22)} ts=${tsMs.toFixed(3)}ms wasm=${wMs.toFixed(3)}ms speedup=${speedup.toFixed(2)}x N_amortize=${Number.isFinite(nAmortize) ? nAmortize : 'INF'}`,
+      `[light-scalar-50k-proj] ${key.padEnd(22)} forcedTs=${forcedTsMs.toFixed(3)}ms defaultRoute=${defaultMs.toFixed(3)}ms ratio=${ratio.toFixed(2)}x`,
     );
   }
   expect(Number.isFinite(sink)).toBe(true);
