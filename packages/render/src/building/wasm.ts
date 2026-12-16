@@ -1,5 +1,5 @@
 // Synchronous WAT/WASM accelerator for `?flags=building` (`packBuildingBatchInto` &
-// `buildAllBuildingMeshes`), backed by `building-kernel.wasm` (2,768 B <= 4,096 B, 0 imports).
+// `buildAllBuildingMeshes`), backed by `building-kernel.wasm` (<= 4,096 B, 0 imports, 8 pages).
 // Falls back transparently to scalar TS in `workerd` or environments disallowing sync WebAssembly.
 
 import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../wasm-idle.ts';
@@ -17,6 +17,10 @@ import { BUILDING_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 
 export const BUILDING_WASM_MAX_INPUT = 8192;
 export const BUILDING_WASM_MAX_VISIBLE = 4096;
+export const BUILDING_WASM_MEMORY_PAGES = 8;
+const BUILDING_WASM_CHUNK_CAP = 4096;
+const LOCAL_PART_COUNT = BUILDING_PART_COUNT;
+const LOCAL_INSTANCE_FLOATS = BUILDING_INSTANCE_FLOATS;
 
 const FLAG_HAS_TS0 = 1;
 const FLAG_HAS_SCALE = 2;
@@ -32,6 +36,7 @@ const FLAG_HAS_TINT_G = 1024;
 const FLAG_HAS_TINT_B = 2048;
 const FLAG_HAS_PROVINCE = 4096;
 const FLAG_HAS_PREVIEW = 8192;
+const FLAG_GATHERED_SRC = 16384;
 
 const COUNTS_I32 = 64 >> 2;
 const OFFSETS_I32 = 96 >> 2;
@@ -39,31 +44,48 @@ const MESH_STATE_I32 = 160 >> 2;
 const GHOST_COUNTS_I32 = 176 >> 2;
 const GHOST_OFFSETS_I32 = 208 >> 2;
 
+// Aliased 256 KiB region (1024..263167): Pass-1 TS0/S/U, Mesh verts/indices, Pass-2 OUT_INST.
 const IN_TS0_F64 = 1024 >> 3;
-const IN_S_F64 = 66560 >> 3;
-const IN_U_F64 = 132096 >> 3;
-const IN_H_F32 = 197632 >> 2;
-const IN_YAW_F32 = 230400 >> 2;
-const IN_PITCH_F32 = 263168 >> 2;
-const IN_SX_F32 = 295936 >> 2;
-const IN_SY_F32 = 328704 >> 2;
-const IN_SZ_F32 = 361472 >> 2;
-const IN_SCALE_F32 = 394240 >> 2;
-const IN_TINT_R_F32 = 427008 >> 2;
-const IN_TINT_G_F32 = 459776 >> 2;
-const IN_TINT_B_F32 = 492544 >> 2;
-const IN_WEATHER_F32 = 525312 >> 2;
-const IN_SEED_U32 = 558080 >> 2;
-const IN_KIND_U8 = 590848;
-const IN_SHELTERED_U8 = 599040;
-const IN_PREVIEW_U8 = 960512;
+const IN_S_F64 = 33792 >> 3;
+const IN_U_F64 = 66560 >> 3;
+const MESH_VERTS_F32 = 1024 >> 2;
+const MESH_INDICES_U16 = 33792 >> 1;
+const OUT_INST_F32 = 1024 >> 2;
 
-const OUT_INST_F32 = 656384 >> 2;
-const MESH_VERTS_F32 = 918528 >> 2;
-const MESH_INDICES_U16 = 951296 >> 1;
+// Persistent columns + visible buckets (263168..521215) for CAP_P2 = 4096.
+const IN_H_F32 = 263168 >> 2;
+const IN_YAW_F32 = 279552 >> 2;
+const IN_PITCH_F32 = 295936 >> 2;
+const IN_SX_F32 = 312320 >> 2;
+const IN_SY_F32 = 328704 >> 2;
+const IN_SZ_F32 = 345088 >> 2;
+const IN_SCALE_F32 = 361472 >> 2;
+const IN_TINT_R_F32 = 377856 >> 2;
+const IN_TINT_G_F32 = 394240 >> 2;
+const IN_TINT_B_F32 = 410624 >> 2;
+const IN_WEATHER_F32 = 427008 >> 2;
+const IN_SEED_U32 = 443392 >> 2;
+const IN_KIND_U8 = 459776;
+const IN_SHELTERED_U8 = 463872;
+const IN_PREVIEW_U8 = 467968;
+const B_IDX_I32 = 472064 >> 2;
 
 interface BuildingKernelExports {
   readonly mem: WebAssembly.Memory;
+  cull_reset(): void;
+  cull_chunk(
+    baseIdx: number,
+    limit: number,
+    maxCap: number,
+    camTs0: number,
+    camS: number,
+    camU: number,
+    camH: number,
+    circM: number,
+    maxDistSq: number,
+    flags: number,
+  ): number;
+  pack_visible(flags: number, provR: number, provG: number, provB: number): number;
   pack_building_batch(
     limit: number,
     maxCap: number,
@@ -114,9 +136,14 @@ const idleCtrl = createWasmIdleController(() => {
   runtime = null;
 }, RENDER_WASM_TIER1_IDLE_MS);
 
-/** Releases the 16-page building WASM instance while keeping the compiled Module cached. */
+/** Releases the 8-page building WASM instance while keeping the compiled Module cached. */
 export function disposeBuildingWasmInstance(): void {
   idleCtrl.dispose();
+}
+
+/** Reports current active WASM linear memory bytes (`0` when idle-disposed). */
+export function getBuildingWasmMemoryBytesForTest(): number {
+  return runtime ? runtime.exports.mem.buffer.byteLength : 0;
 }
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
@@ -176,23 +203,82 @@ export function setBuildingWasmDisabled(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
-function copyF64Column(
+function copyF64Range(
   dst: Float64Array,
   dstOff: number,
   src: Float64Array | Float32Array | Int32Array,
+  srcOff: number,
   count: number,
 ): void {
   if (src instanceof Float64Array) {
-    dst.set(src.subarray(0, count), dstOff);
+    dst.set(src.subarray(srcOff, srcOff + count), dstOff);
     return;
   }
   for (let i = 0; i < count; i++) {
-    dst[dstOff + i] = src[i] ?? 0;
+    dst[dstOff + i] = src[srcOff + i] ?? 0;
+  }
+}
+
+function copyKindSlice(
+  dst: Uint8Array,
+  dstOff: number,
+  src: NonNullable<BuildingRenderBatch['kindId']>,
+  srcOff: number,
+  count: number,
+): void {
+  if (src instanceof Uint8Array) {
+    dst.set(src.subarray(srcOff, srcOff + count), dstOff);
+    return;
+  }
+  for (let i = 0; i < count; i++) {
+    const k = src[srcOff + i] ?? 0;
+    dst[dstOff + i] = k > 4 ? 4 : Math.max(k, 0);
+  }
+}
+
+function copyPreviewSlice(
+  dst: Uint8Array,
+  dstOff: number,
+  src: NonNullable<BuildingRenderBatch['preview']>,
+  srcOff: number,
+  count: number,
+): void {
+  if (src instanceof Uint8Array) {
+    dst.set(src.subarray(srcOff, srcOff + count), dstOff);
+    return;
+  }
+  for (let i = 0; i < count; i++) {
+    const pv = src[srcOff + i];
+    dst[dstOff + i] = pv === 1 || pv === 2 || pv === 3 ? pv : 0;
+  }
+}
+
+function gatherF32(
+  dst: Float32Array,
+  dstOff: number,
+  src: ArrayLike<number>,
+  idx: Int32Array,
+  count: number,
+): void {
+  for (let k = 0; k < count; k++) {
+    dst[dstOff + k] = src[idx[k] as number] as number;
+  }
+}
+
+function gatherU32(
+  dst: Uint32Array,
+  dstOff: number,
+  src: ArrayLike<number>,
+  idx: Int32Array,
+  count: number,
+): void {
+  for (let k = 0; k < count; k++) {
+    dst[dstOff + k] = src[idx[k] as number] as number;
   }
 }
 
 /**
- * Runs Float64 wrap culling, bucket counting, prefix sums, and 64 B instance packing in WAT/WASM.
+ * Runs Float64 SIMD wrap culling, bucket counting, prefix sums, and 64 B SIMD packing in WAT/WASM.
  * Returns visible count when accelerated, or `-1` when caller should run scalar TS fallback.
  */
 export function packBuildingBatchWithWasm(
@@ -231,7 +317,6 @@ export function packBuildingBatchWithWasm(
   const tintGArr = batch.tintG;
   const tintBArr = batch.tintB;
 
-  // Preserve exact scalar semantics on malformed short optional buffers.
   if (
     (ts0Arr && ts0Arr.length < limit) ||
     (scaleArr && scaleArr.length < limit) ||
@@ -251,79 +336,19 @@ export function packBuildingBatchWithWasm(
   }
 
   let flags = 0;
-  copyF64Column(rt.f64, IN_S_F64, batch.s, limit);
-  rt.f64.set(batch.u.subarray(0, limit), IN_U_F64);
-  rt.f32.set(batch.h.subarray(0, limit), IN_H_F32);
-  rt.f32.set(batch.yawRad.subarray(0, limit), IN_YAW_F32);
-
-  if (kindsArr instanceof Uint8Array) {
-    rt.u8.set(kindsArr.subarray(0, limit), IN_KIND_U8);
-  } else {
-    for (let i = 0; i < limit; i++) {
-      const k = kindsArr[i] ?? 0;
-      rt.u8[IN_KIND_U8 + i] = k > 4 ? 4 : Math.max(k, 0);
-    }
-  }
-
-  if (ts0Arr) {
-    flags |= FLAG_HAS_TS0;
-    copyF64Column(rt.f64, IN_TS0_F64, ts0Arr, limit);
-  }
-  if (scaleArr) {
-    flags |= FLAG_HAS_SCALE;
-    rt.f32.set(scaleArr.subarray(0, limit), IN_SCALE_F32);
-  }
-  if (sxArr) {
-    flags |= FLAG_HAS_SX;
-    rt.f32.set(sxArr.subarray(0, limit), IN_SX_F32);
-  }
-  if (syArr) {
-    flags |= FLAG_HAS_SY;
-    rt.f32.set(syArr.subarray(0, limit), IN_SY_F32);
-  }
-  if (szArr) {
-    flags |= FLAG_HAS_SZ;
-    rt.f32.set(szArr.subarray(0, limit), IN_SZ_F32);
-  }
-  if (pitchArr) {
-    flags |= FLAG_HAS_PITCH;
-    rt.f32.set(pitchArr.subarray(0, limit), IN_PITCH_F32);
-  }
-  if (shelteredArr) {
-    flags |= FLAG_HAS_SHELTERED;
-    rt.u8.set(shelteredArr.subarray(0, limit), IN_SHELTERED_U8);
-  }
-  if (weatherArr) {
-    flags |= FLAG_HAS_WEATHER;
-    rt.f32.set(weatherArr.subarray(0, limit), IN_WEATHER_F32);
-  }
-  if (seedArr) {
-    flags |= FLAG_HAS_SEED;
-    rt.u32.set(seedArr.subarray(0, limit), IN_SEED_U32);
-  }
-  if (previewArr) {
-    flags |= FLAG_HAS_PREVIEW;
-    if (previewArr instanceof Uint8Array) {
-      rt.u8.set(previewArr.subarray(0, limit), IN_PREVIEW_U8);
-    } else {
-      for (let i = 0; i < limit; i++) {
-        const pv = previewArr[i];
-        rt.u8[IN_PREVIEW_U8 + i] = pv === 1 || pv === 2 || pv === 3 ? pv : 0;
-      }
-    }
-  }
-  if (tintRArr) {
-    flags |= FLAG_HAS_TINT_R;
-    rt.f32.set(tintRArr.subarray(0, limit), IN_TINT_R_F32);
-  }
-  if (tintGArr) {
-    flags |= FLAG_HAS_TINT_G;
-    rt.f32.set(tintGArr.subarray(0, limit), IN_TINT_G_F32);
-  }
-  if (tintBArr) {
-    flags |= FLAG_HAS_TINT_B;
-    rt.f32.set(tintBArr.subarray(0, limit), IN_TINT_B_F32);
-  }
+  if (ts0Arr) flags |= FLAG_HAS_TS0;
+  if (scaleArr) flags |= FLAG_HAS_SCALE;
+  if (sxArr) flags |= FLAG_HAS_SX;
+  if (syArr) flags |= FLAG_HAS_SY;
+  if (szArr) flags |= FLAG_HAS_SZ;
+  if (pitchArr) flags |= FLAG_HAS_PITCH;
+  if (shelteredArr) flags |= FLAG_HAS_SHELTERED;
+  if (weatherArr) flags |= FLAG_HAS_WEATHER;
+  if (seedArr) flags |= FLAG_HAS_SEED;
+  if (previewArr) flags |= FLAG_HAS_PREVIEW;
+  if (tintRArr) flags |= FLAG_HAS_TINT_R;
+  if (tintGArr) flags |= FLAG_HAS_TINT_G;
+  if (tintBArr) flags |= FLAG_HAS_TINT_B;
 
   let provR = 0;
   let provG = 0;
@@ -335,22 +360,102 @@ export function packBuildingBatchWithWasm(
     provB = batch.provinceTint[2];
   }
 
-  const visible = rt.exports.pack_building_batch(
-    limit,
-    maxCap,
-    camTs0,
-    camS,
-    camU,
-    camH,
-    circumferenceM,
-    maxDistSq,
-    flags,
-    provR,
-    provG,
-    provB,
-  );
+  let visible = 0;
+  if (limit <= BUILDING_WASM_CHUNK_CAP) {
+    copyF64Range(rt.f64, IN_S_F64, batch.s, 0, limit);
+    rt.f64.set(batch.u.subarray(0, limit), IN_U_F64);
+    rt.f32.set(batch.h.subarray(0, limit), IN_H_F32);
+    rt.f32.set(batch.yawRad.subarray(0, limit), IN_YAW_F32);
+    copyKindSlice(rt.u8, IN_KIND_U8, kindsArr, 0, limit);
 
-  for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+    if (ts0Arr) copyF64Range(rt.f64, IN_TS0_F64, ts0Arr, 0, limit);
+    if (scaleArr) rt.f32.set(scaleArr.subarray(0, limit), IN_SCALE_F32);
+    if (sxArr) rt.f32.set(sxArr.subarray(0, limit), IN_SX_F32);
+    if (syArr) rt.f32.set(syArr.subarray(0, limit), IN_SY_F32);
+    if (szArr) rt.f32.set(szArr.subarray(0, limit), IN_SZ_F32);
+    if (pitchArr) rt.f32.set(pitchArr.subarray(0, limit), IN_PITCH_F32);
+    if (shelteredArr) rt.u8.set(shelteredArr.subarray(0, limit), IN_SHELTERED_U8);
+    if (weatherArr) rt.f32.set(weatherArr.subarray(0, limit), IN_WEATHER_F32);
+    if (seedArr) rt.u32.set(seedArr.subarray(0, limit), IN_SEED_U32);
+    if (previewArr) copyPreviewSlice(rt.u8, IN_PREVIEW_U8, previewArr, 0, limit);
+    if (tintRArr) rt.f32.set(tintRArr.subarray(0, limit), IN_TINT_R_F32);
+    if (tintGArr) rt.f32.set(tintGArr.subarray(0, limit), IN_TINT_G_F32);
+    if (tintBArr) rt.f32.set(tintBArr.subarray(0, limit), IN_TINT_B_F32);
+
+    visible = rt.exports.pack_building_batch(
+      limit,
+      maxCap,
+      camTs0,
+      camS,
+      camU,
+      camH,
+      circumferenceM,
+      maxDistSq,
+      flags,
+      provR,
+      provG,
+      provB,
+    );
+  } else {
+    rt.exports.cull_reset();
+    for (let off = 0; off < limit; off += BUILDING_WASM_CHUNK_CAP) {
+      const len = Math.min(BUILDING_WASM_CHUNK_CAP, limit - off);
+      if (ts0Arr) copyF64Range(rt.f64, IN_TS0_F64, ts0Arr, off, len);
+      copyF64Range(rt.f64, IN_S_F64, batch.s, off, len);
+      rt.f64.set(batch.u.subarray(off, off + len), IN_U_F64);
+      rt.f32.set(batch.h.subarray(off, off + len), IN_H_F32);
+      copyKindSlice(rt.u8, IN_KIND_U8, kindsArr, off, len);
+      if (previewArr) copyPreviewSlice(rt.u8, IN_PREVIEW_U8, previewArr, off, len);
+      visible = rt.exports.cull_chunk(
+        off,
+        len,
+        maxCap,
+        camTs0,
+        camS,
+        camU,
+        camH,
+        circumferenceM,
+        maxDistSq,
+        flags,
+      );
+      if (visible >= maxCap) break;
+    }
+    if (visible > 0) {
+      const idx = rt.i32.subarray(B_IDX_I32, B_IDX_I32 + visible);
+      gatherF32(rt.f32, IN_H_F32, batch.h, idx, visible);
+      gatherF32(rt.f32, IN_YAW_F32, batch.yawRad, idx, visible);
+      for (let k = 0; k < visible; k++) {
+        const sIdx = idx[k] as number;
+        const kind = kindsArr[sIdx] ?? 0;
+        rt.u8[IN_KIND_U8 + k] = kind > 4 ? 4 : Math.max(kind, 0);
+      }
+      if (scaleArr) gatherF32(rt.f32, IN_SCALE_F32, scaleArr, idx, visible);
+      if (sxArr) gatherF32(rt.f32, IN_SX_F32, sxArr, idx, visible);
+      if (syArr) gatherF32(rt.f32, IN_SY_F32, syArr, idx, visible);
+      if (szArr) gatherF32(rt.f32, IN_SZ_F32, szArr, idx, visible);
+      if (pitchArr) gatherF32(rt.f32, IN_PITCH_F32, pitchArr, idx, visible);
+      if (shelteredArr) {
+        for (let k = 0; k < visible; k++) {
+          rt.u8[IN_SHELTERED_U8 + k] = shelteredArr[idx[k] as number] ?? 0;
+        }
+      }
+      if (weatherArr) gatherF32(rt.f32, IN_WEATHER_F32, weatherArr, idx, visible);
+      if (seedArr) gatherU32(rt.u32, IN_SEED_U32, seedArr, idx, visible);
+      if (previewArr) {
+        for (let k = 0; k < visible; k++) {
+          const pv = previewArr[idx[k] as number];
+          rt.u8[IN_PREVIEW_U8 + k] = pv === 1 || pv === 2 || pv === 3 ? pv : 0;
+        }
+      }
+      if (tintRArr) gatherF32(rt.f32, IN_TINT_R_F32, tintRArr, idx, visible);
+      if (tintGArr) gatherF32(rt.f32, IN_TINT_G_F32, tintGArr, idx, visible);
+      if (tintBArr) gatherF32(rt.f32, IN_TINT_B_F32, tintBArr, idx, visible);
+
+      visible = rt.exports.pack_visible(flags | FLAG_GATHERED_SRC, provR, provG, provB);
+    }
+  }
+
+  for (let p = 0; p < LOCAL_PART_COUNT; p++) {
     const cnt = visible > 0 ? (rt.i32[COUNTS_I32 + p] ?? 0) : 0;
     const off = visible > 0 ? (rt.i32[OFFSETS_I32 + p] ?? 0) : 0;
     scratch.partCounts[p] = cnt;
@@ -365,7 +470,7 @@ export function packBuildingBatchWithWasm(
 
   if (visible > 0) {
     scratch.instanceData.set(
-      rt.f32.subarray(OUT_INST_F32, OUT_INST_F32 + visible * BUILDING_INSTANCE_FLOATS),
+      rt.f32.subarray(OUT_INST_F32, OUT_INST_F32 + visible * LOCAL_INSTANCE_FLOATS),
     );
   }
   return visible;

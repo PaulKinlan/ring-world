@@ -26,6 +26,14 @@ import {
 } from './types.ts';
 import { packBuildingBatchWithWasm } from './wasm.ts';
 
+const LOCAL_PART_COUNT = BUILDING_PART_COUNT;
+const LOCAL_INSTANCE_FLOATS = BUILDING_INSTANCE_FLOATS;
+const LOCAL_PREVIEW_VALID = BUILDING_PREVIEW_VALID;
+const LOCAL_PREVIEW_BLOCKED = BUILDING_PREVIEW_BLOCKED;
+const LOCAL_PREVIEW_PLACED = BUILDING_PREVIEW_PLACED;
+const LOCAL_PREVIEW_NONE = BUILDING_PREVIEW_NONE;
+const LOCAL_TILE_BASE_M = TILE_BASE_M;
+
 export interface BuildingPackScratch {
   readonly maxVisible: number;
   readonly instanceData: Float32Array;
@@ -43,13 +51,13 @@ export interface BuildingPackScratch {
 export function createBuildingPackScratch(maxVisible = MAX_VISIBLE_BUILDINGS): BuildingPackScratch {
   return {
     maxVisible,
-    instanceData: new Float32Array(maxVisible * BUILDING_INSTANCE_FLOATS),
-    partCounts: new Int32Array(BUILDING_PART_COUNT),
-    partOffsets: new Int32Array(BUILDING_PART_COUNT),
-    partCursors: new Int32Array(BUILDING_PART_COUNT),
-    ghostCounts: new Int32Array(BUILDING_PART_COUNT),
-    ghostOffsets: new Int32Array(BUILDING_PART_COUNT),
-    ghostCursors: new Int32Array(BUILDING_PART_COUNT),
+    instanceData: new Float32Array(maxVisible * LOCAL_INSTANCE_FLOATS),
+    partCounts: new Int32Array(LOCAL_PART_COUNT),
+    partOffsets: new Int32Array(LOCAL_PART_COUNT),
+    partCursors: new Int32Array(LOCAL_PART_COUNT),
+    ghostCounts: new Int32Array(LOCAL_PART_COUNT),
+    ghostOffsets: new Int32Array(LOCAL_PART_COUNT),
+    ghostCursors: new Int32Array(LOCAL_PART_COUNT),
     bucketIndices: new Int32Array(maxVisible),
     bucketDs: new Float32Array(maxVisible),
     bucketDu: new Float32Array(maxVisible),
@@ -57,23 +65,15 @@ export function createBuildingPackScratch(maxVisible = MAX_VISIBLE_BUILDINGS): B
 }
 
 function normalizePreviewMode(raw: number | undefined): number {
-  if (raw === BUILDING_PREVIEW_VALID) return BUILDING_PREVIEW_VALID;
-  if (raw === BUILDING_PREVIEW_BLOCKED) return BUILDING_PREVIEW_BLOCKED;
-  if (raw === BUILDING_PREVIEW_PLACED) return BUILDING_PREVIEW_PLACED;
-  return BUILDING_PREVIEW_NONE;
+  if (raw === LOCAL_PREVIEW_VALID) return LOCAL_PREVIEW_VALID;
+  if (raw === LOCAL_PREVIEW_BLOCKED) return LOCAL_PREVIEW_BLOCKED;
+  if (raw === LOCAL_PREVIEW_PLACED) return LOCAL_PREVIEW_PLACED;
+  return LOCAL_PREVIEW_NONE;
 }
 
-function isGhostPreviewMode(mode: number): boolean {
-  return mode === BUILDING_PREVIEW_VALID || mode === BUILDING_PREVIEW_BLOCKED;
-}
-
-function clamp(x: number, lo: number, hi: number): number {
+function clampFinite(x: number, lo: number, hi: number): number {
   if (!Number.isFinite(x)) return lo;
-  return Math.max(lo, Math.min(hi, x));
-}
-
-function clampPbr(x: number): number {
-  return clamp(x, 0.02, 0.65);
+  return x < lo ? lo : Math.min(x, hi);
 }
 
 const FALLBACK_TINT: Rgb = [0.34, 0.32, 0.29];
@@ -156,6 +156,7 @@ export function safeBuildingDeltaS(
 }
 
 const _optBPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const _deltaPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const _optBRing: { ends: 'caps'; bands: number } = { ends: 'caps', bands: 6 };
 
 /**
@@ -188,6 +189,9 @@ const DEFAULT_PART_TINTS: readonly Rgb[] = [
   [0.36, 0.38, 0.42], // alloy-strut: brushed builder titanium
   [0.26, 0.24, 0.22], // shelter-beacon: dark hearth basalt
 ];
+const DEFAULT_TINTS_FLAT = new Float32Array([
+  0.24, 0.16, 0.09, 0.34, 0.32, 0.29, 0.18, 0.21, 0.25, 0.36, 0.38, 0.42, 0.26, 0.24, 0.22,
+]);
 
 /**
  * Packs visible modular building structures around `camPos` with Float64 ring-seam wrapping
@@ -216,11 +220,15 @@ export function packBuildingBatchInto(
   ghostCursors.fill(0);
 
   if (batch.count <= 0 || !(drawDistanceM > 0) || !(circumferenceM > 0)) return 0;
+  const camTs0 = camPos.ts0;
+  const camS = camPos.s;
+  const camU = camPos.u;
+  const camH = camPos.h;
   if (
-    !Number.isFinite(camPos.ts0) ||
-    !Number.isFinite(camPos.s) ||
-    !Number.isFinite(camPos.u) ||
-    !Number.isFinite(camPos.h)
+    !Number.isFinite(camTs0) ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU) ||
+    !Number.isFinite(camH)
   ) {
     return 0;
   }
@@ -229,13 +237,10 @@ export function packBuildingBatchInto(
   const maxDistSq = drawDistanceM * drawDistanceM;
   const kindsArr = batch.partKindId ?? batch.kindId;
   if (!kindsArr) return 0;
-  const limit = Math.min(
-    batch.count,
-    batch.s.length,
-    batch.u.length,
-    batch.h.length,
-    kindsArr.length,
-  );
+  const sArr = batch.s;
+  const uArr = batch.u;
+  const hArr = batch.h;
+  const limit = Math.min(batch.count, sArr.length, uArr.length, hArr.length, kindsArr.length);
   if (limit <= 0) return 0;
 
   const filterOptionB = resolveOptionBPairs(ring) > 0;
@@ -243,10 +248,10 @@ export function packBuildingBatchInto(
   if (!filterOptionB && !onlyLocal) {
     const wasmVisible = packBuildingBatchWithWasm(
       batch,
-      camPos.ts0,
-      camPos.s,
-      camPos.u,
-      camPos.h,
+      camTs0,
+      camS,
+      camU,
+      camH,
       circumferenceM,
       maxDistSq,
       scratch,
@@ -259,28 +264,63 @@ export function packBuildingBatchInto(
   const bIdx = scratch.bucketIndices;
   const bDs = scratch.bucketDs;
   const bDu = scratch.bucketDu;
-  const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-
+  const ts0Arr = batch.ts0;
+  const ownedArr = batch.ownedByLocal;
   const previewArr = batch.preview;
-  for (let i = 0; i < limit && visible < maxCap; i++) {
-    if (onlyLocal && batch.ownedByLocal?.[i] !== 1) continue;
-    tmpPos.ts0 = batch.ts0 ? (batch.ts0[i] ?? 0) : 0;
-    tmpPos.s = batch.s[i] ?? 0;
-    tmpPos.u = batch.u[i] ?? 0;
-    tmpPos.h = batch.h[i] ?? 0;
-    const pMode = previewArr && i < previewArr.length ? normalizePreviewMode(previewArr[i]) : 0;
-    const isGhost = isGhostPreviewMode(pMode);
-    if (filterOptionB && !isGhost && isBuildingPosInOneillWindow(ring, tmpPos)) continue;
+  const previewLen = previewArr ? previewArr.length : 0;
+  const circTiles = circumferenceM / LOCAL_TILE_BASE_M;
+  const halfTiles = circTiles * 0.5;
+  const halfC = circumferenceM * 0.5;
+  const maxKind = LOCAL_PART_COUNT - 1;
 
-    const ds = safeBuildingDeltaS(camPos, tmpPos, circumferenceM);
-    const du = tmpPos.u - camPos.u;
-    const dh = tmpPos.h - camPos.h;
+  for (let i = 0; i < limit && visible < maxCap; i++) {
+    if (onlyLocal && ownedArr?.[i] !== 1) continue;
+    const bTs0 = ts0Arr ? (ts0Arr[i] ?? 0) : 0;
+    const bs = sArr[i] ?? 0;
+    const bu = uArr[i] ?? 0;
+    const bh = hArr[i] ?? 0;
+    if (
+      !Number.isFinite(bTs0) ||
+      !Number.isFinite(bs) ||
+      !Number.isFinite(bu) ||
+      !Number.isFinite(bh)
+    ) {
+      continue;
+    }
+    const rawPv = i < previewLen ? (previewArr as Uint8Array)[i] : 0;
+    const pMode =
+      rawPv === LOCAL_PREVIEW_VALID ||
+      rawPv === LOCAL_PREVIEW_BLOCKED ||
+      rawPv === LOCAL_PREVIEW_PLACED
+        ? rawPv
+        : LOCAL_PREVIEW_NONE;
+    const isGhost = pMode === LOCAL_PREVIEW_VALID || pMode === LOCAL_PREVIEW_BLOCKED;
+    if (filterOptionB && !isGhost) {
+      _optBPos.ts0 = bTs0;
+      _optBPos.s = bs;
+      if (isBuildingPosInOneillWindow(ring, _optBPos)) continue;
+    }
+
+    let dt = (bTs0 - camTs0) % circTiles;
+    if (dt > halfTiles) dt -= circTiles;
+    else if (dt < -halfTiles) dt += circTiles;
+    let ds = (dt * LOCAL_TILE_BASE_M + (bs - camS)) % circumferenceM;
+    if (ds > halfC) ds -= circumferenceM;
+    else if (ds <= -halfC) ds += circumferenceM;
+    if (!Number.isFinite(ds)) {
+      _deltaPos.ts0 = bTs0;
+      _deltaPos.s = bs;
+      ds = safeBuildingDeltaS(camPos, _deltaPos, circumferenceM);
+    }
+
+    const du = bu - camU;
+    const dh = bh - camH;
     if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) continue;
 
-    const dSq = ds * ds + du * du + dh * dh;
-    if (dSq > maxDistSq) continue;
+    if (ds * ds + du * du + dh * dh > maxDistSq) continue;
 
-    const kId = Math.min(BUILDING_PART_COUNT - 1, Math.max(0, kindsArr[i] ?? 0));
+    const rawK = kindsArr[i] ?? 0;
+    const kId = rawK < 0 ? 0 : Math.min(rawK, maxKind);
     if (isGhost) {
       ghostCounts[kId] = (ghostCounts[kId] ?? 0) + 1;
     } else {
@@ -295,12 +335,12 @@ export function packBuildingBatchInto(
   if (visible === 0) return 0;
 
   let running = 0;
-  for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+  for (let p = 0; p < LOCAL_PART_COUNT; p++) {
     offsets[p] = running;
     cursors[p] = running;
     running += counts[p] ?? 0;
   }
-  for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+  for (let p = 0; p < LOCAL_PART_COUNT; p++) {
     ghostOffsets[p] = running;
     ghostCursors[p] = running;
     running += ghostCounts[p] ?? 0;
@@ -308,15 +348,35 @@ export function packBuildingBatchInto(
 
   const out = scratch.instanceData;
   const fallbackProvince = batch.provinceTint;
+  const hasProv = fallbackProvince !== undefined;
+  const provR = hasProv ? fallbackProvince[0] : 0;
+  const provG = hasProv ? fallbackProvince[1] : 0;
+  const provB = hasProv ? fallbackProvince[2] : 0;
   const shelteredArr = batch.enclosed ?? batch.sheltered;
   const weatherArr = batch.patina ?? batch.weathering;
+  const scaleArr = batch.scale;
+  const sxArr = batch.scaleX;
+  const syArr = batch.scaleY;
+  const szArr = batch.scaleZ;
+  const yawArr = batch.yawRad;
+  const pitchArr = batch.pitchRad;
+  const seedArr = batch.seed;
+  const tintRArr = batch.tintR;
+  const tintGArr = batch.tintG;
+  const tintBArr = batch.tintB;
 
   for (let k = 0; k < visible; k++) {
     const srcIdx = bIdx[k] as number;
-    const kId = Math.min(BUILDING_PART_COUNT - 1, Math.max(0, kindsArr[srcIdx] ?? 0));
+    const rawK = kindsArr[srcIdx] ?? 0;
+    const kId = rawK < 0 ? 0 : Math.min(rawK, maxKind);
+    const rawPv = srcIdx < previewLen ? (previewArr as Uint8Array)[srcIdx] : 0;
     const pMode =
-      previewArr && srcIdx < previewArr.length ? normalizePreviewMode(previewArr[srcIdx]) : 0;
-    const isGhost = isGhostPreviewMode(pMode);
+      rawPv === LOCAL_PREVIEW_VALID ||
+      rawPv === LOCAL_PREVIEW_BLOCKED ||
+      rawPv === LOCAL_PREVIEW_PLACED
+        ? rawPv
+        : LOCAL_PREVIEW_NONE;
+    const isGhost = pMode === LOCAL_PREVIEW_VALID || pMode === LOCAL_PREVIEW_BLOCKED;
     const slot = isGhost ? (ghostCursors[kId] as number) : (cursors[kId] as number);
     if (isGhost) {
       ghostCursors[kId] = slot + 1;
@@ -326,33 +386,29 @@ export function packBuildingBatchInto(
 
     const ds = bDs[k] as number;
     const du = bDu[k] as number;
-    const hAbs = batch.h[srcIdx] ?? 0;
-    const uScale = clamp(batch.scale ? (batch.scale[srcIdx] ?? 1) : 1, 0.25, 4.0);
-    const sx = batch.scaleX ? clamp(batch.scaleX[srcIdx] ?? uScale, 0.2, 6.0) : uScale;
-    const sy = batch.scaleY ? clamp(batch.scaleY[srcIdx] ?? uScale, 0.2, 6.0) : uScale;
-    const sz = batch.scaleZ ? clamp(batch.scaleZ[srcIdx] ?? uScale, 0.2, 6.0) : uScale;
-    const yaw = Number.isFinite(batch.yawRad[srcIdx]) ? (batch.yawRad[srcIdx] as number) : 0;
-    const pitch =
-      batch.pitchRad && Number.isFinite(batch.pitchRad[srcIdx])
-        ? (batch.pitchRad[srcIdx] as number)
-        : 0;
+    const hAbs = hArr[srcIdx] ?? 0;
+    const uScale = scaleArr ? clampFinite(scaleArr[srcIdx] ?? 1, 0.25, 4.0) : 1;
+    const sx = sxArr ? clampFinite(sxArr[srcIdx] ?? uScale, 0.2, 6.0) : uScale;
+    const sy = syArr ? clampFinite(syArr[srcIdx] ?? uScale, 0.2, 6.0) : uScale;
+    const sz = szArr ? clampFinite(szArr[srcIdx] ?? uScale, 0.2, 6.0) : uScale;
+    const rawYaw = yawArr[srcIdx];
+    const yaw = Number.isFinite(rawYaw) ? (rawYaw as number) : 0;
+    const rawPitch = pitchArr ? pitchArr[srcIdx] : 0;
+    const pitch = pitchArr && Number.isFinite(rawPitch) ? (rawPitch as number) : 0;
     const sheltered = shelteredArr ? ((shelteredArr[srcIdx] ?? 0) > 0 ? 1 : 0) : 0;
-    const weather = weatherArr ? clamp(weatherArr[srcIdx] ?? 0.2, 0, 1) : 0.2;
-    const seedNorm = batch.seed ? (((batch.seed[srcIdx] ?? 0) & 255) / 255) * 2 - 1 : 0;
+    const weather = weatherArr ? clampFinite(weatherArr[srcIdx] ?? 0.2, 0, 1) : 0.2;
+    const seedNorm = seedArr ? (((seedArr[srcIdx] ?? 0) & 255) / 255) * 2 - 1 : 0;
     const toneJitter = 1 + seedNorm * 0.08;
 
-    const defTint = DEFAULT_PART_TINTS[kId] ?? FALLBACK_TINT;
-    const r =
-      (batch.tintR ? (batch.tintR[srcIdx] ?? defTint[0]) : (fallbackProvince?.[0] ?? defTint[0])) *
-      toneJitter;
-    const g =
-      (batch.tintG ? (batch.tintG[srcIdx] ?? defTint[1]) : (fallbackProvince?.[1] ?? defTint[1])) *
-      toneJitter;
-    const b =
-      (batch.tintB ? (batch.tintB[srcIdx] ?? defTint[2]) : (fallbackProvince?.[2] ?? defTint[2])) *
-      toneJitter;
+    const tintBase = kId * 3;
+    const defR = hasProv ? provR : (DEFAULT_TINTS_FLAT[tintBase] ?? 0.34);
+    const defG = hasProv ? provG : (DEFAULT_TINTS_FLAT[tintBase + 1] ?? 0.32);
+    const defB = hasProv ? provB : (DEFAULT_TINTS_FLAT[tintBase + 2] ?? 0.29);
+    const r = (tintRArr ? (tintRArr[srcIdx] ?? defR) : defR) * toneJitter;
+    const g = (tintGArr ? (tintGArr[srcIdx] ?? defG) : defG) * toneJitter;
+    const b = (tintBArr ? (tintBArr[srcIdx] ?? defB) : defB) * toneJitter;
 
-    const base = slot * BUILDING_INSTANCE_FLOATS;
+    const base = slot * LOCAL_INSTANCE_FLOATS;
     // vec4 posBase: ds, du, absH, yawRad
     out[base + 0] = ds;
     out[base + 1] = du;
@@ -366,9 +422,9 @@ export function packBuildingBatchInto(
     out[base + 7] = pitch;
 
     // vec4 tintSheltered: linear PBR tint [0.02, 0.65], w = sheltered/enclosed glow (0/1)
-    out[base + 8] = clampPbr(r);
-    out[base + 9] = clampPbr(g);
-    out[base + 10] = clampPbr(b);
+    out[base + 8] = clampFinite(r, 0.02, 0.65);
+    out[base + 9] = clampFinite(g, 0.02, 0.65);
+    out[base + 10] = clampFinite(b, 0.02, 0.65);
     out[base + 11] = sheltered;
 
     // vec4 stateMeta: kindId, weathering/patina [0..1], seedNorm [-1..1], previewMode (0..3)
@@ -417,9 +473,9 @@ export function buildBuildingBatchFromItems(
     kindId[i] = kId;
     sheltered[i] = it.sheltered ? 1 : 0;
     weathering[i] = it.weathering ?? 0.2;
-    tintR[i] = clampPbr(it.tintRgb?.[0] ?? def[0]);
-    tintG[i] = clampPbr(it.tintRgb?.[1] ?? def[1]);
-    tintB[i] = clampPbr(it.tintRgb?.[2] ?? def[2]);
+    tintR[i] = clampFinite(it.tintRgb?.[0] ?? def[0], 0.02, 0.65);
+    tintG[i] = clampFinite(it.tintRgb?.[1] ?? def[1], 0.02, 0.65);
+    tintB[i] = clampFinite(it.tintRgb?.[2] ?? def[2], 0.02, 0.65);
     if (it.preview !== undefined) {
       if (!preview) preview = new Uint8Array(n);
       preview[i] = normalizePreviewMode(it.preview);

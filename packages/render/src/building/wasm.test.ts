@@ -20,7 +20,14 @@ import {
   MAX_VISIBLE_BUILDINGS,
 } from './types.ts';
 import { BUILDING_KERNEL_WASM_B64 } from './wasm/bytes.ts';
-import { getBuildingWasmBytes, isBuildingWasmActive, setBuildingWasmDisabled } from './wasm.ts';
+import {
+  BUILDING_WASM_MEMORY_PAGES,
+  disposeBuildingWasmInstance,
+  getBuildingWasmBytes,
+  getBuildingWasmMemoryBytesForTest,
+  isBuildingWasmActive,
+  setBuildingWasmDisabled,
+} from './wasm.ts';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const wasmDir = join(dir, 'wasm');
@@ -287,14 +294,45 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     expect(Array.from(scratchW.ghostCounts)).toEqual([1, 1, 0, 0, 0]);
   });
 
-  it('bounds linear memory statically at 16 pages and rejects growth (#5830)', () => {
+  it('bounds linear memory statically at 8 pages (-50% vs 16), disposes on idle, and handles chunked >4096 batches (#5830)', () => {
     const bytes = getBuildingWasmBytes();
     expect(bytes).not.toBeNull();
     const mod = new WebAssembly.Module(bytes as BufferSource);
     const inst = new WebAssembly.Instance(mod);
     const mem = inst.exports.mem as WebAssembly.Memory;
-    expect(mem.buffer.byteLength).toBe(16 * 65_536);
+    expect(BUILDING_WASM_MEMORY_PAGES).toBe(8);
+    expect(mem.buffer.byteLength).toBe(8 * 65_536);
     expect(() => mem.grow(1)).toThrow(RangeError);
+
+    expect(isBuildingWasmActive()).toBe(true);
+    expect(getBuildingWasmMemoryBytesForTest()).toBe(8 * 65_536);
+    disposeBuildingWasmInstance();
+    expect(getBuildingWasmMemoryBytesForTest()).toBe(0);
+
+    // Chunked Pass-1 + gathered Pass-2 path (limit > 4096 up to 8192) matches TS bit-for-bit.
+    const ring = debugRing();
+    const cam = { ts0: 0, s: 100, u: 0, h: 2.5 };
+    const largeBatch = generateProceduralSettlementBatch(ring, 'chunk-test', cam, 6144, 650);
+    const scratchW = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+    const scratchT = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+
+    setBuildingWasmDisabled(false);
+    const visW = packBuildingBatchInto(largeBatch, cam, ring.circumferenceM, scratchW, 450);
+    expect(getBuildingWasmMemoryBytesForTest()).toBe(8 * 65_536);
+
+    setBuildingWasmDisabled(true);
+    const visT = packBuildingBatchInto(largeBatch, cam, ring.circumferenceM, scratchT, 450);
+
+    expect(visW).toBeGreaterThan(0);
+    expect(visW).toBe(visT);
+    expect(Array.from(scratchW.partCounts)).toEqual(Array.from(scratchT.partCounts));
+    expect(Array.from(scratchW.partOffsets)).toEqual(Array.from(scratchT.partOffsets));
+    const nFloats = visW * BUILDING_INSTANCE_FLOATS;
+    for (let i = 0; i < nFloats; i++) {
+      expect(
+        Math.abs((scratchW.instanceData[i] ?? 0) - (scratchT.instanceData[i] ?? 0)),
+      ).toBeLessThan(1e-5);
+    }
   });
 
   it('packs 2,048 modular parts well under Rule-9 budget via measureBudget', async () => {
