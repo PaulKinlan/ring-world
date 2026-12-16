@@ -438,5 +438,44 @@ describe('terrain scalar WAT/WASM kernel (Node)', () => {
     for (let i = 0; i < 289; i++) {
       assertBitExact(postDispose[i] as number, wasmOut[i] as number, `post-dispose@${i}`);
     }
+
+    // Infinity context validation & octaveEnd <= 0 guard with missing localOctaves.
+    expect(() =>
+      evalBaseHeightsIntoTs(
+        { ...v1Ctx, tilesAround0: Number.POSITIVE_INFINITY },
+        batch289.ts0s,
+        batch289.ss,
+        batch289.us,
+        1,
+        0,
+        new Float64Array(1),
+      ),
+    ).toThrow(RangeError);
+    const noLocalOcts = {
+      ...v1Ctx,
+      localOctaves: undefined as unknown as typeof v1Ctx.localOctaves,
+    };
+    const coarseNoLocal = evalBaseHeightsIntoTs(
+      noLocalOcts,
+      batch289.ts0s,
+      batch289.ss,
+      batch289.us,
+      4,
+      0,
+      new Float64Array(4),
+    );
+    for (let i = 0; i < 4; i++) {
+      assertBitExact(
+        coarseNoLocal[i] as number,
+        evalBaseHeightNormalisedTs(
+          noLocalOcts,
+          batch289.ts0s[i] as number,
+          batch289.ss[i] as number,
+          batch289.us[i] as number,
+          0,
+        ),
+        `coarse-no-local@${i}`,
+      );
+    }
   });
 });

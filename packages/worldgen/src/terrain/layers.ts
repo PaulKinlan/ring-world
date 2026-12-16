@@ -55,13 +55,15 @@ const TOTAL_OCTAVE_NORM = (() => {
 const scratchBlend = createProvinceBlend();
 const normCoord = { ts0: 0, s: 0 };
 
+const posFinite = (n: number): boolean => Number.isFinite(n) && n > 0;
+
 function assertValidContext(ctx: RingContext): void {
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    !(ctx.tilesAround0 > 0) ||
-    !(ctx.invTilesAround0 > 0) ||
-    !(ctx.invHalfWidthM > 0)
+    !posFinite(ctx.tilesAround0) ||
+    !posFinite(ctx.invTilesAround0) ||
+    !posFinite(ctx.invHalfWidthM)
   ) {
     throw new RangeError('terrain: invalid or degenerate RingContext');
   }
@@ -119,8 +121,8 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
     omitted += amp;
     amp *= LOCAL_GAIN;
   }
-  const maxTerrace = Math.max(0, ctx.maxTerraceDisplacementM || 0);
-  const maxAmp = Math.max(0, ctx.maxProvinceAmplitudeM || 0);
+  const maxTerrace = posFinite(ctx.maxTerraceDisplacementM) ? ctx.maxTerraceDisplacementM : 0;
+  const maxAmp = posFinite(ctx.maxProvinceAmplitudeM) ? ctx.maxProvinceAmplitudeM : 0;
   const terraceMargin = start === 0 ? maxTerrace : 0;
   // Carving to the water changes the ground with slope at most 1 in the base height, so it
   // keeps this bound, except the gullies, which only fine levels draw.
@@ -259,11 +261,12 @@ export function evalBaseHeightNormalised(
 
 function isFusedLocalCommon(ctx: RingContext, octaveEnd: number): boolean {
   return (
-    octaveEnd >= 0 &&
+    octaveEnd > 0 &&
     octaveEnd <= TERRAIN_OCTAVES &&
     Number.isInteger(octaveEnd) &&
     Number.isInteger(ctx.localPeriodS) &&
     ctx.localPeriodS > 0 &&
+    Boolean(ctx.localOctaves) &&
     ctx.localOctaves.octaves === TERRAIN_OCTAVES &&
     ctx.localOctaves.gain === LOCAL_GAIN &&
     ctx.localOctaves.firstPeriodY === 0
