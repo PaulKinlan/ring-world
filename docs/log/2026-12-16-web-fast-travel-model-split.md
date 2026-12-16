@@ -32,4 +32,5 @@ Removed `"apps/web/src/fast-travel/model.ts": 2532` from `tools/check/src/ratche
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed (`0` errors)
 - `pnpm --filter @arcward/web build`: passed (`3,373` modules transformed)
 - `pnpm --filter @arcward/web test:node`: `481` test files passed (`2,934` tests passed, including `fast-travel/fast-travel.test.ts`, `fast-travel/model/barrel.test.ts`, and `bundle-budget.test.ts`)
-- `env -u CI pnpm check --strict --browser=none` (Stage 1): in progress before Draft PR
+- `env -u CI pnpm check --strict --browser=none` (Stage 1): passed on `cd4ec24aa` in `38 s` (`24/24` repo checks in `5.4 s`, `7/7` turbo tasks, `481/481` `@arcward/web:test:node` files / `2,936` tests, post-build `bundle-budget: passed`)
+- Full `env -u CI pnpm check` (Stage 2, after merging `origin/main@4097fa9b3`): run on the PR head commit and recorded in the PR check comment
