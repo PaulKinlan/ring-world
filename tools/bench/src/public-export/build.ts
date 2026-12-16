@@ -190,7 +190,7 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     initialHtmlAndPreloadGz: 71_127,
     onboardingBootGz: 46_406,
     firstFrameP50Ms: null,
-    note: 'Bare / 71,127 B gz (7/8 preloads, cap 72.5 kB); boot-features -44% to 51.4 kB, css-strip -11.6 kB & 100% WGSL strip; evalBaseHeightBatch v128 SIMD + collector MCP batching; -78,960 cap LOC across 42 files (489 remain, 399,329 LOC; 0 >2,000 LOC, 0 render/src >1,000 LOC).',
+    note: 'Bare / 71,127 B gz (7/8 preloads, cap 72.5 kB); boot-features 51.4 kB (-44%), css-strip -11.6 kB, 100% WGSL strip; evalBaseHeightBatch SIMD + MCP batch; -78,960 cap LOC / 42 files (0 >2k, 0 render/src >1k).',
   },
 ];
 
