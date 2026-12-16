@@ -27,7 +27,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
   display: none;
 }
 .aw-panel.aw-p-telemetry-notice:has(.aw-privacy-card:not([hidden])) {
-  padding: 0.78em 0.92em;
+  padding: 0.58em 0.8em;
   border-radius: var(--aw-radius);
 }
 .aw-p-telemetry-notice .aw-privacy-trigger {
@@ -43,12 +43,10 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
 .aw-p-telemetry-notice .aw-privacy-trigger:hover:not(:disabled) {
   background: var(--aw-control-hover);
 }
-.aw-p-telemetry-notice:has(.aw-privacy-card:not([hidden])) .aw-privacy-trigger {
-  padding: 0.25em 0.7em;
-  border: 1px solid var(--aw-control-line);
-  border-radius: var(--aw-control-radius);
-  background: var(--aw-control-bg);
-}
+.aw-panel.aw-p-telemetry-notice .aw-privacy-trigger[hidden] { display: none; }
+.aw-p-telemetry-notice .aw-privacy-card button { min-height: 44px; }
+.aw-p-telemetry-notice .aw-privacy-card .aw-row { flex-wrap: wrap; }
+.aw-p-telemetry-notice .aw-privacy-card h2 { font: inherit; font-weight: 650; margin: 0 0 .35em; }
 .aw-privacy-card { width: 100%; }
 .aw-privacy-card[hidden] { display: none; }
 .aw-privacy-status {
@@ -59,9 +57,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
 }
 .aw-privacy-copy,
 .aw-privacy-note {
-  margin: 0 0 0.45em;
+  margin: 0 0 0.32em;
   color: var(--aw-text);
-  line-height: 1.42;
+  line-height: 1.34;
   overflow-wrap: anywhere;
 }
 .aw-privacy-note {
@@ -240,17 +238,24 @@ const panel: Panel = {
     acquireStyle(doc);
 
     const cardId = uid('privacy');
-    const heading = h('h2', {}, 'Privacy');
-    const status = h('p', { class: 'aw-privacy-status' });
+    const status = h('h2', { id: `${cardId}-status`, class: 'aw-privacy-status' });
     const copy = h('p', { class: 'aw-privacy-copy' });
     const note = h(
       'p',
-      { class: 'aw-privacy-note' },
-      'Changing this reloads the page so browser crash reporting updates too.',
+      { id: `${cardId}-note`, class: 'aw-privacy-note' },
+      'Changing this reloads the page.',
     );
     const toggleBtn = gpc
       ? null
-      : h('button', { type: 'button', 'data-action': 'toggle' }, 'Turn off');
+      : h(
+          'button',
+          {
+            type: 'button',
+            'data-action': 'toggle',
+            'aria-describedby': `${cardId}-status ${cardId}-note`,
+          },
+          'Turn off',
+        );
     const dismissBtn = h('button', { type: 'button', 'data-action': 'dismiss' }, 'Got it');
     const actions = h(
       'div',
@@ -259,8 +264,7 @@ const panel: Panel = {
     );
     const card = h(
       'div',
-      { id: cardId, class: 'aw-privacy-card' },
-      heading,
+      { id: cardId, class: 'aw-privacy-card', role: 'group', 'aria-label': 'Privacy' },
       status,
       copy,
       ...(gpc ? [] : [note]),
@@ -280,6 +284,7 @@ const panel: Panel = {
 
     const sync = () => {
       card.hidden = !open;
+      trigger.hidden = open;
       setAttr(trigger, 'aria-expanded', String(open));
       if (gpc) {
         setText(status, 'Telemetry: Off (Global Privacy Control)');
@@ -288,7 +293,7 @@ const panel: Panel = {
         setText(status, 'Telemetry: On');
         setText(
           copy,
-          'Performance and error telemetry is on by default so we can keep Arcward fast and stable. No accounts, personal data, or IP addresses are stored.',
+          'Performance and error telemetry is on by default. We store no accounts, personal data or IP addresses.',
         );
       } else {
         setText(status, 'Telemetry: Off');
@@ -307,6 +312,7 @@ const panel: Panel = {
       if (destroyed) return;
       open = !open;
       sync();
+      if (open) (toggleBtn ?? dismissBtn).focus();
     });
 
     const onElKeyDown = (e: KeyboardEvent) => {
