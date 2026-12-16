@@ -41,6 +41,7 @@ import seasonLookFlag from '../flags/web-season-look.ts';
 import vistaHuntsFlag from '../flags/web-vista-hunts.ts';
 import worldLabFlag from '../flags/world-lab.ts';
 import { installMobileShell } from '../mobile/shell.ts';
+import { mountWaterHouseUi } from '../ring-repairs/water-house-ui.ts';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
 class FakeWorker extends EventTarget {
@@ -175,7 +176,101 @@ async function bootRoute(search: string, { settle = true } = {}): Promise<Skelet
   return skeleton;
 }
 
+function checkHud(label: string): void {
+  const boxes = [
+    ...document.querySelectorAll(
+      '.aw-panel, .aw-first-light, .aw-water-house, .aw-lock-hint.aw-show',
+    ),
+  ].flatMap((el) => {
+    const rect = visibleRect(el);
+    return rect ? [{ id: el.getAttribute('data-panel') ?? el.className, rect }] : [];
+  });
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) {
+      expect
+        .soft(rectsOverlap(a.rect, b.rect, 0), `${label}: ${a.id} intersects ${b.id}`)
+        .toBe(false);
+    }
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    '.aw-water-house button, .aw-privacy-trigger, .aw-privacy-card button, .aw-tooldock-open, .aw-fl-dismiss',
+  )) {
+    const r = visibleRect(button);
+    if (!r) continue;
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    expect
+      .soft(button.contains(hit), `${label}: ${button.textContent} blocked by ${hit?.className}`)
+      .toBe(true);
+  }
+}
+
 describe('minimal default HUD on bare / (#5224)', () => {
+  it('prioritizes the doorway over tips and keeps Privacy reachable with captions (#6894)', async () => {
+    sk = await bootRoute('?telemetry=off');
+    const fl = attachFirstLight(sk.app, { getRingContext: () => null });
+    const task = mountWaterHouseUi(document, {
+      onScan: vi.fn(),
+      onWork: vi.fn(),
+      onWaypoint: vi.fn(),
+      onLookArch: vi.fn(),
+    });
+    try {
+      const privacy = document.querySelector<HTMLButtonElement>('.aw-privacy-trigger');
+      const captions = document.querySelector<HTMLElement>('.aw-p-audio-captions');
+      const cue = captions?.querySelector<HTMLElement>('.aw-cap-pill');
+      assert(privacy && captions && cue);
+      captions.hidden = cue.hidden = false;
+      cue.textContent = 'Water flowing nearby';
+      if (privacy.getAttribute('aria-expanded') !== 'true') privacy.click();
+      task.update({
+        visible: true,
+        phase: 'threshold',
+        ringKey: 'sill-weir',
+        faultId: 'weir',
+        heading: 'Water House',
+        segmentTitle: 'Inlet',
+        subtitle: 'Isolate the bus to begin repairs.',
+        distanceLabel: '',
+        directionLabel: '',
+        atDoorThreshold: true,
+        inSiteRadius: true,
+        insideWalls: true,
+        previewBlocked: false,
+        scanned: false,
+        scanSummary: 'Inlet scan',
+        completed: false,
+        stepsDone: 0,
+        stepsTotal: 3,
+        nextStepLabel: 'Isolate bus',
+        cooldownLeftS: 0,
+        canWork: true,
+        workActionLabel: 'Isolate bus',
+        showLookArch: false,
+        replayUrl: '',
+        statusMessage: 'Ready',
+      });
+      for (const [w, h] of [
+        [1440, 900],
+        [768, 432],
+        [390, 844],
+      ] as const) {
+        await page.viewport(w, h);
+        await new Promise((r) => setTimeout(r, 60));
+        expect.soft(visibleRect(document.querySelector('.aw-first-light'))).toBeNull();
+        expect(visibleRect(task.root)).not.toBeNull();
+        expect(visibleRect(captions)).not.toBeNull();
+        checkHud(`${w}x${h}`);
+      }
+      task.update(null);
+      privacy.focus();
+      privacy.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(document.activeElement).toBe(privacy);
+      expect(visibleRect(document.querySelector('.aw-first-light'))).not.toBeNull();
+    } finally {
+      task.destroy();
+      fl.stop();
+    }
+  });
   it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at desktop, landscape and portrait sizes', async () => {
     await page.viewport(1440, 900);
     sk = await bootRoute('?telemetry=off');
