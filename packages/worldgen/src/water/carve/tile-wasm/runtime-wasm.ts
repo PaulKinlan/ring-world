@@ -19,7 +19,7 @@ const LAKE_HITS_BYTES = LAKE_HITS_MAX * LAKE_HIT_BYTES + 320;
 export const SHORE_WAVE_SHARE = 0.3;
 export const SHORE_WAVE_MAX_M = 400;
 
-export interface GullyLakeExports {
+interface GullyLakeExports {
   mem: WebAssembly.Memory;
   clearGullyDone(): void;
   applyGullyRect(
@@ -46,7 +46,7 @@ export interface GullyLakeExports {
   finalizeSimple(waterLevelM: number): number;
 }
 
-export interface SegExports {
+interface SegExports {
   mem: WebAssembly.Memory;
   resetCarveBuffers(): void;
   applyLakeHits(count: number): void;
