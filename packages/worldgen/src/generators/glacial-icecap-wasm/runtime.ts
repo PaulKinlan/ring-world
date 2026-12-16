@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { GLACIAL_ICECAP_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const GLACIAL_ICECAP_WASM_MAX_BYTES = 4096;
@@ -158,12 +159,26 @@ let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: GlacialIcecapWasmRuntime | null = null;
 let disabledForTest = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the 2-page glacial-icecap WASM instance while keeping the compiled Module cached. */
+export function disposeGlacialIcecapWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getGlacialIcecapWasmMemoryBytesForTest(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
 
 export function setGlacialIcecapWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetGlacialIcecapWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -281,6 +296,7 @@ export function getGlacialIcecapTileRuntime(
     rt.nunatakSeed = nunatakSeed;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -397,6 +413,7 @@ export function evalGlacialIcecapTileWasm(
     ids.sand,
     ids.snow,
   );
+  idleController.touch();
 
   const heights = new Float32Array(HEIGHT_COUNT);
   heights.set(rt.outHeightsView);
