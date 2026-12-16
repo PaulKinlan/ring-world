@@ -4,7 +4,8 @@
 //   - Refuses forged fault ids (400) and extra fields (400)
 //   - Totals work across two distinct players, records completion once, refuses post-completion work (409)
 //   - Delivers completion notices to two connected browsers (`GET /r/:ring/repairs/events` + polling cursor)
-import { ringSpecFromName } from '@arcward/ringspec';
+import { absS, fromAbsS } from '@arcward/core';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext, ringFaults } from '@arcward/worldgen';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
@@ -26,6 +27,109 @@ function cookiePairFrom(res: Response): string {
 }
 
 describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
+  it('verifies Sill Weir v2, orders door steps and replays retries without charging twice', async () => {
+    registerAllWorldGenerators();
+    const { spec } = ringSpecFromName(
+      'sill-weir',
+      { ringClass: 'small' },
+      { terrainVersion: 2, classAtmosphere: true },
+    );
+    expect(spec.condition).toBe('failing');
+    const fault = ringFaults(ringContext(spec)).find((f) => f.id === 'ls-8');
+    if (!fault) throw new Error('missing water house');
+    const key = ringKey(spec);
+    const url = `/_/w/${encodeURIComponent(key)}/repairs`;
+    const { name: _name, ...built } = spec;
+    const headers = {
+      'x-arcward-ring-spec': Buffer.from(
+        JSON.stringify(built, (_, value) =>
+          typeof value === 'bigint' ? value.toString(16).padStart(16, '0') : value,
+        ),
+      ).toString('base64url'),
+    };
+    expect(key).toBe('1-dev:d1257431e23b586d:31e89f3b6ec5d7af');
+    expect(fault.workNeeded).toBe(15);
+    expect((await w.fetch(url, { headers })).status).toBe(200);
+    const named = '/r/sill-weir/repairs';
+    const query = '?class=small&terrainVersion=2';
+    expect(await (await w.fetch(named + query)).json()).toMatchObject({
+      ring: { name: 'sill-weir', ringKey: key },
+    });
+    expect((await w.fetch(`${named}?class=small`, { headers })).status).toBe(400);
+    expect((await w.fetch(url)).status).toBe(400);
+    expect(
+      (await w.fetch(url.replace(key.slice(-16), '0000000000000000'), { headers })).status,
+    ).toBe(400);
+    const { pos } = fault.site;
+    const playerPos = fromAbsS(absS(pos) + 4.6, spec.circumferenceM, pos.u, pos.h);
+    let cookie = '';
+    const post = (body: unknown) =>
+      w.fetch(`${url}/ls-8/work`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify(body),
+      });
+    const first = { clientOpId: 'first', amount: 4, stepIndex: 0, playerPos };
+    expect(
+      (
+        await w.fetch(`${named}/ls-8/work${query}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(first),
+        })
+      ).status,
+    ).toBe(400);
+    for (const bad of [
+      { amount: 15 },
+      { ...first, amount: 15 },
+      { ...first, playerPos: { ...playerPos, ts0: -1 } },
+      { ...first, playerPos: { ...playerPos, inside: true } },
+      { ...first, clientOpId: '' },
+    ]) {
+      expect((await post(bad)).status).toBe(400);
+    }
+    for (const invalid of [
+      pos,
+      { ...playerPos, h: pos.h + 100 },
+      { ...playerPos, u: pos.u + 19 },
+    ]) {
+      expect((await post({ ...first, playerPos: invalid })).status).toBe(422);
+    }
+    expect((await post({ ...first, stepIndex: 1 })).status).toBe(409);
+    const accepted = await post(first);
+    expect(accepted.status).toBe(201);
+    cookie = cookiePairFrom(accepted);
+    expect(await (await post(first)).json()).toMatchObject({
+      workDone: 4,
+      workAdded: 0,
+      remainingInHour: 56,
+    });
+    expect((await post({ ...first, stepIndex: 1 })).status).toBe(409);
+    const second = { ...first, stepIndex: 1, clientOpId: 'second' };
+    const race = await Promise.all([post(second), post(second)]);
+    expect(race.map((r) => r.status).sort()).toEqual([200, 201]);
+    const originalCookie = cookie;
+    cookie = '';
+    // Two other identities racing the same ordinal cannot both advance it.
+    const third = { ...first, stepIndex: 2 };
+    const clients = await Promise.all([post(third), post(third)]);
+    expect(clients.map((r) => r.status).sort()).toEqual([201, 409]);
+    cookie = originalCookie;
+    const last = { ...first, stepIndex: 3, clientOpId: 'last' };
+    expect(await (await post(last)).json()).toMatchObject({
+      justCompleted: true,
+      workAdded: 3,
+      remainingInHour: 49,
+    });
+    expect(await (await post(last)).json()).toMatchObject({
+      completed: true,
+      justCompleted: false,
+      workAdded: 0,
+    });
+    const events = await w.fetch(`${url}/events?once=1`, { headers });
+    expect((await events.text()).match(/event: repairComplete/g)).toHaveLength(1);
+  });
+
   it('preserves SPA /r/:ring, refuses forged faults, totals multi-player work once, and notifies two clients', async () => {
     registerAllWorldGenerators();
     const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
