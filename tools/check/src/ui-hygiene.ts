@@ -12,18 +12,11 @@ import { listTs } from './workspace.ts';
 
 export const UI_HYGIENE_DIRS = ['apps/web/src'] as const;
 
-/** Pre-existing `!important` CSS occurrences on `origin/main` (strictly capped; 0 allowed elsewhere). */
-export const LEGACY_CSS_IMPORTANT_ALLOWLIST: Readonly<Record<string, number>> = {
-  'apps/web/src/ecology/boot.ts': 1,
-  'apps/web/src/expedition/boot.ts': 1,
-  'apps/web/src/first-light/boot.ts': 1,
-  'apps/web/src/interaction-v2/boot.ts': 2,
-};
+/** Legacy `!important` CSS allowlist (ratcheted down to 0 entries under #6822). */
+export const LEGACY_CSS_IMPORTANT_ALLOWLIST: Readonly<Record<string, number>> = {};
 
-/** Pre-existing `.aw-ui[hidden]` occurrences in `apps/web/src` (strictly capped; 0 allowed elsewhere). */
-export const LEGACY_WEB_AW_UI_HIDDEN_ALLOWLIST: Readonly<Record<string, number>> = {
-  'apps/web/src/flag-hub/boot.ts': 1,
-};
+/** Legacy `.aw-ui[hidden]` allowlist in `apps/web/src` (ratcheted down to 0 entries under #6822). */
+export const LEGACY_WEB_AW_UI_HIDDEN_ALLOWLIST: Readonly<Record<string, number>> = {};
 
 const UNSAFE_HTML_RE = /\.\s*(?:innerHTML|outerHTML)\b\s*\+?=(?!=)|\.\s*insertAdjacentHTML\s*\(/g;
 const CSS_CONTEXT_RE = /[:;{}]|<style\b/i;

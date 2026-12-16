@@ -19,14 +19,19 @@ import {
   copyNonStandardIn,
   copyNonStandardOut,
   createFaunaKernelMemViews,
+  createFaunaSliceViews,
+  createFaunaWasmIdleController,
   createHerdInputSyncHelper,
   decodeBase64,
-  encodeActivityCycle,
-  encodeBodyPlan,
+  FAUNA_STEERING_WASM_IDLE_MS,
+  hasValidFaunaStepArgs,
   MAX_CREATURES,
-  MAX_HERDS,
   MAX_SPECIES,
+  syncFaunaSpeciesMetadata,
+  updateFaunaSliceViews,
 } from './layout.ts';
+
+export { FAUNA_STEERING_WASM_IDLE_MS };
 
 export interface FaunaSteeringWasmKernel {
   readonly speciesCountLimit: number;
@@ -61,11 +66,15 @@ export interface FaunaSteeringWasmKernel {
 function initFaunaKernel(): FaunaSteeringWasmKernel | null {
   try {
     if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      cachedModule = null;
       return null;
     }
-    const bytes = decodeBase64(FAUNA_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod, {});
+    if (cachedModule === undefined) {
+      const bytes = decodeBase64(FAUNA_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes as unknown as BufferSource);
+    }
+    if (cachedModule === null) return null;
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exports = inst.exports as {
       mem: WebAssembly.Memory;
       steer: (
@@ -199,57 +208,7 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
     const syncHerdsIn = createHerdInputSyncHelper(memViews);
 
     // Pre-cached subarray views for `n < MAX_CREATURES` (zero steady-state allocations).
-    let cachedSliceN = MAX_CREATURES;
-    let slTs0 = bufTs0;
-    let slS = bufS;
-    let slU = bufU;
-    let slH = bufH;
-    let slVelS = bufVelS;
-    let slVelU = bufVelU;
-    let slVelH = bufVelH;
-    let slYaw = bufYawRad;
-    let slGait = bufGaitPhase;
-    let slBeh = outBehavior;
-    let slGroundH = cacheGroundH;
-    let slLastS = cacheLastS;
-    let slLastU = cacheLastU;
-    let slHas = cacheHas;
-
-    function ensureSliceViews(n: number): void {
-      if (n === cachedSliceN) return;
-      cachedSliceN = n;
-      if (n === MAX_CREATURES) {
-        slTs0 = bufTs0;
-        slS = bufS;
-        slU = bufU;
-        slH = bufH;
-        slVelS = bufVelS;
-        slVelU = bufVelU;
-        slVelH = bufVelH;
-        slYaw = bufYawRad;
-        slGait = bufGaitPhase;
-        slBeh = outBehavior;
-        slGroundH = cacheGroundH;
-        slLastS = cacheLastS;
-        slLastU = cacheLastU;
-        slHas = cacheHas;
-      } else {
-        slTs0 = bufTs0.subarray(0, n);
-        slS = bufS.subarray(0, n);
-        slU = bufU.subarray(0, n);
-        slH = bufH.subarray(0, n);
-        slVelS = bufVelS.subarray(0, n);
-        slVelU = bufVelU.subarray(0, n);
-        slVelH = bufVelH.subarray(0, n);
-        slYaw = bufYawRad.subarray(0, n);
-        slGait = bufGaitPhase.subarray(0, n);
-        slBeh = outBehavior.subarray(0, n);
-        slGroundH = cacheGroundH.subarray(0, n);
-        slLastS = cacheLastS.subarray(0, n);
-        slLastU = cacheLastU.subarray(0, n);
-        slHas = cacheHas.subarray(0, n);
-      }
-    }
+    const sl = createFaunaSliceViews(memViews);
 
     let residentOwner: FaunaWasmResidency | null = null;
     let residentBuf: FaunaCreatureBuffer | null = null;
@@ -263,26 +222,26 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
 
     const flushResidentCache = (): void => {
       if (!residentCache || residentN <= 0) return;
-      ensureSliceViews(residentN);
-      residentCache.groundH.set(slGroundH);
-      residentCache.lastSampleS.set(slLastS);
-      residentCache.lastSampleU.set(slLastU);
-      residentCache.hasGround.set(slHas);
+      updateFaunaSliceViews(sl, memViews, residentN);
+      residentCache.groundH.set(sl.groundH);
+      residentCache.lastSampleS.set(sl.lastSampleS);
+      residentCache.lastSampleU.set(sl.lastSampleU);
+      residentCache.hasGround.set(sl.hasGround);
     };
 
     const flushResidentCreatures = (): void => {
       if (!residentBuf || residentN <= 0) return;
-      ensureSliceViews(residentN);
-      residentBuf.ts0.set(slTs0);
-      residentBuf.s.set(slS);
-      residentBuf.u.set(slU);
-      residentBuf.h.set(slH);
-      residentBuf.velS.set(slVelS);
-      residentBuf.velU.set(slVelU);
-      residentBuf.velH.set(slVelH);
-      residentBuf.yawRad.set(slYaw);
-      residentBuf.gaitPhase.set(slGait);
-      residentBuf.behaviorId.set(slBeh);
+      updateFaunaSliceViews(sl, memViews, residentN);
+      residentBuf.ts0.set(sl.ts0);
+      residentBuf.s.set(sl.s);
+      residentBuf.u.set(sl.u);
+      residentBuf.h.set(sl.h);
+      residentBuf.velS.set(sl.velS);
+      residentBuf.velU.set(sl.velU);
+      residentBuf.velH.set(sl.velH);
+      residentBuf.yawRad.set(sl.yawRad);
+      residentBuf.gaitPhase.set(sl.gaitPhase);
+      residentBuf.behaviorId.set(sl.behaviorId);
     };
 
     function evictResident(): void {
@@ -301,7 +260,14 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       residentHerdGen = -1;
     }
 
-    registerFaunaWasmEvictor(evictResident);
+    cachedMemBytes = exports.mem.buffer.byteLength;
+    activeCreatureEvictor = evictResident;
+    if (!creatureEvictorRegistered) {
+      creatureEvictorRegistered = true;
+      registerFaunaWasmEvictor(() => {
+        activeCreatureEvictor?.();
+      });
+    }
 
     return {
       speciesCountLimit: MAX_SPECIES,
@@ -335,26 +301,21 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         const hCount = herds.count;
         const spLen = catalog.species.length;
         if (
-          n <= 0 ||
-          n > MAX_CREATURES ||
-          hCount <= 0 ||
-          hCount > MAX_HERDS ||
-          spLen <= 0 ||
-          spLen > MAX_SPECIES ||
-          !Number.isFinite(playerTs0) ||
-          !Number.isFinite(playerS) ||
-          !Number.isFinite(playerU) ||
-          !Number.isFinite(playerSpeedMps) ||
-          !Number.isFinite(sunDotUp) ||
-          !Number.isFinite(circumferenceM) ||
-          circumferenceM <= 0 ||
-          !Number.isFinite(tilesAround0) ||
-          tilesAround0 <= 0 ||
-          !Number.isFinite(maxU) ||
-          !Number.isFinite(safeDt) ||
-          safeDt <= 0 ||
-          !Number.isFinite(dtS) ||
-          dtS <= 0
+          !hasValidFaunaStepArgs(
+            n,
+            hCount,
+            spLen,
+            playerTs0,
+            playerS,
+            playerU,
+            playerSpeedMps,
+            sunDotUp,
+            circumferenceM,
+            tilesAround0,
+            maxU,
+            safeDt,
+            dtS,
+          )
         ) {
           return false;
         }
@@ -362,20 +323,15 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         if (catalog !== lastCatalog || spLen !== lastSpeciesCount) {
           lastCatalog = catalog;
           lastSpeciesCount = spLen;
-          lastCatalogValid = true;
-          for (let s = 0; s < spLen; s++) {
-            const sp = catalog.species[s];
-            if (!sp) {
-              lastCatalogValid = false;
-              break;
-            }
-            spCruise[s] = Number.isFinite(sp.cruiseSpeedMps) ? sp.cruiseSpeedMps : 0;
-            spBodyLen[s] =
-              Number.isFinite(sp.bodyLengthM) && sp.bodyLengthM > 0 ? sp.bodyLengthM : 1;
-            spShoulderH[s] = sp.shoulderHeightM;
-            spBodyPlan[s] = encodeBodyPlan(sp.bodyPlan);
-            spActivity[s] = encodeActivityCycle(sp.activityCycle);
-          }
+          lastCatalogValid = syncFaunaSpeciesMetadata(
+            catalog,
+            spLen,
+            spCruise,
+            spBodyLen,
+            spShoulderH,
+            spBodyPlan,
+            spActivity,
+          );
         }
         if (!lastCatalogValid) return false;
 
@@ -518,17 +474,17 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
             resOwner.cacheInWasm = true;
             resOwner.flushCacheFromWasm = flushResidentCache;
           } else {
-            ensureSliceViews(n);
-            buf.ts0.set(slTs0);
-            buf.s.set(slS);
-            buf.u.set(slU);
-            buf.h.set(slH);
-            buf.velS.set(slVelS);
-            buf.velU.set(slVelU);
-            buf.velH.set(slVelH);
-            buf.yawRad.set(slYaw);
-            buf.gaitPhase.set(slGait);
-            buf.behaviorId.set(slBeh);
+            updateFaunaSliceViews(sl, memViews, n);
+            buf.ts0.set(sl.ts0);
+            buf.s.set(sl.s);
+            buf.u.set(sl.u);
+            buf.h.set(sl.h);
+            buf.velS.set(sl.velS);
+            buf.velU.set(sl.velU);
+            buf.velH.set(sl.velH);
+            buf.yawRad.set(sl.yawRad);
+            buf.gaitPhase.set(sl.gaitPhase);
+            buf.behaviorId.set(sl.behaviorId);
             if (resOwner !== null) {
               residentOwner = resOwner;
               residentBuf = buf;
@@ -544,10 +500,10 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
               resOwner.cacheInWasm = true;
               resOwner.flushCacheFromWasm = flushResidentCache;
             } else {
-              groundCache.groundH.set(slGroundH);
-              groundCache.lastSampleS.set(slLastS);
-              groundCache.lastSampleU.set(slLastU);
-              groundCache.hasGround.set(slHas);
+              groundCache.groundH.set(sl.groundH);
+              groundCache.lastSampleS.set(sl.lastSampleS);
+              groundCache.lastSampleU.set(sl.lastSampleU);
+              groundCache.hasGround.set(sl.hasGround);
             }
           }
         } else {
@@ -557,12 +513,43 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
       },
     };
   } catch {
+    if (cachedModule === undefined) cachedModule = null;
+    cachedMemBytes = 0;
     return null;
   }
 }
 
-let cachedKernel: FaunaSteeringWasmKernel | null | undefined;
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedKernel: FaunaSteeringWasmKernel | null = null;
+let cachedMemBytes = 0;
 let wasmDisabledForTest = false;
+let activeCreatureEvictor: (() => void) | null = null;
+let creatureEvictorRegistered = false;
+const faunaIdle = createFaunaWasmIdleController(
+  disposeFaunaSteeringWasmInstance,
+  FAUNA_STEERING_WASM_IDLE_MS,
+);
+
+/** Releases live fauna steering WASM linear memory while retaining Module (flushing residency). */
+export function disposeFaunaSteeringWasmInstance(): void {
+  faunaIdle.clear();
+  const evict = activeCreatureEvictor;
+  activeCreatureEvictor = null;
+  evict?.();
+  cachedKernel = null;
+  cachedMemBytes = 0;
+}
+
+/** Returns current live WASM linear memory bytes held by fauna steering (`0` idle or TS fallback). */
+export function getFaunaSteeringWasmMemoryBytes(): number {
+  return cachedKernel ? cachedMemBytes : 0;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot tests). */
+export function resetFaunaSteeringWasmCacheForTest(): void {
+  disposeFaunaSteeringWasmInstance();
+  cachedModule = undefined;
+}
 
 /** Test hook to force pure-TS fallback without modifying module state. */
 export function setFaunaWasmDisabledForTest(disabled: boolean): void {
@@ -575,8 +562,12 @@ export function setFaunaWasmDisabledForTest(disabled: boolean): void {
 /** Returns the synchronous WASM steering kernel when supported cleanly by the host runtime. */
 export function getFaunaSteeringWasmKernel(): FaunaSteeringWasmKernel | null {
   if (wasmDisabledForTest) return null;
-  if (cachedKernel === undefined) {
-    cachedKernel = initFaunaKernel();
+  if (cachedKernel) {
+    faunaIdle.touch();
+    return cachedKernel;
   }
+  if (cachedModule === null) return null;
+  cachedKernel = initFaunaKernel();
+  if (cachedKernel) faunaIdle.arm();
   return cachedKernel;
 }

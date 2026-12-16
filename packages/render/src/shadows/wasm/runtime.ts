@@ -2,6 +2,7 @@
 // `shadows/casters.ts` (#736).
 // Environments that disallow synchronous Wasm compilation or lack Wasm SIMD fall back
 // transparently to pure TypeScript reference implementations.
+import { createWasmIdleController, RENDER_WASM_TIER1_IDLE_MS } from '../../wasm-idle.ts';
 import { CASCADES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const SHADOW_WASM_MAX_CASCADES = 4;
@@ -81,17 +82,34 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out.subarray(0, p) as Uint8Array<ArrayBuffer>;
 }
 
+let cachedModule: WebAssembly.Module | null | undefined;
 let cachedRuntime: ShadowCascadesWasmRuntime | null | undefined;
 let forceTsFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedRuntime = undefined;
+}, RENDER_WASM_TIER1_IDLE_MS);
+
+/** Releases the live shadow cascades/culling WASM instance while retaining the compiled Module. */
+export function disposeShadowCascadesWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
+/** Reports whether the shadow cascades WASM instance is currently live (test helper). */
+export function isShadowCascadesWasmInstantiatedForTest(): boolean {
+  return cachedRuntime !== undefined && cachedRuntime !== null;
+}
 
 /** Forces pure-TypeScript fallback (for differential parity testing). */
 export function setShadowCascadesWasmFallbackForTest(fallback: boolean): void {
   forceTsFallback = fallback;
 }
 
-/** Clears cached Wasm module/instance (for `WebAssembly`-missing / throw tests). */
+/** Clears cached Wasm module/instance and cancels any pending idle timer (tests only). */
 export function resetShadowCascadesWasmForTest(): void {
+  idleCtrl.clear();
   cachedRuntime = undefined;
+  cachedModule = undefined;
 }
 
 /** Reports whether the synchronous shadow cascades/culling Wasm SIMD kernel is active. */
@@ -102,24 +120,42 @@ export function hasShadowCascadesWasmRuntime(): boolean {
 /** Compiles and caches the zero-import static-memory Wasm runtime, or null on restricted hosts. */
 export function getShadowCascadesWasmRuntime(): ShadowCascadesWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
-  if (
-    typeof WebAssembly !== 'object' ||
-    WebAssembly === null ||
-    typeof WebAssembly.Module !== 'function' ||
-    typeof WebAssembly.Instance !== 'function'
-  ) {
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) idleCtrl.touch();
+    return cachedRuntime;
+  }
+  if (cachedModule === undefined) {
+    if (
+      typeof WebAssembly !== 'object' ||
+      WebAssembly === null ||
+      typeof WebAssembly.Module !== 'function' ||
+      typeof WebAssembly.Instance !== 'function'
+    ) {
+      cachedModule = null;
+      cachedRuntime = null;
+      return null;
+    }
+    try {
+      const bytes = decodeBase64(CASCADES_KERNEL_WASM_B64);
+      const mod = new WebAssembly.Module(bytes);
+      if (WebAssembly.Module.imports(mod).length !== 0) {
+        cachedModule = null;
+        cachedRuntime = null;
+        return null;
+      }
+      cachedModule = mod;
+    } catch {
+      cachedModule = null;
+      cachedRuntime = null;
+      return null;
+    }
+  }
+  if (cachedModule === null) {
     cachedRuntime = null;
     return null;
   }
   try {
-    const bytes = decodeBase64(CASCADES_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    if (WebAssembly.Module.imports(mod).length !== 0) {
-      cachedRuntime = null;
-      return null;
-    }
-    const inst = new WebAssembly.Instance(mod);
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as ShadowCascadesKernelExports;
     if (
       !exp?.mem ||
@@ -180,6 +216,7 @@ export function getShadowCascadesWasmRuntime(): ShadowCascadesWasmRuntime | null
       ],
       frameSunView: f64.subarray(OFF_FRAME_SUN_F64, OFF_FRAME_SUN_F64 + 3),
     };
+    idleCtrl.touch();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;

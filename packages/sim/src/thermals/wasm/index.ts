@@ -4,7 +4,7 @@
 // `thermals-kernel.wasm` is 1,740 bytes (<= 4,096 B) with zero external imports so
 // `new WebAssembly.Module` compiles synchronously on main threads, Web Workers, and Node.
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers) fall back transparently.
-import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { type RingPos, TILE_BASE_M } from '@arcward/core';
 import {
   acquireThermalColumnPool,
   getTrustedThermalColumnPool,
@@ -16,93 +16,25 @@ import {
 } from '../pool.ts';
 import type { ThermalColumn, ThermalTuning } from '../types.ts';
 import { THERMALS_KERNEL_WASM_B64 } from './bytes.ts';
+import {
+  bindThermalsViews,
+  createThermalsWasmIdleController,
+  decodeThermalsBase64,
+  THERMALS_WASM_IDLE_MS,
+  THERMALS_WASM_MAX_COLS,
+  type ThermalsKernelExports,
+  type ThermalsWasmRuntime,
+  wrapPosForWasm,
+} from './idle.ts';
+
+export { THERMALS_WASM_IDLE_MS, THERMALS_WASM_MAX_COLS };
 
 const scratchWasmPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchColWrapPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-
-function wrapPosForWasm(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): RingPos {
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  let ts0 = pos.ts0;
-  let s = pos.s;
-  if (Number.isFinite(tilesPerRing) && tilesPerRing > 0) {
-    if (ts0 < 0 || ts0 >= tilesPerRing) {
-      ts0 = floorMod(ts0, tilesPerRing);
-    }
-    if (s < 0 || s >= TILE_BASE_M) {
-      const carry = Math.floor(s / TILE_BASE_M);
-      s = floorMod(s, TILE_BASE_M);
-      if (Number.isFinite(carry)) {
-        ts0 = floorMod(ts0 + carry, tilesPerRing);
-      }
-    }
-  }
-  out.ts0 = Number.isFinite(ts0) ? ts0 : 0;
-  out.s = Number.isFinite(s) ? s : 0;
-  out.u = pos.u;
-  out.h = pos.h;
-  return out;
-}
-
-export const THERMALS_WASM_MAX_COLS = 512;
-
-interface ThermalsKernelExports {
-  mem: WebAssembly.Memory;
-  evalThermalColumnsBatch(
-    count: number,
-    posTs0: number,
-    posS: number,
-    posU: number,
-    posH: number,
-    c: number,
-    rhoFactor: number,
-    spireEmAssistFloor: number,
-  ): void;
-  scanRimCascadeSide(
-    outStart: number,
-    side: number,
-    baseSeed: number,
-    centerCell: number,
-    spanCells: number,
-    cellCount: number,
-    cellM: number,
-    c: number,
-    halfW: number,
-    rimBandM: number,
-    posTs0: number,
-    posS: number,
-    posU: number,
-    queryRadiusM: number,
-    cascadeRadiusM: number,
-    cascadeMaxHeightM: number,
-    topM: number,
-  ): number;
-}
-
 const MAX_I32 = 0x7fffffff;
 
-interface ThermalsWasmRuntime {
-  readonly exports: ThermalsKernelExports;
-  buffer: ArrayBufferLike;
-  colTs0: Float64Array;
-  colS: Float64Array;
-  colU: Float64Array;
-  colH: Float64Array;
-  colRadius: Float64Array;
-  colHeight: Float64Array;
-  colPeakLift: Float64Array;
-  colCondScale: Float64Array;
-  colKind: Uint8Array;
-  outLifts: Float64Array;
-  cascTs0: Float64Array;
-  cascS: Float64Array;
-  cascU: Float64Array;
-  cascRadius: Float64Array;
-  cascHeight: Float64Array;
-  cascCell: Int32Array;
-  cascSide: Int32Array;
-}
-
-let cachedRuntime: ThermalsWasmRuntime | null | undefined;
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedRuntime: ThermalsWasmRuntime | null = null;
 let forceTsFallback = false;
 
 // Monotonic generation stamped on internal column lists populated by `collectThermalColumns`
@@ -112,6 +44,30 @@ let nextListGen = 1;
 let residentListRef: readonly ThermalColumn[] | null = null;
 let residentListGen = 0;
 let residentListLen = -1;
+const idleController = createThermalsWasmIdleController(
+  disposeThermalsWasmInstance,
+  THERMALS_WASM_IDLE_MS,
+);
+
+/** Releases live thermals WASM linear memory while retaining the compiled Module. */
+export function disposeThermalsWasmInstance(): void {
+  idleController.clear();
+  cachedRuntime = null;
+  residentListRef = null;
+  residentListGen = 0;
+  residentListLen = -1;
+}
+
+/** Returns current live WASM linear memory bytes held by thermals (`0` idle or TS fallback). */
+export function getThermalsWasmMemoryBytes(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot tests). */
+export function resetThermalsWasmCacheForTest(): void {
+  disposeThermalsWasmInstance();
+  cachedModule = undefined;
+}
 
 export function markThermalColumnsUpdated(columns: readonly ThermalColumn[]): void {
   if (!columns || typeof columns !== 'object') return;
@@ -122,43 +78,11 @@ export function setForceThermalsTsFallback(fallback: boolean): void {
   forceTsFallback = fallback;
 }
 
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function bindViews(exports: ThermalsKernelExports): ThermalsWasmRuntime {
-  const buf = exports.mem.buffer;
-  return {
-    exports,
-    buffer: buf,
-    colTs0: new Float64Array(buf, 0, THERMALS_WASM_MAX_COLS),
-    colS: new Float64Array(buf, 4096, THERMALS_WASM_MAX_COLS),
-    colU: new Float64Array(buf, 8192, THERMALS_WASM_MAX_COLS),
-    colH: new Float64Array(buf, 12288, THERMALS_WASM_MAX_COLS),
-    colRadius: new Float64Array(buf, 16384, THERMALS_WASM_MAX_COLS),
-    colHeight: new Float64Array(buf, 20480, THERMALS_WASM_MAX_COLS),
-    colPeakLift: new Float64Array(buf, 24576, THERMALS_WASM_MAX_COLS),
-    colCondScale: new Float64Array(buf, 28672, THERMALS_WASM_MAX_COLS),
-    colKind: new Uint8Array(buf, 32768, THERMALS_WASM_MAX_COLS),
-    outLifts: new Float64Array(buf, 33280, 4),
-    cascTs0: new Float64Array(buf, 36864, THERMALS_WASM_MAX_COLS),
-    cascS: new Float64Array(buf, 40960, THERMALS_WASM_MAX_COLS),
-    cascU: new Float64Array(buf, 45056, THERMALS_WASM_MAX_COLS),
-    cascRadius: new Float64Array(buf, 49152, THERMALS_WASM_MAX_COLS),
-    cascHeight: new Float64Array(buf, 53248, THERMALS_WASM_MAX_COLS),
-    cascCell: new Int32Array(buf, 57344, THERMALS_WASM_MAX_COLS),
-    cascSide: new Int32Array(buf, 59392, THERMALS_WASM_MAX_COLS),
-  };
-}
-
 function refreshViewsIfDetached(rt: ThermalsWasmRuntime): ThermalsWasmRuntime | null {
   try {
     const buf = rt.exports.mem.buffer;
     if (rt.buffer !== buf) {
-      const rebound = bindViews(rt.exports);
+      const rebound = bindThermalsViews(rt.exports);
       rt.buffer = rebound.buffer;
       rt.colTs0 = rebound.colTs0;
       rt.colS = rebound.colS;
@@ -187,21 +111,26 @@ function refreshViewsIfDetached(rt: ThermalsWasmRuntime): ThermalsWasmRuntime | 
 
 function getRuntime(): ThermalsWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) {
-    return cachedRuntime ? refreshViewsIfDetached(cachedRuntime) : null;
+  if (cachedRuntime) {
+    idleController.touch();
+    return refreshViewsIfDetached(cachedRuntime);
   }
+  if (cachedModule === null) return null;
   if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
-    cachedRuntime = null;
+    cachedModule = null;
     return null;
   }
   try {
-    const bytes = decodeBase64(THERMALS_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === undefined) {
+      cachedModule = new WebAssembly.Module(decodeThermalsBase64(THERMALS_KERNEL_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as ThermalsKernelExports;
-    cachedRuntime = bindViews(exports);
+    cachedRuntime = bindThermalsViews(exports);
+    idleController.arm();
     return cachedRuntime;
   } catch {
+    cachedModule = null;
     cachedRuntime = null;
     return null;
   }
