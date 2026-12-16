@@ -46,7 +46,7 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
     max-width: calc(100dvw - 24px);
   }
   body:has(#arcward-ui):not(:has(.aw-menu-btn)) .aw-sw-entry,
-  .aw-ui:not(:has(.aw-menu-btn)) .aw-lock-hint.aw-show {
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-tooldock-open) .aw-lock-hint.aw-show {
     top: 132px;
     left: 10px;
     max-width: calc(50dvw - 16px);
@@ -61,7 +61,7 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
 }
 @media (min-width: 641px) and (max-width: 1139px) {
   body:has(.aw-ui):not(:has(.aw-menu-btn)) .aw-first-light,
-  .aw-ui:not(:has(.aw-menu-btn)) .aw-lock-hint.aw-show {
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-tooldock-open) .aw-lock-hint.aw-show {
     top: 74px;
     left: 12px;
     transform: none;
@@ -94,7 +94,10 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
     overflow-y: auto;
     scrollbar-width: thin;
   }
-  .aw-ui .aw-top-right > :not(.aw-p-help, .aw-p-options, .aw-p-tool-dock) { grid-column: 1 / -1; }
+  /* A full-size Tools surface needs its own row; only the pill shares one. */
+  .aw-ui .aw-top-right > :not(.aw-p-help, .aw-p-options, .aw-p-tool-dock:has(.aw-tooldock-open)) {
+    grid-column: 1 / -1;
+  }
   .aw-ui:not(:has(.aw-menu-btn)) .aw-bottom-right { max-height: max(130px, calc(100% - 180px)); }
   .aw-ui:not(:has(.aw-menu-btn)) .aw-bottom-right > :is(.aw-p-craft, .aw-p-telemetry-notice) {
     min-height: 0;
