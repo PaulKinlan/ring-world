@@ -1,7 +1,7 @@
 // D1 persistence for shared ring fault repairs (#4937, design 55 / idea G5).
 // Strictly parameterized SQL, per-ring salted SHA-256 identity hashes (zero raw player IDs,
 // zero contributor rankings/rewards), rolling hourly work caps, and atomic single-completion
-// guarantees via `WHERE completed = 0` + `UNIQUE (ring_key, fault_id)` notice constraint.
+// guarantees via conditional work log insert + ring_repair_apply trigger.
 import type { RingFault, RingFaultId, RingFaultKind, RingKey } from '@arcward/core';
 import type { RingRepairCompletionNotice } from './notices.ts';
 import type { ResolvedRingFaultCatalog } from './ring.ts';
@@ -72,7 +72,7 @@ export type RecordRepairWorkResult =
   | {
       readonly ok: false;
       readonly status: 409 | 429;
-      readonly code: 'already_repaired' | 'work_cap_exceeded';
+      readonly code: 'already_repaired' | 'work_cap_exceeded' | 'op_conflict' | 'step_conflict';
       readonly error: string;
       readonly faultId: RingFaultId;
       readonly completed?: boolean;
@@ -240,53 +240,118 @@ export async function recordRingRepairWork(
   amount: number,
   nowMs: number,
   capPerHour = MAX_WORK_PER_IDENTITY_PER_HOUR,
+  clientOpId: string | null = null,
+  expectedWork: number | null = null,
 ): Promise<RecordRepairWorkResult> {
-  // 1. Fast permanent-completion guard (no quota spent if already repaired).
-  const existing = await db
-    .prepare(
-      'SELECT work_done, completed, completed_at FROM ring_repair_faults WHERE ring_key = ?1 AND fault_id = ?2',
-    )
-    .bind(ringKey, fault.id)
-    .first<FaultRow>();
-
-  if (existing && Number(existing.completed) === 1) {
-    const repaired = await readCompletedFaultIds(db, ringKey);
-    return {
-      ok: false,
-      status: 409,
-      code: 'already_repaired',
-      error: `fault ${fault.id} is already permanently repaired`,
-      faultId: fault.id,
-      completed: true,
-      completedAt: existing.completed_at !== null ? Number(existing.completed_at) : null,
-      repaired,
-    };
-  }
-
-  // 2. Atomically reserve rolling 1-hour work cap per identity before mutating fault work (#5277).
+  // The conditional INSERT serializes work, quota and retry checks. Its AFTER trigger
+  // applies the transition and records the notice, even if this Worker dies mid-response.
   const windowStart = nowMs - WORK_CAP_WINDOW_MS;
-  const reserved = await db
-    .prepare(
-      `INSERT INTO ring_repair_work_log (ring_key, fault_id, identity_hash, amount, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5
-       WHERE (
-         SELECT COALESCE(SUM(amount), 0)
-         FROM ring_repair_work_log
-         WHERE identity_hash = ?3 AND created_at > ?6
-       ) + ?4 <= ?7
-       RETURNING id`,
+  const applied = await db
+    .prepare(`
+    INSERT INTO ring_repair_work_log (ring_key, fault_id, identity_hash, amount, created_at,
+      client_op_id, expected_work, work_after, work_needed, fault_kind)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?8, ?9, MIN(?10, progress + ?4), ?10, ?11
+    FROM (SELECT COALESCE(MAX(work_done), 0) AS progress, COALESCE(MAX(completed), 0) AS done
+          FROM ring_repair_faults WHERE ring_key = ?1 AND fault_id = ?2)
+    WHERE done = 0 AND (?9 IS NULL OR progress = ?9)
+      AND (SELECT COALESCE(SUM(amount), 0) FROM ring_repair_work_log
+           WHERE identity_hash = ?3 AND created_at > ?6) + ?4 <= ?7
+    ON CONFLICT(identity_hash, client_op_id) WHERE client_op_id IS NOT NULL DO NOTHING
+    RETURNING work_after`)
+    .bind(
+      ringKey,
+      fault.id,
+      identityHash,
+      amount,
+      nowMs,
+      windowStart,
+      capPerHour,
+      clientOpId,
+      expectedWork,
+      fault.workNeeded,
+      fault.kind,
     )
-    .bind(ringKey, fault.id, identityHash, amount, nowMs, windowStart, capPerHour)
-    .first<{ readonly id: number }>();
+    .first<{ work_after: number }>();
 
-  if (!reserved) {
-    const capRow = await db
+  const capRow = await db
+    .prepare(
+      'SELECT COALESCE(SUM(amount), 0) AS used, MIN(created_at) AS oldest FROM ring_repair_work_log WHERE identity_hash = ?1 AND created_at > ?2',
+    )
+    .bind(identityHash, windowStart)
+    .first<CapRow>();
+  const usedInHour = Number(capRow?.used ?? 0);
+  const remainingInHour = Math.max(0, capPerHour - usedInHour);
+  if (!applied) {
+    const prior =
+      clientOpId === null
+        ? null
+        : await db
+            .prepare(
+              'SELECT fault_id, amount, expected_work FROM ring_repair_work_log WHERE identity_hash = ?1 AND client_op_id = ?2',
+            )
+            .bind(identityHash, clientOpId)
+            .first<{ fault_id: string; amount: number; expected_work: number | null }>();
+    const current = await db
       .prepare(
-        'SELECT COALESCE(SUM(amount), 0) AS used, MIN(created_at) AS oldest FROM ring_repair_work_log WHERE identity_hash = ?1 AND created_at > ?2',
+        'SELECT work_done, completed, completed_at FROM ring_repair_faults WHERE ring_key = ?1 AND fault_id = ?2',
       )
-      .bind(identityHash, windowStart)
-      .first<CapRow>();
-    const usedInHour = Number(capRow?.used ?? 0);
+      .bind(ringKey, fault.id)
+      .first<FaultRow>();
+    const faultId = fault.id;
+    if (prior) {
+      if (
+        prior.fault_id !== faultId ||
+        prior.amount !== amount ||
+        prior.expected_work !== expectedWork ||
+        !current
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'op_conflict',
+          error: 'clientOpId already used for different work',
+          faultId,
+        };
+      }
+      return {
+        ok: true,
+        faultId,
+        workAdded: 0,
+        workDone: current.work_done,
+        workNeeded: fault.workNeeded,
+        completed: current.completed === 1,
+        justCompleted: false,
+        completedAt: current.completed_at,
+        remainingInHour,
+        capPerHour,
+        repaired: await readCompletedFaultIds(db, ringKey),
+        notice: null,
+      };
+    }
+    if (current?.completed)
+      return {
+        ok: false,
+        status: 409,
+        code: 'already_repaired',
+        error: `fault ${faultId} is already permanently repaired`,
+        faultId,
+        completed: true,
+        completedAt: current.completed_at,
+        repaired: await readCompletedFaultIds(db, ringKey),
+      };
+    // Another request may have advanced the fault between the rejected INSERT
+    // and this diagnostic read. Don't advise an hour-long wait with quota left.
+    if (
+      expectedWork !== null &&
+      ((current?.work_done ?? 0) !== expectedWork || remainingInHour >= amount)
+    )
+      return {
+        ok: false,
+        status: 409,
+        code: 'step_conflict',
+        faultId,
+        error: 'refresh repair progress before submitting the next step',
+      };
     const oldest =
       capRow?.oldest !== null && capRow?.oldest !== undefined ? Number(capRow.oldest) : nowMs;
     const retryAfterS = Math.max(1, Math.ceil((oldest + WORK_CAP_WINDOW_MS - nowMs) / 1000));
@@ -296,126 +361,41 @@ export async function recordRingRepairWork(
       code: 'work_cap_exceeded',
       error: `hourly repair work cap (${capPerHour}/hr) reached for this identity`,
       faultId: fault.id,
-      remainingInHour: Math.max(0, capPerHour - usedInHour),
+      remainingInHour,
       capPerHour,
       retryAfterS,
     };
   }
 
-  // 3. Upsert fault row, then atomically increment work_done and flip completed = 1 in a single
-  //    SQL statement (`WHERE completed = 0 RETURNING ...`). Under simultaneous completion races,
-  //    SQLite serializes the write so strictly ONE request observes `completed = 1` and the loser
-  //    receives `null` -> release reserved quota row and return `409 already_repaired`.
-  let updatedRow: FaultRow | null;
-  try {
-    await db
-      .prepare(
-        'INSERT OR IGNORE INTO ring_repair_faults (ring_key, fault_id, work_needed, work_done, completed, updated_at) VALUES (?1, ?2, ?3, 0, 0, ?4)',
-      )
-      .bind(ringKey, fault.id, fault.workNeeded, nowMs)
-      .run();
-
-    updatedRow = await db
-      .prepare(
-        'UPDATE ring_repair_faults SET work_done = MIN(work_needed, work_done + ?1), completed = CASE WHEN work_done + ?1 >= work_needed THEN 1 ELSE 0 END, completed_at = CASE WHEN work_done + ?1 >= work_needed THEN COALESCE(completed_at, ?2) ELSE completed_at END, updated_at = ?2 WHERE ring_key = ?3 AND fault_id = ?4 AND completed = 0 RETURNING work_done, completed, completed_at',
-      )
-      .bind(amount, nowMs, ringKey, fault.id)
-      .first<FaultRow>();
-  } catch (err) {
-    await db
-      .prepare('DELETE FROM ring_repair_work_log WHERE id = ?1')
-      .bind(reserved.id)
-      .run()
-      .catch(() => {});
-    throw err;
-  }
-
-  if (!updatedRow) {
-    // Lost a race to a concurrent completion before our update ran; refund reserved work log row.
-    await db.prepare('DELETE FROM ring_repair_work_log WHERE id = ?1').bind(reserved.id).run();
-    const latest = await db
-      .prepare('SELECT completed_at FROM ring_repair_faults WHERE ring_key = ?1 AND fault_id = ?2')
-      .bind(ringKey, fault.id)
-      .first<{ readonly completed_at: number | null }>();
-    const repaired = await readCompletedFaultIds(db, ringKey);
-    return {
-      ok: false,
-      status: 409,
-      code: 'already_repaired',
-      error: `fault ${fault.id} is already permanently repaired`,
-      faultId: fault.id,
-      completed: true,
-      completedAt:
-        latest?.completed_at !== null && latest?.completed_at !== undefined
-          ? Number(latest.completed_at)
-          : null,
-      repaired,
-    };
-  }
-
-  const capRow = await db
-    .prepare(
-      'SELECT COALESCE(SUM(amount), 0) AS used FROM ring_repair_work_log WHERE identity_hash = ?1 AND created_at > ?2',
-    )
-    .bind(identityHash, windowStart)
-    .first<{ readonly used: number }>();
-  const usedAfter = Number(capRow?.used ?? amount);
-
-  // 4. If this atomic UPDATE transitioned completed 0 -> 1, record strictly ONE completion notice
-  //    (`UNIQUE (ring_key, fault_id)` provides defense-in-depth).
-  const completed = Number(updatedRow.completed) === 1;
-  let justCompleted = false;
-  let notice: RingRepairCompletionNotice | null = null;
-  if (completed) {
-    const insNotice = await db
-      .prepare(
-        'INSERT OR IGNORE INTO ring_repair_notices (ring_key, fault_id, fault_kind, completed_at) VALUES (?1, ?2, ?3, ?4)',
-      )
-      .bind(ringKey, fault.id, fault.kind, nowMs)
-      .run();
-    if (Number(insNotice.meta?.changes ?? 0) === 1) {
-      justCompleted = true;
-      const noticeRow = await db
-        .prepare(
-          'SELECT seq, fault_id, fault_kind, completed_at FROM ring_repair_notices WHERE ring_key = ?1 AND fault_id = ?2',
-        )
+  const completed = applied.work_after === fault.workNeeded;
+  const repaired = await readCompletedFaultIds(db, ringKey);
+  const row = completed
+    ? await db
+        .prepare('SELECT seq FROM ring_repair_notices WHERE ring_key = ?1 AND fault_id = ?2')
         .bind(ringKey, fault.id)
-        .first<NoticeRow>();
-      if (noticeRow) {
-        await db
-          .prepare(
-            'UPDATE ring_repair_faults SET completion_seq = ?1 WHERE ring_key = ?2 AND fault_id = ?3',
-          )
-          .bind(Number(noticeRow.seq), ringKey, fault.id)
-          .run();
-        const repaired = await readCompletedFaultIds(db, ringKey);
-        notice = {
-          seq: Number(noticeRow.seq),
-          ringKey,
-          faultId: fault.id,
-          faultKind: fault.kind,
-          completedAt: Number(noticeRow.completed_at),
-          repaired,
-        };
+        .first<{ seq: number }>()
+    : null;
+  const notice = row
+    ? {
+        seq: row.seq,
+        ringKey,
+        faultId: fault.id,
+        faultKind: fault.kind,
+        completedAt: nowMs,
+        repaired,
       }
-    }
-  }
-
-  const repaired = notice ? notice.repaired : await readCompletedFaultIds(db, ringKey);
+    : null;
 
   return {
     ok: true,
     faultId: fault.id,
     workAdded: amount,
-    workDone: completed ? fault.workNeeded : Number(updatedRow.work_done),
+    workDone: applied.work_after,
     workNeeded: fault.workNeeded,
     completed,
-    justCompleted,
-    completedAt:
-      completed && updatedRow.completed_at !== null && updatedRow.completed_at !== undefined
-        ? Number(updatedRow.completed_at)
-        : null,
-    remainingInHour: Math.max(0, capPerHour - usedAfter),
+    justCompleted: completed,
+    completedAt: completed ? nowMs : null,
+    remainingInHour,
     capPerHour,
     repaired,
     notice,
