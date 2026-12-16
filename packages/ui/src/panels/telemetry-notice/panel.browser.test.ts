@@ -62,13 +62,24 @@ describe('telemetry-notice', () => {
         await page.viewport(width, height);
         const box = el.getBoundingClientRect();
         if (width === 768) expect(box.width * box.height).toBeLessThan((308 * 267 * 2) / 3);
-        expect(el.innerText).toMatch(/Telemetry: On.*performance.*errors.*reloads/is);
-        expect(el.innerText).not.toContain('Privacy');
+        expect(el.textContent).toMatch(/Telemetry: On.*performance.*errors.*reloads/is);
+        expect(privacy.getClientRects()).toHaveLength(0);
         for (const button of [toggle, dismiss]) {
           const r = button.getBoundingClientRect();
           expect(r.height).toBeGreaterThanOrEqual(44);
           expect(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)).toBe(button);
         }
+        const host = el.closest('.aw-ui') as HTMLElement;
+        host.style.setProperty('--aw-scale', '2');
+        expect(el.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+        expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+        toggle.focus();
+        const target = toggle.getBoundingClientRect();
+        expect(
+          document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2),
+        ).toBe(toggle);
+        toggle.blur();
+        host.style.removeProperty('--aw-scale');
       }
       toggle.focus();
       await userEvent.keyboard('{Tab}');
@@ -76,8 +87,8 @@ describe('telemetry-notice', () => {
       await userEvent.keyboard('{Enter}');
       expect(document.activeElement).toBe(privacy);
       await userEvent.keyboard('{Enter}');
-      expect(el.innerText).toContain('browser crash reporting');
-      expect(el.innerText).toContain('IP addresses');
+      expect(el.textContent).toContain('browser crash reporting');
+      expect(el.textContent).toContain('IP addresses');
       await userEvent.keyboard('{Escape}');
       expect(document.activeElement).toBe(privacy);
       expect(privacy.getAttribute('aria-expanded')).toBe('false');
