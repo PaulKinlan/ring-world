@@ -5,6 +5,7 @@
 // `new WebAssembly.Module(bytes)` compiles synchronously on browser main threads,
 // Web Workers, and Node, while falling back cleanly to pure TypeScript when
 // runtime Wasm compilation is disabled (such as Cloudflare Workers).
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { WATER_NETWORK_KERNEL_WASM_B64 } from './bytes.ts';
 
 export interface NetworkWasmExports {
@@ -71,7 +72,22 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedState: NetworkWasmState | null | undefined;
+
+const idleController = createWasmIdleController(() => {
+  cachedState = undefined;
+});
+
+/** Drops the live water network WASM instance and linear memory while keeping the compiled module. */
+export function disposeWaterNetworkWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Test helper returning true when the water network WASM instance is currently live. */
+export function hasWaterNetworkWasmInstanceForTests(): boolean {
+  return cachedState !== undefined && cachedState !== null;
+}
 
 function refreshViews(s: NetworkWasmState): void {
   const buf = s.exports.mem.buffer;
@@ -104,10 +120,15 @@ function ensureBytes(s: NetworkWasmState, neededBytes: number): boolean {
 }
 
 function getState(): NetworkWasmState | null {
-  if (cachedState !== undefined) return cachedState;
+  if (cachedState !== undefined) {
+    if (cachedState !== null) idleController.touch();
+    return cachedState;
+  }
   try {
-    const mod = new WebAssembly.Module(decodeBase64(WATER_NETWORK_KERNEL_WASM_B64));
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      cachedModule = new WebAssembly.Module(decodeBase64(WATER_NETWORK_KERNEL_WASM_B64));
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as NetworkWasmExports;
     const buf = exports.mem.buffer;
     cachedState = {
@@ -118,6 +139,7 @@ function getState(): NetworkWasmState | null {
       u8: new Uint8Array(buf),
       f64: new Float64Array(buf),
     };
+    idleController.touch();
   } catch {
     cachedState = null;
   }
@@ -412,6 +434,7 @@ export function createLakeOutlineScratch(
 
   return {
     markLake(wet: readonly number[], index: number): void {
+      idleController.touch();
       refreshViews(s);
       const base = lakeIdxPtr >> 1;
       for (let i = 0; i < wet.length; i++) {
@@ -426,6 +449,7 @@ export function createLakeOutlineScratch(
       cellM: number,
       cellCount: number,
     ): Float32Array {
+      idleController.touch();
       const safeCells = Number.isSafeInteger(cellCount) && cellCount >= 0 ? cellCount : n;
       const maxEdgesBytes = align8(edgesPtr + (4 * safeCells + 8) * 8);
       if (!ensureBytes(s, maxEdgesBytes)) return new Float32Array(0);
