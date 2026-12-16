@@ -67,7 +67,7 @@ export function isValidAttachment(raw: unknown): raw is ShardSocketAttachment {
   ) {
     return false;
   }
-  const author = validatePresenceAuthor(a.authorId, a.actorKind);
+  const author = validatePresenceAuthor(a.authorId, a.actorKind, { allowServerMintedAgent: true });
   return author !== null && author.authorId === a.authorId;
 }
 

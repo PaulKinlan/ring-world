@@ -338,6 +338,7 @@ export class RegionShardDO {
     const author = validatePresenceAuthor(
       request.headers.get('x-arcward-author-id') ?? url.searchParams.get('authorId'),
       request.headers.get('x-arcward-actor-kind') ?? url.searchParams.get('actorKind') ?? 'human',
+      { allowServerMintedAgent: request.headers.has('x-arcward-author-id') },
     );
     if (!author) {
       return noStoreJson(
@@ -877,7 +878,9 @@ export class RegionShardDO {
       const wasHidden = att.hideAgents;
       const nextAtt: ShardSocketAttachment = {
         ...att,
-        readOnly: typeof rawRo === 'boolean' ? rawRo : att.readOnly,
+        // Anonymous spectators must reconnect with an identity to start publishing.
+        readOnly:
+          att.authorId.startsWith('guest:') || (typeof rawRo === 'boolean' ? rawRo : att.readOnly),
         hideAgents: typeof rawHide === 'boolean' ? rawHide : att.hideAgents,
       };
       try {

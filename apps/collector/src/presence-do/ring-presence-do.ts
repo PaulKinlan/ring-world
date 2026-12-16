@@ -325,7 +325,10 @@ export class RingPresenceDO {
       return noStoreJson({ error: 'heartbeat must be an object' }, 400);
     }
     const body = parsed as Record<string, unknown>;
-    const author = validatePresenceAuthor(own(body, 'authorId'), own(body, 'actorKind'));
+    const authorId = own(body, 'authorId');
+    const author = validatePresenceAuthor(authorId, own(body, 'actorKind'), {
+      allowServerMintedAgent: request.headers.get('x-arcward-author-id') === authorId,
+    });
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
@@ -394,6 +397,7 @@ export class RingPresenceDO {
     const author = validatePresenceAuthor(
       request.headers.get('x-arcward-author-id') ?? url.searchParams.get('authorId'),
       request.headers.get('x-arcward-actor-kind') ?? url.searchParams.get('actorKind') ?? 'human',
+      { allowServerMintedAgent: request.headers.has('x-arcward-author-id') },
     );
     if (!author) {
       return noStoreJson(

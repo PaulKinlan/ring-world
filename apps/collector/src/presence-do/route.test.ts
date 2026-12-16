@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { issueAgentToken } from '../identity/agent.ts';
 import type { Env } from '../env.ts';
+import { issueAgentToken } from '../identity/agent.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { route } from '../router.ts';
 import { decodePosePacket, encodePosePacket, POSE_PACKET_BYTES } from './codec.ts';
@@ -703,12 +703,16 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
     const wsA = new FakeWebSocket();
     const wsB = new FakeWebSocket();
     const attA = shard.attachSocket(wsA, {
-      authorId: 'guest:a',
+      authorId: 'p_0123456789abcdef0123456789abcdef',
       actorKind: 'human',
       readOnly: true,
     });
     shard.attachSocket(wsB, { authorId: 'guest:b', actorKind: 'human' });
     expect(attA?.readOnly).toBe(true);
+    const guest = new FakeWebSocket();
+    shard.attachSocket(guest, { authorId: 'guest:spectator', actorKind: 'human', readOnly: true });
+    shard.webSocketMessage(guest, JSON.stringify({ type: 'subscribe', readOnly: false }));
+    expect(guest.attachment).toMatchObject({ readOnly: true });
 
     // Promote wsA from read-only neighbor to active writable shard via client `subscribe` control.
     shard.webSocketMessage(
@@ -825,6 +829,45 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
           .status,
       ).toBe(200);
     }
+  });
+
+  it('keeps rally authors private across reads and limits sign-off to the caller', async () => {
+    const presence = new RingPresenceDO(createFakeDoState(), { ringKey: 'amber-hollow' });
+    const env = makeBaseEnv({
+      RING_PRESENCE_DO: makeFakeNamespace((_, req) => presence.fetch(req)),
+    });
+    const base = 'https://arcward.app/_/w/amber-hollow/presence/';
+    const send = (path: string, init?: RequestInit) =>
+      handlePresenceDo(new Request(base + path, init), env);
+    const post = await send('heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visibility: 'rally',
+        sectorKey: 'test',
+        activity: 'exploring',
+        exactPos: { ts0: 1, s: 25, u: -10, h: 140 },
+      }),
+    });
+    expect(post.status).toBe(200);
+    const cookie = post.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    const id = cookie.split('=')[1]?.split('.')[0] ?? '';
+    expect(id).toMatch(/^p_[a-f0-9]{32}$/);
+    const other = await send(`heartbeat?authorId=${id}`, { method: 'DELETE' });
+    expect(await other.json()).toEqual({ ok: true, removed: false });
+    const readAlias = async () => {
+      const snapshot = await (await send('constellations')).text();
+      expect(snapshot).not.toContain(id);
+      const alias = JSON.parse(snapshot).sectors[0].rallyPoints[0].authorId;
+      expect(alias).toMatch(/^rally:/);
+      return alias;
+    };
+    expect(await readAlias()).not.toBe(await readAlias());
+    const own = await send(`heartbeat?authorId=${id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    expect(await own.json()).toEqual({ ok: true, removed: true });
   });
 
   it('ignores server-minted agent owner names supplied by clients (#5570)', async () => {
