@@ -16,9 +16,9 @@ const pause = async () => {};
 describe('post-terrain cloud settle (#6373)', () => {
   it.each([
     ['ref-under-the-plate', 2175, 1, 3],
-    ['ref-high-day', 8750, 3, 4],
+    ['ref-high-day', 8750, 3, 7],
     // A quiet plateau can span the entire four-shot window (#6730).
-    ['ref-high-day', 5541, 4, 4],
+    ['ref-high-day', 5541, 4, 6],
     ['ref-high-day', 7367, 6, 4],
     // The former earliest finish could still be a preliminary plateau (#6774).
     ['ref-high-day', 9045, 7, 4],
@@ -41,10 +41,10 @@ describe('post-terrain cloud settle (#6373)', () => {
   it('resets the steady streak after late pass changes and returns the last real screenshot', async () => {
     const last = frame(95);
     // A broad shift of 10/channel is below the per-pixel threshold of 16.
-    const frames = [...[82, 82, 82, 83, 93, 94, 94].map(frame), last];
+    const frames = [...[82, 82, 82, 82, 82, 83, 93, 94, 94].map(frame), last];
     const shot = vi.fn(async () => frames.shift() ?? frame(0));
     expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
-    expect(shot).toHaveBeenCalledTimes(8);
+    expect(shot).toHaveBeenCalledTimes(10);
   });
 
   it('also detects local changes with a small frame-wide mean', async () => {
@@ -53,10 +53,10 @@ describe('post-terrain cloud settle (#6373)', () => {
       data[0] = value;
       return encodePng({ width: 10, height: 1, data });
     };
-    const frames = [0, 0, 0, 0, 30, 30, 30, 30].map(local);
+    const frames = [...Array<number>(7).fill(0), 30, 30, 30, 30].map(local);
     const shot = vi.fn(async () => frames.shift() ?? local(0));
     await captureSettledShot('ref-high-day', true, shot, pause);
-    expect(shot).toHaveBeenCalledTimes(8);
+    expect(shot).toHaveBeenCalledTimes(11);
   });
 
   it('rejects cumulative 5.36% drift across two individually quiet intervals (#6441)', async () => {
@@ -68,10 +68,28 @@ describe('post-terrain cloud settle (#6373)', () => {
       return encodePng({ width: 320, height: 180, data });
     };
     const last = sample(136);
-    const frames = [...[100, 100, 100, 112, 124, 136, 136].map(sample), last];
+    const frames = [...[...Array<number>(7).fill(100), 112, 124, 136, 136].map(sample), last];
     const shot = vi.fn(async () => frames.shift() ?? last);
     expect(await captureSettledShot('ref-high-day', true, shot, pause)).toBe(last);
-    expect(shot).toHaveBeenCalledTimes(8);
+    expect(shot).toHaveBeenCalledTimes(12);
+  });
+
+  it('fails rather than falling back to a quiet preliminary shot after late instability', async () => {
+    let n = 0;
+    const shot = async () => frame(++n <= 9 || n % 2 ? 25 : 100);
+    await expect(captureSettledShot('ref-high-day', true, shot, pause)).rejects.toThrow(
+      /did not settle after 13 samples/,
+    );
+    expect(n).toBe(13);
+  });
+
+  it('does not extend for a plateau that ended before the original acceptance window', async () => {
+    let n = 0;
+    const shot = async () => frame(++n <= 6 || n % 2 === 0 ? 25 : 100);
+    await expect(captureSettledShot('ref-high-day', true, shot, pause)).rejects.toThrow(
+      /did not settle after 10 samples/,
+    );
+    expect(n).toBe(10);
   });
 
   it('bounds sampling even if the image never settles', async () => {
