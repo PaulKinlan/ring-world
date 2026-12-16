@@ -19,7 +19,14 @@ import {
   runWithTransientRetry,
 } from './d1-template.ts';
 import globalSetup, { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
-import { fetchWithLoopbackRetry, packageDir, waitForLoopbackTcp } from './worker.ts';
+import {
+  closeWebSocketGracefully,
+  fetchWithLoopbackRetry,
+  isTransientWebSocketHandshakeError,
+  openWebSocketWithLoopbackRetry,
+  packageDir,
+  waitForLoopbackTcp,
+} from './worker.ts';
 
 const createdDirs: string[] = [];
 
@@ -409,5 +416,84 @@ describe('D1 migration template & transient retry helper (#5184)', () => {
       ),
     ).rejects.toThrow('timeout');
     expect(postAttempts).toBe(1);
+  });
+
+  it('retries pre-open transient loopback WebSocket closes and drains closeWebSocketGracefully (#7057)', async () => {
+    class MockWebSocket extends EventTarget {
+      readyState: number = WebSocket.CONNECTING;
+      closeCount = 0;
+      close() {
+        this.closeCount += 1;
+        this.readyState = WebSocket.CLOSED;
+        queueMicrotask(() => this.dispatchEvent(new Event('close')));
+      }
+    }
+
+    const transientErr = new Error('The socket was closed before connection completed', {
+      cause: new TypeError('fetch failed'),
+    });
+    expect(isTransientWebSocketHandshakeError(transientErr)).toBe(true);
+    expect(isTransientWebSocketHandshakeError(new Error('HTTP 403 Forbidden'))).toBe(false);
+
+    const created: MockWebSocket[] = [];
+    const delays: number[] = [];
+    let onOpenCalled = false;
+    const opened = await openWebSocketWithLoopbackRetry('ws://127.0.0.1:12345/ws', {
+      maxAttempts: 4,
+      baseDelayMs: 25,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      createSocket: () => {
+        const sock = new MockWebSocket();
+        created.push(sock);
+        if (created.length < 3) {
+          queueMicrotask(() => {
+            const ev = Object.assign(new Event('error'), { error: transientErr });
+            sock.dispatchEvent(ev);
+          });
+        } else {
+          queueMicrotask(() => {
+            sock.readyState = WebSocket.OPEN;
+            sock.dispatchEvent(new Event('open'));
+          });
+        }
+        return sock as unknown as WebSocket;
+      },
+      onOpen: () => {
+        onOpenCalled = true;
+      },
+    });
+
+    expect(created).toHaveLength(3);
+    expect(created[0]?.closeCount).toBe(1);
+    expect(created[1]?.closeCount).toBe(1);
+    expect(created[2]?.closeCount).toBe(0);
+    expect(delays).toEqual([25, 50]);
+    expect(onOpenCalled).toBe(true);
+
+    await closeWebSocketGracefully(opened);
+    expect((opened as unknown as MockWebSocket).readyState).toBe(WebSocket.CLOSED);
+
+    // Non-transient handshake error fails fast on attempt 1 without retry.
+    let nonTransientAttempts = 0;
+    await expect(
+      openWebSocketWithLoopbackRetry('ws://127.0.0.1:12345/ws', {
+        maxAttempts: 4,
+        baseDelayMs: 10,
+        sleep: async () => {},
+        createSocket: () => {
+          nonTransientAttempts += 1;
+          const sock = new MockWebSocket();
+          queueMicrotask(() => {
+            sock.dispatchEvent(
+              Object.assign(new Event('error'), { error: new Error('HTTP 403 Forbidden') }),
+            );
+          });
+          return sock as unknown as WebSocket;
+        },
+      }),
+    ).rejects.toThrow('HTTP 403 Forbidden');
+    expect(nonTransientAttempts).toBe(1);
   });
 });
