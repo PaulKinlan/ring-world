@@ -138,7 +138,6 @@
   "packages/render/src/atmosphere-hifi/pass.ts": 974,
   "packages/render/src/atmosphere-hifi/workbench.ts": 759,
   "packages/render/src/atmosphere/lut.ts": 704,
-  "packages/render/src/atmosphere/pass.ts": 1163,
   "packages/render/src/axial-beams/pass.ts": 626,
   "packages/render/src/blossom-drift/pass.ts": 604,
   "packages/render/src/brash-ice/pass.ts": 792,
