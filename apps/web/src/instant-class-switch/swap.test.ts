@@ -7,8 +7,12 @@ import { buildRing, tAt, timeForT } from '../world.ts';
 import { instantClassSwitchUiApi, registerInstantClassSwitch } from './bridge.ts';
 import { createSwapController } from './swap.ts';
 
-function fakeAppHarness(initialClass = 'great') {
-  const { spec: startSpec } = buildRing('amber-hollow', { ringClass: initialClass });
+function fakeAppHarness(initialClass = 'great', opts?: { terrainVersion?: 1 | 2 }) {
+  const { spec: startSpec } = buildRing(
+    'amber-hollow',
+    { ringClass: initialClass },
+    opts?.terrainVersion ? { terrainVersion: opts.terrainVersion } : undefined,
+  );
   let view: AppViewSnapshot = {
     pos: { ts0: 20, s: 10, u: 120, h: 350 },
     look: [1.2, 0.65],
@@ -350,5 +354,43 @@ describe('instant-class-switch controller & flag (#179)', () => {
     expect(sharedMainRingContext(smallSpec)).toBe(sharedSmall);
     if (!h.app.spec) throw new Error('expected great spec');
     expect(h.app.spec.ringClass).toBe('great');
+  });
+
+  it('preserves terrainVersion=2 across class switches and falls back to URL ?terrainVersion=2 without upgrading v1 (#7010)', async () => {
+    const hV2 = fakeAppHarness('small', { terrainVersion: 2 });
+    expect(hV2.app.spec?.terrainVersion).toBe(2);
+    const ctrlV2 = createSwapController(hV2.app);
+    await ctrlV2.swap('bishop', { preserveView: true });
+    expect(hV2.updates[0]?.spec.terrainVersion).toBe(2);
+    expect(hV2.app.spec?.terrainVersion).toBe(2);
+    await ctrlV2.swap('great', { preserveView: false });
+    expect(hV2.updates[1]?.spec.terrainVersion).toBe(2);
+
+    const hV1 = fakeAppHarness('small');
+    const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'location');
+    try {
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        value: { search: '?class=small&terrainVersion=1' },
+      });
+      const ctrlV1 = createSwapController(hV1.app);
+      await ctrlV1.swap('bishop', { preserveView: false });
+      expect(hV1.updates[0]?.spec.terrainVersion).toBeUndefined();
+
+      const hQueryV2 = fakeAppHarness('small');
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        value: { search: '?class=small&terrainVersion=2' },
+      });
+      const ctrlQueryV2 = createSwapController(hQueryV2.app);
+      await ctrlQueryV2.swap('bishop', { preserveView: false });
+      expect(hQueryV2.updates[0]?.spec.terrainVersion).toBe(2);
+    } finally {
+      if (prevDesc) {
+        Object.defineProperty(globalThis, 'location', prevDesc);
+      } else {
+        delete (globalThis as { location?: unknown }).location;
+      }
+    }
   });
 });

@@ -3,20 +3,17 @@
 // and lazy-booting an ephemeral local Worker ONLY on the first collector-route request when no
 // external `ARCWARD_COLLECTOR_URL` is configured.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import {
-  request as httpRequest,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-  type OutgoingHttpHeader,
-  type ServerResponse,
-} from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { connect as netConnect, type Socket } from 'node:net';
+import type { IncomingMessage, OutgoingHttpHeader, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Duplex } from 'node:stream';
 import { REPORTS_ENDPOINT } from '@arcward/core';
 import type { Plugin } from 'vite';
+import {
+  headerValue,
+  proxyHttpRequest,
+  proxyWebSocketUpgrade,
+  sendCollectorUnavailable,
+} from './collector-proxy-http.ts';
 
 const TELEMETRY_COOKIE = 'arcward_telemetry';
 export const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
@@ -91,16 +88,6 @@ const PUBLIC_PNG_ICONS = new Set([
 const COLLECTOR_PREFIX_RE = /^\/(?:_|admin|mcp|api)(?:\/|$)/;
 const COLLECTOR_SUBPATH_RE =
   /^\/(?:r\/[^/]+\/(?:fires|repairs)|day\/[^/]+\/(?:atlas|survey|postcard))(?:\/|$)/;
-const HOP_BY_HOP = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
 
 interface CollectorProxyOptions {
   readonly targetUrl?: string;
@@ -136,11 +123,6 @@ export function isSpaRoute(pathname: string): boolean {
     pathname === '/day' ||
     pathname.startsWith('/day/')
   );
-}
-
-function headerValue(headers: IncomingHttpHeaders, name: string): string | undefined {
-  const v = headers[name.toLowerCase()];
-  return Array.isArray(v) ? v.join('; ') : v;
 }
 
 /** True when the request opts out of telemetry via `arcward_telemetry=off` cookie or `Sec-GPC: 1`. */
@@ -329,112 +311,6 @@ export async function startLocalCollectorWorker(opts: {
     rmSync(tempAssets, { recursive: true, force: true });
     throw err;
   }
-}
-
-function sendCollectorUnavailable(res: ServerResponse): void {
-  if (res.destroyed || res.writableEnded) return;
-  if (res.headersSent) {
-    res.end();
-    return;
-  }
-  res.statusCode = 503;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify({ error: 'collector unavailable' }));
-}
-
-function rewriteProxiedOrigin(
-  req: Pick<IncomingMessage, 'headers'> & { readonly socket?: unknown },
-  target: URL,
-): string | null {
-  const rawOrigin = headerValue(req.headers, 'origin')?.trim();
-  const incomingHost = headerValue(req.headers, 'host')?.trim();
-  if (!rawOrigin || !incomingHost) return null;
-  let parsedOrigin: URL;
-  try {
-    parsedOrigin = new URL(rawOrigin);
-  } catch {
-    return null;
-  }
-  const forwardedProto = headerValue(req.headers, 'x-forwarded-proto')
-    ?.split(',')[0]
-    ?.trim()
-    .toLowerCase();
-  const isTls = Boolean(
-    req.socket &&
-      typeof req.socket === 'object' &&
-      (req.socket as { encrypted?: unknown }).encrypted === true,
-  );
-  const expectedProto =
-    forwardedProto === 'https' || forwardedProto === 'http'
-      ? `${forwardedProto}:`
-      : isTls
-        ? 'https:'
-        : 'http:';
-  if (
-    parsedOrigin.protocol !== expectedProto ||
-    parsedOrigin.host.toLowerCase() !== incomingHost.toLowerCase()
-  ) {
-    return null;
-  }
-  return target.origin;
-}
-
-function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL): void {
-  const upstreamUrl = new URL(req.url ?? '/', target);
-  const headers: Record<string, string | string[]> = {};
-  for (const [k, v] of Object.entries(req.headers)) {
-    if (v !== undefined && !HOP_BY_HOP.has(k.toLowerCase())) headers[k] = v;
-  }
-  headers.host = upstreamUrl.host;
-  if (req.headers.host) headers['x-forwarded-host'] = req.headers.host;
-  const proxiedOrigin = rewriteProxiedOrigin(req, upstreamUrl);
-  if (proxiedOrigin !== null) headers.origin = proxiedOrigin;
-
-  const requester = upstreamUrl.protocol === 'https:' ? httpsRequest : httpRequest;
-  const upstreamReq = requester(upstreamUrl, { method: req.method, headers }, (upstreamRes) => {
-    if (res.destroyed || res.writableEnded) {
-      upstreamRes.resume();
-      return;
-    }
-    res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-    upstreamRes.pipe(res);
-  });
-  res.once('close', () => {
-    if (!res.writableFinished) upstreamReq.destroy();
-  });
-  upstreamReq.on('error', () => sendCollectorUnavailable(res));
-  req.pipe(upstreamReq);
-}
-
-function proxyWebSocketUpgrade(
-  req: IncomingMessage,
-  socket: Duplex,
-  head: Buffer,
-  target: URL,
-): void {
-  const port = target.port ? Number(target.port) : target.protocol === 'https:' ? 443 : 80;
-  const proxiedOrigin = rewriteProxiedOrigin(req, target);
-  const upstream: Socket = netConnect(port, target.hostname, () => {
-    const rawHeaders: string[] = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      const k = req.rawHeaders[i] ?? '';
-      const v = req.rawHeaders[i + 1] ?? '';
-      const lower = k.toLowerCase();
-      if (lower === 'host') {
-        rawHeaders.push(`Host: ${target.host}`);
-      } else if (lower === 'origin' && proxiedOrigin !== null) {
-        rawHeaders.push(`Origin: ${proxiedOrigin}`);
-      } else {
-        rawHeaders.push(`${k}: ${v}`);
-      }
-    }
-    upstream.write(`${rawHeaders.join('\r\n')}\r\n\r\n`);
-    if (head.length > 0) upstream.write(head);
-    upstream.pipe(socket);
-    socket.pipe(upstream);
-  });
-  upstream.on('error', () => socket.destroy());
-  socket.on('error', () => upstream.destroy());
 }
 
 /** Vite dev plugin applying dev isolation/reporting headers, SPA rewrites, and collector proxy. */
