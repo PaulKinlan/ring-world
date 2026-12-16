@@ -15,9 +15,11 @@ import { resolveWat2Wasm } from './build.ts';
 import { LIMESTONE_CENOTES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeLimestoneCenotesWasmBase64,
+  disposeLimestoneCenotesWasm,
   evalLimestoneCenotesTileWasm,
   getLimestoneCenotesTileRuntime,
   getLimestoneCenotesWasmBytes,
+  getLimestoneCenotesWasmMemoryBytesForTest,
   getLimestoneCenotesWasmModule,
   LIMESTONE_CENOTES_WASM_MAX_BYTES,
   LIMESTONE_CENOTES_WASM_MAX_PAGES,
@@ -98,18 +100,22 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
 
 describe('limestone-cenotes-kernel WAT/WASM module for limestone-cenotes-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setLimestoneCenotesWasmDisabledForTest(false);
     resetLimestoneCenotesWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
+  it('is valid, <= 4,096 B, fixed-width SIMD only, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'limestone-cenotes-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const cleanWat = stripWatComments(watSrc);
+    expect(cleanWat).not.toContain('memory.grow');
+    expect(cleanWat).not.toContain('relaxed');
+    expect(cleanWat).toMatch(/\b(v128|i32x4|f64x2)\./);
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
     const genSrc = stripTsComments(
       readFileSync(join(wasmDir, '../limestone-cenotes-v1.ts'), 'utf8'),
     );
@@ -375,5 +381,39 @@ describe('limestone-cenotes-kernel WAT/WASM module for limestone-cenotes-v1 (Ref
     );
 
     expect(wasmBudget.normalisedMs).toBeLessThan(200);
+  });
+
+  it('releases linear memory to 0 B after idle timeout and preserves 0-ULP parity on re-instantiation', () => {
+    resetLimestoneCenotesWasmForTest();
+    expect(getLimestoneCenotesWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    const ctx = ringContext(
+      ringSpecFromName('cenotes-idle', {
+        ...presets.small,
+        generator: 'limestone-cenotes-v1',
+      }).spec,
+    );
+    const first = limestoneCenotesV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 1 });
+    expect(getLimestoneCenotesWasmMemoryBytesForTest()).toBe(
+      LIMESTONE_CENOTES_WASM_MAX_PAGES * 65_536,
+    );
+
+    vi.advanceTimersByTime(999);
+    expect(getLimestoneCenotesWasmMemoryBytesForTest()).toBe(
+      LIMESTONE_CENOTES_WASM_MAX_PAGES * 65_536,
+    );
+    vi.advanceTimersByTime(1);
+    expect(getLimestoneCenotesWasmMemoryBytesForTest()).toBe(0);
+
+    const second = limestoneCenotesV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 1 });
+    expect(getLimestoneCenotesWasmMemoryBytesForTest()).toBe(
+      LIMESTONE_CENOTES_WASM_MAX_PAGES * 65_536,
+    );
+    expect(second.heights).toEqual(first.heights);
+    expect(second.material).toEqual(first.material);
+
+    disposeLimestoneCenotesWasm();
+    expect(getLimestoneCenotesWasmMemoryBytesForTest()).toBe(0);
   });
 });
