@@ -62,3 +62,15 @@ No temporary local mirrors were used in this PR; all wire types stay local to `a
 - Merged `origin/main` again (`b18e52218`, `MAIN_AHEAD=0`).
 - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `b18e52218`: `repo checks` passed in `4.6 s`; `4/4` affected tasks passed in `31.2 s` (`@arcward/web:test:node` `501` files / `2,985` tests, including `shared-bridge.test.ts`, `shared-bridge-auth.test.ts`, `shared-proof.test.ts`, `water-house.test.ts`); `bundle-budget` passed; `pnpm check passed on b18e52218 in 36 s`.
 - Stage-2 (`[chromium-slot]`) still to run `shared-bridge.browser.test.ts` and the full browser suite.
+
+## Stage-2 (`[chromium-slot]`, merged `origin/main@42a083d34`)
+- Merged `origin/main@42a083d34` with `git merge` (`543fa1dbd`, no conflicts).
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `543fa1dbd` (default browser workers, `ARCWARD_BROWSER_WORKERS` unset):
+  - `repo checks`: passed in `5.9 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `4/4` tasks passed in `35.2 s` (`@arcward/web:test:node` `501` files / `2,985` tests, incl. `shared-bridge.test.ts` `4/4` and `shared-bridge-auth.test.ts` `2/2`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/collector)`: `2/2` tasks passed in `7.0 s`.
+  - `browser tests (targeted: @arcward/web, 5 affected + 3 smoke)`: `7` files / `33` tests passed in `11.0 s`, incl. `src/ring-repairs/shared-bridge.browser.test.ts`.
+  - `browser tests (targeted copy fallback: @arcward/web)`: `1` file / `11` tests passed in `3.9 s`.
+  - `pnpm check passed on 543fa1dbd in 64 s` (`CHROMIUM_PROCS=0` afterwards).
+- Re-verified exact-head `pnpm check` on the final commit before marking `PR #6780` ready.
