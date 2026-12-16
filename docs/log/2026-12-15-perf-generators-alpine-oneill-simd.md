@@ -34,5 +34,6 @@ Vectorize both `packages/worldgen/src/generators/alpine-fjord-wasm/alpine-fjord-
 | `oneill` idle linear memory | `196,608 B` retained | `196,608 B -> 0 B` (`1,000 ms`) | Re-instantiates identically |
 
 ## Checks
-- `node packages/worldgen/src/generators/alpine-fjord-wasm/build.ts --check` & `node packages/worldgen/src/generators/wasm/build.ts --check`: passed (`3,219 B` and `3,771 B`).
-- Stage-1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`) and `Workers Builds: arcward` check run on the pushed Draft PR commit (results recorded on PR #6735).
+- `node packages/worldgen/src/generators/alpine-fjord-wasm/build.ts --check` (`3,219 B`) & `node packages/worldgen/src/generators/wasm/build.ts --check` (`3,771 B`): passed.
+- Stage-1 off-GPU check (`16c750196`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` passed in `98 s` (`17/17` Turbo tasks, `@arcward/worldgen:test:node` `180 passed | 1 skipped`, `bundle-budget: passed`); `Workers Builds: arcward` `completed/success` (`id=153021734788`).
+- Stage-2 Chromium check (`c1c0bea96`, merged `origin/main@b69451d92`): `env -u CI pnpm check --strict` passed in `156 s` (`@arcward/worldgen:test:browser`: `23/23` files, `34/34` tests in `3.43 s`; `repo checks: 9.7 s`; `bundle-budget: passed`).
