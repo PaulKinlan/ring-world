@@ -40,6 +40,7 @@ import firstLapFlag from '../flags/web-first-lap.ts';
 import seasonLookFlag from '../flags/web-season-look.ts';
 import vistaHuntsFlag from '../flags/web-vista-hunts.ts';
 import worldLabFlag from '../flags/world-lab.ts';
+import { attachLivePresence } from '../live-presence/boot.ts';
 import { installMobileShell } from '../mobile/shell.ts';
 import { mountReportPanel } from '../player-reports/panel.ts';
 import { mountWaterHouseUi } from '../ring-repairs/water-house-ui.ts';
@@ -405,8 +406,13 @@ describe('minimal default HUD on bare / (#5224)', () => {
   });
 
   it('keeps Report and Back to solo in reach on a shared arrival (#6894)', async () => {
-    sk = await bootRoute('?flags=live-presence,shared-edits&telemetry=off', {
-      pathname: '/w/sill-weir/fon-bol/21.855,-29.768',
+    const pathname = '/w/sill-weir/fon-bol/21.855,-29.768';
+    sk = await bootRoute('?flags=no-live-presence,shared-edits&telemetry=off', { pathname });
+    // Presence reads the window pathname rather than the skeleton's injected location.
+    const presence = attachLivePresence(sk.app, {
+      pathname,
+      manualTickOnly: true,
+      createSocket: vi.fn(),
     });
     const report = mountReportPanel({ doc: document, candidates: () => [], send: vi.fn() });
     try {
@@ -436,6 +442,7 @@ describe('minimal default HUD on bare / (#5224)', () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(report.trigger));
     } finally {
       report.destroy();
+      presence.stop();
     }
   });
 
