@@ -37,7 +37,7 @@ function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
 function sillWeirSpec(condition: 'failing' | 'pristine' = 'failing'): RingSpec {
   const { spec } = ringSpecFromName(
     'sill-weir',
-    { ringClass: 'small', condition },
+    { ringClass: 'small' },
     { terrainVersion: 2, classAtmosphere: true },
   );
   return { ...spec, condition };
@@ -46,10 +46,10 @@ function sillWeirSpec(condition: 'failing' | 'pristine' = 'failing'): RingSpec {
 function otherSpec(): RingSpec {
   const { spec } = ringSpecFromName(
     'amber-hollow',
-    { ringClass: 'small', condition: 'failing' },
+    { ringClass: 'small' },
     { terrainVersion: 2, classAtmosphere: true },
   );
-  return spec;
+  return { ...spec, condition: 'failing' };
 }
 
 function makeHarness(
@@ -87,6 +87,7 @@ function makeHarness(
       : {
           getItem: (k) => map.get(k) ?? null,
           setItem: (k, v) => void map.set(k, v),
+          removeItem: (k) => void map.delete(k),
         };
 
   const app = {
@@ -147,7 +148,7 @@ function makeHarness(
     },
     switchRing(nextSpec: RingSpec) {
       activeSpec = nextSpec;
-      app.spec = nextSpec;
+      (app as { spec: RingSpec }).spec = nextSpec;
       for (const fn of ringListeners) fn({ spec: nextSpec, timeS: curTimeS });
     },
   };
@@ -371,6 +372,9 @@ describe('water-house encounter browser integration (#6499)', () => {
         throw new Error('storage blocked');
       },
       setItem: () => {
+        throw new Error('storage blocked');
+      },
+      removeItem: () => {
         throw new Error('storage blocked');
       },
     };

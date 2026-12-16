@@ -180,7 +180,15 @@ export function attachRingRepairs(
     const previewBlocked = isPreviewBlocked();
     if (waterHouse && faultId === waterHouse.site.faultId && previewBlocked) {
       const msg = waterHouse.noteWorkOutcome(
-        { ok: false, reason: 'invalid-time', workDone: 0, workNeeded: 15, completed: false },
+        {
+          faultId,
+          ok: false,
+          reason: 'invalid-time',
+          workAdded: 0,
+          workDone: 0,
+          workNeeded: 15,
+          completed: false,
+        },
         true,
       );
       ui.say(msg);

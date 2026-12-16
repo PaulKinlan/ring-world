@@ -21,7 +21,7 @@ import {
 function sillWeirSpec(condition: 'failing' | 'pristine' = 'failing'): RingSpec {
   const { spec } = ringSpecFromName(
     'sill-weir',
-    { ringClass: 'small', condition },
+    { ringClass: 'small' },
     { terrainVersion: 2, classAtmosphere: true },
   );
   return { ...spec, condition };
@@ -37,6 +37,10 @@ function memoryStorage(throwOnRead = false, throwOnWrite = false): RingRepairSto
     setItem(key, value) {
       if (throwOnWrite) throw new Error('storage write denied');
       map.set(key, value);
+    },
+    removeItem(key) {
+      if (throwOnWrite) throw new Error('storage write denied');
+      map.delete(key);
     },
   };
 }
@@ -304,6 +308,9 @@ describe('water-house encounter logic (#6499)', () => {
     const pollutedStorage: RingRepairStorage = {
       getItem: () => '{"__proto__":{"polluted":true},"scanned":true}',
       setItem: () => {
+        throw new Error('quota exceeded');
+      },
+      removeItem: () => {
         throw new Error('quota exceeded');
       },
     };

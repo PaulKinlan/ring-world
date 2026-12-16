@@ -3,13 +3,13 @@
 // Consumes `RingRepairsController` + `checkSiteProximity` + `setWaterHouseSite` without replacing
 // the core repair model, inferring completion from sky light masks, or steering the camera.
 import { absS, deltaPosS, floorMod, fromAbsS, type RingFaultId, type RingPos } from '@arcward/core';
-import { checkSiteProximity } from '@arcward/sim';
+import { checkSiteProximity, type RepairWorkOutcome } from '@arcward/sim';
 import {
   formatDistanceM,
-  type RepairWorkOutcome,
   type RingRepairStorage,
   type RingRepairsController,
   type RingRepairsSnapshotView,
+  storageKeyFor,
 } from './model.ts';
 
 export const WATER_HOUSE_FAULT_ID: RingFaultId = 'ls-8';
@@ -33,8 +33,11 @@ const WATER_HOUSE_DOOR_CLOSE_M = 18;
 const WATER_HOUSE_HALF_WALL_S = 3.1;
 const WATER_HOUSE_HALF_WALL_U = 3.5;
 
-const WATER_HOUSE_STORAGE_PREFIX = 'arcward.waterHouse.v1:';
 const DEFAULT_SITE_RADIUS_M = 40;
+
+function waterHouseStorageKey(ringKey: string): string {
+  return `${storageKeyFor(ringKey)}:water-house`;
+}
 
 type WaterHousePhase =
   | 'hidden'
@@ -200,7 +203,7 @@ export function loadWaterHouseState(
   const empty: WaterHousePersistedState = { scanned: false, audioCued: false };
   if (!storage || !ringKey) return empty;
   try {
-    const raw = storage.getItem(`${WATER_HOUSE_STORAGE_PREFIX}${ringKey}`);
+    const raw = storage.getItem(waterHouseStorageKey(ringKey));
     if (!raw) return empty;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
@@ -222,7 +225,7 @@ export function saveWaterHouseState(
   if (!storage || !ringKey) return;
   try {
     storage.setItem(
-      `${WATER_HOUSE_STORAGE_PREFIX}${ringKey}`,
+      waterHouseStorageKey(ringKey),
       JSON.stringify({ scanned: state.scanned, audioCued: state.audioCued }),
     );
   } catch {
