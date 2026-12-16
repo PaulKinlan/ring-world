@@ -3,7 +3,7 @@
 - **Date:** 2026-12-16
 - **Issue:** Closes `#6985` (Refs `#5374`)
 - **Author:** `[antigravity worker]`
-- **Branch:** `antigravity/web-echo-stones-remote-split-6985` (off `origin/main@e072c9372`)
+- **Branch:** `antigravity/web-echo-stones-remote-split-6985` (off `origin/main@e072c9372`, merged `origin/main@4d1f5d1a3`)
 
 ## Summary of Changes
 
@@ -23,4 +23,4 @@ Split `apps/web/src/echo-stones/remote.ts` (`1,724` LOC) into cohesive, strictly
 - `pnpm --filter @arcward/web typecheck`: passed.
 - `node tools/check/src/cli.ts`: all `24` repo checks passed.
 - Stage-1 off-GPU `env -u CI pnpm check --strict --browser=none`: passed on `f6e1d5d2b` in `41 s` (`repo checks: passed in 3.3 s`; `@arcward/web:test:node`: `487` files / `2,949` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
-- Stage-2 Chromium + full `pnpm check --strict`: pending `[chromium-slot]` grant.
+- Stage-2 Chromium + full `env -u CI pnpm check --strict`: passed on merged head `9eca9829a` in `59 s` (`repo checks: passed in 4.3 s`; `@arcward/collector:test:browser`: passed in `6.1 s`; `@arcward/web` `chromium-isolated`: `4/4` files / `19/19` tests passed in `6.62s`; targeted copy fallback `src/app.browser.test.ts`: `1/1` file / `11/11` tests passed in `4.18s`; `bundle-budget: passed`).
