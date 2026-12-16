@@ -7,34 +7,14 @@ import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
 import { type BenchServer, startBenchServer } from '../src/server.ts';
 import type { BenchQuality, BenchScene } from '../src/types.ts';
+import { type VisualMode, visualLaunchSettings } from './launch.ts';
 import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
 import { captureVisualPng, resetVisualPage, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
 
+export { type VisualMode, visualLaunchSettings } from './launch.ts';
 export { VISUAL_SCREENSHOT_OPTIONS, VISUAL_SCREENSHOT_TIMEOUT_MS } from './settled-shot.ts';
-
-export type VisualMode = 'software' | 'hardware';
-
-/** Match setup-webgpu's SwiftShader wrapper only on explicitly software Linux runs.
- * Dawn and the compositor must use the same Vulkan backend to share the rendered frame (#333).
- * Linux headless Chromium can also select SwiftShader without an explicit request. Serialize
- * both paths so two pages never race to compile shaders against the same first-frame budget.
- */
-export function visualLaunchSettings(
-  mode: VisualMode,
-  platform: string = process.platform,
-  software = process.env.ARCWARD_WEBGPU_SOFTWARE,
-) {
-  const requested = (software ?? '').trim().toLowerCase();
-  const linuxSoftware = mode === 'software' && platform === 'linux';
-  const swiftShader = linuxSoftware && !['', '0', 'false'].includes(requested);
-  return {
-    args: swiftShader ? ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [],
-    concurrency: linuxSoftware ? 1 : undefined,
-    requireSoftware: swiftShader,
-  };
-}
 
 export interface VisualRunOptions {
   /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) on a real GPU (headless Metal on macOS). */
