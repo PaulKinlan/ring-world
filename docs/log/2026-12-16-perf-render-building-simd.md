@@ -38,3 +38,11 @@
   - `node packages/render/src/building/wasm/build.ts --check`: `building-kernel.wasm: 3539 bytes (<= 4096)`
   - `pnpm --filter @arcward/render exec biome check src/building`: clean (`13` files)
   - `pnpm --filter @arcward/render exec vitest run --project node src/building/building.test.ts src/building/wasm.test.ts`: `2/2` files, `22/22` tests pass
+  - Stage 1 full off-GPU gate (`env -u CI pnpm check --strict --browser=none`): `pnpm check passed on a8b8b9cc0 in 70 s` (`repo checks: 5.2 s`, `Tasks: 7/7`, `@arcward/web:test:node` `477/477` / `2,912/2,912`, `bundle-budget: passed`, `0` Chromium).
+
+## Stage 2 Measurements & Verification (GPU / Browser & Visual Refs)
+
+- Merged `origin/main@9c7e0f2e1` cleanly (`MAIN_AHEAD_BY=0`) and verified exact `b120c14b8`:
+- `env -u CI pnpm check --strict` on `b120c14b8`: `pnpm check passed on b120c14b8 in 82 s` (`@arcward/render:test:browser`: `180 passed | 1 skipped (181)` files / `564 passed | 1 skipped (565)` tests in `48.01 s` under `apple · metal-3`, `browser tests (full: @arcward/render): passed in 49.2 s`).
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` on `b120c14b8`: `17/17` tests pass in `22.23 s` (`ref-first-light: 0.02%`, `ref-from-the-ridge: 1.24%`, `ref-high-day: 0.55%`, `ref-into-the-ground: 0.07%`, `ref-into-the-star: 0.17%`, `ref-long-dusk: 0.04%`, `ref-under-the-plate: 0.24%`).
+- `Workers Builds: arcward`: `completed/success` (`id=153036946281`) on `b120c14b8`.
