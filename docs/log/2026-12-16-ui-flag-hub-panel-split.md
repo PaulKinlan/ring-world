@@ -23,3 +23,13 @@ Split the 1,372-LOC `packages/ui/src/panels/flag-hub/panel.ts` into strictly acy
 - First full run on `2f7b30efd` failed `repo checks` / `dead-code`: five helper interfaces in `dom.ts` and `sections.ts` were exported but only used locally (the same cause failed two `tool-check` tests that run the repo checks). Fixed in `1828cccc8` by making them module-private.
 - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `1828cccc8`: `repo checks` passed in `5.0 s`; `10/10` tasks passed in `39.9 s` (`@arcward/ui:test:node` `78` files / `383` tests; `@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `503` / `2,989`); `bundle-budget` passed; `pnpm check passed on 1828cccc8 in 45 s`.
 - Re-verified on the final Draft PR commit (this log update).
+
+### Stage-2 (`[chromium-slot]`, merged `origin/main@b9ed608e8`, full check incl. browser tests)
+- Merged `origin/main@b9ed608e8` with `git merge` (`f1a982a7f`), keeping every prior graduation in `god-files-allowlist.json` with `packages/ui/src/panels/flag-hub/panel.ts` removed.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `f1a982a7f`:
+  - `repo checks`: passed in `9.3 s`.
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `37.9 s` (`@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `504` / `2,991`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/ui)`: `58` files / `344` tests passed in `5.8 s`, including `src/panels/flag-hub/flag-hub.browser.test.ts` `3/3` (filter, Close and wrapped selection visible at `844×390` and `390×844`, scale 1 and 2); `mount.browser.test.ts` per-panel cost for `flag-hub` `0.0001 ms/frame`.
+  - `pnpm check passed on f1a982a7f in 54 s` (`CHROMIUM_PROCS=0` afterwards).
+- Re-verified exact-head `pnpm check` on the final commit before marking `PR #7118` ready.
