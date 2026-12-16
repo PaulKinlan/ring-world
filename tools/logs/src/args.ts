@@ -35,6 +35,7 @@ export interface LogsArgs {
   /** A D1 SQLite file to read instead of searching for one. */
   db?: string;
   session?: string;
+  automation?: 'human' | 'agent' | 'all';
   /** `events` only: an event name, or a prefix ending in `*`. */
   name?: string;
   /** `phone-report` only: the run id to show instead of the newest report. */
@@ -96,6 +97,7 @@ options
                    pnpm's banner lines)
   --limit n        at most n rows (default ${DEFAULT_LIMIT})
   --session id     only this session (one browser visit)
+  --automation who errors/events/slow: human | agent | all (production: human; otherwise all)
   --name n         events: this name, or a prefix ending in * (frame.*)
   --type t         reports: this type (crash, deprecation, ...)
   --ring key       activity: only this shared-world ring key (e.g. island-three-banded)
@@ -239,7 +241,11 @@ export function parseArgs(
     return v;
   };
   while (rest.length > 0) {
-    const a = rest.shift() as string;
+    let a = rest.shift() as string;
+    if (a.startsWith('--automation=')) {
+      rest.unshift(a.slice('--automation='.length));
+      a = '--automation';
+    }
     switch (a) {
       case '--':
         break;
@@ -274,6 +280,13 @@ export function parseArgs(
       case '--db':
         args.db = value(a);
         break;
+      case '--automation': {
+        const cohort = value(a);
+        if (cohort !== 'human' && cohort !== 'agent' && cohort !== 'all')
+          throw new ArgError('--automation: human, agent or all');
+        args.automation = cohort;
+        break;
+      }
       case '--session':
         args.session = value(a);
         break;
@@ -352,6 +365,11 @@ export function parseArgs(
     }
   }
   if (!args.help && !args.command && !args.follow) throw new ArgError(USAGE);
+  if (
+    args.automation &&
+    (args.follow || !['errors', 'events', 'slow'].includes(args.command ?? ''))
+  )
+    throw new ArgError('--automation needs errors, events or slow without --follow');
   if (args.remote && args.follow) throw new ArgError('--follow works only on the local database');
   if (args.follow && args.command === 'worlds') {
     throw new ArgError('worlds does not support --follow');

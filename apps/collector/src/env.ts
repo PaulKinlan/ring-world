@@ -37,6 +37,10 @@ export interface Env {
   REGION_SHARD_DO?: DurableObjectNamespace;
   /** Optional Durable Object namespace owning per-ring coarse presence & `/presence/ws` (`#5490`). */
   RING_PRESENCE_DO?: DurableObjectNamespace;
+  /** One repair stream and work coordinator per canonical ring. */
+  RING_REPAIRS_DO?: DurableObjectNamespace;
+  /** Operator-only JSON role map keyed by hashRepairIdentity(ringKey, playerId). */
+  RING_REPAIR_GRANTS?: string;
   /** Worker secret signing server-issued anonymous player identity cookies (`arcward_id`, Threat Model 40 §6, #4859). */
   IDENTITY_SECRET?: string;
   OBS_AE?: AnalyticsEngineDataset;

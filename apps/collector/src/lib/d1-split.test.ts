@@ -26,15 +26,15 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const collectorDir = join(here, '..', '..');
-const telemetrySchemaSql = readFileSync(
-  join(collectorDir, 'migrations-telemetry', '2026-12-14-telemetry-initial.sql'),
-  'utf8',
-);
-const allMigrationsDir = join(collectorDir, 'migrations');
-const fullMigrationsSql = readdirSync(allMigrationsDir)
-  .filter((f) => f.endsWith('.sql'))
-  .sort()
-  .map((f) => readFileSync(join(allMigrationsDir, f), 'utf8'));
+function migrations(dir: string) {
+  const path = join(collectorDir, dir);
+  return readdirSync(path)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()
+    .map((f) => readFileSync(join(path, f), 'utf8'));
+}
+const telemetrySchemaSql = migrations('migrations-telemetry').join('\n');
+const fullMigrationsSql = migrations('migrations');
 
 function createSqliteD1(sqlList: readonly string[]) {
   const sqlite = new DatabaseSync(':memory:');
@@ -159,7 +159,13 @@ describe('split telemetry vs world D1 routing (#6166)', () => {
           body: JSON.stringify(
             batch(
               [
-                { k: 'event', n: 'boot.start', th: 'main', t: 10 },
+                {
+                  k: 'event',
+                  n: 'obs.start',
+                  th: 'main',
+                  t: 10,
+                  d: { automated: true, browser: 'Chrome/145' },
+                },
                 { k: 'span', n: 'frame', th: 'render', t0: 10, d: 4.2 },
                 { k: 'error', th: 'main', t: 11, msg: 'split-test-error' },
               ],
@@ -295,6 +301,19 @@ describe('split telemetry vs world D1 routing (#6166)', () => {
       expect(rowCount(world.raw, 'email_routes')).toBe(1);
 
       // Admin API, /_/dev/recent, and /health?db=1 work cleanly across split bindings.
+      for (const endpoint of ['errors', 'events', 'slow']) {
+        const response = await handleAdminApi(
+          new Request(`https://arcward.app/admin/api/${endpoint}?automation=agent&budget=1`),
+          env,
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          [endpoint === 'slow' ? 'frames' : 'rows']: [
+            { session: 'sess-split-1', automation: 'agent', browser: 'Chrome/145' },
+          ],
+        });
+      }
+
       const summaryRes = await handleAdminApi(
         new Request('https://arcward.app/admin/api/summary?since=all'),
         env,
