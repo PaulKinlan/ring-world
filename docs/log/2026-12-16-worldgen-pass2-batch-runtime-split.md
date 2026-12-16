@@ -32,3 +32,5 @@
 - `env -u CI pnpm --filter @arcward/web exec vitest run dev/worklet-dist.test.ts`: passed (`1/1` in `2.41s`, `bootClosure=54`).
 - `env -u CI pnpm --filter @arcward/tool-check exec vitest run src/wasm-simd-fallback.test.ts`: passed (`2/2` in `385ms`).
 - `node tools/check/src/cli.ts --skip-bundle-budget`: all repo checks passed.
+- **Stage-1 (`60ccae4d6`):** `env -u CI pnpm check --strict --browser=none` passed (`pnpm check passed on 60ccae4d6 in 109 s`, `repo checks`, `20/20` affected tasks, `@arcward/worldgen:test:node` `187 passed | 1 skipped (188)` / `1079 passed | 1 skipped (1080)`, `bundle-budget` passed).
+- **Stage-2 (`121fa3269` after merging `origin/main@ae0955f77`):** full `env -u CI pnpm check` passed (`pnpm check passed on 121fa3269 in 112 s`), including `@arcward/worldgen:test:browser` `23/23` files / `34/34` tests in `3.28s` (`browser tests (full: @arcward/worldgen): passed in 4.2 s`), `repo checks` `24/24`, and post-build `bundle-budget`.
