@@ -39,6 +39,8 @@ describe('apps/web/dev/default-boot-barrel (#5607, #6443)', () => {
       'src/audio-director/boot.ts',
       'src/audio-director/engines/volcanic.ts',
       'src/audio/ambience-boot.ts',
+      'src/audio/soundscape-boot.ts',
+      'src/audio/stings-boot.ts',
       'src/flag-hub/boot.ts',
       '../../packages/ui/src/panels/flag-hub/panel.ts',
       'src/glass-hud/options-toggle.ts',

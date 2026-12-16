@@ -47,7 +47,14 @@ function fakeSpec(over: Partial<RingSpec> = {}): RingSpec {
   };
 }
 
-function fakeEnv(storedA11y?: Record<string, unknown>, storedMuted?: string) {
+const AUDIO_CAPTIONS_STORAGE_KEY = 'arcward.ui.audioCaptions';
+const AUDIO_CAPTIONS_CHANGE_EVENT = 'arcward:audio-captions-change';
+
+function fakeEnv(
+  storedA11y?: Record<string, unknown>,
+  storedMuted?: string,
+  storedCaptions?: string,
+) {
   const winListeners = new Map<string, Set<() => void>>();
   const docListeners = new Map<string, Set<(ev: Event) => void>>();
   const docEvents: CustomEvent[] = [];
@@ -57,6 +64,9 @@ function fakeEnv(storedA11y?: Record<string, unknown>, storedMuted?: string) {
       getItem: (key: string) => {
         if (key === AUDIO_A11Y_STORAGE_KEY && storedA11y) return JSON.stringify(storedA11y);
         if (key === AUDIO_MUTE_STORAGE_KEY && storedMuted !== undefined) return storedMuted;
+        if (key === AUDIO_CAPTIONS_STORAGE_KEY && storedCaptions !== undefined) {
+          return storedCaptions;
+        }
         return null;
       },
     },
@@ -265,7 +275,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
-    const { win, docEvents, contexts } = fakeEnv();
+    const { win, docEvents, contexts } = fakeEnv(undefined, undefined, 'on');
     const spec = fakeSpec({ widthM: 40_000 });
     const app = fakeApp(spec, () => ({
       tick: 1,
@@ -303,7 +313,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
-    const { docEvents } = fakeEnv();
+    const { docEvents } = fakeEnv(undefined, undefined, 'on');
     const specA = fakeSpec({ widthM: 40_000 });
     const specB = fakeSpec({ widthM: 40_000 });
     const ringListeners = new Set<(next: AppRingUpdate) => void>();
@@ -870,7 +880,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
-    const { win, doc, docAttrs, docEvents, contexts, gains } = fakeEnv(undefined, 'muted');
+    const { win, doc, docAttrs, docEvents, contexts, gains } = fakeEnv(undefined, 'muted', 'on');
     const spec = fakeSpec({ widthM: 40_000 });
     const app = fakeApp(spec, () => ({
       tick: 1,
@@ -1019,5 +1029,47 @@ describe('audio-soundscape flag math and lifecycle', () => {
       expect.any(Number),
     );
     disposeLive?.();
+  });
+
+  it('defers soundscape-boot on bare / until captions enable or gesture and cleans up on early stop (#6849)', async () => {
+    vi.useFakeTimers();
+    const { win, doc, docEvents, contexts } = fakeEnv();
+    const spec = fakeSpec({ widthM: 40_000 });
+    const readLiveView = vi.fn(
+      (): LiveViewPose => ({
+        tick: 1,
+        pos: { ts0: 0, s: 0, u: 19_500, h: 10 },
+        look: [0, 0],
+      }),
+    );
+    const app = fakeApp(spec, readLiveView);
+
+    const dispose = applyTracked(app);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(contexts).toHaveLength(0);
+    expect(readLiveView).not.toHaveBeenCalled();
+    expect(docEvents.some((ev) => ev.type === 'arcward:audio-soundscape-cue')).toBe(false);
+
+    // Turning Audio Captions on wakes soundscape-boot pre-gesture while keeping AudioContext closed.
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_CAPTIONS_CHANGE_EVENT, { detail: { enabled: true } }) as CustomEvent,
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(contexts).toHaveLength(0);
+    expect(readLiveView).toHaveBeenCalled();
+    expect(docEvents.some((ev) => ev.type === 'arcward:audio-soundscape-cue')).toBe(true);
+    dispose?.();
+
+    // Early stop before gesture or captions enable tears down cleanly and stays dormant.
+    readLiveView.mockClear();
+    const disposeEarly = applyTracked(app);
+    disposeEarly?.();
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_CAPTIONS_CHANGE_EVENT, { detail: { enabled: true } }) as CustomEvent,
+    );
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(contexts).toHaveLength(0);
+    expect(readLiveView).not.toHaveBeenCalled();
   });
 });
