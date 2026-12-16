@@ -47,6 +47,11 @@ export async function captureSettledShot(
   const requiredFrames = sceneId === 'ref-high-day' ? 4 : 3;
   const quietFrames: RgbaImage[] = [];
   const maxSamples = 10;
+  // High day can hold a quiet preliminary image for a whole window (#6730).
+  // Observe through the last sample that can start a fresh four-shot window
+  // within the existing budget. A late change still needs three quiet intervals.
+  const earliestFinish =
+    sceneId === 'ref-high-day' ? maxSamples - requiredFrames + 1 : requiredFrames;
   let lastChange = '';
   const isQuiet = (current: RgbaImage, earlier: RgbaImage) => {
     // Catch both local changes and broad shifts below the per-channel threshold.
@@ -54,7 +59,7 @@ export async function captureSettledShot(
     lastChange = `${(100 * diff.diffRatio).toFixed(2)}% changed, mean Δ=${diff.meanAbsDiff.toFixed(2)}`;
     return diff.passed && diff.meanAbsDiff <= 2;
   };
-  for (let sample = 0; sample < maxSamples; sample++) {
+  for (let sample = 1; sample <= maxSamples; sample++) {
     await pause(300);
     const bytes = await screenshot();
     const current = decodePng(bytes);
@@ -63,7 +68,10 @@ export async function captureSettledShot(
     const lastNoisy = quietFrames.findLastIndex((earlier) => !isQuiet(current, earlier));
     if (lastNoisy >= 0) quietFrames.splice(0, lastNoisy + 1);
     quietFrames.push(current);
-    if (quietFrames.length === requiredFrames) return bytes;
+    if (quietFrames.length === requiredFrames) {
+      if (sample >= earliestFinish) return bytes;
+      quietFrames.shift();
+    }
   }
   throw new Error(`${sceneId} did not settle after ${maxSamples} samples (${lastChange})`);
 }

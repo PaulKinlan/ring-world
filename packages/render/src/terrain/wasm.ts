@@ -2,14 +2,14 @@
 // Memory layout matches `packages/render/src/terrain/wasm/select-kernel.wat` (11 fixed pages).
 import { TERRAIN_SELECT_WASM_B64 } from './wasm/bytes.ts';
 
-export const TERRAIN_SELECT_WASM_MEMORY_PAGES = 11;
-export const TERRAIN_SELECT_WASM_MAX_TILES = 8192;
+export const TERRAIN_SELECT_WASM_MEMORY_PAGES = 3;
+export const TERRAIN_SELECT_WASM_MAX_TILES = 2048;
 export const TERRAIN_SELECT_WASM_TILE_STRIDE = 9;
 
 const OFF_HDR = 0x0000;
 const OFF_CFG = 0x0020;
 const OFF_PLANES = 0x0100;
-const OFF_OUT_TILES = 0x14000;
+const OFF_OUT_TILES = 0x0b000;
 
 export const TERRAIN_SELECT_FLAG_FRUSTUM = 1;
 export const TERRAIN_SELECT_FLAG_BOUNDS_QUERY = 2;

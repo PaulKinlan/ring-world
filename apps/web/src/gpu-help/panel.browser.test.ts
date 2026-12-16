@@ -69,6 +69,25 @@ async function until<T>(f: () => T | null | undefined, ms = 10_000): Promise<T> 
 }
 
 describe('showGpuHelpPanel', () => {
+  it('does not refocus a removed panel even if it is reattached before the frame', async () => {
+    const panel = showGpuHelpPanel(document, {
+      reason: 'no adapter',
+      category: 'no-adapter',
+      platform: 'linux',
+      userAgent: LINUX_UA,
+    });
+    if (!panel) throw new Error('missing panel');
+    let focused = false;
+    panel.element.focus = () => {
+      focused = true;
+    };
+    panel.remove();
+    document.body.append(panel.element);
+    await new Promise(requestAnimationFrame);
+    panel.element.remove();
+    expect(focused).toBe(false);
+  });
+
   it('shows the steps, the Linux command, the guide link and copies details', async () => {
     const copied: string[] = [];
     let retried = 0;
@@ -186,6 +205,8 @@ describe('showGpuHelpPanel', () => {
     const el = panel?.element as HTMLElement;
     expect(el.getAttribute('role')).toBe('alertdialog');
     expect(el.getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).not.toBe(el);
+    await until(() => document.activeElement === el);
     expect(document.activeElement).toBe(el);
 
     // Background chrome is hidden visually and marked inert against clicks/focus/AT.
