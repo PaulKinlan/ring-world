@@ -178,10 +178,10 @@ export function blendHasTerrace(ctx: RingContext, blend: ProvinceBlend): boolean
   return false;
 }
 
-export const rowBuilderP = { yB: 0, bands: 0 };
-export const rowBuilderM = { yB: 0, bands: 0 };
-export const scratchBlendP: ProvinceBlend = createProvinceBlend();
-export const scratchBlendM: ProvinceBlend = createProvinceBlend();
+const rowBuilderP = { yB: 0, bands: 0 };
+const rowBuilderM = { yB: 0, bands: 0 };
+const scratchBlendP: ProvinceBlend = createProvinceBlend();
+const scratchBlendM: ProvinceBlend = createProvinceBlend();
 
 export const pairBaseOut = { p: 0, m: 0 };
 
