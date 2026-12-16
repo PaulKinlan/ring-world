@@ -642,4 +642,119 @@ describe('createVistaHunts', () => {
 
     handle.stop();
   });
+
+  it('keeps stamp.ts dynamically imported out of boot.ts static graph and stamps on takePhoto solve (#6850)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const bootSrc = readFileSync(new URL('./boot.ts', import.meta.url), 'utf8');
+    expect(bootSrc).not.toMatch(/^\s*import\s+[^;]*from\s+['"]\.\/stamp\.ts['"]/m);
+    expect(bootSrc).toContain("import('./stamp.ts')");
+
+    const { dailyVistaHunt } = await import('@arcward/sim');
+    const hunt = dailyVistaHunt(ctx, NOW_MS);
+    const day = hunt.window.dayLengthS;
+    const solving: VistaView = { pose: hunt.solution.pose, timeS: hunt.solution.timeS + day };
+    let nowMs = NOW_MS;
+    let currentView: VistaView = {
+      pose: solving.pose,
+      timeS: hunt.window.startTimeS + day - 20,
+    };
+    const stampLabels: string[] = [];
+    const doc = {
+      head: { appendChild: () => {} },
+      body: { appendChild: () => {} },
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              imageSmoothingEnabled: false,
+              imageSmoothingQuality: 'low',
+              shadowColor: '',
+              shadowBlur: 0,
+              fillStyle: '',
+              strokeStyle: '',
+              lineWidth: 1,
+              textAlign: 'left',
+              textBaseline: 'alphabetic',
+              font: '',
+              drawImage: () => {},
+              save: () => {},
+              restore: () => {},
+              translate: () => {},
+              rotate: () => {},
+              beginPath: () => {},
+              arc: () => {},
+              fill: () => {},
+              stroke: () => {},
+              fillText: (text: string) => void stampLabels.push(text),
+            }),
+          };
+        }
+        return { href: '', download: '', rel: '', style: {}, click: () => {}, remove: () => {} };
+      },
+    } as unknown as Document;
+
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: ['vista-hunts'], t: 0.38 },
+      flags: ['vista-hunts'],
+      sim: { send: () => {}, on: () => () => {} },
+      readCurrentView: () => ({
+        pos: currentView.pose.pos,
+        look: [currentView.pose.look.yaw, currentView.pose.look.pitch] as const,
+        timeS: currentView.timeS,
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const idleQueue: Array<() => void> = [];
+    const handle = attachVistaHunts(app, {
+      doc,
+      win: Object.assign(new EventTarget(), {
+        location: { origin: 'https://arcward.app' },
+        localStorage: null,
+      }) as unknown as Window,
+      now: () => nowMs,
+      whenIdle: (work) => {
+        idleQueue.push(work);
+        return () => {};
+      },
+      mountCard: false,
+      capture: {
+        requestRaw: async () => {
+          throw new Error('unused');
+        },
+        provider: async () => ({
+          source: {} as CanvasImageSource,
+          width: 640,
+          height: 360,
+          via: 'provider',
+          nativeScale: 1,
+          release() {},
+        }),
+        dispose() {},
+      },
+    });
+    while (idleQueue.length > 0) idleQueue.shift()?.();
+    handle.controller?.onView(currentView);
+    for (let t = hunt.window.startTimeS + day - 20; t < solving.timeS; t += 0.5) {
+      nowMs += 500;
+      currentView = { pose: solving.pose, timeS: t };
+      handle.controller?.onView(currentView);
+    }
+    nowMs += 500;
+    currentView = solving;
+    handle.controller?.onView(currentView);
+    const attempt = await handle.controller?.takePhoto();
+    expect(attempt?.outcome).toBe('solved');
+    expect(stampLabels).toContain('VISTA OF THE DAY');
+    expect(stampLabels).toContain(hunt.date);
+    handle.stop();
+  });
 });

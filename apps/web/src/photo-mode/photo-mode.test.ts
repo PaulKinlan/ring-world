@@ -1103,4 +1103,67 @@ describe('photo-mode state & #5106 keyboard guards', () => {
       ctrl.stop();
     }
   });
+
+  it('awaits async PhotoPostcardDecorator callbacks before composing (#6850)', async () => {
+    const order: string[] = [];
+    const doc = {
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext() {
+              return {
+                imageSmoothingEnabled: false,
+                imageSmoothingQuality: 'low',
+                drawImage: () => void order.push('drawImage'),
+                save: () => {},
+                restore: () => {},
+              };
+            },
+          };
+        }
+        return { href: '', download: '', rel: '', style: {}, click: () => {}, remove: () => {} };
+      },
+      body: { appendChild: () => {} },
+    } as unknown as Document;
+
+    const { spec } = ringSpecFromName('tavu-mirel');
+    const result = await exportPhotoPostcard({
+      doc,
+      capture: {
+        requestRaw: async () => {
+          throw new Error('unused');
+        },
+        provider: async () => ({
+          source: {} as CanvasImageSource,
+          width: 640,
+          height: 360,
+          via: 'provider',
+          nativeScale: 1,
+          release() {},
+        }),
+        dispose() {},
+      },
+      decorators: [
+        async () => {
+          await Promise.resolve();
+          order.push('async-decorator');
+        },
+      ],
+      compose: async () => {
+        order.push('compose');
+        return { blob: new Blob(['ok'], { type: 'image/png' }), width: 640, height: 360 };
+      },
+      meta: {
+        spec,
+        baseAddress: { ring: spec.name, overrides: {}, flags: [] },
+        pos: { ts0: 0, s: 0, u: 0, h: 0 },
+        look: [0, 0],
+        timeS: 0,
+      },
+    });
+    expect(result.bytes).toBe(2);
+    expect(order).toEqual(['drawImage', 'async-decorator', 'compose']);
+  });
 });

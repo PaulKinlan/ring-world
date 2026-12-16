@@ -11,10 +11,12 @@ import {
   PHOTO_BEFORE_COMPOSE_EVENT,
   PHOTO_SAVED_EVENT,
   type PhotoBeforeComposeDetail,
+  type PhotoPostcardDecorator,
 } from '../photo-mode/events.ts';
 import type { WorkerFrameCaptureHandle } from '../postcard/worker-capture.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { scheduleIdleTask } from '../skeleton/frame-yield.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import {
   judgeVistaPhoto,
   loadVistaBook,
@@ -27,8 +29,8 @@ import {
   vistaDayIndexOf,
   vistaHint,
   vistaListRows,
+  vistaPostcardFilename,
 } from './model.ts';
-import { drawVistaStamp, vistaPostcardFilename } from './stamp.ts';
 import {
   createVistaCard,
   VISTA_HUNTS_OPEN_EVENT,
@@ -355,6 +357,13 @@ function safeStorage(win: Window | undefined): VistaStorage | null {
   }
 }
 
+function safeLazyImport<T>(loader: () => Promise<T>, source: string): Promise<T | null> {
+  return loader().catch((err) => {
+    reportLazyImportError(err, source);
+    return null;
+  });
+}
+
 function whenIdle(win: Window | undefined, work: () => void): () => void {
   return scheduleIdleTask(win, work, { minRemainingMs: 16 });
 }
@@ -401,28 +410,50 @@ export function attachVistaHunts(
     }
   };
 
+  type StampModule = typeof import('./stamp.ts');
+  let stampPromise: Promise<StampModule | null> | null = null;
+
+  const loadStamp = (): Promise<StampModule | null> => {
+    if (!stampPromise) {
+      stampPromise = safeLazyImport(() => import('./stamp.ts'), 'vista-hunts-stamp').then((mod) => {
+        if (!mod) stampPromise = null;
+        return mod;
+      });
+    }
+    return stampPromise;
+  };
+
+  const makeStampDecorator =
+    (hunt: VistaHunt): PhotoPostcardDecorator =>
+    async (ctx2d, width, height) => {
+      const stamp = await loadStamp();
+      stamp?.drawVistaStamp(ctx2d, width, height, {
+        date: hunt.date,
+        province: hunt.place.province,
+      });
+    };
+
   const savePostcard = async (hunt: VistaHunt, v: VistaView): Promise<boolean> => {
     if (stopped || !spec) return false;
     if (!capture) {
       if (!canRenderCapture || !app.render) return false;
-      const { createWorkerFrameCapture } = await import('../postcard/worker-capture.ts');
-      if (stopped) return false;
-      capture = createWorkerFrameCapture(app.render);
+      const captureMod = await safeLazyImport(
+        () => import('../postcard/worker-capture.ts'),
+        'vista-hunts-capture',
+      );
+      if (!captureMod || stopped) return false;
+      capture = captureMod.createWorkerFrameCapture(app.render);
     }
-    const { exportPhotoPostcard } = await import('../photo-mode/postcard.ts');
-    if (stopped || !capture || !spec) return false;
-    await exportPhotoPostcard({
+    const postcardMod = await safeLazyImport(
+      () => import('../photo-mode/postcard.ts'),
+      'vista-hunts-postcard',
+    );
+    if (!postcardMod || stopped || !capture || !spec) return false;
+    await postcardMod.exportPhotoPostcard({
       capture,
       doc,
       scale: 1,
-      decorators: [
-        (ctx2d, width, height) => {
-          drawVistaStamp(ctx2d, width, height, {
-            date: hunt.date,
-            province: hunt.place.province,
-          });
-        },
-      ],
+      decorators: [makeStampDecorator(hunt)],
       filename: vistaPostcardFilename(spec.name, hunt.date),
       meta: {
         spec,
@@ -490,8 +521,10 @@ export function attachVistaHunts(
     controller.setRing(sharedMainRingContext(next.spec));
   });
   const onPhotoMode = (ev: Event): void => {
-    const detail = (ev as CustomEvent<{ active?: unknown } | undefined>).detail;
-    controller.setPhotoMode(detail?.active === true);
+    const activeMode =
+      (ev as CustomEvent<{ active?: unknown } | undefined>).detail?.active === true;
+    if (activeMode) void loadStamp();
+    controller.setPhotoMode(activeMode);
   };
   const onPhotoBeforeCompose = (ev: Event): void => {
     if (ev.defaultPrevented) return;
@@ -514,12 +547,8 @@ export function attachVistaHunts(
     });
     if (prep?.attempt.outcome !== 'solved') return;
     const { hunt } = prep;
-    detail.decorators.push((ctx2d, width, height) => {
-      drawVistaStamp(ctx2d, width, height, {
-        date: hunt.date,
-        province: hunt.place.province,
-      });
-    });
+    void loadStamp();
+    detail.decorators.push(makeStampDecorator(hunt));
     const ringName = detail.spec?.name || spec?.name || '';
     if (!detail.filename && ringName) {
       detail.filename = vistaPostcardFilename(ringName, hunt.date);
