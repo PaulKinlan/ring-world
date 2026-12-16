@@ -18,7 +18,7 @@ import {
   SCENE_LUMINANCE_DATASET_KEY,
   SCENE_LUMINANCE_EVENT,
 } from './scrim.ts';
-import { mountShortcutHints } from './shortcut-hints.ts';
+import { isImeComposing, isTypingTarget, mountShortcutHints } from './shortcut-hints.ts';
 import { UI_CSS } from './style.ts';
 import type {
   Panel,
@@ -52,7 +52,6 @@ const PANEL_HOTKEYS: Readonly<Record<string, string>> = {
   KeyT: 'time',
   KeyK: 'share',
 };
-const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 /** Passed to `render` when everything should be drawn. */
 const ALL: ReadonlySet<keyof UiState> = new Set();
 const AREAS: readonly PanelArea[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
@@ -77,43 +76,12 @@ function sanitizeToastText(value: unknown): string {
   return out.trim();
 }
 
-function isImeComposing(e: KeyboardEvent): boolean {
-  return Boolean(e.isComposing || e.keyCode === 229);
-}
-
 function readWindowSearch(doc: Document): string {
   try {
     return doc.defaultView?.location?.search ?? '';
   } catch {
     return '';
   }
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  const t = target as HTMLElement | null;
-  if (!t || typeof t !== 'object') return false;
-  if (t.isContentEditable) return true;
-  const tag = t.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = (t as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-  }
-  try {
-    if (
-      typeof t.closest === 'function' &&
-      t.closest('[contenteditable=""], [contenteditable="true"]') != null
-    ) {
-      return true;
-    }
-    if (typeof t.getAttribute === 'function') {
-      const role = t.getAttribute('role')?.trim().toLowerCase();
-      if (role && EDITABLE_ARIA_ROLES.has(role)) return true;
-    }
-  } catch {
-    // ignore foreign/disconnected node attribute errors
-  }
-  return false;
 }
 
 function presetHotkeyIndex(e: KeyboardEvent): number {
@@ -650,7 +618,6 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       state,
       () => Boolean(api.setCraftTier),
       () => isCleanViewRootActive() || hasOpenDialog(),
-      isTypingTarget,
     );
 
   const stop = (e: Event) => e.stopPropagation();

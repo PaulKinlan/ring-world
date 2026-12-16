@@ -17,12 +17,44 @@ const defaults = {
 type Action = keyof typeof defaults;
 type Bindings = Partial<Record<Action, unknown>>;
 
+const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+
+export function isImeComposing(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
+
+export function isTypingTarget(target: EventTarget | null): boolean {
+  const t = target as HTMLElement | null;
+  if (!t || typeof t !== 'object') return false;
+  if (t.isContentEditable) return true;
+  const tag = t.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (t as HTMLInputElement).type;
+    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  }
+  try {
+    if (
+      typeof t.closest === 'function' &&
+      t.closest('[contenteditable=""], [contenteditable="true"]') != null
+    ) {
+      return true;
+    }
+    if (typeof t.getAttribute === 'function') {
+      const role = t.getAttribute('role')?.trim().toLowerCase();
+      if (role && EDITABLE_ARIA_ROLES.has(role)) return true;
+    }
+  } catch {
+    // ignore foreign/disconnected node attribute errors
+  }
+  return false;
+}
+
 export function mountShortcutHints(
   host: HTMLElement,
   state: UiState,
   canCycleCraft: () => boolean,
   blocked: () => boolean,
-  typing: (target: EventTarget | null) => boolean,
 ) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
@@ -84,7 +116,7 @@ export function mountShortcutHints(
     strip = undefined;
   }
 
-  const unavailable = () => doc.hidden || typing(doc.activeElement) || blocked();
+  const unavailable = () => doc.hidden || isTypingTarget(doc.activeElement) || blocked();
   function check() {
     if ((timer !== undefined || strip) && unavailable()) hide();
   }
@@ -110,10 +142,9 @@ export function mountShortcutHints(
       e.metaKey ||
       e.shiftKey ||
       e.getModifierState('AltGraph') ||
-      e.isComposing ||
-      e.keyCode === 229 ||
+      isImeComposing(e) ||
       e.defaultPrevented ||
-      typing(e.target)
+      isTypingTarget(e.target)
     ) {
       if (timer !== undefined || strip) hide();
       return;
