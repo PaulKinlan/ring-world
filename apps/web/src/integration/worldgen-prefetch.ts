@@ -43,6 +43,8 @@ export interface TilePreloadTaker {
 }
 
 export const takesPreloadTile = (p: RenderPass): p is RenderPass & TilePreloadTaker =>
+  // TreePass also exposes preloadTile, but accepts PlantTile rather than TileData.
+  (p.name === 'terrain' || p.name === 'groundcover') &&
   typeof (p as Partial<TilePreloadTaker>).preloadTile === 'function';
 
 interface PrefetchSubmitHandle {
