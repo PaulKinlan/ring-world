@@ -1015,6 +1015,20 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   .aw-ui .aw-errors { width: 100%; }
 }
 
+@media (max-width: 640px) and (height > 520px) {
+  /* Keep the encounter row intact. Crowded rails scroll locally instead of
+     pushing the Water House actions below the safe area on first visit (#6781). */
+  .aw-ui:has(.aw-bottom-left > .aw-water-house:not([hidden])) {
+    grid-template-rows: minmax(0, auto) minmax(0, 1fr) minmax(0, auto) auto;
+    .aw-area:not(.aw-bottom-left) {
+      max-height: 100%;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .aw-area:not(.aw-bottom-left) > * { flex-shrink: 0; }
+  }
+}
+
 @media (max-width: 640px) and (max-height: 520px) {
   .aw-ui {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

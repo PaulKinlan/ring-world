@@ -452,7 +452,9 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(privacy.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       topLeft.getBoundingClientRect().bottom,
     );
-    expect(host.scrollHeight).toBeLessThanOrEqual(host.clientHeight);
+    const grid = wh.closest('.aw-ui');
+    expect(grid?.scrollHeight).toBe(grid?.clientHeight);
+    expect(grid?.clientHeight).toBe(window.innerHeight);
     for (const el of actionEls) {
       const rect = el.getBoundingClientRect();
       expect(rect.top).toBeGreaterThanOrEqual(card.top);
