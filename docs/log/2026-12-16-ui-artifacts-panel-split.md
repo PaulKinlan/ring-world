@@ -19,4 +19,11 @@ Split the 1,437-LOC god file `packages/ui/src/panels/artifacts/panel.ts` into co
 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
 - Targeted: `@arcward/ui` `typecheck` clean; `vitest --project node src/panels/artifacts src/dialog-motion.test.ts` `3/3` files, `13/13` tests.
-- Full Stage-1 `pnpm check --strict --browser=none` result recorded below after commit.
+- Merged `origin/main@585a102ab` cleanly (includes the landed `echo-stones/panel.ts` split).
+- First full run on `8be48e25d` failed `repo checks` / `dead-code`: `markers.ts` exported the module-internal `makeArtifactIconSvg`. Fixed in `6a1f26dfb` by keeping `makeArtifactIconSvg`, `makeArrowSvg`, and the composer's `deepActiveElement` module-private.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `6a1f26dfb`:
+  - `repo checks`: `24/24` passed in `5.4 s` (including `dead-code`, `max-loc`, `ui-hygiene`, `no-aw-ui-hidden`, and `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `45.7 s` (`@arcward/ui:test:node` `76` files / `379` tests incl. `artifacts.test.ts`, `panel-barrel.test.ts`, `dialog-motion.test.ts`; `@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `499` / `2,979`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `pnpm check passed on 6a1f26dfb in 52 s`.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
