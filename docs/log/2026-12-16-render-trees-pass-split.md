@@ -17,13 +17,13 @@ Modularized `packages/render/src/trees/pass.ts` from `2,781` LOC down to `543` L
 
 ## Checks
 
-### Stage-1 (offline / `--browser=none`)
+### Stage-1 (offline / `--browser=none`, `origin/main@e072c9372`)
 
-- `pnpm exec biome check --write` on touched `trees/pass*.ts` and `god-files-allowlist.json`: passed
-- `node tools/check/src/cli.ts`: passed (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `wasm-bounds`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`, `flag-lifecycle`, `shared-browser-sync`, `no-model-names`, `ratchets`)
+- `pnpm exec biome check --write` on `packages/render/src/trees/pass*.ts` and `tools/check/src/ratchets/god-files-allowlist.json`: passed (`10` files, `0` fixes needed)
+- `wc -l`: `pass.ts` `543`, `pass-pipelines.ts` `541`, `pass-frame.ts` `518`, `pass-cull.ts` `511`, `pass-shaders.ts` `451`, `pass-draws.ts` `418`, `pass-shared.ts` `342`, `pass-split.test.ts` `137`
 - `pnpm --filter @arcward/render exec tsc --noEmit`: passed
-- `pnpm --filter @arcward/render exec vitest run --project node src/trees/ src/shadows/ src/device/pipeline-constants.test.ts src/frame/passes-lazy.test.ts`: recorded after final edit below
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: recorded after merging latest `origin/main` below
+- `pnpm --filter @arcward/render exec vitest run --project node src/trees/ src/shadows/ src/device/pipeline-constants.test.ts src/frame/passes-lazy.test.ts`: passed (`23` files, `195` tests)
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: passed after `origin/main@e072c9372` merge (`repo checks` `24/24`, `typecheck` + `lint` + `build` + `bundle-budget`, `@arcward/web:test:node` `486/486` files / `2,947/2,947` tests)
 
 ### Stage-2 (Chromium / GPU, pending `[chromium-slot]` grant)
 
