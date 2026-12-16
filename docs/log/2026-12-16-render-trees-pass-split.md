@@ -17,14 +17,15 @@ Modularized `packages/render/src/trees/pass.ts` from `2,781` LOC down to `543` L
 
 ## Checks
 
-### Stage-1 (offline / `--browser=none`, `origin/main@e072c9372`)
+### Stage-1 (offline / `--browser=none`, `origin/main@e072c9372`, `de4971cac`)
 
 - `pnpm exec biome check --write` on `packages/render/src/trees/pass*.ts` and `tools/check/src/ratchets/god-files-allowlist.json`: passed (`10` files, `0` fixes needed)
 - `wc -l`: `pass.ts` `543`, `pass-pipelines.ts` `541`, `pass-frame.ts` `518`, `pass-cull.ts` `511`, `pass-shaders.ts` `451`, `pass-draws.ts` `418`, `pass-shared.ts` `342`, `pass-split.test.ts` `137`
 - `pnpm --filter @arcward/render exec tsc --noEmit`: passed
 - `pnpm --filter @arcward/render exec vitest run --project node src/trees/ src/shadows/ src/device/pipeline-constants.test.ts src/frame/passes-lazy.test.ts`: passed (`23` files, `195` tests)
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: passed after `origin/main@e072c9372` merge (`repo checks` `24/24`, `typecheck` + `lint` + `build` + `bundle-budget`, `@arcward/web:test:node` `486/486` files / `2,947/2,947` tests)
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: `pnpm check passed on de4971cac in 7 s` (`repo checks` `24/24`, `typecheck` + `lint` + `build` + `bundle-budget`, `@arcward/web:test:node` `486/486` files / `2,947/2,947` tests)
 
-### Stage-2 (Chromium / GPU, pending `[chromium-slot]` grant)
+### Stage-2 (Chromium / GPU, merged `origin/main@7accd0b96`, `8078eee47`)
 
-- Pending `[chromium-slot]` grant for `env -u CI pnpm check` and `@arcward/tool-bench` `test:browser` (`17/17`).
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check`: `pnpm check passed on 8078eee47 in 91 s` (`repo checks` `24/24` in `6.4 s`, `bundle-budget: passed`, full `@arcward/render:test:browser` `181 passed | 1 skipped (182)` files / `566 passed | 1 skipped (567)` tests in `48.76s`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser`: `17/17` passed in `30.68s` across all `7/7` `apple · metal-3` visual reference views (`ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.82%`, `ref-into-the-ground` `0.06%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.21%`)
