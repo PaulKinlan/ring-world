@@ -3,6 +3,7 @@
 //
 // `grid-kernel.wasm` is strictly <= 4,096 bytes with zero imports and shared base64 decode
 // + linear memory helpers reused by `flood.ts`.
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { WATER_GRID_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const WATER_FLOOD_WASM_MAX_BYTES = 4096;
@@ -92,8 +93,23 @@ export function align16(x: number): number {
   return (x + 15) & ~15;
 }
 
+let cachedGridModule: WebAssembly.Module | null = null;
 let cachedGridState: GridWasmState | null | undefined;
 let forceDisabledForTest = false;
+
+const gridIdleController = createWasmIdleController(() => {
+  cachedGridState = undefined;
+});
+
+/** Drops the live water grid WASM instance and linear memory while keeping the compiled module. */
+export function disposeWaterGridWasmInstance(): void {
+  gridIdleController.dispose();
+}
+
+/** Test helper returning true when the water grid WASM instance is currently live. */
+export function hasWaterGridWasmInstanceForTests(): boolean {
+  return cachedGridState !== undefined && cachedGridState !== null;
+}
 
 /** Forces pure-TypeScript fallback (`true`) or restores default WASM dispatch (`false`). */
 export function setWaterFloodWasmDisabledForTest(disabled: boolean): void {
@@ -105,6 +121,8 @@ export function isWaterFloodWasmDisabled(): boolean {
 }
 
 export function resetGridWasmForTest(): void {
+  gridIdleController.clear();
+  cachedGridModule = null;
   cachedGridState = undefined;
   forceDisabledForTest = false;
 }
@@ -143,18 +161,25 @@ function ensureGridBytes(s: GridWasmState, neededBytes: number): boolean {
 
 export function getGridState(): GridWasmState | null {
   if (forceDisabledForTest) return null;
-  if (cachedGridState !== undefined) return cachedGridState;
+  if (cachedGridState !== undefined) {
+    if (cachedGridState !== null) gridIdleController.touch();
+    return cachedGridState;
+  }
   if (typeof WebAssembly !== 'object' || WebAssembly === null) {
     cachedGridState = null;
     return null;
   }
   try {
-    const bytes = decodeWaterFloodWasmBase64(WATER_GRID_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0 || bytes.byteLength > WATER_FLOOD_WASM_MAX_BYTES) {
-      cachedGridState = null;
-      return null;
+    let mod = cachedGridModule;
+    if (mod === null) {
+      const bytes = decodeWaterFloodWasmBase64(WATER_GRID_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0 || bytes.byteLength > WATER_FLOOD_WASM_MAX_BYTES) {
+        cachedGridState = null;
+        return null;
+      }
+      mod = new WebAssembly.Module(bytes);
+      cachedGridModule = mod;
     }
-    const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as GridWasmExports;
     if (
@@ -177,6 +202,7 @@ export function getGridState(): GridWasmState | null {
       u8: new Uint8Array(buf),
       f64: new Float64Array(buf),
     };
+    gridIdleController.touch();
   } catch {
     cachedGridState = null;
   }

@@ -2,6 +2,7 @@
 // Strictly <= 4,096 B with 4 bounded linear-memory pages (maxPages = 4) and 0 WASM imports.
 import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { fillTileProvinceV2 } from '../tile-base-v2-province.ts';
 import {
   applyTerraceBatchV2,
@@ -72,6 +73,19 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: TerrainV2Runtime | null = null;
 let wasmUnavailable = false;
 
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the live terrain-v2 WASM instance + 256 KiB linear memory while keeping Module cached. */
+export function disposeTerrainV2WasmInstance(): void {
+  idleController.dispose();
+}
+
+export function hasTerrainV2WasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
+
 /** Returns compiled `terrain-v2-kernel.wasm` bytes (<= 4,096 B). */
 export function getTerrainV2KernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeWasmBase64(TERRAIN_V2_KERNEL_WASM_B64);
@@ -79,7 +93,10 @@ export function getTerrainV2KernelWasmBytes(): Uint8Array<ArrayBuffer> {
 }
 
 function getRuntime(): TerrainV2Runtime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   try {
     if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
@@ -119,6 +136,7 @@ function getRuntime(): TerrainV2Runtime | null {
       styleCount: 0,
       lastCtxRef: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
