@@ -329,9 +329,16 @@ describe('DebugGridPass ordering (#455)', () => {
       expect(pass.lastUploadedBytes).toBe(0);
 
       const frameUniforms = {} as GPUBuffer;
+      const viewportCalls: number[][] = [];
+      const scissorCalls: number[][] = [];
       const makeCtx = (
         circumferenceM: number,
         origin: { absS: number; u: number; h: number },
+        extra: {
+          width?: number;
+          height?: number;
+          targets?: { internalWidth?: number; internalHeight?: number };
+        } = {},
       ): FrameContext =>
         ({
           ring: { circumferenceM } as RingSpec,
@@ -339,9 +346,16 @@ describe('DebugGridPass ordering (#455)', () => {
           frameUniforms,
           colorView: {} as GPUTextureView,
           depthView: {} as GPUTextureView,
+          ...extra,
           encoder: {
             beginRenderPass() {
               return {
+                setViewport: (...args: number[]) => {
+                  viewportCalls.push(args);
+                },
+                setScissorRect: (...args: number[]) => {
+                  scissorCalls.push(args);
+                },
                 setPipeline() {},
                 setBindGroup() {},
                 draw() {
@@ -353,16 +367,38 @@ describe('DebugGridPass ordering (#455)', () => {
           } as unknown as GPUCommandEncoder,
         }) as unknown as FrameContext;
 
-      // First encode uploads 16 bytes; identical steady-state frames (including -0) upload 0 bytes.
+      // Without explicit dimensions, applySharedColorViewport skips redundant setViewport calls.
       pass.encode(makeCtx(1000, { absS: 250, u: 0, h: 12 }));
       expect(pass.lastUploadedBytes).toBe(16);
       expect(writes).toHaveLength(1);
       expect(draws).toBe(1);
+      expect(viewportCalls).toHaveLength(0);
+      expect(scissorCalls).toHaveLength(0);
 
-      pass.encode(makeCtx(1000, { absS: 250, u: -0, h: 12 }));
+      // Scaled internal target uses internalWidth/Height rather than unscaled ctx dimensions.
+      pass.encode(
+        makeCtx(
+          1000,
+          { absS: 250, u: -0, h: 12 },
+          { width: 1280, height: 720, targets: { internalWidth: 640, internalHeight: 360 } },
+        ),
+      );
       expect(pass.lastUploadedBytes).toBe(0);
       expect(writes).toHaveLength(1);
       expect(draws).toBe(2);
+      expect(viewportCalls).toEqual([[0, 0, 640, 360, 0, 1]]);
+      expect(scissorCalls).toEqual([[0, 0, 640, 360]]);
+
+      // Output dimensions without targets.internalWidth/Height fall back to ctx.width/height.
+      pass.encode(makeCtx(1000, { absS: 250, u: -0, h: 12 }, { width: 1280, height: 720 }));
+      expect(viewportCalls).toEqual([
+        [0, 0, 640, 360, 0, 1],
+        [0, 0, 1280, 720, 0, 1],
+      ]);
+      expect(scissorCalls).toEqual([
+        [0, 0, 640, 360],
+        [0, 0, 1280, 720],
+      ]);
 
       // Changed origin re-uploads 16 bytes; extreme finite f64 inputs stay finite in f32.
       pass.encode(makeCtx(1e308, { absS: 1e40, u: 1e50, h: -1e50 }));
