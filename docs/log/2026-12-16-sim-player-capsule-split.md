@@ -23,3 +23,5 @@ Graduated `packages/sim/src/player/capsule.ts` (`1,510` LOC cap) completely out 
 
 - Targeted `@arcward/sim` player suite (`vitest run --project node src/player/`): `7 passed (7)` files, `82 passed (82)` tests (`player controller tick (hilly ground): 20.60 us` vs `300 us` budget; `traversal-feel hilly sprint tick: 46.54 us` vs `300 us` budget).
 - `node tools/check/src/cli.ts`: `24/24` repo checks passed.
+- Stage-1 off-GPU check (`env -u CI pnpm check --strict --browser=none` on `17957079f`): passed in `70 s` (`Tasks: 14 successful, 14 total`; `@arcward/sim:test:node` `122 passed | 1 skipped (123)` / `949 passed | 1 skipped (950)`; `@arcward/web:test:node` `484/484` / `2943/2943`; `bundle-budget: passed`).
+- Stage-2 full `pnpm check` (including browser tests) executed on the `origin/main`-merged PR head (recorded in PR #6967 comment).
