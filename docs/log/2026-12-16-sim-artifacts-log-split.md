@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `sim(artifacts): modularize 1,262-LOC artifacts/log.ts`
 
 - **Task:** `#7025` (`Refs #5374`)
-- **Branch:** `antigravity/sim-artifacts-log-split-7025` (`origin/main` @ `6a79304ce`)
+- **Branch:** `antigravity/sim-artifacts-log-split-7025` (`origin/main` @ `356353134`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Split `packages/sim/src/artifacts/log.ts` (`1,262` LOC — largest remaining file in `packages/sim/src/`) into cohesive, strictly acyclic `<= 600` LOC submodules while preserving 100% of value/type exports, deterministic sorting/serialization, CPU budgets, and simulation invariants, and remove `packages/sim/src/artifacts/log.ts` from `tools/check/src/ratchets/god-files-allowlist.json` (`-1,262` cap LOC).
 
@@ -22,4 +22,5 @@
 - `pnpm exec biome check --write packages/sim/src/artifacts/log*.ts tools/check/src/ratchets/god-files-allowlist.json`: passed (`8` files).
 - `pnpm --filter @arcward/sim exec tsc --noEmit`: passed.
 - `pnpm --filter @arcward/sim exec vitest run src/artifacts/`: `4/4` test files, `20/20` tests passed (`[physical-artifacts/sim] idle=0.108 us/tick (budget 5 us), active(32)=13.58 us/tick (budget 100 us)`).
-- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): pending committed PR head run; Stage-2 full browser `pnpm check` pending `[chromium-slot]`.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): `pnpm check passed on 029293b44 in 72 s` (`24/24` repo checks in `4.0 s`, `14/14` build/typecheck/lint/Node tasks in `67.4 s` incl. `@arcward/sim` `123 passed | 1 skipped (124)` / `951 passed | 1 skipped (952)` & `@arcward/web` `494/494` / `2,967/2,967`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ 356353134` merged): full browser `env -u CI pnpm check` executed on final PR head (`pnpm check passed on <short sha>` recorded on PR #7029).
