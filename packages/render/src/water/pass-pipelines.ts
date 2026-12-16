@@ -456,9 +456,14 @@ function resolveLitWaterPipeline(
       if (!tpl || !vBase || !fBase) return null;
       return {
         ...tpl,
-        vertex: { ...vBase, constants: { W_IS_HERO: isHero ? 1 : 0, W_HAS_ICE: hasIce ? 1 : 0 } },
+        vertex: {
+          ...vBase,
+          entryPoint: 'vs',
+          constants: { W_IS_HERO: isHero ? 1 : 0, W_HAS_ICE: hasIce ? 1 : 0 },
+        },
         fragment: {
           ...fBase,
+          entryPoint: 'fs',
           constants: {
             W_IS_HERO: isHero ? 1 : 0,
             W_HAS_EMISSIVE: hasEmissive ? 1 : 0,
@@ -513,9 +518,14 @@ export function resolvePrepassWaterPipeline(
       if (!tpl || !fBase) return null;
       return {
         ...tpl,
-        vertex: { ...tpl.vertex, constants: { W_IS_HERO: 1, W_HAS_ICE: hasIce ? 1 : 0 } },
+        vertex: {
+          ...tpl.vertex,
+          entryPoint: 'vsPrepass',
+          constants: { W_IS_HERO: 1, W_HAS_ICE: hasIce ? 1 : 0 },
+        },
         fragment: {
           ...fBase,
+          entryPoint: 'fsPrepass',
           constants: {
             W_CAN_FLY: canFly ? 1 : 0,
             W_HAS_MICRO: hasMicro ? 1 : 0,
