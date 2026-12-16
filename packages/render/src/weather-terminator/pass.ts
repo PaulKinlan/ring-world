@@ -1,7 +1,7 @@
 // Auto-discovered Ringworld Shadow-Square Terminator Microclimate render pass
 // (`?flags=terminator-weather`, docs/tasks/terminator-microclimate.md, #1106).
 //
-// Runs at `PASS_ORDER.clouds + 15` (`325`, strictly after `micro-life` `320`, before
+// Runs at `PASS_ORDER.clouds + 16` (`326`, strictly after `micro-life` `320` & `ecology` `325`, before
 // `resolve` `800` / `post` `850`). Uses explicit `texture_depth_2d` reversed-Z reads and
 // coalesces into depthless `ctx.sharedColorPass` on TBDR GPUs. Fast-path skips (`0` draw
 // calls, `0.000 ms` GPU) whenever outside the terminator penumbra or in vacuum.
@@ -46,8 +46,8 @@ function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
 /** Feature flag gating this pass (`?flags=terminator-weather`). */
 export const flag = TERMINATOR_WEATHER_FLAG;
 
-/** Runs after `clouds` (310) / `micro-life` (320) and strictly before `resolve` (800). */
-export const TERMINATOR_WEATHER_PASS_ORDER = PASS_ORDER.clouds + 15;
+/** Runs after `clouds` (310) / `ecology` (325) and strictly before `resolve` (800). */
+export const TERMINATOR_WEATHER_PASS_ORDER = PASS_ORDER.clouds + 16;
 
 /** Builds the composed WGSL source for `TerminatorWeatherPass` with optional hardware `shader-f16`. */
 export function buildTerminatorWeatherShaderWgsl(useF16: boolean): string {

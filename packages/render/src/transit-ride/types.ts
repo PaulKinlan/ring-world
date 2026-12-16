@@ -6,8 +6,8 @@ import { windowBandPairCount } from '../sky/oneill.ts';
 /** Feature flag gating transit visuals behind `?flags=transit` (OFF by default). */
 export const TRANSIT_RIDE_FLAG = 'transit';
 
-/** Runs right before `craft` (330) and `resolve` (800) inside M1.5 `sharedColorPass`. */
-export const TRANSIT_RIDE_PASS_ORDER = PASS_ORDER.clouds + 18;
+/** Runs strictly after `clouds` (310) and before `craft` (330) / `resolve` (800) inside M1.5 `sharedColorPass`. */
+export const TRANSIT_RIDE_PASS_ORDER = PASS_ORDER.clouds + 13;
 
 /** Strict WCAG 2.2 SC 2.3.1 safe flash ceiling (< 3.0 Hz). */
 export const TRANSIT_WCAG_MAX_FLICKER_HZ = 2.5;
