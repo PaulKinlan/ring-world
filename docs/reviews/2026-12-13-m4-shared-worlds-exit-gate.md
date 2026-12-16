@@ -1,10 +1,11 @@
 # M4 “Shared Worlds” — exit gate
 
-**Open · 14 December 2026 · [#5910](https://github.com/PaulKinlan/ring-world/issues/5910).**
+**Open · 16 December 2026 · [#5910](https://github.com/PaulKinlan/ring-world/issues/5910).**
 The production presence check now passes. The [building and digging controls](../log/2026-12-14-fix-6195-shared-edits-player-tools.md)
 now send and apply shared edits on `/w/`. **Paul’s two-device trial is pending:** check that each
 player actually sees the other move, build and dig. [Dig delivery](https://github.com/PaulKinlan/ring-world/issues/6197)
-has exceeded the one-second target.
+met the one-second delivery target in all 15 preview samples after [#6217](https://github.com/PaulKinlan/ring-world/pull/6217).
+That measurement stops before drawing the cut on screen.
 See the [gap audit](2026-12-13-m4-shared-worlds-gap-audit.md) and [plan §4](../plan/2026-12-09-future-milestones.md).
 
 ## Paul’s two-device trial
@@ -41,15 +42,31 @@ preview for test edits and moderation. Check **what the other screen shows**, no
 | [Production recheck, 14 Dec 19:21 UTC](../log/2026-12-14-review-m4-exit-gate-refresh.md) | **Passed** in **7,174 ms** after the [visibility fix](../log/2026-12-14-fix-6198-two-player-smoke-visibility.md). Both stayed public without a click and counted two humans on shard 254/0. Poses sent/received: A **8/9**, B **9/6**. Read-only; no edit or rendering check. |
 | [Before the fix, 14 Dec](../log/2026-12-14-review-m4-exit-gate.md) | **Failed** (exit 1). Both saw two humans on shard 254/0, each sent and received five valid poses, and neither wrote content. The tool could not read visibility and clicked both toggles. `poseFramesBothWays` requires confirmed public state: [#6198](https://github.com/PaulKinlan/ring-world/issues/6198). |
 | [Earlier smoke, 13 Dec](../log/2026-12-13-feat-5904-tools-two-player-smoke.md) | Production read-only passed then; local write mode **passed** (7,647 ms). B read A’s cairn and dig over HTTP; the cairn was removed. These runs used Go Public and bypassed the build and dig controls. |
-| [Live refresh](../log/2026-12-14-web-shared-world-live-refresh.md) · target ≤1 s from POST start | Preview marking applied in **605 ms**. Cross-border digs reached the remote client in **1,160 / 1,007 / 981 / 984 ms**, before rendering. Two misses: [#6197](https://github.com/PaulKinlan/ring-world/issues/6197). |
+| [Dig delivery after #6217](../log/2026-12-14-gh-6197.md) | On the same preview collector, **13/15 → 15/15** cross-border digs reached the other client within one second. Median **828 → 576 ms**, maximum **1,096 → 769 ms**. Measured from POST start to the remote delta in Node clients. Visible latency and persistence still need the two-device trial. |
+| [Earlier live refresh](../log/2026-12-14-web-shared-world-live-refresh.md) · target ≤1 s from POST start | Preview marking applied in **605 ms**. Cross-border digs reached the remote client in **1,160 / 1,007 / 981 / 984 ms**, before rendering. Two misses: [#6197](https://github.com/PaulKinlan/ring-world/issues/6197). |
 | [Shared bundle](../log/2026-12-14-m4-5907-web-shared-worlds-bundle.md) | Initial HTML and preloads **109,203 / 115,000 B** gzip (+921 B). |
 | [Travel, building and lore defaults](../log/2026-12-13-feat-5905-across-the-ring-defaults.md) · [CPU](../design/08-performance-and-observability.md) and [GPU](../design/34-rendering-pipeline.md) | Apple Metal 3, High, solo Amber Hollow, two runs: simulation p50 **0.169 / 0.176 ms** (2 ms), UI **0.104 / 0.098 ms** (1 ms). GPU frame p50 **8.580 / 7.209 ms**, summed passes **12.467 / 8.094 ms**. One sum exceeds the 12 ms hero reference. Not a shared scene or a laptop (8 ms) result. |
+
+The [16 December recheck](../log/2026-12-16-m4-evidence.md) could not connect to production.
+The 14 December presence result remains the latest verified run in this table.
 
 Repeat the [smoke check](../ops/two-player-smoke.md) on the trial build. Keep production read-only:
 
 ```sh
 pnpm --filter @arcward/tool-bench two-player 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1' --read-only
 ```
+
+## Trial record
+
+Record the preview build, device pair, browsers, quality settings and time alongside these results.
+Use separate disposable identities and record both directions where applicable.
+
+| Trial | Evidence to record | Result |
+| --- | --- | --- |
+| Meet and reconnect | Both see motion, hiding survives reload, rejoining restores visibility | Pending |
+| Build and dig | Time to visible change, both contributions after reload, solo isolation | Pending |
+| Travel and lore | Ride and dismount, matching history and inscription | Pending |
+| Moderation | Report, rollback scope and independent work on a fresh client | Pending |
 
 ## Moderation and sign-off
 
