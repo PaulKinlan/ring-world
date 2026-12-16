@@ -14,6 +14,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 
 export const flag = 'debug-grid';
 
@@ -293,9 +294,17 @@ class DebugGridPass implements RenderPass {
 
     let pass: GPURenderPassEncoder | null = null;
     try {
+      const targets = (ctx as HifiFrameContext).targets;
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#desc);
+      applySharedColorViewport(
+        pass,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);

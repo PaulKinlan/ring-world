@@ -4,6 +4,7 @@
 // back to pure TypeScript when dynamic Wasm compilation is disallowed (e.g. `workerd`).
 import { dcos, dsin } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
 import { CLIMATE_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -146,6 +147,19 @@ let wasmUnavailable = false;
 let disabledForTest = false;
 const rowScratch = { yB: 0, bands: 0 };
 
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the live climate WASM instance + 256 KiB linear memory while keeping Module cached. */
+export function disposeClimateWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function hasClimateWasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
+
 /** Returns the raw compiled `climate-kernel.wasm` bytes (`<= 4,096 B`). */
 export function getClimateKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeBase64(CLIMATE_KERNEL_WASM_B64);
@@ -179,7 +193,10 @@ export function setClimateWasmDisabledForTest(disabled: boolean): void {
 
 function getRuntime(): ClimateWasmRuntime | null {
   if (disabledForTest || wasmUnavailable) return null;
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   const mod = getClimateKernelWasmModule();
   if (!mod) return null;
   try {
@@ -206,6 +223,7 @@ function getRuntime(): ClimateWasmRuntime | null {
       memRain: new Float32Array(buffer, 159744, MAX_GRID_S * MAX_GRID_U),
       activeGridRef: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
@@ -393,7 +411,7 @@ export function sampleClimateWasmTrusted(
   groundM?: number,
 ): boolean {
   if (disabledForTest) return false;
-  const rt = runtime ?? getRuntime();
+  const rt = getRuntime();
   if (rt === null || !Number.isFinite(waterM)) return false;
   const ns = g.ns;
   const nu = g.nu;

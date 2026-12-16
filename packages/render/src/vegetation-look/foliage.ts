@@ -9,51 +9,8 @@ export const FOLIAGE_WGSL: string = foliageWgslRaw;
 export const FOLIAGE_F16_ALIASES_F32 = 'alias fl16 = f32;\nalias fl16v3 = vec3<f32>;';
 export const FOLIAGE_F16_ALIASES_F16 = 'alias fl16 = f16;\nalias fl16v3 = vec3<f16>;';
 
-const SHADE_FOLIAGE_F32_SNIPPET = [
-  '  let safeAlb = foliageSafeNonNeg3(albedo);',
-  '  let ndotl = dot(N, L);',
-  '  let clampNdotl = max(ndotl, 0.0);',
-  '',
-  '  // Soft wrap diffuse contribution around the foliage terminator beyond clamped Lambertian.',
-  '  let wrapDiffuse = max(ndotl + 0.48, 0.0) * (1.0 / 1.48);',
-  '  let wrapLift = max(wrapDiffuse - clampNdotl, 0.0) * (0.58 * trans);',
-  '',
-  '  // Normal-distorted forward subsurface peak (into-the-star glow) without forming L + N*0.35 in 3D:',
-  '  // since |L|=1 and |N|=1, |L + 0.35*N|^2 == 1.1225 + 0.7 * dot(N, L) >= 0.4225.',
-  '  let vDotL = dot(V, L);',
-  '  let vNegDotB = -(vDotL + 0.35 * curNdotv);',
-  '  var backTerm = 0.0;',
-  '  if (vNegDotB > 0.0) {',
-  '    let vDotBack = min(vNegDotB * inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10)), 1.0);',
-  '    backTerm = vDotBack * (vDotBack * vDotBack * 1.45 + sqrt(vDotBack) * 0.22);',
-  '  }',
-  '  let revWrap = max(0.40 - ndotl, 0.0) * (1.0 / 1.40);',
-  '  let transColor = foliageTransmissionTint(safeAlb);',
-  '  // Thin backlit fringes pick up the brightest glow; dense canopies keep grounded shadow masses.',
-  '  let transAmount = trans * (0.45 + 0.55 * trans);',
-  '  let scatter = transColor * ((backTerm + revWrap * 0.34) * transAmount);',
-  '',
-  '  // Subtle grazing waxy cuticle highlight on lit foliage faces using |L + V|^2 == 2 + 2 * dot(V, L).',
-  '  var sheen = 0.0;',
-  '  if (ndotl > -0.08) {',
-  '    let hLen2 = 2.0 + 2.0 * vDotL;',
-  '    let nDotHVec = ndotl + curNdotv;',
-  '    if (hLen2 <= 1e-10 || nDotHVec > 0.0) {',
-  '      let ndoth = select(1.0, min(nDotHVec * inverseSqrt(max(hLen2, 1e-10)), 1.0), hLen2 > 1e-10);',
-  '      let h2 = ndoth * ndoth;',
-  '      let h4 = h2 * h2;',
-  '      let h16 = h4 * h4 * h4 * h4;',
-  '      let omv = 1.0 - clamp(curNdotv, 0.0, 1.0);',
-  '      let fresnel = omv * omv * omv;',
-  '      let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);',
-  '      sheen = h16 * 0.08 * trans * sheenMask;',
-  '    }',
-  '  }',
-  '',
-  '  let added = foliageSafeNonNeg3(',
-  '    (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI))),',
-  '  );',
-].join('\n');
+const SHADE_FOLIAGE_BEGIN = '  // @shade-foliage-begin';
+const SHADE_FOLIAGE_END = '  // @shade-foliage-end';
 
 const SHADE_FOLIAGE_F16_SNIPPET = [
   '  let safeAlb = foliageSafeNonNeg3(albedo);',
@@ -104,10 +61,15 @@ const SHADE_FOLIAGE_F16_SNIPPET = [
  */
 export function buildFoliageWgsl(useF16: boolean): string {
   if (!useF16) return FOLIAGE_WGSL;
-  return FOLIAGE_WGSL.replace(FOLIAGE_F16_ALIASES_F32, FOLIAGE_F16_ALIASES_F16).replace(
-    SHADE_FOLIAGE_F32_SNIPPET,
-    SHADE_FOLIAGE_F16_SNIPPET,
-  );
+  const start = FOLIAGE_WGSL.indexOf(SHADE_FOLIAGE_BEGIN);
+  const end = FOLIAGE_WGSL.indexOf(SHADE_FOLIAGE_END, Math.max(0, start));
+  if (!FOLIAGE_WGSL.includes(FOLIAGE_F16_ALIASES_F32) || start < 0 || end < start) {
+    throw new Error('foliage.wgsl shader-f16 anchors not found');
+  }
+  const f16Shade = `${FOLIAGE_WGSL.slice(0, start)}${SHADE_FOLIAGE_F16_SNIPPET}${FOLIAGE_WGSL.slice(
+    end + SHADE_FOLIAGE_END.length,
+  )}`;
+  return f16Shade.replace(FOLIAGE_F16_ALIASES_F32, FOLIAGE_F16_ALIASES_F16);
 }
 
 /** Prebuilt `shader-f16` foliage WGSL snippet (for modules that declare `enable f16;`). */

@@ -3,7 +3,12 @@ import { resolve } from 'node:path';
 import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
-import { PERMISSIONS_POLICY, TRUSTED_TYPES_DIRECTIVES } from './collector-proxy.ts';
+import {
+  formatCollectorBootStats,
+  getLastCollectorBootStats,
+  PERMISSIONS_POLICY,
+  TRUSTED_TYPES_DIRECTIVES,
+} from './collector-proxy.ts';
 import {
   DEFAULT_ROUTE_ATTEMPT_TIMEOUT_MS,
   fetchLoopback,
@@ -28,7 +33,7 @@ const ROUTE_TEST_BUDGET_MS = 6_000;
 const ROUTE_TEST_TIMEOUT_MS = ROUTE_TEST_BUDGET_MS * 10;
 const ROUTE_FETCH_TOTAL_TIMEOUT_MS = ROUTE_TEST_TIMEOUT_MS - 5_000;
 const SETUP_HOOK_SAFETY_MS = 10_000;
-const COLLECTOR_READY_ATTEMPT_TIMEOUT_MS = 45_000;
+const COLLECTOR_READY_ATTEMPT_TIMEOUT_MS = 65_000;
 
 async function resolveDevServeConfig(): Promise<UserConfig> {
   if (typeof webViteConfig === 'function') {
@@ -70,9 +75,15 @@ describe('pnpm dev', () => {
 
   beforeAll(async () => {
     const startedAt = Date.now();
+    // Pre-warm Wrangler ESM module loading concurrently with Vite config/server setup so cold VM
+    // module parsing overlaps rather than chaining behind `listen()` (#6942).
+    const wranglerWarmup = import('wrangler').catch(() => undefined);
     // Resolve the already-imported `vite.config.ts` directly (`configFile: false`) so `createServer`
     // avoids a redundant esbuild/rolldown config reload under concurrent `pnpm check` load (#5502).
     const devConfig = await resolveDevServeConfig();
+    const resolveConfigMs = Date.now() - startedAt;
+
+    const createStartedAt = Date.now();
     const created = await createServer({
       ...devConfig,
       root: web,
@@ -94,31 +105,55 @@ describe('pnpm dev', () => {
         noDiscovery: true,
       },
     });
+    const createServerMs = Date.now() - createStartedAt;
+    let listenMs = 0;
+    let collectorWaitMs = 0;
     try {
+      const listenStartedAt = Date.now();
       await created.listen();
+      listenMs = Date.now() - listenStartedAt;
       const addr = created.httpServer?.address();
       if (!addr || typeof addr === 'string') throw new Error('no port');
       const origin = `http://127.0.0.1:${addr.port}`;
       const viteReadyMs = Date.now() - startedAt;
       const collectorWaitStartedAt = Date.now();
-      const remainingHookMs = Math.max(
-        10_000,
-        SERVE_SETUP_TIMEOUT_MS - viteReadyMs - SETUP_HOOK_SAFETY_MS,
-      );
+      const remainingHookMs = SERVE_SETUP_TIMEOUT_MS - viteReadyMs - SETUP_HOOK_SAFETY_MS;
+      if (remainingHookMs <= 1_000) {
+        throw new Error(
+          `Vite setup exhausted ${SERVE_SETUP_TIMEOUT_MS} ms setup budget (${viteReadyMs} ms: config=${resolveConfigMs} ms, createServer=${createServerMs} ms, listen=${listenMs} ms)`,
+        );
+      }
       // Collector Worker lazy-boots on the first `/_*` request; warm `/_/health` inside the
       // 180 s setup hook so slow VM cold-starts never blow the 60 s route test timeout (#6144).
       const health = await waitForCollectorReady(`${origin}/_/health`, {
         totalTimeoutMs: remainingHookMs,
         attemptTimeoutMs: COLLECTOR_READY_ATTEMPT_TIMEOUT_MS,
       });
+      await wranglerWarmup;
+      collectorWaitMs = Date.now() - collectorWaitStartedAt;
       server = created;
       base = origin;
+      const bootDetail = formatCollectorBootStats(getLastCollectorBootStats());
       console.info(
-        `[serve.test] Vite (${viteReadyMs} ms) + workerd (${Date.now() - collectorWaitStartedAt} ms, attempts=${health.attempts}) ready in ${Date.now() - startedAt} ms (budget ${SERVE_SETUP_BUDGET_MS} ms, timeout ${SERVE_SETUP_TIMEOUT_MS} ms)`,
+        `[serve.test] Vite (${viteReadyMs} ms: config=${resolveConfigMs} ms, createServer=${createServerMs} ms, listen=${listenMs} ms) + workerd (${collectorWaitMs} ms, attempts=${health.attempts}, ${bootDetail}) ready in ${Date.now() - startedAt} ms (budget ${SERVE_SETUP_BUDGET_MS} ms, timeout ${SERVE_SETUP_TIMEOUT_MS} ms)`,
       );
     } catch (err) {
-      await created.close().catch(() => {});
-      throw err;
+      if (collectorWaitMs === 0 && listenMs > 0) {
+        collectorWaitMs = Math.max(
+          0,
+          Date.now() - startedAt - resolveConfigMs - createServerMs - listenMs,
+        );
+      }
+      await Promise.race([
+        created.close().catch(() => {}),
+        new Promise<void>((resolveClose) => {
+          const t = setTimeout(resolveClose, 5_000);
+          t.unref?.();
+        }),
+      ]);
+      const phaseSummary = `config=${resolveConfigMs} ms, createServer=${createServerMs} ms, listen=${listenMs} ms, collectorWait=${collectorWaitMs} ms, total=${Date.now() - startedAt} ms, collectorBoot=[${formatCollectorBootStats(getLastCollectorBootStats())}]`;
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`serve.test setup failed (${phaseSummary}): ${detail}`, { cause: err });
     }
   }, SERVE_SETUP_TIMEOUT_MS);
 
@@ -593,5 +628,30 @@ describe('waitForCollectorReady (#6144)', () => {
       }),
     ).rejects.toThrow(`did not become ready within 1000 ms (2 attempts, last=HTTP ${status})`);
     expect(calls).toBe(2);
+  });
+
+  it('includes X-Arcward-Collector-Error diagnostic details when 503 boot fails (#6942)', async () => {
+    let nowMs = 0;
+    await expect(
+      waitForCollectorReady('http://127.0.0.1:4173/_/health', {
+        totalTimeoutMs: 500,
+        attemptTimeoutMs: 400,
+        retryDelayMs: 100,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        fetchFn: async () => {
+          nowMs += 300;
+          return new Response(JSON.stringify({ error: 'collector unavailable' }), {
+            status: 503,
+            headers: {
+              'content-type': 'application/json',
+              'x-arcward-collector-error': 'Collector boot timed out at worker.ready (60000ms)',
+            },
+          });
+        },
+      }),
+    ).rejects.toThrow('last=HTTP 503 (Collector boot timed out at worker.ready (60000ms))');
   });
 });

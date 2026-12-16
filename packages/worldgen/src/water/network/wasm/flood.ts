@@ -4,6 +4,7 @@
 // `flood-kernel.wasm` is strictly <= 4,096 bytes with zero imports and an `atob`-free
 // `B64_LUT` base64 decoder shared with `grid.ts` so `new WebAssembly.Module(bytes)` compiles
 // synchronously in Workers, AudioWorklet, browsers, and Node, while falling back cleanly to pure TS.
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { WATER_FLOOD_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   align8,
@@ -19,7 +20,9 @@ import {
 export {
   applyRouteNoiseWasm,
   decodeWaterFloodWasmBase64,
+  disposeWaterGridWasmInstance,
   fillProvinceMaskWasm,
+  hasWaterGridWasmInstanceForTests,
   setWaterFloodWasmDisabledForTest,
   WATER_FLOOD_WASM_MAX_BYTES,
 } from './grid.ts';
@@ -73,11 +76,28 @@ interface FloodWasmState {
   f64: Float64Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedState: FloodWasmState | null | undefined;
 let cachedByteLength = 0;
 
+const idleController = createWasmIdleController(() => {
+  cachedState = undefined;
+});
+
+/** Drops the live water flood WASM instance and linear memory while keeping the compiled module. */
+export function disposeWaterFloodWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Test helper returning true when the water flood WASM instance is currently live. */
+export function hasWaterFloodWasmInstanceForTests(): boolean {
+  return cachedState !== undefined && cachedState !== null;
+}
+
 /** Clears cached WASM module/instance state for fallback/init tests. */
 export function resetWaterFloodWasmForTest(): void {
+  idleController.clear();
+  cachedModule = null;
   cachedState = undefined;
   cachedByteLength = 0;
   resetGridWasmForTest();
@@ -132,19 +152,26 @@ function ensureBytes(s: FloodWasmState, neededBytes: number): boolean {
 
 function getState(): FloodWasmState | null {
   if (isWaterFloodWasmDisabled()) return null;
-  if (cachedState !== undefined) return cachedState;
+  if (cachedState !== undefined) {
+    if (cachedState !== null) idleController.touch();
+    return cachedState;
+  }
   if (typeof WebAssembly !== 'object' || WebAssembly === null) {
     cachedState = null;
     return null;
   }
   try {
-    const bytes = decodeWaterFloodWasmBase64(WATER_FLOOD_KERNEL_WASM_B64);
-    cachedByteLength = bytes.byteLength;
-    if (bytes.byteLength === 0 || bytes.byteLength > WATER_FLOOD_WASM_MAX_BYTES) {
-      cachedState = null;
-      return null;
+    let mod = cachedModule;
+    if (mod === null) {
+      const bytes = decodeWaterFloodWasmBase64(WATER_FLOOD_KERNEL_WASM_B64);
+      cachedByteLength = bytes.byteLength;
+      if (bytes.byteLength === 0 || bytes.byteLength > WATER_FLOOD_WASM_MAX_BYTES) {
+        cachedState = null;
+        return null;
+      }
+      mod = new WebAssembly.Module(bytes);
+      cachedModule = mod;
     }
-    const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as FloodWasmExports;
     if (
@@ -169,6 +196,7 @@ function getState(): FloodWasmState | null {
       u8: new Uint8Array(buf),
       f64: new Float64Array(buf),
     };
+    idleController.touch();
   } catch {
     cachedState = null;
   }

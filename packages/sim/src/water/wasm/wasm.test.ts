@@ -15,11 +15,14 @@ import {
 import { stepSwim, wadeFraction, wadeSpeedFactor } from '../controller.ts';
 import { WATER_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeWaterWasmInstance,
   evalWaterWadeBatch,
   getWaterWasmRuntime,
   isWaterWasmActive,
+  resetWaterWasmCacheForTests,
   setForceWaterTsFallback,
   stepFlatSwimBatch,
+  WATER_WASM_IDLE_MS,
 } from './index.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
@@ -77,10 +80,13 @@ function expectCapsuleClose(actual: CapsuleState, expected: CapsuleState, tol = 
 
 describe('sim/water WAT/WASM physics kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     setForceWaterTsFallback(false);
+    resetWaterWasmCacheForTests();
   });
 
-  it('ships a <= 4,096 B zero-import module matching water-kernel.wasm, bytes.ts, and build.ts --check', async () => {
+  it('ships a <= 4,096 B zero-import module matching water-kernel.wasm, bytes.ts, fixed-width SIMD (0 relaxed), and build.ts --check', async () => {
     const bytes = new Uint8Array(readFileSync(wasmPath));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
@@ -91,6 +97,12 @@ describe('sim/water WAT/WASM physics kernel', () => {
 
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    const wat = readFileSync(join(wasmDir, 'water-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16|i64x2)\./);
+    expect(wat).not.toMatch(/relaxed_/);
+    const idxSrc = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
+    expect(idxSrc).not.toContain('Date.now');
 
     expect(isWaterWasmActive()).toBe(true);
     const rt = getWaterWasmRuntime();
@@ -491,5 +503,35 @@ describe('sim/water WAT/WASM physics kernel', () => {
     // Real budgets: <= 0.10 ms for 20x512 wadeBatch (10x cap 1.0 ms) and <= 0.30 ms for 10x1000 flatSwimBatch (10x cap 3.0 ms).
     expect(wadeWasm.normalisedMs).toBeLessThan(1.0);
     expect(swimWasm.normalisedMs).toBeLessThan(3.0);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    resetWaterWasmCacheForTests();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    const r1 = getWaterWasmRuntime();
+    expect(r1).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(WATER_WASM_IDLE_MS - 50);
+    expect(getWaterWasmRuntime()).toBe(r1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(WATER_WASM_IDLE_MS + 10);
+    const r2 = getWaterWasmRuntime();
+    expect(r2).not.toBeNull();
+    expect(r2).not.toBe(r1);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeWaterWasmInstance();
+    const r3 = getWaterWasmRuntime();
+    expect(r3).not.toBeNull();
+    expect(r3).not.toBe(r2);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

@@ -29,8 +29,8 @@ export async function resetVisualPage(page: Page): Promise<void> {
 /**
  * Shot readiness includes terrain uploads, not the cloud/shadow history built AFTER
  * those uploads. On a real GPU the low-res run can reach this point mid-transition
- * (#6373). Space samples by roughly one cloud history (16 frames at 60 Hz) and
- * require two quiet intervals for the plate, three for high day where a transition
+ * (#6373). Require two quiet cloud-history intervals (16 frames at 60 Hz) for
+ * the plate, three longer intervals for high day where a transition
  * can outlast the old three-shot window (#6680). Keep single-shot capture for `ref-into-the-ground`
  * whose low-res baseline reflects the fixed 1200 ms settle under ExposureStage (#6591).
  */
@@ -46,6 +46,10 @@ export async function captureSettledShot(
 
   const highDay = sceneId === 'ref-high-day';
   const requiredFrames = highDay ? 4 : 3;
+  // High day can drift too slowly to trip the quiet checks over 900 ms (#6842).
+  // Span one slow exposure time constant (post/exposure.ts: adaptDownTauS)
+  // in every four-shot window, including any rebuilt after a late transition.
+  const intervalMs = highDay ? 3000 / (requiredFrames - 1) : 300;
   const quietFrames: RgbaImage[] = [];
   const observationSamples = 10;
   const firstCandidate = observationSamples - requiredFrames + 1;
@@ -58,7 +62,7 @@ export async function captureSettledShot(
     return diff.passed && diff.meanAbsDiff <= 2;
   };
   for (let sample = 1; sample <= maxSamples; sample++) {
-    await pause(300);
+    await pause(intervalMs);
     const bytes = await screenshot();
     const current = decodePng(bytes);
     // Small steps can add up (#6441). Keep the longest consecutive suffix

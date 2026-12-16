@@ -346,4 +346,25 @@ describe('waterfalls culling & ribbon WASM kernel', () => {
     const meshM = await measureBudget(() => buildRibbonMesh(64, 16, 128));
     expect(meshM.normalisedMs).toBeLessThan(5.0);
   });
+
+  it('uses fixed-width WASM SIMD without relaxed opcodes, imports, or memory.grow', () => {
+    const stripped = readFileSync(join(wasmDir, 'waterfalls-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(stripped).toMatch(/\bv128\b/);
+    expect(stripped).not.toMatch(/\brelaxed_/);
+    expect(stripped).not.toMatch(/\bmemory\.grow\b/);
+    expect(stripped).not.toMatch(/\(\s*import\b/);
+    try {
+      const dis = execFileSync('wasm-objdump', ['-d', join(wasmDir, 'waterfalls-kernel.wasm')], {
+        encoding: 'utf8',
+      });
+      expect(dis).toMatch(/\b(?:v128|i32x4|i16x8|i64x2|f64x2|f32x4|i8x16)\b/);
+      expect(dis).not.toMatch(/relaxed/);
+      expect(dis).not.toMatch(/memory\.grow/);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  });
 });

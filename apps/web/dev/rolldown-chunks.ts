@@ -38,7 +38,7 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|soundscape-boot|stings-boot|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?!vista-hunts[\\\\/]stamp\\.ts$)(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
@@ -52,7 +52,7 @@ const DEFAULT_WORLD_BOOT_RE = new RegExp(
  * graph (`#5607`, preserving `#5560` lazy flag splitting).
  */
 const MAIN_BOOT_SHELL_RE =
-  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|boot-gate|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/](?:src[\\/](?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
+  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|boot-gate|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:classify-fatal|configure))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/]src[\\/](?:(?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
@@ -212,7 +212,7 @@ const MAIN_BOOT_SIM_GROUP = {
  */
 const MAIN_WORLD_BOOT_WORLDGEN_GROUP = {
   name: 'world-worldgen',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|ecology|fauna|life[\\/]tree-of-life|lore|weather)[\\/]|volume[\\/](?:(?:column-cache|field|ground|index|ray-intervals|raycast|store)\.ts$))/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|ecology|fauna|life[\\/]tree-of-life|lore|weather)[\\/]|volume[\\/](?:(?:column-cache|field(?:-[^\\/]+)?|ground|index|ray-intervals|raycast|store)\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -293,11 +293,14 @@ const LAYERS_CHUNK_GROUP = {
  */
 const RENDER_CORE_SHARED_GROUP = {
   name: 'render-core-shared',
-  test: /packages[\\/]render[\\/]src[\\/](?:device[\\/]|frame[\\/](?:camera|view|targets|hifi-hooks|pass-filter|authored-visibility)\.ts$|hiz[\\/]cull-math\.ts$|resolve[\\/](?:dynres|reactive)\.ts$|post[\\/]rcas\.ts$|sky[\\/](?:cylinder-sources|light-compat)\.ts$|groves[\\/]store\.ts$|craft[\\/]telemetry\.ts$)/,
-  minShareCount: 2,
+  test: /(?:packages[\\/]render[\\/]src[\\/](?:device[\\/]|frame[\\/](?:camera|view|targets|hifi-hooks|pass-filter|authored-visibility)\.ts$|hiz[\\/]cull-math\.ts$|resolve[\\/](?:dynres|reactive)\.ts$|post[\\/]rcas\.ts$|sky[\\/](?:cylinder-sources|light-compat)\.ts$|groves[\\/]store\.ts$|craft[\\/]telemetry\.ts$)|packages[\\/]obs[\\/]src[\\/]gpu\.ts$|packages[\\/]light[\\/]src[\\/](?:artificial[\\/]artificial-wgsl|shader[\\/](?:cylinder-sources-wgsl|light-wgsl))\.ts$)/,
+  // Worker-only group: keep minShareCount=1 (and priority above core-shared) so Rolldown never
+  // absorbs Stage-0 render helpers, gpu telemetry, or light WGSL into `render-boot` when
+  // downstream worker modules are split (#6920).
+  minShareCount: 1,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
-  priority: 18,
+  priority: 26,
   includeDependenciesRecursively: false,
 } as const;
 

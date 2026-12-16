@@ -2,6 +2,7 @@
 // (`packages/render/src/valley-mist/model.ts`).
 // Uses pure-JS Int16Array B64_LUT decoding and fixed 1-page static linear memory
 // with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { VALLEY_MIST_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const VALLEY_MIST_WASM_UNIFORM_FLOATS = 24;
@@ -70,8 +71,22 @@ export interface ValleyMistWasmKernel {
   readonly outF32: Float32Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: ValleyMistWasmKernel | null | undefined;
 let forceFallback = false;
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeValleyMistWasmInstance(): void {
+  idleCtrl.clear();
+  if (cachedKernel) {
+    cachedKernel = undefined;
+  }
+}
+
+const idleCtrl = createWasmIdleController(
+  disposeValleyMistWasmInstance,
+  RENDER_WASM_TIER1B_IDLE_MS,
+);
 
 function initKernel(): ValleyMistWasmKernel | null {
   try {
@@ -83,9 +98,11 @@ function initKernel(): ValleyMistWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getValleyMistWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      const bytes = getValleyMistWasmBytes();
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<ValleyMistWasmExports>;
     if (
       !exp.mem ||
@@ -112,6 +129,9 @@ export function getValleyMistWasmKernel(): ValleyMistWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel) {
+    idleCtrl.touch();
+  }
   return cachedKernel;
 }
 
@@ -122,6 +142,8 @@ export function setValleyMistWasmFallbackForTest(disabled: boolean): void {
 
 /** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
 export function resetValleyMistWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }

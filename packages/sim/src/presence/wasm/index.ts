@@ -53,8 +53,63 @@ interface PresenceWasmRuntime {
   f64: Float64Array;
 }
 
+export const PRESENCE_WASM_IDLE_MS = 1000;
+
 let forceTsFallback = false;
-let cachedRuntime: PresenceWasmRuntime | null | undefined;
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedRuntime: PresenceWasmRuntime | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let idleTouched = false;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  idleTouched = false;
+}
+
+function armIdleTimer(): void {
+  if (typeof setTimeout !== 'function') return;
+  idleTouched = false;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    if (idleTouched) {
+      armIdleTimer();
+      return;
+    }
+    disposePresenceWasmInstance();
+  }, PRESENCE_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+function touchIdleTimer(): void {
+  if (idleTimer !== null) {
+    idleTouched = true;
+    return;
+  }
+  armIdleTimer();
+}
+
+/** Releases the live presence WASM instance (up to 16 MiB -> 0 B idle) while retaining the compiled Module. */
+export function disposePresenceWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = null;
+}
+
+/** Returns current live WASM linear memory bytes held by presence (`0` when idle or TS fallback). */
+export function getPresenceWasmMemoryBytes(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot tests). */
+export function resetPresenceWasmCacheForTest(): void {
+  disposePresenceWasmInstance();
+  cachedModule = undefined;
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -65,15 +120,21 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function getRuntime(): PresenceWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime) {
+    touchIdleTimer();
+    return cachedRuntime;
+  }
+  if (cachedModule === null) return null;
   if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
-    cachedRuntime = null;
+    cachedModule = null;
     return null;
   }
   try {
-    const bytes = decodeBase64(SIM_PRESENCE_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const instance = new WebAssembly.Instance(mod);
+    if (cachedModule === undefined) {
+      const bytes = decodeBase64(SIM_PRESENCE_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const instance = new WebAssembly.Instance(cachedModule);
     const exports = instance.exports as unknown as PresenceWasmExports;
     const buf = exports.mem.buffer;
     cachedRuntime = {
@@ -83,8 +144,10 @@ function getRuntime(): PresenceWasmRuntime | null {
       i32: new Int32Array(buf),
       f64: new Float64Array(buf),
     };
+    armIdleTimer();
     return cachedRuntime;
   } catch {
+    cachedModule = null;
     cachedRuntime = null;
     return null;
   }

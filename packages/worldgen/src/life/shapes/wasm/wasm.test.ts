@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { type PlantLeaf, plantSpecies, type TreeSpecies } from '@arcward/content';
 import { TREE_VARIANTS } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
@@ -14,6 +16,7 @@ import { fingerprintTreeMesh } from '../golden-cases.ts';
 import { growTree } from '../grow.ts';
 import { FROND_KERNEL_WASM_B64, SHAPES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeShapesWasmInstances,
   getShapesWasmModules,
   isShapesWasmEnabled,
   isShapesWasmSupported,
@@ -48,14 +51,54 @@ afterEach(() => {
 });
 
 describe('worldgen-life-shapes-wasm', () => {
-  it('compiles shapes-kernel and frond-kernel synchronously within 4096 bytes each', () => {
-    expect(decodeLength(SHAPES_KERNEL_WASM_B64)).toBeLessThanOrEqual(4096);
-    expect(decodeLength(FROND_KERNEL_WASM_B64)).toBeLessThanOrEqual(4096);
+  it('compiles shapes-kernel and frond-kernel synchronously within 4096 bytes each with fixed-width SIMD (0 relaxed), bounded memory, and clean dispose re-instantiation', () => {
+    const modules = [
+      { name: 'shapes-kernel', b64: SHAPES_KERNEL_WASM_B64 },
+      { name: 'frond-kernel', b64: FROND_KERNEL_WASM_B64 },
+    ] as const;
+    for (const mod of modules) {
+      expect(decodeLength(mod.b64), `${mod.name} <= 4096 B`).toBeLessThanOrEqual(4096);
+      const watSrc = readFileSync(resolve(import.meta.dirname, `${mod.name}.wat`), 'utf8');
+      const watCodeOnly = watSrc.replace(/;;.*$/gm, '');
+      expect(watCodeOnly, `${mod.name}.wat zero memory.grow`).not.toMatch(/\bmemory\.grow\b/);
+      expect(watCodeOnly, `${mod.name}.wat uses fixed-width SIMD`).toMatch(
+        /\b(v128|f64x2|f32x4|i32x4|i64x2|i8x16)\b/,
+      );
+      expect(watCodeOnly, `${mod.name}.wat zero Relaxed SIMD`).not.toMatch(/\brelaxed\b/i);
+
+      const diskBytes = new Uint8Array(
+        readFileSync(resolve(import.meta.dirname, `${mod.name}.wasm`)),
+      );
+      expect(diskBytes.byteLength, `${mod.name}.wasm <= 4096 B`).toBeLessThanOrEqual(4096);
+      expect(diskBytes.includes(0xfd), `${mod.name}.wasm emits 0xfd SIMD opcodes`).toBe(true);
+      expect(Buffer.from(diskBytes).toString('base64'), `${mod.name} matches bytes.ts`).toBe(
+        mod.b64,
+      );
+
+      const wasmMod = new WebAssembly.Module(diskBytes);
+      expect(WebAssembly.Module.imports(wasmMod), `${mod.name} 0 imports`).toEqual([]);
+      const inst = new WebAssembly.Instance(wasmMod);
+      const mem = inst.exports.mem as WebAssembly.Memory;
+      expect(() => mem.grow(1), `${mod.name} bounded memory`).toThrow(RangeError);
+    }
+
     expect(isShapesWasmSupported()).toBe(true);
     expect(isShapesWasmEnabled()).toBe(true);
     const { shapes, frond } = getShapesWasmModules();
     expect(shapes).toBeInstanceOf(WebAssembly.Module);
     expect(frond).toBeInstanceOf(WebAssembly.Module);
+
+    const treeSpecies = plantSpecies().find((s): s is TreeSpecies => s.kind === 'tree');
+    expect(treeSpecies).toBeDefined();
+    if (!treeSpecies) return;
+    const seed = seedFromName('dispose-reinit-parity');
+    const before = growTree(treeSpecies, 0, seed, 0);
+    disposeShapesWasmInstances();
+    const after = growTree(treeSpecies, 0, seed, 0);
+    assertBufferBytesEqual(after.positions, before.positions, 'dispose.positions');
+    assertBufferBytesEqual(after.normals, before.normals, 'dispose.normals');
+    assertBufferBytesEqual(after.attrs, before.attrs, 'dispose.attrs');
+    assertBufferBytesEqual(after.indices, before.indices, 'dispose.indices');
   });
 
   it('produces 0-ULP bit-for-bit identical TreeMesh across every species and variant', () => {

@@ -452,7 +452,7 @@ body:has(.aw-ui.aw-clean) .aw-weather-pill,
 .aw-weather-flash {
   position: fixed;
   inset: 0;
-  z-index: 18;
+  z-index: var(--aw-z-hud-world, 9);
   pointer-events: none;
   opacity: 0;
   background: radial-gradient(ellipse 68% 48% at var(--aw-flash-x, 58%) 16%, rgba(224, 242, 254, 0.44) 0%, rgba(186, 230, 253, 0.18) 46%, rgba(186, 230, 253, 0) 78%);

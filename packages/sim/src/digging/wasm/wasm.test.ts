@@ -13,7 +13,7 @@ import {
   VOLUME_CHUNK_CELL_COUNT,
   VOLUME_CHUNK_SPAN_M,
 } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sharedRingContext } from '../../water/state.ts';
 import {
   columnRangeTouchesEditedVolume,
@@ -25,10 +25,14 @@ import { digRaycastView, MAX_DIG_REACH_M } from '../raycast.ts';
 import { DIG_SDF_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   DIG_SDF_MAX_BATCH,
+  DIG_SDF_WASM_IDLE_MS,
+  disposeDigSdfWasmInstance,
   getDigSdfWasmKernel,
+  getDigSdfWasmMemoryBytes,
   hasDigSdfWasmRuntime,
   rayAabbBatch,
   rayAabbBatchTs,
+  resetDigSdfWasmCacheForTest,
   sampleChunkSdfBatch,
   sampleChunkSdfBatchTs,
   setDigSdfWasmDisabledForTest,
@@ -674,5 +678,83 @@ describe('sim/digging/wasm Fixed-Width v128 SIMD kernel & coarse AABB early-skip
     );
     expect(aabbNorm.normalisedMs / 200).toBeLessThan(0.05);
     expect(sdfNorm.normalisedMs / 120).toBeLessThan(0.1);
+  });
+
+  it('disposes live WASM instance after 1000 ms idle while retaining compiled Module and bit-exact parity', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetDigSdfWasmCacheForTest();
+      expect(getDigSdfWasmMemoryBytes()).toBe(0);
+
+      const boxes = makeDeterministicBoxes(16);
+      const hitW = new Int32Array(16);
+      const enterW = new Float32Array(16);
+      const exitW = new Float32Array(16);
+      const hitT = new Int32Array(16);
+      const enterT = new Float32Array(16);
+      const exitT = new Float32Array(16);
+
+      const h1 = rayAabbBatch(
+        16,
+        0,
+        0,
+        0,
+        0.8,
+        0.45,
+        -0.39,
+        0,
+        100,
+        boxes.minS,
+        boxes.maxS,
+        boxes.minU,
+        boxes.maxU,
+        boxes.minH,
+        boxes.maxH,
+        hitW,
+        enterW,
+        exitW,
+      );
+      expect(getDigSdfWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(DIG_SDF_WASM_IDLE_MS - 1);
+      expect(getDigSdfWasmMemoryBytes()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(2);
+      expect(getDigSdfWasmMemoryBytes()).toBe(0);
+
+      const h2 = rayAabbBatch(
+        16,
+        0,
+        0,
+        0,
+        0.8,
+        0.45,
+        -0.39,
+        0,
+        100,
+        boxes.minS,
+        boxes.maxS,
+        boxes.minU,
+        boxes.maxU,
+        boxes.minH,
+        boxes.maxH,
+        hitT,
+        enterT,
+        exitT,
+      );
+      expect(h2).toBe(h1);
+      expect(Array.from(hitT.subarray(0, h2))).toEqual(Array.from(hitW.subarray(0, h1)));
+      expect(getDigSdfWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      disposeDigSdfWasmInstance();
+      expect(getDigSdfWasmMemoryBytes()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      vi.useRealTimers();
+      setDigSdfWasmDisabledForTest(false);
+    }
   });
 });

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CIRC_QUANTUM_M, deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type CapsuleState,
   createCapsuleState,
@@ -20,7 +20,14 @@ import {
   WALK_SPEED_MPS,
 } from './capsule.ts';
 import { CAPSULE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
-import { getCapsuleWasmRuntime, isCapsuleWasmActive, setForceCapsuleTsFallback } from './wasm.ts';
+import {
+  CAPSULE_WASM_IDLE_MS,
+  disposeCapsuleWasmInstance,
+  getCapsuleWasmRuntime,
+  isCapsuleWasmActive,
+  resetCapsuleWasmCacheForTests,
+  setForceCapsuleTsFallback,
+} from './wasm.ts';
 
 const playerDir = dirname(fileURLToPath(import.meta.url));
 const wasmDir = join(playerDir, 'wasm');
@@ -141,10 +148,13 @@ function runFlatBatchWasm(
 
 describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     setForceCapsuleTsFallback(false);
+    resetCapsuleWasmCacheForTests();
   });
 
-  it('keeps capsule-kernel.wasm strictly <= 4,096 B, zero imports, matching bytes.ts & build.ts --check', () => {
+  it('keeps capsule-kernel.wasm strictly <= 4,096 B, zero imports, fixed-width SIMD (0 relaxed), matching bytes.ts & build.ts --check', () => {
     const bytes = new Uint8Array(readFileSync(wasmPath));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
@@ -155,6 +165,12 @@ describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
 
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    const wat = readFileSync(join(wasmDir, 'capsule-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wat).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16|i64x2)\./);
+    expect(wat).not.toMatch(/relaxed_/);
+    const wrapper = readFileSync(join(playerDir, 'wasm.ts'), 'utf8');
+    expect(wrapper).not.toContain('Date.now');
     expect(
       WebAssembly.Module.exports(mod)
         .map((e) => e.name)
@@ -388,5 +404,35 @@ describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
     );
     // Real budget <= 0.30 ms for 10 x 1,000 flat ticks; Rule-9 CI ceiling 10x = 3.0 ms.
     expect(flatBatchRes.normalisedMs).toBeLessThan(3.0);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    resetCapsuleWasmCacheForTests();
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    const r1 = getCapsuleWasmRuntime();
+    expect(r1).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CAPSULE_WASM_IDLE_MS - 50);
+    expect(getCapsuleWasmRuntime()).toBe(r1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CAPSULE_WASM_IDLE_MS + 10);
+    const r2 = getCapsuleWasmRuntime();
+    expect(r2).not.toBeNull();
+    expect(r2).not.toBe(r1);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeCapsuleWasmInstance();
+    const r3 = getCapsuleWasmRuntime();
+    expect(r3).not.toBeNull();
+    expect(r3).not.toBe(r2);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

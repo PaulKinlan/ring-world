@@ -1,10 +1,20 @@
 // Enforces the synchronous <= 4,096 B budget, zero-import policy, sibling .wat source rule,
-// and deterministic Relaxed-SIMD ban (`0xfd 0x100..0x114` forbidden on deterministic packages;
-// Fixed-Width 128-bit `v128` SIMD `0xfd 0x00..0xff` allowed) across packages/ (Refs #2059).
+// bounded linear memory (max pages), Fixed-Width 128-bit `v128` SIMD across runtime/tooling
+// modules, and deterministic Relaxed-SIMD ban (`0xfd 0x100..0x114`) across packages/ & tools/.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export const MAX_SYNC_WASM_BYTES = 4096;
+export const MAX_WASM_MEMORY_PAGES = 4096;
+
+/** Frozen allowlist of deterministic scalar reference libm modules (all runtime/tooling kernels must use Fixed-Width v128 SIMD). */
+export const SCALAR_ONLY_WASM_ALLOWLIST: readonly string[] = Object.freeze([
+  'packages/detmath/wasm/detmath-elem.wasm',
+  'packages/detmath/wasm/detmath-pow.wasm',
+  'packages/detmath/wasm/detmath-rempio2.wasm',
+  'packages/detmath/wasm/detmath-trig.wasm',
+]);
+const SCALAR_ONLY_WASM_SET = new Set(SCALAR_ONLY_WASM_ALLOWLIST);
 
 /**
  * Packages whose WebAssembly kernels must remain bit-exact deterministic across ARM64 NEON
@@ -47,7 +57,6 @@ export const RELAXED_SIMD_OPCODE_NAMES: Readonly<Record<number, string>> = Objec
  */
 export const LEGACY_ALLOWED_WASM_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'packages/detmath/wasm/detmath-trig.wasm': ['rem.mem', 'rem.rempio2'],
-  'packages/worldgen/src/climate/wasm/climate-kernel.wasm': ['env.dexp'],
   'packages/worldgen/src/fauna/wasm/fauna-place-kernel.wasm': ['env.dsin'],
   'packages/worldgen/src/features/wasm/features-grid-kernel.wasm': ['env.dsin'],
   'packages/worldgen/src/features/wasm/features-probe-kernel.wasm': ['env.dsin', 'env.dcos'],
@@ -91,43 +100,33 @@ export function readVarUint(
   let shift = 0;
   let pos = start;
   while (pos < limit && shift < 35) {
-    const byte = bytes[pos] ?? 0;
-    pos++;
-    if (shift === 28 && (byte & 0xf0) !== 0) {
-      return null;
-    }
+    const byte = bytes[pos++] ?? 0;
+    if (shift === 28 && (byte & 0xf0) !== 0) return null;
     result |= (byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) {
-      return { value: result >>> 0, next: pos };
-    }
+    if ((byte & 0x80) === 0) return { value: result >>> 0, next: pos };
     shift += 7;
   }
   return null;
 }
 
-export function readName(
-  bytes: Uint8Array,
-  start: number,
-  limit: number,
-): { readonly text: string; readonly next: number } | null {
+export function readName(bytes: Uint8Array, start: number, limit: number) {
   const lenInfo = readVarUint(bytes, start, limit);
   if (!lenInfo) return null;
   const end = lenInfo.next + lenInfo.value;
-  if (end > limit) return null;
-  return {
-    text: utf8Decoder.decode(bytes.subarray(lenInfo.next, end)),
-    next: end,
-  };
+  return end > limit
+    ? null
+    : { text: utf8Decoder.decode(bytes.subarray(lenInfo.next, end)), next: end };
 }
 
-function skipLimits(bytes: Uint8Array, start: number, limit: number): number | null {
+function readLimits(bytes: Uint8Array, start: number, limit: number) {
   if (start >= limit) return null;
   const flags = bytes[start] ?? 0;
   const initial = readVarUint(bytes, start + 1, limit);
   if (!initial) return null;
-  if ((flags & 0x01) === 0) return initial.next;
+  if ((flags & 0x01) === 0)
+    return { initial: initial.value, max: null as number | null, next: initial.next };
   const max = readVarUint(bytes, initial.next, limit);
-  return max ? max.next : null;
+  return max ? { initial: initial.value, max: max.value, next: max.next } : null;
 }
 
 function parseImportSection(bytes: Uint8Array, start: number, end: number): string[] | null {
@@ -137,37 +136,17 @@ function parseImportSection(bytes: Uint8Array, start: number, end: number): stri
   const imports: string[] = [];
   for (let i = 0; i < countInfo.value; i++) {
     const mod = readName(bytes, pos, end);
-    if (!mod) return null;
-    const field = readName(bytes, mod.next, end);
-    if (!field) return null;
+    const field = mod ? readName(bytes, mod.next, end) : null;
+    if (!mod || !field || field.next >= end) return null;
     pos = field.next;
-    if (pos >= end) return null;
-    const kind = bytes[pos] ?? 0;
-    pos++;
-    if (kind === 0x00) {
-      const typeIdx = readVarUint(bytes, pos, end);
-      if (!typeIdx) return null;
-      pos = typeIdx.next;
-    } else if (kind === 0x01) {
-      if (pos >= end) return null;
-      const nextPos = skipLimits(bytes, pos + 1, end);
-      if (nextPos === null) return null;
-      pos = nextPos;
-    } else if (kind === 0x02) {
-      const nextPos = skipLimits(bytes, pos, end);
-      if (nextPos === null) return null;
-      pos = nextPos;
-    } else if (kind === 0x03) {
-      if (pos + 2 > end) return null;
-      pos += 2;
-    } else if (kind === 0x04) {
-      if (pos >= end) return null;
-      const typeIdx = readVarUint(bytes, pos + 1, end);
-      if (!typeIdx) return null;
-      pos = typeIdx.next;
-    } else {
-      return null;
-    }
+    const kind = bytes[pos++] ?? 0;
+    if (kind === 0x00) pos = readVarUint(bytes, pos, end)?.next ?? -1;
+    else if (kind === 0x01) pos = pos < end ? (readLimits(bytes, pos + 1, end)?.next ?? -1) : -1;
+    else if (kind === 0x02) pos = readLimits(bytes, pos, end)?.next ?? -1;
+    else if (kind === 0x03) pos = pos + 2 <= end ? pos + 2 : -1;
+    else if (kind === 0x04) pos = pos < end ? (readVarUint(bytes, pos + 1, end)?.next ?? -1) : -1;
+    else return null;
+    if (pos < 0) return null;
     imports.push(`${mod.text}.${field.text}`);
   }
   return pos === end ? imports : null;
@@ -263,18 +242,15 @@ function skipMemArg(bytes: Uint8Array, start: number, limit: number): number | n
   if (!align) return null;
   let pos = align.next;
   if ((align.value & 0x40) !== 0) {
-    const memIdx = readVarUint(bytes, pos, limit);
-    if (!memIdx) return null;
-    pos = memIdx.next;
+    pos = readVarUint(bytes, pos, limit)?.next ?? -1;
+    if (pos < 0) return null;
   }
   return skipLeb(bytes, pos, limit, 10);
 }
 
 function skipTwoU32(bytes: Uint8Array, start: number, limit: number): number | null {
   const first = readVarUint(bytes, start, limit);
-  if (!first) return null;
-  const second = readVarUint(bytes, first.next, limit);
-  return second ? second.next : null;
+  return first ? (readVarUint(bytes, first.next, limit)?.next ?? null) : null;
 }
 
 function scanSimdOp(
@@ -298,9 +274,8 @@ function scanSimdOp(
     pos = next;
   } else if (code >= 0x54 && code <= 0x5b) {
     const next = skipMemArg(bytes, pos, limit);
-    if (next === null || next + 1 > limit) {
+    if (next === null || next + 1 > limit)
       return `invalid WASM SIMD lane mem op 0x${code.toString(16)}: truncated immediate`;
-    }
     pos = next + 1;
   } else if (code === 0x0c || code === 0x0d) {
     if (pos + 16 > limit) return `invalid WASM SIMD 0x${code.toString(16)}: truncated 16B imm`;
@@ -323,19 +298,16 @@ function skipPrefixedOp(
   const pos = sub.next;
   if (op === 0xfc) {
     if (sub.value <= 7) return pos;
-    if (FC_TWO_U32_OPS.has(sub.value)) {
+    if (FC_TWO_U32_OPS.has(sub.value))
       return (
         skipTwoU32(bytes, pos, limit) ?? `invalid WASM 0xfc ${sub.value}: truncated immediates`
       );
-    }
-    if (FC_ONE_U32_OPS.has(sub.value)) {
+    if (FC_ONE_U32_OPS.has(sub.value))
       return readVarUint(bytes, pos, limit)?.next ?? `invalid WASM 0xfc ${sub.value}: truncated`;
-    }
     return `unsupported WASM 0xfc sub-opcode 0x${sub.value.toString(16)}`;
   }
-  if (sub.value === 0x03) {
+  if (sub.value === 0x03)
     return pos + 1 <= limit ? pos + 1 : 'invalid WASM atomic.fence: truncated immediate';
-  }
   if (sub.value <= 0x02 || (sub.value >= 0x10 && sub.value <= 0x4e)) {
     return skipMemArg(bytes, pos, limit) ?? `invalid WASM atomic 0x${sub.value.toString(16)}`;
   }
@@ -459,9 +431,7 @@ export function stripWatCommentsAndStrings(src: string): string {
       } else if (ch === ';' && next === ')') {
         depth--;
         i += 2;
-      } else {
-        i++;
-      }
+      } else i++;
       out.push(' ');
     } else if (ch === ';' && next === ';') {
       const nl = src.indexOf('\n', i + 2);
@@ -489,30 +459,70 @@ export function stripWatCommentsAndStrings(src: string): string {
 const WAT_RELAXED_SIMD_RE =
   /(?<=^|[\s()])(?:(?:i8x16|i16x8|i32x4|i64x2|f32x4|f64x2)\.relaxed_[a-z0-9_]+|relaxed_[a-z0-9_]+)(?=$|[\s()])/g;
 
-/**
- * Scans a `.wat` source file (ignoring `;;` line comments, nested `(; ... ;)` block comments,
- * and string literals) for Relaxed SIMD instruction mnemonics (e.g. `f32x4.relaxed_madd`).
- */
 export function scanWatRelaxedSimd(watSource: string): readonly string[] {
-  const code = stripWatCommentsAndStrings(watSource);
   const found = new Set<string>();
-  for (const m of code.matchAll(WAT_RELAXED_SIMD_RE)) {
+  for (const m of stripWatCommentsAndStrings(watSource).matchAll(WAT_RELAXED_SIMD_RE)) {
     found.add(m[0]);
   }
   return [...found].sort();
 }
 
+export interface WasmMemoryBounds {
+  readonly initial: number;
+  readonly max: number | null;
+}
+
+/** Parses defined linear memories (section id 5) and their `(flags, initial, max?)` limits. */
+export function scanWasmDefinedMemories(bytes: Uint8Array): readonly WasmMemoryBounds[] | string {
+  const limits: WasmMemoryBounds[] = [];
+  const err = walkWasmSections(bytes, (sectionId, start, end) => {
+    if (sectionId !== 5) return null;
+    const count = readVarUint(bytes, start, end);
+    if (!count) return 'invalid WASM memory section (id 5): truncated count';
+    let pos = count.next;
+    for (let i = 0; i < count.value; i++) {
+      const lim = readLimits(bytes, pos, end);
+      if (!lim) return 'invalid WASM memory section (id 5): invalid limits';
+      limits.push({ initial: lim.initial, max: lim.max });
+      pos = lim.next;
+    }
+    return pos === end ? null : 'invalid WASM memory section (id 5): trailing bytes';
+  });
+  return err ?? limits;
+}
+
+function checkDefinedMemoryBounds(rel: string, bytes: Uint8Array, errors: string[]): void {
+  const memories = scanWasmDefinedMemories(bytes);
+  if (typeof memories === 'string') {
+    errors.push(`${rel}: ${memories}`);
+    return;
+  }
+  for (let i = 0; i < memories.length; i++) {
+    const mem = memories[i];
+    if (!mem) continue;
+    if (mem.max === null) {
+      errors.push(
+        `${rel}: WASM memory[${i}] (initial=${mem.initial}) has no maximum page bound (expected (memory ${mem.initial} <max>))`,
+      );
+    } else if (mem.max < mem.initial) {
+      errors.push(
+        `${rel}: WASM memory[${i}] maximum (${mem.max}) is less than initial (${mem.initial})`,
+      );
+    } else if (mem.max > MAX_WASM_MEMORY_PAGES) {
+      errors.push(
+        `${rel}: WASM memory[${i}] maximum (${mem.max} pages) exceeds ${MAX_WASM_MEMORY_PAGES}-page limit`,
+      );
+    }
+  }
+}
+
 /**
- * Checks every `.wasm` binary under `packages/` against:
- * 1) synchronous `<= 4,096 B` size cap;
- * 2) sibling `.wat` source file presence;
- * 3) zero WASM imports (except frozen documented detmath/noise sibling links);
- * 4) deterministic Relaxed-SIMD ban (`0xfd 0x100..0x114` / `*.relaxed_*` forbidden on
- *    deterministic packages; Fixed-Width `v128` SIMD `0xfd 0x00..0xff` allowed).
+ * Checks every `.wasm` binary under `packages/` and `tools/` against synchronous size cap,
+ * sibling `.wat`, zero imports, bounded linear memory, and Fixed-Width `v128` SIMD.
  */
 export function checkWasmBudget(
   root: string,
-  scanDirs: readonly string[] = ['packages'],
+  scanDirs: readonly string[] = ['packages', 'tools'],
 ): string[] {
   const errors: string[] = [];
   for (const dir of scanDirs) {
@@ -521,9 +531,7 @@ export function checkWasmBudget(
       const watFile = `${file.slice(0, -5)}.wat`;
       const watRel = toPosix(relative(root, watFile));
       const hasWat = existsSync(watFile);
-      if (!hasWat) {
-        errors.push(`${rel}: missing sibling .wat source file (${watRel})`);
-      }
+      if (!hasWat) errors.push(`${rel}: missing sibling .wat source file (${watRel})`);
 
       const bytes = readFileSync(file);
       const parsed = parseWasmHeaderAndImports(bytes);
@@ -531,7 +539,6 @@ export function checkWasmBudget(
         errors.push(`${rel}: ${parsed}`);
         continue;
       }
-
       if (parsed.byteLength > MAX_SYNC_WASM_BYTES) {
         errors.push(
           `${rel}: WASM binary is ${parsed.byteLength} bytes (> ${MAX_SYNC_WASM_BYTES} B synchronous AudioWorklet/main-thread limit)`,
@@ -550,26 +557,36 @@ export function checkWasmBudget(
         );
       }
 
+      checkDefinedMemoryBounds(rel, bytes, errors);
+
       const simdScan = scanWasmSimdOpcodes(bytes);
       if (typeof simdScan === 'string') {
         errors.push(`${rel}: ${simdScan}`);
-      } else if (isDeterministicWasmPath(rel)) {
-        if (simdScan.relaxedSimdOpcodes.length > 0) {
-          const detail = simdScan.relaxedSimdOpcodes
-            .map(
-              (code, idx) => `${simdScan.relaxedSimdMnemonics[idx]} (0xfd 0x${code.toString(16)})`,
-            )
-            .join(', ');
+      } else {
+        if (!SCALAR_ONLY_WASM_SET.has(rel) && !simdScan.hasFixedWidthSimd) {
           errors.push(
-            `${rel}: uses banned Relaxed SIMD opcode(s) [${detail}] in deterministic package (non-deterministic across ARM64/x86_64; use Fixed-Width v128 SIMD 0xfd 0x00..0xff instead)`,
+            `${rel}: missing Fixed-Width v128 SIMD opcodes (0xfd 0x00..0xff); scalar-only WASM kernels are forbidden outside SCALAR_ONLY_WASM_ALLOWLIST`,
           );
         }
-        if (hasWat) {
-          const watRelaxed = scanWatRelaxedSimd(readFileSync(watFile, 'utf8'));
-          if (watRelaxed.length > 0) {
+        if (isDeterministicWasmPath(rel)) {
+          if (simdScan.relaxedSimdOpcodes.length > 0) {
+            const detail = simdScan.relaxedSimdOpcodes
+              .map(
+                (code, idx) =>
+                  `${simdScan.relaxedSimdMnemonics[idx]} (0xfd 0x${code.toString(16)})`,
+              )
+              .join(', ');
             errors.push(
-              `${watRel}: uses banned Relaxed SIMD mnemonic(s) [${watRelaxed.join(', ')}] in deterministic package (use Fixed-Width v128 SIMD instead)`,
+              `${rel}: uses banned Relaxed SIMD opcode(s) [${detail}] in deterministic package (non-deterministic across ARM64/x86_64; use Fixed-Width v128 SIMD 0xfd 0x00..0xff instead)`,
             );
+          }
+          if (hasWat) {
+            const watRelaxed = scanWatRelaxedSimd(readFileSync(watFile, 'utf8'));
+            if (watRelaxed.length > 0) {
+              errors.push(
+                `${watRel}: uses banned Relaxed SIMD mnemonic(s) [${watRelaxed.join(', ')}] in deterministic package (use Fixed-Width v128 SIMD instead)`,
+              );
+            }
           }
         }
       }

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringOmegaRadS } from './physics.ts';
 import {
   createCraftState,
@@ -21,8 +21,12 @@ import {
 import { DEFAULT_CRAFT_TUNING, MAX_COMFORT_ROLL_RAD, MIN_AXIS_CLEARANCE_M } from './tuning.ts';
 import type { CraftControls, CraftState } from './types.ts';
 import {
+  disposeCraftWasmInstance,
   getCraftWasmBytes,
+  getCraftWasmMemoryBytesForTest,
+  hasCraftWasmCompiledModuleForTest,
   isCraftWasmAvailable,
+  resetCraftWasmForTests,
   runCraftStepWasm,
   setCraftWasmFallbackForTests,
 } from './wasm.ts';
@@ -395,5 +399,53 @@ describe('sim/craft WAT/WASM kernel (Node)', () => {
     // Must climb cleanly above R - 1,000 (~2,259.5 m) up to the O'Neill 0.85 * R..R - 97.8 m zone.
     expect(wasmShip.pos.h).toBeGreaterThan(cyl.radiusM - MIN_AXIS_CLEARANCE_M + 200);
     assertCraftClose(wasmShip, tsShip, 'oneill-cyl-batch-climb', 1e-8);
+  });
+
+  it('uses fixed-width v128 SIMD with zero relaxed/memory.grow and releases 64 KiB after 1,000 ms idle', () => {
+    const wat = readFileSync(join(craftDir, 'wasm', 'craft-kernel.wat'), 'utf8');
+    const wrapper = readFileSync(join(craftDir, 'wasm.ts'), 'utf8');
+    expect((wat.match(/\b(?:v128|f64x2)\./g) ?? []).length).toBeGreaterThan(20);
+    expect(wat).not.toMatch(/relaxed_/);
+    expect(wat).not.toMatch(/memory\.grow/);
+    expect(wrapper).not.toMatch(/Date\.now\s*\(/);
+
+    const small = ringSpecFromName('craft-idle', presets.small).spec;
+    try {
+      vi.useFakeTimers();
+      resetCraftWasmForTests();
+      expect(getCraftWasmMemoryBytesForTest()).toBe(0);
+
+      const s0 = createCraftState({ ts0: 2, s: 10, u: 0, h: 120 }, small.circumferenceM, 'ship');
+      const ctrl = {
+        forward: 1,
+        strafe: 0,
+        ascend: false,
+        descend: false,
+        boost: false,
+        boostPressed: false,
+        yaw: 0,
+        pitch: 0,
+      };
+      stepCraftTrajectory(s0, small, ctrl, DT, 10);
+      expect(getCraftWasmMemoryBytesForTest()).toBe(65_536);
+      expect(hasCraftWasmCompiledModuleForTest()).toBe(true);
+
+      vi.advanceTimersByTime(999);
+      expect(getCraftWasmMemoryBytesForTest()).toBe(65_536);
+      vi.advanceTimersByTime(1);
+      expect(getCraftWasmMemoryBytesForTest()).toBe(0);
+      expect(hasCraftWasmCompiledModuleForTest()).toBe(true);
+
+      const s1 = createCraftState({ ts0: 2, s: 10, u: 0, h: 120 }, small.circumferenceM, 'ship');
+      stepCraftTrajectory(s1, small, ctrl, DT, 10);
+      assertCraftClose(s1, s0, 'craft-reinit-after-idle', 1e-12);
+      expect(getCraftWasmMemoryBytesForTest()).toBe(65_536);
+
+      disposeCraftWasmInstance();
+      expect(getCraftWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      resetCraftWasmForTests();
+    }
   });
 });

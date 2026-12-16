@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../../debug/ring.ts';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { packRimWallPlumesInto } from '../model.ts';
 import {
   createRimWallPlumesPackResult,
@@ -19,7 +20,9 @@ import { resolveWat2Wasm } from './build.ts';
 import { RIM_WALL_PLUMES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeRimWallPlumesWasmB64,
+  disposeRimWallPlumesWasmInstance,
   getRimWallPlumesWasmBytes,
+  getRimWallPlumesWasmRuntime,
   isRimWallPlumesWasmActive,
   RIM_WALL_PLUMES_WASM_MAX_BYTES,
   RIM_WALL_PLUMES_WASM_MAX_PAGES,
@@ -43,10 +46,12 @@ function expectFloatArraysBitEqual(
 
 describe('render/rim-wall-plumes WASM kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     resetRimWallPlumesWasmForTests();
   });
 
-  it('keeps binary <= 4,096 B with 0 imports, static 1-page memory, and matches .wat/.wasm', () => {
+  it('keeps binary <= 4,096 B with 0 imports, static 1-page memory, fixed-width SIMD (0 relaxed), and matches .wat/.wasm', () => {
     const wasmBytes = readFileSync(join(wasmDir, 'plumes-kernel.wasm'));
     expect(wasmBytes.byteLength).toBeGreaterThan(0);
     expect(wasmBytes.byteLength).toBeLessThanOrEqual(RIM_WALL_PLUMES_WASM_MAX_BYTES);
@@ -61,8 +66,11 @@ describe('render/rim-wall-plumes WASM kernel', () => {
 
     const watSrc = readFileSync(join(wasmDir, 'plumes-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
     expect(watSrc).not.toContain('memory.grow');
+    expect(watSrc).toMatch(/\b(v128|f64x2|f32x4|i32x4|i8x16)\./);
+    expect(watSrc).not.toMatch(/relaxed_/);
     const rtSrc = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8').replace(/\/\/.*$/gm, '');
     expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toContain('Date.now');
     expect(decodeRimWallPlumesWasmB64(RIM_WALL_PLUMES_KERNEL_WASM_B64)).toEqual(
       getRimWallPlumesWasmBytes(),
     );
@@ -354,5 +362,34 @@ describe('render/rim-wall-plumes WASM kernel', () => {
     );
     expect(wOpen.normalisedMs / N).toBeLessThan(0.8);
     expect(wOptB.normalisedMs / N).toBeLessThan(0.8);
+  });
+
+  it('disposes the 64 KiB instance after idle and re-instantiates from cached Module without recompiling', () => {
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+    const r1 = getRimWallPlumesWasmRuntime();
+    expect(r1).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+    expect(getRimWallPlumesWasmRuntime()).toBe(r1);
+    expect(instSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS + 10);
+    const r2 = getRimWallPlumesWasmRuntime();
+    expect(r2).not.toBeNull();
+    expect(r2).not.toBe(r1);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(2);
+
+    disposeRimWallPlumesWasmInstance();
+    const r3 = getRimWallPlumesWasmRuntime();
+    expect(r3).not.toBeNull();
+    expect(r3).not.toBe(r2);
+    expect(modSpy).toHaveBeenCalledTimes(1);
+    expect(instSpy).toHaveBeenCalledTimes(3);
   });
 });

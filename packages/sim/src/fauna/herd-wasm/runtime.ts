@@ -3,8 +3,7 @@
 // Strictly <= 4,096 B, 0 imports, 0 steady-state allocations, 0-ULP parity vs pure TS.
 import { floorMod } from '@arcward/core';
 import type { EcologyGrid, FaunaCatalog } from '@arcward/worldgen';
-import { faunaHypot2 } from '../det-trig.ts';
-import { type ActiveHerdBuffer, FAUNA_BECKON_STANDOFF_M } from '../types.ts';
+import type { ActiveHerdBuffer } from '../types.ts';
 import {
   type FaunaWasmResidency,
   flushFaunaHerdsIfResident,
@@ -14,8 +13,12 @@ import { HERD_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   createHerdEcoCellCache,
   createHerdSpeciesSyncState,
+  createHerdWasmIdleController,
+  FAUNA_HERD_WASM_IDLE_MS,
+  syncHerdBufferInputsToWasm,
   syncHerdEcoInputs,
   syncHerdSpeciesTable,
+  writeHerdSteerParams,
 } from './eco-cache.ts';
 import {
   decodeHerdWasmBase64,
@@ -96,12 +99,19 @@ export interface FaunaHerdWasmKernel {
 function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
   try {
     if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      cachedModule = null;
       return null;
     }
-    const bytes = decodeHerdWasmBase64(HERD_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0) return null;
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod, {});
+    if (cachedModule === undefined) {
+      const bytes = decodeHerdWasmBase64(HERD_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0) {
+        cachedModule = null;
+        return null;
+      }
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    if (cachedModule === null) return null;
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exports = inst.exports as {
       mem: WebAssembly.Memory;
       advanceHerds: (hCount: number, spCount: number) => void;
@@ -149,21 +159,13 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
     function ensureSliceViews(hCount: number): void {
       if (hCount === cachedSliceH) return;
       cachedSliceH = hCount;
-      if (hCount === MAX_HERDS) {
-        slTs0 = herdAnchorTs0;
-        slS = herdAnchorS;
-        slU = herdAnchorU;
-        slHeading = herdHeading;
-        slFlee = herdFleeTimer;
-        slBeckon = herdBeckonTimer;
-      } else {
-        slTs0 = herdAnchorTs0.subarray(0, hCount);
-        slS = herdAnchorS.subarray(0, hCount);
-        slU = herdAnchorU.subarray(0, hCount);
-        slHeading = herdHeading.subarray(0, hCount);
-        slFlee = herdFleeTimer.subarray(0, hCount);
-        slBeckon = herdBeckonTimer.subarray(0, hCount);
-      }
+      const full = hCount === MAX_HERDS;
+      slTs0 = full ? herdAnchorTs0 : herdAnchorTs0.subarray(0, hCount);
+      slS = full ? herdAnchorS : herdAnchorS.subarray(0, hCount);
+      slU = full ? herdAnchorU : herdAnchorU.subarray(0, hCount);
+      slHeading = full ? herdHeading : herdHeading.subarray(0, hCount);
+      slFlee = full ? herdFleeTimer : herdFleeTimer.subarray(0, hCount);
+      slBeckon = full ? herdBeckonTimer : herdBeckonTimer.subarray(0, hCount);
     }
 
     function syncSpeciesTable(
@@ -189,42 +191,19 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
     }
 
     function syncHerdsIn(herds: ActiveHerdBuffer, hCount: number, copyBeckon: boolean): boolean {
-      const std =
-        herds.anchorTs0.length === MAX_HERDS &&
-        herds.anchorS.length === MAX_HERDS &&
-        herds.anchorU.length === MAX_HERDS &&
-        herds.headingRad.length === MAX_HERDS &&
-        herds.fleeTimerS.length === MAX_HERDS &&
-        herds.speciesId.length === MAX_HERDS &&
-        herds.seed.length === MAX_HERDS &&
-        (!copyBeckon ||
-          (herds.beckonTimerS !== undefined && herds.beckonTimerS.length === MAX_HERDS));
-      if (std) {
-        herdAnchorTs0.set(herds.anchorTs0);
-        herdAnchorS.set(herds.anchorS);
-        herdAnchorU.set(herds.anchorU);
-        herdHeading.set(herds.headingRad);
-        herdFleeTimer.set(herds.fleeTimerS);
-        herdSpeciesId.set(herds.speciesId);
-        herdSeed.set(herds.seed);
-        if (copyBeckon && herds.beckonTimerS) {
-          herdBeckonTimer.set(herds.beckonTimerS);
-        }
-        return true;
-      }
-      for (let h = 0; h < hCount; h++) {
-        herdAnchorTs0[h] = herds.anchorTs0[h] ?? 0;
-        herdAnchorS[h] = herds.anchorS[h] ?? 0;
-        herdAnchorU[h] = herds.anchorU[h] ?? 0;
-        herdHeading[h] = herds.headingRad[h] ?? 0;
-        herdFleeTimer[h] = herds.fleeTimerS[h] ?? 0;
-        herdSpeciesId[h] = herds.speciesId[h] ?? 0;
-        herdSeed[h] = herds.seed[h] ?? 0;
-        if (copyBeckon && herds.beckonTimerS) {
-          herdBeckonTimer[h] = herds.beckonTimerS[h] ?? 0;
-        }
-      }
-      return false;
+      return syncHerdBufferInputsToWasm(
+        herds,
+        hCount,
+        copyBeckon,
+        herdAnchorTs0,
+        herdAnchorS,
+        herdAnchorU,
+        herdHeading,
+        herdFleeTimer,
+        herdSpeciesId,
+        herdSeed,
+        herdBeckonTimer,
+      );
     }
 
     let residentHerdOwner: FaunaWasmResidency | null = null;
@@ -263,8 +242,14 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
       residentHasBeckon = false;
       residentDidAdvance = false;
     };
+    cachedMemBytes = exports.mem.buffer.byteLength;
     activeHerdEvictor = evictHerdResident;
-    registerFaunaWasmEvictor(evictHerdResident);
+    if (!herdEvictorRegistered) {
+      herdEvictorRegistered = true;
+      registerFaunaWasmEvictor(() => {
+        activeHerdEvictor?.();
+      });
+    }
 
     return {
       herdCountLimit: MAX_HERDS,
@@ -422,50 +407,37 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
           return false;
         }
 
-        const windMag = faunaHypot2(lastWindS, lastWindU);
-        const hasWind = windMag > 0.25;
-        const windDirS = hasWind ? lastWindS / windMag : 0;
-        const windDirU = hasWind ? lastWindU / windMag : 0;
-        const windWeight = hasWind ? Math.min(1, windMag / 10) : 0;
-        const stormActive = hasWind && (lastStormIntensity > 0.35 || windMag > 8);
-        const stormWeight = stormActive ? Math.max(lastStormIntensity, windWeight) : 0;
-        const wetActive = lastRainIntensity > 0.4 || lastMistDensity > 0.4;
-        const wetFactor = wetActive ? Math.max(lastRainIntensity, lastMistDensity) : 0;
-        const inTerminator =
-          lastPenumbra > 0.15 || Math.abs(lastSunDotUp) < 0.32 || terminatorPhase !== 'none';
-        const isNight = lastSunDotUp < -0.05;
-
-        params[0] = dtS;
-        params[1] = circumferenceM;
-        params[2] = safeHalfW;
-        params[3] = tilesAround0;
-        params[4] = boundU;
-        params[5] = seasonPhase;
-        params[6] = migBiasRad;
-        params[7] = hasWind ? windDirS * 0.85 * windWeight : 0;
-        params[8] = hasWind ? windDirU * 0.85 * windWeight : 0;
-        params[9] = hasWind ? 1.0 + 0.25 * windWeight : 1.0;
-        params[10] = stormActive ? windDirS * 0.55 * stormWeight : 0;
-        params[11] = stormActive ? windDirU * 0.55 * stormWeight : 0;
-        params[12] = stormActive ? Math.max(0.45, 1.0 - 0.4 * stormWeight) : 1.0;
-        params[13] = wetActive ? Math.max(0.55, 1 - 0.35 * wetFactor) : 1.0;
-        params[14] = lastBiomeTempC;
-        params[15] = lastBiomeWetness;
-        params[16] = 0.25 + (ecology ? 0.45 : 0) + (weatherLinked ? 0.5 : 0);
-        params[17] = hasBeckonOrigin ? beckonTs0 : 0;
-        params[18] = hasBeckonOrigin ? beckonS : 0;
-        params[19] = hasBeckonOrigin ? beckonU : 0;
-        params[20] = FAUNA_BECKON_STANDOFF_M;
-        params[23] = Math.max(optBPairs, 0);
-        params[24] = hasBeckonOrigin ? 1 : 0;
-        params[25] = hasBeckonArr ? 1 : 0;
-        params[26] = ecoCols;
-        params[27] = ecoRows;
-        params[28] = ecoSpCount;
-        params[29] = isNight ? 0.3 : inTerminator ? 1.05 : 1.1;
-        params[30] = isNight ? 1.38 : inTerminator ? 0.95 : 0.28;
-        params[31] = inTerminator ? 1.45 : isNight ? 0.55 : 0.45;
-        params[32] = wetActive ? Math.max(0.65, 1 - 0.3 * lastMistDensity) : 1.0;
+        writeHerdSteerParams(
+          params,
+          dtS,
+          circumferenceM,
+          safeHalfW,
+          tilesAround0,
+          boundU,
+          seasonPhase,
+          migBiasRad,
+          optBPairs,
+          lastWindS,
+          lastWindU,
+          lastStormIntensity,
+          lastRainIntensity,
+          lastMistDensity,
+          lastPenumbra,
+          lastSunDotUp,
+          terminatorPhase,
+          lastBiomeTempC,
+          lastBiomeWetness,
+          weatherLinked,
+          Boolean(ecology),
+          hasBeckonOrigin,
+          beckonTs0,
+          beckonS,
+          beckonU,
+          hasBeckonArr,
+          ecoCols,
+          ecoRows,
+          ecoSpCount,
+        );
 
         if (
           hasEco &&
@@ -562,27 +534,61 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
       },
     };
   } catch {
+    if (cachedModule === undefined) cachedModule = null;
+    cachedMemBytes = 0;
     return null;
   }
 }
 
-let cachedKernel: FaunaHerdWasmKernel | null | undefined;
+export { FAUNA_HERD_WASM_IDLE_MS };
+
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedKernel: FaunaHerdWasmKernel | null = null;
+let cachedMemBytes = 0;
 let herdWasmDisabledForTest = false;
 let activeHerdEvictor: (() => void) | null = null;
+let herdEvictorRegistered = false;
+const herdIdle = createHerdWasmIdleController(
+  disposeFaunaHerdWasmInstance,
+  FAUNA_HERD_WASM_IDLE_MS,
+);
+
+/** Releases live herd WASM linear memory while retaining the compiled Module (flushing residency). */
+export function disposeFaunaHerdWasmInstance(): void {
+  herdIdle.clear();
+  const evict = activeHerdEvictor;
+  activeHerdEvictor = null;
+  evict?.();
+  cachedKernel = null;
+  cachedMemBytes = 0;
+}
+
+/** Returns current live WASM linear memory bytes held by herd kernel (`0` idle or TS fallback). */
+export function getFaunaHerdWasmMemoryBytes(): number {
+  return cachedKernel ? cachedMemBytes : 0;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot tests). */
+export function resetFaunaHerdWasmCacheForTest(): void {
+  disposeFaunaHerdWasmInstance();
+  cachedModule = undefined;
+}
 
 /** Test hook to force pure-TS herd steering/advance fallback without mutating state. */
 export function setFaunaHerdWasmDisabledForTest(disabled: boolean): void {
-  if (disabled) {
-    activeHerdEvictor?.();
-  }
+  if (disabled) activeHerdEvictor?.();
   herdWasmDisabledForTest = disabled;
 }
 
 /** Returns the synchronous WAT/WASM herd steering kernel when supported cleanly by host runtime. */
 export function getFaunaHerdWasmKernel(): FaunaHerdWasmKernel | null {
   if (herdWasmDisabledForTest) return null;
-  if (cachedKernel === undefined) {
-    cachedKernel = initHerdWasmKernel();
+  if (cachedKernel) {
+    herdIdle.touch();
+    return cachedKernel;
   }
+  if (cachedModule === null) return null;
+  cachedKernel = initHerdWasmKernel();
+  if (cachedKernel) herdIdle.arm();
   return cachedKernel;
 }

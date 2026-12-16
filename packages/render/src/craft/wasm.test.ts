@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CraftTelemetry, CraftTier, Quality } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../wasm-idle.ts';
 import {
   CRAFT_UNIFORM_FLOATS,
   type CraftVisualState,
@@ -18,7 +19,10 @@ import {
 import { CRAFT_PARTICLES_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   decodeCraftWasmBase64,
+  disposeCraftParticlesWasmInstance,
   getCraftParticlesWasmKernel,
+  hasCraftParticlesWasmInstanceForTests,
+  resetCraftParticlesWasmForTests,
   setCraftParticlesWasmFallbackForTesting,
 } from './wasm.ts';
 
@@ -298,5 +302,50 @@ describe('render/craft WASM particles kernel (#1792)', () => {
     );
     // Real budget: 0.05 ms/frame; CI allows 10x headroom = 0.5 ms/frame (Rule 9).
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('uses fixed-width SIMD only (0 relaxed) and disposes 64 KiB memory on idle without recompiling', () => {
+    const watSrc = readFileSync(join(craftDir, 'wasm', 'particles-kernel.wat'), 'utf8');
+    const simdOps = watSrc.match(/\b(?:v128|f64x2|f32x4|i64x2|i32x4)\.[a-z0-9_]+/g) ?? [];
+    expect(simdOps.length).toBeGreaterThan(0);
+    expect(watSrc).not.toMatch(/relaxed_|laneselect/);
+
+    vi.useFakeTimers();
+    try {
+      resetCraftParticlesWasmForTests();
+      const st = createCraftVisualState();
+      const tel = mkTelemetry({ tier: 'ship', mounted: true, speedMps: 500, boostActive: true });
+      const u = new Float32Array(CRAFT_UNIFORM_FLOATS);
+      const inst = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+      computeCraftVisualUniformsInto(st, tel, 1 / 60, 16 / 9, 'high', u, inst);
+      expect(hasCraftParticlesWasmInstanceForTests()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const modSpy = vi.spyOn(WebAssembly, 'Module');
+      const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+      vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+      expect(hasCraftParticlesWasmInstanceForTests()).toBe(true);
+      computeCraftVisualUniformsInto(st, tel, 1 / 60, 16 / 9, 'high', u, inst);
+      vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+      expect(hasCraftParticlesWasmInstanceForTests()).toBe(true);
+
+      vi.advanceTimersByTime(60);
+      expect(hasCraftParticlesWasmInstanceForTests()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+
+      computeCraftVisualUniformsInto(st, tel, 1 / 60, 16 / 9, 'high', u, inst);
+      expect(hasCraftParticlesWasmInstanceForTests()).toBe(true);
+      expect(modSpy).not.toHaveBeenCalled();
+      expect(instSpy).toHaveBeenCalledTimes(1);
+
+      disposeCraftParticlesWasmInstance();
+      expect(hasCraftParticlesWasmInstanceForTests()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });

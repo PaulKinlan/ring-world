@@ -13,7 +13,7 @@ export const TRACE_MAX_BODY_BYTES = 8_192;
 export const TRACE_AUTHOR_ACTIVE_CAP = 5;
 /** Active traces indexed in one region: also the bound on a region read. */
 export const TRACE_REGION_CAP = 24;
-/** Distinct reporters that hide a trace for everyone. */
+/** Distinct reporter networks that hide a trace for everyone. */
 export const TRACE_HIDE_THRESHOLD = 3;
 
 const TRACE_OBJECTIVE_KINDS = ['overlook', 'repair', 'water', 'shelter', 'landmark'] as const;

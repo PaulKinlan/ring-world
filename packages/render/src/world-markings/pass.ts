@@ -690,15 +690,14 @@ export class WorldMarkingsPass implements RenderPass {
 
     this.#shadows.flush();
     if (canCoalesce && shared) {
-      this.#recordDraw(
+      applySharedColorViewport(
         shared.encoder,
-        activePipeline,
         hifiCtx?.targets?.internalWidth,
         hifiCtx?.targets?.internalHeight,
         ctx.width,
         ctx.height,
-        visible,
       );
+      this.#recordDraw(shared.encoder, activePipeline, visible);
       this.lastCoalesced = true;
     } else {
       let pass: GPURenderPassEncoder | null = null;
@@ -706,15 +705,14 @@ export class WorldMarkingsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
-        this.#recordDraw(
+        applySharedColorViewport(
           pass,
-          activePipeline,
           hifiCtx?.targets?.internalWidth,
           hifiCtx?.targets?.internalHeight,
           ctx.width,
           ctx.height,
-          visible,
         );
+        this.#recordDraw(pass, activePipeline, visible);
       } finally {
         try {
           pass?.end();
@@ -729,16 +727,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.lastDrawCalls = 1;
   }
 
-  #recordDraw(
-    pass: GPURenderPassEncoder,
-    pipeline: GPURenderPipeline,
-    internalW: number | undefined,
-    internalH: number | undefined,
-    width: number,
-    height: number,
-    visible: number,
-  ): void {
-    applySharedColorViewport(pass, internalW, internalH, width, height);
+  #recordDraw(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, visible: number): void {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.setBindGroup(1, this.#shadows?.bindGroup ?? null);

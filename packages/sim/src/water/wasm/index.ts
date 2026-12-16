@@ -112,8 +112,46 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+export const WATER_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: WaterWasmRuntime | null | undefined;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    disposeWaterWasmInstance();
+  }, WATER_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeWaterWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+}
+
+/** Clears cached Module and instance state cleanly for unit tests. */
+export function resetWaterWasmCacheForTests(): void {
+  clearIdleTimer();
+  forceTsFallback = false;
+  cachedModule = null;
+  cachedRuntime = undefined;
+}
 
 export function setForceWaterTsFallback(fallback: boolean): void {
   forceTsFallback = Boolean(fallback);
@@ -125,7 +163,10 @@ export function isWaterWasmActive(): boolean {
 
 export function getWaterWasmRuntime(): WaterWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) touchIdleTimer();
+    return cachedRuntime;
+  }
   if (
     typeof WebAssembly !== 'object' ||
     WebAssembly === null ||
@@ -136,8 +177,10 @@ export function getWaterWasmRuntime(): WaterWasmRuntime | null {
   }
   try {
     const bytes = decodeBase64(WATER_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as Partial<WaterKernelExports>;
     if (
       !exports.mem ||
@@ -170,6 +213,7 @@ export function getWaterWasmRuntime(): WaterWasmRuntime | null {
       outFactor: new Float64Array(buf, 29184, WATER_WASM_MAX_BATCH),
       outMode: new Uint8Array(buf, 33280, WATER_WASM_MAX_BATCH),
     };
+    touchIdleTimer();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;

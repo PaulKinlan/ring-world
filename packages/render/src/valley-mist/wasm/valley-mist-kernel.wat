@@ -10,6 +10,13 @@
 (module
   (memory (export "mem") 1 1)
 
+  (func $pack4_f64 (param $a f64) (param $b f64) (param $c f64) (param $d f64) (result v128)
+    (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $a)) (local.get $b)))
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $c)) (local.get $d)))
+    )
+  )
+
   (func $is_finite (param $v f64) (result i32)
     (i32.and
       (f64.eq (local.get $v) (local.get $v))
@@ -192,6 +199,7 @@
     (local $wrappedS f64) (local $wrappedU f64) (local $wrappedTime f64)
     (local $sx f64) (local $sy f64) (local $sz f64) (local $sLen f64) (local $invSLen f64)
     (local $reducedMotion f64)
+    (local $sxy v128)
 
     (local.set $camAbsS (f64.load (i32.const 0)))
     (local.set $camU (f64.load (i32.const 8)))
@@ -231,39 +239,48 @@
         (f64.div (f64.const 1.0) (local.get $sLen))
         (f64.const 0.0)
         (i32.and (call $is_finite (local.get $sLen)) (f64.gt (local.get $sLen) (f64.const 1e-5)))))
+    (local.set $sxy
+      (f64x2.mul
+        (f64x2.replace_lane 1 (f64x2.splat (local.get $sx)) (local.get $sy))
+        (f64x2.splat (local.get $invSLen))))
 
     ;; cam0
-    (f32.store (i32.const 256) (f32.demote_f64 (local.get $wrappedS)))
-    (f32.store (i32.const 260) (f32.demote_f64 (local.get $wrappedU)))
-    (f32.store (i32.const 264) (f32.demote_f64 (local.get $camH)))
-    (f32.store (i32.const 268) (f32.demote_f64 (local.get $wrappedTime)))
+    (v128.store (i32.const 256)
+      (call $pack4_f64 (local.get $wrappedS) (local.get $wrappedU) (local.get $camH) (local.get $wrappedTime)))
     ;; mist0
-    (f32.store (i32.const 272) (f32.demote_f64 (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 32)) (f64.const 0.0))))))
-    (f32.store (i32.const 276) (f32.demote_f64 (f64.load (i32.const 160))))
-    (f32.store (i32.const 280) (f32.demote_f64 (f64.load (i32.const 168))))
-    (f32.store (i32.const 284) (f32.demote_f64 (f64.load (i32.const 176))))
+    (v128.store (i32.const 272)
+      (call $pack4_f64
+        (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 32)) (f64.const 0.0))))
+        (f64.load (i32.const 160))
+        (f64.load (i32.const 168))
+        (f64.load (i32.const 176))))
     ;; sun0
-    (f32.store (i32.const 288)
-      (f32.demote_f64 (select (call $zero_norm (f64.mul (local.get $sx) (local.get $invSLen))) (f64.const 0.0) (f64.gt (local.get $invSLen) (f64.const 0.0)))))
-    (f32.store (i32.const 292)
-      (f32.demote_f64 (select (call $zero_norm (f64.mul (local.get $sy) (local.get $invSLen))) (f64.const 0.0) (f64.gt (local.get $invSLen) (f64.const 0.0)))))
-    (f32.store (i32.const 296)
-      (f32.demote_f64 (select (call $zero_norm (f64.mul (local.get $sz) (local.get $invSLen))) (f64.const 1.0) (f64.gt (local.get $invSLen) (f64.const 0.0)))))
-    (f32.store (i32.const 300) (f32.demote_f64 (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 64)) (f64.const 0.0))))))
+    (v128.store (i32.const 288)
+      (call $pack4_f64
+        (select (call $zero_norm (f64x2.extract_lane 0 (local.get $sxy))) (f64.const 0.0) (f64.gt (local.get $invSLen) (f64.const 0.0)))
+        (select (call $zero_norm (f64x2.extract_lane 1 (local.get $sxy))) (f64.const 0.0) (f64.gt (local.get $invSLen) (f64.const 0.0)))
+        (select (call $zero_norm (f64.mul (local.get $sz) (local.get $invSLen))) (f64.const 1.0) (f64.gt (local.get $invSLen) (f64.const 0.0)))
+        (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 64)) (f64.const 0.0))))))
     ;; star0
-    (f32.store (i32.const 304) (f32.demote_f64 (call $clamp_range (call $finite_or (f64.load (i32.const 72)) (f64.const 1.0)) (f64.const 0.0) (f64.const 4.0))))
-    (f32.store (i32.const 308) (f32.demote_f64 (call $clamp_range (call $finite_or (f64.load (i32.const 80)) (f64.const 0.96)) (f64.const 0.0) (f64.const 4.0))))
-    (f32.store (i32.const 312) (f32.demote_f64 (call $clamp_range (call $finite_or (f64.load (i32.const 88)) (f64.const 0.9)) (f64.const 0.0) (f64.const 4.0))))
-    (f32.store (i32.const 316) (f32.demote_f64 (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 96)) (f64.const 0.0))))))
+    (v128.store (i32.const 304)
+      (call $pack4_f64
+        (call $clamp_range (call $finite_or (f64.load (i32.const 72)) (f64.const 1.0)) (f64.const 0.0) (f64.const 4.0))
+        (call $clamp_range (call $finite_or (f64.load (i32.const 80)) (f64.const 0.96)) (f64.const 0.0) (f64.const 4.0))
+        (call $clamp_range (call $finite_or (f64.load (i32.const 88)) (f64.const 0.9)) (f64.const 0.0) (f64.const 4.0))
+        (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 96)) (f64.const 0.0))))))
     ;; atmos0
-    (f32.store (i32.const 320) (f32.demote_f64 (call $clamp_range (call $finite_or (f64.load (i32.const 104)) (f64.const 0.45)) (f64.const 0.0) (f64.const 4.0))))
-    (f32.store (i32.const 324) (f32.demote_f64 (call $clamp_range (call $finite_or (f64.load (i32.const 112)) (f64.const 0.65)) (f64.const 0.0) (f64.const 4.0))))
-    (f32.store (i32.const 328) (f32.demote_f64 (call $clamp_range (call $finite_or (f64.load (i32.const 120)) (f64.const 0.95)) (f64.const 0.0) (f64.const 4.0))))
-    (f32.store (i32.const 332) (f32.demote_f64 (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 128)) (f64.const 0.0))))))
+    (v128.store (i32.const 320)
+      (call $pack4_f64
+        (call $clamp_range (call $finite_or (f64.load (i32.const 104)) (f64.const 0.45)) (f64.const 0.0) (f64.const 4.0))
+        (call $clamp_range (call $finite_or (f64.load (i32.const 112)) (f64.const 0.65)) (f64.const 0.0) (f64.const 4.0))
+        (call $clamp_range (call $finite_or (f64.load (i32.const 120)) (f64.const 0.95)) (f64.const 0.0) (f64.const 4.0))
+        (call $zero_norm (call $clamp01 (call $finite_or (f64.load (i32.const 128)) (f64.const 0.0))))))
     ;; env0
-    (f32.store (i32.const 336) (f32.demote_f64 (call $zero_norm (call $finite_or (f64.load (i32.const 136)) (f64.const 2.2)))))
-    (f32.store (i32.const 340) (f32.demote_f64 (call $zero_norm (call $finite_or (f64.load (i32.const 144)) (f64.const 0.6)))))
-    (f32.store (i32.const 344) (f32.demote_f64 (f64.max (f64.const 1000.0) (call $finite_or (f64.load (i32.const 152)) (f64.const 100000.0)))))
-    (f32.store (i32.const 348) (f32.demote_f64 (select (f64.const 1.0) (f64.const 0.0) (f64.ne (local.get $reducedMotion) (f64.const 0.0)))))
+    (v128.store (i32.const 336)
+      (call $pack4_f64
+        (call $zero_norm (call $finite_or (f64.load (i32.const 136)) (f64.const 2.2)))
+        (call $zero_norm (call $finite_or (f64.load (i32.const 144)) (f64.const 0.6)))
+        (f64.max (f64.const 1000.0) (call $finite_or (f64.load (i32.const 152)) (f64.const 100000.0)))
+        (select (f64.const 1.0) (f64.const 0.0) (f64.ne (local.get $reducedMotion) (f64.const 0.0)))))
   )
 )

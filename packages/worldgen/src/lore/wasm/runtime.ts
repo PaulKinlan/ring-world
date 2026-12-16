@@ -1,6 +1,7 @@
 // Synchronous <= 4,096 B zero-import WAT/WASM runtime for 24-glyph builder alphabets
 // (`packages/worldgen/src/lore/glyphs.ts`). Gracefully falls back to `null` (triggering
 // `generateCultureGlyphsTs`) when WebAssembly compilation is unavailable or disabled.
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import {
   type BuilderGlyph,
   type BuilderStyleFamily,
@@ -95,8 +96,17 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-let cachedRuntime: LoreGlyphsRuntime | null | undefined;
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedRuntime: LoreGlyphsRuntime | null = null;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the 1-page lore glyphs WASM instance while keeping the compiled Module cached. */
+export function disposeLoreGlyphsWasmInstance(): void {
+  idleController.dispose();
+}
 
 /** Test hook toggling the pure-TS fallback path (`true` forces TS parity execution). */
 export function setForceLoreGlyphsTsFallback(force: boolean): void {
@@ -108,22 +118,41 @@ export function isLoreGlyphsWasmActive(): boolean {
   return getRuntime() !== null;
 }
 
-function getRuntime(): LoreGlyphsRuntime | null {
+/** Returns the cached compiled `glyphs-kernel.wasm` Module, or `null` if unavailable. */
+export function getLoreGlyphsWasmModule(): WebAssembly.Module | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedModule !== undefined) return cachedModule;
   try {
     if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
-      cachedRuntime = null;
+      cachedModule = null;
       return null;
     }
     const bytes = decodeBase64(LORE_GLYPHS_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
+    cachedModule = new WebAssembly.Module(bytes);
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
+}
+
+function getRuntime(): LoreGlyphsRuntime | null {
+  if (forceTsFallback) return null;
+  if (cachedRuntime !== null) {
+    idleController.touch();
+    return cachedRuntime;
+  }
+  const mod = getLoreGlyphsWasmModule();
+  if (mod === null) return null;
+  try {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as LoreGlyphsKernelExports;
     const outI32 = new Int32Array(exports.memory.buffer, 1024, 24 * 32);
     cachedRuntime = { exports, outI32 };
+    idleController.touch();
     return cachedRuntime;
   } catch {
+    cachedModule = null;
     cachedRuntime = null;
     return null;
   }

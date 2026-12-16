@@ -2,6 +2,7 @@
 // (`packages/render/src/canyon-swifts/placement.ts`).
 // Uses pure-JS Int16Array B64_LUT decoding and fixed 2-page static linear memory
 // with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { CANYON_SWIFTS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CANYON_SWIFTS_WASM_MAX_RECORDS = 288;
@@ -73,8 +74,23 @@ export interface CanyonSwiftsWasmKernel {
   readonly outSlices: readonly Float32Array[];
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: CanyonSwiftsWasmKernel | null | undefined;
 let forceFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 2-page canyon-swifts WASM instance while keeping the compiled Module cached. */
+export function disposeCanyonSwiftsWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
+/** Returns live WASM linear memory bytes held by the cached canyon-swifts instance (0 when idle-disposed). */
+export function getCanyonSwiftsWasmMemoryBytesForTest(): number {
+  return cachedKernel ? cachedKernel.exports.mem.buffer.byteLength : 0;
+}
 
 function initKernel(): CanyonSwiftsWasmKernel | null {
   try {
@@ -86,9 +102,10 @@ function initKernel(): CanyonSwiftsWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getCanyonSwiftsWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getCanyonSwiftsWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<CanyonSwiftsWasmExports>;
     if (!exp.mem || typeof exp.filterAndPackSwifts !== 'function') {
       return null;
@@ -130,6 +147,7 @@ export function getCanyonSwiftsWasmKernel(): CanyonSwiftsWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
@@ -140,6 +158,8 @@ export function setCanyonSwiftsWasmFallbackForTest(disabled: boolean): void {
 
 /** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
 export function resetCanyonSwiftsWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }

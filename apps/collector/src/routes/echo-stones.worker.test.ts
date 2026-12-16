@@ -28,7 +28,7 @@ function makeOggClip(len = 64): Uint8Array<ArrayBuffer> {
 }
 
 describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
-  it('supports Ogg audio upload/download, stone sync, idempotency, protected zone, hideAgents, and 3-report global moderation', async () => {
+  it('supports Ogg audio upload/download, stone sync, idempotency, protected zone, hideAgents, and same-network report isolation', async () => {
     // 1. Upload valid OggS audio clip -> 201 (D1 fallback in local workerd)
     const clip = makeOggClip(80);
     const putAudio = await w.fetch('/_/w/amber-hollow/echo-stones/audio', {
@@ -164,7 +164,7 @@ describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
     const humanOnly = (await humanOnlyRes.json()) as { stones: { objectId: string }[] };
     expect(humanOnly.stones.map((s) => s.objectId)).toEqual(['e2e-echo-1']);
 
-    // 8. Moderation reports: 1st hides for reporter-1 only, 3rd hides globally for everyone
+    // 8. Moderation reports: 1st hides for reporter-1 only, three fresh cookies on one network still only hide locally
     const rep1 = await w.fetch('/_/w/amber-hollow/echo-stones/e2e-echo-1/report', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -199,7 +199,7 @@ describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
     expect(await rep3.json()).toMatchObject({
       reported: true,
       hiddenForReporter: true,
-      hiddenGlobally: true,
+      hiddenGlobally: false,
     });
 
     const finalView = await w.fetch(`/_/w/amber-hollow/echo-stones/${rs}/${ru}?since=0`);
@@ -207,6 +207,6 @@ describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
       ((await finalView.json()) as { stones: { objectId: string }[] }).stones.map(
         (s) => s.objectId,
       ),
-    ).toEqual(['e2e-echo-agent-1']);
+    ).toEqual(['e2e-echo-1', 'e2e-echo-agent-1']);
   });
 });

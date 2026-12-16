@@ -39,20 +39,52 @@ function decodeBase64(b64: string): Uint8Array {
   return bytes;
 }
 
+const IDLE_DISPOSE_MS = 1000;
+
 let disabledForTest = false;
-let initAttempted = false;
+let initFailed = false;
+let cachedModule: WebAssembly.Module | null = null;
+let cachedByteLength = 0;
 let cachedKernel: ChordWasmKernel | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB WASM instance + linear memory while keeping the compiled Module cached. */
+export function disposeChordWasmInstance(): void {
+  clearIdleTimer();
+  cachedKernel = null;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeChordWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
 
 function initKernel(): ChordWasmKernel | null {
-  if (initAttempted) return cachedKernel;
-  initAttempted = true;
+  if (cachedKernel !== null) {
+    touchIdleTimer();
+    return cachedKernel;
+  }
+  if (initFailed) return null;
   try {
     if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
+      initFailed = true;
       return null;
     }
-    const bytes = decodeBase64(CHORD_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes as BufferSource);
-    const instance = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      const bytes = decodeBase64(CHORD_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes as BufferSource);
+      cachedByteLength = bytes.byteLength;
+    }
+    const instance = new WebAssembly.Instance(cachedModule);
     const exports = instance.exports as {
       mem?: WebAssembly.Memory;
       planChord?: () => number;
@@ -65,12 +97,13 @@ function initKernel(): ChordWasmKernel | null {
       typeof exports.solveBallistic !== 'function' ||
       typeof exports.stepCoast !== 'function'
     ) {
+      initFailed = true;
       return null;
     }
     const mem = exports.mem;
     let memF64View = new Float64Array(mem.buffer);
     cachedKernel = {
-      byteLength: bytes.byteLength,
+      byteLength: cachedByteLength,
       get memF64(): Float64Array {
         if (memF64View.buffer !== mem.buffer) {
           memF64View = new Float64Array(mem.buffer);
@@ -81,11 +114,33 @@ function initKernel(): ChordWasmKernel | null {
       solveBallistic: exports.solveBallistic,
       stepCoast: exports.stepCoast,
     };
+    touchIdleTimer();
     return cachedKernel;
   } catch {
     // Cloudflare `workerd` forbids dynamic WebAssembly.Module; fall back cleanly to pure TS.
+    initFailed = true;
     return null;
   }
+}
+
+/** Test helper returning active WASM linear-memory byte size (`0` when idle-disposed). */
+export function getChordWasmMemoryBytesForTest(): number {
+  return cachedKernel ? cachedKernel.memF64.buffer.byteLength : 0;
+}
+
+/** Test helper returning whether the compiled `WebAssembly.Module` is currently cached. */
+export function hasChordWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
+}
+
+/** Resets compiled module and idle timer state for deterministic unit tests. */
+export function resetChordWasmForTests(): void {
+  clearIdleTimer();
+  disabledForTest = false;
+  initFailed = false;
+  cachedModule = null;
+  cachedByteLength = 0;
+  cachedKernel = null;
 }
 
 /** Returns the active synchronous WASM chord kernel, or `null` when unavailable/disabled. */

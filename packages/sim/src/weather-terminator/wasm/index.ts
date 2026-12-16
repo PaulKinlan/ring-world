@@ -87,11 +87,36 @@ export interface TerminatorWasmRuntime {
   readonly outPhase: Uint8Array;
 }
 
+const IDLE_DISPOSE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null = null;
+let cachedModuleByteLength = 0;
 let cachedRuntime: TerminatorWasmRuntime | null | undefined;
 let forceTsFallback = false;
 let defaultTuningLoaded = false;
 let lastBigintSeed: bigint | undefined;
 let lastBigintSeedPhase = 0;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+export function disposeTerminatorWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+  defaultTuningLoaded = false;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeTerminatorWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
 
 function initRuntime(): TerminatorWasmRuntime | null {
   if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
@@ -99,16 +124,19 @@ function initRuntime(): TerminatorWasmRuntime | null {
   }
   defaultTuningLoaded = false;
   try {
-    const bytes = decodeBase64(TERMINATOR_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0) return null;
-    const mod = new WebAssembly.Module(bytes as BufferSource);
-    const inst = new WebAssembly.Instance(mod, {});
+    if (cachedModule === null) {
+      const bytes = decodeBase64(TERMINATOR_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0) return null;
+      cachedModule = new WebAssembly.Module(bytes as BufferSource);
+      cachedModuleByteLength = bytes.byteLength;
+    }
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exports = inst.exports as unknown as TerminatorKernelExports;
     const buf = exports.mem.buffer;
     const batchBase = 1024;
     const stride = TERMINATOR_WASM_MAX_BATCH * 8;
     return {
-      byteLength: bytes.byteLength,
+      byteLength: cachedModuleByteLength,
       exports,
       header: new Float64Array(buf, 0, 31),
       scalarOut: new Float64Array(buf, 256, 10),
@@ -140,11 +168,22 @@ export function setForceTerminatorTsFallback(disabled: boolean): void {
 }
 
 export function resetTerminatorWasmForTests(): void {
+  clearIdleTimer();
   forceTsFallback = false;
   cachedRuntime = undefined;
+  cachedModule = null;
+  cachedModuleByteLength = 0;
   defaultTuningLoaded = false;
   lastBigintSeed = undefined;
   lastBigintSeedPhase = 0;
+}
+
+export function getTerminatorWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
+export function hasTerminatorWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
 }
 
 export function isTerminatorWasmActive(): boolean {
@@ -155,6 +194,9 @@ export function getTerminatorWasmRuntime(): TerminatorWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime === undefined) {
     cachedRuntime = initRuntime();
+  }
+  if (cachedRuntime) {
+    touchIdleTimer();
   }
   return cachedRuntime;
 }

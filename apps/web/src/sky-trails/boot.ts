@@ -1,5 +1,5 @@
 // Lazy-loaded `?flags=sky-trails` sky traffic streamer, accessible pill HUD, and
-// collision-free `Alt+Shift+L` visibility toggle (#5106 accessible, 0 innerHTML).
+// collision-free `Alt+Shift+]` visibility toggle (#5106 accessible, 0 innerHTML).
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -9,7 +9,8 @@ import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts'
 import { createSkyTrailsSender, type SkyTrailsSender } from './render-bridge.ts';
 import { buildSkyTrailsSample } from './traffic.ts';
 
-export const SKY_TRAILS_HOTKEY_CODE = 'KeyL';
+export const SKY_TRAILS_HOTKEY_CODE = 'BracketRight';
+export const SKY_TRAILS_HOTKEY_LABEL = 'Alt+Shift+]';
 
 export interface SkyTrailsController {
   readonly visible: boolean;
@@ -155,7 +156,7 @@ function isCleanViewActive(doc: Document): boolean {
   }
 }
 
-/** Guards `Alt+Shift+L` cleanly against `KeyL`/`Shift+L`, Clean View, modals, IME, and editable controls. */
+/** Guards `Alt+Shift+]` cleanly against `BracketRight`/`Shift+]`, `Alt+Shift+L`, Clean View, modals, IME, and editable controls. */
 export function shouldIgnoreSkyTrailsKeyEvent(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
   if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
@@ -261,7 +262,8 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
   const toggleBtn = doc.createElement('button');
   toggleBtn.type = 'button';
   toggleBtn.className = 'aw-st-btn';
-  toggleBtn.textContent = 'Sky Trails · Alt+Shift+L';
+  toggleBtn.textContent = `Sky Trails · ${SKY_TRAILS_HOTKEY_LABEL}`;
+  toggleBtn.setAttribute('aria-keyshortcuts', SKY_TRAILS_HOTKEY_LABEL);
 
   host.append(statusText, toggleBtn);
   doc.body?.appendChild(host);
@@ -272,8 +274,8 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     toggleBtn.setAttribute(
       'aria-label',
       visible
-        ? 'Hide orbital cargo contrails and glider arcs (Alt+Shift+L)'
-        : 'Show orbital cargo contrails and glider arcs (Alt+Shift+L)',
+        ? `Hide orbital cargo contrails and glider arcs (${SKY_TRAILS_HOTKEY_LABEL})`
+        : `Show orbital cargo contrails and glider arcs (${SKY_TRAILS_HOTKEY_LABEL})`,
     );
   };
 

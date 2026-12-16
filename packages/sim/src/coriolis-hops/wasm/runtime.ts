@@ -107,31 +107,60 @@ export interface MutableCoriolisHopWasmResult {
   landingSpeedMps: number;
 }
 
+const IDLE_DISPOSE_MS = 1000;
+
 let wasmEnabled = true;
-let wasmInitAttempted = false;
+let wasmInitFailed = false;
+let cachedModule: WebAssembly.Module | null = null;
 let wasmInstance: CoriolisHopsWasmInstance | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB WASM instance + linear memory while keeping the compiled Module cached. */
+export function disposeCoriolisHopsWasmInstance(): void {
+  clearIdleTimer();
+  wasmInstance = null;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeCoriolisHopsWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
 
 function normZero(n: number): number {
   return !Number.isFinite(n) || n === 0 ? 0 : n;
 }
 
 function ensureWasmInstance(): CoriolisHopsWasmInstance | null {
-  if (!wasmEnabled) return null;
-  if (wasmInitAttempted) return wasmInstance;
-  wasmInitAttempted = true;
+  if (!wasmEnabled || wasmInitFailed) return null;
+  if (wasmInstance !== null) {
+    touchIdleTimer();
+    return wasmInstance;
+  }
   if (
     typeof WebAssembly === 'undefined' ||
     typeof WebAssembly.Module !== 'function' ||
     typeof WebAssembly.Instance !== 'function'
   ) {
-    wasmInstance = null;
+    wasmInitFailed = true;
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      cachedModule = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as CoriolisHopsKernelExports;
     if (!(exp.memory instanceof WebAssembly.Memory) || typeof exp.solve_hop !== 'function') {
+      wasmInitFailed = true;
       wasmInstance = null;
       return null;
     }
@@ -141,10 +170,22 @@ function ensureWasmInstance(): CoriolisHopsWasmInstance | null {
       resultF64: new Float64Array(buf, OFF_RESULT_BYTES, RESULT_FLOATS),
       samplesF64: new Float64Array(buf, OFF_SAMPLES_BYTES, MAX_RECORDED_SAMPLES * SAMPLE_FLOATS),
     };
+    touchIdleTimer();
   } catch {
+    wasmInitFailed = true;
     wasmInstance = null;
   }
   return wasmInstance;
+}
+
+/** Test helper returning current active WASM linear-memory byte size (`0` when idle-disposed). */
+export function getCoriolisHopsWasmMemoryBytesForTest(): number {
+  return wasmInstance ? wasmInstance.exports.memory.buffer.byteLength : 0;
+}
+
+/** Test helper returning whether the compiled `WebAssembly.Module` is currently cached. */
+export function hasCoriolisHopsWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
 }
 
 /** True when WebAssembly compiled and instantiated cleanly on this runtime. */
@@ -168,8 +209,10 @@ export function setCoriolisHopsWasmEnabled(enabled: boolean): void {
 
 /** Resets lazy initialization state for deterministic unit tests (e.g. mocked WebAssembly failure). */
 export function resetCoriolisHopsWasmRuntimeForTest(): void {
+  clearIdleTimer();
   wasmEnabled = true;
-  wasmInitAttempted = false;
+  wasmInitFailed = false;
+  cachedModule = null;
   wasmInstance = null;
 }
 

@@ -89,11 +89,9 @@
     (local $ts0 f64)
     ;; origin.s += localS; origin.u += localU; origin.h += localH
     (local.set $origS (f64.add (f64.load (i32.const 8)) (f64.load (i32.const 32))))
-    (f64.store (i32.const 16) (f64.add (f64.load (i32.const 16)) (f64.load (i32.const 40))))
-    (f64.store (i32.const 24) (f64.add (f64.load (i32.const 24)) (f64.load (i32.const 48))))
+    (v128.store (i32.const 16) (f64x2.add (v128.load (i32.const 16)) (v128.load align=8 (i32.const 40))))
     (f64.store (i32.const 32) (f64.const 0.0))
-    (f64.store (i32.const 40) (f64.const 0.0))
-    (f64.store (i32.const 48) (f64.const 0.0))
+    (v128.store align=8 (i32.const 40) (f64x2.splat (f64.const 0.0)))
 
     (local.set $carry (f64.floor (f64.div (local.get $origS) (f64.const 64.0))))
     (local.set $s (f64.sub (local.get $origS) (f64.mul (local.get $carry) (f64.const 64.0))))
@@ -455,7 +453,7 @@
     (i32.const 1)
   )
 
-  ;; Vectorized wade speed factor & current-mixing batch evaluator (up to 512 entries per call).
+  ;; Vectorized 2-wide f64x2 wade speed factor & current-mixing batch evaluator (up to 512 entries per call).
   (func (export "evalWaterWadeBatch") (param $count i32)
     (local $n i32)
     (local $i i32)
@@ -467,10 +465,84 @@
     (local $mu f64)
     (local $fs f64)
     (local $fu f64)
+    (local $vd v128)
+    (local $vf v128)
+    (local $vk v128)
+    (local $vms v128)
+    (local $vmu v128)
+    (local $vfs v128)
+    (local $vfu v128)
+    (local $dFin v128)
+    (local $vZero v128)
+    (local $vOne v128)
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return)))
     (local.set $n (select (i32.const 512) (local.get $count) (i32.gt_s (local.get $count) (i32.const 512))))
+    (local.set $vZero (f64x2.splat (f64.const 0.0)))
+    (local.set $vOne (f64x2.splat (f64.const 1.0)))
     (local.set $i (i32.const 0))
-    (loop $L
+
+    ;; 2-wide f64x2 SIMD main loop
+    (block $done_simd
+      (loop $simd
+        (br_if $done_simd (i32.gt_s (i32.add (local.get $i) (i32.const 2)) (local.get $n)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 3)))
+        (local.set $vd (v128.load (i32.add (i32.const 512) (local.get $off))))
+        (local.set $vms (v128.load (i32.add (i32.const 4608) (local.get $off))))
+        (local.set $vmu (v128.load (i32.add (i32.const 8704) (local.get $off))))
+        (local.set $vfs (v128.load (i32.add (i32.const 12800) (local.get $off))))
+        (local.set $vfu (v128.load (i32.add (i32.const 16896) (local.get $off))))
+
+        (local.set $vms (v128.bitselect (local.get $vms) (local.get $vZero) (f64x2.eq (f64x2.sub (local.get $vms) (local.get $vms)) (local.get $vZero))))
+        (local.set $vmu (v128.bitselect (local.get $vmu) (local.get $vZero) (f64x2.eq (f64x2.sub (local.get $vmu) (local.get $vmu)) (local.get $vZero))))
+        (local.set $vfs (v128.bitselect (local.get $vfs) (local.get $vZero) (f64x2.eq (f64x2.sub (local.get $vfs) (local.get $vfs)) (local.get $vZero))))
+        (local.set $vfu (v128.bitselect (local.get $vfu) (local.get $vZero) (f64x2.eq (f64x2.sub (local.get $vfu) (local.get $vfu)) (local.get $vZero))))
+
+        (local.set $dFin (f64x2.eq (f64x2.sub (local.get $vd) (local.get $vd)) (local.get $vZero)))
+        (local.set $vf
+          (v128.bitselect
+            (f64x2.max
+              (local.get $vZero)
+              (f64x2.min
+                (local.get $vOne)
+                (f64x2.div
+                  (f64x2.sub (local.get $vd) (f64x2.splat (f64.const 0.4)))
+                  (f64x2.splat (f64.sub (f64.const 1.4) (f64.const 0.4))))))
+            (local.get $vZero)
+            (local.get $dFin)))
+        (local.set $vk
+          (v128.bitselect
+            (f64x2.sub (local.get $vOne) (f64x2.mul (f64x2.splat (f64.sub (f64.const 1.0) (f64.const 0.4))) (local.get $vf)))
+            (local.get $vOne)
+            (local.get $dFin)))
+
+        (v128.store (i32.add (i32.const 29184) (local.get $off)) (local.get $vk))
+        (v128.store (i32.add (i32.const 20992) (local.get $off))
+          (f64x2.add (f64x2.mul (local.get $vms) (local.get $vk)) (f64x2.mul (local.get $vfs) (local.get $vf))))
+        (v128.store (i32.add (i32.const 25088) (local.get $off))
+          (f64x2.add (f64x2.mul (local.get $vmu) (local.get $vk)) (f64x2.mul (local.get $vfu) (local.get $vf))))
+
+        (local.set $d (f64x2.extract_lane 0 (local.get $vd)))
+        (i32.store8 (i32.add (i32.const 33280) (local.get $i))
+          (select
+            (select (i32.const 2) (select (i32.const 0) (i32.const 1) (f64.lt (local.get $d) (f64.const 0.4))) (f64.gt (local.get $d) (f64.const 1.4)))
+            (i32.const 0)
+            (i64.ne (i64x2.extract_lane 0 (local.get $dFin)) (i64.const 0))))
+        (local.set $d (f64x2.extract_lane 1 (local.get $vd)))
+        (i32.store8 (i32.add (i32.const 33281) (local.get $i))
+          (select
+            (select (i32.const 2) (select (i32.const 0) (i32.const 1) (f64.lt (local.get $d) (f64.const 0.4))) (f64.gt (local.get $d) (f64.const 1.4)))
+            (i32.const 0)
+            (i64.ne (i64x2.extract_lane 1 (local.get $dFin)) (i64.const 0))))
+
+        (local.set $i (i32.add (local.get $i) (i32.const 2)))
+        (br $simd)
+      )
+    )
+
+    ;; Scalar tail for odd count
+    (block $done
+      (loop $L
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
       (local.set $off (i32.shl (local.get $i) (i32.const 3)))
       (local.set $d (f64.load (i32.add (i32.const 512) (local.get $off))))
       (local.set $ms (f64.load (i32.add (i32.const 4608) (local.get $off))))
@@ -526,8 +598,9 @@
         (f64.add (f64.mul (local.get $mu) (local.get $k)) (f64.mul (local.get $fu) (local.get $f)))
       )
 
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br_if $L (i32.lt_s (local.get $i) (local.get $n)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $L)
+      )
     )
   )
 )
