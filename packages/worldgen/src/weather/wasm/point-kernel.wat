@@ -241,15 +241,15 @@
     )
   )
 
-  (func $fade (param $t f64) (result f64)
-    (f64.mul
-      (f64.mul (f64.mul (local.get $t) (local.get $t)) (local.get $t))
-      (f64.add
-        (f64.mul
+  (func $fade_x2 (param $t v128) (result v128)
+    (f64x2.mul
+      (f64x2.mul (f64x2.mul (local.get $t) (local.get $t)) (local.get $t))
+      (f64x2.add
+        (f64x2.mul
           (local.get $t)
-          (f64.sub (f64.mul (local.get $t) (f64.const 6.0)) (f64.const 15.0))
+          (f64x2.sub (f64x2.mul (local.get $t) (f64x2.splat (f64.const 6.0))) (f64x2.splat (f64.const 15.0)))
         )
-        (f64.const 10.0)
+        (f64x2.splat (f64.const 10.0))
       )
     )
   )
@@ -341,12 +341,11 @@
     (local $o11 i32)
     (local $sx f64)
     (local $sy f64)
-    (local $d00 f64)
-    (local $d10 f64)
-    (local $d01 f64)
-    (local $d11 f64)
-    (local $u f64)
-    (local $v f64)
+    (local $vty v128)
+    (local $vd0 v128)
+    (local $vd1 v128)
+    (local $vuv v128)
+    (local $vab v128)
     (local $a f64)
     (local $b f64)
 
@@ -370,36 +369,30 @@
 
     (local.set $sx (f64.sub (local.get $tx) (f64.const 1.0)))
     (local.set $sy (f64.sub (local.get $ty) (f64.const 1.0)))
-    (local.set $d00
-      (f64.add
-        (f64.mul (f64.load (local.get $o00)) (local.get $tx))
-        (f64.mul (f64.load offset=2048 (local.get $o00)) (local.get $ty))
-      )
-    )
-    (local.set $d10
-      (f64.add
-        (f64.mul (f64.load (local.get $o10)) (local.get $sx))
-        (f64.mul (f64.load offset=2048 (local.get $o10)) (local.get $ty))
-      )
-    )
-    (local.set $d01
-      (f64.add
-        (f64.mul (f64.load (local.get $o01)) (local.get $tx))
-        (f64.mul (f64.load offset=2048 (local.get $o01)) (local.get $sy))
-      )
-    )
-    (local.set $d11
-      (f64.add
-        (f64.mul (f64.load (local.get $o11)) (local.get $sx))
-        (f64.mul (f64.load offset=2048 (local.get $o11)) (local.get $sy))
-      )
-    )
-
-    (local.set $u (call $fade (local.get $tx)))
-    (local.set $v (call $fade (local.get $ty)))
-    (local.set $a (f64.add (local.get $d00) (f64.mul (local.get $u) (f64.sub (local.get $d10) (local.get $d00)))))
-    (local.set $b (f64.add (local.get $d01) (f64.mul (local.get $u) (f64.sub (local.get $d11) (local.get $d01)))))
-    (f64.add (local.get $a) (f64.mul (local.get $v) (f64.sub (local.get $b) (local.get $a))))
+    (local.set $vty (f64x2.replace_lane 1 (f64x2.splat (local.get $ty)) (local.get $sy)))
+    (local.set $vd0
+      (f64x2.add
+        (f64x2.mul
+          (f64x2.replace_lane 1 (f64x2.splat (f64.load (local.get $o00))) (f64.load (local.get $o01)))
+          (f64x2.splat (local.get $tx)))
+        (f64x2.mul
+          (f64x2.replace_lane 1 (f64x2.splat (f64.load offset=2048 (local.get $o00))) (f64.load offset=2048 (local.get $o01)))
+          (local.get $vty))))
+    (local.set $vd1
+      (f64x2.add
+        (f64x2.mul
+          (f64x2.replace_lane 1 (f64x2.splat (f64.load (local.get $o10))) (f64.load (local.get $o11)))
+          (f64x2.splat (local.get $sx)))
+        (f64x2.mul
+          (f64x2.replace_lane 1 (f64x2.splat (f64.load offset=2048 (local.get $o10))) (f64.load offset=2048 (local.get $o11)))
+          (local.get $vty))))
+    (local.set $vuv (call $fade_x2 (f64x2.replace_lane 1 (f64x2.splat (local.get $tx)) (local.get $ty))))
+    (local.set $vab
+      (f64x2.add (local.get $vd0)
+        (f64x2.mul (f64x2.splat (f64x2.extract_lane 0 (local.get $vuv))) (f64x2.sub (local.get $vd1) (local.get $vd0)))))
+    (local.set $a (f64x2.extract_lane 0 (local.get $vab)))
+    (local.set $b (f64x2.extract_lane 1 (local.get $vab)))
+    (f64.add (local.get $a) (f64.mul (f64x2.extract_lane 1 (local.get $vuv)) (f64.sub (local.get $b) (local.get $a))))
   )
 
   ;; Evaluates local weather point into OUT[0..8] at offset 4288.
@@ -692,10 +685,8 @@
     (local.set $windU (f64.add (f64.add (local.get $kataU) (local.get $eddyU)) (local.get $frontU)))
 
     ;; Always write windS, windU, tempC, airDensity
-    (f64.store offset=4304 (i32.const 0) (local.get $windS))
-    (f64.store offset=4312 (i32.const 0) (local.get $windU))
-    (f64.store offset=4344 (i32.const 0) (local.get $tempC))
-    (f64.store offset=4352 (i32.const 0) (local.get $airDensity))
+    (v128.store offset=4304 (i32.const 0) (f64x2.replace_lane 1 (f64x2.splat (local.get $windS)) (local.get $windU)))
+    (v128.store offset=4344 (i32.const 0) (f64x2.replace_lane 1 (f64x2.splat (local.get $tempC)) (local.get $airDensity)))
 
     ;; High-altitude thin air suppression
     (if
@@ -704,11 +695,9 @@
         (f64.lt (local.get $airDensity) (f64.const 0.007))
       )
       (then
-        (f64.store offset=4288 (i32.const 0) (f64.const 0.0))
-        (f64.store offset=4296 (i32.const 0) (f64.const 0.0))
+        (v128.store offset=4288 (i32.const 0) (f64x2.splat (f64.const 0.0)))
         (f64.store offset=4320 (i32.const 0) (f64.const 0.0))
-        (f64.store offset=4328 (i32.const 0) (f64.const inf))
-        (f64.store offset=4336 (i32.const 0) (f64.const inf))
+        (v128.store offset=4328 (i32.const 0) (f64x2.splat (f64.const inf)))
         (return)
       )
     )
@@ -1010,10 +999,8 @@
       )
     )
 
-    (f64.store offset=4288 (i32.const 0) (local.get $precipCode))
-    (f64.store offset=4296 (i32.const 0) (local.get $precipRate))
-    (f64.store offset=4320 (i32.const 0) (local.get $cloudCover))
-    (f64.store offset=4328 (i32.const 0) (local.get $visM))
+    (v128.store offset=4288 (i32.const 0) (f64x2.replace_lane 1 (f64x2.splat (local.get $precipCode)) (local.get $precipRate)))
+    (v128.store offset=4320 (i32.const 0) (f64x2.replace_lane 1 (f64x2.splat (local.get $cloudCover)) (local.get $visM)))
     (f64.store offset=4336 (i32.const 0) (local.get $stormDistM))
   )
 )
