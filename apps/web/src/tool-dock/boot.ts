@@ -550,12 +550,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
   const isEntryActive = (entry: ToolDockCatalogEntry): boolean => {
     if (entry.alwaysActive) return true;
     if (lazyIds?.has(entry.id)) return true;
-    if (!entry.flag) return false;
-    if (extraActiveFlags.has(entry.flag)) return true;
-    const flags = app.flags;
-    if (Array.isArray(flags) && flags.includes(entry.flag)) return true;
-    const addrFlags = app.address?.flags;
-    return Array.isArray(addrFlags) && addrFlags.includes(entry.flag);
+    return !!entry.flag && hasFlagName(entry.flag);
   };
 
   const invokeEntry = (entry: ToolDockCatalogEntry, active: boolean): void => {
@@ -587,6 +582,9 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       return;
     }
 
+    // /w/ can mount these via the umbrella after publication, without explicit flags.
+    const shared = entry.id === 'shared-directory' || entry.id === 'shared-edits';
+    if (!active && shared && clickSelector(entry.selector)) return;
     if (active) {
       if (dispatchOpenEvent(entry)) {
         return;

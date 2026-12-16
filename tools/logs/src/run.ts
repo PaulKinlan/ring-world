@@ -23,7 +23,7 @@ import { formatWorldSummary, queryLocalWorlds } from './worlds.ts';
 
 /** Runs one command and returns what to print. */
 export function runOnce(db: DatabaseSync, a: LogsArgs): string {
-  const f = { since: a.since, session: a.session, limit: a.limit };
+  const f = { automation: a.automation, since: a.since, session: a.session, limit: a.limit };
   switch (a.command) {
     case 'errors': {
       const rows = queryErrors(db, f);
