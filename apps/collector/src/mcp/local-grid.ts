@@ -31,6 +31,7 @@ import {
   emptyWaterInfo,
   featuresNear,
   groundAndWaterAt,
+  groundAndWaterBatchInto,
   heightAt,
   materialAt,
   type RingContext,
@@ -73,9 +74,14 @@ const groupTs0Buf = new Float64Array(MAX_CELLS);
 const groupUbBuf = new Float64Array(MAX_CELLS);
 const groupHeadBuf = new Int16Array(MAX_CELLS);
 const cellNextBuf = new Int16Array(MAX_CELLS);
+const batchTs0Buf = new Float64Array(MAX_CELLS);
+const batchSBuf = new Float64Array(MAX_CELLS);
+const batchUBuf = new Float64Array(MAX_CELLS);
+const batchHeightsBuf = new Float64Array(MAX_CELLS);
+const batchWaterKindBuf = new Uint8Array(MAX_CELLS);
+const batchWaterSurfBuf = new Float64Array(MAX_CELLS);
 const optionBProbePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const originWaterInfo: WaterInfo = emptyWaterInfo();
-const cellWaterInfo: WaterInfo = emptyWaterInfo();
 
 const defaultRingV1ByCtx = new WeakMap<RingContext, boolean>();
 
@@ -447,6 +453,37 @@ function sampleLocalGridFastImpl(
   }
 
   for (let g = 0; g < groupCount; g++) blockHashSlots[usedHashSlots[g] as number] = -1;
+
+  let batchCount = 0;
+  let batchOk = false;
+  if (canUseSinglePass) {
+    for (let g = 0; g < groupCount; g++) {
+      for (let idx = groupHeadBuf[g] as number; idx !== -1; idx = cellNextBuf[idx] as number) {
+        if (idx === centerIdx) continue;
+        batchTs0Buf[batchCount] = ts0Buf[idx] as number;
+        batchSBuf[batchCount] = sBuf[idx] as number;
+        batchUBuf[batchCount] = uBuf[idx] as number;
+        batchCount++;
+      }
+    }
+    try {
+      groundAndWaterBatchInto(
+        ctx,
+        batchTs0Buf,
+        batchSBuf,
+        batchUBuf,
+        batchCount,
+        batchHeightsBuf,
+        batchWaterKindBuf,
+        batchWaterSurfBuf,
+      );
+      batchOk = true;
+    } catch {
+      batchOk = false;
+    }
+  }
+
+  let batchPos = 0;
   for (let g = 0; g < groupCount; g++) {
     for (let idx = groupHeadBuf[g] as number; idx !== -1; idx = cellNextBuf[idx] as number) {
       const cellTs0 = ts0Buf[idx] as number;
@@ -462,26 +499,28 @@ function sampleLocalGridFastImpl(
         continue;
       }
       let h = originHeightM;
-      let info = originWaterInfo;
+      let infoKind = originWaterInfo.kind;
+      let infoSurfM = originWaterInfo.surfaceM;
       if (idx !== centerIdx) {
-        try {
-          const hRaw = groundAndWaterAt(ctx, cellTs0, cellS, cellU, cellWaterInfo);
+        if (batchOk) {
+          const hRaw = batchHeightsBuf[batchPos] as number;
           h = Number.isFinite(hRaw)
             ? hRaw
             : safeEvalGroundHeight(ground, ctx, cellTs0, cellS, cellU);
-          info = cellWaterInfo;
-        } catch {
+          infoKind = batchWaterKindBuf[batchPos] as number;
+          infoSurfM = batchWaterSurfBuf[batchPos] as number;
+          batchPos++;
+        } else {
           h = safeEvalGroundHeight(ground, ctx, cellTs0, cellS, cellU);
-          cellWaterInfo.kind = WATER_KIND_IDS.none;
-          cellWaterInfo.surfaceM = Number.NaN;
-          info = cellWaterInfo;
+          infoKind = WATER_KIND_IDS.none;
+          infoSurfM = Number.NaN;
         }
       }
       heightsBuf[idx] = h;
       surfCodeBuf[idx] =
         !Number.isFinite(h) ||
         h <= waterLevelM ||
-        (info.kind !== WATER_KIND_IDS.none && Number.isFinite(info.surfaceM) && info.surfaceM > h)
+        (infoKind !== WATER_KIND_IDS.none && Number.isFinite(infoSurfM) && infoSurfM > h)
           ? CODE_W
           : surfaceCodeRingV1Land(ctx, cellTs0, cellS, cellU, h, idx, approximateSlopeFromGrid);
     }
