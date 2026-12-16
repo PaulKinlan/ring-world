@@ -52,7 +52,6 @@
   "apps/web/src/field-notes/template/boot.ts": 604,
   "apps/web/src/flag-hub/boot.ts": 636,
   "apps/web/src/flag-hub/search.ts": 686,
-  "apps/web/src/flight-autopilot/boot.ts": 1955,
   "apps/web/src/flight-autopilot/model.ts": 1716,
   "apps/web/src/flight-deck/ui.ts": 682,
   "apps/web/src/gear/bridge.ts": 1106,
