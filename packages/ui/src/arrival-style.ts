@@ -85,7 +85,7 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
 @media (min-width: 641px) and (max-height: 900px) {
   /* Share already spans a row; let Help, Options and Tools share the next.
      The lower rail reserves space for both rows and the mode switch. */
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-p-tool-dock:not([hidden])) .aw-top-right {
+  .aw-ui:not(:has(.aw-menu-btn)) .aw-top-right:has(.aw-tooldock-open):not(:has(.aw-p-building:not([hidden]), .aw-digging-hud:not([hidden]))) {
     display: grid;
     grid-template-columns: 1fr max-content max-content;
     justify-items: end;
@@ -94,8 +94,7 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
     overflow-y: auto;
     scrollbar-width: thin;
   }
-  /* A full-size Tools surface needs its own row; only the pill shares one. */
-  .aw-ui .aw-top-right > :not(.aw-p-help, .aw-p-options, .aw-p-tool-dock:has(.aw-tooldock-open)) {
+  .aw-ui .aw-top-right > :not(.aw-p-help, .aw-p-options, .aw-p-tool-dock) {
     grid-column: 1 / -1;
   }
   .aw-ui:not(:has(.aw-menu-btn)) .aw-bottom-right { max-height: max(130px, calc(100% - 180px)); }
