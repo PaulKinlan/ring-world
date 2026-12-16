@@ -53,8 +53,8 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
   expect(wasmTile.material.length).toBe(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
   expect(Number.isFinite(wasmTile.minH)).toBe(true);
   expect(Number.isFinite(wasmTile.maxH)).toBe(true);
-  expect(Math.abs(wasmTile.minH - tsTile.minH)).toBeLessThanOrEqual(1e-12);
-  expect(Math.abs(wasmTile.maxH - tsTile.maxH)).toBeLessThanOrEqual(1e-12);
+  expect(wasmTile.minH, `${level}/${ts}/${tu}`).toBe(tsTile.minH);
+  expect(wasmTile.maxH).toBe(tsTile.maxH);
 
   const wBits = new Uint32Array(
     wasmTile.heights.buffer,
@@ -66,9 +66,8 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
     tsTile.heights.byteOffset,
     tsTile.heights.length,
   );
-  for (let i = 0; i < wBits.length; i++) {
-    expect(wBits[i]).toBe(tBits[i]);
-  }
+  expect(wBits).toEqual(tBits);
+  expect(wasmTile.material).toEqual(tsTile.material);
 
   let hasWater = false;
   let hasSand = false;
@@ -79,7 +78,6 @@ function expectTileParity(ctx: RingContext, level: number, ts: number, tu: numbe
   const ids = ctx.materialIds;
   for (let i = 0; i < wasmTile.material.length; i++) {
     const m = wasmTile.material[i];
-    expect(m).toBe(tsTile.material[i]);
     if (m === ids.water) hasWater = true;
     if (m === ids.sand) hasSand = true;
     if (m === ids.grass) hasGrass = true;
