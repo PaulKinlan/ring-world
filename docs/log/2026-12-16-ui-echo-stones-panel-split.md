@@ -18,4 +18,9 @@ Split the 1,492-LOC god file `packages/ui/src/panels/echo-stones/panel.ts` into 
 ## Checks & measurements
 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
-- Pending commit & Stage-1 verification on `antigravity/ui-echo-stones-panel-split-7071`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `971a7905b`:
+  - `repo checks`: `24/24` passed in `4.0 s` (including `hud-z-ladder`, `no-aw-ui-hidden`, `ui-hygiene`, `dead-code`, `max-loc`, and `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: `10/10` tasks passed in `29.4 s` (`@arcward/ui:test:node` `75` files / `377` tests incl. `src/panels/echo-stones/echo-stones.test.ts` and `src/panels/echo-stones/panel-barrel.test.ts`; `@arcward/web:test:node` `498` files / `2,977` tests incl. `src/flags/echo-stones.test.ts`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `pnpm check passed on 971a7905b in 34 s`.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
