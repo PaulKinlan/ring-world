@@ -1,9 +1,9 @@
 # Ridge approach (#6496)
 
-Codex render. Draft #6575. Local workbench only, with no new gameplay flag,
+Codex render. PR #6575. Local workbench only, with no new gameplay flag,
 pass discovery, global spawn density, content ID, or live landmark changes.
-Depends on #6518 for the regional version of the water house. The current
-comparison uses the shared hamlet fixture. Recheck after integration.
+The shared hamlet fixture selects the intact regional water house from
+#6518 with fixed parameters so the approach always uses the same roof.
 
 ## Reproduce
 
