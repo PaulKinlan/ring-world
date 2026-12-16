@@ -15,6 +15,7 @@ import { resolveWat2Wasm } from './build.ts';
 import { TERRACED_GARDEN_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeTerracedGardenWasmBase64,
+  disposeTerracedGardenWasmInstance,
   evalTerracedGardenTileWasm,
   getTerracedGardenTileRuntime,
   getTerracedGardenWasmBytes,
@@ -104,6 +105,7 @@ function expectTileParity(
 
 describe('terraced-garden-kernel WAT/WASM module for terraced-garden-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setTerracedGardenWasmDisabledForTest(false);
     resetTerracedGardenWasmForTest();
@@ -113,9 +115,12 @@ describe('terraced-garden-kernel WAT/WASM module for terraced-garden-v1 (Refs #7
     const watSrc = readFileSync(join(wasmDir, 'terraced-garden-kernel.wat'), 'utf8');
     expect(stripWatComments(watSrc)).not.toContain('memory.grow');
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
+    expect(watSrc).toMatch(/\b(i32x4|f64x2|f32x4)\./);
+    expect(watSrc).not.toMatch(/\brelaxed_/);
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
     expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/Date\.now/);
     const genSrc = stripTsComments(readFileSync(join(wasmDir, '../terraced-garden-v1.ts'), 'utf8'));
     expect(genSrc).not.toMatch(/\batob\b|\bBuffer\b/);
 
@@ -123,6 +128,7 @@ describe('terraced-garden-kernel WAT/WASM module for terraced-garden-v1 (Refs #7
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'terraced-garden-kernel.wasm')));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(TERRACED_GARDEN_WASM_MAX_BYTES);
+    expect(bytes.includes(0xfd)).toBe(true);
     expect(bytes).toEqual(diskBytes);
     expect(Buffer.from(bytes).toString('base64')).toBe(TERRACED_GARDEN_KERNEL_WASM_B64);
     expect(WebAssembly.validate(bytes)).toBe(true);
@@ -136,6 +142,9 @@ describe('terraced-garden-kernel WAT/WASM module for terraced-garden-v1 (Refs #7
     const rt = getTerracedGardenTileRuntime(ctx, 8);
     expect(rt).not.toBeNull();
     expect(rt?.exports.mem.buffer.byteLength).toBe(TERRACED_GARDEN_WASM_MAX_PAGES * 65_536);
+    if (rt) {
+      expect(() => rt.exports.mem.grow(1)).toThrow(RangeError);
+    }
 
     expect(decodeTerracedGardenWasmBase64('!@#').byteLength).toBe(0);
     expect(decodeTerracedGardenWasmBase64('A').byteLength).toBe(0);
@@ -252,6 +261,34 @@ describe('terraced-garden-kernel WAT/WASM module for terraced-garden-v1 (Refs #7
     const fallbackTile = terracedGardenV1Generator.generateTile(ctxA, { level: 0, ts: 4, tu: 1 });
     expect(fallbackTile.heights).toEqual(snapA1);
     expect(fallbackTile.material).toEqual(matA1);
+  });
+
+  it('disposes cached WASM runtime after idle timeout or explicit dispose and preserves 0-ULP parity on re-instantiation', () => {
+    vi.useFakeTimers();
+    const { spec } = ringSpecFromName('garden-idle-test', {
+      ...presets.small,
+      generator: 'terraced-garden-v1',
+    });
+    const ctx = ringContext(spec);
+    const baseline = terracedGardenV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+    const rt1 = getTerracedGardenTileRuntime(ctx, 8);
+    expect(rt1).not.toBeNull();
+
+    vi.advanceTimersByTime(1000);
+    const rt2 = getTerracedGardenTileRuntime(ctx, 8);
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+    const afterIdle = terracedGardenV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+    expect(afterIdle.heights).toEqual(baseline.heights);
+    expect(afterIdle.material).toEqual(baseline.material);
+
+    disposeTerracedGardenWasmInstance();
+    const rt3 = getTerracedGardenTileRuntime(ctx, 8);
+    expect(rt3).not.toBeNull();
+    expect(rt3).not.toBe(rt2);
+    const afterExplicit = terracedGardenV1Generator.generateTile(ctx, { level: 0, ts: 2, tu: 0 });
+    expect(afterExplicit.heights).toEqual(baseline.heights);
+    expect(afterExplicit.material).toEqual(baseline.material);
   });
 
   it('meets Rule-9 10x normalisedMs L0 tile budget via @arcward/perfkit measureBudget', async () => {

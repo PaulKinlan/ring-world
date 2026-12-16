@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { GLACIAL_LAGOONS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const GLACIAL_LAGOONS_WASM_MAX_BYTES = 4096;
@@ -163,11 +164,20 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: GlacialLagoonsWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeGlacialLagoonsWasmInstance(): void {
+  idleController.dispose();
+}
+
 export function setGlacialLagoonsWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetGlacialLagoonsWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -406,6 +416,7 @@ export function evalGlacialLagoonsTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,
