@@ -43,3 +43,5 @@ Vectorized all four `render` living-explore WAT kernels with **fixed-width WASM 
 - **Stage-1 Off-GPU Checks:**
   - All 4 `build.ts --check` passed; `biome check` (`17` files clean); `@arcward/render typecheck` passed.
   - `pnpm --filter @arcward/render exec vitest run --project node src/lagoon-shafts/ src/canopy-spores/ src/canyon-shimmer/ src/canyon-swifts/ src/wasm-idle.test.ts` (`10` files, `49` tests passed).
+- **Stage-2 Hardware Visual Gate (`apple · metal-3`):**
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser`: **17/17** passed (`23.57 s`; `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `1.00%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.56%`).
