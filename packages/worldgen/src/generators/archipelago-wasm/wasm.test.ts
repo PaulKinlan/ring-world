@@ -16,6 +16,7 @@ import { ARCHIPELAGO_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   ARCHIPELAGO_WASM_MAX_PAGES,
   decodeArchipelagoWasmBase64,
+  disposeArchipelagoWasmInstance,
   evalArchipelagoTileWasm,
   getArchipelagoTileRuntime,
   getArchipelagoWasmBytes,
@@ -25,6 +26,14 @@ import {
 } from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
+
+function stripWatComments(src: string): string {
+  return src.replace(/;;.*$/gm, '');
+}
+
+function stripTsComments(src: string): string {
+  return src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+}
 
 function expectTileParity(
   ctx: RingContext,
@@ -66,16 +75,28 @@ function expectTileParity(
 
 describe('archipelago-kernel WAT/WASM module for archipelago-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setArchipelagoWasmDisabledForTest(false);
     resetArchipelagoWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory, atob-free decoded, and passes --check when wat2wasm exists', () => {
+  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), fixed-width SIMD, atob-free/Date.now-free decoded, and passes --check when wat2wasm exists', () => {
+    const watSrc = readFileSync(join(wasmDir, 'archipelago-kernel.wat'), 'utf8');
+    const strippedWat = stripWatComments(watSrc);
+    expect(strippedWat).not.toContain('memory.grow');
+    expect(strippedWat).toMatch(/\b(i32x4|f64x2|f32x4)\./);
+    expect(strippedWat).not.toMatch(/\brelaxed_/);
+    expect(watSrc).toContain('(memory (export "mem") 2 2)');
+
+    const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
+
     const runtimeBytes = getArchipelagoWasmBytes();
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'archipelago-kernel.wasm')));
     expect(runtimeBytes.byteLength).toBeGreaterThan(0);
     expect(runtimeBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(runtimeBytes.includes(0xfd)).toBe(true);
     expect(Buffer.compare(runtimeBytes, diskBytes)).toBe(0);
 
     const decodedLut = decodeArchipelagoWasmBase64(ARCHIPELAGO_KERNEL_WASM_B64);
@@ -96,9 +117,8 @@ describe('archipelago-kernel WAT/WASM module for archipelago-v1 (Refs #736, #221
     const rt = getArchipelagoTileRuntime(ctx, 12);
     expect(rt).not.toBeNull();
     if (rt) {
-      expect(rt.exports.mem.buffer.byteLength).toBeLessThanOrEqual(
-        ARCHIPELAGO_WASM_MAX_PAGES * 65_536,
-      );
+      expect(rt.exports.mem.buffer.byteLength).toBe(ARCHIPELAGO_WASM_MAX_PAGES * 65_536);
+      expect(() => rt.exports.mem.grow(1)).toThrow(RangeError);
     }
 
     if (resolveWat2Wasm() !== null) {
@@ -316,5 +336,44 @@ describe('archipelago-kernel WAT/WASM module for archipelago-v1 (Refs #736, #221
 
     // Rule-9 absolute normalisedMs cap only (real budget 2 ms -> 10x CI cap 20 ms; zero wall-clock ratio assertions).
     expect(wasmBudget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('disposes cached WASM instance after 1,000 ms idle and re-instantiates with 0-ULP parity', () => {
+    vi.useFakeTimers();
+    const { spec } = ringSpecFromName('arch-idle-dispose', {
+      ...presets.small,
+      generator: 'archipelago-v1',
+    });
+    const ctx = ringContext(spec);
+    const key = { level: 0, ts: 14, tu: 0 };
+
+    setArchipelagoWasmDisabledForTest(true);
+    const tsTile = archipelagoV1Generator.generateTile(ctx, key);
+    setArchipelagoWasmDisabledForTest(false);
+
+    const beforeIdle = archipelagoV1Generator.generateTile(ctx, key);
+    expect(beforeIdle.heights).toEqual(tsTile.heights);
+    expect(beforeIdle.material).toEqual(tsTile.material);
+
+    const rt1 = getArchipelagoTileRuntime(ctx, 12);
+    expect(rt1).not.toBeNull();
+    vi.advanceTimersByTime(999);
+    expect(getArchipelagoTileRuntime(ctx, 12)).toBe(rt1);
+
+    vi.advanceTimersByTime(1);
+    const rt2 = getArchipelagoTileRuntime(ctx, 12);
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+
+    disposeArchipelagoWasmInstance();
+    const rt3 = getArchipelagoTileRuntime(ctx, 12);
+    expect(rt3).not.toBeNull();
+    expect(rt3).not.toBe(rt2);
+
+    const afterIdle = archipelagoV1Generator.generateTile(ctx, key);
+    expect(afterIdle.heights).toEqual(tsTile.heights);
+    expect(afterIdle.material).toEqual(tsTile.material);
+    expect(afterIdle.minH).toBe(tsTile.minH);
+    expect(afterIdle.maxH).toBe(tsTile.maxH);
   });
 });
