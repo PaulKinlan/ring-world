@@ -20,7 +20,7 @@ import {
   MAX_CHIMES_PER_RING,
 } from './types.ts';
 
-export interface ReplayTargetState {
+interface ReplayTargetState {
   readonly bottles: Map<string, BottleRecord>;
   readonly drifting: Map<string, BottleRecord>;
   readonly chimes: Map<string, ChimeRecord>;

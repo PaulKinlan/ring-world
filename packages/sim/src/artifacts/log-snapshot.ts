@@ -29,12 +29,12 @@ import {
   MAX_CHIMES_PER_RING,
 } from './types.ts';
 
-export type SnapshotSpecFilter =
+type SnapshotSpecFilter =
   | (Pick<RingSpec, 'circumferenceM'> &
       Partial<Pick<RingSpec, 'widthM' | 'ends' | 'bands' | 'generator'>>)
   | undefined;
 
-export interface ParsedArtifactSnapshotState {
+interface ParsedArtifactSnapshotState {
   readonly bottles: Map<string, BottleRecord>;
   readonly drifting: Map<string, BottleRecord>;
   readonly chimes: Map<string, ChimeRecord>;

@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `sim(artifacts): modularize 1,262-LOC artifacts/log.ts`
 
 - **Task:** `#7025` (`Refs #5374`)
-- **Branch:** `antigravity/sim-artifacts-log-split-7025` (`origin/main` @ `28567c258`)
+- **Branch:** `antigravity/sim-artifacts-log-split-7025` (`origin/main` @ `6a79304ce`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Split `packages/sim/src/artifacts/log.ts` (`1,262` LOC — largest remaining file in `packages/sim/src/`) into cohesive, strictly acyclic `<= 600` LOC submodules while preserving 100% of value/type exports, deterministic sorting/serialization, CPU budgets, and simulation invariants, and remove `packages/sim/src/artifacts/log.ts` from `tools/check/src/ratchets/god-files-allowlist.json` (`-1,262` cap LOC).
 
