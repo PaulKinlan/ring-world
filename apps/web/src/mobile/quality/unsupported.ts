@@ -2,9 +2,9 @@
 // when there is no WebGPU, no adapter, or the GPU device was lost for good. It names the
 // browser to use and shows the link that was opened, so it can be copied into that browser.
 // Plain DOM, no innerHTML: the link is the page's own URL and goes in as text.
+import type { UnsupportedReason } from './classify-fatal.ts';
 
-/** Why the game cannot run here (obs event `quality.unsupported`). */
-export type UnsupportedReason = 'no-webgpu' | 'no-adapter' | 'device-lost';
+export { classifyFatal, type UnsupportedReason } from './classify-fatal.ts';
 
 /**
  * The first Chrome with WebGPU on Android (Chrome 121, January 2024; Android 12 or later
@@ -31,17 +31,6 @@ export function browserInfo(userAgent: string): BrowserInfo {
   const info: { android: boolean; ios: boolean; chrome?: number } = { android, ios };
   if (m && !/Edg|OPR|SamsungBrowser/.test(ua)) info.chrome = Number(m[1]);
   return info;
-}
-
-/** Maps the render worker's `fatal` reason to one of ours; undefined for other failures. */
-export function classifyFatal(reason: string): UnsupportedReason | undefined {
-  if (typeof reason !== 'string') return undefined;
-  if (/device lost|could not be recreated|DXGI_ERROR_DEVICE_(?:REMOVED|HUNG|RESET)/i.test(reason)) {
-    return 'device-lost';
-  }
-  if (/no WebGPU adapter/i.test(reason)) return 'no-adapter';
-  if (/WebGPU is not available/i.test(reason)) return 'no-webgpu';
-  return undefined;
 }
 
 /** The words on the screen. */
