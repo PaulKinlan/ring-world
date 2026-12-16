@@ -299,7 +299,7 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
       ctx: runtime.ctx,
       ground: runtime.ground,
       water: null,
-      pose: { ...obs.pose, yawRad: 0.4, yawDeg: (0.4 * 180) / Math.PI },
+      pose: { ...obs.pose, yawDeg: 22.9 },
     });
     const hWest = renderTopoCard(world, {
       view: 'horizon',
@@ -308,7 +308,7 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
       ctx: runtime.ctx,
       ground: runtime.ground,
       water: null,
-      pose: { ...obs.pose, yawRad: 2.1, yawDeg: (2.1 * 180) / Math.PI },
+      pose: { ...obs.pose, yawDeg: 120.3 },
     });
     const hEastRepeat = renderTopoCard(world, {
       view: 'horizon',
@@ -317,7 +317,7 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
       ctx: runtime.ctx,
       ground: runtime.ground,
       water: null,
-      pose: { ...obs.pose, yawRad: 0.4, yawDeg: (0.4 * 180) / Math.PI },
+      pose: { ...obs.pose, yawDeg: 22.9 },
     });
     expect(hEastRepeat.svg).toBe(hEast.svg);
     expect(hWest.svg).not.toBe(hEast.svg);

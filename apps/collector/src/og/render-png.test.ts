@@ -216,13 +216,11 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
     const base = parseCardParams(new URLSearchParams('class=great&t=0.88'));
     const lowerPng = await renderOgCardPng({
       ...base,
-      title: 'amber hollow',
-      subtitle: 'a-z 0..9 ?',
+      verifiedTitle: 'amber hollow',
     });
     const upperPng = await renderOgCardPng({
       ...base,
-      title: 'AMBER HOLLOW',
-      subtitle: 'A-Z 0..9 ?',
+      verifiedTitle: 'AMBER HOLLOW',
     });
     expect(lowerPng).toEqual(upperPng);
 
