@@ -98,47 +98,26 @@ function ensureScratch(needed: number): void {
   if (needed <= scratchCap) return;
   let nextCap = scratchCap;
   while (nextCap < needed) nextCap *= 2;
-  const growF32 = (src: Float32Array) => {
-    const dst = new Float32Array(nextCap);
+  const grow = <T extends { set(arr: T): void }>(dst: T, src: T): T => {
     dst.set(src);
     return dst;
   };
-  const growF64 = (src: Float64Array) => {
-    const dst = new Float64Array(nextCap);
-    dst.set(src);
-    return dst;
-  };
-  const growI32 = (src: Int32Array) => {
-    const dst = new Int32Array(nextCap);
-    dst.set(src);
-    return dst;
-  };
-  const growU32 = (src: Uint32Array) => {
-    const dst = new Uint32Array(nextCap);
-    dst.set(src);
-    return dst;
-  };
-  const growU16 = (src: Uint16Array) => {
-    const dst = new Uint16Array(nextCap);
-    dst.set(src);
-    return dst;
-  };
-  candDs = growF32(candDs);
-  candDu = growF32(candDu);
-  candSpecies = growI32(candSpecies);
-  candRank = growU32(candRank);
-  candCell = growU16(candCell);
-  candNext = growI32(candNext);
-  orderIdx = growI32(orderIdx);
-  preNTs0 = growF64(preNTs0);
-  preNS = growF64(preNS);
-  preU = growF64(preU);
-  preUAbs = growF64(preUAbs);
-  preUAccept = growF64(preUAccept);
-  preWeight = growF64(preWeight);
-  preCover = growF64(preCover);
-  preCellLo = growI32(preCellLo);
-  preCellHi = growI32(preCellHi);
+  candDs = grow(new Float32Array(nextCap), candDs);
+  candDu = grow(new Float32Array(nextCap), candDu);
+  candSpecies = grow(new Int32Array(nextCap), candSpecies);
+  candRank = grow(new Uint32Array(nextCap), candRank);
+  candCell = grow(new Uint16Array(nextCap), candCell);
+  candNext = grow(new Int32Array(nextCap), candNext);
+  orderIdx = grow(new Int32Array(nextCap), orderIdx);
+  preNTs0 = grow(new Float64Array(nextCap), preNTs0);
+  preNS = grow(new Float64Array(nextCap), preNS);
+  preU = grow(new Float64Array(nextCap), preU);
+  preUAbs = grow(new Float64Array(nextCap), preUAbs);
+  preUAccept = grow(new Float64Array(nextCap), preUAccept);
+  preWeight = grow(new Float64Array(nextCap), preWeight);
+  preCover = grow(new Float64Array(nextCap), preCover);
+  preCellLo = grow(new Int32Array(nextCap), preCellLo);
+  preCellHi = grow(new Int32Array(nextCap), preCellHi);
   scratchCap = nextCap;
 }
 
@@ -185,6 +164,29 @@ function isBlockedInCell(idx: number, ds: number, du: number): boolean {
     existing = candNext[existing] as number;
   }
   return false;
+}
+
+/** Populates `orderIdx` and Pass-2 coordinate scratch for `[startIdx, endIdx)` from Pass-1 arrays. */
+function hydratePass2CoordScratch(
+  startIdx: number,
+  endIdx: number,
+  baseTs0: number,
+  baseCellHi: number,
+  uTileMin: number,
+  invHalfW: number,
+): void {
+  for (let idx = startIdx; idx < endIdx; idx++) {
+    const cx = (candCell[idx] as number) & 63;
+    const subTileS = cx >> 4;
+    const u = uTileMin + (candDu[idx] as number);
+    const uNorm = u * invHalfW;
+    orderIdx[idx] = idx;
+    preNTs0[idx] = baseTs0 + subTileS;
+    preNS[idx] = (candDs[idx] as number) - subTileS * TILE_BASE_M;
+    preU[idx] = u;
+    preUAbs[idx] = uNorm < 0 ? -uNorm : uNorm;
+    preCellHi[idx] = baseCellHi;
+  }
 }
 
 /**
@@ -338,6 +340,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   // Pass 1: collect pre-terrain surviving candidates across active species.
   let preCount = 0;
+  let skippedPreScratch = false;
   const singleProvCover = singleStyle >= 0 ? (pctx.provinceCoverFactor[singleStyle] as number) : 0;
 
   for (let sIdx = 0; sIdx < pctx.treeIndices.length; sIdx++) {
@@ -418,55 +421,32 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       );
       const survF64 = kernel.survF64;
       const survU32 = kernel.survU32;
-      if (canUsePass2Batch) {
-        for (let k = 0; k < survCount; k++) {
-          const fOff = k * 6;
-          const uOff = k * 12;
-          const cellIdx = survU32[uOff + 10] as number;
-          const idx = preCount++;
-          candDs[idx] = survF64[fOff] as number;
-          candDu[idx] = survF64[fOff + 1] as number;
-          candSpecies[idx] = spIndex;
-          candRank[idx] = survU32[uOff + 11] as number;
-          candCell[idx] = cellIdx;
-          preUAccept[idx] = survF64[fOff + 2] as number;
-          preWeight[idx] = survF64[fOff + 3] as number;
-          preCover[idx] = survF64[fOff + 4] as number;
-          preCellLo[idx] = (baseCellLo + (cellIdx & 63)) | 0;
-        }
-      } else {
-        for (let k = 0; k < survCount; k++) {
-          const fOff = k * 6;
-          const uOff = k * 12;
-          const ds = survF64[fOff] as number;
-          const du = survF64[fOff + 1] as number;
-          const uAccept = survF64[fOff + 2] as number;
-          const wVal = survF64[fOff + 3] as number;
-          const cVal = survF64[fOff + 4] as number;
-          const cellIdx = survU32[uOff + 10] as number;
-          const rank = survU32[uOff + 11] as number;
-          const cx = cellIdx & 63;
-          const subTileS = cx >> 4;
-          const u = uTileMin + du;
-          const uNorm = u * invHalfW;
-
-          const idx = preCount++;
-          candDs[idx] = ds;
-          candDu[idx] = du;
-          candSpecies[idx] = spIndex;
-          candRank[idx] = rank;
-          candCell[idx] = cellIdx;
-          orderIdx[idx] = idx;
-          preNTs0[idx] = baseTs0 + subTileS;
-          preNS[idx] = ds - subTileS * TILE_BASE_M;
-          preU[idx] = u;
-          preUAbs[idx] = uNorm < 0 ? -uNorm : uNorm;
-          preUAccept[idx] = uAccept;
-          preWeight[idx] = wVal;
-          preCover[idx] = cVal;
-          preCellLo[idx] = (baseCellLo + cx) | 0;
-          preCellHi[idx] = baseCellHi;
-        }
+      if (canUsePass2Batch) skippedPreScratch = true;
+      const speciesPreStart = preCount;
+      for (let k = 0; k < survCount; k++) {
+        const fOff = k * 6;
+        const uOff = k * 12;
+        const cellIdx = survU32[uOff + 10] as number;
+        const idx = preCount++;
+        candDs[idx] = survF64[fOff] as number;
+        candDu[idx] = survF64[fOff + 1] as number;
+        candSpecies[idx] = spIndex;
+        candRank[idx] = survU32[uOff + 11] as number;
+        candCell[idx] = cellIdx;
+        preUAccept[idx] = survF64[fOff + 2] as number;
+        preWeight[idx] = survF64[fOff + 3] as number;
+        preCover[idx] = survF64[fOff + 4] as number;
+        preCellLo[idx] = (baseCellLo + (cellIdx & 63)) | 0;
+      }
+      if (!canUsePass2Batch) {
+        hydratePass2CoordScratch(
+          speciesPreStart,
+          preCount,
+          baseTs0,
+          baseCellHi,
+          uTileMin,
+          invHalfW,
+        );
       }
       continue;
     }
@@ -619,6 +599,9 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
           };
         }
       }
+    }
+    if (skippedPreScratch) {
+      hydratePass2CoordScratch(0, preCount, baseTs0, baseCellHi, uTileMin, invHalfW);
     }
 
     // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
