@@ -12,6 +12,10 @@ import {
   checkWorldgenNonPotWrap,
   formatReviewMatrixPrompt,
   LEGACY_CLOUD_OFFSET_COLLISIONS,
+  LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST,
+  LEGACY_FORCED_COLORS_FOCUS_ALLOWLIST,
+  LEGACY_FORCED_COLORS_SPECIFICITY_ALLOWLIST,
+  LEGACY_WORLDGEN_NON_POT_WRAP_ALLOWLIST,
   pillarsForPaths,
   type ReviewPillar,
 } from './pr-quality-guards.ts';
@@ -157,8 +161,12 @@ describe('6-pillar quality review matrix routing (#5447)', () => {
 });
 
 describe('checkPrQualityGuards isolated regression suite (#5447)', () => {
-  it('enforces zero legacy PASS_ORDER.clouds offset collisions (#6814)', () => {
+  it('enforces zero legacy PASS_ORDER.clouds, non-PoT wrap, and forced-colors allowlist entries (#6814, #6835)', () => {
     expect(Object.keys(LEGACY_CLOUD_OFFSET_COLLISIONS)).toHaveLength(0);
+    expect(Object.keys(LEGACY_WORLDGEN_NON_POT_WRAP_ALLOWLIST)).toHaveLength(0);
+    expect(Object.keys(LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST)).toHaveLength(0);
+    expect(Object.keys(LEGACY_FORCED_COLORS_SPECIFICITY_ALLOWLIST)).toHaveLength(0);
+    expect(Object.keys(LEGACY_FORCED_COLORS_FOCUS_ALLOWLIST)).toHaveLength(0);
   });
 
   it('passes valid synthetic workspace and flags every static guard violation cleanly', () => {
