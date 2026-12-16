@@ -19,7 +19,7 @@ import {
   subscribeRepairNotices,
 } from './notices.ts';
 import { parseRingRepairsPath } from './path.ts';
-import { resolveRingFaultCatalog } from './ring.ts';
+import { requestCatalog } from './ring.ts';
 import {
   hashRepairIdentity,
   readRepairNoticesSince,
@@ -67,7 +67,7 @@ async function handleRepairsGet(
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return methodNotAllowed('GET, HEAD');
   }
-  const catalog = resolveRingFaultCatalog(rawRing, parsedUrl.search);
+  const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);
   }
@@ -100,7 +100,7 @@ async function handleRepairsEvents(
   if (request.method !== 'GET') {
     return methodNotAllowed('GET');
   }
-  const catalog = resolveRingFaultCatalog(rawRing, parsedUrl.search);
+  const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);
   }
@@ -242,7 +242,7 @@ async function handleRepairWorkPost(
   }
 
   // 1. Resolve ring & verify fault id exists on that ring BEFORE touching D1.
-  const catalog = resolveRingFaultCatalog(rawRing, parsedUrl.search);
+  const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);
   }

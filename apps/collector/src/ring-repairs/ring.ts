@@ -1,8 +1,86 @@
 // Authoritative ring resolution and LRU-cached `ringFaults(ctx)` lookup for shared repairs (#4937).
 import { parseAddress } from '@arcward/address';
 import type { RingFault, RingFaultId, RingKey, RingSpec } from '@arcward/core';
-import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import {
+  parseTerrainVersionParam,
+  ringKey,
+  ringSpecFromName,
+  ringSpecFromSeed,
+} from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext, ringFaults } from '@arcward/worldgen';
+
+import {
+  isCanonicalRingKey,
+  RING_SPEC_HEADER,
+  verifyRingSpecHeader,
+} from '../lib/ring-circumference.ts';
+
+// A matching hash proves address consistency, not that attacker-supplied dimensions,
+// light counts etc. are safe inputs to worldgen. Only generate from bounded overrides.
+function verifiedWorld(key: string, header: string | null): RingSpec | null {
+  if (!isCanonicalRingKey(key)) return null;
+  const spec = verifyRingSpecHeader(key, header);
+  if (!spec) return null;
+  try {
+    const {
+      seed,
+      ringClass,
+      terrainVersion,
+      light,
+      radiusM,
+      widthM,
+      gravityG,
+      oceanFraction,
+      ends,
+      bands,
+      generator,
+    } = spec;
+    const dayLengthS =
+      light.kind === 'squares'
+        ? light.plates.periodS / light.plates.count
+        : light.kind === 'artificial'
+          ? light.artificial.dayLengthS
+          : light.orbit.dayLengthS;
+    const overrides = {
+      ringClass,
+      radiusM,
+      widthM,
+      gravityG,
+      oceanFraction,
+      ends,
+      bands,
+      generator,
+      light: light.kind,
+      dayLengthS,
+    };
+    for (const classAtmosphere of [true, false]) {
+      for (const input of [
+        { ringClass },
+        overrides,
+        { ...overrides, starClass: spec.star.starClass },
+      ]) {
+        const built = ringSpecFromSeed(seed, key, input, { terrainVersion, classAtmosphere }).spec;
+        if (ringKey(built) === key) return built;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function requestCatalog(
+  rawRing: string,
+  url: URL,
+  request: Request,
+): ResolvedRingFaultCatalog | null {
+  const header = request.headers.get(RING_SPEC_HEADER);
+  if (url.pathname.startsWith('/_/w/')) {
+    const spec = verifiedWorld(rawRing, header);
+    return spec ? catalogForSpec(spec) : null;
+  }
+  return resolveRingFaultCatalog(rawRing, url.search, header);
+}
 
 const MAX_CACHED_RINGS = 16;
 
@@ -33,14 +111,26 @@ function ensureGenerators(): void {
 export function resolveRingFaultCatalog(
   rawRing: string,
   search: string,
+  header: string | null = null,
 ): ResolvedRingFaultCatalog | null {
   // Strip route-only query params (`sinceSeq`, `once`) before passing to `parseAddress`.
   const cleanSearch = stripRepairOnlyQueryParams(search);
   const parsed = parseAddress(`/r/${encodeURIComponent(rawRing)}${cleanSearch}`);
   if ('error' in parsed) return null;
 
+  const params = new URLSearchParams(search);
+  const terrainVersion = parseTerrainVersionParam(params.get('terrainVersion'));
+  if (params.has('terrainVersion') && !terrainVersion) return null;
+  const { spec } = ringSpecFromName(parsed.ring, parsed.overrides, {
+    terrainVersion,
+    classAtmosphere: terrainVersion === 2,
+  });
+  if (header !== null && !verifyRingSpecHeader(ringKey(spec), header)) return null;
+  return catalogForSpec(spec);
+}
+
+function catalogForSpec(spec: RingSpec): ResolvedRingFaultCatalog {
   ensureGenerators();
-  const { spec } = ringSpecFromName(parsed.ring, parsed.overrides);
   const key = ringKey(spec);
 
   const hit = catalogCache.get(key);
@@ -79,6 +169,7 @@ function stripRepairOnlyQueryParams(search: string): string {
   const params = new URLSearchParams(search);
   params.delete('sinceSeq');
   params.delete('once');
+  params.delete('terrainVersion');
   const next = params.toString();
   return next.length > 0 ? `?${next}` : '';
 }
