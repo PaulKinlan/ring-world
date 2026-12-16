@@ -42,23 +42,88 @@ function decodeBase64(b64: string): Uint8Array {
   return bytes;
 }
 
+export const SYSTEM_SPACE_WASM_IDLE_MS = 1000;
+
 let disabledForTest = false;
-let initAttempted = false;
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedByteLength = 0;
 let cachedKernel: SystemSpaceWasmKernel | null = null;
 let uploadedRing: RingSpec | null = null;
 let uploadedPorts: readonly RimLaunchPort[] | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let idleTouched = false;
 const EMPTY_PORTS: readonly RimLaunchPort[] = [];
 
-function initKernel(): SystemSpaceWasmKernel | null {
-  if (initAttempted) return cachedKernel;
-  initAttempted = true;
-  try {
-    if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
-      return null;
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  idleTouched = false;
+}
+
+function armIdleTimer(): void {
+  if (typeof setTimeout !== 'function') return;
+  idleTouched = false;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    if (idleTouched) {
+      armIdleTimer();
+      return;
     }
-    const bytes = decodeBase64(SPACE_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes as BufferSource);
-    const instance = new WebAssembly.Instance(mod);
+    disposeSystemSpaceWasmInstance();
+  }, SYSTEM_SPACE_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+function touchIdleTimer(): void {
+  if (idleTimer !== null) {
+    idleTouched = true;
+    return;
+  }
+  armIdleTimer();
+}
+
+/** Releases the live 64 KiB WASM instance and clears sync caches while retaining the Module. */
+export function disposeSystemSpaceWasmInstance(): void {
+  clearIdleTimer();
+  cachedKernel = null;
+  uploadedRing = null;
+  uploadedPorts = null;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot tests). */
+export function resetSystemSpaceWasmCacheForTest(): void {
+  disposeSystemSpaceWasmInstance();
+  cachedModule = undefined;
+  cachedByteLength = 0;
+}
+
+/** Returns current live WASM linear memory bytes (`65,536` active, `0` idle). */
+export function getSystemSpaceWasmMemoryBytes(): number {
+  return cachedKernel ? cachedKernel.memF64.buffer.byteLength : 0;
+}
+
+function initKernel(): SystemSpaceWasmKernel | null {
+  if (cachedKernel !== null) {
+    touchIdleTimer();
+    return cachedKernel;
+  }
+  if (cachedModule === null) return null;
+  try {
+    if (cachedModule === undefined) {
+      if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
+        cachedModule = null;
+        return null;
+      }
+      const bytes = decodeBase64(SPACE_KERNEL_WASM_B64);
+      cachedByteLength = bytes.byteLength;
+      cachedModule = new WebAssembly.Module(bytes as BufferSource);
+    }
+    const instance = new WebAssembly.Instance(cachedModule);
     const exports = instance.exports as {
       mem?: WebAssembly.Memory;
       updateFrame?: () => void;
@@ -75,11 +140,14 @@ function initKernel(): SystemSpaceWasmKernel | null {
       typeof exports.nearestPortStandalone !== 'function' ||
       typeof exports.stepTickGuidance !== 'function'
     ) {
+      cachedModule = null;
       return null;
     }
     const memF64 = new Float64Array(exports.mem.buffer);
+    uploadedRing = null;
+    uploadedPorts = null;
     cachedKernel = {
-      byteLength: bytes.byteLength,
+      byteLength: cachedByteLength,
       memF64,
       updateFrame: exports.updateFrame,
       ringToStarStandalone: exports.ringToStarStandalone,
@@ -87,8 +155,10 @@ function initKernel(): SystemSpaceWasmKernel | null {
       nearestPortStandalone: exports.nearestPortStandalone,
       stepTickGuidance: exports.stepTickGuidance,
     };
+    armIdleTimer();
     return cachedKernel;
   } catch {
+    cachedModule = null;
     return null;
   }
 }
