@@ -37,7 +37,6 @@
   "apps/web/src/digging/render-bridge.ts": 610,
   "apps/web/src/digging/store.ts": 735,
   "apps/web/src/echo-stones/boot.ts": 1357,
-  "apps/web/src/echo-stones/remote.ts": 1724,
   "apps/web/src/ecology/boot.ts": 910,
   "apps/web/src/expedition-journal/boot.ts": 1715,
   "apps/web/src/expedition-journal/model.ts": 1013,
