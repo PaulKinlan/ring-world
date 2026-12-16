@@ -1,0 +1,30 @@
+# 2026-12-16 — Split `trees/pass.ts` into cohesive submodules (#6984, Refs #5374)
+
+## Summary
+
+Modularized `packages/render/src/trees/pass.ts` from `2,781` LOC down to `543` LOC and graduated `"packages/render/src/trees/pass.ts": 2781` from `tools/check/src/ratchets/god-files-allowlist.json` (`-2,781` allowlisted god-file LOC).
+
+## Module Layout (Strictly Acyclic DAG)
+
+- `packages/render/src/trees/pass.ts` (`543` LOC): `TreePass` public facade, constructor/getters/setters, lifecycle (`init`, `setRing`, `resetHistory`, `destroy`), `preparePrepass`, `prepassOpaque`, `prepass`, `encode` (`2` `performance.now()` calls inside `encode()`, strictly `<= 3` allowlist; standalone `beginRenderPass` paired directly with `applySharedColorViewport`), re-exports, and `export default factory`.
+- `packages/render/src/trees/pass-shaders.ts` (`451` LOC): WGSL anchor hooks, `TREE_MESH_PREPASS_WGSL`, `TREE_IMP_PREPASS_WGSL`, `TREE_AMBIENT_BIND_GROUP`, `buildTreeMeshShaderWgsl`, `buildTreeImpostorShaderWgsl`, `buildTreeCullShaderWgsl`, and prebuilt WGSL constants (`TREE_CULL_SHADER_*`, `TREE_MESH_SHADER_*`, `TREE_IMPOSTOR_SHADER_*`).
+- `packages/render/src/trees/pass-shared.ts` (`342` LOC): shared WebGPU stage/buffer flag constants, cull/indirect/bucket/wind constants, `TreePassOptions`, `TreePassStats`, `TreeGpuHandles`, `createTreeGpuHandles`, packed pool allocation/retirement helpers, residency config resolution, flora grammar sync, and memory reporting.
+- `packages/render/src/trees/pass-pipelines.ts` (`541` LOC): `initTreeGpuResources` allocating buffers, samplers, bind group layouts, `ShadowResources`/`AmbientResources`, `ImpostorAtlas`, `TreeShadowCaster`, and compiling the 9 draw and 4 cull pipelines with `shader-f16` fallback and literal `entryPoint`/`constants` descriptors.
+- `packages/render/src/trees/pass-draws.ts` (`418` LOC): reusable pass descriptors (`createTreeRenderPassDescriptors`, `clearTreeRenderPassViews`), `ensureTreeBindGroups`, `recordTreeDraws`, and `destroyTreeGpuResources`.
+- `packages/render/src/trees/pass-cull.ts` (`511` LOC): preallocated cull/variant/bucket/param staging buffers, `syncTreeVariantBuffers`, `writeTreeParamsBuffer`, `packVisibleTreeTilesAndChunks`, `dispatchTreeCullPass`, `packAndUploadTreeTile`, and `fillTreeShadowSources` (`0` `performance.now()` calls).
+- `packages/render/src/trees/pass-frame.ts` (`518` LOC): `TreePass` runtime state container, O'Neill window filter sync, `runTreePrepareCull`, `runTreePrepassStage`, `syncTreeForShadowStage`, and `resetTreeRuntimeState` (`0` `performance.now()` calls).
+- `packages/render/src/trees/pass-split.test.ts` (`137` LOC): unit invariants locking `<= 600` LOC across `pass.ts` and `pass-*.ts`, `0` `performance.now()` in helper submodules, strictly acyclic import DAG, public export parity, and bit-for-bit WGSL composition parity.
+
+## Checks
+
+### Stage-1 (offline / `--browser=none`)
+
+- `pnpm exec biome check --write` on touched `trees/pass*.ts` and `god-files-allowlist.json`: passed
+- `node tools/check/src/cli.ts`: passed (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `wasm-bounds`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`, `flag-lifecycle`, `shared-browser-sync`, `no-model-names`, `ratchets`)
+- `pnpm --filter @arcward/render exec tsc --noEmit`: passed
+- `pnpm --filter @arcward/render exec vitest run --project node src/trees/ src/shadows/ src/device/pipeline-constants.test.ts src/frame/passes-lazy.test.ts`: recorded after final edit below
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: recorded after merging latest `origin/main` below
+
+### Stage-2 (Chromium / GPU, pending `[chromium-slot]` grant)
+
+- Pending `[chromium-slot]` grant for `env -u CI pnpm check` and `@arcward/tool-bench` `test:browser` (`17/17`).
