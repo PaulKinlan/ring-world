@@ -1,6 +1,35 @@
 // Lightweight cold-boot pill stylesheet & ref-counted style upgrade for `panels/share` (#5374).
 export const SHARE_STYLE_ID = 'aw-share-style';
 
+// Keep the pill within the desktop corner even when a bookmark count adds width.
+export const SHARE_BAR_CSS = `
+.aw-p-share .aw-share-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+@media (max-width: 560px) {
+  .aw-p-share .aw-share-compact-label {
+    display: none;
+  }
+}
+@media (max-width: 560px) and (pointer: fine) {
+  .aw-ui:not(.aw-phone) .aw-share-bar {
+    justify-content: center;
+  }
+  .aw-ui:not(.aw-phone) .aw-p-share .aw-share-sep,
+  .aw-ui:not(.aw-phone) .aw-share-bar > button:first-child svg {
+    display: none;
+  }
+  .aw-ui:not(.aw-phone) .aw-p-share .aw-share-btn {
+    padding-inline: 0.4em;
+    min-width: 24px;
+    min-height: 24px;
+  }
+}
+`;
+
 const SHARE_TRIGGER_CSS = `
 .aw-panel.aw-p-share[hidden],
 html.aw-clean .aw-panel.aw-p-share,
@@ -10,17 +39,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
 .aw-clean .aw-panel.aw-p-share {
   display: none;
 }
-.aw-p-share .aw-share-bar {
-  display: inline-flex;
-  align-items: center;
-}
+${SHARE_BAR_CSS}
 .aw-p-share .aw-share-live[aria-pressed="true"] {
   color: #8bf7be;
-}
-@media (max-width: 560px) {
-  .aw-p-share .aw-share-compact-label {
-    display: none;
-  }
 }
 .aw-p-share .aw-share-sep {
   width: 1px;
