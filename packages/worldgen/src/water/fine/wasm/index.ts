@@ -1,9 +1,5 @@
-// Lazy synchronous WebAssembly runtime and fallback adapter for `@arcward/worldgen`
-// nested fine drainage lattices and river/lake carve buckets (`perf-worldgen-water-fine-wasm`, #1517).
-//
-// `fine-kernel.wasm` is 3,631 bytes (<= 4,096 B) with zero external imports so
-// `new WebAssembly.Module` compiles synchronously on main threads, Workers, and Node.
-// Environments that disallow runtime Wasm compilation (e.g. `workerd`) fall back cleanly to TS.
+// Lazy synchronous WASM runtime (fixed-width SIMD, 1..32 pages) & TS fallback adapter (`water/fine/wasm`).
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { WATER_FINE_KERNEL_WASM_B64 } from './bytes.ts';
 
 interface WaterFineWasmExports {
@@ -93,7 +89,20 @@ interface WaterFineWasmRuntime {
 
 const SCRATCH_BASE = 64;
 let forceTsFallback = false;
+let cachedMod: WebAssembly.Module | null = null;
 let cachedRuntime: WaterFineWasmRuntime | null | undefined;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = undefined;
+});
+
+/** Drop linear-memory WASM instance while retaining the compiled Module. */
+export function disposeWaterFineWasm(): void {
+  idleController.dispose();
+}
+
+export function getWaterFineWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -104,32 +113,33 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function getRuntime(): WaterFineWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
-  if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
-    cachedRuntime = null;
-    return null;
+  if (cachedRuntime === undefined) {
+    if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
+      cachedRuntime = null;
+      return null;
+    }
+    try {
+      cachedMod ??= new WebAssembly.Module(decodeBase64(WATER_FINE_KERNEL_WASM_B64));
+      const instance = new WebAssembly.Instance(cachedMod);
+      const exports = instance.exports as unknown as WaterFineWasmExports;
+      const buf = exports.mem.buffer;
+      cachedRuntime = {
+        exports,
+        buf,
+        u8: new Uint8Array(buf),
+        u16: new Uint16Array(buf),
+        i32: new Int32Array(buf),
+        u32: new Uint32Array(buf),
+        f32: new Float32Array(buf),
+        f64: new Float64Array(buf),
+      };
+    } catch {
+      cachedRuntime = null;
+      return null;
+    }
   }
-  try {
-    const bytes = decodeBase64(WATER_FINE_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const instance = new WebAssembly.Instance(mod);
-    const exports = instance.exports as unknown as WaterFineWasmExports;
-    const buf = exports.mem.buffer;
-    cachedRuntime = {
-      exports,
-      buf,
-      u8: new Uint8Array(buf),
-      u16: new Uint16Array(buf),
-      i32: new Int32Array(buf),
-      u32: new Uint32Array(buf),
-      f32: new Float32Array(buf),
-      f64: new Float64Array(buf),
-    };
-    return cachedRuntime;
-  } catch {
-    cachedRuntime = null;
-    return null;
-  }
+  if (cachedRuntime) idleController.touch();
+  return cachedRuntime;
 }
 
 function refreshViews(rt: WaterFineWasmRuntime): void {
@@ -145,7 +155,7 @@ function refreshViews(rt: WaterFineWasmRuntime): void {
   }
 }
 
-const MAX_WASM_BYTES = 0x4000_0000;
+const MAX_WASM_BYTES = 32 * 65_536;
 
 function ensureBytes(rt: WaterFineWasmRuntime, totalBytes: number): boolean {
   if (!Number.isFinite(totalBytes) || totalBytes < 0 || totalBytes > MAX_WASM_BYTES) {
@@ -165,6 +175,12 @@ function ensureBytes(rt: WaterFineWasmRuntime, totalBytes: number): boolean {
 
 function align8(n: number): number {
   return Math.ceil(n / 8) * 8;
+}
+
+function validGridCount(nx: number, ny: number): number {
+  if (!Number.isSafeInteger(nx) || !Number.isSafeInteger(ny) || nx < 0 || ny < 0) return -1;
+  const n = nx * ny;
+  return Number.isSafeInteger(n) ? n : -1;
 }
 
 /** Forces pure-TypeScript fallback execution in tests to verify `workerd` compatibility parity. */
@@ -205,11 +221,10 @@ export function applySubNoiseAndSeaWasm(input: FineSubNoiseInput): number {
   const rt = getRuntime();
   if (!rt) return -1;
   const { nx, ny } = input;
-  if (!Number.isSafeInteger(nx) || !Number.isSafeInteger(ny) || nx < 0 || ny < 0) return -1;
-  const n = nx * ny;
+  const n = validGridCount(nx, ny);
+  if (n < 0) return -1;
   if (n === 0) return 0;
   if (
-    !Number.isSafeInteger(n) ||
     input.colSw.length < nx ||
     input.colGi.length < nx ||
     input.flags.length < n ||
@@ -255,6 +270,7 @@ export function applySubNoiseAndSeaWasm(input: FineSubNoiseInput): number {
   input.flags.set(rt.u8.subarray(flagsPtr, flagsPtr + n));
   input.ground.set(rt.f64.subarray(groundPtr >>> 3, (groundPtr >>> 3) + n));
   input.tie.set(rt.u32.subarray(tiePtr >>> 2, (tiePtr >>> 2) + n));
+  idleController.touch();
   return seaCount;
 }
 
@@ -286,20 +302,10 @@ export function floodSubLatticeWasm(
 ): FineFloodResult | null {
   const rt = getRuntime();
   if (!rt) return null;
-  if (
-    !Number.isSafeInteger(nx) ||
-    !Number.isSafeInteger(ny) ||
-    nx < 0 ||
-    ny < 0 ||
-    !Number.isSafeInteger(initLakeOutLen) ||
-    initLakeOutLen < 0
-  ) {
-    return null;
-  }
-  const n = nx * ny;
+  const n = validGridCount(nx, ny);
+  if (n < 0 || !Number.isSafeInteger(initLakeOutLen) || initLakeOutLen < 0) return null;
   if (n === 0) return { orderLength: 0, lakeOutletLength: initLakeOutLen, basins: [] };
   if (
-    !Number.isSafeInteger(n) ||
     initLakeOutLen > n + 4 ||
     flags.length < n ||
     down.length < n ||
@@ -401,6 +407,7 @@ export function floodSubLatticeWasm(
     });
   }
 
+  idleController.touch();
   return { orderLength, lakeOutletLength, basins };
 }
 
@@ -423,20 +430,10 @@ export function propagateLevelsAndFlowWasm(
 ): boolean {
   const rt = getRuntime();
   if (!rt) return false;
-  if (
-    !Number.isSafeInteger(nx) ||
-    !Number.isSafeInteger(ny) ||
-    nx < 0 ||
-    ny < 0 ||
-    !Number.isSafeInteger(orderLen) ||
-    orderLen < 0
-  ) {
-    return false;
-  }
-  const n = nx * ny;
+  const n = validGridCount(nx, ny);
+  if (n < 0 || !Number.isSafeInteger(orderLen) || orderLen < 0) return false;
   if (n === 0) return true;
   if (
-    !Number.isSafeInteger(n) ||
     orderLen > n ||
     orderLen > order.length ||
     down.length < n ||
@@ -484,11 +481,12 @@ export function propagateLevelsAndFlowWasm(
   );
 
   level32.set(rt.f32.subarray(level32Ptr >>> 2, (level32Ptr >>> 2) + n));
-  for (let i = 0; i < n; i++) level[i] = level32[i] ?? 0;
+  level.set(level32.subarray(0, n));
   q.set(rt.f64.subarray(qPtr >>> 3, (qPtr >>> 3) + n));
   qExt.set(rt.f64.subarray(qExtPtr >>> 3, (qExtPtr >>> 3) + n));
   qPerennial.set(rt.f64.subarray(qPerennialPtr >>> 3, (qPerennialPtr >>> 3) + n));
   area.set(rt.i32.subarray(areaPtr >>> 2, (areaPtr >>> 2) + n));
+  idleController.touch();
   return true;
 }
 
@@ -604,6 +602,7 @@ export function buildCarveBucketsAndLakeNearWasm(
 
   const lakeNear = new Uint8Array(n);
   lakeNear.set(rt.u8.subarray(lakeNearPtr, lakeNearPtr + n));
+  idleController.touch();
 
   return { bucketStart, bucketItems, lakeNear };
 }

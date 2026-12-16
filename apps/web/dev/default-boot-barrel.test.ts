@@ -26,6 +26,9 @@ describe('apps/web/dev/default-boot-barrel (#5607, #6443)', () => {
       expect(rel).not.toMatch(/audio-director\/engines\//);
     }
     for (const excluded of [
+      'src/compat-request/watch.ts',
+      'src/mobile/quality/apply-tier.ts',
+      'src/crash-replay/boot.ts',
       'src/four-tier-quality/boot.ts',
       'src/integration/detmath-seed.ts',
       'src/integration/start-view.ts',

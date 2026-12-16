@@ -40,8 +40,8 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
   buildRenderPassAllowlist(
     [
       'alpine-spindrift ambient arch-earthshine arch-optics arch-sunbeams',
-      'atmosphere avatars axial-beams banner-clouds blossom-drift building caldera-glow canopy-mist canyon-swifts',
-      'caves-lighting chord-arc cirrus-wisps cliff-spray cloud-lightning cloud-virga clouds',
+      'atmosphere avatars axial-beams blossom-drift building caldera-glow canopy-mist canyon-swifts',
+      'caves-lighting chord-arc cliff-spray cloud-lightning cloud-virga clouds',
       'coastal-surf craft-boost-gates craft-ghost craft-slipstream craft-sonic-cone craft cylinder-cityglow debug',
       'diamond-dust digging dune-saltation echo-stones ecology endcap-veil fauna',
       'geothermal-plumes glacier-calving green-flash groundcover habitat-lights halo-sundogs hero-landmarks',
@@ -67,9 +67,7 @@ export const LEGACY_ENCODE_PERF_NOW_ALLOWLIST: Readonly<Record<string, number>> 
   'packages/render/src/atmosphere-hifi/pass.ts': 4,
   'packages/render/src/atmosphere/pass.ts': 6,
   'packages/render/src/axial-beams/pass.ts': 6,
-  'packages/render/src/banner-clouds/pass.ts': 5,
   'packages/render/src/caldera-glow/pass.ts': 6,
-  'packages/render/src/cirrus-wisps/pass.ts': 6,
   'packages/render/src/clouds/pass.ts': 3,
   'packages/render/src/cylinder-cityglow/pass.ts': 6,
   'packages/render/src/endcap-veil/pass.ts': 6,

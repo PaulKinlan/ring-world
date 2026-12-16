@@ -95,13 +95,47 @@ export interface ListMigrationCorridorsOptions {
 
 const scratchSeason = createSeasonForcing();
 const scratchCorridorFlow = createEcologyMigrationFlow();
-const scratchWasmFlowVec = {
-  dirS: 1,
-  dirU: 0,
-  intensity: 0,
-  forageIndex: 0,
-  dominantSlot: -1,
-};
+const scratchWasmFlowVec = { dirS: 1, dirU: 0, intensity: 0, forageIndex: 0, dominantSlot: -1 };
+let tsForageScratch = new Float64Array(0);
+const tsStencilT = new Float64Array(6);
+const tsStencilW = new Float64Array(6);
+const tsStencilD = new Float64Array(6);
+
+function setStencilEnv(k: number, ci: number, g: Readonly<EcologyGrid>, td: number, ws: number) {
+  tsStencilT[k] = (g.baseTempC[ci] ?? 0) + td;
+  tsStencilW[k] = clamp((g.baseWetnessQ16[ci] ?? 0) * INV_Q16 * ws, 0, 1);
+  tsStencilD[k] = clamp(1 - (g.damageQ16[ci] ?? 0) * INV_Q16 * 0.9, 0.05, 1);
+}
+
+function suitK(
+  suitArr: Uint16Array,
+  base: number,
+  k: number,
+  s: number,
+  t: number,
+  it: number,
+  w: number,
+): number {
+  const b = (suitArr[base + s] ?? 0) * INV_Q16;
+  if (b <= 0) return 0;
+  const tp = clamp(Math.abs((tsStencilT[k] ?? 0) - t) * it * INV_Q16, 0, 0.85);
+  return clamp(
+    b * (1 - tp) * (1 - Math.abs((tsStencilW[k] ?? 0) - w) * 0.45) * (tsStencilD[k] ?? 1),
+    0,
+    1,
+  );
+}
+
+function zeroFlow(out: EcologyMigrationFlow, forageIndex: number): EcologyMigrationFlow {
+  out.dirS = 1;
+  out.dirU = 0;
+  out.headingRad = 0;
+  out.intensity = 0;
+  out.forageIndex = forageIndex;
+  out.dominantSlot = -1;
+  out.dominantSpeciesId = '';
+  return out;
+}
 
 /** Allocates a reusable `EcologyMigrationFlow` scratch struct. */
 export function createEcologyMigrationFlow(): EcologyMigrationFlow {
@@ -152,29 +186,24 @@ export function evalDynamicCellSuitability(
   season: Readonly<SeasonForcing>,
 ): number {
   const spCount = grid.layout.speciesCount;
-  if (cellIndex < 0 || cellIndex >= grid.layout.cellCount || slot < 0 || slot >= spCount) {
-    return 0;
-  }
-  const baseSuit = (grid.suitabilityQ16[cellIndex * spCount + slot] ?? 0) * INV_Q16;
-  if (baseSuit <= 0) return 0;
-
-  const cellTemp = (grid.baseTempC[cellIndex] ?? 0) + season.tempDeltaC;
-  const optTemp = grid.optTempTenths[slot] ?? 0;
-  const invTol = grid.invTempTolQ16[slot] ?? 0;
-  const tempDiff = Math.abs(cellTemp - optTemp);
-  const tempPenalty = clamp(tempDiff * invTol * INV_Q16, 0, 0.85);
-  const thermalFactor = 1 - tempPenalty;
-
-  const wetScale = clamp(season.wetnessScaleQ16 * INV_Q16, 0.25, 1.75);
-  const cellWet = clamp((grid.baseWetnessQ16[cellIndex] ?? 0) * INV_Q16 * wetScale, 0, 1);
+  if (cellIndex < 0 || cellIndex >= grid.layout.cellCount || slot < 0 || slot >= spCount) return 0;
+  setStencilEnv(
+    5,
+    cellIndex,
+    grid,
+    season.tempDeltaC,
+    clamp(season.wetnessScaleQ16 * INV_Q16, 0.25, 1.75),
+  );
   const sp = grid.foodWeb.species[slot];
-  const optWet = sp ? sp.optimalWetnessQ16 * INV_Q16 : 0.5;
-  const wetFactor = 1 - Math.abs(cellWet - optWet) * 0.45;
-
-  const dmg = (grid.damageQ16[cellIndex] ?? 0) * INV_Q16;
-  const dmgFactor = clamp(1 - dmg * 0.9, 0.05, 1);
-
-  return clamp(baseSuit * thermalFactor * wetFactor * dmgFactor, 0, 1);
+  return suitK(
+    grid.suitabilityQ16,
+    cellIndex * spCount,
+    5,
+    slot,
+    grid.optTempTenths[slot] ?? 0,
+    grid.invTempTolQ16[slot] ?? 0,
+    sp ? sp.optimalWetnessQ16 * INV_Q16 : 0.5,
+  );
 }
 
 function cellForageIndex(grid: Readonly<EcologyGrid>, cellIndex: number): number {
@@ -212,22 +241,14 @@ function evalFlowAtCell(
   habitatFilterId: number,
   ring: RingSpec | undefined,
   out: EcologyMigrationFlow,
+  forageCache?: Float64Array,
 ): EcologyMigrationFlow {
   const { cols, rows, speciesCount, circumferenceM } = grid.layout;
   const phaseQ16 = season.phaseQ16 & ECOLOGY_Q_MAX;
   out.seasonQuarter = classifySeasonQuarter(phaseQ16);
   out.seasonPhase = phaseQ16 * INV_Q16;
 
-  if (speciesCount <= 0 || cols < 1 || rows < 1) {
-    out.dirS = 1;
-    out.dirU = 0;
-    out.headingRad = 0;
-    out.intensity = 0;
-    out.forageIndex = 0;
-    out.dominantSlot = -1;
-    out.dominantSpeciesId = '';
-    return out;
-  }
+  if (speciesCount <= 0 || cols < 1 || rows < 1) return zeroFlow(out, 0);
 
   const cellIdx = ecologyCellIndex(rows, col, row);
   const colW = floorMod(col - 1, cols);
@@ -249,14 +270,10 @@ function evalFlowAtCell(
 
   // Explicit non-aerial habitat query inside an O'Neill Option B glass window strip has zero flow.
   if (inGlassStrip && habitatFilterId >= 0 && habitatFilterId !== HABITAT_AIR) {
-    out.dirS = 1;
-    out.dirU = 0;
-    out.headingRad = 0;
-    out.intensity = 0;
-    out.forageIndex = cellForageIndex(grid, cellIdx);
-    out.dominantSlot = -1;
-    out.dominantSpeciesId = '';
-    return out;
+    return zeroFlow(
+      out,
+      forageCache ? (forageCache[cellIdx] ?? 0) : cellForageIndex(grid, cellIdx),
+    );
   }
 
   // Deterministic seasonal synoptic wave bias: spring/summer drift spinward & away from rim chill,
@@ -269,6 +286,7 @@ function evalFlowAtCell(
   const migScale = ring ? resolveEcologyProfileForSpec(ring).migrationScale : 1;
 
   if (
+    !forageCache &&
     evalFlowStencilWasm(
       grid,
       cellIdx,
@@ -306,18 +324,32 @@ function evalFlowAtCell(
     return out;
   }
 
-  const forageC = cellForageIndex(grid, cellIdx);
-  const forageW = cellForageIndex(grid, cellW);
-  const forageE = cellForageIndex(grid, cellE);
-  const forageS = cellForageIndex(grid, cellS);
-  const forageN = cellForageIndex(grid, cellN);
+  const forageC = forageCache ? (forageCache[cellIdx] ?? 0) : cellForageIndex(grid, cellIdx);
+  const forageW = forageCache ? (forageCache[cellW] ?? 0) : cellForageIndex(grid, cellW);
+  const forageE = forageCache ? (forageCache[cellE] ?? 0) : cellForageIndex(grid, cellE);
+  const forageS = forageCache ? (forageCache[cellS] ?? 0) : cellForageIndex(grid, cellS);
+  const forageN = forageCache ? (forageCache[cellN] ?? 0) : cellForageIndex(grid, cellN);
   out.forageIndex = forageC;
 
-  const cur = grid.current;
-  const migRates = grid.foodWeb.migrationRateQ16;
-  const habIds = grid.foodWeb.habitatIds;
-  const roleIds = grid.foodWeb.roleIds;
-  const baseOff = cellIdx * speciesCount;
+  const {
+    current: cur,
+    suitabilityQ16: suitArr,
+    optTempTenths: optTempArr,
+    invTempTolQ16: invTolArr,
+  } = grid;
+  const { species: spList, migrationRateQ16: migRates, habitatIds: habIds, roleIds } = grid.foodWeb;
+  const td = season.tempDeltaC;
+  const bC = cellIdx * speciesCount,
+    bW = cellW * speciesCount,
+    bE = cellE * speciesCount,
+    bS = cellS * speciesCount,
+    bN = cellN * speciesCount;
+
+  setStencilEnv(0, cellIdx, grid, td, wetScale);
+  setStencilEnv(1, cellW, grid, td, wetScale);
+  setStencilEnv(2, cellE, grid, td, wetScale);
+  setStencilEnv(3, cellS, grid, td, wetScale);
+  setStencilEnv(4, cellN, grid, td, wetScale);
 
   let vecS = 0;
   let vecU = 0;
@@ -328,54 +360,49 @@ function evalFlowAtCell(
   for (let slot = 0; slot < speciesCount; slot++) {
     const hab = habIds[slot] ?? 0;
     if (habitatFilterId >= 0 && hab !== habitatFilterId) continue;
-    // Terrestrial species never migrate across recessed O'Neill Option B glass window strips.
     if (inGlassStrip && hab === HABITAT_LAND) continue;
 
-    const role = roleIds[slot] ?? 0;
     const mob = (migRates[slot] ?? 0) * INV_Q16;
     if (mob <= 0.001) continue;
 
-    const mass = (cur[baseOff + slot] ?? 0) * INV_Q16;
-    const suitC = evalDynamicCellSuitability(grid, cellIdx, slot, season);
-    // Keep trace migratory signal even in low-mass cells if habitat is suitable.
+    const optTemp = optTempArr[slot] ?? 0;
+    const invTol = invTolArr[slot] ?? 0;
+    const sp = spList[slot];
+    const optWet = sp ? sp.optimalWetnessQ16 * INV_Q16 : 0.5;
+    const mass = (cur[bC + slot] ?? 0) * INV_Q16;
+    const suitC = suitK(suitArr, bC, 0, slot, optTemp, invTol, optWet);
     const weight = mob * (0.2 + mass * 1.4) * (0.35 + suitC * 0.65);
     if (weight <= 1e-4) continue;
 
     const suitW =
       hab === HABITAT_LAND && westInGlass
         ? 0
-        : evalDynamicCellSuitability(grid, cellW, slot, season);
+        : suitK(suitArr, bW, 1, slot, optTemp, invTol, optWet);
     const suitE =
       hab === HABITAT_LAND && eastInGlass
         ? 0
-        : evalDynamicCellSuitability(grid, cellE, slot, season);
-    const suitS = evalDynamicCellSuitability(grid, cellS, slot, season);
-    const suitN = evalDynamicCellSuitability(grid, cellN, slot, season);
+        : suitK(suitArr, bE, 2, slot, optTemp, invTol, optWet);
+    const suitS = suitK(suitArr, bS, 3, slot, optTemp, invTol, optWet);
+    const suitN = suitK(suitArr, bN, 4, slot, optTemp, invTol, optWet);
 
-    const forageWeight = role === ROLE_PRODUCER ? 0.1 : 0.45;
+    const forageWeight = (roleIds[slot] ?? 0) === ROLE_PRODUCER ? 0.1 : 0.45;
+    const oneMinusFw = 1 - forageWeight;
     const gradS =
-      (suitE - suitW) * (1 - forageWeight) +
+      (suitE - suitW) * oneMinusFw +
       (forageE - forageW) * forageWeight +
       (hab === HABITAT_LAND && (westInGlass || eastInGlass) ? 0 : waveS);
     const gradU =
       row === 0
-        ? Math.max(
-            0,
-            (suitN - suitC) * (1 - forageWeight) + (forageN - forageC) * forageWeight + waveU,
-          )
+        ? Math.max(0, (suitN - suitC) * oneMinusFw + (forageN - forageC) * forageWeight + waveU)
         : row === rows - 1
-          ? Math.min(
-              0,
-              (suitC - suitS) * (1 - forageWeight) + (forageC - forageS) * forageWeight + waveU,
-            )
-          : (suitN - suitS) * (1 - forageWeight) + (forageN - forageS) * forageWeight + waveU;
+          ? Math.min(0, (suitC - suitS) * oneMinusFw + (forageC - forageS) * forageWeight + waveU)
+          : (suitN - suitS) * oneMinusFw + (forageN - forageS) * forageWeight + waveU;
 
     const flux = weight * dhypot(gradS, gradU);
     if (flux > bestFlux) {
       bestFlux = flux;
       bestSlot = slot;
     }
-
     vecS += gradS * weight;
     vecU += gradU * weight;
     totalWeight += weight;
@@ -385,15 +412,7 @@ function evalFlowAtCell(
   if (row === 0 && vecU < 0) vecU = 0;
   if (row === rows - 1 && vecU > 0) vecU = 0;
 
-  if (totalWeight <= 1e-5) {
-    out.dirS = 1;
-    out.dirU = 0;
-    out.headingRad = 0;
-    out.intensity = 0;
-    out.dominantSlot = -1;
-    out.dominantSpeciesId = '';
-    return out;
-  }
+  if (totalWeight <= 1e-5) return zeroFlow(out, out.forageIndex);
 
   const avgS = vecS / totalWeight;
   const avgU = vecU / totalWeight;
@@ -493,18 +512,7 @@ export function listActiveMigrationCorridors(
   const season = resolveSeasonForcing(grid, opts.seasonForcing);
   const habitatFilterId = opts.habitat !== undefined ? HABITAT_ID[opts.habitat] : -1;
 
-  interface Candidate {
-    col: number;
-    row: number;
-    sM: number;
-    uM: number;
-    headingRad: number;
-    intensity: number;
-    forageIndex: number;
-    seasonQuarter: SeasonQuarter;
-    dominantSpeciesId: string;
-    habitat: Habitat;
-  }
+  type Candidate = Omit<MigrationCorridor, 'rank'>;
 
   const candidates: Candidate[] = [];
   const ringSpec = opts.ring;
@@ -574,6 +582,9 @@ export function listActiveMigrationCorridors(
       });
     }
   } else {
+    const totalCells = grid.layout.cellCount;
+    if (tsForageScratch.length < totalCells) tsForageScratch = new Float64Array(totalCells);
+    for (let idx = 0; idx < totalCells; idx++) tsForageScratch[idx] = cellForageIndex(grid, idx);
     for (let col = 0; col < cols; col++) {
       const sM = ((col + 0.5) / cols) * circumferenceM;
       if (opts.ring && opts.habitat !== 'air' && isOneillOptionBWindowS(opts.ring, sM)) {
@@ -588,6 +599,7 @@ export function listActiveMigrationCorridors(
           habitatFilterId,
           opts.ring,
           scratchCorridorFlow,
+          tsForageScratch,
         );
         if (flow.intensity <= 0.01 || flow.dominantSlot < 0) continue;
         const sp = grid.foodWeb.species[flow.dominantSlot];
@@ -609,11 +621,7 @@ export function listActiveMigrationCorridors(
     }
   }
 
-  candidates.sort((a, b) => {
-    if (b.intensity !== a.intensity) return b.intensity - a.intensity;
-    if (a.col !== b.col) return a.col - b.col;
-    return a.row - b.row;
-  });
+  candidates.sort((a, b) => b.intensity - a.intensity || a.col - b.col || a.row - b.row);
 
   const selected: MigrationCorridor[] = [];
   for (let i = 0; i < candidates.length && selected.length < maxCorridors; i++) {
@@ -632,19 +640,7 @@ export function listActiveMigrationCorridors(
       }
     }
     if (tooClose) continue;
-    selected.push({
-      rank: selected.length + 1,
-      col: c.col,
-      row: c.row,
-      sM: c.sM,
-      uM: c.uM,
-      headingRad: c.headingRad,
-      intensity: c.intensity,
-      forageIndex: c.forageIndex,
-      seasonQuarter: c.seasonQuarter,
-      dominantSpeciesId: c.dominantSpeciesId,
-      habitat: c.habitat,
-    });
+    selected.push({ ...c, rank: selected.length + 1 });
   }
 
   return selected;

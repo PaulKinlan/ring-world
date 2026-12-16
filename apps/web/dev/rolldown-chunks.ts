@@ -16,7 +16,6 @@ export const MIN_SHARED_CHUNK_BYTES = 4096;
 export const DEFAULT_MAIN_BOOT_DIRS = [
   'atlas-store',
   'contextual-hud',
-  'crash-replay',
   'first-lap',
   'first-light',
   'tool-dock',
@@ -39,7 +38,7 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|soundscape-boot|stings-boot|world-probe-math)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|soundscape-boot|stings-boot|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
@@ -63,6 +62,34 @@ const MAIN_BOOT_SHELL_GROUP = {
   priority: 40,
   includeDependenciesRecursively: false,
 } as const;
+
+// These flags can mount before a successful first frame. Keep their helpers
+// together and out of both boot-features and the generic shared chunks.
+const EARLY_FLAG_GROUPS = [
+  {
+    name: 'compat-request',
+    test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:probe|watch)\.ts$/,
+  },
+  {
+    name: 'mobile-quality',
+    test: /apps[\\/]web[\\/]src[\\/]mobile[\\/]quality[\\/](?:apply-tier|governor)\.ts$/,
+  },
+  // Replay needs keyboard guards, not the rest of boot-shared.
+  {
+    name: 'keyboard-guards',
+    test: /apps[\\/]web[\\/]src[\\/]keyboard-guards\.ts$/,
+  },
+  {
+    name: 'crash-replay',
+    test: /(?:apps[\\/]web[\\/]src[\\/]crash-replay[\\/](?:boot|playback)|packages[\\/]sim[\\/]src[\\/]replay[\\/](?:codec|types|wasm|wasm[\\/]bytes))\.ts$/,
+  },
+].map((group) => ({
+  ...group,
+  minShareCount: 1,
+  minSize: 0,
+  priority: 31,
+  includeDependenciesRecursively: false,
+}));
 
 const MAIN_BOOT_FEATURES_GROUP = {
   name: 'boot-features',
@@ -108,7 +135,7 @@ const MAIN_DETMATH_SEED_GROUP = {
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|(?:build-info|keyboard-guards)\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]text\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|oneill-cylinder[\\/]registry\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis|model|toggle)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|spa-ring-nav|stale-chunk)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:audio[\\/](?:gesture-unlock|slab)\.ts$|build-info\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]text\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|oneill-cylinder[\\/]registry\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/](?:device|diagnosis|model|toggle)\.ts$|photo-mode[\\/](?:events|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|skeleton[\\/](?:digging-hotkey|spa-ring-nav|stale-chunk)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:rng|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -401,6 +428,7 @@ export function createRolldownChunkConfig(
         ]
       : [
           MAIN_BOOT_SHELL_GROUP,
+          ...EARLY_FLAG_GROUPS,
           MAIN_BOOT_FEATURES_GROUP,
           MAIN_WORLD_BOOT_FEATURES_GROUP,
           MAIN_DETMATH_SEED_GROUP,

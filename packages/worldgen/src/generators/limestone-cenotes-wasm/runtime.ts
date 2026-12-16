@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { LIMESTONE_CENOTES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const LIMESTONE_CENOTES_WASM_MAX_BYTES = 4096;
@@ -158,6 +159,20 @@ let moduleLoadAttempted = false;
 let cachedRuntime: LimestoneCenotesWasmRuntime | null = null;
 let runtimeLoadAttempted = false;
 let testDisabled = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+  runtimeLoadAttempted = false;
+});
+
+/** Releases the 2-page limestone-cenotes WASM instance while keeping the compiled Module cached. */
+export function disposeLimestoneCenotesWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getLimestoneCenotesWasmMemoryBytesForTest(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
 
 export function getLimestoneCenotesWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) {
@@ -187,6 +202,7 @@ export function setLimestoneCenotesWasmDisabledForTest(disabled: boolean): void 
 }
 
 export function resetLimestoneCenotesWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   moduleLoadAttempted = false;
@@ -274,6 +290,7 @@ export function getLimestoneCenotesTileRuntime(
     rt.cachedRidgedSeed = rSeed;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -392,6 +409,7 @@ export function evalLimestoneCenotesTileWasm(
     ids.rock,
     ids.grass,
   );
+  idleController.touch();
 
   const heights = new Float32Array(HEIGHT_COUNT);
   heights.set(rt.outHeightsView);
