@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin, smoothstep } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { BAND_MULLION_HALF_PHASE, sampleWindowBand } from '../oneill-banded-v1.ts';
 import { BIOLUMINESCENT_FJORDS_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -171,11 +172,24 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: BioluminescentFjordsWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeBioluminescentFjordsWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function getBioluminescentFjordsWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
 export function setBioluminescentFjordsWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetBioluminescentFjordsWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -216,7 +230,10 @@ export function getBioluminescentFjordsWasmModule(): WebAssembly.Module | null {
 
 function getOrCreateRuntime(): BioluminescentFjordsWasmRuntime | null {
   if (disabledForTest) return null;
-  if (cachedRuntime !== null) return cachedRuntime;
+  if (cachedRuntime !== null) {
+    idleController.touch();
+    return cachedRuntime;
+  }
   const mod = getBioluminescentFjordsWasmModule();
   if (!mod) return null;
   try {
@@ -261,6 +278,7 @@ function getOrCreateRuntime(): BioluminescentFjordsWasmRuntime | null {
       benchSeed: null,
       ridgedSeed: null,
     };
+    idleController.touch();
     return cachedRuntime;
   } catch {
     return null;
@@ -438,6 +456,7 @@ export function evalBioluminescentFjordsTileWasm(
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
 
+  idleController.touch();
   return {
     heights,
     material,
