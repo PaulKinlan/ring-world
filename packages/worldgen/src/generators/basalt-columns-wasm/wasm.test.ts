@@ -100,7 +100,9 @@ describe('basalt-columns-kernel WAT/WASM module for basalt-columns-v1 (Refs #736
   });
 
   it('is valid fixed-width SIMD, 0 Relaxed SIMD, <= 4,096 B, zero-import, static 2-page bounded, idle-disposable, and passes --check', () => {
-    const watSrc = stripWatComments(readFileSync(join(wasmDir, 'basalt-columns-kernel.wat'), 'utf8'));
+    const watSrc = stripWatComments(
+      readFileSync(join(wasmDir, 'basalt-columns-kernel.wat'), 'utf8'),
+    );
     expect(watSrc).not.toContain('memory.grow');
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
     expect(watSrc).toMatch(/\b(?:i32x4|f64x2|f32x4)\./);
