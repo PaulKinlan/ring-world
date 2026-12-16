@@ -211,4 +211,37 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
       });
     }
   });
+
+  it('normalizes mixed-case glyphs via GLYPH_LUT and validates unrolled chunk CRCs across themes', async () => {
+    const base = parseCardParams(new URLSearchParams('class=great&t=0.88'));
+    const lowerPng = await renderOgCardPng({
+      ...base,
+      verifiedTitle: 'amber hollow',
+    });
+    const upperPng = await renderOgCardPng({
+      ...base,
+      verifiedTitle: 'AMBER HOLLOW',
+    });
+    expect(lowerPng).toEqual(upperPng);
+
+    // Verify every PNG chunk CRC against the reference bit-by-bit crc32 (including tail lengths % 4 !== 0).
+    const dv = new DataView(lowerPng.buffer, lowerPng.byteOffset, lowerPng.byteLength);
+    let off = 8;
+    const types: string[] = [];
+    while (off < lowerPng.byteLength) {
+      const len = dv.getUint32(off);
+      const type = String.fromCharCode(
+        lowerPng[off + 4] ?? 0,
+        lowerPng[off + 5] ?? 0,
+        lowerPng[off + 6] ?? 0,
+        lowerPng[off + 7] ?? 0,
+      );
+      types.push(type);
+      const expectedCrc = dv.getUint32(off + 8 + len);
+      expect(crc32(lowerPng.subarray(off + 4, off + 8 + len))).toBe(expectedCrc);
+      off += 12 + len;
+    }
+    expect(off).toBe(lowerPng.byteLength);
+    expect(types).toEqual(['IHDR', 'PLTE', 'IDAT', 'IEND']);
+  });
 });
