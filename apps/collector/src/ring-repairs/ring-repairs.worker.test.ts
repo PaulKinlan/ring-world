@@ -9,21 +9,27 @@ import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext, ringFaults } from '@arcward/worldgen';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
+import { repairMembers } from './members.test-helper.ts';
 import type { RingRepairsDocument } from './store.ts';
 
 let w: TestWorker;
+let members: Awaited<ReturnType<typeof repairMembers>>;
 beforeAll(async () => {
-  w = await startTestWorker();
+  members = await repairMembers({ ENV: 'dev' }, true);
+  w = await startTestWorker({ RING_REPAIR_GRANTS: members.grants });
 });
 afterAll(async () => {
   await w?.dispose();
 });
 
-function cookiePairFrom(res: Response): string {
-  const setCookie = res.headers.get('set-cookie') ?? '';
-  const pair = setCookie.split(';')[0]?.trim() ?? '';
-  expect(pair.startsWith('arcward_id=')).toBe(true);
-  return pair;
+async function nextFrame(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  let text = '';
+  while (!text.includes('\n\n')) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error('stream closed early');
+    text += new TextDecoder().decode(value);
+  }
+  return text;
 }
 
 describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
@@ -62,8 +68,7 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     ).toBe(400);
     const { pos } = fault.site;
     const playerPos = fromAbsS(absS(pos) + 4.6, spec.circumferenceM, pos.u, pos.h);
-    let cookie = '';
-    const post = (body: unknown) =>
+    const post = (body: unknown, cookie = members.owner) =>
       w.fetch(`${url}/ls-8/work`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json', Cookie: cookie },
@@ -95,10 +100,12 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     ]) {
       expect((await post({ ...first, playerPos: invalid })).status).toBe(422);
     }
+    expect((await post(first, members.spectator)).status).toBe(403);
+    expect((await post(first, members.visitor)).status).toBe(403);
     expect((await post({ ...first, stepIndex: 1 })).status).toBe(409);
     const accepted = await post(first);
     expect(accepted.status).toBe(201);
-    cookie = cookiePairFrom(accepted);
+    expect(accepted.headers.has('set-cookie')).toBe(false);
     expect(await (await post(first)).json()).toMatchObject({
       workDone: 4,
       workAdded: 0,
@@ -108,13 +115,13 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     const second = { ...first, stepIndex: 1, clientOpId: 'second' };
     const race = await Promise.all([post(second), post(second)]);
     expect(race.map((r) => r.status).sort()).toEqual([200, 201]);
-    const originalCookie = cookie;
-    cookie = '';
     // Two other identities racing the same ordinal cannot both advance it.
     const third = { ...first, stepIndex: 2 };
-    const clients = await Promise.all([post(third), post(third)]);
+    const clients = await Promise.all([
+      post(third, members.collaborator),
+      post(third, members.secondCollaborator),
+    ]);
     expect(clients.map((r) => r.status).sort()).toEqual([201, 409]);
-    cookie = originalCookie;
     const last = { ...first, stepIndex: 3, clientOpId: 'last' };
     expect(await (await post(last)).json()).toMatchObject({
       justCompleted: true,
@@ -163,13 +170,43 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     const half = Math.max(1, Math.floor(solo.workNeeded / 2));
     const rest = solo.workNeeded - half;
 
+    await Promise.all(
+      ['', members.spectator, members.visitor].map(async (Cookie) => {
+        const denied = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie, 'x-arcward-role': 'owner' },
+          body: JSON.stringify({ amount: half }),
+        });
+        expect(denied.status).toBe(403);
+        expect(denied.headers.has('set-cookie')).toBe(false);
+      }),
+    );
+    const readers = await Promise.all(
+      [members.spectator, members.collaborator].map(async (Cookie) => {
+        const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {
+          headers: { Cookie },
+        });
+        const reader = live.body?.getReader();
+        if (!reader) throw new Error('missing stream');
+        expect(await nextFrame(reader)).toContain('event: snapshot');
+        return reader;
+      }),
+    );
+    const cookie1 = members.owner;
     const p1 = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
       body: JSON.stringify({ amount: half }),
     });
     expect(p1.status).toBe(201);
-    const cookie1 = cookiePairFrom(p1);
+    for (const reader of readers) {
+      const progress = await nextFrame(reader);
+      expect(progress).toContain('event: repairProgress');
+      expect(progress).toContain(`"workDone":${half}`);
+      expect(progress).not.toContain('p_');
+    }
+    const replay = await w.fetch('/r/amber-hollow/repairs/events?class=small&once=1');
+    expect(await replay.text()).toContain(`"workDone":${half}`);
     expect(await p1.json()).toMatchObject({
       ok: true,
       workDone: half,
@@ -179,10 +216,16 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
 
     const p2 = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: members.collaborator },
       body: JSON.stringify({ amount: rest }),
     });
     expect(p2.status).toBe(201);
+    await Promise.all(
+      readers.map(async (reader) => {
+        expect(await nextFrame(reader)).toContain('event: repairComplete');
+        await reader.cancel();
+      }),
+    );
     expect(await p2.json()).toMatchObject({
       ok: true,
       workDone: solo.workNeeded,
