@@ -997,7 +997,8 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
     expect(probe.statusCode).toBe(101);
 
     const wsOrigin = `ws://${w.url.host}`;
-    const clientA = await openRealWs(`${wsOrigin}${shardPath}`);
+    // Exercise the ignored agent claim on the same 101 that must relay a human pose.
+    const clientA = await openRealWs(`${wsOrigin}${shardPath}?authorId=agent:claude:spoof`);
     const clientB = await openRealWs(`${wsOrigin}${shardPath}`);
     try {
       const welcomeA = await clientA.nextJson((m) => m.type === 'welcome');
@@ -1120,9 +1121,6 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
       Origin: 'https://evil.example',
     });
     expect(crossOrigin.statusCode).toBe(403);
-
-    const spoofed = await probeWsUpgradeStatus(w.url, `${shardPath}?authorId=agent:claude:spoof`);
-    expect(spoofed.statusCode).toBe(101);
 
     const noUpgrade = await w.fetch(shardPath);
     expect(noUpgrade.status).toBe(426);

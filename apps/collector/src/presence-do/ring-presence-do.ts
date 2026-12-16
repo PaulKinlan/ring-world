@@ -24,7 +24,12 @@ import {
   safePresenceSend,
   sanitizeStoredHeartbeat,
 } from './ring-presence-ws.ts';
-import { noStoreJson, noStoreMethodNotAllowed, parseBoolParam } from './shard-helpers.ts';
+import {
+  noStoreJson,
+  noStoreMethodNotAllowed,
+  parseBoolParam,
+  socketAuthor,
+} from './shard-helpers.ts';
 import {
   type DoStateLike,
   type DoWebSocketLike,
@@ -394,11 +399,7 @@ export class RingPresenceDO {
   }
 
   async #handleWsUpgrade(request: Request, url: URL): Promise<Response> {
-    const author = validatePresenceAuthor(
-      request.headers.get('x-arcward-author-id') ?? url.searchParams.get('authorId'),
-      request.headers.get('x-arcward-actor-kind') ?? url.searchParams.get('actorKind') ?? 'human',
-      { allowServerMintedAgent: request.headers.has('x-arcward-author-id') },
-    );
+    const author = socketAuthor(request, url);
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
