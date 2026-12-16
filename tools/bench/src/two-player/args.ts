@@ -225,6 +225,8 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
     );
   }
   mergeQueryFlags(parsed, flagsCsv);
+  // Both players must supply the canonical proof for the repairs read probe.
+  mergeQueryFlags(parsed, 'ring-repairs');
 
   const timeoutMs = clampInt(timeoutRaw, 30_000, 3_000, 180_000);
   if (timeoutMs === null) return failArgs('Invalid --timeout-ms (must be integer 3000..180000)');
