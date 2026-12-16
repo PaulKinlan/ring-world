@@ -36,7 +36,7 @@ export function attachShortcutHints(
     strip = h(
       'div',
       { class: 'aw-key-peek', 'data-role': 'shortcut-hints' },
-      ...rows.map(([key, label]) => h('span', {}, h('kbd', {}, key), ' ' + label)),
+      ...rows.map(([key, label]) => h('span', {}, h('kbd', {}, key), ` ${label}`)),
     );
     host.prepend(strip);
   };
