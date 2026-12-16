@@ -176,12 +176,12 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
   },
   {
     date: '2026-12-16',
-    commit: 'bc6be87df',
-    label: '100% Runtime WASM SIMD (146/146) & Cold-Boot Telemetry Verified (#6791-#6812)',
-    initialHtmlAndPreloadGz: 71_918,
-    onboardingBootGz: 47_574,
+    commit: '58fc3e93d',
+    label: '100% Runtime SIMD, 128/128 Idle Disposal & Guard Ratchets (#6791-#6843)',
+    initialHtmlAndPreloadGz: 71_910,
+    onboardingBootGz: 47_597,
     firstFrameP50Ms: null,
-    note: 'Bare / 71,918 B gz (7 preloads); 144/149 repo SIMD (146/146 runtime+tooling, -6 pgs to 548), 100% worldgen/sim/render SIMD + idle disposal, prod LoAF maxMs 189->61 ms (0 forced style), mobile 390x844 fix (#6782).',
+    note: 'Bare / 71,910 B gz (7 preloads); 144/149 SIMD (100% guard #6818), 128/128 idle WASM disposal, 9 allowlists ratcheted to 0 + -44,091 god-file LOC, light 8-21x SIMD (#6841), LoAF maxMs 189->61 ms.',
   },
 ];
 
