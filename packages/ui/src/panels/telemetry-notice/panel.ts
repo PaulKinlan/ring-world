@@ -282,7 +282,14 @@ const panel: Panel = {
     );
     el.append(card, trigger);
 
+    let showDetails = false;
     const sync = () => {
+      setText(
+        note,
+        showDetails
+          ? 'Changing this reloads the page so browser crash reporting updates too.'
+          : 'Changing this reloads the page.',
+      );
       card.hidden = !open;
       trigger.hidden = open;
       setAttr(trigger, 'aria-expanded', String(open));
@@ -293,7 +300,9 @@ const panel: Panel = {
         setText(status, 'Telemetry: On');
         setText(
           copy,
-          'Performance and error telemetry is on by default. We store no accounts, personal data or IP addresses.',
+          showDetails
+            ? 'Performance and error telemetry is on by default so we can keep Arcward fast and stable. No accounts, personal data, or IP addresses are stored.'
+            : 'Performance and error telemetry is on by default. We store no accounts, personal data or IP addresses.',
         );
       } else {
         setText(status, 'Telemetry: Off');
@@ -311,6 +320,7 @@ const panel: Panel = {
     trigger.addEventListener('click', () => {
       if (destroyed) return;
       open = !open;
+      showDetails = open;
       sync();
       if (open) (toggleBtn ?? dismissBtn).focus();
     });

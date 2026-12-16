@@ -44,6 +44,14 @@ describe('telemetry-notice', () => {
           expect(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)).toBe(b);
         }
       }
+      notice.style.fontSize = '200%';
+      const optOut = notice.querySelector<HTMLButtonElement>('[data-action="toggle"]');
+      if (!optOut) throw Error('missing opt out');
+      optOut.focus();
+      expect(document.activeElement).toBe(optOut);
+      expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth);
+      const box = optOut.getBoundingClientRect();
+      expect(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)).toBe(optOut);
     } finally {
       await page.viewport(1280, 720);
     }
@@ -122,6 +130,8 @@ describe('telemetry-notice', () => {
     expect(card2.hidden).toBe(false);
     expect(trigger2.getAttribute('aria-expanded')).toBe('true');
     expect(document.activeElement).toBe(el2.querySelector('[data-action="toggle"]'));
+    expect(card2.textContent).toContain('browser crash reporting');
+    expect(card2.textContent).toContain('fast and stable');
     expect(trigger2.getClientRects()).toHaveLength(0);
     trigger2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(card2.hidden).toBe(true);
