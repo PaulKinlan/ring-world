@@ -8,7 +8,7 @@ import { GROUPS, listTs } from '../workspace.ts';
 
 export const MAX_SOURCE_LOC = 600;
 
-/** Frozen per-file line-count caps for pre-existing `> 600` LOC source files on `835ba9835`. */
+/** Frozen per-file line-count caps for pre-existing `> 600` LOC source files on `9416e52af`. */
 export const LEGACY_GOD_FILE_LOC_CAPS: Readonly<Record<string, number>> = JSON.parse(
   readFileSync(join(import.meta.dirname, 'god-files-allowlist.json'), 'utf8'),
 ) as Readonly<Record<string, number>>;
