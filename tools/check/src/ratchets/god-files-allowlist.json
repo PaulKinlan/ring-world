@@ -327,7 +327,6 @@
   "packages/worldgen/src/volume/ground.ts": 810,
   "packages/worldgen/src/volume/wasm/runtime.ts": 628,
   "packages/worldgen/src/water/carve/prepare.ts": 712,
-  "packages/worldgen/src/water/carve/tile-wasm/runtime.ts": 1307,
   "packages/worldgen/src/water/carve/valley.ts": 999,
   "packages/worldgen/src/water/fine/carve.ts": 870,
   "packages/worldgen/src/water/fine/wasm/index.ts": 608,
