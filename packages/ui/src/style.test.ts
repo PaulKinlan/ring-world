@@ -186,4 +186,21 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
     const badgeBlock = /\.aw-badge\s*\{([^}]+)\}/.exec(UI_CSS)?.[1] ?? '';
     expect(badgeBlock).toContain('font-size: max(0.82em, 0.6875rem);');
   });
+
+  it('bounds portrait mobile top/bottom-right/bottom-left areas inside 100dvh when first-visit privacy card and encounter card coexist (#6781)', () => {
+    expect(UI_CSS).not.toContain('!important');
+    expect(UI_CSS).not.toContain('.aw-ui[hidden]');
+    expect(UI_CSS).toContain(
+      'grid-template-rows: minmax(0, auto) minmax(0, 1fr) minmax(0, auto) minmax(0, auto);',
+    );
+    expect(UI_CSS).toContain('@media (max-width: 640px) and (min-height: 521px)');
+    const portraitIdx = UI_CSS.indexOf('@media (max-width: 640px) and (min-height: 521px)');
+    const portraitSlice = UI_CSS.slice(portraitIdx);
+    expect(portraitSlice).toContain('flex: 0 0 auto;');
+    expect(portraitSlice).toContain('var(--aw-br-h, 0px)');
+    expect(portraitSlice).toContain('var(--aw-rh-privacy, 0px)');
+    expect(portraitSlice).toContain('260px');
+    expect(portraitSlice).toContain('154px');
+    expect(portraitSlice).toContain('overflow-y: auto;');
+  });
 });

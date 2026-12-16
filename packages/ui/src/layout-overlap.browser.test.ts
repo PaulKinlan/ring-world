@@ -939,4 +939,85 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     const forcedBl = bottomLeft.getBoundingClientRect();
     expect(forcedTl.bottom).toBeLessThanOrEqual(forcedBl.top + 1);
   });
+
+  it('keeps bottom-left encounter card + time + expanded privacy card inside 390x844 mobile viewport with tall top rails (#6781)', async () => {
+    window.localStorage.clear();
+    await page.viewport(390, 844);
+    try {
+      const { root, panel, ui } = mountFake({ dev: false, telemetry: true, gpc: false });
+      root.style.cssText = 'position:fixed;inset:0;width:390px;height:844px';
+
+      // Tall top-left/top-right content (> 460px unconstrained) that previously pushed bottom rows off-screen.
+      panel('ring-picker').hidden = false;
+      const tallTop = document.createElement('section');
+      tallTop.className = 'aw-panel';
+      tallTop.style.minHeight = '420px';
+      tallTop.textContent = 'tall-top-rail';
+      root.querySelector('.aw-top-right')?.append(tallTop);
+
+      const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+      expect(bottomLeft).not.toBeNull();
+      const timePanel = panel('time');
+      timePanel.hidden = false;
+
+      const encounterCard = document.createElement('section');
+      encounterCard.className = 'aw-panel';
+      encounterCard.dataset.role = 'test-encounter-card';
+      encounterCard.style.minHeight = '176px';
+      encounterCard.textContent = 'Encounter card with action buttons';
+      bottomLeft?.insertBefore(encounterCard, timePanel);
+
+      ui.flush();
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+      const privacyEl = panel('telemetry-notice');
+      const card = privacyEl.querySelector<HTMLElement>('.aw-privacy-card');
+      expect(card?.hidden).toBe(false);
+
+      const topLeftRect = root.querySelector<HTMLElement>('.aw-top-left')?.getBoundingClientRect();
+      const topRightRect = root
+        .querySelector<HTMLElement>('.aw-top-right')
+        ?.getBoundingClientRect();
+      const privacyRect = privacyEl.getBoundingClientRect();
+      const encounterRect = encounterCard.getBoundingClientRect();
+      const timeRect = timePanel.getBoundingClientRect();
+
+      expect(topLeftRect && topRightRect).toBeTruthy();
+      expect(getComputedStyle(encounterCard).flexShrink).toBe('0');
+      expect(getComputedStyle(privacyEl).flexShrink).toBe('0');
+      expect(privacyRect.bottom).toBeLessThanOrEqual(encounterRect.top + 1);
+      expect(encounterRect.bottom).toBeLessThanOrEqual(844);
+      expect(timeRect.bottom).toBeLessThanOrEqual(844);
+      expect(topRightRect?.bottom ?? 9999).toBeLessThanOrEqual(privacyRect.top + 1);
+      expect(topLeftRect?.bottom ?? 9999).toBeLessThanOrEqual(privacyRect.top + 1);
+
+      // Oversized > 260 px bottom-left stack (320 px encounter card + time) stays symmetrically
+      // capped so bottom-left scrolls internally without overflowing upward into bottom-right.
+      encounterCard.style.minHeight = '320px';
+      ui.flush();
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+      const blRect = bottomLeft?.getBoundingClientRect();
+      const tallPrivacyRect = privacyEl.getBoundingClientRect();
+      const tallTopRightRect = root
+        .querySelector<HTMLElement>('.aw-top-right')
+        ?.getBoundingClientRect();
+      const tallTopLeftRect = root
+        .querySelector<HTMLElement>('.aw-top-left')
+        ?.getBoundingClientRect();
+      expect(blRect).toBeTruthy();
+      expect(getComputedStyle(bottomLeft as HTMLElement).overflowY).toBe('auto');
+      expect(blRect?.height ?? 9999).toBeLessThanOrEqual(261);
+      expect(blRect?.bottom ?? 9999).toBeLessThanOrEqual(844);
+      expect(tallPrivacyRect.bottom).toBeLessThanOrEqual((blRect?.top ?? 0) + 1);
+      expect(tallTopRightRect?.bottom ?? 9999).toBeLessThanOrEqual(tallPrivacyRect.top + 1);
+      expect(tallTopLeftRect?.bottom ?? 9999).toBeLessThanOrEqual(tallPrivacyRect.top + 1);
+
+      ui.destroy();
+      root.remove();
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
+  });
 });
