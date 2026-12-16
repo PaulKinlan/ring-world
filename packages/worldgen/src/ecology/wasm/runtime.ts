@@ -5,6 +5,7 @@
 // `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
 // and Node. Environments that disallow dynamic Wasm compilation (e.g. Cloudflare Workers)
 // or grids exceeding kernel static bounds fall back transparently to pure TypeScript in `grid.ts`.
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { ECOLOGY_MAX_SPECIES } from '../layout.ts';
 import { ECOLOGY_STEP_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -156,6 +157,19 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: EcologyKernelRuntime | null = null;
 let wasmUnavailable = false;
 
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the live ecology WASM instance + up to 32 MiB linear memory while keeping Module cached. */
+export function disposeEcologyWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function hasEcologyWasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
+
 /** Returns the raw compiled `ecology-step-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getEcologyKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeBase64(ECOLOGY_STEP_KERNEL_WASM_B64);
@@ -188,7 +202,10 @@ export function seedEcologyKernelWasmModule(mod: WebAssembly.Module): void {
 }
 
 function getRuntime(): EcologyKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getEcologyKernelWasmModule();
   if (mod === null) return null;
@@ -196,6 +213,7 @@ function getRuntime(): EcologyKernelRuntime | null {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as EcologyKernelExports;
     runtime = bindViews(exports);
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

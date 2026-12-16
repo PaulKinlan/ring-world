@@ -1,7 +1,6 @@
-// Extracted stylesheet for the Unified In-Game Options & Flag Graduation Drawer (`boot.ts`).
-// `.aw-opt-trigger` rules exclude `#arcward-ui *` via zero-specificity `:where(...)` so the base
-// `@arcward/ui` Options button keeps its own layout (preserving `#aw-hud-dock > *` specificity)
-// and is hidden cleanly whenever `options-drawer` mounts its own trigger (#6030).
+import { PORTRAIT_TRIGGER_CSS } from './portrait-trigger-style.ts';
+
+// Exclude the base UI Options button without raising specificity above #aw-hud-dock > * (#6030).
 export const OPTIONS_DRAWER_CSS = `
 .aw-opt-trigger:where(:not(#arcward-ui *)) {
   position: fixed;
@@ -53,6 +52,7 @@ html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
     --aw-opt-c: 40px;
   }
 }
+${PORTRAIT_TRIGGER_CSS}
 .aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled) {
   background: #1b2840;
   background-color: #1b2840;

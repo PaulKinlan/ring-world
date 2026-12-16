@@ -7,6 +7,7 @@
 // back transparently to `evalBaseHeightNormalisedTs` in `layers.ts`.
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { SCALAR_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeWasmBase64,
@@ -45,6 +46,20 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: ScalarKernelRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Drops the live terrain scalar kernel WASM instance and its linear memory while keeping the compiled module. */
+export function disposeTerrainScalarWasmInstance(): void {
+  idleController.dispose();
+}
+
+/** Test helper returning true when the terrain scalar kernel WASM instance is currently live. */
+export function hasTerrainScalarWasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
 
 /** Returns the raw compiled `scalar-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getTerrainScalarWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -92,7 +107,10 @@ export function setForceTerrainScalarTsFallback(force: boolean): void {
 
 function getRuntime(): ScalarKernelRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   const mod = getTerrainScalarWasmModule();
   if (mod === null) return null;
   try {
@@ -120,6 +138,7 @@ function getRuntime(): ScalarKernelRuntime | null {
       iparams: new Int32Array(buffer, 6912, 3),
       lastCtxRef: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

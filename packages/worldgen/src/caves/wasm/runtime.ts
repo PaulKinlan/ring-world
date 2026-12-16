@@ -5,6 +5,7 @@
 // `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
 // and Node. Environments that disallow dynamic Wasm compilation (e.g. Cloudflare Workers)
 // fall back transparently to the pure-TypeScript path in `sdf.ts`.
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import type { EntranceHit } from '../entrances.ts';
 import type { CaveContext, CaveKind, CaveSample, CaveTheme } from '../types.ts';
 import { CAVES_KERNEL_WASM_B64 } from './bytes.ts';
@@ -105,6 +106,19 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: CavesKernelRuntime | null = null;
 let wasmUnavailable = false;
 
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the live caves WASM instance + up to 16 MiB linear memory while keeping Module cached. */
+export function disposeCavesWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function hasCavesWasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
+
 /** Returns the raw compiled `caves-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getCavesKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeBase64(CAVES_KERNEL_WASM_B64);
@@ -137,7 +151,10 @@ export function seedCavesKernelWasmModule(mod: WebAssembly.Module): void {
 }
 
 function getRuntime(): CavesKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getCavesKernelWasmModule();
   if (mod === null) return null;
@@ -145,6 +162,7 @@ function getRuntime(): CavesKernelRuntime | null {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as CavesKernelExports;
     runtime = bindRuntime(exports);
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
