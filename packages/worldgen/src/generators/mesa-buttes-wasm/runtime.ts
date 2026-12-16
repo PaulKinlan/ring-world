@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { MESA_BUTTES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const MESA_BUTTES_WASM_MAX_BYTES = 4096;
@@ -160,11 +161,26 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: MesaButtesWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the resident WASM instance & linear memory when idle; preserves compiled Module. */
+export function disposeMesaButtesWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getMesaButtesWasmMemoryBytesForTest(): number {
+  return cachedRuntime === null ? 0 : cachedRuntime.exports.mem.buffer.byteLength;
+}
+
 export function setMesaButtesWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetMesaButtesWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -285,6 +301,7 @@ export function getMesaButtesTileRuntime(
     rt.mesaRidgeSeed = mesaRidgeSeed;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -401,6 +418,7 @@ export function evalMesaButtesTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  idleController.touch();
 
   return {
     heights,
