@@ -551,10 +551,16 @@ describe('M4 shared-world Echo-Stones validation, storage (R2 & D1 fallback), an
       expect(humanOnly.stones.map((s) => s.objectId)).toEqual(['echo-mod-1']);
 
       // Report #1 from viewer-1 -> hidden immediately for viewer-1, still visible to viewer-2
-      const r1 = await reportEchoStone(db, 'amber-hollow', 'echo-mod-1', {
-        reporterId: 'viewer-1',
-        reason: 'spam',
-      });
+      const r1 = await reportEchoStone(
+        db,
+        'amber-hollow',
+        'echo-mod-1',
+        {
+          reporterId: 'viewer-1',
+          reason: 'spam',
+        },
+        { networkHash: 'network1' },
+      );
       expect(r1).toMatchObject({
         ok: true,
         reported: true,
@@ -587,17 +593,29 @@ describe('M4 shared-world Echo-Stones validation, storage (R2 & D1 fallback), an
       expect(forViewer2.stones.map((s) => s.objectId)).toEqual(['echo-mod-1', 'echo-agent-1']);
 
       // Report #2 from viewer-2 -> still not globally hidden
-      const r2 = await reportEchoStone(db, 'amber-hollow', 'echo-mod-1', {
-        reporterId: 'viewer-2',
-        reason: 'abuse',
-      });
+      const r2 = await reportEchoStone(
+        db,
+        'amber-hollow',
+        'echo-mod-1',
+        {
+          reporterId: 'viewer-2',
+          reason: 'abuse',
+        },
+        { networkHash: 'network2' },
+      );
       expect(r2).toMatchObject({ ok: true, reportCount: 2, hiddenGlobally: false });
 
       // Report #3 from viewer-3 -> auto-hides globally for ALL viewers (even anonymous)
-      const r3 = await reportEchoStone(db, 'amber-hollow', 'echo-mod-1', {
-        reporterId: 'viewer-3',
-        reason: 'noise',
-      });
+      const r3 = await reportEchoStone(
+        db,
+        'amber-hollow',
+        'echo-mod-1',
+        {
+          reporterId: 'viewer-3',
+          reason: 'noise',
+        },
+        { networkHash: 'network3' },
+      );
       expect(r3).toMatchObject({
         ok: true,
         reported: true,
@@ -636,10 +654,16 @@ describe('M4 shared-world Echo-Stones validation, storage (R2 & D1 fallback), an
       const reporters = ['v1', 'v2', 'v1', 'v3', 'v2', 'v4'];
       const results = await Promise.all(
         reporters.map((reporterId) =>
-          reportEchoStone(db, 'amber-hollow', 'echo-concurrent-1', {
-            reporterId,
-            reason: 'spam',
-          }),
+          reportEchoStone(
+            db,
+            'amber-hollow',
+            'echo-concurrent-1',
+            {
+              reporterId,
+              reason: 'spam',
+            },
+            { networkHash: `network-${reporterId}` },
+          ),
         ),
       );
       for (const res of results) expect(res.ok).toBe(true);
