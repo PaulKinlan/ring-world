@@ -72,6 +72,28 @@
       (else (f64.sub (local.get $b) (f64.mul (local.get $d) (f64.sub (f64.const 1.0) (local.get $t))))))
   )
 
+  (func $clamp2 (param $x v128) (param $lo v128) (param $hi v128) (result v128)
+    (v128.bitselect (local.get $lo)
+      (v128.bitselect (local.get $hi) (local.get $x) (f64x2.gt (local.get $x) (local.get $hi)))
+      (f64x2.lt (local.get $x) (local.get $lo)))
+  )
+
+  (func $lerp2 (param $a v128) (param $b v128) (param $t f64) (result v128)
+    (local $d v128) (local $t2 v128) (local $resFin v128) (local $resInf v128)
+    (local.set $d (f64x2.sub (local.get $b) (local.get $a)))
+    (local.set $t2 (f64x2.splat (local.get $t)))
+    (local.set $resInf
+      (f64x2.add
+        (f64x2.mul (f64x2.splat (f64.sub (f64.const 1.0) (local.get $t))) (local.get $a))
+        (f64x2.mul (local.get $t2) (local.get $b))))
+    (local.set $resFin
+      (if (result v128) (f64.lt (local.get $t) (f64.const 0.5))
+        (then (f64x2.add (local.get $a) (f64x2.mul (local.get $d) (local.get $t2))))
+        (else (f64x2.sub (local.get $b) (f64x2.mul (local.get $d) (f64x2.splat (f64.sub (f64.const 1.0) (local.get $t))))))))
+    (v128.bitselect (local.get $resFin) (local.get $resInf)
+      (f64x2.eq (f64x2.sub (local.get $d) (local.get $d)) (f64x2.splat (f64.const 0.0))))
+  )
+
   (func $round_pos (param $x f64) (result i32)
     (local $fl f64)
     (local.set $fl (f64.floor (local.get $x)))
@@ -90,8 +112,9 @@
   )
 
   (func $mix_rgb (param $dst i32) (param $aPtr i32) (param $bPtr i32) (param $t f64)
-    (f64.store (local.get $dst) (call $clamp (call $lerp (f64.load (local.get $aPtr)) (f64.load (local.get $bPtr)) (local.get $t)) (f64.const 0.02) (f64.const 0.96)))
-    (f64.store offset=8 (local.get $dst) (call $clamp (call $lerp (f64.load offset=8 (local.get $aPtr)) (f64.load offset=8 (local.get $bPtr)) (local.get $t)) (f64.const 0.02) (f64.const 0.96)))
+    (v128.store (local.get $dst)
+      (call $clamp2 (call $lerp2 (v128.load (local.get $aPtr)) (v128.load (local.get $bPtr)) (local.get $t))
+        (v128.const f64x2 0.02 0.02) (v128.const f64x2 0.96 0.96)))
     (f64.store offset=16 (local.get $dst) (call $clamp (call $lerp (f64.load offset=16 (local.get $aPtr)) (f64.load offset=16 (local.get $bPtr)) (local.get $t)) (f64.const 0.02) (f64.const 0.96)))
   )
 
@@ -186,14 +209,18 @@
           (local.set $mut (call $lerp (f64.const 0.015) (f64.const 0.055) (local.get $strangeness)))
           (call $jitter_rgb (i32.add (local.get $out) (i32.const 64))
             (f64.load offset=72 (local.get $lin)) (f64.load offset=80 (local.get $lin)) (f64.load offset=88 (local.get $lin)) (local.get $mut) (f64.const 0.02) (f64.const 0.96))
-          (f64.store offset=64 (local.get $out) (call $clamp (f64.add (f64.load offset=64 (local.get $out)) (f64.mul (f64.load offset=32 (local.get $st)) (f64.const 0.18))) (f64.const 0.02) (f64.const 0.96)))
-          (f64.store offset=72 (local.get $out) (call $clamp (f64.add (f64.load offset=72 (local.get $out)) (f64.mul (f64.load offset=40 (local.get $st)) (f64.const 0.18))) (f64.const 0.02) (f64.const 0.96)))
+          (v128.store offset=64 (local.get $out)
+            (call $clamp2
+              (f64x2.add (v128.load offset=64 (local.get $out)) (f64x2.mul (v128.load offset=32 (local.get $st)) (f64x2.splat (f64.const 0.18))))
+              (v128.const f64x2 0.02 0.02) (v128.const f64x2 0.96 0.96)))
           (f64.store offset=80 (local.get $out) (call $clamp (f64.add (f64.load offset=80 (local.get $out)) (f64.mul (f64.load offset=48 (local.get $st)) (f64.const 0.18))) (f64.const 0.02) (f64.const 0.96)))
 
           (call $jitter_rgb (i32.add (local.get $out) (i32.const 88))
             (f64.load offset=96 (local.get $lin)) (f64.load offset=104 (local.get $lin)) (f64.load offset=112 (local.get $lin)) (local.get $mut) (f64.const 0.02) (f64.const 0.96))
-          (f64.store offset=88 (local.get $out) (call $clamp (f64.add (f64.load offset=88 (local.get $out)) (f64.mul (f64.load offset=32 (local.get $st)) (f64.const 0.18))) (f64.const 0.02) (f64.const 0.96)))
-          (f64.store offset=96 (local.get $out) (call $clamp (f64.add (f64.load offset=96 (local.get $out)) (f64.mul (f64.load offset=40 (local.get $st)) (f64.const 0.18))) (f64.const 0.02) (f64.const 0.96)))
+          (v128.store offset=88 (local.get $out)
+            (call $clamp2
+              (f64x2.add (v128.load offset=88 (local.get $out)) (f64x2.mul (v128.load offset=32 (local.get $st)) (f64x2.splat (f64.const 0.18))))
+              (v128.const f64x2 0.02 0.02) (v128.const f64x2 0.96 0.96)))
           (f64.store offset=104 (local.get $out) (call $clamp (f64.add (f64.load offset=104 (local.get $out)) (f64.mul (f64.load offset=48 (local.get $st)) (f64.const 0.18))) (f64.const 0.02) (f64.const 0.96)))
 
           (local.set $isTerr
@@ -246,8 +273,12 @@
                   (f64.store offset=256 (local.get $out) (local.get $angHi))
                   (f64.store offset=264 (local.get $out) (call $clamp (f64.mul (f64.load offset=160 (local.get $lin)) (call $lerp (f64.const 1.0) (f64.const 0.9) (local.get $rug))) (f64.const 0.3) (f64.const 0.92)))
                   (f64.store offset=272 (local.get $out) (call $clamp (f64.add (f64.add (f64.load offset=168 (local.get $lin)) (f64.mul (local.get $rug) (f64.const 0.1))) (call $pcg_range (f64.const -0.08) (f64.const 0.08))) (f64.const -0.95) (f64.const 0.95)))
-                  (f64.store offset=280 (local.get $out) (call $clamp (f64.mul (f64.load offset=176 (local.get $lin)) (call $lerp (f64.const 0.75) (f64.const 1.18) (local.get $moist))) (f64.const 0.2) (f64.const 3.2)))
-                  (f64.store offset=288 (local.get $out) (call $clamp (f64.mul (f64.load offset=184 (local.get $lin)) (call $lerp (f64.const 0.65) (f64.const 1.0) (local.get $moist))) (f64.const 0.2) (f64.const 1.0)))
+                  (v128.store offset=280 (local.get $out)
+                    (call $clamp2
+                      (f64x2.mul
+                        (v128.load offset=176 (local.get $lin))
+                        (call $lerp2 (v128.const f64x2 0.75 0.65) (v128.const f64x2 1.18 1.0) (local.get $moist)))
+                      (v128.const f64x2 0.2 0.2) (v128.const f64x2 3.2 1.0)))
                   (i32.store offset=28 (local.get $out) (call $clamp_i (call $round_pos (call $lerp (f64.const 22.0) (f64.const 42.0) (local.get $rug))) (i32.const 8) (i32.const 75)))
                   (local.set $dens (call $round_pos (call $lerp (f64.const 18.0) (f64.const 96.0) (f64.mul (local.get $diversity) (f64.add (f64.const 0.35) (f64.mul (f64.const 0.65) (local.get $moist)))))))
                   (i32.store offset=40 (local.get $out) (if (result i32) (i32.gt_s (local.get $dens) (i32.const 6)) (then (local.get $dens)) (else (i32.const 6))))
