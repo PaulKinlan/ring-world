@@ -277,4 +277,46 @@ describe('audio-stings flag (#1401)', () => {
     dispose?.();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
   });
+
+  it('defers stings-boot on bare / until gesture, captions enable, or discovery and cleans up on early stop (#6849)', async () => {
+    vi.useFakeTimers();
+    const spec = fakeSpec();
+    const { win, doc, docListeners, contexts } = fakeEnv();
+    const readCurrentView = vi.fn(() => ({ timeS: 32_832 }));
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] }),
+      readCurrentView,
+      sim: { on: () => () => {} },
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const dispose = flag.apply?.(app);
+    if (dispose) cleanups.push(dispose);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(readCurrentView).not.toHaveBeenCalled();
+    expect(contexts).toHaveLength(0);
+
+    // Enabling Audio Captions wakes stings-boot pre-gesture.
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-captions-change', { detail: { enabled: true } }),
+    );
+    await vi.waitFor(() => expect(readCurrentView).toHaveBeenCalled(), { timeout: 5_000 });
+    expect(contexts).toHaveLength(0);
+    dispose?.();
+    expect(docListeners.get('arcward:audio-captions-change')?.size ?? 0).toBe(0);
+
+    // Stopping before any wakeup removes listeners and ignores subsequent gestures/events.
+    readCurrentView.mockClear();
+    const disposeEarly = flag.apply?.(app);
+    if (disposeEarly) cleanups.push(disposeEarly);
+    disposeEarly?.();
+    doc.dispatchEvent(
+      new CustomEvent('arcward:audio-captions-change', { detail: { enabled: true } }),
+    );
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(readCurrentView).not.toHaveBeenCalled();
+    expect(contexts).toHaveLength(0);
+  });
 });
