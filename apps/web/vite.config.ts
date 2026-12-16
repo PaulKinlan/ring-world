@@ -8,6 +8,7 @@ import { defineConfig, type InlineConfig, type Plugin, build as viteBuild } from
 import { benchmarksDataPlugin } from './dev/benchmarks.ts';
 import { changelogPlugin } from './dev/changelog.ts';
 import { collectorProxy } from './dev/collector-proxy.ts';
+import { cssStrip } from './dev/css-strip.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
@@ -228,6 +229,7 @@ export default defineConfig(({ command }) => {
           ]
         : [
             sharedWorkers(import.meta.dirname, define),
+            cssStrip(),
             wgslStrip(),
             surfaces(repo),
             models(repo),
