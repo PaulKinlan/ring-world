@@ -161,6 +161,8 @@ export function remoteUrl(a: LogsArgs): string {
   if (a.command === 'events' && a.name) p.set('name', a.name);
   if (a.command === 'reports' && a.type) p.set('type', a.type);
   if (a.command === 'slow' || a.command === 'frames') p.set('budget', String(a.budget));
+  if (['errors', 'events', 'slow'].includes(a.command) && (a.automation || !a.preview))
+    p.set('automation', a.automation ?? 'human');
   return `${base}/admin/api/${a.command}?${p}`;
 }
 

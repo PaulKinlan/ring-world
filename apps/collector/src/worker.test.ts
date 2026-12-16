@@ -997,7 +997,8 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
     expect(probe.statusCode).toBe(101);
 
     const wsOrigin = `ws://${w.url.host}`;
-    const clientA = await openRealWs(`${wsOrigin}${shardPath}`);
+    // Exercise the ignored agent claim on the same 101 that must relay a human pose.
+    const clientA = await openRealWs(`${wsOrigin}${shardPath}?authorId=agent:claude:spoof`);
     const clientB = await openRealWs(`${wsOrigin}${shardPath}`);
     try {
       const welcomeA = await clientA.nextJson((m) => m.type === 'welcome');
@@ -1107,20 +1108,19 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
       }),
     });
     expect(postHb.status).toBe(200);
-    const delHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat?authorId=guest:e2e-http', {
+    const cookie = postHb.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    const delHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
       method: 'DELETE',
+      headers: { Cookie: cookie },
     });
-    expect(delHb.status).toBe(200);
+    expect(await delHb.json()).toEqual({ ok: true, removed: true });
   });
 
-  it('rejects cross-origin Origin (403), spoofed agent: authorId (403), spoofed agent heartbeats/deletes (403), and non-upgrade (426) in workerd', async () => {
+  it('rejects cross-origin and non-upgrades and ignores client agent claims in workerd', async () => {
     const crossOrigin = await probeWsUpgradeStatus(w.url, shardPath, {
       Origin: 'https://evil.example',
     });
     expect(crossOrigin.statusCode).toBe(403);
-
-    const spoofed = await probeWsUpgradeStatus(w.url, `${shardPath}?authorId=agent:claude:spoof`);
-    expect(spoofed.statusCode).toBe(403);
 
     const noUpgrade = await w.fetch(shardPath);
     expect(noUpgrade.status).toBe(426);
@@ -1137,15 +1137,14 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
         activity: 'surveying',
       }),
     });
-    expect(spoofedAgentHb.status).toBe(403);
+    expect(spoofedAgentHb.status).toBe(200);
     await spoofedAgentHb.arrayBuffer();
 
     const spoofedAgentDel = await w.fetch(
       '/_/w/amber-hollow/presence/heartbeat?authorId=agent:claude:spoof',
       { method: 'DELETE' },
     );
-    expect(spoofedAgentDel.status).toBe(403);
-    await spoofedAgentDel.arrayBuffer();
+    expect(await spoofedAgentDel.json()).toEqual({ ok: true, removed: false });
 
     const crossOriginHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
       method: 'POST',

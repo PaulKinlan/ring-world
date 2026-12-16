@@ -355,7 +355,11 @@ export async function planBatch(
           table: 'errors',
           values: {
             id: crypto.randomUUID(),
-            fingerprint: await fingerprint(r.msg, fingerprintStack),
+            fingerprint: await fingerprint(
+              r.msg,
+              fingerprintStack,
+              typeof r.d?.automated === 'boolean' ? r.d.automated : undefined,
+            ),
             first_seen: now,
             last_seen: now,
             count: 1,

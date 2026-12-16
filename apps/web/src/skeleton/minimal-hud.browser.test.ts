@@ -40,7 +40,10 @@ import firstLapFlag from '../flags/web-first-lap.ts';
 import seasonLookFlag from '../flags/web-season-look.ts';
 import vistaHuntsFlag from '../flags/web-vista-hunts.ts';
 import worldLabFlag from '../flags/world-lab.ts';
+import { attachLivePresence } from '../live-presence/boot.ts';
 import { installMobileShell } from '../mobile/shell.ts';
+import { mountReportPanel } from '../player-reports/panel.ts';
+import { mountWaterHouseUi } from '../ring-repairs/water-house-ui.ts';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
 class FakeWorker extends EventTarget {
@@ -136,7 +139,10 @@ afterEach(async () => {
   await page.viewport(1440, 900);
 });
 
-async function bootRoute(search: string, { settle = true } = {}): Promise<Skeleton> {
+async function bootRoute(
+  search: string,
+  { settle = true, pathname = '/' } = {},
+): Promise<Skeleton> {
   const canvas = document.createElement('canvas');
   const message = document.createElement('div');
   document.body.append(canvas, message);
@@ -145,7 +151,7 @@ async function bootRoute(search: string, { settle = true } = {}): Promise<Skelet
     {
       canvas,
       message,
-      location: { pathname: '/', search, hash: '' },
+      location: { pathname, search, hash: '' },
       history: { replaceState: () => {}, state: null },
       workers,
       hasWebGPU: true,
@@ -175,7 +181,101 @@ async function bootRoute(search: string, { settle = true } = {}): Promise<Skelet
   return skeleton;
 }
 
+function checkHud(label: string): void {
+  const boxes = [
+    ...document.querySelectorAll(
+      '.aw-panel, .aw-first-light, .aw-water-house, .aw-lock-hint.aw-show, .aw-sw-entry__pill, .aw-report-trigger, .aw-eh-trigger, .aw-sd-pill, .aw-se-pill, .aw-live-presence',
+    ),
+  ].flatMap((el) => {
+    const rect = visibleRect(el);
+    return rect ? [{ id: el.getAttribute('data-panel') ?? el.className, rect }] : [];
+  });
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) {
+      expect
+        .soft(rectsOverlap(a.rect, b.rect, 0), `${label}: ${a.id} intersects ${b.id}`)
+        .toBe(false);
+    }
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    '.aw-water-house button, .aw-privacy-trigger, .aw-privacy-card button, .aw-tooldock-open, .aw-fl-dismiss, .aw-report-trigger, .aw-sw-entry__pill, .aw-live-presence button',
+  )) {
+    const r = visibleRect(button);
+    if (!r) continue;
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    expect
+      .soft(button.contains(hit), `${label}: ${button.textContent} blocked by ${hit?.className}`)
+      .toBe(true);
+  }
+}
+
 describe('minimal default HUD on bare / (#5224)', () => {
+  it('prioritizes the doorway over tips and keeps Privacy reachable with captions (#6894)', async () => {
+    sk = await bootRoute('?telemetry=off');
+    const fl = attachFirstLight(sk.app, { getRingContext: () => null });
+    const task = mountWaterHouseUi(document, {
+      onScan: vi.fn(),
+      onWork: vi.fn(),
+      onWaypoint: vi.fn(),
+      onLookArch: vi.fn(),
+    });
+    try {
+      const privacy = document.querySelector<HTMLButtonElement>('.aw-privacy-trigger');
+      const captions = document.querySelector<HTMLElement>('.aw-p-audio-captions');
+      const cue = captions?.querySelector<HTMLElement>('.aw-cap-pill');
+      assert(privacy && captions && cue);
+      captions.hidden = cue.hidden = false;
+      cue.textContent = 'Water flowing nearby';
+      if (privacy.getAttribute('aria-expanded') !== 'true') privacy.click();
+      task.update({
+        visible: true,
+        phase: 'threshold',
+        ringKey: 'sill-weir',
+        faultId: 'weir',
+        heading: 'Water House',
+        segmentTitle: 'Inlet',
+        subtitle: 'Isolate the bus to begin repairs.',
+        distanceLabel: '',
+        directionLabel: '',
+        atDoorThreshold: true,
+        inSiteRadius: true,
+        insideWalls: true,
+        previewBlocked: false,
+        scanned: false,
+        scanSummary: 'Inlet scan',
+        completed: false,
+        stepsDone: 0,
+        stepsTotal: 3,
+        nextStepLabel: 'Isolate bus',
+        cooldownLeftS: 0,
+        canWork: true,
+        workActionLabel: 'Isolate bus',
+        showLookArch: false,
+        replayUrl: '',
+        statusMessage: 'Ready',
+      });
+      for (const [w, h] of [
+        [1440, 900],
+        [768, 432],
+        [390, 844],
+      ] as const) {
+        await page.viewport(w, h);
+        await new Promise((r) => setTimeout(r, 60));
+        expect.soft(visibleRect(document.querySelector('.aw-first-light'))).toBeNull();
+        expect(visibleRect(task.root)).not.toBeNull();
+        expect(visibleRect(captions)).not.toBeNull();
+        checkHud(`${w}x${h}`);
+      }
+      task.update(null);
+      privacy.focus();
+      privacy.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(document.activeElement).toBe(privacy);
+      expect(visibleRect(document.querySelector('.aw-first-light'))).not.toBeNull();
+    } finally {
+      task.destroy();
+      fl.stop();
+    }
+  });
   it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at desktop, landscape and portrait sizes', async () => {
     await page.viewport(1440, 900);
     sk = await bootRoute('?telemetry=off');
@@ -303,6 +403,92 @@ describe('minimal default HUD on bare / (#5224)', () => {
         }
       }
     }
+  });
+
+  it('keeps Report and Back to solo in reach on a shared arrival (#6894)', async () => {
+    const pathname = '/w/sill-weir/fon-bol/21.855,-29.768';
+    sk = await bootRoute('?flags=no-live-presence,shared-edits&telemetry=off', { pathname });
+    // Presence reads the window pathname rather than the skeleton's injected location.
+    const presence = attachLivePresence(sk.app, {
+      pathname,
+      manualTickOnly: true,
+      createSocket: vi.fn(),
+    });
+    const report = mountReportPanel({ doc: document, candidates: () => [], send: vi.fn() });
+    try {
+      const back = await vi.waitFor(() => {
+        const button = document.querySelector<HTMLButtonElement>(
+          '.aw-sw-entry[data-mode="shared"] button',
+        );
+        assert(button);
+        return button;
+      });
+      for (const [w, h] of [
+        [1440, 900],
+        [768, 432],
+        [390, 844],
+      ] as const) {
+        await page.viewport(w, h);
+        await new Promise((r) => setTimeout(r, 60));
+        expect(visibleRect(document.querySelector('.aw-live-presence'))).not.toBeNull();
+        expect(visibleRect(back)).not.toBeNull();
+        expect(visibleRect(report.trigger)).not.toBeNull();
+        checkHud(`shared ${w}x${h}`);
+      }
+      report.trigger.focus();
+      report.trigger.click();
+      expect(report.dialog.open).toBe(true);
+      report.dialog.close();
+      await vi.waitFor(() => expect(document.activeElement).toBe(report.trigger));
+    } finally {
+      report.destroy();
+      presence.stop();
+    }
+  });
+
+  it('moves focus into idle Craft from Tools and returns it on collapse (#6894)', async () => {
+    sk = await bootRoute('?telemetry=off');
+    const tools = document.querySelector<HTMLButtonElement>('.aw-tooldock-open');
+    const craft = document.querySelector<HTMLButtonElement>('.aw-p-craft .aw-collapse');
+    assert(tools && craft);
+    expect(visibleRect(craft)).toBeNull();
+    tools.focus();
+    tools.click();
+    const action = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        'dialog[open] button[data-tool-id="craft"]',
+      );
+      assert(button);
+      return button;
+    });
+    action.click();
+    await vi.waitFor(() => expect(document.activeElement).toBe(craft));
+    expect(visibleRect(craft)).not.toBeNull();
+    craft.click();
+    expect(visibleRect(craft)).toBeNull();
+    expect(document.activeElement).toBe(tools);
+  });
+
+  it('opens tucked History from Tools search and returns keyboard focus (#6894)', async () => {
+    sk = await bootRoute('?telemetry=off');
+    const tools = document.querySelector<HTMLButtonElement>('.aw-tooldock-open');
+    assert(tools);
+    await vi.waitFor(() => expect(document.querySelector('.aw-eh-trigger')).not.toBeNull());
+    expect(visibleRect(document.querySelector('.aw-eh-trigger'))).toBeNull();
+    tools.focus();
+    tools.click();
+    const search = await vi.waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>('dialog[open] .aw-tooldock-search');
+      assert(input);
+      return input;
+    });
+    search.value = 'Exploration History';
+    search.dispatchEvent(new Event('input'));
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const history = document.querySelector<HTMLDialogElement>('.aw-eh-dialog[open]');
+    assert(history);
+    history.close();
+    await vi.waitFor(() => expect(document.activeElement).toBe(tools));
   });
 
   it('opens tucked bare-core & lazy panels cleanly via Tools and Options arcward:open-tool without page reload', async () => {

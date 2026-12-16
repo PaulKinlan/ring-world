@@ -8,6 +8,7 @@ import {
   COLD_BOOT_BUDGET_BYTES,
   checkBundleBudget,
   didWebBuildSucceed,
+  MAX_INITIAL_PRELOAD_ASSETS,
   runPostBuildBundleBudget,
 } from './bundle-budget.ts';
 import { checkDeadPassesAndExports, LEGACY_UNREFERENCED_PASSES } from './dead-code.ts';
@@ -79,6 +80,26 @@ describe('anti-bloat ratchets (#5445)', () => {
       );
     });
 
+    it('enforces the initial preload asset count ceiling (#6943)', () => {
+      const chunk = 'export const x = 1;\n';
+      const files: Record<string, string> = {};
+      const links: string[] = [];
+      for (let i = 0; i < 9; i++) {
+        links.push(`<link rel="modulepreload" href="/assets/p-${i}.js">`);
+        files[`apps/web/dist/assets/p-${i}.js`] = chunk;
+      }
+      files['apps/web/dist/index.html'] =
+        `<!doctype html><html><head>${links.join('')}</head></html>`;
+      withTempRepo(files, (root) => {
+        const errs = checkBundleBudget(root, {
+          requireDist: true,
+          budgets: { initialHtmlAndPreloadGz: 50_000, onboardingBootGz: 50_000 },
+        });
+        expect(errs).toHaveLength(1);
+        expect(errs[0]).toContain('9 initial preload items (budget 8');
+      });
+    });
+
     it('skips missing dist cleanly unless requireDist is true', () => {
       withTempRepo({ 'apps/web/src/main.ts': 'export const ok = true;\n' }, (root) => {
         expect(checkBundleBudget(root)).toEqual([]);
@@ -90,7 +111,9 @@ describe('anti-bloat ratchets (#5445)', () => {
 
     it('exports positive explicit COLD_BOOT_BUDGET_BYTES ceilings', () => {
       expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(60_000);
-      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(75_000);
+      expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeLessThanOrEqual(72_500);
+      expect(MAX_INITIAL_PRELOAD_ASSETS).toBeGreaterThanOrEqual(6);
+      expect(MAX_INITIAL_PRELOAD_ASSETS).toBeLessThanOrEqual(8);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(40_000);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeLessThanOrEqual(48_000);
       expect(COLD_BOOT_BUDGET_BYTES.bootFeaturesGz).toBeGreaterThan(45_000);
@@ -424,7 +447,12 @@ describe('anti-bloat ratchets (#5445)', () => {
             readSnapshotText(file);
           }
         }
-        const opts: RatchetOptions = { deadCode: { checkGitNewFiles: false } };
+        // Phase 2a runs `@arcward/web:build` concurrently with `@arcward/tool-check:test:node`;
+        // isolate live source ratchets from parallel `apps/web/dist/` writes (#7043).
+        const opts: RatchetOptions = {
+          skipBundleBudget: true,
+          deadCode: { checkGitNewFiles: false },
+        };
         const cpu0 = process.cpuUsage();
         errs = runRatchets(REPO_ROOT, opts);
         const cpu = process.cpuUsage(cpu0);
@@ -432,6 +460,25 @@ describe('anti-bloat ratchets (#5445)', () => {
       });
       expect(errs).toEqual([]);
       expect(cpuMs).toBeLessThan(250);
+    });
+
+    it('ignores transient apps/web/dist mismatches when skipBundleBudget is true (#7043)', () => {
+      withTempRepo(
+        {
+          'apps/web/dist/index.html':
+            '<!doctype html><html><head><script type="module" src="/assets/stale-hash.js"></script></head></html>\n',
+        },
+        (root) => {
+          expect(
+            runRatchets(root, {
+              skipBundleBudget: true,
+              deadCode: { checkGitNewFiles: false },
+            }),
+          ).toEqual([]);
+          const distErrs = runRatchets(root, { deadCode: { checkGitNewFiles: false } });
+          expect(distErrs.some((e) => e.includes('stale-hash.js'))).toBe(true);
+        },
+      );
     });
   });
 });

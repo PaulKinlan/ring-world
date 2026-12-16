@@ -141,6 +141,7 @@ export function startHub(opts: HubOptions): Hub {
   const allowCrashReplay = safeOpts.allowCrashReplayUpload ?? (dev || isPreviewHostname());
   let crashReplayProvider: (() => string | undefined) | null = null;
   let ctx = safeContext(safeOpts.ctx);
+  const client = sessionClient();
 
   const errorConsoleSink = createTick0ErrorConsoleSink();
   const sinks: Sink[] = [errorConsoleSink];
@@ -250,6 +251,17 @@ export function startHub(opts: HubOptions): Hub {
         continue;
       }
       if (r.k !== 'error') continue;
+      // The collector groups errors across sessions. Carry the cohort on every
+      // error so a later batch (or another isolate) cannot merge agents into players.
+      if (client.automated !== undefined && (r.d === undefined || isPlainObject(r.d))) {
+        const d = { ...r.d, automated: client.automated };
+        const encoded = safeJson(d);
+        if (encoded !== undefined && utf8Length(encoded) <= COLLECTOR_MAX_DATA_BYTES) {
+          out ??= records.slice();
+          r = { ...r, d };
+          out[i] = r;
+        }
+      }
       if (allowCrashReplay && telemetry && crashReplayProvider) {
         const existingData = isPlainObject(r.d) ? r.d : undefined;
         if (!existingData || !Object.hasOwn(existingData, 'replay')) {
@@ -422,7 +434,7 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   // `automated` lets the admin API's `players=1` filter drop agents' test sessions (#5921).
-  obs.event('obs.start', { telemetry, dev, automated: isAutomated() });
+  obs.event('obs.start', { telemetry, dev, ...client });
 
   void import('./hub-lazy.ts').then(
     (mod) => {
@@ -529,6 +541,41 @@ export function startHub(opts: HubOptions): Hub {
       }
     },
   };
+}
+
+/** Coarse device class only (design 32). Never send the UA, model or patch version. */
+function sessionClient() {
+  try {
+    const nav = globalThis.navigator as Navigator | undefined;
+    const ua = nav?.userAgent ?? '';
+    const webdriver = typeof nav?.webdriver === 'boolean' ? nav.webdriver : undefined;
+    const automated = /HeadlessChrome\//i.test(ua) || webdriver;
+    let browser: string | undefined;
+    for (const [brand, pattern] of [
+      ['Edge', /Edg(?:A|iOS)?\/(\d{1,4})/],
+      ['Firefox', /(?:Firefox|FxiOS)\/(\d{1,4})/],
+      ['Chrome', /(?:Chrome|CriOS)\/(\d{1,4})/],
+      ['Safari', /Version\/(\d{1,4}).*Safari\//],
+    ] as const) {
+      const major = pattern.exec(ua)?.[1];
+      if (major) {
+        browser = `${brand}/${major}`;
+        break;
+      }
+    }
+    const platform = ua.includes('Android')
+      ? 'Android'
+      : /iPhone|iPad|Windows|CrOS|Macintosh|Linux/.exec(ua)?.[0];
+    return {
+      automated,
+      webdriver,
+      browser,
+      platform,
+      hardwareConcurrency: nav?.hardwareConcurrency,
+    };
+  } catch {
+    return { automated: isAutomated() || undefined };
+  }
 }
 
 /** True when the browser is driven by automation (`navigator.webdriver`, set by WebDriver tools). */

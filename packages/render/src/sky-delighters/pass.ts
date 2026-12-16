@@ -6,7 +6,6 @@
 // only for visible delighters (`0` draw calls when none overlap the viewport or in bright day).
 import {
   absS,
-  FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type RenderPass,
   type RenderPassFactory,
@@ -14,16 +13,35 @@ import {
 } from '@arcward/core';
 import { createLightSample, dayFractionAt } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { writeSkyCameraUniforms } from '../sky/geometry.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
+import { createCameraFrustumBasis, fillCameraFrustumBasis } from './bounds.ts';
+import { packDelighterHeaderAndScissor, packDelighterQuads } from './pass-pack.ts';
 import {
-  createCameraFrustumBasis,
-  fillCameraFrustumBasis,
-  projectConeNdcBounds,
-} from './bounds.ts';
-import delightersBodyWgsl from './delighters.wgsl?raw';
+  BUFFER_USAGE_COPY_DST,
+  BUFFER_USAGE_UNIFORM,
+  buildSkyDelightersShaderWgsl,
+  COLOR_TARGETS,
+  createDelighterBindGroupLayout,
+  DEPTH_STENCIL_STATE,
+  flag,
+  HEADER_VEC4S,
+  hasValidDelighterEncodeInputs,
+  QUAD_KIND_SISTER,
+  QUAD_KIND_STORM,
+  QUAD_VEC4S,
+  resolveDelighterSpecSlot,
+  SKY_DELIGHTERS_HDR_CAP,
+  SKY_DELIGHTERS_PASS_ORDER,
+  SKY_DELIGHTERS_SHADER_F16_WGSL,
+  SKY_DELIGHTERS_SHADER_WGSL,
+  type SkyDelightersDebugOverride,
+  type SkyDelightersPassOptions,
+  SPEC_SLOT_COUNT,
+  UNIFORM_BYTES,
+  UNIFORM_FLOATS,
+} from './pass-shared.ts';
 import {
   computeNightGain,
   computeSisterRings,
@@ -34,122 +52,19 @@ import {
   evaluateArchStormsInto,
   evaluateCoronaInto,
   evaluateMeteorsInto,
-  MAX_ARCH_STORMS,
-  MAX_METEOR_SLOTS,
-  MAX_SISTER_RINGS,
   type SisterRingSpec,
 } from './schedule.ts';
 
-/** Feature flag gating this pass (`?flags=sky-delighters`). */
-export const flag = 'sky-delighters';
-
-/** Runs immediately after `SkyPass` (260) and before `scene-copy` (270) / `atmosphere` (300). */
-export const SKY_DELIGHTERS_PASS_ORDER = 265;
-/** Hue-preserving HDR radiance ceiling matching `delighters.wgsl` `SKY_DELIGHTERS_HDR_CAP`. */
-export const SKY_DELIGHTERS_HDR_CAP = 6.0;
-
-// Numeric WebGPU bitflags so pure Node tests run cleanly without DOM/WebGPU globals.
-const SHADER_STAGE_VERTEX = 0x1;
-const SHADER_STAGE_FRAGMENT = 0x2;
-const BUFFER_USAGE_UNIFORM = 0x40;
-const BUFFER_USAGE_COPY_DST = 0x8;
-
-const DELIGHTERS_F32_HEADER = ['alias sdf16 = f32;', 'alias sdvec3 = vec3<f32>;'].join('\n');
-const DELIGHTERS_F16_HEADER = [
-  'enable f16;',
-  'alias sdf16 = f16;',
-  'alias sdvec3 = vec3<f16>;',
-].join('\n');
-
-/**
- * Composes the full WGSL source for `SkyDelightersPass`, enabling `shader-f16` aliases when
- * supported and falling back to pure `f32` otherwise.
- */
-export function buildSkyDelightersShaderWgsl(useF16: boolean): string {
-  return `${useF16 ? DELIGHTERS_F16_HEADER : DELIGHTERS_F32_HEADER}\n${FRAME_UNIFORMS_WGSL}\n${delightersBodyWgsl}`;
-}
-
-/** Full composed `f32` WGSL source for the sky delighters pass. */
-export const SKY_DELIGHTERS_SHADER_WGSL = buildSkyDelightersShaderWgsl(false);
-/** Full composed `shader-f16` WGSL source for the sky delighters pass. */
-export const SKY_DELIGHTERS_SHADER_F16_WGSL = buildSkyDelightersShaderWgsl(true);
-
-const MAX_QUADS = MAX_SISTER_RINGS + MAX_METEOR_SLOTS + MAX_ARCH_STORMS + 1; // 9
-const HEADER_VEC4S = 2;
-const QUAD_VEC4S = 5;
-const QUAD_FLOATS = QUAD_VEC4S * 4; // 20
-const UNIFORM_VEC4S = HEADER_VEC4S + MAX_QUADS * QUAD_VEC4S; // 47
-const UNIFORM_FLOATS = UNIFORM_VEC4S * 4; // 188
-const UNIFORM_BYTES = UNIFORM_FLOATS * 4; // 752
-
-const QUAD_KIND_SISTER = 0;
-const QUAD_KIND_METEOR = 1;
-const QUAD_KIND_STORM = 2;
-const QUAD_KIND_CORONA = 3;
-
-// Specialized pipeline slots: sister(0/1 = archInside false/true), storm(2/3), meteor(4), corona(5).
-const SPEC_SLOT_COUNT = 6;
-const COLOR_TARGETS: GPUColorTargetState[] = [
-  {
-    format: SCENE_COLOR_FORMAT,
-    blend: {
-      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-    },
-  },
-];
-const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
-  format: SCENE_DEPTH_FORMAT,
-  depthWriteEnabled: false,
-  depthCompare: 'equal',
+export {
+  buildSkyDelightersShaderWgsl,
+  flag,
+  SKY_DELIGHTERS_HDR_CAP,
+  SKY_DELIGHTERS_PASS_ORDER,
+  SKY_DELIGHTERS_SHADER_F16_WGSL,
+  SKY_DELIGHTERS_SHADER_WGSL,
+  type SkyDelightersDebugOverride,
+  type SkyDelightersPassOptions,
 };
-
-export interface SkyDelightersPassOptions {
-  /** Freeze shooting-star motion, arch-storm pulsing, and sky precession (`prefers-reduced-motion`). */
-  readonly reducedMotion?: boolean;
-}
-
-export interface SkyDelightersDebugOverride {
-  /** Override night visibility in `[0, 1]` for deterministic tests/workbenches. */
-  readonly nightGain?: number;
-  /** Override partial-eclipse `sunVisible` in `[0, 1]` for deterministic corona tests. */
-  readonly sunVisible?: number;
-  /** Override shadow-square contact limb (`+1` dusk ingress, `-1` dawn egress) for tests. */
-  readonly eclipseEdgeSign?: number;
-}
-
-function writeNormalizedCrossFallback(
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  out: Float32Array,
-  offset: number,
-): void {
-  let x = ay * bz - az * by;
-  let y = az * bx - ax * bz;
-  let z = ax * by - ay * bx;
-  let len = Math.hypot(x, y, z);
-  if (!Number.isFinite(len) || len <= 1e-4) {
-    // Fallback cross against (0, 1, 0), or (1, 0, 0) if `a` aligns with +Y/-Y.
-    if (Math.abs(ay) < 0.9) {
-      x = -az;
-      y = 0;
-      z = ax;
-    } else {
-      x = 0;
-      y = az;
-      z = -ay;
-    }
-    len = Math.hypot(x, y, z);
-  }
-  const inv = len > 1e-6 ? 1 / len : 0;
-  out[offset] = inv > 0 ? x * inv : 0;
-  out[offset + 1] = inv > 0 ? y * inv : 1;
-  out[offset + 2] = inv > 0 ? z * inv : 0;
-}
 
 export class SkyDelightersPass implements RenderPass {
   /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
@@ -187,6 +102,7 @@ export class SkyDelightersPass implements RenderPass {
   #resolveDestroyWaiter: (() => void) | null = null;
   readonly #segFirst = new Int32Array(4);
   readonly #segCount = new Int32Array(4);
+  readonly #scissor = new Int32Array(4);
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
@@ -272,21 +188,7 @@ export class SkyDelightersPass implements RenderPass {
         label: useF16 ? 'sky-delighters-f16' : 'sky-delighters',
         code: useF16 ? SKY_DELIGHTERS_SHADER_F16_WGSL : SKY_DELIGHTERS_SHADER_WGSL,
       });
-      const layout = device.createBindGroupLayout({
-        label: 'sky-delighters',
-        entries: [
-          {
-            binding: 0,
-            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 1,
-            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-        ],
-      });
+      const layout = createDelighterBindGroupLayout(device);
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const desc: GPURenderPipelineDescriptor = {
         label: 'sky-delighters',
@@ -359,25 +261,7 @@ export class SkyDelightersPass implements RenderPass {
       !pipeline ||
       !paramsBuffer ||
       !ring ||
-      !(ring.radiusM > 0) ||
-      !Number.isFinite(ring.radiusM) ||
-      !(ring.widthM > 0) ||
-      !Number.isFinite(ring.widthM) ||
-      !(ring.circumferenceM > 0) ||
-      !Number.isFinite(ring.circumferenceM) ||
-      !Number.isFinite(timeS) ||
-      !Number.isFinite(ctx.view.ts0) ||
-      !Number.isFinite(ctx.view.s) ||
-      !Number.isFinite(ctx.view.u) ||
-      !Number.isFinite(ctx.view.h) ||
-      !Number.isFinite(ctx.view.yaw) ||
-      !Number.isFinite(ctx.view.pitch) ||
-      !Number.isFinite(ctx.view.fovRad) ||
-      !(ctx.view.fovRad > 0) ||
-      !(ctx.width >= 1) ||
-      !Number.isFinite(ctx.width) ||
-      !(ctx.height >= 1) ||
-      !Number.isFinite(ctx.height)
+      !hasValidDelighterEncodeInputs(ring, timeS, ctx)
     ) {
       return;
     }
@@ -477,288 +361,33 @@ export class SkyDelightersPass implements RenderPass {
     }
 
     const d = this.#uniforms;
-    let quadCount = 0;
-
-    // 1. Distant sister rings (pre-transformed from inertial frame into local sky frame on CPU).
-    const sisterFirst = 0;
-    if (nightGain > 0.001 && this.#sisters.length > 0) {
-      const ca = Math.cos(inertialAngle);
-      const sa = Math.sin(inertialAngle);
-      for (let i = 0; i < this.#sisters.length && quadCount < MAX_QUADS; i++) {
-        const sRing = this.#sisters[i];
-        if (!sRing || sRing.brightness <= 0.001) continue;
-        // R(+inertialAngle) maps inertial `centerDir` so `dot(dir, cLocal) == dot(R(-a)*dir, centerDir)`.
-        const cx = ca * sRing.centerDir[0] + sa * sRing.centerDir[2];
-        const cy = sRing.centerDir[1];
-        const cz = -sa * sRing.centerDir[0] + ca * sRing.centerDir[2];
-        const qOff = 8 + quadCount * QUAD_FLOATS;
-        const boundRad = Math.min(sRing.angularRadiusRad * 1.45 + 0.02, 1.5);
-        if (!projectConeNdcBounds(this.#frustum, cx, cy, cz, boundRad, d, qOff)) continue;
-
-        const ax = ca * sRing.axis[0] + sa * sRing.axis[2];
-        const ay = sRing.axis[1];
-        const az = -sa * sRing.axis[0] + ca * sRing.axis[2];
-        const dotAC = ax * cx + ay * cy + az * cz;
-        let px = ax - cx * dotAC;
-        let py = ay - cy * dotAC;
-        let pz = az - cz * dotAC;
-        const pLen = Math.hypot(px, py, pz);
-        if (pLen > 1e-4) {
-          px /= pLen;
-          py /= pLen;
-          pz /= pLen;
-        } else {
-          writeNormalizedCrossFallback(cx, cy, cz, 0, 1, 0, d, qOff + 8);
-          px = d[qOff + 8] ?? 0;
-          py = d[qOff + 9] ?? 1;
-          pz = d[qOff + 10] ?? 0;
-        }
-        const foreshorten = Math.min(0.72, Math.max(0.16, Math.abs(dotAC)));
-        const brightGain = sRing.brightness * nightGain;
-
-        d[qOff + 4] = cx;
-        d[qOff + 5] = cy;
-        d[qOff + 6] = cz;
-        d[qOff + 7] = sRing.angularRadiusRad;
-        d[qOff + 8] = px;
-        d[qOff + 9] = py;
-        d[qOff + 10] = pz;
-        d[qOff + 11] = 1 / foreshorten;
-        d[qOff + 12] = sRing.tintRGB[0] * brightGain;
-        d[qOff + 13] = sRing.tintRGB[1] * brightGain;
-        d[qOff + 14] = sRing.tintRGB[2] * brightGain;
-        d[qOff + 15] = sRing.sunPhase;
-        d[qOff + 16] = QUAD_KIND_SISTER;
-        d[qOff + 17] = Math.cos(boundRad);
-        d[qOff + 18] = 0;
-        d[qOff + 19] = 0;
-        quadCount++;
-      }
-    }
-
-    const sisterCount = quadCount - sisterFirst;
-
-    // 2. Oblique grazing meteoroids (3-sphere capsule bound culled per slot).
-    const meteorFirst = quadCount;
-    if (activeMeteors > 0 && nightGain > 0.001) {
-      const tmp = this.#meteorRectTmp;
-      for (let i = 0; i < this.#meteors.length && quadCount < MAX_QUADS; i++) {
-        const m = this.#meteors[i];
-        if (!m?.active || Math.max(m.r, m.g, m.b) <= 0.001) continue;
-        const tailStart = Math.max(0, m.uHead - Math.max(m.tailFrac, 0.05));
-        const s0 = (tailStart - 0.08) * m.arcLenRad;
-        const s2 = (m.uHead + 0.08) * m.arcLenRad;
-        const sMid = 0.5 * (s0 + s2);
-        const halfArc = 0.5 * (s2 - s0);
-        const rCap = 0.032 + 0.125 * halfArc * halfArc;
-
-        const qOff = 8 + quadCount * QUAD_FLOATS;
-        let x0 = 1;
-        let y0 = 1;
-        let x1 = -1;
-        let y1 = -1;
-        let fullFallback = false;
-        for (let k = 0; k < 3; k++) {
-          const ang = k === 0 ? s0 : k === 1 ? sMid : s2;
-          const ca = Math.cos(ang);
-          const sa = Math.sin(ang);
-          if (
-            !projectConeNdcBounds(
-              this.#frustum,
-              m.startX * ca + m.tanX * sa,
-              m.startY * ca + m.tanY * sa,
-              m.startZ * ca + m.tanZ * sa,
-              rCap,
-              tmp,
-              0,
-            )
-          ) {
-            fullFallback = true;
-            break;
-          }
-          const tx0 = tmp[0] ?? -1;
-          const ty0 = tmp[1] ?? -1;
-          const tx1 = tmp[2] ?? 1;
-          const ty1 = tmp[3] ?? 1;
-          if (tx0 === -1 && ty0 === -1 && tx1 === 1 && ty1 === 1) {
-            fullFallback = true;
-            break;
-          }
-          if (tx0 < x0) x0 = tx0;
-          if (ty0 < y0) y0 = ty0;
-          if (tx1 > x1) x1 = tx1;
-          if (ty1 > y1) y1 = ty1;
-        }
-        if (!fullFallback && x0 < x1 && y0 < y1) {
-          d[qOff] = x0;
-          d[qOff + 1] = y0;
-          d[qOff + 2] = x1;
-          d[qOff + 3] = y1;
-        } else {
-          const cMid = Math.cos(sMid);
-          const sSin = Math.sin(sMid);
-          const mx = m.startX * cMid + m.tanX * sSin;
-          const my = m.startY * cMid + m.tanY * sSin;
-          const mz = m.startZ * cMid + m.tanZ * sSin;
-          const halfSpan = halfArc + 0.03;
-          if (!projectConeNdcBounds(this.#frustum, mx, my, mz, halfSpan, d, qOff)) continue;
-        }
-
-        const headAng = m.uHead * m.arcLenRad;
-        const ch = Math.cos(headAng);
-        const sh = Math.sin(headAng);
-        d[qOff + 4] = m.startX;
-        d[qOff + 5] = m.startY;
-        d[qOff + 6] = m.startZ;
-        d[qOff + 7] = m.arcLenRad;
-        d[qOff + 8] = m.tanX;
-        d[qOff + 9] = m.tanY;
-        d[qOff + 10] = m.tanZ;
-        d[qOff + 11] = m.uHead;
-        d[qOff + 12] = m.r;
-        d[qOff + 13] = m.g;
-        d[qOff + 14] = m.b;
-        d[qOff + 15] = m.tailFrac;
-        d[qOff + 16] = QUAD_KIND_METEOR;
-        d[qOff + 17] = m.startX * ch + m.tanX * sh;
-        d[qOff + 18] = m.startY * ch + m.tanY * sh;
-        d[qOff + 19] = m.startZ * ch + m.tanZ * sh;
-        quadCount++;
-      }
-    }
-
-    const meteorCount = quadCount - meteorFirst;
-
-    // 3. Distant dark-arch thunderstorm glows (tight 2.66*rad cone matches shader exp(-6.91) cutoff).
-    const stormFirst = quadCount;
-    if (activeStorms > 0) {
-      for (let i = 0; i < this.#storms.length && quadCount < MAX_QUADS; i++) {
-        const st = this.#storms[i];
-        if (!st?.active || Math.max(st.r, st.g, st.b) <= 0.001) continue;
-        const rad = Math.max(st.angularRadiusRad, 0.005);
-        const maxAng = Math.min(rad * 2.66, 3.0);
-        const qOff = 8 + quadCount * QUAD_FLOATS;
-        if (
-          !projectConeNdcBounds(
-            this.#frustum,
-            st.dirX,
-            st.dirY,
-            st.dirZ,
-            Math.min(maxAng + 0.012, 1.5),
-            d,
-            qOff,
-          )
-        ) {
-          continue;
-        }
-        d[qOff + 4] = st.dirX;
-        d[qOff + 5] = st.dirY;
-        d[qOff + 6] = st.dirZ;
-        d[qOff + 7] = rad;
-        d[qOff + 8] = st.r;
-        d[qOff + 9] = st.g;
-        d[qOff + 10] = st.b;
-        d[qOff + 11] = Math.cos(maxAng);
-        d[qOff + 12] = 1 / (rad * rad);
-        d[qOff + 13] = 0;
-        d[qOff + 14] = 0;
-        d[qOff + 15] = 0;
-        d[qOff + 16] = QUAD_KIND_STORM;
-        d[qOff + 17] = 0;
-        d[qOff + 18] = 0;
-        d[qOff + 19] = 0;
-        quadCount++;
-      }
-    }
-
-    const stormCount = quadCount - stormFirst;
-
-    // 4. Shadow-plate diamond-ring solar corona during partial occultation.
-    const coronaFirst = quadCount;
-    if (coronaStrength > 0.001 && quadCount < MAX_QUADS) {
-      const c = this.#corona;
-      const alpha = Math.max(c.starAlpha, 0.003);
-      const maxCone =
-        c.diamondFlare > 0.005
-          ? Math.min(alpha * 14.0 + 0.025, 0.65)
-          : Math.min(alpha * 11.5 + 0.02, 0.55);
-      const qOff = 8 + quadCount * QUAD_FLOATS;
-      if (projectConeNdcBounds(this.#frustum, c.starX, c.starY, c.starZ, maxCone + 0.02, d, qOff)) {
-        d[qOff + 4] = c.starX;
-        d[qOff + 5] = c.starY;
-        d[qOff + 6] = c.starZ;
-        d[qOff + 7] = alpha;
-        d[qOff + 8] = c.r;
-        d[qOff + 9] = c.g;
-        d[qOff + 10] = c.b;
-        d[qOff + 11] = Math.cos(maxCone);
-        d[qOff + 12] = c.diamondX;
-        d[qOff + 13] = c.diamondY;
-        d[qOff + 14] = c.diamondZ;
-        d[qOff + 15] = c.diamondFlare;
-        d[qOff + 16] = QUAD_KIND_CORONA;
-        writeNormalizedCrossFallback(
-          c.starX,
-          c.starY,
-          c.starZ,
-          c.diamondX,
-          c.diamondY,
-          c.diamondZ,
-          d,
-          qOff + 17,
-        );
-        quadCount++;
-      }
-    }
-    const coronaCount = quadCount - coronaFirst;
-
+    const quadCount = packDelighterQuads(
+      d,
+      this.#frustum,
+      this.#sisters,
+      this.#meteors,
+      this.#storms,
+      this.#corona,
+      this.#meteorRectTmp,
+      inertialAngle,
+      nightGain,
+      activeMeteors,
+      activeStorms,
+      coronaStrength,
+      this.#segFirst,
+      this.#segCount,
+    );
     if (quadCount === 0) return;
 
-    this.#segFirst[0] = sisterFirst;
-    this.#segCount[0] = sisterCount;
-    this.#segFirst[1] = meteorFirst;
-    this.#segCount[1] = meteorCount;
-    this.#segFirst[2] = stormFirst;
-    this.#segCount[2] = stormCount;
-    this.#segFirst[3] = coronaFirst;
-    this.#segCount[3] = coronaCount;
-
-    let minNdcX = 1;
-    let minNdcY = 1;
-    let maxNdcX = -1;
-    let maxNdcY = -1;
-    for (let i = 0; i < quadCount; i++) {
-      const qOff = 8 + i * QUAD_FLOATS;
-      const x0 = d[qOff] ?? -1;
-      const y0 = d[qOff + 1] ?? -1;
-      const x1 = d[qOff + 2] ?? 1;
-      const y1 = d[qOff + 3] ?? 1;
-      if (x0 < minNdcX) minNdcX = x0;
-      if (y0 < minNdcY) minNdcY = y0;
-      if (x1 > maxNdcX) maxNdcX = x1;
-      if (y1 > maxNdcY) maxNdcY = y1;
+    if (
+      !packDelighterHeaderAndScissor(d, this.#skyCamScratch, quadCount, fbW, fbH, this.#scissor)
+    ) {
+      return;
     }
-
-    const x0 = Math.max(0, Math.floor((minNdcX * 0.5 + 0.5) * fbW));
-    const x1 = Math.min(fbW, Math.ceil((maxNdcX * 0.5 + 0.5) * fbW));
-    const y0 = Math.max(0, Math.floor((0.5 - maxNdcY * 0.5) * fbH));
-    const y1 = Math.min(fbH, Math.ceil((0.5 - minNdcY * 0.5) * fbH));
-    const scX = x0;
-    const scY = y0;
-    const scW = x1 - x0;
-    const scH = y1 - y0;
-    if (scW <= 0 || scH <= 0) return;
-
-    // vec4 0: cam (camSNorm, eh, rc, cCyl)
-    d[0] = this.#skyCamScratch[0] ?? 0;
-    d[1] = this.#skyCamScratch[1] ?? 0;
-    d[2] = this.#skyCamScratch[2] ?? 1;
-    d[3] = this.#skyCamScratch[3] ?? 0;
-    // vec4 1: band (halfWOverR, rOverHalfW, u0Norm, quadCount)
-    d[4] = this.#skyCamScratch[4] ?? 0;
-    d[5] = this.#skyCamScratch[5] ?? 0;
-    d[6] = this.#skyCamScratch[6] ?? 0;
-    d[7] = quadCount;
+    const scX = this.#scissor[0] ?? 0;
+    const scY = this.#scissor[1] ?? 0;
+    const scW = this.#scissor[2] ?? 0;
+    const scH = this.#scissor[3] ?? 0;
 
     const shared = hifiCtx.sharedColorPass;
     const sharedEncoder = shared?.encoder ?? null;
@@ -871,18 +500,7 @@ export class SkyDelightersPass implements RenderPass {
     kind: number,
     archInside: boolean,
   ): GPURenderPipeline {
-    const slot =
-      kind === QUAD_KIND_SISTER
-        ? archInside
-          ? 1
-          : 0
-        : kind === QUAD_KIND_STORM
-          ? archInside
-            ? 3
-            : 2
-          : kind === QUAD_KIND_METEOR
-            ? 4
-            : 5;
+    const slot = resolveDelighterSpecSlot(kind, archInside);
     const cached = this.#specPipes[slot];
     if (cached) return cached;
 

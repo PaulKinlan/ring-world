@@ -18,15 +18,14 @@ import { queryChromeCapabilities } from '../lib/chrome-caps.ts';
 import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
 import { telemetryDb, telemetryPreviewDb } from '../lib/d1.ts';
 import { inspectStorageSummary } from '../lib/d1-storage.ts';
+import { API_INDEX, API_PREFIX, DEFAULT_LIMIT, MAX_LIMIT } from './admin-api-index.ts';
 import { handleAdminPerfApi } from './admin-perf.ts';
-import { PLAYERS_PARAM_DOC, parsePlayers, playersAnd, playersClause } from './admin-players.ts';
+import { parsePlayers, playersAnd, playersClause } from './admin-players.ts';
 import { listAdminSessions } from './admin-sessions.ts';
 import { likeText, nameClause } from './admin-sql.ts';
 
-export const API_PREFIX = '/admin/api';
+export { API_INDEX, API_PREFIX };
 
-const DEFAULT_LIMIT = 100;
-const MAX_LIMIT = 1000;
 const MAX_FILTER_LEN = 256;
 const MAX_CURSOR_LEN = 320;
 /** One 60 Hz frame, as `pnpm logs` uses. */
@@ -64,6 +63,7 @@ export interface Query {
   tag?: { key: string; value?: string };
   budget: number;
   minDur?: number;
+  automation?: 'human' | 'agent';
   players?: boolean; // `players=1` (#5921)
 }
 
@@ -202,6 +202,8 @@ function where(
       add(`(${timeCol} < ? OR (${timeCol} = ? AND id < ?))`, q.before.t, q.before.t, q.before.key);
   }
   if (q.session !== undefined) add('session = ?', q.session);
+  // IS preserves the LEFT JOIN plan: time index first, then indexed boot lookup.
+  if (q.automation) add('automation IS ?', q.automation);
   if (opts.thread && q.thread !== undefined) add('thread = ?', q.thread);
   if (opts.build && q.build !== undefined) add('build = ?', q.build);
   if (opts.name && q.name !== undefined) add(...nameClause(q.name));
@@ -256,7 +258,7 @@ async function errors(db: D1Database, q: Query) {
   const like = q.q ? likeText(q.q) : '';
   const extra: [string, ...Param[]][] = q.q ? [[ERR_Q, like, like, like, like]] : [];
   const w = where(q, 'last_seen', { thread: true, build: true }, extra);
-  const sql = `SELECT * FROM errors${w.sql} ORDER BY last_seen DESC, id DESC LIMIT ?`;
+  const sql = `SELECT * FROM errors LEFT JOIN session_clients USING(session)${w.sql} ORDER BY last_seen DESC, id DESC LIMIT ?`;
   const rows = (await all(db, sql, [...w.params, q.limit])).map(withErrorData);
   return page(q, rows, 'last_seen');
 }
@@ -305,10 +307,11 @@ async function reports(db: D1Database, q: Query) {
 async function events(db: D1Database, q: Query) {
   const w = where(q, 'received_at', { name: true, thread: true, build: true });
   const rows = (
-    await all(db, `SELECT * FROM events${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`, [
-      ...w.params,
-      q.limit,
-    ])
+    await all(
+      db,
+      `SELECT * FROM events LEFT JOIN session_clients USING(session)${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
+      [...w.params, q.limit],
+    )
   ).map(({ data_json, ...r }) => ({ ...r, data: parseJson(data_json) }));
   return page(q, rows, 'received_at');
 }
@@ -456,7 +459,7 @@ async function frames(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch)
 
 const FRAME_NAME_SQL = "(name = 'frame' OR (name GLOB 'frame.?*' AND name NOT GLOB 'frame.*.*'))";
 
-interface SlowFrame {
+interface SlowFrame extends ClientFields {
   id: string;
   kind: 'span' | 'loaf';
   session: string;
@@ -476,21 +479,45 @@ interface SlowFrame {
   spans: Record<string, unknown>[];
 }
 
+interface ClientFields {
+  automation: string | null;
+  webdriver: number | null;
+  browser: string | null;
+  platform: string | null;
+  hardwareConcurrency: number | null;
+}
+function clientFields({
+  automation,
+  webdriver,
+  browser,
+  platform,
+  hardwareConcurrency,
+}: ClientFields) {
+  return { automation, webdriver, browser, platform, hardwareConcurrency };
+}
+
 /** Frames and long animation frames over budget, with their spans (`pnpm logs slow`). */
 async function slow(db: D1Database, q: Query) {
   const frames: SlowFrame[] = [];
   const spanW = where(q, 'received_at', {}, [['dur > ?', q.budget], [FRAME_NAME_SQL]]);
-  for (const s of await all<{
-    id: string;
-    session: string;
-    thread: string;
-    name: string;
-    t0: number;
-    dur: number;
-  }>(db, `SELECT * FROM spans${spanW.sql} ORDER BY t0 DESC LIMIT ?`, [...spanW.params, q.limit])) {
+  for (const s of await all<
+    ClientFields & {
+      id: string;
+      session: string;
+      thread: string;
+      name: string;
+      t0: number;
+      dur: number;
+    }
+  >(
+    db,
+    `SELECT * FROM spans LEFT JOIN session_clients USING(session)${spanW.sql} ORDER BY t0 DESC LIMIT ?`,
+    [...spanW.params, q.limit],
+  )) {
     frames.push({
       id: s.id,
       kind: 'span',
+      ...clientFields(s),
       session: s.session,
       thread: s.thread,
       name: s.name,
@@ -509,14 +536,20 @@ async function slow(db: D1Database, q: Query) {
       q.budget,
     ],
   ]);
-  for (const e of await all<{
-    id: string;
-    session: string;
-    thread: string;
-    name: string;
-    t: number;
-    data_json: string;
-  }>(db, `SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`, [...loafW.params, q.limit])) {
+  for (const e of await all<
+    ClientFields & {
+      id: string;
+      session: string;
+      thread: string;
+      name: string;
+      t: number;
+      data_json: string;
+    }
+  >(
+    db,
+    `SELECT * FROM events LEFT JOIN session_clients USING(session)${loafW.sql} ORDER BY t DESC LIMIT ?`,
+    [...loafW.params, q.limit],
+  )) {
     const parsed = parseJson(e.data_json);
     const d =
       typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
@@ -530,6 +563,7 @@ async function slow(db: D1Database, q: Query) {
     frames.push({
       id: e.id,
       kind: 'loaf',
+      ...clientFields(e),
       session: e.session,
       thread: e.thread,
       name: e.name,
@@ -596,7 +630,7 @@ async function slow(db: D1Database, q: Query) {
   ]);
   const hists = await all(
     db,
-    `SELECT session, thread, name, t, count, p50, p95, p99, max FROM hists${histW.sql} ORDER BY t DESC LIMIT ?`,
+    `SELECT session, thread, name, t, count, p50, p95, p99, max, automation, webdriver, browser, platform, hardwareConcurrency FROM hists LEFT JOIN session_clients USING(session)${histW.sql} ORDER BY t DESC LIMIT ?`,
     [...histW.params, q.limit],
   );
   return { db: q.db, budget: q.budget, frames, hists };
@@ -895,90 +929,6 @@ async function summary(
   };
 }
 
-// --- index ----------------------------------------------------------------------------
-
-const COMMON = {
-  db: 'prod (default) or preview: which database to read (preview only in production)',
-  since: 'only rows at or after: 30s, 15m, 24h, 7d, epoch ms, ISO time, or all',
-  before: 'paging cursor: pass next.before from a page to get the next one (or epoch ms)',
-  limit: `at most this many rows (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT})`,
-  session: 'only this session id (one browser visit)',
-  players: PLAYERS_PARAM_DOC,
-};
-
-export const API_INDEX = {
-  about:
-    'Arcward telemetry, read-only. Times are epoch ms. Lists are newest first and page with next.before. See docs/ops/admin.md.',
-  auth: 'Cloudflare Access: a browser signed in as Paul, or headers CF-Access-Client-Id and CF-Access-Client-Secret of an Access service token.',
-  common: COMMON,
-  endpoints: {
-    [`${API_PREFIX}/summary`]: {
-      about:
-        'totals, report types, Chrome capabilities summary, top errors and builds (default since 24h)',
-      params: ['db', 'since', 'build', 'session', 'players'],
-    },
-    [`${API_PREFIX}/capabilities`]: {
-      about:
-        'Chrome Capabilities telemetry: storage.persist() grant rates, navigator.cpuPerformance tiers, Compute Pressure states, and WebGPU compatibility-mode probes (default since 24h)',
-      params: ['db', 'since', 'build', 'session', 'limit'],
-    },
-    [`${API_PREFIX}/errors`]: {
-      about: 'errors grouped by fingerprint, by last_seen',
-      params: ['...common', 'thread', 'build', 'q (text in message or stack)'],
-    },
-    [`${API_PREFIX}/reports`]: {
-      about:
-        'browser reports: crash (incl. window.crashReport tags), deprecation, intervention, coop, coep...',
-      params: ['...common', 'type', 'build', 'tag (key or key:value)', 'q (text in body)'],
-    },
-    [`${API_PREFIX}/events`]: {
-      about: 'obs events (loaf, navigation, ...)',
-      params: ['...common', 'name (or prefix*)', 'thread', 'build'],
-    },
-    [`${API_PREFIX}/spans`]: {
-      about: 'sampled spans',
-      params: ['...common', 'name', 'thread', 'build', 'min_dur (ms)'],
-    },
-    [`${API_PREFIX}/perf`]: {
-      about: 'histogram windows (or grouped command center when groupBy=build|gpu|device).',
-      params: ['...common', 'name', 'thread', 'build', 'groupBy (build | gpu | device)'],
-    },
-    [`${API_PREFIX}/player-reports`]: {
-      about:
-        'player reports of builds, echo stones and names, grouped by target with a live preview, plus recent moderator actions (POST .../player-reports/action { action: dismiss | remove | rollback-author, kind, ringKey, targetId }; page /admin/player-reports; docs/ops/moderation.md)',
-      params: ['status (open | resolved | all)', 'limit'],
-    },
-    [`${API_PREFIX}/perf/center`]: {
-      about: 'commit-correlated Cold-Boot Waterfall, FPS, GPU passes, downshifts, and /_/perf-run.',
-      params: ['db', 'since', 'build', 'gpu', 'deviceClass', 'groupBy', 'limit'],
-    },
-    [`${API_PREFIX}/counts`]: {
-      about: 'counters (AE on db=prod when configured, else D1).',
-      params: ['...common', 'name', 'thread', 'build'],
-    },
-    [`${API_PREFIX}/frames`]: {
-      about: 'histograms per thread and name (AE on db=prod when configured).',
-      params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit', 'players'],
-    },
-    [`${API_PREFIX}/slow`]: {
-      about: 'frames and LoAFs over budget with spans (pnpm logs slow)',
-      params: ['db', 'since', 'session', 'budget (ms)', 'limit', 'players'],
-    },
-    [`${API_PREFIX}/sessions`]: {
-      about: 'one row per session with record counts (default since 24h)',
-      params: ['db', 'since', 'before', 'limit', 'players'],
-    },
-    [`${API_PREFIX}/sessions/<id>`]: {
-      about: 'everything one session sent, oldest first; next.offset paginates',
-      params: ['db', 'limit (per table, max 2000)', 'offset'],
-    },
-    [`${API_PREFIX}/activity`]: {
-      about: 'live Human vs AI Agent shared-world activity',
-      params: ['db', 'ring', 'author (all | agent | human)', 'limit (1..100)'],
-    },
-  },
-};
-
 /** Answers one `/admin/api/...` request. */
 export async function handleAdminApi(
   request: Request,
@@ -996,6 +946,15 @@ export async function handleAdminApi(
   let q: Query;
   try {
     q = parseQuery(url.searchParams, now);
+    const cohort = url.searchParams.get('automation');
+    if (cohort !== null) {
+      if (
+        !['/errors', '/events', '/slow'].includes(path) ||
+        !['human', 'agent', 'all'].includes(cohort)
+      )
+        throw new BadRequest('automation: human, agent or all on errors, events or slow');
+      if (cohort === 'human' || cohort === 'agent') q.automation = cohort;
+    }
   } catch (e) {
     if (e instanceof BadRequest) return json({ error: e.message }, 400);
     throw e;
