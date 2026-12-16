@@ -21,4 +21,5 @@ Split the 1,495-LOC `tools/logs/src/activity.ts` into strictly acyclic `<= 600` 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
 - `pnpm --filter @arcward/tool-logs typecheck`: clean.
 - `pnpm --filter @arcward/tool-logs exec vitest run`: `11/11` files, `97/97` tests before adding the barrel test; `activity-barrel.test.ts` `2/2`.
-- Full Stage-1 result recorded below after commit.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `1ee8eed0a` (merged latest `main`): `repo checks` passed in `4.6 s` (incl. `dead-code`, `max-loc`, `ratchets`); `6/6` affected tasks passed in `10.6 s` (`@arcward/tool-logs:test:node` `12` files / `99` tests; `@arcward/tool-check:test:node` `33` / `242`); `pnpm check passed on 1ee8eed0a in 15 s`.
+- Re-verified on the final Draft PR commit (this log update).
