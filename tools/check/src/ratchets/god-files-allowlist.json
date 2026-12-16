@@ -252,7 +252,6 @@
   "packages/render/src/survey-lens/workbench.ts": 798,
   "packages/render/src/system-space/pass.ts": 760,
   "packages/render/src/terrain/materials/library.ts": 808,
-  "packages/render/src/terrain/pass.ts": 3853,
   "packages/render/src/terrain/select.ts": 919,
   "packages/render/src/terrain/stream.ts": 844,
   "packages/render/src/thermal-eagles/pass.ts": 637,
