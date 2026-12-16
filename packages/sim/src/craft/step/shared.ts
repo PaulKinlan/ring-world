@@ -13,7 +13,7 @@ import type {
   CraftTierParams,
 } from '../types.ts';
 
-export const MAX_CRAFT_VEL_MPS = 1e7;
+const MAX_CRAFT_VEL_MPS = 1e7;
 export const CRAFT_SWEEP_STEP_M = 2.0;
 export const MAX_CRAFT_SWEEP_SAMPLES = 8;
 
@@ -36,13 +36,13 @@ export interface StepAux {
   hopCooldownS: number;
 }
 
-export interface SupportSample {
+interface SupportSample {
   groundH: number;
   supportH: number;
   overWater: boolean;
 }
 
-export const NEUTRAL_CONTROLS: Readonly<CraftControls> = {
+const NEUTRAL_CONTROLS: Readonly<CraftControls> = {
   forward: 0,
   strafe: 0,
   ascend: false,
