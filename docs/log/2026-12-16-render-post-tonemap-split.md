@@ -3,7 +3,7 @@
 - **Issue:** `#7045` (`Refs #5374`)
 - **Date:** 2026-12-16
 - **Owner:** `[antigravity worker]`
-- **Branch:** `antigravity/render-post-tonemap-split-7045`
+- **Branch:** `antigravity/render-post-tonemap-split-7045` (merged `origin/main@a2911ba72`)
 
 ## Summary
 
@@ -33,8 +33,19 @@ Split the monolithic `packages/render/src/post/tonemap.ts` (921 LOC) into a stri
 - `pnpm exec biome check --write packages/render/src/post/tonemap*.ts tools/check/src/ratchets/god-files-allowlist.json` — passed
 - `pnpm --filter @arcward/render exec tsc --noEmit` — passed
 - `pnpm --filter @arcward/render exec vitest run --project node src/post/ src/device/pipeline-constants.test.ts` — 9 files, 86 tests passed (`3.82s`)
-- `env -u CI pnpm check --strict --browser=none` — verified on committed Stage-1 PR head (`0` Chromium)
+- `env -u CI pnpm check --strict --browser=none` — `pnpm check passed on 15b995ef3 in 65 s` (`0` Chromium)
 
-### Stage-2 (pending `[chromium-slot]`)
+### Stage-2 (with `[chromium-slot GRANTED]`, `origin/main@a2911ba72`)
 
-- Targeted/full Chromium WebGPU browser tests and `@arcward/tool-bench test:browser` (`17/17` refs) — pending `[chromium-slot GRANTED]`
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on code/test head `c3017cd0b` — `pnpm check passed on c3017cd0b in 102 s`:
+  - `repo checks`: passed in `4.8 s`
+  - `@arcward/render:test:browser`: `181 passed | 1 skipped (182)`, `566 passed | 1 skipped (567)` in `51.2 s` (`apple · metal-3`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` on `c3017cd0b` — `17 passed (17)` in `31.16s` (`7/7` `apple · metal-3` visual refs):
+  - `ref-first-light`: `0.02%` changed (`14/57600` px, mean Δ=`0.18`, `96ms+2139ms`, `apple · metal-3`)
+  - `ref-from-the-ridge`: `1.24%` changed (`717/57600` px, mean Δ=`0.67`, `144ms+2094ms`, `apple · metal-3`)
+  - `ref-high-day`: `0.83%` changed (`478/57600` px, mean Δ=`3.43`, `185ms+12457ms`, `apple · metal-3`)
+  - `ref-into-the-ground`: `0.07%` changed (`42/57600` px, mean Δ=`3.51`, `181ms+2114ms`, `apple · metal-3`)
+  - `ref-into-the-star`: `0.17%` changed (`100/57600` px, mean Δ=`0.26`, `145ms+2118ms`, `apple · metal-3`)
+  - `ref-long-dusk`: `0.04%` changed (`23/57600` px, mean Δ=`0.18`, `154ms+2108ms`, `apple · metal-3`)
+  - `ref-under-the-plate`: `0.20%` changed (`117/57600` px, mean Δ=`0.87`, `214ms+3134ms`, `apple · metal-3`)
+- Final exact-head `pnpm check` run after committing this log update (code/test tree identical to `c3017cd0b`).
