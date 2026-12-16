@@ -21,7 +21,7 @@ const FN_SURF_SAMPLE_LAYER = 'fn surfaceSampleLayer(';
 const TERRAIN_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const TERRAIN_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
 const TERRAIN_FS_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {';
-const TERRAIN_TAIL_ANCHOR = "  // Option B O'Neill cylinder window-strip cutout:";
+const TERRAIN_TAIL_ANCHOR = '  // @terrain-tail-begin';
 const TERRAIN_LIT_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
 
 const F16_MATERIAL_ALIASES =

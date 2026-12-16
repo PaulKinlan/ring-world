@@ -6,17 +6,12 @@ export { FRAME_UNIFORMS_BYTES, writeFrameUniforms } from '@arcward/core';
 
 import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
-import { buildFoliageWgsl, FOLIAGE_WGSL } from './foliage.ts';
+import { buildFoliageWgsl } from './foliage.ts';
 import { WIND_WGSL } from './wind.ts';
 
 export const PREVIEW_PARAMS_BYTES = 32; // two vec4<f32>
 
-export const VEGETATION_PREVIEW_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  CYLINDER_MATH_WGSL,
-  WIND_WGSL,
-  FOLIAGE_WGSL,
-  /* wgsl */ `
+const PREVIEW_BODY_WGSL = /* wgsl */ `
 struct PreviewParams {
   // x: viewMode (0 = backlit foliage, 1 = opaque thickness=1 baseline, 2 = split opaque|backlit)
   // y: splitUv (0..1), z: widthPx, w: heightPx
@@ -283,11 +278,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   );
   return vec4<f32>(ldr, 1.0);
 }
-`,
-);
+`;
 
 /** Builds the standalone vegetation preview shader with optional `shader-f16` foliage shading. */
 export function buildVegetationPreviewWgsl(useF16: boolean): string {
-  if (!useF16) return VEGETATION_PREVIEW_WGSL;
-  return `enable f16;\n${VEGETATION_PREVIEW_WGSL.replace(FOLIAGE_WGSL.trim(), buildFoliageWgsl(true).trim())}`;
+  const composed = composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    WIND_WGSL,
+    buildFoliageWgsl(useF16),
+    PREVIEW_BODY_WGSL,
+  );
+  return useF16 ? `enable f16;\n${composed}` : composed;
 }
+
+export const VEGETATION_PREVIEW_WGSL = buildVegetationPreviewWgsl(false);

@@ -327,6 +327,7 @@ fn shadeFoliage(
     curNdotv = dot(N, V);
   }
 
+  // @shade-foliage-begin
   let safeAlb = foliageSafeNonNeg3(albedo);
   let ndotl = dot(N, L);
   let clampNdotl = max(ndotl, 0.0);
@@ -370,6 +371,7 @@ fn shadeFoliage(
   let added = foliageSafeNonNeg3(
     (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI))),
   );
+  // @shade-foliage-end
   return safeBase + added;
 }
 

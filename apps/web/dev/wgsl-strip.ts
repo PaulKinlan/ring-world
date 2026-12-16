@@ -20,18 +20,10 @@ const WGSL_RAW_RE = /\.wgsl\?(?:[^#]*&)?raw(?:&|$)/;
 const KEPT_WGSL_COMMENT_PREFIXES: readonly string[] = ['// @'];
 
 /**
- * Sources left byte-for-byte untouched because runtime code splices them with multi-line block
- * anchors that include comment or blank lines (found by `wgsl-strip.test.ts`):
- * - `terrain/terrain.wgsl`: `TERRAIN_LAND_SPEC_ANCHOR` (`terrain/shader-compose.ts`) and the
- *   clipmap tail slice (`terrain-clipmap/terrain-shader.ts`).
- * - `groundcover/scatter.wgsl`: the clump-compaction block in `groundcover/hiz-cull.ts`.
- * - `vegetation-look/foliage.wgsl`: the foliage lighting blocks in `vegetation-look/foliage.ts`.
+ * Sources left byte-for-byte untouched by build stripping. All render WGSL sources now use
+ * `// @...` or single-code-line anchors (`#6867`), leaving zero unstripped shaders.
  */
-export const UNSTRIPPED_WGSL_FILES: readonly string[] = [
-  'packages/render/src/terrain/terrain.wgsl',
-  'packages/render/src/groundcover/scatter.wgsl',
-  'packages/render/src/vegetation-look/foliage.wgsl',
-];
+export const UNSTRIPPED_WGSL_FILES: readonly string[] = [];
 
 /** True when `file` (absolute or repo-relative, any separator) is stripped at build time. */
 export function stripsWgslFile(file: string): boolean {
