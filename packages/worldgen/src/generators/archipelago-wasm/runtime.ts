@@ -10,6 +10,7 @@ import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } fro
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import type { RingContext } from '../../context/ring-context.ts';
 import { LOCAL_CELL0_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { ARCHIPELAGO_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const ARCHIPELAGO_WASM_MAX_OCTAVES = 32;
@@ -139,6 +140,14 @@ let cachedRuntime: ArchipelagoTileRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeArchipelagoWasmInstance(): void {
+  idleController.dispose();
+}
+
 /** Returns the raw compiled `archipelago-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getArchipelagoWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeArchipelagoWasmBase64(ARCHIPELAGO_KERNEL_WASM_B64);
@@ -165,6 +174,7 @@ export function setArchipelagoWasmDisabledForTest(disabled: boolean): void {
 
 /** Resets cached WASM module and instance state (for tests verifying fallback and lazy init). */
 export function resetArchipelagoWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -349,6 +359,7 @@ export function evalArchipelagoTileWasm(
   heights.set(rt.outHeights);
   const material = new Uint8Array(GRID_MAT_COUNT);
   material.set(rt.outMat);
+  idleController.touch();
   return {
     heights,
     material,

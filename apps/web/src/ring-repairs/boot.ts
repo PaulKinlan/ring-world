@@ -17,8 +17,18 @@ import {
   repairSegmentIndices,
 } from './model.ts';
 import { mountRingRepairsUi, RING_REPAIRS_STYLE_ID } from './ui.ts';
+import {
+  computeWaterHouseProximity,
+  createWaterHouseEncounter,
+  isWaterHousePreviewClock,
+  matchWaterHouseSite,
+  WATER_HOUSE_SITE_TITLE,
+  type WaterHouseEncounter,
+} from './water-house.ts';
+import { createWaterHouseAudioBridge, type WaterHouseAudioBridge } from './water-house-audio.ts';
+import { mountWaterHouseUi, WATER_HOUSE_STYLE_ID, type WaterHouseUi } from './water-house-ui.ts';
 
-export { RING_REPAIRS_STYLE_ID };
+export { RING_REPAIRS_STYLE_ID, WATER_HOUSE_STYLE_ID };
 
 const REFRESH_MS = 400;
 const ARCH_NUDGE_DURATION_S = 0.85;
@@ -58,46 +68,28 @@ export function attachRingRepairs(
   const storage = options.storage === undefined ? defaultStorageOrNull() : options.storage;
   let stopped = false;
   let controller: RingRepairsController | null = null;
+  let waterHouse: WaterHouseEncounter | null = null;
+  let whUi: WaterHouseUi | null = null;
+  let whAudio: WaterHouseAudioBridge | null = null;
   let clearSite: (() => void) | undefined;
+
+  const currentPathname = (): string | null => {
+    try {
+      return doc.defaultView?.location?.pathname ?? null;
+    } catch {
+      return null;
+    }
+  };
 
   // #6497 primary solo fixture only. Never infer a repair from the combined sky mask.
   const bindSite = (ctrl: RingRepairsController) => {
-    if (
-      !app.flags.includes('hero-landmarks') ||
-      !app.flags.includes('ring-repairs') ||
-      app.address.shared ||
-      app.flags.includes('shared-worlds') ||
-      // Default web atmosphere and the offline #6497 fixture have separate saves (#6658).
-      (ctrl.key !== '1-dev:d1257431e23b586d:31e89f3b6ec5d7af' &&
-        ctrl.key !== '1-dev:d1257431e23b586d:4905dbdbb0bf4874') ||
-      ctrl.spec.terrainVersion !== 2 ||
-      ctrl.spec.ringClass !== 'small' ||
-      ctrl.spec.condition !== 'failing'
-    )
-      return;
-    const matches = ctrl.details.filter((d) => d.fault.id === 'ls-8');
-    const detail = matches[0];
-    if (
-      matches.length !== 1 ||
-      !detail ||
-      detail.scale !== 'solo' ||
-      detail.fault.kind !== 'light-segment' ||
-      detail.fault.span.segmentIndex !== 8
-    )
-      return;
-    const {
-      id: faultId,
-      site: { pos },
-    } = detail.fault;
-    if (
-      !(
-        pos.ts0 === 272725 &&
-        Math.abs(pos.s - 21.3333) < 0.01 &&
-        Math.abs(pos.u + 214435.11) < 0.01 &&
-        Math.abs(pos.h - 681.13) < 0.01
-      )
-    )
-      return;
+    const matched = matchWaterHouseSite(ctrl, {
+      flags: app.flags,
+      shared: app.address.shared,
+      pathname: currentPathname(),
+    });
+    if (!matched) return;
+    const { faultId, sitePos: pos } = matched;
     const base = { v: PROTOCOL_VERSION, type: 'setWaterHouseSite', ringKey: ctrl.key } as const;
     let sent: boolean | undefined;
     const sync = () => {
@@ -110,7 +102,7 @@ export function attachRingRepairs(
       if (sent !== undefined) app.render?.send({ ...base, site: null });
     };
     sync();
-    return sync;
+    return { matched, sync };
   };
   let offComplete: (() => void) | undefined;
   let simArtificialMask = 0;
@@ -118,6 +110,14 @@ export function attachRingRepairs(
   let curPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let curLook: [number, number] = [0, 0];
   let curTimeS = 0;
+  let viewPreviewing: boolean | undefined;
+
+  const isPreviewBlocked = (): boolean =>
+    isWaterHousePreviewClock({
+      ringRealTime: app.ringRealTime,
+      addressTimeT: app.address.t,
+      viewPreviewing,
+    });
 
   const syncCurrentView = (): void => {
     const live = app.readLiveView?.();
@@ -129,7 +129,9 @@ export function attachRingRepairs(
     if (snap?.pos) {
       curPos = snap.pos;
       curLook = [snap.look[0], snap.look[1]];
-      if (Number.isFinite(snap.timeS) && snap.timeS >= 0) curTimeS = snap.timeS;
+      if (!isPreviewBlocked() && Number.isFinite(snap.timeS) && snap.timeS >= 0) {
+        curTimeS = snap.timeS;
+      }
     }
   };
 
@@ -157,31 +159,113 @@ export function attachRingRepairs(
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'followPath', keyframes });
   };
 
-  const ui = mountRingRepairsUi(doc, {
-    onWorkStep(faultId) {
-      if (stopped || !controller) return;
-      syncCurrentView();
-      const outcome = controller.performWorkStep(faultId, curPos, curTimeS);
-      if (outcome.ok) {
-        const label = outcome.completed
-          ? 'Fault repair complete!'
-          : `${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work completed.`;
-        ui.say(label);
-        obs.event('ring-repairs.step', {
-          faultId,
-          ok: true,
-          completed: outcome.completed,
-        });
-      } else {
-        ui.say(repairReasonText(outcome.reason, outcome.cooldownLeftS));
-        obs.event('ring-repairs.step', {
+  const handleWorkStep = (faultId: RingFaultId): void => {
+    if (stopped || !controller) return;
+    syncCurrentView();
+    const previewBlocked = isPreviewBlocked();
+    if (waterHouse && faultId === waterHouse.site.faultId && previewBlocked) {
+      const msg = waterHouse.noteWorkOutcome(
+        {
           faultId,
           ok: false,
-          reason: outcome.reason ?? 'unknown',
-        });
-      }
+          reason: 'invalid-time',
+          workAdded: 0,
+          workDone: 0,
+          workNeeded: 15,
+          completed: false,
+        },
+        true,
+      );
+      ui.say(msg);
+      whUi?.say(msg);
+      obs.event('ring-repairs.step', {
+        faultId,
+        ok: false,
+        reason: 'preview-clock',
+      });
       refresh();
-    },
+      return;
+    }
+    if (
+      waterHouse &&
+      faultId === waterHouse.site.faultId &&
+      computeWaterHouseProximity(curPos, curLook[0], waterHouse.site).insideWalls
+    ) {
+      const msg = waterHouse.noteInsideWallsBlocked();
+      ui.say(msg);
+      whUi?.say(msg);
+      obs.event('ring-repairs.step', {
+        faultId,
+        ok: false,
+        reason: 'inside-walls',
+      });
+      refresh();
+      return;
+    }
+    const outcome = controller.performWorkStep(faultId, curPos, curTimeS);
+    if (waterHouse && faultId === waterHouse.site.faultId) {
+      const whMsg = waterHouse.noteWorkOutcome(outcome, false);
+      whUi?.say(whMsg);
+    }
+    if (outcome.ok) {
+      const label = outcome.completed
+        ? 'Fault repair complete!'
+        : `${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work completed.`;
+      ui.say(label);
+      obs.event('ring-repairs.step', {
+        faultId,
+        ok: true,
+        completed: outcome.completed,
+      });
+    } else {
+      ui.say(repairReasonText(outcome.reason, outcome.cooldownLeftS));
+      obs.event('ring-repairs.step', {
+        faultId,
+        ok: false,
+        reason: outcome.reason ?? 'unknown',
+      });
+    }
+    refresh();
+  };
+
+  const ensureWaterHouseUi = (): WaterHouseUi => {
+    if (whUi) return whUi;
+    whUi = mountWaterHouseUi(doc, {
+      onScan() {
+        if (stopped || !controller || !waterHouse) return;
+        syncCurrentView();
+        const ctrlSnap = controller.snapshot(curPos, curTimeS);
+        const snap = waterHouse.scan(ctrlSnap, curPos, curLook[0], isPreviewBlocked());
+        whUi?.update(snap);
+        const msg = waterHouse.consumePendingStatus();
+        if (msg) whUi?.say(msg);
+        obs.event('water-house.scan', { faultId: waterHouse.site.faultId, phase: snap.phase });
+      },
+      onWork() {
+        if (!waterHouse) return;
+        handleWorkStep(waterHouse.site.faultId);
+      },
+      onWaypoint() {
+        if (stopped || !waterHouse) return;
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setWaypoint',
+          pos: { ...waterHouse.site.doorPos },
+          label: WATER_HOUSE_SITE_TITLE,
+        });
+        whUi?.say(`Course set to ${WATER_HOUSE_SITE_TITLE} doorway threshold.`);
+        obs.event('water-house.waypoint', { faultId: waterHouse.site.faultId });
+      },
+      onLookArch() {
+        if (!waterHouse) return;
+        nudgeCameraToArch(waterHouse.site.faultId);
+      },
+    });
+    return whUi;
+  };
+
+  const ui = mountRingRepairsUi(doc, {
+    onWorkStep: handleWorkStep,
     onWaypoint(faultId) {
       if (stopped || !controller) return;
       const row = controller.snapshot(curPos, curTimeS).rows.find((r) => r.fault.id === faultId);
@@ -203,12 +287,25 @@ export function attachRingRepairs(
   const refresh = (): void => {
     if (stopped || !controller) return;
     syncCurrentView();
-    ui.update(controller.snapshot(curPos, curTimeS));
+    const ctrlSnap = controller.snapshot(curPos, curTimeS);
+    ui.update(ctrlSnap);
+    if (waterHouse) {
+      const mountedWhUi = ensureWaterHouseUi();
+      mountedWhUi.update(waterHouse.snapshot(ctrlSnap, curPos, curLook[0], isPreviewBlocked()));
+      const pending = waterHouse.consumePendingStatus();
+      if (pending) mountedWhUi.say(pending);
+    } else {
+      whUi?.update(null);
+    }
   };
 
   const useRing = (nextSpec: RingSpec | undefined): void => {
     clearSite?.();
     clearSite = undefined;
+    waterHouse = null;
+    whUi?.update(null);
+    whAudio?.dispose();
+    whAudio = null;
     offComplete?.();
     offComplete = undefined;
     controller?.destroy();
@@ -221,7 +318,13 @@ export function attachRingRepairs(
       ...(options.contextFor ? { contextFor: options.contextFor } : {}),
     });
     controller = nextCtrl;
-    const syncSite = bindSite(nextCtrl);
+    const bound = bindSite(nextCtrl);
+    if (bound) {
+      const initRow = nextCtrl.snapshot().rows.find((r) => r.fault.id === bound.matched.faultId);
+      waterHouse = createWaterHouseEncounter(bound.matched, initRow?.completed === true, storage);
+      whAudio = createWaterHouseAudioBridge(doc);
+      ensureWaterHouseUi();
+    }
 
     offComplete = nextCtrl.onComplete((notice) => {
       if (stopped) return;
@@ -232,12 +335,18 @@ export function attachRingRepairs(
           segmentIndex,
         });
       }
-      if (notice.fault.id === 'ls-8') syncSite?.();
+      if (bound && notice.fault.id === bound.matched.faultId) bound.sync();
       emitArtificialMask(notice.artificialMask);
       const title = formatFaultTitle(notice.fault);
       ui.showCompletion(notice.fault.id, title);
       ui.say(`Repaired ${title} — overhead sky segment lit.`);
-      nudgeCameraToArch(notice.fault.id);
+      if (waterHouse && notice.fault.id === waterHouse.site.faultId) {
+        const { fireAudioCue, announcement } = waterHouse.handleCompletion();
+        whUi?.say(announcement);
+        if (fireAudioCue) whAudio?.playCompletionCue();
+      } else {
+        nudgeCameraToArch(notice.fault.id);
+      }
     });
 
     const restoredMask = nextCtrl.artificialMask();
@@ -265,7 +374,15 @@ export function attachRingRepairs(
     if (Array.isArray(m.look) && m.look.length >= 2) {
       curLook = [m.look[0], m.look[1]];
     }
-    if (typeof m.timeS === 'number' && Number.isFinite(m.timeS) && m.timeS >= 0) {
+    if (typeof m.previewing === 'boolean') {
+      viewPreviewing = m.previewing;
+    }
+    if (
+      !isPreviewBlocked() &&
+      typeof m.timeS === 'number' &&
+      Number.isFinite(m.timeS) &&
+      m.timeS >= 0
+    ) {
       curTimeS = m.timeS;
     }
     controller?.updateView(curPos, curTimeS);
@@ -280,7 +397,13 @@ export function attachRingRepairs(
 
   const offRing = app.onRingChange?.((next) => {
     if (stopped) return;
-    if (typeof next.timeS === 'number' && Number.isFinite(next.timeS) && next.timeS >= 0) {
+    viewPreviewing = undefined;
+    if (
+      !isPreviewBlocked() &&
+      typeof next.timeS === 'number' &&
+      Number.isFinite(next.timeS) &&
+      next.timeS >= 0
+    ) {
       curTimeS = next.timeS;
     }
     if (next.spawn) curPos = { ...next.spawn };
@@ -306,6 +429,11 @@ export function attachRingRepairs(
       offComplete?.();
       controller?.destroy();
       controller = null;
+      waterHouse = null;
+      whAudio?.dispose();
+      whAudio = null;
+      whUi?.destroy();
+      whUi = null;
       ui.destroy();
     },
   };

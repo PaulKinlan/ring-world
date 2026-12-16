@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dcosBatch, dsin, smoothstep } from '@arcward/detmath';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { KARST_TOWERS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const KARST_TOWERS_WASM_MAX_PAGES = 2;
@@ -178,6 +179,14 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: KarstTowersWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idle = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function getKarstTowersResidentBytes(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
+
 export function setKarstTowersWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
@@ -185,7 +194,7 @@ export function setKarstTowersWasmDisabledForTest(disabled: boolean): void {
 export function resetKarstTowersWasmForTest(): void {
   cachedBytes = null;
   cachedModule = null;
-  cachedRuntime = null;
+  idle.dispose();
 }
 
 export function getKarstTowersWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -293,6 +302,7 @@ export function getKarstTowersTileRuntime(
     rt.ridgedSeed = rSeed;
   }
 
+  idle.touch();
   return rt;
 }
 
