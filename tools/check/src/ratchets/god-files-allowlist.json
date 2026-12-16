@@ -316,7 +316,6 @@
   "packages/worldgen/src/life/shapes/grow.ts": 888,
   "packages/worldgen/src/life/tree-of-life/wasm/runtime.ts": 860,
   "packages/worldgen/src/vista-hunts/hunt.ts": 699,
-  "packages/worldgen/src/volume/field.ts": 1142,
   "packages/worldgen/src/volume/ground.ts": 810,
   "packages/worldgen/src/volume/wasm/runtime.ts": 628,
   "packages/worldgen/src/water/carve/prepare.ts": 712,
