@@ -18,36 +18,20 @@ import {
 } from './model.ts';
 import { mountRingRepairsUi, RING_REPAIRS_STYLE_ID } from './ui.ts';
 import {
+  computeWaterHouseProximity,
   createWaterHouseEncounter,
   isWaterHousePreviewClock,
   matchWaterHouseSite,
-  WATER_HOUSE_EXPERIENCE_SITE_ID,
   WATER_HOUSE_SITE_TITLE,
   type WaterHouseEncounter,
 } from './water-house.ts';
+import { createWaterHouseAudioBridge, type WaterHouseAudioBridge } from './water-house-audio.ts';
 import { mountWaterHouseUi, WATER_HOUSE_STYLE_ID, type WaterHouseUi } from './water-house-ui.ts';
 
 export { RING_REPAIRS_STYLE_ID, WATER_HOUSE_STYLE_ID };
 
 const REFRESH_MS = 400;
 const ARCH_NUDGE_DURATION_S = 0.85;
-
-function emitWaterHouseAudioCue(doc: Document): void {
-  if (typeof CustomEvent !== 'function') return;
-  try {
-    doc.dispatchEvent(
-      new CustomEvent('arcward:world-experience', {
-        detail: {
-          siteId: WATER_HOUSE_EXPERIENCE_SITE_ID,
-          title: WATER_HOUSE_SITE_TITLE,
-          status: 'inlet-open',
-        },
-      }),
-    );
-  } catch {
-    // Ignore DOM dispatch errors in constrained environments.
-  }
-}
 
 export interface AttachRingRepairsOptions {
   readonly storage?: RingRepairStorage | null;
@@ -86,6 +70,7 @@ export function attachRingRepairs(
   let controller: RingRepairsController | null = null;
   let waterHouse: WaterHouseEncounter | null = null;
   let whUi: WaterHouseUi | null = null;
+  let whAudio: WaterHouseAudioBridge | null = null;
   let clearSite: (() => void) | undefined;
 
   const currentPathname = (): string | null => {
@@ -201,6 +186,22 @@ export function attachRingRepairs(
       refresh();
       return;
     }
+    if (
+      waterHouse &&
+      faultId === waterHouse.site.faultId &&
+      computeWaterHouseProximity(curPos, curLook[0], waterHouse.site).insideWalls
+    ) {
+      const msg = waterHouse.noteInsideWallsBlocked();
+      ui.say(msg);
+      whUi?.say(msg);
+      obs.event('ring-repairs.step', {
+        faultId,
+        ok: false,
+        reason: 'inside-walls',
+      });
+      refresh();
+      return;
+    }
     const outcome = controller.performWorkStep(faultId, curPos, curTimeS);
     if (waterHouse && faultId === waterHouse.site.faultId) {
       const whMsg = waterHouse.noteWorkOutcome(outcome, false);
@@ -303,6 +304,8 @@ export function attachRingRepairs(
     clearSite = undefined;
     waterHouse = null;
     whUi?.update(null);
+    whAudio?.dispose();
+    whAudio = null;
     offComplete?.();
     offComplete = undefined;
     controller?.destroy();
@@ -319,6 +322,7 @@ export function attachRingRepairs(
     if (bound) {
       const initRow = nextCtrl.snapshot().rows.find((r) => r.fault.id === bound.matched.faultId);
       waterHouse = createWaterHouseEncounter(bound.matched, initRow?.completed === true, storage);
+      whAudio = createWaterHouseAudioBridge(doc);
       ensureWaterHouseUi();
     }
 
@@ -339,7 +343,7 @@ export function attachRingRepairs(
       if (waterHouse && notice.fault.id === waterHouse.site.faultId) {
         const { fireAudioCue, announcement } = waterHouse.handleCompletion();
         whUi?.say(announcement);
-        if (fireAudioCue) emitWaterHouseAudioCue(doc);
+        if (fireAudioCue) whAudio?.playCompletionCue();
       } else {
         nudgeCameraToArch(notice.fault.id);
       }
@@ -426,6 +430,8 @@ export function attachRingRepairs(
       controller?.destroy();
       controller = null;
       waterHouse = null;
+      whAudio?.dispose();
+      whAudio = null;
       whUi?.destroy();
       whUi = null;
       ui.destroy();

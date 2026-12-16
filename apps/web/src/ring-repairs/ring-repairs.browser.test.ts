@@ -154,8 +154,9 @@ describe('solo water-house producer (#6583)', () => {
         site: { faultId: target.id, pos, completed: false },
       },
     ]);
+    const doorPos = { ...pos, s: pos.s + 5 };
     h.simulateMask(1 << 8);
-    h.emitView(pos, 0);
+    h.emitView(doorPos, 0);
     expect(h.renderSent.at(-1)).toMatchObject({
       type: 'setArtificialRepairs',
       repairedMask: 1 << 8,
@@ -167,7 +168,7 @@ describe('solo water-house producer (#6583)', () => {
           '.aw-ring-repairs [data-role="site-prompt"] button[data-action="work"]',
         )
         ?.click();
-      h.emitView(pos, step * 20);
+      h.emitView(doorPos, step * 20);
     }
     h.simulateMask(0);
     expect(updates().map((m) => m.site?.completed)).toEqual([false, true]);

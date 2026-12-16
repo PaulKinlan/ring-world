@@ -2,6 +2,7 @@ import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/
 import { ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
+import { AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { createRingRepairsController, type RingRepairStorage } from './model.ts';
 import {
   computeWaterHouseProximity,
@@ -17,6 +18,7 @@ import {
   WATER_HOUSE_PRIMARY_RING_KEYS,
   WATER_HOUSE_REPLAY_PATH,
 } from './water-house.ts';
+import { createWaterHouseAudioBridge } from './water-house-audio.ts';
 
 function sillWeirSpec(condition: 'failing' | 'pristine' = 'failing'): RingSpec {
   const { spec } = ringSpecFromName(
@@ -191,11 +193,20 @@ describe('water-house encounter logic (#6499)', () => {
     expect(ridgeSnap.heading).toContain('Sky Segment #9 (Solo)');
     expect(ridgeSnap.heading).toContain('Water House');
 
-    // 3. Inside stone walls reports insideWalls and avoids treating wall interior as doorway threshold.
+    // 3. Inside stone walls reports insideWalls, disables repair work, and avoids doorway threshold.
     const wallInterior = posOffsetFromSite(site.sitePos, circ, 0, 0);
     const wallProx = computeWaterHouseProximity(wallInterior, Math.PI, site);
     expect(wallProx.insideWalls).toBe(true);
     expect(wallProx.atDoorThreshold).toBe(false);
+    const wallSnap = encounter.snapshot(
+      ctrl.snapshot(wallInterior, 0),
+      wallInterior,
+      Math.PI,
+      false,
+    );
+    expect(wallSnap.canWork).toBe(false);
+    expect(wallSnap.workActionLabel).toBe('Step outside doorway');
+    expect(encounter.noteInsideWallsBlocked()).toContain('doorway threshold');
 
     // 4. Exterior +s doorway threshold is reachable, dry-apron clear, and inside siteRadiusM.
     const doorApron = posOffsetFromSite(site.sitePos, circ, WATER_HOUSE_DOOR_OFFSET_S + 2, 0);
@@ -317,5 +328,42 @@ describe('water-house encounter logic (#6499)', () => {
     const loaded = loadWaterHouseState(pollutedStorage, 'k1');
     expect(loaded).toEqual({ scanned: true, audioCued: false });
     expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('emits caption cues once and tears down listeners cleanly via createWaterHouseAudioBridge', () => {
+    const dispatched: Array<{ type: string; detail?: unknown }> = [];
+    const listeners = new Map<string, Set<EventListener>>();
+    const fakeDoc = {
+      hidden: false,
+      defaultView: null,
+      addEventListener(type: string, fn: EventListener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        dispatched.push({ type: ev.type, detail: (ev as CustomEvent).detail });
+        return true;
+      },
+    } as unknown as Document;
+
+    const bridge = createWaterHouseAudioBridge(fakeDoc);
+    bridge.playCompletionCue();
+    expect(dispatched.some((e) => e.type === 'arcward:audio-sting-caption')).toBe(true);
+    expect(dispatched.some((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)).toBe(true);
+
+    bridge.dispose();
+    const prevLen = dispatched.length;
+    bridge.playCompletionCue();
+    expect(dispatched).toHaveLength(prevLen);
+    for (const set of listeners.values()) {
+      expect(set.size).toBe(0);
+    }
   });
 });

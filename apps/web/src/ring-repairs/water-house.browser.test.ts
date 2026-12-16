@@ -14,13 +14,10 @@ import { describeRingFaults, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { App } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachRingRepairs } from './boot.ts';
 import type { RingRepairStorage } from './model.ts';
-import {
-  WATER_HOUSE_DOOR_OFFSET_S,
-  WATER_HOUSE_EXPERIENCE_SITE_ID,
-  WATER_HOUSE_REPLAY_PATH,
-} from './water-house.ts';
+import { WATER_HOUSE_DOOR_OFFSET_S, WATER_HOUSE_REPLAY_PATH } from './water-house.ts';
 
 const cleanups: (() => void)[] = [];
 
@@ -175,8 +172,8 @@ describe('water-house encounter browser integration (#6499)', () => {
     const spec = sillWeirSpec('failing');
     const audioCues: unknown[] = [];
     const onCue = (ev: Event) => audioCues.push((ev as CustomEvent).detail);
-    document.addEventListener('arcward:world-experience', onCue);
-    cleanups.push(() => document.removeEventListener('arcward:world-experience', onCue));
+    document.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, onCue);
+    cleanups.push(() => document.removeEventListener(AUDIO_CAPTIONS_CUE_EVENT, onCue));
 
     // Flags missing hero-landmarks
     const hNoHero = makeHarness(spec, { flags: ['ring-repairs'] });
@@ -201,13 +198,20 @@ describe('water-house encounter browser integration (#6499)', () => {
   it('supports ridge discovery, doorway threshold distance rejection, leave-early/return, keyboard repair without camera hijack, audio cue once, and revisit state', async () => {
     const spec = sillWeirSpec('failing');
     const ridgePos = siteDoorPos(spec, 'ls-8', 900);
+    const wallPos = siteDoorPos(spec, 'ls-8', 0);
     const doorPos = siteDoorPos(spec, 'ls-8');
     const h = makeHarness(spec);
 
-    const audioCues: Array<{ siteId?: string }> = [];
-    const onCue = (ev: Event) => audioCues.push((ev as CustomEvent).detail ?? {});
-    document.addEventListener('arcward:world-experience', onCue);
-    cleanups.push(() => document.removeEventListener('arcward:world-experience', onCue));
+    const soundscapeCues: Array<{ kind?: string; label?: string }> = [];
+    const stingCaptions: Array<{ kind?: string; label?: string }> = [];
+    const onCue = (ev: Event) => soundscapeCues.push((ev as CustomEvent).detail ?? {});
+    const onStingCaption = (ev: Event) => stingCaptions.push((ev as CustomEvent).detail ?? {});
+    document.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, onCue);
+    document.addEventListener('arcward:audio-sting-caption', onStingCaption);
+    cleanups.push(
+      () => document.removeEventListener(AUDIO_CAPTIONS_CUE_EVENT, onCue),
+      () => document.removeEventListener('arcward:audio-sting-caption', onStingCaption),
+    );
 
     const ctrl = attachRingRepairs(h.app, { storage: h.storage });
     cleanups.push(() => ctrl.stop());
@@ -233,10 +237,28 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(readout?.textContent).toContain('inlet shutter');
     expect(readout?.textContent).toContain('Sky Segment #9 (Solo)');
 
+    // Inside stone walls: repair buttons stay blocked and guide player outside doorway.
+    h.emitView(wallPos, 3);
+    expect(card?.dataset.phase).toBe('threshold');
+    expect(workBtn.hidden).toBe(false);
+    expect(workBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(workBtn.textContent).toBe('Step outside doorway');
+    await userEvent.click(workBtn);
+    document
+      .querySelector<HTMLButtonElement>(
+        '.aw-ring-repairs [data-role="site-prompt"] button[data-action="work"]',
+      )
+      ?.click();
+    expect(card?.querySelector('[data-role="wh-status"]')?.textContent).toContain(
+      'doorway threshold',
+    );
+    expect(h.simSent.some((m) => m.type === 'repairArtificialSegment')).toBe(false);
+
     // Move to doorway threshold (inside siteRadiusM, outside stone walls).
     h.emitView(doorPos, 5);
     expect(card?.dataset.phase).toBe('threshold');
     expect(workBtn.hidden).toBe(false);
+    expect(workBtn.getAttribute('aria-disabled')).toBe('false');
 
     // Step 1 via pointer click, then leave early -> paused-away preserves step 1.
     await userEvent.click(workBtn);
@@ -264,8 +286,10 @@ describe('water-house encounter browser integration (#6499)', () => {
     // Completed: NO automatic followPath camera hijack, Look at arch optional, replay link visible, audio cue emitted ONCE!
     expect(card?.dataset.phase).toBe('repaired');
     expect(h.simSent.filter((m) => m.type === 'followPath')).toHaveLength(0);
-    expect(audioCues).toHaveLength(1);
-    expect(audioCues[0]?.siteId).toBe(WATER_HOUSE_EXPERIENCE_SITE_ID);
+    expect(stingCaptions).toHaveLength(1);
+    expect(stingCaptions[0]?.kind).toBe('discovery');
+    expect(soundscapeCues).toHaveLength(1);
+    expect(soundscapeCues[0]?.kind).toBe('sting-discovery');
 
     const lookArchBtn = card?.querySelector<HTMLButtonElement>(
       'button[data-action="wh-look-arch"]',
@@ -285,7 +309,8 @@ describe('water-house encounter browser integration (#6499)', () => {
     h.emitView(doorPos, t + 10);
     expect(card?.dataset.phase).toBe('revisiting');
     expect(card?.textContent).toContain('Running');
-    expect(audioCues).toHaveLength(1);
+    expect(stingCaptions).toHaveLength(1);
+    expect(soundscapeCues).toHaveLength(1);
 
     // Clean View hides panel cleanly.
     document.documentElement.classList.add('aw-clean');
@@ -301,7 +326,8 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(document.querySelector<HTMLElement>('.aw-water-house')?.dataset.phase).toBe(
       'revisiting',
     );
-    expect(audioCues).toHaveLength(1);
+    expect(stingCaptions).toHaveLength(1);
+    expect(soundscapeCues).toHaveLength(1);
 
     // Switching ring removes water-house card cleanly.
     hReload.switchRing(otherSpec());

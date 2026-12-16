@@ -15,7 +15,6 @@ import {
 export const WATER_HOUSE_FAULT_ID: RingFaultId = 'ls-8';
 export const WATER_HOUSE_SITE_TITLE = 'Water House';
 const WATER_HOUSE_SEGMENT_TITLE = 'Sky Segment #9 (Solo)';
-export const WATER_HOUSE_EXPERIENCE_SITE_ID = 'water-house:ls-8';
 export const WATER_HOUSE_REPLAY_PATH =
   '/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2&flags=hero-landmarks,ring-repairs';
 
@@ -307,6 +306,7 @@ export interface WaterHouseEncounter {
     previewBlocked: boolean,
   ): WaterHouseSnapshot;
   noteWorkOutcome(outcome: RepairWorkOutcome, previewBlocked: boolean): string;
+  noteInsideWallsBlocked(): string;
   handleCompletion(): { readonly fireAudioCue: boolean; readonly announcement: string };
   consumePendingStatus(): string | null;
 }
@@ -407,9 +407,11 @@ export function createWaterHouseEncounter(
           : `At doorway threshold (${stepsDone}/${stepsTotal}) · blocked inlet shutter`;
         statusMessage = previewBlocked
           ? 'Time preview active — return to live ring time before operating the water-house circuit.'
-          : cooldownLeftS > 0
-            ? `Circuit resetting (${Math.ceil(cooldownLeftS)}s) before ${nextStepLabel}.`
-            : `At Water House doorway threshold. Next: ${nextStepLabel} (${stepsDone}/${stepsTotal}).`;
+          : prox.insideWalls
+            ? 'Step outside the east (+s) stone doorway threshold to work the water-house circuit.'
+            : cooldownLeftS > 0
+              ? `Circuit resetting (${Math.ceil(cooldownLeftS)}s) before ${nextStepLabel}.`
+              : `At Water House doorway threshold. Next: ${nextStepLabel} (${stepsDone}/${stepsTotal}).`;
         break;
       case 'repaired':
         heading = `${WATER_HOUSE_SITE_TITLE} · Inlet Open`;
@@ -431,14 +433,17 @@ export function createWaterHouseEncounter(
       prevPhase = phase;
     }
 
-    const canWork = !completed && prox.inSiteRadius && !previewBlocked && cooldownLeftS <= 0;
+    const canWork =
+      !completed && prox.inSiteRadius && !prox.insideWalls && !previewBlocked && cooldownLeftS <= 0;
     const workActionLabel = completed
       ? 'Circuit restored'
       : previewBlocked
         ? 'Exit preview to repair'
-        : cooldownLeftS > 0
-          ? `${nextStepLabel} (${Math.ceil(cooldownLeftS)}s)`
-          : `${nextStepLabel} (${stepsDone}/${stepsTotal})`;
+        : prox.insideWalls
+          ? 'Step outside doorway'
+          : cooldownLeftS > 0
+            ? `${nextStepLabel} (${Math.ceil(cooldownLeftS)}s)`
+            : `${nextStepLabel} (${stepsDone}/${stepsTotal})`;
 
     return {
       visible,
@@ -499,6 +504,11 @@ export function createWaterHouseEncounter(
       pendingStatus = outcome.completed
         ? `Water House circuit restored — inlet shutter opening and ${WATER_HOUSE_SEGMENT_TITLE} online.`
         : `Step complete (${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work).`;
+      return pendingStatus;
+    },
+    noteInsideWallsBlocked() {
+      pendingStatus =
+        'Step outside the east (+s) stone doorway threshold to work the water-house circuit.';
       return pendingStatus;
     },
     handleCompletion() {
