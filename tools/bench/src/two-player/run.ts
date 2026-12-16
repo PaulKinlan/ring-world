@@ -254,6 +254,14 @@ async function reconnect(
   sockets: MutableWsConnection[],
   opts: TwoPlayerCliOptions,
 ) {
+  // Recovery must not turn a failed initial join into a passing aggregate report.
+  if (
+    !freshExchange([])(sockets) ||
+    !playerObservedSummaryTwo(sockets, 'a') ||
+    !playerObservedSummaryTwo(sockets, 'b')
+  ) {
+    throw new Error('Missing initial two-player summary or bidirectional poses');
+  }
   // Public is the default. Only a non-default choice can prove persistence.
   const toggle = pageB.locator(VISIBILITY_BTN_SELECTOR);
   const visible = async (expected: string) =>
@@ -266,15 +274,24 @@ async function reconnect(
   await toggle.click({ timeout: opts.timeoutMs });
   if (!(await visible('stealth'))) throw new Error('B could not hide');
   const start = sockets.length;
+  const previousTexts = new Map(sockets.map((s) => [s.socketId, s.receivedTexts.length]));
   await pageB.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
   if (!(await visible('stealth'))) throw new Error('B lost stealth preference on reload');
   await toggle.click({ timeout: opts.timeoutMs });
   if (!(await visible('public'))) throw new Error('B could not go public again');
   const joined = await pollUntil(Date.now() + opts.timeoutMs, 150, () => {
     const next = sockets.slice(start);
-    return !!primaryShardFor(next, 'b') && playerObservedSummaryTwo(next, 'b');
+    const fresh = sockets.map((s) => ({
+      ...s,
+      receivedTexts: s.receivedTexts.slice(previousTexts.get(s.socketId) ?? 0),
+    }));
+    return (
+      !!primaryShardFor(next, 'b') &&
+      playerObservedSummaryTwo(next, 'b') &&
+      playerObservedSummaryTwo(fresh, 'a')
+    );
   });
-  if (!joined) throw new Error('No fresh B primary shard and two-human summary');
+  if (!joined) throw new Error('Missing new B primary shard or fresh two-human summaries');
   const exchanged = freshExchange(sockets);
   const deadline = Date.now() + opts.poseWaitMs;
   do {
