@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../../debug/ring.ts';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import {
   CANYON_SWIFTS_INSTANCE_FLOATS,
   type CanyonSwiftsHeightSampler,
@@ -17,8 +18,10 @@ import {
 } from '../placement.ts';
 import { resolveWat2Wasm } from './build.ts';
 import {
+  disposeCanyonSwiftsWasmInstance,
   getCanyonSwiftsWasmBytes,
   getCanyonSwiftsWasmKernel,
+  getCanyonSwiftsWasmMemoryBytesForTest,
   resetCanyonSwiftsWasmCacheForTests,
   setCanyonSwiftsWasmFallbackForTest,
 } from './index.ts';
@@ -45,6 +48,8 @@ function assertZeroUlpParity(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   setCanyonSwiftsWasmFallbackForTest(false);
   resetCanyonSwiftsWasmCacheForTests();
 });
@@ -262,5 +267,43 @@ describe('canyon-swifts zero-import WASM placement kernel (#3111)', () => {
     );
     // Real budget: 0.15 ms/frame (Rule-9 10x CI cap = 1.50 ms/frame).
     expect(mWasm.normalisedMs).toBeLessThan(1.5);
+  });
+
+  it('uses fixed-width SIMD and disposes cached 2-page instance after 2,000 ms idle', () => {
+    const wasmDir = dirname(fileURLToPath(import.meta.url));
+    const stripped = readFileSync(join(wasmDir, 'canyon-swifts-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(stripped).toMatch(/\bv128\b/);
+    expect(stripped).not.toMatch(/\brelaxed_/);
+    try {
+      const dis = execFileSync('wasm-objdump', ['-d', join(wasmDir, 'canyon-swifts-kernel.wasm')], {
+        encoding: 'utf8',
+      });
+      expect(dis).toMatch(/\b(?:v128|i64x2|f64x2|f32x4|i8x16)\b/);
+      expect(dis).not.toMatch(/relaxed/);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    expect(readFileSync(join(wasmDir, 'index.ts'), 'utf8')).not.toMatch(/\bDate\.now\s*\(/);
+
+    vi.useFakeTimers();
+    expect(getCanyonSwiftsWasmMemoryBytesForTest()).toBe(0);
+    expect(getCanyonSwiftsWasmKernel()).not.toBeNull();
+    expect(getCanyonSwiftsWasmMemoryBytesForTest()).toBe(2 * 65_536);
+
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 1);
+    expect(getCanyonSwiftsWasmMemoryBytesForTest()).toBe(2 * 65_536);
+    vi.advanceTimersByTime(1);
+    expect(getCanyonSwiftsWasmMemoryBytesForTest()).toBe(0);
+
+    expect(getCanyonSwiftsWasmKernel()).not.toBeNull();
+    expect(getCanyonSwiftsWasmMemoryBytesForTest()).toBe(2 * 65_536);
+    expect(modSpy).toHaveBeenCalledTimes(0);
+
+    disposeCanyonSwiftsWasmInstance();
+    expect(getCanyonSwiftsWasmMemoryBytesForTest()).toBe(0);
   });
 });

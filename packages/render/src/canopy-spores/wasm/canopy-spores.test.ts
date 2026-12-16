@@ -6,6 +6,7 @@ import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../../debug/ring.ts';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import {
   CANOPY_SPORES_INSTANCE_FLOATS,
   type CanopySporesHeightSampler,
@@ -16,8 +17,10 @@ import {
 } from '../placement.ts';
 import { CANOPY_SPORES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeCanopySporesWasmInstance,
   getCanopySporesWasmBytes,
   getCanopySporesWasmKernel,
+  getCanopySporesWasmMemoryBytesForTest,
   resetCanopySporesWasmCacheForTests,
   setCanopySporesWasmFallbackForTest,
 } from './index.ts';
@@ -51,6 +54,7 @@ function assertF32BitwiseEqual(a: Float32Array, b: Float32Array, floatCount: num
 
 describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     setCanopySporesWasmFallbackForTest(false);
@@ -551,5 +555,27 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
     // Real budgets: warm <= 0.1 ms (10x CI cap 1.0 ms), cold <= 0.3 ms (10x CI cap 3.0 ms).
     expect(warmWasmMs).toBeLessThan(1.0);
     expect(coldWasmMs).toBeLessThan(3.0);
+  });
+
+  it('uses fixed-width SIMD and disposes cached instance after idle timeout', () => {
+    const stripped = readFileSync(join(wasmDir, 'canopy-spores-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(stripped).toMatch(/\bv128\b/);
+    expect(stripped).not.toMatch(/\brelaxed_/);
+    expect(readFileSync(join(wasmDir, 'index.ts'), 'utf8')).not.toMatch(/\bDate\.now\s*\(/);
+    vi.useFakeTimers();
+    expect(getCanopySporesWasmKernel()).not.toBeNull();
+    expect(getCanopySporesWasmMemoryBytesForTest()).toBe(2 * 65_536);
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 1);
+    expect(getCanopySporesWasmMemoryBytesForTest()).toBe(2 * 65_536);
+    vi.advanceTimersByTime(1);
+    expect(getCanopySporesWasmMemoryBytesForTest()).toBe(0);
+    expect(getCanopySporesWasmKernel()).not.toBeNull();
+    expect(modSpy).toHaveBeenCalledTimes(0);
+    disposeCanopySporesWasmInstance();
+    expect(getCanopySporesWasmMemoryBytesForTest()).toBe(0);
   });
 });
