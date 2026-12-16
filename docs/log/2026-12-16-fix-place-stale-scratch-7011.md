@@ -15,3 +15,5 @@
 - Targeted `@arcward/worldgen` `src/life/placement/`: `8 passed (8)` files, `46 passed (46)` tests in `2.97s` (`[pass2-batch-wasm]` `0.714 ms` norm, `[pass2-batch-wasm-v2]` `0.994 ms` norm, budget `2 ms`).
 - `pnpm --filter @arcward/worldgen typecheck`: passed.
 - `node tools/check/src/cli.ts`: `24/24` repo checks passed (`place.ts` `721 <= 738` LOC).
+- **Stage-1 off-GPU check (`1ad6fa3c8`):** `env -u CI pnpm check --strict --browser=none` passed in `105 s` (`Tasks: 17 successful, 17 total`; `@arcward/worldgen:test:node` `182 passed | 1 skipped (183)` / `1068 passed | 1 skipped (1069)`).
+- **Stage-2 full check (`origin/main@db1cbfd49` merged):** ran `pnpm install --frozen-lockfile && env -u CI pnpm check` (including affected Node + Chromium/WebGPU browser suites) on the final PR #7019 head, recorded on PR #7019.
