@@ -160,7 +160,6 @@
   "packages/render/src/cloud-lightning/placement.ts": 778,
   "packages/render/src/cloud-virga/pass.ts": 653,
   "packages/render/src/clouds/noise.ts": 931,
-  "packages/render/src/clouds/pass.ts": 3445,
   "packages/render/src/clouds/shadowmap.ts": 753,
   "packages/render/src/clouds/workbench.ts": 914,
   "packages/render/src/coastal-surf/placement.ts": 609,
