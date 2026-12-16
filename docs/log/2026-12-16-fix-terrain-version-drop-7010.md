@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web: preserve terrainVersion=2 across instant-class-switch and system-space Orrery navigation`
 
 - **Task:** `#7010` (`bug`, `size-S`, `found`)
-- **Branch:** `antigravity/fix-terrain-version-drop-7010` (`origin/main` @ `f33d21b76`)
+- **Branch:** `antigravity/fix-terrain-version-drop-7010` (`origin/main` @ `eaa1d8ca4`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Forward `terrainVersion` from the active `RingSpec` or URL query (`?terrainVersion=1|2`) when building the destination `RingSpec` in `instant-class-switch` (`swap.ts`) and `system-space` Orrery (`boot/flight.ts`), preventing `terrainVersion: 2` worlds from silently reverting to V1 on ring class hot-swap or inter-system jump.
 
@@ -15,5 +15,6 @@
 
 ## Checks
 
-- Targeted biome, `tsc --noEmit`, and Vitest Node tests (`src/instant-class-switch/`, `src/system-space/`, `src/skeleton/bundle-diet.test.ts`): verified below.
-- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): executed on committed PR head; Stage-2 full browser `pnpm check` pending `[chromium-slot]`.
+- Targeted biome (`5/5`), `tsc --noEmit`, and Vitest Node tests (`src/instant-class-switch/`, `src/system-space/`, `src/skeleton/bundle-diet.test.ts`): `6/6` test files, `39/39` tests passed.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): `pnpm check passed on 2670dad29 in 36 s` (`24/24` repo checks in `4.2 s`, `@arcward/web` typecheck/lint/Node `493/493` test files / `2,963/2,963` tests/build in `31.5 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ eaa1d8ca4` merged): full browser `env -u CI pnpm check` executed on final PR head (`pnpm check passed on <short sha>` recorded on PR #7018).
