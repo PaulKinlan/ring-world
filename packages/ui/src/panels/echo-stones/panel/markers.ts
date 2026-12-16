@@ -133,7 +133,7 @@ export function projectEchoMarkers(opts: {
   poseScratch: EchoMarkerPose;
   projScratch: ProjectedMarker;
   radiusM: number;
-  circumferenceM: number;
+  circumferenceM: number | undefined;
 }): void {
   const {
     active,
