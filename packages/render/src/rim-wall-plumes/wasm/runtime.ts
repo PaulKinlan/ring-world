@@ -93,6 +93,7 @@ let cachedByteLength = 0;
 let cachedRuntime: RimWallPlumesWasmRuntime | null | undefined;
 
 export function disposeRimWallPlumesWasmInstance(): void {
+  idleCtrl.clear();
   if (cachedRuntime) {
     cachedRuntime = undefined;
   }

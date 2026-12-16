@@ -77,6 +77,7 @@ let forceFallback = false;
 
 /** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
 export function disposeValleyMistWasmInstance(): void {
+  idleCtrl.clear();
   if (cachedKernel) {
     cachedKernel = undefined;
   }

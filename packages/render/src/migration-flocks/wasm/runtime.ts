@@ -119,6 +119,7 @@ let wasmInstance: FlocksWasmInstance | null = null;
 
 /** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
 export function disposeMigrationFlocksWasmInstance(): void {
+  idleCtrl.clear();
   if (wasmInstance) {
     wasmInitAttempted = false;
     wasmInstance = null;
