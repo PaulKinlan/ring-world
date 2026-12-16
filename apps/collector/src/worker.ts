@@ -13,6 +13,7 @@ import { purgeExpiredSignalFires } from './signal-fires/store.ts';
 
 export { RegionShardDO } from './presence-do/region-shard-do.ts';
 export { RingPresenceDO } from './presence-do/ring-presence-do.ts';
+export { RingRepairsDO } from './ring-repairs/notices.ts';
 
 async function purgeTelemetryDb(db: D1Database, which: 'obs' | 'preview', nowMs: number) {
   const res = await purgeRawTelemetry(db, nowMs);

@@ -8,15 +8,14 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext, ringFaults } from '@arcward/worldgen';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
-import type { RingRepairsDocument } from './store.ts';
-
 import { repairMembers } from './members.test-helper.ts';
+import type { RingRepairsDocument } from './store.ts';
 
 let w: TestWorker;
 let members: Awaited<ReturnType<typeof repairMembers>>;
 beforeAll(async () => {
-  members = await repairMembers({ENV:'dev'});
-  w = await startTestWorker({RING_REPAIR_GRANTS: members.grants});
+  members = await repairMembers({ ENV: 'dev' });
+  w = await startTestWorker({ RING_REPAIR_GRANTS: members.grants });
 });
 afterAll(async () => {
   await w?.dispose();
@@ -25,7 +24,7 @@ afterAll(async () => {
 async function nextFrame(reader: ReadableStreamDefaultReader<Uint8Array>) {
   let text = '';
   while (!text.includes('\n\n')) {
-    const {done, value} = await reader.read();
+    const { done, value } = await reader.read();
     if (done) throw new Error('stream closed early');
     text += new TextDecoder().decode(value);
   }
@@ -66,15 +65,18 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     const half = Math.max(1, Math.floor(solo.workNeeded / 2));
     const rest = solo.workNeeded - half;
 
-    for (const Cookie of ['', members.spectator, (await repairMembers({ENV:'dev'})).owner]) {
+    for (const Cookie of ['', members.spectator, (await repairMembers({ ENV: 'dev' })).owner]) {
       const denied = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
-        method: 'POST', headers: {'Content-Type':'application/json', Cookie, 'x-arcward-role':'owner'},
-        body: JSON.stringify({amount: half}),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie, 'x-arcward-role': 'owner' },
+        body: JSON.stringify({ amount: half }),
       });
       expect(denied.status).toBe(403);
       expect(denied.headers.has('set-cookie')).toBe(false);
     }
-    const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {headers: {Cookie: members.spectator}});
+    const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {
+      headers: { Cookie: members.spectator },
+    });
     const reader = live.body?.getReader();
     if (!reader) throw new Error('missing stream');
     expect(await nextFrame(reader)).toContain('event: snapshot');

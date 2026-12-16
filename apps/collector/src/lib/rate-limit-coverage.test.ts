@@ -15,6 +15,7 @@ import { issueAgentToken } from '../identity/agent.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
 import { handlePush } from '../push/route.ts';
+import { repairMembers, testCoordinator } from '../ring-repairs/members.test-helper.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
 import { handleEchoStones } from '../routes/echo-stones.ts';
 import { handleObs } from '../routes/obs.ts';
@@ -904,10 +905,17 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
       // 12. Shared ring repairs write route (`POST /r/:ring/repairs/:fault/work`, #4937)
       {
         const sRepair = makeSpyEnv(db);
+        const members = await repairMembers(sRepair.env);
+        sRepair.env.RING_REPAIR_GRANTS = members.grants;
+        sRepair.env.RING_REPAIRS_DO = testCoordinator(sRepair.env).namespace;
         const repairRes = await handleRingRepairs(
           new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.97' },
+            headers: {
+              Cookie: members.owner,
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '203.0.113.97',
+            },
             body: JSON.stringify({ amount: 4 }),
           }),
           sRepair.env,

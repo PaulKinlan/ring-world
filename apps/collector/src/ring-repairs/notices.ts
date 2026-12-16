@@ -1,7 +1,12 @@
-// In-isolate Server-Sent Events (SSE) completion notice broadcaster for connected players (#4937).
-// Delivers live `repairComplete` events immediately to all open `GET /r/:ring/repairs/events`
-// streams on the same ring; cross-isolate / reconnecting clients catch up via monotonic `seq`.
 import type { RingFaultId, RingFaultKind, RingKey } from '@arcward/core';
+import type { Env } from '../env.ts';
+import { readRingRepairs, recordRingRepairWork, type SnapshotCatalog } from './store.ts';
+
+export interface StreamArgs {
+  catalog: SnapshotCatalog;
+  since: number;
+  once: boolean;
+}
 
 export interface RingRepairCompletionNotice {
   readonly seq: number;
@@ -9,59 +14,136 @@ export interface RingRepairCompletionNotice {
   readonly faultId: RingFaultId;
   readonly faultKind: RingFaultKind;
   readonly completedAt: number;
-  /** Canonical sorted list of all permanently repaired fault ids on this ring. */
   readonly repaired: readonly RingFaultId[];
 }
 
-export type RepairNoticeSubscriber = (notice: RingRepairCompletionNotice) => void;
+export type WorkArgs =
+  Parameters<typeof recordRingRepairWork> extends [D1Database, ...infer Rest] ? Rest : never;
 
-const subscribersByRing = new Map<RingKey, Set<RepairNoticeSubscriber>>();
-
-/** Subscribes to live completion notices for `ringKey`. Returns an idempotent unsubscribe handle. */
-export function subscribeRepairNotices(
-  ringKey: RingKey,
-  listener: RepairNoticeSubscriber,
-): () => void {
-  let set = subscribersByRing.get(ringKey);
-  if (!set) {
-    set = new Set();
-    subscribersByRing.set(ringKey, set);
-  }
-  set.add(listener);
-  return () => {
-    const cur = subscribersByRing.get(ringKey);
-    if (!cur) return;
-    cur.delete(listener);
-    if (cur.size === 0) subscribersByRing.delete(ringKey);
-  };
+interface Progress {
+  ringKey: RingKey;
+  faultId: RingFaultId;
+  workDone: number;
+  workNeeded: number;
+}
+type Update = Progress | RingRepairCompletionNotice;
+type Sink = (update: Update) => void;
+const encoder = new TextEncoder();
+function frame(event: string, data: unknown, id?: number) {
+  return encoder.encode(
+    `${id === undefined ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+  );
 }
 
-/** Broadcasts a newly recorded completion notice to every connected subscriber on `notice.ringKey`. */
-export function publishRepairNotice(notice: RingRepairCompletionNotice): number {
-  const set = subscribersByRing.get(notice.ringKey);
-  if (!set || set.size === 0) return 0;
-  let delivered = 0;
-  for (const listener of Array.from(set)) {
+/** Only callable through the private binding. The edge passes validated, authorized
+ * work arguments, never the original POST. D1 stays authoritative on restart. */
+export class RingRepairsDO {
+  private readonly db: D1Database;
+  private readonly sinks = new Set<Sink>();
+
+  constructor(_state: unknown, env: Env) {
+    this.db = env.WORLD_DB ?? env.OBS_DB;
+  }
+
+  get subscriberCount() {
+    return this.sinks.size;
+  }
+
+  publish(update: Update) {
+    for (const sink of this.sinks) sink(update);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path === '/work') {
+      const args = (await request.json()) as WorkArgs;
+      const result = await recordRingRepairWork(this.db, ...args);
+      if (result.ok && result.workAdded > 0) {
+        if (result.justCompleted && result.notice) this.publish(result.notice);
+        else if (!result.completed) {
+          const { faultId, workDone, workNeeded } = result;
+          this.publish({ ringKey: args[0], faultId, workDone, workNeeded });
+        }
+      }
+      return Response.json(result);
+    }
+    if (path !== '/events') return new Response(null, { status: 404 });
+    const { catalog, since, once } = (await request.json()) as StreamArgs;
+    // Subscribe before reading D1. Work is monotone: coalesce pending updates
+    // per fault and discard late smaller totals, including after completion.
+    const pending = new Map<RingFaultId, Update>();
+    let deliver: Sink | undefined;
+    const sink: Sink = (update) => {
+      if (update.ringKey !== catalog.ringKey) return;
+      if (deliver) return deliver(update);
+      const prev = pending.get(update.faultId);
+      if (!prev || 'seq' in update || (!('seq' in prev) && prev.workDone < update.workDone))
+        pending.set(update.faultId, update);
+    };
+    if (!once) this.sinks.add(sink);
+    const stop = () => {
+      this.sinks.delete(sink);
+      request.signal.removeEventListener('abort', abort);
+    };
+    let abort = stop;
     try {
-      listener(notice);
-      delivered += 1;
-    } catch {
-      // Isolate broken stream writers so healthy subscribers still receive the notice.
+      const snapshot = await readRingRepairs(this.db, catalog, since);
+      const { repaired, faults, latestSeq, notices } = snapshot;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            frame('snapshot', { ringKey: catalog.ringKey, repaired, faults, latestSeq }, latestSeq),
+          );
+          for (const notice of notices)
+            controller.enqueue(frame('repairComplete', notice, notice.seq));
+          if (once || request.signal.aborted) {
+            stop();
+            controller.close();
+            return;
+          }
+          abort = () => {
+            stop();
+            controller.close();
+          };
+          request.signal.addEventListener('abort', abort, { once: true });
+          const totals = new Map(faults.map((f) => [f.id, f.workDone]));
+          const completed = new Set(notices.map((n) => n.faultId));
+          deliver = (update) => {
+            if (completed.has(update.faultId)) return;
+            try {
+              // Force a slow reader to reconnect and get a fresh D1 snapshot.
+              if ((controller.desiredSize ?? 0) < -64) {
+                stop();
+                controller.close();
+                return;
+              }
+              if ('seq' in update) {
+                if (update.seq <= since && update.seq <= latestSeq) return;
+                completed.add(update.faultId);
+                controller.enqueue(frame('repairComplete', update, update.seq));
+              } else if (update.workDone > (totals.get(update.faultId) ?? 0)) {
+                totals.set(update.faultId, update.workDone);
+                controller.enqueue(frame('repairProgress', update));
+              }
+            } catch {
+              stop();
+            }
+          };
+          for (const update of pending.values()) deliver(update);
+          pending.clear();
+        },
+        cancel: stop,
+      });
+      return new Response(stream, {
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    } catch (err) {
+      stop();
+      throw err;
     }
   }
-  return delivered;
-}
-
-/** Active subscriber count for `ringKey` (used by tests to verify clean teardown). */
-export function repairNoticeSubscriberCount(ringKey: RingKey): number {
-  return subscribersByRing.get(ringKey)?.size ?? 0;
-}
-
-/** Formats one Server-Sent Event frame (`id`, `event`, JSON `data`). */
-export function formatSseFrame(event: string, data: unknown, id?: number): string {
-  const lines: string[] = [];
-  if (id !== undefined) lines.push(`id: ${id}`);
-  lines.push(`event: ${event}`);
-  lines.push(`data: ${JSON.stringify(data)}`);
-  return `${lines.join('\n')}\n\n`;
 }
