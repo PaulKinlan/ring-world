@@ -29,3 +29,14 @@ Vectorized the final three remaining runtime scalar WASM kernels across `@arcwar
 - `node packages/render/src/terrain/synthetic-wasm/build.ts --check`: passed (`3,088 B <= 4,096 B`)
 - `vitest` targeted suites: `@arcward/sim` `src/craft/wasm/live.test.ts` (`5/5` passed), `@arcward/render` `src/craft/wasm.test.ts` (`6/6` passed) + `src/terrain/synthetic-wasm.test.ts` (`6/6` passed), including fixed-width SIMD / zero-relaxed assertions and fake-timer idle disposal & module-cached re-instantiation tests.
 - `pnpm exec biome check`: passed across all 9 touched `.ts` files.
+
+## Stage-2 Real-GPU Visual Refs (`apple · metal-3`, `@arcward/tool-bench:test:browser`)
+- `vitest run visual/visual.test.ts`: `17 passed (17)` (`24.37 s`) on `origin/main@7178cac44` merge (`329e7e60f`):
+  - `ref-first-light`: `0.02%` changed (`14/57600` px, mean Δ=`0.18`)
+  - `ref-from-the-ridge`: `1.24%` changed (`717/57600` px, mean Δ=`0.67`)
+  - `ref-high-day`: `0.58%` changed (`332/57600` px, mean Δ=`3.22`)
+  - `ref-into-the-ground`: `0.03%` changed (`15/57600` px, mean Δ=`3.67`)
+  - `ref-into-the-star`: `0.17%` changed (`100/57600` px, mean Δ=`0.26`)
+  - `ref-long-dusk`: `0.04%` changed (`23/57600` px, mean Δ=`0.18`)
+  - `ref-under-the-plate`: `0.22%` changed (`129/57600` px, mean Δ=`0.77`)
+
