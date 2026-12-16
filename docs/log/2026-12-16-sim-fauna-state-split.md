@@ -23,3 +23,5 @@ Graduated `packages/sim/src/fauna/state.ts` (`1,505` LOC cap) completely out of 
 
 - Targeted `@arcward/sim` fauna suite (`vitest run --project node src/fauna/`): `7 passed (7)` files, `48 passed (48)` tests (`stepFauna(great+ecology): wasm=0.0166 ms/tick vs ts=0.0236 ms/tick (1.42x)` vs `0.40 ms` budget; `creatures=118 tick=0.1557 ms`; `stepCreatures(192): wasm=0.0271 ms/tick vs ts=0.0445 ms/tick`).
 - `node tools/check/src/cli.ts`: `24/24` repo checks passed.
+- Stage-1 off-GPU check (`env -u CI pnpm check --strict --browser=none` on `4461cefc2`): passed in `81 s` (`Tasks: 14 successful, 14 total`; `@arcward/sim:test:node` `122 passed | 1 skipped (123)` / `949 passed | 1 skipped (950)`; `@arcward/web:test:node` `484/484` / `2943/2943`; `bundle-budget: passed`).
+- Stage-2 full `pnpm check` (including browser tests) executed on the `origin/main`-merged PR head (recorded in PR #6971 comment).
