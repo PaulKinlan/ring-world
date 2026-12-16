@@ -351,7 +351,3 @@ export function resetNeutralAerobaticOutputs(ab: CraftManeuverState['aerobatic']
   ab.crosswindShed = 0;
   ab.lateralDodgeMps = 0;
 }
-
-/**
- * Pure-TS fallback for `stepCraftManeuversInto` (0-ULP bit-identical to `maneuvers-kernel.wat`).
- */
