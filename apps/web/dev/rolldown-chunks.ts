@@ -293,11 +293,14 @@ const LAYERS_CHUNK_GROUP = {
  */
 const RENDER_CORE_SHARED_GROUP = {
   name: 'render-core-shared',
-  test: /packages[\\/]render[\\/]src[\\/](?:device[\\/]|frame[\\/](?:camera|view|targets|hifi-hooks|pass-filter|authored-visibility)\.ts$|hiz[\\/]cull-math\.ts$|resolve[\\/](?:dynres|reactive)\.ts$|post[\\/]rcas\.ts$|sky[\\/](?:cylinder-sources|light-compat)\.ts$|groves[\\/]store\.ts$|craft[\\/]telemetry\.ts$)/,
-  minShareCount: 2,
+  test: /(?:packages[\\/]render[\\/]src[\\/](?:device[\\/]|frame[\\/](?:camera|view|targets|hifi-hooks|pass-filter|authored-visibility)\.ts$|hiz[\\/]cull-math\.ts$|resolve[\\/](?:dynres|reactive)\.ts$|post[\\/]rcas\.ts$|sky[\\/](?:cylinder-sources|light-compat)\.ts$|groves[\\/]store\.ts$|craft[\\/]telemetry\.ts$)|packages[\\/]obs[\\/]src[\\/]gpu\.ts$|packages[\\/]light[\\/]src[\\/](?:artificial[\\/]artificial-wgsl|shader[\\/](?:cylinder-sources-wgsl|light-wgsl))\.ts$)/,
+  // Worker-only group: keep minShareCount=1 (and priority above core-shared) so Rolldown never
+  // absorbs Stage-0 render helpers, gpu telemetry, or light WGSL into `render-boot` when
+  // downstream worker modules are split (#6920).
+  minShareCount: 1,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
-  priority: 18,
+  priority: 26,
   includeDependenciesRecursively: false,
 } as const;
 
