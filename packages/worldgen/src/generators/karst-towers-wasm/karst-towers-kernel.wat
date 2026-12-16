@@ -47,7 +47,8 @@
 
   (func $gIdx (param $hx i32) (param $y i32) (result i32)
     (local $h i32)
-    (local.set $h (call $hashLane (local.get $hx) (local.get $y)))
+    ;; y is already multiplied by the hash prime once per row.
+    (local.set $h (i32.mul (i32.rotl (i32.add (local.get $hx) (local.get $y)) (i32.const 17)) (i32.const 0x27d4eb2f)))
     (local.set $h (i32.mul (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 15))) (i32.const 0x85ebca77)))
     (local.set $h (i32.mul (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 13))) (i32.const 0xc2b2ae3d)))
     ;; Final xor with h >>> 16 cannot change the high byte.
@@ -413,8 +414,8 @@
             (local.set $ty (f64.sub (local.get $y) (local.get $fy)))
             (local.set $dy (f64x2.replace_lane 1 (f64x2.splat (local.get $ty)) (f64.sub (local.get $ty) (f64.const 1.0))))
             (local.set $v (call $fade (local.get $ty)))
-            (local.set $fyI (call $toI32 (local.get $fy)))
-            (local.set $y1I (call $toI32 (f64.add (local.get $fy) (f64.const 1.0))))
+            (local.set $fyI (i32.mul (call $toI32 (local.get $fy)) (i32.const 0xc2b2ae3d)))
+            (local.set $y1I (i32.mul (call $toI32 (f64.add (local.get $fy) (f64.const 1.0))) (i32.const 0xc2b2ae3d)))
             (local.set $rowOff (i32.mul (local.get $row) (i32.const 67)))
 
             (local.set $col (i32.const 0))
