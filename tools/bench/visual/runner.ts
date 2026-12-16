@@ -718,7 +718,10 @@ export function formatSceneErrorLog(sceneId: string, error: string, captureMs: n
   return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
 }
 
-export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
+export async function runVisualSuite(
+  options: VisualRunOptions = {},
+  startServer = startVisualServerWithFallback,
+): Promise<VisualSuiteResult> {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
   const cfg = modeSettings(mode);
@@ -757,7 +760,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   }
 
   const [serverRes, browserRes] = await Promise.allSettled([
-    startVisualServerWithFallback(repoRoot, log),
+    startServer(repoRoot, log),
     chromium.launch(browserLaunchOptions(cfg.headless, launch.args)),
   ]);
   const server = serverRes.status === 'fulfilled' ? serverRes.value : undefined;
