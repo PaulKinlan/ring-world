@@ -667,16 +667,14 @@ export async function reportEchoStone(
   }
 
   const nowMs = Math.floor((opts.now ?? Date.now)());
-  const reporterKind: WorldAuthorKind = checked.value.reporterId
-    .trim()
-    .toLowerCase()
-    .startsWith('agent:')
+  const { reporterId, reason } = checked.value;
+  const reporterKind: WorldAuthorKind = reporterId.trim().toLowerCase().startsWith('agent:')
     ? 'agent'
     : 'human';
   const rl = await checkDualRateLimit({
     ...(opts.limiter
       ? {
-          identityMemory: hourlyQuota(opts.limiter, checked.value.reporterId, reporterKind, nowMs),
+          identityMemory: hourlyQuota(opts.limiter, reporterId, reporterKind, nowMs),
         }
       : {}),
     ...(opts.ipLimiter && opts.ipKey
@@ -686,7 +684,7 @@ export async function reportEchoStone(
       ? {
           identityBinding: {
             binding: opts.identityBinding,
-            key: `echo-report:id:${checked.value.reporterId}`,
+            key: `echo-report:id:${reporterId}`,
           },
         }
       : {}),
@@ -716,14 +714,7 @@ export async function reportEchoStone(
          (ring_key, object_id, reporter_id, reason, created_at, network_hash)
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(
-      ringKey,
-      objectId,
-      checked.value.reporterId,
-      checked.value.reason,
-      nowMs,
-      opts.networkHash ?? null,
-    )
+    .bind(ringKey, objectId, reporterId, reason, nowMs, opts.networkHash ?? null)
     .run();
 
   const duplicate = Number(insertRes.meta?.changes ?? 0) === 0;
@@ -733,19 +724,11 @@ export async function reportEchoStone(
   const updated = await db
     .prepare(
       `UPDATE echo_stones
-          SET report_count = (
-                SELECT COUNT(*)
+          SET (report_count, hidden) = (
+                SELECT COUNT(*), CASE WHEN COUNT(DISTINCT network_hash) >= ?3 THEN 1 ELSE echo_stones.hidden END
                   FROM echo_stone_reports
                  WHERE ring_key = ?1 AND object_id = ?2
-              ),
-              hidden = CASE
-                WHEN (
-                  SELECT COUNT(DISTINCT network_hash)
-                    FROM echo_stone_reports
-                   WHERE ring_key = ?1 AND object_id = ?2
-                ) >= ?3 THEN 1
-                ELSE hidden
-              END
+              )
         WHERE ring_key = ?1 AND object_id = ?2
        RETURNING hidden, report_count`,
     )
