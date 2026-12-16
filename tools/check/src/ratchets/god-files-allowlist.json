@@ -140,7 +140,6 @@
   "packages/light/src/faults/eval.ts": 955,
   "packages/light/workbench/main.ts": 731,
   "packages/render/src/alpine-spindrift/placement.ts": 707,
-  "packages/render/src/ambient/pass.ts": 1381,
   "packages/render/src/ambient/workbench.ts": 1471,
   "packages/render/src/artifacts/pass.ts": 656,
   "packages/render/src/atmosphere-hifi/hifi-sky-pass.ts": 844,
