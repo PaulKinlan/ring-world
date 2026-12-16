@@ -117,7 +117,6 @@
   "apps/web/src/thermal-radar/ui.ts": 640,
   "apps/web/src/thermals/boot.ts": 654,
   "apps/web/src/tool-dock/boot.ts": 701,
-  "apps/web/src/transit/boot.ts": 1745,
   "apps/web/src/weather/boot.ts": 947,
   "apps/web/src/webmcp/boot.ts": 646,
   "apps/web/src/webmcp/tools.ts": 1383,
