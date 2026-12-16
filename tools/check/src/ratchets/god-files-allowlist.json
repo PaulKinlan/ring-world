@@ -128,7 +128,6 @@
   "packages/render/src/ambient/workbench.ts": 1471,
   "packages/render/src/artifacts/pass.ts": 656,
   "packages/render/src/atmosphere-hifi/hifi-sky-pass.ts": 844,
-  "packages/render/src/atmosphere-hifi/pass.ts": 974,
   "packages/render/src/atmosphere-hifi/workbench.ts": 759,
   "packages/render/src/atmosphere/lut.ts": 704,
   "packages/render/src/axial-beams/pass.ts": 626,
