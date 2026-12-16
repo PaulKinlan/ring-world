@@ -17,8 +17,11 @@ const s = 35,
 const compact = url.searchParams.get('size') === 'pad';
 const site = surveyRidge(ring, s, u, terrain, compact ? 'pad' : 'monument');
 if (!site) throw new Error('Ridge survey rejected this site');
-// Rotate the entire existing water house by half a turn to face the ridge.
-const house = buildHamletFixture((x, y) => terrain(s + 100 - x, u - y));
+// Rotate the entire existing regional intact water house by half a turn to face the ridge.
+const house = buildHamletFixture(
+  (x, y) => terrain(s + 100 - x, u - y),
+  new URLSearchParams('family=water-house&state=intact'),
+);
 const items = house.items.map((p) => ({
   ...p,
   s: s + 100 - p.s,
