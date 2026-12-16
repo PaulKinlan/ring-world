@@ -36,33 +36,8 @@ const SCATTER_WG_DECLS = [
   'var<workgroup> wgClumpBase: u32;',
 ].join('\n');
 
-const SCATTER_BARRIER_COMPACT = [
-  '  if (lid == 0u) {',
-  '    atomicStore(&wgClumpCount, 0u);',
-  '  }',
-  '  workgroupBarrier();',
-  '',
-  '  var localClump = 0u;',
-  '  if (hasClump) {',
-  '    localClump = atomicAdd(&wgClumpCount, 1u);',
-  '  }',
-  '  workgroupBarrier();',
-  '',
-  '  if (lid == 0u) {',
-  '    let cc = atomicLoad(&wgClumpCount);',
-  '    if (cc > 0u) {',
-  '      wgClumpBase = atomicAdd(&indirect.instanceCount, cc);',
-  '    }',
-  '  }',
-  '  workgroupBarrier();',
-  '',
-  '  if (hasClump) {',
-  '    let outIdx = wgClumpBase + localClump;',
-  '    if (outIdx < maxClumps) {',
-  '      outClumps[outIdx] = clumpInst;',
-  '    }',
-  '  }',
-].join('\n');
+const SCATTER_COMPACT_BEGIN = '  // @scatter-compact-begin';
+const SCATTER_COMPACT_END = '  // @scatter-compact-end';
 
 const SCATTER_SUBGROUP_COMPACT = [
   '  let hasVal = select(0u, 1u, hasClump);',
@@ -85,12 +60,15 @@ const SCATTER_SUBGROUP_COMPACT = [
 export function buildGroundCoverScatterShaderWgsl(useF16 = false, useSubgroups = false): string {
   let body = scatterWgsl;
   if (useSubgroups) {
-    if (!body.includes(SCATTER_WG_DECLS) || !body.includes(SCATTER_BARRIER_COMPACT)) {
+    const compactStart = body.indexOf(SCATTER_COMPACT_BEGIN);
+    const compactEnd = body.indexOf(SCATTER_COMPACT_END, Math.max(0, compactStart));
+    if (!body.includes(SCATTER_WG_DECLS) || compactStart < 0 || compactEnd < compactStart) {
       throw new Error('scatter.wgsl subgroup compaction anchor not found');
     }
-    body = body
-      .replace(`${SCATTER_WG_DECLS}\n`, '')
-      .replace(SCATTER_BARRIER_COMPACT, SCATTER_SUBGROUP_COMPACT);
+    const compacted = `${body.slice(0, compactStart)}${SCATTER_SUBGROUP_COMPACT}${body.slice(
+      compactEnd + SCATTER_COMPACT_END.length,
+    )}`;
+    body = compacted.replace(`${SCATTER_WG_DECLS}\n`, '');
   }
   const aliases = useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL;
   const header = useSubgroups ? `enable subgroups;\n${aliases}` : aliases;
