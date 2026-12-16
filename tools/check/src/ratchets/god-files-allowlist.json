@@ -304,7 +304,6 @@
   "packages/worldgen/src/generators/redwood-calderas-v1.ts": 623,
   "packages/worldgen/src/life/placement/place.ts": 738,
   "packages/worldgen/src/life/placement/profiles.ts": 743,
-  "packages/worldgen/src/life/placement/wasm/pass2-batch/runtime.ts": 1080,
   "packages/worldgen/src/life/shapes/grow.ts": 888,
   "packages/worldgen/src/life/tree-of-life/wasm/runtime.ts": 860,
   "packages/worldgen/src/vista-hunts/hunt.ts": 699,
