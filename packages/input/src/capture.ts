@@ -872,6 +872,11 @@ export function startInput(
   const isMetaEvent = (e: KeyboardEvent): boolean =>
     e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
 
+  const isAlt = (code: string): boolean => code === 'AltLeft' || code === 'AltRight';
+  const isControl = (code: string): boolean => code === 'ControlLeft' || code === 'ControlRight';
+  const isAltGraph = (e: KeyboardEvent): boolean =>
+    e.key === 'AltGraph' || e.getModifierState?.('AltGraph');
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
@@ -889,7 +894,16 @@ export function startInput(
       return;
     }
     if (typeof e.code !== 'string' || e.code.length === 0) return;
-    const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
+    // AltGraph can arrive as right Alt or Ctrl+Alt. Never treat it as pointer release.
+    if (isAltGraph(e)) return;
+    // Observe standalone Alt (temporary unlock) and Ctrl (crouch) without cancelling
+    // the start of a native shortcut. Chords bypass even the speed-repeat path.
+    if ((e.ctrlKey && !isControl(e.code)) || (e.altKey && !isAlt(e.code))) return;
+    if (isAlt(e.code) || isControl(e.code)) {
+      if (!e.repeat && !e.shiftKey) press(e.code, e.timeStamp);
+      return;
+    }
+    const suppressToggle = e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
@@ -928,8 +942,12 @@ export function startInput(
       releaseKeyboardKeys(e.timeStamp);
       return;
     }
-    // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
-    if (release(e.code, e.timeStamp) && !isEditable(eventTarget(e))) e.preventDefault();
+    // Release first: focus or modifiers may have changed since the original press.
+    if (!release(e.code, e.timeStamp)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || isAltGraph(e) || isAlt(e.code) || isControl(e.code)) {
+      return;
+    }
+    if (!isEditable(eventTarget(e))) e.preventDefault();
   };
   const onDragDown = (e: PointerEvent): void => {
     if (stopped || !dragLookEnabled || locked || dragPointerId !== -1 || hasOpenDialog()) return;
