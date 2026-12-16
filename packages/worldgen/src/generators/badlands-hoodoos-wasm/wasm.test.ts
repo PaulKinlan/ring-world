@@ -17,9 +17,11 @@ import {
   BADLANDS_HOODOOS_WASM_MAX_BYTES,
   BADLANDS_HOODOOS_WASM_MAX_PAGES,
   decodeBadlandsHoodoosWasmBase64,
+  disposeBadlandsHoodoosWasm,
   evalBadlandsHoodoosTileWasm,
   getBadlandsHoodoosTileRuntime,
   getBadlandsHoodoosWasmBytes,
+  getBadlandsHoodoosWasmMemoryBytesForTest,
   getBadlandsHoodoosWasmModule,
   resetBadlandsHoodoosWasmForTest,
   setBadlandsHoodoosWasmDisabledForTest,
@@ -83,18 +85,24 @@ function expectTileParity(
 
 describe('badlands-hoodoos-kernel WAT/WASM module for badlands-hoodoos-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setBadlandsHoodoosWasmDisabledForTest(false);
     resetBadlandsHoodoosWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
-    const watSrc = readFileSync(join(wasmDir, 'badlands-hoodoos-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+  it('is valid, <= 4,096 B, zero-import, fixed-width SIMD (0 Relaxed), static <= 2-page memory (0 memory.grow), atob/Buffer/Date.now-free, and passes --check', () => {
+    const watSrc = stripWatComments(
+      readFileSync(join(wasmDir, 'badlands-hoodoos-kernel.wat'), 'utf8'),
+    );
+    expect(watSrc).not.toContain('memory.grow');
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
+    expect(watSrc).toMatch(/\b(v128|i32x4|f64x2)\./);
+    expect(watSrc).not.toContain('relaxed');
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
+    expect(rtSrc).toContain('createWasmIdleController');
     const genSrc = stripTsComments(
       readFileSync(join(wasmDir, '../badlands-hoodoos-v1.ts'), 'utf8'),
     );
@@ -323,6 +331,46 @@ describe('badlands-hoodoos-kernel WAT/WASM module for badlands-hoodoos-v1 (Refs 
     badlandsHoodoosV1Generator.generateTile(cylCtxA, { level: 0, ts: 25, tu: 6 });
     expect(first.heights).toEqual(snapshotH);
     expect(first.material).toEqual(snapshotM);
+  });
+
+  it('releases linear memory to 0 B after 1,000 ms idle timeout and preserves 0-ULP parity on re-instantiation', () => {
+    vi.useFakeTimers();
+    try {
+      expect(getBadlandsHoodoosWasmMemoryBytesForTest()).toBe(0);
+      const ctx = ringContext(
+        ringSpecFromName('badlands-wasm-idle', {
+          ...presets.small,
+          generator: 'badlands-hoodoos-v1',
+        }).spec,
+      );
+      const key = { level: 0, ts: 5, tu: 1 };
+      setBadlandsHoodoosWasmDisabledForTest(false);
+      const first = badlandsHoodoosV1Generator.generateTile(ctx, key);
+      expect(getBadlandsHoodoosWasmMemoryBytesForTest()).toBe(
+        BADLANDS_HOODOOS_WASM_MAX_PAGES * 65_536,
+      );
+
+      vi.advanceTimersByTime(999);
+      expect(getBadlandsHoodoosWasmMemoryBytesForTest()).toBe(
+        BADLANDS_HOODOOS_WASM_MAX_PAGES * 65_536,
+      );
+      vi.advanceTimersByTime(1);
+      expect(getBadlandsHoodoosWasmMemoryBytesForTest()).toBe(0);
+
+      const second = badlandsHoodoosV1Generator.generateTile(ctx, key);
+      expect(getBadlandsHoodoosWasmMemoryBytesForTest()).toBe(
+        BADLANDS_HOODOOS_WASM_MAX_PAGES * 65_536,
+      );
+      expect(second.heights).toEqual(first.heights);
+      expect(second.material).toEqual(first.material);
+      expect(Object.is(second.minH, first.minH)).toBe(true);
+      expect(Object.is(second.maxH, first.maxH)).toBe(true);
+
+      disposeBadlandsHoodoosWasm();
+      expect(getBadlandsHoodoosWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('meets Rule-9 10x normalisedMs L0 tile budget via @arcward/perfkit measureBudget', async () => {
