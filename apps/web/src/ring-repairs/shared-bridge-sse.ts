@@ -164,7 +164,7 @@ export function safeJsonParse(raw: string): unknown {
   }
 }
 
-export function parseSseBlock(block: string): ParsedSseEvent | null {
+function parseSseBlock(block: string): ParsedSseEvent | null {
   const lines = block.split(/\r?\n/);
   let eventName = 'message';
   let eventId: number | null = null;
@@ -187,7 +187,7 @@ export function parseSseBlock(block: string): ParsedSseEvent | null {
   return { event: eventName, id: eventId, data: dataLines.join('\n') };
 }
 
-export interface SharedSseStreamArgs {
+interface SharedSseStreamArgs {
   readonly basePath: string;
   readonly specHeader: string;
   readonly fetchFn: typeof fetch;

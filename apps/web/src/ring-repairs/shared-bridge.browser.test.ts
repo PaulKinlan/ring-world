@@ -18,11 +18,12 @@ afterEach(() => {
 });
 
 function sillWeirSpec(): RingSpec {
-  return ringSpecFromName(
+  const { spec } = ringSpecFromName(
     'sill-weir',
-    { ringClass: 'small', condition: 'failing' },
+    { ringClass: 'small' },
     { terrainVersion: 2, classAtmosphere: true },
-  ).spec;
+  );
+  return { ...spec, condition: 'failing' };
 }
 
 function siteDoorPos(spec: RingSpec, extraS = 4.6): RingPos {
