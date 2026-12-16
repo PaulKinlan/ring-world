@@ -304,7 +304,6 @@
   "packages/worldgen/src/context/ring-context.ts": 866,
   "packages/worldgen/src/ecology/migration.ts": 647,
   "packages/worldgen/src/fauna/place.ts": 680,
-  "packages/worldgen/src/features/probe.ts": 1037,
   "packages/worldgen/src/features/sector.ts": 834,
   "packages/worldgen/src/generators/bioluminescent-fjords-v1.ts": 625,
   "packages/worldgen/src/generators/fist-of-god-v1.ts": 622,
