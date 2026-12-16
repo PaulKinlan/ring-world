@@ -10,7 +10,7 @@ import {
 } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { hash3 } from '@arcward/rng';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type RingContext, ringContext } from '../../context/ring-context.ts';
 import { heightAt, materialAt } from '../../terrain/layers.ts';
 import {
@@ -22,6 +22,7 @@ import {
   speciesDensity,
 } from './density.ts';
 import { placePlants } from './place.ts';
+import * as pass2BatchRuntime from './wasm/pass2-batch/runtime.ts';
 
 function slopeAt(ctx: RingContext, ts0: number, s: number, u: number): number {
   const dhds = (heightAt(ctx, ts0, s + 1, u) - heightAt(ctx, ts0, s - 1, u)) * 0.5;
@@ -685,5 +686,35 @@ describe('placePlants', () => {
     }
     expect(flatVerified).toBeGreaterThan(0);
     expect(slopeVerified).toBeGreaterThan(0);
+  });
+
+  it('hydrates Pass-2 scalar scratch cleanly when runPass2BatchWasm falls back to null (#7011)', () => {
+    const ctxPrior = ringContext({
+      ...ringSpecFromName('place-prior-dirty', presets.tuned).spec,
+      terrainVersion: 2,
+    });
+    const keyPrior = findForestedTile(ctxPrior, 40);
+    const ctxTarget = ringContext(ringSpecFromName('place-fallback-target', presets.small).spec);
+    const keyTarget = findForestedTile(ctxTarget, 40);
+
+    const expected = placePlants(ctxTarget, keyTarget);
+    expect(expected.count).toBeGreaterThan(0);
+
+    // Dirty module-level Pass-1 -> Pass-2 scratch via a prior tile that uses the non-batch Pass-1 path.
+    const v2Spy = vi.spyOn(pass2BatchRuntime, 'canUsePass2BatchV2').mockReturnValueOnce(false);
+    const priorTile = placePlants(ctxPrior, keyPrior);
+    expect(priorTile.count).toBeGreaterThan(0);
+    v2Spy.mockRestore();
+
+    // Now force runPass2BatchWasm to fall back to null after Pass 1 already skipped coordinate scratch.
+    const batchSpy = vi.spyOn(pass2BatchRuntime, 'runPass2BatchWasm').mockReturnValueOnce(null);
+    const actual = placePlants(ctxTarget, keyTarget);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    batchSpy.mockRestore();
+
+    expect(actual.count).toBe(expected.count);
+    expect(new Uint8Array(actual.instances.buffer)).toEqual(
+      new Uint8Array(expected.instances.buffer),
+    );
   });
 });
