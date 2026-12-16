@@ -196,9 +196,11 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
     expect(UI_CSS).toContain('@media (max-width: 640px) and (min-height: 521px)');
     const portraitIdx = UI_CSS.indexOf('@media (max-width: 640px) and (min-height: 521px)');
     const portraitSlice = UI_CSS.slice(portraitIdx);
+    expect(portraitSlice).toContain('flex: 0 0 auto;');
     expect(portraitSlice).toContain('var(--aw-br-h, 0px)');
     expect(portraitSlice).toContain('var(--aw-rh-privacy, 0px)');
     expect(portraitSlice).toContain('260px');
+    expect(portraitSlice).toContain('154px');
     expect(portraitSlice).toContain('overflow-y: auto;');
   });
 });

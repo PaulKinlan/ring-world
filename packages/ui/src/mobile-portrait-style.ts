@@ -51,6 +51,10 @@ export const MOBILE_PORTRAIT_CSS = `
 }
 
 @media (max-width: 640px) and (min-height: 521px) {
+  .aw-ui .aw-area > .aw-panel,
+  .aw-ui .aw-area > * {
+    flex: 0 0 auto;
+  }
   .aw-ui .aw-top-left,
   .aw-ui .aw-top-right,
   .aw-ui .aw-bottom-left,
@@ -65,16 +69,24 @@ export const MOBILE_PORTRAIT_CSS = `
   .aw-ui:has(.aw-bottom-right > :not([hidden]):not(:empty)) .aw-top-right {
     max-height: max(
       120px,
-      calc(100dvh - 28px - max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px)))
+      calc(100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))))
     );
   }
   .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions)) .aw-top-left,
   .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions)) .aw-top-right {
     max-height: max(
       120px,
-      calc(100dvh - 28px - max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px)) - 100px)
+      calc(100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))) - 100px)
     );
   }
+  .aw-ui:has(
+      .aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions):not(.aw-p-time)
+    )
+    .aw-top-left,
+  .aw-ui:has(
+      .aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions):not(.aw-p-time)
+    )
+    .aw-top-right,
   .aw-ui:has(
       .aw-bottom-left
         > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
@@ -89,16 +101,50 @@ export const MOBILE_PORTRAIT_CSS = `
     .aw-top-right {
     max-height: max(
       120px,
-      calc(100dvh - 28px - max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px)) - 260px)
+      calc(100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))) - 260px)
     );
   }
   .aw-ui .aw-bottom-right {
     max-height: min(260px, 34dvh);
   }
   .aw-ui .aw-bottom-left {
-    max-height: max(
-      140px,
-      calc(100dvh - 148px - max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px)))
+    max-height: calc(
+      100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px)))
+    );
+  }
+  .aw-ui:has(
+      .aw-top-left > :not([hidden]):not(:empty),
+      .aw-top-right > :not([hidden]):not(:empty)
+    )
+    .aw-bottom-left {
+    max-height: min(
+      100px,
+      max(
+        80px,
+        calc(100dvh - 154px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))))
+      )
+    );
+  }
+  .aw-ui:has(
+      .aw-top-left > :not([hidden]):not(:empty),
+      .aw-top-right > :not([hidden]):not(:empty)
+    ):has(.aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions):not(.aw-p-time))
+    .aw-bottom-left,
+  .aw-ui:has(
+      .aw-top-left > :not([hidden]):not(:empty),
+      .aw-top-right > :not([hidden]):not(:empty)
+    ):has(
+      .aw-bottom-left
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    )
+    .aw-bottom-left {
+    max-height: min(
+      260px,
+      max(
+        140px,
+        calc(100dvh - 154px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))))
+      )
     );
   }
 }`;

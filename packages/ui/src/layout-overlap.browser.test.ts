@@ -983,11 +983,35 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       const timeRect = timePanel.getBoundingClientRect();
 
       expect(topLeftRect && topRightRect).toBeTruthy();
+      expect(getComputedStyle(encounterCard).flexShrink).toBe('0');
+      expect(getComputedStyle(privacyEl).flexShrink).toBe('0');
       expect(privacyRect.bottom).toBeLessThanOrEqual(encounterRect.top + 1);
       expect(encounterRect.bottom).toBeLessThanOrEqual(844);
       expect(timeRect.bottom).toBeLessThanOrEqual(844);
       expect(topRightRect?.bottom ?? 9999).toBeLessThanOrEqual(privacyRect.top + 1);
       expect(topLeftRect?.bottom ?? 9999).toBeLessThanOrEqual(privacyRect.top + 1);
+
+      // Oversized > 260 px bottom-left stack (320 px encounter card + time) stays symmetrically
+      // capped so bottom-left scrolls internally without overflowing upward into bottom-right.
+      encounterCard.style.minHeight = '320px';
+      ui.flush();
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+      const blRect = bottomLeft?.getBoundingClientRect();
+      const tallPrivacyRect = privacyEl.getBoundingClientRect();
+      const tallTopRightRect = root
+        .querySelector<HTMLElement>('.aw-top-right')
+        ?.getBoundingClientRect();
+      const tallTopLeftRect = root
+        .querySelector<HTMLElement>('.aw-top-left')
+        ?.getBoundingClientRect();
+      expect(blRect).toBeTruthy();
+      expect(getComputedStyle(bottomLeft as HTMLElement).overflowY).toBe('auto');
+      expect(blRect?.height ?? 9999).toBeLessThanOrEqual(261);
+      expect(blRect?.bottom ?? 9999).toBeLessThanOrEqual(844);
+      expect(tallPrivacyRect.bottom).toBeLessThanOrEqual((blRect?.top ?? 0) + 1);
+      expect(tallTopRightRect?.bottom ?? 9999).toBeLessThanOrEqual(tallPrivacyRect.top + 1);
+      expect(tallTopLeftRect?.bottom ?? 9999).toBeLessThanOrEqual(tallPrivacyRect.top + 1);
 
       ui.destroy();
       root.remove();
