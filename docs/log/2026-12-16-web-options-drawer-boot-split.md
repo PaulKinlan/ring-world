@@ -18,5 +18,8 @@ Split `apps/web/src/options-drawer/boot.ts` (`1,769` LOC) cleanly into cohesive,
 - `tools/check/src/ratchets/god-files-allowlist.json` — Graduated `"apps/web/src/options-drawer/boot.ts": 1769` out of the allowlist (`-1,769` cap LOC).
 
 ## Verification
-- **Stage-1 off-GPU (`--strict --browser=none`):** pending check run below.
+- **Stage-1 off-GPU (`--strict --browser=none`):** passed in `39 s`:
+  - `repo checks`: `24/24` passed in `4.8 s` (including `max-loc`, `dead-code`, `ip-hygiene`, `no-innerhtml`, `ui-hygiene`, `hud-z-ladder`, `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `33.7 s` (`@arcward/tool-check` `33/33` files / `241/241` tests, `@arcward/web:test:node` `484/484` files / `2943/2943` tests incl. `src/options-drawer/` `5/5` / `24/24` and `src/flags/clean-view-coverage.test.ts` `3/3`).
+  - `bundle-budget ratchet (post-build)`: passed.
 - **Stage-2 full `pnpm check` (Chromium):** queued for `[chromium-slot]`.
