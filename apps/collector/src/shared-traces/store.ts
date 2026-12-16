@@ -380,12 +380,13 @@ interface ReportTraceResult {
 }
 
 interface ReportTraceOptions {
+  readonly networkHash?: string | null;
   readonly mirrorToQueue?: boolean;
 }
 
 /**
  * Records one report per reporter. The reporter no longer sees the trace; at
- * `TRACE_HIDE_THRESHOLD` distinct reporters it is hidden for everyone. Mirrors into
+ * `TRACE_HIDE_THRESHOLD` distinct reporter networks it is hidden for everyone. Mirrors into
  * `player_reports` so `/admin/player-reports` can review every trace report too.
  */
 export async function reportTrace(
@@ -401,18 +402,19 @@ export async function reportTrace(
   if (!row || row.removed) return fail(404, 'not_found', 'trace not found');
   const ins = await db
     .prepare(
-      `INSERT OR IGNORE INTO shared_trace_reports (ring_key, trace_id, reporter_id, reason, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO shared_trace_reports (ring_key, trace_id, reporter_id, reason, created_at, network_hash)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(ringKey, traceId, reporterId, reason, now)
+    .bind(ringKey, traceId, reporterId, reason, now, opts.networkHash ?? null)
     .run();
   const duplicate = Number(ins.meta?.changes ?? 0) === 0;
   const count = await db
-    .prepare('SELECT COUNT(*) AS n FROM shared_trace_reports WHERE ring_key = ? AND trace_id = ?')
+    .prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT network_hash) AS networks
+              FROM shared_trace_reports WHERE ring_key = ? AND trace_id = ?`)
     .bind(ringKey, traceId)
-    .first<{ n: number }>();
+    .first<{ n: number; networks: number }>();
   const n = Number(count?.n ?? 0);
-  const hide = n >= TRACE_HIDE_THRESHOLD;
+  const hide = Number(count?.networks ?? 0) >= TRACE_HIDE_THRESHOLD;
   if (hide && !row.hidden) {
     await db
       .prepare(

@@ -37,7 +37,7 @@ export const ECHO_STONE_MAX_REASON_LEN = 120;
 export const ECHO_STONE_HOURLY_LIMIT_HUMAN = 12;
 export const ECHO_STONE_HOURLY_LIMIT_AGENT = 4;
 
-/** Distinct reports required to automatically hide an Echo-Stone globally (`>= 3`). */
+/** Distinct reporter networks required to automatically hide an Echo-Stone globally (`>= 3`). */
 export const ECHO_STONE_GLOBAL_HIDE_REPORTS = 3;
 
 export const ECHO_STONE_TIMBRES = ['crystal', 'brass', 'basalt', 'reed'] as const;
