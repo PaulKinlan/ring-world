@@ -434,6 +434,7 @@ describe('D1 migration template & transient retry helper (#5184)', () => {
     });
     expect(isTransientWebSocketHandshakeError(transientErr)).toBe(true);
     expect(isTransientWebSocketHandshakeError(new Error('HTTP 403 Forbidden'))).toBe(false);
+    expect(isTransientWebSocketHandshakeError(new Error('WebSocket rejected origin'))).toBe(false);
 
     const created: MockWebSocket[] = [];
     const delays: number[] = [];

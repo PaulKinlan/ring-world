@@ -2,7 +2,7 @@
 
 - **Task / Issue:** `#7057` (`found`, `bug`)
 - **Branch:** `antigravity/fix-region-notify-ws-flake-7057`
-- **Base `origin/main`:** `8689e69f1`
+- **Base `origin/main`:** `a90713c3f` (branched from `8689e69f1`, merged `origin/main@a90713c3f`)
 
 ## Root cause
 
@@ -24,4 +24,5 @@
 
 - `pnpm --filter @arcward/collector exec vitest run src/test/d1-template.test.ts`: `1/1` test file (`11/11` tests) passed in `622ms`.
 - 5 consecutive runs of `env -u CI pnpm --filter @arcward/collector exec vitest run src/lib/region-notify.worker.test.ts`: `5/5` runs passed (`25/25` test executions: `8.15s`, `7.65s`, `7.58s`, `7.48s`, `7.61s`).
-- Stage-1: running `env -u CI pnpm check --strict --browser=none` (`0` Chromium).
+- Stage-1 (`dd1531e44`, `origin/main@8689e69f1`): `pnpm check passed on dd1531e44 in 33 s` (`env -u CI pnpm check --strict --browser=none`, `repo checks` `24/24` in `4.8 s`, `Tasks: 5/5` in `27.4 s`, `@arcward/collector:test:node` `89/89` `650/650`, `bundle-budget: passed`, `0` Chromium).
+- Stage-2 (`origin/main@a90713c3f`, tightened `\bsocket\b` word boundary per review): running exact-head `pnpm install --frozen-lockfile && env -u CI pnpm check`.

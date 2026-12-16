@@ -300,7 +300,7 @@ export function fetchWithLoopbackRetry(
 }
 
 const TRANSIENT_WS_ERROR_RE =
-  /ETIMEDOUT|ECONNREFUSED|ECONNRESET|EPIPE|fetch failed|socket|connection was closed|WebSocket was closed/i;
+  /ETIMEDOUT|ECONNREFUSED|ECONNRESET|EPIPE|fetch failed|\bsocket\b|connection was closed|WebSocket was closed/i;
 
 export interface WebSocketOpenRetryOptions extends RetryOptions {
   readonly attemptTimeoutMs?: number;
