@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { mountUi } from '../../mount.ts';
 import { mountFake } from '../../test-mount.ts';
 import { fakeApi } from '../../testing.ts';
@@ -78,6 +78,82 @@ describe('telemetry-notice', () => {
     expect(consentCalls).toEqual([false]);
   });
 
+  it('keeps first-run choices hittable and opens full Privacy settings by keyboard', async () => {
+    const consent = vi.fn();
+    const storage = memoryStorage();
+    const { root, panel } = mountFake({
+      telemetry: true,
+      gpc: false,
+      storage,
+      setTelemetryConsent: consent,
+    });
+    root.style.cssText = 'position:fixed;inset:0';
+    const el = panel('telemetry-notice');
+    const [toggle, dismiss, privacy] = Array.from(el.querySelectorAll('button')) as [
+      HTMLButtonElement,
+      HTMLButtonElement,
+      HTMLButtonElement,
+    ];
+    try {
+      for (const [width, height] of [
+        [768, 432],
+        [390, 844],
+      ] as const) {
+        await page.viewport(width, height);
+        const box = el.getBoundingClientRect();
+        if (width === 768) expect(box.width * box.height).toBeLessThan((308 * 267 * 2) / 3);
+        expect(el.textContent).toMatch(/Telemetry: On.*performance.*errors.*reloads/is);
+        expect(privacy.getClientRects()).toHaveLength(0);
+        for (const button of [toggle, dismiss]) {
+          const r = button.getBoundingClientRect();
+          expect(r.height).toBeGreaterThanOrEqual(44);
+          expect(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)).toBe(button);
+        }
+        const host = el.closest('.aw-ui') as HTMLElement;
+        host.style.setProperty('--aw-scale', '2');
+        expect(el.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+        expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+        toggle.focus();
+        const target = toggle.getBoundingClientRect();
+        expect(
+          document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2),
+        ).toBe(toggle);
+        toggle.blur();
+        host.style.removeProperty('--aw-scale');
+      }
+      const input = document.createElement('input');
+      root.append(input);
+      input.focus();
+      await userEvent.keyboard('hello{Escape}');
+      expect(input.value).toBe('hello');
+      expect(document.activeElement).toBe(input);
+      toggle.focus();
+      const shortcut = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(toggle.dispatchEvent(shortcut)).toBe(true);
+      expect(storage.map.has(TELEMETRY_DISMISSED_KEY)).toBe(false);
+      await userEvent.keyboard('{Tab}');
+      expect(document.activeElement).toBe(dismiss);
+      await userEvent.keyboard('{Enter}');
+      expect(document.activeElement).toBe(privacy);
+      await userEvent.keyboard('{Enter}');
+      expect(el.textContent).toContain('browser crash reporting');
+      expect(el.textContent).toContain('IP addresses');
+      await userEvent.keyboard('{Escape}');
+      expect(document.activeElement).toBe(privacy);
+      expect(privacy.getAttribute('aria-expanded')).toBe('false');
+      expect(consent).not.toHaveBeenCalled();
+      root.classList.add('aw-clean');
+      expect(el.getClientRects()).toHaveLength(0);
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
+
   it('persists Got it dismissal while keeping a Privacy control reachable across reload to opt out', () => {
     const storage = memoryStorage();
     const consentCalls: boolean[] = [];
@@ -129,10 +205,14 @@ describe('telemetry-notice', () => {
     trigger2.click();
     expect(card2.hidden).toBe(false);
     expect(trigger2.getAttribute('aria-expanded')).toBe('true');
-    expect(document.activeElement).toBe(el2.querySelector('[data-action="toggle"]'));
+    expect(document.activeElement).toBe(el2.querySelector('.aw-privacy-status'));
+    const description = el2
+      .querySelector('[data-action="toggle"]')
+      ?.getAttribute('aria-describedby');
+    expect(description).toBe(`${card2.id}-status ${card2.id}-note`);
     expect(card2.textContent).toContain('browser crash reporting');
     expect(card2.textContent).toContain('fast and stable');
-    expect(trigger2.getClientRects()).toHaveLength(0);
+    expect(trigger2.hidden).toBe(false);
     trigger2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(card2.hidden).toBe(true);
     expect(document.activeElement).toBe(trigger2);

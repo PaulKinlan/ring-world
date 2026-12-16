@@ -5,38 +5,20 @@
 // motion) and coalesces its `depthCompare: 'equal'` colour draw into `ctx.sharedColorPass` so
 // `TerrainPass` -> `OverviewSkirtPass` -> `HifiSkyPass` share one TBDR tile pass. In M1 fallback,
 // draws strictly behind resident CDLOD terrain (`depthCompare: 'greater'`, reversed Z).
-import {
-  FRAME_UNIFORMS_WGSL,
-  type FrameContext,
-  type OverviewData,
-  type PrepassKind,
-  type RenderPass,
-  type RingSpec,
-} from '@arcward/core';
-import { lightWgsl } from '@arcward/light';
+import type { FrameContext, OverviewData, PrepassKind, RenderPass, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
   type FrameHookPass,
   type HifiFrameContext,
 } from '../frame/hifi-hooks.ts';
+import type { OverviewTexelPatch } from '../sky/overview.ts';
 import {
-  buildAlbedoMipLevels,
-  type OverviewAlbedoMipLevel,
-  type OverviewTexelPatch,
-  overviewMipCount,
-  prepareOverviewBand,
-  writeOverviewTexelPatches,
-} from '../sky/overview.ts';
-import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
-import {
-  buildSkirtIndices,
   horizonSkirtOneillBandPairCount,
   isHorizonSkirtPosInOneillWindow,
   packSkirtUniforms,
   SKIRT_FLAG,
   SKIRT_HDR_CAP,
   SKIRT_INDEX_COUNT,
-  SKIRT_INNER_MIN_M,
   SKIRT_PASS_ORDER,
   SKIRT_UNIFORM_BYTES,
   SKIRT_UNIFORM_FLOATS,
@@ -44,177 +26,46 @@ import {
   type SkirtTerrainOcclusion,
 } from './geometry.ts';
 import {
-  buildSpecializedSkirtColorDescs,
-  buildSpecializedSkirtPrepassDesc,
-  createBaseSkirtPipelines,
-} from './pipelines.ts';
-import skirtBodyWgsl from './skirt.wgsl?raw';
+  createSkirtOverviewState,
+  destroySkirtOverviewTextures,
+  patchSkirtOverviewTexels,
+  resetSkirtOverviewForRing,
+  uploadSkirtOverviewBand,
+} from './pass-overview.ts';
+import {
+  initSkirtGpuResources,
+  isValidSkirtFrameContext,
+  packSkirtFrameUniforms,
+} from './pass-resources.ts';
+import {
+  buildOverviewSkirtShaderWgsl,
+  hasHifiSkyPass,
+  type MutableTerrainOcclusion,
+  OVERVIEW_SKIRT_SHADER_F16_WGSL,
+  OVERVIEW_SKIRT_SHADER_WGSL,
+  type OverviewSkirtOptions,
+  safeDestroy,
+  sampleTerrainOcclusionInto,
+} from './pass-shared.ts';
+import {
+  countPendingSkirtSpecs,
+  createSkirtSpecCache,
+  resetSkirtSpecCache,
+  resolveSkirtColorPipeline,
+  resolveSkirtPrepassPipeline,
+  waitPendingSkirtSpecs,
+} from './pass-spec.ts';
 
-export { horizonSkirtOneillBandPairCount, isHorizonSkirtPosInOneillWindow, SKIRT_HDR_CAP };
+export {
+  buildOverviewSkirtShaderWgsl,
+  horizonSkirtOneillBandPairCount,
+  isHorizonSkirtPosInOneillWindow,
+  OVERVIEW_SKIRT_SHADER_F16_WGSL,
+  OVERVIEW_SKIRT_SHADER_WGSL,
+  type OverviewSkirtOptions,
+  SKIRT_HDR_CAP,
+};
 export const flag = SKIRT_FLAG;
-
-const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 1;
-const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
-const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
-const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
-const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
-const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
-const GPU_TEX_BINDING =
-  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
-
-export interface OverviewSkirtOptions {
-  /** Override base downward skirt bias in metres (default `SKIRT_BIAS_BASE_M = 18`). */
-  readonly biasBaseM?: number;
-  /** Override radial bias slope in metres per metre (default `SKIRT_BIAS_SLOPE = 0.008`). */
-  readonly biasSlope?: number;
-  /** Tracks `prefers-reduced-motion` preference (horizon skirt is statically anchored). */
-  readonly reducedMotion?: boolean;
-}
-
-/** Composes the horizon skirt shader with optional hardware `shader-f16` sky/reflection math. */
-export function buildOverviewSkirtShaderWgsl(enableF16: boolean): string {
-  const base = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
-  if (!enableF16) return base;
-  return `enable f16;\n${base
-    .replace('alias skf16 = f32;', 'alias skf16 = f16;')
-    .replace('alias skvec3 = vec3<f32>;', 'alias skvec3 = vec3<f16>;')}`;
-}
-
-function hasHifiSkyPass(passes: readonly RenderPass[] | undefined, targets: unknown): boolean {
-  if (passes) {
-    for (let i = 0; i < passes.length; i++) {
-      if (passes[i]?.name === 'hifi-sky') return true;
-    }
-    return false;
-  }
-  return targets !== undefined && targets !== null;
-}
-
-export const OVERVIEW_SKIRT_SHADER_WGSL = buildOverviewSkirtShaderWgsl(false);
-export const OVERVIEW_SKIRT_SHADER_F16_WGSL = buildOverviewSkirtShaderWgsl(true);
-
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
-  try {
-    resource?.destroy();
-  } catch {
-    // Ignore lost-device destroy errors during teardown.
-  }
-}
-
-/** Forward-cone probe rings (m) for zero-allocation resident terrain occlusion sampling. */
-const TERRAIN_PROBE_RADII_M = [500, 1500, 4000, 8000, 14000] as const;
-/** Forward-cone yaw offsets (rad) so frustum-culled rear tiles never collapse coverage probes. */
-const TERRAIN_PROBE_YAW_OFFSETS = [0, -0.45, 0.45] as const;
-const TERRAIN_COMPLETE_MIN_INNER_M = 4000;
-const TERRAIN_COMPLETE_MIN_RELEASE_M = 24000;
-const TERRAIN_STREAMING_MIN_RELEASE_M = 4000;
-
-interface TerrainCoveragePass {
-  readonly name?: string;
-  readonly stats?: {
-    readonly selectedTiles?: number;
-    readonly drawnTiles?: number;
-    readonly residentTiles?: number;
-  };
-  sampleResidentHeight?(ts0: number, sOffsetM: number, uM: number): number | null;
-}
-
-interface MutableTerrainOcclusion {
-  active: boolean;
-  innerMinM: number;
-  nearFloorH: number;
-  nearReleaseM: number;
-}
-
-function findTerrainPass(passes: readonly RenderPass[] | undefined): TerrainCoveragePass | null {
-  if (!passes) return null;
-  for (let i = 0; i < passes.length; i++) {
-    const p = passes[i] as TerrainCoveragePass | undefined;
-    if (p && p.name === 'terrain') return p;
-  }
-  return null;
-}
-
-/**
- * Inspects `TerrainPass` on `ctx.passes` (zero allocations) to compute a safe inner skirt radius
- * and near-field floor ceiling so coarse multi-km overview texels never float above valleys,
- * lakes, or foreground trees while `TerrainPass` is resident.
- */
-function sampleTerrainOcclusionInto(
-  ctx: FrameContext,
-  ring: RingSpec,
-  out: MutableTerrainOcclusion,
-): void {
-  out.active = false;
-  out.innerMinM = 0;
-  out.nearFloorH = 0;
-  out.nearReleaseM = 0;
-
-  const terrain = findTerrainPass((ctx as HifiFrameContext).passes);
-  if (!terrain) return;
-  const stats = terrain.stats;
-  const drawn = stats?.drawnTiles ?? 0;
-  const selected = stats?.selectedTiles ?? 0;
-  const resident = stats?.residentTiles ?? 0;
-  if (!(drawn > 0) && !(resident > 0)) return;
-
-  const view = ctx.view;
-  const halfW = ring.widthM * 0.48;
-  const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;
-  const probeFn =
-    typeof terrain.sampleResidentHeight === 'function' ? terrain.sampleResidentHeight : null;
-
-  let minSampledH = Number.POSITIVE_INFINITY;
-  let sampleCount = 0;
-  let farthestCompleteRingM = 0;
-
-  if (probeFn) {
-    const under = probeFn.call(terrain, view.ts0, view.s, view.u);
-    if (typeof under === 'number' && Number.isFinite(under)) {
-      minSampledH = under;
-      sampleCount = 1;
-    }
-    let allPrevRingsComplete = sampleCount > 0;
-    for (let ri = 0; ri < TERRAIN_PROBE_RADII_M.length; ri++) {
-      const radiusM = TERRAIN_PROBE_RADII_M[ri] as number;
-      let inBounds = 0;
-      let hits = 0;
-      for (let ai = 0; ai < TERRAIN_PROBE_YAW_OFFSETS.length; ai++) {
-        const ang = yaw + (TERRAIN_PROBE_YAW_OFFSETS[ai] as number);
-        const ds = Math.cos(ang) * radiusM;
-        const du = Math.sin(ang) * radiusM;
-        const probeU = view.u + du;
-        if (Math.abs(probeU) >= halfW) continue;
-        inBounds++;
-        const h = probeFn.call(terrain, view.ts0, view.s + ds, probeU);
-        if (typeof h === 'number' && Number.isFinite(h)) {
-          hits++;
-          sampleCount++;
-          if (h < minSampledH) minSampledH = h;
-        }
-      }
-      if (allPrevRingsComplete && inBounds > 0 && hits === inBounds) {
-        farthestCompleteRingM = radiusM;
-      } else if (inBounds > 0 && hits < inBounds) {
-        allPrevRingsComplete = false;
-      }
-    }
-  }
-
-  const terrainComplete = selected > 0 && drawn >= selected;
-  const refFloorH = sampleCount > 0 ? minSampledH : Math.min(0, view.h - 200);
-
-  out.active = true;
-  if (terrainComplete) {
-    out.innerMinM = Math.max(TERRAIN_COMPLETE_MIN_INNER_M, farthestCompleteRingM);
-    out.nearFloorH = Math.min(refFloorH - 150, Math.min(0, refFloorH) - 250);
-    out.nearReleaseM = Math.max(TERRAIN_COMPLETE_MIN_RELEASE_M, farthestCompleteRingM * 1.5);
-  } else {
-    out.innerMinM = Math.max(SKIRT_INNER_MIN_M, farthestCompleteRingM * 0.85);
-    out.nearFloorH = Math.min(refFloorH - 120, Math.min(0, refFloorH) - 150);
-    out.nearReleaseM = Math.max(TERRAIN_STREAMING_MIN_RELEASE_M, farthestCompleteRingM * 1.25);
-  }
-}
 
 export class OverviewSkirtPass implements FrameHookPass {
   readonly name = 'horizon-skirt';
@@ -250,13 +101,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
-  readonly #specColor: Array<GPURenderPipeline | null> = [null, null, null, null];
-  readonly #specEqual: Array<GPURenderPipeline | null> = [null, null, null, null];
-  readonly #specColorPending: boolean[] = [false, false, false, false];
-  readonly #specColorPromises: Array<Promise<void> | null> = [null, null, null, null];
-  readonly #specPrepass: Array<GPURenderPipeline | null> = [null, null, null, null];
-  readonly #specPrepassPending: boolean[] = [false, false, false, false];
-  readonly #specPrepassPromises: Array<Promise<void> | null> = [null, null, null, null];
+  readonly #spec = createSkirtSpecCache();
   #usingF16 = false;
   #reducedMotion = false;
   #initToken = 0;
@@ -264,21 +109,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   #uniformBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
-  #albedoTex: GPUTexture | null = null;
-  #heightsTex: GPUTexture | null = null;
-  #albedoView: GPUTextureView | null = null;
-  #heightsView: GPUTextureView | null = null;
-  #albedoShadow: Uint8Array | null = null;
-  #albedoMips: readonly OverviewAlbedoMipLevel[] = [];
-  #rowReady: Uint8Array | null = null;
-  #uploadedRows = 0;
-  #overviewWidth = 0;
-  #overviewHeight = 0;
-  #sourceOverviewWidth = 0;
-  #overviewMaxMip = 0;
-  #ringKey: string | null = null;
-  #hasCompleteOverview = false;
-  #hasWater = true;
+  readonly #overview = createSkirtOverviewState();
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #preparedFrameSeq = -1;
@@ -319,7 +150,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   /** True once every row band of the current ring's overview has been uploaded. */
   get ready(): boolean {
-    return this.#hasCompleteOverview;
+    return this.#overview.hasCompleteOverview;
   }
 
   /** True when active skirt pipelines compiled with hardware `shader-f16`. */
@@ -348,30 +179,12 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   /** Number of asynchronous specialized pipeline compilations currently in flight. */
   get pendingSpecializedPipelineCount(): number {
-    let n = 0;
-    for (let i = 0; i < this.#specColorPending.length; i++) {
-      if (this.#specColorPending[i]) n++;
-    }
-    for (let i = 0; i < this.#specPrepassPending.length; i++) {
-      if (this.#specPrepassPending[i]) n++;
-    }
-    return n;
+    return countPendingSkirtSpecs(this.#spec);
   }
 
   /** Resolves once all currently queued specialized pipeline compilations settle. */
   async waitForPendingPipelines(): Promise<void> {
-    const pending: Promise<void>[] = [];
-    for (let i = 0; i < this.#specColorPromises.length; i++) {
-      const p = this.#specColorPromises[i];
-      if (p) pending.push(p);
-    }
-    for (let i = 0; i < this.#specPrepassPromises.length; i++) {
-      const p = this.#specPrepassPromises[i];
-      if (p) pending.push(p);
-    }
-    if (pending.length > 0) {
-      await Promise.allSettled(pending);
-    }
+    await waitPendingSkirtSpecs(this.#spec);
   }
 
   /** Latest terrain-aware skirt occlusion bounds (null when standalone without TerrainPass). */
@@ -388,7 +201,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   get hasPrepassWork(): boolean {
     return (
       !this.#destroyed &&
-      this.#hasCompleteOverview &&
+      this.#overview.hasCompleteOverview &&
       this.#preparedReady &&
       this.#prepassPipeline !== null
     );
@@ -399,98 +212,20 @@ export class OverviewSkirtPass implements FrameHookPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     try {
-      this.#layout = device.createBindGroupLayout({
-        label: 'horizon-skirt layout',
-        entries: [
-          {
-            binding: 0,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 2,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'float' },
-          },
-          {
-            binding: 3,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'float' },
-          },
-          {
-            binding: 4,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            sampler: { type: 'filtering' },
-          },
-        ],
-      });
-      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const buildBasePipelines = (useF16: boolean) =>
-        createBaseSkirtPipelines(
-          device,
-          pipelineLayout,
-          useF16 ? OVERVIEW_SKIRT_SHADER_F16_WGSL : OVERVIEW_SKIRT_SHADER_WGSL,
-          useF16,
-        );
-      let usedF16 = hasF16;
-      let compiled: Awaited<ReturnType<typeof buildBasePipelines>>;
-      if (!hasF16) {
-        compiled = await buildBasePipelines(false);
-      } else {
-        try {
-          compiled = await buildBasePipelines(true);
-        } catch {
-          if (token !== this.#initToken) return;
-          usedF16 = false;
-          compiled = await buildBasePipelines(false);
-        }
-      }
-      if (token !== this.#initToken) return;
-      this.#pipelineLayout = pipelineLayout;
-      this.#module = compiled.module;
-      this.#pipeline = compiled.pipeline;
-      this.#pipelineEqual = compiled.pipelineEqual;
-      this.#prepassPipeline = compiled.prepassPipeline;
+      const res = await initSkirtGpuResources(device, token, () => this.#initToken);
+      if (!res || token !== this.#initToken) return;
+      this.#layout = res.layout;
+      this.#pipelineLayout = res.pipelineLayout;
+      this.#module = res.module;
+      this.#pipeline = res.pipeline;
+      this.#pipelineEqual = res.pipelineEqual;
+      this.#prepassPipeline = res.prepassPipeline;
       this.#hasUploadedUniform = false;
       this.#lastUploadedBytes = 0;
-      this.#uniformBuffer = device.createBuffer({
-        label: 'horizon-skirt uniforms',
-        size: SKIRT_UNIFORM_BYTES,
-        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
-      });
-      this.#sampler = device.createSampler({
-        label: 'horizon-skirt sampler',
-        addressModeU: 'repeat',
-        addressModeV: 'clamp-to-edge',
-        magFilter: 'linear',
-        minFilter: 'linear',
-        mipmapFilter: 'linear',
-      });
-      const indices = buildSkirtIndices();
-      const indexBuffer = device.createBuffer({
-        label: 'horizon-skirt indices',
-        size: indices.byteLength,
-        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
-        mappedAtCreation: true,
-      });
-      if (
-        typeof indexBuffer.getMappedRange === 'function' &&
-        typeof indexBuffer.unmap === 'function'
-      ) {
-        new Uint16Array(indexBuffer.getMappedRange()).set(indices);
-        indexBuffer.unmap();
-      } else {
-        device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
-      }
-      this.#indexBuffer = indexBuffer;
-      this.#usingF16 = usedF16;
+      this.#uniformBuffer = res.uniformBuffer;
+      this.#sampler = res.sampler;
+      this.#indexBuffer = res.indexBuffer;
+      this.#usingF16 = res.usingF16;
       this.#device = device;
     } catch (err) {
       if (token === this.#initToken) this.destroy();
@@ -501,19 +236,13 @@ export class OverviewSkirtPass implements FrameHookPass {
   setRing(_ring: RingSpec): void {
     // Wait for the incoming ring's full overview bands (instant on 2-ring LRU cache hits) so the
     // previous ring's silhouette or half-filled uninitialised bands never flash during switches.
-    this.#ringKey = null;
-    this.#hasCompleteOverview = false;
-    this.#hasWater = true;
+    resetSkirtOverviewForRing(this.#overview);
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
     this.#terrainOcclusion.active = false;
     this.#terrainOcclusion.innerMinM = 0;
     this.#terrainOcclusion.nearFloorH = 0;
     this.#terrainOcclusion.nearReleaseM = 0;
-    this.#uploadedRows = 0;
-    this.#rowReady?.fill(0);
-    this.#albedoMips = [];
-    this.#sourceOverviewWidth = 0;
   }
 
   /**
@@ -523,171 +252,20 @@ export class OverviewSkirtPass implements FrameHookPass {
    * callers fall back cleanly to `uploadOverview(band)`.
    */
   patchOverview(patches: readonly OverviewTexelPatch[]): boolean {
-    const device = this.#device;
-    const albedoTex = this.#albedoTex;
-    const shadow = this.#albedoShadow;
-    if (
-      !device ||
-      this.#destroyed ||
-      !this.#hasCompleteOverview ||
-      !albedoTex ||
-      !shadow ||
-      !Array.isArray(patches) ||
-      this.#overviewWidth <= 0 ||
-      this.#overviewHeight <= 0 ||
-      this.#sourceOverviewWidth !== this.#overviewWidth
-    ) {
-      return false;
-    }
-    if (patches.length === 0) return true;
-    const expectedMips = overviewMipCount(this.#overviewWidth, this.#overviewHeight) - 1;
-    if (this.#albedoMips.length !== expectedMips) {
-      this.#albedoMips = buildAlbedoMipLevels(shadow, this.#overviewWidth, this.#overviewHeight);
-    }
-    writeOverviewTexelPatches(
-      device.queue,
-      albedoTex,
-      shadow,
-      this.#albedoMips,
-      this.#overviewWidth,
-      this.#overviewHeight,
-      patches,
-    );
-    return true;
+    return patchSkirtOverviewTexels(this.#device, this.#destroyed, this.#overview, patches);
   }
 
   /** Receives a whole `OverviewData` map or a streamed row band from `linkWorldgen`. */
   uploadOverview(data: OverviewData): void {
-    const device = this.#device;
-    if (!device || this.#destroyed || !data) return;
-    const band = prepareOverviewBand(data, device.limits?.maxTextureDimension2D ?? 8192);
-    if (band.rowCount <= 0) return;
-
-    if (this.#ringKey !== null && this.#ringKey !== data.ringKey) {
-      this.#hasCompleteOverview = false;
-      this.#hasWater = true;
+    const res = uploadSkirtOverviewBand(this.#device, this.#destroyed, this.#overview, data);
+    if (res.resetPrepared) {
       this.#preparedFrameSeq = -1;
       this.#preparedReady = false;
-      this.#uploadedRows = 0;
-      this.#rowReady?.fill(0);
-      this.#albedoMips = [];
-      this.#sourceOverviewWidth = 0;
     }
-    this.#ringKey = data.ringKey;
-
-    const resized =
-      !this.#albedoTex ||
-      !this.#heightsTex ||
-      this.#overviewWidth !== band.width ||
-      this.#overviewHeight !== band.height;
-    if (resized) {
-      const mipCount = overviewMipCount(band.width, band.height);
-      const nextAlbedoTex = device.createTexture({
-        label: 'horizon-skirt overview albedo',
-        size: { width: band.width, height: band.height },
-        mipLevelCount: mipCount,
-        format: 'rgba8unorm',
-        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
-      });
-      let nextHeightsTex: GPUTexture | undefined;
-      let nextAlbedoView: GPUTextureView;
-      let nextHeightsView: GPUTextureView;
-      try {
-        nextHeightsTex = device.createTexture({
-          label: 'horizon-skirt overview heights',
-          size: { width: band.width, height: band.height },
-          format: 'r16float',
-          usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
-        });
-        nextAlbedoView = nextAlbedoTex.createView();
-        nextHeightsView = nextHeightsTex.createView();
-      } catch (err) {
-        safeDestroy(nextHeightsTex);
-        safeDestroy(nextAlbedoTex);
-        throw err;
-      }
-      const prevAlbedo = this.#albedoTex;
-      const prevHeights = this.#heightsTex;
-      this.#albedoTex = nextAlbedoTex;
-      this.#heightsTex = nextHeightsTex;
-      this.#albedoView = nextAlbedoView;
-      this.#heightsView = nextHeightsView;
-      this.#albedoShadow = new Uint8Array(band.width * band.height * 4);
-      this.#albedoMips = [];
-      this.#sourceOverviewWidth = 0;
-      this.#rowReady = new Uint8Array(band.height);
-      this.#uploadedRows = 0;
-      this.#hasCompleteOverview = false;
-      this.#hasWater = true;
-      this.#preparedFrameSeq = -1;
-      this.#preparedReady = false;
-      this.#overviewWidth = band.width;
-      this.#overviewHeight = band.height;
-      this.#overviewMaxMip = mipCount - 1;
+    if (res.resized) {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      try {
-        prevAlbedo?.destroy();
-      } catch {
-        // Ignore lost-device destroy errors on superseded textures.
-      }
-      try {
-        prevHeights?.destroy();
-      } catch {
-        // Ignore lost-device destroy errors on superseded textures.
-      }
     }
-
-    const albedoTex = this.#albedoTex;
-    const heightsTex = this.#heightsTex;
-    const shadow = this.#albedoShadow;
-    const rowReady = this.#rowReady;
-    if (!albedoTex || !heightsTex || !shadow || !rowReady) return;
-
-    device.queue.writeTexture(
-      { texture: albedoTex, mipLevel: 0, origin: { x: 0, y: band.rowStart } },
-      band.albedo as Uint8Array<ArrayBuffer>,
-      { bytesPerRow: band.width * 4, rowsPerImage: band.rowCount },
-      { width: band.width, height: band.rowCount },
-    );
-    device.queue.writeTexture(
-      { texture: heightsTex, origin: { x: 0, y: band.rowStart } },
-      band.heightsF16 as Uint16Array<ArrayBuffer>,
-      { bytesPerRow: band.width * 2, rowsPerImage: band.rowCount },
-      { width: band.width, height: band.rowCount },
-    );
-    shadow.set(band.albedo, band.rowStart * band.width * 4);
-
-    const rowEnd = Math.min(band.height, band.rowStart + band.rowCount);
-    for (let y = band.rowStart; y < rowEnd; y++) {
-      if (rowReady[y] === 0) {
-        rowReady[y] = 1;
-        this.#uploadedRows++;
-      }
-    }
-    if (this.#uploadedRows < band.height) return;
-
-    const mips = buildAlbedoMipLevels(shadow, band.width, band.height);
-    this.#albedoMips = mips;
-    this.#sourceOverviewWidth = Number.isFinite(data.width) ? Math.floor(data.width) : band.width;
-    for (let i = 0; i < mips.length; i++) {
-      const m = mips[i];
-      if (!m) continue;
-      device.queue.writeTexture(
-        { texture: albedoTex, mipLevel: i + 1 },
-        m.data as Uint8Array<ArrayBuffer>,
-        { bytesPerRow: m.width * 4, rowsPerImage: m.height },
-        { width: m.width, height: m.height },
-      );
-    }
-    this.#hasWater = false;
-    for (let i = 3; i < shadow.length; i += 4) {
-      if ((shadow[i] ?? 0) > 0) {
-        this.#hasWater = true;
-        break;
-      }
-    }
-    this.#hasCompleteOverview = true;
   }
 
   /**
@@ -699,13 +277,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const sampler = this.#sampler;
-    const albedoView = this.#albedoView;
-    const heightsView = this.#heightsView;
-    const ring = ctx?.ring;
-    const view = ctx?.view;
+    const albedoView = this.#overview.albedoView;
+    const heightsView = this.#overview.heightsView;
     if (
       this.#destroyed ||
-      !this.#hasCompleteOverview ||
+      !this.#overview.hasCompleteOverview ||
       !device ||
       !this.#pipeline ||
       !layout ||
@@ -713,35 +289,19 @@ export class OverviewSkirtPass implements FrameHookPass {
       !sampler ||
       !albedoView ||
       !heightsView ||
-      !ring ||
-      !view ||
-      !ctx.frameUniforms ||
-      !(ring.circumferenceM > 0) ||
-      !Number.isFinite(ring.circumferenceM) ||
-      !(ring.widthM > 0) ||
-      !Number.isFinite(ring.widthM) ||
-      !Number.isFinite(view.ts0) ||
-      !Number.isFinite(view.s) ||
-      !Number.isFinite(view.u) ||
-      !Number.isFinite(view.h)
+      !isValidSkirtFrameContext(ctx)
     ) {
       return false;
     }
 
-    sampleTerrainOcclusionInto(ctx, ring, this.#terrainOcclusion);
-    const hifiCtx = ctx as HifiFrameContext;
-    this.#packOptions.biasBaseM = this.#options?.biasBaseM;
-    this.#packOptions.biasSlope = this.#options?.biasSlope;
-    this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
-    this.#packOptions.hasHifiSky = hasHifiSkyPass(hifiCtx.passes, hifiCtx.targets);
-    packSkirtUniforms(
-      ring,
-      ctx.view,
-      this.#overviewWidth,
-      this.#overviewHeight,
-      this.#overviewMaxMip,
-      this.#uniformData,
+    packSkirtFrameUniforms(
+      ctx,
+      ctx.ring,
+      this.#overview,
+      this.#terrainOcclusion,
       this.#packOptions,
+      this.#options,
+      this.#uniformData,
     );
     this.#flushUniforms(device, uniformBuffer);
 
@@ -788,104 +348,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     pass.draw(SKIRT_VERTEX_COUNT);
   }
 
-  #prepassPipelineFor(
-    device: GPUDevice,
-    fallback: GPURenderPipeline,
-    hasWater: boolean,
-    hasBands: boolean,
-  ): GPURenderPipeline {
-    const idx = (hasBands ? 2 : 0) | (hasWater ? 1 : 0);
-    const cached = this.#specPrepass[idx];
-    if (cached) return cached;
-    if (this.#specPrepassPending[idx] || typeof device.createRenderPipelineAsync !== 'function') {
-      return fallback;
-    }
-    const pipelineLayout = this.#pipelineLayout;
-    const module = this.#module;
-    if (!pipelineLayout || !module) return fallback;
-    this.#specPrepassPending[idx] = true;
-    const token = this.#initToken;
-    try {
-      const p = device
-        .createRenderPipelineAsync(
-          buildSpecializedSkirtPrepassDesc(pipelineLayout, module, idx, hasWater, hasBands),
-        )
-        .then(
-          (pipe) => {
-            if (this.#initToken !== token) return;
-            this.#specPrepassPending[idx] = false;
-            if (this.#specPrepassPromises[idx] === p) this.#specPrepassPromises[idx] = null;
-            if (this.#destroyed) return;
-            this.#specPrepass[idx] = pipe;
-          },
-          () => {
-            if (this.#initToken !== token) return;
-            this.#specPrepassPending[idx] = false;
-            if (this.#specPrepassPromises[idx] === p) this.#specPrepassPromises[idx] = null;
-          },
-        );
-      this.#specPrepassPromises[idx] = p;
-    } catch {
-      this.#specPrepassPending[idx] = false;
-      this.#specPrepassPromises[idx] = null;
-    }
-    return fallback;
-  }
-
-  #colorPipelineFor(
-    device: GPUDevice,
-    fallbackColor: GPURenderPipeline,
-    fallbackEqual: GPURenderPipeline | null,
-    hasAir: boolean,
-    hasWater: boolean,
-    useEqual: boolean,
-  ): GPURenderPipeline {
-    const idx = (hasAir ? 2 : 0) | (hasWater ? 1 : 0);
-    const cached = useEqual ? this.#specEqual[idx] : this.#specColor[idx];
-    if (cached) return cached;
-    const fallback = useEqual && fallbackEqual ? fallbackEqual : fallbackColor;
-    if (this.#specColorPending[idx] || typeof device.createRenderPipelineAsync !== 'function') {
-      return fallback;
-    }
-    const pipelineLayout = this.#pipelineLayout;
-    const module = this.#module;
-    if (!pipelineLayout || !module) return fallback;
-    this.#specColorPending[idx] = true;
-    const token = this.#initToken;
-    const [colorDesc, equalDesc] = buildSpecializedSkirtColorDescs(
-      pipelineLayout,
-      module,
-      idx,
-      hasAir,
-      hasWater,
-    );
-    try {
-      const p = Promise.all([
-        device.createRenderPipelineAsync(colorDesc),
-        device.createRenderPipelineAsync(equalDesc),
-      ]).then(
-        ([pipeColor, pipeEqual]) => {
-          if (this.#initToken !== token) return;
-          this.#specColorPending[idx] = false;
-          if (this.#specColorPromises[idx] === p) this.#specColorPromises[idx] = null;
-          if (this.#destroyed) return;
-          this.#specColor[idx] = pipeColor;
-          this.#specEqual[idx] = pipeEqual;
-        },
-        () => {
-          if (this.#initToken !== token) return;
-          this.#specColorPending[idx] = false;
-          if (this.#specColorPromises[idx] === p) this.#specColorPromises[idx] = null;
-        },
-      );
-      this.#specColorPromises[idx] = p;
-    } catch {
-      this.#specColorPending[idx] = false;
-      this.#specColorPromises[idx] = null;
-    }
-    return fallback;
-  }
-
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     const prepassPipeline = this.#prepassPipeline;
     if (!prepassPipeline || !ctx || !pass) return;
@@ -927,9 +389,9 @@ export class OverviewSkirtPass implements FrameHookPass {
         packSkirtUniforms(
           ctx.ring,
           ctx.view,
-          this.#overviewWidth,
-          this.#overviewHeight,
-          this.#overviewMaxMip,
+          this.#overview.overviewWidth,
+          this.#overview.overviewHeight,
+          this.#overview.overviewMaxMip,
           this.#uniformData,
           this.#packOptions,
         );
@@ -938,11 +400,17 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
     if (!this.#bindGroup || !this.#device) return;
     const hasBands = (this.#uniformData[20] ?? 0) > 0;
-    const activePrepass = this.#prepassPipelineFor(
+    const activePrepass = resolveSkirtPrepassPipeline(
+      this.#spec,
       this.#device,
+      this.#pipelineLayout,
+      this.#module,
       prepassPipeline,
-      this.#hasWater,
+      this.#overview.hasWater,
       hasBands,
+      this.#initToken,
+      () => this.#initToken,
+      () => this.#destroyed,
     );
     pass.setPipeline(activePrepass);
     pass.setBindGroup(0, this.#bindGroup);
@@ -985,13 +453,19 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!this.#bindGroup || !this.#device) return;
 
     const hasAir = (this.#uniformData[15] ?? 0) > 0.5;
-    const activePipeline = this.#colorPipelineFor(
+    const activePipeline = resolveSkirtColorPipeline(
+      this.#spec,
       this.#device,
+      this.#pipelineLayout,
+      this.#module,
       pipeline,
       this.#pipelineEqual,
       hasAir,
-      this.#hasWater,
+      this.#overview.hasWater,
       useEqual,
+      this.#initToken,
+      () => this.#initToken,
+      () => this.#destroyed,
     );
 
     if (canCoalesce && shared) {
@@ -1064,45 +538,22 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#initToken++;
     this.#hasUploadedUniform = false;
     this.#lastUploadedBytes = 0;
-    this.#hasCompleteOverview = false;
-    this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
     this.#terrainOcclusion.active = false;
     this.#terrainOcclusion.innerMinM = 0;
     this.#terrainOcclusion.nearFloorH = 0;
     this.#terrainOcclusion.nearReleaseM = 0;
-    this.#uploadedRows = 0;
-    this.#ringKey = null;
-    this.#overviewWidth = 0;
-    this.#overviewHeight = 0;
-    this.#overviewMaxMip = 0;
-    this.#sourceOverviewWidth = 0;
-    this.#specColor.fill(null);
-    this.#specEqual.fill(null);
-    this.#specColorPending.fill(false);
-    this.#specColorPromises.fill(null);
-    this.#specPrepass.fill(null);
-    this.#specPrepassPending.fill(false);
-    this.#specPrepassPromises.fill(null);
+    resetSkirtSpecCache(this.#spec);
     this.#usingF16 = false;
     const uniformBuffer = this.#uniformBuffer;
     const indexBuffer = this.#indexBuffer;
-    const albedoTex = this.#albedoTex;
-    const heightsTex = this.#heightsTex;
     this.#uniformBuffer = null;
     this.#indexBuffer = null;
-    this.#albedoTex = null;
-    this.#heightsTex = null;
-    this.#albedoView = null;
-    this.#heightsView = null;
     const none = undefined as unknown as GPUTextureView;
     this.#colorAttachment.view = none;
     this.#depthAttachment.view = none;
     this.#depthReadOnly.view = none;
-    this.#albedoShadow = null;
-    this.#albedoMips = [];
-    this.#rowReady = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#pipelineLayout = null;
@@ -1115,8 +566,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#device = null;
     safeDestroy(uniformBuffer);
     safeDestroy(indexBuffer);
-    safeDestroy(albedoTex);
-    safeDestroy(heightsTex);
+    destroySkirtOverviewTextures(this.#overview);
   }
 }
 
