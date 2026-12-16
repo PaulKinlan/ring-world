@@ -15,11 +15,13 @@ import { resolveWat2Wasm } from './build.ts';
 import { GLACIAL_ICECAP_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeGlacialIcecapWasmBase64,
+  disposeGlacialIcecapWasm,
   evalGlacialIcecapTileWasm,
   GLACIAL_ICECAP_WASM_MAX_BYTES,
   GLACIAL_ICECAP_WASM_MAX_PAGES,
   getGlacialIcecapTileRuntime,
   getGlacialIcecapWasmBytes,
+  getGlacialIcecapWasmMemoryBytesForTest,
   getGlacialIcecapWasmModule,
   resetGlacialIcecapWasmForTest,
   setGlacialIcecapWasmDisabledForTest,
@@ -100,18 +102,22 @@ function expectTileParity(
 
 describe('glacial-icecap-kernel WAT/WASM module for glacial-icecap-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setGlacialIcecapWasmDisabledForTest(false);
     resetGlacialIcecapWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
+  it('is valid, <= 4,096 B, fixed-width SIMD only, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'glacial-icecap-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const cleanWat = stripWatComments(watSrc);
+    expect(cleanWat).not.toContain('memory.grow');
+    expect(cleanWat).not.toContain('relaxed');
+    expect(cleanWat).toMatch(/\b(v128|i32x4|f64x2)\./);
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
     const genSrc = stripTsComments(readFileSync(join(wasmDir, '../glacial-icecap-v1.ts'), 'utf8'));
     expect(genSrc).not.toMatch(/\batob\b|\bBuffer\b/);
 
@@ -274,5 +280,32 @@ describe('glacial-icecap-kernel WAT/WASM module for glacial-icecap-v1 (Refs #736
       `[glacial-icecap-wasm] L0 tile: wasm=${wasmM.ms.toFixed(3)} ms (norm=${wasmM.normalisedMs.toFixed(3)} ms, factor=${wasmM.runnerFactor.toFixed(2)}) vs ts=${tsM.ms.toFixed(3)} ms (~${(tsM.ms / Math.max(wasmM.ms, 1e-6)).toFixed(1)}x info; real budget 20 ms, Rule-9 10x cap 200 ms)`,
     );
     expect(wasmM.normalisedMs).toBeLessThan(200);
+  });
+
+  it('releases linear memory to 0 B after idle timeout and preserves 0-ULP parity on re-instantiation', () => {
+    resetGlacialIcecapWasmForTest();
+    expect(getGlacialIcecapWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    const { spec } = ringSpecFromName('icecap-idle', {
+      ...presets.small,
+      generator: 'glacial-icecap-v1',
+    });
+    const ctx = ringContext(spec);
+    const first = glacialIcecapV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 0 });
+    expect(getGlacialIcecapWasmMemoryBytesForTest()).toBe(GLACIAL_ICECAP_WASM_MAX_PAGES * 65_536);
+
+    vi.advanceTimersByTime(999);
+    expect(getGlacialIcecapWasmMemoryBytesForTest()).toBe(GLACIAL_ICECAP_WASM_MAX_PAGES * 65_536);
+    vi.advanceTimersByTime(1);
+    expect(getGlacialIcecapWasmMemoryBytesForTest()).toBe(0);
+
+    const second = glacialIcecapV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 0 });
+    expect(getGlacialIcecapWasmMemoryBytesForTest()).toBe(GLACIAL_ICECAP_WASM_MAX_PAGES * 65_536);
+    expect(second.heights).toEqual(first.heights);
+    expect(second.material).toEqual(first.material);
+
+    disposeGlacialIcecapWasm();
+    expect(getGlacialIcecapWasmMemoryBytesForTest()).toBe(0);
   });
 });
