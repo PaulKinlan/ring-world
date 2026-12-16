@@ -39,7 +39,10 @@ const flag: FeatureFlag = {
           closeBootPortQuietly(renderPort);
           return;
         }
-        controller = attachModels(app, { renderPort });
+        controller = attachModels(app, {
+          renderPort,
+          renderWater: app.flags.includes('render-water'),
+        });
       },
       {
         isStopped: () => stopped,

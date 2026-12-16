@@ -57,6 +57,11 @@ X survey, Y fly toggle, d-pad up/down fly speed. `buttons` always reflects the c
 held state with no tap latch; `jump`, `flyToggle`, and `survey` also increment wrapping
 `uint32` press counters on each unheld-to-held transition so the sim never misses fast taps.
 
+Ctrl, Alt/Option, Meta and AltGraph shortcuts stay with the browser. Use C to start
+moving while crouched; Ctrl+W does not start forward movement. Holding Alt alone
+temporarily releases pointer lock, and releasing it requests lock again. Plain Tab
+toggles an established lock; modified Tab stays native.
+
 ## MIDI keyboards
 
 Task `input-midi` (design 47). `connectMidi()` asks Chrome for MIDI access (call it from a
