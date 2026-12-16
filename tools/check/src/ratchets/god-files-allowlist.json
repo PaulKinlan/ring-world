@@ -355,7 +355,6 @@
   "packages/worldgen/src/water/carve/tile-wasm/runtime.ts": 1307,
   "packages/worldgen/src/water/carve/valley.ts": 999,
   "packages/worldgen/src/water/fine/carve.ts": 870,
-  "packages/worldgen/src/water/fine/sublattice.ts": 1558,
   "packages/worldgen/src/water/fine/wasm/index.ts": 608,
   "packages/worldgen/src/water/network/tree.ts": 877,
   "packages/worldgen/src/weather/field.ts": 818,
