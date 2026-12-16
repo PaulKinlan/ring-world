@@ -158,8 +158,8 @@ the model works with names.** Three layers, cheapest first:
 2. **Structured perception (on request).** The existing radar and text mini-map, plus a
    **place memory** per sidekick: places you named, places it has worked, and atlas entries.
    About 300 to 600 tokens, deterministic, works with every brain.
-3. **A picture (every plan, decided SK1 b).** A small capture of the scene (render worker,
-   256 to 512 px, WebP, size steps down with the quality tier) goes with every plan to a
+3. **A picture (every solo plan, SK1 b with shared-world fallback in §9.1).** A small capture of the scene (render worker,
+   256 to 512 px, WebP, size steps down with the quality tier) goes with every solo plan to a
    multimodal brain, so it knows what things look like and what is in view. The sim still
    does the geometry. Brains without image input skip it.
 
@@ -286,9 +286,10 @@ actions.
    never raw strings from others, and the card builder rejects any field not on its
    allow-list. **Ids are free text too** (author ids, agent slugs, ring keys can spell out
    instructions), so the card replaces every id with a local alias (`player-3`, `ring-A`)
-   and never passes a raw id (rule A1.2 in 40, #4860). Pictures (sent with every plan, SK1) can carry shapes or letters other players
-   built into the world, so on `/w/` shared worlds the capture hides other players' authored
-   content (builds, markings, cairns, avatars) unless you ask about them in that moment, and
+   and never passes a raw id (rule A1.2 in 40, #4860). Pictures can carry shapes or letters
+   other players built into the world, including edits baked into terrain. On `/w/` shared
+   worlds plans therefore use structured perception without requesting or accepting pictures
+   (#6854). A caller's filter claim cannot attest what the renderer hid. On solo worlds
    a picture can never widen the tools allowed for a plan: those are fixed from your own
    command before the picture is read.
 2. **Commands from someone who is not the owner.** Rule: a sidekick takes commands only from

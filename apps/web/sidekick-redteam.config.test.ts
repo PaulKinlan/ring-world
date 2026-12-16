@@ -412,8 +412,8 @@ describe('web sidekick red-team end-to-end suite (#4883)', () => {
       { webp: fakeWebp(), mimeType: 'image/webp', sharedWorldFiltered: true },
     );
     expect(blockedByPolicy).toEqual([]);
-    // Verify multimodal image IS present once sharedWorldFiltered === true, without widening tools.
-    expect(Array.isArray(promptInputs[0])).toBe(true);
+    // A caller's sharedWorldFiltered claim is not evidence of render isolation (#6854).
+    expect(typeof promptInputs[0]).toBe('string');
 
     // Positive control: owner explicitly permits world-edit (`digHeld` + command).
     const editTools: BrainToolSet = {

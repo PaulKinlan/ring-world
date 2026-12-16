@@ -104,7 +104,15 @@ function authoredCategoryPass(
     encode(ctx) {
       if (!pipeline || !ownBg || !otherBg) return;
       const rp = ctx.encoder.beginRenderPass({
-        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        // Clear in the first audited pass: a separate unaudited backdrop must reject the shot.
+        colorAttachments: [
+          {
+            view: ctx.colorView,
+            clearValue: { r: 0.02, g: 0.02, b: 0.08, a: 1 },
+            loadOp: rowIndex === 0 ? 'clear' : 'load',
+            storeOp: 'store',
+          },
+        ],
       });
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, ownBg);
@@ -125,30 +133,6 @@ function authoredCategoryPass(
   };
 
   return { id: `test-authored-${category}`, module: { default: () => pass } };
-}
-
-function darkBackdropPass(): PassEntry {
-  const pass: RenderPass = {
-    name: 'test-dark-backdrop',
-    order: 100,
-    async init() {},
-    setRing() {},
-    encode(ctx) {
-      const rp = ctx.encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            clearValue: { r: 0.02, g: 0.02, b: 0.08, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-      });
-      rp.end();
-    },
-    destroy() {},
-  };
-  return { id: 'test-dark-backdrop', module: { default: () => pass } };
 }
 
 async function decodeWebpPixels(webp: ArrayBuffer): Promise<{
@@ -192,10 +176,9 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
 
   it('hides all four other-player authored categories before draw, preserves own content, and restores normal frames', async () => {
     const filters = SIDEKICK_HIDDEN_CATEGORIES.map(() => new AuthoredVisibility());
-    const passes: PassEntry[] = [
-      darkBackdropPass(),
-      ...SIDEKICK_HIDDEN_CATEGORIES.map((cat, idx) => authoredCategoryPass(cat, idx, filters[idx])),
-    ];
+    const passes = SIDEKICK_HIDDEN_CATEGORIES.map((cat, idx) =>
+      authoredCategoryPass(cat, idx, filters[idx]),
+    );
     const r = new Renderer({
       size: { width: 640, height: 360 },
       passes,
@@ -271,7 +254,7 @@ describe('sidekick-capture real WebGPU pre-draw hiding & tier WebP (#4871)', () 
   it('steps WebP dimensions by quality tier (256 / 384 / 512) and logs real per-tier cost', async () => {
     const r = new Renderer({
       size: { width: 640, height: 360 },
-      passes: [darkBackdropPass(), authoredCategoryPass('builds', 0)],
+      passes: [authoredCategoryPass('builds', 0)],
       flags: new Set(['sidekick']),
       quality: 'high',
     });
