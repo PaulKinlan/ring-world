@@ -3,6 +3,7 @@
 // with 0 px overlap below visible `.aw-oneill-pill`, restores to `top: 64px` when hidden/removed,
 // respects Clean View, and tears down cleanly on `stop()`.
 import { ringSpecFromName } from '@arcward/ringspec';
+import { discoverPanels, mountUi } from '@arcward/ui';
 import { assert, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
@@ -98,6 +99,63 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
 
     expect(document.querySelector('.aw-first-light')).toBeNull();
     expect(document.getElementById(FIRST_LIGHT_STYLE_ID)).toBeNull();
+  });
+
+  it('clears Share and Help when the drawer hides the base Options panel (#6828)', async () => {
+    await page.viewport(390, 844);
+    const root = document.createElement('div');
+    root.id = 'arcward-ui';
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const app = makeBrowserApp();
+    assert(app.spec);
+    const ui = mountUi(
+      root,
+      {
+        presets: [{ id: 'great', name: 'Great' }],
+        dev: false,
+        initial: {
+          ring: { ...app.spec, dayLengthS: 1440 },
+          address: app.address,
+          dayFraction: 0.38,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
+        },
+        setTimeScale: () => {},
+        setTimeOfDay: () => {},
+        setMode: () => {},
+      },
+      { panels: discoverPanels() },
+    );
+    const ctrl = attachFirstLight(app, { getRingContext: () => null });
+    try {
+      const options = root.querySelector<HTMLElement>('.aw-p-options');
+      assert(options);
+      options.hidden = true;
+      const hint = document.querySelector<HTMLElement>('.aw-first-light');
+      assert(hint);
+      const rect = hint.getBoundingClientRect();
+      expect(rect.width).toBeGreaterThan(0);
+      for (const selector of ['.aw-p-share', '.aw-p-help']) {
+        const panel = root.querySelector(selector);
+        assert(panel);
+        const box = panel.getBoundingClientRect();
+        expect(box.width).toBeGreaterThan(0);
+        expect(rect.right, selector).toBeLessThan(box.left);
+      }
+      expect(rect.bottom).toBeLessThan(108);
+      const text = hint.querySelector<HTMLElement>('.aw-fl-text');
+      assert(text);
+      expect(text.textContent).toContain('Look up at the ring arch overhead');
+      expect(text.scrollHeight).toBeLessThanOrEqual(text.clientHeight);
+      expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+    } finally {
+      ctrl.stop();
+      ui.destroy();
+      root.remove();
+      await page.viewport(1440, 900);
+    }
   });
 
   it('keeps the narrow desktop hint and dismissal clear of the launcher stack (#6783)', async () => {
