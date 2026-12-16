@@ -31,6 +31,18 @@ function makeBatch(
   };
 }
 
+it('keeps identical errors in distinct human and agent groups even without a start event', async () => {
+  const error = { k: 'error', th: 'main', t: 42, msg: 'shared error' } as const;
+  const plan = await planBatch(
+    makeBatch([false, true, false].map((automated) => ({ ...error, d: { automated } }))),
+    'prod',
+    100,
+  );
+  const keys = plan.rows.map((row) => row.values.fingerprint);
+  expect(keys[0]).toBe(keys[2]);
+  expect(keys[0]).not.toBe(keys[1]);
+});
+
 describe('privacy.ts sync fast-path differential parity (#6654)', () => {
   it('matches async scrubFreeText & scrubJsonValue bit-for-bit across clean, dirty, URL-keyed, nested, and oversized payloads', async () => {
     const texts = [

@@ -1,5 +1,13 @@
 // Plain-text output for people. Agents should use --json.
-import type { ErrorRow, EventRow, HistSummary, ReportRow, SlowReport, SpanRow } from './queries.ts';
+import type {
+  ClientFields,
+  ErrorRow,
+  EventRow,
+  HistSummary,
+  ReportRow,
+  SlowReport,
+  SpanRow,
+} from './queries.ts';
 
 /** `2026-12-08 02:41:07.123` in UTC, or `?` when `ms` is not a valid epoch timestamp. */
 export function time(ms: number): string {
@@ -51,6 +59,12 @@ function errorContextText(e: ErrorRow): string {
   return `\n    context ${short(ctx, 300)}`;
 }
 
+function client(row: ClientFields): string {
+  const { automation, browser, platform, hardwareConcurrency, webdriver } = row;
+  if (!automation && !browser) return '';
+  return `  ${short({ automation, browser, platform, hardwareConcurrency, webdriver })}`;
+}
+
 export function formatErrors(rows: ErrorRow[], opts?: FormatErrorOptions): string {
   if (!Array.isArray(rows) || rows.length === 0) return 'No errors.';
   const raw = opts?.rawStack === true;
@@ -61,7 +75,7 @@ export function formatErrors(rows: ErrorRow[], opts?: FormatErrorOptions): strin
       const chosenRaw = raw ? e.stack : e.resolved_stack || e.stack;
       const chosen = typeof chosenRaw === 'string' ? chosenRaw : '';
       const stack = chosen ? `\n${indent(chosen.split('\n').slice(0, 8).join('\n'))}` : '';
-      return `${head}\n    ${meta}${stack}${errorContextText(e)}`;
+      return `${head}\n    ${meta}${client(e)}${stack}${errorContextText(e)}`;
     })
     .join('\n\n');
 }
@@ -81,7 +95,7 @@ export function formatEvents(rows: EventRow[]): string {
   return rows
     .map(
       (e) =>
-        `${time(e.t)}  [${e.thread ?? '?'}]  ${e.name ?? '?'}  ${e.data == null ? '' : short(e.data)}`,
+        `${time(e.t)}  [${e.thread ?? '?'}]  ${e.name ?? '?'}  ${e.data == null ? '' : short(e.data)}${client(e)}`,
     )
     .join('\n');
 }
@@ -101,7 +115,7 @@ export function formatSlow(r: SlowReport): string {
     const spans = Array.isArray(f.spans) ? f.spans : [];
     const winStart = Array.isArray(f.window) ? (f.window[0] ?? 0) : 0;
     out.push(
-      `${time(f.t0)}  ${n1(f.ms)} ms  [${f.thread ?? '?'}]  ${what}${approx}  session ${f.session ?? '?'}`,
+      `${time(f.t0)}  ${n1(f.ms)} ms  [${f.thread ?? '?'}]  ${what}${approx}  session ${f.session ?? '?'}${client(f)}`,
     );
     if (f.kind === 'loaf' && f.data) out.push(`    ${short(f.data, 300)}`);
     if (spans.length === 0) out.push('    (no sampled spans in this frame)');
@@ -111,7 +125,7 @@ export function formatSlow(r: SlowReport): string {
     out.push('', `Frame-time windows with p95 over ${r.budget} ms:`);
     for (const h of hists) {
       out.push(
-        `${time(h.t)}  [${h.thread ?? '?'}]  ${h.name ?? '?'}  n=${h.count}  p50 ${n1(h.p50)}  p95 ${n1(h.p95)}  p99 ${n1(h.p99)}  max ${n1(h.max)}`,
+        `${time(h.t)}  [${h.thread ?? '?'}]  ${h.name ?? '?'}  n=${h.count}  p50 ${n1(h.p50)}  p95 ${n1(h.p95)}  p99 ${n1(h.p99)}  max ${n1(h.max)}${client(h)}`,
       );
     }
   }

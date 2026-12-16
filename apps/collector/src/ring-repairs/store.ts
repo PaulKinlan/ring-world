@@ -163,10 +163,15 @@ export async function readRepairNoticesSince(
   return { latestSeq, repaired, notices };
 }
 
+/** The serializable catalog subset needed by the stream; no seed, map or second worldgen. */
+export type SnapshotCatalog = Pick<ResolvedRingFaultCatalog, 'name' | 'ringKey' | 'faults'> & {
+  spec: { condition: string; light: { kind: string } };
+};
+
 /** Reads the complete public repair document for `catalog` (zero contributor identities). */
 export async function readRingRepairs(
   db: D1Database,
-  catalog: ResolvedRingFaultCatalog,
+  catalog: SnapshotCatalog,
   sinceSeq = 0,
 ): Promise<RingRepairsDocument> {
   const res = await db
