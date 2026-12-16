@@ -55,4 +55,12 @@ Owned files:
 - `biome check` passed (`6` touched files).
 - `vitest run --project node` on the 3 `wasm.test.ts` files + `volume/wasm-simd.test.ts`: `4/4` files, `20/20` tests passed (`0-ULP` height & exact material parity).
 - `pnpm --filter @arcward/worldgen test:node`: `180 passed | 1 skipped (181)` files, `1030 passed | 1 skipped (1031)` tests (`src/overview/picture.test.ts` skipped in Node-only project).
-- Full Stage-1 `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` executed on the Draft PR commit (`ZERO` Chromium; receipt commented on PR).
+- `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` passed on `4e07f5960` in `98 s`.
+
+## Stage-2 full verification (`[chromium-slot]`)
+- Merged latest `origin/main` (`8f2038ece`) -> `85c7af9f4` (`0` behind `origin/main`).
+- Full uncached `env -u CI TURBO_FORCE=true pnpm check --strict` passed on `85c7af9f4` in `94 s`:
+  - `repo checks: passed in 4.8 s`
+  - `Tasks: 17/17` (`0 cached`)
+  - `@arcward/worldgen:test:browser`: `23/23` files, `34/34` tests passed in `3.79 s` (`4.8 s` task total).
+  - Exact-head docs-only `env -u CI pnpm check --strict` receipt recorded on `PR #6746`.
