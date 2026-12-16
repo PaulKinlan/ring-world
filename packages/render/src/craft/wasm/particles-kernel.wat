@@ -1,8 +1,6 @@
-;; Zero-import WebAssembly kernel for packages/render/src/craft/particles.ts.
-;; Advances smoothed CraftVisualState (f64 precision), computes atmospheric/skim/wash/
-;; slipstream/orbital intensities, packs 8 x vec4 uniforms (32 f32s at offset 256),
-;; and emits up to 64 screen-space trail/wash/ribbon instances (offset 512) strictly
-;; inside <= 4,096 B so new WebAssembly.Module compiles synchronously everywhere.
+;; Zero-import fixed-width SIMD WebAssembly kernel for packages/render/src/craft/particles.ts (#1792, #6811).
+;; Uses i32x4 / f32x4 fixed-width SIMD (0 Relaxed SIMD opcodes) for dual-salt slot hashing,
+;; color/accent vector math, and v128 uniform/instance stores strictly inside <= 4,096 B.
 ;;
 ;; Memory layout (single 64 KiB page):
 ;;   0x0000 .. 0x007F : f64[16] CraftVisualState (in/out + 5 derived intensities)
@@ -111,40 +109,36 @@
                         (f32.sub (f32.const 0.02580689)
                           (f32.mul (local.get $t) (f32.const 0.00192957))))))))))))))
 
-  (func $slot_hash32 (param $i i32) (param $salt i32) (result f32)
-    (local $n i32)
-    (local.set $n
-      (i32.xor
-        (i32.mul (i32.add (local.get $i) (i32.const 1)) (i32.const 374761393))
-        (i32.mul (i32.add (local.get $salt) (i32.const 1)) (i32.const 668265263))))
-    (local.set $n (i32.mul (i32.xor (local.get $n) (i32.shr_u (local.get $n) (i32.const 13))) (i32.const 1274126177)))
-    (local.set $n (i32.xor (local.get $n) (i32.shr_u (local.get $n) (i32.const 16))))
-    (f32.div (f32.convert_i32_u (local.get $n)) (f32.const 4294967296.0)))
-
   (func $mod_pos (param $x f64) (param $m f64) (result f64)
     (local $r f64)
     (local.set $r (f64.sub (local.get $x) (f64.mul (f64.floor (f64.div (local.get $x) (local.get $m))) (local.get $m))))
     (if (f64.ge (local.get $r) (local.get $m)) (then (local.set $r (f64.sub (local.get $r) (local.get $m)))))
     (local.get $r))
 
-  ;; Table-driven particle batch emitter reading static 92-byte template `batchIdx` (offset 3072 + 92*idx).
+  ;; Table-driven SIMD particle batch emitter reading static 92-byte template `batchIdx` (offset 3072 + 92*idx).
   (func $emit_batch
     (param $trailCount i32) (param $maxTrails i32) (param $count i32) (param $batchIdx i32)
     (param $phaseS f64) (param $safeAspect f32) (param $strength f32)
-    (param $baseR f32) (param $baseG f32) (param $baseB f32) (param $aScaleMul f32)
+    (param $baseRGB v128) (param $aScaleMul f32)
     (result i32)
 
     (local $cfg i32) (local $i i32) (local $ptr i32)
-    (local $salt1 i32) (local $salt2 i32) (local $useSeed i32)
-    (local $aScale f32)
+    (local $saltTerm v128) (local $hashN v128) (local $seedLane v128)
+    (local $useSeed i32)
+    (local $aScale f32) (local $maxAlpha f32) (local $alphaWeight f32)
     (local $side f32) (local $seed f32) (local $lane f32)
     (local $life f32) (local $fade f32) (local $sparkle f32) (local $hw f32)
 
     (local.set $cfg (i32.add (i32.const 3072) (i32.mul (local.get $batchIdx) (i32.const 92))))
-    (local.set $salt1 (i32.load offset=0 (local.get $cfg)))
-    (local.set $salt2 (i32.load offset=4 (local.get $cfg)))
+    ;; Vectorize both slot_hash32 salts [salt1, salt2, 0, 0] once per batch.
+    (local.set $saltTerm
+      (i32x4.mul
+        (i32x4.add (v128.load64_zero align=4 (local.get $cfg)) (v128.const i32x4 1 1 0 0))
+        (v128.const i32x4 668265263 668265263 0 0)))
     (local.set $useSeed (i32.load offset=8 (local.get $cfg)))
     (local.set $aScale (f32.mul (f32.load offset=80 (local.get $cfg)) (local.get $aScaleMul)))
+    (local.set $maxAlpha (f32.load offset=84 (local.get $cfg)))
+    (local.set $alphaWeight (f32.load offset=88 (local.get $cfg)))
 
     (local.set $i (i32.sub (local.get $maxTrails) (local.get $trailCount)))
     (if (i32.gt_s (local.get $count) (local.get $i)) (then (local.set $count (local.get $i))))
@@ -153,8 +147,15 @@
       (if (i32.and (i32.lt_s (local.get $i) (local.get $count)) (i32.lt_s (local.get $trailCount) (local.get $maxTrails)))
         (then
           (local.set $side (if (result f32) (i32.eqz (i32.and (local.get $i) (i32.const 1))) (then (f32.const -1.0)) (else (f32.const 1.0))))
-          (local.set $seed (call $slot_hash32 (local.get $i) (local.get $salt1)))
-          (local.set $lane (call $slot_hash32 (local.get $i) (local.get $salt2)))
+          (local.set $hashN
+            (v128.xor
+              (i32x4.splat (i32.mul (i32.add (local.get $i) (i32.const 1)) (i32.const 374761393)))
+              (local.get $saltTerm)))
+          (local.set $hashN (i32x4.mul (v128.xor (local.get $hashN) (i32x4.shr_u (local.get $hashN) (i32.const 13))) (i32x4.splat (i32.const 1274126177))))
+          (local.set $hashN (v128.xor (local.get $hashN) (i32x4.shr_u (local.get $hashN) (i32.const 16))))
+          (local.set $seedLane (f32x4.div (f32x4.convert_i32x4_u (local.get $hashN)) (f32x4.splat (f32.const 4294967296.0))))
+          (local.set $seed (f32x4.extract_lane 0 (local.get $seedLane)))
+          (local.set $lane (f32x4.extract_lane 1 (local.get $seedLane)))
           (local.set $life
             (f32.demote_f64
               (call $mod_pos
@@ -189,12 +190,10 @@
                   (f32.mul
                     (if (result f32) (local.get $useSeed) (then (local.get $seed)) (else (local.get $life)))
                     (f32.load offset=68 (local.get $cfg)))))
-              (f32.store offset=16 (local.get $ptr) (f32.mul (local.get $baseR) (local.get $sparkle)))
-              (f32.store offset=20 (local.get $ptr) (f32.mul (local.get $baseG) (local.get $sparkle)))
-              (f32.store offset=24 (local.get $ptr) (f32.mul (local.get $baseB) (local.get $sparkle)))
-              (f32.store offset=28 (local.get $ptr)
-                (f32.mul (f32.load offset=88 (local.get $cfg))
-                  (call $clamp32 (f32.mul (local.get $fade) (local.get $aScale)) (f32.const 0.0) (f32.load offset=84 (local.get $cfg)))))
+              (v128.store offset=16 align=4 (local.get $ptr)
+                (f32x4.replace_lane 3
+                  (f32x4.mul (local.get $baseRGB) (f32x4.splat (local.get $sparkle)))
+                  (f32.mul (local.get $alphaWeight) (call $clamp32 (f32.mul (local.get $fade) (local.get $aScale)) (f32.const 0.0) (local.get $maxAlpha)))))
               (local.set $trailCount (i32.add (local.get $trailCount) (i32.const 1)))))
           (local.set $i (i32.add (local.get $i) (i32.const 1)))
           (br $lp))))
@@ -225,9 +224,8 @@
     (local $effectiveAir f32) (local $spd32 f32) (local $alt32 f32) (local $boost32 f32) (local $ow32 f32) (local $aspect32 f32)
     (local $machGlow f32) (local $skimIntensity f32) (local $groundWash f32) (local $slipstream f32) (local $orbitalWake f32)
     (local $phaseRate f64) (local $maxTrails i32) (local $trailCount i32) (local $count i32)
-    (local $skimR f32) (local $skimG f32) (local $skimB f32)
-    (local $washR f32) (local $washG f32) (local $washB f32) (local $washAlphaScale f32)
-    (local $accentR f32) (local $accentG f32) (local $accentB f32)
+    (local $skimVec v128) (local $washVec v128) (local $accentVec v128)
+    (local $washAlphaScale f32)
     (local $dustStrength f32) (local $pulseMix f32) (local $frameVerts i32)
 
     (local.set $z (i32.const 0))
@@ -276,9 +274,7 @@
     (local.set $groundWash (f32.const 0.0))
     (local.set $slipstream (f32.const 0.0))
     (local.set $orbitalWake (f32.const 0.0))
-    (local.set $accentR (f32.const 1.0))
-    (local.set $accentG (f32.const 0.72))
-    (local.set $accentB (f32.const 0.32))
+    (local.set $accentVec (v128.const f32x4 1.0 0.72 0.32 0.0))
 
     ;; Unified tier branch for intensities & accent colors
     (if (i32.eq (local.get $tierId) (i32.const 2))
@@ -299,9 +295,7 @@
               (f32.mul (local.get $boost32) (f32.add (f32.const 0.45) (f32.mul (f32.const 0.55) (local.get $effectiveAir))))
               (f32.mul (f32.mul (call $smoothstep32 (f32.const 52.0) (f32.const 110.0) (local.get $spd32)) (local.get $effectiveAir)) (f32.const 0.65)))
             (f32.const 0.0) (f32.const 1.0)))
-        (local.set $accentR (f32.const 0.32))
-        (local.set $accentG (f32.const 0.88))
-        (local.set $accentB (f32.const 0.96)))
+        (local.set $accentVec (v128.const f32x4 0.32 0.88 0.96 0.0)))
       (else
         (if (i32.eq (local.get $tierId) (i32.const 3))
           (then
@@ -324,9 +318,10 @@
                   (f32.mul (call $smoothstep32 (f32.const 6000.0) (f32.const 35000.0) (local.get $alt32)) (call $smoothstep32 (f32.const 260.0) (f32.const 950.0) (local.get $spd32)))
                   (f32.mul (f32.mul (f32.sub (f32.const 1.0) (f32.mul (local.get $effectiveAir) (f32.const 0.65))) (local.get $boost32)) (call $smoothstep32 (f32.const 120.0) (f32.const 500.0) (local.get $spd32))))
                 (f32.const 0.0) (f32.const 1.0)))
-            (local.set $accentR (f32.add (f32.const 0.52) (f32.mul (f32.const 0.88) (local.get $machGlow))))
-            (local.set $accentG (f32.sub (f32.const 0.82) (f32.mul (f32.const 0.18) (local.get $machGlow))))
-            (local.set $accentB (f32.sub (f32.const 1.25) (f32.mul (f32.const 0.85) (local.get $machGlow)))))
+            (local.set $accentVec
+              (f32x4.add
+                (v128.const f32x4 0.52 0.82 1.25 0.0)
+                (f32x4.mul (v128.const f32x4 0.88 -0.18 -0.85 0.0) (f32x4.splat (local.get $machGlow))))))
           (else
             (if (i32.eq (local.get $tierId) (i32.const 1))
               (then
@@ -374,12 +369,14 @@
     (local.set $maxTrails (if (result i32) (local.get $isHero) (then (i32.const 64)) (else (i32.const 32))))
     (local.set $trailCount (i32.const 0))
 
-    (local.set $skimR (f32.add (f32.const 0.76) (f32.mul (f32.const -0.14) (local.get $ow32))))
-    (local.set $skimG (f32.add (f32.const 0.58) (f32.mul (f32.const 0.32) (local.get $ow32))))
-    (local.set $skimB (f32.add (f32.const 0.36) (f32.mul (f32.const 0.62) (local.get $ow32))))
-    (local.set $washR (f32.add (f32.const 0.8) (f32.mul (f32.const -0.18) (local.get $ow32))))
-    (local.set $washG (f32.add (f32.const 0.62) (f32.mul (f32.const 0.28) (local.get $ow32))))
-    (local.set $washB (f32.add (f32.const 0.4) (f32.mul (f32.const 0.58) (local.get $ow32))))
+    (local.set $skimVec
+      (f32x4.add
+        (v128.const f32x4 0.76 0.58 0.36 0.0)
+        (f32x4.mul (v128.const f32x4 -0.14 0.32 0.62 0.0) (f32x4.splat (local.get $ow32)))))
+    (local.set $washVec
+      (f32x4.add
+        (v128.const f32x4 0.8 0.62 0.4 0.0)
+        (f32x4.mul (v128.const f32x4 -0.18 0.28 0.58 0.0) (f32x4.splat (local.get $ow32)))))
     (local.set $washAlphaScale (if (result f32) (local.get $reducedMotion) (then (f32.const 0.35)) (else (f32.const 1.0))))
 
     (if (i32.eq (local.get $tierId) (i32.const 2))
@@ -395,7 +392,7 @@
                 (local.get $trailCount) (local.get $maxTrails) (local.get $count)
                 (if (result i32) (f32.gt (local.get $ow32) (f32.const 0.5)) (then (i32.const 6)) (else (i32.const 0)))
                 (local.get $phaseS) (local.get $aspect32) (local.get $dustStrength)
-                (local.get $skimR) (local.get $skimG) (local.get $skimB) (local.get $washAlphaScale)))))
+                (local.get $skimVec) (local.get $washAlphaScale)))))
         (if (i32.and (f32.gt (local.get $slipstream) (f32.const 0.01)) (i32.eqz (local.get $reducedMotion)))
           (then
             (local.set $trailCount
@@ -404,9 +401,7 @@
                 (if (result i32) (local.get $isHero) (then (i32.const 24)) (else (i32.const 12)))
                 (i32.const 1)
                 (local.get $phaseS) (local.get $aspect32) (local.get $slipstream)
-                (f32.mul (local.get $accentR) (f32.const 1.3))
-                (f32.mul (local.get $accentG) (f32.const 1.3))
-                (f32.mul (local.get $accentB) (f32.const 1.35)) (f32.const 1.0))))))
+                (f32x4.mul (local.get $accentVec) (v128.const f32x4 1.3 1.3 1.35 0.0)) (f32.const 1.0))))))
       (else
         (if (i32.and (i32.eq (local.get $tierId) (i32.const 3)) (i32.eqz (local.get $reducedMotion)))
           (then
@@ -419,9 +414,13 @@
                     (if (result i32) (local.get $isHero) (then (i32.const 36)) (else (i32.const 18)))
                     (i32.const 2)
                     (local.get $phaseS) (local.get $aspect32) (local.get $slipstream)
-                    (f32.add (f32.mul (local.get $accentR) (f32.sub (f32.const 1.38) (f32.mul (f32.const 0.16) (local.get $pulseMix)))) (f32.mul (f32.const 0.24) (local.get $pulseMix)))
-                    (f32.add (f32.mul (local.get $accentG) (f32.const 1.34)) (f32.mul (f32.const 0.2) (local.get $pulseMix)))
-                    (f32.mul (local.get $accentB) (f32.add (f32.const 1.42) (f32.mul (f32.const 0.3) (local.get $pulseMix))))
+                    (f32x4.add
+                      (f32x4.mul
+                        (local.get $accentVec)
+                        (f32x4.add
+                          (v128.const f32x4 1.38 1.34 1.42 0.0)
+                          (f32x4.mul (v128.const f32x4 -0.16 0.0 0.30 0.0) (f32x4.splat (local.get $pulseMix)))))
+                      (f32x4.mul (v128.const f32x4 0.24 0.20 0.0 0.0) (f32x4.splat (local.get $pulseMix))))
                     (f32.add (f32.const 1.0) (f32.mul (f32.div (f32.const 0.12) (f32.const 0.44)) (local.get $pulseMix)))))))
             (if (f32.gt (local.get $groundWash) (f32.const 0.01))
               (then
@@ -431,7 +430,7 @@
                     (if (result i32) (local.get $isHero) (then (i32.const 24)) (else (i32.const 12)))
                     (i32.const 3)
                     (local.get $phaseS) (local.get $aspect32) (local.get $groundWash)
-                    (local.get $washR) (local.get $washG) (local.get $washB) (f32.const 1.0))))))
+                    (local.get $washVec) (f32.const 1.0))))))
           (else
             (if
               (i32.and
@@ -444,9 +443,7 @@
                     (if (result i32) (local.get $isHero) (then (i32.const 18)) (else (i32.const 10)))
                     (i32.const 4)
                     (local.get $phaseS) (local.get $aspect32) (local.get $boost32)
-                    (f32.mul (local.get $accentR) (f32.const 1.3))
-                    (f32.mul (local.get $accentG) (f32.const 1.15))
-                    (f32.mul (local.get $accentB) (f32.const 0.95)) (f32.const 1.0)))
+                    (f32x4.mul (local.get $accentVec) (v128.const f32x4 1.3 1.15 0.95 0.0)) (f32.const 1.0)))
                 (if (f32.gt (local.get $groundWash) (f32.const 0.01))
                   (then
                     (local.set $trailCount
@@ -455,7 +452,7 @@
                         (if (result i32) (local.get $isHero) (then (i32.const 12)) (else (i32.const 6)))
                         (i32.const 5)
                         (local.get $phaseS) (local.get $aspect32) (local.get $groundWash)
-                        (local.get $washR) (local.get $washG) (local.get $washB) (f32.const 1.0)))))))))))
+                        (local.get $washVec) (f32.const 1.0)))))))))))
 
     (local.set $frameVerts (if (result i32) (i32.eq (local.get $tierId) (i32.const 3)) (then (i32.const 24)) (else (i32.const 6))))
     (local.set $uptr (i32.const 256))
@@ -476,22 +473,16 @@
     (f32.store offset=52 (local.get $uptr) (f32.convert_i32_s (local.get $isHero)))
     (f32.store offset=56 (local.get $uptr) (f32.convert_i32_s (local.get $trailCount)))
     (f32.store offset=60 (local.get $uptr) (f32.const 0.14))
-    (f32.store offset=64 (local.get $uptr) (local.get $skimR))
-    (f32.store offset=68 (local.get $uptr) (local.get $skimG))
-    (f32.store offset=72 (local.get $uptr) (local.get $skimB))
-    (f32.store offset=76 (local.get $uptr) (local.get $skimIntensity))
-    (f32.store offset=80 (local.get $uptr) (local.get $accentR))
-    (f32.store offset=84 (local.get $uptr) (local.get $accentG))
-    (f32.store offset=88 (local.get $uptr) (local.get $accentB))
-    (f32.store offset=92 (local.get $uptr) (local.get $boost32))
+    (v128.store offset=64 align=4 (local.get $uptr)
+      (f32x4.replace_lane 3 (local.get $skimVec) (local.get $skimIntensity)))
+    (v128.store offset=80 align=4 (local.get $uptr)
+      (f32x4.replace_lane 3 (local.get $accentVec) (local.get $boost32)))
     (f32.store offset=96 (local.get $uptr) (local.get $groundWash))
     (f32.store offset=100 (local.get $uptr) (local.get $slipstream))
     (f32.store offset=104 (local.get $uptr) (local.get $orbitalWake))
     (f32.store offset=108 (local.get $uptr) (call $clamp32 (f32.div (local.get $alt32) (f32.const 50.0)) (f32.const 0.0) (f32.const 1.0)))
-    (f32.store offset=112 (local.get $uptr) (local.get $washR))
-    (f32.store offset=116 (local.get $uptr) (local.get $washG))
-    (f32.store offset=120 (local.get $uptr) (local.get $washB))
-    (f32.store offset=124 (local.get $uptr) (local.get $washAlphaScale))
+    (v128.store offset=112 align=4 (local.get $uptr)
+      (f32x4.replace_lane 3 (local.get $washVec) (local.get $washAlphaScale)))
 
     (i32.or (i32.shl (local.get $frameVerts) (i32.const 8)) (local.get $trailCount)))
 )

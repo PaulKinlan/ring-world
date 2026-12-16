@@ -57,6 +57,7 @@ interface CraftLiveWasmExports {
 const MAX_VEL = 1e7;
 const CRAFT_LIVE_SWEEP_STEP_M = 2.0;
 const MAX_CRAFT_LIVE_SWEEP_SAMPLES = 8;
+const IDLE_DISPOSE_MS = 1000;
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LUT = new Int16Array(128).fill(-1);
@@ -86,11 +87,42 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return outIdx === out.length ? out : out.subarray(0, outIdx);
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: CraftLiveWasmExports | null = null;
 let cachedBuffer: ArrayBufferLike | null = null;
 let cachedF64: Float64Array | null = null;
 let wasmUnavailable = false;
 let forceFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB craft live-step WASM instance while keeping the Module cached. */
+export function disposeCraftLiveWasmInstance(): void {
+  clearIdleTimer();
+  cachedExports = null;
+  cachedBuffer = null;
+  cachedF64 = null;
+  packInitialized = false;
+  ctrlPackValid = false;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(disposeCraftLiveWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
+
+export function hasCraftLiveWasmInstanceForTests(): boolean {
+  return cachedExports !== null;
+}
 
 // Ring/params packing cache (verified against raw primitive values so in-place mutations stay safe).
 let packInitialized = false;
@@ -190,16 +222,19 @@ function hasSweptSupportCollision(
 function ensureLiveKernel(): boolean {
   if (forceFallback || wasmUnavailable) return false;
   if (cachedExports !== null && cachedF64 !== null) {
+    touchIdleTimer();
     return true;
   }
   try {
-    const bytes = decodeBase64(CRAFT_LIVE_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0) {
-      wasmUnavailable = true;
-      return false;
+    if (cachedModule === null) {
+      const bytes = decodeBase64(CRAFT_LIVE_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0) {
+        wasmUnavailable = true;
+        return false;
+      }
+      cachedModule = new WebAssembly.Module(bytes);
     }
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod, {});
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exp = inst.exports as unknown as CraftLiveWasmExports;
     if (
       !exp.mem ||
@@ -215,6 +250,8 @@ function ensureLiveKernel(): boolean {
     cachedBuffer = exp.mem.buffer;
     cachedF64 = new Float64Array(cachedBuffer);
     packInitialized = false;
+    ctrlPackValid = false;
+    touchIdleTimer();
     return true;
   } catch {
     wasmUnavailable = true;
@@ -235,6 +272,8 @@ export function setCraftLiveWasmFallbackForTests(disabled: boolean): void {
 }
 
 export function resetCraftLiveWasmForTests(): void {
+  clearIdleTimer();
+  cachedModule = null;
   cachedExports = null;
   cachedBuffer = null;
   cachedF64 = null;
