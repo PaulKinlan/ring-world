@@ -57,6 +57,7 @@ sees the cut? Reload both: parts and cut still there? Note the time to each visi
 
 | Check | Result and limits |
 | --- | --- |
+| [Isolated local recheck, 16 Dec 20:05 UTC](../log/2026-12-16-gh-6902-m4-exit-refresh.md) on `3943f3dca` | **Failed** (exit 1) in **8,145 ms**, headless Chromium 159.0.8154.6, local `pnpm dev` with Miniflare D1. Both started public, shared shard 254/0 and counted two humans. Poses sent/received: A **5/3**, B **5/3**. One ring key, no `explorer-local`. A’s cairn reached B and was removed. The tool’s own dig request was refused `400 ring_spec_required` because it omits the ring-spec header the game sends ([#7092](https://github.com/PaulKinlan/ring-world/issues/7092)). No production traffic. |
 | [Shared repairs, 16 Dec](../log/2026-12-16-gh-6902-m4-exit-refresh.md) on `c8b5c312b` | Automated only. Collector in local workerd + D1 + Durable Object: **11/11** tests, including two live clients notified, multi-player work totalled once, one completion across two simultaneous finishes, and visitor, spectator and wrong-ring denials. Web bridge: **13** files / **95** tests (`ring-repairs/`, `shared-world/`); [#6780](https://github.com/PaulKinlan/ring-world/pull/6780) browser check passed in headless Chromium. Not a preview or two-device run. |
 | [Entry](../log/2026-12-14-m4-5909-web-shared-world-entry.md) and [visibility](../log/2026-12-14-web-presence-default-visibility.md) | Solo remains the default. Two fresh preview clients joined shard 254/0 and received **6 and 5** pose frames by 3.5 s without pressing Go Public. Not an avatar rendering check. |
 | [Production recheck, 14 Dec 19:21 UTC](../log/2026-12-14-review-m4-exit-gate-refresh.md) | **Passed** in **7,174 ms** after the [visibility fix](../log/2026-12-14-fix-6198-two-player-smoke-visibility.md). Both stayed public without a click and counted two humans on shard 254/0. Poses sent/received: A **8/9**, B **9/6**. Read-only; no edit or rendering check. |
@@ -67,8 +68,9 @@ sees the cut? Reload both: parts and cut still there? Note the time to each visi
 | [Shared bundle](../log/2026-12-14-m4-5907-web-shared-worlds-bundle.md) | Initial HTML and preloads **109,203 / 115,000 B** gzip (+921 B). |
 | [Travel, building and lore defaults](../log/2026-12-13-feat-5905-across-the-ring-defaults.md) · [CPU](../design/08-performance-and-observability.md) and [GPU](../design/34-rendering-pipeline.md) | Apple Metal 3, High, solo Amber Hollow, two runs: simulation p50 **0.169 / 0.176 ms** (2 ms), UI **0.104 / 0.098 ms** (1 ms). GPU frame p50 **8.580 / 7.209 ms**, summed passes **12.467 / 8.094 ms**. One sum exceeds the 12 ms hero reference. Not a shared scene or a laptop (8 ms) result. |
 
-The [16 December recheck](../log/2026-12-16-m4-evidence.md) could not connect to production.
-The 14 December presence result remains the latest verified run in this table.
+The [16 December morning recheck](../log/2026-12-16-m4-evidence.md) could not connect to production.
+The 14 December run remains the latest production result; the isolated run above is the latest
+presence result on the current build.
 
 Repeat the [smoke check](../ops/two-player-smoke.md) on the trial build. Keep production read-only:
 
@@ -81,13 +83,13 @@ on the write phase automatically:
 
 ```sh
 pnpm dev
-pnpm --filter @arcward/tool-bench two-player 'http://127.0.0.1:5173/w/delvor-furraszen/ba-bil/-2.5,1'
+pnpm --filter @arcward/tool-bench two-player 'http://localhost:5173/w/delvor-furraszen/ba-bil/-2.5,1'
 ```
 
-The isolated two-client browser recheck on the current build is **pending**. The tool checks
-presence, poses and a cairn and dig round trip. It does not yet check reload, reconnect,
-spectator denial or shared repairs ([#7085](https://github.com/PaulKinlan/ring-world/issues/7085)),
-so those stay with the two-device trial.
+The isolated recheck on 16 December (top row) confirmed presence, poses and the cairn round
+trip, but the dig write cannot pass until the tool sends the ring-spec header ([#7092](https://github.com/PaulKinlan/ring-world/issues/7092)).
+The tool also does not yet check reload, reconnect, spectator denial or shared repairs
+([#7085](https://github.com/PaulKinlan/ring-world/issues/7085)), so those stay with the two-device trial.
 
 ### Required for M4, and what can wait
 

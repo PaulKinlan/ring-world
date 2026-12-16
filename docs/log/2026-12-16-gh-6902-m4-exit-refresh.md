@@ -20,8 +20,20 @@
 | `pnpm --filter @arcward/tool-bench exec vitest run src/two-player` | `1/1` file, `7/7` tests, `126 ms`. |
 | `#6780` Stage-2 (`543fa1dbd`) | `src/ring-repairs/shared-bridge.browser.test.ts` passed in headless Chromium inside the `@arcward/web` targeted browser run (`7` files / `33` tests). |
 
+## Isolated two-client browser recheck (`[chromium-slot]`, 16 Dec 20:05 UTC)
+- Merged `main` at `3943f3dca` into the branch with `git merge`.
+- Started `pnpm dev` (local Miniflare D1; migrations through `2026-12-16-trace-report-networks.sql` applied). `GET http://localhost:5173/_/health` returned `env: "dev"`. Note: the dev server answers on `localhost`, not `127.0.0.1`.
+- `env -u CI pnpm --filter @arcward/tool-bench two-player 'http://localhost:5173/w/delvor-furraszen/ba-bil/-2.5,1' --out <scratch>/two-player.json` (write mode enabled automatically on a dev host). Headless Chromium `159.0.8154.6`.
+- Result: **exit 1**, `elapsedMs: 8145`.
+  - `sameShard` pass (`254/0` both, ring key `1-dev:06f9910c7bde3b8a:aeacd557f559f2a0`).
+  - `summaryCount2` pass (A `[2,2,2,2]`, B `[1,1,2,2,2]`).
+  - `poseFramesBothWays` pass (A sent/received `5/3`, B `5/3`, valid 44-byte frames only). Both started `public`; no Go Public click.
+  - `sameRingKey`, `noExplorerLocal`, `readOnlySafety` pass.
+  - `writes` failed: cairn placed by A visible on B and cleaned up; the tool's dig `POST /_/w/:ringKey/edits` returned `400 ring_spec_required` because `tools/bench/src/two-player/writes.ts` does not send `x-arcward-ring-spec`. Filed `#7092` (smoke tool bug, not a game regression: the game client sends the header).
+- Stopped the dev server; `0` Chromium, Vite or workerd processes left. No production or preview traffic.
+
 ## Not done here (and why)
-- **Isolated two-client browser recheck** (`two-player` against local `pnpm dev`): needs Chromium; waiting for the shared `[chromium-slot]`. The command is in the gate.
+- **Automated dig, reload, reconnect, spectator and repair checks in the browser:** blocked on `#7092` and `#7085`; covered by the two-device script meanwhile.
 - **Production read-only recheck:** not attempted; the 16 Dec morning attempt failed at navigation (`docs/log/2026-12-16-m4-evidence.md`).
 - **Preview shared-repair trial:** needs an operator to set `RING_REPAIR_GRANTS` on an isolated preview; no agent provisions secrets.
 - **Paul's physical two-device trial:** pending by design; publishing the checklist is not acceptance.
