@@ -50,4 +50,10 @@ Measured via each module's `build.ts`, `build.ts --check`, and `wasm-objdump -d`
 - Ran `build.ts --check` across all 5 kernels (`5/5` passed).
 - Ran `biome check` across all modified `.ts` files (`10/10` clean) and verified all modified `.ts` files are `<= 600` LOC (`426` LOC max).
 - Ran targeted Node unit tests across `src/{cloud-virga,migration-flocks,noctilucent-clouds,rim-wall-plumes,valley-mist}/` (`10/10` files, `54/54` tests passed).
-- Full Stage-1 off-GPU workspace check recorded after commit below; Stage-2 browser `pnpm check` and visual reference capture deferred to `[chromium-slot]`.
+- Stage-1 off-GPU `pnpm check --strict --browser=none` passed on `4b67855cd` in `38 s` (`24` repo checks, `7/7` Turbo tasks, `@arcward/web` `479/479` files / `2,920` tests, `bundle-budget: passed`).
+
+## Stage-2 Real-GPU & Browser Verification (`origin/main@1597bced7` merged)
+
+- Addressed optional `#17773` timer cleanup note: added `idleCtrl.clear()` on manual `dispose*WasmInstance()` calls across `migration-flocks`, `noctilucent-clouds`, `rim-wall-plumes`, and `valley-mist` wrappers so all 5 modules cancel pending `.unref()` timers immediately on explicit disposal.
+- Hardware visual reference gate (`@arcward/tool-bench` `visual/visual.test.ts`, `apple · metal-3`): **17/17** passed (`23.22 s`; `ref-first-light` 0.02%, `ref-from-the-ridge` 1.24%, `ref-high-day` 0.96%, `ref-into-the-ground` 0.03%, `ref-into-the-star` 0.17%, `ref-long-dusk` 0.04%, `ref-under-the-plate` 0.03%).
+- Full `pnpm check` (`@arcward/render` browser suite + all repo checks + affected typecheck/lint/Node/build + `bundle-budget`) executed on the final commit before marking `PR #6797` ready.
