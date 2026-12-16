@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web/dev: fix transient 503 loopback/socket flake in collector-proxy`
 
 - **Task:** `#6962` (`bug`, `size-S`, `found`)
-- **Branch:** `antigravity/fix-collector-proxy-flake-6962` (`origin/main` @ `eaa1d8ca4`)
+- **Branch:** `antigravity/fix-collector-proxy-flake-6962` (`origin/main` @ `f073c8949`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Eliminate transient `503` responses on valid loopback requests (e.g. `GET /_/health?probe=1`) in `apps/web/dev/collector-proxy` under full `@arcward/web` `test:node` concurrency (`nodeIsolate: false`).
 
