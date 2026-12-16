@@ -17,8 +17,7 @@
   (global $Z f64 (f64.const 0.0))
   (global $ONE f64 (f64.const 1.0))
 
-  (global $g_aS (mut f64) (f64.const 0.0))
-  (global $g_aU (mut f64) (f64.const 0.0))
+  (global $g_aSU (mut v128) (v128.const f64x2 0.0 0.0))
   (global $g_aH (mut f64) (f64.const 0.0))
   (global $g_rotAH (mut f64) (f64.const 0.0))
   (global $g_ts0 (mut f64) (f64.const 0.0))
@@ -31,10 +30,20 @@
   (func $safe0 (param $x f64) (result f64)
     (select (local.get $x) (global.get $Z) (call $is_fin (local.get $x))))
 
+  (func $is_fin2 (param $v v128) (result v128)
+    (f64x2.eq (f64x2.sub (local.get $v) (local.get $v)) (f64x2.splat (global.get $Z))))
+
+  (func $safe0_2 (param $v v128) (result v128)
+    (v128.and (local.get $v) (call $is_fin2 (local.get $v))))
+
   (func $cubic (param $t f64) (result f64)
     (f64.mul
       (f64.mul (local.get $t) (local.get $t))
       (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $t)))))
+
+  (func $clamp_vel2 (param $v v128) (result v128)
+    (f64x2.max (f64x2.splat (f64.const -10000000.0))
+      (f64x2.min (f64x2.splat (f64.const 10000000.0)) (v128.and (local.get $v) (call $is_fin2 (local.get $v))))))
 
   (func $clamp_vel (param $v f64) (result f64)
     (if (i32.eqz (call $is_fin (local.get $v)))
@@ -137,25 +146,30 @@
     (f64.sub (local.get $r) (f64.const 3.141592653589793)))
 
   (func $eval_accel
-    (param $h f64) (param $vS f64) (param $vU f64) (param $vH f64)
+    (param $h f64) (param $vSU v128) (param $vH f64)
     (param $isFly i32) (param $boostActive i32) (param $hoverTrimM f64) (param $hopCd f64)
     (local $R f64) (local $omega f64) (local $rEff f64) (local $vT f64)
-    (local $aS f64) (local $aU f64) (local $aH f64)
+    (local $vS f64) (local $vU f64)
+    (local $aSU v128) (local $cySy v128) (local $negSyCy v128) (local $aH f64)
     (local $targetSpeed f64) (local $cy f64) (local $sy f64) (local $vFwd f64) (local $vLat f64)
     (local $maxFwdA f64) (local $aFwd f64) (local $aLat f64) (local $altAbove f64)
     (local $cushionW f64) (local $hOmega f64) (local $rawHover f64) (local $minHover f64)
     (local $rho f64) (local $drag f64) (local $liftAuth f64)
     (local $thrustMag f64) (local $pulseMag f64) (local $boostMag f64) (local $hasThrust i32)
 
+    (local.set $vS (f64x2.extract_lane 0 (local.get $vSU)))
+    (local.set $vU (f64x2.extract_lane 1 (local.get $vSU)))
     (local.set $R (f64.load (i32.const 0)))
     (local.set $omega (f64.load (i32.const 24)))
     (local.set $rEff (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $h))))
     (local.set $vT (f64.add (f64.mul (local.get $omega) (local.get $rEff)) (local.get $vS)))
-    (local.set $aS
-      (f64.add
-        (f64.mul (f64.mul (f64.const 2.0) (local.get $omega)) (local.get $vH))
-        (f64.div (f64.mul (local.get $vS) (local.get $vH)) (local.get $rEff))))
-    (local.set $aU (global.get $Z))
+    (local.set $aSU
+      (f64x2.replace_lane 1
+        (f64x2.splat
+          (f64.add
+            (f64.mul (f64.mul (f64.const 2.0) (local.get $omega)) (local.get $vH))
+            (f64.div (f64.mul (local.get $vS) (local.get $vH)) (local.get $rEff))))
+        (global.get $Z)))
     (local.set $aH (f64.div (f64.neg (f64.mul (local.get $vT) (local.get $vT))) (local.get $rEff)))
     (global.set $g_rotAH (local.get $aH))
 
@@ -163,8 +177,9 @@
       (then
         (local.set $targetSpeed
           (select (f64.load (i32.const 128)) (f64.load (i32.const 120)) (local.get $boostActive)))
-        (local.set $cy (f64.load (i32.const 320)))
-        (local.set $sy (f64.load (i32.const 328)))
+        (local.set $cySy (v128.load (i32.const 320)))
+        (local.set $cy (f64x2.extract_lane 0 (local.get $cySy)))
+        (local.set $sy (f64x2.extract_lane 1 (local.get $cySy)))
         (local.set $vFwd (f64.add (f64.mul (local.get $vS) (local.get $cy)) (f64.mul (local.get $vU) (local.get $sy))))
         (local.set $vLat (f64.add (f64.mul (f64.neg (local.get $vS)) (local.get $sy)) (f64.mul (local.get $vU) (local.get $cy))))
         (local.set $maxFwdA
@@ -179,10 +194,12 @@
           (f64.mul
             (f64.sub (f64.mul (f64.load (i32.const 312)) (local.get $targetSpeed)) (local.get $vLat))
             (f64.load (i32.const 200))))
-        (local.set $aS
-          (f64.add (local.get $aS) (f64.sub (f64.mul (local.get $aFwd) (local.get $cy)) (f64.mul (local.get $aLat) (local.get $sy)))))
-        (local.set $aU
-          (f64.add (local.get $aU) (f64.add (f64.mul (local.get $aFwd) (local.get $sy)) (f64.mul (local.get $aLat) (local.get $cy)))))
+        (local.set $negSyCy (f64x2.replace_lane 1 (f64x2.splat (f64.neg (local.get $sy))) (local.get $cy)))
+        (local.set $aSU
+          (f64x2.add (local.get $aSU)
+            (f64x2.add
+              (f64x2.mul (f64x2.splat (local.get $aFwd)) (local.get $cySy))
+              (f64x2.mul (f64x2.splat (local.get $aLat)) (local.get $negSyCy)))))
 
         (local.set $altAbove (f64.sub (local.get $h) (local.get $hoverTrimM)))
         (if (f64.lt (local.get $altAbove) (f64.const 6.5))
@@ -215,8 +232,7 @@
         (if (f64.gt (local.get $rho) (global.get $Z))
           (then
             (local.set $drag (f64.mul (f64.load (i32.const 208)) (local.get $rho)))
-            (local.set $aS (f64.sub (local.get $aS) (f64.mul (local.get $drag) (local.get $vS))))
-            (local.set $aU (f64.sub (local.get $aU) (f64.mul (local.get $drag) (local.get $vU))))
+            (local.set $aSU (f64x2.sub (local.get $aSU) (f64x2.mul (f64x2.splat (local.get $drag)) (local.get $vSU))))
             (local.set $aH (f64.sub (local.get $aH) (f64.mul (local.get $drag) (local.get $vH))))
             (if (i32.and (f64.eq (f64.load (i32.const 352)) (global.get $Z)) (call $is_fin (global.get $g_rotAH)))
               (then
@@ -238,12 +254,10 @@
                         (f64.mul (f64.sub (local.get $pulseMag) (local.get $boostMag))
                           (call $cubic (f64.sub (global.get $ONE) (f64.div (local.get $rho) (f64.const 0.05))))))))
                   (else (local.set $thrustMag (local.get $boostMag))))))
-            (local.set $aS (f64.add (local.get $aS) (f64.mul (f64.load (i32.const 376)) (local.get $thrustMag))))
-            (local.set $aU (f64.add (local.get $aU) (f64.mul (f64.load (i32.const 384)) (local.get $thrustMag))))
+            (local.set $aSU (f64x2.add (local.get $aSU) (f64x2.mul (v128.load (i32.const 376)) (f64x2.splat (local.get $thrustMag)))))
             (local.set $aH (f64.add (local.get $aH) (f64.mul (f64.load (i32.const 392)) (local.get $thrustMag))))))))
 
-    (global.set $g_aS (local.get $aS))
-    (global.set $g_aU (local.get $aU))
+    (global.set $g_aSU (local.get $aSU))
     (global.set $g_aH (local.get $aH)))
 
   ;; Steps state in f64[50..70] forward `ticks` ticks (ground === null && water === null).
@@ -254,6 +268,7 @@
     (local $maxSpeed f64) (local $dtS f64) (local $isFly i32) (local $minClr f64)
     (local $ts0 f64) (local $s f64) (local $u f64) (local $h f64)
     (local $vS f64) (local $vU f64) (local $vH f64)
+    (local $vSU v128) (local $midVSU v128) (local $ts0_s v128) (local $u_h v128) (local $su2 v128)
     (local $rollRad f64) (local $energy f64) (local $boostActive i32) (local $rechDelay f64)
     (local $grounded i32) (local $hoverTrimM f64) (local $prevYaw f64)
     (local $hasPrevYaw i32) (local $prevAscend i32) (local $hopCd f64)
@@ -316,12 +331,15 @@
     (loop $tickLoop
       (if (i32.lt_s (local.get $tick) (local.get $ticks))
         (then
-          (local.set $ts0 (call $safe0 (local.get $ts0)))
-          (local.set $s (call $safe0 (local.get $s)))
-          (local.set $u (call $safe0 (local.get $u)))
-          (local.set $h (call $safe0 (local.get $h)))
-          (local.set $vS (call $clamp_vel (local.get $vS)))
-          (local.set $vU (call $clamp_vel (local.get $vU)))
+          (local.set $ts0_s (call $safe0_2 (f64x2.replace_lane 1 (f64x2.splat (local.get $ts0)) (local.get $s))))
+          (local.set $ts0 (f64x2.extract_lane 0 (local.get $ts0_s)))
+          (local.set $s (f64x2.extract_lane 1 (local.get $ts0_s)))
+          (local.set $u_h (call $safe0_2 (f64x2.replace_lane 1 (f64x2.splat (local.get $u)) (local.get $h))))
+          (local.set $u (f64x2.extract_lane 0 (local.get $u_h)))
+          (local.set $h (f64x2.extract_lane 1 (local.get $u_h)))
+          (local.set $vSU (call $clamp_vel2 (f64x2.replace_lane 1 (f64x2.splat (local.get $vS)) (local.get $vU))))
+          (local.set $vS (f64x2.extract_lane 0 (local.get $vSU)))
+          (local.set $vU (f64x2.extract_lane 1 (local.get $vSU)))
           (local.set $vH (call $clamp_vel (local.get $vH)))
           (local.set $rollRad (call $safe0 (local.get $rollRad)))
           (local.set $energy
@@ -410,29 +428,40 @@
 
           (local.set $i (i32.const 0))
           (loop $subLoop
-            (call $eval_accel (local.get $h) (local.get $vS) (local.get $vU) (local.get $vH)
+            (local.set $vSU (f64x2.replace_lane 1 (f64x2.splat (local.get $vS)) (local.get $vU)))
+            (call $eval_accel (local.get $h) (local.get $vSU) (local.get $vH)
               (local.get $isFly) (local.get $boostActive) (local.get $hoverTrimM) (local.get $hopCd))
 
-            (local.set $midVS (call $clamp_vel (f64.add (local.get $vS) (f64.mul (global.get $g_aS) (local.get $halfDt)))))
-            (local.set $midVU (call $clamp_vel (f64.add (local.get $vU) (f64.mul (global.get $g_aU) (local.get $halfDt)))))
+            (local.set $midVSU (call $clamp_vel2 (f64x2.add (local.get $vSU) (f64x2.mul (global.get $g_aSU) (f64x2.splat (local.get $halfDt))))))
+            (local.set $midVS (f64x2.extract_lane 0 (local.get $midVSU)))
+            (local.set $midVU (f64x2.extract_lane 1 (local.get $midVSU)))
             (local.set $midVH (call $clamp_vel (f64.add (local.get $vH) (f64.mul (global.get $g_aH) (local.get $halfDt)))))
             (local.set $midH (f64.min (local.get $maxH) (f64.add (local.get $h) (f64.mul (local.get $vH) (local.get $halfDt)))))
             (if (i32.eqz (call $is_fin (local.get $midH))) (then (local.set $midH (local.get $h))))
 
-            (call $eval_accel (local.get $midH) (local.get $midVS) (local.get $midVU) (local.get $midVH)
+            (call $eval_accel (local.get $midH) (local.get $midVSU) (local.get $midVH)
               (local.get $isFly) (local.get $boostActive) (local.get $hoverTrimM) (local.get $hopCd))
 
             (local.set $rEffMid (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $midH))))
-            (local.set $s
-              (call $safe0 (f64.add (local.get $s) (f64.mul (f64.mul (f64.div (local.get $R) (local.get $rEffMid)) (local.get $midVS)) (local.get $hDt)))))
-            (local.set $u (call $safe0 (f64.add (local.get $u) (f64.mul (local.get $midVU) (local.get $hDt)))))
+            (local.set $su2
+              (call $safe0_2
+                (f64x2.add
+                  (f64x2.replace_lane 1 (f64x2.splat (local.get $s)) (local.get $u))
+                  (f64x2.mul
+                    (f64x2.splat (local.get $hDt))
+                    (f64x2.replace_lane 1
+                      (f64x2.splat (f64.mul (f64.div (local.get $R) (local.get $rEffMid)) (local.get $midVS)))
+                      (local.get $midVU))))))
+            (local.set $s (f64x2.extract_lane 0 (local.get $su2)))
+            (local.set $u (f64x2.extract_lane 1 (local.get $su2)))
             (local.set $h (select (f64.add (local.get $h) (f64.mul (local.get $midVH) (local.get $hDt))) (local.get $h) (call $is_fin (f64.add (local.get $h) (f64.mul (local.get $midVH) (local.get $hDt))))))
             (call $wrap_pos (local.get $ts0) (local.get $s) (local.get $tilesAround))
             (local.set $ts0 (global.get $g_ts0))
             (local.set $s (global.get $g_s))
 
-            (local.set $vS (call $clamp_vel (f64.add (local.get $vS) (f64.mul (global.get $g_aS) (local.get $hDt)))))
-            (local.set $vU (call $clamp_vel (f64.add (local.get $vU) (f64.mul (global.get $g_aU) (local.get $hDt)))))
+            (local.set $vSU (call $clamp_vel2 (f64x2.add (local.get $vSU) (f64x2.mul (global.get $g_aSU) (f64x2.splat (local.get $hDt))))))
+            (local.set $vS (f64x2.extract_lane 0 (local.get $vSU)))
+            (local.set $vU (f64x2.extract_lane 1 (local.get $vSU)))
             (local.set $vH (call $clamp_vel (f64.add (local.get $vH) (f64.mul (global.get $g_aH) (local.get $hDt)))))
 
             (if (f64.lt (local.get $h) (local.get $minClr))

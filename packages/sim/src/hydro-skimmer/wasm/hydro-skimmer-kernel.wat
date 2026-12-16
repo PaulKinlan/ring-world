@@ -50,10 +50,8 @@
   ;; Loop-invariant configuration globals loaded once at start of `solve_run`.
   (global $c_radius_m (mut f64) (f64.const 0.0))
   (global $c_omega (mut f64) (f64.const 0.0))
-  (global $c_current_s (mut f64) (f64.const 0.0))
-  (global $c_current_u (mut f64) (f64.const 0.0))
-  (global $c_dir_s (mut f64) (f64.const 0.0))
-  (global $c_dir_u (mut f64) (f64.const 0.0))
+  (global $c_dir_2 (mut v128) (v128.const f64x2 0.0 0.0))
+  (global $c_cur_2 (mut v128) (v128.const f64x2 0.0 0.0))
   (global $c_slope_grade (mut f64) (f64.const 0.0))
   (global $c_cascade_updraft (mut f64) (f64.const 0.0))
   (global $c_mass_kg (mut f64) (f64.const 0.0))
@@ -65,52 +63,48 @@
   (global $c_aero_drag_area (mut f64) (f64.const 0.0))
   (global $c_glider_launch_1g (mut f64) (f64.const 0.0))
 
-  ;; Overflow-safe 2D Euclidean norm using native IEEE-754 `f64.sqrt`.
-  (func $hypot2 (param $a f64) (param $b f64) (result f64)
-    (local $ax f64)
-    (local $bx f64)
-    (local $m f64)
-    (local $ra f64)
-    (local $rb f64)
-    (local.set $ax (f64.abs (local.get $a)))
-    (local.set $bx (f64.abs (local.get $b)))
-    (local.set $m (f64.max (local.get $ax) (local.get $bx)))
-    (if (f64.eq (local.get $m) (f64.const 0.0))
-      (then (return (f64.const 0.0)))
-    )
-    (local.set $ra (f64.div (local.get $ax) (local.get $m)))
-    (local.set $rb (f64.div (local.get $bx) (local.get $m)))
-    (f64.mul
-      (local.get $m)
-      (f64.sqrt
-        (f64.add
-          (f64.mul (local.get $ra) (local.get $ra))
-          (f64.mul (local.get $rb) (local.get $rb))
-        )
+  ;; Paired overflow-safe 2D Euclidean norm for two (a, b) vectors in f64x2.
+  (func $hypot2_2 (param $a v128) (param $b v128) (result v128)
+    (local $ax v128) (local $bx v128) (local $m v128) (local $nz v128) (local $sm v128)
+    (local $ra v128) (local $rb v128) (local $res v128)
+    (local.set $ax (f64x2.abs (local.get $a)))
+    (local.set $bx (f64x2.abs (local.get $b)))
+    (local.set $m (f64x2.max (local.get $ax) (local.get $bx)))
+    (local.set $nz (f64x2.gt (local.get $m) (f64x2.splat (f64.const 0.0))))
+    (local.set $sm (v128.bitselect (local.get $m) (f64x2.splat (f64.const 1.0)) (local.get $nz)))
+    (local.set $ra (f64x2.div (local.get $ax) (local.get $sm)))
+    (local.set $rb (f64x2.div (local.get $bx) (local.get $sm)))
+    (local.set $res
+      (f64x2.mul (local.get $sm)
+        (f64x2.sqrt (f64x2.add (f64x2.mul (local.get $ra) (local.get $ra)) (f64x2.mul (local.get $rb) (local.get $rb))))
       )
     )
+    (v128.and (local.get $res) (local.get $nz))
   )
 
-  ;; Cubic smoothstep on [0, 1] matching TS `smoothstep01` (NaN -> 0).
-  (func $smoothstep01 (param $t f64) (result f64)
-    (local $x f64)
-    (if (f64.ne (local.get $t) (local.get $t))
-      (then (return (f64.const 0.0)))
+  ;; Paired 2-lane smoothstep on [0, 1] matching TS `smoothstep01` (NaN -> 0) in f64x2.
+  (func $smoothstep01_2 (param $t v128) (result v128)
+    (local $c v128) (local $fin v128)
+    (local.set $fin (f64x2.eq (local.get $t) (local.get $t)))
+    (local.set $c
+      (f64x2.min (f64x2.splat (f64.const 1.0))
+        (f64x2.max (f64x2.splat (f64.const 0.0)) (v128.and (local.get $t) (local.get $fin)))
+      )
     )
-    (local.set $x
-      (f64.min (f64.const 1.0) (f64.max (f64.const 0.0) (local.get $t)))
-    )
-    (f64.mul
-      (f64.mul (local.get $x) (local.get $x))
-      (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $x)))
+    (f64x2.mul (f64x2.mul (local.get $c) (local.get $c))
+      (f64x2.sub (f64x2.splat (f64.const 3.0)) (f64x2.mul (f64x2.splat (f64.const 2.0)) (local.get $c)))
     )
   )
 
   ;; Evaluates instantaneous hydrofoil lift, drag, cavitation, and (when `$full != 0`)
   ;; Coriolis lateral acceleration, wake power, drag-drop ratio, and rim-cascade glider handoff.
   (func $eval_state (param $v f64) (param $height_m f64) (param $full i32)
+    (local $vel2 v128)
+    (local $rel2 v128)
+    (local $speeds2 v128)
+    (local $q2 v128)
+    (local $blend2 v128)
     (local $vel_s f64)
-    (local $vel_u f64)
     (local $r_eff f64)
     (local $v_theta f64)
     (local $g_eff f64)
@@ -137,8 +131,9 @@
     (local $glider_launch f64)
     (local $glider_ready i32)
 
-    (local.set $vel_s (f64.mul (local.get $v) (global.get $c_dir_s)))
-    (local.set $vel_u (f64.mul (local.get $v) (global.get $c_dir_u)))
+    (local.set $vel2 (f64x2.mul (f64x2.splat (local.get $v)) (global.get $c_dir_2)))
+    (local.set $rel2 (f64x2.sub (local.get $vel2) (global.get $c_cur_2)))
+    (local.set $vel_s (f64x2.extract_lane 0 (local.get $vel2)))
 
     (local.set $r_eff
       (f64.max (f64.const 1.0) (f64.sub (global.get $c_radius_m) (local.get $height_m)))
@@ -150,13 +145,15 @@
       (f64.div (f64.mul (local.get $v_theta) (local.get $v_theta)) (local.get $r_eff))
     )
 
-    (local.set $ground_speed (call $hypot2 (local.get $vel_s) (local.get $vel_u)))
-    (local.set $water_rel
-      (call $hypot2
-        (f64.sub (local.get $vel_s) (global.get $c_current_s))
-        (f64.sub (local.get $vel_u) (global.get $c_current_u))
+    ;; speeds2 = [ground_speed, water_rel] computed simultaneously in f64x2
+    (local.set $speeds2
+      (call $hypot2_2
+        (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23 (local.get $vel2) (local.get $rel2))
+        (i8x16.shuffle 8 9 10 11 12 13 14 15 24 25 26 27 28 29 30 31 (local.get $vel2) (local.get $rel2))
       )
     )
+    (local.set $ground_speed (f64x2.extract_lane 0 (local.get $speeds2)))
+    (local.set $water_rel (f64x2.extract_lane 1 (local.get $speeds2)))
 
     ;; Foil takeoff speed: sqrt(2 * m * g_eff / (rho_w * A_foil * Cl_max))
     (if (f64.gt (local.get $g_eff) (f64.const 0.0))
@@ -175,26 +172,29 @@
       )
     )
 
-    ;; Planing & foil-borne smoothstep blends
+    ;; Planing & foil-borne smoothstep blends evaluated together in f64x2
     (if (f64.gt (local.get $foil_to) (f64.const 1e-6))
       (then
         (local.set $planing_start (f64.mul (f64.const 0.55) (local.get $foil_to)))
-        (local.set $planing_blend
-          (call $smoothstep01
-            (f64.div
-              (f64.sub (local.get $water_rel) (local.get $planing_start))
-              (f64.max (f64.sub (local.get $foil_to) (local.get $planing_start)) (f64.const 1e-3))
+        (local.set $blend2
+          (call $smoothstep01_2
+            (f64x2.div
+              (f64x2.sub
+                (f64x2.splat (local.get $water_rel))
+                (f64x2.mul (f64x2.splat (local.get $foil_to)) (v128.const f64x2 0.55 0.85))
+              )
+              (f64x2.max
+                (f64x2.replace_lane 1
+                  (f64x2.splat (f64.sub (local.get $foil_to) (local.get $planing_start)))
+                  (f64.mul (f64.const 0.3) (local.get $foil_to))
+                )
+                (f64x2.splat (f64.const 1e-3))
+              )
             )
           )
         )
-        (local.set $foil_frac
-          (call $smoothstep01
-            (f64.div
-              (f64.sub (local.get $water_rel) (f64.mul (f64.const 0.85) (local.get $foil_to)))
-              (f64.max (f64.mul (f64.const 0.3) (local.get $foil_to)) (f64.const 1e-3))
-            )
-          )
-        )
+        (local.set $planing_blend (f64x2.extract_lane 0 (local.get $blend2)))
+        (local.set $foil_frac (f64x2.extract_lane 1 (local.get $blend2)))
       )
       (else
         (local.set $planing_blend (f64.const 1.0))
@@ -239,10 +239,9 @@
       (f64.add (f64.const 1.0) (f64.mul (f64.const 1.8) (f64.mul (local.get $cav_excess) (local.get $cav_excess))))
     )
 
-    ;; Hydrodynamic & aerodynamic drag forces
-    (local.set $q_water
-      (f64.mul (f64.const 500.0) (f64.mul (local.get $water_rel) (local.get $water_rel)))
-    )
+    ;; Hydrodynamic & aerodynamic dynamic pressures in f64x2: q2 = [q_aero, q_water]
+    (local.set $q2 (f64x2.mul (v128.const f64x2 0.6125 500.0) (f64x2.mul (local.get $speeds2) (local.get $speeds2))))
+    (local.set $q_water (f64x2.extract_lane 1 (local.get $q2)))
     (local.set $hull_cd
       (f64.add (f64.const 0.055) (f64.mul (f64.sub (f64.const 0.032) (f64.const 0.055)) (local.get $planing_blend)))
     )
@@ -262,10 +261,7 @@
       )
     )
     (local.set $aero_drag
-      (f64.mul
-        (f64.mul (f64.const 0.6125) (f64.mul (local.get $ground_speed) (local.get $ground_speed)))
-        (global.get $c_aero_drag_area)
-      )
+      (f64.mul (f64x2.extract_lane 0 (local.get $q2)) (global.get $c_aero_drag_area))
     )
 
     ;; Force terms required by both Stage 1 and Stage 2 of midpoint integration
@@ -466,10 +462,16 @@
     (global.set $c_omega
       (f64.div (f64.sqrt (f64.mul (local.get $g0) (local.get $radius_m))) (local.get $radius_m))
     )
-    (global.set $c_current_s (f64.mul (local.get $current_speed) (local.get $flow_s)))
-    (global.set $c_current_u (f64.mul (local.get $current_speed) (local.get $flow_u)))
-    (global.set $c_dir_s (f64.mul (local.get $flow_s) (local.get $ride_sign)))
-    (global.set $c_dir_u (f64.mul (local.get $flow_u) (local.get $ride_sign)))
+    (global.set $c_cur_2
+      (f64x2.mul (f64x2.splat (local.get $current_speed))
+        (f64x2.replace_lane 1 (f64x2.splat (local.get $flow_s)) (local.get $flow_u))
+      )
+    )
+    (global.set $c_dir_2
+      (f64x2.mul (f64x2.splat (local.get $ride_sign))
+        (f64x2.replace_lane 1 (f64x2.splat (local.get $flow_s)) (local.get $flow_u))
+      )
+    )
     (global.set $c_slope_grade (local.get $slope_grade))
     (global.set $c_cascade_updraft (f64.load offset=96 (i32.const 0)))
     (global.set $c_mass_kg (local.get $mass_kg))

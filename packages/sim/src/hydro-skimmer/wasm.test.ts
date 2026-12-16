@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isHydroSkimmerWasmAvailable,
   isHydroSkimmerWasmEnabled,
@@ -22,9 +22,12 @@ import {
   SIM_HYDRO_SKIMMER_KERNEL_WASM_BYTES,
 } from './wasm/bytes.ts';
 import {
+  disposeHydroSkimmerWasmInstance,
   getActiveHydroSkimmerWasmInstance,
+  getHydroSkimmerWasmMemoryBytesForTest,
   HYDRO_SKIMMER_WASM_MAX_BYTES,
   HYDRO_SKIMMER_WASM_PAGE_BYTES,
+  hasHydroSkimmerWasmCompiledModuleForTest,
   resetHydroSkimmerWasmRuntimeForTests,
 } from './wasm/runtime.ts';
 
@@ -418,5 +421,56 @@ describe('sim/hydro-skimmer hand-written WAT/WASM physics kernel (#173)', () => 
       `[hydro-skimmer-wasm] 2000-step solveRiverSkimRun: raw=${(m.ms / BATCH).toFixed(4)}ms norm=${normPerSolveMs.toFixed(4)}ms (10x cap <= 2.0ms, factor=${m.runnerFactor.toFixed(2)})`,
     );
     expect(normPerSolveMs).toBeLessThan(2.0);
+  });
+
+  it('uses fixed-width v128 SIMD with zero relaxed/memory.grow and releases 64 KiB after 1,000 ms idle', () => {
+    const wat = readFileSync(join(wasmDir, 'hydro-skimmer-kernel.wat'), 'utf8');
+    const rt = readFileSync(join(wasmDir, 'runtime.ts'), 'utf8');
+    expect((wat.match(/\b(?:v128|f64x2|i8x16)\./g) ?? []).length).toBeGreaterThan(20);
+    expect(wat).not.toMatch(/relaxed_/);
+    expect(wat.replace(/;;[^\n]*/g, '')).not.toMatch(/\bmemory\.grow\b/);
+    expect(rt).not.toMatch(/Date\.now\s*\(/);
+
+    const orbital = presetSpec('orbital');
+    const input: RiverSkimRunInput = {
+      channel: {
+        currentSpeedMps: 5,
+        flowDirS: -1,
+        flowDirU: 0,
+        slopeGrade: 0.002,
+        cascadeUpdraftMps: 6,
+      },
+      rideMode: 'downstream',
+      initialSpeedMps: 6,
+      thrustN: 2000,
+      durationS: 40,
+      stepS: 0.2,
+      recordSamples: 8,
+    };
+    try {
+      vi.useFakeTimers();
+      resetHydroSkimmerWasmRuntimeForTests();
+      expect(getHydroSkimmerWasmMemoryBytesForTest()).toBe(0);
+
+      const r0 = solveRiverSkimRun(orbital, input);
+      expect(getHydroSkimmerWasmMemoryBytesForTest()).toBe(HYDRO_SKIMMER_WASM_PAGE_BYTES);
+      expect(hasHydroSkimmerWasmCompiledModuleForTest()).toBe(true);
+
+      vi.advanceTimersByTime(999);
+      expect(getHydroSkimmerWasmMemoryBytesForTest()).toBe(HYDRO_SKIMMER_WASM_PAGE_BYTES);
+      vi.advanceTimersByTime(1);
+      expect(getHydroSkimmerWasmMemoryBytesForTest()).toBe(0);
+      expect(hasHydroSkimmerWasmCompiledModuleForTest()).toBe(true);
+
+      const r1 = solveRiverSkimRun(orbital, input);
+      expect(r1).toEqual(r0);
+      expect(getHydroSkimmerWasmMemoryBytesForTest()).toBe(HYDRO_SKIMMER_WASM_PAGE_BYTES);
+
+      disposeHydroSkimmerWasmInstance();
+      expect(getHydroSkimmerWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      resetHydroSkimmerWasmRuntimeForTests();
+    }
   });
 });
