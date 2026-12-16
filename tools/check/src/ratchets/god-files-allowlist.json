@@ -55,7 +55,6 @@
   "apps/web/src/integration/start-view-search.ts": 995,
   "apps/web/src/interaction-v2/boot.ts": 720,
   "apps/web/src/journal/boot.ts": 1089,
-  "apps/web/src/live-presence/boot.ts": 1447,
   "apps/web/src/live-presence/client.ts": 1297,
   "apps/web/src/live-presence/net-worker-runtime.ts": 739,
   "apps/web/src/live-presence/wire.ts": 661,
