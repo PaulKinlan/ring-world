@@ -5,10 +5,12 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  freshExchange,
   POSE_PACKET_BYTES,
   parseSummaryHumanCount,
 } from './analyze.ts';
 import { evaluateWritePolicy, isLocalHost, isProductionHost, parseTwoPlayerArgs } from './args.ts';
+import { checkRepairs, checkSpectator, spectatorProbe, timedProbe } from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
@@ -23,11 +25,12 @@ import {
   type VisibilityButtonSnapshot,
 } from './visibility.ts';
 
-import { checkRepairs, checkSpectator, timedProbe } from './probes.ts';
-import { freshExchange } from './analyze.ts';
-
 const passed = { status: 'passed', elapsedMs: 10 } as const;
-const probes = { reconnect: passed, repairsSnapshot: passed, spectatorDenied: {status:'skipped',elapsedMs:0} } as const;
+const probes = {
+  reconnect: passed,
+  repairsSnapshot: passed,
+  spectatorDenied: { status: 'skipped', elapsedMs: 0 },
+} as const;
 
 const CANONICAL_KEY = '1-dev:06f9abcd:aeac1234';
 const ENCODED_KEY = encodeURIComponent(CANONICAL_KEY);
@@ -128,35 +131,90 @@ function greenSockets(ringKeyEncoded = ENCODED_KEY): CapturedWsConnection[] {
 }
 
 describe('post-boot probes', () => {
+  it('never attempts a spectator POST in read-only mode, even on local targets', async () => {
+    let attempts = 0;
+    const request: typeof fetch = async (url, init) => {
+      attempts++;
+      expect(String(url)).toMatch(/^http:\/\/localhost\/_\/w\/.+\/repairs\/ls-8\/work$/);
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('error');
+      expect(new Headers(init?.headers).has('cookie')).toBe(false);
+      return Response.json({ code: 'read_only' }, { status: 403 });
+    };
+    for (const origin of ['https://arcward.app', 'http://localhost']) {
+      const policy = evaluateWritePolicy({
+        url: origin,
+        health: null,
+        requestedWriteMode: 'read-only',
+      });
+      expect((await spectatorProbe(policy, origin, 5000, request)).status).toBe('skipped');
+    }
+    expect(attempts).toBe(0);
+    expect(
+      (await spectatorProbe(greenPolicy('write'), 'http://localhost', 5000, request)).status,
+    ).toBe('passed');
+    expect(attempts).toBe(1);
+  });
   it('requires new poses on both primary sockets after the reconnect checkpoint', () => {
     const before = greenSockets();
     const fresh = freshExchange(before);
     expect(fresh(before)).toBe(false);
-    const after = before.map(s=>({...s, sentBinaryLengths:[...s.sentBinaryLengths,44],receivedBinaryLengths:[...s.receivedBinaryLengths,44]}));
+    const after = before.map((s) => ({
+      ...s,
+      sentBinaryLengths: [...s.sentBinaryLengths, 44],
+      receivedBinaryLengths: [...s.receivedBinaryLengths, 44],
+    }));
     expect(fresh(after)).toBe(true);
-    expect(fresh(after.map(s=>s.player==='a'?s:before.find(b=>b.socketId===s.socketId) ?? s))).toBe(false);
-    expect(fresh(after.map(s=>s.player==='a'?s:{...s,url:s.url.replace('254','255')}))).toBe(false);
+    expect(
+      fresh(
+        after.map((s) =>
+          s.player === 'a' ? s : (before.find((b) => b.socketId === s.socketId) ?? s),
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      fresh(after.map((s) => (s.player === 'a' ? s : { ...s, url: s.url.replace('254', '255') }))),
+    ).toBe(false);
   });
   it('compares both documents and the first SSE snapshot, rejecting wrong rings and stale totals', () => {
-    const faults = [{id:'ls-8',workDone:4,workNeeded:15}];
-    const doc = {ring:{ringKey:CANONICAL_KEY},faults};
-    const event = `id: 1\nevent: snapshot\ndata: ${JSON.stringify({ringKey:CANONICAL_KEY,faults})}\n\n`;
-    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event)).not.toThrow();
-    expect(()=>checkRepairs(CANONICAL_KEY,doc,{...doc,faults:[]},event)).toThrow();
-    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event.replace('snapshot','repairProgress')+event)).toThrow();
-    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event.replace(CANONICAL_KEY,'other'))).toThrow();
-    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event.replace('Done":4','Done":8'))).toThrow();
+    const faults = [{ id: 'ls-8', workDone: 4, workNeeded: 15 }];
+    const doc = { ring: { ringKey: CANONICAL_KEY }, faults };
+    const event = `id: 1\nevent: snapshot\ndata: ${JSON.stringify({ ringKey: CANONICAL_KEY, faults })}\n\n`;
+    expect(() => checkRepairs(CANONICAL_KEY, doc, doc, event)).not.toThrow();
+    expect(() => checkRepairs(CANONICAL_KEY, doc, { ...doc, faults: [] }, event)).toThrow();
+    expect(() =>
+      checkRepairs(CANONICAL_KEY, doc, doc, event.replace('snapshot', 'repairProgress') + event),
+    ).toThrow();
+    expect(() =>
+      checkRepairs(CANONICAL_KEY, doc, doc, event.replace(CANONICAL_KEY, 'other')),
+    ).toThrow();
+    expect(() =>
+      checkRepairs(CANONICAL_KEY, doc, doc, event.replace('Done":4', 'Done":8')),
+    ).toThrow();
   });
   it('requires a cookie-free read_only rejection and records probe failures', async () => {
-    expect(()=>checkSpectator(403,{code:'read_only'},false)).not.toThrow();
-    expect(()=>checkSpectator(403,{code:'read_only'},true)).toThrow();
-    expect(()=>checkSpectator(403,{code:'other'},false)).toThrow();
-    const result=await timedProbe(async()=>checkSpectator(201,{code:'read_only'},false));
+    expect(() => checkSpectator(403, { code: 'read_only' }, false)).not.toThrow();
+    expect(() => checkSpectator(403, { code: 'read_only' }, true)).toThrow();
+    expect(() => checkSpectator(403, { code: 'other' }, false)).toThrow();
+    const result = await timedProbe(async () => checkSpectator(201, { code: 'read_only' }, false));
     expect(result.status).toBe('failed');
     expect(result.elapsedMs).toBeGreaterThanOrEqual(0);
-    const input={targetUrl:'https://arcward.app/w/a',policy:greenPolicy(),health:null,requests:greenRequests(),sockets:greenSockets(),playerUi:{a:baseUi(),b:baseUi()},writeResult:{status:'skipped' as const,reason:'read-only'},elapsedMs:12};
-    expect(analyzeTwoPlayerTraffic({...input,probes:{...probes,reconnect:result}}).ok).toBe(false);
-    expect(analyzeTwoPlayerTraffic({...input,probes:{...probes,repairsSnapshot:result}}).ok).toBe(false);
+    const input = {
+      targetUrl: 'https://arcward.app/w/a',
+      policy: greenPolicy(),
+      health: null,
+      requests: greenRequests(),
+      sockets: greenSockets(),
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: { status: 'skipped' as const, reason: 'read-only' },
+      elapsedMs: 12,
+    };
+    expect(analyzeTwoPlayerTraffic({ ...input, probes: { ...probes, reconnect: result } }).ok).toBe(
+      false,
+    );
+    expect(
+      analyzeTwoPlayerTraffic({ ...input, probes: { ...probes, repairsSnapshot: result } }).ok,
+    ).toBe(false);
   });
 });
 
@@ -172,7 +230,9 @@ describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.requestedWriteMode).toBe('read-only');
     expect(parsed.timeoutMs).toBe(45_000);
-    expect(new URL(parsed.url).searchParams.get('flags')).toBe('shared-edits,shared-world-sync');
+    expect(new URL(parsed.url).searchParams.get('flags')).toBe(
+      'shared-edits,shared-world-sync,ring-repairs',
+    );
 
     expect(parseTwoPlayerArgs([]).ok).toBe(false);
     expect(parseTwoPlayerArgs(['https://arcward.app/r/amber-hollow']).ok).toBe(false);
@@ -375,7 +435,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       requests: greenRequests(),
       sockets: greenSockets(),
       playerUi: { a: baseUi(), b: baseUi() },
-      probes: {...probes,spectatorDenied:passed},
+      probes: { ...probes, spectatorDenied: passed },
       writeResult: writePass,
       elapsedMs: 2500,
     });
@@ -393,7 +453,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       requests: greenRequests(),
       sockets: lowSummarySockets,
       playerUi: { a: baseUi(), b: baseUi() },
-      probes: {...probes,spectatorDenied:passed},
+      probes: { ...probes, spectatorDenied: passed },
       writeResult: { ...writePass, status: 'failed' },
       elapsedMs: 2500,
     });

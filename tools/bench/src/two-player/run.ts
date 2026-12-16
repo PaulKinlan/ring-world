@@ -14,14 +14,17 @@ import { browserLaunchOptions } from '../runner.ts';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  freshExchange,
   parseSummaryHumanCount,
 } from './analyze.ts';
 import { evaluateWritePolicy } from './args.ts';
+import { readRepairs, spectatorProbe, timedProbe } from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
   HealthProbeInfo,
   PlayerUiSnapshot,
+  Probes,
   TwoPlayerCliOptions,
   TwoPlayerId,
   TwoPlayerReport,
@@ -87,9 +90,14 @@ function attachNetworkCollectors(
   sockets: MutableWsConnection[],
   pageErrors: string[],
   consoleErrors: string[],
+  proofs: Record<string, string | undefined>,
 ): void {
   let wsSeq = 0;
   page.on('request', (req) => {
+    if (req.url().includes('/repairs')) {
+      const proof = req.headers()['x-arcward-ring-spec'];
+      if (proof) proofs[player] = proof;
+    }
     requests.push({
       player,
       method: req.method(),
@@ -240,6 +248,42 @@ async function driveMovementPulse(page: Page, holdMs: number): Promise<void> {
   }
 }
 
+async function reconnect(
+  pageA: Page,
+  pageB: Page,
+  sockets: MutableWsConnection[],
+  opts: TwoPlayerCliOptions,
+) {
+  // Public is the default. Only a non-default choice can prove persistence.
+  const toggle = pageB.locator(VISIBILITY_BTN_SELECTOR);
+  const visible = async (expected: string) =>
+    pollUntil(Date.now() + opts.timeoutMs, 150, async () => {
+      const button = await readVisibilityState(pageB);
+      return button?.state === expected && !button.disabled;
+    });
+  if ((await readVisibilityState(pageB))?.state !== 'public')
+    throw new Error('B not public before reload');
+  await toggle.click({ timeout: opts.timeoutMs });
+  if (!(await visible('stealth'))) throw new Error('B could not hide');
+  const start = sockets.length;
+  await pageB.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+  if (!(await visible('stealth'))) throw new Error('B lost stealth preference on reload');
+  await toggle.click({ timeout: opts.timeoutMs });
+  if (!(await visible('public'))) throw new Error('B could not go public again');
+  const joined = await pollUntil(Date.now() + opts.timeoutMs, 150, () => {
+    const next = sockets.slice(start);
+    return !!primaryShardFor(next, 'b') && playerObservedSummaryTwo(next, 'b');
+  });
+  if (!joined) throw new Error('No fresh B primary shard and two-human summary');
+  const exchanged = freshExchange(sockets);
+  const deadline = Date.now() + opts.poseWaitMs;
+  do {
+    await Promise.all([driveMovementPulse(pageA, 800), driveMovementPulse(pageB, 800)]);
+    if (exchanged(sockets)) return;
+  } while (Date.now() < deadline);
+  throw new Error('No fresh bidirectional poses on the same primary shard');
+}
+
 /** Runs the full Playwright two-player shared-world smoke verification against `opts.url`. */
 export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoPlayerReport> {
   const startedAt = Date.now();
@@ -259,11 +303,21 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
     consoleErrors: [],
   });
 
+  const skipped = { status: 'skipped', elapsedMs: 0, reason: 'not reached' } as const;
+  const probes: Probes = {
+    reconnect: skipped,
+    repairsSnapshot: skipped,
+    spectatorDenied: {
+      ...skipped,
+      reason: policy.mode === 'read-only' ? policy.reason : 'not reached',
+    },
+  };
   if (!policy.ok) {
     return analyzeTwoPlayerTraffic({
       targetUrl: opts.url,
       policy,
       health,
+      probes,
       requests: [],
       sockets: [],
       playerUi: { a: emptyUi(), b: emptyUi() },
@@ -320,6 +374,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       clickedGoPublic: false,
     };
 
+    const proofs: Record<string, string | undefined> = {};
     attachNetworkCollectors(
       'a',
       pageA,
@@ -327,6 +382,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       sockets,
       playerA.pageErrors,
       playerA.consoleErrors,
+      proofs,
     );
     attachNetworkCollectors(
       'b',
@@ -335,6 +391,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       sockets,
       playerB.pageErrors,
       playerB.consoleErrors,
+      proofs,
     );
 
     await Promise.all([
@@ -370,8 +427,21 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       await new Promise((r) => setTimeout(r, 250));
     }
 
+    const sA = primaryShardFor(sockets, 'a');
+    probes.repairsSnapshot = await timedProbe(async () => {
+      if (!sA) throw new Error('No primary shard for repairs');
+      await pollUntil(Date.now() + opts.timeoutMs, 150, () => Boolean(proofs.a && proofs.b));
+      await readRepairs(
+        parsed.origin,
+        sA.ringKey,
+        contextA.request,
+        contextB.request,
+        proofs,
+        opts.pollTimeoutMs,
+      );
+    });
+    probes.spectatorDenied = await spectatorProbe(policy, parsed.origin, opts.pollTimeoutMs);
     if (policy.mode === 'write') {
-      const sA = primaryShardFor(sockets, 'a');
       if (!sA) {
         writeResult = { status: 'failed', reason: 'Player A never joined a primary shard WS' };
       } else {
@@ -387,7 +457,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       }
     }
 
-    await new Promise((r) => setTimeout(r, 200));
+    probes.reconnect = await timedProbe(() => reconnect(pageA, pageB, sockets, opts));
   } catch (err) {
     fatalError = err instanceof Error ? err.message : String(err);
   } finally {
@@ -402,6 +472,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
     targetUrl: opts.url,
     policy,
     health,
+    probes,
     requests,
     sockets,
     playerUi: {
