@@ -269,8 +269,7 @@ async function reconnect(
       const button = await readVisibilityState(pageB);
       return button?.state === expected && !button.disabled;
     });
-  if ((await readVisibilityState(pageB))?.state !== 'public')
-    throw new Error('B not public before reload');
+  if (!(await visible('public'))) throw new Error('B not public before reload');
   await toggle.click({ timeout: opts.timeoutMs });
   if (!(await visible('stealth'))) throw new Error('B could not hide');
   const start = sockets.length;
