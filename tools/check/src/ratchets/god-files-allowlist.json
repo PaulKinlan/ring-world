@@ -33,7 +33,6 @@
   "apps/web/src/controls-guide/bindings.ts": 763,
   "apps/web/src/controls-guide/boot.ts": 1299,
   "apps/web/src/coriolis-hops/boot.ts": 654,
-  "apps/web/src/digging/boot.ts": 1689,
   "apps/web/src/digging/render-bridge.ts": 610,
   "apps/web/src/digging/store.ts": 735,
   "apps/web/src/echo-stones/boot.ts": 1357,
