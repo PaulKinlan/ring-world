@@ -18,6 +18,7 @@ import {
   evalFistOfGodTileWasm,
   FIST_OF_GOD_WASM_MAX_PAGES,
   getFistOfGodTileRuntime,
+  getFistOfGodResidentBytes,
   getFistOfGodWasmBytes,
   getFistOfGodWasmModule,
   resetFistOfGodWasmForTest,
@@ -108,7 +109,10 @@ describe('fist-of-god-kernel WAT/WASM module for fist-of-god-v1 (Refs #736, #221
 
   it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), LUT-decoded, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'fist-of-god-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const code = stripWatComments(watSrc);
+    expect(code).not.toContain('memory.grow');
+    expect(code.match(/\bf64x2\.(?:mul|add|sub)\b/g)?.length ?? 0).toBeGreaterThan(0);
+    expect(code.match(/\.relaxed_/g) ?? []).toHaveLength(0);
 
     const runtimeBytes = getFistOfGodWasmBytes();
     const diskBytes = new Uint8Array(readFileSync(join(wasmDir, 'fist-of-god-kernel.wasm')));
@@ -141,6 +145,30 @@ describe('fist-of-god-kernel WAT/WASM module for fist-of-god-v1 (Refs #736, #221
 
     if (resolveWat2Wasm() !== null) {
       execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+  });
+
+  it('renews the idle deadline and regenerates the same tile after release', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = ringContext(
+        ringSpecFromName('fist-idle', { ...presets.small, generator: 'fist-of-god-v1' }).spec,
+      );
+      expectTileParity(ctx, 0, 17, 0);
+      const first = getFistOfGodTileRuntime(ctx, 12);
+      expect(() => first?.exports.mem.grow(1)).toThrow(RangeError);
+      vi.advanceTimersByTime(900);
+      expectTileParity(ctx, 3, 2, 0);
+      vi.advanceTimersByTime(999);
+      expect(getFistOfGodResidentBytes()).toBe(131072);
+      vi.advanceTimersByTime(1);
+      expect(getFistOfGodResidentBytes()).toBe(0);
+      expectTileParity(ctx, 0, 17, 0);
+      expect(getFistOfGodResidentBytes()).toBe(131072);
+      expect(getFistOfGodTileRuntime(ctx, 12)).not.toBe(first);
+    } finally {
+      resetFistOfGodWasmForTest();
+      vi.useRealTimers();
     }
   });
 
