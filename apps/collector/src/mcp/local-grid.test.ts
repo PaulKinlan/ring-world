@@ -235,4 +235,92 @@ describe('sampleLocalGridFast parity & topo-card SVG optimization', () => {
     expect(riverCard.svg).toContain('<path fill="#');
     expect(riverCard.svg.length).toBeLessThan(16_000);
   });
+
+  it('preserves stepM >= 64 parity, TopDownLayout width caching, and rotated-yaw horizon determinism', () => {
+    const { world, runtime } = makeWorld(
+      'amber-hollow',
+      { ts0: 176_103, s: 32, u: 1_250, h: 20.6 },
+      0.4,
+    );
+    const refCoarse = sampleLocalGrid(world, {
+      size: 9,
+      stepM: 96,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    const fastCoarse = sampleLocalGridFast(world, {
+      size: 9,
+      stepM: 96,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    expect(fastCoarse).toEqual(refCoarse);
+
+    const w180a = renderTopoCard(world, {
+      view: 'topdown',
+      radiusM: 600,
+      widthPx: 180,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    const w240 = renderTopoCard(world, {
+      view: 'topdown',
+      radiusM: 600,
+      widthPx: 240,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    const w180b = renderTopoCard(world, {
+      view: 'topdown',
+      radiusM: 600,
+      widthPx: 180,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    expect(w180b.svg).toBe(w180a.svg);
+    expect(w240.svg).not.toBe(w180a.svg);
+
+    const obs = observeSurroundings(world, {
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+      radiusM: 600,
+      maxItems: 24,
+    });
+    const hEast = renderTopoCard(world, {
+      view: 'horizon',
+      radiusM: 1200,
+      widthPx: 200,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+      pose: { ...obs.pose, yawRad: 0.4, yawDeg: (0.4 * 180) / Math.PI },
+    });
+    const hWest = renderTopoCard(world, {
+      view: 'horizon',
+      radiusM: 1200,
+      widthPx: 200,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+      pose: { ...obs.pose, yawRad: 2.1, yawDeg: (2.1 * 180) / Math.PI },
+    });
+    const hEastRepeat = renderTopoCard(world, {
+      view: 'horizon',
+      radiusM: 1200,
+      widthPx: 200,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+      pose: { ...obs.pose, yawRad: 0.4, yawDeg: (0.4 * 180) / Math.PI },
+    });
+    expect(hEastRepeat.svg).toBe(hEast.svg);
+    expect(hWest.svg).not.toBe(hEast.svg);
+    expect(hWest.svg).toContain('<polygon ');
+  });
 });
