@@ -44,8 +44,9 @@ Vectorized the three 2-page static terrain generator kernels in `@arcward/worldg
 | `basalt-columns-v1` | `L0 { ts: 3, tu: 0 }` | `9.314 ms` | `0.192 ms` | `0.140 ms` | `-27.1%` | `66.5x` |
 | `basalt-columns-v1` | `L6 { ts: 0, tu: 0 }` | `6.542 ms` | `0.151 ms` | `0.118 ms` | `-21.9%` | `55.6x` |
 
-## Verification (Stage 1 off-GPU)
+## Verification
 
 - `node --experimental-strip-types packages/worldgen/src/generators/{desert-dunes,canyon-rift,basalt-columns}-wasm/build.ts --check`: pass (`3/3`).
 - Targeted Vitest Node suite (`8` files, `27` tests: `desert-dunes-wasm/wasm.test.ts`, `canyon-rift-wasm/wasm.test.ts`, `basalt-columns-wasm/wasm.test.ts`, `dunes-icecap.test.ts`, `mesa-basalt.test.ts`, `wasm-memory-bounds.test.ts`, `wasm-idle.test.ts`, `volume/wasm-simd.test.ts`): `27/27` passed (`0-ULP` parity).
-- Full `TURBO_FORCE=true pnpm check --strict --browser=none` (Stage 1 off-GPU verification): executed on commit (result recorded on PR).
+- Stage 1 off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none` on `005a29fe8`): `pnpm check passed on 005a29fe8 in 100 s` (`repo checks: passed in 4.1 s`, `17/17` tasks, `@arcward/worldgen:test:node` `180 passed | 1 skipped (181)` / `1024 passed | 1 skipped (1025)`, `bundle-budget: passed`).
+- Stage 2 full Chromium check (`env -u CI pnpm check --strict` on merged head `456565062`): `pnpm check passed on 456565062 in 91 s` (`repo checks: passed in 4.6 s`, `@arcward/worldgen:test:browser` `23/23` files / `34/34` tests passed in `2.79 s`, `browser tests (full: @arcward/worldgen): passed in 3.6 s`).
