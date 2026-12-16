@@ -233,7 +233,6 @@
   "packages/render/src/sky/geometry.ts": 1113,
   "packages/render/src/sky/oneill.ts": 705,
   "packages/render/src/sky/overview.ts": 642,
-  "packages/render/src/sky/pass.ts": 1168,
   "packages/render/src/sky/workbench.ts": 615,
   "packages/render/src/space-tethers/pass.ts": 606,
   "packages/render/src/space-tethers/placement.ts": 612,
