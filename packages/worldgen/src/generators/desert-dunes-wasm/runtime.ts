@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { DESERT_DUNES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const DESERT_DUNES_WASM_MAX_BYTES = 4096;
@@ -157,12 +158,21 @@ let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: DesertDunesWasmRuntime | null = null;
 let disabledForTest = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the 2-page WASM runtime instance while keeping the compiled Module cached. */
+export function disposeDesertDunesWasmInstance(): void {
+  idleController.dispose();
+}
 
 export function setDesertDunesWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetDesertDunesWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -392,11 +402,14 @@ export function evalDesertDunesTileWasm(
   heights.set(rt.outHeightsView);
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
+  const minH = rt.outMinMaxView[0] ?? 0;
+  const maxH = rt.outMinMaxView[1] ?? 0;
+  idleController.touch();
 
   return {
     heights,
     material,
-    minH: rt.outMinMaxView[0] ?? 0,
-    maxH: rt.outMinMaxView[1] ?? 0,
+    minH,
+    maxH,
   };
 }
