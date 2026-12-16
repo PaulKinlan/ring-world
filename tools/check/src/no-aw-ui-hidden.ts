@@ -13,25 +13,9 @@ const BARE_ARIA_MODAL_RE =
   /\[\s*aria-modal\s*=\s*(?:"true"|'true')\s*\](?!\s*:not\(\s*\[hidden\]\s*\))/g;
 
 /**
- * Legacy pre-#5106 `.aw-ui[hidden]` selectors on `origin/main` pending cleanup in `#2287`, `#2190`,
- * and `fix-chord-drive-hidden-a11y`. Counts strictly cap existing occurrences (`0` allowed elsewhere,
- * and removals remain passing automatically without merge conflicts). Remove entries once cleared.
+ * Legacy pre-#5106 `.aw-ui[hidden]` allowlist (ratcheted down to 0 entries under #6822).
  */
-export const LEGACY_AW_UI_HIDDEN_ALLOWLIST: Readonly<Record<string, number>> = {
-  'apps/web/src/arch-sightlines/math.ts': 1,
-  'apps/web/src/caves-lighting/boot.ts': 1,
-  'apps/web/src/chord-drive/boot.ts': 1,
-  'apps/web/src/ecology/boot.ts': 1,
-  'apps/web/src/fauna/guide.ts': 1,
-  'apps/web/src/flag-hub/boot.ts': 1,
-  'apps/web/src/lore-decoder/boot.ts': 1,
-  'apps/web/src/overlooks/boot.ts': 1,
-  'apps/web/src/scale-guide/boot.ts': 1,
-  'apps/web/src/scale-guide/overlay.ts': 1,
-  'apps/web/src/survival/boot.ts': 1,
-  'apps/web/src/system-space/boot.ts': 1,
-  'apps/web/src/weather/hud.ts': 1,
-};
+export const LEGACY_AW_UI_HIDDEN_ALLOWLIST: Readonly<Record<string, number>> = {};
 
 function toPosix(path: string): string {
   return path.replace(/\\/g, '/');

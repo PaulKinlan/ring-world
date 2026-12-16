@@ -122,7 +122,10 @@ describe('checkUiHygiene (#5106 / #6208)', () => {
     }
   });
 
-  it('caps allowlisted legacy !important and .aw-ui[hidden] counts without permitting new additions', () => {
+  it('ratchets legacy !important and .aw-ui[hidden] allowlists to 0 entries and enforces cap logic', () => {
+    expect(Object.keys(LEGACY_CSS_IMPORTANT_ALLOWLIST)).toEqual([]);
+    expect(Object.keys(LEGACY_WEB_AW_UI_HIDDEN_ALLOWLIST)).toEqual([]);
+
     const tmp = mkdtempSync(join(tmpdir(), 'ui-hygiene-allow-'));
     try {
       const ecoDir = join(tmp, 'apps', 'web', 'src', 'ecology');
@@ -146,8 +149,8 @@ describe('checkUiHygiene (#5106 / #6208)', () => {
       );
 
       const errors = checkUiHygiene(tmp, UI_HYGIENE_DIRS, {
-        cssImportant: LEGACY_CSS_IMPORTANT_ALLOWLIST,
-        awUiHidden: LEGACY_WEB_AW_UI_HIDDEN_ALLOWLIST,
+        cssImportant: { 'apps/web/src/ecology/boot.ts': 1 },
+        awUiHidden: { 'apps/web/src/flag-hub/boot.ts': 1 },
       });
       expect(errors).toHaveLength(2);
       expect(
