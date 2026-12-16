@@ -318,7 +318,6 @@
   "tools/check/src/run-check.ts": 681,
   "tools/check/src/test-hygiene.ts": 703,
   "tools/check/src/wgsl.ts": 646,
-  "tools/logs/src/activity.ts": 1495,
   "tools/logs/src/edge-smoke.ts": 685,
   "tools/mcp-explorer/src/cli.ts": 924,
   "tools/mcp-explorer/src/client.ts": 720,
