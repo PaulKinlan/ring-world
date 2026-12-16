@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import { parseVisualArgs } from './cli.ts';
 import {
   assertNonUniformCapture,
@@ -45,6 +45,18 @@ import {
   visualSuiteTimeoutMs,
 } from './runner.ts';
 import { resolveVisualModelAsset, startVisualServer } from './server.ts';
+
+// The server contract and Chromium should exercise the same immutable bundle. Avoid a
+// second full web build in the Vitest worker just before SwiftShader needs the memory.
+let bundle: ReturnType<typeof startVisualServer> | undefined;
+function sharedVisualServer() {
+  bundle ??= startVisualServer();
+  return bundle;
+}
+afterAll(async () => {
+  const server = await bundle;
+  await server?.close();
+});
 
 function solidImage(width: number, height: number, r: number, g: number, b: number): RgbaImage {
   const data = new Uint8Array(width * height * 4);
@@ -434,7 +446,6 @@ describe('bench visual unit helpers', () => {
   });
 
   it('pre-bundles runner.html once and serves immutable assets, surfaces, and models with isolation headers (#2048)', async () => {
-    const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(resolveVisualModelAsset('/tmp/models', '/assets/models/../secret.glb')).toBeNull();
     expect(resolveVisualModelAsset('/tmp/models', '/assets/models/README.md')).toBeNull();
     expect(
@@ -445,33 +456,29 @@ describe('bench visual unit helpers', () => {
         ?.cacheControl,
     ).toContain('immutable');
 
-    const srv = await startVisualServer(repoRoot);
-    try {
-      const htmlRes = await fetch(`${srv.url}/src/bench/runner.html?benchShot=1`);
-      expect(htmlRes.status).toBe(200);
-      expect(htmlRes.headers.get('cross-origin-opener-policy')).toBe('same-origin');
-      expect(htmlRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
-      const html = await htmlRes.text();
-      expect(html).toContain('/assets/');
-      const scriptMatch = /src="(\/assets\/[^"]+\.js)"/.exec(html);
-      expect(scriptMatch?.[1]).toBeTruthy();
+    const srv = await sharedVisualServer();
+    const htmlRes = await fetch(`${srv.url}/src/bench/runner.html?benchShot=1`);
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+    expect(htmlRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    const html = await htmlRes.text();
+    expect(html).toContain('/assets/');
+    const scriptMatch = /src="(\/assets\/[^"]+\.js)"/.exec(html);
+    expect(scriptMatch?.[1]).toBeTruthy();
 
-      const jsRes = await fetch(`${srv.url}${scriptMatch?.[1] ?? ''}`);
-      expect(jsRes.status).toBe(200);
-      expect(jsRes.headers.get('cache-control')).toContain('immutable');
-      expect(jsRes.headers.get('content-type')).toContain('javascript');
+    const jsRes = await fetch(`${srv.url}${scriptMatch?.[1] ?? ''}`);
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get('cache-control')).toContain('immutable');
+    expect(jsRes.headers.get('content-type')).toContain('javascript');
 
-      const surfRes = await fetch(`${srv.url}/assets/surfaces/manifest.json`);
-      expect(surfRes.status).toBe(200);
+    const surfRes = await fetch(`${srv.url}/assets/surfaces/manifest.json`);
+    expect(surfRes.status).toBe(200);
 
-      const travRes = await fetch(`${srv.url}/assets/models/%2e%2e/secret.glb`);
-      expect(travRes.status).toBe(404);
+    const travRes = await fetch(`${srv.url}/assets/models/%2e%2e/secret.glb`);
+    expect(travRes.status).toBe(404);
 
-      const postRes = await fetch(`${srv.url}/src/bench/runner.html`, { method: 'POST' });
-      expect(postRes.status).toBe(405);
-    } finally {
-      await srv.close();
-    }
+    const postRes = await fetch(`${srv.url}/src/bench/runner.html`, { method: 'POST' });
+    expect(postRes.status).toBe(405);
   }, 30_000);
 });
 
@@ -496,10 +503,20 @@ describe('visual browser launch', () => {
     });
     expect(visualLaunchSettings('software', 'linux', 'true').requireSoftware).toBe(true);
     const native = { args: [], concurrency: undefined, requireSoftware: false };
-    expect(visualLaunchSettings('software', 'linux', 'false')).toEqual(native);
     expect(visualLaunchSettings('hardware', 'linux', '1')).toEqual(native);
     expect(visualLaunchSettings('software', 'darwin', '1')).toEqual(native);
-    expect(visualLaunchSettings('software', 'linux', '0')).toEqual(native);
+  });
+
+  it('serializes implicit Linux software captures without forcing SwiftShader (#7100)', () => {
+    for (const setting of ['', '0', 'false']) {
+      const launch = visualLaunchSettings('software', 'linux', setting);
+      expect(launch.args).toEqual([]);
+      expect(launch.requireSoftware).toBe(false);
+      expect(resolveVisualConcurrency('software', 7, launch.concurrency, true)).toBe(1);
+      expect(visualSuiteTimeoutMs('software', 7, launch.concurrency)).toBe(
+        7 * visualSuiteTimeoutMs('software', 1),
+      );
+    }
   });
 });
 
@@ -527,16 +544,22 @@ describe('reference view software baseline comparison', () => {
     async (t) => {
       const outDir = mkdtempSync(join(tmpdir(), 'arcward-visual-'));
       try {
-        const res = await runVisualSuite({
-          mode: 'software',
-          outDir,
-          skipIfNoWebGpu: true,
-          log: (line) => {
-            if (line.trimStart().startsWith('PASS ') || line.trimStart().startsWith('FAIL ')) {
-              console.log(line);
-            }
+        const res = await runVisualSuite(
+          {
+            mode: 'software',
+            outDir,
+            skipIfNoWebGpu: true,
+            log: (line) => {
+              if (line.trimStart().startsWith('PASS ') || line.trimStart().startsWith('FAIL ')) {
+                console.log(line);
+              }
+            },
           },
-        });
+          async () => {
+            const { url } = await sharedVisualServer();
+            return { url, close: async () => {} }; // Closed by afterAll, not the borrower.
+          },
+        );
         if (res.skippedReason) {
           console.warn(`skipping live reference-view capture: ${res.skippedReason}`);
           t.skip();
