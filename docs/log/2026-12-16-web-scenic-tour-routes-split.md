@@ -26,4 +26,13 @@ Split the 1,510-LOC god file `apps/web/src/scenic-tour/routes.ts` into cohesive,
   - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks passed in `41.67 s` (`@arcward/tool-check:lint`, `@arcward/tool-check:typecheck`, `@arcward/tool-check:test:node`, `@arcward/web:build`, `@arcward/web:test:node` `497` files / `2,973` tests passed including `src/scenic-tour/scenic-tour.test.ts`, `src/scenic-tour/routes-barrel.test.ts`, `dev/worklet-dist.test.ts`).
   - `bundle-budget ratchet (post-build)`: passed.
   - `pnpm check passed on 4bab78bbc in 47 s`.
-- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
+### Stage-2 (merged `origin/main@c7ad9eccd`, incl. browser tests)
+- Merged `origin/main@c7ad9eccd` cleanly (`10138fec8`), keeping `tools/check/src/ratchets/god-files-allowlist.json` synced with all prior graduations removed alongside `apps/web/src/scenic-tour/routes.ts`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `10138fec8`:
+  - `repo checks`: `24/24` passed in `4.8 s`.
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/collector)`: `2/2` tasks passed in `6.2 s`.
+  - `browser tests (targeted: @arcward/web, 1 affected + 3 smoke test(s))`: `4/4` files (`22/22` tests, incl. `src/scenic-tour/scenic-tour.browser.test.ts` `4/4`) passed in `6.5 s`.
+  - `browser tests (targeted copy fallback: @arcward/web)`: `1/1` (`11/11` tests) passed in `3.9 s`.
+  - `pnpm check passed on 10138fec8 in 56 s` (`CHROMIUM_PROCS=0`).
+- Updated this log and re-verified `env -u CI pnpm check` passes on the final head commit.
