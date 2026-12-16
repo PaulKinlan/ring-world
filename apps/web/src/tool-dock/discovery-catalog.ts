@@ -26,6 +26,24 @@ const MAX_TOOL_DOCK_FLAG_CHARS = 64;
 
 export const DISCOVERY_TOOL_CATALOG_ENTRIES: readonly ToolDockCatalogEntry[] = [
   {
+    id: 'exploration-history',
+    label: 'Exploration History',
+    description: 'Revisit past rings, discoveries and saved views.',
+    category: 'explore',
+    alwaysActive: true,
+    openEvent: 'arcward:open-exploration-history',
+    selector: '.aw-eh-trigger',
+  },
+  {
+    id: 'shared-directory',
+    label: 'Shared Worlds',
+    description: 'Find other explorers in the shared world directory.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+7',
+    flag: 'shared-directory',
+    selector: '.aw-sd-pill',
+  },
+  {
     id: 'vista-hunts',
     label: 'Today’s Vista Hunt',
     description: 'Frame today’s daily vista clue and stamp a celebratory postcard.',

@@ -76,24 +76,26 @@ function pluginNames(plugins: unknown): string[] {
     .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''));
 }
 
-describe('stripWgslSource (#6534)', () => {
-  it('drops blank lines and whole-line // comments, keeping every code line byte-identical', () => {
+describe('stripWgslSource (#6534, #6871)', () => {
+  it('drops blank lines, whole-line // comments, trailing inline // comments, and trailing spaces while keeping leading indent', () => {
     const src = [
       '// Header comment',
       '',
-      'struct S {',
+      'struct S {   ',
       '  // field doc',
-      '  a: f32, // trailing comment stays',
+      '  a: f32, // trailing comment removed',
+      '  b: f32, // @keep-inline-marker',
       '',
-      '};',
+      '};\t  ',
       '   \t',
-      'fn f() -> f32 { return 1.0; }',
+      'fn f() -> f32 { return 1.0; }   // trailing space & comment',
       '',
     ].join('\n');
     expect(stripWgslSource(src)).toBe(
       [
         'struct S {',
-        '  a: f32, // trailing comment stays',
+        '  a: f32,',
+        '  b: f32, // @keep-inline-marker',
         '};',
         'fn f() -> f32 { return 1.0; }',
         '',
@@ -101,15 +103,20 @@ describe('stripWgslSource (#6534)', () => {
     );
   });
 
-  it('keeps // @ markers and lines opening or closing block comments', () => {
+  it('keeps // @ markers, block comments, and // inside nested /* ... */ blocks verbatim', () => {
     const src = [
       '// @rock-lit-begin',
       'fn lit() {}',
       '// @rock-lit-end',
       '/* block',
+      '  kept // inside block comment',
       '// inside block, removable',
       '// closes */',
-      'fn g() {}',
+      'fn g() { let x = 1.0; /* inline */ } // trailing after inline block',
+      'fn h() { let y = 2.0; } // mention /* in line comment does not open block',
+      'fn k() { let z = 3.0; } // still outside block, stripped',
+      '/* outer /* nested */ still // inside',
+      '*/ fn m() {} // after block closes',
     ].join('\n');
     expect(stripWgslSource(src)).toBe(
       [
@@ -117,18 +124,23 @@ describe('stripWgslSource (#6534)', () => {
         'fn lit() {}',
         '// @rock-lit-end',
         '/* block',
+        '  kept // inside block comment',
         '// closes */',
-        'fn g() {}',
+        'fn g() { let x = 1.0; /* inline */ }',
+        'fn h() { let y = 2.0; }',
+        'fn k() { let z = 3.0; }',
+        '/* outer /* nested */ still // inside',
+        '*/ fn m() {}',
       ].join('\n'),
     );
     expect(keepsWgslCommentLine('// @x')).toBe(true);
     expect(keepsWgslCommentLine('// plain')).toBe(false);
   });
 
-  it('preserves the trailing newline state, CRLF code lines, and empty input', () => {
+  it('preserves the trailing newline state, CRLF code lines after inline comment trim, and empty input', () => {
     expect(stripWgslSource('fn a() {}')).toBe('fn a() {}');
     expect(stripWgslSource('fn a() {}\n')).toBe('fn a() {}\n');
-    expect(stripWgslSource('// x\r\nfn a() {}\r\n')).toBe('fn a() {}\r\n');
+    expect(stripWgslSource('// x\r\n  fn a() {} // comment \t\r\n')).toBe('  fn a() {}\r\n');
     expect(stripWgslSource('')).toBe('');
     expect(stripWgslSource('// only\n\n')).toBe('');
   });
@@ -221,11 +233,26 @@ describe('render WGSL sources under stripping (#6534)', () => {
     for (const rel of UNSTRIPPED_WGSL_FILES) {
       expect(files, `${rel} must exist (remove stale entries)`).toContain(join(repo, rel));
     }
-    const rock = sources.find(([f]) => f.endsWith('groundcover/rock.wgsl'));
-    expect(rock).toBeDefined();
-    const strippedRock = shipped(rock?.[0] ?? '', rock?.[1] ?? '');
-    expect(strippedRock).toContain('// @rock-lit-begin');
-    expect(strippedRock).toContain('// @rock-lit-end');
+    const expectMarkers = (suffix: string, markers: readonly string[]) => {
+      const entry = sources.find(([f]) => f.endsWith(suffix));
+      expect(entry, `${suffix} must exist`).toBeDefined();
+      const stripped = shipped(entry?.[0] ?? '', entry?.[1] ?? '');
+      for (const m of markers) expect(stripped).toContain(m);
+    };
+    expectMarkers('groundcover/rock.wgsl', ['// @rock-lit-begin', '// @rock-lit-end']);
+    expectMarkers('terrain/terrain.wgsl', [
+      '// @terrain-tail-begin',
+      '// @terrain-land-spec-begin',
+      '// @terrain-land-spec-end',
+    ]);
+    expectMarkers('groundcover/scatter.wgsl', [
+      '// @scatter-compact-begin',
+      '// @scatter-compact-end',
+    ]);
+    expectMarkers('vegetation-look/foliage.wgsl', [
+      '// @shade-foliage-begin',
+      '// @shade-foliage-end',
+    ]);
   });
 
   it('keeps every runtime shader anchor matching the same code after stripping', async () => {
@@ -520,16 +547,9 @@ describe('render WGSL sources under stripping (#6534)', () => {
       return violations;
     };
 
-    // What the build ships changes no anchor match...
+    expect(UNSTRIPPED_WGSL_FILES).toEqual([]);
+    // What the build ships changes no anchor match, and stripping every source breaks none.
     expect(violationsFor(stripsWgslFile)).toEqual([]);
-    // ...and every unstripped source is there for a reason the guard can see: stripping it
-    // would break one of its anchors (this also proves the guard detects such breaks).
-    const ifAllStripped = violationsFor(() => true);
-    for (const rel of UNSTRIPPED_WGSL_FILES) {
-      expect(
-        ifAllStripped.some((v) => v.startsWith(`${rel}:`)),
-        `${rel} is unstripped but no anchor depends on its comments`,
-      ).toBe(true);
-    }
+    expect(violationsFor(() => true)).toEqual([]);
   }, 120_000);
 });

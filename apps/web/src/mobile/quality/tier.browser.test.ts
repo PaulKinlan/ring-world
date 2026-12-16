@@ -3,7 +3,7 @@
 import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import { setTelemetry } from '@arcward/obs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
 import { readBrowserSmartQualityEnv, resolveQualityPresetStart } from '../../quality.ts';
 import { type Skeleton, startSkeleton } from '../../skeleton/wire.ts';
@@ -75,10 +75,13 @@ describe('configureTier', () => {
     expect(c.genWorkers).toBeUndefined();
   });
 
-  it('shows the unsupported screen, naming Chrome on Android and the link, when navigator.gpu is absent', () => {
+  it('shows the unsupported screen, naming Chrome on Android and the link, when navigator.gpu is absent', async () => {
     configureTier(bootOpts(), env({ hasWebGPU: false }));
-    const el = document.getElementById(UNSUPPORTED_ID) as HTMLElement;
-    expect(el).not.toBeNull();
+    const el = await vi.waitFor(() => {
+      const node = document.getElementById(UNSUPPORTED_ID);
+      expect(node).not.toBeNull();
+      return node as HTMLElement;
+    });
     expect(el.dataset.reason).toBe('no-webgpu');
     expect(el.textContent).toContain('Chrome 121');
     expect(el.textContent).toContain('Android');
@@ -88,7 +91,7 @@ describe('configureTier', () => {
     expect(box.height).toBe(innerHeight);
   });
 
-  it('shows it when the render worker reports no adapter or a lost device', () => {
+  it('shows it when the render worker reports no adapter or a lost device', async () => {
     for (const [reason, kind] of [
       ['no WebGPU adapter', 'no-adapter'],
       ['GPU device lost 3 times; last: unknown', 'device-lost'],
@@ -101,7 +104,9 @@ describe('configureTier', () => {
       configureTier(boot, env());
       boot.workers?.('render', 0);
       fake.dispatchEvent(new MessageEvent('message', { data: { v: 1, type: 'fatal', reason } }));
-      expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe(kind);
+      await vi.waitFor(() => {
+        expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe(kind);
+      });
     }
   });
 
@@ -131,15 +136,16 @@ describe('configureTier', () => {
       reload: null,
     });
     expect(await sk.app.started).toBe(false);
-    await Promise.resolve();
-    expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe('no-webgpu');
+    await vi.waitFor(() => {
+      expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe('no-webgpu');
+    });
     // Stopping the skeleton removes the unsupported screen cleanly (#613).
     sk.stop();
     sk = undefined;
     expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
   });
 
-  it('dispose() cancels pending no-webgpu microtask and detaches worker fatal listener (#613)', () => {
+  it('dispose() cancels pending no-webgpu microtask and detaches worker fatal listener (#613)', async () => {
     const fake = new EventTarget() as Worker;
     const boot = bootOpts();
     boot.workers = () => fake;
@@ -161,6 +167,7 @@ describe('configureTier', () => {
         data: { v: 1, type: 'fatal', reason: 'no WebGPU adapter' },
       }),
     );
+    await Promise.resolve();
     expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
   });
 

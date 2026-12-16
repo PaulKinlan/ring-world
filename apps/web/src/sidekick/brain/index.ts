@@ -241,11 +241,12 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
       }
 
       // 39 §9.1 / #4871: Never pass an unfiltered picture on a shared world.
+      // No render attestation covers terrain edits. A caller cannot certify its own pixels.
       const allowedImage =
+        !policy.sharedWorld &&
         image &&
         image.webp instanceof ArrayBuffer &&
-        image.webp.byteLength > 0 &&
-        (!policy.sharedWorld || image.sharedWorldFiltered === true)
+        image.webp.byteLength > 0
           ? image
           : null;
 

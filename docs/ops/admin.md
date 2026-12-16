@@ -63,14 +63,14 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 | --- | --- | --- |
 | `/admin/api/summary` | totals, report types, Chrome capabilities summary, top errors, builds (default last 24 h) | `build`, `session` |
 | `/admin/api/capabilities` | Chrome Capabilities telemetry (`/admin#capabilities`): `storage.persist()` grant rates, `navigator.cpuPerformance` tiers, Compute Pressure states, and WebGPU compatibility-mode probes (default last 24 h) | `db`, `since`, `build`, `session`, `limit` |
-| `/admin/api/errors` | errors grouped by fingerprint, by `last_seen` | `thread`, `build`, `q` (text in message or stack) |
+| `/admin/api/errors` | errors grouped by fingerprint, by `last_seen` | `automation`, `thread`, `build`, `q` (text in message or stack) |
 | `/admin/api/reports` | browser reports: crash, deprecation, intervention, coop, coep | `type`, `build`, `q` (text in body) |
-| `/admin/api/events` | obs events | `name` (or `prefix*`), `thread`, `build` |
+| `/admin/api/events` | obs events | `automation`, `name` (or `prefix*`), `thread`, `build` |
 | `/admin/api/spans` | sampled spans | `name`, `thread`, `build`, `min_dur` (ms) |
 | `/admin/api/perf` | histogram windows (p50, p95, p99, max) | `name`, `thread`, `build` |
 | `/admin/api/counts` | counters | `name`, `thread`, `build` |
 | `/admin/api/frames` | histograms per thread and name (`pnpm logs frames`) | `budget` (ms) |
-| `/admin/api/slow` | frames and long animation frames over budget, with spans (`pnpm logs slow`) | `budget` (ms) |
+| `/admin/api/slow` | frames and long animation frames over budget, with spans (`pnpm logs slow`) | `automation`, `budget` (ms) |
 | `/admin/api/sessions` | one row per session with record counts (default last 24 h) | |
 | `/admin/api/sessions/<id>` | everything one session sent, oldest first, up to 2000 rows per table; `truncated` and `next.offset` say when there is more | `limit`, `offset` |
 | `/admin/api/world/summary` | shared-worlds & AI-agent health totals, top active rings, and top active AI agents (`pnpm logs worlds --remote`) | `db` |
@@ -81,6 +81,29 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15m`,
 `24h`, `7d`, epoch ms, ISO time or `all`), `before` (the `next.before` cursor of the previous page), `limit` (default 100, max 1000),
 `session`, `players`.
+
+**Field digests (`automation=human|agent|all`).** `pnpm logs errors`, `events` and
+`slow` default to `human` for production (`--remote`). Local and preview queries
+and direct API calls default to `all`. Use `--automation all` when investigating a
+specific session or checking for missing boot events. For example:
+
+```sh
+pnpm -s logs slow --remote --since 48h --automation human --json
+pnpm -s logs errors --remote --since 24h --automation agent --json
+```
+
+These rows (including slow histograms) carry `automation`, `browser` (family/major),
+`platform`, `webdriver` (1/0) and `hardwareConcurrency` from the first `obs.start`.
+`agent` means WebDriver or HeadlessChrome; `human` means an explicit negative
+marker, **not proof of a person**. Missing or expired markers yield nulls and are
+included only by `all`. Older markers may lack browser details. New clients split
+error fingerprints by automation status; browser details describe the latest sample,
+not every occurrence. Historical counts may mix both cohorts.
+
+Before comparing with the [field budgets](../design/08-performance-and-observability.md),
+check the session's GPU as well. `gpu: "unknown"` is not evidence of a player
+budget breach or proof of automation. To exclude software GPUs too, combine
+`automation=human&players=1` on the API. An empty digest is not a pass.
 
 **Real players only (`players=1`).** Agents test against production in headless
 Chromium, so their sessions land in the same tables as players'. `players=1` leaves out

@@ -3,7 +3,7 @@
 //   - `GET    /_/w/:ringKey/traces/:rs/:ru`           full moderation-filtered region snapshot
 //   - `DELETE /_/w/:ringKey/traces/:traceId`          author removal (dual rate limit)
 //   - `POST   /_/w/:ringKey/traces/:traceId/report`   report; hidden for the reporter at once and
-//                                                     for everyone at 3 distinct reporters
+//                                                     for everyone at 3 distinct reporter networks
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import type { Env } from '../env.ts';
 import { attributed, viewer, type WorldActor, withWorldActor } from '../identity/world.ts';
@@ -14,6 +14,7 @@ import {
   HourlyQuotaLimiter,
   hourlyQuota,
 } from '../lib/rate-limit.ts';
+import { reportNetworkHash } from '../lib/report-network.ts';
 import {
   publishTrace,
   queryRegionTraces,
@@ -263,6 +264,7 @@ export async function handleSharedTraces(
         actor.authorId,
         reason,
         now(),
+        { networkHash: await reportNetworkHash(request, env, 'trace', ringKey, traceId) },
       );
       if (!result.ok)
         return noStore({ ok: false, code: result.code, error: result.error }, result.status);

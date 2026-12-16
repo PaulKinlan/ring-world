@@ -135,7 +135,7 @@ const SECTOR_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 export interface ValidatePresenceAuthorOptions {
   /**
    * Permits server-minted delegated agent owner IDs (`agent:p_<32 lowercase hex>:<slot>`).
-   * Enable ONLY on trusted internal agent-bridge paths, never on public human routes.
+   * Enable only for trusted worker-to-DO identities and their persisted records/attachments.
    */
   readonly allowServerMintedAgent?: boolean;
 }

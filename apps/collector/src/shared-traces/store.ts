@@ -380,12 +380,13 @@ interface ReportTraceResult {
 }
 
 interface ReportTraceOptions {
+  readonly networkHash?: string | null;
   readonly mirrorToQueue?: boolean;
 }
 
 /**
  * Records one report per reporter. The reporter no longer sees the trace; at
- * `TRACE_HIDE_THRESHOLD` distinct reporters it is hidden for everyone. Mirrors into
+ * `TRACE_HIDE_THRESHOLD` distinct reporter networks it is hidden for everyone. Mirrors into
  * `player_reports` so `/admin/player-reports` can review every trace report too.
  */
 export async function reportTrace(
@@ -401,32 +402,26 @@ export async function reportTrace(
   if (!row || row.removed) return fail(404, 'not_found', 'trace not found');
   const ins = await db
     .prepare(
-      `INSERT OR IGNORE INTO shared_trace_reports (ring_key, trace_id, reporter_id, reason, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO shared_trace_reports (ring_key, trace_id, reporter_id, reason, created_at, network_hash)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(ringKey, traceId, reporterId, reason, now)
+    .bind(ringKey, traceId, reporterId, reason, now, opts.networkHash ?? null)
     .run();
   const duplicate = Number(ins.meta?.changes ?? 0) === 0;
-  const count = await db
-    .prepare('SELECT COUNT(*) AS n FROM shared_trace_reports WHERE ring_key = ? AND trace_id = ?')
-    .bind(ringKey, traceId)
-    .first<{ n: number }>();
-  const n = Number(count?.n ?? 0);
-  const hide = n >= TRACE_HIDE_THRESHOLD;
-  if (hide && !row.hidden) {
-    await db
-      .prepare(
-        `UPDATE shared_traces SET report_count = ?, hidden = 1, rev = ${NEXT_REV}
-         WHERE ring_key = ? AND trace_id = ?`,
-      )
-      .bind(n, ringKey, traceId)
-      .run();
-  } else {
-    await db
-      .prepare('UPDATE shared_traces SET report_count = ? WHERE ring_key = ? AND trace_id = ?')
-      .bind(n, ringKey, traceId)
-      .run();
-  }
+  // Aggregate at write time so an overtaken report cannot restore a stale count
+  // or bump the revision again after another request has hidden the trace.
+  const updated = await db
+    .prepare(
+      `UPDATE shared_traces SET (report_count, hidden, rev) = (
+         SELECT COUNT(*),
+                CASE WHEN COUNT(DISTINCT network_hash) >= ? THEN 1 ELSE hidden END,
+                CASE WHEN hidden = 0 AND COUNT(DISTINCT network_hash) >= ? THEN ${NEXT_REV} ELSE rev END
+         FROM shared_trace_reports WHERE ring_key = ? AND trace_id = ?
+       ) WHERE ring_key = ? AND trace_id = ? RETURNING hidden`,
+    )
+    .bind(TRACE_HIDE_THRESHOLD, TRACE_HIDE_THRESHOLD, ringKey, traceId, ringKey, traceId)
+    .first<{ hidden: number }>();
+  if (!updated) return fail(404, 'not_found', 'trace not found');
   if (opts.mirrorToQueue !== false) {
     try {
       await db
@@ -447,7 +442,7 @@ export async function reportTrace(
     reported: !duplicate,
     duplicate,
     hiddenForReporter: true,
-    hiddenGlobally: hide || Number(row.hidden) === 1,
+    hiddenGlobally: Number(updated.hidden) === 1,
   };
 }
 

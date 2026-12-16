@@ -45,7 +45,7 @@ export interface SidekickBootOptions {
   readonly brain?: SidekickBrain;
   /** Optional WebMCP `navigator.modelContext` override (for tests). */
   readonly modelContext?: ModelContextRegisterLike | null;
-  /** Enable per-plan render capture (`captureForSidekick`, default `true`). */
+  /** Enable solo per-plan render capture (`captureForSidekick`, default `true`). */
   readonly enableCapture?: boolean;
   /** Timeout ms for `resolveRefs` round-trip (default `1500`). */
   readonly resolveTimeoutMs?: number;
@@ -111,6 +111,9 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
   const simWorker = options.simWorker ?? null;
   const resolveTimeoutMs = options.resolveTimeoutMs ?? 1_500;
   const captureTimeoutMs = options.captureTimeoutMs ?? 1_200;
+  // The address can change in place. Never request shared pixels or pass a late
+  // solo reply to a shared plan, even with a custom brain (#6854).
+  const isSharedWorld = () => sharedWorld || app.address.shared === true;
   const enableCapture = options.enableCapture !== false;
   const reducedMotion = isReducedMotionPreferred(options.reducedMotion);
 
@@ -340,7 +343,6 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
         entry.resolve({
           webp: m.webp,
           mimeType: 'image/webp',
-          sharedWorldFiltered: sharedWorld,
         });
       }),
     );
@@ -400,7 +402,8 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
   }
 
   function requestCapture(signal: AbortSignal): Promise<SidekickPlanImage | null> {
-    if (disposed || !enableCapture || !app.render || signal.aborted) return Promise.resolve(null);
+    if (disposed || !enableCapture || isSharedWorld() || !app.render || signal.aborted)
+      return Promise.resolve(null);
     const id = ++seq;
     return new Promise((resolve) => {
       const finish = (image: SidekickPlanImage | null) => {
@@ -422,7 +425,7 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
           type: 'captureForSidekick',
           id,
           maxDim: 384,
-          hideAuthoredBy: sharedWorld ? 'others' : 'none',
+          hideAuthoredBy: 'none',
         });
       } catch {
         finish(null);
@@ -486,7 +489,7 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
         sidekick,
         capabilities: SIDEKICK_CAPABILITIES,
         contextPack: SIDEKICK_TERRAFORM_PACK,
-        sharedWorld,
+        sharedWorld: isSharedWorld(),
         search: searchTools,
         validateArgs,
       };
@@ -494,7 +497,7 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
         { kind: 'command', ownerId, sidekick, commandId, text },
         card,
         toolSet,
-        image,
+        toolSet.sharedWorld ? null : image,
         { signal },
       );
       if (disposed || signal.aborted) return [];

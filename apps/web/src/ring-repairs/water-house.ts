@@ -51,6 +51,13 @@ interface WaterHouseEligibilityEnv {
   readonly flags: readonly string[];
   readonly shared?: boolean;
   readonly pathname?: string | null;
+  readonly authoritativeShared?: boolean;
+}
+
+export interface WaterHouseSharedViewState {
+  readonly sharedMode?: boolean;
+  readonly readOnly?: boolean;
+  readonly workInFlight?: boolean;
 }
 
 interface WaterHouseSiteMatch {
@@ -111,6 +118,8 @@ export interface WaterHouseSnapshot {
   readonly showLookArch: boolean;
   readonly replayUrl: string;
   readonly statusMessage: string;
+  readonly sharedMode?: boolean;
+  readonly readOnly?: boolean;
 }
 
 export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
@@ -123,11 +132,12 @@ export function isWaterHouseEligibleEnv(env: WaterHouseEligibilityEnv): boolean 
   if (!env.flags.includes('hero-landmarks') || !env.flags.includes('ring-repairs')) {
     return false;
   }
-  if (env.shared === true || env.flags.includes('shared-worlds')) {
-    return false;
-  }
-  if (isSharedWorldPathname(env.pathname)) {
-    return false;
+  const isSharedEnv =
+    env.shared === true ||
+    env.flags.includes('shared-worlds') ||
+    isSharedWorldPathname(env.pathname);
+  if (isSharedEnv) {
+    return env.authoritativeShared === true;
   }
   return true;
 }
@@ -298,15 +308,28 @@ export interface WaterHouseEncounter {
     playerPos: RingPos,
     lookYawRad: number,
     previewBlocked: boolean,
+    sharedView?: WaterHouseSharedViewState,
   ): WaterHouseSnapshot;
   scan(
     ctrlSnap: RingRepairsSnapshotView,
     playerPos: RingPos,
     lookYawRad: number,
     previewBlocked: boolean,
+    sharedView?: WaterHouseSharedViewState,
   ): WaterHouseSnapshot;
   noteWorkOutcome(outcome: RepairWorkOutcome, previewBlocked: boolean): string;
+  noteSharedSyncOutcome(
+    outcome: {
+      ok: boolean;
+      message: string;
+      workDone: number;
+      workNeeded: number;
+      completed: boolean;
+    },
+    previewBlocked: boolean,
+  ): string;
   noteInsideWallsBlocked(): string;
+  noteReadOnlyBlocked(): string;
   handleCompletion(): { readonly fireAudioCue: boolean; readonly announcement: string };
   consumePendingStatus(): string | null;
 }
@@ -343,7 +366,11 @@ export function createWaterHouseEncounter(
     playerPos: RingPos,
     lookYawRad: number,
     previewBlocked: boolean,
+    sharedView?: WaterHouseSharedViewState,
   ): WaterHouseSnapshot => {
+    const sharedMode = sharedView?.sharedMode === true;
+    const readOnly = sharedView?.readOnly === true;
+    const workInFlight = sharedView?.workInFlight === true;
     const row = ctrlSnap.rows.find((r) => r.fault.id === site.faultId);
     const completed = row?.completed === true;
     const stepsTotal = row
@@ -404,14 +431,18 @@ export function createWaterHouseEncounter(
       case 'threshold':
         subtitle = prox.insideWalls
           ? `Step outside east (+s) doorway (${prox.doorDistanceLabel}) · blocked inlet shutter`
-          : `At doorway threshold (${stepsDone}/${stepsTotal}) · blocked inlet shutter`;
+          : readOnly
+            ? `Read-only visit (${stepsDone}/${stepsTotal}) · watching shared repairs`
+            : `At doorway threshold (${stepsDone}/${stepsTotal}) · blocked inlet shutter`;
         statusMessage = previewBlocked
           ? 'Time preview active — return to live ring time before operating the water-house circuit.'
           : prox.insideWalls
             ? 'Step outside the east (+s) stone doorway threshold to work the water-house circuit.'
-            : cooldownLeftS > 0
-              ? `Circuit resetting before ${nextStepLabel}.`
-              : `At Water House doorway threshold. Next: ${nextStepLabel} (${stepsDone}/${stepsTotal}).`;
+            : readOnly
+              ? 'Read-only shared visit — watching repairs live (membership required to work circuit).'
+              : cooldownLeftS > 0
+                ? `Circuit resetting before ${nextStepLabel}.`
+                : `At Water House doorway threshold. Next: ${nextStepLabel} (${stepsDone}/${stepsTotal}).`;
         break;
       case 'repaired':
         heading = `${WATER_HOUSE_SITE_TITLE} · Inlet Open`;
@@ -437,16 +468,26 @@ export function createWaterHouseEncounter(
     }
 
     const canWork =
-      !completed && prox.inSiteRadius && !prox.insideWalls && !previewBlocked && cooldownLeftS <= 0;
+      !completed &&
+      prox.inSiteRadius &&
+      !prox.insideWalls &&
+      !previewBlocked &&
+      !readOnly &&
+      !workInFlight &&
+      cooldownLeftS <= 0;
     const workActionLabel = completed
       ? 'Circuit restored'
       : previewBlocked
         ? 'Exit preview to repair'
         : prox.insideWalls
           ? 'Step outside doorway'
-          : cooldownLeftS > 0
-            ? `${nextStepLabel} (${Math.ceil(cooldownLeftS)}s)`
-            : `${nextStepLabel} (${stepsDone}/${stepsTotal})`;
+          : readOnly
+            ? 'Read-only spectator'
+            : workInFlight
+              ? 'Syncing step...'
+              : cooldownLeftS > 0
+                ? `${nextStepLabel} (${Math.ceil(cooldownLeftS)}s)`
+                : `${nextStepLabel} (${stepsDone}/${stepsTotal})`;
 
     return {
       visible,
@@ -474,6 +515,8 @@ export function createWaterHouseEncounter(
       showLookArch: completed,
       replayUrl: WATER_HOUSE_REPLAY_PATH,
       statusMessage,
+      sharedMode,
+      readOnly,
     };
   };
 
@@ -481,10 +524,10 @@ export function createWaterHouseEncounter(
     site,
     restoredCompleted: initialCompleted,
     snapshot: evaluate,
-    scan(ctrlSnap, playerPos, lookYawRad, previewBlocked) {
+    scan(ctrlSnap, playerPos, lookYawRad, previewBlocked, sharedView) {
       persisted = { ...persisted, scanned: true };
       persist();
-      const snap = evaluate(ctrlSnap, playerPos, lookYawRad, previewBlocked);
+      const snap = evaluate(ctrlSnap, playerPos, lookYawRad, previewBlocked, sharedView);
       pendingStatus = snap.scanSummary;
       return snap;
     },
@@ -509,9 +552,28 @@ export function createWaterHouseEncounter(
         : `Step complete (${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work).`;
       return pendingStatus;
     },
+    noteSharedSyncOutcome(outcome, previewBlocked) {
+      if (previewBlocked) {
+        pendingStatus =
+          'Time preview active — return to live ring time before working the water-house circuit.';
+        return pendingStatus;
+      }
+      if (!outcome.ok) {
+        pendingStatus = outcome.message;
+        return pendingStatus;
+      }
+      pendingStatus = outcome.completed
+        ? `Water House circuit restored — inlet shutter opening and ${WATER_HOUSE_SEGMENT_TITLE} online.`
+        : `Step complete (${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work).`;
+      return pendingStatus;
+    },
     noteInsideWallsBlocked() {
       pendingStatus =
         'Step outside the east (+s) stone doorway threshold to work the water-house circuit.';
+      return pendingStatus;
+    },
+    noteReadOnlyBlocked() {
+      pendingStatus = 'Read-only shared visit — repair membership required to submit steps.';
       return pendingStatus;
     },
     handleCompletion() {

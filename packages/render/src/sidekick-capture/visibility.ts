@@ -8,7 +8,7 @@ const passNames = {
   cairns: 'signal-cairns',
   avatars: 'explorer-avatars',
 } satisfies Record<SidekickAuthoredCategory, string>;
-const authored = new Set(Object.values(passNames));
+const auditedPasses = new Set(Object.values(passNames));
 
 /** Arm only this handler's shot, never live frames during boot or async readback. */
 export function createGuardedCapture(
@@ -46,7 +46,11 @@ export function hideOtherAuthors(
 ): () => void {
   const previous = new Map<AuthoredVisibility, boolean>();
   for (const pass of passes) {
-    if (!authored.has(pass.name)) continue;
+    // Absence from the audited list is not evidence of safety. Even terrain and trees
+    // can encode edits, so refuse the whole shot before drawing any unknown pass.
+    if (!auditedPasses.has(pass.name)) {
+      throw new Error(`sidekick capture fail-closed: unaudited pass ${pass.name}`);
+    }
     const filter = pass.authoredVisibility;
     if (!(filter instanceof AuthoredVisibility)) {
       throw new Error(`sidekick capture fail-closed: missing ${pass.name} visibility filter`);

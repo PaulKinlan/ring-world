@@ -7,30 +7,33 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 /**
- * Explicit gzip ceilings above the `5388743aa` build (#6602, #6645): bare `/` `70,774 B`,
- * `onboarding-boot` `46,660 B`, `boot-features` `67,657 B` (-26.7% in #6645 after -32.5% in #6570),
- * `worldgen-boot` `7,348 B` (-83.1% in #6546), Frame-1 `default-passes` `184,803 B`
- * (-37.0% in #6536).
+ * Explicit gzip ceilings above the `38ed70f1e` / `29035e80f` builds (#6869, #6870, #6872, #6873,
+ * #6882, #6943): bare `/` `71,117 B` (`7` initial assets), `onboarding-boot` `46,415 B`,
+ * `boot-features` `51,425 B`, `worldgen-boot` `7,348 B`, Frame-1 `default-passes` `180,300 B`.
  */
 export const COLD_BOOT_BUDGET_BYTES = {
-  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`159,584 B -> 71,235 B` gz). */
-  initialHtmlAndPreloadGz: 75_000,
-  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (`84,129 B -> 46,660 B` gz). */
-  onboardingBootGz: 50_000,
-  /** Gzip bytes for `assets/boot-features-*.js`, imported by `boot-shell` (`92,350 B -> 67,657 B` gz in #6645). */
-  bootFeaturesGz: 78_000,
-  /** Gzip bytes for `assets/worldgen-boot-*.js` worker entry (`43,151 B -> 7,277 B` gz in #6546). */
-  worldgenBootGz: 12_000,
-  /** Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`747,431 B gz9 -> 179,336 B` gz in #6536). */
-  frame1DefaultPassesGz: 198_000,
+  /** Gzip bytes for bare `/` `index.html` + initial `<script>` / `<link>` graph (`71,117 B` gz on `29035e80f`). */
+  initialHtmlAndPreloadGz: 72_500,
+  /** Gzip bytes for `assets/onboarding-boot-*.js` lazy chunk (`46,415 B` gz on `29035e80f`). */
+  onboardingBootGz: 48_000,
+  /** Gzip bytes for `assets/boot-features-*.js`, imported by `boot-shell` (`51,425 B` gz on `29035e80f`). */
+  bootFeaturesGz: 54_500,
+  /** Gzip bytes for `assets/worldgen-boot-*.js` worker entry (`7,348 B` gz on `29035e80f`). */
+  worldgenBootGz: 8_000,
+  /** Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`180,300 B` gz on `29035e80f`). */
+  frame1DefaultPassesGz: 188_000,
 } as const;
+
+/** Maximum initial `<script>` / `<link>` asset references in cold-boot `index.html` (`7` on `29035e80f`). */
+export const MAX_INITIAL_PRELOAD_ASSETS = 8;
 
 export interface BundleBudgetOptions {
   /** Fail instead of skipping cleanly when `apps/web/dist/index.html` has not been built. */
   readonly requireDist?: boolean;
-  /** Override byte ceilings (primarily for unit tests); omitted optional ceilings use the defaults. */
+  /** Override byte/count ceilings (primarily for unit tests); omitted optional ceilings use defaults. */
   readonly budgets?: {
     readonly initialHtmlAndPreloadGz: number;
+    readonly initialPreloadAssets?: number;
     readonly onboardingBootGz: number;
     readonly bootFeaturesGz?: number;
     readonly worldgenBootGz?: number;
@@ -146,6 +149,14 @@ export function checkBundleBudget(root: string, options: BundleBudgetOptions = {
   if (totalColdGz > budgets.initialHtmlAndPreloadGz) {
     errors.push(
       `bundle-budget: cold-boot HTML+preload graph is ${totalColdGz} B gz (budget ${budgets.initialHtmlAndPreloadGz} B gz; top: ${formatTopChunks(coldChunks)})`,
+    );
+  }
+
+  const maxInitialPreloadAssets =
+    options.budgets?.initialPreloadAssets ?? MAX_INITIAL_PRELOAD_ASSETS;
+  if (seenAssets.size > maxInitialPreloadAssets) {
+    errors.push(
+      `bundle-budget: cold-boot HTML references ${seenAssets.size} initial preload items (budget ${maxInitialPreloadAssets}; top: ${formatTopChunks(coldChunks.slice(1))})`,
     );
   }
 

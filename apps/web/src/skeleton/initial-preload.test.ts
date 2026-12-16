@@ -2,6 +2,7 @@ import { parseFlags, type RingSpec } from '@arcward/core';
 import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRolldownChunkConfig } from '../../dev/rolldown-chunks.ts';
 import { appendKeptQueryExtras as transformAppendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { BARE_ROOT_LAZY_WORKER_FLAGS } from './bare-launcher-flags.ts';
 import { BARE_ROOT_LAZY_WORKER_FLAGS as LAUNCHERS_BARE_FLAGS } from './bare-launchers.ts';
@@ -30,6 +31,7 @@ const RAW_SOURCES = {
       './default-flags.ts',
       './flag-manifest.ts',
       '../flags/ui-onboarding-and-privacy/mount.ts',
+      '../mobile/quality/configure.ts',
     ],
     {
       eager: true,
@@ -147,6 +149,9 @@ describe('initial HTML preload diet (#5374)', () => {
     expect(
       extractStaticValueImports(readSource('../flags/ui-onboarding-and-privacy/mount.ts')),
     ).not.toContain('../../skeleton/stale-chunk.ts');
+    expect(extractStaticValueImports(readSource('../mobile/quality/configure.ts'))).not.toContain(
+      './unsupported.ts',
+    );
 
     for (const rel of ['./default-flags.ts', './flag-manifest.ts']) {
       const imports = extractStaticValueImports(readSource(rel));
@@ -374,5 +379,17 @@ describe('initial HTML preload diet (#5374)', () => {
     // Other default apply-only flags (e.g. audio-soundscape / world-screens) remain unresolved stubs.
     const worldScreens = after.find((f) => f.name === 'world-screens');
     expect(worldScreens?.apply).toBeUndefined();
+  });
+
+  it('folds content ring/star-classes JSON and classify-fatal into boot-shell while keeping unsupported.ts lazy (#6876)', () => {
+    const cfg = createRolldownChunkConfig('main');
+    const bootShell = cfg.groups?.find((g) => g.name === 'boot-shell');
+    expect(bootShell?.test).toBeInstanceOf(RegExp);
+    const re = bootShell?.test as RegExp;
+    expect(re.test('/repo/packages/content/src/ring-classes/yellow.json')).toBe(true);
+    expect(re.test('/repo/packages/content/src/star-classes/amber.json')).toBe(true);
+    expect(re.test('/repo/apps/web/src/mobile/quality/classify-fatal.ts')).toBe(true);
+    expect(re.test('/repo/apps/web/src/mobile/quality/configure.ts')).toBe(true);
+    expect(re.test('/repo/apps/web/src/mobile/quality/unsupported.ts')).toBe(false);
   });
 });

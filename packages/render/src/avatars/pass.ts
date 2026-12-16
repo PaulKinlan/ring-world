@@ -467,19 +467,37 @@ export class ExplorerAvatarsPass implements RenderPass {
         return;
       }
       if (rig && part && suitCount > 0) {
-        this.#runStandalonePass(ctx.encoder, this.#suitPassDesc, colorView, ctx.depthView, (rp) => {
-          applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-          rig.encodeColor(rp, ctx.frameUniforms, false, true, part);
-        });
+        this.#runStandalonePass(
+          ctx.encoder,
+          this.#suitPassDesc,
+          colorView,
+          ctx.depthView,
+          targetW,
+          targetH,
+          ctx.width,
+          ctx.height,
+          (rp) => {
+            rig.encodeColor(rp, ctx.frameUniforms, false, true, part);
+          },
+        );
       }
       if (bbCount > 0 && this.#bindGroup) {
         const bg = this.#bindGroup;
-        this.#runStandalonePass(ctx.encoder, this.#passDesc, colorView, undefined, (rp) => {
-          applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-          rp.setPipeline(pipeline);
-          rp.setBindGroup(0, bg);
-          rp.draw(4, bbCount);
-        });
+        this.#runStandalonePass(
+          ctx.encoder,
+          this.#passDesc,
+          colorView,
+          undefined,
+          targetW,
+          targetH,
+          ctx.width,
+          ctx.height,
+          (rp) => {
+            rp.setPipeline(pipeline);
+            rp.setBindGroup(0, bg);
+            rp.draw(4, bbCount);
+          },
+        );
       }
       this.lastCoalesced = false;
     }
@@ -499,6 +517,10 @@ export class ExplorerAvatarsPass implements RenderPass {
     desc: GPURenderPassDescriptor,
     colorView: GPUTextureView,
     depthView: GPUTextureView | undefined,
+    internalW: number | undefined,
+    internalH: number | undefined,
+    width: number,
+    height: number,
     drawFn: (rp: GPURenderPassEncoder) => void,
   ): void {
     let rp: GPURenderPassEncoder | null = null;
@@ -506,6 +528,7 @@ export class ExplorerAvatarsPass implements RenderPass {
       this.#colorAttachment.view = colorView;
       if (depthView) this.#suitDepthAttachment.view = depthView;
       rp = encoder.beginRenderPass(desc);
+      applySharedColorViewport(rp, internalW, internalH, width, height);
       drawFn(rp);
     } finally {
       try {

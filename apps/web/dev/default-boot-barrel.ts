@@ -23,8 +23,6 @@ const RESOLVED_WORLD_BOOT_BARREL_ID = `\0${WORLD_BOOT_BARREL_ID}`;
  */
 export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
   'src/atlas-store/boot.ts',
-  'src/audio/soundscape-boot.ts',
-  'src/audio/stings-boot.ts',
   'src/contextual-hud/boot.ts',
   'src/controls-guide/stub.ts',
   'src/first-lap/boot.ts',

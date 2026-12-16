@@ -4,12 +4,7 @@ import { obs } from '@arcward/obs';
 import type { AppOptions, WorkerFactory } from '../../app.ts';
 import { defaultWorkers } from '../../app.ts';
 import { normaliseDpr, parseQualityPresetParam, startQuality } from '../../quality.ts';
-import {
-  browserInfo,
-  classifyFatal,
-  showUnsupported,
-  type UnsupportedReason,
-} from './unsupported.ts';
+import { classifyFatal, type UnsupportedReason } from './classify-fatal.ts';
 
 const MOBILE_PHONE_GEN_WORKERS = 1;
 const MOBILE_TABLET_GEN_WORKERS = 2;
@@ -220,12 +215,19 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
   const unsupported = (reason: UnsupportedReason, detail?: string): void => {
     if (disposed || state.unsupported) return;
     state.unsupported = reason;
-    removeUnsupported = showUnsupported(env.doc, {
-      reason,
-      href: env.href,
-      browser: browserInfo(env.userAgent),
-    });
     safeTierObsEvent('quality.unsupported', detail ? { reason, detail } : { reason });
+    void import('./unsupported.ts')
+      .then(({ browserInfo, showUnsupported }) => {
+        if (disposed) return;
+        removeUnsupported = showUnsupported(env.doc, {
+          reason,
+          href: env.href,
+          browser: browserInfo(env.userAgent),
+        });
+      })
+      .catch(() => {
+        // Isolate lazy overlay import failures when offline or assets rotated.
+      });
   };
 
   boot.workers = wrappedWorkers;

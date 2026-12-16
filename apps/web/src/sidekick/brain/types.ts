@@ -91,7 +91,7 @@ export interface SidekickPlanImage {
   /** Encoded image bytes (matches `@arcward/core` `RenderToMain` `sidekickCapture.webp`). */
   readonly webp: ArrayBuffer;
   readonly mimeType?: 'image/webp' | 'image/png';
-  /** Must be `true` on `/w/` shared worlds (39 §9.1 / #4871) or the picture is omitted. */
+  /** @deprecated Ignored. Shared-world plans never accept images (#6854). */
   readonly sharedWorldFiltered?: boolean;
 }
 

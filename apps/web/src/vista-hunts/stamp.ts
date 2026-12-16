@@ -1,5 +1,6 @@
 // The "vista of the day" stamp drawn onto a solved hunt's postcard. Canvas 2D only: no markup,
 // no images, no external fonts.
+export { vistaPostcardFilename } from './model.ts';
 
 export interface VistaStampText {
   /** The hunt's date, `YYYY-MM-DD`. */
@@ -63,13 +64,4 @@ export function drawVistaStamp(
   } finally {
     ctx.restore();
   }
-}
-
-/** File name of a stamped postcard. */
-export function vistaPostcardFilename(ringName: string, date: string): string {
-  const safe = (ringName || 'ring')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return `arcward-vista-${safe || 'ring'}-${date}.png`;
 }
