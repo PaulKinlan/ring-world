@@ -6,7 +6,7 @@
 
 ## Plan & Three-Way Decision (Design 70)
 
-**Selected Path:** **`WAT_KEEP`** — keep the synchronous zero-import WAT kernel (`3,539 B <= 4,096 B`) because fixed-width SIMD (`f64x2` + `f32x4`, `107` SIMD ops) delivers **1.90x–2.32x** speedup over our 11x-accelerated pure-TS path (`15.5x–25.4x` vs baseline TS) while cutting static linear memory by **`-50.0%` (`16 -> 8` pages, `1,048,576 B -> 524,288 B`, `-512 KiB`)** and disposing to **`0 B` on idle**.
+**Selected Path:** **`WAT_KEEP`** — keep the synchronous zero-import WAT kernel (`3,539 B <= 4,096 B`) because fixed-width SIMD (`f64x2` + `f32x4`, `102` SIMD ops) delivers **1.90x–2.32x** speedup over our 11x-accelerated pure-TS path (`15.5x–25.4x` vs baseline TS) while cutting static linear memory by **`-50.0%` (`16 -> 8` pages, `1,048,576 B -> 524,288 B`, `-512 KiB`)** and disposing to **`0 B` on idle**.
 
 ## Summary of Changes
 
@@ -14,7 +14,7 @@
    - Hoisted local constants (`LOCAL_PART_COUNT`, `LOCAL_INSTANCE_FLOATS`, `LOCAL_PREVIEW_*`, `LOCAL_TILE_BASE_M`, flat `DEFAULT_TINTS_FLAT`), hoisted all batch typed-array references outside hot loops, and removed per-item `_optBPos` aliasing bug (adding dedicated `_deltaPos` fallback scratch after early finite-coordinate guard).
    - Inlined fast `deltaPosS` toroidal wrapping with `safeBuildingDeltaS` overflow fallback and branch-free `clampFinite`.
 2. **Fixed-Width `v128` SIMD + 8-Page Aliased Layout (`packages/render/src/building/wasm/building-kernel.wat`, `wasm.ts`, `bytes.ts`, `wasm.test.ts`):**
-   - Compiled `.wasm`: **`3,539 B <= 4,096 B`** (`107` fixed-width `v128`/`f64x2`/`f32x4`/`i32x4` SIMD ops via `wasm-objdump`, `0` Relaxed SIMD, `0` imports).
+   - Compiled `.wasm`: **`3,539 B <= 4,096 B`** (`102` fixed-width `v128`/`f64x2`/`f32x4`/`i32x4` SIMD ops via `wasm-objdump`, `0` Relaxed SIMD, `0` imports).
    - Shrunk static `(memory (export "mem") 16 16)` (`1,048,576 B`) to **`(memory (export "mem") 8 8)` (`524,288 B`, `-50.0%`)** by aliasing the `256 KiB` region (`1,024..263,167`) across Pass-1 `ts0/s/u` (`4,096`), startup `MESH_VERTS/INDICES`, and Pass-2 `OUT_INST` (`4,096 * 64 B`), while supporting `4,097..8,192` batches via chunked `cull_chunk` + gathered `pack_visible` without shrinking `BUILDING_WASM_MAX_INPUT` (`8,192`) or `BUILDING_WASM_MAX_VISIBLE` (`4,096`).
    - Vectorized `$cull_reset` (`v128.store` zeroing), `$cull_chunk` (`f64x2` paired `delta_pos_s`, `du`, `dh` via `f64x2.promote_low_f32x4`, `dSq <= maxDistSq`, `i64x2.bitmask` fast skip), and `$pack_visible` (`f32x4` clamped `scaleMeta` and tone-jittered PBR `tintSheltered` stored via `v128.store`).
    - Added `BUILDING_WASM_MEMORY_PAGES = 8`, `getBuildingWasmMemoryBytesForTest()` (`524,288 B -> 0 B` idle disposal verified via `disposeBuildingWasmInstance()`), and `6,144`-item chunked-vs-TS parity test in `packages/render/src/building/wasm.test.ts`.
