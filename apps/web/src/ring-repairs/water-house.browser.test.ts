@@ -243,7 +243,9 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(workBtn.hidden).toBe(false);
     expect(workBtn.getAttribute('aria-disabled')).toBe('true');
     expect(workBtn.textContent).toBe('Step outside doorway');
-    await userEvent.click(workBtn);
+    workBtn.focus();
+    await userEvent.keyboard('{Enter}');
+    workBtn.click();
     document
       .querySelector<HTMLButtonElement>(
         '.aw-ring-repairs [data-role="site-prompt"] button[data-action="work"]',
@@ -270,7 +272,7 @@ describe('water-house encounter browser integration (#6499)', () => {
     h.emitView(doorPos, 45, { previewing: true });
     expect(workBtn.getAttribute('aria-disabled')).toBe('true');
     expect(workBtn.textContent).toBe('Exit preview to repair');
-    await userEvent.click(workBtn);
+    workBtn.click();
     expect(h.simSent.some((m) => m.type === 'repairArtificialSegment')).toBe(false);
 
     // Exit preview clock and finish all remaining steps cleanly with keyboard Enter!

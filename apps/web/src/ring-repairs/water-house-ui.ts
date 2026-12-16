@@ -15,15 +15,16 @@ const CSS = `
 .aw-water-house-title{margin:0;font:600 12.5px/1.3 system-ui,-apple-system,sans-serif;color:#d6ebff}
 .aw-water-house-sub{margin:0;font-size:12px;color:#c2d4ea;overflow-wrap:anywhere}
 .aw-water-house-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.aw-water-house button,.aw-water-house-link{box-sizing:border-box;min-height:44px;padding:6px 10px;
+.aw-ui .aw-water-house button,.aw-water-house button,.aw-ui .aw-water-house-link,.aw-water-house-link{box-sizing:border-box;min-height:44px;padding:6px 10px;
   display:inline-flex;align-items:center;justify-content:center;font:600 12px/1.25 system-ui,-apple-system,sans-serif;
   color:#eef4ff;background:rgb(38 72 124 / .72);border:1px solid rgb(156 202 255 / .5);
   border-radius:8px;cursor:pointer;text-decoration:none}
-.aw-water-house button:hover:not([aria-disabled="true"]),.aw-water-house-link:hover{background:rgb(56 98 164 / .88)}
-.aw-water-house button[aria-disabled="true"]{opacity:.58;cursor:not-allowed}
-.aw-water-house button:focus-visible,.aw-water-house-link:focus-visible{
+.aw-ui .aw-water-house button:hover:not([aria-disabled="true"]),.aw-water-house button:hover:not([aria-disabled="true"]),.aw-water-house-link:hover{background:rgb(56 98 164 / .88)}
+.aw-ui .aw-water-house button[aria-disabled="true"],.aw-water-house button[aria-disabled="true"]{opacity:.58;cursor:not-allowed}
+.aw-ui .aw-water-house button:focus-visible,.aw-water-house button:focus-visible,.aw-water-house-link:focus-visible{
   outline:2px solid #9be6ff;outline-offset:2px}
-.aw-water-house-scan{margin:0;padding:6px 8px;border-radius:7px;font-size:12px;line-height:1.4;
+.aw-water-house-scan{margin:0;padding:6px 8px;border-radius:7px;font-size:12px;line-height:1.38;max-height:84px;
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
   color:#e4f1ff;background:rgb(255 255 255 / .06);border:1px solid rgb(156 202 255 / .24);overflow-wrap:anywhere}
 .aw-water-house [role="status"]{margin:0;min-height:1.3em;font-size:12px;color:#bfecc8;overflow-wrap:anywhere}
 .aw-water-house[hidden],.aw-water-house [hidden],
@@ -35,8 +36,8 @@ body:has(.aw-ui.aw-clean) .aw-water-house,.aw-ui.aw-clean .aw-water-house,.aw-cl
 }
 @media (forced-colors:active){
   .aw-water-house{background:Canvas;color:CanvasText;border:1px solid ButtonText}
-  .aw-water-house button,.aw-water-house button:hover:not([aria-disabled="true"]),.aw-water-house-link,.aw-water-house-link:hover{background:ButtonFace;color:ButtonText;border:1px solid ButtonText}
-  .aw-water-house button:focus-visible,.aw-water-house-link:focus-visible{outline:2px solid Highlight;outline-offset:2px}
+  .aw-ui .aw-water-house button,.aw-ui .aw-water-house button:hover:not([aria-disabled="true"]),.aw-water-house button,.aw-water-house button:hover:not([aria-disabled="true"]),.aw-water-house-link,.aw-water-house-link:hover{background:ButtonFace;color:ButtonText;border:1px solid ButtonText}
+  .aw-ui .aw-water-house button:focus-visible,.aw-water-house button:focus-visible,.aw-water-house-link:focus-visible{outline:2px solid Highlight;outline-offset:2px}
   .aw-water-house-scan{border:1px solid CanvasText}
 }
 `;

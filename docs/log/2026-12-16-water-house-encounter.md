@@ -16,9 +16,16 @@
 
 ## Verification
 
-- Stage 1 (`--browser=none`, `0` Chromium, code commit `cbd3d2950`):
-  - `pnpm exec biome check apps/web/src/ring-repairs/`: passed (`9` files clean).
-  - `pnpm --filter @arcward/web exec vitest run --project node src/save-registry/stores.test.ts src/ring-repairs/model.test.ts src/ring-repairs/water-house.test.ts`: `3/3` files, `13/13` tests passed (`water-house.test.ts` `4/4`, `model.test.ts` `5/5`, `save-registry/stores.test.ts` `4/4`).
-  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: `pnpm check passed on cbd3d2950 in 32 s` (`repo checks: 3.9 s`, `typecheck/lint/Node tests/build (affected): 27.5 s`, `@arcward/web:test:node`: `478/478` files / `2,916/2,916` tests, `bundle-budget: passed`).
+- **Stage 1 (`--browser=none`, `0` Chromium):**
+  - `biome check apps/web/src/ring-repairs/`: passed (`10/10` files clean).
+  - `pnpm --filter @arcward/web exec vitest run --project node src/save-registry/stores.test.ts src/ring-repairs/model.test.ts src/ring-repairs/water-house.test.ts`: `3/3` files, `14/14` tests passed.
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `cbd3d2950` in `32 s` and `e0dd81986` in `32 s` (`24/24` repo checks in `3.3 s`, `@arcward/web:test:node` `478/478` files / `2,917` tests, `bundle-budget: passed`).
   - `pnpm --filter @arcward/tool-check test`: `31/31` files, `233/233` tests passed.
-- Stage 2 (browser/WebGPU checks + hardware verification): pending `[chromium-slot]` grant after Stage-1 verifier audit.
+- **Stage 2 (Chromium + real WebGPU hardware verification):**
+  - Targeted Playwright browser suite (`pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/ring-repairs/water-house.browser.test.ts src/ring-repairs/ring-repairs.browser.test.ts`): `2/2` files, `8/8` tests passed in `2.89 s` (`water-house.browser.test.ts` `3/3`, `ring-repairs.browser.test.ts` `5/5`).
+  - Live WebGPU page run (Chromium headless WebGPU `--enable-unsafe-webgpu`, adapter `vendor: apple`, `architecture: metal-3`, viewport `768x432`, quality `q=low`, `flags=hero-landmarks,ring-repairs`, `look=180,-0.6`, `alt=1.7`, `t=0.35`, zero PNGs committed per `#5306`):
+    - Bare `/` route: `0` `.aw-water-house` DOM nodes, `0` console/page errors.
+    - Threshold arrival `/r/sill-weir/fon-bol/21.855,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2&q=low&flags=hero-landmarks,ring-repairs`: `.aw-water-house` docked in `.aw-area.aw-bottom-left` (`left: 8, top: 133.6, right: 316, bottom: 325.5`, `phase: threshold`), `136 px` clear horizontally of expanded fresh-profile `.aw-p-telemetry-notice` (`left: 452, top: 157.2, right: 760, bottom: 424`), `44 px` touch-target buttons (`Scan inlet`, `Isolate bus (0/4)`), `display: none` in `.aw-clean`, `0` console/page errors.
+    - Ridge approach `/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2&q=low&flags=hero-landmarks,ring-repairs`: `phase: distant`, `Dry valley channel · 900 m straight ahead`.
+  - **Honest sample-size & human-trial note:** Automated functional, layout, and live WebGPU checks (`n = 1` automated browser session on `apple · metal-3`) pass; first-time unaided human usability sample size is `n = 0` so the 4/5 human-player target remains an outstanding human trial on the Cloudflare Worker preview URL (`Workers Builds: arcward` preview + `/r/sill-weir/fon-bol/22.745,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2&q=low&flags=hero-landmarks,ring-repairs` and `/r/sill-weir/fon-bol/21.855,-29.768?t=0.35&look=180,-0.6&alt=1.7&class=small&terrainVersion=2&q=low&flags=hero-landmarks,ring-repairs`).
+  - Full `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on final merged head: pending completion below.
