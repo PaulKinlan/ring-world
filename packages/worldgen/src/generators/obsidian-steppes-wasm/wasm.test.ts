@@ -15,9 +15,11 @@ import { resolveWat2Wasm } from './build.ts';
 import { OBSIDIAN_STEPPES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeObsidianSteppesWasmBase64,
+  disposeObsidianSteppesWasmInstance,
   evalObsidianSteppesTileWasm,
   getObsidianSteppesTileRuntime,
   getObsidianSteppesWasmBytes,
+  getObsidianSteppesWasmMemoryBytesForTest,
   getObsidianSteppesWasmModule,
   OBSIDIAN_STEPPES_WASM_MAX_BYTES,
   OBSIDIAN_STEPPES_WASM_MAX_PAGES,
@@ -377,5 +379,57 @@ describe('obsidian-steppes-kernel WAT/WASM module for obsidian-steppes-v1 (Refs 
 
     // Rule-9 absolute normalisedMs cap only (real budget 20 ms -> 10x CI cap 200 ms; zero wall-clock ratio assertions).
     expect(wasmBudget.normalisedMs).toBeLessThan(200);
+  });
+
+  it('releases linear memory to 0 B after idle timeout, rejects mem.grow past 2 pages, and meets L6 budget', async () => {
+    resetObsidianSteppesWasmForTest();
+    expect(getObsidianSteppesWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    try {
+      const { spec } = ringSpecFromName('obsidian-idle', {
+        ...presets.small,
+        generator: 'obsidian-steppes-v1',
+      });
+      const ctx = ringContext(spec);
+      const first = obsidianSteppesV1Generator.generateTile(ctx, { level: 0, ts: 14, tu: 0 });
+      expect(getObsidianSteppesWasmMemoryBytesForTest()).toBe(
+        OBSIDIAN_STEPPES_WASM_MAX_PAGES * 65_536,
+      );
+
+      const rt = getObsidianSteppesTileRuntime(ctx, 8);
+      expect(rt).not.toBeNull();
+      expect(() => rt?.exports.mem.grow(1)).toThrow(RangeError);
+
+      vi.advanceTimersByTime(999);
+      expect(getObsidianSteppesWasmMemoryBytesForTest()).toBe(
+        OBSIDIAN_STEPPES_WASM_MAX_PAGES * 65_536,
+      );
+      vi.advanceTimersByTime(1);
+      expect(getObsidianSteppesWasmMemoryBytesForTest()).toBe(0);
+
+      const second = obsidianSteppesV1Generator.generateTile(ctx, { level: 0, ts: 14, tu: 0 });
+      expect(getObsidianSteppesWasmMemoryBytesForTest()).toBe(
+        OBSIDIAN_STEPPES_WASM_MAX_PAGES * 65_536,
+      );
+      expect(second.heights).toEqual(first.heights);
+      expect(second.material).toEqual(first.material);
+
+      disposeObsidianSteppesWasmInstance();
+      expect(getObsidianSteppesWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const { spec: perfSpec } = ringSpecFromName('obsidian-perf-l6', {
+      ...presets.small,
+      generator: 'obsidian-steppes-v1',
+    });
+    const perfCtx = ringContext(perfSpec);
+    const l6Key = { level: 6, ts: 14, tu: 0 };
+    const l6Wasm = await measureBudget(() => {
+      obsidianSteppesV1Generator.generateTile(perfCtx, l6Key);
+    });
+    expect(l6Wasm.normalisedMs).toBeLessThan(200);
   });
 });

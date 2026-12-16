@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { OBSIDIAN_STEPPES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const OBSIDIAN_STEPPES_WASM_MAX_BYTES = 4096;
@@ -158,11 +159,24 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: ObsidianSteppesWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeObsidianSteppesWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function getObsidianSteppesWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
 export function setObsidianSteppesWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetObsidianSteppesWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -203,7 +217,10 @@ export function getObsidianSteppesWasmModule(): WebAssembly.Module | null {
 
 function getOrCreateRuntime(): ObsidianSteppesWasmRuntime | null {
   if (disabledForTest) return null;
-  if (cachedRuntime !== null) return cachedRuntime;
+  if (cachedRuntime !== null) {
+    idleController.touch();
+    return cachedRuntime;
+  }
   const mod = getObsidianSteppesWasmModule();
   if (!mod) return null;
   try {
@@ -245,6 +262,7 @@ function getOrCreateRuntime(): ObsidianSteppesWasmRuntime | null {
       platSeed: null,
       ridgedSeed: null,
     };
+    idleController.touch();
     return cachedRuntime;
   } catch {
     return null;
@@ -397,6 +415,7 @@ export function evalObsidianSteppesTileWasm(
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
 
+  idleController.touch();
   return {
     heights,
     material,
