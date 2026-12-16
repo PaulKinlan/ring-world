@@ -465,6 +465,12 @@ describe('water-house encounter browser integration (#6499)', () => {
     expect(whRect.right).toBeLessThanOrEqual(768);
     expect(whRect.bottom).toBeLessThanOrEqual(432);
 
+    // The HUD styles inline buttons. Verify actual layout, not only the hidden property.
+    const visibleActions = () =>
+      Array.from(wh.querySelectorAll<HTMLElement>('[data-action]'))
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => el.dataset.action);
+    expect(visibleActions()).toEqual(['wh-scan', 'wh-work']);
     const actionEls = Array.from(
       wh.querySelectorAll<HTMLElement>('button:not([hidden]), a:not([hidden])'),
     );
@@ -498,5 +504,12 @@ describe('water-house encounter browser integration (#6499)', () => {
       expect(rect.top).toBeGreaterThanOrEqual(card.top);
       expect(rect.bottom).toBeLessThanOrEqual(card.bottom);
     }
+
+    const work = wh.querySelector<HTMLButtonElement>('[data-action="wh-work"]');
+    for (let step = 1; step <= 4; step++) {
+      work?.click();
+      h.emitView(siteDoorPos(spec, 'ls-8'), step * 20);
+    }
+    expect(visibleActions()).toEqual(['wh-scan', 'wh-look-arch', 'wh-replay']);
   });
 });

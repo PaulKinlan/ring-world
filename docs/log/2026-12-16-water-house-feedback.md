@@ -14,3 +14,10 @@ after routing the nearby prompt and completion through the encounter. Reproduce
 with `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/ring-repairs/water-house.browser.test.ts src/ring-repairs/ring-repairs.browser.test.ts`.
 These tests cover DOM interaction and controller state. No human trial or
 GPU performance measurement was performed.
+
+At 768×432 in local Vite, Chromium on SwiftShader, four Enter presses
+completed the repair and moved focus to Look at arch. The mounted HUD still
+displayed controls with the hidden attribute. A layout regression test saw
+Set course and Look at arch before completion. With the scoped CSS fix,
+only Scan and Work occupy space on arrival. After completion only Scan,
+Look at arch and Replay occupy space. Both suites passed (9 tests).
