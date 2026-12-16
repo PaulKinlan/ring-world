@@ -3,7 +3,7 @@
 - **Date:** 2026-12-16
 - **Issue:** Closes `#6993` (Refs `#5374`)
 - **Author:** `[antigravity worker]`
-- **Branch:** `antigravity/web-digging-boot-split-6993` (off `origin/main@4d1f5d1a3`, merged `origin/main@3d80b2b09`)
+- **Branch:** `antigravity/web-digging-boot-split-6993` (off `origin/main@4d1f5d1a3`, merged `origin/main@3b305a8ef`)
 
 ## Summary of Changes
 
@@ -21,5 +21,5 @@ Split `apps/web/src/digging/boot.ts` (`1,689` LOC) into cohesive, strictly acycl
 
 - `pnpm --filter @arcward/web exec vitest run --project node src/digging/ src/flags/clean-view-coverage.test.ts src/m2-m6-boot-guards-p2.test.ts src/shared-edits/player-tools.test.ts src/skeleton/bare-launchers.test.ts`: `8/8` test files, `38/38` tests passed (`6.67s`).
 - `pnpm --filter @arcward/web typecheck` and `node tools/check/src/cli.ts`: passed (`24/24` repo checks).
-- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `c3533299f` in `40 s` (`repo checks: passed in 3.1 s`; `@arcward/web:test:node`: `489` files / `2,953` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
-- Stage-2 Chromium + full `pnpm check --strict`: pending `[chromium-slot]` grant.
+- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `b8823ed2a` in `51 s` (`repo checks: passed in 4.3 s`; `@arcward/web:test:node`: `490` files / `2,955` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
+- Stage-2 Chromium + full `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict`: passed on merged head `c03faf28f` in `148 s` (`repo checks: passed in 6.3 s`; `@arcward/tool-check:test:node`: `33` files / `241` tests passed; `@arcward/web:test:node`: `491` files / `2,957` tests passed; `@arcward/collector:test:browser` passed; `@arcward/web` `chromium-isolated`: `147/147` files / `517/517` tests passed; copy fallback: `22 passed | 1 skipped (23)` files / `76 passed | 2 skipped (78)` tests; `browser tests (full): passed in 100.8 s`; `bundle-budget: passed`).
