@@ -23,6 +23,12 @@ import {
   type VisibilityButtonSnapshot,
 } from './visibility.ts';
 
+import { checkRepairs, checkSpectator, timedProbe } from './probes.ts';
+import { freshExchange } from './analyze.ts';
+
+const passed = { status: 'passed', elapsedMs: 10 } as const;
+const probes = { reconnect: passed, repairsSnapshot: passed, spectatorDenied: {status:'skipped',elapsedMs:0} } as const;
+
 const CANONICAL_KEY = '1-dev:06f9abcd:aeac1234';
 const ENCODED_KEY = encodeURIComponent(CANONICAL_KEY);
 
@@ -121,6 +127,39 @@ function greenSockets(ringKeyEncoded = ENCODED_KEY): CapturedWsConnection[] {
   ];
 }
 
+describe('post-boot probes', () => {
+  it('requires new poses on both primary sockets after the reconnect checkpoint', () => {
+    const before = greenSockets();
+    const fresh = freshExchange(before);
+    expect(fresh(before)).toBe(false);
+    const after = before.map(s=>({...s, sentBinaryLengths:[...s.sentBinaryLengths,44],receivedBinaryLengths:[...s.receivedBinaryLengths,44]}));
+    expect(fresh(after)).toBe(true);
+    expect(fresh(after.map(s=>s.player==='a'?s:before.find(b=>b.socketId===s.socketId) ?? s))).toBe(false);
+    expect(fresh(after.map(s=>s.player==='a'?s:{...s,url:s.url.replace('254','255')}))).toBe(false);
+  });
+  it('compares both documents and the first SSE snapshot, rejecting wrong rings and stale totals', () => {
+    const faults = [{id:'ls-8',workDone:4,workNeeded:15}];
+    const doc = {ring:{ringKey:CANONICAL_KEY},faults};
+    const event = `id: 1\nevent: snapshot\ndata: ${JSON.stringify({ringKey:CANONICAL_KEY,faults})}\n\n`;
+    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event)).not.toThrow();
+    expect(()=>checkRepairs(CANONICAL_KEY,doc,{...doc,faults:[]},event)).toThrow();
+    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event.replace('snapshot','repairProgress')+event)).toThrow();
+    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event.replace(CANONICAL_KEY,'other'))).toThrow();
+    expect(()=>checkRepairs(CANONICAL_KEY,doc,doc,event.replace('Done":4','Done":8'))).toThrow();
+  });
+  it('requires a cookie-free read_only rejection and records probe failures', async () => {
+    expect(()=>checkSpectator(403,{code:'read_only'},false)).not.toThrow();
+    expect(()=>checkSpectator(403,{code:'read_only'},true)).toThrow();
+    expect(()=>checkSpectator(403,{code:'other'},false)).toThrow();
+    const result=await timedProbe(async()=>checkSpectator(201,{code:'read_only'},false));
+    expect(result.status).toBe('failed');
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(0);
+    const input={targetUrl:'https://arcward.app/w/a',policy:greenPolicy(),health:null,requests:greenRequests(),sockets:greenSockets(),playerUi:{a:baseUi(),b:baseUi()},writeResult:{status:'skipped' as const,reason:'read-only'},elapsedMs:12};
+    expect(analyzeTwoPlayerTraffic({...input,probes:{...probes,reconnect:result}}).ok).toBe(false);
+    expect(analyzeTwoPlayerTraffic({...input,probes:{...probes,repairsSnapshot:result}}).ok).toBe(false);
+  });
+});
+
 describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
   it('parses valid /w/ URL, merges --flags cleanly, and rejects non-/w/ or conflicting flags', () => {
     const parsed = parseTwoPlayerArgs([
@@ -204,6 +243,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
       policy: greenPolicy('read-only'),
       health: { env: 'prod', isolation: 'enforce' },
+      probes,
       requests: greenRequests(),
       sockets: greenSockets(),
       playerUi: { a: baseUi(), b: baseUi() },
@@ -251,6 +291,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       policy: greenPolicy('read-only'),
       health: { env: 'prod' },
       requests: [...greenRequests(), splitReq, leakReq],
+      probes,
       sockets: brokenSockets,
       playerUi: { a: baseUi(), b: baseUi() },
       writeResult: { status: 'skipped', reason: 'read-only' },
@@ -274,6 +315,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       url: `https://arcward.app/_/w/${ENCODED_KEY}/presence/heartbeat`,
     };
     const passiveOk = analyzeTwoPlayerTraffic({
+      probes,
       targetUrl: 'https://arcward.app/w/delvor-furraszen',
       policy: greenPolicy('read-only'),
       health: null,
@@ -292,6 +334,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       postData: JSON.stringify({ authorId: 'explorer-local' }),
     };
     const mutated = analyzeTwoPlayerTraffic({
+      probes,
       targetUrl: 'https://arcward.app/w/delvor-furraszen',
       policy: greenPolicy('read-only'),
       health: null,
@@ -332,6 +375,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       requests: greenRequests(),
       sockets: greenSockets(),
       playerUi: { a: baseUi(), b: baseUi() },
+      probes: {...probes,spectatorDenied:passed},
       writeResult: writePass,
       elapsedMs: 2500,
     });
@@ -349,6 +393,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       requests: greenRequests(),
       sockets: lowSummarySockets,
       playerUi: { a: baseUi(), b: baseUi() },
+      probes: {...probes,spectatorDenied:passed},
       writeResult: { ...writePass, status: 'failed' },
       elapsedMs: 2500,
     });
@@ -504,6 +549,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
 
     // Fresh read-only traffic check passes when both players start public with zero clicks.
     const freshReadOnlyReport = analyzeTwoPlayerTraffic({
+      probes,
       targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
       policy: greenPolicy('read-only'),
       health: { env: 'prod', isolation: 'enforce' },
