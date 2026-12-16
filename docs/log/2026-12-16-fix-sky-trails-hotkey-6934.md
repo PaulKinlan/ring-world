@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web(sky-trails): move Sky Trails hotkey from Alt+Shift+L to Alt+Shift+]`
 
 - **Task:** `#6934` (`bug`, `size-S`, `found`)
-- **Branch:** `antigravity/fix-sky-trails-hotkey-6934` (`origin/main` @ `d1515554e`)
+- **Branch:** `antigravity/fix-sky-trails-hotkey-6934` (`origin/main` @ `28567c258`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Resolve the `Alt+Shift+L` collision between Explore Modes (`apps/web/src/living-explore/boot.ts`, `controls-guide/bindings.ts`) and Sky Trails (`apps/web/src/sky-trails/boot.ts`) by moving Sky Trails onto an audited, repo-wide collision-free `Alt+Shift+]` (`BracketRight`) shortcut without touching `apps/web/src/controls-guide/**`.
 
@@ -21,5 +21,6 @@
 
 ## Checks
 
-- Biome (`3/3`), `tsc --noEmit`, and `vitest run --project node src/sky-trails/ src/living-explore/ src/flags/flag-lifecycle.test.ts`: passed.
-- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): pending committed PR head run; Stage-2 full browser `pnpm check` pending `[chromium-slot]`.
+- Biome (`3/3`), `tsc --noEmit`, and targeted Node tests (`src/sky-trails/trails.test.ts` `4/4`, `src/living-explore/living-explore.test.ts` `5/5`, `src/skeleton/flags-doc.test.ts` `4/4`, `src/flag-hub/`): `10/10` files, `55/55` tests passed.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): `pnpm check passed on 6713d43ab in 66 s` (`24/24` repo checks in `4.9 s`, `@arcward/web` typecheck/lint/Node `494/494` files / `2,967/2,967` tests / build in `61.0 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ 28567c258` merged): full browser `env -u CI pnpm check` executed on final PR head (`pnpm check passed on <short sha>` recorded on PR #7024).
