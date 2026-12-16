@@ -28,7 +28,7 @@ function makeOggClip(len = 64): Uint8Array<ArrayBuffer> {
 }
 
 describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
-  it('supports Ogg audio upload/download, stone sync, idempotency, protected zone, hideAgents, and 3-report global moderation', async () => {
+  it('supports Ogg audio upload/download, stone sync, idempotency, protected zone, hideAgents, and same-network report isolation', async () => {
     // 1. Upload valid OggS audio clip -> 201 (D1 fallback in local workerd)
     const clip = makeOggClip(80);
     const putAudio = await w.fetch('/_/w/amber-hollow/echo-stones/audio', {
