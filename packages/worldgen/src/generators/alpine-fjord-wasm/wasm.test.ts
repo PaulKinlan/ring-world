@@ -17,9 +17,11 @@ import {
   ALPINE_FJORD_WASM_MAX_BYTES,
   ALPINE_FJORD_WASM_MAX_PAGES,
   decodeAlpineFjordWasmBase64,
+  disposeAlpineFjordWasm,
   evalAlpineFjordTileWasm,
   getAlpineFjordTileRuntime,
   getAlpineFjordWasmBytes,
+  getAlpineFjordWasmMemoryBytesForTest,
   getAlpineFjordWasmModule,
   resetAlpineFjordWasmForTest,
   setAlpineFjordWasmDisabledForTest,
@@ -104,18 +106,22 @@ function expectTileParity(
 
 describe('alpine-fjord-kernel WAT/WASM module for alpine-fjord-v1 (Refs #736, #2219)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setAlpineFjordWasmDisabledForTest(false);
     resetAlpineFjordWasmForTest();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
+  it('is valid, <= 4,096 B, fixed-width SIMD only, zero-import, static <= 2-page memory (0 memory.grow), atob/Buffer-free, and passes --check', () => {
     const watSrc = readFileSync(join(wasmDir, 'alpine-fjord-kernel.wat'), 'utf8');
-    expect(stripWatComments(watSrc)).not.toContain('memory.grow');
+    const cleanWat = stripWatComments(watSrc);
+    expect(cleanWat).not.toContain('memory.grow');
+    expect(cleanWat).not.toContain('relaxed');
+    expect(cleanWat).toMatch(/\b(v128|i32x4|f64x2)\./);
     expect(watSrc).toContain('(memory (export "mem") 2 2)');
 
     const rtSrc = stripTsComments(readFileSync(join(wasmDir, 'runtime.ts'), 'utf8'));
-    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b/);
+    expect(rtSrc).not.toMatch(/\batob\b|\bBuffer\b|\bDate\.now\b/);
     const genSrc = stripTsComments(readFileSync(join(wasmDir, '../alpine-fjord-v1.ts'), 'utf8'));
     expect(genSrc).not.toMatch(/\batob\b|\bBuffer\b/);
 
@@ -254,5 +260,32 @@ describe('alpine-fjord-kernel WAT/WASM module for alpine-fjord-v1 (Refs #736, #2
       `[alpine-fjord-wasm] L0 tile: wasm=${wasmM.ms.toFixed(3)} ms (norm=${wasmM.normalisedMs.toFixed(3)} ms, factor=${wasmM.runnerFactor.toFixed(2)}) vs ts=${tsM.ms.toFixed(3)} ms (~${(tsM.ms / Math.max(wasmM.ms, 1e-6)).toFixed(1)}x info; real budget 20 ms, Rule-9 10x cap 200 ms)`,
     );
     expect(wasmM.normalisedMs).toBeLessThan(200);
+  });
+
+  it('releases linear memory to 0 B after idle timeout and preserves 0-ULP parity on re-instantiation', () => {
+    resetAlpineFjordWasmForTest();
+    expect(getAlpineFjordWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    const { spec } = ringSpecFromName('fjord-idle', {
+      ...presets.small,
+      generator: 'alpine-fjord-v1',
+    });
+    const ctx = ringContext(spec);
+    const first = alpineFjordV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 0 });
+    expect(getAlpineFjordWasmMemoryBytesForTest()).toBe(ALPINE_FJORD_WASM_MAX_PAGES * 65_536);
+
+    vi.advanceTimersByTime(999);
+    expect(getAlpineFjordWasmMemoryBytesForTest()).toBe(ALPINE_FJORD_WASM_MAX_PAGES * 65_536);
+    vi.advanceTimersByTime(1);
+    expect(getAlpineFjordWasmMemoryBytesForTest()).toBe(0);
+
+    const second = alpineFjordV1Generator.generateTile(ctx, { level: 0, ts: 5, tu: 0 });
+    expect(getAlpineFjordWasmMemoryBytesForTest()).toBe(ALPINE_FJORD_WASM_MAX_PAGES * 65_536);
+    expect(second.heights).toEqual(first.heights);
+    expect(second.material).toEqual(first.material);
+
+    disposeAlpineFjordWasm();
+    expect(getAlpineFjordWasmMemoryBytesForTest()).toBe(0);
   });
 });
