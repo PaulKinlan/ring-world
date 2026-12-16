@@ -25,14 +25,14 @@ import {
 } from './trails.ts';
 
 describe('SkyTrailsPass (Node)', () => {
-  it('auto-discovers cleanly behind ?flags=sky-trails at PASS_ORDER.clouds + 38 (348)', () => {
+  it('auto-discovers cleanly behind ?flags=sky-trails at PASS_ORDER.clouds + 43 (353)', () => {
     const all = [{ id: 'sky-trails', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sky-trails')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sky-trails')).toBe(true);
     const pass = createSkyTrailsPass();
     expect(pass.name).toBe('sky-trails');
     expect(pass.order).toBe(SKY_TRAILS_PASS_ORDER);
-    expect(SKY_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 38);
+    expect(SKY_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 43);
     expect(SKY_TRAIL_SHIMMER_HZ).toBeLessThanOrEqual(0.3);
   });
 

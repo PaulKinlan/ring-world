@@ -1,6 +1,6 @@
-;; Hand-written WebAssembly Text (WAT) live terrain/water-coupled craft RK2 kernel
-;; for packages/sim/src/craft/step.ts (issues #736, #2329).
-;;
+;; Hand-written fixed-width SIMD WebAssembly Text (WAT) live terrain/water-coupled craft RK2 kernel
+;; for packages/sim/src/craft/step.ts (issues #736, #2329, #6811).
+;; Uses f64x2/v128 fixed-width SIMD (0 Relaxed SIMD opcodes) on horizontal [S, U] accel/vel/clamp/stores.
 ;; Zero external imports, strictly <= 4,096 bytes for synchronous compilation everywhere.
 ;; Linear memory ABI (1 x 64 KiB page, f64[0..90]):
 ;;   0..13  : [R, C, tilesAround, omega, gMps2, maxU, maxH, atmoD0, topM, scaleH, fadeStart, maxSpeed, dtS, isFly]
@@ -19,9 +19,9 @@
 
   (global $Z f64 (f64.const 0.0))
   (global $ONE f64 (f64.const 1.0))
+  (global $Z2 v128 (v128.const f64x2 0.0 0.0))
 
-  (global $g_aS (mut f64) (f64.const 0.0))
-  (global $g_aU (mut f64) (f64.const 0.0))
+  (global $g_aSU (mut v128) (v128.const f64x2 0.0 0.0))
   (global $g_aH (mut f64) (f64.const 0.0))
   (global $g_rotAH (mut f64) (f64.const 0.0))
   (global $g_wTs0 (mut f64) (f64.const 0.0))
@@ -31,15 +31,12 @@
   (global $g_s (mut f64) (f64.const 0.0))
   (global $g_u (mut f64) (f64.const 0.0))
   (global $g_h (mut f64) (f64.const 0.0))
-  (global $g_vS (mut f64) (f64.const 0.0))
-  (global $g_vU (mut f64) (f64.const 0.0))
+  (global $g_vSU (mut v128) (v128.const f64x2 0.0 0.0))
   (global $g_vH (mut f64) (f64.const 0.0))
-  (global $g_prevVS (mut f64) (f64.const 0.0))
-  (global $g_prevVU (mut f64) (f64.const 0.0))
+  (global $g_prevVSU (mut v128) (v128.const f64x2 0.0 0.0))
   (global $g_prevVH (mut f64) (f64.const 0.0))
   (global $g_mH (mut f64) (f64.const 0.0))
-  (global $g_mVS (mut f64) (f64.const 0.0))
-  (global $g_mVU (mut f64) (f64.const 0.0))
+  (global $g_mVSU (mut v128) (v128.const f64x2 0.0 0.0))
   (global $g_mVH (mut f64) (f64.const 0.0))
   (global $g_isFly (mut i32) (i32.const 0))
   (global $g_boost (mut i32) (i32.const 0))
@@ -63,8 +60,15 @@
       (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $t)))))
 
   (func $clamp_vel (param $v f64) (result f64)
-    (if (i32.eqz (call $is_fin (local.get $v))) (then (return (global.get $Z))))
-    (f64.max (f64.const -10000000.0) (f64.min (f64.const 10000000.0) (local.get $v))))
+    (f64x2.extract_lane 0 (call $clamp_vel2 (f64x2.splat (local.get $v)))))
+
+  (func $clamp_vel2 (param $v v128) (result v128)
+    (local $lim v128)
+    (local.set $lim (f64x2.splat (f64.const 10000000.0)))
+    (v128.bitselect
+      (f64x2.max (f64x2.neg (local.get $lim)) (f64x2.min (local.get $lim) (local.get $v)))
+      (global.get $Z2)
+      (f64x2.eq (f64x2.sub (local.get $v) (local.get $v)) (global.get $Z2))))
 
   (func $floor_mod (param $x f64) (param $m f64) (result f64)
     (local $r f64)
@@ -136,23 +140,26 @@
       (f64.sub (global.get $ONE)
         (call $cubic (f64.div (f64.sub (local.get $h) (local.get $fadeStart)) (f64.sub (local.get $topM) (local.get $fadeStart)))))))
 
-  (func $eval_accel (param $h f64) (param $vS f64) (param $vU f64) (param $vH f64) (param $supH f64) (param $aheadSupH f64)
-    (local $R f64) (local $omega f64) (local $rEff f64) (local $vT f64)
-    (local $aS f64) (local $aU f64) (local $aH f64)
+  (func $eval_accel (param $h f64) (param $vSU v128) (param $vH f64) (param $supH f64) (param $aheadSupH f64)
+    (local $R f64) (local $omega f64) (local $rEff f64) (local $vS f64) (local $vU f64) (local $vT f64)
+    (local $aSU v128) (local $aH f64)
     (local $targetSpeed f64) (local $cy f64) (local $sy f64) (local $vFwd f64) (local $vLat f64)
     (local $maxFwdA f64) (local $aFwd f64) (local $aLat f64)
-    (local $effSupH f64) (local $slopeVelH f64) (local $hSpd f64) (local $leadM f64) (local $rawRise f64) (local $rawSlope f64) (local $effSlope f64)
+    (local $effSupH f64) (local $slopeVelH f64) (local $vSq v128) (local $hSpd f64) (local $leadM f64) (local $rawRise f64) (local $rawSlope f64) (local $effSlope f64)
     (local $targetH f64) (local $altAbove f64) (local $cushionW f64) (local $hOmega f64) (local $rawHover f64) (local $minHover f64)
     (local $rho f64) (local $drag f64) (local $liftAuth f64) (local $thrustMag f64) (local $boostMag f64) (local $hasThrust i32)
 
     (local.set $R (global.get $g_R))
     (local.set $omega (f64.load (i32.const 24)))
     (local.set $rEff (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $h))))
+    (local.set $vS (f64x2.extract_lane 0 (local.get $vSU)))
+    (local.set $vU (f64x2.extract_lane 1 (local.get $vSU)))
     (local.set $vT (f64.add (f64.mul (local.get $omega) (local.get $rEff)) (local.get $vS)))
-    (local.set $aS
-      (f64.add (f64.mul (f64.mul (f64.const 2.0) (local.get $omega)) (local.get $vH))
-        (f64.div (f64.mul (local.get $vS) (local.get $vH)) (local.get $rEff))))
-    (local.set $aU (global.get $Z))
+    (local.set $aSU
+      (f64x2.replace_lane 0
+        (global.get $Z2)
+        (f64.add (f64.mul (f64.mul (f64.const 2.0) (local.get $omega)) (local.get $vH))
+          (f64.div (f64.mul (local.get $vS) (local.get $vH)) (local.get $rEff)))))
     (local.set $aH (f64.div (f64.neg (f64.mul (local.get $vT) (local.get $vT))) (local.get $rEff)))
     (global.set $g_rotAH (local.get $aH))
 
@@ -170,14 +177,23 @@
               (f64.mul (f64.sub (f64.mul (f64.load (i32.const 304)) (local.get $targetSpeed)) (local.get $vFwd))
                 (select (f64.const 3.2) (f64.const 2.2) (global.get $g_boost))))))
         (local.set $aLat (f64.mul (f64.sub (f64.mul (f64.load (i32.const 312)) (local.get $targetSpeed)) (local.get $vLat)) (f64.load (i32.const 200))))
-        (local.set $aS (f64.add (local.get $aS) (f64.sub (f64.mul (local.get $aFwd) (local.get $cy)) (f64.mul (local.get $aLat) (local.get $sy)))))
-        (local.set $aU (f64.add (local.get $aU) (f64.add (f64.mul (local.get $aFwd) (local.get $sy)) (f64.mul (local.get $aLat) (local.get $cy)))))
+        (local.set $aSU
+          (f64x2.add
+            (local.get $aSU)
+            (f64x2.sub
+              (f64x2.mul (v128.load (i32.const 320)) (f64x2.splat (local.get $aFwd)))
+              (f64x2.mul
+                (f64x2.replace_lane 1
+                  (f64x2.splat (local.get $sy))
+                  (f64.neg (local.get $cy)))
+                (f64x2.splat (local.get $aLat))))))
 
         (local.set $effSupH (local.get $supH))
         (local.set $slopeVelH (global.get $Z))
         (if (f64.ne (f64.load (i32.const 568)) (global.get $Z))
           (then
-            (local.set $hSpd (f64.sqrt (f64.add (f64.mul (local.get $vS) (local.get $vS)) (f64.mul (local.get $vU) (local.get $vU)))))
+            (local.set $vSq (f64x2.mul (local.get $vSU) (local.get $vSU)))
+            (local.set $hSpd (f64.sqrt (f64.add (f64x2.extract_lane 0 (local.get $vSq)) (f64x2.extract_lane 1 (local.get $vSq)))))
             (if (i32.and (i32.and (call $is_fin (local.get $hSpd)) (f64.gt (local.get $hSpd) (f64.const 5.0)))
                   (f64.gt (local.get $aheadSupH) (local.get $supH)))
               (then
@@ -214,8 +230,7 @@
         (if (f64.gt (local.get $rho) (global.get $Z))
           (then
             (local.set $drag (f64.mul (f64.load (i32.const 208)) (local.get $rho)))
-            (local.set $aS (f64.sub (local.get $aS) (f64.mul (local.get $drag) (local.get $vS))))
-            (local.set $aU (f64.sub (local.get $aU) (f64.mul (local.get $drag) (local.get $vU))))
+            (local.set $aSU (f64x2.sub (local.get $aSU) (f64x2.mul (f64x2.splat (local.get $drag)) (local.get $vSU))))
             (local.set $aH (f64.sub (local.get $aH) (f64.mul (local.get $drag) (local.get $vH))))
             (if (i32.and (f64.eq (f64.load (i32.const 352)) (global.get $Z)) (call $is_fin (global.get $g_rotAH)))
               (then
@@ -233,11 +248,9 @@
                   (if (result f64) (f64.lt (local.get $rho) (f64.const 0.05))
                     (then (f64.add (local.get $boostMag) (f64.mul (f64.sub (f64.load (i32.const 264)) (local.get $boostMag)) (call $cubic (f64.sub (global.get $ONE) (f64.div (local.get $rho) (f64.const 0.05)))))))
                     (else (local.get $boostMag))))))
-            (local.set $aS (f64.add (local.get $aS) (f64.mul (f64.load (i32.const 376)) (local.get $thrustMag))))
-            (local.set $aU (f64.add (local.get $aU) (f64.mul (f64.load (i32.const 384)) (local.get $thrustMag))))
+            (local.set $aSU (f64x2.add (local.get $aSU) (f64x2.mul (v128.load (i32.const 376)) (f64x2.splat (local.get $thrustMag)))))
             (local.set $aH (f64.add (local.get $aH) (f64.mul (f64.load (i32.const 392)) (local.get $thrustMag))))))))
-    (global.set $g_aS (local.get $aS))
-    (global.set $g_aU (local.get $aU))
+    (global.set $g_aSU (local.get $aSU))
     (global.set $g_aH (local.get $aH)))
 
   (func $prep_tick (param $supH0 f64) (result i32)
@@ -262,11 +275,9 @@
     (global.set $g_s (global.get $g_wS))
     (global.set $g_u (call $safe0 (f64.load (i32.const 416))))
     (global.set $g_h (call $safe0 (f64.load (i32.const 424))))
-    (global.set $g_vS (call $clamp_vel (f64.load (i32.const 432))))
-    (global.set $g_vU (call $clamp_vel (f64.load (i32.const 440))))
+    (global.set $g_vSU (call $clamp_vel2 (v128.load (i32.const 432))))
     (global.set $g_vH (call $clamp_vel (f64.load (i32.const 448))))
-    (global.set $g_prevVS (global.get $g_vS))
-    (global.set $g_prevVU (global.get $g_vU))
+    (global.set $g_prevVSU (global.get $g_vSU))
     (global.set $g_prevVH (global.get $g_vH))
 
     (local.set $energy (f64.load (i32.const 464)))
@@ -326,7 +337,7 @@
         (local.set $stepCap (f64.ceil (f64.div (f64.mul (local.get $dtS) (f64.load (i32.const 176))) (f64.const 0.25))))
         (if (f64.ge (local.get $stepCap) (f64.const 16.0)) (then (local.set $steps (i32.const 16)))
           (else (if (f64.gt (local.get $stepCap) (global.get $ONE)) (then (local.set $steps (i32.trunc_f64_s (local.get $stepCap)))))))))
-    (local.set $stepCap (f64.ceil (f64.div (f64.mul (f64.abs (global.get $g_vS)) (local.get $dtS)) (f64.mul (local.get $rEff0) (f64.const 0.002)))))
+    (local.set $stepCap (f64.ceil (f64.div (f64.mul (f64.abs (f64x2.extract_lane 0 (global.get $g_vSU))) (local.get $dtS)) (f64.mul (local.get $rEff0) (f64.const 0.002)))))
     (if (f64.ge (local.get $stepCap) (f64.const 16.0)) (then (local.set $steps (i32.const 16)))
       (else
         (if (f64.gt (local.get $stepCap) (global.get $Z))
@@ -339,9 +350,8 @@
   (func $rk2_half1 (param $hDt f64) (param $supH f64) (param $aheadH f64)
     (local $halfDt f64) (local $midH f64)
     (local.set $halfDt (f64.mul (f64.const 0.5) (local.get $hDt)))
-    (call $eval_accel (global.get $g_h) (global.get $g_vS) (global.get $g_vU) (global.get $g_vH) (local.get $supH) (local.get $aheadH))
-    (global.set $g_mVS (call $clamp_vel (f64.add (global.get $g_vS) (f64.mul (global.get $g_aS) (local.get $halfDt)))))
-    (global.set $g_mVU (call $clamp_vel (f64.add (global.get $g_vU) (f64.mul (global.get $g_aU) (local.get $halfDt)))))
+    (call $eval_accel (global.get $g_h) (global.get $g_vSU) (global.get $g_vH) (local.get $supH) (local.get $aheadH))
+    (global.set $g_mVSU (call $clamp_vel2 (f64x2.add (global.get $g_vSU) (f64x2.mul (global.get $g_aSU) (f64x2.splat (local.get $halfDt))))))
     (global.set $g_mVH (call $clamp_vel (f64.add (global.get $g_vH) (f64.mul (global.get $g_aH) (local.get $halfDt)))))
     (local.set $midH (f64.min (f64.load (i32.const 48)) (f64.add (global.get $g_h) (f64.mul (global.get $g_vH) (local.get $halfDt)))))
     (global.set $g_mH (select (local.get $midH) (global.get $g_h) (call $is_fin (local.get $midH)))))
@@ -349,22 +359,22 @@
   (func $rk2_half2 (param $hDt f64) (param $midSupH f64) (param $aheadH2 f64)
     (local $R f64) (local $rEffMid f64) (local $newH f64)
     (local.set $R (global.get $g_R))
-    (call $eval_accel (global.get $g_mH) (global.get $g_mVS) (global.get $g_mVU) (global.get $g_mVH) (local.get $midSupH) (local.get $aheadH2))
+    (call $eval_accel (global.get $g_mH) (global.get $g_mVSU) (global.get $g_mVH) (local.get $midSupH) (local.get $aheadH2))
     (local.set $rEffMid (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (global.get $g_mH))))
     (call $wrap_pos (global.get $g_ts0)
-      (call $safe0 (f64.add (global.get $g_s) (f64.mul (f64.mul (f64.div (local.get $R) (local.get $rEffMid)) (global.get $g_mVS)) (local.get $hDt))))
+      (call $safe0 (f64.add (global.get $g_s) (f64.mul (f64.mul (f64.div (local.get $R) (local.get $rEffMid)) (f64x2.extract_lane 0 (global.get $g_mVSU))) (local.get $hDt))))
       (f64.load (i32.const 16)))
     (global.set $g_ts0 (global.get $g_wTs0))
     (global.set $g_s (global.get $g_wS))
-    (global.set $g_u (call $safe0 (f64.add (global.get $g_u) (f64.mul (global.get $g_mVU) (local.get $hDt)))))
+    (global.set $g_u (call $safe0 (f64.add (global.get $g_u) (f64.mul (f64x2.extract_lane 1 (global.get $g_mVSU)) (local.get $hDt)))))
     (local.set $newH (f64.add (global.get $g_h) (f64.mul (global.get $g_mVH) (local.get $hDt))))
     (global.set $g_h (select (local.get $newH) (global.get $g_h) (call $is_fin (local.get $newH))))
-    (global.set $g_vS (call $clamp_vel (f64.add (global.get $g_vS) (f64.mul (global.get $g_aS) (local.get $hDt)))))
-    (global.set $g_vU (call $clamp_vel (f64.add (global.get $g_vU) (f64.mul (global.get $g_aU) (local.get $hDt)))))
+    (global.set $g_vSU (call $clamp_vel2 (f64x2.add (global.get $g_vSU) (f64x2.mul (global.get $g_aSU) (f64x2.splat (local.get $hDt))))))
     (global.set $g_vH (call $clamp_vel (f64.add (global.get $g_vH) (f64.mul (global.get $g_aH) (local.get $hDt))))))
 
   (func $enforce_env (param $supH f64)
-    (local $minH f64) (local $maxH f64) (local $maxU f64) (local $maxSpeed f64) (local $spd f64) (local $scl f64)
+    (local $minH f64) (local $maxH f64) (local $maxU f64) (local $maxSpeed f64)
+    (local $vSq v128) (local $spd f64) (local $scl f64)
     (local.set $minH (f64.add (local.get $supH) (f64.load (i32.const 112))))
     (local.set $maxH (f64.load (i32.const 48)))
     (local.set $maxU (f64.load (i32.const 40)))
@@ -374,32 +384,41 @@
     (if (f64.gt (global.get $g_h) (local.get $maxH))
       (then (global.set $g_h (local.get $maxH)) (if (f64.gt (global.get $g_vH) (global.get $Z)) (then (global.set $g_vH (global.get $Z))))))
     (if (f64.gt (global.get $g_u) (local.get $maxU))
-      (then (global.set $g_u (local.get $maxU)) (if (f64.gt (global.get $g_vU) (global.get $Z)) (then (global.set $g_vU (global.get $Z)))))
+      (then
+        (global.set $g_u (local.get $maxU))
+        (if (f64.gt (f64x2.extract_lane 1 (global.get $g_vSU)) (global.get $Z))
+          (then (global.set $g_vSU (f64x2.replace_lane 1 (global.get $g_vSU) (global.get $Z))))))
       (else
         (if (f64.lt (global.get $g_u) (f64.neg (local.get $maxU)))
-          (then (global.set $g_u (f64.neg (local.get $maxU))) (if (f64.lt (global.get $g_vU) (global.get $Z)) (then (global.set $g_vU (global.get $Z))))))))
-    (local.set $spd (f64.sqrt (f64.add (f64.mul (global.get $g_vS) (global.get $g_vS)) (f64.add (f64.mul (global.get $g_vU) (global.get $g_vU)) (f64.mul (global.get $g_vH) (global.get $g_vH))))))
+          (then
+            (global.set $g_u (f64.neg (local.get $maxU)))
+            (if (f64.lt (f64x2.extract_lane 1 (global.get $g_vSU)) (global.get $Z))
+              (then (global.set $g_vSU (f64x2.replace_lane 1 (global.get $g_vSU) (global.get $Z)))))))))
+    (local.set $vSq (f64x2.mul (global.get $g_vSU) (global.get $g_vSU)))
+    (local.set $spd
+      (f64.sqrt
+        (f64.add
+          (f64.add (f64x2.extract_lane 0 (local.get $vSq)) (f64x2.extract_lane 1 (local.get $vSq)))
+          (f64.mul (global.get $g_vH) (global.get $g_vH)))))
     (if (i32.eqz (call $is_fin (local.get $spd)))
-      (then (global.set $g_vS (global.get $Z)) (global.set $g_vU (global.get $Z)) (global.set $g_vH (global.get $Z)))
+      (then (global.set $g_vSU (global.get $Z2)) (global.set $g_vH (global.get $Z)))
       (else
         (if (i32.and (f64.gt (local.get $maxSpeed) (global.get $Z)) (f64.gt (local.get $spd) (local.get $maxSpeed)))
           (then
             (local.set $scl (f64.div (local.get $maxSpeed) (local.get $spd)))
-            (global.set $g_vS (f64.mul (global.get $g_vS) (local.get $scl)))
-            (global.set $g_vU (f64.mul (global.get $g_vU) (local.get $scl)))
+            (global.set $g_vSU (f64x2.mul (global.get $g_vSU) (f64x2.splat (local.get $scl))))
             (global.set $g_vH (f64.mul (global.get $g_vH) (local.get $scl))))))))
 
   (func $finalize_live (export "finalizeLive") (param $endSupH f64)
     (local $alt f64) (local $rEff f64) (local $vT f64)
-    (local $dvS f64) (local $dvU f64) (local $dvH f64)
+    (local $dvSU v128) (local $dvH f64)
 
     (call $enforce_env (local.get $endSupH))
     (f64.store (i32.const 400) (global.get $g_ts0))
     (f64.store (i32.const 408) (global.get $g_s))
     (f64.store (i32.const 416) (global.get $g_u))
     (f64.store (i32.const 424) (global.get $g_h))
-    (f64.store (i32.const 432) (global.get $g_vS))
-    (f64.store (i32.const 440) (global.get $g_vU))
+    (v128.store (i32.const 432) (global.get $g_vSU))
     (f64.store (i32.const 448) (global.get $g_vH))
     (f64.store (i32.const 464) (global.get $g_energy))
     (f64.store (i32.const 472) (select (global.get $ONE) (global.get $Z) (global.get $g_boost)))
@@ -417,17 +436,18 @@
     (f64.store (i32.const 496) (call $air_density (global.get $g_h)))
 
     (local.set $rEff (f64.max (global.get $g_axisFloor) (f64.sub (global.get $g_R) (global.get $g_h))))
-    (local.set $vT (f64.add (f64.mul (f64.load (i32.const 24)) (local.get $rEff)) (global.get $g_vS)))
+    (local.set $vT (f64.add (f64.mul (f64.load (i32.const 24)) (local.get $rEff)) (f64x2.extract_lane 0 (global.get $g_vSU))))
     (f64.store (i32.const 504) (f64.div (f64.div (f64.mul (local.get $vT) (local.get $vT)) (local.get $rEff)) (f64.const 9.80665)))
 
-    (local.set $dvS (f64.sub (global.get $g_vS) (global.get $g_prevVS)))
-    (local.set $dvU (f64.sub (global.get $g_vU) (global.get $g_prevVU)))
+    (local.set $dvSU (f64x2.sub (global.get $g_vSU) (global.get $g_prevVSU)))
+    (local.set $dvSU (f64x2.mul (local.get $dvSU) (local.get $dvSU)))
     (local.set $dvH (f64.sub (global.get $g_vH) (global.get $g_prevVH)))
     (f64.store (i32.const 520)
       (select (global.get $ONE) (global.get $Z)
         (f64.gt
-          (f64.add (f64.mul (local.get $dvS) (local.get $dvS))
-            (f64.add (f64.mul (local.get $dvU) (local.get $dvU)) (f64.mul (local.get $dvH) (local.get $dvH))))
+          (f64.add
+            (f64.add (f64x2.extract_lane 0 (local.get $dvSU)) (f64x2.extract_lane 1 (local.get $dvSU)))
+            (f64.mul (local.get $dvH) (local.get $dvH)))
           (f64.const 225.0))))
     (f64.store (i32.const 560) (f64.max (global.get $Z) (f64.sub (global.get $g_hopCd) (global.get $g_dtS)))))
 
@@ -455,12 +475,11 @@
     (if (i32.ne (local.get $steps) (i32.const 1)) (then (return (i32.const 0))))
     (call $rk2_half1 (global.get $g_dtS) (local.get $supH0) (local.get $aheadH1))
     (local.set $rEff0 (f64.max (global.get $g_axisFloor) (f64.sub (global.get $g_R) (global.get $g_h))))
-    (f64.store (i32.const 664) (global.get $g_mVS))
-    (f64.store (i32.const 672) (global.get $g_mVU))
+    (v128.store (i32.const 664) (global.get $g_mVSU))
     (f64.store (i32.const 696) (global.get $g_ts0))
     (f64.store (i32.const 704)
-      (call $safe0 (f64.add (global.get $g_s) (f64.mul (f64.mul (f64.div (global.get $g_R) (local.get $rEff0)) (global.get $g_vS)) (f64.mul (f64.const 0.5) (global.get $g_dtS))))))
-    (f64.store (i32.const 712) (call $safe0 (f64.add (global.get $g_u) (f64.mul (global.get $g_vU) (f64.mul (f64.const 0.5) (global.get $g_dtS))))))
+      (call $safe0 (f64.add (global.get $g_s) (f64.mul (f64.mul (f64.div (global.get $g_R) (local.get $rEff0)) (f64x2.extract_lane 0 (global.get $g_vSU))) (f64.mul (f64.const 0.5) (global.get $g_dtS))))))
+    (f64.store (i32.const 712) (call $safe0 (f64.add (global.get $g_u) (f64.mul (f64x2.extract_lane 1 (global.get $g_vSU)) (f64.mul (f64.const 0.5) (global.get $g_dtS))))))
     (f64.store (i32.const 720) (global.get $g_mH))
     (i32.const 1))
 

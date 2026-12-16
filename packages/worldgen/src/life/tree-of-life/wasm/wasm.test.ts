@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { type ProvinceStyleData, provinceStyles } from '@arcward/content';
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   deriveLineage,
   deriveSpecies,
@@ -11,7 +14,13 @@ import {
   provinceAssemblage,
 } from '../index.ts';
 import {
+  ASSEMBLAGE_KERNEL_WASM_B64,
+  LINEAGE_KERNEL_WASM_B64,
+  SPECIES_KERNEL_WASM_B64,
+} from './bytes.ts';
+import {
   computeAssemblageAbundances,
+  disposeTreeOfLifeWasmInstances,
   getTreeOfLifeRuntime,
   isTreeOfLifeWasmActive,
   setTreeOfLifeWasmEnabled,
@@ -20,6 +29,8 @@ import {
   tryDeriveSpeciesBatchWasm,
   tryScoreAssemblageWasm,
 } from './runtime.ts';
+
+const wasmDir = dirname(fileURLToPath(import.meta.url));
 
 function makeSpec(seed = 42n, preset = presets.small, over: Partial<RingSpec> = {}): RingSpec {
   return {
@@ -311,5 +322,47 @@ describe('worldgen-tree-of-life-wasm', () => {
     expect(tryScoreAssemblageWasm(null as unknown as bigint, st0.id, 1, 2, [sp0], 0.5)).toBeNull();
     expect(computeAssemblageAbundances([], 2, -0.5)).toEqual([]);
     expect(computeAssemblageAbundances([0.5, 0.3], Number.NaN, -0.5)).toEqual([]);
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0, 0 memory.grow, 0 imports, <= 4096 B) and preserves idle disposal', () => {
+    const specs = [
+      { name: 'lineage-kernel', b64: LINEAGE_KERNEL_WASM_B64 },
+      { name: 'species-kernel', b64: SPECIES_KERNEL_WASM_B64 },
+      { name: 'assemblage-kernel', b64: ASSEMBLAGE_KERNEL_WASM_B64 },
+    ] as const;
+    for (const s of specs) {
+      const wat = readFileSync(join(wasmDir, `${s.name}.wat`), 'utf8');
+      const watNoComments = wat.replace(/;;.*$/gm, '');
+      const v128Ops = watNoComments.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+      const relaxedOps = watNoComments.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+      expect(v128Ops.length, `${s.name} v128 ops`).toBeGreaterThan(0);
+      expect(relaxedOps.length, `${s.name} relaxed ops`).toBe(0);
+      expect(watNoComments, `${s.name} no memory.grow`).not.toContain('memory.grow');
+
+      const diskBytes = new Uint8Array(readFileSync(join(wasmDir, `${s.name}.wasm`)));
+      const b64Bytes = new Uint8Array(Buffer.from(s.b64, 'base64'));
+      expect(Buffer.compare(diskBytes, b64Bytes), `${s.name} bytes.ts match`).toBe(0);
+      expect(diskBytes.byteLength).toBeLessThanOrEqual(4096);
+      expect(diskBytes.includes(0xfd), `${s.name}.wasm 0xfd SIMD prefix`).toBe(true);
+      const mod = new WebAssembly.Module(diskBytes);
+      expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    }
+
+    vi.useFakeTimers();
+    try {
+      disposeTreeOfLifeWasmInstances();
+      const spec = makeSpec(91n, presets.small);
+      const a = generateTreeOfLife(spec);
+      const rtBefore = getTreeOfLifeRuntime();
+      expect(rtBefore).not.toBeNull();
+      vi.advanceTimersByTime(999);
+      expect(getTreeOfLifeRuntime()).toBe(rtBefore);
+      vi.advanceTimersByTime(1);
+      // Next call after 1,000 ms idle re-instantiates cleanly with bit-exact output.
+      const b = generateTreeOfLife(spec);
+      expect(serialize(b)).toBe(serialize(a));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
