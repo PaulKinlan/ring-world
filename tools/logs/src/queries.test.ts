@@ -18,6 +18,41 @@ afterAll(() => f.dispose());
 
 const all = { limit: 50 };
 
+it('joins one boot marker across errors, events and both slow paths, excluding unknown sessions', () => {
+  const g = fixture();
+  try {
+    const agent = {
+      automation: 'agent',
+      browser: 'Firefox/130',
+      webdriver: 1,
+      hardwareConcurrency: 8,
+    };
+    for (const id of ['boot', 'duplicate'])
+      g.insert('events', {
+        id,
+        received_at: T,
+        session: 's1',
+        thread: 'main',
+        name: 'obs.start',
+        t: T,
+        data_json: JSON.stringify({
+          automated: true,
+          webdriver: true,
+          browser: agent.browser,
+          hardwareConcurrency: 8,
+        }),
+      });
+    const filter = { ...all, automation: 'agent' } as const;
+    expect(queryErrors(g.db, filter)).toMatchObject([agent]);
+    expect(queryEvents(g.db, { ...filter, name: 'loaf' })).toMatchObject([agent]);
+    const slow = querySlow(g.db, { ...filter, budget: 16.6 });
+    expect(slow.frames).toMatchObject([agent, agent]);
+    expect(queryErrors(g.db, { ...all, automation: 'human' })).toEqual([]);
+  } finally {
+    g.dispose();
+  }
+});
+
 describe('errors', () => {
   it('lists errors newest first, with --since on last_seen', () => {
     expect(queryErrors(f.db, all).map((e) => e.id)).toEqual(['e-new', 'e-old']);
