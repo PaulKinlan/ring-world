@@ -1,19 +1,25 @@
 // Bit-exact 0-ULP parity, binary invariant, and @arcward/perfkit budget tests for the
 // synchronous WAT/WASM hull surface kernel (`packages/worldgen/src/hull/wasm/`, issue #5291).
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isCavePosInOneillWindow } from '../../caves/index.ts';
 import { ringContext } from '../../context/ring-context.ts';
 import { hullFeaturesInSector } from '../features.ts';
 import { hullHatches } from '../hatches.ts';
 import { hullSurfaceInto, hullSurfaceIntoTs } from '../surface.ts';
 import { createHullSurfaceSample, type HullDetail, type HullSurfaceSample } from '../types.ts';
-import { getHullKernelWasmBytes, getHullKernelWasmModule, isHullWasmAvailable } from './runtime.ts';
+import {
+  disposeHullWasmInstance,
+  getHullKernelWasmBytes,
+  getHullKernelWasmModule,
+  isHullWasmAvailable,
+} from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 
@@ -289,5 +295,49 @@ describe('worldgen-hull WAT/WASM kernel (#5291)', () => {
 
     expect(grid32.normalisedMs).toBeLessThan(1 * 10);
     expect(grid65.normalisedMs).toBeLessThan(4 * 10);
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0) and releases/re-instantiates idle instance', () => {
+    const wat = readFileSync(join(wasmDir, 'hull-kernel.wat'), 'utf8');
+    const v128Ops = wat.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = wat.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+
+    const outA = createHullSurfaceSample();
+    const outB = createHullSurfaceSample();
+
+    vi.useFakeTimers();
+    try {
+      disposeHullWasmInstance();
+      const mod = getHullKernelWasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        hullSurfaceInto(SMALL_CTX, { ts0: 12, s: 19.25, u: 128, h: 0 }, 'fine', outA);
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(500);
+        hullSurfaceInto(SMALL_CTX, { ts0: 12, s: 19.25, u: 128, h: 0 }, 'fine', outB);
+        expect(instCount).toBe(1);
+        expectBitExactSample(outB, outA, 'hull-idle-500ms');
+        vi.advanceTimersByTime(2000);
+        hullSurfaceInto(SMALL_CTX, { ts0: 12, s: 19.25, u: 128, h: 0 }, 'fine', outB);
+        expect(instCount).toBe(2);
+        expectBitExactSample(outB, outA, 'hull-idle-2000ms');
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      disposeHullWasmInstance();
+    }
   });
 });

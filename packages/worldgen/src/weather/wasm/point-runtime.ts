@@ -3,6 +3,7 @@
 // Compiles synchronously on main thread, Web Workers, and Node; gracefully falls back to
 // scalar TS (`evaluateCoreTs`) when dynamic WebAssembly compilation is disallowed (`workerd`).
 import { dcos, dsin } from '@arcward/detmath';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import type { PrecipKind, WeatherSample } from '../types.ts';
 import { WEATHER_POINT_KERNEL_WASM_B64 } from './point-bytes.ts';
 
@@ -114,19 +115,51 @@ interface WeatherPointWasmRuntime {
   activeStateId: number;
 }
 
-let cachedRuntime: WeatherPointWasmRuntime | null | undefined;
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedRuntime: WeatherPointWasmRuntime | null = null;
 let disabledForTest = false;
+let usedSinceIdleTick = false;
+const idleController = createWasmIdleController(() => {
+  if (usedSinceIdleTick) {
+    usedSinceIdleTick = false;
+    idleController.touch();
+    return;
+  }
+  cachedRuntime = null;
+});
+
+/** Releases the 1-page weather-point WASM instance while keeping the compiled Module cached. */
+export function disposeWeatherPointWasmInstance(): void {
+  usedSinceIdleTick = false;
+  idleController.dispose();
+}
+
+/** Returns the cached compiled `point-kernel.wasm` Module, or `null` if unavailable. */
+export function getWeatherPointWasmModule(): WebAssembly.Module | null {
+  if (disabledForTest) return null;
+  if (cachedModule !== undefined) return cachedModule;
+  try {
+    if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      cachedModule = null;
+      return null;
+    }
+    cachedModule = new WebAssembly.Module(decodeBase64(WEATHER_POINT_KERNEL_WASM_B64));
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
+}
 
 function getWeatherPointRuntime(): WeatherPointWasmRuntime | null {
   if (disabledForTest) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== null) {
+    usedSinceIdleTick = true;
+    return cachedRuntime;
+  }
+  const mod = getWeatherPointWasmModule();
+  if (mod === null) return null;
   try {
-    if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
-      cachedRuntime = null;
-      return null;
-    }
-    const bytes = decodeBase64(WEATHER_POINT_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as WeatherPointKernelExports;
     const buf = exports.mem.buffer;
@@ -145,10 +178,14 @@ function getWeatherPointRuntime(): WeatherPointWasmRuntime | null {
       out: new Float64Array(buf, 4288, 9),
       activeStateId: -1,
     };
+    usedSinceIdleTick = false;
+    idleController.touch();
+    return cachedRuntime;
   } catch {
+    cachedModule = null;
     cachedRuntime = null;
+    return null;
   }
-  return cachedRuntime;
 }
 
 function isValidConfig(cfg: WeatherPointWasmRingConfig): boolean {

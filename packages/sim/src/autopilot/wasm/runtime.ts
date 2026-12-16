@@ -51,9 +51,54 @@ export function decodeAutopilotWasmB64(b64: string): Uint8Array {
   return out.subarray(0, outIdx);
 }
 
+const IDLE_DISPOSE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null = null;
+let cachedByteLength = 0;
 let cachedRuntime: AutopilotWasmRuntime | null = null;
-let initAttempted = false;
+let initFailed = false;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB autopilot WASM instance + linear memory while keeping Module cached. */
+export function disposeAutopilotWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = null;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeAutopilotWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
+
+/** Test helper returning active WASM linear-memory bytes (`0` when idle-disposed). */
+export function getAutopilotWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
+/** Test helper returning whether the compiled `WebAssembly.Module` is currently cached. */
+export function hasAutopilotWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
+}
+
+/** Resets compiled module and idle timer state for deterministic unit tests. */
+export function resetAutopilotWasmForTests(): void {
+  clearIdleTimer();
+  cachedModule = null;
+  cachedByteLength = 0;
+  cachedRuntime = null;
+  initFailed = false;
+  forceTsFallback = false;
+}
 
 /** Force pure-TS fallback (for deterministic parity tests and mid-stream fallback verification). */
 export function setForceAutopilotTsFallback(force: boolean): void {
@@ -67,30 +112,40 @@ export function isAutopilotWasmActive(): boolean {
 
 /** Lazily compiles and caches the <= 4,096 B autopilot WASM kernel; returns null on fallback. */
 export function getAutopilotWasmRuntime(): AutopilotWasmRuntime | null {
-  if (forceTsFallback) return null;
-  if (cachedRuntime) return cachedRuntime;
-  if (initAttempted) return null;
-  initAttempted = true;
+  if (forceTsFallback || initFailed) return null;
+  if (cachedRuntime) {
+    touchIdleTimer();
+    return cachedRuntime;
+  }
   if (
     typeof WebAssembly === 'undefined' ||
     typeof WebAssembly.Module !== 'function' ||
     typeof WebAssembly.Instance !== 'function'
   ) {
+    initFailed = true;
     return null;
   }
   try {
-    const bytes = decodeAutopilotWasmB64(AUTOPILOT_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      const bytes = decodeAutopilotWasmB64(AUTOPILOT_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes as unknown as BufferSource);
+      cachedByteLength = bytes.byteLength;
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as AutopilotWasmExports;
-    if (!exports?.mem || typeof exports.stepSlot !== 'function') return null;
+    if (!exports?.mem || typeof exports.stepSlot !== 'function') {
+      initFailed = true;
+      return null;
+    }
     cachedRuntime = {
       exports,
       f64: new Float64Array(exports.mem.buffer),
-      byteLength: bytes.byteLength,
+      byteLength: cachedByteLength,
     };
+    touchIdleTimer();
     return cachedRuntime;
   } catch {
+    initFailed = true;
     return null;
   }
 }

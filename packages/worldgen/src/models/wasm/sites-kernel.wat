@@ -49,6 +49,25 @@
         (local.get $z)))
   )
 
+  ;; 4-lane fixed-width SIMD xxHash32 matching $hash3 bit-for-bit across lanes 0..3.
+  (func $hash3_x4 (param $s v128) (param $x v128) (param $y v128) (param $z v128) (result v128)
+    (local $a v128)
+    (local $p3 v128)
+    (local $p4 v128)
+    (local.set $p3 (i32x4.splat (i32.const -1028477379)))
+    (local.set $p4 (i32x4.splat (i32.const 668265263)))
+    (local.set $a (i32x4.add (local.get $s) (i32x4.splat (i32.const 374761405))))
+    (local.set $a (i32x4.add (local.get $a) (i32x4.mul (local.get $x) (local.get $p3))))
+    (local.set $a (i32x4.mul (v128.or (i32x4.shl (local.get $a) (i32.const 17)) (i32x4.shr_u (local.get $a) (i32.const 15))) (local.get $p4)))
+    (local.set $a (i32x4.add (local.get $a) (i32x4.mul (local.get $y) (local.get $p3))))
+    (local.set $a (i32x4.mul (v128.or (i32x4.shl (local.get $a) (i32.const 17)) (i32x4.shr_u (local.get $a) (i32.const 15))) (local.get $p4)))
+    (local.set $a (i32x4.add (local.get $a) (i32x4.mul (local.get $z) (local.get $p3))))
+    (local.set $a (i32x4.mul (v128.or (i32x4.shl (local.get $a) (i32.const 17)) (i32x4.shr_u (local.get $a) (i32.const 15))) (local.get $p4)))
+    (local.set $a (i32x4.mul (v128.xor (local.get $a) (i32x4.shr_u (local.get $a) (i32.const 15))) (i32x4.splat (i32.const -2048144777))))
+    (local.set $a (i32x4.mul (v128.xor (local.get $a) (i32x4.shr_u (local.get $a) (i32.const 13))) (local.get $p3)))
+    (v128.xor (local.get $a) (i32x4.shr_u (local.get $a) (i32.const 16)))
+  )
+
   (func $to_unit (param $h i32) (result f64)
     (f64.mul (f64.convert_i32_u (local.get $h)) (f64.const 2.3283064365386963e-10))
   )
@@ -160,10 +179,12 @@
     (local $cy i32)
     (local $wx i32)
     (local $h i32)
-    (local $sx f64)
-    (local $sy f64)
-    (local $ddx f64)
-    (local $ddy f64)
+    (local $pxy v128)
+    (local $cxy v128)
+    (local $hxy v128)
+    (local $sxy v128)
+    (local $ddxy v128)
+    (local $sq v128)
     (local $d2 f64)
     (local $d2Min f64)
     (local $bestWx i32)
@@ -213,6 +234,7 @@
     (local.set $ix (i32.trunc_sat_f64_s (f64.floor (local.get $xP))))
     (local.set $iy (i32.trunc_sat_f64_s (f64.floor (local.get $yP))))
 
+    (local.set $pxy (f64x2.replace_lane 1 (f64x2.splat (local.get $xP)) (local.get $yP)))
     (local.set $d2Min (f64.const inf))
     (local.set $bestWx (i32.const 0))
     (local.set $bestCy (i32.const 0))
@@ -232,15 +254,21 @@
           )
         )
         (local.set $h (call $hash2 (local.get $pSeed) (local.get $wx) (local.get $cy)))
-        (local.set $sx
-          (f64.add (f64.add (f64.convert_i32_s (local.get $cx)) (f64.const 0.25))
-            (f64.mul (f64.convert_i32_u (i32.and (local.get $h) (i32.const 0x3ff))) (f64.const 0.00048828125))))
-        (local.set $sy
-          (f64.add (f64.add (f64.convert_i32_s (local.get $cy)) (f64.const 0.25))
-            (f64.mul (f64.convert_i32_u (i32.and (i32.shr_u (local.get $h) (i32.const 10)) (i32.const 0x3ff))) (f64.const 0.00048828125))))
-        (local.set $ddx (f64.sub (local.get $xP) (local.get $sx)))
-        (local.set $ddy (f64.sub (local.get $yP) (local.get $sy)))
-        (local.set $d2 (f64.add (f64.mul (local.get $ddx) (local.get $ddx)) (f64.mul (local.get $ddy) (local.get $ddy))))
+        (local.set $cxy
+          (f64x2.convert_low_i32x4_s
+            (i32x4.replace_lane 1 (i32x4.splat (local.get $cx)) (local.get $cy))))
+        (local.set $hxy
+          (f64x2.convert_low_i32x4_u
+            (i32x4.replace_lane 1
+              (i32x4.splat (i32.and (local.get $h) (i32.const 0x3ff)))
+              (i32.and (i32.shr_u (local.get $h) (i32.const 10)) (i32.const 0x3ff)))))
+        (local.set $sxy
+          (f64x2.add
+            (f64x2.add (local.get $cxy) (f64x2.splat (f64.const 0.25)))
+            (f64x2.mul (local.get $hxy) (f64x2.splat (f64.const 0.00048828125)))))
+        (local.set $ddxy (f64x2.sub (local.get $pxy) (local.get $sxy)))
+        (local.set $sq (f64x2.mul (local.get $ddxy) (local.get $ddxy)))
+        (local.set $d2 (f64.add (f64x2.extract_lane 0 (local.get $sq)) (f64x2.extract_lane 1 (local.get $sq))))
         (if (f64.lt (local.get $d2) (local.get $d2Min))
           (then
             (local.set $d2Min (local.get $d2))
@@ -373,10 +401,16 @@
     (local $b2 i32)
     (local $dS f64)
     (local $dU f64)
+    (local $vdSU v128)
+    (local $vh v128)
+    (local $vh2 v128)
+    (local $vsVec v128)
+    (local $vxVec v128)
+    (local $vyVec v128)
     (local $tooClose i32)
     (local $j i32)
-    (local $es f64)
-    (local $eu f64)
+    (local $ves v128)
+    (local $vsq v128)
     (local $pick f64)
     (local $jitter f64)
     (local $kind i32)
@@ -424,34 +458,58 @@
     (local.set $cellS0 (f64.mul (f64.convert_i32_s (local.get $cs)) (f64.const 2048)))
     (local.set $cellU0 (f64.mul (f64.convert_i32_s (local.get $cu)) (f64.const 2048)))
 
+    (local.set $vxVec (i32x4.splat (local.get $cs)))
+    (local.set $vyVec (i32x4.splat (local.get $cu)))
+    (local.set $vsVec
+      (i32x4.replace_lane 3
+        (i32x4.replace_lane 2
+          (i32x4.replace_lane 1 (i32x4.splat (i32.xor (local.get $seed) (i32.const 0x6d6f6433))) (i32.xor (local.get $seed) (i32.const 0x6d6f6434)))
+          (i32.xor (local.get $seed) (i32.const 0x6d6f6433)))
+        (i32.xor (local.get $seed) (i32.const 0x6d6f6434))))
     (local.set $laid (i32.const 0))
     (local.set $i (i32.const 0))
     (loop $site_loop
       (if (i32.lt_s (local.get $i) (local.get $count))
         (then
-          (local.set $a (call $hash3 (i32.xor (local.get $seed) (i32.const 0x6d6f6433)) (local.get $cs) (local.get $cu) (local.get $i)))
-          (local.set $b (call $hash3 (i32.xor (local.get $seed) (i32.const 0x6d6f6434)) (local.get $cs) (local.get $cu) (local.get $i)))
-          (local.set $a2 (call $hash3 (i32.xor (local.get $seed) (i32.const 0x6d6f6433)) (local.get $cs) (local.get $cu) (i32.add (local.get $i) (i32.const 8))))
-          (local.set $b2 (call $hash3 (i32.xor (local.get $seed) (i32.const 0x6d6f6434)) (local.get $cs) (local.get $cu) (i32.add (local.get $i) (i32.const 8))))
+          (local.set $vh
+            (call $hash3_x4
+              (local.get $vsVec)
+              (local.get $vxVec)
+              (local.get $vyVec)
+              (i32x4.add (i32x4.splat (local.get $i)) (v128.const i32x4 0 0 8 8))))
+          (local.set $a (i32x4.extract_lane 0 (local.get $vh)))
+          (local.set $b (i32x4.extract_lane 1 (local.get $vh)))
+          (local.set $a2 (i32x4.extract_lane 2 (local.get $vh)))
+          (local.set $b2 (i32x4.extract_lane 3 (local.get $vh)))
           (local.set $dS (f64.const 0))
           (local.set $dU (f64.const 0))
           (local.set $tooClose (i32.const 0))
           (if (i32.gt_s (local.get $i) (i32.const 0))
             (then
-              (local.set $dS
-                (f64.mul (local.get $radius)
-                  (f64.sub (f64.add (call $to_unit (local.get $a)) (call $to_unit (local.get $a2))) (f64.const 1))))
-              (local.set $dU
-                (f64.mul (local.get $radius)
-                  (f64.sub (f64.add (call $to_unit (local.get $b)) (call $to_unit (local.get $b2))) (f64.const 1))))
+              (local.set $vh2 (i8x16.shuffle 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 (local.get $vh) (local.get $vh)))
+              (local.set $vdSU
+                (f64x2.mul
+                  (f64x2.splat (local.get $radius))
+                  (f64x2.sub
+                    (f64x2.add
+                      (f64x2.mul (f64x2.convert_low_i32x4_u (local.get $vh)) (f64x2.splat (f64.const 2.3283064365386963e-10)))
+                      (f64x2.mul (f64x2.convert_low_i32x4_u (local.get $vh2)) (f64x2.splat (f64.const 2.3283064365386963e-10))))
+                    (f64x2.splat (f64.const 1)))))
+              (local.set $dS (f64x2.extract_lane 0 (local.get $vdSU)))
+              (local.set $dU (f64x2.extract_lane 1 (local.get $vdSU)))
               (local.set $j (i32.const 0))
               (block $spacing_done
                 (loop $spacing_loop
                   (br_if $spacing_done (i32.ge_s (local.get $j) (local.get $laid)))
-                  (local.set $es (f64.sub (local.get $dS) (f64.load offset=40960 (i32.shl (local.get $j) (i32.const 3)))))
-                  (local.set $eu (f64.sub (local.get $dU) (f64.load offset=41024 (i32.shl (local.get $j) (i32.const 3)))))
+                  (local.set $ves
+                    (f64x2.sub
+                      (local.get $vdSU)
+                      (f64x2.replace_lane 1
+                        (f64x2.splat (f64.load offset=40960 (i32.shl (local.get $j) (i32.const 3))))
+                        (f64.load offset=41024 (i32.shl (local.get $j) (i32.const 3))))))
+                  (local.set $vsq (f64x2.mul (local.get $ves) (local.get $ves)))
                   ;; MODEL_SITE_MIN_SPACING_M^2 = 576
-                  (if (f64.lt (f64.add (f64.mul (local.get $es) (local.get $es)) (f64.mul (local.get $eu) (local.get $eu))) (f64.const 576))
+                  (if (f64.lt (f64.add (f64x2.extract_lane 0 (local.get $vsq)) (f64x2.extract_lane 1 (local.get $vsq))) (f64.const 576))
                     (then
                       (local.set $tooClose (i32.const 1))
                       (br $spacing_done)

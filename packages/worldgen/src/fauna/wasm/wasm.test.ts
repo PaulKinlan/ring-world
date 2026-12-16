@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { createEcologyGrid } from '../../ecology/grid.ts';
 import { generateTreeOfLife } from '../../life/tree-of-life/index.ts';
@@ -12,10 +12,12 @@ import { placeFaunaCell } from '../place.ts';
 import { FAUNA_PLACE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   acquireFaunaWasmRuntime,
+  disposeFaunaWasmInstance,
   FAUNA_WASM_MAX_POINTS,
   fillFaunaWasmCenter,
   fillFaunaWasmSlopePair,
   fillFaunaWasmTriplet,
+  getFaunaWasmModule,
   isFaunaWasmActive,
   runFaunaWasmBaseBatch,
   setFaunaWasmDisabled,
@@ -199,6 +201,50 @@ describe('fauna-place WAT/WASM kernel (#1412)', () => {
         },
       };
       expect(runFaunaWasmBaseBatch(trappingRt, ctxA, 3)).toBe(false);
+    }
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0) and releases/re-instantiates idle instance', () => {
+    const wat = readFileSync(join(wasmDir, 'fauna-place-kernel.wat'), 'utf8');
+    const v128Ops = wat.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = wat.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+
+    const ctx = ringContext(ringSpecFromName('fauna-idle', presets.small).spec);
+    const catalog = generateFaunaCatalog(ctx.spec);
+
+    vi.useFakeTimers();
+    try {
+      disposeFaunaWasmInstance();
+      const mod = getFaunaWasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        const a = placeFaunaCell(ctx, catalog, 3, 0, 0.25);
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(500);
+        const b = placeFaunaCell(ctx, catalog, 3, 0, 0.25);
+        expect(instCount).toBe(1);
+        expect(b).toEqual(a);
+        vi.advanceTimersByTime(1000);
+        const c = placeFaunaCell(ctx, catalog, 3, 0, 0.25);
+        expect(instCount).toBe(2);
+        expect(c).toEqual(a);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      disposeFaunaWasmInstance();
     }
   });
 });
