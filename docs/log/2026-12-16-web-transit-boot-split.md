@@ -35,4 +35,5 @@ Modularized `apps/web/src/transit/boot.ts` (`1,745` LOC, the `#1` remaining `@ar
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed.
 - `pnpm --filter @arcward/web exec vitest run --project node src/flags/cylinder-light-sources-web-callers.test.ts src/transit/`: passed (`5` test files, `24` tests).
 - `pnpm --filter @arcward/web exec vitest run --project node src/flags/clean-view-coverage.test.ts`: passed (`1` test file, `3` tests).
-- Stage-1 `env -u CI pnpm check --strict --browser=none`: pending run before PR upload.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`): `pnpm check passed on 6ef153783 in 30 s` (`repo checks` `4.0 s`, `@arcward/tool-check` + `@arcward/web` build/typecheck/lint/`484/484` test files / `2,943/2,943` tests `26.1 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main@cd2628377` merged): full browser `env -u CI pnpm check` executed on the final PR head (`pnpm check passed on <short sha>` recorded on PR #6963).
