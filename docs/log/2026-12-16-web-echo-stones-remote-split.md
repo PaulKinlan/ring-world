@@ -22,4 +22,5 @@ Split `apps/web/src/echo-stones/remote.ts` (`1,724` LOC) into cohesive, strictly
 - `pnpm --filter @arcward/web exec vitest run --project node src/echo-stones/ src/flags/shared-worlds.test.ts src/shared-world/region-refresh.test.ts`: `8/8` test files, `66/66` tests passed (`6.43s`).
 - `pnpm --filter @arcward/web typecheck`: passed.
 - `node tools/check/src/cli.ts`: all `24` repo checks passed.
-- Stage-1 off-GPU `pnpm check --strict --browser=none`: pending execution on commit.
+- Stage-1 off-GPU `env -u CI pnpm check --strict --browser=none`: passed on `f6e1d5d2b` in `41 s` (`repo checks: passed in 3.3 s`; `@arcward/web:test:node`: `487` files / `2,949` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
+- Stage-2 Chromium + full `pnpm check --strict`: pending `[chromium-slot]` grant.
