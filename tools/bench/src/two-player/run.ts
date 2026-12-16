@@ -16,7 +16,7 @@ import {
   extractSharedRouteInfo,
   parseSummaryHumanCount,
 } from './analyze.ts';
-import { evaluateWritePolicy } from './args.ts';
+import { evaluateWritePolicy, mergeQueryFlags } from './args.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
@@ -337,8 +337,18 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       playerB.consoleErrors,
     );
 
+    // The repairs snapshot GET carries the web client's canonical proof even before
+    // any edits. Capture only that header for the same origin and exact shard key.
+    const proofs = new Map<string, string>();
+    if (policy.mode === 'write') {
+      mergeQueryFlags(parsed, 'ring-repairs');
+      pageA.on('request', (req) => {
+        const proof = req.headers()['x-arcward-ring-spec'];
+        if (proof && req.method() === 'GET') proofs.set(req.url(), proof);
+      });
+    }
     await Promise.all([
-      pageA.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
+      pageA.goto(parsed.href, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
       pageB.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
     ]);
 
@@ -375,15 +385,21 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       if (!sA) {
         writeResult = { status: 'failed', reason: 'Player A never joined a primary shard WS' };
       } else {
-        writeResult = await runWriteRoundTrip({
-          pageA,
-          pageB,
-          ringKey: sA.ringKey,
-          rs: sA.rs,
-          ru: sA.ru,
-          pollTimeoutMs: opts.pollTimeoutMs,
-          keepWrites: opts.keepWrites,
-        });
+        const snapshot = `${parsed.origin}/_/w/${encodeURIComponent(sA.ringKey)}/repairs`;
+        await pollUntil(Date.now() + opts.pollTimeoutMs, 100, () => proofs.has(snapshot));
+        const specHeader = proofs.get(snapshot);
+        writeResult = specHeader
+          ? await runWriteRoundTrip({
+              pageA,
+              pageB,
+              ringKey: sA.ringKey,
+              specHeader,
+              rs: sA.rs,
+              ru: sA.ru,
+              pollTimeoutMs: opts.pollTimeoutMs,
+              keepWrites: opts.keepWrites,
+            })
+          : { status: 'failed', reason: 'Missing ring spec on Player A repairs snapshot' };
       }
     }
 
