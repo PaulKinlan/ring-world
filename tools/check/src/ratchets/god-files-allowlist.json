@@ -257,7 +257,6 @@
   "packages/ui/src/panels/chord-arc/panel.ts": 617,
   "packages/ui/src/panels/fauna-guide/panel.ts": 873,
   "packages/ui/src/panels/field-journal/panel.ts": 1121,
-  "packages/ui/src/panels/flag-hub/panel.ts": 1372,
   "packages/ui/src/panels/flag-hub/types.ts": 965,
   "packages/ui/src/panels/flight-overdrive/panel.ts": 660,
   "packages/ui/src/panels/gear/panel.ts": 903,
