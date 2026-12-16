@@ -1,11 +1,21 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   checkWasmBudget,
+  LEGACY_ALLOWED_WASM_IMPORTS,
   listWasmFiles,
   MAX_WASM_MEMORY_PAGES,
+  parseWasmHeaderAndImports,
   SCALAR_ONLY_WASM_ALLOWLIST,
   scanWasmDefinedMemories,
   scanWasmSimdOpcodes,
@@ -211,6 +221,29 @@ describe('checkWasmBudget SIMD & bounded memory enforcement (#6818)', () => {
       expect(errors.some((e) => e.includes('bounded-simd'))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps LEGACY_ALLOWED_WASM_IMPORTS free of stale files and eliminated imports (#6851)', () => {
+    const entries = Object.entries(LEGACY_ALLOWED_WASM_IMPORTS);
+    expect(entries).toHaveLength(8);
+    expect(LEGACY_ALLOWED_WASM_IMPORTS).not.toHaveProperty(
+      'packages/worldgen/src/climate/wasm/climate-kernel.wasm',
+    );
+    for (const [rel, allowedImports] of entries) {
+      const fullPath = join(REPO_ROOT, rel);
+      expect(existsSync(fullPath), `${rel} must exist on disk`).toBe(true);
+      expect(
+        allowedImports.length,
+        `${rel} should declare at least one legacy import`,
+      ).toBeGreaterThan(0);
+      const parsed = parseWasmHeaderAndImports(readFileSync(fullPath));
+      expect(typeof parsed, `${rel} failed WASM parse: ${String(parsed)}`).not.toBe('string');
+      if (typeof parsed !== 'string') {
+        for (const imp of allowedImports) {
+          expect(parsed.imports, `${rel} has stale allowlisted import ${imp}`).toContain(imp);
+        }
+      }
     }
   });
 });
