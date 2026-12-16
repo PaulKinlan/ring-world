@@ -2,7 +2,7 @@
 
 - **Task / Issue:** `#7043` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-ratchets-dist-race-7043`
-- **Base `origin/main`:** `add89abff`
+- **Base `origin/main`:** `d0713961d` (branched from `add89abff`, merged `origin/main@d0713961d`)
 
 ## Root cause
 
@@ -17,4 +17,5 @@ In Phase 2a of `pnpm check`, `@arcward/tool-check:test:node` runs concurrently w
 ## Checks & measurements
 
 - `pnpm --filter @arcward/tool-check test:node`: `33/33` test files (`242/242` tests) passed (`src/ratchets/ratchets.test.ts` `15/15` incl. `#7043` regression test in `923ms`).
-- Stage-1: running `env -u CI pnpm check --strict --browser=none` (`0` Chromium).
+- Stage-1 (`978000236`, `origin/main@add89abff`): `pnpm check passed on 978000236 in 21 s` (`env -u CI pnpm check --strict --browser=none`, `repo checks` `24/24` in `8.3 s`, `@arcward/tool-check` lint/typecheck/`test:node` `33/33` `242/242` uncached in `12.4 s`, `0` Chromium).
+- Stage-2 (`origin/main@d0713961d`): exact-head `pnpm install --frozen-lockfile && env -u CI pnpm check` (`@arcward/tool-check` has no browser tests; full check completes without running stray Chromium).
