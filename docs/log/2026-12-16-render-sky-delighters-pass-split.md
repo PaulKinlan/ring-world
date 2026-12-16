@@ -3,7 +3,7 @@
 - **Issue:** `#7016` (`Refs #5374`)
 - **Date:** 2026-12-16
 - **Owner:** `[antigravity worker]`
-- **Branch:** `antigravity/render-sky-delighters-pass-split-7016`
+- **Branch:** `antigravity/render-sky-delighters-pass-split-7016` (`origin/main@d1515554e` merged)
 
 ## Summary
 
@@ -34,8 +34,17 @@ Split the monolithic `packages/render/src/sky-delighters/pass.ts` (973 LOC) into
 - `pnpm --filter @arcward/render exec tsc --noEmit` — passed
 - `pnpm --filter @arcward/render exec vitest run --project node src/sky-delighters/ src/sky/lifecycle.test.ts src/device/pipeline-constants.test.ts` — 6 files, 38 tests passed (`3.24s`)
 - `node tools/check/src/cli.ts` — all 24 repo checks passed (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `wasm-bounds`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`, `flag-lifecycle`, `shared-browser-sync`, `no-model-names`, `ratchets`)
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` — pending Stage-1 full commit run
+- `env -u CI pnpm check --strict --browser=none` — passed on `23fc23940` in `48 s` (10/10 tasks, 24/24 repo checks, `bundle-budget`)
 
-### Stage-2 (pending `[chromium-slot]`)
+### Stage-2 (Chromium / Apple Metal-3 WebGPU, merged `origin/main@d1515554e`)
 
-- Targeted Chromium WebGPU browser tests (`packages/render/src/sky-delighters/pass.browser.test.ts` and `@arcward/render` browser suite) — pending `[chromium-slot GRANTED]`
+- `env -u CI pnpm check` — passed on `69cf54c07` in `122 s` (`@arcward/render:test:browser` 181 passed | 1 skipped of 182 files, 566 passed | 1 skipped of 567 tests in `50.39s`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` — `17 passed (17)` in `31.69s` across all 7 `apple · metal-3` visual reference views:
+  - `ref-first-light`: `0.02% changed (14/57600 px, mean delta=0.18, apple · metal-3)`
+  - `ref-from-the-ridge`: `1.24% changed (717/57600 px, mean delta=0.67, apple · metal-3)`
+  - `ref-high-day`: `0.63% changed (362/57600 px, mean delta=3.37, apple · metal-3)`
+  - `ref-into-the-ground`: `0.07% changed (43/57600 px, mean delta=3.59, apple · metal-3)`
+  - `ref-into-the-star`: `0.17% changed (100/57600 px, mean delta=0.26, apple · metal-3)`
+  - `ref-long-dusk`: `0.04% changed (23/57600 px, mean delta=0.18, apple · metal-3)`
+  - `ref-under-the-plate`: `0.26% changed (148/57600 px, mean delta=1.06, apple · metal-3)`
+- Final log commit check: `env -u CI pnpm check` re-run on exact PR head after committing this log update (`CHROMIUM=0`).
