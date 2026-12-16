@@ -182,7 +182,6 @@
   "packages/render/src/ecology/workbench.ts": 818,
   "packages/render/src/fauna/pass.ts": 923,
   "packages/render/src/frame/hifi-workbench.ts": 653,
-  "packages/render/src/frame/renderer.ts": 1866,
   "packages/render/src/galactic-band/pass.ts": 605,
   "packages/render/src/glacier-calving/pass.ts": 789,
   "packages/render/src/glass-hud/glass-hud-pass.ts": 611,
