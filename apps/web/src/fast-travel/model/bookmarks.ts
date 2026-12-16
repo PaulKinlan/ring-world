@@ -22,6 +22,7 @@ import {
   MAX_FAST_TRAVEL_STORED_RINGS,
 } from './types.ts';
 
+/** Sanitizes a user bookmark label into safe trimmed plain text. */
 export function sanitizeBookmarkName(raw: string): string {
   let out = '';
   for (let i = 0; i < raw.length; i++) {
@@ -205,8 +206,7 @@ export interface BookmarkShareUrlOptions {
   readonly gen?: string;
 }
 
-/** Returns total alternating Option B strips (`6` for `bands: 6`, odd `bands: 3`, or defaulted `oneill-banded-v1`), or `0`. */
-
+/** Prepends a departure stop onto session warp history, deduping near-identical stops and capping at 6. */
 export function pushWarpHistory(
   existing: readonly FastTravelHistoryEntry[],
   label: string,

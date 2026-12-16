@@ -230,9 +230,3 @@ export function shouldToggleFastTravelKey(e: FastTravelKeyEvent | null | undefin
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   return e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Digit2';
 }
-
-/**
- * Returns O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
- * defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1`), or `0` on open rings
- * and explicit Option A (`bands <= 1`).
- */

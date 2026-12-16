@@ -30,6 +30,7 @@ import {
   WALK_EYE_CLEARANCE_M,
 } from './types.ts';
 
+/** Looks up metadata for a Fast Travel arrival altitude profile. */
 export function getArrivalProfile(id: ArrivalProfileId): ArrivalProfileMeta {
   for (const p of FAST_TRAVEL_ARRIVAL_PROFILES) {
     if (p.id === id) return p;
@@ -221,5 +222,3 @@ export function buildOneillAxisVistaShortcut(
     distanceM: dist,
   };
 }
-
-/** Prepends a departure stop onto session warp history, deduping near-identical stops and capping at 6. */

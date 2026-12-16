@@ -20,6 +20,11 @@ import {
   WALK_EYE_CLEARANCE_M,
 } from './types.ts';
 
+/**
+ * Returns O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1`), or `0` on open rings
+ * and explicit Option A (`bands <= 1`).
+ */
 export function resolveOneillBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
@@ -428,12 +433,9 @@ export function computeSwoopPose(
   };
 }
 
-/** Sanitizes a user bookmark label into safe trimmed plain text. */
-
+/** Returns total alternating Option B strips (`6` for `bands: 6`, odd `bands: 3`, or defaulted `oneill-banded-v1`), or `0`. */
 export function resolveOptionBStripCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   return resolveOneillBandPairs(spec) * 2;
 }
-
-/** Looks up metadata for a Fast Travel arrival altitude profile. */

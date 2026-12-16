@@ -15,9 +15,9 @@ Removed `"apps/web/src/fast-travel/model.ts": 2532` from `tools/check/src/ratche
 | File | LOC | Responsibility |
 | --- | ---: | --- |
 | `apps/web/src/fast-travel/model.ts` | 83 | Public re-export barrel preserving all 62 exports |
-| `apps/web/src/fast-travel/model/types.ts` | 238 | Shared constants, category/generator metadata, arrival profiles, exported interfaces/types |
-| `apps/web/src/fast-travel/model/geometry.ts` | 439 | Ring/cylinder strip wrapping, safe land-strip snapping, scenic terrain scan, swoop pose interpolation |
-| `apps/web/src/fast-travel/model/oneill-arrivals.ts` | 225 | O'Neill arrival profile projection, ceiling-safe arrival guard, land-strip & axial vista shortcuts |
+| `apps/web/src/fast-travel/model/types.ts` | 232 | Shared constants, category/generator metadata, arrival profiles, exported interfaces/types |
+| `apps/web/src/fast-travel/model/geometry.ts` | 441 | Ring/cylinder strip wrapping, safe land-strip snapping, scenic terrain scan, swoop pose interpolation |
+| `apps/web/src/fast-travel/model/oneill-arrivals.ts` | 224 | O'Neill arrival profile projection, ceiling-safe arrival guard, land-strip & axial vista shortcuts |
 | `apps/web/src/fast-travel/model/bookmarks.ts` | 308 | Bookmark sanitization, bounded localStorage persistence, warp history, shareable URL builders |
 | `apps/web/src/fast-travel/model/curated-spots-a.ts` | 416 | Curated generator spot entries (`ring-v1` through `karst-towers-v1`) |
 | `apps/web/src/fast-travel/model/curated-spots-b.ts` | 414 | Curated generator spot entries (`braided-delta-v1` through `redwood-calderas-v1`) |
