@@ -3,7 +3,7 @@
 - **Issue:** `#7054` (`Refs #5374`)
 - **Date:** 2026-12-16
 - **Owner:** `[antigravity worker]`
-- **Branch:** `antigravity/render-clouds-noise-split-7054`
+- **Branch:** `antigravity/render-clouds-noise-split-7054` (merged `origin/main@e329b8041`)
 
 ## Summary
 
@@ -34,8 +34,20 @@ Split `packages/render/src/clouds/noise.ts` (931 LOC) into a strictly acyclic th
 - `pnpm exec biome check --write packages/render/src/clouds/noise*.ts tools/check/src/ratchets/god-files-allowlist.json` — passed (`Checked 7 files in 41ms`)
 - `pnpm --filter @arcward/render exec tsc --noEmit` — passed
 - `pnpm --filter @arcward/render exec vitest run --project node src/clouds/` — `8 passed (8)` (`70 passed (70)` in `1.13s`)
-- `env -u CI pnpm check --strict --browser=none` — running on committed Stage-1 PR head (`0` Chromium)
+- `env -u CI pnpm check --strict --browser=none` — `pnpm check passed on 672d454ae in 44 s` (`repo checks` `24/24` in `2.9 s`, `10/10` tasks in `40.6 s`, `@arcward/tool-check:test:node` `33/33` `242/242`, `@arcward/render:test:node` `349/349` `2,550/2,550`, `@arcward/web:test:node` `497/497` `2,973/2,973`, `0` Chromium)
 
-### Stage-2 (pending `[chromium-slot]`)
+### Stage-2 (with `[chromium-slot GRANTED]`, `origin/main@e329b8041`)
 
-- Full exact-head `pnpm check` (`@arcward/render:test:browser`) and `@arcward/tool-bench test:browser` (`17/17` refs) — pending `[chromium-slot GRANTED]`
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on code/test head `7057b6036`:
+  - `repo checks`: passed in `4.8 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `48.3 s`, `bundle-budget: passed`
+  - `@arcward/render:test:browser`: `180 passed | 1 skipped (182)`, `565 passed | 1 skipped (567)` (`src/resolve/reactive.browser.test.ts` failed under load, then passed alone on `7057b6036`: `2/2` in `1.44s`, `delta=-0.0963 ms`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` on `7057b6036` — `17 passed (17)` in `39.06s` (`7/7` `apple · metal-3` visual refs):
+  - `ref-first-light`: `0.02%` changed (`14/57600` px, mean Δ=`0.18`, `155ms+2165ms`, `apple · metal-3`)
+  - `ref-from-the-ridge`: `1.24%` changed (`717/57600` px, mean Δ=`0.67`, `145ms+2092ms`, `apple · metal-3`)
+  - `ref-high-day`: `0.54%` changed (`311/57600` px, mean Δ=`3.33`, `189ms+12445ms`, `apple · metal-3`)
+  - `ref-into-the-ground`: `0.03%` changed (`15/57600` px, mean Δ=`3.61`, `209ms+2139ms`, `apple · metal-3`)
+  - `ref-into-the-star`: `0.17%` changed (`100/57600` px, mean Δ=`0.26`, `158ms+2129ms`, `apple · metal-3`)
+  - `ref-long-dusk`: `0.04%` changed (`23/57600` px, mean Δ=`0.18`, `156ms+2169ms`, `apple · metal-3`)
+  - `ref-under-the-plate`: `0.26%` changed (`148/57600` px, mean Δ=`1.07`, `245ms+3320ms`, `apple · metal-3`)
+- Final exact-head `pnpm check` run after committing this log update (code/test tree identical to `7057b6036`).
