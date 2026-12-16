@@ -39,7 +39,6 @@
   "apps/web/src/echo-stones/boot.ts": 1357,
   "apps/web/src/echo-stones/remote.ts": 1724,
   "apps/web/src/ecology/boot.ts": 910,
-  "apps/web/src/expedition-journal/boot.ts": 1715,
   "apps/web/src/expedition-journal/model.ts": 1013,
   "apps/web/src/expedition/boot.ts": 711,
   "apps/web/src/fallback/boot.ts": 680,
