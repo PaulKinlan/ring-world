@@ -27,6 +27,8 @@ describe('share', () => {
           expect(rect.width).toBeGreaterThanOrEqual(24);
           expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
           expect(rect.right).toBeLessThanOrEqual(bounds.right);
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          expect(button.contains(hit)).toBe(true);
         }
       };
       checkFit();
