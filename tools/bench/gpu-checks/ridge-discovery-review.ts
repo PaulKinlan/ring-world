@@ -18,10 +18,10 @@ export const RIDGE_CLIMATE_CLOCKS = [
 ] as const;
 
 export const SILL_WEIR_ARRIVAL_T = 0.35;
-export const RIDGE_OPT_IN_FLAGS = ['hero-landmarks', 'ring-repairs'] as const;
-export const RIDGE_CONTROL_FLAGS = ['hero-landmarks', 'no-ring-repairs'] as const;
+const RIDGE_OPT_IN_FLAGS = ['hero-landmarks', 'ring-repairs'] as const;
+const RIDGE_CONTROL_FLAGS = ['hero-landmarks', 'no-ring-repairs'] as const;
 
-export interface SeededApproachSpec {
+interface SeededApproachSpec {
   readonly id: 'ridge-horizon' | 'channel-oblique' | 'doorway-threshold';
   readonly label: string;
   readonly path: string;
@@ -100,7 +100,7 @@ export function buildApproachUrl(
   return `${approach.path}?${params.toString()}`;
 }
 
-export interface RidgeCaptureMatrixEntry {
+interface RidgeCaptureMatrixEntry {
   readonly name: string;
   readonly kind: 'climate-grid' | 'control' | 'wilderness' | 'mobile';
   readonly address: string;
@@ -248,9 +248,9 @@ export interface RidgeEvidenceInput {
   readonly humanUnderstoodChange: number;
 }
 
-export type RidgeVerdict = 'ship' | 'revise' | 'hold';
+type RidgeVerdict = 'ship' | 'revise' | 'hold';
 
-export interface RidgeEvidenceEvaluation {
+interface RidgeEvidenceEvaluation {
   readonly verdict: RidgeVerdict;
   readonly technicalReady: boolean;
   readonly humanTrialsPending: boolean;
