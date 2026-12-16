@@ -251,7 +251,6 @@
   "packages/render/src/sun-glitter/pass.ts": 660,
   "packages/render/src/survey-lens/workbench.ts": 798,
   "packages/render/src/system-space/pass.ts": 760,
-  "packages/render/src/terrain/cache.ts": 1788,
   "packages/render/src/terrain/materials/library.ts": 808,
   "packages/render/src/terrain/pass.ts": 3853,
   "packages/render/src/terrain/select.ts": 919,
