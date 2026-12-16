@@ -16,5 +16,9 @@
 
 ## Verification
 
-- Stage 1 (`--browser=none`, `0` Chromium): pending full `pnpm check --strict --browser=none` run after initial Node check (`24/24` repo checks, `9/9` Node unit tests passing).
+- Stage 1 (`--browser=none`, `0` Chromium, code commit `cbd3d2950`):
+  - `pnpm exec biome check apps/web/src/ring-repairs/`: passed (`9` files clean).
+  - `pnpm --filter @arcward/web exec vitest run --project node src/save-registry/stores.test.ts src/ring-repairs/model.test.ts src/ring-repairs/water-house.test.ts`: `3/3` files, `13/13` tests passed (`water-house.test.ts` `4/4`, `model.test.ts` `5/5`, `save-registry/stores.test.ts` `4/4`).
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: `pnpm check passed on cbd3d2950 in 32 s` (`repo checks: 3.9 s`, `typecheck/lint/Node tests/build (affected): 27.5 s`, `@arcward/web:test:node`: `478/478` files / `2,916/2,916` tests, `bundle-budget: passed`).
+  - `pnpm --filter @arcward/tool-check test`: `31/31` files, `233/233` tests passed.
 - Stage 2 (browser/WebGPU checks + hardware verification): pending `[chromium-slot]` grant after Stage-1 verifier audit.
