@@ -42,19 +42,42 @@ function makeMinimalWasm(
   opts: {
     readonly imports?: readonly { readonly mod: string; readonly field: string }[];
     readonly customBytes?: number;
+    readonly simd?: boolean;
+    readonly memory?: { readonly initial: number; readonly max?: number };
   } = {},
 ): Uint8Array {
   const sections: number[] = [];
   const imports = opts.imports ?? [];
-  if (imports.length > 0) {
-    const typePayload = [...encodeVarUint(1), 0x60, 0x00, 0x00]; // (func)
+  const needFunc = imports.length > 0 || opts.simd === true;
+  if (needFunc) {
+    const typePayload =
+      opts.simd === true
+        ? [...encodeVarUint(2), 0x60, 0x00, 0x00, 0x60, 0x02, 0x7b, 0x7b, 0x7b]
+        : [...encodeVarUint(1), 0x60, 0x00, 0x00];
     sections.push(0x01, ...encodeVarUint(typePayload.length), ...typePayload);
-
+  }
+  if (imports.length > 0) {
     const impPayload: number[] = [...encodeVarUint(imports.length)];
     for (const { mod, field } of imports) {
       impPayload.push(...encodeName(mod), ...encodeName(field), 0x00, 0x00);
     }
     sections.push(0x02, ...encodeVarUint(impPayload.length), ...impPayload);
+  }
+  if (opts.simd === true) {
+    const funcPayload = [...encodeVarUint(1), ...encodeVarUint(1)];
+    sections.push(0x03, ...encodeVarUint(funcPayload.length), ...funcPayload);
+  }
+  if (opts.memory) {
+    const memPayload =
+      opts.memory.max === undefined
+        ? [0x01, 0x00, ...encodeVarUint(opts.memory.initial)]
+        : [0x01, 0x01, ...encodeVarUint(opts.memory.initial), ...encodeVarUint(opts.memory.max)];
+    sections.push(0x05, ...encodeVarUint(memPayload.length), ...memPayload);
+  }
+  if (opts.simd === true) {
+    const body = [0x00, 0x20, 0x00, 0x20, 0x01, 0xfd, ...encodeVarUint(0xe4), 0x0b];
+    const codePayload = [...encodeVarUint(1), ...encodeVarUint(body.length), ...body];
+    sections.push(0x0a, ...encodeVarUint(codePayload.length), ...codePayload);
   }
   if ((opts.customBytes ?? 0) > 0) {
     const payload = [0x01, 0x70, ...new Array(opts.customBytes).fill(0)];
@@ -111,9 +134,12 @@ describe('checkWasmBudget', () => {
       const wasmDir = join(tmp, 'packages', 'audio', 'src', 'wasm');
       mkdirSync(wasmDir, { recursive: true });
 
-      // 1. Valid minimal kernel with sibling .wat -> PASS
-      writeFileSync(join(wasmDir, 'good.wat'), '(module)');
-      writeFileSync(join(wasmDir, 'good.wasm'), makeMinimalWasm());
+      // 1. Valid minimal Fixed-Width SIMD kernel with bounded memory and sibling .wat -> PASS
+      writeFileSync(join(wasmDir, 'good.wat'), '(module (memory 1 16))');
+      writeFileSync(
+        join(wasmDir, 'good.wasm'),
+        makeMinimalWasm({ simd: true, memory: { initial: 1, max: 16 } }),
+      );
 
       // 2. Missing sibling .wat
       writeFileSync(join(wasmDir, 'no-wat.wasm'), makeMinimalWasm());
@@ -263,13 +289,32 @@ describe('checkWasmBudget', () => {
       );
       writeFileSync(join(detWorldgenDir, 'good-v128.wasm'), fixedWidthSimdBin);
 
-      // 4. Non-deterministic package (render): Relaxed SIMD is outside the deterministic ban list
+      // 4. Non-deterministic package (render): Relaxed SIMD alongside Fixed-Width v128 SIMD is outside deterministic ban list
       expect(isDeterministicWasmPath('packages/render/src/wasm/opt.wasm')).toBe(false);
+      const optFixedAndRelaxedBin = makeFuncWasm(
+        [0x7b, 0x7b, 0x7b],
+        [0x7b],
+        [
+          0x20,
+          0x00,
+          0x20,
+          0x01,
+          0xfd,
+          ...encodeVarUint(0xe4), // f32x4.add (Fixed-Width SIMD)
+          0x20,
+          0x02,
+          0x20,
+          0x02,
+          0xfd,
+          ...encodeVarUint(0x105), // f32x4.relaxed_madd (a*b + c)
+        ],
+      );
+      expect(Wasm.validate(optFixedAndRelaxedBin)).toBe(true);
       writeFileSync(
         join(nonDetRenderDir, 'opt.wat'),
-        '(module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))',
+        '(module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (f32x4.add (local.get 0) (local.get 1)) (local.get 2) (local.get 2))))',
       );
-      writeFileSync(join(nonDetRenderDir, 'opt.wasm'), relaxedMaddBin);
+      writeFileSync(join(nonDetRenderDir, 'opt.wasm'), optFixedAndRelaxedBin);
 
       const errors = checkWasmBudget(tmp);
       expect(
