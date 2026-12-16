@@ -377,18 +377,12 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   }
 }
 @media (forced-colors: active) {
-  .aw-live-presence,
-  .aw-live-presence__drawer,
-  .aw-live-presence__row,
-  .aw-live-presence__activity-chip,
-  .aw-live-presence__badge,
-  .aw-live-presence__badge--agent,
-  .aw-live-presence__badge--human {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-    background: Canvas;
-    background-color: Canvas;
-    color: CanvasText;
+  .aw-live-presence, .aw-live-presence__drawer, .aw-live-presence__row,
+  .aw-live-presence__badge, .aw-live-presence__badge--agent, .aw-live-presence__badge--human {
+    forced-color-adjust: auto; border: 1px solid ButtonText; background: Canvas; background-color: Canvas; color: CanvasText;
+  }
+  .aw-live-presence__activity-chip {
+    forced-color-adjust: auto; border: 1px solid ButtonText; background: ButtonFace; background-color: ButtonFace; color: ButtonText;
   }
   .aw-live-presence__btn,
   .aw-live-presence__btn:hover:not(:disabled) {

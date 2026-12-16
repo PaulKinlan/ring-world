@@ -116,40 +116,8 @@ export const LEGACY_WORLDGEN_NON_POT_WRAP_ALLOWLIST: Readonly<Record<string, num
   'packages/worldgen/src/generators/salt-flats-v1.ts': 1,
 };
 
-/** Pre-existing `@media (forced-colors: active)` button `Canvas`/`CanvasText` files (strictly capped). */
-export const LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST: Readonly<Record<string, number>> = {
-  'apps/web/src/agent-explorer/boot.ts': 1,
-  'apps/web/src/audio-compass/boot.ts': 1,
-  'apps/web/src/boost-router/ui.ts': 1,
-  'apps/web/src/contextual-hud/boot.ts': 1,
-  'apps/web/src/craft-ghost/boot.ts': 1,
-  'apps/web/src/fallback/boot.ts': 1,
-  'apps/web/src/fast-travel/boot.ts': 1,
-  'apps/web/src/field-guide/boot.ts': 1,
-  'apps/web/src/flight-autopilot/boot.ts': 1,
-  'apps/web/src/flight-deck/ui.ts': 1,
-  'apps/web/src/flight-trials/ui.ts': 1,
-  'apps/web/src/habitat-telemetry/boot.ts': 1,
-  'apps/web/src/live-presence/boot.ts': 1,
-  'apps/web/src/mcp-connect/boot.ts': 1,
-  'apps/web/src/oneill-cylinder/boot.ts': 1,
-  'apps/web/src/perf-profiler/boot.ts': 1,
-  'apps/web/src/rim-scanner/ui.ts': 1,
-  'apps/web/src/ring-atlas/boot.ts': 1,
-  'apps/web/src/scenic-tour/boot.ts': 1,
-  'apps/web/src/shared-directory/boot.ts': 1,
-  'apps/web/src/shared-edits/boot.ts': 1,
-  'apps/web/src/soaring-hud/boot.ts': 1,
-  'apps/web/src/sound-mixer/boot.ts': 1,
-  'apps/web/src/spin-horizon/ui.ts': 1,
-  'packages/ui/src/mobile-layout.ts': 1,
-  'packages/ui/src/panels/artifacts/panel.ts': 1,
-  'packages/ui/src/panels/audio-captions/panel.ts': 1,
-  'packages/ui/src/panels/cairns/panel.ts': 1,
-  'packages/ui/src/panels/echo-stones/panel.ts': 1,
-  'packages/ui/src/panels/fauna-guide/panel.ts': 1,
-  'packages/ui/src/panels/transit-ride/panel.ts': 1,
-};
+/** Pre-existing `@media (forced-colors: active)` button `Canvas`/`CanvasText` allowlist (now emptied: 0 legacy files). */
+export const LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST: Readonly<Record<string, number>> = {};
 
 /** Pre-existing `@media (forced-colors: active)` specificity mismatches against state selectors (strictly capped). */
 export const LEGACY_FORCED_COLORS_SPECIFICITY_ALLOWLIST: Readonly<Record<string, number>> = {

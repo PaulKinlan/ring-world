@@ -487,13 +487,11 @@ ${progressiveDialogCss('dialog.aw-transit-dialog', [
     background: Highlight;
     forced-color-adjust: none;
   }
-  .aw-transit-gbadge,
-  .aw-transit-gbadge[data-weightless="true"],
+  .aw-transit-gbadge, .aw-transit-gbadge[data-weightless="true"] {
+    forced-color-adjust: auto; background: Canvas; color: CanvasText; border: 1px solid CanvasText;
+  }
   .aw-transit-flicker-pill {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
+    forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border: 1px solid ButtonText;
   }
   .aw-ui button.aw-transit-board:disabled,
   button.aw-transit-board:disabled,
