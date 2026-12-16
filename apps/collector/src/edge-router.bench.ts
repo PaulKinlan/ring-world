@@ -3,6 +3,7 @@
 // and `/_/obs` payload validation + privacy scrubbing + D1 batch prep (10 / 100 / 500 events).
 // Zero network, zero Wrangler/Miniflare daemon (`docs/tasks/bench-collector-edge-do-mcp.md`).
 import type { ObsBatch, ObsRecord } from '@arcward/core';
+import { createWorld, observeSurroundings } from '@arcward/sim';
 import { expect, test } from 'vitest';
 import {
   appendEarlyHintLinks,
@@ -15,6 +16,9 @@ import { securityHeaders, withHeaders } from './headers.ts';
 import { clearAccessKeyCache, type Jwk, verifyAccessJwt } from './lib/access.ts';
 import { RateLimiter } from './lib/rate-limit.ts';
 import { checkBatch } from './lib/validate.ts';
+import { sampleLocalGridFast } from './mcp/local-grid.ts';
+import { renderTopoCard } from './mcp/topo-card.ts';
+import { resolveRingRuntime } from './mcp/world-session.ts';
 import { route } from './router.ts';
 import { handleObs, insertStatement, planBatch } from './routes/obs.ts';
 
@@ -437,4 +441,63 @@ test('collector /_/obs validation, scrubbing, and D1 batch prep (10 / 100 / 500 
   logScorecard('handleObs HTTP end-to-end (100 events)', rHandle);
 
   expect(mockD1.batchedCount).toBeGreaterThan(0);
+});
+
+test('collector MCP local-grid (17x17) & topo-card horizon (111-pt) terrain batch', async ({
+  bench,
+}) => {
+  const runtime = resolveRingRuntime('amber-hollow');
+  if (!runtime) throw new Error('Missing amber-hollow runtime');
+  const oceanWorld = createWorld(['no-sim-water']);
+  oceanWorld.ring = runtime.spec;
+  oceanWorld.view.pos = { ts0: 12, s: 48, u: 120, h: 85 };
+  oceanWorld.view.yaw = 0;
+
+  const rOcean = await bench('MCP sampleLocalGridFast (17x17, ocean)', () => {
+    const g = sampleLocalGridFast(oceanWorld, {
+      size: 17,
+      stepM: 32,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    sink += g.elevDeltaDm.length;
+  }).run({ time: 250 });
+  logScorecard('MCP sampleLocalGridFast (17x17, ocean)', rOcean);
+
+  const world = createWorld(['no-sim-water']);
+  world.ring = runtime.spec;
+  world.view.pos = { ts0: 176_103, s: 32, u: 1_250, h: 20.6 };
+  world.view.yaw = 1.92;
+  const obs = observeSurroundings(world, {
+    ctx: runtime.ctx,
+    ground: runtime.ground,
+    water: null,
+  });
+
+  const rGrid = await bench('MCP sampleLocalGridFast (17x17, river valley)', () => {
+    const g = sampleLocalGridFast(world, {
+      size: 17,
+      stepM: 32,
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      water: null,
+    });
+    sink += g.elevDeltaDm.length;
+  }).run({ time: 250 });
+  logScorecard('MCP sampleLocalGridFast (17x17, river valley)', rGrid);
+
+  const rHorizon = await bench('MCP renderTopoCard(horizon, 111-pt)', () => {
+    const card = renderTopoCard(world, {
+      view: 'horizon',
+      ctx: runtime.ctx,
+      ground: runtime.ground,
+      pose: obs.pose,
+      radar: obs.radar,
+    });
+    sink += card.svg.length;
+  }).run({ time: 250 });
+  logScorecard('MCP renderTopoCard(horizon, 111-pt)', rHorizon);
+
+  expect(sink).toBeGreaterThan(0);
 });

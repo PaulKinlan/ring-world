@@ -1,5 +1,4 @@
-// The overlay's CSS, kept with the code so the package has no asset pipeline. Every rule
-// is under `.aw-ui`, so nothing leaks into the page.
+import { ARRIVAL_CSS } from './arrival-style.ts';
 import { MOBILE_PORTRAIT_CSS } from './mobile-portrait-style.ts';
 
 export const UI_CSS = `
@@ -971,6 +970,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 }
 
 ${MOBILE_PORTRAIT_CSS}
+${ARRIVAL_CSS}
 
 @media (max-width: 640px) and (max-height: 520px) {
   .aw-ui {

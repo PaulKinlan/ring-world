@@ -57,6 +57,19 @@ export function isValidEntityId(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= 0xffff;
 }
 
+/** Only the Worker-supplied header pair can carry a delegated agent into a DO. */
+export function socketAuthor(request: Request, url: URL) {
+  const id = request.headers.get('x-arcward-author-id');
+  const kind = request.headers.get('x-arcward-actor-kind');
+  return validatePresenceAuthor(
+    id ?? url.searchParams.get('authorId'),
+    kind ?? url.searchParams.get('actorKind') ?? 'human',
+    {
+      allowServerMintedAgent: id !== null && kind === 'agent',
+    },
+  );
+}
+
 export function isValidAttachment(raw: unknown): raw is ShardSocketAttachment {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
   const a = raw as Record<string, unknown>;
@@ -67,7 +80,7 @@ export function isValidAttachment(raw: unknown): raw is ShardSocketAttachment {
   ) {
     return false;
   }
-  const author = validatePresenceAuthor(a.authorId, a.actorKind);
+  const author = validatePresenceAuthor(a.authorId, a.actorKind, { allowServerMintedAgent: true });
   return author !== null && author.authorId === a.authorId;
 }
 

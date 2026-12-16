@@ -257,7 +257,8 @@ describe('RingPresenceDO coarse heartbeats, privacy, TTL expiry & hideAgents', (
     expect(cAll.sectors).toHaveLength(1);
     expect(cAll.sectors[0]?.humanCount).toBe(1);
     expect(cAll.sectors[0]?.agentCount).toBe(1);
-    expect(cAll.sectors[0]?.rallyPoints.map((r) => r.authorId)).toEqual(['agent:mcp:scout-7']);
+    expect(cAll.sectors[0]?.rallyPoints).toHaveLength(1);
+    expect(JSON.stringify(cAll)).not.toContain('agent:mcp:scout-7');
 
     // GET /constellations?hideAgents=1: agent count & rally points completely hidden.
     const cHumanRes = await presence.fetch(
