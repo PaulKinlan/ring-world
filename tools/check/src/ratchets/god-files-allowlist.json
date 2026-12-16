@@ -291,7 +291,6 @@
   "packages/sim/src/gear/system.ts": 897,
   "packages/sim/src/hull-walk/controller.ts": 785,
   "packages/sim/src/hydro-skimmer/model.ts": 1191,
-  "packages/sim/src/maneuvers/overdrive.ts": 1614,
   "packages/sim/src/markings/log.ts": 779,
   "packages/sim/src/player/capsule.ts": 1510,
   "packages/sim/src/player/system.ts": 605,
