@@ -2,6 +2,7 @@
 // (`packages/render/src/noctilucent-clouds/model.ts`).
 // Uses pure-JS Int16Array B64_LUT decoding and fixed 1-page static linear memory
 // with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { NOCTILUCENT_CLOUDS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const NOCTILUCENT_WASM_UNIFORM_FLOATS = 28;
@@ -63,8 +64,21 @@ export interface NoctilucentCloudsWasmKernel {
   readonly outStrengthF64: Float64Array;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: NoctilucentCloudsWasmKernel | null | undefined;
 let forceFallback = false;
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeNoctilucentCloudsWasmInstance(): void {
+  if (cachedKernel) {
+    cachedKernel = undefined;
+  }
+}
+
+const idleCtrl = createWasmIdleController(
+  disposeNoctilucentCloudsWasmInstance,
+  RENDER_WASM_TIER1B_IDLE_MS,
+);
 
 function initKernel(): NoctilucentCloudsWasmKernel | null {
   try {
@@ -76,9 +90,11 @@ function initKernel(): NoctilucentCloudsWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getNoctilucentCloudsWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      const bytes = getNoctilucentCloudsWasmBytes();
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<NoctilucentCloudsWasmExports>;
     if (!exp.mem || typeof exp.packNoctilucent !== 'function') {
       return null;
@@ -101,6 +117,9 @@ export function getNoctilucentCloudsWasmKernel(): NoctilucentCloudsWasmKernel | 
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel) {
+    idleCtrl.touch();
+  }
   return cachedKernel;
 }
 
@@ -111,6 +130,8 @@ export function setNoctilucentCloudsWasmFallbackForTest(disabled: boolean): void
 
 /** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
 export function resetNoctilucentCloudsWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }

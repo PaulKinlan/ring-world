@@ -1,6 +1,7 @@
 // Zero-import synchronous WASM bridge for `packages/render/src/rim-wall-plumes/model.ts`.
 // Pure-JS LUT base64 decode (no runtime external decoders), static 1-page memory (0 memory.grow),
 // zero heap allocations per frame, and seamless pure-TS fallback.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { RIM_WALL_PLUMES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const RIM_WALL_PLUMES_WASM_MAX_BYTES = 4096;
@@ -87,14 +88,30 @@ export function getRimWallPlumesWasmBytes(): Uint8Array<ArrayBuffer> {
 }
 
 let forceTsFallback = false;
+let cachedModule: WebAssembly.Module | null = null;
+let cachedByteLength = 0;
 let cachedRuntime: RimWallPlumesWasmRuntime | null | undefined;
+
+export function disposeRimWallPlumesWasmInstance(): void {
+  if (cachedRuntime) {
+    cachedRuntime = undefined;
+  }
+}
+
+const idleCtrl = createWasmIdleController(
+  disposeRimWallPlumesWasmInstance,
+  RENDER_WASM_TIER1B_IDLE_MS,
+);
 
 export function setForceRimWallPlumesTsFallback(enabled: boolean): void {
   forceTsFallback = enabled;
 }
 
 export function resetRimWallPlumesWasmForTests(): void {
+  idleCtrl.clear();
   forceTsFallback = false;
+  cachedModule = null;
+  cachedByteLength = 0;
   cachedRuntime = undefined;
 }
 
@@ -103,15 +120,19 @@ function initRimWallPlumesWasmRuntime(): RimWallPlumesWasmRuntime | null {
     return null;
   }
   try {
-    const bytes = getRimWallPlumesWasmBytes();
-    if (bytes.byteLength === 0 || bytes.byteLength > RIM_WALL_PLUMES_WASM_MAX_BYTES) {
-      return null;
+    if (!cachedModule) {
+      const bytes = getRimWallPlumesWasmBytes();
+      if (bytes.byteLength === 0 || bytes.byteLength > RIM_WALL_PLUMES_WASM_MAX_BYTES) {
+        return null;
+      }
+      const mod = new WebAssembly.Module(bytes);
+      if (WebAssembly.Module.imports(mod).length !== 0) {
+        return null;
+      }
+      cachedModule = mod;
+      cachedByteLength = bytes.byteLength;
     }
-    const mod = new WebAssembly.Module(bytes);
-    if (WebAssembly.Module.imports(mod).length !== 0) {
-      return null;
-    }
-    const inst = new WebAssembly.Instance(mod);
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as RimWallPlumesWasmExports;
     if (!exports.mem || typeof exports.pack_plumes !== 'function') {
       return null;
@@ -121,7 +142,7 @@ function initRimWallPlumesWasmRuntime(): RimWallPlumesWasmRuntime | null {
       return null;
     }
     return {
-      wasmByteLength: bytes.byteLength,
+      wasmByteLength: cachedByteLength,
       outI32: new Int32Array(buf, 0, 4),
       outF64: new Float64Array(buf, 16, 1),
       outF32: new Float32Array(buf, 64, MAX_WASM_INSTANCES * INSTANCE_FLOATS),
@@ -136,6 +157,9 @@ export function getRimWallPlumesWasmRuntime(): RimWallPlumesWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime === undefined) {
     cachedRuntime = initRimWallPlumesWasmRuntime();
+  }
+  if (cachedRuntime) {
+    idleCtrl.touch();
   }
   return cachedRuntime;
 }

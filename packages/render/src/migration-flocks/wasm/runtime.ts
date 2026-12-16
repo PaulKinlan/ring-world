@@ -1,5 +1,6 @@
 // Zero-import WebAssembly 60 Hz placement & culling kernel for `packages/render/src/migration-flocks`.
 // Static 1-page memory (65,536 B, 0 `memory.grow`, pure-JS `B64_LUT`) with transparent pure-TS fallback.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { RENDER_FLOCKS_KERNEL_WASM_B64 } from './bytes.ts';
 
 /** Maximum migratory bird instances supported per single static-memory WASM pack (`320 * 12` f32s). */
@@ -113,11 +114,28 @@ interface FlocksWasmInstance {
 
 let wasmEnabled = true;
 let wasmInitAttempted = false;
+let cachedModule: WebAssembly.Module | null = null;
 let wasmInstance: FlocksWasmInstance | null = null;
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeMigrationFlocksWasmInstance(): void {
+  if (wasmInstance) {
+    wasmInitAttempted = false;
+    wasmInstance = null;
+  }
+}
+
+const idleCtrl = createWasmIdleController(
+  disposeMigrationFlocksWasmInstance,
+  RENDER_WASM_TIER1B_IDLE_MS,
+);
 
 function ensureInstance(): FlocksWasmInstance | null {
   if (!wasmEnabled) return null;
-  if (wasmInitAttempted) return wasmInstance;
+  if (wasmInitAttempted) {
+    if (wasmInstance) idleCtrl.touch();
+    return wasmInstance;
+  }
   wasmInitAttempted = true;
   if (
     typeof WebAssembly === 'undefined' ||
@@ -128,8 +146,10 @@ function ensureInstance(): FlocksWasmInstance | null {
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as FlocksKernelExports;
     if (!(exp.memory instanceof WebAssembly.Memory) || typeof exp.pack_flocks !== 'function') {
       wasmInstance = null;
@@ -141,6 +161,7 @@ function ensureInstance(): FlocksWasmInstance | null {
       counters: new Int32Array(buf, OFF_COUNTERS, 8),
       outInstances: new Float32Array(buf, OFF_OUT_INSTANCES, FLOCKS_WASM_MAX_INSTANCES * 12),
     };
+    idleCtrl.touch();
   } catch {
     wasmInstance = null;
   }
@@ -168,8 +189,10 @@ export function setMigrationFlocksWasmEnabled(enabled: boolean): void {
 
 /** Resets lazy module compilation for unit tests. */
 export function resetMigrationFlocksWasmRuntimeForTest(): void {
+  idleCtrl.clear();
   wasmEnabled = true;
   wasmInitAttempted = false;
+  cachedModule = null;
   wasmInstance = null;
 }
 

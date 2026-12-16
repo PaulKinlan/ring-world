@@ -1,7 +1,8 @@
 // Zero-import synchronous WASM kernel wrapper for `render/cloud-virga`
 // (`packages/render/src/cloud-virga/placement.ts`).
-// Uses pure-JS Int16Array B64_LUT decoding and fixed 1-page static linear memory
-// with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+// Uses pure-JS Int16Array B64_LUT decoding, cached Module + idle instance disposal (`64 KiB -> 0 B`),
+// and fixed 1-page static linear memory with transparent TypeScript fallback.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { CLOUD_VIRGA_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CLOUD_VIRGA_WASM_MAX_SHAFTS = 24;
@@ -65,8 +66,18 @@ export interface CloudVirgaWasmKernel {
   readonly outSlices: readonly Float32Array[];
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: CloudVirgaWasmKernel | null | undefined;
 let forceFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 1-page cloud-virga WASM instance (`64 KiB -> 0 B`) while keeping the Module cached. */
+export function disposeCloudVirgaWasmInstance(): void {
+  idleCtrl.dispose();
+}
 
 function initKernel(): CloudVirgaWasmKernel | null {
   try {
@@ -78,9 +89,11 @@ function initKernel(): CloudVirgaWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getCloudVirgaWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      const bytes = getCloudVirgaWasmBytes();
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<CloudVirgaWasmExports>;
     if (!exp.mem || typeof exp.packCloudVirga !== 'function') {
       return null;
@@ -113,6 +126,7 @@ export function getCloudVirgaWasmKernel(): CloudVirgaWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel) idleCtrl.touch();
   return cachedKernel;
 }
 
@@ -121,8 +135,10 @@ export function setCloudVirgaWasmFallbackForTest(disabled: boolean): void {
   forceFallback = disabled;
 }
 
-/** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
+/** Clears cached WASM module + instance state so runtime availability can be re-tested cleanly. */
 export function resetCloudVirgaWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }
