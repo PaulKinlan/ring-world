@@ -27,11 +27,12 @@
 ;;   11472..12007   PREP_U[67] (f64)
 ;;   12008..12275   PREP_FXI[67] (i32)
 ;;   12276..12543   PREP_X1I[67] (i32)
-;;   12544..48455   BUF_A[4489] (f64 macroFbm; OUT_HEIGHTS f32 aliases 12544..30499 in-place)
-;;   48512..84423   BUF_B[4489] (f64 detail fbm2)
-;;   84480..120391  BUF_C[4489] (f64 gullyRidge ridged2)
+;;   12544..48463   BUF_A[4490] (4489 + 1 pad f64 macroFbm; OUT_HEIGHTS f32 aliases 12544..30499 in-place)
+;;   48512..84431   BUF_B[4490] (4489 + 1 pad f64 detail fbm2)
+;;   84480..120399  BUF_C[4490] (4489 + 1 pad f64 gullyRidge ridged2)
 ;;   120448..124672 OUT_MAT[4225] (u8 65x65 material IDs)
 ;;   124736..124802 COL_OPTB_FLAGS[67] (u8: bit 0 = isWindow, bit 1 = isMullion)
+;;   124816..125351 ROW_UNORM[67] (f64 cached row uNorm)
 
 (module
   (memory (export "mem") 2 2)
@@ -381,7 +382,7 @@
             (local.set $y1I (call $toI32 (f64.add (local.get $fy) (f64.const 1.0))))
             (local.set $y4 (i32x4.replace_lane 2 (i32x4.replace_lane 3 (i32x4.splat (local.get $fyI)) (local.get $y1I)) (local.get $y1I)))
             (local.set $rowOff (i32.mul (local.get $row) (i32.const 67)))
-            (local.set $prevHx0 (i32.const -1))
+            (local.set $prevHx0 (i32.xor (i32.load offset=10400 (i32.const 0)) (i32.const 1)))
 
             (local.set $col (i32.const 0))
             (block $colDone

@@ -23,14 +23,14 @@ Vectorize `redwood-calderas-kernel.wat` (`3,611 B`, `0` SIMD), `badlands-hoodoos
 
 | Kernel | Size (`B`) | Fixed SIMD ops | Relaxed SIMD | Imports | Max `.ts` LOC | Vitest L0 BEFORE -> AFTER (norm) | Isolated kernel BEFORE -> AFTER (`L0` / `L6`) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `redwood-calderas` | `4,071 <= 4,096` | `89` | `0` | `0` | `455 <= 600` | `0.294 ms` (`0.219 ms`) -> `0.208 ms` (`0.206 ms`, `~28.6x` vs TS) | `0.2954 -> 0.2880 ms` (`1.03x`) / `0.1473 -> 0.1342 ms` (`1.10x`) |
-| `badlands-hoodoos` | `4,091 <= 4,096` | `86` | `0` | `0` | `426 <= 600` | `0.458 ms` (`0.437 ms`) -> `0.223 ms` (`0.223 ms`, `~24.6x` vs TS) | `0.5730 -> 0.3466 ms` (`1.65x`) / `0.2630 -> 0.1772 ms` (`1.48x`) |
-| `mesa-buttes` | `4,064 <= 4,096` | `95` | `0` | `0` | `429 <= 600` | `0.332 ms` (`0.332 ms`) -> `0.166 ms` (`0.166 ms`, `~51.7x` vs TS) | `0.2432 -> 0.2160 ms` (`1.13x`) / `0.0974 -> 0.0898 ms` (`1.08x`) |
+| `redwood-calderas` | `4,078 <= 4,096` | `89` | `0` | `0` | `455 <= 600` | `0.294 ms` (`0.219 ms`) -> `0.208 ms` (`0.196 ms`, `~28.9x` vs TS) | `0.2954 -> 0.2880 ms` (`1.03x`) / `0.1473 -> 0.1342 ms` (`1.10x`) |
+| `badlands-hoodoos` | `4,091 <= 4,096` | `86` | `0` | `0` | `426 <= 600` | `0.458 ms` (`0.437 ms`) -> `0.236 ms` (`0.183 ms`, `~24.6x` vs TS) | `0.5730 -> 0.3466 ms` (`1.65x`) / `0.2630 -> 0.1772 ms` (`1.48x`) |
+| `mesa-buttes` | `4,064 <= 4,096` | `95` | `0` | `0` | `429 <= 600` | `0.332 ms` (`0.332 ms`) -> `0.189 ms` (`0.189 ms`, `~47.3x` vs TS) | `0.2432 -> 0.2160 ms` (`1.13x`) / `0.0974 -> 0.0898 ms` (`1.08x`) |
 
-Note on isolated kernel vs Vitest L0 speedup: the synthetic isolated micro-benchmark uses `0.17` column strides (hitting few `isPair` adjacent cell pairs), whereas realistic ring worldgen coordinates in Vitest pair columns across `isPair` and exercise full `f64x2` throughput (`1.41x–2.05x` faster L0 tile execution vs baseline scalar WASM).
+Note on isolated kernel vs Vitest L0 speedup: the synthetic isolated micro-benchmark uses `0.17` column strides (hitting few `isPair` adjacent cell pairs), whereas realistic ring worldgen coordinates in Vitest pair columns across `isPair` and exercise full `f64x2` throughput (`1.41x–1.94x` faster L0 tile execution vs baseline scalar WASM).
 
 ## Checks
 - `biome check --write` on `redwood-calderas-wasm`, `badlands-hoodoos-wasm`, `mesa-buttes-wasm`: 12 files checked cleanly.
-- `node .../<gen>-wasm/build.ts --check`: passed for all 3 kernels (`4,071 B`, `4,091 B`, `4,064 B`).
+- `node .../<gen>-wasm/build.ts --check`: passed for all 3 kernels (`4,078 B`, `4,091 B`, `4,064 B`).
 - `pnpm --filter @arcward/worldgen exec vitest run src/generators/redwood-calderas-wasm/wasm.test.ts src/generators/badlands-hoodoos-wasm/wasm.test.ts src/generators/mesa-buttes-wasm/wasm.test.ts`: 3/3 test files, 16/16 tests passed (`0-ULP` height & material parity, idle memory release `131,072 B -> 0 B`, Rule-9 budgets).
 - `pnpm --filter @arcward/tool-check test`: 31/31 test files, 233/233 tests passed.
