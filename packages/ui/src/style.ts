@@ -1015,23 +1015,6 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   .aw-ui .aw-errors { width: 100%; }
 }
 
-@media (max-width: 640px) and (height > 520px) {
-  /* Keep the encounter row intact. Crowded rails scroll locally instead of
-     pushing the Water House actions below the safe area on first visit (#6781). */
-  .aw-ui:has(.aw-bottom-left > .aw-water-house:not([hidden])) {
-    grid-template-rows: minmax(0, 1fr) 0 auto auto;
-    .aw-top-left, .aw-top-right { max-height: 100%; }
-    /* Let the notice take its natural height before sharing the remaining space
-       with the top rails, but leave room for them on shorter screens. */
-    .aw-bottom-right { max-height: 40dvh; }
-    .aw-area:not(.aw-bottom-left) {
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
-    .aw-area:not(.aw-bottom-left) > * { flex-shrink: 0; }
-  }
-}
-
 @media (max-width: 640px) and (max-height: 520px) {
   .aw-ui {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
