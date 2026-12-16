@@ -269,7 +269,8 @@ export class TileStreamer {
           ring,
         );
         const prevPrio = exactPriority.get(exact.layer);
-        if (prevPrio === undefined || exactPrio < prevPrio) exactPriority.set(exact.layer, exactPrio);
+        if (prevPrio === undefined || exactPrio < prevPrio)
+          exactPriority.set(exact.layer, exactPrio);
         if (this.#prefetchedKeys.delete(keyStr)) this.stats.prefetchHits++;
         if (cache.capacity >= 64 && sel.key.level < rootLevel) {
           const needsParent =

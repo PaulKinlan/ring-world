@@ -675,10 +675,10 @@ describe('terrain TileStreamer', () => {
   });
 
   it('converges to zero fallbacks after high-speed flight descent on a saturated 256-slot cache with surround roots (#7009)', async () => {
-    const ring = ringSpecFromName('gosni-monbol', {
-      class: 'small',
-      terrainVersion: 2,
-    }).spec;
+    const ring = {
+      ...ringSpecFromName('gosni-monbol', { ringClass: 'small' }).spec,
+      terrainVersion: 2 as const,
+    };
     const ringKey = 'ring-flight-descent-7009';
     const pool = new MockJobPool();
     const cache = new TileLayerPool(256);
@@ -694,7 +694,9 @@ describe('terrain TileStreamer', () => {
     const surroundRoots: SelectedTile[] = [];
     for (let dts = -2; dts <= 2; dts++) {
       for (let dtu = -2; dtu <= 2; dtu++) {
-        surroundRoots.push(sel({ level: 12, ts: (dts + 64) % 2, tu: dtu }, 1 + Math.abs(dts) * 100, 1000));
+        surroundRoots.push(
+          sel({ level: 12, ts: (dts + 64) % 2, tu: dtu }, 1 + Math.abs(dts) * 100, 1000),
+        );
       }
     }
 
@@ -830,7 +832,10 @@ describe('terrain TileStreamer', () => {
     );
     expect(streamer.stats.fallbackDraws).toBe(2);
     const submittedKeys = pool.submitted
-      .filter((e): e is MockEntry & { job: Extract<GenJob, { kind: 'genTile' }> } => e.job.kind === 'genTile')
+      .filter(
+        (e): e is MockEntry & { job: Extract<GenJob, { kind: 'genTile' }> } =>
+          e.job.kind === 'genTile',
+      )
       .map((e) => tileKeyString(e.job.key));
     expect(submittedKeys).toContain('0/0/0');
     expect(submittedKeys).toContain('0/1/0');
