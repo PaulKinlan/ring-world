@@ -17,9 +17,11 @@ import {
   CORAL_ATOLL_WASM_MAX_BYTES,
   CORAL_ATOLL_WASM_MAX_PAGES,
   decodeCoralAtollWasmBase64,
+  disposeCoralAtollWasmInstance,
   evalCoralAtollTileWasm,
   getCoralAtollTileRuntime,
   getCoralAtollWasmBytes,
+  getCoralAtollWasmMemoryBytesForTest,
   getCoralAtollWasmModule,
   resetCoralAtollWasmForTest,
   setCoralAtollWasmDisabledForTest,
@@ -290,5 +292,51 @@ describe('coral-atoll-kernel WAT/WASM module for coral-atoll-v1 (Refs #736, #221
       `[coral-atoll-wasm] L0 tile: wasm=${wasmM.ms.toFixed(3)} ms (norm=${wasmM.normalisedMs.toFixed(3)} ms, factor=${wasmM.runnerFactor.toFixed(2)}) vs ts=${tsM.ms.toFixed(3)} ms (~${(tsM.ms / Math.max(wasmM.ms, 1e-6)).toFixed(1)}x info; real budget 20 ms, Rule-9 10x cap 200 ms)`,
     );
     expect(wasmM.normalisedMs).toBeLessThan(200);
+  });
+
+  it('releases linear memory to 0 B after idle timeout, rejects mem.grow past 2 pages, and meets L6 budget', async () => {
+    resetCoralAtollWasmForTest();
+    expect(getCoralAtollWasmMemoryBytesForTest()).toBe(0);
+
+    vi.useFakeTimers();
+    try {
+      const { spec } = ringSpecFromName('atoll-idle', {
+        ...presets.small,
+        generator: 'coral-atoll-v1',
+      });
+      const ctx = ringContext(spec);
+      const first = coralAtollV1Generator.generateTile(ctx, { level: 0, ts: 14, tu: 0 });
+      expect(getCoralAtollWasmMemoryBytesForTest()).toBe(CORAL_ATOLL_WASM_MAX_PAGES * 65_536);
+
+      const rt = getCoralAtollTileRuntime(ctx, 8, 8);
+      expect(rt).not.toBeNull();
+      expect(() => rt?.exports.mem.grow(1)).toThrow(RangeError);
+
+      vi.advanceTimersByTime(999);
+      expect(getCoralAtollWasmMemoryBytesForTest()).toBe(CORAL_ATOLL_WASM_MAX_PAGES * 65_536);
+      vi.advanceTimersByTime(1);
+      expect(getCoralAtollWasmMemoryBytesForTest()).toBe(0);
+
+      const second = coralAtollV1Generator.generateTile(ctx, { level: 0, ts: 14, tu: 0 });
+      expect(getCoralAtollWasmMemoryBytesForTest()).toBe(CORAL_ATOLL_WASM_MAX_PAGES * 65_536);
+      expect(second.heights).toEqual(first.heights);
+      expect(second.material).toEqual(first.material);
+
+      disposeCoralAtollWasmInstance();
+      expect(getCoralAtollWasmMemoryBytesForTest()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const { spec: perfSpec } = ringSpecFromName('atoll-perf-l6', {
+      ...presets.small,
+      generator: 'coral-atoll-v1',
+    });
+    const perfCtx = ringContext(perfSpec);
+    const l6Key = { level: 6, ts: 14, tu: 0 };
+    const l6Wasm = await measureBudget(() => {
+      coralAtollV1Generator.generateTile(perfCtx, l6Key);
+    });
+    expect(l6Wasm.normalisedMs).toBeLessThan(200);
   });
 });
