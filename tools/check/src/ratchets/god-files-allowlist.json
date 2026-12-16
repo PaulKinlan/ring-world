@@ -175,7 +175,6 @@
   "packages/render/src/device/vram.ts": 915,
   "packages/render/src/diamond-dust/pass.ts": 632,
   "packages/render/src/diamond-dust/placement.ts": 632,
-  "packages/render/src/digging/pass.ts": 1431,
   "packages/render/src/digging/surface-nets.ts": 804,
   "packages/render/src/dune-saltation/placement.ts": 839,
   "packages/render/src/echo-stones/pass.ts": 811,
