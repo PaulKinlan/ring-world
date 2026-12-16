@@ -75,7 +75,6 @@
   "apps/web/src/offline-cache/boot.ts": 1036,
   "apps/web/src/oneill-cylinder/boot.ts": 1196,
   "apps/web/src/options-drawer/bindings-editor.ts": 1076,
-  "apps/web/src/options-drawer/boot.ts": 1769,
   "apps/web/src/options-drawer/preferences.ts": 995,
   "apps/web/src/overlooks/boot.ts": 785,
   "apps/web/src/perf-profiler/boot.ts": 822,
