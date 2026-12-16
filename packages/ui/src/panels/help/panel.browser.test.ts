@@ -73,6 +73,15 @@ describe('panels/help browser (Chromium 1440×900)', () => {
     expect(dialog.open).toBe(false);
     document.body.classList.remove('aw-clean');
 
+    // A mounted searchable guide claims ? without also opening the fallback.
+    const claim = vi.fn((event: Event) => event.preventDefault());
+    document.addEventListener('arcward:open-controls-guide', claim, { once: true });
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '?', code: 'Slash', shiftKey: true, cancelable: true }),
+    );
+    expect(claim).toHaveBeenCalledOnce();
+    expect(dialog.open).toBe(false);
+
     // Open via ? hotkey
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: '?', code: 'Slash', shiftKey: true, bubbles: true }),
