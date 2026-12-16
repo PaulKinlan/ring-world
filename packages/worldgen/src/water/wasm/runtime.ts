@@ -15,6 +15,7 @@ import {
   type RingContext,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
 import { resolveTerrainVersion, v2WarpStartH0 } from '../../terrain/v2.ts';
 import { WATER_GROUND_KERNEL_WASM_B64 } from './bytes.ts';
@@ -123,6 +124,19 @@ let runtime: WaterGroundKernelRuntime | null = null;
 let wasmUnavailable = false;
 const rowBuilderScratch = { yB: 0, bands: 0 };
 
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the live water-ground WASM instance + 64 KiB linear memory while keeping Module cached. */
+export function disposeWaterGroundWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function hasWaterGroundWasmInstanceForTests(): boolean {
+  return runtime !== null;
+}
+
 /** Returns the raw compiled `water-ground-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getWaterGroundKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeBase64(WATER_GROUND_KERNEL_WASM_B64);
@@ -155,7 +169,10 @@ export function seedWaterGroundKernelWasmModule(mod: WebAssembly.Module): void {
 }
 
 function getRuntime(): WaterGroundKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getWaterGroundKernelWasmModule();
   if (mod === null) return null;
@@ -199,6 +216,7 @@ function getRuntime(): WaterGroundKernelRuntime | null {
       bufMask: new Uint8Array(buffer, 22784, BAND_MAX_CELLS),
       lastRingKey: '',
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

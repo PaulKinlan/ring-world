@@ -228,9 +228,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions,
 @media (forced-colors: active) {
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
     forced-color-adjust: auto;
-    background: Canvas;
-    background-color: Canvas;
-    color: CanvasText;
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: ButtonText;
     border-color: Highlight;
   }
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,

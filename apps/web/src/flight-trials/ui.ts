@@ -183,12 +183,17 @@ body:has(.aw-first-light:not([hidden])) .aw-trials-root {
   }
 }
 @media (forced-colors: active) {
-  .aw-trials-chip,
   .aw-trials-drawer {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
+  }
+  .aw-trials-chip {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
   }
   .aw-trials-btn {
     forced-color-adjust: auto;

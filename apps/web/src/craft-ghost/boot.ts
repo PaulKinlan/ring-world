@@ -86,9 +86,9 @@ body:has(.aw-ui.aw-clean) .aw-cg-pill {
 @media (forced-colors: active) {
   .aw-cg-pill {
     forced-color-adjust: auto;
-    border: 2px solid CanvasText;
-    background: Canvas;
-    color: CanvasText;
+    border: 2px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
   }
   .aw-cg-btn,
   .aw-cg-btn:hover,
