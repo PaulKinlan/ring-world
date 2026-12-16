@@ -165,6 +165,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     firstFrameP50Ms: null,
     note: 'Bare / 71,789 B gz; V2 terrain SIMD 242-265 us (-71% RAM, #6679), placePlants-L2-v2 49.4x (#6668), atmosHifi LUTs 129/11.4 us (#6676), glyphAtlas 291 us (#6684), keydown LoAF (#6671), optics merge (#6674), fauna grounding (#6682).',
   },
+  {
+    date: '2026-12-16',
+    commit: '9f9fe3f9e',
+    label: '24/24 Biome SIMD, Life/Render/Waterfalls SIMD & Waves 53-56 (#6696-#6788)',
+    initialHtmlAndPreloadGz: 71_825,
+    onboardingBootGz: 47_444,
+    firstFrameP50Ms: null,
+    note: 'Bare / 71,825 B gz (7 preloads); boot-shell LoAFs & chunks pruned, 105/149 WASM SIMD (-56 pgs), 24/24 biome + placement/shapes/fauna/trees/water/waterfalls/atmos/dig SIMD, Waves 53-56 Water House + mobile UI.',
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {

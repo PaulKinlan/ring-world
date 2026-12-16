@@ -120,6 +120,18 @@ export const FIRST_LIGHT_CSS = [
   '  body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: max(144px, calc(env(safe-area-inset-top, 0px) + 132px)); }',
   '  .aw-fl-dismiss { min-width: 44px; min-height: 44px; }',
   '}',
+  // Fit between the ring picker and shared-world entry, leaving the right-hand
+  // launchers their own lane. Trade decorative dots for two lines of guidance.
+  '@media (max-width: 640px) and (pointer: fine) {',
+  '  :where(body:has(.aw-top-right .aw-p-options:not([hidden]))) .aw-first-light {',
+  '    top: calc(max(8px, env(safe-area-inset-top)) + 44px); left: 12px; transform: none;',
+  '    max-width: calc(100dvw - 124px);',
+  '  }',
+  '  :where(body:has(.aw-top-right .aw-p-options:not([hidden]))) .aw-fl-dots { display: none; }',
+  '  :where(body:has(.aw-top-right .aw-p-options:not([hidden]))) .aw-fl-text {',
+  '    white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;',
+  '  }',
+  '}',
   '@media (prefers-reduced-motion: reduce) { .aw-first-light { transition: none; } }',
   '@media (forced-colors: active) {',
   '  .aw-first-light { forced-color-adjust: auto; background: Canvas; background-color: Canvas; color: CanvasText; border-color: CanvasText; box-shadow: none; }',
