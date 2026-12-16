@@ -18,5 +18,8 @@ Split `apps/web/src/flight-autopilot/model.ts` (`1,716` LOC) cleanly into cohesi
 - `tools/check/src/ratchets/god-files-allowlist.json` — Graduated `"apps/web/src/flight-autopilot/model.ts": 1716` out of the allowlist (`-1,716` cap LOC).
 
 ## Verification
-- **Stage-1 off-GPU (`--strict --browser=none`):** pending check run below.
+- **Stage-1 off-GPU (`--strict --browser=none`):** passed in `44 s`:
+  - `repo checks`: `24/24` passed in `3.0 s` (including `max-loc`, `dead-code`, `ip-hygiene`, `determinism`, `ratchets`, `no-model-names`).
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `40.8 s` (`@arcward/tool-check` `33/33` files / `241/241` tests, `@arcward/web:test:node` `486/486` files / `2947/2947` tests incl. `src/flight-autopilot/` `3/3` / `19/19`).
+  - `bundle-budget ratchet (post-build)`: passed.
 - **Stage-2 full `pnpm check` (Chromium):** queued for `[chromium-slot]`.
