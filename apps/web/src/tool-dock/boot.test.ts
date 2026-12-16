@@ -124,6 +124,20 @@ describe('attachToolDock lifecycle & routing', () => {
     expect(clicked).toEqual(['[data-flag="photo-mode"]']);
     expect(navigate).not.toHaveBeenCalled();
 
+    // The /w/ umbrella can mount these after the dock published its catalog.
+    for (const [id, selector] of [
+      ['shared-directory', '.aw-sd-pill'],
+      ['shared-edits', '.aw-se-pill'],
+    ] as const) {
+      fakeDoc.querySelector = (sel) =>
+        sel === selector ? { click: () => clicked.push(sel) } : null;
+      docTarget.dispatchEvent(
+        new CustomEvent(TOOL_DOCK_ACTION_EVENT, { detail: { id, active: false } }),
+      );
+      expect(clicked.at(-1)).toBe(selector);
+      expect(navigate).not.toHaveBeenCalled();
+    }
+
     // Invoking inactive cairns navigates cleanly to enable ?flags=...,signal-cairns.
     docTarget.dispatchEvent(
       new CustomEvent(TOOL_DOCK_ACTION_EVENT, {

@@ -101,6 +101,9 @@ const panel: Panel = {
     };
 
     const finishClosedDialog = () => {
+      // dialog.close() also queues a native close event. Do not reclaim focus
+      // from a tool that opened between the synchronous close and that event.
+      if (!openDesired && !returnFocusEl) return;
       openDesired = false;
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
       const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
