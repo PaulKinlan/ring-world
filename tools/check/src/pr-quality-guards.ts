@@ -29,9 +29,9 @@ function buildRenderPassAllowlist(
   return out;
 }
 
-/** Pre-existing `packages/render/src/<feature>/pass.ts` standalone `beginRenderPass(` blocks lacking `applySharedColorViewport(`. */
+/** Audited non-shared-color LUT/1:1 prepass `beginRenderPass(` sites (`#6877`). */
 export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
-  buildRenderPassAllowlist('atmosphere avatars prepass world-markings', {
+  buildRenderPassAllowlist('atmosphere prepass', {
     atmosphere: 2,
     prepass: 3,
   });

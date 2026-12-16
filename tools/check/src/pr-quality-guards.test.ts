@@ -254,12 +254,10 @@ describe('checkPrQualityGuards isolated regression suite (#5447)', () => {
     );
   });
 
-  it('recognizes if/else shared-pass branches cleanly while catching missing/sequential/branch-local gaps (#6847)', () => {
+  it('recognizes if/else shared-pass branches cleanly while catching missing/sequential/branch-local gaps (#6847, #6877)', () => {
     expect(LEGACY_MISSING_VIEWPORT_PASSES).toEqual({
       'packages/render/src/atmosphere/pass.ts': 2,
-      'packages/render/src/avatars/pass.ts': 1,
       'packages/render/src/prepass/pass.ts': 3,
-      'packages/render/src/world-markings/pass.ts': 1,
     });
 
     // 1. Both if(shared)/else(beginRenderPass) and dual if(begin)/else(begin) with post-chain applySharedColorViewport PASS.
