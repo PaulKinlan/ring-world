@@ -15,10 +15,12 @@ Split the 1,202-LOC `packages/ui/src/panels/world-lab/types.ts` into strictly ac
 6. `types.ts` (`50` LOC; was `1,202`): barrel re-exporting all 26 runtime and 13 type exports, so `panel.ts`, `panel/*`, `public.ts` and the tests keep importing `./types.ts` unchanged.
 7. `types-barrel.test.ts` (`91` LOC): runtime export parity, `<= 600` LOC per module, acyclic DAG, zero `performance.now()`.
 8. `tools/check/src/ratchets/god-files-allowlist.json`: removed `"packages/ui/src/panels/world-lab/types.ts": 1202`.
+9. `tools/check/src/ip-hygiene.ts`: `LEGACY_IP_HYGIENE_ALLOWLIST` follows the moved legacy lines (generator and preset IDs such as `fist-of-god-v1`, which are runtime identifiers and out of scope to rename here). The `types.ts: 10` cap is replaced by `types/generators.ts: 2`, `types/showcase.ts: 3`, `types/url.ts: 1`, which are the exact counts the checker reports for the moved lines. The total cap drops from `10` to `6` and no new terms are added.
 
 ## Checks & measurements
 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
 - `pnpm --filter @arcward/ui typecheck`: clean.
 - `vitest --project node src/panels/world-lab`: `3/3` files, `9/9` tests (incl. the new barrel test).
+- First full run on `363c33312` failed `repo checks` / `ip-hygiene`: the legacy allowlist named only `types.ts`, so the 6 moved occurrences counted as new (three `tool-check` tests that run the repo checks failed for the same reason). Fixed by moving the caps (item 9).
 - Full Stage-1 result recorded below after commit.
