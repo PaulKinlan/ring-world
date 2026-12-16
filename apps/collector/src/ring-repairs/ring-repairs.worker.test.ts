@@ -10,19 +10,26 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
 import type { RingRepairsDocument } from './store.ts';
 
+import { repairMembers } from './members.test-helper.ts';
+
 let w: TestWorker;
+let members: Awaited<ReturnType<typeof repairMembers>>;
 beforeAll(async () => {
-  w = await startTestWorker();
+  members = await repairMembers({ENV:'dev'});
+  w = await startTestWorker({RING_REPAIR_GRANTS: members.grants});
 });
 afterAll(async () => {
   await w?.dispose();
 });
 
-function cookiePairFrom(res: Response): string {
-  const setCookie = res.headers.get('set-cookie') ?? '';
-  const pair = setCookie.split(';')[0]?.trim() ?? '';
-  expect(pair.startsWith('arcward_id=')).toBe(true);
-  return pair;
+async function nextFrame(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  let text = '';
+  while (!text.includes('\n\n')) {
+    const {done, value} = await reader.read();
+    if (done) throw new Error('stream closed early');
+    text += new TextDecoder().decode(value);
+  }
+  return text;
 }
 
 describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
@@ -59,13 +66,31 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     const half = Math.max(1, Math.floor(solo.workNeeded / 2));
     const rest = solo.workNeeded - half;
 
+    for (const Cookie of ['', members.spectator, (await repairMembers({ENV:'dev'})).owner]) {
+      const denied = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
+        method: 'POST', headers: {'Content-Type':'application/json', Cookie, 'x-arcward-role':'owner'},
+        body: JSON.stringify({amount: half}),
+      });
+      expect(denied.status).toBe(403);
+      expect(denied.headers.has('set-cookie')).toBe(false);
+    }
+    const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {headers: {Cookie: members.spectator}});
+    const reader = live.body?.getReader();
+    if (!reader) throw new Error('missing stream');
+    expect(await nextFrame(reader)).toContain('event: snapshot');
+    const cookie1 = members.owner;
     const p1 = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
       body: JSON.stringify({ amount: half }),
     });
     expect(p1.status).toBe(201);
-    const cookie1 = cookiePairFrom(p1);
+    const progress = await nextFrame(reader);
+    expect(progress).toContain('event: repairProgress');
+    expect(progress).toContain(`"workDone":${half}`);
+    expect(progress).not.toContain('p_');
+    const replay = await w.fetch('/r/amber-hollow/repairs/events?class=small&once=1');
+    expect(await replay.text()).toContain(`"workDone":${half}`);
     expect(await p1.json()).toMatchObject({
       ok: true,
       workDone: half,
@@ -75,10 +100,12 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
 
     const p2 = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: members.collaborator },
       body: JSON.stringify({ amount: rest }),
     });
     expect(p2.status).toBe(201);
+    expect(await nextFrame(reader)).toContain('event: repairComplete');
+    await reader.cancel();
     expect(await p2.json()).toMatchObject({
       ok: true,
       workDone: solo.workNeeded,
