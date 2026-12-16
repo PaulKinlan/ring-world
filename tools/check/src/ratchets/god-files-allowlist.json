@@ -248,7 +248,6 @@
   "packages/render/workbench/models.ts": 835,
   "packages/render/workbench/system-space.ts": 835,
   "packages/sim/src/agent-api/observe.ts": 681,
-  "packages/sim/src/artifacts/log.ts": 1262,
   "packages/sim/src/autopilot/autopilot.ts": 1023,
   "packages/sim/src/building/log.ts": 1119,
   "packages/sim/src/cairns/log.ts": 818,
