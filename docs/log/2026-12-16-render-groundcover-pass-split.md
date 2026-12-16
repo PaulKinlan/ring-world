@@ -16,11 +16,11 @@ Modularized `packages/render/src/groundcover/pass.ts` from `2,278` LOC down to `
 
 ## Checks
 
-### Stage-1 (offline / `--browser=none`, `origin/main@7accd0b96`)
+### Stage-1 (offline / `--browser=none`, merged `origin/main@89cb37b3a`)
 
 - `pnpm exec biome check` on `packages/render/src/groundcover/pass*.ts` and `tools/check/src/ratchets/god-files-allowlist.json`: passed (`10` files, `0` warnings/errors)
 - `pnpm --filter @arcward/render exec vitest run --project node src/groundcover/ src/shadows/producers.test.ts src/device/subgroups.test.ts src/device/pipeline-constants.test.ts src/trees/lifecycle.test.ts`: passed (`12` files, `92` tests)
-- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: run on committed HEAD below
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none && node tools/check/src/cli.ts`: passed on `4dbc3738d` (`43 s`, `repo checks` `24/24`, `typecheck` + `lint` + `build` + `bundle-budget`, `@arcward/web:test:node` `487/487` / `2,949/2,949`) and re-verified on `origin/main@89cb37b3a` merge below
 
 ### Stage-2 (Chromium / GPU, pending `[chromium-slot]` grant)
 
