@@ -21,4 +21,5 @@ Split `packages/render/src/sky/pass.ts` (`1,168` LOC, `0` inline WGSL) into five
 - `node tools/check/src/cli.ts` passed (`24/24` repo checks).
 - `pnpm --filter @arcward/render exec tsc --noEmit` passed.
 - `pnpm --filter @arcward/render exec vitest run --project node src/sky/ src/shadow-squares/ src/device/pipeline-constants.test.ts src/frame/passes-lazy.test.ts` passed (`16` test files, `117` tests).
-- Stage-1 off-GPU workspace gate (`pnpm check --strict --browser=none`) and Stage-2 Chromium + `@arcward/tool-bench test:browser` (`17/17` visual refs) recorded on the PR.
+- Stage-1 off-GPU workspace gate (`pnpm check --strict --browser=none`) passed on `c6b990b02` in `45 s` (`24/24` repo checks, `bundle-budget: passed`, `@arcward/render:test:node` `337` files, `@arcward/tool-check:test:node` `33` files, `@arcward/web:test:node` `485` files).
+- Stage-2 full `pnpm check` (Chromium WebGPU) and `@arcward/tool-bench test:browser` (`17/17` metal-3 visual refs) verification recorded in the exact-head `PR #6981` check comment after merging `origin/main@bb8d33162`.
