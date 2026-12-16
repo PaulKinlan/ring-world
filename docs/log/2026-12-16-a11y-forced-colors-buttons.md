@@ -20,3 +20,9 @@
 11. `packages/ui/src/panels/audio-captions/panel.ts`: updated `.aw-cap-pill` background/color to `ButtonFace` / `ButtonText`.
 12. `packages/ui/src/panels/transit-ride/panel.ts`: split `.aw-transit-flicker-pill` (`ButtonFace` / `ButtonText`) from `.aw-transit-gbadge*`.
 13. `tools/check/src/pr-quality-guards.ts`: emptied `LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST = {}` (keeping `checkForcedColorsButtons` active with 0 exceptions).
+
+## Stage-1 Verification (Off-GPU, Zero Chromium)
+
+- `checkForcedColorsButtons`, `checkForcedColorsStates`, `checkMaxSourceLoc`, `checkPrQualityGuards`: `0` errors across the entire repository with `LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST = {}`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `75b8c5229` in `40 s` (`repo checks` all 24 checks in `3.2 s`; `10/10` affected Turbo tasks in `36.2 s`: `@arcward/tool-check` `32/32` files / `234/234` tests, `@arcward/ui` `73/73` files / `373/373` tests, `@arcward/web` `479/479` files / `2,920/2,920` tests, lint + typecheck + build + `bundle-budget: passed`).
+- Browser tests (`@arcward/ui:test:browser` and `@arcward/web:test:browser` under `[chromium-slot]`, without `ARCWARD_BROWSER_WORKERS=2`) deferred to Stage-2.
