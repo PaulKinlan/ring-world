@@ -382,7 +382,7 @@
   "tools/bench/src/runner.ts": 1113,
   "tools/bench/visual/runner.ts": 921,
   "tools/check/src/hud-z-ladder.ts": 614,
-  "tools/check/src/pr-quality-guards.ts": 941,
+  "tools/check/src/pr-quality-guards.ts": 937,
   "tools/check/src/run-check.ts": 681,
   "tools/check/src/test-hygiene.ts": 703,
   "tools/check/src/wgsl.ts": 646,
