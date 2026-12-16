@@ -29,4 +29,5 @@ Flying to `gosni-monbol/vas-bis/130.596,-0.158?t=0.251&look=330.9,20.1&class=sma
 
 ## Verification
 - Targeted Node tests: `stream.test.ts`, `cache.test.ts`, `select.test.ts`, `pass-lifecycle.test.ts` (77/77 passing).
-- Full `pnpm check` and live flight-descent verification recorded below before marking ready.
+- Live Playwright WebGPU flight-and-land verification on `gosni-monbol/vas-bis` (`2160x1230 · low`, 256-slot cache, `terrainVersion=2`): climbed and flew into the wooded hillside (`vas-bis · 82 m`) and coastline (`vas-bis · 3 m`) and switched to `Walk` — every tree, bush, rock, and grass blade stayed grounded with steady green frame times.
+- Full `pnpm check` verified on the final PR head commit (receipt recorded on PR `#7014`).
