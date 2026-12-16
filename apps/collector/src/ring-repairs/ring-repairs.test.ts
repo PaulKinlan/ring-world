@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
-import { publishRepairNotice, repairNoticeSubscriberCount } from './notices.ts';
+import { repairMembers, testCoordinator } from './members.test-helper.ts';
 import { isRingRepairsPath } from './path.ts';
 import { resolveRingFaultCatalog } from './ring.ts';
 import { handleRingRepairs, type RingRepairsHandlerOptions } from './route.ts';
@@ -99,11 +99,13 @@ function makeOpts(
   };
 }
 
-function extractCookie(res: Response): string {
-  const raw = res.headers.get('set-cookie') ?? '';
-  const pair = raw.split(';')[0]?.trim() ?? '';
-  expect(pair.startsWith('arcward_id=')).toBe(true);
-  return pair;
+async function grantedEnv(db: D1Database) {
+  const env = makeEnv(db);
+  const members = await repairMembers(env);
+  const { room, namespace } = testCoordinator(env);
+  env.RING_REPAIRS_DO = namespace;
+  env.RING_REPAIR_GRANTS = members.grants;
+  return { env, room, ...members };
 }
 
 const openDbs: Array<() => void> = [];
@@ -197,10 +199,37 @@ describe('collector-ring-repairs (#4937)', () => {
     expect(await unconfigured.json()).toMatchObject({ ok: false, code: 'identity_unconfigured' });
   });
 
+  it('fails closed before D1 for wrong-ring grants, absent or malformed policy and missing coordinator', async () => {
+    const { db, sqlite, close } = makeSqliteD1();
+    openDbs.push(close);
+    const { env, owner } = await grantedEnv(db);
+    const submit = (name: string, overrides: Partial<Env>) => {
+      const fault = resolveRingFaultCatalog(name, '?class=small')?.faults[0];
+      if (!fault) throw new Error('expected fault');
+      return handleRingRepairs(
+        new Request(`https://arcward.app/r/${name}/repairs/${fault.id}/work?class=small`, {
+          method: 'POST',
+          headers: { Cookie: owner, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount: 1 }),
+        }),
+        { ...env, ...overrides },
+        makeOpts(BASE_TIME_MS),
+      );
+    };
+    expect((await submit('amber-vale', {})).status).toBe(403);
+    for (const grants of [undefined, '{', 'null', '{}']) {
+      expect((await submit('amber-hollow', { RING_REPAIR_GRANTS: grants })).status).toBe(403);
+    }
+    expect((await submit('amber-hollow', { RING_REPAIRS_DO: undefined })).status).toBe(503);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM ring_repair_work_log').get()).toMatchObject({
+      n: 0,
+    });
+  });
+
   it('enforces rolling per-identity hourly work cap and resets after 1 hour', async () => {
     const { db, close } = makeSqliteD1();
     openDbs.push(close);
-    const env = makeEnv(db);
+    const { owner: cookieA, collaborator, env } = await grantedEnv(db);
     // Pick a community fault (`tl-2`, workNeeded > 100) so capping hits before completion.
     const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
     const bigFault = catalog?.faults.find((f) => f.workNeeded >= 100);
@@ -219,14 +248,18 @@ describe('collector-ring-repairs (#4937)', () => {
     const r1 = await handleRingRepairs(
       new Request(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.1' },
+        headers: {
+          Cookie: cookieA,
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.1',
+        },
         body: JSON.stringify({ amount: 20 }),
       }),
       env,
       opts(),
     );
     expect(r1.status).toBe(201);
-    const cookieA = extractCookie(r1);
+    expect(r1.headers.has('Set-Cookie')).toBe(false);
     expect(await r1.json()).toMatchObject({ ok: true, workDone: 20, remainingInHour: 10 });
 
     // Identity A tries 15 more (> 10 remaining) -> 429 work_cap_exceeded
@@ -256,7 +289,11 @@ describe('collector-ring-repairs (#4937)', () => {
     const rB = await handleRingRepairs(
       new Request(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.2' },
+        headers: {
+          Cookie: collaborator,
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.2',
+        },
         body: JSON.stringify({ amount: 20 }),
       }),
       env,
@@ -287,7 +324,7 @@ describe('collector-ring-repairs (#4937)', () => {
   it('records strictly ONE completion and broadcasts ONE notice across two simultaneous completions', async () => {
     const { db, sqlite, close } = makeSqliteD1();
     openDbs.push(close);
-    const env = makeEnv(db);
+    const { env, owner, collaborator, room } = await grantedEnv(db);
 
     const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
     const soloFault = catalog?.faults.find((f) => f.workNeeded <= 24);
@@ -312,7 +349,7 @@ describe('collector-ring-repairs (#4937)', () => {
     );
     expect(sse1.status).toBe(200);
     expect(sse2.status).toBe(200);
-    expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(2);
+    expect(room(catalog.ringKey).subscriberCount).toBe(2);
 
     const reader1 = sse1.body?.getReader();
     const reader2 = sse2.body?.getReader();
@@ -331,7 +368,11 @@ describe('collector-ring-repairs (#4937)', () => {
       handleRingRepairs(
         new Request(workUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: owner,
+            'CF-Connecting-IP': '198.51.100.10',
+          },
           body: JSON.stringify({ amount: soloFault.workNeeded }),
         }),
         env,
@@ -340,7 +381,11 @@ describe('collector-ring-repairs (#4937)', () => {
       handleRingRepairs(
         new Request(workUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.11' },
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: collaborator,
+            'CF-Connecting-IP': '198.51.100.11',
+          },
           body: JSON.stringify({ amount: soloFault.workNeeded }),
         }),
         env,
@@ -386,7 +431,11 @@ describe('collector-ring-repairs (#4937)', () => {
     const late = await handleRingRepairs(
       new Request(workUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.12' },
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: owner,
+          'CF-Connecting-IP': '198.51.100.12',
+        },
         body: JSON.stringify({ amount: 4 }),
       }),
       env,
@@ -416,7 +465,7 @@ describe('collector-ring-repairs (#4937)', () => {
     await reader2.cancel();
     ac1.abort();
     ac2.abort();
-    expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(0);
+    expect(room(catalog.ringKey).subscriberCount).toBe(0);
   });
 
   it('never loses a completion notice published while the SSE handshake is reading D1', async () => {
@@ -439,7 +488,7 @@ describe('collector-ring-repairs (#4937)', () => {
               async first<T>() {
                 if (!fired) {
                   fired = true;
-                  publishRepairNotice({
+                  room(catalog.ringKey).publish({
                     seq: 7,
                     ringKey: catalog.ringKey,
                     faultId: fault.id,
@@ -456,12 +505,13 @@ describe('collector-ring-repairs (#4937)', () => {
       },
     } as unknown as D1Database;
 
+    const { env, room } = await grantedEnv(racingDb);
     const ac = new AbortController();
     const sse = await handleRingRepairs(
       new Request('https://arcward.app/r/amber-hollow/repairs/events?class=small', {
         signal: ac.signal,
       }),
-      makeEnv(racingDb),
+      env,
       makeOpts(BASE_TIME_MS),
     );
     expect(fired).toBe(true);
@@ -480,7 +530,7 @@ describe('collector-ring-repairs (#4937)', () => {
 
     await reader.cancel();
     ac.abort();
-    expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(0);
+    expect(room(catalog.ringKey).subscriberCount).toBe(0);
   });
 
   it('rejects loose Content-Type headers matching application/json only by substring (#5277)', async () => {

@@ -1,8 +1,8 @@
 // HTTP route handlers for shared ring repairs (`apps/collector/src/ring-repairs/route.ts`, #4937):
 //   - `GET / HEAD /r/:ring/repairs`              -> `200` repair totals, completed `RepairSet`, notices
-//   - `GET        /r/:ring/repairs/events`       -> `200` `text/event-stream` live `repairComplete` notices
+//   - `GET        /r/:ring/repairs/events`       -> `200` live repairProgress and repairComplete SSE
 //   - `POST       /r/:ring/repairs/:fault/work`  -> `201` work accepted (`400` forged fault/bad body,
-//                                                   `401`/`503` identity, `409` already repaired, `429` cap/rate limit)
+//                                                   `401`/`503` identity, `403` read-only, `409` already repaired, `429` cap/rate limit)
 import { resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
@@ -12,20 +12,10 @@ import {
   HourlyQuotaLimiter,
   hourlyQuota,
 } from '../lib/rate-limit.ts';
-import {
-  formatSseFrame,
-  publishRepairNotice,
-  type RingRepairCompletionNotice,
-  subscribeRepairNotices,
-} from './notices.ts';
+import type { StreamArgs, WorkArgs } from './notices.ts';
 import { parseRingRepairsPath } from './path.ts';
 import { requestCatalog } from './ring.ts';
-import {
-  hashRepairIdentity,
-  readRepairNoticesSince,
-  readRingRepairs,
-  recordRingRepairWork,
-} from './store.ts';
+import { hashRepairIdentity, type RecordRepairWorkResult, readRingRepairs } from './store.ts';
 import {
   MAX_WORK_PER_IDENTITY_PER_HOUR,
   parseFaultIdSegment,
@@ -38,7 +28,22 @@ import {
 const defaultWorkIdLimiter = new HourlyQuotaLimiter(120, 60);
 const defaultWorkIpLimiter = new HourlyQuotaLimiter(360, 360);
 
-const sseEncoder = new TextEncoder();
+function canWork(grants: string | undefined, identityHash: string): boolean {
+  if (!grants) return false;
+  try {
+    const roles: unknown = JSON.parse(grants);
+    if (!roles || typeof roles !== 'object' || !Object.hasOwn(roles, identityHash)) return false;
+    const role = (roles as Record<string, unknown>)[identityHash];
+    return role === 'owner' || role === 'collaborator';
+  } catch {
+    return false;
+  }
+}
+
+function coordinator(env: Env, ringKey: string) {
+  const ns = env.RING_REPAIRS_DO;
+  return ns?.get(ns.idFromName(ringKey));
+}
 
 export interface RingRepairsHandlerOptions {
   readonly now?: () => number;
@@ -51,10 +56,9 @@ function repairsDb(env: Env): D1Database {
   return env.WORLD_DB ?? env.OBS_DB;
 }
 
-function noStoreJson(body: unknown, status = 200, setCookie: string | null = null): Response {
+function noStoreJson(body: unknown, status = 200): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
-  if (setCookie) res.headers.append('Set-Cookie', setCookie);
   return res;
 }
 
@@ -113,119 +117,23 @@ async function handleRepairsEvents(
     );
   }
 
-  const closeAfterSnapshot = parsedUrl.searchParams.get('once') === '1';
-
-  // Subscribe BEFORE the D1 read so a completion that lands during the read round-trip is
-  // buffered rather than lost; buffered notices already covered by the snapshot are skipped.
-  let unsubscribe: (() => void) | null = null;
-  let liveSink: ((notice: RingRepairCompletionNotice) => void) | null = null;
-  const pending: RingRepairCompletionNotice[] = [];
-  if (!closeAfterSnapshot) {
-    unsubscribe = subscribeRepairNotices(catalog.ringKey, (notice) => {
-      if (liveSink) liveSink(notice);
-      else if (pending.length < 64) pending.push(notice);
-    });
-  }
-
-  let initial: Awaited<ReturnType<typeof readRepairNoticesSince>>;
-  try {
-    initial = await readRepairNoticesSince(repairsDb(env), catalog.ringKey, sinceSeq);
-  } catch (err) {
-    if (unsubscribe) unsubscribe();
-    throw err;
-  }
-
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      const enqueue = (frame: string): void => {
-        try {
-          controller.enqueue(sseEncoder.encode(frame));
-        } catch {
-          if (unsubscribe) {
-            unsubscribe();
-            unsubscribe = null;
-          }
-        }
-      };
-
-      // Initial snapshot + any notices missed since `sinceSeq`.
-      enqueue(
-        formatSseFrame(
-          'snapshot',
-          {
-            ringKey: catalog.ringKey,
-            repaired: initial.repaired,
-            latestSeq: initial.latestSeq,
-          },
-          initial.latestSeq,
-        ),
-      );
-      for (let i = 0; i < initial.notices.length; i++) {
-        const notice = initial.notices[i];
-        if (notice) enqueue(formatSseFrame('repairComplete', notice, notice.seq));
-      }
-
-      if (closeAfterSnapshot || request.signal.aborted) {
-        if (unsubscribe) {
-          unsubscribe();
-          unsubscribe = null;
-        }
-        controller.close();
-        return;
-      }
-
-      // Flush notices buffered during the D1 read (skipping any the snapshot already covered),
-      // then switch to direct live delivery. Concurrent completions in one isolate may publish
-      // slightly out of `seq` order, so de-duplicate by exact `seq` rather than a high-water mark.
-      const snapshotSeq = initial.latestSeq;
-      const delivered = new Set<number>();
-      for (let i = 0; i < initial.notices.length; i++) {
-        const notice = initial.notices[i];
-        if (notice) delivered.add(notice.seq);
-      }
-      const deliver = (notice: RingRepairCompletionNotice): void => {
-        if (notice.seq <= snapshotSeq || delivered.has(notice.seq)) return;
-        delivered.add(notice.seq);
-        enqueue(formatSseFrame('repairComplete', notice, notice.seq));
-      };
-      for (let i = 0; i < pending.length; i++) {
-        const notice = pending[i];
-        if (notice) deliver(notice);
-      }
-      pending.length = 0;
-      liveSink = deliver;
-
-      request.signal.addEventListener(
-        'abort',
-        () => {
-          if (unsubscribe) {
-            unsubscribe();
-            unsubscribe = null;
-          }
-          try {
-            controller.close();
-          } catch {
-            // Stream already closed.
-          }
-        },
-        { once: true },
-      );
+  const stub = coordinator(env, catalog.ringKey);
+  if (!stub) return noStoreJson({ ok: false, code: 'repairs_unavailable' }, 503);
+  const { name, ringKey, faults, spec } = catalog;
+  const args: StreamArgs = {
+    catalog: {
+      name,
+      ringKey,
+      faults,
+      spec: { condition: spec.condition, light: { kind: spec.light.kind } },
     },
-    cancel() {
-      if (unsubscribe) {
-        unsubscribe();
-        unsubscribe = null;
-      }
-    },
-  });
-
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    },
+    since: sinceSeq,
+    once: parsedUrl.searchParams.get('once') === '1',
+  };
+  return stub.fetch('https://repairs.internal/events', {
+    method: 'POST',
+    body: JSON.stringify(args),
+    signal: request.signal,
   });
 }
 
@@ -331,10 +239,14 @@ async function handleRepairWorkPost(
     return res;
   }
 
-  // 5. Persist work atomically in D1, enforce per-identity hourly work cap, and broadcast notice ONCE.
+  // A freshly minted anonymous identity is never a grant. Never return its cookie.
   const identityHash = await hashRepairIdentity(catalog.ringKey, identity.playerId);
-  const result = await recordRingRepairWork(
-    repairsDb(env),
+  if (identity.setCookie || !canWork(env.RING_REPAIR_GRANTS, identityHash)) {
+    return noStoreJson({ ok: false, code: 'read_only', error: 'repair membership required' }, 403);
+  }
+  const stub = coordinator(env, catalog.ringKey);
+  if (!stub) return noStoreJson({ ok: false, code: 'repairs_unavailable' }, 503);
+  const args: WorkArgs = [
     catalog.ringKey,
     fault,
     identityHash,
@@ -343,25 +255,23 @@ async function handleRepairWorkPost(
     opts?.capPerHour ?? MAX_WORK_PER_IDENTITY_PER_HOUR,
     parsedBody.clientOpId,
     parsedBody.expectedWork,
-  );
+  ];
+  const reply = await stub.fetch('https://repairs.internal/work', {
+    method: 'POST',
+    body: JSON.stringify(args),
+  });
+  if (!reply.ok) return noStoreJson({ ok: false, code: 'repairs_unavailable' }, 503);
+  const result = (await reply.json()) as RecordRepairWorkResult;
 
   if (!result.ok) {
-    const res = noStoreJson(
-      result,
-      result.status,
-      result.status === 429 ? null : identity.setCookie,
-    );
+    const res = noStoreJson(result, result.status);
     if (result.retryAfterS !== undefined) {
       res.headers.set('Retry-After', String(result.retryAfterS));
     }
     return res;
   }
 
-  if (result.justCompleted && result.notice) {
-    publishRepairNotice(result.notice);
-  }
-
-  return noStoreJson(result, result.workAdded === 0 ? 200 : 201, identity.setCookie);
+  return noStoreJson(result, result.workAdded === 0 ? 200 : 201);
 }
 
 /** Main entry point lazily loaded from `router.ts` for `/r/:ring/repairs*` paths. */
