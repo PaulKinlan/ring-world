@@ -8,8 +8,8 @@ import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
 import { evalBaseHeightsInto } from './layers.ts';
 import { SCALAR_BATCH_CHUNK_SIZE } from './wasm/scalar-runtime.ts';
 
-export type WaterKindArray = Uint8Array | Int32Array | Float64Array | number[];
-export type HeightArray = Float64Array | number[];
+type WaterKindArray = Uint8Array | Int32Array | Float64Array | number[];
+type HeightArray = Float64Array | number[];
 
 // Fixed-size module scratch buffers aligned to `SCALAR_BATCH_CHUNK_SIZE` (1,024) so arbitrary
 // batch counts stream with strictly zero per-call heap allocations.

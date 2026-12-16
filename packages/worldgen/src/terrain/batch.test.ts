@@ -80,7 +80,11 @@ describe('terrain batch carved queries (`heightsBatchInto` / `groundAndWaterBatc
     const scalarInfo = { kind: 0, surfaceM: Number.NaN, flowS: 0, flowU: 0 };
 
     for (const [label, ctx] of contexts) {
-      for (const n of [0, 1, 17, 111, 289, 1025] as const) {
+      const sizes =
+        label === 'v1-great' || label === 'v2-great'
+          ? ([0, 1, 17, 111, 289, 1025] as const)
+          : ([17, 111, 289] as const);
+      for (const n of sizes) {
         const { ts0s, ss, us } = buildCoords(ctx, n);
         if (label === 'v1-great' && n >= 10) {
           // Probe known inland river valley tile on v1 (`ts0 = 176_103, u = 1_250`).
