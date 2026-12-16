@@ -31,3 +31,5 @@
 - `env -u CI pnpm --filter @arcward/worldgen exec vitest run --project node src/water/`: `19` files / `116` tests passed in `4.09s` (`fine.test.ts` `21/21` with `L12` warm `0.29 ms` orbital / `0.40 ms` tuned / `0.11 ms` great vs `4 ms` budget; `fine/wasm/wasm.test.ts` `6/6`; `carve-barrel.test.ts` `3/3`).
 - `env -u CI pnpm --filter @arcward/web exec vitest run dev/worklet-dist.test.ts`: passed (`1/1` in `2.77s`, `bootClosure=54`).
 - `node tools/check/src/cli.ts --skip-bundle-budget`: all repo checks passed.
+- **Stage-1 (`344afa553`):** `env -u CI pnpm check --strict --browser=none` passed (`pnpm check passed on 344afa553 in 114 s`, `repo checks`, `20/20` affected tasks, `@arcward/worldgen:test:node` `190 passed | 1 skipped (191)` / `1088 passed | 1 skipped (1089)`, `bundle-budget` passed).
+- **Stage-2 (`1d0a4231e` after merging `origin/main@5fad7aba1`):** full `env -u CI pnpm check` passed (`pnpm check passed on 1d0a4231e in 121 s`), including `@arcward/worldgen:test:browser` `23/23` files / `34/34` tests in `3.20s` (`browser tests (full: @arcward/worldgen): passed in 4.1 s`), `repo checks` `24/24`, and post-build `bundle-budget`.
