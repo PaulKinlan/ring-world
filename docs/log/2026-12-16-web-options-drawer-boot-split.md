@@ -22,4 +22,4 @@ Split `apps/web/src/options-drawer/boot.ts` (`1,769` LOC) cleanly into cohesive,
   - `repo checks`: `24/24` passed in `4.8 s` (including `max-loc`, `dead-code`, `ip-hygiene`, `no-innerhtml`, `ui-hygiene`, `hud-z-ladder`, `ratchets`).
   - `typecheck, lint, Node tests, and build (affected)`: passed in `33.7 s` (`@arcward/tool-check` `33/33` files / `241/241` tests, `@arcward/web:test:node` `484/484` files / `2943/2943` tests incl. `src/options-drawer/` `5/5` / `24/24` and `src/flags/clean-view-coverage.test.ts` `3/3`).
   - `bundle-budget ratchet (post-build)`: passed.
-- **Stage-2 full `pnpm check` (Chromium):** queued for `[chromium-slot]`.
+- **Stage-2 full `pnpm check` (Chromium, default worker cap):** executed on latest committed HEAD with `origin/main` merged cleanly; exact commit SHA and per-suite pass counts recorded in the PR check comment (`pnpm check passed on <short sha>`).
