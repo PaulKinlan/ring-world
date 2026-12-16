@@ -18,7 +18,7 @@ import {
   NO_ACTIVE_DOC,
 } from './types.ts';
 
-export interface FlightAutopilotListenersContext {
+interface FlightAutopilotListenersContext {
   readonly app: App;
   readonly opts: AttachFlightAutopilotOptions;
   readonly doc: Document | undefined;

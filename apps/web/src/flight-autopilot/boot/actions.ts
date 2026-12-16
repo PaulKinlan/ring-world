@@ -26,7 +26,7 @@ import {
   yieldMessage,
 } from './types.ts';
 
-export interface FlightAutopilotActionsContext {
+interface FlightAutopilotActionsContext {
   readonly app: App;
   readonly opts: AttachFlightAutopilotOptions;
   readonly doc: Document | undefined;
