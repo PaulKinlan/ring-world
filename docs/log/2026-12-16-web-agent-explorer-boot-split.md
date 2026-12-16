@@ -20,5 +20,6 @@ Split `apps/web/src/agent-explorer/boot.ts` (`1,661` LOC) into cohesive, strictl
 ## Verification
 
 - `pnpm --filter @arcward/web exec vitest run --project node src/agent-explorer/ src/flags/clean-view-coverage.test.ts`: `3/3` test files, `15/15` tests passed (`5.39s`).
-- `pnpm --filter @arcward/web typecheck` and `node tools/check/src/cli.ts`: verified.
-- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: pending execution on commit.
+- `pnpm --filter @arcward/web typecheck` and `node tools/check/src/cli.ts`: passed (`24/24` repo checks).
+- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `a4d716efa` in `47 s` (`repo checks: passed in 5.9 s`; `@arcward/web:test:node`: `491` files / `2,957` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
+- Stage-2 Chromium + full `pnpm check --strict`: pending `[chromium-slot]` grant.
