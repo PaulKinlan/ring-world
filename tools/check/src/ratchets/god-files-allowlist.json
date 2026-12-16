@@ -102,7 +102,6 @@
   "apps/web/src/soaring-hud/model.ts": 1080,
   "apps/web/src/sound-mixer/boot.ts": 1328,
   "apps/web/src/sound-mixer/model.ts": 1444,
-  "apps/web/src/starship-hangar/boot.ts": 1550,
   "apps/web/src/survival/boot.ts": 798,
   "apps/web/src/sw.ts": 1033,
   "apps/web/src/thermal-radar/ui.ts": 640,
