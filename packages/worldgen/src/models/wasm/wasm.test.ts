@@ -7,7 +7,7 @@ import { type Condition, type ModelSite, type TileKey, tilesAround } from '@arcw
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import {
   clusterChanceAt,
@@ -19,6 +19,7 @@ import {
 } from '../sites.ts';
 import { SITES_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeSitesWasmInstance,
   getSitesWasmBytes,
   getSitesWasmModule,
   hasSitesWasmSupport,
@@ -277,5 +278,50 @@ describe('sites-kernel WAT/WASM module', () => {
     // Real budget: 64 L7 modelSitesFor calls <= 10.0 ms; Rule 9 10x CI cap = 100.0 ms.
     expect(mTilesWasm.normalisedMs).toBeLessThan(100.0);
     expect(Number.isFinite(sink)).toBe(true);
+  });
+
+  it('uses fixed-width SIMD (v128 > 0, relaxed == 0) and releases/re-instantiates idle instance', () => {
+    const wat = readFileSync(join(wasmDir, 'sites-kernel.wat'), 'utf8');
+    const v128Ops = wat.match(/\b(?:v128|i32x4|i64x2|f32x4|f64x2)\.[a-z0-9_]+/g) ?? [];
+    const relaxedOps = wat.match(/\b[a-z0-9_]+\.relaxed_[a-z0-9_]+/g) ?? [];
+    expect(v128Ops.length).toBeGreaterThan(0);
+    expect(relaxedOps.length).toBe(0);
+
+    const ctx = ringContext({
+      ...ringSpecFromName('sites-idle', presets.small).spec,
+      condition: 'wrecked',
+    });
+    vi.useFakeTimers();
+    try {
+      disposeSitesWasmInstance();
+      const mod = getSitesWasmModule();
+      expect(mod).not.toBeNull();
+      const OrigInstance = WebAssembly.Instance;
+      let instCount = 0;
+      const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+        m: WebAssembly.Module,
+        imports?: WebAssembly.Imports,
+      ) {
+        if (m === mod) instCount++;
+        return new OrigInstance(m, imports);
+      } as unknown as typeof WebAssembly.Instance);
+      try {
+        const a = modelSitesFor(ctx, { level: 5, ts: 0, tu: 0 });
+        expect(instCount).toBe(1);
+        vi.advanceTimersByTime(500);
+        const b = modelSitesFor(ctx, { level: 5, ts: 0, tu: 0 });
+        expect(instCount).toBe(1);
+        expectSitesBitIdentical(b.sites, a.sites);
+        vi.advanceTimersByTime(1000);
+        const c = modelSitesFor(ctx, { level: 5, ts: 0, tu: 0 });
+        expect(instCount).toBe(2);
+        expectSitesBitIdentical(c.sites, a.sites);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      disposeSitesWasmInstance();
+    }
   });
 });

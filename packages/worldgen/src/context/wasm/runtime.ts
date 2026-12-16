@@ -5,6 +5,7 @@
 // and `new WebAssembly.Instance(mod, {})` run synchronously on main threads, Web Workers,
 // and Node. Environments disallowing dynamic Wasm compilation fall back transparently to TS.
 import { dcos, dsin } from '@arcward/detmath';
+import { createWasmIdleController } from '../wasm-idle.ts';
 import { CONTEXT_KERNEL_WASM_B64 } from './bytes.ts';
 
 const P2 = 0x85eb_ca77;
@@ -138,6 +139,14 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: ContextKernelRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the 1-page RingContext WASM instance while keeping the compiled Module cached. */
+export function disposeContextWasmInstance(): void {
+  idleController.dispose();
+}
 
 /** Returns the raw compiled `context-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getContextWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -160,7 +169,10 @@ export function getContextWasmModule(): WebAssembly.Module | null {
 
 function getRuntime(): ContextKernelRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   const mod = getContextWasmModule();
   if (mod === null) return null;
   try {
@@ -196,6 +208,7 @@ function getRuntime(): ContextKernelRuntime | null {
       lastCdf: null,
       lastStyles: null,
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;
