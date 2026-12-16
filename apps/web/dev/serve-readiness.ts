@@ -246,7 +246,8 @@ export async function waitForCollectorReady(
           elapsedMs: Math.max(0, now() - startedAt),
         };
       }
-      lastDetail = `HTTP ${res.status}`;
+      const collectorErr = res.headers.get('x-arcward-collector-error')?.trim();
+      lastDetail = collectorErr ? `HTTP ${res.status} (${collectorErr})` : `HTTP ${res.status}`;
       if (!TRANSIENT_COLLECTOR_STATUSES.has(res.status)) {
         throw new Error(
           `Collector /_/health returned non-retryable HTTP ${res.status} for ${healthUrl}`,

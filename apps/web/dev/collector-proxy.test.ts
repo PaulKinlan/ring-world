@@ -506,4 +506,111 @@ describe('collectorProxy Vite plugin', () => {
       await new Promise<void>((resolve) => rawUpstream.close(() => resolve()));
     }
   });
+
+  it('bounds stalled lazy worker boots, exposes 503 diagnostics, retries cleanly, and avoids blocking close (#6942)', async () => {
+    const upstream = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, env: 'dev' }));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upAddr = upstream.address();
+    if (!upAddr || typeof upAddr === 'string') throw new Error('no upstream port');
+
+    let calls = 0;
+    let disposedLateHung = 0;
+    let resolveHung: ((value: { url: URL; dispose(): Promise<void> }) => void) | undefined;
+
+    const retryVite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [
+        collectorProxy({
+          configPath: 'dummy-wrangler.jsonc',
+          bootTimeoutMs: 40,
+          disposeTimeoutMs: 40,
+          startWorkerFn: async () => {
+            calls += 1;
+            if (calls === 1) {
+              return await new Promise<{ url: URL; dispose(): Promise<void> }>((resolve) => {
+                resolveHung = resolve;
+              });
+            }
+            return {
+              url: new URL(`http://127.0.0.1:${upAddr.port}`),
+              async dispose() {},
+            };
+          },
+        }),
+      ],
+    });
+
+    try {
+      await retryVite.listen();
+      const addr = retryVite.httpServer?.address();
+      if (!addr || typeof addr === 'string') throw new Error('no vite port');
+
+      const first = await fetch(`http://127.0.0.1:${addr.port}/_/health`);
+      expect(first.status).toBe(503);
+      expect(await first.json()).toEqual({ error: 'collector unavailable' });
+      expect(first.headers.get('x-arcward-collector-error')).toContain('collectorBoot');
+
+      const second = await fetch(`http://127.0.0.1:${addr.port}/_/health`);
+      expect(second.status).toBe(200);
+      expect(await second.json()).toEqual({ ok: true, env: 'dev' });
+      expect(calls).toBe(2);
+
+      // Late resolution of timed-out attempt 1 must be disposed instead of leaking.
+      resolveHung?.({
+        url: new URL(`http://127.0.0.1:${upAddr.port}`),
+        async dispose() {
+          disposedLateHung += 1;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(disposedLateHung).toBe(1);
+    } finally {
+      await retryVite.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+
+    // Closing Vite while a lazy boot is still hung must complete within disposeTimeoutMs.
+    let disposedOnClose = 0;
+    let releaseCloseHang: ((value: { url: URL; dispose(): Promise<void> }) => void) | undefined;
+    const closeVite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [
+        collectorProxy({
+          configPath: 'dummy-wrangler.jsonc',
+          bootTimeoutMs: 30_000,
+          disposeTimeoutMs: 40,
+          startWorkerFn: () =>
+            new Promise<{ url: URL; dispose(): Promise<void> }>((resolve) => {
+              releaseCloseHang = resolve;
+            }),
+        }),
+      ],
+    });
+    await closeVite.listen();
+    const closeAddr = closeVite.httpServer?.address();
+    if (!closeAddr || typeof closeAddr === 'string') throw new Error('no close vite port');
+    const pendingReq = fetch(`http://127.0.0.1:${closeAddr.port}/_/health`).catch(() => null);
+    await new Promise((r) => setTimeout(r, 15));
+    const closeStarted = Date.now();
+    await closeVite.close();
+    expect(Date.now() - closeStarted).toBeLessThan(1_000);
+    await pendingReq;
+    releaseCloseHang?.({
+      url: new URL('http://127.0.0.1:1'),
+      async dispose() {
+        disposedOnClose += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(disposedOnClose).toBe(1);
+  });
 });
