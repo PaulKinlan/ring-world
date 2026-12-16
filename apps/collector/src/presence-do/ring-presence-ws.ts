@@ -60,7 +60,7 @@ export function parseExactRallyPos(raw: unknown): ExactRallyPos | null {
 export function sanitizeStoredHeartbeat(raw: unknown): RingPresenceHeartbeat | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const author = validatePresenceAuthor(r.authorId, r.actorKind);
+  const author = validatePresenceAuthor(r.authorId, r.actorKind, { allowServerMintedAgent: true });
   if (!author) return null;
   const sectorKey = parseSectorKey(r.sectorKey);
   if (!sectorKey) return null;
@@ -118,7 +118,8 @@ export function buildConstellationsSnapshot(
     acc.activityCounts.set(hb.activity, (acc.activityCounts.get(hb.activity) ?? 0) + 1);
     if (hb.visibility === 'rally' && hb.exactPos) {
       acc.rallyPoints.push({
-        authorId: hb.authorId,
+        // Preserve the wire shape without exposing a stable identity across reads.
+        authorId: `rally:${crypto.randomUUID()}`,
         actorKind: hb.actorKind,
         activity: hb.activity,
         pos: hb.exactPos,
@@ -136,7 +137,6 @@ export function buildConstellationsSnapshot(
         bestCount = count;
       }
     }
-    acc.rallyPoints.sort((a, b) => a.authorId.localeCompare(b.authorId));
     sectorList.push({
       sectorKey,
       humanCount: acc.humanCount,
@@ -191,7 +191,7 @@ export function isValidPresenceAttachment(raw: unknown): raw is RingPresenceSock
   if (a.visibility !== 'stealth' && a.visibility !== 'public' && a.visibility !== 'rally') {
     return false;
   }
-  const author = validatePresenceAuthor(a.authorId, a.actorKind);
+  const author = validatePresenceAuthor(a.authorId, a.actorKind, { allowServerMintedAgent: true });
   return author !== null && author.authorId === a.authorId;
 }
 

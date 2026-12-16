@@ -1,4 +1,5 @@
 // Public exports for packages/sim/src/water (#1495, #2049).
+export { boardShoreHull, leaveShoreHull } from './berth.ts';
 export {
   FLOAT_FEET_DEPTH_M,
   SIM_WATER_METRIC,
@@ -6,6 +7,7 @@ export {
   SWIM_EXIT_DEPTH_M,
   WADE_DEPTH_M,
 } from './controller.ts';
+export { type ShoreModel, shoreHull } from './hull.ts';
 export {
   getWaterState,
   isSimWaterPosInOneillWindow,
