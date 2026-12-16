@@ -253,20 +253,14 @@ body:has(.aw-ui.aw-clean) .aw-flight-deck {
   }
 }
 @media (forced-colors: active) {
-  .aw-flight-deck,
-  .aw-fd-card,
-  .aw-fd-boost-wrap,
-  .aw-fd-adi,
-  .aw-fd-badge,
-  .aw-fd-close,
-  .aw-fd-profile-btn {
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-    forced-color-adjust: auto;
+  .aw-flight-deck, .aw-fd-card, .aw-fd-boost-wrap, .aw-fd-adi, .aw-fd-badge {
+    background: Canvas; color: CanvasText; border-color: CanvasText; forced-color-adjust: auto;
+  }
+  .aw-fd-close, .aw-fd-profile-btn {
+    background: ButtonFace; color: ButtonText; border-color: ButtonText; forced-color-adjust: auto;
   }
   .aw-fd-profile-btn[aria-pressed='true'] {
-    outline: 2px solid Highlight;
+    background: Highlight; color: HighlightText; border-color: Highlight; outline: 2px solid Highlight;
   }
   .aw-fd-boost-fill {
     background: Highlight;
