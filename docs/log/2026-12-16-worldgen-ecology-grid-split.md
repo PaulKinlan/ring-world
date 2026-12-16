@@ -21,4 +21,5 @@ Split `packages/worldgen/src/ecology/grid.ts` (`1,228 -> 24` LOC) into 6 cohesiv
 - Targeted `packages/worldgen/src/ecology/`: `9 passed (9)` files, `56 passed (56)` tests (`3.84s`), including `ecology full-ring step (6538x8 = 52304 cells x 32 sp): 10.1 ms` (`9.2 ms norm`), WASM `20.93x` speedup over pure TS, `init-wasm` `11.11x-15.14x`, `seed-wasm` `2.95x`, `migration-wasm` `5.29x-8.98x`, and `grid-dag.test.ts` `2/2` (`3ms`).
 - `pnpm --filter @arcward/worldgen typecheck` & `pnpm exec biome check`: passed (`0` warnings).
 - `node tools/check/src/cli.ts --skip-bundle-budget`: `24/24` repo checks passed (`0` dead-code issues, `-1,228` god-files cap LOC).
-- **Stage-1 off-GPU check:** `env -u CI pnpm check --strict --browser=none` run on committed Draft PR head (`0` Chromium).
+- **Stage-1 off-GPU check (`f52d6dd4e`):** `env -u CI pnpm check --strict --browser=none` passed in `100 s` (`repo checks` `24/24` in `5 s`, `Tasks: 20/20`, `@arcward/worldgen:test:node` `183 passed | 1 skipped (184)` / `1070 passed | 1 skipped (1071)`, `src/ecology/` `9/9` `56/56`, `bundle-budget: passed`).
+- **Stage-2 full check (`origin/main@6a83d259e` merged):** ran `pnpm install --frozen-lockfile && env -u CI pnpm check` (including affected Node + `@arcward/worldgen` Chromium/WebGPU browser suites) on the final PR #7030 head, recorded on PR #7030.
