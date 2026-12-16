@@ -30,6 +30,9 @@ const BASE_TIME_MS = Date.UTC(2026, 11, 11, 15, 0, 0);
 function makeSqliteD1(): { db: D1Database; sqlite: DatabaseSync; close: () => void } {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
+  sqlite.exec(
+    readFileSync(join(here, '..', '..', 'migrations', '2026-12-16-ring_repairs_ops.sql'), 'utf8'),
+  );
 
   const wrap = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
     ({
@@ -500,6 +503,45 @@ describe('collector-ring-repairs (#4937)', () => {
       );
       expect(res.status).toBe(415);
       expect(await res.json()).toMatchObject({ ok: false, code: 'unsupported_media_type' });
+    } finally {
+      close();
+    }
+  });
+
+  it('rolls back the op and quota on notice failure; a retry succeeds even at the cap', async () => {
+    const { db, sqlite, close } = makeSqliteD1();
+    try {
+      const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
+      const fault = catalog?.faults.find((f) => f.workNeeded <= 24);
+      if (!catalog || !fault) throw new Error('missing solo fault');
+      const submit = () =>
+        recordRingRepairWork(
+          db,
+          catalog.ringKey,
+          fault,
+          'id-retry',
+          fault.workNeeded,
+          BASE_TIME_MS,
+          fault.workNeeded,
+          'op1',
+        );
+      sqlite.exec(`CREATE TRIGGER fail_notice BEFORE INSERT ON ring_repair_notices
+        BEGIN SELECT RAISE(ABORT, 'notice failed'); END;`);
+      await expect(submit()).rejects.toThrow('notice failed');
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM ring_repair_work_log').get()).toMatchObject({
+        n: 0,
+      });
+      sqlite.exec('DROP TRIGGER fail_notice');
+      expect(await submit()).toMatchObject({ ok: true, justCompleted: true, remainingInHour: 0 });
+      expect(await submit()).toMatchObject({
+        ok: true,
+        justCompleted: false,
+        workAdded: 0,
+        remainingInHour: 0,
+      });
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM ring_repair_work_log').get()).toMatchObject({
+        n: 1,
+      });
     } finally {
       close();
     }

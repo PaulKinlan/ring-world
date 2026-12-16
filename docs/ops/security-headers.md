@@ -7,6 +7,14 @@ values: change the code, the tests and this page together.
 Task `launch-security-headers` (#5897, PR #5912) finished the set for the public launch
 checklist (`docs/ops/public-launch-checklist.md`).
 
+## HTTPS transport
+
+On `https://arcward.app` in `ENV=prod`, the Worker sends
+`Strict-Transport-Security: max-age=31536000; includeSubDomains` on HTTP responses,
+including HTML and APIs. Browsers that receive it require HTTPS for the domain and
+all subdomains for one year. Keep valid TLS on every subdomain. The Worker does not
+set HSTS on previews, `workers.dev` or local development, and does not request `preload`.
+
 ## Documents (HTML pages)
 
 | Header | Value | Why |
