@@ -179,7 +179,6 @@
   "packages/render/src/glacier-calving/pass.ts": 789,
   "packages/render/src/glass-hud/glass-hud-pass.ts": 611,
   "packages/render/src/groundcover/cell.ts": 633,
-  "packages/render/src/groundcover/pass.ts": 2278,
   "packages/render/src/halo-sundogs/pass.ts": 658,
   "packages/render/src/horizon-skirt/pass.ts": 1129,
   "packages/render/src/iceberg-drift/pass.ts": 799,
