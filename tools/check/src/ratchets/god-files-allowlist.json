@@ -196,7 +196,6 @@
   "packages/render/src/models/glb.ts": 619,
   "packages/render/src/models/model.wgsl.ts": 772,
   "packages/render/src/noctilucent-clouds/pass.ts": 666,
-  "packages/render/src/post/bloom.ts": 1211,
   "packages/render/src/post/exposure.ts": 924,
   "packages/render/src/post/pass.ts": 733,
   "packages/render/src/post/tonemap.ts": 921,
