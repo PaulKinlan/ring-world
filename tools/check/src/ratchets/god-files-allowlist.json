@@ -260,7 +260,6 @@
   "packages/ui/src/panels/artifacts/panel.ts": 1437,
   "packages/ui/src/panels/atlas/panel.ts": 1034,
   "packages/ui/src/panels/building/panel.ts": 607,
-  "packages/ui/src/panels/cairns/panel.ts": 1418,
   "packages/ui/src/panels/chord-arc/panel.ts": 617,
   "packages/ui/src/panels/fauna-guide/panel.ts": 873,
   "packages/ui/src/panels/field-journal/panel.ts": 1121,
