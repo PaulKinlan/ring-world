@@ -55,7 +55,7 @@ describe('controls-guide Chromium', () => {
     document.body.append(canvas);
     canvas.focus();
     const app = {
-      flags: ['controls-guide'],
+      flags: ['controls-guide', 'no-photo-mode'],
       readCurrentView: () => ({ mode: 'walk' }),
     } as unknown as App;
     activeHandle = attachControlsGuide(app, { initialMode: 'keyboard' });
@@ -71,6 +71,10 @@ describe('controls-guide Chromium', () => {
     const search = document.querySelector<HTMLInputElement>('.aw-cg-search-input');
     expect(search).toBeTruthy();
     search?.focus();
+    const sheet = activeHandle.getCheatSheetMarkdown();
+    expect(sheet).toContain('Disabled: photo-mode');
+    expect(sheet).toContain('Live Presence & Privacy');
+    expect(sheet).not.toContain('Disabled: live-presence');
     activeHandle.setFilterQuery('autopilot');
     expect(activeHandle.getCheatSheetMarkdown()).toContain('Disabled: flight-autopilot');
     const pressEscape = (isComposing = false) =>

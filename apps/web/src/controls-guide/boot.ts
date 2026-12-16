@@ -14,6 +14,8 @@ import {
   localizeShortcutLabel,
   shouldHandlePanelEscape,
 } from '../keyboard-guards.ts';
+import { flagsOn } from '../skeleton/flag-helpers.ts';
+import { bootFlagPlaceholders } from '../skeleton/flag-manifest.ts';
 import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
@@ -604,13 +606,16 @@ export function attachControlsGuide(
   const modeBtns = new Map<ControlsInputMode, HTMLButtonElement>();
   const deviceFilterBtns = new Map<ControlsDeviceFilter, HTMLButtonElement>();
 
+  // app.flags includes worker defaults, but not defaultEnabled page-only tools
+  // such as Photo Mode and Live Presence. Resolve descriptors, never feature boots.
+  const activeFlags = flagsOn(app.flags ?? [], bootFlagPlaceholders()).map((flag) => flag.name);
   type Layout = { get(code: string): string | undefined };
   let layout: Layout | undefined;
   let requestedLayout = false;
   function getFilteredResult() {
     const mode = app.readCurrentView?.()?.mode;
     const allGroups = buildControlGroups(inputMode, a11y, customBindings, {
-      flags: app.flags,
+      flags: activeFlags,
       ...(mode && { mode }),
       ...(layout && { layout }),
       building: Boolean(doc?.querySelector?.('.aw-bld-reticle:not([hidden])')),
