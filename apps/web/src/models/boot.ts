@@ -20,6 +20,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { harborSites } from './harbor.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,
@@ -75,6 +76,7 @@ export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
   readonly fadeStartM?: number;
   readonly maxDistM?: number;
   readonly maxInstances?: number;
+  readonly renderWater?: boolean;
 }
 
 function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
@@ -431,7 +433,12 @@ export function attachModels(
       cam.pos,
       activeSpec.circumferenceM,
       manifest,
-      { fadeStartM, maxDistM, maxInstances },
+      {
+        fadeStartM,
+        maxDistM,
+        maxInstances,
+        fixtures: harborSites(activeRingKey, safeOpts.renderWater === true),
+      },
     );
 
     if (activeCraft?.mounted) {
