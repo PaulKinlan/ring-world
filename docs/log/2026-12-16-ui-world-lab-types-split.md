@@ -24,3 +24,5 @@ Split the 1,202-LOC `packages/ui/src/panels/world-lab/types.ts` into strictly ac
 - `vitest --project node src/panels/world-lab`: `3/3` files, `9/9` tests (incl. the new barrel test).
 - First full run on `363c33312` failed `repo checks` / `ip-hygiene`: the legacy allowlist named only `types.ts`, so the 6 moved occurrences counted as new (three `tool-check` tests that run the repo checks failed for the same reason). Fixed by moving the caps (item 9).
 - Full Stage-1 result recorded below after commit.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none` on `c8374995a` (merged latest `main`): `repo checks` passed in `5.6 s` (incl. `ip-hygiene`, `dead-code`, `max-loc`, `ratchets`); `10/10` tasks passed in `64.0 s` (`@arcward/ui:test:node` `79` files / `385` tests; `@arcward/tool-check:test:node` `33` / `242`; `@arcward/web:test:node` `504` / `2,991`); `bundle-budget` passed; `pnpm check passed on c8374995a in 70 s`.
+- Re-verified on the final Draft PR commit (this log update).
