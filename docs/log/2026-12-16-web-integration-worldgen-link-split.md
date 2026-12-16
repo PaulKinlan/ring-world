@@ -25,4 +25,11 @@ Split the 1,586-LOC god file `apps/web/src/integration/worldgen-link.ts` into co
   - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks succeeded in `34.08 s` (`@arcward/tool-check:lint`, `@arcward/tool-check:typecheck`, `@arcward/tool-check:test:node`, `@arcward/web:build`, `@arcward/web:test:node` `496` files / `2,971` tests passed).
   - `bundle-budget ratchet (post-build)`: passed.
   - `pnpm check passed on 4d0dfefdf in 38 s`.
-- Identical source/test tree (only this log updated) re-verified with `env -u CI pnpm check --strict --browser=none` on final commit before pushing Draft PR.
+### Stage-2 (full `pnpm check` incl. browser tests)
+- Merged `origin/main@7eab5f258` cleanly (`aad4021ab`), keeping `tools/check/src/ratchets/god-files-allowlist.json` cleanly synced with all prior graduations removed alongside `apps/web/src/integration/worldgen-link.ts`.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check` on `aad4021ab`:
+  - `repo checks`: `24/24` passed in `4.4 s`.
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `browser tests (full: @arcward/collector, @arcward/web)`: `3/3` tasks passed in `94.8 s` (final `@arcward/web:test:browser` Chromium project `22 passed | 1 skipped (23)` / `76 passed | 2 skipped (78)` — pre-existing untouched `skeleton-shared.browser.test.ts` skip).
+  - `pnpm check passed on aad4021ab in 132 s` (`CHROMIUM_PROCS=0`).
+- Synced this log and re-verified `env -u CI pnpm check` passes on the final head commit.
