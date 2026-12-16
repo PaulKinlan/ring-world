@@ -125,22 +125,49 @@ export interface TransitTrajectoryBuffers {
   readonly effectiveG: Float64Array;
 }
 
+const IDLE_DISPOSE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null = null;
+let cachedModuleByteLength = 0;
 let cachedRuntime: TransitWasmRuntime | null | undefined;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+export function disposeTransitWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeTransitWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
 
 function initRuntime(): TransitWasmRuntime | null {
   if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
     return null;
   }
   try {
-    const bytes = decodeBase64(TRANSIT_KERNEL_WASM_B64);
-    if (bytes.byteLength === 0) return null;
-    const mod = new WebAssembly.Module(bytes as BufferSource);
-    const inst = new WebAssembly.Instance(mod, {});
+    if (cachedModule === null) {
+      const bytes = decodeBase64(TRANSIT_KERNEL_WASM_B64);
+      if (bytes.byteLength === 0) return null;
+      cachedModule = new WebAssembly.Module(bytes as BufferSource);
+      cachedModuleByteLength = bytes.byteLength;
+    }
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exports = inst.exports as unknown as TransitKernelExports;
     const buf = exports.mem.buffer;
     return {
-      byteLength: bytes.byteLength,
+      byteLength: cachedModuleByteLength,
       exports,
       inA: new Float64Array(buf, 0, TRANSIT_WASM_MAX_ITEMS),
       surfS: new Float64Array(buf, 8192, TRANSIT_WASM_MAX_ITEMS),
@@ -167,6 +194,22 @@ function initRuntime(): TransitWasmRuntime | null {
   }
 }
 
+export function resetTransitWasmForTests(): void {
+  clearIdleTimer();
+  forceTsFallback = false;
+  cachedRuntime = undefined;
+  cachedModule = null;
+  cachedModuleByteLength = 0;
+}
+
+export function getTransitWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
+export function hasTransitWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
+}
+
 export function setForceTransitTsFallback(disabled: boolean): void {
   forceTsFallback = disabled;
 }
@@ -179,6 +222,9 @@ export function getTransitWasmRuntime(): TransitWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime === undefined) {
     cachedRuntime = initRuntime();
+  }
+  if (cachedRuntime) {
+    touchIdleTimer();
   }
   return cachedRuntime;
 }
