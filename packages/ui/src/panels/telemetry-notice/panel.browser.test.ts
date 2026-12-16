@@ -81,7 +81,21 @@ describe('telemetry-notice', () => {
         toggle.blur();
         host.style.removeProperty('--aw-scale');
       }
+      const input = document.createElement('input');
+      root.append(input);
+      input.focus();
+      await userEvent.keyboard('hello{Escape}');
+      expect(input.value).toBe('hello');
+      expect(document.activeElement).toBe(input);
       toggle.focus();
+      const shortcut = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(toggle.dispatchEvent(shortcut)).toBe(true);
+      expect(storage.map.has(TELEMETRY_DISMISSED_KEY)).toBe(false);
       await userEvent.keyboard('{Tab}');
       expect(document.activeElement).toBe(dismiss);
       await userEvent.keyboard('{Enter}');
