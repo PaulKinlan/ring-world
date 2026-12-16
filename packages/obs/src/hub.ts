@@ -563,7 +563,9 @@ function sessionClient() {
         break;
       }
     }
-    const platform = /Android|iPhone|iPad|Windows|CrOS|Macintosh|Linux/.exec(ua)?.[0];
+    const platform = ua.includes('Android')
+      ? 'Android'
+      : /iPhone|iPad|Windows|CrOS|Macintosh|Linux/.exec(ua)?.[0];
     return {
       automated,
       webdriver,

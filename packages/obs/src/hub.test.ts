@@ -683,6 +683,14 @@ describe('obs.start automation flag (#5921)', () => {
     expect(seen).toMatchObject([{ automated: true, step: 'boot' }]);
   });
 
+  it('identifies Android before the Linux kernel token in mobile UAs', async () => {
+    vi.stubGlobal('navigator', {
+      webdriver: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; K) Chrome/145.0 Mobile Safari/537.36',
+    });
+    expect(await startData()).toMatchObject({ automated: false, platform: 'Android' });
+  });
+
   it('leaves ordinary browsers unmarked', async () => {
     vi.stubGlobal('navigator', { webdriver: false });
     expect((await startData())?.automated).toBe(false);
