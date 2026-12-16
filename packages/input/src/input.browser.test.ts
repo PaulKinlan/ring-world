@@ -322,6 +322,19 @@ describe('startInput', () => {
       expect(relockTab.defaultPrevented).toBe(true);
       expect(mockLocked).toBe(true);
 
+      // AltGraph shares the physical right Alt key, but must not release the pointer.
+      for (const init of [{ key: 'AltGraph' }, { modifierAltGraph: true }]) {
+        const graph = new KeyboardEvent('keydown', {
+          code: 'AltRight',
+          altKey: true,
+          cancelable: true,
+          ...init,
+        });
+        window.dispatchEvent(graph);
+        expect(graph.defaultPrevented).toBe(false);
+        expect(mockLocked).toBe(true);
+      }
+
       // Alt hold temporarily exits pointer lock and requests it again on keyup.
       const altDown = new KeyboardEvent('keydown', {
         code: 'AltLeft',
@@ -329,9 +342,19 @@ describe('startInput', () => {
         cancelable: true,
       });
       window.dispatchEvent(altDown);
-      expect(altDown.defaultPrevented).toBe(true);
+      expect(altDown.defaultPrevented).toBe(false);
       expect(mockLocked).toBe(false);
-      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft', cancelable: true }));
+      const altRepeat = new KeyboardEvent('keydown', {
+        code: 'AltLeft',
+        altKey: true,
+        cancelable: true,
+        repeat: true,
+      });
+      window.dispatchEvent(altRepeat);
+      expect(altRepeat.defaultPrevented).toBe(false);
+      const altUp = new KeyboardEvent('keyup', { code: 'AltLeft', cancelable: true });
+      window.dispatchEvent(altUp);
+      expect(altUp.defaultPrevented).toBe(false);
       expect(mockLocked).toBe(true);
 
       // Blur while holding Alt cancels automatic re-lock (e.g. OS Alt+Tab away).
@@ -669,6 +692,32 @@ describe('startInput', () => {
     expect(target.style.touchAction).toBe('none');
   });
 
+  it('leaves modified bindings and repeats native but still releases held movement', () => {
+    for (const modifiers of [{ ctrlKey: true }, { altKey: true }, { modifierAltGraph: true }]) {
+      for (const code of ['KeyW', 'Equal', 'Space', 'Tab']) {
+        for (const repeat of [false, true]) {
+          const event = new KeyboardEvent('keydown', {
+            code,
+            repeat,
+            cancelable: true,
+            ...modifiers,
+          });
+          window.dispatchEvent(event);
+          expect(event.defaultPrevented).toBe(false);
+        }
+      }
+      expect(read().moveY).toBe(0);
+      expect(read().wheelAccum).toBe(0);
+      expect(read().jumpPresses).toBe(0);
+      key('keydown', 'KeyW');
+      expect(read().moveY).toBe(1);
+      const up = new KeyboardEvent('keyup', { code: 'KeyW', cancelable: true, ...modifiers });
+      window.dispatchEvent(up);
+      expect(up.defaultPrevented).toBe(false);
+      expect(read().moveY).toBe(0);
+    }
+  });
+
   it('ignores Meta (Cmd) keydown shortcuts and clears held keyboard keys on Meta transitions without affecting other sources (#524)', () => {
     const cmdW = new KeyboardEvent('keydown', { code: 'KeyW', metaKey: true, cancelable: true });
     window.dispatchEvent(cmdW);
@@ -684,7 +733,7 @@ describe('startInput', () => {
     expect(cmdEqual.defaultPrevented).toBe(false);
     expect(read().wheelAccum).toBe(0);
 
-    // ControlLeft crouch and Ctrl+W crouched walk continue to work.
+    // Control alone still crouches, but Ctrl+W belongs to the browser.
     const ctrlDown = new KeyboardEvent('keydown', {
       code: 'ControlLeft',
       ctrlKey: true,
@@ -693,8 +742,10 @@ describe('startInput', () => {
     window.dispatchEvent(ctrlDown);
     const ctrlW = new KeyboardEvent('keydown', { code: 'KeyW', ctrlKey: true, cancelable: true });
     window.dispatchEvent(ctrlW);
+    expect(ctrlDown.defaultPrevented).toBe(false);
+    expect(ctrlW.defaultPrevented).toBe(false);
     expect(read().buttons & INPUT_BUTTONS.crouch).toBeTruthy();
-    expect(read().moveY).toBe(1);
+    expect(read().moveY).toBe(0);
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' }));
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft' }));
 

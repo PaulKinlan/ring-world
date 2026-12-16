@@ -1,16 +1,24 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { testSession } from '../identity/fixtures.ts';
-import { startTestWorker, type TestWorker } from '../test/worker.ts';
+import {
+  closeWebSocketGracefully,
+  openWebSocketWithLoopbackRetry,
+  startTestWorker,
+  type TestWorker,
+} from '../test/worker.ts';
 
 let worker: TestWorker;
 const sockets: WebSocket[] = [];
 beforeAll(async () => {
   worker = await startTestWorker();
 });
+afterEach(async () => {
+  await Promise.all(sockets.splice(0).map((socket) => closeWebSocketGracefully(socket)));
+});
 afterAll(async () => {
-  for (const socket of sockets) socket.close();
+  await Promise.all(sockets.splice(0).map((socket) => closeWebSocketGracefully(socket)));
   await worker?.dispose();
 });
 
@@ -21,18 +29,20 @@ const specHeader = Buffer.from(
   JSON.stringify({ ...built, seed: BigInt.asUintN(64, built.seed).toString(16).padStart(16, '0') }),
 ).toString('base64url');
 async function listen(path: string) {
-  const socket = new WebSocket(`ws://${worker.url.host}${root}/shard/${path}`);
-  sockets.push(socket);
   const notices: unknown[] = [];
-  socket.onmessage = ({ data }) => {
-    if (typeof data !== 'string') return;
-    const message = JSON.parse(data);
-    if (message.type === 'region_changed') notices.push(message);
-  };
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = reject;
-  });
+  const socket = await openWebSocketWithLoopbackRetry(
+    `ws://${worker.url.host}${root}/shard/${path}`,
+    {
+      onOpen(ws) {
+        ws.onmessage = ({ data }) => {
+          if (typeof data !== 'string') return;
+          const message = JSON.parse(data);
+          if (message.type === 'region_changed') notices.push(message);
+        };
+      },
+    },
+  );
+  sockets.push(socket);
   return notices;
 }
 function post(store: string, body: unknown, headers: Record<string, string>) {

@@ -2,21 +2,35 @@
 // Replaces `@cloudflare/vite-plugin`, severing `miniflare`/`workerd`/`sharp` from frontend builds
 // and lazy-booting an ephemeral local Worker ONLY on the first collector-route request when no
 // external `ARCWARD_COLLECTOR_URL` is configured.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import {
-  request as httpRequest,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-  type OutgoingHttpHeader,
-  type ServerResponse,
-} from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { connect as netConnect, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { Duplex } from 'node:stream';
+import type { IncomingMessage, OutgoingHttpHeader, ServerResponse } from 'node:http';
 import { REPORTS_ENDPOINT } from '@arcward/core';
 import type { Plugin } from 'vite';
+import {
+  headerValue,
+  proxyHttpRequest,
+  proxyWebSocketUpgrade,
+  sendCollectorUnavailable,
+} from './collector-proxy-http.ts';
+import {
+  awaitWithTimeout,
+  type CollectorBootPhaseStats,
+  DEFAULT_COLLECTOR_DISPOSE_TIMEOUT_MS,
+  DEFAULT_VITEST_COLLECTOR_BOOT_TIMEOUT_MS,
+  disposeWithTimeout,
+  formatCollectorBootStats,
+  getLastCollectorBootStats,
+  type LocalCollectorWorkerHandle,
+  type StartLocalCollectorWorkerOptions,
+  setLastCollectorBootStats,
+  startLocalCollectorWorker,
+} from './collector-proxy-worker.ts';
+
+export {
+  type CollectorBootPhaseStats,
+  formatCollectorBootStats,
+  getLastCollectorBootStats,
+  startLocalCollectorWorker,
+};
 
 const TELEMETRY_COOKIE = 'arcward_telemetry';
 export const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
@@ -91,16 +105,6 @@ const PUBLIC_PNG_ICONS = new Set([
 const COLLECTOR_PREFIX_RE = /^\/(?:_|admin|mcp|api)(?:\/|$)/;
 const COLLECTOR_SUBPATH_RE =
   /^\/(?:r\/[^/]+\/(?:fires|repairs)|day\/[^/]+\/(?:atlas|survey|postcard))(?:\/|$)/;
-const HOP_BY_HOP = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
 
 interface CollectorProxyOptions {
   readonly targetUrl?: string;
@@ -109,11 +113,12 @@ interface CollectorProxyOptions {
   readonly inspectorPort?: false;
   readonly isolationMode?: 'enforce' | 'report-only';
   readonly lazyWorker?: boolean;
-}
-
-interface LocalCollectorWorkerHandle {
-  readonly url: URL;
-  dispose(): Promise<void>;
+  readonly bootTimeoutMs?: number;
+  readonly disposeTimeoutMs?: number;
+  readonly onBootStats?: (stats: CollectorBootPhaseStats) => void;
+  readonly startWorkerFn?: (
+    opts: StartLocalCollectorWorkerOptions,
+  ) => Promise<LocalCollectorWorkerHandle>;
 }
 
 /** True when `pathname` belongs to the collector Worker API/WS layer rather than Vite dev assets. */
@@ -136,11 +141,6 @@ export function isSpaRoute(pathname: string): boolean {
     pathname === '/day' ||
     pathname.startsWith('/day/')
   );
-}
-
-function headerValue(headers: IncomingHttpHeaders, name: string): string | undefined {
-  const v = headers[name.toLowerCase()];
-  return Array.isArray(v) ? v.join('; ') : v;
 }
 
 /** True when the request opts out of telemetry via `arcward_telemetry=off` cookie or `Sec-GPC: 1`. */
@@ -284,165 +284,24 @@ export function applyDevSecurityHeaders(
   }
 }
 
-/** Starts local `apps/collector` via wrangler `unstable_startWorker` with `ENV=dev` and temp assets. */
-export async function startLocalCollectorWorker(opts: {
-  readonly configPath: string;
-  readonly persistState: false | { readonly path: string };
-  readonly inspectorPort?: false;
-}): Promise<LocalCollectorWorkerHandle> {
-  // Wrangler's background metrics dispatcher ignores `res.body`, so proxy-closed HTTP responses in
-  // test containers trigger `undici` `Parser3.finish` (`assert(!this.paused)`) mid-suite (#5933).
-  if ((process.env.VITEST || process.env.CI) && process.env.WRANGLER_SEND_METRICS === undefined) {
-    process.env.WRANGLER_SEND_METRICS = 'false';
-  }
-  const { unstable_startWorker } = await import('wrangler');
-  const tempAssets = mkdtempSync(join(tmpdir(), 'arcward-dev-collector-assets-'));
-  writeFileSync(join(tempAssets, 'index.html'), '<!doctype html><title>arcward-dev</title>');
-  try {
-    const worker = await unstable_startWorker({
-      config: opts.configPath,
-      assets: tempAssets,
-      bindings: { ENV: { type: 'plain_text', value: 'dev' } },
-      dev: {
-        persist: opts.persistState === false ? false : opts.persistState.path,
-        server: { hostname: '127.0.0.1', port: 0 },
-        inspector: opts.inspectorPort === false ? false : undefined,
-        logLevel: 'error',
-        watch: false,
-      },
-    });
-    await worker.ready.catch(async (err) => {
-      await worker.dispose().catch(() => {});
-      throw err;
-    });
-    return {
-      url: await worker.url,
-      async dispose() {
-        try {
-          await worker.dispose();
-        } finally {
-          rmSync(tempAssets, { recursive: true, force: true });
-        }
-      },
-    };
-  } catch (err) {
-    rmSync(tempAssets, { recursive: true, force: true });
-    throw err;
-  }
-}
-
-function sendCollectorUnavailable(res: ServerResponse): void {
-  if (res.destroyed || res.writableEnded) return;
-  if (res.headersSent) {
-    res.end();
-    return;
-  }
-  res.statusCode = 503;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify({ error: 'collector unavailable' }));
-}
-
-function rewriteProxiedOrigin(
-  req: Pick<IncomingMessage, 'headers'> & { readonly socket?: unknown },
-  target: URL,
-): string | null {
-  const rawOrigin = headerValue(req.headers, 'origin')?.trim();
-  const incomingHost = headerValue(req.headers, 'host')?.trim();
-  if (!rawOrigin || !incomingHost) return null;
-  let parsedOrigin: URL;
-  try {
-    parsedOrigin = new URL(rawOrigin);
-  } catch {
-    return null;
-  }
-  const forwardedProto = headerValue(req.headers, 'x-forwarded-proto')
-    ?.split(',')[0]
-    ?.trim()
-    .toLowerCase();
-  const isTls = Boolean(
-    req.socket &&
-      typeof req.socket === 'object' &&
-      (req.socket as { encrypted?: unknown }).encrypted === true,
-  );
-  const expectedProto =
-    forwardedProto === 'https' || forwardedProto === 'http'
-      ? `${forwardedProto}:`
-      : isTls
-        ? 'https:'
-        : 'http:';
-  if (
-    parsedOrigin.protocol !== expectedProto ||
-    parsedOrigin.host.toLowerCase() !== incomingHost.toLowerCase()
-  ) {
-    return null;
-  }
-  return target.origin;
-}
-
-function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL): void {
-  const upstreamUrl = new URL(req.url ?? '/', target);
-  const headers: Record<string, string | string[]> = {};
-  for (const [k, v] of Object.entries(req.headers)) {
-    if (v !== undefined && !HOP_BY_HOP.has(k.toLowerCase())) headers[k] = v;
-  }
-  headers.host = upstreamUrl.host;
-  if (req.headers.host) headers['x-forwarded-host'] = req.headers.host;
-  const proxiedOrigin = rewriteProxiedOrigin(req, upstreamUrl);
-  if (proxiedOrigin !== null) headers.origin = proxiedOrigin;
-
-  const requester = upstreamUrl.protocol === 'https:' ? httpsRequest : httpRequest;
-  const upstreamReq = requester(upstreamUrl, { method: req.method, headers }, (upstreamRes) => {
-    if (res.destroyed || res.writableEnded) {
-      upstreamRes.resume();
-      return;
-    }
-    res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-    upstreamRes.pipe(res);
-  });
-  res.once('close', () => {
-    if (!res.writableFinished) upstreamReq.destroy();
-  });
-  upstreamReq.on('error', () => sendCollectorUnavailable(res));
-  req.pipe(upstreamReq);
-}
-
-function proxyWebSocketUpgrade(
-  req: IncomingMessage,
-  socket: Duplex,
-  head: Buffer,
-  target: URL,
-): void {
-  const port = target.port ? Number(target.port) : target.protocol === 'https:' ? 443 : 80;
-  const proxiedOrigin = rewriteProxiedOrigin(req, target);
-  const upstream: Socket = netConnect(port, target.hostname, () => {
-    const rawHeaders: string[] = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      const k = req.rawHeaders[i] ?? '';
-      const v = req.rawHeaders[i + 1] ?? '';
-      const lower = k.toLowerCase();
-      if (lower === 'host') {
-        rawHeaders.push(`Host: ${target.host}`);
-      } else if (lower === 'origin' && proxiedOrigin !== null) {
-        rawHeaders.push(`Origin: ${proxiedOrigin}`);
-      } else {
-        rawHeaders.push(`${k}: ${v}`);
-      }
-    }
-    upstream.write(`${rawHeaders.join('\r\n')}\r\n\r\n`);
-    if (head.length > 0) upstream.write(head);
-    upstream.pipe(socket);
-    socket.pipe(upstream);
-  });
-  upstream.on('error', () => socket.destroy());
-  socket.on('error', () => upstream.destroy());
-}
-
 /** Vite dev plugin applying dev isolation/reporting headers, SPA rewrites, and collector proxy. */
 export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
   let lazyHandle: LocalCollectorWorkerHandle | null = null;
   let lazyBoot: Promise<URL | null> | null = null;
   let cleanupPromise: Promise<void> | null = null;
   let disposed = false;
+  let bootAttempt = 0;
+  let lastBootError: string | null = null;
+  const bootTimeoutMs =
+    options.bootTimeoutMs !== undefined
+      ? options.bootTimeoutMs > 0
+        ? options.bootTimeoutMs
+        : undefined
+      : process.env.VITEST
+        ? DEFAULT_VITEST_COLLECTOR_BOOT_TIMEOUT_MS
+        : undefined;
+  const disposeTimeoutMs = options.disposeTimeoutMs ?? DEFAULT_COLLECTOR_DISPOSE_TIMEOUT_MS;
+  const startWorkerFn = options.startWorkerFn ?? startLocalCollectorWorker;
 
   const resolveUpstream = async (): Promise<URL | null> => {
     const configured = (options.targetUrl ?? process.env.ARCWARD_COLLECTOR_URL ?? '').trim();
@@ -458,21 +317,40 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
     if (options.lazyWorker === false || !options.configPath || disposed) return null;
     if (lazyHandle) return lazyHandle.url;
     if (!lazyBoot) {
-      lazyBoot = startLocalCollectorWorker({
+      const attempt = ++bootAttempt;
+      const bootCall = startWorkerFn({
         configPath: options.configPath,
         persistState: options.persistState ?? false,
         inspectorPort: options.inspectorPort,
-      })
+        bootTimeoutMs,
+        disposeTimeoutMs,
+        attempt,
+        onBootStats: options.onBootStats,
+      });
+      // Ensure a timed-out custom `startWorkerFn` cannot leak an orphaned handle if it settles later.
+      const boundedBoot = awaitWithTimeout(bootCall, bootTimeoutMs, 'collectorBoot');
+      lazyBoot = boundedBoot
         .then((handle) => {
           if (disposed) {
-            void handle.dispose().catch(() => {});
+            void disposeWithTimeout(handle, disposeTimeoutMs);
             return null;
           }
           lazyHandle = handle;
+          lastBootError = null;
+          if (handle.stats) setLastCollectorBootStats(handle.stats);
           return handle.url;
         })
         .catch((err) => {
+          void bootCall
+            .then((lateHandle) => {
+              if (lateHandle !== lazyHandle) {
+                return disposeWithTimeout(lateHandle, disposeTimeoutMs);
+              }
+              return undefined;
+            })
+            .catch(() => {});
           lazyBoot = null;
+          lastBootError = err instanceof Error ? err.message : String(err);
           throw err;
         });
     }
@@ -488,10 +366,16 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
       lazyHandle = null;
       lazyBoot = null;
       if (handle) {
-        await handle.dispose().catch(() => {});
+        await disposeWithTimeout(handle, disposeTimeoutMs);
         return;
       }
-      if (boot) await boot.catch(() => null);
+      if (boot) {
+        await awaitWithTimeout(
+          boot.catch(() => null),
+          disposeTimeoutMs,
+          'collectorCleanup',
+        ).catch(() => null);
+      }
     })();
     return cleanupPromise;
   };
@@ -518,9 +402,16 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
         if (isCollectorRoute(pathname)) {
           void resolveUpstream()
             .then((target) =>
-              target ? proxyHttpRequest(req, res, target) : sendCollectorUnavailable(res),
+              target
+                ? proxyHttpRequest(req, res, target)
+                : sendCollectorUnavailable(res, lastBootError ?? undefined),
             )
-            .catch(() => sendCollectorUnavailable(res));
+            .catch((err) =>
+              sendCollectorUnavailable(
+                res,
+                err instanceof Error ? err.message : (lastBootError ?? String(err)),
+              ),
+            );
           return;
         }
 

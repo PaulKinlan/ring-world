@@ -447,7 +447,12 @@ describe('anti-bloat ratchets (#5445)', () => {
             readSnapshotText(file);
           }
         }
-        const opts: RatchetOptions = { deadCode: { checkGitNewFiles: false } };
+        // Phase 2a runs `@arcward/web:build` concurrently with `@arcward/tool-check:test:node`;
+        // isolate live source ratchets from parallel `apps/web/dist/` writes (#7043).
+        const opts: RatchetOptions = {
+          skipBundleBudget: true,
+          deadCode: { checkGitNewFiles: false },
+        };
         const cpu0 = process.cpuUsage();
         errs = runRatchets(REPO_ROOT, opts);
         const cpu = process.cpuUsage(cpu0);
@@ -455,6 +460,25 @@ describe('anti-bloat ratchets (#5445)', () => {
       });
       expect(errs).toEqual([]);
       expect(cpuMs).toBeLessThan(250);
+    });
+
+    it('ignores transient apps/web/dist mismatches when skipBundleBudget is true (#7043)', () => {
+      withTempRepo(
+        {
+          'apps/web/dist/index.html':
+            '<!doctype html><html><head><script type="module" src="/assets/stale-hash.js"></script></head></html>\n',
+        },
+        (root) => {
+          expect(
+            runRatchets(root, {
+              skipBundleBudget: true,
+              deadCode: { checkGitNewFiles: false },
+            }),
+          ).toEqual([]);
+          const distErrs = runRatchets(root, { deadCode: { checkGitNewFiles: false } });
+          expect(distErrs.some((e) => e.includes('stale-hash.js'))).toBe(true);
+        },
+      );
     });
   });
 });

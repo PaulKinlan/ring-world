@@ -376,6 +376,11 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   // Never re-wrap WebSocket 101 Switching Protocols responses.
   if (response.status === 101) return response;
   const url = new URL(request.url);
+  const out = new Response(response.body, response);
+  // The production Worker is also reachable on workers.dev. HSTS belongs to the custom origin only.
+  if (env.ENV === 'prod' && url.origin === 'https://arcward.app') {
+    out.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   const ct = (response.headers.get('Content-Type') ?? '').toLowerCase();
   // Revalidated 304 Not Modified HTML responses from Workers Static Assets often omit Content-Type.
   const isHtml =
@@ -384,7 +389,6 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   const isOkOrNotModified = response.ok || response.status === 304;
   if (isPublicSocialAssetPath(url.pathname) && isOkOrNotModified && !isHtml) {
     // Public, cookie-independent social card / PNG icon: allow cross-origin unfurling and omit Vary: Cookie, Sec-GPC.
-    const out = new Response(response.body, response);
     out.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
     out.headers.set('X-Content-Type-Options', 'nosniff');
     if (url.pathname !== OG_CARD_ENDPOINT && !out.headers.has('Cache-Control')) {
@@ -394,7 +398,6 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   }
   if (isPublicFeedPath(url.pathname) && isOkOrNotModified && !isHtml) {
     // Public, cookie-independent RSS/JSON feeds: allow cross-origin readers and CDN caching without Vary: Cookie, Sec-GPC.
-    const out = new Response(response.body, response);
     out.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
     out.headers.set('X-Content-Type-Options', 'nosniff');
     if (!out.headers.has('Cache-Control')) {
@@ -415,7 +418,6 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     isJsonOrNotModified &&
     !hasDisallowedDictionaryCacheControl(response.headers.get('Cache-Control'))
   ) {
-    const out = new Response(response.body, response);
     for (const [name, value] of staticAssetHeaders(mode)) {
       out.headers.set(name, value);
     }
@@ -428,7 +430,6 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   // Successful static subresources & worker scripts stay cookie-independent so Cloudflare CDN
   // and browsers never fragment or bypass cache on Cookie / Sec-GPC.
   if (isStaticSubresourcePath(url.pathname) && isOkOrNotModified && !isHtml) {
-    const out = new Response(response.body, response);
     for (const [name, value] of staticAssetHeaders(mode)) {
       out.headers.set(name, value);
     }
@@ -445,7 +446,6 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     return out;
   }
 
-  const out = new Response(response.body, response);
   const opts: HeaderOptions = {
     origin: url.origin,
     mode,
