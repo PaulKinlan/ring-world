@@ -17,4 +17,10 @@ Split the 1,447-LOC god file `apps/web/src/live-presence/boot.ts` into cohesive,
 ## Checks & measurements
 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
-- Pending commit + clean `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`.
+- Tested on `5ba6e5c31` (`origin/main@c7ad9eccd`):
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`:
+  - `repo checks`: `24/24` passed in `4.3 s` (including `hud-z-ladder`, `no-aw-ui-hidden`, `ui-hygiene`, `dead-code`, `max-loc`, and `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks passed in `29.07 s` (`@arcward/web:test:node` `498` files / `2,975` tests passed including `src/flags/clean-view-coverage.test.ts`, `src/live-presence/live-presence.test.ts`, `src/live-presence/boot-barrel.test.ts`, and `dev/worklet-dist.test.ts`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `pnpm check passed on 5ba6e5c31 in 34 s`.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
