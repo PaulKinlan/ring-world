@@ -85,7 +85,7 @@ export interface AttachBuildingOptions {
   readonly sharedMode?: boolean;
 }
 
-export interface BuildingHeldPart {
+interface BuildingHeldPart {
   readonly rec: BuildingPartRecord;
   readonly index: number;
   readonly prevSelected: BuildingPartKind;
@@ -93,7 +93,7 @@ export interface BuildingHeldPart {
   readonly meta: SharedPartMeta | null;
 }
 
-export interface BuildingCompletedMove {
+interface BuildingCompletedMove {
   readonly newId: number;
   readonly rec: BuildingPartRecord;
   readonly index: number;

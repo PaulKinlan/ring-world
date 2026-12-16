@@ -33,9 +33,10 @@ import {
   BUILD_RETICLE_CLASS,
   BUILDING_V3_CSS,
   BUILDING_V3_STYLE_ID,
+  createEmptyBuildingUiRefs,
   releaseBuildingV3Styles,
-} from './boot/styles.ts';
-import { createEmptyBuildingUiRefs, removeBuildingHintStrip } from './boot/ui.ts';
+  removeBuildingHintStrip,
+} from './boot/ui.ts';
 import {
   BUILDING_ENCLOSURE_EVENT,
   type BuildingOptionBStripInfo,

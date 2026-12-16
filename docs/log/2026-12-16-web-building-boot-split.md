@@ -6,9 +6,9 @@
 
 ## Summary
 
-Split `apps/web/src/building/boot.ts` (previously `1,839` LOC on `tools/check/src/ratchets/god-files-allowlist.json`) into `6` cohesive, acyclic submodules inside `apps/web/src/building/boot/`, while preserving every original named export on `apps/web/src/building/boot.ts` (`277` LOC) identically.
+Split `apps/web/src/building/boot.ts` (previously `1,839` LOC on `tools/check/src/ratchets/god-files-allowlist.json`) into `5` cohesive, acyclic submodules inside `apps/web/src/building/boot/`, while preserving every original named export on `apps/web/src/building/boot.ts` (`277` LOC) identically.
 
-Graduated `"apps/web/src/building/boot.ts": 1839` out of `tools/check/src/ratchets/god-files-allowlist.json` (`-1,839` cap LOC) with zero CSS/forced-colors/a11y regressions and zero `ip-hygiene` hits.
+Graduated `"apps/web/src/building/boot.ts": 1839` out of `tools/check/src/ratchets/god-files-allowlist.json` (`-1,839` cap LOC) with zero CSS/Clean View/forced-colors/a11y regressions and zero `ip-hygiene` hits.
 
 ## Module Layout
 
@@ -16,8 +16,7 @@ Graduated `"apps/web/src/building/boot.ts": 1839` out of `tools/check/src/ratche
 | --- | ---: | --- |
 | `apps/web/src/building/boot.ts` | 277 | Public exports, bridge composition (`attachBuildingBridge`), and `stop()` teardown |
 | `apps/web/src/building/boot/helpers.ts` | 342 | Exported interfaces, keyboard/Clean View/modal guards, `snapBuildingPos`, event & seed helpers |
-| `apps/web/src/building/boot/styles.ts` | 333 | Verbatim `BUILDING_V3_CSS` and ref-counted `<style>` mount/teardown |
-| `apps/web/src/building/boot/ui.ts` | 204 | Builder Kit onboarding/hint strip & aim reticle DOM lifecycle |
+| `apps/web/src/building/boot/ui.ts` | 538 | Verbatim `BUILDING_V3_CSS` + ref-counted `<style>` and hint-strip / aim reticle DOM lifecycle |
 | `apps/web/src/building/boot/aim-render.ts` | 398 | Aim raycast resolution, SoA `packNow`, preview snapshot builder, pulse & HUD/enclosure publish |
 | `apps/web/src/building/boot/mutations.ts` | 527 | Storage load/save, `BuildingSharedSync` bridge, placement, move/rotate/remove/undo & panel state |
 | `apps/web/src/building/boot/events.ts` | 198 | Ready, action, hotkey/Escape/tactile key, shared-edits delta/status & ring-swap listeners |

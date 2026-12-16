@@ -42,8 +42,12 @@ import {
   safeObsEvent,
   snapBuildingPos,
 } from './helpers.ts';
-import { BUILD_PLACED_FLASH_MS, BUILD_PLACED_PULSE_MS } from './styles.ts';
-import { syncBuildingHintStrip, syncBuildingReticle } from './ui.ts';
+import {
+  BUILD_PLACED_FLASH_MS,
+  BUILD_PLACED_PULSE_MS,
+  syncBuildingHintStrip,
+  syncBuildingReticle,
+} from './ui.ts';
 
 interface BuildingAimRenderContext {
   readonly app: App;
