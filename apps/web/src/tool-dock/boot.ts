@@ -289,6 +289,23 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     dialogSelector: 'dialog.aw-artifacts-dialog',
   },
   {
+    id: 'exploration-history',
+    label: 'Exploration History',
+    description: 'Revisit past rings, discoveries and saved views.',
+    category: 'explore',
+    alwaysActive: true,
+    selector: '.aw-eh-trigger',
+  },
+  {
+    id: 'shared-directory',
+    label: 'Shared Worlds',
+    description: 'Find other explorers in the shared world directory.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+7',
+    flag: 'shared-directory',
+    selector: '.aw-sd-pill',
+  },
+  {
     id: 'shared-edits',
     label: 'Shared Edits',
     description: 'Inspect & sync collaborative edits on shared worlds.',
