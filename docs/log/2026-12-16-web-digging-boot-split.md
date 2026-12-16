@@ -21,4 +21,5 @@ Split `apps/web/src/digging/boot.ts` (`1,689` LOC) into cohesive, strictly acycl
 
 - `pnpm --filter @arcward/web exec vitest run --project node src/digging/ src/flags/clean-view-coverage.test.ts src/m2-m6-boot-guards-p2.test.ts src/shared-edits/player-tools.test.ts src/skeleton/bare-launchers.test.ts`: `8/8` test files, `38/38` tests passed (`6.67s`).
 - `pnpm --filter @arcward/web typecheck` and `node tools/check/src/cli.ts`: passed (`24/24` repo checks).
-- Stage-1 off-GPU `env -u CI pnpm check --strict --browser=none`: pending execution on commit.
+- Stage-1 off-GPU `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`: passed on `c3533299f` in `40 s` (`repo checks: passed in 3.1 s`; `@arcward/web:test:node`: `489` files / `2,953` tests passed; `Tasks: 7 successful, 7 total`; `bundle-budget: passed`).
+- Stage-2 Chromium + full `pnpm check --strict`: pending `[chromium-slot]` grant.
