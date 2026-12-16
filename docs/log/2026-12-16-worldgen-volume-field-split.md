@@ -13,9 +13,11 @@ Split `packages/worldgen/src/volume/field.ts` (`1,142 -> 4` LOC) into cohesive, 
 - `field-padded.ts` (`499` LOC): dense padded voxel block extractor (`fillPaddedChunk`) preserving both WASM `fillPaddedVoxels` fast path and pure-TS fallback.
 - `field.ts` (`4` LOC): public facade preserving 100% of value exports (`baseDensityAt`, `sampleDensityAt`, `sampleVolumeInto`, `fillPaddedChunk`).
 - `field-dag.test.ts` (`61` LOC): locks exact export surface, `<= 600` LOC ceiling across all `field*.ts` files, and strictly acyclic import DAG.
+- `apps/web/dev/rolldown-chunks.ts` (`+1/-1` line `215`): updated `MAIN_WORLD_BOOT_WORLDGEN_GROUP` matcher (`field` -> `field(?:-[^\\/]+)?`) so `volume/field-*.ts` submodules stay grouped in `world-worldgen` instead of falling into `worldgen-shared` (`dev/worklet-dist.test.ts` guard).
 
 ## Checks & Budgets
 
 - Targeted `packages/worldgen/src/volume/`: `6 passed (6)` files, `39 passed (39)` tests (`1.60s`), including `fill34x8: ts=12.16 ms -> wasm=0.55 ms (21.98x)`, `fillPaddedChunk(18^3)=0.036 ms norm warm / 1.000 ms cold-apron` (budget `1.5 ms`), `untouchedSample=0.82 us`, and `field-dag.test.ts` `2/2` (`3ms`).
-- `pnpm --filter @arcward/worldgen typecheck`, `pnpm exec biome check` (`27` files), and `node tools/check/src/cli.ts --skip-bundle-budget` (`24/24` repo checks, `0` dead-code issues, `-1,142` god-files cap LOC): passed.
+- Targeted `@arcward/web`: `vite.config.test.ts`, `dev/worklet-dist.test.ts` (`jsAssets=674`, `bootFeaturesGz=51,425`, `0` `worldgen-shared` leakage), and `dev/shared-workers.test.ts` (`3/3` files, `17/17` tests in `3.70s`) + `@arcward/web build` (`2.04s`).
+- `pnpm --filter @arcward/worldgen typecheck`, `pnpm exec biome check`, and `node tools/check/src/cli.ts` (`24/24` repo checks + `bundle-budget`, `0` dead-code issues, `-1,142` god-files cap LOC): passed.
 - **Stage-1 off-GPU check:** `env -u CI pnpm check --strict --browser=none` run on committed Draft PR head (`0` Chromium).

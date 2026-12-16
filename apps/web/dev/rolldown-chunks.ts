@@ -212,7 +212,7 @@ const MAIN_BOOT_SIM_GROUP = {
  */
 const MAIN_WORLD_BOOT_WORLDGEN_GROUP = {
   name: 'world-worldgen',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|ecology|fauna|life[\\/]tree-of-life|lore|weather)[\\/]|volume[\\/](?:(?:column-cache|field|ground|index|ray-intervals|raycast|store)\.ts$))/,
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|ecology|fauna|life[\\/]tree-of-life|lore|weather)[\\/]|volume[\\/](?:(?:column-cache|field(?:-[^\\/]+)?|ground|index|ray-intervals|raycast|store)\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
