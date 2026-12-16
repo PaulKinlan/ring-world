@@ -65,15 +65,17 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
     const half = Math.max(1, Math.floor(solo.workNeeded / 2));
     const rest = solo.workNeeded - half;
 
-    for (const Cookie of ['', members.spectator, (await repairMembers({ ENV: 'dev' })).owner]) {
-      const denied = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie, 'x-arcward-role': 'owner' },
-        body: JSON.stringify({ amount: half }),
-      });
-      expect(denied.status).toBe(403);
-      expect(denied.headers.has('set-cookie')).toBe(false);
-    }
+    await Promise.all(
+      ['', members.spectator, members.visitor].map(async (Cookie) => {
+        const denied = await w.fetch(`/r/amber-hollow/repairs/${solo.id}/work?class=small`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie, 'x-arcward-role': 'owner' },
+          body: JSON.stringify({ amount: half }),
+        });
+        expect(denied.status).toBe(403);
+        expect(denied.headers.has('set-cookie')).toBe(false);
+      }),
+    );
     const readers = await Promise.all(
       [members.spectator, members.collaborator].map(async (Cookie) => {
         const live = await w.fetch('/r/amber-hollow/repairs/events?class=small', {
@@ -113,10 +115,12 @@ describe('Shared ring repairs in live workerd + D1 (#4937)', () => {
       body: JSON.stringify({ amount: rest }),
     });
     expect(p2.status).toBe(201);
-    for (const reader of readers) {
-      expect(await nextFrame(reader)).toContain('event: repairComplete');
-      await reader.cancel();
-    }
+    await Promise.all(
+      readers.map(async (reader) => {
+        expect(await nextFrame(reader)).toContain('event: repairComplete');
+        await reader.cancel();
+      }),
+    );
     expect(await p2.json()).toMatchObject({
       ok: true,
       workDone: solo.workNeeded,
