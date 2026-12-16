@@ -73,7 +73,7 @@ describe('worldgen-plants Pass-2 batch WAT/WASM kernels (#1203)', () => {
     setPass2BatchWasmDisabledForTest(false);
   });
 
-  it('keeps all 5 binaries <= 4,096 B, 0 imports, static memory, and byte-identical to bytes.ts', () => {
+  it('keeps all 6 binaries <= 4,096 B, 0 imports, static memory, fixed-width SIMD (0 relaxed), and byte-identical to bytes.ts', () => {
     for (const mod of MODULES) {
       const watSrc = readFileSync(resolve(THIS_DIR, `${mod.name}.wat`), 'utf8');
       expect(watSrc.length, `${mod.name}.wat non-empty`).toBeGreaterThan(200);
@@ -81,11 +81,16 @@ describe('worldgen-plants Pass-2 batch WAT/WASM kernels (#1203)', () => {
       expect(watCodeOnly, `${mod.name}.wat must not use memory.grow`).not.toMatch(
         /\bmemory\.grow\b/,
       );
+      expect(watCodeOnly, `${mod.name}.wat uses fixed-width SIMD`).toMatch(
+        /\b(v128|f64x2|f32x4|i32x4|i64x2|i8x16)\b/,
+      );
+      expect(watCodeOnly, `${mod.name}.wat uses zero Relaxed SIMD`).not.toMatch(/\brelaxed/i);
 
       const diskBytes = new Uint8Array(readFileSync(resolve(THIS_DIR, `${mod.name}.wasm`)));
       expect(diskBytes.byteLength, `${mod.name}.wasm <= 4096 B`).toBeLessThanOrEqual(
         MAX_SYNC_WASM_BYTES,
       );
+      expect(diskBytes.includes(0xfd), `${mod.name}.wasm emits 0xfd SIMD opcodes`).toBe(true);
       expect(Buffer.from(diskBytes).toString('base64'), `${mod.name} matches bytes.ts`).toBe(
         mod.b64,
       );
@@ -250,7 +255,7 @@ describe('worldgen-plants Pass-2 batch WAT/WASM kernels (#1203)', () => {
     expect(perTileMs).toBeLessThan(budgetMs * 10);
   });
 
-  it('bounds memory on all 5 batch modules and keeps 0-ULP parity across dispose/re-instantiation', () => {
+  it('bounds memory on all 6 batch modules and keeps 0-ULP parity across dispose/re-instantiation', () => {
     for (const mod of MODULES) {
       const bytes = new Uint8Array(
         readFileSync(resolve(THIS_DIR, `${mod.name}.wat`), 'utf8').length,

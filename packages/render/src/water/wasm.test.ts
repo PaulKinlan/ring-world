@@ -34,16 +34,20 @@ const TEST_RING = {
   star: { colorRGB: [1, 0.96, 0.9], angularRadiusRad: 0.005 },
 } as unknown as RingSpec;
 
-function hasWat2Wasm(): boolean {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+function resolveWasmObjdump(): string | null {
+  for (const candidate of ['wasm-objdump', '/opt/homebrew/bin/wasm-objdump']) {
     try {
       execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return true;
+      return candidate;
     } catch {
       // Try next candidate.
     }
   }
-  return false;
+  return null;
+}
+
+function stripWatComments(src: string): string {
+  return src.replace(/;;.*$/gm, '');
 }
 
 interface CapturedMip {
@@ -110,8 +114,37 @@ describe('render/water/tiles WAT/WASM accelerator', () => {
     expect(Buffer.compare(Buffer.from(bytes), onDisk)).toBe(0);
     expect(isWaterTilesWasmActive()).toBe(true);
 
-    if (hasWat2Wasm()) {
+    const hasWat = (() => {
+      for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+        try {
+          execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+          return true;
+        } catch {
+          // Try next candidate.
+        }
+      }
+      return false;
+    })();
+    if (hasWat) {
       execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+
+    const watSrc = stripWatComments(readFileSync(join(wasmDir, 'tiles-kernel.wat'), 'utf8'));
+    const watSimdMatches = watSrc.match(/\b(?:v128|f32x4|f64x2|i32x4|i64x2|i16x8|i8x16)\./g) ?? [];
+    expect(watSimdMatches.length).toBeGreaterThan(0);
+    expect(watSrc).not.toMatch(/\b(?:relaxed_|laneselect|qfma|qfms|dot_bf16)/);
+    expect(watSrc).not.toMatch(/\bmemory\.grow\b/);
+
+    const objdump = resolveWasmObjdump();
+    if (objdump) {
+      const disasm = execFileSync(objdump, ['-d', join(wasmDir, 'tiles-kernel.wasm')], {
+        encoding: 'utf8',
+      });
+      const binSimdMatches =
+        disasm.match(/\b(?:v128|f32x4|f64x2|i32x4|i64x2|i16x8|i8x16)\./g) ?? [];
+      expect(binSimdMatches.length).toBeGreaterThan(0);
+      expect(disasm).not.toMatch(/\b(?:relaxed|laneselect|qfma|qfms|dot_bf16)/);
+      expect(disasm).not.toMatch(/\bmemory\.grow\b/);
     }
   });
 
