@@ -22,6 +22,32 @@ function documentHeaders(env: Env, headers: Record<string, string> = {}): Header
   ).headers;
 }
 
+describe('Strict-Transport-Security', () => {
+  const header = 'Strict-Transport-Security';
+  const policy = 'max-age=31536000; includeSubDomains';
+
+  it.each([
+    ['/', 'text/html'],
+    ['/_/health', 'application/json'],
+    ['/_/benchmarks/summary', 'application/json'],
+  ])('sets the production policy on %s', (path, type) => {
+    const response = new Response(null, { headers: { 'Content-Type': type } });
+    const request = new Request(`https://arcward.app${path}`);
+    expect(withHeaders(response, request, prod).headers.get(header)).toBe(policy);
+  });
+
+  it.each([
+    ['preview', 'https://arcward.app/'],
+    ['dev', 'https://arcward.app/'],
+    ['prod', 'https://arcward.example.workers.dev/'],
+    ['prod', 'http://arcward.app/'],
+  ] as const)('omits HSTS for %s HTML at %s', (ENV, url) => {
+    const response = new Response(null, { headers: { 'Content-Type': 'text/html' } });
+    const result = withHeaders(response, new Request(url), { ...prod, ENV });
+    expect(result.headers.has(header)).toBe(false);
+  });
+});
+
 // Every feature name Chromium 158 recognizes that this policy uses. A name Chromium does
 // not know (for example `web-share`, `bluetooth`, `ambient-light-sensor`) logs
 // "Unrecognized feature" on every navigation, and an origin-trial one (`writer`,

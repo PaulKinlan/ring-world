@@ -8,14 +8,8 @@
 //   startSimWorker(self as unknown as WorkerScope);
 import {
   CRAFT_FLAG,
-  type CraftTelemetry,
-  type CraftTier,
-  type DebugHop,
   emptyInputState,
   emptyViewState,
-  type HullWalkWireEvent,
-  type HullWalkWirePhase,
-  type HullWalkWireState,
   INPUT_SNAPSHOT_BYTES,
   type InputState,
   isCraftTier,
@@ -24,43 +18,30 @@ import {
   type SimInit,
   type SimToMain,
   tickMetric,
-  VIEW_MODE,
   VIEW_SNAPSHOT_BYTES,
   type ViewState,
   type WorkerScope,
-  writeView,
 } from '@arcward/core';
-import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
-import { ringKey } from '@arcward/ringspec';
+import { initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
-import { ensureGeneratorForSpec, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import {
   type ClockMode,
   clockMode,
   enterFreeTime,
   enterRealTime,
-  isPreviewing,
-  isSameRingForClock,
   returnToNow,
-  ringNowS,
   setTime,
   setTimeScale,
   syncRingClock,
 } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
-import { wrapPos } from './core/pos.ts';
-import { isSameRingSpec } from './core/ring-spec-eq.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import {
-  type DroppedPackViewAttachHook,
   discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
-  type LazySystemEntry,
-  sortSystems,
 } from './core/systems-lazy.ts';
-import type { System, World } from './core/types.ts';
 import {
   handleLazyAtlasLoad,
   handleLazyClearWaypoint,
@@ -88,111 +69,46 @@ import {
   horizontalFovDegToVerticalRad,
   setFovRad,
   setMode,
-  setRing,
   setSpin,
   teleport,
 } from './core/world.ts';
 import {
-  type CraftRuntime,
-  dismountCraft,
   getOrCreateCraftRuntime,
-  isCraftMounted,
   peekCraftRuntime,
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { createLazyDiggingPortHost, loadWorkerPortModule } from './digging/worker-port-lazy.ts';
-import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
-import {
-  defaultGroundForRing,
-  getPlayerGround,
-  isFullRingSpec,
-  placePlayer,
-} from './player/system.ts';
+import { createLazyDiggingPortHost } from './digging/worker-port-lazy.ts';
+import { setFlySpeed } from './fly/fly.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
-import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
-import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
-
-/** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
-export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
-
-/** `craft` telemetry messages to main while active: one every this many ticks (10 Hz at 60 Hz). */
-export const CRAFT_TELEMETRY_EVERY = TICK_HZ / 10;
-
-const IN_TYPES: readonly MainToSim['type'][] = [
-  'init',
-  'setRing',
-  'setTimeScale',
-  'setTime',
-  'setClockMode',
-  'returnToNow',
-  'setSpin',
-  'teleport',
-  'setMode',
-  'setFlySpeed',
-  'debugHop',
-  'followPath',
-  'loadAtlas',
-  'setWaypoint',
-  'clearWaypoint',
-  'repairArtificialSegment',
-  'exportCrashReplay',
-  'setCraftTier',
-  'setCraftOptions',
-  'forecastMigrations',
-  'hullWalk',
-  'sidekickSpawn',
-  'sidekickTask',
-  'sidekickRecall',
-  'sidekickUndo',
-  'resolveRefs',
-  'snapshot',
-];
-
-export interface SimWorkerHandle {
-  /** The live world, for tests and tools in the same thread. Null until `init`. */
-  readonly world: World | null;
-  stop(): void;
-}
-
-export interface SimWorkerOptions {
-  /** Optional override for lazy flag-gated system descriptors (used by tests). */
-  readonly lazySystems?: readonly LazySystemEntry[];
-  /** Optional initial trusted private sidekick session (`ownerId: null` revokes). */
-  readonly sidekickSession?: { readonly ownerId: string | null; readonly sidekick?: string } | null;
-}
-
-type ReplayModule = typeof import('./replay/index.ts');
-type HullWalkModule = typeof import('./hull-walk/index.ts');
-type SidekickWorkerModule = typeof import('./sidekick-worker.ts');
-
-const HULL_WALK_FLAG_NAME = 'hull-walk';
-const SIDEKICK_FLAG_NAME = 'sidekick';
-
-interface Running {
-  world: World;
-  systems: readonly System[];
-  input: SnapshotReader;
-  view: SnapshotWriter;
-  loop: TickLoop;
-  replay: InstanceType<ReplayModule['InputRingBuffer']> | null;
-  replayMod: ReplayModule | null;
-  hullWalkMod: HullWalkModule | null;
-  sidekickBridge: ReturnType<SidekickWorkerModule['createSidekickWorkerBridge']> | null;
-  attachDroppedPack: DroppedPackViewAttachHook | null;
-  hullWalkLastPhase: HullWalkWirePhase;
-  hullWalkLastActive: boolean;
-  hullWalkTicksSinceEmit: number;
-  craftLastTier: CraftTier;
-  craftLastMounted: boolean;
-  craftLastBoost: boolean;
-  craftTicksSinceEmit: number;
-  timer: ReturnType<typeof setTimeout> | undefined;
-  stopped: boolean;
-}
+import { repairArtificialSegment } from './survey/artificial-state.ts';
+import {
+  applyDebugHopOnRun,
+  handleHullWalkMessage,
+  handleSetRingMessage,
+  loadWorkerOptionalModules,
+} from './worker-actions.ts';
+import {
+  CRAFT_TELEMETRY_EVERY,
+  emitRunCraftTelemetry,
+  emitRunHullWalkState,
+  emitRunReplaySnapshot,
+  HULL_WALK_FLAG_NAME,
+  IN_TYPES,
+  maybeEmitRunCraftTelemetry,
+  type Running,
+  resetRunReplayAnchor,
+  SIDEKICK_FLAG_NAME,
+  type SimWorkerHandle,
+  type SimWorkerOptions,
+  sendRunView,
+  VIEW_MESSAGE_EVERY,
+  writeRunViewSnapshot,
+} from './worker-shared.ts';
 
 export {
   type CameraFovSimMessage,
+  CRAFT_TELEMETRY_EVERY,
   type DiggingSimPortMessage,
   type DiggingSimPortPayload,
   isCameraFovSimMessage,
@@ -201,7 +117,10 @@ export {
   isSidekickSessionSimMessage,
   type SidekickPlaceSimMessage,
   type SidekickSessionSimMessage,
+  type SimWorkerHandle,
+  type SimWorkerOptions,
   type TrustedSidekickSession,
+  VIEW_MESSAGE_EVERY,
 };
 
 export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}): SimWorkerHandle {
@@ -225,14 +144,6 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   const step: LoopStep = { ticks: 0, droppedMs: 0 };
   const tickHist = obs.hist(tickMetric('sim'));
 
-  const safeRingKeyForDig = (spec: Parameters<typeof ringKey>[0]): string | null => {
-    try {
-      return ringKey(spec);
-    } catch {
-      return null;
-    }
-  };
-
   const onDiggingPortMessage = (ev: MessageEvent): void => {
     const clean = sanitizeDigSimPayload(ev?.data);
     if (clean) digHost.handlePayload(clean);
@@ -253,7 +164,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     pendingFovRad = targetRad;
     if (run && !run.stopped) {
       setFovRad(run.world, targetRad);
-      writeViewSnapshot(run);
+      writeRunViewSnapshot(run, viewState, consumed);
     }
   };
 
@@ -281,51 +192,6 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     // Isolate worker scope listener registration failures.
   }
 
-  function writeViewSnapshot(r: Running): void {
-    const { world } = r;
-    const v = world.view;
-    viewState.tick = world.tick >>> 0;
-    viewState.timeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-    viewState.ts0 = v.pos.ts0;
-    viewState.s = v.pos.s;
-    viewState.u = v.pos.u;
-    viewState.h = v.pos.h;
-    viewState.prevTs0 = v.prev.ts0;
-    viewState.prevS = v.prev.s;
-    viewState.prevU = v.prev.u;
-    viewState.prevH = v.prev.h;
-    viewState.lookConsumedX = consumed.x;
-    viewState.lookConsumedY = consumed.y;
-    viewState.yaw = Number.isFinite(v.yaw) ? v.yaw : 0;
-    viewState.pitch = Number.isFinite(v.pitch) ? v.pitch : 0;
-    viewState.fovRad = Number.isFinite(v.fovRad) ? v.fovRad : 0;
-    viewState.mode = Object.hasOwn(VIEW_MODE, v.mode) ? VIEW_MODE[v.mode] : 0;
-    viewState.tickTimeMs = nowEpoch();
-    r.view.write(writeView, viewState);
-  }
-
-  function sendView(world: World): void {
-    const p = world.view.pos;
-    const msg: Extract<SimToMain, { type: 'view' }> = {
-      v: 1,
-      type: 'view',
-      pos: { ts0: p.ts0, s: p.s, u: p.u, h: p.h },
-      look: [world.view.yaw, world.view.pitch],
-      timeS: world.clock.timeS,
-      mode: world.view.mode,
-      spinMps: world.spin.spinMps,
-      gravityG: world.spin.gravityG,
-      effectiveG: world.spin.effectiveG,
-    };
-    // Ring time (61): only in the clock's `real` mode, so `free` sends the message as before.
-    if (clockMode(world.clock) === 'real') {
-      msg.ringNowS = ringNowS(world.clock);
-      msg.previewing = isPreviewing(world.clock);
-    }
-    run?.attachDroppedPack?.(world, msg);
-    channel.send(msg);
-  }
-
   /** The mode main asked for (61). Kept here so a ring set later, or swapped, enters it too. */
   let wantedClockMode: ClockMode = 'free';
 
@@ -345,135 +211,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   }
 
-  function resetReplayAnchor(r: Running): void {
-    if (!r.replay || !r.replayMod || !r.world.ring) return;
-    try {
-      r.replay.reset(r.replayMod.captureCrashReplayAnchor(r.world, consumed));
-    } catch {
-      // Isolate replay anchor capture faults so control messages still complete.
-    }
-  }
-
-  function emitReplaySnapshot(r: Running, id: number): void {
-    const safeId = Number.isFinite(id) ? id : 0;
-    if (!r.replay?.hasAnchor || !r.replayMod) {
-      channel.send({ v: 1, type: 'crashReplay', id: safeId, encoded: '', byteLength: 0 });
-      return;
-    }
-    let encoded = '';
-    try {
-      encoded = r.replayMod.encodeCrashReplay(r.replay.snapshot());
-    } catch {
-      encoded = '';
-    }
-    channel.send({ v: 1, type: 'crashReplay', id: safeId, encoded, byteLength: encoded.length });
-  }
-
-  function emitCraftTelemetry(r: Running, rt: CraftRuntime): void {
-    const st = rt.state;
-    r.craftLastTier = st.tier;
-    r.craftLastMounted = st.mounted;
-    r.craftLastBoost = st.boostActive;
-    r.craftTicksSinceEmit = 0;
-    const rawSpeed = Math.hypot(st.velS, st.velU, st.velH);
-    const payload: CraftTelemetry = {
-      tier: st.tier,
-      mounted: st.mounted,
-      speedMps: Number.isFinite(rawSpeed) ? rawSpeed : 0,
-      velS: Number.isFinite(st.velS) ? st.velS : 0,
-      velU: Number.isFinite(st.velU) ? st.velU : 0,
-      velH: Number.isFinite(st.velH) ? st.velH : 0,
-      altAglM: Number.isFinite(st.altAglM) ? st.altAglM : 0,
-      energy: Number.isFinite(st.energy) ? st.energy : 0,
-      boostActive: st.boostActive,
-      overWater: st.overWater,
-      grounded: st.grounded,
-      airDensity: Number.isFinite(st.airDensity) ? st.airDensity : 0,
-      effectiveG: Number.isFinite(st.effectiveG) ? st.effectiveG : 1,
-      rollRad: Number.isFinite(st.rollRad) ? st.rollRad : 0,
-      reducedMotion: rt.reducedMotion,
-    };
-    channel.send({ v: 1, type: 'craft', ...payload });
-  }
-
-  function maybeEmitCraftTelemetry(r: Running): void {
-    const rt = peekCraftRuntime(r.world);
-    if (!rt) return;
-    const st = rt.state;
-    if (
-      st.tier !== r.craftLastTier ||
-      st.mounted !== r.craftLastMounted ||
-      st.boostActive !== r.craftLastBoost ||
-      st.discontinuity
-    ) {
-      emitCraftTelemetry(r, rt);
-      return;
-    }
-    if (st.tier === 'none') {
-      r.craftTicksSinceEmit = 0;
-      return;
-    }
-    r.craftTicksSinceEmit += 1;
-    if (r.craftTicksSinceEmit >= CRAFT_TELEMETRY_EVERY) {
-      emitCraftTelemetry(r, rt);
-    }
-  }
-
-  function emitHullWalkState(r: Running, force = false): void {
-    const mod = r.hullWalkMod;
-    if (!mod) return;
-    const raw = mod.getHullWalkState(r.world);
-    const drained = mod.drainHullWalkEvents(r.world);
-    const phaseChanged = raw.phase !== r.hullWalkLastPhase || raw.active !== r.hullWalkLastActive;
-    if (!force && !phaseChanged && drained.length === 0) {
-      if (!raw.active) {
-        r.hullWalkTicksSinceEmit = 0;
-        return;
-      }
-      r.hullWalkTicksSinceEmit += 1;
-      if (r.hullWalkTicksSinceEmit < CRAFT_TELEMETRY_EVERY) return;
-    }
-    r.hullWalkLastPhase = raw.phase;
-    r.hullWalkLastActive = raw.active;
-    r.hullWalkTicksSinceEmit = 0;
-    const state: HullWalkWireState = {
-      active: raw.active,
-      phase: raw.phase,
-      footPos: raw.footPos,
-      eyePos: raw.eyePos,
-      deckH: raw.lastHatchPos?.h ?? raw.footPos.h,
-      driftElapsedS: raw.driftElapsedS,
-      driftDistanceM: raw.driftDistanceM,
-      radialSeparationM: raw.radialSeparationM,
-      tetherProgress: raw.tetherProgress,
-      lastReleaseReason: raw.lastReleaseReason,
-      canExitAtHatch: raw.canExitAtHatch,
-      outwardGravityG: raw.outwardGravityG,
-      holdLoad: raw.holdLoad,
-      lastHatchId: raw.lastHatchId,
-      surfaceMaterial: raw.surfaceMaterial,
-    };
-    const events: HullWalkWireEvent[] = drained.map((ev) =>
-      ev.type === 'released'
-        ? { type: 'released', reason: ev.reason, hatchId: ev.hatchId, timeS: ev.timeS }
-        : {
-            type: 'tetherReturn',
-            stage: ev.stage,
-            hatchId: ev.hatchId,
-            timeS: ev.timeS,
-            maxDriftDistanceM: ev.maxDriftDistanceM,
-            driftDurationS: ev.driftDurationS,
-            reducedMotion: ev.reducedMotion,
-          },
-    );
-    channel.send({ v: 1, type: 'hullWalkState', state, events });
-  }
-
-  function flushOutbox(world: World): void {
+  const flushOutbox = (world: Running['world']): void => {
     digHost.relayIfNeeded(world, SIDEKICK_FLAG_NAME);
     for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
     world.outbox.length = 0;
-  }
+  };
 
   function tickOnce(r: Running): void {
     const { world, replay } = r;
@@ -494,12 +236,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         try {
           stepWorld(world, r.systems, inputState, consumed, TICK_S);
         } catch (err) {
-          if (replay.hasAnchor) emitReplaySnapshot(r, 0);
+          if (replay.hasAnchor) emitRunReplaySnapshot(r, channel, 0);
           throw err;
         }
         if (world.ring) {
           if (!replay.hasAnchor) {
-            resetReplayAnchor(r);
+            resetRunReplayAnchor(r, consumed);
           } else {
             const wheelDelta = inputState.wheelAccum - prevWheel;
             replay.record(
@@ -519,11 +261,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       obs.end(span);
     }
     tickHist.add(performance.now() - t0);
-    writeViewSnapshot(r);
+    writeRunViewSnapshot(r, viewState, consumed);
     flushOutbox(world);
-    if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendView(world);
-    if (world.flags.has(CRAFT_FLAG)) maybeEmitCraftTelemetry(r);
-    if (r.hullWalkMod && world.flags.has(HULL_WALK_FLAG_NAME)) emitHullWalkState(r);
+    if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendRunView(r, channel);
+    if (world.flags.has(CRAFT_FLAG)) maybeEmitRunCraftTelemetry(r, channel);
+    if (r.hullWalkMod && world.flags.has(HULL_WALK_FLAG_NAME)) emitRunHullWalkState(r, channel);
     obs.frame();
   }
 
@@ -532,7 +274,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     if (!r || r.stopped) return;
     // Ring time follows the real clock (61): correct it after a hidden tab or dropped ticks.
     if (wantedClockMode === 'real' && syncRingClock(r.world.clock, realNowMs())) {
-      resetReplayAnchor(r);
+      resetRunReplayAnchor(r, consumed);
     }
     r.loop.advance(performance.now(), step);
     if (step.droppedMs > 0) obs.count('sim.droppedMs', step.droppedMs);
@@ -614,84 +356,17 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       return;
     }
 
-    const systemLoads = pendingLazy.map((entry) =>
-      Promise.resolve()
-        .then(() => entry.load())
-        .then(
-          (mod) => ({ entry, mod, error: null as unknown }),
-          (error: unknown) => ({ entry, mod: null, error }),
-        ),
-    );
-    const replayLoad: Promise<ReplayModule | null> = needReplay
-      ? import('./replay/index.ts').catch((err: unknown) => {
-          obs.error(err, { kind: 'sim.replay.load' });
-          return null;
-        })
-      : Promise.resolve(null);
-    const hullWalkLoad: Promise<HullWalkModule | null> = needHullWalk
-      ? import('./hull-walk/index.ts').catch((err: unknown) => {
-          obs.error(err, { kind: 'sim.hull-walk.load' });
-          return null;
-        })
-      : Promise.resolve(null);
-    // Sidekick ticks write directly to the dig log. Make port commands synchronous
-    // before the first tick, or a deferred player edit can drain both edits as local.
-    const sidekickLoad: Promise<SidekickWorkerModule | null> = needSidekick
-      ? Promise.all([import('./sidekick-worker.ts'), loadWorkerPortModule()])
-          .then(([bridge]) => bridge)
-          .catch((err: unknown) => {
-            obs.error(err, { kind: 'sim.sidekick.load' });
-            return null;
-          })
-      : Promise.resolve(null);
-
-    void Promise.all([Promise.all(systemLoads), replayLoad, hullWalkLoad, sidekickLoad]).then(
-      ([loadedResults, replayMod, hullWalkMod, sidekickMod]) => {
-        if (disposed || run !== currentRun || currentRun.stopped) return;
-        const seenNames = new Set(coreSystems.map((s) => s.name));
-        const extras: System[] = [];
-        for (const res of loadedResults) {
-          if (res.error !== null) {
-            obs.error(res.error, { kind: 'sim.system.load', system: res.entry.id });
-            continue;
-          }
-          const sys = res.mod?.system;
-          if (!sys || typeof sys !== 'object' || typeof sys.tick !== 'function') {
-            obs.error(
-              new Error(`sim system "${res.entry.id}" does not export a valid \`system\``),
-              {
-                kind: 'sim.system.load',
-                system: res.entry.id,
-              },
-            );
-            continue;
-          }
-          if (typeof res.mod?.attachDroppedPackViewMarker === 'function')
-            currentRun.attachDroppedPack = res.mod.attachDroppedPackViewMarker;
-          if (seenNames.has(sys.name)) continue;
-          seenNames.add(sys.name);
-          extras.push(sys);
-        }
-        if (hullWalkMod) {
-          currentRun.hullWalkMod = hullWalkMod;
-          if (!seenNames.has(hullWalkMod.hullWalkSystem.name)) {
-            seenNames.add(hullWalkMod.hullWalkSystem.name);
-            extras.push(hullWalkMod.hullWalkSystem);
-          }
-        }
-        if (sidekickMod) {
-          const bridge = sidekickMod.createSidekickWorkerBridge();
-          currentRun.sidekickBridge = bridge;
-          if (pendingSidekickSession) bridge.setSession(currentRun.world, pendingSidekickSession);
-        }
-        if (extras.length > 0) currentRun.systems = sortSystems([...coreSystems, ...extras]);
-        if (replayMod) {
-          currentRun.replayMod = replayMod;
-          currentRun.replay = new replayMod.InputRingBuffer();
-          if (currentRun.world.ring) resetReplayAnchor(currentRun);
-        }
-        finishStart(currentRun);
-      },
+    loadWorkerOptionalModules(
+      currentRun,
+      coreSystems,
+      pendingLazy,
+      needReplay,
+      needHullWalk,
+      needSidekick,
+      consumed,
+      () => pendingSidekickSession,
+      () => !disposed && run === currentRun && !currentRun.stopped,
+      finishStart,
     );
   }
 
@@ -701,124 +376,57 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   });
   let ringLoadSeq = 0;
 
-  type SetRingMessage = Extract<MainToSim, { type: 'setRing' }>;
-
-  function placePlayerOnRing(targetRun: Running, m: SetRingMessage): void {
-    // Place the player onto generated terrain (or clear flight if altM is above ground)
-    // unless `?flags=fly` explicitly requested starting in debug fly mode.
-    if (!targetRun.world.flags.has('fly') && isFullRingSpec(m.spec)) {
-      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
-      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
-      const searchM = Math.max(512, m.spec.widthM * 0.48);
-      placePlayer(
-        targetRun.world,
-        defaultGroundForRing(m.spec),
-        m.spawn,
-        m.look,
-        m.altM === undefined
-          ? { maxSearchRadiusM: searchM }
-          : { altM: m.altM, maxSearchRadiusM: searchM },
-      );
-    }
-  }
-
   channel.on('setRing', (m) => {
-    if (
-      !run ||
-      !m.spec ||
-      typeof m.spec !== 'object' ||
-      Array.isArray(m.spec) ||
-      !Number.isFinite(m.spec.circumferenceM) ||
-      !(m.spec.circumferenceM > 0) ||
-      !Number.isFinite(m.spec.widthM) ||
-      !(m.spec.widthM > 0) ||
-      !m.spawn ||
-      typeof m.spawn !== 'object' ||
-      Array.isArray(m.spawn) ||
-      !Array.isArray(m.look)
-    ) {
-      return;
-    }
-    const seq = ++ringLoadSeq;
     const targetRun = run;
-    const prevRepairs = getArtificialRepairedMask(targetRun.world);
-    const prevRing = targetRun.world.ring;
-    const sameRingSpec = prevRing !== null && isSameRingSpec(prevRing, m.spec);
-    const targetRing = sameRingSpec ? prevRing : m.spec;
-    setRing(targetRun.world, targetRing, m.spawn, m.look, m.altM);
-    // Re-anchor clock only when ring timing/geometry differs (#5322, #6336).
-    const reanchoredRealClock =
-      wantedClockMode === 'real' &&
-      (clockMode(targetRun.world.clock) !== 'real' ||
-        !isSameRingForClock(prevRing, targetRun.world.ring));
-    if (reanchoredRealClock) {
-      applyClockMode(targetRun);
-    }
-    const nextRepairs = getArtificialRepairedMask(targetRun.world);
-    if (prevRepairs !== nextRepairs) {
-      channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
-    }
-    const deferGround = needsWorldGeneratorLoad(targetRing);
-    if (!deferGround) {
-      placePlayerOnRing(targetRun, m);
-      if (reanchoredRealClock) {
-        writeViewSnapshot(targetRun);
-        sendView(targetRun.world);
-      }
-    }
-    const nextDigKey = isFullRingSpec(targetRing) ? safeRingKeyForDig(targetRing) : null;
-    targetRun.sidekickBridge?.onRingChanged(targetRun.world);
-    digHost.onRingChanged(targetRing, nextDigKey);
-    resetReplayAnchor(targetRun);
-
-    if (deferGround) {
-      void ensureGeneratorForSpec(m.spec)
-        .catch((err: unknown) => {
-          obs.error(err, { kind: 'sim.generator.load', generator: m.spec.generator ?? 'auto' });
-        })
-        .then(() => {
-          if (disposed || run !== targetRun || targetRun.stopped || ringLoadSeq !== seq) return;
-          // `setRing` already ended any earlier path (its teleport), so a path here was started for this ring while its generator loaded (a benchmark's `followPath`); the deferred ground placement teleports too, and must not end that path without `pathDone`.
-          const path = targetRun.world.path;
-          placePlayerOnRing(targetRun, m);
-          targetRun.world.path = path;
-          writeViewSnapshot(targetRun);
-          sendView(targetRun.world);
-          resetReplayAnchor(targetRun);
-        });
-    }
+    handleSetRingMessage(
+      targetRun,
+      m,
+      () => ++ringLoadSeq,
+      (seq) =>
+        !disposed &&
+        targetRun !== null &&
+        run === targetRun &&
+        !targetRun.stopped &&
+        ringLoadSeq === seq,
+      wantedClockMode,
+      applyClockMode,
+      (targetRing, nextDigKey) => digHost.onRingChanged(targetRing, nextDigKey),
+      channel,
+      viewState,
+      consumed,
+    );
   });
   channel.on('setTimeScale', (m) => {
     if (!run) return;
     setTimeScale(run.world.clock, m.x);
-    resetReplayAnchor(run);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('setTime', (m) => {
     if (!run) return;
     setTime(run.world.clock, m.timeS);
-    resetReplayAnchor(run);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('setClockMode', (m) => {
     wantedClockMode = m.mode === 'real' ? 'real' : 'free';
     if (!run) return;
     applyClockMode(run, m.nowMs);
-    writeViewSnapshot(run);
-    if (run.world.ring) sendView(run.world);
-    resetReplayAnchor(run);
+    writeRunViewSnapshot(run, viewState, consumed);
+    if (run.world.ring) sendRunView(run, channel);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('returnToNow', () => {
     if (!run) return;
     returnToNow(run.world.clock);
-    writeViewSnapshot(run);
-    if (run.world.ring) sendView(run.world);
-    resetReplayAnchor(run);
+    writeRunViewSnapshot(run, viewState, consumed);
+    if (run.world.ring) sendRunView(run, channel);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('setSpin', (m) => {
     if (!run || !Number.isFinite(m.spinMps)) return;
     setSpin(run.world, m.spinMps);
-    writeViewSnapshot(run);
-    sendView(run.world);
-    resetReplayAnchor(run);
+    writeRunViewSnapshot(run, viewState, consumed);
+    sendRunView(run, channel);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('teleport', (m) => {
     if (
@@ -831,81 +439,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       return;
     }
     teleport(run.world, m.pos, m.look);
-    resetReplayAnchor(run);
+    resetRunReplayAnchor(run, consumed);
   });
-  function applyDebugHop(r: Running, hop: DebugHop): boolean {
-    if (!hop || typeof hop !== 'object') return false;
-    const { world } = r;
-    const ring = world.ring;
-    if (!ring) return false;
-    const cur = world.view.pos;
-    const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
-    switch (hop.kind) {
-      case 'ground':
-        if (isCraftMounted(world)) dismountCraft(world);
-        dryWaterState(getWaterState(world));
-        placePlayer(
-          world,
-          getPlayerGround(world, ring),
-          { ts0: cur.ts0, s: cur.s, u: cur.u, h: 0 },
-          look,
-          { water: waterEnabled(world) ? activeWater(world) : null },
-        );
-        break;
-      case 'offset': {
-        const ds = hop.ds ?? 0;
-        const du = hop.du ?? 0;
-        const dh = hop.dh ?? 0;
-        if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return false;
-        const nextS = cur.s + ds;
-        const nextU = cur.u + du;
-        const nextH = cur.h + dh;
-        if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) {
-          return false;
-        }
-        const target = wrapPos({ ts0: cur.ts0, s: nextS, u: nextU, h: nextH }, ring.circumferenceM);
-        const floorH = sampleFlyFloorH(
-          getPlayerGround(world, ring),
-          target,
-          ring.circumferenceM,
-          target.h,
-        );
-        if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
-        setMode(world, 'fly');
-        dryWaterState(getWaterState(world));
-        teleport(world, target, look);
-        break;
-      }
-      case 'altitude': {
-        if (!Number.isFinite(hop.altM)) return false;
-        const target = wrapPos(
-          { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM },
-          ring.circumferenceM,
-        );
-        const floorH = sampleFlyFloorH(
-          getPlayerGround(world, ring),
-          target,
-          ring.circumferenceM,
-          target.h,
-        );
-        if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
-        setMode(world, 'fly');
-        dryWaterState(getWaterState(world));
-        teleport(world, target, look);
-        break;
-      }
-      default:
-        return false;
-    }
-    writeViewSnapshot(r);
-    sendView(world);
-    return true;
-  }
-
   channel.on('setMode', (m) => {
     if (!run || (m.mode !== 'walk' && m.mode !== 'fly')) return;
     setMode(run.world, m.mode);
-    resetReplayAnchor(run);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('setFlySpeed', (m) => {
     if (!run || !Number.isFinite(m.speedLog10)) return;
@@ -916,18 +455,18 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       run.world.input.cur.wheelAccum = inputState.wheelAccum;
     }
     setFlySpeed(run.world.fly, m.speedLog10);
-    resetReplayAnchor(run);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('debugHop', (m) => {
     if (!run) return;
-    if (applyDebugHop(run, m)) {
-      resetReplayAnchor(run);
+    if (applyDebugHopOnRun(run, m, channel, viewState, consumed)) {
+      resetRunReplayAnchor(run, consumed);
     }
   });
   channel.on('followPath', (m) => {
     if (!run || !Array.isArray(m.keyframes)) return;
     startPath(run.world, m.keyframes);
-    resetReplayAnchor(run);
+    resetRunReplayAnchor(run, consumed);
   });
   channel.on('loadAtlas', (m) => handleLazyAtlasLoad(run, m, () => run, channel));
   channel.on('setWaypoint', (m) => handleLazyWaypoint(run, m, () => run));
@@ -945,65 +484,27 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       channel.send({ v: 1, type: 'crashReplay', id: safeId, encoded: '', byteLength: 0 });
       return;
     }
-    emitReplaySnapshot(run, safeId);
+    emitRunReplaySnapshot(run, channel, safeId);
   });
   channel.on('setCraftTier', (m) => {
     if (!run?.world.flags.has(CRAFT_FLAG) || !isCraftTier(m.tier)) return;
     setCraftTier(run.world, m.tier);
-    writeViewSnapshot(run);
-    sendView(run.world);
+    writeRunViewSnapshot(run, viewState, consumed);
+    sendRunView(run, channel);
     const rt = peekCraftRuntime(run.world);
-    if (rt) emitCraftTelemetry(run, rt);
-    resetReplayAnchor(run);
+    if (rt) emitRunCraftTelemetry(run, rt, channel);
+    resetRunReplayAnchor(run, consumed);
   });
   // #5053: Upcoming panel asks when migrations pass watched places (`available: false` when ecology is off).
   channel.on('forecastMigrations', (m) => handleLazyForecastMigrations(run, m, () => run, channel));
-  channel.on('hullWalk', (m) => {
-    // #4954: route hull-walk hatch cycling, tether recall, and comfort settings lazily.
-    if (!run?.world.flags.has(HULL_WALK_FLAG_NAME) || !run.hullWalkMod) return;
-    const mod = run.hullWalkMod;
-    const world = run.world;
-    if (m.op === 'setComfort') {
-      mod.setHullWalkComfort(world, m.comfort);
-      emitHullWalkState(run, mod.isHullWalkActive(world));
-      return;
-    }
-    if (m.op === 'recall') {
-      if (mod.triggerTetherReturn(world)) {
-        emitHullWalkState(run, true);
-      }
-      return;
-    }
-    if (m.op === 'exit') {
-      if (mod.exitHullWalk(world)) {
-        writeViewSnapshot(run);
-        sendView(world);
-        emitHullWalkState(run, true);
-        resetReplayAnchor(run);
-      }
-      return;
-    }
-    if (m.op === 'enter' && world.ring && !mod.isHullWalkActive(world)) {
-      const provider = mod.createWorldgenHatchesProvider(world.ring);
-      const near = provider
-        ? provider(world.view.pos, mod.DEFAULT_HULL_TETHER_CONFIG.hatchCheckpointRadiusM)
-        : [];
-      const hatch = near[0];
-      if (hatch && mod.enterHullWalk(world, hatch)) {
-        writeViewSnapshot(run);
-        sendView(world);
-        emitHullWalkState(run, true);
-        resetReplayAnchor(run);
-      }
-    }
-  });
+  channel.on('hullWalk', (m) => handleHullWalkMessage(run, m, channel, viewState, consumed));
   channel.on('setCraftOptions', (m) => {
     if (!run?.world.flags.has(CRAFT_FLAG)) return;
     if (typeof m.reducedMotion === 'boolean') {
       setCraftReducedMotion(run.world, m.reducedMotion);
     }
     const rt = getOrCreateCraftRuntime(run.world);
-    emitCraftTelemetry(run, rt);
+    emitRunCraftTelemetry(run, rt, channel);
   });
   channel.on('sidekickSpawn', (m) => {
     if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {

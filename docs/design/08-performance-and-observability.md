@@ -44,6 +44,10 @@ obs.error(err, context) anything that went wrong
 
 Every record carries the same context automatically: build id, generator version,
 **the world address** (07), quality level, GPU class, and an anonymous session id.
+The session's `obs.start` records coarse browser family/major and platform, logical
+core count and automation signals, not the raw user agent. For field budgets,
+separate automated and unclassified sessions from player samples as described in
+[the admin guide](../ops/admin.md).
 Because the address fully determines the world, any error or slow frame can be
 reproduced by opening the link it came from.
 

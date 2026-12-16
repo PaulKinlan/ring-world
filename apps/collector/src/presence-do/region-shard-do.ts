@@ -49,6 +49,7 @@ import {
   type ShardSocketAttachment,
   safeClose,
   safeSend,
+  socketAuthor,
   utf8ByteLength,
   type VirtualAgentSession,
 } from './shard-helpers.ts';
@@ -61,7 +62,6 @@ import {
   regionShardDoId,
   SHARD_RATE_KICK_PER_SEC,
   SHARD_RATE_WARN_PER_SEC,
-  validatePresenceAuthor,
   validateTrustedAgentAuthor,
 } from './types.ts';
 
@@ -335,10 +335,7 @@ export class RegionShardDO {
       return noStoreJson({ error: 'expected WebSocket upgrade or /status' }, 426);
     }
 
-    const author = validatePresenceAuthor(
-      request.headers.get('x-arcward-author-id') ?? url.searchParams.get('authorId'),
-      request.headers.get('x-arcward-actor-kind') ?? url.searchParams.get('actorKind') ?? 'human',
-    );
+    const author = socketAuthor(request, url);
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
@@ -877,7 +874,9 @@ export class RegionShardDO {
       const wasHidden = att.hideAgents;
       const nextAtt: ShardSocketAttachment = {
         ...att,
-        readOnly: typeof rawRo === 'boolean' ? rawRo : att.readOnly,
+        // Anonymous spectators must reconnect with an identity to start publishing.
+        readOnly:
+          att.authorId.startsWith('guest:') || (typeof rawRo === 'boolean' ? rawRo : att.readOnly),
         hideAgents: typeof rawHide === 'boolean' ? rawHide : att.hideAgents,
       };
       try {

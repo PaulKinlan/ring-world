@@ -9,9 +9,9 @@ export type ParsedRingRepairsPath =
   | { readonly kind: 'events'; readonly rawRing: string }
   | { readonly kind: 'work'; readonly rawRing: string; readonly rawFault: string };
 
-const RING_REPAIRS_STATUS_RE = /^\/r\/([^/]+)\/repairs$/;
-const RING_REPAIRS_EVENTS_RE = /^\/r\/([^/]+)\/repairs\/events$/;
-const RING_REPAIRS_WORK_RE = /^\/r\/([^/]+)\/repairs\/([^/]+)\/work$/;
+const RING_REPAIRS_STATUS_RE = /^\/(?:r|_\/w)\/([^/]+)\/repairs$/;
+const RING_REPAIRS_EVENTS_RE = /^\/(?:r|_\/w)\/([^/]+)\/repairs\/events$/;
+const RING_REPAIRS_WORK_RE = /^\/(?:r|_\/w)\/([^/]+)\/repairs\/([^/]+)\/work$/;
 
 function safeDecodeSegment(raw: string): string | null {
   try {

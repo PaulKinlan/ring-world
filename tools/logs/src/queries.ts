@@ -3,13 +3,31 @@
 // the browser's wall clock (obs `nowEpoch`), the same scale on every thread.
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
+export interface ClientFields {
+  automation?: string | null;
+  webdriver?: number | null;
+  browser?: string | null;
+  platform?: string | null;
+  hardwareConcurrency?: number | null;
+}
+function clientFields({
+  automation,
+  webdriver,
+  browser,
+  platform,
+  hardwareConcurrency,
+}: ClientFields) {
+  return { automation, webdriver, browser, platform, hardwareConcurrency };
+}
+
 export interface Filter {
+  automation?: 'human' | 'agent' | 'all';
   since?: number;
   session?: string;
   limit: number;
 }
 
-export interface ErrorRow {
+export interface ErrorRow extends ClientFields {
   id: string;
   fingerprint: string;
   first_seen: number;
@@ -40,7 +58,7 @@ export interface ReportRow {
   session: string | null;
 }
 
-export interface EventRow {
+export interface EventRow extends ClientFields {
   id: string;
   received_at: number;
   session: string;
@@ -108,6 +126,11 @@ function where(
     clauses.push(`${timeCol} >= ?`);
     params.push(f.since);
   }
+  if (f.automation && f.automation !== 'all') {
+    // Preserve the LEFT JOIN so SQLite can start with the time index.
+    clauses.push('automation IS ?');
+    params.push(f.automation);
+  }
   if (f.session !== undefined) {
     clauses.push('session = ?');
     params.push(f.session);
@@ -132,7 +155,9 @@ function parseJson(text: unknown): unknown {
 export function queryErrors(db: DatabaseSync, f: Filter): ErrorRow[] {
   const w = where(f, 'last_seen');
   const rows = db
-    .prepare(`SELECT * FROM errors${w.sql} ORDER BY last_seen DESC LIMIT ?`)
+    .prepare(
+      `SELECT * FROM errors LEFT JOIN session_clients USING(session)${w.sql} ORDER BY last_seen DESC LIMIT ?`,
+    )
     .all(...w.params, safeLimit(f.limit)) as unknown as Array<Record<string, unknown>>;
   return rows.map((r) => ({ ...r, data: parseJson(r.data_json) }) as ErrorRow);
 }
@@ -157,7 +182,9 @@ function nameClause(name: string): [string, SQLInputValue] {
 export function queryEvents(db: DatabaseSync, f: Filter & { name?: string }): EventRow[] {
   const w = where(f, 'received_at', f.name ? [nameClause(f.name)] : []);
   const rows = db
-    .prepare(`SELECT * FROM events${w.sql} ORDER BY t DESC LIMIT ?`)
+    .prepare(
+      `SELECT * FROM events LEFT JOIN session_clients USING(session)${w.sql} ORDER BY t DESC LIMIT ?`,
+    )
     .all(...w.params, safeLimit(f.limit)) as Record<string, unknown>[];
   return rows.map(eventRow);
 }
@@ -176,7 +203,7 @@ export function isFrameSpanName(name: string): boolean {
 /** `isFrameSpanName` in SQL, so it applies before LIMIT. */
 const FRAME_NAME_SQL = "(name = 'frame' OR (name GLOB 'frame.?*' AND name NOT GLOB 'frame.*.*'))";
 
-export interface SlowFrame {
+export interface SlowFrame extends ClientFields {
   /** The span's or event's row id. */
   id: string;
   /** `span`: a sampled frame span over budget. `loaf`: a long animation frame event. */
@@ -201,7 +228,7 @@ export interface SlowFrame {
   spans: SpanRow[];
 }
 
-export interface SlowHist {
+export interface SlowHist extends ClientFields {
   session: string;
   thread: string;
   name: string;
@@ -238,12 +265,15 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
   // never hides a qualifying frame behind rows that would be dropped afterwards.
   const spanW = where(f, 'received_at', [['dur > ?', budget], [FRAME_NAME_SQL]]);
   const spanRows = db
-    .prepare(`SELECT * FROM spans${spanW.sql} ORDER BY t0 DESC LIMIT ?`)
-    .all(...spanW.params, limit) as unknown as SpanRow[];
+    .prepare(
+      `SELECT * FROM spans LEFT JOIN session_clients USING(session)${spanW.sql} ORDER BY t0 DESC LIMIT ?`,
+    )
+    .all(...spanW.params, limit) as unknown as (SpanRow & ClientFields)[];
   for (const s of spanRows) {
     frames.push({
       id: s.id,
       kind: 'span',
+      ...clientFields(s),
       session: s.session,
       thread: s.thread,
       name: s.name,
@@ -264,7 +294,9 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
     ],
   ]);
   const loafs = db
-    .prepare(`SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`)
+    .prepare(
+      `SELECT * FROM events LEFT JOIN session_clients USING(session)${loafW.sql} ORDER BY t DESC LIMIT ?`,
+    )
     .all(...loafW.params, limit) as Record<string, unknown>[];
   for (const e of loafs.map(eventRow)) {
     const d =
@@ -277,6 +309,7 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
     frames.push({
       id: e.id,
       kind: 'loaf',
+      ...clientFields(e),
       session: e.session,
       thread: e.thread,
       name: e.name,
@@ -325,9 +358,12 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
   ]);
   const hists = (
     db
-      .prepare(`SELECT * FROM hists${histW.sql} ORDER BY t DESC LIMIT ?`)
-      .all(...histW.params, limit) as unknown as HistRow[]
-  ).map(({ session, thread, name, t, count, p50, p95, p99, max }) => ({
+      .prepare(
+        `SELECT * FROM hists LEFT JOIN session_clients USING(session)${histW.sql} ORDER BY t DESC LIMIT ?`,
+      )
+      .all(...histW.params, limit) as unknown as (HistRow & ClientFields)[]
+  ).map(({ session, thread, name, t, count, p50, p95, p99, max, ...client }) => ({
+    ...clientFields(client),
     session,
     thread,
     name,

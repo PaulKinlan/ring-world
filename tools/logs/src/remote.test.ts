@@ -16,15 +16,25 @@ function fake(status: number, body: unknown) {
 }
 
 describe('remoteUrl', () => {
+  it('defaults production digests to human and supports explicit cohorts', () => {
+    for (const command of ['errors', 'events', 'slow']) {
+      expect(remoteUrl(args(command, '--remote'))).toContain('automation=human');
+      expect(remoteUrl(args(command, '--remote', '--automation', 'agent'))).toContain(
+        'automation=agent',
+      );
+      expect(remoteUrl(args(command, '--remote', '--automation=all'))).toContain('automation=all');
+    }
+    expect(() => args('errors', '--automation', 'bot')).toThrow(/automation/);
+  });
   it('maps the arguments onto the admin API', () => {
     expect(remoteUrl(args('errors', '--remote', '--since', '10m', '--session', 's1'))).toBe(
-      `https://arcward.app/admin/api/errors?limit=50&since=${NOW - 600_000}&session=s1`,
+      `https://arcward.app/admin/api/errors?limit=50&since=${NOW - 600_000}&session=s1&automation=human`,
     );
     expect(remoteUrl(args('events', '--remote', '--preview', '--name', 'frame.*'))).toBe(
       'https://arcward.app/admin/api/events?limit=50&db=preview&name=frame.*',
     );
     expect(remoteUrl(args('slow', '--remote', '--url', 'http://localhost:5173/'))).toBe(
-      'http://localhost:5173/admin/api/slow?limit=50&budget=16.6',
+      'http://localhost:5173/admin/api/slow?limit=50&budget=16.6&automation=human',
     );
   });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { defaultCraftTelemetry } from './panels/craft/format.ts';
+import { TOOL_DOCK_EVENT } from './panels/tool-dock/types.ts';
 import { mountFake } from './test-mount.ts';
 import { fakeState } from './testing.ts';
 
@@ -73,6 +74,54 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(brRect).toBeTruthy();
     expect(getComputedStyle(perfEl).overflowY).toBe('auto');
     expect(perfRect.bottom).toBeLessThanOrEqual((brRect?.top ?? 0) + 1);
+  });
+
+  it('keeps active Craft, Fly, lock instructions and expanded Privacy separate (#6894)', async () => {
+    const { root, panel, ui } = mountFake({
+      initial: fakeState({ mode: 'fly', craft: defaultCraftTelemetry('ship', false) }),
+      setCraftTier: () => {},
+      telemetry: true,
+    });
+    document.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_EVENT, { detail: { active: true, items: [] } }),
+    );
+    ui.flush();
+    const privacy =
+      panel('telemetry-notice').querySelector<HTMLButtonElement>('.aw-privacy-trigger');
+    if (privacy?.getAttribute('aria-expanded') !== 'true') privacy?.click();
+    const hint = root.querySelector<HTMLElement>('.aw-lock-hint');
+    root.style.cssText = 'position:fixed;inset:0';
+    if (!hint) throw new Error('Missing lock hint');
+    hint.hidden = false;
+    hint.classList.add('aw-show');
+    for (const [w, h] of [
+      [768, 432],
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.viewport(w, h);
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+      const items = [
+        panel('craft'),
+        panel('mode'),
+        panel('telemetry-notice'),
+        panel('tool-dock'),
+        hint,
+      ];
+      for (const [i, el] of items.entries()) {
+        const a = el.getBoundingClientRect();
+        expect.soft(a.height, el.className).toBeGreaterThan(0);
+        for (const other of items.slice(i + 1)) {
+          const b = other.getBoundingClientRect();
+          expect
+            .soft(
+              a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+              `${w}: ${el.className} / ${other.className}`,
+            )
+            .toBe(true);
+        }
+      }
+    }
   });
 
   it('positions pointer-lock hint below the Compass without overlap', async () => {

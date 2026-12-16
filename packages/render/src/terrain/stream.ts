@@ -4,9 +4,7 @@ import {
   type GenResult,
   parentKey,
   type RingKey,
-  type RingPos,
   type RingSpec,
-  TILE_BASE_M,
   type TileData,
   type TileKey,
   tileEdgeM,
@@ -15,13 +13,22 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { CancelledError } from '@arcward/transport';
-import { type CraftLookaheadVector, velocityBiasedTilePriority } from '../craft/lookahead.ts';
-import { deltaAlong } from '../frame/view.ts';
 import { TILE_UPLOAD_BYTES, type TileLayerPool, type TileSlot, UploadBudget } from './cache.ts';
 import { maxTerrainLevelForCircumference, type SelectedTile } from './select.ts';
+import { allocateWithPressureEviction } from './stream-evict.ts';
+import {
+  applyCraftTileBias,
+  type CraftTileBiasContext,
+  fallbackRootPriority,
+  tileRequestPriority,
+  tileRequestScore,
+  viewDotWeight,
+} from './stream-priority.ts';
+
+export { type CraftTileBiasContext, tileRequestPriority, tileRequestScore, viewDotWeight };
 
 const PREFETCH_PRIORITY_BASE = 20_000;
-const SURROUND_ROOT_PRIORITY_BASE = -2_000;
+const SURROUND_ROOT_PRIORITY_BASE = 10_000;
 const PREFETCH_INFLIGHT_RATIO = 0.85;
 const LATENCY_WINDOW = 128;
 
@@ -43,37 +50,6 @@ export interface TileStreamerOptions {
   store?: TileStore;
   /** Maximum simultaneous queued + in-flight requests to avoid flooding workers on fast turns. */
   maxOutstanding?: number;
-}
-
-/**
- * Optional craft velocity-predictive bias passed by `TerrainPass` when `?flags=craft` is active
- * (`#1101`). Omitted or `lookahead.active === false` preserves exact default radial streaming.
- */
-export interface CraftTileBiasContext {
-  readonly lookahead: Readonly<CraftLookaheadVector>;
-  readonly viewPos: Pick<RingPos, 'ts0' | 's' | 'u'>;
-}
-
-function applyCraftTileBias(
-  basePriority: number,
-  key: TileKey,
-  craftBias: CraftTileBiasContext | null | undefined,
-  ring: RingSpec,
-): number {
-  if (!craftBias?.lookahead.active) return basePriority;
-  const scale0 = 1 << key.level;
-  const edgeM = tileEdgeM(key.level);
-  const centerTs0 = key.ts * scale0 + (scale0 >> 1);
-  const centerS = key.level === 0 ? TILE_BASE_M * 0.5 : 0;
-  const dS = deltaAlong(
-    craftBias.viewPos.ts0,
-    craftBias.viewPos.s,
-    centerTs0,
-    centerS,
-    ring.circumferenceM,
-  );
-  const dU = (key.tu + 0.5) * edgeM - craftBias.viewPos.u;
-  return velocityBiasedTilePriority(basePriority, dS, dU, craftBias.lookahead);
 }
 
 export interface ResolvedDrawTile {
@@ -138,41 +114,6 @@ interface WantedEntry {
   isPrefetch: boolean;
 }
 
-/**
- * Directional center-of-view weight (`[0.05, 1.0]`) from `viewDot` cosine (`[-1, 1]`).
- * Center-of-view tiles (`viewDot = 1`) receive full weight (`1.0`); peripheral tiles
- * taper smoothly to `0.35` at 90 degrees and `0.05` behind the camera.
- */
-export function viewDotWeight(viewDot = 1): number {
-  const d = Number.isFinite(viewDot) ? Math.max(-1, Math.min(1, viewDot)) : 1;
-  return d >= 0 ? 0.35 + 0.65 * d : Math.max(0.05, 0.35 + 0.3 * d);
-}
-
-/** Priority score `(screenPx * viewDotWeight) / max(1, distMeters)` (higher = more urgent). */
-export function tileRequestScore(distanceM: number, screenPx: number, viewDot = 1): number {
-  const safePx = Math.max(1, Number.isFinite(screenPx) ? screenPx : 1);
-  const safeDist = Math.max(1, Number.isFinite(distanceM) ? distanceM : 1);
-  return (safePx * viewDotWeight(viewDot)) / safeDist;
-}
-
-/**
- * Priority for a desired tile (lower runs first in JobPool): derived monotonically from
- * `1 / ((screenPx * viewDotWeight) / max(1, distMeters))` so closer, larger-SSE,
- * center-of-view tiles always run first while staying bounded above fallback roots.
- */
-export function tileRequestPriority(distanceM: number, screenPx: number, viewDot = 1): number {
-  const weight = viewDotWeight(viewDot);
-  const safePx = Math.max(1, Number.isFinite(screenPx) ? screenPx : 1);
-  const score = tileRequestScore(distanceM, safePx, viewDot);
-  return 1 / Math.max(1e-6, score) - Math.min(100, safePx * weight * 0.01);
-}
-
-/** Priority for a hole-filling coarse root when no ancestor is resident yet (always runs first). */
-function fallbackRootPriority(level: number, distanceM: number, viewDot = 1): number {
-  const safeDist = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
-  return -10_000 - level * 100 + safeDist * 1e-4 - viewDotWeight(viewDot) * 10;
-}
-
 export class TileStreamer {
   #pool: TileJobClient | null;
   readonly #store: TileStore | undefined;
@@ -184,7 +125,9 @@ export class TileStreamer {
   readonly #readyList: ReadyTile[] = [];
   readonly #draws: ResolvedDrawTile[] = [];
   readonly #exactLayers = new Set<number>();
+  readonly #exactPriority = new Map<number, number>();
   readonly #protectedRootLayers = new Set<number>();
+  readonly #auxLayers = new Set<number>();
   readonly #fallbackDeps = new Map<number, number>();
   readonly #missingFallbackLayer = new Map<string, number>();
   readonly #uploadBudget = new UploadBudget(0);
@@ -296,11 +239,15 @@ export class TileStreamer {
     const wanted = this.#wanted;
     wanted.clear();
     const exactLayers = this.#exactLayers;
+    const exactPriority = this.#exactPriority;
     const protectedRootLayers = this.#protectedRootLayers;
+    const auxLayers = this.#auxLayers;
     const fallbackDeps = this.#fallbackDeps;
     const missingFallbackLayer = this.#missingFallbackLayer;
     exactLayers.clear();
+    exactPriority.clear();
     protectedRootLayers.clear();
+    auxLayers.clear();
     fallbackDeps.clear();
     missingFallbackLayer.clear();
 
@@ -315,9 +262,16 @@ export class TileStreamer {
       const exact = cache.touchByString(keyStr, ringKey, frame);
       if (exact) {
         exactLayers.add(exact.layer);
-        if (this.#prefetchedKeys.delete(keyStr)) {
-          this.stats.prefetchHits++;
-        }
+        const exactPrio = applyCraftTileBias(
+          tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot),
+          sel.key,
+          craftBias,
+          ring,
+        );
+        const prevPrio = exactPriority.get(exact.layer);
+        if (prevPrio === undefined || exactPrio < prevPrio)
+          exactPriority.set(exact.layer, exactPrio);
+        if (this.#prefetchedKeys.delete(keyStr)) this.stats.prefetchHits++;
         if (cache.capacity >= 64 && sel.key.level < rootLevel) {
           const needsParent =
             sel.morph > 0 ||
@@ -326,7 +280,7 @@ export class TileStreamer {
             const pKey = parentKey(sel.key);
             const pKeyStr = tileKeyString(pKey);
             const pSlot = cache.touchByString(pKeyStr, ringKey, frame);
-            if (pSlot) protectedRootLayers.add(pSlot.layer);
+            if (pSlot) auxLayers.add(pSlot.layer);
             else if (cache.size < cache.capacity - 24) {
               const pPrio = applyCraftTileBias(
                 tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot) + 50,
@@ -393,9 +347,10 @@ export class TileStreamer {
           ? cache.touchByString(pfStr, ringKey, frame)
           : cache.getByString(pfStr, ringKey);
         if (residentPf) {
-          if (isSurroundRoot) protectedRootLayers.add(residentPf.layer);
+          if (isSurroundRoot) auxLayers.add(residentPf.layer);
           continue;
         }
+        if (isSurroundRoot && cache.size >= cache.capacity - 8) continue;
         const existingWanted = wanted.get(pfStr);
         if (existingWanted) {
           if (!existingWanted.isFallback) {
@@ -473,25 +428,27 @@ export class TileStreamer {
         if (!this.#uploadBudget.canConsume(TILE_UPLOAD_BYTES)) break;
 
         const fbLayer = missingFallbackLayer.get(item.keyStr);
+        const w = wanted.get(item.keyStr);
+        const isRequiredDraw = Boolean(w?.isSelectedLeaf || item.isFallback);
         let slot = cache.allocate(item.data, frame);
-        if (
-          !slot &&
-          !item.isPrefetch &&
-          fbLayer !== undefined &&
-          !exactLayers.has(fbLayer) &&
-          !protectedRootLayers.has(fbLayer)
-        ) {
-          // If this tile is the last remaining draw depending on a fallback-only ancestor,
-          // unpin that fallback so the exact leaf can replace it in place.
-          if ((fallbackDeps.get(fbLayer) ?? 0) <= 1) {
-            cache.unpinLayer(fbLayer, frame);
-            slot = cache.allocate(item.data, frame);
-          }
+        if (!slot && isRequiredDraw) {
+          slot = allocateWithPressureEviction(
+            cache,
+            item.data,
+            item.priority,
+            item.isFallback,
+            fbLayer,
+            frame,
+            exactLayers,
+            exactPriority,
+            protectedRootLayers,
+            auxLayers,
+            fallbackDeps,
+          );
         }
         if (!slot) {
-          if (!item.isPrefetch) {
-            cacheUnderPressure = true;
-          } else {
+          if (isRequiredDraw) cacheUnderPressure = true;
+          else {
             this.#ready.delete(item.keyStr);
             this.stats.staleDropped++;
           }
@@ -499,16 +456,29 @@ export class TileStreamer {
         }
         this.#uploadBudget.tryConsume(TILE_UPLOAD_BYTES);
         onUpload?.(slot.layer, item.data);
-        const w = wanted.get(item.keyStr);
-        if (w?.isSelectedLeaf) exactLayers.add(slot.layer);
-        if (cache.capacity >= 64 && item.data.key.level === rootLevel) {
-          protectedRootLayers.add(slot.layer);
+        if (w?.isSelectedLeaf) {
+          exactLayers.add(slot.layer);
+          const prevPrio = exactPriority.get(slot.layer);
+          if (prevPrio === undefined || item.priority < prevPrio) {
+            exactPriority.set(slot.layer, item.priority);
+          }
+          if (cache.capacity >= 64 && item.data.key.level === rootLevel) {
+            protectedRootLayers.add(slot.layer);
+          }
+        } else if (!item.isFallback && cache.capacity >= 64 && item.data.key.level === rootLevel) {
+          auxLayers.add(slot.layer);
         }
         if (fbLayer !== undefined) {
           const remaining = (fallbackDeps.get(fbLayer) ?? 1) - 1;
           fallbackDeps.set(fbLayer, remaining);
           missingFallbackLayer.delete(item.keyStr);
-          if (remaining <= 0 && !exactLayers.has(fbLayer) && !protectedRootLayers.has(fbLayer)) {
+          if (
+            remaining <= 0 &&
+            slot.layer !== fbLayer &&
+            !exactLayers.has(fbLayer) &&
+            !protectedRootLayers.has(fbLayer) &&
+            !auxLayers.has(fbLayer)
+          ) {
             cache.unpinLayer(fbLayer, frame);
           }
         }
