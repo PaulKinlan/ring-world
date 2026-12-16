@@ -7,13 +7,13 @@
 ;;   [8..16) DOWN_DJ: i8[8] = [0, 1, 1, 1, 0, -1, -1, -1]
 ;; Caller dynamic buffers begin at byte offset >= 64.
 (module
-  (memory (export "mem") 2 256)
+  (memory (export "mem") 1 32)
   (data (i32.const 0) "\01\01\00\ff\ff\ff\00\01\00\01\01\01\00\ff\ff\ff")
 
   ;; Exact @arcward/rng `hash2(seed32, x, y)` xxHash32 avalanche returning uint32 as i32.
   (func $hash2 (param $seed i32) (param $x i32) (param $y i32) (result i32)
     (local $h i32)
-    (local.set $h (i32.add (i32.add (local.get $seed) (i32.const 0x165667b1)) (i32.const 8)))
+    (local.set $h (i32.add (local.get $seed) (i32.const 0x165667b9)))
     (local.set $h (i32.mul (i32.rotl (i32.add (local.get $h) (i32.mul (local.get $x) (i32.const 0xc2b2ae3d))) (i32.const 17)) (i32.const 0x27d4eb2f)))
     (local.set $h (i32.mul (i32.rotl (i32.add (local.get $h) (i32.mul (local.get $y) (i32.const 0xc2b2ae3d))) (i32.const 17)) (i32.const 0x27d4eb2f)))
     (local.set $h (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 15))))
@@ -23,11 +23,23 @@
     (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16)))
   )
 
-  ;; Exact @arcward/rng `toUnit(h) * 2 - 1`
-  (func $unit2 (param $h i32) (result f64)
-    (f64.sub
-      (f64.mul (f64.mul (f64.convert_i32_u (local.get $h)) (f64.const 2.3283064365386963e-10)) (f64.const 2.0))
-      (f64.const 1.0))
+  ;; 4-lane fixed-width SIMD i32x4 xxHash32 avalanche matching $hash2 bit-for-bit.
+  (func $lane4 (param $h v128) (param $v v128) (result v128)
+    (local $t v128)
+    (local.set $t (i32x4.add (local.get $h) (i32x4.mul (local.get $v) (i32x4.splat (i32.const 0xc2b2ae3d)))))
+    (i32x4.mul
+      (v128.or (i32x4.shl (local.get $t) (i32.const 17)) (i32x4.shr_u (local.get $t) (i32.const 15)))
+      (i32x4.splat (i32.const 0x27d4eb2f)))
+  )
+
+  (func $hash2_4 (param $seed i32) (param $x4 v128) (param $y4 v128) (result v128)
+    (local $h v128)
+    (local.set $h (i32x4.splat (i32.add (local.get $seed) (i32.const 0x165667b9))))
+    (local.set $h (call $lane4 (local.get $h) (local.get $x4)))
+    (local.set $h (call $lane4 (local.get $h) (local.get $y4)))
+    (local.set $h (i32x4.mul (v128.xor (local.get $h) (i32x4.shr_u (local.get $h) (i32.const 15))) (i32x4.splat (i32.const 0x85ebca77))))
+    (local.set $h (i32x4.mul (v128.xor (local.get $h) (i32x4.shr_u (local.get $h) (i32.const 13))) (i32x4.splat (i32.const 0xc2b2ae3d))))
+    (v128.xor (local.get $h) (i32x4.shr_u (local.get $h) (i32.const 16)))
   )
 
   (func $floorModI (param $a i32) (param $n i32) (result i32)
@@ -84,30 +96,54 @@
     (local $sx f64)
     (local $routeSeed i32)
     (local $tieSeed i32)
-    (local $v00 f64)
-    (local $v10 f64)
-    (local $v01 f64)
-    (local $v11 f64)
     (local $a f64)
     (local $b2 f64)
     (local $noise f64)
     (local $h f64)
     (local $gOff i32)
     (local $seaCount i32)
+    (local $vPar v128)
+    (local $yVec v128)
+    (local $xVec v128)
+    (local $h4 v128)
+    (local $vLo v128)
+    (local $vHi v128)
+    (local $ab2 v128)
+    (local $vUnitScale v128)
+    (local $vOne2 v128)
 
     (local.set $n (i32.mul (local.get $nx) (local.get $ny)))
     (local.set $routeSeed (i32.xor (local.get $netSeed) (i32.const 0x5a5a)))
     (local.set $tieSeed (i32.xor (local.get $subSeed) (i32.const 0x74696521)))
     (local.set $seaCount (i32.const 0))
+    (local.set $vUnitScale (f64x2.splat (f64.const 4.656612873077393e-10)))
+    (local.set $vOne2 (f64x2.splat (f64.const 1.0)))
 
-    ;; Fill tie[] deterministically across all n cells in one tight loop.
+    ;; Fill tie[] deterministically across all n cells in 4-lane i32x4 SIMD + scalar tail.
     (local.set $idx (i32.const 0))
-    (loop $tieLoop
-      (i32.store
-        (i32.add (local.get $tiePtr) (i32.shl (local.get $idx) (i32.const 2)))
-        (call $hash2 (local.get $tieSeed) (local.get $idx) (local.get $parentCell)))
-      (local.set $idx (i32.add (local.get $idx) (i32.const 1)))
-      (br_if $tieLoop (i32.lt_s (local.get $idx) (local.get $n)))
+    (local.set $vPar (i32x4.splat (local.get $parentCell)))
+    (block $tieVecDone
+      (loop $tieVecLoop
+        (br_if $tieVecDone (i32.gt_s (i32.add (local.get $idx) (i32.const 4)) (local.get $n)))
+        (v128.store
+          (i32.add (local.get $tiePtr) (i32.shl (local.get $idx) (i32.const 2)))
+          (call $hash2_4
+            (local.get $tieSeed)
+            (i32x4.add (i32x4.splat (local.get $idx)) (v128.const i32x4 0 1 2 3))
+            (local.get $vPar)))
+        (local.set $idx (i32.add (local.get $idx) (i32.const 4)))
+        (br $tieVecLoop)
+      )
+    )
+    (block $tieTailDone
+      (loop $tieTailLoop
+        (br_if $tieTailDone (i32.ge_s (local.get $idx) (local.get $n)))
+        (i32.store
+          (i32.add (local.get $tiePtr) (i32.shl (local.get $idx) (i32.const 2)))
+          (call $hash2 (local.get $tieSeed) (local.get $idx) (local.get $parentCell)))
+        (local.set $idx (i32.add (local.get $idx) (i32.const 1)))
+        (br $tieTailLoop)
+      )
     )
 
     ;; Apply subRouteNoise + 512m salt + SEA_LEVEL_M flag for rows overlapping [-half, half].
@@ -125,6 +161,7 @@
           (local.set $y (f64.div (local.get $uSample) (local.get $routeStep)))
           (local.set $y0 (i32.trunc_f64_s (f64.floor (local.get $y))))
           (local.set $y1 (i32.add (local.get $y0) (i32.const 1)))
+          (local.set $yVec (i32x4.replace_lane 1 (i32x4.replace_lane 3 (i32x4.splat (local.get $y0)) (local.get $y1)) (local.get $y1)))
           (local.set $fy (f64.sub (local.get $y) (f64.convert_i32_s (local.get $y0))))
           (local.set $sy (f64.mul (f64.mul (local.get $fy) (local.get $fy)) (f64.sub (f64.const 3.0) (f64.mul (f64.const 2.0) (local.get $fy)))))
 
@@ -142,13 +179,21 @@
             (local.set $x0m (call $floorModI (local.get $x0) (local.get $routePeriod)))
             (local.set $x1m (call $floorModI (i32.add (local.get $x0) (i32.const 1)) (local.get $routePeriod)))
 
-            (local.set $v00 (call $unit2 (call $hash2 (local.get $routeSeed) (local.get $x0m) (local.get $y0))))
-            (local.set $v10 (call $unit2 (call $hash2 (local.get $routeSeed) (local.get $x1m) (local.get $y0))))
-            (local.set $v01 (call $unit2 (call $hash2 (local.get $routeSeed) (local.get $x0m) (local.get $y1))))
-            (local.set $v11 (call $unit2 (call $hash2 (local.get $routeSeed) (local.get $x1m) (local.get $y1))))
-
-            (local.set $a (f64.add (local.get $v00) (f64.mul (f64.sub (local.get $v10) (local.get $v00)) (local.get $sx))))
-            (local.set $b2 (f64.add (local.get $v01) (f64.mul (f64.sub (local.get $v11) (local.get $v01)) (local.get $sx))))
+            (local.set $xVec (i32x4.replace_lane 2 (i32x4.replace_lane 3 (i32x4.splat (local.get $x0m)) (local.get $x1m)) (local.get $x1m)))
+            (local.set $h4 (call $hash2_4 (local.get $routeSeed) (local.get $xVec) (local.get $yVec)))
+            (local.set $vLo
+              (f64x2.sub
+                (f64x2.mul (f64x2.convert_low_i32x4_u (local.get $h4)) (local.get $vUnitScale))
+                (local.get $vOne2)))
+            (local.set $vHi
+              (f64x2.sub
+                (f64x2.mul
+                  (f64x2.convert_low_i32x4_u (i64x2.replace_lane 0 (local.get $h4) (i64x2.extract_lane 1 (local.get $h4))))
+                  (local.get $vUnitScale))
+                (local.get $vOne2)))
+            (local.set $ab2 (f64x2.add (local.get $vLo) (f64x2.mul (f64x2.sub (local.get $vHi) (local.get $vLo)) (f64x2.splat (local.get $sx)))))
+            (local.set $a (f64x2.extract_lane 0 (local.get $ab2)))
+            (local.set $b2 (f64x2.extract_lane 1 (local.get $ab2)))
             (local.set $noise (f64.mul (f64.add (local.get $a) (f64.mul (f64.sub (local.get $b2) (local.get $a)) (local.get $sy))) (local.get $routeAmp)))
 
             (local.set $gOff (i32.add (local.get $groundPtr) (i32.shl (local.get $idx) (i32.const 3))))
@@ -502,16 +547,30 @@
     (local $cj i32)
     (local $di i32)
     (local $dj i32)
+    (local $bn1 i32)
+    (local $z v128)
     (local $lc f32)
     (local $ld f32)
 
     (local.set $n (i32.mul (local.get $nx) (local.get $ny)))
     (local.set $k (i32.const 0))
-    (loop $demoteLoop
-      (local.set $lc (f32.demote_f64 (f64.load (i32.add (local.get $levelPtr) (i32.shl (local.get $k) (i32.const 3))))))
-      (f32.store (i32.add (local.get $level32Ptr) (i32.shl (local.get $k) (i32.const 2))) (local.get $lc))
-      (local.set $k (i32.add (local.get $k) (i32.const 1)))
-      (br_if $demoteLoop (i32.lt_s (local.get $k) (local.get $n)))
+    (block $dVecDone
+      (loop $dVecLoop
+        (br_if $dVecDone (i32.gt_s (i32.add (local.get $k) (i32.const 2)) (local.get $n)))
+        (i64.store
+          (i32.add (local.get $level32Ptr) (i32.shl (local.get $k) (i32.const 2)))
+          (i64x2.extract_lane 0
+            (f32x4.demote_f64x2_zero
+              (v128.load (i32.add (local.get $levelPtr) (i32.shl (local.get $k) (i32.const 3)))))))
+        (local.set $k (i32.add (local.get $k) (i32.const 2)))
+        (br $dVecLoop)
+      )
+    )
+    (if (i32.lt_s (local.get $k) (local.get $n))
+      (then
+        (f32.store (i32.add (local.get $level32Ptr) (i32.shl (local.get $k) (i32.const 2)))
+          (f32.demote_f64 (f64.load (i32.add (local.get $levelPtr) (i32.shl (local.get $k) (i32.const 3))))))
+      )
     )
 
     (if (i32.gt_s (local.get $orderLen) (i32.const 0))
@@ -600,6 +659,8 @@
     (local $any i32)
     (local $di i32)
     (local $dj i32)
+    (local $bn1 i32)
+    (local $z v128)
 
     ;; 1. 2x2 lakeNear mask
     (local.set $j (i32.const 0))
@@ -649,10 +710,23 @@
     (local.set $bn (i32.mul (local.get $bnx) (local.get $bny)))
 
     (local.set $k (i32.const 0))
-    (loop $zeroCounts
-      (i32.store (i32.add (local.get $bucketStartPtr) (i32.shl (local.get $k) (i32.const 2))) (i32.const 0))
-      (local.set $k (i32.add (local.get $k) (i32.const 1)))
-      (br_if $zeroCounts (i32.le_s (local.get $k) (local.get $bn)))
+    (local.set $bn1 (i32.add (local.get $bn) (i32.const 1)))
+    (local.set $z (v128.const i64x2 0 0))
+    (block $zVecDone
+      (loop $zVecLoop
+        (br_if $zVecDone (i32.gt_s (i32.add (local.get $k) (i32.const 4)) (local.get $bn1)))
+        (v128.store (i32.add (local.get $bucketStartPtr) (i32.shl (local.get $k) (i32.const 2))) (local.get $z))
+        (local.set $k (i32.add (local.get $k) (i32.const 4)))
+        (br $zVecLoop)
+      )
+    )
+    (block $zTailDone
+      (loop $zTailLoop
+        (br_if $zTailDone (i32.ge_s (local.get $k) (local.get $bn1)))
+        (i32.store (i32.add (local.get $bucketStartPtr) (i32.shl (local.get $k) (i32.const 2))) (i32.const 0))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $zTailLoop)
+      )
     )
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return)))
 

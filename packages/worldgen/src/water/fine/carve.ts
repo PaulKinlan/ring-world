@@ -1,9 +1,4 @@
-// Convert leaf nested sub-lattices into `ProvinceCarve` blocks for carving and `waterAt`
-// on orbital, tuned and great rings (design 35, issue #340).
-//
-// Produces the exact same `ProvinceCarve` structure-of-arrays (segments, CSR buckets, lake
-// fields, gully directions) as `carve/prepare.ts`, so `carveInSet` carves 1–2 km fine rivers
-// and lakes with identical valley, bank, meander and shoreline math.
+// Convert leaf nested sub-lattices into `ProvinceCarve` blocks for fine rivers/lakes (design 35, #340).
 import { floorMod } from '@arcward/core';
 import { clamp, dhypot, dsqrt } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
@@ -204,7 +199,7 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
   }
 
   // Monotonic surface heights at sub-cell centres (float64 copy capped at inflows).
-  const L = Float64Array.from(sub.levelM.subarray(0, n));
+  const L = new Float64Array(sub.levelM.subarray(0, n));
   for (const x of sub.crossings) {
     if (
       !x ||
@@ -441,19 +436,24 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
   }
 
   const count = segs.length;
-  const field = (k: number) => {
-    if (count === 0) return EMPTY_F64;
-    const a = new Float64Array(count);
-    for (let i = 0; i < count; i++) a[i] = (segs[i] as number[])[k] as number;
-    return a;
-  };
-  const ax = field(0);
-  const ay = field(1);
-  const bx = field(2);
-  const by = field(3);
-  const reach = field(15);
+  const mkF64 = () => (count === 0 ? EMPTY_F64 : new Float64Array(count));
+  const ax = mkF64();
+  const ay = mkF64();
+  const bx = mkF64();
+  const by = mkF64();
+  const reach = mkF64();
+  const rest = Array.from({ length: 11 }, mkF64);
   const flags = count === 0 ? EMPTY_U8 : new Uint8Array(count);
-  for (let i = 0; i < count; i++) flags[i] = (segs[i] as number[])[16] as number;
+  for (let i = 0; i < count; i++) {
+    const s = segs[i] as number[];
+    ax[i] = s[0] as number;
+    ay[i] = s[1] as number;
+    bx[i] = s[2] as number;
+    by[i] = s[3] as number;
+    for (let k = 0; k < 11; k++) (rest[k] as Float64Array)[i] = s[k + 4] as number;
+    reach[i] = s[15] as number;
+    flags[i] = s[16] as number;
+  }
 
   // Lakes index prepared ahead of spatial bucketing so Wasm computes buckets & lakeNear in one pass.
   const lakeIndex = new Uint16Array(n).fill(0xffff);
@@ -616,17 +616,17 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
     ay,
     bx,
     by,
-    sa: field(4),
-    sb: field(5),
-    ha: field(6),
-    hb: field(7),
-    da: field(8),
-    db: field(9),
-    va: field(10),
-    vb: field(11),
-    valley: field(12),
-    m1: field(13),
-    m2: field(14),
+    sa: rest[0] as Float64Array,
+    sb: rest[1] as Float64Array,
+    ha: rest[2] as Float64Array,
+    hb: rest[3] as Float64Array,
+    da: rest[4] as Float64Array,
+    db: rest[5] as Float64Array,
+    va: rest[6] as Float64Array,
+    vb: rest[7] as Float64Array,
+    valley: rest[8] as Float64Array,
+    m1: rest[9] as Float64Array,
+    m2: rest[10] as Float64Array,
     reach,
     flags,
     bucketStart,
