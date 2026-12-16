@@ -12,8 +12,8 @@ Under high VM load and swap contention during `pnpm check`, `apps/web/dev/serve.
 ## What changed
 
 - `apps/web/vite.config.ts`: skipped synchronous `git rev-parse HEAD` in `buildCommitSha(command)` when `command === 'serve'` under Vitest (`buildId('serve')` already skips git).
-- `apps/web/dev/collector-proxy.ts`:
-  - Added per-phase timing instrumentation (`CollectorBootPhaseStats`, `getLastCollectorBootStats`, `formatCollectorBootStats`), `NO_UPDATE_NOTIFIER=1` under `VITEST`/`CI`, and bounded `bootTimeoutMs` (default `60_000 ms` under `VITEST`) + `disposeTimeoutMs` (`5_000 ms`) across `import('wrangler')`, `unstable_startWorker`, `worker.ready`, `worker.url`, and `cleanup()`.
+- `apps/web/dev/collector-proxy.ts` & `apps/web/dev/collector-proxy-worker.ts`:
+  - Extracted Wrangler boot lifecycle into `collector-proxy-worker.ts` (keeping both modules well under 600 LOC), adding per-phase timing instrumentation (`CollectorBootPhaseStats`, `getLastCollectorBootStats`, `formatCollectorBootStats`), `NO_UPDATE_NOTIFIER=1` under `VITEST`/`CI`, and bounded `bootTimeoutMs` (default `60_000 ms` under `VITEST`) + `disposeTimeoutMs` (`5_000 ms`) across `import('wrangler')`, `unstable_startWorker`, `worker.ready`, `worker.url`, and `cleanup()`.
   - Made timed-out late worker handles/temp directories dispose asynchronously without blocking `server.close()`.
   - Propagated boot error context to `503` responses so `waitForCollectorReady` retries cleanly after a stalled attempt resets `lazyBoot`.
 - `apps/web/dev/collector-proxy-http.ts` and `apps/web/dev/serve-readiness.ts`: attached sanitized `X-Arcward-Collector-Error` diagnostic header on `503` boot failures (keeping JSON `{ error: 'collector unavailable' }` unchanged) and surfaced it in `waitForCollectorReady` timeout diagnostics.
