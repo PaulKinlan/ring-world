@@ -2,9 +2,9 @@
 
 ## Summary
 
-Regenerated `tools/check/src/ratchets/god-files-allowlist.json` from the live `countLinesFast` and `isExemptFile` logic in `tools/check/src/ratchets/max-loc.ts` on `origin/main@9416e52af` (with `apps/web/src/flight-deck/ui.ts` temporarily kept at `685` during Stage-1 to stay disjoint from `PR #6836` (`679 -> 682` LOC), to be tightened to exact live LOC on merge in Stage-2).
+Regenerated `tools/check/src/ratchets/god-files-allowlist.json` from the live `countLinesFast` and `isExemptFile` logic in `tools/check/src/ratchets/max-loc.ts` on `origin/main@c05138cf8` with `0` slack across every non-exempt source file in `apps/`, `packages/`, and `tools/`.
 
-## Audit Metrics (`origin/main@9416e52af`)
+## Audit Metrics (`origin/main@c05138cf8`)
 
 - Allowlist entries: `574 -> 531` (`-43` entries removed)
   - `4` deleted files removed:
@@ -13,12 +13,11 @@ Regenerated `tools/check/src/ratchets/god-files-allowlist.json` from the live `c
     - `packages/noise/src/wasm/runtime.ts` (was `1228`)
     - `packages/sim/src/ecology/wasm/index.ts` (was `648`)
   - `39` files that refactored to `<= 600` LOC graduated out of god-file status
-- `139` remaining god-files tightened down to exact live LOC (`-8,589` LOC slack tightened in Stage-1, `43,966` total cap LOC removed across deleted, graduated, and tightened entries)
-- Updated `LEGACY_GOD_FILE_LOC_CAPS` doc-comment baseline SHA in `tools/check/src/ratchets/max-loc.ts` (`835ba9835 -> 9416e52af`)
+- `140` remaining god-files tightened down to exact live LOC (`-8,714` LOC slack tightened on remaining entries; `522,380 -> 478,289` total cap LOC, `-44,091` cap LOC overall)
+  - Includes `apps/web/src/flight-deck/ui.ts` (`685 -> 682`), `tools/check/src/pr-quality-guards.ts` (`1067 -> 941`), and `tools/check/src/hud-z-ladder.ts` (`621 -> 614`)
+- Updated `LEGACY_GOD_FILE_LOC_CAPS` doc-comment baseline SHA in `tools/check/src/ratchets/max-loc.ts` (`835ba9835 -> c05138cf8`)
 
-## Verification (Stage-1 off-GPU, 0 Chromium)
+## Verification
 
-- `pnpm --filter @arcward/tool-check test`
-- `pnpm exec biome check tools/check/src/ratchets/god-files-allowlist.json tools/check/src/ratchets/max-loc.ts`
-- `node tools/check/src/cli.ts` (`24/24` repo checks)
-- `env -u CI pnpm check --strict --browser=none`
+- Stage-1 (`0` Chromium, `5a36db971`): `env -u CI pnpm check --strict --browser=none` passed in `11 s` (`24/24` repo checks, `@arcward/tool-check` `33/33` test files / `238/238` tests, `biome check`).
+- Stage-2 (`origin/main@c05138cf8` merged in): `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check`.
