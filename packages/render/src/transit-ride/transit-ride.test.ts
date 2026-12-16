@@ -124,7 +124,7 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
 
   it('sizes coalesced sharedColorPass from internal targets, clears attachment view, and guards async init', async () => {
     expect(flag).toBe(TRANSIT_RIDE_FLAG);
-    expect(TRANSIT_RIDE_PASS_ORDER).toBe(328);
+    expect(TRANSIT_RIDE_PASS_ORDER).toBe(323);
 
     const { device, raw } = makeMockDevice();
     const pass = new TransitRidePass();

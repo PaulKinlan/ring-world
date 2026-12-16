@@ -11,7 +11,7 @@ import {
 import { windowBandPairCount } from '../sky/oneill.ts';
 
 export const SKY_TRAILS_FLAG = 'sky-trails';
-export const SKY_TRAILS_PASS_ORDER = PASS_ORDER.clouds + 38; // 348
+export const SKY_TRAILS_PASS_ORDER = PASS_ORDER.clouds + 43; // 353
 export const SKY_TRAILS_HDR_CAP = 2.4;
 
 export const SKY_TRAIL_MAX_NODES = 16;

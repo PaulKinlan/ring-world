@@ -15,14 +15,8 @@ import { stripCommentsPreserveStrings } from './no-aw-ui-hidden.ts';
 import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { listTs } from './workspace.ts';
 
-/** Legacy `PASS_ORDER.clouds + N` collisions on `origin/main` pending evacuation PRs. */
-export const LEGACY_CLOUD_OFFSET_COLLISIONS: Readonly<Record<number, readonly string[]>> = {
-  15: ['ecology', 'weather-terminator'],
-  18: ['signal-cairns', 'transit-ride'],
-  20: ['craft', 'weather'],
-  38: ['chord-arc', 'sky-trails'],
-  48: ['diamond-dust', 'warp-streaks'],
-};
+/** Legacy `PASS_ORDER.clouds + N` collision allowlist (ratcheted down to 0 collisions under #6814). */
+export const LEGACY_CLOUD_OFFSET_COLLISIONS: Readonly<Record<number, readonly string[]>> = {};
 
 function buildRenderPassAllowlist(
   featuresText: string,
