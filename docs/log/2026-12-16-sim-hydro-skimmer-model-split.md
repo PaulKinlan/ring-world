@@ -2,7 +2,7 @@
 
 - **Task / Issue:** `#7033` (Refs `#5374`)
 - **Branch:** `antigravity/sim-hydro-skimmer-model-split-7033`
-- **Base `origin/main`:** `6a83d259e` (branched from `356353134`, merged `origin/main@6a83d259e`)
+- **Base `origin/main`:** `cb94a7156` (branched from `356353134`, merged `origin/main@6a83d259e` & `origin/main@cb94a7156`)
 
 ## What changed
 
@@ -20,4 +20,5 @@ Split `packages/sim/src/hydro-skimmer/model.ts` (`1,191` LOC) into cohesive, str
 
 - `pnpm --filter @arcward/sim exec vitest run src/hydro-skimmer/`: `3/3` test files (`13/13` tests) passed (`eval+solveRiverSkimRun: norm=0.0111ms/call <= 0.05ms`; `2000-step solveRiverSkimRun: norm=0.1344ms <= 2.0ms`).
 - Stage-1 pre-merge (`351f7868b`): `pnpm check passed on 351f7868b in 71 s` (`env -u CI pnpm check --strict --browser=none`, `repo checks` `24/24`, `14/14` tasks incl. `@arcward/sim:test:node` `123 passed | 1 skipped (124)` / `951 passed | 1 skipped (952)`, `@arcward/web:test:node` `494/494` / `2,967/2,967`, `bundle-budget: passed`, `0` Chromium).
-- Stage-1 post-merge (`origin/main@6a83d259e`): running `env -u CI pnpm check --strict --browser=none`.
+- Stage-1 post-merge (`cf25fa02c`, `origin/main@6a83d259e`): `pnpm check passed on cf25fa02c in 83 s` (`env -u CI pnpm check --strict --browser=none`, `repo checks` `24/24`, `14/14` tasks incl. `@arcward/sim:test:node` `124 passed | 1 skipped (125)` / `953 passed | 1 skipped (954)`, `@arcward/web:test:node` `494/494` / `2,967/2,967`, `bundle-budget: passed`, `0` Chromium).
+- Stage-2 (`origin/main@cb94a7156`): full browser `pnpm install --frozen-lockfile && env -u CI pnpm check`.
