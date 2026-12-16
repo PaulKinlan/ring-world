@@ -6,6 +6,9 @@ now send and apply shared edits on `/w/`. **Paul’s two-device trial is pending
 player actually sees the other move, build and dig. [Dig delivery](https://github.com/PaulKinlan/ring-world/issues/6197)
 met the one-second delivery target in all 15 preview samples after [#6217](https://github.com/PaulKinlan/ring-world/pull/6217).
 That measurement stops before drawing the cut on screen.
+Shared Water House repairs on `/w/` landed on 16 December ([#6766](https://github.com/PaulKinlan/ring-world/issues/6766),
+[#6767](https://github.com/PaulKinlan/ring-world/issues/6767), [#6768](https://github.com/PaulKinlan/ring-world/issues/6768);
+`main` at `c8b5c312b`). Repair writes need an operator-provisioned grant, so everyone else is a spectator.
 See the [gap audit](2026-12-13-m4-shared-worlds-gap-audit.md) and [plan §4](../plan/2026-12-09-future-milestones.md).
 
 ## Paul’s two-device trial
@@ -33,11 +36,28 @@ preview for test edits and moderation. Check **what the other screen shows**, no
 5. **Read the ring.** In [Velvet Ridge](https://arcward.app/r/velvet-ridge?class=great) press
    **Shift+L**. Compare the ring history on both devices, then study a site inscription and check
    the decoder’s progress. A panel opening alone does not prove the ride or the survey works.
+6. **Repair together (preview only).** This needs an isolated preview whose Worker secret
+   `RING_REPAIR_GRANTS` grants A `collaborator` on Sill Weir and leaves B out
+   ([how grants work](../log/2026-12-16-gh-6767.md)). Never provision test grants on production.
+   On both open `/w/sill-weir/fon-bol/21.855,-29.768?flags=hero-landmarks,ring-repairs` on that preview
+   and walk to the Water House doorway. On A perform a repair step: B should see the step count
+   rise without refreshing. On B try a step: it should say **Read-only shared visit** and change
+   nothing. Finish the four steps on A; both should see the segment light and the shutter open.
+   Reload both: the repair should stay complete and play no second completion cue.
+
+### Two-minute version
+
+For a quick pass, do steps 1–3 only:
+A `/r/…` → **Explore with others** → **Enter shared world**; B opens the same `/w/…` link. Walk
+apart and back (both move?). B **Hide me**, reload (A cannot see B?), **Go Public**. Outside spawn,
+A **Shift+B**, **B** to place; B adds a neighbour. With `?flags=digging`, B **Q** at the ground; A
+sees the cut? Reload both: parts and cut still there? Note the time to each visible change.
 
 ## Evidence and budgets
 
 | Check | Result and limits |
 | --- | --- |
+| [Shared repairs, 16 Dec](../log/2026-12-16-gh-6902-m4-exit-refresh.md) on `c8b5c312b` | Automated only. Collector in local workerd + D1 + Durable Object: **11/11** tests, including two live clients notified, multi-player work totalled once, one completion across two simultaneous finishes, and visitor, spectator and wrong-ring denials. Web bridge: **13** files / **95** tests (`ring-repairs/`, `shared-world/`); [#6780](https://github.com/PaulKinlan/ring-world/pull/6780) browser check passed in headless Chromium. Not a preview or two-device run. |
 | [Entry](../log/2026-12-14-m4-5909-web-shared-world-entry.md) and [visibility](../log/2026-12-14-web-presence-default-visibility.md) | Solo remains the default. Two fresh preview clients joined shard 254/0 and received **6 and 5** pose frames by 3.5 s without pressing Go Public. Not an avatar rendering check. |
 | [Production recheck, 14 Dec 19:21 UTC](../log/2026-12-14-review-m4-exit-gate-refresh.md) | **Passed** in **7,174 ms** after the [visibility fix](../log/2026-12-14-fix-6198-two-player-smoke-visibility.md). Both stayed public without a click and counted two humans on shard 254/0. Poses sent/received: A **8/9**, B **9/6**. Read-only; no edit or rendering check. |
 | [Before the fix, 14 Dec](../log/2026-12-14-review-m4-exit-gate.md) | **Failed** (exit 1). Both saw two humans on shard 254/0, each sent and received five valid poses, and neither wrote content. The tool could not read visibility and clicked both toggles. `poseFramesBothWays` requires confirmed public state: [#6198](https://github.com/PaulKinlan/ring-world/issues/6198). |
@@ -56,6 +76,27 @@ Repeat the [smoke check](../ops/two-player-smoke.md) on the trial build. Keep pr
 pnpm --filter @arcward/tool-bench two-player 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1' --read-only
 ```
 
+Run edits only against an isolated stack. Local `pnpm dev` uses its own Miniflare D1 and turns
+on the write phase automatically:
+
+```sh
+pnpm dev
+pnpm --filter @arcward/tool-bench two-player 'http://127.0.0.1:5173/w/delvor-furraszen/ba-bil/-2.5,1'
+```
+
+The isolated two-client browser recheck on the current build is **pending**. The tool checks
+presence, poses and a cairn and dig round trip. It does not yet check reload, reconnect,
+spectator denial or shared repairs ([#7085](https://github.com/PaulKinlan/ring-world/issues/7085)),
+so those stay with the two-device trial.
+
+### Required for M4, and what can wait
+
+Required: steps 1–3 seen on two devices, the moderation pass below, and no production test
+writes. Shared repairs (step 6) are new: record them, but a failure there should become a
+follow-up rather than reopen meeting, building and digging. Travel and lore (steps 4–5) are M3
+features rechecked here. Avatar rendering quality, laptop GPU budgets and public repair
+membership belong to later work.
+
 ## Trial record
 
 Record the preview build, device pair, browsers, quality settings and time alongside these results.
@@ -67,6 +108,7 @@ Use separate disposable identities and record both directions where applicable.
 | Build and dig | Time to visible change, both contributions after reload, solo isolation | Pending |
 | Travel and lore | Ride and dismount, matching history and inscription | Pending |
 | Moderation | Report, rollback scope and independent work on a fresh client | Pending |
+| Repair together | Live step count on B, read-only refusal on B, both lit after completion and reload | Pending |
 
 ## Moderation and sign-off
 
