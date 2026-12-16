@@ -12,7 +12,7 @@ highlights:
   - "Vectorized SIMD batch terrain evaluation accelerates worldgen horizon cards and local grid queries across workers"
   - "42 oversized terrain, simulation, wildlife, audio, and render modules split cleanly with zero 2,000+ line files left"
 milestone: "M4"
-prs: [6858, 6860, 6866, 6869, 6870, 6872, 6874, 6878, 6882, 6935, 6944, 6947, 6954, 6956, 6960, 6967, 6971, 6973, 6977, 7003, 7007]
+prs: [6858, 6860, 6866, 6869, 6872, 6874, 6878, 6882, 6935, 6944, 6947, 6956, 6960, 6967, 6971, 6973, 6977, 7003, 7007]
 ---
 
 Opening a ring on a cold connection now fetches even less JavaScript before the first painted view appears. Initial page HTML and preload scripts sit at 71.1 kB gzipped across seven preload assets, lazy feature bundles dropped by 44% after deferring ambient soundscape banks and postcard stamps off the startup path, and build-time stripping trims unused styling and shader whitespace across the first-frame render graph.
