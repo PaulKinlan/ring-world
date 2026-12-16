@@ -1,5 +1,5 @@
 // Pure CPU state & uniform packer for `WarpStreaksPass` — pulse-drive boost overdrive
-// peripheral speed-lines & relativistic star-streaks (`?flags=warp-streaks`, order 358, Refs #736).
+// peripheral speed-lines & relativistic star-streaks (`?flags=warp-streaks`, order 359, Refs #736).
 // Zero per-frame heap allocations, strict NaN/Infinity guards, 0-draw fast-skip when walking,
 // slow, underground, disabled, or `prefers-reduced-motion: reduce`.
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
@@ -7,7 +7,7 @@ import { PASS_ORDER, type RingSpec } from '@arcward/core';
 /** Feature flag gating peripheral pulse-drive warp streaks (`?flags=warp-streaks`). */
 export const WARP_STREAKS_FLAG = 'warp-streaks';
 /** Render pass order: after all 3D atmosphere/craft passes (356), well before resolve (800). */
-export const WARP_STREAKS_PASS_ORDER = PASS_ORDER.clouds + 48;
+export const WARP_STREAKS_PASS_ORDER = PASS_ORDER.clouds + 49;
 /** Hue-preserving linear HDR output ceiling matching `WS_MAX_HDR` in `warp-streaks.wgsl`. */
 export const WARP_STREAKS_MAX_HDR = 2.6;
 
