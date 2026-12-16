@@ -38,21 +38,49 @@ const CRC_TABLE = (() => {
 
 function crc32(bytes: Uint8Array, start = 0, end = bytes.length): number {
   let c = 0xffffffff;
-  for (let i = start; i < end; i += 1) {
-    c = (c >>> 8) ^ (CRC_TABLE[(c ^ (bytes[i] ?? 0)) & 0xff] ?? 0);
+  const table = CRC_TABLE;
+  let i = start;
+  const limit4 = end - 3;
+  while (i < limit4) {
+    c = (c >>> 8) ^ (table[(c ^ (bytes[i] as number)) & 0xff] as number);
+    c = (c >>> 8) ^ (table[(c ^ (bytes[i + 1] as number)) & 0xff] as number);
+    c = (c >>> 8) ^ (table[(c ^ (bytes[i + 2] as number)) & 0xff] as number);
+    c = (c >>> 8) ^ (table[(c ^ (bytes[i + 3] as number)) & 0xff] as number);
+    i += 4;
+  }
+  while (i < end) {
+    c = (c >>> 8) ^ (table[(c ^ (bytes[i] as number)) & 0xff] as number);
+    i += 1;
   }
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function makeChunk(type: string, data: Uint8Array): Uint8Array {
+function writeBe32(out: Uint8Array, offset: number, val: number): void {
+  out[offset] = (val >>> 24) & 0xff;
+  out[offset + 1] = (val >>> 16) & 0xff;
+  out[offset + 2] = (val >>> 8) & 0xff;
+  out[offset + 3] = val & 0xff;
+}
+
+function makeStaticChunk(type: string, data: Uint8Array): Uint8Array {
   const out = new Uint8Array(12 + data.length);
-  const dv = new DataView(out.buffer);
-  dv.setUint32(0, data.length, false);
+  writeBe32(out, 0, data.length);
   for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
   out.set(data, 8);
-  dv.setUint32(8 + data.length, crc32(out, 4, 8 + data.length), false);
+  writeBe32(out, 8 + data.length, crc32(out, 4, 8 + data.length));
   return out;
 }
+
+const IHDR_CHUNK = (() => {
+  const ihdr = new Uint8Array(13);
+  writeBe32(ihdr, 0, CARD_WIDTH);
+  writeBe32(ihdr, 4, CARD_HEIGHT);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 3; // indexed color (PLTE)
+  return makeStaticChunk('IHDR', ihdr);
+})();
+
+const IEND_CHUNK = makeStaticChunk('IEND', new Uint8Array(0));
 
 function clamp01(v: number): number {
   return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -120,158 +148,143 @@ export function parseCardParams(searchParams: URLSearchParams): OgRenderParams {
 }
 
 // 5x7 uppercase ASCII bitmap font (columns packed as 7-bit bitmasks, MSB=bottom) for the bottom label.
+// biome-ignore format: compact 5x7 bitmap glyph table
 const GLYPHS: Readonly<Record<string, readonly number[]>> = {
-  A: [0x7e, 0x09, 0x09, 0x09, 0x7e],
-  B: [0x7f, 0x49, 0x49, 0x49, 0x36],
-  C: [0x3e, 0x41, 0x41, 0x41, 0x22],
-  D: [0x7f, 0x41, 0x41, 0x22, 0x1c],
-  E: [0x7f, 0x49, 0x49, 0x49, 0x41],
-  F: [0x7f, 0x09, 0x09, 0x09, 0x01],
-  G: [0x3e, 0x41, 0x49, 0x49, 0x7a],
-  H: [0x7f, 0x08, 0x08, 0x08, 0x7f],
-  I: [0x00, 0x41, 0x7f, 0x41, 0x00],
-  J: [0x20, 0x40, 0x41, 0x3f, 0x01],
-  K: [0x7f, 0x08, 0x14, 0x22, 0x41],
-  L: [0x7f, 0x40, 0x40, 0x40, 0x40],
-  M: [0x7f, 0x02, 0x0c, 0x02, 0x7f],
-  N: [0x7f, 0x04, 0x08, 0x10, 0x7f],
-  O: [0x3e, 0x41, 0x41, 0x41, 0x3e],
-  P: [0x7f, 0x09, 0x09, 0x09, 0x06],
-  Q: [0x3e, 0x41, 0x51, 0x21, 0x5e],
-  R: [0x7f, 0x09, 0x19, 0x29, 0x46],
-  S: [0x46, 0x49, 0x49, 0x49, 0x31],
-  T: [0x01, 0x01, 0x7f, 0x01, 0x01],
-  U: [0x3f, 0x40, 0x40, 0x40, 0x3f],
-  V: [0x1f, 0x20, 0x40, 0x20, 0x1f],
-  W: [0x3f, 0x40, 0x38, 0x40, 0x3f],
-  X: [0x63, 0x14, 0x08, 0x14, 0x63],
-  Y: [0x07, 0x08, 0x70, 0x08, 0x07],
-  Z: [0x61, 0x51, 0x49, 0x45, 0x43],
-  '0': [0x3e, 0x51, 0x49, 0x45, 0x3e],
-  '1': [0x00, 0x42, 0x7f, 0x40, 0x00],
-  '2': [0x42, 0x61, 0x51, 0x49, 0x46],
-  '3': [0x21, 0x41, 0x45, 0x4b, 0x31],
-  '4': [0x18, 0x14, 0x12, 0x7f, 0x10],
-  '5': [0x27, 0x45, 0x45, 0x45, 0x39],
-  '6': [0x3c, 0x4a, 0x49, 0x49, 0x30],
-  '7': [0x01, 0x71, 0x09, 0x05, 0x03],
-  '8': [0x36, 0x49, 0x49, 0x49, 0x36],
-  '9': [0x06, 0x49, 0x49, 0x29, 0x1e],
-  '-': [0x08, 0x08, 0x08, 0x08, 0x08],
-  ':': [0x00, 0x36, 0x36, 0x00, 0x00],
-  '.': [0x00, 0x60, 0x60, 0x00, 0x00],
-  '/': [0x20, 0x10, 0x08, 0x04, 0x02],
-  ' ': [0x00, 0x00, 0x00, 0x00, 0x00],
+  A: [0x7e, 0x09, 0x09, 0x09, 0x7e], B: [0x7f, 0x49, 0x49, 0x49, 0x36], C: [0x3e, 0x41, 0x41, 0x41, 0x22],
+  D: [0x7f, 0x41, 0x41, 0x22, 0x1c], E: [0x7f, 0x49, 0x49, 0x49, 0x41], F: [0x7f, 0x09, 0x09, 0x09, 0x01],
+  G: [0x3e, 0x41, 0x49, 0x49, 0x7a], H: [0x7f, 0x08, 0x08, 0x08, 0x7f], I: [0x00, 0x41, 0x7f, 0x41, 0x00],
+  J: [0x20, 0x40, 0x41, 0x3f, 0x01], K: [0x7f, 0x08, 0x14, 0x22, 0x41], L: [0x7f, 0x40, 0x40, 0x40, 0x40],
+  M: [0x7f, 0x02, 0x0c, 0x02, 0x7f], N: [0x7f, 0x04, 0x08, 0x10, 0x7f], O: [0x3e, 0x41, 0x41, 0x41, 0x3e],
+  P: [0x7f, 0x09, 0x09, 0x09, 0x06], Q: [0x3e, 0x41, 0x51, 0x21, 0x5e], R: [0x7f, 0x09, 0x19, 0x29, 0x46],
+  S: [0x46, 0x49, 0x49, 0x49, 0x31], T: [0x01, 0x01, 0x7f, 0x01, 0x01], U: [0x3f, 0x40, 0x40, 0x40, 0x3f],
+  V: [0x1f, 0x20, 0x40, 0x20, 0x1f], W: [0x3f, 0x40, 0x38, 0x40, 0x3f], X: [0x63, 0x14, 0x08, 0x14, 0x63],
+  Y: [0x07, 0x08, 0x70, 0x08, 0x07], Z: [0x61, 0x51, 0x49, 0x45, 0x43], '0': [0x3e, 0x51, 0x49, 0x45, 0x3e],
+  '1': [0x00, 0x42, 0x7f, 0x40, 0x00], '2': [0x42, 0x61, 0x51, 0x49, 0x46], '3': [0x21, 0x41, 0x45, 0x4b, 0x31],
+  '4': [0x18, 0x14, 0x12, 0x7f, 0x10], '5': [0x27, 0x45, 0x45, 0x45, 0x39], '6': [0x3c, 0x4a, 0x49, 0x49, 0x30],
+  '7': [0x01, 0x71, 0x09, 0x05, 0x03], '8': [0x36, 0x49, 0x49, 0x49, 0x36], '9': [0x06, 0x49, 0x49, 0x29, 0x1e],
+  '-': [0x08, 0x08, 0x08, 0x08, 0x08], ':': [0x00, 0x36, 0x36, 0x00, 0x00], '.': [0x00, 0x60, 0x60, 0x00, 0x00],
+  '/': [0x20, 0x10, 0x08, 0x04, 0x02], ' ': [0x00, 0x00, 0x00, 0x00, 0x00],
 };
 
 const PALETTE_IDX_AMBER = 208;
 const PALETTE_IDX_TEXT = 209;
 const PALETTE_IDX_DIM = 210;
 
-function buildPalette(params: OgRenderParams): {
-  plte: Uint8Array;
+const GLYPH_LUT = (() => {
+  const lut = new Uint8Array(128 * 5);
+  for (const [ch, cols] of Object.entries(GLYPHS)) {
+    const code = ch.charCodeAt(0);
+    if (code < 128) {
+      for (let gx = 0; gx < 5; gx += 1) lut[code * 5 + gx] = cols[gx] ?? 0;
+    }
+  }
+  return lut;
+})();
+
+function writePaletteInto(
+  plte: Uint8Array,
+  params: OgRenderParams,
+): {
   dayFactor: number;
   twilightFactor: number;
 } {
-  const plte = new Uint8Array(256 * 3);
-  const setColor = (idx: number, r: number, g: number, b: number) => {
-    const o = idx * 3;
-    plte[o] = clampByte(r);
-    plte[o + 1] = clampByte(g);
-    plte[o + 2] = clampByte(b);
-  };
-
   // Smooth noon peak at t=0.5, night at t=0.0/1.0, dusk/dawn near 0.25/0.75.
   const sunCos = -Math.cos(params.t * Math.PI * 2);
   const dayFactor = clamp01((sunCos + 0.15) / 1.15);
   const twilightFactor = Math.exp(-(((sunCos - 0.05) / 0.28) ** 2));
   const atmo = clamp01(params.atmosphereDensity);
-  const [sr, sg, sb] = params.starRgb;
+  const sr = params.starRgb[0];
+  const sg = params.starRgb[1];
+  const sb = params.starRgb[2];
+  const srNorm = sr / 255;
+  const sgNorm = sg / 255;
+  const sbNorm = sb / 255;
 
   // 0..63: Sky vertical gradient (zenith -> horizon)
-  const nightZenith: readonly [number, number, number] = [6, 9, 18];
-  const nightHoriz: readonly [number, number, number] = [14, 22, 38];
-  const dayZenith: readonly [number, number, number] = [
-    lerp(8, 34 * (sr / 255), atmo),
-    lerp(12, 88 * (sg / 255), atmo),
-    lerp(22, 168 * (sb / 255), atmo),
-  ];
-  const dayHoriz: readonly [number, number, number] = [
-    lerp(16, 155 * (sr / 255), atmo),
-    lerp(24, 198 * (sg / 255), atmo),
-    lerp(40, 238 * (sb / 255), atmo),
-  ];
-  const duskHoriz: readonly [number, number, number] = [
-    190 * (sr / 255) * atmo,
-    92 * (sg / 255) * atmo,
-    58 * (sb / 255) * atmo,
-  ];
+  const dzR = lerp(8, 34 * srNorm, atmo);
+  const dzG = lerp(12, 88 * sgNorm, atmo);
+  const dzB = lerp(22, 168 * sbNorm, atmo);
+  const dhR = lerp(16, 155 * srNorm, atmo);
+  const dhG = lerp(24, 198 * sgNorm, atmo);
+  const dhB = lerp(40, 238 * sbNorm, atmo);
+  const zr = lerp(6, dzR, dayFactor);
+  const zg = lerp(9, dzG, dayFactor);
+  const zb = lerp(18, dzB, dayFactor);
+  const hr = lerp(14, dhR, dayFactor) + 190 * srNorm * atmo * twilightFactor * 0.65;
+  const hg = lerp(22, dhG, dayFactor) + 92 * sgNorm * atmo * twilightFactor * 0.55;
+  const hb = lerp(38, dhB, dayFactor) + 58 * sbNorm * atmo * twilightFactor * 0.4;
 
   for (let i = 0; i < 64; i += 1) {
-    const v = i / 63;
-    const hPow = v ** 1.55;
-    const zr = lerp(nightZenith[0], dayZenith[0], dayFactor);
-    const zg = lerp(nightZenith[1], dayZenith[1], dayFactor);
-    const zb = lerp(nightZenith[2], dayZenith[2], dayFactor);
-    const hr = lerp(nightHoriz[0], dayHoriz[0], dayFactor) + duskHoriz[0] * twilightFactor * 0.65;
-    const hg = lerp(nightHoriz[1], dayHoriz[1], dayFactor) + duskHoriz[1] * twilightFactor * 0.55;
-    const hb = lerp(nightHoriz[2], dayHoriz[2], dayFactor) + duskHoriz[2] * twilightFactor * 0.4;
-    setColor(i, lerp(zr, hr, hPow), lerp(zg, hg, hPow), lerp(zb, hb, hPow));
+    const hPow = (i / 63) ** 1.55;
+    const o = i * 3;
+    plte[o] = clampByte(lerp(zr, hr, hPow));
+    plte[o + 1] = clampByte(lerp(zg, hg, hPow));
+    plte[o + 2] = clampByte(lerp(zb, hb, hPow));
   }
 
   // 64..111: Overhead Ring Arch tones (dark shadow rim -> lit ocean/land band -> luminous glare)
+  const lit = 0.28 + 0.72 * Math.max(dayFactor, 0.2);
   for (let i = 0; i < 48; i += 1) {
     const v = i / 47;
     const oceanMix = params.oceanFraction * (0.4 + 0.6 * Math.sin(v * Math.PI));
-    const baseR = lerp(24, lerp(110, 74, oceanMix) * (sr / 255), v);
-    const baseG = lerp(30, lerp(136, 138, oceanMix) * (sg / 255), v);
-    const baseB = lerp(44, lerp(150, 206, oceanMix) * (sb / 255), v);
-    const lit = 0.28 + 0.72 * Math.max(dayFactor, 0.2);
-    setColor(64 + i, baseR * lit, baseG * lit, baseB * lit);
+    const o = (64 + i) * 3;
+    plte[o] = clampByte(lerp(24, lerp(110, 74, oceanMix) * srNorm, v) * lit);
+    plte[o + 1] = clampByte(lerp(30, lerp(136, 138, oceanMix) * sgNorm, v) * lit);
+    plte[o + 2] = clampByte(lerp(44, lerp(150, 206, oceanMix) * sbNorm, v) * lit);
   }
 
   // 112..143: Terrain hills / ocean horizon silhouette
   for (let i = 0; i < 32; i += 1) {
     const v = i / 31;
     const waterTint = v > 0.5 ? params.oceanFraction : 0;
-    const r = lerp(12, 46 + 18 * dayFactor, v) * (1 - waterTint * 0.25);
-    const g = lerp(18, 66 + 42 * dayFactor, v);
-    const b = lerp(28, 52 + 60 * dayFactor, v) + waterTint * (40 + 70 * dayFactor);
-    setColor(112 + i, r, g, b);
+    const o = (112 + i) * 3;
+    plte[o] = clampByte(lerp(12, 46 + 18 * dayFactor, v) * (1 - waterTint * 0.25));
+    plte[o + 1] = clampByte(lerp(18, 66 + 42 * dayFactor, v));
+    plte[o + 2] = clampByte(lerp(28, 52 + 60 * dayFactor, v) + waterTint * (40 + 70 * dayFactor));
   }
 
   // 144..175: Soft radial star/solar halo blending smoothly from mid sky into bright star core
-  const skyMidR = lerp(nightHoriz[0], lerp(dayZenith[0], dayHoriz[0], 0.48), dayFactor);
-  const skyMidG = lerp(nightHoriz[1], lerp(dayZenith[1], dayHoriz[1], 0.48), dayFactor);
-  const skyMidB = lerp(nightHoriz[2], lerp(dayZenith[2], dayHoriz[2], 0.48), dayFactor);
+  const skyMidR = lerp(14, lerp(dzR, dhR, 0.48), dayFactor);
+  const skyMidG = lerp(22, lerp(dzG, dhG, 0.48), dayFactor);
+  const skyMidB = lerp(38, lerp(dzB, dhB, 0.48), dayFactor);
   for (let i = 0; i < 32; i += 1) {
     const v = i / 31;
-    const core = v * v;
-    setColor(
-      144 + i,
-      lerp(skyMidR, sr, core * 0.85 + v * 0.15),
-      lerp(skyMidG, sg, core * 0.85 + v * 0.15),
-      lerp(skyMidB, sb, core * 0.85 + v * 0.15),
-    );
+    const tCore = v * v * 0.85 + v * 0.15;
+    const o = (144 + i) * 3;
+    plte[o] = clampByte(lerp(skyMidR, sr, tCore));
+    plte[o + 1] = clampByte(lerp(skyMidG, sg, tCore));
+    plte[o + 2] = clampByte(lerp(skyMidB, sb, tCore));
   }
 
   // 176..207: Scrim bottom card bar (#070a10 gradient)
   for (let i = 0; i < 32; i += 1) {
     const v = i / 31;
-    setColor(176 + i, lerp(14, 7, v), lerp(20, 10, v), lerp(32, 16, v));
+    const o = (176 + i) * 3;
+    plte[o] = clampByte(lerp(14, 7, v));
+    plte[o + 1] = clampByte(lerp(20, 10, v));
+    plte[o + 2] = clampByte(lerp(32, 16, v));
   }
 
-  setColor(PALETTE_IDX_AMBER, 232, 184, 109);
-  setColor(PALETTE_IDX_TEXT, 246, 248, 252);
-  setColor(PALETTE_IDX_DIM, 198, 208, 224);
+  plte[PALETTE_IDX_AMBER * 3] = 232;
+  plte[PALETTE_IDX_AMBER * 3 + 1] = 184;
+  plte[PALETTE_IDX_AMBER * 3 + 2] = 109;
+  plte[PALETTE_IDX_TEXT * 3] = 246;
+  plte[PALETTE_IDX_TEXT * 3 + 1] = 248;
+  plte[PALETTE_IDX_TEXT * 3 + 2] = 252;
+  plte[PALETTE_IDX_DIM * 3] = 198;
+  plte[PALETTE_IDX_DIM * 3 + 1] = 208;
+  plte[PALETTE_IDX_DIM * 3 + 2] = 224;
 
   // 211..223: Starfield intensities
   for (let i = 0; i < 13; i += 1) {
     const lum = 120 + i * 11;
-    setColor(211 + i, lum * (sr / 255), lum * (sg / 255), lum);
+    const o = (211 + i) * 3;
+    plte[o] = clampByte(lum * srNorm);
+    plte[o + 1] = clampByte(lum * sgNorm);
+    plte[o + 2] = clampByte(lum);
   }
 
-  return { plte, dayFactor, twilightFactor };
+  return { dayFactor, twilightFactor };
 }
 
 function drawTextBitmap(
@@ -283,14 +296,14 @@ function drawTextBitmap(
   scale: number,
   colorIdx: number,
 ): void {
-  const upper = text.toUpperCase();
   let cursorX = startX;
-  for (let c = 0; c < upper.length; c += 1) {
-    const ch = upper[c] ?? ' ';
-    const glyph = Object.hasOwn(GLYPHS, ch) ? GLYPHS[ch] : GLYPHS[' '];
-    if (!glyph) continue;
+  for (let c = 0; c < text.length; c += 1) {
+    let code = text.charCodeAt(c);
+    if (code >= 97 && code <= 122) code -= 32;
+    const base = code < 128 ? code * 5 : 32 * 5;
     for (let gx = 0; gx < 5; gx += 1) {
-      const col = glyph[gx] ?? 0;
+      const col = GLYPH_LUT[base + gx] ?? 0;
+      if (col === 0) continue;
       for (let gy = 0; gy < 7; gy += 1) {
         if ((col & (1 << gy)) === 0) continue;
         for (let sy = 0; sy < scale; sy += 1) {
@@ -319,47 +332,44 @@ async function zlibCompress(raw: Uint8Array): Promise<Uint8Array> {
 
 function sanitizeRenderParams(raw: OgRenderParams | null | undefined): OgRenderParams {
   const p = raw && typeof raw === 'object' ? raw : undefined;
-  const ringClass = normalizePreviewRingClass(p?.ringClass);
   const rawT = typeof p?.t === 'number' && Number.isFinite(p.t) ? p.t : 0.5;
-  const t = ((rawT % 1) + 1) % 1;
-  const radiusKm =
-    typeof p?.radiusKm === 'number' && Number.isFinite(p.radiusKm) && p.radiusKm > 0
-      ? Math.max(1, Math.min(10_000_000, p.radiusKm))
-      : 347_000;
-  const widthKm =
-    typeof p?.widthKm === 'number' && Number.isFinite(p.widthKm) && p.widthKm > 0
-      ? Math.max(1, Math.min(1_000_000, p.widthKm))
-      : 14_400;
   const rawRgb = p?.starRgb;
-  const starRgb: readonly [number, number, number] =
-    Array.isArray(rawRgb) && rawRgb.length >= 3
-      ? [
-          typeof rawRgb[0] === 'number' && Number.isFinite(rawRgb[0]) ? clampByte(rawRgb[0]) : 255,
-          typeof rawRgb[1] === 'number' && Number.isFinite(rawRgb[1]) ? clampByte(rawRgb[1]) : 240,
-          typeof rawRgb[2] === 'number' && Number.isFinite(rawRgb[2]) ? clampByte(rawRgb[2]) : 210,
-        ]
-      : [255, 240, 210];
-  const atmosphereDensity =
-    typeof p?.atmosphereDensity === 'number' && Number.isFinite(p.atmosphereDensity)
-      ? Math.max(0, Math.min(2, p.atmosphereDensity))
-      : 1;
-  const oceanFraction =
-    typeof p?.oceanFraction === 'number' && Number.isFinite(p.oceanFraction)
-      ? Math.max(0, Math.min(1, p.oceanFraction))
-      : 0.45;
-  const seed = typeof p?.seed === 'number' && Number.isFinite(p.seed) ? p.seed >>> 0 : 0x1a2b3c4d;
-  const verifiedTitle =
-    typeof p?.verifiedTitle === 'string' && p.verifiedTitle.length > 0 ? p.verifiedTitle : null;
   return {
-    ringClass,
-    t,
-    radiusKm,
-    widthKm,
-    starRgb,
-    atmosphereDensity,
-    oceanFraction,
-    seed,
-    verifiedTitle,
+    ringClass: normalizePreviewRingClass(p?.ringClass),
+    t: ((rawT % 1) + 1) % 1,
+    radiusKm:
+      typeof p?.radiusKm === 'number' && Number.isFinite(p.radiusKm) && p.radiusKm > 0
+        ? Math.max(1, Math.min(10_000_000, p.radiusKm))
+        : 347_000,
+    widthKm:
+      typeof p?.widthKm === 'number' && Number.isFinite(p.widthKm) && p.widthKm > 0
+        ? Math.max(1, Math.min(1_000_000, p.widthKm))
+        : 14_400,
+    starRgb:
+      Array.isArray(rawRgb) && rawRgb.length >= 3
+        ? [
+            typeof rawRgb[0] === 'number' && Number.isFinite(rawRgb[0])
+              ? clampByte(rawRgb[0])
+              : 255,
+            typeof rawRgb[1] === 'number' && Number.isFinite(rawRgb[1])
+              ? clampByte(rawRgb[1])
+              : 240,
+            typeof rawRgb[2] === 'number' && Number.isFinite(rawRgb[2])
+              ? clampByte(rawRgb[2])
+              : 210,
+          ]
+        : [255, 240, 210],
+    atmosphereDensity:
+      typeof p?.atmosphereDensity === 'number' && Number.isFinite(p.atmosphereDensity)
+        ? Math.max(0, Math.min(2, p.atmosphereDensity))
+        : 1,
+    oceanFraction:
+      typeof p?.oceanFraction === 'number' && Number.isFinite(p.oceanFraction)
+        ? Math.max(0, Math.min(1, p.oceanFraction))
+        : 0.45,
+    seed: typeof p?.seed === 'number' && Number.isFinite(p.seed) ? p.seed >>> 0 : 0x1a2b3c4d,
+    verifiedTitle:
+      typeof p?.verifiedTitle === 'string' && p.verifiedTitle.length > 0 ? p.verifiedTitle : null,
   };
 }
 
@@ -369,7 +379,8 @@ function sanitizeRenderParams(raw: OgRenderParams | null | undefined): OgRenderP
  */
 export async function renderOgCardPng(rawParams: OgRenderParams): Promise<Uint8Array> {
   const params = sanitizeRenderParams(rawParams);
-  const { plte, dayFactor } = buildPalette(params);
+  const plte = new Uint8Array(256 * 3);
+  const { dayFactor } = writePaletteInto(plte, params);
   const rowStride = 1 + CARD_WIDTH;
   const raw = new Uint8Array(rowStride * CARD_HEIGHT);
 
@@ -544,32 +555,31 @@ export async function renderOgCardPng(rawParams: OgRenderParams): Promise<Uint8A
     PALETTE_IDX_DIM,
   );
 
-  // Build valid IHDR (13B) + PLTE (768B) + IDAT + IEND chunks.
-  const ihdr = new Uint8Array(13);
-  const ihdrDv = new DataView(ihdr.buffer);
-  ihdrDv.setUint32(0, CARD_WIDTH, false);
-  ihdrDv.setUint32(4, CARD_HEIGHT, false);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 3; // indexed color (PLTE)
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
+  // Build valid PNG directly into final output buffer (PNG_SIG + IHDR + PLTE + IDAT + IEND).
   const idatBytes = await zlibCompress(raw);
-  const chunks = [
-    PNG_SIG,
-    makeChunk('IHDR', ihdr),
-    makeChunk('PLTE', plte),
-    makeChunk('IDAT', idatBytes),
-    makeChunk('IEND', new Uint8Array(0)),
-  ];
-  let total = 0;
-  for (const ch of chunks) total += ch.length;
-  const out = new Uint8Array(total);
+  const plteLen = plte.length;
+  const idatLen = idatBytes.byteLength;
+  const out = new Uint8Array(
+    8 + IHDR_CHUNK.length + 12 + plteLen + 12 + idatLen + IEND_CHUNK.length,
+  );
   let pos = 0;
-  for (const ch of chunks) {
-    out.set(ch, pos);
-    pos += ch.length;
-  }
+  out.set(PNG_SIG, pos);
+  pos += PNG_SIG.length;
+  out.set(IHDR_CHUNK, pos);
+  pos += IHDR_CHUNK.length;
+
+  writeBe32(out, pos, plteLen);
+  out.set([80, 76, 84, 69], pos + 4);
+  out.set(plte, pos + 8);
+  writeBe32(out, pos + 8 + plteLen, crc32(out, pos + 4, pos + 8 + plteLen));
+  pos += 12 + plteLen;
+
+  writeBe32(out, pos, idatLen);
+  out.set([73, 68, 65, 84], pos + 4);
+  out.set(idatBytes, pos + 8);
+  writeBe32(out, pos + 8 + idatLen, crc32(out, pos + 4, pos + 8 + idatLen));
+  pos += 12 + idatLen;
+
+  out.set(IEND_CHUNK, pos);
   return out;
 }
