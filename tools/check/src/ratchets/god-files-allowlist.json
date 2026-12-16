@@ -280,7 +280,6 @@
   "packages/sim/src/craft/system.ts": 697,
   "packages/sim/src/craft/wasm/live.ts": 806,
   "packages/sim/src/echo-stones/log.ts": 778,
-  "packages/sim/src/fauna/state.ts": 1505,
   "packages/sim/src/field-notes/facts.ts": 964,
   "packages/sim/src/gear/system.ts": 897,
   "packages/sim/src/hull-walk/controller.ts": 785,
