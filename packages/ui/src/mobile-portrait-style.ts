@@ -72,11 +72,11 @@ export const MOBILE_PORTRAIT_CSS = `
       calc(100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))))
     );
   }
-  .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions)) .aw-top-left,
-  .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty):not(.aw-p-audio-captions)) .aw-top-right {
+  .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty)) .aw-top-left,
+  .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty)) .aw-top-right {
     max-height: max(
       120px,
-      calc(100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))) - 100px)
+      calc(100dvh - 34px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))) - 180px)
     );
   }
   .aw-ui:has(
@@ -118,7 +118,7 @@ export const MOBILE_PORTRAIT_CSS = `
     )
     .aw-bottom-left {
     max-height: min(
-      100px,
+      180px,
       max(
         80px,
         calc(100dvh - 154px - min(260px, max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))))
