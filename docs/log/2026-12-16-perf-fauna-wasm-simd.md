@@ -37,3 +37,13 @@ Vectorize `packages/render/src/fauna/wasm/batch-kernel.wat` (`2,451 B`, `0` SIMD
 - `biome check --write`: `4` files clean.
 - `node packages/render/src/fauna/wasm/build.ts --check`: passed (`3,462 B <= 4,096 B`).
 - `pnpm --filter @arcward/render exec vitest run --project node src/fauna/`: `7/7` test files, `46/46` tests passed (`952 ms`).
+
+## Stage-2 Visual Ref Gate (`@arcward/tool-bench test:browser`, `apple · metal-3`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser`: **`17/17` tests passed** (`23.55s`):
+  - `ref-first-light`: `0.02%` changed (`mean Δ=0.18`)
+  - `ref-from-the-ridge`: `1.24%` changed (`mean Δ=0.67`)
+  - `ref-high-day`: `0.67%` changed (`mean Δ=2.96`)
+  - `ref-into-the-ground`: `0.03%` changed (`mean Δ=3.35`)
+  - `ref-into-the-star`: `0.17%` changed (`mean Δ=0.26`)
+  - `ref-long-dusk`: `0.04%` changed (`mean Δ=0.18`)
+  - `ref-under-the-plate`: `0.02%` changed (`mean Δ=0.34`)
