@@ -341,9 +341,7 @@ export const system: System = {
       resetRuntimeOnRingDetach(world);
       return;
     }
-    if (!Number.isFinite(dtS) || dtS <= 0) {
-      return;
-    }
+    if (!Number.isFinite(dtS) || dtS <= 0) return;
 
     const rt = getOrCreateRuntime(world, ring);
 
