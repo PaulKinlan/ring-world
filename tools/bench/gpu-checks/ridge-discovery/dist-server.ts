@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { build as viteBuild } from 'vite';
 
-export interface StaticWebServer {
+interface StaticWebServer {
   readonly url: string;
   close(): Promise<void>;
 }
