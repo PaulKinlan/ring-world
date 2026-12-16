@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web(sky-trails): move Sky Trails hotkey from Alt+Shift+L to Alt+Shift+]`
 
 - **Task:** `#6934` (`bug`, `size-S`, `found`)
-- **Branch:** `antigravity/fix-sky-trails-hotkey-6934` (`origin/main` @ `1cbdfb30d`)
+- **Branch:** `antigravity/fix-sky-trails-hotkey-6934` (`origin/main` @ `d1515554e`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Resolve the `Alt+Shift+L` collision between Explore Modes (`apps/web/src/living-explore/boot.ts`, `controls-guide/bindings.ts`) and Sky Trails (`apps/web/src/sky-trails/boot.ts`) by moving Sky Trails onto an audited, repo-wide collision-free `Alt+Shift+]` (`BracketRight`) shortcut without touching `apps/web/src/controls-guide/**`.
 
@@ -17,6 +17,7 @@
 - `apps/web/src/sky-trails/boot.ts`: updated `SKY_TRAILS_HOTKEY_CODE` from `'KeyL'` to `'BracketRight'`, added `SKY_TRAILS_HOTKEY_LABEL = 'Alt+Shift+]'`, updated pill button label, `aria-keyshortcuts`, `aria-label`, and JSDoc/header comments.
 - `apps/web/src/flags/sky-trails.ts`: updated comment & `turnsOn` description from `Alt+Shift+L` to `Alt+Shift+]`.
 - `apps/web/src/sky-trails/trails.test.ts`: updated hotkey guard assertions to `Alt+Shift+]` (`BracketRight`), verified `aria-keyshortcuts` & `aria-label`, and added regression test asserting `Alt+Shift+L` (`KeyL`) does not trigger or `preventDefault()` Sky Trails.
+- `README.md`: synced generated `sky-trails` row in the flags table (`pnpm --filter @arcward/web flags:doc`).
 
 ## Checks
 
