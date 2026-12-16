@@ -35,3 +35,5 @@ Refs `#5376`, Closes `#6786`.
   - `pnpm exec biome check packages/render/src/waterfalls/wasm packages/render/src/waterfalls/wasm.test.ts` (5 files clean).
   - `pnpm --filter @arcward/render typecheck` (passed).
   - `pnpm --filter @arcward/render exec vitest run --project node src/waterfalls/ src/wasm-idle.test.ts` (8 files, 50 tests passed).
+- **Stage-2 Hardware Visual Gate (`apple · metal-3`):**
+  - `env -u CI pnpm --filter @arcward/tool-bench test:browser`: **17/17** passed (`24.02 s`; `ref-first-light` `0.02%`, `ref-from-the-ridge` `1.24%`, `ref-high-day` `0.97%`, `ref-into-the-ground` `0.07%`, `ref-into-the-star` `0.17%`, `ref-long-dusk` `0.04%`, `ref-under-the-plate` `0.14%`).
