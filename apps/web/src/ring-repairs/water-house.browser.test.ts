@@ -446,8 +446,14 @@ describe('water-house encounter browser integration (#6499)', () => {
     const arrival = document.createElement('div');
     arrival.style.minHeight = `${458 - topLeft.getBoundingClientRect().height}px`;
     topLeft.append(arrival);
+    // Leave space below the encounter for Time and the route caption.
+    const caption = document.createElement('div');
+    caption.style.minHeight = '60px';
+    bottomLeft?.append(caption);
     const card = wh.getBoundingClientRect();
+    expect(card.top).toBeGreaterThanOrEqual(0);
     expect(card.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(privacy.getBoundingClientRect().height).toBeGreaterThan(0);
     expect(card.top).toBeGreaterThanOrEqual(privacy.getBoundingClientRect().bottom);
     expect(privacy.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       topLeft.getBoundingClientRect().bottom,
