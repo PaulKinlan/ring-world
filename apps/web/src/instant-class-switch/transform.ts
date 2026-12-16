@@ -14,6 +14,7 @@ import { addressFromView, tAt, timeForT } from '../world.ts';
 export { appendKeptQueryExtras, type KeptQueryParams };
 
 export interface HotSwapTransformInput {
+  readonly flags?: readonly string[];
   readonly oldSpec: RingSpec;
   readonly newSpec: RingSpec;
   readonly pos: RingPos;
@@ -112,14 +113,14 @@ export function computeHotSwapTransform(input: HotSwapTransformInput): HotSwapTr
   const safeTimeS = finiteOr(safeInput.lastTimeS as number, 0);
   let rawFraction = 0;
   try {
-    rawFraction = tAt(oldSpec as RingSpec, rawPos, safeTimeS);
+    rawFraction = tAt(oldSpec as RingSpec, rawPos, safeTimeS, safeInput.flags);
   } catch {
     rawFraction = 0;
   }
   const dayFraction = Number.isFinite(rawFraction) ? floorMod(rawFraction, 1) : 0;
   let rawNewTimeS = 0;
   try {
-    rawNewTimeS = timeForT(newSpec as RingSpec, spawn, dayFraction);
+    rawNewTimeS = timeForT(newSpec as RingSpec, spawn, dayFraction, safeInput.flags);
   } catch {
     rawNewTimeS = 0;
   }
@@ -147,6 +148,7 @@ export function computeHotSwapTransform(input: HotSwapTransformInput): HotSwapTr
 }
 
 export interface BuildHotSwapAddressInput {
+  readonly flags?: readonly string[];
   readonly spec: RingSpec;
   readonly correctedOverrides: RingOverrides;
   readonly currentAddress: WorldAddress;
@@ -162,11 +164,12 @@ export function buildHotSwapAddress(input: BuildHotSwapAddressInput): WorldAddre
     overrides: input.correctedOverrides,
   };
   if (base.gen === input.spec.gen) delete base.gen;
-  return addressFromView(input.spec, base, {
-    pos: input.spawn,
-    look: input.look,
-    timeS: input.timeS,
-  });
+  return addressFromView(
+    input.spec,
+    base,
+    { pos: input.spawn, look: input.look, timeS: input.timeS },
+    input.flags,
+  );
 }
 
 /**

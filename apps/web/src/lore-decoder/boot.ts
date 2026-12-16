@@ -34,8 +34,12 @@ import { yieldToMain } from '../skeleton/frame-yield.ts';
 import { createLoreWhisperPill } from './clue-ui.ts';
 import {
   type CompassEchoStoneTarget,
+  type CompassExperienceTarget,
   resolveCompassPipTarget,
   sanitizeEchoStoneTargets,
+  sanitizeExperienceTargets,
+  WORLD_EXPERIENCE_TARGETS_EVENT,
+  WORLD_EXPERIENCE_TARGETS_READY_EVENT,
 } from './compass-pip.ts';
 import { createLoreJourneyBridge } from './journey-bridge.ts';
 import {
@@ -377,6 +381,7 @@ export function attachLoreDecoder(
   let localRenderItems: LoreInscriptionRenderItem[] = [];
   let localHeroLandmarks: readonly HeroLandmarkSite[] = [];
   let localEchoStones: CompassEchoStoneTarget[] = [];
+  let localExperienceSites: CompassExperienceTarget[] = [];
   let lastCompassSig = '';
   let lastCompassDetail: CompassTargetDetail = { bearingDeg: null };
   let hasLastScan = false;
@@ -447,6 +452,7 @@ export function attachLoreDecoder(
     localRenderItems = [];
     localHeroLandmarks = [];
     localEchoStones = [];
+    localExperienceSites = [];
     modelSiteTileCache.clear();
     lastWhisperAtMs = Number.NEGATIVE_INFINITY;
     journeyBridge.onHydrateBegin();
@@ -525,6 +531,7 @@ export function attachLoreDecoder(
         journeyClue: journeyBridge.getJourneyClue(),
         heroLandmarks: localHeroLandmarks,
         echoStones: localEchoStones,
+        experienceSites: localExperienceSites,
         studiedSiteIds: new Set(progress.studiedSites),
         sanitizePos: sanitizeRingPos,
         safeDeltaS: safeLoreDeltaS,
@@ -912,10 +919,18 @@ export function attachLoreDecoder(
   };
 
   const onFirstLightNext = (ev: Event): void => journeyBridge.onFirstLightNext(ev);
+  const onFirstLightClueSeed = (ev: Event): void => journeyBridge.onFirstLightDismissSeed(ev);
   const onOpenJourneyClue = (): void => journeyBridge.onOpenJourneyClue();
   const onCompassReady = (): void => {
-    if (stopped || !doc) return;
-    emitEvent(doc, COMPASS_TARGET_EVENT, lastCompassDetail);
+    if (!stopped && doc) emitEvent(doc, COMPASS_TARGET_EVENT, lastCompassDetail);
+  };
+  const onExperienceTargets = (ev: Event): void => {
+    if (stopped || !ev) return;
+    localExperienceSites = sanitizeExperienceTargets(
+      (ev as CustomEvent<unknown>).detail,
+      currentKey,
+    );
+    syncCompassTarget(false);
   };
   const onEchoStones = (ev: Event): void => {
     if (stopped || !ev) return;
@@ -943,14 +958,22 @@ export function attachLoreDecoder(
     syncCompassTarget(false);
   };
 
-  doc?.addEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
-  doc?.addEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
-  doc?.addEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener);
-  doc?.addEventListener(COMPASS_READY_EVENT, onCompassReady as EventListener);
-  doc?.addEventListener(ECHO_STONES_EVENT, onEchoStones as EventListener);
-  win?.addEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener);
-  win?.addEventListener('first-light:next', onFirstLightNext as EventListener);
-  win?.addEventListener('keydown', onKeyDown as EventListener);
+  const docPairs: readonly (readonly [string, EventListener])[] = [
+    [SCRIPT_DECODER_READY_EVENT, onReady as EventListener],
+    [SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener],
+    [LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener],
+    [COMPASS_READY_EVENT, onCompassReady as EventListener],
+    [ECHO_STONES_EVENT, onEchoStones as EventListener],
+    [WORLD_EXPERIENCE_TARGETS_EVENT, onExperienceTargets as EventListener],
+  ];
+  const winPairs: readonly (readonly [string, EventListener])[] = [
+    [LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener],
+    ['first-light:next', onFirstLightNext as EventListener],
+    ['first-light:clue-seed', onFirstLightClueSeed as EventListener],
+    ['keydown', onKeyDown as EventListener],
+  ];
+  for (const [t, fn] of docPairs) doc?.addEventListener(t, fn);
+  for (const [t, fn] of winPairs) win?.addEventListener(t, fn);
   reducedMql?.addEventListener?.('change', onReducedMotionChange);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
@@ -972,20 +995,15 @@ export function attachLoreDecoder(
     }
   });
 
-  const timer =
-    intervalMs > 0
-      ? setInterval(() => {
-          refreshNow(false);
-        }, intervalMs)
-      : undefined;
+  const timer = intervalMs > 0 ? setInterval(() => refreshNow(false), intervalMs) : undefined;
 
   hydrateRing(app.spec, app.address?.ring ?? 'ring');
-  if (safeOpts.deferInitialScan) {
-    scheduleInitialScan();
-  } else {
-    refreshNowInternal(true, false);
+  if (safeOpts.deferInitialScan) scheduleInitialScan();
+  else refreshNowInternal(true, false);
+  if (doc) {
+    emitEvent(doc, ECHO_STONES_READY_EVENT, undefined);
+    emitEvent(doc, WORLD_EXPERIENCE_TARGETS_READY_EVENT, undefined);
   }
-  if (doc) emitEvent(doc, ECHO_STONES_READY_EVENT, undefined);
 
   return {
     get dialogOpen() {
@@ -1005,26 +1023,8 @@ export function attachLoreDecoder(
       if (timer !== undefined) safeCall(() => clearInterval(timer));
       safeCall(offRing);
       safeCall(offSim);
-      safeCall(() =>
-        doc?.removeEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener),
-      );
-      safeCall(() =>
-        doc?.removeEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener),
-      );
-      safeCall(() =>
-        doc?.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener),
-      );
-      safeCall(() =>
-        doc?.removeEventListener(COMPASS_READY_EVENT, onCompassReady as EventListener),
-      );
-      safeCall(() => doc?.removeEventListener(ECHO_STONES_EVENT, onEchoStones as EventListener));
-      safeCall(() =>
-        win?.removeEventListener(LORE_OPEN_CLUE_EVENT, onOpenJourneyClue as EventListener),
-      );
-      safeCall(() =>
-        win?.removeEventListener('first-light:next', onFirstLightNext as EventListener),
-      );
-      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
+      for (const [t, fn] of docPairs) safeCall(() => doc?.removeEventListener(t, fn));
+      for (const [t, fn] of winPairs) safeCall(() => win?.removeEventListener(t, fn));
       safeCall(() => reducedMql?.removeEventListener?.('change', onReducedMotionChange));
       if (sender) {
         safeCall(() => sender.clear(currentKey || undefined));
@@ -1034,6 +1034,7 @@ export function attachLoreDecoder(
       localRenderItems = [];
       localHeroLandmarks = [];
       localEchoStones = [];
+      localExperienceSites = [];
       lastCompassSig = '';
       lastCompassDetail = { bearingDeg: null };
       lastPayload = null;

@@ -19,8 +19,11 @@ import {
 import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
 import type { Octaves } from '@arcward/noise';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { ONEILL_KERNEL_WASM_B64 } from './bytes.ts';
 
+export const ONEILL_WASM_MAX_BYTES = 4096;
+export const ONEILL_WASM_MAX_PAGES = 3;
 export const ONEILL_WASM_MAX_OCTAVES = 32;
 
 // xxHash32 constants matching packages/noise/src/hash.ts bit-for-bit.
@@ -189,6 +192,19 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: OneillTileRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the 3-page O'Neill WASM instance while keeping the compiled Module cached. */
+export function disposeOneillWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getOneillWasmMemoryBytesForTest(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
 
 /** Returns the raw compiled `oneill-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getOneillWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -216,6 +232,7 @@ export function setOneillWasmDisabledForTest(disabled: boolean): void {
 
 /** Resets cached WASM module and instance state (for tests verifying fallback and lazy init). */
 export function resetOneillWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -326,6 +343,7 @@ export function getOneillTileRuntime(
       rt.lastRidgedOct = safeLocalOct;
     }
   }
+  idleController.touch();
   return rt;
 }
 
@@ -483,6 +501,7 @@ export function extractOneillTileOutput(rt: OneillTileRuntime): {
   heights.set(rt.outHeights);
   const material = new Uint8Array(GRID_MAT_COUNT);
   material.set(rt.outMat);
+  idleController.touch();
   return {
     heights,
     material,

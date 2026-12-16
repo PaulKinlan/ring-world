@@ -3,6 +3,42 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildHamletFixture, pathHeight } from './hamlet.ts';
 
+test('only recognised family URLs opt into the regional camera marks and scenery', () => {
+  const ground = () => 12;
+  const original = buildHamletFixture(ground, new URLSearchParams());
+  assert.deepEqual(
+    buildHamletFixture(ground, new URLSearchParams('family=unknown&range=200&state=repaired')),
+    original,
+  );
+  for (const family of ['water-house', 'ridge-relay', 'flood-court']) {
+    const options = new URLSearchParams({ family, range: '200', seed: '42' });
+    const { items, cameras } = buildHamletFixture(ground, options);
+    assert.notDeepEqual(items, original.items);
+    for (const [camera, distance] of [
+      [cameras.approach, 20],
+      [cameras.doorway, 2],
+      [cameras.roof, 200],
+    ] as const) {
+      assert.ok(
+        Math.abs(
+          Math.hypot(camera.s - original.cameras.doorway.s, camera.u - original.cameras.doorway.u) -
+            distance,
+        ) < 1e-6,
+      );
+    }
+    options.set('state', 'abandoned');
+    const ruin = buildHamletFixture(ground, options);
+    assert.deepEqual(ruin.cameras, cameras);
+    assert.notDeepEqual(ruin.items, items);
+  }
+});
+
+test('the 200 m mark looks over intervening ridges, not through them', () => {
+  const terrain = (s: number) => (Math.abs(s) < 3 ? 40 : 0);
+  const fixture = buildHamletFixture(terrain, new URLSearchParams('family=flood-court&range=200'));
+  assert.ok((fixture.cameras.roof.h + fixture.floor) / 2 > 40);
+});
+
 // Conservative local mesh envelopes from building/meshes.ts, including collars.
 const extents = {
   'stone-wall': [1.04, 0.28, 2.4],
@@ -42,6 +78,7 @@ for (const grade of [0, 0.22, -0.22]) {
     }
     assert.equal(previous, floor);
     const plinth = [];
+    const rearBays = [];
     const eaves = [];
     const bed = [];
     for (const i of items) {
@@ -63,6 +100,10 @@ for (const grade of [0, 0.22, -0.22]) {
         // Top of the tapered coping is narrower than its base.
         const half = 0.26 * 0.88 * sy;
         plinth.push({ left: x - half, right: x + half });
+      } else if (i.kind === 'stone-wall' && i.h === floor && Math.abs(x - 2) < 0.01) {
+        // buildStoneWall: the battered block is narrowest just below the coping.
+        const half = 0.98 * 0.98 * sx;
+        rearBays.push({ left: y - half, right: y + half });
       } else if (i.kind === 'timber-beam' && Math.abs(y + 3.64) < 0.01) {
         bed.push(i);
         assert.ok(Math.abs(y) - dy > 3.1);
@@ -96,6 +137,12 @@ for (const grade of [0, 0.22, -0.22]) {
       edge = slab.right;
     }
     assert.ok(edge >= 2.2);
+    assert.equal(rearBays.length, 3);
+    rearBays.sort((a, b) => a.left - b.left);
+    for (const [j, bay] of rearBays.entries()) {
+      const next = rearBays[j + 1];
+      if (next) assert.ok(bay.right > next.left, `rear joint ${j} admits daylight`);
+    }
     assert.equal(bed.length, 4);
     for (const [j, segment] of bed.entries()) {
       const next = bed[j + 1];

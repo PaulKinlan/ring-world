@@ -1280,7 +1280,7 @@ describe('WebGPU pipeline stage override constants (#5074)', () => {
       }
     }
 
-    expect(checkedFiles).toBeGreaterThanOrEqual(65);
+    expect(checkedFiles).toBeGreaterThanOrEqual(57);
     expect(checkedStages).toBeGreaterThanOrEqual(150);
     expect(mismatches).toEqual([]);
   }, 15_000);

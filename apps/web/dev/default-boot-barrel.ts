@@ -16,33 +16,27 @@ const RESOLVED_WORLD_BOOT_BARREL_ID = `\0${WORLD_BOOT_BARREL_ID}`;
  *
  * Strictly excludes `dropOnLowStart` world modules (`WORLD_BOOT_BARREL_MODULES`),
  * `onboarding-boot.ts`, `integration/start-view.ts`, `world-lab/boot.ts`,
- * `ring-minimap/boot.ts`, `audio-director/engines/*`, all opt-in features, and all workers.
+ * `ring-minimap/boot.ts`, `audio-director/*`, `audio/ambience-boot.ts` (skipped on bare `/`
+ * whenever `audio-soundscape` + `audio-director` are both active), `flag-hub/boot.ts` and
+ * `panels/flag-hub/panel.ts` (deferred behind `flag-hub/stub.ts`, `#6564`), all opt-in
+ * features, and all workers.
  */
 export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
   'src/atlas-store/boot.ts',
-  'src/audio-director/boot.ts',
-  'src/audio/ambience-boot.ts',
   'src/audio/soundscape-boot.ts',
   'src/audio/stings-boot.ts',
-  'src/compat-request/watch.ts',
   'src/contextual-hud/boot.ts',
   'src/controls-guide/stub.ts',
-  'src/crash-replay/boot.ts',
   'src/first-lap/boot.ts',
   'src/first-light/boot.ts',
-  'src/flag-hub/boot.ts',
-  'src/glass-hud/options-toggle.ts',
+  'src/flag-hub/stub.ts',
   'src/live-presence/stub.ts',
-  'src/mobile/quality/apply-tier.ts',
-  'src/options-drawer/bindings-editor.ts',
   'src/perf-offer/offer.ts',
   'src/photo-mode/stub.ts',
   'src/pressure/record.ts',
-  'src/save-registry/persistence-ui.ts',
   'src/skeleton/bare-launchers.ts',
   'src/tool-dock/boot.ts',
   'src/vista-hunts/boot.ts',
-  '../../packages/ui/src/panels/flag-hub/panel.ts',
 ];
 
 /**

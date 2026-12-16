@@ -11,6 +11,7 @@ import {
   type ModularFaunaAtlas,
   type ModularSpeciesSlot,
 } from '../modular-atlas.ts';
+import { writeFaunaInstanceRecord } from '../slope.ts';
 import {
   FAUNA_DRAW_DISTANCE_M,
   FAUNA_INSTANCE_FLOATS,
@@ -33,11 +34,6 @@ const CONTACT_SHADOW_PLANS = [0, 3, 4] as const;
 
 function isContactShadowPlan(planId: number): boolean {
   return planId === 0 || planId === 3 || planId === 4;
-}
-
-function clampPbrChannel(v: number): number {
-  if (!Number.isFinite(v)) return 0.18;
-  return Math.min(0.65, Math.max(0.02, v));
 }
 
 function clampPositive(v: number, fallback: number): number {
@@ -226,11 +222,10 @@ export function packModularFaunaInto(
   }
 
   // Pass 2: scatter 16-float GPU instance records directly into `outLodInstances`.
-  const speedArr = batch.speedMps;
-  const velSArr = batch.velS;
-  const velUArr = batch.velU;
-  const phaseArr = batch.phaseOffset ?? batch.gaitPhase;
   const hasPitch = batch.pitchRad !== undefined && batch.pitchRad.length >= limit;
+  const slopeSArr = batch.groundSlopeS;
+  const slopeUArr = batch.groundSlopeU;
+  const slopeLen = slopeSArr && slopeUArr ? Math.min(limit, slopeSArr.length, slopeUArr.length) : 0;
 
   for (let k = 0; k < accepted; k++) {
     const i = scratch.candIdx[k] as number;
@@ -242,46 +237,18 @@ export function packModularFaunaInto(
 
     const spec = batch.species[batch.speciesId[i] ?? 0] as FaunaSpeciesRenderSpec;
     const planId = FAUNA_PLAN_ID[spec.bodyPlan] ?? 0;
-    const absH = batch.h[i] as number;
-    const ds = scratch.candDs[k] as number;
-    const du = scratch.candDu[k] as number;
-    const scaleM = clampPositive(spec.bodyLengthM, 1.4);
-    const heightRatio = clampPositive(spec.shoulderHeightM, scaleM * 0.7) / scaleM;
-    const iYaw = Number.isFinite(batch.yawRad[i]) ? (batch.yawRad[i] as number) : 0;
-    const iPitch =
-      hasPitch && Number.isFinite(batch.pitchRad?.[i]) ? (batch.pitchRad?.[i] as number) : 0;
-    let iSpeed = 0;
-    if (speedArr && i < speedArr.length) {
-      iSpeed = Number.isFinite(speedArr[i]) ? Math.max(0, speedArr[i] as number) : 0;
-    } else if (velSArr && velUArr && i < velSArr.length && i < velUArr.length) {
-      const vs = velSArr[i] ?? 0;
-      const vu = velUArr[i] ?? 0;
-      iSpeed = Number.isFinite(vs) && Number.isFinite(vu) ? Math.hypot(vs, vu) : 0;
-    }
-    const iPhase =
-      phaseArr && i < phaseArr.length && Number.isFinite(phaseArr[i])
-        ? (phaseArr[i] as number)
-        : (i * 0.73) % (Math.PI * 2);
-    const cruise = clampPositive(spec.cruiseSpeedMps, 4.0);
-    const speedNorm = Math.min(2.5, iSpeed / cruise);
-
-    const base = dstIdx * FAUNA_INSTANCE_FLOATS;
-    outLodInstances[base + 0] = ds;
-    outLodInstances[base + 1] = du;
-    outLodInstances[base + 2] = absH;
-    outLodInstances[base + 3] = scaleM;
-    outLodInstances[base + 4] = iYaw;
-    outLodInstances[base + 5] = iPitch;
-    outLodInstances[base + 6] = speedNorm;
-    outLodInstances[base + 7] = iPhase;
-    outLodInstances[base + 8] = clampPbrChannel(spec.baseRgb[0]);
-    outLodInstances[base + 9] = clampPbrChannel(spec.baseRgb[1]);
-    outLodInstances[base + 10] = clampPbrChannel(spec.baseRgb[2]);
-    outLodInstances[base + 11] = Math.min(1.6, Math.max(0.5, heightRatio));
-    outLodInstances[base + 12] = clampPbrChannel(spec.accentRgb[0]);
-    outLodInstances[base + 13] = clampPbrChannel(spec.accentRgb[1]);
-    outLodInstances[base + 14] = clampPbrChannel(spec.accentRgb[2]);
-    outLodInstances[base + 15] = planId;
+    writeFaunaInstanceRecord(
+      outLodInstances,
+      dstIdx,
+      scratch.candDs[k] as number,
+      scratch.candDu[k] as number,
+      i,
+      planId,
+      spec,
+      batch,
+      hasPitch,
+      slopeLen,
+    );
   }
 
   return cursor;

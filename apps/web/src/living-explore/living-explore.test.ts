@@ -280,10 +280,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(82);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(72);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
-    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(64);
-    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(64);
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(54);
+    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(54);
     expect(listWorldGenerators().length).toBeGreaterThanOrEqual(24);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
@@ -324,13 +324,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
 
     for (const v6Flag of [
       'diamond-dust',
-      'anticrepuscular-rays',
       'volcanic-embers',
-      'zodiacal-band',
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
-      'circumzenithal-arc',
       'cliff-spray',
       'noctilucent-clouds',
       'cloud-lightning',
@@ -348,12 +345,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
       'axial-beams',
       'meadow-fireflies',
       'salt-mirage',
-      'sun-pillars',
       'twilight-arch',
       'lagoon-shafts',
       'canopy-spores',
       'canyon-shimmer',
-      'gegenschein',
       'brash-ice',
       'builders-gate',
       'rim-launch-plumes',
@@ -415,10 +410,10 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(optOutPlan.addedWorkerFlags).not.toContain('a11y-settings');
     expect(new Set(optOutPlan.addedWorkerFlags).size).toBe(optOutPlan.addedWorkerFlags.length);
 
-    // Live catalog activates all 82 flags on origin/main cleanly with zero missing flags.
+    // Live catalog activates all 80 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(82);
+    expect(livePlan.activeNames.length).toBe(72);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -462,18 +457,16 @@ describe('living-explore v7 (?flags=living-explore)', () => {
         'scenic-tour',
         'arch-optics',
         'sun-shafts',
-        'anticrepuscular-rays',
         'twilight-arch',
         'green-flash',
         'halo-sundogs',
         'subsun-glitter',
-        'shore-glow',
+        'sea-phosphor',
         'hero-landmarks',
         'valley-mist',
         'cloud-glories',
         'sky-rainbow',
         'sun-glitter',
-        'fog-bow',
         'lenticular-caps',
         'alpine-spindrift',
         'canopy-mist',
@@ -632,7 +625,7 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(coralWoodlandFlags).not.toContain('no-water-caustics');
     expect(coralWoodlandFlags).not.toContain('no-canopy-spores');
     expect(coralWoodlandFlags).not.toContain('no-canyon-shimmer');
-    expect(coralWoodlandFlags).toContain('no-gegenschein');
+    expect(coralWoodlandFlags).toContain('no-galactic-band');
     expect(coralWoodlandFlags).toContain('no-solar-corona');
 
     const orbitalThemeFlags = buildSpectacleThemeFlags(
@@ -687,7 +680,6 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(opts.workerFlags).toContain('traversal-feel');
     expect(opts.workerFlags).toContain('arch-optics');
     expect(opts.workerFlags).toContain('sun-shafts');
-    expect(opts.workerFlags).toContain('shore-glow');
     expect(opts.workerFlags).toContain('hero-landmarks');
     expect(opts.workerFlags).toContain('sky-flocks');
     expect(opts.workerFlags).toContain('sea-traffic');
@@ -700,22 +692,17 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(opts.workerFlags).toContain('sky-rainbow');
     expect(opts.workerFlags).toContain('cloud-virga');
     expect(opts.workerFlags).toContain('reef-shoals');
-    expect(opts.workerFlags).toContain('airglow-limb');
-    expect(opts.workerFlags).toContain('wingtip-trails');
     expect(opts.workerFlags).toContain('water-caustics');
     expect(opts.workerFlags).toContain('sand-devils');
-    expect(opts.workerFlags).toContain('nacreous-clouds');
     expect(opts.workerFlags).toContain('iceberg-drift');
     expect(opts.workerFlags).toContain('lenticular-caps');
     expect(opts.workerFlags).toContain('cylinder-cityglow');
     expect(opts.workerFlags).toContain('kelp-forest');
     expect(opts.workerFlags).toContain('sun-glitter');
-    expect(opts.workerFlags).toContain('fog-bow');
     expect(opts.workerFlags).toContain('canopy-mist');
     expect(opts.workerFlags).toContain('lagoon-shafts');
     expect(opts.workerFlags).toContain('canopy-spores');
     expect(opts.workerFlags).toContain('canyon-shimmer');
-    expect(opts.workerFlags).toContain('gegenschein');
     expect(opts.workerFlags).toContain('brash-ice');
     expect(opts.workerFlags).toContain('builders-gate');
     expect(opts.workerFlags).toContain('rim-launch-plumes');

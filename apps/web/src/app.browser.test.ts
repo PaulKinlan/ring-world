@@ -145,6 +145,27 @@ function boot(
 }
 
 describe('startApp', () => {
+  it('sizes the viewport game canvas before transfer without a synchronous layout read', () => {
+    const e = env(makeProtocolWorkers());
+    e.canvas.id = 'game';
+    e.canvas.style.cssText = 'width: 100vw; height: 100vh';
+    let reads = 0;
+    const rect = e.canvas.getBoundingClientRect.bind(e.canvas);
+    e.canvas.getBoundingClientRect = () => {
+      reads++;
+      return rect();
+    };
+    const a = boot(e, '/r/amber-hollow', '?q=low', { dpr: 3, hasWebGPU: true });
+    expect(reads).toBe(0);
+    expect(a.backingSize).toMatchObject({
+      width: Math.round(innerWidth * 1.5),
+      height: Math.round(innerHeight * 1.5),
+      dpr: 1.5,
+    });
+    expect(e.canvas.width).toBe(a.backingSize.width);
+    expect(e.canvas.height).toBe(a.backingSize.height);
+  });
+
   it('keeps the Glasshouse cylinder preset through boot and quality changes', async () => {
     const e = env();
     const a = boot(

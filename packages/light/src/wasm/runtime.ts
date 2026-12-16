@@ -176,6 +176,16 @@ export function setForceLightTsFallback(force: boolean): void {
   forceTsFallback = force;
 }
 
+/** Returns true when `setForceLightTsFallback(true)` is active (used to key `lightAtInto`'s cache). */
+export function isLightTsFallbackForced(): boolean {
+  return forceTsFallback;
+}
+
+/** Test-only helper reporting whether `light-kernel.wasm` has been compiled/instantiated yet. */
+export function isLightWasmInstantiatedForTest(): boolean {
+  return cachedRuntime !== undefined;
+}
+
 const _scratchSquaresParams = makeSquaresBatchParams();
 const _scratchArtParams = makeArtificialBatchParams();
 
@@ -255,25 +265,6 @@ export function evalOrbitalLightWasmInto(
   outDir[2] = rt.outDirZ[0] as number;
   outSample.sunVisible = rt.outSunVis[0] as number;
   outSample.skyLight = rt.outSkyLight[0] as number;
-  return true;
-}
-
-/** Evaluates artificial masks & flicker together via cached fast path (`false` on fallback or huge `|timeS|`). */
-export function evalArtificialStateWasm(
-  seed32: number,
-  timeS: number,
-  condition: number,
-  repairedMask: number,
-  masksOut: { deadMask: number; dimMask: number } | null,
-  flickerOut: { globalFlicker: number; dimGain: number } | null,
-): boolean {
-  const rt = getLightWasmRuntime();
-  if (!rt) return false;
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
-  if (Math.abs(safeTimeS) > 1e9) return false;
-
-  const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
-  resolveArtificialParamsCached(seed32, safeTimeS, cond, repairedMask, masksOut, flickerOut);
   return true;
 }
 

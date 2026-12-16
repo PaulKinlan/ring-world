@@ -41,6 +41,13 @@ interface InlandWaterWasmExports {
     maxTouched: number,
     outStatsPtr: number,
   ): void;
+  hasAnyWetInBand(
+    yStart: number,
+    yEnd: number,
+    width: number,
+    need: number,
+    coverPtr: number,
+  ): number;
   applyInlandWaterBand(
     yStart: number,
     yEnd: number,
@@ -67,14 +74,20 @@ interface InlandWaterWasmRuntime {
 
 const SCRATCH_BASE = 64;
 const MAX_TOUCHED = 65_536;
-const MAX_WASM_BYTES = 256 * 1024 * 1024;
+const MAX_WASM_BYTES = 512 * 65_536; // Matches `(memory (export "mem") 1 512)` = 32 MiB max.
 let forceTsFallback = false;
 let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: InlandWaterWasmRuntime | null | undefined;
 let residentWater: OverviewInlandWater | null = null;
 let residentEpoch = 1;
 let residentDirtyFromJs = true;
+let usedSinceIdleTick = false;
 const idleController = createWasmIdleController(() => {
+  if (usedSinceIdleTick) {
+    usedSinceIdleTick = false;
+    idleController.touch();
+    return;
+  }
   if (cachedRuntime) cachedRuntime = undefined;
   residentWater = null;
   residentDirtyFromJs = true;
@@ -82,6 +95,7 @@ const idleController = createWasmIdleController(() => {
 
 /** Releases the growable inland-water WASM instance while keeping the compiled Module cached. */
 export function disposeInlandWaterWasmInstance(): void {
+  usedSinceIdleTick = false;
   idleController.dispose();
 }
 
@@ -95,7 +109,7 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 function getRuntime(): InlandWaterWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime !== undefined) {
-    if (cachedRuntime !== null) idleController.touch();
+    if (cachedRuntime !== null) usedSinceIdleTick = true;
     return cachedRuntime;
   }
   if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
@@ -117,6 +131,7 @@ function getRuntime(): InlandWaterWasmRuntime | null {
       u32: new Uint32Array(buf),
       f32: new Float32Array(buf),
     };
+    usedSinceIdleTick = false;
     idleController.touch();
     return cachedRuntime;
   } catch {
@@ -152,8 +167,8 @@ function ensureBytes(rt: InlandWaterWasmRuntime, totalBytes: number): boolean {
   return true;
 }
 
-function align8(n: number): number {
-  return Math.ceil(n / 8) * 8;
+function align16(n: number): number {
+  return Math.ceil(n / 16) * 16;
 }
 
 /** Forces pure-TypeScript fallback execution in tests to verify `workerd` compatibility parity. */
@@ -206,12 +221,12 @@ function syncResidentOverview(
   ) {
     return null;
   }
-  const coverPtr = align8(SCRATCH_BASE);
-  const levelPtr = align8(coverPtr + nTexels * 4);
-  const seenEpochPtr = align8(levelPtr + nTexels * 4);
-  const touchedPtr = align8(seenEpochPtr + nTexels * 4);
-  const statsPtr = align8(touchedPtr + MAX_TOUCHED * 4);
-  const tailPtr = align8(statsPtr + 16);
+  const coverPtr = align16(SCRATCH_BASE);
+  const levelPtr = align16(coverPtr + nTexels * 4);
+  const seenEpochPtr = align16(levelPtr + nTexels * 4);
+  const touchedPtr = align16(seenEpochPtr + nTexels * 4);
+  const statsPtr = align16(touchedPtr + MAX_TOUCHED * 4);
+  const tailPtr = align16(statsPtr + 16);
   if (!ensureBytes(rt, tailPtr + extraTailBytes)) return null;
 
   if (residentWater !== w || residentDirtyFromJs || residentEpoch >= 0x7fff_fff0) {
@@ -408,24 +423,29 @@ export function applyInlandWaterBandWasm(
     return undefined;
   }
 
-  const extraBytes = totalTex + bandSliceTex * 4 + bandSliceTex * 4 + 64;
+  const stampOffset = yStart * width;
+  const stampLen = bandSliceTex;
+  const extraBytes = stampLen + bandSliceTex * 4 + bandSliceTex * 4 + 96;
   const synced = syncResidentOverview(rt, w, extraBytes);
   if (!synced) return undefined;
   const { coverPtr, levelPtr, tailPtr } = synced;
 
-  const stampedPtr = align8(tailPtr);
-  const albedoPtr = align8(stampedPtr + totalTex);
-  const heightsPtr = align8(albedoPtr + bandSliceTex * 4);
+  // Fast SIMD dry-band pre-check on resident coverM2 avoids copying albedo/heights/stamped when dry.
+  if (rt.exports.hasAnyWetInBand(yStart, yEnd, width, need, coverPtr) === 0) {
+    return false;
+  }
 
-  const stampOffset = yStart * width;
-  const stampLen = bandRows * width;
-  rt.u8.set(w.stamped.subarray(stampOffset, stampOffset + stampLen), stampedPtr + stampOffset);
+  const stampedPtr = align16(tailPtr);
+  const albedoPtr = align16(stampedPtr + stampLen);
+  const heightsPtr = align16(albedoPtr + bandSliceTex * 4);
+
+  rt.u8.set(w.stamped.subarray(stampOffset, stampOffset + stampLen), stampedPtr);
 
   const albByteOff = startBandTex * 4;
   rt.u8.set(band.albedo.subarray(albByteOff, albByteOff + bandSliceTex * 4), albedoPtr);
   rt.f32.set(band.heights.subarray(startBandTex, startBandTex + bandSliceTex), heightsPtr >>> 2);
 
-  // Align base offsets so WASM reads relative to (yStart - r0) = 0 inside copied slice
+  // Align base offsets so WASM reads relative to (yStart - r0) = 0 inside copied slice.
   const rgb0 = w.rgb[0] & 0xff;
   const rgb1 = w.rgb[1] & 0xff;
   const rgb2 = w.rgb[2] & 0xff;
@@ -453,10 +473,7 @@ export function applyInlandWaterBandWasm(
   }
 
   if (changed !== 0) {
-    w.stamped.set(
-      rt.u8.subarray(stampedPtr + stampOffset, stampedPtr + stampOffset + stampLen),
-      stampOffset,
-    );
+    w.stamped.set(rt.u8.subarray(stampedPtr, stampedPtr + stampLen), stampOffset);
     band.albedo.set(rt.u8.subarray(albedoPtr, albedoPtr + bandSliceTex * 4), albByteOff);
     band.heights.set(
       rt.f32.subarray(heightsPtr >>> 2, (heightsPtr >>> 2) + bandSliceTex),

@@ -15,7 +15,7 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 export const LANGMUIR_FOAM_FLAG = 'langmuir-foam';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 81 = 391` (strictly after `cirrus-wisps` `390`
+ * Pass order: unused slot `PASS_ORDER.clouds + 81 = 391` (strictly after `clouds` `310`
  * and strictly before `PASS_ORDER.resolve` `800`).
  */
 export const LANGMUIR_FOAM_PASS_ORDER = PASS_ORDER.clouds + 81; // 391

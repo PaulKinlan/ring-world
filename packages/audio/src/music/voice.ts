@@ -1,14 +1,7 @@
 // Zero-allocation procedural ambient pad & sparse motif synthesizer for `packages/audio/src/music`
 // (`docs/design/25-audio.md` Choice A1(b): sparse ring-seeded ambient layer blooming on earned
 // exploration moments and dissolving cleanly back into wind).
-import {
-  clamp01,
-  clampFinite,
-  DENORMAL_FLOOR,
-  flushDenormal,
-  safeSampleRate,
-  TWO_PI,
-} from '../soundscape/dsp.ts';
+import { clamp01, clampFinite, flushDenormal, safeSampleRate, TWO_PI } from '../soundscape/dsp.ts';
 import {
   type AmbientMusicParams,
   emptyAmbientMusicParams,
@@ -36,7 +29,15 @@ import {
   MODAL_ARR_SHIMMER_DEPTH,
   MODAL_ARR_SWEEP_MUL,
   MODAL_ARR_TARGET_AMP,
+  MODAL_F32_CEIL,
   MODAL_F32_KNEE,
+  MODAL_F32_MASTER_ALPHA,
+  MODAL_F32_MASTER_ENV,
+  MODAL_F32_MASTER_TGT,
+  MODAL_F32_POST_LP_ALPHA,
+  MODAL_F32_POST_LP_L,
+  MODAL_F32_POST_LP_R,
+  MODAL_I32_LIM_MODE,
   MODAL_I32_MONO,
   MODAL_I32_QUAD_COUNT,
   MODAL_I32_SVF_ENABLE,
@@ -57,13 +58,6 @@ const SUBCHUNK_FRAMES = 128;
 function clampMusicSampleRate(sr: number): number {
   const safe = safeSampleRate(sr);
   return Math.max(MIN_MUSIC_SAMPLE_RATE, Math.min(MAX_MUSIC_SAMPLE_RATE, safe));
-}
-
-function softLimit(x: number): number {
-  const ax = Math.abs(x);
-  if (ax <= SOFT_KNEE) return x;
-  const headroom = PEAK_CEILING - SOFT_KNEE;
-  return Math.sign(x) * (SOFT_KNEE + headroom * Math.tanh((ax - SOFT_KNEE) / headroom));
 }
 
 function semiRatio(semis: number): number {
@@ -103,8 +97,6 @@ export class AmbientMusicVoice {
   #daylightSlew = 1.0;
   #eclipseSlew = 0;
   #enclosureSlew = 0;
-  #lpL = 0;
-  #lpR = 0;
 
   #nextMotifSlot = 0;
   #lastBloomKind: MusicBloomKind = 'horizon';
@@ -120,7 +112,10 @@ export class AmbientMusicVoice {
     m.i32[MODAL_I32_QUAD_COUNT] = 4; // 6 pad + 8 motif = 14 slots <= 16 (4 quads)
     m.i32[MODAL_I32_MONO] = 0;
     m.i32[MODAL_I32_SVF_ENABLE] = 0;
-    m.f32[MODAL_F32_KNEE] = 10.0;
+    m.i32[MODAL_I32_LIM_MODE] = 1; // tanh soft-knee limiter
+    m.f32[MODAL_F32_KNEE] = SOFT_KNEE;
+    m.f32[MODAL_F32_CEIL] = PEAK_CEILING;
+    m.f32[MODAL_F32_MASTER_ALPHA] = 1.0;
 
     // ~120 ms smooth control slew so wind gusts, ducking, and eclipse transitions never click.
     this.#slewAlpha = 1 - Math.exp(-1 / (0.12 * this.#sr));
@@ -163,13 +158,14 @@ export class AmbientMusicVoice {
     this.#envHoldSamples = 0;
     this.#envLevel = 0;
     this.#envPeak = 0;
-    this.#lpL = 0;
-    this.#lpR = 0;
     this.#breathPhase = 0;
     this.#driftPhase = 0;
     this.#modal.reset();
     this.#modal.i32[MODAL_I32_QUAD_COUNT] = 4;
-    this.#modal.f32[MODAL_F32_KNEE] = 10.0;
+    this.#modal.i32[MODAL_I32_LIM_MODE] = 1;
+    this.#modal.f32[MODAL_F32_KNEE] = SOFT_KNEE;
+    this.#modal.f32[MODAL_F32_CEIL] = PEAK_CEILING;
+    this.#modal.f32[MODAL_F32_MASTER_ALPHA] = 1.0;
   }
 
   #configurePadVoicing(kind: MusicBloomKind, panBias: number): void {
@@ -386,8 +382,8 @@ export class AmbientMusicVoice {
     if (!this.isActive) {
       left.fill(0, 0, frames);
       right.fill(0, 0, frames);
-      this.#lpL = 0;
-      this.#lpR = 0;
+      this.#modal.f32[MODAL_F32_POST_LP_L] = 0;
+      this.#modal.f32[MODAL_F32_POST_LP_R] = 0;
       return;
     }
 
@@ -411,8 +407,7 @@ export class AmbientMusicVoice {
     const outL = modal.outL;
     const outR = modal.outR;
 
-    let lpL = this.#lpL;
-    let lpR = this.#lpR;
+    i32[MODAL_I32_MONO] = mono ? 1 : 0;
     let offset = 0;
 
     while (offset < frames) {
@@ -458,8 +453,6 @@ export class AmbientMusicVoice {
         }
       }
 
-      modal.renderBlock(chunk);
-
       const cutoffHz = clampFinite(
         baseBrightnessHz *
           (0.45 + 0.55 * this.#daylightSlew) *
@@ -471,28 +464,22 @@ export class AmbientMusicVoice {
       );
       const lpAlpha = 1 - Math.exp(-TWO_PI * cutoffHz * this.#invSr);
       const scale = this.#gainSlew * this.#windDuckSlew;
+      f32[MODAL_F32_POST_LP_ALPHA] = lpAlpha;
+      f32[MODAL_F32_MASTER_ENV] = scale;
+      f32[MODAL_F32_MASTER_TGT] = scale;
 
-      for (let i = 0; i < chunk; i++) {
-        const inL = outL[i] ?? 0;
-        const inR = outR[i] ?? 0;
-        lpL = flushDenormal(lpL + (inL - lpL) * lpAlpha);
-        lpR = flushDenormal(lpR + (inR - lpR) * lpAlpha);
-        let l = softLimit(lpL * scale);
-        let r = softLimit(lpR * scale);
-        if (mono) {
-          const avg = 0.5 * (l + r);
-          l = avg;
-          r = avg;
-        }
-        left[offset + i] = Math.abs(l) > DENORMAL_FLOOR ? l : 0;
-        right[offset + i] = Math.abs(r) > DENORMAL_FLOOR ? r : 0;
+      modal.renderBlock(chunk);
+
+      if (offset === 0 && chunk === 128 && left.length === 128 && right.length === 128) {
+        left.set(modal.outL128);
+        right.set(modal.outR128);
+      } else {
+        left.set(outL.subarray(0, chunk), offset);
+        right.set(outR.subarray(0, chunk), offset);
       }
 
       offset += chunk;
     }
-
-    this.#lpL = lpL;
-    this.#lpR = lpR;
   }
 }
 

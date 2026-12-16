@@ -4,6 +4,7 @@
 // across steady ticks while isolating per-world state cleanly (`wasm-residency.ts`).
 import type { Ground } from '@arcward/core';
 import type { FaunaCatalog } from '@arcward/worldgen';
+import { clearGroundSlopeRange, sampleTerrestrialGroundSlopeInto } from '../ground-slope.ts';
 import type { FaunaGroundCache } from '../steering.ts';
 import type { ActiveHerdBuffer, FaunaCreatureBuffer } from '../types.ts';
 import {
@@ -451,16 +452,46 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
             ground ? 1 : 0,
           );
 
-          if (ground && dirtyCount > 0) {
+          const bufSlopeS = buf.groundSlopeS;
+          const bufSlopeU = buf.groundSlopeU;
+          const sampleSlopes =
+            bufSlopeS !== undefined &&
+            bufSlopeU !== undefined &&
+            bufSlopeS.length >= n &&
+            bufSlopeU.length >= n;
+          if (!ground) {
+            if (sampleSlopes) clearGroundSlopeRange(buf, n);
+          } else if (dirtyCount > 0) {
+            const waterRefM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
             for (let k = 0; k < dirtyCount; k++) {
               const idx = dirtyGroundIdx[k] as number;
-              const sampled = ground.heightAt(
-                bufTs0[idx] as number,
-                bufS[idx] as number,
-                bufU[idx] as number,
-              );
+              const ts0 = bufTs0[idx] as number;
+              const s = bufS[idx] as number;
+              const u = bufU[idx] as number;
+              const sampled = ground.heightAt(ts0, s, u);
               if (Number.isFinite(sampled)) {
                 cacheGroundH[idx] = sampled;
+              }
+              if (sampleSlopes) {
+                const spPlanCode = spBodyPlan[bufSpeciesId[idx] as number] ?? 2;
+                if (spPlanCode === 0 || spPlanCode === 1 || spPlanCode === 4) {
+                  sampleTerrestrialGroundSlopeInto(
+                    ground,
+                    ts0,
+                    s,
+                    u,
+                    sampled,
+                    waterRefM,
+                    tilesAround0,
+                    maxU,
+                    bufSlopeS,
+                    bufSlopeU,
+                    idx,
+                  );
+                } else {
+                  bufSlopeS[idx] = 0;
+                  bufSlopeU[idx] = 0;
+                }
               }
             }
           }

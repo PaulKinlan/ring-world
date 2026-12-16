@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { OverviewData } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../../../context/ring-context.ts';
 import { generateWaterNetwork } from '../../../water/network/network.ts';
 import { packNetwork } from '../../../water/network/pack.ts';
@@ -18,22 +21,126 @@ import { OVERVIEW_INLAND_WATER_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   accumulatePackedNetworkWasm,
   applyInlandWaterBandWasm,
+  disposeInlandWaterWasmInstance,
   isInlandWaterWasmActive,
   setInlandWaterWasmFallbackForTest,
 } from './index.ts';
+
+const wasmDir = dirname(fileURLToPath(import.meta.url));
 
 afterEach(() => {
   setInlandWaterWasmFallbackForTest(false);
 });
 
 describe('worldgen overview/preview inland-water WAT/WASM parity & memory safety (#1587)', () => {
-  it('compiles synchronously under the 4,096-byte limit with zero external imports', () => {
+  it('compiles synchronously <= 4,096 B with 0 imports, Fixed-Width SIMD (0 Relaxed SIMD), and bounded (1, 512) pages', () => {
     const raw = Buffer.from(OVERVIEW_INLAND_WATER_KERNEL_WASM_B64, 'base64');
     expect(raw.byteLength).toBeGreaterThan(0);
     expect(raw.byteLength).toBeLessThanOrEqual(4096);
+    const onDisk = readFileSync(join(wasmDir, 'inland-water-kernel.wasm'));
+    expect(Buffer.compare(raw, onDisk)).toBe(0);
     const mod = new WebAssembly.Module(raw);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(1 * 65_536);
+    expect(() => mem.grow(512)).toThrow(RangeError);
+
+    const wat = readFileSync(join(wasmDir, 'inland-water-kernel.wat'), 'utf8');
+    expect(wat).toContain('f32x4.');
+    expect(wat).toContain('i8x16.');
+    expect(wat).not.toMatch(/\brelaxed_/);
     expect(isInlandWaterWasmActive()).toBe(true);
+  });
+
+  it('matches pure-TS bit-for-bit on odd widths (1x1, 3x5, 17x13, 257x9), dry bands, IEEE-754 boundary need, and idle disposal', () => {
+    const bishop = ringSpecFromName('amber-reach-odd', presets.bishop).spec;
+    const dims: ReadonlyArray<[number, number]> = [
+      [1, 1],
+      [3, 5],
+      [17, 13],
+      [257, 9],
+    ];
+    for (const [W, H] of dims) {
+      const wWasm = createOverviewInlandWaterForSpec(bishop, W, H);
+      const wTs = createOverviewInlandWaterForSpec(bishop, W, H);
+      // Craft IEEE-754 boundary covers straddling `need` (f64 strictly between adjacent f32s).
+      const need = 0.5 * wWasm.texelS * wWasm.texelU;
+      const nf = Math.fround(need);
+      const total = W * H;
+      for (let i = 0; i < total; i++) {
+        const cov = i % 5 === 0 ? nf : i % 5 === 1 ? nf * 1.0001 : i % 5 === 2 ? nf * 0.9999 : 0;
+        wWasm.coverM2[i] = cov;
+        wTs.coverM2[i] = cov;
+        wWasm.levelM[i] = -10 + (i % 7);
+        wTs.levelM[i] = -10 + (i % 7);
+      }
+      const makeBand = (): OverviewData => {
+        const alb = new Uint8Array(total * 4);
+        if (total > 0) alb[3] = 255; // coarse sea at texel 0
+        return {
+          ringKey: wWasm.ringKey,
+          width: W,
+          height: H,
+          rows: [0, H],
+          albedo: alb,
+          heights: new Float32Array(total).fill(50),
+        };
+      };
+      const bW = makeBand();
+      const bT = makeBand();
+      setInlandWaterWasmFallbackForTest(false);
+      const cW = applyInlandWater(wWasm, bW);
+      setInlandWaterWasmFallbackForTest(true);
+      const cT = applyInlandWater(wTs, bT);
+      expect(cW, `${W}x${H}`).toBe(cT);
+      expect(bW.albedo, `${W}x${H}`).toEqual(bT.albedo);
+      expect(bW.heights, `${W}x${H}`).toEqual(bT.heights);
+      expect(wWasm.stamped, `${W}x${H}`).toEqual(wTs.stamped);
+    }
+
+    // Dry band fast path returns false without modifying band buffers.
+    setInlandWaterWasmFallbackForTest(false);
+    const wDry = createOverviewInlandWaterForSpec(bishop, 33, 7);
+    const bDry: OverviewData = {
+      ringKey: wDry.ringKey,
+      width: 33,
+      height: 7,
+      rows: [0, 7],
+      albedo: new Uint8Array(33 * 7 * 4).fill(42),
+      heights: new Float32Array(33 * 7).fill(99),
+    };
+    expect(applyInlandWater(wDry, bDry)).toBe(false);
+    expect(bDry.albedo[0]).toBe(42);
+
+    // Deterministic second-chance idle disposal without Date.now().
+    vi.useFakeTimers();
+    disposeInlandWaterWasmInstance();
+    const OrigInstance = WebAssembly.Instance;
+    let instCount = 0;
+    const spy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function MockInstance(
+      mod: WebAssembly.Module,
+      imports?: WebAssembly.Imports,
+    ) {
+      instCount++;
+      return new OrigInstance(mod, imports);
+    } as unknown as typeof WebAssembly.Instance);
+    try {
+      applyInlandWater(wDry, bDry);
+      expect(instCount).toBe(1);
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(500);
+        applyInlandWater(wDry, bDry);
+      }
+      expect(instCount).toBe(1);
+      vi.advanceTimersByTime(2_500);
+      applyInlandWater(wDry, bDry);
+      expect(instCount).toBe(2);
+    } finally {
+      spy.mockRestore();
+      disposeInlandWaterWasmInstance();
+      vi.useRealTimers();
+    }
   });
 
   it('matches pure TypeScript bit-for-bit across all 300 bishop packed provinces and band stamps', () => {

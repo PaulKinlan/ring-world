@@ -528,7 +528,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'bioluminescent-fjords-v1',
-    pairingFlags: ['sea-phosphor', 'shore-glow', 'valley-mist'],
+    pairingFlags: ['sea-phosphor', 'valley-mist'],
   },
   {
     id: 'glaciated-fjords',
@@ -550,7 +550,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'canyon-rift-v1',
-    pairingFlags: ['canyon-swifts', 'anticrepuscular-rays'],
+    pairingFlags: ['canyon-swifts', 'sun-shafts'],
   },
   {
     id: 'karst-spires',
@@ -616,7 +616,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'salt-flats-v1',
-    pairingFlags: ['salt-mirage', 'halo-sundogs', 'sun-pillars'],
+    pairingFlags: ['salt-mirage', 'halo-sundogs'],
   },
   {
     id: 'painted-badlands-hoodoos',
@@ -627,7 +627,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'badlands-hoodoos-v1',
-    pairingFlags: ['sand-devils', 'canyon-swifts', 'anticrepuscular-rays'],
+    pairingFlags: ['sand-devils', 'canyon-swifts', 'sun-shafts'],
   },
   {
     id: 'obsidian-basalt-steppes',

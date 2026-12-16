@@ -4,6 +4,11 @@
 import { floorMod, type Ground, TILE_BASE_M } from '@arcward/core';
 import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
 import { faunaAtan2, faunaSin, faunaSinCos } from './det-trig.ts';
+import {
+  clearGroundSlopeRange,
+  isTerrestrialFaunaPlan,
+  sampleTerrestrialGroundSlopeInto,
+} from './ground-slope.ts';
 import type { FaunaGroundCache } from './steering.ts';
 import {
   type ActiveHerdBuffer,
@@ -137,6 +142,16 @@ export function stepCreaturesTsFast(
   const bufHerdIdx = buf.herdIndex;
   const bufSeed = buf.seed;
   const bufBehavior = buf.behaviorId;
+  const bufSlopeS = buf.groundSlopeS;
+  const bufSlopeU = buf.groundSlopeU;
+  const hasSlopeBuf =
+    bufSlopeS !== undefined &&
+    bufSlopeU !== undefined &&
+    bufSlopeS.length >= n &&
+    bufSlopeU.length >= n;
+  if (!ground && hasSlopeBuf) {
+    clearGroundSlopeRange(buf, n);
+  }
 
   const hCount = herds.count;
   const herdAnchorTs0 = herds.anchorTs0;
@@ -422,6 +437,26 @@ export function stepCreaturesTsFast(
       if (ground) {
         const sampled = ground.heightAt(nextTs0, nextS, nextU);
         gH = Number.isFinite(sampled) ? sampled : gH;
+        if (hasSlopeBuf) {
+          if (isTerrestrialFaunaPlan(plan)) {
+            sampleTerrestrialGroundSlopeInto(
+              ground,
+              nextTs0,
+              nextS,
+              nextU,
+              sampled,
+              waterRefM,
+              tilesAround0,
+              maxU,
+              bufSlopeS,
+              bufSlopeU,
+              i,
+            );
+          } else {
+            bufSlopeS[i] = 0;
+            bufSlopeU[i] = 0;
+          }
+        }
       } else {
         const bh = hCount > 0 ? (herdBaseH[herdIdx] as number) : 0;
         gH = Number.isFinite(bh) ? bh : 0;

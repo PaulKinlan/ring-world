@@ -5,5 +5,5 @@
 - Source: tools/models/generate/alpine-thermal-gondola-hub.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: alpine-thermal-gondola-hub.b78f7b0c.glb
+- File: alpine-thermal-gondola-hub.92d715cf.glb
 - Command: pnpm models import tools/models/generate/alpine-thermal-gondola-hub.ts --id station/alpine-thermal-gondola-hub --kind station --licence Arcward procedural --export buildAlpineThermalGondolaHubModel

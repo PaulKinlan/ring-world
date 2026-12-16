@@ -6,7 +6,9 @@
 import type { App } from '../app.ts';
 import {
   AUDIO_MUTE_CHANGE_EVENT,
+  normalizeAudioA11yPreferences,
   publishAudioMutePreference,
+  readStoredAudioA11yPreferences,
   readStoredAudioMuted,
 } from '../audio/a11y-bridge.ts';
 import { isCleanViewActive, localizeShortcutLabel } from '../keyboard-guards.ts';
@@ -604,6 +606,7 @@ export function attachSoundMixer(
   let expanded = false;
   let syncingDirector = false;
   let emittingA11y = false;
+  let a11y = readStoredAudioA11yPreferences(storage);
   let emittingMute = false;
   let lastPose: SoundMixerPoseLike | null = (() => {
     try {
@@ -763,7 +766,7 @@ export function attachSoundMixer(
     if (syncingDirector) return;
     syncingDirector = true;
     try {
-      applyMixerToDirector(state, resolveDirector(), { syncMuted });
+      applyMixerToDirector(state, resolveDirector(), { syncMuted, a11y });
     } finally {
       syncingDirector = false;
     }
@@ -1138,20 +1141,13 @@ export function attachSoundMixer(
     if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
     const detail = rawDetail as Record<string, unknown>;
     const rawPrefs = Object.hasOwn(detail, 'preferences') ? detail.preferences : undefined;
-    const prefsObj =
-      rawPrefs && typeof rawPrefs === 'object' && !Array.isArray(rawPrefs)
-        ? (rawPrefs as Record<string, unknown>)
-        : null;
-    const nestedMono = prefsObj && Object.hasOwn(prefsObj, 'monoAudio') ? prefsObj.monoAudio : null;
-    const directMono = Object.hasOwn(detail, 'monoAudio') ? detail.monoAudio : null;
-    const nextMono =
-      typeof nestedMono === 'boolean'
-        ? nestedMono
-        : typeof directMono === 'boolean'
-          ? directMono
-          : null;
-    if (nextMono !== null && nextMono !== state.mono) {
-      commitState({ ...state, mono: nextMono }, false);
+    const prev = a11y;
+    const direct = normalizeAudioA11yPreferences(detail, { ...prev, monoAudio: state.mono });
+    a11y = normalizeAudioA11yPreferences(rawPrefs, direct);
+    if (a11y.monoAudio !== state.mono) {
+      commitState({ ...state, mono: a11y.monoAudio }, false);
+    } else if (prev.ambienceGain !== a11y.ambienceGain || prev.effectsGain !== a11y.effectsGain) {
+      applyToDirector(false);
     }
   };
   doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings, { passive: true });

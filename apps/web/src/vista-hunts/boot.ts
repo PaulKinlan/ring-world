@@ -8,15 +8,11 @@ import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcw
 import type { RingContext, VistaHunt, VistaPose } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
-  exportPhotoPostcard,
   PHOTO_BEFORE_COMPOSE_EVENT,
   PHOTO_SAVED_EVENT,
   type PhotoBeforeComposeDetail,
-} from '../photo-mode/postcard.ts';
-import {
-  createWorkerFrameCapture,
-  type WorkerFrameCaptureHandle,
-} from '../postcard/worker-capture.ts';
+} from '../photo-mode/events.ts';
+import type { WorkerFrameCaptureHandle } from '../postcard/worker-capture.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { scheduleIdleTask } from '../skeleton/frame-yield.ts';
 import {
@@ -385,12 +381,12 @@ export function attachVistaHunts(
   if (!doc || !spec) return { stop() {}, controller: null };
 
   let card: VistaCardHandle | null = null;
+  let stopped = false;
   const ownsCapture = !opts.capture;
-  const capture =
-    opts.capture ??
-    (app.render && typeof app.render.on === 'function' && typeof app.render.send === 'function'
-      ? createWorkerFrameCapture(app.render)
-      : null);
+  let capture: WorkerFrameCaptureHandle | null = opts.capture ?? null;
+  const canRenderCapture = Boolean(
+    app.render && typeof app.render.on === 'function' && typeof app.render.send === 'function',
+  );
 
   const readView = (): VistaView | null => {
     try {
@@ -406,7 +402,15 @@ export function attachVistaHunts(
   };
 
   const savePostcard = async (hunt: VistaHunt, v: VistaView): Promise<boolean> => {
-    if (!capture || !spec) return false;
+    if (stopped || !spec) return false;
+    if (!capture) {
+      if (!canRenderCapture || !app.render) return false;
+      const { createWorkerFrameCapture } = await import('../postcard/worker-capture.ts');
+      if (stopped) return false;
+      capture = createWorkerFrameCapture(app.render);
+    }
+    const { exportPhotoPostcard } = await import('../photo-mode/postcard.ts');
+    if (stopped || !capture || !spec) return false;
     await exportPhotoPostcard({
       capture,
       doc,
@@ -539,6 +543,7 @@ export function attachVistaHunts(
   return {
     controller,
     stop() {
+      stopped = true;
       controller.stop();
       doc.removeEventListener(PHOTO_MODE_EVENT, onPhotoMode);
       doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);

@@ -195,6 +195,10 @@ export interface FaunaRenderBatch {
   readonly h: Float32Array;
   readonly yawRad: Float32Array;
   readonly pitchRad?: Float32Array;
+  /** Optional bounded local terrain gradient `dh/ds` (terrestrial plans only; `0` / omitted = flat fallback). */
+  readonly groundSlopeS?: Float32Array;
+  /** Optional bounded local terrain gradient `dh/du` (terrestrial plans only; `0` / omitted = flat fallback). */
+  readonly groundSlopeU?: Float32Array;
   readonly speedMps?: Float32Array;
   readonly velS?: Float32Array;
   readonly velU?: Float32Array;
@@ -212,6 +216,8 @@ export interface FaunaRenderItem {
   readonly h: number;
   readonly yawRad: number;
   readonly pitchRad?: number;
+  readonly groundSlopeS?: number;
+  readonly groundSlopeU?: number;
   readonly speedMps: number;
   readonly phaseOffset?: number;
   readonly bodyPlan: FaunaBodyPlan;

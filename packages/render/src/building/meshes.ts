@@ -53,10 +53,10 @@ function pushQuad(
   const bx = p2[0] - p0[0];
   const by = p2[1] - p0[1];
   const bz = p2[2] - p0[2];
-  // cross(p2 - p0, p1 - p0) points outward (+normal) for WebGPU frontFace='cw'.
-  const cx = by * az - bz * ay;
-  const cy = bz * ax - bx * az;
-  const cz = bx * ay - by * ax;
+  // The view mirrors (+u right looking along +s), so outward A × B projects CW.
+  const cx = ay * bz - az * by;
+  const cy = az * bx - ax * bz;
+  const cz = ax * by - ay * bx;
   const isCw = cx * n[0] + cy * n[1] + cz * n[2] > 0;
 
   const v0 = pushVertex(b, p0[0], p0[1], p0[2], accent, n[0], n[1], n[2], rough);
@@ -114,11 +114,11 @@ function pushPrism(
   pushQuad(b, b0, b1, b2, b3, [0, 0, -1], accent, rough);
   pushQuad(b, t0, t3, t2, t1, [0, 0, 1], accent, rough);
 
-  // 4 beveled/vertical side faces with exact face normals.
-  pushQuad(b, b0, b1, t1, t0, sideNorm(b0, t0, b1), accent, rough);
-  pushQuad(b, b1, b2, t2, t1, sideNorm(b1, t1, b2), accent, rough);
-  pushQuad(b, b2, b3, t3, t2, sideNorm(b2, t2, b3), accent, rough);
-  pushQuad(b, b3, b0, t0, t3, sideNorm(b3, t3, b0), accent, rough);
+  // Bottom perimeter edge × rising edge points out of each tapered side.
+  pushQuad(b, b0, b1, t1, t0, sideNorm(b0, b1, t0), accent, rough);
+  pushQuad(b, b1, b2, t2, t1, sideNorm(b1, b2, t1), accent, rough);
+  pushQuad(b, b2, b3, t3, t2, sideNorm(b2, b3, t2), accent, rough);
+  pushQuad(b, b3, b0, t0, t3, sideNorm(b3, b0, t3), accent, rough);
 }
 
 function buildTimberBeam(b: MeshBuilder): void {

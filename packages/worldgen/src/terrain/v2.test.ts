@@ -2,7 +2,7 @@
 // - 0-ULP WASM v128 SIMD vs pure-TS reference parity across presets, levels, wrap seams, & terracing
 // - Exact 0.0 (Object.is) seam parity on all 4 tile borders (d = 0, 1, 2) + materials + wrap seam
 // - Bit-exact preservation of v1 when terrainVersion !== 2
-// - Bounded WASM module size (<= 4,096 B) and bounded linear memory (maxPages = 14)
+// - Bounded WASM module size (<= 4,096 B) and bounded linear memory (maxPages = 4)
 // - Organic smoothness metrics & incremental tile cost vs v1
 import {
   childKeys,
@@ -16,15 +16,18 @@ import {
   WATER_KIND_IDS,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringSpecFromName, ringSpecFromSeed } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { ringContext } from '../context/ring-context.ts';
+import { evalBuilderRowTerms, ringContext } from '../context/ring-context.ts';
 import { baseHeightAt, heightAt, materialAt, omittedOctaveBound } from './layers.ts';
 import { generateRingV1Tile, generateTile, generateTileTs } from './tile.ts';
+import { prepareTileAxesV2Ts } from './tile-base-v2-talus-ts.ts';
+import { fillTileBaseHeightsV2Ts } from './tile-base-v2-ts.ts';
 import {
   evalV2OctaveEnvelope,
   resolveTerrainVersion,
   SMOOTH_RIDGE_K,
+  V2_GRID_SAMPLES,
   V2_TALUS_SLOPE,
   V2_WARP_STRENGTH,
 } from './v2.ts';
@@ -136,14 +139,14 @@ function makeV2Ctx(name: string, presetKey: 'great' | 'small' | 'tuned' | 'orbit
 }
 
 describe('terrain v2 organic smooth generator (#5876)', () => {
-  it('bounds WASM binary <= 4,096 B and declares bounded maxPages = 14', () => {
+  it('bounds WASM binary <= 4,096 B and declares bounded maxPages = 4 (#6678)', () => {
     expect(isTerrainV2WasmAvailable()).toBe(true);
     const bytes = getTerrainV2KernelWasmBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
     const limits = readWasmMemoryLimits(bytes);
-    expect(limits.minPages).toBe(14);
-    expect(limits.maxPages).toBe(14);
+    expect(limits.minPages).toBe(4);
+    expect(limits.maxPages).toBe(4);
     const greatCtx = ringContext({
       ...ringSpecFromName('v2-great-wasm', presets.great).spec,
       terrainVersion: 2,
@@ -439,5 +442,126 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
       l12V1.waterKind?.some((k) => k === WATER_KIND_IDS.lake || k === WATER_KIND_IDS.river) ??
       false;
     expect(l12V1HasInland).toBe(true);
+  });
+
+  it('matches 0-ULP across quad-junction blends, terraced boundaries, octaveEnd=1..12, and batched builder axes (#6678)', () => {
+    const greatCtx = ringContext({
+      ...ringSpecFromSeed(0x2026_5637n, 'great', presets.great).spec,
+      terrainVersion: 2,
+    });
+    const smallCtx = ringContext({
+      ...ringSpecFromSeed(0x2026_5638n, 'small', presets.small).spec,
+      terrainVersion: 2,
+    });
+    const tunedCtx = ringContext({
+      ...ringSpecFromName('amber-hollow', presets.tuned).spec,
+      terrainVersion: 2,
+    });
+
+    // Bench quad-junction (small L4 ts=12, tu=0) & uniform terraced (great L0 midTs0, tu=4) across octaveEnd 0, 1, 2, 8, 12.
+    const midTs0 = Math.floor(greatCtx.tilesAround0 * 0.25);
+    for (const [label, ctx, baseTs0, baseTuVert, step] of [
+      ['great-uniform-terraced', greatCtx, midTs0, 4 * TILE_QUADS, 1],
+      ['small-quad-junction', smallCtx, 12 * 16, 0, 16],
+      ['tuned-multi-cell-wrap', tunedCtx, tunedCtx.tilesAround0 - 512, -TILE_QUADS, 1024],
+    ] as const) {
+      for (const oct of [0, 1, 2, 8, 12]) {
+        const w = fillTileBaseHeightsV2Wasm(ctx, baseTs0, baseTuVert, step, oct);
+        const t = fillTileBaseHeightsV2Ts(ctx, baseTs0, baseTuVert, step, oct);
+        expect(w, `${label} oct=${oct} wasm`).not.toBeNull();
+        expect(t, `${label} oct=${oct} ts`).not.toBeNull();
+        if (w && t) {
+          for (let i = 0; i < w.length; i++) {
+            expect(Object.is(w[i], t[i]), `${label} oct=${oct} idx=${i}`).toBe(true);
+          }
+        }
+      }
+    }
+
+    // Diverse ring sweep (hits terraced blends, ridged/non-ridged, and rim boundaries).
+    const c0T = tilesAround(0, tunedCtx.spec.circumferenceM);
+    for (let k = 0; k < 20; k++) {
+      const key: TileKey = { level: 0, ts: Math.floor((c0T / 20) * k), tu: (k % 5) - 2 };
+      assertTilesBitExact(
+        generateTile(tunedCtx, key),
+        generateTileTs(tunedCtx, key),
+        `tuned-sweep-${k}`,
+      );
+    }
+
+    // Batched dcosBatch builder axes match scalar evalBuilderRowTerms bit-for-bit including non-finite params.
+    const g = V2_GRID_SAMPLES;
+    const colSN = new Float64Array(g);
+    const colXB = new Float64Array(g);
+    const colXL = new Float64Array(g);
+    const rowYB = new Float64Array(g);
+    const rowBands = new Float64Array(g);
+    const rowRim = new Float64Array(g);
+    const rowYL = new Float64Array(g);
+    const rowYP = new Float64Array(g);
+    const refOut = { yB: 0, bands: 0 };
+    expect(
+      prepareTileAxesV2Ts(
+        greatCtx,
+        midTs0,
+        4 * TILE_QUADS,
+        1,
+        colSN,
+        colXB,
+        colXL,
+        rowYB,
+        rowBands,
+        rowRim,
+        rowYL,
+        rowYP,
+      ),
+    ).toBe(true);
+    for (let r = 0; r < g; r++) {
+      const uNorm = (4 * TILE_QUADS + (r - 3)) * greatCtx.invHalfWidthM;
+      evalBuilderRowTerms(
+        greatCtx.builderSkew,
+        greatCtx.builderBandPhase,
+        greatCtx.builderBandAmp,
+        uNorm,
+        refOut,
+      );
+      expect(Object.is(rowYB[r], refOut.yB), `rowYB[${r}]`).toBe(true);
+      expect(Object.is(rowBands[r], refOut.bands), `rowBands[${r}]`).toBe(true);
+    }
+
+    // Non-finite builder params fall back cleanly to 0 without NaN contamination.
+    const nanBuilderCtx = { ...smallCtx, builderBandPhase: Number.NaN };
+    expect(
+      prepareTileAxesV2Ts(
+        nanBuilderCtx,
+        0,
+        0,
+        1,
+        colSN,
+        colXB,
+        colXL,
+        rowYB,
+        rowBands,
+        rowRim,
+        rowYL,
+        rowYP,
+      ),
+    ).toBe(true);
+    for (let r = 0; r < g; r++) {
+      expect(rowYB[r]).toBe(0);
+      expect(rowBands[r]).toBe(0);
+    }
+
+    // Invalid inputs rejected cleanly by both WASM and TS paths.
+    for (const [ts0, tuV, step, oct] of [
+      [0, 0, 1, -1],
+      [0, 0, 1, 13],
+      [0, 0, 0, 8],
+      [Number.NaN, 0, 1, 8],
+      [0, 1e9, 1, 8],
+    ] as const) {
+      expect(fillTileBaseHeightsV2Wasm(smallCtx, ts0, tuV, step, oct)).toBeNull();
+      expect(fillTileBaseHeightsV2Ts(smallCtx, ts0, tuV, step, oct)).toBeNull();
+    }
   });
 });

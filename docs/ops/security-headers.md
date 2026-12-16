@@ -11,8 +11,7 @@ checklist (`docs/ops/public-launch-checklist.md`).
 
 | Header | Value | Why |
 | --- | --- | --- |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-…' 'nonce-…'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; report-to default` | Enforced in production and on previews. Scripts only from this origin, WebAssembly allowed, one hashed inline speculation-rules block, and a per-request nonce only for trusted templates. No third-party anything. Styles are inline because the HUD and admin set them. In `ENV=dev` it is sent as `-Report-Only` (Vite injects inline scripts). |
-| `Content-Security-Policy-Report-Only` | `require-trusted-types-for 'script'; trusted-types arcward default; report-to default` | Trusted Types, report-only. Every DOM sink that takes a string (HTML, script, script URL) reports to `/_/reports` without being blocked. Left out when telemetry is off: with nowhere to report it would only add console lines. |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-…' 'nonce-…'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types arcward; report-to default` | Enforced in production and on previews (including when telemetry is opted out, omitting only `report-to default`). Scripts only from this origin, WebAssembly allowed, hashed inline speculation-rules (plus the `/help/webgpu.html` copy script hash on `/help/*`), and a per-request nonce only for trusted templates. Trusted Types (`arcward` policy only; no `default` policy) blocks untrusted DOM script/HTML/worker/worklet sinks. No third-party anything. Styles are inline because the HUD and admin set them. In `ENV=dev` the entire document policy is sent as `Content-Security-Policy-Report-Only` (Vite dev HMR spawns a `blob:` `SharedWorker` and injects inline module scripts; workbenches also use inline scripts). |
 | `Permissions-Policy` | see below | Grants the powerful features the game uses to this origin only, and denies the rest to every frame. |
 | `Cross-Origin-Opener-Policy` | `same-origin; report-to="default"` | Cross-origin isolation, needed for `SharedArrayBuffer` between workers. |
 | `Cross-Origin-Embedder-Policy` | `require-corp; report-to="default"` | As above. `ISOLATION_MODE=report-only` sends both as `-Report-Only`. |
@@ -81,28 +80,21 @@ Rules for this list:
 - A `Permissions-Policy` the origin response already carries wins per feature (the Worker
   only adds features it does not name).
 
-## Trusted Types: moving to enforce
+## Trusted Types: enforced in production and previews (#5918, #6628)
 
-Today the policy is report-only. Measured on 2026-12-13 (log
-`docs/log/2026-12-13-launch-security-headers.md`), the production bundle reports 9
-violations per page load on `/` and `/day/today`, all at boot and none per frame:
-`new Worker(url)` (7), `serviceWorker.register` (1) and the speculation-rules script text
-(1). `/changelog` and `/benchmarks` report none. No `innerHTML` sink reports with default
-flags: the HTML sinks were removed by #5106. The full list of sinks, by owner, is #5918.
+Trusted Types (`require-trusted-types-for 'script'; trusted-types arcward`) is now
+**enforced** inside `Content-Security-Policy` on production and preview HTML documents
+(with no separate `Content-Security-Policy-Report-Only` header and no `'default'` policy
+allowlist entry):
 
-To enforce:
-
-1. Fix #5918: one `arcward` policy in `apps/web/src` that allows same-origin script URLs
-   under `/assets/` and `/sw.js`, and the speculation-rules JSON; every sink uses it.
-2. Watch `report.csp-violation` events and `/_/reports` rows in `/admin` for a week with
-   flags on by default. They should be zero.
-3. A follow-up task moves `require-trusted-types-for 'script'; trusted-types arcward
-   default` into the enforced `Content-Security-Policy` and drops the report-only header.
-   Keep `default` in the allowlist only if a default policy is actually created.
+1. Every production script/Worker/ServiceWorker/Speculation-Rules sink (`apps/web/src/skeleton/trusted-types.ts`, `apps/web/src/sw-register.ts`, `apps/web/src/skeleton/speculation-rules.ts`) and every AudioWorklet `addModule` sink (`packages/audio/src/trusted-worklet.ts`, PR `#6610`) routes through the single shared `'arcward'` `TrustedTypePolicy` stored on `globalThis[Symbol.for('__arcwardTrustedTypesPolicy')]`.
+2. Production & preview `/_/reports` telemetry (`72h` window audited 2026-12-15) recorded `0` Trusted Types violations; scanning all `678` built files in `apps/web/dist/` and every collector HTML route (`/admin*`, `/day/today`, `/help/webgpu.html`, `/changelog`, `/benchmarks`, `/bench/phone/`, `/legal/*`) confirmed zero unwrapped sinks.
+3. Enforced Trusted Types stays active even when telemetry is opted out (`arcward_telemetry=off` or `Sec-GPC: 1`), omitting only `report-to default`.
+4. `apps/collector/scripts/csp.browser.mjs` verifies zero violations across production routes (`/`, `/day/today`, `/changelog`, `/benchmarks`, `/help/webgpu.html`) and proves real Chromium `TypeError` enforcement on unguarded `innerHTML`, raw `new Worker(...)`, unauthorized policy creation (`'evil'`, `'default'`), and duplicate `'arcward'` creation.
 
 ## Dev server
 
-`pnpm dev` (`apps/web/dev/collector-proxy.ts`) sends the identical full `Permissions-Policy` and report-only Trusted Types policy on HTML documents (omitting Trusted Types when telemetry is opted out), pinned against `apps/collector/src/headers.ts` in `apps/web/dev/collector-proxy.test.ts` (#5919).
+`pnpm dev` (`apps/web/dev/collector-proxy.ts`) sends the identical full `Permissions-Policy` and report-only document CSP (including `TRUSTED_TYPES_DIRECTIVES`) on HTML documents, pinned byte-for-byte against `apps/collector/src/headers.ts` in `apps/web/dev/collector-proxy.test.ts` (#5919, #6628). Dev remains `Content-Security-Policy-Report-Only` because Vite's dev HMR client (`@vite/client`) passes a `blob:` string URL into `new SharedWorker(objURL)` and `/wb/**` workbenches contain inline scripts.
 
 ## How to check the deployed headers
 

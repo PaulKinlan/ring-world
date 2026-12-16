@@ -1,9 +1,11 @@
 // Yields secondary worldgen worker instantiation across micro-slices so initial boot never
 // blocks frame 0 spawning up to 16 module workers in one tight synchronous loop (#6249).
-import type { MainToGen } from '@arcward/core';
+import type { MainToGen, RingSpec } from '@arcward/core';
+import type { StartViewSidebandWarmRequest } from '../integration/start-view-worker.ts';
+import type { Place } from '../world.ts';
 import { yieldToMain } from './frame-yield.ts';
 
-const SECONDARY_WORLDGEN_SPAWN_BATCH = 2;
+const SECONDARY_WORLDGEN_SPAWN_BATCH = 1;
 
 interface SecondaryWorldgenSpawnOptions {
   readonly genCount: number;
@@ -110,4 +112,61 @@ export function spawnWorldgenPool(opts: WorldgenPoolSpawnOptions): Promise<void>
     },
     onCancelled: closeUnspawned,
   });
+}
+
+interface StartBareRingViewOptions {
+  readonly spec: RingSpec;
+  readonly place: Place;
+  readonly hasExplicitLook: boolean;
+  readonly gen0Host: Worker | undefined;
+  readonly isCancelled: () => boolean;
+  readonly onPlace: (place: Place) => void;
+  readonly onError: (err: unknown) => void;
+  readonly onSettled?: () => void;
+}
+
+interface StartBareRingViewHandle {
+  readonly cancel: () => void;
+  readonly done: Promise<void>;
+}
+
+/**
+ * Pre-warms `gen0`'s sideband search module on frame 0 when hosted on a real default worker,
+ * then dynamically loads `start-view-client.ts` and runs `findStartPlace` concurrently with boot (#6618).
+ */
+export function startBareRingView(opts: StartBareRingViewOptions): StartBareRingViewHandle {
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+
+  if (opts.gen0Host) {
+    try {
+      const warm: StartViewSidebandWarmRequest = {
+        __arcwardStartViewWarm: true,
+        spec: opts.spec,
+      };
+      opts.gen0Host.postMessage(warm);
+    } catch {
+      // Worker scope may already be closing; findStartPlace falls back if needed.
+    }
+  }
+
+  const done = (async () => {
+    try {
+      const { findStartPlace } = await import('../integration/start-view-client.ts');
+      if (opts.isCancelled() || abort.signal.aborted) return;
+      const found = await findStartPlace(opts.spec, opts.place, opts.hasExplicitLook, {
+        signal: abort.signal,
+        workerHost: opts.gen0Host,
+      });
+      if (!opts.isCancelled() && !abort.signal.aborted) opts.onPlace(found);
+    } catch (err) {
+      if (opts.isCancelled() || abort.signal.aborted) return;
+      opts.onError(err);
+      opts.onPlace(opts.place);
+    } finally {
+      opts.onSettled?.();
+    }
+  })();
+
+  return { cancel, done };
 }

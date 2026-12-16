@@ -72,13 +72,13 @@ describe('terrainVersion: 2 plant grounding and WASM fast-path gating (#6277)', 
     expect(totalChecked).toBeGreaterThan(50);
   });
 
-  it('rejects V1-only WASM base-height fast paths on terrainVersion: 2 contexts', () => {
+  it('accepts water but rejects V1-only WASM base-height paths on terrainVersion: 2 contexts', () => {
     const { spec } = ringSpecFromName('amber-hollow', presets.small, { terrainVersion: 2 });
     const ctxV2 = ringContext(spec);
 
     const waterMask = new Uint8Array([1, 1, 1, 1]);
     const waterOut = new Float64Array(4);
-    expect(fillWaterBaseGridWasm(ctxV2, 0, 0, 64, 2, 2, 12, waterMask, waterOut)).toBe(false);
+    expect(fillWaterBaseGridWasm(ctxV2, 0, 0, 64, 2, 2, 12, waterMask, waterOut)).toBe(true);
 
     expect(acquireFaunaWasmRuntime(ctxV2)).toBeNull();
 

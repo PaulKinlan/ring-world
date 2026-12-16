@@ -30,6 +30,8 @@ interface SecondaryBootOptions {
   readonly closePort: (port: MessagePort) => void;
   readonly pushStop: (stopFn: () => void) => void;
   readonly reportLazy: (err: unknown, kind: string) => void;
+  readonly doc?: Document | null;
+  readonly win?: Window | null;
 }
 
 function enqueueSecondaryAttachment<T>(
@@ -56,6 +58,7 @@ function enqueueSecondaryAttachment<T>(
         {
           isCanceled: opts.isStopped,
           onError: (err) => opts.reportLazy(err, kind),
+          yieldBeforeJob: true,
         },
       );
     })
@@ -88,6 +91,7 @@ function attachBareAndDock(opts: SecondaryBootOptions, enqueue: typeof enqueueFl
               resolve(launchersCtrl);
             },
             {
+              yieldBeforeJob: true,
               onError: (err) => {
                 opts.reportLazy(err, 'bare-launchers.load');
                 resolve(undefined);
@@ -148,6 +152,7 @@ function attachBareAndDock(opts: SecondaryBootOptions, enqueue: typeof enqueueFl
               opts.pushStop(() => ctrl.stop());
             },
             {
+              yieldBeforeJob: true,
               onError: (err) => {
                 if (!portTransferred) {
                   opts.closePort(modelsPort);
@@ -169,6 +174,26 @@ function attachBareAndDock(opts: SecondaryBootOptions, enqueue: typeof enqueueFl
   }
 }
 
+const OPTIONS_DIALOG_SELECTOR = 'dialog.aw-opt-dialog';
+const OPTIONS_STORAGE_KEY = 'arcward.options.v1';
+const CUSTOM_BINDINGS_MARKER = '"customBindings"';
+const POSTCARD_EVENT = 'arcward:postcard';
+
+function hasSavedCustomBindings(win: Window | null | undefined): boolean {
+  try {
+    const raw = (win?.localStorage ?? globalThis.localStorage)?.getItem?.(OPTIONS_STORAGE_KEY);
+    return typeof raw === 'string' && raw.includes(CUSTOM_BINDINGS_MARKER);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Defers all 4 options-dialog extensions (`persistence-ui`, `bindings-editor`, `fov-options`,
+ * `glass-hud/options-toggle`) behind one lightweight `dialog.aw-opt-dialog` observer (#6645)
+ * so bare `/` cold boot never downloads or parses options UI chunks unless Options opens,
+ * custom bindings already exist in storage, or a postcard is captured.
+ */
 function attachOptionsDialogObservers(
   opts: SecondaryBootOptions,
   enqueue: typeof enqueueFlagMount,
@@ -179,30 +204,115 @@ function attachOptionsDialogObservers(
     reportLazy: opts.reportLazy,
     enqueue,
   };
-  enqueueSecondaryAttachment(
-    import('../save-registry/persistence-ui.ts'),
-    (m) => m.attachStoragePersistenceOptions(),
-    'storage-persistence.load',
-    shared,
-  );
-  enqueueSecondaryAttachment(
-    import('../options-drawer/bindings-editor.ts'),
-    (m) => m.attachBindingsEditorOptions({ input: opts.app.input }),
-    'bindings-editor.load',
-    shared,
-  );
-  enqueueSecondaryAttachment(
-    import('../options-drawer/fov-options.ts'),
-    (m) => m.attachFovOptions({ app: opts.app }),
-    'fov-options.load',
-    shared,
-  );
-  enqueueSecondaryAttachment(
-    import('../glass-hud/options-toggle.ts'),
-    (m) => m.attachGlassHudOptionsToggle({ activeFlags: opts.app.flags }),
-    'glass-hud-options.load',
-    shared,
-  );
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+
+  let bindingsLoaded = false;
+  let dialogObserversLoaded = false;
+  let bodyObserver: MutationObserver | undefined;
+
+  const cleanupWatchers = (): void => {
+    bodyObserver?.disconnect();
+    bodyObserver = undefined;
+    try {
+      win?.removeEventListener?.(POSTCARD_EVENT, onPostcard);
+      win?.removeEventListener?.('storage', onStorage);
+    } catch {
+      // Ignore partial window stubs on teardown.
+    }
+  };
+
+  const loadBindingsEditor = (): void => {
+    if (bindingsLoaded || opts.isStopped()) return;
+    bindingsLoaded = true;
+    try {
+      win?.removeEventListener?.('storage', onStorage);
+    } catch {
+      // Ignore partial window stubs.
+    }
+    enqueueSecondaryAttachment(
+      import('../options-drawer/bindings-editor.ts'),
+      (m) => m.attachBindingsEditorOptions({ input: opts.app.input }),
+      'bindings-editor.load',
+      shared,
+    );
+  };
+
+  const loadAllDialogObservers = (): void => {
+    if (dialogObserversLoaded || opts.isStopped()) return;
+    dialogObserversLoaded = true;
+    cleanupWatchers();
+    enqueueSecondaryAttachment(
+      import('../save-registry/persistence-ui.ts'),
+      (m) => m.attachStoragePersistenceOptions(),
+      'storage-persistence.load',
+      shared,
+    );
+    loadBindingsEditor();
+    enqueueSecondaryAttachment(
+      import('../options-drawer/fov-options.ts'),
+      (m) => m.attachFovOptions({ app: opts.app }),
+      'fov-options.load',
+      shared,
+    );
+    enqueueSecondaryAttachment(
+      import('../glass-hud/options-toggle.ts'),
+      (m) => m.attachGlassHudOptionsToggle({ activeFlags: opts.app.flags }),
+      'glass-hud-options.load',
+      shared,
+    );
+  };
+
+  const onPostcard = (): void => {
+    if (opts.isStopped() || dialogObserversLoaded) return;
+    void import('../save-registry/persistence.ts')
+      .then((m) => {
+        if (!opts.isStopped()) void m.requestPersistentStorageOnce('postcard');
+      })
+      .catch((err: unknown) => opts.reportLazy(err, 'storage-persistence.postcard'));
+  };
+
+  const onStorage = (ev: Event): void => {
+    if (opts.isStopped() || bindingsLoaded) return;
+    const se = ev as Partial<StorageEvent>;
+    if (se.key !== null && se.key !== undefined && se.key !== OPTIONS_STORAGE_KEY) return;
+    if (hasSavedCustomBindings(win)) loadBindingsEditor();
+  };
+
+  if (doc?.querySelector?.(OPTIONS_DIALOG_SELECTOR)) {
+    loadAllDialogObservers();
+    return;
+  }
+
+  if (hasSavedCustomBindings(win)) {
+    loadBindingsEditor();
+  } else {
+    try {
+      win?.addEventListener?.('storage', onStorage);
+    } catch {
+      // Ignore partial window stubs.
+    }
+  }
+
+  try {
+    win?.addEventListener?.(POSTCARD_EVENT, onPostcard, { once: true });
+  } catch {
+    // Ignore partial window stubs.
+  }
+
+  if (doc && typeof MutationObserver === 'function') {
+    const observeRoot = doc.body ?? doc.documentElement;
+    if (observeRoot) {
+      bodyObserver = new MutationObserver(() => {
+        if (!opts.isStopped() && doc.querySelector?.(OPTIONS_DIALOG_SELECTOR)) {
+          loadAllDialogObservers();
+        }
+      });
+      bodyObserver.observe(observeRoot, { childList: true, subtree: true });
+    }
+  }
+
+  opts.pushStop(cleanupWatchers);
 }
 
 /**

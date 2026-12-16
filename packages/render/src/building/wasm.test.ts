@@ -15,11 +15,19 @@ import {
 import { buildAllBuildingMeshes } from './meshes.ts';
 import {
   BUILDING_INSTANCE_FLOATS,
+  BUILDING_VERTEX_FLOATS,
   type BuildingRenderBatch,
   MAX_VISIBLE_BUILDINGS,
 } from './types.ts';
 import { BUILDING_KERNEL_WASM_B64 } from './wasm/bytes.ts';
-import { getBuildingWasmBytes, isBuildingWasmActive, setBuildingWasmDisabled } from './wasm.ts';
+import {
+  BUILDING_WASM_MEMORY_PAGES,
+  disposeBuildingWasmInstance,
+  getBuildingWasmBytes,
+  getBuildingWasmMemoryBytesForTest,
+  isBuildingWasmActive,
+  setBuildingWasmDisabled,
+} from './wasm.ts';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const wasmDir = join(dir, 'wasm');
@@ -62,6 +70,30 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
 
     if (hasWat2Wasm()) {
       execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+  });
+
+  it.each(['WASM', 'TS'])('%s normals point away from each prism interior', (backend) => {
+    setBuildingWasmDisabled(backend === 'TS');
+    expect(isBuildingWasmActive()).toBe(backend === 'WASM');
+    const { vertices: v } = buildAllBuildingMeshes();
+    const stride = BUILDING_VERTEX_FLOATS;
+    const prism = 6 * 4 * stride;
+    expect(v.length % prism).toBe(0);
+    for (let base = 0; base < v.length; base += prism) {
+      // The mean of the eight corners on the two caps lies inside even tapered prisms.
+      const center = [0, 1, 2].map((axis) => {
+        let sum = 0;
+        for (let i = 0; i < 8; i++) sum += v[base + i * stride + axis] ?? NaN;
+        return sum / 8;
+      });
+      for (let i = base; i < base + prism; i += stride) {
+        const dot = center.reduce(
+          (sum, c, axis) => sum + ((v[i + axis] ?? NaN) - c) * (v[i + 4 + axis] ?? NaN),
+          0,
+        );
+        expect(dot).toBeGreaterThan(0);
+      }
     }
   });
 
@@ -262,14 +294,45 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     expect(Array.from(scratchW.ghostCounts)).toEqual([1, 1, 0, 0, 0]);
   });
 
-  it('bounds linear memory statically at 16 pages and rejects growth (#5830)', () => {
+  it('bounds linear memory statically at 8 pages (-50% vs 16), disposes on idle, and handles chunked >4096 batches (#5830)', () => {
     const bytes = getBuildingWasmBytes();
     expect(bytes).not.toBeNull();
     const mod = new WebAssembly.Module(bytes as BufferSource);
     const inst = new WebAssembly.Instance(mod);
     const mem = inst.exports.mem as WebAssembly.Memory;
-    expect(mem.buffer.byteLength).toBe(16 * 65_536);
+    expect(BUILDING_WASM_MEMORY_PAGES).toBe(8);
+    expect(mem.buffer.byteLength).toBe(8 * 65_536);
     expect(() => mem.grow(1)).toThrow(RangeError);
+
+    expect(isBuildingWasmActive()).toBe(true);
+    expect(getBuildingWasmMemoryBytesForTest()).toBe(8 * 65_536);
+    disposeBuildingWasmInstance();
+    expect(getBuildingWasmMemoryBytesForTest()).toBe(0);
+
+    // Chunked Pass-1 + gathered Pass-2 path (limit > 4096 up to 8192) matches TS bit-for-bit.
+    const ring = debugRing();
+    const cam = { ts0: 0, s: 100, u: 0, h: 2.5 };
+    const largeBatch = generateProceduralSettlementBatch(ring, 'chunk-test', cam, 6144, 650);
+    const scratchW = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+    const scratchT = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+
+    setBuildingWasmDisabled(false);
+    const visW = packBuildingBatchInto(largeBatch, cam, ring.circumferenceM, scratchW, 450);
+    expect(getBuildingWasmMemoryBytesForTest()).toBe(8 * 65_536);
+
+    setBuildingWasmDisabled(true);
+    const visT = packBuildingBatchInto(largeBatch, cam, ring.circumferenceM, scratchT, 450);
+
+    expect(visW).toBeGreaterThan(0);
+    expect(visW).toBe(visT);
+    expect(Array.from(scratchW.partCounts)).toEqual(Array.from(scratchT.partCounts));
+    expect(Array.from(scratchW.partOffsets)).toEqual(Array.from(scratchT.partOffsets));
+    const nFloats = visW * BUILDING_INSTANCE_FLOATS;
+    for (let i = 0; i < nFloats; i++) {
+      expect(
+        Math.abs((scratchW.instanceData[i] ?? 0) - (scratchT.instanceData[i] ?? 0)),
+      ).toBeLessThan(1e-5);
+    }
   });
 
   it('packs 2,048 modular parts well under Rule-9 budget via measureBudget', async () => {

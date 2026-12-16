@@ -235,26 +235,19 @@ describe('living-explore v7 browser UI', () => {
       'sky-rainbow',
       'cloud-virga',
       'reef-shoals',
-      'airglow-limb',
-      'wingtip-trails',
       'water-caustics',
       'sand-devils',
-      'nacreous-clouds',
       'iceberg-drift',
       'lenticular-caps',
       'cylinder-cityglow',
       'kelp-forest',
       'sun-glitter',
-      'fog-bow',
       'canopy-mist',
       'diamond-dust',
-      'anticrepuscular-rays',
       'volcanic-embers',
-      'zodiacal-band',
       'blossom-drift',
       'sea-phosphor',
       'halo-sundogs',
-      'circumzenithal-arc',
       'cliff-spray',
       'noctilucent-clouds',
       'cloud-lightning',
@@ -272,12 +265,10 @@ describe('living-explore v7 browser UI', () => {
       'axial-beams',
       'meadow-fireflies',
       'salt-mirage',
-      'sun-pillars',
       'twilight-arch',
       'lagoon-shafts',
       'canopy-spores',
       'canyon-shimmer',
-      'gegenschein',
       'brash-ice',
       'builders-gate',
       'rim-launch-plumes',
@@ -310,7 +301,7 @@ describe('living-explore v7 browser UI', () => {
       ?.click();
     expect(navigated.at(-1)).toContain('living-explore');
     expect(navigated.at(-1)).not.toContain('no-arch-earthshine');
-    expect(navigated.at(-1)).not.toContain('no-gegenschein');
+    expect(navigated.at(-1)).not.toContain('no-galactic-band');
     expect(navigated.at(-1)).toContain('no-sand-devils');
 
     document
@@ -322,7 +313,7 @@ describe('living-explore v7 browser UI', () => {
     expect(navigated.at(-1)).not.toContain('no-kelp-forest');
     expect(navigated.at(-1)).not.toContain('no-water-caustics');
     expect(navigated.at(-1)).not.toContain('no-canopy-spores');
-    expect(navigated.at(-1)).toContain('no-gegenschein');
+    expect(navigated.at(-1)).toContain('no-galactic-band');
 
     const copyBtn = document.querySelector<HTMLButtonElement>(
       'button[data-action="copy-living-explore-url"]',
@@ -357,7 +348,7 @@ describe('living-explore v7 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 13/13 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 12/12 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(

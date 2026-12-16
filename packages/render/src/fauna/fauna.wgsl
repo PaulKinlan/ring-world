@@ -10,18 +10,18 @@
 override FAUNA_IS_FAR: bool = false;
 
 struct FaunaParams {
-  // x: animTimeS, y: motionScale (0 when reducedMotion), z: drawDistanceM, w: shadowFadeDistM
+  // x: animTimeS, y: motion mode (0 reduced, 1 distance, 2 preview), z: drawDistanceM, w: shadowFadeDistM
   config: vec4<f32>,
 };
 
 struct FaunaInstance {
   // xyz: camera-relative tangent ds, du, absolute h (m); w: bodyLengthM
   posScale: vec4<f32>,
-  // x: yawRad, y: pitchRad, z: speedNorm (0..2.5), w: phaseOffset
+  // x: yawRad, y: pitchRad (explicit + terrestrial slope pitch), z: speedNorm (0..2.5), w: phaseOffset
   orientMotion: vec4<f32>,
   // rgb: base linear albedo [0.02, 0.65], w: heightAspect
   baseAspect: vec4<f32>,
-  // rgb: accent linear albedo [0.02, 0.65], w: planId (0..4)
+  // rgb: accent linear albedo [0.02, 0.65], w: planId (0..4) + clamped terrestrial rollRad * 0.25
   accentPlan: vec4<f32>,
 };
 
@@ -151,6 +151,70 @@ fn perturbFaunaNormal(
   return select(baseN, perturbed * inverseSqrt(max(lenSq, 1e-12)), lenSq > 1e-12);
 }
 
+// steering-ts and fauna-kernel integrate 0.45 radians per max(0.8 m, 1.2 lengths).
+// Use an integer number of steps per wrapped phase, including for small animals.
+fn groundMotion(
+  local: vec3f, part: i32, plan: i32, gait: f32, speed: f32,
+  bodyLength: f32, mode: f32, time: f32,
+) -> vec3f {
+  let drive = smoothstep(0.0, 0.12, speed);
+  if (mode == 0.0 || drive == 0.0) { return local; }
+  let burrow = plan == 3;
+  let tau = 6.283185307;
+  let distanceScale = max(1.2, 0.8 / bodyLength);
+  let cycles = ceil(select(24.0, 36.0, burrow) * (distanceScale / 1.2));
+  let stride = tau * distanceScale / (0.45 * cycles);
+  // Preview batches provide a static seed. Only they need a clock.
+  let cycle = select(gait * (cycles / tau),
+    gait / tau + time * select(1.0, 1.5, burrow) * speed, mode == 2.0);
+  let phase = tau * fract(cycle);
+  let p = local;
+  let spineWave = sin(phase - p.x * 3.4);
+  let rock = sin(phase);
+  let mass = select(1.0, 0.55, burrow);
+  var shift = vec3f(0.0, -0.012 * spineWave, 0.012 * (2.0 * rock * rock - 1.0)) * mass;
+  if (part >= 1 && part <= 4) {
+    let t = fract(cycle + select(0.0, 0.5, part == 2 || part == 3));
+    // Constant backward velocity through stance. Cubic return matches that
+    // velocity at both ends. Both diagonals support the body during handoff.
+    let swing = saturate((t - 0.56) / 0.44);
+    let arch = 4.0 * swing * (1.0 - swing);
+    let lift = arch * arch;
+    let x = stride * (0.28 - t + smoothstep(0.0, 1.0, swing));
+    let shovel = burrow && part <= 2 && local.x > 0.0;
+    let z = lift * select(select(0.075, 0.044, burrow), 0.092, shovel);
+    let root = smoothstep(0.035, select(0.30, 0.14, burrow), local.z);
+    shift = mix(vec3f(x, 0.0, z), shift, root);
+    // Load the hock just before toe-off, keeping the sole flat.
+    let flex = smoothstep(0.42, 0.56, t) * (1.0 - smoothstep(0.56, 0.84, t));
+    shift.x += select(0.14, -0.14, local.x > 0.0) * flex * root * (1.0 - root);
+  } else if (part == 5) {
+    shift.y += 0.035 * rock * saturate(-local.x - 0.25);
+  } else {
+    shift.z += 0.008 * rock * smoothstep(0.18, 0.55, local.x);
+  }
+  return local + shift * drive;
+}
+
+fn gliderMotion(local: vec3f, part: i32, phase: f32, speed: f32) -> vec3f {
+  var p = local;
+  let open = smoothstep(0.0, 0.7, speed);
+  p.z -= sin(phase) * 0.028 * open;
+  if (part == 1 || part == 2) {
+    let span = abs(local.y);
+    let outer = max(0.0, span - 0.18);
+    let fold = (1.0 - open) * outer;
+    let wingPhase = phase - span * 0.72;
+    let beat = sin(wingPhase) * open;
+    p.y -= sign(local.y) * 0.64 * fold;
+    p.x -= 0.48 * fold;
+    p.z += 0.16 * fold + 0.24 * beat * min(1.0, span * span);
+  } else if (part == 5) {
+    p.z += sin(phase - 0.85) * 0.032 * open;
+  }
+  return p;
+}
+
 fn animateLocalPos(
   localPos: vec3<f32>,
   partId: i32,
@@ -161,95 +225,18 @@ fn animateLocalPos(
   var p = localPos;
   let amp = min(1.0, 0.25 + 0.75 * speedNorm);
 
-  if (FAUNA_IS_FAR) {
-    // Lightweight single-wave silhouette animation for LOD2.
-    if (planId == 0) {
-      if (partId >= 1 && partId <= 4) {
-        let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
-        let lever = max(0.0, 0.54 - p.z);
-        p.x += (sin(phase) * signFlip) * (0.494 * amp) * lever;
-      } else if (partId == 0) {
-        p.z += cos(phase * 2.0) * 0.024 * amp;
-      }
-    } else if (planId == 1) {
-      if (partId == 1 || partId == 2) {
-        let span = abs(p.y);
-        p.z += sin(phase - span * 0.72) * (0.3 + 0.16 * speedNorm) * (span * span) * 0.58;
-      } else if (partId == 0) {
-        p.z -= sin(phase) * 0.038 * (0.5 + 0.5 * amp);
-      }
-    } else if (planId == 2) {
-      let tailProx = clamp(0.52 - p.x, 0.0, 1.15);
-      p.y += sin(phase - p.x * 6.8) * (0.045 + 0.16 * amp) * (tailProx * tailProx);
-    } else if (planId == 3) {
-      if (partId >= 1 && partId <= 4) {
-        let lever = max(0.0, 0.23 - p.z);
-        let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
-        p.x += (sin(phase * 1.8) * signFlip) * (0.81 * amp) * lever;
-      }
-    } else {
-      p.z += sin(phase * 0.75) * 0.04;
-    }
+  if (planId == 1) { return gliderMotion(p, partId, phase, speedNorm); }
+  if (FAUNA_IS_FAR && planId == 4) {
+    p.z += sin(phase * 0.75) * 0.04;
     return p;
   }
-
-  if (planId == 0) {
-    // Grazer: organic traveling spine undulation + neck stride bob + 2-joint quadruped gait + tail whip.
-    let stride = 0.26 * amp;
-    if (partId == 0) {
-      let spineWave = sin(phase - p.x * 3.4);
-      let neckFlex = smoothstep(0.18, 0.56, p.x);
-      p.y += spineWave * 0.026 * amp;
-      p.z += cos(phase * 2.0 - p.x * 2.2) * 0.024 * amp + sin(phase) * 0.022 * neckFlex * amp;
-    } else if (partId >= 1 && partId <= 4) {
-      let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
-      let lever = max(0.0, 0.54 - p.z);
-      let kneeBend = sin(phase + 0.45) * signFlip * 0.032 * amp * sin(clamp(lever / 0.54, 0.0, 1.0) * 3.14159);
-      p.x += (sin(phase) * signFlip) * stride * lever * 1.9 + kneeBend;
-      p.z += max(0.0, cos(phase) * signFlip) * 0.095 * amp * lever;
-    } else if (partId == 5) {
-      let tailFlex = max(0.0, -0.34 - p.x) * 4.2;
-      p.y += sin(phase * 1.15 - p.x * 4.5) * 0.09 * tailFlex;
-      p.z += cos(phase * 2.0) * 0.032 * tailFlex * amp;
-    }
-  } else if (planId == 1) {
-    // Glider: multi-stage phase-lagged dihedral wing-flap articulation + soar counter-lift & tail pitch.
-    if (partId == 1 || partId == 2) {
-      let span = abs(p.y);
-      let wingPhase = phase - span * 0.72;
-      let beat = sin(wingPhase) * (0.3 + 0.16 * speedNorm);
-      let innerFlex = span * span;
-      let tipLag = smoothstep(0.35, 1.04, span);
-      p.z += beat * innerFlex * 0.58 + cos(wingPhase) * tipLag * 0.055 * amp;
-      p.x -= abs(beat) * innerFlex * 0.09;
-    } else if (partId == 0) {
-      p.z -= sin(phase) * 0.038 * (0.5 + 0.5 * amp);
-      p.y += sin(phase * 0.5 - p.x * 2.4) * 0.012 * amp;
-    } else if (partId == 5) {
-      p.z += sin(phase - 0.85) * 0.06;
-    }
-  } else if (planId == 2) {
+  if (planId == 2) {
     // Shoaler: fluid carangiform traveling axial S-wave intensifying from snout (+0.50) to fluke (-0.62).
     let tailProx = clamp(0.52 - p.x, 0.0, 1.15);
     let wave = sin(phase - p.x * 6.8) * (0.045 + 0.16 * amp) * (tailProx * tailProx);
     p.y += wave;
-    if (partId == 1 || partId == 2) {
+    if (!FAUNA_IS_FAR && (partId == 1 || partId == 2)) {
       p.z += sin(phase * 1.5 - abs(p.y) * 2.5) * select(1.0, -1.0, partId == 2) * 0.03;
-    }
-  } else if (planId == 3) {
-    // Burrower: organic segmented carapace spine pitch/roll + rapid alternating tripod scuttle + claw dig.
-    let scuttle = phase * 1.8;
-    if (partId >= 1 && partId <= 4) {
-      let lever = max(0.0, 0.23 - p.z);
-      let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
-      p.x += (sin(scuttle) * signFlip) * 0.18 * amp * lever * 4.5;
-      p.z += max(0.0, cos(scuttle) * signFlip) * 0.075 * amp * lever * 4.5;
-    } else if (partId == 0) {
-      p.z += 0.016 * amp * sin(scuttle * 2.0 - p.x * 3.0);
-      p.y += 0.012 * amp * sin(scuttle - p.x * 3.2);
-    } else if (partId == 5) {
-      p.z += 0.024 * sin(scuttle - p.x * 4.0);
-      p.y += 0.018 * amp * cos(scuttle);
     }
   } else {
     // Construct: calm harmonic hover levitation + slow counter-rotating collar/ring + emitter articulation.
@@ -268,6 +255,28 @@ fn animateLocalPos(
   }
 
   return p;
+}
+
+// Rigid slope-conforming transform shared by body vertices, normals, prepass, and contact shadows:
+// roll around local +x (cross-slope), pitch around local +y (heading slope), then yaw around +z.
+fn faunaOrientVec(
+  v: vec3<f32>,
+  cy: f32,
+  syaw: f32,
+  cp: f32,
+  sp: f32,
+  cr: f32,
+  sr: f32,
+) -> vec3<f32> {
+  let ry = v.y * cr - v.z * sr;
+  let rz = v.y * sr + v.z * cr;
+  let px = v.x * cp - rz * sp;
+  let pz = v.x * sp + rz * cp;
+  return vec3<f32>(px * cy - ry * syaw, px * syaw + ry * cy, pz);
+}
+
+fn faunaOrientLocal(localPos: vec3<f32>, yaw: f32, pitch: f32, roll: f32) -> vec3<f32> {
+  return faunaOrientVec(localPos, cos(yaw), sin(yaw), cos(pitch), sin(pitch), cos(roll), sin(roll));
 }
 
 @vertex
@@ -302,38 +311,49 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
 
   let scaleM = inst.posScale.w;
-  let yaw = inst.orientMotion.x;
-  let pitch = inst.orientMotion.y;
+  let rawYaw = inst.orientMotion.x;
+  let yaw = select(0.0, rawYaw, (rawYaw >= -1e20) && (rawYaw <= 1e20));
+  let rawPitch = inst.orientMotion.y;
+  let pitch = select(0.0, rawPitch, (rawPitch >= -1e20) && (rawPitch <= 1e20));
   let speedNorm = inst.orientMotion.z;
   let phaseOffset = inst.orientMotion.w;
 
-  let planId = i32(inst.accentPlan.w + 0.5);
+  let rawPlanRoll = inst.accentPlan.w;
+  let safePlanRoll = select(0.0, rawPlanRoll, (rawPlanRoll >= -0.5) && (rawPlanRoll <= 4.5));
+  let planId = clamp(i32(floor(safePlanRoll + 0.5)), 0, 4);
+  let roll = select(clamp((safePlanRoll - f32(planId)) * 4.0, -1.0, 1.0), 0.0, planId == 1 || planId == 2);
   let partId = i32(in.normPart.w + 0.5);
-  let motionScale = faunaParams.config.y;
-  let rateHz = select(5.2, 7.0, planId == 2 || planId == 3);
-  let animPhase = phaseOffset + faunaParams.config.x * rateHz * (0.4 + 0.6 * speedNorm) * motionScale;
-
-  let animPos = animateLocalPos(in.posTone.xyz, partId, planId, animPhase, speedNorm);
+  let motionScale = saturate(faunaParams.config.y);
+  var animPos: vec3f;
+  var animPhase = phaseOffset;
+  if (planId == 0 || planId == 3) {
+    animPos = groundMotion(in.posTone.xyz, partId, planId, phaseOffset, speedNorm,
+      scaleM, faunaParams.config.y, faunaParams.config.x);
+  } else {
+    let rate = select(5.2, 7.0, planId == 2) * (0.4 + 0.6 * speedNorm);
+    // Speed changes wing extension, never the accumulated beat phase.
+    animPhase += faunaParams.config.x * select(rate, 848.0 * 6.283185307 / 1024.0, planId == 1) * motionScale;
+    if (planId == 1 && motionScale == 0.0) { animPhase = 0.0; }
+    animPos = animateLocalPos(in.posTone.xyz, partId, planId, animPhase, speedNorm);
+  }
   let heightRatio = inst.baseAspect.w;
 
   let sx = animPos.x * scaleM * distFade;
   let sy = animPos.y * scaleM * distFade;
   let sz = animPos.z * scaleM * heightRatio * distFade;
 
-  // Apply gentle pitch around local +y, then yaw in tangent (ds, du, dh) plane.
+  // Apply cross-slope roll (+x), heading pitch (+y), and yaw (+z) in tangent (ds, du, dh) space.
+  let cr = cos(roll);
+  let sr = sin(roll);
   let cp = cos(pitch);
   let sp = sin(pitch);
-  let px = sx * cp - sz * sp;
-  let pz = sx * sp + sz * cp;
-
   let cy = cos(yaw);
   let syaw = sin(yaw);
-  let ls = px * cy - sy * syaw;
-  let lu = px * syaw + sy * cy;
+  let oriented = faunaOrientVec(vec3<f32>(sx, sy, sz), cy, syaw, cp, sp, cr, sr);
 
-  let worldDs = ds0 + ls;
-  let worldDu = du0 + lu;
-  let worldH = absH + pz;
+  let worldDs = ds0 + oriented.x;
+  let worldDu = du0 + oriented.y;
+  let worldH = absH + oriented.z;
 
   // Combine camera-relative cylinder transform and normal tangent rotation into one trig evaluation.
   let invR = 1.0 / max(1000.0, frame.ring.x);
@@ -360,9 +380,7 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
   // Account for non-uniform vertical aspect scaling on normals cleanly.
   nIn = vec3<f32>(nIn.x, nIn.y, nIn.z / max(heightRatio, 0.35));
-  let npX = nIn.x * cp - nIn.z * sp;
-  let npZ = nIn.x * sp + nIn.z * cp;
-  let nRot = vec3<f32>(npX * cy - nIn.y * syaw, npX * syaw + nIn.y * cy, npZ);
+  let nRot = faunaOrientVec(nIn, cy, syaw, cp, sp, cr, sr);
   let rotNorm = vec3<f32>(
     nRot.x * cosTheta - nRot.z * sinTheta,
     nRot.y,
@@ -845,7 +863,9 @@ fn vsFaunaShadow(
   out.uvAlpha = fvec4(ff16(0.0));
 
   let inst = faunaInstances[instIdx];
-  let planId = i32(inst.accentPlan.w + 0.5);
+  let rawPlanRoll = inst.accentPlan.w;
+  let safePlanRoll = select(0.0, rawPlanRoll, (rawPlanRoll >= -0.5) && (rawPlanRoll <= 4.5));
+  let planId = clamp(i32(floor(safePlanRoll + 0.5)), 0, 4);
   // Only grounded (`grazer`, `burrower`) and low-hovering (`construct`) fauna cast ground contact AO.
   if (planId == 1 || planId == 2) {
     return out;
@@ -880,10 +900,14 @@ fn vsFaunaShadow(
   let q = corners[vIdx % 6u];
 
   let scaleM = inst.posScale.w;
-  let yaw = inst.orientMotion.x;
+  let rawYaw = inst.orientMotion.x;
+  let yaw = select(0.0, rawYaw, (rawYaw >= -1e20) && (rawYaw <= 1e20));
+  let rawPitch = inst.orientMotion.y;
+  let pitch = select(0.0, clamp(rawPitch, -1.2, 1.2), (rawPitch >= -1e20) && (rawPitch <= 1e20));
+  let roll = clamp((safePlanRoll - f32(planId)) * 4.0, -1.0, 1.0);
   let speedNorm = inst.orientMotion.z;
   let phaseOffset = inst.orientMotion.w;
-  let motionScale = faunaParams.config.y;
+  let motionScale = saturate(faunaParams.config.y);
   let rateHz = select(5.2, 7.0, planId == 3);
   let animPhase = phaseOffset + faunaParams.config.x * rateHz * (0.4 + 0.6 * speedNorm) * motionScale;
 
@@ -916,12 +940,12 @@ fn vsFaunaShadow(
 
   let lx = q.x * rx;
   let ly = q.y * ry;
-  let cy = cos(yaw);
-  let syaw = sin(yaw);
-  let worldDs = ds0 + (lx * cy - ly * syaw);
-  let worldDu = du0 + (lx * syaw + ly * cy);
-  // Slight +0.06 m lift prevents z-fighting on sloped grass while opaque fauna bodies draw after & overwrite cleanly.
-  let worldH = absH + 0.06;
+  // Slight +0.06 m lift along the local ground normal prevents z-fighting while keeping the
+  // contact shadow strictly parallel to the terrain slope beneath the animal.
+  let shadowLocal = faunaOrientLocal(vec3<f32>(lx, ly, 0.06), yaw, pitch, roll);
+  let worldDs = ds0 + shadowLocal.x;
+  let worldDu = du0 + shadowLocal.y;
+  let worldH = absH + shadowLocal.z;
 
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;

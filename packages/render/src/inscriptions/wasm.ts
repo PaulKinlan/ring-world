@@ -18,13 +18,16 @@ export const ATLAS_WASM_MAX_STROKES = 800;
 
 const CELL_OFFSET_I32 = 0; // byte 0..95 -> i32[0..23]
 const CELL_COUNT_I32 = 96 >>> 2; // byte 96..191 -> i32[24..47]
+const CELL_UY0_BASE = 192; // byte 192..215 -> u8[24]
+const CELL_UY1_BASE = 216; // byte 216..239 -> u8[24]
 const STROKES_BYTE_BASE = 256;
-const STROKE_STRIDE_BYTES = 80; // 10 * f64
-const STROKE_STRIDE_F64 = 10;
+const STROKE_STRIDE_BYTES = 40; // 10 * f32
+const STROKE_STRIDE_F32 = 10;
 const OUT_BYTE_BASE = 65536;
 const ATLAS_BYTES = GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT; // 393,216 B
 const TAU = Math.PI * 2;
 const STROKE_HALF_WIDTH_UV = 0.032;
+const CELL_PX = 128;
 
 interface AtlasKernelExports {
   readonly mem: WebAssembly.Memory;
@@ -35,7 +38,7 @@ interface AtlasWasmRuntime {
   readonly exports: AtlasKernelExports;
   readonly u8: Uint8Array;
   readonly i32: Int32Array;
-  readonly f64: Float64Array;
+  readonly f32: Float32Array;
 }
 
 const INSCRIPTIONS_IDLE_RELEASE_MS = 250;
@@ -122,7 +125,7 @@ function getRuntime(): AtlasWasmRuntime | null {
       exports: exp,
       u8: new Uint8Array(buf),
       i32: new Int32Array(buf),
-      f64: new Float64Array(buf),
+      f32: new Float32Array(buf),
     };
     scheduleInscriptionsIdleRelease();
     return cachedRuntime;
@@ -137,46 +140,66 @@ function wrapAngle02Pi(rad: number): number {
   return m < 0 ? m + TAU : m;
 }
 
-function packStrokeIntoF64(f64: Float64Array, fIdx: number, stroke: GlyphStroke): void {
+function clampCellRow(y: number): number {
+  return y < 0 ? 0 : Math.min(y, CELL_PX - 1);
+}
+
+function packStrokeIntoF32(f32: Float32Array, fIdx: number, stroke: GlyphStroke): number {
   if (stroke.kind === 'dot') {
     const r = Number.isFinite(stroke.r) ? Math.max(0.035, stroke.r) : 0.045;
-    f64[fIdx + 0] = 0;
-    f64[fIdx + 1] = stroke.cx;
-    f64[fIdx + 2] = stroke.cy;
-    f64[fIdx + 3] = r;
-    return;
+    const margin = r + 0.067;
+    f32[fIdx + 0] = 0;
+    f32[fIdx + 1] = stroke.cx;
+    f32[fIdx + 2] = stroke.cy;
+    f32[fIdx + 3] = r;
+    f32[fIdx + 4] = margin;
+    const y0 = Math.floor((stroke.cy - margin) * CELL_PX) - 1;
+    const y1 = Math.floor((stroke.cy + margin) * CELL_PX) + 1;
+    if (y1 < 0 || y0 >= CELL_PX) return -1;
+    return clampCellRow(y0) | (clampCellRow(y1) << 8);
   }
   if (stroke.kind === 'arc') {
     const r = Number.isFinite(stroke.r) ? Math.max(0.04, stroke.r) : 0.2;
+    const margin = r + 0.1;
     const span = Math.abs(stroke.endRad - stroke.startRad);
     const isFull = span >= TAU - 1e-4;
-    f64[fIdx + 0] = 2;
-    f64[fIdx + 1] = stroke.cx;
-    f64[fIdx + 2] = stroke.cy;
-    f64[fIdx + 3] = r;
+    f32[fIdx + 0] = 2;
+    f32[fIdx + 1] = stroke.cx;
+    f32[fIdx + 2] = stroke.cy;
+    f32[fIdx + 3] = r;
     if (isFull) {
-      f64[fIdx + 4] = 0;
-      f64[fIdx + 5] = -1;
+      f32[fIdx + 4] = 0;
+      f32[fIdx + 5] = -1;
     } else {
-      f64[fIdx + 4] = wrapAngle02Pi(Math.min(stroke.startRad, stroke.endRad));
-      f64[fIdx + 5] = wrapAngle02Pi(span);
-      f64[fIdx + 6] = stroke.cx + Math.cos(stroke.startRad) * r;
-      f64[fIdx + 7] = stroke.cy + Math.sin(stroke.startRad) * r;
-      f64[fIdx + 8] = stroke.cx + Math.cos(stroke.endRad) * r;
-      f64[fIdx + 9] = stroke.cy + Math.sin(stroke.endRad) * r;
+      f32[fIdx + 4] = wrapAngle02Pi(Math.min(stroke.startRad, stroke.endRad));
+      f32[fIdx + 5] = wrapAngle02Pi(span);
+      f32[fIdx + 6] = Math.cos(stroke.startRad) * r;
+      f32[fIdx + 7] = Math.sin(stroke.startRad) * r;
+      f32[fIdx + 8] = Math.cos(stroke.endRad) * r;
+      f32[fIdx + 9] = Math.sin(stroke.endRad) * r;
     }
-    return;
+    const y0 = Math.floor((stroke.cy - margin) * CELL_PX) - 1;
+    const y1 = Math.floor((stroke.cy + margin) * CELL_PX) + 1;
+    if (y1 < 0 || y0 >= CELL_PX) return -1;
+    return clampCellRow(y0) | (clampCellRow(y1) << 8);
   }
   const vx = stroke.x2 - stroke.x1;
   const vy = stroke.y2 - stroke.y1;
   const lenSq = vx * vx + vy * vy;
-  f64[fIdx + 0] = 1;
-  f64[fIdx + 1] = stroke.x1;
-  f64[fIdx + 2] = stroke.y1;
-  f64[fIdx + 3] = vx;
-  f64[fIdx + 4] = vy;
-  f64[fIdx + 5] = lenSq;
-  f64[fIdx + 6] = lenSq > 1e-10 ? 1 / lenSq : 0;
+  f32[fIdx + 0] = 1;
+  f32[fIdx + 1] = stroke.x1;
+  f32[fIdx + 2] = stroke.y1;
+  f32[fIdx + 3] = vx;
+  f32[fIdx + 4] = vy;
+  f32[fIdx + 5] = lenSq;
+  f32[fIdx + 6] = lenSq > 1e-10 ? 1 / lenSq : 0;
+  f32[fIdx + 7] = Math.abs(vy) > 1e-6 ? 1 / vy : 0;
+  const minY = Math.min(stroke.y1, stroke.y2) - 0.1;
+  const maxY = Math.max(stroke.y1, stroke.y2) + 0.1;
+  const y0 = Math.floor(minY * CELL_PX) - 1;
+  const y1 = Math.floor(maxY * CELL_PX) + 1;
+  if (y1 < 0 || y0 >= CELL_PX) return -1;
+  return clampCellRow(y0) | (clampCellRow(y1) << 8);
 }
 
 /**
@@ -199,6 +222,7 @@ export function rasterizeGlyphAtlasIntoWasm(
   }
 
   let totalStrokes = 0;
+  const f32Base = STROKES_BYTE_BASE >>> 2;
   for (let idx = 0; idx < LORE_CONCEPT_IDS.length; idx++) {
     const cid = LORE_CONCEPT_IDS[idx] as LoreConceptId;
     const strokes = glyphs[cid]?.strokes;
@@ -209,14 +233,24 @@ export function rasterizeGlyphAtlasIntoWasm(
     }
     rt.i32[CELL_OFFSET_I32 + idx] = STROKES_BYTE_BASE + totalStrokes * STROKE_STRIDE_BYTES;
     rt.i32[CELL_COUNT_I32 + idx] = count;
+    let uy0 = CELL_PX;
+    let uy1 = -1;
     if (strokes) {
       for (let s = 0; s < count; s++) {
         const stroke = strokes[s];
         if (!stroke) continue;
-        const fIdx = (STROKES_BYTE_BASE >>> 3) + (totalStrokes + s) * STROKE_STRIDE_F64;
-        packStrokeIntoF64(rt.f64, fIdx, stroke);
+        const fIdx = f32Base + (totalStrokes + s) * STROKE_STRIDE_F32;
+        const yr = packStrokeIntoF32(rt.f32, fIdx, stroke);
+        if (yr >= 0) {
+          const y0 = yr & 0xff;
+          const y1 = (yr >>> 8) & 0xff;
+          if (y0 < uy0) uy0 = y0;
+          if (y1 > uy1) uy1 = y1;
+        }
       }
     }
+    rt.u8[CELL_UY0_BASE + idx] = uy0 <= uy1 ? uy0 : 255;
+    rt.u8[CELL_UY1_BASE + idx] = uy0 <= uy1 ? uy1 : 0;
     totalStrokes += count;
   }
 

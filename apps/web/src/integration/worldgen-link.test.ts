@@ -1917,6 +1917,11 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
       styleOrId: string | undefined;
       opts: { mutation?: unknown; provinceMutations?: boolean } | undefined;
     }> = [];
+    const groundCoverCalls: Array<{
+      grammars: readonly unknown[] | null;
+      mutation: unknown;
+      provinceStyleId: string | undefined;
+    }> = [];
     const treesPass = {
       name: 'trees',
       setFloraGrammars(g: readonly unknown[] | Record<string, unknown> | null) {
@@ -1932,26 +1937,46 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
         surfaceCalls.push({ styleOrId, opts });
       },
     } as unknown as RenderPass;
+    const groundCoverPass = {
+      name: 'groundcover',
+      setBiospherePalette(
+        grammars: readonly unknown[] | null,
+        mutation?: unknown,
+        provinceStyleId?: string,
+      ) {
+        groundCoverCalls.push({ grammars, mutation, provinceStyleId });
+      },
+    } as unknown as RenderPass;
 
     const f = fakePool();
     const link = linkWorldgen({ makePool: () => f.pool });
     link.onInit?.(init(1));
-    link.onPasses?.([treesPass, terrainPass], amber);
+    link.onPasses?.([treesPass, terrainPass, groundCoverPass], amber);
     link.onRing?.(amber);
 
     expect(floraCalls.at(-1)).toBeNull();
+    expect(groundCoverCalls.at(-1)).toEqual({
+      grammars: null,
+      mutation: null,
+      provinceStyleId: undefined,
+    });
     expect(surfaceCalls.at(-1)).toEqual({
       styleOrId: undefined,
       opts: { mutation: null },
     });
 
-    // Non-canonical ring activates ring-seeded FloraGrammar palettes + mutated 19-layer PBR province.
+    // Non-canonical ring activates ring-seeded FloraGrammar palettes + mutated 19-layer PBR province + GroundCoverPass palette (#6609).
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onRing?.(alien);
     expect(floraCalls).toHaveLength(1);
     const grammars = floraCalls[0] as ReadonlyArray<{ archetype: string; frondCardId: string }>;
     expect(grammars.length).toBeGreaterThan(0);
+    expect(groundCoverCalls).toHaveLength(1);
+    expect(groundCoverCalls[0]?.grammars).toBe(grammars);
+    expect(groundCoverCalls[0]?.mutation).not.toBeNull();
+    expect(typeof groundCoverCalls[0]?.provinceStyleId).toBe('string');
     expect(surfaceCalls).toHaveLength(1);
     expect(typeof surfaceCalls[0]?.styleOrId).toBe('string');
     expect(surfaceCalls[0]?.opts?.provinceMutations).toBe(true);
@@ -1960,31 +1985,45 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
     // Device recovery / onPasses re-attachment pushes the same cached alien profile immediately.
     floraCalls.length = 0;
     surfaceCalls.length = 0;
-    link.onPasses?.([treesPass, terrainPass], alien);
+    groundCoverCalls.length = 0;
+    link.onPasses?.([treesPass, terrainPass, groundCoverPass], alien);
     expect(floraCalls[0]).toBe(grammars);
+    expect(groundCoverCalls[0]?.grammars).toBe(grammars);
     expect(surfaceCalls[0]?.opts?.provinceMutations).toBe(true);
 
     // Switching back to canonical amber-hollow resets cleanly to defaults.
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onRing?.(amber);
     expect(floraCalls.at(-1)).toBeNull();
+    expect(groundCoverCalls.at(-1)).toEqual({
+      grammars: null,
+      mutation: null,
+      provinceStyleId: undefined,
+    });
     expect(surfaceCalls.at(-1)).toEqual({ styleOrId: undefined, opts: { mutation: null } });
 
     // ?flags=tree-of-life enables biosphere + province mutations on amber-hollow; ?flags=no-province-mutations suppresses mutations.
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onInit?.({ ...init(1), flags: ['tree-of-life'] } as unknown as RenderInit);
     expect(floraCalls.at(-1)).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.grammars).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.mutation).not.toBeNull();
     expect(surfaceCalls.at(-1)?.opts?.provinceMutations).toBe(true);
 
     floraCalls.length = 0;
     surfaceCalls.length = 0;
+    groundCoverCalls.length = 0;
     link.onInit?.({
       ...init(1),
       flags: ['tree-of-life', 'no-province-mutations'],
     } as unknown as RenderInit);
     expect(floraCalls.at(-1)).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.grammars).not.toBeNull();
+    expect(groundCoverCalls.at(-1)?.mutation).toBeNull();
     expect(surfaceCalls.at(-1)?.opts).toEqual({ mutation: null, provinceMutations: false });
   });
 

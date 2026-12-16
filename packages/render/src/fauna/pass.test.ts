@@ -470,6 +470,29 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     ]);
   });
 
+  it('switches between preview and distance clocks without repacking identical instances', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    const preview = makeBatch('debug-ring' as FaunaRenderBatch['ringKey']);
+    const { phaseOffset, ...common } = preview;
+    const live = { ...common, gaitPhase: new Float32Array([0]) };
+    const encode = (batch: FaunaRenderBatch) => {
+      pass.setFaunaBatch(batch);
+      pass.encode(makeCtx(mock.rpEncoder, { timeS: 10 }));
+      return pass.stats.lastUploadedBytes;
+    };
+    expect(encode(preview)).toBe(80);
+    expect(encode(live)).toBe(16);
+    expect(encode(live)).toBe(0);
+    expect(encode({ ...live, ...preview })).toBe(16);
+    expect(encode(preview)).toBe(0);
+    pass.setReducedMotion(true);
+    expect(encode(preview)).toBe(16);
+    expect(encode(live)).toBe(0);
+    pass.destroy();
+  });
+
   it('initializes with zero browser WebGPU globals, falls back f16->f32, uploads 0 bytes steady-state under reducedMotion, and uses Metal-3 ordered WGSL guards', async () => {
     const prevStage = globalThis.GPUShaderStage;
     const prevBuf = globalThis.GPUBufferUsage;

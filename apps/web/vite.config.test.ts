@@ -153,9 +153,21 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(mainOnly.matchesGroup('world-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
       true,
     );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/flag-hub/stub.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/flag-hub/boot.ts')).toBe(
+      false,
+    );
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/packages/ui/src/panels/flag-hub/panel.ts'),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/audio-director/boot.ts'),
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/audio/ambience-boot.ts'),
+    ).toBe(false);
     expect(
       mainOnly.matchesGroup(
         'boot-features',
@@ -299,6 +311,10 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'sim/src/transit/wasm',
       'terraced-garden-wasm',
       'volcanic-caldera-wasm',
+      'src/audio-director/boot.ts',
+      'src/audio/ambience-boot.ts',
+      'src/flag-hub/boot.ts',
+      'panels/flag-hub/panel.ts',
     ];
     for (const chunk of seen) {
       for (const re of forbiddenChunks) {
@@ -316,7 +332,14 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     // `start-view-client`, `detmath-seed`, and `four-tier-quality` must remain unlinked from
     // `boot-features` and `default-boot-barrel` so bare / never blocks start-view or piles a
     // 20-chunk barrel evaluation onto `four-tier-quality` `import.then` (#6371, #6459).
-    for (const prefix of ['start-view-client-', 'detmath-seed-']) {
+    // The no-adapter and low-start paths also need independent entries (#6699).
+    for (const prefix of [
+      'start-view-client-',
+      'detmath-seed-',
+      'compat-request-',
+      'mobile-quality-',
+      'crash-replay-',
+    ]) {
       const chunks = readdirSync(assetsDir).filter(
         (f) => f.startsWith(prefix) && f.endsWith('.js'),
       );
@@ -326,7 +349,9 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         for (const match of code.matchAll(/\bfrom\s*["']\.\/([^"']+\.js)["']/g)) {
           const dep = match[1] ?? '';
           expect(
-            /^(?:boot-features|boot-shared|lazy-shared|sim-shared|worldgen-shared)-/.test(dep),
+            /^(?:boot-features|boot-shared|boot-worldgen|layers|lazy-shared|sim-shared|worldgen-shared)-/.test(
+              dep,
+            ),
             `${file} must not statically import ${dep}`,
           ).toBe(false);
         }
@@ -350,13 +375,30 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     }
   });
 
+  it('keeps early flags out of boot-features (#6699)', () => {
+    const mainOnly = collectGroupTests('main');
+    for (const mod of [
+      'compat-request/watch',
+      'compat-request/probe',
+      'gpu-help/text',
+      'mobile/quality/apply-tier',
+      'mobile/quality/governor',
+      'crash-replay/boot',
+      'crash-replay/playback',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-features', `/repo/apps/web/src/${mod}.ts`), mod).toBe(
+        false,
+      );
+    }
+  });
+
   it('splits dropOnLowStart world chunks out of core boot-features, boot-worldgen, and default-boot-barrel (#6443)', () => {
+    const mainOnly = collectGroupTests('main');
     const overlap = DEFAULT_MAIN_BOOT_DIRS.filter((d) =>
       (DEFAULT_WORLD_BOOT_DIRS as readonly string[]).includes(d),
     );
     expect(overlap).toEqual([]);
 
-    const mainOnly = collectGroupTests('main');
     expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/first-light/boot.ts')).toBe(
       true,
     );

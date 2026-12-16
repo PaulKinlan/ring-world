@@ -106,19 +106,20 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return v !== undefined && Number.isFinite(v) ? v : fallback;
 }
 
+const CLIMATE_DEFAULTS: Omit<CloudClimateState, 'layer'> = {
+  regime: 'balanced',
+  typeModStrength: 1,
+  skyShadeSync: 0,
+  sunVisible: 1,
+  warmth: 0,
+  isCylinderSource: false,
+  ridgeBreak01: 0,
+  wispStretch01: 0,
+  plateBand01: 0,
+};
+
 export function scratchCloudClimateState(): CloudClimateState {
-  return {
-    regime: 'balanced',
-    layer: { ...STAND_IN_LAYER },
-    typeModStrength: 1,
-    skyShadeSync: 0,
-    sunVisible: 1,
-    warmth: 0,
-    isCylinderSource: false,
-    ridgeBreak01: 0,
-    wispStretch01: 0,
-    plateBand01: 0,
-  };
+  return { ...CLIMATE_DEFAULTS, layer: { ...STAND_IN_LAYER } };
 }
 
 /**
@@ -418,12 +419,9 @@ export function applyWorkbenchClimateSettings(
   outState: CloudClimateState,
 ): void {
   if (mode === 'off') {
-    target.layer.coverage = baseLayer.coverage;
-    target.layer.density = baseLayer.density;
-    target.layer.baseM = baseLayer.baseM;
-    target.layer.topM = baseLayer.topM;
-    target.typeModStrength = 1;
-    outState.regime = 'balanced';
+    Object.assign(outState, CLIMATE_DEFAULTS);
+    Object.assign(outState.layer, baseLayer);
+    applyCloudClimateToPass(target, outState);
     return;
   }
   const timeS = timeForDayFraction(ring, 0, timeFrac);

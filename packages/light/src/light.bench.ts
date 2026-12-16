@@ -270,13 +270,52 @@ test('light: scalar (5k sampled, 50k projected) pure-TS vs light-kernel.wasm acr
     }
   };
 
+  const runScalarMovingT = (spec: typeof SPEC_SQUARES, forceTs: boolean): void => {
+    try {
+      setForceLightTsFallback(forceTs);
+      let acc = 0;
+      for (let i = 0; i < SCALAR_N; i++) {
+        _lightAtInto(
+          spec,
+          S_SCALAR[i] as number,
+          U_SCALAR[i] as number,
+          TIME_S + i * 0.01,
+          sampleTs,
+          0,
+        );
+        acc += sampleTs.sunVisible + sampleTs.skyLight;
+      }
+      sink += acc;
+    } finally {
+      setForceLightTsFallback(false);
+    }
+  };
+
+  const runCached = (spec: typeof SPEC_SQUARES): void => {
+    const s0 = S_SCALAR[0] as number;
+    const u0 = U_SCALAR[0] as number;
+    let acc = 0;
+    for (let i = 0; i < SCALAR_N; i++) {
+      _lightAtInto(spec, s0, u0, TIME_S, sampleTs, 0);
+      acc += sampleTs.sunVisible + sampleTs.skyLight;
+    }
+    sink += acc;
+  };
+
+  // Note: scalar `squares`, `orbital`, and `artificial` (including faulted scalar) route directly
+  // to pure TS per Design 70 (#6586, #6704), so their `(TS)` and `(WASM)` rows both execute the
+  // pure-TS path while `lightAtBatchInto` keeps `light-kernel.wasm` lazy for SoA batches.
   const r = await bench.compare(
     bench('squares 5k (TS)', () => runScalar(SPEC_SQUARES, true)),
     bench('squares 5k (WASM)', () => runScalar(SPEC_SQUARES, false)),
+    bench('squares 5k (cached)', () => runCached(SPEC_SQUARES)),
     bench('orbital 5k (TS)', () => runScalar(SPEC_ORBITAL, true)),
     bench('orbital 5k (WASM)', () => runScalar(SPEC_ORBITAL, false)),
     bench('artificial 5k (TS)', () => runScalar(SPEC_ARTIFICIAL, true)),
     bench('artificial 5k (WASM)', () => runScalar(SPEC_ARTIFICIAL, false)),
+    bench('artificial 5k moving-t (TS)', () => runScalarMovingT(SPEC_ARTIFICIAL, true)),
+    bench('artificial 5k moving-t (WASM)', () => runScalarMovingT(SPEC_ARTIFICIAL, false)),
+    bench('artificial 5k (cached)', () => runCached(SPEC_ARTIFICIAL)),
     bench('squares+8faults 5k (TS)', () => runScalar(SPEC_SQUARES, true, COMPILED_SQUARES_FAULTS)),
     bench('squares+8faults 5k (WASM)', () =>
       runScalar(SPEC_SQUARES, false, COMPILED_SQUARES_FAULTS),
@@ -284,9 +323,15 @@ test('light: scalar (5k sampled, 50k projected) pure-TS vs light-kernel.wasm acr
     { time: 80, warmupTime: 25, iterations: 6 },
   );
 
-  for (const label of ['squares', 'orbital', 'artificial', 'squares+8faults'] as const) {
-    const tsMs = r.get(`${label} 5k (TS)`).latency.mean * SCALAR_PROJECT_SCALE;
-    const wMs = r.get(`${label} 5k (WASM)`).latency.mean * SCALAR_PROJECT_SCALE;
+  for (const key of [
+    'squares 5k',
+    'orbital 5k',
+    'artificial 5k',
+    'artificial 5k moving-t',
+    'squares+8faults 5k',
+  ] as const) {
+    const tsMs = r.get(`${key} (TS)`).latency.mean * SCALAR_PROJECT_SCALE;
+    const wMs = r.get(`${key} (WASM)`).latency.mean * SCALAR_PROJECT_SCALE;
     const speedup = tsMs / wMs;
     const savedPerCallMs = (tsMs - wMs) / 50_000;
     const nAmortize =
@@ -294,7 +339,7 @@ test('light: scalar (5k sampled, 50k projected) pure-TS vs light-kernel.wasm acr
         ? Math.ceil(measuredColdTotalMs / savedPerCallMs)
         : Number.POSITIVE_INFINITY;
     console.log(
-      `[light-scalar-50k-proj] ${label.padEnd(16)} ts=${tsMs.toFixed(3)}ms wasm=${wMs.toFixed(3)}ms speedup=${speedup.toFixed(2)}x N_amortize=${Number.isFinite(nAmortize) ? nAmortize : 'INF'}`,
+      `[light-scalar-50k-proj] ${key.padEnd(22)} ts=${tsMs.toFixed(3)}ms wasm=${wMs.toFixed(3)}ms speedup=${speedup.toFixed(2)}x N_amortize=${Number.isFinite(nAmortize) ? nAmortize : 'INF'}`,
     );
   }
   expect(Number.isFinite(sink)).toBe(true);

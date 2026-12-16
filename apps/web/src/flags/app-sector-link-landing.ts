@@ -31,8 +31,8 @@ const flag: FeatureFlag = {
     const sim = app.sim;
     if (!spec || !sim) return undefined;
     const address = app.address;
-    // Bare ring links (no sector) already resolved `findStartPlace` -> `arrival-sightline` before
-    // `app.started`; keep sector-wide landing strictly for `/r/<ring>/<sector>` without coords.
+    // Bare ring links (no sector) resolve `findStartPlace` -> `arrival-sightline` via
+    // `startBareRingView` (`app.ringReady`); keep sector-wide landing strictly for `/r/<ring>/<sector>` without coords.
     if (address.sector === undefined) return undefined;
     // Links with explicit coordinates or altitude stay untouched.
     if (address.alt !== undefined) return undefined;
@@ -69,7 +69,10 @@ const flag: FeatureFlag = {
     offRing = app.onRingChange?.(() => onUserInput());
 
     mountLazyFlag(
-      () => import('../integration/start-view.ts'),
+      async () => {
+        const [mod] = await Promise.all([import('../integration/start-view.ts'), app.ringReady]);
+        return mod;
+      },
       ({ createSectorFeatureWorkerPool, findSectorLandingPlace }) => {
         if (ac.signal.aborted || userActed) return;
         const workerPool = createSectorFeatureWorkerPool(spec, app.flags);
@@ -93,7 +96,11 @@ const flag: FeatureFlag = {
               };
               sim.send(setRing);
               if (address.t !== undefined) {
-                sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, address.t) });
+                sim.send({
+                  v: 1,
+                  type: 'setTime',
+                  timeS: timeForT(spec, place.pos, address.t, app.flags),
+                });
               }
             },
             (err: unknown) => {

@@ -1,6 +1,6 @@
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { clamp, dexp, dsin, dsqrt, smoothstep } from '@arcward/detmath';
-import { fbm2, fbm2Tile, type Octaves } from '@arcward/noise';
+import { fbm2, type Octaves } from '@arcward/noise';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import {
   BASE_RAIN_MM,
@@ -12,6 +12,11 @@ import {
 } from '../climate/climate.ts';
 import type { RingContext } from '../context/ring-context.ts';
 import { deriveSeasonCycle } from '../ecology/season.ts';
+import {
+  createWeatherBandTsCache,
+  sampleWeatherBandTsFast,
+  type WeatherBandTsCache,
+} from './band-ts.ts';
 import {
   type GeneratorWeatherProfile,
   isOneillOptionBWeatherWindow,
@@ -30,7 +35,7 @@ import {
   tryEvalWeatherPointWasm,
   type WeatherPointWasmRingConfig,
 } from './wasm/point-runtime.ts';
-import { tryAcquireWeatherBandSynBuffer, tryEvalWeatherBandWasm } from './wasm/runtime.ts';
+import { trySampleWeatherBandWasm } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -87,7 +92,7 @@ interface WeatherRingState {
   lastGustShiftNorm: number;
   lastStormAdvectNorm: number;
   lastUDrift: number;
-  bandSyn: Float64Array;
+  readonly bandTsCache: WeatherBandTsCache;
 }
 
 const weatherStates = new WeakMap<RingContext, WeatherRingState>();
@@ -230,7 +235,7 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
     lastGustShiftNorm: 0,
     lastStormAdvectNorm: 0,
     lastUDrift: 0,
-    bandSyn: new Float64Array(0),
+    bandTsCache: createWeatherBandTsCache(octStarts.synOct0, octStarts.synOct1, synopticPeriodS),
   };
   weatherStates.set(ctx, state);
   return state;
@@ -729,13 +734,33 @@ export function sampleWeatherBand(
   const y0 = height === 1 ? uDrift : -halfAspectU + uDrift;
   const dy = height === 1 ? 0 : (2 * halfAspectU) / (height - 1);
 
-  const wasmSyn = tryAcquireWeatherBandSynBuffer(rainGrid, ns, nu, width, height);
-  let bandDone = false;
-  if (wasmSyn !== null) {
-    fbm2Tile(state.synopticSeed, x0, y0, dx, dy, width, height, state.synopticOctaves, wasmSyn);
-    bandDone = tryEvalWeatherBandWasm(
-      width,
-      height,
+  const bandDone = trySampleWeatherBandWasm(
+    rainGrid,
+    ns,
+    nu,
+    state.wasmConfig.synOct0,
+    state.wasmConfig.synOct1,
+    synPeriod,
+    ctx.halfWidthM,
+    state.rimEffectM,
+    BASE_RAIN_MM,
+    demandBase,
+    seasonWetDelta,
+    width,
+    height,
+    x0,
+    y0,
+    dx,
+    dy,
+    invWidth,
+    outCloud,
+    outPrecip,
+  );
+
+  if (!bandDone) {
+    sampleWeatherBandTsFast(
+      state.bandTsCache,
+      rainGrid,
       ns,
       nu,
       ctx.halfWidthM,
@@ -743,18 +768,6 @@ export function sampleWeatherBand(
       BASE_RAIN_MM,
       demandBase,
       seasonWetDelta,
-      outCloud,
-      outPrecip,
-    );
-  }
-
-  if (!bandDone) {
-    sampleWeatherBandTs(
-      ctx,
-      state,
-      rainGrid,
-      ns,
-      nu,
       width,
       height,
       x0,
@@ -762,9 +775,6 @@ export function sampleWeatherBand(
       dx,
       dy,
       invWidth,
-      demandBase,
-      seasonWetDelta,
-      total,
       outCloud,
       outPrecip,
     );
@@ -803,70 +813,6 @@ function applyWeatherBandProfileAndOptionB(
           );
         }
       }
-    }
-  }
-}
-
-function sampleWeatherBandTs(
-  ctx: RingContext,
-  state: WeatherRingState,
-  rainGrid: Float32Array,
-  ns: number,
-  nu: number,
-  width: number,
-  height: number,
-  x0: number,
-  y0: number,
-  dx: number,
-  dy: number,
-  invWidth: number,
-  demandBase: number,
-  seasonWetDelta: number,
-  total: number,
-  outCloud: Uint8Array,
-  outPrecip: Uint8Array,
-): void {
-  if (state.bandSyn.length < total) {
-    state.bandSyn = new Float64Array(total);
-  }
-  const bandSyn = state.bandSyn;
-  fbm2Tile(state.synopticSeed, x0, y0, dx, dy, width, height, state.synopticOctaves, bandSyn);
-
-  for (let y = 0; y < height; y++) {
-    const uNorm = height === 1 ? 0 : -1 + (2 * y) / (height - 1);
-    const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * ctx.halfWidthM;
-    const distToRimM = Math.max(0, ctx.halfWidthM - uAbsM);
-    const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
-
-    const gy = (uNorm + 1) * 0.5 * (nu - 1);
-    const j0 = Math.max(0, Math.min(nu - 2, Math.floor(gy)));
-    const fy = gy - j0;
-    const r0 = j0 * ns;
-    const r1 = r0 + ns;
-    const oneMinusFy = 1 - fy;
-    const rowOff = y * width;
-
-    for (let x = 0; x < width; x++) {
-      const sNorm = x * invWidth;
-      const gx = sNorm * ns;
-      const i0 = Math.floor(gx);
-      const fx = gx - i0;
-      const ia = i0 >= ns ? i0 - ns : i0;
-      const ib = ia + 1 === ns ? 0 : ia + 1;
-
-      const top = (rainGrid[r0 + ia] as number) * (1 - fx) + (rainGrid[r0 + ib] as number) * fx;
-      const bot = (rainGrid[r1 + ia] as number) * (1 - fx) + (rainGrid[r1 + ib] as number) * fx;
-      const rainMm = BASE_RAIN_MM * (top * oneMinusFy + bot * fy);
-      const baseWetness = rainMm / (rainMm + demandBase);
-      const wetness = clamp(baseWetness + seasonWetDelta, 0.01, 0.99);
-
-      const idx = rowOff + x;
-      const syn01 = 0.5 + 0.5 * (bandSyn[idx] as number);
-      const cloud = evalCloudCover(syn01, wetness, rimProx, 0, 0, 1);
-      const precip = evalWetPrecipRate(evalWetDrive(syn01, wetness, rimProx, 0, 0), 1);
-
-      outCloud[idx] = Math.round(cloud * 255);
-      outPrecip[idx] = Math.round(precip * 255);
     }
   }
 }

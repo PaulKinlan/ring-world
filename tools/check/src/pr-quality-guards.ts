@@ -21,9 +21,7 @@ export const LEGACY_CLOUD_OFFSET_COLLISIONS: Readonly<Record<number, readonly st
   18: ['signal-cairns', 'transit-ride'],
   20: ['craft', 'weather'],
   38: ['chord-arc', 'sky-trails'],
-  42: ['airglow-limb', 'space-tethers'],
   48: ['diamond-dust', 'warp-streaks'],
-  53: ['cloud-lightning', 'sun-pillars'],
 };
 
 function buildRenderPassAllowlist(
@@ -41,23 +39,23 @@ function buildRenderPassAllowlist(
 export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
   buildRenderPassAllowlist(
     [
-      'airglow-limb alpine-spindrift ambient anticrepuscular-rays arch-earthshine arch-optics arch-sunbeams',
-      'atmosphere avatars axial-beams banner-clouds blossom-drift building caldera-glow canopy-mist canyon-swifts',
-      'caves-lighting chord-arc circumzenithal-arc cirrus-wisps cliff-spray cloud-lightning cloud-virga clouds',
+      'alpine-spindrift ambient arch-earthshine arch-optics arch-sunbeams',
+      'atmosphere avatars axial-beams blossom-drift building caldera-glow canopy-mist canyon-swifts',
+      'caves-lighting chord-arc cliff-spray cloud-lightning cloud-virga clouds',
       'coastal-surf craft-boost-gates craft-ghost craft-slipstream craft-sonic-cone craft cylinder-cityglow debug',
-      'diamond-dust digging dune-saltation echo-stones ecology endcap-veil fauna fog-bow',
+      'diamond-dust digging dune-saltation echo-stones ecology endcap-veil fauna',
       'geothermal-plumes glacier-calving green-flash groundcover habitat-lights halo-sundogs hero-landmarks',
       'horizon-skirt iceberg-drift inscriptions kelp-forest landing-beacons lenticular-caps',
-      'lunar-moonbow meadow-butterflies meadow-fireflies meteor-shower micro-life models nacreous-clouds',
+      'meadow-butterflies meadow-fireflies meteor-shower micro-life models',
       'noctilucent-clouds oneill-mirror-glint',
-      'parhelic-circle prepass reef-shoals resolve rim-meteors rim-spires river-dragonflies river-rapids',
-      'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares shore-glow signal-cairns',
+      'prepass reef-shoals resolve rim-spires river-dragonflies river-rapids',
+      'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares signal-cairns',
       'sky-delighters sky-flocks sky-living-artefact sky-rainbow sky-riders sky-trails sky snow-squalls',
       'solar-corona space-tethers starship-docks starwell-beams summit-alpenglow sun-glitter',
-      'sun-pillars sun-shafts survey-lens system-space tangent-halo terrain thermal-eagles thermal-plumes',
+      'sun-shafts survey-lens system-space terrain thermal-eagles thermal-plumes',
       'transit-ride trees twilight-arch underground-caves valley-mist volcanic-embers',
-      'warp-streaks water-caustics water waterfalls weather-terminator weather wind-ribbons wingtip-trails',
-      'world-markings zodiacal-band',
+      'warp-streaks water-caustics water waterfalls weather-terminator weather wind-ribbons',
+      'world-markings',
     ].join(' '),
     { atmosphere: 3, prepass: 3, water: 2 },
   );
@@ -65,32 +63,23 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
 /** Pre-existing `performance.now()` calls inside `encode()` on `origin/main` (strictly capped). */
 export const LEGACY_ENCODE_PERF_NOW_ALLOWLIST: Readonly<Record<string, number>> = {
   'packages/render/src/ambient/pass.ts': 5,
-  'packages/render/src/anticrepuscular-rays/pass.ts': 6,
   'packages/render/src/arch-earthshine/pass.ts': 6,
   'packages/render/src/atmosphere-hifi/pass.ts': 4,
   'packages/render/src/atmosphere/pass.ts': 6,
   'packages/render/src/axial-beams/pass.ts': 6,
-  'packages/render/src/banner-clouds/pass.ts': 5,
   'packages/render/src/caldera-glow/pass.ts': 6,
-  'packages/render/src/circumzenithal-arc/pass.ts': 6,
-  'packages/render/src/cirrus-wisps/pass.ts': 6,
   'packages/render/src/clouds/pass.ts': 3,
   'packages/render/src/cylinder-cityglow/pass.ts': 6,
   'packages/render/src/endcap-veil/pass.ts': 6,
-  'packages/render/src/fog-bow/pass.ts': 6,
   'packages/render/src/green-flash/pass.ts': 6,
   'packages/render/src/groundcover/pass.ts': 3,
-  'packages/render/src/lunar-moonbow/pass.ts': 6,
   'packages/render/src/oneill-mirror-glint/pass.ts': 6,
-  'packages/render/src/shore-glow/pass.ts': 7,
   'packages/render/src/sky/pass.ts': 1,
   'packages/render/src/snow-squalls/pass.ts': 6,
-  'packages/render/src/tangent-halo/pass.ts': 6,
   'packages/render/src/terrain/pass.ts': 3,
   'packages/render/src/trees/pass.ts': 3,
   'packages/render/src/valley-mist/pass.ts': 7,
   'packages/render/src/waterfalls/pass.ts': 8,
-  'packages/render/src/zodiacal-band/pass.ts': 6,
 };
 
 /** Pre-existing `ring.gen` / `ring?.gen` references in `packages/render/src/**` (strictly capped). */

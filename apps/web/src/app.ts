@@ -54,7 +54,7 @@ import {
 import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
-import { spawnWorldgenPool } from './skeleton/worldgen-pool-spawn.ts';
+import { spawnWorldgenPool, startBareRingView } from './skeleton/worldgen-pool-spawn.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import renderWorkerUrl from './workers/render.ts?worker&url';
 import simWorkerUrl from './workers/sim.ts?worker&url';
@@ -202,6 +202,8 @@ export interface App {
   readonly sim: Channel<SimToMain, MainToSim> | undefined;
   /** Resolves when every worker has been started, or false if the game cannot run here. */
   readonly started: Promise<boolean>;
+  /** Resolves once sim has received its initial `setRing` (may settle after `started` on bare links). */
+  readonly ringReady?: Promise<void>;
   /** Resolves with ms since navigation start when render reports its first frame. */
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
@@ -410,6 +412,7 @@ export function startApp(opts: AppOptions): App {
   const workers = opts.workers ?? defaultWorkers;
   const random = opts.random ?? Math.random;
   const started = deferred<boolean>();
+  const ringReady = deferred<void>();
   const firstFrame = deferred<number>();
   const stops: Array<() => void> = [];
   const live: Worker[] = [];
@@ -522,16 +525,14 @@ export function startApp(opts: AppOptions): App {
   stops.push(() => qualityListeners.clear());
   stops.push(() => ringListeners.clear());
 
-  const initialRect =
-    typeof opts.canvas?.getBoundingClientRect === 'function'
-      ? opts.canvas.getBoundingClientRect()
-      : { width: 0, height: 0 };
-  const initialScaled = scaledCanvasSizeForPreset(
-    initialRect.width,
-    initialRect.height,
-    readDpr(),
-    initialQuality.preset,
-  );
+  // index.html fixes #game at 100vw × 100vh. Seed the swapchain without
+  // flushing pending DOM changes; watchSize refines it from the device box.
+  // Embedded canvases have no such layout contract.
+  const viewport = opts.canvas?.id === 'game' && opts.canvas.ownerDocument?.defaultView;
+  const { width, height } = viewport
+    ? { width: viewport.innerWidth, height: viewport.innerHeight }
+    : (opts.canvas?.getBoundingClientRect?.() ?? { width: 0, height: 0 });
+  const initialScaled = scaledCanvasSizeForPreset(width, height, readDpr(), initialQuality.preset);
   let backingSize: BackingResolution = backingCanvasSizeForPreset(
     initialScaled.width,
     initialScaled.height,
@@ -578,6 +579,7 @@ export function startApp(opts: AppOptions): App {
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
     input: undefined as InputHandle | undefined,
     started: started.promise,
+    ringReady: ringReady.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
       if (stopped || (quality !== 'low' && quality !== 'high')) return;
@@ -716,6 +718,7 @@ export function startApp(opts: AppOptions): App {
         mode: next.mode,
       };
       sendRingUpdate?.(next);
+      ringReady.resolve();
       obs.event('ring.hot_swap', {
         from: next.fromClass,
         to: next.toClass,
@@ -766,6 +769,7 @@ export function startApp(opts: AppOptions): App {
         }
       }
       started.resolve(false);
+      ringReady.resolve();
     },
     stopAsync(): Promise<void> {
       app.stop();
@@ -789,6 +793,7 @@ export function startApp(opts: AppOptions): App {
   });
   if (!ok) {
     started.resolve(false);
+    ringReady.resolve();
     return app;
   }
 
@@ -859,8 +864,6 @@ export function startApp(opts: AppOptions): App {
   });
   const spec = app.spec as RingSpec;
 
-  /** Resolves once sim has been sent its ring (after the start search, #284). */
-  let ringSent: Promise<void> = Promise.resolve();
   let extraGenWorkersReady: Promise<void> = Promise.resolve();
   let inputReady: Promise<void> = Promise.resolve();
 
@@ -1104,32 +1107,27 @@ export function startApp(opts: AppOptions): App {
         onAsyncError: (err) => obs.error(err, { kind: 'boot.worldgen' }),
       });
 
-      // A link without a sector opens along the ring on `gen0` (or fallback) (#284, #6371).
+      // A link without a sector opens along the ring on `gen0` (or fallback) (#284, #6371, #6618).
       if (app.address.sector === undefined && place.altM === undefined) {
         const startGen = ringGen;
-        const startViewAbort = new AbortController();
-        const cancelStartView = () => startViewAbort.abort();
-        abortStartView = cancelStartView;
-        stops.push(cancelStartView);
-        ringSent = (async () => {
-          try {
-            const { findStartPlace } = await import('./integration/start-view-client.ts');
-            if (stopped || ringGen !== startGen) return;
-            const found = await findStartPlace(spec, place, app.address.look !== undefined, {
-              signal: startViewAbort.signal,
-              workerHost: realGen0Host(live[gen0Idx]),
-            });
-            if (!stopped && ringGen === startGen) sendRing(found, startGen);
-          } catch (e) {
-            if (stopped || ringGen !== startGen) return;
-            obs.error(e, { kind: 'boot.start-view' });
-            sendRing(place, startGen);
-          } finally {
-            if (abortStartView === cancelStartView) abortStartView = undefined;
-          }
-        })();
+        const launch = startBareRingView({
+          spec,
+          place,
+          hasExplicitLook: app.address.look !== undefined,
+          gen0Host: realGen0Host(live[gen0Idx]),
+          isCancelled: () => stopped || ringGen !== startGen,
+          onPlace: (found) => sendRing(found, startGen),
+          onError: (e) => obs.error(e, { kind: 'boot.start-view' }),
+          onSettled: () => {
+            if (abortStartView === launch.cancel) abortStartView = undefined;
+            ringReady.resolve();
+          },
+        });
+        abortStartView = launch.cancel;
+        stops.push(launch.cancel);
       } else {
         sendRing(place, ringGen);
+        ringReady.resolve();
       }
     });
 
@@ -1242,8 +1240,8 @@ export function startApp(opts: AppOptions): App {
     throw err;
   }
 
-  // Started once sim has its ring, secondary worldgen workers finish spawning, and lazy input attaches.
-  void Promise.all([ringSent, extraGenWorkersReady, inputReady]).then(() => {
+  // Started once gen workers spawn & input attaches; bare-ring start-view settles ringReady (#6618).
+  void Promise.all([extraGenWorkersReady, inputReady]).then(() => {
     if (stopped) return;
     obs.event('boot.started', {
       ms: performance.now() - t0,
