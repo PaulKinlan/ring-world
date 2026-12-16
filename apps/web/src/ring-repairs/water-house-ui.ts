@@ -31,21 +31,6 @@ const CSS = `
 html.aw-clean .aw-water-house,body.aw-clean .aw-water-house,
 body:has(.aw-ui.aw-clean) .aw-water-house,.aw-ui.aw-clean .aw-water-house,.aw-clean .aw-water-house{
   display:none}
-@media (max-width: 640px) and (height > 520px) {
-  /* In the stacked HUD, give the top rails the spare space instead of letting
-     them push the encounter row below the safe area on first visit (#6781). */
-  .aw-ui:has(.aw-bottom-left > .aw-water-house:not([hidden])) {
-    grid-template-rows: minmax(0, 1fr) 0 auto auto;
-    .aw-top-left, .aw-top-right { max-height: 100%; }
-    /* Allow the full notice at 390x844 but leave space on shorter screens. */
-    .aw-bottom-right { max-height: 40dvh; }
-    .aw-area:not(.aw-bottom-left) {
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
-    .aw-area:not(.aw-bottom-left) > * { flex-shrink: 0; }
-  }
-}
 @media (prefers-reduced-motion:reduce){
   .aw-water-house,.aw-water-house *{transition:none;animation:none}
 }
