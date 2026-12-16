@@ -7,7 +7,7 @@ import { floorMod, type Ground, type RingPos, TILE_BASE_M, tilesAround } from '@
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { type FaunaCatalog, type FaunaSpecies, generateFaunaCatalog } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { faunaAtan2, faunaCos, faunaSin, faunaSinCos } from '../det-trig.ts';
 import {
   createFaunaGroundCache,
@@ -22,7 +22,14 @@ import {
   type FaunaCreatureBuffer,
 } from '../types.ts';
 import { FAUNA_KERNEL_WASM_B64 } from './bytes.ts';
-import { getFaunaSteeringWasmKernel, setFaunaWasmDisabledForTest } from './index.ts';
+import {
+  disposeFaunaSteeringWasmInstance,
+  FAUNA_STEERING_WASM_IDLE_MS,
+  getFaunaSteeringWasmKernel,
+  getFaunaSteeringWasmMemoryBytes,
+  resetFaunaSteeringWasmCacheForTest,
+  setFaunaWasmDisabledForTest,
+} from './index.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 
@@ -841,5 +848,115 @@ describe('sim/fauna/wasm steering kernel', () => {
       }
     }
     expectBuffersBitExact(bufWasm, bufTs, cacheWasm, cacheTs);
+  });
+
+  it('disposes live WASM memory after 1000 ms idle, retains compiled Module, and keeps 0-ULP parity on resume', () => {
+    vi.useFakeTimers();
+    const spec = ringSpecFromName('fauna-steering-idle-dispose', presets.small).spec;
+    const catalog = generateFaunaCatalog(spec);
+    const tilesCount = tilesAround(0, spec.circumferenceM);
+    const { creatures: baseBuf, herds: baseHerds } = seedDenseFlocks(
+      catalog,
+      spec.circumferenceM,
+      tilesCount,
+      32,
+    );
+    const wasmBuf = cloneCreatureBuffer(baseBuf);
+    const wasmHerds = cloneHerdBuffer(baseHerds);
+    const wasmCache = createFaunaGroundCache();
+    const tsBuf = cloneCreatureBuffer(baseBuf);
+    const tsHerds = cloneHerdBuffer(baseHerds);
+    const tsCache = createFaunaGroundCache();
+    const playerPos: RingPos = { ts0: 10, s: 12, u: 0, h: 10 };
+
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetFaunaSteeringWasmCacheForTest();
+      expect(getFaunaSteeringWasmMemoryBytes()).toBe(0);
+
+      stepCreaturesInPlace(
+        wasmBuf,
+        wasmHerds,
+        catalog,
+        playerPos,
+        1.2,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        1,
+        1 / 60,
+        null,
+        wasmCache,
+      );
+      stepCreaturesInPlaceTs(
+        tsBuf,
+        tsHerds,
+        catalog,
+        playerPos,
+        1.2,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        1,
+        1 / 60,
+        null,
+        tsCache,
+      );
+      expect(getFaunaSteeringWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(FAUNA_STEERING_WASM_IDLE_MS - 1);
+      expect(getFaunaSteeringWasmMemoryBytes()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(2);
+      expect(getFaunaSteeringWasmMemoryBytes()).toBe(0);
+
+      stepCreaturesInPlace(
+        wasmBuf,
+        wasmHerds,
+        catalog,
+        playerPos,
+        1.2,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        2,
+        1 / 60,
+        null,
+        wasmCache,
+      );
+      stepCreaturesInPlaceTs(
+        tsBuf,
+        tsHerds,
+        catalog,
+        playerPos,
+        1.2,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        2,
+        1 / 60,
+        null,
+        tsCache,
+      );
+      expect(getFaunaSteeringWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expectBuffersBitExact(wasmBuf, tsBuf, wasmCache, tsCache);
+
+      disposeFaunaSteeringWasmInstance();
+      expect(getFaunaSteeringWasmMemoryBytes()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      vi.useRealTimers();
+      setFaunaWasmDisabledForTest(false);
+    }
   });
 });

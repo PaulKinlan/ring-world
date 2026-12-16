@@ -94,14 +94,59 @@ interface DigSdfWasmKernel {
   sampleChunkSdfBatchScalar(count: number): void;
 }
 
+export const DIG_SDF_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedKernel: DigSdfWasmKernel | null = null;
+let wasmDisabledForTest = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let idleTouched = false;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  idleTouched = false;
+}
+
+function armIdleTimer(): void {
+  if (typeof setTimeout !== 'function') return;
+  idleTouched = false;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    if (idleTouched) {
+      armIdleTimer();
+      return;
+    }
+    disposeDigSdfWasmInstance();
+  }, DIG_SDF_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+function touchIdleTimer(): void {
+  if (idleTimer !== null) {
+    idleTouched = true;
+    return;
+  }
+  armIdleTimer();
+}
+
 function initDigSdfKernel(): DigSdfWasmKernel | null {
   try {
     if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      cachedModule = null;
       return null;
     }
-    const bytes = decodeBase64(DIG_SDF_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod, {});
+    if (cachedModule === undefined) {
+      const bytes = decodeBase64(DIG_SDF_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes as unknown as BufferSource);
+    }
+    if (cachedModule === null) return null;
+    const inst = new WebAssembly.Instance(cachedModule, {});
     const exp = inst.exports as {
       mem: WebAssembly.Memory;
       rayAabbBatchSimd: (
@@ -152,12 +197,27 @@ function initDigSdfKernel(): DigSdfWasmKernel | null {
       sampleChunkSdfBatchScalar: exp.sampleChunkSdfBatchScalar,
     };
   } catch {
+    if (cachedModule === undefined) cachedModule = null;
     return null;
   }
 }
 
-let cachedKernel: DigSdfWasmKernel | null | undefined;
-let wasmDisabledForTest = false;
+/** Releases the live digging SDF WASM instance while retaining the compiled Module. */
+export function disposeDigSdfWasmInstance(): void {
+  clearIdleTimer();
+  cachedKernel = null;
+}
+
+/** Returns current live WASM linear memory bytes held by digging (`0` idle or TS fallback). */
+export function getDigSdfWasmMemoryBytes(): number {
+  return cachedKernel ? cachedKernel.memory.buffer.byteLength : 0;
+}
+
+/** Clears both live instance and cached compiled Module (for cold-boot tests). */
+export function resetDigSdfWasmCacheForTest(): void {
+  disposeDigSdfWasmInstance();
+  cachedModule = undefined;
+}
 
 /** Test hook to force pure-TS fallback without mutating module globals. */
 export function setDigSdfWasmDisabledForTest(disabled: boolean): void {
@@ -167,9 +227,13 @@ export function setDigSdfWasmDisabledForTest(disabled: boolean): void {
 /** Returns the synchronous Fixed-Width `v128` digging SDF/AABB kernel, or `null` when unavailable. */
 export function getDigSdfWasmKernel(): DigSdfWasmKernel | null {
   if (wasmDisabledForTest) return null;
-  if (cachedKernel === undefined) {
-    cachedKernel = initDigSdfKernel();
+  if (cachedKernel) {
+    touchIdleTimer();
+    return cachedKernel;
   }
+  if (cachedModule === null) return null;
+  cachedKernel = initDigSdfKernel();
+  if (cachedKernel) armIdleTimer();
   return cachedKernel;
 }
 

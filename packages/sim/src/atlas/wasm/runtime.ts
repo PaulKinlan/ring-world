@@ -4,9 +4,16 @@
 // pure-JS `B64_LUT`, and transparent pure-TS fallback.
 import { deltaPosS, type Feature, type RingPos } from '@arcward/core';
 import { SIM_ATLAS_KERNEL_WASM_B64 } from './bytes.ts';
-import { base64DecodedByteLength, decodeBase64Pure } from './decode.ts';
+import {
+  ATLAS_WASM_IDLE_MS,
+  base64DecodedByteLength,
+  createWasmIdleController,
+  decodeBase64Pure,
+  hypot2,
+  scanArrivalsPureTs,
+} from './decode.ts';
 
-export { decodeBase64Pure };
+export { ATLAS_WASM_IDLE_MS, decodeBase64Pure, hypot2 };
 
 /** Maximum features processed per single WASM kernel chunk (fits in 1 static 64 KiB page). */
 export const ATLAS_KERNEL_MAX_BATCH = 512;
@@ -90,10 +97,24 @@ export interface AtlasArrivalScanResult {
 }
 
 let wasmEnabled = true;
-let wasmInitAttempted = false;
+let cachedModule: WebAssembly.Module | null | undefined;
 let wasmInstance: AtlasWasmInstance | null = null;
 let cachedOwner: AtlasFeatureBuffer | null = null;
 let cachedVersion = -1;
+const idleController = createWasmIdleController(disposeAtlasWasmInstance, ATLAS_WASM_IDLE_MS);
+
+/** Releases live atlas WASM linear memory (64 KiB -> 0 B idle) while retaining the Module. */
+export function disposeAtlasWasmInstance(): void {
+  idleController.clear();
+  wasmInstance = null;
+  cachedOwner = null;
+  cachedVersion = -1;
+}
+
+/** Returns current live WASM linear memory bytes held by atlas (`65,536` active, `0` idle). */
+export function getAtlasWasmMemoryBytes(): number {
+  return wasmInstance ? wasmInstance.exports.memory.buffer.byteLength : 0;
+}
 
 let fallbackOutIndex = new Int32Array(ATLAS_KERNEL_MAX_BATCH);
 
@@ -109,19 +130,24 @@ function ensureFallbackCapacity(cap: number): Int32Array {
 
 function ensureWasmInstance(): AtlasWasmInstance | null {
   if (!wasmEnabled) return null;
-  if (wasmInitAttempted) return wasmInstance;
-  wasmInitAttempted = true;
+  if (wasmInstance) {
+    idleController.touch();
+    return wasmInstance;
+  }
+  if (cachedModule === null) return null;
   if (
     typeof WebAssembly === 'undefined' ||
     typeof WebAssembly.Module !== 'function' ||
     typeof WebAssembly.Instance !== 'function'
   ) {
-    wasmInstance = null;
+    cachedModule = null;
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === undefined) {
+      cachedModule = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as AtlasKernelExports;
     if (
       !(exp.memory instanceof WebAssembly.Memory) ||
@@ -144,7 +170,9 @@ function ensureWasmInstance(): AtlasWasmInstance | null {
       outIndex: new Int32Array(buf, OFF_OUT_INDEX, ATLAS_KERNEL_MAX_BATCH),
       snapOut: new Float64Array(buf, OFF_SNAP_OUT, 4),
     };
+    idleController.arm();
   } catch {
+    cachedModule = null;
     wasmInstance = null;
   }
   return wasmInstance;
@@ -174,22 +202,8 @@ export function setAtlasWasmEnabled(enabled: boolean): void {
 /** Resets lazy initialization and cached buffer ownership for deterministic unit tests. */
 export function resetAtlasWasmRuntimeForTest(): void {
   wasmEnabled = true;
-  wasmInitAttempted = false;
-  wasmInstance = null;
-  cachedOwner = null;
-  cachedVersion = -1;
-}
-
-/** Overflow-safe 2D Euclidean norm matching `atlas-kernel.wat` (`0`-ULP). */
-export function hypot2(a: number, b: number): number {
-  const ax = Math.abs(a);
-  const ay = Math.abs(b);
-  const m = Math.max(ax, ay);
-  if (m === 0) return 0;
-  if (!Number.isFinite(m)) return m;
-  const sx = ax / m;
-  const sy = ay / m;
-  return m * Math.sqrt(sx * sx + sy * sy);
+  disposeAtlasWasmInstance();
+  cachedModule = undefined;
 }
 
 /** Overflow-safe 3D Euclidean norm matching `atlas-kernel.wat` (`0`-ULP). */
@@ -231,49 +245,6 @@ function syncSmallBufferToWasm(inst: AtlasWasmInstance, buf: AtlasFeatureBuffer,
   }
   cachedOwner = buf;
   cachedVersion = buf.version;
-}
-
-function scanArrivalsPureTs(
-  ts0: Float64Array,
-  s: Float64Array,
-  u: Float64Array,
-  h: Float64Array,
-  sizeM: Float64Array,
-  count: number,
-  posTs0: number,
-  posS: number,
-  posU: number,
-  footH: number,
-  circumferenceM: number,
-  maxArrivalAltM: number,
-  outIndices: Int32Array,
-): number {
-  if (count <= 0 || !Number.isFinite(footH)) return 0;
-  scratchOrigin.ts0 = posTs0;
-  scratchOrigin.s = posS;
-  scratchOrigin.u = posU;
-  scratchOrigin.h = footH;
-
-  let hits = 0;
-  for (let i = 0; i < count; i++) {
-    const rawSize = sizeM[i] as number;
-    const safeSize = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 0;
-    const fh = h[i] as number;
-    if (!Number.isFinite(fh)) continue;
-    const maxVertM = Math.min(maxArrivalAltM, Math.max(8, safeSize));
-    if (!(Math.abs(footH - fh) <= maxVertM)) continue;
-
-    const du = (u[i] as number) - posU;
-    if (!(Math.abs(du) <= safeSize)) continue;
-    scratchTarget.ts0 = ts0[i] as number;
-    scratchTarget.s = s[i] as number;
-    const ds = deltaPosS(scratchOrigin, scratchTarget, circumferenceM);
-    if (!(Math.abs(ds) <= safeSize)) continue;
-    if (!(hypot2(ds, du) <= rawSize)) continue;
-
-    outIndices[hits++] = i;
-  }
-  return hits;
 }
 
 /** Zero-copy cached 60 Hz player arrival scan over `buffer` (supports arbitrary counts cleanly). */
