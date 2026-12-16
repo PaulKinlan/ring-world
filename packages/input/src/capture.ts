@@ -20,6 +20,7 @@ import {
   type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
+import { isMetaEvent, keyPolicy } from './keyboard.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -869,14 +870,6 @@ export function startInput(
     else pollGamepads(); // the last pad went away: release what it held
   };
 
-  const isMetaEvent = (e: KeyboardEvent): boolean =>
-    e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
-
-  const isAlt = (code: string): boolean => code === 'AltLeft' || code === 'AltRight';
-  const isControl = (code: string): boolean => code === 'ControlLeft' || code === 'ControlRight';
-  const isAltGraph = (e: KeyboardEvent): boolean =>
-    e.key === 'AltGraph' || e.getModifierState?.('AltGraph');
-
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
@@ -894,16 +887,8 @@ export function startInput(
       return;
     }
     if (typeof e.code !== 'string' || e.code.length === 0) return;
-    // AltGraph can arrive as right Alt or Ctrl+Alt. Never treat it as pointer release.
-    if (isAltGraph(e)) return;
-    // Observe standalone Alt (temporary unlock) and Ctrl (crouch) without cancelling
-    // the start of a native shortcut. Chords bypass even the speed-repeat path.
-    if ((e.ctrlKey && !isControl(e.code)) || (e.altKey && !isAlt(e.code))) return;
-    if (isAlt(e.code) || isControl(e.code)) {
-      if (!e.repeat && !e.shiftKey) press(e.code, e.timeStamp);
-      return;
-    }
-    const suppressToggle = e.shiftKey;
+    const policy = keyPolicy(e);
+    if (policy === 'native') return;
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
@@ -918,11 +903,11 @@ export function startInput(
           speedDelta -= SPEED_STEP;
           shouldPrevent = true;
         } else if (a === IDX.toggleLock) {
-          if (!suppressToggle && (locked || canTabRelock)) shouldPrevent = true;
+          if (!e.shiftKey && (locked || canTabRelock)) shouldPrevent = true;
         } else if (a === IDX.holdRelease) {
           if (locked || releasedByAlt) shouldPrevent = true;
         } else if (a === IDX.flyToggle || a === IDX.survey) {
-          if (!suppressToggle) shouldPrevent = true;
+          if (!e.shiftKey) shouldPrevent = true;
         } else {
           shouldPrevent = true;
         }
@@ -934,7 +919,7 @@ export function startInput(
       if (shouldPrevent) e.preventDefault();
       return;
     }
-    if (press(e.code, e.timeStamp, true, suppressToggle)) e.preventDefault();
+    if (press(e.code, e.timeStamp, true, e.shiftKey) && policy === 'bind') e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
     if (stopped) return;
@@ -944,10 +929,7 @@ export function startInput(
     }
     // Release first: focus or modifiers may have changed since the original press.
     if (!release(e.code, e.timeStamp)) return;
-    if (e.metaKey || e.ctrlKey || e.altKey || isAltGraph(e) || isAlt(e.code) || isControl(e.code)) {
-      return;
-    }
-    if (!isEditable(eventTarget(e))) e.preventDefault();
+    if (keyPolicy(e) === 'bind' && !isEditable(eventTarget(e))) e.preventDefault();
   };
   const onDragDown = (e: PointerEvent): void => {
     if (stopped || !dragLookEnabled || locked || dragPointerId !== -1 || hasOpenDialog()) return;
