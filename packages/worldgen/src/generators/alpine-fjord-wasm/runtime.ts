@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { ALPINE_FJORD_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const ALPINE_FJORD_WASM_MAX_BYTES = 4096;
@@ -170,12 +171,26 @@ let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: AlpineFjordWasmRuntime | null = null;
 let disabledForTest = false;
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+/** Releases the 2-page alpine-fjord WASM instance while keeping the compiled Module cached. */
+export function disposeAlpineFjordWasm(): void {
+  idleController.dispose();
+}
+
+/** Returns resident WASM linear memory bytes when instantiated, or `0` when idle/disposed. */
+export function getAlpineFjordWasmMemoryBytesForTest(): number {
+  return cachedRuntime?.exports.mem.buffer.byteLength ?? 0;
+}
 
 export function setAlpineFjordWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetAlpineFjordWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -304,6 +319,7 @@ export function getAlpineFjordTileRuntime(
     rt.localOct = safeOct;
   }
 
+  idleController.touch();
   return rt;
 }
 
@@ -439,6 +455,7 @@ export function evalAlpineFjordTileWasm(
     ids.rock,
     ids.grass,
   );
+  idleController.touch();
 
   const heights = new Float32Array(HEIGHT_COUNT);
   heights.set(rt.outHeightsView);
