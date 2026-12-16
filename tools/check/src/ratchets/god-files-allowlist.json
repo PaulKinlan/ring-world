@@ -353,7 +353,6 @@
   "packages/worldgen/src/generators/fist-of-god-v1.ts": 622,
   "packages/worldgen/src/generators/fist-of-god-wasm/runtime.ts": 652,
   "packages/worldgen/src/generators/redwood-calderas-v1.ts": 623,
-  "packages/worldgen/src/life/placement/density.ts": 2678,
   "packages/worldgen/src/life/placement/place.ts": 738,
   "packages/worldgen/src/life/placement/profiles.ts": 743,
   "packages/worldgen/src/life/placement/wasm/pass2-batch/runtime.ts": 1080,
