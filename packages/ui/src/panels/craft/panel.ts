@@ -292,8 +292,19 @@ const panel: Panel = {
       instruments,
       hintEl,
     );
-    const header = collapsibleHeader('Craft', body, true);
+    // Tools invokes this same disclosure. Keep an idle craft out of the way, but
+    // surface instruments when a shortcut or a restored flight activates a tier.
+    let piloting = false;
+    const header = collapsibleHeader('Craft', body, false);
     el.append(styleEl, header.heading, body);
+    header.button.addEventListener('click', () => {
+      if (destroyed || piloting) return;
+      const tools = el
+        .closest('.aw-ui:not(.aw-phone)')
+        ?.querySelector<HTMLButtonElement>('.aw-p-tool-dock:not([hidden]) .aw-tooldock-open');
+      // The collapsed idle disclosure has no resting hit target when Tools is present.
+      if (tools) (header.isExpanded() ? header.button : tools).focus();
+    });
 
     let lastScaleX = '';
     return {
@@ -341,7 +352,9 @@ const panel: Panel = {
         }
 
         setAttr(calmBtn, 'aria-pressed', String(craft.reducedMotion));
-        instruments.hidden = craft.tier === 'none';
+        if (!piloting && craft.tier !== 'none') header.setExpanded(true);
+        piloting = craft.tier !== 'none';
+        instruments.hidden = !piloting;
         setText(hintEl, craftTierHint(craft.tier));
         flyWarn.hidden = !(state.mode === 'fly' && craft.tier !== 'none');
         setText(header.summary, `${craftTierLabel(craft.tier)} · ${speedStr} · ${energy.pct}%`);
