@@ -20,4 +20,10 @@ Split the 1,510-LOC god file `apps/web/src/scenic-tour/routes.ts` into cohesive,
 ## Checks & measurements
 
 ### Stage-1 (`--strict --browser=none`, `0` Chromium)
-- Pending commit + clean `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`.
+- Tested on `4bab78bbc` (`origin/main@7eab5f258`):
+  - `CI=true pnpm install --offline --frozen-lockfile && env -u CI pnpm check --strict --browser=none`:
+  - `repo checks`: `24/24` passed in `5.1 s` (including `ip-hygiene`, `dead-code`, `max-loc`, and `ratchets`).
+  - `typecheck, lint, Node tests, and build (affected)`: `7/7` tasks passed in `41.67 s` (`@arcward/tool-check:lint`, `@arcward/tool-check:typecheck`, `@arcward/tool-check:test:node`, `@arcward/web:build`, `@arcward/web:test:node` `497` files / `2,973` tests passed including `src/scenic-tour/scenic-tour.test.ts`, `src/scenic-tour/routes-barrel.test.ts`, `dev/worklet-dist.test.ts`).
+  - `bundle-budget ratchet (post-build)`: passed.
+  - `pnpm check passed on 4bab78bbc in 47 s`.
+- Updated this log and re-verified `env -u CI pnpm check --strict --browser=none` on the final Draft PR commit.
