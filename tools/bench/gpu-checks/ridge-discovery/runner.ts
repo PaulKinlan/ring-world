@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { type Browser, chromium, type Page } from 'playwright';
 import { compareReports, formatAdapter, isSoftwareAdapter } from '../../src/compare.ts';
 import { browserLaunchOptions, resolveGpuScriptHeadless, runBenchmarks } from '../../src/runner.ts';
-import { startBenchServer } from '../../src/server.ts';
 import type { SceneReport } from '../../src/types.ts';
+import { startWebDistServer } from './dist-server.ts';
 import {
   buildApproachUrl,
   buildRidgeCaptureMatrix,
@@ -17,7 +17,7 @@ import {
   RIDGE_CONTROL_URL,
   RIDGE_GRAZER_BASIN_URL,
   SILL_WEIR_ARRIVAL_T,
-} from '../ridge-discovery-review.ts';
+} from './spec.ts';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 
@@ -34,6 +34,8 @@ interface SequenceResult {
   readonly passed: boolean;
   readonly steps: readonly string[];
   readonly landscapeClearanceOk: boolean;
+  readonly mobilePortraitTelemetryOffOk: boolean;
+  readonly mobilePortraitDefaultOk: boolean;
   readonly mobilePortraitOk: boolean;
   readonly captionObserved: boolean;
   readonly errors: readonly string[];
@@ -51,15 +53,22 @@ function readSceneCount(counts: Readonly<Record<string, number>>, metric: string
 }
 
 function summarizeScene(r: SceneReport) {
+  const gpuFrame = r.threads['gpu.frame'] ?? r.hists['render:gpu.frame'];
   return {
     scene: r.scene,
     quality: r.quality,
     frameP50: r.threads['render.frame']?.p50 ?? null,
     frameP95: r.threads['render.frame']?.p95 ?? null,
+    gpuFrameP50: gpuFrame?.p50 ?? null,
+    gpuFrameP95: gpuFrame?.p95 ?? null,
+    gpuSumP95Ms: r.gpuSumP95Ms ?? null,
     terrainP95: r.passes['gpu.terrain']?.p95 ?? null,
-    skyP95: r.passes['gpu.sky']?.p95 ?? null,
+    skyP95: r.passes['gpu.atmosphere-hifi']?.p95 ?? null,
     draws: readSceneCount(r.counts, 'render.draws'),
+    terrainDrawn: readSceneCount(r.counts, 'render.terrain.drawn'),
     gpuMemBytes: readSceneCount(r.counts, 'mem.gpu.est'),
+    memTerrainBytes: readSceneCount(r.counts, 'mem.terrain'),
+    memTreesBytes: readSceneCount(r.counts, 'mem.trees'),
     errors: r.errors,
   };
 }
@@ -128,6 +137,22 @@ async function checkCardViewportClearance(page: Page): Promise<boolean> {
   });
 }
 
+async function checkFirstVisitPortraitClearance(
+  browser: Browser,
+  doorUrlNoTelemetryFlag: string,
+): Promise<boolean> {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(doorUrlNoTelemetryFlag, { waitUntil: 'domcontentloaded' });
+    await waitForCanvasAndHud(page, true);
+    await page.waitForTimeout(300);
+    return await checkCardViewportClearance(page);
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<SequenceResult> {
   const ctx = await browser.newContext({ viewport: { width: 768, height: 432 } });
   const page = await ctx.newPage();
@@ -139,7 +164,8 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
   });
   let captionObserved = false;
   let landscapeClearanceOk = false;
-  let mobilePortraitOk = false;
+  let mobilePortraitTelemetryOffOk = false;
+  let mobilePortraitDefaultOk = false;
   try {
     await page.addInitScript(() => {
       (globalThis as Record<string, unknown>).__ridgeCaptions = 0;
@@ -147,13 +173,13 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
         (globalThis as Record<string, unknown>).__ridgeCaptions =
           Number((globalThis as Record<string, unknown>).__ridgeCaptions ?? 0) + 1;
       };
-      globalThis.addEventListener('arcward:audio-soundscape-cue', bump);
-      globalThis.addEventListener('arcward:audio-sting-caption', bump);
+      document.addEventListener('arcward:audio-soundscape-cue', bump);
+      document.addEventListener('arcward:audio-sting-caption', bump);
     });
 
     // 1. Prompts hidden via Clean View hotkey (`KeyH`) first, then guided guidance on ridge horizon
     await page.goto(
-      `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`,
+      `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[0], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}&telemetry=off`,
       { waitUntil: 'domcontentloaded' },
     );
     await waitForCanvasAndHud(page, true);
@@ -172,7 +198,7 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
 
     // 2. Mid-channel approach (+200 m) & 3. Grazer basin (+120 m)
     await page.goto(
-      `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[1], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`,
+      `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[1], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}&telemetry=off`,
       { waitUntil: 'domcontentloaded' },
     );
     await waitForCanvasAndHud(page, true);
@@ -180,23 +206,28 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
     const approachOk = /200 m|Water House/i.test(approachText);
     steps.push(`2.approach:${approachOk}`);
 
-    await page.goto(`${baseUrl}${RIDGE_GRAZER_BASIN_URL}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}${RIDGE_GRAZER_BASIN_URL}&telemetry=off`, {
+      waitUntil: 'domcontentloaded',
+    });
     await waitForCanvasAndHud(page, true);
     const grazerOk = ((await page.locator('.aw-water-house').textContent()) ?? '').length > 0;
     steps.push(`3.grazer-basin:${grazerOk}`);
 
-    // 4. Doorway threshold (+4.6 m) at 768x432 AND 390x844 portrait mobile viewport
-    const doorUrl = `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[2], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`;
-    await page.goto(doorUrl, { waitUntil: 'domcontentloaded' });
+    // 4. Doorway threshold (+4.6 m) at 768x432 AND 390x844 portrait (with & without telemetry=off)
+    const doorRawUrl = `${baseUrl}${buildApproachUrl(RIDGE_APPROACHES[2], { t: SILL_WEIR_ARRIVAL_T, quality: 'low' })}`;
+    await page.goto(`${doorRawUrl}&telemetry=off`, { waitUntil: 'domcontentloaded' });
     await waitForCanvasAndHud(page, true);
     landscapeClearanceOk = await checkCardViewportClearance(page);
     steps.push(`4a.entrance-768x432:${landscapeClearanceOk}`);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(150);
-    mobilePortraitOk = await checkCardViewportClearance(page);
-    steps.push(`4b.entrance-390x844:${mobilePortraitOk}`);
+    await page.waitForTimeout(200);
+    mobilePortraitTelemetryOffOk = await checkCardViewportClearance(page);
+    steps.push(`4b.entrance-390x844-telemetry-off:${mobilePortraitTelemetryOffOk}`);
     await page.setViewportSize({ width: 768, height: 432 });
+
+    mobilePortraitDefaultOk = await checkFirstVisitPortraitClearance(browser, doorRawUrl);
+    steps.push(`4c.entrance-390x844-first-visit:${mobilePortraitDefaultOk}`);
 
     // 5. Scan inlet + 4 repair steps using exact `button[data-action="wh-work"]` + caption check
     const scanBtn = page.locator('.aw-water-house button[data-action="wh-scan"]');
@@ -230,6 +261,7 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
     const reloadOk = replayVisible && lookArchVisible;
     steps.push(`6.reload:${reloadOk}`);
 
+    const mobilePortraitOk = mobilePortraitTelemetryOffOk && mobilePortraitDefaultOk;
     const allStepsPassed =
       cleanHidden &&
       towerGuidedOk &&
@@ -245,6 +277,8 @@ async function runSequenceAudit(browser: Browser, baseUrl: string): Promise<Sequ
       passed: errors.length === 0 && allStepsPassed,
       steps,
       landscapeClearanceOk,
+      mobilePortraitTelemetryOffOk,
+      mobilePortraitDefaultOk,
       mobilePortraitOk,
       captionObserved,
       errors,
@@ -267,7 +301,7 @@ export async function runRidgeDiscoveryReviewCli(argv: readonly string[]): Promi
   const controlOrigin = args.get('control-url');
   const durationS = Number(args.get('seconds') ?? 3);
 
-  const server = await startBenchServer(REPO_ROOT);
+  const server = await startWebDistServer(REPO_ROOT);
   const browser = await chromium.launch(
     browserLaunchOptions(headless, [], process.env.ARCWARD_CHROMIUM),
   );
