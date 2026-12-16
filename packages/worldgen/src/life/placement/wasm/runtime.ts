@@ -3,7 +3,11 @@
 // so `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers, and Node;
 // gracefully returns `null` (falling back to TS) in environments such as Cloudflare `workerd`.
 import { dcos, dsin } from '@arcward/detmath';
+import { createWasmIdleController } from '../../../context/wasm-idle.ts';
 import { PLACEMENT_NOISE_WASM_B64, PLACEMENT_PASS1_WASM_B64 } from './bytes.ts';
+
+export const PLACEMENT_PASS1_WASM_MAX_PAGES = 4;
+export const PLACEMENT_NOISE_WASM_MAX_PAGES = 1;
 
 interface Pass1Exports {
   readonly mem: WebAssembly.Memory;
@@ -150,10 +154,32 @@ const PASS1_SITES_OFFSET_BYTES = 6912;
 const PASS1_SURV_OFFSET_BYTES = 8192;
 const MAX_SURV_RECORDS = 4096;
 
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+const B64_LUT = new Int8Array(128).fill(-1);
+{
+  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < alpha.length; i++) {
+    B64_LUT[alpha.charCodeAt(i)] = i;
+  }
+}
+
+export function decodePlacementWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const n = b64.length;
+  let pad = 0;
+  if (n > 0 && b64.charCodeAt(n - 1) === 61) pad++;
+  if (n > 1 && b64.charCodeAt(n - 2) === 61) pad++;
+  const outLen = ((n * 3) >> 2) - pad;
+  const out = new Uint8Array(new ArrayBuffer(outLen));
+  let p = 0;
+  for (let i = 0; i < n; i += 4) {
+    const c0 = Math.max(B64_LUT[b64.charCodeAt(i)] ?? -1, 0);
+    const c1 = Math.max(B64_LUT[b64.charCodeAt(i + 1)] ?? -1, 0);
+    const c2 = Math.max(B64_LUT[b64.charCodeAt(i + 2)] ?? -1, 0);
+    const c3 = Math.max(B64_LUT[b64.charCodeAt(i + 3)] ?? -1, 0);
+    const trip = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (p < outLen) out[p++] = (trip >> 16) & 0xff;
+    if (p < outLen) out[p++] = (trip >> 8) & 0xff;
+    if (p < outLen) out[p++] = trip & 0xff;
+  }
   return out;
 }
 
@@ -167,8 +193,39 @@ function populateGradients(buf: ArrayBuffer): void {
   }
 }
 
+let cachedPass1Mod: WebAssembly.Module | null = null;
+let cachedNoiseMod: WebAssembly.Module | null = null;
+let cachedPass1Mem: WebAssembly.Memory | null = null;
+let cachedNoiseMem: WebAssembly.Memory | null = null;
 let cached: PlacementNoiseKernel | null | undefined;
 let disabledForTest = false;
+
+const idleController = createWasmIdleController(() => {
+  cached = undefined;
+  cachedPass1Mem = null;
+  cachedNoiseMem = null;
+});
+
+/** Disposes cached Pass-1 and noise WASM instances immediately (retaining compiled modules). */
+export function disposePlacementWasmInstances(): void {
+  idleController.dispose();
+}
+
+/** Returns total linear memory bytes currently pinned by active placement WASM instances. */
+export function getPlacementWasmMemoryBytesForTest(): number {
+  return (cachedPass1Mem?.buffer.byteLength ?? 0) + (cachedNoiseMem?.buffer.byteLength ?? 0);
+}
+
+/** Resets compiled modules, instances, idle timers, and test flags for unit tests. */
+export function resetPlacementWasmForTest(): void {
+  idleController.clear();
+  cached = undefined;
+  cachedPass1Mem = null;
+  cachedNoiseMem = null;
+  cachedPass1Mod = null;
+  cachedNoiseMod = null;
+  disabledForTest = false;
+}
 
 /**
  * Internal test helper to exercise the retained TypeScript fallback path (`workerd` parity
@@ -181,17 +238,29 @@ export function setPlacementWasmDisabledForTest(disabled: boolean): void {
 /** Returns the compiled WASM placement kernels, or `null` if unavailable (TS fallback). */
 export function getPlacementNoiseKernel(): PlacementNoiseKernel | null {
   if (disabledForTest) return null;
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    if (cached !== null) idleController.touch();
+    return cached;
+  }
   try {
-    const pass1Mod = new WebAssembly.Module(decodeBase64(PLACEMENT_PASS1_WASM_B64));
-    const pass1Inst = new WebAssembly.Instance(pass1Mod);
+    if (!cachedPass1Mod) {
+      cachedPass1Mod = new WebAssembly.Module(decodePlacementWasmBase64(PLACEMENT_PASS1_WASM_B64));
+    }
+    const pass1Inst = new WebAssembly.Instance(cachedPass1Mod);
     const p1 = pass1Inst.exports as unknown as Pass1Exports;
+    if (p1.mem.buffer.byteLength > PLACEMENT_PASS1_WASM_MAX_PAGES * 65_536) return null;
     populateGradients(p1.mem.buffer);
 
-    const noiseMod = new WebAssembly.Module(decodeBase64(PLACEMENT_NOISE_WASM_B64));
-    const noiseInst = new WebAssembly.Instance(noiseMod);
+    if (!cachedNoiseMod) {
+      cachedNoiseMod = new WebAssembly.Module(decodePlacementWasmBase64(PLACEMENT_NOISE_WASM_B64));
+    }
+    const noiseInst = new WebAssembly.Instance(cachedNoiseMod);
     const nz = noiseInst.exports as unknown as NoiseExports;
+    if (nz.mem.buffer.byteLength > PLACEMENT_NOISE_WASM_MAX_PAGES * 65_536) return null;
     populateGradients(nz.mem.buffer);
+
+    cachedPass1Mem = p1.mem;
+    cachedNoiseMem = nz.mem;
 
     const out = new Float64Array(nz.mem.buffer, NOISE_OUT_OFFSET_BYTES, 16);
     const siteF64 = new Float64Array(p1.mem.buffer, PASS1_SITES_OFFSET_BYTES, 16 * 4);
@@ -262,7 +331,10 @@ export function getPlacementNoiseKernel(): PlacementNoiseKernel | null {
         lastClumpPeriod = cp;
         clumpReady = true;
       },
-      prepareTileRank: p1.prepare_tile_rank,
+      prepareTileRank(placeSeedEff, baseCellLo) {
+        idleController.touch();
+        p1.prepare_tile_rank(placeSeedEff, baseCellLo);
+      },
       scanSpeciesPass1(
         spIndex,
         acceptSeed,
@@ -313,6 +385,7 @@ export function getPlacementNoiseKernel(): PlacementNoiseKernel | null {
         ) {
           return 0;
         }
+        idleController.touch();
         try {
           const count = p1.scan_species_pass1(
             spIndex,
@@ -399,7 +472,10 @@ export function getPlacementNoiseKernel(): PlacementNoiseKernel | null {
         }
       },
     };
+    idleController.touch();
   } catch {
+    cachedPass1Mem = null;
+    cachedNoiseMem = null;
     cached = null;
   }
   return cached;
