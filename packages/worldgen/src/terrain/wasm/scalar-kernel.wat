@@ -33,6 +33,11 @@
 ;;                      7:+6840 localPeriodS,    8:+6848 localNorm
 ;;   6912   ..  6923 : IPARAMS[3] (i32):
 ;;                      0:+6912 provincePeriodS, 1:+6916 pSeedH0, 2:+6920 styleCount
+;;   7168   .. 10047 : PER-OCTAVE GRADIENT CACHE[36 * 80 B]
+;;   10240  .. 18431 : BATCH_TS0[1024] (f64)
+;;   18432  .. 26623 : BATCH_S[1024]   (f64)
+;;   26624  .. 34815 : BATCH_U[1024]   (f64)
+;;   34816  .. 43007 : BATCH_OUT[1024] (f64)
 
 (module
   (import "env" "dsin" (func $dsin (param f64) (result f64)))
@@ -589,7 +594,7 @@
       (local.get $startOct) (local.get $endOct) (local.get $localNorm)))
 
   ;; Evaluate `evalBaseHeightNormalised(ctx, ts0, s, u, octaveEnd)` bit-for-bit (0-ULP).
-  (func (export "evalBaseHeight")
+  (func $evalBaseHeight (export "evalBaseHeight")
     (param $ts0 f64)
     (param $s f64)
     (param $u f64)
@@ -735,4 +740,25 @@
         (call $evalLocalWeighted
           (local.get $xL) (local.get $yL) (local.get $localPeriodS)
           (i32.const 1) (local.get $octaveEnd) (local.get $localNorm) (local.get $ridgeW)))))
+
+  ;; Evaluate up to 1024 batched `(BATCH_TS0[i], BATCH_S[i], BATCH_U[i])` points into `BATCH_OUT[i]`.
+  (func (export "evalBaseHeightBatch")
+    (param $count i32)
+    (param $octaveEnd i32)
+    (local $i i32)
+    (local $off i32)
+    (if (i32.gt_s (local.get $count) (i32.const 1024))
+      (then (local.set $count (i32.const 1024))))
+    (block $bDone
+      (loop $bLp
+        (br_if $bDone (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 3)))
+        (f64.store offset=34816 (local.get $off)
+          (call $evalBaseHeight
+            (f64.load offset=10240 (local.get $off))
+            (f64.load offset=18432 (local.get $off))
+            (f64.load offset=26624 (local.get $off))
+            (local.get $octaveEnd)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $bLp))))
 )
